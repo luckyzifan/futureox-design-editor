@@ -53,8 +53,9 @@ export class NativePreparation {
   sourceSnapshotRequests.add(request)
   return this.request(request)
  }
- constructor(binary,font,codecOnly=false,admission=sharedAdmission,utilityFork=null,{isPackaged}={}){
+ constructor(binary,font,codecOnly=false,admission=sharedAdmission,utilityFork=null,{isPackaged,onDiagnostic}={}){
   this.codecOnly=codecOnly
+  this.onDiagnostic=typeof onDiagnostic==='function'?onDiagnostic:undefined
   this.pending=new Map();this.sequence=0;this.closed=false;this.admission=admission;this.reservations=new Set();this.sourceLanes=new Set()
   const packaged=typeof isPackaged==='boolean'?isPackaged:(Boolean(process.versions?.electron)&&!process.defaultApp)
   const diagnosticsEnabled=!packaged&&['1','detail'].includes(process.env.CORE_RENDER_DIAGNOSTICS)
@@ -80,7 +81,11 @@ export class NativePreparation {
   }
   this.done=new Promise(resolve=>this.worker.once('exit',()=>{this.releaseAll();resolve()}))
   this.worker.on('message',message=>{
-   if(message.fatal){this.close(preparationFatalError(message.fatal));return}
+   if(message.fatal){
+    const err=preparationFatalError(message.fatal)
+    if(!this.closed)this.onDiagnostic?.({reason:message.signal||'abnormal-exit',exitCode:message.exitCode,code:message.panicCode||err.code||'PREPARATION_EXITED'})
+    this.close(err);return
+   }
    const pending=this.pending.get(message.id);if(!pending)return
    if(Object.hasOwn(message,'progress')){
     if(pending.timer!==undefined){
@@ -98,8 +103,14 @@ export class NativePreparation {
    if(pending.diagnostic)this.diagnostics.record('preparation',{...pending.diagnostic,phase:5,backendCode:2,boundaryCode:12})
    this.pending.delete(message.id);clearTimeout(pending.timer);this.release(pending.release);pending.resolve(message.reply)
   })
-  this.worker.on('error',error=>this.close(error))
-  this.worker.on('exit',()=>this.close(Error('Native preparation worker exited')))
+  this.worker.on('error',error=>{
+   if(!this.closed)this.onDiagnostic?.({reason:'error',code:error?.code||'PREPARATION_EXITED'})
+   this.close(error)
+  })
+  this.worker.on('exit',code=>{
+   if(!this.closed)this.onDiagnostic?.({reason:'abnormal-exit',exitCode:code,code:'PREPARATION_EXITED'})
+   this.close(Error('Native preparation worker exited'))
+  })
  }
  request(request,sourceBitmaps){
   if(this.closed)return Promise.reject(Error('Native preparation closed'))
@@ -367,7 +378,7 @@ export function bindCanvasCompilePort(port,worker,current,retire){
  port.start();movesBuffers=portMovesArrayBuffers(port,{canvasCompileReady:true})
 }
 
-export function registerNativePreparation(ipcMain,{resourcesRoot,assertSender,resolveSourceSnapshot,sourceBitmaps,utilityProcess,isPackaged,transferBudget}){
+export function registerNativePreparation(ipcMain,{resourcesRoot,assertSender,resolveSourceSnapshot,sourceBitmaps,utilityProcess,isPackaged,transferBudget,onDiagnostic}){
  const admission=transferBudget?new PreparationAdmission(MAX_LANE_BYTES,transferBudget):sharedAdmission
  const utilityFork=utilityProcess?.fork?(modulePath,args,options)=>utilityProcess.fork(modulePath,args,options):null
  const sessions=new Map(),owners=new Set(),retiring=new Set(),codecs=new Map()
@@ -402,7 +413,7 @@ export function registerNativePreparation(ipcMain,{resourcesRoot,assertSender,re
  ipcMain.handle('native-preparation:open',event=>{
   assertSender(event)
   if(sessions.size>=4)throw Error('Native preparation session limit exceeded')
-  const id=randomUUID(),worker=new NativePreparation(path.join(resourcesRoot,'bin',`design-prepare${process.platform==='win32'?'.exe':''}`),path.join(resourcesRoot,'fonts','NotoSansSC.ttf'),false,admission,utilityFork,{isPackaged})
+  const id=randomUUID(),worker=new NativePreparation(path.join(resourcesRoot,'bin',`design-prepare${process.platform==='win32'?'.exe':''}`),path.join(resourcesRoot,'fonts','NotoSansSC.ttf'),false,admission,utilityFork,{isPackaged,onDiagnostic})
   const owner=observeOwner(event)
   sessions.set(id,{owner,worker})
   return id

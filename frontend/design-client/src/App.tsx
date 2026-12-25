@@ -225,7 +225,7 @@ import {
 } from './local-store'
 import { reclaimAllKernelMemory, RETAINED_DOCUMENT_RELEASE_MS } from './kernel/client'
 import { subscribeDesktopMemoryPressure } from './kernel/memory-pressure'
-import { ensureKernelLayoutEngine, initializePicking, releaseResidentComponentBase } from './kernel/picking'
+import { ensureKernelLayoutEngine, initializePicking, kernelLayoutReady, releaseResidentComponentBase } from './kernel/picking'
 import { warmImportCanvas } from './kernel/import-canvas-warmup'
 import { releaseRetainedHomeMemory, scheduleRetainedRelease } from './retained-release'
 import { currentPreparedDocumentJson, importPreparationRuntime, isPreparedDocument, prepareDesignInWorker, prepareDocument, type PreparedDocument } from './prepared-document'
@@ -455,12 +455,12 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   }, [uiHidden])
   const showInspector = adaptivePanels.rightOpen
   const setShowInspector = adaptivePanels.setRightOpen
-  const newBlankDocument = useCallback(() => {
+  const newBlankDocument = useCallback((withBuiltinLibraries = true) => {
     const prefs = interfacePreference.getSnapshot()
     const document = blankForLocale(prefs.locale, undefined, prefs.uiMode === 'sketch' ? prefs.sketchNewDocumentColorProfile : undefined)
-    return prefs.uiMode === 'sketch' ? installBuiltinSketchLibrariesIntoDocument(document) : document
+    return withBuiltinLibraries && prefs.uiMode === 'sketch' ? installBuiltinSketchLibrariesIntoDocument(document) : document
   }, [])
-  const [editor] = useState(() => source?.editor || new Editor(newBlankDocument()))
+  const [editor] = useState(() => source?.editor || new Editor(newBlankDocument(kernelLayoutReady())))
   useLayoutEffect(() => {
     if (!showHome) return
     setSketchInsertion(null)
@@ -2702,8 +2702,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   }
   function resumeEditor() {
     if (!ready) return
-    setShowHome(false)
-    requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-testid="canvas"]')?.focus({preventScroll:true}))
+    const enter = () => { if (interfacePreference.getSnapshot().uiMode === 'sketch' && !Object.keys(editor.state.doc.nodes).length && !editor.state.doc.designSystem && !hasPendingEdits(editor)) editor.load(newBlankDocument()); setShowHome(false); requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-testid="canvas"]')?.focus({ preventScroll: true })) }
+    if (kernelLayoutReady()) enter(); else void ensureKernelLayoutEngine().then(enter, err => { recordLocalError('runtime', err, 'OPERATION_FAILED'); editor.notify(`设计内核载入失败：${String(err)}`, { key: 'kernelStartupFailed', error: String(err) }) })
   }
   useEffect(() => {
     const pending = pendingDeepLink.current

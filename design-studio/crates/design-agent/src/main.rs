@@ -12,7 +12,42 @@ fn fail(message: impl std::fmt::Display, code: i32) -> ! {
     std::process::exit(code);
 }
 
+fn install_panic_hook() {
+    std::panic::set_hook(Box::new(|info| {
+        let category = info
+            .payload()
+            .downcast_ref::<&str>()
+            .copied()
+            .or_else(|| info.payload().downcast_ref::<String>().map(String::as_str))
+            .map(|text| {
+                let lower = text.to_ascii_lowercase();
+                if lower.contains("out of bounds") || lower.contains("slice index") {
+                    "bounds"
+                } else if lower.contains("capacity overflow") || lower.contains("out of memory") {
+                    "oom"
+                } else if lower.contains("overflow") || lower.contains("divide by zero") {
+                    "arithmetic"
+                } else if lower.contains("poison") {
+                    "lock_poison"
+                } else if lower.contains("already borrowed") {
+                    "borrow"
+                } else if lower.contains("stack") || lower.contains("recursion") {
+                    "stack"
+                } else if lower.contains("unreachable") {
+                    "unreachable"
+                } else if lower.contains("unwrap") || lower.contains("expect") {
+                    "unwrap"
+                } else {
+                    "panic"
+                }
+            })
+            .unwrap_or("panic");
+        eprintln!("FUTUREOX_NATIVE_PANIC role=design-agent code={category}");
+    }));
+}
+
 fn main() {
+    install_panic_hook();
     let mut command = "serve".to_string();
     let mut bind = std::env::var("DESIGN_AGENT_BIND").unwrap_or_else(|_| "127.0.0.1:3927".into());
     let mut watch_stdin = matches!(

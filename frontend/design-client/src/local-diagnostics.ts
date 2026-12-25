@@ -26,7 +26,12 @@ const adapter: DiagnosticAdapter = desktop ? {
     if (!reply.ok) throw diagnosticStorageError(reply)
   },
 } : browserDiagnosticAdapter(() => localStorage)
-export const localDiagnostics = createDiagnosticStore({adapter})
+export const localDiagnostics = createDiagnosticStore({
+  adapter,
+  dedupeWindowMs: 30_000,
+  coalesceAfter: 2,
+  coalesceWriteIntervalMs: 30_000,
+})
 // React error boundaries and host callbacks can report the same Error instance
 // through both paths. Weak identity keeps one diagnostic row and remains GC-safe.
 const reportedErrors = new WeakSet<object>()

@@ -6,9 +6,12 @@
 export const CLOSE_SAVE_TIMEOUT_MS = 60_000
 export const SHUTDOWN_STAGE_TIMEOUT_MS = 5_000
 export const QUIT_FORCE_EXIT_MS = 5_000
+export const SIGNAL_GRACE_TIMEOUT_MS = 5_000
+export const PEER_ORPHAN_CHECK_INTERVAL_MS = 5_000
 
 const ALLOWED_EVENTS = new Set([
   'render-process-gone',
+  'secondary-render-process-gone',
   'child-process-gone',
   'renderer-unresponsive',
   'renderer-responsive',
@@ -16,6 +19,9 @@ const ALLOWED_EVENTS = new Set([
   'preload-error',
   'sidecar-unavailable',
   'sidecar-respawn-exhausted',
+  'preparation-exited',
+  'native-render-exited',
+  'sqlite-worker-exited',
   'uncaught-exception',
   'unhandled-rejection',
   'close-fallback',
@@ -26,6 +32,10 @@ const ALLOWED_EVENTS = new Set([
   'shutdown-stage-timeout',
   'shutdown-stage-error',
   'quit-force-exit',
+  'peer-parent-disconnected',
+  'signal-received',
+  'signal-force-exit',
+  'crash-reporter-enabled',
 ])
 
 const ALLOWED_REASONS = new Set([
@@ -46,8 +56,45 @@ const ALLOWED_REASONS = new Set([
   'close-fallback',
   'peer-cancelled',
   'peer-failed',
+  'error',
+  'messageerror',
+  'workspace-missing',
+  'isolated-peer',
+  'parent-quit-pending',
+  'clean-peer',
+  'hidden-peer',
+  'SIGTERM',
+  'SIGINT',
+  'SIGKILL',
+  'SIGSEGV',
+  'SIGTRAP',
+  'SIGABRT',
+  'SIGBUS',
   'unknown',
 ])
+
+const NATIVE_PANIC_RE = /^FUTUREOX_NATIVE_PANIC role=([a-z0-9_-]{1,32}) code=([a-z0-9_-]{1,32})$/
+
+export function parseNativePanicLine(line) {
+  if (typeof line !== 'string') return null
+  const match = NATIVE_PANIC_RE.exec(line.trim())
+  return match ? { role: match[1], code: match[2] } : null
+}
+
+/** Strictly drains child stderr without buffering arbitrary diagnostics;
+ * captures only fixed-token `FUTUREOX_NATIVE_PANIC` markers. */
+export function createNativePanicStderrScanner(onPanic) {
+  let carry = ''
+  return chunk => {
+    const text = carry + (Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk ?? ''))
+    const lines = text.split(/\r?\n/)
+    carry = (lines.pop() || '').slice(-256)
+    for (const line of lines) {
+      const parsed = parseNativePanicLine(line)
+      if (parsed) onPanic?.(parsed)
+    }
+  }
+}
 
 const SAFE_TOKEN = /^[A-Za-z0-9_.:-]{1,64}$/
 
@@ -195,6 +242,12 @@ export function attachWindowLifecycleWatchdog(ownedWindow, {
   })
 }
 
+function sanitizeChildProcessType(raw) {
+  if (typeof raw !== 'string') return 'Other'
+  const normalized = raw.trim().replace(/\s+/g, '-')
+  return SAFE_TOKEN.test(normalized) ? normalized : 'Other'
+}
+
 export function createChildProcessGoneHandler({
   lifecycleLog,
   gpuCrashTracker,
@@ -205,14 +258,17 @@ export function createChildProcessGoneHandler({
 }) {
   return (_event, details) => {
     const type = details?.type
-    if (type !== 'GPU' && type !== 'Utility' && type !== 'Network') return
     const shuttingDown = isShuttingDown()
     if (type !== 'GPU') {
-      if (details.reason !== 'clean-exit' && !shuttingDown.quitRequested && !shuttingDown.permitClose) {
-        lifecycleLog('child-process-gone', { type, reason: details.reason, exitCode: details.exitCode })
+      if (details?.reason !== 'clean-exit' && !shuttingDown.quitRequested && !shuttingDown.permitClose) {
+        const safeType = sanitizeChildProcessType(type)
+        lifecycleLog('child-process-gone', { type: safeType, reason: details?.reason, exitCode: details?.exitCode })
+        const code = type === 'Utility' ? 'UTILITY_CRASHED'
+          : type === 'Network' ? 'NETWORK_CRASHED'
+          : 'CHILD_PROCESS_GONE'
         hostDiagnostic.record({
           component: type === 'Utility' ? 'render' : 'desktop',
-          code: type === 'Utility' ? 'UTILITY_CRASHED' : 'NETWORK_CRASHED',
+          code,
           severity: 'error',
         })
       }
@@ -237,6 +293,214 @@ export function createChildProcessGoneHandler({
       hostDiagnostic.record({ component: 'render', code: 'GPU_CRASHED', severity: 'error' })
     }
     sendGpuGone(status)
+  }
+}
+
+/** Shared structured crash reporter for secondary Electron windows/dialogs. */
+export function createSecondaryRendererGoneReporter({ lifecycleLog, hostDiagnostic, isShuttingDown }) {
+  return (kind, details) => {
+    const shuttingDown = isShuttingDown?.() ?? { quitRequested: false, permitClose: false }
+    if (details?.reason === 'clean-exit' || shuttingDown.quitRequested || shuttingDown.permitClose) return
+    const safeKind = typeof kind === 'string' && /^[a-z][a-z0-9-]{0,63}$/.test(kind) ? kind : 'secondary-window'
+    lifecycleLog?.('secondary-render-process-gone', {
+      type: safeKind,
+      reason: details?.reason,
+      exitCode: details?.exitCode,
+    })
+    hostDiagnostic?.record?.({
+      component: safeKind === 'prototype-window' ? 'render' : 'desktop',
+      code: details?.reason === 'oom' ? 'OUT_OF_MEMORY' : 'RENDERER_CRASHED',
+      operation: safeKind,
+      severity: 'error',
+    })
+  }
+}
+
+/** Shared structured exit/crash reporters for native subprocesses & SQLite worker. */
+export function createHostSubprocessDiagnostics({ lifecycleLog, hostDiagnostic, isShuttingDown }) {
+  const active = () => {
+    const state = isShuttingDown?.() ?? { quitRequested: false, permitClose: false }
+    return !state.quitRequested && !state.permitClose
+  }
+  return {
+    onSidecarUnavailable(error) {
+      if (!active()) return
+      lifecycleLog?.('sidecar-unavailable', {
+        code: error?.panicCode || classifyHostErrorCode(error),
+        ...(error?.signal ? { reason: error.signal } : {}),
+        ...(typeof error?.exitCode === 'number' ? { exitCode: error.exitCode } : {}),
+      })
+      hostDiagnostic?.record?.({ component: 'desktop', code: 'SIDECAR_EXITED', operation: 'sidecar', severity: 'error' })
+    },
+    onPreparationExited(info = {}) {
+      if (!active()) return
+      lifecycleLog?.('preparation-exited', {
+        code: info.code || 'PREPARATION_EXITED',
+        ...(info.reason ? { reason: info.reason } : {}),
+        ...(typeof info.exitCode === 'number' ? { exitCode: info.exitCode } : {}),
+      })
+      hostDiagnostic?.record?.({ component: 'render', code: 'PREPARATION_EXITED', operation: 'design-prepare', severity: 'error' })
+    },
+    onNativeRenderExited(info = {}) {
+      if (!active()) return
+      lifecycleLog?.('native-render-exited', {
+        code: info.panicCode || 'NATIVE_RENDER_EXITED',
+        reason: info.signal || 'abnormal-exit',
+        ...(typeof info.exitCode === 'number' ? { exitCode: info.exitCode } : {}),
+      })
+      hostDiagnostic?.record?.({ component: 'render', code: 'NATIVE_RENDER_EXITED', operation: 'design-render', severity: 'error' })
+    },
+    onSqliteWorkerFailure(info = {}) {
+      if (!active()) return
+      lifecycleLog?.('sqlite-worker-exited', {
+        reason: info.reason || 'error',
+        ...(info.code ? { code: info.code } : {}),
+        ...(typeof info.exitCode === 'number' ? { exitCode: info.exitCode } : {}),
+      })
+      hostDiagnostic?.record?.({ component: 'storage', code: 'WORKER_CRASHED', operation: 'sqlite-worker', severity: 'error' })
+    },
+  }
+}
+
+/** Guards `--local-peer` child windows from lingering as orphans after their
+ * parent Electron process dies or test cleanup removes the workspace storage. */
+export function attachPeerParentDisconnectGuard(proc, {
+  lifecycleLog,
+  isShuttingDown = () => false,
+  isDirty = () => false,
+  isIsolated = () => false,
+  isWindowHiddenOrUnready = () => false,
+  workspaceStorageExists = () => true,
+  onResetParentCoordination,
+  onTriggerExit,
+  checkIntervalMs = PEER_ORPHAN_CHECK_INTERVAL_MS,
+} = {}) {
+  if (!proc || typeof proc.on !== 'function') return () => {}
+  let orphanTimer
+  let triggered = false
+  const stopTimer = () => {
+    if (orphanTimer !== undefined) {
+      clearInterval(orphanTimer)
+      orphanTimer = undefined
+    }
+  }
+  const triggerExit = reason => {
+    if (triggered || isShuttingDown()) return
+    triggered = true
+    stopTimer()
+    onTriggerExit?.(reason)
+  }
+  const onDisconnect = () => {
+    const hadParentQuitPending = Boolean(onResetParentCoordination?.())
+    if (isShuttingDown()) return
+    let reason = null
+    if (hadParentQuitPending) reason = 'parent-quit-pending'
+    else if (isIsolated()) reason = 'isolated-peer'
+    else if (!workspaceStorageExists()) reason = 'workspace-missing'
+    else if (isWindowHiddenOrUnready()) reason = 'hidden-peer'
+    lifecycleLog?.('peer-parent-disconnected', { reason: reason ?? 'clean-peer', dirty: !!isDirty() }, 'warn')
+    if (reason) {
+      triggerExit(reason)
+      return
+    }
+    if (orphanTimer === undefined && Number.isFinite(checkIntervalMs) && checkIntervalMs > 0) {
+      orphanTimer = setInterval(() => {
+        if (isShuttingDown()) { stopTimer(); return }
+        if (!workspaceStorageExists()) {
+          lifecycleLog?.('peer-parent-disconnected', { reason: 'workspace-missing', dirty: !!isDirty() }, 'warn')
+          triggerExit('workspace-missing')
+        }
+      }, checkIntervalMs)
+      orphanTimer.unref?.()
+    }
+  }
+  proc.on('disconnect', onDisconnect)
+  return () => {
+    stopTimer()
+    proc.off?.('disconnect', onDisconnect)
+    proc.removeListener?.('disconnect', onDisconnect)
+  }
+}
+
+/** Bounded SIGTERM/SIGINT handler so signals are never wedged by `closePending`
+ * or modal dialogs; a second signal exits immediately. */
+export function installSignalTerminationHandler(proc, app, {
+  lifecycleLog,
+  graceMs = SIGNAL_GRACE_TIMEOUT_MS,
+  isClosePending = () => false,
+  isDirty = () => false,
+  isQuitRequested = () => false,
+  onGracefulQuit,
+  onForceExit,
+  allowOutsideElectron = false,
+} = {}) {
+  let terminating = false
+  let signalCount = 0
+  let graceTimer
+  const clearGrace = () => {
+    if (graceTimer !== undefined) {
+      clearTimeout(graceTimer)
+      graceTimer = undefined
+    }
+  }
+  const forceExit = (signal, fields) => {
+    clearGrace()
+    lifecycleLog?.('signal-force-exit', { type: signal, ...fields }, 'error')
+    try { onForceExit?.(signal) } catch { /* ignore */ }
+    if (typeof app?.exit === 'function' && (allowOutsideElectron || process.versions?.electron)) {
+      try { app.exit(0) } catch { /* ignore */ }
+    }
+  }
+  const handleSignal = signal => {
+    signalCount += 1
+    if (terminating) {
+      forceExit(signal, { count: signalCount })
+      return
+    }
+    terminating = true
+    lifecycleLog?.('signal-received', {
+      type: signal,
+      closePending: !!isClosePending(),
+      dirty: !!isDirty(),
+      quitRequested: !!isQuitRequested(),
+    }, 'warn')
+    graceTimer = setTimeout(() => forceExit(signal, { timeoutMs: graceMs }), graceMs)
+    graceTimer.unref?.()
+    try { onGracefulQuit?.(signal) } catch { forceExit(signal, { count: signalCount }) }
+  }
+  const onSigTerm = () => handleSignal('SIGTERM')
+  const onSigInt = () => handleSignal('SIGINT')
+  proc?.on?.('SIGTERM', onSigTerm)
+  proc?.on?.('SIGINT', onSigInt)
+  app?.once?.('quit', clearGrace)
+  return {
+    isTerminating: () => terminating,
+    dispose() {
+      clearGrace()
+      proc?.off?.('SIGTERM', onSigTerm)
+      proc?.off?.('SIGINT', onSigInt)
+    },
+  }
+}
+
+/** Opt-in (default OFF) pure-local offline crash dumps; never uploads anything. */
+export function configureLocalCrashReporter({ crashReporter, app, env = process.env, crashesDirectory, log } = {}) {
+  if (env?.CORE_LOCAL_CRASH_DUMPS !== '1') return false
+  if (typeof crashReporter?.start !== 'function') return false
+  try {
+    if (typeof crashesDirectory === 'string' && crashesDirectory && typeof app?.setPath === 'function') {
+      app.setPath('crashDumps', crashesDirectory)
+    }
+    crashReporter.start({
+      uploadToServer: false,
+      submitURL: '',
+      ignoreSystemCrashHandler: false,
+      compress: true,
+    })
+    log?.('crash-reporter-enabled', {}, 'warn')
+    return true
+  } catch {
+    return false
   }
 }
 

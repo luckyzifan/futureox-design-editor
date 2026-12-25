@@ -6,8 +6,9 @@ import { documentChildEnvironment } from './document-capacity.mjs'
 export const SQLITE_OFFTHREAD_BYTES = 32 * 1024
 
 class WorkspaceSqliteWorker {
-  constructor({ timeoutMs = 60_000, workerUrl = new URL('./workspace-sqlite-worker.mjs', import.meta.url) } = {}) {
+  constructor({ timeoutMs = 60_000, workerUrl = new URL('./workspace-sqlite-worker.mjs', import.meta.url), onWorkerFailure } = {}) {
     this.timeoutMs = timeoutMs
+    this.onWorkerFailure = typeof onWorkerFailure === 'function' ? onWorkerFailure : undefined
     this.worker = new Worker(workerUrl, { env: documentChildEnvironment(process.env) })
     this.pending = new Map()
     this.closed = false
@@ -27,9 +28,18 @@ class WorkspaceSqliteWorker {
         }
       } else pending.resolve(message)
     })
-    this.worker.on('error', (error) => this.failAndTerminate(error))
-    this.worker.on('messageerror', () => this.failAndTerminate(new Error('SQLite worker message deserialization failed')))
-    this.worker.on('exit', (code) => this.fail(new Error(`SQLite worker exited (${code})`)))
+    this.worker.on('error', (error) => {
+      if (!this.closed) this.onWorkerFailure?.({ reason: 'error', code: error?.code })
+      this.failAndTerminate(error)
+    })
+    this.worker.on('messageerror', () => {
+      if (!this.closed) this.onWorkerFailure?.({ reason: 'messageerror' })
+      this.failAndTerminate(new Error('SQLite worker message deserialization failed'))
+    })
+    this.worker.on('exit', (code) => {
+      if (!this.closed && code !== 0) this.onWorkerFailure?.({ reason: 'abnormal-exit', exitCode: code })
+      this.fail(new Error(`SQLite worker exited (${code})`))
+    })
   }
 
   failAndTerminate(error) {
@@ -96,12 +106,12 @@ class WorkspaceSqliteWorker {
 }
 
 // The thread starts on the first large SQLite payload, not at process import.
-export function createWorkspaceSqliteCodec({ timeoutMs = 60_000, workerUrl } = {}) {
+export function createWorkspaceSqliteCodec({ timeoutMs = 60_000, workerUrl, onWorkerFailure } = {}) {
   let worker
   let explicitlyClosed = false
   const current = () => {
     if (explicitlyClosed) throw new Error('SQLite worker closed')
-    if (!worker || worker.closed) worker = new WorkspaceSqliteWorker({ timeoutMs, ...(workerUrl ? { workerUrl } : {}) })
+    if (!worker || worker.closed) worker = new WorkspaceSqliteWorker({ timeoutMs, ...(workerUrl ? { workerUrl } : {}), ...(onWorkerFailure ? { onWorkerFailure } : {}) })
     return worker
   }
   return {

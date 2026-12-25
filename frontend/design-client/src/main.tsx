@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client'
 import App from './App'
 import { ErrorBoundary } from './ErrorBoundary'
 import { desktopBridge } from './desktop'
+import { ensureKernelLayoutEngine, kernelLayoutReady } from './kernel/picking'
 import { GpuMemoryPanel } from './GpuMemoryPanel'
 import { FrameRateHud } from './FrameRateHud'
 import { RenderProfilePanel } from './RenderProfilePanel'
@@ -13,13 +14,18 @@ import './figma-editor-workspace.css'
 import './sketch-workspace.css'
 import './modal-system.css'
 startLocalDiagnostics()
+async function recoverRootRenderError(error: Error | null) {
+  if (!kernelLayoutReady() || (error instanceof Error && /内核尚未就绪/.test(error.message))) {
+    await ensureKernelLayoutEngine()
+  }
+}
 createRoot(document.getElementById('root')!, {
   onUncaughtError: error => { recordLocalError('react', error, 'REACT_ERROR') },
   onCaughtError: (error, info) => { if (!info?.errorBoundary) recordLocalError('react', error, 'REACT_ERROR') },
   onRecoverableError: error => { recordLocalError('react', error, 'REACT_ERROR') },
 }).render(desktopBridge() ? (
   <>
-    <ErrorBoundary variant="root">
+    <ErrorBoundary variant="root" onRecover={recoverRootRenderError}>
       <App />
     </ErrorBoundary>
     <ErrorBoundary variant="panel" label="GPU 内存面板">

@@ -3,6 +3,7 @@ import type { DesignDocument } from './model'
 import { documentPreparationRuntime, sameDocumentPreparationRuntime, type DocumentPreparationRuntime } from './document-preparation-identity'
 import { kernelModuleShareDescriptor } from './kernel/module'
 import { postKernelModuleShare } from './kernel/module-sharing'
+import { recordLocalError } from './local-diagnostics'
 
 export type DocumentPreparationIdentity = Readonly<{
   documentId: string; version: number; generation: number; session: number | null
@@ -104,8 +105,17 @@ class DocumentPreparationQueue {
         }
         this.finish(job, undefined, reply)
       }
-      worker.onerror = event => { event.preventDefault(); this.finish(job, new Error('文档准备线程失败；当前画布已保留')) }
-      worker.onmessageerror = () => this.finish(job, new Error('文档准备响应无法读取'))
+      worker.onerror = event => {
+        event.preventDefault()
+        const failure = Object.assign(new Error('文档准备线程失败；当前画布已保留'), { code: 'WORKER_CRASHED' })
+        recordLocalError('workspace', failure, 'WORKER_CRASHED')
+        this.finish(job, failure)
+      }
+      worker.onmessageerror = () => {
+        const failure = Object.assign(new Error('文档准备响应无法读取'), { code: 'WORKER_CRASHED' })
+        recordLocalError('workspace', failure, 'WORKER_CRASHED')
+        this.finish(job, failure)
+      }
       // Includes cold WASM/font initialization and queue delivery, not a claimed
       // runtime performance target. No silent main-thread retry after failure.
       this.timer = setTimeout(() => this.finish(job, new Error('文档准备超时；当前画布已保留')), 120_000)

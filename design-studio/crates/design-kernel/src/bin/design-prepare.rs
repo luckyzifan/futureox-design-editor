@@ -9,6 +9,7 @@
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() {
+    futureox_design_foundation::panic_hook::install("design-prepare");
     let dispatch = match futureox_design_foundation::multi_call::resolve(
         std::env::args_os(),
         futureox_design_foundation::multi_call::Role::Prepare,

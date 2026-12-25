@@ -22,6 +22,7 @@ fn report_failure(role: &str, code: &str) {
 }
 
 fn main() {
+    futureox_design_foundation::panic_hook::install("desktop-backend");
     let dispatch = match multi_call::resolve(std::env::args_os(), Role::Backend) {
         Ok(dispatch) => dispatch,
         Err(_) => {
@@ -29,6 +30,7 @@ fn main() {
             std::process::exit(2);
         }
     };
+    futureox_design_foundation::panic_hook::install(dispatch.role.as_str());
     let result = match dispatch.role {
         Role::Backend => {
             futureox_design_desktop_backend::bin_entry::main_with_args(dispatch.rest.into_iter())

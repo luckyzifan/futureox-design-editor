@@ -2,7 +2,7 @@
 export const DIAGNOSTIC_LIMIT = 256
 export const DIAGNOSTIC_BYTES = 128 * 1024
 const components = new Set(['runtime', 'react', 'storage', 'workspace', 'import', 'export', 'render', 'automation', 'desktop'])
-const codes = new Set(['UNCAUGHT_ERROR', 'UNHANDLED_REJECTION', 'REACT_ERROR', 'PANEL_MODULE_LOAD_FAILED', 'STORAGE_ERROR', 'QUOTA_EXCEEDED', 'NETWORK_ERROR', 'TIMEOUT', 'ABORTED', 'INVALID_DATA', 'PERMISSION_DENIED', 'NOT_FOUND', 'OUT_OF_MEMORY', 'DEVICE_LOST', 'OPERATION_FAILED', 'PLUGIN_UI_LOAD_FAILED', 'PLUGIN_UI_NAVIGATION_BLOCKED', 'PLUGIN_UI_LOAD_TIMEOUT', 'PLUGIN_UI_TOO_LARGE', 'RENDERER_CRASHED', 'RENDERER_UNRESPONSIVE', 'GPU_CRASHED', 'UTILITY_CRASHED', 'NETWORK_CRASHED', 'SIDECAR_EXITED', 'CLOSE_TIMEOUT', 'SHUTDOWN_TIMEOUT', 'HOST_ERROR'])
+const codes = new Set(['UNCAUGHT_ERROR', 'UNHANDLED_REJECTION', 'REACT_ERROR', 'PANEL_MODULE_LOAD_FAILED', 'STORAGE_ERROR', 'QUOTA_EXCEEDED', 'NETWORK_ERROR', 'TIMEOUT', 'ABORTED', 'INVALID_DATA', 'PERMISSION_DENIED', 'NOT_FOUND', 'OUT_OF_MEMORY', 'DEVICE_LOST', 'OPERATION_FAILED', 'PLUGIN_UI_LOAD_FAILED', 'PLUGIN_UI_NAVIGATION_BLOCKED', 'PLUGIN_UI_LOAD_TIMEOUT', 'PLUGIN_UI_TOO_LARGE', 'RENDERER_CRASHED', 'RENDERER_UNRESPONSIVE', 'GPU_CRASHED', 'UTILITY_CRASHED', 'NETWORK_CRASHED', 'CHILD_PROCESS_GONE', 'SIDECAR_EXITED', 'PREPARATION_EXITED', 'NATIVE_RENDER_EXITED', 'WORKER_CRASHED', 'KERNEL_RESET_LOOP', 'CLOSE_TIMEOUT', 'SHUTDOWN_TIMEOUT', 'HOST_ERROR'])
 const count = value => Number.isSafeInteger(value) && value >= 0 ? Math.min(value, Number.MAX_SAFE_INTEGER - 1) : 0
 /** Intentional render supersession is not a user-visible error. Match the
  * same strict sentinel contract as the render-result classifier. */
@@ -43,6 +43,7 @@ export function normalizeDiagnosticSeverity(value) {
   return value === 'warn' || value === 'warning' ? 'warning' : 'error'
 }
 const requestIdPattern = /^diag-[a-f0-9]{16}-[0-9]{1,12}$/
+const DIAGNOSTIC_COUNT_MAX = 999_999
 export function sanitizeDiagnostic(value, now = Date.now()) {
   if (!value || typeof value !== 'object') return null
   const row = {
@@ -52,6 +53,7 @@ export function sanitizeDiagnostic(value, now = Date.now()) {
     code: codes.has(value.code) ? value.code : 'OPERATION_FAILED',
     requestId: requestIdPattern.test(value.requestId) ? value.requestId : undefined,
     ...(typeof value.operation === 'string' && /^[a-z][a-z0-9-]{0,63}$/.test(value.operation) ? { operation: value.operation } : {}),
+    ...(Number.isSafeInteger(value.count) && value.count >= 2 ? { count: Math.min(value.count, DIAGNOSTIC_COUNT_MAX) } : {}),
   }
   if (row.requestId === undefined) delete row.requestId
   return row
@@ -78,13 +80,21 @@ export function mergeDiagnosticStates(prior, incoming) {
   const base = prior ?? {schema:1, dropped:0, records:[]}
   const next = incoming ?? {schema:1, dropped:0, records:[]}
   if (next.records.length === 0 && next.dropped === 0) return {schema:1, dropped:0, records:[]}
-  const seen = new Set()
+  const byKey = new Map()
   let records = []
   for (const row of [...base.records, ...next.records]) {
     if (!row || typeof row !== 'object') continue
     const key = diagnosticRowKey(row)
-    if (seen.has(key)) continue
-    seen.add(key)
+    const existingIndex = byKey.get(key)
+    if (existingIndex !== undefined) {
+      const priorRow = records[existingIndex]
+      const mergedCount = Math.max(priorRow.count ?? 1, row.count ?? 1)
+      if (mergedCount > (priorRow.count ?? 1)) {
+        records[existingIndex] = { ...priorRow, count: Math.min(mergedCount, DIAGNOSTIC_COUNT_MAX) }
+      }
+      continue
+    }
+    byKey.set(key, records.length)
     records.push(row)
   }
   let dropped = count(Math.max(count(base.dropped), count(next.dropped)))
@@ -99,10 +109,22 @@ const TRANSIENT_STORAGE_CODES = new Set(['BUSY'])
 function diagnosticErrorCode(error) {
   try { return typeof error?.code === 'string' ? error.code : '' } catch { return '' }
 }
-export function createDiagnosticStore({adapter, now = Date.now, random = () => globalThis.crypto.getRandomValues(new Uint32Array(2)), delay = 250} = {}) {
+export function createDiagnosticStore({
+  adapter,
+  now = Date.now,
+  random = () => globalThis.crypto.getRandomValues(new Uint32Array(2)),
+  delay = 250,
+  dedupeWindowMs = 0,
+  coalesceAfter = 1,
+  coalesceWriteIntervalMs = 30_000,
+} = {}) {
   let records = [], dropped = 0, status = 'loading', timer, inFlight, dirty = false, loaded = false
   let sequence = 0, busyRetries = 0
+  let lastCoalesceKey = null, lastCoalesceTime = 0, streakCount = 0, lastCoalesceFlushAt = 0, pendingCoalesce = false
   const maxBusyRetries = 3
+  const dedupeMs = Number.isFinite(dedupeWindowMs) && dedupeWindowMs > 0 ? dedupeWindowMs : 0
+  const streakAllowance = Number.isSafeInteger(coalesceAfter) && coalesceAfter >= 1 ? coalesceAfter : 1
+  const writeThrottleMs = Number.isFinite(coalesceWriteIntervalMs) && coalesceWriteIntervalMs >= 0 ? coalesceWriteIntervalMs : 30_000
   const session = Array.from(random(), value => value.toString(16).padStart(8, '0')).join('').slice(0,16)
   const listeners = new Set()
   let snapshot = {records, dropped, status}
@@ -131,15 +153,18 @@ export function createDiagnosticStore({adapter, now = Date.now, random = () => g
   async function flush() {
     await ready
     if (timer) { clearTimeout(timer); timer = undefined }
-    if (inFlight) { await inFlight; if (dirty) return flush(); return }
+    if (inFlight) { await inFlight; if (dirty || pendingCoalesce) return flush(); return }
+    if (!dirty && pendingCoalesce) { dirty = true; pendingCoalesce = false }
     if (!dirty) return
     dirty = false
+    pendingCoalesce = false
     const data = serialize()
     inFlight = Promise.resolve().then(() => {
       if (!adapter) throw Object.assign(new Error('No storage'), { code: 'NO_STORAGE' })
       return adapter.write(data)
     }).then(() => {
       busyRetries = 0
+      lastCoalesceFlushAt = now()
       status = dirty ? 'pending' : 'saved'
     }).catch(error => {
       // The host owns these structured codes; never retain error messages.
@@ -168,12 +193,41 @@ export function createDiagnosticStore({adapter, now = Date.now, random = () => g
       const requestId = supplied ?? `diag-${session}-${++sequence}`
       const row = sanitizeDiagnostic({...value, time:value?.time ?? time, requestId}, time)
       if (!row) return undefined
-      records = [...records, row]; trim(); dirty = true; busyRetries = 0; status = 'pending'; notify(); schedule(); return requestId
+      if (dedupeMs > 0 && !supplied) {
+        const key = `${row.component}|${row.code}|${row.severity}|${row.operation ?? ''}`
+        const tail = records[records.length - 1]
+        if (tail && key === lastCoalesceKey && row.time >= lastCoalesceTime && row.time - lastCoalesceTime <= dedupeMs) {
+          streakCount += 1
+          lastCoalesceTime = row.time
+          if (streakCount > streakAllowance) {
+            const nextCount = Math.min((tail.count ?? 1) + 1, DIAGNOSTIC_COUNT_MAX)
+            records = [...records.slice(0, -1), { ...tail, count: nextCount }]
+            if (status !== 'host-disabled' && status !== 'session-only') {
+              if (row.time - lastCoalesceFlushAt >= writeThrottleMs) {
+                dirty = true; pendingCoalesce = false; busyRetries = 0; status = 'pending'; notify(); schedule()
+              } else {
+                pendingCoalesce = true; notify()
+              }
+            } else {
+              notify()
+            }
+            return undefined
+          }
+        } else {
+          lastCoalesceKey = key
+          lastCoalesceTime = row.time
+          streakCount = 1
+          lastCoalesceFlushAt = row.time
+        }
+      }
+      records = [...records, row]; trim(); dirty = true; pendingCoalesce = false; busyRetries = 0; status = 'pending'; notify(); schedule(); return requestId
     },
     snapshot: () => snapshot,
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener) },
     clear() {
-      records = []; dropped = 0; dirty = true; busyRetries = 0; status = 'pending'; notify(); schedule()
+      records = []; dropped = 0; dirty = true; pendingCoalesce = false; busyRetries = 0
+      lastCoalesceKey = null; lastCoalesceTime = 0; streakCount = 0; lastCoalesceFlushAt = 0
+      status = 'pending'; notify(); schedule()
     },
     exportJSON: () => JSON.stringify({schema:1, exportedAt:now(), dropped, records}, null, 2),
   }

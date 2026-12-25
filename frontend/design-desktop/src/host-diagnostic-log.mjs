@@ -16,10 +16,14 @@ export function createHostDiagnosticLog({
   session = randomUUID().replaceAll('-', '').slice(0, 16),
   canPush = () => false,
   push = () => {},
+  dedupeWindowMs = 0,
 } = {}) {
   let sequence = 0
   let tail = Promise.resolve()
   const active = enabled === true && typeof directory === 'string' && path.isAbsolute(directory) && adapter !== undefined
+  const dedupeMs = Number.isFinite(dedupeWindowMs) && dedupeWindowMs > 0 ? dedupeWindowMs : 0
+  let lastKey = null
+  let lastTime = 0
   const makeRow = input => {
     const time = now()
     const row = sanitizeDiagnostic({
@@ -67,6 +71,15 @@ export function createHostDiagnosticLog({
       if (!active) return undefined
       const row = makeRow(input)
       if (!row) return undefined
+      if (dedupeMs > 0) {
+        const key = `${row.component}|${row.code}|${row.severity}|${row.operation ?? ''}`
+        if (key === lastKey && row.time >= lastTime && row.time - lastTime <= dedupeMs) {
+          lastTime = row.time
+          return undefined
+        }
+        lastKey = key
+        lastTime = row.time
+      }
       if (!direct && canPush()) {
         try { push(row); return row } catch { /* fall through to durable merge */ }
       }

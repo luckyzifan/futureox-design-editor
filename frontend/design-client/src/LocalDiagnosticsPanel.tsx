@@ -4,7 +4,7 @@ import { desktopBridge, type DesktopBridge } from './desktop'
 import { AppSelect } from './AppSelect'
 import { useProfessionalDialogText } from './professional-dialog-messages'
 
-type DiagnosticDisplayRow = { time: number; severity: string; component: string; code: string; operation?: string }
+type DiagnosticDisplayRow = { time: number; severity: string; component: string; code: string; operation?: string; count?: number }
 type HostErrorRow = { time: number; severity: string; operation: string; suppressed: number }
 type HostLogState = { status: 'hidden' | 'loading' | 'ready' | 'host-disabled' | 'unavailable'; entries: HostErrorRow[]; dropped: number }
 
@@ -46,9 +46,18 @@ const codeZh: Readonly<Record<string, string>> = {
   PLUGIN_UI_LOAD_TIMEOUT: '插件界面加载超时',
   PLUGIN_UI_TOO_LARGE: '插件界面文件过大',
   RENDERER_CRASHED: '渲染进程崩溃',
+  RENDERER_UNRESPONSIVE: '渲染进程无响应',
   GPU_CRASHED: '图形进程崩溃',
   UTILITY_CRASHED: '辅助进程崩溃',
   NETWORK_CRASHED: '网络服务进程崩溃',
+  CHILD_PROCESS_GONE: '子进程异常退出',
+  SIDECAR_EXITED: '本地服务进程退出',
+  PREPARATION_EXITED: '文档准备进程退出',
+  NATIVE_RENDER_EXITED: '原生渲染进程退出',
+  WORKER_CRASHED: '后台工作线程异常',
+  KERNEL_RESET_LOOP: '渲染线程连续重置',
+  CLOSE_TIMEOUT: '窗口关闭超时',
+  SHUTDOWN_TIMEOUT: '应用退出超时',
   HOST_ERROR: '宿主机错误',
 }
 
@@ -247,7 +256,7 @@ export function LocalDiagnosticsPanel() {
     {visible.length > 0 ? <ol style={{ maxHeight: 220, overflow: 'auto', margin: 0, padding: '8px 12px 8px 28px', border: '1px solid var(--workspace-border)', borderRadius: 6, background: 'var(--workspace-field)', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 11 }}>{visible.map((row, index) => {
       const shown = diagnosticDisplay(row, locale)
       return <li key={`${row.requestId}-${index}`} style={{ paddingBlock: 3 }} data-code={row.code}>
-        <time dateTime={new Date(row.time).toISOString()}>{shown.time}</time> · <strong>{shown.severity}</strong> · {shown.component} · <span>{shown.code}</span>{row.operation && <span> · {row.operation}</span>} {row.requestId && <span style={{ color: 'var(--workspace-muted)', whiteSpace: 'nowrap' }}>({row.requestId})</span>}
+        <time dateTime={new Date(row.time).toISOString()}>{shown.time}</time> · <strong>{shown.severity}</strong> · {shown.component} · <span>{shown.code}</span>{row.count && row.count > 1 && <span> ×{row.count}</span>}{row.operation && <span> · {row.operation}</span>} {row.requestId && <span style={{ color: 'var(--workspace-muted)', whiteSpace: 'nowrap' }}>({row.requestId})</span>}
       </li>
     })}</ol> : <p className="settings-help">{records.length ? (en ? 'No records match these filters.' : '没有符合筛选条件的记录。') : tr('尚无已记录错误。')}</p>}
     <details className="dialog-details">

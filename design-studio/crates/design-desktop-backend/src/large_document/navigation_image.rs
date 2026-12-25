@@ -47,7 +47,11 @@ fn enqueue(work:Work,material:bool,budget:u64)->bool {
             let spawned=std::thread::Builder::new().name("source navigation image".into()).spawn(move||{
                 let mut work=work;
                 loop {
-                    if let Some(run)=work.run.take(){let _=std::panic::catch_unwind(std::panic::AssertUnwindSafe(run));}
+                    if let Some(run)=work.run.take(){
+                        if let Err(payload)=std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)){
+                            futureox_design_foundation::panic_hook::report_caught_panic("navigation-image", payload.as_ref());
+                        }
+                    }
                     drop(work);
                     let mut q=QUEUE.lock().unwrap_or_else(|e|e.into_inner());
                     let Some(next)=q.next.take() else {q.running_bytes=0;return};

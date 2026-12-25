@@ -1846,6 +1846,13 @@ export function kernelLayout(input: DesignDocument, previous?: DesignDocument, r
       return document
     }
   }
+  // An empty document has no nodes to resolve, even when it carries bundled
+  // design-system libraries (e.g. a fresh Sketch blank created on startup
+  // before the lazy layout font/WASM engine finishes loading, #6689).
+  if (!documentNodes.length && !document.animations?.length) {
+    releaseForeignComponentBase(document)
+    return document
+  }
   // Placement-only previews return above. Animation bytes are unchanged on
   // that path, so the full-document check stays on the fallback.
   if (document.animations?.length) {

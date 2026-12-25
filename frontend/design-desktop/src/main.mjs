@@ -30,7 +30,7 @@ import { createPetHost } from './pet/host.mjs'
 import { writeDiagnosticExport } from './diagnostic-file.mjs'
 import { exportJsonWithConfirmation } from './diagnostic-export.mjs'
 import { HOST_ERROR_LOG_DIRECTORY, configureHostErrorLog, hostErrorLogEnabled, readHostErrorLogSnapshot, writeHostErrorLogExport } from './host-error-log.mjs'
-import { CLOSE_SAVE_TIMEOUT_MS, armForceExitWatchdog, attachWindowLifecycleWatchdog, classifyHostErrorCode, createChildProcessGoneHandler, createLifecycleLogger, runShutdownStages } from './lifecycle-watchdog.mjs'
+import { CLOSE_SAVE_TIMEOUT_MS, armForceExitWatchdog, attachPeerParentDisconnectGuard, attachWindowLifecycleWatchdog, classifyHostErrorCode, configureLocalCrashReporter, createChildProcessGoneHandler, createHostSubprocessDiagnostics, createLifecycleLogger, createSecondaryRendererGoneReporter, installSignalTerminationHandler, runShutdownStages } from './lifecycle-watchdog.mjs'
 import { normalizeDiagnosticSeverity } from './diagnostic-store.mjs'
 import { createHostDiagnosticLog } from './host-diagnostic-log.mjs'
 import { forwardNativeEditorShortcut, isMappedFigmaKeyboardLayout, isNativeShortcutCombo } from './keyboard-shortcuts.mjs'
@@ -57,7 +57,7 @@ import { createHostMessageBox } from './dialog-box.mjs'
 import { registerHostFilePicker } from './host-file-picker.mjs'
 import { createOpenFileDialogHandler } from './open-file-dialog.mjs'
 import { portableSourceKey } from './portable-source-key.mjs'
-import { app, BrowserWindow, WebContentsView, dialog, ipcMain, Menu, nativeTheme, protocol, session, clipboard, desktopCapturer, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage, shell, utilityProcess } from 'electron'
+import { app, BrowserWindow, WebContentsView, crashReporter, dialog, ipcMain, Menu, nativeTheme, protocol, session, clipboard, desktopCapturer, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage, shell, utilityProcess } from 'electron'
 import path from 'node:path'
 import { constants as fsConstants, existsSync, mkdtempSync, realpathSync, statSync, watch } from 'node:fs'
 import { spawn } from 'node:child_process'
@@ -105,36 +105,14 @@ import { createPowerHost } from './power-policy.mjs'
 import { startDesktopMemoryGovernor, selectMemoryGovernorPolicy } from './memory-policy.mjs'
 import { DesktopTransferBudget } from './transfer-budget.mjs'
 import { rendererJsFlags, selectRendererMaxOldSpaceMb } from './renderer-memory-policy.mjs'
-import {
-  applyWindowsShaderCacheFeatures,
-  gpuPreferenceSwitches,
-  selectGpuColdStartFallbackMs, selectGpuColdStartHoldMs,
-  selectGpuColdStartPrograms, selectGpuColdStartReference,
-  selectGpuPreference,
-  selectLinuxNoHardwareGpuFallback,
-  selectNativeRenderTimeoutMs,
-} from './gpu-preference.mjs'
+import { applyWindowsShaderCacheFeatures, gpuPreferenceSwitches, selectGpuColdStartFallbackMs, selectGpuColdStartHoldMs, selectGpuColdStartPrograms, selectGpuColdStartReference, selectGpuPreference, selectLinuxNoHardwareGpuFallback, selectNativeRenderTimeoutMs } from './gpu-preference.mjs'
 import { displayCapabilityArguments, displayFrequencyArgument, displayProbeArguments, selectDisplayDither, selectHdrDisplay, selectImageAtlas, selectImageMips, selectWindowDisplay, watchWindowDisplayFrequency } from './display-policy.mjs'; import { RecoverySlots } from './recovery-slots.mjs'; import { prototypeRenderPolicyArguments } from './prototype-launch-arguments.mjs'
-import { probeHostDisplay } from './display-probe.mjs'
-import { selectTileFrameBudgetMs } from './tile-frame-budget.mjs'
-import { hostRustKernelFlagArguments, selectHostRustKernelFlags } from './render-host-flags.mjs'
-import sketchPrototypeMenu from './sketch-prototype-menu.json' with { type: 'json' }
-import { createPrototypeWindow } from './prototype-window.mjs'
-import { createAssistantWindow } from './assistant-window.mjs'
-let interfaceLocale = detectSystemLocale(app)
-const fileDialog = createLinuxDialogFacade({
-  dialog,
-  BrowserWindow,
-  WebContentsView,
-  session,
-  ipcMain,
-  nativeTheme,
-  getLocale: () => interfaceLocale,
-  getHomeDir: () => { try { return app.getPath('home') } catch { return homedir() } },
-})
-const appMessageDialog = createAppMessageDialog({
-  BrowserWindow, ipcMain, nativeTheme, getLocale: () => interfaceLocale,
-})
+import { probeHostDisplay } from './display-probe.mjs'; import { selectTileFrameBudgetMs } from './tile-frame-budget.mjs'; import { hostRustKernelFlagArguments, selectHostRustKernelFlags } from './render-host-flags.mjs'
+import sketchPrototypeMenu from './sketch-prototype-menu.json' with { type: 'json' }; import { createPrototypeWindow } from './prototype-window.mjs'; import { createAssistantWindow } from './assistant-window.mjs'
+let interfaceLocale = detectSystemLocale(app), reportSecondaryRendererGone = () => {}
+const onSecondaryRendererGone = (kind, details) => reportSecondaryRendererGone(kind, details)
+const fileDialog = createLinuxDialogFacade({ dialog, BrowserWindow, WebContentsView, session, ipcMain, nativeTheme, onRendererGone: onSecondaryRendererGone, getLocale: () => interfaceLocale, getHomeDir: () => { try { return app.getPath('home') } catch { return homedir() } } })
+const appMessageDialog = createAppMessageDialog({ BrowserWindow, ipcMain, nativeTheme, onRendererGone: onSecondaryRendererGone, getLocale: () => interfaceLocale })
 const hostMessageBox = createHostMessageBox({ appDialog: appMessageDialog, dialog })
 let explicitInterfaceLocale = false
 let localeStateWrites = Promise.resolve()
@@ -366,17 +344,19 @@ let rendererReady = false
 const diagnosticsProfileRoot = peerProfilePath && sharedProfileRoot === peerProfilePath ? primaryUserData : sharedProfileRoot
 const hostDiagnosticEnabled = hostErrorLogEnabled(process.env)
 const hostDiagnostic = createHostDiagnosticLog({
-  enabled: hostDiagnosticEnabled,
-  directory: path.join(diagnosticsProfileRoot, 'diagnostics'),
+  enabled: hostDiagnosticEnabled, directory: path.join(diagnosticsProfileRoot, 'diagnostics'), dedupeWindowMs: 30_000,
   canPush: () => Boolean(window && !window.isDestroyed?.() && rendererReady),
   push: row => { window.webContents?.send?.('design-desktop:diagnostics-record', row) },
 })
 const hostErrors = configureHostErrorLog({
-  enabled: hostDiagnosticEnabled,
-  directory: path.join(diagnosticsProfileRoot, HOST_ERROR_LOG_DIRECTORY),
+  enabled: hostDiagnosticEnabled, directory: path.join(diagnosticsProfileRoot, HOST_ERROR_LOG_DIRECTORY),
   onRecord: row => hostDiagnostic.record({ time: row.time, severity: normalizeDiagnosticSeverity(row.severity), component: 'desktop', code: 'HOST_ERROR', operation: row.operation }),
 })
 const lifecycleLog = createLifecycleLogger()
+configureLocalCrashReporter({ crashReporter, app, env: process.env, crashesDirectory: path.join(diagnosticsProfileRoot, 'crash-dumps'), log: lifecycleLog })
+const isShuttingDownHost = () => ({ quitRequested, permitClose: !!shutdownPromise || permitClose })
+reportSecondaryRendererGone = createSecondaryRendererGoneReporter({ lifecycleLog, hostDiagnostic, isShuttingDown: isShuttingDownHost })
+const subprocessDiag = createHostSubprocessDiagnostics({ lifecycleLog, hostDiagnostic, isShuttingDown: isShuttingDownHost })
 if (!desktopProfile && peerWindowId === undefined) {
   // 3917bba91 renamed the app (Forma* → futureox-desgin*), which re-homes every
   // durable store under the new productName. Carry the old profile's catalog,
@@ -445,7 +425,7 @@ const executable = path.join(
 let smokeProtocolFailures = 0
 let backend
 let backendEpoch = 0
-const sqliteCodec = createWorkspaceSqliteCodec()
+const sqliteCodec = createWorkspaceSqliteCodec({ onWorkerFailure: subprocessDiag.onSqliteWorkerFailure })
 let pendingWorkspaceRoot
 async function checkWorkspaceBackend(candidate, signal) {
   const cancelled = () => Object.assign(new Error('Workspace check cancelled'), { code: 'WORKSPACE_PROBE_CANCELLED' })
@@ -488,13 +468,7 @@ async function spawnRawSessionBackend({ recoveryDir, catalogDb, workspaceDb }) {
   }
   backendEpoch += 1
   const sidecar = new Sidecar(executable, recoveryDir, { catalogDb, workspaceDb, pluginStorageDb, sqliteCodec, transferBudget, startupTimeoutMs: 150_000 })
-  sidecar.on?.('unavailable', (error) => {
-    backendEpoch += 1
-    if (!quitRequested && !shutdownPromise) {
-      lifecycleLog('sidecar-unavailable', { code: classifyHostErrorCode(error) })
-      hostDiagnostic.record({ component: 'desktop', code: 'SIDECAR_EXITED', severity: 'error' })
-    }
-  })
+  sidecar.on?.('unavailable', (error) => { backendEpoch += 1; subprocessDiag.onSidecarUnavailable(error) })
   return sidecar
 }
 async function createSessionBackend(config) {
@@ -1098,11 +1072,11 @@ register('set-interface-locale', async value => {
   return { status: 'ok' }
 }, false)
 const prototypeWindow = createPrototypeWindow({
-  session, BrowserWindow, ipcMain, shell, nativeTheme, getWindow: () => window, isSketch: () => interfaceMode === 'sketch',
+  session, BrowserWindow, ipcMain, shell, nativeTheme, getWindow: () => window, isSketch: () => interfaceMode === 'sketch', onRendererGone: onSecondaryRendererGone,
   root: rendererRoot, preload: path.join(here, 'prototype-preload.cjs'), mime: MIME, renderPolicyArguments: () => prototypeRenderPolicyArguments({ window, screen, cpuOnly, gpuPreference, hdrDisplay, imageMips, imageAtlas, displayDither, hostRustKernelFlags, displayProbe, gpuWorkingBudgetMiB, gpuBudgetMaxMiB, cpuTileWorkers: desktopMemoryPolicy.cpuTileWorkers }),
 })
 const assistantWindow = createAssistantWindow({
-  session, BrowserWindow, ipcMain, getWindow: () => window, root: rendererRoot, nativeTheme,
+  session, BrowserWindow, ipcMain, getWindow: () => window, root: rendererRoot, nativeTheme, onRendererGone: onSecondaryRendererGone,
   preload: path.join(here, 'assistant-preload.cjs'), mime: MIME,
 })
 register('assistant-open', value => assistantWindow.open(value), false)
@@ -1549,23 +1523,17 @@ register('renderer-ready', (locale) => {
 // for real GPU frames and the E6 four-bucket memory ledger. The renderer's
 // default WASM worker path is unaffected.
 const closeNativeRender = registerNativeRender(ipcMain, {
-  transferBudget,
-  resourcesRoot: app.isPackaged ? process.resourcesPath : assets,
+  transferBudget, resourcesRoot: app.isPackaged ? process.resourcesPath : assets,
   cpuOnly,
-  timeoutMs: nativeRenderTimeoutMs,
-  gpuPreference,
-  get gpuWorkingBudgetMiB() { return gpuWorkingBudgetMiB },
-  pipelineCacheDir: path.join(app.getPath('userData'), 'gpu-pipeline-cache'),
-  assertSender: (event) => assertSender(event, window),
+  timeoutMs: nativeRenderTimeoutMs, gpuPreference,
+  get gpuWorkingBudgetMiB() { return gpuWorkingBudgetMiB }, pipelineCacheDir: path.join(app.getPath('userData'), 'gpu-pipeline-cache'),
+  assertSender: (event) => assertSender(event, window), onDiagnostic: subprocessDiag.onNativeRenderExited,
 })
 const closeNativePreparation = registerNativePreparation(ipcMain, {
-  transferBudget,
-  resourcesRoot: app.isPackaged ? process.resourcesPath : assets,
-  assertSender: event => assertSender(event, window),
+  transferBudget, resourcesRoot: app.isPackaged ? process.resourcesPath : assets, assertSender: event => assertSender(event, window),
   resolveSourceSnapshot: (token, senderId) => largeDocuments.resolveCanvasSnapshot(token, senderId),
   sourceBitmaps: senderId=>largeDocuments.bitmapGrant(senderId,workspaceRoots.config(workspaceRoots.current).recoveryDir),
-  utilityProcess,
-  isPackaged: app.isPackaged,
+  utilityProcess, isPackaged: app.isPackaged, onDiagnostic: subprocessDiag.onPreparationExited,
 })
 registerVideoEncode(ipcMain, {
   packaged: () => app.isPackaged,
@@ -1699,7 +1667,18 @@ if (peerWindowId !== undefined && process.connected) {
     }
   })
 }
-function finishApprovedClose() { if (parentQuitRequestId) { peerQuitReadyRequestId = parentQuitRequestId; sendPeerLifecycleMessage(process, 'quit-ready', parentQuitRequestId); return } permitClose = true; window.close() }
+let disposePeerDisconnectGuard = () => {}
+if (peerWindowId !== undefined && process.connected) {
+  disposePeerDisconnectGuard = attachPeerParentDisconnectGuard(process, {
+    lifecycleLog, isShuttingDown: () => shutdownComplete || !!shutdownPromise || permitClose || quitRequested,
+    isDirty: () => dirty, isIsolated: () => process.env.FORMA_LOCAL_ISOLATED === '1',
+    isWindowHiddenOrUnready: () => !rendererReady || !window || window.isDestroyed() || window.isVisible?.() === false,
+    workspaceStorageExists: () => { try { const cfg = workspaceRoots.current ? workspaceRoots.config(workspaceRoots.current) : null; return existsSync(workspaceRoot) && (!cfg?.workspaceDb || existsSync(cfg.workspaceDb)) } catch { return false } },
+    onResetParentCoordination: () => { const hadQuit = parentQuitRequestId !== null; parentQuitRequestId = null; peerQuitReadyRequestId = null; pendingParentMergeId = null; approvedMergeRequestId = null; mergeCommitRequestId = null; return hadQuit },
+    onTriggerExit: (reason) => { quitRequested = true; if (reason !== 'clean-peer' || !dirty) permitClose = true; if (window && !window.isDestroyed()) window.close(); else void shutdown(); armForceExitWatchdog(app, { log: lifecycleLog }) },
+  })
+}
+function finishApprovedClose() { if (parentQuitRequestId && !signalTermination.isTerminating()) { peerQuitReadyRequestId = parentQuitRequestId; sendPeerLifecycleMessage(process, 'quit-ready', parentQuitRequestId); return } permitClose = true; window.close() }
 register('merge-response', value => {
   if (peerWindowId === undefined) return { accepted: false }
   const answer = record(value, ['requestId', 'ok', 'documents'])
@@ -1778,7 +1757,7 @@ register('live-new-window',async value=>{
     if (closePending || closeFinalizing || pendingWorkspaceRoot || quitRequested) throw Object.assign(new Error('Closing'), { code: 'BUSY' })
     try { await session.fromPartition('persist:forma-desktop')?.flushStorageData?.() } catch { /* Best-effort preference flush before seeding peer profile. */ }
     const id=randomUUID(),child=spawn(process.execPath,localWindowLaunchArguments({packaged:app.isPackaged,appPath:app.getAppPath(),peerId:id,cpuOnly,hdrDisplay,displayDither,imageMips,imageAtlas}),{
-      detached:true,stdio:['ignore','ignore','ignore','ipc'],env:windowsDocumentChildEnvironment({...process.env,FORMA_LOCAL_WORKSPACE_ROOT:workspaceRoot,FORMA_LOCAL_PRIMARY_PROFILE:sharedProfileRoot,FORMA_LOCAL_DOCUMENT_ID:request.id,...(source?{FORMA_LOCAL_SOURCE_BINDING:encodeInitialSourceBinding(source)}:{})}),
+      detached:true,stdio:['ignore','ignore','ignore','ipc'],env:windowsDocumentChildEnvironment({...process.env,FORMA_LOCAL_WORKSPACE_ROOT:workspaceRoot,FORMA_LOCAL_PRIMARY_PROFILE:sharedProfileRoot,FORMA_LOCAL_DOCUMENT_ID:request.id,...(desktopProfile?{FORMA_LOCAL_ISOLATED:'1'}:{}),...(source?{FORMA_LOCAL_SOURCE_BINDING:encodeInitialSourceBinding(source)}:{})}),
     })
     // Track before waiting for spawn; a simultaneous native close cannot overlook it.
     localChildren.add(child)
@@ -2601,6 +2580,7 @@ async function closeFallback(expectedRequestId = closeRequestId, trigger = 'watc
   if (!closePending || closeFinalizing || closeAcknowledgedState || closeRequestId !== expectedRequestId || !window || window.isDestroyed()) return
   lifecycleLog('close-fallback', { reason: trigger, dirty, quitRequested })
   hostDiagnostic.record({ component: 'desktop', code: 'CLOSE_TIMEOUT', severity: 'error' }, { direct: true })
+  if (signalTermination.isTerminating()) { closePending = false; closeAcknowledgedState = null; finishApprovedClose(); return }
   const requestId = closeRequestId
   const requestWindow = window
   // A renderer that failed to load/crashed cannot approve discarding work implicitly.
@@ -3077,6 +3057,18 @@ async function buildWindow() {
   return window
 }
 
+const signalTermination = installSignalTerminationHandler(process, app, {
+  lifecycleLog, isClosePending: () => closePending, isDirty: () => dirty, isQuitRequested: () => quitRequested,
+  onGracefulQuit: () => {
+    if (shutdownComplete) { app.quit(); return }
+    quitRequested = true; clearTimeout(closeTimer); closeTimer = undefined
+    if (!dirty || !rendererReady || closePending) { permitClose = true; if (window && !window.isDestroyed()) window.close(); else void shutdown(); return }
+    if (window && !window.isDestroyed()) window.close()
+    else if (windowOpening) void windowOpening.then(() => { permitClose = true; if (window && !window.isDestroyed()) window.close(); else void shutdown() }, () => shutdown())
+    else void shutdown()
+  },
+  onForceExit: () => { try { backend?.child?.kill?.('SIGTERM') } catch {} if (peerProfilePath) cleanupLocalWindowProfile(workspaceRoot, peerProfilePath) },
+})
 // Chromium's ProcessSingleton aborts on socket(AF_UNIX) EPERM before the window
 // opens, so probe AF_UNIX first and run without the lock where the host refuses it.
 const singleInstanceTransport = process.platform === 'linux' ? await probeUnixDomainSocket({ platform: process.platform }) : { available: true }
@@ -3256,6 +3248,7 @@ let activePluginLoadPromise
 async function shutdown() {
   if (!shutdownPromise)
     shutdownPromise = (async () => {
+      disposePeerDisconnectGuard()
       const stageOpts = { log: lifecycleLog, onTimeout: () => hostDiagnostic.record({ component: 'desktop', code: 'SHUTDOWN_TIMEOUT', severity: 'error' }, { direct: true }) }
       let backendStopped = true
       await runShutdownStages([

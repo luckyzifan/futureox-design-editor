@@ -50,7 +50,7 @@ function bundled(url) {
     /^\/assets\/[A-Za-z0-9_.-]+\.(js|css|wasm|woff2?|ttf|png|svg)$/.test(pathname)
 }
 
-export function createPrototypeWindow({ session, BrowserWindow, ipcMain, shell, nativeTheme, getWindow, isSketch, root, preload, mime, platform = process.platform, renderPolicyArguments }) {
+export function createPrototypeWindow({ session, BrowserWindow, ipcMain, shell, nativeTheme, getWindow, isSketch, root, preload, mime, platform = process.platform, renderPolicyArguments, onRendererGone }) {
   let active, partition
   function launchArguments() {
     const value = typeof renderPolicyArguments === 'function' ? renderPolicyArguments() : renderPolicyArguments
@@ -206,7 +206,7 @@ export function createPrototypeWindow({ session, BrowserWindow, ipcMain, shell, 
     for (const name of ['will-navigate', 'will-frame-navigate', 'will-redirect', 'will-attach-webview'])
       contents.on(name, event => event.preventDefault())
     child.on('closed', () => { if (active === state) close(state.owner) })
-    contents.on('render-process-gone', () => { if (active === state) close(state.owner) })
+    contents.on('render-process-gone', (_event, details) => { onRendererGone?.('prototype-window', details); if (active === state) close(state.owner) })
     try {
       await child.loadURL(previewUrl)
       if (state !== active) return { status: 'cancelled' }
