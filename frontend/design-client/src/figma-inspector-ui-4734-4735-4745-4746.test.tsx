@@ -345,8 +345,10 @@ describe('#4745 blocked Fill color-swatch feedback flushes, clears and wraps', (
     unregister()
   })
 
-  test('Inspector opacity draft blocks the fill swatch, then Escape cancels the draft and clears the alert', async () => {
+  test('Inspector invalid opacity draft reverts on swatch focus and opens the fill picker without mutation', async () => {
     const { ed } = colorFixture()
+    const before = ed.authoredDocument
+    const version = ed.state.version
     const view = await render(
       <PendingEditContext.Provider value={ed}><Inspector editor={ed} /></PendingEditContext.Provider>,
     )
@@ -359,17 +361,16 @@ describe('#4745 blocked Fill color-swatch feedback flushes, clears and wraps', (
       opacity.dispatchEvent(new Event('input', { bubbles: true }))
     })
     const swatch = view.querySelector<HTMLButtonElement>('[data-property-section="fill"] .color-swatch-trigger')!
-    await act(async () => { swatch.focus(); swatch.click() })
-    expect(document.body.querySelector('.color-input-alert')?.textContent)
-      .toContain('Finish the current operation first')
     expect(opacity.value).toBe('250')
-
-    await act(async () => {
-      opacity.focus()
-      opacity.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
-    })
+    await act(async () => { swatch.focus() })
     expect(opacity.value).toBe('100')
+    expect(ed.authoredDocument).toEqual(before)
+    expect(ed.state.version).toBe(version)
+    await act(async () => { swatch.click() })
+    expect(document.body.querySelector('.property-color-popover')).not.toBeNull()
     expect(document.body.querySelector('.color-input-alert')).toBeNull()
+    await act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) })
+    expect(ed.authoredDocument).toEqual(before)
   })
 
   test('a valid pending edit is committed before opening the fill color picker', async () => {
