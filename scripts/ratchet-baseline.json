@@ -20,7 +20,7 @@
     "design-studio/crates/design-kernel/src/scene.rs": 4183,
     "design-studio/crates/design-kernel/src/wasm.rs": 3676,
     "frontend/design-client/src/App.tsx": 4225,
-    "frontend/design-client/src/Canvas.tsx": 6964,
+    "frontend/design-client/src/Canvas.tsx": 6962,
     "frontend/design-client/src/engine.ts": 5072,
     "frontend/design-client/src/kernel/ProgressiveSurface.tsx": 4788,
     "frontend/design-client/src/kernel/gpu/renderer.ts": 8666,
@@ -30,11 +30,11 @@
     "frontend/design-desktop/src/main.mjs": 3287
   },
   "counts": {
-    "client-inline-locale-branch": 970,
+    "client-inline-locale-branch": 969,
     "host-inline-locale-branch": 14,
     "client-raw-kernel-binding-import": 65,
     "client-notify-without-status": 264,
-    "client-non-null-assertion": 2122,
+    "client-non-null-assertion": 2092,
     "client-empty-catch": 249,
     "client-quoted-kernel-error-code": 0,
     "test-vi-stub-global": 2057,
