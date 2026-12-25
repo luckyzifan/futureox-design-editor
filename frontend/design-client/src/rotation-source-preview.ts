@@ -10,6 +10,7 @@ import { clampRotationHintPosition, elementMatrix, followCamera, formatRotationH
 import { uniformCropColor } from './group-drag-preview'
 import { retainedCaptureGeometry } from './retained-board-capture'
 import { SELECTION_BLUE, SELECTION_MEMBER_STROKE_PX, SELECTION_UNION_STROKE_PX, SIZE_PILL_TEXT } from './selection-blue'
+import { selectionMemberCorners } from './selection-outline'
 import { selectionSizePillLayout } from './selection-size-label'
 import { sourceBitmap } from './source-bitmap'
 import { flatRects } from './canvas-smart-guides'
@@ -1050,6 +1051,19 @@ export type RotationCompositeLayer = GestureFollowLayer & {
   readonly composite: true
   readonly spriteCount: number
   canPlace(matrix: Matrix): boolean
+}
+
+export function rotationCompositeMemberCorners(
+  source: DesignDocument, ids: readonly string[], listed: readonly SceneEntry[],
+  useListed: boolean, currentById: ReadonlyMap<string, SceneEntry>,
+): Point[][] | undefined {
+  if (ids.length < 2) return undefined
+  const byId = useListed ? new Map(listed.map(entry => [entry.id, entry])) : currentById
+  return ids.flatMap(id => {
+    const entry = byId.get(id)
+    const corners = entry ? selectionMemberCorners(source, id, entry.matrix) : null
+    return corners ? [corners] : []
+  })
 }
 
 export function isRotationCompositeLayer(layer: GestureFollowLayer | null | undefined): layer is RotationCompositeLayer {

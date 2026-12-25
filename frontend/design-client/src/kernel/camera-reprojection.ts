@@ -102,7 +102,7 @@ export class CameraReprojection {
   readonly history: NavigationBacking
   constructor(private canvas: HTMLCanvasElement, private host: HTMLElement,private zoomSettled?:()=>void) { this.history = new NavigationBacking(host) }
 
-  update(backing: ResidentAcknowledgement | undefined, view: CanvasCamera, width: number, height: number, allowed: boolean, bounds?: ScreenRect, hasUnderlay=false, commandCamera=false, gapBackground?: string) {
+  update(backing: ResidentAcknowledgement | undefined, view: CanvasCamera, width: number, height: number, allowed: boolean, bounds?: ScreenRect, hasUnderlay=false, commandCamera=false, gapBackground?: string, fallbackDpr?: number) {
     const sameSize = width === this.width && height === this.height
     if(!allowed||!backing||!sameSize){this.cancelZoomJumpTask?.();this.cancelZoomJumpTask=undefined;clearTimeout(this.zoomTimer);clearTimeout(this.zoomHold);this.zoomTimer=this.zoomHold=undefined;this.zooming=false;this.zoom=undefined}
     this.width = width
@@ -199,7 +199,7 @@ export class CameraReprojection {
     const placed = !!transform
     const shown = active ? view : backing?.view || view
     const canvasSize = rasterCanvasCssSize(active && backing ? backing.width : width,
-      active && backing ? backing.height : height, backing?.dpr ?? 1)
+      active && backing ? backing.height : height, backing?.dpr ?? fallbackDpr ?? 1)
     const wantWidth = `${canvasSize.width}px`
     const wantHeight = `${canvasSize.height}px`
     if (this.canvas.style.width !== wantWidth) this.canvas.style.width = wantWidth
@@ -316,6 +316,16 @@ export class CameraReprojection {
     this.stagePose = shown && scale > 0 && scale <= 16 && style.transform
       ? { x: shown.x, y: shown.y, scale, css: style.transform }
       : undefined
+  }
+  clearStageTransform() {
+    let stage = this.cachedStage
+    if (!stage || !stage.isConnected) {
+      const found = this.canvas.closest('[data-testid="canvas"]')?.querySelector('svg.stage')
+      stage = found && 'style' in found ? (found as SVGSVGElement) : null
+      this.cachedStage = stage
+    }
+    if (stage && stage.style.transform !== '') stage.style.transform = ''
+    this.stagePose = undefined
   }
   dispose() { this.pose = undefined; this.width = undefined; this.height = undefined; this.cachedStage = null; this.history.dispose(); this.cancelZoomJumpTask?.(); this.cancelZoomJumpTask = undefined; clearTimeout(this.zoomTimer);clearTimeout(this.zoomHold);this.zoomTimer=this.zoomHold=undefined;this.zooming=false;this.displayedView=undefined;this.heldRequest=undefined;this.heldOutward=false;this.heldCommandJump=false;this.displayedBacking=undefined;this.lastRawGapBackground=undefined;this.lastValidGapColor='#f5f5f5';this.gaps.forEach(gap => gap?.remove()); this.gaps = []; this.gapBoxes = []; this.gapColors = []; this.canvas.style.transform = ''; this.canvas.style.visibility = ''; this.canvas.style.imageRendering = ''; this.syncStageTransform() }
 }

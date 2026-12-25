@@ -1,6 +1,7 @@
 import { ChevronRight, Component as ComponentIcon, Folder, LogIn } from 'lucide-react'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react'
 import { ActionContextMenu } from './ActionContextMenu'
+import { deferBlurForEditableContextMenu } from './EditableContextMenuHost'
 import { shortcutTargetOwnsKeyboard } from './editor-shortcuts'
 import type { Editor } from './engine'
 import type { DesignDocument } from './model'
@@ -634,7 +635,7 @@ export function SketchAssetBrowser({
                 </button>
               )}
               {path && path === renaming ? (
-                <div onBlur={() => setRenaming(undefined)}>
+                <div onBlur={event => { if (!deferBlurForEditableContextMenu(event, () => setRenaming(undefined))) setRenaming(undefined) }}>
                   <AssetField
                     field={folderName}
                     label={t('编组名称', 'Group name')}

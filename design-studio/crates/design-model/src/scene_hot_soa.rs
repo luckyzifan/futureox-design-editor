@@ -730,6 +730,11 @@ impl TwoLevelLbvh {
         }
     }
 
+    /// Read-only cluster view for geometry queries and WASM bounds publication.
+    pub fn clusters(&self) -> &[ArtboardClusterBlas] {
+        &self.clusters
+    }
+
     /// `O(1)` rigid artboard translation update in Top-Level Acceleration Structure
     /// without touching or rebuilding the cluster's Bottom-Level `FlatLbvh`.
     pub fn translate_cluster(&mut self, root_id: NodeId, dx: f64, dy: f64) -> Result<(), String> {

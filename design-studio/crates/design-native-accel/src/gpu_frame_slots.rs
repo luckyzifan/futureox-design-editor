@@ -223,6 +223,10 @@ mod linux_imp {
             Ok(Self { handle })
         }
 
+        pub(crate) fn surface_slot(&self) -> *const c_void {
+            self.handle.as_ptr()
+        }
+
         #[inline]
         pub fn raw_fd(&self) -> i32 {
             // SAFETY: `self.handle` is a live owned dma-buf slot.

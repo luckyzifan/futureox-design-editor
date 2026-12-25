@@ -427,14 +427,7 @@ impl Document {
                 .filter_map(|id| self.nodes.get(id).map(|node| (id, node))),
             !self.raster_assets_identical(before),
         )?;
-        let (mut any_spatial, mut any_repeat) = (false, false);
-        for n in self.nodes.values() {
-            any_spatial |= n.spatial.is_some();
-            any_repeat |= n.repeat.is_some();
-            if any_spatial && any_repeat {
-                break;
-            }
-        }
+        let (any_spatial, any_repeat) = self.nodes.has_spatial_and_repeat();
         if any_spatial {
             crate::spatial::validate_projections(self)?;
         }
@@ -540,11 +533,15 @@ impl Document {
         };
         let raw_effect = raw_paint;
         let raw_paints = |value: &serde_json::Value| {
-            value.as_array().is_some_and(|items| items.iter().any(raw_paint))
+            value
+                .as_array()
+                .is_some_and(|items| items.iter().any(raw_paint))
         };
         let raw_strokes = |value: &serde_json::Value| {
             value.as_array().is_some_and(|items| {
-                items.iter().any(|item| item.get("paint").is_some_and(raw_paint))
+                items
+                    .iter()
+                    .any(|item| item.get("paint").is_some_and(raw_paint))
             })
         };
         let raw_effects = |value: &serde_json::Value| {
@@ -558,8 +555,14 @@ impl Document {
         self.nodes.values().any(|node| {
             node.code_layer.is_some()
                 || node.fills.iter().any(paint_marked)
-                || node.strokes.iter().any(|stroke| paint_marked(&stroke.paint))
-                || node.effects.iter().any(|effect| effect.kind == "shader" || effect.shader.is_some())
+                || node
+                    .strokes
+                    .iter()
+                    .any(|stroke| paint_marked(&stroke.paint))
+                || node
+                    .effects
+                    .iter()
+                    .any(|effect| effect.kind == "shader" || effect.shader.is_some())
                 || node.instance.as_ref().is_some_and(|instance| {
                     instance.overrides.values().any(|fields| {
                         fields.get("codeLayer").is_some_and(|v| !v.is_null())
@@ -574,16 +577,33 @@ impl Document {
                     || raw_effect(&style.value)
                     || raw_paints(&style.value)
                     || raw_effects(&style.value)
-                    || style.strokes.iter().any(|stroke| paint_marked(&stroke.paint))
-                    || style.effects.iter().any(|effect| {
-                        effect.kind == "shader" || effect.shader.is_some()
-                    })
+                    || style
+                        .strokes
+                        .iter()
+                        .any(|stroke| paint_marked(&stroke.paint))
+                    || style
+                        .effects
+                        .iter()
+                        .any(|effect| effect.kind == "shader" || effect.shader.is_some())
             })
-        }) || self.animations.iter().flat_map(|clip| &clip.tracks).flat_map(|track| &track.keyframes).any(|keyframe| {
-            keyframe.value.fills.iter().any(paint_marked)
-                || keyframe.value.strokes.iter().any(|stroke| paint_marked(&stroke.paint))
-                || keyframe.value.effects.iter().any(|effect| effect.kind == "shader" || effect.shader.is_some())
-        })
+        }) || self
+            .animations
+            .iter()
+            .flat_map(|clip| &clip.tracks)
+            .flat_map(|track| &track.keyframes)
+            .any(|keyframe| {
+                keyframe.value.fills.iter().any(paint_marked)
+                    || keyframe
+                        .value
+                        .strokes
+                        .iter()
+                        .any(|stroke| paint_marked(&stroke.paint))
+                    || keyframe
+                        .value
+                        .effects
+                        .iter()
+                        .any(|effect| effect.kind == "shader" || effect.shader.is_some())
+            })
     }
 
     fn validate_schema_gates_head(&self) -> Result<(), String> {
@@ -1371,7 +1391,10 @@ impl Effect {
             return Err("Invalid texture parameters".into());
         }
         if (self.kind == "shader") != self.shader.is_some()
-            || self.shader.as_deref().is_some_and(|s| s.validate().is_err())
+            || self
+                .shader
+                .as_deref()
+                .is_some_and(|s| s.validate().is_err())
             || (self.kind == "shader"
                 && (self.glass.is_some()
                     || self.texture.is_some()

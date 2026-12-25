@@ -1,4 +1,5 @@
 import { ownsCanvasTextEntry } from './canvas-text-entry-owner'
+import { deferBlurForEditableContextMenu } from './EditableContextMenuHost'
 import { useCreationSeeds } from './use-creation-seeds'
 import type { CanvasProps } from './canvas-props'
 import { createCanvasEdgeAutoScroll, edgeAutoScrollDelta, EDGE_SCROLL_DRAG_KINDS, panCameraByDelta } from './canvas-edge-autoscroll'
@@ -185,7 +186,7 @@ import { isInnerShadowFill } from './kernel/interaction-patch-transforms'
 import { moveCanvasFeedback } from './canvas-move-feedback'
 import { clampRotationHintPosition, formatRotationHint, gestureFollowCoversIds, mountGestureFollow, gestureHoldSuperseded, isolatedGestureCrop, cpuLeafTranslationPlan, visibleFollowBox, screenWarp, type GestureFollowLayer } from './gesture-follow'
 import { groupDragDeviceOffset, groupDragFits, groupDragPreviewPlan, isGroupDragLayer, mountGroupDragPreview } from './group-drag-preview'
-import { collectRotationGestureObstacles, isRotationCompositeLayer, mountRotationComposite, mountRotationSource, prepareRotationGesturePlan, rotationCompositePlan, rotationSourceCandidateBox } from './rotation-source-preview'
+import { collectRotationGestureObstacles, isRotationCompositeLayer, mountRotationComposite, mountRotationSource, prepareRotationGesturePlan, rotationCompositeMemberCorners, rotationCompositePlan, rotationSourceCandidateBox } from './rotation-source-preview'
 import { retainedBoardPlan } from './retained-board-preview'
 import { interactivePath, navigateSelection, selectionFamilyIds, sketchCanvasEscapeClearsSelection } from './selection-hierarchy'
 import { canvasLayerCandidates } from './canvas-layer-candidates'
@@ -4331,25 +4332,14 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     const source = d.sourceDocument || state.doc
     const listed = d.sourceEntries || entries
     if (d.rotationCompositePlan === undefined) {
-      const plan = rotationCompositePlan({
+      d.rotationCompositePlan = rotationCompositePlan({
         document: paperDocument(source, state.page, paper), pageId: state.page, ids: d.ids, entries: listed,
       })
-      if (!plan) {
-        d.rotationCompositePlan = null
-        return false
-      }
-      d.rotationCompositePlan = plan
+      if (!d.rotationCompositePlan) return false
     }
     let layer = gestureFollow.current
     if (!layer) {
-      const sourceById = d.ids.length > 1 && listed !== entries ? new Map(listed.map(entry => [entry.id, entry])) : undefined
-      const memberCorners = d.ids.length > 1
-        ? d.ids.flatMap(id => {
-          const entry = (sourceById ?? entryById).get(id)
-          const corners = entry ? selectionMemberCorners(source, id, entry.matrix) : null
-          return corners ? [corners] : []
-        })
-        : undefined
+      const memberCorners = rotationCompositeMemberCorners(source, d.ids, listed, listed !== entries, entryById)
       const mounted = mountRotationComposite(host.current, {
         plan: d.rotationCompositePlan,
         view: d.view,
@@ -6456,15 +6446,10 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
             onKeyDown={event => {
               event.stopPropagation()
               if (event.nativeEvent.isComposing || event.keyCode === 229) return
-              if (event.key === 'Enter') {
-                event.preventDefault()
-                commitFrameTitleEdit(true)
-              } else if (event.key === 'Escape') {
-                event.preventDefault()
-                cancelFrameTitleEdit(true)
-              }
+              if (event.key === 'Enter') { event.preventDefault(); commitFrameTitleEdit(true) }
+              else if (event.key === 'Escape') { event.preventDefault(); cancelFrameTitleEdit(true) }
             }}
-            onBlur={() => commitFrameTitleEdit(false)}
+            onBlur={event => { if (!deferBlurForEditableContextMenu(event, () => commitFrameTitleEdit(false))) commitFrameTitleEdit(false) }}
           />
         )
       })()}

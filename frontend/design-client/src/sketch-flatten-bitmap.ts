@@ -148,6 +148,8 @@ function withoutSketchExportTrim(doc: DesignDocument, id: string): DesignDocumen
 
 export async function flattenSelectionToBitmap(editor: Editor): Promise<boolean> {
   if (!canFlattenSelectionToBitmap(editor)) return false
+  const uiMode = interfacePreference.getSnapshot().uiMode
+  const scale = uiMode === 'sketch' ? sketchLayerPreference.getSnapshot().flattenBitmapScale : 1
   const before = editor.state.doc
   const epoch = editor.sessionGeneration
   const version = editor.state.version
@@ -163,6 +165,7 @@ export async function flattenSelectionToBitmap(editor: Editor): Promise<boolean>
   if (!maskPlan) return false
   const current = () =>
     editor.state.doc === before &&
+    interfacePreference.getSnapshot().uiMode === uiMode &&
     editor.sessionGeneration === epoch &&
     editor.state.version === version &&
     editor.state.page === page &&
@@ -188,7 +191,7 @@ export async function flattenSelectionToBitmap(editor: Editor): Promise<boolean>
   const rasterDoc = single && sketchTrimsExport(before, single)
     ? withoutSketchExportTrim(before, single.id)
     : before
-  const asset = await exportImage(rasterDoc, page, 'png', sketchLayerPreference.getSnapshot().flattenBitmapScale, colorOutput, undefined, target)
+  const asset = await exportImage(rasterDoc, page, 'png', scale, colorOutput, undefined, target)
   const image = await blobToPngDataUrl(asset.blob)
   if (!current()) return false
 
@@ -216,7 +219,7 @@ export async function flattenSelectionToBitmap(editor: Editor): Promise<boolean>
       removedIds.push(id)
     }
     draft.nodes[bitmap.id] = bitmap
-    setSketchNodeBinding(draft, draft.nodes[bitmap.id], 'sketchSourceBitmap', 'true')
+    if (uiMode === 'sketch') setSketchNodeBinding(draft, draft.nodes[bitmap.id], 'sketchSourceBitmap', 'true')
     if (maskPlan.breakChain) draft.nodes[bitmap.id].maskChain = 'break'
     const safeSlot = Number.isFinite(slot) ? slot : list.length
     list.splice(safeSlot, 0, bitmap.id)

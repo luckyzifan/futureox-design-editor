@@ -1,0 +1,132 @@
+import type { WorkspaceDocument } from './desktop'
+import { utf8Bytes } from './document-capacity'
+import { immutableDocument } from './immutable-document'
+import type { DesignDocument } from './model'
+import { retainImmutableDocument, type retainPreparedDocument } from './prepared-document'
+import { hasMaterializedDocumentJson, retainDocumentText, type DocumentText } from './resident-document-encoder'
+import type { WorkspacePageEntry, WorkspacePageText } from './workspace-pager'
+
+export const WORKSPACE_CACHE_BYTES = 32 * 1024 * 1024
+export const WORKSPACE_CACHE_ENTRIES = 8
+export const WORKSPACE_SWAP_BYTES = 16 * 1024 * 1024
+export const WORKSPACE_SWAP_ENTRIES = 24
+// A tab switch may revisit any of several open tabs. Keep the same bounded
+// entry count as the disk startup-artifact cache (each preview is <= 1 MiB).
+export const WORKSPACE_PREVIEW_ENTRIES = 8
+
+/** A Blob owns its bytes outside the JS string; decoding is asynchronous
+ * and the expanded text belongs only to the active admission. */
+export function readOnlyWorkspaceBlob(blob: Blob, swapSource?: WorkspacePageText['swapSource']): WorkspacePageText {
+  return { bytes: blob.size, read: async () => ({ json: await blob.text() }), swapSource }
+}
+
+export function immutableDocumentMemoryBytes(document: DesignDocument, utf8Limit?: number): number {
+  let bytes = Math.max(1024, Object.keys(document.nodes).length * 512)
+  if (document.fonts) {
+    for (const font of Object.values(document.fonts)) {
+      if (typeof font?.data === 'string') bytes += font.data.length
+    }
+  }
+  const addPaints = (paints: readonly { image?: unknown }[] | undefined) => {
+    if (!Array.isArray(paints)) return
+    for (const paint of paints) {
+      if (typeof paint?.image === 'string') bytes += paint.image.length
+    }
+  }
+  for (const node of Object.values(document.nodes)) {
+    addPaints((node as { fills?: readonly { image?: unknown }[] }).fills)
+    const strokes = (node as { strokes?: readonly { paint?: { image?: unknown } }[] }).strokes
+    if (Array.isArray(strokes)) {
+      for (const stroke of strokes) {
+        if (typeof stroke?.paint?.image === 'string') bytes += stroke.paint.image.length
+      }
+    }
+  }
+  if (utf8Limit !== undefined && utf8Limit > 0) return Math.min(bytes, utf8Limit)
+  return bytes
+}
+
+export function compactWorkspaceSize(text: DocumentText, plainBytes: number): number | undefined {
+  // Eight small entries fit without another copy. UTF-8 takes at least one
+  // byte per UTF-16 code unit. Do not allocate a losing or oversized Blob.
+  if (text.documentDeflate || plainBytes <= WORKSPACE_CACHE_BYTES / WORKSPACE_CACHE_ENTRIES ||
+      plainBytes > WORKSPACE_CACHE_BYTES * 2 || typeof Blob === 'undefined' || !Blob.prototype.text) return
+  const json = text.json
+  if (json.charCodeAt(0) === 0xfeff || /[\uD800-\uDFFF]/u.test(json)) return
+  const bytes = utf8Bytes(json)
+  if (bytes < plainBytes && bytes <= WORKSPACE_CACHE_BYTES) return bytes
+}
+
+export function buildWorkspacePageEntry(
+  opened: WorkspaceDocument,
+  encoding: DocumentText,
+  encodeDocument: (document: DesignDocument) => Promise<DocumentText>,
+  prepared?: ReturnType<typeof retainPreparedDocument>,
+  retained?: WorkspacePageText,
+): WorkspacePageEntry<ReturnType<typeof retainPreparedDocument>> | undefined {
+  const encodedSwapSource: WorkspacePageText['swapSource'] = encoding.documentDeflate
+    ? { kind: 'zlib', bytes: encoding.documentDeflate }
+    : encoding.json
+      ? { kind: 'json', json: encoding.json }
+      : undefined
+  const retainedSnapshot: WorkspacePageText | undefined = retained
+    ? (retained.swapSource || !encodedSwapSource ? retained : { ...retained, swapSource: encodedSwapSource })
+    : undefined
+  if (prepared && immutableDocument(prepared.document)) {
+    const jsonText = prepared.validatedJson ?? (hasMaterializedDocumentJson(encoding) ? (encoding.json || undefined) : undefined)
+    const utf8Size = jsonText ? utf8Bytes(jsonText) : undefined
+    const smallTextBudget = WORKSPACE_CACHE_BYTES / WORKSPACE_CACHE_ENTRIES
+    const keptJson = prepared.validatedJson && prepared.validatedJson.length * 2 <= smallTextBudget
+      ? prepared.validatedJson
+      : undefined
+    const modelBytes = immutableDocumentMemoryBytes(prepared.document, utf8Size)
+    const effectivePrepared = keptJson !== undefined
+      ? prepared
+      : retainImmutableDocument(prepared.document, undefined, modelBytes)
+    if (effectivePrepared) {
+      const retainedDeflate = encoding.documentDeflate ? retainDocumentText(encoding) : undefined
+      const deflateBytes = retainedDeflate && retainedDeflate.bytes <= smallTextBudget ? retainedDeflate.bytes : 0
+      const extraJsonBytes = keptJson !== undefined ? keptJson.length * 2 : 0
+      const bytes = modelBytes + extraJsonBytes + deflateBytes
+      if (bytes > 0 && bytes <= WORKSPACE_CACHE_BYTES) {
+        const fallbackSnapshot: WorkspacePageText = {
+          bytes: 0,
+          read: () => encodeDocument(effectivePrepared.document),
+          ...(encodedSwapSource ? { swapSource: encodedSwapSource } : {}),
+        }
+        const snapshot: WorkspacePageText = retainedDeflate && deflateBytes > 0
+          ? { ...retainedDeflate, ...(encodedSwapSource ? { swapSource: encodedSwapSource } : {}) }
+          : keptJson !== undefined
+            ? { bytes: extraJsonBytes, read: () => ({ json: keptJson }), ...(encodedSwapSource ? { swapSource: encodedSwapSource } : {}) }
+            : retainedSnapshot ?? fallbackSnapshot
+        return {
+          revision: opened.revision,
+          name: opened.name,
+          hash: opened.hash,
+          updatedAt: opened.updatedAt,
+          snapshot,
+          prepared: effectivePrepared,
+          bytes,
+        }
+      }
+    }
+    prepared = undefined
+  }
+  let snapshot: WorkspacePageText = retainedSnapshot
+    ?? { ...retainDocumentText(encoding), ...(encodedSwapSource ? { swapSource: encodedSwapSource } : {}) }
+  if (snapshot.bytes + (prepared?.bytes || 0) > WORKSPACE_CACHE_BYTES) prepared = undefined
+  const compactBytes = !prepared && !retained ? compactWorkspaceSize(encoding, snapshot.bytes) : undefined
+  const bytes = (compactBytes ?? snapshot.bytes) + (prepared?.bytes || 0)
+  if (!bytes || bytes > WORKSPACE_CACHE_BYTES) return undefined
+  // Blob compaction exists specifically to release the UTF-16 JS string; never pin encoding.json alongside it.
+  if (compactBytes !== undefined) snapshot = readOnlyWorkspaceBlob(new Blob([encoding.json]))
+  return {
+    revision: opened.revision,
+    name: opened.name,
+    hash: opened.hash,
+    updatedAt: opened.updatedAt,
+    snapshot,
+    prepared,
+    bytes,
+  }
+}

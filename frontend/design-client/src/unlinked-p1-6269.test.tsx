@@ -60,10 +60,10 @@ function mockPanelRect(input: { baseLeft: number; baseTop: number; width: number
   })
 }
 
-function Harness({ storageKey, insideShell = false, mode = 'transform' }: {
-  storageKey: string; insideShell?: boolean; mode?: 'transform' | 'left'
+function Harness({ storageKey, insideShell = false, mode = 'transform', autoDocked = false }: {
+  storageKey: string; insideShell?: boolean; mode?: 'transform' | 'left'; autoDocked?: boolean
 }) {
-  const panelDrag = useFloatingPanelOffset(storageKey)
+  const panelDrag = useFloatingPanelOffset(storageKey, autoDocked)
   const style = mode === 'transform'
     ? { transform: `translate(${panelDrag.offset.x}px, ${panelDrag.offset.y}px)` }
     : { position: 'fixed' as const, left: panelDrag.offset.x, top: panelDrag.offset.y }
@@ -243,4 +243,33 @@ test('#6269 body-portaled CSS-scaled panels keep 1:1 pointer tracking and viewpo
   expect(offset().x).toBe(572)
   expect(offset().y).toBe(342)
   act(() => { fire(window, 'pointerup', { pointerId: 1, x: 2000, y: 2000 }) })
+})
+
+
+test('#6644 auto-docked zero offset does not persist a correction from the old dock on resize', () => {
+  setViewport(1200,800)
+  const key='futureox.test.floating.autodock'
+  const geometry={baseLeft:900,baseTop:500,width:252,height:200}
+  mockPanelRect(geometry)
+  const root=render(<Harness storageKey={key} autoDocked />)
+  expect(offset()).toEqual({x:0,y:0})
+  setViewport(560,420)
+  act(()=>window.dispatchEvent(new Event('resize')))
+  expect(offset()).toEqual({x:0,y:0})
+  expect(localStorage.getItem(key)).toBeNull()
+  geometry.baseLeft=300;geometry.baseTop=212
+  act(()=>root.render(<Harness storageKey={key} autoDocked/>))
+  const panel=document.querySelector<HTMLElement>('[data-testid="panel"]')!
+  expect(panel.getBoundingClientRect().left).toBe(300)
+  expect(panel.getBoundingClientRect().top).toBe(212)
+  act(()=>fire(header(),'pointerdown',{pointerId:9,x:320,y:230}))
+  act(()=>fire(window,'pointermove',{pointerId:9,x:240,y:190}))
+  act(()=>fire(window,'pointerup',{pointerId:9,x:240,y:190}))
+  expect(offset()).toEqual({x:-80,y:-40})
+  expect(JSON.parse(localStorage.getItem(key)!)).toEqual({x:-80,y:-40})
+  setViewport(400,350)
+  act(()=>window.dispatchEvent(new Event('resize')))
+  expect(panel.getBoundingClientRect().right).toBeLessThanOrEqual(392)
+  expect(panel.getBoundingClientRect().bottom).toBeLessThanOrEqual(342)
+  expect(offset()).not.toEqual({x:0,y:0})
 })
