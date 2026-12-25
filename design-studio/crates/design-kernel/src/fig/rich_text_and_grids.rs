@@ -819,9 +819,7 @@ pub(super) fn apply_line_lists(
 }
 
 pub(super) fn valid_text_link(url: &str) -> bool {
-    url.len() <= 4096
-        && !url.bytes().any(|b| b < 0x20 || b == 0x7f)
-        && (url.starts_with("https://") || url.starts_with("http://") || url.starts_with("mailto:"))
+    crate::prototype::valid_text_link_url(url)
 }
 
 pub(super) fn attach_link(runs: &mut Vec<crate::font::TextRun>, characters: &str, url: &str) {

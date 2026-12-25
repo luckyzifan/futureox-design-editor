@@ -4,6 +4,7 @@ import { graphemeBoundarySet } from './intl-text'
 import { localizedRuntimeError } from './runtime-error-i18n'
 import { documentCapacity } from './document-capacity'
 import { resourceLimits } from './resource-budget'
+import { validTextLinkUrl } from './safe-url'
 import {
   blank,
   GRADIENT_SPREAD_SCHEMA,
@@ -210,7 +211,9 @@ function normalizeSvgAnchorLink(raw: string): string | undefined {
   const lower = value.toLowerCase()
   if (lower.startsWith('https://') || lower.startsWith('http://') || lower.startsWith('mailto:')) {
     const colon = value.indexOf(':')
-    return value.slice(0, colon).toLowerCase() + value.slice(colon)
+    const normalized = value.slice(0, colon).toLowerCase() + value.slice(colon)
+    if (!validTextLinkUrl(normalized)) throw new Error(SVG_ANCHOR_LINK_UNSAFE)
+    return normalized
   }
   if (value.startsWith('#')) return undefined
   const delimiter = value.search(/[/?#]/)

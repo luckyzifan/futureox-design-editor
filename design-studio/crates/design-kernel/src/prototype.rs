@@ -618,6 +618,19 @@ pub fn valid_prototype_link_url(url: &str) -> bool {
             .any(|c| is_forbidden_url_char(c) || c.is_ascii_whitespace())
         && normalize_safe_prototype_url(url).is_some()
 }
+/// Validate a persisted text-run link. Stored links use canonical lowercase
+/// schemes, carry no surrounding whitespace, and obey the same safe-URL policy
+/// as runtime opens.
+pub fn valid_text_link_url(url: &str) -> bool {
+    !url.is_empty()
+        && url.len() <= 2048
+        && url.trim() == url
+        && !url.chars().any(is_forbidden_url_char)
+        && (url.starts_with("https://")
+            || url.starts_with("http://")
+            || url.starts_with("mailto:"))
+        && normalize_safe_prototype_url(url).is_some()
+}
 fn resolved_variable<'a>(
     doc: &'a Document,
     id: &str,

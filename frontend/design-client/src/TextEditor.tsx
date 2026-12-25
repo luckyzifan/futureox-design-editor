@@ -60,6 +60,7 @@ const RICH_TEXT_EXTRA_COPY = {
     subscript: '下标',
   },
 } as const
+import { normalizeSafePrototypeUrl } from './safe-url'
 
 const INSPECTOR_EDIT_TARGETS = '.properties-workspace, .properties-content, .inspector, .inspector-scroll, .text-style-panel, [data-property-section]'
 const TEXT_EDITOR_POPOVER_TARGETS = '.property-color-popover, .figma-font-popover, .figma-shared-style-popover'
@@ -1345,11 +1346,12 @@ export function CanvasTextEditor({
       if (restoreFocus) select(...selection)
       return true
     }
-    if (!/^(https?:\/\/|mailto:)/.test(trimmed)) {
+    const link = normalizeSafePrototypeUrl(trimmed)
+    if (!link) {
       setError('请输入 HTTP(S) 或邮件链接')
       return false
     }
-    applyLink(trimmed)
+    applyLink(link)
     setLinkInputDraft(null)
     setLinkPromptOpen(false)
     setError('')

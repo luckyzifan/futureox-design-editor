@@ -4,6 +4,7 @@ import { getGraphemeSegmenter, isPrintableAscii } from './intl-text'
 import type { DesignNode, Matrix, TextParagraph, TextRun, TextStyle } from './model'
 import { validRangeAxes } from './model'
 import { utf8ByteLength } from './shared/encoding'
+import { validTextLinkUrl } from './safe-url'
 
 export type FigInstanceTextLayout = {
   owner: string
@@ -230,8 +231,7 @@ export function importFigTextRuns(node: DesignNode, record: any, warnings: Impor
       if (style.hyperlink && typeof style.hyperlink === 'object') {
         const url = style.hyperlink.url
         if (typeof url === 'string' && url) {
-          const valid = url.length <= 4096 && (url.startsWith('https://') || url.startsWith('http://') || url.startsWith('mailto:'))
-          if (valid) run.link = url
+          if (validTextLinkUrl(url)) run.link = url
           else warnings.add(`hyperlink.url=${url} was not applied`)
         }
       }
@@ -757,8 +757,7 @@ export function importFigTextLists(node: { text: string; textStyle?: TextStyle; 
     if (link.guid || link.cmsTarget) noteOnce(warnings, seen, 'hyperlink target other than a URL was not applied')
     const url = link.url
     if (typeof url === 'string' && url) {
-      const valid = url.length <= 4096 && (url.startsWith('https://') || url.startsWith('http://') || url.startsWith('mailto:'))
-      if (!valid) noteOnce(warnings, seen, `hyperlink.url=${url} was not applied`)
+      if (!validTextLinkUrl(url)) noteOnce(warnings, seen, `hyperlink.url=${url} was not applied`)
       else if (!text) noteOnce(warnings, seen, `hyperlink.url=${url} was not applied to empty text`)
       else {
         node.textRuns ??= []

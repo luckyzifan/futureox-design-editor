@@ -158,6 +158,7 @@ function validateSetVariableAction(doc:DesignDocument,a:PrototypeAction,budget:{
   if(a.expression!==undefined){
     const exprKind=expressionType(a.expression,doc,budget)
     if(exprKind!==variable.kind&&!(variable.kind==='color'&&exprKind==='string'))throw new Error('Prototype assignment expression type mismatch')
+    if(variable.kind==='color'&&a.expression.kind==='literal'&&!validSetVariableLiteral(doc,'color',a.expression.value))throw new Error('Prototype value type mismatch')
     return
   }
   if(a.value===undefined)throw new Error('Missing prototype value')
