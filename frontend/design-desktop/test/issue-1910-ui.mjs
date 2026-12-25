@@ -20,7 +20,7 @@ await assertCurrentDesktopBuild(desktopDir)
 const scratch = await createTestScratch('issue-1910-')
 let app
 try {
-  const args = [desktopDir, '--desktop-gui-test', '--force-device-scale-factor=1']
+  const args = [desktopDir, '--desktop-gui-test', ...(process.platform === 'linux' ? ['--force-device-scale-factor=1'] : [])]
   if (!useWebGpu) args.push('--core-cpu-only')
   app = await _electron.launch({
     executablePath: electronBinary,

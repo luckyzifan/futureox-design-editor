@@ -20,6 +20,6 @@ description: Use for Futureox canvas correctness, frame pacing and latency, CPU 
 
 ## Review likely costs
 
-Inspect repeated image admission, long cache keys, mip selection, field generation, uploads and readback separately. Keep resource identity, color domain, image adjustments and authorization intact. Preserve nonzero mip levels and file-backed resolution when reusing a base image. Include scalar, SIMD, WASM and GPU parity tests for the paths touched.
+Inspect repeated image admission, long cache keys, mip selection, field generation, uploads, pass/submission counts, and readback separately. Keep resource identity, color domain, image adjustments and authorization intact. Preserve nonzero mip levels and file-backed resolution when reusing a base image. Keep `design-gpu` strictly `#![forbid(unsafe_code)]`, treat WGSL (`design-studio/crates/design-gpu-packet/shaders`) as the single editable shader source, and verify GLSL generators (`--check`) plus `cargo test -p futureox-design-gpu --test suite_gpu_shaders` on shader edits. Include scalar, SIMD, WASM and GPU parity tests for the paths touched.
 
-See the [measurement plan](../../../doc/futureox-next-steps.zh-CN.md) for the current baseline and open work.
+See [local regression & Mac desktop A/B review](../../../docs/verification/LOCAL_REGRESSION_FLOW.zh-CN.md) (`scripts/run-desktop-review.mjs`), [drag frame budget gates](../../../docs/verification/DRAG_FRAME_BUDGET_GATES.zh-CN.md), and [standardized acceptance flow](../../../docs/testing/STANDARD_ACCEPTANCE_FLOW.md) for current harnesses and thresholds.

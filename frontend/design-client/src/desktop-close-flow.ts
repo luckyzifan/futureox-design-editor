@@ -171,6 +171,7 @@ export class DesktopCloseFlow {
     // Pause the host's 20s unresponsive-renderer watchdog while the user
     // reads the save-confirmation dialog or waits for a large save to finish.
     void ctx.desktop.acknowledgeClose?.({ requestId, state: 'awaiting-user' }).catch(error => { recordLocalError('desktop', error) })
+    let responded = false
     void (async () => {
       const tabFlow = this.tabCloseFlow
       if (tabFlow) {
@@ -181,12 +182,19 @@ export class DesktopCloseFlow {
       const approved = ctx.ready && ctx.desktopSession ? await ctx.desktopSession.requestClose() : false
       const allow = approved && !!ctx.desktopSession?.closeReady
       const answeredRequestId = flow.requestId
+      responded = true
       let response = await ctx.desktop.respondToClose({ allow, requestId: answeredRequestId })
       if (!response.accepted && flow.requestId !== answeredRequestId)
         response = await ctx.desktop.respondToClose({ allow, requestId: flow.requestId })
       if (!allow || !response.accepted) ctx.desktopSession?.cancelClose()
     })().catch((error) => {
       ctx.desktopSession?.cancelClose()
+      if (!responded) {
+        // Release the host's closePending fence so future close/Cmd+Q requests
+        // never stay permanently wedged after an unexpected close-flow failure.
+        void ctx.desktop.respondToClose({ allow: false, requestId: flow.requestId })
+          .catch(replyError => { recordLocalError('desktop', replyError) })
+      }
       const detail = String(error)
       ctx.editor.notify(`关闭请求失败，设计已保留：${detail}`, { key: 'closeFailedDocumentRetained', error: detail })
     }).finally(() => {
