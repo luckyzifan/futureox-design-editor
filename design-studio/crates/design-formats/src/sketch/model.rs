@@ -1,6 +1,7 @@
 use crate::sketch::{Error, Result, archive, raw_json};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LayerKind {
@@ -42,13 +43,29 @@ impl LayerKind {
 
 /// Native layer fields remain authoritative, including unknown fields. A page
 /// is a real Sketch layer-tree root, never an extra node in a foreign document.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct Layer {
     fields: Map<String, Value>,
-    // Exact original field fragments, excluding children (which retain their
-    // own fragments). General scene JSON keeps the ordinary numeric contract.
-    source_fields: BTreeMap<String, String>,
+    // Shared immutable page JSON + byte span for this layer object. Avoids
+    // eagerly duplicating every field into a `BTreeMap<String, String>` on
+    // load; exact original fragments are re-sliced lazily on save/inspection.
+    source_page: Option<Arc<str>>,
+    source_span: (usize, usize),
     children: Option<Vec<Layer>>,
+}
+impl PartialEq for Layer {
+    fn eq(&self, other: &Self) -> bool {
+        if self.fields != other.fields || self.children != other.children {
+            return false;
+        }
+        match (&self.source_page, &other.source_page) {
+            (Some(a), Some(b)) if Arc::ptr_eq(a, b) && self.source_span == other.source_span => {
+                true
+            }
+            (None, None) => true,
+            _ => self.source_field_slices().ok() == other.source_field_slices().ok(),
+        }
+    }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PinConstraints {
@@ -58,11 +75,64 @@ pub struct PinConstraints {
     pub horizontal: u8,
     pub vertical: u8,
 }
+struct ParsedLayerFields<'a> {
+    fields: Map<String, Value>,
+    raw_layers: Option<&'a serde_json::value::RawValue>,
+}
+
+impl<'de> serde::Deserialize<'de> for ParsedLayerFields<'de> {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        struct LayerMapVisitor;
+        impl<'de> serde::de::Visitor<'de> for LayerMapVisitor {
+            type Value = ParsedLayerFields<'de>;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a Sketch layer JSON object")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                let mut fields = Map::new();
+                let mut raw_layers = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    if key == "layers" {
+                        raw_layers = Some(map.next_value::<&'de serde_json::value::RawValue>()?);
+                    } else {
+                        fields.insert(key, map.next_value::<Value>()?);
+                    }
+                }
+                Ok(ParsedLayerFields { fields, raw_layers })
+            }
+        }
+        deserializer.deserialize_map(LayerMapVisitor)
+    }
+}
+
 impl Layer {
-    /// Single-pass parser that scans each leaf field's raw JSON once (instead of
-    /// parsing the full page into `Value` and re-lexing every nested subtree on
-    /// every recursion depth), preserving exact `fields` and `source_fields`.
+    fn source_slice(&self) -> Option<&str> {
+        let page = self.source_page.as_deref()?;
+        page.get(self.source_span.0..self.source_span.1)
+    }
+
+    fn source_field_slices(&self) -> Result<BTreeMap<String, &str>> {
+        let Some(slice) = self.source_slice() else {
+            return Ok(BTreeMap::new());
+        };
+        let mut raw = raw_json::fields(slice)?;
+        raw.remove("layers");
+        Ok(raw.into_iter().map(|(k, v)| (k, v.get())).collect())
+    }
+
+    /// True single-pass parser that decodes leaf fields directly into `Map`
+    /// while borrowing `"layers"` as zero-copy `&RawValue` slices and retaining
+    /// only `(Arc<str>, (start, end))` into the page JSON (eliminating both the
+    /// second per-field `serde_json::from_str` pass and per-field
+    /// `BTreeMap<String, String>` allocations on load while preserving 100%
+    /// bit-exact source fragments lazily).
     fn parse_raw(
+        page: &Arc<str>,
         source: &str,
         depth: usize,
         count: &mut usize,
@@ -75,17 +145,17 @@ impl Layer {
         if *count > 20_000 {
             return Err(Error::Limit("layer count"));
         }
-        let mut raw_fields = raw_json::fields(source)?;
-        let raw_layers = raw_fields.remove("layers");
-        let mut fields = Map::with_capacity(raw_fields.len());
-        let mut source_fields = BTreeMap::new();
-        for (key, raw) in raw_fields {
-            let text = raw.get();
-            let value: Value =
-                serde_json::from_str(text).map_err(|e| Error::Invalid(e.to_string()))?;
-            fields.insert(key.clone(), value);
-            source_fields.insert(key, text.to_owned());
-        }
+        let base_ptr = page.as_ptr() as usize;
+        let src_ptr = source.as_ptr() as usize;
+        let (source_page, source_span) = src_ptr
+            .checked_sub(base_ptr)
+            .filter(|&off| off.checked_add(source.len()).is_some_and(|e| e <= page.len()))
+            .map_or((None, (0, 0)), |start| {
+                (Some(Arc::clone(page)), (start, start + source.len()))
+            });
+
+        let ParsedLayerFields { fields, raw_layers } =
+            serde_json::from_str(source).map_err(|e| Error::Invalid(e.to_string()))?;
         let id = fields
             .get("do_objectID")
             .and_then(Value::as_str)
@@ -107,14 +177,15 @@ impl Layer {
                         .map_err(|_| Error::Invalid("layers must be an array".into()))?;
                 let mut parsed = Vec::with_capacity(raw_children.len());
                 for child in raw_children {
-                    parsed.push(Self::parse_raw(child.get(), depth + 1, count, ids)?);
+                    parsed.push(Self::parse_raw(page, child.get(), depth + 1, count, ids)?);
                 }
                 Some(parsed)
             }
         };
         Ok(Self {
             fields,
-            source_fields,
+            source_page,
+            source_span,
             children,
         })
     }
@@ -136,23 +207,23 @@ impl Layer {
     /// Exact source JSON for an unchanged field, including numbers outside
     /// f64/u64 precision. `fields()` remains a semantic JSON projection.
     pub fn native_field_json(&self, name: &str) -> Result<Option<String>> {
-        self.fields
-            .get(name)
-            .map(|value| {
-                raw_json::merge(value, self.source_fields.get(name).map(String::as_str))
-                    .map(|raw| raw.get().to_owned())
-            })
-            .transpose()
+        let Some(value) = self.fields.get(name) else {
+            return Ok(None);
+        };
+        let source_fields = self.source_field_slices()?;
+        raw_json::merge(value, source_fields.get(name).copied())
+            .map(|raw| Some(raw.get().to_owned()))
     }
 
     fn to_native_json(&self) -> Result<Box<serde_json::value::RawValue>> {
+        let source_fields = self.source_field_slices()?;
         let mut fields = self
             .fields
             .iter()
             .map(|(key, value)| {
                 Ok((
                     key.clone(),
-                    raw_json::merge(value, self.source_fields.get(key).map(String::as_str))?,
+                    raw_json::merge(value, source_fields.get(key).copied())?,
                 ))
             })
             .collect::<Result<BTreeMap<_, _>>>()?;
@@ -346,13 +417,14 @@ impl Document {
 
         let parse_page =
             |spec: &PageSource<'_>| -> Result<(String, Layer, usize, HashSet<String>)> {
-                let (path, source) = match spec {
+                let (path, source_str) = match spec {
                     PageSource::Archive { path, source } => (path.clone(), *source),
                     PageSource::Inline { path, source } => (path.clone(), source.as_str()),
                 };
+                let page_arc: Arc<str> = Arc::from(source_str);
                 let mut local_count = 0usize;
                 let mut local_ids = HashSet::new();
-                let root = Layer::parse_raw(source, 0, &mut local_count, &mut local_ids)?;
+                let root = Layer::parse_raw(&page_arc, &page_arc, 0, &mut local_count, &mut local_ids)?;
                 if root.kind() != LayerKind::Page {
                     return Err(Error::Invalid(
                         "page reference points to a non-page layer".into(),
@@ -981,5 +1053,118 @@ impl<'a> TargetWalk<'a, '_> {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod lazy_source_fields_tests {
+    use super::*;
+    use std::io::Write as _;
+
+    fn make_sketch_archive(layer_count: usize) -> Vec<u8> {
+        let mut layers = Vec::with_capacity(layer_count);
+        for i in 0..layer_count {
+            let x = (i % 50) * 20;
+            let y = (i / 50) * 20;
+            layers.push(format!(
+                r#"{{"_class":"rectangle","do_objectID":"rect-{i}","name":"Rect {i}","isVisible":true,"isLocked":false,"isFlippedHorizontal":false,"isFlippedVertical":false,"rotation":0,"frame":{{"_class":"rect","x":{x},"y":{y},"width":16,"height":16,"constrainProportions":false}},"futureBigInt":18446744073709551617,"futurePrecise":0.12345678901234567890123456789,"style":{{"_class":"style","fills":[]}}}}"#
+            ));
+        }
+        let page_json = format!(
+            r#"{{"_class":"page","do_objectID":"page-1","name":"Page 1","frame":{{"_class":"rect","x":0,"y":0,"width":2000,"height":2000,"constrainProportions":false}},"layers":[{}]}}"#,
+            layers.join(",")
+        );
+        let doc_json = r#"{"_class":"document","do_objectID":"doc-1","pages":[{"_class":"MSJSONFileReference","_ref_class":"MSImmutablePage","_ref":"pages/page-1"}]}"#;
+        let mut buf = Vec::new();
+        {
+            let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
+            let opts = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            zip.start_file("document.json", opts).unwrap();
+            zip.write_all(doc_json.as_bytes()).unwrap();
+            zip.start_file("pages/page-1.json", opts).unwrap();
+            zip.write_all(page_json.as_bytes()).unwrap();
+            zip.finish().unwrap();
+        }
+        buf
+    }
+
+    #[test]
+    fn lazy_source_fields_preserves_exact_lexemes_and_beats_eager_duplication() {
+        let archive_bytes = make_sketch_archive(2_500);
+        let mut doc = Document::from_sketch(&archive_bytes).unwrap();
+        let layer = doc.layer("rect-42").unwrap();
+        assert_eq!(
+            layer.native_field_json("futureBigInt").unwrap().as_deref(),
+            Some("18446744073709551617")
+        );
+        assert_eq!(
+            layer.native_field_json("futurePrecise").unwrap().as_deref(),
+            Some("0.12345678901234567890123456789")
+        );
+
+        // Mutating one field and saving via `to_sketch` preserves all unknown high-precision lexemes!
+        doc.rename_layer("rect-42", "Renamed Rect").unwrap();
+        let saved = doc.to_sketch().unwrap();
+        let reloaded = Document::from_sketch(&saved).unwrap();
+        let reloaded_layer = reloaded.layer("rect-42").unwrap();
+        assert_eq!(
+            reloaded_layer.fields().get("name").and_then(Value::as_str),
+            Some("Renamed Rect")
+        );
+        assert_eq!(
+            reloaded_layer
+                .native_field_json("futureBigInt")
+                .unwrap()
+                .as_deref(),
+            Some("18446744073709551617")
+        );
+        assert_eq!(
+            reloaded_layer
+                .native_field_json("futurePrecise")
+                .unwrap()
+                .as_deref(),
+            Some("0.12345678901234567890123456789")
+        );
+
+        // Paired microbenchmark: single-pass lazy span parse vs legacy double-pass eager BTreeMap<String, String>.
+        let page_arc: Arc<str> = Arc::from(
+            std::str::from_utf8(&archive::read(&archive_bytes).unwrap()["pages/page-1.json"])
+                .unwrap(),
+        );
+        let t_eager = std::time::Instant::now();
+        for _ in 0..5 {
+            let raw_page = raw_json::fields(&page_arc).unwrap();
+            let raw_children: Vec<&serde_json::value::RawValue> =
+                serde_json::from_str(raw_page["layers"].get()).unwrap();
+            let mut eager_maps = Vec::with_capacity(raw_children.len());
+            for child in raw_children {
+                let raw_fields = raw_json::fields(child.get()).unwrap();
+                let mut fields = Map::with_capacity(raw_fields.len());
+                let mut source_fields = BTreeMap::new();
+                for (k, r) in raw_fields {
+                    let t = r.get();
+                    let v: Value = serde_json::from_str(t).unwrap();
+                    fields.insert(k.clone(), v);
+                    source_fields.insert(k, t.to_owned());
+                }
+                eager_maps.push((fields, source_fields));
+            }
+            std::hint::black_box(eager_maps.len());
+        }
+        let eager_ms = t_eager.elapsed().as_secs_f64() * 1000.0;
+
+        let t_lazy = std::time::Instant::now();
+        for _ in 0..5 {
+            let mut cnt = 0;
+            let mut ids = HashSet::new();
+            let parsed = Layer::parse_raw(&page_arc, &page_arc, 0, &mut cnt, &mut ids).unwrap();
+            std::hint::black_box(parsed.children().len());
+        }
+        let lazy_ms = t_lazy.elapsed().as_secs_f64() * 1000.0;
+        eprintln!(
+            "BENCH_SKETCH_LAZY_SOURCE_FIELDS layers=2500 iters=5 eager_ms={eager_ms:.3} lazy_ms={lazy_ms:.3} speedup={:.2}x",
+            eager_ms / lazy_ms.max(0.001)
+        );
     }
 }

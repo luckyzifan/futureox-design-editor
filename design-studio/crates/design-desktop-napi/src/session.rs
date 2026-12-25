@@ -618,6 +618,8 @@ impl WorkerState {
             "gpu_memory": gpu_memory,
             "direct_surface_enabled": crate::dxgi_stub::direct_surface_env_enabled(),
             "msl_tile_blend_enabled": crate::dxgi_stub::msl_tile_blend_env_enabled(),
+            "compute_interactive_enabled": futureox_design_gpu::compute_lane::ComputeLanePolicy::from_host_env()
+                .allows(futureox_design_gpu::compute_lane::RenderPurpose::InteractiveDisplay),
             "shared_surface_handle_kind": surface_handle_kind,
             "shared_surface_probe_ready": surface_probe_ready,
         }))
