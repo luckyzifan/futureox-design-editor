@@ -18,6 +18,20 @@ import { FIGMA_PREFERENCE_ITEMS, figmaPreferenceMeta } from './figma-preferences
 import { FIGMA_MAIN_MENU_SECTIONS, type FigmaMainMenuCommand } from './figma-main-menu-catalog'
 import { guidesLockedPreference } from './guides-preferences'
 import { realPages } from './fig-document'
+import { componentSourceId } from './component-navigation'
+import {
+  canConvertSlotToFrame,
+  canConvertToSlot,
+  canResetSlot,
+  canWrapInNewSlot,
+} from './component-slot-commands'
+import {
+  canDeleteContents,
+  canPushChangesToMainComponent,
+  canRemoveAllAutoLayout,
+  canRestoreMainComponent,
+  canSuggestAutoLayout,
+} from './figma-object-commands'
 
 const PREFS_COPY = {
   en: { file: 'File', preferences: 'Preferences', openSettings: 'Preferences…', help: 'Help & shortcuts', keyboardShortcuts: 'Keyboard shortcuts…' },
@@ -61,7 +75,7 @@ const COPY_SELECTION_COMMANDS = new Set<string>([
 const MUTATE_SELECTION_COMMANDS = new Set<string>([
   'cut', 'rename', 'set-default-properties', 'section-selection', 'convert-section', 'convert-frame',
   'fit-frame-content', 'figma-width-hug', 'figma-width-fill', 'figma-height-hug', 'figma-height-fill',
-  'toggle-aspect-ratio-lock', 'combine-variants', 'detach-instance', 'go-to-main-component', 'reset-instance',
+  'toggle-aspect-ratio-lock', 'combine-variants', 'detach-instance', 'reset-instance',
   'hide-other-layers', 'rotate-180', 'rotate-90-left', 'rotate-90-right', 'resize-to-original-size',
   'flatten-to-bitmap', 'boolean-union', 'boolean-subtract', 'boolean-intersect', 'boolean-exclude',
   'remove-fill', 'remove-stroke', 'swap-fills-and-strokes', 'remove-prototype-links',
@@ -147,7 +161,21 @@ export function FigmaMainMenuSections({
       const item = menu.get('auto-layout')
       return item ? !!item.disabled : (autoLayoutActive ? true : !mutable)
     }
-    if (command === 'remove-auto-layout' || command === 'group' || command === 'frame-selection') {
+    if (command === 'remove-auto-layout') {
+      const item = menu.get('remove-auto-layout')
+      return item ? !!item.disabled : !mutable
+    }
+    if (command === 'convert-to-slot') return readOnly || !canConvertToSlot(doc, editor.topSelection(), editor.parentMap()).ok
+    if (command === 'convert-slot-to-frame') return readOnly || !canConvertSlotToFrame(doc, editor.topSelection(), editor.parentMap()).ok
+    if (command === 'wrap-in-new-slot') return readOnly || !canWrapInNewSlot(doc, editor.topSelection(), editor.parentMap()).ok
+    if (command === 'reset-slot') return readOnly || !canResetSlot(doc, selection, editor.parentMap()).ok
+    if (command === 'go-to-main-component') return selection.length !== 1 || !componentSourceId(doc, selection[0], editor.parentMap())
+    if (command === 'push-instance-changes') return readOnly || !canPushChangesToMainComponent(doc, selection, editor.parentMap()).ok
+    if (command === 'restore-main-component') return readOnly || !canRestoreMainComponent(doc, selection, editor.parentMap()).ok
+    if (command === 'suggest-auto-layout') return readOnly || !canSuggestAutoLayout(doc, editor.topSelection(), editor.parentMap()).ok
+    if (command === 'remove-all-auto-layout') return readOnly || !canRemoveAllAutoLayout(doc, editor.topSelection(), editor.parentMap()).ok
+    if (command === 'delete-contents') return readOnly || !canDeleteContents(doc, editor.topSelection(), editor.parentMap()).ok
+    if (command === 'group' || command === 'frame-selection') {
       const item = menu.get(command)
       return item ? !!item.disabled : !mutable
     }
@@ -156,7 +184,7 @@ export function FigmaMainMenuSections({
     if (MUTATE_SELECTION_COMMANDS.has(command)) {
       const item = menu.get(command as EditorCommand)
       if (item) return !!item.disabled
-      return command === 'go-to-main-component' ? nodes.length === 0 : !mutable
+      return !mutable
     }
     const item = menu.get(command as EditorCommand)
     return item ? !!item.disabled : true

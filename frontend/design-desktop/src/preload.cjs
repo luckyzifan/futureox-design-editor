@@ -988,7 +988,9 @@ contextBridge.exposeInMainWorld(
           'toggle-outline-hidden-layers', 'toggle-outline-object-bounds',
           'show-layers-panel', 'show-assets-panel', 'show-design-panel', 'show-prototype-panel',
           'toggle-variables-panel', 'toggle-memory-usage', 'find-next', 'find-previous',
-          'copy-as-css-all', 'copy-as-animated-svg', 'increase-text-indentation', 'decrease-text-indentation'].includes(value) ||
+          'copy-as-css-all', 'copy-as-animated-svg', 'increase-text-indentation', 'decrease-text-indentation',
+          'convert-to-slot', 'convert-slot-to-frame', 'wrap-in-new-slot', 'reset-slot',
+          'push-instance-changes', 'restore-main-component', 'suggest-auto-layout', 'remove-all-auto-layout', 'delete-contents'].includes(value) ||
           /^sketch-(?:insert|populate)-data:[^\u0000-\u001f\u007f]{1,256}$/.test(value) ||
           /^text-feature-[A-Za-z0-9_]{1,4}$/.test(value),
       ),
