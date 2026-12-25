@@ -1718,7 +1718,7 @@ impl Node {
             return false;
         }
         effect.shadow_knockout
-            || (effect.show_shadow_behind_node == Some(false) && self.has_visible_fill())
+            || (effect.show_shadow_behind_node == Some(false) && (self.has_visible_fill() || crate::glass_shadow::casts_silhouette(self)))
     }
     pub(crate) fn effect_paint_offset(&self, effect: &Effect, matrix: Transform) -> Point {
         effect_paint_offset(matrix, effect)

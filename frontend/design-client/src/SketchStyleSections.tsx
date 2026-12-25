@@ -27,7 +27,6 @@ import { rememberDocumentEditor } from './sketch-document-editor'
 import { readSketchNodeBinding } from './sketch-node-bindings'
 import { canUseSketchFade, defaultSketchFade, SketchFadeSection } from './SketchFadeSection'
 import { SketchAppearancePreviewToggle } from './SketchSwatchActions'
-import { clearStyleStack } from './style-stack'
 import { filterEffectRows, reconcilePaintRowBindings, removeEffectRow, removePaintRow } from './paint-row-clipboard'
 import { StylePropertyRow, useSketchStyleReorder } from './StylePropertyRow'
 import { resourceLimits } from './resource-budget'
@@ -42,6 +41,7 @@ const SKETCH_BLUR_FAMILY = new Set<Effect['kind']>([
   'blur', 'gaussian-blur', 'motion-blur', 'zoom-blur', 'background-blur', 'glass',
 ])
 const TINT_BLENDS: readonly Blend[] = blendModes.filter(mode => mode !== 'plus-lighter' && mode !== 'plus-darker')
+const NOISE_TEXTURE_EFFECTS = ['noise', 'texture'] as const
 
 function isIdentityColorControls(controls: ColorControls | undefined): boolean {
   if (!controls) return true
@@ -450,6 +450,9 @@ export function SketchStyleSections({
                 key={tint.id}
                 sketch
                 label={`${en ? 'Tint' : '色调'} ${i + 1}`}
+                drag={tintEntries.length > 1 ? reorder(n, 'fills', tint.id) : undefined}
+                dragLabel={en ? 'Drag to reorder tint' : '拖动排列色调'}
+                blendTooltip={tint.blend && tint.blend !== 'normal' ? blendModeLabel(tint.blend, locale) : undefined}
                 check={
                   <input
                     type="checkbox"
@@ -624,65 +627,48 @@ export function SketchStyleSections({
               }}
             />
           }
-          trailing={
-            <>
-              {removeStacks && (
-                <button
-                  type="button"
-                  aria-label={tr('移除全部效果')}
-                  title={tr('移除全部效果')}
-                  disabled={!n.effects.length && !n.styleRefs?.effects}
-                  onClick={() => {
-                    onEditBlur?.(null)
-                    update(target => clearStyleStack(target, 'effects'), '移除全部效果')
-                  }}
-                >
-                  <Minus size={15} />
-                </button>
-              )}
-              {removeStacks && (
-                <button
-                  type="button"
-                  aria-label={en ? 'Remove blur' : '移除模糊'}
-                  title={en ? 'Remove blur' : '移除模糊'}
-                  disabled={!blurs.length}
-                  onClick={() => {
-                    onEditBlur?.(null)
-                    update(target => {
-                      filterEffectRows(target, item => !SKETCH_BLUR_FAMILY.has(item.kind))
-                    }, '移除模糊')
-                  }}
-                >
-                  <Minus size={15} />
-                </button>
-              )}
-              <AppSelect
-                ariaLabel={tr('添加效果')}
-                value=""
-                options={[
-                  { value: '', label: tr('＋ 添加') },
-                  {
-                    value: 'fade',
-                    label: en ? 'Fade' : '渐隐',
-                    disabled: !canUseSketchFade(n) || !!n.sketchFade || !!readSketchNodeBinding(doc, n, 'sketchSourceFade'),
-                  },
-                  ...SKETCH_BLUR_ADD_KINDS.map(kind => ({
-                    value: kind,
-                    label: tr(kind === 'motion-blur' ? '运动和缩放模糊' : kind === 'gaussian-blur' ? '图层模糊' : kind === 'background-blur' ? '背景模糊' : '玻璃'),
-                    disabled: !canAddSketchEffect(kind, n.effects),
-                  })),
-                ]}
-                onChange={value => {
-                  if (value === 'fade') {
-                    update(target => { target.sketchFade = defaultSketchFade() }, '添加渐隐')
-                    editor.set({ sketchFadeEdit: { id: n.id, stop: 0 } })
-                  } else if (value) {
-                    addBlurKind(value as typeof SKETCH_BLUR_ADD_KINDS[number])
-                  }
-                }}
-              />
-            </>
-          }
+          trailing={removeStacks ? (
+            <button
+              type="button"
+              aria-label={en ? 'Remove blur' : '移除模糊'}
+              title={en ? 'Remove blur' : '移除模糊'}
+              disabled={!blurs.length}
+              onClick={() => {
+                onEditBlur?.(null)
+                update(target => {
+                  filterEffectRows(target, item => !SKETCH_BLUR_FAMILY.has(item.kind))
+                }, '移除模糊')
+              }}
+            >
+              <Minus size={15} />
+            </button>
+          ) : (
+            <AppSelect
+              ariaLabel={tr('添加效果')}
+              value=""
+              options={[
+                { value: '', label: tr('＋ 添加') },
+                {
+                  value: 'fade',
+                  label: en ? 'Fade' : '渐隐',
+                  disabled: !canUseSketchFade(n) || !!n.sketchFade || !!readSketchNodeBinding(doc, n, 'sketchSourceFade'),
+                },
+                ...SKETCH_BLUR_ADD_KINDS.map(kind => ({
+                  value: kind,
+                  label: tr(kind === 'motion-blur' ? '运动和缩放模糊' : kind === 'gaussian-blur' ? '图层模糊' : kind === 'background-blur' ? '背景模糊' : '玻璃'),
+                  disabled: !canAddSketchEffect(kind, n.effects),
+                })),
+              ]}
+              onChange={value => {
+                if (value === 'fade') {
+                  update(target => { target.sketchFade = defaultSketchFade() }, '添加渐隐')
+                  editor.set({ sketchFadeEdit: { id: n.id, stop: 0 } })
+                } else if (value) {
+                  addBlurKind(value as typeof SKETCH_BLUR_ADD_KINDS[number])
+                }
+              }}
+            />
+          )}
         />
         {openSections.blur && (
           blurs.length ? blurs.map(({ fx, index }, ordinal) => (
@@ -788,7 +774,19 @@ export function SketchStyleSections({
           open={openSections.noiseTexture}
           onToggle={() => toggleSection('noiseTexture')}
           title={en ? 'Noise & Texture' : '噪声与纹理'}
-          trailing={
+          trailing={removeStacks ? (
+            <button
+              type="button"
+              aria-label={en ? 'Remove noise and texture' : '移除噪声与纹理'}
+              title={en ? 'Remove noise and texture' : '移除噪声与纹理'}
+              disabled={!noiseAndTexture.length}
+              onClick={() => update(target => {
+                filterEffectRows(target, item => item.kind !== 'noise' && item.kind !== 'texture')
+              }, '移除噪声与纹理')}
+            >
+              <Minus size={15} />
+            </button>
+          ) : (
             <AppSelect
               ariaLabel={en ? 'Add Noise or Texture' : '添加噪声或纹理'}
               value=""
@@ -807,7 +805,7 @@ export function SketchStyleSections({
                 }
               }}
             />
-          }
+          )}
         />
         {openSections.noiseTexture && (noiseAndTexture.length > 0 ? (() => {
           const ntGroupIds = noiseAndTexture.map(entry => entry.fx.id)
@@ -819,6 +817,9 @@ export function SketchStyleSections({
                 key={fx.id}
                 sketch
                 label={`${kindLabel} ${ordinal + 1}`}
+                drag={noiseAndTexture.length > 1 ? reorder(n, 'effects', fx.id, NOISE_TEXTURE_EFFECTS, () => onEditBlur?.(null)) : undefined}
+                dragLabel={en ? `Drag to reorder ${kindLabel.toLowerCase()}` : `拖动排列${kindLabel}`}
+                blendTooltip={fx.blend && fx.blend !== 'normal' ? blendModeLabel(fx.blend, locale) : undefined}
                 effect
                 check={effectCheck(fx, kindLabel, ordinal + 1)}
                 actions={effectRowActions(index, true, kindLabel, ordinal + 1, ntGroupIds)}

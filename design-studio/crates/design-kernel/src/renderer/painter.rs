@@ -2565,13 +2565,9 @@ impl Painter<'_> {
                 } else {
                     1.
                 };
-                let geometric_knockout = knock_out
-                    && !inner
-                    && !silhouette_blurred
-                    && paint_alpha == 1.
-                    && fx.show_shadow_behind_node == Some(false)
-                    && n.has_visible_fill();
-                let fill_samples = if geometric_knockout {
+                let (geometric_knockout, glass_cast) =
+                    crate::glass_shadow::shadow_cast(n, fx, inner, knock_out, silhouette_blurred, paint_alpha);
+                let fill_samples = if geometric_knockout || glass_cast {
                     let fill_contours = self.prepared[id].fill.clone();
                     Some(self.rasterize_bundle(
                         &fill_contours,
@@ -2628,7 +2624,7 @@ impl Painter<'_> {
                     self.shadow_mask(cast_source, shadow_radius, fx.spread * scale, inner)?
                 };
                 let offset = n.effect_paint_offset(fx, m);
-                let pointwise = !geometric_knockout
+                let pointwise = !geometric_knockout && !glass_cast
                     && paint_alpha == 1.
                     && fx.radius == 0.
                     && fx.spread == 0.
@@ -2678,9 +2674,9 @@ impl Painter<'_> {
                             inner,
                         )?
                     };
-                    if let Some(samples) = fill_samples.as_ref() {
+                    if geometric_knockout {
                         effects::knock_out_shadow_with_coverage(&mut shadow, silhouette, |x, y| {
-                            samples.at(i, x, y)
+                            fill_samples.as_ref().expect("geometric shadow fill").at(i, x, y)
                         });
                     } else if knock_out {
                         effects::knock_out_shadow(&mut shadow, silhouette, paint_alpha);
@@ -4260,13 +4256,9 @@ impl Painter<'_> {
                     } else {
                         1.
                     };
-                    let geometric_knockout = knock_out
-                        && fx.kind == "shadow"
-                        && !silhouette_blurred
-                        && paint_alpha == 1.
-                        && fx.show_shadow_behind_node == Some(false)
-                        && n.has_visible_fill();
-                    let cast_surface = if geometric_knockout {
+                    let (geometric_knockout, glass_cast) =
+                        crate::glass_shadow::shadow_cast(n, fx, fx.kind == "inner-shadow", knock_out, silhouette_blurred, paint_alpha);
+                    let cast_surface = if geometric_knockout || glass_cast {
                         let mut surface = self.allocate(basis.rect)?;
                         for y in basis.rect.y..basis.rect.bottom() {
                             for x in basis.rect.x..basis.rect.right() {
@@ -4377,7 +4369,9 @@ impl Painter<'_> {
                         )?
                     {
                         shadow
-                    } else if separate_outer_shadows && fx.kind == "shadow" {
+                    } else if (separate_outer_shadows || (glass_cast && !knock_out))
+                        && fx.kind == "shadow"
+                    {
                         effects::shadow_with_filter(
                             shadow_source,
                             crate::color::pixel(

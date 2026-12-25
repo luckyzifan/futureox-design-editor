@@ -118,6 +118,7 @@ pub use futureox_design_color::scanline_parallel;
 mod derived_invalidation;
 mod display_cull;
 mod geometry_support;
+mod glass_shadow;
 pub mod glass_capture;
 pub mod gpu;
 pub mod gradient_blur;
