@@ -68,7 +68,7 @@ export function pageMoveRoots(doc: DesignDocument, page: string, selected: reado
   }
 }
 
-function subtreeNodes(doc: DesignDocument, roots: readonly string[]): DesignNode[] {
+function subtreeNodes(doc: DesignDocument, roots: readonly string[], stopAtComponent = false): DesignNode[] {
   const result: DesignNode[] = []
   const stack = [...roots]
   const seen = new Set<string>()
@@ -79,7 +79,7 @@ function subtreeNodes(doc: DesignDocument, roots: readonly string[]): DesignNode
     const node = projectedNode(doc, id)
     if (!node) continue
     result.push(node)
-    for (const child of node.children) stack.push(child)
+    if (!stopAtComponent || !node.component) for (const child of node.children) stack.push(child)
   }
   return result
 }
@@ -139,7 +139,7 @@ export function canReparentRoots(doc: DesignDocument, parent: string, roots: rea
        (!!target.componentSet && rootNodes.some(node => !plainSection(node)))))
     return false
   if (target.componentSet && (!rootNodes.every(node => !!node.component || plainSection(node)) ||
-      subtreeNodes(doc, roots).some(node => !node.component && !plainSection(node))))
+      subtreeNodes(doc, roots, true).some(node => !node.component && !plainSection(node))))
     return false
   if (enclosingComponents.size || enclosingComponentSet) {
     for (const node of subtreeNodes(doc, roots)) {

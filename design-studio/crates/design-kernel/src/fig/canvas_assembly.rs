@@ -390,7 +390,11 @@ pub fn document_from_canvas(
     images: BTreeMap<String, Vec<u8>>,
     kiwi_blobs: Vec<Vec<u8>>,
 ) -> Result<Document, Error> {
-    document_from_canvas_generated(tree, images, kiwi_blobs, None, Vec::new())
+    let shared = images
+        .into_iter()
+        .map(|(k, v)| (k, std::sync::Arc::new(v)))
+        .collect();
+    document_from_canvas_with_images(tree, shared, kiwi_blobs, None, Vec::new())
 }
 
 /// `generator` is the optional `meta.json` author marker. Futureox writes
@@ -403,6 +407,21 @@ pub fn document_from_canvas_generated(
     generator: Option<&str>,
     retained_animations: Vec<crate::animation::Clip>,
 ) -> Result<Document, Error> {
+    let shared = images
+        .into_iter()
+        .map(|(k, v)| (k, std::sync::Arc::new(v)))
+        .collect();
+    document_from_canvas_with_images(tree, shared, kiwi_blobs, generator, retained_animations)
+}
+
+fn document_from_canvas_with_images(
+    tree: &Value,
+    images: BTreeMap<String, std::sync::Arc<Vec<u8>>>,
+    kiwi_blobs: Vec<Vec<u8>>,
+    generator: Option<&str>,
+    retained_animations: Vec<crate::animation::Clip>,
+) -> Result<Document, Error> {
+    let _cache_guard = image_cache::FigImportCacheGuard::enter();
     let mut doc = Document {
         reviews: Vec::new(),
         design_system: None,
@@ -1846,7 +1865,7 @@ fn finish_fig_import(
     (tree, images, kiwi_blobs, name, generator, retention): super::FigArchive,
 ) -> Result<Document, Error> {
     let retained_animations = retention.animations.clone();
-    let mut doc = document_from_canvas_generated(
+    let mut doc = document_from_canvas_with_images(
         &tree,
         images,
         kiwi_blobs,
@@ -1858,13 +1877,25 @@ fn finish_fig_import(
     if doc.nodes.values().any(|node| node.path_offset != 0.) {
         version = version.max(10);
     }
-    if doc.nodes.values().any(|node| node.layout.as_ref().is_some_and(|layout| layout.reverse_flow)) {
+    if doc.nodes.values().any(|node| {
+        node.layout
+            .as_ref()
+            .is_some_and(|layout| layout.reverse_flow)
+    }) {
         version = version.max(22);
     }
-    if doc.nodes.values().any(|node| node.sizing.as_ref().is_some_and(|sizing| sizing.has_relative_sizing())) {
+    if doc.nodes.values().any(|node| {
+        node.sizing
+            .as_ref()
+            .is_some_and(|sizing| sizing.has_relative_sizing())
+    }) {
         version = version.max(29);
     }
-    if doc.nodes.values().any(|node| node.layout.as_ref().is_some_and(|layout| layout.stacking_order.is_some())) {
+    if doc.nodes.values().any(|node| {
+        node.layout
+            .as_ref()
+            .is_some_and(|layout| layout.stacking_order.is_some())
+    }) {
         version = version.max(31);
     }
     if doc.nodes.values().any(|node| node.sticky_scroll.is_some()) {

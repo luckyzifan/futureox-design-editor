@@ -129,8 +129,12 @@ async function renderSource(editingCanvas: boolean) {
     root.render(<App sourceWorkspace={sourceWorkspace(editingCanvas)} />)
     for (let i = 0; i < 30; i++) await Promise.resolve()
   })
-  await import('./PrintDialog')
-  await import('./ExportFramesPdfDialog')
+  // Keep cold lazy imports in act: the mounted footer notice countdown can tick
+  // while these chunks are loading. Preserve the strict console-error assertion.
+  await act(async () => {
+    await import('./PrintDialog')
+    await import('./ExportFramesPdfDialog')
+  })
 }
 
 function sendCommand(name: string) {

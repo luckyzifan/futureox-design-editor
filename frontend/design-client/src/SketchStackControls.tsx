@@ -68,14 +68,14 @@ export function SketchStackControls({layout,units,suggestions,update,setOrder,re
     const outside = (event: PointerEvent) => {
       const target = event.target
       if (!(target instanceof Element)) return
-      if (el.contains(target) || trigger.contains(target) || target.closest('.property-color-popover')) return
+      if (el.contains(target) || trigger.contains(target) || target.closest('.property-color-popover, .editable-context-menu, .canvas-context-menu')) return
       setOpened(false)
     }
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return
       // A foreground modal (⌘K, dialogs) owns Escape; never close behind it.
       if (document.querySelector('[aria-modal="true"]')) return
-      if (document.querySelector('.property-color-popover')) return
+      if (document.querySelector('.property-color-popover, .editable-context-menu, .canvas-context-menu')) return
       event.preventDefault()
       event.stopPropagation()
       close(true)

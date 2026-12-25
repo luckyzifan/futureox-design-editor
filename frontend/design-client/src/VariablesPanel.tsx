@@ -295,7 +295,9 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
   dragHandle?: {
     onPointerDown: (event: ReactPointerEvent<HTMLElement>) => void
     onPointerMove: (event: ReactPointerEvent<HTMLElement>) => void
-    onLostPointerCapture: () => void
+    onPointerUp?: (event: ReactPointerEvent<HTMLElement>) => void
+    onPointerCancel?: (event: ReactPointerEvent<HTMLElement>) => void
+    onLostPointerCapture: (event: ReactPointerEvent<HTMLElement>) => void
   }
 }) {
   const { locale, tr } = useProfessionalDialogText()
@@ -674,6 +676,7 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
     <div className="variables-toolbar">
       <div className="variables-title" data-variables-drag={dragHandle ? '' : undefined}
         onPointerDown={dragHandle?.onPointerDown} onPointerMove={dragHandle?.onPointerMove}
+        onPointerUp={dragHandle?.onPointerUp} onPointerCancel={dragHandle?.onPointerCancel}
         onLostPointerCapture={dragHandle?.onLostPointerCapture}>
         {onReturnToCanvas && <button type="button" className="variables-return" autoFocus onClick={() => navigate(onReturnToCanvas)}>
           <ArrowLeft size={15} aria-hidden="true" />{variablePanelLabels[locale].backToCanvas}
