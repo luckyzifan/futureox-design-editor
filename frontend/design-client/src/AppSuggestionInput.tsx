@@ -13,9 +13,21 @@ import {
   type Ref,
 } from 'react'
 import { createPortal } from 'react-dom'
+import { menuPlacementScale } from './menu-placement-scale'
 import './app-select.css'
 
 type SuggestionPlacement = { left: number; top: number; width: number; maxHeight: number }
+
+function scrollBounds(start: HTMLElement): { top: number; bottom: number } | null {
+  if (typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') return null
+  for (let node = start.parentElement; node && node !== document.body && node !== document.documentElement; node = node.parentElement) {
+    const overflowY = window.getComputedStyle(node).overflowY
+    if (overflowY !== 'auto' && overflowY !== 'scroll') continue
+    const rect = node.getBoundingClientRect()
+    if (rect.height > 0) return { top: rect.top, bottom: rect.bottom }
+  }
+  return null
+}
 
 function assignRef<T>(ref: Ref<T> | undefined, value: T | null) {
   if (typeof ref === 'function') ref(value)
@@ -37,6 +49,7 @@ export function AppSuggestionMenu({
   ariaLabelledBy,
   onChoose,
   onActiveChange,
+  onHoverLeave,
   onDismiss,
 }: {
   id: string
@@ -48,31 +61,55 @@ export function AppSuggestionMenu({
   ariaLabelledBy?: string
   onChoose: (value: string) => void
   onActiveChange: (index: number) => void
+  onHoverLeave?: () => void
   onDismiss: () => void
 }) {
   const menu = useRef<HTMLDivElement>(null)
+  const portal = typeof document !== 'undefined'
+    ? (anchor?.closest<HTMLElement>('[role="dialog"]') ?? document.body)
+    : null
   const [placement, setPlacement] = useState<SuggestionPlacement>({ left: 8, top: 8, width: 180, maxHeight: 220 })
   const place = useCallback(() => {
-    const rect = anchor?.getBoundingClientRect()
-    if (!rect) return
+    if (!anchor) return
+    const rect = anchor.getBoundingClientRect()
     const viewW = typeof window !== 'undefined' && window.innerWidth > 0 ? window.innerWidth : 1024
     const viewH = typeof window !== 'undefined' && window.innerHeight > 0 ? window.innerHeight : 768
     const margin = 8
-    const width = Math.round(Math.min(Math.max(rect.width, 180), Math.max(120, viewW - margin * 2)))
-    const belowRoom = viewH - rect.bottom - margin - 4
-    const aboveRoom = rect.top - margin - 4
-    const maxHeight = Math.max(60, Math.min(220, Math.max(belowRoom, aboveRoom)))
-    const opensBelow = belowRoom >= maxHeight || belowRoom >= aboveRoom
-    const top = Math.round(opensBelow
-      ? Math.min(rect.bottom + 4, viewH - margin - maxHeight)
-      : Math.max(margin, rect.top - maxHeight - 4))
-    const left = Math.round(Math.max(margin, Math.min(rect.left, viewW - width - margin)))
-    setPlacement(previous => (
-      previous.left === left && previous.top === top && previous.width === width && previous.maxHeight === maxHeight
-        ? previous
-        : { left, top, width, maxHeight }
+    const menuEl = menu.current
+    const { scale, zoom } = menuPlacementScale(menuEl, portal)
+    const width = Math.round(Math.min(
+      Math.max(rect.width, 180 * scale),
+      Math.max(120, viewW - margin * 2),
     ))
-  }, [anchor])
+    const scaled = (value: number) => zoom ? value / scale : value
+    const layoutWidth = width / scale
+    if (menuEl) menuEl.style.width = `${layoutWidth}px`
+    const bounds = scrollBounds(anchor)
+    const boundTop = Math.max(margin, bounds ? bounds.top : 0)
+    const boundBottom = Math.min(viewH - margin, bounds ? bounds.bottom : viewH)
+    const contentHeight = menuEl && menuEl.scrollHeight > 0 ? (menuEl.scrollHeight + 2) * scale : 0
+    const wanted = Math.min(220 * scale, Math.max((options.length * 30 + 10) * scale, contentHeight))
+    const belowRoom = boundBottom - rect.bottom - 4
+    const aboveRoom = rect.top - boundTop - 4
+    const maxHeight = Math.max(60 * scale, Math.min(wanted, Math.max(belowRoom, aboveRoom), boundBottom - boundTop))
+    const opensBelow = belowRoom >= Math.min(wanted, maxHeight) || belowRoom >= aboveRoom
+    const usedHeight = Math.min(wanted, maxHeight)
+    const wantedTop = opensBelow ? rect.bottom + 4 : rect.top - usedHeight - 4
+    const top = Math.round(Math.min(Math.max(wantedTop, boundTop), Math.max(boundTop, boundBottom - usedHeight)))
+    const left = Math.round(Math.max(margin, Math.min(rect.left, viewW - width - margin)))
+    const clean = (value: number) => Number(value.toFixed(4))
+    const next = {
+      left: clean(scaled(left)),
+      top: clean(scaled(top)),
+      width: clean(layoutWidth),
+      maxHeight: clean(maxHeight / scale),
+    }
+    setPlacement(previous => (
+      previous.left === next.left && previous.top === next.top && previous.width === next.width && previous.maxHeight === next.maxHeight
+        ? previous
+        : next
+    ))
+  }, [anchor, options.length, portal])
 
   useLayoutEffect(() => {
     place()
@@ -99,9 +136,6 @@ export function AppSuggestionMenu({
     return () => document.removeEventListener('pointerdown', outside, true)
   }, [anchor, onDismiss])
 
-  const portal = typeof document !== 'undefined'
-    ? (anchor?.closest<HTMLElement>('[role="dialog"]') ?? document.body)
-    : null
   if (!portal) return null
   return createPortal(
     <div
@@ -113,6 +147,7 @@ export function AppSuggestionMenu({
       className="app-select-menu app-suggest-menu"
       style={{ left: placement.left, top: placement.top, width: placement.width, maxHeight: placement.maxHeight }}
       onMouseDown={event => event.preventDefault()}
+      onMouseLeave={() => onHoverLeave?.()}
     >
       {options.map((option, index) => (
         <button
@@ -182,21 +217,22 @@ export const AppSuggestionInput = forwardRef<HTMLInputElement, AppSuggestionInpu
     })
   }, [normalized, suggestions])
 
+  const isOpen = open && !props.readOnly && !props.disabled && suggestions.length > 0 && shown.length > 0
   const close = useCallback(() => {
     setOpen(false)
     setActive(-1)
     setNavigated(false)
   }, [])
   const openMenu = useCallback((withNavigation = false) => {
-    if (!suggestions.length) return
+    if (props.readOnly || props.disabled || !suggestions.length) return
     setQuery(input.current?.value ?? '')
     setOpen(true)
     setActive(withNavigation ? 0 : -1)
     setNavigated(withNavigation)
-  }, [suggestions.length])
+  }, [props.disabled, props.readOnly, suggestions.length])
   const applyValue = useCallback((next: string) => {
     const node = input.current
-    if (!node) return
+    if (!node || props.readOnly || props.disabled) return
     const view = node.ownerDocument?.defaultView
     const setter = view?.HTMLInputElement
       ? Object.getOwnPropertyDescriptor(view.HTMLInputElement.prototype, 'value')?.set
@@ -207,14 +243,14 @@ export const AppSuggestionInput = forwardRef<HTMLInputElement, AppSuggestionInpu
     setQuery(next)
     close()
     node.focus({ preventScroll: true })
-  }, [close])
+  }, [close, props.disabled, props.readOnly])
 
   const handleKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
     if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) {
       onKeyDown?.(event)
       return
     }
-    if (open && navigated && event.key === 'Enter') {
+    if (isOpen && navigated && event.key === 'Enter') {
       const option = shown[active]
       if (option !== undefined) {
         applyValue(option)
@@ -228,7 +264,7 @@ export const AppSuggestionInput = forwardRef<HTMLInputElement, AppSuggestionInpu
         return
       }
     }
-    if (open && event.key === 'Escape') {
+    if (isOpen && event.key === 'Escape') {
       event.preventDefault()
       event.stopPropagation()
       close()
@@ -236,10 +272,10 @@ export const AppSuggestionInput = forwardRef<HTMLInputElement, AppSuggestionInpu
     }
     onKeyDown?.(event)
     if (event.defaultPrevented) return
-    if (!suggestions.length) return
+    if (props.readOnly || props.disabled || !suggestions.length) return
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault()
-      if (!open) openMenu(true)
+      if (!isOpen) openMenu(true)
       else {
         const delta = event.key === 'ArrowDown' ? 1 : -1
         setActive(previous => {
@@ -249,11 +285,11 @@ export const AppSuggestionInput = forwardRef<HTMLInputElement, AppSuggestionInpu
         })
         setNavigated(true)
       }
-    } else if (event.key === 'Home' && open && shown.length) {
+    } else if (event.key === 'Home' && isOpen && shown.length) {
       event.preventDefault()
       setActive(0)
       setNavigated(true)
-    } else if (event.key === 'End' && open && shown.length) {
+    } else if (event.key === 'End' && isOpen && shown.length) {
       event.preventDefault()
       setActive(shown.length - 1)
       setNavigated(true)
@@ -273,14 +309,14 @@ export const AppSuggestionInput = forwardRef<HTMLInputElement, AppSuggestionInpu
         defaultValue={defaultValue}
         role={suggestions.length ? 'combobox' : undefined}
         aria-autocomplete={suggestions.length ? 'list' : undefined}
-        aria-expanded={suggestions.length ? open : undefined}
-        aria-controls={suggestions.length && open ? menuId : undefined}
-        aria-activedescendant={suggestions.length && open && active >= 0 && shown[active] !== undefined ? `${menuId}-option-${active}` : undefined}
+        aria-expanded={suggestions.length ? isOpen : undefined}
+        aria-controls={isOpen ? menuId : undefined}
+        aria-activedescendant={isOpen && active >= 0 && shown[active] !== undefined ? `${menuId}-option-${active}` : undefined}
         onChange={(event: ChangeEvent<HTMLInputElement>) => {
           onChange?.(event)
           const next = event.currentTarget.value
           setQuery(next)
-          if (suggestions.length) {
+          if (!props.readOnly && !props.disabled && suggestions.length) {
             setOpen(true)
             setActive(-1)
             setNavigated(false)
@@ -291,7 +327,7 @@ export const AppSuggestionInput = forwardRef<HTMLInputElement, AppSuggestionInpu
         onClick={event => { onClick?.(event); openMenu(false) }}
         onKeyDown={handleKeyDown}
       />
-      {open && suggestions.length > 0 && shown.length > 0 && (
+      {isOpen && (
         <AppSuggestionMenu
           id={menuId}
           anchor={input.current}
@@ -302,6 +338,7 @@ export const AppSuggestionInput = forwardRef<HTMLInputElement, AppSuggestionInpu
           ariaLabelledBy={props['aria-labelledby']}
           onChoose={applyValue}
           onActiveChange={index => { setActive(index); setNavigated(true) }}
+          onHoverLeave={() => { setActive(-1); setNavigated(false) }}
           onDismiss={close}
         />
       )}

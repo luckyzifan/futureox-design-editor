@@ -4,6 +4,7 @@ import { EventEmitter } from 'node:events'
 import { inflateSync } from 'node:zlib'
 import { MessageChannel } from 'node:worker_threads'
 import { NativePreparation, PreparationAdmission, registerNativePreparation, bindPosePreparationPort, bindCanvasPatchPort, bindCanvasCompilePort, poseReplyTransfers } from '../src/preparation.mjs'
+import { createHostPoster } from '../src/preparation-post.mjs'
 import { DOCUMENT_BYTE_LIMIT } from '../src/document-capacity.mjs'
 
 test('host admits the shared interaction pose query without admitting unknown methods or private snapshots', async () => {
@@ -526,4 +527,41 @@ test('canvas compile port admits only single-flight monotonic canvas compile_gpu
     port1.close()
     port2.close()
   }
+})
+
+test('preparation utilityPort poster moves ArrayBuffers zero-copy when supported and detaches cloned slabs otherwise', () => {
+  const movedCalls = []
+  const movablePort = {
+    postMessage(message, transfers) {
+      movedCalls.push({ message, hasTransfers: Array.isArray(transfers) && transfers.length > 0 })
+      if (Array.isArray(transfers)) {
+        for (const buf of transfers) buf.transfer(0)
+      }
+    },
+  }
+  const postMovable = createHostPoster(null, movablePort)
+  const payload1 = new Uint8Array([1, 2, 3, 4])
+  postMovable({ id: 1, reply: { value: payload1 } }, [payload1.buffer])
+  assert.equal(payload1.buffer.byteLength, 0)
+  assert.equal(movedCalls.length, 2) // 1-byte probe + zero-copy payload
+  assert.equal(movedCalls[1].hasTransfers, true)
+
+  const cloneOnlyCalls = []
+  const cloneOnlyPort = {
+    postMessage(message, transfers) {
+      if (Array.isArray(transfers) && transfers.length > 0) {
+        throw new TypeError('Invalid value for transfer')
+      }
+      cloneOnlyCalls.push(message)
+    },
+  }
+  const postCloneOnly = createHostPoster(null, cloneOnlyPort)
+  const payload2 = new Uint8Array(64)
+  const payload3 = new Uint8Array(64)
+  postCloneOnly({ id: 2, reply: { value: payload2 } }, [payload2.buffer])
+  postCloneOnly({ id: 3, reply: { value: payload3 } }, [payload3.buffer])
+  // Source slabs are detached synchronously after posting even when cloned.
+  assert.equal(payload2.buffer.byteLength, 0)
+  assert.equal(payload3.buffer.byteLength, 0)
+  assert.equal(cloneOnlyCalls.length, 2)
 })

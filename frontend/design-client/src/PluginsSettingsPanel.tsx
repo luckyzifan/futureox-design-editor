@@ -1,8 +1,15 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Editor } from './engine'
 import { desktopBridge, type PluginCatalogItem, type PluginCatalogSource } from './desktop'
 import { acceptedDeclaredPluginsForHost, type DeclaredPlugin } from './plugins/catalog'
 import { useInterfacePreferences } from './interface-preference'
+import { shortcutPlatform } from './shortcut-profiles'
+
+function fileManagerName(platform: ReturnType<typeof shortcutPlatform>, en: boolean) {
+  if (platform === 'mac') return en ? 'Finder' : '访达'
+  if (platform === 'windows') return en ? 'File Explorer' : '文件资源管理器'
+  return en ? 'File Manager' : '文件管理器'
+}
 
 const INSTALLED_CATALOG_KEY = 'futureox.plugin-catalog.installed.v1'
 const INSTALLED_CATALOG_META_KEY = 'futureox.plugin-catalog.installed-meta.v1'
@@ -53,6 +60,7 @@ function pluginUpdateAvailable(item: PluginCatalogItem, meta: CatalogMeta | unde
 export function PluginsSettingsPanel({ editor }: { editor: Editor }) {
   const { locale } = useInterfacePreferences()
   const en = locale === 'en'
+  const fileManager = fileManagerName(shortcutPlatform(), en)
   void editor
   const pluginsBridge = desktopBridge()?.plugins
   const [plugins, setPlugins] = useState<DeclaredPlugin[]>([])
@@ -62,27 +70,39 @@ export function PluginsSettingsPanel({ editor }: { editor: Editor }) {
   const [status, setStatus] = useState('')
   const [error, setError] = useState('')
   const [updatingAll, setUpdatingAll] = useState(false)
+  const reloadSeq = useRef(0)
+  const mounted = useRef(true)
 
-  const reload = useCallback(async () => {
+  useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
+
+  const reload = useCallback(async (options?: { keepError?: boolean }) => {
+    const seq = ++reloadSeq.current
     if (!pluginsBridge?.list) {
-      setPlugins([])
-      setLoading(false)
+      if (mounted.current && reloadSeq.current === seq) {
+        setPlugins([])
+        setLoading(false)
+      }
       return
     }
     setLoading(true)
     try {
       const result = await pluginsBridge.list()
+      if (!mounted.current || reloadSeq.current !== seq) return
       if (result.status === 'ok') {
         setPlugins(acceptedDeclaredPluginsForHost(result.plugins, 'figma'))
         setSafeMode(result.safeMode === true)
-        setError('')
+        if (!options?.keepError) setError('')
       } else if (result.status !== 'cancelled') {
         setError(result.message)
       }
     } catch (cause) {
+      if (!mounted.current || reloadSeq.current !== seq) return
       setError(cause instanceof Error ? cause.message : String(cause))
     } finally {
-      setLoading(false)
+      if (mounted.current && reloadSeq.current === seq) setLoading(false)
     }
   }, [pluginsBridge])
 
@@ -102,7 +122,7 @@ export function PluginsSettingsPanel({ editor }: { editor: Editor }) {
       const enabled = plugin.disabled === true
       const result = await pluginsBridge.setEnabled({ grant: plugin.grant, enabled })
       if (result.status === 'ok') {
-        setPlugins(current => current.map(item => item.id === plugin.id
+        setPlugins(current => current.map(item => item.grant === plugin.grant
           ? { ...item, ...(result.disabled ? { disabled: true as const } : { disabled: undefined }) }
           : item))
         setStatus(en ? `${enabled ? 'Enabled' : 'Disabled'} plugin: ${plugin.name}` : `已${enabled ? '启用' : '停用'}插件：${plugin.name}`)
@@ -152,15 +172,22 @@ export function PluginsSettingsPanel({ editor }: { editor: Editor }) {
       const keys = [...new Set([...Object.keys(meta), ...Object.keys(installed)])]
       const sources = [...new Set(keys.map(key => key.split(':')[0]).filter((source): source is PluginCatalogSource => source === 'figma' || source === 'sketch'))]
       let updated = 0
+      const failures: string[] = []
       for (const source of sources) {
         const listed = await catalog({ source })
-        if (listed.status !== 'ok') continue
+        if (listed.status !== 'ok') {
+          if (listed.status !== 'cancelled') failures.push(listed.message || (en ? `Failed to query ${source} catalog.` : `读取 ${source} 插件目录失败。`))
+          continue
+        }
         const items = new Map(listed.items.map(item => [`${item.source}:${item.id}`, item]))
         for (const key of keys.filter(value => value.startsWith(`${source}:`))) {
           const item = items.get(key)
           if (!item || !pluginUpdateAvailable(item, meta[key])) continue
           const result = await install({ source, id: item.id })
-          if (result.status !== 'ok') continue
+          if (result.status !== 'ok') {
+            if (result.status !== 'cancelled') failures.push(result.message || (en ? `Failed to update ${item.title || item.id}.` : `更新插件 ${item.title || item.id} 失败。`))
+            continue
+          }
           const name = result.pluginId || result.name || item.title || item.id
           installed[key] = name
           meta[key] = {
@@ -173,10 +200,17 @@ export function PluginsSettingsPanel({ editor }: { editor: Editor }) {
       }
       writeJsonRecord(INSTALLED_CATALOG_KEY, installed)
       writeJsonRecord(INSTALLED_CATALOG_META_KEY, meta)
-      setStatus(updated
-        ? (en ? `Updated ${updated} plugin(s).` : `已更新 ${updated} 个插件。`)
-        : (en ? 'All plugins are up to date.' : '所有插件均为最新版本。'))
-      await reload()
+      if (failures.length > 0) {
+        setError(failures.join(' '))
+        setStatus(updated
+          ? (en ? `Updated ${updated} plugin(s) with ${failures.length} error(s).` : `已更新 ${updated} 个插件，另有 ${failures.length} 项失败。`)
+          : '')
+      } else {
+        setStatus(updated
+          ? (en ? `Updated ${updated} plugin(s).` : `已更新 ${updated} 个插件。`)
+          : (en ? 'All plugins are up to date.' : '所有插件均为最新版本。'))
+      }
+      await reload({ keepError: failures.length > 0 })
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause))
       setStatus('')
@@ -195,8 +229,8 @@ export function PluginsSettingsPanel({ editor }: { editor: Editor }) {
           </p>
         )}
         <p className="settings-help">
-          {en ? 'Enable or disable installed local plugins, reveal them in Finder, or update catalog plugins.'
-            : '启用或停用已安装的本地插件、在访达中显示，或更新插件目录中的插件。'}
+          {en ? `Enable or disable installed local plugins, reveal them in ${fileManager}, or update catalog plugins.`
+            : `启用或停用已安装的本地插件、在${fileManager}中显示，或更新插件目录中的插件。`}
         </p>
         <div className="settings-btn-row">
           <button type="button" data-testid="plugins-update-all" disabled={updatingAll} onClick={() => void updateAll()}>
@@ -229,7 +263,7 @@ export function PluginsSettingsPanel({ editor }: { editor: Editor }) {
                   {pluginsBridge?.reveal && (
                     <button type="button" data-testid={`plugin-settings-reveal-${plugin.id}`}
                       onClick={() => void reveal(plugin)}>
-                      {en ? 'Show in Finder' : '在访达中显示'}
+                      {en ? `Show in ${fileManager}` : `在${fileManager}中显示`}
                     </button>
                   )}
                 </li>
