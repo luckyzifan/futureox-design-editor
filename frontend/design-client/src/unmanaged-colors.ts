@@ -50,12 +50,19 @@ function sanitizeTextRuns(value: unknown, managed: boolean): void {
   for (const run of value) if (isRecord(run)) colorField(run, 'color', false)
 }
 
+function sanitizeLayoutGrid(value: unknown, managed: boolean): void {
+  if (managed || !isRecord(value)) return
+  colorField(value, 'color', false)
+}
+
 function sanitizeNodeFields(value: unknown, managed: boolean): void {
   if (managed || !isRecord(value)) return
   if (Array.isArray(value.fills)) for (const paint of value.fills) sanitizePaintValueForUnmanaged(paint, false)
   if (Array.isArray(value.strokes)) for (const stroke of value.strokes) sanitizeStrokeValueForUnmanaged(stroke, false)
   if (Array.isArray(value.effects)) for (const effect of value.effects) sanitizeEffectValueForUnmanaged(effect, false)
   sanitizeTextRuns(value.textRuns, false)
+  sanitizeLayoutGrid(value.layoutGrid, false)
+  if (Array.isArray(value.layoutGrids)) for (const grid of value.layoutGrids) sanitizeLayoutGrid(grid, false)
 }
 
 /** Convert invalid wide-gamut colors on a node and its instance overrides to
@@ -100,6 +107,10 @@ export function sanitizeDesignSystemForUnmanaged(system: unknown, managed: boole
         if (Array.isArray(style.effects)) for (const effect of style.effects) sanitizeEffectValueForUnmanaged(effect, false)
       } else if (style.kind === 'effect') {
         if (Array.isArray(style.value)) for (const effect of style.value) sanitizeEffectValueForUnmanaged(effect, false)
+      } else if (style.kind === 'text') {
+        if (isRecord(style.value)) colorField(style.value, 'color', false)
+      } else if (style.kind === 'grid') {
+        if (Array.isArray(style.value)) for (const grid of style.value) sanitizeLayoutGrid(grid, false)
       }
     }
   }
@@ -125,8 +136,36 @@ export function sanitizeDocumentColorsForUnmanaged(doc: DesignDocument, managed:
     for (const clip of doc.animations) {
       if (!isRecord(clip) || !Array.isArray(clip.tracks)) continue
       for (const track of clip.tracks) {
-        if (!isRecord(track) || !Array.isArray(track.keyframes)) continue
-        for (const keyframe of track.keyframes) if (isRecord(keyframe)) sanitizeNodeFields(keyframe.value, false)
+        if (!isRecord(track)) continue
+        if (Array.isArray(track.keyframes)) {
+          for (const keyframe of track.keyframes) if (isRecord(keyframe)) sanitizeNodeFields(keyframe.value, false)
+        }
+        if (Array.isArray(track.authoredKeyframes)) {
+          for (const keyframe of track.authoredKeyframes) if (isRecord(keyframe)) sanitizeNodeFields(keyframe.value, false)
+        }
+        if (isRecord(track.properties)) {
+          if (Array.isArray(track.properties.fills)) {
+            for (const kf of track.properties.fills) {
+              if (isRecord(kf) && Array.isArray(kf.value)) {
+                for (const paint of kf.value) sanitizePaintValueForUnmanaged(paint, false)
+              }
+            }
+          }
+          if (Array.isArray(track.properties.strokes)) {
+            for (const kf of track.properties.strokes) {
+              if (isRecord(kf) && Array.isArray(kf.value)) {
+                for (const stroke of kf.value) sanitizeStrokeValueForUnmanaged(stroke, false)
+              }
+            }
+          }
+          if (Array.isArray(track.properties.effects)) {
+            for (const kf of track.properties.effects) {
+              if (isRecord(kf) && Array.isArray(kf.value)) {
+                for (const effect of kf.value) sanitizeEffectValueForUnmanaged(effect, false)
+              }
+            }
+          }
+        }
       }
     }
   }

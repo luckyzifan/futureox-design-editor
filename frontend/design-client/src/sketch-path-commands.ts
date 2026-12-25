@@ -84,7 +84,7 @@ export function orderedPathContour(network: Network): OrderedContour | undefined
     incident.get(edge.to)!.push(edge)
   }
   const degree = (id: string) => incident.get(id)!.length
-  const closed = count >= 3 && network.edges.length === count &&
+  const closed = count >= 2 && network.edges.length === count &&
     network.vertices.every(vertex => degree(vertex.id) === 2)
   const endpoints = network.vertices.filter(vertex => degree(vertex.id) === 1)
   const open = network.edges.length === count - 1 && endpoints.length === 2 &&
@@ -148,7 +148,7 @@ function contourFromOrdered(
 function openOrderedContour(ordered: OrderedContour, removeIndex: number, source: Network): Network | undefined {
   if (!ordered.closed || removeIndex < 0 || removeIndex >= ordered.edges.length) return
   const count = ordered.vertices.length
-  if (count < 3) return
+  if (count < 2) return
   const start = (removeIndex + 1) % count
   const vertices = Array.from({ length: count }, (_, at) => ordered.vertices[(start + at) % count])
   const edges: Edge[] = []
@@ -325,7 +325,7 @@ export function canRemoveSketchScissorsSegment(editor: Editor, node?: DesignNode
   try { source = editablePointNetwork(node, true) } catch { return false }
   const ordered = orderedPathContour(source)
   if (!ordered) return false
-  return ordered.edges.length >= (ordered.closed ? 3 : 2)
+  return ordered.edges.length >= 2
 }
 
 const AUTOMATIC_SCISSORS_NAMES = new Set([
@@ -891,6 +891,17 @@ function deleteSketchInteriorAnchors(editor: Editor): boolean {
     const nodeMetadata = rawMetadata && typeof rawMetadata === 'object' && !Array.isArray(rawMetadata)
       ? (rawMetadata as Record<string, unknown>) : undefined
     const affectedParents = new Set<string>()
+    const removedIds = new Set<string>()
+    const deleteSubtree = (id: string) => {
+      if (removedIds.has(id)) return
+      removedIds.add(id)
+      const target = draft.nodes[id]
+      if (target) {
+        for (const childId of target.children) deleteSubtree(childId)
+        delete draft.nodes[id]
+      }
+      if (nodeMetadata && id in nodeMetadata) delete nodeMetadata[id]
+    }
     for (const layerId of removed) {
       const parentId = parents.get(layerId)
       const siblings = parentId && draft.nodes[parentId]
@@ -901,8 +912,28 @@ function deleteSketchInteriorAnchors(editor: Editor): boolean {
         siblings.splice(index, 1)
       }
       if (parentId) affectedParents.add(parentId)
-      delete draft.nodes[layerId]
-      if (nodeMetadata && layerId in nodeMetadata) delete nodeMetadata[layerId]
+      deleteSubtree(layerId)
+    }
+    if (removedIds.size) {
+      for (const node of Object.values(draft.nodes)) {
+        const sourceId = readSketchNodeBinding(draft, node, 'sketchTextPathSource')
+        if (sourceId && removedIds.has(sourceId)) {
+          deleteSketchNodeBinding(draft, node, 'sketchTextPathSource')
+        }
+      }
+      if (nodeMetadata) {
+        for (const [id, entry] of Object.entries(nodeMetadata)) {
+          if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue
+          const bindings = (entry as { bindings?: Record<string, unknown> }).bindings
+          if (!bindings || typeof bindings !== 'object' || Array.isArray(bindings)) continue
+          const sourceId = bindings.sketchTextPathSource
+          if (typeof sourceId === 'string' && removedIds.has(sourceId)) {
+            delete bindings.sketchTextPathSource
+            if (!Object.keys(bindings).length) delete (entry as { bindings?: unknown }).bindings
+            if (!Object.keys(entry).length) delete nodeMetadata[id]
+          }
+        }
+      }
     }
     if (affectedParents.size) pruneEmptyGroups(draft, parents, affectedParents)
   }, remainingSelection, removed.length ? undefined : (remainingSelection.length ? remainingSelection : selection), 'user', undefined, undefined, false, undefined, pointEdit)

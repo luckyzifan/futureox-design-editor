@@ -1,6 +1,7 @@
 import { containerContentBounds, SelectionCommandError } from './commands/selection-command'
 import { applyLayoutRemove, prepareLayoutRemove } from './commands/layout-command'
 import { rebaseNodeAnimations } from './animation-rebase'
+import { migrateContainerAnimationTrack, type ContainerAnimationMigration } from './container-animation-migrate'
 import type { Editor } from './engine'
 import { multiply, translate } from './geometry'
 import { interfacePreference } from './interface-preference'
@@ -121,6 +122,7 @@ export function changeSketchContainerType(editor: Editor, target: ContainerType)
   const patches = new Map<string, Partial<DesignNode>>()
   const unboundSizeAxes = new Map<string, ('width' | 'height')[]>()
   const childAnimRebase = new Map<string, [number, number]>()
+  const groupAnimRebase = new Map<string, ContainerAnimationMigration>()
   for (const id of ids) {
     const n = doc.nodes[id]
     if (n.kind !== 'group' || !n.children.length) continue
@@ -132,6 +134,12 @@ export function changeSketchContainerType(editor: Editor, target: ContainerType)
     if (nextHeight !== n.height) changedAxes.push('height')
     if (changedAxes.length) unboundSizeAxes.set(id, changedAxes)
     if (box.x !== 0 || box.y !== 0) childAnimRebase.set(id, [-box.x, -box.y])
+    groupAnimRebase.set(id, {
+      boxShift: { x: box.x, y: box.y },
+      beforeTransform: [...n.transform],
+      nextWidth,
+      nextHeight,
+    })
     const rebased = frameCropPatches(doc, id, {
       transform: multiply(n.transform, translate(box.x, box.y)), width: nextWidth, height: nextHeight,
     })
@@ -273,6 +281,11 @@ export function changeSketchContainerType(editor: Editor, target: ContainerType)
         n.graphic = true
         if (draft.schemaVersion < 23) draft.schemaVersion = 23
       } else delete n.graphic
+      migrateContainerAnimationTrack(draft, id, n, {
+        ...groupAnimRebase.get(id),
+        clearFills: target === 'group' && source.kind !== 'group',
+        clearStrokes: false,
+      })
       if (hasSketchSmartLayout(doc, source)) rebaseSketchSmartLayout(draft, n)
     }
     if (target === 'section') prunePrototypeReferences(doc, draft, ids)
@@ -345,12 +358,20 @@ export function convertPageGroupsToFrames(editor: Editor): boolean {
     }
     for (const id of convertible) {
       const n = draft.nodes[id], source = doc.nodes[id], flags = { ...flagsById.get(id)! }
+      let groupMigration: ContainerAnimationMigration | undefined
       if (n.children.length) {
+        const beforeTransform = [...n.transform] as DesignNode['transform']
         const prevWidth = n.width
         const prevHeight = n.height
         const box = containerContentBounds(draft, id, parents)
         const nextWidth = Math.max(0.01, box.width)
         const nextHeight = Math.max(0.01, box.height)
+        groupMigration = {
+          boxShift: { x: box.x, y: box.y },
+          beforeTransform,
+          nextWidth,
+          nextHeight,
+        }
         const rebased = frameCropPatches(draft, id, {
           transform: multiply(n.transform, translate(box.x, box.y)),
           width: nextWidth,
@@ -377,6 +398,7 @@ export function convertPageGroupsToFrames(editor: Editor): boolean {
       n.kind = 'frame'
       n.clip = code !== 2
       delete n.graphic
+      migrateContainerAnimationTrack(draft, id, n, groupMigration)
       if (hasSketchSmartLayout(doc, source)) rebaseSketchSmartLayout(draft, n)
     }
   })

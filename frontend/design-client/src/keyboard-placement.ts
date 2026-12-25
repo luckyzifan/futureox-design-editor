@@ -77,4 +77,5 @@ export function insertKeyboardPlacedNode(document: DesignDocument, pageId: strin
   page.children.splice(index, 1)
   document.nodes[parent].children.push(node.id)
   document.nodes[node.id].transform = multiply(inverse(worldMatrix(document, parent)), node.transform)
+  breakOpenPageMaskChain(document, document.nodes[parent].children, document.nodes[node.id])
 }

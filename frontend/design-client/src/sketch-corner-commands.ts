@@ -50,31 +50,26 @@ export function applySketchCornerCommand(node: DesignNode, command: SketchCorner
       node.radii = [MAX_SKETCH_RADIUS, MAX_SKETCH_RADIUS, MAX_SKETCH_RADIUS, MAX_SKETCH_RADIUS]
       return true
     case 'sketch-corners-rounded':
-      delete node.autoCorners
       delete node.cornerStyle
       delete node.cornerStyles
       node.smoothing = 0
       return true
     case 'sketch-corners-smooth':
-      delete node.autoCorners
       delete node.cornerStyle
       delete node.cornerStyles
       node.smoothing = node.smoothing > 0 ? node.smoothing : 0.6
       return true
     case 'sketch-corners-angled':
-      delete node.autoCorners
       delete node.cornerStyles
       node.cornerStyle = 'angled'
       node.smoothing = 0
       return true
     case 'sketch-corners-inside-square':
-      delete node.autoCorners
       delete node.cornerStyles
       node.cornerStyle = 'inside-square'
       node.smoothing = 0
       return true
     case 'sketch-corners-inside-arc':
-      delete node.autoCorners
       delete node.cornerStyles
       node.cornerStyle = 'inside-arc'
       node.smoothing = 0
