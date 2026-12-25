@@ -5,6 +5,7 @@ import { editableNetwork } from '../../editable-network'
 import { uid, type DesignDocument, type DesignNode, type Matrix, type Network, type Point } from '../../model'
 import { applyTextOutlines, planTextOutlines } from '../../sketch-flatten-bitmap'
 import { readSketchNodeBinding, setSketchNodeBinding } from '../../sketch-node-bindings'
+import { sketchFrameAdjustsContent, setSketchFrameAdjustsContent } from '../../sketch-frame-resize'
 import { PluginApiError } from './errors'
 import { finite, shortText } from './value-guards'
 
@@ -27,6 +28,14 @@ function getNode(doc: DesignDocument, id: unknown): DesignNode {
   const key = shortText(id, 'id', 80)
   const node = doc.nodes[key]
   if (!node) throw new PluginApiError('not_found', 'Layer does not exist')
+  return node
+}
+
+function getResizeFrame(doc: DesignDocument, id: unknown): DesignNode {
+  const node = getNode(doc, id)
+  if (node.kind !== 'frame' || node.graphic || node.instance || node.instanceOrigin) {
+    throw new PluginApiError('invalid_kind', 'Adjust content on resize requires an authored Sketch frame')
+  }
   return node
 }
 
@@ -364,6 +373,13 @@ function cloneForFlatten(doc: DesignDocument, source: DesignNode, context: { cre
 
 function applyAction(doc: DesignDocument, params: Record<string, unknown>, context: { createdIds: string[] }): unknown {
   const action = String(params.action || '')
+  if (action === 'setResizesContent') {
+    const node = getResizeFrame(doc, params.id)
+    assertUnlocked(doc, node.id)
+    if (typeof params.value !== 'boolean') throw new PluginApiError('invalid_value', 'resizesContent must be boolean')
+    setSketchFrameAdjustsContent(doc, node, params.value)
+    return null
+  }
   if (action === 'setRotation') {
     const node = getNode(doc, params.id)
     assertUnlocked(doc, node.id)
@@ -525,6 +541,11 @@ export function handleSketchNativeGeometryHostOp(
   if (op !== 'sketchNativeGeometry') return { handled: false }
   if (!ctx.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
   const action = String(body.action || '')
+  if (action === 'resizesContent') {
+    ctx.syncQueued()
+    const doc = ctx.stagedDocument()
+    return { handled: true, value: sketchFrameAdjustsContent(doc, getResizeFrame(doc, body.id)) }
+  }
   if (action === 'rotation') {
     const id = shortText(body.id, 'id', 80)
     ctx.syncQueued()
@@ -535,6 +556,13 @@ export function handleSketchNativeGeometryHostOp(
   }
   ctx.requireDesignWrite()
   ctx.syncQueued()
+  if (action === 'setResizesContent') {
+    const doc = ctx.stagedDocument()
+    const node = getResizeFrame(doc, body.id)
+    assertUnlocked(doc, node.id)
+    if (typeof body.value !== 'boolean') throw new PluginApiError('invalid_value', 'resizesContent must be boolean')
+    if (sketchFrameAdjustsContent(doc, node) === body.value) return { handled: true, value: null }
+  }
   const applied = ctx.batch([{ method: sketchNativeGeometryExtension.name, params: body }]) as
     { operations?: Array<{ result?: unknown }> } | null
   const result = applied?.operations?.[0]?.result
@@ -781,6 +809,15 @@ export const SKETCH_NATIVE_GEOMETRY_SHIM = String.raw`
       })
     }
     put('rotation', function () { return __sketchNativeGeometryCall('rotation', { id: node.id }) })
+    if (sketchTypeOf(node) === 'Artboard') {
+      put('resizesContent', function () { return __sketchNativeGeometryCall('resizesContent', { id: node.id }) })
+      put('setResizesContent', function (value) {
+        if (typeof value !== 'boolean') throw new Error('invalid_value: resizesContent must be boolean')
+        __sketchNativeGeometryCall('setResizesContent', { id: node.id, value: value })
+        return target
+      })
+    }
+
     put('setRotation', function (degrees) {
       const value = Number(degrees)
       if (!Number.isFinite(value) || Math.abs(value) > 1e6) throw new Error('invalid_value: Native layer rotation must be finite')
