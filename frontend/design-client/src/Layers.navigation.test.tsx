@@ -7,7 +7,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { Layers } from './Layers'
 import { LayerRowsCache } from './layer-tree'
 import { Editor } from './engine'
-import { blank, node } from './model'
+import { blank, defaultLayout, node } from './model'
 import { interfacePreference } from './interface-preference'
 
 const bootstrap = await vi.hoisted(async () => {
@@ -123,6 +123,27 @@ test('Figma and Sketch layer trees render distinct semantic icons and Figma purp
   expect(sketchGlyphOf(star.id)).toBe('star')
   expect(kindOf(img.id)).toBe('image')
   expect(kindOf(boolGroup.id)).toBe('boolean')
+})
+
+test('Sketch empty filled containers keep their semantic icons instead of white thumbnails', async () => {
+  const doc = blank('Empty containers')
+  doc.schemaVersion = 38
+  const frame = node('frame'); frame.name = 'Empty Frame'
+  const vStack = node('frame'); vStack.name = 'Empty VStack'; vStack.layout = { ...defaultLayout(), mode: 'vertical' }
+  const hStack = node('frame'); hStack.name = 'Empty HStack'; hStack.layout = { ...defaultLayout(), mode: 'horizontal' }
+  const section = node('section'); section.name = 'Empty Section'
+  const graphic = node('frame'); graphic.name = 'Empty Graphic'; graphic.graphic = true
+  const all = [frame, vStack, hStack, section, graphic]
+  doc.nodes = Object.fromEntries(all.map(n => [n.id, n]))
+  doc.pages[0].children = all.map(n => n.id)
+  await act(async () => { expect(editor.load(doc)).toBe(true) })
+  const row = (n: typeof frame) => document.querySelector(`[data-testid="layer-${n.id}"]`)!
+  expect(row(frame).querySelector('svg[data-sketch-glyph="frame"]')).not.toBeNull()
+  expect(row(vStack).querySelector('svg[data-sketch-glyph="vertical"]')).not.toBeNull()
+  expect(row(hStack).querySelector('svg[data-sketch-glyph="horizontal"]')).not.toBeNull()
+  expect(row(graphic).querySelector('svg[data-sketch-glyph="graphic"]')).not.toBeNull()
+  expect(row(section).querySelector('svg[data-layer-icon-kind="section"]')).not.toBeNull()
+  for (const n of all) expect(row(n).querySelector('svg[viewBox="0 0 160 120"]')).toBeNull()
 })
 
 test('large virtual lists keep one tabbable row after the focused row scrolls away', async () => {

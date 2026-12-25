@@ -1106,12 +1106,11 @@ fn nested_sketch_graphic_resizes_the_position_of_flexible_text_by_its_center() {
         (216., 42.)
     );
     let resized = doc.nodes["caption"].clone();
-    assert_eq!(
-        (resized.width, resized.height),
-        (caption.width, caption.height)
-    );
     assert_eq!(resized.sizing, caption.sizing);
-    assert_eq!(resized.font_size, caption.font_size);
+    let style = 6f64.sqrt();
+    assert!((resized.font_size - caption.font_size * style).abs() < 1e-8);
+    assert!(resized.width > caption.width, "width {} vs {} sizing {:?}", resized.width, caption.width, resized.sizing);
+    assert!(resized.height > caption.height, "height {} vs {}", resized.height, caption.height);
     let [_, _, _, _, x, y] = resized.transform.0;
     assert!((x - (3. * caption.transform.0[4] + caption.width)).abs() < 1e-8);
     assert!((y - (2. * caption.transform.0[5] + 0.5 * caption.height)).abs() < 1e-8);

@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import { ALIGNMENT_GUIDE, crispOutlinePath, crispSegmentPath, overlayVertices, transformOverlay, translateOverlay } from './canvas-overlay'
-import { SELECTION_BLUE, srgbUnit } from '../../selection-blue'
+import { SELECTION_BLUE, SKETCH_SELECTION, srgbUnit } from '../../selection-blue'
 import { SPACING_RED } from '../../canvas-measurements'
 
 const stored = (hex: string) => [...new Float32Array(srgbUnit(hex))]
@@ -150,6 +150,20 @@ test('sketch selections draw circular handles on corners and edge midpoints', ()
   expect(hits(sketch, 60, 30)).toBeGreaterThan(0)
   expect(hits(figma, 35, 10)).toBe(0)
   expect(hits(figma, 60, 30)).toBe(0)
+})
+
+test('Sketch graphic handles draw a hollow accent ring with a white center', () => {
+  const corners = [{ x: 10, y: 10 }, { x: 60, y: 10 }, { x: 60, y: 50 }, { x: 10, y: 50 }]
+  const view = { x: 0, y: 0, zoom: 1 }
+  const normal = overlayVertices({ pixelGrid: false, selection: { corners, handles: true, uiMode: 'sketch' } }, view, 200, 200)
+  const graphic = overlayVertices({ pixelGrid: false, selection: { corners, handles: true, uiMode: 'sketch', graphic: true } }, view, 200, 200)
+  expect(graphic.length).toBe(normal.length)
+  const colorAt = (data: Float32Array, vertex: number) => Array.from(data.slice(vertex * 8 + 2, vertex * 8 + 6))
+  const firstHandle = 24
+  expect(colorAt(normal, firstHandle)).toEqual([1, 1, 1, 1])
+  expect(colorAt(normal, firstHandle + 48)).toEqual(stored(SKETCH_SELECTION))
+  expect(colorAt(graphic, firstHandle)).toEqual(stored(SKETCH_SELECTION))
+  expect(colorAt(graphic, firstHandle + 48)).toEqual([1, 1, 1, 1])
 })
 
 test('zero-size selections retain visible finite resize handles', () => {

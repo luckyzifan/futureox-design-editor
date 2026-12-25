@@ -13,7 +13,7 @@ export const ALIGNMENT_GUIDE = '#ed6996'
 
 export type CanvasGuide = { axis:'x'|'y'; position:number; start:number; end:number }
 export type SelectionMemberOverlay = { corners: Point[]; reference?: boolean }
-export type CanvasOverlay = { selection?: { corners: Point[]; handles: boolean; owners?: string[]; uiMode?: UiMode; chrome?: 'component-set' | 'mask'; accent?: 'component'; members?: SelectionMemberOverlay[] }; pixelGrid: boolean
+export type CanvasOverlay = { selection?: { corners: Point[]; handles: boolean; owners?: string[]; uiMode?: UiMode; chrome?: 'component-set' | 'mask'; accent?: 'component'; graphic?: boolean; members?: SelectionMemberOverlay[] }; pixelGrid: boolean
   guides?: readonly CanvasGuide[]; crispMeasurements?: boolean; measureColor?: string
   labels?: CanvasLabel[]; measurements?: {from:Point;to:Point;axis?:MeasurementAxis;tick?:boolean;dash?:boolean}[]; transforms?:Record<string,Matrix> }
 const blue = srgbUnit(SELECTION_BLUE), sketchAccent = srgbUnit(SKETCH_SELECTION), handleBorder = srgbUnit(SKETCH_HANDLE_BORDER), white = [1, 1, 1, 1], spacingRed = srgbUnit(SPACING_RED),
@@ -402,10 +402,11 @@ function writeOverlayVertices(sink: VertexSink, overlay: CanvasOverlay, view: Ca
     for (let i = 0; i < points.length; i++) strokeEdge(points[i], points[(i + 1) % points.length])
     if (overlay.selection.handles && handleHalf > 0 && sketch) {
       const inView = (p: Point) => !(width > 0 && height > 0) || (p.x >= -handleHalf - 8 && p.x <= width + handleHalf + 8 && p.y >= -handleHalf - 8 && p.y <= height + handleHalf + 8)
+      const hollow = overlay.selection.graphic === true
       const paint = (point: Point) => {
         if (!inView(point)) return
-        disc(point, handleHalf, white)
-        if (innerHalf > 0) disc(point, innerHalf, sketchAccent)
+        disc(point, handleHalf, hollow ? sketchAccent : white)
+        if (innerHalf > 0) disc(point, innerHalf, hollow ? white : sketchAccent)
       }
       for (let i = 0; i < points.length; i++) paint(points[i])
       if (points.length === 4) for (let i = 0; i < points.length; i++) {

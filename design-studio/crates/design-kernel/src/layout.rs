@@ -14,7 +14,7 @@ mod grid_solver;
 mod relative;
 mod text_constraints;
 use axis::*;
-use graphic_resize::resize_graphic_member;
+use graphic_resize::{graphic_member_ids, resize_graphic_member};
 use grid_solver::*;
 use relative::fit_relative_line;
 use text_constraints::{scale_text_for_constraint, scaled_source_text_box, text_constraint_scale};
@@ -2938,6 +2938,7 @@ pub(crate) fn resolve_with_smart_layout<F: TextMetrics>(
     };
     // FIG carries the measured text boxes. Use that measurement until an edit
     // changes the layout inputs or a parent supplies different dimensions.
+    let graphic_members = graphic_member_ids(doc);
     let mut source_text_boxes = BTreeMap::new();
     if let Some(layouts) = doc
         .design_system
@@ -2946,7 +2947,7 @@ pub(crate) fn resolve_with_smart_layout<F: TextMetrics>(
     {
         for id in &ordered {
             let n = &doc.nodes[id];
-            if n.kind != "text" {
+            if n.kind != "text" || graphic_members.contains(id) {
                 continue;
             }
             let Some(source) = layouts.get(id).or_else(|| {
@@ -2975,8 +2976,7 @@ pub(crate) fn resolve_with_smart_layout<F: TextMetrics>(
         }
     }
     let retains_text_box = |boxes: &BTreeMap<String, (f64, f64)>, id: &String, n: &Node| {
-        boxes.get(id) == Some(&(n.width, n.height))
-    };
+        boxes.get(id) == Some(&(n.width, n.height)) };
     let mut text_measure_cache = rustc_hash::FxHashMap::default();
     let mut constrained_text_sizes = BTreeMap::new();
     let needs_text_size = |boxes: &BTreeMap<String, (f64, f64)>, id: &String, n: &Node| -> bool {
@@ -2996,9 +2996,9 @@ pub(crate) fn resolve_with_smart_layout<F: TextMetrics>(
         let n = doc.nodes.get_mut(id).expect("layout node");
         resize(n, n.width, n.height);
         let scaled_text = n.kind == "text"
-            && n.constraints
+            && (graphic_members.contains(id) || n.constraints
                 .as_ref()
-                .is_some_and(|c| c.horizontal == Anchor::Scale || c.vertical == Anchor::Scale);
+                .is_some_and(|c| c.horizontal == Anchor::Scale || c.vertical == Anchor::Scale));
         if !retains_text_box(&source_text_boxes, id, n)
             && !scaled_text
             && size_text_cached(n, fonts, &mut text_measure_cache)?

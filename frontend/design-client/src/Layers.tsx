@@ -247,7 +247,7 @@ const DrawLayerThumbnail = memo(function DrawLayerThumbnail({ layer, glyph, icon
     : <Icon data-layer-icon-kind={iconKind} size={iconSize} color={iconColor} fill={iconFill} />
   const fill = layer.fills.find(paint => paint.visible)
   const stroke = layer.strokes.find(stroke => stroke.visible)
-  if ((!fill && !stroke) || layer.kind === 'text' || layer.children.length || layer.vectorBrush ||
+  if ((!fill && !stroke) || container(layer) || layer.kind === 'text' || layer.children.length || layer.vectorBrush ||
       layer.network && layer.network.vertices.length > 128 || (layer.vectorGeometry?.fill.length ?? 0) > 128 ||
       fill && fill.kind !== 'solid' || stroke && stroke.paint.kind !== 'solid' || layer.fills.some(paint => paint.visible !== false && paint.image))
     return <span className="draw-layer-thumbnail" data-layer-type-icon="" data-layer-icon-kind={iconKind} data-sketch-glyph={sketchGlyph} data-layer-boolean={layer.booleanOperation} title={title} aria-hidden="true">{fallback}</span>
