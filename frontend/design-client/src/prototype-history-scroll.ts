@@ -33,10 +33,9 @@ export function applyScrollHistoryTransition(
     }
   } else {
     const grew = next.history.length > previous.history.length
-    const stepped = next.history.length === previous.history.length &&
-      next.current !== previous.current &&
-      next.navigation?.preserveScroll === true
-    if (grew || stepped) nextStack.push(copy(departing))
+    // Swap-with replaces the current frame without adding a Back entry.
+    // Keeping the current scroll must not replace the previous screen's saved offset.
+    if (grew) nextStack.push(copy(departing))
   }
   while (nextStack.length > next.history.length) nextStack.shift()
   const preserve = next.navigation?.preserveScroll === true
