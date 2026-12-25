@@ -631,7 +631,8 @@ export function tailwindClassesForNode(
         const tokenColor = (token: string) => {
           const cleaned = token.replace(/\s+/g, '_')
           if (strokeAlpha >= 0.999) return cleaned
-          return `color-mix(in_srgb,${cleaned}_${round(strokeAlpha * 100)}%,transparent)`
+          const mixSpace = /color\(\s*display-p3\b/i.test(token) ? 'display-p3' : 'srgb'
+          return `color-mix(in_${mixSpace},${cleaned}_${round(strokeAlpha * 100)}%,transparent)`
         }
         const colorCss = strokeToken.syntax
           ? tokenColor(strokeToken.syntax)
