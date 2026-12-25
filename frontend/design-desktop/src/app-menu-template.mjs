@@ -4,6 +4,7 @@ import { crossPlatformAccelerator, nativeMenuShortcut, nativeSettingsAccelerator
 import { pendingNativeFileMenuLabel } from './linux-mime.mjs'
 import { localizeNativeMenu } from './native-locale.mjs'
 import { applyProfileMenuAccelerators } from './menu-shortcut-profiles.mjs'
+import { applySketchMenuCapabilities, attachSketchMenuCapabilities } from './sketch-menu-gating.mjs'
 
 /** Settings is routed by the renderer, so the native item is display-only and
  * keeps its accelerator in the right-hand shortcut column (#3323). */
@@ -394,7 +395,8 @@ export function buildApplicationMenuTemplate({
       sendCommand,
     }),
   ]
-  applyProfileMenuAccelerators(template, { interfaceMode, shortcutProfile, platform })
+  applyProfileMenuAccelerators(template, { interfaceMode, shortcutProfile, platform, shortcutOverrides })
+  if (sketchMenu) attachSketchMenuCapabilities(template)
   return localizeNativeMenu(template, interfaceLocale, interfaceMode)
 }
 
@@ -408,7 +410,7 @@ export function linuxCommandMenu({
   interfaceMode, interfaceLocale, figmaKeyboardLayout, shortcutProfile, sketchView, figmaView, figmaPropertyLabels,
   figmaReview, guidesLocked, editHistory, sketchLibrarySwap, sketchPrototypeMenu,
   sketchLibraryEdit, sketchFrameOrder, sketchSmartLayoutPause, sketchPathAction,
-  sketchThumbnailChecked, sketchStackState, sketchSharedStyleState, shortcutOverrides = {}, enabled, appearance, autoSave = true, localPlugins = [],
+  sketchThumbnailChecked, sketchStackState, sketchSharedStyleState, shortcutOverrides = {}, enabled, sketchCapabilities, appearance, autoSave = true, localPlugins = [],
 }) {
   const sketchMenu = interfaceMode === 'sketch', figmaMenu = interfaceMode === 'figma'
   const menuPlatform = platform === 'win32' ? 'win32' : 'linux'
@@ -436,6 +438,13 @@ export function linuxCommandMenu({
     onCloseTab: () => sendCommand('close-tab'),
     onCloseWindow: () => sendCommand('close-window'),
   })
+  if (sketchMenu && sketchCapabilities) {
+    applySketchMenuCapabilities(menus, sketchCapabilities, {
+      active: true,
+      sketchLibraryEdit,
+      sketchRenameFormat: Boolean(sketchView?.renameFormat),
+    })
+  }
   const shortcut = value => (value || '').replace(/CmdOrCtrl|CommandOrControl|Control/g, 'Ctrl')
     .replace(/Comma/g, ',').replace(/Period/g, '.')
   return menus.map(menu => {

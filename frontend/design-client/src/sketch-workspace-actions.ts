@@ -16,6 +16,12 @@ export type SketchWorkspaceAction =
   | 'manage-libraries'
   | 'sketch-focus-layers'
   | 'sketch-collapse-layers'
+  | 'sketch-reveal-layer'
+  | 'sketch-find-layer'
+  | 'preview-prototype'
+  | 'document-settings'
+  | 'show-canvas'
+  | 'show-assets'
 
 const listeners = new WeakMap<Editor, (action: SketchWorkspaceAction) => void>()
 

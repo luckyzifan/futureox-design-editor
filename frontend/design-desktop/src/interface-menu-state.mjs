@@ -2,6 +2,8 @@
 // Complete payloads are validated before main.mjs mutates state or rebuilds a
 // menu, so a rejected field can never leave a half-applied layout switch.
 import { isNativeShortcutCombo, isSketchCommandBarShortcut } from './keyboard-shortcuts.mjs'
+import { record } from './security.mjs'
+import { SKETCH_MENU_CAPABILITIES } from './sketch-menu-gating.mjs'
 
 export const DEFAULT_FIGMA_VIEW = Object.freeze({
   pixelGrid: false, layoutGrids: false, rulers: false, outlines: false, pixelPreview: false,
@@ -241,4 +243,23 @@ export function parseInterfaceModeUpdate(value, current) {
     if (!sameEditHistory(editHistory, current.editHistory)) update.changed = true
   }
   return update
+}
+
+export function parseEditorMenuState(value, editorMenuCommands) {
+  const state = record(value, ['mode', 'enabled', 'sketchPathAction', 'sketchCapabilities'])
+  const enabled = record(state.enabled, editorMenuCommands)
+  const sketchPathAction = state.sketchPathAction ?? 'none'
+  if ((state.mode !== 'figma' && state.mode !== 'sketch') ||
+      !['none', 'close', 'open'].includes(sketchPathAction) || (state.mode !== 'sketch' && sketchPathAction !== 'none') ||
+      !editorMenuCommands.every(command => Object.hasOwn(enabled, command) && typeof enabled[command] === 'boolean'))
+    throw new TypeError('Invalid editor menu state')
+  let sketchCapabilities
+  if (state.sketchCapabilities !== undefined) {
+    if (state.mode !== 'sketch') throw new TypeError('Invalid editor menu state')
+    const caps = record(state.sketchCapabilities, SKETCH_MENU_CAPABILITIES)
+    if (!SKETCH_MENU_CAPABILITIES.every(key => Object.hasOwn(caps, key) && typeof caps[key] === 'boolean'))
+      throw new TypeError('Invalid editor menu state')
+    sketchCapabilities = caps
+  }
+  return { mode: state.mode, enabled, sketchPathAction, ...(sketchCapabilities ? { sketchCapabilities } : {}) }
 }

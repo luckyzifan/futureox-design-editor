@@ -3625,3 +3625,58 @@ test('mounted Sketch Save As, Create Version, Copy Link and Auto Save off routin
     await act(async () => savingPreference.set({ autoSave: true }))
   }
 })
+
+test('#5845 mounted Sketch Cmd+5/Cmd+6 open templates from canvas, Assets view disables native canvas menus, and Cmd+P gives empty-frame feedback', async () => {
+  Object.defineProperty(navigator, 'platform', { configurable: true, value: 'MacIntel' })
+  applyInterfaceLayout('sketch')
+  const menuStates: Array<import('./desktop').DesktopEditorMenuState> = []
+  Object.defineProperty(window, 'coreDesktop', { configurable: true, value: {
+    version: 1, renderPolicy: { cpuOnly: true },
+    setEditorMenuState: vi.fn(async (state: import('./desktop').DesktopEditorMenuState) => {
+      menuStates.push(state)
+      return { status: 'ok' as const }
+    }),
+    onCommand: () => () => {}, onCloseRequested: () => () => {}, setDirty: async () => {},
+    readRecovery: async () => ({ status: 'cancelled' }), writeRecovery: async () => ({ status: 'ok' }),
+  } as unknown as DesktopBridge })
+  await render()
+  const doc = blank('Sketch 5845')
+  const rect = node('rectangle', 20, 20, 100, 80)
+  doc.nodes[rect.id] = rect
+  doc.pages[0].children = [rect.id]
+  await act(async () => { editor!.load(doc); editor!.select([rect.id]); canvas().focus() })
+
+  // Cmd+P on a page with no frames notifies instead of failing silently.
+  await key('p', { code: 'KeyP', metaKey: true })
+  expect(document.querySelector('.prototype-player')).toBeNull()
+  expect(editor!.state.message).toBe('当前页面没有可预览的画框')
+  expect(editor!.state.messagePresentation?.status.key).toBe('prototypeNoFrames')
+
+  // Cmd+5 from canvas opens Sketch Assets view directly on Frame Templates.
+  await key('5', { code: 'Digit5', metaKey: true })
+  await act(async () => { await vi.dynamicImportSettled() })
+  await vi.waitFor(() => expect(document.querySelector('.editor-shell')?.hasAttribute('data-sketch-assets')).toBe(true))
+  await vi.waitFor(() => expect(document.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toContain('画框模板'))
+  // In Assets view, native canvas menus are disabled even while rect stays selected on the hidden canvas.
+  const assetsMenuState = menuStates.at(-1)
+  expect(assetsMenuState?.mode).toBe('sketch')
+  expect(assetsMenuState?.enabled.rename).toBe(false)
+  expect(assetsMenuState?.enabled.group).toBe(false)
+  expect(assetsMenuState?.enabled['copy-as-png']).toBe(false)
+  expect(assetsMenuState?.sketchCapabilities?.canvas).toBe(false)
+  expect(assetsMenuState?.sketchCapabilities?.hasSelection).toBe(false)
+  // Blurring the search input disables copy/cut/delete too (no canvas selection bleed).
+  await act(async () => { (document.activeElement as HTMLElement | null)?.blur() })
+  await vi.waitFor(() => expect(menuStates.at(-1)?.enabled.copy).toBe(false))
+  expect(menuStates.at(-1)?.enabled.rename).toBe(false)
+  expect(menuStates.at(-1)?.sketchCapabilities?.canvas).toBe(false)
+
+  // Return to canvas via Ctrl+1, then Cmd+6 opens Graphic Templates.
+  await key('1', { code: 'Digit1', ctrlKey: true })
+  await vi.waitFor(() => expect(document.querySelector('.editor-shell')?.hasAttribute('data-sketch-assets')).toBe(false))
+  await act(async () => { canvas().focus() })
+  await key('6', { code: 'Digit6', metaKey: true })
+  await act(async () => { await vi.dynamicImportSettled() })
+  await vi.waitFor(() => expect(document.querySelector('.editor-shell')?.hasAttribute('data-sketch-assets')).toBe(true))
+  await vi.waitFor(() => expect(document.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toContain('图形模板'))
+})

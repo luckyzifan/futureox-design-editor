@@ -37,7 +37,7 @@ import { canCloseSelectionPath, canJoinSelectionPaths, canReverseSelectionOrder,
 import { canFlattenSelectionToBitmap, canSketchConvertToOutlines } from './sketch-flatten-bitmap'
 import { canEditBitmapSelection, canResizeBitmapToOriginalSize } from './bitmap-pixel-edit'
 import { canRotateCopies } from './sketch-rotate-copies'
-import { canConvertToHotspot, canRemovePrototypeLinks, canSetPrototypeStart } from './sketch-prototype-actions'
+import { canConvertToHotspot, canRemovePrototypeLinks, canSetPrototypeStart, sketchPreviewStart, sketchWireSources } from './sketch-prototype-actions'
 import { canFitFrameContents, editableFrameCrop } from './selection-properties'
 import { isSketchSelectivePasteCommand, sketchSelectivePasteCommandIds, sketchSelectivePasteSpecs } from './sketch-selective-paste'
 import {
@@ -61,7 +61,6 @@ import { componentSources } from './components'
 import { formatShortcutCombo, shortcutBindingForCommand, shortcutBindings, shortcutContextForLayout, type ShortcutContext } from './shortcut-profiles'
 import { sketchAssetComponentId, sketchComponentAction, sketchComponentActionLabel, sketchComponentEntries } from './sketch-variants'
 import { canEditSketchPrototype, isSketchPrototypeEdit, sketchPrototypeMenuRows } from './sketch-prototype-menu'
-import { sketchWireSources } from './sketch-prototype-actions'
 import { canUseSketchFade, defaultSketchFade } from './sketch-shared-fade'
 import { applySketchLayerStyle } from './sketch-layer-style'
 import { insertSketchSharedStyle } from './sketch-style-insert'
@@ -447,8 +446,8 @@ const catalog: readonly Spec[] = [
   { command: 'zoom-fit', zh: '缩放至全部内容', en: 'Zoom to all content', group: 'view' },
   { command: 'zoom-selection', zh: '缩放至选区', en: 'Zoom to selection', group: 'view' },
   { command: 'center-selection', zh: '居中选区（保留缩放）', en: 'Center selection', group: 'view' },
-  { command: 'zoom-next-frame', layout: 'figma', zh: '缩放到下一画板', en: 'Zoom to next frame', group: 'view' },
-  { command: 'zoom-previous-frame', layout: 'figma', zh: '缩放到上一画板', en: 'Zoom to previous frame', group: 'view' },
+  { command: 'zoom-next-frame', zh: '缩放到下一画板', en: 'Zoom to next frame', group: 'view', aliases: ['Next Frame', '下一画框', '缩放到下一画框', 'zoom to next frame'] },
+  { command: 'zoom-previous-frame', zh: '缩放到上一画板', en: 'Zoom to previous frame', group: 'view', aliases: ['Previous Frame', '上一画框', '缩放到上一画框', 'zoom to previous frame'] },
   { command: 'next-page', zh: '下一页', en: 'Next page', group: 'view' },
   { command: 'previous-page', zh: '上一页', en: 'Previous page', group: 'view' },
   { command: 'new-page', zh: '新建页面', en: 'New page', group: 'view' },
@@ -667,6 +666,16 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
       ? undefined : phrase(locale, '没有选中图层', 'Select at least one node')
   }
   if (action.kind === 'sketch-action') {
+    if (action.action === 'preview-prototype') {
+      return sketchPreviewStart(editor.state.doc, editor.state.page, editor.state.selection[0])
+        ? undefined
+        : phrase(locale, '当前页面没有可预览的画框', 'This page has no frames to preview')
+    }
+    if (action.action === 'sketch-reveal-layer') {
+      return editor.state.selection.some(id => Boolean(editor.state.doc.nodes[id]))
+        ? undefined
+        : phrase(locale, '没有选中图层', 'Select at least one node')
+    }
     if (action.action === 'show-in-assets') {
       const doc = editor.state.doc
       const sel = editor.topSelection()
@@ -1505,6 +1514,84 @@ export function commandSearchEntries(
       label: phrase(locale, '管理组件库…', 'Manage Libraries…'),
       aliases: ['manage libraries', 'library settings', 'manage library', '管理组件库', '组件库设置', '组件库'],
       action: { kind: 'sketch-action', action: 'manage-libraries' },
+    })
+    push({
+      id: 'preview-prototype',
+      group: 'prototype',
+      label: phrase(locale, '预览原型…', 'Preview Prototype…'),
+      aliases: ['preview prototype', 'preview', 'prototype', '预览原型', '原型预览', '播放原型'],
+      shortcut: formatShortcutCombo('Mod+P', layoutContext.platform),
+      combo: 'Mod+P',
+      menuPath: menuPaths.get('preview-prototype'),
+      action: { kind: 'sketch-action', action: 'preview-prototype' },
+    })
+    push({
+      id: 'sketch-document-settings',
+      group: 'file',
+      label: phrase(locale, '文档设置…', 'Document Settings…'),
+      aliases: ['document settings', 'settings', 'fonts', 'color profile', '文档设置', '文档属性', '色彩配置'],
+      shortcut: formatShortcutCombo('Mod+Shift+,', layoutContext.platform),
+      combo: 'Mod+Shift+,',
+      menuPath: menuPaths.get('sketch-document-settings'),
+      action: { kind: 'sketch-action', action: 'document-settings' },
+    })
+    push({
+      id: 'sketch-show-canvas',
+      group: 'view',
+      label: phrase(locale, '画布', 'Canvas'),
+      aliases: ['canvas', 'show canvas', '画布', '显示画布', '切换到画布'],
+      shortcut: formatShortcutCombo('Ctrl+1', layoutContext.platform),
+      combo: 'Ctrl+1',
+      menuPath: menuPaths.get('sketch-show-canvas'),
+      action: { kind: 'sketch-action', action: 'show-canvas' },
+    })
+    push({
+      id: 'sketch-show-assets',
+      group: 'view',
+      label: phrase(locale, '资源', 'Assets'),
+      aliases: ['assets', 'assets view', 'components view', 'show assets', '资源', '资源视图', '资产', '资产视图', '显示资源'],
+      shortcut: formatShortcutCombo('Ctrl+2', layoutContext.platform),
+      combo: 'Ctrl+2',
+      menuPath: menuPaths.get('sketch-show-assets'),
+      action: { kind: 'sketch-action', action: 'show-assets' },
+    })
+    push({
+      id: 'sketch-focus-layers',
+      group: 'view',
+      label: phrase(locale, '聚焦图层列表', 'Focus Layer List'),
+      aliases: ['focus layer list', 'focus layers', 'layers', '聚焦图层列表', '聚焦图层'],
+      ...presentedShortcut('sketch-focus-layers', layoutContext),
+      menuPath: menuPaths.get('sketch-focus-layers'),
+      action: { kind: 'sketch-action', action: 'sketch-focus-layers' },
+    })
+    push({
+      id: 'sketch-collapse-layers',
+      group: 'view',
+      label: phrase(locale, '折叠所有编组', 'Collapse All Groups'),
+      aliases: ['collapse all groups', 'collapse layers', 'collapse groups', '折叠所有编组', '折叠图层'],
+      ...presentedShortcut('sketch-collapse-layers', layoutContext),
+      menuPath: menuPaths.get('sketch-collapse-layers'),
+      action: { kind: 'sketch-action', action: 'sketch-collapse-layers' },
+    })
+    push({
+      id: 'sketch-reveal-layer',
+      group: 'view',
+      label: phrase(locale, '在图层列表中显示所选内容', 'Reveal Selection in Layer List'),
+      aliases: ['reveal selection in layer list', 'reveal layer', 'locate layer', '在图层列表中显示所选内容', '定位选中图层', '显示所选图层'],
+      shortcut: formatShortcutCombo('Mod+Shift+J', layoutContext.platform),
+      combo: 'Mod+Shift+J',
+      menuPath: menuPaths.get('sketch-reveal-layer'),
+      action: { kind: 'sketch-action', action: 'sketch-reveal-layer' },
+    })
+    push({
+      id: 'sketch-find-layer',
+      group: 'selection',
+      label: phrase(locale, '查找图层', 'Find Layer'),
+      aliases: ['find layer', 'search layer', 'filter layers', '查找图层', '搜索图层', '筛选图层'],
+      shortcut: formatShortcutCombo('Mod+Alt+F', layoutContext.platform),
+      combo: 'Mod+Alt+F',
+      menuPath: menuPaths.get('sketch-find-layer'),
+      action: { kind: 'sketch-action', action: 'sketch-find-layer' },
     })
   }
   const selectedNodes = editor.state.selection.map(id => editor.state.doc.nodes[id]).filter(Boolean)

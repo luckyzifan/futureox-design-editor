@@ -8,7 +8,8 @@ import { desktopText, detectSystemLocale, readInterfaceLocale, writeInterfaceLoc
 import { readInterfaceAppearance, writeInterfaceAppearance } from './appearance-preference.mjs'
 import { RecentDocumentsStore, recentMenuItemLabel } from './recent-documents.mjs'
 import { applyEditHistoryMenuLabels, applyFigmaMenuState, applySketchMenuState, buildViewMenu, editorMenuCommands, indexEditorMenuItems } from './application-menu.mjs'
-import { parseEditHistory, parseFigmaReviewVisibility, parseFigmaViewOptions, parseInterfaceModeUpdate, parseShortcutProfile, parseSketchViewOptions, parseSmartLayoutPause, sameEditHistory } from './interface-menu-state.mjs'
+import { parseEditHistory, parseEditorMenuState, parseFigmaReviewVisibility, parseFigmaViewOptions, parseInterfaceModeUpdate, parseShortcutProfile, parseSketchViewOptions, parseSmartLayoutPause, sameEditHistory } from './interface-menu-state.mjs'
+import { applySketchMenuCapabilities } from './sketch-menu-gating.mjs'
 import { buildApplicationMenuTemplate, linuxCommandMenu } from './app-menu-template.mjs'
 import { createDesktopPluginHost } from './ipc-plugin-handlers.mjs'; import { safeModeRequested } from './safe-mode.mjs'
 import { runDesktopSmoke } from './smoke-runner.mjs'
@@ -143,19 +144,21 @@ let installedSketchPathAction = 'none'
 function sketchPathActionForMenu(focused) {
   return (focused || process.platform === 'linux' || process.platform === 'win32') && rendererReady && editorMenuState?.mode === 'sketch' ? editorMenuState.sketchPathAction : 'none'
 }
-function refreshEditorMenu(focused = window?.isFocused?.() === true, notify = false) {
+function refreshEditorMenu(focused = window?.isFocused?.() === true, notify = false, targetMenu = applicationMenu) {
   if (interfaceMode === 'sketch' &&
       installedSketchPathAction !== sketchPathActionForMenu(focused) &&
       window && !window.isDestroyed()) {
     rebuildApplicationMenu(focused)
     return
   }
-  const enabled = (focused || process.platform === 'linux' || process.platform === 'win32') && rendererReady && editorMenuState?.mode === interfaceMode
-    ? editorMenuState.enabled : undefined
+  const active = (focused || process.platform === 'linux' || process.platform === 'win32') && rendererReady && editorMenuState?.mode === interfaceMode
+  const enabled = active ? editorMenuState.enabled : undefined
   for (const { item, command } of editorMenuItems) {
     const available = enabled?.[command] === true
     if (item.enabled !== available) item.enabled = available
   }
+  if (interfaceMode === 'sketch' && editorMenuState?.mode === 'sketch' && editorMenuState.sketchCapabilities)
+    applySketchMenuCapabilities(targetMenu, editorMenuState.sketchCapabilities, { active, sketchLibraryEdit, sketchRenameFormat: Boolean(sketchView?.renameFormat) })
   if (notify) notifyLinuxMenuUpdated()
 }
 function clearEditorMenuState() {
@@ -172,6 +175,7 @@ function refreshSketchViewMenu() {
   const matched = applySketchMenuState(applicationMenu, {
     sketchView, sketchThumbnailChecked, sketchStackState, sketchSharedStyleState,
     sketchLibrarySwap, sketchLibraryEdit, sketchFrameOrder, interfaceLocale,
+    sketchCapabilities: editorMenuState?.mode === 'sketch' ? editorMenuState.sketchCapabilities : undefined,
   })
   if (matched) notifyLinuxMenuUpdated()
   return matched
@@ -1156,6 +1160,7 @@ register('linux-menu-model', value => {
     sketchLibraryEdit, sketchFrameOrder, sketchSmartLayoutPause,
     sketchPathAction: sketchPathActionForMenu(true), sketchThumbnailChecked, sketchStackState,
     sketchSharedStyleState, shortcutOverrides, enabled: editorMenuState?.mode === interfaceMode ? editorMenuState.enabled : undefined,
+    sketchCapabilities: editorMenuState?.mode === 'sketch' ? editorMenuState.sketchCapabilities : undefined,
     appearance: appearanceState().themeSource, autoSave: savingPreferences.autoSave, localPlugins: pluginHost.getLocalPlugins(),
   })
   return { status: 'ok', mode: interfaceMode, locale: interfaceLocale, groups }
@@ -1193,14 +1198,7 @@ register('app-quit', value => {
   return { status: 'ok' }
 }, false)
 register('set-editor-menu-state', value => {
-  const state = record(value, ['mode', 'enabled', 'sketchPathAction'])
-  const enabled = record(state.enabled, editorMenuCommands)
-  const sketchPathAction = state.sketchPathAction ?? 'none'
-  if ((state.mode !== 'figma' && state.mode !== 'sketch') ||
-      !['none', 'close', 'open'].includes(sketchPathAction) || (state.mode !== 'sketch' && sketchPathAction !== 'none') ||
-      !editorMenuCommands.every(command => Object.hasOwn(enabled, command) && typeof enabled[command] === 'boolean'))
-    throw new TypeError('Invalid editor menu state')
-  editorMenuState = { mode: state.mode, enabled, sketchPathAction }
+  editorMenuState = parseEditorMenuState(value, editorMenuCommands)
   refreshEditorMenu(undefined, true)
   return { status: 'ok' }
 }, false)
@@ -3035,7 +3033,7 @@ async function buildWindow() {
     }))
     installedSketchPathAction = sketchPathAction
     editorMenuItems = indexEditorMenuItems(menu)
-    refreshEditorMenu(focused)
+    refreshEditorMenu(focused, false, menu)
     const applied = Menu.setApplicationMenu(menu)
     applicationMenu = menu
     if ((process.platform === 'linux' || process.platform === 'win32') && window && !window.isDestroyed()) {

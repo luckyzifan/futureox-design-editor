@@ -4,7 +4,7 @@ import { AppSelect } from './AppSelect'
 import { AppSuggestionInput } from './AppSuggestionInput'
 import type { Editor } from './engine'
 import type { DesignDocument } from './model'
-import { useInterfacePreferences, type InterfaceLocale } from './interface-preference'
+import { interfacePreference, useInterfacePreferences, type InterfaceLocale } from './interface-preference'
 import { dismissModalBackdrop, modalKeyDown, useModalOwnership } from './modal-keyboard'
 import { OPEN_PANEL_EVENT } from './command-search-copy'
 import {
@@ -599,10 +599,12 @@ export function DevCodeConnectEntry({ editor, document, selection, locale }: {
 }
 
 export function CodeConnectHost({ editor }: { editor: Editor }) {
+  const { uiMode } = useInterfacePreferences()
   const [request, setRequest] = useState<{ token: number; nodeId?: string } | null>(null)
   const token = useRef(0)
   useEffect(() => {
     const open = (event: Event) => {
+      if (interfacePreference.getSnapshot().uiMode !== 'figma') return
       const detail = (event as CustomEvent<{ nodeId?: string }>).detail
       const nodeId = typeof detail?.nodeId === 'string' && detail.nodeId.length > 0 && detail.nodeId.length <= CODE_CONNECT_LIMITS.maxNodeId
         ? detail.nodeId : undefined
@@ -610,6 +612,7 @@ export function CodeConnectHost({ editor }: { editor: Editor }) {
       setRequest({ token: token.current, ...(nodeId ? { nodeId } : {}) })
     }
     const panel = (event: Event) => {
+      if (interfacePreference.getSnapshot().uiMode !== 'figma') return
       if ((event as CustomEvent<{ panel?: string }>).detail?.panel !== 'code-connect') return
       token.current += 1
       setRequest({ token: token.current })
@@ -621,7 +624,10 @@ export function CodeConnectHost({ editor }: { editor: Editor }) {
       window.removeEventListener(OPEN_PANEL_EVENT, panel)
     }
   }, [])
-  if (!request) return null
+  useEffect(() => {
+    if (uiMode !== 'figma') setRequest(null)
+  }, [uiMode])
+  if (!request || uiMode !== 'figma') return null
   return <CodeConnectDialog key={request.token} editor={editor} initialNodeId={request.nodeId}
     onClose={() => setRequest(null)} />
 }

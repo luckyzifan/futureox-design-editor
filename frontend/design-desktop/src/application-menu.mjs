@@ -130,8 +130,10 @@ export function applySketchMenuState(menu, state = {}) {
   const enabled = {
     'sketch-replace-selected-library': state.sketchLibrarySwap === 'selection',
     'sketch-replace-library': state.sketchLibrarySwap !== 'none' && state.sketchLibrarySwap !== undefined,
-    'sketch-edit-source': state.sketchLibraryEdit !== 'unavailable',
-    'sketch-rename-last-format': !!view.renameFormat,
+    'sketch-edit-source': state.sketchLibraryEdit !== 'unavailable' &&
+      (state.sketchCapabilities ? state.sketchCapabilities.canEditSelection === true : true),
+    'sketch-rename-last-format': !!view.renameFormat &&
+      (state.sketchCapabilities ? state.sketchCapabilities.mutable === true : true),
   }
   for (const [id, value] of Object.entries(enabled)) {
     const item = items.get(id)
@@ -385,7 +387,7 @@ export function buildSketchSelectSubmenu(sendCommand, renameFormat = false, plat
       { label: 'Find Layer', accelerator: crossPlatformAccelerator('Alt+Command+F', 'CmdOrCtrl+Alt+F', platform), registerAccelerator: false, click: () => sendCommand('sketch-find-layer') },
     ] },
     { type: 'separator' },
-    { label: 'Rename', ...nativeMenuShortcut('rename', 'CmdOrCtrl+R', { platform, shortcutOverrides, registerAccelerator: false }), click: () => sendCommand('rename') },
+    { id: 'editor-rename', label: 'Rename', ...nativeMenuShortcut('rename', 'CmdOrCtrl+R', { platform, shortcutOverrides, registerAccelerator: false }), click: sendIfEnabled(sendCommand, 'rename') },
     // Sketch 2026 opens the batch sheet for one or many layers.
     { label: 'Rename All…', click: () => sendCommand('rename-all') },
     { id: 'sketch-rename-last-format', label: 'Rename with Last Format', enabled: renameFormat, click: sendIfEnabled(sendCommand, 'rename-with-last-format') },
