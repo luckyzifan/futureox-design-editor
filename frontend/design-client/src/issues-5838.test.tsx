@@ -158,6 +158,7 @@ test('#5838 frame tint stays out of the editable fills list', async () => {
   // The tint placeholder must not surface a second editable fill row...
   expect(fills!.textContent).not.toContain('填充2')
   // ...and its color must not appear in the fills editor.
+  expect(fills!.querySelector('[data-color="#007aff"]')).toBeNull()
   expect(fills!.textContent!.toLowerCase()).not.toContain('#007aff')
   // The gradient background remains the single editable fill row.
   expect(fills!.textContent).toContain('填充1')
@@ -167,7 +168,7 @@ test('#5838 frame tint stays out of the editable fills list', async () => {
   // The Tints section still owns the tint placeholder with its color control.
   const tints = host!.querySelector<HTMLElement>('[data-property-section="tints"]')
   expect(tints).toBeTruthy()
-  expect(tints!.textContent!.toLowerCase()).toContain('#007aff')
+  expect(tints!.querySelector('button[aria-label="色调颜色"]')?.getAttribute('data-color')).toBe('#007aff')
 })
 
 test('#5838 frame tint edits keep working when the fill list is edited', async () => {
@@ -193,7 +194,7 @@ test('#5838 frame tint edits keep working when the fill list is edited', async (
   expect(stored[0].id).toBe('sketch-instance-tint')
   expect(stored[0].color.toLowerCase()).toBe('#007aff')
   const tints = host!.querySelector<HTMLElement>('[data-property-section="tints"]')
-  expect(tints!.textContent!.toLowerCase()).toContain('#007aff')
+  expect(tints!.querySelector('button[aria-label="色调颜色"]')?.getAttribute('data-color')).toBe('#007aff')
 })
 
 test('#5838 plain Sketch group has no fills section (tints own its solid fills)', async () => {
@@ -341,9 +342,11 @@ test('#5838 sketch multi glass card uses Sketch material, tint and 0..100 depth'
   expect(card!.textContent).not.toContain('倒角宽度')
   expect(card!.textContent).not.toContain('光线扩散')
   // Sketch material menu with Clear/Tinted/Custom.
-  const material = card!.querySelector<HTMLSelectElement>('select[data-testid="multi-sketch-glass-material"]')
+  const material = card!.querySelector<HTMLButtonElement>('button[data-testid="multi-sketch-glass-material"]')
   expect(material).toBeTruthy()
-  const optionValues = [...material!.querySelectorAll<HTMLOptionElement>('option')].map(option => option.value)
+  click(material)
+  const optionValues = [...document.querySelectorAll<HTMLButtonElement>('[role="listbox"][aria-label="玻璃材质"] [role="option"]')].map(option => option.dataset.value)
+  click(material)
   expect(optionValues).toEqual(['clear', 'tinted', 'custom'])
   // Depth uses the Sketch 0..100 optical scale, not the raw 1..1000 unit.
   const depth = card!.querySelector<HTMLInputElement>('input[aria-label="效果 1 深度"]')
@@ -354,7 +357,8 @@ test('#5838 sketch multi glass card uses Sketch material, tint and 0..100 depth'
     expect(ed.state.doc.nodes[id].effects[0].glass?.depth).toBeCloseTo(8, 5)
   }
   // Tinted material authors a translucent tint, not a Figma parameter set.
-  act(() => { setInputValue(material!, 'tinted') })
+  click(material)
+  click(document.querySelector('[role="listbox"][aria-label="玻璃材质"] [role="option"][data-value="tinted"]'))
   for (const id of [a.id, b.id]) {
     const glass = ed.state.doc.nodes[id].effects[0].glass
     expect(glass?.material).toBe('tinted')
