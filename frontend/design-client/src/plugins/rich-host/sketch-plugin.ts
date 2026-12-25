@@ -23,6 +23,7 @@ import {
 import { adaptOriginalSketchPalettesFiles } from './sketch-palettes'
 import { adaptOriginalPaddySpacing } from './sketch-paddy-spacing'
 import { adaptGlyphPaletteResourceBytes, GLYPH_PALETTE_RESOURCE } from '../../../../design-desktop/src/glyph-palette-offline.mjs'
+import { adaptAutomateCharacterCount } from './sketch-automate-character-count'
 import { SKETCH_PALETTE_SHIM } from './sketch-palette-shim'
 
 export type { SketchCommandIndex, SketchCommandSpec, SketchManifestSubsetInfo }
@@ -179,7 +180,7 @@ export function buildSketchPluginBundle(
       }
       moduleEntries.push(`${JSON.stringify(relPath)}: function(module) { module.exports = ${scriptSource}; }`)
     } else {
-      const translation = translateCocoaScriptObjCSyntax(scriptSource)
+      const translation = translateCocoaScriptObjCSyntax(adaptAutomateCharacterCount(parsed.id, parsed.version, relPath, scriptSource))
       if (!translation.ok) {
         const reason = cocoaScriptCompatibilityReason(relPath, translation.unsupported)
         moduleEntries.push(
