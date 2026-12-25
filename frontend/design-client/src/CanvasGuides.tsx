@@ -18,7 +18,8 @@ import { RULER_UNITS, rulerPxPerUnit, rulerUnitPreference, useRulerUnit } from '
 import { propertyExpression } from './numeric-expression'
 import { guidesLockedPreference, resetRulerOrigin, setRulerOrigin, useGuidesLocked, useRulerOrigin } from './guides-preferences'
 import { useSketchAppearance } from './sketch-appearance'
-import { drawRulerCanvas, rulerTicks, type RulerPalette } from './canvas-ruler'
+import { pixelSnapStep } from './canvas-view'
+import { drawRulerCanvas, formatRulerRangeLabel, rulerTicks, type RulerPalette } from './canvas-ruler'
 
 function nearestSketchFrameOrigin(doc: DesignDocument, selection: readonly string[] | undefined, uiMode: string): Point | undefined {
   if (uiMode !== 'sketch' || !selection?.length) return undefined
@@ -159,7 +160,7 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
     }
     const palette = rulerPalette.current.palette
     const selBounds = panel.selection?.length ? editor.selectionBounds() : null
-    const fmt = (worldPx: number, originPx: number) => String(Math.round((worldPx - originPx) / pxPerUnit))
+    const fmt = (worldPx: number, originPx: number) => formatRulerRangeLabel(worldPx, originPx, pxPerUnit, view.zoom)
     const rangeX = selBounds && Number.isFinite(selBounds.width) && selBounds.width >= 0 ? {
       start: selBounds.x * view.zoom + view.x,
       end: (selBounds.x + selBounds.width) * view.zoom + view.x,
@@ -239,8 +240,10 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
       }
       const p=location(e)
       if(Number.isFinite(p.x)&&Number.isFinite(p.y)){
-        const nextX = e.ctrlKey ? p.x : Math.round(p.x)
-        const nextY = e.ctrlKey ? p.y : Math.round(p.y)
+        const step = pixelSnapStep(view.zoom)
+        const snap = (value: number) => step === 1 ? Math.round(value) : Math.round(value / step) * step
+        const nextX = e.ctrlKey ? p.x : snap(p.x)
+        const nextY = e.ctrlKey ? p.y : snap(p.y)
         setRulerOrigin(editor, { x: nextX, y: nextY })
       }
       return
@@ -288,7 +291,10 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
         ||(Math.abs(axisVector.x)===Math.abs(axisVector.y)&&a.axis==='x')
       const worldAxis=xDominant?'x':'y'
       const snapped=snapGuidePosition(worldAxis==='x'?anchor.x:anchor.y,worldAxis,a.view.zoom)
-      if(snapped===null)position=Math.round(raw)
+      if(snapped===null){
+        const step = pixelSnapStep(a.view.zoom)
+        position = step === 1 ? Math.round(raw) : Math.round(raw / step) * step
+      }
       else position=guidePosition(editor.state.doc,a.owner,a.axis,
         worldAxis==='x'?{x:snapped,y:anchor.y}:{x:anchor.x,y:snapped})
     }
@@ -355,7 +361,9 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
       x: axis === 'x' && menu.axis === 'x' ? center.x : menu.worldPoint.x,
       y: axis === 'y' && menu.axis === 'y' ? center.y : menu.worldPoint.y,
     }
-    const position = Math.round(guidePosition(editor.state.doc, owner, axis, rawPoint))
+    const rawPos = guidePosition(editor.state.doc, owner, axis, rawPoint)
+    const step = pixelSnapStep(view.zoom)
+    const position = step === 1 ? Math.round(rawPos) : Math.round(rawPos / step) * step
     if (!Number.isFinite(position) || Math.abs(position) > 1e7) return
     const id = uid()
     runUtilityAction(editor, CanvasAction.guide, ActionSource.menu, () =>

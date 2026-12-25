@@ -403,7 +403,7 @@ export function selectionCameraBox(editor: Editor): Bounds | undefined {
 function pageCameraBox(editor: Editor): Bounds | undefined {
   const entries = editor.entries().filter(entry => entry.depth === 0)
   if (!entries.length) return undefined
-  const box = unionBounds(entries.map(entry => entry.bounds))
+  const box = unionBounds(entries.map(entry => entryFitBounds(editor.state.doc, entry)))
   return finiteBox(box) ? box : undefined
 }
 function boundsVisibleInViewport(
@@ -438,14 +438,16 @@ function maskedGroupVisibleLocalBounds(doc: DesignDocument, id: string): Bounds 
     const child = doc.nodes[childId]
     if (!child) continue
     if (isActiveSiblingMask(child)) {
-      mask = bounds(boxPoints(selectionLocalBounds(doc, child.id)).map(point => apply(child.transform, point)))
+      mask = bounds(boxPoints(fitSelectionLocalBounds(doc, child.id)).map(point => apply(child.transform, point)))
       hasMask = true
       if (child.visible) result = result ? unionBounds([result, mask]) : mask
       continue
     }
     if (child.maskChain === 'break') mask = undefined
     if (!child.visible) continue
-    let box: Bounds | null = bounds(boxPoints(selectionLocalBounds(doc, child.id)).map(point => apply(child.transform, point)))
+    const nested = maskedGroupVisibleLocalBounds(doc, child.id)
+    if (nested) hasMask = true
+    let box: Bounds | null = bounds(boxPoints(nested ?? selectionLocalBounds(doc, child.id)).map(point => apply(child.transform, point)))
     if (mask) box = intersectBounds(box, mask)
     if (box) result = result ? unionBounds([result, box]) : box
   }
@@ -579,9 +581,7 @@ export function fitEditorCamera(editor: Editor, size: { width: number; height: n
     }
   }
   if (!entries.length) return
-  const box = onlySelection
-    ? unionBounds(entries.map(entry => entryFitBounds(editor.state.doc, entry)))
-    : unionBounds(entries.map(entry => entry.bounds))
+  const box = unionBounds(entries.map(entry => entryFitBounds(editor.state.doc, entry)))
   const apply = (target: CanvasCamera) => {
     if (onlySelection) {
       // A tiny backdrop can sample far outside its geometry. Keep its three-radius

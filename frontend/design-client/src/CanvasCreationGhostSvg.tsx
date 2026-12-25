@@ -1,4 +1,5 @@
 import type { DesignNode, Matrix, StrokeMarker } from './model'
+import { largeCameraRebase, rebaseMatrix } from './canvas-rebase'
 import { matrixString } from './geometry'
 import { creationVisiblePaint } from './shape-creation'
 
@@ -111,9 +112,16 @@ export function CanvasCreationGhostSvg({
   uiMode: 'figma' | 'sketch'
 }) {
   const fill = creationVisiblePaint(creationGhost)
+  const { ox, oy, viewX, viewY } = largeCameraRebase({ x: displayView.x, y: displayView.y, zoom })
   return (
-    <g data-canvas-camera-pan={panMarker} transform={`translate(${displayView.x} ${displayView.y}) scale(${zoom})`} pointerEvents="none">
-      <g data-testid="creation-fill" data-fill={fill} transform={matrixString(creationGhostTransform)}>
+    <g
+      data-canvas-camera-pan={panMarker}
+      data-canvas-pan-ox={ox || undefined}
+      data-canvas-pan-oy={oy || undefined}
+      transform={`translate(${viewX} ${viewY}) scale(${zoom})`}
+      pointerEvents="none"
+    >
+      <g data-testid="creation-fill" data-fill={fill} transform={matrixString(rebaseMatrix(creationGhostTransform, ox, oy))}>
         {creationGhost.kind === 'ellipse' ? (
           <ellipse
             cx={creationGhost.width / 2}

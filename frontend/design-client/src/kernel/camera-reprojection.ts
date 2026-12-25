@@ -130,10 +130,18 @@ export class CameraReprojection {
       this.zoom=view.zoom
     }
     if (allowed && backing && bounds && !hasUnderlay) {
-      const coldOutward = view.zoom < backing.view.zoom &&
+      // Holding a high-zoom bitmap past a >16× zoom-out (e.g. 25600% -> 100%)
+      // would require syncStageTransform() to scale svg.stage by >16×, which it
+      // must reject, leaving the canvas stuck at 256× while the blue box jumps
+      // to 1× (#6751). Allow CSS downscaling to track the live camera instead.
+      const heldZoom = this.displayedBacking === backing && sameSize && this.displayedView
+        ? this.displayedView.zoom
+        : backing.view.zoom
+      const withinStageScaleLimit = view.zoom > 0 && heldZoom <= view.zoom * 16
+      const coldOutward = view.zoom < backing.view.zoom && withinStageScaleLimit &&
         (previewCameraScaleWithinLimit(backing.view.zoom, view.zoom) || this.heldOutward) &&
         !this.history.canProject(backing,{view,width,height},bounds)
-      const coldCommandJump = (commandCamera ||
+      const coldCommandJump = withinStageScaleLimit && (commandCamera ||
         (this.heldCommandJump && this.displayedBacking === backing && sameSize &&
           view.zoom === (this.heldRequest?.zoom ?? view.zoom))) &&
         !this.history.coversPage(backing,{view,width,height},bounds)

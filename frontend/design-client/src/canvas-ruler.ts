@@ -34,6 +34,17 @@ export function rulerTicks(
 
 export type RulerSelectionRange = { start: number; end: number; labelStart: string; labelEnd: string }
 
+/** Format a ruler selection-edge coordinate in the active ruler unit. Keep `px`
+ * integer-rounded at ordinary zoom while preserving fractional digits for
+ * physical units (`in`/`cm`/`mm`/`pt`/`pc`) and high-zoom subpixel views (#6757). */
+export function formatRulerRangeLabel(worldPx: number, originPx: number, pxPerUnit: number, zoom = 1): string {
+  const value = (worldPx - originPx) / pxPerUnit
+  if (!Number.isFinite(value)) return '0'
+  const decimals = pxPerUnit > 1 ? (zoom >= 16 ? 4 : 2) : (zoom >= 16 ? 2 : 0)
+  const rounded = decimals === 0 ? Math.round(value) : Number(value.toFixed(decimals))
+  return String(Object.is(rounded, -0) ? 0 : rounded)
+}
+
 /** Paint one ruler's ticks into a Canvas 2D bitmap. The element's CSS size
  * stays fixed; panning only changes pixels, never DOM layout or style. */
 export function paintRuler(
@@ -57,11 +68,11 @@ export function paintRuler(
       ctx.lineWidth = 1
       ctx.beginPath()
       if (axis === 'x') {
-        ctx.moveTo(s, 0); ctx.lineTo(s, thickness)
-        ctx.moveTo(e, 0); ctx.lineTo(e, thickness)
+        if (selectionRange.start >= 0 && selectionRange.start <= length) { ctx.moveTo(s, 0); ctx.lineTo(s, thickness) }
+        if (selectionRange.end >= 0 && selectionRange.end <= length) { ctx.moveTo(e, 0); ctx.lineTo(e, thickness) }
       } else {
-        ctx.moveTo(0, s); ctx.lineTo(thickness, s)
-        ctx.moveTo(0, e); ctx.lineTo(thickness, e)
+        if (selectionRange.start >= 0 && selectionRange.start <= length) { ctx.moveTo(0, s); ctx.lineTo(thickness, s) }
+        if (selectionRange.end >= 0 && selectionRange.end <= length) { ctx.moveTo(0, e); ctx.lineTo(thickness, e) }
       }
       ctx.stroke()
     }
@@ -97,20 +108,24 @@ export function paintRuler(
     selectionRange.end >= 0 &&
     selectionRange.start <= length
   ) {
+    const showStart = selectionRange.start >= 0 && selectionRange.start <= length
+    const minLabelGap = Math.max(28, selectionRange.labelStart.length * 6 + 6)
+    const showEnd = selectionRange.end >= 0 && selectionRange.end <= length &&
+      (!showStart || selectionRange.end - selectionRange.start > minLabelGap)
     ctx.fillStyle = '#0d99ff'
     ctx.font = palette.font
     if (axis === 'x') {
-      ctx.fillText(selectionRange.labelStart, Math.max(2, selectionRange.start + 2), 2)
-      if (selectionRange.end - selectionRange.start > 28) {
-        ctx.fillText(selectionRange.labelEnd, Math.max(2, selectionRange.end + 2), 2)
-      }
+      if (showStart) ctx.fillText(selectionRange.labelStart, Math.max(2, selectionRange.start + 2), 2)
+      if (showEnd) ctx.fillText(selectionRange.labelEnd, Math.max(2, selectionRange.end + 2), 2)
     } else {
-      ctx.save()
-      ctx.translate(thickness - 8, Math.max(2, selectionRange.start + 2))
-      ctx.rotate(Math.PI / 2)
-      ctx.fillText(selectionRange.labelStart, 0, -7)
-      ctx.restore()
-      if (selectionRange.end - selectionRange.start > 28) {
+      if (showStart) {
+        ctx.save()
+        ctx.translate(thickness - 8, Math.max(2, selectionRange.start + 2))
+        ctx.rotate(Math.PI / 2)
+        ctx.fillText(selectionRange.labelStart, 0, -7)
+        ctx.restore()
+      }
+      if (showEnd) {
         ctx.save()
         ctx.translate(thickness - 8, Math.max(2, selectionRange.end + 2))
         ctx.rotate(Math.PI / 2)

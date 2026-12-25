@@ -453,7 +453,6 @@ export function ReferenceSurface(
         )
         bitmap = result.bitmap
         const requestedCamera = latest.current.requestedView || latest.current.view
-        const shown = displayedRef.current
         const sameFile = alive.current && !latest.current.paused &&
           request.document === latest.current.document &&
           request.options.pageId === latest.current.pageId &&
@@ -467,16 +466,34 @@ export function ReferenceSurface(
           (request.options.pixelPreview || 0) === (latest.current.pixelPreview || 0) &&
           request.options.rasterProfile === latest.current.rasterProfile &&
           request.options.animation?.clipId === latest.current.animation?.clipId
-        const acceptFrame = () => sameFile && acceptFinishedReferenceFrame({
-          live: requestedCamera,
-          finished: request.camera,
-          displayed: shown ? { view: shown.view, width: shown.width, height: shown.height } : null,
-          frameWidth: request.width,
-          frameHeight: request.height,
-          viewportWidth: latest.current.width,
-          viewportHeight: latest.current.height,
-          renderViewCurrent: current(),
-        })
+        const acceptFrame = () => {
+          const shown = displayedRef.current
+          // Only compare coverage against a currently displayed frame from the
+          // same document revision and render contract; a stale pre-edit doc_v0
+          // bitmap must never veto accepting a freshly rendered doc_v1 frame (#6751).
+          const shownSameContent = !!shown &&
+            shown.request.document === request.document &&
+            shown.request.options.pageId === request.options.pageId &&
+            shown.request.epoch === request.epoch &&
+            shown.request.backend === request.backend &&
+            shown.request.displayCapability === request.displayCapability &&
+            shown.request.options.grid === request.options.grid &&
+            !!shown.request.options.checkerboard === !!request.options.checkerboard &&
+            !!shown.request.options.transparent === !!request.options.transparent &&
+            (shown.request.options.pixelPreview || 0) === (request.options.pixelPreview || 0) &&
+            shown.request.options.rasterProfile === request.options.rasterProfile &&
+            shown.request.options.animation?.clipId === request.options.animation?.clipId
+          return sameFile && acceptFinishedReferenceFrame({
+            live: requestedCamera,
+            finished: request.camera,
+            displayed: shownSameContent && shown ? { view: shown.view, width: shown.width, height: shown.height } : null,
+            frameWidth: request.width,
+            frameHeight: request.height,
+            viewportWidth: latest.current.width,
+            viewportHeight: latest.current.height,
+            renderViewCurrent: current(),
+          })
+        }
         if (!acceptFrame()) continue
         const el = canvases.current[slot]
         if (!el) break

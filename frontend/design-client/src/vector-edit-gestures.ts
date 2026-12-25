@@ -6,7 +6,7 @@ import { apply, worldMatrix } from './geometry'
 import { kernelSnapPoint } from './kernel/picking'
 import { constrainToAngles, constrainToDirection, dragBezierHandle } from './pen-geometry'
 import type { DesignNode, Matrix, Network, Point } from './model'
-import { vectorPointSnaps } from './canvas-view'
+import { pixelSnapStep, vectorPointSnaps } from './canvas-view'
 import { nearestGeometrySnap } from './snap-to-geometry'
 import { beginVertexDrag, vectorTool } from './utility-tools'
 import { pointNetworkPatch } from './vector-point-corners'
@@ -18,11 +18,16 @@ export type VectorVertexDragOptions = {
   sketch: boolean
   step: number
   ctrlKey: boolean
+  /** Figma pixel-grid snap step in world units (`pixelSnapStep(zoom)`), or `0`
+   * when snapping is off/suspended. Applied to the anchor's world destination
+   * so handle-click offsets never reverse or jump the anchor (#6749). */
+  figmaSnapStep?: number
 }
 
 /** Shift locks the anchor's world-space travel to the dominant axis in both
- * layouts. Sketch additionally applies its point snap step to the surviving
- * world coordinate; Figma keeps free pixel positions. */
+ * layouts. Sketch applies its point snap step and Figma applies `figmaSnapStep`
+ * to the anchor's world destination rather than subtracting unsnapped start
+ * from a snapped pointer. */
 export function vectorVertexDragDelta(
   anchor: Point,
   matrix: Matrix,
@@ -33,9 +38,11 @@ export function vectorVertexDragDelta(
   const origin = apply(matrix, anchor)
   let dx = pointerWorld.x - startWorld.x
   let dy = pointerWorld.y - startWorld.y
+  let lockX = false
+  let lockY = false
   if (options.shift) {
-    if (Math.abs(dx) > Math.abs(dy)) dy = 0
-    else dx = 0
+    if (Math.abs(dx) > Math.abs(dy)) { dy = 0; lockY = true }
+    else { dx = 0; lockX = true }
   }
   let targetWorld = { x: origin.x + dx, y: origin.y + dy }
   if (options.sketch) {
@@ -44,6 +51,15 @@ export function vectorVertexDragDelta(
         ? value
         : Math.round(value / options.step) * options.step
     targetWorld = { x: snap(targetWorld.x), y: snap(targetWorld.y) }
+  } else if (options.figmaSnapStep && options.figmaSnapStep > 0) {
+    const step = options.figmaSnapStep
+    const snapped = step === 1
+      ? kernelSnapPoint(targetWorld)
+      : { x: Math.floor(targetWorld.x / step + 0.5) * step, y: Math.floor(targetWorld.y / step + 0.5) * step }
+    targetWorld = {
+      x: lockX ? targetWorld.x : snapped.x,
+      y: lockY ? targetWorld.y : snapped.y,
+    }
   }
   const inv = safeInverseMatrix(matrix)
   if (!inv) return { x: 0, y: 0 }
@@ -130,8 +146,11 @@ export function previewVectorVertexDrag(
         excludeId: node.id, point: pointerWorld, radius: 6 / Math.max(1e-6, editor.state.view.zoom),
       })
     : null
-  const pointer = geometrySnap?.point ??
-    (drag.kind === 'vertex' && vectorPointSnaps(editor.state.snapPixels, modifiers.ctrlKey, editor.state.view.zoom) ? kernelSnapPoint(pointerWorld) : pointerWorld)
+  const figmaSnapStep = drag.kind === 'vertex' && uiMode === 'figma' &&
+    vectorPointSnaps(editor.state.snapPixels, modifiers.ctrlKey, editor.state.view.zoom)
+    ? pixelSnapStep(editor.state.view.zoom)
+    : 0
+  const pointer = geometrySnap?.point ?? pointerWorld
   const matrix = worldMatrix(editor.state.doc, node.id, editor.parentMap())
   const localFromWorld = safeInverseMatrix(matrix)
   if (!localFromWorld) return true
@@ -146,12 +165,12 @@ export function previewVectorVertexDrag(
       delta.x = local.x - anchor.x
       delta.y = local.y - anchor.y
     } else if (anchor) {
-      // Figma snaps through the kernel-snapped pointer; Sketch applies its own
-      // pixel step to the raw pointer so Control can suspend it at drawn grids.
-      const dragWorld = uiMode === 'sketch' ? pointerWorld : pointer
-      const moved = vectorVertexDragDelta(anchor, matrix, drag.start, dragWorld, {
+      // Snap the anchor's world destination from the raw pointer delta rather
+      // than subtracting unsnapped drag.start from a 1px-snapped pointer.
+      const moved = vectorVertexDragDelta(anchor, matrix, drag.start, pointerWorld, {
         shift: modifiers.shiftKey, sketch: uiMode === 'sketch', ctrlKey: modifiers.ctrlKey,
         step: editor.state.sketchPointSnap ?? (editor.state.snapPixels ? 1 : 0),
+        figmaSnapStep,
       })
       delta.x = moved.x
       delta.y = moved.y

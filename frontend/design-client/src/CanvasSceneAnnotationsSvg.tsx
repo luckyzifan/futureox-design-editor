@@ -1,5 +1,6 @@
 import React, { memo, useMemo } from 'react'
 import type { CanvasCamera } from './canvas-camera'
+import { largeCameraRebase, rebaseMatrix } from './canvas-rebase'
 import type { canvasOverlayCommands } from './canvas-overlay-commands'
 import type { Drag, FrameTitleEditState } from './canvas-types'
 import type { Editor, EditorState } from './engine'
@@ -84,6 +85,7 @@ export const CanvasSceneAnnotationsSvg = memo(function CanvasSceneAnnotationsSvg
   ownedDrag,
   utilityOverlay,
   utilityPins,
+  utilityRebased = false,
   cursor,
   widthNode,
   widthHandles,
@@ -128,6 +130,7 @@ export const CanvasSceneAnnotationsSvg = memo(function CanvasSceneAnnotationsSvg
   ownedDrag: Drag | null
   utilityOverlay: React.ReactNode
   utilityPins: React.ReactNode
+  utilityRebased?: boolean
   cursor: Point | null
   widthNode: DesignNode | null
   widthHandles: readonly StrokeHandle[]
@@ -179,14 +182,10 @@ export const CanvasSceneAnnotationsSvg = memo(function CanvasSceneAnnotationsSvg
     return authored
   }, [hoverEntry, hoverNode, viewport])
   // Rebase large world coordinates in JS f64 before entering Skia f32 SVG
-  // <g transform> matrices so overlays at 500k+ coords @ 25600% stay aligned (#4948).
-  const rebaseLarge = zoom > 0 && (Math.abs(displayView.x) > 1e5 || Math.abs(displayView.y) > 1e5)
-  const ox = rebaseLarge ? Math.floor(-displayView.x / zoom) : 0
-  const oy = rebaseLarge ? Math.floor(-displayView.y / zoom) : 0
-  const rebasedViewX = displayView.x + ox * zoom
-  const rebasedViewY = displayView.y + oy * zoom
-  const rebasedMatrix = (m: Matrix): Matrix =>
-    ox || oy ? [m[0], m[1], m[2], m[3], m[4] - ox, m[5] - oy] : m
+  // <g transform> matrices so overlays at 500k+ coords @ 25600% stay aligned (#4948, #6749).
+  const { ox, oy, viewX: rebasedViewX, viewY: rebasedViewY } = largeCameraRebase({ x: displayView.x, y: displayView.y, zoom })
+  const rebasedMatrix = (m: Matrix): Matrix => rebaseMatrix(m, ox, oy)
+  const rebaseOrigin = ox || oy ? { x: ox, y: oy } : undefined
   const hoverAuthoredPath = useMemo(() => {
     if (!hoverEntry || !hoverAuthored.length) return undefined
     return hoverAuthored.map(ring => ring.map((point, index) => {
@@ -274,7 +273,12 @@ export const CanvasSceneAnnotationsSvg = memo(function CanvasSceneAnnotationsSvg
         !hidePanChrome &&
         !hasSourceSurface &&
         (state.grid || (state.showAuthoredLayout !== false && (state.showAuthoredLayout === true || !!sketchGridMap(state.doc)))) && (
-          <g data-canvas-camera-pan={panMarker} transform={`translate(${displayView.x} ${displayView.y}) scale(${zoom})`}>
+          <g
+            data-canvas-camera-pan={panMarker}
+            data-canvas-pan-ox={ox || undefined}
+            data-canvas-pan-oy={oy || undefined}
+            transform={`translate(${rebasedViewX} ${rebasedViewY}) scale(${zoom})`}
+          >
             <SketchCanvasGuides
               doc={state.doc}
               pageId={state.page}
@@ -290,11 +294,17 @@ export const CanvasSceneAnnotationsSvg = memo(function CanvasSceneAnnotationsSvg
               squareVisible={state.grid}
               layoutVisible={state.showAuthoredLayout !== false}
               useDefaultLayout={state.showAuthoredLayout === true}
+              origin={rebaseOrigin}
             />
           </g>
         )}
       {pixelGridPath && (!gpuOverlay || presentedGpuPixelGrid === false) && (
-        <g data-canvas-camera-pan={panMarker} transform={`translate(${displayView.x} ${displayView.y}) scale(${zoom})`}>
+        <g
+          data-canvas-camera-pan={panMarker}
+          data-canvas-pan-ox={ox || undefined}
+          data-canvas-pan-oy={oy || undefined}
+          transform={`translate(${rebasedViewX} ${rebasedViewY}) scale(${zoom})`}
+        >
           <path
             d={pixelGridPath}
             fill="none"
@@ -531,7 +541,7 @@ export const CanvasSceneAnnotationsSvg = memo(function CanvasSceneAnnotationsSvg
         transform={`translate(${rebasedViewX} ${rebasedViewY}) scale(${zoom})`}
         visibility={exactOverlayMatches || ownedDrag?.kind === 'width' ? 'visible' : 'hidden'}
       >
-        {ox || oy ? <g transform={`translate(${-ox} ${-oy})`}>{utilityOverlay}</g> : utilityOverlay}
+        {!utilityRebased && (ox || oy) ? <g transform={`translate(${-ox} ${-oy})`}>{utilityOverlay}</g> : utilityOverlay}
         {state.tool === 'eraser' && cursor && !utilityOverlay && (
           <circle
             data-testid="eraser-brush"
@@ -544,7 +554,7 @@ export const CanvasSceneAnnotationsSvg = memo(function CanvasSceneAnnotationsSvg
             pointerEvents="none"
           />
         )}
-        {ox || oy ? <g transform={`translate(${-ox} ${-oy})`}>{utilityPins}</g> : utilityPins}
+        {!utilityRebased && (ox || oy) ? <g transform={`translate(${-ox} ${-oy})`}>{utilityPins}</g> : utilityPins}
         {!hidePanChrome &&
           widthNode && (() => {
             const m = rebasedMatrix(worldMatrix(state.doc, widthNode.id, stateParentMap))
