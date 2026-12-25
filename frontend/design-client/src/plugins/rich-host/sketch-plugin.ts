@@ -192,7 +192,7 @@ export function buildSketchPluginBundle(
       // Never read arbitrary properties of the receiver during module initialization.
       const handlerNames = runtimeCommands
         .filter(c => c.script === relPath)
-        .flatMap(c => c.supplierActions ? Object.values(c.supplierActions) : [c.handler, ...Object.values(c.actions ?? {})])
+        .flatMap(c => c.supplierActions ? Object.values(c.supplierActions) : [c.handler, ...(c.setUp ? [c.setUp] : []), ...(c.tearDown ? [c.tearDown] : []), ...Object.values(c.actions ?? {})])
       if (selectionSpec?.script === relPath) handlerNames.push(selectionSpec.handler)
       const handlerHooks = handlerNames
         .filter((h, idx, arr) => /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(h) && arr.indexOf(h) === idx)
@@ -524,13 +524,38 @@ ${SKETCH_LEGACY_FRAME_RESIZE_SOURCE}
       throw new Error('Sketch command handler "' + __selected.handler + '" was not exported by ' + __selected.script)
     }
   }
+  // Resolve only own data-function exports/receivers before any lifecycle edits.
+  // No implicit hook names, prototype handlers, or getters participate.
+  function __resolveLifecycle(name) {
+    if (!name || __selectionEvent) return null
+    const entry = __cache[__selected.script]
+    const exportsDescriptor = __exported && __ownDescriptor(__exported, name)
+    if (exportsDescriptor && __hasOwn(exportsDescriptor, 'value') && typeof exportsDescriptor.value === 'function')
+      return { fn: exportsDescriptor.value, receiver: undefined }
+    const receiver = entry.receiver
+    const descriptor = __ownDescriptor(receiver, name)
+    if (descriptor && __hasOwn(descriptor, 'value') && typeof descriptor.value === 'function')
+      return { fn: descriptor.value, receiver: receiver }
+    throw new Error('Sketch lifecycle handler "' + name + '" was not exported by ' + __selected.script)
+  }
+  const __setup = __resolveLifecycle(__selected.setUp)
+  const __teardown = __resolveLifecycle(__selected.tearDown)
+  if (__ranTopLevel && (__setup || __teardown)) throw new Error('Sketch lifecycle requires an exported run handler')
+  async function __invokeLifecycle(hook) {
+    if (hook) await __apply(hook.fn, hook.receiver, [__context])
+  }
   if (!__ranTopLevel) {
+    if (__setup) await __invokeLifecycle(__setup)
     const __ret = __fnReceiver ? __apply(__fn, __fnReceiver, [__context]) : __fn(__context)
     if (__ret && typeof __ret.then === 'function') {
       await __ret
     }
   }
   await __rt.waitUntilDone()
+  if (__teardown) {
+    await __invokeLifecycle(__teardown)
+    await __rt.waitUntilDone()
+  }
   __rt.flushDetachedLegacyNodes()
   figma.closePlugin()
 })().catch(function(error) {

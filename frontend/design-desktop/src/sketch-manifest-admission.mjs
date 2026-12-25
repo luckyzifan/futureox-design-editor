@@ -259,12 +259,26 @@ export function parseSketchManifestValue(raw, options = {}) {
       unsupportedSupplier = true
       continue
     }
+    // Only explicitly declared manual-command lifecycle hooks are admitted.
+    const lifecycle = {}
+    if (manual && !obj.suppliesData) {
+      for (const key of ['setUp', 'tearDown']) {
+        const hook = handlers?.[key]
+        if (hook === undefined) continue
+        if (typeof hook !== 'string' || !/^[A-Za-z_$][A-Za-z0-9_$]{0,79}$/.test(hook) ||
+            ['__proto__', 'constructor', 'prototype'].includes(hook)) {
+          return fail('invalid_manifest', 'Sketch command lifecycle handler is invalid')
+        }
+        lifecycle[key] = hook
+      }
+    }
     const shortcut = cleanShortcut(entry.shortcut)
     const spec = {
       identifier,
       name: cmdName,
       script,
       handler,
+      ...lifecycle,
       ...(shortcut ? { shortcut } : {}),
       ...(defaultRunHandler && !obj.suppliesData ? { defaultRunHandler: true } : {}),
       ...(!obj.suppliesData && parsedActions && Object.keys(parsedActions).length ? { actions: parsedActions } : {}),
@@ -327,7 +341,14 @@ function synthesizeRawCommand(spec) {
     return command
   }
   command.handler = spec.handler
-  if (spec.actions && Object.keys(spec.actions).length > 0) {
+  if (spec.setUp || spec.tearDown) {
+    command.handlers = {
+      run: spec.handler,
+      ...(spec.setUp ? { setUp: spec.setUp } : {}),
+      ...(spec.tearDown ? { tearDown: spec.tearDown } : {}),
+      ...(spec.actions && Object.keys(spec.actions).length ? { actions: { ...spec.actions } } : {}),
+    }
+  } else if (spec.actions && Object.keys(spec.actions).length > 0) {
     command.handlers = { actions: { ...spec.actions } }
   }
   return command
@@ -516,11 +537,20 @@ export function validateSketchCommandIndex(value) {
         actions[key] = target
       }
     }
+    const lifecycle = {}
+    for (const key of ['setUp', 'tearDown']) {
+      const hook = item[key]
+      if (hook === undefined) continue
+      if (typeof hook !== 'string' || !/^[A-Za-z_$][A-Za-z0-9_$]{0,79}$/.test(hook) ||
+          ['__proto__', 'constructor', 'prototype'].includes(hook)) return fail('Sketch command index lifecycle handler is invalid')
+      lifecycle[key] = hook
+    }
     commands.push({
       identifier,
       name,
       script: normalized.value,
       handler,
+      ...lifecycle,
       ...(shortcut ? { shortcut } : {}),
       ...(item.defaultRunHandler === true ? { defaultRunHandler: true } : {}),
       ...(actions && Object.keys(actions).length ? { actions } : {}),
