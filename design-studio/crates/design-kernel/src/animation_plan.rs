@@ -133,7 +133,10 @@ fn interpolate_text_node(
     settings: Option<crate::color::ColorSettings>,
 ) {
     node.font_size = mix_finite(old.font_size, new.font_size, t, 1., 4096.);
-    if let (Some(a), Some(b)) = (old.text_style.as_deref(), new.text_style.as_deref()) {
+    if old.text_style.is_some() || new.text_style.is_some() {
+        let default_style = crate::font::TextStyle::default();
+        let a = old.text_style.as_deref().unwrap_or(&default_style);
+        let b = new.text_style.as_deref().unwrap_or(&default_style);
         let mut a_discrete = a.clone();
         let mut b_discrete = b.clone();
         normalize_text_style_numeric(&mut a_discrete);
@@ -157,7 +160,10 @@ fn interpolate_text_node(
             node.text_style = Some(Box::new(mixed));
         }
     }
-    if !old.text_runs.is_empty() && old.text_runs.len() == new.text_runs.len() {
+    if old.text == new.text
+        && !old.text_runs.is_empty()
+        && old.text_runs.len() == new.text_runs.len()
+    {
         let matches = old
             .text_runs
             .iter()
@@ -224,6 +230,9 @@ fn sanitize_pose_for_target_kind(pose: &mut crate::animation::Pose, target_kind:
         || (target_kind == "ellipse" && pose.arc.is_some());
     if !corner_supported {
         pose.corner_radius = 0.;
+    }
+    if target_kind != "star" {
+        pose.inner_radius = None;
     }
 }
 
@@ -348,12 +357,32 @@ impl PlanTree {
         if !progress.is_finite() || !(-10. ..=10.).contains(&progress) {
             return Err("Invalid prototype progress".into());
         }
-        let old_root = doc.nodes.get(from).ok_or("Prototype source missing")?;
-        let new_root = doc.nodes.get(to).ok_or("Prototype target missing")?;
-        let mut output = doc.clone();
-        if progress == 1. {
-            return Ok(output);
+        if !doc.nodes.contains_key(from) {
+            return Err("Prototype source missing".into());
         }
+        if !doc.nodes.contains_key(to) {
+            return Err("Prototype target missing".into());
+        }
+        if progress == 1. {
+            return Ok(doc.clone());
+        }
+        let resolved_source;
+        let source = if doc.design_system.is_some()
+            && doc.nodes.values().any(|n| {
+                n.instance_origin.is_none()
+                    && (!n.bindings.is_empty() || !n.style_refs.is_empty())
+            })
+        {
+            let mut resolved = doc.clone();
+            crate::design_system::resolve_authored(&mut resolved)?;
+            resolved_source = resolved;
+            &resolved_source
+        } else {
+            doc
+        };
+        let old_root = source.nodes.get(from).ok_or("Prototype source missing")?;
+        let new_root = source.nodes.get(to).ok_or("Prototype target missing")?;
+        let mut output = source.clone();
         output.animations.clear();
         let mut retired: Vec<(String, String, f64)> = Vec::new();
         fn sample(
@@ -409,9 +438,10 @@ impl PlanTree {
                 sanitize_pose_for_target_kind(&mut pose, &new.kind);
                 let node = output.nodes.get_mut(id).unwrap();
                 pose.apply(node);
-                if old.kind == "text" && new.kind == "text" && old.text == new.text {
+                if old.kind == "text" && new.kind == "text" {
                     interpolate_text_node(node, old, new, t, doc.color_management);
                 }
+                crate::animation::clear_sampled_design_system_links(node);
                 for child in &plan.children {
                     sample(child, doc, output, t, id, retired);
                 }
@@ -421,10 +451,11 @@ impl PlanTree {
                 retired.push((id.clone(), parent.to_owned(), t));
             } else if let Some(n) = output.nodes.get_mut(id) {
                 n.opacity *= t.clamp(0., 1.);
+                crate::animation::clear_sampled_design_system_links(n);
             }
         }
         for child in &plan.root.children {
-            sample(child, doc, &mut output, progress, to, &mut retired);
+            sample(child, source, &mut output, progress, to, &mut retired);
         }
         if !retired.is_empty() {
             // Apply every reparent with one pass over the node/page tables
@@ -461,7 +492,15 @@ impl PlanTree {
                     .unwrap()
                     .children
                     .push(id.clone());
-                output.nodes.get_mut(&id).unwrap().opacity *= (1. - t).clamp(0., 1.);
+                let retired_node = output.nodes.get_mut(&id).unwrap();
+                retired_node.opacity *= (1. - t).clamp(0., 1.);
+                let mut stack = vec![id];
+                while let Some(cur_id) = stack.pop() {
+                    if let Some(cur) = output.nodes.get_mut(&cur_id) {
+                        crate::animation::clear_sampled_design_system_links(cur);
+                        stack.extend(cur.children.iter().cloned());
+                    }
+                }
             }
         }
         // Frame placement in the editor is not an animation travel distance,
@@ -509,14 +548,29 @@ impl PlanTree {
             (old_root.width + (new_root.width - old_root.width) * progress).clamp(0.01, 1e7);
         root.height =
             (old_root.height + (new_root.height - old_root.height) * progress).clamp(0.01, 1e7);
+        if old_root.kind == "text" && new_root.kind == "text" {
+            interpolate_text_node(root, old_root, new_root, progress, source.color_management);
+        }
+        crate::animation::clear_sampled_design_system_links(root);
         // Solved child transforms are authoritative during the transition.
         // Normalize non-text Hug sizing to Fixed whenever auto layout is cleared
-        // so unrelated Hug auto-layout frames elsewhere in the document stay valid.
+        // and strip any `layout.*` variable bindings so unrelated auto-layout
+        // frames elsewhere in the document remain valid and renderable.
         let normalized: Vec<String> = output
             .nodes
             .iter()
             .filter(|(_, n)| {
                 n.layout.is_some()
+                    || n.bindings.keys().any(|k| k.starts_with("layout."))
+                    || n.instance.as_ref().is_some_and(|inst| {
+                        inst.overrides.values().any(|ov| {
+                            !ov.contains_key("layout")
+                                && ov
+                                    .get("bindings")
+                                    .and_then(|v| v.as_object())
+                                    .is_some_and(|b| b.keys().any(|k| k.starts_with("layout.")))
+                        })
+                    })
                     || (n.kind != "text"
                         && n.sizing.as_ref().is_some_and(|sizing| {
                             sizing.width == crate::layout::SizeMode::Hug
@@ -528,6 +582,17 @@ impl PlanTree {
         for id in normalized {
             if let Some(n) = output.nodes.get_mut(&id) {
                 n.layout = None;
+                n.bindings.retain(|k, _| !k.starts_with("layout."));
+                if let Some(inst) = n.instance.as_deref_mut() {
+                    for ov in inst.overrides.values_mut() {
+                        if !ov.contains_key("layout")
+                            && let Some(bindings) =
+                                ov.get_mut("bindings").and_then(|v| v.as_object_mut())
+                        {
+                            bindings.retain(|k, _| !k.starts_with("layout."));
+                        }
+                    }
+                }
                 if n.kind != "text"
                     && let Some(sizing) = n.sizing.as_mut()
                 {
@@ -1098,6 +1163,7 @@ mod tests {
         assert_eq!(mid.nodes["b"].corner_radius, 0.);
 
         let mut polygon = sample_node("a", "polygon");
+        polygon.points = 6;
         polygon.corner_radius = 12.;
         let frame = sample_node("b", "frame");
         let doc = root_pair_doc(polygon, frame);
