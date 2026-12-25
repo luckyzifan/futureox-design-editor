@@ -644,22 +644,29 @@ describe('Issue #2246: Sketch Fade inspector header, ⌘K & shared style Fade/Mo
     }
     await renderEditor()
 
-    const kindSelect = document.querySelector<HTMLSelectElement>('select[aria-label="Effect type"]')!
+    const effectTrigger = () => document.querySelector<HTMLButtonElement>('button[aria-label="Effect type"]')!
+    const kindSelect = effectTrigger()
     expect(kindSelect).not.toBeNull()
     expect(kindSelect.disabled).toBe(false)
-    expect(kindSelect.value).toBe('motion-blur')
+    expect(kindSelect.dataset.value).toBe('motion-blur')
+    const chooseKind = async (value: string) => {
+      await act(async () => effectTrigger().click())
+      const option = [...document.querySelectorAll<HTMLButtonElement>('[role="listbox"] [role="option"]')].find(item => item.dataset.value === value)
+      expect(option).toBeTruthy()
+      await act(async () => option!.click())
+    }
     // Motion blur Angle field is rendered
     expect(document.querySelector('input[aria-label="Angle"]')).not.toBeNull()
 
     // Switch effect 1 to zoom-blur — Zoom Blur origin X/Y rendered and propagated to A and B
-    await act(async () => { setNativeSelectValue(kindSelect, 'zoom-blur') })
+    await chooseKind('zoom-blur')
     await renderEditor()
     expect(editor.authoredDocument.nodes[b.id].effects[0]?.kind).toBe('zoom-blur')
     expect(document.querySelector('input[aria-label="Origin X"]')).not.toBeNull()
     expect(document.querySelector('input[aria-label="Origin Y"]')).not.toBeNull()
 
     // Switch effect 1 to glass — Glass parameters rendered and propagated
-    await act(async () => { setNativeSelectValue(document.querySelector<HTMLSelectElement>('select[aria-label="Effect type"]')!, 'glass') })
+    await chooseKind('glass')
     await renderEditor()
     expect(editor.authoredDocument.nodes[b.id].effects[0]?.kind).toBe('glass')
     expect(document.querySelector('input[aria-label="Refraction"]')).not.toBeNull()
