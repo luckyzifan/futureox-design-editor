@@ -187,7 +187,7 @@ type ActiveDrag = {
  * to the current viewport during drags, reads and resizes so the panel header
  * never becomes unreachable.
  */
-export function useFloatingPanelOffset(key: string) {
+export function useFloatingPanelOffset(key: string, autoDocked = false) {
   const [offset, setOffset] = useState<FloatingPanelOffset>(() => readFloatingPanelOffset(key))
   const offsetRef = useRef(offset)
   offsetRef.current = offset
@@ -214,12 +214,15 @@ export function useFloatingPanelOffset(key: string) {
 
   const commitClamped = useCallback((panel: HTMLElement, geometry: FloatingPanelGeometry | null, persist: boolean) => {
     const current = offsetRef.current
+    // The dock computes its own viewport-safe base. Never pin a zero/manual-free
+    // offset to the previous base when resize and dock placement race.
+    if (autoDocked && !drag.current && sameOffset(current, { x: 0, y: 0 })) return
     const next = geometry ? clampGeometry(geometry, current) : clampPanelOffset(panel, current)
     if (sameOffset(next, current)) return
     offsetRef.current = next
     setOffset(next)
     if (persist) saveFloatingPanelOffset(key, next)
-  }, [key])
+  }, [key, autoDocked])
 
   // Keep the initial persisted offset inside the viewport once the panel DOM
   // (and its real size) is available, and re-verify after layout changes such
@@ -227,6 +230,7 @@ export function useFloatingPanelOffset(key: string) {
   useLayoutEffect(() => {
     if (!panelElement || drag.current) return
     const current = offsetRef.current
+    if (autoDocked && sameOffset(current, { x: 0, y: 0 })) return
     const geometry = panelGeometry(panelElement, current)
     if (!geometry) {
       if (!persistedOffsetMatches(key, current)) saveFloatingPanelOffset(key, current)
@@ -254,7 +258,7 @@ export function useFloatingPanelOffset(key: string) {
     } else if (!persistedOffsetMatches(key, next)) {
       saveFloatingPanelOffset(key, next)
     }
-  }, [panelElement, key, offset.x, offset.y])
+  }, [panelElement, key, offset.x, offset.y, autoDocked])
 
   useEffect(() => {
     if (typeof window === 'undefined') return
