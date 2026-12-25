@@ -33,6 +33,7 @@ import { PREVIEW_SILENCE_MS, gpuColdStartFallbackMs as launchGpuColdStartFallbac
 import { ResidentFrameSender } from './gpu/resident-frame-transport'
 import { recordRenderProfile } from './render-profile'
 import { connectNativePreparation } from './native-preparation'
+import { recordLocalError } from '../local-diagnostics'
 import { currentPreparedDocumentJson } from '../prepared-document'
 import { notifyMemoryReclaim } from './memory-reclaim-bus'
 import { figReceipt } from '../fig-document'
@@ -1162,6 +1163,7 @@ export class KernelClient {
     this.frameMeasurements.reset();this.gridMeasurements.close()
     this.terminalDiagnostics.record('error',{reasonCode:this.disposed?3:2,renderResetCode:this.disposed?5:resetCode,...renderFailureFields(error)})
     this.navigationJournal.stop(/device lost|GPU device|设备已丢失/i.test(error.message) ? 5 : 4)
+    let enteredResetLoop = false
     if (!this.disposed && !this.terminalError) {
       const now = Date.now()
       this.resetTimestamps = this.resetTimestamps.filter(ts => now - ts <= this.resetWindowMs)
@@ -1172,10 +1174,24 @@ export class KernelClient {
           new Error('渲染线程连续异常重置，已停止自动重启，请重新加载页面'),
           { code: 'KERNEL_RESET_LOOP' },
         )
+        enteredResetLoop = true
         this.nextRestartAt = Number.POSITIVE_INFINITY
       } else if (this.consecutiveResets >= 2 && this.resetBackoffBaseMs > 0) {
         const delayMs = Math.min(this.resetBackoffMaxMs, this.resetBackoffBaseMs * (2 ** (this.consecutiveResets - 2)))
         this.nextRestartAt = now + delayMs
+      }
+    }
+    if (!this.disposed) {
+      if (enteredResetLoop && this.terminalError) {
+        recordLocalError('render', this.terminalError, 'KERNEL_RESET_LOOP')
+      } else if (resetCode === 2 || resetCode === 3 ||
+        /device lost|GPU device|设备已丢失|unreachable|out of memory|stack overflow/i.test(error.message)) {
+        const fallbackCode = /device lost|GPU device|设备已丢失/i.test(error.message)
+          ? 'DEVICE_LOST'
+          : /out of memory/i.test(error.message)
+            ? 'OUT_OF_MEMORY'
+            : 'WORKER_CRASHED'
+        recordLocalError('render', error, fallbackCode)
       }
     }
     const effectiveError = this.terminalError ?? error

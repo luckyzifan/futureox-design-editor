@@ -7,6 +7,7 @@ import { documentWrites, DocumentFrameAssembler } from './document-transport.mjs
 import { SQLITE_OFFTHREAD_BYTES } from './workspace-sqlite-worker-host.mjs'
 import { MAX_LANE_BYTES } from './transfer-budget.mjs'
 import { killProcessTree } from './process-tree.mjs'
+import { createNativePanicStderrScanner } from './lifecycle-watchdog.mjs'
 
 function failure(code, message) {
   return Object.assign(new Error(message), { code })
@@ -90,6 +91,9 @@ export class Sidecar extends EventEmitter {
     this.decoding = undefined
     this.exited = false
     this.closed = false
+    this.exitCode = null
+    this.signalCode = null
+    this.panicCode = undefined
     this.termination = null
     this.exitPromise = new Promise((resolve) => {
       this.resolveExit = resolve
@@ -111,9 +115,10 @@ export class Sidecar extends EventEmitter {
     // stdout already delivers a Buffer; reuse it instead of copying every chunk
     // (a large document response would otherwise be copied once more here).
     this.child.stdout.on('data', (chunk) => this.consume(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)))
-    this.child.stderr.on('data', () => {
-      /* Do not leak document contents or local paths to renderer/logs. */
-    })
+    this.child.stderr.on('data', createNativePanicStderrScanner(({ code }) => {
+      this.panicCode = code
+    }))
+    this.child.stderr.on('error', () => {})
     this.child.stdin.on('drain', () => { this.writeBlocked = false; this.flushWrites() })
     this.child.stdin.on('error', () =>
       this.fail(failure('BACKEND_UNAVAILABLE', 'Backend input closed')),
@@ -123,6 +128,8 @@ export class Sidecar extends EventEmitter {
     )
     this.child.on('exit', (code, signal) => {
       this.exited = true
+      this.exitCode = code
+      this.signalCode = signal
       this.exitDescription = `Backend exited (${code ?? signal})`
       // Wait for close: stdout can still contain the accurate commit response after exit.
     })
@@ -136,7 +143,11 @@ export class Sidecar extends EventEmitter {
         for (const release of this.transferLeases) release()
         this.transferLeases.clear()
         this.resolveExit(true)
-        this.fail(failure('BACKEND_UNAVAILABLE', this.exitDescription || 'Backend closed'))
+        const err = failure('BACKEND_UNAVAILABLE', this.exitDescription || 'Backend closed')
+        if (this.exitCode !== null) err.exitCode = this.exitCode
+        if (this.signalCode) err.signal = this.signalCode
+        if (this.panicCode) err.panicCode = this.panicCode
+        this.fail(err)
       }
       if (this.decoding) void this.decoding.then(finish, finish)
       else finish()

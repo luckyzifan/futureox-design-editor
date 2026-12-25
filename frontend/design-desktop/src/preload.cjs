@@ -253,12 +253,36 @@ if (typeof window !== 'undefined') window.addEventListener('message', event => {
   }
 })
 const diagnosticListeners = new Set()
-const reportDiagnostic = code => { for (const listener of diagnosticListeners) { try { listener({code}) } catch {} } }
+const IPC_DIAGNOSTIC_DEDUPE_MS = 30_000
+const lastIpcDiagnostics = new Map()
+const clearIpcDiagnostic = name => {
+  for (const key of lastIpcDiagnostics.keys()) {
+    if (key.startsWith(`${name}:`)) lastIpcDiagnostics.delete(key)
+  }
+}
+const reportDiagnostic = (code, name = '') => {
+  const safeCode = typeof code === 'string' && code ? code : 'OPERATION_FAILED'
+  if (name) {
+    const key = `${name}:${safeCode}`
+    const now = Date.now()
+    const prev = lastIpcDiagnostics.get(key)
+    if (prev !== undefined && now >= prev && now - prev < IPC_DIAGNOSTIC_DEDUPE_MS) return
+    lastIpcDiagnostics.set(key, now)
+    if (lastIpcDiagnostics.size > 64) {
+      const oldest = lastIpcDiagnostics.keys().next().value
+      if (oldest !== undefined) lastIpcDiagnostics.delete(oldest)
+    }
+  }
+  for (const listener of diagnosticListeners) { try { listener({code: safeCode}) } catch {} }
+}
 const invoke = (name, value) => ipcRenderer.invoke(`design-desktop:${name}`, value).then(result => {
-  if (!name.startsWith('diagnostics-') && result?.status === 'error') reportDiagnostic(result.code)
+  if (!name.startsWith('diagnostics-')) {
+    if (result?.status === 'error') reportDiagnostic(result.code, name)
+    else if (result?.status === 'ok') clearIpcDiagnostic(name)
+  }
   return result
 }, error => {
-  if (!name.startsWith('diagnostics-')) reportDiagnostic('OPERATION_FAILED')
+  if (!name.startsWith('diagnostics-')) reportDiagnostic('OPERATION_FAILED', name)
   throw error
 })
 function subscribe(channel, callback, validate) {

@@ -1097,6 +1097,7 @@ export function createLinuxDialogFacade({
   platform = process.platform,
   preload = path.join(here, 'linux-file-dialog-preload.cjs'),
   forceAppDialog = false,
+  onRendererGone,
 }) {
   const nativeShowOpenDialog = dialog?.showOpenDialog
   const nativeShowSaveDialog = dialog?.showSaveDialog
@@ -1419,7 +1420,7 @@ export function createLinuxDialogFacade({
         for (const name of ['will-navigate', 'will-frame-navigate', 'will-redirect', 'will-attach-webview']) {
           contents.on?.(name, event => event.preventDefault())
         }
-        contents.on?.('render-process-gone', () => { if (active === state) finishActive(cancelResult) })
+        contents.on?.('render-process-gone', (_event, details) => { onRendererGone?.('file-dialog', details); if (active === state) finishActive(cancelResult) })
         contents.on?.('destroyed', () => { if (active === state) finishActive(cancelResult) })
         Promise.resolve(contents.loadURL(DIALOG_HTML_URL)).then(() => {
           if (active === state && !state.isDisposed()) {
@@ -1485,7 +1486,7 @@ export function createLinuxDialogFacade({
         contents.on?.(name, event => event.preventDefault())
       }
       child.on?.('closed', () => { if (active === state) finishActive(cancelResult) })
-      contents.on?.('render-process-gone', () => { if (active === state) finishActive(cancelResult) })
+      contents.on?.('render-process-gone', (_event, details) => { onRendererGone?.('file-dialog', details); if (active === state) finishActive(cancelResult) })
       Promise.resolve(child.loadURL(DIALOG_HTML_URL)).then(() => {
         if (active === state && !child.isDestroyed?.()) {
           child.show?.()

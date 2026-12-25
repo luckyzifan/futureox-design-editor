@@ -11,6 +11,7 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 use futureox_design_foundation::multi_call::{self, Role};
 
 fn main() {
+    futureox_design_foundation::panic_hook::install("design-render");
     let dispatch = match multi_call::resolve(std::env::args_os(), Role::Render) {
         Ok(dispatch) => dispatch,
         Err(error) => {

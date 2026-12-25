@@ -10,6 +10,7 @@ import { preparationWrites, PREPARATION_LINE_BYTES } from './document-transport.
 import { platformFontFallbackSpec } from './font-fallbacks.mjs'
 import { killProcessTree } from './process-tree.mjs'
 import { hasHostPathOrOsError } from './security.mjs'
+import { createNativePanicStderrScanner } from './lifecycle-watchdog.mjs'
 
 const NATIVE_BINARY_MISSING = 'NATIVE_BINARY_MISSING'
 function safeWorkerError(error, fallback = 'Native preparation failed') {
@@ -39,7 +40,10 @@ if(!binary||!font)throw Error('Missing preparation resources')
 const fontFallbacks=platformFontFallbackSpec()
 const childEnv=documentChildEnvironment(Object.fromEntries(Object.entries(process.env).filter(([k])=>!/^(ELECTRON_|NODE_OPTIONS$|LD_PRELOAD$|DYLD_)/.test(k))))
 if(fontFallbacks)childEnv.FUTUREOX_FONT_FALLBACKS=fontFallbacks
-const child=spawn(binary,['--font',font],{stdio:['pipe','pipe','ignore'],shell:false,windowsHide:true,env:childEnv})
+const child=spawn(binary,['--font',font],{stdio:['pipe','pipe','pipe'],shell:false,windowsHide:true,env:childEnv})
+let childPanicCode
+child.stderr?.on('data', createNativePanicStderrScanner(({ code }) => { childPanicCode = code }))
+child.stderr?.on('error', () => {})
 const NEWLINE=Buffer.from('\n')
 const queue=[];let queueHead=0,active,queuedBytes=0,frame=new NativePreparationFrame(),stopped=false
 const queueSize=()=>queue.length-queueHead
@@ -85,7 +89,7 @@ function next(){
  send()
 }
 child.on('error',error=>fail(error?.code==='ENOENT'?Object.assign(new Error('Native preparation binary is missing'),{code:NATIVE_BINARY_MISSING}):error))
-child.on('close',(code,signal)=>{if(!stopped){stopped=true;post({fatal:`Native preparation exited (${code??signal})`})}closePort()})
+child.on('close',(code,signal)=>{if(!stopped){stopped=true;post({fatal:`Native preparation exited (${code??signal})`,exitCode:code,signal,...(childPanicCode?{panicCode:childPanicCode}:{})})}closePort()})
 child.stdin.on('error',fail);child.stdout.on('error',fail)
 child.stdout.on('data',part=>{
  try{

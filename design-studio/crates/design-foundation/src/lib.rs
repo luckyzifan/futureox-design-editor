@@ -8,6 +8,7 @@ pub mod id;
 pub mod math;
 pub mod memory;
 pub mod multi_call;
+pub mod panic_hook;
 pub mod pixel;
 pub mod render_cancellation;
 pub mod sampling;

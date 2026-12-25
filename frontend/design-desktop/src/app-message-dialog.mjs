@@ -48,6 +48,7 @@ function normalizeOptions(options, locale) {
 export function createAppMessageDialog({
   BrowserWindow, ipcMain, nativeTheme, getLocale = () => 'zh-CN',
   preload = path.join(here, 'app-dialog-preload.cjs'),
+  onRendererGone,
 }) {
   let active = null
   let queue = Promise.resolve()
@@ -158,7 +159,7 @@ export function createAppMessageDialog({
         contents.on?.(name, event => event.preventDefault())
       }
       child.on?.('closed', () => { if (active === state) finish(normalized.cancelId) })
-      contents.on?.('render-process-gone', () => { if (active === state) finish(normalized.cancelId) })
+      contents.on?.('render-process-gone', (_event, details) => { onRendererGone?.('message-dialog', details); if (active === state) finish(normalized.cancelId) })
       Promise.resolve(child.loadURL(DIALOG_URL)).then(() => {
         if (active !== state || child.isDestroyed?.()) return
         contents.send?.('design-app-dialog:init', state.payload)

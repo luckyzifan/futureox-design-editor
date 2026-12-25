@@ -167,7 +167,7 @@ function bundled(url) {
     /^\/assets\/[A-Za-z0-9_.-]+\.(js|css|wasm|woff2?|ttf|png|svg)$/.test(pathname)
 }
 
-export function createAssistantWindow({ session, BrowserWindow, ipcMain, root, preload, mime, getWindow, nativeTheme }) {
+export function createAssistantWindow({ session, BrowserWindow, ipcMain, root, preload, mime, getWindow, nativeTheme, onRendererGone }) {
   let active
   let partition
   function configureSession() {
@@ -334,7 +334,8 @@ export function createAssistantWindow({ session, BrowserWindow, ipcMain, root, p
       if (active === state) active = undefined
       notifyClosed(state)
     })
-    contents.on('render-process-gone', () => {
+    contents.on('render-process-gone', (_event, details) => {
+      onRendererGone?.('assistant-window', details)
       if (active === state) close()
     })
     try {

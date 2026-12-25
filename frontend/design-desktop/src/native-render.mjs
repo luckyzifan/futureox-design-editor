@@ -29,6 +29,7 @@ import { killProcessTree } from './process-tree.mjs'
 import { platformFontFallbackSpec } from './font-fallbacks.mjs'
 import { DEFAULT_NATIVE_RENDER_TIMEOUT_MS } from './gpu-preference.mjs'
 import { createHostErrorReporter } from './host-error-log.mjs'
+import { parseNativePanicLine } from './lifecycle-watchdog.mjs'
 
 const reportNativeRenderError = createHostErrorReporter()
 const utf8Encoder = new TextEncoder()
@@ -142,7 +143,7 @@ export function nativeRenderPaths(resourcesRoot) {
 }
 
 export class NativeRenderProcess {
-  constructor(binaryPath, fontPath, backend, { timeoutMs = DEFAULT_NATIVE_RENDER_TIMEOUT_MS, maxTimeoutMs, spawnProcess = spawn, protocol = 'frb1', platform = process.platform, killTree = killProcessTree, frameTransport = process.env.CORE_FRAME_TRANSPORT, gpuPreference, gpuWorkingBudgetMiB, transferBudget, pipelineCacheDir, admission = 'reject', loadChunkBytes = NATIVE_RENDER_LOAD_CHUNK_BYTES, maxDocumentBytes = Math.min(DOCUMENT_BYTE_LIMIT, NATIVE_RENDER_MAX_DOCUMENT_BYTES) } = {}) {
+  constructor(binaryPath, fontPath, backend, { timeoutMs = DEFAULT_NATIVE_RENDER_TIMEOUT_MS, maxTimeoutMs, spawnProcess = spawn, protocol = 'frb1', platform = process.platform, killTree = killProcessTree, frameTransport = process.env.CORE_FRAME_TRANSPORT, gpuPreference, gpuWorkingBudgetMiB, transferBudget, pipelineCacheDir, admission = 'reject', loadChunkBytes = NATIVE_RENDER_LOAD_CHUNK_BYTES, maxDocumentBytes = Math.min(DOCUMENT_BYTE_LIMIT, NATIVE_RENDER_MAX_DOCUMENT_BYTES), onDiagnostic } = {}) {
     if (protocol !== 'json' && protocol !== 'frb1') throw new Error('Unknown native render protocol')
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) throw new Error('Invalid native render request timeout')
     if (maxTimeoutMs !== undefined && (!Number.isSafeInteger(maxTimeoutMs) || maxTimeoutMs < timeoutMs))
@@ -189,6 +190,8 @@ export class NativeRenderProcess {
     // while total wall time remains capped at maxTimeoutMs.
     this.maxTimeoutMs = maxTimeoutMs ?? Math.min(timeoutMs * (platform === 'win32' ? 4 : 2), NATIVE_RENDER_MAX_COMPILE_TIMEOUT_MS)
     this.stderrCarry = ''
+    this.panicCode = undefined
+    this.onDiagnostic = typeof onDiagnostic === 'function' ? onDiagnostic : undefined
     this.parts = []
     this.bufferBytes = 0
     this.pending = undefined
@@ -258,7 +261,24 @@ export class NativeRenderProcess {
     this.proc.stdin.on('drain', () => { this.writeBlocked = false; this.flush() })
     this.proc.on('error', fail)
     // stdout can still contain the final reply after exit; settle only on close.
-    this.proc.on('close', () => fail(new Error('Native render process exited')))
+    this.proc.on('close', (code, signal) => {
+      if (!this.closed) {
+        this.onDiagnostic?.({
+          exitCode: code,
+          signal: signal ?? undefined,
+          ...(this.panicCode ? { panicCode: this.panicCode } : {}),
+        })
+      }
+      const err = Object.assign(
+        new Error(`Native render process exited (${code ?? signal ?? 'unknown'})`),
+        {
+          exitCode: code,
+          ...(signal ? { signal } : {}),
+          ...(this.panicCode ? { panicCode: this.panicCode } : {}),
+        },
+      )
+      fail(err)
+    })
   }
 
   consume(chunk) {
@@ -313,14 +333,15 @@ export class NativeRenderProcess {
   }
 
   consumeStderr(chunk) {
-    if (this.closed || !this.pending) return
+    if (this.closed) return
     const text = this.stderrCarry + chunk.toString('utf8')
     const lines = text.split(/\r?\n/)
-    this.stderrCarry = (lines.pop() || '').slice(-128)
+    this.stderrCarry = (lines.pop() || '').slice(-256)
     for (const line of lines) {
-      if (line.trimStart().startsWith(NATIVE_PROGRESS_TOKEN)) {
+      const panic = parseNativePanicLine(line)
+      if (panic) this.panicCode = panic.code
+      if (this.pending && line.trimStart().startsWith(NATIVE_PROGRESS_TOKEN)) {
         this.noteProgress()
-        break
       }
     }
   }
@@ -772,6 +793,7 @@ export function registerNativeRender(ipcMain, options) {
       ...(gpuWorkingBudgetMiB === undefined ? {} : { gpuWorkingBudgetMiB }),
       transferBudget: options.transferBudget,
       ...(pipelineCacheDir === undefined ? {} : { pipelineCacheDir }),
+      ...(typeof options.onDiagnostic === 'function' ? { onDiagnostic: options.onDiagnostic } : {}),
     })
     return bridge
   }

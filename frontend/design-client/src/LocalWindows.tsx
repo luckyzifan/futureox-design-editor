@@ -12,10 +12,15 @@ function cleanCaughtError(error: unknown): string {
   return stripInternalErrorPrefix(raw)
 }
 
+const PERSISTENT_STORAGE_FAILURE_CODES = new Set(['STORAGE_ERROR', 'WORKSPACE_UNAVAILABLE', 'BACKEND_UNAVAILABLE', 'NOT_FOUND'])
+const BACKGROUND_CIRCUIT_THRESHOLD = 5
+const PERSISTENT_CIRCUIT_THRESHOLD = 6
+
 export function useLocalWindows(editor: Editor, session: DesktopSession | undefined, ready: boolean) {
   const [windowCount, setWindowCount] = useState(1),
     [error, setError] = useState(''),
     [multiWindowActive, setMultiWindowActive] = useState(false)
+  const retryRef = useRef<(() => void) | null>(null)
   useEffect(() => {
     const bridge = desktopBridge()?.live
     if (!ready || !session || !bridge) return
@@ -27,6 +32,8 @@ export function useLocalWindows(editor: Editor, session: DesktopSession | undefi
       inFlightView: { documentId: string; pageId: string } | null = null,
       rerun = false,
       consecutiveFailures = 0,
+      persistentStorageFailures = 0,
+      circuitOpen = false,
       lastDocId = editor.state.doc.id,
       lastPageId = editor.state.page
     const tick = async () => {
@@ -59,8 +66,13 @@ export function useLocalWindows(editor: Editor, session: DesktopSession | undefi
           viewHash,
         })
         if (stopped) return
-        if (result.status !== 'ok')
-          throw new Error(result.status === 'cancelled' ? '本机联动已取消' : result.message)
+        if (result.status !== 'ok') {
+          const failure = Object.assign(
+            new Error(result.status === 'cancelled' ? '本机联动已取消' : result.message),
+            result.status === 'error' ? { code: result.code } : undefined,
+          )
+          throw failure
+        }
         viewHash = result.viewHash
         if (result.documents) heads = result.documents
         if (editor.state.doc.id !== s.doc.id) return
@@ -70,15 +82,30 @@ export function useLocalWindows(editor: Editor, session: DesktopSession | undefi
         setMultiWindowActive(peerCount > 0)
         setError('')
         consecutiveFailures = 0
+        persistentStorageFailures = 0
+        circuitOpen = false
         const head = heads.find((d) => d.id === editor.state.doc.id)
         if (head) await session.refreshLocalHead(head.id, head.revision)
       } catch (e) {
         if (!stopped) {
-          consecutiveFailures = Math.min(consecutiveFailures + 1, 6)
+          consecutiveFailures = Math.min(consecutiveFailures + 1, 8)
+          const code = typeof (e as { code?: unknown } | null)?.code === 'string'
+            ? (e as { code: string }).code : ''
+          if (PERSISTENT_STORAGE_FAILURE_CODES.has(code)) {
+            persistentStorageFailures = Math.min(persistentStorageFailures + 1, 8)
+          } else {
+            persistentStorageFailures = 0
+          }
           setError(cleanCaughtError(e))
           viewHash = ''
         }
       }
+    }
+    const isWindowUnfocused = () => document.visibilityState === 'hidden' || !document.hasFocus()
+    const shouldPausePolling = () => {
+      if (persistentStorageFailures >= PERSISTENT_CIRCUIT_THRESHOLD) return true
+      if (consecutiveFailures >= BACKGROUND_CIRCUIT_THRESHOLD && isWindowUnfocused()) return true
+      return false
     }
     const triggerSync = (force = false): Promise<void> => {
       if (stopped) return Promise.resolve()
@@ -103,6 +130,8 @@ export function useLocalWindows(editor: Editor, session: DesktopSession | undefi
         if (rerun) {
           rerun = false
           void triggerSync(false)
+        } else if (shouldPausePolling()) {
+          circuitOpen = true
         } else {
           const baseDelayMs = document.hasFocus() ? 1000 : 3000
           const delayMs = consecutiveFailures > 0
@@ -114,23 +143,46 @@ export function useLocalWindows(editor: Editor, session: DesktopSession | undefi
       inFlight = run
       return run
     }
+    const resumeFromCircuit = () => {
+      if (stopped || !circuitOpen) return
+      circuitOpen = false
+      consecutiveFailures = 0
+      persistentStorageFailures = 0
+      void triggerSync(false)
+    }
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible' && document.hasFocus()) resumeFromCircuit()
+    }
+    retryRef.current = resumeFromCircuit
+    window.addEventListener('focus', resumeFromCircuit)
+    document.addEventListener('visibilitychange', onVisibilityChange)
     const unsubscribeEditor = editor.subscribe(() => {
       const nextDocId = editor.state.doc.id
       const nextPageId = editor.state.page
       if (nextDocId === lastDocId && nextPageId === lastPageId) return
       lastDocId = nextDocId
       lastPageId = nextPageId
+      circuitOpen = false
       consecutiveFailures = 0
+      persistentStorageFailures = 0
       void triggerSync(false)
     })
     void triggerSync(false)
     return () => {
       stopped = true
+      retryRef.current = null
+      window.removeEventListener('focus', resumeFromCircuit)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
       unsubscribeEditor()
       clearTimeout(timer)
     }
   }, [editor, session, ready])
-  return { windowCount, error, multiWindowActive: multiWindowActive || windowCount > 1 }
+  return {
+    windowCount,
+    error,
+    multiWindowActive: multiWindowActive || windowCount > 1,
+    retry: () => { retryRef.current?.() },
+  }
 }
 
 export function LocalWindowControl({
@@ -140,7 +192,7 @@ export function LocalWindowControl({
 }: {
   editor: Editor
   session: DesktopSession
-  live: ReturnType<typeof useLocalWindows>
+  live: Omit<ReturnType<typeof useLocalWindows>, 'retry'> & { retry?: () => void }
 }) {
   const { locale, tr } = useProfessionalDialogText()
   const [open, setOpen] = useState(false),
@@ -238,6 +290,7 @@ export function LocalWindowControl({
         aria-expanded={open}
         onClick={event => {
           event.stopPropagation()
+          live.retry?.()
           setOpen(v => !v)
         }}
         onKeyDown={event => {
