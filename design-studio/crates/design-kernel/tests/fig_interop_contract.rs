@@ -3464,3 +3464,225 @@ fn issue_6105_sketch_baked_keeps_nonuniform_corners_scales_container_radii_and_c
     assert_eq!(arc.kind, "vector");
     assert!(arc.arc.is_none(), "baked ellipse arc must clear its parametric arc");
 }
+
+#[test]
+fn issue_7209_vector_fig_source_stroke_roundtrip_preserves_explicit_geometry_and_pixels() {
+    let input = include_bytes!(
+        "../../../../testing/fixtures/fig-tools-public-20261106/fig2sketch/tests/data/vector.fig"
+    );
+    let source = futureox_design_kernel::interop::import_fig(input).expect("import vector.fig");
+    source.validate().expect("source vector.fig validates");
+    let source_stroke = source
+        .nodes
+        .values()
+        .find(|n| n.name == "Source stroke")
+        .expect("Source stroke node");
+    let source_vg = source_stroke
+        .vector_geometry
+        .as_ref()
+        .expect("Source stroke has explicit vector_geometry");
+    assert!(source_vg.fill.is_empty(), "Source stroke fill is empty");
+    let (_, source_stroke_path) = source_vg.paths().unwrap();
+    assert_eq!(source_stroke_path.commands.len(), 83);
+    assert!(source_stroke.network.is_none());
+
+    let exported = fig::export_fig(&source).expect("strict export_fig");
+    let reopened =
+        futureox_design_kernel::interop::import_fig(&exported).expect("cold import exported fig");
+    reopened.validate().expect("reopened vector.fig validates");
+    assert_eq!(reopened.nodes.len(), source.nodes.len());
+
+    let reopened_stroke = reopened
+        .nodes
+        .values()
+        .find(|n| n.name == "Source stroke")
+        .expect("reopened Source stroke");
+    assert!(
+        reopened_stroke.network.is_none(),
+        "Source stroke must not be replaced by a vector network on FIG roundtrip"
+    );
+    let reopened_vg = reopened_stroke
+        .vector_geometry
+        .as_ref()
+        .expect("Source stroke must keep explicit vector_geometry");
+    assert!(
+        reopened_vg.fill.is_empty(),
+        "Source stroke fill must stay empty (got {} curves)",
+        reopened_vg.fill.len()
+    );
+    let (_, reopened_stroke_path) = reopened_vg.paths().unwrap();
+    assert_eq!(
+        reopened_stroke_path.commands.len(),
+        source_stroke_path.commands.len(),
+        "Source stroke command count must match source"
+    );
+
+    let render_frame = |doc: &Document| -> Vec<u8> {
+        let mut engine = Engine::new();
+        engine
+            .load_document(&serde_json::to_string(doc).unwrap())
+            .unwrap();
+        engine
+            .render(&RenderOptions {
+                page_id: doc.pages[0].id.clone(),
+                width: 192,
+                height: 192,
+                view: View {
+                    x: -116.5 - 96.0,
+                    y: -83.0 - 96.0,
+                    zoom: 1.0,
+                },
+                transparent: true,
+                grid: false,
+                pixel_preview: None,
+                animation: None,
+                raster_profile: RasterProfile::Analytic,
+                interactive_effects: false,
+                checkerboard: false,
+            })
+            .unwrap()
+    };
+    let src_rgba = render_frame(&source);
+    let re_rgba = render_frame(&reopened);
+    let diff_pixels = src_rgba
+        .chunks_exact(4)
+        .zip(re_rgba.chunks_exact(4))
+        .filter(|(a, b)| a != b)
+        .count();
+    assert_eq!(
+        diff_pixels, 0,
+        "vector.fig FIG strict roundtrip must produce 0/36864 pixel diff (got {diff_pixels})"
+    );
+}
+
+#[test]
+fn issue_7209_coexisting_branched_network_remains_editable_and_stroke_only_override_roundtrips() {
+    let input = include_bytes!(
+        "../../../../testing/fixtures/fig-tools-public-20261106/fig2sketch/tests/data/vector.fig"
+    );
+    let mut doc = futureox_design_kernel::interop::import_fig(input).expect("import vector.fig");
+    // Add an editable 3-edge branched hub network with cubic Bezier handles alongside Source stroke.
+    let branched: Node = serde_json::from_value(json!({
+        "id": "branched-hub",
+        "kind": "vector",
+        "name": "Branched Hub",
+        "width": 100.0,
+        "height": 100.0,
+        "transform": [1.0, 0.0, 0.0, 1.0, 200.0, 0.0],
+        "fills": [],
+        "strokes": [{"paint": {"kind": "solid", "color": "#111111"}, "width": 2.0}],
+        "network": {
+            "vertices": [
+                {"id": "v0", "x": 50.0, "y": 50.0},
+                {"id": "v1", "x": 10.0, "y": 10.0},
+                {"id": "v2", "x": 90.0, "y": 10.0},
+                {"id": "v3", "x": 50.0, "y": 95.0}
+            ],
+            "edges": [
+                {"id": "e0", "from": "v0", "to": "v1", "c1": {"x": 35.0, "y": 20.0}, "c2": {"x": 20.0, "y": 25.0}},
+                {"id": "e1", "from": "v0", "to": "v2", "c1": {"x": 65.0, "y": 20.0}, "c2": {"x": 80.0, "y": 25.0}},
+                {"id": "e2", "from": "v0", "to": "v3"}
+            ],
+            "fillRule": "nonzero"
+        }
+    }))
+    .unwrap();
+    doc.nodes.insert(branched.id.clone(), branched);
+    doc.pages[0].children.push("branched-hub".into());
+    doc.validate().unwrap();
+
+    let exported = fig::export_fig(&doc).expect("export mixed stroke-only + branched network");
+    let reopened = futureox_design_kernel::interop::import_fig(&exported).expect("reimport");
+    reopened.validate().unwrap();
+
+    let re_stroke = reopened
+        .nodes
+        .values()
+        .find(|n| n.name == "Source stroke")
+        .unwrap();
+    assert!(re_stroke.network.is_none());
+    assert!(re_stroke.vector_geometry.as_ref().unwrap().fill.is_empty());
+
+    let re_hub = reopened
+        .nodes
+        .values()
+        .find(|n| n.name == "Branched Hub")
+        .expect("reopened Branched Hub");
+    assert!(
+        re_hub.vector_geometry.is_none(),
+        "editable branched network must not be flattened to vectorGeometry"
+    );
+    let net = re_hub
+        .network
+        .as_ref()
+        .expect("Branched Hub must stay an editable network");
+    assert_eq!(net.vertices.len(), 4);
+    assert_eq!(net.edges.len(), 3);
+    assert!(net.edges.iter().any(|e| e.c1.is_some() && e.c2.is_some()));
+
+    // Verify stroke-only vectorGeometry inside a component instance override also roundtrips cleanly.
+    let stroke_only_vg = re_stroke.vector_geometry.clone().unwrap();
+    let ov_doc: Document = serde_json::from_value(json!({
+        "schemaVersion": 43,
+        "id": "doc-7209-ov",
+        "name": "Override 7209",
+        "pages": [{"id": "p", "name": "Page", "background": "#ffffff", "children": ["master", "inst"]}],
+        "nodes": {
+            "master": {
+                "id": "master", "kind": "frame", "name": "Master", "width": 100.0, "height": 100.0,
+                "component": {"variants": {}, "properties": {}},
+                "children": ["vec"]
+            },
+            "vec": {
+                "id": "vec", "kind": "vector", "name": "Vec", "width": 100.0, "height": 100.0,
+                "componentKey": "vec-key",
+                "fills": [],
+                "strokes": [{"paint": {"kind": "solid", "color": "#000000"}, "width": 2.0}],
+                "network": {
+                    "vertices": [{"id": "v0", "x": 0.0, "y": 0.0}, {"id": "v1", "x": 40.0, "y": 40.0}],
+                    "edges": [{"id": "e0", "from": "v0", "to": "v1"}],
+                    "fillRule": "nonzero"
+                }
+            },
+            "inst": {
+                "id": "inst", "kind": "frame", "name": "Inst", "width": 100.0, "height": 100.0,
+                "transform": [1.0, 0.0, 0.0, 1.0, 140.0, 0.0],
+                "instance": {
+                    "componentId": "master",
+                    "overrides": {
+                        "vec-key": {
+                            "vectorGeometry": serde_json::to_value(stroke_only_vg.as_ref()).unwrap()
+                        }
+                    },
+                    "propertyValues": {}
+                }
+            }
+        }
+    }))
+    .unwrap();
+    ov_doc.validate().unwrap();
+    let ov_bytes = fig::export_fig(&ov_doc).expect("export stroke-only vectorGeometry override");
+    let ov_files = futureox_design_kernel::interop::read_zip_public(&ov_bytes).unwrap();
+    let decoded = fig::decode_canvas(&ov_files["canvas.fig"]).unwrap();
+    let inst_change = decoded
+        .get("nodeChanges")
+        .and_then(Value::as_array)
+        .unwrap()
+        .iter()
+        .find(|c| c.get("name").and_then(Value::as_str) == Some("Inst"))
+        .expect("exported Inst change");
+    let sym_ov = inst_change["symbolData"]["symbolOverrides"]
+        .as_array()
+        .expect("symbolOverrides");
+    let vec_ov = sym_ov
+        .iter()
+        .find(|o| o.get("vectorData").is_some())
+        .expect("vectorData override entry");
+    assert!(
+        vec_ov
+            .get("fillGeometry")
+            .and_then(Value::as_array)
+            .is_some_and(|arr| !arr.is_empty()),
+        "stroke-only vectorGeometry override must emit explicit empty fillGeometry"
+    );
+}

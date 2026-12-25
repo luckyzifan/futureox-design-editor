@@ -469,7 +469,7 @@ impl<'a> FigExporter<'a> {
                     }
                     "network" => {
                         if let Some(net) = scratch.network.as_deref() {
-                            let blob_id = self.push_blob(encode_network_blob(net, None)?);
+                            let blob_id = self.push_blob(encode_network_blob(net, None, true)?);
                             ov.insert(
                                 "vectorData".into(),
                                 json!({
@@ -485,8 +485,10 @@ impl<'a> FigExporter<'a> {
                     "vectorGeometry" => {
                         if let Some(vg) = &scratch.vector_geometry {
                             let (fill_path, stroke_path) = vg.paths().map_err(Error::Malformed)?;
+                            let has_fill = !fill_path.commands.is_empty();
                             let net = path_to_stroke_network(&stroke_path);
-                            let net_blob_id = self.push_blob(encode_network_blob(&net, None)?);
+                            let net_blob_id =
+                                self.push_blob(encode_network_blob(&net, None, has_fill)?);
                             ov.insert(
                                 "vectorData".into(),
                                 json!({
@@ -497,7 +499,7 @@ impl<'a> FigExporter<'a> {
                                     },
                                 }),
                             );
-                            if !fill_path.commands.is_empty() {
+                            if has_fill || !stroke_path.commands.is_empty() {
                                 let cmd_blob_id = self.push_blob(encode_commands_blob(&fill_path));
                                 let rule = if vg.fill_rule == "evenodd" {
                                     "ODD"

@@ -541,8 +541,15 @@ fn flow_destination_override(
             }]
         })
     } else {
-        let target = document.nodes.keys().find(|id| {
-            id.eq_ignore_ascii_case(destination) || sketch_id(id).eq_ignore_ascii_case(destination)
+        let target = document.nodes.iter().find_map(|(id, node)| {
+            (id.eq_ignore_ascii_case(destination)
+                || sketch_id(id).eq_ignore_ascii_case(destination)
+                || sketch_binding(document, node, crate::sketch_keys::INSTALLED_WIRE_ID)
+                    .is_some_and(|wire| {
+                        wire.eq_ignore_ascii_case(destination)
+                            || sketch_id(wire).eq_ignore_ascii_case(destination)
+                    }))
+            .then_some(id)
         })?;
         let overlay = document
             .nodes

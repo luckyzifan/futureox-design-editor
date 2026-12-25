@@ -1938,6 +1938,17 @@ pub(super) fn import_sketch_parts_with_role(
     // archived do_objectID; the uuid map built during layer import restores
     // the kernel id. Unmappable fields are reported on the node, not dropped.
     doc.nodes = importer.nodes.into();
+    for (uuid, id) in &importer.uuids {
+        if !id.eq_ignore_ascii_case(uuid)
+            && !sketch_id(id).eq_ignore_ascii_case(uuid)
+            && sketch_id(uuid).eq_ignore_ascii_case(uuid)
+            && let Some(node) = doc.nodes.get_mut(id)
+        {
+            node.bindings
+                .entry(crate::sketch_keys::INSTALLED_WIRE_ID.into())
+                .or_insert_with(|| uuid.clone());
+        }
+    }
     crate::interop_resources::remap_fonts(&font_aliases, &mut doc)?;
     let mut text_layouts = Map::new();
     for node in doc.nodes.values_mut() {

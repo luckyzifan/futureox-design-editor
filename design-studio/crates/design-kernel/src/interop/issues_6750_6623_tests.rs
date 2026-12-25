@@ -955,3 +955,270 @@ fn issue_6623_export_format_emits_official_sketch_fields() {
         "must not emit non-official visible field: {fmt}"
     );
 }
+
+fn solid_png_data_uri(rgba: [u8; 4]) -> String {
+    let img = image::RgbaImage::from_pixel(2, 2, image::Rgba(rgba));
+    let mut bytes = Vec::new();
+    image::DynamicImage::ImageRgba8(img)
+        .write_to(&mut Cursor::new(&mut bytes), image::ImageFormat::Png)
+        .unwrap();
+    format!("data:image/png;base64,{}", STANDARD.encode(bytes))
+}
+
+fn find_layer_by_name<'a>(layers: &'a [Value], name: &str) -> Option<&'a Value> {
+    for layer in layers {
+        if layer.get("name").and_then(Value::as_str) == Some(name) {
+            return Some(layer);
+        }
+        if let Some(children) = layer.get("layers").and_then(Value::as_array)
+            && let Some(found) = find_layer_by_name(children, name)
+        {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn decode_zip_image_first_pixel(archive: &[u8], member_ref: &str) -> [u8; 4] {
+    let files = read_zip_public(archive).unwrap();
+    let bytes = files
+        .get(member_ref)
+        .or_else(|| files.get(&format!("{member_ref}.png")))
+        .unwrap_or_else(|| panic!("missing image member `{member_ref}` in archive"));
+    let rgba = image::load_from_memory(bytes).unwrap().to_rgba8();
+    assert_eq!(rgba.dimensions(), (2, 2));
+    rgba.get_pixel(0, 0).0
+}
+
+#[test]
+fn issue_7226_sketch_instance_image_override_prefers_visible_image_fill() {
+    let blue = solid_png_data_uri([0, 0, 255, 255]);
+    let green = solid_png_data_uri([0, 255, 0, 255]);
+    let red = solid_png_data_uri([255, 0, 0, 255]);
+    let yellow = solid_png_data_uri([255, 255, 0, 255]);
+
+    let doc: Document = serde_json::from_value(json!({
+        "schemaVersion": 43,
+        "id": "doc-7226",
+        "name": "Issue 7226",
+        "designSystem": {
+            "collections": {},
+            "activeModes": {},
+            "variables": {},
+            "styles": {},
+            "sketchContainers": {
+                "nodeMetadata": {
+                    "avatar": {
+                        "bindings": {"sketchSourceBitmap": "true"},
+                        "styleRefs": {}
+                    }
+                }
+            }
+        },
+        "pages": [{
+            "id": "p1",
+            "name": "Page 1",
+            "background": "#ffffff",
+            "children": [
+                "master",
+                "target-inst",
+                "control-inst",
+                "visible-first-inst",
+                "stacked-visible-inst",
+                "zero-opacity-top-inst",
+                "all-hidden-inst"
+            ]
+        }],
+        "nodes": {
+            "master": {
+                "id": "master", "kind": "frame", "name": "Master",
+                "width": 80.0, "height": 80.0,
+                "transform": [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+                "component": {"variants": {}, "properties": {}},
+                "children": ["avatar"]
+            },
+            "avatar": {
+                "id": "avatar", "kind": "rectangle", "name": "Avatar",
+                "componentKey": "avatar-key",
+                "width": 80.0, "height": 80.0,
+                "fills": [
+                    {"id": "f0", "kind": "image", "color": "#000000", "visible": false, "opacity": 1.0, "image": blue, "fit": "cover"},
+                    {"id": "f1", "kind": "image", "color": "#000000", "visible": true, "opacity": 1.0, "image": green, "fit": "cover"}
+                ]
+            },
+            "target-inst": {
+                "id": "target-inst", "kind": "frame", "name": "Target",
+                "width": 80.0, "height": 80.0,
+                "transform": [1.0, 0.0, 0.0, 1.0, 100.0, 0.0],
+                "instance": {
+                    "componentId": "master",
+                    "overrides": {
+                        "avatar-key": {
+                            "fills": [
+                                {"id": "f0", "kind": "image", "color": "#000000", "visible": false, "opacity": 1.0, "image": blue, "fit": "cover"},
+                                {"id": "f1", "kind": "image", "color": "#000000", "visible": true, "opacity": 1.0, "image": red, "fit": "cover"}
+                            ]
+                        }
+                    },
+                    "propertyValues": {}
+                }
+            },
+            "control-inst": {
+                "id": "control-inst", "kind": "frame", "name": "Control",
+                "width": 80.0, "height": 80.0,
+                "transform": [1.0, 0.0, 0.0, 1.0, 200.0, 0.0],
+                "instance": {
+                    "componentId": "master",
+                    "overrides": {},
+                    "propertyValues": {}
+                }
+            },
+            "visible-first-inst": {
+                "id": "visible-first-inst", "kind": "frame", "name": "VisibleFirst",
+                "width": 80.0, "height": 80.0,
+                "transform": [1.0, 0.0, 0.0, 1.0, 300.0, 0.0],
+                "instance": {
+                    "componentId": "master",
+                    "overrides": {
+                        "avatar-key": {
+                            "fills": [
+                                {"id": "f1", "kind": "image", "color": "#000000", "visible": true, "opacity": 1.0, "image": red, "fit": "cover"},
+                                {"id": "f0", "kind": "image", "color": "#000000", "visible": false, "opacity": 1.0, "image": blue, "fit": "cover"}
+                            ]
+                        }
+                    },
+                    "propertyValues": {}
+                }
+            },
+            "stacked-visible-inst": {
+                "id": "stacked-visible-inst", "kind": "frame", "name": "StackedVisible",
+                "width": 80.0, "height": 80.0,
+                "transform": [1.0, 0.0, 0.0, 1.0, 0.0, 100.0],
+                "instance": {
+                    "componentId": "master",
+                    "overrides": {
+                        "avatar-key": {
+                            "fills": [
+                                {"id": "f0", "kind": "image", "color": "#000000", "visible": true, "opacity": 1.0, "image": green, "fit": "cover"},
+                                {"id": "f1", "kind": "image", "color": "#000000", "visible": true, "opacity": 1.0, "image": yellow, "fit": "cover"}
+                            ]
+                        }
+                    },
+                    "propertyValues": {}
+                }
+            },
+            "zero-opacity-top-inst": {
+                "id": "zero-opacity-top-inst", "kind": "frame", "name": "ZeroOpacityTop",
+                "width": 80.0, "height": 80.0,
+                "transform": [1.0, 0.0, 0.0, 1.0, 100.0, 100.0],
+                "instance": {
+                    "componentId": "master",
+                    "overrides": {
+                        "avatar-key": {
+                            "fills": [
+                                {"id": "f0", "kind": "image", "color": "#000000", "visible": true, "opacity": 1.0, "image": red, "fit": "cover"},
+                                {"id": "f1", "kind": "image", "color": "#000000", "visible": true, "opacity": 0.0, "image": blue, "fit": "cover"}
+                            ]
+                        }
+                    },
+                    "propertyValues": {}
+                }
+            },
+            "all-hidden-inst": {
+                "id": "all-hidden-inst", "kind": "frame", "name": "AllHidden",
+                "width": 80.0, "height": 80.0,
+                "transform": [1.0, 0.0, 0.0, 1.0, 200.0, 100.0],
+                "instance": {
+                    "componentId": "master",
+                    "overrides": {
+                        "avatar-key": {
+                            "fills": [
+                                {"id": "f0", "kind": "image", "color": "#000000", "visible": false, "opacity": 1.0, "image": blue, "fit": "cover"}
+                            ]
+                        }
+                    },
+                    "propertyValues": {}
+                }
+            }
+        }
+    }))
+    .unwrap();
+    doc.validate().unwrap();
+
+    // 1. Verify authored CPU rendered pixels: Master=green, Target=red, Control=green.
+    let rendered = render_doc(&doc, 400, 80);
+    assert_eq!(px(&rendered, 400, 40, 40), [0, 255, 0, 255]);
+    assert_eq!(px(&rendered, 400, 140, 40), [255, 0, 0, 255]);
+    assert_eq!(px(&rendered, 400, 240, 40), [0, 255, 0, 255]);
+
+    // 2. Export native .sketch ZIP and inspect each instance's native `_image` override asset.
+    let (archive, _notices) = export_sketch_report(&doc).unwrap();
+    let page = first_page_json(&archive);
+    let layers = page["layers"].as_array().unwrap();
+
+    let image_override_pixel = |instance_name: &str| -> [u8; 4] {
+        let inst = find_layer_by_name(layers, instance_name)
+            .unwrap_or_else(|| panic!("missing instance {instance_name}"));
+        assert_eq!(inst["_class"], "symbolInstance");
+        let ovs: Vec<&Value> = inst["overrideValues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|ov| {
+                ov.get("overrideName")
+                    .and_then(Value::as_str)
+                    .is_some_and(|name| name.ends_with("_image"))
+            })
+            .collect();
+        assert_eq!(
+            ovs.len(),
+            1,
+            "{instance_name} expected exactly 1 _image override: {ovs:?}"
+        );
+        let member_ref = ovs[0]["value"]["_ref"].as_str().unwrap();
+        decode_zip_image_first_pixel(&archive, member_ref)
+    };
+
+    assert_eq!(
+        image_override_pixel("Target"),
+        [255, 0, 0, 255],
+        "Target with hidden blue at fills[0] must export visible red in native _image override"
+    );
+    assert_eq!(
+        image_override_pixel("VisibleFirst"),
+        [255, 0, 0, 255],
+        "VisibleFirst control must export visible red"
+    );
+    assert_eq!(
+        image_override_pixel("StackedVisible"),
+        [255, 255, 0, 255],
+        "StackedVisible must export topmost visible yellow image fill"
+    );
+    assert_eq!(
+        image_override_pixel("ZeroOpacityTop"),
+        [255, 0, 0, 255],
+        "ZeroOpacityTop must skip zero-opacity blue fill and export visible red"
+    );
+    assert_eq!(
+        image_override_pixel("AllHidden"),
+        [0, 0, 255, 255],
+        "AllHidden must preserve historical fallback to first image fill"
+    );
+    let control = find_layer_by_name(layers, "Control").unwrap();
+    assert!(
+        control["overrideValues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|ov| !ov["overrideName"].as_str().unwrap_or("").ends_with("_image")),
+        "Control instance must not gain a synthetic _image override"
+    );
+
+    // 3. Verify cold reopen validates and preserves Master/Target/Control CPU rendered pixels.
+    let reopened = import_sketch_report(&archive).unwrap().document;
+    reopened.validate().unwrap();
+    let cold_rendered = render_doc(&reopened, 400, 80);
+    assert_eq!(px(&cold_rendered, 400, 40, 40), [0, 255, 0, 255]);
+    assert_eq!(px(&cold_rendered, 400, 140, 40), [255, 0, 0, 255]);
+    assert_eq!(px(&cold_rendered, 400, 240, 40), [0, 255, 0, 255]);
+}
