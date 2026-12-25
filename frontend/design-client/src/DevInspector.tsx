@@ -43,6 +43,8 @@ import { ANIMATION_PROPERTY_CHANNELS, semanticTrackKeyframes, type AnimationProp
 import { exportAnimationCss, exportAnimationLottieJson, exportAnimationSvgSmil } from './animation-export'
 import { isMotionVariable, variableValue } from './design-system'
 import type { PrototypeAction } from './prototype'
+import { InteractiveCodePreview } from './InteractiveCodePreview'
+import { codePreviewSourceFromDesignCode, type CodePreviewSource } from './code-preview-source'
 
 const DEV_INSPECTOR_NUMBER_OPTIONS: Intl.NumberFormatOptions = Object.freeze({ maximumFractionDigits: 3 })
 
@@ -857,6 +859,7 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
   const [unitScale, setUnitScale] = useState<number>(1)
   const [customGeneratedLabel, setCustomGeneratedLabel] = useState<string | null>(null)
   const [previewDoc, setPreviewDoc] = useState<string | null>(null)
+  const [interactiveSource, setInteractiveSource] = useState<CodePreviewSource | null>(null)
   const [message, setMessage] = useState('')
   const [colorFormat, setColorFormat] = useState<DevColorFormat>(() => readDevColorFormat())
   const [copyNotice, setCopyNotice] = useState('')
@@ -1518,6 +1521,26 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
         >
           {previewDoc ? (en ? 'Hide preview' : '收起预览') : (en ? 'Preview HTML' : '预览 HTML')}
         </button>
+        <button
+          type="button"
+          data-testid="dev-interactive-preview"
+          aria-label="Point and edit"
+          onClick={() => {
+            if (interactiveSource) {
+              setInteractiveSource(null)
+              return
+            }
+            try {
+              const result = exportDesignCode(document, { pageId: page, nodeIds: selection, maxNodes: EXPORT_LIMITS.nodes })
+              setInteractiveSource(codePreviewSourceFromDesignCode(result))
+              setMessage('')
+            } catch (error) {
+              setMessage(error instanceof Error ? error.message : String(error))
+            }
+          }}
+        >
+          {interactiveSource ? (en ? 'Hide Point and edit' : '收起点选即改') : (en ? 'Point and edit' : '点选即改')}
+        </button>
       </div>
       <p className="muted" style={{ fontSize: 11, margin: '4px 0' }}>
         {en ? APPROXIMATE_HTML_NOTICE_EN : APPROXIMATE_HTML_NOTICE_ZH}
@@ -1528,6 +1551,16 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
           sandbox=""
           srcDoc={previewDoc}
           style={{ width: '100%', height: 200, border: '1px solid var(--workspace-border)', borderRadius: 6, background: '#fff', marginBottom: 6 }}
+        />
+      )}
+      {interactiveSource && (
+        <InteractiveCodePreview
+          editor={editor}
+          initialSource={interactiveSource}
+          initialName={document.name}
+          locale={locale as 'zh-CN' | 'en'}
+          embedded
+          onClose={() => setInteractiveSource(null)}
         />
       )}
       {code && <>
