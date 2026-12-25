@@ -38,7 +38,9 @@ test('flipped single layer keeps its remembered flip axis past ±90° in live an
   rememberNodeFlipAxis(id, 'h')
   const withoutAxis = panelRotationDegrees(matrix, 'figma')
   const withAxis = panelRotationDegrees(matrix, 'figma', id)
-  expect(Math.abs(withoutAxis - withAxis)).toBeCloseTo(180, 8)
+  expect(withoutAxis).toBeCloseTo(-60, 8)
+  expect(withAxis).toBeCloseTo(-120, 8)
+  expect(panelRotationDegrees(matrix, 'sketch', id)).toBeCloseTo(120, 8)
   expect(localClockwiseAfter([1, 0, 0, 1, 0, 0], [1, 0, 0, 1, 0, 0], matrix)).toBeCloseTo(-60, 8)
   expect(localClockwiseAfter([1, 0, 0, 1, 0, 0], [1, 0, 0, 1, 0, 0], matrix, id)).toBeCloseTo(120, 8)
   const snapped = snapLocalClockwise([1, 0, 0, 1, 0, 0], [1, 0, 0, 1, 0, 0], matrix, { x: 0, y: 0 }, id)
@@ -97,6 +99,7 @@ test('multi-frame local flip updates repeat pivots with the transformed node', (
 })
 
 test('layout switch cancels an active editor gesture atomically and resets runtime state', () => {
+  interfacePreference.set({ uiMode: 'figma' })
   const doc = blank('Layout cancel')
   const shape = node('rectangle', 20, 20, 80, 60)
   doc.nodes[shape.id] = shape
@@ -109,6 +112,9 @@ test('layout switch cancels an active editor gesture atomically and resets runti
   const event = { altKey: true, metaKey: true, ctrlKey: false, shiftKey: true, key: 's', code: 'KeyS', repeat: false, preventDefault() {} } as unknown as KeyboardEvent
   // interfaceLayoutFromShortcut accepts Meta or Ctrl + Alt; use Ctrl to stay cross-platform.
   Object.assign(event, { metaKey: false, ctrlKey: true })
+  expect(applyInterfaceLayoutShortcut(event, editor)).toBe(false)
+  expect(editor.interactionActive).toBe(true)
+  Object.assign(event, { key: 'l', code: 'KeyL' })
   expect(applyInterfaceLayoutShortcut(event, editor)).toBe(true)
   expect(interfacePreference.getSnapshot().uiMode).toBe('sketch')
   expect(editor.interactionActive).toBe(false)
