@@ -469,6 +469,7 @@ function twTextRunHtml(node: DesignNode, document?: DesignDocument, unit = 'px')
     if (run.strikethrough) classes.push('line-through')
     if (run.letterSpacing !== undefined && run.letterSpacing !== 0) classes.push(`tracking-[${round(run.letterSpacing)}px]`)
     if (run.lineHeight !== undefined) classes.push(`leading-[${twRound(run.lineHeight, 3)}]`)
+    if (run.baselineOffset !== undefined && run.baselineOffset !== 0) classes.push(`align-[${round(run.baselineOffset)}px]`)
     if (run.fontId) {
       const family = document?.fonts?.[run.fontId]?.family
       const familyToken = family ? twFontFamilyToken(family) : undefined

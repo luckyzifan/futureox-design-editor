@@ -1458,6 +1458,7 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
       if (run.weight !== undefined) declarations.push(`font-weight:${number(run.weight)}`)
       if (run.letterSpacing !== undefined) declarations.push(`letter-spacing:${px(run.letterSpacing)}`)
       if (run.lineHeight !== undefined) declarations.push(`line-height:${number(run.lineHeight)}`)
+      if (run.baselineOffset !== undefined && run.baselineOffset !== 0) declarations.push(`vertical-align:${px(run.baselineOffset)}`)
       if (run.fontId && document.fonts?.[run.fontId]) declarations.push(`font-family:${cssString(document.fonts[run.fontId].family)},sans-serif`)
       if (run.underline || run.strikethrough) declarations.push(`text-decoration:${[run.underline && 'underline', run.strikethrough && 'line-through'].filter(Boolean).join(' ')}`)
       if (run.textCase) declarations.push(textTransform(run.textCase, n.id))
