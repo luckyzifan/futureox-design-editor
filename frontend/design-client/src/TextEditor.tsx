@@ -41,7 +41,7 @@ import { richTextRunPatch, type ParsedRichText } from './rich-text-paste'
 import { notifyActiveTextEditChanged, registerActiveTextEdit, type ActiveTextEditSession } from './active-text-edit'
 
 const INSPECTOR_EDIT_TARGETS = '.properties-workspace, .properties-content, .inspector, .inspector-scroll, .text-style-panel, [data-property-section]'
-const TEXT_EDITOR_POPOVER_TARGETS = '.property-color-popover, .figma-font-popover, .figma-shared-style-popover'
+const TEXT_EDITOR_POPOVER_TARGETS = '.property-color-popover, .figma-font-popover, .figma-shared-style-popover, .rich-text-editor-font-menu, .figma-font-style-menu-toolbar'
 /** Right-inspector controls keep an active canvas text session alive while
  * focus is in the property panels. */
 export function isTextEditorInspectorTarget(target: Element | null | undefined): boolean {
@@ -1627,6 +1627,7 @@ export function CanvasTextEditor({
           ariaLabel={tr('选中文字字体')}
           tabIndex={-1}
           className="sr-only-typeface-select"
+          menuClassName="rich-text-editor-font-menu"
           value={runFontId}
           options={[
             { value: '', label: tr('跟随文本样式') },
