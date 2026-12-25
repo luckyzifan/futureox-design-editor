@@ -93,12 +93,21 @@ smallvec.workspace = true
 # Splash text masks. System FreeType is Poppler's text rasterizer. WASM keeps
 # analytic outlines; this crate is not linked there.
 splash-glyph = { path = "../splash-glyph" }
-rkyv = { version = "=0.8.18", optional = true, default-features = false, features = ["std", "bytecheck", "little_endian", "unaligned", "pointer_width_64"] }
 memmap2 = { version = "=0.9.11", optional = true }
 ouroboros = { version = "=0.18.5", optional = true }
 # Native bins (design-prepare/render/sketch_import) use mimalloc; the WASM lib
 # never links it (target-gated), so wasm32 builds are unaffected.
 mimalloc = "0.1.52"
+
+# rkyv's archived pointer width must match the target ABI. 64-bit native targets
+# keep the existing 64-bit relative-pointer archive contract; the supported
+# 32-bit i686-pc-windows-msvc native target uses 32-bit pointers instead of
+# compiling an impossible 64-bit relative-pointer layout.
+[target.'cfg(all(not(target_arch = "wasm32"), target_pointer_width = "64"))'.dependencies]
+rkyv = { version = "=0.8.18", optional = true, default-features = false, features = ["std", "bytecheck", "little_endian", "unaligned", "pointer_width_64"] }
+
+[target.'cfg(all(not(target_arch = "wasm32"), target_pointer_width = "32"))'.dependencies]
+rkyv = { version = "=0.8.18", optional = true, default-features = false, features = ["std", "bytecheck", "little_endian", "unaligned", "pointer_width_32"] }
 
 # sonic-simd 0.1.4 imports x86_64 intrinsics on i686. Keep the default
 # serde decoder there and reject explicit requests for an absent decoder.
