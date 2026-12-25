@@ -16,6 +16,8 @@ export type OperationStatus =
   | { key: 'sketchLibrarySourceUnavailable' | 'sketchLibraryWorkspaceUnavailable' | 'sketchLibraryImported' | 'sketchLibraryUpdated' }
   | { key: 'sketchLibraryImportFailed' | 'sketchLibraryUninstallFailed'; error?: string }
   | { key: 'sketchPageDeleteConfirmationUnavailable' | 'sketchPageDeleteChanged' | 'sketchPageDependencyChanged' }
+  | { key: 'sketchDataApplied'; inserted: number; populated: number }
+  | { key: 'sketchDataFailed'; error: string }
   | { key: 'sizingSetToFixed'; axis: 'width' | 'height'; layerName: string }
   | { key: 'eyedropperAppliedVariable'; variableName: string }
   | { key: 'eyedropperColorBound'; name: string }
@@ -130,6 +132,8 @@ export function operationStatusText(raw: string, presentation: MessagePresentati
     case 'textPathRequiresContinuousPath': return 'Text on path requires one continuous path without branches or multiple contours.'
     case 'bitmapEditLayerRequired': return 'Select an editable bitmap layer.'
     case 'sketchFitRequiresLayout': return 'Fit sizing requires text or auto layout.'
+    case 'sketchDataApplied': return status.inserted ? 'Inserted data layer on the canvas.' : `Populated ${status.populated} data layer(s).`
+    case 'sketchDataFailed': return `Sketch Data operation failed: ${status.error}`
     case 'imageReduceReadOnly': return 'Read-only document cannot be modified.'
     case 'imageReduceNoImages': return 'This document has no embedded images to reduce.'
     case 'imageReduceSelectLayers': return 'Select unlocked image layers.'

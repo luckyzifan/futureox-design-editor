@@ -18,6 +18,8 @@ import { sketchLayoutShown } from './sketch-canvas-grids'
 import { sketchSharedStyleMenuState } from './sketch-text-style'
 import { sketchStackMenuState } from './sketch-stack-commands'
 import { isSelectionSketchThumbnail } from './sketch-thumbnail'
+import { sketchTextFeaturesForMenu } from './sketch-text-features'
+import { listSketchDatasets, sketchDataRegistrySnapshot, subscribeSketchDataRegistry } from './sketch-data'
 
 type DesktopEditHistory = NonNullable<DesktopInterfaceLayoutState['editHistory']>
 
@@ -80,6 +82,7 @@ export function useDesktopInterfaceSync(input: DesktopInterfaceSyncInput) {
   } = input
   const shortcutProfile = input.shortcutProfile ?? shortcutProfileForUiMode(uiMode)
   const renameFormatRevision = useSyncExternalStore(subscribeBatchRenameFormat, batchRenameFormatRevision, () => 0)
+  const dataRegistry = useSyncExternalStore(subscribeSketchDataRegistry, sketchDataRegistrySnapshot, sketchDataRegistrySnapshot)
   const sketchDynamicOptions = useMemo(() => {
     if (uiMode !== 'sketch') return ''
     return JSON.stringify({
@@ -87,8 +90,12 @@ export function useDesktopInterfaceSync(input: DesktopInterfaceSyncInput) {
       thumbnail: isSelectionSketchThumbnail(editor),
       stack: sketchStackMenuState(editor),
       sharedStyle: sketchSharedStyleMenuState(editor),
+      textFeatures: sketchTextFeaturesForMenu(doc, selection),
+      dataSources: listSketchDatasets(doc, locale).slice(0, 128).map(dataset => ({
+        id: dataset.id, name: dataset.name, kind: dataset.kind, ...(dataset.builtin ? { builtin: true } : {}),
+      })),
     })
-  }, [uiMode, editor, snapPixels, doc, selection])
+  }, [uiMode, editor, snapPixels, doc, selection, locale, dataRegistry])
   const sketchLayoutVisibility = uiMode === 'sketch' && sketchLayoutShown(editor)
   const sketchView = useMemo<DesktopSketchViewOptions>(() => {
     const extra = sketchDynamicOptions ? JSON.parse(sketchDynamicOptions) as Partial<DesktopSketchViewOptions> : {}

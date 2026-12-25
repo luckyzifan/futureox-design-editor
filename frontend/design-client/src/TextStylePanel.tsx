@@ -345,6 +345,24 @@ export function TextStylePanel({
       if (styleEdit) detachEditedTextStyle(n, styleEdit, false)
     }, '修改文字排版')
   }
+  const resolveLineHeightInput = (text: string, original: number) => {
+    const trimmed = text.trim()
+    if (!trimmed || /^(?:auto|自动)$/i.test(trimmed))
+      return { value: original, unitChanged: true, commit: () => updateLineHeight('auto') }
+    const px = /^([0-9]*\.?[0-9]+)\s*px$/i.exec(trimmed)
+    if (px) {
+      const value = Number(px[1])
+      return Number.isFinite(value) && value >= .1 && value <= 40960
+        ? { value: original, unitChanged: true, commit: () => updateLineHeight('pixels', value) } : undefined
+    }
+    const pct = /^([0-9]*\.?[0-9]+)\s*%$/.exec(trimmed)
+    if (pct) {
+      const value = Number(pct[1])
+      return Number.isFinite(value) && value >= 10 && value <= 1000
+        ? { value: original, unitChanged: true, commit: () => updateLineHeight('percent', value) } : undefined
+    }
+    return undefined
+  }
   const updateVariationAxis = (tag: string, value: number) => {
     editor.updateProperties(ids, (n, draft) => {
       const styleEdit = uiMode === 'figma' ? beginSharedStyleEdit(n) : undefined
@@ -790,23 +808,7 @@ export function TextStylePanel({
               displayText={tr('自动')}
               value={style.lineHeight * 100}
               min={10} max={1000}
-              resolveInput={(text, original) => {
-                const trimmed = text.trim()
-                if (/^(?:auto|自动)$/i.test(trimmed)) return { value: original, unitChanged: true, commit: () => updateLineHeight('auto') }
-                const px = /^([0-9]*\.?[0-9]+)\s*px$/i.exec(trimmed)
-                if (px) {
-                  const value = Number(px[1])
-                  return Number.isFinite(value) && value >= .1 && value <= 40960
-                    ? { value: original, unitChanged: true, commit: () => updateLineHeight('pixels', value) } : undefined
-                }
-                const pct = /^([0-9]*\.?[0-9]+)\s*%$/.exec(trimmed)
-                if (pct) {
-                  const value = Number(pct[1])
-                  return Number.isFinite(value) && value >= 10 && value <= 1000
-                    ? { value: original, unitChanged: true, commit: () => updateLineHeight('percent', value) } : undefined
-                }
-                return undefined
-              }}
+              resolveInput={resolveLineHeightInput}
               onChange={value => updateLineHeight('percent', value)} />
           )
           const lineHeightValues = wholeTextRunValues(node, run => lineHeightMode === 'pixels'
@@ -843,6 +845,7 @@ export function TextStylePanel({
                   displayText={lineHeightMode === 'auto' ? tr('自动') : undefined}
                   value={lineHeightMode === 'pixels' ? style.lineHeightPixels ?? style.lineHeight * node.fontSize : style.lineHeight * 100}
                   min={lineHeightMode === 'pixels' ? .1 : 10} max={lineHeightMode === 'pixels' ? 40960 : 1000}
+                  resolveInput={resolveLineHeightInput}
                   onChange={value => updateLineHeight(lineHeightMode === 'pixels' ? 'pixels' : 'percent', value)} />
               )}
             </div>

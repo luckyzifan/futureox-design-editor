@@ -55,7 +55,7 @@ import { loadHomeArtboardPreview } from './home-artboard-preview'
 import { classifyEditorDrop } from './editor-drop'
 import { openDelegatedDialogFiles } from './dialog-import'
 import { importPickedFiles, isMissingNativeFilePath } from './picked-file-import'
-import { appendDroppedFiles, dropWorldPoint } from './append-drop-files'
+import { appendDroppedFiles, dropWorldPoint } from './append-drop-files'; import { applyCommandImageDrop, commandImageDropTarget } from './image-drop-target'
 import { libraryHostKind, libraryRailVisible } from './library-chrome'
 import { ownedPropertyPreviewTarget } from './property-preview'
 import { hasCanvasColorPicker } from './canvas-color-picker'
@@ -3423,15 +3423,17 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           if(decision.reason==='unsupported-format'||!showHome)editor.notify(message, decision.reason==='unsupported-format'?undefined:{key:'openCanvasBeforeImageImport'})
           return
         }
-        const skipped = decision.skippedIndexes?.map(index => files[index]) ?? []
-        if(decision.kind==='import-layers'){
+        const skipped = decision.skippedIndexes?.map(index => files[index]) ?? []; if(decision.kind==='import-layers'){
           if(figmaDev){editor.notify('开发模式只能查看，不能导入图片', { key: 'devModeCannotImportImages' });return}
           const droppedFiles = decision.indexes.map(index => files[index])
-          const dropPoint = dropWorldPoint(editor, e.clientX, e.clientY)
-          const skippedCount = decision.skippedIndexes?.length ?? 0
+          const dropPoint = dropWorldPoint(editor, e.clientX, e.clientY); const skippedCount = decision.skippedIndexes?.length ?? 0
           const generation = editor.sessionGeneration
           const page = editor.state.page
           const isCurrent = () => editor.sessionGeneration === generation && editor.state.page === page
+          if (e.metaKey && targetEl?.closest?.('[data-testid="canvas"]') && droppedFiles.length === 1 && commandImageDropTarget(editor, droppedFiles[0], dropPoint)) {
+            void applyCommandImageDrop(editor, droppedFiles[0], dropPoint, isCurrent).catch(error => { if (isCurrent()) editor.notify(error instanceof Error ? error.message : String(error), { key: 'imageImportFailed', error: error instanceof Error ? error.message : String(error) }) });
+            return
+          }
           if (targetEl?.closest?.('[data-testid="canvas"]')) {
             const offered = offerLocalPngDrop(editor, droppedFiles, dropPoint, isCurrent)
             if (offered) {

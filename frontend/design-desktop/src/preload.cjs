@@ -854,7 +854,7 @@ contextBridge.exposeInMainWorld(
           'sketch-show-comments', 'sketch-include-resolved', 'sketch-show-prototyping', 'sketch-show-guides', 'sketch-show-highlight', 'sketch-select-next', 'sketch-select-previous', 'sketch-deselect',
           'sketch-assets-symbols', 'sketch-assets-text', 'sketch-assets-layer', 'sketch-assets-color', 'sketch-assets-frames', 'sketch-assets-graphics',
           'sketch-assets-view-grid', 'sketch-assets-view-list',
-          'sketch-insert-text-style', 'sketch-insert-layer-style', 'sketch-insert-frame-template', 'sketch-insert-graphic-template', 'sketch-data-populate', 'sketch-transform', 'sketch-refresh-data',
+          'sketch-insert-text-style', 'sketch-insert-layer-style', 'sketch-insert-frame-template', 'sketch-insert-graphic-template', 'sketch-data-populate', 'sketch-transform', 'sketch-refresh-data', 'sketch-detach-data',
           'sketch-show-in-assets', 'reset-instance', 'sketch-unlink-from-library', 'sketch-view-external-components',
           'sketch-toggle-agents', 'sketch-start-agent-session', 'sketch-run-script', 'sketch-run-last-plugin', 'sketch-show-plugins-folder', 'sketch-start-mcp-server', 'sketch-copy-layer-id',
           'sketch-add-glass', 'sketch-add-fade', 'sketch-add-layer-blur', 'sketch-add-background-blur', 'sketch-add-motion-zoom-blur',
@@ -902,7 +902,9 @@ contextBridge.exposeInMainWorld(
           'pack-horizontal', 'pack-vertical', 'distribute-left', 'distribute-horizontal-centers', 'distribute-right', 'distribute-top', 'distribute-vertical-centers', 'distribute-bottom',
           'increase-font-weight', 'decrease-font-weight', 'increase-line-height', 'decrease-line-height', 'text-direction-ltr', 'text-direction-rtl', 'text-create-link',
           'toggle-show-slices', 'toggle-frame-outlines', 'minimize-ui', 'toggle-dev-mode',
-          'toggle-keep-tool-selected', 'toggle-right-click-pan'].includes(value),
+          'toggle-keep-tool-selected', 'toggle-right-click-pan'].includes(value) ||
+          /^sketch-(?:insert|populate)-data:[^\u0000-\u001f\u007f]{1,256}$/.test(value) ||
+          /^text-feature-[A-Za-z0-9_]{1,4}$/.test(value),
       ),
   }),
 )

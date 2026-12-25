@@ -243,7 +243,7 @@ export function TextInput({
       aria-label={tr(canvas ? '画布文字编辑' : '文字内容')}
       className={canvas ? 'canvas-text-input' : undefined}
       defaultValue={node.text}
-      spellCheck={false}
+      spellCheck={true}
       dir="auto"
       style={style}
       onFocus={() => {
@@ -311,6 +311,7 @@ export function CanvasTextEditor({
   discardIfEmpty = false,
   newLayer = false,
   onPrimaryEnter,
+  initialCaret,
 }: {
   onPreview: (node: DesignNode | null, fonts?: DesignDocument['fonts']) => void
   document: DesignDocument
@@ -318,6 +319,8 @@ export function CanvasTextEditor({
   editor: Editor
   matrix: Matrix
   viewport?: { width: number; height: number }
+  /** Optional caret offset for click-into-another-text editing; defaults to select-all. */
+  initialCaret?: number
   onClose: (restoreCanvasFocus?: boolean) => void
   onNavigateCell?: (nextTextId: string) => void
   isCurrent?: () => boolean
@@ -333,16 +336,18 @@ export function CanvasTextEditor({
   const extraCopy = RICH_TEXT_EXTRA_COPY[locale]
   const diagnostic = useMemo(() => createInputDiagnostics(editor, InputFamily.richText, ActionSource.keyboard), [editor])
   useEffect(() => () => diagnostic.dispose(), [diagnostic])
+  const initialOffset = initialCaret === undefined ? node.text.length : Math.max(0, Math.min(node.text.length, initialCaret))
+  const initialSelection: [number, number] = [initialCaret === undefined ? 0 : initialOffset, initialOffset]
   const [draft, setDraft] = useState(() => structuredClone(node)),
     [compositionText, setCompositionText] = useState<string | null>(null),
-    [selection, setSelection] = useState<[number, number]>([0, node.text.length]),
+    [selection, setSelection] = useState<[number, number]>(initialSelection),
     [error, setError] = useState(''),
     [toolbarSize, setToolbarSize] = useState({ width: 420, height: 44 }),
     [draftFontsRevision, setDraftFontsRevision] = useState(0),
     [, setTypingStyleRevision] = useState(0),
     [caretAffinity, setCaretAffinity] = useState<CaretAffinity>('downstream'),
     [linkPromptOpen, setLinkPromptOpen] = useState(false)
-  const selectionRef = useRef<[number, number]>([0, node.text.length])
+  const selectionRef = useRef<[number, number]>(initialSelection)
   selectionRef.current = selection
   const applyActiveRangeStyleRef = useRef<(patch: Partial<TextRun>, range: [number, number], label?: string) => boolean>(() => false)
   const caretAffinityRef = useRef<CaretAffinity>('downstream')
@@ -471,7 +476,7 @@ export function CanvasTextEditor({
   useEffect(() => {
     if (isCurrent && !isCurrent()) return
     input.current?.focus()
-    input.current?.setSelectionRange(0, node.text.length)
+    input.current?.setSelectionRange(initialSelection[0], initialSelection[1])
   }, [node.id])
   useEffect(() => {
     const field = input.current
@@ -1940,7 +1945,7 @@ export function CanvasTextEditor({
         data-canvas-text-editor=""
         onFocus={() => setLinkPromptOpen(false)}
         value={compositionText ?? draft.text}
-        spellCheck={false}
+        spellCheck={true}
         style={{
           position: 'absolute',
           left: caret.vertical ? caret.flat.x : caret.x,

@@ -5,6 +5,7 @@ import { cloneValue } from './draft'
 import { readSketchNodeBinding, copySketchNodeMetadata } from './sketch-node-bindings'
 import { findComponentPage, newComponentPageName } from './component-pages'
 import { interfacePreference } from './interface-preference'
+import { TEXT_PATH_SOURCE_BINDING } from './text-path-link'
 import { tileSketchSection, SKETCH_SECTION_PADDING } from './sketch-sections'
 import { isSlotHost } from './component-slots'
 import { peekChangedNodes, equalValue } from './document-patch'
@@ -2334,6 +2335,7 @@ export function remapReferences(
   }
   remapPaints(n.fills)
   remapStrokes(n.strokes)
+  if (n.bindings?.[TEXT_PATH_SOURCE_BINDING]) n.bindings[TEXT_PATH_SOURCE_BINDING] = mapped(n.bindings[TEXT_PATH_SOURCE_BINDING])
   // Property values can be literal strings, including strings equal to a UUID.
   // Only instance-swap properties represent component references.
   const propertyCache = new Map<string, Record<string, ComponentProperty>>()

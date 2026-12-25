@@ -205,7 +205,10 @@ export function NumberField({ label, value, onChange, resolveInput, variables, l
       else if (v < min) v = min
     }
     const stale = editor && (!ownsDraft() || value !== original.current)
-    if (!draft.current.trim() || !finite || !Number.isFinite(v) || v < min || v > max || stale) {
+    // A resolver may explicitly own the empty draft (for example clearing a
+    // line-height field to restore Auto); otherwise empty stays invalid.
+    const emptyOwned = !draft.current.trim() && !!resolved?.commit && !!resolved.unitChanged
+    if ((!draft.current.trim() && !emptyOwned) || !finite || !Number.isFinite(v) || v < min || v > max || stale) {
       diagnostic.valid(false)
       if (revertInvalid && !(keepResolverError && !stale && reason)) {
         diagnostic.cancel()

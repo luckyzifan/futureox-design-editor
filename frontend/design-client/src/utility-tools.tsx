@@ -36,6 +36,7 @@ import { findScissorsAnchor } from './vector-editing-depth'
 import { replaceVectorPaths } from './figma-vector-menu'
 import { isSingleContinuousTextPath } from './typography-advanced'
 import { offsetBakeCreatesLayerPreferred } from './offset-path-copy-preference'
+import { linkTextPathToSource } from './text-path-link'
 
 export const utilityToolNames: Partial<Record<Tool, string>> = {
   multiselect: '多选',
@@ -456,6 +457,7 @@ export function useUtilityTools(
               target.width = clickedNode.width
               target.height = Math.max(clickedNode.height, 40)
               target.textPath = { network, offset: 0, normal: 0, reverse: false }
+              linkTextPathToSource(target, clickedNode.id)
             },
             [selectedNode.id],
           )
@@ -502,6 +504,7 @@ export function useUtilityTools(
           text.effects = structuredClone(source.effects)
         }
         text.textPath = { network: sourceNetwork, offset: 0, normal: 0, reverse: false }
+        linkTextPathToSource(text, source.id)
         const result = editor.change(
           '创建路径文本',
           (doc) => {

@@ -5,7 +5,7 @@ import { isEmbeddedRasterUri } from './embedded-raster'
 import { embeddedRasterUri } from './raster-assets'
 import { allParents, multiply, worldMatrix } from './geometry'
 import { interfacePreference } from './interface-preference'
-import { desktopBridge } from './desktop'
+import { desktopBridge, type DesktopResult } from './desktop'
 import { uid, type DesignDocument, type DesignNode, type Paint, type Stroke } from './model'
 import {
   dataUriByteLength,
@@ -102,11 +102,12 @@ export function canReduceImageSize(editor: Editor): boolean {
 
 export function canRemoveImageBackground(editor: Editor): boolean {
   const ids = mutableSelectedImageIds(editor)
-  if (ids.length !== 1 || editor.topSelection().length !== 1) return false
+  if (!ids.length || ids.length !== editor.topSelection().length) return false
   const doc = editor.state.doc
-  const fill = primaryImageFill(doc.nodes[ids[0]])
-  const uri = embeddedRasterUri(doc, fill?.image)
-  return !!uri && /^data:image\/(png|jpeg|webp|heic|heif);base64,/.test(uri)
+  return ids.every(id => {
+    const uri = embeddedRasterUri(doc, primaryImageFill(doc.nodes[id])?.image)
+    return !!uri && /^data:image\/(png|jpeg|webp|heic|heif);base64,/.test(uri)
+  })
 }
 
 export function canReduceFileSize(editor: Editor): boolean {
@@ -848,7 +849,7 @@ export async function runHostBackgroundRemoval(
     return {
       status: 'error',
       code: 'INVALID_SELECTION',
-      message: en ? 'Select one unlocked image layer.' : '请选择一个未锁定的图像图层。',
+      message: en ? 'Select unlocked image layers.' : '请选择未锁定的图像图层。',
     }
   }
 
@@ -867,15 +868,25 @@ export async function runHostBackgroundRemoval(
   const epoch = editor.sessionGeneration
   const version = editor.state.version
   const page = editor.state.page
-  const nodeId = editor.topSelection()[0]
-  const target = before.nodes[nodeId]
-  const fillIndex = target.fills.findIndex(f => f.kind === 'image' && !!f.image && !f.video)
-  const sourceImage = embeddedRasterUri(before, target.fills[fillIndex]?.image)
-  if (fillIndex < 0 || !sourceImage) {
+  const targets: { nodeId: string; fillIndex: number; sourceImage: string }[] = []
+  for (const nodeId of editor.topSelection()) {
+    const target = before.nodes[nodeId]
+    const fillIndex = target?.fills.findIndex(f => f.kind === 'image' && !!f.image && !f.video) ?? -1
+    const sourceImage = fillIndex >= 0 ? embeddedRasterUri(before, target.fills[fillIndex]?.image) : undefined
+    if (fillIndex < 0 || !sourceImage) {
+      return {
+        status: 'error',
+        code: 'NO_IMAGE_FILL',
+        message: en ? 'The selected layer has no bitmap image.' : '所选图层没有位图图像。',
+      }
+    }
+    targets.push({ nodeId, fillIndex, sourceImage })
+  }
+  if (!targets.length) {
     return {
       status: 'error',
-      code: 'NO_IMAGE_FILL',
-      message: en ? 'The selected layer has no bitmap image.' : '所选图层没有位图图像。',
+      code: 'INVALID_SELECTION',
+      message: en ? 'Select unlocked image layers.' : '请选择未锁定的图像图层。',
     }
   }
 
@@ -904,33 +915,47 @@ export async function runHostBackgroundRemoval(
     }
   }
 
-  const requestId = uid()
+  const requestBase = uid()
+  const activeRequests = new Set<string>()
   const onAbort = () => {
-    void bridge.cancel({ requestId }).catch(() => {})
+    for (const requestId of activeRequests) void bridge.cancel({ requestId }).catch(() => {})
   }
   options.signal?.addEventListener('abort', onAbort, { once: true })
   try {
-    options.onProgress?.(
-      45,
-      mode === 'people'
-        ? (en ? 'Removing background from people…' : '正在从人物移除背景…')
-        : (en ? 'Removing background from object…' : '正在从物体移除背景…'),
-    )
-    const response = await bridge.removeBackground({
-      requestId,
-      mode,
-      image: sourceImage,
-    })
-    if (options.signal?.aborted || response.status === 'cancelled') return { status: 'cancelled' }
-    if (response.status !== 'ok') {
-      return { status: 'error', code: response.code, message: response.message }
-    }
-    if (!isEmbeddedRasterUri(response.image)) {
-      return {
-        status: 'error',
-        code: 'INVALID_HOST_IMAGE',
-        message: en ? 'Host returned an unsupported image format.' : '宿主返回的图像格式不受支持。',
+    const removed: { nodeId: string; fillIndex: number; image: string }[] = []
+    for (let index = 0; index < targets.length; index++) {
+      const target = targets[index]
+      const progress = 20 + Math.round((index / targets.length) * 65)
+      options.onProgress?.(
+        progress,
+        targets.length > 1
+          ? (en
+              ? `Removing background ${index + 1}/${targets.length}…`
+              : `正在移除背景 ${index + 1}/${targets.length}…`)
+          : mode === 'people'
+            ? (en ? 'Removing background from people…' : '正在从人物移除背景…')
+            : (en ? 'Removing background from object…' : '正在从物体移除背景…'),
+      )
+      const requestId = `${requestBase}-${index}`
+      activeRequests.add(requestId)
+      let response: DesktopResult<{ image: string }>
+      try {
+        response = await bridge.removeBackground({ requestId, mode, image: target.sourceImage })
+      } finally {
+        activeRequests.delete(requestId)
       }
+      if (options.signal?.aborted || response.status === 'cancelled') return { status: 'cancelled' }
+      if (response.status !== 'ok') {
+        return { status: 'error', code: response.code, message: response.message }
+      }
+      if (!isEmbeddedRasterUri(response.image)) {
+        return {
+          status: 'error',
+          code: 'INVALID_HOST_IMAGE',
+          message: en ? 'Host returned an unsupported image format.' : '宿主返回的图像格式不受支持。',
+        }
+      }
+      removed.push({ nodeId: target.nodeId, fillIndex: target.fillIndex, image: response.image })
     }
     if (!isCurrent()) {
       return {
@@ -941,9 +966,11 @@ export async function runHostBackgroundRemoval(
     }
     options.onProgress?.(90, en ? 'Applying transparent mask…' : '正在应用抠图结果…')
     const res = editor.change(mode === 'people' ? '从人物移除背景' : '从物体移除背景', draft => {
-      const layer = draft.nodes[nodeId]
-      if (!layer || !layer.fills[fillIndex]) return
-      layer.fills[fillIndex] = { ...layer.fills[fillIndex], image: response.image }
+      for (const item of removed) {
+        const layer = draft.nodes[item.nodeId]
+        if (!layer || !layer.fills[item.fillIndex]) continue
+        layer.fills[item.fillIndex] = { ...layer.fills[item.fillIndex], image: item.image }
+      }
     })
     return res.status === 'committed'
       ? { status: 'ok' }

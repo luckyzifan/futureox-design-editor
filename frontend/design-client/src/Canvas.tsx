@@ -141,6 +141,7 @@ import { needsDocumentRotation } from './kernel/interaction-limit'
 import { type Point, type Bounds, type Matrix, type DesignDocument, type DesignNode, type Network, type CurveMode, uid, node, identity, defaultSizing, defaultTextStyle, defaultNodeName, isDefaultNodeName } from './model'
 import { apply, inverse, translate, multiply, around, rotate, worldMatrix, scene, SpatialIndex, unionBounds, boxPoints, contains, bounds, matrixString, vertexIndex, distance, pointInContours, segmentDistance, regularShapeCornerRadiusLimit } from './geometry'
 import { importDroppedImages } from './canvas-drop-images'
+import { trySwitchTextEdit } from './canvas-text-click'
 
 import { currentPreparedDocumentJson } from './prepared-document'
 import { cropImageNode, flipImageTransform, imageFrameSize, imageNaturalSize, materializedImageTransform, rotateImageTransform } from './image-crop'
@@ -278,7 +279,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   editSpecification.current = onEditSpecification
   const ownsTextEntry = useCallback((entry: TextEditEntry | null) =>
     ownsCanvasTextEntry(editor, entry, textEntryOwner.current), [editor])
-  const setTextEdit = useCallback((id: string | null) => {
+  const setTextEdit = useCallback((id: string | null, caret?: number) => {
     if (id && isSpecification(editor.state.doc.nodes[id])) {
       editSpecification.current?.(id)
       return
@@ -286,7 +287,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     // A bubbled double-click on the active rich-text surface re-enters the same
     // node. Keep its draft/DOM; a closed or different entry still gets a token.
     if (id && textEntryOwner.current?.id === id && ownsTextEntry(textEntryOwner.current)) return
-    const entry = id ? { id, session: editor.sessionGeneration, page: editor.state.page, token: ++textEntrySequence.current } : null
+    const entry = id ? { id, session: editor.sessionGeneration, page: editor.state.page, token: ++textEntrySequence.current, ...(caret !== undefined ? { caret } : {}) } : null
     textEntryOwner.current = entry
     setTextEntry(entry)
   }, [editor, ownsTextEntry])
@@ -3622,8 +3623,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     if (kind !== 'resize' && kind !== 'vertex') handleTap.current = null
     const offeredResume = resume.take(e, !kind)
     if (textEdit) {
-      actionTrace.event(CanvasAction.pointer, ActionSource.pointer, ActionOutcome.blocked, ActionReason.editingText)
-      host.current?.focus({ preventScroll: true })
+      const switched = e.button === 0 && !e.ctrlKey && !e.metaKey && !e.altKey && trySwitchTextEdit(editor, textEdit, world(e), p => displayedHit(p, true)); if (switched && commitPendingEdits(editor)) { editor.select([switched.id]); setTextEdit(switched.id, switched.caret); e.preventDefault(); return }
+      actionTrace.event(CanvasAction.pointer, ActionSource.pointer, ActionOutcome.blocked, ActionReason.editingText); host.current?.focus({ preventScroll: true })
       return
     }
     if (e.button === 0 && e.ctrlKey && !rotationShortcut.current && /Mac|iPhone|iPad/.test(navigator.platform)) return
@@ -5986,7 +5987,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       const files = Array.from(e.dataTransfer.files)
       const offered = offerLocalPngDrop(editor, files, p, current)
       if (offered && await offered) return
-      await importDroppedImages(editor, files, p, maxPixels, current)
+      await importDroppedImages(editor, files, p, maxPixels, current, { dropOntoExisting: e.metaKey })
     } catch (error) {
       if (current()) editor.notify(String(error))
     } finally {
@@ -6522,7 +6523,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         onClose={() => { setContextMenu(null); setLayerMenuPreview(null) }} />}
       {textEdit && state.doc.nodes[textEdit] && (
         <CanvasTextEditor
-          viewport={size}
+          viewport={size} initialCaret={textEntry!.caret}
           onPreview={previewText}
           key={`${textEntry!.session}:${textEntry!.token}:${textEdit}`}
           isCurrent={() => ownsTextEntry(textEntry)}

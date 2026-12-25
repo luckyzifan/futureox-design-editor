@@ -6,7 +6,7 @@ import { cloneValue } from './draft'
 import { readSharedStyleFade } from './sketch-shared-fade'
 import { SketchSourceOverrideSettings } from './SketchSourceOverrideSettings'
 import { sketchSourceDisabledFieldIndex, sketchSourcePropertyFilter } from './sketch-source-overrides'
-import { ChevronDown, ChevronRight, ImagePlus, Orbit, RotateCcw } from 'lucide-react'
+import { ChevronDown, ChevronRight, Database, ImagePlus, Orbit, RotateCcw } from 'lucide-react'
 import { DraftInput } from './DraftInput'
 import { AppSelect } from './AppSelect'
 import { useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
@@ -33,6 +33,7 @@ import { sketchFrameTargets } from './sketch-prototype-actions'
 import { sketchAssetOwner, sketchLibraryDisabledForDocument, sketchSymbolDisabled } from './sketch-library-external'
 import { sketchLibraryRegistryRevision, subscribeSketchLibraryRegistry } from './sketch-library-registry'
 import { requestSketchDataDialog } from './sketch-data'
+import { SketchDataDialog } from './SketchDataDialog'
 import { SketchAssetPreview } from './SketchAssetPreview'
 import { requestSketchSelectionReplacement } from './sketch-replace-selection'
 
@@ -332,6 +333,7 @@ function SketchSymbolOverridesSection({
     }
     return { fieldIndex, catalogFor }
   }, [doc, editor, source.id, libraryRevision])
+  const [dataOverrideChild, setDataOverrideChild] = useState<string | null>(null)
   const inventory = overrideState.fieldIndex.inventory
   const hasAnyOverride = instanceHasChanges(doc, instance.id)
   if (inventory && inventory.rows.length > 0 && inventory.rows.every(row => !row.enabled) && !hasAnyOverride) {
@@ -361,6 +363,15 @@ function SketchSymbolOverridesSection({
     if (focusedIds && !focusedIds.has(child.id)) return false
     return !disabledKeys.has(relativeInstanceLayerKey(instance, child))
   })
+  const dataOverrideButton = (child: DesignNode) => <button
+    type="button"
+    className="text-button sketch-override-data"
+    data-testid={`sketch-override-data-${child.id}`}
+    aria-label={en ? `Data override ${child.name}` : `填充覆盖数据 ${child.name}`}
+    title={en ? 'Populate this override from a data source' : '从数据源填充此覆盖项'}
+    disabled={locked}
+    onClick={() => { if (!locked) setDataOverrideChild(child.id) }}
+  ><Database size={12} aria-hidden="true" />{en ? 'Data' : '数据'}</button>
   const styles = Object.entries(doc.designSystem?.styles ?? {})
   const layerStyles = styles.filter(([, s]) => s.kind === 'paint')
   const textStyles = styles.filter(([, s]) => s.kind === 'text')
@@ -620,6 +631,7 @@ function SketchOverridesList({
         >
           {en ? 'Blank' : '留空'}
         </button>
+        {dataOverrideButton(child)}
       </div>
     ))
     if (child.instance && !dis.has('symbolID')) push('components', (
@@ -719,6 +731,7 @@ function SketchOverridesList({
             })
           }}
         />
+        {dataOverrideButton(child)}
       </div>
     ))
     if (child.kind === 'text' && textStyles.length > 0 && !dis.has('textStyle')) push('text', (
@@ -962,6 +975,7 @@ function SketchOverridesList({
           {items}
         </section> : null
       })}
+      {dataOverrideChild && <SketchDataDialog editor={editor} overrideChildId={dataOverrideChild} onClose={() => setDataOverrideChild(null)} />}
     </div>
   )
 }

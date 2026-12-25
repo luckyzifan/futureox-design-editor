@@ -2777,7 +2777,7 @@ async function buildWindow() {
       // Isolated validation must not inherit occlusion-based timer throttling
       // when the operator reads the report in another app. Product policy stays unchanged.
       backgroundThrottling: !renderCheck && !smoke && !inactiveAcceptance,
-      spellcheck: false,
+      spellcheck: true,
     },
   })
   const ownedWindow = window
