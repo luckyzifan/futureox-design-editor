@@ -149,6 +149,36 @@ export function SketchScrollViewportHandles({ editor, view, size, visible, uiMod
         points={corners.map(point => `${point.x},${point.y}`).join(' ')}
         fill="none" stroke={SKETCH_SELECTION} strokeWidth={1.5} strokeDasharray="5 4" pointerEvents="none" />}
     </svg>
+    {draft && (() => {
+      const anchor = screen({ x: shown.width, y: shown.height })
+      const hudLeft = Math.max(8, Math.min(Math.max(8, size.width - 104), anchor.x + 12))
+      const hudTop = Math.max(8, Math.min(Math.max(8, size.height - 32), anchor.y + 12))
+      return (
+        <div
+          className="sketch-scroll-viewport-hud"
+          data-testid="sketch-scroll-viewport-hud"
+          role="status"
+          aria-live="polite"
+          style={{
+            position: 'absolute',
+            left: hudLeft,
+            top: hudTop,
+            padding: '2px 6px',
+            borderRadius: 4,
+            background: 'rgba(20, 21, 25, 0.88)',
+            color: '#ffffff',
+            fontSize: 11,
+            fontWeight: 500,
+            fontVariantNumeric: 'tabular-nums',
+            pointerEvents: 'none',
+            whiteSpace: 'nowrap',
+            zIndex: 4,
+          }}
+        >
+          {`${Math.round(draft.width)} × ${Math.round(draft.height)}`}
+        </div>
+      )
+    })()}
     {handles.map(({ handle, at, label, cursor }) => {
       const point = screen(at)
       return <button key={handle} type="button"

@@ -1,8 +1,93 @@
-import type { Interaction, PrototypeAction, PrototypeEasing } from '../../prototype'
+import {
+  isPrototypeVariableModeAction,
+  normalizeSafePrototypeUrl,
+  parseBezierEasing,
+  prototypeActionVariableTarget,
+  SPRING_PRESETS,
+  type Interaction,
+  type PrototypeAction,
+  type PrototypeEasing,
+  type PrototypeMediaAction,
+  type PrototypeTransitionStyle,
+  type SpringParams,
+} from '../../prototype'
+import type { Expr } from '../../prototype-logic'
 import { resolvePrototypeMotion } from '../../prototype-motion'
 
-const easingTypes: Partial<Record<PrototypeEasing, string>> = {
-  linear: 'LINEAR', 'ease-in': 'EASE_IN', 'ease-out': 'EASE_OUT', 'ease-in-out': 'EASE_IN_AND_OUT',
+type PluginErrorCode = 'invalid_value' | 'unsupported_api' | 'plugin_limit'
+function fail(message: string, code: PluginErrorCode): never {
+  throw Object.assign(new Error(message), { code })
+}
+
+const MAX_REACTIONS = 32
+const MAX_ACTIONS = 16
+const MAX_ID_LEN = 128
+const MAX_DURATION_S = 10
+const MAX_MEDIA_TIME_S = 1e6
+const MAX_OFFSET = 1e7
+const MAX_EXPR_DEPTH = 16
+const MAX_EXPR_NODES = 256
+
+const EASING_TO_FIGMA: Partial<Record<PrototypeEasing, string>> = {
+  linear: 'LINEAR',
+  'ease-in': 'EASE_IN',
+  'ease-out': 'EASE_OUT',
+  'ease-in-out': 'EASE_IN_AND_OUT',
+  'gentle-spring': 'GENTLE',
+  'quick-spring': 'QUICK',
+  'bouncy-spring': 'BOUNCY',
+  'slow-spring': 'SLOW',
+}
+const FIGMA_TO_EASING: Record<string, PrototypeEasing> = {
+  LINEAR: 'linear',
+  EASE_IN: 'ease-in',
+  EASE_OUT: 'ease-out',
+  EASE_IN_AND_OUT: 'ease-in-out',
+  EASE_IN_BACK: 'cubic-bezier(0.36, 0, 0.66, -0.56)',
+  EASE_OUT_BACK: 'cubic-bezier(0.34, 1.56, 0.64, 1)',
+  EASE_IN_AND_OUT_BACK: 'cubic-bezier(0.68, -0.6, 0.32, 1.6)',
+  GENTLE: 'gentle-spring',
+  QUICK: 'quick-spring',
+  BOUNCY: 'bouncy-spring',
+  SLOW: 'slow-spring',
+}
+const SPRING_PRESET_FOR_EASING: Partial<Record<PrototypeEasing, keyof typeof SPRING_PRESETS>> = {
+  'gentle-spring': 'gentle',
+  'quick-spring': 'quick',
+  'bouncy-spring': 'bouncy',
+  'slow-spring': 'slow',
+}
+
+const DIRECTION_MAP = { left: 'LEFT', right: 'RIGHT', top: 'TOP', bottom: 'BOTTOM' } as const
+const DIR_FROM_FIGMA: Record<string, 'left' | 'right' | 'top' | 'bottom'> = {
+  LEFT: 'left', RIGHT: 'right', TOP: 'top', BOTTOM: 'bottom',
+}
+
+const MEDIA_TO_FIGMA: Partial<Record<PrototypeMediaAction, string>> = {
+  play: 'PLAY',
+  pause: 'PAUSE',
+  toggle: 'TOGGLE_PLAY_PAUSE',
+  stop: 'STOP',
+  mute: 'MUTE',
+  unmute: 'UNMUTE',
+  'toggle-mute': 'TOGGLE_MUTE_UNMUTE',
+  forward: 'SKIP_FORWARD',
+  rewind: 'SKIP_BACKWARD',
+  seek: 'SKIP_TO',
+  next: 'SKIP_FORWARD',
+  previous: 'SKIP_BACKWARD',
+}
+const FIGMA_TO_MEDIA: Record<string, PrototypeMediaAction> = {
+  PLAY: 'play',
+  PAUSE: 'pause',
+  TOGGLE_PLAY_PAUSE: 'toggle',
+  STOP: 'stop',
+  MUTE: 'mute',
+  UNMUTE: 'unmute',
+  TOGGLE_MUTE_UNMUTE: 'toggle-mute',
+  SKIP_FORWARD: 'forward',
+  SKIP_BACKWARD: 'rewind',
+  SKIP_TO: 'seek',
 }
 
 const NAMED_KEY_TO_CODE: Record<string, number> = {
@@ -51,25 +136,230 @@ function triggerOf(event: Interaction) {
   }
 }
 
-function navigationOf(action: PrototypeAction) {
-  if (action.kind !== 'navigate' || !action.target || action.transitionDurationVar ||
-      action.transitionEasingVar || action.transitionResetInteractiveComponents ||
-      action.mediaAction || action.mediaSkipByAmount !== undefined || action.mediaSkipToTime !== undefined) return
-  const motion = resolvePrototypeMotion(action, action.durationMs, action.easingCurve)
-  let transition = null
-  if (motion.durationMs > 0 && action.transitionStyle !== 'none') {
-    const easing = motion.easing && easingTypes[motion.easing]
-    if (!easing || (action.transitionStyle && action.transitionStyle !== 'dissolve') ||
-        (!action.transitionStyle && action.transitionShouldSmartAnimate === false)) return
-    transition = {
-      type: action.transitionStyle === 'dissolve' ? 'DISSOLVE' : 'SMART_ANIMATE',
-      duration: motion.durationMs / 1000, easing: { type: easing },
+function exportEasing(easing: PrototypeEasing | undefined, springParams?: SpringParams) {
+  if (!easing) return undefined
+  const direct = EASING_TO_FIGMA[easing]
+  if (direct) return { type: direct }
+  if (easing === 'spring' || easing === 'custom-spring') {
+    const sp = springParams ?? { mass: 1, stiffness: 170, damping: 18 }
+    return { type: 'CUSTOM_SPRING', easingFunctionSpring: { mass: sp.mass, stiffness: sp.stiffness, damping: sp.damping } }
+  }
+  const bezier = parseBezierEasing(easing)
+  if (bezier) {
+    return {
+      type: 'CUSTOM_CUBIC_BEZIER',
+      easingFunctionCubicBezier: { x1: bezier[0], y1: bezier[1], x2: bezier[2], y2: bezier[3] },
     }
   }
+  return undefined
+}
+
+function exportTransition(action: PrototypeAction) {
+  const motion = resolvePrototypeMotion(action, action.durationMs, action.easingCurve)
+  if (motion.durationMs <= 0 || action.transitionStyle === 'none') return null
+  const easing = exportEasing(motion.easing, action.springParams)
+  if (!easing) return undefined
+  const duration = motion.durationMs / 1000
+  const style = action.transitionStyle
+  if (!style) {
+    if (action.transitionShouldSmartAnimate === false) return undefined
+    return { type: 'SMART_ANIMATE', duration, easing }
+  }
+  if (style === 'dissolve') return { type: 'DISSOLVE', duration, easing }
+  const directional = /^(slide-out|slide|move-in|move-out|push)-(left|right|top|bottom)$/.exec(style)
+  if (!directional) return undefined
+  const prefix = directional[1]
+  const direction = DIRECTION_MAP[directional[2] as keyof typeof DIRECTION_MAP]
+  const type = prefix === 'slide' ? 'SLIDE_IN'
+    : prefix === 'slide-out' ? 'SLIDE_OUT'
+    : prefix === 'move-in' ? 'MOVE_IN'
+    : prefix === 'move-out' ? 'MOVE_OUT'
+    : 'PUSH'
   return {
-    type: 'NODE', destinationId: action.target, navigation: 'NAVIGATE', transition,
-    preserveScrollPosition: action.transitionPreserveScroll === true && action.transitionResetScrollPosition !== true,
-    ...(action.transitionResetVideoPosition !== undefined ? { resetVideoPosition: action.transitionResetVideoPosition } : {}),
+    type,
+    direction,
+    matchLayers: action.transitionShouldSmartAnimate === true,
+    duration,
+    easing,
+  }
+}
+
+const EXPR_OP_TO_FIGMA: Record<string, string> = {
+  add: 'ADDITION',
+  subtract: 'SUBTRACTION',
+  multiply: 'MULTIPLICATION',
+  divide: 'DIVISION',
+  eq: 'EQUALS',
+  ne: 'NOT_EQUAL',
+  lt: 'LESS_THAN',
+  lte: 'LESS_THAN_OR_EQUAL',
+  gt: 'GREATER_THAN',
+  gte: 'GREATER_THAN_OR_EQUAL',
+  and: 'AND',
+  or: 'OR',
+  not: 'NOT',
+  negate: 'NEGATE',
+  stringify: 'STRINGIFY',
+  concat: 'CONCAT',
+}
+const FIGMA_TO_BINARY_OP: Record<string, Extract<Expr, { kind: 'binary' }>['op']> = {
+  ADDITION: 'add',
+  SUBTRACTION: 'subtract',
+  MULTIPLICATION: 'multiply',
+  DIVISION: 'divide',
+  EQUALS: 'eq',
+  NOT_EQUAL: 'ne',
+  LESS_THAN: 'lt',
+  LESS_THAN_OR_EQUAL: 'lte',
+  GREATER_THAN: 'gt',
+  GREATER_THAN_OR_EQUAL: 'gte',
+  AND: 'and',
+  OR: 'or',
+  CONCAT: 'concat',
+}
+const FIGMA_TO_UNARY_OP: Record<string, Extract<Expr, { kind: 'unary' }>['op']> = {
+  NOT: 'not',
+  NEGATE: 'negate',
+  STRINGIFY: 'stringify',
+}
+
+function exportScalarVariableData(value: string | number | boolean): Record<string, unknown> {
+  if (typeof value === 'boolean') return { type: 'BOOLEAN', resolvedType: 'BOOLEAN', value }
+  if (typeof value === 'number') return { type: 'FLOAT', resolvedType: 'FLOAT', value }
+  return { type: 'STRING', resolvedType: 'STRING', value }
+}
+
+function exportExpr(expr: Expr, depth = 0): Record<string, unknown> | undefined {
+  if (depth > MAX_EXPR_DEPTH) return undefined
+  switch (expr.kind) {
+    case 'literal':
+      return exportScalarVariableData(expr.value)
+    case 'variable':
+      return { type: 'VARIABLE_ALIAS', value: { type: 'VARIABLE_ALIAS', id: expr.id } }
+    case 'unary': {
+      const fn = EXPR_OP_TO_FIGMA[expr.op]
+      const arg = exportExpr(expr.arg, depth + 1)
+      return fn && arg ? { type: 'EXPRESSION', value: { expressionFunction: fn, expressionArguments: [arg] } } : undefined
+    }
+    case 'binary': {
+      const fn = EXPR_OP_TO_FIGMA[expr.op]
+      const left = exportExpr(expr.left, depth + 1)
+      const right = exportExpr(expr.right, depth + 1)
+      return fn && left && right ? { type: 'EXPRESSION', value: { expressionFunction: fn, expressionArguments: [left, right] } } : undefined
+    }
+    case 'ternary': {
+      const cond = exportExpr(expr.cond, depth + 1)
+      const thenExpr = exportExpr(expr.thenExpr, depth + 1)
+      const elseExpr = exportExpr(expr.elseExpr, depth + 1)
+      return cond && thenExpr && elseExpr
+        ? { type: 'EXPRESSION', value: { expressionFunction: 'TERNARY', expressionArguments: [cond, thenExpr, elseExpr] } }
+        : undefined
+    }
+  }
+}
+
+function exportAction(action: PrototypeAction, depth = 0): Record<string, unknown> | undefined {
+  if (depth > MAX_EXPR_DEPTH) return undefined
+  if (action.transitionDurationVar || action.transitionEasingVar) return undefined
+  if (action.kind !== 'media' && (action.mediaAction || action.mediaSkipByAmount !== undefined || action.mediaSkipToTime !== undefined)) {
+    return undefined
+  }
+  switch (action.kind) {
+    case 'back':
+      return { type: 'BACK' }
+    case 'close-overlay':
+      return { type: 'CLOSE' }
+    case 'open-link': {
+      const safeUrl = normalizeSafePrototypeUrl(action.url)
+      if (!safeUrl) return undefined
+      return {
+        type: 'URL',
+        url: safeUrl,
+        ...(action.openInNewTab !== undefined ? { openInNewTab: action.openInNewTab } : {}),
+      }
+    }
+    case 'navigate':
+    case 'overlay':
+    case 'swap-overlay':
+    case 'swap-with':
+    case 'change-to':
+    case 'scroll-to': {
+      if (!action.target) return undefined
+      const transition = exportTransition(action)
+      if (transition === undefined) return undefined
+      const navigation = action.kind === 'navigate' ? 'NAVIGATE'
+        : action.kind === 'overlay' ? 'OVERLAY'
+        : action.kind === 'change-to' ? 'SWAP_STATE'
+        : action.kind === 'scroll-to' ? 'SCROLL_TO'
+        : 'SWAP'
+      const base: Record<string, unknown> = {
+        type: 'NODE',
+        destinationId: action.target,
+        navigation,
+        transition,
+        preserveScrollPosition: action.transitionPreserveScroll === true && action.transitionResetScrollPosition !== true,
+      }
+      if (action.transitionResetScrollPosition === true) base.resetScrollPosition = true
+      if (action.transitionResetInteractiveComponents !== undefined) {
+        base.resetInteractiveComponents = action.transitionResetInteractiveComponents
+      }
+      if (action.transitionResetVideoPosition !== undefined) {
+        base.resetVideoPosition = action.transitionResetVideoPosition
+      }
+      if ((action.kind === 'overlay' || action.kind === 'swap-overlay') && action.overlayPosition?.origin === 'manual') {
+        base.overlayRelativePosition = { x: action.overlayPosition.x ?? 0, y: action.overlayPosition.y ?? 0 }
+      }
+      if (action.kind === 'scroll-to' && action.scrollOffset) {
+        base.overlayRelativePosition = { x: action.scrollOffset.x, y: action.scrollOffset.y }
+      }
+      return base
+    }
+    case 'set-variable': {
+      if (isPrototypeVariableModeAction(action)) {
+        if (!action.targetVariableSetId || !action.targetVariableModeId) return undefined
+        return {
+          type: 'SET_VARIABLE_MODE',
+          variableCollectionId: action.targetVariableSetId,
+          variableModeId: action.targetVariableModeId,
+        }
+      }
+      const variableId = prototypeActionVariableTarget(action)
+      if (!variableId) return undefined
+      const variableValue = action.expression
+        ? exportExpr(action.expression, depth + 1)
+        : action.value !== undefined
+          ? exportScalarVariableData(action.value)
+          : undefined
+      if (!variableValue) return undefined
+      return { type: 'SET_VARIABLE', variableId, variableValue }
+    }
+    case 'if': {
+      if (!action.expression || !Array.isArray(action.thenActions)) return undefined
+      const condition = exportExpr(action.expression, depth + 1)
+      if (!condition) return undefined
+      const thenMapped = action.thenActions.map(child => exportAction(child, depth + 1))
+      if (!thenMapped.every(item => item !== undefined)) return undefined
+      const blocks: Array<Record<string, unknown>> = [{ condition, actions: thenMapped }]
+      if (action.elseActions?.length) {
+        const elseMapped = action.elseActions.map(child => exportAction(child, depth + 1))
+        if (!elseMapped.every(item => item !== undefined)) return undefined
+        blocks.push({ actions: elseMapped })
+      }
+      return { type: 'CONDITIONAL', conditionalBlocks: blocks }
+    }
+    case 'media': {
+      const figmaAction = action.mediaAction ? MEDIA_TO_FIGMA[action.mediaAction] : undefined
+      if (!figmaAction) return undefined
+      return {
+        type: 'UPDATE_MEDIA_RUNTIME',
+        destinationId: action.target ?? null,
+        mediaAction: figmaAction,
+        ...(action.mediaSkipByAmount !== undefined ? { amountToSkip: action.mediaSkipByAmount } : {}),
+        ...(action.mediaSkipToTime !== undefined ? { newTimestamp: action.mediaSkipToTime } : {}),
+      }
+    }
+    default:
+      return undefined
   }
 }
 
@@ -79,7 +369,7 @@ export function readNavigationReactions(events: readonly Interaction[]) {
     if (event.condition || !event.actions.length) return []
     const trigger = triggerOf(event)
     if (!trigger) return []
-    const actions = event.actions.map(navigationOf)
+    const actions = event.actions.map(action => exportAction(action))
     if (!actions.every(action => action !== undefined)) return []
     return [{ trigger, actions, action: actions[0] }]
   })
@@ -125,60 +415,366 @@ function parseTrigger(value: unknown): { trigger: Interaction['trigger']; delayM
   }
 }
 
-const EASING_TO_MODEL: Record<string, PrototypeEasing> = {
-  LINEAR: 'linear', EASE_IN: 'ease-in', EASE_OUT: 'ease-out', EASE_IN_AND_OUT: 'ease-in-out',
+function validId(value: unknown, label: string): string {
+  if (typeof value !== 'string' || !value || value.length > MAX_ID_LEN) {
+    fail(`${label} must be a non-empty string`, 'invalid_value')
+  }
+  return value
 }
 
-/** Parse Figma Reaction arrays into local prototype interactions. Only NODE
- * navigate actions are representable; unsupported input fails closed. */
-export function writeNavigationReactions(value: unknown): Interaction[] {
-  if (!Array.isArray(value)) throw Object.assign(new Error('Reactions must be an array'), { code: 'invalid_value' })
-  if (value.length > 32) throw Object.assign(new Error('Reactions are limited to 32 entries'), { code: 'plugin_limit' })
-  const events: Interaction[] = []
-  for (const raw of value) {
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw))
-      throw Object.assign(new Error('Reaction must be an object'), { code: 'invalid_value' })
-    const reaction = raw as Record<string, unknown>
-    const parsed = parseTrigger(reaction.trigger)
-    if (!parsed) throw Object.assign(new Error('Reaction trigger is not supported'), { code: 'unsupported_api' })
-    const rawActions = Array.isArray(reaction.actions) ? reaction.actions : reaction.action ? [reaction.action] : []
-    if (!rawActions.length) throw Object.assign(new Error('Reaction needs at least one action'), { code: 'invalid_value' })
-    if (rawActions.length > 16) throw Object.assign(new Error('Reaction actions are limited to 16 entries'), { code: 'plugin_limit' })
-    const actions: PrototypeAction[] = rawActions.map(item => {
-      if (!item || typeof item !== 'object' || Array.isArray(item))
-        throw Object.assign(new Error('Reaction action must be an object'), { code: 'invalid_value' })
-      const action = item as Record<string, unknown>
-      if (action.type !== 'NODE' || action.navigation !== 'NAVIGATE' || typeof action.destinationId !== 'string' || !action.destinationId || action.destinationId.length > 128)
-        throw Object.assign(new Error('Only NODE NAVIGATE reactions are supported'), { code: 'unsupported_api' })
-      const next: PrototypeAction = { kind: 'navigate', target: action.destinationId }
-      if (action.transition && typeof action.transition === 'object' && !Array.isArray(action.transition)) {
-        const transition = action.transition as Record<string, unknown>
-        if (transition.type !== 'DISSOLVE' && transition.type !== 'SMART_ANIMATE')
-          throw Object.assign(new Error('Reaction transition type is not supported'), { code: 'unsupported_api' })
-        const duration = typeof transition.duration === 'number' && Number.isFinite(transition.duration) && transition.duration >= 0 && transition.duration <= 10
-          ? transition.duration : null
-        if (duration === null) throw Object.assign(new Error('Reaction transition duration is invalid'), { code: 'invalid_value' })
-        const easingRaw = transition.easing && typeof transition.easing === 'object' && !Array.isArray(transition.easing)
-          ? String((transition.easing as Record<string, unknown>).type ?? '') : ''
-        const easing = Object.hasOwn(EASING_TO_MODEL, easingRaw) ? EASING_TO_MODEL[easingRaw] : undefined
-        if (!easing) throw Object.assign(new Error('Reaction transition easing is not supported'), { code: 'unsupported_api' })
-        if (duration > 0) {
-          next.durationMs = Math.round(duration * 1000)
-          next.easingCurve = easing
-          next.transitionStyle = transition.type === 'DISSOLVE' ? 'dissolve' : undefined
-          if (transition.type === 'SMART_ANIMATE' && (transition.duration as number) > 0) {
-            // SMART_ANIMATE is the default motion when transitionStyle is omitted.
-            delete next.transitionStyle
-          }
+function parseEasing(raw: unknown): { easing: PrototypeEasing; springPreset?: PrototypeAction['springPreset']; springParams?: SpringParams } {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    fail('Reaction transition easing is invalid', 'invalid_value')
+  }
+  const obj = raw as Record<string, unknown>
+  const type = String(obj.type ?? '')
+  if (Object.hasOwn(FIGMA_TO_EASING, type)) {
+    const easing = FIGMA_TO_EASING[type]
+    const preset = SPRING_PRESET_FOR_EASING[easing]
+    return preset ? { easing, springPreset: preset, springParams: { ...SPRING_PRESETS[preset] } } : { easing }
+  }
+  if (type === 'CUSTOM_CUBIC_BEZIER') {
+    const fn = obj.easingFunctionCubicBezier
+    if (!fn || typeof fn !== 'object' || Array.isArray(fn)) {
+      fail('CUSTOM_CUBIC_BEZIER requires easingFunctionCubicBezier', 'invalid_value')
+    }
+    const { x1, y1, x2, y2 } = fn as Record<string, unknown>
+    if (
+      typeof x1 !== 'number' || !Number.isFinite(x1) || x1 < 0 || x1 > 1 ||
+      typeof x2 !== 'number' || !Number.isFinite(x2) || x2 < 0 || x2 > 1 ||
+      typeof y1 !== 'number' || !Number.isFinite(y1) || Math.abs(y1) > 10 ||
+      typeof y2 !== 'number' || !Number.isFinite(y2) || Math.abs(y2) > 10
+    ) {
+      fail('CUSTOM_CUBIC_BEZIER control points are out of range', 'invalid_value')
+    }
+    return { easing: `cubic-bezier(${x1}, ${y1}, ${x2}, ${y2})` }
+  }
+  if (type === 'CUSTOM_SPRING') {
+    const fn = obj.easingFunctionSpring
+    if (!fn || typeof fn !== 'object' || Array.isArray(fn)) {
+      fail('CUSTOM_SPRING requires easingFunctionSpring', 'invalid_value')
+    }
+    const { mass, stiffness, damping } = fn as Record<string, unknown>
+    if (
+      typeof mass !== 'number' || !Number.isFinite(mass) || mass < 0.01 || mass > 100 ||
+      typeof stiffness !== 'number' || !Number.isFinite(stiffness) || stiffness < 1 || stiffness > 10000 ||
+      typeof damping !== 'number' || !Number.isFinite(damping) || damping < 0.1 || damping > 1000
+    ) {
+      fail('CUSTOM_SPRING physics parameters are out of range', 'invalid_value')
+    }
+    return { easing: 'custom-spring', springPreset: 'custom', springParams: { mass, stiffness, damping } }
+  }
+  fail('Reaction transition easing is not supported', 'unsupported_api')
+}
+
+function applyTransition(next: PrototypeAction, rawTransition: unknown, allowDirectional: boolean) {
+  if (rawTransition === undefined || rawTransition === null) return
+  if (typeof rawTransition !== 'object' || Array.isArray(rawTransition)) {
+    fail('Reaction transition must be an object or null', 'invalid_value')
+  }
+  const transition = rawTransition as Record<string, unknown>
+  const duration = typeof transition.duration === 'number' && Number.isFinite(transition.duration) && transition.duration >= 0 && transition.duration <= MAX_DURATION_S
+    ? transition.duration : null
+  if (duration === null) fail('Reaction transition duration is invalid', 'invalid_value')
+  const { easing, springPreset, springParams } = parseEasing(transition.easing)
+  const type = String(transition.type ?? '')
+  let style: PrototypeTransitionStyle | undefined
+  let smartAnimate: boolean | undefined
+  if (type === 'DISSOLVE') {
+    style = 'dissolve'
+  } else if (type === 'SMART_ANIMATE') {
+    style = undefined
+  } else if (['MOVE_IN', 'MOVE_OUT', 'PUSH', 'SLIDE_IN', 'SLIDE_OUT'].includes(type)) {
+    if (!allowDirectional) fail('Directional transition is not supported for this navigation kind', 'unsupported_api')
+    const dir = DIR_FROM_FIGMA[String(transition.direction ?? '')]
+    if (!dir) fail('Reaction directional transition requires valid direction', 'invalid_value')
+    const prefix = type === 'SLIDE_IN' ? 'slide'
+      : type === 'SLIDE_OUT' ? 'slide-out'
+      : type === 'MOVE_IN' ? 'move-in'
+      : type === 'MOVE_OUT' ? 'move-out'
+      : 'push'
+    style = `${prefix}-${dir}` as PrototypeTransitionStyle
+    if (transition.matchLayers !== undefined) {
+      if (typeof transition.matchLayers !== 'boolean') fail('matchLayers must be a boolean', 'invalid_value')
+      smartAnimate = transition.matchLayers
+    }
+  } else {
+    fail('Reaction transition type is not supported', 'unsupported_api')
+  }
+  if (duration > 0) {
+    next.durationMs = Math.round(duration * 1000)
+    next.easingCurve = easing
+    if (springPreset) next.springPreset = springPreset
+    if (springParams) next.springParams = springParams
+    if (style !== undefined) next.transitionStyle = style
+    else delete next.transitionStyle
+    if (smartAnimate !== undefined) next.transitionShouldSmartAnimate = smartAnimate
+  } else {
+    next.durationMs = 0
+    next.transitionStyle = 'none'
+  }
+}
+
+function rgbaToHex(value: Record<string, unknown>): string {
+  const r = value.r, g = value.g, b = value.b
+  const a = value.a === undefined ? 1 : value.a
+  if (
+    typeof r !== 'number' || !Number.isFinite(r) || r < 0 || r > 1 ||
+    typeof g !== 'number' || !Number.isFinite(g) || g < 0 || g > 1 ||
+    typeof b !== 'number' || !Number.isFinite(b) || b < 0 || b > 1 ||
+    typeof a !== 'number' || !Number.isFinite(a) || a < 0 || a > 1
+  ) {
+    fail('Color variable value must have finite r/g/b/a channels in 0..1', 'invalid_value')
+  }
+  const hex = (channel: number) => Math.round(channel * 255).toString(16).padStart(2, '0')
+  return a >= 0.999 ? `#${hex(r)}${hex(g)}${hex(b)}` : `#${hex(r)}${hex(g)}${hex(b)}${hex(a)}`
+}
+
+function parseExprOrValue(raw: unknown, depth: number, budget: { nodes: number }): Expr {
+  if (depth > MAX_EXPR_DEPTH || ++budget.nodes > MAX_EXPR_NODES) {
+    fail('Reaction expression exceeds depth or node budget', 'plugin_limit')
+  }
+  if (typeof raw === 'boolean' || typeof raw === 'string') return { kind: 'literal', value: raw }
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw) || Math.abs(raw) > 1e12) fail('Reaction numeric literal out of range', 'invalid_value')
+    return { kind: 'literal', value: raw }
+  }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    fail('Reaction variable value must be a scalar or VariableData object', 'invalid_value')
+  }
+  const obj = raw as Record<string, unknown>
+  switch (obj.type) {
+    case 'BOOLEAN':
+      if (typeof obj.value !== 'boolean') fail('BOOLEAN variableData requires boolean value', 'invalid_value')
+      return { kind: 'literal', value: obj.value }
+    case 'FLOAT':
+      if (typeof obj.value !== 'number' || !Number.isFinite(obj.value) || Math.abs(obj.value) > 1e12) {
+        fail('FLOAT variableData requires finite numeric value', 'invalid_value')
+      }
+      return { kind: 'literal', value: obj.value }
+    case 'STRING':
+      if (typeof obj.value !== 'string') fail('STRING variableData requires string value', 'invalid_value')
+      return { kind: 'literal', value: obj.value }
+    case 'COLOR':
+      if (typeof obj.value === 'string') return { kind: 'literal', value: obj.value }
+      if (obj.value && typeof obj.value === 'object' && !Array.isArray(obj.value)) {
+        return { kind: 'literal', value: rgbaToHex(obj.value as Record<string, unknown>) }
+      }
+      fail('COLOR variableData value is invalid', 'invalid_value')
+    case 'VARIABLE_ALIAS': {
+      const alias = obj.value && typeof obj.value === 'object' && !Array.isArray(obj.value)
+        ? (obj.value as Record<string, unknown>).id
+        : obj.id
+      return { kind: 'variable', id: validId(alias, 'variable alias id') }
+    }
+    case 'EXPRESSION': {
+      const body = obj.value
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        fail('EXPRESSION variableData requires object value', 'invalid_value')
+      }
+      const { expressionFunction, expressionArguments } = body as Record<string, unknown>
+      if (typeof expressionFunction !== 'string' || !Array.isArray(expressionArguments)) {
+        fail('EXPRESSION requires expressionFunction and expressionArguments', 'invalid_value')
+      }
+      if (expressionFunction === 'TERNARY') {
+        if (expressionArguments.length !== 3) fail('TERNARY expression requires 3 arguments', 'invalid_value')
+        return {
+          kind: 'ternary',
+          cond: parseExprOrValue(expressionArguments[0], depth + 1, budget),
+          thenExpr: parseExprOrValue(expressionArguments[1], depth + 1, budget),
+          elseExpr: parseExprOrValue(expressionArguments[2], depth + 1, budget),
         }
       }
+      if (Object.hasOwn(FIGMA_TO_UNARY_OP, expressionFunction)) {
+        if (expressionArguments.length !== 1) fail(`${expressionFunction} expression requires 1 argument`, 'invalid_value')
+        return {
+          kind: 'unary',
+          op: FIGMA_TO_UNARY_OP[expressionFunction],
+          arg: parseExprOrValue(expressionArguments[0], depth + 1, budget),
+        }
+      }
+      if (Object.hasOwn(FIGMA_TO_BINARY_OP, expressionFunction)) {
+        if (expressionArguments.length !== 2) fail(`${expressionFunction} expression requires 2 arguments`, 'invalid_value')
+        return {
+          kind: 'binary',
+          op: FIGMA_TO_BINARY_OP[expressionFunction],
+          left: parseExprOrValue(expressionArguments[0], depth + 1, budget),
+          right: parseExprOrValue(expressionArguments[1], depth + 1, budget),
+        }
+      }
+      fail(`Unsupported expression function: ${expressionFunction}`, 'unsupported_api')
+    }
+    default:
+      fail('Unsupported VariableData type', 'unsupported_api')
+  }
+}
+
+function parseOffset(raw: unknown, label: string): { x: number; y: number } {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) fail(`${label} must be an object`, 'invalid_value')
+  const { x, y } = raw as Record<string, unknown>
+  if (
+    typeof x !== 'number' || !Number.isFinite(x) || Math.abs(x) > MAX_OFFSET ||
+    typeof y !== 'number' || !Number.isFinite(y) || Math.abs(y) > MAX_OFFSET
+  ) {
+    fail(`${label} coordinates are out of range`, 'invalid_value')
+  }
+  return { x, y }
+}
+
+function parseAction(item: unknown, depth: number, exprBudget: { nodes: number }): PrototypeAction {
+  if (depth > MAX_EXPR_DEPTH) fail('Reaction action nesting exceeds limit', 'plugin_limit')
+  if (!item || typeof item !== 'object' || Array.isArray(item)) {
+    fail('Reaction action must be an object', 'invalid_value')
+  }
+  const action = item as Record<string, unknown>
+  switch (action.type) {
+    case 'BACK':
+      return { kind: 'back' }
+    case 'CLOSE':
+      return { kind: 'close-overlay' }
+    case 'URL': {
+      const safe = normalizeSafePrototypeUrl(typeof action.url === 'string' ? action.url : undefined)
+      if (!safe) fail('URL reaction requires a safe http, https, or mailto URL', 'invalid_value')
+      const next: PrototypeAction = { kind: 'open-link', url: safe }
+      if (typeof action.openInNewTab === 'boolean') next.openInNewTab = action.openInNewTab
+      return next
+    }
+    case 'NODE': {
+      const destinationId = validId(action.destinationId, 'destinationId')
+      const navigation = String(action.navigation ?? '')
+      let kind: PrototypeAction['kind']
+      if (navigation === 'NAVIGATE') kind = 'navigate'
+      else if (navigation === 'OVERLAY') kind = 'overlay'
+      else if (navigation === 'SWAP' || navigation === 'SWAP_OVERLAY') kind = 'swap-overlay'
+      else if (navigation === 'SWAP_WITH') kind = 'swap-with'
+      else if (navigation === 'SWAP_STATE' || navigation === 'CHANGE_TO') kind = 'change-to'
+      else if (navigation === 'SCROLL_TO') kind = 'scroll-to'
+      else fail('Reaction NODE navigation kind is not supported', 'unsupported_api')
+
+      const next: PrototypeAction = { kind, target: destinationId }
+      applyTransition(next, action.transition, kind !== 'change-to' && kind !== 'scroll-to')
       if (action.preserveScrollPosition === true) {
         next.transitionPreserveScroll = true
         next.transitionResetScrollPosition = false
       }
-      if (typeof action.resetVideoPosition === 'boolean') next.transitionResetVideoPosition = action.resetVideoPosition
+      if (action.resetScrollPosition === true) {
+        next.transitionResetScrollPosition = true
+        next.transitionPreserveScroll = false
+      }
+      if (typeof action.resetInteractiveComponents === 'boolean') {
+        next.transitionResetInteractiveComponents = action.resetInteractiveComponents
+      }
+      if (typeof action.resetVideoPosition === 'boolean') {
+        next.transitionResetVideoPosition = action.resetVideoPosition
+      }
+      if ((kind === 'overlay' || kind === 'swap-overlay') && action.overlayRelativePosition !== undefined) {
+        const offset = parseOffset(action.overlayRelativePosition, 'overlayRelativePosition')
+        next.overlayPosition = { origin: 'manual', x: offset.x, y: offset.y, padding: 0, background: true }
+      }
+      if (kind === 'scroll-to') {
+        const rawOffset = action.scrollOffset ?? action.overlayRelativePosition
+        if (rawOffset !== undefined) next.scrollOffset = parseOffset(rawOffset, 'scrollOffset')
+      }
       return next
-    })
+    }
+    case 'SET_VARIABLE': {
+      const variableId = validId(action.variableId, 'variableId')
+      if (action.variableValue === undefined) fail('SET_VARIABLE requires variableValue', 'invalid_value')
+      const parsed = parseExprOrValue(action.variableValue, depth + 1, exprBudget)
+      if (parsed.kind === 'literal') {
+        return { kind: 'set-variable', target: variableId, value: parsed.value }
+      }
+      return { kind: 'set-variable', target: variableId, expression: parsed }
+    }
+    case 'SET_VARIABLE_MODE': {
+      const collectionId = validId(action.variableCollectionId, 'variableCollectionId')
+      const modeId = validId(action.variableModeId, 'variableModeId')
+      return { kind: 'set-variable', targetVariableSetId: collectionId, targetVariableModeId: modeId }
+    }
+    case 'CONDITIONAL': {
+      const blocks = action.conditionalBlocks
+      if (!Array.isArray(blocks) || blocks.length < 1) {
+        fail('CONDITIONAL requires at least one conditional block', 'invalid_value')
+      }
+      if (blocks.length > 2) {
+        fail('CONDITIONAL with more than 2 blocks (else if chains) is not supported', 'unsupported_api')
+      }
+      const first = blocks[0]
+      if (!first || typeof first !== 'object' || Array.isArray(first)) {
+        fail('Conditional block must be an object', 'invalid_value')
+      }
+      const firstBlock = first as Record<string, unknown>
+      if (firstBlock.condition === undefined || firstBlock.condition === null) {
+        fail('First conditional block requires a condition', 'invalid_value')
+      }
+      if (!Array.isArray(firstBlock.actions) || firstBlock.actions.length > MAX_ACTIONS) {
+        fail('Conditional block actions are invalid', 'invalid_value')
+      }
+      const expression = parseExprOrValue(firstBlock.condition, depth + 1, exprBudget)
+      const thenActions = firstBlock.actions.map(child => parseAction(child, depth + 1, exprBudget))
+      let elseActions: PrototypeAction[] = []
+      if (blocks.length === 2) {
+        const second = blocks[1]
+        if (!second || typeof second !== 'object' || Array.isArray(second)) {
+          fail('Else conditional block must be an object', 'invalid_value')
+        }
+        const secondBlock = second as Record<string, unknown>
+        if (secondBlock.condition !== undefined && secondBlock.condition !== null) {
+          fail('Else-if conditional blocks are not supported', 'unsupported_api')
+        }
+        if (!Array.isArray(secondBlock.actions) || secondBlock.actions.length > MAX_ACTIONS) {
+          fail('Else conditional block actions are invalid', 'invalid_value')
+        }
+        elseActions = secondBlock.actions.map(child => parseAction(child, depth + 1, exprBudget))
+      }
+      return { kind: 'if', expression, thenActions, elseActions }
+    }
+    case 'UPDATE_MEDIA_RUNTIME': {
+      const mediaKey = String(action.mediaAction ?? '')
+      if (!Object.hasOwn(FIGMA_TO_MEDIA, mediaKey)) {
+        fail('UPDATE_MEDIA_RUNTIME mediaAction is not supported', 'unsupported_api')
+      }
+      const next: PrototypeAction = { kind: 'media', mediaAction: FIGMA_TO_MEDIA[mediaKey] }
+      if (action.destinationId !== undefined && action.destinationId !== null) {
+        next.target = validId(action.destinationId, 'destinationId')
+      }
+      if (action.amountToSkip !== undefined) {
+        if (typeof action.amountToSkip !== 'number' || !Number.isFinite(action.amountToSkip) || action.amountToSkip < 0 || action.amountToSkip > MAX_MEDIA_TIME_S) {
+          fail('UPDATE_MEDIA_RUNTIME amountToSkip is invalid', 'invalid_value')
+        }
+        next.mediaSkipByAmount = action.amountToSkip
+      }
+      if (action.newTimestamp !== undefined) {
+        if (typeof action.newTimestamp !== 'number' || !Number.isFinite(action.newTimestamp) || action.newTimestamp < 0 || action.newTimestamp > MAX_MEDIA_TIME_S) {
+          fail('UPDATE_MEDIA_RUNTIME newTimestamp is invalid', 'invalid_value')
+        }
+        next.mediaSkipToTime = action.newTimestamp
+      }
+      return next
+    }
+    default:
+      fail('Reaction action type is not supported', 'unsupported_api')
+  }
+}
+
+/** Parse Figma Reaction arrays into local prototype interactions with strict
+ * fail-closed validation on unsupported actions, transitions, or bounds. */
+export function writeNavigationReactions(value: unknown): Interaction[] {
+  if (!Array.isArray(value)) fail('Reactions must be an array', 'invalid_value')
+  if (value.length > MAX_REACTIONS) fail('Reactions are limited to 32 entries', 'plugin_limit')
+  const events: Interaction[] = []
+  for (const raw of value) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      fail('Reaction must be an object', 'invalid_value')
+    }
+    const reaction = raw as Record<string, unknown>
+    const parsed = parseTrigger(reaction.trigger)
+    if (!parsed) fail('Reaction trigger is not supported', 'unsupported_api')
+    const rawActions = Array.isArray(reaction.actions) ? reaction.actions : reaction.action ? [reaction.action] : []
+    if (!rawActions.length) fail('Reaction needs at least one action', 'invalid_value')
+    if (rawActions.length > MAX_ACTIONS) fail('Reaction actions are limited to 16 entries', 'plugin_limit')
+    const exprBudget = { nodes: 0 }
+    const actions = rawActions.map(item => parseAction(item, 0, exprBudget))
     const event: Interaction = { trigger: parsed.trigger, actions }
     if (parsed.delayMs !== undefined) event.delayMs = parsed.delayMs
     if (parsed.mediaHitTimeMs !== undefined) event.mediaHitTimeMs = parsed.mediaHitTimeMs

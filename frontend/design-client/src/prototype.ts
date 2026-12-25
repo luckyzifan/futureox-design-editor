@@ -15,6 +15,13 @@ import { evaluate, prototypeScalarsEqual, tick, validateLogicActions, allActions
 import { isEffectivelyLocked } from './layer-lock'
 import { defaultPrototypeStart, invalidatedFlowStarts, type PrototypeFlow } from './prototype-flows'
 import { interactionMatches, normalizePrototypeKey, type PrototypeTrigger } from './prototype-triggers'
+import { hydratePrototypeExtendedKeys } from './prototype-key-bindings'
+import {
+  applyRuntimeVariantVariableBindings,
+  clearVariantBoundInstanceStates,
+  hasAnyVariantAxisBinding,
+  propagateCrossFrameInstanceStates,
+} from './prototype-state-sync'
 import { validColor } from './color'
 import { normalizeSafePrototypeUrl } from './safe-url'
 export { normalizeSafePrototypeUrl, isSafePrototypeUrl } from './safe-url'
@@ -503,6 +510,12 @@ export type PrototypeState = {
     fromStates?: Record<string, string>
     serial: number
   }
+  /** In-place `set-visibility` transition snapshot (smooth Sketch layer visibility fade). */
+  visibilityTransition?: {
+    root: string
+    fromVisibility?: Record<string, boolean>
+    serial: number
+  }
   /** Active `while-hovering` / `while-pressing` end actions keyed by hotspot node id. */
   maintainedInteractions?: Record<string, {
     trigger: PrototypeTrigger
@@ -950,7 +963,8 @@ export function effectivePrototypeInteractions(doc: DesignDocument, id: string):
   for (const sourceId of sources) {
     const list = doc.prototype.interactions[sourceId]
     if (!list?.length) continue
-    const resolved = resolveSketchAutoLinks(doc, list, sourceId, id)
+    const hydrated = hydratePrototypeExtendedKeys(doc, sourceId, list)
+    const resolved = resolveSketchAutoLinks(doc, hydrated, sourceId, id)
     const sourceClaimed: string[] = []
     for (const item of resolved) {
       const key = triggerKey(item)
@@ -1912,6 +1926,7 @@ export function prototypeEvent(
       next.transitionTarget = undefined
       next.transitionFrom = undefined
       next.changeToTransition = undefined
+      next.visibilityTransition = undefined
       applied = true
     }
     const synthesizedEndActions: PrototypeAction[] = []
@@ -2074,7 +2089,7 @@ export function prototypeEvent(
         next.sectionHistory ??= {}
         for (const sectionId of sections) next.sectionHistory[sectionId] = nodeId
       }
-      const navigate = (rawTarget: string, style = a.transitionStyle, preserveScroll = false) => {
+      const navigate = (rawTarget: string, style = a.transitionStyle, preserveScroll = false, keepForward = false) => {
         const target = resolveSectionTarget(rawTarget)
         const departing = next.current
         // Unwind any active transient hover/press holds before leaving so they
@@ -2087,10 +2102,13 @@ export function prototypeEvent(
         // stays intact so Back can restore it.
         if (a.transitionResetInteractiveComponents === true) {
           resetFrameInteractiveStates(doc, next, [target])
+        } else if (departing !== target && next.instanceStates && Object.keys(next.instanceStates).length > 0) {
+          propagateCrossFrameInstanceStates(doc, prototypeDocument(doc, next), next, departing, target)
         }
         if (a.transitionResetVideoPosition === true) resetPrototypeVideoState(doc, next, [target])
         next.transitionFrom = departing
         next.changeToTransition = undefined
+        next.visibilityTransition = undefined
         next.transitionStyle = style
         next.transitionTarget = 'screen'
         next.transitionSerial = (next.transitionSerial ?? 0) + 1
@@ -2107,7 +2125,7 @@ export function prototypeEvent(
         if (!planned && !style && a.transitionShouldSmartAnimate !== false && next.transitionMs > 0)
           next.transitionFallback = 'opacity'
         next.current = target
-        delete next.forwardHistory
+        if (!keepForward) delete next.forwardHistory
         if (next.overlays.length) unwindMaintainedInteractions(doc, next, next.overlays)
         next.overlays = []; next.overlayPositions = []
         next.scrollTarget = undefined
@@ -2164,7 +2182,9 @@ export function prototypeEvent(
           const inherited = next.sketchSelfVisibility?.[id] && isSketchVisibility(a.target!, e) &&
             (node.instanceOrigin?.source === a.target || node.instance?.componentId === a.target)
           const targetId = inherited ? id : a.target!
-          const currentVisible = next.layerVisibility?.[targetId] ?? prototypeDocument(doc, next).nodes[targetId].visible
+          const beforeVisibility = next.layerVisibility ? { ...next.layerVisibility } : undefined
+          const beforeVisDoc = prototypeDocument(doc, next)
+          const currentVisible = next.layerVisibility?.[targetId] ?? beforeVisDoc.nodes[targetId].visible
           const nextVisible =
             a.value === true || a.value === 'show'
               ? true
@@ -2172,6 +2192,37 @@ export function prototypeEvent(
                 ? false
                 : !currentVisible
           ;(next.layerVisibility ??= {})[targetId] = nextVisible
+          if (
+            nextVisible !== currentVisible &&
+            a.transitionStyle !== 'none' &&
+            a.durationMs !== 0 &&
+            (next.sketch === true || (a.durationMs !== undefined && a.durationMs > 0))
+          ) {
+            const topOverlay = next.overlays[next.overlays.length - 1]
+            let insideOverlay = !!topOverlay && (targetId === topOverlay || id === topOverlay)
+            if (topOverlay && !insideOverlay) {
+              const stack = [...(beforeVisDoc.nodes[topOverlay]?.children ?? [])]
+              const seenOv = new Set<string>([topOverlay])
+              while (stack.length) {
+                const cur = stack.pop()
+                if (!cur || seenOv.has(cur)) continue
+                seenOv.add(cur)
+                if (cur === targetId || cur === id) { insideOverlay = true; break }
+                const curNode = beforeVisDoc.nodes[cur]
+                if (curNode?.children.length) stack.push(...curNode.children)
+              }
+            }
+            const serial = (next.transitionSerial ?? 0) + 1
+            next.transitionSerial = serial
+            next.transitionMs = a.durationMs ?? 200
+            next.transitionEasing = a.easingCurve ?? 'ease-out'
+            next.transitionStyle = a.transitionStyle ?? 'dissolve'
+            next.transitionTarget = insideOverlay ? 'overlay' : 'screen'
+            next.transitionFrom = undefined
+            next.transition = undefined
+            next.changeToTransition = undefined
+            next.visibilityTransition = { root: insideOverlay ? topOverlay : next.current, fromVisibility: beforeVisibility, serial }
+          }
           if (!only && (trigger === 'while-hovering' || trigger === 'while-pressing') && !e.endActions?.length) {
             // Keep a maintained entry even when the value is unchanged (for
             // example Hover-and-press showing an already visible layer): a
@@ -2280,6 +2331,7 @@ export function prototypeEvent(
               }
             }
             if (target) {
+              const departingFromBack = next.current
               if (previous && a.durationMs === undefined && !a.transitionDurationVar) next.transitionMs=previous.duration
               if (previous && a.easingCurve === undefined && !a.transitionEasingVar) next.transitionEasing=previous.easing
               // Back is a return, not a fresh screen: keep the prior scroll.
@@ -2287,7 +2339,8 @@ export function prototypeEvent(
               // reverse of the incoming slide/dissolve transition.
               const backStyle = a.transitionStyle ??
                 (a.transitionShouldSmartAnimate === true ? undefined : previous?.style ? REVERSE_TRANSITION_STYLE[previous.style] : undefined)
-              navigate(target, backStyle, true)
+              next.forwardHistory = [...(next.forwardHistory ?? []), departingFromBack].slice(-256)
+              navigate(target, backStyle, true, true)
               if (previous && a.springParams === undefined && a.springPreset === undefined && !a.transitionEasingVar)
                 next.transitionSpringParams = previous.springParams
               next.overlays = []
@@ -2549,6 +2602,7 @@ export function prototypeEvent(
             const collection = doc.designSystem?.collections[collectionId]
             if (!collection || !collection.modes.includes(mode)) throw new Error('原型变量模式不存在')
             ;(next.activeModes ??= {})[collectionId] = mode
+            clearVariantBoundInstanceStates(doc, next, undefined, collectionId)
             break
           }
           const system = doc.designSystem
@@ -2606,6 +2660,7 @@ export function prototypeEvent(
             ;(next.valueCollections ??= {})[target] = activeCol
             next.values[target] = a.value
           }
+          clearVariantBoundInstanceStates(doc, next, target, undefined)
           break
         }
       }
@@ -2694,7 +2749,8 @@ export function prototypeDocument(doc: DesignDocument, state: PrototypeState): D
   )
   const instanceEntries = Object.entries(state.instanceStates || {})
   const visibilityEntries = Object.entries(state.layerVisibility || {})
-  if (!hasVarOverrides && !instanceEntries.length && !visibilityEntries.length) return doc
+  const hasVariantBindings = hasAnyVariantAxisBinding(doc)
+  if (!hasVarOverrides && !instanceEntries.length && !visibilityEntries.length && !hasVariantBindings) return doc
   let nodes = doc.nodes
   let designSystem = doc.designSystem
   if (hasVarOverrides && designSystem) {
@@ -2835,6 +2891,15 @@ export function prototypeDocument(doc: DesignDocument, state: PrototypeState): D
         }
       }
     }
+  }
+  if (hasVariantBindings && designSystem) {
+    nodes = applyRuntimeVariantVariableBindings(
+      { ...doc, designSystem, nodes },
+      nodes,
+      designSystem,
+      state.instanceStates,
+      remapVariantInstance,
+    )
   }
   if (visibilityEntries.length) {
     if (nodes === doc.nodes) nodes = { ...doc.nodes }

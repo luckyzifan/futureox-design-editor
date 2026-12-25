@@ -55,7 +55,7 @@ export function Overlay({
   box: ReturnType<typeof scene>[number]['bounds']
   zoom: number
   mediaRuntime?: Record<string, PrototypeMediaRuntime>
-  onRuntimeSync?: (nodeId: string, update: { currentTime: number; playing?: boolean; ended?: boolean }) => void
+  onRuntimeSync?: (nodeId: string, update: { currentTime: number; playing?: boolean; muted?: boolean; ended?: boolean }) => void
   inactive?: boolean
   blocked: (id: string) => boolean
   dispatch: (id: string, trigger: Interaction['trigger'], only?: Interaction) => void

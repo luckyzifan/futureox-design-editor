@@ -498,6 +498,25 @@ function lastValidIndex(doc: DesignDocument, list: readonly string[] | undefined
  * against visited history first so skipping an intermediate branch and stepping
  * back returns to the actual previous visited screen instead of an unvisited
  * spatial sibling (#6726). */
+export function resolvePrototypeForwardHistory(
+  doc: DesignDocument,
+  base: PrototypeState,
+): PrototypeStepResolution | undefined {
+  const forwardIdx = lastValidIndex(doc, base.forwardHistory, base.current)
+  if (forwardIdx < 0) return undefined
+  const targetId = base.forwardHistory?.[forwardIdx]
+  if (!targetId) return undefined
+  const nextHistory = [...base.history, base.current].slice(-256)
+  return {
+    targetId,
+    history: nextHistory,
+    forwardHistory: base.forwardHistory?.slice(0, forwardIdx),
+    historyTransitions: base.historyTransitions
+      ? [...base.historyTransitions, { duration: 0 }].slice(-nextHistory.length)
+      : undefined,
+  }
+}
+
 export function resolvePrototypeStep(
   doc: DesignDocument,
   base: PrototypeState,
@@ -531,21 +550,11 @@ export function resolvePrototypeStep(
       }
       return undefined
     }
-    const forwardIdx = lastValidIndex(doc, base.forwardHistory, base.current)
-    if (forwardIdx >= 0) {
-      const targetId = base.forwardHistory?.[forwardIdx]
-      if (targetId) {
-        const nextHistory = [...base.history, base.current].slice(-256)
-        return {
-          targetId,
-          history: nextHistory,
-          forwardHistory: base.forwardHistory?.slice(0, forwardIdx),
-          historyTransitions: base.historyTransitions
-            ? [...base.historyTransitions, { duration: 0 }].slice(-nextHistory.length)
-            : undefined,
-        }
-      }
-    }
+    const forward = resolvePrototypeForwardHistory(doc, base)
+    if (forward) return forward
+  } else if (delta === 1) {
+    const forward = resolvePrototypeForwardHistory(doc, base)
+    if (forward) return forward
   }
   if (steppableFrames.length <= 1) return undefined
   const nextIndex = currentFrameIndex < 0 ? 0 : Math.max(0, Math.min(steppableFrames.length - 1, currentFrameIndex + delta))

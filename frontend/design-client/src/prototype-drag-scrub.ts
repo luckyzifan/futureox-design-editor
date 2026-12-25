@@ -190,10 +190,51 @@ export function resolveDragScrubDistance(
   return Math.min(Math.max(24, travel), Math.max(80, (axis === 'y' ? viewportHeight : viewportWidth) * 0.85))
 }
 
+export type DragBranchCandidate = {
+  targetState: PrototypeState
+  axis: DragScrubAxis
+  sign: 1 | -1
+  distance: number
+}
+
+/** Pick the drag branch whose transition direction best aligns with pointer
+ * displacement `(dx, dy)`. When a layer has multiple `On drag` interactions
+ * (e.g., drag left -> B, drag right -> C, drag up -> D), each branch competes
+ * by cosine alignment along its axis; a single-branch layer preserves legacy
+ * behavior so back-and-forth scrubbing remains fluid. */
+export function selectDragBranchCandidate(
+  candidates: readonly DragBranchCandidate[],
+  dx: number,
+  dy: number,
+): DragBranchCandidate | undefined {
+  if (!candidates.length) return undefined
+  if (candidates.length === 1) return candidates[0]
+  const dist = Math.hypot(dx, dy)
+  if (!Number.isFinite(dist) || dist <= 0) return undefined
+  let best: DragBranchCandidate | undefined
+  let bestScore = 0
+  let freeFallback: DragBranchCandidate | undefined
+  for (const candidate of candidates) {
+    if (candidate.axis === 'free') {
+      freeFallback ??= candidate
+      continue
+    }
+    const proj = candidate.axis === 'x' ? dx * candidate.sign : dy * candidate.sign
+    if (proj <= 0) continue
+    const score = proj / dist
+    if (score > bestScore) {
+      bestScore = score
+      best = candidate
+    }
+  }
+  return best ?? freeFallback
+}
+
 export type PrototypeDragScrub = {
   hotspotId: string
   sourceState: PrototypeState
   targetState: PrototypeState
+  candidates?: DragBranchCandidate[]
   startX: number
   startY: number
   lastX: number
@@ -211,7 +252,7 @@ export type PrototypeDragScrub = {
 /** Drop an already-finished transition so restoring a reverted drag source
  * never replays its earlier entrance animation or previous-screen layer. */
 export function withoutInFlightTransition(state: PrototypeState): PrototypeState {
-  if (!state.transition && !state.changeToTransition && !state.transitionMs &&
+  if (!state.transition && !state.changeToTransition && !state.visibilityTransition && !state.transitionMs &&
       !state.transitionFrom && !state.transitionStyle && !state.transitionTarget &&
       !state.transitionEasing && !state.transitionSpringParams && !state.transitionFallback &&
       state.transitionSerial === undefined) return state
@@ -225,6 +266,7 @@ export function withoutInFlightTransition(state: PrototypeState): PrototypeState
     transitionTarget: undefined,
     transitionFrom: undefined,
     changeToTransition: undefined,
+    visibilityTransition: undefined,
     transitionFallback: undefined,
     transitionSerial: undefined,
   }

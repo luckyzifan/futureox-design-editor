@@ -98,7 +98,7 @@ describe('Figma plugin host', () => {
 
   it('reads authored navigation reactions without editing the design', async () => {
     const doc = blank('Prototype reactions')
-    doc.schemaVersion = 20
+    doc.schemaVersion = 38
     const start = node('frame', 0, 0, 200, 100)
     const end = node('frame', 240, 0, 200, 100)
     doc.pages[0].children = [start.id, end.id]
@@ -111,7 +111,7 @@ describe('Figma plugin host', () => {
         ] },
         { trigger: 'hover', actions: [{ kind: 'navigate', target: end.id, durationMs: 0 }] },
         // Keeping only the first action would incorrectly describe this interaction.
-        { trigger: 'leave', actions: [{ kind: 'navigate', target: end.id }, { kind: 'back' }] },
+        { trigger: 'leave', actions: [{ kind: 'navigate', target: end.id }, { kind: 'set-visibility', target: end.id, value: false }] },
         { trigger: 'after-delay', delayMs: 170, actions: [{ kind: 'navigate', target: end.id, durationMs: 0 }] },
       ],
     } }

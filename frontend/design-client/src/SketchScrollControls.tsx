@@ -5,7 +5,6 @@ import type { Editor } from './engine'
 import { sketchFramePresets } from './frame-presets'
 import type { DesignNode } from './model'
 import type { PrototypeOverflow } from './prototype'
-import { outerPrototypeFrame } from './prototype-flows'
 import { sketchWireSources } from './sketch-prototype-actions'
 import { sketchViewport, validViewportDimension, writeSketchViewport, type SketchViewport } from './sketch-prototype-viewport'
 
@@ -20,8 +19,7 @@ export function SketchScrollControls({ editor, layer, layers, english }: { edito
   const viewport = nodes.length === 1 ? sketchViewport(editor.state.doc, first) : undefined
   const sources = sketchWireSources(editor)
   const editable = nodes.every(node => sources.includes(node.id) && !node.locked)
-  const canConfigureViewport = nodes.length === 1 && first.kind === 'frame' && !first.componentSet &&
-    !first.instanceOrigin && outerPrototypeFrame(editor.state.doc, first.id, editor.parentMap()) === first.id
+  const canConfigureViewport = nodes.length === 1 && first.kind === 'frame' && !first.componentSet && !first.instanceOrigin
   const label = active ? (english ? 'Remove scrolling' : '移除滚动') : (english ? 'Add scrolling' : '添加滚动')
   const setDirection = (mode: PrototypeOverflow) => editor.updateProperties(nodes.map(node => node.id),
     target => { target.prototypeOverflow = mode; if (mode !== 'none') target.clip = true }, '设置原型滚动方向')
