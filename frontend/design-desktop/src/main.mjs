@@ -113,7 +113,7 @@ import {
   selectLinuxNoHardwareGpuFallback,
   selectNativeRenderTimeoutMs,
 } from './gpu-preference.mjs'
-import { displayCapabilityArguments, displayFrequencyArgument, displayProbeArguments, selectDisplayDither, selectHdrDisplay, selectImageAtlas, selectImageMips, selectWindowDisplay, watchWindowDisplayFrequency } from './display-policy.mjs'; import { RecoverySlots } from './recovery-slots.mjs'
+import { displayCapabilityArguments, displayFrequencyArgument, displayProbeArguments, selectDisplayDither, selectHdrDisplay, selectImageAtlas, selectImageMips, selectWindowDisplay, watchWindowDisplayFrequency } from './display-policy.mjs'; import { RecoverySlots } from './recovery-slots.mjs'; import { prototypeRenderPolicyArguments } from './prototype-launch-arguments.mjs'
 import { probeHostDisplay } from './display-probe.mjs'
 import { selectTileFrameBudgetMs } from './tile-frame-budget.mjs'
 import { hostRustKernelFlagArguments, selectHostRustKernelFlags } from './render-host-flags.mjs'
@@ -1136,7 +1136,7 @@ register('set-interface-locale', async value => {
 }, false)
 const prototypeWindow = createPrototypeWindow({
   session, BrowserWindow, ipcMain, shell, nativeTheme, getWindow: () => window, isSketch: () => interfaceMode === 'sketch',
-  root: rendererRoot, preload: path.join(here, 'prototype-preload.cjs'), mime: MIME,
+  root: rendererRoot, preload: path.join(here, 'prototype-preload.cjs'), mime: MIME, renderPolicyArguments: () => prototypeRenderPolicyArguments({ window, screen, cpuOnly, gpuPreference, hdrDisplay, imageMips, imageAtlas, displayDither, hostRustKernelFlags, displayProbe, gpuWorkingBudgetMiB, gpuBudgetMaxMiB, cpuTileWorkers: desktopMemoryPolicy.cpuTileWorkers }),
 })
 const assistantWindow = createAssistantWindow({
   session, BrowserWindow, ipcMain, getWindow: () => window, root: rendererRoot, nativeTheme,

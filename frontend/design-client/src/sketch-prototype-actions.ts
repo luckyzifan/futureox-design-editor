@@ -207,7 +207,9 @@ export function ensureSketchOverlayTarget(doc: DesignDocument, action: Prototype
 }
 
 export const sketchNavigationIndex = (event: Interaction | undefined) =>
-  event?.actions.findIndex(action => action.kind === 'navigate' || action.kind === 'overlay' || action.kind === 'back') ?? -1
+  event?.actions.findIndex(action =>
+    action.kind === 'navigate' || action.kind === 'overlay' || action.kind === 'back' ||
+    action.kind === 'swap-with' || action.kind === 'swap-overlay' || action.kind === 'close-overlay') ?? -1
 
 export function sketchPrimaryInteraction(all: Interaction[] | undefined, id: string) {
   const events = all?.filter(event => !isSketchVisibility(id, event))

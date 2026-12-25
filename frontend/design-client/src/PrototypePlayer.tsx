@@ -35,7 +35,7 @@ import {
   X,
 } from 'lucide-react'
 import { nestedPrototypeView, nestedPrototypeScroll, nestedPrototypeClip } from './prototype-nested-scroll'
-import { layoutSketchOverlay, overlayAlignment, sketchBackdrop, sketchFlowOverlay, sketchOverlay } from './sketch-overlay'
+import { formatSketchBackdropCss, layoutSketchOverlay, overlayAlignment, sketchBackdrop, sketchFlowOverlay, sketchOverlay } from './sketch-overlay'
 import { previewDisplayMode, previewHideHints, writePreviewPreference } from './prototype-preview-preferences'
 import { Overlay } from './PrototypeOverlay'
 import { SketchFramePicker } from './PrototypeSketchFramePicker'
@@ -1455,7 +1455,7 @@ export function PrototypePlayer({
   }
   if (sketch) for (const layer of visibleOverlays) {
     const position = state.overlayPositions?.[layer.index]
-    if (!position?.sketchSource) continue
+    if (!position?.sketchSource) { placed.push({ layer, ...layoutFigmaOverlayOffset(position, layer.box, { width, height }, scrollPosition, zoom, fixedIds, overlayAnchor) }); continue }
     const anchor = overlayAnchor(position.sketchSource) ?? position.sketchAnchor
     const override = sketchFlowOverlay(doc, doc.nodes[position.sketchSource])
     const align = overlayAlignment(override?.settings ?? sketchOverlay(doc, doc.nodes[layer.id])?.settings)
@@ -2421,10 +2421,10 @@ export function PrototypePlayer({
             const position = state.overlayPositions?.[index]
             const origin = position?.origin || 'center', padding = (position?.padding || 0) * zoom
             const tint = sketchBackdrop(sketch ? overlay?.backdrop : undefined, doc)
-            const authoredOverlayBackdrop = !sketch ? readAuthoredOverlayBackdropConfig(doc, doc.nodes[id]) : null
+            const authoredOverlayBackdrop = readAuthoredOverlayBackdropConfig(doc, doc.nodes[id])
             // Absence of an authored backdrop keeps Figma's default (click
             // outside closes); a deleted default binding must not disable it.
-            const closeOutside = sketch ? overlay?.interaction === 1 : (position?.closeOnOutsideClick !== undefined ? position.closeOnOutsideClick === true : (authoredOverlayBackdrop?.closeOnOutsideClick ?? true))
+            const closeOutside = sketch && overlay ? overlay.interaction === 1 : position?.closeOnOutsideClick !== undefined ? position.closeOnOutsideClick === true : (authoredOverlayBackdrop?.closeOnOutsideClick ?? true)
             const anchored = placed.find(p => p.layer.index === index)
             const frameOffsetX = deviceFrameCrop ? deviceFrameLeft : 0
             const frameOffsetY = deviceFrameCrop ? deviceFrameTop : 0
@@ -2449,7 +2449,7 @@ export function PrototypePlayer({
                 position: 'absolute',
                 inset: 0,
                 overflow: sketch ? 'hidden' : undefined,
-                background: tint.enabled ? tint.color + Math.round(tint.opacity * 255).toString(16).padStart(2, '0')
+                background: tint.enabled ? formatSketchBackdropCss(tint.color, tint.opacity)
                   : position?.background === false ? 'transparent'
                   : (position?.backgroundColor !== undefined || position?.backgroundOpacity !== undefined)
                     ? overlayBackdropPaint(position)

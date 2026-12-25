@@ -566,6 +566,32 @@ test('host forwards only the window display capability Electron actually reporte
   } finally { await unreported.dispose() }
 })
 
+test('#5886 separate prototype preview window receives the host display capability and render policy', async () => {
+  const state = await host({
+    displays: [{ id: 1, colorSpace: 'display-p3', depthPerComponent: 10, colorDepth: 30,
+      workArea: { x: 0, y: 25, width: 1728, height: 1092 } }],
+  })
+  try {
+    await state.invoke('set-interface-mode', 'sketch')
+    const parent = state.window
+    const owner = randomUUID()
+    const opened = await state.invoke('prototype-open', {
+      owner, revision: 1, locale: 'en', start: 'a', page: 'p', selection: 'a',
+      snapshot: '{}', follow: true, floating: false,
+    })
+    assert.equal(opened.status, 'ok')
+    const child = state.windows[1]
+    assert.ok(child, 'prototype preview window was created')
+    const args = child.options.webPreferences.additionalArguments
+    assert.ok(args.includes('--desktop-display-color-space=display-p3'))
+    assert.ok(args.includes('--desktop-display-depth-per-component=10'))
+    assert.ok(args.includes('--desktop-display-color-depth=30'))
+    assert.equal(args.some(value => value.startsWith('--core-interface-locale=') || value.startsWith('--core-document-memory-bytes=')), false)
+    await state.invoke('prototype-close', owner, { sender: parent.webContents, senderFrame: parent.webContents.mainFrame })
+    assert.equal(child.isDestroyed(), true)
+  } finally { await state.dispose() }
+})
+
 test('host forwards the launch display frequency and a validated tile frame budget', async () => {
   const reported = await host({
     displays: [{ id: 1, displayFrequency: 60, workArea: { x: 0, y: 25, width: 1728, height: 1092 } }],
