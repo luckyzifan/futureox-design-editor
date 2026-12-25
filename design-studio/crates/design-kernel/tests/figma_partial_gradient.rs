@@ -168,9 +168,46 @@ fn partial_opacity_linear_gradient_matches_frozen_chrome_png() {
     );
     // The fixed PNGs are unchanged. Wider layer blurs preserve intermediate
     // coverage, exact half-code tent pairs resolve with Pass-2 folded Q19
-    // dither across 1x/2x/4x, and interior backdrop samples use device dither.
+    // dither across 1x/2x/4x, interior backdrop samples use device dither, and
+    // #2478 expanded the strict corpus from 358 to 420 cases (+62 exact 0-diff
+    // cases across cff24ed35 and 055fb75a2; the original 356 non-linear cases
+    // remain byte-identical to fb4cd7d437d2bcbc1131f702590ca994787a28662736b5e334e1abc524a7ade3).
+    assert_eq!(lines.len(), 420, "strict case count changed");
+    let expanded_2478 = |line: &str| {
+        line.starts_with("exact-controls-2026-10-08/")
+            || line.starts_with("gradient-quantization-2026-10-08/")
+            || line.starts_with("numeric-controls-2026-10-08/")
+            || line.starts_with("numeric-refined-2026-10-08/")
+            || line.starts_with("phase-controls-2026-10-08/")
+            || line.starts_with("resolve-controls-2026-10-08/")
+            || line.starts_with("texture-path-controls-2026-10-09/")
+            || line.starts_with("texture-ramps-2026-10-08/")
+            || ((line.starts_with("materials-2026-10-08/MaterialQA-")
+                || line.starts_with("combined-2026-10-08/MaterialQA-"))
+                && (line.contains("MaterialQA-depth-")
+                    || line.contains("MaterialQA-dispersion-")
+                    || line.contains("MaterialQA-light-")
+                    || line.contains("MaterialQA-refraction-")))
+    };
+    let added: Vec<_> = lines.iter().filter(|line| expanded_2478(line)).collect();
+    assert_eq!(added.len(), 62, "expected 62 #2478 strict additions");
+    assert!(
+        added.iter().all(|line| line.ends_with(" 0 0")),
+        "new #2478 strict cases must remain exact 0-diff: {added:?}"
+    );
+    let legacy_356 = lines
+        .iter()
+        .filter(|line| !line.contains("/linear-gradient ") && !expanded_2478(line))
+        .cloned()
+        .collect::<Vec<_>>()
+        .join("\n");
     assert_eq!(
-        others_sha, "fb4cd7d437d2bcbc1131f702590ca994787a28662736b5e334e1abc524a7ade3",
+        sha256(legacy_356.as_bytes()),
+        "fb4cd7d437d2bcbc1131f702590ca994787a28662736b5e334e1abc524a7ade3",
+        "original 356 frozen figma references moved"
+    );
+    assert_eq!(
+        others_sha, "23a07bd80800991b95455a4ba548c8dbd2f44e8b9d22570afe855e8a18e39925",
         "other frozen figma references moved"
     );
 }

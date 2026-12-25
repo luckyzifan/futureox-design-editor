@@ -918,7 +918,7 @@ pub struct Engine {
     /// Display-only retry after a halo or compositing-budget failure. Exact
     /// export and the first attempt stay on the original path.
     display_degrade: bool,
-    display_budget_cache: Option<((u64, String, u64, u32, u32), bool)>,
+    display_budget_cache: Option<((u64, String, u64, u64, u64, u32, u32), bool)>,
     degrade_epoch: u64,
     degrade_frame: Option<DegradeFrame>,
     degrade_prepared: Option<DegradePrepared>,
@@ -4525,12 +4525,16 @@ impl Engine {
         self.exact_display_exceeds_budget(options)
     }
     fn exact_display_exceeds_budget(&mut self, options: &RenderOptions) -> bool {
+        let view_x_bits = options.view.x.to_bits();
+        let view_y_bits = options.view.y.to_bits();
         let zoom_bits = options.view.zoom.to_bits();
         if !self.layout_dirty
-            && let Some(((revision, page_id, zoom, width, height), cached)) =
+            && let Some(((revision, page_id, vx, vy, zoom, width, height), cached)) =
                 &self.display_budget_cache
             && *revision == self.geo_revision
             && page_id == &options.page_id
+            && *vx == view_x_bits
+            && *vy == view_y_bits
             && *zoom == zoom_bits
             && *width == options.width
             && *height == options.height
@@ -4543,65 +4547,14 @@ impl Engine {
         let Some(page) = doc.pages.iter().find(|p| p.id == options.page_id) else {
             return false;
         };
-        let mut max_halo = 0.0f64;
-        let mut seen = HashSet::<&str>::new();
-        fn walk<'a>(
-            doc: &'a Document,
-            id: &'a str,
-            scale: f64,
-            max_halo: &mut f64,
-            seen: &mut HashSet<&'a str>,
-        ) -> bool {
-            if !seen.insert(id) {
-                return false;
-            }
-            let Some(n) = doc.nodes.get(id) else {
-                return false;
-            };
-            if !n.visible {
-                return false;
-            }
-            let local = n.transform.max_scale();
-            if !local.is_finite() || local > 1e6 || !scale.is_finite() {
-                return true;
-            }
-            let next = scale * local.max(1e-6);
-            let halo = n.effect_outset(next);
-            if !halo.is_finite() {
-                return true;
-            }
-            *max_halo = max_halo.max(halo);
-            n.children
-                .iter()
-                .any(|child| walk(doc, child, next, max_halo, seen))
-        }
-        let unbounded = page
-            .children
-            .iter()
-            .any(|id| walk(doc, id, options.view.zoom, &mut max_halo, &mut seen));
-        let result = if unbounded || max_halo <= 0. {
-            unbounded
-        } else {
-            let viewport = Rect::new(0, 0, options.width, options.height);
-            let halo = max_halo.ceil().min(2048.) as i32;
-            let extent = viewport.expand(halo.max(0));
-            let pixels = u64::from(extent.w).saturating_mul(u64::from(extent.h));
-            // Target, layer, and two filter buffers. This is a lower bound on a
-            // single effect stack, not a sum across sibling layers.
-            let oversized = pixels
-                .saturating_mul(4)
-                .saturating_mul(std::mem::size_of::<Pixel>() as u64)
-                > COMPOSITING_BYTES as u64
-                || pixels > 16_000_000;
-            // A single analytic lens reads a certified subset of this rectangle.
-            // Let the exact planner try those reads before choosing a preview.
-            oversized && (max_halo > 2048. || !regional_glass_page(doc, &page.children))
-        };
+        let result = display_budget::page_exceeds_display_budget(doc, page, options);
         if !self.layout_dirty {
             self.display_budget_cache = Some((
                 (
                     self.geo_revision,
                     options.page_id.clone(),
+                    view_x_bits,
+                    view_y_bits,
                     zoom_bits,
                     options.width,
                     options.height,

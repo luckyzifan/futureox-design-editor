@@ -788,3 +788,165 @@ fn fig_page_export_still_refuses_a_missing_main_component() {
         "unexpected refusal: {error}"
     );
 }
+
+#[test]
+fn fig_relaxed_export_discards_hidden_non_outline_sketch_shape_masks_without_looping() {
+    // Hidden shape mask with opacity < 1 fails `fig_hidden_sketch_outline`,
+    // and hidden boolean shapeGroup mask also fails it; strict export refuses
+    // both and relaxed export must succeed in one pass (#5842).
+    let translucent_hidden = card_document(
+        json!({
+            "id":"mask","name":"TranslucentHiddenMask","kind":"rectangle",
+            "width":40,"height":40,"transform":[1.0,0.0,0.0,1.0,8.0,8.0],
+            "visible":false,"opacity":0.5,"mask":true,"maskType":"shape",
+            "fills":[{"kind":"solid","color":"#ff0000"}]
+        }),
+        json!({
+            "id":"card","name":"Card","kind":"rectangle",
+            "width":80,"height":80,
+            "fills":[{"kind":"solid","color":"#0000ff"}]
+        }),
+        json!({}),
+    );
+    let err = fig::export_fig(&translucent_hidden)
+        .expect_err("strict FIG export must refuse hidden shape mask with opacity < 1");
+    assert!(
+        err.to_string().contains("painted or hidden Sketch outline mask"),
+        "{err}"
+    );
+    let (bytes, discarded) = fig::export_fig_relaxed(&translucent_hidden, None)
+        .expect("relaxed export must discard hidden shape mask style without looping");
+    assert!(
+        discarded.contains("discarded-outline-mask-style"),
+        "{discarded:?}"
+    );
+    assert!(!bytes.is_empty());
+    let reopened = fig::import_fig_native(&bytes).expect("reopen relaxed hidden mask");
+    assert!(
+        reopened
+            .nodes
+            .values()
+            .any(|node| node.name == "TranslucentHiddenMask" && node.mask)
+    );
+
+    // Hidden boolean shapeGroup mask with child operand
+    let hidden_boolean_doc = card_document(
+        json!({
+            "id":"mask","name":"BoolMask","kind":"vector",
+            "width":40,"height":40,"visible":false,"mask":true,"maskType":"shape",
+            "booleanOperation":"compoundEvenodd","children":["op1"],
+            "fills":[{"kind":"solid","color":"#00ff00"}]
+        }),
+        json!({
+            "id":"card","name":"Card","kind":"rectangle","width":80,"height":80,
+            "fills":[{"kind":"solid","color":"#0000ff"}]
+        }),
+        json!({
+            "op1": {
+                "id":"op1","name":"Op1","kind":"rectangle","width":40,"height":40,
+                "fills":[{"kind":"solid","color":"#00ff00"}]
+            }
+        }),
+    );
+    let err = fig::export_fig(&hidden_boolean_doc)
+        .expect_err("strict FIG export must refuse hidden boolean shape mask");
+    assert!(
+        err.to_string().contains("painted or hidden Sketch outline mask"),
+        "{err}"
+    );
+    let (bytes, discarded) = fig::export_fig_relaxed(&hidden_boolean_doc, None)
+        .expect("relaxed export must convert hidden boolean shape mask cleanly");
+    assert!(
+        discarded.contains("discarded-outline-mask-style"),
+        "{discarded:?}"
+    );
+    assert!(!bytes.is_empty());
+}
+
+#[test]
+fn fig_relaxed_export_discards_unencodable_prototype_actions_and_override_targets() {
+    let doc: Document = serde_json::from_value(json!({
+        "schemaVersion": 38,
+        "id": "proto-5842",
+        "name": "Proto5842",
+        "pages": [{"id":"p","name":"Page","background":"#ffffff","children":["btn","dest","sticky","master","inst"]}],
+        "designSystem": {
+            "collections": {"c1": {"name":"Colors","modes":["m1"],"defaultMode":"m1"}},
+            "variables": {"v1": {"name":"Tint","collection":"c1","kind":"color","values":{"m1":"#112233"}}}
+        },
+        "nodes": {
+            "btn": {"id":"btn","name":"Button","kind":"rectangle","width":80,"height":40,"fills":[{"kind":"solid","color":"#2244cc"}]},
+            "dest": {"id":"dest","name":"Dest","kind":"frame","width":80,"height":80,"fills":[{"kind":"solid","color":"#ffffff"}]},
+            "sticky": {"id":"sticky","name":"Sticky","kind":"frame","width":60,"height":60,"board":{"kind":"sticky"}},
+            "master": {
+                "id":"master","name":"Master","kind":"frame","width":40,"height":40,
+                "component":{"variants":{},"properties":{}},
+                "children":["child"]
+            },
+            "child": {"id":"child","name":"Child","kind":"rectangle","width":20,"height":20,"fills":[{"kind":"solid","color":"#888888"}]},
+            "inst": {
+                "id":"inst","name":"Inst","kind":"frame","width":40,"height":40,
+                "instance":{
+                    "componentId":"master",
+                    "overrides":{
+                        "child":{
+                            "prototypeInteractions":[{
+                                "trigger":"click",
+                                "actions":[
+                                    {"kind":"navigate","target":"sticky"},
+                                    {"kind":"open-link"}
+                                ]
+                            }]
+                        }
+                    }
+                }
+            }
+        },
+        "prototype": {
+            "startNode": "dest",
+            "interactions": {
+                "btn": [{
+                    "trigger": "click",
+                    "actions": [
+                        {"kind":"navigate"},
+                        {"kind":"navigate","target":"sticky"},
+                        {"kind":"if","expression":{"kind":"literal","value":true},"thenActions":[{"kind":"navigate"}],"elseActions":[]},
+                        {
+                            "kind":"navigate",
+                            "target":"dest",
+                            "transitionStyle":"dissolve",
+                            "durationMs":300
+                        }
+                    ]
+                }]
+            }
+        }
+    }))
+    .unwrap();
+    doc.validate().unwrap();
+    let strict_err = fig::export_fig(&doc)
+        .expect_err("strict FIG export must refuse unencodable prototype actions / whiteboard");
+    assert!(!strict_err.to_string().is_empty());
+
+    let (bytes, discarded) = fig::export_fig_relaxed(&doc, None)
+        .expect("relaxed export must discard unencodable prototype actions without looping");
+    assert!(
+        discarded.contains("discarded-prototype-action"),
+        "{discarded:?}"
+    );
+    assert!(
+        discarded.contains("discarded-whiteboard"),
+        "{discarded:?}"
+    );
+    assert!(!bytes.is_empty());
+    let reopened = fig::import_fig_native(&bytes).expect("reopen relaxed prototype doc");
+    let proto = reopened.prototype.expect("valid navigate action should survive");
+    assert!(
+        proto
+            .interactions
+            .values()
+            .flatten()
+            .any(|inter| inter.actions.iter().any(|a| a.kind == "navigate")),
+        "valid navigate action must survive: {proto:?}"
+    );
+}

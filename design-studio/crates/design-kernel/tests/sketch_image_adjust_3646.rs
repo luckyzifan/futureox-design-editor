@@ -568,3 +568,84 @@ fn sketch_report_notices_dynamic_stroke_and_whiteboard_metadata() {
         "{baked_notes:?}"
     );
 }
+
+#[test]
+fn sketch_preserve_image_appearance_report_keeps_lossy_notices_and_mesh_resolution() {
+    let image = synthetic_image_uri(255);
+    let doc: Document = serde_json::from_value(json!({
+        "schemaVersion": 38,
+        "id": "preserve-notices-5842",
+        "name": "preserve-notices-5842",
+        "pages": [{"id": "p", "name": "Page", "children": ["photo", "wiggle", "mesh"], "background": "#ffffff"}],
+        "nodes": {
+            "photo": {
+                "id": "photo", "name": "Photo", "kind": "rectangle",
+                "width": 16, "height": 16,
+                "fills": [{
+                    "kind": "image", "color": "#000000", "image": image,
+                    "fit": "cover", "adjust": {"exposure": 0.25}
+                }]
+            },
+            "wiggle": {
+                "id": "wiggle", "name": "Wiggle", "kind": "rectangle",
+                "width": 40, "height": 20, "transform": [1, 0, 0, 1, 20, 0],
+                "fills": [{"kind": "solid", "color": "#eeeeee"}],
+                "strokes": [{"width": 2, "align": "center", "paint": {"kind": "solid", "color": "#111111"}}],
+                "dynamicStroke": {"frequency": 0.5, "wiggle": 0.5, "smoothen": 0.2}
+            },
+            "mesh": {
+                "id": "mesh", "name": "Mesh", "kind": "rectangle",
+                "width": 64, "height": 64, "transform": [1, 0, 0, 1, 70, 0],
+                "fills": [{
+                    "kind": "mesh", "color": "#000000",
+                    "mesh": {
+                        "rows": 2, "columns": 2,
+                        "points": [
+                            {"x": 0.0, "y": 0.0, "color": "#ff0000", "opacity": 1.0},
+                            {"x": 1.0, "y": 0.0, "color": "#00ff00", "opacity": 1.0},
+                            {"x": 0.0, "y": 1.0, "color": "#0000ff", "opacity": 1.0},
+                            {"x": 1.0, "y": 1.0, "color": "#ffff00", "opacity": 1.0}
+                        ]
+                    }
+                }]
+            }
+        }
+    }))
+    .unwrap();
+    doc.validate().unwrap();
+    let options = interop::SketchExportOptions {
+        mesh_raster_size: 32,
+        ..Default::default()
+    };
+    let (bytes, diagnostics, notices) =
+        interop::export_sketch_preserve_image_appearance_report(&doc, options).unwrap();
+    assert_eq!(diagnostics.len(), 1);
+    assert_eq!(diagnostics[0].layer_id, "photo");
+    assert!(
+        notices.contains(&"Sketch: dynamic-stroke-settings-omitted".to_string()),
+        "preserve-appearance report must keep dynamic-stroke lossy notice: {notices:?}"
+    );
+    assert!(
+        notices.iter().any(|n| n.starts_with("Sketch: fill-mesh-rasterized:32x32")),
+        "preserve-appearance report must keep mesh-gradient 32x32 notice: {notices:?}"
+    );
+    // Confirm the mesh fill bitmap was rasterized at the requested 32 px size.
+    let reopened = interop::import_sketch_report(&bytes).unwrap();
+    let mesh_node = reopened
+        .document
+        .nodes
+        .values()
+        .find(|n| n.name == "Mesh")
+        .expect("reopened mesh layer");
+    let mesh_uri = mesh_node
+        .fills
+        .iter()
+        .find_map(|p| p.image.as_deref())
+        .expect("mesh exported as image fill");
+    let raw_b64 = mesh_uri.strip_prefix("data:image/png;base64,").unwrap();
+    let raw_png = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, raw_b64).unwrap();
+    let reader = png::Decoder::new(std::io::Cursor::new(raw_png)).read_info().unwrap();
+    let info = reader.info();
+    assert_eq!(info.width, 32, "meshRasterSize=32 must apply during Preserve Appearance");
+    assert_eq!(info.height, 32);
+}

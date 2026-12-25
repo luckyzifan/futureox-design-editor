@@ -286,6 +286,15 @@ fn sdr_glass_keeps_the_cross_backend_materialization_baseline() {
         .into_iter()
         .map(|profile| {
             let rgba = engine(&doc).render(&options(profile, 1)).unwrap();
+            // All three profiles replace the semi-transparent (0.37) backdrop
+            // under the glass rather than double-blending it; center alpha must
+            // stay round(0.37 * 255) = 94 across every profile.
+            let center = (24 * 48 + 24) * 4;
+            assert_eq!(
+                rgba[center + 3],
+                94,
+                "{profile} glass center must preserve 0.37 backdrop alpha without double-blending"
+            );
             // Baseline entries are "<profile>:<sha256>". Keep that shape so the
             // frozen payloads still have to match byte for byte.
             let digest = (Sha256::digest(&rgba))
@@ -298,20 +307,14 @@ fn sdr_glass_keeps_the_cross_backend_materialization_baseline() {
     // The fine profiles materialize refraction and light separately. Their
     // new hashes were verified against actual WebGPU and WebGL2 readbacks,
     // plus the independent integer stage oracle in renderer_tests/memory.rs.
-    // Analytic now shares ordered glass and uses exact single-round Gaussian
-    // box stages; corpus case 159 verifies this new hash across all backends.
-    // The fine-profile hashes include the independently checked four-pass
-    // constant-colour export accumulator; case 159 has native CPU/Metal and
-    // browser CPU/WebGPU/WebGL2 zero-difference readbacks for this contract.
-    // 2026-10-18: the frozen pre-optimization source and actual browser
-    // CPU/WebGPU/WebGL2 case 159 agree on these bytes in all three profiles.
-    // The old fine-profile digests had drifted before this optimization.
-    // These are not Figma-export reference hashes; old values and all nine
-    // readbacks are retained in the incremental-rendering review evidence.
+    // Analytic shares ordered glass, exact single-round Gaussian box stages,
+    // and cross-backend backdrop replacement (CPU painter.rs, native GPU
+    // draw_scalar.rs, and browser GPU renderer.ts; commit 897d20324 / #5814)
+    // so semi-transparent backdrops are replaced instead of double-blended.
     assert_eq!(
         hashes,
         [
-            "analytic:726611213ff564976610beffd4ca126369e3c7348e0b38bb19743db52e520c32",
+            "analytic:b988ef6fd3ea302215e8e1f41bbd886aefcf1ae41bff61b7e6dad6756cc2fe07",
             "figma:9d9683838ef4dc197dde79d554a2eeb4a6158ac068da7d6bb9b2566bc166952f",
             "figmaSubpixel:29af3b84c3446f0556bbeef0f5f111d4ab8cf10001b25c3382e09642f802faad"
         ]

@@ -67,85 +67,184 @@ fn discard_unresolved_instance_overrides(
     discarded_overrides
 }
 
-fn discard_actions(actions: &mut Vec<Action>, discarded: &mut DiscardCollector) {
-    actions.retain_mut(|action| {
-        let supported = matches!(
-            action.kind.as_str(),
-            "navigate"
-                | "overlay"
-                | "swap-overlay"
-                | "change-to"
-                | "scroll-to"
-                | "back"
-                | "close-overlay"
-                | "open-link"
-                | "media"
-                | "set-variable"
-                | "if"
-        );
-        if action.kind == "set-visibility" || !supported {
-            if action.kind == "set-visibility" {
-                discarded.note("discarded-set-visibility-action", "prototype.interactions");
-            } else {
-                discarded.note("discarded-prototype-action", "prototype.interactions");
-            }
-            return false;
+fn sanitize_action(
+    doc: &Document,
+    action: &mut Action,
+    discarded: &mut DiscardCollector,
+    property: &str,
+) -> bool {
+    let supported = matches!(
+        action.kind.as_str(),
+        "navigate"
+            | "overlay"
+            | "swap-overlay"
+            | "change-to"
+            | "scroll-to"
+            | "back"
+            | "close-overlay"
+            | "open-link"
+            | "media"
+            | "set-variable"
+            | "if"
+    );
+    if action.kind == "set-visibility" || !supported {
+        if action.kind == "set-visibility" {
+            discarded.note("discarded-set-visibility-action", property);
+        } else {
+            discarded.note("discarded-prototype-action", property);
         }
-        if action.kind == "media"
-            && super::prototype_encoding::fig_media_action_wire(
-                action.media_action.as_deref().unwrap_or("play"),
-            )
-            .is_none()
+        return false;
+    }
+    if action.kind == "media"
+        && super::prototype_encoding::fig_media_action_wire(
+            action.media_action.as_deref().unwrap_or("play"),
+        )
+        .is_none()
+    {
+        discarded.note("discarded-prototype-action", property);
+        return false;
+    }
+    if let Some(then) = action.then_actions.as_mut() {
+        discard_actions(doc, then, discarded, property);
+    }
+    if let Some(alternative) = action.else_actions.as_mut() {
+        discard_actions(doc, alternative, discarded, property);
+    }
+    if matches!(
+        action.kind.as_str(),
+        "navigate" | "overlay" | "swap-overlay" | "change-to" | "scroll-to" | "back"
+    ) {
+        if crate::fig_prototype::fig_transition_type(
+            action.transition_style.as_deref(),
+            action.duration_ms,
+            action.transition_should_smart_animate,
+        )
+        .is_none()
         {
-            discarded.note("discarded-prototype-action", "prototype.interactions");
-            return false;
+            action.transition_style = None;
+            discarded.note("discarded-prototype-easing", property);
         }
-        if let Some(then) = action.then_actions.as_mut() {
-            discard_actions(then, discarded);
-        }
-        if let Some(alternative) = action.else_actions.as_mut() {
-            discard_actions(alternative, discarded);
-        }
-        if action
-            .easing_curve
-            .as_deref()
-            .is_some_and(|curve| easing::transition_wire(Some(curve)).is_none())
-        {
-            action.easing_curve = None;
-            discarded.note("discarded-prototype-easing", "prototype.interactions");
-        }
-        if matches!(action.kind.as_str(), "overlay" | "swap-overlay")
-            && let Some(pos) = action.overlay_position.as_mut()
-        {
-            if !super::overlay::overlay_position_representable(pos) {
-                if pos.origin == "manual"
-                    && pos.x.is_some_and(|x| x.is_finite() && x.abs() <= 1e7)
-                    && pos.y.is_some_and(|y| y.is_finite() && y.abs() <= 1e7)
-                {
-                    pos.padding = 0.;
-                } else if super::overlay::fig_overlay_origin(&pos.origin).is_some()
-                    && pos.origin != "manual"
-                {
-                    pos.padding = 0.;
+        let easing_ok = if let Some(curve) = action.easing_curve.as_deref() {
+            let preset_hint = (curve == "spring")
+                .then_some(action.spring_preset.as_deref())
+                .flatten();
+            let effective_curve =
+                if curve == "spring" && preset_hint.is_none() && action.spring_params.is_some() {
+                    Some("custom-spring")
                 } else {
-                    action.overlay_position = None;
-                }
-                discarded.note("discarded-overlay-settings", "prototype.interactions");
+                    Some(curve)
+                };
+            crate::fig_prototype::fig_easing_type(effective_curve, preset_hint).is_some()
+                || easing::transition_wire(Some(curve)).is_some()
+        } else if action.spring_preset.is_some() || action.spring_params.is_some() {
+            let preset = action.spring_preset.as_deref().or(Some("custom"));
+            crate::fig_prototype::fig_easing_type(None, preset).is_some()
+        } else {
+            true
+        };
+        if !easing_ok {
+            action.easing_curve = None;
+            action.spring_preset = None;
+            action.spring_params = None;
+            discarded.note("discarded-prototype-easing", property);
+        }
+        if let Some(var_id) = action.transition_duration_var.as_deref() {
+            let valid = doc
+                .design_system
+                .as_ref()
+                .and_then(|ds| ds.variables.get(var_id))
+                .is_some_and(|v| matches!(v.kind.as_str(), "timing" | "number"));
+            if !valid {
+                action.transition_duration_var = None;
+                discarded.note("discarded-prototype-easing", property);
             }
         }
-        true
-    });
+        if let Some(var_id) = action.transition_easing_var.as_deref() {
+            let valid = doc
+                .design_system
+                .as_ref()
+                .and_then(|ds| ds.variables.get(var_id))
+                .is_some_and(|v| {
+                    matches!(
+                        v.kind.as_str(),
+                        "easing" | "string" | "number" | "boolean" | "color" | "timing"
+                    )
+                });
+            if !valid {
+                action.transition_easing_var = None;
+                discarded.note("discarded-prototype-easing", property);
+            }
+        }
+    } else if action
+        .easing_curve
+        .as_deref()
+        .is_some_and(|curve| easing::transition_wire(Some(curve)).is_none())
+    {
+        action.easing_curve = None;
+        discarded.note("discarded-prototype-easing", property);
+    }
+    if action.kind == "scroll-to"
+        && let Some(offset) = &action.scroll_offset
+        && (!offset.x.is_finite()
+            || !offset.y.is_finite()
+            || offset.x.abs() > 1e7
+            || offset.y.abs() > 1e7)
+    {
+        action.scroll_offset = None;
+        discarded.note("discarded-prototype-action", property);
+    }
+    if matches!(
+        action.kind.as_str(),
+        "navigate" | "overlay" | "swap-overlay" | "change-to" | "scroll-to"
+    ) && let Some(pos) = action.overlay_position.as_mut()
+    {
+        if pos.background
+            && pos
+                .background_color
+                .as_deref()
+                .is_some_and(|color| super::parse_color_rgba(doc, color).is_err())
+        {
+            pos.background_color = None;
+            discarded.note("discarded-overlay-settings", property);
+        }
+        if !super::overlay::overlay_position_representable(pos) {
+            if pos.origin == "manual"
+                && pos.x.is_some_and(|x| x.is_finite() && x.abs() <= 1e7)
+                && pos.y.is_some_and(|y| y.is_finite() && y.abs() <= 1e7)
+            {
+                pos.padding = 0.;
+            } else if super::overlay::fig_overlay_origin(&pos.origin).is_some()
+                && pos.origin != "manual"
+            {
+                pos.padding = 0.;
+            } else {
+                action.overlay_position = None;
+            }
+            discarded.note("discarded-overlay-settings", property);
+        }
+    }
+    true
+}
+
+fn discard_actions(
+    doc: &Document,
+    actions: &mut Vec<Action>,
+    discarded: &mut DiscardCollector,
+    property: &str,
+) {
+    actions.retain_mut(|action| sanitize_action(doc, action, discarded, property));
 }
 
 fn discard_interaction_list(
+    doc: &Document,
     interactions: &mut Vec<crate::prototype::Interaction>,
     discarded: &mut DiscardCollector,
     property: &str,
 ) {
     for interaction in interactions.iter_mut() {
-        discard_actions(&mut interaction.actions, discarded);
+        discard_actions(doc, &mut interaction.actions, discarded, property);
         if let Some(end) = interaction.end_actions.as_mut() {
-            discard_actions(end, discarded);
+            discard_actions(doc, end, discarded, property);
             if end.is_empty() {
                 interaction.end_actions = None;
             }
@@ -164,6 +263,89 @@ fn discard_interaction_list(
                 .end_actions
                 .as_ref()
                 .is_some_and(|end| !end.is_empty())
+    });
+}
+
+fn prune_unencodable_actions(
+    probe: &super::FigExporter<'_>,
+    actions: &mut Vec<Action>,
+    discarded: &mut DiscardCollector,
+    property: &str,
+) {
+    actions.retain_mut(|action| {
+        if action.kind == "if" {
+            let had_inner = action.then_actions.as_ref().is_some_and(|a| !a.is_empty())
+                || action.else_actions.as_ref().is_some_and(|a| !a.is_empty());
+            if let Some(then) = action.then_actions.as_mut() {
+                prune_unencodable_actions(probe, then, discarded, property);
+            }
+            if let Some(alternative) = action.else_actions.as_mut() {
+                prune_unencodable_actions(probe, alternative, discarded, property);
+            }
+            let has_inner = action.then_actions.as_ref().is_some_and(|a| !a.is_empty())
+                || action.else_actions.as_ref().is_some_and(|a| !a.is_empty());
+            if had_inner && !has_inner {
+                return false;
+            }
+            if probe.prototype_actions(std::slice::from_ref(action)).is_err() {
+                discarded.note("discarded-prototype-action", property);
+                return false;
+            }
+            return true;
+        }
+        if probe.encode_prototype_action(action).is_none() {
+            discarded.note("discarded-prototype-action", property);
+            return false;
+        }
+        true
+    });
+}
+
+fn prune_unencodable_interactions(
+    probe: &mut super::FigExporter<'_>,
+    interactions: &mut Vec<crate::prototype::Interaction>,
+    discarded: &mut DiscardCollector,
+    property: &str,
+) {
+    for interaction in interactions.iter_mut() {
+        prune_unencodable_actions(probe, &mut interaction.actions, discarded, property);
+        if let Some(end) = interaction.end_actions.as_mut() {
+            prune_unencodable_actions(probe, end, discarded, property);
+            if end.is_empty() {
+                interaction.end_actions = None;
+            }
+        }
+        if interaction.end_actions.is_some() && !super::synthesized_end_actions(interaction) {
+            interaction.end_actions = None;
+            discarded.note("discarded-prototype-end-action", property);
+        }
+    }
+    interactions.retain_mut(|interaction| {
+        let non_empty = !interaction.actions.is_empty()
+            || interaction
+                .end_actions
+                .as_ref()
+                .is_some_and(|end| !end.is_empty());
+        if !non_empty {
+            return false;
+        }
+        if probe
+            .encode_prototype_interactions(std::slice::from_ref(interaction))
+            .is_ok()
+        {
+            return true;
+        }
+        if interaction.condition.take().is_some() {
+            discarded.note("discarded-prototype-action", property);
+            if probe
+                .encode_prototype_interactions(std::slice::from_ref(interaction))
+                .is_ok()
+            {
+                return true;
+            }
+        }
+        discarded.note("discarded-prototype-action", property);
+        false
     });
 }
 
@@ -489,11 +671,11 @@ pub(super) fn discard_fig_compat_features(
         if node.mask
             && node.mask_type.as_deref() == Some("shape")
             && !fig_hidden_sketch_outline(node)
-            && node.visible
-            && (node
-                .fills
-                .iter()
-                .any(|paint| paint.visible && paint.opacity > 0.)
+            && (!node.visible
+                || node
+                    .fills
+                    .iter()
+                    .any(|paint| paint.visible && paint.opacity > 0.)
                 || node.strokes.iter().any(|stroke| {
                     stroke.visible
                         && stroke.width > 0.
@@ -502,6 +684,7 @@ pub(super) fn discard_fig_compat_features(
                 })
                 || node.effects.iter().any(|effect| effect.visible))
         {
+            let was_visible = node.visible;
             for paint in &mut node.fills {
                 paint.visible = false;
             }
@@ -511,7 +694,13 @@ pub(super) fn discard_fig_compat_features(
             for effect in &mut node.effects {
                 effect.visible = false;
             }
-            report.note("discarded-outline-mask-style", "fills");
+            if !was_visible {
+                node.visible = true;
+            }
+            report.note(
+                "discarded-outline-mask-style",
+                if was_visible { "fills" } else { "visible" },
+            );
         }
     }
     report.leave();
@@ -519,14 +708,19 @@ pub(super) fn discard_fig_compat_features(
     // its authored fills/strokes. FIG only has OUTLINE/ALPHA/LUMINANCE masks:
     // the written mask is an OUTLINE mask whose coverage comes from visible
     // fill geometry. After its own style is hidden — and for shape masks that
-    // were already unpainted or built from boolean shape operands — an empty
-    // fill list leaves OUTLINE with no coverage and clips every masked sibling
-    // away. Add a neutral geometry carrier fill across the mask subtree so the
-    // reopened FIG keeps the clip while never painting the discarded style.
+    // were already unpainted, hidden with non-outline properties, or built from
+    // boolean shape operands — an empty fill list leaves OUTLINE with no
+    // coverage and clips every masked sibling away. Add a neutral geometry
+    // carrier fill across the mask subtree so the reopened FIG keeps the clip
+    // while never painting the discarded style.
     let mut shape_masks = Vec::new();
     for node in doc.nodes.values_mut() {
-        if node.mask && node.mask_type.as_deref() == Some("shape") && node.visible {
+        if node.mask
+            && node.mask_type.as_deref() == Some("shape")
+            && !fig_hidden_sketch_outline(node)
+        {
             node.mask_type = Some("outline".into());
+            node.visible = true;
             shape_masks.push(node.id.clone());
         }
     }
@@ -550,14 +744,17 @@ pub(super) fn discard_fig_compat_features(
         }
         pending.extend(node.children.iter().cloned());
     }
-    if let Some(prototype) = doc.prototype.as_mut() {
+    if let Some(mut prototype) = doc.prototype.take() {
         for (node_id, interactions) in prototype.interactions.iter_mut() {
             report.enter_id(node_id);
-            discard_interaction_list(interactions, &mut report, "prototype.interactions");
+            discard_interaction_list(doc, interactions, &mut report, "prototype.interactions");
         }
         report.leave();
+        doc.prototype = Some(prototype);
     }
+    discard_override_prototype_interactions(doc, &mut report);
     discard_conflicting_overlay_positions(doc, &mut report);
+    prune_unencodable_prototype_interactions(doc, &mut report);
     report.finish(discarded)
 }
 
@@ -1057,23 +1254,129 @@ fn discard_override_fields(
     if let Some(effects) = fields.get_mut("effects").and_then(Value::as_array_mut) {
         effects.retain_mut(|effect| discard_effect_json(effect, discarded, &format!("{prefix}.effects")));
     }
-    if let Some(raw) = fields.get("prototypeInteractions")
-        && let Ok(mut interactions) =
-            serde_json::from_value::<Vec<crate::prototype::Interaction>>(raw.clone())
-    {
-        let had_items = !interactions.is_empty();
-        let before = interactions.clone();
-        discard_interaction_list(
-            &mut interactions,
-            discarded,
-            &format!("{prefix}.prototypeInteractions"),
-        );
-        if interactions != before {
-            if had_items && interactions.is_empty() {
-                fields.remove("prototypeInteractions");
-            } else if let Ok(value) = serde_json::to_value(interactions) {
-                fields.insert("prototypeInteractions".into(), value);
+}
+
+fn discard_override_prototype_interactions(doc: &mut Document, discarded: &mut DiscardCollector) {
+    let mut updates: Vec<(String, String, Option<Value>)> = Vec::new();
+    for (node_id, node) in doc.nodes.iter() {
+        let Some(instance) = node.instance.as_ref() else {
+            continue;
+        };
+        discarded.enter_id(node_id);
+        for (path, fields) in instance.overrides.iter() {
+            let Some(raw) = fields.get("prototypeInteractions") else {
+                continue;
+            };
+            let Ok(mut interactions) =
+                serde_json::from_value::<Vec<crate::prototype::Interaction>>(raw.clone())
+            else {
+                continue;
+            };
+            let had_items = !interactions.is_empty();
+            let before = interactions.clone();
+            let property = format!("instance.overrides.{path}.prototypeInteractions");
+            discard_interaction_list(doc, &mut interactions, discarded, &property);
+            if interactions != before {
+                if had_items && interactions.is_empty() {
+                    updates.push((node_id.clone(), path.clone(), None));
+                } else if let Ok(value) = serde_json::to_value(interactions) {
+                    updates.push((node_id.clone(), path.clone(), Some(value)));
+                }
             }
+        }
+        discarded.leave();
+    }
+    apply_override_interaction_updates(doc, updates);
+}
+
+fn prune_unencodable_prototype_interactions(doc: &mut Document, discarded: &mut DiscardCollector) {
+    let mut updated_prototype: Option<crate::prototype::Prototype> = None;
+    let mut override_updates: Vec<(String, String, Option<Value>)> = Vec::new();
+    {
+        let mut probe = super::FigExporter::new(doc);
+        if let Some(proto) = doc.prototype.as_ref() {
+            let mut next = proto.clone();
+            let mut changed = false;
+            for (node_id, interactions) in next.interactions.iter_mut() {
+                let before = interactions.clone();
+                discarded.enter_id(node_id);
+                prune_unencodable_interactions(
+                    &mut probe,
+                    interactions,
+                    discarded,
+                    "prototype.interactions",
+                );
+                if *interactions != before {
+                    changed = true;
+                }
+            }
+            discarded.leave();
+            if changed {
+                updated_prototype = Some(next);
+            }
+        }
+        for (node_id, node) in doc.nodes.iter() {
+            let Some(instance) = node.instance.as_ref() else {
+                continue;
+            };
+            discarded.enter_id(node_id);
+            for (path, fields) in instance.overrides.iter() {
+                let Some(raw) = fields.get("prototypeInteractions") else {
+                    continue;
+                };
+                let Ok(mut interactions) =
+                    serde_json::from_value::<Vec<crate::prototype::Interaction>>(raw.clone())
+                else {
+                    continue;
+                };
+                let had_items = !interactions.is_empty();
+                let before = interactions.clone();
+                let property = format!("instance.overrides.{path}.prototypeInteractions");
+                prune_unencodable_interactions(&mut probe, &mut interactions, discarded, &property);
+                if interactions != before {
+                    if had_items && interactions.is_empty() {
+                        override_updates.push((node_id.clone(), path.clone(), None));
+                    } else if let Ok(value) = serde_json::to_value(interactions) {
+                        override_updates.push((node_id.clone(), path.clone(), Some(value)));
+                    }
+                }
+            }
+            discarded.leave();
+        }
+    }
+    if let Some(next) = updated_prototype {
+        doc.prototype = Some(next);
+    }
+    apply_override_interaction_updates(doc, override_updates);
+}
+
+fn apply_override_interaction_updates(
+    doc: &mut Document,
+    updates: Vec<(String, String, Option<Value>)>,
+) {
+    for (node_id, path, next) in updates {
+        let Some(instance) = doc
+            .nodes
+            .get_mut(&node_id)
+            .and_then(|node| node.instance.as_mut())
+        else {
+            continue;
+        };
+        let remove_path = if let Some(fields) = instance.overrides.get_mut(&path) {
+            match next {
+                Some(value) => {
+                    fields.insert("prototypeInteractions".into(), value);
+                }
+                None => {
+                    fields.remove("prototypeInteractions");
+                }
+            }
+            fields.is_empty()
+        } else {
+            false
+        };
+        if remove_path {
+            instance.overrides.remove(&path);
         }
     }
 }

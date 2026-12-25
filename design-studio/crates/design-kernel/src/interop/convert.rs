@@ -4311,7 +4311,7 @@ pub(crate) use sketch_export_compat::SketchExportRefusal;
 mod sketch_image_appearance;
 pub use sketch_image_appearance::{
     SketchImageAppearanceDiagnostic, export_sketch_image_appearance_compatible,
-    export_sketch_preserve_image_appearance,
+    export_sketch_preserve_image_appearance, export_sketch_preserve_image_appearance_report,
 };
 
 // ---------------------------------------------------------------------------

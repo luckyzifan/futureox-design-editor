@@ -900,7 +900,21 @@ impl Path {
         tolerance: f64,
         point: Point,
     ) -> Result<Vec<Contour>, String> {
-        let radius = Point::new(tolerance, tolerance);
+        self.flatten_for_point_with_guard(m, tolerance, point, tolerance)
+    }
+    /// Preserve full-polyline winding at `point` and subdivide every curve
+    /// passing within `guard_radius` of `point` to `tolerance`, so callers
+    /// measuring boundary halo distances up to `guard_radius` never test
+    /// against an unsubdivided chord.
+    pub fn flatten_for_point_with_guard(
+        &self,
+        m: Transform,
+        tolerance: f64,
+        point: Point,
+        guard_radius: f64,
+    ) -> Result<Vec<Contour>, String> {
+        let r = guard_radius.max(tolerance);
+        let radius = Point::new(r, r);
         self.flatten_impl(
             m,
             tolerance,

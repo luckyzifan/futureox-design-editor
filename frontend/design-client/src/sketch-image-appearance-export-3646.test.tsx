@@ -237,3 +237,56 @@ test('#5527 a changed document invalidates the combined continuation', async () 
   expect(download).not.toHaveBeenCalled()
   expect(editor!.state.doc.name).toBe('New document name')
 })
+
+test('#5842 preserve-appearance surfaces lossy notices and mesh resolution without a font conflict', async () => {
+  await render()
+  const affectedLayers = [{ layerId: 'n', layerName: 'Baked image', paintId: 'fill', size: [64, 52] as [number, number] }]
+  vi.mocked(exportSketchReportInWorker).mockRejectedValue(new Error('unsupported lossless conversion: Sketch cannot preserve image transform/adjust'))
+  vi.mocked(exportSketchImageAppearanceInWorker).mockReset()
+  vi.mocked(download).mockClear()
+  vi.mocked(exportSketchImageAppearanceInWorker)
+    .mockResolvedValueOnce({
+      bytes: new Uint8Array([1]),
+      affectedLayers,
+      notices: ['Sketch: effect-noise-omitted', 'Sketch: fill-mesh-rasterized:512x512'],
+    })
+    .mockResolvedValueOnce({
+      bytes: new Uint8Array([2]),
+      affectedLayers,
+      notices: ['Sketch: effect-noise-omitted', 'Sketch: fill-mesh-rasterized:1024x1024'],
+    })
+  await exportSketchFromMenu()
+  await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')?.textContent).toContain('默认导出已拒绝'))
+  await act(async () => button('保留外观并导出').click())
+  await vi.waitFor(() => expect(document.querySelector('[data-testid="sketch-export-review"]')).not.toBeNull())
+  const review = document.querySelector('[data-testid="sketch-export-review"]')!
+  expect(review.textContent).toContain('过程噪声')
+  const resolution = review.querySelector<HTMLButtonElement>('[role="combobox"]')!
+  await act(async () => { resolution.click() })
+  await act(async () => {
+    document.querySelector<HTMLButtonElement>('[role="listbox"] [role="option"][data-value="1024"]')!.click()
+  })
+  expect(download).not.toHaveBeenCalled()
+  await act(async () => [...review.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('继续导出'))!.click())
+  await vi.waitFor(() => expect(download).toHaveBeenCalledTimes(1))
+  expect(exportSketchImageAppearanceInWorker).toHaveBeenCalledTimes(2)
+  expect(vi.mocked(exportSketchImageAppearanceInWorker).mock.calls[1].slice(2)).toEqual([false, 1024])
+  expect(editor!.state.message).toContain('过程噪声')
+})
+
+test('#5842 secondary non-font refusal closes preserve-appearance dialog instead of looping', async () => {
+  await render()
+  vi.mocked(exportSketchReportInWorker).mockRejectedValue(new Error('unsupported lossless conversion: Sketch cannot preserve image transform/adjust'))
+  vi.mocked(exportSketchImageAppearanceInWorker).mockReset()
+  vi.mocked(download).mockClear()
+  vi.mocked(exportSketchImageAppearanceInWorker).mockRejectedValueOnce(new Error(
+    'unsupported lossless conversion: Sketch parametric arc export requires an explicit vector conversion [sketch-refusal:parametric-arc]',
+  ))
+  await exportSketchFromMenu()
+  await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')?.textContent).toContain('默认导出已拒绝'))
+  await act(async () => button('保留外观并导出').click())
+  await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull())
+  expect(exportSketchImageAppearanceInWorker).toHaveBeenCalledTimes(1)
+  expect(download).not.toHaveBeenCalled()
+  expect(editor!.state.message).toContain('参数圆弧')
+})
