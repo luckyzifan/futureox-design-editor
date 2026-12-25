@@ -21,6 +21,7 @@ import {
   validateSketchManifestSubset, type SketchCommandIndex, type SketchCommandSpec, type SketchManifestSubsetInfo,
 } from '../../../../design-desktop/src/sketch-manifest-admission.mjs'
 import { adaptOriginalSketchPalettesFiles } from './sketch-palettes'
+import { adaptOriginalPaddySpacing } from './sketch-paddy-spacing'
 import { adaptGlyphPaletteResourceBytes, GLYPH_PALETTE_RESOURCE } from '../../../../design-desktop/src/glyph-palette-offline.mjs'
 import { SKETCH_PALETTE_SHIM } from './sketch-palette-shim'
 
@@ -135,6 +136,7 @@ export function buildSketchPluginBundle(
     if (adapted) sketchResources = new Map(sketchResources).set(GLYPH_PALETTE_RESOURCE, adapted)
   }
   scriptFiles = adaptOriginalSketchPalettesFiles(manifestForRuntime, scriptFiles) ?? scriptFiles
+  scriptFiles = adaptOriginalPaddySpacing(manifestForRuntime, scriptFiles) ?? scriptFiles
   const expandedScripts = new Map<string, string>()
   let totalBytes = 0
   const encoder = new TextEncoder()
