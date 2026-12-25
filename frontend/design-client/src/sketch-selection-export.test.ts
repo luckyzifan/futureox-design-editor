@@ -49,7 +49,16 @@ test('Sketch selection preserves only emitted text font metadata and keeps expli
   expect(exported.designSystem?.fontSources?.[label.id]).not.toBe(typed)
   expect(exported.designSystem?.fontSources?.[label.id].runs).not.toBe(typed.runs)
   const generic = selectedDocument(source, ids, 'Clipboard selection').document
-  expect(generic.designSystem?.sketchContainers).toBeUndefined()
+  // Generic clipboard preserves selected nodes' native receipt for round-trip
+  // editing; the Sketch export projection above retains only its allowlist.
+  const originalMetadata = source.designSystem!.sketchContainers!.nodeMetadata as Record<string, unknown>
+  const copiedMetadata = generic.designSystem?.sketchContainers?.nodeMetadata as Record<string, unknown>
+  expect(generic.designSystem?.sketchContainers).toEqual({
+    nodeMetadata: { [label.id]: originalMetadata[label.id], [masked.id]: originalMetadata[masked.id] },
+  })
+  expect(copiedMetadata[label.id]).not.toBe(originalMetadata[label.id])
+  expect(copiedMetadata[masked.id]).not.toBe(originalMetadata[masked.id])
+  expect(copiedMetadata).not.toHaveProperty(outside.id)
   expect(generic.designSystem?.fontSources).toBeUndefined()
 
   const pageId = source.pages[0].id
