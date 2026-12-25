@@ -1,6 +1,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { EXPORT_LIMITS, exportDesignCode } from './automation/export'
 import { DEV_CODEGEN_LIMITS, generateDevCode, type DevCodePlatform, type DevCodeUnit } from './dev-codegen'
+import { maximumStrokeWidth } from './stroke-profile'
 import { devBoxModel, devExportRows, devHandoffCode, devTokenRows, discoverDevAssets, type DevAutoAsset, type DevSyntax } from './dev-handoff'
 import { paintReadout, parsePickerColor } from './color-field'
 import { dispatchEditorCommand } from './editor-commands'
@@ -286,6 +287,7 @@ function summarizeDevStroke(
   formatNumber: (n: number) => string,
   colorFormat: DevColorFormat = 'hex',
   documentSpace = 'srgb',
+  nodeStrokeWeights?: DesignNode['strokeWeights'],
 ): string | null {
   if (!stroke.visible || !stroke.paint.visible) return null
   const alignLabels: Record<Stroke['align'], readonly [string, string]> = {
@@ -294,8 +296,14 @@ function summarizeDevStroke(
     outside: ['外部', 'Outside'],
   }
   const paintSummary = summarizeDevPaint(stroke.paint, en, formatNumber, colorFormat, documentSpace)
+  const sides = stroke.sideWeights ?? nodeStrokeWeights
+  const widthSummary = sides
+    ? (sides.some(weight => weight !== sides[0])
+      ? sides.map(weight => formatLength(weight * scaleStyle)).join(' / ')
+      : formatLength(sides[0] * scaleStyle))
+    : formatLength(maximumStrokeWidth(stroke) * scaleStyle)
   const parts = [
-    formatLength(stroke.width * scaleStyle),
+    widthSummary,
     alignLabels[stroke.align]?.[en ? 1 : 0] ?? stroke.align,
     ...(paintSummary ? [paintSummary] : []),
   ]
@@ -1381,7 +1389,7 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
             {
               key: 'strokes', label: en ? 'Strokes' : '描边',
               rows: layer.strokes.flatMap(st => {
-                const summary = summarizeDevStroke(st, en, units.style, formatLength, formatNumber, colorFormat, documentSpace)
+                const summary = summarizeDevStroke(st, en, units.style, formatLength, formatNumber, colorFormat, documentSpace, layer.strokeWeights)
                 return summary ? [[en ? 'Stroke' : '描边', summary] as [string, string]] : []
               }),
             },

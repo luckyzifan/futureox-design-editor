@@ -5,6 +5,7 @@ import { propertyUnitReader, propertyUnits, type PropertyUnitReader } from './pr
 import { convertDevLength, formatDevCssLength, type DevUnit } from './ruler-units'
 import { maximumStrokeWidth } from './stroke-profile'
 import { decomposeLayerMatrix } from './rotation-field'
+import { sharedStyleBindingsForField, type SharedStyleField } from './shared-style-apply'
 
 export type DevSyntax = 'css' | 'swiftui' | 'compose'
 
@@ -24,6 +25,11 @@ export type DevTokenRow = {
   android?: string
 }
 
+function effectiveStrokeWidth(node: DesignNode, stroke: DesignNode['strokes'][number]): number {
+  const sides = stroke.sideWeights ?? node.strokeWeights
+  return sides ? Math.max(0, ...sides) : maximumStrokeWidth(stroke)
+}
+
 export function devBoxModel(node: DesignNode, document?: DesignDocument, parents?: ParentMap, precomputedUnits?: { x: number; y: number; style: number }): DevBoxModel {
   const units = precomputedUnits ?? (document && document.nodes[node.id] ? propertyUnits(document, node.id, parents) : { x: 1, y: 1, style: 1 })
   const rawPadding = node.layout && node.layout.mode !== 'none' ? node.layout.padding : [0, 0, 0, 0] as [number, number, number, number]
@@ -34,10 +40,9 @@ export function devBoxModel(node: DesignNode, document?: DesignDocument, parents
     rawPadding[3] * units.x,
   ]
   const border = node.strokes.reduce((max, stroke) => {
-    if (!stroke.visible || !stroke.paint.visible || stroke.width <= 0) return max
-    const sides = stroke.sideWeights ?? node.strokeWeights
-    const width = sides ? Math.max(...sides) : maximumStrokeWidth(stroke)
-    return Math.max(max, width)
+    if (!stroke.visible || !stroke.paint.visible) return max
+    const width = effectiveStrokeWidth(node, stroke)
+    return width > 0 ? Math.max(max, width) : max
   }, 0) * units.style
   const gap = node.layout && node.layout.mode !== 'none'
     ? node.layout.gap * (node.layout.mode === 'vertical' ? units.y : units.x)
@@ -45,11 +50,15 @@ export function devBoxModel(node: DesignNode, document?: DesignDocument, parents
   return { width: node.width * units.x, height: node.height * units.y, padding, border, gap }
 }
 
+const SHARED_STYLE_FIELDS = new Set<string>(['fills', 'strokes', 'textStyle', 'effects', 'layoutGrids'])
+
 export function devTokenRows(document: DesignDocument, node: DesignNode): DevTokenRow[] {
   const rows: DevTokenRow[] = []
+  const seenPaths = new Set<string>()
   for (const [path, variableId] of Object.entries(node.bindings || {})) {
     const variable = document.designSystem?.variables[variableId]
     if (!variable) continue
+    seenPaths.add(path)
     rows.push({
       path,
       name: variable.name,
@@ -62,6 +71,22 @@ export function devTokenRows(document: DesignDocument, node: DesignNode): DevTok
     const style = document.designSystem?.styles[styleId]
     if (!style) continue
     rows.push({ path, name: style.name })
+    const styleBindings = SHARED_STYLE_FIELDS.has(path)
+      ? sharedStyleBindingsForField(path as SharedStyleField, style)
+      : (style.bindings || {})
+    for (const [bindingPath, variableId] of Object.entries(styleBindings)) {
+      if (seenPaths.has(bindingPath)) continue
+      const variable = document.designSystem?.variables[variableId]
+      if (!variable) continue
+      seenPaths.add(bindingPath)
+      rows.push({
+        path: bindingPath,
+        name: variable.name,
+        web: variable.codeSyntax?.WEB,
+        ios: variable.codeSyntax?.iOS,
+        android: variable.codeSyntax?.ANDROID,
+      })
+    }
   }
   return rows
 }
@@ -148,7 +173,13 @@ function composeColor(color: SolidRgba, opacity = 1) {
   return `Color(0x${argb.toString(16).toUpperCase().padStart(8, '0')})`
 }
 
-function paintFill(document: DesignDocument, node: DesignNode, syntax: 'swiftui' | 'compose'): string | undefined {
+function paintFill(
+  document: DesignDocument,
+  node: DesignNode,
+  syntax: 'swiftui' | 'compose',
+  box: Pick<DevBoxModel, 'width' | 'height'>,
+  unit: DevUnit,
+): string | undefined {
   let paint: DesignNode['fills'][number] | undefined
   for (let index = node.fills.length - 1; index >= 0; index--) {
     const candidate = node.fills[index]
@@ -164,8 +195,20 @@ function paintFill(document: DesignDocument, node: DesignNode, syntax: 'swiftui'
       return syntax === 'swiftui' ? swiftColor(rgba, paint.opacity) : composeColor(rgba, paint.opacity)
     })
     if (stops.every((stop): stop is string => !!stop)) {
-      if (syntax === 'compose') return `Brush.${paint.kind === 'radial' ? 'radialGradient' : 'linearGradient'}(${stops.join(', ')})`
-      return `${paint.kind === 'radial' ? 'RadialGradient' : 'LinearGradient'}(colors: [${stops.join(', ')}], startPoint: .leading, endPoint: .trailing)`
+      if (syntax === 'compose') {
+        const fn = paint.kind === 'radial' || paint.kind === 'diamond'
+          ? 'radialGradient'
+          : paint.kind === 'angular' ? 'sweepGradient' : 'linearGradient'
+        return `Brush.${fn}(listOf(${stops.join(', ')}))`
+      }
+      if (paint.kind === 'radial' || paint.kind === 'diamond') {
+        const endRadius = num(convertDevLength(Math.max(box.width, box.height) / 2, unit))
+        return `RadialGradient(colors: [${stops.join(', ')}], center: .center, startRadius: 0, endRadius: ${endRadius})`
+      }
+      if (paint.kind === 'angular') {
+        return `AngularGradient(colors: [${stops.join(', ')}], center: .center)`
+      }
+      return `LinearGradient(colors: [${stops.join(', ')}], startPoint: .leading, endPoint: .trailing)`
     }
   }
   return undefined
@@ -271,7 +314,7 @@ function swiftSnippet(document: DesignDocument, node: DesignNode, unit: DevUnit 
   const box = devBoxModel(node, document, parents, units)
   const radii = cornerRadii(node, units)
   const shape = swiftShape(node, radii, unit)
-  const fill = paintFill(document, node, 'swiftui')
+  const fill = paintFill(document, node, 'swiftui', box, unit)
   const children = swiftChildren(document, node, unit, parents, depth, unitsFor)
   const container = children.length > 0
   const paddingLine = box.padding.some(value => value > 0)
@@ -302,10 +345,10 @@ function swiftSnippet(document: DesignDocument, node: DesignNode, unit: DevUnit 
     if (paddingLine) lines.push(paddingLine)
     lines.push(frameLine)
   }
-  const stroke = node.strokes.find(item => item.visible && item.paint.visible && item.width > 0)
+  const stroke = node.strokes.find(item => item.visible && item.paint.visible && effectiveStrokeWidth(node, item) > 0)
   if (stroke) {
     const rgba = parseSolid(stroke.paint.color)
-    if (rgba) lines.push(`    .overlay(${shape}.stroke(${swiftColor(rgba, stroke.paint.opacity)}, lineWidth: ${num(convert(maximumStrokeWidth(stroke) * units.style))}))`)
+    if (rgba) lines.push(`    .overlay(${shape}.stroke(${swiftColor(rgba, stroke.paint.opacity)}, lineWidth: ${num(convert(effectiveStrokeWidth(node, stroke) * units.style))}))`)
   }
   const shadow = node.effects.find(effect => effect.visible && effect.kind === 'shadow')
   if (shadow) {
@@ -364,8 +407,20 @@ function composeChildren(document: DesignDocument, node: DesignNode, unit: DevUn
         ? `horizontalArrangement = ${main}, verticalArrangement = ${cross}, itemVerticalAlignment = ${align}`
         : `verticalArrangement = ${main}, horizontalArrangement = ${cross}, itemHorizontalAlignment = ${align}`
       lines.push(`${horizontal ? 'FlowRow' : 'FlowColumn'}(modifier = Modifier.fillMaxSize(), ${arrangement}) {`)
-    } else if (horizontal) lines.push(`Row(horizontalArrangement = Arrangement.spacedBy(${num(gap)}.dp)) {`)
-    else lines.push(`Column(verticalArrangement = Arrangement.spacedBy(${num(gap)}.dp)) {`)
+    } else {
+      const main = composeWrapArrangement(layout.justify, gap, horizontal)
+      const center = layout.align === 'center' || layout.align === 'unsafe-center'
+      const end = layout.align === 'end' || layout.align === 'unsafe-end'
+      if (horizontal) {
+        const alignArg = center ? ', verticalAlignment = Alignment.CenterVertically'
+          : end ? ', verticalAlignment = Alignment.Bottom' : ''
+        lines.push(`Row(horizontalArrangement = ${main}${alignArg}) {`)
+      } else {
+        const alignArg = center ? ', horizontalAlignment = Alignment.CenterHorizontally'
+          : end ? ', horizontalAlignment = Alignment.End' : ''
+        lines.push(`Column(verticalArrangement = ${main}${alignArg}) {`)
+      }
+    }
     for (const child of children) {
       const nested = composeSnippet(document, child, unit, parents, depth + 1, unitsFor).split('\n')
       lines.push(...nested.map(line => '    ' + line))
@@ -390,7 +445,7 @@ function composeSnippet(document: DesignDocument, node: DesignNode, unit: DevUni
   const convert = (px: number) => convertDevLength(px, unit)
   const box = devBoxModel(node, document, parents, units)
   const shape = composeShape(node, cornerRadii(node, units), unit, box.width, box.height)
-  const fill = paintFill(document, node, 'compose')
+  const fill = paintFill(document, node, 'compose', box, unit)
   const children = composeChildren(document, node, unit, parents, depth, unitsFor)
   const container = children.length > 0
   const padding = box.padding.some(value => value > 0)
@@ -404,10 +459,10 @@ function composeSnippet(document: DesignDocument, node: DesignNode, unit: DevUni
     const background = fill.startsWith('Brush.') ? `background(${fill}, ${shape})` : `background(${fill}${shape === 'RectangleShape' ? '' : `, ${shape}`})`
     modifiers.push(background)
   }
-  const stroke = node.strokes.find(item => item.visible && item.paint.visible && item.width > 0)
+  const stroke = node.strokes.find(item => item.visible && item.paint.visible && effectiveStrokeWidth(node, item) > 0)
   const strokeRgba = stroke && parseSolid(stroke.paint.color)
   if (stroke && strokeRgba)
-    modifiers.push(`border(${num(convert(maximumStrokeWidth(stroke) * units.style))}.dp, ${composeColor(strokeRgba, stroke.paint.opacity)}, ${shape})`)
+    modifiers.push(`border(${num(convert(effectiveStrokeWidth(node, stroke) * units.style))}.dp, ${composeColor(strokeRgba, stroke.paint.opacity)}, ${shape})`)
   const shadow = node.effects.find(effect => effect.visible && effect.kind === 'shadow')
   if (shadow && parseSolid(shadow.color))
     modifiers.push(`shadow(elevation = ${num(convert(shadow.radius * units.style))}.dp, shape = ${shape})`)
@@ -447,7 +502,23 @@ function scaleNodeForStandaloneCss(node: DesignNode, scaleX: number, scaleY: num
     height: node.height * scaleY,
     fontSize: node.fontSize * scaleStyle,
     radii: node.radii.map(r => r * scaleStyle) as DesignNode['radii'],
-    strokes: node.strokes.map(s => ({ ...s, width: s.width * scaleStyle })),
+    strokes: node.strokes.map(s => ({
+      ...s,
+      width: s.width * scaleStyle,
+      ...(s.sideWeights ? { sideWeights: s.sideWeights.map(w => w * scaleStyle) as NonNullable<typeof s.sideWeights> } : {}),
+      ...(s.widthProfile?.length ? { widthProfile: s.widthProfile.map(stop => ({ ...stop, left: stop.left * scaleStyle, right: stop.right * scaleStyle })) } : {}),
+    })),
+    ...(node.effects.length
+      ? {
+          effects: node.effects.map(effect => ({
+            ...effect,
+            x: effect.x * scaleX,
+            y: effect.y * scaleY,
+            radius: effect.radius * scaleStyle,
+            spread: effect.spread * scaleStyle,
+          })),
+        }
+      : {}),
   }
   if (node.strokeWeights) {
     next.strokeWeights = node.strokeWeights.map(w => w * scaleStyle) as DesignNode['strokeWeights']

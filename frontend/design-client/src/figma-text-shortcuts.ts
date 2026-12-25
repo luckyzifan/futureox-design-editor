@@ -175,16 +175,24 @@ function setList(node: DesignNode, kind: TextListStyle | 'none', range: 'all' | 
   const spans = range === 'all' ? paragraphSpans(node.text) : paragraphsOverlapping(node, range)
   if (!spans.length) return false
   if (spans.length === paragraphSpans(node.text).length) return setNodeList(node, kind)
-  const remove = spans.every(span => listKindAt(node, span.start) === kind)
+  const remove = kind === 'none' || spans.every(span => listKindAt(node, span.start) === kind)
+  const inheritedLevel = node.textStyle?.listLevel ?? 0
   let changed = false
   for (const span of spans) {
-    if (kind === 'none' && !listKindAt(node, span.start)) continue
+    const currentKind = listKindAt(node, span.start)
+    if (kind === 'none' && !currentKind) continue
     const existing = runAt(node, span.start)?.paragraph
-    if (!remove && existing?.list === kind) continue
-    const keptLevel = existing?.listLevel
-    changed = writeParagraph(node, span, remove
-      ? { ...paragraphBase(node, existing), list: 'none' }
-      : { ...paragraphBase(node, existing), list: kind, ...(keptLevel !== undefined && keptLevel > 0 ? { listLevel: keptLevel } : {}) }) || changed
+    if (!remove && currentKind === kind) continue
+    if (remove) {
+      changed = writeParagraph(node, span, { ...paragraphBase(node, existing), list: 'none' }) || changed
+      continue
+    }
+    const keptLevel = currentKind ? levelAt(node, span.start) : 0
+    changed = writeParagraph(node, span, {
+      ...paragraphBase(node, existing),
+      list: kind,
+      ...(keptLevel > 0 || inheritedLevel > 0 ? { listLevel: keptLevel } : {}),
+    }) || changed
   }
   return changed
 }
@@ -316,9 +324,23 @@ function toggleUnderline(node: DesignNode, range: 'all' | readonly [number, numb
   return true
 }
 function caretSpan(node: DesignNode, offset: number): 'all' | readonly [number, number] {
-  const run = runAt(node, offset)
-  if (!run || (run.start === 0 && run.end === node.text.length)) return 'all'
-  return [run.start, run.end]
+  const length = node.text.length
+  const clamped = Math.max(0, Math.min(length, offset))
+  const run = runAt(node, clamped)
+  if (run) {
+    if (run.start === 0 && run.end === length) return 'all'
+    return [run.start, run.end]
+  }
+  const runs = [...(node.textRuns ?? [])].sort((a, b) => a.start - b.start)
+  let gapStart = 0
+  let gapEnd = length
+  for (const candidate of runs) {
+    if (candidate.start >= candidate.end) continue
+    if (candidate.end <= clamped) gapStart = Math.max(gapStart, candidate.end)
+    else if (candidate.start > clamped) { gapEnd = Math.min(gapEnd, candidate.start); break }
+  }
+  if (gapStart === 0 && gapEnd === length) return 'all'
+  return gapStart < gapEnd ? [gapStart, gapEnd] : 'all'
 }
 function adjustSize(node: DesignNode, delta: 1 | -1, range: 'all' | readonly [number, number]) {
   if (range === 'all' || coversWholeText(node, range)) {
@@ -433,6 +455,19 @@ function applyTextCommand(node: DesignNode, command: FigmaTextCommand, range: 'a
   if (command.includes('letter-spacing')) return adjustTracking(node, delta, range, mode)
   return adjustLine(node, delta, range, mode)
 }
+function probeTextNodeWithStyle(node: DesignNode, draft?: DesignDocument): DesignNode {
+  const probe = cloneValue(isDraft(node) ? current(node) : node)
+  if (probe.styleRefs?.textStyle && draft) {
+    const rawDraft = isDraft(draft) ? current(draft) : draft
+    if (rawDraft.designSystem?.styles[probe.styleRefs.textStyle]) {
+      detachSharedStyleFieldInDraft(probe, 'textStyle', {
+        ...rawDraft,
+        nodes: { [probe.id]: probe },
+      })
+    }
+  }
+  return probe
+}
 export function adjustTextNode(
   node: DesignNode,
   command: FigmaTextCommand,
@@ -442,7 +477,7 @@ export function adjustTextNode(
 ) {
   if (node.kind !== 'text' || node.locked) return false
   if (mode === 'figma' && node.styleRefs?.textStyle) {
-    const probe = cloneValue(isDraft(node) ? current(node) : node)
+    const probe = probeTextNodeWithStyle(node, draft)
     if (!applyTextCommand(probe, command, range, mode)) return false
     detachSharedStyleFieldInDraft(node, 'textStyle', draft)
   }
@@ -479,7 +514,16 @@ export function commitFigmaTextCommand(editor: Editor, id: string, command: Figm
 export function commitListIndent(editor: Editor, id: string, range: readonly [number, number], direction: 1 | -1) {
   const node = editor.state.doc.nodes[id]
   if (!node || node.kind !== 'text' || node.locked || editor.state.busy || editor.interactionActive) return false
+  const mode = interfacePreference.getSnapshot().uiMode
+  if (mode === 'sketch' && isEffectivelyLocked(editor.state.doc, id, editor.parentMap())) return false
   const version = editor.state.version
-  editor.update([id], current => { adjustListIndent(current, range, direction) }, '调整列表缩进')
+  editor.update([id], (currentNode, draft) => {
+    if (mode === 'figma' && currentNode.styleRefs?.textStyle) {
+      const probe = probeTextNodeWithStyle(currentNode, draft)
+      if (!adjustListIndent(probe, range, direction)) return
+      detachSharedStyleFieldInDraft(currentNode, 'textStyle', draft)
+    }
+    adjustListIndent(currentNode, range, direction)
+  }, '调整列表缩进')
   return committed(editor, version)
 }

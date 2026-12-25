@@ -35,7 +35,9 @@ for (const mode of ['horizontal', 'vertical'] as const) {
         expect(swift).toContain('non-wrapping approximation')
         frame.layout.wrap = false
         const ordinary = devHandoffCode(doc, doc.pages[0].id, [frame.id], 'compose').text
-        expect(ordinary).toContain(h?'Row(horizontalArrangement = Arrangement.spacedBy(10.dp))':'Column(verticalArrangement = Arrangement.spacedBy(10.dp))')
+        expect(ordinary).toContain(h
+          ? `Row(horizontalArrangement = ${mainValue}, verticalAlignment = ${crossAlign})`
+          : `Column(verticalArrangement = ${mainValue}, horizontalAlignment = ${crossAlign})`)
         expect(ordinary).not.toContain('FlowRow(')
         expect(ordinary).not.toContain('FlowColumn(')
         expect(devHandoffCode(doc, doc.pages[0].id, [frame.id], 'swiftui').text).not.toContain('non-wrapping approximation')
