@@ -8,8 +8,9 @@ import { resolveSketchAutoLinks } from './sketch-auto-link'
 import { animation_plan_json } from './generated/design-kernel/design_kernel'
 import { resolvePrototypeMotion } from './prototype-motion'
 import type { Bounds, ComponentInstance, DesignDocument, DesignNode } from './model'
-import { variableValue } from './design-system'
-import { evaluate, tick, validateLogicActions, type Expr } from './prototype-logic'
+import { effectiveVariableModesForNode, variableValue, type DesignSystem } from './design-system'
+import { evaluate, prototypeScalarsEqual, tick, validateLogicActions, type Expr } from './prototype-logic'
+import { isEffectivelyLocked } from './layer-lock'
 import { defaultPrototypeStart, invalidatedFlowStarts, type PrototypeFlow } from './prototype-flows'
 import { interactionMatches, type PrototypeTrigger } from './prototype-triggers'
 import { validColor } from './color'
@@ -797,6 +798,7 @@ export function prototypeCanvasInteractions(doc: DesignDocument, id: string, inc
 }
 
 export function editablePrototypeWireInteractions(doc: DesignDocument, id: string): Interaction[] {
+  if (isEffectivelyLocked(doc, id)) throw new Error('图层已锁定，无法编辑原型交互')
   const active = prototypeCanvasInteractions(doc, id, true)
   if (active) return active
   const prototype = doc.prototype ??= { interactions: {} }
@@ -804,6 +806,7 @@ export function editablePrototypeWireInteractions(doc: DesignDocument, id: strin
 }
 
 export function removePrototypeCanvasAction(doc: DesignDocument, id: string, eventIndex: number, actionIndex: number, includeInstanceOverride: boolean) {
+  if (isEffectivelyLocked(doc, id)) throw new Error('图层已锁定，无法编辑原型交互')
   const list = prototypeCanvasInteractions(doc, id, includeInstanceOverride)
   const event = list?.[eventIndex]
   if (!list || !event?.actions[actionIndex]) return
@@ -1532,6 +1535,24 @@ function appendPrototypeOverlayPosition(state: PrototypeState, position: NonNull
   positions.push(position)
 }
 
+function scopedPrototypeVariableModes(liveDoc: DesignDocument, triggerNodeId: string, state: PrototypeState): Record<string, string> {
+  const scopeNodeId = liveDoc.nodes[triggerNodeId]
+    ? triggerNodeId
+    : (state.overlays[state.overlays.length - 1] ?? state.current)
+  return effectiveVariableModesForNode(liveDoc, scopeNodeId)
+}
+
+function resolvedPrototypeCollectionMode(
+  system: DesignSystem,
+  collectionId: string,
+  scopedModes: Record<string, string>,
+): string | undefined {
+  const col = system.collections[collectionId]
+  const candidate = scopedModes[collectionId]
+  if (candidate && col?.modes.includes(candidate)) return candidate
+  return system.activeModes[collectionId] ?? col?.defaultMode
+}
+
 export function prototypeEvent(
   doc: DesignDocument,
   state: PrototypeState,
@@ -1549,10 +1570,12 @@ export function prototypeEvent(
   for (const e of candidates) {
     if (!interactionMatches(e, trigger, input?.key, !!only)) continue
     if (e.condition) {
-      const s = doc.designSystem
-      if (!s) throw new Error('条件变量不存在')
-      const actual = variableValue(prototypeDocument(doc, next).designSystem!, e.condition.variable)
-      if (actual !== e.condition.equals) continue
+      const liveDoc = prototypeDocument(doc, next)
+      const liveSystem = liveDoc.designSystem
+      if (!liveSystem) throw new Error('条件变量不存在')
+      const scopedModes = scopedPrototypeVariableModes(liveDoc, id, next)
+      const actual = variableValue(liveSystem, e.condition.variable, scopedModes)
+      if (!prototypeScalarsEqual(actual, e.condition.equals)) continue
     }
     validateLogicActions(doc, e.actions)
     if (!e.actions.length) continue
@@ -1574,25 +1597,25 @@ export function prototypeEvent(
     const ownerKeyForHold = resolveNodeInstanceOwnerKey(initialLiveDoc, id)
     const execute = (actions: PrototypeAction[]) => { for (const authored of actions) {
       tick(budget)
-      const read = (id: string) => {
-        // Resolve expressions against the active collection mode. An unscoped
-        // SET_VARIABLE records the mode it was written in; switching modes
-        // must read that mode's own value instead of the stale override.
-        const system = prototypeDocument(doc, next).designSystem
+      const read = (varId: string) => {
+        // Resolve expressions against the effective mode scope (trigger node ->
+        // ancestors -> current frame -> page -> runtime activeModes -> default).
+        // An unscoped SET_VARIABLE records the mode it was written in; reading
+        // under another mode must observe that mode's value instead of leaking.
+        const liveDoc = prototypeDocument(doc, next)
+        const system = liveDoc.designSystem
         if (!system) throw new Error('条件变量不存在')
-        const variable = system.variables[id]
-        const activeMode = variable
-          ? (next.activeModes?.[variable.collection] ?? system.activeModes[variable.collection] ??
-            system.collections[variable.collection]?.defaultMode)
-          : undefined
-        const direct = next.values[id]
+        const scopedModes = scopedPrototypeVariableModes(liveDoc, id, next)
+        const variable = system.variables[varId]
+        const activeMode = variable ? resolvedPrototypeCollectionMode(system, variable.collection, scopedModes) : undefined
+        const direct = next.values[varId]
         if (direct !== undefined) {
-          const writtenMode = next.valueModes?.[id]
+          const writtenMode = next.valueModes?.[varId]
           if (writtenMode === undefined || writtenMode === activeMode) return direct
         }
-        const modes = next.modeValues?.[id]
+        const modes = next.modeValues?.[varId]
         if (activeMode && modes?.[activeMode] !== undefined) return modes[activeMode]
-        return variableValue(system, id)
+        return variableValue(system, varId, scopedModes)
       }
       if (authored.kind === 'if') {
         if (authored.mediaAction || authored.mediaSkipByAmount !== undefined || authored.mediaSkipToTime !== undefined) {
@@ -1608,10 +1631,11 @@ export function prototypeEvent(
       ) {
         applyPrototypeMediaCommand(doc, next, id, a)
       }
-      const variable = (id: string) => {
-        const system = prototypeDocument(doc, next).designSystem
+      const variable = (varId: string) => {
+        const liveDoc = prototypeDocument(doc, next)
+        const system = liveDoc.designSystem
         if (!system) throw new Error('过渡变量不存在')
-        return variableValue(system, id)
+        return variableValue(system, varId, scopedPrototypeVariableModes(liveDoc, id, next))
       }
       if (['navigate', 'swap-with', 'back', 'overlay', 'swap-overlay', 'change-to', 'scroll-to'].includes(a.kind)) {
         const authoredDuration = a.transitionDurationVar ? variable(a.transitionDurationVar) : a.durationMs
@@ -2136,10 +2160,15 @@ export function prototypeEvent(
               delete next.valueModes[target]
             }
           } else {
-            // Remember the mode that was active for this write. A later mode
-            // switch must show that mode's own value, not re-apply this one.
-            const activeMode = next.activeModes?.[v.collection] ?? doc.designSystem?.activeModes[v.collection] ??
-              doc.designSystem!.collections[v.collection].defaultMode
+            // Remember the effective mode active in the trigger scope for this
+            // write so another frame/mode never reads or overwrites this mode's value.
+            const liveDoc = prototypeDocument(doc, next)
+            const liveSystem = liveDoc.designSystem
+            const scopedModes = scopedPrototypeVariableModes(liveDoc, id, next)
+            const activeMode = (liveSystem
+              ? resolvedPrototypeCollectionMode(liveSystem, v.collection, scopedModes)
+              : undefined) ?? doc.designSystem?.collections[v.collection]?.defaultMode ?? ''
+            if (!activeMode) throw new Error('原型变量模式不存在')
             const previousMode = next.valueModes?.[target]
             if (previousMode && previousMode !== activeMode && next.values[target] !== undefined)
               ((next.modeValues ??= {})[target] ??= {})[previousMode] = next.values[target]

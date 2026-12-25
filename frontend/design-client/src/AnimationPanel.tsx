@@ -457,7 +457,10 @@ export function Timeline({
 
   const activeGraphTrack =
     clip.tracks.find((t) => t.nodeId === selectedKey?.nodeId) ?? clip.tracks[0]
-  const docNodes = editor.snapshot().doc.nodes
+  const timelineDoc = editor.snapshot().doc
+  const timelineParents = editor.parentMap(timelineDoc)
+  const docNodes = timelineDoc.nodes
+  const isTrackLocked = (nodeId: string) => isEffectivelyLocked(timelineDoc, nodeId, timelineParents)
 
   return (
     <div className="animation-timeline">
@@ -549,10 +552,10 @@ export function Timeline({
             onScrub?.(ms)
           }}
           onApplyEasing={(ms, nextEasing) => {
-            if (!activeGraphTrack) return
+            if (!activeGraphTrack || isTrackLocked(activeGraphTrack.nodeId)) return
             editor.change('修改关键帧缓动', (d) => {
               const c = d.animations?.find((x) => x.id === clip.id)
-              if (c) setKeyframeEasing(c, activeGraphTrack.nodeId, ms, nextEasing)
+              if (c) setKeyframeEasing(c, activeGraphTrack.nodeId, ms, nextEasing, undefined, d)
             })
           }}
         />
@@ -638,6 +641,7 @@ export function Timeline({
           </div>
           {clip.tracks.map((track) => {
             const nodeName = docNodes[track.nodeId]?.name || tr('图层')
+            const trackLocked = isTrackLocked(track.nodeId)
             const semanticKeyframes = semanticTrackKeyframes(track)
             const visibleKeyframes = semanticKeyframes.map((keyframe, index) => ({ keyframe, index }))
             const active = lastKeyframeAtOrBefore(semanticKeyframes, time) || semanticKeyframes[0]
@@ -664,7 +668,7 @@ export function Timeline({
                     })
                   }}
                   onDoubleClick={(e) => {
-                    if ((e.target as HTMLElement).closest('button')) return
+                    if (trackLocked || (e.target as HTMLElement).closest('button')) return
                     const rect = (e.currentTarget as HTMLElement)
                       .querySelector('.animation-track-lane')
                       ?.getBoundingClientRect()
@@ -778,21 +782,22 @@ export function Timeline({
                             if (e.key !== 'Delete' && e.key !== 'Backspace') return
                             e.preventDefault()
                             e.stopPropagation?.()
-                            editor.change('删除关键帧', (d) => {
+                            if (trackLocked) return
+                            const result = editor.change('删除关键帧', (d) => {
                               const c = d.animations?.find((x) => x.id === clip.id),
                                 target = c?.tracks.find((t) => t.nodeId === track.nodeId)
                               if (!c || !target) return
-                              if (!removeTrackKeyframeAt(target, index, c.durationMs)) return
+                              if (!removeTrackKeyframeAt(target, index, c.durationMs, d)) return
                               // Dropping the last keyframe drops the row as well.
                               if (!semanticTrackKeyframes(target).length)
                                 c.tracks = c.tracks.filter((t) => t !== target)
                             })
-                            if (selectedKey?.nodeId === track.nodeId && !selectedKey.channel) {
+                            if (result.status === 'committed' && selectedKey?.nodeId === track.nodeId && !selectedKey.channel) {
                               setSelectedKey(null)
                             }
                           }}
                           onPointerDown={(e) => {
-                            if (e.button !== undefined && e.button !== 0) return
+                            if (trackLocked || (e.button !== undefined && e.button !== 0)) return
                             const rect = (e.currentTarget as HTMLElement)
                               .closest('.animation-track-lane')
                               ?.getBoundingClientRect()
@@ -839,15 +844,17 @@ export function Timeline({
                               return
                             const ms = drag.timeMs
                             setDrag(null)
-                            if (!dragMoved.current) return
-                            setSelectedKey({ nodeId: track.nodeId, timeMs: ms })
-                            onTime(ms)
-                            editor.change('移动关键帧', (d) => {
+                            if (!dragMoved.current || trackLocked) return
+                            const result = editor.change('移动关键帧', (d) => {
                               const target = d.animations
                                 ?.find((c) => c.id === clip.id)
                                 ?.tracks.find((t) => t.nodeId === track.nodeId)
-                              if (target) moveTrackKeyframeTime(target, index, ms, clip.durationMs)
+                              if (target) moveTrackKeyframeTime(target, index, ms, clip.durationMs, d)
                             })
+                            if (result.status === 'committed') {
+                              setSelectedKey({ nodeId: track.nodeId, timeMs: ms })
+                              onTime(ms)
+                            }
                           }}
                           onPointerCancel={() => {
                             dragMoved.current = false
@@ -868,7 +875,7 @@ export function Timeline({
                         role="group"
                         aria-label={`${nodeName} ${tr(PROPERTY_CHANNEL_LABELS[channel])}`}
                         onDoubleClick={(e) => {
-                          if ((e.target as HTMLElement).closest('button')) return
+                          if (trackLocked || (e.target as HTMLElement).closest('button')) return
                           const rect = (e.currentTarget as HTMLElement)
                             .querySelector('.animation-track-lane')
                             ?.getBoundingClientRect()
@@ -891,7 +898,9 @@ export function Timeline({
                             className="animation-subtrack-add"
                             data-testid={`add-prop-key-${track.nodeId}-${channel}`}
                             aria-label={`${tr('添加属性关键帧')} ${tr(PROPERTY_CHANNEL_LABELS[channel])}`}
+                            disabled={trackLocked}
                             onClick={() => {
+                              if (trackLocked) return
                               editor.change('记录属性关键帧', (d) => {
                                 const c = d.animations?.find((x) => x.id === clip.id)
                                 if (c) recordPropertyKeyframe(d, c, [track.nodeId], channel, time, easing, false)
@@ -988,12 +997,14 @@ export function Timeline({
                                   if (e.key !== 'Delete' && e.key !== 'Backspace') return
                                   e.preventDefault()
                                   e.stopPropagation?.()
-                                  editor.change('删除属性关键帧', (d) => {
+                                  if (trackLocked) return
+                                  const result = editor.change('删除属性关键帧', (d) => {
                                     const c = d.animations?.find((x) => x.id === clip.id)
                                     const target = c?.tracks.find((t) => t.nodeId === track.nodeId)
-                                    if (c && target) removePropertyKeyframeAt(target, channel, idx, c.durationMs)
+                                    if (c && target) removePropertyKeyframeAt(target, channel, idx, c.durationMs, d)
                                   })
                                   if (
+                                    result.status === 'committed' &&
                                     selectedKey?.nodeId === track.nodeId &&
                                     selectedKey.channel === channel
                                   ) {
@@ -1001,7 +1012,7 @@ export function Timeline({
                                   }
                                 }}
                                 onPointerDown={(e) => {
-                                  if (e.button !== undefined && e.button !== 0) return
+                                  if (trackLocked || (e.button !== undefined && e.button !== 0)) return
                                   const rect = (e.currentTarget as HTMLElement)
                                     .closest('.animation-track-lane')
                                     ?.getBoundingClientRect()
@@ -1049,14 +1060,16 @@ export function Timeline({
                                     return
                                   const ms = drag.timeMs
                                   setDrag(null)
-                                  if (!dragMoved.current) return
-                                  setSelectedKey({ nodeId: track.nodeId, timeMs: ms, channel })
-                                  onTime(ms)
-                                  editor.change('移动属性关键帧', (d) => {
+                                  if (!dragMoved.current || trackLocked) return
+                                  const result = editor.change('移动属性关键帧', (d) => {
                                     const c = d.animations?.find((x) => x.id === clip.id)
                                     const target = c?.tracks.find((t) => t.nodeId === track.nodeId)
-                                    if (c && target) movePropertyKeyframeTime(target, channel, idx, ms, c.durationMs)
+                                    if (c && target) movePropertyKeyframeTime(target, channel, idx, ms, c.durationMs, d)
                                   })
+                                  if (result.status === 'committed') {
+                                    setSelectedKey({ nodeId: track.nodeId, timeMs: ms, channel })
+                                    onTime(ms)
+                                  }
                                 }}
                                 onPointerCancel={() => {
                                   dragMoved.current = false
@@ -1080,6 +1093,7 @@ export function Timeline({
         const vh = typeof window !== 'undefined' ? window.innerHeight : 800
         const estHeight = contextMenu.index !== undefined ? CONTEXT_MENU_KEYFRAME_HEIGHT : CONTEXT_MENU_TRACK_HEIGHT
         const menuPos = clampTimelineContextMenuPosition(contextMenu.x, contextMenu.y, CONTEXT_MENU_ESTIMATED_WIDTH, estHeight, vw, vh)
+        const ctxLocked = isTrackLocked(contextMenu.nodeId)
         return (
         <div
           ref={contextMenuRef}
@@ -1096,18 +1110,20 @@ export function Timeline({
                 type="button"
                 role="menuitem"
                 data-testid="kf-menu-duplicate"
+                disabled={ctxLocked}
                 onClick={() => {
                   const ctx = contextMenu
                   setContextMenu(null)
+                  if (ctxLocked) return
                   let newTime: number | null = null
-                  editor.change('复制关键帧', (d) => {
+                  const result = editor.change('复制关键帧', (d) => {
                     const c = d.animations?.find((x) => x.id === clip.id)
                     const target = c?.tracks.find((t) => t.nodeId === ctx.nodeId)
                     if (c && target && ctx.index !== undefined) {
-                      newTime = duplicateKeyframeAt(target, ctx.index, c.durationMs, ctx.channel)
+                      newTime = duplicateKeyframeAt(target, ctx.index, c.durationMs, ctx.channel, d)
                     }
                   })
-                  if (newTime !== null) {
+                  if (result.status === 'committed' && newTime !== null) {
                     setSelectedKey({ nodeId: ctx.nodeId, timeMs: newTime, channel: ctx.channel })
                     onTime(newTime)
                   }
@@ -1119,21 +1135,23 @@ export function Timeline({
                 type="button"
                 role="menuitem"
                 data-testid="kf-menu-delete"
+                disabled={ctxLocked}
                 onClick={() => {
                   const ctx = contextMenu
                   setContextMenu(null)
-                  editor.change('删除关键帧', (d) => {
+                  if (ctxLocked) return
+                  const result = editor.change('删除关键帧', (d) => {
                     const c = d.animations?.find((x) => x.id === clip.id)
                     const target = c?.tracks.find((t) => t.nodeId === ctx.nodeId)
                     if (!c || !target || ctx.index === undefined) return
                     if (ctx.channel) {
-                      removePropertyKeyframeAt(target, ctx.channel, ctx.index, c.durationMs)
+                      removePropertyKeyframeAt(target, ctx.channel, ctx.index, c.durationMs, d)
                     } else {
-                      removeTrackKeyframeAt(target, ctx.index, c.durationMs)
+                      removeTrackKeyframeAt(target, ctx.index, c.durationMs, d)
                       if (!semanticTrackKeyframes(target).length) c.tracks = c.tracks.filter((t) => t !== target)
                     }
                   })
-                  setSelectedKey(null)
+                  if (result.status === 'committed') setSelectedKey(null)
                 }}
               >
                 {tr('删除关键帧')}
@@ -1146,12 +1164,14 @@ export function Timeline({
                   type="button"
                   role="menuitem"
                   data-testid={`kf-menu-easing-${preset.id}`}
+                  disabled={ctxLocked}
                   onClick={() => {
                     const ctx = contextMenu
                     setContextMenu(null)
+                    if (ctxLocked) return
                     editor.change('修改当前关键帧缓动', (d) => {
                       const c = d.animations?.find((x) => x.id === clip.id)
-                      if (c) setKeyframeEasing(c, ctx.nodeId, ctx.timeMs, preset.easing, ctx.channel)
+                      if (c) setKeyframeEasing(c, ctx.nodeId, ctx.timeMs, preset.easing, ctx.channel, d)
                     })
                   }}
                 >
@@ -1165,18 +1185,22 @@ export function Timeline({
             type="button"
             role="menuitem"
             data-testid="track-menu-add-keyframe"
+            disabled={ctxLocked}
             onClick={() => {
               const ctx = contextMenu
               const atMs = Math.min(clip.durationMs, Math.max(0, Math.round(playheadLocalMs ?? time)))
               setContextMenu(null)
-              editor.change('记录动画关键帧', (d) => {
+              if (ctxLocked) return
+              const result = editor.change('记录动画关键帧', (d) => {
                 const c = d.animations?.find((x) => x.id === clip.id)
                 if (!c) return
                 if (ctx.channel) recordPropertyKeyframe(d, c, [ctx.nodeId], ctx.channel, atMs, easing, false)
                 else recordKeyframe(d, c, [ctx.nodeId], atMs, easing, false)
               })
-              setSelectedKey({ nodeId: ctx.nodeId, timeMs: atMs, channel: ctx.channel })
-              onTime(atMs)
+              if (result.status === 'committed') {
+                setSelectedKey({ nodeId: ctx.nodeId, timeMs: atMs, channel: ctx.channel })
+                onTime(atMs)
+              }
             }}
           >
             {tr('在播放头添加关键帧')}
@@ -1185,14 +1209,17 @@ export function Timeline({
             type="button"
             role="menuitem"
             data-testid="track-menu-delete"
+            disabled={ctxLocked}
             onClick={() => {
               const ctx = contextMenu
               setContextMenu(null)
-              editor.change('删除动画轨道', (d) => {
+              if (ctxLocked) return
+              const result = editor.change('删除动画轨道', (d) => {
+                if (isEffectivelyLocked(d, ctx.nodeId)) throw new Error('动画图层已锁定，请先解锁')
                 const c = d.animations?.find((x) => x.id === clip.id)
                 if (c) c.tracks = c.tracks.filter((t) => t.nodeId !== ctx.nodeId)
               })
-              if (selectedKey?.nodeId === ctx.nodeId) setSelectedKey(null)
+              if (result.status === 'committed' && selectedKey?.nodeId === ctx.nodeId) setSelectedKey(null)
             }}
           >
             {tr('删除轨道')}
@@ -1955,13 +1982,14 @@ export function AnimationPanel({
     return () => cancelAnimationFrame(raf)
   }, [inlinePlaying, clip, s.doc, s.page, s.version, editor.sessionGeneration])
 
-  const update = (label: string, fn: (clip: AnimationClip) => void) => {
+  const update = (label: string, fn: (clip: AnimationClip, doc: DesignDocument) => void) => {
     if (clip)
       editor.change(label, (d) => {
         const target = d.animations?.find((c) => c.id === clip.id)
-        if (target) fn(target)
+        if (target) fn(target, d)
       })
   }
+  const panelParents = editor.parentMap(s.doc)
   const selectedTracks = clip?.tracks.filter((t) => s.selection.includes(t.nodeId)) || []
   const selectedNode = s.selection[0]
 
@@ -1992,11 +2020,23 @@ export function AnimationPanel({
   }, [clip, selectedKey, selectedNode, time])
 
   const activeTrack = clip?.tracks.find((t) => t.nodeId === (selectedKey?.nodeId || selectedNode)) || clip?.tracks[0]
+  const activeKeyframeLocked = Boolean(
+    activeKeyframeTarget && isEffectivelyLocked(s.doc, activeKeyframeTarget.nodeId, panelParents),
+  )
+  const activeTrackLocked = Boolean(
+    activeTrack && isEffectivelyLocked(s.doc, activeTrack.nodeId, panelParents),
+  )
+  const easingTrackNodeIds = selectedTracks.length
+    ? selectedTracks.map((t) => t.nodeId)
+    : selectedKey
+      ? [selectedKey.nodeId]
+      : []
+  const easingTracksLocked = easingTrackNodeIds.some((id) => isEffectivelyLocked(s.doc, id, panelParents))
   const changeEasing = (next: Easing) => {
     setEasing(next)
-    if (!activeKeyframeTarget) return
-    update('修改当前关键帧缓动', (c) => {
-      setKeyframeEasing(c, activeKeyframeTarget.nodeId, activeKeyframeTarget.timeMs, next, activeKeyframeTarget.channel)
+    if (!activeKeyframeTarget || activeKeyframeLocked) return
+    update('修改当前关键帧缓动', (c, d) => {
+      setKeyframeEasing(c, activeKeyframeTarget.nodeId, activeKeyframeTarget.timeMs, next, activeKeyframeTarget.channel, d)
     })
   }
 
@@ -2426,16 +2466,17 @@ export function AnimationPanel({
               <button
                 type="button"
                 data-testid="apply-easing-selected-keyframe"
-                disabled={!activeKeyframeTarget}
+                disabled={!activeKeyframeTarget || activeKeyframeLocked}
                 onClick={() => {
-                  if (!activeKeyframeTarget) return
-                  update('修改当前关键帧缓动', (c) => {
+                  if (!activeKeyframeTarget || activeKeyframeLocked) return
+                  update('修改当前关键帧缓动', (c, d) => {
                     setKeyframeEasing(
                       c,
                       activeKeyframeTarget.nodeId,
                       activeKeyframeTarget.timeMs,
                       easing,
                       activeKeyframeTarget.channel,
+                      d,
                     )
                   })
                 }}
@@ -2445,17 +2486,18 @@ export function AnimationPanel({
               <button
                 type="button"
                 data-testid="apply-easing-all-track"
-                disabled={!selectedTracks.length && !selectedKey}
-                onClick={() =>
-                  update('修改轨道全部关键帧缓动', (c) => {
+                disabled={(!selectedTracks.length && !selectedKey) || easingTracksLocked}
+                onClick={() => {
+                  if (easingTracksLocked) return
+                  update('修改轨道全部关键帧缓动', (c, d) => {
                     const nodeIds = selectedTracks.length
                       ? selectedTracks.map((t) => t.nodeId)
                       : selectedKey
                         ? [selectedKey.nodeId]
                         : []
-                    setTrackEasing(c, nodeIds, easing, selectedKey?.channel)
+                    setTrackEasing(c, nodeIds, easing, selectedKey?.channel, d)
                   })
-                }
+                }}
               >
                 {tr('应用缓动到轨道全部关键帧')}
               </button>
@@ -2597,10 +2639,13 @@ export function AnimationPanel({
                     <input
                       type="checkbox"
                       aria-label={tr('沿空间运动路径')}
+                      disabled={activeTrackLocked}
                       checked={Boolean(activeTrack.motionPath)}
                       onChange={(e) => {
+                        if (activeTrackLocked) return
                         const enabled = e.target.checked
-                        update('切换空间运动路径', (c) => {
+                        update('切换空间运动路径', (c, d) => {
+                          if (isEffectivelyLocked(d, activeTrack.nodeId)) throw new Error('动画图层已锁定，请先解锁')
                           const t = c.tracks.find((trTrack) => trTrack.nodeId === activeTrack.nodeId)
                           if (!t) return
                           if (!enabled) {
@@ -2631,10 +2676,13 @@ export function AnimationPanel({
                       <input
                         type="checkbox"
                         aria-label={tr('沿路径自动旋转')}
+                        disabled={activeTrackLocked}
                         checked={Boolean(activeTrack.motionPath.orientToPath)}
                         onChange={(e) => {
+                          if (activeTrackLocked) return
                           const orient = e.target.checked
-                          update('切换沿路径旋转', (c) => {
+                          update('切换沿路径旋转', (c, d) => {
+                            if (isEffectivelyLocked(d, activeTrack.nodeId)) throw new Error('动画图层已锁定，请先解锁')
                             const t = c.tracks.find((trTrack) => trTrack.nodeId === activeTrack.nodeId)
                             if (t?.motionPath) t.motionPath.orientToPath = orient
                           })

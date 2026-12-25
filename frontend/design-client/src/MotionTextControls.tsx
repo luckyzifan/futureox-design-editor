@@ -5,6 +5,7 @@ import type { AnimationClip, Easing } from './animation'
 import { emptySystem } from './design-system'
 import type { Editor } from './engine'
 import { useInterfacePreferences } from './interface-preference'
+import { isEffectivelyLocked } from './layer-lock'
 import { uid } from './model'
 import { MOTION_TRACKS_SCHEMA, setTextAnimation, type TextMotionEffect } from './motion-tracks'
 import { cloneValue } from './draft'
@@ -98,12 +99,14 @@ export function MotionTextControls({ editor, clip, nodeId, easing }: {
     setEditIndex(undefined)
   }, [effects])
   if (doc.nodes[nodeId]?.kind !== 'text') return null
+  const locked = isEffectivelyLocked(doc, nodeId, editor.parentMap(doc))
   const editingIndex = editIndex !== undefined && editIndex >= 0 && editIndex < effects.length ? editIndex : undefined
   const styles = Object.entries(doc.designSystem?.motionTextStyles ?? {})
   const validName = !!name.trim() && utf8ByteLength(name.trim()) <= 200
   const props = { opacity: en ? 'Opacity' : '不透明度', x: en ? 'Horizontal offset' : '水平位移', y: en ? 'Vertical offset' : '垂直位移' }
   const units = { character: en ? 'Character' : '字符', word: en ? 'Word' : '词', line: en ? 'Line' : '行', paragraph: en ? 'Paragraph' : '段落' }
   const edit = (next: TextMotionEffect[]) => {
+    if (locked) return
     const result = editor.change(en ? 'Edit text animation' : '编辑文字动画', draft => {
       const active = draft.animations?.find(item => item.id === clip.id)
       if (!active || active.pageId !== editor.state.page) throw Error('Motion clip changed')
@@ -131,11 +134,12 @@ export function MotionTextControls({ editor, clip, nodeId, easing }: {
   const numeric = (field: 'amount' | 'durationMs' | 'staggerMs', label: string, min: number, max: number) =>
     <MotionNumberInput key={field} name={`motion-text-${field}`} label={label} value={effect[field]} min={min} max={max}
       onCommit={value => setEffect(previous => ({ ...previous, [field]: value }))} />
-  return <fieldset className="motion-extension" data-testid="motion-text-animation">
+  return <fieldset className="motion-extension" data-testid="motion-text-animation" disabled={locked}>
     <legend>{en ? 'Text animation' : '文字动画'}</legend>
     <label>{en ? 'Property' : '属性'} <AppSelect
       name="motion-text-property"
       ariaLabel={en ? 'Property' : '属性'}
+      disabled={locked}
       value={effect.property}
       options={Object.entries(props).map(([id, label]) => ({ value: id, label }))}
       onChange={next => {
@@ -146,6 +150,7 @@ export function MotionTextControls({ editor, clip, nodeId, easing }: {
     <label>{en ? 'Unit' : '单位'} <AppSelect
       name="motion-text-unit"
       ariaLabel={en ? 'Unit' : '单位'}
+      disabled={locked}
       value={effect.unit}
       options={Object.entries(units).map(([id, label]) => ({ value: id, label }))}
       onChange={next => {

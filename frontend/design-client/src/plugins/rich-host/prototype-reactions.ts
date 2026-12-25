@@ -5,6 +5,35 @@ const easingTypes: Partial<Record<PrototypeEasing, string>> = {
   linear: 'LINEAR', 'ease-in': 'EASE_IN', 'ease-out': 'EASE_OUT', 'ease-in-out': 'EASE_IN_AND_OUT',
 }
 
+const NAMED_KEY_TO_CODE: Record<string, number> = {
+  Backspace: 8, Tab: 9, Enter: 13, Escape: 27, Space: 32,
+  ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40,
+}
+const CODE_TO_NAMED_KEY: Record<number, string> = {
+  8: 'Backspace', 9: 'Tab', 13: 'Enter', 27: 'Escape', 32: 'Space',
+  37: 'ArrowLeft', 38: 'ArrowUp', 39: 'ArrowRight', 40: 'ArrowDown',
+}
+
+function keyTriggerOf(key: string | undefined) {
+  if (!key) return undefined
+  if (Object.hasOwn(NAMED_KEY_TO_CODE, key)) return { type: 'ON_KEY_DOWN', keyCodes: [NAMED_KEY_TO_CODE[key]] }
+  if (key.length === 1 && /^[a-z0-9]$/i.test(key)) return { type: 'ON_KEY_DOWN', keyCodes: [key.toUpperCase().charCodeAt(0)] }
+  const pad = /^Gamepad:(\d{1,2})$/.exec(key)
+  if (pad) {
+    const button = Number(pad[1])
+    if (Number.isInteger(button) && button >= 0 && button <= 16)
+      return { type: 'ON_KEY_DOWN', device: 'UNKNOWN_CONTROLLER', keyCodes: [button] }
+  }
+  return undefined
+}
+
+function parseKeyCode(code: unknown): string | undefined {
+  if (typeof code !== 'number' || !Number.isInteger(code)) return undefined
+  if (Object.hasOwn(CODE_TO_NAMED_KEY, code)) return CODE_TO_NAMED_KEY[code]
+  if ((code >= 48 && code <= 57) || (code >= 65 && code <= 90)) return String.fromCharCode(code)
+  return undefined
+}
+
 function triggerOf(event: Interaction) {
   switch (event.trigger) {
     case 'click': return { type: 'ON_CLICK' }
@@ -15,8 +44,10 @@ function triggerOf(event: Interaction) {
     case 'mouse-up': return { type: 'MOUSE_UP', delay: 0, deprecatedVersion: false }
     case 'while-hovering': return { type: 'ON_HOVER', delay: 0, deprecatedVersion: false }
     case 'while-pressing': return { type: 'ON_PRESS', delay: 0, deprecatedVersion: false }
-    case 'key': return { type: 'ON_KEY_DOWN', keyCodes: event.key === 'Enter' ? [13] : [] }
+    case 'key': return keyTriggerOf(event.key)
     case 'after-delay': return { type: 'AFTER_TIMEOUT', timeout: (event.delayMs ?? 0) / 1000 }
+    case 'on-media-hit': return { type: 'ON_MEDIA_HIT', mediaHitTime: (event.mediaHitTimeMs ?? event.delayMs ?? 0) / 1000 }
+    case 'on-media-end': return { type: 'ON_MEDIA_END' }
   }
 }
 
@@ -46,13 +77,15 @@ function navigationOf(action: PrototypeAction) {
 export function readNavigationReactions(events: readonly Interaction[]) {
   return events.flatMap(event => {
     if (event.condition || !event.actions.length) return []
+    const trigger = triggerOf(event)
+    if (!trigger) return []
     const actions = event.actions.map(navigationOf)
     if (!actions.every(action => action !== undefined)) return []
-    return [{ trigger: triggerOf(event), actions, action: actions[0] }]
+    return [{ trigger, actions, action: actions[0] }]
   })
 }
 
-function parseTrigger(value: unknown): { trigger: Interaction['trigger']; delayMs?: number; key?: string } | null {
+function parseTrigger(value: unknown): { trigger: Interaction['trigger']; delayMs?: number; mediaHitTimeMs?: number; key?: string } | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
   const trigger = value as Record<string, unknown>
   switch (trigger.type) {
@@ -64,12 +97,30 @@ function parseTrigger(value: unknown): { trigger: Interaction['trigger']; delayM
     case 'MOUSE_UP': return { trigger: 'mouse-up' }
     case 'ON_HOVER': return { trigger: 'while-hovering' }
     case 'ON_PRESS': return { trigger: 'while-pressing' }
-    case 'ON_KEY_DOWN': return { trigger: 'key', key: 'Enter' }
+    case 'ON_KEY_DOWN': {
+      const codes = trigger.keyCodes
+      if (!Array.isArray(codes) || codes.length !== 1) return null
+      const device = trigger.device
+      if (device !== undefined && device !== 'KEYBOARD') {
+        if (typeof device !== 'string') return null
+        const button = codes[0]
+        if (typeof button !== 'number' || !Number.isInteger(button) || button < 0 || button > 16) return null
+        return { trigger: 'key', key: `Gamepad:${button}` }
+      }
+      const key = parseKeyCode(codes[0])
+      return key ? { trigger: 'key', key } : null
+    }
     case 'AFTER_TIMEOUT': {
-      const timeout = typeof trigger.timeout === 'number' && Number.isFinite(trigger.timeout) && trigger.timeout >= 0 && trigger.timeout <= 10000
+      const timeout = typeof trigger.timeout === 'number' && Number.isFinite(trigger.timeout) && trigger.timeout >= 0 && trigger.timeout <= 1000
         ? trigger.timeout : null
       return timeout === null ? null : { trigger: 'after-delay', delayMs: Math.round(timeout * 1000) }
     }
+    case 'ON_MEDIA_HIT': {
+      const hitTime = typeof trigger.mediaHitTime === 'number' && Number.isFinite(trigger.mediaHitTime) && trigger.mediaHitTime >= 0 && trigger.mediaHitTime <= 1000
+        ? trigger.mediaHitTime : null
+      return hitTime === null ? null : { trigger: 'on-media-hit', mediaHitTimeMs: Math.round(hitTime * 1000) }
+    }
+    case 'ON_MEDIA_END': return { trigger: 'on-media-end' }
     default: return null
   }
 }
@@ -82,7 +133,7 @@ const EASING_TO_MODEL: Record<string, PrototypeEasing> = {
  * navigate actions are representable; unsupported input fails closed. */
 export function writeNavigationReactions(value: unknown): Interaction[] {
   if (!Array.isArray(value)) throw Object.assign(new Error('Reactions must be an array'), { code: 'invalid_value' })
-  if (value.length > 64) throw Object.assign(new Error('Reactions are limited to 64 entries'), { code: 'plugin_limit' })
+  if (value.length > 32) throw Object.assign(new Error('Reactions are limited to 32 entries'), { code: 'plugin_limit' })
   const events: Interaction[] = []
   for (const raw of value) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw))
@@ -104,7 +155,7 @@ export function writeNavigationReactions(value: unknown): Interaction[] {
         const transition = action.transition as Record<string, unknown>
         if (transition.type !== 'DISSOLVE' && transition.type !== 'SMART_ANIMATE')
           throw Object.assign(new Error('Reaction transition type is not supported'), { code: 'unsupported_api' })
-        const duration = typeof transition.duration === 'number' && Number.isFinite(transition.duration) && transition.duration >= 0 && transition.duration <= 10000
+        const duration = typeof transition.duration === 'number' && Number.isFinite(transition.duration) && transition.duration >= 0 && transition.duration <= 10
           ? transition.duration : null
         if (duration === null) throw Object.assign(new Error('Reaction transition duration is invalid'), { code: 'invalid_value' })
         const easingRaw = transition.easing && typeof transition.easing === 'object' && !Array.isArray(transition.easing)
@@ -130,6 +181,7 @@ export function writeNavigationReactions(value: unknown): Interaction[] {
     })
     const event: Interaction = { trigger: parsed.trigger, actions }
     if (parsed.delayMs !== undefined) event.delayMs = parsed.delayMs
+    if (parsed.mediaHitTimeMs !== undefined) event.mediaHitTimeMs = parsed.mediaHitTimeMs
     if (parsed.key !== undefined) event.key = parsed.key
     events.push(event)
   }

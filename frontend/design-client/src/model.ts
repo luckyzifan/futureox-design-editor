@@ -15,7 +15,7 @@ import { codeLayerError, type CodeLayer } from './code-layer'
 export type { ShaderDefinition, ShaderUniform, ShaderUniformType } from './shader-model'
 export type { CodeLayer } from './code-layer'
 import { validateRepeat, validateRepeatDocument, type RepeatTransform } from './repeat-transforms'
-import { hasLogic, validateLogicActions } from './prototype-logic'
+import { allActions, hasLogic, validateLogicActions } from './prototype-logic'
 import { hasExtendedPrototypeTriggers, isPrototypeTrigger, normalizePrototypeKey, PROTOTYPE_TRIGGER_SCHEMA } from './prototype-triggers'
 export { hasExtendedPrototypeTriggers, PROTOTYPE_TRIGGER_SCHEMA } from './prototype-triggers'
 import { validateFdCompatibility, type FdCompatibility } from './fd-extensions'
@@ -1728,17 +1728,34 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
     throw new Error('自定义着色器和代码图层需要设计文件版本 44')
   // Mirror scene::Document::validate and animation::validate schema gates.
   // This pre-initialization boundary is not a replacement for full Rust validation.
-  for (const events of Object.values(d.prototype?.interactions || {})) for (const event of events) {
-    if (!isPrototypeTrigger(event?.trigger)) throw new Error('无效的原型触发器')
-    if (event.key !== undefined && (event.trigger !== 'key' || normalizePrototypeKey(event.key) !== event.key))
-      throw new Error('无效的原型按键')
-    if (event.trigger === 'key' && event.key === undefined) throw new Error('无效的原型按键')
-    if (event.endActions !== undefined && event.trigger !== 'while-hovering' && event.trigger !== 'while-pressing')
-      throw new Error('悬停或按住的结束动作不能挂在一次性触发器上')
-    if (hasLogic(event.actions) && d.schemaVersion < 15) throw new Error('Prototype logic requires schema 15')
-    if (event.endActions && hasLogic(event.endActions) && d.schemaVersion < 15) throw new Error('Prototype logic requires schema 15')
-    validateLogicActions(d, event.actions)
-    if (event.endActions) validateLogicActions(d, event.endActions)
+  const prototypeInteractions = d.prototype?.interactions
+  if (prototypeInteractions) {
+    const interactionEntries = Object.entries(prototypeInteractions)
+    if (interactionEntries.length > 20000) throw new Error('原型交互数量超限')
+    for (const [ownerId, events] of interactionEntries) {
+      if (!lookupDocumentNode(d, ownerId) || !Array.isArray(events) || events.length > 32)
+        throw new Error('无效的原型事件目标或数量超限')
+      for (const event of events) {
+        if (!isPrototypeTrigger(event?.trigger)) throw new Error('无效的原型触发器')
+        if (event.delayMs !== undefined && (typeof event.delayMs !== 'number' || !Number.isFinite(event.delayMs) || event.delayMs < 0 || event.delayMs > 3600000))
+          throw new Error('无效的原型延迟时间')
+        if (event.mediaHitTimeMs !== undefined && (typeof event.mediaHitTimeMs !== 'number' || !Number.isInteger(event.mediaHitTimeMs) || event.mediaHitTimeMs < 0 || event.mediaHitTimeMs > 3600000))
+          throw new Error('无效的原型媒体触发时间')
+        if (event.key !== undefined && (event.trigger !== 'key' || normalizePrototypeKey(event.key) !== event.key))
+          throw new Error('无效的原型按键')
+        if (event.trigger === 'key' && event.key === undefined) throw new Error('无效的原型按键')
+        if (event.endActions !== undefined && event.trigger !== 'while-hovering' && event.trigger !== 'while-pressing')
+          throw new Error('悬停或按住的结束动作不能挂在一次性触发器上')
+        if (hasLogic(event.actions) && d.schemaVersion < 15) throw new Error('Prototype logic requires schema 15')
+        if (event.endActions && hasLogic(event.endActions) && d.schemaVersion < 15) throw new Error('Prototype logic requires schema 15')
+        validateLogicActions(d, event.actions)
+        if (event.endActions) validateLogicActions(d, event.endActions)
+        for (const act of allActions([...event.actions, ...(event.endActions ?? [])])) {
+          if (act.durationMs !== undefined && (typeof act.durationMs !== 'number' || !Number.isFinite(act.durationMs) || act.durationMs < 0 || act.durationMs > 10000))
+            throw new Error('原型过渡时长不能超过 10000 毫秒')
+        }
+      }
+    }
   }
   if (d.schemaVersion < 4 && (d.designSystem != null || d.prototype != null))
     throw new Error('设计系统和原型需要设计文件版本 4')

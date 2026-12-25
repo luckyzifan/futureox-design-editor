@@ -4,11 +4,12 @@ import { isSafePrototypeUrl, normalizeSafePrototypeUrl } from './prototype'
 /** Draft-first URL editor: intermediate empty or incomplete text stays local
  * and never reaches the atomic prototype validator. Blur/Enter commits only a
  * safe external URL; a rejected commit keeps the draft and reports the error. */
-export function PrototypeOpenLinkEditor({ url, openInNewTab, urlLabel, newTabLabel, tr, onCommit, onOpenInNewTabChange }: {
+export function PrototypeOpenLinkEditor({ url, openInNewTab, urlLabel, newTabLabel, disabled = false, tr, onCommit, onOpenInNewTabChange }: {
   url: string | undefined
   openInNewTab: boolean | undefined
   urlLabel: string
   newTabLabel: string
+  disabled?: boolean
   tr: (source: string) => string
   /** Returns an error message when the document rejected the commit. */
   onCommit: (url: string) => string | undefined
@@ -21,6 +22,7 @@ export function PrototypeOpenLinkEditor({ url, openInNewTab, urlLabel, newTabLab
     setError('')
   }, [url])
   const commit = () => {
+    if (disabled) return
     const normalized = normalizeSafePrototypeUrl(draft)
     if (!normalized || !isSafePrototypeUrl(normalized)) {
       setError('Invalid external prototype URL or target')
@@ -41,6 +43,7 @@ export function PrototypeOpenLinkEditor({ url, openInNewTab, urlLabel, newTabLab
         data-testid="prototype-open-link-url"
         aria-label={urlLabel}
         placeholder="https://example.com"
+        disabled={disabled}
         value={draft}
         aria-invalid={error ? true : undefined}
         onChange={(ev) => {
@@ -64,6 +67,7 @@ export function PrototypeOpenLinkEditor({ url, openInNewTab, urlLabel, newTabLab
         <input
           type="checkbox"
           data-testid="prototype-open-link-new-tab"
+          disabled={disabled}
           checked={openInNewTab !== false}
           onChange={(ev) => onOpenInNewTabChange(ev.target.checked)}
         />

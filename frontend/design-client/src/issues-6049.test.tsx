@@ -171,8 +171,8 @@ test('DesignTools initializes a default action on Add interaction and edits scro
   await cycle()
   const offsetX = document.querySelector<HTMLInputElement>('[data-testid="prototype-scroll-offset-x"]')!
   const offsetY = document.querySelector<HTMLInputElement>('[data-testid="prototype-scroll-offset-y"]')!
-  await act(async () => { inputValue(offsetX, '14'); offsetX.dispatchEvent(new dom.window.Event('change', { bubbles: true })) })
-  await act(async () => { inputValue(offsetY, '-6'); offsetY.dispatchEvent(new dom.window.Event('change', { bubbles: true })) })
+  await commitNumber(offsetX, '14')
+  await commitNumber(offsetY, '-6')
   expect(editor.state.doc.prototype!.interactions[button.id][0].actions[0].scrollOffset).toEqual({ x: 14, y: -6 })
   const resetVideo = document.querySelector<HTMLInputElement>('input[aria-label="重置视频状态"]')!
   await act(async () => { resetVideo.click() })

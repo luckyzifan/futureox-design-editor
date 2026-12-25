@@ -1,6 +1,7 @@
 /** Authored interaction data only. Uses the editor's atomic commit/validation boundary. */
 import { current, isDraft, type Draft } from 'immer'
 import { createClip, promoteLayoutSpacingSchema, recordKeyframe, type AnimationClip, type Easing } from '../animation'
+import { isEffectivelyLocked } from '../layer-lock'
 import { hasExtendedPrototypeTriggers, PROTOTYPE_FLOW_SCHEMA, PROTOTYPE_TRIGGER_SCHEMA, uid, validatePrototypeFlows, type DesignDocument, type LocalReview } from '../model'
 import { isPrototypeTrigger, normalizePrototypeKey } from '../prototype-triggers'
 import { type Prototype, isPrototypeEasing, isSafePrototypeUrl, hasSchemaExtras, PROTOTYPE_TRANSITION_STYLES } from '../prototype'
@@ -186,7 +187,7 @@ export function validatePrototype(d:DesignDocument, value:unknown): Prototype {
           }
         }
         if(kind==='if')pending.push(...a.thenActions as unknown[],...a.elseActions as unknown[])
-        if(a.durationMs!==undefined)num(a.durationMs,'durationMs',0,1e6)
+        if(a.durationMs!==undefined)num(a.durationMs,'durationMs',0,10000)
         if(a.easingCurve!==undefined&&!isPrototypeEasing(a.easingCurve))throw new Error('Invalid prototype easing')
       }
     }
@@ -254,6 +255,7 @@ export const interactionExtensions: AutomationExtension[] = [
   }),
   tool('animation.keyframe.remove','Remove an exact-time keyframe; refuses to leave a track empty.',true,{id:S,nodeId:S,timeMs:{type:'number',minimum:0,maximum:1e6}},['id','nodeId','timeMs'],(d,p)=>{
     const c=clip(d,p.id),t=c.tracks.find(t=>t.nodeId===p.nodeId);if(!t)throw new Error('Track not found')
+    if(isEffectivelyLocked(d,t.nodeId))throw new Error('动画图层已锁定，请先解锁')
     const at=t.keyframes.findIndex(k=>k.timeMs===num(p.timeMs,'timeMs',0,c.durationMs));if(at<0)throw new Error('Keyframe not found');if(t.keyframes.length===1)throw new Error('Cannot empty a track');t.keyframes.splice(at,1);return copy(c)
   }),
   tool('review.list','Read local comments/annotations; no remote publishing.',false,{pageId:S,offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:1,maximum:100}},[],(d,p)=>{
