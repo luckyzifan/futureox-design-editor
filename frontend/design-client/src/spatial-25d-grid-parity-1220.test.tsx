@@ -178,12 +178,14 @@ describe('2.5D spatial presets, vanishing point, extrusion & GPU gradient projec
             </>,
           )
         })
-        const presetSelect = document.querySelector<HTMLSelectElement>('[data-testid="perspective-origin-preset"]')!
+        const presetSelect = document.querySelector<HTMLButtonElement>('[data-testid="perspective-origin-preset"][role="combobox"]')!
         expect(presetSelect).not.toBeNull()
-        await act(async () => {
-          presetSelect.value = '0,0'
-          presetSelect.dispatchEvent(new Event('change', { bubbles: true }))
-        })
+        await act(async () => presetSelect.click())
+        const menu = document.getElementById(presetSelect.getAttribute('aria-controls') || '')
+        expect(menu?.getAttribute('role')).toBe('listbox')
+        const option = menu!.querySelector<HTMLButtonElement>('[role="option"][data-value="0,0"]')!
+        expect(option).not.toBeNull()
+        await act(async () => option.click())
         expect(editor.authoredDocument.nodes[frame.id].spatial?.perspective?.origin).toEqual([0, 0])
 
         const handle = document.querySelector<SVGGElement>('[data-testid="spatial-vanishing-point"]')!
