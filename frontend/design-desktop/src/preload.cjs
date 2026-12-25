@@ -697,6 +697,9 @@ contextBridge.exposeInMainWorld(
     }),
     nativeRender: Object.freeze({
       load: (value) => ipcRenderer.invoke('native-render:load', value),
+      patch: (patchJson) => ipcRenderer.invoke('native-render:patch', patchJson),
+      applyInteractionTransforms: (transforms) =>
+        ipcRenderer.invoke('native-render:interaction-transforms', transforms),
       frame: (options, pan, intent, transport) =>
         transport === undefined
           ? ipcRenderer.invoke('native-render:frame', options, pan, intent)

@@ -611,6 +611,34 @@ export class NativeRenderProcess {
     return { width: msg.width, height: msg.height, rgba: msg.rgba, stats: msg.stats, ...(this.protocol === 'frb1' ? { encoding: 'rgba8' } : {}) }
   }
 
+  async patch(patchJson) {
+    if (this.closed) throw new Error('Native render bridge closed')
+    if (typeof patchJson !== 'string' || !patchJson) throw new Error('Invalid document patch')
+    const totalBytes = Buffer.byteLength(patchJson, 'utf8')
+    if (totalBytes > this.maxDocumentBytes) {
+      throw new NativeRenderBridgeError(
+        'NATIVE_RENDER_TOO_LARGE',
+        `NATIVE_RENDER_TOO_LARGE: patch (${totalBytes} bytes) exceeds ${this.maxDocumentBytes} byte limit`,
+      )
+    }
+    const msg = await this.request('patched', { cmd: 'patch', patch: patchJson })
+    return {
+      full: Boolean(msg.full),
+      bounds: msg.bounds,
+      rects: msg.rects,
+      translationOnly: msg.translationOnly,
+    }
+  }
+
+  async applyInteractionTransforms(transforms) {
+    if (this.closed) throw new Error('Native render bridge closed')
+    if (!transforms || typeof transforms !== 'object' || Array.isArray(transforms)) {
+      throw new Error('Invalid interaction transforms')
+    }
+    const msg = await this.request('interactionTransformsApplied', { cmd: 'interactionTransforms', transforms })
+    return { retained: Boolean(msg.retained) }
+  }
+
   async stats() {
     const msg = await this.request('stats', { cmd: 'stats' })
     return msg.stats || {}
@@ -814,6 +842,18 @@ export function registerNativeRender(ipcMain, options) {
     if (typeof documentJson !== 'string' || !documentJson) throw new Error('Invalid document')
     await session().load(documentJson)
     return {}
+  })
+  handle('patch', async (_event, patchJson) => {
+    if (typeof patchJson !== 'string' || !patchJson) throw new Error('Invalid document patch')
+    const result = await session().patch(patchJson)
+    return result && typeof result === 'object' ? result : {}
+  })
+  handle('interaction-transforms', async (_event, transforms) => {
+    if (!transforms || typeof transforms !== 'object' || Array.isArray(transforms)) {
+      throw new Error('Invalid interaction transforms')
+    }
+    const result = await session().applyInteractionTransforms(transforms)
+    return { retained: Boolean(result?.retained) }
   })
   handle('shared-texture-receiver', async (event, ready) => {
     if (typeof ready !== 'boolean') throw new Error('Invalid native render receiver state')
