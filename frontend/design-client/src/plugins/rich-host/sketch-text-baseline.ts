@@ -157,6 +157,32 @@ function assertEditableText(document: DesignDocument, id: string): DesignNode {
   return node
 }
 
+// Map one or more single ASCII-space insertions between unchanged, non-space
+// graphemes. The inserted space belongs to the following style run (or default
+// style if none), matching the editor right-biased insertion contract. Existing graphemes, run ordering, and font-source indices
+// remain intact. Other count-changing edits retain the fail-closed behavior.
+function mapInsertedSpaces(before: string, after: string, old: number[], next: number[]): Map<number, number> | null {
+  if (next.length <= old.length) return null
+  const offsets = new Map<number, number>([[0, 0]])
+  let j = 0
+  for (let i = 0; i + 1 < old.length; i++) {
+    const glyph = before.slice(old[i], old[i + 1])
+    if (j + 1 >= next.length) return null
+    let current = after.slice(next[j], next[j + 1])
+    if (current !== glyph) {
+      const prior = i ? before.slice(old[i - 1], old[i]) : ''
+      if (!i || current !== ' ' || /\s/u.test(prior) || /\s/u.test(glyph) || j + 2 >= next.length)
+        return null
+      j++
+      current = after.slice(next[j], next[j + 1])
+      if (current !== glyph) return null
+    }
+    j++
+    offsets.set(old[i + 1], next[j])
+  }
+  return j === next.length - 1 ? offsets : null
+}
+
 export function handleSketchTextBaselineHostOp(
   op: string,
   body: Record<string, unknown>,
@@ -186,8 +212,10 @@ export function handleSketchTextBaselineHostOp(
     const draft = structuredClone(node)
     if (draft.textRuns?.length && value.length) {
       const old = graphemeBoundaries(node.text), next = graphemeBoundaries(value)
-      if (old.length !== next.length) throw new PluginApiError('unsupported_api', 'Cannot safely map rich text styles when grapheme count changes')
-      const offsets = new Map(old.map((offset, i) => [offset, next[i]]))
+      const offsets = old.length === next.length
+        ? new Map(old.map((offset, i) => [offset, next[i]]))
+        : mapInsertedSpaces(node.text, value, old, next)
+      if (!offsets) throw new PluginApiError('unsupported_api', 'Cannot safely map rich text styles when grapheme count changes')
       for (const run of draft.textRuns) {
         const start = offsets.get(run.start), end = offsets.get(run.end)
         if (start === undefined || end === undefined) throw new PluginApiError('invalid_value', 'Rich text run is not aligned to graphemes')
