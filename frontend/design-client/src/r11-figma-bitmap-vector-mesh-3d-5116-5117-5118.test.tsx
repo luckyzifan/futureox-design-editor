@@ -927,13 +927,14 @@ describe('#5118 Individual Strokes, Mesh Gradient & 3D Spatial', () => {
       renderPanel()
     })
 
-    const select = host.querySelector<HTMLSelectElement>('select[aria-label="四边描边"]')!
-    expect(select.value).toBe('custom')
+    const select = host.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="四边描边"]')
+    expect(select).not.toBeNull()
+    expect(select!.dataset.value).toBe('custom')
 
-    await act(async () => {
-      select.value = 'bottom'
-      select.dispatchEvent(new Event('change', { bubbles: true }))
-    })
+    await act(async () => { select!.click() })
+    const bottom = document.body.querySelector<HTMLButtonElement>('[role="listbox"][aria-label="四边描边"] [role="option"][data-value="bottom"]')
+    expect(bottom).not.toBeNull()
+    await act(async () => { bottom!.click() })
 
     const updated = editor.state.doc.nodes[rect.id]
     expect(updated.bindings?.['strokeWeights.0']).toBeUndefined()
@@ -946,8 +947,9 @@ describe('#5118 Individual Strokes, Mesh Gradient & 3D Spatial', () => {
     await act(async () => {
       renderPanel()
     })
-    const reselected = host.querySelector<HTMLSelectElement>('select[aria-label="四边描边"]')!
-    expect(reselected.value).toBe('bottom')
+    const reselected = host.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="四边描边"]')
+    expect(reselected).not.toBeNull()
+    expect(reselected!.dataset.value).toBe('bottom')
   })
 
   test('5118.2a: switching from solid to Mesh Gradient in .property-color-popover activates canvas handles and keeps mesh popover open', async () => {
