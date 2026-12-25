@@ -91,9 +91,12 @@ function classify(doc: DesignDocument, pageId: string, node: DesignNode, setting
     const target = (node.kind === 'slice' || !rowOpts.contentsOnly || rowOpts.useAbsoluteBounds)
       ? layerExportTarget(doc, pageId, node, index, figmaMode)
       : layerPresetTarget(doc, node, setting, figmaMode)
-    const bounds = rasterExportBounds(doc, pageId, target, encoded, sessionScenes)
-    const scale = sketchExportScale(size, bounds)
+    const baseBounds = rasterExportBounds(doc, pageId, target, encoded, sessionScenes)
+    const scale = sketchExportScale(size, baseBounds)
     if (!Number.isFinite(scale) || scale < 0.001 || scale > 128) throw new Error('导出倍率必须在 0.001–128 之间')
+    const bounds = RASTER.has(encoded) && scale !== 1
+      ? rasterExportBounds(doc, pageId, target, encoded, sessionScenes, scale)
+      : baseBounds
     const raster = RASTER.has(encoded) ? kernelExportPlan(bounds, scale) : undefined
     const pixelCount = raster ? raster.width * raster.height : 0
     if (!Number.isFinite(pixelCount) || pixelCount < 0) throw new Error('导出尺寸无效')

@@ -155,6 +155,30 @@ fn is_figma_export_document(doc: &crate::scene::Document, request: &RegionReques
     }
 }
 
+fn is_sketch_export_document(doc: &crate::scene::Document) -> bool {
+    if doc.color_management.is_some()
+        || doc.raster_profile.unwrap_or(RasterProfile::Analytic) != RasterProfile::Analytic
+    {
+        return false;
+    }
+    let Some(system) = doc.design_system.as_ref() else {
+        return false;
+    };
+    if system
+        .sketch_containers
+        .get("figDocument")
+        .and_then(|v| v.get("source"))
+        .and_then(serde_json::Value::as_str)
+        == Some("figma")
+    {
+        return false;
+    }
+    system
+        .sketch_containers
+        .keys()
+        .any(|key| key != "nodeMetadata" && key != "figDocument")
+}
+
 // Encoding options are orthogonal to raster planning and scene projection.
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -172,6 +196,11 @@ struct ImageRegion {
     /// stays transparent). Used for Figma slice exports (#2770).
     #[serde(default)]
     include_page_background: bool,
+    /// When Some(true), preserve clipping ancestor frames as clip-only shells
+    /// during selection isolation (#6732). When None, Sketch archives preserve
+    /// ancestor clips while plain/Figma documents keep unclipped isolation.
+    #[serde(default)]
+    clip_ancestors: Option<bool>,
     #[serde(flatten)]
     region: RegionRequest,
 }
@@ -305,6 +334,7 @@ impl Engine {
                 &request.region,
                 request.bit_depth,
                 request.include_page_background,
+                request.clip_ancestors,
             )?;
             if request.trim_transparent_pixels {
                 trim::transparent_edges(bytes)?
@@ -318,7 +348,7 @@ impl Engine {
     /// Standalone CPU PNG export, without editor, browser or platform state.
     /// Selection changes are temporary and restored even on a rendering error.
     pub fn render_region_png(&mut self, request: &RegionRequest) -> Result<Vec<u8>, String> {
-        self.render_region_png_with_options(request, None, false)
+        self.render_region_png_with_options(request, None, false, None)
     }
 
     pub(crate) fn render_region_png_with_depth(
@@ -326,7 +356,7 @@ impl Engine {
         request: &RegionRequest,
         bit_depth: Option<u8>,
     ) -> Result<Vec<u8>, String> {
-        self.render_region_png_with_options(request, bit_depth, false)
+        self.render_region_png_with_options(request, bit_depth, false, None)
     }
 
     pub(crate) fn render_region_png_with_options(
@@ -334,6 +364,7 @@ impl Engine {
         request: &RegionRequest,
         bit_depth: Option<u8>,
         include_page_background: bool,
+        clip_ancestors: Option<bool>,
     ) -> Result<Vec<u8>, String> {
         let plan = region_plan(request.bounds, request.scale)?;
         let pixel_dims = png_pixel_dims(request.scale);
@@ -414,14 +445,21 @@ impl Engine {
                     }
                 }
             }
+            let clip_ancestors = clip_ancestors.unwrap_or_else(|| {
+                self.authored_document()
+                    .unwrap_or(doc)
+                    .pipe_sketch_export_document()
+            });
             let mut selection = RegionSelection {
                 doc,
                 selected,
                 selected_subtrees: Default::default(),
                 mask_groups,
+                clip_ancestors,
                 found: BTreeSet::new(),
                 group_children: Vec::new(),
                 local_transforms: Vec::new(),
+                clip_shells: Vec::new(),
             };
             let mut roots = Vec::new();
             for id in &doc.pages[page_index].children {
@@ -432,12 +470,17 @@ impl Engine {
                     "Export selection contains hidden nodes or nodes outside this page".into(),
                 );
             }
-            Some((roots, selection.group_children, selection.local_transforms))
+            Some((
+                roots,
+                selection.group_children,
+                selection.local_transforms,
+                selection.clip_shells,
+            ))
         } else {
             None
         };
         let mut restore = None;
-        if let Some((roots, groups, local_transforms)) = roots {
+        if let Some((roots, groups, local_transforms, clip_shells)) = roots {
             let doc = self.doc.as_mut().expect("document checked");
             let children = std::mem::replace(
                 &mut doc.pages[page_index].children,
@@ -458,7 +501,22 @@ impl Engine {
                     (id, std::mem::replace(&mut node.children, children))
                 })
                 .collect();
-            restore = Some((children, transforms, groups));
+            let shells: Vec<_> = clip_shells
+                .into_iter()
+                .map(|id| {
+                    let node = doc.nodes.get_mut(&id).expect("clip shell checked");
+                    ClipShellRestore {
+                        id,
+                        fills: std::mem::take(&mut node.fills),
+                        strokes: std::mem::take(&mut node.strokes),
+                        effects: std::mem::take(&mut node.effects),
+                        opacity: std::mem::replace(&mut node.opacity, 1.),
+                        blend: std::mem::replace(&mut node.blend, "pass-through".into()),
+                        sketch_fade: node.sketch_fade.take(),
+                    }
+                })
+                .collect();
+            restore = Some((children, transforms, groups, shells));
         }
         let omitted_fills = {
             let doc = self.doc.as_mut().expect("document checked");
@@ -587,7 +645,7 @@ impl Engine {
                     .fills = fills;
             }
         }
-        if let Some((children, transforms, groups)) = restore {
+        if let Some((children, transforms, groups, shells)) = restore {
             let doc = self.doc.as_mut().expect("render preserves document");
             doc.pages[page_index].children = children;
             for (id, children) in groups {
@@ -602,9 +660,41 @@ impl Engine {
                     .expect("render preserves nodes")
                     .transform = transform;
             }
+            for shell in shells {
+                let node = doc
+                    .nodes
+                    .get_mut(&shell.id)
+                    .expect("render preserves clip shell");
+                node.fills = shell.fills;
+                node.strokes = shell.strokes;
+                node.effects = shell.effects;
+                node.opacity = shell.opacity;
+                node.blend = shell.blend;
+                node.sketch_fade = shell.sketch_fade;
+            }
         }
         result
     }
+}
+
+trait SketchExportDocExt {
+    fn pipe_sketch_export_document(&self) -> bool;
+}
+
+impl SketchExportDocExt for crate::scene::Document {
+    fn pipe_sketch_export_document(&self) -> bool {
+        is_sketch_export_document(self)
+    }
+}
+
+struct ClipShellRestore {
+    id: String,
+    fills: Vec<crate::scene::Paint>,
+    strokes: Vec<crate::scene::Stroke>,
+    effects: Vec<crate::scene::Effect>,
+    opacity: f64,
+    blend: String,
+    sketch_fade: Option<Box<crate::sketch_fade::Fade>>,
 }
 
 type ExportPlacement = (String, crate::math::Transform);
@@ -614,9 +704,11 @@ struct RegionSelection<'a, 'id> {
     selected: std::collections::BTreeSet<&'id str>,
     selected_subtrees: std::collections::HashMap<&'a str, bool>,
     mask_groups: std::collections::HashSet<String>,
+    clip_ancestors: bool,
     found: std::collections::BTreeSet<String>,
     group_children: Vec<(String, Vec<String>)>,
     local_transforms: Vec<ExportPlacement>,
+    clip_shells: Vec<String>,
 }
 
 impl<'a> RegionSelection<'a, '_> {
@@ -639,7 +731,7 @@ impl<'a> RegionSelection<'a, '_> {
 
     fn visit(
         &mut self,
-        id: &str,
+        id: &'a str,
         parent: crate::math::Transform,
         inside: bool,
         roots: &mut Vec<ExportPlacement>,
@@ -683,6 +775,34 @@ impl<'a> RegionSelection<'a, '_> {
                     .collect();
                 self.group_children.push((id.to_owned(), children));
                 self.local_transforms.extend(clipped);
+                roots.push((id.to_owned(), matrix));
+            }
+            return;
+        }
+        if !inside
+            && !chosen
+            && self.clip_ancestors
+            && node.clip
+            && !node.mask
+            && matches!(node.kind.as_str(), "frame" | "section")
+            && self.contains_selected(id)
+        {
+            // Keep clipping ancestor frames as clip-only shells so standalone
+            // Sketch layer exports do not leak content clipped by the parent.
+            let mut clipped = Vec::new();
+            for child in &node.children {
+                self.visit(
+                    child,
+                    crate::math::Transform::default(),
+                    false,
+                    &mut clipped,
+                );
+            }
+            if !clipped.is_empty() {
+                let children = clipped.iter().map(|(cid, _)| cid.clone()).collect();
+                self.group_children.push((id.to_owned(), children));
+                self.local_transforms.extend(clipped);
+                self.clip_shells.push(id.to_owned());
                 roots.push((id.to_owned(), matrix));
             }
             return;
@@ -2059,6 +2179,9 @@ fn write_export_tile(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod sketch_clip_and_stroke_tests;
 
 #[cfg(test)]
 mod png_depth;

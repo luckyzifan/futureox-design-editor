@@ -276,8 +276,9 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
           const target = (node.kind === 'slice' || !row.contentsOnly || row.useAbsoluteBounds)
             ? layerExportTarget(editor.state.doc, editor.state.page, node, firstIndex, figmaMode)
             : layerPresetTarget(editor.state.doc, node, setting, figmaMode)
-          const box = rasterExportBounds(editor.state.doc, editor.state.page, target, format)
-          const scale = sketchExportScale(size, box)
+          const baseBox = rasterExportBounds(editor.state.doc, editor.state.page, target, format)
+          const scale = sketchExportScale(size, baseBox)
+          const box = scale === 1 ? baseBox : rasterExportBounds(editor.state.doc, editor.state.page, target, format, undefined, scale)
           const out = layerPreviewCaptionSize(editor.state.doc, node, target, box, scale)
           const outW = out.width, outH = out.height
           const previewScale = Math.max(0.05, Math.min(scale, 240 / Math.max(1, Math.max(box.width, box.height))))
@@ -434,12 +435,13 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
         const target = (layer.kind === 'slice' || !rowOpts.contentsOnly || rowOpts.useAbsoluteBounds)
           ? layerExportTarget(request.document, request.page, layer, i, figmaMode)
           : layerPresetTarget(request.document, layer, setting, figmaMode)
-        const box = rasterExportBounds(request.document, request.page, target, format)
+        const baseBox = rasterExportBounds(request.document, request.page, target, format)
         const size = readSketchExportSize(request.document, layer, i)
         if (size.value === 0)
           throw new Error('包含仅用于 Sketch 往返的格式或零倍率设置；请改用可执行格式和正倍率')
         const isVector = format === 'svg' || format === 'eps' || format === 'pdf-vector'
-        const scale = sketchExportScale(size, box)
+        const scale = sketchExportScale(size, baseBox)
+        const box = isVector || scale === 1 ? baseBox : rasterExportBounds(request.document, request.page, target, format, undefined, scale)
         const pixels = isVector
           ? 0 : Math.ceil(box.width * scale) * Math.ceil(box.height * scale)
         return { setting, format, target, box, size, scale, pixels }

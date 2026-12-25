@@ -406,8 +406,13 @@ impl ResidentStrokes {
             {
                 Arc::new(expanded)
             } else {
-                let local = paths.pair().1.flatten(Transform::default(), flat)?;
-                Arc::new(crate::stroke::expand(&local, stroke, expansion, 0.)?)
+                Arc::new(crate::stroke::expand_path(
+                    paths.pair().1,
+                    stroke,
+                    flat,
+                    expansion,
+                    0.,
+                )?)
             }
         };
         let owner = matches!(key.geometry, Geometry::Owned(_)).then(|| paths.clone());

@@ -26,7 +26,8 @@ import { materializeRasterReferences } from './raster-assets'
 import type { ColorOutput } from './color'
 import { KernelClient } from './kernel/client'
 import { isActiveSiblingMask } from './mask-crop'
-import { clippedSiblingBounds, figmaSliceIncludesPageBackground, isSketchFrameFillIncludedInExport, layerPresetTarget, orderedSketchMask, outwardDocumentEdge, pageShowsBackgroundInExports, pdfVectorIssues, readLayerExportOptions, rotatedFrameViewport, selectionViewport, sketchGroupPngBounds, sketchSiblingClip, sketchTrimsExport, sliceExportTarget, supportsLayerRasterRegion, unsupportedMaskBlend, vectorFadeIssue, withSketchMaskCoverage, type ExportTarget } from './export-metadata'
+import { clippedSiblingBounds, figmaSliceIncludesPageBackground, isSketchFrameFillIncludedInExport, layerPresetTarget, orderedSketchMask, outwardDocumentEdge, pageShowsBackgroundInExports, pdfVectorIssues, readLayerExportOptions, rotatedFrameViewport, selectionViewport, sketchSiblingClip, sketchTrimsExport, sliceExportTarget, supportsLayerRasterRegion, unsupportedMaskBlend, vectorFadeIssue, withSketchMaskCoverage, type ExportTarget } from './export-metadata'
+import { isolateSelectionWithAncestorClips, shouldClipSketchAncestors, sketchClippedSelectionBounds, sketchScaledRasterBounds, sketchSvgSelectionBounds } from './sketch-export-bounds'
 // Keep the existing synchronous public exports; UI-only metadata callers can
 // use the light module without pulling React's SVG serializer into startup.
 export { pdfVectorIssues, sliceExportTarget, type ExportTarget } from './export-metadata'
@@ -911,11 +912,16 @@ export function targetBounds(doc: DesignDocument, pageId: string, target: Export
   return targetBoundsWithCache(visualExportDocument(doc), pageId, target, sessionScenes)
 }
 
-/** Use the PNG region for both budget checks and rendering. */
-export function rasterExportBounds(doc: DesignDocument, pageId: string, target: ExportTarget, format = 'png', sessionScenes?: ExportSceneCache): Bounds {
+/** Use the format-accurate region for both budget checks and rendering. */
+export function rasterExportBounds(doc: DesignDocument, pageId: string, target: ExportTarget, format = 'png', sessionScenes?: ExportSceneCache, scale = 1): Bounds {
   doc = visualExportDocument(doc)
   const bounds = targetBoundsWithCache(doc, pageId, target, sessionScenes)
-  return format === 'png' && !(target.kind === 'selection' && target.bounds) ? sketchGroupPngBounds(doc, target, bounds) : bounds
+  if (target.kind === 'selection' && target.bounds) return bounds
+  if (format === 'svg' || format === 'eps' || format === 'pdf-vector') {
+    const { bounds: clipped, clipped: hasClip } = sketchClippedSelectionBounds(doc, pageId, target, bounds)
+    return format === 'svg' ? sketchSvgSelectionBounds(doc, target, clipped, hasClip) : clipped
+  }
+  return sketchScaledRasterBounds(doc, pageId, target, bounds, scale)
 }
 
 /** Keep the selection isolated unless the layer preset opts into a page crop. */
@@ -1213,13 +1219,31 @@ function svgSourceFromAuthored(
   if (clip === 'complex') throw new Error('SVG 暂不能保留此图层的 Sketch 蒙版，请导出 PNG')
   if (!Number.isFinite(scale) || scale < 0.001 || scale > 128) throw new Error('导出倍率必须在 0.001–128 之间')
   if (target.kind === 'selection') {
+    const docBeforeIsolation = doc
     const selected = new Set(target.nodeIds)
-    const roots = scene(doc, pageId).filter((entry) => selected.has(entry.id) && !entry.ancestors.some((id) => selected.has(id)))
-    const page = doc.pages.find((page) => page.id === pageId)!
-    // Render the resolved subtree without reapplying inherited opacity, clips or
-    // instance overrides. Native selection PNG export uses this same isolation.
-    doc = { ...doc, pages: [{ ...page, children: roots.map((entry) => entry.id) }], nodes: { ...doc.nodes } }
-    for (const entry of roots) doc.nodes[entry.id] = { ...doc.nodes[entry.id], transform: [...entry.matrix] }
+    const clipAncestors = shouldClipSketchAncestors(doc, target)
+    let hasClipAncestors = false
+    let rootIds: string[]
+    if (clipAncestors) {
+      const clipped = sketchClippedSelectionBounds(doc, pageId, target, b)
+      if (clipped.clipped) {
+        b = clipped.bounds
+        hasClipAncestors = true
+      }
+      const isolated = isolateSelectionWithAncestorClips(doc, pageId, selected)
+      doc = isolated.doc
+      rootIds = isolated.rootIds
+      if (isolated.hasClipShells) hasClipAncestors = true
+    } else {
+      const roots = scene(doc, pageId).filter((entry) => selected.has(entry.id) && !entry.ancestors.some((id) => selected.has(id)))
+      const page = doc.pages.find((page) => page.id === pageId)
+      if (!page) throw new Error('页面不存在')
+      // Render the resolved subtree without reapplying inherited opacity, clips or
+      // instance overrides. Native selection PNG export uses this same isolation.
+      doc = { ...doc, pages: [{ ...page, children: roots.map((entry) => entry.id) }], nodes: { ...doc.nodes } }
+      for (const entry of roots) doc.nodes[entry.id] = { ...doc.nodes[entry.id], transform: [...entry.matrix] }
+      rootIds = roots.map((entry) => entry.id)
+    }
     // Subsequent spatial/path queries re-admit this as a complete document.
     // Prune unselected siblings and their dependencies, as for vector PDF.
     closeVectorExportSnapshot(doc, hasRepeats(authored), pageId)
@@ -1234,7 +1258,7 @@ function svgSourceFromAuthored(
       scale = 1
     }
     // An omitted frame fill still contributes to Sketch's SVG viewport.
-    for (const { id } of roots) {
+    for (const id of rootIds) {
       const n = doc.nodes[id]
       if (n.kind === 'frame' && (target.transparentBackground || !isSketchFrameFillIncludedInExport(doc, n)))
         doc.nodes[id] = { ...n, fills: [] }
@@ -1242,6 +1266,9 @@ function svgSourceFromAuthored(
     if (!trim && !clip && !target.bounds && target.boundsMode !== 'layer-box' && target.nodeIds.length === 1) {
       const content = unfilledSectionContentBounds(doc, pageId, target.nodeIds[0])
       if (content) b = content
+    }
+    if (!trim && !clip) {
+      b = sketchSvgSelectionBounds(docBeforeIsolation, target, b, hasClipAncestors)
     }
   } else if (target.kind === 'slice') {
     if (target.exportGroupContentsOnly && target.groupNodeId) {
@@ -1482,7 +1509,8 @@ function targetCacheKey(pageId: string, target: ExportTarget): string {
     return `slice:${pageId}:${b.x},${b.y},${b.width},${b.height}:${t}${pbg}${g}${bg}${transparent}`
   }
   const region = target.bounds ? `:${target.bounds.x},${target.bounds.y},${target.bounds.width},${target.bounds.height}` : ''
-  return `sel:${pageId}:${target.boundsMode ?? ''}:${target.nodeIds.join('\0')}${region}${transparent}`
+  const clipAnc = target.clipAncestors !== undefined ? `:clip=${target.clipAncestors ? 1 : 0}` : ''
+  return `sel:${pageId}:${target.boundsMode ?? ''}:${target.nodeIds.join('\0')}${region}${clipAnc}${transparent}`
 }
 
 /** Shared export session for multi-task batches (such as All Assets).
@@ -1506,7 +1534,8 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
       resolvedTarget: ExportTarget
       materialView: ReturnType<typeof kernelSpatialRasterDocument> | undefined
       spatialProfile: 'figma' | undefined
-      box: Bounds
+      rawBounds: Bounds
+      explicitSelectionBounds: boolean
     }
   >()
 
@@ -1619,9 +1648,8 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
         : exportDoc
       const explicitSelectionBounds = resolvedTarget.kind === 'selection' && !!resolvedTarget.bounds
       const rawBounds = pageRegion ?? targetBoundsWithCache(exportDoc, pageId, resolvedTarget, sessionScenes)
-      const box = pageRegion ? rawBounds : (isPng && !explicitSelectionBounds ? sketchGroupPngBounds(exportDoc, resolvedTarget, rawBounds) : rawBounds)
       const sliceBackdrop = resolvedTarget.kind === 'slice' && resolvedTarget.backgroundColor && !resolvedTarget.transparentBackground
-        ? withExportBackdrop(renderInput, pageId, box, resolvedTarget.backgroundColor)
+        ? withExportBackdrop(renderInput, pageId, rawBounds, resolvedTarget.backgroundColor)
         : undefined
       resolved = {
         exportDoc,
@@ -1631,20 +1659,24 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
           : resolvedTarget,
         materialView,
         spatialProfile,
-        box,
+        rawBounds,
+        explicitSelectionBounds,
       }
       if (cacheKey) rasterTargetCache.set(cacheKey, resolved)
     }
-    const { exportDoc, renderInput, resolvedTarget, materialView, spatialProfile, box } = resolved
+    const { exportDoc, renderInput, resolvedTarget, materialView, spatialProfile, rawBounds, explicitSelectionBounds } = resolved
     const sliceNodeIds = resolvedTarget.kind === 'slice' && resolvedTarget.exportGroupContentsOnly && resolvedTarget.groupNodeId
       ? resolvedTarget.groupNodeId.split('\0').filter(Boolean)
       : undefined
-    const plans = scales.map((scale) => {
+    const scaleBoxes = scales.map((scale) => {
       if (!Number.isFinite(scale) || scale < 0.001 || scale > 128)
         throw new Error('导出倍率必须在 0.001–128 之间')
-      return kernelExportPlan(box, scale)
+      const scaleBox = pageRegion || explicitSelectionBounds
+        ? rawBounds
+        : sketchScaledRasterBounds(exportDoc, pageId, resolvedTarget, rawBounds, scale)
+      return { box: scaleBox, plan: kernelExportPlan(scaleBox, scale) }
     })
-    if (plans.reduce((pixels, plan) => pixels + plan.width * plan.height, 0) > MAX_RASTER_BATCH_PIXELS)
+    if (scaleBoxes.reduce((pixels, entry) => pixels + entry.plan.width * entry.plan.height, 0) > MAX_RASTER_BATCH_PIXELS)
       throw new Error(`批量导出总尺寸超过 ${MAX_RASTER_BATCH_PIXELS} 像素，请拆分批次`)
     // Read the authored policy before repeat or material projection can
     // remove the selected ID. Composite selections keep their full bounds.
@@ -1672,7 +1704,7 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
     const assets: RasterExportAsset[] = []
     for (const [index, scale] of scales.entries()) {
       assertActive()
-      const plan = plans[index]
+      const { box: scaleBox, plan } = scaleBoxes[index]
       const isAvif = format === 'avif'
       const result = await client.render(
         renderInput,
@@ -1680,10 +1712,13 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
           pageId,
           ...plan,
           exportRegion: {
-            bounds: box,
+            bounds: scaleBox,
             scale,
             ...(trim ? { trimTransparentPixels: true, fitTrimmed } : {}),
             ...(includePageBackground ? { includePageBackground: true } : {}),
+            ...(resolvedTarget.kind === 'selection' && resolvedTarget.clipAncestors !== undefined
+              ? { clipAncestors: resolvedTarget.clipAncestors }
+              : {}),
             nodeIds: !materialView && resolvedTarget.kind === 'selection' ? resolvedTarget.nodeIds : sliceNodeIds,
             ...(isPng && requestedDepth ? { bitDepth: requestedDepth } : {}),
           },

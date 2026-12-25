@@ -1102,14 +1102,13 @@ pub fn stroke_geometry(json: &str) -> Result<String, String> {
     let n: scene::Node = serde_json::from_str(json).map_err(|e| e.to_string())?;
     n.validate_strokes()?;
     let path = n.stroke_profile_path()?;
-    let cs = path.flatten(math::Transform::default(), 0.01)?;
     let result = n
         .strokes
         .iter()
         .map(|s| {
             let expanded = match individual_stroke::expand_node_stroke(&n, s, 0.01, 0.)? {
                 Some(band) => band,
-                None => stroke::expand(&cs, s, 0.01, 0.)?,
+                None => stroke::expand_path(&path, s, 0.01, 0.01, 0.)?,
             };
             Ok(expanded.into_iter().map(|c| c.points).collect::<Vec<_>>())
         })

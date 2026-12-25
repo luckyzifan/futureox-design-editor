@@ -2,6 +2,8 @@ use crate::{
     math::Point,
     path::{Contour, area},
 };
+mod curve_tangents;
+pub(crate) use curve_tangents::{expand_path, expand_path_clipped_to_fill, expand_path_split_open};
 mod markers;
 pub use markers::{Marker, has_markers};
 mod profile;

@@ -204,6 +204,11 @@ const ENTRIES: readonly RefusalEntry[] = [
     en: () => 'Cannot export Sketch: this layer’s vector geometry or curve data cannot be written losslessly to Sketch. Keep the native .fd document.',
   },
   {
+    match: /Sketch export layer nesting exceeds the maximum depth of (\d+) on layer `([^`]+)`/,
+    zh: (m, c) => `无法导出 Sketch：图层 ${c.layer(m[2])} 所在层级嵌套超过 ${m[1]} 层上限。请保留 .fd 原生文件，或减少嵌套层级后再导出。`,
+    en: (m, c) => `Cannot export Sketch: layer ${c.layer(m[2])} exceeds the maximum nesting depth of ${m[1]}. Keep the native .fd file, or flatten the layer nesting before exporting.`,
+  },
+  {
     match: /Sketch 烘焙导出 处理超过 (\d+) 秒预算|Sketch (?:烘焙|保留外观)?导出 处理超过 (\d+) 秒预算/,
     zh: m => `无法导出 Sketch：生成时间超过 ${m[1] ?? m[2]} 秒预算，已停止。请拆分文档或页面后重试。`,
     en: m => `Cannot export Sketch: generation exceeded the ${m[1] ?? m[2]}-second budget and was stopped. Split the document or page and try again.`,
@@ -252,7 +257,7 @@ export type SketchExportRefusalCode =
   | 'prototype-variable-missing' | 'prototype-variable-swatch-alias'
   | 'prototype-variable-mode-missing' | 'prototype-variable-collection-missing'
   | 'font-resource-limit' | 'font-resource-malformed' | 'edited-image-appearance'
-  | 'preserve-appearance-limit' | 'readable-edit' | 'unknown'
+  | 'preserve-appearance-limit' | 'readable-edit' | 'layer-nesting-limit' | 'unknown'
 
 /** Stable structured refusal code emitted by the kernel (`[sketch-refusal:<code>]`). */
 export function sketchExportRefusalCode(error: unknown): SketchExportRefusalCode | undefined {
