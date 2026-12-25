@@ -352,7 +352,7 @@ test('#2689-4: placeSketchTemplate preserves rotation, avoids off-screen y=9999,
       <GraphicTemplatePanel editor={editor!} />
     </>,
   ))
-  expect(document.querySelector('select.sketch-template-library')).toBeNull()
+  expect(document.querySelector('.sketch-template-library button[role="combobox"]')).toBeNull()
 
   // Install library while panels are open: useSyncExternalStore updates the open panel live!
   await act(async () => {
@@ -361,8 +361,12 @@ test('#2689-4: placeSketchTemplate preserves rotation, avoids off-screen y=9999,
     })
     expect(res.status).toBe('committed')
   })
-  const selects = [...document.querySelectorAll<HTMLSelectElement>('select.sketch-template-library')]
+  const selects = [...document.querySelectorAll<HTMLButtonElement>('.sketch-template-library button[role="combobox"]')]
   expect(selects.length).toBeGreaterThanOrEqual(1)
+  await act(async () => selects[0].click())
+  const option = [...document.querySelectorAll<HTMLButtonElement>('[role="listbox"] [role="option"]')].find(item => item.textContent?.includes('TemplateLib'))
+  expect(option).toBeTruthy()
+  await act(async () => option!.click())
   expect(selects[0].textContent).toContain('TemplateLib')
 
   const beforeTemplates = sketchTemplates(editor.authoredDocument, false)
