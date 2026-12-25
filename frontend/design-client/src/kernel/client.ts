@@ -21,6 +21,7 @@ import { NavigationJournal, validateNavigationJournalOptions } from './navigatio
 import { recordRenderDiagnostic, renderBudgetDiagnostic, renderErrorWithBudget } from './render-diagnostics'
 import type { RasterTile } from './tile-cache'
 import type { DesignDocument } from '../model'
+import { pagedDocument, projectedIds, projectedNode } from '../immutable-document'
 import { serializeDocumentJson } from '../document-compact-json'
 import type { BackendPreference } from './gpu/types'
 import type { TextureAttribution } from './gpu/resource-ledger'
@@ -79,7 +80,7 @@ function figmaExportPngProfile(
     | Record<string, { bindings?: Record<string, string> }>
     | undefined
   const hasSketchBinding = (id: string) => {
-    const node = document.nodes[id]
+    const node = projectedNode(document, id)
     if (!node) return false
     return (
       Object.keys(node.bindings ?? {}).some((key) => key.startsWith('sketch')) ||
@@ -97,7 +98,7 @@ function figmaExportPngProfile(
     if (seen.has(id)) continue
     seen.add(id)
     if (hasSketchBinding(id)) return undefined
-    const node = document.nodes[id]
+    const node = projectedNode(document, id)
     if (node) pending.push(...node.children)
   }
   return 'figma'
@@ -595,6 +596,21 @@ function allOwnKeys(value: object, predicate: (key: string) => boolean): boolean
   for (const key in value) if (Object.hasOwn(value, key) && !predicate(key)) return false
   return true
 }
+function hasFewerDocumentNodes(document: DesignDocument, limit: number): boolean {
+  if (pagedDocument(document)) return projectedIds(document).length < limit
+  return hasFewerOwnKeys(document.nodes, limit)
+}
+function hasAnyDocumentNode(document: DesignDocument): boolean {
+  if (pagedDocument(document)) return projectedIds(document).length > 0
+  return hasAnyOwnKey(document.nodes)
+}
+function allDocumentNodeIds(document: DesignDocument, predicate: (key: string) => boolean): boolean {
+  if (pagedDocument(document)) {
+    for (const id of projectedIds(document)) if (!predicate(id)) return false
+    return true
+  }
+  return allOwnKeys(document.nodes, predicate)
+}
 function serializeDocumentForWorker(
   document: DesignDocument,
   serializer?: (value: unknown) => Promise<string>,
@@ -603,7 +619,7 @@ function serializeDocumentForWorker(
   if (prepared !== undefined) return prepared
   if (
     serializer &&
-    hasFewerOwnKeys(document.nodes, NATIVE_SERIALIZER_MAX_NODES) &&
+    hasFewerDocumentNodes(document, NATIVE_SERIALIZER_MAX_NODES) &&
     (!document.fonts || Object.keys(document.fonts).length === 0)
   ) {
     return serializer(document)
@@ -1465,9 +1481,9 @@ export class KernelClient {
             // Full synchronization establishes actual native source authority
             // once; any partial edit/append keeps the incremental path.
             const completeNativeWorkset = !!nativeSerializer && !interaction && Object.hasOwn(transition.patch.fields, 'pages') &&
-              hasAnyOwnKey(document.nodes) &&
-              allOwnKeys(snapshot.nodes, id => Object.hasOwn(transition.patch.nodes, id)) &&
-              allOwnKeys(document.nodes, id => !!transition.patch.nodes[id])
+              hasAnyDocumentNode(document) &&
+              allDocumentNodeIds(snapshot, id => Object.hasOwn(transition.patch.nodes, id)) &&
+              allDocumentNodeIds(document, id => !!transition.patch.nodes[id])
             if (completeNativeWorkset) {
               const encoded = encode()
               serialized = typeof encoded === 'string' ? encoded : await encoded

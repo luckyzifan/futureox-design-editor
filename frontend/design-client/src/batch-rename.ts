@@ -100,6 +100,8 @@ type RegexAtom =
 type RegexFrame = {
   quantified: boolean
   alternation: boolean
+  hasAtom: boolean
+  zeroWidth: boolean
   last: { atom: RegexAtom; quantified: boolean } | null
 }
 
@@ -129,6 +131,7 @@ function regexAtomsOverlap(a: RegexAtom, b: RegexAtom) {
 
 function pushRegexAtom(frame: RegexFrame, atom: RegexAtom, quantified: boolean) {
   if (quantified && frame.last?.quantified && regexAtomsOverlap(frame.last.atom, atom)) return false
+  frame.hasAtom = true
   frame.last = { atom, quantified }
   if (quantified) frame.quantified = true
   return true
@@ -152,7 +155,7 @@ export function safeRegex(pattern: string) {
   // adjacent overlapping quantified atoms at every nesting depth including
   // the top level (`a+a+`, `.*.*`, `\w+\w+`). A single linear scan tracks the
   // last atom per group so a keystroke cannot trigger exponential backtracking.
-  const root: RegexFrame = { quantified: false, alternation: false, last: null }
+  const root: RegexFrame = { quantified: false, alternation: false, hasAtom: false, zeroWidth: false, last: null }
   const frames: RegexFrame[] = [root]
   const current = () => frames[frames.length - 1]
   let at = 0
@@ -179,10 +182,8 @@ export function safeRegex(pattern: string) {
           ? { kind: 'predicate', predicate: escaped }
           : { kind: 'unknown' }
       } else if (escaped === 'k' && pattern[next + 1] === '<') {
-        const close = pattern.indexOf('>', next + 2)
-        if (close < 0) return false
-        next = close + 1
-        atom = { kind: 'unknown' }
+        // Reject named backreferences (`\k<name>`), matching numbered backreference rejection.
+        return false
       } else if (escaped === 'x' && /^[0-9a-fA-F]{2}$/.test(pattern.slice(next + 1, next + 3))) {
         next += 3
         atom = { kind: 'unknown' }
@@ -240,17 +241,19 @@ export function safeRegex(pattern: string) {
     }
     if (char === '(') {
       let next = at + 1
+      let zeroWidth = false
       if (pattern[next] === '?') {
         if (pattern[next + 1] === '<') {
           const close = pattern.indexOf('>', next + 2)
           if (close < 0) return false
           next = close + 1
         } else {
+          if (pattern[next + 1] === '=' || pattern[next + 1] === '!') zeroWidth = true
           next += 2
         }
       }
       if (next > pattern.length) return false
-      frames.push({ quantified: false, alternation: false, last: null })
+      frames.push({ quantified: false, alternation: false, hasAtom: false, zeroWidth, last: null })
       at = next
       continue
     }
@@ -259,12 +262,18 @@ export function safeRegex(pattern: string) {
       const frame = frames.pop()
       if (!frame) return false
       const quantifier = readQuantifiedAtom(pattern, at + 1)
-      if (quantifier.quantified && (frame.quantified || frame.alternation)) return false
+      if (quantifier.quantified && (frame.quantified || frame.alternation || frame.zeroWidth || !frame.hasAtom)) return false
       const parent = frames[frames.length - 1]
-      if (!pushRegexAtom(parent, { kind: 'unknown' }, quantifier.quantified || frame.quantified)) return false
-      // A nested group marks its parent as already complex, preserving the
-      // original rejection of `((a+))+` at any nesting depth.
-      parent.quantified = true
+      // An empty group `(?:)` or zero-width lookahead `(?=a)` must not wipe out
+      // `parent.last`, otherwise `a+(?:)a+` bypasses adjacent quantifier checks.
+      if (!frame.zeroWidth && frame.hasAtom) {
+        if (!pushRegexAtom(parent, { kind: 'unknown' }, quantifier.quantified || frame.quantified)) return false
+        // A nested group marks its parent as already complex, preserving the
+        // original rejection of `((a+))+` at any nesting depth.
+        parent.quantified = true
+      } else if (frame.quantified) {
+        parent.quantified = true
+      }
       at = quantifier.next
       continue
     }
@@ -282,7 +291,8 @@ export function safeRegex(pattern: string) {
     if (char === '*' || char === '+' || char === '?') return false
     if (char === '{' && regexQuantifierEnd(pattern, at) !== null) return false
     const quantifier = readQuantifiedAtom(pattern, at + 1)
-    if (!pushRegexAtom(current(), { kind: 'literal', char }, quantifier.quantified)) return false
+    const atom: RegexAtom = char === '.' ? { kind: 'any' } : { kind: 'literal', char }
+    if (!pushRegexAtom(current(), atom, quantifier.quantified)) return false
     at = quantifier.next
   }
   return frames.length === 1

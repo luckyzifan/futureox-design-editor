@@ -1,5 +1,6 @@
 import type { DesignDocument } from './model'
 import { allParents, worldMatrix } from './geometry'
+import { hasSharedRoster, pagedDocument, projectedChanges, projectedIds, projectedNode } from './immutable-document'
 import { imageAdjustActive } from './kernel/gpu/image-adjust'
 
 /** Canvas's support result belongs to one immutable published document/page. */
@@ -16,7 +17,7 @@ export function supportsEditPreview(doc: DesignDocument, pageId?: string): boole
   const nodes: DesignDocument['nodes'][string][] = []
   const seen = new Set<string>()
   const visit = (id: string) => {
-    const n = doc.nodes[id]
+    const n = projectedNode(doc, id)
     if (!n?.visible || seen.has(id)) return
     seen.add(id); nodes.push(n); n.children.forEach(visit)
   }
@@ -46,11 +47,11 @@ export function retainedSvgMove(document: DesignDocument, pageId: string, ids: r
   const supported = support?.document === document && support.pageId === pageId
     ? support.supported : supportsEditPreview(document, pageId)
   if (!supported) return null
-  const id = ids[0], root = document.nodes[id]
+  const id = ids[0], root = projectedNode(document, id)
   if (!root?.visible || root.mask || root.kind === 'slice') return null
   const parents = allParents(document)
   for (let at: string | undefined = id; at && at !== pageId; at = parents.get(at)) {
-    const n = document.nodes[at]
+    const n = projectedNode(document, at)
     if (!n || n.booleanOperation || n.instance || n.instanceOrigin || n.component || n.componentSet ||
       (n.layout && n.layout.mode !== 'none') || Object.keys(n.bindings || {}).length || Object.keys(n.variableModes || {}).length) return null
   }
@@ -59,7 +60,7 @@ export function retainedSvgMove(document: DesignDocument, pageId: string, ids: r
   // definition and follow it automatically (Scene keeps that capture source).
   const pending = [id], seen = new Set<string>()
   while (pending.length) {
-    const at = pending.pop()!, n = document.nodes[at]
+    const at = pending.pop()!, n = projectedNode(document, at)
     if (!n?.visible || seen.has(at)) continue
     seen.add(at)
     if (n.effects.some(e => e.visible && ['background-blur', 'glass'].includes(e.kind))) return null
@@ -71,24 +72,24 @@ export function retainedSvgMove(document: DesignDocument, pageId: string, ids: r
 
 export function movePreviewPlan(document: DesignDocument, pageId: string, ids: readonly string[]) {
   if (ids.length !== 1) return null
-  const id = ids[0], root = document.nodes[id], page = document.pages.find(p => p.id === pageId)
+  const id = ids[0], root = projectedNode(document, id), page = document.pages.find(p => p.id === pageId)
   if (!root || !page || root.mask || !root.visible || !['normal', 'pass-through'].includes(root.blend)) return null
   const parents = allParents(document)
   // A separated topmost subtree cannot cover siblings that should be above it.
   // Ancestor clips/effects/opacity and backdrop-dependent subtrees stay on the
   // full live scene; their compositing cannot be split into independent layers.
   for (let at = id; at !== pageId;) {
-    const parentId = parents.get(at), parent = document.nodes[parentId || '']
+    const parentId = parents.get(at), parent = parentId ? projectedNode(document, parentId) : undefined
     const siblings = parent?.children || page.children
-    if ([...siblings].reverse().find(child => document.nodes[child]?.visible) !== at) return null
+    if ([...siblings].reverse().find(child => projectedNode(document, child)?.visible) !== at) return null
     if (!parentId) return null
-    if (parent && (parent.clip || parent.mask || parent.booleanOperation || parent.children.some(child => document.nodes[child]?.visible && document.nodes[child]?.mask) || parent.opacity !== 1 || parent.effects.some(e => e.visible) ||
+    if (parent && (parent.clip || parent.mask || parent.booleanOperation || parent.children.some(child => projectedNode(document, child)?.visible && projectedNode(document, child)?.mask) || parent.opacity !== 1 || parent.effects.some(e => e.visible) ||
       !['normal', 'pass-through'].includes(parent.blend))) return null
     at = parentId
   }
   const subtree: DesignDocument['nodes'] = {}
   const collect = (child: string): boolean => {
-    const n = document.nodes[child]
+    const n = projectedNode(document, child)
     if (!['normal', 'pass-through'].includes(n.blend) || [...n.fills, ...n.strokes.map(s => s.paint)].some(p => p.visible && p.blend !== 'normal')) return false
     if (n.effects.some(e => e.visible && ['background-blur', 'glass'].includes(e.kind))) return false
     subtree[child] = n
@@ -109,14 +110,32 @@ export function movePreviewPlan(document: DesignDocument, pageId: string, ids: r
 
 export function movePreviewOffset(plan: NonNullable<ReturnType<typeof movePreviewPlan>>, document: DesignDocument) {
   const source = plan.source, id = plan.id
-  if (document.pages !== source.pages || document.fonts !== source.fonts || document.designSystem !== source.designSystem ||
-    Object.keys(document.nodes).length !== Object.keys(source.nodes).length) return null
-  for (const [key, node] of Object.entries(document.nodes)) {
-    if (node === source.nodes[key]) continue
-    if (key !== id || !source.nodes[key]) return null
-    const old = source.nodes[key]
-    if (Object.keys(node).some(k => k !== 'transform' && node[k as keyof typeof node] !== old[k as keyof typeof old])) return null
-    if (node.transform.slice(0, 4).some((v, i) => v !== old.transform[i])) return null
+  if (document.pages !== source.pages || document.fonts !== source.fonts || document.designSystem !== source.designSystem) return null
+  const verifyOnlyTranslated = (key: string) => {
+    if (key !== id) return false
+    const old = projectedNode(source, key), node = projectedNode(document, key)
+    if (!old || !node) return false
+    if (Object.keys(node).some(k => k !== 'transform' && node[k as keyof typeof node] !== old[k as keyof typeof old])) return false
+    if (node.transform.slice(0, 4).some((v, i) => v !== old.transform[i])) return false
+    return true
+  }
+  if (hasSharedRoster(source, document)) {
+    const changed = projectedChanges(source, document)
+    if (!changed) return null
+    for (const key of changed) if (!verifyOnlyTranslated(key)) return null
+  } else if (pagedDocument(document) || pagedDocument(source)) {
+    const docIds = projectedIds(document), srcIds = projectedIds(source)
+    if (docIds.length !== srcIds.length) return null
+    for (const key of docIds) {
+      if (projectedNode(document, key) === projectedNode(source, key)) continue
+      if (!verifyOnlyTranslated(key)) return null
+    }
+  } else {
+    if (Object.keys(document.nodes).length !== Object.keys(source.nodes).length) return null
+    for (const [key, node] of Object.entries(document.nodes)) {
+      if (node === source.nodes[key]) continue
+      if (!verifyOnlyTranslated(key)) return null
+    }
   }
   const matrix = worldMatrix(document, id)
   return { x: matrix[4] - plan.matrix[4], y: matrix[5] - plan.matrix[5] }
