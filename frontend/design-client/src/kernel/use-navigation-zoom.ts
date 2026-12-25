@@ -17,7 +17,7 @@ export function useNavigationZoom(view: CanvasCamera, identity: string, enabled:
   enabled = enabled && visible
   const state = useLazyRef(() => new NavigationZoom(view, { includeTranslation, sampleOnFrame, adaptiveQuiet, settleAtMaximumZoom })), owner = useRef(identity),
     translationOwner = useRef(includeTranslation), schedulingOwner = useRef(sampleOnFrame), quietOwner = useRef(adaptiveQuiet),
-    maximumZoomOwner = useRef(settleAtMaximumZoom), wasEnabled = useRef(enabled)
+    maximumZoomOwner = useRef(settleAtMaximumZoom)
   const [published, setPublished] = useState<NavigationZoomSample>(state.current.sample)
   const publishedRef = useRef(published)
   publishedRef.current = published
@@ -26,8 +26,11 @@ export function useNavigationZoom(view: CanvasCamera, identity: string, enabled:
       schedulingOwner.current !== sampleOnFrame || quietOwner.current !== adaptiveQuiet ||
       maximumZoomOwner.current !== settleAtMaximumZoom
     if (!enabled) {
-      wasEnabled.current = false
-      if (ownerChanged || publishedRef.current.active) {
+      // Command zooms, object drags and hidden tabs are not navigation
+      // gestures, but their latest camera is the next wheel's baseline.
+      const baseline = state.current.sample.view
+      if (ownerChanged || publishedRef.current.active || state.current.active ||
+          baseline.x !== view.x || baseline.y !== view.y || baseline.zoom !== view.zoom) {
         state.current = new NavigationZoom(view, { includeTranslation, sampleOnFrame, adaptiveQuiet, settleAtMaximumZoom })
         owner.current = identity; translationOwner.current = includeTranslation
         schedulingOwner.current = sampleOnFrame; quietOwner.current = adaptiveQuiet
@@ -39,12 +42,11 @@ export function useNavigationZoom(view: CanvasCamera, identity: string, enabled:
       }
       return
     }
-    if (!wasEnabled.current || ownerChanged) {
+    if (ownerChanged) {
       state.current = new NavigationZoom(view, { includeTranslation, sampleOnFrame, adaptiveQuiet, settleAtMaximumZoom }); owner.current = identity
       translationOwner.current = includeTranslation; schedulingOwner.current = sampleOnFrame; quietOwner.current = adaptiveQuiet
       maximumZoomOwner.current = settleAtMaximumZoom
     }
-    wasEnabled.current = true
     const current = state.current
     let live = true
     const owns = () => live && state.current === current && owner.current === identity &&
