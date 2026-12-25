@@ -11,7 +11,6 @@ import {smartSelection,smartSelectionForLayer,smartSpacing,smartReorder,type Sma
 import { canTidySelection, tidySelection } from './alignment-availability'
 import { useFigmaDevMode } from './figma-dev-mode'
 import { SKETCH_SELECTION } from './selection-blue'
-import { useFigmaDevMode } from './figma-dev-mode'
 
 const gapHandleSize = 12
 
