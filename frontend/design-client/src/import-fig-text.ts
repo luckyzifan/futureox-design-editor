@@ -614,18 +614,55 @@ function listedParagraph(
   }
 }
 
-function attachParagraph(runs: TextRun[], start: number, end: number, paragraph: TextParagraph) {
+function mergeListParagraph(existing: TextParagraph | undefined, incoming: TextParagraph): TextParagraph {
+  if (!existing) return incoming
+  const {
+    list: _list,
+    listLevel: _listLevel,
+    listStartOffset: _listStartOffset,
+    isFirstLineOfList: _isFirstLineOfList,
+    checklistChecked: _checklistChecked,
+    ...rest
+  } = existing
+  return {
+    ...rest,
+    list: incoming.list,
+    ...(incoming.listLevel !== undefined ? { listLevel: incoming.listLevel } : {}),
+    ...(incoming.listStartOffset !== undefined ? { listStartOffset: incoming.listStartOffset } : {}),
+    ...(incoming.isFirstLineOfList !== undefined ? { isFirstLineOfList: incoming.isFirstLineOfList } : {}),
+    ...(incoming.checklistChecked !== undefined ? { checklistChecked: incoming.checklistChecked } : {}),
+  }
+}
+
+function attachParagraph(
+  runs: TextRun[],
+  start: number,
+  end: number,
+  paragraph: TextParagraph,
+  nextParagraphStart?: number,
+) {
   if (start >= end) return
   runs.sort((a, b) => a.start - b.start)
   const index = runs.findIndex(run => run.start <= start && start < run.end)
   if (index >= 0) {
     const run = runs[index]
     if (run.start === start) {
-      if (!run.paragraph) run.paragraph = paragraph
+      if (nextParagraphStart !== undefined && run.end > nextParagraphStart) {
+        const tail = { ...run, start: nextParagraphStart }
+        run.end = nextParagraphStart
+        runs.splice(index + 1, 0, tail)
+      }
+      run.paragraph = mergeListParagraph(run.paragraph, paragraph)
       return
     }
-    const right = { ...run, start, paragraph }
+    const right = { ...run, start, paragraph: mergeListParagraph(run.paragraph, paragraph) }
     run.end = start
+    if (nextParagraphStart !== undefined && right.end > nextParagraphStart) {
+      const tail = { ...run, start: nextParagraphStart, end: right.end }
+      right.end = nextParagraphStart
+      runs.splice(index + 1, 0, right, tail)
+      return
+    }
     runs.splice(index + 1, 0, right)
     return
   }
@@ -728,7 +765,7 @@ export function importFigTextLists(node: { text: string; textStyle?: TextStyle; 
               listStartOffset: item.listStartOffset,
               isFirstLineOfList: item.isFirstLineOfList && (index > 0 || item.kind === 'ordered'),
               checklistChecked: item.checklistChecked,
-            }))
+            }), paragraphs[index + 1]?.[0])
           }
         }
       }

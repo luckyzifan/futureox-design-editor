@@ -91,6 +91,15 @@ fn discard_actions(actions: &mut Vec<Action>, discarded: &mut DiscardCollector) 
             }
             return false;
         }
+        if action.kind == "media"
+            && super::prototype_encoding::fig_media_action_wire(
+                action.media_action.as_deref().unwrap_or("play"),
+            )
+            .is_none()
+        {
+            discarded.note("discarded-prototype-action", "prototype.interactions");
+            return false;
+        }
         if let Some(then) = action.then_actions.as_mut() {
             discard_actions(then, discarded);
         }
@@ -125,6 +134,36 @@ fn discard_actions(actions: &mut Vec<Action>, discarded: &mut DiscardCollector) 
             }
         }
         true
+    });
+}
+
+fn discard_interaction_list(
+    interactions: &mut Vec<crate::prototype::Interaction>,
+    discarded: &mut DiscardCollector,
+    property: &str,
+) {
+    for interaction in interactions.iter_mut() {
+        discard_actions(&mut interaction.actions, discarded);
+        if let Some(end) = interaction.end_actions.as_mut() {
+            discard_actions(end, discarded);
+            if end.is_empty() {
+                interaction.end_actions = None;
+            }
+        }
+        // Maintained interactions only encode Figma's synthesized inverse on
+        // release. Custom end actions have no native wire representation, so
+        // the compatibility copy omits them and keeps the native release behavior.
+        if interaction.end_actions.is_some() && !super::synthesized_end_actions(interaction) {
+            interaction.end_actions = None;
+            discarded.note("discarded-prototype-end-action", property);
+        }
+    }
+    interactions.retain(|interaction| {
+        !interaction.actions.is_empty()
+            || interaction
+                .end_actions
+                .as_ref()
+                .is_some_and(|end| !end.is_empty())
     });
 }
 
@@ -514,32 +553,7 @@ pub(super) fn discard_fig_compat_features(
     if let Some(prototype) = doc.prototype.as_mut() {
         for (node_id, interactions) in prototype.interactions.iter_mut() {
             report.enter_id(node_id);
-            for interaction in interactions.iter_mut() {
-                discard_actions(&mut interaction.actions, &mut report);
-                if let Some(end) = interaction.end_actions.as_mut() {
-                    discard_actions(end, &mut report);
-                    if end.is_empty() {
-                        interaction.end_actions = None;
-                    }
-                }
-                // Maintained interactions only encode Figma's synthesized
-                // inverse on release. Custom end actions have no native wire
-                // representation, so the compatibility copy omits them and
-                // keeps the native release behavior.
-                if interaction.end_actions.is_some()
-                    && !super::synthesized_end_actions(interaction)
-                {
-                    interaction.end_actions = None;
-                    discarded.insert("discarded-prototype-end-action".to_owned());
-                }
-            }
-            interactions.retain(|interaction| {
-                !interaction.actions.is_empty()
-                    || interaction
-                        .end_actions
-                        .as_ref()
-                        .is_some_and(|end| !end.is_empty())
-            });
+            discard_interaction_list(interactions, &mut report, "prototype.interactions");
         }
         report.leave();
     }
@@ -1042,6 +1056,25 @@ fn discard_override_fields(
     }
     if let Some(effects) = fields.get_mut("effects").and_then(Value::as_array_mut) {
         effects.retain_mut(|effect| discard_effect_json(effect, discarded, &format!("{prefix}.effects")));
+    }
+    if let Some(raw) = fields.get("prototypeInteractions")
+        && let Ok(mut interactions) =
+            serde_json::from_value::<Vec<crate::prototype::Interaction>>(raw.clone())
+    {
+        let had_items = !interactions.is_empty();
+        let before = interactions.clone();
+        discard_interaction_list(
+            &mut interactions,
+            discarded,
+            &format!("{prefix}.prototypeInteractions"),
+        );
+        if interactions != before {
+            if had_items && interactions.is_empty() {
+                fields.remove("prototypeInteractions");
+            } else if let Ok(value) = serde_json::to_value(interactions) {
+                fields.insert("prototypeInteractions".into(), value);
+            }
+        }
     }
 }
 

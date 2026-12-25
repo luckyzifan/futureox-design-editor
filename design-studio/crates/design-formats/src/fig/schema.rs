@@ -60,6 +60,7 @@ struct ExportSchemaFeatures {
     draw_features: bool,
     grid_track_flex: bool,
     shader_code_layer: bool,
+    prototype_transition_vars: bool,
 }
 
 fn cached_export_schema(features: ExportSchemaFeatures) -> Arc<(Vec<TypeDef>, Vec<u8>)> {
@@ -119,6 +120,7 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
         draw_features,
         grid_track_flex,
         shader_code_layer,
+        prototype_transition_vars,
     } = features;
     let mut raw: Vec<(&str, u8, Vec<(&str, &str, bool)>)> = vec![
         (
@@ -767,7 +769,6 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
                 ("SKIP_BACKWARD", "", false),
                 ("SKIP_TO", "", false),
                 ("SET_PLAYBACK_RATE", "", false),
-                ("STOP", "", false),
             ],
         ),
         // Structs (kind = 1)
@@ -1336,7 +1337,6 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
                 ("XBOX_ONE", "", false),
                 ("PS4", "", false),
                 ("SWITCH_PRO", "", false),
-                ("GAMEPAD", "", false),
             ],
         ),
         (
@@ -2177,6 +2177,14 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
             .expect("NodeChange schema");
         fields.push(("futureoxStrokeCap", "string", false));
     }
+    if prototype_transition_vars {
+        let (_, _, fields) = raw
+            .iter_mut()
+            .find(|t| t.0 == "PrototypeAction")
+            .expect("PrototypeAction schema");
+        fields.push(("transitionDurationVar", "VariableData", false));
+        fields.push(("transitionEasingVar", "VariableData", false));
+    }
     if grid_track_flex {
         let (_, _, fields) = raw
             .iter_mut()
@@ -2528,6 +2536,8 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
                         ("PrototypeAction", "transitionResetInteractiveComponents") => 26,
                         ("PrototypeAction", "targetVariableSetID") => 27,
                         ("PrototypeAction", "targetVariableModeID") => 28,
+                        ("PrototypeAction", "transitionDurationVar") => 701,
+                        ("PrototypeAction", "transitionEasingVar") => 702,
                         ("VariableField", "LETTER_SPACING") => 34,
                         ("VariableField", "LINE_HEIGHT") => 36,
                         ("VariableField", "FONT_WEIGHT") => 37,
@@ -2812,6 +2822,38 @@ pub fn encode_snapshot(
             {
                 features.grid_track_flex = true;
             }
+        }
+        if n.get("prototypeInteractions")
+            .and_then(Value::as_array)
+            .is_some_and(|interactions| {
+                fn actions_have_transition_vars(actions: &[Value]) -> bool {
+                    actions.iter().any(|action| {
+                        action.get("transitionDurationVar").is_some()
+                            || action.get("transitionEasingVar").is_some()
+                            || action
+                                .get("conditionalActions")
+                                .and_then(Value::as_array)
+                                .is_some_and(|blocks| {
+                                    blocks.iter().any(|block| {
+                                        block
+                                            .get("actions")
+                                            .and_then(Value::as_array)
+                                            .is_some_and(|nested| {
+                                                actions_have_transition_vars(nested)
+                                            })
+                                    })
+                                })
+                    })
+                }
+                interactions.iter().any(|interaction| {
+                    interaction
+                        .get("actions")
+                        .and_then(Value::as_array)
+                        .is_some_and(|actions| actions_have_transition_vars(actions))
+                })
+            })
+        {
+            features.prototype_transition_vars = true;
         }
         if n.get("type")
             .and_then(Value::as_str)

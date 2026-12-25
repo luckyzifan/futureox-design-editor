@@ -158,7 +158,7 @@ fn drag_key_pointer_and_maintained_hover_are_independent() {
         events[5].end_actions.as_ref().unwrap()[0].kind,
         "close-overlay"
     );
-    assert!(events[5].actions[0].transition_style.is_none());
+    assert_eq!(events[5].actions[0].transition_style.as_deref(), Some("dissolve"));
     assert_eq!(events[5].actions[0].duration_ms, 200);
     assert_eq!(events[6].trigger, "hover");
     assert!(events[6].end_actions.is_none());

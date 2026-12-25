@@ -11,7 +11,7 @@ fn opacity_binding_path(field: &str) -> bool {
     field == "opacity" || field.ends_with(".opacity")
 }
 
-fn easing_variable_data(raw: Option<&str>, name: &str) -> Result<Value, Error> {
+pub(super) fn easing_variable_data(raw: Option<&str>, name: &str) -> Result<Value, Error> {
     let curve = raw.unwrap_or("linear").trim();
     if let Some([x1, y1, x2, y2]) = parse_cubic_bezier(curve) {
         return Ok(json!({

@@ -30,6 +30,7 @@ fn all_features(spatial_3d: bool) -> ExportSchemaFeatures {
         draw_features: true,
         grid_track_flex: true,
         shader_code_layer: true,
+        prototype_transition_vars: true,
     }
 }
 
@@ -141,6 +142,15 @@ fn local_variables_and_styles_use_figma_desktop_field_ids() {
     assert_eq!(ordinal("Paint", "colorVar"), 21);
     assert_eq!(ordinal("Message", "blobs"), 6);
     assert_eq!(ordinal("PrototypeAction", "targetVariable"), 19);
+    assert_eq!(ordinal("PrototypeAction", "transitionDurationVar"), 701);
+    assert_eq!(ordinal("PrototypeAction", "transitionEasingVar"), 702);
+    let types = build_export_schema(all_features(false));
+    let trigger_device = types.iter().find(|ty| ty.name == "TriggerDevice").unwrap();
+    assert!(!trigger_device.fields.iter().any(|f| f.name == "GAMEPAD"));
+    assert_eq!(trigger_device.fields.len(), 5);
+    let media_action = types.iter().find(|ty| ty.name == "MediaAction").unwrap();
+    assert!(!media_action.fields.iter().any(|f| f.name == "STOP"));
+    assert_eq!(media_action.fields.len(), 10);
     assert_eq!(ordinal("NodeChange", "internalOnly"), 142);
     assert_eq!(ordinal("NodeChange", "isFillStyle"), 157);
     assert_eq!(ordinal("NodeChange", "inheritFillStyleID"), 158);

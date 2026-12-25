@@ -3,6 +3,21 @@ use crate::prototype::{Action, Interaction};
 use crate::prototype_logic::Expr;
 use serde_json::json;
 
+pub(super) fn fig_media_action_wire(action: &str) -> Option<&'static str> {
+    Some(match action {
+        "pause" => "PAUSE",
+        "toggle" => "TOGGLE_PLAY_PAUSE",
+        "mute" => "MUTE",
+        "unmute" => "UNMUTE",
+        "toggle-mute" => "TOGGLE_MUTE_UNMUTE",
+        "forward" => "SKIP_FORWARD",
+        "rewind" => "SKIP_BACKWARD",
+        "seek" => "SKIP_TO",
+        "play" => "PLAY",
+        _ => return None,
+    })
+}
+
 fn prototype_literal(value: &Value) -> Option<Value> {
     let (data_type, payload) = match value {
         Value::Bool(b) => ("BOOLEAN", json!({ "boolValue": b })),
@@ -87,7 +102,7 @@ impl FigExporter<'_> {
                 event.insert(
                     "keyTrigger".into(),
                     json!({
-                        "triggerDevice": if gamepad { "GAMEPAD" } else { "KEYBOARD" },
+                        "triggerDevice": if gamepad { "UNKNOWN_CONTROLLER" } else { "KEYBOARD" },
                         "keyCodes": [code],
                     }),
                 );
@@ -156,11 +171,63 @@ impl FigExporter<'_> {
         }).collect()
     }
 
+    fn prototype_color_literal(&self, raw: &str) -> Result<Value, Error> {
+        Ok(json!({
+            "dataType": "COLOR",
+            "resolvedDataType": "COLOR",
+            "value": { "colorValue": color_json(parse_color_rgba(self.doc, raw)?) },
+        }))
+    }
+
+    fn expr_is_color(&self, expr: &Expr) -> bool {
+        match expr {
+            Expr::Variable { id } => self
+                .doc
+                .design_system
+                .as_ref()
+                .and_then(|s| s.variables.get(id))
+                .is_some_and(|v| v.kind == "color"),
+            Expr::Ternary {
+                then_expr,
+                else_expr,
+                ..
+            } => self.expr_is_color(then_expr) || self.expr_is_color(else_expr),
+            _ => false,
+        }
+    }
+
     pub(super) fn prototype_expr(&self, expr: &Expr) -> Result<Value, Error> {
+        self.prototype_expr_with_hint(expr, None)
+    }
+
+    fn prototype_expr_with_hint(
+        &self,
+        expr: &Expr,
+        expected_kind: Option<&str>,
+    ) -> Result<Value, Error> {
         let invalid =
             || Error::Unsupported("FIG export cannot preserve prototype expression".into());
         let (function, resolved, arguments) = match expr {
-            Expr::Literal { value } => return prototype_literal(value).ok_or_else(invalid),
+            Expr::Literal { value } => {
+                if expected_kind == Some("color")
+                    && let Some(s) = value.as_str()
+                {
+                    return self.prototype_color_literal(s);
+                }
+                if expected_kind == Some("timing")
+                    && let Some(ms) = value.as_f64().filter(|v| v.is_finite() && *v >= 0.)
+                {
+                    return Ok(json!({
+                        "dataType": "TIMING",
+                        "resolvedDataType": "TIMING",
+                        "value": { "floatValue": ms / 1000.0 },
+                    }));
+                }
+                if expected_kind == Some("easing") {
+                    return super::variables::easing_variable_data(value.as_str(), "prototype");
+                }
+                return prototype_literal(value).ok_or_else(invalid);
+            }
             Expr::Variable { id } => {
                 let guid = self.var_guids.get(id).ok_or_else(invalid)?;
                 let variable = self
@@ -174,6 +241,8 @@ impl FigExporter<'_> {
                     "string" => "STRING",
                     "boolean" => "BOOLEAN",
                     "color" => "COLOR",
+                    "timing" => "TIMING",
+                    "easing" => "EASING",
                     _ => return Err(invalid()),
                 };
                 return Ok(
@@ -187,7 +256,7 @@ impl FigExporter<'_> {
                     "stringify" => ("STRINGIFY", "STRING"),
                     _ => return Err(invalid()),
                 };
-                (name, kind, vec![self.prototype_expr(arg)?])
+                (name, kind, vec![self.prototype_expr_with_hint(arg, None)?])
             }
             Expr::Binary { op, left, right } => {
                 let (name, kind) = match op.as_str() {
@@ -206,10 +275,16 @@ impl FigExporter<'_> {
                     "or" => ("OR", "BOOLEAN"),
                     _ => return Err(invalid()),
                 };
+                let eq_color = matches!(op.as_str(), "eq" | "ne");
+                let left_hint = (eq_color && self.expr_is_color(right)).then_some("color");
+                let right_hint = (eq_color && self.expr_is_color(left)).then_some("color");
                 (
                     name,
                     kind,
-                    vec![self.prototype_expr(left)?, self.prototype_expr(right)?],
+                    vec![
+                        self.prototype_expr_with_hint(left, left_hint)?,
+                        self.prototype_expr_with_hint(right, right_hint)?,
+                    ],
                 )
             }
             Expr::Ternary {
@@ -217,7 +292,15 @@ impl FigExporter<'_> {
                 then_expr,
                 else_expr,
             } => {
-                let then_v = self.prototype_expr(then_expr)?;
+                let branch_hint = if expected_kind == Some("color")
+                    || self.expr_is_color(then_expr)
+                    || self.expr_is_color(else_expr)
+                {
+                    Some("color")
+                } else {
+                    expected_kind
+                };
+                let then_v = self.prototype_expr_with_hint(then_expr, branch_hint)?;
                 let kind = then_v
                     .get("resolvedDataType")
                     .and_then(Value::as_str)
@@ -226,15 +309,17 @@ impl FigExporter<'_> {
                     "FLOAT" => "FLOAT",
                     "BOOLEAN" => "BOOLEAN",
                     "COLOR" => "COLOR",
+                    "TIMING" => "TIMING",
+                    "EASING" => "EASING",
                     _ => "STRING",
                 };
                 (
                     "TERNARY",
                     kind,
                     vec![
-                        self.prototype_expr(cond)?,
+                        self.prototype_expr_with_hint(cond, None)?,
                         then_v,
-                        self.prototype_expr(else_expr)?,
+                        self.prototype_expr_with_hint(else_expr, branch_hint)?,
                     ],
                 )
             }
@@ -319,19 +404,7 @@ impl FigExporter<'_> {
                 {
                     m.insert("transitionNodeID".into(), guid_json(tgid));
                 }
-                let cmd = match a.media_action.as_deref().unwrap_or("play") {
-                    "pause" => "PAUSE",
-                    "stop" => "STOP",
-                    "toggle" => "TOGGLE_PLAY_PAUSE",
-                    "mute" => "MUTE",
-                    "unmute" => "UNMUTE",
-                    "toggle-mute" => "TOGGLE_MUTE_UNMUTE",
-                    "forward" => "SKIP_FORWARD",
-                    "rewind" => "SKIP_BACKWARD",
-                    "seek" => "SKIP_TO",
-                    "play" => "PLAY",
-                    _ => return None,
-                };
+                let cmd = fig_media_action_wire(a.media_action.as_deref().unwrap_or("play"))?;
                 m.insert("mediaAction".into(), json!(cmd));
                 if let Some(by) = a.media_skip_by_amount {
                     m.insert("mediaSkipByAmount".into(), json!(by));
@@ -384,21 +457,27 @@ impl FigExporter<'_> {
                             .get(&(variable.collection.clone(), mode.to_owned()))?;
                         m.insert("targetVariableModeID".into(), guid_json(*mode_guid));
                     }
+                    let variable = self.doc.design_system.as_ref()?.variables.get(vid)?;
                     let vdata = if let Some(expr) = &a.expression {
-                        self.prototype_expr(expr).ok()?
+                        self.prototype_expr_with_hint(expr, Some(variable.kind.as_str()))
+                            .ok()?
                     } else {
                         let value = a.value.as_ref()?;
-                        let variable = self.doc.design_system.as_ref()?.variables.get(vid)?;
-                        if variable.kind == "color"
-                            && let Some(color) = value.as_str()
-                        {
-                            json!({
-                                "dataType": "COLOR",
-                                "resolvedDataType": "COLOR",
-                                "value": { "colorValue": color_json(parse_color_rgba(self.doc, color).ok()?) },
-                            })
-                        } else {
-                            prototype_literal(value)?
+                        match variable.kind.as_str() {
+                            "color" => self.prototype_color_literal(value.as_str()?).ok()?,
+                            "timing" => {
+                                let millis = value.as_f64().filter(|v| v.is_finite() && *v >= 0.)?;
+                                json!({
+                                    "dataType": "TIMING",
+                                    "resolvedDataType": "TIMING",
+                                    "value": { "floatValue": millis / 1000.0 },
+                                })
+                            }
+                            "easing" => {
+                                super::variables::easing_variable_data(value.as_str(), &variable.name)
+                                    .ok()?
+                            }
+                            _ => prototype_literal(value)?,
                         }
                     };
                     m.insert("targetVariableData".into(), vdata);
@@ -427,19 +506,94 @@ impl FigExporter<'_> {
             "transitionDuration".into(),
             json!(a.duration_ms as f64 / 1000.0),
         );
-        let Some((easing, bezier)) = (if a.easing_curve.is_some() {
-            crate::fig_prototype::fig_easing_type(a.easing_curve.as_deref(), None)
-                .map(|easing| (easing, None))
-                .or_else(|| super::easing::transition_wire(a.easing_curve.as_deref()))
+        let (easing, easing_fn) = if let Some(curve) = a.easing_curve.as_deref() {
+            let preset_hint = (curve == "spring")
+                .then_some(a.spring_preset.as_deref())
+                .flatten();
+            let effective_curve =
+                if curve == "spring" && preset_hint.is_none() && a.spring_params.is_some() {
+                    Some("custom-spring")
+                } else {
+                    Some(curve)
+                };
+            if let Some(wire) = crate::fig_prototype::fig_easing_type(effective_curve, preset_hint)
+            {
+                let spring_fn = a
+                    .spring_params
+                    .as_ref()
+                    .map(|sp| [sp.mass, sp.stiffness, sp.damping, 0.0]);
+                (wire, spring_fn)
+            } else if let Some(pair) = super::easing::transition_wire(Some(curve)) {
+                pair
+            } else {
+                return false;
+            }
+        } else if a.spring_preset.is_some() || a.spring_params.is_some() {
+            let preset = a.spring_preset.as_deref().or(Some("custom"));
+            let Some(wire) = crate::fig_prototype::fig_easing_type(None, preset) else {
+                return false;
+            };
+            let spring_fn = a
+                .spring_params
+                .as_ref()
+                .map(|sp| [sp.mass, sp.stiffness, sp.damping, 0.0]);
+            (wire, spring_fn)
         } else {
-            crate::fig_prototype::fig_easing_type(None, a.spring_preset.as_deref())
-                .map(|easing| (easing, None))
-        }) else {
-            return false;
+            ("LINEAR", None)
         };
         m.insert("easingType".into(), json!(easing));
-        if let Some(points) = bezier {
+        if let Some(points) = easing_fn {
             m.insert("easingFunction".into(), json!(points));
+        }
+        if let Some(var_id) = a.transition_duration_var.as_deref() {
+            let Some(&vgid) = self.var_guids.get(var_id) else {
+                return false;
+            };
+            let Some(kind) = self
+                .doc
+                .design_system
+                .as_ref()
+                .and_then(|ds| ds.variables.get(var_id))
+                .map(|v| v.kind.as_str())
+            else {
+                return false;
+            };
+            let resolved = match kind {
+                "timing" => "TIMING",
+                "number" => "FLOAT",
+                _ => return false,
+            };
+            m.insert(
+                "transitionDurationVar".into(),
+                super::bindings::var_alias(vgid, resolved),
+            );
+        }
+        if let Some(var_id) = a.transition_easing_var.as_deref() {
+            let Some(&vgid) = self.var_guids.get(var_id) else {
+                return false;
+            };
+            let Some(kind) = self
+                .doc
+                .design_system
+                .as_ref()
+                .and_then(|ds| ds.variables.get(var_id))
+                .map(|v| v.kind.as_str())
+            else {
+                return false;
+            };
+            let resolved = match kind {
+                "easing" => "EASING",
+                "string" => "STRING",
+                "number" => "FLOAT",
+                "boolean" => "BOOLEAN",
+                "color" => "COLOR",
+                "timing" => "TIMING",
+                _ => return false,
+            };
+            m.insert(
+                "transitionEasingVar".into(),
+                super::bindings::var_alias(vgid, resolved),
+            );
         }
         if let Some(flag) = a.transition_preserve_scroll {
             m.insert("transitionPreserveScroll".into(), json!(flag));
