@@ -324,10 +324,12 @@ export function Overlay({
           )
         })}
       {collectTextLinkHotspots(viewDoc, viewEntries, children, new Set(), new Set(), id => effectivePrototypeInteractions(viewDoc, id).length > 0, normalizeSafePrototypeUrl).map(link => {
-        const entry = viewEntries.find(e => e.id === link.id)
-        const clipPath = entry ? (isAxisAlignedHotspotMatrix(entry.matrix)
+        const entry = overlayEntryTable.get(link.id)
+        if (!entry) return null
+        const node = viewDoc.nodes[link.id]
+        const clipPath = isAxisAlignedHotspotMatrix(entry.matrix)
           ? nestedPrototypeClip(view, overlayEntryTable, entry, zoom)
-          : nestedPrototypeLocalClip(view.ranges, viewDoc, overlayEntryTable, entry)) : undefined
+          : nestedPrototypeLocalClip(view.ranges, viewDoc, overlayEntryTable, entry)
         return (
           <button
             type="button"
@@ -338,16 +340,7 @@ export function Overlay({
             aria-label={`${link.name || tr('文字链接')}: ${link.url}`}
             title={link.url}
             disabled={blocked(link.id)}
-            style={{
-              position: 'absolute',
-              left: (link.bounds.x - box.x) * zoom,
-              top: (link.bounds.y - box.y) * zoom,
-              width: Math.max(1, link.bounds.width * zoom),
-              height: Math.max(1, link.bounds.height * zoom),
-              clipPath,
-              zIndex: 2,
-              cursor: 'pointer',
-            }}
+            style={{ ...prototypeHotspotStyle(node, entry, box, zoom, { clipPath }), zIndex: 2, cursor: 'pointer' }}
             onClick={event => {
               event.stopPropagation()
               onOpenLink?.(link.url)
