@@ -540,10 +540,10 @@ function encodeVariables(
           }
         }
       } else {
-        const metadata = readDtcgTokenMetadata(system, id, mode)
+        const metadata = readDtcgTokenMetadata(system, id, mode, target.collectionId)
         if (metadata && Object.is(metadata.stored, raw) && (
-          metadata.type === 'dimension' || metadata.type === 'strokeStyle' ||
-          metadata.type === 'transition' || metadata.type === 'gradient' ||
+          metadata.type === 'dimension' || metadata.type === 'duration' || metadata.type === 'cubicBezier' ||
+          metadata.type === 'strokeStyle' || metadata.type === 'transition' || metadata.type === 'gradient' ||
           metadata.type === 'typography' || metadata.type === 'shadow' || metadata.type === 'border'
         )) {
           type = metadata.type
@@ -1907,7 +1907,7 @@ function cssTokenValue(
     }
     return cssLiteral(resolved, aliasVariable?.kind ?? variable.kind)
   }
-  const metadata = readDtcgTokenMetadata(system, id, mode)
+  const metadata = readDtcgTokenMetadata(system, id, mode, target.collectionId)
   if (metadata && Object.is(metadata.stored, raw) && metadata.type === 'dimension' && isRecord(metadata.value)) {
     const amount = metadata.value.value
     const unit = metadata.value.unit

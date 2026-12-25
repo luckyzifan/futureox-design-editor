@@ -202,6 +202,30 @@ function validSetVariableLiteral(doc:DesignDocument,kind:string,value:unknown):b
   if(kind==='string')return typeof value==='string'
   return false
 }
+const MAX_COLLECTION_INHERITANCE_DEPTH = 16
+
+/** Return true iff `candidateId` exists and matches or transitively extends
+ * `baseId` within the 16-level acyclic inheritance bound. */
+export function resolvesVariableCollection(
+  collections: Record<string, { extendsCollectionId?: string }> | undefined,
+  candidateId: string,
+  baseId: string,
+): boolean {
+  if (!collections || !Object.hasOwn(collections, candidateId)) return false
+  let current: string | undefined = candidateId
+  const seen = new Set<string>()
+  let matched = false
+  for (let depth = 0; current !== undefined; depth++) {
+    if (depth > MAX_COLLECTION_INHERITANCE_DEPTH || seen.has(current) || !Object.hasOwn(collections, current)) return false
+    seen.add(current)
+    if (current === baseId) matched = true
+    const next: string | undefined = collections[current].extendsCollectionId
+    if (next !== undefined && !next) return false
+    current = next
+  }
+  return matched
+}
+
 function validateSetVariableAction(doc:DesignDocument,a:PrototypeAction,budget:{nodes:number}) {
   for(const field of ['targetVariable','targetVariableModeId','targetVariableSetId','targetVariableSetKey'] as const){
     const ref=a[field]
@@ -234,8 +258,10 @@ function validateSetVariableAction(doc:DesignDocument,a:PrototypeAction,budget:{
   const variable=doc.designSystem?.variables[varId]
   if(!variable)throw new Error('Missing prototype variable')
   if(modeId!==undefined){
-    const collection=doc.designSystem?.collections[variable.collection]
-    if(!collection||!collection.modes.includes(modeId))throw new Error('Unknown prototype variable mode')
+    const collections=doc.designSystem?.collections
+    const targetColId=collectionId??variable.collection
+    const collection=collections&&Object.hasOwn(collections,targetColId)?collections[targetColId]:undefined
+    if(!collection||(collectionId&&!resolvesVariableCollection(collections,collectionId,variable.collection))||!collection.modes.includes(modeId))throw new Error('Unknown prototype variable mode')
   }
   if(a.expression!==undefined){
     const exprKind=expressionType(a.expression,doc,budget)

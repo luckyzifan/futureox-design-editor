@@ -7,6 +7,28 @@ import { sketchInheritedCopyBindings } from './sketch-node-bindings'
 
 export type SourceNodeEdit={patch:Record<string,unknown>;geometryScale?:[number,number];variantCatalog?:{properties:string;inactive?:string};exportBindings?:Record<string,string|null>}
 const SOURCE_EXPORT_BINDING_KEYS=['sketchExportFormatFields','sketchTrimTransparentPixels','exportGroupContentsOnly'] as const
+// Optional-when-default DesignNode fields backed by non-Option serde(default)
+// fields on Rust scene::Node. Removing/undoing them back to `undefined` must
+// emit their typed default (`[]`, `{}`, `false`, `0`), never `null`.
+const OMITTED_NODE_FIELD_DEFAULTS: Readonly<Record<string, () => unknown>> = {
+  exportSettings: () => [],
+  layoutGrids: () => [],
+  textRuns: () => [],
+  guides: () => [],
+  bindings: () => ({}),
+  styleRefs: () => ({}),
+  variableModes: () => ({}),
+  componentSetProperties: () => ({}),
+  componentSet: () => false,
+  constrainProportions: () => false,
+  autoCorners: () => false,
+  sketchLayerStyleOverridden: () => false,
+  sketchTextStyleOverridden: () => false,
+  graphic: () => false,
+  sketchTemplate: () => false,
+  cornerRadius: () => 0,
+  pathOffset: () => 0,
+}
 // This is a transport proof, not a second mutation implementation. The native
 // source owner applies and validates the actual f64 geometry operation.
 function scaled(a:VectorGeometry,b:VectorGeometry,sx:number,sy:number):boolean{
@@ -22,8 +44,10 @@ function scaled(a:VectorGeometry,b:VectorGeometry,sx:number,sy:number):boolean{
 export function sourceNodeEdit(before:DesignNode,after:DesignNode):SourceNodeEdit|null{
   const patch:Record<string,unknown>={}
   for(const key of new Set([...Object.keys(before),...Object.keys(after)])){
-    const a=before[key as keyof DesignNode],b=after[key as keyof DesignNode]
-    if(!Object.is(a,b)&&!equalValue(a,b))patch[key]=b??(key==='componentSet'?false:null)
+    const fallback=Object.hasOwn(OMITTED_NODE_FIELD_DEFAULTS,key)?OMITTED_NODE_FIELD_DEFAULTS[key]:undefined
+    const a=before[key as keyof DesignNode]??(fallback?fallback():undefined)
+    const b=after[key as keyof DesignNode]??(fallback?fallback():undefined)
+    if(!Object.is(a,b)&&!equalValue(a,b))patch[key]=b??null
   }
   // Boolean output geometry is derived from the retained operands. Persist
   // the authored operand edits, not a materialized network/render-cache blob.

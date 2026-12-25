@@ -16,6 +16,28 @@ pub(super) struct Scene {
     retained_presets: Vec<interop::SketchExportPreset>,
     retained_node_metadata: BTreeMap<String, Value>,
 }
+/// Non-`Option` `#[serde(default, skip_serializing_if = ...)]` fields on
+/// `scene::Node` whose omission in TS means "reset to default". Removing the
+/// key on explicit `null` lets serde reconstruct the exact default while
+/// keeping genuine invalid types and required fields fail-closed.
+const OPTIONAL_DEFAULT_NODE_PATCH_FIELDS: &[&str] = &[
+    "exportSettings",
+    "layoutGrids",
+    "textRuns",
+    "guides",
+    "bindings",
+    "styleRefs",
+    "variableModes",
+    "componentSet",
+    "componentSetProperties",
+    "constrainProportions",
+    "autoCorners",
+    futureox_design_kernel::components::SKETCH_LAYER_STYLE_OVERRIDDEN_OVERRIDE_KEY,
+    "graphic",
+    "cornerRadius",
+    "pathOffset",
+];
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct NodeEdit {
@@ -1044,7 +1066,13 @@ fn stage_subtree(
             for field in fields.remove {
                 value.remove(&field);
             }
-            value.extend(fields.set);
+            for (key, next) in fields.set {
+                if next.is_null() && OPTIONAL_DEFAULT_NODE_PATCH_FIELDS.contains(&key.as_str()) {
+                    value.remove(&key);
+                } else {
+                    value.insert(key, next);
+                }
+            }
             node = serde_json::from_value(Value::Object(value)).map_err(issue)?;
         }
         next.nodes.insert(id, node);
@@ -1331,7 +1359,9 @@ pub(super) fn commit_nodes(
             let mut node: futureox_design_kernel::scene::Node = if edit.patch.is_empty() {
                 old.clone()
             } else {
-                let mut value = serde_json::to_value(old).map_err(issue)?;
+                let Value::Object(mut value) = serde_json::to_value(old).map_err(issue)? else {
+                    return Err(issue("Invalid source node baseline"));
+                };
                 for (key, next) in &edit.patch {
                     if projection::equal(value.get(key), Some(next)) {
                         continue;
@@ -1345,9 +1375,15 @@ pub(super) fn commit_nodes(
                             "Source field {key} requires a dedicated structural transaction",
                         )));
                     }
-                    value[key] = next.clone();
+                    if next.is_null()
+                        && OPTIONAL_DEFAULT_NODE_PATCH_FIELDS.contains(&key.as_str())
+                    {
+                        value.remove(key);
+                    } else {
+                        value.insert(key.clone(), next.clone());
+                    }
                 }
-                serde_json::from_value(value).map_err(issue)?
+                serde_json::from_value(Value::Object(value)).map_err(issue)?
             };
             if let Some([sx, sy]) = edit.geometry_scale {
                 if ![sx, sy].iter().all(|s| s.is_finite() && *s > 0.)
