@@ -179,4 +179,5 @@
 @container (max-width: 650px) {
   .variables-workspace .variables-layout { grid-template-columns: 1fr; }
   .variables-workspace aside { border-right: 0; border-bottom: 1px solid var(--workspace-border); }
+  .variables-workspace .variables-collection-title { flex-wrap: wrap; }
 }

@@ -18,19 +18,20 @@ export interface LayoutAddOptions {
 }
 const reject = (code: string, message: string): never => { throw new SelectionCommandError(code, message) }
 const active = (n: DesignNode) => !!n.layout && n.layout.mode !== 'none'
-/** Variable references are not layout geometry by themselves. Fill, stroke and
- * effect bindings (and the inert import receipts kept in the same map) may
- * coexist with an auto-layout edit; width/height/sizing/layout paths still
- * depend on solved geometry and stay rejected. Sketch/FIG receipts are not
- * executable geometry sources; `sketchNormalizedCoordinates` only changes how
- * a later resize writes the authored transform. */
+const NON_GEOMETRY_BINDING_EXACT = new Set([
+  'opacity', 'visible', 'text', 'fontSize', 'cornerRadius', 'layout', 'layoutGrid',
+])
+const NON_GEOMETRY_BINDING_PREFIX =
+  /^(?:fills|strokes|strokeWeights|effects|radii|textStyle|textRuns|layout|layoutGrid|layoutGrids|componentOverrides|componentVariants)\./
+/** Variable references are not layout geometry by themselves. Visual, content,
+ * typography, corner, stroke-weight, grid, component, and layout-spacing
+ * bindings (plus inert import receipts) coexist with auto-layout edits; only
+ * solved-geometry bindings (`width`, `height`, `sizing.*`) and unknown paths
+ * stay fail-closed. Layout spacing/padding bindings remain valid across mode
+ * switches and are cleared atomically when removing auto layout (#2622, #5023). */
 function geometryBinding(path: string, _intent: 'add' | 'remove' = 'add') {
-  if (/^(fills|strokes|strokeWeights|effects)(\.|$)/.test(path) || path === 'opacity') return false
+  if (NON_GEOMETRY_BINDING_EXACT.has(path) || NON_GEOMETRY_BINDING_PREFIX.test(path)) return false
   if (path.startsWith('fig') || path.startsWith('sketch')) return false
-  // Layout spacing and padding bindings (layout.gap, layout.lineGap,
-  // layout.padding.*) remain valid across mode/direction switches and are
-  // cleared atomically when removing auto layout (#2622, #5023).
-  if (path === 'layout' || path.startsWith('layout.')) return false
   return true
 }
 const boundGeometry = (n: DesignNode, intent: 'add' | 'remove' = 'add') =>

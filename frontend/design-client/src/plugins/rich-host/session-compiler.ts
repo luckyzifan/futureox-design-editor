@@ -37,7 +37,7 @@ export type Command =
   | { type: 'sketchMask'; params: Record<string, unknown> }
   | { type: 'sketchFitGeometry'; id: string; patch: GroupFitPatch }
   | { type: 'constraintGeometry'; id: string; patch: GroupFitPatch }
-  | { type: 'rescaleGeometry'; id: string; patch: Partial<DesignNode>; working: Working }
+  | { type: 'rescaleGeometry'; id: string; patch: Partial<DesignNode>; unboundPaths?: string[]; working: Working }
   | { type: 'textRange'; id: string; text: string; fontSize: number; textStyle: TextStyle | null; textStyleChanged?: boolean; textRuns: TextRun[] }
   | ({ type: 'vectorNetwork'; id: string } & FittedVectorNetwork)
   | { type: 'remove'; id: string }
@@ -133,6 +133,21 @@ export function operationsMayNeedLayout(operations: readonly { method: string; p
     return true
   }
   return false
+}
+export function rescalePatchPlan(
+  nodeId: string,
+  prevBindings: Record<string, string> | undefined,
+  patch: Partial<DesignNode>,
+): { nodePatch: Partial<DesignNode>; unboundPaths: string[]; ops: AutomationOp[] } {
+  const { bindings, ...nodePatch } = patch
+  const unboundPaths = Object.hasOwn(patch, 'bindings') && prevBindings
+    ? Object.keys(prevBindings).filter(path => !bindings || !Object.hasOwn(bindings, path))
+    : []
+  const ops: AutomationOp[] = [
+    ...unboundPaths.map(path => ({ method: 'variable.unbind', params: { nodeId, path } })),
+    { method: 'node.update', params: { ids: [nodeId], patch: nodePatch } },
+  ]
+  return { nodePatch, unboundPaths, ops }
 }
 export function ensureText(working: Working) {
   if (working.kind !== 'text') throw new PluginApiError('invalid_kind', 'This property is only available on text')
@@ -822,6 +837,7 @@ export function createCommandCompiler({
         ops.push({ method: 'plugin.figma.setExportSettings', params: { id: command.id, rows: command.rows } })
       } else if (command.type === 'rescaleGeometry') {
         synthetic.set(command.id, cloneWorking(command.working))
+        for (const path of command.unboundPaths ?? []) ops.push({ method: 'variable.unbind', params: { nodeId: command.id, path } })
         ops.push({ method: 'node.update', params: { ids: [command.id], patch: command.patch } })
       } else if (command.type === 'sketchTextSpacing') {
         const working = synthetic.get(command.id) ?? fromDocument(command.id)

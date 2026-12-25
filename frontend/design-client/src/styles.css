@@ -2904,6 +2904,7 @@ footer button {
 .menu-scroll-hint[data-direction="top"]::after { top: 2px; transform: rotate(-135deg); }
 .menu-scroll-hint[data-direction="bottom"]::after { bottom: -10px; transform: rotate(45deg); }
 .menu-scroll-hint[data-visible]::after { opacity: .9; }
+.geometry-dimensions:has(.property-variable-slot[data-bound="true"]) { align-items: start; }
 .layout-flow .layout-flow-wrap[aria-pressed="true"] { background: var(--workspace-panel); color: var(--workspace-accent); box-shadow: 0 0 0 1px color-mix(in srgb, var(--workspace-accent) 40%, var(--workspace-border)); }
 .editor-shell[data-ui-mode="figma"] .figma-legacy-wrap-check { display: none; }
 .editor-shell .view-menu-body :is(button, label) { display: flex; align-items: center; gap: 6px; }
@@ -3323,11 +3324,14 @@ fieldset.geometry-position, fieldset.geometry-frame-edges { border: 0; padding: 
 .property-variable-slot[data-bound="true"]:not([data-preserve-field="true"]) > .property-variable-picker-host {
   grid-column: 1 / -1;
 }
+.property-variable-slot[data-bound="true"]:not([data-preserve-field="true"]) > .property-variable-bound {
+  grid-column: 1 / -1;
+}
 .property-variable-slot[data-bound="true"]:not([data-preserve-field="true"]) > button:not(.variable-capsule) {
   justify-self: end;
   flex-shrink: 0;
 }
-.property-variable-bound { display: flex; align-items: center; gap: 3px; min-width: 0; max-width: 100%; }
+.property-variable-bound { display: flex; align-items: center; gap: 3px; min-width: 0; max-width: 100%; overflow: hidden; }
 .variable-capsule { display: flex; flex: 1 1 auto; gap: 4px; align-items: center; max-width: 100%; min-width: 0; padding: 2px 5px; font-size: 11px; }
 .variable-capsule b, .variable-capsule span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .variable-capsule span { flex: 0 0 auto; color: var(--workspace-muted); }

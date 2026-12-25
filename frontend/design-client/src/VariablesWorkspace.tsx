@@ -10,6 +10,7 @@ import { VariablesPanel } from './VariablesPanel'
 type ResizeAxis = 'width' | 'height' | 'both'
 type Place = { x: number; y: number; width: number; height: number }
 
+<<<<<<< HEAD
 type ActiveGesture =
   | {
       kind: 'resize'
@@ -40,16 +41,54 @@ function pointerMatches(active: number | undefined, incoming: number | undefined
   return active === undefined || incoming === undefined || active === incoming
 }
 
-function clampPlace(place: Place, rawScale = 1): Place {
-  const scale = Number.isFinite(rawScale) && rawScale > 0 ? rawScale : 1
+function floatingBounds(scale: number): { minLeft: number; maxRight: number; minTop: number; maxBottom: number; canvasLeft?: number } {
   const roomWidth = window.innerWidth / scale
   const roomHeight = window.innerHeight / scale
   const margin = 8 / scale
-  const rawHeaderBottom = typeof document === 'undefined' ? 0 : document.querySelector('.editor-header')?.getBoundingClientRect().bottom ?? 0
+  const headerRect = typeof document === 'undefined' ? undefined : document.querySelector('.editor-header')?.getBoundingClientRect()
+  const rawHeaderBottom = headerRect && headerRect.height > 0 && headerRect.bottom < window.innerHeight / 2 ? headerRect.bottom : 0
   const headerBottom = Number.isFinite(rawHeaderBottom) && rawHeaderBottom > 0 ? rawHeaderBottom / scale : 0
-  const minTop = Math.max(margin, headerBottom)
-  const availWidth = Math.max(1, roomWidth - 2 * margin)
-  const availHeight = Math.max(1, roomHeight - minTop - margin)
+  const minTop = Math.max(margin, Math.ceil(headerBottom))
+  const maxBottom = Math.max(minTop + 240, roomHeight - margin)
+  let maxRight = Math.max(320 + margin, roomWidth - margin)
+  let canvasLeft: number | undefined
+  if (typeof document !== 'undefined') {
+    const workspace = document.querySelector('.editor-workspace')
+    const inspector = document.querySelector('.properties-workspace')
+    if (inspector && !workspace?.classList.contains('hide-inspector')) {
+      const rect = inspector.getBoundingClientRect()
+      const left = rect.left / scale
+      const right = rect.right / scale
+      const width = rect.width / scale
+      if (width > 0 && width < roomWidth && right >= roomWidth - 16 / scale && left >= 340) {
+        maxRight = Math.min(maxRight, Math.floor(left) - margin)
+      }
+    }
+    const canvas = document.querySelector('.canvas-workspace')
+    if (canvas) {
+      const rect = canvas.getBoundingClientRect()
+      const left = rect.left / scale
+      const right = rect.right / scale
+      const width = rect.width / scale
+      if (width > 0 && left >= 0 && right <= maxRight + 16 / scale) {
+        canvasLeft = Math.max(margin, Math.ceil(left) + margin)
+      }
+    }
+  }
+  return { minLeft: margin, maxRight, minTop, maxBottom, canvasLeft }
+}
+
+function clampPlace(place: Place, rawScale = 1, respectInspector = false): Place {
+  const scale = Number.isFinite(rawScale) && rawScale > 0 ? rawScale : 1
+  const roomWidth = window.innerWidth / scale
+  const margin = 8 / scale
+  const bounds = floatingBounds(scale)
+  const rightEdge = respectInspector ? bounds.maxRight : Math.max(margin + 1, roomWidth - margin)
+  const leftEdge = respectInspector && bounds.canvasLeft !== undefined && rightEdge - bounds.canvasLeft >= 320
+    ? bounds.canvasLeft
+    : bounds.minLeft
+  const availWidth = Math.max(1, rightEdge - leftEdge)
+  const availHeight = Math.max(1, bounds.maxBottom - bounds.minTop)
   const minWidth = Math.min(320, availWidth)
   const minHeight = Math.min(240, availHeight)
   const width = Math.min(Math.max(minWidth, place.width), availWidth)
@@ -57,8 +96,8 @@ function clampPlace(place: Place, rawScale = 1): Place {
   return {
     width,
     height,
-    x: Math.max(margin, Math.min(place.x, Math.max(margin, roomWidth - width - margin))),
-    y: Math.max(minTop, Math.min(place.y, Math.max(minTop, roomHeight - height - margin))),
+    x: Math.max(leftEdge, Math.min(place.x, Math.max(leftEdge, rightEdge - width))),
+    y: Math.max(bounds.minTop, Math.min(place.y, Math.max(bounds.minTop, bounds.maxBottom - height))),
   }
 }
 
@@ -77,7 +116,7 @@ export function VariablesWorkspace({ editor, floating, onToggleFloating, onClose
   // clampPlace still bounds the window to the viewport and it stays resizable.
   const [place, setPlace] = useState<Place>(() => {
     const hasCollections = Object.keys(editor.state.doc.designSystem?.collections ?? {}).length > 0
-    return clampPlace({ x: 280, y: 72, width: 720, height: hasCollections ? 640 : 340 })
+    return clampPlace({ x: 280, y: 72, width: 720, height: hasCollections ? 640 : 340 }, 1, true)
   })
   const placeRef = useRef(place)
   placeRef.current = place
@@ -103,7 +142,7 @@ export function VariablesWorkspace({ editor, floating, onToggleFloating, onClose
       finishGestureRef.current(false)
       return
     }
-    const clampCurrent = () => setPlace(prev => clampPlace(prev, offsetVisualScale(host.current)))
+    const clampCurrent = () => setPlace(prev => clampPlace(prev, offsetVisualScale(host.current), true))
     clampCurrent()
     window.addEventListener('resize', clampCurrent)
     return () => window.removeEventListener('resize', clampCurrent)

@@ -2,7 +2,7 @@ import { createSessionViews } from './session-views'
 import {
   type Assignment, type Command, type GroupFitPatch, type Working, type AutomationOp,
   ensureText, decorationRuns,
-  applyTextAutoResize, textAutoResizeOf, axisSizing, createCommandCompiler,
+  applyTextAutoResize, textAutoResizeOf, axisSizing, createCommandCompiler, rescalePatchPlan,
 } from './session-compiler'
 import { base64ToBytes, bytesToBase64, utf8ByteLength } from '../../shared/encoding'
 import type { PluginCodegenPreference } from './manifest'
@@ -2446,15 +2446,15 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         if (!edits.length) return null
         const ops = compile(commands, currentPageId())
         if (pluginStoreDirty) ops.push({ method: 'plugin.data.replace', params: { json: JSON.stringify(pluginStore) } })
-        if (ops.length + edits.length > PLUGIN_LIMITS.batchOps)
+        const planned = edits.map(([nodeId, patch]) => ({ nodeId, ...rescalePatchPlan(nodeId, view.document.nodes[nodeId]?.bindings, patch) }))
+        const extraOps = planned.flatMap(item => item.ops)
+        if (ops.length + extraOps.length > PLUGIN_LIMITS.batchOps)
           throw new PluginApiError('plugin_limit', 'Rescale exceeds the plugin edit batch limit')
-        for (const [nodeId, patch] of edits) {
-          ops.push({ method: 'node.update', params: { ids: [nodeId], patch } })
-        }
+        ops.push(...extraOps)
         const preview = previewDraftOps(ops)
-        for (const [nodeId, patch] of edits) {
+        for (const { nodeId, nodePatch, unboundPaths } of planned) {
           const working = workingFromNode(nodeId, preview.document.nodes[nodeId])
-          commands.push({ type: 'rescaleGeometry', id: nodeId, patch, working })
+          commands.push({ type: 'rescaleGeometry', id: nodeId, patch: nodePatch, unboundPaths, working })
           workingPreview.set(nodeId, working)
         }
         markCommandsDirty()

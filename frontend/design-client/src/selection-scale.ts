@@ -149,6 +149,60 @@ function scaledGradientBlur(gradient: GradientBlur, factor: number): GradientBlu
     [clamp(x * factor, -1e7, 1e7), clamp(y * factor, -1e7, 1e7)]
   return { ...gradient, start: point(gradient.start), end: point(gradient.end) }
 }
+function scaledBindingPath(n: DesignNode, path: string): boolean {
+  if (path === 'width' || path === 'height' || path === 'cornerRadius' || /^radii\.[0-3]$/.test(path)) return true
+  if (n.layout && (path === 'layout.gap' || path === 'layout.lineGap' || /^layout\.padding\.[0-3]$/.test(path))) return true
+  if (n.sizing && (path === 'sizing.minWidth' || path === 'sizing.maxWidth' || path === 'sizing.minHeight' || path === 'sizing.maxHeight')) return true
+  if (n.strokeWeights && /^strokeWeights\.[0-3]$/.test(path)) return true
+  const strokeMatch = /^strokes\.(\d+)\.width$/.exec(path)
+  if (strokeMatch) return Number(strokeMatch[1]) < n.strokes.length
+  const effectMatch = /^effects\.(\d+)\.(.+)$/.exec(path)
+  if (effectMatch) {
+    const effect = n.effects[Number(effectMatch[1])]
+    if (!effect) return false
+    const tail = effectMatch[2]
+    if (tail === 'radius' || tail === 'x' || tail === 'y' || tail === 'spread') return true
+    if (tail === 'amount') return (effect.kind === 'glass' || effect.kind === 'texture') && !effect.glass && !effect.texture
+    if (tail === 'glass.depth') return !!effect.glass
+    if (tail === 'noise.noiseSize') return !!effect.noise
+    if (tail === 'texture.noiseSize') return !!effect.texture
+    return false
+  }
+  const gridMatch = /^layoutGrids\.(\d+)\.(sectionSize|gutterSize|offset)$/.exec(path)
+  if (gridMatch) {
+    const index = Number(gridMatch[1])
+    const grid = n.layoutGrids?.length ? n.layoutGrids[index] : index === 0 ? n.layoutGrid : undefined
+    if (!grid) return false
+    return gridMatch[2] === 'sectionSize' ? grid.sectionSize !== undefined : true
+  }
+  if (n.kind === 'text') {
+    if (path === 'fontSize') return true
+    if (path === 'textStyle.letterSpacing') return !!n.textStyle
+    if (path === 'textStyle.lineHeight') return n.textStyle?.lineHeightPixels !== undefined
+    if (path === 'textStyle.paragraphSpacing') return n.textStyle?.paragraphSpacing !== undefined
+    if (path === 'textStyle.paragraphIndent') return n.textStyle?.paragraphIndent !== undefined
+  }
+  return false
+}
+function pruneScaledBindings(
+  n: DesignNode,
+  bindings: Record<string, string> | undefined,
+  factor: number,
+): { changed: boolean; next: Record<string, string> | undefined } {
+  if (factor === 1 || !bindings) return { changed: false, next: bindings }
+  const next: Record<string, string> = {}
+  let removed = false
+  for (const [path, target] of Object.entries(bindings)) {
+    if (scaledBindingPath(n, path)) removed = true
+    else next[path] = target
+  }
+  if (!removed) return { changed: false, next: bindings }
+  return { changed: true, next: Object.keys(next).length ? next : undefined }
+}
+export function applyScaleNodePatch(node: DesignNode, patch: Partial<DesignNode>): void {
+  Object.assign(node, patch)
+  if (Object.hasOwn(patch, 'bindings') && patch.bindings === undefined) delete node.bindings
+}
 function bakedStyle(n: DesignNode, factor: number, parentScaled = false, frameAncestorScaled = false): Partial<DesignNode> {
   const patch: Partial<DesignNode> = { width: n.width * factor, height: n.height * factor }
   if (n.pathOffset !== undefined) patch.pathOffset = clamp(n.pathOffset * factor, -10000, 10000)
@@ -347,6 +401,8 @@ function bakedStyle(n: DesignNode, factor: number, parentScaled = false, frameAn
       }
     })
   }
+  const prunedBindings = pruneScaledBindings(n, n.bindings, factor)
+  if (prunedBindings.changed) patch.bindings = prunedBindings.next
   return patch
 }
 /** Component instance children are generated from the master, so K must scale
@@ -426,7 +482,15 @@ function scaledInstanceSubtree(
         : undefined
       const base = overriddenNode(child, local[key], rootScoped, owned)
       const fields = scaledOverrideFields(base, factor)
-      overrides[key] = { ...(owned ?? {}), ...fields }
+      const nextOwned: Record<string, unknown> = { ...(owned ?? {}), ...fields }
+      if (owned?.bindings && typeof owned.bindings === 'object' && !Array.isArray(owned.bindings)) {
+        const pruned = pruneScaledBindings(base, owned.bindings as Record<string, string>, factor)
+        if (pruned.changed) {
+          if (pruned.next) nextOwned.bindings = pruned.next
+          else delete nextOwned.bindings
+        }
+      }
+      overrides[key] = nextOwned
       if (child.instance) {
         const nestedLocal = { ...qualify(child.instance.overrides, key), ...local }
         const swap: string | undefined = typeof owned?.swapComponent === 'string' ? owned.swapComponent
@@ -445,6 +509,13 @@ function scaledInstanceSubtree(
   const root: Record<string, unknown> = { ...(source.overrides.$root ?? {}) }
   for (const [field, value] of Object.entries(bakedStyle(rootBase, factor, parentScaled, frameAncestorScaled)))
     if (INSTANCE_SCALE_FIELDS.has(field) && value !== undefined) root[field] = value
+  if (root.bindings && typeof root.bindings === 'object' && !Array.isArray(root.bindings)) {
+    const pruned = pruneScaledBindings(rootBase, root.bindings as Record<string, string>, factor)
+    if (pruned.changed) {
+      if (pruned.next) root.bindings = pruned.next
+      else delete root.bindings
+    }
+  }
   return {
     ...source,
     overrides: { ...source.overrides, ...overrides, $root: root },

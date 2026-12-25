@@ -549,6 +549,25 @@ export function forceDeleteVariableCollection(doc: DesignDocument, id: string) {
   }
   delete sys.collections[id]
   delete sys.activeModes[id]
+  // Prune overrides in remaining descendant collections that targeted variables
+  // from ancestors above the deleted collection (e.g. GP -> P -> C -> GC when
+  // deleting P leaves GC extending C without GP in its ancestor chain).
+  for (const [cid, col] of Object.entries(sys.collections)) {
+    if (!col.overrides) continue
+    const ancestors = new Set<string>()
+    const seen = new Set<string>([cid])
+    let parentId = col.extendsCollectionId
+    while (parentId && Object.hasOwn(sys.collections, parentId) && !seen.has(parentId)) {
+      seen.add(parentId)
+      ancestors.add(parentId)
+      parentId = sys.collections[parentId].extendsCollectionId
+    }
+    for (const varId of Object.keys(col.overrides)) {
+      const targetVar = sys.variables[varId]
+      if (!targetVar || !ancestors.has(targetVar.collection)) delete col.overrides[varId]
+    }
+    if (!Object.keys(col.overrides).length) delete col.overrides
+  }
   syncSketchSwatchTables(doc)
 }
 export function forceDeleteVariableMode(doc: DesignDocument, id: string, mode: string) {
@@ -639,7 +658,7 @@ export function bindingKindsForProperty(path: string): VariableKind[] {
     if (variantBindingAxis(path) === undefined) throw new Error(`Unsupported variable binding path: ${path}`)
     return ['string', 'number', 'boolean']
   }
-  if (FILL_COLOR_RE.test(path) || FILL_STOP_COLOR_RE.test(path) || STROKE_COLOR_RE.test(path) || STROKE_STOP_COLOR_RE.test(path) || EFFECT_COLOR_RE.test(path) || EFFECT_GLASS_TINT_RE.test(path) || LAYOUT_GRID_COLOR_RE.test(path)) return ['color']
+  if (FILL_COLOR_RE.test(path) || FILL_STOP_COLOR_RE.test(path) || TEXT_RUN_COLOR_RE.test(path) || STROKE_COLOR_RE.test(path) || STROKE_STOP_COLOR_RE.test(path) || EFFECT_COLOR_RE.test(path) || EFFECT_GLASS_TINT_RE.test(path) || LAYOUT_GRID_COLOR_RE.test(path)) return ['color']
   if (path === 'text') return ['string', 'number']
   if (path === 'textStyle.fontId') return ['string']
   if (COMPONENT_OVERRIDE_RE.test(path)) return ['string', 'boolean', 'number']
