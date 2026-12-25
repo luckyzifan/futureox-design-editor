@@ -4,9 +4,10 @@ import { cloneValue } from './draft'
 import { isEmbeddedRasterUri } from './embedded-raster'
 import { embeddedRasterUri } from './raster-assets'
 import { allParents, multiply, worldMatrix } from './geometry'
+import { imageUvTransform } from './image-crop'
 import { interfacePreference } from './interface-preference'
 import { desktopBridge, type DesktopResult } from './desktop'
-import { uid, type DesignDocument, type DesignNode, type Paint, type Stroke } from './model'
+import { uid, type DesignDocument, type DesignNode, type Matrix, type Paint, type Stroke } from './model'
 import {
   dataUriByteLength,
   decodeEmbeddedRasterRgba,
@@ -58,7 +59,7 @@ function hasLockedSelection(editor: Editor): boolean {
 }
 
 function mutableSelectedImageIds(editor: Editor): string[] {
-  if (editor.state.busy || editor.interactionActive || hasLockedSelection(editor)) return []
+  if (editor.state.busy || editor.interactionActive || editor.readOnly || hasLockedSelection(editor)) return []
   const ids = editor.topSelection()
   if (!ids.length) return []
   const doc = editor.state.doc
@@ -134,7 +135,7 @@ export function canReduceFileSize(editor: Editor): boolean {
 
 /** Replace the image fill source of a single image layer while preserving transform, corners, borders, shadows, and constraints. */
 export function replaceImageLayerSource(editor: Editor, nodeId: string, imageUri: string): boolean {
-  if (!isEmbeddedRasterUri(imageUri) || editor.state.busy || editor.interactionActive) return false
+  if (!isEmbeddedRasterUri(imageUri) || editor.state.busy || editor.interactionActive || editor.readOnly) return false
   const target = editor.state.doc.nodes[nodeId]
   if (!target || target.locked || target.instance || target.instanceOrigin || !primaryImageFill(target)) return false
   const res = editor.change('替换图像', draft => {
@@ -150,7 +151,12 @@ export function replaceImageLayerSource(editor: Editor, nodeId: string, imageUri
   return res.status === 'committed'
 }
 
-function mappedTrimRect(
+type TrimPlacement = {
+  rect: { x: number; y: number; width: number; height: number }
+  fillTransform?: Matrix
+}
+
+function mappedTrimPlacement(
   node: DesignNode,
   fill: Paint,
   imgW: number,
@@ -159,31 +165,56 @@ function mappedTrimRect(
   cropY: number,
   cropW: number,
   cropH: number,
-): { x: number; y: number; width: number; height: number } {
+): TrimPlacement | null {
   if (fill.fit === 'stretch') {
     return {
-      x: (cropX / imgW) * node.width,
-      y: (cropY / imgH) * node.height,
-      width: Math.max(0.01, (cropW / imgW) * node.width),
-      height: Math.max(0.01, (cropH / imgH) * node.height),
+      rect: {
+        x: (cropX / imgW) * node.width,
+        y: (cropY / imgH) * node.height,
+        width: Math.max(0.01, (cropW / imgW) * node.width),
+        height: Math.max(0.01, (cropH / imgH) * node.height),
+      },
     }
   }
-  const scale = fill.fit === 'contain'
+  const fit = fill.fit === 'contain' ? 'contain' : 'cover'
+  const scale = fit === 'contain'
     ? Math.min(node.width / imgW, node.height / imgH)
     : Math.max(node.width / imgW, node.height / imgH)
   const drawW = imgW * scale
   const drawH = imgH * scale
   const drawX = (node.width - drawW) / 2
   const drawY = (node.height - drawH) / 2
-  const left = Math.max(0, Math.min(node.width, drawX + cropX * scale))
-  const top = Math.max(0, Math.min(node.height, drawY + cropY * scale))
-  const right = Math.max(left, Math.min(node.width, drawX + (cropX + cropW) * scale))
-  const bottom = Math.max(top, Math.min(node.height, drawY + (cropY + cropH) * scale))
+  const imgLeft = drawX + cropX * scale
+  const imgTop = drawY + cropY * scale
+  const imgRight = drawX + (cropX + cropW) * scale
+  const imgBottom = drawY + (cropY + cropH) * scale
+  const left = Math.max(0, Math.min(node.width, imgLeft))
+  const top = Math.max(0, Math.min(node.height, imgTop))
+  const right = Math.max(left, Math.min(node.width, imgRight))
+  const bottom = Math.max(top, Math.min(node.height, imgBottom))
+  const spanW = right - left
+  const spanH = bottom - top
+  if (!(spanW > 1e-9) || !(spanH > 1e-9)) return null
+  const width = Math.max(0.01, spanW)
+  const height = Math.max(0.01, spanH)
+  const clean = (v: number) => (Math.abs(v) < 1e-12 ? 0 : v)
+  const candidate: Matrix = [
+    clean((cropW * scale) / width),
+    0,
+    0,
+    clean((cropH * scale) / height),
+    clean((imgLeft - left) / width),
+    clean((imgTop - top) / height),
+  ]
+  const implicit = imageUvTransform({ fit }, width, height, { width: cropW, height: cropH })
+  const matchesImplicit = candidate.every((value, idx) => Math.abs(value - implicit[idx]) <= 1e-9)
+  const det = candidate[0] * candidate[3]
+  const fillTransform = !matchesImplicit && candidate.every(Number.isFinite) && Math.abs(det) >= 1e-12
+    ? candidate
+    : undefined
   return {
-    x: left,
-    y: top,
-    width: Math.max(0.01, right - left),
-    height: Math.max(0.01, bottom - top),
+    rect: { x: left, y: top, width, height },
+    ...(fillTransform ? { fillTransform } : {}),
   }
 }
 
@@ -212,13 +243,15 @@ export async function trimImageTransparency(editor: Editor): Promise<TrimTranspa
     editor.state.page === page &&
     editor.state.selection.join('\n') === selectionKey &&
     !editor.state.busy &&
-    !editor.interactionActive
+    !editor.interactionActive &&
+    !editor.readOnly
 
   type Plan = {
     id: string
     fillIndex: number
     nextUri: string
     rect: { x: number; y: number; width: number; height: number }
+    fillTransform?: Matrix
   }
   const plans: Plan[] = []
   let sawEmpty = false
@@ -250,9 +283,19 @@ export async function trimImageTransparency(editor: Editor): Promise<TrimTranspa
       sawOptimal = true
       continue
     }
+    const placement = mappedTrimPlacement(layer, fill, decoded.width, decoded.height, trimmed.x, trimmed.y, trimmed.width, trimmed.height)
+    if (!placement) {
+      sawEmpty = true
+      continue
+    }
     const nextUri = encodePngDataUriWithColorMetadata(sourceUri, trimmed.width, trimmed.height, trimmed.rgba)
-    const rect = mappedTrimRect(layer, fill, decoded.width, decoded.height, trimmed.x, trimmed.y, trimmed.width, trimmed.height)
-    plans.push({ id, fillIndex, nextUri, rect })
+    plans.push({
+      id,
+      fillIndex,
+      nextUri,
+      rect: placement.rect,
+      ...(placement.fillTransform ? { fillTransform: placement.fillTransform } : {}),
+    })
   }
 
   if (!current()) return { status: 'stale', trimmedCount: 0 }
@@ -274,10 +317,17 @@ export async function trimImageTransparency(editor: Editor): Promise<TrimTranspa
     for (const plan of plans) {
       const layer = draft.nodes[plan.id]
       if (!layer || !layer.fills[plan.fillIndex]) continue
-      layer.fills[plan.fillIndex] = {
+      const nextFill: Paint = {
         ...layer.fills[plan.fillIndex],
         image: plan.nextUri,
       }
+      if (plan.fillTransform) {
+        if (draft.schemaVersion < 4) draft.schemaVersion = 4
+        nextFill.transform = plan.fillTransform
+      } else {
+        delete nextFill.transform
+      }
+      layer.fills[plan.fillIndex] = nextFill
       layer.transform = multiply(layer.transform, [1, 0, 0, 1, plan.rect.x, plan.rect.y])
       layer.width = plan.rect.width
       layer.height = plan.rect.height
@@ -897,7 +947,8 @@ export async function runHostBackgroundRemoval(
     editor.state.version === version &&
     editor.state.page === page &&
     !editor.state.busy &&
-    !editor.interactionActive
+    !editor.interactionActive &&
+    !editor.readOnly
 
   options.onProgress?.(15, en ? 'Checking local vision capability…' : '正在检查本机视觉能力…')
   const status = await bridge.status()
@@ -996,6 +1047,7 @@ export function subscribeReplaceImagePicker(fn: (req: ReplaceRequest) => void) {
   return () => { replaceListeners.delete(fn) }
 }
 export function requestReplaceImagePicker(editor: Editor, nodeId?: string): boolean {
+  if (editor.state.busy || editor.interactionActive || editor.readOnly) return false
   const id = nodeId ?? (canReplaceImageLayer(editor) ? editor.topSelection()[0] : undefined)
   if (!id) return false
   const req = { editor, nodeId: id, id: nextReqId++ }
