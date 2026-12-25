@@ -1,6 +1,13 @@
 import type { DesignDocument, DesignNode } from './model'
+import { cloneValue } from './draft'
 import { parseColorInput, parseHex, parsePickerColor } from './color-field'
 import { effectiveVariableModesForNode, variableValue } from './design-system'
+import { detachSharedStyleFieldInDraft, type SharedStyleField } from './shared-style-apply'
+
+const DETACHABLE_STYLE_FIELDS: ReadonlySet<string> = new Set(['fills', 'strokes', 'effects'])
+function selectionColorStyleField(field: string): SharedStyleField | undefined {
+  return DETACHABLE_STYLE_FIELDS.has(field) ? (field as SharedStyleField) : undefined
+}
 
 const CANONICAL_UNIT = String.raw`[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?`
 const CANONICAL_COLOR_FN = new RegExp(
@@ -69,7 +76,7 @@ export type SelectionColorsOptions = {
 /** Layers that contribute to one existing color entry, first reference first.
  * The entry is the authored color string already shown in the row. Hidden
  * and locked layers stay included. This does not read or write document state. */
-export function selectionColorLayerIds(group: SelectionColor, document?: DesignDocument): string[] {
+export function selectionColorLayerIds(group: Pick<SelectionColor, 'uses'>, document?: DesignDocument): string[] {
   const ids: string[] = []
   const seen = new Set<string>()
   for (const use of group.uses) {
@@ -128,9 +135,9 @@ export function selectionColors(
       // but alpha, gamut space and distinct authored values stay separate.
       const canonical = canonicalColor(color)
       const binding = n.bindings?.[path]
-      const styleField = field === 'textRuns' ? 'textStyle' : field
+      const styleField = selectionColorStyleField(field)
       const variable = separateVariables && binding && document.designSystem?.variables[binding]?.kind === 'color' ? binding : undefined
-      const rawStyleId = !variable && separateStyles ? n.styleRefs?.[styleField] : undefined
+      const rawStyleId = !variable && separateStyles && styleField ? n.styleRefs?.[styleField] : undefined
       const styleId = rawStyleId && document.designSystem?.styles[rawStyleId] ? rawStyleId : undefined
       const finiteOpacity = paintOpacity !== undefined && Number.isFinite(paintOpacity)
       const normOpacity = finiteOpacity ? Number(paintOpacity!.toFixed(4)) : 1
@@ -154,7 +161,7 @@ export function selectionColors(
         id,
         path,
         field,
-        linked: !!binding || !!n.styleRefs?.[styleField],
+        linked: !!binding || !!(styleField && n.styleRefs?.[styleField]),
         ...(finiteOpacity ? { paintOpacity: normOpacity } : {}),
       })
     }
@@ -203,20 +210,51 @@ export function selectionColors(
   return [...colors.values()]
 }
 
-export function replaceSelectionColor(node: DesignNode, uses: ColorUse[], color: string, detach = false) {
+export function replaceSelectionColor(node: DesignNode, uses: ColorUse[], color: string, detach = false, doc?: DesignDocument) {
+  const detachedFields = new Set<string>()
+  let detachedBinding = false
   for (const use of uses.filter(use => use.id === node.id)) {
     if (use.linked && !detach) throw new Error('请先将引用颜色转为本地颜色')
     if (detach) {
-      if (node.bindings) { delete node.bindings[use.path]; if (!Object.keys(node.bindings).length) delete node.bindings }
-      const styleField = use.field === 'textRuns' ? 'textStyle' : use.field
-      if (node.styleRefs) { delete node.styleRefs[styleField]; if (!Object.keys(node.styleRefs).length) delete node.styleRefs }
+      const styleField = selectionColorStyleField(use.field)
+      if (styleField && node.styleRefs?.[styleField]) {
+        detachSharedStyleFieldInDraft(node, styleField, doc)
+        detachedFields.add(styleField)
+      }
+      if (node.bindings && Object.hasOwn(node.bindings, use.path)) {
+        delete node.bindings[use.path]
+        if (!Object.keys(node.bindings).length) delete node.bindings
+        detachedBinding = true
+        detachedFields.add(use.field)
+      }
       if (use.field === 'fills') delete node.sketchLayerStyleOverridden
     }
-    const path = use.path.split('.'), last = path.pop()!
+    const path = use.path.split('.'), last = path.pop()
+    if (!last) throw new Error('选区颜色位置已变化')
     let at: any = node
     for (const key of path) at = at?.[key]
     if (!at || typeof at[last] !== 'string') throw new Error('选区颜色位置已变化')
     at[last] = color
+  }
+  if (detach && doc && detachedFields.size) {
+    const ownerId = node.instanceOrigin?.owner ?? (node.instance && !node.instanceOrigin ? node.id : undefined)
+    const key = node.instanceOrigin?.key ?? '$root'
+    const owner = ownerId ? doc.nodes[ownerId] : undefined
+    if (ownerId && owner?.instance) {
+      const overrides = { ...owner.instance.overrides }
+      const nextFields: Record<string, unknown> = overrides[key] ? { ...overrides[key] } : {}
+      for (const field of detachedFields) {
+        if (field === 'fills') nextFields.fills = cloneValue(node.fills)
+        else if (field === 'strokes') nextFields.strokes = cloneValue(node.strokes)
+        else if (field === 'effects') nextFields.effects = cloneValue(node.effects)
+        else if (field === 'textRuns' && node.textRuns) nextFields.textRuns = cloneValue(node.textRuns)
+      }
+      if (detachedBinding) {
+        nextFields.bindings = node.bindings && Object.keys(node.bindings).length ? { ...node.bindings } : {}
+      }
+      overrides[key] = nextFields as (typeof overrides)[string]
+      owner.instance = { ...owner.instance, overrides }
+    }
   }
 }
 
@@ -376,7 +414,8 @@ export function selectionGradients(
         }
         rows.set(signature, row)
       }
-      row.uses.push({ id, path, field, linked: !!n.bindings?.[`${path}.color`] || !!n.styleRefs?.[field === 'textRuns' ? 'textStyle' : field] })
+      const styleField = selectionColorStyleField(field)
+      row.uses.push({ id, path, field, linked: !!n.bindings?.[`${path}.color`] || !!(styleField && n.styleRefs?.[styleField]) })
     }
     let runsCoverTextWithColors = false
     if (n.kind === 'text' && n.text.length > 0 && n.textRuns?.length) {
@@ -425,8 +464,8 @@ export function resetSelectionColorOverrides(document: DesignDocument, node: Des
       } catch (error) { void error; color = undefined }
     }
     if (!color) {
-      const styleField = use.field === 'textRuns' ? 'textStyle' : use.field
-      const styleId = node.styleRefs?.[styleField]
+      const styleField = selectionColorStyleField(use.field)
+      const styleId = styleField ? node.styleRefs?.[styleField] : undefined
       const style = styleId ? document.designSystem?.styles[styleId] : undefined
       if (style) {
         const parts = path.split('.')

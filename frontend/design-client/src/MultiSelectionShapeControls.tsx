@@ -6,6 +6,9 @@ import { propertyExpression } from './numeric-expression'
 import { MAX_SHAPE_POINTS, type DesignNode } from './model'
 import type { PropertyUnitReader } from './property-units'
 import { commonValue } from './selection-properties'
+import { clearNodeBindings } from './node-binding-cleanup'
+
+const CORNER_BINDING_PATHS = ['cornerRadius', 'radii.0', 'radii.1', 'radii.2', 'radii.3'] as const
 
 const CORNER_LABELS = ['左上', '右上', '右下', '左下'] as const
 const CORNER_CAPTIONS = ['⌜', '⌝', '⌟', '⌞'] as const
@@ -77,10 +80,12 @@ export function MultiSelectionCornerControls({
           bases={cornerRadii.flat()}
           min={0}
           onExpression={expr => update('修改所选图层圆角', (node, units) => {
+            clearNodeBindings(node, CORNER_BINDING_PATHS)
             const scale = units(node.id).style
             node.radii = node.radii.map(radius => Math.max(0, propertyExpression(expr, radius * scale, 'length') / scale)) as DesignNode['radii']
           })}
           onChange={radius => update('修改所选图层圆角', (node, units) => {
+            clearNodeBindings(node, CORNER_BINDING_PATHS)
             const value = Math.max(0, radius / units(node.id).style)
             node.radii = [value, value, value, value]
           })}
@@ -142,11 +147,13 @@ export function MultiSelectionCornerControls({
                 bases={values}
                 min={0}
                 onExpression={expr => update('修改所选图层圆角', (node, units) => {
+                  clearNodeBindings(node, ['cornerRadius', `radii.${index}`])
                   const scale = units(node.id).style
                   const current = (node.radii[index] ?? 0) * scale
                   node.radii[index] = Math.max(0, propertyExpression(expr, current, 'length') / scale)
                 })}
                 onChange={radius => update('修改所选图层圆角', (node, units) => {
+                  clearNodeBindings(node, ['cornerRadius', `radii.${index}`])
                   node.radii[index] = Math.max(0, radius / units(node.id).style)
                 })}
               />
@@ -234,11 +241,13 @@ export function MultiSelectionPrimitiveFields({
             bases={cornerRadii}
             min={0}
             onExpression={expr => update('修改所选图层顶点圆角', (node, units) => {
+              clearNodeBindings(node, ['cornerRadius'])
               const scale = units(node.id).style
               const current = (node.cornerRadius ?? 0) * scale
               node.cornerRadius = Math.max(0, propertyExpression(expr, current, 'length') / scale)
             })}
             onChange={value => update('修改所选图层顶点圆角', (node, units) => {
+              clearNodeBindings(node, ['cornerRadius'])
               node.cornerRadius = Math.max(0, value / units(node.id).style)
             })}
           />

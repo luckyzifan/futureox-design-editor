@@ -5,6 +5,7 @@ import { GLASS_DEFAULT_TINT_OPACITY, defaultColorControls, effect, type ColorCon
 import { NumberField } from './fields'
 import { PropertyVariableSlot } from './PropertyVariableSlot'
 import { SketchVariableColorInput } from './SketchVariableColorInput'
+import { clearNodeBindings } from './node-binding-cleanup'
 import { PendingEditContext } from './pending-edit-context'
 import { splitColorAlpha, combineColorAlpha } from './ColorPickerPopover'
 import { UnitNumberField } from './UnitNumberField'
@@ -341,6 +342,20 @@ export function GlassEffectPanel({ effect: fx, editor: editorProp, nodeId, effec
                 onChange={(color, nextOpacity) => {
                   const alpha = nextOpacity !== undefined && Number.isFinite(nextOpacity) ? nextOpacity : tintAlpha
                   const tint = glassTintColor(color, alpha)
+                  if (color !== tintBase && editor && ownerNodeId && ownerEffectIndex >= 0 &&
+                      editor.state.doc.nodes[ownerNodeId]?.bindings?.[`effects.${ownerEffectIndex}.glass.tintColor`]) {
+                    editor.change('解绑玻璃染色变量', document => {
+                      const target = document.nodes[ownerNodeId]
+                      if (!target) return
+                      clearNodeBindings(target, [`effects.${ownerEffectIndex}.glass.tintColor`])
+                      const current = target.effects[ownerEffectIndex]
+                      if (current?.glass) {
+                        current.glass.tintColor = tint
+                        current.color = tint
+                      }
+                    })
+                    return
+                  }
                   onChange(effect => {
                     if (!effect.glass) return
                     effect.glass.tintColor = tint

@@ -17,6 +17,7 @@ import { SketchMultiLayerStylePicker, SketchMultiTextStylePicker } from './Sketc
 import { FigmaMultiSharedStylePicker } from './FigmaSharedStylePicker'
 import { beginSharedStyleEdit, detachEditedSharedStyles } from './inspector-style-edit'
 import { pruneInvalidIndexedBindings } from './paint-row-clipboard'
+import { clearNodeBindings } from './node-binding-cleanup'
 import { MultiSelectionExportPanel } from './MultiSelectionExportPanel'
 import { ScaleInspector } from './ScaleInspector'
 import { AppSelect } from './AppSelect'
@@ -313,8 +314,11 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
         if (anglePivot) rotateNodeAroundWorld(editor.state.doc, node, nodeDegreesForPanelAngle(value, uiMode, flipV), anglePivot, editor.parentMap())
         else rotateNode(node, nodeDegreesForPanelAngle(value, uiMode, flipV), selectionLocalBounds(editor.state.doc, node.id))
       }
-      else if (field === 'opacity') node.opacity = Math.max(0, Math.min(1, value / 100))
-      else {
+      else if (field === 'opacity') {
+        clearNodeBindings(node, ['opacity'])
+        node.opacity = Math.max(0, Math.min(1, value / 100))
+      } else {
+        clearNodeBindings(node, node.constrainProportions ? ['width', 'height'] : [field])
         const doc = editor.state.doc
         const parent = sketch ? doc.nodes[editor.parentMap(doc).get(node.id) ?? ''] : undefined
         const pins = parent && canAutoPinChild(parent, node) ? node.constraints : undefined
@@ -646,7 +650,7 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
             aria-pressed={visibleMixed ? 'mixed' : visible === false}
             aria-label={tr(visible === true ? '隐藏所选图层' : '显示所选图层')}
             title={tr(visible === true ? '隐藏所选图层' : '显示所选图层')}
-            onClick={() => update('切换可见性', (node) => { node.visible = visible !== true })}
+            onClick={() => update('切换可见性', (node) => { clearNodeBindings(node, ['visible']); node.visible = visible !== true })}
           >
             {visible === false ? <EyeOff size={14} aria-hidden="true" /> : <Eye size={14} aria-hidden="true" />}
           </button>
@@ -842,7 +846,7 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
               aria-checked={visibleMixed ? 'mixed' : visible === true}
               checked={visible === true}
               disabled={editor.state.busy || editor.interactionActive}
-              onChange={() => update('切换可见性', (node) => { node.visible = visible !== true })} />
+              onChange={() => update('切换可见性', (node) => { clearNodeBindings(node, ['visible']); node.visible = visible !== true })} />
             <span>{visibleMixed ? (en ? 'Visibility (Mixed)' : '可见性（混合）') : visible === true ? (en ? 'Visible' : '可见') : (en ? 'Hidden' : '隐藏')}</span>
           </label>
           <label className="check-row sketch-stack-switch">
@@ -893,16 +897,26 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
             <MixedNumberField unitDescription={styleUnitDescription(editor.state.doc, textIds, editor.parentMap())} historyLabel="字号" diagnosticFamily={2} unit="length" label={tr("字号")} caption={locale === 'en' ? 'Sz' : '字号'} min={1} max={4096}
               value={commonValue(sizes)} bases={sizes}
               onExpression={expr => update('批量修改字号', (n, units) => {
+                clearNodeBindings(n, ['fontSize'])
                 const scale = units(n.id).style
                 const value = Math.max(1, Math.min(4096, propertyExpression(expr, n.fontSize * scale, 'length')))
                 setWholeTextFontSize(n, value / scale)
               }, textIds)}
-              onChange={v => update('批量修改字号', (n, units) => setWholeTextFontSize(n, v / units(n.id).style), textIds)}/>
+              onChange={v => update('批量修改字号', (n, units) => {
+                clearNodeBindings(n, ['fontSize'])
+                setWholeTextFontSize(n, v / units(n.id).style)
+              }, textIds)}/>
             <MixedNumberField historyLabel="字重" diagnosticFamily={2} unit="number" label={tr("字重")} min={1} max={1000} value={commonValue(weights)} bases={weights}
-              onExpression={expr => update('批量修改字重', n => applyWholeTextStyle(n, {
-                weight: Math.max(1, Math.min(1000, propertyExpression(expr, n.textStyle?.weight ?? 400, 'number'))),
-              }), textIds)}
-              onChange={weight => update('批量修改字重', n => applyWholeTextStyle(n, { weight }), textIds)}/>
+              onExpression={expr => update('批量修改字重', n => {
+                clearNodeBindings(n, ['textStyle.weight'])
+                applyWholeTextStyle(n, {
+                  weight: Math.max(1, Math.min(1000, propertyExpression(expr, n.textStyle?.weight ?? 400, 'number'))),
+                })
+              }, textIds)}
+              onChange={weight => update('批量修改字重', n => {
+                clearNodeBindings(n, ['textStyle.weight'])
+                applyWholeTextStyle(n, { weight })
+              }, textIds)}/>
             {(() => {
               const lineHeights = textNodes.map(n => n.textStyle?.lineHeight ?? 1.35)
               const letterSpacings = textNodes.map(n => n.textStyle?.letterSpacing ?? 0)
@@ -923,10 +937,16 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
                 return <div className="field-grid">
                   <MixedNumberField historyLabel="行高" diagnosticFamily={2} unit="number" label={tr('行高')} min={0.5} max={10} step={0.05}
                     value={value} bases={lineHeights} displayText={auto ? tr('自动') : undefined}
-                    onChange={lineHeight => update('批量修改行高', n => applyWholeTextStyle(n, { lineHeight, lineHeightAuto: false }), textIds)} />
+                    onChange={lineHeight => update('批量修改行高', n => {
+                      clearNodeBindings(n, ['textStyle.lineHeight'])
+                      applyWholeTextStyle(n, { lineHeight, lineHeightAuto: false })
+                    }, textIds)} />
                   <MixedNumberField historyLabel="字距" diagnosticFamily={2} unit="length" label={tr('字距')} min={-200} max={200} step={0.1}
                     value={commonValue(letterSpacings)} bases={letterSpacings}
-                    onChange={letterSpacing => update('批量修改字距', n => applyWholeTextStyle(n, { letterSpacing }), textIds)} />
+                    onChange={letterSpacing => update('批量修改字距', n => {
+                      clearNodeBindings(n, ['textStyle.letterSpacing'])
+                      applyWholeTextStyle(n, { letterSpacing })
+                    }, textIds)} />
                 </div>
               }
               const modes = textNodes.map(n => n.textStyle?.lineHeightAuto ? 'auto' : n.textStyle?.lineHeightPixels !== undefined ? 'pixels' : 'percent')
@@ -946,6 +966,7 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
                   onChange={next => {
                     if (next === 'mixed') return
                     update('批量修改行高', n => {
+                      clearNodeBindings(n, ['textStyle.lineHeight'])
                       if (next === 'auto') applyWholeTextStyle(n, { lineHeightAuto: true })
                       else if (next === 'pixels') {
                         const px = n.textStyle?.lineHeightPixels ?? (n.textStyle?.lineHeight ?? 1.35) * n.fontSize
@@ -956,15 +977,24 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
                 </label>
                 {mode === 'pixels' ? <MixedNumberField historyLabel="行高" diagnosticFamily={2} unit="length" label={tr('行高（px）')} min={0.1} max={40960} step={0.1}
                   value={commonValue(pixels)} bases={pixels}
-                  onChange={value => update('批量修改行高', n => applyWholeTextStyle(n, {
-                    lineHeightPixels: value, lineHeight: Math.max(.1, Math.min(10, value / n.fontSize)), lineHeightAuto: false,
-                  }), textIds)} />
+                  onChange={value => update('批量修改行高', n => {
+                    clearNodeBindings(n, ['textStyle.lineHeight'])
+                    applyWholeTextStyle(n, {
+                      lineHeightPixels: value, lineHeight: Math.max(.1, Math.min(10, value / n.fontSize)), lineHeightAuto: false,
+                    })
+                  }, textIds)} />
                   : mode === 'percent' ? <MixedNumberField historyLabel="行高" diagnosticFamily={2} unit="number" label={tr('行高')} min={0.5} max={10} step={0.05}
                   value={commonValue(lineHeights)} bases={lineHeights}
-                  onChange={lineHeight => update('批量修改行高', n => applyWholeTextStyle(n, { lineHeight, lineHeightAuto: false }), textIds)} /> : null}
+                  onChange={lineHeight => update('批量修改行高', n => {
+                    clearNodeBindings(n, ['textStyle.lineHeight'])
+                    applyWholeTextStyle(n, { lineHeight, lineHeightAuto: false })
+                  }, textIds)} /> : null}
                 <MixedNumberField historyLabel="字距" diagnosticFamily={2} unit="length" label={tr('字距')} min={-200} max={200} step={0.1}
                   value={commonValue(letterSpacings)} bases={letterSpacings}
-                  onChange={letterSpacing => update('批量修改字距', n => applyWholeTextStyle(n, { letterSpacing }), textIds)} />
+                  onChange={letterSpacing => update('批量修改字距', n => {
+                    clearNodeBindings(n, ['textStyle.letterSpacing'])
+                    applyWholeTextStyle(n, { letterSpacing })
+                  }, textIds)} />
               </div>
             })()}
           </>

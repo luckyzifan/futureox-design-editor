@@ -29,6 +29,7 @@ import { canUseSketchFade, defaultSketchFade, SketchFadeSection } from './Sketch
 import { SketchAppearancePreviewToggle } from './SketchSwatchActions'
 import { clearStyleStack } from './style-stack'
 import { filterEffectRows, moveEffectRow, prependEffectRow, reconcilePaintRowBindings, removeEffectRow, removePaintRow, swapEffectRows } from './paint-row-clipboard'
+import { clearNodeBindings } from './node-binding-cleanup'
 import { StylePropertyRow, useSketchStyleReorder } from './StylePropertyRow'
 import { resourceLimits } from './resource-budget'
 import { clearWholeTextRunColor } from './text'
@@ -318,6 +319,8 @@ export function SketchStyleSections({
           onChange={(color, nextOpacity) => update(target => {
             const current = target.effects.find(item => item.id === fx.id)
             if (!current) return
+            const currentIndex = target.effects.indexOf(current)
+            if (color !== current.color && currentIndex >= 0) clearNodeBindings(target, [`effects.${currentIndex}.color`])
             current.color = color
             if (nextOpacity !== undefined && Number.isFinite(nextOpacity)) {
               current.opacity = Math.max(0, Math.min(1, nextOpacity))
@@ -531,8 +534,10 @@ export function SketchStyleSections({
                     onChange={color => update(target => {
                       const item = target.fills.find(entry => entry.id === tint.id)
                       if (item) {
+                        const idx = target.fills.indexOf(item)
+                        if (color !== item.color && idx >= 0) clearNodeBindings(target, [`fills.${idx}.color`])
                         item.color = color
-                        reconcilePaintRowBindings(target, 'fills', target.fills.indexOf(item))
+                        reconcilePaintRowBindings(target, 'fills', idx)
                       }
                     }, '修改色调颜色')}
                   />
@@ -975,11 +980,17 @@ export function SketchStyleSections({
                       </div>
                       {noise.mode !== 'multitone' && (
                         <ColorInput
+                          editor={editor}
+                          nodeId={n.id}
+                          variablePath={`effects.${index}.color`}
                           label={en ? 'Noise color' : '噪点主色'}
                           value={fx.color}
                           onChange={color => update(target => {
                             const current = target.effects.find(item => item.id === fx.id)
-                            if (current) current.color = color
+                            if (!current) return
+                            const currentIndex = target.effects.indexOf(current)
+                            if (color !== current.color && currentIndex >= 0) clearNodeBindings(target, [`effects.${currentIndex}.color`])
+                            current.color = color
                           }, '修改噪点颜色')}
                         />
                       )}

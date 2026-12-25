@@ -65,6 +65,8 @@ function sharedStyleBindingsForField(field: SharedStyleField, style: SharedStyle
       if (path.startsWith('effects.')) out[path] = variableId
     } else if (field === 'textStyle') {
       if (path === 'opacity' || path === 'fontSize' || path.startsWith('textStyle.')) out[path] = variableId
+    } else if (field === 'layoutGrids') {
+      if (path.startsWith('layoutGrids.')) out[path] = variableId
     }
   }
   return out
@@ -109,6 +111,7 @@ export function detachSharedStyleFieldInDraft(target: DesignNode, field: SharedS
       if (typeof target.fontSize === 'number') materialized.fontSize = target.fontSize
     } else if (field === 'layoutGrids' && style.kind === 'grid' && Array.isArray(style.value)) {
       target.layoutGrids = cloneValue(style.value)
+      delete target.layoutGrid
       materialized.layoutGrids = cloneValue(target.layoutGrids)
     }
     appliedStyleBindings = sharedStyleBindingsForField(field, style)
@@ -132,7 +135,7 @@ export function detachSharedStyleFieldInDraft(target: DesignNode, field: SharedS
       if (target.styleRefs && Object.keys(target.styleRefs).length) nextFields.styleRefs = { ...target.styleRefs }
       else nextFields.styleRefs = {}
       overrides[key] = nextFields as (typeof overrides)[string]
-      doc.nodes[ownerId] = { ...owner, instance: { ...owner.instance, overrides } }
+      owner.instance = { ...owner.instance, overrides }
     }
   }
   return true
@@ -258,6 +261,7 @@ function sharedStyleTargetsField(field: SharedStyleField, style: SharedStyleReco
   if (field === 'strokes') return path.startsWith('strokes.')
   if (field === 'textStyle') return path === 'fontSize' || path.startsWith('textStyle.')
   if (field === 'effects') return path.startsWith('effects.')
+  if (field === 'layoutGrids') return path.startsWith('layoutGrids.')
   return false
 }
 

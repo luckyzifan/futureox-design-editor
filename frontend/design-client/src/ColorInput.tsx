@@ -13,7 +13,19 @@ import {
 import { PendingEditContext } from './pending-edit-context'
 import { commitPendingEdits } from './pending-edits'
 import { requestCanvasColor, requestScreenColor, sampledColorValue } from './canvas-color-picker'
-type ColorInputProps = { value: string; opacity?: number; opacityMixed?: boolean; onChange: (value: string, opacity?: number) => void; label: string; target?: PaintColorTarget; editableHex?: boolean }
+import type { Editor } from './engine'
+type ColorInputProps = {
+  value: string
+  opacity?: number
+  opacityMixed?: boolean
+  onChange: (value: string, opacity?: number) => void
+  label: string
+  target?: PaintColorTarget
+  editableHex?: boolean
+  editor?: Editor | null
+  nodeId?: string
+  variablePath?: string
+}
 export function ColorInput(props: ColorInputProps) {
   return props.target ? <SolidFillColorInput target={props.target} value={props.value} label={props.label} /> : <LegacyColorInput {...props} />
 }
@@ -142,6 +154,9 @@ function LegacyColorInput({
   onChange,
   label,
   editableHex,
+  editor: editorProp,
+  nodeId,
+  variablePath,
 }: {
   value: string
   opacity?: number
@@ -149,6 +164,9 @@ function LegacyColorInput({
   onChange: (value: string, opacity?: number) => void
   label: string
   editableHex?: boolean
+  editor?: Editor | null
+  nodeId?: string
+  variablePath?: string
 }) {
   const { locale, tr } = usePropertyText()
   const en = locale === 'en'
@@ -157,14 +175,29 @@ function LegacyColorInput({
   const [pickerOpen, setPickerOpen] = useState(false)
   const [pickerTab, setPickerTab] = useState<'custom' | 'libraries'>('custom')
   const { editor, diagnostic, applyColor, sample, error, setError } = useColorSample(value, onChange)
-  const documentSpace = editor?.state.doc.colorManagement?.documentSpace
+  const resolvedEditor = editorProp ?? editor
+  const variableBinding = resolvedEditor && nodeId && variablePath
+    ? { editor: resolvedEditor, nodeId, path: variablePath }
+    : undefined
+  const boundVariableId = variableBinding
+    ? variableBinding.editor.state.doc.nodes[variableBinding.nodeId]?.bindings?.[variableBinding.path]
+    : undefined
+  const boundVariable = boundVariableId
+    ? resolvedEditor?.state.doc.designSystem?.variables[boundVariableId]
+    : undefined
+  const documentSpace = resolvedEditor?.state.doc.colorManagement?.documentSpace
   const shown = documentSpace === 'display-p3' && /^#[0-9a-f]{6}$/i.test(value) ? null : displayColorHex(value)
   const compact = shown ? null : compactSrgbReadout(value, documentSpace)
   const previewPaint = shown ? null : swatchPaint(value, documentSpace)
   const wideReadout = previewPaint && !compact ? paintReadout(value) : ''
+  const variableReadout = boundVariable
+    ? <span className="color-readout color-readout-variable" data-bound-variable={boundVariableId} title={`${boundVariable.name} · ${value}`}>{boundVariable.name}</span>
+    : null
   return (
     <span
       className="color-input"
+      data-variable-path={variablePath}
+      data-bound-variable={boundVariableId}
       onKeyDown={(e) => {
         if (
           e.ctrlKey &&
@@ -193,7 +226,7 @@ function LegacyColorInput({
             onClick={(e) => {
               e.preventDefault()
               if (e.currentTarget.matches(':disabled')) return
-              if (editor && (editor.interactionActive || !commitPendingEdits(editor))) return
+              if (resolvedEditor && (resolvedEditor.interactionActive || !commitPendingEdits(resolvedEditor))) return
               setError('')
               setPickerTab(e.altKey ? 'libraries' : 'custom')
               setPickerOpen(open => !open)
@@ -204,6 +237,7 @@ function LegacyColorInput({
             <span className="sr-only">{editableHex ? (en ? `${label} picker` : `${label} 色板`) : label}</span>
           </button>
           {pickerOpen && <InlineColorDialog trigger={swatch} initialTab={pickerTab} color={shown.toLowerCase()} opacity={opacity} opacityMixed={opacityMixed}
+            variableBinding={variableBinding}
             onCommit={(next, nextOpacity) => { setPickerOpen(false); applyColor(/^#[0-9a-f]{6}$/i.test(next) ? next.toLowerCase() : next, nextOpacity) }}
             onCancel={() => setPickerOpen(false)}
             onSample={() => void sample()} />}
@@ -211,7 +245,7 @@ function LegacyColorInput({
             <DraftInput type="text" aria-label={label} className="color-readout" size={8} spellCheck={false}
               value={shown} diagnosticFamily={InputFamily.color} normalize={normalizeHexEntry}
               validate={next => hexColor.test(next) || !!parseColorInput(next)} onCommit={next => onChange(commitPaintReadout(next, value, documentSpace))} />
-          ) : <span className="color-readout">{shown}</span>}
+          ) : (variableReadout ?? <span className="color-readout">{shown}</span>)}
         </>
       ) : compact ? (
         <>
@@ -227,7 +261,7 @@ function LegacyColorInput({
             onClick={(e) => {
               e.preventDefault()
               if (e.currentTarget.matches(':disabled')) return
-              if (editor && (editor.interactionActive || !commitPendingEdits(editor))) return
+              if (resolvedEditor && (resolvedEditor.interactionActive || !commitPendingEdits(resolvedEditor))) return
               setError('')
               setPickerTab(e.altKey ? 'libraries' : 'custom')
               setPickerOpen(open => !open)
@@ -238,6 +272,7 @@ function LegacyColorInput({
             <span className="sr-only">{editableHex ? (en ? `${label} picker` : `${label} 色板`) : label}</span>
           </button>
           {pickerOpen && <InlineColorDialog trigger={swatch} initialTab={pickerTab} color={value} opacity={opacity} opacityMixed={opacityMixed}
+            variableBinding={variableBinding}
             onCommit={(next, nextOpacity) => { setPickerOpen(false); applyColor(next, nextOpacity) }}
             onCancel={() => setPickerOpen(false)}
             onSample={() => void sample()} />}
@@ -255,7 +290,7 @@ function LegacyColorInput({
                 const base = commitPaintReadout(entry.hex, value, documentSpace)
                 onChange(entry.opacity === undefined ? base : withPickerOpacity(base, entry.opacity, documentSpace))
               }} />
-          ) : <span className="color-readout" title={value}>{compact.text}</span>}
+          ) : (variableReadout ?? <span className="color-readout" title={value}>{compact.text}</span>)}
         </>
       ) : previewPaint ? (
         <>
@@ -265,13 +300,14 @@ function LegacyColorInput({
             onClick={(e) => {
               e.preventDefault()
               if (e.currentTarget.matches(':disabled')) return
-              if (editor && (editor.interactionActive || !commitPendingEdits(editor))) return
+              if (resolvedEditor && (resolvedEditor.interactionActive || !commitPendingEdits(resolvedEditor))) return
               setError('')
               setPickerTab(e.altKey ? 'libraries' : 'custom')
               setPickerOpen(open => !open)
             }} />
           <GamutBadge color={value} />
           {pickerOpen && <InlineColorDialog trigger={wideSwatch} initialTab={pickerTab} color={value} opacity={opacity} opacityMixed={opacityMixed}
+            variableBinding={variableBinding}
             onCommit={(next, nextOpacity) => { setPickerOpen(false); applyColor(next, nextOpacity) }}
             onCancel={() => setPickerOpen(false)}
             onSample={() => void sample()} />}
@@ -280,7 +316,7 @@ function LegacyColorInput({
               value={wideReadout} diagnosticFamily={InputFamily.color}
               normalize={text => commitPaintReadout(text, value, documentSpace)}
               validate={next => validColor(next, true)} onCommit={next => onChange(next)} />
-          ) : <span className="color-readout" title={value}>{wideReadout}</span>}
+          ) : (variableReadout ?? <span className="color-readout" title={value}>{wideReadout}</span>)}
         </>
       ) : (
         <>

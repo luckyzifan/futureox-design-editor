@@ -339,6 +339,10 @@ export function reconcilePaintRowBindings(
         changed = true
         continue
       }
+      if (previousStops && suffix === '.color' && stops[target]?.color !== previousStops[old]?.color) {
+        changed = true
+        continue
+      }
       const mapped = `${prefix}${target}${suffix}`
       if (mapped !== path) changed = true
       next[mapped] = id
@@ -404,6 +408,11 @@ export function pruneInvalidIndexedBindings(node: DesignNode) {
     if (parts[0] === 'effects') {
       const index = Number(parts[1])
       return !/^\d+$/.test(parts[1] ?? '') || !node.effects[index]
+    }
+    if (parts[0] === 'layoutGrids') {
+      const index = Number(parts[1])
+      const grids = node.layoutGrids ?? (node.layoutGrid ? [node.layoutGrid] : [])
+      return !/^\d+$/.test(parts[1] ?? '') || !grids[index]
     }
     return false
   })

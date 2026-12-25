@@ -15,9 +15,13 @@ import { usePropertyText } from './property-interface-messages'
 import { propertyUnits } from './property-units'
 import { UnitNumberField } from './UnitNumberField'
 import { PropertyVariableSlot } from './PropertyVariableSlot'
+import { pruneInvalidIndexedBindings } from './paint-row-clipboard'
+import { clearLayoutGridEditBindings, remapLayoutGridBindings, type LayoutGridBindingField } from './node-binding-cleanup'
 
 function GridFields({ grid, update, unitScale, editor, nodeId, index }: {
-  grid: LayoutGrid; update: (patch: Partial<LayoutGrid>) => void; unitScale: number
+  grid: LayoutGrid
+  update: (patch: Partial<LayoutGrid>, clearFields?: readonly LayoutGridBindingField[]) => void
+  unitScale: number
   editor: Editor; nodeId: string; index: number
 }) {
   const { tr } = usePropertyText()
@@ -69,16 +73,16 @@ function GridFields({ grid, update, unitScale, editor, nodeId, index }: {
       {grid.axis !== 'uniform' && numberSlot('count', '数量',
         <NumberField historyLabel="数量" diagnosticFamily={2} unit="number"
           label={tr(grid.sectionSize === undefined ? '数量' : '数量（0 为自动）')} value={grid.count}
-          min={grid.sectionSize === undefined ? 1 : 0} max={64} onChange={count => update({ count: Math.round(count) })} />)}
+          min={grid.sectionSize === undefined ? 1 : 0} max={64} onChange={count => update({ count: Math.round(count) }, ['count'])} />)}
       {grid.sectionSize !== undefined && numberSlot('sectionSize', '区块尺寸',
         <UnitNumberField unitScale={unitScale}
-          label={tr('区块尺寸')} value={grid.sectionSize} min={0.01} onChange={sectionSize => update({ sectionSize })} />)}
+          label={tr('区块尺寸')} value={grid.sectionSize} min={0.01} onChange={sectionSize => update({ sectionSize }, ['sectionSize'])} />)}
       {grid.axis !== 'uniform' && numberSlot('gutterSize', '间距',
         <UnitNumberField historyLabel="间距" unit="length" diagnosticFamily={2} unitScale={unitScale}
-          label={tr('间距')} value={grid.gutter} min={0} max={1e5} onChange={gutter => update({ gutter })} />)}
+          label={tr('间距')} value={grid.gutter} min={0} max={1e5} onChange={gutter => update({ gutter }, ['gutterSize'])} />)}
       {grid.axis !== 'uniform' && alignmentValue !== 'center' && numberSlot('offset', offsetLabel,
         <UnitNumberField historyLabel={offsetLabel} unit="length" diagnosticFamily={2} unitScale={unitScale}
-          label={tr(offsetLabel)} value={grid.margin} min={0} max={1e5} onChange={margin => update({ margin })} />)}
+          label={tr(offsetLabel)} value={grid.margin} min={0} max={1e5} onChange={margin => update({ margin }, ['offset'])} />)}
       <NumberField historyLabel="不透明度 %" diagnosticFamily={11} unit="percent" label={tr('不透明度 %')}
         caption="不透明度"
         value={grid.opacity * 100} min={0} max={100} onChange={v => update({ opacity: v / 100 })} />
@@ -93,7 +97,7 @@ function GridFields({ grid, update, unitScale, editor, nodeId, index }: {
         opacity={grid.opacity}
         onChange={(color, nextOpacity) => update(nextOpacity === undefined || !Number.isFinite(nextOpacity)
           ? { color }
-          : { color, opacity: Math.max(0, Math.min(1, nextOpacity)) })}
+          : { color, opacity: Math.max(0, Math.min(1, nextOpacity)) }, ['color'])}
       />
     </PropertyVariableSlot>
   </>
@@ -179,28 +183,40 @@ export function LayoutGuidePanel({ editor, frame, frames, ids, compact = false }
       window.removeEventListener('scroll', place, true)
     }
   }, [active, editor, hasGrid])
-  const edit = (transform: (current: LayoutGrid[]) => LayoutGrid[], label: string) =>
+  const edit = (transform: (current: LayoutGrid[], target: DesignNode) => LayoutGrid[], label: string) =>
     editor.updateProperties(ids, target => {
       if (target.kind !== 'frame') return
       const styleEdit = beginSharedStyleEdit(target)
       const current = target.layoutGrids ?? (target.layoutGrid ? [target.layoutGrid] : [])
-      const next = transform(current)
+      const next = transform(current, target)
       delete target.layoutGrid
       if (next.length === 1 && next[0].alignment === undefined) {
         target.layoutGrid = next[0]
         delete target.layoutGrids
       } else if (next.length) target.layoutGrids = next
       else delete target.layoutGrids
+      pruneInvalidIndexedBindings(target)
       detachEditedSharedStyles(target, styleEdit)
     }, label)
-  const update = (index: number, patch: Partial<LayoutGrid>) =>
-    edit(current => current.map((value, i) => i === index ? { ...value, ...patch } : value), '修改布局网格')
-  const remove = (index: number) => edit(current => current.filter((_, i) => i !== index), '移除布局网格')
+  const update = (index: number, patch: Partial<LayoutGrid>, clearFields?: readonly LayoutGridBindingField[]) =>
+    edit((current, target) => {
+      const prev = current[index]
+      if (prev) clearLayoutGridEditBindings(target, index, prev, patch, clearFields)
+      return current.map((value, i) => i === index ? { ...value, ...patch } : value)
+    }, '修改布局网格')
+  const remove = (index: number) => {
+    setActive(current => !current ? null : current.index === index ? null : current.index > index ? { ...current, index: current.index - 1 } : current)
+    edit((current, target) => {
+      if (index < 0 || index >= current.length) return current
+      remapLayoutGridBindings(target, at => at === index ? undefined : at > index ? at - 1 : at)
+      return current.filter((_, i) => i !== index)
+    }, '移除布局网格')
+  }
   const addLabel = tr(compact ? '添加布局辅助线' : '添加布局网格')
   const add = <button type="button" aria-label={addLabel} title={addLabel} disabled={allLocked || targetFrames.every(item => frameGrids(item).length >= MAX_LAYOUT_GRIDS)}
     onClick={() => edit(current => current.length < MAX_LAYOUT_GRIDS ? [...current, defaultLayoutGrid()] : current, '添加布局网格')}><Plus size={16} /></button>
   const fields = (value: LayoutGrid, index: number) => <GridFields grid={value}
-    update={patch => update(index, patch)} unitScale={value.axis === 'row' ? units.y : units.x}
+    update={(patch, clearFields) => update(index, patch, clearFields)} unitScale={value.axis === 'row' ? units.y : units.x}
     editor={editor} nodeId={frame.id} index={index} />
   if (!compact) return <div className="layout-grid-list">
     <h4 id="layout-grid-settings" tabIndex={-1}>{tr('布局网格')} {add}</h4>
