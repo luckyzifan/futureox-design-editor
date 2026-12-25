@@ -2,6 +2,7 @@ import { nextSketchVariantValue, sketchVariantNames, variantMembers, variantOwne
 import { parseSketchTextOverrideMarkup } from './sketch-text-override-markup'
 import { retainSketchVariantCopy } from './sketch-variant-draft'
 import { cloneValue } from './draft'
+import { prototypeInteractionsForDetach, type Interaction } from './prototype'
 import { readSketchNodeBinding, setSketchNodeBinding, copySketchNodeMetadata } from './sketch-node-bindings'
 import { findComponentPage, newComponentPageName } from './component-pages'
 import { interfacePreference } from './interface-preference'
@@ -929,12 +930,15 @@ export function detach(d: DesignDocument, id: string, previous = d) {
   if (!root?.instance) return
   if (root.instanceOrigin) throw new Error('请先分离最外层实例')
   const component = d.nodes[root.instance.componentId] || previous.nodes[root.instance.componentId]
-  if (component) {
-    for (const key of ['sketchInferredGroupLayout', 'sketchSmartLayout'] as const) {
-      const value = readSketchNodeBinding(previous, component, key)
-      if (value !== undefined) setSketchNodeBinding(d, root, key, value)
+  const detachedBindingKeys = ['sketchInferredGroupLayout', 'sketchSmartLayout', 'sketchSourceHotspot', 'sketchFlowOverlay'] as const
+  const retainBindings = (node: DesignNode, template: DesignNode | undefined) => {
+    if (!template) return
+    for (const key of detachedBindingKeys) {
+      const value = readSketchNodeBinding(previous, node, key) ?? readSketchNodeBinding(previous, template, key)
+      if (value !== undefined) setSketchNodeBinding(d, node, key, value)
     }
   }
+  retainBindings(root, component)
   const modes = cloneValue(
     root.instance.overrides.$root?.variableModes ?? {
       ...component?.variableModes,
@@ -947,10 +951,26 @@ export function detach(d: DesignDocument, id: string, previous = d) {
   const def = definitionOwner(d, parents.get(id) || '', parents)
   const prefix = def ? (root.componentKey || id) + '/' : ''
   const overrides = root.instance.overrides || {}
-  for (const n of Object.values(d.nodes)) {
-    if (n.instanceOrigin?.owner !== id) continue
-    const originKey = n.instanceOrigin.key
-    const originSource = n.instanceOrigin.source
+  // Snapshot before instanceOrigin and override ownership are removed. Live
+  // nested definitions keep their own inherited behavior and migrated fields.
+  const detachedReactions = new Map<string, Interaction[]>()
+  const authored = (n: DesignNode) => previous.nodes[n.id] ? previous : d
+  detachedReactions.set(id, prototypeInteractionsForDetach(authored(root), id))
+  const descendants = Object.values(d.nodes).filter(n => n.instanceOrigin?.owner === id)
+  const survivingNested = new Set(descendants
+    .filter(n => n.instance && d.nodes[n.instance.componentId]?.component)
+    .map(n => n.id))
+  for (const n of descendants) {
+    if (survivingNested.has(n.id)) continue
+    let nested = false
+    for (let at = parents.get(n.id); at && at !== id; at = parents.get(at)) {
+      if (survivingNested.has(at)) { nested = true; break }
+    }
+    if (!nested) detachedReactions.set(n.id, prototypeInteractionsForDetach(authored(n), n.id))
+  }
+  for (const n of descendants) {
+    const originKey = n.instanceOrigin!.key
+    const originSource = n.instanceOrigin!.source
     // A nested instance remains a live owner after detaching the outer
     // instance. Move every override stored for its subtree into its own table
     // using template-relative paths so reset and re-expansion keep provenance.
@@ -960,11 +980,11 @@ export function detach(d: DesignDocument, id: string, previous = d) {
       next.propertyValues ??= {}
       const rootFields = overrides[originKey]
       if (rootFields) {
-        const { swapComponent: _swap, propertyValues: values, ...fields } = rootFields
+        const { swapComponent: _swap, propertyValues: values, ...fields } = cloneValue(rootFields)
         if (values && typeof values === 'object')
           Object.assign(next.propertyValues, cloneValue(values) as Record<string, string | boolean>)
         if (Object.keys(fields).length)
-          next.overrides.$root = { ...next.overrides.$root, ...cloneValue(fields) }
+          next.overrides.$root = { ...next.overrides.$root, ...fields }
       }
       for (const [path, fields] of Object.entries(overrides)) {
         if (path === originKey || !path.startsWith(originKey + '/')) continue
@@ -979,22 +999,21 @@ export function detach(d: DesignDocument, id: string, previous = d) {
     // Deleting `instance` here destroyed every nested button/icon; only children
     // materialized from the outer definition become plain layers.
     if (!n.instance) {
-      const template = previous.nodes[originSource]
-      if (template) {
-        for (const key of ['sketchInferredGroupLayout', 'sketchSmartLayout'] as const) {
-          const value = readSketchNodeBinding(previous, template, key)
-          if (value !== undefined) setSketchNodeBinding(d, n, key, value)
-        }
-      }
+      retainBindings(n, previous.nodes[originSource])
       continue
     }
     if (!d.nodes[n.instance.componentId]?.component) {
       // The nested definition was generated inside the outer instance and has no
       // surviving master; keep the layers rather than a dangling instance.
       delete n.instance
+      retainBindings(n, previous.nodes[originSource])
     }
   }
   delete root.instance
+  for (const [nodeId, events] of detachedReactions) {
+    if (events.length) (d.prototype ??= { interactions: {} }).interactions[nodeId] = events
+    else if (d.prototype) delete d.prototype.interactions[nodeId]
+  }
   if (root.bindings) {
     const next = Object.fromEntries(Object.entries(root.bindings).filter(([path]) => !path.startsWith(VARIANT_BINDING_PREFIX)))
     if (Object.keys(next).length) root.bindings = next

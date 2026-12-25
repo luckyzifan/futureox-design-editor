@@ -4,12 +4,13 @@ import { readSketchNodeBinding, setSketchNodeBinding, deleteSketchNodeBinding } 
 import { sketchViewport } from './sketch-prototype-viewport'
 import { sketchFlowOverlay, sketchOverlay } from './sketch-overlay'
 import { isSketchVisibility, sketchVisibility } from './sketch-visibility'
-import { resolveSketchAutoLinks } from './sketch-auto-link'
+import { resolveSketchAutoLinks, isSketchAutoLink } from './sketch-auto-link'
+import { cloneValue } from './draft'
 import { animation_plan_json } from './generated/design-kernel/design_kernel'
 import { resolvePrototypeMotion } from './prototype-motion'
 import type { Bounds, ComponentInstance, DesignDocument, DesignNode } from './model'
 import { variableValue } from './design-system'
-import { evaluate, tick, validateLogicActions, type Expr } from './prototype-logic'
+import { evaluate, tick, validateLogicActions, allActions, type Expr } from './prototype-logic'
 import { defaultPrototypeStart, invalidatedFlowStarts, type PrototypeFlow } from './prototype-flows'
 import { interactionMatches, type PrototypeTrigger } from './prototype-triggers'
 import { validColor } from './color'
@@ -834,6 +835,27 @@ export function effectivePrototypeInteractions(doc: DesignDocument, id: string):
   for (const sourceId of sources) {
     const list = doc.prototype.interactions[sourceId]
     if (list?.length) out.push(...resolveSketchAutoLinks(doc, list, sourceId, id))
+  }
+  return out
+}
+
+/** A detached plain layer owns the same authored reactions, without baking a
+ * relative Sketch automatic link to the current viewport order. */
+export function prototypeInteractionsForDetach(doc: DesignDocument, id: string): Interaction[] {
+  const node = doc.nodes[id]
+  if (!node) return []
+  const override = normalizedOverrideInteractions(instancePrototypeFields(doc, node))
+  if (override) return (node.instanceOrigin || override.length
+    ? override : doc.prototype?.interactions[id] || []).map(event => cloneValue(event))
+  const sources = new Set([id, node.instanceOrigin?.source, node.instance?.componentId])
+  const out: Interaction[] = []
+  for (const source of sources) {
+    if (!source) continue
+    const events = cloneValue(doc.prototype?.interactions[source] || [])
+    for (const event of events)
+      for (const action of [...allActions(event.actions), ...allActions(event.endActions || [])])
+        if (isSketchAutoLink(action, source)) action.target = id
+    out.push(...events)
   }
   return out
 }
