@@ -8,6 +8,7 @@ import { validFlowName, type DesignDocument } from './model'
 import { commitPendingEdits } from './pending-edits'
 import {
   addPrototypeFlow, outerPrototypeFrame, prototypeFlowsOnPage, removePrototypeFlow, updatePrototypeFlow,
+  validFlowDescription,
 } from './prototype-flows'
 import { useProfessionalDialogText } from './professional-dialog-messages'
 
@@ -60,9 +61,9 @@ export function PrototypeFlowsPanel({ editor, doc, pageId, selection, onPreview 
         }} />
       <DraftInput editor={editor} aria-label={en ? `Flow description · ${flow.name}` : `流程描述 · ${flow.name}`}
         value={flow.description ?? ''} placeholder={en ? 'Flow description' : '流程描述'}
-        normalize={value => value.trim()} validate={value => value.length <= 2000}
+        normalize={value => value.trim()} validate={validFlowDescription}
         onCommit={value => {
-          editor.change('更新原型流程描述', draft => updatePrototypeFlow(draft, pageId, flow.id, { description: value || undefined }))
+          editor.change('更新原型流程描述', draft => updatePrototypeFlow(draft, pageId, flow.id, { description: value }))
         }} />
       <label className="prototype-flow-start">
         {en ? 'Start' : '起点'}

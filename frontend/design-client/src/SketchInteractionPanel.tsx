@@ -243,9 +243,12 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
   const toggleTargets = visActions.map(action => action?.target ?? '')
   const commonToggleTarget = common(toggleTargets)
   const toggleTarget = commonToggleTarget === mixed ? '' : commonToggleTarget
-  const visModeValues = visList.map(rule => rule?.mode ?? 'toggle')
+  const visModeValues = visActions.map(action =>
+    action?.value === true || action?.value === 'show' ? 'show'
+    : action?.value === false || action?.value === 'hide' ? 'hide'
+    : 'toggle')
   const commonVisMode = common(visModeValues)
-  const visMode = commonVisMode === mixed || commonVisMode === undefined ? 'toggle' : commonVisMode
+  const visMode = visModeValues.length === 0 ? 'toggle' : commonVisMode === mixed ? mixed : commonVisMode
   const actionKindValues = actions.map(action => action?.kind === 'overlay' ? 'overlay' : 'navigate')
   const commonActionKind = common(actionKindValues)
   const openAsValue = commonActionKind === 'overlay' ? 'overlay' : 'navigate'
@@ -621,12 +624,15 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
     {visActions.some(Boolean) && <label>{english ? 'Visibility mode' : '显隐方式'}<SketchSelect aria-label={english ? 'Visibility mode' : '显隐方式'}
       disabled={layerLocked} value={visMode}
       onChange={change => {
-        const mode = change.currentTarget.value as 'toggle' | 'show' | 'hide'
+        const raw = change.currentTarget.value
+        if (raw === mixed) return
+        const mode = raw as 'toggle' | 'show' | 'hide'
         update('修改显隐方式', (_draft, event) => {
           const idx = visibilityIndex(event)
           if (idx >= 0 && event) event.actions[idx].value = mode
         })
       }}>
+      {visMode === mixed && <option value={mixed} disabled>{english ? 'Mixed' : '混合'}</option>}
       <option value="toggle">{english ? 'Toggle' : '切换显隐'}</option>
       <option value="show">{english ? 'Show' : '显示'}</option>
       <option value="hide">{english ? 'Hide' : '隐藏'}</option>
