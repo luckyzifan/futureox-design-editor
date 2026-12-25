@@ -769,9 +769,10 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                                   label: tr(label),
                                 }))}
                                 onChange={(next) => interaction(i, (event) => {
+                                  if (!event.endActions) return
                                   const kind = next as PrototypeAction['kind']
                                   const target = kind === 'navigate' ? defaultPrototypeNavigateTarget(doc, page, n.id) : undefined
-                                  event.endActions![endIndex] = { kind, ...(target ? { target } : {}) }
+                                  event.endActions[endIndex] = { kind, ...(target ? { target } : {}) }
                                 })}
                               />
                               {endAction.kind === 'navigate' && (
@@ -783,8 +784,10 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                                     ...includeTargetNode(doc, topLevelTargets.filter(node => node.kind === 'frame' && node.id !== n.id), endAction.target).map(node => ({ value: node.id, label: node.name })),
                                   ]}
                                   onChange={next => interaction(i, (event) => {
-                                    if (next) event.endActions![endIndex].target = next
-                                    else delete event.endActions![endIndex].target
+                                    const endActionEntry = event.endActions?.[endIndex]
+                                    if (!endActionEntry) return
+                                    if (next) endActionEntry.target = next
+                                    else delete endActionEntry.target
                                   })}
                                 />
                               )}

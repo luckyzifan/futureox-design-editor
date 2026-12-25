@@ -3,7 +3,6 @@ import { projectedIds, projectedNode } from './immutable-document'
 import type { UiMode } from './interface-preference'
 import type { DesignDocument, Matrix, Point } from './model'
 import { formatAngleDegrees, normalizeDegrees } from './selection-handles'
-import { projectedIds, projectedNode } from './immutable-document'
 
 /** Mirror flags and the pure rotation of a layer matrix. A reflection turns
  * the local x axis by a half turn, so the flip axis that leaves the rotation

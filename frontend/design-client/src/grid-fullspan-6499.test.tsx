@@ -9,7 +9,7 @@ const bootstrap = await vi.hoisted(async () => {
 bootstrap.window.close()
 import { CanvasLayoutHandles } from './CanvasLayoutHandles'
 import { Editor } from './engine'
-import { blank, node, defaultLayout } from './model'
+import { blank, node, defaultLayout, defaultSizing } from './model'
 import { interfacePreference } from './interface-preference'
 import { PendingEditContext } from './pending-edit-context'
 import { encodeDocumentBinary } from './kernel/binfmt'
@@ -34,7 +34,7 @@ test.each(['col','row'] as const)('#6499 full %s span end handle can shrink by k
  const grid=node('frame',40,40,360,800)
  grid.layout={...defaultLayout(),mode:'grid',columns:3,gridRows:Array.from({length:8},()=>({mode:'fixed' as const,value:100}))}
  const child=node('frame',0,0,100,80);child.layout={...defaultLayout(),mode:'horizontal'}
- child.sizing={width:'fixed',height:'fixed',columnSpan:axis==='col'?3:1,rowSpan:axis==='row'?8:1}
+ child.sizing={...defaultSizing(),width:'fixed',height:'fixed',columnSpan:axis==='col'?3:1,rowSpan:axis==='row'?8:1}
  grid.children=[child.id];d.nodes[grid.id]=grid;d.nodes[child.id]=child;d.pages[0].children=[grid.id]
  const ed=editor=new Editor(d);ed.set({view:{x:0,y:0,zoom:1},snap:false,snapPixels:false});ed.select([child.id])
  const original=encodeDocumentBinary(ed.authoredDocument)

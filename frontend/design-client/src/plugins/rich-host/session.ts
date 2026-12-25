@@ -2372,64 +2372,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         findNodesLimit: hostLimits.findNodes,
       })
       if (sketchTextExport.handled) return sketchTextExport.value
-      if (op === 'sketchTextBehaviour' || op === 'sketchSetTextBehaviour') {
-        if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
-        const id = shortText(body.id, 'id', 80)
-        const node = stagedView().document.nodes[id]
-        if (!node || node.kind !== 'text') throw new PluginApiError('invalid_value', 'textBehaviour requires a text layer')
-        if (node.textPath || node.textStyle?.writingMode === 'vertical' ||
-          node.sizing?.width === 'fill' || node.sizing?.width === 'relative' ||
-          node.sizing?.height === 'fill' || node.sizing?.height === 'relative')
-          throw new PluginApiError('unsupported_api', 'textBehaviour is limited to ordinary horizontal text without parent-controlled sizing')
-        const behaviour = node.sizing?.width === 'hug' ? 0 : node.sizing?.height === 'hug' ? 1 : 2
-        if (op === 'sketchTextBehaviour') return behaviour
-        requireDesignWrite()
-        const value = body.value
-        if (value !== 0 && value !== 1 && value !== 2) throw new PluginApiError('invalid_value', 'textBehaviour must be 0, 1 or 2')
-        if (behaviour !== value) {
-          const working = workingFromNode(id, node)
-          applyTextAutoResize(working, value === 0 ? 'WIDTH_AND_HEIGHT' : value === 1 ? 'HEIGHT' : 'NONE')
-          batch([{ method: 'node.update', params: { ids: [id], patch: { textStyle: working.textStyle, sizing: working.sizing } } }])
-        }
-        return null
-      }
-      if (op === 'sketchVerticalGlyphForm' || op === 'sketchSetVerticalGlyphForm') {
-        if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
-        const id = shortText(body.id, 'id', 80)
-        const node = stagedView().document.nodes[id]
-        if (!node || node.kind !== 'text') throw new PluginApiError('invalid_value', 'Vertical glyph form requires a text layer')
-        if (node.textPath) throw new PluginApiError('unsupported_api', 'Vertical glyph form is unavailable for path text')
-        const current = node.textStyle?.writingMode === 'vertical' ? 1 : 0
-        if (op === 'sketchVerticalGlyphForm') return current
-        requireDesignWrite()
-        const value = body.value
-        if (value !== 0 && value !== 1) throw new PluginApiError('invalid_value', 'Vertical glyph form must be 0 or 1')
-        if (current !== value) batch([{ method: 'node.update', params: { ids: [id], patch: {
-          textStyle: { ...(node.textStyle ?? defaultTextStyle()), writingMode: value === 1 ? 'vertical' : 'horizontal' },
-        } } }])
-        return null
-      }
-      if (op === 'sketchParagraphTruncation' || op === 'sketchSetParagraphTruncation') {
-        if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
-        const id = shortText(body.id, 'id', 80)
-        const node = stagedView().document.nodes[id]
-        if (!node || node.kind !== 'text') throw new PluginApiError('invalid_value', 'Paragraph style requires a text layer')
-        if (node.textPath || node.textStyle?.writingMode === 'vertical')
-          throw new PluginApiError('unsupported_api', 'Paragraph truncation is limited to horizontal non-path text')
-        const current = node.textStyle?.truncation === 'ending' ? 'ending' : 'none'
-        if (op === 'sketchParagraphTruncation') return current
-        requireDesignWrite()
-        const mode = body.mode
-        if (mode !== 'none' && mode !== 'ending')
-          throw new PluginApiError('unsupported_api', 'Only no truncation and truncation at end are supported')
-        if (current !== mode || (mode === 'none' && node.textStyle?.maxLines !== undefined)) {
-          const textStyle = { ...(node.textStyle ?? defaultTextStyle()), truncation: mode as 'none' | 'ending' }
-          if (mode === 'none') delete textStyle.maxLines
-          batch([{ method: 'node.update', params: { ids: [id], patch: { textStyle } } }])
-        }
-        return null
-      }
-      const sketchTextBaseline = handleSketchTextBaselineHostOp(op, body, { sketchCompatibility: options.sketchCompatibility === true, stagedDocument: () => stagedView().document, requireDesignWrite, ensureRoom, queueTextResult })
+      const sketchTextBaseline = handleSketchTextBaselineHostOp(op, body, { sketchCompatibility: options.sketchCompatibility === true, stagedDocument: () => stagedView().document, requireDesignWrite, ensureRoom, queueTextResult, updateNode: (id, patch) => batch([{ method: 'node.update', params: { ids: [id], patch } }]), applyTextBehaviour: (id, node, mode) => { const w = workingFromNode(id, node); applyTextAutoResize(w, mode); return { textStyle: w.textStyle, sizing: w.sizing } } })
       if (sketchTextBaseline.handled) return sketchTextBaseline.value
       const sketchModelArchive = handleSketchModelArchiveHostOp(op, body, { sketchCompatibility: options.sketchCompatibility === true, stagedDocument: () => stagedView().document })
       if (sketchModelArchive.handled) return sketchModelArchive.value

@@ -1,5 +1,4 @@
-// @ts-expect-error jsdom is a test-only runtime dependency.
-import { JSDOM } from 'jsdom'
+import { installDom, installTestGlobals, type TestDom } from './test-dom'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
@@ -31,7 +30,7 @@ import { commandSearchEntries } from './command-search'
 import type { DesktopPrintRequest } from './desktop'
 import { bindPrintDialogRequest } from './print-request'
 
-let dom: JSDOM
+let dom: TestDom
 let root: Root
 let host: HTMLDivElement
 const editors: Editor[] = []
@@ -61,15 +60,12 @@ function firePointer(el: Element, type: string, x: number, y: number, extra: Mou
 }
 
 beforeEach(() => {
-  dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'https://design.invalid/' })
-  for (const name of [
+  dom = installDom([
     'window', 'document', 'navigator', 'HTMLElement', 'HTMLButtonElement',
     'HTMLInputElement', 'HTMLSelectElement', 'Node', 'Element', 'Event',
     'KeyboardEvent', 'MouseEvent', 'StorageEvent', 'localStorage',
-  ]) {
-    vi.stubGlobal(name, name === 'window' ? dom.window : (dom.window as unknown as Record<string, unknown>)[name])
-  }
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  ])
+  installTestGlobals({ IS_REACT_ACT_ENVIRONMENT: true })
   dom.window.Element.prototype.setPointerCapture = () => {}
   dom.window.Element.prototype.hasPointerCapture = () => false
   dom.window.Element.prototype.releasePointerCapture = () => {}

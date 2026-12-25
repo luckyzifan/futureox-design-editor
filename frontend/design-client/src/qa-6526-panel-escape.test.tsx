@@ -1,5 +1,5 @@
 // Mounted DOM/state tests only. jsdom does not validate rendered pixel geometry.
-import { installDom } from './test-dom'
+import { installDom, installTestGlobals } from './test-dom'
 import React, { act } from 'react'
 import type { Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
@@ -10,7 +10,7 @@ import { hasPendingEdits, registerPendingEdit } from './pending-edits'
 let dom: any, root: Root, mount: HTMLElement
 beforeEach(async () => {
   dom = installDom(['window', 'document', 'navigator', 'HTMLElement', 'HTMLInputElement', 'Node', 'Event', 'KeyboardEvent', 'localStorage'])
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  installTestGlobals({ IS_REACT_ACT_ENVIRONMENT: true })
   interfacePreference.reset(); mount = document.createElement('div'); document.body.append(mount); root = (await import('react-dom/client')).createRoot(mount)
 })
 afterEach(async () => { await act(async () => root.unmount()); interfacePreference.reset(); dom.window.close(); vi.restoreAllMocks(); vi.unstubAllGlobals() })

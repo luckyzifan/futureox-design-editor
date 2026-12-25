@@ -2,12 +2,15 @@
 import React,{act} from 'react'
 import {createRoot} from 'react-dom/client'
 import {test,expect,vi} from 'vitest'
+import { installTestGlobals } from './test-dom'
 import {useZoomActivity,useCameraActivity} from './kernel/use-zoom-activity'
 ;(globalThis as {IS_REACT_ACT_ENVIRONMENT?:boolean}).IS_REACT_ACT_ENVIRONMENT=true
 test.each(['zoom','pan'] as const)('#6563 real React %s equal-value reversal settles without forced render',async kind=>{
  const pending=new Map<number,FrameRequestCallback>();let next=0
- vi.stubGlobal('requestAnimationFrame',(f:FrameRequestCallback)=>{pending.set(++next,f);return next})
- vi.stubGlobal('cancelAnimationFrame',(id:number)=>pending.delete(id))
+ installTestGlobals({
+  requestAnimationFrame:(f:FrameRequestCallback)=>{pending.set(++next,f);return next},
+  cancelAnimationFrame:(id:number)=>pending.delete(id),
+ })
  const host=document.createElement('div');document.body.append(host);const root=createRoot(host)
  let renders=0
  function Zoom({value}:{value:number}){renders++;const active=useZoomActivity(value,'doc');return <span>{String(active)}</span>}

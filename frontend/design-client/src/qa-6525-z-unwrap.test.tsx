@@ -3,8 +3,7 @@
 // multi-page switching, locked unlock, and undo/redo). Only KernelSurface's GPU
 // pixel output is stubbed; all Canvas event handling, Editor state, and WASM
 // picking/geometry run live.
-// @ts-expect-error jsdom is a test-only runtime dependency.
-import { JSDOM } from 'jsdom'
+import { installDom, installTestGlobals } from './test-dom'
 import { act } from 'react'
 import type { Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
@@ -43,24 +42,23 @@ let frames: Map<number, FrameRequestCallback>
 let frameId: number
 
 beforeEach(async () => {
-  dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'https://design.invalid/' })
-  for (const name of [
+  dom = installDom([
     'window', 'document', 'navigator', 'HTMLElement', 'HTMLInputElement', 'HTMLTextAreaElement',
     'HTMLCanvasElement', 'Element', 'Node', 'Event', 'MouseEvent', 'WheelEvent', 'KeyboardEvent',
     'FocusEvent', 'localStorage',
-  ]) {
-    vi.stubGlobal(name, name === 'window' ? dom.window : dom.window[name])
-  }
+  ])
   Object.defineProperty(navigator, 'platform', { configurable: true, value: 'MacIntel' })
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
-  vi.stubGlobal('devicePixelRatio', 1)
-  vi.stubGlobal('CSS', { escape: (value: string) => value.replace(/[^a-zA-Z0-9_-]/g, ch => `\\${ch}`) })
   dom.window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} })
-  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
   frames = new Map()
   frameId = 0
-  vi.stubGlobal('requestAnimationFrame', (fn: FrameRequestCallback) => { frames.set(++frameId, fn); return frameId })
-  vi.stubGlobal('cancelAnimationFrame', (id: number) => frames.delete(id))
+  installTestGlobals({
+    IS_REACT_ACT_ENVIRONMENT: true,
+    devicePixelRatio: 1,
+    CSS: { escape: (value: string) => value.replace(/[^a-zA-Z0-9_-]/g, ch => `\\${ch}`) },
+    ResizeObserver: class { observe() {} disconnect() {} },
+    requestAnimationFrame: (fn: FrameRequestCallback) => { frames.set(++frameId, fn); return frameId },
+    cancelAnimationFrame: (id: number) => frames.delete(id),
+  })
   Object.defineProperties(dom.window.HTMLElement.prototype, {
     clientWidth: { configurable: true, get: () => 1000 },
     clientHeight: { configurable: true, get: () => 800 },

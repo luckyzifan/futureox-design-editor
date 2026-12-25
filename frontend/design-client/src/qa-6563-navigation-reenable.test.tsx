@@ -2,11 +2,15 @@
 import React,{act} from 'react'
 import {createRoot} from 'react-dom/client'
 import {test,expect,vi} from 'vitest'
+import { installTestGlobals } from './test-dom'
 import {useNavigationZoom} from './kernel/use-navigation-zoom'
 ;(globalThis as {IS_REACT_ACT_ENVIRONMENT?:boolean}).IS_REACT_ACT_ENVIRONMENT=true
 test.each([{name:'inward',old:2,disabled:.5,next:.55,dir:'in'}, {name:'outward',old:.5,disabled:2,next:1.9,dir:'out'}] as const)('#6563 real React reenable first $name wheel uses disabled baseline and settles',async config=>{
  const pending=new Map<number,FrameRequestCallback>();let nextId=0,now=0
- vi.stubGlobal('requestAnimationFrame',(f:FrameRequestCallback)=>{pending.set(++nextId,f);return nextId});vi.stubGlobal('cancelAnimationFrame',(id:number)=>pending.delete(id))
+ installTestGlobals({
+  requestAnimationFrame:(f:FrameRequestCallback)=>{pending.set(++nextId,f);return nextId},
+  cancelAnimationFrame:(id:number)=>pending.delete(id),
+ })
  vi.spyOn(performance,'now').mockImplementation(()=>now)
  Object.defineProperty(document,'hidden',{configurable:true,value:false})
  const host=document.createElement('div');document.body.append(host);const root=createRoot(host)

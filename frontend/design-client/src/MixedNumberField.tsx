@@ -44,7 +44,7 @@ export function MixedNumberField({ label, value, onChange, min = -1e6, max = 1e6
     owner.cleanup()
     try {
       if (owner.target.hasPointerCapture?.(owner.pointer)) owner.target.releasePointerCapture(owner.pointer)
-    } catch { /* The document or captured element may already be gone. */ }
+    } catch (error) { void error }
     if (owner.editor && owner.editor.sessionGeneration === owner.session && owner.editor.interactionActive) {
       if (cancel) owner.editor.cancel()
       else owner.editor.commit()
@@ -137,7 +137,7 @@ export function MixedNumberField({ label, value, onChange, min = -1e6, max = 1e6
       scrub.current = { pointer: event.pointerId, x: event.clientX, accumulated: 0, applied: 0, base: baseList.reduce((sum, value) => sum + value, 0) / baseList.length, session: editor?.sessionGeneration, editor, doc: editor?.state.doc.id, page: editor?.state.page, selection: editor ? JSON.stringify(editor.state.selection) : undefined, target, cleanup }
       document.addEventListener('keydown', cancel, true)
       window.addEventListener('blur', blur)
-      try { target.setPointerCapture?.(event.pointerId) } catch { /* Hosts without capture. */ }
+      try { target.setPointerCapture?.(event.pointerId) } catch (error) { void error }
     },
     onPointerMove: (event: React.PointerEvent<HTMLSpanElement>) => {
       if (scrub.current?.pointer !== event.pointerId) return

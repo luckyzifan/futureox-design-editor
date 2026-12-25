@@ -1,6 +1,7 @@
 import { SketchSelect } from './SketchSelect'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AppSelect } from './AppSelect'
+import type { InterfaceLocale } from './interface-preference'
 import { logicActionLegend, useProfessionalDialogText } from './professional-dialog-messages'
 import { validatePrototype } from './automation/interactions'
 import type { DesignDocument, DesignNode } from './model'
@@ -45,6 +46,73 @@ const LOGIC_ACTION_LABELS: Readonly<Record<string, readonly [zh: string, en: str
   back: ['返回', 'Back'],
   'close-overlay': ['关闭浮层', 'Close overlay'],
   'scroll-to': ['滚动到', 'Scroll to'],
+}
+
+const LOCALE_INDEX: Readonly<Record<InterfaceLocale, 0 | 1>> = { 'zh-CN': 0, en: 1 }
+
+const LOGIC_MESSAGES: Readonly<Record<InterfaceLocale, {
+  boolTrue: string
+  boolFalse: string
+  none: string
+  visibilityMode: string
+  show: string
+  hide: string
+  toggle: string
+  readOnlyDetails: string
+  readOnlyHint: string
+  target: string
+  currentMedia: string
+  command: string
+  relativeTime: string
+  absoluteTime: string
+  animationClip: string
+  limitsNote: string
+}>> = {
+  'zh-CN': {
+    boolTrue: '真',
+    boolFalse: '假',
+    none: '无',
+    visibilityMode: '显隐模式',
+    show: '显示',
+    hide: '隐藏',
+    toggle: '切换',
+    readOnlyDetails: '只读动作详情',
+    readOnlyHint: '保留此动作；请在主原型检视器编辑其属性。',
+    target: '目标',
+    currentMedia: '当前媒体',
+    command: '命令',
+    relativeTime: '相对时间（秒）',
+    absoluteTime: '绝对时间（秒）',
+    animationClip: '动画片段',
+    limitsNote: '按顺序执行；数字 ±10¹²、文本 4096 字节、深度 16、单事件 256 节点。',
+  },
+  en: {
+    boolTrue: 'True',
+    boolFalse: 'False',
+    none: 'None',
+    visibilityMode: 'Visibility mode',
+    show: 'Show',
+    hide: 'Hide',
+    toggle: 'Toggle',
+    readOnlyDetails: 'Read-only action details',
+    readOnlyHint: 'This action is preserved; edit its properties in the main interaction inspector.',
+    target: 'Target',
+    currentMedia: 'Current media',
+    command: 'Command',
+    relativeTime: 'Relative time (s)',
+    absoluteTime: 'Absolute time (s)',
+    animationClip: 'Animation clip',
+    limitsNote: 'Executed in order; numbers ±10¹², strings 4096 bytes, depth 16, 256 nodes per event.',
+  },
+}
+
+const VALIDATION_MESSAGES_ZH: Readonly<Record<string, string>> = {
+  'Prototype binary type mismatch': '二元运算的操作数类型不匹配',
+  'Prototype unary type mismatch': '一元运算的操作数类型不匹配',
+  'Prototype ternary condition requires boolean': '三元运算的条件必须为布尔值',
+  'Prototype if requires boolean expression and branches': '条件分支需要布尔表达式及有效的分支',
+  'Prototype expression variable missing or unsupported': '表达式变量不存在或不受支持',
+  'Interaction owner missing': '交互所属图层不存在',
 }
 
 const TARGET_KINDS = ['navigate','swap-with','overlay','swap-overlay','change-to','scroll-to','set-visibility'] as const
@@ -138,6 +206,7 @@ export function literalDraft(value: Expr & { kind: 'literal' }, text: string): E
 }
 function LiteralValue({ value, onChange }: { value: Expr & { kind: 'literal' }; onChange: (value: Expr) => void }) {
   const { tr, locale } = useProfessionalDialogText()
+  const msg = LOGIC_MESSAGES[locale]
   // Numbers keep a local draft so an empty field, `-` or `.` never commits NaN.
   const [draft, setDraft] = useState(String(value.value))
   const editing = useRef(false)
@@ -146,8 +215,8 @@ function LiteralValue({ value, onChange }: { value: Expr & { kind: 'literal' }; 
     ariaLabel={tr('常量值')}
     value={String(value.value)}
     options={[
-      { value: 'true', label: locale === 'en' ? 'True' : '真' },
-      { value: 'false', label: locale === 'en' ? 'False' : '假' },
+      { value: 'true', label: msg.boolTrue },
+      { value: 'false', label: msg.boolFalse },
     ]}
     onChange={next => onChange({ ...value, value: next === 'true' })}
   />
@@ -234,7 +303,7 @@ function Expression({ value, onChange, variables, depth = 0 }: {
         value={value.op}
         options={(['eq', 'ne', 'lt', 'lte', 'gt', 'gte', 'and', 'or', 'add', 'subtract', 'multiply', 'divide', 'concat'] as const).map(op => ({
           value: op,
-          label: BINARY_OP_LABELS[op][locale === 'en' ? 1 : 0],
+          label: BINARY_OP_LABELS[op][LOCALE_INDEX[locale]],
         }))}
         onChange={nextOp => {
           const op = nextOp as typeof value.op
@@ -270,6 +339,8 @@ function Actions({ actions, onChange, doc, variables, candidateTargets, pageId, 
   depth?: number
 }) {
   const { tr, locale } = useProfessionalDialogText()
+  const msg = LOGIC_MESSAGES[locale]
+  const localeIndex = LOCALE_INDEX[locale]
   const update = (index: number, action: PrototypeAction) => onChange(actions.map((a, i) => i === index ? action : a))
   if (depth > 16) return <span role="alert">{tr('分支深度超过限制')}</span>
   const collections = doc.designSystem?.collections || {}
@@ -301,7 +372,7 @@ function Actions({ actions, onChange, doc, variables, candidateTargets, pageId, 
         const target = preferred ?? nextTargets[0]?.id
         if (target || nextKind === 'navigate') update(i, { kind: nextKind, ...(target ? {target} : {}), ...(nextKind === 'set-visibility' ? {value: 'toggle'} : {}) })
       }
-    }}>{(['if', 'set-variable', 'set-variable-mode', 'navigate', 'swap-with', 'overlay', 'swap-overlay', 'change-to', 'open-link', 'back', 'close-overlay', 'scroll-to', 'set-visibility', 'media', 'play-animation', 'pause-animation', 'stop-animation'] as const).map(k => <option key={k} value={k} disabled={(k === 'set-variable-mode' && !Object.keys(collections).length) || (k === 'set-variable' && !variables.length) || READONLY_KINDS.includes(k) || (candidateTargets.has(k) && k !== 'navigate' && !candidateTargets.get(k)?.length)}>{LOGIC_ACTION_LABELS[k][locale === 'en' ? 1 : 0]}</option>)}</SketchSelect>
+    }}>{(['if', 'set-variable', 'set-variable-mode', 'navigate', 'swap-with', 'overlay', 'swap-overlay', 'change-to', 'open-link', 'back', 'close-overlay', 'scroll-to', 'set-visibility', 'media', 'play-animation', 'pause-animation', 'stop-animation'] as const).map(k => <option key={k} value={k} disabled={(k === 'set-variable-mode' && !Object.keys(collections).length) || (k === 'set-variable' && !variables.length) || READONLY_KINDS.includes(k) || (candidateTargets.has(k) && k !== 'navigate' && !candidateTargets.get(k)?.length)}>{LOGIC_ACTION_LABELS[k][localeIndex]}</option>)}</SketchSelect>
     {a.kind === 'if' && <><Expression variables={variables} value={a.expression ?? literal()} onChange={expression => update(i, { ...a, expression })} /><h5>{tr('如果成立')}</h5><Actions doc={doc} variables={variables} candidateTargets={candidateTargets} pageId={pageId} ownerId={ownerId} depth={depth + 1} actions={a.thenActions || []} onChange={thenActions => update(i, { ...a, thenActions })} /><h5>{tr('否则')}</h5><Actions doc={doc} variables={variables} candidateTargets={candidateTargets} pageId={pageId} ownerId={ownerId} depth={depth + 1} actions={a.elseActions || []} onChange={elseActions => update(i, { ...a, elseActions })} /></>}
     {a.kind === 'set-variable' && !modeAction && <><SketchSelect aria-label={tr('赋值变量')} value={variableTarget} onChange={e => {
       const nextTarget = e.target.value
@@ -322,20 +393,20 @@ function Actions({ actions, onChange, doc, variables, candidateTargets, pageId, 
       </SketchSelect>
     </>}
     {a.kind === 'open-link' && <input aria-label={tr('外部链接地址')} value={a.url || ''} onChange={e => update(i, { ...a, url: e.target.value })} />}
-    {candidateTargets.has(a.kind) && <SketchSelect aria-label={tr('逻辑目标')} value={a.target || ''} onChange={e => update(i, { ...a, target: e.target.value || undefined })}>{!a.target && <option value="">{locale === 'en' ? 'None' : '无'}</option>}{targets.map(n => <option key={n.id} value={n.id}>{n.name}</option>)}</SketchSelect>}
-    {a.kind === 'set-visibility' && <SketchSelect aria-label={locale === 'en' ? 'Visibility mode' : '显隐模式'} value={a.value === true || a.value === 'show' ? 'show' : a.value === false || a.value === 'hide' ? 'hide' : 'toggle'} onChange={e => update(i, { ...a, value: e.target.value })}>
-      <option value="show">{locale === 'en' ? 'Show' : '显示'}</option>
-      <option value="hide">{locale === 'en' ? 'Hide' : '隐藏'}</option>
-      <option value="toggle">{locale === 'en' ? 'Toggle' : '切换'}</option>
+    {candidateTargets.has(a.kind) && <SketchSelect aria-label={tr('逻辑目标')} value={a.target || ''} onChange={e => update(i, { ...a, target: e.target.value || undefined })}>{!a.target && <option value="">{msg.none}</option>}{targets.map(n => <option key={n.id} value={n.id}>{n.name}</option>)}</SketchSelect>}
+    {a.kind === 'set-visibility' && <SketchSelect aria-label={msg.visibilityMode} value={a.value === true || a.value === 'show' ? 'show' : a.value === false || a.value === 'hide' ? 'hide' : 'toggle'} onChange={e => update(i, { ...a, value: e.target.value })}>
+      <option value="show">{msg.show}</option>
+      <option value="hide">{msg.hide}</option>
+      <option value="toggle">{msg.toggle}</option>
     </SketchSelect>}
-    {READONLY_KINDS.includes(a.kind) && <div role="group" aria-label={locale === 'en' ? 'Read-only action details' : '只读动作详情'}>
-      <p>{locale === 'en' ? 'This action is preserved; edit its properties in the main interaction inspector.' : '保留此动作；请在主原型检视器编辑其属性。'}</p>
+    {READONLY_KINDS.includes(a.kind) && <div role="group" aria-label={msg.readOnlyDetails}>
+      <p>{msg.readOnlyHint}</p>
       {a.kind === 'media' ? <dl>
-        <dt>{locale === 'en' ? 'Target' : '目标'}</dt><dd>{a.target ? doc.nodes[a.target]?.name ?? a.target : locale === 'en' ? 'Current media' : '当前媒体'}</dd>
-        <dt>{locale === 'en' ? 'Command' : '命令'}</dt><dd>{a.mediaAction ?? '—'}</dd>
-        {a.mediaSkipByAmount !== undefined && <><dt>{locale === 'en' ? 'Relative time (s)' : '相对时间（秒）'}</dt><dd>{a.mediaSkipByAmount}</dd></>}
-        {a.mediaSkipToTime !== undefined && <><dt>{locale === 'en' ? 'Absolute time (s)' : '绝对时间（秒）'}</dt><dd>{a.mediaSkipToTime}</dd></>}
-      </dl> : <dl><dt>{locale === 'en' ? 'Animation clip' : '动画片段'}</dt><dd>{doc.animations?.find(clip => clip.id === a.clipId)?.name ?? a.clipId ?? '—'}</dd></dl>}
+        <dt>{msg.target}</dt><dd>{a.target ? doc.nodes[a.target]?.name ?? a.target : msg.currentMedia}</dd>
+        <dt>{msg.command}</dt><dd>{a.mediaAction ?? '—'}</dd>
+        {a.mediaSkipByAmount !== undefined && <><dt>{msg.relativeTime}</dt><dd>{a.mediaSkipByAmount}</dd></>}
+        {a.mediaSkipToTime !== undefined && <><dt>{msg.absoluteTime}</dt><dd>{a.mediaSkipToTime}</dd></>}
+      </dl> : <dl><dt>{msg.animationClip}</dt><dd>{doc.animations?.find(clip => clip.id === a.clipId)?.name ?? a.clipId ?? '—'}</dd></dl>}
     </div>}
     <button type="button" onClick={() => onChange(actions.filter((_, j) => j !== i))}>{tr('删除逻辑动作')}</button><button type="button" disabled={i === 0} onClick={() => { const next = [...actions];[next[i - 1], next[i]] = [next[i], next[i - 1]]; onChange(next) }}>{tr('上移')}</button>
   </fieldset>})}<button type="button" disabled={actions.length >= 32 || depth >= 16} onClick={() => onChange([...actions, { kind: 'if', expression: literal(), thenActions: [], elseActions: [] }])}>{tr('添加条件分支')}</button><button type="button" disabled={actions.length >= 32} onClick={() => onChange([...actions, { kind: 'back' }])}>{tr('添加顺序动作')}</button></div>
@@ -384,16 +455,12 @@ export function PrototypeLogicBuilder({ doc, event, pageId, ownerId: ownerIdProp
       setError('')
     } catch (e) {
       const reason = e instanceof Error ? e.message : String(e)
-      const localized: Record<string, string> = {
-        'Prototype binary type mismatch': '二元运算的操作数类型不匹配',
-        'Prototype unary type mismatch': '一元运算的操作数类型不匹配',
-        'Prototype ternary condition requires boolean': '三元运算的条件必须为布尔值',
-        'Prototype if requires boolean expression and branches': '条件分支需要布尔表达式及有效的分支',
-        'Prototype expression variable missing or unsupported': '表达式变量不存在或不受支持',
-        'Interaction owner missing': '交互所属图层不存在',
+      const byLocale: Record<InterfaceLocale, string> = {
+        'zh-CN': VALIDATION_MESSAGES_ZH[reason] ?? reason,
+        en: reason,
       }
-      setError(locale === 'zh-CN' ? localized[reason] ?? reason : reason)
+      setError(byLocale[locale])
     }
   }
-  return <details><summary>{tr('高级逻辑构建器')}</summary><p>{locale === 'en' ? 'Executed in order; numbers ±10¹², strings 4096 bytes, depth 16, 256 nodes per event.' : '按顺序执行；数字 ±10¹²、文本 4096 字节、深度 16、单事件 256 节点。'}</p><Actions doc={doc} variables={variables} candidateTargets={candidateTargets} pageId={resolvedPageId} ownerId={ownerId} actions={draft} onChange={setDraft} /><button type="button" onClick={apply}>{tr('应用逻辑')}</button><button type="button" onClick={() => { setDraft(event.actions); setError('') }}>{tr('放弃逻辑编辑')}</button>{error && <p role="alert">{tr(error)}</p>}</details>
+  return <details><summary>{tr('高级逻辑构建器')}</summary><p>{LOGIC_MESSAGES[locale].limitsNote}</p><Actions doc={doc} variables={variables} candidateTargets={candidateTargets} pageId={resolvedPageId} ownerId={ownerId} actions={draft} onChange={setDraft} /><button type="button" onClick={apply}>{tr('应用逻辑')}</button><button type="button" onClick={() => { setDraft(event.actions); setError('') }}>{tr('放弃逻辑编辑')}</button>{error && <p role="alert">{tr(error)}</p>}</details>
 }

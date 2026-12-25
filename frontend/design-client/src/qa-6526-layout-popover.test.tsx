@@ -1,5 +1,5 @@
 // Actual mounted CanvasLayoutHandles and Editor/WASM; DOM events, not physical desktop.
-import {JSDOM} from 'jsdom'
+import { installDom, installTestGlobals, type TestDom } from './test-dom'
 import React,{act} from 'react'
 import {createRoot,type Root} from 'react-dom/client'
 import {beforeEach,afterEach,test,expect,vi} from 'vitest'
@@ -8,10 +8,9 @@ import {blank,node,defaultLayout} from './model'
 import {CanvasLayoutHandles} from './CanvasLayoutHandles'
 import {PendingEditContext} from './pending-edit-context'
 import {interfacePreference} from './interface-preference'
-let dom:any,editor:Editor,root:Root,host:HTMLDivElement
-beforeEach(()=>{dom=new JSDOM('<!doctype html><body></body>',{url:'https://design.invalid'})
- for(const n of ['window','document','navigator','HTMLElement','Node','Element','Event','KeyboardEvent','HTMLInputElement'])vi.stubGlobal(n,n==='window'?dom.window:dom.window[n])
- vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT',true);dom.window.HTMLElement.prototype.attachEvent=()=>{};dom.window.HTMLElement.prototype.detachEvent=()=>{};dom.window.Element.prototype.setPointerCapture=()=>{};dom.window.Element.prototype.hasPointerCapture=()=>false;dom.window.Element.prototype.releasePointerCapture=()=>{}
+let dom:TestDom,editor:Editor,root:Root,host:HTMLDivElement
+beforeEach(()=>{dom=installDom(['window','document','navigator','HTMLElement','Node','Element','Event','KeyboardEvent','HTMLInputElement'])
+ installTestGlobals({IS_REACT_ACT_ENVIRONMENT:true});dom.window.HTMLElement.prototype.attachEvent=()=>{};dom.window.HTMLElement.prototype.detachEvent=()=>{};dom.window.Element.prototype.setPointerCapture=()=>{};dom.window.Element.prototype.hasPointerCapture=()=>false;dom.window.Element.prototype.releasePointerCapture=()=>{}
  host=document.createElement('div');document.body.append(host);root=createRoot(host);editor=new Editor(blank('layout-popover'))
 })
 afterEach(async()=>{await act(async()=>root.unmount());editor.dispose();interfacePreference.reset();dom.window.close();vi.restoreAllMocks();vi.unstubAllGlobals()})

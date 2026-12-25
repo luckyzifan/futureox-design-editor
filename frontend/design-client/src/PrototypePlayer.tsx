@@ -215,7 +215,7 @@ export function PrototypePlayer({
     inlineDragRef.current = null
     setInlinePos(drag.originalPos)
     setInlineSize(drag.originalSize)
-    try { drag.capture.releasePointerCapture?.(drag.pointerId) } catch { /* already lost */ }
+    try { drag.capture.releasePointerCapture?.(drag.pointerId) } catch (error) { void error }
     return true
   }
   const inlineHostRef = useRef<HTMLDivElement>(null)

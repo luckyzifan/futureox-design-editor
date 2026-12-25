@@ -1,5 +1,5 @@
 // Mounted 3D settings panel and actual Editor/WASM; no GPU or native window.
-import {JSDOM} from 'jsdom'
+import { installDom, installTestGlobals, type TestDom } from './test-dom'
 import React,{act,useState,useSyncExternalStore} from 'react'
 import {createRoot,type Root} from 'react-dom/client'
 import {beforeEach,afterEach,test,expect,vi} from 'vitest'
@@ -8,10 +8,9 @@ import {blank,node} from './model'
 import {SpatialEffectRow} from './SpatialEffectsPanel'
 import {PendingEditContext} from './pending-edit-context'
 import {interfacePreference} from './interface-preference'
-let dom:any,editor:Editor,root:Root,host:HTMLDivElement,id:string
-beforeEach(()=>{dom=new JSDOM('<!doctype html><body></body>',{url:'https://design.invalid'})
- for(const n of ['window','document','navigator','HTMLElement','Node','Element','Event','KeyboardEvent','HTMLInputElement','MouseEvent','getComputedStyle'])vi.stubGlobal(n,n==='window'?dom.window:dom.window[n])
- vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT',true);dom.window.HTMLElement.prototype.attachEvent=()=>{};dom.window.HTMLElement.prototype.detachEvent=()=>{};dom.window.Element.prototype.setPointerCapture=()=>{};dom.window.Element.prototype.hasPointerCapture=()=>false;dom.window.Element.prototype.releasePointerCapture=()=>{}
+let dom:TestDom,editor:Editor,root:Root,host:HTMLDivElement,id:string
+beforeEach(()=>{dom=installDom(['window','document','navigator','HTMLElement','Node','Element','Event','KeyboardEvent','HTMLInputElement','MouseEvent','getComputedStyle'])
+ installTestGlobals({IS_REACT_ACT_ENVIRONMENT:true});dom.window.HTMLElement.prototype.attachEvent=()=>{};dom.window.HTMLElement.prototype.detachEvent=()=>{};dom.window.Element.prototype.setPointerCapture=()=>{};dom.window.Element.prototype.hasPointerCapture=()=>false;dom.window.Element.prototype.releasePointerCapture=()=>{}
  host=document.createElement('div');document.body.append(host);root=createRoot(host);const d=blank('3D'),n=node('rectangle',0,0,100,80);d.schemaVersion=24;n.spatial={pose:{rotateX:0,rotateY:0,rotateZ:0,depth:0,origin:[0.5,0.5],visible:true,backfaceVisible:true}};d.nodes[n.id]=n;d.pages[0].children=[n.id];id=n.id;editor=new Editor(d);editor.select([id])
 })
 afterEach(async()=>{await act(async()=>root.unmount());editor.dispose();interfacePreference.reset();dom.window.close();vi.restoreAllMocks();vi.unstubAllGlobals()})

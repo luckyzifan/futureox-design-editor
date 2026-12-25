@@ -2,6 +2,7 @@
 import React,{act,useSyncExternalStore} from 'react'
 import {createRoot,type Root} from 'react-dom/client'
 import {beforeEach,afterEach,test,expect,vi} from 'vitest'
+import { installTestGlobals } from './test-dom'
 import {Editor} from './engine'
 import {blank,node,effect,paint} from './model'
 import {emptySystem} from './design-system'
@@ -10,7 +11,7 @@ import {MultiStylePanel} from './MultiStylePanel'
 import {interfacePreference} from './interface-preference'
 import {pruneInvalidIndexedBindings} from './paint-row-clipboard'
 let root:Root,host:HTMLDivElement,editor:Editor
-beforeEach(()=>{vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT',true);interfacePreference.set({uiMode:'sketch',locale:'zh-CN'});host=document.createElement('div');document.body.append(host);root=createRoot(host)})
+beforeEach(()=>{installTestGlobals({IS_REACT_ACT_ENVIRONMENT:true});interfacePreference.set({uiMode:'sketch',locale:'zh-CN'});host=document.createElement('div');document.body.append(host);root=createRoot(host)})
 afterEach(async()=>{await act(async()=>root.unmount());editor?.dispose();host.remove();interfacePreference.reset();vi.restoreAllMocks();vi.unstubAllGlobals()})
 function fixture(type:'reorder'|'new'|'existing'|'multi'|'tint'){
  const d=blank('Style bindings');d.schemaVersion=43;const sys=emptySystem();d.designSystem=sys

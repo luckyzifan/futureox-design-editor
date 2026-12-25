@@ -91,7 +91,7 @@ export function pruneDeletedPrototypeVariables(state: PrototypeState, doc: Desig
     return Object.fromEntries(surviving)
   }
   const values = keep(state.values, id => !!collectionFor(id) &&
-    (state.valueModes?.[id] === undefined || validMode(id, state.valueModes[id])))!
+    (state.valueModes?.[id] === undefined || validMode(id, state.valueModes[id]))) ?? state.values
   const valueModes = keep(state.valueModes, (id, mode) => Object.hasOwn(values, id) && validMode(id, mode))
   const activeModes = keep(state.activeModes, (id, mode) => !!system?.collections[id]?.modes.includes(mode))
   let modeValues = state.modeValues

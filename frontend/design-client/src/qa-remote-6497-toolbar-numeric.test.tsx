@@ -1,6 +1,5 @@
 // Mounted text editor plus real Editor/WASM. jsdom keyboard events, not macOS key delivery.
-// @ts-expect-error jsdom is a test-only runtime dependency.
-import { JSDOM } from 'jsdom'
+import { installDom, installTestGlobals, type TestDom } from './test-dom'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
@@ -11,20 +10,15 @@ import { closeCanvasActions } from './canvas-action-diagnostics'
 import { interfacePreference } from './interface-preference'
 
 const bootstrapDom = await vi.hoisted(async () => {
- const { JSDOM } = await import('jsdom')
- const initial = new JSDOM('<!doctype html><html><body></body></html>')
- for (const name of ['window', 'document', 'navigator']) vi.stubGlobal(name, name === 'window' ? initial.window : initial.window[name])
- return initial
+ const { installDom: installHoistedDom } = await import('./test-dom')
+ return installHoistedDom(['window', 'document', 'navigator'])
 })
 bootstrapDom.window.close()
-let dom: JSDOM, mount: HTMLDivElement, root: Root, editor: Editor
+let dom: TestDom, mount: HTMLDivElement, root: Root, editor: Editor
 const closed=vi.fn()
 beforeEach(() => {
-  dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'https://design.invalid/' })
-  for (const key of ['window', 'document', 'navigator', 'HTMLElement', 'HTMLTextAreaElement', 'HTMLSelectElement', 'HTMLInputElement', 'Node', 'Event', 'KeyboardEvent', 'MouseEvent', 'PointerEvent', 'FocusEvent']) {
-    vi.stubGlobal(key, key === 'window' ? dom.window : dom.window[key as 'document'])
-  }
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  dom = installDom(['window', 'document', 'navigator', 'HTMLElement', 'HTMLTextAreaElement', 'HTMLSelectElement', 'HTMLInputElement', 'Node', 'Event', 'KeyboardEvent', 'MouseEvent', 'PointerEvent', 'FocusEvent'])
+  installTestGlobals({ IS_REACT_ACT_ENVIRONMENT: true })
   Object.defineProperty(navigator, 'platform', { configurable: true, value: 'MacIntel' })
   dom.window.HTMLElement.prototype.attachEvent = () => {}
   dom.window.HTMLElement.prototype.detachEvent = () => {}
