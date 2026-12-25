@@ -54,7 +54,7 @@ import { beginEditorAction } from './editor-action-route'
 import { CanvasAction, ActionSource, ActionOutcome, ActionReason, closeCanvasActions } from './canvas-action-diagnostics'
 import { gestureCategory, patchCategory, type OperationCategory } from './canvas-operation-diagnostics'
 import { createCanvasOperationDiagnostics } from './canvas-operation-terminal'
-import { GRADIENT_SPREAD_SCHEMA, hasSchema15Features, hasSchema38Features, hasSchema41Features, hasSchema42Features, hasSchema43Features, hasSchema44Features, INDIVIDUAL_STROKE_SCHEMA, SHADER_CODE_LAYER_SCHEMA, TEXT_BASELINE_OFFSET_SCHEMA, VERTEX_CORNER_SMOOTHING_SCHEMA } from './schema-features'
+import { GRADIENT_SPREAD_SCHEMA, hasSchema15Features, hasSchema38Features, hasSchema41Features, hasSchema42Features, hasSchema43Features, hasSchema44Features, INDIVIDUAL_STROKE_SCHEMA, prototypeNeedsSchema38, SHADER_CODE_LAYER_SCHEMA, TEXT_BASELINE_OFFSET_SCHEMA, VERTEX_CORNER_SMOOTHING_SCHEMA } from './schema-features'
 import { bakeRepeatsInDocument, expandRepeats, repeatAfterLocalTransform, repeatSourceId, transformRepeatPivot } from './repeat-transforms'
 import * as ComponentSlots from './component-slots'
 import { previewLayoutSuggestion, applyLayoutSuggestion, type LayoutSuggestionPreview } from './layout-suggestions'
@@ -96,7 +96,7 @@ import { keepSketchLayerStyleEdit } from './sketch-layer-style'
 import { keepSketchTextStyleEdit } from './sketch-text-style'
 import { validStroke, validProfiles } from './stroke-profile'
 import { isMotionVariable, MOTION_VARIABLE_SCHEMA, remapDesignDependencies } from './design-system'
-import { pruneAnimations, promoteLayoutSpacingSchema } from './animation'
+import { assertUnlockedAnimationEdits, pruneAnimations, promoteLayoutSpacingSchema } from './animation'
 import { hasInvalidMotionPathTrim } from './motion-tracks'
 import { prunePrototypeReferences, prototypeNeedsSchema12, prototypeNeedsSchema39 } from './prototype'
 import { invalidatedFlowStarts } from './prototype-flows'
@@ -1343,7 +1343,7 @@ export class Editor {
         if (draft.schemaVersion < PROTOTYPE_STICKY_SCHEMA && prototypeNeedsSchema39(authored))
           draft.schemaVersion = PROTOTYPE_STICKY_SCHEMA
         if (draft.schemaVersion < PROTOTYPE_TRIGGER_SCHEMA && hasExtendedPrototypeTriggers(draft))
-          draft.schemaVersion = PROTOTYPE_TRIGGER_SCHEMA
+          draft.schemaVersion = PROTOTYPE_TRIGGER_SCHEMA; if (draft.schemaVersion < 38 && prototypeNeedsSchema38(draft as DesignDocument)) draft.schemaVersion = 38
         if (draft.schemaVersion < MOTION_VARIABLE_SCHEMA && authored.designSystem !== before.doc.designSystem &&
             Object.values(authored.designSystem?.variables ?? {}).some(variable => isMotionVariable(variable.kind)))
           draft.schemaVersion = MOTION_VARIABLE_SCHEMA
@@ -1503,7 +1503,7 @@ export class Editor {
           for(const r of draft.reviews)if(r.nodeId&&!draft.nodes[r.nodeId]){if(projectedNode(before.doc,r.nodeId))r.position=apply(worldMatrix(before.doc,r.nodeId),r.position);delete r.nodeId}
         }
         if (draft.schemaVersion < 8 && (hasStrokeMarkers(featureDocOf(authored), featureNodesOf(authored)) || hasLayerExports(featureDocOf(authored), featureNodesOf(authored)))) draft.schemaVersion = Math.max(8,draft.schemaVersion) as 8 | 9 | 10
-        if (!skipDeletedScan || hasInvalidMotionPathTrim(draft as DesignDocument)) pruneAnimations(draft as DesignDocument); if (!skipDeletedScan) cleanupDeletedDocumentReferences(before.doc, authored, draft as DesignDocument)
+        assertUnlockedAnimationEdits(before.doc, draft as DesignDocument); if (!skipDeletedScan || hasInvalidMotionPathTrim(draft as DesignDocument)) pruneAnimations(draft as DesignDocument); if (!skipDeletedScan) cleanupDeletedDocumentReferences(before.doc, authored, draft as DesignDocument)
         if (!skipDeletedScan) prunePrototypeReferences(before.doc, draft as DesignDocument)
       }))
       const paused = this.pausesSmartLayout

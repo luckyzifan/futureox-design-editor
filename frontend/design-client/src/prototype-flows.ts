@@ -1,4 +1,5 @@
 import { allParents } from './geometry'
+import { isEffectivelyLocked } from './layer-lock'
 import { uid, validFlowName, type DesignDocument, type DesignNode } from './model'
 
 export type PrototypeFlow = { id: string; name: string; startNode: string; description?: string }
@@ -83,7 +84,7 @@ export function prototypeFlowsOnPage(doc: DesignDocument, pageId: string): Proto
 
 export function addPrototypeFlow(doc: DesignDocument, pageId: string, startNode: string) {
   const parents = allParents(doc)
-  if (doc.nodes[startNode]?.locked || ownerPage(doc, startNode, parents) !== pageId ||
+  if (isEffectivelyLocked(doc, startNode, parents) || ownerPage(doc, startNode, parents) !== pageId ||
       outerPrototypeFrame(doc, startNode, parents) !== startNode ||
       hasComponentSetAncestor(doc, startNode, parents)) throw new Error('请选择可编辑的顶层画框')
   const flows = prototypeFlowsOnPage(doc, pageId)
@@ -99,23 +100,26 @@ export function updatePrototypeFlow(doc: DesignDocument, pageId: string, id: str
   const flows = prototypeFlowsOnPage(doc, pageId)
   const flow = flows.find(flow => flow.id === id)
   if (!flow) throw new Error('原型流程已不存在')
-  const { name = flow.name, startNode = flow.startNode, description } = patch
   const parents = allParents(doc)
+  if (isEffectivelyLocked(doc, flow.startNode, parents)) throw new Error('起点画框已锁定，无法修改原型流程')
+  const { name = flow.name, startNode = flow.startNode, description } = patch
   if (!validFlowName(name) || (startNode !== flow.startNode && (
-    doc.nodes[startNode]?.locked || outerPrototypeFrame(doc, startNode, parents) !== startNode ||
+    isEffectivelyLocked(doc, startNode, parents) || outerPrototypeFrame(doc, startNode, parents) !== startNode ||
     hasComponentSetAncestor(doc, startNode, parents) ||
     ownerPage(doc, startNode, parents) !== pageId || flows.some(candidate => candidate.startNode === startNode)
   ))) throw new Error('无效或重复的原型起点')
   const trimmedDescription = typeof description === 'string' ? description.trim() : flow.description
   if (trimmedDescription !== undefined && !validFlowDescription(trimmedDescription))
     throw new Error('无效的流程描述')
-  const prototype = doc.prototype!
+  const prototype = doc.prototype
+  if (!prototype) throw new Error('原型流程已不存在')
   const assignDescription = (target: PrototypeFlow) => {
     if (trimmedDescription) target.description = trimmedDescription
     else delete target.description
   }
   if (id) {
-    const target = prototype.flows!.find(item => item.id === id)!
+    const target = prototype.flows?.find(item => item.id === id)
+    if (!target) throw new Error('原型流程已不存在')
     Object.assign(target, { name: name.trim(), startNode })
     assignDescription(target)
   } else {
@@ -127,11 +131,14 @@ export function updatePrototypeFlow(doc: DesignDocument, pageId: string, id: str
 }
 
 export function removePrototypeFlow(doc: DesignDocument, pageId: string, id: string) {
-  if (!prototypeFlowsOnPage(doc, pageId).some(flow => flow.id === id)) return
-  const prototype = doc.prototype!
+  const flow = prototypeFlowsOnPage(doc, pageId).find(item => item.id === id)
+  if (!flow) return
+  if (isEffectivelyLocked(doc, flow.startNode)) throw new Error('起点画框已锁定，无法移除原型流程')
+  const prototype = doc.prototype
+  if (!prototype) return
   if (!id) delete prototype.startNode
-  else {
-    prototype.flows = prototype.flows!.filter(flow => flow.id !== id)
+  else if (prototype.flows) {
+    prototype.flows = prototype.flows.filter(item => item.id !== id)
     if (!prototype.flows.length) delete prototype.flows
   }
 }

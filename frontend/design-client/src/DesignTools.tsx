@@ -28,7 +28,9 @@ import {
 } from './design-system'
 import { download } from './persistence'
 import type { Interaction, PrototypeAction, PrototypeEasing, PrototypeOverflow, PrototypeScrollBehavior, SpringPreset } from './prototype'
-import { assignPrototypeScrollBehavior, editablePrototypeWireInteractions, isPrototypeVariableModeAction, parseBezierEasing, prototypeActionVariableTarget, prototypeCanvasInteractions, prototypeNeedsSchema12, readPrototypeScrollBehavior, SPRING_PRESETS } from './prototype'
+import { assignPrototypeScrollBehavior, editablePrototypeWireInteractions, isPrototypeVariableModeAction, parseBezierEasing, prototypeActionVariableTarget, prototypeCanvasInteractions, prototypeNeedsSchema12, prototypeNeedsSchema39, readPrototypeScrollBehavior, SPRING_PRESETS } from './prototype'
+import { resolveFigOverlayPosition } from './fig-overlay-settings'
+import { isEffectivelyLocked } from './layer-lock'
 import { prototypeNeedsSchema38 } from './schema-features'
 import { PrototypeFlowsPanel } from './PrototypeFlowsPanel'
 import { addPrototypeFlow, defaultPrototypeNavigateTarget, hasComponentSetAncestor, outerPrototypeFrame, prototypeFlowsOnPage, topLevelPrototypeTargets } from './prototype-flows'
@@ -51,6 +53,9 @@ const PROTOTYPE_ACTION_SELECT_VALUES = new Set([
   'navigate','swap-with','overlay','swap-overlay','change-to','open-link','back','close-overlay',
   'scroll-to','set-variable','set-variable-mode','set-visibility','media',
   'play-animation','pause-animation','stop-animation',
+])
+const PROTOTYPE_MOTION_ACTION_KINDS = new Set<PrototypeAction['kind']>([
+  'navigate', 'swap-with', 'back', 'overlay', 'swap-overlay', 'change-to', 'scroll-to',
 ])
 
 function includeTargetNode(
@@ -89,9 +94,10 @@ function commonPrototypeValue<T>(values: readonly T[]): T | 'mixed' {
 
 function appendDefaultPrototypeInteraction(doc: DesignDocument, page: string, nodeId: string) {
   const parents = allParents(doc)
+  if (isEffectivelyLocked(doc, nodeId, parents)) throw new Error('图层已锁定，无法编辑原型交互')
   const start = outerPrototypeFrame(doc, nodeId, parents)
   const inComponentSet = !!start && (!!doc.nodes[start]?.componentSet || hasComponentSetAncestor(doc, start, parents))
-  if (start && !doc.nodes[start].locked && !inComponentSet && prototypeFlowsOnPage(doc, page).length === 0)
+  if (start && !isEffectivelyLocked(doc, start, parents) && !inComponentSet && prototypeFlowsOnPage(doc, page).length === 0)
     addPrototypeFlow(doc, page, start)
   const defaultTarget = defaultPrototypeNavigateTarget(doc, page, nodeId)
   const actions: PrototypeAction[] = [{
@@ -206,11 +212,13 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
     value: unknown,
     ariaLabel: string,
     onCommit: (next: string | number | boolean) => void,
+    disabled = false,
   ) => {
     if (kind === 'boolean') {
       return (
         <AppSelect
           ariaLabel={ariaLabel}
+          disabled={disabled}
           value={value === true ? 'true' : 'false'}
           options={[
             { value: 'true', label: 'true' },
@@ -225,6 +233,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
       return (
         <input
           aria-label={ariaLabel}
+          disabled={disabled}
           value={draft}
           onChange={(ev) => {
             const raw = ev.target.value
@@ -254,19 +263,21 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
     return (
       <input
         aria-label={ariaLabel}
+        disabled={disabled}
         value={String(value ?? '')}
         onChange={(ev) => onCommit(parse(kind, ev.target.value))}
       />
     )
   }
-  const interaction = (index: number, fn: (e: Interaction) => void, reportError = true) => {
+  const interaction = (index: number, fn: (e: Interaction, d: DesignDocument) => void, reportError = true) => {
     const nodeId = n?.id
     const result = editor.change('修改交互', (d) => {
       if (!nodeId) throw new Error('Interaction not found')
+      if (isEffectivelyLocked(d, nodeId)) throw new Error('图层已锁定，无法编辑原型交互')
       const list = prototypeCanvasInteractions(d, nodeId, true)
       const event = list?.[index]
       if (!list || !event) throw new Error('Interaction not found')
-      fn(event)
+      fn(event, d)
       const direct = d.prototype?.interactions[nodeId]
       if (d.prototype) validatePrototype(d, d.prototype)
       if (list !== direct) validatePrototype(d, { interactions: { [nodeId]: jsonClone(list) } })
@@ -276,19 +287,24 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
       if (Object.values(featureDoc.prototype?.interactions ?? {}).some(events => events.some(e => hasLogic(e.actions) || (e.endActions ? hasLogic(e.endActions) : false))))
         d.schemaVersion = Math.max(d.schemaVersion, 15) as DesignDocument['schemaVersion']
       if (prototypeNeedsSchema12(featureDoc)) d.schemaVersion = Math.max(d.schemaVersion, 12) as DesignDocument['schemaVersion']
+      if (prototypeNeedsSchema39(featureDoc)) d.schemaVersion = Math.max(d.schemaVersion, 39) as DesignDocument['schemaVersion']
     })
     if (reportError) setError(result.status === 'rejected' ? result.message : '')
     return result
   }
-  const action = (index: number, at: number, fn: (a: PrototypeAction) => void) =>
-    interaction(index, (e) => fn(e.actions[at]))
+  const action = (index: number, at: number, fn: (a: PrototypeAction, d: DesignDocument) => void) =>
+    interaction(index, (e, d) => fn(e.actions[at], d))
   const setExtra = (a: PrototypeAction, key: keyof PrototypeAction, value: unknown) => {
     if (value === undefined || value === '') delete (a as Record<string, unknown>)[key]
     else (a as Record<string, unknown>)[key] = value
   }
   const selectedIds = selectedNodes.map(node => node.id)
   const allSelectedFrames = selectedNodes.length > 0 && selectedNodes.every(node => node.kind === 'frame')
-  const selectedHasLocked = selectedNodes.some(node => node.locked)
+  const docParents = editor.parentMap(doc)
+  const selectedHasLocked = selectedNodes.some(node => isEffectivelyLocked(doc, node.id, docParents))
+  const hasSystemVariables = Object.keys(system.variables).length > 0
+  const hasSystemCollections = Object.values(system.collections).some(col => col.modes.length > 0)
+  const hasAnimationClips = (doc.animations?.length ?? 0) > 0
   const scrollBehaviorNodes = selectedNodes.filter(node => {
     const outer = outerPrototypeFrame(doc, node.id)
     return !!outer && outer !== node.id
@@ -650,10 +666,15 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                       </h3>
                       <button
                         type="button"
+                        disabled={selectedHasLocked}
                         onClick={() =>
                           editor.change('添加交互', (d) => {
+                            const draftParents = allParents(d)
                             for (const id of selectedIds) {
-                              if (d.nodes[id]) appendDefaultPrototypeInteraction(d, page, id)
+                              if (d.nodes[id]) {
+                                if (isEffectivelyLocked(d, id, draftParents)) throw new Error('图层已锁定，无法编辑原型交互')
+                                appendDefaultPrototypeInteraction(d, page, id)
+                              }
                             }
                           })
                         }
@@ -677,6 +698,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                   </h3>
                   <button
                     type="button"
+                    disabled={selectedHasLocked}
                     onClick={() =>
                       editor.change('添加交互', (d) => {
                         appendDefaultPrototypeInteraction(d, page, n.id)
@@ -689,6 +711,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                     <div className="interaction-card" key={i}>
                       <AppSelect
                         ariaLabel={tr('交互触发')}
+                        disabled={selectedHasLocked}
                         value={e.trigger}
                         options={([
                           ['click', '点击'],
@@ -723,10 +746,11 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                           <input
                             aria-label={tr('按键')}
                             data-prototype-key-recorder
+                            disabled={selectedHasLocked}
                             readOnly
                             value={e.key?.startsWith('Gamepad:') ? '' : (e.key || 'Enter')}
                             onKeyDown={(ev) => {
-                              if (ev.nativeEvent.isComposing) return
+                              if (selectedHasLocked || ev.nativeEvent.isComposing) return
                               if (ev.key === 'Escape' && !ev.metaKey && !ev.ctrlKey && !ev.altKey) { ev.preventDefault(); ev.stopPropagation(); ev.currentTarget.blur(); return }
                               const key = prototypeRecordedKey(ev.nativeEvent)
                               if (!key) return
@@ -738,6 +762,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                             editor={editor}
                             forwardHistoryKeys
                             revertOnInvalid
+                            disabled={selectedHasLocked}
                             aria-label={tr('手柄按钮')}
                             type="number"
                             min={0}
@@ -755,13 +780,14 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                       {(e.trigger === 'while-hovering' || e.trigger === 'while-pressing') && (
                         <div className="feature-row">
                           <span>{e.trigger === 'while-hovering' ? tr('移出时') : tr('松开时')}</span>
-                          <button type="button" onClick={() => interaction(i, (event) => { (event.endActions ??= []).push({ kind: 'back' }) })}>
+                          <button type="button" disabled={selectedHasLocked} onClick={() => interaction(i, (event) => { (event.endActions ??= []).push({ kind: 'back' }) })}>
                             {tr('添加结束动作')}
                           </button>
                           {(e.endActions || []).map((endAction, endIndex) => (
                             <span key={endIndex}>
                               <AppSelect
                                 ariaLabel={e.trigger === 'while-hovering' ? tr('移出时') : tr('松开时')}
+                                disabled={selectedHasLocked}
                                 value={endAction.kind}
                                 options={[['back', '返回'], ['close-overlay', '关闭浮层'], ['navigate', '跳转到']].map(([kind, label]) => ({
                                   value: kind,
@@ -777,6 +803,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                               {endAction.kind === 'navigate' && (
                                 <AppSelect
                                   ariaLabel={tr('动作目标')}
+                                  disabled={selectedHasLocked}
                                   value={endAction.target || ''}
                                   options={[
                                     ...(!endAction.target ? [{ value: '', label: tr('无') }] : []),
@@ -790,7 +817,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                                   })}
                                 />
                               )}
-                              <button type="button" aria-label={tr('删除结束动作')} onClick={() => interaction(i, (event) => {
+                              <button type="button" disabled={selectedHasLocked} aria-label={tr('删除结束动作')} onClick={() => interaction(i, (event) => {
                                 event.endActions = event.endActions?.filter((_, index) => index !== endIndex)
                                 if (!event.endActions?.length) delete event.endActions
                               })}>{tr('删除')}</button>
@@ -803,6 +830,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                           editor={editor}
                           forwardHistoryKeys
                           revertOnInvalid
+                          disabled={selectedHasLocked}
                           aria-label={tr('延迟毫秒')}
                           type="number"
                           min={0}
@@ -818,6 +846,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                           editor={editor}
                           forwardHistoryKeys
                           revertOnInvalid
+                          disabled={selectedHasLocked}
                           data-testid="prototype-media-hit-time"
                           aria-label={locale === 'en' ? 'Media hit time (ms)' : '媒体触发时间(ms)'}
                           type="number"
@@ -833,6 +862,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                         {tr('条件')}
                         <AppSelect
                           ariaLabel={tr('条件变量')}
+                          disabled={selectedHasLocked}
                           value={e.condition?.variable || ''}
                           options={[
                             { value: '', label: tr('始终执行') },
@@ -856,17 +886,32 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                         e.condition.equals,
                         tr('条件等于'),
                         (next) => interaction(i, (ev) => { ev.condition!.equals = next }),
+                        selectedHasLocked,
                       )}
-                      <PrototypeLogicBuilder doc={doc} pageId={page} ownerId={n.id} event={e} onChange={actions => interaction(i, e => { e.actions = actions })}/>
-                      {e.actions.map((a, j) => a.kind === 'if' || a.expression ? null : (
+                      <PrototypeLogicBuilder doc={doc} pageId={page} ownerId={n.id} event={e} disabled={selectedHasLocked} onChange={actions => interaction(i, e => { e.actions = actions })}/>
+                      {e.actions.map((a, j) => {
+                        if (a.kind === 'if' || a.expression) return null
+                        const currentActionValue =
+                          a.kind === 'set-variable' && !a.target && !a.targetVariable && !!a.targetVariableSetId
+                            ? 'set-variable-mode'
+                            : a.kind
+                        const hasMotion = PROTOTYPE_MOTION_ACTION_KINDS.has(a.kind)
+                        const resolvedOverlay = a.kind === 'overlay' && a.target
+                          ? resolveFigOverlayPosition(doc, a.target, a.overlayPosition)
+                          : a.overlayPosition
+                        const seedOverlay = (draftDoc: DesignDocument, targetAction: PrototypeAction) => {
+                          const base = targetAction.kind === 'overlay' && targetAction.target
+                            ? resolveFigOverlayPosition(draftDoc, targetAction.target, targetAction.overlayPosition)
+                            : targetAction.overlayPosition
+                          targetAction.overlayPosition = base ? { ...base } : { origin: 'center', padding: 0, background: true }
+                          return targetAction.overlayPosition
+                        }
+                        return (
                         <div className="feature-row" key={j}>
                           <AppSelect
                             ariaLabel={tr('交互动作')}
-                            value={
-                              a.kind === 'set-variable' && !a.target && !a.targetVariable && !!a.targetVariableSetId
-                                ? 'set-variable-mode'
-                                : a.kind
-                            }
+                            disabled={selectedHasLocked}
+                            value={currentActionValue}
                             options={[
                               ['navigate', '跳转到'],
                               ['swap-with', '替换页面'],
@@ -884,8 +929,19 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                               ['play-animation', '播放时间轴动画'],
                               ['pause-animation', '暂停时间轴动画'],
                               ['stop-animation', '停止时间轴动画'],
-                            ].map(([k, label]) => ({ value: k, label: tr(label) }))}
-                            onChange={(selected) =>
+                            ].map(([k, label]) => ({
+                              value: k,
+                              label: tr(label),
+                              ...((k === 'set-variable' && !hasSystemVariables && currentActionValue !== 'set-variable') ||
+                                (k === 'set-variable-mode' && !hasSystemCollections && currentActionValue !== 'set-variable-mode') ||
+                                ((k === 'play-animation' || k === 'pause-animation' || k === 'stop-animation') &&
+                                  !hasAnimationClips && currentActionValue !== k)
+                                ? { disabled: true } : {}),
+                            }))}
+                            onChange={(selected) => {
+                              if (selected === 'set-variable' && !hasSystemVariables) return
+                              if (selected === 'set-variable-mode' && !hasSystemCollections) return
+                              if ((selected === 'play-animation' || selected === 'pause-animation' || selected === 'stop-animation') && !hasAnimationClips) return
                               interaction(i, (e) => {
                                 if (!PROTOTYPE_ACTION_SELECT_VALUES.has(selected)) throw new Error('Unsupported prototype action')
                                 const previous = e.actions[j]
@@ -900,11 +956,12 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                                     (kind === 'swap-with' && node.kind === 'section')
                                 }
                                 if (selected === 'set-variable-mode') {
-                                  const firstEntry = Object.entries(system.collections)[0]
+                                  const firstEntry = Object.entries(system.collections).find(([, col]) => col.modes.length > 0)
+                                  if (!firstEntry) return
                                   e.actions[j] = {
                                     kind: 'set-variable',
-                                    targetVariableSetId: firstEntry?.[0],
-                                    targetVariableModeId: firstEntry?.[1]?.defaultMode ?? firstEntry?.[1]?.modes[0],
+                                    targetVariableSetId: firstEntry[0],
+                                    targetVariableModeId: firstEntry[1].defaultMode ?? firstEntry[1].modes[0],
                                   }
                                   return
                                 }
@@ -956,12 +1013,10 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                                   if (scrollFrameId) collectScroll(scrollFrameId)
                                   const previousTarget = (previous.kind === 'navigate' || previous.kind === 'overlay' ||
                                     previous.kind === 'swap-with' || previous.kind === 'swap-overlay' || previous.kind === 'scroll-to') &&
-                                    previous.target && previous.target !== n.id && previous.target !== scrollFrameId &&
-                                    doc.nodes[previous.target] && !doc.nodes[previous.target].componentSet
+                                    previous.target && scrollCandidates.includes(previous.target)
                                     ? previous.target
                                     : undefined
-                                  const target = previousTarget ?? scrollCandidates[0] ??
-                                    nonInstanceNodes.find((x) => x.id !== n.id && x.id !== scrollFrameId && !x.componentSet)?.id
+                                  const target = previousTarget ?? scrollCandidates[0]
                                   e.actions[j] = {
                                     kind: 'scroll-to',
                                     ...(target ? { target } : {}),
@@ -982,31 +1037,31 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                                   selected === 'stop-animation'
                                 ) {
                                   const firstClip = (doc.animations ?? []).find((clip) => clip.pageId === page) ?? doc.animations?.[0]
+                                  if (!firstClip) return
                                   e.actions[j] = {
                                     kind: selected,
-                                    clipId: firstClip?.id,
+                                    clipId: firstClip.id,
+                                  }
+                                  return
+                                }
+                                if (selected === 'set-variable') {
+                                  const firstVarId = Object.keys(system.variables)[0]
+                                  if (!firstVarId) return
+                                  e.actions[j] = {
+                                    kind: 'set-variable',
+                                    target: firstVarId,
+                                    value: variableValue(system, firstVarId),
                                   }
                                   return
                                 }
                                 e.actions[j] = {
                                   kind: selected as PrototypeAction['kind'],
-                                  target:
-                                    selected === 'set-variable'
-                                      ? Object.keys(system.variables)[0]
-                                      : ['back', 'close-overlay'].includes(selected)
-                                        ? undefined
-                                        : n.id,
+                                  target: ['back', 'close-overlay'].includes(selected) ? undefined : n.id,
                                   ...(selected === 'media' ? { mediaAction: 'toggle' as const } : {}),
-                                  value:
-                                    selected === 'set-variable' &&
-                                    Object.keys(system.variables).length
-                                      ? variableValue(system, Object.keys(system.variables)[0])
-                                      : selected === 'set-visibility'
-                                        ? 'toggle'
-                                        : undefined,
+                                  value: selected === 'set-visibility' ? 'toggle' : undefined,
                                 }
                               })
-                            }
+                            }}
                           />
                           {a.kind === 'open-link' && (
                             <PrototypeOpenLinkEditor
@@ -1015,6 +1070,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                               openInNewTab={a.openInNewTab}
                               urlLabel={locale === 'en' ? 'External URL' : '外部链接地址'}
                               newTabLabel={locale === 'en' ? 'Open in new tab' : '新标签页打开'}
+                              disabled={selectedHasLocked}
                               tr={tr}
                               onCommit={(nextUrl) => {
                                 const result = interaction(i, (event) => { event.actions[j].url = nextUrl }, false)
@@ -1034,6 +1090,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                               <AppSelect
                                 triggerTestId="prototype-var-mode-collection"
                                 ariaLabel={locale === 'en' ? 'Variable collection' : '变量集合'}
+                                disabled={selectedHasLocked}
                                 value={a.targetVariableSetId || ''}
                                 options={Object.entries(system.collections).map(([colId, col]) => ({
                                   value: colId,
@@ -1050,6 +1107,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                               <AppSelect
                                 triggerTestId="prototype-var-mode-select"
                                 ariaLabel={locale === 'en' ? 'Variable mode' : '变量模式'}
+                                disabled={selectedHasLocked}
                                 value={a.targetVariableModeId || ''}
                                 options={((a.targetVariableSetId ? system.collections[a.targetVariableSetId]?.modes : undefined) || []).map((mode) => ({
                                   value: mode,
@@ -1067,6 +1125,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                             <AppSelect
                               triggerTestId="prototype-animation-clip-select"
                               ariaLabel={locale === 'en' ? 'Animation clip' : '动画片段'}
+                              disabled={selectedHasLocked}
                               value={a.clipId || ''}
                               options={[
                                 { value: '', label: locale === 'en' ? 'Select animation clip' : '选择动画片段' },
@@ -1083,6 +1142,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                             !(a.kind === 'set-variable' && !a.target && !a.targetVariable && !!a.targetVariableSetId) && (
                             <AppSelect
                               ariaLabel={tr('动作目标')}
+                              disabled={selectedHasLocked}
                               value={a.kind === 'set-variable' ? prototypeActionVariableTarget(a) || '' : a.target || ''}
                               options={[
                                 ...(!a.target && ['navigate', 'overlay', 'swap-with', 'swap-overlay', 'scroll-to'].includes(a.kind)
@@ -1137,7 +1197,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                           {['navigate', 'swap-with', 'overlay', 'swap-overlay', 'scroll-to'].includes(a.kind) && a.target && doc.nodes[a.target] && (
                             <button type="button" aria-label={tr('跳转到目标')} onClick={() => {
                               const host = document.querySelector('[data-testid=canvas]')
-                              jumpToNode(editor, a.target!, { width: host?.clientWidth || 800, height: host?.clientHeight || 600 })
+                              if (a.target) jumpToNode(editor, a.target, { width: host?.clientWidth || 800, height: host?.clientHeight || 600 })
                             }}>{tr('跳转到目标')}</button>
                           )}
                           {a.kind === 'scroll-to' && (
@@ -1145,17 +1205,27 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                               {(['x', 'y'] as const).map(axis => (
                                 <label className="prototype-inline-field" key={axis}>
                                   <span>{locale === 'en' ? `Offset ${axis.toUpperCase()}` : `偏移 ${axis.toUpperCase()}`}</span>
-                                  <input
-                                    type="number"
-                                    min={-10000000}
-                                    max={10000000}
-                                    step={1}
+                                  <DraftInput
+                                    editor={editor}
+                                    forwardHistoryKeys
+                                    revertOnInvalid
+                                    inputMode="decimal"
+                                    disabled={selectedHasLocked}
                                     data-testid={`prototype-scroll-offset-${axis}`}
                                     aria-label={locale === 'en' ? `Scroll offset ${axis.toUpperCase()}` : `滚动偏移 ${axis.toUpperCase()}`}
-                                    value={a.scrollOffset?.[axis] ?? 0}
-                                    onChange={ev => {
-                                      const value = Number(ev.target.value)
-                                      if (!Number.isFinite(value) || Math.abs(value) > 10000000) return
+                                    value={String(a.scrollOffset?.[axis] ?? 0)}
+                                    normalize={raw => {
+                                      const trimmed = raw.trim()
+                                      if (trimmed === '') return '0'
+                                      const parsed = Number(trimmed)
+                                      return Number.isFinite(parsed) ? String(Math.max(-1e7, Math.min(1e7, parsed))) : trimmed
+                                    }}
+                                    validate={raw => {
+                                      const parsed = Number(raw)
+                                      return raw !== '' && Number.isFinite(parsed) && Math.abs(parsed) <= 1e7
+                                    }}
+                                    onCommit={raw => {
+                                      const value = Number(raw)
                                       action(i, j, x => {
                                         const next = { x: x.scrollOffset?.x ?? 0, y: x.scrollOffset?.y ?? 0, [axis]: value }
                                         if (next.x === 0 && next.y === 0) delete x.scrollOffset
@@ -1170,6 +1240,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                           {a.kind === 'set-visibility' && (
                             <AppSelect
                               ariaLabel={locale === 'en' ? 'Visibility mode' : '显隐动作'}
+                              disabled={selectedHasLocked}
                               value={a.value === true || a.value === 'show' ? 'show' : a.value === false || a.value === 'hide' ? 'hide' : 'toggle'}
                               options={[
                                 { value: 'toggle', label: locale === 'en' ? 'Toggle' : '切换显隐' },
@@ -1195,10 +1266,12 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                                 ev.actions[j].value = next
                                 delete ev.actions[j].expression
                               }),
+                              selectedHasLocked,
                             )
                           })()}
                           {['navigate', 'swap-with', 'back', 'overlay', 'swap-overlay', 'change-to'].includes(a.kind) && <AppSelect
                             ariaLabel={tr('过渡方式')}
+                            disabled={selectedHasLocked}
                             value={a.transitionStyle ?? ''}
                             options={[
                               { value: '', label: tr('智能动画') },
@@ -1240,6 +1313,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                               {locale === 'en' ? `Unique same-named layers (${matchedNames.length})` : `唯一同名图层（${matchedNames.length}）`}
                             </div>
                           })()}
+                          {hasMotion && <>
                           <label className="prototype-inline-field">
                             <span>{locale === 'en' ? 'Duration (ms)' : '时长 (ms)'}</span>
                             <DraftInput
@@ -1252,7 +1326,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                               max={10000}
                               placeholder="300"
                               value={a.durationMs === undefined ? '' : String(a.durationMs)}
-                              disabled={a.transitionStyle === 'none' || !!a.transitionDurationVar}
+                              disabled={selectedHasLocked || a.transitionStyle === 'none' || !!a.transitionDurationVar}
                               normalize={raw => raw.trim() === '' ? '' : String(Number(raw))}
                               validate={raw => raw === '' || (Number.isFinite(Number(raw)) && Number(raw)>=0 && Number(raw)<=10000)}
                               onCommit={raw => interaction(i, (e) => {
@@ -1266,7 +1340,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                             <AppSelect
                               ariaLabel={tr('过渡曲线')}
                               value={parseBezierEasing(a.easingCurve || '') ? 'custom-bezier' : (a.easingCurve || '')}
-                              disabled={a.transitionStyle === 'none' || !!a.transitionEasingVar}
+                              disabled={selectedHasLocked || a.transitionStyle === 'none' || !!a.transitionEasingVar}
                               options={[
                                 { value: '', label: tr('线性') },
                                 { value: 'ease-in', label: tr('缓入') },
@@ -1308,21 +1382,27 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                             <div className="prototype-spring-editor" data-testid="prototype-spring-editor">
                               {(['mass', 'stiffness', 'damping'] as const).map((field) => {
                                 const sp = a.springParams ?? (a.springPreset && a.springPreset !== 'custom' ? SPRING_PRESETS[a.springPreset] : { mass: 1, stiffness: 170, damping: 18 })
-                                const bounds = field === 'mass' ? { min: 0.01, max: 100, step: 0.1 } : field === 'stiffness' ? { min: 1, max: 10000, step: 10 } : { min: 0.1, max: 1000, step: 1 }
+                                const bounds = field === 'mass' ? { min: 0.01, max: 100 } : field === 'stiffness' ? { min: 1, max: 10000 } : { min: 0.1, max: 1000 }
                                 return (
                                   <label key={field}>
                                     <span>{field}</span>
-                                    <input
-                                      type="number"
+                                    <DraftInput
+                                      editor={editor}
+                                      forwardHistoryKeys
+                                      revertOnInvalid
+                                      inputMode="decimal"
+                                      disabled={selectedHasLocked}
                                       data-testid={`prototype-spring-${field}`}
                                       aria-label={field}
-                                      min={bounds.min}
-                                      max={bounds.max}
-                                      step={bounds.step}
-                                      value={sp[field]}
-                                      onChange={(ev) => {
-                                        const num = Number(ev.target.value)
-                                        if (!Number.isFinite(num) || num < bounds.min || num > bounds.max) return
+                                      value={String(sp[field])}
+                                      normalize={raw => raw.trim() === '' ? '' : String(Number(raw))}
+                                      validate={raw => {
+                                        if (raw === '') return false
+                                        const num = Number(raw)
+                                        return Number.isFinite(num) && num >= bounds.min && num <= bounds.max
+                                      }}
+                                      onCommit={raw => {
+                                        const num = Number(raw)
                                         interaction(i, (e) => {
                                           e.actions[j].springPreset = 'custom'
                                           e.actions[j].springParams = { ...sp, [field]: num }
@@ -1337,23 +1417,34 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                           {a.easingCurve && !!parseBezierEasing(a.easingCurve) && (
                             <div className="prototype-bezier-editor" data-testid="prototype-bezier-editor">
                               {(['x1', 'y1', 'x2', 'y2'] as const).map((coord, ci) => {
-                                const pts = parseBezierEasing(a.easingCurve!) ?? [0.25, 0.1, 0.25, 1]
+                                const pts = parseBezierEasing(a.easingCurve || '') ?? [0.25, 0.1, 0.25, 1]
                                 return (
                                   <label key={coord}>
                                     <span>{coord}</span>
-                                    <input
-                                      type="number"
+                                    <DraftInput
+                                      editor={editor}
+                                      forwardHistoryKeys
+                                      revertOnInvalid
+                                      inputMode="decimal"
+                                      disabled={selectedHasLocked}
                                       data-testid={`prototype-bezier-${coord}`}
                                       aria-label={coord}
-                                      step={0.05}
-                                      min={ci % 2 === 0 ? 0 : -10}
-                                      max={ci % 2 === 0 ? 1 : 10}
-                                      value={pts[ci]}
-                                      onChange={(ev) => {
-                                        const val = Number(ev.target.value)
-                                        if (!Number.isFinite(val)) return
+                                      value={String(pts[ci])}
+                                      normalize={raw => {
+                                        const trimmed = raw.trim()
+                                        if (trimmed === '') return ''
+                                        const val = Number(trimmed)
+                                        if (!Number.isFinite(val)) return trimmed
+                                        return String(ci % 2 === 0 ? Math.max(0, Math.min(1, val)) : Math.max(-10, Math.min(10, val)))
+                                      }}
+                                      validate={raw => {
+                                        if (raw === '') return false
+                                        const val = Number(raw)
+                                        return Number.isFinite(val) && (ci % 2 === 0 ? val >= 0 && val <= 1 : val >= -10 && val <= 10)
+                                      }}
+                                      onCommit={raw => {
                                         const nextPts = [...pts] as [number, number, number, number]
-                                        nextPts[ci] = ci % 2 === 0 ? Math.max(0, Math.min(1, val)) : Math.max(-10, Math.min(10, val))
+                                        nextPts[ci] = Number(raw)
                                         interaction(i, (e) => {
                                           e.actions[j].easingCurve = `cubic-bezier(${nextPts.join(', ')})`
                                         })
@@ -1364,27 +1455,30 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                               })}
                             </div>
                           )}
-                          {a.transitionStyle !== 'none' && ['navigate', 'swap-with', 'back', 'overlay', 'swap-overlay', 'scroll-to'].includes(a.kind) &&
+                          {a.transitionStyle !== 'none' &&
                             ([
-                              ['timing', 'transitionDurationVar', locale === 'en' ? 'Timing variable' : '时长变量'],
-                              ['easing', 'transitionEasingVar', locale === 'en' ? 'Easing variable' : '缓动变量'],
-                            ] as const).map(([kind, key, label]) => {
-                              const compatible = Object.entries(system.variables).filter(([id, variable]) => variable.kind === kind || id === a[key])
+                              [['timing', 'number'], 'transitionDurationVar', locale === 'en' ? 'Timing variable' : '时长变量'],
+                              [['easing', 'string'], 'transitionEasingVar', locale === 'en' ? 'Easing variable' : '缓动变量'],
+                            ] as const).map(([kinds, key, label]) => {
+                              const compatible = Object.entries(system.variables).filter(([id, variable]) =>
+                                (kinds as readonly string[]).includes(variable.kind) || id === a[key])
                               if (!compatible.length) return null
-                              return <AppSelect key={key} ariaLabel={label} value={a[key] || ''}
+                              return <AppSelect key={key} ariaLabel={label} disabled={selectedHasLocked} value={a[key] || ''}
                                 options={[
                                   { value: '', label },
                                   ...compatible.map(([id, variable]) => ({ value: id, label: variable.name })),
                                 ]}
                                 onChange={next => action(i, j, x => setExtra(x, key, next))} />
                             })}
+                          </>}
                           {(a.kind === 'overlay' || a.kind === 'swap-overlay') && (
                             <div className="overlay-position-editor">
                               <label className="prototype-inline-field">
                                 <span>{tr('浮层位置')}</span>
                                 <AppSelect
                                   ariaLabel={tr('浮层位置')}
-                                  value={a.overlayPosition?.origin || (a.kind === 'swap-overlay' ? '' : 'center')}
+                                  disabled={selectedHasLocked}
+                                  value={resolvedOverlay?.origin || (a.kind === 'swap-overlay' ? '' : 'center')}
                                   options={[
                                     ...(a.kind === 'swap-overlay' ? [{ value: '', label: tr('继承当前浮层') }] : []),
                                     ...[
@@ -1401,7 +1495,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                                     ].map(([value, label]) => ({ value, label: tr(label) })),
                                   ]}
                                   onChange={(raw) =>
-                                    interaction(i, (e) => {
+                                    interaction(i, (e, d) => {
                                       if (a.kind === 'swap-overlay' && raw === '') {
                                         delete e.actions[j].overlayPosition
                                         return
@@ -1409,7 +1503,9 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                                       const origin = raw as NonNullable<
                                         NonNullable<PrototypeAction['overlayPosition']>['origin']
                                       >
-                                      const previous = a.overlayPosition
+                                      const previous = e.actions[j].kind === 'overlay' && e.actions[j].target
+                                        ? resolveFigOverlayPosition(d, e.actions[j].target, e.actions[j].overlayPosition)
+                                        : e.actions[j].overlayPosition
                                       e.actions[j].overlayPosition = {
                                         ...previous,
                                         origin,
@@ -1422,30 +1518,36 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                                   }
                                 />
                               </label>
-                              {(a.kind === 'overlay' || !!a.overlayPosition) && (() => {
-                                const origin = a.overlayPosition?.origin || 'center'
+                              {(a.kind === 'overlay' || !!resolvedOverlay) && (() => {
+                                const origin = resolvedOverlay?.origin || 'center'
                                 return (
                                   <>
                                     {origin !== 'center' && origin !== 'manual' && (
                                       <label className="prototype-inline-field">
                                         <span>{tr('浮层边距')}</span>
-                                        <input
+                                        <DraftInput
+                                          editor={editor}
+                                          forwardHistoryKeys
+                                          revertOnInvalid
+                                          inputMode="decimal"
+                                          disabled={selectedHasLocked}
                                           data-testid="overlay-padding-input"
                                           aria-label={tr('浮层边距')}
-                                          type="number"
-                                          min={0}
-                                          max={200}
-                                          value={a.overlayPosition?.padding ?? 0}
-                                          onChange={(ev) =>
-                                            interaction(i, (e) => {
-                                              const parsed = Number(ev.target.value)
-                                              const nextPad = Number.isFinite(parsed) ? Math.max(0, Math.min(200, parsed)) : 0
-                                              e.actions[j].overlayPosition ??= {
-                                                origin,
-                                                padding: 0,
-                                                background: true,
-                                              }
-                                              e.actions[j].overlayPosition.padding = nextPad
+                                          value={String(resolvedOverlay?.padding ?? 0)}
+                                          normalize={raw => {
+                                            const trimmed = raw.trim()
+                                            if (trimmed === '') return '0'
+                                            const parsed = Number(trimmed)
+                                            return Number.isFinite(parsed) ? String(Math.max(0, Math.min(200, parsed))) : trimmed
+                                          }}
+                                          validate={raw => {
+                                            const parsed = Number(raw)
+                                            return raw !== '' && Number.isFinite(parsed) && parsed >= 0 && parsed <= 200
+                                          }}
+                                          onCommit={raw =>
+                                            interaction(i, (e, d) => {
+                                              const pos = seedOverlay(d, e.actions[j])
+                                              pos.padding = Number(raw)
                                             })
                                           }
                                         />
@@ -1453,25 +1555,57 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                                     )}
                                     {origin === 'manual' && (
                                       <>
-                                        <input
+                                        <DraftInput
+                                          editor={editor}
+                                          forwardHistoryKeys
+                                          revertOnInvalid
+                                          inputMode="decimal"
+                                          disabled={selectedHasLocked}
                                           aria-label={tr('浮层 X 偏移')}
-                                          type="number"
-                                          value={a.overlayPosition?.x ?? 0}
-                                          onChange={(ev) =>
-                                            interaction(i, (e) => {
-                                              e.actions[j].overlayPosition ??= { origin: 'manual', x: 0, y: 0, padding: 0, background: true }
-                                              e.actions[j].overlayPosition.x = Number(ev.target.value)
+                                          value={String(resolvedOverlay?.x ?? 0)}
+                                          normalize={raw => {
+                                            const trimmed = raw.trim()
+                                            if (trimmed === '') return '0'
+                                            const parsed = Number(trimmed)
+                                            return Number.isFinite(parsed) ? String(Math.max(-1e7, Math.min(1e7, parsed))) : trimmed
+                                          }}
+                                          validate={raw => {
+                                            const parsed = Number(raw)
+                                            return raw !== '' && Number.isFinite(parsed) && Math.abs(parsed) <= 1e7
+                                          }}
+                                          onCommit={raw =>
+                                            interaction(i, (e, d) => {
+                                              const pos = seedOverlay(d, e.actions[j])
+                                              pos.origin = 'manual'
+                                              pos.x = Number(raw)
+                                              pos.y = pos.y ?? 0
                                             })
                                           }
                                         />
-                                        <input
+                                        <DraftInput
+                                          editor={editor}
+                                          forwardHistoryKeys
+                                          revertOnInvalid
+                                          inputMode="decimal"
+                                          disabled={selectedHasLocked}
                                           aria-label={tr('浮层 Y 偏移')}
-                                          type="number"
-                                          value={a.overlayPosition?.y ?? 0}
-                                          onChange={(ev) =>
-                                            interaction(i, (e) => {
-                                              e.actions[j].overlayPosition ??= { origin: 'manual', x: 0, y: 0, padding: 0, background: true }
-                                              e.actions[j].overlayPosition.y = Number(ev.target.value)
+                                          value={String(resolvedOverlay?.y ?? 0)}
+                                          normalize={raw => {
+                                            const trimmed = raw.trim()
+                                            if (trimmed === '') return '0'
+                                            const parsed = Number(trimmed)
+                                            return Number.isFinite(parsed) ? String(Math.max(-1e7, Math.min(1e7, parsed))) : trimmed
+                                          }}
+                                          validate={raw => {
+                                            const parsed = Number(raw)
+                                            return raw !== '' && Number.isFinite(parsed) && Math.abs(parsed) <= 1e7
+                                          }}
+                                          onCommit={raw =>
+                                            interaction(i, (e, d) => {
+                                              const pos = seedOverlay(d, e.actions[j])
+                                              pos.origin = 'manual'
+                                              pos.x = pos.x ?? 0
+                                              pos.y = Number(raw)
                                             })
                                           }
                                         />
@@ -1481,50 +1615,65 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                                       <input
                                         type="checkbox"
                                         aria-label={tr('浮层背景遮罩')}
-                                        checked={a.overlayPosition?.background ?? true}
+                                        disabled={selectedHasLocked}
+                                        checked={resolvedOverlay?.background ?? true}
                                         onChange={(ev) =>
-                                          interaction(i, (e) => {
-                                            e.actions[j].overlayPosition ??= {
-                                              origin: 'center',
-                                              padding: 0,
-                                              background: true,
-                                            }
-                                            e.actions[j].overlayPosition.background = ev.target.checked
+                                          interaction(i, (e, d) => {
+                                            const pos = seedOverlay(d, e.actions[j])
+                                            pos.background = ev.target.checked
                                           })
                                         }
                                       />
                                       {tr('背景遮罩')}
                                     </label>
-                                    {(a.overlayPosition?.background ?? true) && <div className="overlay-backdrop-row">
+                                    {(resolvedOverlay?.background ?? true) && <div className="overlay-backdrop-row">
                                       <label>
                                         {locale === 'en' ? 'Backdrop' : '遮罩色'}
                                         <ColorSwatchPicker
                                           label={locale === 'en' ? 'Overlay backdrop color' : '浮层遮罩颜色'}
-                                          value={a.overlayPosition?.backgroundColor ?? '#000000'}
-                                          onChange={color => interaction(i, e => {
-                                            e.actions[j].overlayPosition ??= { origin: 'center', padding: 0, background: true }
-                                            e.actions[j].overlayPosition.backgroundColor = color
-                                            if (e.actions[j].overlayPosition.backgroundOpacity === undefined) e.actions[j].overlayPosition.backgroundOpacity = 0.333
+                                          disabled={selectedHasLocked}
+                                          value={resolvedOverlay?.backgroundColor ?? '#000000'}
+                                          onChange={color => interaction(i, (e, d) => {
+                                            const pos = seedOverlay(d, e.actions[j])
+                                            pos.backgroundColor = color
+                                            if (pos.backgroundOpacity === undefined) pos.backgroundOpacity = 0.333
                                           })}
                                         />
                                       </label>
                                       <label>
                                         {locale === 'en' ? 'Opacity %' : '透明度 %'}
-                                        <input type="number" min={0} max={100} step={1} aria-label={locale === 'en' ? 'Overlay backdrop opacity' : '浮层遮罩透明度'}
-                                          value={Math.round((a.overlayPosition?.backgroundOpacity ?? 0.333) * 100)}
-                                          onChange={ev => interaction(i, e => {
-                                            e.actions[j].overlayPosition ??= { origin: 'center', padding: 0, background: true }
-                                            const opacity = Number(ev.target.value) / 100
-                                            e.actions[j].overlayPosition.backgroundOpacity = Number.isFinite(opacity) ? Math.max(0, Math.min(1, opacity)) : 0.333
-                                          })} />
+                                        <DraftInput
+                                          editor={editor}
+                                          forwardHistoryKeys
+                                          revertOnInvalid
+                                          inputMode="decimal"
+                                          disabled={selectedHasLocked}
+                                          aria-label={locale === 'en' ? 'Overlay backdrop opacity' : '浮层遮罩透明度'}
+                                          value={String(Math.round((resolvedOverlay?.backgroundOpacity ?? 0.333) * 100))}
+                                          normalize={raw => {
+                                            const trimmed = raw.trim()
+                                            if (trimmed === '') return ''
+                                            const parsed = Number(trimmed)
+                                            return Number.isFinite(parsed) ? String(Math.max(0, Math.min(100, Math.round(parsed)))) : trimmed
+                                          }}
+                                          validate={raw => {
+                                            const parsed = Number(raw)
+                                            return raw !== '' && Number.isFinite(parsed) && parsed >= 0 && parsed <= 100
+                                          }}
+                                          onCommit={raw => interaction(i, (e, d) => {
+                                            const pos = seedOverlay(d, e.actions[j])
+                                            pos.backgroundOpacity = Number(raw) / 100
+                                          })}
+                                        />
                                       </label>
                                     </div>}
                                     <label className="check-row">
                                       <input type="checkbox" aria-label={locale === 'en' ? 'Close when clicking outside' : '点击外部关闭浮层'}
-                                        checked={a.overlayPosition?.closeOnOutsideClick !== false}
-                                        onChange={ev => interaction(i, e => {
-                                          e.actions[j].overlayPosition ??= { origin: 'center', padding: 0, background: true }
-                                          e.actions[j].overlayPosition.closeOnOutsideClick = ev.target.checked
+                                        disabled={selectedHasLocked}
+                                        checked={resolvedOverlay?.closeOnOutsideClick !== false}
+                                        onChange={ev => interaction(i, (e, d) => {
+                                          const pos = seedOverlay(d, e.actions[j])
+                                          pos.closeOnOutsideClick = ev.target.checked
                                         })} />
                                       {locale === 'en' ? 'Close when clicking outside' : '点击外部关闭'}
                                     </label>
@@ -1538,6 +1687,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                             <div className="feature-row">
                               <AppSelect
                                 ariaLabel={tr('媒体命令')}
+                                disabled={selectedHasLocked}
                                 value={a.mediaAction || ''}
                                 options={[
                                   { value: '', label: tr('无媒体命令') },
@@ -1568,30 +1718,27 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                                   ['mediaSkipToTime', '跳转到秒'],
                                 ] as const
                               ).map(([key, label]) => (
-                                <input
+                                <DraftInput
                                   key={key}
+                                  editor={editor}
+                                  forwardHistoryKeys
+                                  revertOnInvalid
+                                  inputMode="decimal"
+                                  disabled={selectedHasLocked}
                                   aria-label={tr(label)}
-                                  type="number"
-                                  min={0}
-                                  max={1000000}
-                                  step={0.1}
                                   placeholder={tr(label)}
-                                  value={a[key] ?? ''}
-                                  onChange={(ev) =>
+                                  value={a[key] === undefined ? '' : String(a[key])}
+                                  normalize={raw => raw.trim() === '' ? '' : String(Number(raw))}
+                                  validate={raw => raw === '' || (Number.isFinite(Number(raw)) && Number(raw) >= 0 && Number(raw) <= 1e6)}
+                                  onCommit={raw =>
                                     action(i, j, (x) => {
-                                      const v =
-                                        ev.target.value === '' ? undefined : Number(ev.target.value)
-                                      if (
-                                        v === undefined ||
-                                        (Number.isFinite(v) && v >= 0 && v <= 1e6)
-                                      )
-                                        setExtra(x, key, v)
+                                      setExtra(x, key, raw === '' ? undefined : Number(raw))
                                     })
                                   }
                                 />
                               ))}
                             </div>
-                            <div className="feature-row">
+                            {hasMotion && <div className="feature-row">
                               {(
                                 [
                                   ['transitionShouldSmartAnimate', '智能动画'],
@@ -1605,6 +1752,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                                 <label className="check-row" key={key}>
                                   <input
                                     type="checkbox"
+                                    disabled={selectedHasLocked}
                                     aria-label={tr(label)}
                                     checked={key === 'transitionShouldSmartAnimate' ? a[key] ?? true
                                       : key === 'transitionPreserveScroll'
@@ -1625,40 +1773,11 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                                   {tr(label)}
                                 </label>
                               ))}
-                            </div>
-                            <div className="feature-row">
-                              <AppSelect
-                                ariaLabel={tr('过渡时长变量')}
-                                value={a.transitionDurationVar || ''}
-                                options={[
-                                  { value: '', label: tr('无时长变量') },
-                                  ...Object.entries(system.variables)
-                                    .filter(([, v]) => v.kind === 'number')
-                                    .map(([id, v]) => ({ value: id, label: v.name })),
-                                ]}
-                                onChange={(next) =>
-                                  action(i, j, (x) =>
-                                    setExtra(x, 'transitionDurationVar', next || undefined),
-                                  )
-                                }
-                              />
-                              <AppSelect
-                                ariaLabel={tr('过渡曲线变量')}
-                                value={a.transitionEasingVar || ''}
-                                options={[
-                                  { value: '', label: tr('无曲线变量') },
-                                  ...Object.entries(system.variables).map(([id, v]) => ({ value: id, label: v.name })),
-                                ]}
-                                onChange={(next) =>
-                                  action(i, j, (x) =>
-                                    setExtra(x, 'transitionEasingVar', next || undefined),
-                                  )
-                                }
-                              />
-                            </div>
+                            </div>}
                             <div className="feature-row">
                               <AppSelect
                                 ariaLabel={tr('目标变量')}
+                                disabled={selectedHasLocked}
                                 value={a.targetVariable || ''}
                                 options={[
                                   { value: '', label: tr('无目标变量') },
@@ -1679,6 +1798,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                               {a.targetVariable && system.variables[a.targetVariable] && (
                                 <AppSelect
                                   ariaLabel={tr('目标变量模式')}
+                                  disabled={selectedHasLocked}
                                   value={a.targetVariableModeId || ''}
                                   options={[
                                     { value: '', label: tr('默认模式') },
@@ -1703,6 +1823,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                               ).map(([key, label]) => (
                                 <input
                                   key={key}
+                                  disabled={selectedHasLocked}
                                   aria-label={tr(label)}
                                   placeholder={tr(label)}
                                   value={a[key] ?? ''}
@@ -1721,6 +1842,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                               ).map(([field, label]) => (
                                 <input
                                   key={field}
+                                  disabled={selectedHasLocked}
                                   aria-label={tr(label)}
                                   placeholder={tr(label)}
                                   value={String(a.targetVariableData?.[field] ?? '')}
@@ -1742,6 +1864,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                           </details>
                           <button
                             type="button"
+                            disabled={selectedHasLocked}
                             aria-label={tr('删除动作')}
                             data-testid="prototype-action-delete"
                             onClick={() => interaction(i, (e) => { e.actions.splice(j, 1) })}
@@ -1749,9 +1872,11 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                             {tr('删除')}
                           </button>
                         </div>
-                      ))}
+                        )
+                      })}
                       <button
                         type="button"
+                        disabled={selectedHasLocked}
                         onClick={() =>
                           interaction(i, (e) => {
                             e.actions.push({ kind: 'back' })
@@ -1762,9 +1887,11 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                       </button>
                       <button
                         type="button"
+                        disabled={selectedHasLocked}
                         onClick={() =>
                           editor.change('删除交互', (d) => {
                             if (!n) return
+                            if (isEffectivelyLocked(d, n.id)) throw new Error('图层已锁定，无法编辑原型交互')
                             const list = prototypeCanvasInteractions(d, n.id, true)
                             if (!list) return
                             list.splice(i, 1)

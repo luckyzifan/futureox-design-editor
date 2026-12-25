@@ -690,11 +690,13 @@ export function PrototypePlayer({
     const departing = previousNestedFrameRef.current
     const frameChanged = departing !== current
     if (frameChanged) {
-      nestedHistoryRef.current[departing] = { ...nestedOffsets }
+      // Sketch Preview restores only outer frame scroll on Previous Frame and
+      // resets nested scroll areas (#6740); Figma restores per-frame nested scroll.
+      if (!sketch) nestedHistoryRef.current[departing] = { ...nestedOffsets }
       previousNestedFrameRef.current = current
     }
     if (state.navigation) {
-      if (!state.navigation.preserveScroll) setNestedOffsets({})
+      if (!state.navigation.preserveScroll || (sketch && frameChanged)) setNestedOffsets({})
       else if (frameChanged) setNestedOffsets({ ...(nestedHistoryRef.current[current] ?? {}) })
     }
     touchPoint.current = null

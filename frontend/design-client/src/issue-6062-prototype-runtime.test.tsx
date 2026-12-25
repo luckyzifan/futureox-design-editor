@@ -220,7 +220,7 @@ test('#6062 hover overlay content stays interactive and leaving it closes the ho
   expect(host.querySelector('[data-prototype-overlay]')).toBeNull()
 })
 
-test('#6062 scroll history uses design coordinates across zoom changes and restores nested scroll on Back', async () => {
+test('#6062/#6740 scroll history uses design coordinates across zoom changes: Sketch resets nested scroll on Back while Figma restores it', async () => {
   const doc = blank('Scroll #6062'); doc.schemaVersion = 42
   const a = frame('A', 0, 0, 400, 300)
   a.prototypeOverflow = 'vertical'; a.clip = true
@@ -241,6 +241,7 @@ test('#6062 scroll history uses design coordinates across zoom changes and resto
     [next.id]: [{ trigger: 'click', actions: [{ kind: 'navigate', target: b.id, transitionStyle: 'none' }] }],
     [back.id]: [{ trigger: 'click', actions: [{ kind: 'back', transitionStyle: 'none' }] }],
   } }
+  // Sketch Preview (#6740): outer scroll restores in design coords; inner nested scroll resets to 0.
   await mountPlayer(doc, a.id)
   const scrollEl = () => host.querySelector<HTMLElement>('[data-testid="prototype-scroll"]')!
   scrollEl().scrollTop = 200
@@ -251,6 +252,19 @@ test('#6062 scroll history uses design coordinates across zoom changes and resto
   await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Next"]')?.click() })
   expect(Number(scrollEl().dataset.zoomPercent)).toBeLessThan(100)
   expect(scrollEl().scrollTop).toBe(0)
+  await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Back"]')?.click() })
+  expect(scrollEl().scrollTop).toBe(200)
+  expect(renderedDocs.at(-1)!.nodes[nestedContent.id].transform[5]).toBe(0)
+
+  // Figma Preview: Back restores both outer scroll and nested scroll.
+  await act(async () => {
+    root?.render(React.createElement(PrototypePlayer, { key: `figma-${a.id}`, document: doc, startNode: a.id, onClose: () => {}, sketch: false }))
+  })
+  scrollEl().scrollTop = 200
+  await act(async () => { scrollEl().dispatchEvent(new Event('scroll', { bubbles: true })) })
+  await act(async () => { scrollEl().dispatchEvent(new WheelEvent('wheel', { deltaY: 50, clientX: 30, clientY: 50, bubbles: true, cancelable: true })) })
+  expect(renderedDocs.at(-1)!.nodes[nestedContent.id].transform[5]).toBe(-50)
+  await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Next"]')?.click() })
   await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Back"]')?.click() })
   expect(scrollEl().scrollTop).toBe(200)
   expect(renderedDocs.at(-1)!.nodes[nestedContent.id].transform[5]).toBe(-50)

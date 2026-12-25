@@ -470,7 +470,10 @@ describe('#5057 Prototype Device Frames, Hotspots & Overlays', () => {
     const padInput = document.querySelector<HTMLInputElement>('[data-testid="overlay-padding-input"]')
     expect(padInput).not.toBeNull()
     expect(padInput?.value).toBe('0')
-    await act(async () => { setFormValue(padInput as HTMLInputElement, '12') })
+    await act(async () => {
+      setFormValue(padInput as HTMLInputElement, '12')
+      padInput!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    })
     expect(ed.state.doc.prototype?.interactions[swapBtn.id][0].actions[0].overlayPosition?.padding).toBe(12)
 
     // Switching back to swap-overlay leaves overlayPosition undefined (inherits active overlay).

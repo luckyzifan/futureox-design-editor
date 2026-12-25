@@ -411,7 +411,7 @@ function Actions({ actions, onChange, doc, variables, candidateTargets, pageId, 
     <button type="button" onClick={() => onChange(actions.filter((_, j) => j !== i))}>{tr('删除逻辑动作')}</button><button type="button" disabled={i === 0} onClick={() => { const next = [...actions];[next[i - 1], next[i]] = [next[i], next[i - 1]]; onChange(next) }}>{tr('上移')}</button>
   </fieldset>})}<button type="button" disabled={actions.length >= 32 || depth >= 16} onClick={() => onChange([...actions, { kind: 'if', expression: literal(), thenActions: [], elseActions: [] }])}>{tr('添加条件分支')}</button><button type="button" disabled={actions.length >= 32} onClick={() => onChange([...actions, { kind: 'back' }])}>{tr('添加顺序动作')}</button></div>
 }
-export function PrototypeLogicBuilder({ doc, event, pageId, ownerId: ownerIdProp, onChange }: { doc: DesignDocument; event: Interaction; pageId?: string; ownerId?: string; onChange: (a: PrototypeAction[]) => void }) {
+export function PrototypeLogicBuilder({ doc, event, pageId, ownerId: ownerIdProp, disabled = false, onChange }: { doc: DesignDocument; event: Interaction; pageId?: string; ownerId?: string; disabled?: boolean; onChange: (a: PrototypeAction[]) => void }) {
   const { tr, locale } = useProfessionalDialogText()
   const [draft, setDraft] = useState(event.actions), [error, setError] = useState('')
   useEffect(() => setDraft(event.actions), [event.actions])
@@ -448,6 +448,7 @@ export function PrototypeLogicBuilder({ doc, event, pageId, ownerId: ownerIdProp
   )
   const variables = useMemo(() => logicVariables(doc), [doc])
   const apply = () => {
+    if (disabled) return
     try {
       if (!ownerId) throw new Error('Interaction owner missing')
       validatePrototype(doc, { interactions: { [ownerId]: [{ ...event, actions: draft }] } })
@@ -462,5 +463,5 @@ export function PrototypeLogicBuilder({ doc, event, pageId, ownerId: ownerIdProp
       setError(byLocale[locale])
     }
   }
-  return <details><summary>{tr('高级逻辑构建器')}</summary><p>{LOGIC_MESSAGES[locale].limitsNote}</p><Actions doc={doc} variables={variables} candidateTargets={candidateTargets} pageId={resolvedPageId} ownerId={ownerId} actions={draft} onChange={setDraft} /><button type="button" onClick={apply}>{tr('应用逻辑')}</button><button type="button" onClick={() => { setDraft(event.actions); setError('') }}>{tr('放弃逻辑编辑')}</button>{error && <p role="alert">{tr(error)}</p>}</details>
+  return <details><summary>{tr('高级逻辑构建器')}</summary><fieldset disabled={disabled} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}><p>{LOGIC_MESSAGES[locale].limitsNote}</p><Actions doc={doc} variables={variables} candidateTargets={candidateTargets} pageId={resolvedPageId} ownerId={ownerId} actions={draft} onChange={next => { if (!disabled) setDraft(next) }} /><button type="button" disabled={disabled} onClick={apply}>{tr('应用逻辑')}</button><button type="button" disabled={disabled} onClick={() => { setDraft(event.actions); setError('') }}>{tr('放弃逻辑编辑')}</button>{error && <p role="alert">{tr(error)}</p>}</fieldset></details>
 }

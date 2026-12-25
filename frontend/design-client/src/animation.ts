@@ -1,5 +1,6 @@
 import { cloneValue } from './draft'
-import { current, isDraft } from 'immer'
+import { equalValue } from './document-patch'
+import { current, isDraft, type Draft } from 'immer'
 import {
   hasAnimatedLayoutSpacing,
   LAYOUT_SPACING_SCHEMA,
@@ -1377,13 +1378,19 @@ export function recordPropertyKeyframe<C extends AnimationPropertyChannel>(
   promoteLayoutSpacingSchema(doc)
 }
 
+function assertTrackUnlocked(doc: DesignDocument | undefined, nodeId: string) {
+  if (doc && isEffectivelyLocked(doc, nodeId)) throw new Error('动画图层已锁定，请先解锁')
+}
+
 export function movePropertyKeyframeTime<C extends AnimationPropertyChannel>(
   track: AnimationTrack,
   channel: C,
   index: number,
   timeMs: number,
   durationMs: number,
+  doc?: DesignDocument,
 ): boolean {
+  assertTrackUnlocked(doc, track.nodeId)
   const list = track.properties?.[channel] as PropertyKeyframe<C>[] | undefined
   if (!list || index < 0 || index >= list.length) return false
   if (list.some((k, i) => i !== index && k.timeMs === timeMs)) return false
@@ -1392,7 +1399,7 @@ export function movePropertyKeyframeTime<C extends AnimationPropertyChannel>(
     .map((k, i) => ({ k, i }))
     .sort((a, b) => a.k.timeMs - b.k.timeMs || a.i - b.i)
     .map(({ k }) => k)
-  track.properties![channel] = moved as PropertyTrackMap[C]
+  if (track.properties) track.properties[channel] = moved as PropertyTrackMap[C]
   syncTrackCompositeKeyframes(track, durationMs)
   return true
 }
@@ -1402,12 +1409,16 @@ export function removePropertyKeyframeAt<C extends AnimationPropertyChannel>(
   channel: C,
   index: number,
   durationMs: number,
+  doc?: DesignDocument,
 ): boolean {
+  assertTrackUnlocked(doc, track.nodeId)
   const list = track.properties?.[channel] as PropertyKeyframe<C>[] | undefined
   if (!list || index < 0 || index >= list.length) return false
   const remaining = list.filter((_, i) => i !== index)
-  if (remaining.length) track.properties![channel] = remaining as PropertyTrackMap[C]
-  else delete track.properties![channel]
+  if (track.properties) {
+    if (remaining.length) track.properties[channel] = remaining as PropertyTrackMap[C]
+    else delete track.properties[channel]
+  }
   syncTrackCompositeKeyframes(track, durationMs)
   return true
 }
@@ -1418,7 +1429,9 @@ export function moveTrackKeyframeTime(
   index: number,
   timeMs: number,
   durationMs: number,
+  doc?: DesignDocument,
 ): boolean {
+  assertTrackUnlocked(doc, track.nodeId)
   const propertiesActive = hasActivePropertyChannels(track)
   const list = propertiesActive ? ensureAuthoredKeyframes(track) : track.keyframes
   if (index < 0 || index >= list.length) return false
@@ -1440,7 +1453,9 @@ export function removeTrackKeyframeAt(
   track: AnimationTrack,
   index: number,
   durationMs: number,
+  doc?: DesignDocument,
 ): boolean {
+  assertTrackUnlocked(doc, track.nodeId)
   const propertiesActive = hasActivePropertyChannels(track)
   const list = propertiesActive ? ensureAuthoredKeyframes(track) : track.keyframes
   if (index < 0 || index >= list.length) return false
@@ -1465,7 +1480,9 @@ export function setKeyframeEasing(
   timeMs: number,
   easing: Easing,
   channel?: AnimationPropertyChannel,
+  doc?: DesignDocument,
 ): boolean {
+  assertTrackUnlocked(doc, nodeId)
   const track = clip.tracks.find((t) => t.nodeId === nodeId)
   if (!track) return false
   if (channel) {
@@ -1492,9 +1509,17 @@ export function setTrackEasing(
   nodeIds: readonly string[],
   easing: Easing,
   channel?: AnimationPropertyChannel,
+  doc?: DesignDocument,
 ): number {
   let updated = 0
   const ids = new Set(nodeIds)
+  if (doc) {
+    const parents = allParents(doc)
+    for (const track of clip.tracks) {
+      if (ids.has(track.nodeId) && isEffectivelyLocked(doc, track.nodeId, parents))
+        throw new Error('动画图层已锁定，请先解锁')
+    }
+  }
   for (const track of clip.tracks) {
     if (!ids.has(track.nodeId)) continue
     if (channel) {
@@ -1657,7 +1682,9 @@ export function duplicateKeyframeAt(
   index: number,
   durationMs: number,
   channel?: AnimationPropertyChannel,
+  doc?: DesignDocument,
 ): number | null {
+  assertTrackUnlocked(doc, track.nodeId)
   const propertiesActive = !channel && hasActivePropertyChannels(track)
   const list = channel
     ? (track.properties?.[channel] as Array<{ timeMs: number; value: unknown; easing: Easing }> | undefined)
@@ -1815,6 +1842,57 @@ export function timelineTickLabel(ms: number, stepMs: number): string {
   const digits = stepMs === 250 || stepMs === 50 ? 2 : 1
   return `${(ms / 1000).toFixed(digits).replace(/\.?0+$/, '')}s`
 }
+/** Reject transaction edits that mutate, add, or drop animation tracks belonging to effectively locked layers. */
+export function assertUnlockedAnimationEdits(before: DesignDocument, after: DesignDocument) {
+  if (before.animations === after.animations) return
+  const beforeList = before.animations ?? []
+  const afterList = after.animations ?? []
+  const beforeClips = new Map(beforeList.map((clip) => [clip.id, clip]))
+  let beforeParents: Map<string, string> | undefined
+  let afterParents: Map<string, string> | undefined
+  const unwrap = <T>(value: T): T => (isDraft(value) ? current<T>(value as Draft<T>) : value)
+  const checkNode = (nodeId: string) => {
+    if (!before.nodes[nodeId] || !after.nodes[nodeId]) return
+    beforeParents ??= allParents(before)
+    afterParents ??= allParents(after)
+    if (isEffectivelyLocked(before, nodeId, beforeParents) && isEffectivelyLocked(after, nodeId, afterParents)) {
+      throw new Error('动画图层已锁定，请先解锁')
+    }
+  }
+  const checkList = <T extends { nodeId: string }>(prevItems: readonly T[], nextItems: readonly T[]) => {
+    if (prevItems === nextItems) return
+    const prevByNode = new Map(prevItems.map((item) => [item.nodeId, item]))
+    const nextNodes = new Set<string>()
+    for (const nextItem of nextItems) {
+      const nodeId = nextItem.nodeId
+      nextNodes.add(nodeId)
+      const prevItem = prevByNode.get(nodeId)
+      if (!prevItem) {
+        checkNode(nodeId)
+        continue
+      }
+      const nextRaw = unwrap(nextItem)
+      if (prevItem !== nextRaw && !equalValue(prevItem, nextRaw)) checkNode(nodeId)
+    }
+    for (const prevItem of prevItems) {
+      if (!nextNodes.has(prevItem.nodeId)) checkNode(prevItem.nodeId)
+    }
+  }
+  for (const afterClip of afterList) {
+    const beforeClip = beforeClips.get(afterClip.id)
+    if (!beforeClip) {
+      for (const track of afterClip.tracks) checkNode(track.nodeId)
+      for (const trim of afterClip.motion?.pathTrims ?? []) checkNode(trim.nodeId)
+      for (const textAnim of afterClip.motion?.textAnimations ?? []) checkNode(textAnim.nodeId)
+      continue
+    }
+    if (unwrap(afterClip) === beforeClip) continue
+    checkList(beforeClip.tracks, afterClip.tracks)
+    checkList(beforeClip.motion?.pathTrims ?? [], afterClip.motion?.pathTrims ?? [])
+    checkList(beforeClip.motion?.textAnimations ?? [], afterClip.motion?.textAnimations ?? [])
+  }
+}
+
 export function pruneAnimations(doc: DesignDocument) {
   if (!doc.animations) return
   doc.animations = doc.animations.filter((clip) => {

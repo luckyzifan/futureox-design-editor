@@ -307,27 +307,31 @@ describe('#4409 canvas wires and interaction popup', () => {
     expect(prototypeLinks(editor.state.doc, editor.state.page).some(link => link.sourceId === id)).toBe(false)
   })
 
-  test('PrototypeWire can target variants and sections and rewires a single click interaction', async () => {
+  test('PrototypeWire targets sibling variants and sections without leaking cross-set variants, and rewires a single click interaction', async () => {
     const doc = blank('wire targets')
     doc.schemaVersion = 35
     const source = node('frame', 0, 0, 100, 100); source.name = 'Source'
     const topFrame = node('frame', 200, 0, 100, 100); topFrame.name = 'Top frame'
     const section = node('section', 400, 0, 160, 100); section.name = 'Section'
     const variantParent = node('frame', 600, 0, 120, 100); variantParent.name = 'Set'; variantParent.componentSet = true
-    const variant = node('frame', 0, 0, 80, 40); variant.name = 'State=On'; variant.component = { variants: { State: 'On' }, properties: {} }
-    variantParent.children = [variant.id]
-    doc.nodes = { [source.id]: source, [topFrame.id]: topFrame, [section.id]: section, [variantParent.id]: variantParent, [variant.id]: variant }
+    const variantOff = node('frame', 0, 0, 80, 40); variantOff.name = 'State=Off'; variantOff.component = { variants: { State: 'Off' }, properties: {} }
+    const variant = node('frame', 0, 50, 80, 40); variant.name = 'State=On'; variant.component = { variants: { State: 'On' }, properties: {} }
+    variantParent.children = [variantOff.id, variant.id]
+    doc.nodes = { [source.id]: source, [topFrame.id]: topFrame, [section.id]: section, [variantParent.id]: variantParent, [variantOff.id]: variantOff, [variant.id]: variant }
     doc.pages[0].children = [source.id, topFrame.id, section.id, variantParent.id]
     const editor = makeEditor(doc)
     editor.select([source.id])
-    const entries = scene(editor.state.doc, editor.state.page)
-    const view = { x: 0, y: 0, zoom: 1 }
-    await act(async () => {
-      root.render(<div>
-        <PrototypeFlowBadges document={editor.state.doc} page={editor.state.page} entries={entries} view={view} size={{ width: 1000, height: 800 }} locale="en" onPreview={() => {}} />
-        <PrototypeWire editor={editor} entries={entries} view={view} locale="en" />
-      </div>)
-    })
+    const renderWire = async () => {
+      const entries = scene(editor.state.doc, editor.state.page)
+      const view = { x: 0, y: 0, zoom: 1 }
+      await act(async () => {
+        root.render(<div>
+          <PrototypeFlowBadges document={editor.state.doc} page={editor.state.page} entries={entries} view={view} size={{ width: 1000, height: 800 }} locale="en" onPreview={() => {}} />
+          <PrototypeWire editor={editor} entries={entries} view={view} locale="en" />
+        </div>)
+      })
+    }
+    await renderWire()
     const handle = () => host.querySelector<HTMLButtonElement>('[data-testid="prototype-wire-handle"]')!
     const openWireOptions = async () => {
       await act(async () => { handle().click() })
@@ -335,17 +339,29 @@ describe('#4409 canvas wires and interaction popup', () => {
       await act(async () => { choice.click() })
     }
     await openWireOptions()
-    expect([...document.querySelectorAll('[role="listbox"] [role="option"]')].map(option => option.textContent)).toEqual(expect.arrayContaining(['Top frame', 'Section', 'State=On']))
+    const frameOptions = [...document.querySelectorAll('[role="listbox"] [role="option"]')].map(option => option.textContent)
+    expect(frameOptions).toEqual(expect.arrayContaining(['Top frame', 'Section']))
+    expect(frameOptions).not.toContain('State=On')
     await act(async () => {
       document.querySelector<HTMLButtonElement>(`[role="listbox"] [role="option"][data-value="${topFrame.id}"]`)!.click()
     })
     expect(editor.state.doc.prototype!.interactions[source.id]).toHaveLength(1)
     await openWireOptions()
     await act(async () => {
-      document.querySelector<HTMLButtonElement>(`[role="listbox"] [role="option"][data-value="${variant.id}"]`)!.click()
+      document.querySelector<HTMLButtonElement>(`[role="listbox"] [role="option"][data-value="${section.id}"]`)!.click()
     })
     expect(editor.state.doc.prototype!.interactions[source.id]).toHaveLength(1)
-    expect(editor.state.doc.prototype!.interactions[source.id][0].actions[0].target).toBe(variant.id)
+    expect(editor.state.doc.prototype!.interactions[source.id][0].actions[0].target).toBe(section.id)
+
+    // Sibling variant inside the same componentSet can wire directly to State=On (change-to).
+    editor.select([variantOff.id])
+    await renderWire()
+    await openWireOptions()
+    expect([...document.querySelectorAll('[role="listbox"] [role="option"]')].map(option => option.textContent)).toContain('State=On')
+    await act(async () => {
+      document.querySelector<HTMLButtonElement>(`[role="listbox"] [role="option"][data-value="${variant.id}"]`)!.click()
+    })
+    expect(editor.state.doc.prototype!.interactions[variantOff.id][0].actions[0]).toMatchObject({ kind: 'change-to', target: variant.id })
   })
 })
 

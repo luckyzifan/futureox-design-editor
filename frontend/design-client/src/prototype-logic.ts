@@ -62,6 +62,58 @@ export function expressionType(expr:Expr,doc:DesignDocument,budget={nodes:0},dep
   }
   seen.delete(expr);return result
 }
+type ComparableColor = { space: string; r: number; g: number; b: number; a: number }
+
+function parseComparableColor(value: string): ComparableColor | null {
+  const trimmed = value.trim()
+  const hex6 = /^#([0-9a-f]{6})$/i.exec(trimmed)
+  if (hex6) {
+    const h = hex6[1]
+    return {
+      space: 'srgb',
+      r: parseInt(h.slice(0, 2), 16) / 255,
+      g: parseInt(h.slice(2, 4), 16) / 255,
+      b: parseInt(h.slice(4, 6), 16) / 255,
+      a: 1,
+    }
+  }
+  const hex8 = /^#([0-9a-f]{8})$/i.exec(trimmed)
+  if (hex8) {
+    const h = hex8[1]
+    return {
+      space: 'srgb',
+      r: parseInt(h.slice(0, 2), 16) / 255,
+      g: parseInt(h.slice(2, 4), 16) / 255,
+      b: parseInt(h.slice(4, 6), 16) / 255,
+      a: parseInt(h.slice(6, 8), 16) / 255,
+    }
+  }
+  const fn = /^color\(\s*([a-z0-9-]+)\s+([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)\s+([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)\s+([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)(?:\s*\/\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?))?\s*\)$/i.exec(trimmed)
+  if (fn) {
+    const r = Number(fn[2]), g = Number(fn[3]), b = Number(fn[4]), a = fn[5] === undefined ? 1 : Number(fn[5])
+    if (![r, g, b, a].every(Number.isFinite)) return null
+    return { space: fn[1].toLowerCase(), r, g, b, a }
+  }
+  return null
+}
+
+/** Compare prototype scalars, normalizing case and canonical color formats when both sides are color strings. */
+export function prototypeScalarsEqual(left: Scalar, right: Scalar): boolean {
+  if (left === right) return true
+  if (typeof left === 'string' && typeof right === 'string') {
+    const c1 = parseComparableColor(left)
+    const c2 = parseComparableColor(right)
+    if (c1 && c2) {
+      return c1.space === c2.space &&
+        Math.abs(c1.r - c2.r) <= 1e-5 &&
+        Math.abs(c1.g - c2.g) <= 1e-5 &&
+        Math.abs(c1.b - c2.b) <= 1e-5 &&
+        Math.abs(c1.a - c2.a) <= 1e-5
+    }
+  }
+  return false
+}
+
 export function evaluate(expr:Expr,read:(id:string)=>Scalar,budget:LogicBudget):Scalar {
   tick(budget)
   if(expr.kind==='literal')return scalar(expr.value)
@@ -85,7 +137,7 @@ export function evaluate(expr:Expr,read:(id:string)=>Scalar,budget:LogicBudget):
   const right=evaluate(expr.right,read,budget)
   if(typeof right!==expected)throw new Error('Prototype binary runtime type mismatch')
   switch(expr.op){
-    case 'eq':return left===right;case 'ne':return left!==right
+    case 'eq':return prototypeScalarsEqual(left,right);case 'ne':return !prototypeScalarsEqual(left,right)
     case 'lt':return left<right;case 'lte':return left<=right;case 'gt':return left>right;case 'gte':return left>=right
     case 'and':return left===true&&right===true;case 'or':return left===true||right===true
     case 'concat':return scalar((left as string)+(right as string))

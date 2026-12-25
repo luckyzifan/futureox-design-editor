@@ -520,8 +520,8 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
     <label hidden={target === automatic || floating && (!actions[0]?.target || !!destination)}>{openAsLabel}<SketchSelect aria-label={openAsLabel} value={openAsValue}
       disabled={layerLocked || !actions.some(action => !!action?.target)} onChange={change => {
         const kind = change.currentTarget.value as 'navigate' | 'overlay'
-        update('修改交互打开方式', (draft, _event, id) => {
-          const action = navigationAction(primaryInteraction(draft.prototype?.interactions[id], id))
+        update('修改交互打开方式', (draft, event) => {
+          const action = navigationAction(event)
           if (!action?.target || action.kind === 'back' || kind === action.kind) return
           action.kind = kind
           if (kind === 'overlay') {
@@ -749,8 +749,13 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
             current = { trigger: 'click', actions: [] }
             list.push(current)
           }
-          if (!draft.nodes[selected]) return
-          if (!current.actions.some(action => action.kind === 'set-visibility' && action.target === selected)) {
+          const existingIdx = visibilityIndex(current)
+          const dupIdx = current.actions.findIndex((action, idx) =>
+            idx !== existingIdx && action.kind === 'set-visibility' && action.target === selected)
+          if (existingIdx >= 0) {
+            current.actions[existingIdx].target = selected
+            if (dupIdx >= 0) current.actions.splice(dupIdx, 1)
+          } else if (dupIdx < 0) {
             current.actions.push({ kind: 'set-visibility', target: selected, value: 'toggle' })
           }
         })

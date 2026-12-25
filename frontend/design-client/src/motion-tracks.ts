@@ -1,5 +1,6 @@
 import type { AnimationClip, AnimationTrack, Easing } from './animation'
 import { cloneValue } from './draft'
+import { isEffectivelyLocked } from './layer-lock'
 import type { DesignDocument, DesignNode, Stroke } from './model'
 import type { MotionAudioAsset, MotionAudioTrack } from './motion-audio'
 import { utf8ByteLength } from './shared/encoding'
@@ -202,6 +203,7 @@ function hasNonCenteredVisibleStroke(strokes: readonly Stroke[]): boolean {
 }
 
 export function setTextAnimation(doc: DesignDocument, clip: AnimationClip, nodeId: string, effects: TextMotionEffect[]) {
+  if (isEffectivelyLocked(doc, nodeId)) throw new Error('动画图层已锁定，请先解锁')
   if (doc.nodes[nodeId]?.kind !== 'text') throw new Error('Text animation requires a text layer')
   if (effects.length) validateTextMotionEffects(effects)
   const motion = clip.motion ??= {}
@@ -386,6 +388,7 @@ export function supportsDrawOn(node: DesignNode | undefined) {
 }
 
 function trimTrack(doc: DesignDocument, clip: AnimationClip, nodeId: string) {
+  if (isEffectivelyLocked(doc, nodeId)) throw new Error('动画图层已锁定，请先解锁')
   const keyTrack = clip.tracks.find(candidate => candidate.nodeId === nodeId)
   if (!supportsPathTrim(doc.nodes[nodeId], keyTrack)) throw new Error('Path trim requires a vector path with a centered stroke')
   const motion = clip.motion ??= {}

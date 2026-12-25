@@ -4,6 +4,7 @@ import { useId, useMemo } from 'react'
 import { jumpToNode } from './canvas-navigation'
 import { DraftInput } from './DraftInput'
 import type { Editor } from './engine'
+import { isEffectivelyLocked } from './layer-lock'
 import { validFlowName, type DesignDocument } from './model'
 import { commitPendingEdits } from './pending-edits'
 import {
@@ -24,9 +25,10 @@ export function PrototypeFlowsPanel({ editor, doc, pageId, selection, onPreview 
   const title = en ? 'Prototype flows' : '原型流程'
   const id = useId()
   const flows = useMemo(() => prototypeFlowsOnPage(doc, pageId), [doc, pageId])
-  const selected = selection.length === 1 ? doc.nodes[selection[0]] : undefined
   const parents = editor.parentMap()
-  const canAdd = selected?.kind === 'frame' && !selected.componentSet && !selected.locked && !flows.some(flow => flow.startNode === selected.id) &&
+  const selected = selection.length === 1 ? doc.nodes[selection[0]] : undefined
+  const canAdd = selected?.kind === 'frame' && !selected.componentSet && !isEffectivelyLocked(doc, selected.id, parents) &&
+    !flows.some(flow => flow.startNode === selected.id) &&
     outerPrototypeFrame(doc, selected.id, parents) === selected.id &&
     !hasComponentSetAncestor(doc, selected.id, parents)
   const occupied = new Set(flows.map(flow => flow.startNode))
@@ -35,7 +37,7 @@ export function PrototypeFlowsPanel({ editor, doc, pageId, selection, onPreview 
   const collectFreeFrames = (ids: readonly string[]) => {
     for (const childId of ids) {
       const node = doc.nodes[childId]
-      if (!node || node.locked) continue
+      if (!node || isEffectivelyLocked(doc, childId, parents)) continue
       if (node.kind === 'section' && !node.componentSet) {
         collectFreeFrames(node.children)
       } else if (node.kind === 'frame' && !node.componentSet && !occupied.has(childId) &&
@@ -52,17 +54,23 @@ export function PrototypeFlowsPanel({ editor, doc, pageId, selection, onPreview 
   return <section className="prototype-flows" aria-labelledby={id}>
     <header>
       <h3 id={id}>{title}</h3>
-      <button type="button" disabled={!canAdd} onClick={() => run(() =>
-        editor.change('添加流程起点', draft => addPrototypeFlow(draft, pageId, selected!.id)))}>
+      <button type="button" disabled={!canAdd} onClick={() => run(() => {
+        if (!selected) return
+        editor.change('添加流程起点', draft => addPrototypeFlow(draft, pageId, selected.id))
+      })}>
         {en ? 'Add starting point' : '添加流程起点'}
       </button>
     </header>
-    {flows.map(flow => <div className="prototype-flow" key={flow.id} data-flow-start={flow.startNode}>
+    {flows.map(flow => {
+      const flowLocked = isEffectivelyLocked(doc, flow.startNode, parents)
+      return <div className="prototype-flow" key={flow.id} data-flow-start={flow.startNode}>
       <DraftInput editor={editor} aria-label={en ? `Flow name · ${flow.name}` : `流程名称 · ${flow.name}`}
+        disabled={flowLocked}
         value={flow.name} normalize={value => value.trim()} validate={validFlowName} onCommit={value => {
           editor.change('重命名原型流程', draft => updatePrototypeFlow(draft, pageId, flow.id, { name: value }))
         }} />
       <DraftInput editor={editor} aria-label={en ? `Flow description · ${flow.name}` : `流程描述 · ${flow.name}`}
+        disabled={flowLocked}
         value={flow.description ?? ''} placeholder={en ? 'Flow description' : '流程描述'}
         normalize={value => value.trim()} validate={validFlowDescription}
         onCommit={value => {
@@ -72,6 +80,7 @@ export function PrototypeFlowsPanel({ editor, doc, pageId, selection, onPreview 
         {en ? 'Start' : '起点'}
         <AppSelect
           ariaLabel={en ? `Starting frame · ${flow.name}` : `流程起点 · ${flow.name}`}
+          disabled={flowLocked}
           value={flow.startNode}
           options={[flow.startNode, ...freeFrames].map(frame => ({ value: frame, label: doc.nodes[frame].name }))}
           onChange={startNode => {
@@ -87,11 +96,13 @@ export function PrototypeFlowsPanel({ editor, doc, pageId, selection, onPreview 
           if (canvas) jumpToNode(editor, flow.startNode, { width: canvas.clientWidth, height: canvas.clientHeight })
         })}><Crosshair size={14} aria-hidden="true" /></button>
         <button type="button" aria-label={en ? `Remove flow · ${flow.name}` : `移除流程 · ${flow.name}`}
+          disabled={flowLocked}
           onClick={() => run(() => editor.change('移除原型流程', draft => removePrototypeFlow(draft, pageId, flow.id)))}>
           <Trash2 size={14} aria-hidden="true" />
         </button>
       </div>
-    </div>)}
+    </div>
+    })}
     {flows.length === 0 && <button type="button" disabled={!page?.children.length} onClick={() => run(() => onPreview())}>
       {tr('播放原型')}
     </button>}

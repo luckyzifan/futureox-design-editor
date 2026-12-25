@@ -9,7 +9,8 @@ import { ArrowRight, ArrowLeft, Play, Plus } from 'lucide-react'
 import type { Editor } from './engine'
 import { screenToWorld, worldToScreen, type CanvasCamera, type CanvasSize } from './canvas-camera'
 import { apply, inverse, type SceneEntry } from './geometry'
-import type { DesignDocument, Point } from './model'
+import { isEffectivelyLocked } from './layer-lock'
+import type { DesignDocument, Matrix, Point } from './model'
 import { commitPendingEdits } from './pending-edits'
 import { prototypeArrowPoints } from './canvas-navigation'
 import { addPrototypeFlow, hasComponentSetAncestor, outerPrototypeFrame, prototypeFlowsOnPage } from './prototype-flows'
@@ -118,17 +119,30 @@ export const PrototypeWire = memo(function PrototypeWire({ editor, entries, entr
   const targets = useMemo(() => {
     if (!source) return []
     const parents = editor.parentMap(doc)
+    const variantOwnerOf = (nodeId: string): { variantId: string; setId: string } | null => {
+      for (let at: string | undefined = nodeId; at; at = parents.get(at)) {
+        const cur = doc.nodes[at]
+        const parentId = parents.get(at)
+        if (cur?.component && parentId && doc.nodes[parentId]?.componentSet) return { variantId: at, setId: parentId }
+      }
+      return null
+    }
+    const srcVariant = variantOwnerOf(source.id)
     return entries.filter(entry => {
       if (entry.id === source.id || entry.hidden) return false
       const node = doc.nodes[entry.id]
-      if (!node || node.instanceOrigin || node.kind === 'slice') return false
-      if (node.kind === 'section') return true
-      if (node.component) return true
+      if (!node || node.instanceOrigin || node.kind === 'slice' || node.componentSet) return false
+      if (node.kind === 'section') return !sketch
+      const dstVariant = variantOwnerOf(entry.id)
+      if (dstVariant) {
+        return !sketch && !!node.component && !!srcVariant &&
+          srcVariant.setId === dstVariant.setId && srcVariant.variantId !== dstVariant.variantId
+      }
       const outer = outerPrototypeFrame(doc, entry.id, parents)
       if (node.kind === 'frame') return outer === entry.id
       return sketch && !outer
     })
-  }, [doc, editor, entries, source?.id])
+  }, [doc, editor, entries, sketch, source?.id])
   const clear = () => { press.current = null; setPreview(null) }
   useEffect(() => {
     clear()
@@ -194,7 +208,13 @@ export const PrototypeWire = memo(function PrototypeWire({ editor, entries, entr
     return frontToBack.find(entry => {
       if (world.x < entry.bounds.x || world.y < entry.bounds.y ||
           world.x > entry.bounds.x + entry.bounds.width || world.y > entry.bounds.y + entry.bounds.height) return false
-      const local = apply(inverse(entry.matrix), world)
+      let inv: Matrix
+      try {
+        inv = inverse(entry.matrix)
+      } catch {
+        return false
+      }
+      const local = apply(inv, world)
       const targetFrame = doc.nodes[entry.id]
       return local.x >= 0 && local.y >= 0 && local.x <= targetFrame.width && local.y <= targetFrame.height
     })
@@ -209,7 +229,7 @@ export const PrototypeWire = memo(function PrototypeWire({ editor, entries, entr
         !commitPendingEdits(editor)) return
     if (editor.state.doc !== doc || editor.sessionGeneration !== generation || editor.state.page !== page ||
         (sketch && editor.state.selection !== selection)) return
-    if (!doc.nodes[linkSourceId] || doc.nodes[linkSourceId].locked) return
+    if (!doc.nodes[linkSourceId] || isEffectivelyLocked(doc, linkSourceId, editor.parentMap(doc))) return
     if (sketch) {
       const ids = sketchWireSources(editor)
       if (!ids.length || ids.includes(target)) return
@@ -271,7 +291,7 @@ export const PrototypeWire = memo(function PrototypeWire({ editor, entries, entr
       if (!sameComponentSet) {
         const start = outerPrototypeFrame(draft, linkSourceId, draftParents)
         const inComponentSet = !!start && (!!draft.nodes[start]?.componentSet || hasComponentSetAncestor(draft, start, draftParents))
-        if (start && !draft.nodes[start].locked && !inComponentSet && prototypeFlowsOnPage(draft, page).length === 0)
+        if (start && !isEffectivelyLocked(draft, start, draftParents) && !inComponentSet && prototypeFlowsOnPage(draft, page).length === 0)
           addPrototypeFlow(draft, page, start)
       }
       existingList.push({ trigger: 'click', actions: [{ kind: desiredKind, target, transitionStyle: 'none' }] })
