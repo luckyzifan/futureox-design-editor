@@ -524,6 +524,14 @@ test('Option-copy in auto layout leaves source flow stationary, restores sizing 
   expect(editor.state.doc.nodes[frame.id].children.at(-1)).toBe(copy)
   expect(editor.state.doc.nodes[copy].sizing).toEqual(before.nodes[a.id].sizing)
   editor.undo();expect(editor.state.doc).toEqual(before)
+
+  // Real canvas release (finishCanvasMove) with Option-copy past the trailing edge also lands at end and preserves flow sizing.
+  editor.select([a.id]);editor.begin('Flow canvas copy')
+  const [canvasCopy]=editor.moveDuplication(true,[a.id])
+  editor.finishCanvasMove({x:1e5,y:1e5},false,false,true);editor.commit()
+  expect(editor.state.doc.nodes[frame.id].children.at(-1)).toBe(canvasCopy)
+  expect(editor.state.doc.nodes[canvasCopy].sizing).toEqual(before.nodes[a.id].sizing)
+  editor.undo();expect(editor.state.doc).toEqual(before)
 })
 
 test('Figma ⌘D shifts a section that starts above its parent and keeps world positions', () => {
