@@ -5,6 +5,8 @@ type Listener = () => void
 const listeners = new Set<Listener>()
 let generation = 0
 let refocus = 0
+let stepNonce = 0
+let stepDirection: 1 | -1 = 1
 let requestedMode: 'find' | 'replace' = 'find'
 let returnFocus: HTMLElement | null = null
 
@@ -33,6 +35,20 @@ export function layerFindReturnTarget() {
 
 export function layerFindMode(): 'find' | 'replace' {
   return requestedMode
+}
+
+export function layerFindStepSnapshot(): Readonly<{ nonce: number; direction: 1 | -1 }> {
+  return { nonce: stepNonce, direction: stepDirection }
+}
+
+export function requestLayerFindStep(direction: 1 | -1, focus?: EventTarget | null) {
+  if (generation === 0) {
+    requestLayerFind(focus, 'find')
+    return
+  }
+  stepDirection = direction
+  stepNonce += 1
+  emit()
 }
 
 export function requestLayerFind(focus?: EventTarget | null, mode: 'find' | 'replace' = 'find') {

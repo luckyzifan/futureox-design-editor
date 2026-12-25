@@ -9,7 +9,7 @@ import type {
 } from './desktop'
 import type { Editor } from './engine'
 import type { InterfaceLocale, SketchFrameOrder, UiMode } from './interface-preference'
-import { sketchCommandBarCombo } from './interface-preference'
+import { sketchCommandBarCombo, useInterfacePreferences } from './interface-preference'
 import { shortcutPlatform, shortcutProfileForUiMode, type ShortcutProfile } from './shortcut-profiles'
 
 import { batchRenameFormatRevision, lastBatchRenameFormat, subscribeBatchRenameFormat } from './batch-rename-session'
@@ -49,6 +49,10 @@ export type DesktopInterfaceSyncInput = {
   pixelGrid: boolean
   showAuthoredLayout: boolean
   outlines: boolean
+  outlineHiddenLayers?: boolean
+  outlineObjectBounds?: boolean
+  minimizeLeftNav?: boolean
+  spellCheck?: boolean
   doc: Editor['state']['doc']
   selection: string[]
   figmaComments: boolean
@@ -77,7 +81,7 @@ export function useDesktopInterfaceSync(input: DesktopInterfaceSyncInput) {
     desktop, editor, uiMode, locale, enabled = true,
     sketchOutlines, sketchHighlights, sketchGuides, sketchComments, sketchResolved, sketchPrototyping, sketchCommandBar, sketchFrameOrder,
     sketchPause, librarySwap, libraryEdit, shortcutOverrides,
-    snapPixels, grid, rulers, showOverview, pixelPreview, pixelGrid, showAuthoredLayout, outlines, doc, selection,
+    snapPixels, grid, rulers, showOverview, pixelPreview, pixelGrid, showAuthoredLayout, outlines, outlineHiddenLayers, outlineObjectBounds, minimizeLeftNav, spellCheck, doc, selection,
     figmaComments, figmaAnnotations, figmaMaskOutlines, figmaFrameOutlines, figmaShowSlices,
   } = input
   const shortcutProfile = input.shortcutProfile ?? shortcutProfileForUiMode(uiMode)
@@ -112,9 +116,41 @@ export function useDesktopInterfaceSync(input: DesktopInterfaceSyncInput) {
     sketchPrototyping, shortcutOverrides, sketchCommandBar, grid, rulers, sketchLayoutVisibility, showOverview,
     pixelPreview, sketchFrameOrder, editor, renameFormatRevision, sketchDynamicOptions,
   ])
+  const prefs = useInterfacePreferences()
   const figmaView = useMemo<DesktopFigmaViewOptions>(() => ({
-    pixelGrid, layoutGrids: showAuthoredLayout, rulers, outlines, pixelPreview,
-  }), [pixelGrid, showAuthoredLayout, rulers, outlines, pixelPreview])
+    pixelGrid,
+    layoutGrids: showAuthoredLayout,
+    rulers,
+    outlines,
+    ...(outlineHiddenLayers !== undefined ? { outlineHiddenLayers } : {}),
+    ...(outlineObjectBounds !== undefined ? { outlineObjectBounds } : {}),
+    pixelPreview,
+    minimizeLeftNav: minimizeLeftNav ?? prefs.figmaMinimizeLeftNav,
+    spellCheck: spellCheck ?? prefs.figmaSpellCheck,
+    keepToolSelected: prefs.figmaKeepToolSelected,
+    rightClickPan: prefs.figmaRightClickDragToPan,
+    invertZoom: prefs.figmaInvertZoomDirection,
+    keyboardZoomSelection: prefs.figmaKeyboardZoomsIntoSelection,
+    renameDuplicates: prefs.figmaRenameDuplicatedLayers,
+    snapGeometry: prefs.figmaSnapToGeometry,
+    snapObjects: prefs.figmaSnapToObjects,
+    flipResizing: prefs.figmaFlipObjectsWhileResizing,
+    highlightHover: prefs.figmaHighlightLayersOnHover,
+    showDimensions: prefs.figmaShowDimensionsOnObjects,
+    hideUiChanges: prefs.figmaHideCanvasUiDuringChanges,
+    smartQuotes: prefs.figmaSmartQuotes,
+    numberOpacity: prefs.figmaUseNumberKeysForOpacity,
+    oldOutlinesShortcut: prefs.figmaOldShortcutsForOutlines,
+    arrowRotate: prefs.figmaRotateLayersWithArrowKeys,
+  }), [
+    pixelGrid, showAuthoredLayout, rulers, outlines, outlineHiddenLayers, outlineObjectBounds, pixelPreview,
+    minimizeLeftNav, spellCheck, prefs.figmaMinimizeLeftNav, prefs.figmaSpellCheck,
+    prefs.figmaKeepToolSelected, prefs.figmaRightClickDragToPan, prefs.figmaInvertZoomDirection,
+    prefs.figmaKeyboardZoomsIntoSelection, prefs.figmaRenameDuplicatedLayers, prefs.figmaSnapToGeometry,
+    prefs.figmaSnapToObjects, prefs.figmaFlipObjectsWhileResizing, prefs.figmaHighlightLayersOnHover,
+    prefs.figmaShowDimensionsOnObjects, prefs.figmaHideCanvasUiDuringChanges, prefs.figmaSmartQuotes,
+    prefs.figmaUseNumberKeysForOpacity, prefs.figmaOldShortcutsForOutlines, prefs.figmaRotateLayersWithArrowKeys,
+  ])
   const figmaReview = useMemo<DesktopFigmaReviewVisibility>(() => ({
     comments: figmaComments,
     annotations: figmaAnnotations,

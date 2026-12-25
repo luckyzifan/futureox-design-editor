@@ -8,6 +8,8 @@ import { constrainToAngles, constrainToDirection, dragBezierHandle } from './pen
 import type { DesignNode, Matrix, Network, Point } from './model'
 import { pixelSnapStep, vectorPointSnaps } from './canvas-view'
 import { nearestGeometrySnap } from './snap-to-geometry'
+import { interfacePreference } from './interface-preference'
+import { isGeometrySnapEnabled } from './figma-preferences'
 import { beginVertexDrag, vectorTool } from './utility-tools'
 import { pointNetworkPatch } from './vector-point-corners'
 import { splitEdge } from './vector'
@@ -140,7 +142,7 @@ export function previewVectorVertexDrag(
     return true
   }
   let network = node.network
-  const geometrySnap = drag.kind === 'vertex' && editor.state.snap && !modifiers.shiftKey && !modifiers.metaKey && !modifiers.ctrlKey && drag.vertex
+  const geometrySnap = drag.kind === 'vertex' && isGeometrySnapEnabled(editor.state.snap, interfacePreference.getSnapshot()) && !modifiers.shiftKey && !modifiers.metaKey && !modifiers.ctrlKey && drag.vertex
     ? nearestGeometrySnap({
         doc: editor.state.doc, pageId: editor.state.page, parents: editor.parentMap(),
         excludeId: node.id, point: pointerWorld, radius: 6 / Math.max(1e-6, editor.state.view.zoom),

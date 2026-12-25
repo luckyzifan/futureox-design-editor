@@ -1,5 +1,5 @@
 // Top-level application menu template assembly (pure platform-parameterized builder).
-import { buildViewMenu, editorMenuCommands, buildFigmaSecondaryMenus, buildSketchMenus, buildSketchSelectSubmenu, buildTrailingMenus, editHistoryMenuLabels } from './application-menu.mjs'
+import { buildViewMenu, editorMenuCommands, buildFigmaPreferencesSubmenu, buildFigmaSecondaryMenus, buildSketchMenus, buildSketchSelectSubmenu, buildTrailingMenus, editHistoryMenuLabels } from './application-menu.mjs'
 import { crossPlatformAccelerator, nativeMenuShortcut, nativeSettingsAccelerator } from './keyboard-shortcuts.mjs'
 import { pendingNativeFileMenuLabel } from './linux-mime.mjs'
 import { localizeNativeMenu } from './native-locale.mjs'
@@ -37,6 +37,7 @@ export function buildApplicationMenuTemplate({
   sketchMenu,
   figmaMenu,
   sketchView,
+  figmaView = {},
   pendingFiles,
   recentItems = [],
   recentItemLabel = filePath => filePath,
@@ -72,6 +73,10 @@ export function buildApplicationMenuTemplate({
         { label: 'About Futureox Design', role: 'about' },
         { type: 'separator' },
         settingsMenuItem({ platform, interfaceMode, interfaceLocale, figmaKeyboardLayout, sendCommand }),
+        ...(figmaMenu ? [{
+          label: 'Preferences',
+          submenu: buildFigmaPreferencesSubmenu(figmaView, sendCommand),
+        }] : []),
         { type: 'separator' },
         { label: 'Services', role: 'services', submenu: [] },
         { type: 'separator' },
@@ -186,6 +191,10 @@ export function buildApplicationMenuTemplate({
     { label: 'Edit', submenu: [
       ...(platform !== 'darwin' ? [
         settingsMenuItem({ platform, interfaceMode, interfaceLocale, figmaKeyboardLayout, sendCommand }),
+        ...(figmaMenu ? [{
+          label: 'Preferences',
+          submenu: buildFigmaPreferencesSubmenu(figmaView, sendCommand),
+        }] : []),
         { type: 'separator' },
       ] : []),
       { id: 'editor-undo', label: historyLabels.undo,
@@ -260,6 +269,13 @@ export function buildApplicationMenuTemplate({
           { id: 'editor-copy-as-swiftui', label: 'Copy SwiftUI Code', click: () => sendCommand('copy-as-swiftui') },
           { id: 'editor-copy-as-compose', label: 'Copy Compose Code', click: () => sendCommand('copy-as-compose') },
           { label: 'Copy as Text', click: () => sendCommand('copy-as-text') },
+          {
+            label: 'Copy As',
+            submenu: [
+              { label: 'CSS (all Layers)', click: () => sendCommand('copy-as-css-all') },
+              { label: 'Copy as Animated SVG', click: () => sendCommand('copy-as-animated-svg') },
+            ],
+          },
         ] : []),
         { label: 'Paste', ...nativeMenuShortcut('paste', 'CmdOrCtrl+V', { platform, shortcutOverrides }), click: () => sendCommand('paste') },
         { label: 'Paste to Replace', ...nativeMenuShortcut('paste-to-replace', 'CmdOrCtrl+Shift+R', { platform, shortcutOverrides, registerAccelerator: false }), click: () => sendCommand('paste-to-replace') },
@@ -275,6 +291,8 @@ export function buildApplicationMenuTemplate({
           { type: 'separator' },
           { label: 'Find…', ...nativeMenuShortcut('open-layer-find', 'CmdOrCtrl+F', { platform, shortcutOverrides, registerAccelerator: false }), click: () => sendCommand('open-layer-find') },
           { label: 'Find and Replace…', click: () => sendCommand('find-and-replace') },
+          { label: 'Find Next', ...nativeMenuShortcut('find-next', 'CmdOrCtrl+Shift+F', { platform, shortcutOverrides, registerAccelerator: false }), click: () => sendCommand('find-next') },
+          { label: 'Find Previous', ...nativeMenuShortcut('find-previous', 'CmdOrCtrl+Shift+D', { platform, shortcutOverrides, registerAccelerator: false }), click: () => sendCommand('find-previous') },
         ] : []),
       ]),
       { type: 'separator' },
@@ -376,7 +394,7 @@ export function buildApplicationMenuTemplate({
         { type: 'separator' },
         { label: 'Remove Interactions', click: () => sendCommand('remove-prototype-links') },
       ],
-    }, ...buildFigmaSecondaryMenus(sendCommand, platform)] : [{
+    }, ...buildFigmaSecondaryMenus(sendCommand, platform, figmaView)] : [{
       label: 'Object',
       submenu: [
         { id: 'editor-group', label: 'Group', accelerator: 'CmdOrCtrl+G', registerAccelerator: false, click: () => sendCommand('group') },
@@ -423,7 +441,7 @@ export function linuxCommandMenu({
   })
   const menus = buildApplicationMenuTemplate({
     platform: menuPlatform, interfaceMode, interfaceLocale, figmaKeyboardLayout, shortcutProfile, sketchMenu, figmaMenu,
-    sketchView, pendingFiles: [], editHistory, sketchLibrarySwap, sketchPrototypeMenu,
+    sketchView, figmaView, pendingFiles: [], editHistory, sketchLibrarySwap, sketchPrototypeMenu,
     sketchLibraryEdit, sketchFrameOrder, sketchSmartLayoutPause, sketchPathAction,
     sketchThumbnailChecked, sketchStackState, sketchSharedStyleState, shortcutOverrides, viewMenu, autoSave,
     localPlugins,

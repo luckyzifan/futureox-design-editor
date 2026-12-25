@@ -25,6 +25,7 @@ import { withFontResource } from './font-management'
 import { ImportOwner, importStep, type ImportRequest } from './import-ownership'
 import { equalValue } from './document-patch'
 import { interfacePreference, useInterfacePreferences } from './interface-preference'
+import { applySmartTypographyEdit } from './smart-typography'
 import { matchesTypefaceShortcut, openTypefaceSelect } from './typeface-shortcut'
 import { resolveShortcut, shortcutPlatform } from './shortcut-profiles'
 import { getShortcutProfile, isShortcutProfileExplicit } from './shortcut-preference'
@@ -240,7 +241,7 @@ export function TextInput({
       aria-label={tr(canvas ? '画布文字编辑' : '文字内容')}
       className={canvas ? 'canvas-text-input' : undefined}
       defaultValue={node.text}
-      spellCheck={true}
+      spellCheck={interfacePreference.getSnapshot().uiMode === 'figma' ? interfacePreference.getSnapshot().figmaSpellCheck : true}
       dir="auto"
       style={style}
       onFocus={() => {
@@ -250,6 +251,18 @@ export function TextInput({
       }}
       onChange={(e) => {
         diagnostic.start()
+        const prefs = interfacePreference.getSnapshot()
+        if (!composing.current && prefs.uiMode === 'figma' && prefs.figmaSmartQuotes) {
+          const smart = applySmartTypographyEdit(value.current, e.currentTarget.value, e.currentTarget.selectionStart)
+          if (smart) {
+            e.currentTarget.value = smart.text
+            e.currentTarget.setSelectionRange(smart.caret, smart.caret)
+            value.current = smart.text
+            done.current = false
+            pendingEditsChanged(editor)
+            return
+          }
+        }
         value.current = e.currentTarget.value
         done.current = false
         pendingEditsChanged(editor)
@@ -329,7 +342,7 @@ export function CanvasTextEditor({
   onPrimaryEnter?: () => void
 }) {
   const { tr } = useProfessionalDialogText()
-  const { locale } = useInterfacePreferences()
+  const { locale, uiMode, figmaSpellCheck } = useInterfacePreferences()
   const extraCopy = RICH_TEXT_EXTRA_COPY[locale]
   const diagnostic = useMemo(() => createInputDiagnostics(editor, InputFamily.richText, ActionSource.keyboard), [editor])
   useEffect(() => () => diagnostic.dispose(), [diagnostic])
@@ -2052,7 +2065,7 @@ export function CanvasTextEditor({
         data-canvas-text-editor=""
         onFocus={() => setLinkPromptOpen(false)}
         value={compositionText ?? draft.text}
-        spellCheck={true}
+        spellCheck={uiMode === 'figma' ? figmaSpellCheck : true}
         style={{
           position: 'absolute',
           left: caret.vertical ? caret.flat.x : caret.x,
@@ -2074,6 +2087,15 @@ export function CanvasTextEditor({
           if (e.target.value === latest.current.text) {
             sync()
             return
+          }
+          const prefs = interfacePreference.getSnapshot()
+          if (prefs.uiMode === 'figma' && prefs.figmaSmartQuotes) {
+            const smart = applySmartTypographyEdit(latest.current.text, e.target.value, e.target.selectionStart)
+            if (smart) {
+              change(smart.text)
+              requestAnimationFrame(() => input.current?.setSelectionRange(smart.caret, smart.caret))
+              return
+            }
           }
           change(e.target.value)
         }}

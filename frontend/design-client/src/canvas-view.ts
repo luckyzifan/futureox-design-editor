@@ -234,6 +234,7 @@ export function resizeInBasis(
   snap: boolean,
   pixelAxes?: { x: boolean; y: boolean },
   zoom?: number,
+  allowFlip = true,
 ): Matrix {
   const inv = inverse(basis),
     a = apply(inv, start),
@@ -243,10 +244,10 @@ export function resizeInBasis(
   const horizontal = edge < 0 || edge % 2 === 1, vertical = edge < 0 || edge % 2 === 0
   let sx = horizontal && box.width > 1e-10 ? (b.x - anchor.x) / (a.x - anchor.x || 1) : 1,
     sy = vertical && box.height > 1e-10 ? (b.y - anchor.y) / (a.y - anchor.y || 1) : 1
-  // A 1% magnitude floor keeps the matrix invertible. The sign stays, so the
-  // handle can cross the opposite edge and mirror that axis.
-  sx = sx < 0 ? Math.min(-0.01, sx) : Math.max(0.01, sx)
-  sy = sy < 0 ? Math.min(-0.01, sy) : Math.max(0.01, sy)
+  // A 1% magnitude floor keeps the matrix invertible. When flipping is
+  // allowed, the sign stays so dragging across the opposite edge mirrors.
+  sx = allowFlip && sx < 0 ? Math.min(-0.01, sx) : Math.max(0.01, sx)
+  sy = allowFlip && sy < 0 ? Math.min(-0.01, sy) : Math.max(0.01, sy)
   if (aspect) {
     const hasW = box.width > 1e-10, hasH = box.height > 1e-10
     if (edge >= 0) {

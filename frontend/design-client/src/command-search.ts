@@ -88,6 +88,7 @@ import { pluginMatchesLayout, type DeclaredPlugin } from './plugins/catalog'
 import { replaceSketchSelection, replacementSelection, type SketchReplaceKind } from './sketch-replace-selection'
 import { pinyinSearchVariants } from './pinyin-search'
 import { appMenuLabel, buildAppMenuBarModel } from './app-menu-bar'
+import { FIGMA_PREFERENCE_ITEMS } from './figma-preferences'
 import { assetDescription } from './sketch-assets'
 import type { SketchComponentCategory } from './sketch-component-categories'
 import { hasActiveCodePreview } from './code-preview-session'
@@ -279,8 +280,32 @@ const catalog: readonly Spec[] = [
   { command: 'hide-other-layers', layout: 'figma', zh: '隐藏其他图层', en: 'Hide other layers', group: 'view' },
   { command: 'toggle-show-slices', zh: '显示切片', en: 'Show slices', group: 'view' },
   { command: 'toggle-frame-outlines', layout: 'figma', zh: '画框轮廓', en: 'Frame outlines', group: 'view' },
-  { command: 'toggle-keep-tool-selected', layout: 'figma', zh: '使用后保持创建工具选中', en: 'Keep tool selected after use', group: 'view' },
-  { command: 'toggle-right-click-pan', layout: 'figma', zh: '右键拖拽平移画布', en: 'Right-click and drag to pan', group: 'view' },
+  { command: 'toggle-keep-tool-selected', layout: 'figma', zh: '使用后保持创建工具选中', en: 'Keep tool selected after use', group: 'view', aliases: ['keep tool selected', 'preferences', '偏好设置'] },
+  { command: 'toggle-right-click-pan', layout: 'figma', zh: '右键拖拽平移画布', en: 'Right-click and drag to pan', group: 'view', aliases: ['right click pan', 'preferences', '偏好设置'] },
+  ...FIGMA_PREFERENCE_ITEMS
+    .filter(item => item.command !== 'toggle-keep-tool-selected' && item.command !== 'toggle-right-click-pan')
+    .map((item): Spec => ({
+      command: item.command,
+      layout: 'figma',
+      zh: item.label['zh-CN'],
+      en: item.label.en,
+      group: item.section === 'text' ? 'text' : 'view',
+      aliases: [...item.aliases, 'preferences', '偏好设置'],
+    })),
+  { command: 'toggle-outline-hidden-layers', layout: 'figma', zh: '轮廓包含隐藏图层', en: 'Include hidden layers in outlines', group: 'view', aliases: ['outlines', 'include hidden layers', '轮廓', '隐藏图层'] },
+  { command: 'toggle-outline-object-bounds', layout: 'figma', zh: '轮廓包含对象边界', en: 'Include object bounds in outlines', group: 'view', aliases: ['outlines', 'include object bounds', 'object bounds', '轮廓', '对象边界'] },
+  { command: 'show-layers-panel', layout: 'figma', zh: '打开图层面板', en: 'Open Layers Panel', group: 'panels', aliases: ['layers panel', 'open layers', '图层面板'] },
+  { command: 'show-assets-panel', layout: 'figma', zh: '打开资源面板', en: 'Open Assets Panel', group: 'panels', aliases: ['assets panel', 'open assets', '资源面板', '资产面板'] },
+  { command: 'show-design-panel', layout: 'figma', zh: '打开设计面板', en: 'Open Design Panel', group: 'panels', aliases: ['design panel', 'open design', '设计面板'] },
+  { command: 'show-prototype-panel', layout: 'figma', zh: '打开原型面板', en: 'Open Prototype Panel', group: 'panels', aliases: ['prototype panel', 'open prototype', '原型面板'] },
+  { command: 'toggle-variables-panel', layout: 'figma', zh: '切换变量面板', en: 'Toggle Variables', group: 'panels', aliases: ['variables', 'toggle variables', '变量', '变量面板'] },
+  { command: 'toggle-memory-usage', layout: 'figma', zh: '内存占用', en: 'Memory usage', group: 'view', aliases: ['memory', 'memory usage', '内存', '内存占用', '内存诊断'] },
+  { command: 'find-next', layout: 'figma', zh: '查找下一个', en: 'Find next', group: 'edit', aliases: ['find next', 'next match', '查找下一个', '下一个'] },
+  { command: 'find-previous', layout: 'figma', zh: '查找上一个', en: 'Find previous', group: 'edit', aliases: ['find previous', 'previous match', '查找上一个', '上一个'] },
+  { command: 'copy-as-css-all', layout: 'figma', zh: '复制为 CSS（全部图层）', en: 'Copy as CSS (all layers)', group: 'clipboard', aliases: ['css all layers', 'copy as css all', '全部图层 CSS', '复制全部 CSS'] },
+  { command: 'copy-as-animated-svg', layout: 'figma', zh: '复制为动态 SVG', en: 'Copy as Animated SVG', group: 'clipboard', aliases: ['animated svg', 'smil', 'svg animation', '动态 SVG', '动效 SVG'] },
+  { command: 'increase-text-indentation', layout: 'figma', zh: '增加缩进', en: 'Increase indentation', group: 'text', aliases: ['indent', 'increase indentation', 'text indent', '缩进', '增加缩进'] },
+  { command: 'decrease-text-indentation', layout: 'figma', zh: '减少缩进', en: 'Decrease indentation', group: 'text', aliases: ['outdent', 'decrease indentation', 'unindent', 'text indent', '缩进', '减少缩进'] },
   { command: 'swap-fills-and-strokes', zh: '交换填充和描边', en: 'Swap fill and stroke', group: 'style', aliases: ['Swap Fills and Borders', 'swap fills and borders', '交换填充和边框', '⇧X'] },
   { command: 'delete', zh: '删除', en: 'Delete', group: 'clipboard' },
   { command: 'copy-properties', zh: '复制属性', en: 'Copy properties', group: 'clipboard', aliases: ['copy style', '拷贝样式', '拷贝属性'] },
@@ -446,8 +471,8 @@ const catalog: readonly Spec[] = [
   { command: 'zoom-fit', zh: '缩放至全部内容', en: 'Zoom to all content', group: 'view' },
   { command: 'zoom-selection', zh: '缩放至选区', en: 'Zoom to selection', group: 'view' },
   { command: 'center-selection', zh: '居中选区（保留缩放）', en: 'Center selection', group: 'view' },
-  { command: 'zoom-next-frame', zh: '缩放到下一画板', en: 'Zoom to next frame', group: 'view', aliases: ['Next Frame', '下一画框', '缩放到下一画框', 'zoom to next frame'] },
-  { command: 'zoom-previous-frame', zh: '缩放到上一画板', en: 'Zoom to previous frame', group: 'view', aliases: ['Previous Frame', '上一画框', '缩放到上一画框', 'zoom to previous frame'] },
+  { command: 'zoom-next-frame', zh: '缩放到下一画板', en: 'Zoom to next frame', group: 'view', aliases: ['Next Frame', 'Find Next Frame', '下一画框', '查找下一画框', '缩放到下一画框', 'zoom to next frame'] },
+  { command: 'zoom-previous-frame', zh: '缩放到上一画板', en: 'Zoom to previous frame', group: 'view', aliases: ['Previous Frame', 'Find Previous Frame', '上一画框', '查找上一画框', '缩放到上一画框', 'zoom to previous frame'] },
   { command: 'next-page', zh: '下一页', en: 'Next page', group: 'view' },
   { command: 'previous-page', zh: '上一页', en: 'Previous page', group: 'view' },
   { command: 'new-page', zh: '新建页面', en: 'New page', group: 'view' },
@@ -487,6 +512,7 @@ const TEXT_COMMANDS: ReadonlySet<EditorCommand> = new Set([
   'text-kern-default', 'decrease-letter-spacing', 'increase-letter-spacing', 'text-case-none', 'text-case-upper',
   'text-case-lower', 'text-list-none', 'text-numbered-list', 'text-bullet-list', 'text-align-left', 'text-align-center',
   'text-align-right', 'text-align-justify', 'text-align-top', 'text-align-middle', 'text-align-bottom', 'toggle-text-direction',
+  'increase-text-indentation', 'decrease-text-indentation',
 ])
 
 /** Layer kinds that never carry a 3D transform. Hoisted so the per-node scan in
@@ -508,10 +534,14 @@ const FIGMA_DEV_TOOL_COMMANDS: ReadonlySet<string> = new Set([
  * (Figma Dev Mode, file locks, observer tabs or large-document overviews). */
 const READ_ONLY_COMMANDS: ReadonlySet<string> = new Set([
   'copy', 'copy-properties', 'copy-fills', 'copy-strokes', 'copy-effects',
-  'copy-as-text', 'copy-as-png', 'copy-as-svg', 'copy-as-css', 'copy-as-html',
+  'copy-as-text', 'copy-as-png', 'copy-as-svg', 'copy-as-css', 'copy-as-css-all', 'copy-as-animated-svg', 'copy-as-html',
   'copy-as-tailwind', 'copy-as-swiftui', 'copy-as-compose', 'sketch-copy-layer-id',
   'toggle-mask-outlines', 'accessibility-settings', 'nudge-amount',
   'toggle-show-slices', 'toggle-frame-outlines', 'toggle-keep-tool-selected', 'toggle-right-click-pan',
+  ...FIGMA_PREFERENCE_ITEMS.map(item => item.command),
+  'toggle-outline-hidden-layers', 'toggle-outline-object-bounds',
+  'show-layers-panel', 'show-assets-panel', 'show-design-panel', 'show-prototype-panel',
+  'toggle-variables-panel', 'toggle-memory-usage', 'find-next', 'find-previous',
   'edit-selection', 'select-containing-symbol', 'select-none', 'select-variant', 'select-matching',
   'select-properties', 'select-fill', 'select-stroke', 'select-effect', 'select-text', 'select-font',
   'select-instance', 'select-inverse', 'select-all', 'select-children', 'select-parent',
@@ -855,6 +885,7 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
     return undefined
   }
   if (command === 'copy' || command === 'copy-as-png' || command === 'copy-as-svg' || command === 'copy-as-css' ||
+      command === 'copy-as-css-all' || command === 'copy-as-animated-svg' ||
       command === 'copy-as-html' || command === 'copy-as-tailwind' || command === 'copy-as-swiftui' || command === 'copy-as-compose')
     return nodes.length ? undefined : none
   if (command === 'copy-properties' || command === 'copy-fills' || command === 'copy-strokes' || command === 'copy-effects')
@@ -1051,6 +1082,10 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
     return result.ok ? undefined : localizeSelectionError(result.message, locale)
   }
   if (TEXT_COMMANDS.has(command)) {
+    if (command === 'increase-text-indentation' || command === 'decrease-text-indentation') {
+      const owned = mutable()
+      if (owned) return owned
+    }
     if (!nodes.length) return none
     return nodes.some(node => node.kind === 'text') ? undefined
       : phrase(locale, '请选择文本图层', 'Select text layers')

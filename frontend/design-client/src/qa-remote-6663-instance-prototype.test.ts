@@ -70,11 +70,13 @@ it.each(['root','child'] as const)('#6663 %s prunes nested branches and end acti
  const ed=new Editor(doc)
  try{
   const before=encodeDocumentBinary(ed.authoredDocument)
-  expect(()=>export_fig_relaxed_report_json(JSON.stringify(ed.authoredDocument))).toThrow(/cannot preserve this prototype end action/)
+  expect(()=>export_fig_json(JSON.stringify(ed.authoredDocument))).toThrow(/cannot preserve this prototype end action/)
+  expect(export_fig_relaxed_report_json(JSON.stringify(ed.authoredDocument))[3]).toContain('discarded-prototype-end-action')
   ed.select([target.id]);ed.remove()
   const actual=ed.authoredDocument.nodes[owner].instance!.overrides[key].prototypeInteractions
   expect(actual).toEqual([{trigger:'while-hovering',actions:[{kind:'if',expression:{kind:'literal',value:true},thenActions:[{kind:'navigate',target:kept.id}],elseActions:[]}],endActions:[{kind:'back'}]}])
-  expect(()=>export_fig_relaxed_report_json(JSON.stringify(ed.authoredDocument))).toThrow(/cannot preserve this prototype end action/)
+  expect(()=>export_fig_json(JSON.stringify(ed.authoredDocument))).toThrow(/cannot preserve this prototype end action/)
+  expect(export_fig_relaxed_report_json(JSON.stringify(ed.authoredDocument))[3]).toContain('discarded-prototype-end-action')
   const cold=new Editor(decodeDocumentBinary(encodeDocumentBinary(ed.authoredDocument)) as DesignDocument)
   try{expect(cold.authoredDocument.nodes[owner].instance!.overrides[key].prototypeInteractions).toEqual(actual)}finally{cold.dispose()}
   ed.undo();expect(encodeDocumentBinary(ed.authoredDocument)).toEqual(before)

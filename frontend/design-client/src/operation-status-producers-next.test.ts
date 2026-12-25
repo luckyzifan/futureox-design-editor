@@ -15,6 +15,9 @@ const libraryWorkspace = readFileSync(new URL('./SketchLibraryWorkspace.tsx', im
 const sketchDetach = readFileSync(new URL('./sketch-detach.ts', import.meta.url), 'utf8')
 const persistence = readFileSync(new URL('./persistence.ts', import.meta.url), 'utf8')
 const figmaContainerCommands = readFileSync(new URL('./figma-container-commands.ts', import.meta.url), 'utf8')
+const figmaMenuCommands = readFileSync(new URL('./figma-menu-commands.ts', import.meta.url), 'utf8')
+const figmaPreferences = readFileSync(new URL('./figma-preferences.ts', import.meta.url), 'utf8')
+const clipboardExport = readFileSync(new URL('./clipboard-export.ts', import.meta.url), 'utf8')
 // Explicit producer allowlist. These checks are wiring contracts, not twenty
 // independently mounted workflows or twenty claimed Electron GUI operations.
 const geometry = readFileSync(new URL('./editor-geometry-actions.ts', import.meta.url), 'utf8')
@@ -49,7 +52,11 @@ const sources: Record<OperationStatus['key'], string> = {
  operationFailedCanvasRetained: readFileSync(new URL('./desktop-session.ts', import.meta.url), 'utf8'),
  finishOrCancelDrag: commands, propertiesCopied: commands, toolUnavailable: commands, unknownToolCommand: commands, sketchFitRequiresLayout: commands, sketchDataApplied: commands, sketchDataFailed: commands, sharedFontStyleNeedsLocalOverride: fonts,
  emptyClipboard: readFileSync(new URL('./engine.ts', import.meta.url), 'utf8'),
- codeCopied: readFileSync(new URL('./clipboard-export.ts', import.meta.url), 'utf8'),
+ codeCopied: clipboardExport,
+ animatedSvgUnavailable: clipboardExport,
+ figmaPreferenceToggled: figmaPreferences,
+ outlineHiddenLayers: figmaMenuCommands,
+ outlineObjectBounds: figmaMenuCommands,
  importInputTooLarge: readFileSync(new URL('./import-input-policy.ts', import.meta.url), 'utf8'),
  importInputInvalid: readFileSync(new URL('./import-input-policy.ts', import.meta.url), 'utf8'),
  openCanvasBeforeImageImport: app,

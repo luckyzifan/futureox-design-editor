@@ -4,6 +4,7 @@ import type {SourceCanvasItem} from './desktop'
 import {deepSelectChord} from './figma-basic-ops'
 import {boxPoints} from './geometry'
 import {useInterfacePreferences} from './interface-preference'
+import {isHoverHighlightSuppressed} from './figma-preferences'
 import {crispOutlinePath} from './kernel/gpu/canvas-overlay'
 import type {Point} from './model'
 import {HOVER_BLUE,HOVER_STROKE_PX,selectionStroke} from './selection-blue'
@@ -16,8 +17,9 @@ type Props={host:RefObject<HTMLDivElement|null>;view:CanvasCamera;panning:boolea
 /** One outline, independent of the tile renderer. The catalogue can answer
  * before native pixels arrive; an already displayed source can refine the hit. */
 export function SourceMaterialHover(props:Props){
-  const { uiMode, sketchHighlights } = useInterfacePreferences()
-  const hoverDisabled = uiMode === 'sketch' && !sketchHighlights
+  const prefs = useInterfacePreferences()
+  const { uiMode } = prefs
+  const hoverDisabled = isHoverHighlightSuppressed(prefs)
   const hoverColor = uiMode === 'sketch' ? selectionStroke('sketch') : HOVER_BLUE
   const path=useRef<SVGPathElement>(null),latest=useRef({...props,hoverDisabled}),refresh=useRef(()=>{})
   latest.current={...props,hoverDisabled}

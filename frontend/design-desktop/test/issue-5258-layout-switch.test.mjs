@@ -183,7 +183,7 @@ test('#5258 Figma native View menu drops Sketch shortcuts and tracks Figma view/
       pixelGrid: true, layoutGrids: true, rulers: true, outlines: true, pixelPreview: true,
     }), { status: 'ok' })
     items = viewItems(state)
-    for (const label of ['Pixel Grid', 'Layout Grids', 'Rulers', 'Outlines', 'Show Pixels on Zoom', 'Mask Outlines', 'Frame Outlines'])
+    for (const label of ['Pixel Grid', 'Layout Grids', 'Rulers', 'Show Outlines', 'Show Pixels on Zoom', 'Mask Outlines', 'Frame Outlines'])
       assert.equal(item(label).checked, true, label)
     assert.equal(item('Show Comments').checked, false)
     assert.equal(item('Show Annotations').checked, true)
@@ -233,7 +233,7 @@ test('#5258 combined set-interface-mode applies complete state atomically with o
 
     assert.deepEqual(await state.invoke('set-interface-mode', { mode: 'figma' }), { status: 'ok' })
     const figmaItems = flatten(state.menu.find(item => item.label === 'View').submenu)
-    for (const label of ['Pixel Grid', 'Layout Grids', 'Rulers', 'Outlines', 'Show Pixels on Zoom', 'Mask Outlines', 'Frame Outlines'])
+    for (const label of ['Pixel Grid', 'Layout Grids', 'Rulers', 'Show Outlines', 'Show Pixels on Zoom', 'Mask Outlines', 'Frame Outlines'])
       assert.equal(figmaItems.find(item => item.label === label).checked, true, label)
     assert.equal(figmaItems.find(item => item.label === 'Show Comments').checked, false)
     assert.equal(figmaItems.find(item => item.label === 'Show Slices').checked, false)

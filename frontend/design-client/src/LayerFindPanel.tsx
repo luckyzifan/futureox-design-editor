@@ -7,7 +7,7 @@ import {
   adjacentLayerFindResult, canReplaceLayerFindTarget, createLayerFindIndex, layerFindExclusions, layerFindRegexStatus, layerFindResultsFromIndex, layerFindTextExcerpt, layerFindTextSpans, layerFindTypes, locateLayerFindResult, replaceLayerFindTextDetailed,
   type LayerFindScope, type LayerFindType,
 } from './layer-find'
-import { closeLayerFind, layerFindMode } from './layer-find-session'
+import { closeLayerFind, layerFindMode, layerFindStepSnapshot, subscribeLayerFind } from './layer-find-session'
 import { clearLayerFindHighlight, setLayerFindHighlight } from './layer-find-highlight'
 import { useFigmaDevMode } from './figma-dev-mode'
 import { canvasStatusLabel } from './canvas-status-label'
@@ -185,6 +185,15 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
     const result = adjacentLayerFindResult(results, selectedIndex >= 0 ? results[selectedIndex] : null, direction)
     if (result) locateLayerFindResult(editor, result)
   }
+  const moveRef = useRef(move)
+  moveRef.current = move
+  const lastStepNonce = useRef(layerFindStepSnapshot().nonce)
+  useEffect(() => subscribeLayerFind(() => {
+    const step = layerFindStepSnapshot()
+    if (step.nonce === lastStepNonce.current) return
+    lastStepNonce.current = step.nonce
+    moveRef.current(step.direction)
+  }), [])
   function selectAllMatches() {
     if (!results.length || editor.state.busy || editor.interactionActive) return
     const pageId = results.some(result => result.pageId === s.page) ? s.page : results[0].pageId

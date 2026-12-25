@@ -1,6 +1,7 @@
 import type { EditorCommand } from './editor-commands'
 import { TOOL_COMMANDS } from './tool-registry'
 import { interfacePreference, isShortcutCombo, isSketchCommandBarCombo, shortcutOverridesForProfile, type FigmaKeyboardLayout, type ShortcutOverrides, type UiMode } from './interface-preference'
+import { usesArrowKeysToRotate, usesOldOutlineShortcuts } from './figma-preferences'
 import { EMPTY_SHORTCUT_OVERRIDES } from './shortcut-overrides'
 import { sketchBooleanCommands, sketchBooleanCommandIds } from './sketch-boolean-commands'
 import { pixelPreviewShortcut } from '../../design-desktop/src/shortcut-platform.mjs'
@@ -436,7 +437,7 @@ export function shortcutBindings(context: ShortcutContext, overridesOverride?: S
   const rawOverrides = overridesOverride ?? shortcutOverridesForProfile(preferences.shortcutOverrides, profile)
   const overrideSignature = Object.entries(rawOverrides).sort(([a], [b]) => a.localeCompare(b))
     .map(([command, combo]) => `${command}=${combo}`).join(',')
-  const cacheKey = `${commandBar}:${profile}:${platform}:${desktop}:${uiMode ?? ''}:${keyboardLayout}:${figmaDraw ? 'draw' : 'design'}:${figmaDev ? 'dev' : 'design'}:${layout.vectorEdit ? 'vector-edit' : 'design'}:${layout.figjam ? 'figjam' : 'design'}:${layout.profileExplicit ? 'explicit' : 'layout'}:${overridesOverride && overrideSignature ? 'raw' : 'safe'}:${overrideSignature}`
+  const cacheKey = `${commandBar}:${profile}:${platform}:${desktop}:${uiMode ?? ''}:${keyboardLayout}:${figmaDraw ? 'draw' : 'design'}:${figmaDev ? 'dev' : 'design'}:${layout.vectorEdit ? 'vector-edit' : 'design'}:${layout.figjam ? 'figjam' : 'design'}:${layout.profileExplicit ? 'explicit' : 'layout'}:${preferences.figmaOldShortcutsForOutlines ? 'old-outlines' : 'std-outlines'}:${preferences.figmaRotateLayersWithArrowKeys ? 'arrow-rot' : 'no-arrow-rot'}:${overridesOverride && overrideSignature ? 'raw' : 'safe'}:${overrideSignature}`
   const cached = bindingCache.get(cacheKey)
   if (cached) return cached
   // Validate a stored set only on the cache miss; repeated key dispatch keeps
@@ -466,11 +467,27 @@ export function shortcutBindings(context: ShortcutContext, overridesOverride?: S
   if (useSketchProfile) bindings.push({ command: 'toggle-ui', combo: 'Mod+.', physicalCode: 'Period' })
   if (useSketchProfile) {
     for (const command of ['set-tool-brush', 'set-tool-annotate', 'set-tool-vector-lasso']) tools.delete(command)
-  } else bindings.push(...figmaBindings, pixelPreviewBinding(platform), {
-    command: 'go-to-main-component',
-    combo: platform === 'mac' ? 'Mod+Ctrl+Alt+K' : 'Mod+Alt+Shift+K',
-    physicalCode: 'KeyK',
-  })
+  } else {
+    const prefs = interfacePreference.getSnapshot()
+    const oldOutlines = layout.uiMode !== 'sketch' && usesOldOutlineShortcuts({ uiMode: layout.uiMode ?? prefs.uiMode, figmaOldShortcutsForOutlines: prefs.figmaOldShortcutsForOutlines })
+    const filteredFigmaBindings = oldOutlines
+      ? [...figmaBindings.filter(b => !(b.command === 'toggle-outlines' && b.combo === 'Shift+O')),
+        { command: 'toggle-outlines' as const, combo: 'Ctrl+Shift+3', physicalCode: 'Digit3' }]
+      : figmaBindings
+    bindings.push(...filteredFigmaBindings, pixelPreviewBinding(platform), {
+      command: 'go-to-main-component',
+      combo: platform === 'mac' ? 'Mod+Ctrl+Alt+K' : 'Mod+Alt+Shift+K',
+      physicalCode: 'KeyK',
+    })
+    if (layout.uiMode !== 'sketch' && usesArrowKeysToRotate({ uiMode: layout.uiMode ?? prefs.uiMode, figmaRotateLayersWithArrowKeys: prefs.figmaRotateLayersWithArrowKeys })) {
+      bindings.push(
+        { command: 'rotate-layer-cw', combo: 'Mod+Alt+ArrowUp', physicalCode: 'ArrowUp', repeat: true },
+        { command: 'rotate-layer-ccw', combo: 'Mod+Alt+ArrowDown', physicalCode: 'ArrowDown', repeat: true },
+        { command: 'rotate-layer-cw-large', combo: 'Mod+Alt+Shift+ArrowUp', physicalCode: 'ArrowUp', repeat: true },
+        { command: 'rotate-layer-ccw-large', combo: 'Mod+Alt+Shift+ArrowDown', physicalCode: 'ArrowDown', repeat: true },
+      )
+    }
+  }
   if (profile === 'figma-like')
     bindings.push({ command: 'smooth-join', combo: 'Mod+Shift+J' })
   // Figma Design: B selects Code (the code-block tool). The same account's Draw mode still uses B for the brush.
@@ -734,6 +751,7 @@ export function shortcutBindings(context: ShortcutContext, overridesOverride?: S
       { command: 'boolean-exclude', combo: 'Alt+Shift+E', physicalCode: 'KeyE' },
       { command: 'open-quick-insert', combo: 'Shift+I' },
       { command: 'zoom-next-frame', combo: 'N' }, { command: 'zoom-previous-frame', combo: 'Shift+N' },
+      { command: 'zoom-previous-frame', combo: 'Home' }, { command: 'zoom-next-frame', combo: 'End' },
       { command: 'next-page', combo: 'PageDown' }, { command: 'previous-page', combo: 'PageUp' },
       // Mac desktop Figma: Shift+E toggles Design and Prototype outside vector
       // edit, and the eraser inside vector edit. The outlines view and
@@ -860,6 +878,8 @@ export function shortcutBindings(context: ShortcutContext, overridesOverride?: S
   if (profile === 'figma-like' && desktop) {
     bindings.push({ command: 'open-layer-find', combo: 'Mod+F' })
     bindings.push({ command: 'open-layer-find-replace', combo: 'Alt+Mod+F', physicalCode: 'KeyF' })
+    bindings.push({ command: 'find-next', combo: 'Mod+Shift+F', physicalCode: 'KeyF' })
+    bindings.push({ command: 'find-previous', combo: 'Mod+Shift+D', physicalCode: 'KeyD' })
   }
   if (profile === 'figma-like' && platform === 'mac' && !figmaDev) bindings.push({ command: 'set-tool-eyedropper', combo: 'Ctrl+C' })
   if (profile === 'figma-like' && !figmaDev) bindings.push({ command: 'set-tool-pencil', combo: 'Alt+P' })

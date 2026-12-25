@@ -293,7 +293,12 @@ export function isMultiEditVariantsActive(editor: Editor) {
   return status.available && status.active
 }
 
-export function clearMultiEditVariants(editor: Editor) {
+export function clearMultiEditVariants(editor: Editor, restoreOrigin = false) {
+  const stored = sessions.get(editor)
   sessions.delete(editor)
   framePlanCache.delete(editor)
+  if (!restoreOrigin || !stored || editor.interactionActive || editor.state.busy) return
+  if (stored.session !== editor.sessionGeneration || stored.documentId !== editor.state.doc.id || stored.pageId !== editor.state.page) return
+  const restored = stored.origin.filter(id => !!editor.state.doc.nodes[id])
+  if (restored.length) editor.select(restored)
 }

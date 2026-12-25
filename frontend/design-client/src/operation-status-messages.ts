@@ -12,7 +12,10 @@ export type OperationStatus =
   | { key: 'imageImportFailed' | 'designImportFailed' | 'saveFailedCanvasRetained' | 'kernelStartupFailed' | 'recoveryFailedAutosavePaused' | 'closeFailedDocumentRetained' | 'workspaceSwitchFailedDocumentRetained' | 'operationFailedCanvasRetained' | 'figExportFailed' | 'sketchExportFailed' | 'sketchExportReadyNotices' | 'detachTabWindowOpenFailed' | 'detachTabWindowFailed' | 'mergeWindowsFailed'; error: string }
   | { key: 'toolUnavailable' | 'unknownToolCommand'; commandId: string }
   | { key: 'emptyClipboard' | 'noCommentsToExport' }
-  | { key: 'codeCopied'; format: 'tailwind' | 'swiftui' | 'compose' | 'css' }
+  | { key: 'codeCopied'; format: 'tailwind' | 'swiftui' | 'compose' | 'css' | 'css-all' | 'animated-svg' }
+  | { key: 'animatedSvgUnavailable' }
+  | { key: 'outlineHiddenLayers' | 'outlineObjectBounds'; enabled: boolean }
+  | { key: 'figmaPreferenceToggled'; preference: string; labelEn: string; enabled: boolean }
   | { key: 'sketchLibrarySourceUnavailable' | 'sketchLibraryWorkspaceUnavailable' | 'sketchLibraryImported' | 'sketchLibraryUpdated' }
   | { key: 'sketchLibraryImportFailed' | 'sketchLibraryUninstallFailed'; error?: string }
   | { key: 'sketchPageDeleteConfirmationUnavailable' | 'sketchPageDeleteChanged' | 'sketchPageDependencyChanged' }
@@ -61,7 +64,11 @@ export function operationStatusText(raw: string, presentation: MessagePresentati
     case 'emptyClipboard': return 'The clipboard has no layers, images, or text to paste'
     case 'noCommentsToExport': return 'No comments to export'
     case 'prototypeNoFrames': return 'This page has no frames to preview'
-    case 'codeCopied': return `Copied ${status.format === 'tailwind' ? 'Tailwind CSS HTML' : status.format === 'swiftui' ? 'SwiftUI code' : status.format === 'css' ? 'CSS code' : 'Jetpack Compose code'}.`
+    case 'codeCopied': return `Copied ${status.format === 'tailwind' ? 'Tailwind CSS HTML' : status.format === 'swiftui' ? 'SwiftUI code' : status.format === 'css' ? 'CSS code' : status.format === 'css-all' ? 'CSS code (all layers)' : status.format === 'animated-svg' ? 'animated SVG' : 'Jetpack Compose code'}.`
+    case 'animatedSvgUnavailable': return 'No animation clip found for the selected layer.'
+    case 'outlineHiddenLayers': return status.enabled ? 'Outlines include hidden layers.' : 'Outlines exclude hidden layers.'
+    case 'outlineObjectBounds': return status.enabled ? 'Outlines include object bounds.' : 'Outlines exclude object bounds.'
+    case 'figmaPreferenceToggled': return `${status.labelEn || 'Preference'} ${status.enabled ? 'enabled' : 'disabled'}.`
     case 'sketchLibrarySourceUnavailable': return 'The library source file is not available. Relocate the .sketch file first.'
     case 'sketchLibraryWorkspaceUnavailable': return 'Editing a library requires the local desktop workspace.'
     case 'sketchLibraryImported': return 'Library imported'

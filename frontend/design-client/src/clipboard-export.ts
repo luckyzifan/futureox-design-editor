@@ -21,7 +21,44 @@ export function cancelClipboardAsset(editor: Editor) {
   owner.dispose()
 }
 
-export async function copySelectionAsset(editor: Editor, format: 'png'|'svg'|'css'|'html'|'tailwind'|'swiftui'|'compose', signal?: AbortSignal) {
+const ALL_LAYERS_CSS_MAX_NODES = 500
+
+function collectSubtreeNodeIds(doc: DesignDocument, roots: readonly string[]): string[] {
+  const seen = new Set<string>()
+  const out: string[] = []
+  const walk = (id: string) => {
+    if (out.length >= ALL_LAYERS_CSS_MAX_NODES || seen.has(id)) return
+    const item = doc.nodes[id]
+    if (!item || !item.visible) return
+    seen.add(id)
+    out.push(id)
+    for (const childId of item.children) walk(childId)
+  }
+  for (const id of roots) walk(id)
+  return out
+}
+
+function findAnimationClipForSelection(doc: DesignDocument, pageId: string, selection: readonly string[]) {
+  const clips = (doc.animations ?? []).filter(clip => clip.pageId === pageId)
+  if (!clips.length) return undefined
+  const subtree = new Set(collectSubtreeNodeIds(doc, selection))
+  return clips.find(clip => clip.tracks.some(track => subtree.has(track.nodeId))) ?? clips[0]
+}
+
+const ANIMATED_SVG_NOTICE = {
+  en: {
+    copied: 'Copied Animated SVG (SMIL).',
+    missing: 'No animation clip on this page to copy as Animated SVG.',
+    cssAll: (count: number) => `Copied CSS for ${count} layer${count === 1 ? '' : 's'}.`,
+  },
+  'zh-CN': {
+    copied: '已复制动态 SVG（SMIL）。',
+    missing: '当前页面没有可复制为动态 SVG 的动效片段。',
+    cssAll: (count: number) => `已复制全部 ${count} 个图层的 CSS。`,
+  },
+} as const
+
+export async function copySelectionAsset(editor: Editor, format: 'png'|'svg'|'css'|'css-all'|'animated-svg'|'html'|'tailwind'|'swiftui'|'compose', signal?: AbortSignal) {
   if (signal?.aborted) return
   if (!commitExportEdits(editor)) return
   if (!editor.state.selection.length) throw new Error('请选择要复制的图层')
@@ -62,21 +99,73 @@ export async function copySelectionAsset(editor: Editor, format: 'png'|'svg'|'cs
       }
       return
     }
-    if (format === 'css') {
+    if (format === 'css' || format === 'css-all') {
       const current = () => request.isCurrent() && interfacePreference.getSnapshot().uiMode === uiMode
       if (!current()) return
-      const {text,warnings} = sketchCssAttributes(request.document,request.page,[...request.selection],{ includeLayoutDimensions: uiMode === 'figma' })
+      const targetIds = format === 'css-all'
+        ? collectSubtreeNodeIds(request.document, request.selection)
+        : [...request.selection]
+      let text: string
+      let warnings: readonly { code: string }[] = []
+      if (format === 'css-all') {
+        const ids = targetIds.length ? targetIds : [...request.selection]
+        const parts: string[] = []
+        for (const id of ids) {
+          const single = sketchCssAttributes(request.document, request.page, [id], { includeLayoutDimensions: true })
+          if (single.text.trim()) parts.push(single.text.trim())
+        }
+        text = parts.join('\n\n')
+      } else {
+        const single = sketchCssAttributes(
+          request.document,
+          request.page,
+          targetIds.length ? targetIds : [...request.selection],
+          { includeLayoutDimensions: uiMode === 'figma' },
+        )
+        text = single.text
+        warnings = single.warnings
+      }
       assertClipboardSize(text)
       if (!current()) return
       const native = desktopBridge()?.clipboard
       if (native) {
-        const result = await native.write({text})
+        const result = await native.write({ text })
         if (result.status !== 'ok') throw Error(en ? 'The clipboard is unavailable.' : '无法写入系统剪贴板。')
       } else {
         if (!navigator.clipboard?.writeText) throw Error(en ? 'The clipboard is unavailable.' : '无法写入系统剪贴板。')
         await navigator.clipboard.writeText(text)
       }
-      if (current()) editor.notify(cssCopyNotice(warnings.map(w=>w.code),en))
+      if (current()) {
+        if (format === 'css-all') {
+          editor.notify(ANIMATED_SVG_NOTICE[locale].cssAll(targetIds.length || request.selection.length), { key: 'codeCopied', format: 'css-all' })
+        } else {
+          editor.notify(cssCopyNotice(warnings.map(w => w.code), en), { key: 'codeCopied', format: 'css' })
+        }
+      }
+      return
+    }
+    if (format === 'animated-svg') {
+      const current = () => request.isCurrent()
+      if (!current()) return
+      const clip = findAnimationClipForSelection(request.document, request.page, request.selection)
+      if (!clip) {
+        editor.notify(ANIMATED_SVG_NOTICE[locale].missing, { key: 'animatedSvgUnavailable' })
+        return
+      }
+      const { exportAnimationSvgSmil } = await import('./animation-export')
+      if (!current()) return
+      const svg = exportAnimationSvgSmil(request.document, clip).svg
+      assertClipboardSize(svg)
+      if (!current()) return
+      const native = desktopBridge()?.clipboard
+      if (native) {
+        const result = await native.write({ svg, text: svg })
+        if (result.status !== 'ok') throw Error(en ? 'The clipboard is unavailable.' : '无法写入系统剪贴板。')
+      } else {
+        if (!navigator.clipboard?.writeText) throw Error(en ? 'The clipboard is unavailable.' : '无法写入系统剪贴板。')
+        await navigator.clipboard.writeText(svg)
+      }
+      if (current()) editor.notify(ANIMATED_SVG_NOTICE[locale].copied, { key: 'codeCopied', format: 'animated-svg' })
       return
     }
     if (format === 'tailwind' || format === 'swiftui' || format === 'compose') {

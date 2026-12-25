@@ -61,6 +61,8 @@ export type CanvasOverlayInputs = {
   /** Displayed scene entries used only to keep the size chip off canvas text. */
   nearbyText?: (box: Bounds) => readonly Bounds[]
   sceneEntries?: readonly SceneEntry[]
+  /** Figma Preferences: Show dimensions on objects. Defaults to true. */
+  showDimensions?: boolean
 }
 
 /** One command producer for Canvas and capture-ownership tests. Geometry is
@@ -185,7 +187,7 @@ export function canvasOverlayCommands(input: CanvasOverlayInputs, measuredMember
   const restingSketchBox = uiMode === 'sketch' && !input.activeGesture && input.tool === 'select' &&
     (single?.kind === 'rectangle' || single?.kind === 'frame' || single?.kind === 'section') && !single.instance && !single.instanceOrigin && !single.component && !single.mask
   const sketchGestureHidesSize = uiMode === 'sketch' && (input.gestureKind === 'move' || input.gestureKind === 'rotate')
-  const rawSizeText = showSelection ? selectionSizeLabel(sizeLocal, selectionBox, sizeBasis) : ''
+  const rawSizeText = showSelection && input.showDimensions !== false ? selectionSizeLabel(sizeLocal, selectionBox, sizeBasis) : ''
   const sizeText = restingSketchBox || sketchGestureHidesSize ? '' : rawSizeText
   const sizePill = sizeText
     ? (() => {

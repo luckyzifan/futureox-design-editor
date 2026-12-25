@@ -4853,7 +4853,7 @@ export class Editor {
       if (this.state.busy || this.interactionActive || !commitPendingEdits(this) || !this.settleOwnedPropertyPreview('edit')) return
       if (this.state.busy || this.interactionActive || !this.state.selection.length) return
       const base = this.state.doc, session = this.sessionGeneration, revision = this.state.version
-      const { uiMode, locale } = interfacePreference.getSnapshot()
+      const prefsSnapshot = interfacePreference.getSnapshot(); const { uiMode, locale } = prefsSnapshot
       const sketch = uiMode === 'sketch'
       const duplicatePreference = sketchLayerPreference.getSnapshot()
       const activeRepeat = this.duplicationRepeat()
@@ -4862,7 +4862,7 @@ export class Editor {
         sketch && duplicatePreference.duplicateOffset && !hasRepeat ? { kind: 'world-offset', x: 10, y: 10 } : { kind: 'default' },
         { fresh: true, singleStep: true, mutable: false, repeat: activeRepeat,
           canvas: duplicationCanvas(uiMode), copySuffix: locale === 'en' ? ' Copy' : '备份',
-          renameCopies: !sketch || duplicatePreference.renameDuplicates, sketchOffset: sketch && duplicatePreference.duplicateOffset })
+          renameCopies: sketch ? duplicatePreference.renameDuplicates : prefsSnapshot.figmaRenameDuplicatedLayers, sketchOffset: sketch && duplicatePreference.duplicateOffset })
       const parents = this.parentMap(base)
       const selected: string[] = []
       let reference = new Map<string, Matrix>()
