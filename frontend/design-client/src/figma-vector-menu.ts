@@ -1,3 +1,4 @@
+import { clearReplacedVectorBindings } from './vector-geometry-bindings'
 import type { Editor } from './engine'
 import { interfacePreference } from './interface-preference'
 import { edgePoints, multiply, segmentDistance, strokeWalks, translate, vertexIndex } from './geometry'
@@ -259,6 +260,7 @@ export function replaceVectorPaths(editor: Editor, node: DesignNode, paths: Netw
     clone.network = shiftNetwork(path, bounds.x, bounds.y)
     clone.width = bounds.width
     clone.height = bounds.height
+    clearReplacedVectorBindings(clone, { extent: true })
     clone.transform = multiply(node.transform, translate(bounds.x, bounds.y))
     return clone
   })
@@ -835,6 +837,7 @@ function simplifyNetwork(network: Network, tolerance: number): boolean {
 }
 
 function clearPrimitiveShapeProperties(node: DesignNode) {
+  clearReplacedVectorBindings(node, { primitive: true })
   node.kind = 'vector'
   node.radii = [0, 0, 0, 0]
   node.smoothing = 0
@@ -871,6 +874,7 @@ export function previewFigmaVectorOperation(target: FigmaVectorOperationTarget, 
   next.vectorGeometry = geometry
   next.width = bounds.width
   next.height = bounds.height
+  clearReplacedVectorBindings(next, { extent: true })
   next.transform = multiply(source.transform, translate(bounds.x, bounds.y))
   return next
 }
