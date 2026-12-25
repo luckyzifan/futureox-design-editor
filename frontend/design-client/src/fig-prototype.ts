@@ -619,7 +619,20 @@ function playableAction(
   if (connection === 'CONDITIONAL') return playableConditional(action, ctx, depth, budget)
   if (connection === 'UPDATE_MEDIA_RUNTIME') return playableMediaRuntime(action, ctx)
   if (connection === 'OBJECT_ANIMATION' || connection === 'UPDATE_ANIMATION_TIMELINE_STATE') {
-    return { reason: '时间轴动画动作暂不支持' }
+    const clipId = stringOf(action.clipId) ?? stringOf(action.animationClipId) ?? stringOf(action.timelineId) ?? stringOf(action.animationId)
+    if (!clipId || clipId.length > 128 || !ctx.doc.animations?.some(clip => clip.id === clipId)) {
+      return { reason: '时间轴动画动作引用缺失或未知 Clip' }
+    }
+    const state = stringOf(action.animationAction) ?? stringOf(action.timelineState) ?? stringOf(action.state) ?? 'PLAY'
+    const kind = state === 'PLAY' || state === 'play' || state === 'PLAY_ANIMATION' || state === 'play-animation'
+      ? 'play-animation'
+      : state === 'PAUSE' || state === 'pause' || state === 'PAUSE_ANIMATION' || state === 'pause-animation'
+        ? 'pause-animation'
+        : state === 'STOP' || state === 'stop' || state === 'RESET' || state === 'STOP_ANIMATION' || state === 'stop-animation'
+          ? 'stop-animation'
+          : undefined
+    if (!kind) return { reason: '不支持的时间轴动画状态' }
+    return { action: { kind, clipId } }
   }
   if (connection !== 'INTERNAL_NODE' && connection !== 'NONE') {
     return { reason: `不支持的连接类型 ${connection}` }

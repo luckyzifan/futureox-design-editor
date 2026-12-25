@@ -222,8 +222,6 @@ fn issue_4404_relaxed_copy_downgrades_imported_fig_features_with_notes() {
     let (bytes, discarded) =
         fig::export_fig_relaxed(&doc, None).expect("compatibility copy must succeed");
     for expected in [
-        "discarded-text-path",
-        "discarded-vector-brush",
         "discarded-repeat",
         "discarded-connector",
         "discarded-whiteboard",
@@ -234,6 +232,10 @@ fn issue_4404_relaxed_copy_downgrades_imported_fig_features_with_notes() {
             "missing {expected}: {discarded:?}"
         );
     }
+    assert!(
+        !discarded.contains("discarded-text-path") && !discarded.contains("discarded-vector-brush"),
+        "native write-back accepts authored path text and vector brushes: {discarded:?}"
+    );
     assert_eq!(
         serde_json::to_value(&doc).unwrap(),
         before,
@@ -262,7 +264,10 @@ fn issue_4404_relaxed_copy_downgrades_imported_fig_features_with_notes() {
         )),
         Some(("top-left", 0., Some(true))),
     );
-    assert!(reopened_by_name("Path label").text_path.is_none());
+    let path_label = reopened_by_name("Path label").text_path.as_ref().expect("path text preserved");
+    assert_eq!(path_label.normal, 0.);
+    let brush = reopened_by_name("Brush").vector_brush.as_ref().expect("vector brush preserved");
+    assert_eq!(brush.mode, "scatter");
     assert!(reopened_by_name("Repeated").repeat.is_none());
     assert!(
         reopened

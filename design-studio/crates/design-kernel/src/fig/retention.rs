@@ -66,6 +66,7 @@ pub(crate) struct FigRetention {
     pub variable_collections: RetainedVariableCollections,
     pub local_auto_line_heights: BTreeMap<String, f64>,
     node_properties: BTreeMap<String, RetainedNodeProperties>,
+    pub animations: Vec<crate::animation::Clip>,
 }
 
 fn retained_identifier(value: &str) -> bool {
@@ -1235,7 +1236,6 @@ fn parse_local_auto_line_heights(meta: &Value) -> BTreeMap<String, f64> {
         .collect()
 }
 
-
 fn parse_size_mode(value: &Value) -> Option<crate::layout::SizeMode> {
     Some(match value.as_str()? {
         "fixed" => crate::layout::SizeMode::Fixed,
@@ -1379,6 +1379,82 @@ fn parse_node_properties(meta: &Value) -> BTreeMap<String, RetainedNodePropertie
     out
 }
 
+fn parse_animation_node_key(value: &str) -> Option<String> {
+    if value.len() > 48 {
+        return None;
+    }
+    let (session, local) = value.split_once(':')?;
+    let session = session.parse::<u32>().ok()?;
+    let local = local.parse::<u32>().ok()?;
+    Some(format!("fig-{session}-{local}"))
+}
+
+fn remap_animation_guids(value: &mut Value) -> bool {
+    match value {
+        Value::Array(items) => items.iter_mut().all(remap_animation_guids),
+        Value::Object(_) => {
+            for field in ["pageId", "nodeId", "sourceNodeId"] {
+                if value.get(field).is_none() {
+                    continue;
+                }
+                let Some(mapped) = value
+                    .get(field)
+                    .and_then(Value::as_str)
+                    .and_then(parse_animation_node_key)
+                else {
+                    return false;
+                };
+                let Some(object) = value.as_object_mut() else {
+                    return false;
+                };
+                object.insert(field.to_owned(), Value::String(mapped));
+            }
+            let Some(object) = value.as_object_mut() else {
+                return true;
+            };
+            object.values_mut().all(remap_animation_guids)
+        }
+        _ => true,
+    }
+}
+
+fn parse_animations(meta: &Value) -> Vec<crate::animation::Clip> {
+    if meta.get("generator").and_then(Value::as_str) != Some("futureox-design") {
+        return Vec::new();
+    }
+    let Some(root) = meta.get("futureox_animations").and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    if root.get("version").and_then(Value::as_u64) != Some(1) {
+        return Vec::new();
+    }
+    let Some(entries) = root.get("clips").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut clips = Vec::new();
+    let mut ids = BTreeSet::new();
+    let mut total_keyframes = 0usize;
+    for entry in entries.iter().take(64) {
+        let mut value = entry.clone();
+        if !value.is_object() || !remap_animation_guids(&mut value) {
+            continue;
+        }
+        let Ok(clip) = serde_json::from_value::<crate::animation::Clip>(value) else {
+            continue;
+        };
+        if clip.id.is_empty() || clip.id.len() > 128 || !ids.insert(clip.id.clone()) {
+            continue;
+        }
+        let frames: usize = clip.tracks.iter().map(|track| track.keyframes.len()).sum();
+        if total_keyframes + frames > 16384 {
+            break;
+        }
+        total_keyframes += frames;
+        clips.push(clip);
+    }
+    clips
+}
+
 pub(crate) fn parse_fig_retention(meta: &Value) -> FigRetention {
     FigRetention {
         line_box_baselines: retained_line_box_baselines(meta),
@@ -1390,6 +1466,7 @@ pub(crate) fn parse_fig_retention(meta: &Value) -> FigRetention {
         variable_collections: parse_variable_collections(meta),
         local_auto_line_heights: parse_local_auto_line_heights(meta),
         node_properties: parse_node_properties(meta),
+        animations: parse_animations(meta),
     }
 }
 

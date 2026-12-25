@@ -39,6 +39,10 @@ import { DevCodeConnectEntry } from './CodeConnectPanel'
 import { DEV_COLOR_FORMAT_OPTIONS, formatDevColor, readDevColorFormat, writeDevColorFormat, type DevColorFormat } from './dev-color-formats'
 import { DevComponentSources, DevSharedStyles } from './dev-sources'
 import { resolveDocumentFontFamily } from './font-family-resolution'
+import { ANIMATION_PROPERTY_CHANNELS, semanticTrackKeyframes, type AnimationPropertyChannel, type AnimationTrack, type Easing } from './animation'
+import { exportAnimationCss, exportAnimationLottieJson, exportAnimationSvgSmil } from './animation-export'
+import { isMotionVariable, variableValue } from './design-system'
+import type { PrototypeAction } from './prototype'
 
 const DEV_INSPECTOR_NUMBER_OPTIONS: Intl.NumberFormatOptions = Object.freeze({ maximumFractionDigits: 3 })
 
@@ -661,6 +665,181 @@ function DevAnnotationsSection({ editor, document, page, selection, locale, unit
   </section>
 }
 
+const DEV_MOTION_CHANNEL_LABELS: Record<AnimationPropertyChannel, readonly [string, string]> = {
+  position: ['位置', 'Position'],
+  size: ['尺寸', 'Size'],
+  rotation: ['旋转', 'Rotation'],
+  opacity: ['不透明度', 'Opacity'],
+  radii: ['圆角', 'Corner radius'],
+  fills: ['填充', 'Fills'],
+  strokes: ['描边', 'Strokes'],
+  effects: ['效果', 'Effects'],
+}
+
+function devEasingText(easing: Easing, format: (value: number) => string): string {
+  if (easing.kind === 'named') return easing.name
+  if (easing.kind === 'cubic') {
+    return `cubic-bezier(${format(easing.x1)}, ${format(easing.y1)}, ${format(easing.x2)}, ${format(easing.y2)})`
+  }
+  if (easing.kind === 'spring') {
+    return `spring(mass ${format(easing.mass)}, stiffness ${format(easing.stiffness)}, damping ${format(easing.damping)})`
+  }
+  return easing.kind
+}
+
+function prototypeMotionVariableIds(document: DesignDocument, selection: readonly string[]): Set<string> {
+  const found = new Set<string>()
+  const visit = (actions: readonly PrototypeAction[] | undefined) => {
+    for (const action of actions ?? []) {
+      if (action.transitionDurationVar) found.add(action.transitionDurationVar)
+      if (action.transitionEasingVar) found.add(action.transitionEasingVar)
+      visit(action.thenActions)
+      visit(action.elseActions)
+    }
+  }
+  const interactions = document.prototype?.interactions
+  if (!interactions) return found
+  for (const id of selection) {
+    for (const interaction of interactions[id] ?? []) {
+      visit(interaction.actions)
+      visit(interaction.endActions)
+    }
+  }
+  return found
+}
+
+function DevMotionSection({ document, page, selection, en, locale, onCopy }: {
+  document: DesignDocument; page: string; selection: string[]; en: boolean; locale: string
+  onCopy: (text: string, label: string) => Promise<void>
+}) {
+  const format = (value: number) => getNumberFormat(locale, DEV_INSPECTOR_NUMBER_OPTIONS).format(value)
+  const formatMs = (value: number) => `${Number.isInteger(value) ? value : format(value)} ms`
+  const layers = selection.map(id => document.nodes[id]).filter((layer): layer is DesignNode => Boolean(layer))
+  const entries = layers.flatMap(layer => (document.animations ?? []).flatMap(clip => {
+    const track = clip.tracks.find(candidate => candidate.nodeId === layer.id)
+    const motion = clip.motion?.pathTrims?.some(item => item.nodeId === layer.id) ||
+      clip.motion?.textAnimations?.some(item => item.nodeId === layer.id)
+    return track || motion ? [{ layer, clip, track }] : []
+  }))
+  if (!entries.length) return null
+  const system = document.designSystem
+  const boundIds = prototypeMotionVariableIds(document, selection)
+  const pageModes = document.pages.find(item => item.id === page)?.variableModes ?? {}
+  const mod = { ...(system?.activeModes ?? {}), ...pageModes }
+  const motionVariables = system
+    ? Object.entries(system.variables).filter(([, variable]) => isMotionVariable(variable.kind))
+    : []
+  const resolveVariable = (id: string) => {
+    if (!system) return ''
+    try {
+      const value = variableValue(system, id, mod)
+      const variable = system.variables[id]
+      if (variable?.kind === 'timing' && typeof value === 'number') return formatMs(value)
+      return String(value)
+    } catch {
+      return en ? 'Unavailable' : '不可用'
+    }
+  }
+  const repeatLabels: Record<string, readonly [string, string]> = {
+    once: ['播放一次', 'Once'],
+    loop: ['循环', 'Loop'],
+    alternate: ['往返', 'Alternate'],
+  }
+  const renderKeyframes = (track: AnimationTrack) => {
+    const keyframes = semanticTrackKeyframes(track)
+    const shown = keyframes.slice(0, 32)
+    return <div className="dev-motion-keyframes" data-testid="dev-motion-keyframes">
+      {shown.map((keyframe, index) => {
+        const easing = devEasingText(keyframe.easing, format)
+        return <div key={`${keyframe.timeMs}:${index}`} className="dev-motion-keyframe" data-testid="dev-motion-keyframe"
+          data-time-ms={keyframe.timeMs} data-easing={easing}>
+          <span>{formatMs(keyframe.timeMs)}</span>
+          <span>{easing}</span>
+        </div>
+      })}
+      {keyframes.length > shown.length && <div className="muted">+{keyframes.length - shown.length} {en ? 'more keyframes' : '个关键帧'}</div>}
+      {track.properties && ANIMATION_PROPERTY_CHANNELS.flatMap(channel => {
+        const keys = track.properties?.[channel]
+        if (!keys?.length) return []
+        const limited = keys.slice(0, 16)
+        return [<div key={`channel:${channel}`} className="dev-motion-channel" data-testid="dev-motion-property-channel"
+          data-channel={channel}>
+          <strong>{DEV_MOTION_CHANNEL_LABELS[channel][en ? 1 : 0]}</strong>
+          {limited.map((key, index) => {
+            const easing = devEasingText(key.easing, format)
+            return <div key={`${key.timeMs}:${index}`} className="dev-motion-keyframe" data-testid="dev-motion-keyframe"
+              data-channel={channel} data-time-ms={key.timeMs} data-easing={easing}>
+              <span>{formatMs(key.timeMs)}</span>
+              <span>{easing}</span>
+            </div>
+          })}
+          {keys.length > limited.length && <div className="muted">+{keys.length - limited.length} {en ? 'more' : '项'}</div>}
+        </div>]
+      })}
+    </div>
+  }
+  return <section aria-label={en ? 'Motion' : '动效'} data-testid="dev-motion" className="dev-motion">
+    <h3>{en ? 'Motion' : '动效'}</h3>
+    {motionVariables.length > 0 && <div className="dev-motion-variables" data-testid="dev-motion-variables">
+      <h4>{en ? 'Motion variables' : '动效变量'}</h4>
+      <dl>
+        {motionVariables.map(([id, variable]) => {
+          const bound = boundIds.has(id)
+          return <div key={id} className="dev-property-row" data-testid="dev-motion-variable"
+            data-variable-id={id} data-variable-kind={variable.kind} data-bound={bound || undefined}>
+            <dt>{variable.name}</dt>
+            <dd>{resolveVariable(id)}{bound ? (en ? ' · Bound' : ' · 已绑定') : ''}</dd>
+          </div>
+        })}
+      </dl>
+    </div>}
+    {entries.map(({ layer, clip, track }) => {
+      const keyframes = track ? semanticTrackKeyframes(track) : []
+      const easings = [...new Set(keyframes.map(keyframe => devEasingText(keyframe.easing, format)))]
+      const clipId = `${layer.id}:${clip.id}`
+      return <div key={clipId} className="dev-motion-clip" data-testid="dev-motion-clip"
+        data-clip-id={clip.id} data-layer-id={layer.id}>
+        <h4>{clip.name || clip.id}</h4>
+        <dl>
+          <div className="dev-property-row" data-testid="dev-motion-row" data-property="clip">
+            <dt>{en ? 'Clip' : '所属 Clip'}</dt><dd>{clip.name || clip.id}</dd>
+          </div>
+          <div className="dev-property-row" data-testid="dev-motion-row" data-property="duration">
+            <dt>{en ? 'Duration' : '时长'}</dt><dd>{formatMs(clip.durationMs)}</dd>
+          </div>
+          {clip.delayMs > 0 && <div className="dev-property-row" data-testid="dev-motion-row" data-property="delay">
+            <dt>{en ? 'Delay' : '延迟'}</dt><dd>{formatMs(clip.delayMs)}</dd>
+          </div>}
+          <div className="dev-property-row" data-testid="dev-motion-row" data-property="repeat">
+            <dt>{en ? 'Repeat' : '重复'}</dt><dd>{repeatLabels[clip.repeat]?.[en ? 1 : 0] ?? clip.repeat}</dd>
+          </div>
+          {easings.length > 0 && <div className="dev-property-row" data-testid="dev-motion-row" data-property="easing">
+            <dt>{en ? 'Easing' : '缓动'}</dt><dd>{easings.join(' / ')}</dd>
+          </div>}
+          {track && <div className="dev-property-row" data-testid="dev-motion-row" data-property="keyframes">
+            <dt>{en ? 'Keyframes' : '关键帧'}</dt><dd>{keyframes.length}</dd>
+          </div>}
+        </dl>
+        {track && <div data-testid="dev-motion-track" data-node-id={layer.id}>{renderKeyframes(track)}</div>}
+        <div className="dev-motion-actions">
+          <button type="button" data-testid="dev-motion-copy-css"
+            onClick={() => void onCopy(exportAnimationCss(document, clip).css, 'CSS @keyframes')}>
+            {en ? 'Copy CSS @keyframes' : '复制 CSS @keyframes'}
+          </button>
+          <button type="button" data-testid="dev-motion-copy-lottie"
+            onClick={() => void onCopy(exportAnimationLottieJson(document, clip).json, 'Lottie JSON')}>
+            {en ? 'Copy Lottie JSON' : '复制 Lottie JSON'}
+          </button>
+          <button type="button" data-testid="dev-motion-copy-smil"
+            onClick={() => void onCopy(exportAnimationSvgSmil(document, clip).svg, 'Animated SVG')}>
+            {en ? 'Copy Animated SVG' : '复制 Animated SVG'}
+          </button>
+        </div>
+      </div>
+    })}
+  </section>
+}
+
 /** Bounded selection-scoped code preview shown in Figma Dev Mode. The
  * workspace clipboard is a host capability: design-app:// windows deny the
  * browser clipboard API, so the desktop bridge is tried first and the web
@@ -1218,6 +1397,7 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
       </dl>
       <DevComponentSources editor={editor} document={document} node={layer} parents={parents} en={en} onCopy={copyPlain} />
       <DevSharedStyles document={document} node={layer} en={en} onCopy={copyPlain} />
+      <DevMotionSection document={document} page={page} selection={[layer.id]} en={en} locale={locale} onCopy={copyPlain} />
     </section>)}
     <DevAnnotationsSection key="dev-annotations" editor={editor} document={document} page={page} selection={selection} locale={locale} unit={devUnit} unitsFor={unitsFor} />
     <section aria-label={en ? 'Code' : '代码'}>

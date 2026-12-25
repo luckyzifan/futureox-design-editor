@@ -475,16 +475,7 @@ fn discard_proprietary_features(
                 record_sketch_discard(discarded, affected, &pages, &node_id, &node_name, "discarded-component-set-placement", "componentSet");
             }
         }
-<<<<<<< HEAD
-=======
-        if let Some(instance) = node.instance.as_mut() {
-            if !instance.slot_contents.is_empty() {
-                instance.slot_contents.clear();
-                record_sketch_discard(discarded, affected, &pages, &node_id, &node_name, "discarded-component-slots", "instance.slotContents");
-            }
-        }
         let mut local = BTreeSet::new();
->>>>>>> refs/remotes/origin/pr-6443
         for paint in &mut node.fills {
             soften_paint(paint, settings, target, &mut local);
         }

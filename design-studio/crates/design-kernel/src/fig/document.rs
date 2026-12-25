@@ -2758,6 +2758,19 @@ pub(super) fn raise_schema(doc: &Document, version: &mut u32) {
     }) {
         spatial_band = spatial_band.max(24);
     }
+    if doc.animations.iter().any(|clip| clip.motion.is_some()) {
+        *version = (*version).max(crate::animation::MOTION_TRACKS_SCHEMA);
+    }
+    if doc.animations.iter().any(|clip| {
+        clip.tracks.iter().any(|track| {
+            track
+                .keyframes
+                .iter()
+                .any(|key| key.value.layout_gap.is_some())
+        })
+    }) {
+        *version = (*version).max(37);
+    }
     if spatial_band != 0 {
         *version = (*version).max(spatial_band);
     }

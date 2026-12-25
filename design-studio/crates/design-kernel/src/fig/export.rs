@@ -3393,48 +3393,7 @@ impl<'a> FigExporter<'a> {
         }
         // Fills & Strokes
         if source_vector_brush && let Some(brush) = n.vector_brush.as_deref() {
-            let brush_gid = self.ensure_brush_master(brush)?;
-            m.insert("fillPaints".into(), Value::Array(Vec::new()));
-            let stroke_paint = n
-                .fills
-                .first()
-                .or_else(|| n.strokes.first().map(|s| &s.paint));
-            if let Some(paint) = stroke_paint {
-                let mut sp = self.encode_paint(paint, None, Some(&n.id), "fills")?;
-                if let Some(obj) = sp.as_object_mut() {
-                    obj.insert("visible".into(), json!(true));
-                }
-                m.insert("strokePaints".into(), Value::Array(vec![sp]));
-            }
-            m.insert("strokeWeight".into(), json!(brush.width.max(0.001)));
-            m.insert("strokeAlign".into(), json!("CENTER"));
-            m.insert("strokeCap".into(), json!("NONE"));
-            m.insert("strokeJoin".into(), json!("ROUND"));
-            m.insert("strokeBrushGuid".into(), guid_json(brush_gid));
-            m.insert("strokeSeed".into(), json!(brush.seed as u64));
-            if brush.mode == "stretch" {
-                let orient = if brush.direction.as_deref() == Some("backward") {
-                    "REVERSE"
-                } else {
-                    "FORWARD"
-                };
-                m.insert(
-                    "stretchStrokeSettings".into(),
-                    json!({ "orientation": orient }),
-                );
-            } else {
-                let width = brush.width.max(0.001);
-                m.insert(
-                    "scatterStrokeSettings".into(),
-                    json!({
-                        "gap": (brush.spacing / width).max(0.001),
-                        "wiggle": (brush.scatter / width).max(0.0),
-                        "angularJitter": brush.rotation_variance.to_degrees(),
-                        "rotation": brush.rotation.to_degrees(),
-                        "sizeJitter": brush.scale_variance.clamp(0.0, 0.99),
-                    }),
-                );
-            }
+            self.encode_vector_brush_fields(n, brush, &mut m)?;
         } else {
             self.encode_fill_fields(n, &mut m)?;
             if !n.strokes.is_empty() || n.dynamic_stroke.is_some() {
@@ -6442,14 +6401,11 @@ use override_path::{instance_override_swaps, resolve_override_template_cached};
 mod source_metadata;
 use source_metadata::{has_fig_node_binding, has_fig_node_untranslated, is_fig_source_doc};
 
-pub(super) fn is_fig_source_vector_brush(doc: &Document, node: &Node) -> bool {
-    node.vector_brush.is_some()
-        && node.network.is_some()
-        && is_fig_source_doc(doc)
-        && (has_fig_node_binding(doc, node, "figSourceBrush")
-            || has_fig_node_untranslated(doc, node, "strokeBrushGuid="))
+pub(super) fn is_fig_source_vector_brush(_doc: &Document, node: &Node) -> bool {
+    draw_features::vector_brush_exportable(node)
 }
 
+mod draw_features;
 mod repeat_modifier;
 mod transform_repeat;
 use repeat_modifier::encode_repeat_modifier;

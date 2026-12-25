@@ -207,6 +207,10 @@ name = "fig_extended_collection_retention_1224"
 path = "tests/fig_extended_collection_retention_1224.rs"
 
 [[test]]
+name = "fig_issues_5860"
+path = "tests/fig_issues_5860.rs"
+
+[[test]]
 name = "figma_partial_gradient"
 path = "tests/figma_partial_gradient.rs"
 

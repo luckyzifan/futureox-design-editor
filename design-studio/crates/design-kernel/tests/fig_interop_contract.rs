@@ -2564,7 +2564,7 @@ fn vertical_and_diagonal_lines_keep_their_authored_endpoints_through_fig_export(
 }
 
 #[test]
-fn path_text_fails_closed_instead_of_silently_dropping_the_binding() {
+fn authored_path_text_roundtrips_in_fig_and_nonzero_normal_stays_fail_closed() {
     let doc: Document = serde_json::from_value(json!({
         "schemaVersion": 10, "id": "d", "name": "Path text",
         "pages": [{"id": "p", "name": "Page", "background": "#ffffff", "children": ["label"]}],
@@ -2575,8 +2575,23 @@ fn path_text_fails_closed_instead_of_silently_dropping_the_binding() {
                 "offset": 0, "normal": 0, "reverse": false}}}
     })).unwrap();
     doc.validate().unwrap();
-    let error = fig::export_fig(&doc).unwrap_err().to_string();
+    let bytes = fig::export_fig(&doc).expect("authored path text writes TEXT_PATH");
+    let reopened = fig::import_fig_native(&bytes).expect("reopen path text");
+    reopened.validate().unwrap();
+    let label = reopened.nodes.values().find(|node| node.name == "On a path").unwrap();
+    let path = label.text_path.as_ref().expect("textPath preserved");
+    assert_eq!(path.normal, 0.);
+    assert_eq!(path.reverse, false);
+
+    let mut offset: Document = serde_json::from_value(serde_json::to_value(&doc).unwrap()).unwrap();
+    if let Some(path) = offset.nodes.get_mut("label").and_then(|node| node.text_path.as_deref_mut()) {
+        path.normal = 4.0;
+    }
+    offset.validate().unwrap();
+    let error = fig::export_fig(&offset).unwrap_err().to_string();
     assert!(error.contains("path text"), "{error}");
+    let (_bytes, discarded) = fig::export_fig_relaxed(&offset, None).unwrap();
+    assert!(discarded.contains("discarded-text-path"), "{discarded:?}");
 }
 
 #[test]
