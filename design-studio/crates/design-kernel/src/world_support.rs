@@ -14,6 +14,7 @@ mod root_index;
 pub(crate) use root_index::RootIndex;
 
 const LIMIT: usize = 64 * 1024 * 1024;
+pub(crate) const DEFAULT_SPATIAL_BUDGET: usize = LIMIT;
 #[derive(Clone, Copy, Debug)]
 enum Bounds {
     Unknown,
