@@ -138,7 +138,18 @@ function mirrorGridLayout(node: DesignNode, axis: FlipAxis, doc?: DesignDocument
     if (layout.gridColumns && layout.gridColumns.length > 1) layout.gridColumns = [...layout.gridColumns].reverse()
     layout.justify = swapStartEnd(layout.justify) as typeof layout.justify
   } else {
-    if (layout.gridRows && layout.gridRows.length > 1) layout.gridRows = [...layout.gridRows].reverse()
+    if (layout.gridRows?.length) {
+      // Explicit tracks are a prefix. Materialize the implicit rows when
+      // representable before reflecting, so the existing fixed tracks follow
+      // the mirrored children. Keep the kernel's explicit-track limit intact.
+      const tracks = layout.gridRows
+      if (rows <= 64) {
+        const implicit = () => layout.fillRows ? { mode: 'flex' as const, value: 1 } : { mode: 'hug' as const }
+        layout.gridRows = Array.from({ length: rows }, (_, index) => tracks[index] ?? implicit()).reverse()
+      } else if (tracks.length > 1) {
+        layout.gridRows = [...tracks].reverse()
+      }
+    }
     layout.align = swapStartEnd(layout.align) as typeof layout.align
   }
   if (doc) {
