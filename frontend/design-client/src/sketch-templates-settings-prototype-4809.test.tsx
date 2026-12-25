@@ -53,6 +53,15 @@ async function setInput(input: HTMLInputElement, value: string) {
   })
 }
 
+async function chooseOption(label: string, value: string) {
+  const trigger = host.querySelector<HTMLButtonElement>(`button[role="combobox"][aria-label="${label}"]`)
+  expect(trigger).not.toBeNull()
+  await act(async () => trigger!.click())
+  const option = document.querySelector<HTMLButtonElement>(`[role="listbox"][aria-label="${label}"] [role="option"][data-value="${value}"]`)
+  expect(option).not.toBeNull()
+  await act(async () => option!.click())
+}
+
 async function setSelect(select: HTMLSelectElement, value: string) {
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!.call(select, value)
@@ -183,9 +192,7 @@ test('Sketch switching a navigate target to overlay marks the target and exposes
   const renderPopup = () => render(<SketchPrototypePopup editor={editor!} armed={false} english close={() => {}} />)
   await renderPopup()
 
-  const openAs = host.querySelector<HTMLSelectElement>('select[aria-label="Open as"]')!
-  expect(openAs).not.toBeNull()
-  await setSelect(openAs, 'overlay')
+  await chooseOption('Open as', 'overlay')
   await renderPopup()
   expect(editor.state.doc.prototype?.interactions[source.id][0].actions[0]).toMatchObject({ kind: 'overlay', target: target.id })
   expect(sketchOverlay(editor.state.doc, editor.state.doc.nodes[target.id])).toBeDefined()
