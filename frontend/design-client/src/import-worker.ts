@@ -142,14 +142,19 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number; co
     }
     if (event.data.format === 'sketch-export-image-appearance') {
       await initializeKernelModule()
-      const kernel = await import('./generated/design-kernel/design_kernel')
+      const kernel = await import('./generated/design-kernel/design_kernel') as typeof import('./generated/design-kernel/design_kernel') & {
+        export_sketch_image_appearance_report_json?: (json: string, options: string) => [Uint8Array, string, string[]]
+      }
       const source = serializeDocumentJson(event.data.document)
+      const options = JSON.stringify(event.data.meshRasterSize === undefined ? {} : { meshRasterSize: event.data.meshRasterSize })
       const [archive, diagnostics, notices] = event.data.resolveFontConflicts
-        ? kernel.export_sketch_image_appearance_compatible_json(source, JSON.stringify({ meshRasterSize: event.data.meshRasterSize }))
-        : kernel.export_sketch_image_appearance_json(source)
+        ? kernel.export_sketch_image_appearance_compatible_json(source, options)
+        : typeof kernel.export_sketch_image_appearance_report_json === 'function'
+          ? kernel.export_sketch_image_appearance_report_json(source, options)
+          : kernel.export_sketch_image_appearance_json(source)
       const bytes = ownedArrayBuffer(archive)
       const affectedLayers = JSON.parse(diagnostics)
-      self.postMessage({ bytes, affectedLayers, ...(notices === undefined ? {} : { notices }) }, { transfer: [bytes] })
+      self.postMessage({ bytes, affectedLayers, notices: Array.isArray(notices) ? notices : [] }, { transfer: [bytes] })
       return
     }
     if (event.data.format === 'editable-files') {

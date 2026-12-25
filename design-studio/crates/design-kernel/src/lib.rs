@@ -496,7 +496,21 @@ pub fn hit_test_device(
     }
     node.validate_strokes()?;
     let (fill_path, stroke_path) = node.paths()?;
-    let fill = fill_path.flatten_for_point(matrix, ERROR, point)?;
+    let has_aligned_stroke = tolerance > 0.
+        && node
+            .strokes
+            .iter()
+            .any(|s| individual_stroke::stroke_has_ink(node, s) && s.align != "center");
+    let fill = fill_path.flatten_for_point_with_guard(
+        matrix,
+        ERROR,
+        point,
+        if has_aligned_stroke {
+            ERROR.max(tolerance)
+        } else {
+            ERROR
+        },
+    )?;
     let winding = path::winding(point, &fill);
     let inside = if node.fill_even_odd() {
         winding.abs() % 2 != 0

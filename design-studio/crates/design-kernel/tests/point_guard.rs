@@ -79,7 +79,8 @@ impl FullReference {
         let inside = self.inside(p);
         (inside && self.painted)
             || self.strokes.iter().any(|(align, cs)| {
-                (align == "center" || if align == "inside" { inside } else { !inside })
+                let on_side = align == "center" || if align == "inside" { inside } else { !inside };
+                (on_side || (halo > 0. && near(p, &self.fill, halo)))
                     && (winding(p, cs) != 0 || (halo > 0. && near(p, cs, halo)))
             })
     }
@@ -165,6 +166,28 @@ fn point_guard_retains_complete_stroke_dash_profile_alignment_and_five_pixel_hal
                         );
                     }
                 }
+            }
+        }
+    }
+    // #5814/#4951: a large curved shape with an inside stroke must still
+    // subdivide curves within the 5 px pointer halo so `near_contours` never
+    // measures against a collapsed chord.
+    let mut large = serde_json::to_value(shape(2000., 1.)).unwrap();
+    large["fills"] = json!([]);
+    large["strokes"] = json!([{"width":4.,"align":"inside","paint":{"kind":"solid","color":"#000000"}}]);
+    let large: Node = serde_json::from_value(large).unwrap();
+    let m = Transform([32., 0., 0., 32., 0.125, -0.375]);
+    let full = FullReference::new(&large, m);
+    for c in &full.fill {
+        for i in (0..c.points.len()).step_by((c.points.len() / 40).max(1)) {
+            let a = c.points[i];
+            for offset in [Point::new(0., -3.), Point::new(-3., 0.), Point::new(0., -7.), Point::new(3., 3.)] {
+                let p = a + offset;
+                assert_eq!(
+                    hit_test_device(&large, p, m, 5.).unwrap(),
+                    full.hit(p, 5.),
+                    "large curved inside-stroke halo at {p:?}"
+                );
             }
         }
     }

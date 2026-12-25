@@ -44,6 +44,7 @@ import {
 } from './model'
 import { importFonts, reconcilePushedTextPatch } from './text'
 import { importDesignDependencies, remapDesignDependencies } from './design-system'
+import { copyReferencedRasterAssets } from './raster-assets'
 import {
   allParents,
   worldMatrix,
@@ -2954,6 +2955,7 @@ function importDependencies(
     })),
   ])
   importFonts(d, { ...source, fonts: cloneValue(source.fonts) }, fontNodes)
+  if (d !== source) copyReferencedRasterAssets(d, source, [...nodes, ...importedNodes], [], [])
   if (!needed.size) return { nodeIds, designSystem }
   let page = findComponentPage(d)
   if (!page) {

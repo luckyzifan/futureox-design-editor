@@ -5,7 +5,7 @@ import { CanvasAction, ActionSource, ActionOutcome, ActionReason } from './canva
 import { desktopPet } from './desktop-pet'
 import { useFigExportReview } from './FigExportReview'
 import { figPresetOmissionMessage } from './file-menu-messages'
-import { sketchExportBlockedLayers, sketchExportFailureNotice, sketchExportFailureText, sketchExportFallbackKind, sketchExportNoticeText, sketchExportRefusalCode, sketchFontConflict } from './sketch-export-failure-text'
+import { sketchExportBlockedLayers, sketchExportFailureNotice, sketchExportFailureText, sketchExportFallbackKind, sketchExportNoticeText, sketchFontConflict } from './sketch-export-failure-text'
 import { sketchBakedReadyText, sketchDedupedFontsReadyText, sketchExportPathsReadyText, sketchExportReadyBaseText, sketchImageAppearanceReadyText, sketchNoPageRasterizeError, sketchRasterizedPngText } from './sketch-compat-messages'
 import { DEFAULT_SKETCH_MESH_RASTER_SIZE, sketchExportMeshPresent, useSketchExportReview } from './SketchExportReview'
 import { figExportDiscardableRefusal, figExportFailureNotice, figExportFailureText } from './fig-export-failure-text'
@@ -162,40 +162,51 @@ export function createExportActions({
     try {
       request = exports.begin(editor, 'menu:sketch-image-appearance')
       if (!request) { trace.result(ActionOutcome.blocked, ActionReason.busy); editor.notify('已有导出任务正在进行，请等待完成后再导出', { key: 'exportBusy' }); return }
+      const hasMesh = sketchExportMeshPresent(prompt.document)
+      let meshRasterSize = DEFAULT_SKETCH_MESH_RASTER_SIZE
       let report = await (prompt.fontConflict
-        ? exportSketchImageAppearanceInWorker(prompt.document, request.signal, true)
-        : exportSketchImageAppearanceInWorker(prompt.document, request.signal))
+        ? exportSketchImageAppearanceInWorker(prompt.document, request.signal, true, hasMesh ? meshRasterSize : undefined)
+        : hasMesh
+          ? exportSketchImageAppearanceInWorker(prompt.document, request.signal, false, meshRasterSize)
+          : exportSketchImageAppearanceInWorker(prompt.document, request.signal))
       if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); return }
-      if (prompt.fontConflict) {
+      const initialNotices = report.notices ?? []
+      const needsReview = !!prompt.fontConflict || initialNotices.length > 0 || hasMesh
+      if (needsReview) {
         setSketchImageAppearance(null)
-        const choice = await sketchReview.approve(report.notices ?? [], request.signal)
+        const choice = await sketchReview.approve(initialNotices, request.signal, { hasMesh })
         if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); return }
         if (!choice.approved) { trace.result(ActionOutcome.cancelled); notifyDiscardedExport(true); return }
-        if (choice.meshRasterSize > 0 && choice.meshRasterSize !== DEFAULT_SKETCH_MESH_RASTER_SIZE) {
-          report = await exportSketchImageAppearanceInWorker(prompt.document, request.signal, true, choice.meshRasterSize)
+        if (choice.meshRasterSize > 0 && choice.meshRasterSize !== meshRasterSize) {
+          meshRasterSize = choice.meshRasterSize
+          report = await exportSketchImageAppearanceInWorker(prompt.document, request.signal, !!prompt.fontConflict, meshRasterSize)
           if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); return }
         }
       }
-      const {bytes, affectedLayers} = report
+      const { bytes, affectedLayers } = report
+      const finalNotices = report.notices ?? []
       const saved = await saveSingleExportBytes(exportFileName(prompt.document.name, 'sketch'), bytes, { locale })
       if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); return }
       if (saved.status === 'cancelled') { trace.result(ActionOutcome.cancelled); notifyDiscardedExport(true); return }
       if (saved.status !== 'ok') { trace.result(ActionOutcome.rejected, ActionReason.validation); desktopPet.event('error'); editor.notify(saved.message); return }
-      setSketchImageAppearance(current => current === prompt || prompt.fontConflict && current === null ? {...prompt, completed: affectedLayers} : current)
-      notifySketchReady(sketchImageAppearanceReadyText(affectedLayers.length, locale))
+      setSketchImageAppearance(current => current === prompt || needsReview && current === null ? { ...prompt, completed: affectedLayers } : current)
+      const noticesText = finalNotices.length ? ' ' + finalNotices.map(notice => sketchExportNoticeText(notice, locale)).join(' ') : ''
+      notifySketchReady(sketchImageAppearanceReadyText(affectedLayers.length, locale) + noticesText)
       desktopPet.event('export')
       trace.result(ActionOutcome.observed)
     } catch (error) {
       trace.result(ActionOutcome.rejected, ActionReason.validation)
       if (request?.isCurrent()) {
-        // A limited preserve-appearance bake is a terminal refusal: close the
-        // dialog so it cannot offer the same failing button again.
         const fontConflict = sketchFontConflict(error)
         if (fontConflict && !prompt.fontConflict) {
-          setSketchImageAppearance(current => current === prompt ? {...prompt, fontConflict} : current)
+          setSketchImageAppearance(current => current === prompt ? { ...prompt, fontConflict } : current)
           return
         }
-        if (prompt.fontConflict || sketchExportRefusalCode(error) === 'preserve-appearance-limit') setSketchImageAppearance(null)
+        // Any other secondary refusal (preserve-appearance-limit, parametric
+        // arc, vector brush, repeated font conflict, etc.) cannot be resolved
+        // by clicking "Preserve Appearance and Export" again; close the dialog
+        // so it never loops (#5842).
+        setSketchImageAppearance(null)
         await notifySketchExportFailure(error)
       }
       else if (request) notifyDiscardedExport(request.signal.aborted)
