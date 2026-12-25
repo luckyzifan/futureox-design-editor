@@ -45,7 +45,7 @@ export function supportsEditPreview(doc: DesignDocument, pageId?: string): boole
  * document. Backdrop effects embed world-space captures, and derived layout
  * or boolean geometry must keep the regular transactional preview. */
 export function retainedSvgMove(document: DesignDocument, pageId: string, ids: readonly string[], support?: EditPreviewSupport) {
-  if (ids.length !== 1 || document.colorManagement) return null
+  if (ids.length !== 1) return null
   const supported = support?.document === document && support.pageId === pageId
     ? support.supported : supportsEditPreview(document, pageId)
   if (!supported) return null

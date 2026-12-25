@@ -438,6 +438,7 @@ export function projectSketchSwatchModeRename(
   observedSystem: DesignSystem,
   expectedSystem: DesignSystem,
 ): boolean {
+  if (!beforeSystem.sketchContainers && !observedSystem.sketchContainers) return true
   const previous = (beforeSystem.sketchContainers?.sketchSwatchVariables ?? {}) as Record<string, string>
   const observed = (observedSystem.sketchContainers?.sketchSwatchVariables ?? {}) as Record<string, string>
   const uuid = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i

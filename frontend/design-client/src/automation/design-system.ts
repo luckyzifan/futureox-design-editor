@@ -36,7 +36,7 @@ import { variableModeLimit } from '../variable-limits'
 import { VARIANT_BINDING_PREFIX, variantBindingAxis } from '../variant-binding-paths'
 import { validVariantAxisName, validVariantMap, validVariantValue } from '../variant-names'
 import { bindVariantAxisVariable, unbindVariantAxisVariable } from '../variant-bindings'
-import { SKETCH_COLORS_COLLECTION, syncSketchSwatchTables } from '../sketch-swatch'
+import { isLocalSketchColorVariable, SKETCH_COLORS_COLLECTION, syncSketchSwatchTables } from '../sketch-swatch'
 
 type Params = Record<string, unknown>
 type Variable = DesignSystem['variables'][string]
@@ -829,7 +829,16 @@ export const designSystemExtensions: AutomationExtension[] = [
     if (c.defaultMode === mode) c.defaultMode = name
     if (d.designSystem!.activeModes[id] === mode) d.designSystem!.activeModes[id] = name
     for (const v of Object.values(d.designSystem!.variables)) if (v.collection === id) { v.values[name] = v.values[mode]; delete v.values[mode] }
+    if (c.overrides) {
+      for (const modes of Object.values(c.overrides)) {
+        if (modes && typeof modes === 'object' && Object.hasOwn(modes, mode)) {
+          modes[name] = modes[mode]
+          delete modes[mode]
+        }
+      }
+    }
     remapVariableModeReferences(d, id, mode, name)
+    if (d.designSystem?.sketchContainers) syncSketchSwatchTables(d)
     return { collectionId: id, mode: name }
   }),
   extension('collection.deleteMode', 'Delete a nondefault mode; active and local references must first be changed.', { collectionId: str, mode: str }, ['collectionId', 'mode'], true, (d, p) => {
@@ -900,14 +909,15 @@ export const designSystemExtensions: AutomationExtension[] = [
         else throw new Error(`Invalid codeSyntax value for ${platform}`)
       }
     }
-    if (v.kind === 'color' && v.collection === SKETCH_COLORS_COLLECTION) syncSketchSwatchTables(d)
+    if (v.kind === 'color' && (v.collection === SKETCH_COLORS_COLLECTION || (d.designSystem?.sketchContainers && isLocalSketchColorVariable(id, v)))) syncSketchSwatchTables(d)
     return { id }
   }),
   extension('variable.setValue', 'Set one typed mode value or a compatible alias; cycles are rejected.', { variableId: str, mode: str, value: {} }, ['variableId', 'mode', 'value'], true, (d, p) => {
-    const v = resource(d.designSystem?.variables, p.variableId, 'variable'), mode = key(p.mode, 'mode'), c = resource(d.designSystem?.collections, v.collection, 'collection')
+    const id = key(p.variableId, 'variableId')
+    const v = resource(d.designSystem?.variables, id, 'variable'), mode = key(p.mode, 'mode'), c = resource(d.designSystem?.collections, v.collection, 'collection')
     if (!c.modes.includes(mode)) throw new Error('Unknown variable mode')
     validateVariableValue(d, v, p.value); v.values[mode] = copy(p.value)
-    if (v.kind === 'color' && v.collection === SKETCH_COLORS_COLLECTION) syncSketchSwatchTables(d)
+    if (v.kind === 'color' && (v.collection === SKETCH_COLORS_COLLECTION || (d.designSystem?.sketchContainers && isLocalSketchColorVariable(id, v)))) syncSketchSwatchTables(d)
     return { id: p.variableId, mode }
   }),
   extension('variable.delete', 'Delete an unbound variable with no alias references.', { variableId: str }, ['variableId'], true, (d, p) => {
@@ -917,7 +927,7 @@ export const designSystemExtensions: AutomationExtension[] = [
       Object.values(d.designSystem?.styles ?? {}).some(style => Object.values(style.bindings || {}).includes(id)) ||
       Object.values(d.nodes).some(n => bindings(n).some(r => Object.values(r.bindings || {}).includes(id)))) throw new Error('Variable is still referenced')
     delete d.designSystem!.variables[id]
-    if (v.kind === 'color' && v.collection === SKETCH_COLORS_COLLECTION) syncSketchSwatchTables(d)
+    if (v.kind === 'color' && (v.collection === SKETCH_COLORS_COLLECTION || (d.designSystem?.sketchContainers && isLocalSketchColorVariable(id, v)))) syncSketchSwatchTables(d)
     return { id }
   }),
   extension('variable.bind', 'Bind a supported node property to a compatible local variable, including an instance variant axis.', { nodeId: str, path: str, variableId: str }, ['nodeId', 'path', 'variableId'], true, (d, p) => {

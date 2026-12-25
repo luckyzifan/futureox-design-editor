@@ -7,6 +7,7 @@ import { movePreviewPlan, movePreviewOffset, retainedSvgMove, type EditPreviewSu
 import { matrixString } from './geometry'
 import { useDevicePixelRatio, type ExactPresentation } from './kernel/presentation'
 import { retainedCaptureMatches, retainedFrameMatches, retainedPixelOffset } from './edit-preview-pixels'
+import { authoredPageDocument } from './sketch-appearance'
 import type { CanvasSceneBorrow } from './canvas-scene-snapshots'
 const EditScene = memo(Scene)
 const PREVIEW_WARM_QUIET_MS = 150
@@ -40,7 +41,7 @@ export const CanvasEditPreview = memo(function CanvasEditPreview({ document, bas
     viewport.x + viewport.width <= warmedBox.x + warmedBox.width &&
     viewport.y + viewport.height <= warmedBox.y + warmedBox.height
   const retainedSvgReady = warmedCoversViewport && document === baseDocument
-  const exactRequestedFrame = retainedFrameMatches(captureFrame, document, pageId, epoch, requestedView, size, pixelRatio)
+  const exactRequestedFrame = retainedFrameMatches(captureFrame, authoredPageDocument(document), pageId, epoch, requestedView, size, pixelRatio)
   useLayoutEffect(() => {
     if (warmedSvg && !warmedBox) setWarmedSvg(null)
     // The GPU move layer can release its capture while the camera is changing.
@@ -57,7 +58,7 @@ export const CanvasEditPreview = memo(function CanvasEditPreview({ document, bas
   const boardPlanCache = useRef<{ document: DesignDocument; pageId: string; selection: string; epoch: number; scene?: CanvasSceneBorrow; plan: ReturnType<typeof retainedBoardPlan> } | null>(null)
   useLayoutEffect(() => {
     if (visible || svgPlan || !canCapture || !sourceHost.current || document.colorManagement ||
-        !retainedFrameMatches(captureFrame, document, pageId, epoch, view, size, pixelRatio)) return
+        !retainedFrameMatches(captureFrame, authoredPageDocument(document), pageId, epoch, view, size, pixelRatio)) return
     // The 2D snapshot is sRGB8; it cannot retain managed/HDR presentation.
     // Copy only after this exact presentation/camera has stayed quiet. Each new
     // publication cancels the timer; SVG and GPU paths do not warm a bitmap.
@@ -114,7 +115,8 @@ export const CanvasEditPreview = memo(function CanvasEditPreview({ document, bas
           offset = retainedPixelOffset(retainedBoardTransformOffset(retainedCurrent.plan, transform), view.zoom, pixelRatio)
           if (offset) retainedCurrent.pixels.foreground.style.transform = `translate(${offset.x * view.zoom}px,${offset.y * view.zoom}px)`
         }
-        if (!offset && retainedSvgReady && svgPlan?.id === id && current === svgPlan.source && vectorHost.current &&
+        if (!offset && retainedSvgReady && svgPlan?.id === id &&
+          (current === svgPlan.source || current === authoredPageDocument(svgPlan.source)) && vectorHost.current &&
           transform.slice(0, 4).every((value, i) => value === current.nodes[id].transform[i])) {
           const definition = vectorHost.current.querySelector<SVGElement>(`[data-edit-node="${CSS.escape(id)}"]`)
           if (!definition) return false
@@ -178,7 +180,7 @@ export const CanvasEditPreview = memo(function CanvasEditPreview({ document, bas
     const dx = foreground && offset ? offset.x * view.zoom : 0
     const dy = foreground && offset ? offset.y * view.zoom : 0
     return <svg width={size.width} height={size.height} style={{ position:'absolute', inset:0, overflow:'visible' }}>
-      <g transform={`translate(${view.x + dx} ${view.y + dy}) scale(${view.zoom})`}><EditScene doc={doc} pageId={pageId} viewport={foreground || !offset ? undefined : viewport} exporting/></g>
+      <g transform={`translate(${view.x + dx} ${view.y + dy}) scale(${view.zoom})`}><EditScene doc={doc} pageId={pageId} viewport={foreground ? undefined : viewport} exporting/></g>
     </svg>
   }
   return <div ref={host} data-testid="canvas-edit-preview" data-active={String(visible && hasContent)} data-can-capture={String(canCapture)} data-layered={String(!!offset)} data-retained-board={String(!!retainedOffset)} aria-hidden="true"

@@ -8,6 +8,7 @@ import { Editor } from './engine'
 import { importFig } from './import-fig'
 import * as selectionWorkflows from './canvas-selection-workflows'
 import { KernelSurface } from './kernel/Surface'
+import { CanvasCameraLeaf } from './CanvasChromePrimitives'
 import { initializePicking } from './kernel/picking'
 import { blank, node } from './model'
 import { allParents, worldMatrix, multiply, inverse, boxPoints, apply, scene, translate, intersects } from './geometry'
@@ -69,7 +70,12 @@ function harness() {
 function find(tree: any, match: (value: any) => boolean): any {
   if (!tree || typeof tree !== 'object') return
   if (match(tree)) return tree
-  // The shallow canvas harness must render the handle to reach its SVG pointer target.
+  // The shallow canvas harness must expand camera-following leaves and handles
+  // to reach KernelSurface and SVG pointer targets under default-ON camera-free mode.
+  if (tree.type === CanvasCameraLeaf && typeof tree.props?.children === 'function') {
+    const view = tree.props.editor.viewSnapshot()
+    return find(tree.props.children(view, tree.props.display(view)), match)
+  }
   if (tree.type?.name === 'SelectionScaleHandles' || tree.type?.name === 'SelectionResizeHandle') {
     const handles = tree.type(tree.props)
     for (const handle of [handles].flat()) {
@@ -311,8 +317,8 @@ test('smart-snap candidates preserve scene order and exclude selected subtrees w
   // Independent old array-membership reference also verifies paint-order/tie
   // ordering, which must not be changed when replacing membership with a Set.
   const expected = entries.filter(entry => !moving.includes(entry.id) && !entry.ancestors.some(id => moving.includes(id))).map(entry => entry.bounds)
-  expected.push({ x: 120, y: 0, width: 0, height: 1 }, { x: 0, y: 250, width: 1, height: 0 })
   expect(snap.mock.calls[0][1]).toEqual(expected)
+  expect(snap.mock.calls[0][3]).toEqual({ x: [120], y: [250] })
   expect(editor.state.doc).not.toBe(before)
   c.tree.props.onPointerMove(c.event(start.x + 30, start.y + 15)); c.flush()
   expect(snap).toHaveBeenCalledOnce()

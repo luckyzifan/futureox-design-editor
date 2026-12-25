@@ -14,6 +14,7 @@ import { blank, node, paint, uid, type DesignNode } from './model'
 import { applyInterfaceLayout } from './interface-layout'
 import { interfacePreference } from './interface-preference'
 import { MAX_CANVAS_ZOOM, MIN_CANVAS_ZOOM } from './canvas-camera'
+import { PAN_RERENDER_MARGIN_PX } from './canvas-camera-free'
 
 vi.mock('./kernel/Surface', async () => {
   const { useLayoutEffect } = await import('react')
@@ -168,11 +169,16 @@ describe('mounted <Canvas> human-operation workflows', () => {
     const d = outlines[0].getAttribute('d') || ''
     expect(d.length).toBeGreaterThan(0)
     const coords = d.match(/-?\d+(?:\.\d+)?/g)!.map(Number)
+    // Camera-free pan pads viewport-clipped screen chrome by PAN_RERENDER_MARGIN_PX
+    // (128 px) on top of the stroke clip margin so panning between shell renders
+    // never exposes clipped edges, while still clipping far off-screen corners
+    // (hero bottom-right is at (13000, 9720)).
+    const clipMargin = 32 + PAN_RERENDER_MARGIN_PX
     for (let i = 0; i < coords.length; i += 2) {
-      expect(coords[i]).toBeGreaterThanOrEqual(-32)
-      expect(coords[i]).toBeLessThanOrEqual(1032)
-      expect(coords[i + 1]).toBeGreaterThanOrEqual(-32)
-      expect(coords[i + 1]).toBeLessThanOrEqual(832)
+      expect(coords[i]).toBeGreaterThanOrEqual(-clipMargin)
+      expect(coords[i]).toBeLessThanOrEqual(1000 + clipMargin)
+      expect(coords[i + 1]).toBeGreaterThanOrEqual(-clipMargin)
+      expect(coords[i + 1]).toBeLessThanOrEqual(800 + clipMargin)
     }
 
     // Drag inside hero at screen (300, 220) by (+128, +64) screen px = (+2, +1) world px

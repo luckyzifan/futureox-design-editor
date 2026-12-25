@@ -3,6 +3,7 @@ import { blank, node, paint } from '../model'
 import { captureImmutable, immutableDocument } from '../immutable-document'
 import { exportDesignCode } from './export'
 import { generateDevCode } from '../dev-codegen'
+import { focusDevCss } from '../dev-handoff'
 
 function fixture() {
   const doc = blank('Immutable export')
@@ -29,19 +30,36 @@ test('immutable exported documents reuse their resolved layout with identical ou
   expect(immutableResult.nodeIdMap).toEqual(mutableResult.nodeIdMap)
 })
 
-test('dev code generation returns the requested SCSS output', () => {
-  const doc = fixture()
-  const expected = exportDesignCode(doc, {
-    pageId: doc.pages[0].id,
-    nodeIds: [doc.pages[0].children[0]],
+test('dev code generation returns focused SCSS output with unit conversion and preserves document immutability', () => {
+  const source = fixture()
+  const frozen = captureImmutable(structuredClone(source))!
+  expect(immutableDocument(frozen)).toBe(true)
+  const expected = exportDesignCode(source, {
+    pageId: source.pages[0].id,
+    nodeIds: [source.pages[0].children[0]],
     syntax: 'scss',
     keepBoxPaint: true,
   })
-  expect(generateDevCode(doc, {
-    pageId: doc.pages[0].id,
-    nodeIds: [doc.pages[0].children[0]],
+  const focusedExpected = focusDevCss(expected.scss ?? expected.css)
+  const pxOut = generateDevCode(frozen, {
+    pageId: frozen.pages[0].id,
+    nodeIds: [frozen.pages[0].children[0]],
     platform: 'scss',
     unit: 'px',
     unitScale: 1,
-  })).toBe(expected.scss ?? expected.css)
+  })
+  expect(pxOut).toBe(focusedExpected)
+  expect(pxOut).not.toContain('box-sizing:border-box')
+  expect(pxOut).toContain('@at-root #design-node-2{')
+  expect(pxOut).toContain('width:200px;height:100px')
+  const remOut = generateDevCode(frozen, {
+    pageId: frozen.pages[0].id,
+    nodeIds: [frozen.pages[0].children[0]],
+    platform: 'scss',
+    unit: 'rem',
+    unitScale: 1,
+    remBase: 16,
+  })
+  expect(remOut).toContain('width:12.5rem;height:6.25rem')
+  expect(frozen).toEqual(source)
 })

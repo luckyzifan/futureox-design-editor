@@ -690,7 +690,16 @@ describe('compound mode migration inheritance', () => {
     expect((recolored.document.designSystem!.sketchContainers!.sharedSwatches as { objects: { do_objectID: string; name: string; value?: { red?: number } }[] }).objects
       .find(entry => entry.do_objectID === id)?.value?.red).toBeCloseTo(0x44 / 255, 6)
     const deleted = apply(recolored.document, 'variable.delete', { variableId: id })
-    expect(deleted.document.designSystem!.sketchContainers!.sketchSwatchVariables).toBeUndefined()
-    expect((deleted.document.designSystem!.sketchContainers!.sharedSwatches as { objects: unknown[] }).objects).toEqual([])
+    const remainingMap = deleted.document.designSystem!.sketchContainers!.sketchSwatchVariables as Record<string, string> | undefined
+    expect(remainingMap?.[id]).toBeUndefined()
+    // Preexisting local color variable `brand` remains bridged while the deleted SketchColors swatch is removed.
+    expect(remainingMap?.brand).toMatch(/^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/)
+    const remainingSwatches = (deleted.document.designSystem!.sketchContainers!.sharedSwatches as { objects: { do_objectID: string; name: string }[] }).objects
+    expect(remainingSwatches.some(entry => entry.do_objectID === id)).toBe(false)
+    expect(remainingSwatches).toContainEqual(expect.objectContaining({ do_objectID: remainingMap!.brand, name: 'Brand' }))
+    // Deleting the remaining local color variable clears all swatch mappings without leaving dangling entries.
+    const cleared = apply(deleted.document, 'variable.delete', { variableId: 'brand' })
+    expect(cleared.document.designSystem!.sketchContainers!.sketchSwatchVariables).toBeUndefined()
+    expect((cleared.document.designSystem!.sketchContainers!.sharedSwatches as { objects: unknown[] }).objects).toEqual([])
   })
 })
