@@ -51,6 +51,45 @@ export function applySketchVisibilityRules(
   return updated ? { ...previousState, sketchSelfVisibility: nextSketch, layerVisibility: nextLayer } : previousState
 }
 
+/** The authored graph stays strict. Runtime values are session state and may
+ * outlive an authored variable or mode during inline preview. Drop only stale
+ * references before rendering against the new document; never mutate either. */
+export function pruneDeletedPrototypeVariables(state: PrototypeState, doc: DesignDocument): PrototypeState {
+  const system = doc.designSystem
+  const collectionFor = (id: string) => {
+    const variable = system?.variables[id]
+    return variable && system?.collections[variable.collection]
+  }
+  const validMode = (id: string, mode: string) => !!collectionFor(id)?.modes.includes(mode)
+  let changed = false
+  const keep = <T,>(map: Record<string, T> | undefined, valid: (id: string, value: T) => boolean) => {
+    if (!map) return map
+    const entries = Object.entries(map)
+    const surviving = entries.filter(([id, value]) => valid(id, value))
+    if (surviving.length === entries.length) return map
+    changed = true
+    return Object.fromEntries(surviving)
+  }
+  const values = keep(state.values, id => !!collectionFor(id) &&
+    (state.valueModes?.[id] === undefined || validMode(id, state.valueModes[id])))!
+  const valueModes = keep(state.valueModes, (id, mode) => Object.hasOwn(values, id) && validMode(id, mode))
+  const activeModes = keep(state.activeModes, (id, mode) => !!system?.collections[id]?.modes.includes(mode))
+  let modeValues = state.modeValues
+  if (modeValues) {
+    const next: NonNullable<PrototypeState['modeValues']> = {}
+    let modesChanged = false
+    for (const [id, modes] of Object.entries(modeValues)) {
+      if (!collectionFor(id)) { modesChanged = true; continue }
+      const surviving = Object.entries(modes).filter(([mode]) => validMode(id, mode))
+      if (surviving.length !== Object.keys(modes).length) modesChanged = true
+      if (surviving.length) next[id] = surviving.length === Object.keys(modes).length ? modes : Object.fromEntries(surviving)
+      else modesChanged = true
+    }
+    if (modesChanged) { modeValues = next; changed = true }
+  }
+  return changed ? { ...state, values, valueModes, activeModes, modeValues } : state
+}
+
 export function pruneDeletedOverlays(previousState: PrototypeState, doc: DesignDocument): PrototypeState {
   if (!previousState.overlays.some(id => !doc.nodes[id])) return previousState
   const overlays: string[] = []

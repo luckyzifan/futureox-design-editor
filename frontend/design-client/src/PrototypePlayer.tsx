@@ -108,7 +108,7 @@ import { useInterfacePreferences } from './interface-preference'
 import { PrototypeFrameLayer, StillFrame, usePrototypeFrameLayers, type PrototypeVisualLayer } from './prototype-frame-layers'
 import { buildChangeToBakeDocument } from './prototype-bake-document'
 import { elementRect, isDesignDescendant, type HoveredElementRecord, type PressedElementRecord } from './prototype-player-types'
-import { applySketchVisibilityRules, collectSketchVisibilityRules, hoverOverlayLeaveSource, installPrototypePointerPan, pruneDeletedOverlays, sameSketchVisibilityRules, type SketchVisibilityMap } from './prototype-player-runtime'
+import { applySketchVisibilityRules, collectSketchVisibilityRules, hoverOverlayLeaveSource, installPrototypePointerPan, pruneDeletedOverlays, pruneDeletedPrototypeVariables, sameSketchVisibilityRules, type SketchVisibilityMap } from './prototype-player-runtime'
 
 export function PrototypePlayer({
   document: liveDocument,
@@ -256,13 +256,19 @@ export function PrototypePlayer({
       observer?.disconnect()
     }
   }, [sketch, native, inline, hideToolbar, showSidebar])
-  const [state, setState] = useState(() => initialPrototype(liveDocument, openingStart, startPage, sketch)),
+  const [storedState, setState] = useState(() => initialPrototype(liveDocument, openingStart, startPage, sketch)),
     [restartEpoch, setRestartEpoch] = useState(0),
     [flowStart, setFlowStart] = useState(openingStart),
     [error, setError] = useState(''),
     [exporting, setExporting] = useState(false),
     [videoAsset, setVideoAsset] = useState<{ url: string; name: string } | null>(null)
-  const source = liveDocument.nodes[state.current] ? liveDocument : openingDocument
+  const source = liveDocument.nodes[storedState.current] ? liveDocument : openingDocument
+  // Render against the pruned session state immediately, before any effect can
+  // run; the authored validator remains strict for all other callers.
+  const state = useMemo(() => pruneDeletedPrototypeVariables(storedState, source), [storedState, source])
+  useLayoutEffect(() => {
+    if (state !== storedState) setState(previous => pruneDeletedPrototypeVariables(previous, source))
+  }, [state, storedState, source])
   const sketchVisibilityRulesRef = useRef<SketchVisibilityMap | null>(null)
   useEffect(() => {
     if (!sketch) { sketchVisibilityRulesRef.current = null; return }
