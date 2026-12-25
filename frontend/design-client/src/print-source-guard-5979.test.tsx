@@ -129,8 +129,13 @@ async function renderSource(editingCanvas: boolean) {
     root.render(<App sourceWorkspace={sourceWorkspace(editingCanvas)} />)
     for (let i = 0; i < 30; i++) await Promise.resolve()
   })
-  await import('./PrintDialog')
-  await import('./ExportFramesPdfDialog')
+  // The footer countdown is live during cold chunk loading. Keep asynchronous
+  // imports and timer ticks in the mounted React test boundary.
+  await act(async () => {
+    await import('./PrintDialog')
+    await import('./ExportFramesPdfDialog')
+    await new Promise(resolve => setTimeout(resolve, 180))
+  })
 }
 
 function sendCommand(name: string) {
@@ -175,7 +180,7 @@ test('#5979 editable large-document source allows native print commands, multi-p
   await act(async () => { printDialog()?.querySelector<HTMLButtonElement>('.dialog-close-btn')?.click() })
 
   await sendCommand('export-frames-pdf')
-  await vi.waitFor(() => expect(document.querySelector('.export-frames-pdf-dialog')).not.toBeNull())
+  await act(async () => { await vi.waitFor(() => expect(document.querySelector('.export-frames-pdf-dialog')).not.toBeNull()) })
 })
 
 test('#5979 Page Setup switches to Print when Print is invoked again', async () => {
@@ -183,13 +188,13 @@ test('#5979 Page Setup switches to Print when Print is invoked again', async () 
   await sendCommand('page-setup')
   expect(printDialog()?.getAttribute('aria-label')).toBe('打印设置')
   await sendCommand('print-document')
-  await vi.waitFor(() => expect(printDialog()?.getAttribute('aria-label')).toBe('打印文档'))
+  await act(async () => { await vi.waitFor(() => expect(printDialog()?.getAttribute('aria-label')).toBe('打印文档')) })
 
   await act(async () => { printDialog()?.querySelector<HTMLButtonElement>('.dialog-close-btn')?.click() })
   await sendCommand('page-setup')
   expect(printDialog()?.getAttribute('aria-label')).toBe('打印设置')
   await pressPrintShortcut(window)
-  await vi.waitFor(() => expect(printDialog()?.getAttribute('aria-label')).toBe('打印文档'))
+  await act(async () => { await vi.waitFor(() => expect(printDialog()?.getAttribute('aria-label')).toBe('打印文档')) })
 })
 
 function canvas() {
