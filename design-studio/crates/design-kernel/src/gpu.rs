@@ -4062,9 +4062,9 @@ impl Compiler<'_> {
                 shadow_paint_alpha: n
                     .effects
                     .iter()
-                    .any(|effect| effect.visible && n.knock_out_outer_shadow(effect))
-                    .then(|| n.effective_shadow_paint_alpha(self.doc.color_management))
-                    .filter(|alpha| *alpha < 1.),
+                    .any(|effect| effect.visible
+                        && (n.knock_out_outer_shadow(effect) || (effect.kind == "shadow" && effect.show_shadow_behind_node == Some(true) && n.has_visible_fill())))
+                    .then(|| n.effective_shadow_paint_alpha(self.doc.color_management)).filter(|alpha| *alpha < 1.),
                 passthrough: self.doc.node_passes_backdrop(n),
                 backdrop_box: crate::coverage::backdrop_box(
                     match prepared.and_then(|p| p.fill_bounds) {

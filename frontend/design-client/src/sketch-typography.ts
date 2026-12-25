@@ -1,9 +1,9 @@
 import type { Editor } from './engine'
 import { isFigmaTextCommand, setTextAlignment, type FigmaTextCommand } from './figma-text-shortcuts'
-import { defaultTextStyle, type DesignDocument, type DesignNode, type TextRun, type TextStyle } from './model'
+import { defaultTextStyle, TEXT_BASELINE_OFFSET_LIMIT, TEXT_BASELINE_OFFSET_SCHEMA, type DesignDocument, type DesignNode, type TextRun, type TextStyle } from './model'
 import { applyWholeTextStyle, styleTextRange } from './text'
-import { sourceFonts, storeRemappedSourceFonts } from './font-matching'
-import { openTypeFeatureState } from './typography-advanced'
+import { remapSourceFontRuns, sourceFonts, storeRemappedSourceFonts } from './font-matching'
+import { OPENTYPE_GROUPS, openTypeFeatureState } from './typography-advanced'
 
 export const sketchTypographyCommands = [
   'text-change-typeface', 'text-list-options', 'text-kern-default', 'text-kern-none',
@@ -14,7 +14,7 @@ export const sketchTypographyCommands = [
   'text-baseline-default', 'text-baseline-superscript', 'text-baseline-subscript',
   'text-baseline-raise', 'text-baseline-lower',
 ] as const
-export type SketchTypographyCommand = typeof sketchTypographyCommands[number]
+export type SketchTypographyCommand = typeof sketchTypographyCommands[number] | `text-feature-${string}`
 const textAlignments = {
   'text-align-left': 'start', 'text-align-center': 'center', 'text-align-right': 'end', 'text-align-justify': 'justify',
 } as const
@@ -27,7 +27,8 @@ export function isTextAlignment(command: string): command is TextAlignment {
   return Object.hasOwn(textAlignments, command)
 }
 export function isSketchTypographyCommand(command: string): command is SketchTypographyCommand {
-  return (sketchTypographyCommands as readonly string[]).includes(command)
+  return (sketchTypographyCommands as readonly string[]).includes(command) ||
+    /^text-feature-[A-Za-z0-9_]{1,4}$/.test(command)
 }
 export function isTypographyCommand(command: string): command is TypographyCommand {
   return isSketchTypographyCommand(command) || isFigmaTextCommand(command) || isTextAlignment(command) ||
@@ -90,6 +91,82 @@ function setFeatures(doc: DesignDocument, node: DesignNode, range: TextRange, ta
   }
 }
 
+
+export const TEXT_BASELINE_RAISE_STEP = 1
+export const TEXT_SCRIPT_BASELINE_RATIO = 0.33
+
+function clampBaselineOffset(value: number) {
+  return Math.max(-TEXT_BASELINE_OFFSET_LIMIT, Math.min(TEXT_BASELINE_OFFSET_LIMIT, Math.round(value * 1000) / 1000))
+}
+
+/** Apply a run patch across a UTF-16 range while preserving every unrelated
+ * run attribute and the source-font run mapping. Undefined patch keys delete
+ * the field instead of becoming an authored undefined property. */
+function transformTextRange(
+  doc: DesignDocument,
+  node: DesignNode,
+  from: number,
+  to: number,
+  patchFor: (old: TextRun | undefined) => Partial<TextRun> | undefined,
+) {
+  if (!node.text.length) return
+  const start = Math.max(0, Math.min(node.text.length, from))
+  const end = Math.max(0, Math.min(node.text.length, to))
+  if (start >= end) return
+  const source = sourceFonts(doc, node)
+  const oldRuns = node.textRuns ?? []
+  const cuts = new Set<number>([start, end, ...oldRuns.flatMap(run => [run.start, run.end])])
+  const points = [...cuts].sort((a, b) => a - b)
+  const runs: TextRun[] = []
+  const origins: number[] = []
+  let changed = false
+  for (let i = 0; i + 1 < points.length; i++) {
+    const a = points[i], b = points[i + 1]
+    if (a >= b) continue
+    const origin = oldRuns.findIndex(run => run.start <= a && b <= run.end)
+    const old = origin >= 0 ? oldRuns[origin] : undefined
+    const edited = a >= start && b <= end
+    const patch = edited ? patchFor(old) : undefined
+    if (patch && Object.keys(patch).length) changed = true
+    if (!old && (!patch || Object.values(patch).every(value => value === undefined))) continue
+    const next: TextRun = { ...(old ?? { start: a, end: b }), ...(patch ?? {}), start: a, end: b }
+    if (patch) for (const [key, value] of Object.entries(patch)) {
+      if (value === undefined) delete (next as unknown as Record<string, unknown>)[key]
+    }
+    runs.push(next)
+    if (source?.runs) origins.push(edited && patch && Object.hasOwn(patch, 'fontId') ? -1 : origin)
+  }
+  if (!changed) return
+  node.textRuns = runs
+  if (source?.runs) storeRemappedSourceFonts(doc, node.id, remapSourceFontRuns(source, origins))
+}
+
+function applyBaselineCommand(doc: DesignDocument, node: DesignNode, command: SketchTypographyCommand, range: TextRange) {
+  if (!node.text.length) return
+  // Baseline commands own real NSBaselineOffset geometry. Clear legacy
+  // OpenType sups/subs toggles so they cannot double-shift glyphs.
+  setFeatures(doc, node, range, ['sups', 'subs'], [])
+  const whole = isWholeRange(node, range)
+  const [from, to] = whole ? [0, node.text.length] : range as readonly [number, number]
+  const roundScript = (fontSize: number) => clampBaselineOffset(Math.max(1, fontSize * TEXT_SCRIPT_BASELINE_RATIO))
+  if (command === 'text-baseline-default') {
+    transformTextRange(doc, node, from, to, () => ({ baselineOffset: undefined }))
+    return
+  }
+  if (doc.schemaVersion < TEXT_BASELINE_OFFSET_SCHEMA) doc.schemaVersion = TEXT_BASELINE_OFFSET_SCHEMA
+  if (command === 'text-baseline-superscript') {
+    transformTextRange(doc, node, from, to, old => ({ baselineOffset: roundScript(old?.fontSize ?? node.fontSize) }))
+  } else if (command === 'text-baseline-subscript') {
+    transformTextRange(doc, node, from, to, old => ({ baselineOffset: -roundScript(old?.fontSize ?? node.fontSize) }))
+  } else {
+    const delta = (command === 'text-baseline-raise' ? 1 : -1) * TEXT_BASELINE_RAISE_STEP
+    transformTextRange(doc, node, from, to, old => {
+      const next = clampBaselineOffset((old?.baselineOffset ?? 0) + delta)
+      return { baselineOffset: next === 0 ? undefined : next }
+    })
+  }
+}
+
 export function editSketchTypography(node: DesignNode, doc: DesignDocument,
   command: SketchTypographyCommand | TextAlignment, range: TextRange = 'all') {
   if (isTextAlignment(command)) {
@@ -126,18 +203,13 @@ export function editSketchTypography(node: DesignNode, doc: DesignDocument,
     setFeatures(doc, node, range, tags, command === 'text-ligature-all' ? tags :
       command === 'text-ligature-none' ? tags.map(tag => '-' + tag) : [])
   } else if (command.startsWith('text-feature-')) {
-    const tag = command.slice(-4)
-    const defaultOn = tag === 'liga'
+    const tag = command.slice('text-feature-'.length)
+    const defaultOn = OPENTYPE_GROUPS.some(group => group.items.some(item => item.tag === tag && item.defaultOn))
     const enabled = rangeFeatureEnabled(node, range, tag, defaultOn)
     const nextValue = enabled ? (defaultOn ? ['-' + tag] : (isWholeRange(node, range) ? [] : ['-' + tag])) : [tag]
     setFeatures(doc, node, range, [tag], nextValue)
   } else if (command.startsWith('text-baseline-')) {
-    // Sketch Baseline positions map onto the available OpenType vertical
-    // position features; Use Default clears both.
-    const tags = ['sups', 'subs']
-    if (command === 'text-baseline-superscript' || command === 'text-baseline-raise') setFeatures(doc, node, range, tags, ['sups'])
-    else if (command === 'text-baseline-subscript' || command === 'text-baseline-lower') setFeatures(doc, node, range, tags, ['subs'])
-    else setFeatures(doc, node, range, tags, [])
+    applyBaselineCommand(doc, node, command as SketchTypographyCommand, range)
   }
 }
 

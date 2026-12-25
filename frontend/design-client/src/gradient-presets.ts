@@ -97,12 +97,13 @@ export function collectDocumentGradientPresets(doc: DesignDocument | undefined):
   return rows
 }
 
-export function presetPreviewCss(preset: Pick<GradientPreset, 'kind' | 'angle' | 'stops'>): string {
+export function presetPreviewCss(preset: Pick<GradientPreset, 'kind' | 'angle' | 'stops' | 'colorInterpolation'>): string {
   const list = preset.stops.map(stop => `${stop.color} ${Math.round(stop.offset * 1000) / 10}%`).join(',')
-  if (preset.kind === 'radial' || preset.kind === 'diamond') return `radial-gradient(circle,${list})`
+  const interpolation = preset.colorInterpolation === 'oklab' || preset.colorInterpolation === 'oklch' ? ` in ${preset.colorInterpolation}` : ''
+  if (preset.kind === 'radial' || preset.kind === 'diamond') return `radial-gradient(circle${interpolation},${list})`
   const cssAngle = Math.round((((preset.angle ?? 0) + 90) % 360 + 360) % 360 * 100) / 100
-  if (preset.kind === 'angular') return `conic-gradient(from ${cssAngle}deg,${list})`
-  return `linear-gradient(${cssAngle}deg,${list})`
+  if (preset.kind === 'angular') return `conic-gradient(from ${cssAngle}deg${interpolation},${list})`
+  return `linear-gradient(${cssAngle}deg${interpolation},${list})`
 }
 
 export function applyGradientPreset(paint: Paint, preset: GradientPreset): Paint {

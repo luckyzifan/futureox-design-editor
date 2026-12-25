@@ -21,7 +21,9 @@ import {
   validateSketchManifestSubset, type SketchCommandIndex, type SketchCommandSpec, type SketchManifestSubsetInfo,
 } from '../../../../design-desktop/src/sketch-manifest-admission.mjs'
 import { adaptOriginalSketchPalettesFiles } from './sketch-palettes'
+import { adaptOriginalPaddySpacing } from './sketch-paddy-spacing'
 import { adaptGlyphPaletteResourceBytes, GLYPH_PALETTE_RESOURCE } from '../../../../design-desktop/src/glyph-palette-offline.mjs'
+import { adaptAutomateCharacterCount } from './sketch-automate-character-count'
 import { SKETCH_PALETTE_SHIM } from './sketch-palette-shim'
 
 export type { SketchCommandIndex, SketchCommandSpec, SketchManifestSubsetInfo }
@@ -135,6 +137,7 @@ export function buildSketchPluginBundle(
     if (adapted) sketchResources = new Map(sketchResources).set(GLYPH_PALETTE_RESOURCE, adapted)
   }
   scriptFiles = adaptOriginalSketchPalettesFiles(manifestForRuntime, scriptFiles) ?? scriptFiles
+  scriptFiles = adaptOriginalPaddySpacing(manifestForRuntime, scriptFiles) ?? scriptFiles
   const expandedScripts = new Map<string, string>()
   let totalBytes = 0
   const encoder = new TextEncoder()
@@ -177,7 +180,7 @@ export function buildSketchPluginBundle(
       }
       moduleEntries.push(`${JSON.stringify(relPath)}: function(module) { module.exports = ${scriptSource}; }`)
     } else {
-      const translation = translateCocoaScriptObjCSyntax(scriptSource)
+      const translation = translateCocoaScriptObjCSyntax(adaptAutomateCharacterCount(parsed.id, parsed.version, relPath, scriptSource))
       if (!translation.ok) {
         const reason = cocoaScriptCompatibilityReason(relPath, translation.unsupported)
         moduleEntries.push(
@@ -190,7 +193,7 @@ export function buildSketchPluginBundle(
       // Never read arbitrary properties of the receiver during module initialization.
       const handlerNames = runtimeCommands
         .filter(c => c.script === relPath)
-        .flatMap(c => c.supplierActions ? Object.values(c.supplierActions) : [c.handler, ...Object.values(c.actions ?? {})])
+        .flatMap(c => c.supplierActions ? Object.values(c.supplierActions) : [c.handler, ...(c.setUp ? [c.setUp] : []), ...(c.tearDown ? [c.tearDown] : []), ...Object.values(c.actions ?? {})])
       if (selectionSpec?.script === relPath) handlerNames.push(selectionSpec.handler)
       const handlerHooks = handlerNames
         .filter((h, idx, arr) => /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(h) && arr.indexOf(h) === idx)
@@ -425,7 +428,7 @@ ${SKETCH_LEGACY_FRAME_RESIZE_SOURCE}
       alertIcon: function () { return null },
     },
     scriptPath: 'Contents/Sketch/' + __selected.script,
-    api: function() { return __rt.sketch },
+    api: function() { return __rt.legacyContextApi },
   }
   globalThis.context = __context
   // CocoaScript's scriptURL is bundle-relative metadata, not an OS path.
@@ -522,13 +525,38 @@ ${SKETCH_LEGACY_FRAME_RESIZE_SOURCE}
       throw new Error('Sketch command handler "' + __selected.handler + '" was not exported by ' + __selected.script)
     }
   }
+  // Resolve only own data-function exports/receivers before any lifecycle edits.
+  // No implicit hook names, prototype handlers, or getters participate.
+  function __resolveLifecycle(name) {
+    if (!name || __selectionEvent) return null
+    const entry = __cache[__selected.script]
+    const exportsDescriptor = __exported && __ownDescriptor(__exported, name)
+    if (exportsDescriptor && __hasOwn(exportsDescriptor, 'value') && typeof exportsDescriptor.value === 'function')
+      return { fn: exportsDescriptor.value, receiver: undefined }
+    const receiver = entry.receiver
+    const descriptor = __ownDescriptor(receiver, name)
+    if (descriptor && __hasOwn(descriptor, 'value') && typeof descriptor.value === 'function')
+      return { fn: descriptor.value, receiver: receiver }
+    throw new Error('Sketch lifecycle handler "' + name + '" was not exported by ' + __selected.script)
+  }
+  const __setup = __resolveLifecycle(__selected.setUp)
+  const __teardown = __resolveLifecycle(__selected.tearDown)
+  if (__ranTopLevel && (__setup || __teardown)) throw new Error('Sketch lifecycle requires an exported run handler')
+  async function __invokeLifecycle(hook) {
+    if (hook) await __apply(hook.fn, hook.receiver, [__context])
+  }
   if (!__ranTopLevel) {
+    if (__setup) await __invokeLifecycle(__setup)
     const __ret = __fnReceiver ? __apply(__fn, __fnReceiver, [__context]) : __fn(__context)
     if (__ret && typeof __ret.then === 'function') {
       await __ret
     }
   }
   await __rt.waitUntilDone()
+  if (__teardown) {
+    await __invokeLifecycle(__teardown)
+    await __rt.waitUntilDone()
+  }
   __rt.flushDetachedLegacyNodes()
   figma.closePlugin()
 })().catch(function(error) {

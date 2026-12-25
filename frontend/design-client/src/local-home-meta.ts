@@ -1,7 +1,11 @@
 import { useSyncExternalStore } from 'react'
 import { resourceLimits } from './resource-budget'
+import { homeStorageKey } from './home-organization'
 
 export const LOCAL_HOME_META_KEY = 'forma.home-meta.v1'
+export function localHomeMetaStorageKey(scope?: string | null): string | undefined {
+  return homeStorageKey(LOCAL_HOME_META_KEY, scope)
+}
 export type HomeDesignFormat = 'fd' | 'fig' | 'sketch'
 export type LocalHomeMeta = Readonly<{
   pinned: readonly string[]
@@ -116,15 +120,18 @@ function sanitizeMeta(input: unknown): LocalHomeMeta {
   })
 }
 
-export function createLocalHomeMetaStore(storage: () => Pick<Storage, 'getItem' | 'setItem'> | undefined) {
+export function createLocalHomeMetaStore(storage: () => Pick<Storage, 'getItem' | 'setItem'> | undefined, initialScope?: string | null) {
   let snapshot: LocalHomeMeta = EMPTY_META
   let initialized = false
+  let scope = initialScope
+  let key = localHomeMetaStorageKey(initialScope)
   const listeners = new Set<() => void>()
   const emit = () => { for (const listener of listeners) listener() }
   const read = () => {
     initialized = true
+    if (!key) { snapshot = EMPTY_META; return }
     try {
-      const raw = storage()?.getItem(LOCAL_HOME_META_KEY)
+      const raw = storage()?.getItem(key)
       snapshot = raw ? sanitizeMeta(JSON.parse(raw)) : EMPTY_META
     } catch {
       snapshot = EMPTY_META
@@ -132,11 +139,15 @@ export function createLocalHomeMetaStore(storage: () => Pick<Storage, 'getItem' 
   }
   const write = (next: LocalHomeMeta) => {
     snapshot = sanitizeMeta(next)
-    try { storage()?.setItem(LOCAL_HOME_META_KEY, JSON.stringify(snapshot)) } catch { /* Session fallback if storage unavailable. */ }
+    try { if (key) storage()?.setItem(key, JSON.stringify(snapshot)) } catch { /* Session fallback if storage unavailable. */ }
     emit()
   }
   const external = (event: StorageEvent) => {
-    if (event.key === LOCAL_HOME_META_KEY || event.key === null) {
+    if (!key) {
+      if (event.key === null) { read(); emit() }
+      return
+    }
+    if (event.key === key || event.key === null) {
       read()
       emit()
     }
@@ -145,6 +156,14 @@ export function createLocalHomeMetaStore(storage: () => Pick<Storage, 'getItem' 
     getSnapshot: (): LocalHomeMeta => {
       if (!initialized) read()
       return snapshot
+    },
+    setScope(next: string | null | undefined) {
+      const nextKey = localHomeMetaStorageKey(next)
+      if (scope === next && key === nextKey) return
+      scope = next
+      key = nextKey
+      read()
+      emit()
     },
     togglePin(id: string) {
       const current = this.getSnapshot()

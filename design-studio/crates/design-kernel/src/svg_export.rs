@@ -83,7 +83,19 @@ pub fn g6(value: f64) -> String {
     out
 }
 
-/// XML text escaping for attribute values and text nodes.
+/// XML 1.0 §2.2 legal character (`Char`): tab/LF/CR, #x20–#xD7FF,
+/// #xE000–#xFFFD and #x10000–#x10FFFF.
+fn is_xml_char(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x9 | 0xa | 0xd | 0x20..=0xd7ff | 0xe000..=0xfffd | 0x10000..=0x10ffff
+    )
+}
+
+/// XML text escaping for attribute values and text nodes. Vertical tab and
+/// form feed are common pasted soft breaks; normalize them to a space. Every
+/// other XML 1.0 illegal character (including C0 controls and U+FFFE/U+FFFF)
+/// is dropped instead of emitting malformed XML.
 pub fn escape_xml(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
@@ -92,7 +104,9 @@ pub fn escape_xml(text: &str) -> String {
             '<' => out.push_str("&lt;"),
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
-            _ => out.push(c),
+            '\u{b}' | '\u{c}' => out.push(' '),
+            _ if is_xml_char(c) => out.push(c),
+            _ => {}
         }
     }
     out
@@ -595,8 +609,22 @@ impl Writer<'_> {
         if join == "miter" && stroke.miter_limit != 4. {
             let _ = write!(out, " stroke-miterlimit=\"{}\"", g6(stroke.miter_limit));
         }
-        if !stroke.dash.trim().is_empty() {
-            let _ = write!(out, " stroke-dasharray=\"{}\"", escape_xml(&stroke.dash));
+        match crate::stroke::pattern(&stroke.dash) {
+            Ok(pattern) if !pattern.is_empty() => {
+                let values = pattern.iter().map(|v| g6(*v)).collect::<Vec<_>>().join(" ");
+                let _ = write!(out, " stroke-dasharray=\"{values}\"");
+                if stroke.dash_offset != 0. {
+                    let _ = write!(out, " stroke-dashoffset=\"{}\"", g6(stroke.dash_offset));
+                }
+            }
+            Ok(_) => {}
+            Err(_) if !stroke.dash.trim().is_empty() => {
+                let _ = write!(out, " stroke-dasharray=\"{}\"", escape_xml(&stroke.dash));
+                if stroke.dash_offset != 0. {
+                    let _ = write!(out, " stroke-dashoffset=\"{}\"", g6(stroke.dash_offset));
+                }
+            }
+            Err(_) => {}
         }
         Ok(())
     }

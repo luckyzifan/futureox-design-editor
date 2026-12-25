@@ -2,6 +2,10 @@ import { presentChrome } from './english-chrome'
 import { interfacePreference, useInterfacePreferences, type InterfaceLocale, type UiMode } from './interface-preference'
 /** Explicit presentation catalog. Never apply this to document text, names, IDs or history labels. */
 export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
+  "取整到像素": "Round to Pixel",
+  "本机 · 未嵌入": "Local · Not embedded",
+  "嵌入": "Embed",
+  "嵌入文档": "Embed in file",
   "斜体": "Italic",
   "最大": "Max",
   "断开": "Detach",
@@ -52,6 +56,11 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "边框选项": "Border options",
   "边框位置": "Border position",
   "渐变角度": "Gradient angle",
+  "渐变插值": "Gradient interpolation",
+  "插值方法": "Interpolation",
+  "经典": "Classic",
+  "感知": "Perceptual",
+  "鲜艳": "Vibrant",
   "翻转渐变": "Reverse gradient",
   "旋转渐变 90°": "Rotate gradient 90°",
   "位置 %": "Position %",
@@ -360,6 +369,14 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "强制小型大写": "Forced small caps",
   "字距": "Letter spacing",
   "字间距": "Letter spacing",
+  "基线偏移": "Baseline offset",
+  "基线": "Baseline",
+  "上标": "Superscript",
+  "下标": "Subscript",
+  "提高基线": "Raise baseline",
+  "降低基线": "Lower baseline",
+  "使用默认基线": "Use default baseline",
+  "本机已安装 · 未嵌入": "Installed · Not embedded",
   "按文本框宽度换行": "Wrap to text box width",
   "换行方式": "Wrap style",
   "平衡": "Balance",
@@ -804,6 +821,10 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "亮度 %": "Brightness %",
   "饱和度滑块": "Saturation slider",
   "亮度滑块": "Brightness slider",
+  "对比度滑块": "Contrast slider",
+  "数据": "Data",
+  "数据填充…": "Data Populate…",
+  "填充覆盖数据": "Populate Override",
   "搜索图层": "Search layers",
   "搜索图层…": "Search layers…",
   "锁定图层": "Lock layer",
@@ -1030,7 +1051,29 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "结束 (s)": "End (s)",
   "封面帧 (s)": "Poster frame (s)",
   "按比例扩图…": "Expand image by ratio…",
-  "位图转可编辑矢量…": "Trace bitmap to vector…"
+  "位图转可编辑矢量…": "Trace bitmap to vector…",
+  "着色器": "Shader",
+  "着色器填充": "Shader fill",
+  "着色器效果": "Shader effect",
+  "着色器参数": "Shader parameters",
+  "着色器源码": "Shader source",
+  "着色器源码 (WGSL)": "Shader source (WGSL)",
+  "着色器预览": "Shader preview",
+  "着色器预览不可用": "Shader preview unavailable",
+  "着色器名称": "Shader name",
+  "应用着色器源码": "Apply shader source",
+  "重置": "Reset",
+  "本地着色器": "Local shader",
+  "代码图层": "Code layer",
+  "代码图层源码": "Code layer source",
+  "代码图层预览": "Code layer preview",
+  "运行代码图层": "Run code layer",
+  "零网络沙箱": "Zero-network sandbox",
+  "代码图层已更新": "Code layer updated",
+  "代码图层执行失败": "Code layer failed",
+  "添加代码图层": "Add code layer",
+  "移除代码图层": "Remove code layer",
+  "本地 QuickJS 零网络沙箱预览；无 DOM、网络、存储或宿主函数权限。": "Local zero-network QuickJS sandbox preview; no DOM, network, storage or host function access."
 })
 
 /** Figma UI3 labels that differ from the shared English catalog. */
@@ -1143,7 +1186,7 @@ export function stylePropertyLabel(field: 'fills' | 'strokes' | 'effects', index
   const detailSuffix = suffix.trim()
   if (locale !== 'en') return detailSuffix ? `${titles[field]} ${index + 1} ${detailSuffix}` : `${titles[field]} ${index + 1}`
   const details: Record<string, string> = {
-    '颜色': 'color', '不透明度 %': 'opacity %', '混合模式': 'blend mode', '渐变角度': 'gradient angle',
+    '颜色': 'color', '不透明度 %': 'opacity %', '混合模式': 'blend mode', '渐变角度': 'gradient angle', '渐变插值': 'gradient interpolation', '插值方法': 'interpolation',
     '图片适配': 'image fit', '粗细': 'width', '四边': 'sides', '上边粗细': 'top width', '右边粗细': 'right width', '下边粗细': 'bottom width', '左边粗细': 'left width', '位置': 'position', '端点': 'cap', '连接': 'join', '起点箭头': 'start marker', '终点箭头': 'end marker',
     '模糊': 'blur', '阴影颜色': 'shadow color', '偏移 X': 'offset X', '偏移 Y': 'offset Y', '扩展': 'spread',
     '强度 %': 'intensity %', '幅度': 'amount', '深度': 'depth', '倒角宽度': 'bevel width',

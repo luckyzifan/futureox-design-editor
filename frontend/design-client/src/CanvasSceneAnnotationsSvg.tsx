@@ -10,16 +10,17 @@ import { crispOutlinePath, crispScreenOutlinePath } from './kernel/gpu/canvas-ov
 import type { StrokeHandle } from './kernel/picking'
 import type { DesignDocument, DesignNode, Matrix, Point } from './model'
 import { useInterfacePreferences } from './interface-preference'
-import { COMPONENT_SET_PURPLE, MASK_OUTLINE_GREEN } from './page-frame-chrome'
+import { COMPONENT_SET_PURPLE, MASK_OUTLINE_GREEN, isDarkCanvasBackground } from './page-frame-chrome'
 import { COMPONENT_PURPLE } from './selection-blue'
 import { componentChromeNode } from './component-chrome'
 import { PEN_BLUE } from './pen-geometry'
-import { HOVER_BLUE, HOVER_STROKE_PX } from './selection-blue'
+import { HOVER_BLUE, HOVER_STROKE_PX, SKETCH_SELECTION } from './selection-blue'
 import { selectionMemberCorners } from './selection-outline'
 import { SketchCanvasGuides } from './SketchCanvasGuides'
 import { sketchGridFor, sketchGridMap } from './sketch-canvas-grids'
 import { SketchVariantPills } from './SketchVariantPills'
 import { variantOwner } from './sketch-variants'
+import { sketchScrollViewportSize, sketchViewport } from './sketch-prototype-viewport'
 import { ERASER_SCREEN_PX } from './vector-eraser'
 
 type SceneSnapshot = NonNullable<CanvasSceneSnapshots['current']>
@@ -258,6 +259,15 @@ export const CanvasSceneAnnotationsSvg = memo(function CanvasSceneAnnotationsSvg
       )]
     })
   }, [hidePanChrome, state.showAuthoredLayout, uiMode, state.doc, currentScene, viewport, ox, oy])
+  const sketchScrollViewports = useMemo(() => {
+    if (uiMode !== 'sketch' || hidePanChrome) return []
+    return currentScene.entries.flatMap(entry => {
+      const frame = state.doc.nodes[entry.id]
+      const size = frame ? sketchScrollViewportSize(state.doc, frame) : undefined
+      if (!frame || !size || entry.hidden || frame.visible === false || !boundsInViewport(entry.bounds, viewport)) return []
+      return [{ entry, frame, size, custom: !!sketchViewport(state.doc, frame) }]
+    })
+  }, [uiMode, hidePanChrome, state.doc, currentScene, viewport])
   return (
     <>
       {uiMode === 'sketch' &&
@@ -304,7 +314,21 @@ export const CanvasSceneAnnotationsSvg = memo(function CanvasSceneAnnotationsSvg
         transform={`translate(${rebasedViewX} ${rebasedViewY}) scale(${zoom})`}
         visibility={presentationScopeMatches ? 'visible' : 'hidden'}
       >
-        {(uiMode !== 'figma' || figmaShowSlices) && visibleSlices.map((e) => {
+        {sketchScrollViewports.map(({ entry, frame, size, custom }) => {
+          const selected = selection.has(entry.id)
+          return (
+            <g key={`sketch-scroll-viewport-${entry.id}`} data-testid="sketch-scroll-viewport"
+              data-node-id={entry.id} data-scroll-axis={frame.prototypeOverflow}
+              data-custom-viewport={custom ? 'true' : undefined} pointerEvents="none"
+              transform={matrixString(rebasedMatrix(entry.matrix))}>
+              <rect data-testid="sketch-scroll-viewport-outline" x={0} y={0}
+                width={size.width} height={size.height} fill="none" stroke={SKETCH_SELECTION}
+                strokeOpacity={selected ? 0.95 : 0.55} strokeWidth={1.25 / zoom}
+                strokeDasharray={selected ? undefined : `${5 / zoom} ${4 / zoom}`} />
+            </g>
+          )
+        })}
+        {figmaShowSlices && visibleSlices.map((e) => {
           const sliceEntry = chromeScene === currentScene ? e : chromeScene.entry(e.id)
           if (!sliceEntry && !exactOverlayMatches) return null
           const slicePose = sliceEntry ?? e
@@ -420,7 +444,7 @@ export const CanvasSceneAnnotationsSvg = memo(function CanvasSceneAnnotationsSvg
             )
           }
           const section = uiMode === 'sketch' && label.kind === 'section-title' ? state.doc.nodes[entry.id] : undefined
-          const darkCanvas = paper === '#121212'
+          const darkCanvas = isDarkCanvasBackground(paper)
           const titleNode = state.doc.nodes[entry.id]
           const titleComponent = !!(titleNode?.component || titleNode?.componentSet || titleNode?.instance)
           const titleColor = titleComponent ? (titleNode?.componentSet ? COMPONENT_SET_PURPLE : COMPONENT_PURPLE)
@@ -594,7 +618,8 @@ export const CanvasSceneAnnotationsSvg = memo(function CanvasSceneAnnotationsSvg
             const e = hoverEntry
             const node = hoverNode
             if (!e || !node) return null
-            const color = node.mask ? MASK_OUTLINE_GREEN : uiMode === 'sketch' ? selectionColor : componentChromeNode(node) ? COMPONENT_PURPLE : HOVER_BLUE
+            const color = node.mask ? MASK_OUTLINE_GREEN : componentChromeNode(node) ? COMPONENT_PURPLE
+              : uiMode === 'sketch' ? SKETCH_SELECTION : HOVER_BLUE
             const points = selectionMemberCorners(state.doc, hover, e.matrix)
             if (!points) return null
             // Text hover is Figma's bottom underline; masks keep their green
@@ -669,8 +694,8 @@ export const CanvasSceneAnnotationsSvg = memo(function CanvasSceneAnnotationsSvg
           if (!e || !node) return null
           const points = selectionMemberCorners(state.doc, hover, e.matrix)
           if (!points) return null
-          const color = node.mask ? MASK_OUTLINE_GREEN : uiMode === 'sketch' ? selectionColor
-            : componentChromeNode(node) ? COMPONENT_PURPLE : HOVER_BLUE
+          const color = node.mask ? MASK_OUTLINE_GREEN : componentChromeNode(node) ? COMPONENT_PURPLE
+            : uiMode === 'sketch' ? SKETCH_SELECTION : HOVER_BLUE
           const hoverContainerKind = !node.mask
             ? node.kind === 'group'
               ? 'group'

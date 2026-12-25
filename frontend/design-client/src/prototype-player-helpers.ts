@@ -13,10 +13,13 @@ export function nestedPrototypeLocalClip(
   if (!node) return undefined
   let polygon: Point[] | undefined
   for (const id of entry.ancestors) {
-    if (!ranges.has(id)) continue
+    const range = ranges.get(id) as { width?: number; height?: number } | undefined
+    if (!range) continue
     const frame = doc.nodes[id]
     const ancestorEntry = table.get(id)
     if (!frame || !ancestorEntry) continue
+    const width = typeof range.width === 'number' ? range.width : frame.width
+    const height = typeof range.height === 'number' ? range.height : frame.height
     const matrix = inverse(ancestorEntry.matrix)
     if (!polygon) {
       const m = entry.matrix
@@ -28,8 +31,8 @@ export function nestedPrototypeLocalClip(
       ]
     }
     for (const distance of [
-      (p: Point) => p.x, (p: Point) => frame.width - p.x,
-      (p: Point) => p.y, (p: Point) => frame.height - p.y,
+      (p: Point) => p.x, (p: Point) => width - p.x,
+      (p: Point) => p.y, (p: Point) => height - p.y,
     ]) {
       const kept: Point[] = []
       for (let i = 0; i < polygon.length; i++) {

@@ -6,6 +6,8 @@ export type PendingEdit = {
   ownsTarget?: (target: Element) => boolean
   /** Blur commits valid drafts and rolls back invalid/conflicting numeric drafts. */
   revertOnBlur?: boolean
+  /** Sketch selection changes keep a live floating property panel open; page/document navigation still settles it. */
+  deferNavigation?: boolean
 }
 type Owner = object
 const registries = new WeakMap<Owner, { edits: Set<PendingEdit>; listeners: Set<() => void> }>()
@@ -35,8 +37,9 @@ export function pendingEditRevertsOnBlur(owner: Owner, target: Element | null) {
   return !!target && [...registry(owner).edits].some((edit) =>
     edit.dirty() && edit.revertOnBlur === true && !!edit.ownsTarget?.(target))
 }
-export function commitPendingEdits(owner: Owner & { notify: (message: string) => void }) {
+export function commitPendingEdits(owner: Owner & { notify: (message: string) => void }, options?: { deferNavigation?: boolean }) {
   for (const edit of [...registry(owner).edits]) {
+    if (options?.deferNavigation && edit.deferNavigation) continue
     if (edit.dirty() && !edit.commit()) {
       owner.notify('文字输入尚未完成或存在冲突；当前输入已保留，请完成输入后重试')
       return false
@@ -47,8 +50,8 @@ export function commitPendingEdits(owner: Owner & { notify: (message: string) =>
 /** Pointerdown capture runs before the browser blurs the focused field. A
  * canvas click lets numeric fields roll back invalid drafts on blur instead of
  * deadlocking behind a retained draft. */
-export function commitPendingEditsAtPointer(owner: Owner & { notify: (message: string) => void }, target: Element | null, active: Element | null) {
-  if (commitPendingEdits(owner)) return true
+export function commitPendingEditsAtPointer(owner: Owner & { notify: (message: string) => void }, target: Element | null, active: Element | null, options?: { deferNavigation?: boolean }) {
+  if (commitPendingEdits(owner, options)) return true
   if (!target?.closest?.('[data-testid="canvas"]') || typeof HTMLElement === 'undefined' || !(active instanceof HTMLElement) || active === target ||
       !pendingEditRevertsOnBlur(owner, active)) return false
   active.blur()

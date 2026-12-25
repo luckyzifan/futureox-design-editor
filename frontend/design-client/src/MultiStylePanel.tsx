@@ -1,16 +1,19 @@
 import { SketchSelect } from './SketchSelect'
+import { canAddSketchEffect } from './blur-settings'
 import { useMemo, useState, useSyncExternalStore } from 'react'
 import { Eye, EyeOff, Minus, Trash2 } from 'lucide-react'
 import { SketchBorderControls, setSketchBorderWidth } from './SketchBorderControls'
 import { usePropertyText, stylePropertyLabel, blendModeLabel } from './property-interface-messages'
 import type { Editor } from './engine'
-import { blendModes, defaultColorControls, paint, stroke, supportsIndividualStrokes, effect, type DesignDocument, type DesignNode, type Effect, type Paint, type Stroke } from './model'
+import { blendModes, defaultColorControls, paint, sketchDefaultStroke, stroke, supportsIndividualStrokes, effect, type DesignDocument, type DesignNode, type Effect, type Paint, type Stroke } from './model'
 import { propertyUnitReader, styleUnitDescription, type PropertyUnitReader } from './property-units'
 import { commonValue } from './selection-properties'
 import { MixedNumberField } from './MixedNumberField'
 import { AppSelect } from './AppSelect'
 import { DraftInput } from './DraftInput'
 import { gradientPreview, isEditableGradient } from './ColorPickerPopover'
+import { gradientInterpolationMode, gradientInterpolationValue, type GradientInterpolationMode } from './gradient-paint-editing'
+import { rememberGradientInterpolation } from './gradient-presets'
 import { createGlassEffect, prepareGlassFill } from './GlassEffectPanel'
 import { setGradientAngle } from './canvas-material-handles'
 import { propertyExpression, type NumericUnit } from './numeric-expression'
@@ -30,11 +33,13 @@ import {
   INDIVIDUAL_STROKE_SIDE_LABELS,
   individualStrokePresetWeights,
   individualStrokeSideOf,
+  syncExplicitStrokeSide,
+  syncExplicitStrokeSideFromWeights,
   syncSingleSideStrokeWeight,
   type IndividualStrokeSide,
 } from './StrokeProfilePanel'
 
-const effectNames: Record<Effect['kind'], string> = { shadow: '投影', 'inner-shadow': '内阴影', blur: '图层模糊', 'background-blur': '背景模糊', glass: '玻璃', noise: '噪声', texture: '纹理', 'color-controls': '颜色调整', 'gaussian-blur': '高斯模糊', 'motion-blur': '运动模糊', 'zoom-blur':'缩放模糊' }
+const effectNames: Record<Effect['kind'], string> = { shadow: '投影', 'inner-shadow': '内阴影', blur: '图层模糊', 'background-blur': '背景模糊', glass: '玻璃', noise: '噪声', texture: '纹理', 'color-controls': '颜色调整', 'gaussian-blur': '高斯模糊', 'motion-blur': '运动模糊', 'zoom-blur':'缩放模糊', shader: '着色器' }
 const figmaMultiEffectKinds: readonly Effect['kind'][] = ['shadow', 'inner-shadow', 'blur', 'background-blur', 'glass', 'noise', 'texture']
 const sketchMultiEffectKinds: readonly Effect['kind'][] = ['shadow', 'inner-shadow', 'background-blur', 'glass', 'noise', 'texture', 'color-controls', 'gaussian-blur', 'motion-blur']
 const strokeMarkerOptions = [
@@ -77,12 +82,13 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
   const add = (kind: Effect['kind'] = 'shadow') => {
     const eligible = nodes.filter(n => supportsStyleField(n, field))
     if (!eligible.length) return
-    const open = eligible.filter(n => n[field].length < 16)
+    const open = eligible.filter(n => n[field].length < 16 &&
+      (field !== 'effects' || !sketch || canAddSketchEffect(kind, n.effects, n)))
     if (!open.length) { editor.notify(tr('每层最多支持 16 项样式')); return }
     editTargets(open.map(n => n.id), (n, document) => {
       if (n[field].length >= 16) return
       if (field === 'fills') { n.fills.push(paint()); clearWholeTextRunColor(n) }
-      else if (field === 'strokes') n.strokes.push(stroke())
+      else if (field === 'strokes') n.strokes.push(sketch ? sketchDefaultStroke() : stroke())
       else {
         const mode = sketch ? 'sketch' : 'figma'
         const added = kind === 'glass' ? createGlassEffect(mode) : effect(kind)
@@ -129,6 +135,7 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
       options={(sketch ? sketchMultiEffectKinds : figmaMultiEffectKinds).map(kind => ({
         value: kind,
         label: tr(sketch && kind === 'motion-blur' ? '运动和缩放模糊' : sketch && kind === 'gaussian-blur' ? effectNames.blur : effectNames[kind]),
+        disabled: sketch && !nodes.some(n => canAddSketchEffect(kind, n.effects, n)),
       }))}
       onChange={next => { if (next) add(next as Effect['kind']) }}
     /> : <button type="button" aria-label={locale === 'en' ? `Add ${tr(fieldNames[field]).toLowerCase()} to selection` : `批量添加${fieldNames[field]}`} onClick={() => add()}>{tr("＋ 添加")}</button>}
@@ -286,6 +293,19 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
     })
     const sharedPaintOpacity = commonValue(opacityValues)
     const gradientSource = isEditableGradient(slot.kind) ? styleValue(items[0], `${prefix}stops`) : undefined
+    const sharedInterpolation = isEditableGradient(slot.kind)
+      ? commonValue(items.map(item => gradientInterpolationMode((field === 'strokes' ? (item as Stroke).paint : item as Paint))))
+      : undefined
+    const updateInterpolation = (mode: GradientInterpolationMode) => {
+      rememberGradientInterpolation(mode)
+      editTargets(slot.ids, n => editStyleSlot(n, field, slot, item => {
+        const targetPaint = field === 'strokes' ? (item as Stroke).paint : item as Paint
+        const next = gradientInterpolationValue(targetPaint.stops, mode, sketch)
+        if (next) targetPaint.colorInterpolation = next
+        else delete targetPaint.colorInterpolation
+        if (field === 'fills') clearWholeTextRunColor(n)
+      }), `批量修改${title}渐变插值`)
+    }
     const hideLabel = locale === 'en' ? `${visible ? 'Hide' : 'Show'} ${displayTitle}` : `${tr(visible ? '隐藏' : '显示')}${title}`
     const removeLabel = locale === 'en' ? `Remove ${displayTitle}` : `删除${title}`
     return <div className="property-card" key={`${slot.index}:${slot.kind}`}
@@ -322,7 +342,7 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
         sketch={sketch}
         managed={!!editor.authoredDocument.colorManagement}
         color={typeof sharedPaintColor === 'string' ? sharedPaintColor : undefined}
-        gradient={isEditableGradient(slot.kind) ? gradientPreview({ kind: slot.kind, angle: typeof styleValue(items[0], `${prefix}angle`) === 'number' ? styleValue(items[0], `${prefix}angle`) as number : undefined, transform: Array.isArray(styleValue(items[0], `${prefix}transform`)) ? styleValue(items[0], `${prefix}transform`) as Paint['transform'] : undefined, stops: Array.isArray(gradientSource) ? gradientSource as { offset: number; color: string }[] : undefined }) : undefined}
+        gradient={isEditableGradient(slot.kind) ? gradientPreview({ kind: slot.kind, angle: typeof styleValue(items[0], `${prefix}angle`) === 'number' ? styleValue(items[0], `${prefix}angle`) as number : undefined, transform: Array.isArray(styleValue(items[0], `${prefix}transform`)) ? styleValue(items[0], `${prefix}transform`) as Paint['transform'] : undefined, stops: Array.isArray(gradientSource) ? gradientSource as { offset: number; color: string }[] : undefined, colorInterpolation: (items[0] as Paint).colorInterpolation }) : undefined}
         opacity={sharedPaintOpacity} opacityLabel={displayLabel(`${title}不透明度 %`)} colorLabel={displayLabel(`${title}颜色`)}
         visible={visible} visibleMixed={visibleMixed} hideLabel={hideLabel}
         removeLabel={removeLabel}
@@ -352,6 +372,18 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
         {!fillRow && number(`${prefix}opacity`, `${title}不透明度 %`, 0, 100, false, true)}
         {appChoice(`${prefix}blend`, `${title}混合模式`, blendModes.map(v => [v, blendModeLabel(v, locale)]))}
         {['linear', 'radial', 'angular', 'diamond'].includes(slot.kind) && <>
+          {sketch && <label className="labeled-select"><span>{displayLabel(`${title}渐变插值`)}</span><AppSelect<GradientInterpolationMode | ''>
+            ariaLabel={displayLabel(`${title}渐变插值`)}
+            value={sharedInterpolation ?? ''}
+            minMenuWidth={140}
+            options={[
+              ...(sharedInterpolation === undefined ? [{ value: '' as const, label: tr('混合'), disabled: true }] : []),
+              { value: 'classic' as const, label: tr('经典') },
+              { value: 'oklab' as const, label: tr('感知') },
+              { value: 'oklch' as const, label: tr('鲜艳') },
+            ]}
+            onChange={next => { if (next) updateInterpolation(next) }}
+          /></label>}
           {number(`${prefix}angle`, `${title}渐变角度`, -360, 360)}
           {Array.from({ length: Math.max(...items.map(item => (styleValue(item, `${prefix}stops`) as unknown[]).length)) }, (_, i) => <div key={i}>
             {color(`${prefix}stops.${i}.color`, `${title}色标 ${i + 1}`)}{number(`${prefix}stops.${i}.offset`, `${title}色标位置 ${i + 1} %`, 0, 100, false, true)}
@@ -368,7 +400,7 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
           positionField={choice('align', `${title}位置`, [['inside', '内部'], ['center', '居中'], ['outside', '外部']])}
         /> : number('width', `${title}粗细`, 0, 10000, true)}
         {!sketch && slot.index === 0 && selected.every(supportsIndividualStrokes) && (() => {
-          const sideModes = selected.map(n => individualStrokeSideOf(n.strokeWeights))
+          const sideModes = selected.map(n => individualStrokeSideOf(n.strokeWeights, n.strokes[0]?.strokeSide))
           const sharedSide = customSidesOpen && selected.every(n => n.strokeWeights !== undefined) ? 'custom' : commonValue(sideModes)
           const showCustomInputs = customSidesOpen || sideModes.includes('custom')
           const applySidePreset = (nextSide: IndividualStrokeSide) => {
@@ -380,9 +412,11 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
               if (nextSide === 'all') {
                 if (n.strokes[0] && n.strokes[0].width === 0 && prevMax > 0) n.strokes[0].width = prevMax
                 delete n.strokeWeights
+                if (n.strokes[0]) syncExplicitStrokeSide(n.strokes[0], 'all')
                 clearIndividualStrokeBindings(n)
               } else {
                 n.strokeWeights = individualStrokePresetWeights(nextSide, baseW, n.strokeWeights)
+                if (n.strokes[0]) syncExplicitStrokeSide(n.strokes[0], nextSide)
                 if (nextSide !== 'custom') {
                   clearZeroedIndividualStrokeBindings(n, n.strokeWeights)
                   if (n.strokes[0]) n.strokes[0].width = baseW
@@ -422,6 +456,7 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
                     const evaluated = Math.max(0, Math.min(10000, propertyExpression(expr, next[sideIdx] * scale, 'length')))
                     next[sideIdx] = evaluated / scale
                     n.strokeWeights = next
+                    if (n.strokes[0]) syncExplicitStrokeSideFromWeights(n.strokes[0], next)
                   }, `批量修改${sideLabel}`)
                 }}
                 onChange={v => {
@@ -432,6 +467,7 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
                     const next: [number, number, number, number] = n.strokeWeights ? [...n.strokeWeights] : [fallback, fallback, fallback, fallback]
                     next[sideIdx] = v / units(n.id).style
                     n.strokeWeights = next
+                    if (n.strokes[0]) syncExplicitStrokeSideFromWeights(n.strokes[0], next)
                   }, `批量修改${sideLabel}`)
                 }} />
             })}

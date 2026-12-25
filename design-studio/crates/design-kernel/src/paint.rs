@@ -3,7 +3,6 @@ use crate::{
     math::{Point, Rect, Transform},
     scene::{Document, GradientSpread, Node, Paint},
 };
-use base64::Engine;
 use image::ImageDecoder;
 use std::{
     collections::{
@@ -14,12 +13,14 @@ use std::{
     sync::Arc,
 };
 
+mod tiff;
+pub use tiff::{extract_tiff_page_data_uri, inspect_tiff_data_uri, ExtractedTiffPage, TiffPageSummary};
+
 const UNMANAGED_IMAGE_PIXEL_LIMIT: u64 = 16_777_216;
 const MANAGED_IMAGE_PIXEL_LIMIT: u64 = 8_388_608;
 /// Slots in the address-keyed memo of asset hashes. The memo is copied with
 /// every `Images` clone, so it stays small.
 const HASH_MEMO_SLOTS: usize = 64;
-
 #[derive(Clone, Default)]
 pub struct Images {
     #[cfg(not(target_arch = "wasm32"))]
@@ -408,11 +409,9 @@ impl Images {
         let mut released = 0;
         self.retain_assets(|asset| {
             let image = &mut asset.image;
-            let borrowed = Arc::get_mut(&mut image.base).is_none()
-                || image
-                    .chain
-                    .iter_mut()
-                    .any(|level| Arc::get_mut(level).is_none());
+            // Weak image-plane cache refs do not pin a surface; only strong Arc holders borrow it.
+            let borrowed = Arc::strong_count(&image.base) > 1
+                || image.chain.iter().any(|level| Arc::strong_count(level) > 1);
             if !borrowed {
                 released += image.resident_pixels();
             }
@@ -430,7 +429,6 @@ impl Images {
         self.pixels = 0;
     }
 }
-
 /// Decode an asset to its resident surface, applying the same admission and
 /// allocation limits the inline decode historically enforced. Returns the
 /// surface and the pixel count to charge against the resident budget.
@@ -535,9 +533,9 @@ fn decode_bytes(
         && let Some(image) = crate::image_color::decode_cmyk_icc_jpeg(
             &bytes,
             settings.unwrap_or_default(),
-            8192,
-            8192,
-            320 * 1024 * 1024,
+            crate::capacity::fig_image_dimension_limit(),
+            crate::capacity::fig_image_dimension_limit(),
+            (320 * 1024 * 1024).min(crate::capacity::memory_budget_bytes()),
             |w, h| admit_image_pixels(w, h, settings, resident),
         )?
     {
@@ -562,11 +560,12 @@ fn decode_bytes(
         .with_guessed_format()
         .map_err(|e| crate::raster_import::decode_failure(&container, e))?;
     let mut limits = image::Limits::default();
-    limits.max_image_width = Some(8192);
-    limits.max_image_height = Some(8192);
+    let max_dim = crate::capacity::fig_image_dimension_limit();
+    limits.max_image_width = Some(max_dim);
+    limits.max_image_height = Some(max_dim);
     // Decoder allocation is bounded independently of resident float pixels.
     // Oversized assets are rejected before decoding, never silently resized.
-    limits.max_alloc = Some(320 * 1024 * 1024);
+    limits.max_alloc = Some((320 * 1024 * 1024).min(crate::capacity::memory_budget_bytes()));
     reader.limits(limits);
     let mut decoder = reader
         .into_decoder()
@@ -687,142 +686,6 @@ fn decode_bytes(
     Ok((surface, size))
 }
 
-#[derive(Clone, Debug, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TiffPageSummary {
-    pub index: usize,
-    pub width: u32,
-    pub height: u32,
-}
-
-#[derive(Clone, Debug, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ExtractedTiffPage {
-    pub index: usize,
-    pub width: u32,
-    pub height: u32,
-    pub data: String,
-}
-
-fn decode_tiff_data_uri_bytes(data: &str) -> Result<Vec<u8>, String> {
-    if data.len() > crate::capacity::document_byte_limit() {
-        return Err("TIFF data exceeds the available document working set".into());
-    }
-    let b64 = data
-        .strip_prefix("data:image/tiff;base64,")
-        .or_else(|| data.strip_prefix("data:image/x-tiff;base64,"))
-        .ok_or("Expected a TIFF data URI")?;
-    crate::data_uri::decode_base64_exact(b64).map_err(|_| "Invalid TIFF base64 data".into())
-}
-
-/// Inspect classic TIFF page dimensions without decoding pixels.
-pub fn inspect_tiff_data_uri(data: &str) -> Result<Vec<TiffPageSummary>, String> {
-    let bytes = decode_tiff_data_uri_bytes(data)?;
-    let pages = crate::raster_import::tiff_pages(&bytes)?;
-    Ok(pages
-        .into_iter()
-        .map(|page| TiffPageSummary {
-            index: page.index,
-            width: page.width,
-            height: page.height,
-        })
-        .collect())
-}
-
-/// Decode one selected page from a classic (single- or multi-page) TIFF and
-/// encode it losslessly as a self-contained PNG data URI preserving orientation,
-/// channel depth, and ICC color profile.
-pub fn extract_tiff_page_data_uri(
-    data: &str,
-    page_index: usize,
-    settings: Option<crate::color::ColorSettings>,
-) -> Result<ExtractedTiffPage, String> {
-    let bytes = decode_tiff_data_uri_bytes(data)?;
-    let (single_page, header) =
-        crate::raster_import::extract_tiff_single_page_bytes(&bytes, page_index)?;
-    let mut reader = image::ImageReader::with_format(
-        std::io::Cursor::new(single_page),
-        image::ImageFormat::Tiff,
-    );
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(8192);
-    limits.max_image_height = Some(8192);
-    limits.max_alloc = Some(320 * 1024 * 1024);
-    reader.limits(limits);
-    let mut decoder = reader
-        .into_decoder()
-        .map_err(|e| format!("TIFF decode failed: {e}"))?;
-    let (raw_w, raw_h) = decoder.dimensions();
-    admit_image_pixels(raw_w, raw_h, settings, 0)?;
-    let high_precision = matches!(
-        decoder.color_type(),
-        image::ColorType::L16
-            | image::ColorType::La16
-            | image::ColorType::Rgb16
-            | image::ColorType::Rgba16
-            | image::ColorType::Rgb32F
-            | image::ColorType::Rgba32F
-    );
-    if settings.is_none() && high_precision {
-        return Err(
-            "High-precision bitmap requires a color-managed document; source bytes retained".into(),
-        );
-    }
-    let profile = crate::image_color::icc(&mut decoder)?;
-    let mut decoded = image::DynamicImage::from_decoder(decoder)
-        .map_err(|e| format!("TIFF decode failed: {e}"))?;
-    decoded.apply_orientation(header.orientation);
-    let width = decoded.width();
-    let height = decoded.height();
-    let mut png_bytes = Vec::new();
-    let mut info = png::Info::with_size(width, height);
-    info.color_type = png::ColorType::Rgba;
-    if high_precision {
-        info.bit_depth = png::BitDepth::Sixteen;
-    } else {
-        info.bit_depth = png::BitDepth::Eight;
-    }
-    if let Some(icc) = profile {
-        info.icc_profile = Some(std::borrow::Cow::Owned(icc));
-    } else if !high_precision {
-        info.srgb = Some(png::SrgbRenderingIntent::Perceptual);
-    }
-    let encoder = png::Encoder::with_info(&mut png_bytes, info)
-        .map_err(|e| format!("PNG encode failed: {e}"))?;
-    let mut writer = encoder
-        .write_header()
-        .map_err(|e| format!("PNG encode failed: {e}"))?;
-    if high_precision {
-        let rgba16 = decoded.into_rgba16();
-        let mut raw = Vec::with_capacity(rgba16.as_raw().len() * 2);
-        for sample in rgba16.as_raw() {
-            raw.extend_from_slice(&sample.to_be_bytes());
-        }
-        writer
-            .write_image_data(&raw)
-            .map_err(|e| format!("PNG encode failed: {e}"))?;
-    } else {
-        let rgba8 = decoded.into_rgba8();
-        writer
-            .write_image_data(rgba8.as_raw())
-            .map_err(|e| format!("PNG encode failed: {e}"))?;
-    }
-    drop(writer);
-    let encoded_uri = format!(
-        "data:image/png;base64,{}",
-        base64::engine::general_purpose::STANDARD.encode(&png_bytes)
-    );
-    if encoded_uri.len() > crate::scene::embedded_image_uri_limit(&encoded_uri) {
-        return Err("Extracted TIFF page exceeds 12 MB encoded limit".into());
-    }
-    Ok(ExtractedTiffPage {
-        index: page_index,
-        width,
-        height,
-        data: encoded_uri,
-    })
-}
-
 fn admit_image_pixels(
     width: u32,
     height: u32,
@@ -845,16 +708,13 @@ fn admit_image_pixels(
 std::thread_local! {
     static ACTIVE_PAINT_PROJECTION: std::cell::Cell<Option<crate::spatial::PaintProjection>> = const { std::cell::Cell::new(None) };
 }
-
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub(crate) struct PaintProjectionScope;
-
 impl Drop for PaintProjectionScope {
     fn drop(&mut self) {
         ACTIVE_PAINT_PROJECTION.with(|slot| slot.set(None));
     }
 }
-
 /// Install a homography for coordinate compilers reached through the sampling
 /// JSON entry points. Flat paints never set it, so their grids stay on the
 /// existing affine constructors.
@@ -876,11 +736,9 @@ pub(crate) fn parse_sampling_paint(
     ACTIVE_PAINT_PROJECTION.with(|slot| slot.set(projection));
     Ok((paint, PaintProjectionScope))
 }
-
 fn active_paint_projection() -> Option<crate::spatial::PaintProjection> {
     ACTIVE_PAINT_PROJECTION.with(|slot| slot.get())
 }
-
 /// Canonicalize a sample coordinate near a contain boundary. Composing an
 /// inverse crop transform can land one or two ulps outside the authored Fit
 /// image edge; those values are the exact boundary up to rounding, not a
@@ -897,13 +755,11 @@ fn snap_contain_boundary(q: f64, extent: f64, lower: f64) -> f64 {
         q
     }
 }
-
 #[inline]
 fn contain_coordinate_inside(q: f64, extent: f64, lower: f64) -> bool {
     let q = snap_contain_boundary(q, extent, lower);
     q >= lower && q < lower + extent
 }
-
 #[inline]
 fn contain_coordinate_outside(q: f64, extent: f64, lower: f64) -> bool {
     if q.is_nan() {
@@ -912,7 +768,6 @@ fn contain_coordinate_outside(q: f64, extent: f64, lower: f64) -> bool {
         !contain_coordinate_inside(q, extent, lower)
     }
 }
-
 #[derive(Clone)]
 struct ImageCoordinates {
     inverse: Transform,
@@ -952,7 +807,6 @@ impl ImageCoordinates {
             ],
         ))
     }
-
     fn new(
         paint: &Paint,
         size: [f64; 2],
@@ -2599,6 +2453,9 @@ pub struct Sampler {
     gradient_coordinates: Option<GradientCoordinates>,
     color_ramp: Option<Box<crate::gradient_color::Ramp>>,
     mesh_sampler: Option<crate::mesh_gradient::MeshSampler>,
+    shader: Option<Box<crate::shader_eval::CompiledShader>>,
+    shader_inverse: Option<Transform>,
+    shader_size: [f64; 2],
     /// Prepared authored image adjustments; `None` covers absent and identity.
     /// The texel-invariant powers and f32 sliders are resolved once here
     /// instead of per sampled texel. The storage domain flag (managed = linear
@@ -2704,7 +2561,7 @@ impl Sampler {
         (self.kind == "solid").then(|| self.base.opacity(self.opacity))
     }
     pub(crate) fn shared_paint(&self) -> Option<SharedPaint<'_>> {
-        if self.image.is_some() || self.mesh_sampler.is_some() {
+        if self.kind == "shader" || self.image.is_some() || self.mesh_sampler.is_some() {
             return None;
         }
         if let Some(coordinates) = &self.gradient_coordinates {
@@ -2934,6 +2791,8 @@ impl Sampler {
         } else {
             None
         };
+        let shader = if p.kind == "shader" { p.shader.as_deref().and_then(crate::shader_eval::CompiledShader::compile).map(Box::new) } else { None };
+        let (shader_inverse, shader_size) = ((p.kind == "shader").then(|| m.inverse().ok()).flatten(), [n.width, n.height]);
         // Preserve validation even for constant paints without coordinate fields.
         m.inverse_composed(samples)?;
         p.transform.map(|m| m.inverse()).transpose()?;
@@ -2941,6 +2800,7 @@ impl Sampler {
             gradient_coordinates,
             color_ramp: crate::gradient_color::Ramp::new(p, images.settings)?,
             mesh_sampler,
+            shader, shader_inverse, shader_size,
             image_coordinates,
             sketch_cover_fill_footprint: false,
             sketch_png_footprint,
@@ -3137,7 +2997,8 @@ impl Sampler {
         Some(Pixel(sum.map(|value| {
             let averaged = value / denom;
             if self.encoded_texels {
-                averaged.round().clamp(0., 255.) as f32 / 255.
+                // Snap binary64 noise around exact half-byte ties to the GPU fixed-point boundary.
+                (averaged + 430.0 / 4_294_967_296.0).round().clamp(0., 255.) as f32 / 255.
             } else {
                 averaged as f32
             }
@@ -3300,6 +3161,13 @@ impl Sampler {
     }
 
     pub fn at(&self, device: Point) -> Pixel {
+        if self.kind == "shader" {
+            let (Some(shader), Some(inverse)) = (&self.shader, self.shader_inverse) else { return Pixel::default(); };
+            let local = inverse.point(device);
+            let uv = [local.x / self.shader_size[0].max(1e-9), local.y / self.shader_size[1].max(1e-9)];
+            if let Some(sample) = shader.sample(uv, self.shader_size, 0.0) { let alpha = sample[3] * self.opacity; return Pixel([sample[0] * alpha, sample[1] * alpha, sample[2] * alpha, alpha]); }
+            return Pixel::default();
+        }
         if let Some(image) = &self.image {
             if let Some(filtered) = self.half_scale_stretch(image, device) {
                 return self.adjusted(filtered).opacity(self.opacity);

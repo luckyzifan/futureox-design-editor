@@ -207,13 +207,20 @@ fn fade_panel() -> Vec<u8> {
 }
 
 #[test]
-fn native_fade_survives_an_unrelated_opacity_edit() {
+fn fade_layer_opacity_multiplies_the_progressive_ramp() {
     let report = interop::import_sketch_report(&fade_panel()).unwrap();
     assert!(!report.warnings.iter().any(|w| w.contains("Sketch Fade")));
     let mut doc = report.document;
     let before = render(&doc, 1);
     doc.nodes.get_mut(&id(10)).unwrap().opacity = 0.75;
-    assert_eq!(render(&doc, 1), before);
+    let after = render(&doc, 1);
+    let before_alpha = before.get_pixel(32, 32)[3];
+    let after_alpha = after.get_pixel(32, 32)[3];
+    assert!(before_alpha > 0);
+    assert!(
+        after_alpha.abs_diff(((u32::from(before_alpha) * 3 + 1) / 4) as u8) <= 3,
+        "uniform opacity did not scale the Fade: before={before_alpha} after={after_alpha}"
+    );
     let files = interop::read_zip_public(&interop::export_sketch(&doc).unwrap()).unwrap();
     let page: Value = serde_json::from_slice(&files[&format!("pages/{}.json", id(2))]).unwrap();
     for i in 0..3 {
@@ -482,6 +489,49 @@ fn vector_pdf_encodes_a_single_opacity_group_for_each_fade() {
 }
 
 #[test]
+fn vector_pdf_applies_uniform_opacity_to_fade() {
+    let doc = interop::import_sketch_report(&fade_panel())
+        .unwrap()
+        .document;
+    let mut faded = doc.clone();
+    faded.nodes.get_mut(&id(10)).unwrap().opacity = 0.75;
+    let mut engine = Engine::new();
+    engine
+        .load_document(&serde_json::to_string(&faded).unwrap())
+        .unwrap();
+    let options = serde_json::from_value(json!({
+        "pageId":id(2),"width":192,"height":64,"transparent":true,"view":{"x":0,"y":0,"zoom":1}
+    }))
+    .unwrap();
+    let bytes = engine.export_pdf_vector(&options).unwrap();
+    let pdf = String::from_utf8_lossy(&bytes);
+    assert!(
+        pdf.contains("/ca 0.75"),
+        "uniform Fade opacity was dropped from vector PDF"
+    );
+}
+
+#[test]
+fn fade_mask_intervals_and_alpha_masks_apply_uniform_opacity() {
+    let mut shape = interop::import_sketch_report(&shape_mask_fade())
+        .unwrap()
+        .document;
+    let before = render(&shape, 1).get_pixel(32, 10)[3];
+    shape.nodes.get_mut(&id(10)).unwrap().opacity = 0.5;
+    let after = render(&shape, 1).get_pixel(32, 10)[3];
+    assert!(before > 0);
+    assert!(after.abs_diff(before / 2) <= 3, "shape mask fade opacity {before}->{after}");
+    let mut alpha = interop::import_sketch_report(&alpha_mask_fade())
+        .unwrap()
+        .document;
+    let before = render(&alpha, 1).get_pixel(32, 32)[3];
+    alpha.nodes.get_mut(&id(10)).unwrap().opacity = 0.5;
+    let after = render(&alpha, 1).get_pixel(32, 32)[3];
+    assert!(before > 0);
+    assert!(after.abs_diff(before / 2) <= 3, "alpha mask fade opacity {before}->{after}");
+}
+
+#[test]
 #[cfg(target_os = "macos")]
 #[ignore = "Requires macOS Quartz and scripts/run-test.mjs"]
 fn quartz_reads_both_pdf_fades_and_the_disabled_control() {
@@ -652,8 +702,7 @@ fn alpha_mask_fade() -> Vec<u8> {
     let mut mask = page["layers"][0].clone();
     mask["hasClippingMask"] = json!(true);
     mask["clippingMaskMode"] = json!(1);
-    // Native progressive opacity replaces even an inactive zero opacity.
-    mask["style"]["contextSettings"]["opacity"] = json!(0.);
+    mask["style"]["contextSettings"]["opacity"] = json!(1.);
     let mut ink = page["layers"][2].clone();
     ink["frame"] = json!({"_class":"rect","x":12,"y":12,"width":40,"height":40});
     ink["style"]["fills"][0]["color"] =
@@ -702,7 +751,7 @@ fn shape_mask_fade() -> Vec<u8> {
         mask["do_objectID"]=json!(id(10+4*i));
         mask["name"]=json!(format!("Shape{i}"));
         mask["isVisible"]=json!(i!=2);
-        mask["style"]["contextSettings"]["opacity"]=json!(0.6);
+        mask["style"]["contextSettings"]["opacity"]=json!(1.);
         let mut blue=page["layers"][1].clone();
         blue["do_objectID"]=json!(id(11+4*i));
         blue["name"]=json!(format!("Blue{i}"));

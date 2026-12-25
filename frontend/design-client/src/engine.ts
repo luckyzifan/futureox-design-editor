@@ -1,6 +1,6 @@
 import { GeometryCancelled, applyGeometry, flattenSelection } from './editor-geometry-actions'
 import { materializeGroupContent, applyInferredFrame, applyInferredHierarchyToFrame, autoLayoutWrapperName, type InferredHierarchyNode } from './inferred-frame-layout'
-import { utf8ByteLength } from './shared/encoding'
+import { utf8ByteLength } from './shared/encoding'; import { hasControlCharacters } from './shared/text'
 import { freehandRecipe } from './freehand-placement'; import { resourceLimits } from './resource-budget'
 import { serializeDocumentJson } from './document-compact-json'
 import { pointNetworkPatch, withEditableCornerSource } from './vector-point-corners'
@@ -8,6 +8,7 @@ import { movePreviewPoseLimit } from './kernel/render-flag-policy'
 import { transferNavigationInput } from './kernel/navigation-input'
 import { CpuStage, measureCpuStage } from './cpu-stage-diagnostics'
 import { compiledKernelModule } from './kernel/module'
+import { executeBakePathOffset } from './engine-path-offset'
 import type { CanvasSceneBorrow } from './canvas-scene-snapshots'
 import { PreviewLayout } from './kernel/preview-layout'
 import { PoseTopology, TranslationPreviewPlan, translationOnlyChanges } from './kernel/translation-preview'
@@ -21,11 +22,11 @@ import { bakePaintsForTarget, bakeStrokesForTarget } from './commands/paint-bake
 import { componentInstancePasteDelta, pastePlacementOffset } from './paste-placement'
 import { applyDuplication, prepareDuplication, continueDuplication, duplicationCanvas, repeatMatches, type DuplicationRepeat } from './commands/duplication-command'
 import { sameLiveGeometry, selectionLocalBounds, type LiveGeometry } from './canvas-view'
-import { sketchComponentAction, setVariantAxisOrder, variantAxisOrder } from './sketch-variants'
+import { renameSketchVariantValue, sketchComponentAction, setVariantAxisOrder, variantAxisOrder } from './sketch-variants'
 import { reorderVariantAxisInDoc, removeVariantAxisInDoc, reorderVariantValueInDoc, removeVariantValueInDoc } from './sketch-variant-draft'
-import { SKETCH_SECTION_PADDING, canNestSketchRoots, tileSketchSection } from './sketch-sections'
+import { SKETCH_SECTION_PADDING, canNestSketchRoots, tilePastedSketchSections, tileSketchSection } from './sketch-sections'
 import { multiFramePasteTargets } from './multi-edit'
-import { restoreSketchContainerFit } from './sketch-container-sizing'
+import { restoreSketchContainerFit, sketchReservesSpace } from './sketch-container-sizing'
 import { prepareLayoutAdd, applyLayoutAdd, prepareLayoutRemove, applyLayoutRemove, layoutCommandAdmission } from './commands/layout-command'
 import { reportPostcommitSubscriberError } from './postcommit-subscriber-error'
 import { clipboardRenderSnapshot, type ClipboardRenderSnapshot } from './clipboard-render-snapshot'
@@ -44,7 +45,7 @@ export { strokeHasInk } from './stroke-ink'
 import { applyTransformPlan } from './commands/apply-plan'
 import { canvasActions } from './canvas-action-diagnostics'
 import { validColor } from './color'
-import { copyReferencedRasterAssets } from './raster-assets'; import { cleanupDeletedDocumentReferences } from './pattern-source-cleanup'
+import { copyReferencedRasterAssets } from './raster-assets'; import { cleanupDeletedDocumentReferences } from './pattern-source-cleanup'; import { produceTextPathSyncedDraft } from './text-path-link'
 import { sanitizeDocumentColorsForUnmanaged } from './unmanaged-colors'
 import { clearWholeTextRunColor } from './text'
 import type { PaintColorTarget, SolidFillDraft, PropertyPreviewLease, PropertyPreviewResult, PropertyPreviewBoundary } from './property-preview'
@@ -53,7 +54,7 @@ import { beginEditorAction } from './editor-action-route'
 import { CanvasAction, ActionSource, ActionOutcome, ActionReason, closeCanvasActions } from './canvas-action-diagnostics'
 import { gestureCategory, patchCategory, type OperationCategory } from './canvas-operation-diagnostics'
 import { createCanvasOperationDiagnostics } from './canvas-operation-terminal'
-import { GRADIENT_SPREAD_SCHEMA, hasSchema15Features, hasSchema38Features, hasSchema41Features, hasSchema42Features, hasSchema43Features, INDIVIDUAL_STROKE_SCHEMA, TEXT_BASELINE_OFFSET_SCHEMA, VERTEX_CORNER_SMOOTHING_SCHEMA } from './schema-features'
+import { GRADIENT_SPREAD_SCHEMA, hasSchema15Features, hasSchema38Features, hasSchema41Features, hasSchema42Features, hasSchema43Features, hasSchema44Features, INDIVIDUAL_STROKE_SCHEMA, SHADER_CODE_LAYER_SCHEMA, TEXT_BASELINE_OFFSET_SCHEMA, VERTEX_CORNER_SMOOTHING_SCHEMA } from './schema-features'
 import { bakeRepeatsInDocument, expandRepeats, repeatAfterLocalTransform, repeatSourceId, transformRepeatPivot } from './repeat-transforms'
 import * as ComponentSlots from './component-slots'
 import { previewLayoutSuggestion, applyLayoutSuggestion, type LayoutSuggestionPreview } from './layout-suggestions'
@@ -101,6 +102,7 @@ import { prunePrototypeReferences, prototypeNeedsSchema12, prototypeNeedsSchema3
 import { invalidatedFlowStarts } from './prototype-flows'
 import { applyClipboardSemantics, captureClipboardSemantics, clipboardDependencyNodes, dropUnavailableClipboardTargets, hasClipboardSemantics } from './clipboard-semantics'
 import { remapCopiedConnector } from './clipboard-core'
+import { captureClipboardSourceParents, hasRestorableCutParent, restoreCutParentId } from './clipboard-cut-parents'
 import { editableNetwork, editablePointNetwork } from './editable-network'
 import { nextVectorEditLatch } from './figma-vector-edit'
 import { defaultPencil, defaultBrush, defaultMarker, defaultTape, freehandToolActionLabel, SKETCH_PENCIL_COLOR, type FreehandTool, type PencilSettings } from './freehand'
@@ -110,9 +112,10 @@ import { previewParkedStackOrder, stackInsertionBefore, stackDropPreview as stac
 import { sketchMaskScene } from './render-outline-mask'
 import { breakOpenPageMaskChain, creationToolStaysArmed } from './shape-creation'
 import { isEmptyLeafAlphaMask } from './mask-coverage'
+import { applyMaskGroupTarget } from './sketch-mask-actions'
 import { deeperSelectionHit, interactivePath, navigateSelection, shallowSelectionHit, sketchDeleteSuccessor } from './selection-hierarchy'
 import * as Components from './components'
-import { allParents, worldMatrix, multiply, inverse, translate, apply, scene, subtreeWorldBox, unionBounds, boxPoints, bounds, contours, contoursToNetwork, SpatialIndex, hiddenActiveMaskSelectionEntry, type SceneEntry, type ParentMap, contains, pointInContours } from './geometry'
+import { allParents, worldMatrix, multiply, inverse, translate, apply, clampConnectorPoint, scene, subtreeWorldBox, unionBounds, boxPoints, bounds, contours, contoursToNetwork, SpatialIndex, hiddenActiveMaskSelectionEntry, type SceneEntry, type ParentMap, contains, pointInContours } from './geometry'
 import { restorePreservedMoveParents } from './canvas-preserved-parent'
 import {
   kernelSpatialDocument,
@@ -431,6 +434,8 @@ export class Editor {
     placements?: Record<string, { transform: Matrix; outsideX: boolean; outsideY: boolean }>
     /** Internal capability; never accepted from serialized clipboard payloads. */
     sourceSession?: number
+    /** Same-session cut destination, recorded only after successful removal. */
+    cutSource?: { parent: string; page: string }
     /** Root ids created by pasteUnderSourceParents() from this clipboard. */
     sourceParentPastedRoots?: Set<string>
     /** Root ids created by any paste from this clipboard, used to keep
@@ -439,6 +444,7 @@ export class Editor {
     /** Last packet serialized by exportClipboard() for this in-memory session copy. */
     exportedPacket?: string
     exportedSnapshot?: ClipboardRenderSnapshot
+    cutParents?: Record<string, string> // Cut roots' same-document source parents, restored when live.
   } | null = null
   private readonly cameraState = new CameraState(undefined, () => interfacePreference.getSnapshot().rememberViewport)
   private readonly pageViews = new Map<string, View>()
@@ -561,7 +567,7 @@ export class Editor {
       pencil: defaultPencil(),
       brush: defaultBrush(),marker:defaultMarker(),'washi-tape':defaultTape(),
       bucket: { color: '#000000' },
-      editingVertex: null, editingVertices: [], vectorEditLatched: false,
+      editingVertex: null, editingVertices: [], editingHandle: null, vectorEditLatched: false,
       renamingLayer: null,
       version: 0,
     }
@@ -853,7 +859,8 @@ export class Editor {
         this.clearTransientPreview()
       }
     }
-    if (this.propertyPreview && !this.propertyPreviewWrite && !this.transientPreviewWrite) {
+    const sketchStickyColorSelection = this.propertyPreview !== null && interfacePreference.getSnapshot().uiMode === 'sketch' && patch.doc === undefined && patch.page === undefined && patch.tool === undefined && patch.selection !== undefined && JSON.stringify(patch.selection) !== JSON.stringify(this.state.selection)
+    if (this.propertyPreview && !this.propertyPreviewWrite && !this.transientPreviewWrite && !sketchStickyColorSelection) {
       if (patch.doc && patch.doc !== this.state.doc) {
         // An externally adopted snapshot supersedes the lease. Never restore its
         // base over the newer document or selection, including a same-id load.
@@ -888,7 +895,7 @@ export class Editor {
       (patch.selection !== undefined && JSON.stringify(patch.selection) !== JSON.stringify(this.state.selection)))) {
       const before = this.state, session = this.sessionGeneration, transaction = this.transaction
       const selection = JSON.stringify(before.selection)
-      if (!commitPendingEdits(this)) return
+      if (!commitPendingEdits(this, sketchStickyColorSelection ? { deferNavigation: true } : undefined)) return
       // Ordinary text/property input may legitimately advance the authored root
       // and revision. It must not carry an older navigation intent into a load
       // or overwrite navigation performed by a synchronous commit subscriber.
@@ -948,7 +955,6 @@ export class Editor {
       next.alignmentReference = undefined
     }
     if (next.sketchFadeEdit && (navigationChanged || next.tool !== 'select' ||
-        next.selection.length !== 1 || next.selection[0] !== next.sketchFadeEdit.id ||
         !next.doc.nodes[next.sketchFadeEdit.id]?.sketchFade)) next.sketchFadeEdit = undefined
     if (next.sketchColorHover && (navigationChanged || next.doc !== this.state.doc || patch.selection))
       next.sketchColorHover = undefined
@@ -1207,7 +1213,6 @@ export class Editor {
     if (!documentHasSpatial(document)) return
     kernelSpatialDocument(document)
   }
-
   change(
     label: string,
     fn: (d: DesignDocument) => void,
@@ -1242,9 +1247,9 @@ export class Editor {
       // Finalize only the authored mutation before inspecting topology. This
       // keeps the check on plain structurally shared records and prevents any
       // component/connector/layout walk from observing an invalid tree.
-      let authored = produceDocumentDraft(before.doc, draft => { fn(draft as DesignDocument) })
-      if (before.doc.schemaVersion < TEXT_BASELINE_OFFSET_SCHEMA && hasSchema43Features(authored))
-        authored = produceDocumentDraft(authored, draft => { draft.schemaVersion = TEXT_BASELINE_OFFSET_SCHEMA })
+      let authored = produceTextPathSyncedDraft(before.doc, fn)
+      if (before.doc.schemaVersion < TEXT_BASELINE_OFFSET_SCHEMA && hasSchema43Features(authored)) authored = produceDocumentDraft(authored, draft => { draft.schemaVersion = TEXT_BASELINE_OFFSET_SCHEMA })
+      if (before.doc.schemaVersion < SHADER_CODE_LAYER_SCHEMA && hasSchema44Features(authored)) authored = produceDocumentDraft(authored, draft => { draft.schemaVersion = SHADER_CODE_LAYER_SCHEMA })
       const local = proveLocalEdit(before.doc, authored)
       const flowInvalid = !local && invalidatedFlowStarts(before.doc, authored).length > 0
       const appendedScope = !local && !flowInvalid && selection?.length === 1
@@ -1331,7 +1336,7 @@ export class Editor {
         // the full node table for each version adds work to every stroke.
         if (draft.schemaVersion < VERTEX_CORNER_SMOOTHING_SCHEMA && hasSchema41Features(featureDocOf(authored), featureNodesOf(authored))) draft.schemaVersion = VERTEX_CORNER_SMOOTHING_SCHEMA
         if (draft.schemaVersion < GRADIENT_SPREAD_SCHEMA && hasSchema42Features(featureDocOf(authored), featureNodesOf(authored))) draft.schemaVersion = GRADIENT_SPREAD_SCHEMA
-        if (draft.schemaVersion < TEXT_BASELINE_OFFSET_SCHEMA && hasSchema43Features(featureDocOf(authored), featureNodesOf(authored))) draft.schemaVersion = TEXT_BASELINE_OFFSET_SCHEMA
+        if (draft.schemaVersion < TEXT_BASELINE_OFFSET_SCHEMA && hasSchema43Features(featureDocOf(authored), featureNodesOf(authored))) draft.schemaVersion = TEXT_BASELINE_OFFSET_SCHEMA; if (draft.schemaVersion < SHADER_CODE_LAYER_SCHEMA && hasSchema44Features(featureDocOf(authored), featureNodesOf(authored))) draft.schemaVersion = SHADER_CODE_LAYER_SCHEMA
         if (draft.schemaVersion < PROTOTYPE_FLOW_SCHEMA && draft.prototype?.flows !== undefined)
           draft.schemaVersion = PROTOTYPE_FLOW_SCHEMA
         if (draft.schemaVersion < PROTOTYPE_FIXED_SCHEMA && featureNodesOf(authored).some(n => n.fixedToViewport !== undefined))
@@ -1463,7 +1468,7 @@ export class Editor {
             if (!deltaWorld.every(Number.isFinite)) continue
             const conn = draft.nodes[id].connector!
             for (const side of ['from', 'to'] as const) {
-              if (!conn[side].nodeId) conn[side].point = apply(deltaWorld, conn[side].point)
+              if (!conn[side].nodeId) { const point = clampConnectorPoint(apply(deltaWorld, conn[side].point)); if (point) conn[side].point = point }
             }
           }
         }
@@ -1477,7 +1482,7 @@ export class Editor {
               if (ep.nodeId && !projectedNode(authored, ep.nodeId)) {
                 const e = draft.nodes[id].connector![side]
                 const old = projectedNode(before.doc, ep.nodeId)
-                if (old && e.anchor) e.point = apply(worldMatrix(before.doc, ep.nodeId), { x: old.width * e.anchor.x, y: old.height * e.anchor.y })
+                if (old && e.anchor) { const point = clampConnectorPoint(apply(worldMatrix(before.doc, ep.nodeId), { x: old.width * e.anchor.x, y: old.height * e.anchor.y })); if (point) e.point = point }
                 delete e.nodeId
                 delete e.anchor
               }
@@ -1639,7 +1644,7 @@ export class Editor {
     return !!owner && owner.lease === lease && !this.disposed && this.transaction === owner.history &&
       this.sessionGeneration === owner.session && this.state.version === owner.revision &&
       docMatches && this.state.page === owner.history.page &&
-      JSON.stringify(this.state.selection) === JSON.stringify(owner.history.selection) &&
+      (interfacePreference.getSnapshot().uiMode === 'sketch' || JSON.stringify(this.state.selection) === JSON.stringify(owner.history.selection)) &&
       owner.targets.every(target => this.propertyTargetCurrent(owner.document, target))
   }
   setPropertyPreviewValidity(lease: PropertyPreviewLease, valid: boolean): boolean {
@@ -1977,7 +1982,7 @@ export class Editor {
         if(candidate.schemaVersion < 10 && hasLocalTools(featureDocOf()))candidate.schemaVersion=Math.max(10,candidate.schemaVersion) as DesignDocument['schemaVersion'];if(candidate.schemaVersion < 11 && hasRulerGuides(featureDocOf()))candidate.schemaVersion=Math.max(11,candidate.schemaVersion) as DesignDocument['schemaVersion'];if(candidate.schemaVersion < 12 && hasSchema12FrameProperties(featureDocOf()))candidate.schemaVersion=Math.max(12,candidate.schemaVersion) as DesignDocument['schemaVersion'];if(candidate.schemaVersion < 13 && hasImageAdjusts(featureDocOf()))candidate.schemaVersion=Math.max(13,candidate.schemaVersion) as DesignDocument['schemaVersion'];if(candidate.schemaVersion < 14 && hasPatternTiles(featureDocOf()))candidate.schemaVersion=Math.max(14,candidate.schemaVersion) as DesignDocument['schemaVersion'];if(candidate.schemaVersion < 15 && hasSchema15Features(featureDocOf()))candidate.schemaVersion=15;if(candidate.schemaVersion < 16 && featureNodesOf().some(n=>n.vectorGeometry||n.booleanOperation==='compoundEvenodd'||n.booleanOperation==='compoundNonzero'))candidate.schemaVersion=16;if(candidate.schemaVersion < 17 && hasSchema17Features(featureDocOf()))candidate.schemaVersion=17;if(candidate.schemaVersion < 18 && hasSchema18Features(featureDocOf()))candidate.schemaVersion=18;if(candidate.schemaVersion < 20 && hasSchema20Features(featureDocOf()))candidate.schemaVersion=20;if(candidate.schemaVersion < 21 && hasSchema21Features(featureDocOf()))candidate.schemaVersion=21;if(candidate.schemaVersion < 27 && hasSchema27Features(featureDocOf()))candidate.schemaVersion=27;if(candidate.schemaVersion < 19 && hasSchema19Features(featureDocOf()))candidate.schemaVersion=19;if(candidate.schemaVersion<28&&featureNodesOf().some(n=>n.network?.curveModes||n.vectorGeometry?.cornerSource?.network.curveModes))candidate.schemaVersion=28
         if (candidate.schemaVersion < 22 && hasSchema22Features(featureDocOf())) candidate.schemaVersion = 22
         if (candidate.schemaVersion < 8 && (hasStrokeMarkers(featureDocOf()) || hasLayerExports(featureDocOf()))) candidate.schemaVersion = Math.max(8,candidate.schemaVersion) as 8 | 9 | 10
-        if (candidate.schemaVersion < TEXT_BASELINE_OFFSET_SCHEMA && hasSchema43Features(featureDocOf(), featureNodesOf())) candidate.schemaVersion = TEXT_BASELINE_OFFSET_SCHEMA
+        if (candidate.schemaVersion < TEXT_BASELINE_OFFSET_SCHEMA && hasSchema43Features(featureDocOf(), featureNodesOf())) candidate.schemaVersion = TEXT_BASELINE_OFFSET_SCHEMA; if (candidate.schemaVersion < SHADER_CODE_LAYER_SCHEMA && hasSchema44Features(featureDocOf(), featureNodesOf())) candidate.schemaVersion = SHADER_CODE_LAYER_SCHEMA
         return move ? this.movePreviewDocument(candidate, move, true) : candidate
       })
       const layoutStarted = performance.now()
@@ -2363,8 +2368,7 @@ export class Editor {
       page: tabPage ?? visiblePage(saved?.pageId) ?? (preserveView ? visiblePage(previous.page) : undefined)
         ?? visiblePage(archivedPage) ?? visiblePages[0]?.id ?? doc.pages[0].id,
       selection:preserveView?previous.selection.filter(id=>!!doc.nodes[id]):tabSelection,
-      editingVertex: null,
-      editingVertices: [],
+      editingVertex: null, editingVertices: [], editingHandle: null,
       alignmentReference: undefined,
       frameCrop: null,
       outlines: false,
@@ -2391,7 +2395,7 @@ export class Editor {
     const action = beginEditorAction(this, CanvasAction.selection, ActionSource.unknown, 201)
     try {
     const next = [...new Set(ids)]
-    this.set({ selection: next, editingVertex: null, editingVertices:[],
+    this.set({ selection: next, editingVertex: null, editingVertices:[], editingHandle: null,
       ...(this.state.renamingLayer && !next.includes(this.state.renamingLayer) ? { renamingLayer: null } : {}),
       // Selection changes the entered hierarchy. The old canvas hit can now
       // refer to an ancestor; do not leave that outline behind a deeper select.
@@ -2468,7 +2472,7 @@ export class Editor {
     return entries ? [...entries] : scene(this.state.doc, this.state.page)
   }
   selectionBounds() {
-    const top = this.topSelection()
+    const top = this.topSelection(true)
     if (!top.length) return { x: 0, y: 0, width: 0, height: 0 }
     const selected = this.publishedScene?.selectedFor?.(this.state.doc, this.state.page, this.sessionGeneration, top)
     if (selected) return unionBounds(selected.map(entry => entry.bounds))
@@ -2669,11 +2673,11 @@ export class Editor {
       }
       let onTarget = kernelHitWorld(n, p, e.matrix, viewZoom)
       const localBoxHit = () => pointInContours(p, [boxPoints({ x: 0, y: 0, width: n.width, height: n.height }).map(point => apply(e.matrix, point))])
-      // Sketch interaction regions are intentionally paintless. Apply the
-      // same transformed box test after the standard lock, clip and mask gates.
+      // Sketch interaction regions are intentionally paintless. Apply the same transformed box test after the standard lock, clip and mask gates.
       if (!onTarget && n.kind === 'rectangle' && readSketchNodeBinding(d, n, 'sketchSourceHotspot') === 'true' &&
           interfacePreference.getSnapshot().uiMode === 'sketch') onTarget = localBoxHit()
-      if (!onTarget && n.kind === 'frame' && !n.fills.some(paint => paint.visible) && !n.strokes.some(stroke => stroke.visible) && !n.network && !n.vectorGeometry && n.radii.every(radius => radius === 0) && n.smoothing === 0 && localBoxHit()) {
+      if (!onTarget && n.kind === 'frame' && !n.fills.some(paint => paint.visible) && !n.strokes.some(stroke => stroke.visible) && !n.network && !n.vectorGeometry &&
+          (n.radii.every(radius => radius === 0) && n.smoothing === 0 ? localBoxHit() : kernelFillWorld(n, p, e.matrix, viewZoom))) {
         frameFallback ??= e
         continue
       }
@@ -2681,10 +2685,10 @@ export class Editor {
       if (!onTarget) continue
       if (priority === 'smallest') { hovered = e; hoverOwner ??= owner(e); continue }
       if (deep) return repeatSourceId(d, e.id)
-      const candidate = shallowSelectionHit(d, this.state.selection, e.id, [...e.ancestors, e.id], parents)
-      return repeatSourceId(d, live(candidate) ? candidate : e.id)
+      const candidate = shallowSelectionHit(d, this.state.selection, e.id, [...e.ancestors, e.id], parents); return repeatSourceId(d, live(candidate) ? candidate : e.id)
     }
-    return hovered ? repeatSourceId(d, hovered.id) : frameFallback ? repeatSourceId(d, frameFallback.id) : null
+    if (hovered || !frameFallback) return hovered ? repeatSourceId(d, hovered.id) : null
+    const fallback = deep ? frameFallback.id : shallowSelectionHit(d, this.state.selection, frameFallback.id, [...frameFallback.ancestors, frameFallback.id], parents); return repeatSourceId(d, live(fallback) ? fallback : frameFallback.id)
   }
   add(
     kind: Kind,
@@ -2731,7 +2735,7 @@ export class Editor {
   ) {
     const state = this.state
     const existing = state.doc.nodes[id]
-    if (state.tool !== 'vector' || state.selection.length !== 1 || state.selection[0] !== id ||
+    if (state.tool !== 'vector' || !state.selection.includes(id) ||
         !existing || !['vector', 'rectangle', 'ellipse', 'polygon', 'star', 'line'].includes(existing.kind) ||
         state.busy || this.interactionActive ||
         isEffectivelyLocked(state.doc, id, this.parentMap())) return false
@@ -2791,8 +2795,7 @@ export class Editor {
               strokeColor: n.strokes[0]?.paint.kind === 'solid' ? n.strokes[0].paint.color : undefined,
               preset: drawBrushPresetId(n.vectorBrush),
             } : undefined
-            if (typeof patch === 'function') patch(n, d)
-            else Object.assign(n, patch)
+            if (typeof patch === 'function') patch(n, d); else Object.assign(n, patch); if (typeof n.name === 'string' && hasControlCharacters(n.name)) throw new Error('图层名称不能包含控制字符')
             if (disabledOverrides && overrideBefore) {
               const blocked = [...changedOverrideFields(n, overrideBefore)].filter(field => disabledOverrides.has(field))
               if (blocked.length) throw new Error(interfacePreference.getSnapshot().locale === 'en'
@@ -2826,7 +2829,7 @@ export class Editor {
   updateProperties(ids: string[], patch: Partial<DesignNode> | ((n: DesignNode, document: DesignDocument) => void), label = '修改属性') {
     this.update(ids, patch, label, 'properties')
   }
-  remove() {
+  remove(pruneEmpty = true) {
     const action = beginEditorAction(this, CanvasAction.delete, ActionSource.unknown, 204)
     try {
     if (this.selectionSplitsLocked()) return
@@ -2835,13 +2838,13 @@ export class Editor {
     const selection = interfacePreference.getSnapshot().uiMode === 'sketch'
       ? sketchDeleteSuccessor(this.state.doc, this.state.page, ids, this.parentMap())
       : []
-    this.removeNodes(ids, '删除图层', selection)
+    this.removeNodes(ids, '删除图层', selection, pruneEmpty)
     } catch (error) { action.result(ActionOutcome.rejected, ActionReason.validation); throw error }
     finally { action.finish() }
   }
   /** Explicit-id deletion for canvas tools (eraser). Locked layers and layers
    * under a locked ancestor are skipped, matching selection-based delete. */
-  removeNodes(ids: string[], label = '删除图层', selection?: string[]) {
+  removeNodes(ids: string[], label = '删除图层', selection?: string[], pruneEmpty = true) {
     const action = beginEditorAction(this, CanvasAction.delete, ActionSource.unknown, 205)
     try {
     this.change(
@@ -2876,7 +2879,7 @@ export class Editor {
           del(id)
         }
         for (const { list, drop } of byParent.values()) list.splice(0, list.length, ...list.filter((id) => !drop.has(id)))
-        pruneEmptyGroups(d, parents, byParent.keys())
+        if (pruneEmpty) pruneEmptyGroups(d, parents, byParent.keys())
       },
       selection,
     )
@@ -2948,11 +2951,11 @@ export class Editor {
     if (requestedMode === undefined && !singleSketchStack) {
       // Infer the layout from authored geometry. A new Figma wrapper has no
       // outset, so an aligned selection starts with zero inferred padding.
-      const admitted = layoutCommandAdmission(this.state.doc, ids), roots = admitted.ids
+      const admitted = layoutCommandAdmission(this.state.doc, ids, 'add', sketch), roots = admitted.ids
       if (roots.some(id => this.state.doc.nodes[id].booleanOperation || this.state.doc.nodes[id].mask)) throw new Error('Boolean and mask containers require dedicated operations')
       if (roots.length === 1 && container(this.state.doc.nodes[roots[0]])) {
         const result = this.change(sketch ? sketchStackHistoryLabel('set', pref.locale) : '设置自动布局', doc => {
-          assertOwner(doc); layoutCommandAdmission(doc, ids)
+          assertOwner(doc); layoutCommandAdmission(doc, ids, 'add', sketch)
           const inferred = JSON.parse(inferred_layout_json(serializeDocumentJson(doc), roots[0]))
           const target = doc.nodes[roots[0]]
           const hugGroup = (inferred.direction === 'horizontal' || inferred.direction === 'vertical')
@@ -2994,7 +2997,7 @@ export class Editor {
       frame.layout = sketch ? { ...defaultLayout(), stackingOrder: 'first-on-top' } : defaultLayout(); frame.sizing = { ...defaultSizing(), width: 'hug', height: 'hug' }
       frame.transform = multiply(inverse(pm), translate(box.x - outset, box.y - outset))
       const result = this.change(sketch ? sketchStackHistoryLabel('create', pref.locale) : '创建自动布局', doc => {
-        assertOwner(doc); layoutCommandAdmission(doc, ids)
+        assertOwner(doc); layoutCommandAdmission(doc, ids, 'add', sketch)
         const docParents = allParents(doc)
         const worldById = new Map(roots.map(id => [id, worldMatrix(doc, id, docParents)]))
         const siblings = doc.nodes[parent]?.children || doc.pages.find(page => page.id === parent)!.children
@@ -3074,7 +3077,7 @@ export class Editor {
       return true
     }
     const reverse = stackOrder(p.layout) === 'first-on-top'
-    const flow = p.children.filter(child => child !== id && base.nodes[child].visible && !base.nodes[child].sizing?.absolute && base.nodes[child].kind !== 'slice')
+    const flow = p.children.filter(child => child !== id && (base.nodes[child].visible || sketchReservesSpace(base, base.nodes[child])) && !base.nodes[child].sizing?.absolute && base.nodes[child].kind !== 'slice')
     if (reverse) flow.reverse()
     let before: string | undefined
     if (p.layout.wrap) before = wrappedInsertion(this.state.doc.nodes, flow, cursor, axis)
@@ -3101,7 +3104,7 @@ export class Editor {
       if(candidate.schemaVersion < 10 && hasLocalTools(candidate))candidate.schemaVersion=Math.max(10,candidate.schemaVersion) as DesignDocument['schemaVersion'];if(candidate.schemaVersion < 11 && hasRulerGuides(candidate as DesignDocument))candidate.schemaVersion=Math.max(11,candidate.schemaVersion) as DesignDocument['schemaVersion'];if(candidate.schemaVersion < 12 && hasSchema12FrameProperties(candidate as DesignDocument))candidate.schemaVersion=Math.max(12,candidate.schemaVersion) as DesignDocument['schemaVersion'];if(candidate.schemaVersion < 13 && hasImageAdjusts(candidate as DesignDocument))candidate.schemaVersion=Math.max(13,candidate.schemaVersion) as DesignDocument['schemaVersion'];if(candidate.schemaVersion < 14 && hasPatternTiles(candidate as DesignDocument))candidate.schemaVersion=Math.max(14,candidate.schemaVersion) as DesignDocument['schemaVersion'];if(candidate.schemaVersion < 15 && hasSchema15Features(candidate))candidate.schemaVersion=15;if(candidate.schemaVersion < 16 && Object.values(candidate.nodes).some(n=>n.vectorGeometry||n.booleanOperation==='compoundEvenodd'||n.booleanOperation==='compoundNonzero'))candidate.schemaVersion=16;if(candidate.schemaVersion < 17 && hasSchema17Features(candidate))candidate.schemaVersion=17;if(candidate.schemaVersion < 18 && hasSchema18Features(candidate))candidate.schemaVersion=18;if(candidate.schemaVersion < 20 && hasSchema20Features(candidate))candidate.schemaVersion=20;if(candidate.schemaVersion < 21 && hasSchema21Features(candidate))candidate.schemaVersion=21;if(candidate.schemaVersion < 27 && hasSchema27Features(candidate))candidate.schemaVersion=27;if(candidate.schemaVersion < 19 && hasSchema19Features(candidate))candidate.schemaVersion=19
       if (candidate.schemaVersion < 22 && hasSchema22Features(candidate)) candidate.schemaVersion = 22
       if (candidate.schemaVersion < 8 && (hasStrokeMarkers(candidate) || hasLayerExports(candidate))) candidate.schemaVersion = Math.max(8,candidate.schemaVersion) as 8 | 9 | 10
-      if (candidate.schemaVersion < TEXT_BASELINE_OFFSET_SCHEMA && hasSchema43Features(candidate)) candidate.schemaVersion = TEXT_BASELINE_OFFSET_SCHEMA
+      if (candidate.schemaVersion < TEXT_BASELINE_OFFSET_SCHEMA && hasSchema43Features(candidate)) candidate.schemaVersion = TEXT_BASELINE_OFFSET_SCHEMA; if (candidate.schemaVersion < SHADER_CODE_LAYER_SCHEMA && hasSchema44Features(candidate)) candidate.schemaVersion = SHADER_CODE_LAYER_SCHEMA
       if (this.transaction) this.transaction.layoutPreview = true; this.set({ doc: kernelLayout(candidate) })
     } catch (error) {
       this.notify(String(error))
@@ -3248,6 +3251,7 @@ export class Editor {
   reorderVariantAxis(setId: string, axis: string, delta: -1 | 1) {
     this.change('调整变体属性顺序', d => { reorderVariantAxisInDoc(d, setId, axis, delta, interfacePreference.getSnapshot().uiMode === 'sketch') })
   }
+  renameVariantValue(setId: string, axis: string, from: string, to: string) { return renameSketchVariantValue(this, setId, axis, from, to) }
   reorderVariantValue(setId: string, axis: string, value: string, delta: -1 | 1) {
     this.change('调整变体值顺序', d => { reorderVariantValueInDoc(d, setId, axis, value, delta) })
   }
@@ -3570,7 +3574,7 @@ export class Editor {
     const action = beginEditorAction(this, CanvasAction.page, ActionSource.unknown, 215)
     try {
     const trimmed = name.trim()
-    if (!trimmed) return
+    if (!trimmed || hasControlCharacters(trimmed)) return
     const target = this.state.doc.pages.find(p => p.id === pageId)
     if (!target) return
     const becomesDivider = pageDivider({ ...target, name: trimmed })
@@ -3650,20 +3654,13 @@ export class Editor {
       return this.change(section ? '编组为分区' : mask ? '创建蒙版' : kind === 'graphic' ? '编组图形' : kind === 'frame' ? (uiMode === 'sketch' ? '编组画框' : '创建选区画板') : '编组', draft => {
         if (this.state.doc !== base || this.sessionGeneration !== session || this.state.version !== revision)
           throw new SelectionCommandError('superseded', 'Selection owner changed before grouping')
-        if (mask) {
-          const maskNode = draft.nodes[plan.ids[0]]
-          maskNode.mask = true
-          if (maskNode.maskChain === 'break') delete maskNode.maskChain
-          if (interfacePreference.getSnapshot().uiMode === 'sketch') {
-            maskNode.maskType ??= 'shape'
-            if (draft.schemaVersion < 4) draft.schemaVersion = 4
-          } else {
-            maskNode.maskType ??= 'alpha'
-            if (draft.schemaVersion < 4) draft.schemaVersion = 4
-          }
-        }
+        const maskTarget = mask ? applyMaskGroupTarget(draft, plan.ids, interfacePreference.getSnapshot().uiMode) : undefined
         if (group.graphic && draft.schemaVersion < 23) draft.schemaVersion = 23
         applySelectionWrap(draft, plan, group)
+        if (maskTarget?.promote) {
+          const wrapper = draft.nodes[group.id]
+          if (wrapper) wrapper.children = [maskTarget.maskId, ...wrapper.children.filter(id => id !== maskTarget.maskId)]
+        }
       }, [group.id])
     } catch (error) {
       action.result(ActionOutcome.rejected, ActionReason.validation)
@@ -3788,10 +3785,7 @@ export class Editor {
           if (ep.nodeId && nextPages.get(ep.nodeId) !== connPage) {
             const oldTarget = d.nodes[ep.nodeId]
             if (oldTarget && ep.anchor) {
-              ep.point = apply(worldMatrix(d, oldTarget.id, parents), {
-                x: oldTarget.width * ep.anchor.x,
-                y: oldTarget.height * ep.anchor.y,
-              })
+              const point = clampConnectorPoint(apply(worldMatrix(d, oldTarget.id, parents), { x: oldTarget.width * ep.anchor.x, y: oldTarget.height * ep.anchor.y })); if (point) ep.point = point
             }
             delete ep.nodeId
             delete ep.anchor
@@ -3865,7 +3859,7 @@ export class Editor {
     liftGeneratedCopyRoots(nodes, roots, source)
     return { nodes, roots, document: source }
   }
-  copy() {
+  copy(notify = true) {
     if (!this.settleOwnedPropertyPreview('export')) return
     const graph = this.copyGraph(this.topSelection(true)), parents=allParents(graph.document)
     const placements=Object.fromEntries(graph.roots.map(id=> {
@@ -3875,7 +3869,7 @@ export class Editor {
     }))
     this.clipboard = { ...graph, placements, sourceSession: this.sessionEpoch }
     this.duplicateOffset = 10
-    this.notify('已复制图层')
+    if (notify) this.notify('已复制图层')
   }
   exportClipboard(cut = false): string | null {
     if (!this.settleOwnedPropertyPreview('export')) return null
@@ -3884,9 +3878,8 @@ export class Editor {
       if (this.topSelection(true).some(id => !unlockedTop.has(id)))
         throw new Error('锁定图层可复制；剪切前请先解锁')
     }
-    this.copy()
-    const content = this.clipboard
-    if (!content?.roots.length) return null
+    this.copy(!cut)
+    const content = this.clipboard; if (!content?.roots.length) return null; if (cut) content.cutParents = captureClipboardSourceParents(content.document, content.roots)
     // Ordinary copy keeps the layer and drops links to uncopied destinations.
     // Cut must reject because deleting the source would break that interaction.
     const semantics = dropUnavailableClipboardTargets(
@@ -3927,6 +3920,20 @@ export class Editor {
       return packet
     } finally { activateDocumentFonts(this.state.doc) }
   }
+  /** Preserve a valid shared source container for an ordinary cut/paste.
+   * The capability is never serialized or recovered from foreign packets. */
+  removeClipboardCut(packet: string) {
+    const content = this.clipboard
+    const ids = this.topSelection(), parents = this.parentMap()
+    const parent = ids.length && ids.every(id => parents.get(id) === parents.get(ids[0]))
+      ? parents.get(ids[0]) : undefined
+    const page = this.state.page
+    const own = content && this.hasMatchingSessionClipboard(packet) && ids.length === content.roots.length &&
+      ids.every(id => content.roots.includes(id))
+    this.remove(false)
+    if (own && this.clipboard === content && parent && this.state.doc.nodes[parent] &&
+      ids.every(id => !this.state.doc.nodes[id])) content.cutSource = { parent, page }
+  }
   clipboardExportSnapshot() {
     return this.clipboard?.exportedSnapshot && this.clipboard.sourceSession === this.sessionEpoch &&
       this.clipboard.document.id === this.state.doc.id ? this.clipboard.exportedSnapshot : undefined
@@ -3966,7 +3973,7 @@ export class Editor {
         previous.roots.length === roots.length && previous.roots.every((id, index) => id === roots[index])
       const remembered = samePacket ? previous.sourceParentPastedRoots : undefined
       const pastedRoots = samePacket ? previous.pastedRoots : undefined
-      this.clipboard = { nodes, roots, document, placements, selection: value.selection ? [...new Set(value.selection as string[])] : undefined, sourceParentPastedRoots: remembered, pastedRoots }
+      this.clipboard = { nodes, roots, document, placements, selection: value.selection ? [...new Set(value.selection as string[])] : undefined, sourceParentPastedRoots: remembered, pastedRoots, cutParents: samePacket ? previous.cutParents : undefined }
       this.duplicateOffset = 10
     } finally { activateDocumentFonts(this.state.doc) }
   }
@@ -4039,8 +4046,8 @@ export class Editor {
     const copiedSelection = !!selected.length && selected.every(id => content.roots.includes(id) || !!content.selection?.includes(id) || sourceParentPasted(id))
     const multiFrames = !replace && !inPlace && !selectedContainers && !copiedSelection
       ? multiFramePasteTargets(before, selected, parents).filter(id => !content.roots.includes(id)) : []
-    let targets=replace?selected:selectedContainers ? selected : multiFrames.length ? multiFrames
-      : !inPlace && shared && before.nodes[shared] && !content.roots.includes(shared) ? [shared] : []
+    const cutParent = !replace && !inPlace && !selected.length && !(this.pasteRootContainer && this.activePasteContainer(content.roots, content.nodes, content.pastedRoots)) ? restoreCutParentId(content.cutParents, content.roots, before, parents, this.state.page) : undefined
+    let targets=replace?selected:selectedContainers ? selected : multiFrames.length ? multiFrames : !inPlace && shared && before.nodes[shared] && !content.roots.includes(shared) ? [shared] : cutParent ? [cutParent] : []
     if(!targets.length){
       if(replace){this.notify('请选择要替换的图层');return}
       if (inPlace) { this.paste(true); return }
@@ -4197,8 +4204,8 @@ export class Editor {
    * Each copy stays in that source's parent. `step` is parent-space X/Y;
    * paste-in-place passes 0. A single shared parent, a chosen container, or a
    * foreign clipboard keeps the existing destination. */
-  private pasteUnderSourceParents(content: { roots: string[]; placements?: Record<string, { transform: Matrix }>; sourceParentPastedRoots?: Set<string> }, before: DesignDocument, step = this.duplicateOffset, advanceStep = true): boolean {
-    if (content.roots.length < 2) return false
+  private pasteUnderSourceParents(content: { roots: string[]; placements?: Record<string, { transform: Matrix }>; sourceParentPastedRoots?: Set<string>; cutParents?: Record<string, string> }, before: DesignDocument, step = this.duplicateOffset, advanceStep = true): boolean {
+    if (content.roots.length < 2 || (content.cutParents && this.topSelection().length)) return false
     const parents = allParents(before)
     const owningPage = (parentId: string): string | undefined => {
       let current: string | undefined = parentId
@@ -4211,11 +4218,10 @@ export class Editor {
       return undefined
     }
     const located = content.roots.map(id => {
-      if (!before.nodes[id]) return null
-      const parent = parents.get(id)
+      const parent = before.nodes[id] ? parents.get(id) : content.cutParents?.[id]
       // Cross-page paste must land on the active destination page rather than
       // silently teleporting copies back onto the source page.
-      if (!parent || owningPage(parent) !== this.state.page) return null
+      if (!parent || !(before.nodes[parent] || before.pages.some(page => page.id === parent)) || owningPage(parent) !== this.state.page) return null
       return { id, parent }
     })
     if (located.some(item => !item)) return false
@@ -4255,7 +4261,7 @@ export class Editor {
             if (sizing) d.nodes[id].sizing = sizing
           }
         }
-        if (interfacePreference.getSnapshot().uiMode === 'figma') numberFigmaSiblingCopies(d, content.roots, created)
+        if (interfacePreference.getSnapshot().uiMode === 'figma') numberFigmaSiblingCopies(d, content.roots, created); else if (advanceStep) tilePastedSketchSections(d, created, plan)
       }, created)
       const committed = this.commit()
       if (!committed) throw new Error(this.state.message || '未能粘贴图层')
@@ -4316,7 +4322,17 @@ export class Editor {
       const parent = valid(shared)
       if (parent) return parent
     }
-    return valid(this.pasteRootContainer)
+    const explicit = valid(this.pasteRootContainer)
+    if (explicit) return explicit
+    const cut = this.clipboard?.cutSource
+    if (!selected.length && cut?.page === this.state.page &&
+        this.clipboard?.sourceSession === this.sessionEpoch) {
+      // A moved/deleted source container must not receive an off-page paste.
+      let at: string | undefined = cut.parent
+      while (at && doc.nodes[at]) at = parents.get(at)
+      if (at === this.state.page) return valid(cut.parent)
+    }
+    return undefined
   }
   private figmaPasteFrame(point: Point): string | undefined {
     const { doc, page } = this.state
@@ -4499,7 +4515,7 @@ export class Editor {
   pasteAtViewportCenterIfOffscreen(size: { width: number; height: number }): boolean {
     const content = this.clipboard
     if (!content?.roots.length || !content.placements ||
-        content.roots.some(id => !content.nodes[id] || !content.placements![id])) return false
+        (content.cutParents && !this.topSelection().length && hasRestorableCutParent(content.cutParents, content.roots, this.state.doc, this.state.page)) || content.roots.some(id => !content.nodes[id] || !content.placements![id])) return false
     if (!(size.width > 0) || !(size.height > 0) || !Number.isFinite(size.width) || !Number.isFinite(size.height)) return false
     const view = this.flushPendingView()
     const zoom = Number.isFinite(view.zoom) && view.zoom > 0 ? view.zoom : 1
@@ -5014,7 +5030,7 @@ export class Editor {
   }
   transformSelection(m: Matrix, label = '变换图层') {
     if (this.selectionSplitsLocked()) return
-    const doc = this.state.doc, ids = this.topSelection(), parents = this.parentMap(), pivotWorld = isPureRotation(m) ? selectionPivotWorld(this) : null
+    const doc = this.state.doc, ids = this.topSelection(true), parents = this.parentMap(), pivotWorld = isPureRotation(m) ? selectionPivotWorld(this) : null
     const keepFramesUpright = (m[0] * m[3] - m[1] * m[2]) < 0
     const worlds = new Map(ids.map(id => [id, worldMatrix(doc, id, parents)]))
     const patches = uprightTransformPatches(doc, ids.map(id => ({ id, world: multiply(m, worlds.get(id)!) })), parents, { keepFramesUpright })
@@ -5136,70 +5152,19 @@ export class Editor {
 
   /** Save the same round offset geometry the kernel paints in a live preview. */
   bakePathOffset(id: string, offset: number, createNewLayer: boolean): boolean {
-    const { doc, page, selection } = this.state
-    if (this.disposed || this.state.busy || this.interactionActive ||
-        selection.length !== 1 || selection[0] !== id) return false
-    if (!Number.isFinite(offset) || Math.abs(offset) > 10000) {
-      this.notify('路径偏移距离无效')
-      return false
-    }
-    const source = doc.nodes[id], parents = this.parentMap(doc)
-    const parent = parents.get(id)
-    if (!source || !parent || !interactivePath(doc, page, id, false, parents).length ||
-        source.instanceOrigin || source.instance || source.component || source.componentSet ||
-        !['vector', 'rectangle', 'ellipse', 'polygon', 'star', 'line'].includes(source.kind)) {
-      this.notify('请选择可偏移的矢量图层')
-      return false
-    }
-    const en = interfacePreference.getSnapshot().locale === 'en'
-    const label = en ? 'Bake path offset' : '烘焙路径偏移'
-    try {
-      if (!offset) {
-        const result = this.change(label, draft => { delete draft.nodes[id].pathOffset }, [id])
-        if (result.status !== 'committed' && result.status !== 'unchanged') return false
-        this.set({ tool: 'select' })
-        return true
-      }
-      if (source.repeat || source.strokeWeights || source.strokes.some(stroke => stroke.sideWeights) ||
-          createNewLayer && (source.mask || source.maskChain)) return false
-      const { bounds: box, geometry } = kernelPrepareVectorOffset(source, offset, 'round')
-      const baked = cloneValue(source)
-      baked.kind = 'vector'
-      // A horizontal or vertical line offsets to a zero-extent axis; the
-      // document validator requires strictly positive frame extents.
-      baked.width = Math.max(box.width, 1e-6)
-      baked.height = Math.max(box.height, 1e-6)
-      baked.transform = multiply(source.transform, translate(box.x, box.y))
-      baked.vectorGeometry = withEditableCornerSource(geometry) // #5833 keep the contour point-editable
-      baked.radii = [0, 0, 0, 0]
-      baked.smoothing = 0
-      delete baked.arc
-      delete baked.cornerRadius
-      delete baked.cornerStyle
-      delete baked.cornerStyles
-      delete baked.autoCorners
-      delete baked.network
-      delete baked.pathOffset
-      if (createNewLayer) {
-        baked.id = uid()
-        baked.name = copyName(source.name, en ? ' / Offset' : ' / 偏移')
-      }
-      const result = this.change(label, draft => {
-        draft.nodes[baked.id] = baked
-        if (createNewLayer) {
-          delete draft.nodes[id].pathOffset
-          const children = draft.nodes[parent]?.children ?? draft.pages.find(item => item.id === parent)?.children
-          if (!children || !children.includes(id)) throw new Error('原图层已移动')
-          children.splice(children.indexOf(id) + 1, 0, baked.id)
-        }
-      }, [baked.id])
-      if (result.status !== 'committed') return false
-      this.set({ tool: 'select' })
-      return true
-    } catch (error) {
-      this.notify(error instanceof Error ? error.message : String(error))
-      return false
-    }
+    const outcome = executeBakePathOffset({
+      disposed: this.disposed,
+      busy: this.state.busy,
+      interactionActive: this.interactionActive,
+      doc: this.state.doc,
+      page: this.state.page,
+      selection: this.state.selection,
+      parentMap: doc => this.parentMap(doc),
+      change: (label, fn, selection) => this.change(label, fn, selection),
+      setSelectTool: () => this.set({ tool: 'select' }),
+    }, id, offset, createNewLayer)
+    if (!outcome.ok && outcome.notice) this.notify(outcome.notice)
+    return outcome.ok
   }
 
   private runGeometry(payload: unknown): Promise<Point[][][]> {

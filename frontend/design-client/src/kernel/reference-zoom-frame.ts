@@ -33,6 +33,31 @@ export function referenceResizePreviewMaxPixels(input: {
   return REFERENCE_RESIZE_PREVIEW_MAX_PIXELS
 }
 
+/** A discrete command-camera jump (layer reveal, zoom to selection) can land
+ * outside every retained CPU frame. The old frame only reprojects as a strip
+ * (or disappears) while the exact frame takes seconds on a complex high-zoom
+ * page, leaving the live selection chrome around the flat page background.
+ * Give an uncovered expensive destination the same bounded complete preview
+ * before the exact pass; a retained frame that already covers it needs none. */
+export function referenceCameraPreviewMaxPixels(input: {
+  requested: CanvasCamera
+  frames: readonly (ShownReferenceFrame | null)[]
+  width: number
+  height: number
+  pixelRatio: number
+  commandCamera: boolean
+}): number | undefined {
+  const { requested, frames, width, height, pixelRatio, commandCamera } = input
+  if (!commandCamera || !(width > 0) || !(height > 0) || !(pixelRatio > 0) ||
+      ![width, height, pixelRatio, requested.x, requested.y, requested.zoom].every(Number.isFinite)) return undefined
+  if (!frames.some(frame => frame)) return undefined
+  if (frames.some(frame => frame && frameCovers(requested, frame.view,
+    { width: frame.width, height: frame.height }, { width, height }))) return undefined
+  const exactPixels = width * height * pixelRatio * pixelRatio
+  if (!Number.isFinite(exactPixels) || exactPixels <= REFERENCE_RESIZE_PREVIEW_MIN_PIXELS) return undefined
+  return REFERENCE_RESIZE_PREVIEW_MAX_PIXELS
+}
+
 /** CSS pixels of `frame` that land inside the requested viewport after the
  * same reprojection the reference surface uses. */
 export function referenceFrameCoveragePx(

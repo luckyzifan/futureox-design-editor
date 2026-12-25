@@ -51,7 +51,9 @@ export function Overlay({
   const [scrollOffsets, setScrollOffsets] = useState<Record<string, { x: number; y: number }>>({})
   const scrollOffsetsRef = useRef(scrollOffsets)
   scrollOffsetsRef.current = scrollOffsets
-  const view = useMemo(() => nestedPrototypeView(doc, id, scrollOffsets, true, true), [doc, id, scrollOffsets])
+  const pointerDragRef = useRef<{ id: number; x: number; y: number; moved: boolean } | null>(null)
+  const view = useMemo(() => nestedPrototypeView(doc, id, scrollOffsets, true, true, { width: box.width, height: box.height }),
+    [doc, id, scrollOffsets, box.width, box.height])
   const viewDoc = view.doc
   const viewEntries = useMemo(() => viewDoc === doc ? entries : scene(viewDoc, pageId), [doc, entries, pageId, viewDoc])
   const overlayEntryTable = useMemo(() => new Map(viewEntries.map(item => [item.id, item])), [viewEntries])
@@ -85,8 +87,8 @@ export function Overlay({
   const scrollX = overflow === 'horizontal' || overflow === 'both'
   const scrollY = overflow === 'vertical' || overflow === 'both'
   const scrollable = !transparent && (scrollX || scrollY)
-  const contentWidth = scrollX ? Math.max(box.width, frameNode?.width ?? box.width) * zoom : box.width * zoom
-  const contentHeight = scrollY ? Math.max(box.height, frameNode?.height ?? box.height) * zoom : box.height * zoom
+  const contentWidth = box.width * zoom
+  const contentHeight = box.height * zoom
   useEffect(() => {
     const target = element.current
     const host = target?.closest<HTMLElement>('[data-prototype-overlay]') ?? target
@@ -101,6 +103,7 @@ export function Overlay({
       const offsets = scrollOffsetsRef.current
       const move = nestedPrototypeScroll(view, viewEntries, point, { x: dx / scale, y: dy / scale }, offsets)
       if (!move) return false
+      if (offsets[move.id]?.x === move.x && offsets[move.id]?.y === move.y) return true
       const next = { ...offsets, [move.id]: { x: move.x, y: move.y } }
       scrollOffsetsRef.current = next
       setScrollOffsets(next)
@@ -124,14 +127,47 @@ export function Overlay({
         event.stopPropagation()
       }
     }
+    const dragDown = (event: globalThis.PointerEvent) => {
+      if (event.button !== 0 || event.pointerType === 'touch') return
+      const hit = event.target as Element | null
+      if (hit?.closest?.('.prototype-hotspot,button,input,select,textarea,a')) return
+      pointerDragRef.current = { id: event.pointerId, x: event.clientX, y: event.clientY, moved: false }
+      event.stopPropagation()
+    }
+    const dragMove = (event: globalThis.PointerEvent) => {
+      const drag = pointerDragRef.current
+      if (!drag || drag.id !== event.pointerId) return
+      const dx = event.clientX - drag.x, dy = event.clientY - drag.y
+      if (!drag.moved) {
+        if (Math.hypot(dx, dy) < 3) return
+        drag.moved = true
+        host.setPointerCapture?.(event.pointerId)
+      }
+      event.preventDefault()
+      event.stopPropagation()
+      drag.x = event.clientX
+      drag.y = event.clientY
+      pan(event.clientX, event.clientY, -dx, -dy)
+    }
+    const dragUp = (event: globalThis.PointerEvent) => {
+      if (pointerDragRef.current?.id === event.pointerId) pointerDragRef.current = null
+    }
     const touchTypes = ['touchstart', 'touchmove', 'touchcancel', 'touchend'] as const
     host.addEventListener('wheel', wheel, { passive: false })
     for (const name of touchTypes) host.addEventListener(name, touch, { passive: false })
+    host.addEventListener('pointerdown', dragDown)
+    window.addEventListener('pointermove', dragMove)
+    window.addEventListener('pointerup', dragUp)
+    window.addEventListener('pointercancel', dragUp)
     return () => {
       host.removeEventListener('wheel', wheel)
       for (const name of touchTypes) host.removeEventListener(name, touch)
+      host.removeEventListener('pointerdown', dragDown)
+      window.removeEventListener('pointermove', dragMove)
+      window.removeEventListener('pointerup', dragUp)
+      window.removeEventListener('pointercancel', dragUp)
     }
-  }, [box.height, id, overlayEntryTable, view, viewEntries, zoom])
+  }, [box.height, box.width, id, overlayEntryTable, view, viewEntries, zoom])
   useLayoutEffect(() => {
     const el = element.current, host = el?.closest<HTMLElement>('[data-prototype-overlay]')
     if (!el?.animate || !host || !motion?.duration || motion.style === 'none' || reducedMotionRequested()) return
@@ -247,6 +283,7 @@ export function Overlay({
               radii={node.radii}
               runtime={mediaRuntime?.[e.id]}
               onRuntimeSync={onRuntimeSync}
+              settings={fill.videoSettings}
             />
           )
         })}
@@ -262,11 +299,14 @@ export function Overlay({
           const image = fill.image
           if (typeof image !== 'string') return null
           const objectFit = fill.fit === 'contain' ? 'contain' : fill.fit === 'stretch' ? 'fill' : 'cover'
+          const clipPath = isAxisAlignedHotspotMatrix(e.matrix)
+            ? nestedPrototypeClip(view, overlayEntryTable, e, zoom)
+            : nestedPrototypeLocalClip(view.ranges, viewDoc, overlayEntryTable, e)
           return (
             <img
               key={`overlay-gif-${e.id}`}
               data-testid={`prototype-gif-${e.id}`}
-              src={rasterUri(doc, image)}
+              src={rasterUri(viewDoc, image)}
               alt=""
               aria-hidden="true"
               style={{
@@ -276,37 +316,45 @@ export function Overlay({
                 width: Math.max(1, e.bounds.width * zoom),
                 height: Math.max(1, e.bounds.height * zoom),
                 objectFit,
+                clipPath,
                 pointerEvents: 'none',
                 zIndex: 1,
               }}
             />
           )
         })}
-      {collectTextLinkHotspots(doc, entries, children, new Set(), new Set(), id => effectivePrototypeInteractions(doc, id).length > 0, normalizeSafePrototypeUrl).map(link => (
-        <button
-          type="button"
-          key={`overlay-text-link-${link.id}`}
-          className="prototype-hotspot prototype-text-link-hotspot"
-          data-testid="prototype-text-link-hotspot"
-          data-link-url={link.url}
-          aria-label={`${link.name || tr('文字链接')}: ${link.url}`}
-          title={link.url}
-          disabled={blocked(link.id)}
-          style={{
-            position: 'absolute',
-            left: (link.bounds.x - box.x) * zoom,
-            top: (link.bounds.y - box.y) * zoom,
-            width: Math.max(1, link.bounds.width * zoom),
-            height: Math.max(1, link.bounds.height * zoom),
-            zIndex: 2,
-            cursor: 'pointer',
-          }}
-          onClick={event => {
-            event.stopPropagation()
-            onOpenLink?.(link.url)
-          }}
-        />
-      ))}
+      {collectTextLinkHotspots(viewDoc, viewEntries, children, new Set(), new Set(), id => effectivePrototypeInteractions(viewDoc, id).length > 0, normalizeSafePrototypeUrl).map(link => {
+        const entry = viewEntries.find(e => e.id === link.id)
+        const clipPath = entry ? (isAxisAlignedHotspotMatrix(entry.matrix)
+          ? nestedPrototypeClip(view, overlayEntryTable, entry, zoom)
+          : nestedPrototypeLocalClip(view.ranges, viewDoc, overlayEntryTable, entry)) : undefined
+        return (
+          <button
+            type="button"
+            key={`overlay-text-link-${link.id}`}
+            className="prototype-hotspot prototype-text-link-hotspot"
+            data-testid="prototype-text-link-hotspot"
+            data-link-url={link.url}
+            aria-label={`${link.name || tr('文字链接')}: ${link.url}`}
+            title={link.url}
+            disabled={blocked(link.id)}
+            style={{
+              position: 'absolute',
+              left: (link.bounds.x - box.x) * zoom,
+              top: (link.bounds.y - box.y) * zoom,
+              width: Math.max(1, link.bounds.width * zoom),
+              height: Math.max(1, link.bounds.height * zoom),
+              clipPath,
+              zIndex: 2,
+              cursor: 'pointer',
+            }}
+            onClick={event => {
+              event.stopPropagation()
+              onOpenLink?.(link.url)
+            }}
+          />
+        )
+      })}
       {viewEntries
         .filter((e) => children.has(e.id) && effectivePrototypeInteractions(viewDoc, e.id).length > 0)
         .map((e) => {

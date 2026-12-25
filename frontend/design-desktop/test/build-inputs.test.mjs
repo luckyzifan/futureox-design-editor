@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, readFile, writeFile, rm, symlink } from 'node:fs/promis
 import os from 'node:os'
 import path from 'node:path'
 import { writeDesktopFixture } from './desktop-build-fixture.mjs'
-import { appleSiliconRowEncoder, FAST_RGBA8_FEATURE, assertCurrentDesktopBuild, buildInputs, buildOutput, buildProfile, desktopElectronArch, desktopNativeFeatures, nativeBuildEnvironment, isCurrentDesktopBuild, renderExperiments, rendererSwitchEnvironment, staticDxcBuildRequested, targetDetails, UNIVERSAL_DARWIN_TARGET, validateDesktopTarget, BUILD_DIRECTORIES, BUILD_FILES, PROFILING_SIDECAR_MARKER } from '../scripts/build-inputs.mjs'
+import { appleSiliconRowEncoder, FAST_RGBA8_FEATURE, assertCurrentDesktopBuild, buildInputs, buildOutput, buildProfile, desktopElectronArch, desktopNativeFeatures, desktopPackagingArch, nativeBuildEnvironment, isCurrentDesktopBuild, renderExperiments, rendererSwitchEnvironment, staticDxcBuildRequested, targetDetails, UNIVERSAL_DARWIN_TARGET, validateDesktopTarget, BUILD_DIRECTORIES, BUILD_FILES, PROFILING_SIDECAR_MARKER } from '../scripts/build-inputs.mjs'
 
 test('isolated desktop output is explicit and cannot erase an existing directory or symlink', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'forma-build-output-'))
@@ -280,6 +280,7 @@ test('static DXC is an exact target-gated trusted build opt-in recorded in nativ
   assert.equal(staticDxcBuildRequested(enabled, null, 'darwin', 'arm64'), false)
   for (const triple of [
     'aarch64-pc-windows-msvc',
+    'i686-pc-windows-msvc',
     'x86_64-pc-windows-gnu',
     'x86_64-pc-windows-gnullvm',
     'x86_64-apple-darwin',
@@ -313,7 +314,7 @@ test('static DXC is an exact target-gated trusted build opt-in recorded in nativ
   assert.match(buildScript, /staticDxc:\s*staticDxcBuildRequested\(process\.env,\s*triple\)/)
 })
 
-test('only explicit Windows MSVC accepts i686, while universal macOS packaging stays scoped to darwin', () => {
+test('only explicit Windows MSVC accepts i686 natively, while packaging and universal macOS stay scoped', async () => {
   for (const triple of ['i686-pc-windows-gnu', 'i686-unknown-linux-gnu', 'i686-apple-darwin']) {
     assert.throws(() => targetDetails(triple), /32-bit|i686/)
   }
@@ -322,10 +323,28 @@ test('only explicit Windows MSVC accepts i686, while universal macOS packaging s
   const target = 'i686-pc-windows-msvc'
   assert.deepEqual(targetDetails(target), { platform: 'win32', arch: 'x86', windows: true })
   assert.deepEqual(validateDesktopTarget({ platform: 'win32', arch: 'x86', target }), { platform: 'win32', arch: 'x86' })
+  assert.throws(() => desktopPackagingArch('x86'), /i686 desktop packaging is unsupported/)
   assert.throws(() => desktopElectronArch('ia32'), /Unsupported desktop architecture/)
   assert.equal(desktopElectronArch('x64'), 'x64')
   assert.equal(desktopElectronArch('arm64'), 'arm64')
   assert.equal(desktopElectronArch('universal'), 'universal')
+  assert.equal(desktopPackagingArch('x64'), 'x64')
+  assert.equal(desktopPackagingArch('arm64'), 'arm64')
+  assert.equal(desktopPackagingArch('universal'), 'universal')
+  const packageScript = await readFile(new URL('../scripts/package.mjs', import.meta.url), 'utf8')
+  assert.match(packageScript, /desktopPackagingArch\(targetArch\)/)
+  // Native i686 uses 32-bit rkyv pointers and has its own archive contract;
+  // 64-bit targets keep pointer_width_64 and the original envelope contract.
+  const kernelCargo = await readFile(new URL('../../../design-studio/crates/design-kernel/Cargo.toml', import.meta.url), 'utf8')
+  assert.match(kernelCargo, /target_pointer_width = "64"[\s\S]*?rkyv = \{[^\n]*"pointer_width_64"\]/)
+  assert.match(kernelCargo, /target_pointer_width = "32"[\s\S]*?rkyv = \{[^\n]*"pointer_width_32"\]/)
+  const envelope = await readFile(new URL('../../../design-studio/crates/design-kernel/src/scene_store/archive_envelope.rs', import.meta.url), 'utf8')
+  assert.match(envelope, /target_pointer_width = "64"[\s\S]*?relative-pointers=64/)
+  assert.match(envelope, /target_pointer_width = "32"[\s\S]*?relative-pointers=32/)
+  const kernelLib = await readFile(new URL('../../../design-studio/crates/design-kernel/src/lib.rs', import.meta.url), 'utf8')
+  assert.match(kernelLib, /target_pointer_width = "32"[\s\S]{0,200}target_arch = "x86"[\s\S]{0,100}target_env = "msvc"/)
+  const gpuLib = await readFile(new URL('../../../design-studio/crates/design-gpu/src/lib.rs', import.meta.url), 'utf8')
+  assert.match(gpuLib, /feature = "static-dxc"[\s\S]{0,200}target_os = "windows"[\s\S]{0,100}target_env = "msvc"[\s\S]{0,100}target_arch = "x86_64"/)
 
   assert.deepEqual(targetDetails(UNIVERSAL_DARWIN_TARGET), { platform: 'darwin', arch: 'universal', windows: false })
   assert.deepEqual(validateDesktopTarget({

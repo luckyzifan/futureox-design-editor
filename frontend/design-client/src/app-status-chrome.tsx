@@ -1,10 +1,12 @@
-import { memo, useEffect, useMemo, useRef } from 'react'
+import { memo, useMemo, useRef } from 'react'
 import { useEditorPanelSlice } from './editor-selectors'
 import { operationStatusText } from './operation-status-messages'
 import { translateProfessional } from './professional-dialog-messages'
 import { accessibilitySelectionSummary } from './accessibility-summary'
 import { canvasStatusLabel } from './canvas-status-label'
 import { modalKeyDown, useModalOwnership } from './modal-keyboard'
+import { jumpToNode } from './canvas-navigation'
+import { useNoticeCountdown } from './notice-countdown'
 import type { Editor } from './engine'
 
 /** Structured statuses that are errors, refusals, progress or pending choices.
@@ -23,10 +25,27 @@ const PERSISTENT_STATUS_KEYS = new Set<string>([
   'closeFailedDocumentRetained', 'workspaceSwitchFailedDocumentRetained', 'operationFailedCanvasRetained',
   'toolUnavailable', 'unknownToolCommand', 'devModeReadOnly', 'devModeCannotImportImages',
   'eyedropperLockedTarget', 'eyedropperUnsupportedTarget', 'saveBlockedObserver',
-  'textPathRequiresContinuousPath', 'bitmapEditLayerRequired', 'sketchFitRequiresLayout',
+  'textPathRequiresContinuousPath', 'bitmapEditLayerRequired', 'sketchFitRequiresLayout', 'sketchDataFailed',
   'sketchLibrarySourceUnavailable', 'sketchLibraryWorkspaceUnavailable', 'sketchLibraryImportFailed', 'sketchLibraryUninstallFailed',
   'sketchPageDeleteConfirmationUnavailable', 'sketchPageDeleteChanged', 'sketchPageDependencyChanged',
 ])
+
+export const FOOTER_NOTICE_LIFETIME_MS = 4200
+const READY_MESSAGES = new Set(['就绪', '设计已打开', '已打开示例画布', '已加载示例设计', '示例设计已加载'])
+
+function statusAutoDismisses(
+  message: string,
+  presentation: Editor['state']['messagePresentation'],
+  busy: boolean,
+  uiMode: 'figma' | 'sketch',
+) {
+  const statusKey = presentation?.status.key
+  if (!message || busy || READY_MESSAGES.has(message)) return false
+  if (uiMode === 'figma' && statusKey === 'layersMovedToPage') return false
+  if (statusKey && PERSISTENT_STATUS_KEYS.has(statusKey)) return false
+  if (/失败|错误|无法|不能|请先|请结束|请一次|当前输入已保留|尚未完成|导出已取消/.test(canvasStatusLabel(message))) return false
+  return true
+}
 
 export const AppStatusFooter = memo(function AppStatusFooter({
   editor,
@@ -55,16 +74,24 @@ export const AppStatusFooter = memo(function AppStatusFooter({
   // Successful operation notices clear themselves; error/blocked/pending
   // messages stay until the user acts. Structured statuses use the same rule
   // instead of remaining forever only because they are tagged.
-  useEffect(() => {
-    const statusKey = s.messagePresentation?.status.key
-    if (!s.message || s.busy || statusKey === 'layersMovedToPage') return
-    if (statusKey && PERSISTENT_STATUS_KEYS.has(statusKey)) return
-    if (/失败|错误|无法|不能|请先|请结束|请一次|当前输入已保留|尚未完成|导出已取消/.test(canvasStatusLabel(s.message))) return
-    const timer = window.setTimeout(() => editor.set({ message: '就绪', messagePresentation: undefined }), 4200)
-    return () => window.clearTimeout(timer)
-  }, [editor, s.message, s.messageSerial, s.busy, s.messagePresentation])
+  const autoDismiss = statusAutoDismisses(s.message, s.messagePresentation, s.busy, uiMode)
+  const remaining = useNoticeCountdown(
+    autoDismiss,
+    `${s.messageSerial}:${s.message}`,
+    FOOTER_NOTICE_LIFETIME_MS,
+    () => editor.set({ message: '就绪', messagePresentation: undefined }),
+  )
   const pageMoveFeedback = uiMode === 'figma' && !s.busy && s.messagePresentation?.status.key === 'layersMovedToPage'
   const statusMessage = operationStatusText(s.message, s.messagePresentation, locale)
+  const status = s.messagePresentation?.status
+  const jumpIds = status && (status.key === 'layersMovedToPage' || status.key === 'importedGroupsAppended')
+    ? (status.nodeIds ?? []).filter(id => !!s.doc.nodes[id])
+    : []
+  const jumpPageId = status?.key === 'layersMovedToPage' && status.pageId && s.doc.pages.some(p => p.id === status.pageId)
+    ? status.pageId
+    : undefined
+  const jumpCount = status?.key === 'layersMovedToPage' ? status.count : jumpIds.length
+  const canJump = jumpIds.length > 0 || !!jumpPageId
   const screenReaderSummary = useMemo(() =>
     figmaScreenReader ? accessibilitySelectionSummary(s.doc, s.selection, s.page, locale) : '',
   [figmaScreenReader, s.doc, s.selection, s.page, locale])
@@ -73,13 +100,24 @@ export const AppStatusFooter = memo(function AppStatusFooter({
       data-dismiss={pageMoveFeedback || (uiMode === 'sketch' && !s.busy &&
         (s.messagePresentation?.status.key === 'designImportComplete' || !!s.messagePresentation?.status && !PERSISTENT_STATUS_KEYS.has(s.messagePresentation.status.key) ||
           /^(撤销|重做)：/.test(s.message) || ['调整渐隐', '调整层叠顺序', '隐藏时留白', '隐藏时保留空间', '修改选区颜色不透明度', '修改自动布局', '修改重叠顺序'].includes(s.message)))}
-      hidden={!s.busy && (!s.message || ['就绪', '设计已打开', '已打开示例画布', '已加载示例设计', '示例设计已加载'].includes(s.message))}>
+      hidden={!s.busy && (!s.message || READY_MESSAGES.has(s.message))}>
       <span role="status" aria-live="polite">
         {s.busy ? <span className="spinner" /> : <span className="footer-dot" />}
         {pageMoveFeedback ? statusMessage : translateProfessional(canvasStatusLabel(statusMessage), locale)}
       </span>
       {figmaScreenReader && <span className="sr-only" data-testid="screen-reader-announcement"
         role="status" aria-live="polite" aria-atomic="true">{screenReaderSummary}</span>}
+      {autoDismiss && <span className="footer-notice-countdown" data-testid="footer-notice-countdown" data-countdown="true" aria-hidden="true">
+        <i style={{ width: `${Math.max(0, Math.min(100, remaining / FOOTER_NOTICE_LIFETIME_MS * 100))}%` }} />
+      </span>}
+      {canJump && <button type="button" className="footer-notice-action" onClick={() => {
+        const canvas = document.querySelector<HTMLElement>('[data-testid="canvas"]')
+        const size = { width: canvas?.clientWidth || 800, height: canvas?.clientHeight || 600 }
+        if (jumpIds.length) {
+          if (jumpToNode(editor, jumpIds[0], size) && jumpIds.length > 1) editor.select(jumpIds)
+        } else if (jumpPageId) editor.switchPage(jumpPageId)
+        editor.set({ message: '就绪', messagePresentation: undefined })
+      }}>{locale === 'en' ? (jumpCount === 1 ? 'Go to Layer' : 'Go to Layers') : '转到图层'}</button>}
       {s.message && !s.busy && <button type="button" className="footer-notice-dismiss" aria-label={locale === 'en' ? 'Dismiss notification' : '关闭通知'}
         title={locale === 'en' ? 'Dismiss notification' : '关闭通知'}
         onClick={() => editor.set({ message: '就绪', messagePresentation: undefined })}>×</button>}

@@ -136,8 +136,8 @@ export function exportRefusalChoiceCopy(
       )
       : bilingual(
         locale,
-        '兼容副本会丢弃 Sketch 无法保留的专有属性（例如组件集裁剪、3D、路径文字、矢量笔刷、连接线、动态图案、图案平铺设置或超色域颜色），并继续导出可编辑 .sketch；保存前请核对全部兼容性说明。可编辑源文档保持不变。',
-        'The compatibility copy discards Sketch-proprietary attributes that Sketch cannot keep (for example component-set clipping, 3D, path text, vector brushes, connectors, dynamic patterns, tile settings or out-of-gamut colors) and continues exporting an editable .sketch. Review all compatibility notes before saving. Your editable source stays unchanged.',
+        '兼容副本会丢弃 Sketch 无法保留的专有属性（例如组件集裁剪、3D、路径文字、矢量笔刷、连接线、动态图案、图案平铺设置或超色域颜色），并把含已填充插槽的实例展开为等效可视图层组，继续导出可编辑 .sketch；保存前请核对全部兼容性说明。可编辑源文档保持不变。',
+        'The compatibility copy discards Sketch-proprietary attributes that Sketch cannot keep (for example component-set clipping, 3D, path text, vector brushes, connectors, dynamic patterns, tile settings or out-of-gamut colors), expands instances with populated slots into equivalent visual layer groups, and continues exporting an editable .sketch. Review all compatibility notes before saving. Your editable source stays unchanged.',
       ),
     'rasterize-png': bilingual(
       locale,

@@ -1,5 +1,5 @@
 import { desktopProductName, PRODUCT_ID } from '../src/app-identity.mjs'
-import { assertCurrentDesktopBuild, BUNDLED_HOST_ENTRIES, desktopElectronArch } from './build-inputs.mjs'
+import { assertCurrentDesktopBuild, BUNDLED_HOST_ENTRIES, desktopPackagingArch } from './build-inputs.mjs'
 import { installSidecarLink } from './install-sidecar.mjs'
 import { stageMcp } from './mcp-bundle.mjs'
 import { packager } from '@electron/packager'
@@ -31,7 +31,7 @@ const build = await assertCurrentDesktopBuild(root)
 // stitch the x64 and arm64 Electron slices.
 const targetPlatform = build.platform
 const targetArch = build.arch
-const electronArch = desktopElectronArch(targetArch)
+const electronArch = desktopPackagingArch(targetArch)
 if (targetArch === 'universal' && process.env.ELECTRON_ZIP_DIR) {
   throw new Error('ELECTRON_ZIP_DIR cannot supply both macOS Electron slices for arch=universal; use the Electron cache')
 }

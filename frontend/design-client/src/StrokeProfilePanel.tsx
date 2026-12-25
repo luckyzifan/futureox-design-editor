@@ -8,7 +8,7 @@ import { PropertyVariableSlot } from './PropertyVariableSlot'
 import { propertyUnits, styleUnitDescription } from './property-units'
 import { useInterfacePreferences } from './interface-preference'
 import { usePropertyText } from './property-interface-messages'
-import { individualStrokeWeights, profilePreset, profilePresetName, profileTopology, syncProfileSeamAt } from './stroke-profile'
+import { individualStrokeWeights, profilePreset, profilePresetName, profileTopology, syncProfileSeamAt, type StrokeWeightSide } from './stroke-profile'
 import type { Editor } from './engine'
 import { useProfessionalDialogText } from './professional-dialog-messages'
 
@@ -16,14 +16,40 @@ export type IndividualStrokeSide = 'all' | 'top' | 'bottom' | 'left' | 'right' |
 
 export const INDIVIDUAL_STROKE_SIDE_LABELS = ['上边粗细', '右边粗细', '下边粗细', '左边粗细'] as const
 
-export function individualStrokeSideOf(weights: readonly number[] | undefined): IndividualStrokeSide {
-  if (!weights || weights.length !== 4) return 'all'
+function positiveSingleStrokeSide(weights: readonly number[] | undefined): StrokeWeightSide | undefined {
+  if (!weights || weights.length !== 4) return undefined
   const [t, r, b, l] = weights
   if (t > 0 && r === 0 && b === 0 && l === 0) return 'top'
   if (r > 0 && t === 0 && b === 0 && l === 0) return 'right'
   if (b > 0 && t === 0 && r === 0 && l === 0) return 'bottom'
   if (l > 0 && t === 0 && r === 0 && b === 0) return 'left'
+  return undefined
+}
+
+export function individualStrokeSideOf(
+  weights: readonly number[] | undefined,
+  explicitSide?: StrokeWeightSide | null,
+): IndividualStrokeSide {
+  if (!weights || weights.length !== 4) return 'all'
+  const single = positiveSingleStrokeSide(weights)
+  if (single) return single
+  const [t, r, b, l] = weights
+  if (t === 0 && r === 0 && b === 0 && l === 0 && explicitSide) return explicitSide
   return 'custom'
+}
+
+export function syncExplicitStrokeSide(stroke: NonNullable<DesignNode['strokes'][number]>, side: IndividualStrokeSide) {
+  if (side === 'top' || side === 'right' || side === 'bottom' || side === 'left') stroke.strokeSide = side
+  else delete stroke.strokeSide
+}
+
+export function syncExplicitStrokeSideFromWeights(
+  stroke: NonNullable<DesignNode['strokes'][number]>,
+  weights: readonly number[] | undefined,
+) {
+  const side = positiveSingleStrokeSide(weights)
+  if (side) stroke.strokeSide = side
+  else delete stroke.strokeSide
 }
 
 export function individualStrokePresetWeights(
@@ -44,11 +70,13 @@ export function individualStrokePresetWeights(
 
 export function syncSingleSideStrokeWeight(node: DesignNode, width: number) {
   if (!node.strokeWeights || !supportsIndividualStrokes(node)) return
-  const side = individualStrokeSideOf(node.strokeWeights)
+  const side = individualStrokeSideOf(node.strokeWeights, node.strokes[0]?.strokeSide)
   if (side === 'top') node.strokeWeights = [width, 0, 0, 0]
   else if (side === 'right') node.strokeWeights = [0, width, 0, 0]
   else if (side === 'bottom') node.strokeWeights = [0, 0, width, 0]
   else if (side === 'left') node.strokeWeights = [0, 0, 0, width]
+  else return
+  if (node.strokes[0]) syncExplicitStrokeSide(node.strokes[0], side)
 }
 
 /** Apply a Figma stroke width edit to the effective individual-side source.
@@ -58,12 +86,23 @@ export function syncIndividualStrokeWidth(node: DesignNode, stroke: NonNullable<
   stroke.width = width
   const weights = individualStrokeWeights(node, stroke)
   if (weights) {
-    const side = individualStrokeSideOf(weights)
-    if (side === 'top') stroke.sideWeights = [width, 0, 0, 0]
-    else if (side === 'right') stroke.sideWeights = [0, width, 0, 0]
-    else if (side === 'bottom') stroke.sideWeights = [0, 0, width, 0]
-    else if (side === 'left') stroke.sideWeights = [0, 0, 0, width]
-    else if (primary) syncSingleSideStrokeWeight(node, width)
+    const side = individualStrokeSideOf(weights, stroke.strokeSide)
+    const next: [number, number, number, number] | undefined =
+      side === 'top' ? [width, 0, 0, 0]
+      : side === 'right' ? [0, width, 0, 0]
+      : side === 'bottom' ? [0, 0, width, 0]
+      : side === 'left' ? [0, 0, 0, width]
+      : undefined
+    if (next) {
+      if (stroke.sideWeights !== undefined) stroke.sideWeights = next
+      else node.strokeWeights = next
+      syncExplicitStrokeSide(stroke, side)
+    } else if (weights.every(w => w === 0) && width > 0) {
+      const uniform: [number, number, number, number] = [width, width, width, width]
+      if (stroke.sideWeights !== undefined) stroke.sideWeights = uniform
+      else node.strokeWeights = uniform
+      delete stroke.strokeSide
+    } else if (primary) syncSingleSideStrokeWeight(node, width)
   } else if (primary) syncSingleSideStrokeWeight(node, width)
 }
 
@@ -115,14 +154,17 @@ export function StrokeProfilePanel({
     topology = profileTopology(n)
   const canUseIndividual = uiMode === 'figma' && index === 0 && supportsIndividualStrokes(n)
   const effectiveWeights = individualStrokeWeights(n, s)
-  const detectedSide = individualStrokeSideOf(effectiveWeights)
+  const detectedSide = individualStrokeSideOf(effectiveWeights, s.strokeSide)
   const hasSideBindings = Object.keys(n.bindings || {}).some(k => k.startsWith('strokeWeights.'))
   const customOpen = customExpandedId === n.id || detectedSide === 'custom' || (hasSideBindings && effectiveWeights !== undefined)
-  const activeSide: IndividualStrokeSide = sideSelection
-    ?? (customOpen && effectiveWeights !== undefined ? 'custom' : detectedSide)
+  const documentSide: IndividualStrokeSide = customOpen && effectiveWeights !== undefined ? 'custom' : detectedSide
+  // A transient local selection must agree with the document. Undo can return
+  // to another side while the node id and weight shape stay unchanged.
+  const activeSide: IndividualStrokeSide = sideSelection === documentSide ? sideSelection : documentSide
   // The chosen side owns the panel even while its weight is temporarily 0,
   // where value inference alone would expand the four-side grid.
-  useEffect(() => { setSideSelection(null) }, [n.id, effectiveWeights === undefined])
+  useEffect(() => { setSideSelection(null); setCustomExpandedId(null) }, [n.id])
+  useEffect(() => { setSideSelection(null) }, [effectiveWeights === undefined])
   const units = canUseIndividual ? propertyUnits(editor.state.doc, n.id, editor.parentMap()) : undefined
   const unitScale = units?.style ?? 1
   const unitDescription = canUseIndividual ? styleUnitDescription(editor.state.doc, [n.id], editor.parentMap()) : undefined
@@ -141,11 +183,13 @@ export function StrokeProfilePanel({
         if (stroke.width === 0 && prevMax > 0) stroke.width = prevMax
         delete target.strokeWeights
         delete stroke.sideWeights
+        syncExplicitStrokeSide(stroke, 'all')
         clearIndividualStrokeBindings(target)
       } else {
         const next = individualStrokePresetWeights(nextSide, baseW, currentWeights)
         if (stroke.sideWeights !== undefined) stroke.sideWeights = next
         else target.strokeWeights = next
+        syncExplicitStrokeSide(stroke, nextSide)
         if (nextSide !== 'custom') {
           clearZeroedIndividualStrokeBindings(target, next)
           stroke.width = baseW
@@ -166,6 +210,7 @@ export function StrokeProfilePanel({
       next[sideIdx] = value
       if (stroke.sideWeights !== undefined) stroke.sideWeights = next
       else target.strokeWeights = next
+      syncExplicitStrokeSideFromWeights(stroke, next)
     }, INDIVIDUAL_STROKE_SIDE_LABELS[sideIdx])
   }
   const replace = (points?: WidthPoint[]) =>

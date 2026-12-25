@@ -56,6 +56,37 @@ export function parseDeepLinkUrl(rawUrl) {
   })
 }
 
+/** Bounded host-owned queue for deep links. Pending duplicates coalesce without
+ * blocking the flush/focus path, and links queue while a close handshake or
+ * shutdown is pending until the host explicitly flushes them again. */
+export function createDeepLinkQueue({ canSchedule, isClosing, canDeliver, hasReadyWindow, focusWindow, openWindow, deliver, reportError }) {
+  const pending = []
+  const same = (a, b) => a.documentId === b.documentId && a.pageId === b.pageId && a.nodeId === b.nodeId
+  const flush = () => {
+    if (!pending.length || !canDeliver() || isClosing()) return false
+    for (const link of pending.splice(0)) deliver(link)
+    return true
+  }
+  const enqueue = rawUrl => {
+    const link = typeof rawUrl === 'string' ? parseDeepLinkUrl(rawUrl) : rawUrl
+    if (!link) return false
+    if (!pending.some(item => same(item, link))) {
+      if (pending.length >= 16) return false
+      pending.push(link)
+    }
+    if (canSchedule() && !isClosing()) {
+      if (hasReadyWindow()) {
+        focusWindow()
+        flush()
+      } else {
+        void openWindow().then(() => flush()).catch(reportError)
+      }
+    }
+    return true
+  }
+  return { enqueue, flush, pending: () => pending.length }
+}
+
 export function deepLinksFromArgv(argv) {
   if (!Array.isArray(argv)) return []
   const links = []

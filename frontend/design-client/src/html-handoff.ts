@@ -33,6 +33,36 @@ export {
   type DesignCodeResult,
 }
 
+// Interactive code preview (Point and edit) and preview -> native layers
+// (Copy as Design Layers) share the HTML handoff entry so callers can keep a
+// single approximate-handoff boundary.
+export {
+  CODE_PREVIEW_CHANNEL,
+  CODE_PREVIEW_LIMITS,
+  INTERACTIVE_PREVIEW_SANDBOX,
+  applyPreviewLayoutEdit,
+  applyPreviewPromptEdit,
+  applyPreviewStyleEdit,
+  applyPreviewTextEdit,
+  codePreviewSourceFromDesignCode,
+  collectPreviewComponentNames,
+  parsePreviewBridgeMessage,
+  sandboxedInteractivePreview,
+  snapshotFromPreviewSource,
+  swapPreviewElementComponent,
+  type CodePreviewSource,
+  type PreviewElementSelection,
+  type PreviewLayerSnapshot,
+} from './code-preview-source'
+export {
+  copyPreviewAsDesignLayers,
+  pastePreviewDesignLayers,
+  previewSnapshotToDocument,
+  previewSourceToDesignDocument,
+  type PastePreviewDesignLayersReport,
+  type PreviewLayerConversion,
+} from './preview-design-layers'
+
 export async function copyDesignHtml(
   doc: DesignDocument,
   options: CodeExportOptions = {},

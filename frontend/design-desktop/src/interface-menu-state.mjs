@@ -10,6 +10,42 @@ export const DEFAULT_FIGMA_REVIEW = Object.freeze({
   comments: true, annotations: true, maskOutlines: false, frameOutlines: false, showSlices: true,
 })
 
+const cleanMenuText = (value, max = 120) => typeof value === 'string' && value.length > 0 && value.length <= max &&
+  !/[\u0000-\u001f\u007f]/.test(value)
+
+function parseSketchTextFeatures(value) {
+  if (!Array.isArray(value) || value.length > 128) throw new TypeError('Unsupported Sketch text features')
+  const seen = new Set()
+  return value.map(feature => {
+    if (!feature || typeof feature !== 'object' || Array.isArray(feature) ||
+        !/^[A-Za-z0-9_]{1,4}$/.test(feature.tag ?? '') || seen.has(feature.tag) ||
+        !cleanMenuText(feature.zh, 120) || !cleanMenuText(feature.en, 120) ||
+        (feature.checked !== undefined && typeof feature.checked !== 'boolean') ||
+        (feature.defaultOn !== undefined && typeof feature.defaultOn !== 'boolean'))
+      throw new TypeError('Unsupported Sketch text feature')
+    seen.add(feature.tag)
+    return {
+      tag: feature.tag, zh: feature.zh, en: feature.en,
+      ...(feature.checked !== undefined ? { checked: feature.checked } : {}),
+      ...(feature.defaultOn !== undefined ? { defaultOn: feature.defaultOn } : {}),
+    }
+  })
+}
+
+function parseSketchDataSources(value) {
+  if (!Array.isArray(value) || value.length > 128) throw new TypeError('Unsupported Sketch data sources')
+  const seen = new Set()
+  return value.map(source => {
+    if (!source || typeof source !== 'object' || Array.isArray(source) ||
+        !cleanMenuText(source.id, 256) || seen.has(source.id) ||
+        !cleanMenuText(source.name, 200) || !['text', 'json', 'images'].includes(source.kind) ||
+        (source.builtin !== undefined && typeof source.builtin !== 'boolean'))
+      throw new TypeError('Unsupported Sketch data source')
+    seen.add(source.id)
+    return { id: source.id, name: source.name, kind: source.kind, ...(source.builtin ? { builtin: true } : {}) }
+  })
+}
+
 export function parseSketchViewOptions(value, current) {
   const requiredBooleans = ['selection', 'highlight', 'guides', 'comments', 'resolved']
   const optionalBooleans = ['prototyping', 'renameFormat', 'grid', 'rulers', 'layout', 'minimap', 'pixelPreview']
@@ -38,7 +74,11 @@ export function parseSketchViewOptions(value, current) {
   const sketchThumbnailChecked = value.thumbnail === undefined ? current.sketchThumbnailChecked : value.thumbnail
   const sketchStackState = value.stack === undefined ? current.sketchStackState : value.stack
   const sketchSharedStyleState = value.sharedStyle === undefined ? current.sketchSharedStyleState : value.sharedStyle
+  const textFeatures = value.textFeatures === undefined ? previous.textFeatures : parseSketchTextFeatures(value.textFeatures)
+  const dataSources = value.dataSources === undefined ? previous.dataSources : parseSketchDataSources(value.dataSources)
   const sketchView = {
+    ...(textFeatures !== undefined ? { textFeatures } : {}),
+    ...(dataSources !== undefined ? { dataSources } : {}),
     renameFormat: value.renameFormat ?? previous.renameFormat,
     commandBar: value.commandBar,
     selection: value.selection,
@@ -59,7 +99,10 @@ export function parseSketchViewOptions(value, current) {
     current.sketchLibraryEdit !== libraryEdit ||
     current.sketchLibrarySwap !== librarySwap ||
     current.sketchThumbnailChecked !== sketchThumbnailChecked ||
-    Object.keys(sketchView).some(key => sketchView[key] !== previous[key]) ||
+    Object.keys(sketchView).some(key =>
+      key === 'textFeatures' || key === 'dataSources'
+        ? JSON.stringify(sketchView[key] ?? null) !== JSON.stringify(previous[key] ?? null)
+        : sketchView[key] !== previous[key]) ||
     JSON.stringify(current.sketchStackState) !== JSON.stringify(sketchStackState) ||
     JSON.stringify(current.sketchSharedStyleState) !== JSON.stringify(sketchSharedStyleState)
   return {

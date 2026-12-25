@@ -1936,6 +1936,7 @@ impl NativeGpu {
         );
         frame.command_limit =
             command_limit.min(futureox_design_kernel::capacity::gpu_commands_limit());
+        frame.software_straight_resolved = scene.software_raster && scene.resolve.is_some() && scene.presentation.is_none();
         let (output, width, height) =
             crate::compositor::render(&mut frame, scene, &mut decoder, mips, atlas)?;
         frame.flush_pending_draws();
@@ -1998,6 +1999,7 @@ pub(crate) struct Frame<'a> {
     color: Option<futureox_design_kernel::color::ColorSettings>,
     floating: bool,
     software_raster: bool,
+    software_straight_resolved: bool,
     encoder: Option<wgpu::CommandEncoder>,
     textures: Vec<Texture>,
     uniform: Option<wgpu::Buffer>,
@@ -2403,7 +2405,7 @@ impl<'a> Frame<'a> {
             gpu,
             color,
             floating,
-            software_raster: software_raster && !floating,
+            software_raster: software_raster && !floating, software_straight_resolved: false,
             encoder: Some(first_encoder),
             textures: Vec::new(),
             uniform: Some(uniform),
@@ -4230,13 +4232,11 @@ impl<'a> Frame<'a> {
         straight_bytes: bool,
     ) -> Result<RenderedFrame, String> {
         let rgba = self.read_surface_bytes(output, width, height)?;
-        let (rgba, linear) = present_bytes(
-            rgba,
-            self.floating,
-            self.color,
-            self.software_raster,
-            straight_bytes,
-        )?;
+        let (rgba, linear) = if self.software_straight_resolved && !self.floating {
+            (rgba, None)
+        } else {
+            present_bytes(rgba, self.floating, self.color, self.software_raster, straight_bytes)?
+        };
         Ok(RenderedFrame {
             linear,
             width,

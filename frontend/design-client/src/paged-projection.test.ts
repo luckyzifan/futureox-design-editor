@@ -1,4 +1,5 @@
 import { documentDerivedNodes } from './document-derived'
+import { preferredNodeFlipAxis, rememberNodeFlipAxis, syncRememberedFlipAxes } from './rotation-field'
 import { Editor } from './engine'
 import { expect, test } from 'vitest'
 import { blank, node, type DesignNode } from './model'
@@ -112,9 +113,9 @@ test('operation order, scalar undo with released identity and long-range diffs a
   for (const item of [a,b,after,restored,last]) expect(projectionShape(item,doc)?.materialized).toBe(false)
 })
 
-test('editor move previews retain paged snapshots across a gesture', () => {
+test.each([768, 4096])('editor move previews retain paged snapshots across a gesture (%d nodes)', (count) => {
   const doc=blank()
-  for (let i=0;i<768;i++) {
+  for (let i=0;i<count;i++) {
     const row=node('rectangle',i*24,0,16,12)
     doc.nodes[row.id]=row
     doc.pages[0].children.push(row.id)
@@ -138,6 +139,24 @@ test('editor move previews retain paged snapshots across a gesture', () => {
     editor.redo()
     expect(projectedNode(editor.state.doc,id).transform[4]).toBe(560)
   } finally { editor.dispose() }
+})
+
+test('flip-axis synchronization retains lazy projections with or without a witness (#6377)', () => {
+  const base = scene(768), id = 'row-23'
+  const reflected = produceNodeTransformsDraft(base, { [id]: [-1, 0, 0, 1, 5, 0] })
+  try {
+    syncRememberedFlipAxes(base, reflected, new Set([id]))
+    expect(preferredNodeFlipAxis(id, projectedNode(reflected, id).transform)).toBe('h')
+    expect(projectionShape(reflected, base)).toEqual({ copiedPages: 1, materialized: false })
+    const rotated = produceNodeTransformsDraft(reflected, { [id]: [.5, -Math.sqrt(3)/2, -Math.sqrt(3)/2, -.5, 5, 0] })
+    syncRememberedFlipAxes(reflected, rotated)
+    expect(preferredNodeFlipAxis(id, projectedNode(rotated, id).transform)).toBe('h')
+    expect(projectionShape(rotated, reflected)).toEqual({ copiedPages: 1, materialized: false })
+    const normal = produceNodeTransformsDraft(rotated, { [id]: [1, 0, 0, 1, 5, 0] })
+    syncRememberedFlipAxes(rotated, normal, new Set([id]))
+    expect(preferredNodeFlipAxis(id, projectedNode(normal, id).transform)).toBeUndefined()
+    expect(projectionShape(normal, rotated)).toEqual({ copiedPages: 1, materialized: false })
+  } finally { rememberNodeFlipAxis(id, null) }
 })
 
 test('layer lock, tree, selection and drop helpers read paged rows without materializing the table', () => {

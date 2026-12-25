@@ -227,7 +227,7 @@ test('late video decoding cannot write into a new document or consume its first 
 async function key(input: Element, key: string, options: object = {}) { await act(async () => input.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...options }))) }
 async function click(element: Element) { await act(async () => element.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))) }
 async function open() { await act(async () => root.render(<Fixture />)); await click(button('Fill')); expect(dialog()).toBeTruthy() }
-function pointer(target: Element, type: string, id = 1) { const event = new PointerEvent(type, { bubbles: true, cancelable: true }); Object.defineProperty(event, 'pointerId', { value: id }); return target.dispatchEvent(event) }
+function pointer(target: Element, type: string, id = 1) { const event = new PointerEvent(type, { bubbles: true, cancelable: true }); Object.defineProperties(event, { pointerId: { value: id }, isPrimary: { value: true } }); return target.dispatchEvent(event) }
 test('app-owned color/opacity previews apply once, distinguish paint/layer opacity and return focus', async () => {
   const base = editor.state.doc; await open()
   expect(document.activeElement).toBe(field('填充颜色值'))
@@ -373,8 +373,10 @@ test('color variable search filters by name and collection, then arrow and enter
   await click(button('变量'))
   const search = dialog()!.querySelector<HTMLInputElement>('input[aria-label="搜索颜色变量"]')!
   expect(document.activeElement).toBe(search)
-  const filter = dialog()!.querySelector<HTMLSelectElement>('select[aria-label="颜色变量集合"]')!
-  await act(async () => { filter.value = 'a'; filter.dispatchEvent(new Event('change', { bubbles: true })) })
+  const filter = dialog()!.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="颜色变量集合"]')!
+  await click(filter)
+  const accentOption = [...document.querySelectorAll<HTMLButtonElement>('[role="listbox"] [role="option"]')].find(opt => opt.textContent === 'Accent')!
+  await click(accentOption)
   await type(search, 'Accent QA 4')
   expect([...dialog()!.querySelectorAll<HTMLButtonElement>('[role="option"]')].map(option => option.dataset.variableId)).toEqual(['a4'])
   await key(search, 'ArrowDown')
@@ -602,12 +604,15 @@ for (const uiMode of ['figma', 'sketch'] as const) test(`${uiMode} gradient stop
   expect(editor.interactionActive).toBe(false)
   await fire(thumb(1), 'pointerdown', 60)
   await fire(thumb(1), 'pointermove', 75)
+  expect(offsets()).toEqual([0, .75, .82, 1])
   capture = null
   await fire(thumb(1), 'lostpointercapture', 75)
-  expect(offsets()).toEqual([0, .75, .82, 1])
+  expect(offsets()).toEqual(beforeCancel.nodes[id].fills[0].stops.map(stop => stop.offset))
+  expect(editor.state.doc).toBe(beforeCancel)
+  expect(editor.state.version).toBe(version)
   expect(editor.interactionActive).toBe(false)
-  await act(async () => editor.undo())
-  expect(editor.state.doc).toEqual(beforeCancel)
+  await fire(thumb(1), 'pointerup', 75)
+  expect(editor.state.doc).toBe(beforeCancel)
 })
 
 

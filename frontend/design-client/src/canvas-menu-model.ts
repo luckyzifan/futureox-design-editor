@@ -28,6 +28,7 @@ import { canFlattenSelectionToBitmap, canSketchConvertToOutlines } from './sketc
 import { canEditBitmapSelection, canResizeBitmapToOriginalSize } from './bitmap-pixel-edit'
 import { canRotateCopies } from './sketch-rotate-copies'
 import { canFitFrameContents, editableFrameCrop } from './selection-properties'
+import { multiEditVariantsStatus } from './multi-edit-variants'
 import { sketchComponentAction, sketchComponentActionLabel } from './sketch-variants'
 import { canChangeSketchContainer } from './sketch-sections'
 import { isVectorEditableNode } from './vector-editing-depth'
@@ -35,6 +36,7 @@ import { splitVectorPaths } from './vector-split-paths'
 import { sketchActionCommandLabel } from './tool-registry'
 import { definitionOwner, instanceHasChanges } from './components'
 import { sketchSelectivePasteCommandIds, sketchSelectivePasteSpecs } from './sketch-selective-paste'
+import { hasActiveCodePreview } from './code-preview-session'
 import { canSizeToFill } from './sketch-sizing-commands'
 import { canSetSketchThumbnail, isSelectionSketchThumbnail } from './sketch-thumbnail'
 import { canConvertToHotspot, canRemovePrototypeLinks, canSetPrototypeStart } from './sketch-prototype-actions'
@@ -46,6 +48,7 @@ import {
   canTrimImageTransparency,
   isImageLayer,
 } from './sketch-image-commands'
+import { canApplyMaskImage } from './sketch-mask-actions'
 
 export type CanvasMenuItem = { command: EditorCommand; label: string; group: string; disabled?: boolean; shortcut?: string; danger?: boolean; checked?: boolean }
 export type ContextMenuOrigin = 'canvas' | 'empty-canvas' | 'layers' | 'inspector'
@@ -101,6 +104,7 @@ export function nativeEditorMenuAvailability(editor: Editor, mode: UiMode, canva
     ungroup: mutable && canUngroupMenuNodes(nodes),
     'detach-instance': mode === 'sketch' ? sketchDetach : mutable && canDetachFigmaMenuNodes(nodes),
     'sketch-detach-all-contents': sketchDetach,
+    'mask-image': mode === 'sketch' && canApplyMaskImage(editor),
     'copy-as-png': !!nodes.length,
     'copy-as-svg': !!nodes.length,
     'copy-as-css': !!nodes.length,
@@ -110,6 +114,7 @@ export function nativeEditorMenuAvailability(editor: Editor, mode: UiMode, canva
     'copy-as-compose': !!nodes.length,
     'copy-properties': nodes.length === 1,
     'sketch-copy-css': mode === 'sketch' && !!nodes.length,
+    'sketch-copy-layer-id': mode === 'sketch' && !!nodes.length,
     'split-vector': splitVectorPaths(splitNode) !== null,
   }
 }
@@ -205,6 +210,8 @@ export function canvasMenuItems(editor: Editor, context: ShortcutContext = { pro
     disabled: !mutable || !maskable || (roots.length < 2 && !singleMask),
   })
   if (context.uiMode === 'sketch' && nodes.length) {
+    items.push({ command: 'mask-image', label: '蒙版图像', group: 'geometry',
+      disabled: !mutable || !canApplyMaskImage(editor) })
     items.push({ command: 'fit-frame-content', label: '调整尺寸以适应内容', group: 'geometry',
       disabled: !mutable || roots.length !== 1 || !canFitFrameContents(doc, doc.nodes[roots[0]], true) })
     items.push({ command: 'sketch-move-to-frame', label: '移到画框', group: 'order',
@@ -244,6 +251,14 @@ export function canvasMenuItems(editor: Editor, context: ShortcutContext = { pro
     { command: 'select-all', label: '全选', group: 'selection', disabled: !doc.pages.find((p) => p.id === editor.state.page)?.children.length },
     { command: 'zoom-fit', label: '缩放至全部内容', group: 'view', disabled: !doc.pages.find((p) => p.id === editor.state.page)?.children.length },
   )
+  if (context.uiMode === 'figma' && !context.figmaDev) {
+    const multiEdit = multiEditVariantsStatus(editor)
+    if (multiEdit.available) items.push({
+      command: 'toggle-multi-edit-variants', label: '同步编辑变体', group: 'component',
+      disabled: multiEdit.disabled, checked: multiEdit.active,
+      shortcut: shortcutLabel('toggle-multi-edit-variants', context),
+    })
+  }
   const visiblePages = realPages(doc)
   const pageIndex = visiblePages.findIndex(page => page.id === editor.state.page)
   const page = doc.pages.find(item => item.id === editor.state.page)
@@ -253,8 +268,10 @@ export function canvasMenuItems(editor: Editor, context: ShortcutContext = { pro
   )
   if (context.uiMode === 'sketch') {
     const single = nodes.length === 1 ? nodes[0] : undefined
-    const editContext = !!single && (!!componentSourceId(doc, single.id, parents) || (!single.component && !!editableFrameCrop(editor)) ||
-      (!container(single) && single.kind !== 'text' && single.kind !== 'slice') || single.children.length > 0)
+    const editContext = nodes.length > 1
+      ? nodes.some(node => ['vector', 'rectangle', 'ellipse', 'polygon', 'star', 'line'].includes(node.kind))
+      : !!single && (!!componentSourceId(doc, single.id, parents) || (!single.component && !!editableFrameCrop(editor)) ||
+        (!container(single) && single.kind !== 'text' && single.kind !== 'slice') || single.children.length > 0)
     items.push(
       { command: 'edit-selection', label: '进入编辑', group: 'structure', disabled: !editContext },
       { command: 'close-path', label: canOpenSelectionPath(editor) ? '开放路径' : '闭合路径', group: 'path', disabled: !canCloseSelectionPath(editor) },
@@ -275,6 +292,9 @@ export function canvasMenuItems(editor: Editor, context: ShortcutContext = { pro
     { command: 'undo', label: '撤销', group: 'history', disabled: !editor.canUndo || busy },
     { command: 'redo', label: '重做', group: 'history', disabled: !editor.canRedo || busy },
   )
+  if (hasActiveCodePreview(editor)) items.push({
+    command: 'copy-as-design-layers', label: '复制为设计图层', group: 'copy-as', disabled: busy || editor.interactionActive,
+  })
   const locale = interfacePreference.getSnapshot().locale
   const extraEnglish: Partial<Record<EditorCommand, string>> = {
     'rotate-180': 'Rotate 180°',
@@ -323,7 +343,9 @@ export function sketchSelectionCommands(editor: Editor) {
     canCombine: mutable && roots.length >= 2 && roots.length <= 64 &&
       roots.every(id => {
         const node = doc.nodes[id]
-        return (!container(node) || !!node.booleanOperation) && node.kind !== 'text' && node.kind !== 'slice'
+        if (!node || node.component || node.componentSet || node.kind === 'slice' || node.kind === 'section') return false
+        if (node.kind === 'group' && !node.booleanOperation) return false
+        return node.kind !== 'group' || !!node.booleanOperation
       }) && selectionCommandAdmission(doc, selection, 'boolean-wrap', parents).ok,
   }
 }
@@ -333,11 +355,11 @@ export function sketchSelectionCommands(editor: Editor) {
  * Plugins are appended after this list. */
 const contextOrder: EditorCommand[] = [
   'copy', 'paste', 'paste-here', 'paste-to-replace', 'paste-over-selection',
-  'copy-as-svg', 'copy-as-png', 'copy-as-css', 'copy-as-text', 'copy-as-html', 'copy-as-tailwind', 'copy-as-swiftui', 'copy-as-compose', 'copy-link', 'copy-properties', 'paste-properties', 'copy-fills', 'copy-strokes', 'copy-effects',
+  'copy-as-svg', 'copy-as-png', 'copy-as-css', 'copy-as-text', 'copy-as-html', 'copy-as-tailwind', 'copy-as-swiftui', 'copy-as-compose', 'copy-as-design-layers', 'copy-link', 'copy-properties', 'paste-properties', 'copy-fills', 'copy-strokes', 'copy-effects',
   'bring-to-front', 'bring-forward', 'send-backward', 'send-to-back',
   'group', 'frame-selection', 'section-selection', 'ungroup', 'rename', 'convert-section', 'sketch-set-thumbnail',
   'auto-layout', 'remove-auto-layout', 'suggest-auto-layout',
-  'create-component', 'detach-instance', 'go-to-main-component', 'reset-instance', 'push-instance-changes', 'combine-variants',
+  'create-component', 'detach-instance', 'go-to-main-component', 'reset-instance', 'push-instance-changes', 'combine-variants', 'toggle-multi-edit-variants',
   'boolean-union', 'boolean-subtract', 'boolean-intersect', 'boolean-exclude',
   'flatten', 'flatten-to-bitmap', 'outline-stroke', 'split-vector', 'mask-selection',
   'resize-to-original-size',
@@ -347,9 +369,9 @@ const contextOrder: EditorCommand[] = [
 ]
 const sketchContextOrder: EditorCommand[] = [
   'cut', 'copy', 'paste', 'paste-in-place', 'duplicate', 'delete',
-  'copy-as-svg', 'copy-as-png', 'copy-as-html', 'copy-as-css', 'copy-as-tailwind', 'copy-as-swiftui', 'copy-as-compose', 'paste-over-selection', 'paste-as-rich-text', 'duplicate-behind', 'duplicate-without-interactions', 'graphic-selection',
+  'copy-as-svg', 'copy-as-png', 'copy-as-html', 'copy-as-css', 'copy-as-tailwind', 'copy-as-swiftui', 'copy-as-compose', 'copy-as-design-layers', 'paste-over-selection', 'paste-as-rich-text', 'duplicate-behind', 'duplicate-without-interactions', 'graphic-selection',
   'bring-to-front', 'send-to-back', 'sketch-move-up', 'sketch-move-to-top', 'sketch-ignore-stack',
-  'sketch-replace-layer-style','sketch-replace-with-component','sketch-copy-css',
+  'sketch-replace-layer-style','sketch-replace-with-component','sketch-copy-css','sketch-copy-layer-id',
   'select-all', 'select-children', 'select-parent', 'select-matching',
   'move-to-page', 'sketch-move-to-frame', 'bring-forward', 'send-backward', 'copy-properties', 'paste-properties',
   'paste-properties-no-corners',
@@ -363,7 +385,7 @@ const sketchContextOrder: EditorCommand[] = [
   'make-grid', 'close-path', 'join-paths', 'reverse-order', 'rotate-copies',
   'set-tool-scale', 'flip-horizontal', 'flip-vertical', 'rotate-180', 'rotate-90-left', 'rotate-90-right',
   'boolean-union', 'boolean-subtract', 'boolean-intersect', 'boolean-exclude',
-  'fit-frame-content', 'size-to-fill', 'fit-pixel-bounds', 'round-to-pixel', 'resize-to-original-size', 'edit-bitmap', 'mask-selection', 'ignore-underlying-mask', 'flatten', 'flatten-to-bitmap', 'convert-vector', 'outline-stroke',
+  'fit-frame-content', 'size-to-fill', 'fit-pixel-bounds', 'round-to-pixel', 'resize-to-original-size', 'edit-bitmap', 'mask-selection', 'mask-image', 'ignore-underlying-mask', 'flatten', 'flatten-to-bitmap', 'convert-vector', 'outline-stroke',
   'sketch-image-replace', 'sketch-image-remove-bg-people', 'sketch-image-remove-bg-object', 'sketch-image-trim-transparency', 'sketch-image-reduce-size', 'sketch-image-replace-with-fill',
   'set-prototype-start', 'convert-to-hotspot', 'remove-prototype-links',
   'export-selected',
@@ -383,7 +405,9 @@ const sketchLabels: Partial<Record<EditorCommand, readonly [string, string]>> = 
   'copy-as-tailwind': ['拷贝 Tailwind CSS', 'Copy Tailwind CSS'],
   'copy-as-swiftui': ['拷贝 SwiftUI 代码', 'Copy SwiftUI Code'],
   'copy-as-compose': ['拷贝 Compose 代码', 'Copy Compose Code'],
+  'copy-as-design-layers': ['拷贝为设计图层', 'Copy as Design Layers'],
   'sketch-copy-css': ['拷贝 CSS 代码', 'Copy CSS Code'],
+  'sketch-copy-layer-id': ['拷贝图层 ID', 'Copy Layer ID'],
   'paste-properties': ['粘贴样式', 'Paste Style'],
   'paste-properties-no-corners': ['粘贴样式而不保留角', 'Paste Style without Corners'],
   'style-add-border': ['添加边框', 'Add Border'],
@@ -419,6 +443,7 @@ const sketchLabels: Partial<Record<EditorCommand, readonly [string, string]>> = 
   'boolean-subtract': ['减去', 'Subtract'],
   'boolean-intersect': ['交集', 'Intersect'],
   'boolean-exclude': ['差集', 'Exclude'],
+  'mask-image': ['蒙版图像', 'Mask Image'],
 }
 export function sketchCommandLabel(command: EditorCommand, locale: 'zh-CN' | 'en') {
   return sketchActionCommandLabel(command, locale) ?? sketchLabels[command]?.[locale === 'en' ? 1 : 0]
@@ -446,6 +471,7 @@ function emptyCanvasMenu(editor: Editor, context: ShortcutContext, uiMode: UiMod
   if (uiMode === 'figma') return [
     row('paste-here', '粘贴到此处', 'Paste here', 'clipboard', { disabled: figmaDevMode() }),
     row('select-all', '全选', 'Select all', 'selection', { disabled: !pageChildren }),
+    row('check-designs', '检查设计', 'Check designs', 'component', { disabled: !pageChildren }),
     row('toggle-rulers', '标尺', 'Rulers', 'view', { checked: !!editor.state.rulers }),
     row('toggle-layout-grids', '布局参考线', 'Layout guides', 'view', { checked: editor.state.showAuthoredLayout !== false, shortcut: layoutShortcut }),
     row('toggle-pixel-grid', '像素网格', 'Pixel grid', 'view', { checked: !!editor.state.pixelGrid }),
@@ -528,10 +554,12 @@ export function canvasContextItems(editor: Editor, context: ShortcutContext, uiM
     add('sketch-replace-layer-style', '替换图层样式…', 'Replace Layer Style…', canReplaceSketchSelection(editor, 'paint'), 'style')
     add('sketch-replace-with-component', '替换组件…', 'Replace Component…', canReplaceSketchSelection(editor, 'component'), 'component')
     add('sketch-copy-css', '拷贝 CSS 代码', 'Copy CSS Code', !!selection.length, 'copy-as')
+    add('sketch-copy-layer-id', '拷贝图层 ID', 'Copy Layer ID', !!selection.length, 'copy-as')
     add('copy-as-html', '拷贝为 HTML', 'Copy as HTML', !!selection.length, 'copy-as')
     add('copy-as-tailwind', '拷贝 Tailwind CSS', 'Copy Tailwind CSS', !!selection.length, 'copy-as')
     add('copy-as-swiftui', '拷贝 SwiftUI 代码', 'Copy SwiftUI Code', !!selection.length, 'copy-as')
     add('copy-as-compose', '拷贝 Compose 代码', 'Copy Compose Code', !!selection.length, 'copy-as')
+    if (hasActiveCodePreview(editor)) add('copy-as-design-layers', '拷贝为设计图层', 'Copy as Design Layers', true, 'copy-as')
     add('select-all', '选择全部', 'Select All', !!node, 'selection')
     add('select-children', '选择子级', 'Select Children', selection.some(id => !!editor.state.doc.nodes[id]?.children.length), 'selection')
     add('select-parent', '选择父级', 'Select Parent', nested, 'selection')
@@ -666,6 +694,7 @@ export function canvasContextItems(editor: Editor, context: ShortcutContext, uiM
   addFigma('copy-as-tailwind', '复制 Tailwind CSS', 'Copy Tailwind CSS', roots.length > 0 && !editor.interactionActive, 'copy-as', true)
   addFigma('copy-as-swiftui', '复制 SwiftUI 代码', 'Copy SwiftUI Code', roots.length > 0 && !editor.interactionActive, 'copy-as', true)
   addFigma('copy-as-compose', '复制 Compose 代码', 'Copy Compose Code', roots.length > 0 && !editor.interactionActive, 'copy-as', true)
+  if (hasActiveCodePreview(editor)) addFigma('copy-as-design-layers', '复制为设计图层', 'Copy as Design Layers', !editor.interactionActive, 'copy-as')
   const parents = editor.parentMap()
   if (roots.length > 0 && selectionCommandAdmission(editor.state.doc, selection, 'section-wrap', parents).ok) {
     addFigma('section-selection', '用分区包裹', 'Wrap in section', true, 'structure')

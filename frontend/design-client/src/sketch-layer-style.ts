@@ -82,7 +82,7 @@ function editLayerStyle(editor: Editor, styleId: string | undefined, label: stri
         editor.state.selection.length !== 1 || editor.state.selection[0] !== id || editor.interactionActive ||
         editor.state.busy || editor.topSelection()[0] !== id) return
     const selected = editor.state.doc.nodes[id]
-    if (!selected || selected.instance || selected.instanceOrigin) return
+    if (!selected || selected.instance) return
     const styleKey = styleId ?? selected.styleRefs?.fills
     const style = styleKey && editor.state.doc.designSystem?.styles[styleKey]
     if (style && style.kind === 'paint') return styleKey

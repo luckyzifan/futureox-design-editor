@@ -5,6 +5,7 @@
 use crate::blend::Pixel;
 use crate::color::{ColorOutput, ColorSettings, ColorSpace, ToneMap};
 use crate::scene::{Document, Effect, GradientSpread, Paint, Stroke};
+use serde::Serialize;
 use serde_json::{Value, json};
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
@@ -70,15 +71,20 @@ pub(super) fn prepare_export_document<'a>(
     doc: &'a Document,
     options: &SketchExportOptions,
     notices: Option<&mut BTreeSet<String>>,
+    affected: Option<&mut BTreeSet<SketchExportAffectedLayer>>,
 ) -> Cow<'a, Document> {
     if !options.discard_proprietary {
         return Cow::Borrowed(doc);
     }
     let mut copy = doc.clone();
     let mut discarded = BTreeSet::new();
-    discard_proprietary_features(&mut copy, &mut discarded);
+    let mut local_affected = BTreeSet::new();
+    discard_proprietary_features(&mut copy, &mut discarded, &mut local_affected);
     if let Some(notices) = notices {
         notices.extend(discarded);
+    }
+    if let Some(affected) = affected {
+        affected.extend(local_affected);
     }
     Cow::Owned(copy)
 }
@@ -289,7 +295,69 @@ fn soften_json_value(
     }
 }
 
-fn discard_proprietary_features(doc: &mut Document, discarded: &mut BTreeSet<String>) {
+fn sketch_page_index(doc: &Document) -> HashMap<String, (String, String)> {
+    let mut out = HashMap::new();
+    for page in &doc.pages {
+        let mut stack: Vec<&str> = page.children.iter().map(String::as_str).collect();
+        while let Some(id) = stack.pop() {
+            let Some(node) = doc.nodes.get(id) else {
+                continue;
+            };
+            out.entry(id.to_owned())
+                .or_insert_with(|| (page.id.clone(), page.name.clone()));
+            stack.extend(node.children.iter().map(String::as_str));
+        }
+    }
+    out
+}
+
+fn record_sketch_discard(
+    discarded: &mut BTreeSet<String>,
+    affected: &mut BTreeSet<SketchExportAffectedLayer>,
+    pages: &HashMap<String, (String, String)>,
+    node_id: &str,
+    node_name: &str,
+    note: &str,
+    property: &str,
+) {
+    discarded.insert(note.to_owned());
+    let (page_id, page_name) = pages
+        .get(node_id)
+        .map_or(("", ""), |(page_id, page_name)| (page_id.as_str(), page_name.as_str()));
+    insert_sketch_affected(affected, page_id, page_name, node_id, node_name, property, note);
+}
+
+fn absorb_sketch_discard(
+    discarded: &mut BTreeSet<String>,
+    affected: &mut BTreeSet<SketchExportAffectedLayer>,
+    local: BTreeSet<String>,
+    pages: &HashMap<String, (String, String)>,
+    node_id: &str,
+    node_name: &str,
+    property: &str,
+) {
+    for note in local {
+        record_sketch_discard(discarded, affected, pages, node_id, node_name, &note, property);
+    }
+}
+
+fn discard_proprietary_features(
+    doc: &mut Document,
+    discarded: &mut BTreeSet<String>,
+    affected: &mut BTreeSet<SketchExportAffectedLayer>,
+) {
+    let pages = sketch_page_index(doc);
+    if super::sketch_export_bake::expand_populated_slot_instances(doc) > 0 {
+        record_sketch_discard(
+            discarded,
+            affected,
+            &pages,
+            "",
+            "",
+            super::sketch_export_bake::COMPONENT_SLOT_EXPANDED_NOTE,
+            "instance.slotContents",
+        );
+    }
     let original = doc.color_management.unwrap_or_default();
     let target = if matches!(
         original.document_space,
@@ -309,38 +377,41 @@ fn discard_proprietary_features(doc: &mut Document, discarded: &mut BTreeSet<Str
             compositing_space: None,
             ..original
         });
-        discarded.insert("discarded-color-profile".to_owned());
+        record_sketch_discard(discarded, affected, &pages, "", "", "discarded-color-profile", "colorManagement");
     }
     let settings = doc.color_management.unwrap_or_default();
     if let Some(system) = &mut doc.design_system {
-        for style in system.styles.values_mut() {
+        for (style_id, style) in system.styles.iter_mut() {
+            let property = format!("designSystem.styles.{style_id}");
+            let mut local = BTreeSet::new();
             if style.kind == "paint" {
                 if let Ok(mut paints) = serde_json::from_value::<Vec<Paint>>(style.value.clone()) {
                     for paint in &mut paints {
-                        soften_paint(paint, settings, target, discarded);
+                        soften_paint(paint, settings, target, &mut local);
                     }
                     if let Ok(value) = serde_json::to_value(&paints) {
                         style.value = value;
                     }
                 } else if let Some(values) = style.value.as_array_mut() {
                     for value in values {
-                        soften_json_value(value, settings, target, discarded);
+                        soften_json_value(value, settings, target, &mut local);
                     }
                     if serde_json::from_value::<Vec<Paint>>(style.value.clone()).is_err() {
                         style.value = json!([]);
-                        discarded.insert("discarded-shared-style".to_owned());
+                        record_sketch_discard(discarded, affected, &pages, "", "", "discarded-shared-style", &property);
                     }
                 } else {
                     style.value = json!([]);
-                    discarded.insert("discarded-shared-style".to_owned());
+                    record_sketch_discard(discarded, affected, &pages, "", "", "discarded-shared-style", &property);
                 }
                 for stroke in &mut style.strokes {
-                    soften_stroke(stroke, settings, target, discarded);
+                    soften_stroke(stroke, settings, target, &mut local);
                 }
             }
             for effect in &mut style.effects {
-                soften_effect(effect, settings, target, discarded);
+                soften_effect(effect, settings, target, &mut local);
             }
+            absorb_sketch_discard(discarded, affected, local, &pages, "", "", &property);
         }
     }
     let parent_of: HashMap<String, String> = doc
@@ -366,29 +437,34 @@ fn discard_proprietary_features(doc: &mut Document, discarded: &mut BTreeSet<Str
         .map(|node| node.id.clone())
         .collect();
     for node in doc.nodes.values_mut() {
+        let node_id = node.id.clone();
+        let node_name = node.name.clone();
         if node.spatial.take().is_some() {
-            discarded.insert("discarded-spatial-3d".to_owned());
+            record_sketch_discard(discarded, affected, &pages, &node_id, &node_name, "discarded-spatial-3d", "spatial");
         }
         if node.text_path.take().is_some() {
-            discarded.insert("discarded-text-path".to_owned());
+            record_sketch_discard(discarded, affected, &pages, &node_id, &node_name, "discarded-text-path", "textPath");
         }
-        if node.vector_brush.take().is_some() || node.dynamic_stroke.take().is_some() {
-            discarded.insert("discarded-vector-brush".to_owned());
+        let had_brush = node.vector_brush.take().is_some();
+        let had_dynamic_stroke = node.dynamic_stroke.take().is_some();
+        if had_brush || had_dynamic_stroke {
+            let property = if had_brush { "vectorBrush" } else { "dynamicStroke" };
+            record_sketch_discard(discarded, affected, &pages, &node_id, &node_name, "discarded-vector-brush", property);
         }
         if node.mask && node.mask_type.as_deref() == Some("luminance") {
             node.mask_type = Some("alpha".into());
-            discarded.insert("discarded-luminance-mask".to_owned());
+            record_sketch_discard(discarded, affected, &pages, &node_id, &node_name, "discarded-luminance-mask", "maskType");
         }
         if node.repeat.take().is_some() {
-            discarded.insert("discarded-repeated-transforms".to_owned());
+            record_sketch_discard(discarded, affected, &pages, &node_id, &node_name, "discarded-repeated-transforms", "repeat");
         }
         if node.connector.take().is_some() {
-            discarded.insert("discarded-connector".to_owned());
+            record_sketch_discard(discarded, affected, &pages, &node_id, &node_name, "discarded-connector", "connector");
         }
         if node.component_set {
             if node.clip {
                 node.clip = false;
-                discarded.insert("discarded-component-set-clip".to_owned());
+                record_sketch_discard(discarded, affected, &pages, &node_id, &node_name, "discarded-component-set-clip", "clip");
             }
             if invalid_sets.contains(&node.id) {
                 node.component_set = false;
@@ -396,30 +472,30 @@ fn discard_proprietary_features(doc: &mut Document, discarded: &mut BTreeSet<Str
                 if node.kind == "section" {
                     node.kind = "frame".into();
                 }
-                discarded.insert("discarded-component-set-placement".to_owned());
+                record_sketch_discard(discarded, affected, &pages, &node_id, &node_name, "discarded-component-set-placement", "componentSet");
             }
         }
-        if let Some(instance) = node.instance.as_mut() {
-            if !instance.slot_contents.is_empty() {
-                instance.slot_contents.clear();
-                discarded.insert("discarded-component-slots".to_owned());
-            }
-        }
+        let mut local = BTreeSet::new();
         for paint in &mut node.fills {
-            soften_paint(paint, settings, target, discarded);
+            soften_paint(paint, settings, target, &mut local);
         }
+        absorb_sketch_discard(discarded, affected, local, &pages, &node_id, &node_name, "fills");
+        local = BTreeSet::new();
         for stroke in &mut node.strokes {
-            soften_stroke(stroke, settings, target, discarded);
+            soften_stroke(stroke, settings, target, &mut local);
         }
+        absorb_sketch_discard(discarded, affected, local, &pages, &node_id, &node_name, "strokes");
+        local = BTreeSet::new();
         for effect in &mut node.effects {
-            soften_effect(effect, settings, target, discarded);
+            soften_effect(effect, settings, target, &mut local);
         }
+        absorb_sketch_discard(discarded, affected, local, &pages, &node_id, &node_name, "effects");
         for run in &mut node.text_runs {
             if let Some(color) = run.color.as_deref()
                 && let Some(next) = soften_color_string(color, settings, target)
             {
                 run.color = Some(next);
-                discarded.insert("discarded-color-clipped".to_owned());
+                record_sketch_discard(discarded, affected, &pages, &node_id, &node_name, "discarded-color-clipped", "textRuns");
             }
         }
         for (key, value) in node.bindings.iter_mut() {
@@ -427,14 +503,17 @@ fn discard_proprietary_features(doc: &mut Document, discarded: &mut BTreeSet<Str
                 && let Some(next) = soften_color_string(value, settings, target)
             {
                 *value = next;
-                discarded.insert("discarded-color-clipped".to_owned());
+                record_sketch_discard(discarded, affected, &pages, &node_id, &node_name, "discarded-color-clipped", "bindings");
             }
         }
         if let Some(instance) = node.instance.as_mut() {
-            for fields in instance.overrides.values_mut() {
+            for (path, fields) in instance.overrides.iter_mut() {
+                let mut local = BTreeSet::new();
                 for value in fields.values_mut() {
-                    soften_json_value(value, settings, target, discarded);
+                    soften_json_value(value, settings, target, &mut local);
                 }
+                let property = format!("instance.overrides.{path}");
+                absorb_sketch_discard(discarded, affected, local, &pages, &node_id, &node_name, &property);
             }
         }
     }
@@ -669,7 +748,7 @@ impl std::fmt::Display for SketchExportRefusal {
                 "Sketch export cannot preserve component set on layer `{layer}`; a Sketch section must sit directly under a page or another section. Save native FD/FIG to retain the component set"
             ),
             Self::AssignComponentSlots { layer } => format!(
-                "Sketch export cannot preserve assigned component slots on instance `{layer}`; save the native FD document"
+                "Sketch export cannot preserve assigned component slots on instance `{layer}`; save the native FD document or use the baked Sketch compatibility export to expand slot instances into groups"
             ),
             Self::UnsupportedColorProfile { space } => format!(
                 "Sketch only supports sRGB or Display P3 document profiles, not {space}; preserve the native file or explicitly convert an SDR copy"
@@ -836,4 +915,247 @@ pub fn attach_shared_style_lossy(object: &mut Value, notes: &[String]) {
         .as_object_mut()
         .expect("kernel userInfo")
         .insert("lossy".into(), json!(notes));
+}
+
+
+const SKETCH_AFFECTED_LIMIT: usize = 256;
+const SKETCH_ID_CAP: usize = 256;
+const SKETCH_NAME_CAP: usize = 1024;
+const SKETCH_PROPERTY_CAP: usize = 256;
+const SKETCH_NOTE_CAP: usize = 160;
+
+fn sketch_bounded(raw: &str, cap: usize) -> String {
+    let mut out = String::new();
+    let mut used = 0usize;
+    for ch in raw.chars() {
+        let width = ch.len_utf16();
+        if used + width > cap {
+            break;
+        }
+        used += width;
+        out.push(if ch.is_control() { ' ' } else { ch });
+    }
+    out
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SketchExportAffectedLayer {
+    pub page_id: String,
+    pub page_name: String,
+    pub node_id: String,
+    pub node_name: String,
+    pub property: String,
+    pub note_code: String,
+}
+
+fn insert_sketch_affected(
+    out: &mut BTreeSet<SketchExportAffectedLayer>,
+    page_id: &str,
+    page_name: &str,
+    node_id: &str,
+    node_name: &str,
+    property: &str,
+    note: &str,
+) {
+    if out.len() >= SKETCH_AFFECTED_LIMIT {
+        return;
+    }
+    out.insert(SketchExportAffectedLayer {
+        page_id: sketch_bounded(page_id, SKETCH_ID_CAP),
+        page_name: sketch_bounded(page_name, SKETCH_NAME_CAP),
+        node_id: sketch_bounded(node_id, SKETCH_ID_CAP),
+        node_name: sketch_bounded(node_name, SKETCH_NAME_CAP),
+        property: sketch_bounded(property, SKETCH_PROPERTY_CAP),
+        note_code: sketch_bounded(
+            &note
+                .strip_prefix("Sketch: ")
+                .unwrap_or(note)
+                .chars()
+                .map(|ch| {
+                    if ch.is_ascii_alphanumeric() || matches!(ch, ':' | '(' | ')' | '>' | '_' | '.' | ',' | '+' | '-' | '=') {
+                        ch
+                    } else {
+                        '-'
+                    }
+                })
+                .collect::<String>(),
+            SKETCH_NOTE_CAP,
+        ),
+    });
+}
+
+fn sketch_note_property(note: &str) -> &'static str {
+    let note = note.strip_prefix("Sketch: ").unwrap_or(note);
+    if note.starts_with("border-") || note.starts_with("stroke-") || note.contains("stroke-paint") {
+        return "strokes";
+    }
+    if note.starts_with("effect-") || note.starts_with("multiple-color-controls") ||
+        note.starts_with("glass") || note.contains("effect") {
+        return "effects";
+    }
+    if note.starts_with("text-") || note.starts_with("synthetic-text") {
+        return "textStyle";
+    }
+    if note.starts_with("stack-") || note.starts_with("constraint-") || note.starts_with("flex-") {
+        return "layout";
+    }
+    if note.starts_with("flow-") || note.starts_with("prototype-") || note.starts_with("discarded-prototype") || note.starts_with("discarded-overlay") {
+        return "prototype.interactions";
+    }
+    if note.starts_with("fill-") || note.starts_with("pattern-") || note.starts_with("video-") ||
+        note.starts_with("outline-mask") || note.starts_with("discarded-gradient") ||
+        note.starts_with("discarded-dynamic-pattern") || note.starts_with("discarded-pattern") ||
+        note.starts_with("discarded-mesh") || note.starts_with("discarded-video") ||
+        note.starts_with("discarded-missing-image") || note.starts_with("discarded-unsupported-paint") ||
+        note.starts_with("discarded-color-clipped") {
+        return "fills";
+    }
+    if note.starts_with("network-") {
+        return "network";
+    }
+    if note.starts_with("dynamic-stroke") {
+        return "dynamicStroke";
+    }
+    if note.starts_with("whiteboard-") {
+        return "board";
+    }
+    if note.starts_with("group-clip") || note == "discarded-component-set-clip" {
+        return "clip";
+    }
+    match note {
+        "document-animation-timeline-omitted" => "animations",
+        "document-reviews-and-comments-omitted" => "reviews",
+        "dev-status-omitted" => "devStatus",
+        "document-non-swatch-variables-omitted" => "designSystem.variables",
+        "document-variable-modes-projected" => "designSystem.collections",
+        "discarded-spatial-3d" => "spatial",
+        "discarded-text-path" => "textPath",
+        "discarded-vector-brush" => "vectorBrush",
+        "discarded-luminance-mask" => "maskType",
+        "discarded-repeated-transforms" => "repeat",
+        "discarded-connector" => "connector",
+        "discarded-component-set-placement" => "componentSet",
+        "discarded-component-slots" => "instance.slotContents",
+        "discarded-color-profile" => "colorManagement",
+        "discarded-shared-style" => "designSystem.styles",
+        "override-properties-binding-unreadable" | "component-definition-in-userInfo" |
+        "component-override-path-in-userInfo" | "component-overrides-in-userInfo" |
+        "component-property-value-in-userInfo" => "instance",
+        _ => "document",
+    }
+}
+
+fn collect_sketch_layer_affected(
+    layer: &Value,
+    page_id: &str,
+    page_name: &str,
+    out: &mut BTreeSet<SketchExportAffectedLayer>,
+) {
+    if out.len() >= SKETCH_AFFECTED_LIMIT {
+        return;
+    }
+    let node_id = layer
+        .pointer("/userInfo/originalId")
+        .and_then(Value::as_str)
+        .or_else(|| layer.get("do_objectID").and_then(Value::as_str))
+        .unwrap_or("");
+    let node_name = layer.get("name").and_then(Value::as_str).unwrap_or("");
+    if let Some(entries) = layer
+        .pointer("/userInfo/com.futureox.design-kernel/lossy")
+        .and_then(Value::as_array)
+    {
+        for note in entries.iter().filter_map(Value::as_str) {
+            insert_sketch_affected(
+                out,
+                page_id,
+                page_name,
+                node_id,
+                node_name,
+                sketch_note_property(note),
+                note,
+            );
+        }
+    }
+    if let Some(children) = layer.get("layers").and_then(Value::as_array) {
+        for child in children {
+            collect_sketch_layer_affected(child, page_id, page_name, out);
+        }
+    }
+}
+
+pub(super) fn collect_sketch_export_affected(
+    page: &Value,
+    out: &mut BTreeSet<SketchExportAffectedLayer>,
+) {
+    let page_id = page
+        .pointer("/userInfo/originalId")
+        .and_then(Value::as_str)
+        .or_else(|| page.get("do_objectID").and_then(Value::as_str))
+        .unwrap_or("");
+    let page_name = page.get("name").and_then(Value::as_str).unwrap_or("");
+    if let Some(children) = page.get("layers").and_then(Value::as_array) {
+        for child in children {
+            collect_sketch_layer_affected(child, page_id, page_name, out);
+        }
+    }
+}
+
+pub(super) fn collect_sketch_export_document_affected(
+    document: &Value,
+    out: &mut BTreeSet<SketchExportAffectedLayer>,
+) {
+    if let Some(entries) = document
+        .pointer("/userInfo/com.futureox.design-kernel/lossy")
+        .and_then(Value::as_array)
+    {
+        for note in entries.iter().filter_map(Value::as_str) {
+            insert_sketch_affected(out, "", "", "", "", sketch_note_property(note), note);
+        }
+    }
+    for pointer in ["/layerStyles/objects", "/layerTextStyles/objects"] {
+        if let Some(objects) = document.pointer(pointer).and_then(Value::as_array) {
+            for object in objects {
+                let style_id = object
+                    .pointer("/userInfo/originalId")
+                    .and_then(Value::as_str)
+                    .or_else(|| object.get("do_objectID").and_then(Value::as_str))
+                    .unwrap_or("");
+                let style_name = object.get("name").and_then(Value::as_str).unwrap_or("");
+                if let Some(entries) = object
+                    .pointer("/userInfo/com.futureox.design-kernel/lossy")
+                    .and_then(Value::as_array)
+                {
+                    for note in entries.iter().filter_map(Value::as_str) {
+                        let property = format!("designSystem.styles.{style_id}");
+                        insert_sketch_affected(
+                            out,
+                            "",
+                            "",
+                            "",
+                            style_name,
+                            &property,
+                            note,
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn export_sketch_report_attributed(
+    doc: &Document,
+    options: SketchExportOptions,
+) -> super::Result<(Vec<u8>, Vec<String>, Vec<SketchExportAffectedLayer>)> {
+    let mut notes = BTreeSet::new();
+    let mut affected = BTreeSet::new();
+    let bytes = super::sketch_export::encode_sketch(
+        doc,
+        None,
+        Some(&mut notes),
+        options,
+        Some(&mut affected),
+    )?;
+    Ok((bytes, notes.into_iter().collect(), affected.into_iter().collect()))
 }

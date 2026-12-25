@@ -22,9 +22,9 @@ import { createImageSegmentationHost } from './image-segmentation.mjs'
 import { createDesignAgentHost, resolveDesignAgentBinary } from './design-agent-host.mjs'
 import { createExternalMcpHost } from './external-mcp-host.mjs'
 import { formatDesktopWindowTitle, sanitizeWindowDocumentTitle } from './window-title.mjs'
-import { createDesignSkillsHost } from './skills-host.mjs'
+import { createDesignSkillsHost } from './skills-host.mjs'; import { createSpeechToTextHost } from './speech-host.mjs'
 import { createDesignMemoryHost } from './memory-host.mjs'
-import { createDesignKnowledgeHost } from './knowledge-host.mjs'
+import { createDesignKnowledgeHost } from './knowledge-host.mjs'; import { registerContextHosts } from './context-hosts.mjs'
 import { createRenderDiagnostics, sanitizeRecord, sanitizeBatch, PREFIX } from './render-terminal-diagnostics.mjs'
 import { createPetHost } from './pet/host.mjs'
 import { writeDiagnosticExport } from './diagnostic-file.mjs'
@@ -46,8 +46,8 @@ import { assertIndependentExport } from './independent-export.mjs'
 import { isSupportedLaunchFilePath, launchFilesFromArgv, resolveAcceptanceProfile, selectDesktopProfile } from './release-launch.mjs'
 import { cleanupLocalWindowProfile, createLocalWindowProfile, resolvePrimaryUserDataProfile, seedLocalWindowProfile, sweepOrphanedLocalWindowProfiles } from './local-window-profile.mjs'
 import { createGpuCrashTracker } from './gpu-crash-policy.mjs'
-import { DEEP_LINK_SCHEME, deepLinksFromArgv, parseDeepLinkUrl } from './deep-link.mjs'
-import { mergePeerWindows, parsePeerLifecycleMessage, requestPeerChildrenQuit, sanitizeInitialSourceBinding, sanitizePeerMergeDocuments, sendPeerLifecycleMessage } from './local-peer-lifecycle.mjs'; import { attachTransferredSourceDocuments, encodeInitialSourceBinding, rendererSourceTransfer, resolveRendererMergeDocuments, resolveRendererSourceTransfer } from './local-peer-merge.mjs'
+import { DEEP_LINK_SCHEME, createDeepLinkQueue, deepLinksFromArgv } from './deep-link.mjs'
+import { localWindowLaunchArguments, mergePeerWindows, parsePeerLifecycleMessage, requestPeerChildrenQuit, sanitizeInitialSourceBinding, sanitizePeerMergeDocuments, sendPeerLifecycleMessage } from './local-peer-lifecycle.mjs'; import { attachTransferredSourceDocuments, encodeInitialSourceBinding, rendererSourceTransfer, resolveRendererMergeDocuments, resolveRendererSourceTransfer } from './local-peer-merge.mjs'
 import { readDesignClipboard, writeDesignClipboard } from './clipboard.mjs'
 import { createScreenColorPicker } from './screen-color-picker.mjs'
 import { createLinuxDialogFacade } from './linux-file-dialog.mjs'
@@ -113,7 +113,7 @@ import {
   selectLinuxNoHardwareGpuFallback,
   selectNativeRenderTimeoutMs,
 } from './gpu-preference.mjs'
-import { displayCapabilityArguments, displayFrequencyArgument, displayProbeArguments, selectDisplayDither, selectHdrDisplay, selectImageAtlas, selectImageMips, selectWindowDisplay, watchWindowDisplayFrequency } from './display-policy.mjs'; import { RecoverySlots } from './recovery-slots.mjs'
+import { displayCapabilityArguments, displayFrequencyArgument, displayProbeArguments, selectDisplayDither, selectHdrDisplay, selectImageAtlas, selectImageMips, selectWindowDisplay, watchWindowDisplayFrequency } from './display-policy.mjs'; import { RecoverySlots } from './recovery-slots.mjs'; import { prototypeRenderPolicyArguments } from './prototype-launch-arguments.mjs'
 import { probeHostDisplay } from './display-probe.mjs'
 import { selectTileFrameBudgetMs } from './tile-frame-budget.mjs'
 import { hostRustKernelFlagArguments, selectHostRustKernelFlags } from './render-host-flags.mjs'
@@ -400,8 +400,8 @@ if (process.platform === 'darwin') app.setName('Futureox Design')
 // the global-menu registrar cannot register display-only accelerators that
 // ignore `registerAccelerator: false` and fire a second Delete command (#5199).
 if (process.platform === 'linux') process.env.ELECTRON_FORCE_WINDOW_MENU_BAR = '1'
-const localePreferencePath = () => path.join(app.getPath('userData'), 'interface-locale-v1.json')
-const appearancePreferencePath = () => path.join(app.getPath('userData'), 'interface-appearance-v1.json')
+const localePreferencePath = () => path.join(sharedProfileRoot, 'interface-locale-v1.json')
+const appearancePreferencePath = () => path.join(sharedProfileRoot, 'interface-appearance-v1.json')
 let appearanceStateWrites = Promise.resolve()
 const savingPreferencesPath = () => path.join(sharedProfileRoot, 'saving-preferences-v1.json')
 const safeMode = safeModeRequested({ argv: process.argv, env: process.env, platform: process.platform })
@@ -410,7 +410,7 @@ const recentDocuments = new RecentDocumentsStore({
   // macOS uses the native role-based Open Recent menu and app.addRecentDocument;
   // the JSON mirror only feeds the Windows/Linux menus, so skip its startup read
   // and per-open fsync on darwin while preserving the in-memory API.
-  filePath: process.platform === 'darwin' ? undefined : path.join(app.getPath('userData'), 'recent-documents-v1.json'),
+  filePath: process.platform === 'darwin' ? undefined : path.join(sharedProfileRoot, 'recent-documents-v1.json'),
   platform: process.platform,
   getSystemRecent: () => app.getRecentDocuments?.(),
 })
@@ -642,6 +642,7 @@ let closeAcknowledgedState = null
 let closeRequestId
 let closeTimer
 let parentQuitRequestId = null
+let peerQuitReadyRequestId = null
 let pendingParentMergeId = null
 let approvedMergeRequestId = null; let mergeCommitRequestId = null; let peerInitialSourceHandle = null
 let mergeAllPending = false
@@ -685,7 +686,6 @@ let windowLayoutWidths = {}
 let restoreLayoutWidth = false
 let windowCleanup = Promise.resolve()
 const pendingFiles = []
-const pendingDeepLinks = []
 const pendingCommands = []
 let requestWindowCloseForRenderer = intent => { if (window && !window.isDestroyed()) window.close() }
 let pendingOverflow = false
@@ -912,29 +912,18 @@ function enqueueNativeFile(filePath) {
   return true
 }
 for (const filePath of launchFilesFromArgv(process.argv, process.platform)) enqueueNativeFile(filePath)
-function flushPendingDeepLinks() {
-  if (!pendingDeepLinks.length || !window || window.isDestroyed() || !rendererReady || closePending || quitRequested || shutdownComplete) return
-  for (const link of pendingDeepLinks.splice(0)) {
-    window.webContents.send('design-desktop:deep-link', link)
-  }
-}
-function enqueueDeepLink(rawUrl) {
-  const link = typeof rawUrl === 'string' ? parseDeepLinkUrl(rawUrl) : rawUrl
-  if (!link) return false
-  if (pendingDeepLinks.some(item => item.documentId === link.documentId && item.pageId === link.pageId && item.nodeId === link.nodeId)) return true
-  if (pendingDeepLinks.length >= 16) return false
-  pendingDeepLinks.push(link)
-  if (hostReady && !quitRequested && !shutdownComplete) {
-    if (window && !window.isDestroyed() && rendererReady) {
-      if (window.isMinimized()) window.restore()
-      window.focus()
-      flushPendingDeepLinks()
-    } else {
-      void createWindow().then(() => flushPendingDeepLinks()).catch(reportWindowError)
-    }
-  }
-  return true
-}
+const deepLinkQueue = createDeepLinkQueue({
+  canSchedule: () => hostReady && !quitRequested && !shutdownComplete,
+  isClosing: () => closePending,
+  canDeliver: () => Boolean(window && !window.isDestroyed() && rendererReady && !closePending && !quitRequested && !shutdownComplete),
+  hasReadyWindow: () => Boolean(window && !window.isDestroyed() && rendererReady),
+  focusWindow: () => { if (window.isMinimized()) window.restore(); window.focus() },
+  openWindow: () => createWindow(),
+  deliver: link => window.webContents.send('design-desktop:deep-link', link),
+  reportError: reportWindowError,
+})
+const flushPendingDeepLinks = () => deepLinkQueue.flush()
+const enqueueDeepLink = rawUrl => deepLinkQueue.enqueue(rawUrl)
 for (const link of deepLinksFromArgv(process.argv)) enqueueDeepLink(link)
 const initialJumpCommand = process.platform === 'win32' ? jumpListCommandFromArgv(process.argv) : undefined
 if (initialJumpCommand) pendingCommands.push(initialJumpCommand)
@@ -1051,7 +1040,7 @@ const designAgentBin = resolveDesignAgentBinary({
 })
 const designAgent = createDesignAgentHost({
   bin: designAgentBin,
-  storePath: () => path.join(app.getPath('userData'), 'design-agent-providers.json'),
+  storePath: () => path.join(sharedProfileRoot, 'design-agent-providers.json'),
 })
 registerMethods('design-agent', designAgent, [
   ['status', 'status', true], 'turn', 'upsert', 'activate', 'remove', 'cancel',
@@ -1082,7 +1071,7 @@ ipcMain.handle('design-desktop:design-agent-stream', async (event, value) => {
   }
 })
 const externalMcp = createExternalMcpHost({
-  storePath: () => path.join(app.getPath('userData'), 'mcp.json'),
+  storePath: () => path.join(sharedProfileRoot, 'mcp.json'),
   allowExplicitLoopback: true,
 })
 registerMethods('external-mcp', externalMcp, [
@@ -1090,21 +1079,21 @@ registerMethods('external-mcp', externalMcp, [
   ['set-trust', 'setTrust'], 'connect', 'disconnect', 'call', 'cancel',
 ])
 const designSkills = createDesignSkillsHost({
-  skillsDir: () => path.join(app.getPath('userData'), 'design-skills'),
+  skillsDir: () => path.join(sharedProfileRoot, 'design-skills'),
   locale: () => interfaceLocale,
 })
-registerMethods('design-skills', designSkills, [['list', 'list', true], 'load', 'save', 'remove', 'toggle'])
+registerMethods('design-skills', designSkills, [['list', 'list', true], 'load', 'save', 'remove', 'toggle']); const speechToText = createSpeechToTextHost({ policyPath: () => path.join(app.getPath('userData'), 'design-speech.json') }); registerMethods('design-speech', speechToText, [['status', 'status', true]])
 const designMemory = createDesignMemoryHost({
-  storePath: () => path.join(app.getPath('userData'), 'design-memory.json'),
+  storePath: () => path.join(sharedProfileRoot, 'design-memory.json'),
 })
 registerMethods('design-memory', designMemory, [
   ['list', 'list', true], ['set-enabled', 'setEnabled'], 'add', 'update', 'remove',
   ['clear', 'clear', true], 'search',
 ])
 const designKnowledge = createDesignKnowledgeHost({
-  storePath: () => path.join(app.getPath('userData'), 'design-knowledge.json'),
+  storePath: () => path.join(sharedProfileRoot, 'design-knowledge.json'),
 })
-registerMethods('design-knowledge', designKnowledge, [['list', 'list', true], 'add', 'update', 'remove', 'search'])
+registerMethods('design-knowledge', designKnowledge, [['list', 'list', true], 'add', 'update', 'remove', 'search']); registerContextHosts({ registerMethods, showOpenDialog: dialog.showOpenDialog.bind(dialog), getWindow: () => window, chooseFolderTitle: () => desktopText[interfaceLocale].chooseFolderTitle, userDataPath: () => app.getPath('userData'), resourcesRoot: () => app.isPackaged ? process.resourcesPath : assets, env: process.env, platform: process.platform })
 let activeDocumentTitle = ''
 function applyInterfaceLocale(locale) {
   interfaceLocale = locale
@@ -1136,7 +1125,7 @@ register('set-interface-locale', async value => {
 }, false)
 const prototypeWindow = createPrototypeWindow({
   session, BrowserWindow, ipcMain, shell, nativeTheme, getWindow: () => window, isSketch: () => interfaceMode === 'sketch',
-  root: rendererRoot, preload: path.join(here, 'prototype-preload.cjs'), mime: MIME,
+  root: rendererRoot, preload: path.join(here, 'prototype-preload.cjs'), mime: MIME, renderPolicyArguments: () => prototypeRenderPolicyArguments({ window, screen, cpuOnly, gpuPreference, hdrDisplay, imageMips, imageAtlas, displayDither, hostRustKernelFlags, displayProbe, gpuWorkingBudgetMiB, gpuBudgetMaxMiB, cpuTileWorkers: desktopMemoryPolicy.cpuTileWorkers }),
 })
 const assistantWindow = createAssistantWindow({
   session, BrowserWindow, ipcMain, getWindow: () => window, root: rendererRoot, nativeTheme,
@@ -1690,11 +1679,23 @@ if (peerWindowId !== undefined && process.connected) {
     const lifecycle = parsePeerLifecycleMessage(value)
     if (lifecycle?.type === 'quit-request') {
       if (shutdownComplete) return
-      parentQuitRequestId = lifecycle.requestId
+      parentQuitRequestId = lifecycle.requestId; peerQuitReadyRequestId = null
       quitRequested = true
       if (window && !window.isDestroyed()) window.close()
       else if (windowOpening) void windowOpening.then(() => (window && !window.isDestroyed() ? window.close() : shutdown()), () => shutdown())
       else void shutdown()
+    } else if (lifecycle?.type === 'quit-commit') {
+      if (parentQuitRequestId !== lifecycle.requestId || peerQuitReadyRequestId !== lifecycle.requestId) return
+      permitClose = true
+      if (window && !window.isDestroyed()) window.close()
+      else void shutdown()
+    } else if (lifecycle?.type === 'quit-abort') {
+      if (parentQuitRequestId !== lifecycle.requestId) return
+      parentQuitRequestId = null
+      peerQuitReadyRequestId = null
+      quitRequested = false
+      permitClose = false
+      if (window && !window.isDestroyed() && rendererReady) window.webContents.send('design-desktop:close-cancelled', { requestId: lifecycle.requestId })
     } else if (lifecycle?.type === 'merge-request') {
       if (pendingParentMergeId !== null || approvedMergeRequestId !== null || mergeCommitRequestId !== null || closePending || closeFinalizing ||
           pendingWorkspaceRoot || quitRequested || shutdownComplete || !rendererReady || !window || window.isDestroyed()) {
@@ -1724,6 +1725,7 @@ if (peerWindowId !== undefined && process.connected) {
     }
   })
 }
+function finishApprovedClose() { if (parentQuitRequestId) { peerQuitReadyRequestId = parentQuitRequestId; sendPeerLifecycleMessage(process, 'quit-ready', parentQuitRequestId); return } permitClose = true; window.close() }
 register('merge-response', value => {
   if (peerWindowId === undefined) return { accepted: false }
   const answer = record(value, ['requestId', 'ok', 'documents'])
@@ -1801,7 +1803,7 @@ register('live-new-window',async value=>{
     await backend.request('workspace.open',{id:request.id})
     if (closePending || closeFinalizing || pendingWorkspaceRoot || quitRequested) throw Object.assign(new Error('Closing'), { code: 'BUSY' })
     try { await session.fromPartition('persist:forma-desktop')?.flushStorageData?.() } catch { /* Best-effort preference flush before seeding peer profile. */ }
-    const id=randomUUID(),child=spawn(process.execPath,[...(app.isPackaged?[]:[app.getAppPath()]),`--local-peer=${id}`],{
+    const id=randomUUID(),child=spawn(process.execPath,localWindowLaunchArguments({packaged:app.isPackaged,appPath:app.getAppPath(),peerId:id,cpuOnly,hdrDisplay,displayDither,imageMips,imageAtlas}),{
       detached:true,stdio:['ignore','ignore','ignore','ipc'],env:windowsDocumentChildEnvironment({...process.env,FORMA_LOCAL_WORKSPACE_ROOT:workspaceRoot,FORMA_LOCAL_PRIMARY_PROFILE:sharedProfileRoot,FORMA_LOCAL_DOCUMENT_ID:request.id,...(source?{FORMA_LOCAL_SOURCE_BINDING:encodeInitialSourceBinding(source)}:{})}),
     })
     // Track before waiting for spawn; a simultaneous native close cannot overlook it.
@@ -2217,7 +2219,7 @@ register('pick-import-files', async (value) => {
 })
 registerHostFilePicker({
   register, fileDialog, getWindow: () => window, getLocale: () => interfaceLocale,
-  getText: locale => desktopText[locale], record, cancelled, admitPickedFilePath,
+  getText: locale => desktopText[locale], record, cancelled, admitPickedFilePath, shell,
 })
 register('open-picked-fd', async (value) => {
   const verified = await admitPickedFilePath(record(value, ['path']).path, new Set(['.fd']))
@@ -2569,8 +2571,7 @@ register(
     try {
       if (answer.allow && await sketchSessions.beforeWindowClose()) {
         if (!(await commitWorkspaceSwitch())) return { accepted: false }
-        permitClose = true
-        window.close()
+        finishApprovedClose()
       } else {
         pendingWorkspaceRoot = undefined
         quitRequested = false
@@ -2582,7 +2583,7 @@ register(
         return { accepted: !answer.allow }
       }
       return { accepted: true }
-    } finally { closePending = false; closeFinalizing = false; closeAcknowledgedState = null }
+    } finally { closePending = false; closeFinalizing = false; closeAcknowledgedState = null; flushPendingDeepLinks() }
   },
   false,
 )
@@ -2636,8 +2637,7 @@ async function closeFallback(expectedRequestId = closeRequestId) {
   try {
     if (answer.response === 1 && await sketchSessions.beforeWindowClose()) {
       if (!(await commitWorkspaceSwitch())) return
-      permitClose = true
-      window.close()
+      finishApprovedClose()
     } else {
       pendingWorkspaceRoot = undefined
       quitRequested = false
@@ -2646,7 +2646,7 @@ async function closeFallback(expectedRequestId = closeRequestId) {
         parentQuitRequestId = null
       }
     }
-  } finally { closePending = false; closeFinalizing = false; closeAcknowledgedState = null }
+  } finally { closePending = false; closeFinalizing = false; closeAcknowledgedState = null; flushPendingDeepLinks() }
 }
 
 async function createWindow() {
@@ -2692,7 +2692,7 @@ async function buildWindow() {
       mimeTypes: MIME,
       rendererRoot,
       sharedFontsRoot: app.isPackaged ? process.resourcesPath : assets,
-      offlineFontPackRoot: () => path.join(app.getPath('userData'), 'offline-font-pack'),
+      offlineFontPackRoot: () => path.join(sharedProfileRoot, 'offline-font-pack'),
       isAppResource,
       resourcePath,
       getWindow: () => window,
@@ -2777,7 +2777,7 @@ async function buildWindow() {
       // Isolated validation must not inherit occlusion-based timer throttling
       // when the operator reads the report in another app. Product policy stays unchanged.
       backgroundThrottling: !renderCheck && !smoke && !inactiveAcceptance,
-      spellcheck: false,
+      spellcheck: true,
     },
   })
   const ownedWindow = window

@@ -12,6 +12,9 @@ import { variableValue } from './design-system'
 import { evaluate, tick, validateLogicActions, type Expr } from './prototype-logic'
 import { defaultPrototypeStart, invalidatedFlowStarts, type PrototypeFlow } from './prototype-flows'
 import { interactionMatches, type PrototypeTrigger } from './prototype-triggers'
+import { validColor } from './color'
+import { normalizeSafePrototypeUrl } from './safe-url'
+export { normalizeSafePrototypeUrl, isSafePrototypeUrl } from './safe-url'
 export type SpringPreset = 'gentle' | 'quick' | 'bouncy' | 'slow' | 'custom'
 export type SpringParams = { mass: number; stiffness: number; damping: number }
 export const SPRING_PRESETS: Record<Exclude<SpringPreset, 'custom'>, SpringParams> = {
@@ -227,66 +230,6 @@ export function isPrototypeVariableModeAction(
     !action.targetVariableData?.id && !!action.targetVariableSetId
 }
 
-const FORBIDDEN_PROTOTYPE_URL_RE = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/
-const FORBIDDEN_PROTOTYPE_URL_WS_RE = /[\u0000-\u0020\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/
-const FORBIDDEN_HOST_CHAR_RE = /[!"#$%&'()*+,/:;<=>?@[\\\]^`{|}~]/
-
-/** Normalize and validate an external prototype URL. Only `https://`, `http://`,
- * and `mailto:` are allowed; `javascript:`, `data:`, `file:`, `blob:`, `vbscript:`,
- * custom OS protocol handlers, userinfo (`@`), invalid host/port, and Unicode BiDi/
- * control characters are rejected fail-closed (identical to Rust & Electron host). */
-export function normalizeSafePrototypeUrl(raw: unknown): string | undefined {
-  if (typeof raw !== 'string') return undefined
-  const trimmed = raw.trim()
-  if (!trimmed || trimmed.length > 2048 || FORBIDDEN_PROTOTYPE_URL_RE.test(trimmed)) return undefined
-  const encoded = trimmed.includes(' ') ? trimmed.replaceAll(' ', '%20') : trimmed
-  if (encoded.length > 2048 || FORBIDDEN_PROTOTYPE_URL_WS_RE.test(encoded)) return undefined
-  const colon = encoded.indexOf(':')
-  if (colon <= 0) return undefined
-  const scheme = encoded.slice(0, colon).toLowerCase()
-  const rest = encoded.slice(colon + 1)
-  if (scheme === 'https' || scheme === 'http') {
-    if (!rest.startsWith('//')) return undefined
-    const afterSlashes = rest.slice(2)
-    const end = afterSlashes.search(/[/?#]/)
-    const authority = end === -1 ? afterSlashes : afterSlashes.slice(0, end)
-    if (!authority || authority.includes('@') || authority.includes('\\') || /^\.+$/.test(authority)) return undefined
-    if (authority.startsWith('[')) {
-      const close = authority.indexOf(']')
-      if (close < 0) return undefined
-      const tail = authority.slice(close + 1)
-      if (tail && (!/^:\d{1,5}$/.test(tail) || Number(tail.slice(1)) > 65535)) return undefined
-    } else {
-      const colonIdx = authority.indexOf(':')
-      const host = colonIdx === -1 ? authority : authority.slice(0, colonIdx)
-      const port = colonIdx === -1 ? undefined : authority.slice(colonIdx + 1)
-      if (port !== undefined && (!/^\d{1,5}$/.test(port) || Number(port) > 65535)) return undefined
-      if (!host || host.startsWith('.') || host.includes('..') || FORBIDDEN_HOST_CHAR_RE.test(host)) return undefined
-      const trimmedHost = host.endsWith('.') ? host.slice(0, -1) : host
-      const labels = trimmedHost.split('.')
-      if (!trimmedHost || labels.some(l => !l || l.length > 63 || l.startsWith('-') || l.endsWith('-'))) return undefined
-    }
-    const candidate = `${scheme}://${afterSlashes}`
-    try {
-      const parsed = new URL(candidate)
-      if (parsed.protocol !== `${scheme}:` || !parsed.hostname || parsed.username || parsed.password) return undefined
-      return candidate
-    } catch {
-      return undefined
-    }
-  }
-  if (scheme === 'mailto') {
-    if (!rest || rest.startsWith('//')) return undefined
-    const end = rest.search(/[?#]/)
-    const recipient = end === -1 ? rest : rest.slice(0, end)
-    if (!recipient) return undefined
-    return `mailto:${rest}`
-  }
-  return undefined
-}
-export function isSafePrototypeUrl(raw: unknown): raw is string {
-  return typeof raw === 'string' && !FORBIDDEN_PROTOTYPE_URL_WS_RE.test(raw) && normalizeSafePrototypeUrl(raw) !== undefined
-}
 export function hasSchemaExtras(a: PrototypeAction): boolean {
   return !!(
     a.targetVariable ||
@@ -519,21 +462,22 @@ export type PrototypeState = {
  * anchors mirror the animation module's canonical eases; "spring" is the
  * same underdamped solver family with the default animation spring. */
 function springParamsForEasing(kind: PrototypeEasing, override?: SpringParams): SpringParams | undefined {
-  if (override && Number.isFinite(override.mass) && override.mass > 0 && Number.isFinite(override.stiffness) && override.stiffness > 0 && Number.isFinite(override.damping) && override.damping > 0) {
-    return override
-  }
+  let fallback: SpringParams
   switch (kind) {
-    case 'spring': return { mass: 1, stiffness: 170, damping: 18 }
-    case 'gentle-spring': return SPRING_PRESETS.gentle
-    case 'quick-spring': return SPRING_PRESETS.quick
-    case 'bouncy-spring': return SPRING_PRESETS.bouncy
-    case 'slow-spring': return SPRING_PRESETS.slow
-    case 'custom-spring': return { mass: 1, stiffness: 170, damping: 18 }
+    case 'spring': fallback = { mass: 1, stiffness: 170, damping: 18 }; break
+    case 'gentle-spring': fallback = SPRING_PRESETS.gentle; break
+    case 'quick-spring': fallback = SPRING_PRESETS.quick; break
+    case 'bouncy-spring': fallback = SPRING_PRESETS.bouncy; break
+    case 'slow-spring': fallback = SPRING_PRESETS.slow; break
+    case 'custom-spring': fallback = { mass: 1, stiffness: 170, damping: 18 }; break
     default: return undefined
   }
+  return override && Number.isFinite(override.mass) && override.mass > 0 &&
+    Number.isFinite(override.stiffness) && override.stiffness > 0 &&
+    Number.isFinite(override.damping) && override.damping > 0 ? override : fallback
 }
 export function prototypeEase(kind: PrototypeEasing | undefined, t: number, springParams?: SpringParams): number {
-  if (t <= 0) return 0
+  if (!Number.isFinite(t) || t <= 0) return 0
   if (t >= 1) return 1
   if (!kind || kind === 'linear') return t
   const named = /^ease-(in|out|in-out)-(sine|quad|cubic|quart|quint|expo|circ)$/.exec(kind)
@@ -1457,15 +1401,19 @@ export function endPrototypeMaintainedTrigger(
       const handedOffVisibility = new Set<string>()
       for (const revert of entry.visibilityReverts) {
         let handedOff = false
-        for (const list of Object.values(current.maintainedInteractions)) {
+        for (const [otherKey, list] of Object.entries(current.maintainedInteractions)) {
           for (const other of list) {
             if (other.trigger !== 'while-pressing') continue
+            if (otherKey !== key && !(entry.ownerKey && other.ownerKey === entry.ownerKey)) continue
             const reverts = (other.visibilityReverts ??= [])
-            if (!reverts.some(item => item.targetId === revert.targetId)) reverts.push(structuredClone(revert))
+            const existingRevert = reverts.find(item => item.targetId === revert.targetId)
+            // The outer hover baseline wins when the press later releases.
+            if (existingRevert) existingRevert.visible = revert.visible
+            else reverts.push(structuredClone(revert))
             const actions = (other.endActions ??= [])
-            if (!actions.some(act => act.kind === 'set-visibility' && act.target === revert.targetId)) {
-              actions.push({ kind: 'set-visibility', target: revert.targetId, value: revert.visible })
-            }
+            const existingAction = actions.find(act => act.kind === 'set-visibility' && act.target === revert.targetId)
+            if (existingAction) existingAction.value = revert.visible
+            else actions.push({ kind: 'set-visibility', target: revert.targetId, value: revert.visible })
             handedOff = true
           }
         }
@@ -1774,7 +1722,7 @@ export function prototypeEvent(
         next.scrollTarget = undefined
         next.scrollOffset = undefined
         next.navigation = { serial: (next.navigation?.serial ?? 0) + 1,
-          preserveScroll: preserveScroll || (a.transitionPreserveScroll === true && a.transitionResetScrollPosition !== true) }
+          preserveScroll: a.transitionResetScrollPosition !== true && (preserveScroll || a.transitionPreserveScroll === true) }
       }
       if (a.kind === 'navigate' && !a.target) continue
       if (['navigate', 'swap-with', 'overlay', 'swap-overlay', 'change-to', 'scroll-to', 'set-visibility'].includes(a.kind) && !doc.nodes[a.target || ''])
@@ -1833,7 +1781,10 @@ export function prototypeEvent(
                 ? false
                 : !currentVisible
           ;(next.layerVisibility ??= {})[targetId] = nextVisible
-          if (!only && (trigger === 'while-hovering' || trigger === 'while-pressing') && !e.endActions?.length && nextVisible !== currentVisible) {
+          if (!only && (trigger === 'while-hovering' || trigger === 'while-pressing') && !e.endActions?.length) {
+            // Keep a maintained entry even when the value is unchanged (for
+            // example Hover-and-press showing an already visible layer): a
+            // drag-out while pressed hands the hover baseline to this entry.
             synthesizedEndActions.push({ kind: 'set-visibility', target: targetId, value: currentVisible })
             synthesizedVisibilityReverts.push({ targetId, visible: currentVisible })
           }
@@ -2164,7 +2115,8 @@ export function prototypeEvent(
             (v.kind === 'timing' && (typeof a.value !== 'number' || !Number.isFinite(a.value) || a.value < 0 || a.value > 1e7)) ||
             (v.kind === 'easing' && !isPrototypeEasing(a.value)) ||
             (v.kind === 'boolean' && typeof a.value !== 'boolean') ||
-            (['string', 'color'].includes(v.kind) && typeof a.value !== 'string')) throw new Error('原型变量值类型不匹配')
+            (v.kind === 'string' && typeof a.value !== 'string') ||
+            (v.kind === 'color' && (typeof a.value !== 'string' || !validColor(a.value, !!doc.colorManagement)))) throw new Error('原型变量值类型不匹配')
           if (mode) {
             if (!doc.designSystem!.collections[v.collection].modes.includes(mode)) throw new Error('原型变量模式不存在')
             const modes = (next.modeValues ??= {})

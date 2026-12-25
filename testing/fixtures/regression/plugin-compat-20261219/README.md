@@ -28,6 +28,7 @@ network fetch. The upstream MIT licences are kept beside the fixtures.
 | `sketch/library-replacer` | https://github.com/sketch-hq/library-replacer-sketchplugin/releases/tag/v1.0.3 | `v1.0.3` (archive SHA-256 `27b8986926a6319deef5bfc6caaab688acb634df7c2f511ebccc9cce34365b28`) | verbatim `plugin.sketchplugin` (manifest, built script, icon) |
 | `sketch/artboard-title-creator` | https://github.com/sonburn/artboard-title-creator/tree/2b77c1fee9d1dc997544fd97431f29523768fb67 | `2b77c1fee9d1dc997544fd97431f29523768fb67` (archive SHA-256 `0ab678d8722940275c247cb2891f72374d2c4b4ef27556f32acbb1ccf9cfd77a`) | verbatim `Artboard Title Creator.sketchplugin` (manifest, script, icon) and MIT `LICENSE` |
 | `sketch/isometry` | https://github.com/maxkonovalov/Isometry/tree/20dbf2fbf83f43451cf1182596bb62c0c642dbc6 | `20dbf2fbf83f43451cf1182596bb62c0c642dbc6` (archive SHA-256 `06564d0661b187b0fa256374e3ebee3311eec733809a830e9609a8ee41270210`) | verbatim built `Isometry.sketchplugin` (manifest + `__plugin.js`) and MIT `LICENSE` |
+| `sketch/name-my-color` | https://github.com/carlosflrg/name-my-color | `bcc87d4d358a68bd8cc47f4e995a65fa51433ac8` (`versions/name-my-color-1.0.zip` SHA-256 `5478c0ee32ee9b27eb00f2fa0af009b56461ab013cce54488606adaf24df02e6`) | verbatim `NameMyColor.sketchplugin/Contents/Sketch/{manifest.json,script.js,script-2.js}` and MIT `LICENSE` (icon omitted) |
 
 The Sketch examples were built locally with their upstream `skpm-build`
 configuration (no source edits). The date-time example was built with

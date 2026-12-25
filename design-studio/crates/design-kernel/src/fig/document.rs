@@ -1595,6 +1595,36 @@ fn easing_curve(data: &Value) -> Option<String> {
     typed.and_then(named_easing)
 }
 
+/// Raw FIG effect variable fields, their optional `boundVariables` keys,
+/// kernel binding suffixes and expected variable kinds.
+pub(super) fn effect_binding_fields(
+    effect_kind: &str,
+) -> Vec<(&'static str, &'static str, &'static str, &'static str)> {
+    let mut fields = vec![
+        ("colorVar", "color", "color", "color"),
+        ("radiusVar", "radius", "radius", "number"),
+        ("spreadVar", "spread", "spread", "number"),
+        ("xVar", "offsetX", "x", "number"),
+        ("yVar", "offsetY", "y", "number"),
+        ("amountVar", "amount", "amount", "number"),
+        ("opacityVar", "opacity", "opacity", "number"),
+        ("refractionRadiusVar", "depth", "glass.depth", "number"),
+        ("reflectionDistanceVar", "splay", "glass.splay", "number"),
+        ("refractionIntensityVar", "refraction", "glass.refraction", "number"),
+        ("chromaticAberrationVar", "dispersion", "glass.dispersion", "number"),
+        ("specularAngleVar", "lightAngle", "glass.lightAngle", "number"),
+        ("specularIntensityVar", "lightIntensity", "glass.lightIntensity", "number"),
+        ("tintColorVar", "tintColor", "glass.tintColor", "color"),
+        ("densityVar", "density", "noise.density", "number"),
+    ];
+    if effect_kind == "NOISE" {
+        fields.push(("noiseSizeVar", "noiseSize", "noise.noiseSize", "number"));
+    } else if effect_kind == "GRAIN" {
+        fields.push(("noiseSizeVar", "noiseSize", "texture.noiseSize", "number"));
+    }
+    fields
+}
+
 fn alias_id(
     value: &Value,
     key_to_id: &BTreeMap<String, String>,
@@ -2082,7 +2112,7 @@ fn bind_paint_variables(
                 }
             }
         }
-        // Effect variables: colorVar, radiusVar, spreadVar, offsetVar / xVar / yVar.
+        // Effect variables: color, scalar geometry and Glass/Noise/Texture parameters.
         if let Some(effects) = record.get("effects").and_then(Value::as_array) {
             let mut out_idx = 0usize;
             for eff in effects {
@@ -2097,7 +2127,7 @@ fn bind_paint_variables(
                         | "GLASS"
                         | "GRAIN"
                         | "NOISE"
-                ) {
+                ) && !crate::shader::is_fig_shader_effect(eff) {
                     continue;
                 }
                 if out_idx >= node.effects.len() || out_idx >= 16 {
@@ -2105,25 +2135,12 @@ fn bind_paint_variables(
                 }
                 let eff_idx = out_idx;
                 out_idx += 1;
-                if let Some(cvar) = eff
-                    .get("colorVar")
-                    .or_else(|| eff.get("boundVariables").and_then(|b| b.get("color")))
-                    && let Some(target) = var_alias_target(cvar, key_to_id, ids)
-                    && is_var_kind(&target, "color")
-                {
-                    updates.push((id.clone(), format!("effects.{eff_idx}.color"), target));
-                }
-                for (fig_key, bv_key, out_field) in [
-                    ("radiusVar", "radius", "radius"),
-                    ("spreadVar", "spread", "spread"),
-                    ("xVar", "offsetX", "x"),
-                    ("yVar", "offsetY", "y"),
-                ] {
+                for (fig_key, bv_key, out_field, expected) in effect_binding_fields(kind) {
                     if let Some(v) = eff
                         .get(fig_key)
                         .or_else(|| eff.get("boundVariables").and_then(|b| b.get(bv_key)))
                         && let Some(target) = var_alias_target(v, key_to_id, ids)
-                        && is_var_kind(&target, "number")
+                        && is_var_kind(&target, expected)
                     {
                         updates.push((
                             id.clone(),
@@ -2293,29 +2310,14 @@ fn bind_shared_style_variables(
                 let eff_len = style.value.as_array().map_or(0, Vec::len);
                 if let Some(effects) = record.get("effects").and_then(Value::as_array) {
                     for (idx, eff) in effects.iter().take(eff_len.min(16)).enumerate() {
-                        if let Some(cvar) = eff
-                            .get("colorVar")
-                            .or_else(|| eff.get("boundVariables").and_then(|b| b.get("color")))
-                            && let Some(target) = var_alias_target(cvar, key_to_id, ids)
-                            && is_var_kind(&target, "color")
+                        let kind = str_of(eff, "type").unwrap_or("");
+                        for (fig_key, bv_key, out_field, expected) in
+                            effect_binding_fields(kind)
                         {
-                            style_updates.push((
-                                style_id.clone(),
-                                format!("effects.{idx}.color"),
-                                target,
-                            ));
-                        }
-                        for (fig_key, bv_key, out_field) in [
-                            ("radiusVar", "radius", "radius"),
-                            ("spreadVar", "spread", "spread"),
-                            ("xVar", "offsetX", "x"),
-                            ("yVar", "offsetY", "y"),
-                        ] {
-                            if let Some(v) = eff
-                                .get(fig_key)
-                                .or_else(|| eff.get("boundVariables").and_then(|b| b.get(bv_key)))
-                                && let Some(target) = var_alias_target(v, key_to_id, ids)
-                                && is_var_kind(&target, "number")
+                            if let Some(v) = eff.get(fig_key).or_else(|| {
+                                eff.get("boundVariables").and_then(|b| b.get(bv_key))
+                            }) && let Some(target) = var_alias_target(v, key_to_id, ids)
+                                && is_var_kind(&target, expected)
                             {
                                 style_updates.push((
                                     style_id.clone(),
@@ -2521,7 +2523,7 @@ pub(super) fn is_code_layer_record(record: &Value) -> bool {
 
 pub(super) fn has_shader_paint_metadata(paint: &Value) -> bool {
     matches!(str_of(paint, "type"), Some("SHADER" | "SHADER_FILL"))
-        || ["shader", "shaderFill", "shaderCode"]
+        || ["shader", "shaderFill", "shaderCode", "shaderData", "shaderProgram"]
             .iter()
             .any(|key| paint.get(*key).is_some_and(|v| !v.is_null()))
 }
@@ -2535,15 +2537,33 @@ pub(super) fn detect_unsupported_features(
         if bool_of(record, "internalOnly").unwrap_or(false) && !is_shared_style(record) {
             continue;
         }
-        if is_code_layer_record(record) {
+        let record_type = str_of(record, "type").unwrap_or("GROUP");
+        let native_group = record_type == "FRAME"
+            && bool_of(record, "resizeToFit").unwrap_or(false)
+            && !bool_of(record, "isStateGroup").unwrap_or(false)
+            && matches!(str_of(record, "stackMode"), None | Some("NONE"));
+        let is_frame = !native_group
+            && super::paints_and_typography::kind_of(record_type) == Some("frame");
+        if is_code_layer_record(record)
+            && (!is_frame || crate::shader::fig_code_layer_from_record(record).is_none())
+        {
             code_layers = code_layers.saturating_add(1);
         }
-        for key in ["fillPaints", "strokePaints"] {
+        for key in ["fillPaints", "strokePaints", "backgroundPaints"] {
             if let Some(paints) = record.get(key).and_then(Value::as_array) {
                 for paint in paints {
-                    if has_shader_paint_metadata(paint) {
+                    if has_shader_paint_metadata(paint) && crate::shader::fig_shader_from_record(paint).is_none() {
                         shader_fills = shader_fills.saturating_add(1);
                     }
+                }
+            }
+        }
+        if let Some(effects) = record.get("effects").and_then(Value::as_array) {
+            for effect in effects {
+                if crate::shader::is_fig_shader_effect(effect)
+                    && crate::shader::fig_shader_from_record(effect).is_none()
+                {
+                    shader_fills = shader_fills.saturating_add(1);
                 }
             }
         }
@@ -2756,6 +2776,19 @@ pub(super) fn raise_schema(doc: &Document, version: &mut u32) {
     }) {
         spatial_band = spatial_band.max(24);
     }
+    if doc.animations.iter().any(|clip| clip.motion.is_some()) {
+        *version = (*version).max(crate::animation::MOTION_TRACKS_SCHEMA);
+    }
+    if doc.animations.iter().any(|clip| {
+        clip.tracks.iter().any(|track| {
+            track
+                .keyframes
+                .iter()
+                .any(|key| key.value.layout_gap.is_some())
+        })
+    }) {
+        *version = (*version).max(37);
+    }
     if spatial_band != 0 {
         *version = (*version).max(spatial_band);
     }
@@ -2795,5 +2828,8 @@ pub(super) fn raise_schema(doc: &Document, version: &mut u32) {
         })
     {
         *version = (*version).max(38);
+    }
+    if doc.requires_schema44() {
+        *version = (*version).max(44);
     }
 }

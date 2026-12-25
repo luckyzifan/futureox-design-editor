@@ -50,8 +50,15 @@ function bundled(url) {
     /^\/assets\/[A-Za-z0-9_.-]+\.(js|css|wasm|woff2?|ttf|png|svg)$/.test(pathname)
 }
 
-export function createPrototypeWindow({ session, BrowserWindow, ipcMain, shell, nativeTheme, getWindow, isSketch, root, preload, mime, platform = process.platform }) {
+export function createPrototypeWindow({ session, BrowserWindow, ipcMain, shell, nativeTheme, getWindow, isSketch, root, preload, mime, platform = process.platform, renderPolicyArguments }) {
   let active, partition
+  function launchArguments() {
+    const value = typeof renderPolicyArguments === 'function' ? renderPolicyArguments() : renderPolicyArguments
+    if (value === undefined) return undefined
+    if (!Array.isArray(value) || value.some(item => typeof item !== 'string' || item.length > 4096))
+      throw new TypeError('Invalid prototype render policy arguments')
+    return [...value]
+  }
   function configureSession() {
     if (partition) return partition
     const isolated = session.fromPartition('design-prototype')
@@ -169,6 +176,7 @@ export function createPrototypeWindow({ session, BrowserWindow, ipcMain, shell, 
       return reply
     }
     checkSnapshot(input, true)
+    const additionalArguments = launchArguments()
     close()
     const child = new BrowserWindow({
       width: 800, height: 680, minWidth: 340, minHeight: 260, show: false, frame: false, autoHideMenuBar: true,
@@ -179,6 +187,7 @@ export function createPrototypeWindow({ session, BrowserWindow, ipcMain, shell, 
         session: configureSession(), preload, sandbox: true, contextIsolation: true, webSecurity: true,
         nodeIntegration: false, webviewTag: false, navigateOnDragDrop: false, devTools: false,
         v8CacheOptions: 'bypassHeatCheck',
+        ...(additionalArguments?.length ? { additionalArguments } : {}),
       },
     })
     child.setMenuBarVisibility?.(false)

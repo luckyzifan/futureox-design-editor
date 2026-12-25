@@ -42,6 +42,15 @@ export const defaultColorSettings = (): ColorSettings => ({
   referenceWhiteNits: 203,
   peakLuminanceNits: 1000,
 })
+/** Assign the document space while keeping its compositing space coherent.
+ * Display P3 documents composite in encoded Display P3 like new Sketch P3
+ * documents; leaving sRGB/non-P3 spaces drops the P3 compositing override. */
+export function withDocumentSpace(current: ColorSettings | undefined, documentSpace: ColorSpace): ColorSettings {
+  const next: ColorSettings = { ...(current || defaultColorSettings()), documentSpace }
+  if (documentSpace === 'display-p3') next.compositingSpace = 'display-p3'
+  else delete next.compositingSpace
+  return next
+}
 export function validColorSettings(v: ColorSettings) {
   return (
     !!v &&

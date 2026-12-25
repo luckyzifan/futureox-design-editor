@@ -820,3 +820,42 @@ test('editing layout matches the full glyph and line geometry without SVG payloa
     expect(editing.spans).toEqual([])
   }
 })
+
+test('#5879 toolbar supports subrange tracking, baseline offset and super/subscript', async () => {
+  editor.update([text.id], n => { n.text = 'Hello text'; n.fontSize = 16 }, 'toolbar fixture')
+  await render([1, 0, 0, 1, 0, 0])
+  const area = input()
+  await act(async () => {
+    area.focus()
+    area.setSelectionRange(1, 4)
+    document.dispatchEvent(new Event('selectionchange', { bubbles: true }))
+  })
+  const setValue = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!
+  const spacing = toolbar().querySelector<HTMLInputElement>('[data-testid="rich-text-letter-spacing"]')!
+  expect(spacing).toBeTruthy()
+  await act(async () => {
+    spacing.focus()
+    setValue.call(spacing, '2.5')
+    spacing.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  const baseline = toolbar().querySelector<HTMLInputElement>('[data-testid="rich-text-baseline-offset"]')!
+  expect(baseline).toBeTruthy()
+  await act(async () => {
+    baseline.focus()
+    setValue.call(baseline, '3')
+    baseline.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  const previewRuns = preview.mock.calls.at(-1)![0].textRuns as Array<{ start: number; end: number; letterSpacing?: number; baselineOffset?: number }>
+  expect(previewRuns).toEqual(expect.arrayContaining([
+    expect.objectContaining({ start: 1, end: 4, letterSpacing: 2.5, baselineOffset: 3 }),
+  ]))
+  const sup = toolbar().querySelector<HTMLButtonElement>('[data-testid="rich-text-superscript"]')!
+  expect(sup).toBeTruthy()
+  await act(async () => { sup.click() })
+  expect(editor.state.doc.nodes[text.id].textRuns?.some(run =>
+    run.start <= 1 && run.end >= 4 && (run.baselineOffset ?? 0) > 0)).toBe(true)
+  const sub = toolbar().querySelector<HTMLButtonElement>('[data-testid="rich-text-subscript"]')!
+  await act(async () => { sub.click() })
+  expect(editor.state.doc.nodes[text.id].textRuns?.some(run =>
+    run.start <= 1 && run.end >= 4 && (run.baselineOffset ?? 0) < 0)).toBe(true)
+})

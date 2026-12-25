@@ -1,7 +1,8 @@
 import { allParents } from '../../geometry'
+import { activateDocumentFonts, kernelTextLayout } from '../../kernel/picking'
 import { graphemeBoundaries } from '../../intl-text'
 import type { DesignDocument, DesignNode, TextRun } from '../../model'
-import { TEXT_BASELINE_OFFSET_LIMIT } from '../../model'
+import { defaultTextStyle, TEXT_BASELINE_OFFSET_LIMIT } from '../../model'
 import { PluginApiError } from './errors'
 import { applyPluginTextRangeStyle } from './text-segments'
 import { shortText } from './value-guards'
@@ -157,6 +158,56 @@ function assertEditableText(document: DesignDocument, id: string): DesignNode {
   return node
 }
 
+// Map one or more single ASCII-space insertions between unchanged, non-space
+// graphemes. The inserted space belongs to the following style run (or default
+// style if none), matching the editor right-biased insertion contract. Existing graphemes, run ordering, and font-source indices
+// remain intact. Other count-changing edits retain the fail-closed behavior.
+function mapInsertedSpaces(before: string, after: string, old: number[], next: number[]): Map<number, number> | null {
+  if (next.length <= old.length) return null
+  const offsets = new Map<number, number>([[0, 0]])
+  let j = 0
+  for (let i = 0; i + 1 < old.length; i++) {
+    const glyph = before.slice(old[i], old[i + 1])
+    if (j + 1 >= next.length) return null
+    let current = after.slice(next[j], next[j + 1])
+    if (current !== glyph) {
+      const prior = i ? before.slice(old[i - 1], old[i]) : ''
+      if (!i || current !== ' ' || /\s/u.test(prior) || /\s/u.test(glyph) || j + 2 >= next.length)
+        return null
+      j++
+      current = after.slice(next[j], next[j + 1])
+      if (current !== glyph) return null
+    }
+    j++
+    offsets.set(old[i + 1], next[j])
+  }
+  return j === next.length - 1 ? offsets : null
+}
+
+/** Local implementation of Sketch text.adjustToFit / legacy adjustFrameToFit.
+ * The CPU text kernel measures the staged text, retaining a fixed-width box
+ * and the authored sizing mode, style, position and transform. */
+export function sketchTextFitDimensions(document: DesignDocument, id: string) {
+  const node = assertEditableText(document, id)
+  if (node.textPath || node.textStyle?.writingMode === 'vertical') {
+    throw new PluginApiError('unsupported_api', 'Text frame fit is not available for path or vertical text')
+  }
+  const flexibleWidth = node.textStyle?.wrap === false || node.sizing?.width === 'hug'
+  const probe = flexibleWidth && node.textStyle?.wrap !== false
+    ? { ...node, textStyle: { ...(node.textStyle ?? defaultTextStyle()), wrap: false } } : node
+  activateDocumentFonts(document)
+  const measured = kernelTextLayout(probe, true)
+  if (!Number.isFinite(measured.width) || !Number.isFinite(measured.height)) {
+    throw new PluginApiError('invalid_value', 'Text fit requires finite CPU text metrics')
+  }
+  const fit = (size: number, min?: number, max?: number) =>
+    Math.min(max ?? 1e7, Math.max(min ?? 0.01, Math.max(0.01, size)))
+  return {
+    width: flexibleWidth ? fit(measured.width, node.sizing?.minWidth, node.sizing?.maxWidth) : node.width,
+    height: fit(measured.height, node.sizing?.minHeight, node.sizing?.maxHeight),
+  }
+}
+
 export function handleSketchTextBaselineHostOp(
   op: string,
   body: Record<string, unknown>,
@@ -186,8 +237,10 @@ export function handleSketchTextBaselineHostOp(
     const draft = structuredClone(node)
     if (draft.textRuns?.length && value.length) {
       const old = graphemeBoundaries(node.text), next = graphemeBoundaries(value)
-      if (old.length !== next.length) throw new PluginApiError('unsupported_api', 'Cannot safely map rich text styles when grapheme count changes')
-      const offsets = new Map(old.map((offset, i) => [offset, next[i]]))
+      const offsets = old.length === next.length
+        ? new Map(old.map((offset, i) => [offset, next[i]]))
+        : mapInsertedSpaces(node.text, value, old, next)
+      if (!offsets) throw new PluginApiError('unsupported_api', 'Cannot safely map rich text styles when grapheme count changes')
       for (const run of draft.textRuns) {
         const start = offsets.get(run.start), end = offsets.get(run.end)
         if (start === undefined || end === undefined) throw new PluginApiError('invalid_value', 'Rich text run is not aligned to graphemes')

@@ -82,6 +82,7 @@ export type EditorState = {
   renamingLayer: string | null
   editingVertices?: string[]
   editingVertex: string | null
+  editingHandle?: { nodeId: string; edgeId: string; control: 'c1' | 'c2' } | null
   vectorEditLatched?: boolean
   version: number
 }

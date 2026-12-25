@@ -6,6 +6,7 @@ import { uid, validateDocument, type DesignDocument } from '../model'
 import { emptySystem } from '../design-system'
 import { importNativeDocument } from './export'
 import { base64ToBytes, bytesToBase64, canonicalBase64DecodedLength } from '../shared/encoding'
+import { hasControlCharacters } from '../shared/text'
 import { AutomationError, type AutomationContext, type AutomationExtension } from './types'
 import type { DesignAutomationWarning } from './context'
 
@@ -98,8 +99,8 @@ export function decodeSketchImportCopy(base64: unknown) {
 export function importSketchDocument(document: DesignDocument, params: Record<string, unknown>, context: AutomationContext) {
   if (Object.keys(params).some(key => !['base64', 'name', 'pageId'].includes(key)))
     throw new AutomationError('invalid_params', 'Sketch import accepts base64, optional name and optional pageId only')
-  if (params.name !== undefined && (typeof params.name !== 'string' || !params.name.trim() || params.name.length > 200))
-    throw new AutomationError('invalid_params', 'Sketch name must contain 1–200 characters')
+  if (params.name !== undefined && (typeof params.name !== 'string' || !params.name.trim() || params.name.length > 200 || hasControlCharacters(params.name)))
+    throw new AutomationError('invalid_params', 'Sketch name must contain 1–200 characters without control characters')
   const report = readArchive(decodeArchive(params.base64))
   // The codec's imported-sketch identity is format-local. The destination
   // keeps its identity and importNativeDocument remaps all imported node IDs.

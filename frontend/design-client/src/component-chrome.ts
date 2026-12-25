@@ -6,10 +6,10 @@ export function componentChromeNode(node: DesignNode | undefined): boolean {
   return !!node && !!(node.component || node.instance || node.componentSet)
 }
 
-/** Figma draws main components, component sets, and instances with the same
- * purple canvas chrome. Sketch keeps its own selection accent. */
-export function componentChromeSelection(mode: UiMode, nodes: readonly (DesignNode | undefined)[]): boolean {
-  return mode === 'figma' && nodes.length > 0 && nodes.every(componentChromeNode)
+/** Figma and Sketch draw main components, component sets, and instances with
+ * the same purple canvas chrome, including multi-selection members. */
+export function componentChromeSelection(_mode: UiMode, nodes: readonly (DesignNode | undefined)[]): boolean {
+  return nodes.length > 0 && nodes.every(componentChromeNode)
 }
 
 export type AssetPreviewGradient = {

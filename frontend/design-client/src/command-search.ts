@@ -26,7 +26,8 @@ import { container, effect, paint, stroke, type DesignNode, type Effect } from '
 import { strokeHasInk } from './stroke-ink'
 import { createGlassEffect, prepareGlassFill } from './GlassEffectPanel'
 import { canAddSketchEffect } from './blur-settings'
-import { requestOpenPlugins } from './plugins/open-plugins'
+import { requestOpenPlugins, requestOpenWidgetCatalog, type PluginDevAction } from './plugins/open-plugins'
+import { selectAllWidgets } from './plugins/widgets'
 import { componentSourceId, containingSymbolId } from './component-navigation'
 import { sendSelection } from './sketch-send'
 import { pageMoveRoots } from './layer-drop'
@@ -48,22 +49,27 @@ import {
   canTrimImageTransparency,
   isSketchImageCommand,
 } from './sketch-image-commands'
+import { canApplyMaskImage } from './sketch-mask-actions'
 import { isSketchSharedStyleCommand, sketchSharedStyleMenuState } from './sketch-text-style'
 import { canEditSketchCorners, isSketchCornerCommand, sketchCornerCommandIds, sketchCornerSpecs } from './sketch-corner-commands'
+import { canAutoPinChild } from './layout-constraints'
 import { canSizeToFill } from './sketch-sizing-commands'
 import { canSetSketchThumbnail } from './sketch-thumbnail'
 import { isSketchStackCommand, sketchStackMenuState } from './sketch-stack-commands'
 import { commitPendingEdits } from './pending-edits'
 import { componentSources } from './components'
 import { formatShortcutCombo, shortcutBindingForCommand, shortcutBindings, shortcutContextForLayout, type ShortcutContext } from './shortcut-profiles'
-import { sketchComponentAction, sketchComponentActionLabel, sketchComponentEntries } from './sketch-variants'
+import { sketchAssetComponentId, sketchComponentAction, sketchComponentActionLabel, sketchComponentEntries } from './sketch-variants'
 import { canEditSketchPrototype, isSketchPrototypeEdit, sketchPrototypeMenuRows } from './sketch-prototype-menu'
 import { sketchWireSources } from './sketch-prototype-actions'
 import { canUseSketchFade, defaultSketchFade } from './sketch-shared-fade'
 import { applySketchLayerStyle } from './sketch-layer-style'
+import { insertSketchSharedStyle } from './sketch-style-insert'
 import { placeSketchTemplate, sketchTemplates } from './sketch-templates'
+import { sketchAssetDisabled, sketchLibraryDisabled, sketchSymbolDisabled } from './sketch-library-external'
 import { requestSketchWorkspaceAction, type SketchWorkspaceAction } from './sketch-workspace-actions'
 import { canSetSelectionFillRule } from './vector-fill-rule'
+import { multiEditVariantsStatus } from './multi-edit-variants'
 import { localizedToolCommands, toolForCommand, unavailableReason } from './tool-registry'
 import { designImageAiMenuLabel, imageAiMenuReason, runDesignImageAiMenu, type DesignImageAiMenuAction } from './design-ai/image-ai-actions'
 import {
@@ -74,12 +80,18 @@ import {
   selectionAiReason,
   type SelectionAiAction,
 } from './design-ai/selection-ai-actions'
+import { annotationQueueLabel, openAnnotationQueue } from './design-ai/annotation-queue'
 import { openSelectionAiOptions } from './design-ai/selection-ai-options-session'
 import { openFirstDraft } from './design-ai/first-draft-session'
 import { openLocalComponentSearch } from './design-ai/local-component-search'
 import { componentVisualSearchAliases } from './design-ai/local-visual-search'
 import { pluginMatchesLayout, type DeclaredPlugin } from './plugins/catalog'
+import { replaceSketchSelection, replacementSelection, type SketchReplaceKind } from './sketch-replace-selection'
 import { pinyinSearchVariants } from './pinyin-search'
+import { appMenuLabel, buildAppMenuBarModel } from './app-menu-bar'
+import { assetDescription } from './sketch-assets'
+import type { SketchComponentCategory } from './sketch-component-categories'
+import { hasActiveCodePreview } from './code-preview-session'
 
 export { OPEN_PANEL_EVENT, requestOpenPanel, commandSearchText, commandSearchCopy, type CommandPanelTarget } from './command-search-copy'
 import { commandSearchText, requestOpenPanel, type CommandPanelTarget } from './command-search-copy'
@@ -93,17 +105,19 @@ export type CommandSearchAction =
   | { kind: 'place-template'; templateId: string }
   | { kind: 'align'; axis: 'x' | 'y'; mode: 'start' | 'center' | 'end' | 'distribute' }
   | { kind: 'geometry'; operation: 'union' | 'subtract' | 'intersect' | 'exclude' | 'divide' }
-  | { kind: 'run-plugin'; grant: string; name: string }
+  | { kind: 'run-plugin'; grant: string; name: string; command?: string }
   | { kind: 'go-to-page'; pageId: string }
   | { kind: 'open-panel'; panel: CommandPanelTarget }
   | { kind: 'combine-variants' }
   | { kind: 'reset-instance' }
   | { kind: 'effect'; effectKind: 'shadow' | 'inner-shadow' | 'blur' | 'background-blur' | 'motion-blur' | 'fade' | 'glass' | 'clear' | 'pose' | 'perspective' }
   | { kind: 'paint'; target: 'fill' | 'stroke'; op: 'add' | 'clear' }
-  | { kind: 'open-plugins'; grant?: string }
+  | { kind: 'open-plugins'; grant?: string; view?: 'widgets'; devAction?: PluginDevAction }
+  | { kind: 'select-all-widgets' }
   | { kind: 'sketch-action'; action: SketchWorkspaceAction }
   | { kind: 'toggle-sketch-prototyping' }
   | { kind: 'agent-open' }
+  | { kind: 'annotation-queue' }
   | { kind: 'first-draft' }
   | { kind: 'local-visual-search' }
   | { kind: 'selection-ai'; action: SelectionAiAction }
@@ -113,7 +127,7 @@ export type CommandSearchTab = 'all' | 'assets' | 'plugins' | 'actions'
 
 export function commandSearchTabForEntry(entry: Pick<CommandSearchEntry, 'action' | 'group'>): Exclude<CommandSearchTab, 'all'> {
   if (entry.action.kind === 'insert-component' || entry.action.kind === 'apply-style' || entry.action.kind === 'bind-variable' || entry.action.kind === 'place-template') return 'assets'
-  if (entry.action.kind === 'run-plugin' || entry.action.kind === 'open-plugins' || entry.group === 'plugins') return 'plugins'
+  if (entry.action.kind === 'run-plugin' || entry.action.kind === 'open-plugins' || entry.action.kind === 'select-all-widgets' || entry.group === 'plugins') return 'plugins'
   return 'actions'
 }
 
@@ -127,13 +141,40 @@ const groupLabels: Readonly<Record<string, readonly [string, string]>> = {
   effects: ['效果', 'Effects'], style: ['样式', 'Style'], plugins: ['插件', 'Plugins'],
   edit: ['编辑', 'Edit'], typography: ['文字排版', 'Typography'],
   variables: ['变量', 'Variables'], templates: ['模板', 'Templates'],
-  panels: ['面板', 'Panels'], pages: ['页面', 'Pages'], libraries: ['组件库', 'Libraries'],
+  panels: ['面板', 'Panels'], pages: ['页面', 'Pages'], libraries: ['组件库', 'Libraries'], file: ['文件', 'File'],
   ai: ['AI 助手', 'AI assistant'],
 }
 
 export function commandSearchGroupLabel(group: string, locale: InterfaceLocale): string {
   const label = groupLabels[group]
   return label ? label[locale === 'en' ? 1 : 0] : group
+}
+
+const commandMenuPathCache = new Map<string, ReadonlyMap<string, readonly string[]>>()
+function commandMenuPaths(mode: UiMode, locale: InterfaceLocale): ReadonlyMap<string, readonly string[]> {
+  const key = `${mode}:${locale}`
+  const cached = commandMenuPathCache.get(key)
+  if (cached) return cached
+  const paths = new Map<string, readonly string[]>()
+  for (const menu of buildAppMenuBarModel(mode)) {
+    const top = appMenuLabel(menu.label, locale)
+    for (const item of menu.items) {
+      if (item.type !== 'command' || paths.has(item.command)) continue
+      paths.set(item.command, [
+        top,
+        ...(item.group ? [appMenuLabel(item.group, locale)] : []),
+        appMenuLabel(item.label, locale),
+      ])
+    }
+  }
+  commandMenuPathCache.set(key, paths)
+  return paths
+}
+
+export type CommandSearchAssetPreview = {
+  category: SketchComponentCategory
+  id: string
+  name: string
 }
 
 export type CommandSearchEntry = {
@@ -146,6 +187,10 @@ export type CommandSearchEntry = {
   disabled: boolean
   reason?: string
   detail?: string
+  /** Localized top-level menu path, e.g. `['Edit', 'Copy']`. */
+  menuPath?: readonly string[]
+  /** Document asset shown as a row thumbnail and in the Sketch preview pane. */
+  asset?: CommandSearchAssetPreview
   action: CommandSearchAction
   order: number
 }
@@ -185,6 +230,8 @@ const catalog: readonly Spec[] = [
   { command: 'style-set-default-style', layout: 'sketch', zh: '设为默认样式', en: 'Set as Default Style', group: 'style', aliases: ['default style', '默认样式'] },
   { command: 'sketch-remove-unused-styles', layout: 'sketch', zh: '移除未使用的样式', en: 'Remove Unused Styles', group: 'style', aliases: ['未使用的样式', 'unused styles', '清理样式'] },
   { command: 'sketch-clip-content', layout: 'sketch', zh: '裁剪内容', en: 'Clip Content', group: 'layout', aliases: ['clip content', '裁剪'] },
+  { command: 'auto-pin-selection', layout: 'sketch', zh: '自动固定', en: 'Auto Pin', group: 'layout', aliases: ['auto pin', 'auto-pin', 'auto pin selection', 'auto-pin selection', 'autopin', '自动固定选区', '自动固定选区约束', '固定', '钉扎'] },
+  { command: 'auto-pin-contents', layout: 'sketch', zh: '自动固定内容', en: 'Auto Pin Contents', group: 'layout', aliases: ['auto pin contents', 'auto-pin contents', 'auto pin', 'auto-pin', 'autopin', '自动固定子图层', '自动固定内容约束', '固定', '钉扎'] },
   { command: 'pin-left', layout: 'sketch', zh: '固定到左侧', en: 'Pin to Left', group: 'layout', aliases: ['pin left', '固定', '钉扎'] },
   { command: 'pin-right', layout: 'sketch', zh: '固定到右侧', en: 'Pin to Right', group: 'layout', aliases: ['pin right', '固定', '钉扎'] },
   { command: 'pin-top', layout: 'sketch', zh: '固定到顶部', en: 'Pin to Top', group: 'layout', aliases: ['pin top', '固定', '钉扎'] },
@@ -231,13 +278,14 @@ const catalog: readonly Spec[] = [
   { command: 'convert-group', layout: 'figma', zh: '转换为编组', en: 'Convert to group', group: 'structure' },
   { command: 'toggle-aspect-ratio-lock', layout: 'figma', zh: '锁定 / 解锁宽高比', en: 'Lock/unlock aspect ratio', group: 'layout' },
   { command: 'hide-other-layers', layout: 'figma', zh: '隐藏其他图层', en: 'Hide other layers', group: 'view' },
-  { command: 'toggle-show-slices', layout: 'figma', zh: '显示切片', en: 'Show slices', group: 'view' },
+  { command: 'toggle-show-slices', zh: '显示切片', en: 'Show slices', group: 'view' },
   { command: 'toggle-frame-outlines', layout: 'figma', zh: '画框轮廓', en: 'Frame outlines', group: 'view' },
   { command: 'toggle-keep-tool-selected', layout: 'figma', zh: '使用后保持创建工具选中', en: 'Keep tool selected after use', group: 'view' },
   { command: 'toggle-right-click-pan', layout: 'figma', zh: '右键拖拽平移画布', en: 'Right-click and drag to pan', group: 'view' },
   { command: 'swap-fills-and-strokes', zh: '交换填充和描边', en: 'Swap fill and stroke', group: 'style', aliases: ['Swap Fills and Borders', 'swap fills and borders', '交换填充和边框', '⇧X'] },
   { command: 'delete', zh: '删除', en: 'Delete', group: 'clipboard' },
   { command: 'copy-properties', zh: '复制属性', en: 'Copy properties', group: 'clipboard', aliases: ['copy style', '拷贝样式', '拷贝属性'] },
+  { command: 'sketch-copy-layer-id', layout: 'sketch', zh: '拷贝图层 ID', en: 'Copy Layer ID', group: 'plugins', aliases: ['copy layer id', 'layer id', 'id', '图层 id', '图层id', '拷贝图层 id'] },
   { command: 'paste-properties', zh: '粘贴属性', en: 'Paste properties', group: 'clipboard', aliases: ['paste style', '粘贴样式'] },
   { command: 'paste-properties-no-corners', layout: 'sketch', zh: '粘贴样式而不保留角', en: 'Paste Style without Corners', group: 'clipboard', aliases: ['paste style without corners', '粘贴样式不含圆角', '粘贴样式不保留角'] },
   ...sketchSelectivePasteCommandIds.map((command): Spec => ({
@@ -255,6 +303,7 @@ const catalog: readonly Spec[] = [
   { command: 'sketch-image-replace-with-fill', layout: 'sketch', zh: '将图像替换为填充', en: 'Replace Image with Fill', group: 'geometry', aliases: ['replace image with fill', '图像填充'] },
   { command: 'sketch-reduce-file-size', layout: 'sketch', zh: '减小文件大小…', en: 'Reduce File Size…', group: 'view', aliases: ['reduce file size', '压缩文件'] },
   { command: 'sketch-style-create', layout: 'sketch', zh: '创建样式', en: 'Create Style', group: 'style', aliases: ['create shared style', 'create text style', 'create layer style'] },
+  { command: 'sketch-style-rename', layout: 'sketch', zh: '重命名样式', en: 'Rename Style', group: 'style', aliases: ['rename style', 'rename shared style', '重命名共享样式'] },
   { command: 'sketch-style-detach', layout: 'sketch', zh: '取消样式链接', en: 'Detach from Style', group: 'style', aliases: ['detach style', '解除样式'] },
   { command: 'sketch-style-update', layout: 'sketch', zh: '更新样式', en: 'Update Style', group: 'style', aliases: ['update shared style'] },
   { command: 'sketch-style-reset', layout: 'sketch', zh: '重置覆盖项', en: 'Reset Overrides', group: 'style', aliases: ['reset style', '重置样式'] },
@@ -300,6 +349,7 @@ const catalog: readonly Spec[] = [
   { command: 'copy-as-tailwind', zh: '复制 Tailwind CSS', en: 'Copy Tailwind CSS', group: 'clipboard', aliases: ['tailwind', 'tailwind css', 'tailwindcss', '复制 Tailwind', 'Copy Tailwind', '导出 Tailwind', 'Copy Tailwind HTML'] },
   { command: 'copy-as-swiftui', zh: '复制 SwiftUI 代码', en: 'Copy SwiftUI Code', group: 'clipboard', aliases: ['swiftui', 'swift', 'ios', '复制 SwiftUI', 'Copy SwiftUI'] },
   { command: 'copy-as-compose', zh: '复制 Jetpack Compose 代码', en: 'Copy Jetpack Compose Code', group: 'clipboard', aliases: ['compose', 'jetpack compose', 'android', '复制 Compose', 'Copy Compose'] },
+  { command: 'copy-as-design-layers', zh: '复制为设计图层', en: 'Copy as Design Layers', group: 'clipboard', aliases: ['design layers', 'copy as design layers', 'code preview', 'point and edit', '复制为设计图层', '设计图层', '代码预览', '点选即改'] },
   { command: 'bring-to-front', zh: '置于顶层', en: 'Bring to front', group: 'order' },
   { command: 'bring-forward', zh: '向上一层', en: 'Bring forward', group: 'order' },
   { command: 'send-backward', zh: '向下一层', en: 'Send backward', group: 'order' },
@@ -327,6 +377,7 @@ const catalog: readonly Spec[] = [
   { command: 'sketch-detach-all-contents', layout:'sketch', zh: '分离全部内容', en: 'Detach All Contents', group: 'component' },
   { command: 'detach-instance', zh: '分离实例', en: 'Detach instance', group: 'component' },
   { command: 'check-designs', layout: 'figma', zh: '检查设计', en: 'Check designs', group: 'component', aliases: ['设计系统检查', 'design system lint'] },
+  { command: 'toggle-multi-edit-variants', layout: 'figma', zh: '同步编辑变体', en: 'Multi-edit variants', group: 'component', aliases: ['multi-edit variants', 'multi edit variants', '多选编辑变体', '变体同步编辑', 'sync variants'] },
   { command: 'lock-selection', zh: '锁定图层', en: 'Lock layers', group: 'visibility' },
   { command: 'unlock-selection', zh: '解锁图层', en: 'Unlock layers', group: 'visibility' },
   { command: 'hide-selection', zh: '隐藏图层', en: 'Hide layers', group: 'visibility' },
@@ -343,6 +394,7 @@ const catalog: readonly Spec[] = [
   { command: 'image-vectorize', zh: '位图转可编辑矢量…', en: 'Vectorize bitmap…', group: 'geometry', aliases: ['vectorize', 'trace', '矢量化', '描摹位图'] },
   { command: 'outline-stroke', zh: '轮廓化描边', en: 'Outline stroke', group: 'geometry' },
   { command: 'mask-selection', zh: '用作蒙版', en: 'Use as mask', group: 'geometry' },
+  { command: 'mask-image', layout: 'sketch', zh: '蒙版图像', en: 'Mask Image', group: 'geometry', aliases: ['mask image', '图像蒙版', '蒙版图像'] },
   { command: 'rename', zh: '重命名', en: 'Rename', group: 'naming' },
   { command: 'sketch-refresh-data', layout: 'sketch', zh: '刷新数据', en: 'Refresh Data', group: 'edit', aliases: ['data', 'refresh data', '数据', '刷新数据'] },
   { command: 'sketch-transform', layout: 'sketch', zh: '变换', en: 'Transform', group: 'transform', aliases: ['distort', 'distortion', 'perspective', '四角', '透视', '畸变', '变换'] },
@@ -458,14 +510,14 @@ const FIGMA_DEV_TOOL_COMMANDS: ReadonlySet<string> = new Set([
 const READ_ONLY_COMMANDS: ReadonlySet<string> = new Set([
   'copy', 'copy-properties', 'copy-fills', 'copy-strokes', 'copy-effects',
   'copy-as-text', 'copy-as-png', 'copy-as-svg', 'copy-as-css', 'copy-as-html',
-  'copy-as-tailwind', 'copy-as-swiftui', 'copy-as-compose',
+  'copy-as-tailwind', 'copy-as-swiftui', 'copy-as-compose', 'sketch-copy-layer-id',
   'toggle-mask-outlines', 'accessibility-settings', 'nudge-amount',
   'toggle-show-slices', 'toggle-frame-outlines', 'toggle-keep-tool-selected', 'toggle-right-click-pan',
   'edit-selection', 'select-containing-symbol', 'select-none', 'select-variant', 'select-matching',
   'select-properties', 'select-fill', 'select-stroke', 'select-effect', 'select-text', 'select-font',
   'select-instance', 'select-inverse', 'select-all', 'select-children', 'select-parent',
   'select-all-force', 'select-all-top-level',
-  'go-to-main-component', 'check-designs', 'sketch-style-select-layers', 'sketch-style-open-assets',
+  'go-to-main-component', 'check-designs', 'toggle-multi-edit-variants', 'sketch-style-select-layers', 'sketch-style-open-assets',
   'toggle-rotation-origin',
   'zoom-in', 'zoom-out', 'zoom-100', 'zoom-fit', 'zoom-selection', 'center-selection',
   'zoom-next-frame', 'zoom-previous-frame', 'next-page', 'previous-page',
@@ -501,8 +553,8 @@ function isWriteAction(action: CommandSearchAction): boolean {
     return !READ_ONLY_COMMANDS.has(action.command)
   }
   return ![
-    'open-panel', 'go-to-page', 'run-plugin', 'open-plugins', 'sketch-action',
-    'toggle-sketch-prototyping', 'agent-open', 'first-draft', 'local-visual-search',
+    'open-panel', 'go-to-page', 'run-plugin', 'open-plugins', 'select-all-widgets', 'sketch-action',
+    'toggle-sketch-prototyping', 'agent-open', 'annotation-queue', 'first-draft', 'local-visual-search',
   ].includes(action.kind)
 }
 
@@ -600,17 +652,23 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
   const block = editor.state.busy ? phrase(locale, '正在处理其他操作', 'Another operation is still running')
     : editor.interactionActive ? phrase(locale, '请先结束拖动，或按 Esc 取消', 'Finish the drag or press Esc') : undefined
   if (block) return block
-  if (action.kind === 'agent-open' || action.kind === 'first-draft' || action.kind === 'local-visual-search') return undefined
+  if (action.kind === 'agent-open' || action.kind === 'annotation-queue' || action.kind === 'first-draft' || action.kind === 'local-visual-search') return undefined
   if (action.kind === 'selection-ai') return selectionAiReason(editor, action.action, locale)
   if (action.kind === 'image-ai') return imageAiMenuReason(editor, action.action, locale)
-  if (action.kind === 'insert-component' || action.kind === 'find-color' || action.kind === 'open-plugins' || action.kind === 'toggle-sketch-prototyping') return undefined
+  if (action.kind === 'insert-component' || action.kind === 'find-color' || action.kind === 'open-plugins' || action.kind === 'select-all-widgets' || action.kind === 'toggle-sketch-prototyping') return undefined
   if (action.kind === 'apply-style' || action.kind === 'bind-variable' || action.kind === 'place-template') return undefined
+  if (action.kind === 'command' && action.command === 'sketch-copy-layer-id') {
+    return editor.state.selection.some(id => Boolean(editor.state.doc.nodes[id]))
+      ? undefined : phrase(locale, '没有选中图层', 'Select at least one node')
+  }
   if (action.kind === 'sketch-action') {
     if (action.action === 'show-in-assets') {
+      const doc = editor.state.doc
       const sel = editor.topSelection()
-      const single = sel.length === 1 ? editor.state.doc.nodes[sel[0]] : undefined
-      const sourceId = single?.component ? single.id : single?.instance?.componentId
-      return sourceId && editor.state.doc.nodes[sourceId]?.component
+      const single = sel.length === 1 ? doc.nodes[sel[0]] : undefined
+      const componentId = single?.componentSet ? single.id : single?.component ? single.id : single?.instance?.componentId
+      const sourceId = componentId ? sketchAssetComponentId(doc, componentId) : undefined
+      return sourceId && doc.nodes[sourceId]?.component
         ? undefined
         : phrase(locale, '请选择组件源或组件实例', 'Select a component source or instance')
     }
@@ -660,7 +718,7 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
       return phrase(locale, `效果数量已达上限（${limit}）`, `Effect limit reached (${limit})`)
     }
     if ((context.uiMode ?? interfacePreference.getSnapshot().uiMode) === 'sketch' &&
-      nodes.every(node => !canAddSketchEffect(action.effectKind as Effect['kind'], node.effects))) {
+      nodes.every(node => !canAddSketchEffect(action.effectKind as Effect['kind'], node.effects, node))) {
       return phrase(locale, '当前图层已存在同类效果', 'This effect kind is already applied')
     }
     return undefined
@@ -709,6 +767,10 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
   const command = action.command
   if (command === 'check-designs') return page?.children.length ? undefined
     : phrase(locale, '当前页面没有图层', 'This page has no layers')
+  if (command === 'toggle-multi-edit-variants') return multiEditVariantsStatus(editor).available ? undefined
+    : phrase(locale, '请选择组件集、变体或跨画框匹配图层', 'Select a component set, variant, or matching layers across frames')
+  if (command === 'copy-as-design-layers') return hasActiveCodePreview(editor) ? undefined
+    : phrase(locale, '请先打开交互式代码预览（Point and edit）', 'Open the interactive code preview (Point and edit) first')
   if (context.uiMode === 'sketch' && isTypographyCommand(command))
     return nodes.some(node => node.kind === 'text') ? mutable() : phrase(locale, '请选择文本图层', 'Select text layers')
   if (command === 'sketch-grid-settings' || command === 'sketch-layout-settings' || command === 'sketch-hide-grids')
@@ -733,7 +795,7 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
   if (command === 'flatten-to-bitmap') return canFlattenSelectionToBitmap(editor) ? undefined :
     phrase(locale, '请选择当前页面同一容器内的可见未锁定图层', 'Select unlocked visible layers in the same container')
   if (command === 'resize-to-original-size') return canResizeBitmapToOriginalSize(editor) ? undefined :
-    phrase(locale, '请选择包含图片的未锁定图层', 'Select an unlocked layer with an image fill')
+    phrase(locale, '请选择包含图片或无布局组件的未锁定图层', 'Select an unlocked image layer or a component instance without layout')
   if (command === 'edit-bitmap') return canEditBitmapSelection(editor) ? undefined :
     phrase(locale, '请选择单个可编辑的位图图层', 'Select one editable bitmap layer')
   if (command === 'set-prototype-start') return canSetPrototypeStart(editor) ? undefined :
@@ -747,6 +809,9 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
     return target ? undefined : phrase(locale, '当前图层不在控件内', 'The layer is not inside a component')
   }
   if (command === 'edit-selection') {
+    if (nodes.length > 1)
+      return nodes.some(node => ['vector', 'rectangle', 'ellipse', 'polygon', 'star', 'line'].includes(node.kind))
+        ? undefined : phrase(locale, '请选择矢量形状图层', 'Select vector shape layers')
     if (nodes.length !== 1) return phrase(locale, '请选择一个图层', 'Select one layer')
     const node = nodes[0]
     if (componentSourceId(doc, node.id, editor.parentMap()) || (!node.component && editableFrameCrop(editor)) ||
@@ -821,7 +886,7 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
     return undefined
   }
   if (command === 'rename-all') {
-    if (!nodes.length) return none
+    if (!nodes.length) return page?.children.length ? undefined : phrase(locale, '当前页面没有图层', 'This page has no layers')
     if (lockedSelectionIds(editor).length || nodes.some(node => node.instanceOrigin))
       return phrase(locale, '当前选择不能批量重命名', 'This selection cannot be batch renamed')
     return undefined
@@ -925,7 +990,7 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
     const topIds = editor.topSelection()
     const target = topIds.length === 1 ? doc.nodes[topIds[0]] : undefined
     if (!target || !canFitFrameContents(doc, target, (context.uiMode ?? interfacePreference.getSnapshot().uiMode) === 'sketch'))
-      return phrase(locale, '请选择单个文字图层或包含内容的画框、分区', 'Select one text layer or a frame or section with content')
+      return phrase(locale, '请选择单个文字图层、带布局的组件实例或包含内容的画框、分区', 'Select one text layer, a component instance with layout, or a frame or section with content')
     return undefined
   }
   if (command === 'section-selection') {
@@ -936,6 +1001,12 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
   }
   if (command === 'sketch-container-section') return mutable() ??
     phrase(locale, '请选择页面或分区中的画框、图形或编组', 'Select a frame, graphic or group on the page or in a section')
+  if (command === 'mask-image') {
+    const owned = mutable()
+    if (owned) return owned
+    return canApplyMaskImage(editor) ? undefined
+      : phrase(locale, '请选择一个不含透明像素的未锁定图像图层', 'Select an unlocked image layer without alpha transparency')
+  }
   if (command === 'mask-selection') {
     const owned = mutable()
     if (owned) return owned
@@ -1003,6 +1074,9 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
     if (command === 'sketch-style-unlink' || command === 'sketch-style-unlink-update') {
       return state.library ? undefined : phrase(locale, '所选样式不是库样式', 'This style is not linked to a library')
     }
+    if (command === 'sketch-style-rename') {
+      return !state.library ? undefined : phrase(locale, '仅本地样式支持重命名', 'Only local styles can be renamed')
+    }
     if (command === 'sketch-style-update') {
       return !state.library ? undefined : phrase(locale, '库样式请先取消库链接后再更新', 'Unlink from library before updating')
     }
@@ -1019,6 +1093,25 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
   }
   if (isSketchCornerCommand(command)) {
     return canEditSketchCorners(editor) ? undefined : phrase(locale, '请选择支持圆角的形状、画框或分区', 'Select unlocked rectangles, frames, or sections')
+  }
+  if (command === 'auto-pin-selection' || command === 'auto-pin-contents') {
+    const owned = mutable()
+    if (owned) return owned
+    const parents = editor.parentMap(doc)
+    const top = editor.topSelection()
+    const eligible = top.some(id => {
+      const node = doc.nodes[id]
+      if (!node) return false
+      if (command === 'auto-pin-selection') {
+        const parent = doc.nodes[parents.get(id) ?? '']
+        return !!parent && canAutoPinChild(parent, node)
+      }
+      return node.children.some(childId => {
+        const child = doc.nodes[childId]
+        return !!child && canAutoPinChild(node, child)
+      })
+    })
+    return eligible ? undefined : phrase(locale, '请选择画框或编组内可自动固定的图层', 'Select layers inside a frame that can be auto-pinned')
   }
   if (command === 'size-to-fill' || command === 'size-to-fill-width' || command === 'size-to-fill-height') {
     const owned = mutable()
@@ -1057,7 +1150,7 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
     if (owned) return owned
     const kind = command === 'style-add-shadow' ? 'shadow' : 'inner-shadow'
     if ((context.uiMode ?? interfacePreference.getSnapshot().uiMode) === 'sketch' &&
-        nodes.every(node => !canAddSketchEffect(kind, node.effects))) {
+        nodes.every(node => !canAddSketchEffect(kind, node.effects, node))) {
       return phrase(locale, '当前图层已存在同类效果', 'This effect kind is already applied')
     }
     return undefined
@@ -1144,6 +1237,7 @@ function librarySearchRows(editor: Editor, locale: InterfaceLocale, context?: Re
   const readOnly = readOnlyBlock(editor, context, locale)
   const selectionLocked = selection.length > 0 && lockedSelectionIds(editor).length > 0
   for (const [id, style] of Object.entries(doc.designSystem?.styles ?? {})) {
+    if (sketchAssetDisabled(doc, style.kind === 'text' ? 'text' : 'layer', id)) continue
     const fields = style.kind === 'text' ? ['textStyle'] as const
       : style.kind === 'effect' ? ['effects'] as const
         : style.kind === 'grid' ? ['layoutGrids'] as const
@@ -1156,19 +1250,28 @@ function librarySearchRows(editor: Editor, locale: InterfaceLocale, context?: Re
         : style.kind === 'effect' ? true
           : style.kind === 'grid' ? supportsLayoutGridStyle(node)
             : fields.some(field => field === 'fills' || field === 'strokes')))
-    const reason = readOnly ?? (!selection.length ? phrase(locale, '没有选中图层', 'Select at least one node')
+    const sketchInsert = !selection.length && interfacePreference.getSnapshot().uiMode === 'sketch' &&
+      ['text', 'paint', 'effect', 'grid'].includes(style.kind)
+    const reason = readOnly ?? (sketchInsert ? (editor.interactionActive ? phrase(locale, '请先结束拖动', 'Finish the drag first') : undefined)
+      : !selection.length ? phrase(locale, '没有选中图层', 'Select at least one node')
       : selectionLocked ? phrase(locale, '选区或父级已锁定', 'Selection or an affected ancestor is locked')
         : !fields.length ? phrase(locale, '样式没有可应用的填充或描边', 'This style has no paints to apply')
           : !targets.length ? phrase(locale, '所选图层不能应用此样式', 'The selection cannot use this style')
             : editor.interactionActive ? phrase(locale, '请先结束拖动', 'Finish the drag first') : undefined)
+    const styleCategory: SketchComponentCategory = style.kind === 'text' ? 'text' : 'layer'
+    const styleKeywords = assetDescription(doc, styleCategory, id)
+    const styleAliases = [phrase(locale, '应用共享样式', 'Apply shared style'), style.kind, ...fields]
+    if (styleKeywords?.trim()) styleAliases.push(styleKeywords)
     push({
       id: `apply-style-${id}`, label: style.name,
-      aliases: [phrase(locale, '应用共享样式', 'Apply shared style'), style.kind, ...fields],
-      detail: phrase(locale, '共享样式', 'Shared style'), group: 'style',
+      aliases: [...styleAliases, phrase(locale, '插入共享样式', 'Insert shared style')],
+      detail: sketchInsert ? phrase(locale, '插入共享样式', 'Insert shared style') : phrase(locale, '共享样式', 'Shared style'), group: 'style',
+      ...(style.kind !== 'grid' ? { asset: { category: styleCategory, id, name: style.name } } : {}),
       disabled: !!reason, reason, action: { kind: 'apply-style', styleId: id },
     })
   }
   for (const [id, variable] of Object.entries(doc.designSystem?.variables ?? {})) {
+    if (sketchAssetDisabled(doc, 'color', id)) continue
     const pathOf = (node: DesignNode) => variable.kind === 'color'
       ? node.fills.length ? 'fills.0.color' : node.strokes.length ? 'strokes.0.paint.color' : undefined
       : variable.kind === 'number' ? 'width'
@@ -1181,22 +1284,32 @@ function librarySearchRows(editor: Editor, locale: InterfaceLocale, context?: Re
           ? phrase(locale, '此变量类型不能直接应用', 'This variable type cannot be applied directly')
           : !targets.length ? phrase(locale, '所选图层没有兼容的可绑定属性', 'The selection has no compatible binding')
             : editor.interactionActive ? phrase(locale, '请先结束拖动', 'Finish the drag first') : undefined)
+    const variableKeywords = assetDescription(doc, 'color', id)
+    const variableAliases = [phrase(locale, '应用变量', 'Apply variable'), variable.kind, variable.collection]
+    if (variableKeywords?.trim()) variableAliases.push(variableKeywords)
     push({
       id: `bind-variable-${id}`, label: variable.name,
-      aliases: [phrase(locale, '应用变量', 'Apply variable'), variable.kind, variable.collection],
+      aliases: variableAliases,
       detail: phrase(locale, '变量', 'Variable'), group: 'variables',
+      ...(variable.kind === 'color' ? { asset: { category: 'color' as const, id, name: variable.name } } : {}),
       disabled: !!reason, reason, action: { kind: 'bind-variable', variableId: id },
     })
   }
   if (interfacePreference.getSnapshot().uiMode === 'sketch') {
     for (const graphic of [false, true]) for (const { node, library } of sketchTemplates(doc, graphic)) {
+      if (library && sketchLibraryDisabled(library)) continue
       const reason = readOnly ?? (busy || editor.interactionActive
         ? phrase(locale, '请先结束当前操作', 'Finish the current operation first') : undefined)
+      const templateCategory: SketchComponentCategory = graphic ? 'graphics' : 'frames'
+      const templateKeywords = assetDescription(doc, templateCategory, node.id)
+      const templateAliases = [phrase(locale, graphic ? '图形模板' : '画框模板', graphic ? 'Graphic template' : 'Frame template'), library ?? '']
+      if (templateKeywords?.trim()) templateAliases.push(templateKeywords)
       push({
         id: `place-template-${node.id}`, label: node.name,
-        aliases: [phrase(locale, graphic ? '图形模板' : '画框模板', graphic ? 'Graphic template' : 'Frame template'), library ?? ''],
+        aliases: templateAliases,
         detail: phrase(locale, graphic ? '图形模板' : '画框模板', graphic ? 'Graphic template' : 'Frame template'),
         group: 'templates', disabled: !!reason, reason,
+        asset: { category: templateCategory, id: node.id, name: node.name },
         action: { kind: 'place-template', templateId: node.id },
       })
     }
@@ -1218,10 +1331,12 @@ export function commandSearchEntries(
   // this synchronous build runs, so the three callers below share one answer.
   const lockedIds = lockedSelectionIds(editor)
   const lockedParent = lockedIds.some(id => !editor.state.selection.includes(id))
+  const menuPaths = commandMenuPaths(mode, locale)
   const entries: CommandSearchEntry[] = []
   const push = (entry: Omit<CommandSearchEntry, 'order' | 'disabled' | 'reason'> & { action: CommandSearchAction; menuDisabled?: boolean }) => {
     const state = availability(editor, entry.action, layoutContext, locale, entry.menuDisabled)
-    entries.push({ ...entry, ...state, order: entries.length })
+    const menuPath = entry.menuPath ?? (entry.action.kind === 'command' ? menuPaths.get(entry.action.command) : undefined)
+    entries.push({ ...entry, ...state, ...(menuPath ? { menuPath } : {}), order: entries.length })
   }
   for (const spec of catalog) {
     if (!supportsCatalogCommand(spec.command, mode, layoutContext.profile, layoutContext.figmaDraw === true, layoutContext.figmaDev === true)) continue
@@ -1319,6 +1434,34 @@ export function commandSearchEntries(
       action: { kind: 'toggle-sketch-prototyping' },
     })
     push({
+      id: 'sketch-new-from-template',
+      group: 'file',
+      label: phrase(locale, '从模板新建…', 'New from Template…'),
+      aliases: ['new from template', 'template', 'new template', '从模板新建', '模板新建', '新建模板'],
+      action: { kind: 'sketch-action', action: 'new-from-template' },
+    })
+    push({
+      id: 'sketch-replace-graphic-template',
+      group: 'component',
+      label: phrase(locale, '替换图形模板…', 'Replace Graphic Template…'),
+      aliases: ['replace graphic template', 'replace template', 'graphic template', '替换图形模板', '替换模板', '图形模板'],
+      action: { kind: 'sketch-action', action: 'replace-template' },
+    })
+    push({
+      id: 'sketch-insert-text-style',
+      group: 'component',
+      label: phrase(locale, '插入文字样式…', 'Insert Text Style…'),
+      aliases: ['text style', 'insert text style', '文字样式', '插入文字样式'],
+      action: { kind: 'sketch-action', action: 'insert-text-style' },
+    })
+    push({
+      id: 'sketch-insert-layer-style',
+      group: 'component',
+      label: phrase(locale, '插入图层样式…', 'Insert Layer Style…'),
+      aliases: ['layer style', 'insert layer style', '图层样式', '插入图层样式'],
+      action: { kind: 'sketch-action', action: 'insert-layer-style' },
+    })
+    push({
       id: 'sketch-insert-frame-template',
       group: 'component',
       label: phrase(locale, '插入画框模板…', 'Insert Frame Template…'),
@@ -1410,15 +1553,71 @@ export function commandSearchEntries(
   }
   for (const plugin of options?.plugins ?? []) {
     if (!pluginMatchesLayout(plugin, mode)) continue
-    push({
-      id: `plugin-${plugin.grant}`,
-      group: 'plugins',
-      label: phrase(locale, `运行插件：${plugin.name}`, `Run plugin: ${plugin.name}`),
-      aliases: ['plugin', 'run plugin', '插件', plugin.name, plugin.id],
-      detail: phrase(locale, '插件', 'Plugin'),
-      action: { kind: 'run-plugin', grant: plugin.grant, name: plugin.name },
-      menuDisabled: false,
-    })
+    const commands: { id: string; name: string }[] = []
+    const sketchCommands = plugin.sketchCommandIndex?.commands
+    if (Array.isArray(sketchCommands)) {
+      for (const row of sketchCommands) {
+        if (!row || typeof row !== 'object' || commands.length >= 64) continue
+        const value = row as { identifier?: unknown; name?: unknown }
+        const id = typeof value.identifier === 'string' ? value.identifier : ''
+        const name = typeof value.name === 'string' ? value.name : id
+        if (id && name && !commands.some(item => item.id === id)) commands.push({ id, name })
+      }
+    }
+    if (!commands.length) try {
+      const manifest = JSON.parse(plugin.manifestText) as {
+        commands?: unknown
+        menu?: unknown
+      }
+      const commandRows = Array.isArray(manifest.commands) ? manifest.commands : []
+      for (const row of commandRows) {
+        if (!row || typeof row !== 'object' || Array.isArray(row)) continue
+        const value = row as Record<string, unknown>
+        const id = typeof value.identifier === 'string' ? value.identifier
+          : typeof value.command === 'string' ? value.command
+            : typeof value.id === 'string' ? value.id : ''
+        const name = typeof value.name === 'string' ? value.name : id
+        if (id && name && !commands.some(item => item.id === id)) commands.push({ id, name })
+        if (commands.length >= 64) break
+      }
+      if (!commands.length) {
+        const visitMenu = (rows: unknown) => {
+          if (!Array.isArray(rows)) return
+          for (const row of rows) {
+            if (!row || typeof row !== 'object' || Array.isArray(row) || commands.length >= 64) continue
+            const value = row as Record<string, unknown>
+            if (Array.isArray(value.menu)) { visitMenu(value.menu); continue }
+            const id = typeof value.command === 'string' ? value.command : typeof value.id === 'string' ? value.id : ''
+            const name = typeof value.name === 'string' ? value.name : id
+            if (id && name && !commands.some(item => item.id === id)) commands.push({ id, name })
+          }
+        }
+        visitMenu(manifest.menu)
+      }
+    } catch (error) { void error /* Invalid manifests were already rejected by the catalog. */ }
+    if (commands.length) {
+      for (const [index, command] of commands.entries()) {
+        push({
+          id: `plugin-${plugin.grant}-command-${index}`,
+          group: 'plugins',
+          label: phrase(locale, `${plugin.name}：${command.name}`, `${plugin.name}: ${command.name}`),
+          aliases: ['plugin', 'run plugin', '插件', plugin.name, plugin.id, command.name, command.id],
+          detail: phrase(locale, `插件命令 · ${plugin.name}`, `Plugin command · ${plugin.name}`),
+          action: { kind: 'run-plugin', grant: plugin.grant, name: plugin.name, command: command.id },
+          menuDisabled: false,
+        })
+      }
+    } else {
+      push({
+        id: `plugin-${plugin.grant}`,
+        group: 'plugins',
+        label: phrase(locale, `运行插件：${plugin.name}`, `Run plugin: ${plugin.name}`),
+        aliases: ['plugin', 'run plugin', '插件', plugin.name, plugin.id],
+        detail: phrase(locale, '插件', 'Plugin'),
+        action: { kind: 'run-plugin', grant: plugin.grant, name: plugin.name },
+        menuDisabled: false,
+      })
+    }
   }
   const quickEffects: readonly { id: string; effectKind: 'shadow' | 'inner-shadow' | 'blur' | 'background-blur' | 'motion-blur' | 'fade' | 'glass' | 'clear' | 'pose' | 'perspective'; layout?: UiMode; zh: string; en: string; aliases: readonly string[] }[] = [
     { id: 'effect-add-drop-shadow', effectKind: 'shadow', zh: '添加投影', en: 'Add drop shadow', aliases: ['投影', '阴影', 'drop shadow', 'shadow', '效果', 'effect'] },
@@ -1459,6 +1658,50 @@ export function commandSearchEntries(
     group: 'plugins',
     action: { kind: 'open-plugins' },
   })
+  if (mode === 'figma') {
+    push({
+      id: 'widgets-import',
+      label: phrase(locale, '从清单导入小组件…', 'Import widget from manifest…'),
+      aliases: ['widget', 'widgets', '小组件', '导入小组件', 'import widget'],
+      group: 'plugins',
+      action: { kind: 'open-plugins', devAction: 'import-plugin' },
+    })
+    push({
+      id: 'widgets-manage',
+      label: phrase(locale, '管理小组件…', 'Manage widgets…'),
+      aliases: ['widget', 'widgets', '小组件', '管理小组件', 'manage widgets'],
+      group: 'plugins',
+      action: { kind: 'open-plugins', view: 'widgets' },
+    })
+    push({
+      id: 'widgets-select-all',
+      label: phrase(locale, '选择所有小组件', 'Select all widgets'),
+      aliases: ['widget', 'widgets', '小组件', '选择小组件', 'select all widgets'],
+      group: 'plugins',
+      action: { kind: 'select-all-widgets' },
+    })
+    push({
+      id: 'plugins-import-manifest',
+      label: phrase(locale, '从清单导入插件…', 'Import plugin from manifest…'),
+      aliases: ['plugin', 'plugins', '插件', '导入插件', 'import plugin', 'manifest'],
+      group: 'plugins',
+      action: { kind: 'open-plugins', devAction: 'import-plugin' },
+    })
+    push({
+      id: 'plugins-hot-reload',
+      label: phrase(locale, '热重载插件', 'Hot reload plugin'),
+      aliases: ['plugin', 'plugins', '插件', '热重载', 'hot reload', 'reload plugin'],
+      group: 'plugins',
+      action: { kind: 'open-plugins', devAction: 'hot-reload' },
+    })
+    push({
+      id: 'plugins-toggle-console',
+      label: phrase(locale, '显示/隐藏控制台', 'Show/Hide console'),
+      aliases: ['plugin', 'plugins', '插件', '控制台', 'console', 'plugin console'],
+      group: 'plugins',
+      action: { kind: 'open-plugins', devAction: 'toggle-console' },
+    })
+  }
   // Context AI actions (Figma 126 selection parity). Prompts route through the
   // existing assistant gateway; image jobs use the host-owned Seedream bridge.
   push({
@@ -1467,6 +1710,14 @@ export function commandSearchEntries(
     aliases: ['AI', 'agent', 'assistant', 'ai assistant', '助手', '设计助手', '设计 agent', 'open agent', 'chat', '对话'],
     group: 'ai',
     action: { kind: 'agent-open' },
+  })
+  push({
+    id: 'ai-annotation-queue',
+    label: annotationQueueLabel(locale),
+    aliases: ['AI', 'annotation', 'annotations', 'annotate', 'annotation queue', 'batch annotate', '标注', '标注队列', '批量标注', '画布标注', 'AI 标注'],
+    detail: phrase(locale, '多图层锚点标注，一键合并发送', 'Anchor notes across layers and send them in one batch'),
+    group: 'ai',
+    action: { kind: 'annotation-queue' },
   })
   const selectionAiAliases: Readonly<Record<SelectionAiAction, readonly string[]>> = {
     'rename-layers': ['AI', 'agent', 'rename', 'rename layers', '智能重命名', '重命名图层', '批量重命名', '重命名'],
@@ -1524,7 +1775,8 @@ export function commandSearchEntries(
   for (const row of componentSearchRows(editor, locale, mode, entries.length, readOnlyBlock(editor, layoutContext, locale))) entries.push(row)
   // The Sketch menu and the shared catalog can expose the same visible row
   // (for example Underline on ⌘U). Keep the first presentation only.
-  entries.push(...librarySearchRows(editor, locale, layoutContext))
+  const libraryOffset = entries.length
+  entries.push(...librarySearchRows(editor, locale, layoutContext).map(entry => ({ ...entry, order: libraryOffset + entry.order })))
   const seenRows = new Set<string>()
   const seenIds = new Set<string>()
   return entries.filter(entry => {
@@ -1544,19 +1796,38 @@ function componentSearchRows(editor: Editor, locale: InterfaceLocale, mode: UiMo
   for (const library of Object.values(doc.designSystem?.libraries ?? {})) {
     for (const id of [...library.componentIds, ...Object.values(library.nodeMap)]) libraries.set(id, library.name)
   }
-  const candidates = mode === 'sketch' ? sketchComponentEntries(doc, undefined, parents) : componentSources(doc)
   const sketch = mode === 'sketch'
+  const hideNested = sketch && interfacePreference.getSnapshot().sketchCommandBarHideNested
+  const candidates = sketch
+    ? sketchComponentEntries(doc, undefined, parents)
+        .filter(item => !sketchSymbolDisabled(doc, item.id))
+        .filter(({ id }) => {
+          if (!hideNested) return true
+          let current = parents.get(id)
+          for (let depth = 0; current && depth < 128; depth++) {
+            const ancestor = doc.nodes[current]
+            if (!ancestor || ancestor.component || ancestor.componentSet || ancestor.instance) return false
+            current = parents.get(current)
+          }
+          return true
+        })
+    : componentSources(doc)
   return candidates.map(({ id, name }, index): CommandSearchEntry => {
     const node = doc.nodes[id]
     const parent = doc.nodes[parents.get(node.id) ?? '']
     const source = libraries.get(node.id) || phrase(locale, '本地组件', 'Local component')
     const variant = Object.values(node.component!.variants).join(' / ')
     const aliases = [source, parent?.componentSet ? parent.name : '', variant]
-    if (sketch) aliases.push('symbol', 'symbols', 'component', 'components', '符号', '组件')
+    if (sketch) {
+      aliases.push('symbol', 'symbols', 'component', 'components', '符号', '组件')
+      const keywords = assetDescription(doc, 'symbols', node.id, parents)
+      if (keywords?.trim()) aliases.push(keywords)
+    }
     aliases.push(...componentVisualSearchAliases(editor, node.id, locale))
     return {
       id: `insert-${node.id}`, label: name, aliases,
       detail: variant ? `${source} · ${variant}` : source, group: 'component', order: orderStart + index,
+      asset: { category: 'symbols', id: node.id, name },
       disabled: busy || editor.interactionActive || !!readOnlyReason,
       reason: readOnlyReason,
       action: { kind: 'insert-component', id: node.id, session: editor.sessionGeneration, page },
@@ -1718,7 +1989,7 @@ export function filterCommandSearch(entries: readonly CommandSearchEntry[], quer
 }
 
 /** Executes one admitted row. Disabled rows, failed pending drafts, and no-op preconditions do not record recents. */
-export async function runCommandSearch(editor: Editor, entry: CommandSearchEntry, context: ShortcutContext, swapTarget?: string): Promise<void> {
+export async function runCommandSearch(editor: Editor, entry: CommandSearchEntry, context: ShortcutContext, swapTarget?: string, sketchReplace?: SketchReplaceKind): Promise<void> {
   if (entry.disabled) return
   const record = () => recordCommandSearchUse(entry.id)
   const action = entry.action
@@ -1727,8 +1998,13 @@ export async function runCommandSearch(editor: Editor, entry: CommandSearchEntry
   if (writeActionReadOnlyReason(editor, action, context, locale) ||
       writeActionReadOnlyReason(editor, action, layout, locale)) return
   if (action.kind==='find-color') {requestFindColor(editor);record();return}
-  if (action.kind === 'run-plugin') { requestOpenPlugins(action.grant); record(); return }
-  if (action.kind === 'open-plugins') { requestOpenPlugins(action.grant); record(); return }
+  if (action.kind === 'run-plugin') { requestOpenPlugins(action.grant, action.command); record(); return }
+  if (action.kind === 'open-plugins') {
+    if (action.view === 'widgets') requestOpenWidgetCatalog()
+    else requestOpenPlugins(action.grant, action.devAction)
+    record(); return
+  }
+  if (action.kind === 'select-all-widgets') { selectAllWidgets(editor); record(); return }
   if (action.kind === 'sketch-action') { requestSketchWorkspaceAction(editor, action.action); record(); return }
   if (action.kind === 'toggle-sketch-prototyping') {
     interfacePreference.set({ sketchPrototyping: !interfacePreference.getSnapshot().sketchPrototyping })
@@ -1766,6 +2042,7 @@ export async function runCommandSearch(editor: Editor, entry: CommandSearchEntry
     return
   }
   if (action.kind === 'agent-open') { requestOpenDesignAssistant(editor); record(); return }
+  if (action.kind === 'annotation-queue') { openAnnotationQueue(editor); record(); return }
   if (action.kind === 'first-draft') { openFirstDraft(); record(); return }
   if (action.kind === 'local-visual-search') { openLocalComponentSearch(); record(); return }
   if (action.kind === 'selection-ai') {
@@ -1835,7 +2112,7 @@ export async function runCommandSearch(editor: Editor, entry: CommandSearchEntry
       editor.updateProperties(ids, (node, draft) => {
         if (node.effects.length >= resourceLimits().maxEffectsPerLayer) return
         const resolvedKind = uiMode === 'sketch' && kind === 'blur' ? 'gaussian-blur' : kind
-        if (uiMode === 'sketch' && !canAddSketchEffect(resolvedKind, node.effects)) return
+        if (uiMode === 'sketch' && !canAddSketchEffect(resolvedKind, node.effects, node)) return
         const added = resolvedKind === 'glass' ? createGlassEffect(uiMode) : effect(resolvedKind)
         if (uiMode === 'sketch' && resolvedKind === 'background-blur') added.sketchBackdrop = true
         if (uiMode === 'sketch' && resolvedKind === 'shadow') {
@@ -1909,10 +2186,21 @@ export async function runCommandSearch(editor: Editor, entry: CommandSearchEntry
     if (editor.sessionGeneration !== session || editor.state.page !== page || !editor.state.doc.nodes[id]?.component ||
         editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return
     if (editor.sessionGeneration !== session || editor.state.page !== page || !editor.state.doc.nodes[id]?.component) return
+    if (sketchReplace === 'component') {
+      const target = replacementSelection(editor, 'component')
+      if (target && target.page === page && target.generation === session) {
+        replaceSketchSelection(editor, target, id)
+        record()
+        return
+      }
+    }
     const before = editor.state.version
     if (swapTarget) {
-      if (interfacePreference.getSnapshot().uiMode === 'figma' && quickInsertSwapTarget(editor) === swapTarget)
-        editor.swapInstance(swapTarget,id)
+      const ui = interfacePreference.getSnapshot()
+      if (ui.uiMode === 'figma' && quickInsertSwapTarget(editor) === swapTarget)
+        editor.swapInstance(swapTarget, id)
+      else if (ui.uiMode === 'sketch')
+        editor.swapInstance(swapTarget, id, ui.sketchPreserveInstanceSize)
     } else editor.insertComponent(id)
     if (editor.state.version !== before) record()
     return
@@ -1922,11 +2210,23 @@ export async function runCommandSearch(editor: Editor, entry: CommandSearchEntry
     const action = entry.action
     const style = editor.state.doc.designSystem?.styles[action.styleId]
     if (!style) return
+    const sketchKind = sketchReplace === 'text' ? 'text' : sketchReplace === 'paint' && style.kind === 'paint' ? 'paint' : undefined
+    if (sketchKind) {
+      const target = replacementSelection(editor, sketchKind)
+      if (target && target.generation === editor.sessionGeneration) {
+        if (replaceSketchSelection(editor, target, action.styleId) === undefined) record()
+        return
+      }
+    }
     const ids = editor.state.selection.filter(id => {
       const node = editor.state.doc.nodes[id]
       return node && node.kind !== 'slice' && (style.kind !== 'grid' || supportsLayoutGridStyle(node))
     })
-    if (!ids.length) return
+    if (!ids.length) {
+      const inserted = insertSketchSharedStyle(editor, action.styleId)
+      if (inserted) record()
+      return
+    }
     const before = editor.state.version
     editor.change('应用共享样式', draft => {
       for (const id of ids) {

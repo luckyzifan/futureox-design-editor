@@ -3,11 +3,18 @@ import type { Editor } from './engine'
 import type { SceneEntry } from './geometry'
 import { interfacePreference } from './interface-preference'
 import { worldGuides } from './ruler-guides'
+import { sketchLayoutShown } from './sketch-canvas-grids'
 import {
   createSmartGuidesIndex,
   layoutGridSnapTargets,
   smartGuideTargets,
 } from './canvas-smart-guides'
+
+// The Sketch canvas only draws its default page layout after it is revealed.
+// Use the same visibility decision for snapping (including undefined settings).
+export function canvasLayoutGuidesVisible(editor: Editor, mode: 'figma' | 'sketch') {
+  return mode === 'sketch' ? sketchLayoutShown(editor) : editor.state.showAuthoredLayout !== false
+}
 
 /** Build one owned kernel smart-guide index for a gesture's target set,
  * including visible layout-grid boundaries and optional ruler guides. */
@@ -19,7 +26,7 @@ export function createCanvasGuideIndex(
 ) {
   const spacing = d.kind === 'move' || d.kind === 'resize' || d.kind === 'scale'
   const peerOnly = uiMode === 'sketch'
-  const layoutGuides = editor.state.showAuthoredLayout !== false
+  const layoutGuides = canvasLayoutGuidesVisible(editor, uiMode)
   const targetEntries = d.sourceEntries || entries
   const targetDocument = d.sourceDocument || editor.state.doc
   const { parent, siblings, spacingTargets, excluded } = smartGuideTargets(

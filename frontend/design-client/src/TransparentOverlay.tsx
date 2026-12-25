@@ -44,6 +44,9 @@ export function TransparentOverlay({ doc, pageId, id, box, zoom }: {
         const scale = Math.min(request.zoom * devicePixelRatio, 4096 / Math.max(1, request.box.width, request.box.height))
         const width = Math.max(1, Math.ceil(request.box.width * scale))
         const height = Math.max(1, Math.ceil(request.box.height * scale))
+        const colorOutput = request.doc.colorManagement
+          ? { space: request.doc.colorManagement.documentSpace === 'display-p3' ? 'display-p3' as const : 'srgb' as const, toneMap: 'clip' as const }
+          : undefined
         try {
           const { bytes } = await client.render(request.doc, {
             pageId: request.pageId,
@@ -54,6 +57,7 @@ export function TransparentOverlay({ doc, pageId, id, box, zoom }: {
             grid: false,
             exportRegion: { bounds: request.box, scale, nodeIds: [request.id] },
             rasterProfile: request.doc.rasterProfile,
+            ...(colorOutput ? { colorOutput } : {}),
           }, true)
           if (!mountedRef.current || generation !== generationRef.current) continue
           const url = URL.createObjectURL(new Blob([bytes.slice()], { type: 'image/png' }))

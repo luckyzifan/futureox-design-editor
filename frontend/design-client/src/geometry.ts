@@ -26,6 +26,14 @@ export const dot = (a: Point, b: Point) => a.x * b.x + a.y * b.y
 export const distance = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y)
 export const lerp = (a: Point, b: Point, t: number) => add(a, scale(sub(b, a), t))
 export { multiply, inverse, apply, translate, rotate, around, matrixString, boxPoints, bounds, unionBounds } from './commands/affine'
+/** Keep connector endpoint writeback inside the kernel's admitted world range. */
+export function clampConnectorPoint(point: Point): Point | null {
+  if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) return null
+  return {
+    x: Math.max(-1e7, Math.min(1e7, point.x)),
+    y: Math.max(-1e7, Math.min(1e7, point.y)),
+  }
+}
 export const intersects = (a: Bounds, b: Bounds) =>
   a.x <= b.x + b.width && a.x + a.width >= b.x && a.y <= b.y + b.height && a.y + a.height >= b.y
 export function intersectBounds(a: Bounds, b: Bounds): Bounds | null {

@@ -16,3 +16,6 @@ mod open_issues_regression_1222;
 
 #[path = "issue_5584_scale_text_constraints.rs"]
 mod issue_5584_scale_text_constraints;
+
+#[path = "issue_6175_numeric_boundaries.rs"]
+mod issue_6175_numeric_boundaries;

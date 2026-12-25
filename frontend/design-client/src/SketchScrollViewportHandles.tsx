@@ -1,0 +1,158 @@
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
+import { worldToScreen, type CanvasCamera, type CanvasSize } from './canvas-camera'
+import { useEditorPanelSlice } from './editor-selectors'
+import type { Editor } from './engine'
+import { apply, inverse, worldMatrix } from './geometry'
+import type { Matrix, Point } from './model'
+import { commitPendingEdits } from './pending-edits'
+import { useProfessionalDialogText } from './professional-dialog-messages'
+import { SKETCH_SELECTION } from './selection-blue'
+import {
+  resizeSketchViewport, sketchScrollViewportSize, sketchViewport, writeSketchViewport,
+  type SketchScrollViewportHandle, type SketchViewport,
+} from './sketch-prototype-viewport'
+
+type Press = {
+  pointer: number; session: number; page: string; revision: number; frameId: string
+  handle: SketchScrollViewportHandle; startX: number; startY: number; startSize: Pick<SketchViewport, 'width' | 'height'>
+  inverse: Matrix; view: CanvasCamera
+}
+
+/** Canvas-side viewport resize knobs for a Sketch scroll area. Dragging only
+ * changes the presentation viewport binding, never the frame or its content. */
+export function SketchScrollViewportHandles({ editor, view, size, visible, uiMode = 'sketch' }: {
+  editor: Editor; view: CanvasCamera; size: CanvasSize; visible: boolean; uiMode?: 'figma' | 'sketch'
+}) {
+  const { tr } = useProfessionalDialogText()
+  const panel = useEditorPanelSlice(editor, state => ({
+    doc: state.doc, page: state.page, selection: state.selection, tool: state.tool,
+  }))
+  const press = useRef<Press | undefined>(undefined)
+  const container = useRef<HTMLDivElement>(null)
+  const globalListeners = useRef<{ type: string; fn: EventListener }[]>([])
+  const [draft, setDraft] = useState<Pick<SketchViewport, 'width' | 'height'>>()
+  const session = editor.sessionGeneration
+  const detachGlobal = () => {
+    for (const { type, fn } of globalListeners.current) window.removeEventListener(type, fn, true)
+    globalListeners.current = []
+  }
+  const clear = () => { detachGlobal(); press.current = undefined; setDraft(undefined) }
+  useEffect(() => {
+    const cancel = (event: KeyboardEvent) => {
+      if (!press.current || event.key !== 'Escape') return
+      event.preventDefault(); event.stopPropagation()
+      clear()
+    }
+    window.addEventListener('keydown', cancel, true)
+    window.addEventListener('blur', clear)
+    return () => {
+      window.removeEventListener('keydown', cancel, true)
+      window.removeEventListener('blur', clear)
+      detachGlobal()
+      press.current = undefined
+    }
+  }, [])
+  useEffect(clear, [session, panel.page, panel.doc, panel.selection, panel.tool, view.x, view.y, view.zoom])
+
+  const id = panel.selection.length === 1 ? panel.selection[0] : undefined
+  const frame = id ? panel.doc.nodes[id] : undefined
+  const custom = frame ? sketchViewport(panel.doc, frame) : undefined
+  const scrollSize = frame ? sketchScrollViewportSize(panel.doc, frame) : undefined
+  if (!visible || uiMode !== 'sketch' || panel.tool !== 'select' || !frame || frame.locked || frame.instanceOrigin || !scrollSize) return null
+  const parents = editor.parentMap(panel.doc)
+  for (let parent = parents.get(frame.id); parent; parent = parents.get(parent)) {
+    if (panel.doc.nodes[parent]?.locked) return null
+  }
+  const matrix = worldMatrix(panel.doc, frame.id, parents)
+  const inverseMatrix = inverse(matrix)
+  const shown = draft ?? scrollSize
+  const screen = (point: Point) => worldToScreen(view, apply(matrix, point))
+  const available = () => !editor.interactionActive && !editor.propertyPreviewActive && !editor.state.busy &&
+    editor.state.doc === panel.doc && editor.sessionGeneration === session && editor.state.page === panel.page &&
+    editor.state.selection.length === 1 && editor.state.selection[0] === frame.id && editor.state.tool === 'select'
+  const localDelta = (active: Press, event: ReactPointerEvent): Point => {
+    const dx = (event.clientX - active.startX) / active.view.zoom
+    const dy = (event.clientY - active.startY) / active.view.zoom
+    const origin = apply(active.inverse, { x: 0, y: 0 })
+    const local = apply(active.inverse, { x: dx, y: dy })
+    return { x: local.x - origin.x, y: local.y - origin.y }
+  }
+  const resizeAt = (active: Press, event: ReactPointerEvent) =>
+    ({ ...active.startSize, ...resizeSketchViewport(active.startSize, active.handle, localDelta(active, event)) })
+  const start = (event: ReactPointerEvent, handle: SketchScrollViewportHandle) => {
+    event.stopPropagation()
+    if (event.button !== 0 || !commitPendingEdits(editor) || !available()) return
+    event.preventDefault()
+    press.current = {
+      pointer: event.pointerId, session, page: panel.page, revision: editor.state.version, frameId: frame.id,
+      handle, startX: event.clientX, startY: event.clientY, startSize: { ...scrollSize },
+      inverse: inverseMatrix, view: { ...view },
+    }
+    setDraft({ ...scrollSize })
+    ;(event.currentTarget as Element & { setPointerCapture?: (id: number) => void }).setPointerCapture?.(event.pointerId)
+    const outside = (event: Event) => !(event.target instanceof Node && container.current?.contains(event.target))
+    const onMove: EventListener = event => { if (outside(event)) move(event as unknown as ReactPointerEvent) }
+    const onUp: EventListener = event => { if (outside(event)) end(event as unknown as ReactPointerEvent) }
+    const onCancel: EventListener = event => { if (outside(event)) cancel(event as unknown as ReactPointerEvent) }
+    const attach: [string, EventListener][] = [['pointermove', onMove], ['pointerup', onUp], ['pointercancel', onCancel]]
+    if (typeof window !== 'undefined') {
+      for (const [type, fn] of attach) window.addEventListener(type, fn, true)
+      globalListeners.current = attach.map(([type, fn]) => ({ type, fn }))
+    }
+  }
+  const move = (event: ReactPointerEvent) => {
+    const active = press.current
+    if (!active || active.pointer !== event.pointerId) return
+    event.stopPropagation()
+    if (active.session !== editor.sessionGeneration || active.page !== editor.state.page || active.revision !== editor.state.version) return
+    setDraft(resizeAt(active, event))
+  }
+  const end = (event: ReactPointerEvent) => {
+    const active = press.current
+    if (!active || active.pointer !== event.pointerId) return
+    event.stopPropagation()
+    const next = resizeAt(active, event)
+    clear()
+    if (!available() || active.revision !== editor.state.version || active.session !== editor.sessionGeneration) return
+    if (next.width === active.startSize.width && next.height === active.startSize.height) return
+    editor.change('调整滚动视口', draftDoc =>
+      writeSketchViewport(draftDoc, active.frameId, { name: tr('自定义'), width: next.width, height: next.height }))
+  }
+  const cancel = (event: ReactPointerEvent) => {
+    if (press.current?.pointer !== event.pointerId) return
+    event.stopPropagation()
+    clear()
+  }
+  const handles: { handle: SketchScrollViewportHandle; at: Point; label: string; cursor: string }[] = [
+    { handle: 'width', at: { x: shown.width, y: shown.height / 2 },
+      label: tr('调整滚动视口宽度'), cursor: 'ew-resize' },
+    { handle: 'height', at: { x: shown.width / 2, y: shown.height },
+      label: tr('调整滚动视口高度'), cursor: 'ns-resize' },
+    { handle: 'corner', at: { x: shown.width, y: shown.height },
+      label: tr('调整滚动视口尺寸'), cursor: 'nwse-resize' },
+  ]
+  const corners = [
+    { x: 0, y: 0 }, { x: shown.width, y: 0 }, { x: shown.width, y: shown.height }, { x: 0, y: shown.height },
+  ].map(point => screen(point))
+  return <div ref={container} className="sketch-scroll-viewport-handles" data-testid="sketch-scroll-viewport-handles"
+    data-node-id={frame.id} data-custom-viewport={custom ? 'true' : undefined}
+    onPointerDown={event => event.stopPropagation()}
+    onPointerMove={move} onPointerUp={end} onPointerCancel={cancel}
+    onLostPointerCapture={event => { if (press.current?.pointer === event.pointerId) cancel(event) }}>
+    <svg width={size.width} height={size.height} aria-hidden="true">
+      {draft && <polygon data-testid="sketch-scroll-viewport-preview"
+        points={corners.map(point => `${point.x},${point.y}`).join(' ')}
+        fill="none" stroke={SKETCH_SELECTION} strokeWidth={1.5} strokeDasharray="5 4" pointerEvents="none" />}
+    </svg>
+    {handles.map(({ handle, at, label, cursor }) => {
+      const point = screen(at)
+      return <button key={handle} type="button"
+        className={`sketch-scroll-viewport-handle sketch-scroll-viewport-handle-${handle}`}
+        data-testid={`sketch-scroll-viewport-handle-${handle}`} data-handle={handle}
+        aria-label={label} title={label}
+        style={{ left: 0, top: 0, transform: `translate3d(${point.x}px, ${point.y}px, 0) translate(-50%, -50%)`, cursor }}
+        onPointerDown={event => start(event, handle)}
+        onDoubleClick={event => event.stopPropagation()} />
+    })}
+  </div>
+}

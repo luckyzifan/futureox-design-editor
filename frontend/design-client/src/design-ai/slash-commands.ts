@@ -96,6 +96,12 @@ export const SLASH_COMMANDS: readonly SlashCommandDef[] = Object.freeze([
     descriptionEn: 'Toggle or inspect live AI canvas layer changes diff',
   },
   {
+    name: 'annotate',
+    aliases: ['annotation', 'annotations'],
+    description: '打开画布 AI 标注队列（多图层批量修改，一键合并发送）',
+    descriptionEn: 'Open the canvas AI annotation queue (batch multiple layers in one send)',
+  },
+  {
     name: 'compact',
     description: '立即压缩当前对话历史上下文，释放上下文窗口',
     descriptionEn: 'Compact conversation history immediately to save context window',

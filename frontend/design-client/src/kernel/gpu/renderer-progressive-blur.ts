@@ -257,7 +257,8 @@ export async function analyticGaussianBackdrop(this: GpuRendererHost, source: Su
     if (maxSigma > 512) {
       const levels = Math.min(8, Math.max(1, Math.ceil(Math.log2(maxSigma / 512))))
       const factor = 2 ** levels
-      let small: Surface | undefined, filtered: Surface | undefined
+      let small: Surface | undefined, filtered: Surface | undefined, out: Surface | undefined
+      let smallConsumed = false
       try {
         for (let i = 0; i < levels; i++) {
           const src = small || source, b = src.rect, left = Math.floor(b.x / 2), top = Math.floor(b.y / 2)
@@ -269,39 +270,36 @@ export async function analyticGaussianBackdrop(this: GpuRendererHost, source: Su
           small = next
         }
         const scaledNode: GpuNode = { ...n, matrix: n.matrix.map(v => v / factor) as GpuNode['matrix'] }
+        smallConsumed = true
         filtered = await analyticGaussianBackdrop.call(this, small!, scaledNode, fx)
+        small = undefined
         if (this.surfaceNeedsAdmission(source.rect)) await this.reclaimForSurface(source.rect)
         this.checkFrameCurrent()
-        const out = this.run(74, source.rect, [filtered], u => {
+        out = this.run(74, source.rect, [filtered], u => {
           u[36] = factor
           u[37] = Number(!!filtered!.texture.scalarCoverage)
         })
-        this.release(source)
         return out
-      } catch (error) {
-        if (filtered && filtered !== small) this.release(filtered)
-        if (small && small !== filtered) this.release(small)
-        throw error
       } finally {
-        if (filtered && filtered !== small) this.release(filtered)
-        if (small && small !== filtered) this.release(small)
+        this.release(source)
+        if (!smallConsumed && small) this.release(small)
+        if (filtered && filtered !== out) this.release(filtered)
       }
     }
-    const values = gradient_blur_composite_uniforms(
-      guardedWindowJsonFor(source.rect), matrixUniforms(n.matrix), cachedFrozenJson(ramp),
-    )
-    if (startSigma === endSigma || (values[0] === 0 && values[1] === 0)) {
-      let blurred: Surface | undefined
-      try {
-        blurred = await this.blur(source, startSigma, false, false, false, true)
-        return blurred
-      } finally {
-        if (blurred !== source) this.release(source)
-      }
-    }
-    const anchors = progressiveGaussianAnchors(n.matrix, ramp.start, ramp.end)
     let current = source
     try {
+      const values = gradient_blur_composite_uniforms(
+        guardedWindowJsonFor(source.rect), matrixUniforms(n.matrix), cachedFrozenJson(ramp),
+      )
+      if (startSigma === endSigma || (values[0] === 0 && values[1] === 0)) {
+        const blurred = await this.blur(source, startSigma, false, false, false, true)
+        if (blurred !== source) {
+          this.release(source)
+          current = blurred
+        }
+        return blurred
+      }
+      const anchors = progressiveGaussianAnchors(n.matrix, ramp.start, ramp.end)
       for (const axis of progressiveBackdropAxes(values[0], values[1])) {
         if (this.surfaceNeedsAdmission(current.rect)) await this.reclaimForSurface(current.rect)
         this.checkFrameCurrent()

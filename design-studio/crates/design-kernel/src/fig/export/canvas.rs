@@ -114,6 +114,7 @@ pub(super) fn encode_canvas_checked(
     }
 
     let mut exporter = FigExporter::new(doc);
+    exporter.retain_node_properties();
     exporter.prepare_styles()?;
     let mut node_changes: Vec<Value> = Vec::new();
     let mut document_node = json!({
@@ -278,9 +279,10 @@ pub(super) fn encode_canvas_checked(
     let brush_insert_pos = node_changes.len();
     for (canvas_gid, page) in page_trees {
         for (ci, child_id) in page.children.iter().enumerate() {
-            exporter.encode_node_tree(child_id, canvas_gid, ci, None, None, &mut node_changes)?;
+            exporter.encode_node_tree(child_id, canvas_gid, ci, None, None, &mut node_changes, None)?;
         }
     }
+    exporter.retain_document_animations();
     if !exporter.brush_changes.is_empty() {
         node_changes.splice(brush_insert_pos..brush_insert_pos, exporter.brush_changes);
     }
@@ -300,6 +302,7 @@ pub(super) fn encode_canvas_checked(
         name: file_name.to_string(),
         omitted_preset_formats: exporter.omitted_preset_formats,
         fidelity_notes: exporter.fidelity_notes,
+        fidelity_affected: exporter.fidelity_affected,
         retained_line_box_baselines: exporter.retained_line_box_baselines,
         retained_font_sources: exporter.retained_font_sources,
         retention: exporter.retention,

@@ -28,7 +28,7 @@ export type FitTrimmed = { axis: 'width' | 'height'; remainingPixels: number }
 
 export type ExportTarget = (
   | { kind: 'page'; padding?: number; includePageBackground?: boolean }
-  | { kind: 'selection'; nodeIds: string[]; bounds?: Bounds; boundsMode?: 'layer-box' | 'text-ink' }
+  | { kind: 'selection'; nodeIds: string[]; bounds?: Bounds; boundsMode?: 'layer-box' | 'text-ink'; trimTransparentPixels?: boolean }
   | {
       kind: 'slice'
       bounds: Bounds
@@ -208,6 +208,10 @@ export type LayerExportFormatOptions = {
   /** Figma PDF row raster-fallback resolution. Default low (1×). */
   pdfQuality: ExportPdfQuality
   jpegQuality: number
+  /** Sketch per-preset WebP lossless encoding. Default true. */
+  webpLossless: boolean
+  /** Sketch per-preset lossy WebP quality (1-99). Default 90. */
+  webpQuality: number
   /** Sketch per-preset Save for the web (strip EXIF/ICC/metadata). Default false. */
   saveForWeb: boolean
   /** Sketch per-preset Interlace PNG (Adam7). Default false. */
@@ -241,6 +245,9 @@ export function readLayerExportOptions(doc: DesignDocument, node: DesignNode, in
   const jpegQuality = rawCompression !== undefined
     ? Math.max(1, Math.min(100, Math.round(rawCompression <= 1 ? rawCompression * 100 : rawCompression)))
     : 100
+  const rawWebpQuality = typeof fields?.webpQuality === 'number' && Number.isFinite(fields.webpQuality)
+    ? fields.webpQuality : 90
+  const webpQuality = Math.max(1, Math.min(99, Math.round(rawWebpQuality)))
   return {
     ...layerExportRegionFlags(fields, node.exportSettings?.[index]?.includeBoundingBox === true),
     includePageBackground: fields?.includePageBackground !== false,
@@ -251,6 +258,8 @@ export function readLayerExportOptions(doc: DesignDocument, node: DesignNode, in
     svgCompression: fields?.svgCompression === 'gzip' ? 'gzip' : 'none',
     pdfQuality: fields?.pdfQuality === 'medium' || fields?.pdfQuality === 'high' ? fields.pdfQuality : 'low',
     jpegQuality,
+    webpLossless: fields?.webpLossless !== false,
+    webpQuality,
     saveForWeb: fields?.saveForWeb === true,
     interlacePng: fields?.interlaced === true,
     progressiveJpeg: fields?.progressive === true,
@@ -309,6 +318,15 @@ export function setLayerExportOptions(
     const clamped = Math.max(1, Math.min(100, Math.round(patch.jpegQuality)))
     if (clamped >= 100) delete entry.fields.compression
     else entry.fields.compression = clamped / 100
+  }
+  if (patch.webpLossless !== undefined) {
+    if (patch.webpLossless) delete entry.fields.webpLossless
+    else entry.fields.webpLossless = false
+  }
+  if (patch.webpQuality !== undefined && Number.isFinite(patch.webpQuality)) {
+    const clamped = Math.max(1, Math.min(99, Math.round(patch.webpQuality)))
+    if (clamped === 90) delete entry.fields.webpQuality
+    else entry.fields.webpQuality = clamped
   }
   if (patch.saveForWeb !== undefined) {
     if (patch.saveForWeb) entry.fields.saveForWeb = true

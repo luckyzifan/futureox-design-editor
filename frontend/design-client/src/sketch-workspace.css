@@ -1203,7 +1203,7 @@
   pointer-events: none !important;
 }
 .editor-shell[data-ui-mode=sketch] > footer[data-dismiss=true] {
-  animation: sketch-dismiss-feedback 120ms 2s forwards;
+  animation: sketch-dismiss-feedback 120ms 4.2s forwards;
 }
 @keyframes sketch-dismiss-feedback { to { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) {
@@ -1726,6 +1726,7 @@
 
 .sketch-toolbar-notices { display: flex; align-items: center; gap: 4px; flex: none; -webkit-app-region: no-drag; }
 .sketch-toolbar-notices .header-missing-fonts-badge,
+.sketch-toolbar-notices .header-comments-badge,
 .sketch-toolbar-notices .header-library-updates-badge {
   display: inline-flex; align-items: center; height: 26px; padding: 0 8px; border-radius: 13px;
   border: 1px solid var(--workspace-border); background: var(--workspace-panel); color: var(--workspace-text);
@@ -1733,3 +1734,74 @@
 }
 .sketch-toolbar-notices .header-missing-fonts-badge { color: #b42318; border-color: #f3c4c0; }
 .sketch-toolbar-notices .header-library-updates-badge { color: var(--workspace-accent); border-color: color-mix(in srgb, var(--workspace-accent) 35%, transparent); }
+/* #6065: Sketch sidebar compact document/page switches and floating panels. */
+.editor-shell[data-ui-mode="sketch"] .workspace-tabs.sketch-document-list { overflow: visible; }
+.editor-shell[data-ui-mode="sketch"] .sketch-documents-compact { position: relative; padding: 0 1px 2px; }
+.editor-shell[data-ui-mode="sketch"] .sketch-document-compact-trigger {
+  display: flex; align-items: center; gap: 6px; width: 100%; height: 25px; padding: 0 8px;
+  border: 0; border-radius: 7px; background: var(--workspace-hover); color: var(--workspace-text);
+  font: inherit; font-size: 11.5px; font-weight: 600; text-align: left;
+}
+.editor-shell[data-ui-mode="sketch"] .sketch-document-compact-trigger > span {
+  flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.editor-shell[data-ui-mode="sketch"] .sketch-document-compact-trigger > svg { flex: none; }
+.editor-shell[data-ui-mode="sketch"] .sketch-document-compact-menu,
+.editor-shell[data-ui-mode="sketch"] .sketch-pages-compact-menu {
+  position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 40; display: flex; flex-direction: column;
+  gap: 1px; max-height: 190px; overflow: auto; padding: 4px; border: 1px solid var(--workspace-border);
+  border-radius: 10px; background: var(--workspace-panel); box-shadow: var(--workspace-shadow);
+}
+.editor-shell[data-ui-mode="sketch"] .sketch-document-compact-menu button,
+.editor-shell[data-ui-mode="sketch"] .sketch-pages-compact-menu button {
+  display: flex; align-items: center; gap: 7px; width: 100%; min-width: 0; height: 25px; padding: 0 8px;
+  border: 0; border-radius: 7px; background: transparent; color: var(--workspace-text);
+  font: inherit; font-size: 11.5px; text-align: left;
+}
+.editor-shell[data-ui-mode="sketch"] .sketch-document-compact-menu button > span,
+.editor-shell[data-ui-mode="sketch"] .sketch-pages-compact-menu button > span {
+  flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.editor-shell[data-ui-mode="sketch"] .sketch-document-compact-menu button > svg,
+.editor-shell[data-ui-mode="sketch"] .sketch-document-compact-menu button > .workspace-tab-dirty { flex: none; }
+.editor-shell[data-ui-mode="sketch"] .sketch-document-compact-menu button:is(:hover,:focus-visible,.selected),
+.editor-shell[data-ui-mode="sketch"] .sketch-pages-compact-menu button:is(:hover,:focus-visible,.selected) {
+  background: var(--workspace-selected); color: var(--workspace-selected-ink);
+}
+.editor-shell[data-ui-mode="sketch"] .sketch-pages-compact-divider { height: 1px; margin: 3px 5px; background: var(--workspace-border); }
+.editor-shell[data-ui-mode="sketch"] .layers-pages { position: relative; }
+.editor-shell[data-ui-mode="sketch"] .layers-pages[data-pages-expanded="false"] { overflow: visible; z-index: 30; }
+.editor-shell[data-ui-mode="sketch"] .layers-pages > .pages-heading > .pages-search-toggle,
+.editor-shell[data-ui-mode="sketch"] .layers-pages > .pages-heading > .pages-divider-add { display: none; }
+.editor-shell[data-ui-mode="sketch"] .sketch-document-list .workspace-tab [role=tab] > svg:first-child { flex: none; }
+.editor-shell[data-ui-mode="sketch"] .workspace-tab-dirty { display: inline-flex; align-items: center; justify-content: center; }
+.editor-shell[data-ui-mode="sketch"] :is(.properties-content, .sketch-floating-design-inspector) .inspector .sketch-style-header .mini-actions,
+.editor-shell[data-ui-mode="sketch"] :is(.properties-content, .sketch-floating-design-inspector) .inspector .blur-effect-row > .mini-actions {
+  display: none; opacity: 0; pointer-events: none;
+}
+.editor-shell[data-ui-mode="sketch"] :is(.properties-content, .sketch-floating-design-inspector) .inspector .sketch-style-row:is(:hover,:focus-within) .sketch-style-header .mini-actions,
+.editor-shell[data-ui-mode="sketch"] :is(.properties-content, .sketch-floating-design-inspector) .inspector .sketch-style-header .mini-actions:has(:focus-visible),
+.editor-shell[data-ui-mode="sketch"] :is(.properties-content, .sketch-floating-design-inspector) .inspector .blur-effect-row:is(:hover,:focus-within) > .mini-actions,
+.editor-shell[data-ui-mode="sketch"] :is(.properties-content, .sketch-floating-design-inspector) .inspector .blur-effect-row > .mini-actions:has(:focus-visible) {
+  display: flex; opacity: 1; pointer-events: auto;
+}
+.editor-shell[data-ui-mode="sketch"] .sketch-floating-design-inspector {
+  flex: 1; min-height: 0; display: flex; overflow: hidden;
+}
+.editor-shell[data-ui-mode="sketch"] .sketch-design-content { flex: 1; min-height: 0; display: flex; overflow: hidden; }
+.editor-shell[data-ui-mode="sketch"] .sketch-design-content > .inspector {
+  height: 100%; width: 100%; overflow: hidden; display: flex; flex-direction: column; border-left: 0;
+}
+.editor-shell[data-ui-mode="sketch"] .sketch-design-content > .inspector :is(.inspector-scroll, .sketch-page-properties) {
+  flex: 1; min-height: 0; overflow: auto; overflow-anchor: none; scrollbar-gutter: stable;
+}
+
+.editor-shell[data-ui-mode="sketch"] .sketch-window-tools .tool-group[hidden] { display: none; }
+.sketch-toolbar-notices .header-comments-badge { color: var(--workspace-text); }
+
+.sketch-customize-toolbar-popover { max-height: min(420px, calc(100vh - 16px)); overflow: auto; }
+.sketch-customize-toolbar-tools { border-top: 1px solid var(--workspace-border); margin-top: 6px; padding-top: 6px; }
+.sketch-customize-toolbar-mode { font-weight: 600; }
+.sketch-window-tools[data-toolbar-labels="true"] :is(button, .tool-popover > button) { width: auto; min-width: var(--sketch-tool-size, 32px); padding-inline: 8px; gap: 5px; }
+.sketch-window-tools .sketch-toolbar-label, .sketch-window-tools .tool-popover-label { font-size: 11px; line-height: 1; white-space: nowrap; }
+.tool-popover > button:has(.tool-popover-label) { width: auto; padding-inline: 8px; gap: 5px; }

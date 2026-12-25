@@ -2176,6 +2176,7 @@ impl Builder<'_> {
         n.variable_modes.extend(placement.variable_modes.clone());
         let root_overrides = overrides.get(&qualify(prefix, "$root"));
         let modes = self.apply_overrides(&mut n, root_overrides, inherited_modes)?;
+        crate::interop::inherit_sketch_layout_receipts(self.source, &[template, placement], &mut n);
         // The master background is a Sketch artboard color, not symbol content.
         // Format metadata keeps the include flag off the executable bindings.
         if crate::interop::sketch_binding(
@@ -2485,6 +2486,7 @@ impl Builder<'_> {
         }
         let fields = overrides.get(&path);
         let modes = self.apply_overrides(&mut n, fields, inherited_modes)?;
+        crate::interop::inherit_sketch_layout_receipts(self.source, &[template], &mut n);
         if let Some(parent) = sketch_parent {
             prepare_sketch_constraints(&mut n, parent);
         }

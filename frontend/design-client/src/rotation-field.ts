@@ -2,6 +2,7 @@ import { around, inverse, multiply, rotate } from './geometry'
 import type { UiMode } from './interface-preference'
 import type { DesignDocument, Matrix, Point } from './model'
 import { formatAngleDegrees, normalizeDegrees } from './selection-handles'
+import { projectedIds, projectedNode } from './immutable-document'
 
 /** Mirror flags and the pure rotation of a layer matrix. A reflection turns
  * the local x axis by a half turn, so the flip axis that leaves the rotation
@@ -75,12 +76,14 @@ export function syncRememberedFlipAxes(
     return
   }
   if (ids) {
-    for (const id of ids) syncRememberedFlipAxis(id, before.nodes[id]?.transform, after.nodes[id]?.transform)
+    for (const id of ids) syncRememberedFlipAxis(id, projectedNode(before, id)?.transform, projectedNode(after, id)?.transform)
     return
   }
-  const seen = new Set<string>(Object.keys(before.nodes))
-  for (const id of Object.keys(after.nodes)) seen.add(id)
-  for (const id of seen) syncRememberedFlipAxis(id, before.nodes[id]?.transform, after.nodes[id]?.transform)
+  // A complete table scan is still required without a transition witness,
+  // but neither enumeration nor keyed reads should materialize a paged table.
+  const seen = new Set<string>(projectedIds(before))
+  for (const id of projectedIds(after)) seen.add(id)
+  for (const id of seen) syncRememberedFlipAxis(id, projectedNode(before, id)?.transform, projectedNode(after, id)?.transform)
 }
 
 export function preferredNodeFlipAxis(nodeId: string | undefined, matrix: Matrix): 'h' | 'v' | undefined {
@@ -125,6 +128,28 @@ export function panelRotationFromClockwise(
   if (!Number.isFinite(clockwiseDegrees)) return 0
   if (uiMode !== 'figma' || reflection === 'v') return normalizeDegrees(clockwiseDegrees)
   return normalizeDegrees(-clockwiseDegrees)
+}
+
+/** Clockwise and panel readouts for one rotated layer in a live drag. The
+ * remembered flip axis is synchronized from the drag's start matrix first,
+ * matching the inspector and live preview. A singular parent returns null. */
+export function panelRotationDragSample(
+  nodeId: string,
+  owner: Matrix,
+  worldStart: Matrix,
+  delta: Matrix,
+  uiMode: UiMode,
+): { clockwise: number; panel: number } | null {
+  try {
+    const inverseOwner = inverse(owner)
+    const startLocal = multiply(inverseOwner, worldStart)
+    const local = multiply(inverseOwner, multiply(delta, worldStart))
+    syncRememberedFlipAxis(nodeId, startLocal, startLocal)
+    syncRememberedFlipAxis(nodeId, startLocal, local)
+    return { clockwise: figmaRotationDegrees(local, nodeId), panel: panelRotationDegrees(local, uiMode, nodeId) }
+  } catch {
+    return null
+  }
 }
 
 /** Panel angle for a live rotation drag, accounting for a vertical mirror in

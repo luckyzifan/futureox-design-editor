@@ -82,6 +82,7 @@ fn mesh_paint() -> Paint {
                 },
             ],
         })),
+        shader: None,
     }
 }
 
@@ -100,9 +101,7 @@ fn fig_export_preserves_the_editable_mesh_boundary() {
     );
 }
 
-#[test]
-fn fig_and_sketch_export_refuse_text_on_a_path_explicitly() {
-    let mut doc = base_doc();
+fn path_text_node() -> futureox_design_kernel::scene::Node {
     let mut n = sample_node("path-text", "text");
     n.text = "Along the path".into();
     n.text_path = Some(Box::new(TextPath {
@@ -134,10 +133,39 @@ fn fig_and_sketch_export_refuse_text_on_a_path_explicitly() {
         normal: 0.0,
         reverse: false,
     }));
+    n
+}
+
+#[test]
+fn fig_export_preserves_editable_text_on_a_path_and_sketch_refuses_it() {
+    let mut doc = base_doc();
     doc.pages[0].children.push("path-text".into());
-    doc.nodes.insert("path-text".into(), n);
-    let err = fig::export_fig(&doc).unwrap_err();
-    assert!(err.to_string().contains("path text"), "{err}");
+    doc.nodes.insert("path-text".into(), path_text_node());
+    let bytes = fig::export_fig(&doc).expect("strict FIG export writes TEXT_PATH");
+    let reopened = fig::import_fig_native(&bytes).expect("reopen TEXT_PATH");
+    reopened.validate().expect("reopened TEXT_PATH validates");
+    let text = reopened
+        .nodes
+        .values()
+        .find(|node| node.text == "Along the path")
+        .expect("path text preserved");
+    assert!(text.text_path.is_some());
     let err = interop::export_sketch(&doc).unwrap_err();
     assert!(err.to_string().contains("text on a path"), "{err}");
+}
+
+#[test]
+fn fig_export_refuses_nonzero_text_path_normal_offsets() {
+    let mut doc = base_doc();
+    let mut n = path_text_node();
+    if let Some(path) = n.text_path.as_mut() {
+        path.normal = 6.0;
+    }
+    doc.pages[0].children.push("path-text".into());
+    doc.nodes.insert("path-text".into(), n);
+    doc.validate().expect("nonzero normal validates");
+    let err = fig::export_fig(&doc).unwrap_err();
+    assert!(err.to_string().contains("path text"), "{err}");
+    let (_bytes, discarded) = fig::export_fig_relaxed(&doc, None).expect("relaxed copy");
+    assert!(discarded.contains("discarded-text-path"), "{discarded:?}");
 }

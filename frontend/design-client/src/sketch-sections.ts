@@ -13,7 +13,8 @@ export const SKETCH_SECTION_PADDING = 50
 
 export function canNestSketchRoots(parent: DesignNode | undefined, roots: readonly DesignNode[]) {
   if (!parent) return true
-  if (parent.componentSet) return roots.every(node => !!node.component)
+  if (parent.componentSet) return roots.every(node =>
+    !!node.component || (node.kind === 'section' && !node.componentSet && !node.instance))
   return parent.kind === 'section' || roots.every(node => node.kind !== 'section')
 }
 
@@ -64,6 +65,24 @@ export function tileSketchSection(doc: DesignDocument, id: string, additions: re
     for (const [key, patch] of Object.entries(patches)) Object.assign(doc.nodes[key], patch)
     outer = parent
   }
+}
+
+/** Tile copied roots under their source freeform Sections in one unit per
+ * Section. In-place/stepping policy stays with the caller. */
+export function tilePastedSketchSections(
+  doc: DesignDocument,
+  created: readonly string[],
+  plan: readonly { parent: string }[],
+) {
+  const grouped = new Map<string, string[]>()
+  for (const [i, id] of created.entries()) {
+    const parent = plan[i]?.parent
+    if (!parent || doc.nodes[parent]?.kind !== 'section') continue
+    const additions = grouped.get(parent)
+    if (additions) additions.push(id)
+    else grouped.set(parent, [id])
+  }
+  for (const [id, additions] of grouped) tileSketchSection(doc, id, additions)
 }
 
 export function sketchSectionCoversViewport(doc: DesignDocument, id: string, parents: ParentMap,

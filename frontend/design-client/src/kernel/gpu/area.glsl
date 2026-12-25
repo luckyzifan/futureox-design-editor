@@ -36,7 +36,8 @@ uint firstSpan(int pixel,uint first,uint count){
  if(count<16u){return 0u;}
  uint lo=0u;uint hi=count;
  while(lo<hi){uint mid=lo+((hi-lo)>>1u);
-  if(int(cvFetch(first+mid*3u).y)<pixel){lo=mid+1u;}else{hi=mid;}
+  bool lt=int(cvFetch(first+mid*3u).y)<pixel;
+  lo=rfSelect(lo,mid+1u,lt);hi=rfSelect(mid,hi,lt);
  }
  return lo;
 }
@@ -49,13 +50,20 @@ float compactSampleRow(uint x,int row,uint width){
  if(row==0){return 0.;}if(row== -1){return 1.;}
  uint stride=width+1u;
  if(row<0){return rfSelect(0.,1.,inPackedSpan(x,uint(-row-2),stride));}
- uint at=uint(row);uint lo=0u;uint hi=spanWord(at);
+ // Spans encode `start * stride + end` with `0 <= start < end < stride`, so
+ // `start <= x` iff `span < (x + 1) * stride`. Find the unique candidate via
+ // division-free branchless upper-bound search, then run one division outside.
+ uint at=uint(row);uint key=(x+1u)*stride;
+ uint lo=0u;uint hi=spanWord(at);
  while(lo<hi){
-  uint mid=lo+((hi-lo)>>1u);uint span=spanWord(at+1u+mid);
-  uint start=span/stride;uint end=span-start*stride;
-  if(x<start){hi=mid;}else if(x>=end){lo=mid+1u;}else{return 1.;}
+  uint mid=lo+((hi-lo)>>1u);
+  bool lt=spanWord(at+1u+mid)<key;
+  lo=rfSelect(lo,mid+1u,lt);hi=rfSelect(mid,hi,lt);
  }
- return 0.;
+ if(lo==0u){return 0.;}
+ uint cand=spanWord(at+lo);
+ uint start=cand/stride;uint end=cand-start*stride;
+ return rfSelect(0.,1.,x<end);
 }
 float compactSample(ivec2 pixel,uint index,uint width){
  int row=int(cvFetch(1u+uint(pixel.y))[index]);
@@ -68,6 +76,7 @@ float sampleCoverageWithHeader(ivec2 pixel,uint index,vec4 header){
   if(sampleInside(pixel.x,offset.x,cvFetch(1u),3u)&&sampleInside(pixel.y,offset.y,cvFetch(2u),5u)){return 1.;}return 0.;
  }
  vec4 record=cvFetch(uint(header.y)+uint(pixel.y)*4u+index);
+ if(record.z>0.5&&pixel.x>=0&&pixel.x+1<int(header.z)){return 1.;}
  for(uint span=firstSpan(pixel.x,uint(record.x),uint(record.y));span<uint(record.y);span=span+1u){
   uint at=uint(record.x)+span*3u;vec4 range=cvFetch(at);
   if(pixel.x<int(range.x)){break;}
@@ -87,6 +96,9 @@ vec4 sampleCoverage4WithHeader(ivec2 pixel,vec4 header){
  }
  if(header.x==4.){
   vec4 xr=cvFetch(1u);vec4 yr=cvFetch(2u);
+  int xl=int(xr.x);int xh=int(xr.y);int yl=int(yr.x);int yh=int(yr.y);
+  if(pixel.x<xl||pixel.x>xh||pixel.y<yl||pixel.y>yh){return vec4(0.);}
+  if(pixel.x>xl&&pixel.x<xh&&pixel.y>yl&&pixel.y<yh){return vec4(1.);}
   vec2 o0=sampleOffset(0u);vec2 o1=sampleOffset(1u);
   vec2 o2=sampleOffset(2u);vec2 o3=sampleOffset(3u);
   return vec4(
@@ -120,6 +132,9 @@ uvec3 cvAxis(int pixel,vec4 range,uint firstEndpoint){
 float areaCoverage(ivec2 pixel){
  vec4 header=cvFetch(0u);
  if(header.x==2.){return 0.;}
+ // Fragment helper lanes at a tile boundary can evaluate one cell beyond the
+ // target. Those coordinates must not index row records past the program.
+ if(pixel.x<0||pixel.y<0||float(pixel.x)>=header.z||float(pixel.y)>=header.w){return 0.;}
  if(header.x==3.||header.x==4.||header.x==5.){
   int selected=cvSampleIndex();if(selected>0){return sampleCoverageWithHeader(pixel,uint(selected-1),header);}
   vec4 samples=sampleCoverage4WithHeader(pixel,header);

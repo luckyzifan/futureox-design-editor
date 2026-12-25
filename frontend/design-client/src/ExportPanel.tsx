@@ -18,6 +18,8 @@ import {
   readSliceBackgroundColor,
   readSliceExportGroupContentsOnly,
   selectionExportTarget,
+  setSketchExportTrim,
+  sketchTrimsExport,
   sliceExportTarget,
   sliceParentContainerId,
   sliceRegionTarget,
@@ -64,6 +66,8 @@ import {
 } from './html-handoff-utils'
 import { copyDesignTailwindHtml, exportDesignTailwindZip } from './tailwind-handoff'
 import { exportDesignCode, type CodeExportOptions } from './automation/export'
+import { InteractiveCodePreview } from './InteractiveCodePreview'
+import { codePreviewSourceFromDesignCode } from './code-preview-source'
 import { KernelClient } from './kernel/client'
 import {
   defaultMotionFps,
@@ -105,6 +109,7 @@ export function exportRequestKey(input: {
   sliceUseBg?: boolean
   sliceBgColor?: string
   selectedSliceId?: string
+  trimTransparentPixels?: boolean
   figmaTarget: string
   pngDepth?: 8 | 16
   exportArtboards?: boolean
@@ -136,6 +141,7 @@ export function exportRequestKey(input: {
     sliceUseBg: input.sliceUseBg ?? null,
     sliceBgColor: input.sliceBgColor ?? null,
     selectedSliceId: input.selectedSliceId ?? null,
+    trimTransparentPixels: input.trimTransparentPixels === true,
     figmaTarget: input.figmaTarget,
     pngDepth: input.format === 'png' ? (input.pngDepth ?? 8) : '',
     exportArtboards: input.format === 'png' ? Boolean(input.exportArtboards) : false,
@@ -271,8 +277,10 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
   const [sliceGroupOnly, setSliceGroupOnly] = useState(false)
   const [sliceUseBg, setSliceUseBg] = useState(false)
   const [sliceBgColor, setSliceBgColor] = useState('#ffffff')
+  const [customSliceTrim, setCustomSliceTrim] = useState(false)
   const [revealToken, setRevealToken] = useState<string | null>(null)
   const [htmlPreviewOpen, setHtmlPreviewOpen] = useState(false)
+  const [interactivePreviewOpen, setInteractivePreviewOpen] = useState(false)
   const [figmaTarget, setFigmaTarget] = useState<'document' | import('./export').FigmaPngTarget>('document')
   const desktop = desktopBridge()
   const hasNativeSave = Boolean(desktop?.saveExportFile)
@@ -292,10 +300,28 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
     return out
   }, [s.doc, s.page])
   const selectedSliceInfo = canvasSlices.find(item => item.id === selectedSliceId)
+  const selectedSliceNode = selectedSliceId ? s.doc.nodes[selectedSliceId] : undefined
   const selectedSliceTransform = useMemo<Matrix | undefined>(() => {
     if (!selectedSliceId || !selectedSliceInfo) return undefined
     try { return sliceExportTarget(s.doc, selectedSliceId).transform } catch { return undefined }
   }, [s.doc, selectedSliceId, selectedSliceInfo])
+  const selectionTrimNodes = kind === 'selection'
+    ? s.selection.flatMap(id => { const node = s.doc.nodes[id]; return node ? [node] : [] })
+    : []
+  const selectionTrimStates = selectionTrimNodes.map(node => sketchTrimsExport(s.doc, node))
+  const selectionTrimChecked = selectionTrimStates.length > 0 && selectionTrimStates.every(Boolean)
+  const selectionTrimMixed = selectionTrimStates.some(Boolean) && !selectionTrimChecked
+  const trimTransparentPixels = kind === 'selection' ? selectionTrimChecked
+    : kind === 'slice' ? (selectedSliceNode ? sketchTrimsExport(s.doc, selectedSliceNode) : customSliceTrim)
+      : false
+  const trimTransparentMixed = kind === 'selection' && selectionTrimMixed
+  const showTrimTransparentPixels = uiMode === 'sketch' &&
+    ((kind === 'selection' && selectionTrimNodes.length > 0) || kind === 'slice') &&
+    format !== 'sketch' && format !== 'fig' && format !== 'fd' && format !== 'pdf-vector'
+  const withExportTrim = (target: ExportTarget): ExportTarget =>
+    showTrimTransparentPixels && trimTransparentPixels && (target.kind === 'selection' || target.kind === 'slice')
+      ? { ...target, trimTransparentPixels: true }
+      : target
   const [gamut, setGamut] = useState<'srgb' | 'display-p3'>('srgb')
   const [svgScale, setSvgScale] = useState('1')
   const [embedFonts, setEmbedFonts] = useState(false)
@@ -312,7 +338,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
   const [customScale, setCustomScale] = useState('')
   const [assets, setAssets] = useState<Asset[]>([])
   const [busy, setBusy] = useState(false)
-  const figReview = useFigExportReview(locale)
+  const figReview = useFigExportReview(locale, editor)
   const sketchReview = useSketchExportReview(locale)
   const [status, setStatus] = useState('')
   const [showPresetManager, setShowPresetManager] = useState(false)
@@ -426,6 +452,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
     sliceUseBg,
     sliceBgColor: normalizeMatteHex(sliceBgColor),
     selectedSliceId,
+    trimTransparentPixels: showTrimTransparentPixels ? trimTransparentPixels : false,
     figmaTarget,
     pngDepth,
     exportArtboards: separateArtboardsActive,
@@ -458,7 +485,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
   const vectorCheck = useMemo<{ issues: string[]; error: string | null }>(() => {
     try {
       if (kind === 'assets') return { issues: [], error: null }
-      const target: ExportTarget =
+      const target: ExportTarget = withExportTrim(
         kind === 'page'
           ? { kind }
           : kind === 'selection'
@@ -474,7 +501,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                 hasGroup: Boolean(selectedSliceInfo?.hasGroup),
                 groupOnly: sliceGroupOnly,
                 backgroundColor: sliceUseBg ? normalizeMatteHex(sliceBgColor) : undefined,
-              })
+              }))
       return { issues: pdfVectorIssues(s.doc, s.page, target), error: null }
     } catch (error) {
       return {
@@ -482,7 +509,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
         error: error instanceof Error && error.message ? error.message : 'VECTOR_PREFLIGHT_FAILED',
       }
     }
-  }, [s.doc, s.page, kind, s.selection, region, selectedSliceTransform, selectedSliceId, selectedSliceInfo, sliceGroupOnly, sliceUseBg, sliceBgColor])
+  }, [s.doc, s.page, kind, s.selection, region, selectedSliceTransform, selectedSliceId, selectedSliceInfo, sliceGroupOnly, sliceUseBg, sliceBgColor, showTrimTransparentPixels, trimTransparentPixels])
   const vectorIssues = vectorCheck.issues
   const vectorCheckError = vectorCheck.error
   const vectorPdfBlocked = vectorIssues.length > 0 || vectorCheckError !== null
@@ -546,6 +573,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
   async function generate(saveImmediately = false) {
     const trace = beginEditorAction(editor, CanvasAction.export, ActionSource.menu, 350 + ['png','jpeg','webp','avif','pdf','pdf-vector','svg','tiff','heic'].indexOf(format))
     try {
+    const trimActive = typeof trimTransparentPixels !== 'undefined' && trimTransparentPixels
     if (kind === 'assets') { trace.result(ActionOutcome.blocked, ActionReason.validation); return }
     if (format === 'pdf-vector' && vectorPdfBlocked) {
       setStatus(vectorCheckError
@@ -584,6 +612,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
       sliceUseBg,
       sliceBgColor: normalizeMatteHex(sliceBgColor),
       selectedSliceId,
+      trimTransparentPixels: trimActive,
       figmaTarget,
       pngDepth,
       exportArtboards: separateArtboardsActive,
@@ -665,10 +694,10 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
           ...(kind === 'page' ? { pageId: committed.page } : {}),
           label,
         }
-        const { bytes, omittedPresetFormats, fidelityNotes } = await exportFigInWorker(exportDoc, controller.signal, kind === 'page' ? committed.page : undefined)
+        const { bytes, omittedPresetFormats, fidelityNotes, affectedLayers } = await exportFigInWorker(exportDoc, controller.signal, kind === 'page' ? committed.page : undefined)
         if(controller.signal.aborted||request.current!==controller)return
         if (fidelityNotes?.length) {
-          const approved = await figReview.approve(fidelityNotes, controller.signal)
+          const approved = await figReview.approve(fidelityNotes, controller.signal, affectedLayers)
           if (controller.signal.aborted || request.current !== controller) return
           if (!approved) {
             setStatus(tx('已取消导出', 'Export cancelled'))
@@ -781,6 +810,9 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                 format,
                 figmaMode: uiMode === 'figma',
               })
+      if (trimActive && (target.kind === 'selection' || target.kind === 'slice')) {
+        target = { ...target, trimTransparentPixels: true }
+      }
       if (kind === 'slice' && Object.values(region).some((value) => !value.trim()))
         throw new Error(tx('请填写完整的切片坐标和尺寸', 'Enter the full slice position and size.'))
       if (kind === 'page' && !padding.trim()) throw new Error(tx('请填写页面留白', 'Enter the page padding.'))
@@ -1042,10 +1074,10 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
       const { filename, exportImage } = await import('./export')
       const workers = await import('./import-file-worker')
       if (prompt.kind === 'fig') {
-        const { bytes, discardedFeatures, fidelityNotes, omittedPresetFormats } = await workers.exportFigRelaxedInWorker(prompt.document, controller.signal, prompt.pageId)
+        const { bytes, discardedFeatures, fidelityNotes, omittedPresetFormats, affectedLayers } = await workers.exportFigRelaxedInWorker(prompt.document, controller.signal, prompt.pageId)
         if (!current()) return
         setRefusalChoice(null)
-        const approved = await figReview.approve([...discardedFeatures, ...(fidelityNotes ?? [])], controller.signal)
+        const approved = await figReview.approve([...discardedFeatures, ...(fidelityNotes ?? [])], controller.signal, affectedLayers)
         if (!current()) return
         if (!approved) { setStatus(tx('已取消导出', 'Export cancelled')); return }
         const saved = await saveSingleExport(filename(prompt.label) + '.fig',
@@ -1237,10 +1269,11 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
         })
       }
     }
-    return target && transparentBackground && format !== 'jpeg'
+    const withTransparency = target && transparentBackground && format !== 'jpeg'
       ? { ...target, transparentBackground: true }
       : target
-  }, [kind, separateArtboardsActive, checkedArtboards, padding, region, s.doc, s.selection, uiMode, selectedSliceTransform, selectedSliceId, selectedSliceInfo, sliceGroupOnly, sliceUseBg, sliceBgColor, transparentBackground, format])
+    return withTransparency ? withExportTrim(withTransparency) : null
+  }, [kind, separateArtboardsActive, checkedArtboards, padding, region, s.doc, s.selection, uiMode, selectedSliceTransform, selectedSliceId, selectedSliceInfo, sliceGroupOnly, sliceUseBg, sliceBgColor, transparentBackground, format, showTrimTransparentPixels, trimTransparentPixels])
   const previewColorOutput = useMemo(
     () => ({ space: gamut, toneMap: 'clip' as const }),
     [gamut],
@@ -1312,6 +1345,16 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
       return { srcDoc: null, width: 0, height: 0, error: error instanceof Error ? error.message : String(error) }
     }
   }, [htmlPreviewOpen, htmlPreviewKey])
+  const interactivePreview = useMemo(() => {
+    if (!interactivePreviewOpen) return null
+    try {
+      const options = htmlScopeOptions()
+      const code = exportDesignCode(s.doc, { maxNodes: resourceLimits().maxHtmlExportNodes, ...options })
+      return { source: codePreviewSourceFromDesignCode(code), name: htmlZipBaseName(options), error: null as string | null }
+    } catch (error) {
+      return { source: null, name: '', error: error instanceof Error ? error.message : String(error) }
+    }
+  }, [interactivePreviewOpen, htmlPreviewKey])
   return (
     <>
     {pickCanvas && <ExportRegionPicker editor={editor} canvas={pickCanvas} english={locale==='en'} onCancel={stopPicking} onPick={box=>{
@@ -1837,6 +1880,34 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                   <span>{tx('透明背景（导出时隐藏页面/画框底色，缩略图以棋盘格显示透明区域）', 'Transparent background (omit page/frame fill; checkerboard previews alpha)')}</span>
                 </label>
               )}
+              {showTrimTransparentPixels && (
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, marginTop: 8, fontSize: 12 }}>
+                  <input
+                    type="checkbox"
+                    aria-label={tx('修剪透明像素', 'Trim transparent pixels')}
+                    aria-checked={trimTransparentMixed ? 'mixed' : trimTransparentPixels}
+                    ref={input => { if (input) input.indeterminate = trimTransparentMixed }}
+                    checked={trimTransparentPixels}
+                    disabled={busy}
+                    onChange={event => {
+                      const trim = event.currentTarget.checked
+                      if (!commitPendingEdits(editor)) return
+                      const targets = kind === 'selection'
+                        ? s.selection.filter(id => !!s.doc.nodes[id])
+                        : selectedSliceId && s.doc.nodes[selectedSliceId] ? [selectedSliceId] : []
+                      if (targets.length) {
+                        editor.updateProperties(targets, (target, doc) => {
+                          setSketchExportTrim(doc, target, trim)
+                        }, '修剪透明像素')
+                      } else if (kind === 'slice') {
+                        setCustomSliceTrim(trim)
+                      }
+                      release(); setAssets([]); setStatus('')
+                    }}
+                  />
+                  <span>{tx('修剪透明像素', 'Trim transparent pixels')}</span>
+                </label>
+              )}
               {format === 'pdf-vector' && s.doc.colorManagement?.compositingSpace === 'display-p3' && gamut !== 'display-p3' && (
                 <p className="dialog-status-note" role="note">{tx('文档使用 Display P3 合成；矢量 PDF 需选择 Display P3（或改用精确位图 PDF）。', 'This document uses Display P3 compositing; vector PDF requires Display P3 (or use exact bitmap PDF).')}</p>
               )}
@@ -2047,6 +2118,15 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
               >
                 {htmlPreviewOpen ? tx('收起 HTML 预览', 'Hide HTML preview') : tx('预览 HTML', 'Preview HTML')}
               </button>
+              <button
+                type="button"
+                className="dialog-btn"
+                aria-expanded={interactivePreviewOpen}
+                data-testid="export-interactive-preview-toggle"
+                onClick={() => setInteractivePreviewOpen(open => !open)}
+              >
+                {interactivePreviewOpen ? tx('收起点选即改', 'Hide Point and edit') : tx('点选即改', 'Point and edit')}
+              </button>
             </div>
             <p className="dialog-status-note html-preview-note" style={{ marginTop: 6 }}>
               {locale === 'en' ? APPROXIMATE_HTML_NOTICE_EN : APPROXIMATE_HTML_NOTICE_ZH}
@@ -2060,6 +2140,20 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                 srcDoc={htmlPreview.srcDoc}
                 width={htmlPreview.width}
                 height={htmlPreview.height}
+              />
+            )}
+            {interactivePreview?.error && (
+              <p className="dialog-status-note" role="alert" style={{ marginTop: 6 }}>{interactivePreview.error}</p>
+            )}
+            {interactivePreview?.source && (
+              <InteractiveCodePreview
+                key={htmlPreviewKey}
+                editor={editor}
+                initialSource={interactivePreview.source}
+                initialName={interactivePreview.name}
+                locale={locale}
+                embedded
+                onClose={() => setInteractivePreviewOpen(false)}
               />
             )}
           </fieldset>}

@@ -5,10 +5,11 @@ import { imageNaturalSize, imagePixelMatrix, imageUvTransform } from './image-cr
 import { embeddedRasterUri } from './raster-assets'
 import { isEffectivelyLocked } from './layer-lock'
 import { interfacePreference } from './interface-preference'
-import { container, type DesignNode, type Paint } from './model'
+import { container, type DesignDocument, type DesignNode, type Paint } from './model'
 import { commitPendingEdits } from './pending-edits'
 import { adler32, crc32 } from './shared/checksums'
 import { convertEncoded, parseCssColorEntry, parsePickerColor } from './color-field'
+import { readSketchNodeBinding } from './sketch-node-bindings'
 
 export const MAX_BITMAP_EDIT_PIXELS = 16_777_216 // 16 MP hard bound
 
@@ -29,6 +30,17 @@ export function isBitmapLayer(layer: DesignNode | undefined): boolean {
   return !!primaryImageFill(layer)
 }
 
+function layoutlessInstanceOriginalSize(doc: DesignDocument, layer: DesignNode | undefined): { width: number; height: number } | undefined {
+  if (!layer?.instance) return undefined
+  const source = doc.nodes[layer.instance.componentId]
+  if (!source) return undefined
+  if (layer.layout && layer.layout.mode !== 'none') return undefined
+  if (source.layout && source.layout.mode !== 'none') return undefined
+  if (readSketchNodeBinding(doc, source, 'sketchSmartLayout') !== undefined ||
+      readSketchNodeBinding(doc, source, 'sketchInferredGroupLayout') !== undefined) return undefined
+  return { width: source.width, height: source.height }
+}
+
 export function canResizeBitmapToOriginalSize(editor: Editor): boolean {
   if (editor.state.busy || editor.interactionActive) return false
   const ids = editor.topSelection()
@@ -37,7 +49,8 @@ export function canResizeBitmapToOriginalSize(editor: Editor): boolean {
   const parents = editor.parentMap(doc)
   return ids.some(id => {
     const layer = doc.nodes[id]
-    return !!layer && !isEffectivelyLocked(doc, id, parents) && !layer.instanceOrigin && !!primaryImageFill(layer)
+    return !!layer && !isEffectivelyLocked(doc, id, parents) && !layer.instanceOrigin &&
+      (!!primaryImageFill(layer) || !!layoutlessInstanceOriginalSize(doc, layer))
   })
 }
 
@@ -163,16 +176,22 @@ export async function resizeSelectionToOriginalSize(
   const parents = editor.parentMap(before)
   const targetIds = (options.ids ?? editor.topSelection()).filter(id => {
     const layer = before.nodes[id]
-    return !!layer && !isEffectivelyLocked(before, id, parents) && !layer.instanceOrigin && !!primaryImageFill(layer)
+    return !!layer && !isEffectivelyLocked(before, id, parents) && !layer.instanceOrigin &&
+      (!!primaryImageFill(layer) || !!layoutlessInstanceOriginalSize(before, layer))
   })
   if (!targetIds.length) return false
 
   const resolver = options.resolveSize ?? decodeImageNaturalSize
-  const resolved = new Map<string, { width: number; height: number; paintId: string }>()
+  const resolved = new Map<string, { width: number; height: number; paintId?: string }>()
   for (const id of targetIds) {
     const layer = before.nodes[id]
     const fill = primaryImageFill(layer)
-    if (!fill?.image) continue
+    if (!fill?.image) {
+      const original = layoutlessInstanceOriginalSize(before, layer)
+      if (!original || !(original.width > 0) || !(original.height > 0)) continue
+      resolved.set(id, { width: original.width, height: original.height })
+      continue
+    }
     const sourceUri = embeddedRasterUri(before, fill.image)
     if (!sourceUri) throw new Error('缺少文档内嵌图片')
     const size = await resolver(sourceUri)
@@ -214,11 +233,18 @@ export async function resizeSelectionToOriginalSize(
         }
         layer.width = spec.width
         layer.height = spec.height
-        const fill = layer.fills.find(item => item.id === spec.paintId && item.kind === 'image')
-        if (fill) {
-          delete fill.transform
-          delete fill.tile
-          fill.fit = 'cover'
+        if (spec.paintId) {
+          const fill = layer.fills.find(item => item.id === spec.paintId && item.kind === 'image')
+          if (fill) {
+            delete fill.transform
+            delete fill.tile
+            fill.fit = 'cover'
+          }
+        } else if (layer.instance?.overrides?.$root) {
+          const root = layer.instance.overrides.$root
+          delete root.width
+          delete root.height
+          if (!Object.keys(root).length) delete layer.instance.overrides.$root
         }
       }
     },

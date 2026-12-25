@@ -211,10 +211,17 @@ async fn nested_alpha_and_shape_mask_fades_match_on_metal() {
         .render(&engine.compile_gpu(&options).unwrap())
         .unwrap()
         .rgba;
-    assert!(rendered[3] >= 250, "shape underpaint");
+    // #5887: uniform layer opacity (0.6) multiplies the progressive Fade ramp
+    // once across the completed mask interval, matching CPU bit-for-bit.
     assert!(
-        rendered[(24 * 48 + 24) * 4 + 3].abs_diff(125) <= 2,
-        "mask applied once"
+        rendered[3].abs_diff(153) <= 2,
+        "shape underpaint with 0.6 uniform opacity: got {}",
+        rendered[3]
+    );
+    assert!(
+        rendered[(24 * 48 + 24) * 4 + 3].abs_diff(76) <= 2,
+        "mask applied once with 0.6 uniform opacity: got {}",
+        rendered[(24 * 48 + 24) * 4 + 3]
     );
     assert_eq!(rendered, expected);
 

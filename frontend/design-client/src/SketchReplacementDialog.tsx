@@ -2,36 +2,17 @@ import { replaceSketchSelection, sketchReplacementCandidates, type ReplaceSelect
 import type { Editor } from './engine'
 import { interfacePreference, useInterfacePreferences } from './interface-preference'
 import { commitPendingEdits } from './pending-edits'
-import { interactivePath } from './selection-hierarchy'
 import { applySketchLayerStyle } from './sketch-layer-style'
-import { sketchComponentEntries } from './sketch-variants'
-import { assetDescription } from './sketch-assets'
-import { SketchAssetPicker } from './SketchAssetPicker'
-import { sketchLibraryDisabled, sketchLibraryName } from './sketch-library-external'
-
-export type SketchReplacementTarget = {
-  id: string
-  kind: 'symbol' | 'text' | 'paint'
-  source: string
-  page: string
-  generation: number
-}
-
-export function sketchReplacementTarget(editor: Editor): SketchReplacementTarget | undefined {
-  const { doc, page, selection } = editor.state
-  if (selection.length !== 1) return
-  const id = selection[0], node = doc.nodes[id]
-  if (!node || !interactivePath(doc, page, id, false, editor.parentMap()).length) return
-  const selectionOwner = { id, page, generation: editor.sessionGeneration }
-  if (node.instance) return { ...selectionOwner, kind: 'symbol', source: node.instance.componentId }
-  if (node.instanceOrigin || node.kind === 'frame') return
-  const text = node.styleRefs?.textStyle
-  if (node.kind === 'text' && text && doc.designSystem?.styles[text]?.kind === 'text')
-    return { ...selectionOwner, kind: 'text', source: text }
-  const paint = node.styleRefs?.fills
-  if (paint && doc.designSystem?.styles[paint]?.kind === 'paint')
-    return { ...selectionOwner, kind: 'paint', source: paint }
-}
+import { sketchReplacementTarget, type SketchReplacementTarget } from './sketch-replacement-target'
+export { sketchReplacementTarget, type SketchReplacementTarget }
+import { sketchAssetVariants, sketchComponentEntries } from './sketch-variants'
+import { assetDescription, directory } from './sketch-assets'
+import { SketchAssetPicker, type SketchAssetPickerGuidance } from './SketchAssetPicker'
+import { SketchAssetPreview } from './SketchAssetPreview'
+import { allSketchLibraries, sketchAssetOwner, sketchLibraryDisabledForDocument } from './sketch-library-external'
+import { sketchLibraryRegistryRevision, subscribeSketchLibraryRegistry } from './sketch-library-registry'
+import { requestSettingsSection } from './settings-section'
+import { useState, useSyncExternalStore } from 'react'
 
 const headings = {
   symbol: ['替换组件', 'Replace Component'],
@@ -39,35 +20,76 @@ const headings = {
   paint: ['替换图层样式', 'Replace Layer Style'],
 } as const
 
+function replacementCategory(kind: SketchReplacementTarget['kind']) {
+  return kind === 'symbol' ? 'symbols' as const : kind === 'paint' ? 'layer' as const : 'text' as const
+}
+
+function previewCategory(kind: SketchReplacementTarget['kind']) {
+  return kind === 'symbol' ? 'symbols' as const : kind === 'paint' ? 'layer' as const : 'text' as const
+}
+
 export function SketchReplacementDialog({ editor, target, onClose }: {
   editor: Editor
   target: SketchReplacementTarget
   onClose: () => void
 }) {
-  const { locale } = useInterfacePreferences()
+  const { locale, sketchPreserveInstanceSize } = useInterfacePreferences()
+  useSyncExternalStore(subscribeSketchLibraryRegistry, sketchLibraryRegistryRevision, () => 0)
   const en = locale === 'en'
   const title = headings[target.kind][en ? 1 : 0]
   const { doc } = editor.state
-  const ownerOf = (id: string, kind: SketchReplacementTarget['kind']) => {
-    const installedStyles = doc.designSystem?.sketchContainers?.sketchInstalledStyles as Record<string, string> | undefined
-    for (const [libId, library] of Object.entries(doc.designSystem?.libraries ?? {})) {
-      if (kind === 'symbol') {
-        if (library.componentIds.includes(id) || Object.values(library.nodeMap).includes(id)) return libId
-      } else if (id.startsWith(`${libId}/`) || installedStyles?.[id] === libId) return libId
+  const [allowDisabled, setAllowDisabled] = useState(false)
+  const [hideNested, setHideNested] = useState(false)
+  const category = replacementCategory(target.kind)
+  const parents = editor.parentMap()
+  let nested = !!doc.nodes[target.id]?.instanceOrigin
+  if (!nested && target.kind === 'symbol') {
+    let current = parents.get(target.id)
+    for (let depth = 0; current && depth < 128; depth++) {
+      const parent = doc.nodes[current]
+      if (!parent) break
+      if (parent.instance || parent.instanceOrigin) {
+        nested = true
+        break
+      }
+      current = parents.get(current)
     }
-    const slash = id.indexOf('/')
-    if (slash > 0 && /^[0-9a-f-]{36}$/i.test(id.slice(0, slash))) return id.slice(0, slash)
-    return undefined
   }
-  const visible = (id: string, kind: SketchReplacementTarget['kind']) => {
-    const owner = ownerOf(id, kind)
-    return !owner || !sketchLibraryDisabled(owner)
-  }
-  const candidates = target.kind === 'symbol'
-    ? sketchComponentEntries(doc, target.source).filter(item => visible(item.id, 'symbol'))
-      .map(item => ({ ...item, source: sketchLibraryName(doc, ownerOf(item.id, 'symbol') ?? '') || undefined }))
-    : Object.entries(doc.designSystem?.styles || {}).filter(([id, style]) => style.kind === target.kind && visible(id, target.kind))
-      .map(([id, { name }]) => ({ id, name, source: sketchLibraryName(doc, ownerOf(id, target.kind) ?? '') || undefined }))
+  const ownerOf = (id: string, kind: SketchReplacementTarget['kind']) =>
+    sketchAssetOwner(doc, replacementCategory(kind), id)
+  const raw = target.kind === 'symbol'
+    ? sketchComponentEntries(doc, target.source)
+    : Object.entries(doc.designSystem?.styles || {}).filter(([, style]) => style.kind === target.kind)
+        .map(([id, { name }]) => ({ id, name }))
+  const targetOwner = ownerOf(target.source, target.kind)
+  const targetOwnerId = targetOwner?.id.toLowerCase()
+  const targetLibraryKnown = !targetOwnerId || allSketchLibraries(doc).some(lib => lib.id.toLowerCase() === targetOwnerId)
+  const targetMissing = target.kind === 'symbol'
+    ? !doc.nodes[target.source]?.component || !targetLibraryKnown
+    : !doc.designSystem?.styles[target.source] || !targetLibraryKnown
+  const targetDisabled = !!targetOwner && sketchLibraryDisabledForDocument(doc, targetOwner.id)
+  const resolved = raw.flatMap(item => {
+    if (item.id === target.source) return []
+    const owner = ownerOf(item.id, target.kind)
+    const disabled = !!owner && sketchLibraryDisabledForDocument(doc, owner.id)
+    return [{ ...item, owner, disabled }]
+  })
+  const hiddenDisabled = resolved.some(item => item.disabled)
+  const candidates = resolved.flatMap(item => {
+    if (item.disabled && !allowDisabled) return []
+    const variantInfo = target.kind === 'symbol' ? sketchAssetVariants(doc, item.id) : undefined
+    const variantCount = variantInfo && variantInfo.members.length > 1 ? variantInfo.members.length : undefined
+    const sourceName = item.owner?.name
+    return [{
+      id: item.id,
+      name: item.name,
+      source: sourceName && item.disabled ? `${sourceName} · ${en ? 'Disabled' : '已停用'}` : sourceName,
+      keywords: `${assetDescription(doc, target.kind === 'symbol' ? 'symbols' : target.kind === 'paint' ? 'layer' : 'text', item.id)} ${item.name}`,
+      group: [sourceName ?? '', directory(item.name)].filter(Boolean).join('/'),
+      ...(variantCount ? { variantCount } : {}),
+      preview: <SketchAssetPreview doc={doc} item={{ id: item.id, name: item.name }} category={previewCategory(target.kind)} icon={<span aria-hidden="true" />} />,
+    }]
+  })
   const ownsTarget = () => {
     if (editor.state.busy || editor.interactionActive) return false
     const current = sketchReplacementTarget(editor)
@@ -78,7 +100,7 @@ export function SketchReplacementDialog({ editor, target, onClose }: {
     if (!ownsTarget() || !commitPendingEdits(editor) || !ownsTarget())
       return en ? 'The selection changed. Reopen the replacement list.' : '所选图层已变化，请重新打开替换列表。'
     const result = target.kind === 'symbol'
-      ? editor.swapInstance(target.id, id,interfacePreference.getSnapshot().sketchPreserveInstanceSize)
+      ? editor.swapInstance(target.id, id, interfacePreference.getSnapshot().sketchPreserveInstanceSize)
       : editor.change('应用共享样式', draft => {
           const style = draft.designSystem?.styles[id], node = draft.nodes[target.id]
           if (!style || style.kind !== target.kind) throw new Error(en ? 'The style is unavailable.' : '此样式已不可用。')
@@ -88,27 +110,86 @@ export function SketchReplacementDialog({ editor, target, onClose }: {
     if (result.status !== 'committed' && result.status !== 'unchanged')
       return result.status === 'rejected' ? result.message : en ? 'Finish the current edit and try again.' : '请先完成当前编辑。'
   }
-
+  const showGuidance = !allowDisabled && (targetDisabled || targetMissing || hiddenDisabled)
+  const guidance: SketchAssetPickerGuidance | undefined = showGuidance ? {
+    kind: targetMissing && !targetDisabled ? 'missing' : 'disabled',
+    message: targetOwner && (targetDisabled || targetMissing)
+      ? (targetMissing
+          ? (en ? `The source library “${targetOwner.name}” is missing.` : `来源组件库“${targetOwner.name}”缺失。`)
+          : (en ? `The source library “${targetOwner.name}” is disabled for this document.` : `来源组件库“${targetOwner.name}”已在此文档中停用。`))
+      : (en ? 'Some replacements are hidden because their library is disabled or missing.' : '部分替换项已隐藏，因为其组件库已停用或缺失。'),
+    allowLabel: en ? 'Replace anyway' : '仍然替换',
+    settingsLabel: en ? 'Open settings' : '打开设置',
+    onAllow: () => setAllowDisabled(true),
+    onOpenSettings: () => { requestSettingsSection('libraries'); onClose() },
+  } : undefined
   return <SketchAssetPicker title={title} searchLabel={en ? 'Search replacements' : '搜索替换项'}
     emptyLabel={en ? 'No replacements found' : '没有匹配的替换项'} confirmLabel={en ? 'Replace' : '替换'}
-    candidates={candidates.filter(({ id }) => id !== target.source).map(item=>({...item,
-      keywords:assetDescription(doc, target.kind==='symbol'?'symbols':target.kind==='paint'?'layer':'text', item.id),
-    }))} onChoose={replace} onClose={onClose} />
+    doc={doc} category={category}
+    commandBarScope="components"
+    candidates={candidates} onChoose={replace} onClose={onClose}
+    guidance={guidance}
+    preserveSize={sketchPreserveInstanceSize}
+    onPreserveSizeChange={target.kind === 'symbol' && !nested
+      ? next => interfacePreference.set({ sketchPreserveInstanceSize: next })
+      : undefined}
+    hideNested={hideNested}
+    onHideNestedChange={nested ? setHideNested : undefined}
+  />
 }
 
 /** Explicit Layer/context menu actions also accept unlinked regular layers.
  * The contextual Option-Command-R path above remains unchanged. */
-export function SketchSelectionReplacementDialog({editor,target,onClose}:{
-  editor:Editor;target:ReplaceSelection;onClose:()=>void
+export function SketchSelectionReplacementDialog({ editor, target, onClose }: {
+  editor: Editor
+  target: ReplaceSelection
+  onClose: () => void
 }) {
-  const en=useInterfacePreferences().locale==='en'
-  const title=target.kind==='paint' ? (en?'Replace Layer Style':'替换图层样式')
-    : target.kind==='text' ? (en?'Replace Text Style':'替换文字样式')
-    : (en?'Replace with Component':'替换为组件')
+  const { locale, sketchPreserveInstanceSize } = useInterfacePreferences()
+  useSyncExternalStore(subscribeSketchLibraryRegistry, sketchLibraryRegistryRevision, () => 0)
+  const en = locale === 'en'
+  const [allowDisabled, setAllowDisabled] = useState(false)
+  const category = target.kind === 'component' ? 'symbols' : target.kind === 'paint' ? 'layer' : 'text'
+  const title = target.kind === 'paint' ? (en ? 'Replace Layer Style' : '替换图层样式')
+    : target.kind === 'text' ? (en ? 'Replace Text Style' : '替换文字样式')
+    : (en ? 'Replace with Component' : '替换为组件')
+  const raw = sketchReplacementCandidates(target)
+  const resolved = raw.map(item => {
+    const owner = sketchAssetOwner(target.base, category, item.id)
+    const disabled = !!owner && sketchLibraryDisabledForDocument(target.base, owner.id)
+    return { ...item, owner, disabled }
+  })
+  const hiddenDisabled = resolved.some(item => item.disabled)
+  const candidates = resolved.flatMap(item => {
+    if (item.disabled && !allowDisabled) return []
+    const variantInfo = target.kind === 'component' ? sketchAssetVariants(target.base, item.id) : undefined
+    const variantCount = variantInfo && variantInfo.members.length > 1 ? variantInfo.members.length : undefined
+    const sourceName = item.owner?.name
+    return [{
+      id: item.id,
+      name: item.name,
+      source: sourceName && item.disabled ? `${sourceName} · ${en ? 'Disabled' : '已停用'}` : sourceName,
+      keywords: assetDescription(target.base, category, item.id),
+      group: [sourceName ?? '', directory(item.name)].filter(Boolean).join('/'),
+      ...(variantCount ? { variantCount } : {}),
+      preview: <SketchAssetPreview doc={target.base} item={{ id: item.id, name: item.name }} category={category} icon={<span aria-hidden="true" />} />,
+    }]
+  })
+  const guidance: SketchAssetPickerGuidance | undefined = hiddenDisabled && !allowDisabled ? {
+    kind: 'disabled',
+    message: en ? 'Some replacements are hidden because their library is disabled or missing.' : '部分替换项已隐藏，因为其组件库已停用或缺失。',
+    allowLabel: en ? 'Replace anyway' : '仍然替换',
+    settingsLabel: en ? 'Open settings' : '打开设置',
+    onAllow: () => setAllowDisabled(true),
+    onOpenSettings: () => { requestSettingsSection('libraries'); onClose() },
+  } : undefined
   return <SketchAssetPicker title={title} searchLabel={en?'Search replacements':'搜索替换项'}
     emptyLabel={en?'No replacements found':'没有匹配的替换项'} confirmLabel={en?'Replace':'替换'}
-    candidates={sketchReplacementCandidates(target).map(item=>({...item,
-      keywords:assetDescription(target.base,target.kind==='paint'?'layer':target.kind==='text'?'text':'symbols',item.id),
-    }))}
+    doc={target.base} category={category}
+    commandBarScope="components"
+    candidates={candidates}
+    guidance={guidance}
+    preserveSize={sketchPreserveInstanceSize}
+    onPreserveSizeChange={target.kind === 'component' ? next => interfacePreference.set({ sketchPreserveInstanceSize: next }) : undefined}
     onChoose={id=>replaceSketchSelection(editor,target,id)} onClose={onClose}/>
 }
