@@ -97,6 +97,8 @@ export function SketchAssetPicker({
   const en = locale === 'en'
   const platform = shortcutPlatform()
   const dialog = useRef<HTMLElement>(null), search = useRef<HTMLInputElement>(null)
+  const listRef = useRef<HTMLUListElement>(null)
+  const optionRefs = useRef(new Map<string, HTMLButtonElement>())
   const [query, setQuery] = useState(''), [chosen, setChosen] = useState(''), [error, setError] = useState('')
   const [inspected, setInspected] = useState('')
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
@@ -124,27 +126,11 @@ export function SketchAssetPicker({
   })
   const matching = scoped.filter(({ name, keywords, source, group }) =>
     (name + ' ' + (keywords ?? '') + ' ' + (source ?? '') + ' ' + (group ?? '')).toLocaleLowerCase().includes(searchNeedle))
-  const matchingIndex = new Map(matching.map((candidate, index) => [candidate.id, index]))
-  const choice = matching.find(({ id }) => id === chosen) ?? (matching.length === 1 ? matching[0] : undefined)
-  const previewChoice = matching.find(({ id }) => id === inspected) ?? choice ?? matching[0]
-  const assetPreview = (candidate: SketchAssetPickerCandidate, large = false): ReactNode => {
-    if (candidate.preview) return candidate.preview
-    if (!doc || !category) return undefined
-    return <SketchAssetPreview doc={doc} item={{ id: candidate.id, name: candidate.name, ...(candidate.color ? { color: candidate.color } : {}) }}
-      category={category} icon={<SketchCategoryGlyph category={category} size={large ? 36 : 16} />} />
-  }
-  const largePreview = previewChoice ? assetPreview(previewChoice, true) : undefined
-  const choose = (id = choice?.id) => {
-    if (!id) return
-    const failure = onChoose(id)
-    if (failure) setError(String(failure))
-    else if (closeOnChoose) onClose()
-  }
   const groups = new Map<string, GroupNode>()
   const rootEntries: number[] = []
   const rootChildren: string[] = []
-  for (const candidate of matching) {
-    const index = matchingIndex.get(candidate.id) ?? 0
+  for (let index = 0; index < matching.length; index++) {
+    const candidate = matching[index]
     const full = candidateGroup(candidate)
     const relative = groupFilter && full === groupFilter ? '' : groupFilter ? full.slice(groupFilter.length + 1) : full
     const parts = relative.split('/').filter(Boolean)
@@ -166,6 +152,47 @@ export function SketchAssetPicker({
     }
     groups.get(parent)?.entries.push(index)
   }
+  const visibleOptions: SketchAssetPickerCandidate[] = []
+  const collectVisibleGroup = (path: string) => {
+    const node = groups.get(path)
+    if (!node || collapsed.has(path)) return
+    for (const index of node.entries) {
+      const candidate = matching[index]
+      if (candidate) visibleOptions.push(candidate)
+    }
+    for (const child of node.children) collectVisibleGroup(child)
+  }
+  for (const index of rootEntries) {
+    const candidate = matching[index]
+    if (candidate) visibleOptions.push(candidate)
+  }
+  for (const path of rootChildren) collectVisibleGroup(path)
+  const selectableOptions = visibleOptions.filter(candidate => !candidate.disabled)
+  const canConfirmHideOnly = !!onHideNestedChange && !!hideNested
+  const choice = selectableOptions.find(({ id }) => id === chosen) ??
+    (!canConfirmHideOnly && matching.length === 1 && selectableOptions.length === 1 ? selectableOptions[0] : undefined)
+  const previewChoice = visibleOptions.find(({ id }) => id === inspected) ?? choice ?? visibleOptions[0] ?? matching[0]
+  const assetPreview = (candidate: SketchAssetPickerCandidate, large = false): ReactNode => {
+    if (candidate.preview) return candidate.preview
+    if (!doc || !category) return undefined
+    return <SketchAssetPreview doc={doc} item={{ id: candidate.id, name: candidate.name, ...(candidate.color ? { color: candidate.color } : {}) }}
+      category={category} icon={<SketchCategoryGlyph category={category} size={large ? 36 : 16} />} />
+  }
+  const largePreview = previewChoice ? assetPreview(previewChoice, true) : undefined
+  const choose = (id = choice?.id) => {
+    if (id) {
+      const candidate = selectableOptions.find(item => item.id === id)
+      if (!candidate || candidate.disabled) return
+      const failure = onChoose(candidate.id)
+      if (failure) setError(String(failure))
+      else if (closeOnChoose) onClose()
+      return
+    }
+    if (!canConfirmHideOnly) return
+    const failure = onChoose('')
+    if (failure) setError(String(failure))
+    else if (closeOnChoose) onClose()
+  }
   const libraries = [...new Set(candidates.flatMap(candidate => candidate.source ? [candidate.source] : []))]
   const allGroupPaths = new Set<string>()
   for (const candidate of candidates) {
@@ -177,19 +204,31 @@ export function SketchAssetPicker({
       allGroupPaths.add(path)
     }
   }
-  const visibleOptions = matching
-  const selectedIndex = choice ? matching.findIndex(candidate => candidate.id === choice.id) : -1
+  const selectedIndex = choice ? selectableOptions.findIndex(candidate => candidate.id === choice.id) : -1
   const moveChoice = (delta: 1 | -1 | 'first' | 'last') => {
-    if (!visibleOptions.length) return
+    if (!selectableOptions.length) return
     let next = selectedIndex
     if (delta === 'first') next = 0
-    else if (delta === 'last') next = visibleOptions.length - 1
-    else if (next < 0) next = delta > 0 ? 0 : visibleOptions.length - 1
-    else next = (next + delta + visibleOptions.length) % visibleOptions.length
-    const target = visibleOptions[next]
+    else if (delta === 'last') next = selectableOptions.length - 1
+    else if (next < 0) next = delta > 0 ? 0 : selectableOptions.length - 1
+    else next = (next + delta + selectableOptions.length) % selectableOptions.length
+    const target = selectableOptions[next]
     if (!target) return
     setChosen(target.id)
+    setInspected('')
     setError('')
+    const targetElement = optionRefs.current.get(target.id)
+    targetElement?.scrollIntoView?.({ block: 'nearest' })
+    if (listRef.current && document.activeElement && listRef.current.contains(document.activeElement)) {
+      targetElement?.focus()
+    }
+  }
+  const handleNavigationKeyDown = (event: React.KeyboardEvent<HTMLElement>) => {
+    if (filterOpen || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return
+    if (event.key === 'ArrowDown') { event.preventDefault(); moveChoice(1) }
+    else if (event.key === 'ArrowUp') { event.preventDefault(); moveChoice(-1) }
+    else if (event.key === 'Home') { event.preventDefault(); moveChoice('first') }
+    else if (event.key === 'End') { event.preventDefault(); moveChoice('last') }
   }
   const toggleFilter = () => setFilterOpen(open => !open)
   const clearFilters = () => {
@@ -265,6 +304,10 @@ export function SketchAssetPicker({
     return (
       <li key={id} role="presentation">
         <button
+          ref={element => {
+            if (element) optionRefs.current.set(id, element)
+            else optionRefs.current.delete(id)
+          }}
           type="button"
           role="option"
           data-value={id}
@@ -273,8 +316,14 @@ export function SketchAssetPicker({
           className="sketch-asset-picker-option"
           onMouseEnter={() => setInspected(id)}
           onFocus={() => setInspected(id)}
-          onClick={() => { setChosen(id); setInspected(id); setError('') }}
-          onDoubleClick={() => { setChosen(id); setInspected(id); choose(id) }}
+          onClick={() => {
+            if (candidate.disabled) return
+            setChosen(id); setInspected(id); setError('')
+          }}
+          onDoubleClick={() => {
+            if (candidate.disabled) return
+            setChosen(id); setInspected(id); choose(id)
+          }}
         >
           {preview && <span className="sketch-asset-picker-preview">{preview}</span>}
           <span className="sketch-asset-picker-text">
@@ -360,13 +409,7 @@ export function SketchAssetPicker({
           <div className="sketch-asset-picker-search-row">
             <input ref={search} type="search" aria-label={searchLabel} placeholder={searchLabel}
               value={query} onChange={event => { setQuery(event.target.value); setChosen(''); setInspected(''); setError('') }}
-              onKeyDown={event => {
-                if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return
-                if (event.key === 'ArrowDown') { event.preventDefault(); moveChoice(1) }
-                else if (event.key === 'ArrowUp') { event.preventDefault(); moveChoice(-1) }
-                else if (event.key === 'Home') { event.preventDefault(); moveChoice('first') }
-                else if (event.key === 'End') { event.preventDefault(); moveChoice('last') }
-              }} />
+              onKeyDown={handleNavigationKeyDown} />
             <button type="button" className="sketch-asset-picker-command" data-testid="sketch-asset-picker-command-bar"
               aria-label={en ? 'Open in Command Bar' : '在命令栏中打开'}
               title={`${en ? 'Open in Command Bar' : '在命令栏中打开'} (${formatShortcutCombo('Mod+K', platform)})`}
@@ -442,7 +485,7 @@ export function SketchAssetPicker({
             </div>
           )}
           {matching.length ? <div className="sketch-asset-picker-body">
-            <ul className="sketch-asset-picker-list" role="listbox" aria-label={title}>
+            <ul ref={listRef} className="sketch-asset-picker-list" role="listbox" aria-label={title} onKeyDown={handleNavigationKeyDown}>
               {rootEntries.map(renderOption)}
               {rootChildren.map(path => renderGroup(path))}
             </ul>
@@ -458,7 +501,7 @@ export function SketchAssetPicker({
           {footerControls}
           <div className="sketch-dialog-actions">
             <button type="button" className="dialog-btn" onClick={onClose}>{en ? 'Cancel' : '取消'}</button>
-            <button type="submit" className="dialog-btn primary" disabled={!choice}>{confirmLabel}</button>
+            <button type="submit" className="dialog-btn primary" disabled={!choice && !canConfirmHideOnly}>{confirmLabel}</button>
           </div>
         </form>
       </section>
