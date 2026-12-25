@@ -5,11 +5,15 @@ import test from 'node:test'
 import {
   PAN_RERENDER_MARGIN_PX,
   PanStableFrames,
+  WHEEL_ZOOM_RERENDER_RATIO,
+  cameraGroupTransform,
+  cameraSample,
+  isCameraOnlyFrameChange,
   isPanOnlyFrameChange,
   pannedGroupTransform,
   panSample,
 } from './canvas-camera-free.ts'
-import { EXPERIMENTAL_OPT_IN_FLAGS, PROMOTED_DEFAULT_ON_FLAGS, isOptInFlagEnabled } from './kernel/render-flag-policy.ts'
+import { EXPERIMENTAL_OPT_IN_FLAGS, PROMOTED_DEFAULT_ON_FLAGS, isDefaultOnFlagEnabled } from './kernel/render-flag-policy.ts'
 
 const camera = (x, y, zoom = 4) => ({ x, y, zoom })
 const frame = (overrides = {}) => ({
@@ -114,12 +118,28 @@ test('world groups keep their rendered camera plus the pan; screen groups only t
   assert.equal(pannedGroupTransform('screen', camera(20, -5, 4), 0, 0), 'translate(0 0)')
 })
 
-test('the camera-free shell stays a strict opt-in flag', () => {
-  assert.ok(EXPERIMENTAL_OPT_IN_FLAGS.includes('VITE_DESIGN_CANVAS_CAMERA_FREE'))
-  assert.equal(PROMOTED_DEFAULT_ON_FLAGS.includes('VITE_DESIGN_CANVAS_CAMERA_FREE'), false)
-  for (const bad of [undefined, '', '0', 'true', 'yes', 1, true])
-    assert.equal(isOptInFlagEnabled({ VITE_DESIGN_CANVAS_CAMERA_FREE: bad }, 'VITE_DESIGN_CANVAS_CAMERA_FREE'), false)
-  assert.equal(isOptInFlagEnabled({ VITE_DESIGN_CANVAS_CAMERA_FREE: '1' }, 'VITE_DESIGN_CANVAS_CAMERA_FREE'), true)
+test('the camera-free shell is promoted default-ON with explicit "0" kill switch', () => {
+  assert.ok(PROMOTED_DEFAULT_ON_FLAGS.includes('VITE_DESIGN_CANVAS_CAMERA_FREE'))
+  assert.equal(EXPERIMENTAL_OPT_IN_FLAGS.includes('VITE_DESIGN_CANVAS_CAMERA_FREE'), false)
+  for (const on of [undefined, '', '1', 'true', 'yes', 1, true])
+    assert.equal(isDefaultOnFlagEnabled({ VITE_DESIGN_CANVAS_CAMERA_FREE: on }, 'VITE_DESIGN_CANVAS_CAMERA_FREE'), true)
+  assert.equal(isDefaultOnFlagEnabled({ VITE_DESIGN_CANVAS_CAMERA_FREE: '0' }, 'VITE_DESIGN_CANVAS_CAMERA_FREE'), false)
+})
+
+test('continuous wheel-zoom ticks inside ratio budget apply imperatively; discrete jumps render immediately', () => {
+  assert.equal(WHEEL_ZOOM_RERENDER_RATIO, 1.5)
+  const rendered = camera(20, -10, 4)
+  const smallZoom = camera(15, -12, 4.4)
+  const sample = cameraSample(rendered, smallZoom)
+  assert.equal(sample.kind, 'apply')
+  assert.equal(cameraGroupTransform('world', rendered, smallZoom), 'translate(15 -12) scale(4.4)')
+  assert.equal(cameraGroupTransform('screen', rendered, smallZoom), `translate(${15 - 20 * 1.1} ${-12 - -10 * 1.1}) scale(1.1)`)
+  // Discrete 2x zoom jump (4 -> 8) exceeds 1.5x ratio and renders immediately.
+  assert.deepEqual(cameraSample(rendered, camera(40, 0, 8)), { kind: 'render' })
+  // Frame folding honors the same bounded zoom ratio.
+  const base = frame({ view: rendered })
+  assert.equal(isCameraOnlyFrameChange(base, { ...base, view: smallZoom }), true)
+  assert.equal(isCameraOnlyFrameChange(base, { ...base, view: camera(40, 0, 8) }), false)
 })
 
 test('disabling imperative projection publishes the latest pan without another frame', () => {

@@ -136,8 +136,8 @@ import React, { lazy, memo, Suspense, useCallback, useEffect, useImperativeHandl
 import type { Editor, EditorState, Tool, View } from './engine'
 import { offerLocalPngDrop } from './plugins/local-png-drop'
 import { KernelSurface, type PresentedFrame } from './kernel/Surface'
-import { PAN_RERENDER_MARGIN_PX, PanStableFrames, pannedGroupTransform, panSample } from './canvas-camera-free'
-import { isOptInFlagEnabled } from './kernel/render-flag-policy'
+import { PAN_RERENDER_MARGIN_PX, PanStableFrames, cameraGroupTransform, cameraSample } from './canvas-camera-free'
+import { isDefaultOnFlagEnabled, isOptInFlagEnabled } from './kernel/render-flag-policy'
 import { NativeSourceSurface } from './kernel/NativeSourceSurface'
 import type { GpuMoveControl, InteractionProps } from './kernel/interaction-layers'
 import { needsDocumentRotation } from './kernel/interaction-limit'
@@ -229,8 +229,8 @@ import {
 } from './canvas-interaction-kinds'
 export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomControlsTarget, compactChrome = false, startupPreview, loading = false, suppressLoadingPlaceholder = false, fitInitialSession, onOpeningStatus, onCapturePreview, prepareSourceDisplay, nativeSource, openingSource, openingPage, focusedMaterial, onSourceDetail, onSourceViewport, hideNative, parkNative, sourcePageBoxes, onSourcePresented, onNativeSourceStatus, onOpenSourcePoint, pickSourceMaterial, onSelectSourcePoint, onInteractSourcePoint, selectedMaterialBox, blurEffectIndex, blurStopIndex, onSelectBlurStop, onExitBlurEdit, editTextRef, onEditSpecification, onToggleUi, interfaceVisible, inspectorVisible = true, onPreviewFlow, sketchPrototype = false, renderPaused = false, releaseRetainedSource = false, animation }: CanvasProps) {
   const canvasChromeSelector = 'button,input,select,textarea,[contenteditable="true"],.canvas-controls,.canvas-scrollbars,.canvas-overview,.pencil-controls,.rich-text-editor'
-  // Opt-in pans move the stage imperatively. Zoom still publishes through the committed camera.
-  const cameraFreeFlag = isOptInFlagEnabled(import.meta.env, 'VITE_DESIGN_CANVAS_CAMERA_FREE')
+  // Promoted default-on: pans & bounded wheel-zoom ticks move the stage imperatively.
+  const cameraFreeFlag = isDefaultOnFlagEnabled(import.meta.env, 'VITE_DESIGN_CANVAS_CAMERA_FREE')
   // Decided at the end of each render; the subscription selectors read it.
   const cameraFreeActiveRef = useRef(false)
   // Stage groups opt in to the imperative pan only while the flag is on, so the
@@ -446,7 +446,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   // because the legacy shell needs the pan frame. The default path reads the
   // signal itself, unchanged.
   const panStableFrames = useMemo(() => cameraFreeFlag
-    ? new PanStableFrames(presentedSignal, () => cameraFreeActiveRef.current) : null, [cameraFreeFlag, presentedSignal])
+    ? new PanStableFrames(presentedSignal, () => cameraFreeActiveRef.current, true) : null, [cameraFreeFlag, presentedSignal])
   const presentedSource = panStableFrames ?? presentedSignal
   const presented = useSyncExternalStore(presentedSource.subscribe, presentedSource.getSnapshot).frame
   const presentationScopeMatches = presented?.epoch === editor.sessionGeneration &&
@@ -512,25 +512,17 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const stage = useRef<SVGSVGElement>(null)
   const renderedDisplay = useRef(displayView)
   renderedDisplay.current = displayView
-  const appliedPan = useRef({ dx: 0, dy: 0 })
+  const appliedPan = useRef({ dx: 0, dy: 0, ratio: 1 })
   const [, renderForPan] = useState(0)
   const panSettleFrame = useRef<number | null>(null)
   const panSettlePending = useRef(false)
   const panPublications = useRef(0)
   const panSettleArmedAt = useRef(0)
-  const applyStagePan = (dx: number, dy: number) => {
-    appliedPan.current = { dx, dy }
+  const applyStagePan = (shown: View, dx: number, dy: number, ratio: number) => {
+    appliedPan.current = { dx, dy, ratio }
     for (const group of stage.current?.querySelectorAll<SVGGElement>('[data-canvas-camera-pan]') ?? []) {
-      const ox = Number(group.dataset.canvasPanOx || 0)
-      const oy = Number(group.dataset.canvasPanOy || 0)
-      const camera = ox || oy
-        ? {
-            x: renderedDisplay.current.x + ox * renderedDisplay.current.zoom,
-            y: renderedDisplay.current.y + oy * renderedDisplay.current.zoom,
-            zoom: renderedDisplay.current.zoom,
-          }
-        : renderedDisplay.current
-      group.setAttribute('transform', pannedGroupTransform(group.dataset.canvasCameraPan === 'screen' ? 'screen' : 'world', camera, dx, dy))
+      const ox = Number(group.dataset.canvasPanOx || 0), oy = Number(group.dataset.canvasPanOy || 0)
+      group.setAttribute('transform', cameraGroupTransform(group.dataset.canvasCameraPan === 'screen' ? 'screen' : 'world', renderedDisplay.current, shown, ox, oy))
     }
   }
   const syncCamera = () => {
@@ -538,11 +530,11 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     const shown = displayCameraFor(editor.state.view, presentedSignal.getSnapshot().frame?.view ?? null)
     // Pointer handlers read the live overlay camera between renders.
     displayViewRef.current = shown
-    const sample = panSample(renderedDisplay.current, shown)
+    const sample = cameraSample(renderedDisplay.current, shown)
     if (sample.kind === 'render') { renderForPan(value => value + 1); return }
-    if (sample.dx === appliedPan.current.dx && sample.dy === appliedPan.current.dy) return
-    if (sample.dx !== 0 || sample.dy !== 0) panSettlePending.current = true
-    applyStagePan(sample.dx, sample.dy)
+    if (sample.dx === appliedPan.current.dx && sample.dy === appliedPan.current.dy && sample.ratio === appliedPan.current.ratio) return
+    if (sample.dx !== 0 || sample.dy !== 0 || sample.ratio !== 1) panSettlePending.current = true
+    applyStagePan(shown, sample.dx, sample.dy, sample.ratio)
   }
   /** Render once more when the camera goes idle, so the settled stage is the
    * exact React render for the final view (culling, crisp chrome, closures)
@@ -561,7 +553,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     if (!cameraFreeActiveRef.current) {
       // A React render already restored the world groups; the screen group has
       // no transform of its own to restore.
-      if (appliedPan.current.dx !== 0 || appliedPan.current.dy !== 0) applyStagePan(0, 0)
+      if (appliedPan.current.dx !== 0 || appliedPan.current.dy !== 0 || appliedPan.current.ratio !== 1)
+        applyStagePan(renderedDisplay.current, 0, 0, 1)
       panSettlePending.current = false
       return
     }

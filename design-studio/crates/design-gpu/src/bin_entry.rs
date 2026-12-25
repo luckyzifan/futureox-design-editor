@@ -802,22 +802,22 @@ fn recover_lost_gpu(
 }
 
 fn serve_pan_reuse_enabled(value: Option<&str>) -> bool {
-    value.is_some_and(|value| {
+    !value.is_some_and(|value| {
         matches!(
             value.trim().to_ascii_lowercase().as_str(),
-            "1" | "true" | "on" | "yes"
+            "0" | "false" | "off" | "no"
         )
     })
 }
 
 #[cfg(test)]
 #[test]
-fn serve_pan_reuse_requires_host_opt_in() {
-    assert!(!serve_pan_reuse_enabled(None));
-    for value in ["", "0", "off", "*", "default", "1,yes"] {
+fn serve_pan_reuse_defaults_on_with_negative_control() {
+    assert!(serve_pan_reuse_enabled(None));
+    for value in ["0", "false", "Off", " NO "] {
         assert!(!serve_pan_reuse_enabled(Some(value)), "{value}");
     }
-    for value in ["1", "true", "On", " YES "] {
+    for value in ["", "1", "true", "On", " YES "] {
         assert!(serve_pan_reuse_enabled(Some(value)), "{value}");
     }
 }

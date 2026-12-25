@@ -243,8 +243,8 @@ export class WebGpuDriver implements Driver {
   }
   private bindingCache = new GpuBindingCache()
   private renderBundles = new RenderBundleCache()
-  private renderBundlesEnabled = import.meta.env.VITE_DESIGN_RENDER_BUNDLES === '1'
-  private displayHalfFloatEnabled = import.meta.env.VITE_DESIGN_DISPLAY_HALF_FLOAT === '1'
+  private renderBundlesEnabled = import.meta.env.VITE_DESIGN_RENDER_BUNDLES !== '0'
+  private displayHalfFloatEnabled = import.meta.env.VITE_DESIGN_DISPLAY_HALF_FLOAT !== '0'
   // Rollout gate until real-device validation and timings are available. The
   // static-offset route remains an exact negative control for bisection.
   private dynamicUniformBindings = import.meta.env.VITE_DESIGN_DYNAMIC_UNIFORMS !== '0'
@@ -759,7 +759,7 @@ private queuedNativeInteractionPresentation = false
   private solidBinPlans = new WeakMap<GpuScene, SolidBinScene | null>()
   // Only explicitly initialized planes are valid for skipping the
   // intermediate integer-centre sampling of newly painted finite pixels.
-  private solidBinBases = import.meta.env.VITE_DESIGN_SOLID_BINS === '1' || import.meta.env.VITE_DESIGN_GPU_DRIVEN_BINS === '1'
+  private solidBinBases = import.meta.env.VITE_DESIGN_SOLID_BINS === '1' || import.meta.env.VITE_DESIGN_GPU_DRIVEN_BINS !== '0'
     ? new WeakMap<Texture, boolean>() : undefined
   solidBinDispatches = 0
   solidBinNodes = 0
@@ -1852,8 +1852,8 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     })() : undefined
     await Promise.all([modesPrepared, blurTail])
     const residentDisplay = displayOnly && !this.hdr && !scene.softwareRaster && !scene.resolve && !scene.presentation
-    this.sparseVertexUpload = residentDisplay && import.meta.env.VITE_DESIGN_SPARSE_VERTEX_UPLOAD === '1'
-    this.bankVertices = residentDisplay && import.meta.env.VITE_DESIGN_RESIDENT_VERTEX_BANKS === '1'
+    this.sparseVertexUpload = residentDisplay && import.meta.env.VITE_DESIGN_SPARSE_VERTEX_UPLOAD !== '0'
+    this.bankVertices = residentDisplay && import.meta.env.VITE_DESIGN_RESIDENT_VERTEX_BANKS !== '0'
   }
   async prepareSourceDisplay(){
     if(!this.managed||this.hdr||this.displayMath)return
@@ -4509,7 +4509,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       this.byteTentLeases?.size ? 'prefix-scratch' :
 !retainFilterScratch && (this.prefix?.scratchBytes||this.boxPrefix?.scratchBytes) ? 'prefix-scratch' :
       !deferImageScratch && this.imageTables.size ? 'image-table-scratch' : this.interactionPresentation && !queuedPose &&
-        (!this.nativeInteractionPresentation || import.meta.env.VITE_DESIGN_NATIVE_PIPELINE !== '1') ? 'interaction' :
+        (!this.nativeInteractionPresentation || import.meta.env.VITE_DESIGN_NATIVE_PIPELINE === '0') ? 'interaction' :
         ++this.presentationSubmissions >= 4 ? 'periodic' : undefined
     // Counters do not authorize pixels: each GPU line already selects its
     // certified result or exact fallback. Both SDR and HDR read counters only

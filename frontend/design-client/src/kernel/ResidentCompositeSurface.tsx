@@ -825,10 +825,10 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
             if(input?.sequence&&pageInputOwner)
               pageTranslation.current?.acceptPresentedInput(input.sequence,input.at,input.owner===inputOwner.current,actual.ids)
           }
-          // A pure pan ACK with an owned source only updates the existing
-          // rAF mailbox. Calling flushSync here also drains unrelated React
-          // work even though no React state is committed in this task.
-          if (current.panGestureActive && source && !actual.interaction && !input?.sequence &&
+          // A pure pan or active zoom preview ACK with an owned source only
+          // updates the existing rAF mailbox. Calling flushSync here also
+          // drains unrelated React work even though no React state is committed.
+          if ((current.panGestureActive || current.zoomInputActive) && source && !actual.interaction && !input?.sequence &&
               !current.interaction?.active && !current.terminalQuality && !current.commandCamera &&
               (actual.preview || projected?.active) && import.meta.env.VITE_DESIGN_PAN_COALESCE_ACK !== '0') {
             commitPresented()
