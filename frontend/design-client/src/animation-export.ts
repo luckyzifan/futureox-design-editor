@@ -19,6 +19,7 @@ import {
 import { apply, multiply } from './commands/affine'
 import type { CurveCommand, DesignDocument, Matrix, Network, Paint, VectorGeometry } from './model'
 import { crc32 } from './shared/checksums'
+import { xmlSafeText } from './svg-xml'
 
 export type AnimationCssExport = {
   css: string
@@ -1314,7 +1315,7 @@ export type AnimationSvgSmilExport = {
 }
 
 function xmlEscape(text: string): string {
-  return text
+  return xmlSafeText(text)
     .replaceAll('&', '&amp;')
     .replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;')

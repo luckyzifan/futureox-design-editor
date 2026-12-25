@@ -1,4 +1,5 @@
 import { cloneValue } from '../draft'
+import { hasControlCharacters } from '../shared/text'
 import { allParents } from '../geometry'
 import { interfacePreference, type InterfaceLocale } from '../interface-preference'
 import { resourceLimits } from '../resource-budget'
@@ -118,7 +119,7 @@ export function prepareBooleanCreate(doc: DesignDocument, ids: readonly string[]
     wrapper.id = options.id
   }
   if (Object.hasOwn(doc.nodes, wrapper.id) || doc.pages.some(p => p.id === wrapper.id)) reject('duplicate_id', 'Boolean identifier already exists')
-  if (options.name !== undefined && (!options.name.trim() || options.name.length > 200)) reject('invalid_params', 'Boolean name must contain 1–200 characters')
+  if (options.name !== undefined && (!options.name.trim() || options.name.length > 200 || hasControlCharacters(options.name))) reject('invalid_params', 'Boolean name must contain 1–200 characters without control characters')
   configureSelectionWrapper(wrapper, wrap)
   const { locale, uiMode } = interfacePreference.getSnapshot()
   wrapper.name = options.name ?? booleanLayerName(options.operation, locale, uiMode)

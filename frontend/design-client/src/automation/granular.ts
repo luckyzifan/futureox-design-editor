@@ -7,6 +7,7 @@ import { equalValue } from '../document-patch'
 import { replaceTextRange, styleTextRange } from '../text'
 import { sourceFonts, storeRemappedSourceFonts } from '../font-matching'
 import { AutomationError, type AutomationExtension } from './types'
+import { hasControlCharacters } from '../shared/text'
 
 type Obj = Record<string, unknown>
 const number = (minimum = -1e7, maximum = 1e7) => ({ type: 'number', minimum, maximum })
@@ -109,6 +110,8 @@ function unbound(doc: DesignDocument, n: DesignNode, paths: string[]) {
 /** Caller schemas are checked by the shared registry before this trusted helper. */
 function patchNode(doc: DesignDocument, n: DesignNode, patch: Obj, expected?: Obj, parents = allParents(doc)) {
   unlocked(doc, n, Object.keys(patch).length === 1 && patch.locked === false, parents)
+  if (Object.hasOwn(patch, 'name') && (typeof patch.name !== 'string' || hasControlCharacters(patch.name)))
+    err('invalid_params', 'Layer names must not contain control characters')
   expectLeaves(n as unknown as Obj, expected)
   unbound(doc, n, leafEntries(patch).map(([path]) => path))
   if ('points' in patch && !['polygon', 'star'].includes(n.kind)) err('invalid_kind', 'points requires a polygon or star')

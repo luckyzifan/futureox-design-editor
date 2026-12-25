@@ -3,6 +3,7 @@ import { applyLayoutWrap, clearGridPlacement } from '../layout-sizing'
 import { restoreSketchContainerFit } from '../sketch-container-sizing'
 import { allParents } from '../geometry'
 import { defaultLayout, defaultSizing, LAYOUT_GAP_LIMIT, node, type AutoLayout, type DesignDocument, type DesignNode, type Sizing } from '../model'
+import { hasControlCharacters } from '../shared/text'
 import { equalValue } from '../document-patch'
 import { indexSelection, assertUnlocked, assertStructuralParent, SelectionCommandError,
   prepareSelectionWrap, configureSelectionWrapper, applySelectionWrap, type SelectionGeometryState, type SelectionWrap } from './selection-command'
@@ -145,7 +146,7 @@ export function prepareLayoutAdd(doc: DesignDocument, ids: readonly string[], op
     wrapper.id = options.id
   }
   if (Object.hasOwn(doc.nodes, wrapper.id) || doc.pages.some(p => p.id === wrapper.id)) reject('duplicate_id', 'Wrapper identifier already exists')
-  if (options.name !== undefined && (!options.name.trim() || options.name.length > 200)) reject('invalid_params', 'Wrapper name must contain 1–200 characters')
+  if (options.name !== undefined && (!options.name.trim() || options.name.length > 200 || hasControlCharacters(options.name))) reject('invalid_params', 'Wrapper name must contain 1–200 characters without control characters')
   configureSelectionWrapper(wrapper, wrap); wrapper.name = options.name ?? '自动布局'
   wrapper.sizing = { ...defaultSizing(), width: 'hug', height: 'hug' }
   return { pageId: index.pageId, target: wrapper.id, wrapper, wrap, layout, childOrder: storageOrder(childOrder(doc, wrap.ids, options.mode, options.order ?? 'axis')), changed: true, sketch }

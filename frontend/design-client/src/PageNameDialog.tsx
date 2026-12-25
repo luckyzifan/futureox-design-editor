@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { createPortal } from 'react-dom'
 import { useInterfacePreferences } from './interface-preference'
 import { modalKeyDown, useModalOwnership } from './modal-keyboard'
+import { hasControlCharacters } from './shared/text'
 
 type Request = { value: string; validate?: (name: string) => string | null; resolve: (name: string | null) => void }
 
@@ -33,7 +34,9 @@ function PageNameDialog({ value, validate, finish }: { value: string; validate?:
   useLayoutEffect(() => { input.current?.select() }, [])
   const title = en ? 'Rename page' : '重命名页面'
   const trimmed = draft.trim()
-  const validationError = trimmed && validate ? validate(trimmed) : null
+  const validationError = trimmed && hasControlCharacters(trimmed)
+    ? (en ? 'Page names cannot contain control characters' : '页面名称不能包含控制字符')
+    : trimmed && validate ? validate(trimmed) : null
   return createPortal(<div className="modal-backdrop" onPointerDown={event => {
     event.stopPropagation()
     if (event.target === event.currentTarget) finish(null)
@@ -43,7 +46,7 @@ function PageNameDialog({ value, validate, finish }: { value: string; validate?:
       onSubmit={event => {
         event.preventDefault()
         const name = input.current?.value.trim()
-        if (!name || (validate && validate(name))) return
+        if (!name || hasControlCharacters(name) || (validate && validate(name))) return
         finish(name)
       }}>
       <h2>{title}</h2>

@@ -2,6 +2,7 @@ import { color_controls_matrix, extract_tiff_page_json } from './generated/desig
 import {plainGradientBorder, type CompatibleRamp, type CompatibleRamps} from './svg-perceptual'
 import { expandRepeats } from './repeat-transforms'
 import { EditableSvgText } from './svg-editable-text'
+import { xmlSafeText } from './svg-xml'
 import { kernelTextLayout, kernelStrokePaths, kernelSvgPaths } from './kernel/picking'
 import React, { useMemo, useRef } from 'react'
 import { maskChild } from './model'
@@ -445,7 +446,7 @@ export const SvgShapeSurface = React.memo(function SvgShapeSurface({ n, fonts, t
       >
         {n.text.split('\n').map((line, i) => (
           <tspan key={i} x={0} y={i * (n.textStyle?.lineHeightPixels ?? n.fontSize * (n.textStyle?.lineHeight || 1.35))}>
-            {line || ' '}
+            {xmlSafeText(line) || ' '}
           </tspan>
         ))}
       </text>

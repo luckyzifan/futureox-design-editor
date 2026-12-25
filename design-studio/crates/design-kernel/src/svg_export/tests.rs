@@ -117,6 +117,37 @@ fn escapes_xml_specials() {
 }
 
 #[test]
+fn escape_xml_drops_xml10_illegal_controls_without_touching_legal_whitespace() {
+    assert_eq!(
+        escape_xml("Soft\u{b}Break\u{c}Title\u{0}\u{7}\u{1f}"),
+        "Soft Break Title"
+    );
+    assert_eq!(escape_xml("tab\tline\nret\r"), "tab\tline\nret\r");
+    assert_eq!(escape_xml("nonchar\u{fffe}\u{ffff}"), "nonchar");
+}
+
+#[test]
+fn export_normalizes_illegal_xml10_controls_in_text_nodes() {
+    let text = node(
+        "text",
+        "Controls",
+        json!({
+            "width": 100., "height": 20., "fontSize": 20.,
+            "text": "A\u{0}B\u{b}C\u{c}D\u{7}E",
+            "fills": [{"kind": "solid", "color": "#000000"}]
+        }),
+    );
+    let svg = export_svg(&doc_with_page(vec![text]), "page").unwrap();
+    assert!(
+        !svg
+            .chars()
+            .any(|c| matches!(c as u32, 0..=8 | 0xb | 0xc | 0xe..=0x1f | 0xfffe | 0xffff)),
+        "{svg}"
+    );
+    assert!(svg.contains("AB C DE"), "{svg}");
+}
+
+#[test]
 fn exports_a_rectangle_with_reference_id_and_order() {
     let rect = node(
         "rectangle",
