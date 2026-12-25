@@ -220,16 +220,16 @@ test('mounted logic builder edits nested branch expressions and applies them',()
  }finally{view.cleanup()}
 })
 test('mounted logic builder resolves interaction owners on later pages',()=>{
- const d=blank(),first=node('frame'),second=node('frame')
- d.nodes[first.id]=first;d.nodes[second.id]=second;d.schemaVersion=15
+ const d=blank(),first=node('frame'),second=node('frame'),destination=node('frame')
+ d.nodes[first.id]=first;d.nodes[second.id]=second;d.nodes[destination.id]=destination;d.schemaVersion=15
  d.pages[0].children=[first.id]
- d.pages.push({id:'page-2',name:'Page 2',children:[second.id],background:'#ffffff'})
+ d.pages.push({id:'page-2',name:'Page 2',children:[second.id,destination.id],background:'#ffffff'})
  const event:Interaction={trigger:'click',actions:[{kind:'back'}]}
  d.prototype={interactions:{[second.id]:[event]}}
  const view=mountBuilder(d,event)
  try{
   selectOption(appSelect(view.mount,'逻辑动作类型'),'navigate')
   const targets=appOptions(appSelect(view.mount,'逻辑目标')).map(o=>o.label)
-  expect(targets).toEqual([second.name])
+  expect(targets).toEqual([destination.name])
  }finally{view.cleanup()}
 })
