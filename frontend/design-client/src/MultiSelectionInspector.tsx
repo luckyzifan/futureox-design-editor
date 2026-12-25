@@ -55,6 +55,7 @@ import { commitPendingEdits } from './pending-edits'
 import { useSketchStyleOptions } from './StylePropertyRow'
 import { SketchSourceOverrideSettings } from './SketchSourceOverrideSettings'
 import { isEffectivelyLocked } from './layer-lock'
+import { disabledOverrideFields } from './disabled-override-fields'
 import { definitionOwner, family, instanceHasChanges, resetInstance, switchVariant as switchComponentVariant } from './components'
 import { sketchComponentAction, sketchComponentActionLabel } from './sketch-variants'
 import { dispatchEditorCommand } from './editor-commands'
@@ -435,7 +436,9 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
   const position = <div className="geometry-position">{metricField('x', 'X')}{metricField('y', 'Y')}</div>
   const dimensions = <div className="geometry-dimensions geometry-multiple-dimensions">{metricField('width', 'W')}{metricField('height', 'H')}{proportion}</div>
   const textNodes = nodes.filter(node => node.kind === 'text'), textIds = textNodes.map(node => node.id)
-  const editableTextNodes = textNodes.filter(node => !isEffectivelyLocked(baseDoc, node.id, parents))
+  const editableTextNodes = textNodes.filter(node =>
+    !isEffectivelyLocked(baseDoc, node.id, parents) &&
+    !(node.instanceOrigin && disabledOverrideFields(baseDoc, node.id, parents)?.has('stringValue')))
   const editableTextIds = editableTextNodes.map(node => node.id)
   const multiEditTextDisabled = editableTextNodes.length === 0
   const frameNodes = nodes.filter(node => node.kind === 'frame')
@@ -1065,7 +1068,7 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
         editor={editor} frame={frameNodes[0]} frames={frameNodes} ids={frameNodes.map(node => node.id)} compact />}
       <section><h3>{tr("布局与组件")}</h3><div className="selection-actions">
         {sketch && <button type="button" disabled={structureDisabled} onClick={() => editor.autoLayout()}>{en ? 'Add Stack' : '添加层叠'}</button>}
-        {nodes.some(n => n.repeat !== undefined) && <button type="button" disabled={structureDisabled} onClick={() => editor.bakeSelectionRepeats()}>{tr("烘焙重复变换")}</button>}
+        {nodes.some(n => n.repeat !== undefined && !n.instanceOrigin) && <button type="button" disabled={structureDisabled} onClick={() => editor.bakeSelectionRepeats()}>{tr("烘焙重复变换")}</button>}
         <button type="button" disabled={structureDisabled} onClick={() => editor.group()}>{tr("编组")}</button>
         {sketch && <button type="button" disabled={structureDisabled || !sketchComponent?.enabled}
           onClick={() => void dispatchEditorCommand(editor, 'create-component')}>

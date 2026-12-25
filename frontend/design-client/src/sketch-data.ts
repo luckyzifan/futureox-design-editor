@@ -9,6 +9,8 @@ import { node, paint, uid, type DesignDocument, type DesignNode, type Paint, typ
 import { graphemeBoundarySnapDown } from './intl-text'
 import { bytesToBase64, utf8ByteLength } from './shared/encoding'
 import { adler32, crc32 } from './shared/checksums'
+import { disabledOverrideFields } from './disabled-override-fields'
+import { isEffectivelyLocked } from './layer-lock'
 import { sketchSourceDisabledFields } from './sketch-source-overrides'
 
 export type SketchDataKind = 'text' | 'json' | 'images'
@@ -1319,6 +1321,11 @@ const SKETCH_DATA_MESSAGES = Object.freeze({
   selectBoundTargets: { 'zh-CN': '请先选择已绑定数据的可编辑图层', en: 'Select an editable layer bound to data first' },
   noBoundTargets: { 'zh-CN': '当前没有已绑定 Sketch Data 的图层可刷新', en: 'No layers bound to Sketch Data are available to refresh' },
   missingBoundDataset: { 'zh-CN': '缺少绑定的数据集', en: 'Bound dataset is missing' },
+  invalidOverrideTarget: { 'zh-CN': '请选择一个可覆盖的组件实例图层', en: 'Select an overridable component instance layer' },
+  lockedOverrideTarget: { 'zh-CN': '所选实例图层或其父级已锁定', en: 'The selected instance layer or its parent is locked' },
+  disabledTextOverride: { 'zh-CN': '此文本已禁用覆盖', en: 'This text override is disabled' },
+  disabledImageOverride: { 'zh-CN': '此图片已禁用覆盖', en: 'This image override is disabled' },
+  overrideNotApplied: { 'zh-CN': '无法应用实例覆盖', en: 'Could not apply instance override' },
 })
 
 function sketchDataMessage(key: keyof typeof SKETCH_DATA_MESSAGES, locale?: 'zh-CN' | 'en'): string {
@@ -1521,37 +1528,55 @@ export function populateSketchDataOverride(
   options: { datasetId: string; order?: SketchDataOrder; field?: string; locale?: 'zh-CN' | 'en' },
 ): { populated: number; dataset: SketchDataset } {
   const dataset = getSketchDataset(editor.state.doc, options.datasetId, options.locale)
-  if (!dataset) throw new Error('未找到指定的本地数据集')
-  const child = editor.state.doc.nodes[childId]
-  if (!child || !child.instanceOrigin) throw new Error('请选择一个可覆盖的组件实例图层')
+  if (!dataset) throw new Error(sketchDataMessage('datasetNotFound', options.locale))
+  const doc = editor.state.doc
+  const child = doc.nodes[childId]
+  if (!child || !child.instanceOrigin) throw new Error(sketchDataMessage('invalidOverrideTarget', options.locale))
+  const parents = allParents(doc)
+  if (isEffectivelyLocked(doc, childId, parents)) {
+    throw new Error(sketchDataMessage('lockedOverrideTarget', options.locale))
+  }
+  const disabled = disabledOverrideFields(doc, childId, parents)
+  if (child.kind === 'text' && disabled?.has('stringValue')) {
+    throw new Error(sketchDataMessage('disabledTextOverride', options.locale))
+  }
+  if (child.kind !== 'text' && (disabled?.has('image') || disabled?.has('fills'))) {
+    throw new Error(sketchDataMessage('disabledImageOverride', options.locale))
+  }
   const poolSize = dataset.records?.length || dataset.items.length
-  if (!poolSize) throw new Error('数据集为空')
+  if (!poolSize) throw new Error(sketchDataMessage('emptyDataset', options.locale))
   const order: SketchDataOrder = options.order ?? 'sequential'
   const pick = selectIndices(poolSize, 1, order, Date.now(), 0)[0] ?? 0
   const record = dataset.records?.[pick % (dataset.records.length || 1)]
   const rawItem = dataset.items[pick % dataset.items.length] ?? ''
   if (child.kind === 'text') {
-    let value = options.field && record && record[options.field] !== undefined
+    const value = options.field && record && record[options.field] !== undefined
       ? record[options.field]
       : record ? matchRecordFieldForLayer(record, child.name) ?? rawItem : rawItem
-    if (value === undefined || isImageDataUri(value) || typeof value !== 'string') throw new Error('所选数据集不包含文本值')
-    editor.setSketchTextOverride(childId, value, value === '' ? { explicitBlank: true } : undefined)
+    if (value === undefined || isImageDataUri(value) || typeof value !== 'string') {
+      throw new Error(sketchDataMessage('noTextItems', options.locale))
+    }
+    const result = editor.setSketchTextOverride(childId, value, value === '' ? { explicitBlank: true } : undefined)
+    if (result?.status === 'rejected') {
+      throw new Error(result.message || sketchDataMessage('overrideNotApplied', options.locale))
+    }
     return { populated: 1, dataset }
   }
   const fillIndex = child.fills.findIndex(fill => fill.kind === 'image')
   const image = options.field && record && isImageDataUri(record[options.field])
     ? record[options.field]
     : record ? matchRecordFieldForLayer(record, child.name) : rawItem
-  if (!isImageDataUri(image)) throw new Error('所选数据集不包含图像值')
-  if (fillIndex >= 0) {
-    editor.updateProperties([childId], node => {
-      const fill = node.fills[fillIndex]
-      if (fill) fill.image = image
-    }, '覆盖实例图片数据')
-  } else {
-    editor.updateProperties([childId], node => {
-      node.fills = [...node.fills, { ...paint('#ffffff', 'image'), image, fit: 'cover', visible: true }]
-    }, '覆盖实例图片数据')
+  if (!isImageDataUri(image)) throw new Error(sketchDataMessage('noImageItems', options.locale))
+  const result = fillIndex >= 0
+    ? editor.updateProperties([childId], node => {
+        const fill = node.fills[fillIndex]
+        if (fill) fill.image = image
+      }, '覆盖实例图片数据')
+    : editor.updateProperties([childId], node => {
+        node.fills = [...node.fills, { ...paint('#ffffff', 'image'), image, fit: 'cover', visible: true }]
+      }, '覆盖实例图片数据')
+  if (result?.status === 'rejected') {
+    throw new Error(result.message || sketchDataMessage('overrideNotApplied', options.locale))
   }
   return { populated: 1, dataset }
 }

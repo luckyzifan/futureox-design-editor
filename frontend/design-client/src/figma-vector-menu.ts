@@ -1,4 +1,5 @@
-import { clearReplacedVectorBindings } from './vector-geometry-bindings'
+import { clearPrimitiveVectorProperties, clearReplacedVectorBindings } from './vector-geometry-bindings'
+import { parentRebaseMatrix, rebaseNodeAnimations } from './animation-rebase'
 import type { Editor } from './engine'
 import { interfacePreference } from './interface-preference'
 import { edgePoints, multiply, segmentDistance, strokeWalks, translate, vertexIndex } from './geometry'
@@ -9,7 +10,7 @@ import { kernelPrepareVectorOffset } from './kernel/picking'
 import { editableNetwork, editablePointNetwork } from './editable-network'
 import { pointNetworkPatch } from './vector-point-corners'
 import { selectedVectorVertexEntries, vertexIdsForNode } from './vector-vertex-key'
-import { uid, type DesignDocument, type DesignNode, type Edge, type Network, type Point } from './model'
+import { identity, node as createNode, uid, type DesignDocument, type DesignNode, type Edge, type Matrix, type Network, type Point } from './model'
 
 /** Commands in Figma's Vector menu that operate on the selected path. The
  * application menu sends these by name; the canvas keeps one undoable edit. */
@@ -251,6 +252,8 @@ export function replaceVectorPaths(editor: Editor, node: DesignNode, paths: Netw
   const { doc, page, editingVertex, editingVertices } = editor.state
   const parents = editor.parentMap(doc)
   const parentId = parents.get(node.id)
+  const parentNode = parentId ? doc.nodes[parentId] : undefined
+  const wrapMaskGroup = Boolean(node.mask) && paths.length > 1 && !parentNode?.booleanOperation
   const { network: _network, vectorGeometry: _vectorGeometry, ...properties } = node
   const pieces = paths.map((path, index) => {
     const bounds = networkBounds(path)
@@ -263,10 +266,44 @@ export function replaceVectorPaths(editor: Editor, node: DesignNode, paths: Netw
     clone.width = bounds.width
     clone.height = bounds.height
     clearReplacedVectorBindings(clone, { extent: true })
-    clone.transform = multiply(node.transform, translate(bounds.x, bounds.y))
+    if (paths.length > 1) {
+      if (node.mask) {
+        clone.mask = false
+        delete clone.maskType
+        delete clone.maskChain
+      } else if (index > 0) {
+        delete clone.maskChain
+      }
+    }
+    if (wrapMaskGroup) {
+      delete clone.sizing
+      delete clone.constraints
+      clone.transform = translate(bounds.x, bounds.y)
+    } else {
+      clone.transform = multiply(node.transform, translate(bounds.x, bounds.y))
+    }
     return clone
   })
   const ids = pieces.map(piece => piece.id)
+  const maskGroup = wrapMaskGroup ? (() => {
+    const group = createNode('group', 0, 0, node.width, node.height)
+    group.name = node.name
+    group.transform = [...node.transform] as Matrix
+    group.fills = []
+    group.strokes = []
+    group.effects = []
+    group.blend = 'pass-through'
+    group.clip = false
+    group.visible = node.visible
+    group.locked = node.locked
+    group.mask = true
+    if (node.maskType !== undefined) group.maskType = node.maskType
+    if (node.maskChain !== undefined) group.maskChain = node.maskChain
+    if (node.sizing) group.sizing = structuredClone(node.sizing)
+    if (node.constraints) group.constraints = structuredClone(node.constraints)
+    group.children = ids
+    return group
+  })() : undefined
   const pointEdit = keepPointEdit ? {
     layer: node.id, splitLayers: ids,
     before: { editingVertex, editingVertices: [...(editingVertices ?? [])] },
@@ -278,7 +315,14 @@ export function replaceVectorPaths(editor: Editor, node: DesignNode, paths: Netw
     const at = list?.indexOf(node.id) ?? -1
     if (!list || at < 0) throw new Error('矢量图层已不存在')
     for (const piece of pieces) draft.nodes[piece.id] = piece
-    list.splice(at, 1, ...ids)
+    if (maskGroup) {
+      draft.nodes[maskGroup.id] = maskGroup
+      list.splice(at, 1, maskGroup.id)
+      const rebase = parentRebaseMatrix(identity(), node.transform)
+      if (rebase) rebaseNodeAnimations(draft, [node.id], rebase)
+    } else {
+      list.splice(at, 1, ...ids)
+    }
   }, ids, undefined, 'user', 'other', undefined, false, undefined, pointEdit)
   if (result.status !== 'committed') return false
   if (pointEdit) return true
@@ -312,7 +356,7 @@ export function figmaVectorOperationTarget(editor: Editor, kind: FigmaVectorOper
     selection: [...selection], id: node.id, kind,
     defaultValue: kind === 'simplify' ? 3 : 5,
     offsetJoins: !node.children.length && !node.booleanOperation && !node.vectorBrush &&
-      !node.dynamicStroke && !node.repeat && !node.strokeWeights && !node.strokes.some(stroke => stroke.sideWeights),
+      !node.dynamicStroke && !node.repeat,
   }
 }
 
@@ -839,16 +883,7 @@ function simplifyNetwork(network: Network, tolerance: number): boolean {
 }
 
 function clearPrimitiveShapeProperties(node: DesignNode) {
-  clearReplacedVectorBindings(node, { primitive: true })
-  node.kind = 'vector'
-  node.radii = [0, 0, 0, 0]
-  node.smoothing = 0
-  delete node.arc
-  delete node.cornerRadius
-  delete node.cornerStyle
-  delete node.cornerStyles
-  delete node.autoCorners
-  delete node.pathOffset
+  clearPrimitiveVectorProperties(node)
 }
 
 export function previewFigmaVectorOperation(target: FigmaVectorOperationTarget, amount: number, join: FigmaOffsetJoin): DesignNode | undefined {

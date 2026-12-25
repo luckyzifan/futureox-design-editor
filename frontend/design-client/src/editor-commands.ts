@@ -643,6 +643,7 @@ export function convertFigmaContainerType(editor: Editor, targetKind: 'frame' | 
     n.kind = targetKind
     delete n.graphic
     if (targetKind === 'section' || targetKind === 'group') {
+      delete n.codeLayer
       delete n.layout
       if (n.sizing && (n.sizing.width === 'hug' || n.sizing.height === 'hug')) {
         n.sizing = {
@@ -672,12 +673,25 @@ export function convertFigmaContainerType(editor: Editor, targetKind: 'frame' | 
       delete n.devStatus
       delete n.guides
       delete n.strokeWeights
+      n.radii = [0, 0, 0, 0]
+      n.smoothing = 0
+      delete n.cornerStyle
+      delete n.cornerStyles
+      delete n.autoCorners
       n.fills = []
       n.strokes = []
       delete n.sketchLayerStyleOverridden
       if (n.bindings) {
         for (const key of Object.keys(n.bindings)) {
-          if (key.startsWith('strokeWeights.') || key.startsWith('fills.') || key.startsWith('strokes.')) delete n.bindings[key]
+          if (
+            key === 'cornerRadius' ||
+            key.startsWith('radii.') ||
+            key.startsWith('strokeWeights.') ||
+            key.startsWith('fills.') ||
+            key.startsWith('strokes.')
+          ) {
+            delete n.bindings[key]
+          }
         }
         if (!Object.keys(n.bindings).length) delete n.bindings
       }

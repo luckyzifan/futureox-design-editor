@@ -16,6 +16,7 @@ import { pathNetwork } from '../path-network'
 import { applyTextOutlines, planTextOutlines, type OutlinePlan as TextOutlinePlan } from '../sketch-flatten-bitmap'
 import { strokeHasInk } from '../stroke-ink'
 import { interfacePreference } from '../interface-preference'
+import { clearPrimitiveVectorProperties } from '../vector-geometry-bindings'
 import { contourVector, flattenMixedOperands } from './flatten-command'
 
 type GeometryRunner = (payload: unknown) => Promise<Point[][][]>
@@ -64,20 +65,15 @@ async function resolvedBooleanPayload(
   const contour = contourVector(rings)
   const sourceWorld = worldMatrix(doc, source.id, parents)
   const payload = cloneValue(source)
-  payload.kind = 'vector'
+  clearPrimitiveVectorProperties(payload)
   payload.width = contour.width
   payload.height = contour.height
   payload.network = contour.network
   payload.transform = multiply(sourceWorld, contour.transform)
-  payload.radii = [0, 0, 0, 0]
-  payload.smoothing = 0
   payload.children = []
   delete payload.booleanOperation
-  delete payload.arc
-  delete payload.cornerRadius
   delete payload.vectorGeometry
   delete payload.vectorBrush
-  delete payload.pathOffset
   delete payload.dynamicStroke
   return payload
 }
@@ -102,6 +98,7 @@ function buildGeometryOutlinePlan(
     fill.id = uid()
     fill.name = fillLayerName(source.name, locale)
     fill.strokes = []
+    delete fill.strokeWeights
     // Outline is a baked geometry conversion, including effective paint.
     delete fill.bindings
     delete fill.styleRefs

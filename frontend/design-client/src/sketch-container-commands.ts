@@ -1,9 +1,11 @@
 import { containerContentBounds, SelectionCommandError } from './commands/selection-command'
 import { applyLayoutRemove, prepareLayoutRemove } from './commands/layout-command'
+import { rebaseNodeAnimations } from './animation-rebase'
 import type { Editor } from './engine'
 import { multiply, translate } from './geometry'
 import { interfacePreference } from './interface-preference'
 import { pageMoveRoots } from './layer-drop'
+import { unbindNodeBindings } from './node-binding-unbind'
 import { hasSketchSmartLayout } from './page-edit-scope'
 import { frameCropPatches } from './selection-properties'
 import { readSketchSmartLayoutDirection, rebaseSketchSmartLayout } from './SketchSmartLayoutEditor'
@@ -117,16 +119,25 @@ export function changeSketchContainerType(editor: Editor, target: ContainerType)
   // or graphic. In the opposite direction it retains the authored frame, and
   // the layer-list/selection geometry derives its visible bounds from the children.
   const patches = new Map<string, Partial<DesignNode>>()
+  const unboundSizeAxes = new Map<string, ('width' | 'height')[]>()
+  const childAnimRebase = new Map<string, [number, number]>()
   for (const id of ids) {
     const n = doc.nodes[id]
     if (n.kind !== 'group' || !n.children.length) continue
     const box = containerContentBounds(doc, id, parents)
+    const nextWidth = Math.max(0.01, box.width)
+    const nextHeight = Math.max(0.01, box.height)
+    const changedAxes: ('width' | 'height')[] = []
+    if (nextWidth !== n.width) changedAxes.push('width')
+    if (nextHeight !== n.height) changedAxes.push('height')
+    if (changedAxes.length) unboundSizeAxes.set(id, changedAxes)
+    if (box.x !== 0 || box.y !== 0) childAnimRebase.set(id, [-box.x, -box.y])
     const rebased = frameCropPatches(doc, id, {
-      transform: multiply(n.transform, translate(box.x, box.y)), width: Math.max(0.01, box.width), height: Math.max(0.01, box.height),
+      transform: multiply(n.transform, translate(box.x, box.y)), width: nextWidth, height: nextHeight,
     })
     for (const [child, patch] of Object.entries(rebased)) patches.set(child, patch)
   }
-  editor.change('转换容器类型', draft => {
+  const result = editor.change('转换容器类型', draft => {
     if (remove) {
       applyLayoutRemove(draft, remove)
       // Sketch bakes the arranged rectangle but keeps each child's declared
@@ -139,6 +150,10 @@ export function changeSketchContainerType(editor: Editor, target: ContainerType)
       }
     }
     for (const [id, patch] of patches) Object.assign(draft.nodes[id], patch)
+    for (const [id, axes] of unboundSizeAxes) unbindNodeBindings(draft.nodes[id], axes)
+    for (const [id, [dx, dy]] of childAnimRebase) {
+      rebaseNodeAnimations(draft, draft.nodes[id].children, translate(dx, dy))
+    }
     for (const id of ids) {
       const n = draft.nodes[id], source = doc.nodes[id], flags = flagsById.get(id)!
       const code = target === 'section' ? 2 : clippingCode(source, flags)
@@ -162,11 +177,20 @@ export function changeSketchContainerType(editor: Editor, target: ContainerType)
       }
       flags.clippingBehavior = code
       if (target === 'group') {
-        // Frame-only fields make the kernel reject a group conversion.
+        // Frame-only fields make the kernel reject a group conversion or leak orphan metadata.
+        delete n.codeLayer
         delete n.devStatus
         delete n.guides
         delete n.strokeWeights
-        for (const s of n.strokes) if (s.sideWeights === undefined) delete s.strokeSide
+        for (const s of n.strokes) {
+          delete s.sideWeights
+          delete s.strokeSide
+        }
+        n.radii = [0, 0, 0, 0]
+        n.smoothing = 0
+        delete n.cornerStyle
+        delete n.cornerStyles
+        delete n.autoCorners
         delete n.layoutGrid
         delete n.layoutGrids
         delete n.prototypeOverflow
@@ -183,6 +207,8 @@ export function changeSketchContainerType(editor: Editor, target: ContainerType)
         if (n.bindings) {
           for (const key of Object.keys(n.bindings)) {
             if (
+              key === 'cornerRadius' ||
+              key.startsWith('radii.') ||
               key.startsWith('strokeWeights.') ||
               key.startsWith('layoutGrids.') ||
               (!n.layout && (key === 'layout' || key.startsWith('layout.'))) ||
@@ -201,6 +227,14 @@ export function changeSketchContainerType(editor: Editor, target: ContainerType)
       }
       if (target === 'section') {
         flags.groupBehavior = 4
+        delete n.codeLayer
+        delete n.devStatus
+        delete n.guides
+        delete n.strokeWeights
+        for (const s of n.strokes) {
+          delete s.sideWeights
+          delete s.strokeSide
+        }
         delete n.prototypeOverflow
         delete n.sketchTemplate
         delete n.layoutGrid
@@ -208,7 +242,11 @@ export function changeSketchContainerType(editor: Editor, target: ContainerType)
         delete n.spatial
         if (n.bindings) {
           for (const key of Object.keys(n.bindings)) {
-            if (key.startsWith('layoutGrids.') || (!n.layout && (key === 'layout' || key.startsWith('layout.')))) {
+            if (
+              key.startsWith('strokeWeights.') ||
+              key.startsWith('layoutGrids.') ||
+              (!n.layout && (key === 'layout' || key.startsWith('layout.')))
+            ) {
               delete n.bindings[key]
             }
           }
@@ -243,6 +281,9 @@ export function changeSketchContainerType(editor: Editor, target: ContainerType)
       prunePrototypeReferences(doc, draft)
     }
   }, roots)
+  if (result.status === 'rejected' && result.message) {
+    editor.notify(result.message, { key: 'operationFailedCanvasRetained', error: result.message })
+  }
 }
 
 /** Convert all unlocked, convertible groups on the current page (including
@@ -305,13 +346,24 @@ export function convertPageGroupsToFrames(editor: Editor): boolean {
     for (const id of convertible) {
       const n = draft.nodes[id], source = doc.nodes[id], flags = { ...flagsById.get(id)! }
       if (n.children.length) {
+        const prevWidth = n.width
+        const prevHeight = n.height
         const box = containerContentBounds(draft, id, parents)
+        const nextWidth = Math.max(0.01, box.width)
+        const nextHeight = Math.max(0.01, box.height)
         const rebased = frameCropPatches(draft, id, {
           transform: multiply(n.transform, translate(box.x, box.y)),
-          width: Math.max(0.01, box.width),
-          height: Math.max(0.01, box.height),
+          width: nextWidth,
+          height: nextHeight,
         })
         for (const [child, patch] of Object.entries(rebased)) Object.assign(draft.nodes[child], patch)
+        const changedAxes: ('width' | 'height')[] = []
+        if (nextWidth !== prevWidth) changedAxes.push('width')
+        if (nextHeight !== prevHeight) changedAxes.push('height')
+        if (changedAxes.length) unbindNodeBindings(n, changedAxes)
+        if (box.x !== 0 || box.y !== 0) {
+          rebaseNodeAnimations(draft, n.children, translate(-box.x, -box.y))
+        }
       }
       const code = clippingCode(source, flags)
       if (automaticName(source, 'group', flags)) n.name = names.frame[en ? 1 : 0]

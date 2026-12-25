@@ -1,4 +1,5 @@
 import { containerContentBounds } from './commands/selection-command'
+import { rebaseNodeAnimations } from './animation-rebase'
 import { frameCropPatches } from './selection-properties'
 import { interfacePreference } from './interface-preference'
 import { type DesignDocument, type DesignNode, defaultLayout, defaultSizing, node } from './model'
@@ -33,6 +34,9 @@ export function materializeGroupContent(doc: DesignDocument, id: string) {
     height: Math.max(0.01, box.height),
   })
   for (const [nodeId, patch] of Object.entries(patches)) Object.assign(doc.nodes[nodeId], patch)
+  if (box.x !== 0 || box.y !== 0) {
+    rebaseNodeAnimations(doc, target.children, translate(-box.x, -box.y))
+  }
   return true
 }
 
@@ -80,6 +84,9 @@ export function applyInferredHierarchyToFrame(doc: DesignDocument, frameId: stri
           leaf.transform[4] - originX,
           leaf.transform[5] - originY,
         ]
+        if (originX !== 0 || originY !== 0) {
+          rebaseNodeAnimations(doc, [item.id], translate(-originX, -originY))
+        }
       }
       return item.id
     }

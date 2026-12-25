@@ -1,6 +1,8 @@
 import { strokeWalks } from './geometry'
 import { edit_vector_corners_json, edit_vector_corners_per_point_json, vector_geometry_network_json } from './generated/design-kernel/design_kernel'
 import { MAX_SKETCH_RADIUS } from './canvas-material-handles'
+import { unbindNodeBindings } from './node-binding-unbind'
+import { clearPrimitiveVectorProperties, primitiveVectorCleanupPatch } from './vector-geometry-bindings'
 import type { DesignNode, Edge, Network, VectorCornerSource, VectorGeometry, Vertex } from './model'
 
 type PointCorner =
@@ -102,7 +104,14 @@ export function setEditablePointCorners(node: DesignNode, corners: readonly Poin
   if (!first) return
   if (corners.some(corner => corner.kind !== first.kind)) throw Error('所选顶点不属于同一圆角对象')
   if (first.kind === 'rectangle') {
-    for (const corner of corners) if (corner.kind === 'rectangle') node.radii[corner.index] = radius
+    const unbind: string[] = ['cornerRadius']
+    for (const corner of corners) {
+      if (corner.kind === 'rectangle') {
+        node.radii[corner.index] = radius
+        unbind.push(`radii.${corner.index}`)
+      }
+    }
+    unbindNodeBindings(node, unbind)
     return
   }
   const source = first.source
@@ -118,7 +127,7 @@ export function setEditablePointCorners(node: DesignNode, corners: readonly Poin
   const geometry = source.smoothings === undefined
     ? roundedGeometry(source, radii)
     : roundedGeometry(source, radii, effectiveSmoothings(source))
-  node.kind = 'vector'
+  clearPrimitiveVectorProperties(node)
   delete node.network
   node.vectorGeometry = geometry
 }
@@ -143,7 +152,7 @@ export function setEditablePointSmoothings(node: DesignNode, corners: readonly P
   }
   if (!changed) return
   const geometry = roundedGeometry(source, source.radii, smoothings)
-  node.kind = 'vector'
+  clearPrimitiveVectorProperties(node)
   delete node.network
   node.vectorGeometry = geometry
 }
@@ -155,7 +164,14 @@ export function toggleEditablePointMaxCorners(node: DesignNode, corners: readonl
   if (first.kind === 'rectangle') {
     if (corners.some(corner => corner.kind !== 'rectangle')) throw Error('所选顶点不属于同一圆角对象')
     delete node.autoCorners
-    for (const corner of corners) if (corner.kind === 'rectangle') node.radii[corner.index] = allMax ? 0 : MAX_SKETCH_RADIUS
+    const unbind: string[] = ['cornerRadius']
+    for (const corner of corners) {
+      if (corner.kind === 'rectangle') {
+        node.radii[corner.index] = allMax ? 0 : MAX_SKETCH_RADIUS
+        unbind.push(`radii.${corner.index}`)
+      }
+    }
+    unbindNodeBindings(node, unbind)
     return
   }
   setEditablePointCorners(node, corners, allMax ? 0 : MAX_SKETCH_RADIUS)
@@ -199,7 +215,7 @@ function isClosedMixedContour(network: Network): boolean {
 
 /** Keep the corner parameters when an anchor edit keeps the authored contour. */
 export function pointNetworkPatch(node: DesignNode, network: Network): Partial<DesignNode> {
-  const common = { kind: 'vector', arc: undefined, cornerRadius: undefined } as const
+  const common = primitiveVectorCleanupPatch(node)
   const prior = node.vectorGeometry?.cornerSource
   const preservesContour = !!prior && (
     network.edges.some(edge => edge.c1 != null || edge.c2 != null)

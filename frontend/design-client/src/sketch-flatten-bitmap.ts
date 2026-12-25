@@ -14,6 +14,7 @@ import { setSketchNodeBinding } from './sketch-node-bindings'
 import { bytesToDataUrl, readBlobBytes } from './shared/encoding'
 import { strokeHasInk } from './stroke-ink'
 import { deleteStyleRefFields, unbindNodePropertiesWhere } from './node-bindings'
+import { clearPrimitiveVectorProperties } from './vector-geometry-bindings'
 
 function hasLockedAncestorOrSelf(editor: Editor): boolean {
   const { doc, selection } = editor.state
@@ -318,8 +319,7 @@ function clearOutlineSource(target: DesignNode) {
     field.startsWith('textRuns.') ||
     field.startsWith('sizing.'))
   delete target.vectorGeometry
-  delete target.arc
-  delete target.cornerRadius
+  clearPrimitiveVectorProperties(target)
 }
 
 function applyOutlinePlan(target: DesignNode, plan: OutlinePlan) {

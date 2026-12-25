@@ -6,6 +6,7 @@ import { mirrorAutoLayoutNode } from './figma-flip'
 import type { AlignCommand } from './align-engine'
 import { uprightTransformPatches, type WorldTransformTarget } from './text-transform'
 import { isEffectivelyLocked } from './layer-lock'
+import { disabledOverrideFields } from './disabled-override-fields'
 import { clearBindingOverride } from './components'
 import { remapTextRunBindings, updateTextLayerTitle } from './text'
 
@@ -231,7 +232,9 @@ export function editMultiEditText(
   const parents = allParents(doc)
   const targets = ids.filter((id) => {
     const n = doc.nodes[id]
-    return !!n && n.kind === 'text' && !isEffectivelyLocked(doc, id, parents)
+    if (!n || n.kind !== 'text' || isEffectivelyLocked(doc, id, parents)) return false
+    if (n.instanceOrigin && disabledOverrideFields(doc, id, parents)?.has('stringValue')) return false
+    return true
   })
   if (!targets.length) return { applied: false }
   const result = editor.change('批量编辑文字', (draft) => {
@@ -239,6 +242,9 @@ export function editMultiEditText(
       const node: DesignNode | undefined = draft.nodes[id]
       if (!node || node.kind !== 'text') continue
       const previousText = node.text
+      const runBindingKeys = node.bindings
+        ? Object.keys(node.bindings).filter((key) => key.startsWith('textRuns.'))
+        : []
       // Editing bound copy detaches the text variable so the variable value
       // cannot restore the old text on the next resolve, matching Find/Replace.
       if (node.bindings?.text) {
@@ -254,6 +260,7 @@ export function editMultiEditText(
         delete node.textRuns
       }
       remapTextRunBindings(node, [])
+      for (const key of runBindingKeys) clearBindingOverride(draft, id, key)
       updateTextLayerTitle(node, node.text, previousText)
     }
   }, undefined, undefined, 'user', 'other', undefined, amendLast)
