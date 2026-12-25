@@ -4,7 +4,7 @@ import type { Editor } from './engine'
 import { allParents } from './geometry'
 import { applyWholeTextStyle } from './text'
 import { defaultLayout, defaultSizing, type AutoLayout, type DesignDocument, type DesignNode, type Sizing } from './model'
-import { setLayoutProperties } from './layout-properties'
+import { setLayoutProperties, switchToGridLayout } from './layout-properties'
 
 export type SizingAxis = 'width' | 'height'
 export type SizingNotice = { axis: SizingAxis; layerId: string; layerName: string }
@@ -12,9 +12,9 @@ export type SizingEditOptions = { figma?: boolean; parentId?: string; wrapText?:
 
 /** Remaining main-axis space a Relative child references after padding, gaps
  * and fixed/fill siblings; cross-axis percentages keep the padded capacity. */
-function relativeBase(doc: DesignDocument, parent: DesignNode, node: DesignNode, axis: SizingAxis): number {
+export function relativeBase(doc: DesignDocument, parent: DesignNode, node: DesignNode, axis: SizingAxis): number {
   const layout = parent.layout
-  if (!layout || layout.mode === 'none') return parent[axis]
+  if (!layout || layout.mode === 'none' || node.sizing?.absolute) return parent[axis]
   const padding = axis === 'width'
     ? layout.padding[1] + layout.padding[3]
     : layout.padding[0] + layout.padding[2]
@@ -102,20 +102,37 @@ export function applyNodeSizing(
   if (!options.figma || next.absolute) return undefined
   const parent = options.parentId ? doc.nodes[options.parentId] : undefined
   if (!parent?.layout || parent.layout.mode === 'none') return undefined
+  let notice: SizingNotice | undefined
   for (const axis of ['width', 'height'] as const) {
     if (patch[axis] !== 'fill' || parent.sizing?.[axis] !== 'hug') continue
     const parentSizing = { ...defaultSizing(), ...parent.sizing, [axis]: 'fixed' }
     if (axis === 'width') delete parentSizing.widthRatio
     else delete parentSizing.heightRatio
     parent.sizing = parentSizing
-    return { axis, layerId: parent.id, layerName: parent.name }
+    notice ??= { axis, layerId: parent.id, layerName: parent.name }
   }
-  return undefined
+  return notice
 }
 
 /** Both Figma flow directions support Wrap; pin the newly constrained axis. */
-export function applyLayoutMode(node: DesignNode, mode: AutoLayout['mode'], sketch = false): SizingNotice | undefined {
-  setLayoutProperties(node, { mode }, sketch)
+export function applyLayoutMode(
+  node: DesignNode,
+  mode: AutoLayout['mode'],
+  sketch = false,
+  doc?: DesignDocument,
+): SizingNotice | undefined {
+  const previousMode = node.layout?.mode
+  if (mode === 'grid') {
+    setLayoutProperties(node, { mode: 'grid' }, sketch)
+    if (node.layout && doc) {
+      const children = node.children
+        .map(id => doc.nodes[id])
+        .filter((child): child is DesignNode => !!child)
+      switchToGridLayout(node.layout, previousMode, children)
+    }
+  } else {
+    setLayoutProperties(node, { mode }, sketch)
+  }
   if (sketch || !node.layout) return undefined
   if (mode === 'horizontal' || mode === 'vertical') return node.layout.wrap ? applyLayoutWrap(node, true) : undefined
   return applyLayoutWrap(node, false)

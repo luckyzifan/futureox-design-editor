@@ -23,6 +23,23 @@ const TEXT_RUN_STYLE_FIELDS = new Set([
   'textCase', 'lineHeight', 'features', 'variations', 'underline', 'strikethrough',
 ])
 
+export function clearSketchTextRunFields(node: DesignNode, fields: readonly string[]) {
+  if (!node.bindings || !fields.length) return
+  const targets = new Set(fields)
+  const next = { ...node.bindings }
+  let changed = false
+  for (const field of Object.keys(next)) {
+    const match = /^textRuns\.\d+\.([^.]+)(?:\.|$)/.exec(field)
+    if (match && targets.has(match[1])) {
+      delete next[field]
+      changed = true
+    }
+  }
+  if (!changed) return
+  if (Object.keys(next).length) node.bindings = next
+  else delete node.bindings
+}
+
 export function clearSketchTextRunStyleBindings(node: DesignNode, includeColor: boolean) {
   if (!node.bindings) return
   const next = { ...node.bindings }

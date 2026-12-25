@@ -474,6 +474,43 @@ function scaledOverrideFields(node: DesignNode, factor: number): Record<string, 
   fields.transform = [t[0], t[1], t[2], t[3], t[4] * factor, t[5] * factor]
   return fields
 }
+function resolveBoundInstanceSwap(
+  doc: DesignDocument,
+  parentNode: DesignNode,
+  source: NonNullable<DesignNode['instance']>,
+  key: string,
+  child: DesignNode,
+): string | undefined {
+  const properties: Record<string, NonNullable<DesignNode['component']>['properties'][string]> = {}
+  const ownerSet = Object.values(doc.nodes).find(
+    candidate => candidate.componentSet && candidate.children.includes(parentNode.id),
+  )
+  if (ownerSet?.componentSetProperties) Object.assign(properties, ownerSet.componentSetProperties)
+  if (parentNode.component?.properties) Object.assign(properties, parentNode.component.properties)
+  const localKey = child.componentKey || child.id
+  for (const [propId, prop] of Object.entries(properties)) {
+    if (prop.kind !== 'instance-swap' || prop.unbound) continue
+    const targets = new Set<string>([
+      prop.targetKey,
+      ...(prop.alsoTargets ?? []),
+      ...(prop.variantTargets?.[parentNode.id] ?? []),
+    ])
+    if (!targets.has(key) && !targets.has(localKey) && !targets.has(child.id)) continue
+    const value = Object.hasOwn(source.propertyValues, propId)
+      ? source.propertyValues[propId]
+      : prop.variantValues && Object.hasOwn(prop.variantValues, parentNode.id)
+        ? prop.variantValues[parentNode.id]
+        : prop.defaultValue
+    if (typeof value === 'string' && doc.nodes[value]?.component) return value
+  }
+  return undefined
+}
+function scaleWorldPoint(point: Point, anchor: Point, factor: number): Point {
+  return {
+    x: clamp(anchor.x + (point.x - anchor.x) * factor, -1e7, 1e7),
+    y: clamp(anchor.y + (point.y - anchor.y) * factor, -1e7, 1e7),
+  }
+}
 function scaledInstanceSubtree(
   doc: DesignDocument,
   n: DesignNode,
@@ -508,7 +545,31 @@ function scaledInstanceSubtree(
       const rootScoped: Record<string, unknown> | undefined = child.instance
         ? mergeOverrideFields(local[`${key}/$root`], source.overrides[`${key}/$root`])
         : undefined
-      const base = overriddenNode(child, local[key], rootScoped, owned)
+      const swap: string | undefined = child.instance
+        ? (typeof owned?.swapComponent === 'string' ? owned.swapComponent
+          : typeof rootScoped?.swapComponent === 'string' ? rootScoped.swapComponent
+          : typeof local[key]?.swapComponent === 'string' ? local[key].swapComponent
+          : resolveBoundInstanceSwap(doc, template, source, key, child))
+        : undefined
+      const swappedTarget = child.instance && swap && swap !== child.instance.componentId && doc.nodes[swap]?.component
+        ? doc.nodes[swap]
+        : undefined
+      const baseSource: DesignNode = swappedTarget
+        ? {
+            ...swappedTarget,
+            transform: child.transform,
+            visible: child.visible,
+            constraints: child.constraints,
+            ...(child.repeat ? { repeat: child.repeat } : {}),
+          }
+        : child
+      const base = overriddenNode(
+        baseSource,
+        swappedTarget ? child.instance?.overrides.$root : undefined,
+        local[key],
+        rootScoped,
+        owned,
+      )
       const fields = scaledOverrideFields(base, factor)
       const nextOwned: Record<string, unknown> = { ...(owned ?? {}), ...fields }
       if (owned?.bindings && typeof owned.bindings === 'object' && !Array.isArray(owned.bindings)) {
@@ -521,8 +582,6 @@ function scaledInstanceSubtree(
       overrides[key] = nextOwned
       if (child.instance) {
         const nestedLocal = { ...qualify(child.instance.overrides, key), ...local }
-        const swap: string | undefined = typeof owned?.swapComponent === 'string' ? owned.swapComponent
-          : typeof rootScoped?.swapComponent === 'string' ? rootScoped.swapComponent : undefined
         const target = swap ?? child.instance.componentId
         if (doc.nodes[target]?.component) visit(target, `${key}/`, nestedLocal, depth + 1)
       } else if (child.children.length > 0) {
@@ -566,10 +625,22 @@ export function scaleSubtreePatches(doc: DesignDocument, ids: readonly string[],
     // scales the whole subtree, so baking must keep them aligned (#5833).
     const parentScaled = !root
     const t = n.transform
-    patches[id] = {
+    const patch: Partial<DesignNode> = {
       ...bakedStyle(n, factor, parentScaled, frameAncestorScaled, parentLayout, repeatAnchor),
       transform: [t[0], t[1], t[2], t[3], t[4] * translate + (shift?.x ?? 0), t[5] * translate + (shift?.y ?? 0)],
     }
+    if (n.connector && (!n.connector.from.nodeId || !n.connector.to.nodeId)) {
+      patch.connector = {
+        ...n.connector,
+        from: n.connector.from.nodeId
+          ? { ...n.connector.from }
+          : { ...n.connector.from, point: scaleWorldPoint(n.connector.from.point, anchorWorld, factor) },
+        to: n.connector.to.nodeId
+          ? { ...n.connector.to }
+          : { ...n.connector.to, point: scaleWorldPoint(n.connector.to.point, anchorWorld, factor) },
+      }
+    }
+    patches[id] = patch
     // Instances render derived children; scale their authored overrides so
     // labels and icons follow the instance box as well.
     if (n.instance) {

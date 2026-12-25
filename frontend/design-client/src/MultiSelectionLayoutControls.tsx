@@ -472,8 +472,8 @@ export function MultiSelectionLayoutControls({ editor, nodes, sketch = false }: 
           ]}
           onChange={mode => {
             if (!mode) return
-            commit('修改自动布局', target => {
-              if (target.layout) return applyLayoutMode(target, mode as AutoLayout['mode'], sketch)
+            commit('修改自动布局', (target, draft) => {
+              if (target.layout) return applyLayoutMode(target, mode as AutoLayout['mode'], sketch, draft)
             })
           }} />
       </label>

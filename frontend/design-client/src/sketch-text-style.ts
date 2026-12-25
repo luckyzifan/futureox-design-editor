@@ -24,6 +24,7 @@ import { inheritSketchTypography } from './sketch-library-resources'
 import { sketchLayerPreference } from './sketch-layer-preference'
 import { defaultSharedCorners } from './sketch-shared-corners'
 import { applyAssetTextStyle, editAssetStyles, type Typography } from './sketch-shared-style'
+import { clearSketchStyleBindings, clearSketchTextRunStyleBindings } from './sketch-style-variable-bindings'
 import { pageOfNode } from './canvas-navigation'
 import { equalValue } from './document-patch'
 import { wholeTextRunValues } from './text'
@@ -197,16 +198,26 @@ export function updateSketchTextStyle(editor: Editor, styleId?: string): boolean
     if (!source || source.kind !== 'text' || current?.kind !== 'text') return
     const previousValue = cloneValue(current.value) as Typography
     const next = captureTextStyle(source, current.name, previousValue)
+    const nextValue = next.value as Typography
     Object.assign(current, next)
     if (draft.schemaVersion < 4) draft.schemaVersion = 4
     source.styleRefs = { ...source.styleRefs, textStyle: targetId }
     delete source.sketchTextStyleOverridden
+    const includeColor = nextValue.includeColor !== false && nextValue.color !== undefined
+    const includeAlignment = nextValue.includeAlignment !== false
+    const clearFields = ['fontSize', 'textStyle.fontId', 'textStyle.weight', 'textStyle.italic',
+      'textStyle.textCase', 'textStyle.letterSpacing', 'textStyle.lineHeight',
+      'textStyle.lineHeightPixels', 'textStyle.paragraphSpacing', 'textStyle.paragraphIndent']
+    if (includeAlignment) clearFields.push('textStyle.align', 'textStyle.verticalAlign')
+    if (includeColor && !source.styleRefs.fills) clearFields.push('fills')
+    clearSketchStyleBindings(source, clearFields)
+    clearSketchTextRunStyleBindings(source, includeColor && !source.styleRefs.fills)
     const draftParents = allParents(draft)
     for (const candidate of Object.values(draft.nodes)) {
       if (candidate.kind !== 'text' || candidate.instanceOrigin || candidate.styleRefs?.textStyle !== targetId) continue
       if (candidate.id === source.id || candidate.sketchTextStyleOverridden) continue
       if (isEffectivelyLocked(draft, candidate.id, draftParents)) continue
-      inheritSketchTypography(candidate, previousValue, next.value as Typography)
+      inheritSketchTypography(candidate, previousValue, nextValue)
     }
   })
   return res.status === 'committed' || res.status === 'unchanged'

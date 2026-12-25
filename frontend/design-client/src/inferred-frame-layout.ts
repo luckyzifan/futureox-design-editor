@@ -3,6 +3,7 @@ import { containerContentBounds } from './commands/selection-command'
 import { rebaseNodeAnimations } from './animation-rebase'
 import { frameCropPatches } from './selection-properties'
 import { interfacePreference } from './interface-preference'
+import { setLayoutProperties } from './layout-properties'
 import { type DesignDocument, type DesignNode, defaultLayout, defaultSizing, node } from './model'
 import { allParents, multiply, translate } from './geometry'
 
@@ -14,7 +15,8 @@ function firstOnTop(layout: DesignNode['layout'] | undefined) {
 export function applyInferredFrame(doc: DesignDocument, id: string, inferred: {direction:string;gap:number|null;padding:[number,number,number,number];bannerChildren:string[];flowOrder:string[]}) {
   if (inferred.direction !== 'horizontal' && inferred.direction !== 'vertical') return false
   const n=doc.nodes[id]
-  n.layout={...defaultLayout(),...n.layout,mode:inferred.direction,gap:inferred.gap??0,padding:inferred.padding}
+  const sketch = interfacePreference.getSnapshot().uiMode === 'sketch'
+  setLayoutProperties(n, { mode: inferred.direction, gap: inferred.gap ?? 0, padding: inferred.padding }, sketch)
   for(const child of inferred.bannerChildren) doc.nodes[child].sizing={...defaultSizing(),...doc.nodes[child].sizing,absolute:true}
   const flow=new Set(inferred.flowOrder);let at=0
   const order=firstOnTop(n.layout)?[...inferred.flowOrder].reverse():inferred.flowOrder
@@ -101,8 +103,12 @@ export function applyInferredHierarchyToFrame(doc: DesignDocument, frameId: stri
     sub.effects = []
     sub.clip = false
     const sketch = interfacePreference.getSnapshot().uiMode === 'sketch'
-    sub.layout = { ...defaultLayout(), mode: item.direction, gap: item.gap, padding: item.padding,
-      ...(sketch ? { stackingOrder: 'first-on-top' as const } : {}) }
+    setLayoutProperties(sub, {
+      mode: item.direction,
+      gap: item.gap,
+      padding: item.padding,
+      ...(sketch ? { stackingOrder: 'first-on-top' as const } : {}),
+    }, sketch)
     sub.sizing = { ...defaultSizing(), width: 'hug', height: 'hug' }
     const children = item.children.map(child => materialize(child, bx, by))
     sub.children = sketch ? children.reverse() : children
@@ -110,13 +116,15 @@ export function applyInferredHierarchyToFrame(doc: DesignDocument, frameId: stri
     return sub.id
   }
 
-  rootFrame.layout = {
-    ...defaultLayout(),
-    ...rootFrame.layout,
+  const sketchRoot = interfacePreference.getSnapshot().uiMode === 'sketch'
+  setLayoutProperties(rootFrame, {
     mode: rootTree.direction,
     gap: rootTree.gap,
     padding: rootTree.padding,
-  }
+    ...(sketchRoot && (!rootFrame.layout || rootFrame.layout.mode === 'none')
+      ? { stackingOrder: 'first-on-top' as const }
+      : {}),
+  }, sketchRoot)
   const flowChildren = rootTree.children.map(child => materialize(child, 0, 0))
   if (firstOnTop(rootFrame.layout)) flowChildren.reverse()
   rootFrame.children = [...flowChildren, ...preserved]

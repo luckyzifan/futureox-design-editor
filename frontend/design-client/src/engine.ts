@@ -32,7 +32,7 @@ import { reportPostcommitSubscriberError } from './postcommit-subscriber-error'
 import { clipboardRenderSnapshot, type ClipboardRenderSnapshot } from './clipboard-render-snapshot'
 import { SelectionCommandError, assertStructuralParent, directChildInParent, lowestCommonParent, prepareSelectionArrangement, prepareSelectionWrap, configureSelectionWrapper, applySelectionWrap, prepareSelectionUnwrap, applySelectionUnwrap, type SelectionArrangement } from './commands/selection-command'
 import { absoluteSizing, clearNonLayoutSizing, reconcileWrappedSizing, restoreCanvasDropSizing } from './layout-sizing'
-import { switchToGridLayout } from './layout-properties'
+import { setLayoutProperties, switchToGridLayout } from './layout-properties'
 import { uprightTransformPatches } from './text-transform'
 import { mirrorAutoLayoutNode } from './figma-flip'
 import type { SketchDistributionRequest } from './sketch-distribution'
@@ -2960,7 +2960,7 @@ export class Editor {
             && materializeGroupContent(doc, roots[0])
           if (hugGroup) inferred.padding = [0, 0, 0, 0]
           if (!sketch || target.kind !== 'section') target.kind = 'frame'
-          target.layout = { ...defaultLayout(), ...target.layout, mode: 'horizontal', ...(sketch && (!target.layout || target.layout.mode === 'none') ? { stackingOrder: 'first-on-top' as const } : {}) }
+          setLayoutProperties(target, { mode: 'horizontal', ...(sketch && (!target.layout || target.layout.mode === 'none') ? { stackingOrder: 'first-on-top' as const } : {}) }, sketch)
           if (!applyInferredFrame(doc, target.id, inferred)) {
             if (target.kind !== 'section' && target.children.length >= 2) {
               const tree = JSON.parse(
@@ -2973,7 +2973,7 @@ export class Editor {
               applyInferredHierarchyToFrame(doc, target.id, tree)
             } else if (maskWraps.length && target.children.length === 1) {
               const pad = singleChildPreservedPadding(target, doc.nodes[target.children[0]])
-              if (pad) target.layout = { ...target.layout, padding: pad }
+              if (pad) setLayoutProperties(target, { padding: pad }, sketch)
             }
           }
           restoreSketchContainerFit(doc, target)
@@ -2997,7 +2997,7 @@ export class Editor {
       frame.name = roots.length === 1 ? autoLayoutWrapperName(this.state.doc.nodes[roots[0]], createdName) : createdName
       frame.fills = []
       frame.clip = false
-      frame.layout = sketch ? { ...defaultLayout(), stackingOrder: 'first-on-top' } : defaultLayout(); frame.sizing = { ...defaultSizing(), width: 'hug', height: 'hug' }
+      setLayoutProperties(frame, sketch ? { stackingOrder: 'first-on-top' } : {}, sketch); frame.sizing = { ...defaultSizing(), width: 'hug', height: 'hug' }
       frame.transform = multiply(inverse(pm), translate(box.x - outset, box.y - outset))
       const result = this.change(sketch ? sketchStackHistoryLabel('create', pref.locale) : '创建自动布局', doc => {
         assertOwner(doc); layoutCommandAdmission(doc, ids, 'add', sketch)
