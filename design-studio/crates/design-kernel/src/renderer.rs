@@ -1237,14 +1237,15 @@ impl Engine {
         measure_size: bool,
     ) -> Result<LoadedDocumentSummary, String> {
         crate::capacity::check_document_bytes(json.len())?;
-        // A foreign ID is only a cache hint. Release rebuildable caches
-        // before parsing to limit peak memory in the grow-only WASM heap.
-        // Keep the installed scene intact until admission succeeds.
+        // Foreign ID hint: evict rebuildable caches before parsing; keep live scene until admitted.
         if self.doc.as_ref().is_some_and(|current| {
             document_json_id(json).is_some_and(|id| !id.is_empty() && id != current.id)
         }) {
             self.evict_document_caches();
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        let doc: Document = crate::scene_store::parse_json_str(json).map_err(|e| e.to_string())?;
+        #[cfg(target_arch = "wasm32")]
         let doc: Document = serde_json::from_str(json).map_err(|e| e.to_string())?;
         let summary = LoadedDocumentSummary {
             node_count: doc.nodes.len(),
@@ -1256,8 +1257,7 @@ impl Engine {
         })?;
         Ok(summary)
     }
-    /// Drop per-document residency only at the commit point, preserving
-    /// fonts, decoded images, the GPU ledger and the revision counter.
+    /// Drop per-document residency at commit, preserving fonts, decoded images, GPU ledger and revision.
     fn release_document_scene_state(&mut self) {
         self.doc = None;
         self.source_doc = None;

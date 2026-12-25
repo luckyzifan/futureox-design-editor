@@ -4,7 +4,7 @@ import { lstat, mkdir, readdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { nativeArtifactHashes, onlyRendererChanged } from './build-native-reuse.mjs'
-import { hashFiles } from '../../../scripts/fastscan.mjs'
+import { hashFiles, sha256Hex } from '../../../scripts/fastscan.mjs'
 import { RENDERER_DOCUMENTS } from './package-source.mjs'
 import { expectedNativeInstallPaths } from './release-package-resources.mjs'
 
@@ -496,5 +496,71 @@ export async function isCurrentDesktopBuild(desktop, options = {}, nativeContext
     return await inspectDesktopBuild(desktop, options, nativeContext)
   } catch (error) {
     return { current: false, reason: error instanceof Error ? error.message : String(error) }
+  }
+}
+
+/** Explicit opt-in path to a verified `scripts/build-native-pgo.mjs` release directory. */
+export function pgoReleaseDir(args = [], env = process.env) {
+  const flags = args.filter(arg => arg.startsWith('--pgo-dir='))
+  if (flags.length > 1 || flags[0] === '--pgo-dir=') {
+    throw new Error('Choose one nonempty --pgo-dir=PATH')
+  }
+  const value = flags[0] ? flags[0].slice('--pgo-dir='.length) : (env.FUTUREOX_NATIVE_PGO_DIR || '').trim()
+  return value ? path.resolve(value) : null
+}
+
+/**
+ * Fail-closed verification of a prebuilt PGO (and optional Linux BOLT) release
+ * directory produced by `scripts/build-native-pgo.mjs` before staging it into
+ * a production desktop build.
+ */
+export async function validatePgoReleaseDir(
+  pgoDir,
+  { expectedHost, expectedFeatures, expectedPlatform = process.platform },
+) {
+  const manifestPath = path.join(pgoDir, 'pgo.json')
+  let manifest
+  try {
+    manifest = JSON.parse(await readFile(manifestPath, 'utf8'))
+  } catch {
+    throw new Error(`Missing or unreadable PGO manifest at ${manifestPath}`)
+  }
+  if (manifest.profile !== 'release') {
+    throw new Error(`PGO release manifest profile must be release, got ${manifest.profile}`)
+  }
+  if (expectedHost && manifest.host !== expectedHost) {
+    throw new Error(`PGO release host mismatch: ${manifest.host} != ${expectedHost}`)
+  }
+  const actualFeatures = [...(manifest.features ?? [])].sort()
+  const wantedFeatures = [...(expectedFeatures ?? [])].sort()
+  if (!isDeepStrictEqual(actualFeatures, wantedFeatures)) {
+    throw new Error(`PGO release feature mismatch: ${actualFeatures.join(',')} != ${wantedFeatures.join(',')}`)
+  }
+  if (!/^[a-f0-9]{64}$/.test(manifest.profileSha256 || '') || !/^[a-f0-9]{64}$/.test(manifest.resourceSha256 || '')) {
+    throw new Error('PGO release manifest is missing required SHA-256 receipts')
+  }
+  const ext = expectedPlatform === 'win32' ? '.exe' : ''
+  const requiredFiles = [
+    ['sidecar/futureox-design-desktop-backend' + ext, manifest.binaries?.['futureox-design-desktop-backend']],
+    ['bin/futureox-design-agent' + ext, manifest.binaries?.['futureox-design-agent']],
+    ['bin/design-display-probe' + ext, manifest.binaries?.['design-display-probe']],
+    ['futureox-noise-luts.v1.bin', manifest.resourceSha256],
+  ]
+  for (const [rel, expectedSha] of requiredFiles) {
+    if (!/^[a-f0-9]{64}$/.test(expectedSha || '')) {
+      throw new Error(`PGO release manifest missing digest for ${rel}`)
+    }
+    const filePath = path.join(pgoDir, rel)
+    const bytes = await readFile(filePath)
+    if (sha256Hex(bytes) !== expectedSha) {
+      throw new Error(`PGO release artifact digest mismatch for ${rel}`)
+    }
+  }
+  return {
+    manifest,
+    sidecar: path.join(pgoDir, 'sidecar', 'futureox-design-desktop-backend' + ext),
+    agent: path.join(pgoDir, 'bin', 'futureox-design-agent' + ext),
+    displayProbe: path.join(pgoDir, 'bin', 'design-display-probe' + ext),
+    noiseLut: path.join(pgoDir, 'futureox-noise-luts.v1.bin'),
   }
 }

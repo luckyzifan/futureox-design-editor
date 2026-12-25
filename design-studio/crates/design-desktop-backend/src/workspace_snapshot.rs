@@ -699,7 +699,7 @@ async fn decode_inner(
         if bytes.len() > document_byte_limit() {
             return Err(corrupt("Legacy snapshot exceeds its byte budget"));
         }
-        let doc = serde_json::from_slice(bytes)
+        let doc = futureox_design_kernel::scene_store::parse_json_slice(bytes)
             .map_err(|_| corrupt("Legacy snapshot is invalid JSON"))?;
         return Ok((doc, BTreeSet::new(), BTreeMap::new()));
     }
@@ -709,7 +709,7 @@ async fn decode_inner(
     let mut envelope: Envelope =
         match crate::workspace::blocks::decode(connection, bytes, id, revision).await? {
             Some(decoded) => decoded,
-            None => serde_json::from_slice(bytes)
+            None => futureox_design_kernel::scene_store::parse_json_slice(bytes)
                 .map_err(|_| corrupt("Workspace snapshot envelope is invalid"))?,
         };
     if envelope.format != "forma-workspace-snapshot" || envelope.version != 2 {

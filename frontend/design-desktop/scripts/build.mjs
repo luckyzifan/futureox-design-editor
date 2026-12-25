@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { appleSiliconRowEncoder, buildInputs, buildOutput, buildProfile, buildTarget, desktopNativeFeatures, nativeBuildEnvironment, cargoArtifactDirectory, hostBundleHashes, isCurrentDesktopBuild, PROFILING_SIDECAR_MARKER, renderExperiments, rendererSwitchEnvironment, staticDxcBuildRequested, targetCrtContract, targetDetails } from './build-inputs.mjs'
+import { appleSiliconRowEncoder, buildInputs, buildOutput, buildProfile, buildTarget, desktopNativeFeatures, nativeBuildEnvironment, cargoArtifactDirectory, hostBundleHashes, isCurrentDesktopBuild, pgoReleaseDir, PROFILING_SIDECAR_MARKER, renderExperiments, rendererSwitchEnvironment, staticDxcBuildRequested, targetCrtContract, targetDetails, validatePgoReleaseDir } from './build-inputs.mjs'
 import { nativeArtifactHashes, nativeBuildContext } from './build-native-reuse.mjs'
 import { installBundledFfmpeg } from './ffmpeg-bundle.mjs'
 import { installSidecar, installSidecarLink } from './install-sidecar.mjs'
@@ -41,6 +41,17 @@ const ifStale = process.argv.includes('--if-stale')
 const rendererSourceMaps = process.argv.includes('--with-source-maps') ||
   (profile === 'release' && process.env.VITE_SOURCEMAP !== '0')
 const hasExplicitOutDir = process.argv.some(arg => arg.startsWith('--out-dir='))
+const requestedPgoDir = pgoReleaseDir(process.argv.slice(2), process.env)
+let verifiedPgo = null
+if (requestedPgoDir) {
+  if (profile !== 'release') throw new Error('--pgo-dir requires --profile=release (default production build)')
+  if (separateBinaries) throw new Error('--pgo-dir requires default multi-call native binaries')
+  verifiedPgo = await validatePgoReleaseDir(requestedPgoDir, {
+    expectedHost: crtContract.rustTarget,
+    expectedFeatures: nativeFeatures,
+    expectedPlatform: targetHost.platform,
+  })
+}
 const bun = process.env.BUN_EXECUTABLE || 'bun'
 const nativeContext = profile === 'desktop-dev' && !triple && !hasExplicitOutDir ? nativeBuildContext() : undefined
 let reuseNative
@@ -158,7 +169,7 @@ await Promise.all([
         VITE_SOURCEMAP: rendererSourceMaps ? '1' : '0' } },
     ),
   )),
-  reuseNative ? undefined : runBuildCommandAsync(
+  reuseNative || verifiedPgo ? undefined : runBuildCommandAsync(
     'cargo',
     [
       'build',
@@ -212,7 +223,7 @@ if (!reuseNative) {
   const binary = `futureox-design-desktop-backend${executable}`
   const installedSidecar = path.join(output, 'sidecar', binary)
   await mkdir(path.join(output, 'sidecar'), { recursive: true })
-  await installSidecar(path.join(nativeDir, binary), installedSidecar, sidecarTarget)
+  await installSidecar(verifiedPgo ? verifiedPgo.sidecar : path.join(nativeDir, binary), installedSidecar, sidecarTarget)
   // Native render loop (item ④): the design-render serve-mode binary and the
   // CJK text font land where the main process resolves them (dist in dev,
   // process.resourcesPath when packaged — see src/native-render.mjs).
@@ -237,7 +248,7 @@ if (!reuseNative) {
   // copies. Stage one copy at the runtime root so sidecar/ and bin/ children
   // resolve the same inode; runtime lookup checks <exe dir> then <exe dir>/.. .
   const lutResource = 'futureox-noise-luts.v1.bin'
-  const lutSource = await findNoiseLutResource(targetRoot, triple, profile)
+  const lutSource = verifiedPgo ? verifiedPgo.noiseLut : await findNoiseLutResource(targetRoot, triple, profile)
   if (!lutSource) {
     throw new Error(`design-noise build output is missing ${lutResource}; rebuild the native workspace`)
   }
@@ -250,12 +261,12 @@ if (!reuseNative) {
     await rm(lutStage, { recursive: true, force: true })
   }
   const agentBinary = `futureox-design-agent${executable}`
-  await installSidecar(path.join(nativeDir, agentBinary), path.join(output, 'bin', agentBinary), sidecarTarget)
+  await installSidecar(verifiedPgo ? verifiedPgo.agent : path.join(nativeDir, agentBinary), path.join(output, 'bin', agentBinary), sidecarTarget)
   // Trusted display capability probe (issue #2237). The host runs it once at
   // startup; it is non-Windows too (a completed "unsupported" report) so the host
   // never branches on a missing resource.
   const displayProbeBinary = `design-display-probe${executable}`
-  await installSidecar(path.join(nativeDir, displayProbeBinary), path.join(output, 'bin', displayProbeBinary), sidecarTarget)
+  await installSidecar(verifiedPgo ? verifiedPgo.displayProbe : path.join(nativeDir, displayProbeBinary), path.join(output, 'bin', displayProbeBinary), sidecarTarget)
   if (targetHost.windows && crtContract.crt === 'static-msvc') {
     for (const relative of [
       `sidecar/${binary}`,
@@ -306,6 +317,9 @@ await writeFile(
       profile,
       nativeFeatures,
       nativeReuse,
+      pgo: verifiedPgo
+        ? { profileSha256: verifiedPgo.manifest.profileSha256, bolt: verifiedPgo.manifest.bolt ?? { enabled: false } }
+        : undefined,
       renderExperiments: experiments,
       rendererSourceMaps,
       sources: inputs,
