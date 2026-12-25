@@ -282,7 +282,8 @@ function SketchSymbolOverridesSection({
     return { fieldIndex, catalogFor }
   }, [doc, editor, source.id, libraryRevision])
   const inventory = overrideState.fieldIndex.inventory
-  if (inventory && inventory.rows.length > 0 && inventory.rows.every(row => !row.enabled)) {
+  const hasAnyOverride = instanceHasChanges(doc, instance.id)
+  if (inventory && inventory.rows.length > 0 && inventory.rows.every(row => !row.enabled) && !hasAnyOverride) {
     return null
   }
   const sourceByChild = new Map<string, DesignNode | undefined>()
@@ -326,7 +327,6 @@ function SketchSymbolOverridesSection({
     const allowHotspot = hasHotspotFlow(child) && !dis.has('flowDestination')
     return allowText || allowSymbol || allowImage || allowTextStyle || allowLayerStyle || allowColorVar || allowTint || allowHotspot
   })
-  const hasAnyOverride = instanceHasChanges(doc, instance.id)
   const overrideObject = (value: unknown): Record<string, unknown> | undefined =>
     value && typeof value === 'object' && !Array.isArray(value) ? { ...(value as Record<string, unknown>) } : undefined
   const sameOverrideMap = (a: Record<string, unknown>, b: Record<string, unknown>) => {
@@ -391,7 +391,7 @@ function SketchSymbolOverridesSection({
   const textStyleBindingPaths = (path: string) => path === 'fontSize' || path.startsWith('textStyle.')
   const layerStyleBindingPaths = (path: string) =>
     path.startsWith('fills.') || path.startsWith('strokes.') || path.startsWith('effects.')
-  if (!overridable.length) return null
+  if (!overridable.length && !hasAnyOverride) return null
   return (
     <div className="sketch-symbol-overrides" data-testid="sketch-symbol-overrides">
       <div className="sketch-symbol-overrides-header">

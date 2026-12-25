@@ -53,12 +53,12 @@ import { commitPendingEdits } from './pending-edits'
 import { useSketchStyleOptions } from './StylePropertyRow'
 import { SketchSourceOverrideSettings } from './SketchSourceOverrideSettings'
 import { isEffectivelyLocked } from './layer-lock'
-import { definitionOwner, family, instanceHasChanges, switchVariant as switchComponentVariant } from './components'
+import { definitionOwner, family, instanceHasChanges, resetInstance, switchVariant as switchComponentVariant } from './components'
 import { sketchComponentAction, sketchComponentActionLabel } from './sketch-variants'
 import { dispatchEditorCommand } from './editor-commands'
 import { sketchSelectionCommands } from './canvas-menu-model'
 import { MultiSelectionCornerControls, MultiSelectionPrimitiveFields } from './MultiSelectionShapeControls'
-import { ChevronDown, Component as ComponentGlyph, Contrast, Crosshair, Eye, EyeOff, LayoutTemplate, Link2, LockKeyhole, RotateCw, SquaresUnite, Unlink2, UnlockKeyhole } from 'lucide-react'
+import { ChevronDown, Component as ComponentGlyph, Contrast, Crosshair, Eye, EyeOff, LayoutTemplate, Link2, LockKeyhole, RotateCcw, RotateCw, SquaresUnite, Unlink2, UnlockKeyhole } from 'lucide-react'
 import { LayerVariableModes } from './LayerVariableModes'
 import { selectionFillRuleState, setSelectionFillRule, type VectorFillRule } from './vector-fill-rule'
 import { editMultiEditText, isMultiFrameSelection } from './multi-edit'
@@ -323,6 +323,11 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
   }
   const anyLocked = useMemo(() => nodes.some(node => isEffectivelyLocked(baseDoc, node.id, parents)), [baseDoc, nodes, parents])
   const structureDisabled = editor.state.busy || editor.interactionActive || anyLocked
+  const selectedInstanceIds = useMemo(() => nodes.filter(node => !!node.instance && !node.instanceOrigin).map(node => node.id), [nodes])
+  const resettableInstanceIds = useMemo(
+    () => selectedInstanceIds.filter(id => !isEffectivelyLocked(baseDoc, id, parents) && instanceHasChanges(baseDoc, id)),
+    [baseDoc, parents, selectedInstanceIds],
+  )
   const canCombine = useMemo(() => sketchSelectionCommands(editor).canCombine, [editor, baseDoc, nodes, structureDisabled])
   useEffect(() => {
     if (!canCombine && booleanOpen) setBooleanMenu(null)
@@ -561,6 +566,23 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
         <div className="property-context-actions">
           {componentOptionsControl}
           {booleanPopoverControl}
+          {selectedInstanceIds.length > 0 && (
+            <button
+              type="button"
+              data-testid="multi-reset-overrides"
+              aria-label={en ? 'Reset all overrides' : '重置全部覆盖'}
+              title={en ? 'Reset all overrides' : '重置全部覆盖'}
+              disabled={structureDisabled || !resettableInstanceIds.length}
+              onClick={() => {
+                if (structureDisabled || !resettableInstanceIds.length) return
+                editor.change('重置全部覆盖', draft => {
+                  for (const id of resettableInstanceIds) resetInstance(draft, id)
+                })
+              }}
+            >
+              <RotateCcw size={14} aria-hidden="true" />
+            </button>
+          )}
         </div>
       </> : <>
         <div className="property-selection-title">

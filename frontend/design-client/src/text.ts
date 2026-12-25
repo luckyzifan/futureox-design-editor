@@ -28,8 +28,11 @@ export function textLayerTitle(text: string) {
 
 export function updateTextLayerTitle(node: DesignNode, value: string, previous = node.text) {
   if (previous === value) return
-  const placeholder = node.name === '文字' && (!previous || previous === '双击编辑文字')
-  if (placeholder || node.name === textLayerTitle(previous)) node.name = textLayerTitle(value) || '文字'
+  const placeholder = (node.name === '文字' || node.name === 'Text') && (!previous || previous === '双击编辑文字')
+  if (placeholder || node.name === textLayerTitle(previous)) {
+    const title = textLayerTitle(value)
+    node.name = title || (node.name === 'Text' ? 'Text' : '文字')
+  }
 }
 
 /** Run fields that also own a baseline style value. A whole-text range edit

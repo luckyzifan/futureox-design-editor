@@ -60,7 +60,7 @@ import { canAutoPinChild, figmaGroupConstraintMembers, nextConstraint } from './
 import { isEffectivelyLocked } from './layer-lock'
 import { SketchPinControls } from './SketchPinControls'
 import { ComponentPanel } from './ComponentPanel'
-import { definitionOwner, instanceOwner } from './components'
+import { definitionOwner, instanceHasChanges, instanceOwner } from './components'
 import { dormantVariantSet } from './sketch-variants'
 import { CornerRadiusFields } from './corner-radius-fields'
 import { SketchCornerControls } from './SketchCornerControls'
@@ -630,6 +630,7 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
   const maskGroupTarget = uiMode === 'figma' ? maskGroupMaskChild(s.doc, n) : undefined
   const maskFieldNode = n.mask ? n : maskGroupTarget
   const layerLocked = isEffectivelyLocked(s.doc, n.id, parents)
+  const en = locale === 'en'
   const sketchPropertyLock = uiMode === 'sketch' && layerLocked
   const sketchLocked = sketchPropertyLock
   const presetGate = frameSizePresetGate(s.doc, s.page, ids, parents)
@@ -1183,6 +1184,18 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
         ) : <span>{n.componentSet || dormant ? (locale === 'en' ? 'Variant Set' : '变体集') : n.component ? tr('组件') : n.instance ? tr('实例') : layerKind}</span>}
         <span className="inspector-layer-name" data-testid="inspector-layer-name" title={n.name}>{n.name}</span>
         <div className="property-context-actions">
+          {sketchStyles && n.instance && !n.instanceOrigin && (
+            <button
+              type="button"
+              data-testid="sketch-title-reset-overrides"
+              aria-label={en ? 'Reset all overrides' : '重置全部覆盖'}
+              title={en ? 'Reset all overrides' : '重置全部覆盖'}
+              disabled={s.busy || editor.interactionActive || layerLocked || !instanceHasChanges(s.doc, n.id)}
+              onClick={() => editor.resetInstance(n.id)}
+            >
+              <RotateCcw size={14} aria-hidden="true" />
+            </button>
+          )}
           {uiMode === 'figma' && <DesignStatusToggle editor={editor} nodes={[n]} />}
           {uiMode === 'figma' && n.kind === 'section' && !n.instanceOrigin && <button type="button"
             className="design-status-check" disabled={s.busy || editor.interactionActive}

@@ -21,6 +21,7 @@ import { requestSketchListOptionsDialog } from './sketch-list-options'
 import { bindSketchWorkspaceActions } from './sketch-workspace-actions'
 import { openTypefaceSelect } from './typeface-shortcut'
 import { openSketchLibraryFilePicker } from './sketch-library-operations'
+import { sketchAssetComponentId } from './sketch-variants'
 import { requestSettingsSection } from './settings-section'
 
 export type UseSketchWorkspaceActionsParams = {
@@ -178,9 +179,11 @@ export function useSketchWorkspaceActions({
   const showSelectedInAssetsView = useCallback(() => {
     if (!canUseSketchSelectionCommand() || !commitPendingEdits(editor)) return false
     const sel = editor.topSelection()
-    const single = sel.length === 1 ? editor.state.doc.nodes[sel[0]] : undefined
-    const sourceId = single?.component ? single.id : single?.instance?.componentId
-    if (!sourceId || !editor.state.doc.nodes[sourceId]?.component) {
+    const doc = editor.state.doc
+    const single = sel.length === 1 ? doc.nodes[sel[0]] : undefined
+    const componentId = single?.componentSet ? single.id : single?.component ? single.id : single?.instance?.componentId
+    const sourceId = componentId ? sketchAssetComponentId(doc, componentId) : undefined
+    if (!sourceId || !doc.nodes[sourceId]?.component) {
       editor.notify(locale === 'en' ? 'Select a component source or instance.' : '请选择组件源或组件实例。')
       return false
     }

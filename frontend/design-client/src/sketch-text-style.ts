@@ -271,7 +271,8 @@ export function selectLayersUsingSharedStyle(
 
 // ── Open in Assets View request bus ──────────────────────────────────────────
 
-export type OpenAssetRequest = { category: 'layer' | 'text'; assetId: string; seq: number }
+export type OpenAssetCategory = 'layer' | 'text' | 'color'
+export type OpenAssetRequest = { category: OpenAssetCategory; assetId: string; seq: number }
 let openAssetSeq = 1
 const openAssetListeners = new Set<(req: OpenAssetRequest) => void>()
 
@@ -280,7 +281,7 @@ export function subscribeOpenAssetInView(listener: (req: OpenAssetRequest) => vo
   return () => { openAssetListeners.delete(listener) }
 }
 
-export function requestOpenAssetInView(category: 'layer' | 'text', assetId: string): boolean {
+export function requestOpenAssetInView(category: OpenAssetCategory, assetId: string): boolean {
   const req: OpenAssetRequest = { category, assetId, seq: openAssetSeq++ }
   for (const listener of [...openAssetListeners]) listener(req)
   return openAssetListeners.size > 0
@@ -420,8 +421,14 @@ export function editSketchSharedStyle(editor: Editor, command: SketchSharedStyle
     }
     case 'sketch-style-select-layers':
       return selectLayersUsingSharedStyle(editor).length > 0
-    case 'sketch-style-open-assets':
-      if (!activeId) return false
-      return requestOpenAssetInView(activeCategory, activeId)
+    case 'sketch-style-open-assets': {
+      if (activeId) return requestOpenAssetInView(activeCategory, activeId)
+      for (const [path, variableId] of Object.entries(node.bindings ?? {})) {
+        if (!/(?:^|\.)color$/.test(path)) continue
+        if (doc.designSystem?.variables[variableId]?.kind === 'color')
+          return requestOpenAssetInView('color', variableId)
+      }
+      return false
+    }
   }
 }

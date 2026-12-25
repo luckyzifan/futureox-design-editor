@@ -58,7 +58,7 @@ import { isSketchStackCommand, sketchStackMenuState } from './sketch-stack-comma
 import { commitPendingEdits } from './pending-edits'
 import { componentSources } from './components'
 import { formatShortcutCombo, shortcutBindingForCommand, shortcutBindings, shortcutContextForLayout, type ShortcutContext } from './shortcut-profiles'
-import { sketchComponentAction, sketchComponentActionLabel, sketchComponentEntries } from './sketch-variants'
+import { sketchAssetComponentId, sketchComponentAction, sketchComponentActionLabel, sketchComponentEntries } from './sketch-variants'
 import { canEditSketchPrototype, isSketchPrototypeEdit, sketchPrototypeMenuRows } from './sketch-prototype-menu'
 import { sketchWireSources } from './sketch-prototype-actions'
 import { canUseSketchFade, defaultSketchFade } from './sketch-shared-fade'
@@ -652,10 +652,12 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
   }
   if (action.kind === 'sketch-action') {
     if (action.action === 'show-in-assets') {
+      const doc = editor.state.doc
       const sel = editor.topSelection()
-      const single = sel.length === 1 ? editor.state.doc.nodes[sel[0]] : undefined
-      const sourceId = single?.component ? single.id : single?.instance?.componentId
-      return sourceId && editor.state.doc.nodes[sourceId]?.component
+      const single = sel.length === 1 ? doc.nodes[sel[0]] : undefined
+      const componentId = single?.componentSet ? single.id : single?.component ? single.id : single?.instance?.componentId
+      const sourceId = componentId ? sketchAssetComponentId(doc, componentId) : undefined
+      return sourceId && doc.nodes[sourceId]?.component
         ? undefined
         : phrase(locale, '请选择组件源或组件实例', 'Select a component source or instance')
     }

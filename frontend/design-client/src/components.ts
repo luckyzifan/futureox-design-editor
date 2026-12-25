@@ -3,6 +3,8 @@ import { parseSketchTextOverrideMarkup } from './sketch-text-override-markup'
 import { retainSketchVariantCopy } from './sketch-variant-draft'
 import { cloneValue } from './draft'
 import { readSketchNodeBinding, copySketchNodeMetadata } from './sketch-node-bindings'
+import { findComponentPage, newComponentPageName } from './component-pages'
+import { interfacePreference } from './interface-preference'
 import { tileSketchSection, SKETCH_SECTION_PADDING } from './sketch-sections'
 import { isSlotHost } from './component-slots'
 import { peekChangedNodes, equalValue } from './document-patch'
@@ -2726,8 +2728,8 @@ function importDependencies(
     sameDocument = d.id === source.id,
     copiedComponents = new Set(nodes.filter((n) => n.component).map((n) => n.id))
   const componentRoot = (id: string) => {
-    const parent = parents.get(id)
-    return parent && source.nodes[parent]?.componentSet ? parent : id
+    const owner = variantOwner(source, id, parents)
+    return owner?.componentSet ? owner.id : id
   }
   const references = (n: DesignNode) => [
     ...instanceReferences(source, n),
@@ -2824,9 +2826,10 @@ function importDependencies(
   ])
   importFonts(d, { ...source, fonts: cloneValue(source.fonts) }, fontNodes)
   if (!needed.size) return { nodeIds, designSystem }
-  let page = d.pages.find((p) => p.name === '组件资源')
+  let page = findComponentPage(d)
   if (!page) {
-    page = { id: uid(), name: '组件资源', children: [], background: '#eeeff3' }
+    const { locale, uiMode } = interfacePreference.getSnapshot()
+    page = { id: uid(), name: newComponentPageName(locale, uiMode), children: [], background: '#eeeff3' }
     d.pages.push(page)
   }
   for (const id of needed) {
