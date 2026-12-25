@@ -1,3 +1,4 @@
+import { isEffectivelyLocked } from './layer-lock'
 import { editableNetwork } from './editable-network'
 import { apply, edgePoints, inverse, multiply, strokeWalks, vertexIndex, worldMatrix } from './geometry'
 import { identity, type Bounds, type DesignDocument, type DesignNode, type Matrix, type Point, type Stroke, type WidthPoint } from './model'
@@ -32,6 +33,10 @@ function interpolateWidthAt(profile: readonly WidthPoint[], position: number): {
   return { left: 1, right: 1 }
 }
 
+export function canEditCanvasWidthStroke(doc: DesignDocument, target: DesignNode): boolean {
+  return target.kind !== 'text' && target.kind !== 'slice' && !target.instanceOrigin && !isEffectivelyLocked(doc, target.id)
+}
+
 /** Hit-test/project a local point onto a stroked layer and ensure a widthProfile
  * control point exists at the clicked arc-length position so Figma Draw's Width
  * tool (Shift+W) works directly on ordinary uniform strokes. */
@@ -41,7 +46,7 @@ export function prepareCanvasWidthStrokePick(
   preferredStroke: number,
   tolerance: number,
 ): WidthStrokePick | null {
-  if (target.kind === 'text' || target.kind === 'slice' || target.locked) return null
+  if (target.kind === 'text' || target.kind === 'slice' || target.locked || target.instanceOrigin) return null
   const topology = profileTopology(target)
   if (topology.branched) return null
   const preferred = target.strokes[preferredStroke]
@@ -174,7 +179,7 @@ export function startCanvasWidthToolDrag(params: {
   const candidate = selectedTarget && selectedTarget.strokes.some(st => st.visible && st.width > 0)
     ? selectedTarget
     : hitTarget
-  if (!candidate) return null
+  if (!candidate || !canEditCanvasWidthStroke(s.doc, candidate)) return null
   if (!s.selection.includes(candidate.id) || s.selection.length !== 1) editor.select([candidate.id])
   const mat = worldMatrix(editor.state.doc, candidate.id)
   const local = apply(inverse(mat), p)
