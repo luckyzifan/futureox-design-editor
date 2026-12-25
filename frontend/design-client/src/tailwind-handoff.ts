@@ -417,13 +417,17 @@ function tailwindGapClasses(layout: AutoLayout, node: DesignNode): string[] {
   if (gap < 0) {
     classes.push(horizontal ? `-space-x-[${round(Math.abs(gap))}px]` : `-space-y-[${round(Math.abs(gap))}px]`)
   }
-  if (mainGap === 0 && crossGap === 0) return classes
+  if (mainGap === 0 && crossGap === 0 && !(lineGap < 0)) return classes
   if (mainGap > 0 && crossGap > 0 && mainGap === crossGap) {
     classes.push(twSpacing('gap', mainGap))
     return classes
   }
   if (!(gap < 0)) classes.push(twSpacing(horizontal ? 'gap-x' : 'gap-y', mainGap))
-  classes.push(twSpacing(horizontal ? 'gap-y' : 'gap-x', crossGap))
+  if (lineGap < 0) {
+    classes.push(horizontal ? `-space-y-[${round(Math.abs(lineGap))}px]` : `-space-x-[${round(Math.abs(lineGap))}px]`)
+  } else {
+    classes.push(twSpacing(horizontal ? 'gap-y' : 'gap-x', crossGap))
+  }
   return classes
 }
 

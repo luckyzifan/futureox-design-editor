@@ -255,8 +255,15 @@ function visibleFills(node: DesignNode): Paint[] {
   return (node.fills ?? []).filter(f => f.visible && f.opacity > 0)
 }
 
+function effectiveStrokeWidth(node: DesignNode, stroke: Stroke): number {
+  const weights = node.strokeWeights ?? stroke.sideWeights
+  if (weights && weights.some(value => value > 0)) return Math.max(...weights)
+  return stroke.width
+}
+
 function visibleStrokes(node: DesignNode): Stroke[] {
-  return (node.strokes ?? []).filter(s => s.visible && s.paint?.visible && s.paint.opacity > 0 && s.width > 0)
+  return (node.strokes ?? []).filter(s =>
+    s.visible && s.paint?.visible && s.paint.opacity > 0 && effectiveStrokeWidth(node, s) > 0)
 }
 
 function visibleEffects(node: DesignNode): Effect[] {
@@ -295,7 +302,7 @@ function visibleChildNodes(document: DesignDocument, node: DesignNode): DesignNo
   if (node.booleanOperation) return []
   return (node.children ?? []).flatMap(id => {
     const child = document.nodes[id]
-    return child && child.visible && !child.mask ? [child] : []
+    return child && child.visible && !child.mask && child.kind !== 'slice' ? [child] : []
   })
 }
 
@@ -467,27 +474,44 @@ function tailwindGapClasses(
   const gap = layout.gap ?? 0
   const lineGap = layout.lineGap ?? 0
   if (layout.mode === 'grid') {
-    if (gap < 0 || lineGap < 0) {
-      if (gap !== 0) classes.push(space('gap-x', Math.max(0, gap)))
-      if (lineGap !== 0) classes.push(space('gap-y', Math.max(0, lineGap)))
-    } else if (lineGap > 0 && lineGap !== gap) {
-      classes.push(space('gap-x', gap), space('gap-y', lineGap))
-    } else if (gap > 0) {
-      classes.push(space('gap', gap))
+    // Grid tracks have independent column (x = gap) and row (y = lineGap)
+    // gaps. Negative CSS gaps are invalid, so clamp only that axis and keep an
+    // explicit zero when the other axis is positive.
+    const colGap = Number.isFinite(gap) ? Math.max(0, gap) : 0
+    const rowGap = Number.isFinite(lineGap) ? Math.max(0, lineGap) : 0
+    if (colGap === 0 && rowGap === 0) return classes
+    if (colGap > 0 && rowGap > 0 && colGap === rowGap) {
+      classes.push(space('gap', colGap))
+    } else {
+      classes.push(space('gap-x', colGap), space('gap-y', rowGap))
+    }
+    return classes
+  }
+  const mainGap = Number.isFinite(gap) ? Math.max(0, gap) : 0
+  const crossGap = Number.isFinite(lineGap) ? Math.max(0, lineGap) : 0
+  if (!layout.wrap) {
+    // Single-line Flex only exposes its main-axis gap; keep the shorthand so
+    // existing non-wrapping output stays stable.
+    if (gap < 0) {
+      classes.push(horizontal ? `-space-x-[${fmt(Math.abs(gap))}]` : `-space-y-[${fmt(Math.abs(gap))}]`)
+    } else if (mainGap > 0) {
+      classes.push(space('gap', mainGap))
     }
     return classes
   }
   if (gap < 0) {
     classes.push(horizontal ? `-space-x-[${fmt(Math.abs(gap))}]` : `-space-y-[${fmt(Math.abs(gap))}]`)
-  } else if (gap > 0) {
-    classes.push(space('gap', gap))
   }
-  if (layout.wrap && lineGap !== gap) {
-    if (lineGap < 0) {
-      classes.push(horizontal ? `-space-y-[${fmt(Math.abs(lineGap))}]` : `-space-x-[${fmt(Math.abs(lineGap))}]`)
-    } else if (lineGap > 0) {
-      classes.push(horizontal ? space('gap-y', lineGap) : space('gap-x', lineGap))
-    }
+  if (mainGap === 0 && crossGap === 0 && !(lineGap < 0)) return classes
+  if (mainGap > 0 && crossGap > 0 && mainGap === crossGap) {
+    classes.push(space('gap', mainGap))
+    return classes
+  }
+  if (!(gap < 0)) classes.push(space(horizontal ? 'gap-x' : 'gap-y', mainGap))
+  if (lineGap < 0) {
+    classes.push(horizontal ? `-space-y-[${fmt(Math.abs(lineGap))}]` : `-space-x-[${fmt(Math.abs(lineGap))}]`)
+  } else {
+    classes.push(space(horizontal ? 'gap-y' : 'gap-x', crossGap))
   }
   return classes
 }
@@ -561,12 +585,16 @@ function tailwindTextFillClasses(node: DesignNode, document: DesignDocument): st
 
 function tailwindJustify(align: AutoLayout['justify']): string | undefined {
   switch (align) {
+    case 'start':
+      return 'justify-start'
     case 'center':
     case 'unsafe-center':
       return 'justify-center'
     case 'end':
     case 'unsafe-end':
       return 'justify-end'
+    case 'stretch':
+      return 'justify-stretch'
     case 'space-between':
       return 'justify-between'
     case 'space-around':
@@ -580,6 +608,8 @@ function tailwindJustify(align: AutoLayout['justify']): string | undefined {
 
 function tailwindAlignItems(align: AutoLayout['align']): string | undefined {
   switch (align) {
+    case 'start':
+      return 'items-start'
     case 'center':
     case 'unsafe-center':
       return 'items-center'
@@ -594,6 +624,23 @@ function tailwindAlignItems(align: AutoLayout['align']): string | undefined {
       return undefined
   }
 }
+
+const TAILWIND_SELF_ALIGN: Readonly<Record<string, string>> = {
+  start: 'start',
+  center: 'center',
+  'unsafe-center': 'center',
+  end: 'end',
+  'unsafe-end': 'end',
+  stretch: 'stretch',
+}
+
+/** Browser-supported CSS mix-blend-mode values only. Kernel-only modes
+ * (linear-burn, linear-dodge, plus-darker) have no valid Tailwind utility. */
+const TAILWIND_BLEND_MODES = new Set<string>([
+  'multiply', 'screen', 'overlay', 'darken', 'lighten', 'color-dodge', 'color-burn',
+  'hard-light', 'soft-light', 'difference', 'exclusion', 'hue', 'saturation', 'color',
+  'luminosity', 'plus-lighter',
+])
 
 function tailwindImageClasses(paint: Paint): string[] {
   if (paint.kind !== 'image' || !paint.image) return []
@@ -696,7 +743,8 @@ function renderTailwindNode(
   // Positioning relative to parent. Auto Layout containers with absolute
   // children must establish a containing block themselves.
   const absoluteChild = children.some(child => child.sizing?.absolute)
-  classes.push(...tailwindTransformClasses(node))
+  const transformClasses = tailwindTransformClasses(node)
+  if (transformClasses.length) classes.push('origin-top-left', ...transformClasses)
   const spatialClasses = tailwindSpatialClasses(node, fmt)
   classes.push(...spatialClasses.classes)
   comments.push(...spatialClasses.comments)
@@ -742,17 +790,10 @@ function renderTailwindNode(
     if (node.sizing.maxWidth > 0 && node.sizing.maxWidth < 1e6) classes.push(...tailwindLengthClasses('max-w', node.sizing.maxWidth, unit, scale, remBase))
     if (node.sizing.minHeight > 0.01) classes.push(...tailwindLengthClasses('min-h', node.sizing.minHeight, unit, scale, remBase))
     if (node.sizing.maxHeight > 0 && node.sizing.maxHeight < 1e6) classes.push(...tailwindLengthClasses('max-h', node.sizing.maxHeight, unit, scale, remBase))
-    if (node.sizing.alignSelf) {
-      const selfMap: Record<string, string> = {
-        start: 'self-start',
-        center: 'self-center',
-        'unsafe-center': 'self-center',
-        end: 'self-end',
-        'unsafe-end': 'self-end',
-        stretch: 'self-stretch',
-      }
-      if (selfMap[node.sizing.alignSelf]) classes.push(selfMap[node.sizing.alignSelf])
-    }
+    const alignSelf = node.sizing.alignSelf ? TAILWIND_SELF_ALIGN[node.sizing.alignSelf] : undefined
+    if (alignSelf) classes.push(`self-${alignSelf}`)
+    const justifySelf = node.sizing.justifySelf ? TAILWIND_SELF_ALIGN[node.sizing.justifySelf] : undefined
+    if (justifySelf) classes.push(`justify-self-${justifySelf}`)
     if (parent?.layout?.mode === 'grid') {
       if (node.sizing.columnSpan > 1) classes.push(`col-span-${Math.min(12, Math.round(node.sizing.columnSpan))}`)
       if (node.sizing.rowSpan > 1) classes.push(`row-span-${Math.min(12, Math.round(node.sizing.rowSpan))}`)
@@ -764,9 +805,11 @@ function renderTailwindNode(
   // Auto-layout (Flex & CSS Grid)
   if (hasAutoLayout && node.layout) {
     const layout = node.layout
-    const space = (prefix: string, px: number) => (unit === 'px'
-      ? twSpacingClass(prefix, round(px * scale, 2))
-      : `${prefix}-[${fmt(px)}]`)
+    const space = (prefix: string, px: number) => (px === 0
+      ? `${prefix}-0`
+      : unit === 'px'
+        ? twSpacingClass(prefix, round(px * scale, 2))
+        : `${prefix}-[${fmt(px)}]`)
     if (layout.mode === 'grid') {
       classes.push('grid')
       if (layout.gridColumns?.length) {
@@ -777,7 +820,6 @@ function renderTailwindNode(
       if (layout.gridRows?.length) {
         classes.push(`grid-rows-[${layout.gridRows.map(t => formatTrackCss(t, unit, scale, remBase)).join('_')}]`)
       }
-      classes.push(...tailwindGapClasses(layout, true, fmt, space))
     } else {
       classes.push('flex')
       if (layout.mode === 'vertical') {
@@ -788,12 +830,12 @@ function renderTailwindNode(
       if (layout.wrap) classes.push('flex-wrap')
       const alignContent = tailwindAlignContent(layout)
       if (alignContent) classes.push(alignContent)
-      const j = tailwindJustify(layout.justify)
-      if (j) classes.push(j)
-      const a = tailwindAlignItems(layout.align)
-      if (a) classes.push(a)
-      classes.push(...tailwindGapClasses(layout, layout.mode === 'horizontal', fmt, space))
     }
+    classes.push(...tailwindGapClasses(layout, layout.mode === 'horizontal', fmt, space))
+    const j = tailwindJustify(layout.justify)
+    if (j) classes.push(j)
+    const a = tailwindAlignItems(layout.align)
+    if (a) classes.push(a)
     if (layout.bordersAffectLayout) classes.push('box-border')
     const [pt, pr, pb, pl] = layout.padding
     if (pt || pr || pb || pl) {
@@ -824,11 +866,24 @@ function renderTailwindNode(
       ? tailwindColorTokenClass(prefix, strokeToken, border.paint.opacity)
       : `${prefix}-[${strokeColor}]`
     const weights = node.strokeWeights ?? border.sideWeights
-    if (border.align === 'outside' && !(weights && weights.some(w => w > 0))) {
+    const sideWeights = weights && weights.some(w => w > 0) ? weights : undefined
+    if (node.kind === 'text') {
+      const width = sideWeights ? Math.max(...sideWeights) : border.width
+      const alpha = Math.max(0, Math.min(1, border.paint.opacity))
+      const tokenColor = (token: string) => {
+        const cleaned = token.replace(/\s+/g, '_')
+        if (alpha >= 0.999) return cleaned
+        return `color-mix(in_srgb,${cleaned}_${round(alpha * 100)}%,transparent)`
+      }
+      const colorCss = strokeToken
+        ? tokenColor(strokeToken)
+        : formatCssColor(border.paint.color, border.paint.opacity)
+      classes.push(`[-webkit-text-stroke:${fmt(width)}_${colorCss}]`)
+    } else if (border.align === 'outside' && !sideWeights) {
       classes.push(border.dash?.trim() ? 'outline-dashed' : 'outline', `outline-[${fmt(border.width)}]`, strokeClass('outline'), 'outline-offset-0')
     } else {
-      if (weights && weights.some(w => w > 0)) {
-        const [bt, br, bb, bl] = weights
+      if (sideWeights) {
+        const [bt, br, bb, bl] = sideWeights
         if (bt > 0) classes.push(`border-t-[${fmt(bt)}]`)
         if (br > 0) classes.push(`border-r-[${fmt(br)}]`)
         if (bb > 0) classes.push(`border-b-[${fmt(bb)}]`)
@@ -875,11 +930,19 @@ function renderTailwindNode(
   // Effects: shadows, inner shadows, blurs, backdrop-blur, liquid glass
   const effects = visibleEffects(node)
   const shadowParts: string[] = []
+  const textShadow = node.kind === 'text'
   for (const fx of effects) {
     if (fx.kind === 'shadow' || fx.kind === 'inner-shadow') {
-      const prefix = fx.kind === 'inner-shadow' ? 'inset_' : ''
-      const col = formatCssColor(fx.color || '#000000', fx.opacity)
-      shadowParts.push(`${prefix}${fmt(fx.x)}_${fmt(fx.y)}_${fmt(fx.radius)}_${fmt(fx.spread)}_${col}`)
+      if (textShadow) {
+        // CSS text-shadow has no inset form and no spread parameter.
+        if (fx.kind === 'inner-shadow') continue
+        const col = formatCssColor(fx.color || '#000000', fx.opacity)
+        shadowParts.push(`${fmt(fx.x)}_${fmt(fx.y)}_${fmt(fx.radius)}_${col}`)
+      } else {
+        const prefix = fx.kind === 'inner-shadow' ? 'inset_' : ''
+        const col = formatCssColor(fx.color || '#000000', fx.opacity)
+        shadowParts.push(`${prefix}${fmt(fx.x)}_${fmt(fx.y)}_${fmt(fx.radius)}_${fmt(fx.spread)}_${col}`)
+      }
     } else if (fx.kind === 'blur' || fx.kind === 'gaussian-blur') {
       classes.push(`blur-[${fmt(fx.radius)}]`)
     } else if (fx.kind === 'background-blur') {
@@ -895,12 +958,12 @@ function renderTailwindNode(
     }
   }
   if (shadowParts.length > 0) {
-    classes.push(`shadow-[${shadowParts.join(',')}]`)
+    classes.push(textShadow ? `[text-shadow:${shadowParts.join(',')}]` : `shadow-[${shadowParts.join(',')}]`)
   }
 
   // Opacity & Blend Mode
   if (node.opacity < 1) classes.push(`opacity-[${round(node.opacity, 3)}]`)
-  if (node.blend && node.blend !== 'normal' && node.blend !== 'pass-through') {
+  if (node.blend && TAILWIND_BLEND_MODES.has(node.blend)) {
     classes.push(`mix-blend-${node.blend}`)
   }
 
@@ -1989,7 +2052,9 @@ export function generateDevCode(document: DesignDocument, options: DevCodeOption
     const raw = options.platform === 'scss' ? exported.scss ?? exported.css : exported.css
     return convertCssUnits(focusDevCss(raw), webUnit(options.unit), scale, remBase)
   }
-  const nodes = options.nodeIds.map(id => document.nodes[id]).filter(Boolean)
+  const nodes = options.nodeIds
+    .map(id => document.nodes[id])
+    .filter((node): node is DesignNode => Boolean(node) && node.kind !== 'slice')
   if (!nodes.length) return ''
   const maxDepth = Math.max(1, Math.min(resourceLimits().maxCodegenDepth, Math.floor(options.maxDepth ?? DEV_CODEGEN_LIMITS.maxDepth)))
   const maxNodes = Math.max(1, Math.min(resourceLimits().maxCodegenNodes * 4, Math.floor(options.maxNodes ?? DEV_CODEGEN_LIMITS.maxNodes)))
