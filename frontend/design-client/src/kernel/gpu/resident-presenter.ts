@@ -29,6 +29,7 @@ import {
   displaySurfaceOutcome,
   displaySurfaceSpaceCode,
 } from '../display-presentation-plan'
+import { computeCameraReprojectionQuad } from './worker-offscreen-presenter'
 
 const QUEUED_FRAME_WAIT_MS = 150
 /** Dynamic-offset slots for the transient motion-preview affine uniforms. The
@@ -229,7 +230,7 @@ export class ResidentPresenter {
     const pending = this.bitmapPending
     if (!this.doubleBuffer || this.bitmapFront || !pending?.sent || pending.onReleased) return false
     const prior = pending.frame
-    if (prior === frame || prior.interaction || frame.interaction ||
+    if (prior === frame ||
         prior.linearBlend || frame.linearBlend ||
         prior.terminalQuality || frame.terminalQuality ||
         prior.affinePreview || frame.affinePreview ||
@@ -239,14 +240,20 @@ export class ResidentPresenter {
     const finite = (camera: CanvasCamera) =>
       [camera.x, camera.y, camera.zoom].every(Number.isFinite) && camera.zoom > 0
     if (!finite(prior.view) || !finite(frame.view)) return false
-    const pan = prior.panGesture === true && frame.panGesture === true &&
+    const pan = !prior.interaction && !frame.interaction &&
+      prior.panGesture === true && frame.panGesture === true &&
       prior.zoomSample !== true && frame.zoomSample !== true &&
       prior.view.zoom === frame.view.zoom
     // Continuous wheel/pinch samples are bounded by the same single pending
     // mailbox; they may change zoom between frames but never size or DPR.
-    const zoomSample = prior.zoomSample === true && frame.zoomSample === true &&
+    const zoomSample = !prior.interaction && !frame.interaction &&
+      prior.zoomSample === true && frame.zoomSample === true &&
       prior.panGesture !== true && frame.panGesture !== true
-    return pan || zoomSample
+    // Interactive drag frames at the same fixed viewport/camera may pipeline
+    // into the vacated canvas without stalling on the prior browser bitmap ACK.
+    const dragInteraction = prior.interaction === true && frame.interaction === true &&
+      prior.view.x === frame.view.x && prior.view.y === frame.view.y && prior.view.zoom === frame.view.zoom
+    return pan || zoomSample || dragInteraction
   }
   private clearBitmapPresentation() {
     const pending = this.bitmapPending
@@ -1386,15 +1393,22 @@ export class ResidentPresenter {
           }
         }
         if (hold) {
+          const directQuad = !this.atomic
+            ? computeCameraReprojectionQuad(hold.camera, { view, width, height, dpr })
+            : null
+          const underlayBox: [number, number, number, number] = directQuad
+            ? [directQuad.box[0] / dpr, directQuad.box[1] / dpr, directQuad.box[2] / dpr, directQuad.box[3] / dpr]
+            : [0, 0, width, height]
+          const underlayUv: [number, number, number, number] = directQuad
+            ? [directQuad.uv[0], directQuad.uv[1], directQuad.uv[2], directQuad.uv[3]]
+            : [underlay.u0, underlay.v0, underlay.u1 - underlay.u0, underlay.v1 - underlay.v0]
           rows.unshift({
             item: { active: true, layer: 0, blend: false, gutter: 0, tile: {
               key: 'zoom-underlay', serial: 0, gpuTile: 0, x: 0, y: 0,
               width: hold.width, height: hold.height, zoom: basisDensity,
             } },
             entry: { texture: hold.texture, bytes: hold.payload.bytes, bind: hold.bind },
-            raster: { x: 0, y: 0, width: w, height: h,
-              box: [0, 0, width, height] as [number, number, number, number],
-              uv: [underlay.u0, underlay.v0, underlay.u1 - underlay.u0, underlay.v1 - underlay.v0] as [number, number, number, number] },
+            raster: { x: 0, y: 0, width: w, height: h, box: underlayBox, uv: underlayUv },
           })
           complete = true
           usedZoomUnderlay = true

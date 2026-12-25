@@ -163,7 +163,7 @@ const displayDither = displayDitherArguments.length === 1
 // Host-owned Rust kernel opt-in flags. Only the canonical allowlisted bare
 // value form is accepted; duplicates or unknown names fail closed.
 const rustKernelFlagPrefix = '--desktop-rust-kernel-flag='
-const rustKernelFlagNames = ['FUTUREOX_CUDA_PREVIEW', 'FUTUREOX_LINE_BASIS_STRICT', 'FUTUREOX_PARALLEL_TILE_GEOMETRY']
+const rustKernelFlagNames = ['FUTUREOX_CUDA_PREVIEW', 'FUTUREOX_LINE_BASIS_STRICT']
 if (process.argv.includes('--desktop-rust-kernel-flag'))
   throw new TypeError('--desktop-rust-kernel-flag must use the canonical value form')
 const rustKernelFlagArguments = process.argv.filter(value => value.startsWith(rustKernelFlagPrefix))

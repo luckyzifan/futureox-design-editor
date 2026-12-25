@@ -5,7 +5,6 @@
 export const RUST_KERNEL_OPT_IN_FLAGS = Object.freeze([
   'FUTUREOX_CUDA_PREVIEW',
   'FUTUREOX_LINE_BASIS_STRICT',
-  'FUTUREOX_PARALLEL_TILE_GEOMETRY',
 ])
 export const RUST_KERNEL_FLAG_ARGUMENT_PREFIX = '--desktop-rust-kernel-flag='
 

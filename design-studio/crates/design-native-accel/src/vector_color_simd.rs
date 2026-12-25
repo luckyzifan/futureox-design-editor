@@ -186,7 +186,11 @@ pub fn f32_all_finite(values: &[f32]) -> bool {
         // only reads them and returns a plain boolean flag.
         unsafe { futureox_cpp_simd_f32_all_finite(values.as_ptr(), values.len()) != 0 }
     }
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        wasm_vector_simd::f32_all_finite(values)
+    }
+    #[cfg(all(target_arch = "wasm32", not(target_feature = "simd128")))]
     {
         scalar_f32_all_finite(values)
     }
@@ -272,6 +276,12 @@ pub fn affine_transform_points_f64(src: &[[f64; 2]], dst: &mut [[f64; 2]], m: [f
             return;
         }
     }
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        wasm_vector_simd::affine_transform_points_f64(&src[..count], &mut dst[..count], m);
+        return;
+    }
+    #[allow(unreachable_code)]
     scalar_affine_transform_points_f64(&src[..count], &mut dst[..count], m);
 }
 
@@ -294,6 +304,12 @@ pub fn affine_transform_points_in_place_f64(points: &mut [[f64; 2]], m: [f64; 6]
             return;
         }
     }
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        wasm_vector_simd::affine_transform_points_in_place_f64(points, m);
+        return;
+    }
+    #[allow(unreachable_code)]
     for pt in points.iter_mut() {
         let [x, y] = *pt;
         *pt = [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
@@ -349,6 +365,11 @@ pub fn affine_bounds_f64(points: &[[f64; 2]], m: [f64; 6]) -> Option<[f64; 4]> {
             return (finite != 0).then_some(out);
         }
     }
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        return wasm_vector_simd::affine_bounds_f64(points, m);
+    }
+    #[allow(unreachable_code)]
     scalar_affine_bounds_f64(points, m)
 }
 
@@ -455,7 +476,102 @@ pub fn premultiplied_srgb8_batch(src_rgba8: &[u8], dst_f32x4: &mut [f32]) {
             return;
         }
     }
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        crate::box_blur_simd::wasm_premultiplied_srgb8_to_f32(
+            &src_rgba8[..pixels * 4],
+            &mut dst_f32x4[..pixels * 4],
+        );
+        return;
+    }
+    #[allow(unreachable_code)]
     scalar_premultiplied_srgb8_batch(&src_rgba8[..pixels * 4], &mut dst_f32x4[..pixels * 4]);
+}
+
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+mod wasm_vector_simd {
+    use core::arch::wasm32::{
+        f64x2, f64x2_add, f64x2_extract_lane, f64x2_mul, f64x2_splat, i32x4_all_true, i64x2_shuffle,
+        u32x4_lt, u32x4_splat, v128, v128_and, v128_load, v128_store,
+    };
+
+    pub fn f32_all_finite(values: &[f32]) -> bool {
+        let exp_mask = u32x4_splat(0x7f80_0000);
+        let mut i = 0;
+        while i + 4 <= values.len() {
+            // SAFETY: `i + 4 <= values.len()`.
+            let bits = unsafe { v128_load(values.as_ptr().add(i).cast::<v128>()) };
+            let exp = v128_and(bits, exp_mask);
+            if !i32x4_all_true(u32x4_lt(exp, exp_mask)) {
+                return false;
+            }
+            i += 4;
+        }
+        values[i..].iter().all(|v| v.is_finite())
+    }
+
+    pub fn affine_transform_points_f64(src: &[[f64; 2]], dst: &mut [[f64; 2]], m: [f64; 6]) {
+        let m01 = f64x2(m[0], m[1]);
+        let m23 = f64x2(m[2], m[3]);
+        let m45 = f64x2(m[4], m[5]);
+        for (s, d) in src.iter().zip(dst.iter_mut()) {
+            // SAFETY: `[f64; 2]` is 16 bytes.
+            unsafe {
+                let p = v128_load(s.as_ptr().cast::<v128>());
+                let vx = i64x2_shuffle::<0, 0>(p, p);
+                let vy = i64x2_shuffle::<1, 1>(p, p);
+                let out = f64x2_add(f64x2_add(f64x2_mul(m01, vx), f64x2_mul(m23, vy)), m45);
+                v128_store(d.as_mut_ptr().cast::<v128>(), out);
+            }
+        }
+    }
+
+    pub fn affine_transform_points_in_place_f64(points: &mut [[f64; 2]], m: [f64; 6]) {
+        let m01 = f64x2(m[0], m[1]);
+        let m23 = f64x2(m[2], m[3]);
+        let m45 = f64x2(m[4], m[5]);
+        for p_slot in points.iter_mut() {
+            // SAFETY: `[f64; 2]` is 16 bytes.
+            unsafe {
+                let p = v128_load(p_slot.as_ptr().cast::<v128>());
+                let vx = i64x2_shuffle::<0, 0>(p, p);
+                let vy = i64x2_shuffle::<1, 1>(p, p);
+                let out = f64x2_add(f64x2_add(f64x2_mul(m01, vx), f64x2_mul(m23, vy)), m45);
+                v128_store(p_slot.as_mut_ptr().cast::<v128>(), out);
+            }
+        }
+    }
+
+    pub fn affine_bounds_f64(points: &[[f64; 2]], m: [f64; 6]) -> Option<[f64; 4]> {
+        let m01 = f64x2(m[0], m[1]);
+        let m23 = f64x2(m[2], m[3]);
+        let m45 = f64x2(m[4], m[5]);
+        let _ = f64x2_splat(0.0);
+        let mut min_x = f64::INFINITY;
+        let mut min_y = f64::INFINITY;
+        let mut max_x = f64::NEG_INFINITY;
+        let mut max_y = f64::NEG_INFINITY;
+        for pt in points {
+            // SAFETY: `[f64; 2]` is 16 bytes.
+            let out = unsafe {
+                let p = v128_load(pt.as_ptr().cast::<v128>());
+                let vx = i64x2_shuffle::<0, 0>(p, p);
+                let vy = i64x2_shuffle::<1, 1>(p, p);
+                f64x2_add(f64x2_add(f64x2_mul(m01, vx), f64x2_mul(m23, vy)), m45)
+            };
+            let nx = f64x2_extract_lane::<0>(out);
+            let ny = f64x2_extract_lane::<1>(out);
+            min_x = min_x.min(nx);
+            min_y = min_y.min(ny);
+            max_x = max_x.max(nx);
+            max_y = max_y.max(ny);
+        }
+        if min_x.is_finite() && min_y.is_finite() && max_x.is_finite() && max_y.is_finite() {
+            Some([min_x, min_y, max_x, max_y])
+        } else {
+            None
+        }
+    }
 }
 
 #[inline]

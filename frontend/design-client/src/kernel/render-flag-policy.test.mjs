@@ -39,6 +39,7 @@ test('opt-in and promoted default-on flag registries are disjoint and sorted', (
   for (const flag of optIn) assert.equal(defaultOn.has(flag), false, `${flag} cannot be in both registries`)
   assert.ok(RUST_KERNEL_DEFAULT_ON_FLAGS.includes('FUTUREOX_POSE_GEOMETRY'))
   assert.ok(RUST_KERNEL_DEFAULT_ON_FLAGS.includes('FUTUREOX_LINE_BASIS'))
+  assert.ok(RUST_KERNEL_DEFAULT_ON_FLAGS.includes('FUTUREOX_PARALLEL_TILE_GEOMETRY'))
   assert.ok(RUST_KERNEL_OPT_IN_FLAGS.includes('FUTUREOX_LINE_BASIS_STRICT'))
 })
 

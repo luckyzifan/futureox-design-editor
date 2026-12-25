@@ -62,7 +62,11 @@ pub fn rgb8_to_rgba8(src: &[u8], dst: &mut [u8]) {
             futureox_cpp_simd_rgb8_to_rgba8(src.as_ptr(), dst.as_mut_ptr(), pixels);
         }
     }
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        wasm_image_row_simd::rgb8_to_rgba8(&src[..pixels * 3], &mut dst[..pixels * 4]);
+    }
+    #[cfg(all(target_arch = "wasm32", not(target_feature = "simd128")))]
     {
         scalar_rgb8_to_rgba8(&src[..pixels * 3], &mut dst[..pixels * 4]);
     }
@@ -83,7 +87,11 @@ pub fn ga8_to_rgba8(src: &[u8], dst: &mut [u8]) {
             futureox_cpp_simd_ga8_to_rgba8(src.as_ptr(), dst.as_mut_ptr(), pixels);
         }
     }
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        wasm_image_row_simd::ga8_to_rgba8(&src[..pixels * 2], &mut dst[..pixels * 4]);
+    }
+    #[cfg(all(target_arch = "wasm32", not(target_feature = "simd128")))]
     {
         scalar_ga8_to_rgba8(&src[..pixels * 2], &mut dst[..pixels * 4]);
     }
@@ -104,7 +112,11 @@ pub fn gray8_to_rgba8(src: &[u8], dst: &mut [u8]) {
             futureox_cpp_simd_gray8_to_rgba8(src.as_ptr(), dst.as_mut_ptr(), pixels);
         }
     }
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        wasm_image_row_simd::gray8_to_rgba8(&src[..pixels], &mut dst[..pixels * 4]);
+    }
+    #[cfg(all(target_arch = "wasm32", not(target_feature = "simd128")))]
     {
         scalar_gray8_to_rgba8(&src[..pixels], &mut dst[..pixels * 4]);
     }
@@ -133,7 +145,11 @@ pub fn u16be_to_native(src: &[u8], dst: &mut [u16]) {
             futureox_cpp_simd_u16be_to_native(src.as_ptr(), dst.as_mut_ptr(), samples);
         }
     }
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        wasm_image_row_simd::u16be_to_native(&src[..samples * 2], &mut dst[..samples]);
+    }
+    #[cfg(all(target_arch = "wasm32", not(target_feature = "simd128")))]
     {
         scalar_u16be_to_native(&src[..samples * 2], &mut dst[..samples]);
     }
@@ -163,9 +179,120 @@ pub fn rgba8_to_rgba16be(src: &[u8], dst: &mut [u8]) {
             futureox_cpp_simd_rgba8_to_rgba16be(src.as_ptr(), dst.as_mut_ptr(), bytes);
         }
     }
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        wasm_image_row_simd::rgba8_to_rgba16be(&src[..bytes], &mut dst[..bytes * 2]);
+    }
+    #[cfg(all(target_arch = "wasm32", not(target_feature = "simd128")))]
     {
         scalar_rgba8_to_rgba16be(&src[..bytes], &mut dst[..bytes * 2]);
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+mod wasm_image_row_simd {
+    use super::{
+        scalar_ga8_to_rgba8, scalar_gray8_to_rgba8, scalar_rgb8_to_rgba8,
+        scalar_rgba8_to_rgba16be, scalar_u16be_to_native,
+    };
+    use core::arch::wasm32::{i8x16_shuffle, u8x16_splat, v128, v128_load, v128_load32_zero, v128_load64_zero, v128_store};
+
+    pub fn rgb8_to_rgba8(src: &[u8], dst: &mut [u8]) {
+        let pixels = (src.len() / 3).min(dst.len() / 4);
+        let alpha = u8x16_splat(0xFF);
+        let mut p = 0;
+        // Stop 2 pixels early so each 16-byte load stays strictly inside `src`.
+        while p + 6 <= pixels {
+            // SAFETY: `(p * 3) + 16 <= pixels * 3` and `(p + 4) * 4 <= pixels * 4`.
+            unsafe {
+                let raw = v128_load(src.as_ptr().add(p * 3).cast::<v128>());
+                let out = i8x16_shuffle::<
+                    0, 1, 2, 16, 3, 4, 5, 16, 6, 7, 8, 16, 9, 10, 11, 16,
+                >(raw, alpha);
+                v128_store(dst.as_mut_ptr().add(p * 4).cast::<v128>(), out);
+            }
+            p += 4;
+        }
+        if p < pixels {
+            scalar_rgb8_to_rgba8(&src[p * 3..pixels * 3], &mut dst[p * 4..pixels * 4]);
+        }
+    }
+
+    pub fn ga8_to_rgba8(src: &[u8], dst: &mut [u8]) {
+        let pixels = (src.len() / 2).min(dst.len() / 4);
+        let mut p = 0;
+        while p + 4 <= pixels {
+            // SAFETY: `p * 2 + 8 <= pixels * 2` and `(p + 4) * 4 <= pixels * 4`.
+            unsafe {
+                let raw = v128_load64_zero(src.as_ptr().add(p * 2).cast::<u64>());
+                let out = i8x16_shuffle::<
+                    0, 0, 0, 1, 2, 2, 2, 3, 4, 4, 4, 5, 6, 6, 6, 7,
+                >(raw, raw);
+                v128_store(dst.as_mut_ptr().add(p * 4).cast::<v128>(), out);
+            }
+            p += 4;
+        }
+        if p < pixels {
+            scalar_ga8_to_rgba8(&src[p * 2..pixels * 2], &mut dst[p * 4..pixels * 4]);
+        }
+    }
+
+    pub fn gray8_to_rgba8(src: &[u8], dst: &mut [u8]) {
+        let pixels = src.len().min(dst.len() / 4);
+        let alpha = u8x16_splat(0xFF);
+        let mut p = 0;
+        while p + 4 <= pixels {
+            // SAFETY: `p + 4 <= pixels` and `(p + 4) * 4 <= pixels * 4`.
+            unsafe {
+                let raw = v128_load32_zero(src.as_ptr().add(p).cast::<u32>());
+                let out = i8x16_shuffle::<
+                    0, 0, 0, 16, 1, 1, 1, 16, 2, 2, 2, 16, 3, 3, 3, 16,
+                >(raw, alpha);
+                v128_store(dst.as_mut_ptr().add(p * 4).cast::<v128>(), out);
+            }
+            p += 4;
+        }
+        if p < pixels {
+            scalar_gray8_to_rgba8(&src[p..pixels], &mut dst[p * 4..pixels * 4]);
+        }
+    }
+
+    pub fn u16be_to_native(src: &[u8], dst: &mut [u16]) {
+        let samples = (src.len() / 2).min(dst.len());
+        let mut i = 0;
+        while i + 8 <= samples {
+            // SAFETY: `i * 2 + 16 <= samples * 2` and `i + 8 <= samples`.
+            unsafe {
+                let raw = v128_load(src.as_ptr().add(i * 2).cast::<v128>());
+                let swapped = i8x16_shuffle::<
+                    1, 0, 3, 2, 5, 4, 7, 6, 9, 8, 11, 10, 13, 12, 15, 14,
+                >(raw, raw);
+                v128_store(dst.as_mut_ptr().add(i).cast::<v128>(), swapped);
+            }
+            i += 8;
+        }
+        if i < samples {
+            scalar_u16be_to_native(&src[i * 2..samples * 2], &mut dst[i..samples]);
+        }
+    }
+
+    pub fn rgba8_to_rgba16be(src: &[u8], dst: &mut [u8]) {
+        let bytes = src.len().min(dst.len() / 2);
+        let mut i = 0;
+        while i + 8 <= bytes {
+            // SAFETY: `i + 8 <= bytes` and `(i + 8) * 2 <= bytes * 2`.
+            unsafe {
+                let raw = v128_load64_zero(src.as_ptr().add(i).cast::<u64>());
+                let dup = i8x16_shuffle::<
+                    0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7,
+                >(raw, raw);
+                v128_store(dst.as_mut_ptr().add(i * 2).cast::<v128>(), dup);
+            }
+            i += 8;
+        }
+        if i < bytes {
+            scalar_rgba8_to_rgba16be(&src[i..bytes], &mut dst[i * 2..bytes * 2]);
+        }
     }
 }
 

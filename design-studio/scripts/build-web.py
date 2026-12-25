@@ -2,10 +2,11 @@
 """Build the production kernel with standard wasm simd128.
 
 Relaxed SIMD stays disabled. `--no-simd` builds the portable scalar module.
-wasm-opt stays isolated (experiments require --output-dir). Modern Binaryen
-(>= MIN_BINARYEN_VERSION) is supported with explicit reference-types,
-multivalue, bulk-memory and simd feature flags at -O3; older releases rewrite
-the wasm-bindgen externref table and are rejected before they can run.
+Release builds enable fat LTO and modern Binaryen (`wasm-opt -O3` with
+explicit reference-types, multivalue, bulk-memory and simd flags when
+Binaryen >= MIN_BINARYEN_VERSION is installed; pass `--no-wasm-opt` to skip).
+Older Binaryen releases rewrite the wasm-bindgen externref table and are
+rejected before they can run.
 """
 import argparse
 import hashlib
@@ -217,11 +218,37 @@ def _atomic_write(path, data):
 
 
 def reject_unisolated_experiment(args):
-    """wasm-opt and minimal-core builds may not overwrite the full desktop kernel."""
-    if args.wasm_opt and args.output_dir is None:
-        raise ValueError('wasm-opt experiments require --output-dir; they do not replace the production kernel')
+    """Minimal-core builds may not overwrite the full desktop kernel."""
     if getattr(args, 'minimal_core', False) and args.output_dir is None:
         raise ValueError('minimal-core Web builds require --output-dir so full desktop interop bindings stay intact')
+
+
+def _optional_modern_optimizer(fallback=None):
+    """Return an installed Binaryen >= MIN_BINARYEN_VERSION executable, or None."""
+    value = os.environ.get('WASM_OPT') or shutil.which('wasm-opt') or fallback
+    if not value or not Path(value).is_file():
+        return None
+    try:
+        if optimizer_version(str(value)) >= MIN_BINARYEN_VERSION:
+            return str(value)
+    except (OSError, RuntimeError, subprocess.CalledProcessError):
+        return None
+    return None
+
+
+def resolve_wasm_opt(args, optimizer_fallback=None):
+    """Resolve explicit `--wasm-opt`/`--no-wasm-opt` or auto-enable for release
+    when modern Binaryen (>= MIN_BINARYEN_VERSION) is available."""
+    mode = getattr(args, 'wasm_opt', None)
+    if mode is True:
+        return True, _tool('WASM_OPT', 'wasm-opt', optimizer_fallback)
+    if mode is False:
+        return False, None
+    if getattr(args, 'profile', 'release') == 'release':
+        found = _optional_modern_optimizer(optimizer_fallback)
+        if found:
+            return True, found
+    return False, None
 
 
 def optimizer_version(optimizer):
@@ -373,12 +400,15 @@ def _fastscan_fingerprint(root, options_text, files):
     return digest
 
 
-def kernel_input_fingerprint(args, root=ROOT):
+def kernel_input_fingerprint(args, root=ROOT, *, wasm_opt_enabled=None):
     """Hash all Rust/vendor/config inputs and build options affecting the WASM kernel."""
+    if wasm_opt_enabled is None:
+        wasm_opt_enabled = bool(getattr(args, 'wasm_opt', False))
     options = {
         'profile': args.profile,
         'simd': bool(args.simd),
-        'wasmOpt': bool(args.wasm_opt),
+        'wasmOpt': bool(wasm_opt_enabled),
+        'fatLto': args.profile == 'release',
         'keepNames': bool(args.keep_names),
         'minimalCore': bool(getattr(args, 'minimal_core', False)),
     }
@@ -541,7 +571,10 @@ def build(args):
     isolated = args.output_dir is not None
     output = args.output_dir or ROOT / 'frontend/design-client/src/generated/design-kernel'
     public = None if isolated else ROOT / 'frontend/design-client/public/kernel'
-    fingerprint = kernel_input_fingerprint(args) if getattr(args, 'if_stale', False) or not isolated else None
+    tools_bin = ROOT / '.local/design-tools/bin'
+    optimizer_fallback = str(tools_bin / 'wasm-opt.exe') if os.name == 'nt' else None
+    wasm_opt_enabled, optimizer = resolve_wasm_opt(args, optimizer_fallback)
+    fingerprint = kernel_input_fingerprint(args, wasm_opt_enabled=wasm_opt_enabled) if getattr(args, 'if_stale', False) or not isolated else None
     cache_slot = _shared_cache_slot(fingerprint, isolated) if fingerprint else None
     if getattr(args, 'if_stale', False):
         reused = _can_reuse_existing(output, public, fingerprint)
@@ -549,7 +582,7 @@ def build(args):
             return {
                 'profile': args.profile,
                 'simd': args.simd,
-                'wasmOpt': bool(args.wasm_opt),
+                'wasmOpt': bool(wasm_opt_enabled),
                 'reused': True,
                 'bytes': (output / 'design_kernel_bg.wasm').stat().st_size,
                 'output': str(output),
@@ -559,16 +592,13 @@ def build(args):
             return {
                 'profile': args.profile,
                 'simd': args.simd,
-                'wasmOpt': bool(args.wasm_opt),
+                'wasmOpt': bool(wasm_opt_enabled),
                 'reused': True,
                 'cacheHit': True,
                 'bytes': (output / 'design_kernel_bg.wasm').stat().st_size,
                 'output': str(output),
             }
-    tools_bin = ROOT / '.local/design-tools/bin'
     binder = _tool('WASM_BINDGEN', 'wasm-bindgen', str(tools_bin / f'wasm-bindgen{EXE}'))
-    optimizer_fallback = str(tools_bin / 'wasm-opt.exe') if os.name == 'nt' else None
-    optimizer = _tool('WASM_OPT', 'wasm-opt', optimizer_fallback) if args.wasm_opt else None
     env = build_environment(args.simd)
     wasm_target_override = env.get('FUTUREOX_WASM_CARGO_TARGET_DIR', '').strip()
     if wasm_target_override:
@@ -583,6 +613,8 @@ def build(args):
                  '--crate-type=cdylib',
                  '--manifest-path', str(ROOT / 'design-studio/Cargo.toml'),
                  '-p', 'futureox-design-kernel', '--lib', '--target', 'wasm32-unknown-unknown']
+    if args.profile == 'release':
+        cargo_cmd.extend(['--config', 'profile.release.lto="fat"'])
     if getattr(args, 'minimal_core', False):
         cargo_cmd.append('--no-default-features')
     subprocess.run(cargo_cmd, check=True, env=env)
@@ -607,7 +639,7 @@ def build(args):
             for name in ['design_kernel.js', 'design_kernel.d.ts', 'design_kernel_bg.wasm.d.ts']:
                 (public / name).unlink(missing_ok=True)
         if fingerprint is None:
-            fingerprint = kernel_input_fingerprint(args)
+            fingerprint = kernel_input_fingerprint(args, wasm_opt_enabled=wasm_opt_enabled)
         stamp = {
             'format': 1,
             'profile': args.profile,
@@ -629,9 +661,10 @@ def argument_parser():
     parser.add_argument('--output-dir', type=Path)
     parser.add_argument('--simd', action=argparse.BooleanOptionalAction, default=True,
                         help='Standard simd128 (default). --no-simd keeps the portable scalar module. Never enables relaxed-simd.')
-    parser.add_argument('--wasm-opt', action='store_true',
+    parser.add_argument('--wasm-opt', action=argparse.BooleanOptionalAction, default=None,
                         help=f'Run installed wasm-opt (Binaryen >= {MIN_BINARYEN_VERSION}) at -O3 with explicit '
-                             'reference-types/multivalue/bulk-memory feature flags; isolated output required')
+                             'reference-types/multivalue/bulk-memory feature flags (auto-enabled on release when '
+                             'Binaryen >= 120 is installed; pass --no-wasm-opt to skip)')
     parser.add_argument('--keep-names', action='store_true',
                         help='Retain function names for profiling (skips name stripping and keeps names through wasm-opt)')
     parser.add_argument('--minimal-core', action='store_true',

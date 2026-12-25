@@ -213,33 +213,18 @@ mod dx12_compiler;
 #[cfg(windows)]
 use dx12_compiler::compiler_from_env;
 
-/// Opt-in switches follow the DX12 compiler convention: anything that is not
-/// an explicit true token keeps the documented default (off), and the host
-/// alone decides through its environment.
 fn switch_from_str(raw: &str) -> bool {
-    matches!(
-        raw.trim().to_ascii_lowercase().as_str(),
-        "1" | "true" | "on" | "yes"
-    )
+    matches!(raw.trim().to_ascii_lowercase().as_str(), "1" | "true" | "on" | "yes")
 }
-
 fn env_switch(name: &str) -> bool {
     std::env::var(name).is_ok_and(|raw| switch_from_str(&raw))
 }
-
-fn gpu_timestamps_from_env() -> bool {
-    env_switch("FUTUREOX_GPU_TIMESTAMPS")
+fn default_on_env_switch(name: &str) -> bool {
+    !std::env::var(name).is_ok_and(|raw| matches!(raw.trim().to_ascii_lowercase().as_str(), "0" | "false" | "off" | "no"))
 }
-
-fn pipelined_readback_from_env() -> bool {
-    env_switch("FUTUREOX_PIPELINED_READBACK")
-}
-
-/// Fused coherent-plane programs are opt-in. Read the trusted launch switch
-/// once when constructing the GPU, and use per-plane passes by default.
-fn plane_fusion_from_env() -> bool {
-    env_switch("DESIGN_GPU_PLANE_FUSION")
-}
+fn gpu_timestamps_from_env() -> bool { env_switch("FUTUREOX_GPU_TIMESTAMPS") }
+fn pipelined_readback_from_env() -> bool { default_on_env_switch("FUTUREOX_PIPELINED_READBACK") }
+fn plane_fusion_from_env() -> bool { default_on_env_switch("DESIGN_GPU_PLANE_FUSION") }
 
 fn use_per_mode_compose(
     backend: wgpu::Backend,
@@ -1041,7 +1026,7 @@ impl NativeGpu {
         let per_mode_compose = use_per_mode_compose(
             info.backend,
             cfg!(windows),
-            env_switch("FUTUREOX_NATIVE_PER_MODE_COMPOSE"),
+            default_on_env_switch("FUTUREOX_NATIVE_PER_MODE_COMPOSE"),
             env_switch("FUTUREOX_NATIVE_GENERIC_COMPOSE"),
         );
         let compose = if per_mode_compose {

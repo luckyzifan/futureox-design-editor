@@ -9,4 +9,5 @@ description = "CPU scanline coverage, analytic interval programs, raster masks, 
 [dependencies]
 futureox-design-foundation = { path = "../design-foundation" }
 futureox-design-geometry = { path = "../design-geometry" }
+futureox-design-native-accel = { path = "../design-native-accel" }
 serde_json.workspace = true

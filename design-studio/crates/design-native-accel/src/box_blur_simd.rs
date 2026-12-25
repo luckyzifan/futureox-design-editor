@@ -155,7 +155,16 @@ pub fn box_blur_exact_rgba_f32(
             );
         }
     }
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        crate::scanline_simd::wasm_scanline_simd::box_blur_exact_rgba_line(
+            &src[..len],
+            &mut dst[..len],
+            radius,
+            clamp_edges,
+        );
+    }
+    #[cfg(all(target_arch = "wasm32", not(target_feature = "simd128")))]
     {
         scalar_box_blur_exact_rgba_f32(&src[..len], &mut dst[..len], radius, clamp_edges);
     }
@@ -183,7 +192,18 @@ pub fn box_blur_exact_rgba_flat(src: &[f32], dst: &mut [f32], radius: usize, cla
             );
         }
     }
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        let (src_chunks, _) = src.as_chunks::<4>();
+        let (dst_chunks, _) = dst.as_chunks_mut::<4>();
+        crate::scanline_simd::wasm_scanline_simd::box_blur_exact_rgba_line(
+            &src_chunks[..len],
+            &mut dst_chunks[..len],
+            radius,
+            clamp_edges,
+        );
+    }
+    #[cfg(all(target_arch = "wasm32", not(target_feature = "simd128")))]
     {
         let (src_chunks, _) = src.as_chunks::<4>();
         let (dst_chunks, _) = dst.as_chunks_mut::<4>();
@@ -215,12 +235,64 @@ pub fn premultiplied_srgb8_to_f32(src_rgba8: &[u8], dst_f32x4: &mut [f32]) {
             );
         }
     }
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        wasm_premultiplied_srgb8_to_f32(
+            &src_rgba8[..pixel_count * 4],
+            &mut dst_f32x4[..pixel_count * 4],
+        );
+    }
+    #[cfg(all(target_arch = "wasm32", not(target_feature = "simd128")))]
     {
         scalar_premultiplied_srgb8_to_f32(
             &src_rgba8[..pixel_count * 4],
             &mut dst_f32x4[..pixel_count * 4],
         );
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+pub(crate) fn wasm_premultiplied_srgb8_to_f32(src_rgba8: &[u8], dst_f32x4: &mut [f32]) {
+    use core::arch::wasm32::{
+        f32x4_convert_u32x4, f32x4_div, f32x4_splat, i16x8_add, i16x8_mul, i16x8_shuffle,
+        u16x8_extend_high_u8x16, u16x8_extend_low_u8x16, u16x8_shr, u16x8_splat,
+        u32x4_extend_high_u16x8, u32x4_extend_low_u16x8, v128, v128_load, v128_store,
+    };
+    let pixel_count = (src_rgba8.len() / 4).min(dst_f32x4.len() / 4);
+    let c127 = u16x8_splat(127);
+    let c1 = u16x8_splat(1);
+    let inv255 = f32x4_splat(255.0);
+    let mut i = 0;
+    while i + 4 <= pixel_count {
+        // SAFETY: `i + 4 <= pixel_count` -> 16 source bytes and 16 destination floats.
+        let raw = unsafe { v128_load(src_rgba8.as_ptr().add(i * 4).cast::<v128>()) };
+        let lo16 = u16x8_extend_low_u8x16(raw);
+        let hi16 = u16x8_extend_high_u8x16(raw);
+        let a_lo = i16x8_shuffle::<3, 3, 3, 3, 7, 7, 7, 7>(lo16, lo16);
+        let a_hi = i16x8_shuffle::<3, 3, 3, 3, 7, 7, 7, 7>(hi16, hi16);
+        // Exact integer `(ch * a + 127) / 255 == ((t + 1 + (t >> 8)) >> 8)` for all u8 pairs.
+        let t_lo = i16x8_add(i16x8_mul(lo16, a_lo), c127);
+        let q_lo = u16x8_shr(i16x8_add(i16x8_add(t_lo, c1), u16x8_shr(t_lo, 8)), 8);
+        let r_lo = i16x8_shuffle::<0, 1, 2, 11, 4, 5, 6, 15>(q_lo, lo16);
+        let t_hi = i16x8_add(i16x8_mul(hi16, a_hi), c127);
+        let q_hi = u16x8_shr(i16x8_add(i16x8_add(t_hi, c1), u16x8_shr(t_hi, 8)), 8);
+        let r_hi = i16x8_shuffle::<0, 1, 2, 11, 4, 5, 6, 15>(q_hi, hi16);
+        let p0 = f32x4_div(f32x4_convert_u32x4(u32x4_extend_low_u16x8(r_lo)), inv255);
+        let p1 = f32x4_div(f32x4_convert_u32x4(u32x4_extend_high_u16x8(r_lo)), inv255);
+        let p2 = f32x4_div(f32x4_convert_u32x4(u32x4_extend_low_u16x8(r_hi)), inv255);
+        let p3 = f32x4_div(f32x4_convert_u32x4(u32x4_extend_high_u16x8(r_hi)), inv255);
+        // SAFETY: `i + 4 <= pixel_count` -> 16 writable floats.
+        unsafe {
+            let dst_ptr = dst_f32x4.as_mut_ptr().add(i * 4);
+            v128_store(dst_ptr.cast::<v128>(), p0);
+            v128_store(dst_ptr.add(4).cast::<v128>(), p1);
+            v128_store(dst_ptr.add(8).cast::<v128>(), p2);
+            v128_store(dst_ptr.add(12).cast::<v128>(), p3);
+        }
+        i += 4;
+    }
+    if i < pixel_count {
+        scalar_premultiplied_srgb8_to_f32(&src_rgba8[i * 4..pixel_count * 4], &mut dst_f32x4[i * 4..pixel_count * 4]);
     }
 }
 

@@ -29,7 +29,7 @@ pub(super) fn parallel_tiles() -> bool {
             std::env::var("FUTUREOX_PARALLEL_TILE_GEOMETRY")
                 .ok()
                 .as_deref()
-                == Some("1")
+                != Some("0")
         })
     }
 }

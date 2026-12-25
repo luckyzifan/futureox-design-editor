@@ -8,7 +8,7 @@ export class ResidentUniforms {
   private invalid = false
   constructor(private slots=4096) {
     this.data=new Float32Array(slots*64)
-    if (import.meta.env.VITE_DESIGN_SPARSE_TRANSFORM_UPLOAD === '1') this.dirty = new Uint8Array(slots)
+    if (import.meta.env.VITE_DESIGN_SPARSE_TRANSFORM_UPLOAD !== '0') this.dirty = new Uint8Array(slots)
   }
   begin() {
     if (this.dirty && this.last >= 0) this.dirty.fill(0, this.first, this.last + 1)

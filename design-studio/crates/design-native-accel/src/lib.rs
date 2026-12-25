@@ -82,9 +82,10 @@ pub use png_filter_simd::{
     scalar_png_unfilter_rows,
 };
 pub use scanline_simd::{
-    box_blur_exact_alpha_line, box_blur_exact_rgba_line, exact_line_by_exponents,
-    fill_opaque_solid_masked, scalar_box_blur_exact_line, scalar_exact_line_by_exponents,
-    scalar_fill_opaque_solid_masked, scalar_shade_solid_normal_masked, shade_solid_normal_masked,
+    advance_active_crossings_f64, box_blur_exact_alpha_line, box_blur_exact_rgba_line,
+    exact_line_by_exponents, fill_opaque_solid_masked, scalar_advance_active_crossings_f64,
+    scalar_box_blur_exact_line, scalar_exact_line_by_exponents, scalar_fill_opaque_solid_masked,
+    scalar_shade_solid_normal_masked, shade_solid_normal_masked,
 };
 pub use sha1_hw::{scalar_sha1_digest, sha1_digest, sha1_hex, sha1_hw_supported};
 pub use sha256_hw::{

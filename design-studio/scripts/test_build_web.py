@@ -320,21 +320,24 @@ class BuildWebTests(unittest.TestCase):
         encoded = {'CARGO_ENCODED_RUSTFLAGS': '-C\x1fdebuginfo=0', 'RUSTFLAGS': 'ignored'}
         self.assertTrue(build_web.build_environment(True, encoded)['CARGO_ENCODED_RUSTFLAGS'].startswith('-C\x1fdebuginfo=0\x1f'))
 
-    def test_wasm_opt_cannot_overwrite_live_assets(self):
+    def test_wasm_opt_may_publish_when_modern_binaryen_is_available(self):
         for simd in (True, False):
-            with patch.object(build_web.subprocess, 'run') as run:
-                with self.assertRaises(ValueError):
-                    build_web.build(SimpleNamespace(simd=simd, wasm_opt=True, output_dir=None))
-                run.assert_not_called()
+            build_web.reject_unisolated_experiment(SimpleNamespace(simd=simd, wasm_opt=True, output_dir=None))
+            with self.assertRaises(ValueError):
+                build_web.reject_unisolated_experiment(SimpleNamespace(simd=simd, wasm_opt=False, minimal_core=True, output_dir=None))
 
     def test_simd128_may_publish_the_production_kernel(self):
         for simd in (True, False):
             build_web.reject_unisolated_experiment(SimpleNamespace(simd=simd, wasm_opt=False, output_dir=None))
 
-    def test_production_parser_enables_simd128_without_relaxed_math(self):
+    def test_production_parser_enables_simd128_and_auto_wasm_opt_without_relaxed_math(self):
         args = build_web.argument_parser().parse_args([])
         self.assertTrue(args.simd)
-        self.assertFalse(args.wasm_opt)
+        self.assertIsNone(args.wasm_opt)
+        no_opt = build_web.argument_parser().parse_args(['--no-wasm-opt'])
+        self.assertFalse(no_opt.wasm_opt)
+        force_opt = build_web.argument_parser().parse_args(['--wasm-opt'])
+        self.assertTrue(force_opt.wasm_opt)
         scalar = build_web.argument_parser().parse_args(['--no-simd'])
         self.assertFalse(scalar.simd)
         explicit = build_web.argument_parser().parse_args(['--simd'])
@@ -351,7 +354,7 @@ class BuildWebTests(unittest.TestCase):
                 elif command[0] == 'optimizer':
                     raise subprocess.CalledProcessError(1, command)
             args = SimpleNamespace(simd=False, wasm_opt=True, output_dir=output, profile='release', keep_names=False)
-            with patch.object(build_web, '_tool', side_effect=['binder', 'optimizer']), patch.object(build_web.subprocess, 'run', side_effect=run):
+            with patch.object(build_web, '_tool', side_effect=['optimizer', 'binder']), patch.object(build_web.subprocess, 'run', side_effect=run):
                 with self.assertRaises(subprocess.CalledProcessError):
                     build_web.build(args)
             self.assertEqual((output / 'design_kernel_bg.wasm').read_bytes(), b'previous')
@@ -373,7 +376,7 @@ class BuildWebTests(unittest.TestCase):
                     self.assertIn('--version', command)
                     return subprocess.CompletedProcess(command, 0, stdout='wasm-opt version 108\n', stderr='')
             args = SimpleNamespace(simd=True, wasm_opt=True, output_dir=output, profile='release', keep_names=False)
-            with patch.object(build_web, '_tool', side_effect=['binder', 'optimizer']), patch.object(build_web.subprocess, 'run', side_effect=run):
+            with patch.object(build_web, '_tool', side_effect=['optimizer', 'binder']), patch.object(build_web.subprocess, 'run', side_effect=run):
                 with self.assertRaisesRegex(RuntimeError, 'externref'):
                     build_web.build(args)
             self.assertEqual((output / 'design_kernel_bg.wasm').read_bytes(), b'previous')
@@ -388,7 +391,7 @@ class BuildWebTests(unittest.TestCase):
                 elif command[0] == 'optimizer':
                     return subprocess.CompletedProcess(command, 0, stdout='not a version banner\n', stderr='')
             args = SimpleNamespace(simd=False, wasm_opt=True, output_dir=output, profile='release', keep_names=False)
-            with patch.object(build_web, '_tool', side_effect=['binder', 'optimizer']), patch.object(build_web.subprocess, 'run', side_effect=run):
+            with patch.object(build_web, '_tool', side_effect=['optimizer', 'binder']), patch.object(build_web.subprocess, 'run', side_effect=run):
                 with self.assertRaisesRegex(RuntimeError, 'Cannot parse wasm-opt version'):
                     build_web.build(args)
             self.assertFalse((output / 'design_kernel_bg.wasm').exists())
@@ -409,7 +412,7 @@ class BuildWebTests(unittest.TestCase):
                         commands.append(command)
                         Path(command[command.index('-o') + 1]).write_bytes(optimized_wasm)
                 args = SimpleNamespace(simd=simd, wasm_opt=True, output_dir=output, profile='release', keep_names=False)
-                with patch.object(build_web, '_tool', side_effect=['binder', 'optimizer']), patch.object(build_web.subprocess, 'run', side_effect=run):
+                with patch.object(build_web, '_tool', side_effect=['optimizer', 'binder']), patch.object(build_web.subprocess, 'run', side_effect=run):
                     result = build_web.build(args)
                 self.assertEqual(len(commands), 1)
                 self.assertIn('-O3', commands[0])
@@ -435,7 +438,7 @@ class BuildWebTests(unittest.TestCase):
                     commands.append(command)
                     Path(command[command.index('-o') + 1]).write_bytes(named_wasm)
             args = SimpleNamespace(simd=True, wasm_opt=True, output_dir=output, profile='release', keep_names=True)
-            with patch.object(build_web, '_tool', side_effect=['binder', 'optimizer']), patch.object(build_web.subprocess, 'run', side_effect=run):
+            with patch.object(build_web, '_tool', side_effect=['optimizer', 'binder']), patch.object(build_web.subprocess, 'run', side_effect=run):
                 build_web.build(args)
             self.assertIn('--debuginfo', commands[0])
             self.assertEqual((output / 'design_kernel_bg.wasm').read_bytes(), named_wasm)

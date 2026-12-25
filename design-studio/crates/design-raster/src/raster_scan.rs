@@ -80,41 +80,146 @@ fn edge(
     }))
 }
 
-#[derive(Clone, Copy)]
-struct ActiveEdge {
-    ax: f64,
-    ay: f64,
-    by: f64,
-    dx: f64,
-    dy: f64,
-    x: f64,
-    order: u32,
-    sign: i32,
+#[derive(Default)]
+struct ActiveEdges {
+    ax: Vec<f64>,
+    ay: Vec<f64>,
+    by: Vec<f64>,
+    dx: Vec<f64>,
+    dy: Vec<f64>,
+    x: Vec<f64>,
+    order: Vec<u32>,
+    sign: Vec<i32>,
+    /// Reusable index scratch for fallback unstable sort when coherence limit trips.
+    sort_indices: Vec<usize>,
 }
 
-impl ActiveEdge {
+impl ActiveEdges {
+    #[inline]
+    fn clear(&mut self) {
+        self.ax.clear();
+        self.ay.clear();
+        self.by.clear();
+        self.dx.clear();
+        self.dy.clear();
+        self.x.clear();
+        self.order.clear();
+        self.sign.clear();
+    }
+
+    #[inline]
+    fn len(&self) -> usize {
+        self.x.len()
+    }
+
+    #[inline]
+    fn approx_bytes(&self) -> usize {
+        (self.ax.capacity()
+            + self.ay.capacity()
+            + self.by.capacity()
+            + self.dx.capacity()
+            + self.dy.capacity()
+            + self.x.capacity())
+            * std::mem::size_of::<f64>()
+            + self.order.capacity() * std::mem::size_of::<u32>()
+            + self.sign.capacity() * std::mem::size_of::<i32>()
+            + self.sort_indices.capacity() * std::mem::size_of::<usize>()
+    }
+
+    #[inline]
+    fn push_edge(&mut self, edge: Edge, order: u32, y: f64) {
+        self.ax.push(edge.ax);
+        self.ay.push(edge.ay);
+        self.by.push(edge.by);
+        self.dx.push(edge.dx);
+        self.dy.push(edge.dy);
+        self.x.push(edge.crossing(y));
+        self.order.push(order);
+        self.sign.push(edge.sign);
+    }
+
+    #[inline]
+    fn truncate(&mut self, len: usize) {
+        self.ax.truncate(len);
+        self.ay.truncate(len);
+        self.by.truncate(len);
+        self.dx.truncate(len);
+        self.dy.truncate(len);
+        self.x.truncate(len);
+        self.order.truncate(len);
+        self.sign.truncate(len);
+    }
+
     #[inline(always)]
-    fn from_edge(edge: Edge, order: u32, y: f64) -> Self {
-        Self {
-            ax: edge.ax,
-            ay: edge.ay,
-            by: edge.by,
-            dx: edge.dx,
-            dy: edge.dy,
-            x: edge.crossing(y),
-            order,
-            sign: edge.sign,
+    fn copy_slot(&mut self, dst: usize, src: usize) {
+        self.ax[dst] = self.ax[src];
+        self.ay[dst] = self.ay[src];
+        self.by[dst] = self.by[src];
+        self.dx[dst] = self.dx[src];
+        self.dy[dst] = self.dy[src];
+        self.x[dst] = self.x[src];
+        self.order[dst] = self.order[src];
+        self.sign[dst] = self.sign[src];
+    }
+
+    #[inline(always)]
+    fn cmp_slots(&self, a: usize, b: usize) -> std::cmp::Ordering {
+        self.x[a]
+            .total_cmp(&self.x[b])
+            .then_with(|| self.order[a].cmp(&self.order[b]))
+    }
+
+    #[inline(always)]
+    fn cmp_slot_to(&self, a: usize, bx: f64, b_order: u32) -> std::cmp::Ordering {
+        self.x[a]
+            .total_cmp(&bx)
+            .then_with(|| self.order[a].cmp(&b_order))
+    }
+
+    fn sort_unstable_all(&mut self) {
+        let len = self.len();
+        self.sort_indices.clear();
+        self.sort_indices.extend(0..len);
+        let x = &self.x;
+        let order = &self.order;
+        self.sort_indices
+            .sort_unstable_by(|&a, &b| x[a].total_cmp(&x[b]).then_with(|| order[a].cmp(&order[b])));
+        // Permute all SoA columns in-place using cycle decomposition.
+        let mut perm = std::mem::take(&mut self.sort_indices);
+        for start in 0..len {
+            if perm[start] == start || perm[start] == usize::MAX {
+                perm[start] = usize::MAX;
+                continue;
+            }
+            let tmp_ax = self.ax[start];
+            let tmp_ay = self.ay[start];
+            let tmp_by = self.by[start];
+            let tmp_dx = self.dx[start];
+            let tmp_dy = self.dy[start];
+            let tmp_x = self.x[start];
+            let tmp_order = self.order[start];
+            let tmp_sign = self.sign[start];
+            let mut cur = start;
+            loop {
+                let next = perm[cur];
+                perm[cur] = usize::MAX;
+                if next == start {
+                    self.ax[cur] = tmp_ax;
+                    self.ay[cur] = tmp_ay;
+                    self.by[cur] = tmp_by;
+                    self.dx[cur] = tmp_dx;
+                    self.dy[cur] = tmp_dy;
+                    self.x[cur] = tmp_x;
+                    self.order[cur] = tmp_order;
+                    self.sign[cur] = tmp_sign;
+                    break;
+                }
+                self.copy_slot(cur, next);
+                cur = next;
+            }
         }
+        self.sort_indices = perm;
     }
-    #[inline(always)]
-    fn crossing(&self, y: f64) -> f64 {
-        self.ax + (y - self.ay) * self.dx / self.dy
-    }
-}
-
-#[inline(always)]
-fn active_order(a: &ActiveEdge, b: &ActiveEdge) -> std::cmp::Ordering {
-    a.x.total_cmp(&b.x).then_with(|| a.order.cmp(&b.order))
 }
 
 #[inline]
@@ -160,7 +265,7 @@ pub struct RasterWorkspace {
     edge_first_row: Vec<u32>,
     bucket_edges: Vec<u32>,
     bucket_scratch: Vec<usize>,
-    active: Vec<ActiveEdge>,
+    active: ActiveEdges,
     next_order: u32,
     vertical_only: bool,
 }
@@ -174,7 +279,7 @@ impl RasterWorkspace {
             + self.edge_first_row.capacity() * std::mem::size_of::<u32>()
             + self.bucket_edges.capacity() * std::mem::size_of::<u32>()
             + self.bucket_scratch.capacity() * std::mem::size_of::<usize>()
-            + self.active.capacity() * std::mem::size_of::<ActiveEdge>()
+            + self.active.approx_bytes()
     }
 
     pub(crate) fn with_thread_local<R>(f: impl FnOnce(&mut Self) -> R) -> R {
@@ -236,30 +341,71 @@ impl RasterWorkspace {
     #[inline]
     fn activate(&mut self, index: usize, y: f64) {
         let edge = self.edges[index];
-        self.active
-            .push(ActiveEdge::from_edge(edge, self.next_order, y));
+        self.active.push_edge(edge, self.next_order, y);
         self.next_order += 1;
     }
 
-    /// Update surviving active crossings in place using the original binary64
-    /// formula. On steady-state rows with no retirements only the 8-byte `x`
-    /// field is written, avoiding 56-byte struct copies.
+    /// Update surviving active crossings in place using the exact zero-FMA
+    /// binary64 formula over contiguous SoA columns. On steady-state rows with
+    /// no retirements, contiguous 256-edge SIMD blocks evaluate `x` directly.
     fn advance_active(&mut self, y: f64) -> Result<(), String> {
-        let mut write = 0usize;
         let len = self.active.len();
-        for read in 0..len {
-            if read > 0 && (read & 255) == 0 {
+        if len == 0 {
+            return Ok(());
+        }
+        // Fast check: scan contiguous `by` for any retiring edge (`by <= y`).
+        let mut first_retire = None;
+        let mut idx = 0;
+        while idx < len {
+            if idx > 0 && (idx & 255) == 0 {
                 checkpoint()?;
             }
-            if self.active[read].by > y {
-                let x = self.active[read].crossing(y);
-                if write == read {
-                    self.active[read].x = x;
-                } else {
-                    let mut entry = self.active[read];
-                    entry.x = x;
-                    self.active[write] = entry;
+            if !(self.active.by[idx] > y) {
+                first_retire = Some(idx);
+                break;
+            }
+            idx += 1;
+        }
+        if first_retire.is_none() {
+            // Zero-retirement steady state: pure SIMD evaluation in 256-edge blocks.
+            let mut base = 0;
+            while base < len {
+                if base > 0 {
+                    checkpoint()?;
                 }
+                let end = (base + 256).min(len);
+                futureox_design_native_accel::advance_active_crossings_f64(
+                    &self.active.ax[base..end],
+                    &self.active.ay[base..end],
+                    &self.active.dx[base..end],
+                    &self.active.dy[base..end],
+                    &mut self.active.x[base..end],
+                    y,
+                );
+                base = end;
+            }
+            return Ok(());
+        }
+        // Compact retiring edges in place while preserving exact crossing formula.
+        let mut write = first_retire.unwrap();
+        if write > 0 {
+            futureox_design_native_accel::advance_active_crossings_f64(
+                &self.active.ax[..write],
+                &self.active.ay[..write],
+                &self.active.dx[..write],
+                &self.active.dy[..write],
+                &mut self.active.x[..write],
+                y,
+            );
+        }
+        for read in (write + 1)..len {
+            if (read & 255) == 0 {
+                checkpoint()?;
+            }
+            if self.active.by[read] > y {
+                self.active.copy_slot(write, read);
+                self.active.x[write] = self.active.ax[write]
+                    + (y - self.active.ay[write]) * self.active.dx[write] / self.active.dy[write];
                 write += 1;
             }
         }
@@ -268,9 +414,8 @@ impl RasterWorkspace {
     }
 
     fn order_active(&mut self) -> Result<(), String> {
-        // Exploit coherence from the preceding row. Crossings were recomputed
-        // with the exact binary64 formula; never accumulate slope. Bound
-        // insertion work before falling back on complex crossings.
+        // Exploit coherence from the preceding row over contiguous `x` values.
+        // Crossings were recomputed with the exact binary64 formula; never accumulate slope.
         let len = self.active.len();
         if len <= 1 {
             return Ok(());
@@ -281,25 +426,46 @@ impl RasterWorkspace {
             if (i & 255) == 0 {
                 checkpoint()?;
             }
-            if active_order(&self.active[i - 1], &self.active[i]).is_le() {
+            if self.active.cmp_slots(i - 1, i).is_le() {
                 continue;
             }
-            let value = self.active[i];
+            let val_ax = self.active.ax[i];
+            let val_ay = self.active.ay[i];
+            let val_by = self.active.by[i];
+            let val_dx = self.active.dx[i];
+            let val_dy = self.active.dy[i];
+            let val_x = self.active.x[i];
+            let val_order = self.active.order[i];
+            let val_sign = self.active.sign[i];
             let mut j = i;
-            while j > 0 && active_order(&self.active[j - 1], &value).is_gt() {
-                self.active[j] = self.active[j - 1];
+            while j > 0 && self.active.cmp_slot_to(j - 1, val_x, val_order).is_gt() {
+                self.active.copy_slot(j, j - 1);
                 j -= 1;
                 moves += 1;
                 if (moves & 1023) == 0 {
                     checkpoint()?;
                 }
                 if moves > limit {
-                    self.active[j] = value;
-                    self.active.sort_unstable_by(active_order);
+                    self.active.ax[j] = val_ax;
+                    self.active.ay[j] = val_ay;
+                    self.active.by[j] = val_by;
+                    self.active.dx[j] = val_dx;
+                    self.active.dy[j] = val_dy;
+                    self.active.x[j] = val_x;
+                    self.active.order[j] = val_order;
+                    self.active.sign[j] = val_sign;
+                    self.active.sort_unstable_all();
                     return checkpoint();
                 }
             }
-            self.active[j] = value;
+            self.active.ax[j] = val_ax;
+            self.active.ay[j] = val_ay;
+            self.active.by[j] = val_by;
+            self.active.dx[j] = val_dx;
+            self.active.dy[j] = val_dy;
+            self.active.x[j] = val_x;
+            self.active.order[j] = val_order;
+            self.active.sign[j] = val_sign;
         }
         Ok(())
     }
@@ -556,13 +722,15 @@ impl RasterWorkspace {
 }
 
 fn emit_crossings(
-    active: &[ActiveEdge],
+    active: &ActiveEdges,
     even_odd: bool,
     mut emit: impl FnMut(f64, f64) -> Result<bool, String>,
 ) -> Result<bool, String> {
     let mut winding = 0_i64;
     let mut left = 0.;
-    for (i, edge) in active.iter().enumerate() {
+    let xs = &active.x;
+    let signs = &active.sign;
+    for i in 0..xs.len() {
         if i > 0 && (i & 255) == 0 {
             checkpoint()?;
         }
@@ -571,15 +739,15 @@ fn emit_crossings(
         } else {
             winding != 0
         };
-        winding += i64::from(edge.sign);
+        winding += i64::from(signs[i]);
         let after = if even_odd {
             winding % 2 != 0
         } else {
             winding != 0
         };
         if !before && after {
-            left = edge.x;
-        } else if before && !after && !emit(left, edge.x)? {
+            left = xs[i];
+        } else if before && !after && !emit(left, xs[i])? {
             return Ok(false);
         }
     }
