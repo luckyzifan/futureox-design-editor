@@ -73,7 +73,8 @@ test('#1946: Figma NodeExportPanel renders per-row options popover, single Expor
   expect(popover.textContent).toContain('色彩配置')
   expect(popover.textContent).toContain('包含 "id" 属性')
   expect(popover.textContent).toContain('文字转轮廓')
-  const includeIdCheckbox = popover.querySelector<HTMLInputElement>('input[type="checkbox"]')!
+  const includeIdLabel = [...popover.querySelectorAll('label')].find(label => label.textContent?.includes('包含 "id" 属性'))!
+  const includeIdCheckbox = includeIdLabel.querySelector<HTMLInputElement>('input[type="checkbox"]')!
   await act(async () => includeIdCheckbox.click())
   expect(readLayerExportOptions(editor.state.doc, editor.state.doc.nodes[rect.id], 0).svgIncludeId).toBe(true)
 })
@@ -115,7 +116,7 @@ test('#1946: FIG import retains SVG options and reports choices beyond current o
     svgOutlineText: false,
     svgSimplifyStroke: false,
   }], true)
-  expect(imported.incomplete).toBe(true)
+  expect(imported.incomplete).toBe(false)
   expect(imported.retainedFields?.[0].fields).toMatchObject({
     useAbsoluteBounds: true,
     contentsOnly: false,
@@ -124,6 +125,13 @@ test('#1946: FIG import retains SVG options and reports choices beyond current o
     svgOutlineText: false,
     svgSimplifyStroke: false,
   })
+  const unsupported = figExportSettings([{
+    imageType: 'SVG',
+    constraint: { type: 'SCALE', value: 1 },
+    suffix: '',
+    svgAnimated: true,
+  }], true)
+  expect(unsupported.incomplete).toBe(true)
 })
 
 test('#1946: explicit raster overlap crops the composed page and text bounds stay the authored size', () => {

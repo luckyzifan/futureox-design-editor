@@ -170,15 +170,14 @@ test('#4490.1 non-spatial fields keep their own steps and blank mixed fields nev
   }
 })
 
-test('width lower-bound clamps, over-max and invalid drafts roll back without authoring; ratio lock preserves ratio', async () => {
+test('min/max invalid drafts roll back without authoring when clampMinimum is false; ratio lock preserves ratio', async () => {
   editor.updateProperties([id], n => { n.constrainProportions = true })
   await act(async () => root.render(<Dimensions />)); const before = editor.state.doc
-  await type(input('W'), '0'); await key(input('W'), 'Enter')
-  expect(editor.state.doc.nodes[id].width).toBe(.01)
-  expect(editor.state.doc.nodes[id].height).toBeCloseTo(.005, 8)
-  expect(hasPendingEdits(editor)).toBe(false)
-  await act(async () => editor.undo()); expect(editor.state.doc).toBe(before)
-  for (const invalid of ['501', 'not-a-number']) { await type(input('W'), invalid); await key(input('W'), 'Enter'); expect(editor.state.doc).toBe(before); await key(input('W'), 'Escape') }
+  for (const invalid of ['0', '501', 'not-a-number']) {
+    await type(input('W'), invalid); await key(input('W'), 'Enter')
+    expect(editor.state.doc).toBe(before)
+    expect(hasPendingEdits(editor)).toBe(false)
+  }
   await type(input('W'), '140'); await key(input('W'), 'Escape'); expect(editor.state.doc).toBe(before)
   await type(input('W'), '200'); await key(input('W'), 'Enter')
   expect(editor.state.doc.nodes[id].height).toBe(100)

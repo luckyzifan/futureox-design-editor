@@ -447,7 +447,7 @@ export function resolveCodeExportRegionScope(
 const resolveAutomationLayout = (document: DesignDocument) =>
   kernelLayout(document, immutableDocument(document) ? document : undefined)
 function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
-    collect?: (node:DesignNode,declarations:readonly string[],border?:string)=>void, declarationOnly = false) {
+    collect?: (node:DesignNode,declarations:readonly string[],border?:string)=>void, declarationOnly = false, sketchColorTokens = false) {
   const options = codeOptions(input as Record<string, unknown>)
   const maxDepth = declarationOnly ? 0 : 64
   // An explicit region is bounded after intersecting page layers are pruned;
@@ -558,7 +558,7 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
     if (!safe) warn('UNSUPPORTED_COLOR', 'Unrecognized color syntax was omitted for safe CSS export.', nodeId)
     return safe
   }
-  const paintOpacityColor = (color: string, opacity: number, percent?: string) => {
+  const paintOpacityColor = (color: string, opacity: number, percent?: string, spaceHint?: string) => {
     const alpha = Math.max(0, Math.min(1, opacity))
     if (alpha === 1) return color
     // `color-mix(in srgb, …)` clamps wide-gamut paints to sRGB. Compose alpha in
@@ -572,7 +572,14 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
         return `color(${space} ${colorSpace[2]} ${colorSpace[3]} ${colorSpace[4]} / ${number(Math.round(composed * 1e6) / 1e6)})`
       }
     }
-    return `color-mix(in srgb, ${color} ${percent ?? `${number(alpha * 100)}%`}, transparent)`
+    const mixSpace = spaceHint && /^color\(\s*display-p3\b/i.test(spaceHint) ? 'display-p3' : 'srgb'
+    return `color-mix(in ${mixSpace}, ${color} ${percent ?? `${number(alpha * 100)}%`}, transparent)`
+  }
+  const sketchColorToken = (nodeId: string, path: string | undefined): string | undefined => {
+    if (!sketchColorTokens || !path) return undefined
+    const variableId = resolved.nodes[nodeId]?.bindings?.[path]
+    const variable = variableId ? resolved.designSystem?.variables[variableId] : undefined
+    return variableCssToken(variable)
   }
   const parseSvgColor = svgColorWithAlphaParser()
   const svgColor = (value: string, nodeId: string): string | undefined => {
@@ -625,7 +632,8 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
         const web = variable?.kind === 'color' ? sanitizeWebCodeSyntax(variable.codeSyntax?.WEB) : undefined
         if (web && /^var\(--[A-Za-z_0-9-]+\)$/.test(web)) devColor = web
       }
-      return pair(paintOpacityColor(devColor, paint.opacity), paintOpacityColor(token, paint.opacity, percent))
+      const cssBase = sketchColorToken(nodeId, colorPath) ?? devColor
+      return pair(paintOpacityColor(cssBase, paint.opacity, undefined, color), paintOpacityColor(token, paint.opacity, percent))
     }
     if (paint.kind === 'image') {
       const asset = paint.image && assetsById.get(assetReference(paint.image, nodeId, paint.id, assetIdentities).id)
@@ -656,9 +664,12 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
       if (paint.kind === 'linear' && paint.spreadMethod && paint.spreadMethod !== 'pad')
         warn('GRADIENT_APPROXIMATION', 'CSS gradients cannot express spreadMethod repeat/reflect; the fill shows one period.', nodeId)
       warn('GRADIENT_APPROXIMATION', 'CSS gradient coordinates and interpolation can differ from native rendering.', nodeId)
-      const stopsFor = (percentToken?: string) => paint.stops.flatMap(stop => {
+      const stopPrefix = colorPath?.endsWith('.color') ? colorPath.slice(0, -'.color'.length) : undefined
+      const stopsFor = (percentToken?: string) => paint.stops.flatMap((stop, stopIndex) => {
         const color = safeColor(stop.color, nodeId)
-        return color ? [{ offset: stop.offset, color: paintOpacityColor(color, paint.opacity, percentToken) }] : []
+        if (!color) return []
+        const resolvedStop = sketchColorToken(nodeId, stopPrefix ? `${stopPrefix}.stops.${stopIndex}.color` : undefined) ?? color
+        return [{ offset: stop.offset, color: paintOpacityColor(resolvedStop, paint.opacity, percentToken, color) }]
       })
       const stops = stopsFor()
       if (!stops.length) return {}
@@ -679,11 +690,15 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
     if (paint.kind === 'angular') {
       if (paint.stops.length > 64) { warn('GRADIENT_LIMIT', 'Gradient with more than 64 stops was omitted.', nodeId); return {} }
       warn('GRADIENT_APPROXIMATION', 'CSS conic-gradient approximates the angular gradient; gradient transforms are not applied.', nodeId)
-      const stopsFor = (percentToken?: string) => [...paint.stops]
-        .sort((left, right) => left.offset - right.offset)
-        .flatMap(stop => {
+      const stopPrefix = colorPath?.endsWith('.color') ? colorPath.slice(0, -'.color'.length) : undefined
+      const stopsFor = (percentToken?: string) => paint.stops
+        .map((stop, stopIndex) => ({ stop, stopIndex }))
+        .sort((left, right) => left.stop.offset - right.stop.offset)
+        .flatMap(({ stop, stopIndex }) => {
           const color = safeColor(stop.color, nodeId)
-          return color ? `${paintOpacityColor(color, paint.opacity, percentToken)} ${number(stop.offset * 100)}%` : []
+          if (!color) return []
+          const resolvedStop = sketchColorToken(nodeId, stopPrefix ? `${stopPrefix}.stops.${stopIndex}.color` : undefined) ?? color
+          return `${paintOpacityColor(resolvedStop, paint.opacity, percentToken, color)} ${number(stop.offset * 100)}%`
         })
       const stops = stopsFor()
       if (!stops.length) return {}
@@ -697,11 +712,15 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
     if (paint.kind === 'diamond') {
       if (paint.stops.length > 64) { warn('GRADIENT_LIMIT', 'Gradient with more than 64 stops was omitted.', nodeId); return {} }
       warn('GRADIENT_APPROXIMATION', 'CSS has no diamond gradient; a radial gradient approximates its center-out falloff.', nodeId)
-      const stops = [...paint.stops]
-        .sort((left, right) => left.offset - right.offset)
-        .flatMap(stop => {
+      const stopPrefix = colorPath?.endsWith('.color') ? colorPath.slice(0, -'.color'.length) : undefined
+      const stops = paint.stops
+        .map((stop, stopIndex) => ({ stop, stopIndex }))
+        .sort((left, right) => left.stop.offset - right.stop.offset)
+        .flatMap(({ stop, stopIndex }) => {
           const color = safeColor(stop.color, nodeId)
-          return color ? `${paintOpacityColor(color, paint.opacity)} ${number(stop.offset * 100)}%` : []
+          if (!color) return []
+          const resolvedStop = sketchColorToken(nodeId, stopPrefix ? `${stopPrefix}.stops.${stopIndex}.color` : undefined) ?? color
+          return `${paintOpacityColor(resolvedStop, paint.opacity, undefined, color)} ${number(stop.offset * 100)}%`
         })
       if (!stops.length) return {}
       const interpolation = paint.colorInterpolation && paint.colorInterpolation !== 'rgb' ? ` in ${paint.colorInterpolation}` : ''
@@ -858,11 +877,13 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
     warn('MULTIPLE_PARENT_SPACES', 'Selected roots have different parent spaces; each root keeps its local transform. Export a common ancestor for a spatially aligned composition.')
   const effectDeclarations = (effects: Effect[], nodeId: string, emitWarnings: boolean, text = false, includeGradientBlur = false) => {
     const shadows: string[] = [], filters: string[] = [], backdrop: string[] = []
-    for (const effect of effects.filter(item => item.visible)) {
+    for (const [effectIndex, effect] of effects.entries()) {
+      if (!effect.visible) continue
       if (effect.kind === 'shadow' || effect.kind === 'inner-shadow') {
-        const color = safeColor(effect.color, nodeId)
-        if (color) {
-          const mixSpace = /^color\(\s*display-p3\b/i.test(color) ? 'display-p3' : 'srgb'
+        const safe = safeColor(effect.color, nodeId)
+        if (safe) {
+          const color = sketchColorToken(nodeId, `effects.${effectIndex}.color`) ?? safe
+          const mixSpace = /^color\(\s*display-p3\b/i.test(safe) ? 'display-p3' : 'srgb'
           const mixed = `color-mix(in ${mixSpace}, ${color} ${number(effect.opacity * 100)}%, transparent)`
           const lit = `${px(effect.x)} ${px(effect.y)} ${px(effect.radius)} ${px(effect.spread)} ${mixed}`
           // Text shadows are glyph shadows, never box shadows around the text box.
@@ -1583,12 +1604,16 @@ export function sketchCssAttributes(
     if (border) lines.push(border.replace('border:', 'border: ') + ';')
     // Multiple strokes cannot share one CSS border; keep additional strokes as
     // inset/outer ring shadows so the copied attributes retain every stroke.
-    const visibleStrokes = node.strokes.filter(item => item.visible && item.paint.visible && item.paint.opacity > 0 && item.width > 0)
+    const visibleStrokes = node.strokes
+      .map((item, strokeIndex) => ({ item, strokeIndex }))
+      .filter(({ item }) => item.visible && item.paint.visible && item.paint.opacity > 0 && item.width > 0)
     if (visibleStrokes.length > 1) {
-      const extra = visibleStrokes.slice(1).flatMap(item => {
+      const extra = visibleStrokes.slice(1).flatMap(({ item, strokeIndex }) => {
         if (item.paint.kind !== 'solid') return []
-        const color = cssColor(item.paint.color) ?? item.paint.color.trim().replace(/\s+/g, ' ')
-        const mixSpace = /^color\(\s*display-p3\b/i.test(color) ? 'display-p3' : 'srgb'
+        const literal = cssColor(item.paint.color) ?? item.paint.color.trim().replace(/\s+/g, ' ')
+        const boundId = node.bindings?.[`strokes.${strokeIndex}.paint.color`]
+        const color = (boundId ? variableCssToken(document.designSystem?.variables[boundId]) : undefined) ?? literal
+        const mixSpace = /^color\(\s*display-p3\b/i.test(literal) ? 'display-p3' : 'srgb'
         const ringColor = item.paint.opacity < 1
           ? `color-mix(in ${mixSpace}, ${color} ${number(Math.max(0, Math.min(1, item.paint.opacity)) * 100)}%, transparent)`
           : color
@@ -1611,66 +1636,6 @@ export function sketchCssAttributes(
         } else {
           lines.push(`box-shadow: ${extra.join(', ')};`)
         }
-      }
-    }
-    // Replace resolved paint literals with bound color-variable references so
-    // copied CSS keeps variables (including stops and shadows) instead of
-    // baking the active mode value. A fresh Sketch variable has no WEB code
-    // syntax yet, so derive a bounded custom-property name from its name.
-    const replacements: { literal: string; token: string; property: 'fill' | 'stroke' | 'effect' }[] = []
-    const addReplacement = (literal: string | undefined, token: string, property: 'fill' | 'stroke' | 'effect') => {
-      if (!literal?.trim()) return
-      replacements.push({ literal: literal.trim(), token, property })
-      const normalized = cssColor(literal)
-      if (normalized && normalized !== literal.trim()) replacements.push({ literal: normalized, token, property })
-    }
-    for (const [path, variableId] of Object.entries(node.bindings ?? {})) {
-      const variable = document.designSystem?.variables[variableId]
-      const token = variableCssToken(variable)
-      if (!token) continue
-      const fillMatch = /^fills\.(\d+)\.color$/.exec(path)
-      const fillStopMatch = /^fills\.(\d+)\.stops\.(\d+)\.color$/.exec(path)
-      const strokeMatch = /^strokes\.(\d+)\.paint\.color$/.exec(path)
-      const strokeStopMatch = /^strokes\.(\d+)\.paint\.stops\.(\d+)\.color$/.exec(path)
-      const effectMatch = /^effects\.(\d+)\.color$/.exec(path)
-      if (fillMatch) {
-        const paint = node.fills[Number(fillMatch[1])]
-        if (paint?.color && paint.visible && paint.opacity > 0) addReplacement(paint.color, token, 'fill')
-      } else if (fillStopMatch) {
-        const paint = node.fills[Number(fillStopMatch[1])]
-        const stop = paint?.stops[Number(fillStopMatch[2])]
-        if (stop?.color && paint?.visible && paint.opacity > 0) addReplacement(stop.color, token, 'fill')
-      } else if (strokeMatch) {
-        const paint = node.strokes[Number(strokeMatch[1])]?.paint
-        if (paint?.color && paint.visible && paint.opacity > 0) addReplacement(paint.color, token, 'stroke')
-      } else if (strokeStopMatch) {
-        const paint = node.strokes[Number(strokeStopMatch[1])]?.paint
-        const stop = paint?.stops[Number(strokeStopMatch[2])]
-        if (stop?.color && paint?.visible && paint.opacity > 0) addReplacement(stop.color, token, 'stroke')
-      } else if (effectMatch) {
-        const effect = node.effects[Number(effectMatch[1])]
-        if (effect?.visible && (effect.kind === 'shadow' || effect.kind === 'inner-shadow')) addReplacement(effect.color, token, 'effect')
-      }
-    }
-    if (replacements.length) {
-      const fillProperties = new Set(['background-color', 'background-image', 'color'])
-      const strokeProperties = new Set(['border', 'border-color', 'outline', '-webkit-text-stroke', 'border-image-source'])
-      const effectProperties = new Set(['box-shadow', 'text-shadow'])
-      for (let index = 0; index < lines.length; index++) {
-        let line = lines[index]
-        const property = /^(-?[a-z-]+):/.exec(line)?.[1]
-        if (!property) continue
-        const kind = fillProperties.has(property) ? 'fill'
-          : strokeProperties.has(property) ? 'stroke'
-          : effectProperties.has(property) ? 'effect' : undefined
-        if (!kind) continue
-        for (const { literal, token, property: owner } of replacements) {
-          if (owner !== kind || !literal) continue
-          const escaped = literal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-          const hex = /^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(literal)
-          line = line.replace(new RegExp(`${hex ? '(?<![0-9a-f])' : ''}${escaped}${hex ? '(?![0-9a-f])' : ''}`, 'gi'), token)
-        }
-        lines[index] = line
       }
     }
     if (node.kind === 'ellipse') lines.push('border-radius: 50%;')
@@ -1697,7 +1662,7 @@ export function sketchCssAttributes(
     // or HTML style boundary to turn a name into executable syntax.
     const name = node.name.slice(0,256).replaceAll('*/','* /').replace(/[<>\r\n]/g,' ')
     blocks.push(['/* '+name+' */',...lines].join('\n'))
-  }, true)
+  }, true, true)
   return {text:blocks.join('\n\n'),warnings:result.warnings.filter(w=>!w.nodeId || nodeIds.includes(w.nodeId))}
 }
 

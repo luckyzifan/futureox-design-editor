@@ -501,6 +501,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                 hasGroup: Boolean(selectedSliceInfo?.hasGroup),
                 groupOnly: sliceGroupOnly,
                 backgroundColor: sliceUseBg ? normalizeMatteHex(sliceBgColor) : undefined,
+                figmaMode: uiMode === 'figma',
               }))
       return { issues: pdfVectorIssues(s.doc, s.page, target), error: null }
     } catch (error) {
@@ -509,7 +510,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
         error: error instanceof Error && error.message ? error.message : 'VECTOR_PREFLIGHT_FAILED',
       }
     }
-  }, [s.doc, s.page, kind, s.selection, region, selectedSliceTransform, selectedSliceId, selectedSliceInfo, sliceGroupOnly, sliceUseBg, sliceBgColor, showTrimTransparentPixels, trimTransparentPixels])
+  }, [s.doc, s.page, kind, s.selection, uiMode, region, selectedSliceTransform, selectedSliceId, selectedSliceInfo, sliceGroupOnly, sliceUseBg, sliceBgColor, showTrimTransparentPixels, trimTransparentPixels])
   const vectorIssues = vectorCheck.issues
   const vectorCheckError = vectorCheck.error
   const vectorPdfBlocked = vectorIssues.length > 0 || vectorCheckError !== null
@@ -1266,6 +1267,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
           groupOnly: sliceGroupOnly,
           backgroundColor: sliceUseBg ? normalizeMatteHex(sliceBgColor) : undefined,
           format,
+          figmaMode: uiMode === 'figma',
         })
       }
     }

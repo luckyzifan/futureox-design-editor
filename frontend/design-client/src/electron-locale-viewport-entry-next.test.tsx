@@ -284,12 +284,11 @@ test('L12 queued recovery does not steal a newer visible editable focus owner',a
 test('L13 invalid Inspector width rolls back on Enter and canvas pointerdown without a PendingEdit deadlock',async()=>{
  const h=await start(),f=width(),version=editor!.state.version
  await inputWidth('-50');await fieldKey('Enter')
- expect(editor!.state.doc.nodes[h.id].width).toBe(0.01)
- expect(f.value).toBe('0.01');expect(f.validity.customError).toBe(false);expect(hasPendingEdits(editor!)).toBe(false)
- expect(editor!.state.version).toBe(version+1);expect(document.activeElement).toBe(canvas())
+ expect(editor!.state.doc.nodes[h.id].width).toBe(80)
+ expect(f.value).toBe('80');expect(f.validity.customError).toBe(false);expect(hasPendingEdits(editor!)).toBe(false)
+ expect(editor!.state.version).toBe(version);expect(document.activeElement).toBe(canvas())
  await key('d',{metaKey:true})
  expect(editor!.state.doc.pages[0].children).toHaveLength(3)
- await undo();expect(editor!.state.doc.pages[0].children).toHaveLength(2)
  await undo();expect(editor!.state.doc).toEqual(h.before)
  await inputWidth('100/0');expect(hasPendingEdits(editor!)).toBe(true)
  Object.assign(canvas(),{setPointerCapture(){},releasePointerCapture(){},hasPointerCapture:()=>false})

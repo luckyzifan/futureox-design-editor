@@ -348,8 +348,11 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
   const spacingFields = smart && <div className="selection-spacing-fields field-grid">
     {(['x', 'y'] as const).filter(axis => smart[axis].length > 1).map(axis => {
       const label = axis === 'x' ? '水平间距' : '垂直间距'
+      const axisGaps = axis === 'x' ? smart.gapsX : smart.gapsY
+      const axisBases = axisGaps?.length ? axisGaps : [axis === 'x' ? smart.gapX : smart.gapY]
       return <MixedNumberField key={axis} historyLabel={label} unit="length" diagnosticFamily={2}
         label={tr(label)} caption={axis === 'x' ? '↔' : '↕'} value={smart.unevenAxis === axis ? undefined : axis === 'x' ? smart.gapX : smart.gapY}
+        bases={axisBases}
         onChange={value => {
           const doc = editor.state.doc
           const map = editor.parentMap(doc)
@@ -380,13 +383,23 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
     })
     const shared = rotation ? commonValue(values.map(value => Number(formatAngleDegrees(value)))) : commonValue(values)
     const shortCaption = rotation ? '∠' : opacity && !sketch ? '◐' : undefined
+    const nodeVariables = !rotation && !opacity ? liveNodes.map(node => {
+      const units = readUnits(node.id)
+      const bounds = selectionParentBounds(geometryDocument, node.id)
+      return {
+        w: selectionMetric(node, 'width', geometryDocument, units),
+        h: selectionMetric(node, 'height', geometryDocument, units),
+        x: (bounds.x + positionOffset(node, 'x', geometryDocument, units)) * units.parentX,
+        y: (bounds.y + positionOffset(node, 'y', geometryDocument, units)) * units.parentY,
+      }
+    }) : undefined
     return <MixedNumberField historyLabel={label} unit={opacity ? 'percent' : rotation ? 'angle' : 'length'}
       diagnosticFamily={opacity ? 10 : field === 'width' ? 3 : field === 'height' ? 4 : 2}
       label={tr(label)} caption={shortCaption} formatValue={rotation ? formatAngleDegrees : undefined} value={shared}
       min={dimension ? 0.01 : opacity ? 0 : -1e6} max={opacity ? 100 : 1e6} clampRelative={opacity}
       resolveExpression={sketch && !rotation && !opacity ? (text, base, i) =>
         resolveAnchor(liveNodes[i], field, text, base, geometryDocument, readUnits(liveNodes[i].id))?.value : undefined}
-      bases={values} onExpression={value => metric(field, value)} onChange={value => metric(field, value)} />
+      bases={values} variables={nodeVariables} onExpression={value => metric(field, value)} onChange={value => metric(field, value)} />
   }
   const hasSection = nodes.some(node => node.kind === 'section')
   const constrain = commonValue(nodes.map(node => !!node.constrainProportions))

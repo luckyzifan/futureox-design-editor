@@ -188,7 +188,7 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
       if (values.every(v => v === undefined)) return null
       const fieldUnit: NumericUnit = percent ? 'percent' : path === 'angle' || path.endsWith('.angle') || path === 'glass.lightAngle' || path === 'motionAngle' ? 'angle' : field === 'strokes' || path === 'glass.bevelSize' || path.startsWith('texture.noiseSize.') ? 'length' : 'number'
       const definedBases = values.filter((v): v is number => typeof v === 'number')
-      return <MixedNumberField key={path} unitDescription={scaled ? styleUnitDescription(editor.state.doc, selected.map(n => n.id), editor.parentMap()) : undefined} historyLabel={label} diagnosticFamily={2} unit={fieldUnit} label={displayLabel(label)} value={commonValue(values)} min={min} max={max}
+      return <MixedNumberField key={path} unitDescription={scaled ? styleUnitDescription(editor.state.doc, selected.map(n => n.id), editor.parentMap()) : undefined} historyLabel={label} diagnosticFamily={2} unit={fieldUnit} label={displayLabel(label)} value={commonValue(values)} min={min} max={max} clampRelative={percent}
         bases={definedBases}
         onExpression={expr => {
           const units = propertyUnitReader(editor.state.doc)
@@ -343,10 +343,19 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
         managed={!!editor.authoredDocument.colorManagement}
         color={typeof sharedPaintColor === 'string' ? sharedPaintColor : undefined}
         gradient={isEditableGradient(slot.kind) ? gradientPreview({ kind: slot.kind, angle: typeof styleValue(items[0], `${prefix}angle`) === 'number' ? styleValue(items[0], `${prefix}angle`) as number : undefined, transform: Array.isArray(styleValue(items[0], `${prefix}transform`)) ? styleValue(items[0], `${prefix}transform`) as Paint['transform'] : undefined, stops: Array.isArray(gradientSource) ? gradientSource as { offset: number; color: string }[] : undefined, colorInterpolation: (items[0] as Paint).colorInterpolation }) : undefined}
-        opacity={sharedPaintOpacity} opacityLabel={displayLabel(`${title}不透明度 %`)} colorLabel={displayLabel(`${title}颜色`)}
+        opacity={sharedPaintOpacity}
+        opacityBases={opacityValues.filter((v): v is number => typeof v === 'number')}
+        opacityLabel={displayLabel(`${title}不透明度 %`)} colorLabel={displayLabel(`${title}颜色`)}
         visible={visible} visibleMixed={visibleMixed} hideLabel={hideLabel}
         removeLabel={removeLabel}
         onColor={updatePaintColor} onOpacity={value => update(`${prefix}opacity`, value / 100)}
+        onOpacityExpression={expr => editTargets(slot.ids, n => editStyleSlot(n, field, slot, item => {
+          const raw = styleValue(item, `${prefix}opacity`)
+          if (typeof raw !== 'number') return
+          const evaluated = Math.max(0, Math.min(100, propertyExpression(expr, raw * 100, 'percent')))
+          setStyleValue(item, `${prefix}opacity`, evaluated / 100)
+          if (field === 'fills') clearWholeTextRunColor(n)
+        }), `批量修改${title}不透明度`)}
         onVisible={() => update('visible', !visible)} onRemove={remove} /> : <div className="selection-actions">
         <button type="button" aria-label={locale === 'en' ? `Move up ${displayTitle}` : `上移${title}`} disabled={slot.index === 0} onClick={() => reorder(-1)}>↑</button>
         <button type="button" aria-label={locale === 'en' ? `Move down ${displayTitle}` : `下移${title}`} disabled={selected.every(n => n[field].length <= slot.index + 1)} onClick={() => reorder(1)}>↓</button>

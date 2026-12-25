@@ -57,7 +57,7 @@ function commitPaintHex(value: string) {
     : trimmed
 }
 
-export function MultiFillRow({ editor, title, displayTitle, kind, sketch, managed, color, gradient, opacity, opacityLabel, colorLabel, visible, visibleMixed, hideLabel, removeLabel, onColor, onOpacity, onVisible, onRemove }: {
+export function MultiFillRow({ editor, title, displayTitle, kind, sketch, managed, color, gradient, opacity, opacityBases, opacityLabel, colorLabel, visible, visibleMixed, hideLabel, removeLabel, onColor, onOpacity, onOpacityExpression, onVisible, onRemove }: {
   editor: Editor
   title: string
   displayTitle: string
@@ -67,6 +67,7 @@ export function MultiFillRow({ editor, title, displayTitle, kind, sketch, manage
   color?: string
   gradient?: string
   opacity: number | undefined
+  opacityBases?: number[]
   opacityLabel: string
   colorLabel: string
   visible: boolean
@@ -75,6 +76,7 @@ export function MultiFillRow({ editor, title, displayTitle, kind, sketch, manage
   removeLabel: string
   onColor: (color: string, opacity?: number) => void
   onOpacity: (percent: number) => void
+  onOpacityExpression?: (expression: string) => void
   onVisible: () => void
   onRemove: () => void
 }) {
@@ -92,7 +94,7 @@ export function MultiFillRow({ editor, title, displayTitle, kind, sketch, manage
         normalize={value => value.trim().replace(/^#(?=[\da-f]{6}$)/i, '')}
         validate={value => !value || validColor(normalizePaintHex(value), managed)}
         onCommit={value => { if (value) onColor(normalizePaintHex(value)) }} />}
-    <MixedNumberField label={opacityLabel} historyLabel={opacityLabel} unit="percent" diagnosticFamily={2} value={opacity} min={0} max={100} onChange={onOpacity} />
+    <MixedNumberField label={opacityLabel} historyLabel={opacityLabel} unit="percent" diagnosticFamily={2} value={opacity} min={0} max={100} clampRelative bases={opacityBases} onExpression={onOpacityExpression} onChange={onOpacity} />
     {sketch ? <input type="checkbox" role="switch" className="sketch-style-check"
       ref={el => { if (el) el.indeterminate = visibleMixed }}
       aria-label={hideLabel} title={hideLabel}

@@ -1358,19 +1358,39 @@ export function CanvasTextEditor({
   const [fontWeightDraft, setFontWeightDraft] = useState<string | null>(null)
   const [letterSpacingDraft, setLetterSpacingDraft] = useState<string | null>(null)
   const [baselineOffsetDraft, setBaselineOffsetDraft] = useState<string | null>(null)
-  // Weight is live-previewed. Keep the field's own draft boundary so Escape
+  // Live-previewed toolbar fields keep their own draft boundary so Escape
   // can undo that preview without cancelling the whole canvas edit.
-  const weightEdit = useRef<{
+  type ToolbarPreviewEdit = {
     before: DesignNode
     beforeTyping: typeof typingStyle.current
     beforeSource: typeof editedSource.current
     last: DesignNode
     lastTyping: typeof typingStyle.current
-  } | null>(null)
-  const cancelWeightEdit = () => {
-    const edit = weightEdit.current
-    weightEdit.current = null
-    setFontWeightDraft(null)
+  }
+  const weightEdit = useRef<ToolbarPreviewEdit | null>(null)
+  const letterSpacingEdit = useRef<ToolbarPreviewEdit | null>(null)
+  const baselineOffsetEdit = useRef<ToolbarPreviewEdit | null>(null)
+  const previewToolbarStyle = (
+    slot: { current: ToolbarPreviewEdit | null },
+    patch: Parameters<typeof patchStyle>[0],
+  ) => {
+    if (!slot.current || slot.current.last !== latest.current || slot.current.lastTyping !== typingStyle.current) {
+      slot.current = {
+        before: latest.current, beforeTyping: typingStyle.current, beforeSource: editedSource.current,
+        last: latest.current, lastTyping: typingStyle.current,
+      }
+    }
+    patchStyle(patch, selection, undefined, false)
+    slot.current.last = latest.current
+    slot.current.lastTyping = typingStyle.current
+  }
+  const cancelToolbarPreviewEdit = (
+    slot: { current: ToolbarPreviewEdit | null },
+    clearDraft: () => void,
+  ) => {
+    const edit = slot.current
+    slot.current = null
+    clearDraft()
     if (!edit || latest.current !== edit.last || typingStyle.current !== edit.lastTyping) return
     latest.current = edit.before
     editedSource.current = edit.beforeSource
@@ -1758,15 +1778,7 @@ export function CanvasTextEditor({
             setFontWeightDraft(raw)
             const parsed = Number(raw)
             if (raw.trim() !== '' && Number.isFinite(parsed) && parsed >= 1) {
-              if (!weightEdit.current || weightEdit.current.last !== latest.current || weightEdit.current.lastTyping !== typingStyle.current) {
-                weightEdit.current = {
-                  before: latest.current, beforeTyping: typingStyle.current, beforeSource: editedSource.current,
-                  last: latest.current, lastTyping: typingStyle.current,
-                }
-              }
-              patchStyle({ weight: Math.min(1000, Math.max(1, parsed)) }, selection, undefined, false)
-              weightEdit.current.last = latest.current
-              weightEdit.current.lastTyping = typingStyle.current
+              previewToolbarStyle(weightEdit, { weight: Math.min(1000, Math.max(1, parsed)) })
             }
           }}
           onBlur={() => { weightEdit.current = null; setFontWeightDraft(null) }}
@@ -1774,7 +1786,7 @@ export function CanvasTextEditor({
             if (e.key === 'Escape' && !e.nativeEvent.isComposing && !composing.current) {
               e.preventDefault()
               e.stopPropagation()
-              cancelWeightEdit()
+              cancelToolbarPreviewEdit(weightEdit, () => setFontWeightDraft(null))
               select(...selection)
             } else if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
               weightEdit.current = null
@@ -1800,12 +1812,18 @@ export function CanvasTextEditor({
             setLetterSpacingDraft(raw)
             const parsed = Number(raw)
             if (raw.trim() !== '' && Number.isFinite(parsed)) {
-              patchStyle({ letterSpacing: Math.max(-1000, Math.min(1000, parsed)) }, selection, undefined, false)
+              previewToolbarStyle(letterSpacingEdit, { letterSpacing: Math.max(-1000, Math.min(1000, parsed)) })
             }
           }}
-          onBlur={() => setLetterSpacingDraft(null)}
+          onBlur={() => { letterSpacingEdit.current = null; setLetterSpacingDraft(null) }}
           onKeyDown={(e) => {
-            if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+            if (e.key === 'Escape' && !e.nativeEvent.isComposing && !composing.current) {
+              e.preventDefault()
+              e.stopPropagation()
+              cancelToolbarPreviewEdit(letterSpacingEdit, () => setLetterSpacingDraft(null))
+              select(...selection)
+            } else if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+              letterSpacingEdit.current = null
               e.preventDefault()
               setLetterSpacingDraft(null)
               select(...selection)
@@ -1829,12 +1847,18 @@ export function CanvasTextEditor({
             const parsed = Number(raw)
             if (raw.trim() !== '' && Number.isFinite(parsed)) {
               const value = Math.max(-4096, Math.min(4096, parsed))
-              patchStyle({ baselineOffset: value === 0 ? undefined : value }, selection, undefined, false)
+              previewToolbarStyle(baselineOffsetEdit, { baselineOffset: value === 0 ? undefined : value })
             }
           }}
-          onBlur={() => setBaselineOffsetDraft(null)}
+          onBlur={() => { baselineOffsetEdit.current = null; setBaselineOffsetDraft(null) }}
           onKeyDown={(e) => {
-            if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+            if (e.key === 'Escape' && !e.nativeEvent.isComposing && !composing.current) {
+              e.preventDefault()
+              e.stopPropagation()
+              cancelToolbarPreviewEdit(baselineOffsetEdit, () => setBaselineOffsetDraft(null))
+              select(...selection)
+            } else if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+              baselineOffsetEdit.current = null
               e.preventDefault()
               setBaselineOffsetDraft(null)
               select(...selection)

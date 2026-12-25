@@ -154,7 +154,16 @@ test('rotated, reflected, skewed, nested and singular slices retain floats and e
     const before = JSON.stringify(doc)
     for (const id of [slice.id, group.id, 'missing']) {
       const current = capture(() => sliceExportTarget(doc, id))
-      expect(current).toStrictEqual(capture(() => old.sliceExportTarget(doc, id)))
+      const det = transform[0] * transform[3] - transform[1] * transform[2]
+      if (id === slice.id && det < 0) {
+        // Reflected slices normalize to a positive-determinant frame over the
+        // identical world box so exported canvas pixels are never mirrored (#6670).
+        expect(current).toStrictEqual({
+          value: { kind: 'slice', bounds: { x: -150.75, y: -3.25, width: 160.25, height: 151.125 } },
+        })
+      } else {
+        expect(current).toStrictEqual(capture(() => old.sliceExportTarget(doc, id)))
+      }
       if (current.value) expect(compareSvg(doc, current.value).value).toBeDefined()
     }
     expect(JSON.stringify(doc)).toBe(before)

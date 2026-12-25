@@ -102,14 +102,14 @@ async function blur(field: HTMLInputElement) {
   await act(async () => field.blur())
 }
 
-test('#6140 out-of-range width clamps on Enter/blur and clears PendingEdit so canvas commands work', async () => {
+test('#6140 out-of-range width rolls back on Enter/blur when clampMinimum is false and clears PendingEdit so canvas commands work', async () => {
   const field = await renderDimensions()
   const original = editor.state.doc
 
   await type(field, '-50')
   await key(field, 'Enter')
-  expect(width()).toBe(0.01)
-  expect(field.value).toBe('0.01')
+  expect(width()).toBe(100)
+  expect(field.value).toBe('100')
   expect(field.validity.customError).toBe(false)
   expect(hasPendingEdits(editor)).toBe(false)
   expect(commitPendingEdits(editor)).toBe(true)
@@ -118,19 +118,16 @@ test('#6140 out-of-range width clamps on Enter/blur and clears PendingEdit so ca
   await act(async () => { duplicateResult = editor.duplicate() })
   expect(duplicateResult).toMatchObject({ status: 'committed' })
   expect(Object.keys(editor.state.doc.nodes)).toHaveLength(2)
-  await act(async () => { editor.undo(); editor.undo() })
+  await act(async () => { editor.undo() })
   expect(editor.state.doc).toEqual(original)
 
   await type(field, '0')
   await blur(field)
-  expect(width()).toBe(0.01)
-  expect(field.value).toBe('0.01')
+  expect(width()).toBe(100)
+  expect(field.value).toBe('100')
   expect(hasPendingEdits(editor)).toBe(false)
   expect(commitPendingEdits(editor)).toBe(true)
-  await act(async () => editor.undo())
   expect(editor.state.doc).toEqual(original)
-  await act(async () => editor.redo())
-  expect(width()).toBe(0.01)
 })
 
 test.each(['100/0', 'abc', ''])('#6140 invalid width expression %s rolls back on Enter and blur without blocking edits', async (invalid) => {

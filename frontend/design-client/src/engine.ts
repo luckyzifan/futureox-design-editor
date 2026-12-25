@@ -2065,16 +2065,27 @@ export class Editor {
     }
   }
   cancel() {
-    this.previewLayout = undefined
-    this.posePreview=undefined
+    this.previewLayout = undefined; this.posePreview = undefined
     if (this.propertyPreview) { this.cancelProperty(this.propertyPreview.lease); return }
     if (this.transaction) {
       const h = this.transaction
       if (this.diagnosticOperation !== null) this.operationDiagnostics.finish(this.diagnosticOperation, 'cancelled', this.sessionGeneration, this.state.version)
-      this.diagnosticOperation = null
-      this.transaction = null
+      this.diagnosticOperation = null; this.transaction = null
       try { this.set({ doc: h.doc, selection: h.selection }) }
       finally { if (h.subscriberFailure) reportPostcommitSubscriberError(h.subscriberFailure.error) }
+    }
+  }
+  previewFromTransactionBase(fn?: () => void) {
+    if (!this.transaction || this.propertyPreview) { fn?.(); return }
+    const prev = this.state.doc, base = this.transaction.doc
+    if (!fn) { if (prev !== base) { this.transaction.previewBase = undefined; this.set({ doc: base }) }; return }
+    this.state = { ...this.state, doc: base }; this.lastChangeOutcome = 'idle'
+    let threw = false
+    try { fn() } catch (error) { threw = true; throw error } finally {
+      if (this.state.doc === base) {
+        if (threw || (this.lastChangeOutcome as Editor['lastChangeOutcome']) === 'rejected') this.state = { ...this.state, doc: prev }
+        else if (prev !== base && this.transaction) { this.transaction.previewBase = undefined; this.set({ doc: base }) }
+      }
     }
   }
   private pointHistoryState(doc: DesignDocument, page: string, selection: string[], edit?: PointEditHistory, redo = false): Partial<EditorState> {
@@ -5128,33 +5139,15 @@ export class Editor {
       '转换为矢量',
     )
   }
-  private geometryActions() {
-    return {
-      editor: this,
-      disposed: () => this.disposed,
-      runGeometry: (payload: unknown) => this.runGeometry(payload),
-    }
-  }
-
-  flattenSelection(stack: 'back' | 'front' = 'back') {
-    return flattenSelection(this.geometryActions(), stack)
-  }
-
-  geometry(operation: NonNullable<DesignNode['booleanOperation']> | 'outline' | 'divide') {
-    return applyGeometry(this.geometryActions(), operation)
-  }
-
+  private geometryActions() { return { editor: this, disposed: () => this.disposed, runGeometry: (payload: unknown) => this.runGeometry(payload) } }
+  flattenSelection(stack: 'back' | 'front' = 'back') { return flattenSelection(this.geometryActions(), stack) }
+  geometry(operation: NonNullable<DesignNode['booleanOperation']> | 'outline' | 'divide') { return applyGeometry(this.geometryActions(), operation) }
   /** Save the same round offset geometry the kernel paints in a live preview. */
   bakePathOffset(id: string, offset: number, createNewLayer: boolean): boolean {
     const outcome = executeBakePathOffset({
-      disposed: this.disposed,
-      busy: this.state.busy,
-      interactionActive: this.interactionActive,
-      doc: this.state.doc,
-      page: this.state.page,
-      selection: this.state.selection,
-      parentMap: doc => this.parentMap(doc),
-      change: (label, fn, selection) => this.change(label, fn, selection),
+      disposed: this.disposed, busy: this.state.busy, interactionActive: this.interactionActive,
+      doc: this.state.doc, page: this.state.page, selection: this.state.selection,
+      parentMap: doc => this.parentMap(doc), change: (label, fn, selection) => this.change(label, fn, selection),
       setSelectTool: () => this.set({ tool: 'select' }),
     }, id, offset, createNewLayer)
     if (!outcome.ok && outcome.notice) this.notify(outcome.notice)
@@ -5182,18 +5175,12 @@ export class Editor {
     this.historyCore = null
     for (const { core } of this.tabHistories.values()) core.free()
     this.tabHistories.clear()
-    this.clearDeferredPanelCommit()
-    closeCanvasActions(this)
-    this.operationDiagnostics.close()
-    this.diagnosticOperation = null
-    this.layerDisclosures.clear()
-    this.sessionEpoch++
-    this.geometryJob?.cancel()
-    this.discardPendingView()
-    this.listeners.clear()
-    this.cameraListeners.clear()
-    this.editListeners.clear()
-    this.layerDisclosureListeners.clear()
+    this.clearDeferredPanelCommit(); closeCanvasActions(this)
+    this.operationDiagnostics.close(); this.diagnosticOperation = null
+    this.layerDisclosures.clear(); this.sessionEpoch++
+    this.geometryJob?.cancel(); this.discardPendingView()
+    this.listeners.clear(); this.cameraListeners.clear()
+    this.editListeners.clear(); this.layerDisclosureListeners.clear()
     this.liveRotation = null; this.liveRotationListeners.clear()
     this.liveGeometry = null; this.liveGeometryListeners.clear()
     this.liveArrangement = null; this.liveArrangementListeners.clear()
