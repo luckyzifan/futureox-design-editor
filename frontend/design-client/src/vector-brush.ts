@@ -1,5 +1,5 @@
 import { apply, multiply } from './commands/affine'
-import type { DesignDocument, DesignNode, Matrix, Network } from './model'
+import type { DesignDocument, DesignNode, Matrix, Network, Paint } from './model'
 import { pathNetwork } from './path-network'
 
 export type BrushDirection = 'forward' | 'backward'
@@ -269,6 +269,132 @@ export function isClosedBrushNetwork(network: Network | undefined): boolean {
   }
 }
 
+const ELLIPSE_BRUSH_KAPPA = (4 / 3) * Math.tan(Math.PI / 8)
+
+function isBrushPrimitiveKind(kind: DesignNode['kind']): kind is 'rectangle' | 'ellipse' | 'polygon' | 'star' {
+  return kind === 'rectangle' || kind === 'ellipse' || kind === 'polygon' || kind === 'star'
+}
+
+function isTransparentBrushColor(color: string): boolean {
+  const c = color.trim().toLowerCase()
+  if (!c || c === 'transparent') return true
+  if (/^#[0-9a-f]{8}$/.test(c) && c.endsWith('00')) return true
+  if (/^#[0-9a-f]{4}$/.test(c) && c.endsWith('0')) return true
+  const fnAlpha = /(?:rgba|hsla)\([^,]+,[^,]+,[^,]+,\s*([0-9.]+)\s*\)$/.exec(c)
+  if (fnAlpha && Number(fnAlpha[1]) <= 0) return true
+  const slashAlpha = /\/\s*([0-9.]+)(%?)\s*\)$/.exec(c)
+  if (slashAlpha && Number(slashAlpha[1]) <= 0) return true
+  return false
+}
+
+/** Extract a representative solid CSS color from any visible fill paint,
+ * preserving primary gradient/mesh stop colors instead of falling back to the
+ * stale solid `fill.color` field (often `#ffffff`). */
+export function extractBrushFillColor(fill: Paint): string {
+  if (
+    (fill.kind === 'linear' || fill.kind === 'radial' || fill.kind === 'angular' || fill.kind === 'diamond') &&
+    Array.isArray(fill.stops) &&
+    fill.stops.length > 0
+  ) {
+    const ordered = fill.stops
+      .map((stop, index) => ({ stop, index }))
+      .filter(({ stop }) => typeof stop?.color === 'string' && stop.color.trim().length > 0)
+      .sort((a, b) => {
+        const oa = Number.isFinite(a.stop.offset) ? a.stop.offset : 0
+        const ob = Number.isFinite(b.stop.offset) ? b.stop.offset : 0
+        return oa !== ob ? oa - ob : a.index - b.index
+      })
+    const opaque = ordered.find(({ stop }) => !isTransparentBrushColor(stop.color))
+    if (opaque) return opaque.stop.color.trim()
+    if (ordered[0]) return ordered[0].stop.color.trim()
+  }
+  if (fill.kind === 'mesh' && Array.isArray(fill.mesh?.points) && fill.mesh.points.length > 0) {
+    const valid = fill.mesh.points.filter(pt => typeof pt?.color === 'string' && pt.color.trim().length > 0)
+    const opaque = valid.find(pt => !isTransparentBrushColor(pt.color))
+    if (opaque) return opaque.color.trim()
+    if (valid[0]) return valid[0].color.trim()
+  }
+  return fill.color?.trim() || '#000000'
+}
+
+function closedPolygonNetwork(points: readonly { x: number; y: number }[], prefix: string): Network | undefined {
+  if (points.length < 3) return undefined
+  const vertices = points.map((pt, i) => ({ id: `${prefix}v${i}`, x: pt.x, y: pt.y }))
+  const edges = vertices.map((v, i) => ({
+    id: `${prefix}e${i}`,
+    from: v.id,
+    to: vertices[(i + 1) % vertices.length].id,
+  }))
+  return { vertices, edges, fillRule: 'nonzero' }
+}
+
+function trySvgPathFill(
+  n: DesignNode,
+  nodeSvgPaths: (n: DesignNode) => { fill: string } | null,
+): Network | undefined {
+  try {
+    const paths = nodeSvgPaths(n)
+    if (!paths?.fill) return undefined
+    const net = pathNetwork(paths.fill)
+    return isClosedBrushNetwork(net) ? net : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function primitiveBrushNetwork(
+  n: DesignNode,
+  nodeSvgPaths?: (n: DesignNode) => { fill: string } | null,
+): Network | undefined {
+  if (n.network) return structuredClone(n.network)
+  if (nodeSvgPaths) {
+    const fromSvg = trySvgPathFill(n, nodeSvgPaths)
+    if (fromSvg) return fromSvg
+  }
+  if (!isBrushPrimitiveKind(n.kind)) return undefined
+  const w = n.width, h = n.height
+  if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) return undefined
+  if (n.kind === 'rectangle') {
+    return closedPolygonNetwork(
+      [{ x: 0, y: 0 }, { x: w, y: 0 }, { x: w, y: h }, { x: 0, y: h }],
+      'r_',
+    )
+  }
+  if (n.kind === 'ellipse') {
+    const rx = w / 2, ry = h / 2
+    const kx = rx * ELLIPSE_BRUSH_KAPPA, ky = ry * ELLIPSE_BRUSH_KAPPA
+    return {
+      fillRule: 'nonzero',
+      vertices: [
+        { id: 'e_v0', x: w, y: ry },
+        { id: 'e_v1', x: rx, y: h },
+        { id: 'e_v2', x: 0, y: ry },
+        { id: 'e_v3', x: rx, y: 0 },
+      ],
+      edges: [
+        { id: 'e_e0', from: 'e_v0', to: 'e_v1', c1: { x: w, y: ry + ky }, c2: { x: rx + kx, y: h } },
+        { id: 'e_e1', from: 'e_v1', to: 'e_v2', c1: { x: rx - kx, y: h }, c2: { x: 0, y: ry + ky } },
+        { id: 'e_e2', from: 'e_v2', to: 'e_v3', c1: { x: 0, y: ry - ky }, c2: { x: rx - kx, y: 0 } },
+        { id: 'e_e3', from: 'e_v3', to: 'e_v0', c1: { x: rx + kx, y: 0 }, c2: { x: w, y: ry - ky } },
+      ],
+    }
+  }
+  const sides = Math.max(3, Math.round(Number.isFinite(n.points) ? n.points : n.kind === 'star' ? 5 : 3))
+  const innerRadius = n.kind === 'star'
+    ? (Number.isFinite(n.innerRadius) ? Math.max(0.01, Math.min(0.99, n.innerRadius)) : (3 - Math.sqrt(5)) / 2)
+    : undefined
+  const vertexCount = innerRadius === undefined ? sides : sides * 2
+  const pts = Array.from({ length: vertexCount }, (_, index) => {
+    const radius = index % 2 ? (innerRadius ?? 1) : 1
+    const angle = (index * Math.PI * 2) / vertexCount - Math.PI / 2
+    return {
+      x: w / 2 + Math.cos(angle) * (w / 2) * radius,
+      y: h / 2 + Math.sin(angle) * (h / 2) * radius,
+    }
+  })
+  return closedPolygonNetwork(pts, n.kind === 'star' ? 's_' : 'p_')
+}
+
 function hasClosedBrushChild(
   doc: DesignDocument,
   container: DesignNode,
@@ -289,12 +415,7 @@ function hasClosedBrushChild(
     if (!child.fills.some(f => f.visible !== false && f.opacity > 0)) continue
     if (child.kind === 'vector') {
       if (!child.vectorBrush && isClosedBrushNetwork(child.network)) return true
-    } else if (
-      child.kind === 'rectangle' ||
-      child.kind === 'ellipse' ||
-      child.kind === 'polygon' ||
-      child.kind === 'star'
-    ) {
+    } else if (isBrushPrimitiveKind(child.kind) && child.width > 0 && child.height > 0) {
       return true
     }
   }
@@ -308,6 +429,14 @@ export function isCompoundBrushCandidate(doc: DesignDocument, n: DesignNode, sel
     !n.vectorBrush &&
     n.fills.some(f => f.visible !== false) &&
     isClosedBrushNetwork(n.network)
+  ) {
+    return true
+  }
+  if (
+    isBrushPrimitiveKind(n.kind) &&
+    n.width > 0 &&
+    n.height > 0 &&
+    n.fills.some(f => f.visible !== false && f.opacity > 0)
   ) {
     return true
   }
@@ -328,8 +457,14 @@ export function extractBrushSourcePayload(
     validateClosedNetwork(root.network, true)
     return { source: structuredClone(root.network) }
   }
+  if (isBrushPrimitiveKind(root.kind)) {
+    const primitiveNet = primitiveBrushNetwork(root, nodeSvgPaths)
+    if (!primitiveNet) throw new Error('矢量笔刷源图形必须为闭合轮廓')
+    validateClosedNetwork(primitiveNet, true)
+    return { source: primitiveNet }
+  }
   if (root.kind !== 'group' && root.kind !== 'frame') {
-    throw new Error('请选择闭合矢量或包含多色子图层的编组/画板作为笔刷源')
+    throw new Error('请选择闭合矢量、基础图形或包含多色子图层的编组/画板作为笔刷源')
   }
 
   const layers: VectorBrushLayer[] = []
@@ -344,19 +479,12 @@ export function extractBrushSourcePayload(
     }
     const visibleFill = [...n.fills].reverse().find(f => f.visible !== false && f.opacity > 0)
     if (!visibleFill) return
-    let localNet: Network | undefined = n.network ? structuredClone(n.network) : undefined
-    if (!localNet && nodeSvgPaths) {
-      const paths = nodeSvgPaths(n)
-      if (paths?.fill) localNet = pathNetwork(paths.fill)
-    }
-    if (!localNet && n.kind === 'rectangle') {
-      localNet = pathNetwork(`M0 0L${n.width} 0L${n.width} ${n.height}L0 ${n.height}Z`)
-    }
+    const localNet = primitiveBrushNetwork(n, nodeSvgPaths)
     if (!isClosedBrushNetwork(localNet) || !localNet) return
     const mapped = transformNetwork(localNet, relMatrix, `l${layers.length}`)
     layers.push({
       source: mapped,
-      color: visibleFill.color || '#000000',
+      color: extractBrushFillColor(visibleFill),
       opacity: Math.max(0, Math.min(1, visibleFill.opacity * n.opacity)),
     })
   }

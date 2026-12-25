@@ -1,7 +1,11 @@
 import { produceDocumentDraft } from './document-patch'
 import { editableNetwork } from './editable-network'
-import { allParents, multiply, tryInverse, worldMatrix } from './geometry'
+import { allParents, apply, multiply, strokeWalks, tryInverse, worldMatrix } from './geometry'
+import { kernelSvgPaths } from './kernel/picking'
 import { validNodeTransform, type DesignDocument, type DesignNode, type Matrix, type Network } from './model'
+import { unbindNodeProperties } from './node-bindings'
+import { pathNetwork } from './path-network'
+import { uprightTextMatrix } from './text-transform'
 import { isSingleContinuousTextPath } from './typography-advanced'
 
 /** Node binding key recording the shape whose geometry drives a linked textPath.
@@ -15,6 +19,7 @@ export function linkedTextPathSourceId(node: DesignNode | undefined): string | u
 }
 
 export function linkTextPathToSource(node: DesignNode, sourceNodeId: string) {
+  unbindNodeProperties(node, ['width', 'height'])
   node.bindings = { ...(node.bindings ?? {}), [TEXT_PATH_SOURCE_BINDING]: sourceNodeId }
 }
 
@@ -35,12 +40,71 @@ function pathShapeSource(node: DesignNode | undefined): node is DesignNode {
   return !!node && !['text', 'frame', 'section', 'group', 'slice'].includes(node.kind)
 }
 
+function weldSeamNetwork(sourceId: string, raw: Network): Network {
+  const key = (vertex: { x: number; y: number }) => `${vertex.x.toFixed(6)},${vertex.y.toFixed(6)}`
+  const canonical = new Map<string, string>()
+  for (const vertex of raw.vertices) if (!canonical.has(key(vertex))) canonical.set(key(vertex), vertex.id)
+  const byId = new Map(raw.vertices.map(vertex => [vertex.id, vertex]))
+  const remap = (id: string) => {
+    const vertex = byId.get(id)
+    return vertex ? (canonical.get(key(vertex)) ?? id) : id
+  }
+  const weldedVertices = raw.vertices.filter(vertex => canonical.get(key(vertex)) === vertex.id)
+  const weldedEdges = raw.edges
+    .map(edge => ({ ...edge, from: remap(edge.from), to: remap(edge.to) }))
+    .filter(edge => edge.from !== edge.to)
+  const ids = new Map(weldedVertices.map((vertex, index) => [vertex.id, `${sourceId}:edit:v${index}`]))
+  return {
+    vertices: weldedVertices.map((vertex, index) => ({
+      ...vertex,
+      id: `${sourceId}:edit:v${index}`,
+    })),
+    edges: weldedEdges.map((edge, index) => ({
+      ...edge,
+      id: `${sourceId}:edit:e${index}`,
+      from: ids.get(edge.from) ?? edge.from,
+      to: ids.get(edge.to) ?? edge.to,
+    })),
+    fillRule: raw.fillRule,
+  }
+}
+
 function sourceNetwork(source: DesignNode): Network | undefined {
   try {
+    if (source.pathOffset && Math.abs(source.pathOffset) > 1e-9) {
+      const paths = kernelSvgPaths(source)
+      const svg = paths?.stroke || paths?.fill
+      if (svg) {
+        const offsetNet = weldSeamNetwork(source.id, pathNetwork(svg))
+        if (isSingleContinuousTextPath(offsetNet)) return offsetNet
+      }
+    }
     const network = editableNetwork(source)
     return isSingleContinuousTextPath(network) ? network : undefined
   } catch {
     return undefined
+  }
+}
+
+function transformTextPathNetwork(network: Network, matrix: Matrix, reverseOrder: boolean): Network {
+  const vertices = network.vertices.map(v => {
+    const p = apply(matrix, v)
+    return { ...v, x: p.x, y: p.y }
+  })
+  const edges = network.edges.map(e => {
+    const next: Network['edges'][number] = reverseOrder
+      ? { id: e.id, from: e.to, to: e.from }
+      : { id: e.id, from: e.from, to: e.to }
+    const c1 = reverseOrder ? e.c2 : e.c1
+    const c2 = reverseOrder ? e.c1 : e.c2
+    if (c1) next.c1 = apply(matrix, c1)
+    if (c2) next.c2 = apply(matrix, c2)
+    return next
+  })
+  return {
+    ...network,
+    vertices: reverseOrder ? vertices.reverse() : vertices,
+    edges: reverseOrder ? edges.reverse() : edges,
   }
 }
 
@@ -67,37 +131,70 @@ function isProtectedLinkedTarget(doc: DesignDocument, node: DesignNode, parents:
   return false
 }
 
-function sourcePose(
+function matrixDiffers(a: readonly number[] | undefined, b: readonly number[]): boolean {
+  return !a || a.length !== b.length || a.some((value, index) => Math.abs(value - b[index]) > 1e-9)
+}
+
+/** Resolve upright text transform, bounds, and baked network for a textPath
+ * linked to `source`. When `source` has a negative-determinant world transform
+ * (horizontal or vertical flip), the reflection is baked into `network` so the
+ * text node stays positive-determinant and glyphs are never mirrored backwards. */
+export function resolveLinkedTextPath(
   doc: DesignDocument,
   source: DesignNode,
   parents: Map<string, string>,
   textParent: string | undefined,
+  baseNetwork?: Network,
 ): {
+  network: Network
   transform: DesignNode['transform']
   width: number
   height: number
 } | undefined {
+  const rawNetwork = baseNetwork ?? sourceNetwork(source)
+  if (!rawNetwork) return undefined
+  const rawWorld = worldMatrix(doc, source.id, parents)
+  if (!rawWorld.every(Number.isFinite)) return undefined
+  const det = rawWorld[0] * rawWorld[3] - rawWorld[1] * rawWorld[2]
+  let world = rawWorld
+  let bakeFlip: Matrix | null = null
+  let flipAxis: 'x' | 'y' | null = null
+  if (det < 0) {
+    const upright = uprightTextMatrix(rawWorld, source.width, source.height)
+    const flipX: Matrix = [
+      -rawWorld[0], -rawWorld[1], rawWorld[2], rawWorld[3],
+      rawWorld[4] + rawWorld[0] * source.width, rawWorld[5] + rawWorld[1] * source.width,
+    ]
+    const choseFlipX = !matrixDiffers(upright, flipX)
+    world = upright
+    bakeFlip = choseFlipX ? [-1, 0, 0, 1, source.width, 0] : [1, 0, 0, -1, 0, source.height]
+    flipAxis = choseFlipX ? 'x' : 'y'
+  }
   const sourceParent = ownerParent(doc, source.id, parents)
   let transform: Matrix
-  if (textParent && textParent === sourceParent) {
+  if (!bakeFlip && textParent && textParent === sourceParent) {
     transform = source.transform
-  } else {
-    const world = worldMatrix(doc, source.id, parents)
-    if (!world.every(Number.isFinite)) return undefined
-    if (textParent) {
-      const parentInv = tryInverse(worldMatrix(doc, textParent, parents))
+  } else if (textParent) {
+    const parentWorld = worldMatrix(doc, textParent, parents)
+    const parentDet = parentWorld[0] * parentWorld[3] - parentWorld[1] * parentWorld[2]
+    if (bakeFlip && textParent === sourceParent && parentDet > 0) {
+      transform = multiply(source.transform, bakeFlip)
+    } else {
+      const parentInv = tryInverse(parentWorld)
       if (!parentInv) return undefined
       transform = multiply(parentInv, world)
-    } else {
-      transform = world
     }
+  } else {
+    transform = world
   }
   if (!validNodeTransform(transform)) return undefined
-  return { transform, width: source.width, height: Math.max(source.height, 40) }
-}
-
-function matrixDiffers(a: readonly number[] | undefined, b: readonly number[]): boolean {
-  return !a || a.length !== b.length || a.some((value, index) => Math.abs(value - b[index]) > 1e-9)
+  let network = rawNetwork
+  if (bakeFlip) {
+    const closed = strokeWalks(rawNetwork)[0]?.closed === true
+    network = transformTextPathNetwork(rawNetwork, bakeFlip, closed || flipAxis === 'x')
+    if (!isSingleContinuousTextPath(network)) return undefined
+  }
+  return { network, transform, width: source.width, height: Math.max(source.height, 40) }
 }
 
 function sourceChanged(before: DesignDocument, draft: DesignDocument, sourceId: string, beforeParents: Map<string, string>, draftParents: Map<string, string>): boolean {
@@ -105,11 +202,14 @@ function sourceChanged(before: DesignDocument, draft: DesignDocument, sourceId: 
   if (!old || !next) return !!old !== !!next
   if (old.kind !== next.kind || old.width !== next.width || old.height !== next.height ||
       old.cornerRadius !== next.cornerRadius || old.points !== next.points ||
-      old.innerRadius !== next.innerRadius || old.booleanOperation !== next.booleanOperation) return true
+      old.innerRadius !== next.innerRadius || old.booleanOperation !== next.booleanOperation ||
+      old.smoothing !== next.smoothing || old.pathOffset !== next.pathOffset ||
+      old.cornerStyle !== next.cornerStyle || old.autoCorners !== next.autoCorners) return true
   if (JSON.stringify(old.network) !== JSON.stringify(next.network)) return true
   if (JSON.stringify(old.vectorGeometry) !== JSON.stringify(next.vectorGeometry)) return true
   if (JSON.stringify(old.arc) !== JSON.stringify(next.arc)) return true
   if (JSON.stringify(old.radii) !== JSON.stringify(next.radii)) return true
+  if (JSON.stringify(old.cornerStyles) !== JSON.stringify(next.cornerStyles)) return true
   if (JSON.stringify(old.children) !== JSON.stringify(next.children)) return true
   if (matrixDiffers(old.transform, next.transform)) return true
   const oldWorld = worldMatrix(before, sourceId, beforeParents)
@@ -157,15 +257,23 @@ export function syncLinkedTextPaths(before: DesignDocument, draft: DesignDocumen
     const sourcePage = nodePageId(draft, sourceId, draftParents)
     if (!textPage || !sourcePage || textPage !== sourcePage) continue
     if (!sourceChanged(before, draft, sourceId, beforeParents, draftParents)) continue
-    const network = sourceNetwork(source)
-    if (!network) continue
     const textParent = ownerParent(draft, node.id, draftParents)
-    const pose = sourcePose(draft, source, draftParents, textParent)
-    if (!pose) continue
-    if (JSON.stringify(node.textPath.network) !== JSON.stringify(network)) node.textPath.network = network
-    if (matrixDiffers(node.transform, pose.transform)) node.transform = pose.transform
-    if (Math.abs(node.width - pose.width) > 1e-9) node.width = pose.width
-    if (Math.abs(node.height - pose.height) > 1e-9) node.height = pose.height
+    const resolved = resolveLinkedTextPath(draft, source, draftParents, textParent)
+    if (!resolved) continue
+    if (JSON.stringify(node.textPath.network) !== JSON.stringify(resolved.network)) {
+      node.textPath.network = resolved.network
+    }
+    if (matrixDiffers(node.transform, resolved.transform)) node.transform = resolved.transform
+    const unbind: string[] = []
+    if (Math.abs(node.width - resolved.width) > 1e-9 || node.bindings?.width !== undefined) {
+      node.width = resolved.width
+      unbind.push('width')
+    }
+    if (Math.abs(node.height - resolved.height) > 1e-9 || node.bindings?.height !== undefined) {
+      node.height = resolved.height
+      unbind.push('height')
+    }
+    if (unbind.length) unbindNodeProperties(node, unbind)
   }
 }
 

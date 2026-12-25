@@ -1,6 +1,6 @@
 import { isEffectivelyLocked } from './layer-lock'
 import { editableNetwork } from './editable-network'
-import { apply, edgePoints, inverse, multiply, strokeWalks, vertexIndex, worldMatrix } from './geometry'
+import { apply, edgePoints, inverse, multiply, strokeWalks, tryInverse, vertexIndex, worldMatrix } from './geometry'
 import { identity, type Bounds, type DesignDocument, type DesignNode, type Matrix, type Point, type Stroke, type WidthPoint } from './model'
 import type { View } from './engine'
 import { profileTopology, syncProfileSeamAt } from './stroke-profile'
@@ -12,6 +12,26 @@ export interface WidthStrokePick {
   handle: StrokeHandle
   side: 'left' | 'right'
   strokes: Stroke[]
+}
+
+function pointInClosedPolyline(point: Point, pts: readonly Point[]): boolean {
+  let inside = false
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+    const xi = pts[i].x, yi = pts[i].y
+    const xj = pts[j].x, yj = pts[j].y
+    const intersects = (yi > point.y) !== (yj > point.y) &&
+      point.x < ((xj - xi) * (point.y - yi)) / (yj - yi) + xi
+    if (intersects) inside = !inside
+  }
+  return inside
+}
+
+function isInsideClosedContours(contours: readonly (readonly Point[])[], point: Point): boolean {
+  let count = 0
+  for (const pts of contours) {
+    if (pts.length >= 3 && pointInClosedPolyline(point, pts)) count++
+  }
+  return count % 2 === 1
 }
 
 function interpolateWidthAt(profile: readonly WidthPoint[], position: number): { left: number; right: number } {
@@ -45,6 +65,7 @@ export function prepareCanvasWidthStrokePick(
   local: Point,
   preferredStroke: number,
   tolerance: number,
+  worldMat?: Matrix,
 ): WidthStrokePick | null {
   if (target.kind === 'text' || target.kind === 'slice' || target.locked || target.instanceOrigin) return null
   const topology = profileTopology(target)
@@ -65,16 +86,19 @@ export function prepareCanvasWidthStrokePick(
   const walks = strokeWalks(network)
   if (!walks.length) return null
 
+  let bestMetric = Infinity
   let bestDist = Infinity
   let bestPoint: Point = local
   let bestNormal: Point = { x: 0, y: -1 }
   let bestT = 0.5
   let bestContour = 0
   let bestSigned = 1
+  const closedContours: Point[][] = []
 
   walks.forEach((walk, contourIndex) => {
     const pts = walk.edges.flatMap((h, i) => edgePoints(network, h.edge, h.reverse, 0.5, index).slice(i ? 1 : 0))
     if (pts.length < 2) return
+    if (walk.closed) closedContours.push(pts)
     const cum: number[] = [0]
     for (let i = 1; i < pts.length; i++) {
       cum.push(cum[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y))
@@ -88,23 +112,45 @@ export function prepareCanvasWidthStrokePick(
       if (lenSq <= 1e-12) continue
       const u = Math.max(0, Math.min(1, ((local.x - a.x) * dx + (local.y - a.y) * dy) / lenSq))
       const px = a.x + dx * u, py = a.y + dy * u
-      const dist = Math.hypot(local.x - px, local.y - py)
-      if (dist < bestDist) {
+      const vx = local.x - px, vy = local.y - py
+      const dist = Math.hypot(vx, vy)
+      const metric = worldMat
+        ? Math.hypot(worldMat[0] * vx + worldMat[2] * vy, worldMat[1] * vx + worldMat[3] * vy)
+        : dist
+      if (metric < bestMetric) {
+        bestMetric = metric
         bestDist = dist
         bestPoint = { x: px, y: py }
         const len = Math.sqrt(lenSq)
         const nx = -dy / len, ny = dx / len
         bestNormal = { x: nx, y: ny }
-        bestSigned = (local.x - px) * nx + (local.y - py) * ny
+        bestSigned = vx * nx + vy * ny
         bestT = Math.max(0, Math.min(1, (cum[i] + len * u) / total))
         bestContour = contourIndex
       }
     }
   })
 
+  if (!Number.isFinite(bestDist)) return null
   const st = target.strokes[strokeIndex]
-  const maxDist = Math.max(tolerance, st.width * 0.75 + 6)
-  if (!Number.isFinite(bestDist) || bestDist > maxDist) return null
+  const side: 'left' | 'right' = bestSigned >= 0 ? 'left' : 'right'
+  const interp = st.widthProfile?.length ? interpolateWidthAt(st.widthProfile, bestT) : { left: 1, right: 1 }
+  let strokeExtent: number
+  if (!topology.closed || st.align === 'center' || !closedContours.length) {
+    strokeExtent = st.width * 0.5 * interp[side]
+  } else {
+    const inside = isInsideClosedContours(closedContours, local)
+    const onAlignedSide = st.align === 'outside' ? !inside : inside
+    strokeExtent = onAlignedSide ? st.width * Math.max(interp.left, interp.right) : 0
+  }
+  let dirScale = 1
+  if (worldMat) {
+    const ux = bestDist > 1e-9 ? (local.x - bestPoint.x) / bestDist : bestNormal.x
+    const uy = bestDist > 1e-9 ? (local.y - bestPoint.y) / bestDist : bestNormal.y
+    dirScale = Math.max(1e-4, Math.hypot(worldMat[0] * ux + worldMat[2] * uy, worldMat[1] * ux + worldMat[3] * uy))
+  }
+  const excessDist = Math.max(0, bestDist - strokeExtent) * dirScale
+  if (!Number.isFinite(excessDist) || excessDist > Math.max(0, tolerance)) return null
 
   const strokes = structuredClone(target.strokes)
   const edited = strokes[strokeIndex]
@@ -116,8 +162,8 @@ export function prepareCanvasWidthStrokePick(
   let pointIndex = profile.findIndex(pt => Math.abs(pt.position - bestT) <= snapEps)
   if (pointIndex < 0) {
     const pos = Number(Math.max(0.001, Math.min(0.999, bestT)).toFixed(4))
-    const interp = interpolateWidthAt(profile, pos)
-    const inserted: WidthPoint = { position: pos, left: interp.left, right: interp.right }
+    const nextInterp = interpolateWidthAt(profile, pos)
+    const inserted: WidthPoint = { position: pos, left: nextInterp.left, right: nextInterp.right }
     profile.push(inserted)
     profile.sort((a, b) => a.position - b.position)
     pointIndex = profile.indexOf(inserted)
@@ -129,7 +175,7 @@ export function prepareCanvasWidthStrokePick(
     strokeIndex,
     pointIndex,
     handle: { index: pointIndex, contour: bestContour, point: bestPoint, normal: bestNormal },
-    side: bestSigned >= 0 ? 'left' : 'right',
+    side,
     strokes,
   }
 }
@@ -176,15 +222,33 @@ export function startCanvasWidthToolDrag(params: {
   const s = editor.state
   const selectedTarget = s.selection.length === 1 ? s.doc.nodes[s.selection[0]] : null
   const hitTarget = hitId ? s.doc.nodes[hitId] : null
-  const candidate = selectedTarget && selectedTarget.strokes.some(st => st.visible && st.width > 0)
-    ? selectedTarget
-    : hitTarget
-  if (!candidate || !canEditCanvasWidthStroke(s.doc, candidate)) return null
+  const candidates: DesignNode[] = []
+  if (hitTarget) candidates.push(hitTarget)
+  if (selectedTarget && selectedTarget.id !== hitTarget?.id) candidates.push(selectedTarget)
+
+  const worldTolerance = 14 / Math.max(0.01, capturedView.zoom)
+  let candidate: DesignNode | null = null
+  let mat: Matrix | null = null
+  let pick: WidthStrokePick | null = null
+
+  for (const node of candidates) {
+    if (!canEditCanvasWidthStroke(s.doc, node)) continue
+    if (!node.strokes.some(st => st.visible && st.width > 0)) continue
+    const nodeMat = worldMatrix(s.doc, node.id)
+    const invMat = tryInverse(nodeMat)
+    if (!invMat) continue
+    const local = apply(invMat, p)
+    const preferredStroke = node.id === selectedTarget?.id ? s.widthStroke : 0
+    const found = prepareCanvasWidthStrokePick(node, local, preferredStroke, worldTolerance, nodeMat)
+    if (!found) continue
+    candidate = node
+    mat = nodeMat
+    pick = found
+    break
+  }
+
+  if (!candidate || !mat || !pick) return null
   if (!s.selection.includes(candidate.id) || s.selection.length !== 1) editor.select([candidate.id])
-  const mat = worldMatrix(editor.state.doc, candidate.id)
-  const local = apply(inverse(mat), p)
-  const pick = prepareCanvasWidthStrokePick(candidate, local, s.widthStroke, 14 / Math.max(0.01, capturedView.zoom))
-  if (!pick) return null
   if (pick.strokeIndex !== s.widthStroke) editor.set({ widthStroke: pick.strokeIndex })
   const seededNode = structuredClone(candidate)
   seededNode.strokes = pick.strokes

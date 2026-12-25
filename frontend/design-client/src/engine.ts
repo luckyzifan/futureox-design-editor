@@ -3069,8 +3069,8 @@ export class Editor {
     if (result.status === 'rejected') throw new Error(result.message)
     return result
   }
-  previewLayoutOrder(id: string, point: Point): boolean {
-    if (this.restricted(this.transaction?.label, this.transaction?.exemption)) return false; const tx=this.transaction,hasSaved=!!tx&&(tx.copy?.flowSizing.has(id)||tx.flow?.sizing.has(id)||tx.placementSizing?.has(id)),saved=tx?.copy?.flowSizing.get(id)??tx?.flow?.sizing.get(id)??tx?.placementSizing?.get(id)
+  previewLayoutOrder(id: string, point: Point, requireInside = true): boolean {
+    if (this.restricted(this.transaction?.label, this.transaction?.exemption)) return false; const tx=this.transaction,hasSaved=requireInside&&!!tx&&(tx.copy?.flowSizing.has(id)||tx.flow?.sizing.has(id)||tx.placementSizing?.has(id)),saved=tx?.copy?.flowSizing.get(id)??tx?.flow?.sizing.get(id)??tx?.placementSizing?.get(id)
     if(hasSaved){const parked=previewParkedStackOrder(this,id,point,saved);if(parked!==undefined)return parked}
     const base = tx?.previewBase || tx?.doc || this.state.doc,
       parents = this.parentMap(base), parent = parents.get(id),
@@ -3079,7 +3079,7 @@ export class Editor {
     if (!p?.layout || p.layout.mode === 'none' || n.sizing?.absolute || n.kind === 'slice') return false
     const cursor = apply(inverse(worldMatrix(base, p.id, parents)), point),
       axis = p.layout.mode === 'vertical' ? 1 : 0
-    if(cursor.x<0||cursor.y<0||cursor.x>p.width||cursor.y>p.height)return false
+    if(requireInside&&(cursor.x<0||cursor.y<0||cursor.x>p.width||cursor.y>p.height))return false
     if (p.layout.mode === 'grid') {
       const preview = gridDragPreview(base, p.id, id, cursor)
       if (!preview) return false
@@ -4810,7 +4810,7 @@ export class Editor {
     transaction.flow = undefined
     transaction.placementSizing = undefined
     for (const id of [...roots].reverse()) {
-      if (!absolute) this.previewLayoutOrder(id,point)
+      if (!absolute) this.previewLayoutOrder(id,point,false)
       transaction.previewBase = this.state.doc
     }
     if (!blocked && placed.length && interfacePreference.getSnapshot().uiMode === 'sketch') {
@@ -4834,7 +4834,7 @@ export class Editor {
     transaction.previewBase = kernelLayout(document)
     this.set({ doc: transaction.previewBase })
     for (const id of [...copy.flowSizing.keys()].reverse()) {
-      this.previewLayoutOrder(id, point)
+      this.previewLayoutOrder(id, point, false)
       transaction.previewBase = this.state.doc
     }
   }

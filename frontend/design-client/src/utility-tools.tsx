@@ -36,7 +36,7 @@ import { findScissorsAnchor } from './vector-editing-depth'
 import { replaceVectorPaths } from './figma-vector-menu'
 import { isSingleContinuousTextPath } from './typography-advanced'
 import { offsetBakeCreatesLayerPreferred } from './offset-path-copy-preference'
-import { linkTextPathToSource } from './text-path-link'
+import { linkTextPathToSource, resolveLinkedTextPath } from './text-path-link'
 
 export const utilityToolNames: Partial<Record<Tool, string>> = {
   multiselect: '多选',
@@ -443,23 +443,20 @@ export function useUtilityTools(
           const network = resolveValidTextPathNetwork(clickedNode)
           if (!network) return rejectNonContinuousPath()
           const parents = allParents(editor.state.doc)
-          const textParent = parents.get(selectedNode.id)
-          const nextTransform = textParent
-            ? multiply(
-                inverse(worldMatrix(editor.state.doc, textParent, parents)),
-                worldMatrix(editor.state.doc, clickedNode.id, parents),
-              )
-            : worldMatrix(editor.state.doc, clickedNode.id, parents)
+          const rawTextParent = parents.get(selectedNode.id)
+          const textParent = rawTextParent && editor.state.doc.nodes[rawTextParent] ? rawTextParent : undefined
+          const resolved = resolveLinkedTextPath(editor.state.doc, clickedNode, parents, textParent, network)
+          if (!resolved) return rejectNonContinuousPath()
           const result = editor.change(
             '附加路径文本',
             (draft) => {
               if (draft.schemaVersion < 10) draft.schemaVersion = 10
               const target = draft.nodes[selectedNode.id]
               if (!target) return
-              target.transform = nextTransform
-              target.width = clickedNode.width
-              target.height = Math.max(clickedNode.height, 40)
-              target.textPath = { network, offset: 0, normal: 0, reverse: false }
+              target.transform = resolved.transform
+              target.width = resolved.width
+              target.height = resolved.height
+              target.textPath = { network: resolved.network, offset: 0, normal: 0, reverse: false }
               linkTextPathToSource(target, clickedNode.id)
             },
             [selectedNode.id],
@@ -487,14 +484,17 @@ export function useUtilityTools(
           !parentNode.instance &&
           !parentNode.instanceOrigin &&
           ['frame', 'group', 'section'].includes(parentNode.kind)
-        const text = node('text', 0, 0, source.width, Math.max(source.height, 40))
+        const resolved = resolveLinkedTextPath(
+          editor.state.doc,
+          source,
+          parents,
+          insertIntoParent ? sourceParent : undefined,
+          sourceNetwork,
+        )
+        if (!resolved) return rejectNonContinuousPath()
+        const text = node('text', 0, 0, resolved.width, resolved.height)
         text.name = locale === 'en' ? 'Text on Path' : '路径文本'
-        text.transform = insertIntoParent
-          ? multiply(
-              inverse(worldMatrix(editor.state.doc, sourceParent!, parents)),
-              worldMatrix(editor.state.doc, source.id, parents),
-            )
-          : worldMatrix(editor.state.doc, source.id, parents)
+        text.transform = resolved.transform
         text.text = locale === 'en' ? 'Type on path' : '沿路径输入文字'
         text.fontSize = 20
         // #3144: In Figma mode, new text on path inherits the source vector's fills and effects.
@@ -506,7 +506,7 @@ export function useUtilityTools(
         if (figmaMode && source.effects.length) {
           text.effects = structuredClone(source.effects)
         }
-        text.textPath = { network: sourceNetwork, offset: 0, normal: 0, reverse: false }
+        text.textPath = { network: resolved.network, offset: 0, normal: 0, reverse: false }
         linkTextPathToSource(text, source.id)
         const result = editor.change(
           '创建路径文本',

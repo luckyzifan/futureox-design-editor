@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from 'vitest'
 import { Editor } from './engine'
 import { blank, defaultLayout, node, validateDocument, type DesignDocument, type Matrix } from './model'
-import { allParents, apply, bounds, boxPoints, multiply, translate, worldMatrix } from './geometry'
+import { allParents, apply, bounds, boxPoints, inverse, multiply, translate, worldMatrix } from './geometry'
 import { interfacePreference } from './interface-preference'
 import { createClip } from './animation'
 import { initialPrototype, prototypeEvent } from './prototype'
@@ -326,6 +326,7 @@ function repeatFixture() {
 
 test('Cmd+D smart repeat survives resize, transform scale/mirror and baked scale', () => {
   const { doc, item } = repeatFixture(), e = editor(doc)
+  // Step 1: resize progression (#4966 / #6564) carries both displacement and size ratio.
   e.select([item.id]); e.duplicate()
   let current = e.state.selection[0]
   expect(e.duplicationRepeat()).not.toBeNull()
@@ -334,33 +335,48 @@ test('Cmd+D smart repeat survives resize, transform scale/mirror and baked scale
   let world = worldMatrix(e.state.doc, current)
   e.duplicate()
   current = e.state.selection[0]
-  expect(e.state.doc.nodes[current]).toMatchObject({ width: 60, height: 80 })
+  expect(e.state.doc.nodes[current]).toMatchObject({ width: 120, height: 160 })
   closeMatrix(worldMatrix(e.state.doc, current), multiply(translate(10, 10), world))
 
+  // Step 2: mirroring composes the similarity delta onto the active repeat chain.
   const box = bounds(boxPoints({ x: 0, y: 0, width: e.state.doc.nodes[current].width, height: e.state.doc.nodes[current].height }).map(point => apply(worldMatrix(e.state.doc, current), point)))
-  e.transformSelection([-1, 0, 0, 1, 2 * (box.x + box.width / 2), 0])
-  expect(e.duplicationRepeat()).not.toBeNull()
+  const mirror: Matrix = [-1, 0, 0, 1, 2 * (box.x + box.width / 2), 0]
+  e.transformSelection(mirror)
+  let repeat = e.duplicationRepeat()
+  expect(repeat).not.toBeNull()
   world = worldMatrix(e.state.doc, current)
+  let expectedDelta = multiply(world, inverse(repeat!.reference.get(current)!))
   e.duplicate()
   current = e.state.selection[0]
-  closeMatrix(worldMatrix(e.state.doc, current), multiply(translate(10, 10), world))
+  expect(e.state.doc.nodes[current]).toMatchObject({ width: 240, height: 320 })
+  closeMatrix(worldMatrix(e.state.doc, current), multiply(expectedDelta, world))
 
+  // Step 3: transform scale composes the scaled similarity delta.
   e.transformSelection([2, 0, 0, 2, 0, 0])
-  expect(e.duplicationRepeat()).not.toBeNull()
+  repeat = e.duplicationRepeat()
+  expect(repeat).not.toBeNull()
   world = worldMatrix(e.state.doc, current)
+  expectedDelta = multiply(world, inverse(repeat!.reference.get(current)!))
   e.duplicate()
   current = e.state.selection[0]
-  closeMatrix(worldMatrix(e.state.doc, current), multiply(translate(10, 10), world))
+  expect(e.state.doc.nodes[current]).toMatchObject({ width: 480, height: 640 })
+  closeMatrix(worldMatrix(e.state.doc, current), multiply(expectedDelta, world))
 
+  // Step 4: baked scaleSelection(2) survives repeat and progresses by the combined size ratio.
   e.select([current])
   expect(e.scaleSelection(2)).toBe(true)
-  expect(e.duplicationRepeat()).not.toBeNull()
+  repeat = e.duplicationRepeat()
+  expect(repeat).not.toBeNull()
+  const refSize = repeat!.referenceSizes!.get(current)!
   const bakedWidth = e.state.doc.nodes[current].width
+  const bakedHeight = e.state.doc.nodes[current].height
   world = worldMatrix(e.state.doc, current)
+  expectedDelta = multiply(world, inverse(repeat!.reference.get(current)!))
   e.duplicate()
   const next = e.state.selection[0]
-  expect(e.state.doc.nodes[next].width).toBeCloseTo(bakedWidth, 8)
-  closeMatrix(worldMatrix(e.state.doc, next), multiply(translate(10, 10), world))
+  expect(e.state.doc.nodes[next].width).toBeCloseTo(bakedWidth * (bakedWidth / refSize.width), 8)
+  expect(e.state.doc.nodes[next].height).toBeCloseTo(bakedHeight * (bakedHeight / refSize.height), 8)
+  closeMatrix(worldMatrix(e.state.doc, next), multiply(expectedDelta, world))
 })
 
 test('Cmd+D smart repeat survives Figma section expansion and ancestor section resize', () => {

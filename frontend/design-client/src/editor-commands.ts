@@ -93,7 +93,7 @@ import { assertClipboardSize as assertSize, CLIPBOARD_TEXT_PREFIX as TEXT_PREFIX
 import { internalPageIds, pageDivider } from './fig-document'
 import { commitPendingEdits, pendingEditOwnsTarget } from './pending-edits'
 import { applySketchDataMenu, detachSketchData, refreshSketchData } from './sketch-data'
-import { detachTextPath, linkTextPathToSource } from './text-path-link'
+import { detachTextPath, linkTextPathToSource, resolveLinkedTextPath } from './text-path-link'
 import { requestQuadTransform } from './quad-transform-session'
 import { canvasText } from './canvas-interface-messages'
 import { filterEffectRows, removePaintRow } from './paint-row-clipboard'
@@ -884,21 +884,20 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       }
       const shape = explicitShape ?? belowShape
       if (shape) {
-        const nextTransform = parentId
-          ? multiply(inverse(worldMatrix(doc, parentId, parents)), worldMatrix(doc, shape.id, parents))
-          : worldMatrix(doc, shape.id, parents)
-        const network = editableNetwork(shape)
-        editor.change('附加路径文本', draft => {
-          if (draft.schemaVersion < 10) draft.schemaVersion = 10
-          const target = draft.nodes[textLayer.id]
-          if (!target) return
-          target.transform = nextTransform
-          target.width = shape.width
-          target.height = Math.max(shape.height, 40)
-          target.textPath = { network, offset: 0, normal: 0, reverse: false }
-          linkTextPathToSource(target, shape.id)
-        }, [textLayer.id])
-        return
+        const resolved = resolveLinkedTextPath(doc, shape, parents, parentId)
+        if (resolved) {
+          editor.change('附加路径文本', draft => {
+            if (draft.schemaVersion < 10) draft.schemaVersion = 10
+            const target = draft.nodes[textLayer.id]
+            if (!target) return
+            target.transform = resolved.transform
+            target.width = resolved.width
+            target.height = resolved.height
+            target.textPath = { network: resolved.network, offset: 0, normal: 0, reverse: false }
+            linkTextPathToSource(target, shape.id)
+          }, [textLayer.id])
+          return
+        }
       }
     }
     editor.set({ tool: 'text-path' })
