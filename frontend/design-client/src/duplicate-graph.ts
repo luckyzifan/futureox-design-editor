@@ -18,7 +18,7 @@ function owningComponentSet(doc: DesignDocument, parentId: string | undefined, p
   return undefined
 }
 export type GraphCopy = { nodes: Record<string, DesignNode>; roots: string[]; document: DesignDocument; parents?: ParentMap }
-export type Duplication = { roots: string[]; ids: Map<string, string>; sourceRoots: string[]; reference: Map<string, Matrix> }
+export type Duplication = { roots: string[]; ids: Map<string, string>; sourceRoots: string[]; reference: Map<string, Matrix>; referenceSizes?: Map<string, {width: number; height: number}> }
 
 /** Lift generated instance children in a detached copy graph, never the source.
  * Plain descendants become independent layers; an extracted nested instance
