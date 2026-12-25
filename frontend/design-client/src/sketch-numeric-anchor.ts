@@ -1,4 +1,4 @@
-import { propertyExpression, type NumericVariables } from './numeric-expression'
+import { isRelativeNumericExpression, propertyExpression, type NumericVariables } from './numeric-expression'
 
 type SketchGeometryField = 'x' | 'y' | 'width' | 'height'
 export type SketchAnchor = 0 | 0.5 | 1
@@ -9,8 +9,8 @@ export function sketchNumericAnchor(raw: string, field: SketchGeometryField): { 
   const last = text.at(-1)?.toLowerCase() ?? ''
   if (!last || !'lrtbcm'.includes(last)) return
   const expression = text.slice(0, -1).trimEnd()
-  // A plain length ending in pt is still an ordinary numeric expression.
-  if (!/(?:[0-9.)%]|px|pt|pc|in|mm|cm)$/i.test(expression)) return
+  // A plain length ending in pt/em/rem is still an ordinary numeric expression.
+  if (!/(?:[0-9.)%]|px|pt|pc|in|mm|cm|rem|em)$/i.test(expression)) return
   const horizontal = field === 'x' || field === 'width'
   if (last !== 'c' && last !== 'm' && !(horizontal ? 'lr' : 'tb').includes(last))
     throw new Error('该边缘后缀不适用于此字段')
@@ -30,6 +30,6 @@ export function sketchAnchorPosition(expression: string, anchor: SketchAnchor, o
 }
 
 export function sketchAnchorSize(expression: string, original: number, parentSize: number | undefined, variables?: NumericVariables) {
-  const percent = /^\s*(?:\d+(?:\.\d*)?|\.\d+)\s*%\s*$/.test(expression)
-  return propertyExpression(expression, percent && parentSize !== undefined ? parentSize : original, 'length', variables)
+  const useParent = parentSize !== undefined && expression.includes('%') && !isRelativeNumericExpression(expression)
+  return propertyExpression(expression, useParent ? parentSize : original, 'length', variables)
 }

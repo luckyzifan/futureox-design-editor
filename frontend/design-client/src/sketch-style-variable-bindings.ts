@@ -17,3 +17,24 @@ export function clearSketchStyleCornerBindings(node: DesignNode, corners?: Share
   if (corners?.enabled && (node.kind === 'rectangle' || node.kind === 'frame'))
     clearSketchStyleBindings(node, ['radii', 'cornerRadius'])
 }
+
+const TEXT_RUN_STYLE_FIELDS = new Set([
+  'fontId', 'fontSize', 'weight', 'italic', 'letterSpacing',
+  'textCase', 'lineHeight', 'features', 'variations', 'underline', 'strikethrough',
+])
+
+export function clearSketchTextRunStyleBindings(node: DesignNode, includeColor: boolean) {
+  if (!node.bindings) return
+  const next = { ...node.bindings }
+  let changed = false
+  for (const field of Object.keys(next)) {
+    const match = /^textRuns\.\d+\.([^.]+)(?:\.|$)/.exec(field)
+    if (match && (TEXT_RUN_STYLE_FIELDS.has(match[1]) || (includeColor && match[1] === 'color'))) {
+      delete next[field]
+      changed = true
+    }
+  }
+  if (!changed) return
+  if (Object.keys(next).length) node.bindings = next
+  else delete node.bindings
+}

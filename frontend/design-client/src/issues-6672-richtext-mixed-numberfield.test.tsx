@@ -356,14 +356,14 @@ test('#6672-3: NumberField respects clampMinimum=false and rejectInvalidOnSubmit
   expect(clampedInput.value).toBe('0')
 })
 
-test('#6672-4: numericExpression multiplies percent literals accurately in percent fields without breaking ratio shorthands or length fields', () => {
+test('#6672-4 / #6915: numericExpression multiplies percent literals accurately in percent and length fields', () => {
   expect(propertyExpression('50% * 2', 80, 'percent')).toBe(100)
-  expect(propertyExpression('2 * 50%', 80, 'percent')).toBe(100)
+  expect(propertyExpression('80 * 50%', 80, 'percent')).toBe(40)
   expect(propertyExpression('50% + 50%', 80, 'percent')).toBe(100)
   expect(propertyExpression('50% / 2', 80, 'percent')).toBe(25)
   expect(propertyExpression('*50%', 20, 'percent')).toBe(10)
   expect(propertyExpression('/50%', 20, 'percent')).toBe(40)
   expect(numericExpression('*=50%', 20, 'percent')).toBe(10)
-  expect(propertyExpression('50% * 200', 100, 'length')).toBe(100)
+  expect(propertyExpression('50% * 2', 200, 'length')).toBe(200)
   expect(propertyExpression('200 * 50%', 100, 'length')).toBe(100)
 })

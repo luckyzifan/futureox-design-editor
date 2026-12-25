@@ -1674,8 +1674,12 @@ function renderSwiftUINode(
   return lines
 }
 
+const COMPOSE_OVAL_SHAPE = 'GenericShape { size, _ -> addOval(Rect(Offset.Zero, size)) }'
+
 function composeShapeExpr(node: DesignNode, scale: number): string {
-  if (node.kind === 'ellipse') return 'CircleShape'
+  if (node.kind === 'ellipse') {
+    return Math.abs(node.width - node.height) <= 1e-3 ? 'CircleShape' : COMPOSE_OVAL_SHAPE
+  }
   const radii = effectiveRadii(node).map(r => round(r * scale, 2)) as [number, number, number, number]
   if (radii.every(r => r === 0)) return 'RectangleShape'
   if (uniformRadius(radii)) return `RoundedCornerShape(${radii[0]}.dp)`

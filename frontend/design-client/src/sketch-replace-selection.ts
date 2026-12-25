@@ -22,7 +22,7 @@ export type ReplaceSelection = {
 }
 
 function eligible(editor:Editor,kind:SketchReplaceKind) {
-  if (interfacePreference.getSnapshot().uiMode !== 'sketch' || editor.state.busy || editor.interactionActive) return []
+  if (editor.readOnly || interfacePreference.getSnapshot().uiMode !== 'sketch' || editor.state.busy || editor.interactionActive) return []
   const {doc,page}=editor.state, parents=editor.parentMap(doc)
   const ids=editor.topSelection()
   if (ids.length!==editor.topSelection(true).length || ids.some(id=>!interactivePath(doc,page,id,false,parents).length)) return []

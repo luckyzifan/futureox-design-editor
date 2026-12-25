@@ -1,4 +1,4 @@
-import { clearSketchStyleBindings, clearSketchStyleCornerBindings } from './sketch-style-variable-bindings'
+import { clearSketchStyleBindings, clearSketchStyleCornerBindings, clearSketchTextRunStyleBindings } from './sketch-style-variable-bindings'
 import { cloneValue } from './draft'
 import { validColor } from './color'
 import type { Editor } from './engine'
@@ -10,7 +10,6 @@ import { bumpStyleEffectsSchema, type LayerStyle } from './sketch-layer-style'
 import { inheritSketchTypography } from './sketch-library-resources'
 import { setSketchNodeBinding } from './sketch-node-bindings'
 import { styleTextRange } from './text'
-import { clearSketchStyleBindings as clearTextStyleBindings } from './sketch-style-variable-bindings'
 
 export type Typography = Partial<TextStyle> & {
   fontSize?: number
@@ -61,19 +60,24 @@ export function applyAssetTextStyle(doc: DesignDocument, n: DesignNode, id: stri
     delete base.verticalAlign
     if (typography.align !== undefined) delete base.align
   }
-  clearTextStyleBindings(n, Object.keys(typography).map(key => `textStyle.${key}`))
+  const clearFields = Object.keys(typography).map(key => `textStyle.${key}`)
+  if (shared.lineHeightPixels === undefined) clearFields.push('textStyle.lineHeightPixels')
+  if (applyAlignment) clearFields.push('textStyle.verticalAlign')
+  clearSketchStyleBindings(n, clearFields)
   const merged: TextStyle = { ...defaultTextStyle(), ...base, ...typography }
   if (shared.lineHeightPixels === undefined) delete merged.lineHeightPixels
   n.textStyle = merged
   if (fontSize && Number.isFinite(fontSize) && fontSize >= 1 && fontSize <= 4096) {
-    clearTextStyleBindings(n, ['fontSize'])
+    clearSketchStyleBindings(n, ['fontSize'])
     n.fontSize = fontSize
   }
-  if (applyColor && color && validColor(color, true)) {
-    clearTextStyleBindings(n, ['fills', 'textRuns'])
+  const replaceColor = !!(applyColor && color && validColor(color, true))
+  if (replaceColor) {
+    clearSketchStyleBindings(n, ['fills'])
     n.fills = [paint(color)]
     for (const r of n.textRuns ?? []) delete r.color
   }
+  clearSketchTextRunStyleBindings(n, replaceColor)
   for (const run of n.textRuns ?? []) {
     delete run.fontId
     delete run.fontSize
@@ -108,7 +112,7 @@ export function editAssetStyles(
   change: (style: LayerStyle, draft: DesignDocument, styleId: string) => void,
 ) {
   const selected = new Set(ids), system = snapshot.designSystem, kind = system?.styles[ids[0]]?.kind
-  if (!system || !kind || editor.authoredDocument !== snapshot || editor.interactionActive ||
+  if (!system || !kind || editor.readOnly || editor.authoredDocument !== snapshot || editor.interactionActive ||
       editor.propertyPreviewActive || editor.state.busy || !ids.length ||
       ids.some(id => system.styles[id]?.kind !== kind || !editableAsset(snapshot, kind === 'text' ? 'text' : 'layer', id)))
     return false
