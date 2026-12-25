@@ -223,6 +223,15 @@ const PageListView = memo(function PageListView({
   }, [])
   useEffect(() => { setMenu(null); dragging.current = null }, [sessionGeneration, docId])
   useEffect(() => {
+    setFilterOpen(false)
+    setSearch('')
+    setMenu(null)
+    setCompactOpen(false)
+    setHoverPage(null)
+    setPageDrop(null)
+    dragging.current = null
+  }, [uiMode])
+  useEffect(() => {
     if (open && filterOpen && uiMode === 'figma') filterInput.current?.focus()
   }, [open, filterOpen, uiMode])
   useEffect(() => {
@@ -301,9 +310,9 @@ const PageListView = memo(function PageListView({
     }
   }
   const current = allPages.find(page => page.id === activePage)
-  const query = filterOpen ? search.trim().toLocaleLowerCase() : ''
+  const query = uiMode === 'figma' && filterOpen ? search.trim().toLocaleLowerCase() : ''
   const pages = query ? visiblePages.filter(page => page.name.toLocaleLowerCase().includes(query)) : visiblePages
-  const minimum = uiMode === 'sketch' ? (filterOpen ? 104 : 75) : (filterOpen ? 108 : 72)
+  const minimum = uiMode === 'sketch' ? 75 : (filterOpen ? 108 : 72)
   const compactSinglePage = uiMode === 'figma' && !filterOpen && !paneResized[uiMode] && allPages.length <= 1
   const effectivePaneHeight = compactSinglePage
     ? Math.max(32, pages.length * 32 + 6)
@@ -458,7 +467,7 @@ const PageListView = memo(function PageListView({
           </button>)}
     </div>}
     <div id={listId} className="page-list-body" hidden={!open} style={{ height: effectivePaneHeight }}>
-    {filterOpen && <label className="layer-search page-search"><Search size={14} /><input ref={filterInput}
+    {uiMode === 'figma' && filterOpen && <label className="layer-search page-search"><Search size={14} /><input ref={filterInput}
       aria-label={text.searchPages} placeholder={text.searchPagesPlaceholder} value={search}
       onChange={event => { if (commitPendingEdits(editor)) setSearch(event.target.value) }}
       onKeyDown={event => {

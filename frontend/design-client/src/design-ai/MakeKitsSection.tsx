@@ -530,6 +530,10 @@ export function MakeKitsSection({
               editor={editor}
               desktop={desktop}
               onFilesChange={setCodeFiles}
+              onSaved={savedFiles => {
+                const byPath = new Map(savedFiles.map(file => [file.path, file.content]))
+                setBaselineFiles(prev => prev.map(file => byPath.has(file.path) ? { ...file, content: byPath.get(file.path) ?? file.content } : file))
+              }}
               onNotify={onNotify}
             />
           </div>

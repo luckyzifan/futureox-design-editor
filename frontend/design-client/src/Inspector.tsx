@@ -259,7 +259,8 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
     setSpatialOpen(null)
     setGlassToOpen(null)
     setProfileSwitch(null)
-  }, [selectionKey, editor.sessionGeneration])
+    setTextDataOpen(false)
+  }, [selectionKey, editor.sessionGeneration, uiMode])
   useEffect(() => {
     if (spatialOpen && !n?.spatial?.[spatialOpen]) setSpatialOpen(null)
   }, [spatialOpen, n?.spatial])
@@ -578,8 +579,7 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
           </section>
         )}
         </div>
-        {textDataOpen && <SketchDataDialog editor={editor} onClose={() => setTextDataOpen(false)} />}
-        {profileSwitch && (
+        {uiMode === 'sketch' && profileSwitch && (
           <div
             className="modal-backdrop"
             role="presentation"
@@ -2802,6 +2802,7 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
         )
       })()}
     </aside>
+    {uiMode === 'sketch' && textDataOpen && <SketchDataDialog editor={editor} onClose={() => setTextDataOpen(false)} />}
     {presetFrameId === n.id && presetGate === 'ready' && <FramePresetPanel editor={editor} intent="apply" onClose={() => setPresetFrameId(null)} />}
     </>
   )

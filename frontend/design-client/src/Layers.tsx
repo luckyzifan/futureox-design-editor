@@ -118,6 +118,7 @@ import { useFigmaDevMode } from './figma-dev-mode'
 import { pageOfNode, readyForDevelopment } from './dev-status'
 import { canRenamePageTo } from './fig-document'
 import { hasControlCharacters } from './shared/text'
+import { isInstanceSublayer, syncVariantPropertiesFromName } from './variant-names'
 import { LayerFindPanel } from './LayerFindPanel'
 import { closeLayerFind, layerFindRefocus, layerFindReturnTarget, layerFindSnapshot, requestLayerFind, subscribeLayerFind } from './layer-find-session'
 import { rememberDocumentEditor } from './sketch-document-editor'
@@ -912,7 +913,12 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
   }
   const endLayerPointer = (event: React.PointerEvent<HTMLElement>) => endLayerPointerAt(event.pointerId, event.clientX, event.clientY)
   useEffect(() => () => editor.hoverLayer(null, 'layers'), [editor, tab, editor.sessionGeneration, s.page])
+  const lastResetContext = useRef({ editor, session: renderSession, docId: s.doc.id, page: s.page })
   useEffect(() => {
+    const prev = lastResetContext.current
+    const changed = prev.editor !== editor || prev.session !== renderSession || prev.docId !== s.doc.id || prev.page !== s.page
+    lastResetContext.current = { editor, session: renderSession, docId: s.doc.id, page: s.page }
+    if (!changed) return
     cancelSweep(); cancelPointerDrag(); setRenaming(null); selectionAnchor.current = null; setFocused(null)
     // Searches describe this page/workset. Carrying an old query into a newly
     // loaded source page can hide every layer and make a successful switch
@@ -1339,6 +1345,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     let target: string | undefined
     for (let index = at + direction; index >= 0 && index < rows.length; index += direction) {
       const candidate = rows[index].id
+      if (isInstanceSublayer(editor.state.doc, candidate, parents)) continue
       if (uiMode === 'sketch' && sketchLayerRenameBlocked(editor.state.doc, candidate, parents)) continue
       target = candidate
       break
@@ -1882,7 +1889,13 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                       if (next && (!expand || next.depth > depth)) choose(next.id, false, false, true)
                     }
                   }
-                  if (e.key === 'F2') { if (devMode) return; e.preventDefault(); e.stopPropagation(); if (selected && s.selection.length > 1) void dispatchEditorCommand(editor, 'rename'); else if (commitPendingEdits(editor) && (uiMode !== 'sketch' || allowSketchLayerRename(editor,[id]))) setRenaming(id) }
+                  if (e.key === 'F2') {
+                    if (devMode || editor.readOnly) return
+                    e.preventDefault(); e.stopPropagation()
+                    if (selected && s.selection.length > 1) void dispatchEditorCommand(editor, 'rename')
+                    else if (isInstanceSublayer(editor.state.doc, id, editor.parentMap())) editor.notify('实例内容由主组件派生：右键“分离实例”后即可编辑子元素', { key: 'instanceDetachHint' })
+                    else if (commitPendingEdits(editor) && (uiMode !== 'sketch' || allowSketchLayerRename(editor,[id]))) setRenaming(id)
+                  }
                   if (uiMode === 'figma' && plainKey && e.key === 'Enter' && n.children.length && selected && s.selection.length === 1) {
                     e.preventDefault(); e.stopPropagation()
                     const childIds = n.children.filter(childId => !!projectedNode(s.doc, childId))
@@ -2026,7 +2039,9 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                   if (!hit || !event.currentTarget.contains(hit)) return
                   event.stopPropagation()
                   if (!hit.hasAttribute('data-layer-type-icon')) {
-                    if (!devMode && commitPendingEdits(editor) && (uiMode !== 'sketch' || allowSketchLayerRename(editor,[id]))) setRenaming(id)
+                    if (devMode || editor.readOnly) return
+                    if (isInstanceSublayer(editor.state.doc, id, editor.parentMap())) { editor.notify('实例内容由主组件派生：右键“分离实例”后即可编辑子元素', { key: 'instanceDetachHint' }); return }
+                    if (commitPendingEdits(editor) && (uiMode !== 'sketch' || allowSketchLayerRename(editor,[id]))) setRenaming(id)
                     return
                   }
                   zoomToLayer(id)
@@ -2092,9 +2107,14 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                     if (!event.currentTarget.contains(event.relatedTarget as Node) && commitPendingEdits(editor)) { setRenaming(null); restoreFocusAfterRename(id) }
                   }}>
                   <DraftInput key={`${editor.sessionGeneration}:${id}`} editor={editor} aria-label={text.renameLayer} autoFocus value={n.name}
-                    selectOnMount
+                    selectOnMount revertOnInvalid
                     normalize={(value) => value.trim()} validate={(value) => !!value && !hasControlCharacters(value)}
-                    onCommit={(value) => { editor.update([id], { name: value }, '重命名图层'); setRenaming(null); restoreFocusAfterRename(id) }} />
+                    onCommit={(value) => {
+                      if (!isInstanceSublayer(editor.state.doc, id, editor.parentMap())) {
+                        editor.update([id], (target, draft) => { target.name = value; syncVariantPropertiesFromName(draft, id) }, '重命名图层')
+                      }
+                      setRenaming(null); restoreFocusAfterRename(id)
+                    }} />
                 </span> : <span className="layer-name" title={n.name}>
                   {n.mask ? '◐ ' : ''}
                   {renderHighlightedLayerName(n.name, layerQuery, loweredLayerName(n))}

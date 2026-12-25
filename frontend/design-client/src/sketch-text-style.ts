@@ -5,6 +5,7 @@ import type { Editor } from './engine'
 import { interfacePreference } from './interface-preference'
 import { defaultTextStyle, uid, type DesignDocument, type DesignNode } from './model'
 import { commitPendingEdits } from './pending-edits'
+import { hasControlCharacters } from './shared/text'
 import { editableAsset } from './sketch-assets'
 import {
   bumpStyleEffectsSchema,
@@ -307,7 +308,7 @@ export function requestSketchStyleRename(category: 'layer' | 'text', styleId: st
 export function renameSketchSharedStyle(editor: Editor, styleId: string, rawName: string): boolean {
   const name = rawName.trim()
   const style = editor.state.doc.designSystem?.styles[styleId]
-  if (!name || name.length > 512 || !style) return false
+  if (editor.readOnly || !name || name.length > 512 || hasControlCharacters(name) || !style) return false
   const category = style.kind === 'text' ? 'text' : 'layer'
   if (!editableAsset(editor.state.doc, category, styleId)) return false
   if (style.name === name) return true

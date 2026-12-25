@@ -2,7 +2,10 @@ import { allParents } from './geometry'
 import { selectionLocalBounds } from './canvas-view'
 import { layerTreeRows } from './layer-tree'
 import type { DesignDocument } from './model'
+import { sketchLayerRenameBlocked } from './sketch-variants'
+import { isInstanceSublayer, syncVariantPropertiesFromName } from './variant-names'
 
+export type BatchRenameSyntax = 'figma' | 'sketch' | 'both'
 export type BatchRenameCase = 'original' | 'uppercase' | 'lowercase' | 'titlecase' | 'upper' | 'lower' | 'title'
 export type BatchRenameAlphabetical = {
   direction?: 'asc' | 'desc'
@@ -34,6 +37,8 @@ export type BatchRenameOptions = {
   order?: readonly string[]
   reverseOrder?: boolean
   reverse?: boolean
+  /** Restrict placeholder token expansion to the active layout syntax. */
+  tokenSyntax?: BatchRenameSyntax
 }
 export type BatchRenameEntry = Readonly<{ id: string; from: string; to: string }>
 export type BatchRenamePlan = Readonly<{ pageId: string; entries: readonly BatchRenameEntry[] }>
@@ -54,33 +59,43 @@ function targets(document: DesignDocument, pageId: string, selected: readonly st
   if (ordered.length !== selected.length) throw new Error('所选图层不属于当前页面或已不存在')
   const parents = allParents(document)
   for (const id of ordered) {
-    for (let at: string | undefined = id; at && document.nodes[at]; at = parents.get(at)) {
-      const n = document.nodes[at]
-      // Locking prevents canvas edits, not a names-only rename. Figma and the
-      // single-layer rename command both rename locked layers.
-      if (n.instanceOrigin || (at !== id && n.instance)) throw new Error('实例内部图层由主组件继承，请先分离实例再批量重命名')
-    }
+    // Locking prevents canvas edits, not a names-only rename. Figma and the
+    // single-layer rename command both rename locked layers.
+    if (isInstanceSublayer(document, id, parents)) throw new Error('实例内部图层由主组件继承，请先分离实例再批量重命名')
   }
   return ordered
 }
 /** All renameable layers on a page in layer-panel order. Inherited instance
  * internals are excluded because their names belong to the main component. */
-export function pageRenameLayerIds(document: DesignDocument, pageId: string) {
+export function pageRenameLayerIds(
+  document: DesignDocument,
+  pageId: string,
+  options?: { excludeSketchVariants?: boolean },
+) {
   const parents = allParents(document)
+  const excludeSketchVariants = options?.excludeSketchVariants === true
   return layerTreeRows(document, pageId, new Set(), '').map(row => row.id).filter(id => {
     const node = document.nodes[id]
-    if (!node || node.instanceOrigin) return false
-    for (let at = parents.get(id); at && document.nodes[at]; at = parents.get(at))
-      if (document.nodes[at].instance) return false
+    if (!node || isInstanceSublayer(document, id, parents)) return false
+    if (excludeSketchVariants && sketchLayerRenameBlocked(document, id, parents)) return false
     return true
   })
 }
 /** Sketch (%*, %n, %N, %w, %h, %p) and Figma ($&, $n, $N, $W, $H) rename tokens:
  * %* / $& current name, %n.. / $n.. ascending number padded to the marker width,
  * %N.. / $N.. descending number, %w/%h / $W/$H layer size, %p parent or page name. */
-const renameTokenPattern = '%\\*(?:uf%|[ultc]%)?|%(?:n+|N+|[AaZz]|[uUlLtT]|[whpWRH])|\\$(?:&|n+|N+|[WH])'
-const renameToken = new RegExp(renameTokenPattern, 'g')
-const regexReplaceToken = new RegExp("\\$(?:\\$|&|`|'|\\d{1,2}|n+|N+|[WH])|" + renameTokenPattern, 'g')
+const sketchTokenPattern = '%\\*(?:uf%|[ultc]%)?|%(?:n+|N+|[AaZz]|[uUlLtT]|[whpWRH])'
+const figmaTokenPattern = '\\$(?:&|n+|N+|[WH])'
+const renameTokenBySyntax: Readonly<Record<BatchRenameSyntax, RegExp>> = {
+  figma: new RegExp(figmaTokenPattern, 'g'),
+  sketch: new RegExp(sketchTokenPattern, 'g'),
+  both: new RegExp(`${sketchTokenPattern}|${figmaTokenPattern}`, 'g'),
+}
+const regexReplaceTokenBySyntax: Readonly<Record<BatchRenameSyntax, RegExp>> = {
+  figma: new RegExp("\\$(?:\\$|&|`|'|\\d{1,2}|n+|N+|[WH])", 'g'),
+  sketch: new RegExp(`\\$(?:\\$|&|\`|'|\\d{1,2})|${sketchTokenPattern}`, 'g'),
+  both: new RegExp(`\\$(?:\\$|&|\`|'|\\d{1,2}|n+|N+|[WH])|${sketchTokenPattern}`, 'g'),
+}
 type TokenValues = {
   name: string
   index: number
@@ -153,8 +168,8 @@ function expandRenameToken(token: string, values: TokenValues, matchedText?: str
   const value = marker[0] === 'n' ? values.index + 1 : values.count - values.index
   return String(value).padStart(marker.length, '0')
 }
-function expandTokens(template: string, values: TokenValues, matchedText?: string) {
-  return template.replace(renameToken, token => expandRenameToken(token, values, matchedText))
+function expandTokens(template: string, values: TokenValues, syntax: BatchRenameSyntax, matchedText?: string) {
+  return template.replace(renameTokenBySyntax[syntax], token => expandRenameToken(token, values, matchedText))
 }
 type RegexAtom =
   | { kind: 'any' }
@@ -356,7 +371,7 @@ export function safeRegex(pattern: string) {
 function escapeRegExpLiteral(value: string) {
   return value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
 }
-function replaceLiteral(source: string, find: string, replaceTemplate: string, matchCase: boolean, values: TokenValues) {
+function replaceLiteral(source: string, find: string, replaceTemplate: string, matchCase: boolean, values: TokenValues, syntax: BatchRenameSyntax) {
   // Case-insensitive matching must not index into a lowercased copy: folding
   // can expand a code point (notably U+0130 İ -> i + U+0307), shifting every
   // later UTF-16 index. A Unicode-aware literal regex reports match.index and
@@ -365,7 +380,7 @@ function replaceLiteral(source: string, find: string, replaceTemplate: string, m
     const re = new RegExp(escapeRegExpLiteral(find), 'giu')
     let result = '', cursor = 0, match: RegExpExecArray | null
     while ((match = re.exec(source))) {
-      result += source.slice(cursor, match.index) + expandTokens(replaceTemplate, values, match[0])
+      result += source.slice(cursor, match.index) + expandTokens(replaceTemplate, values, syntax, match[0])
       cursor = match.index + match[0].length
     }
     return result + source.slice(cursor)
@@ -375,11 +390,11 @@ function replaceLiteral(source: string, find: string, replaceTemplate: string, m
     const index = source.indexOf(find, at)
     if (index < 0) return result + source.slice(at)
     const matched = source.slice(index, index + find.length)
-    result += source.slice(at, index) + expandTokens(replaceTemplate, values, matched)
+    result += source.slice(at, index) + expandTokens(replaceTemplate, values, syntax, matched)
     at = index + find.length
   }
 }
-function replaceRegex(source: string, pattern: RegExp, replaceTemplate: string, values: TokenValues) {
+function replaceRegex(source: string, pattern: RegExp, replaceTemplate: string, values: TokenValues, syntax: BatchRenameSyntax) {
   const re = new RegExp(pattern.source, pattern.flags)
   let result = '', cursor = 0, lastNonEmptyEnd = -1
   for (;;) {
@@ -396,7 +411,7 @@ function replaceRegex(source: string, pattern: RegExp, replaceTemplate: string, 
       continue
     }
     result += source.slice(cursor, index)
-    result += replaceTemplate.replace(regexReplaceToken, token => {
+    result += replaceTemplate.replace(regexReplaceTokenBySyntax[syntax], token => {
       if (token === '$$') return '$'
       if (token === '$&') return matched
       if (token === '$`') return source.slice(0, index)
@@ -447,6 +462,7 @@ export function planBatchRename(document: DesignDocument, pageId: string, select
   const prefix = text(options.prefix ?? '', '前缀'), suffix = text(options.suffix ?? '', '后缀')
   const find = text(options.find ?? '', '查找文字'), replace = options.replace === undefined ? '' : text(options.replace, '替换文字'), numbering = options.numbering
   const matchCase = options.matchCase !== false, useRegex = options.useRegex === true
+  const syntax: BatchRenameSyntax = options.tokenSyntax === 'figma' || options.tokenSyntax === 'sketch' ? options.tokenSyntax : 'both'
   const requestedCase = options.caseTransform ?? options.caseConversion
   const caseMode = requestedCase === undefined || requestedCase === 'original' ? undefined
     : requestedCase === 'uppercase' || requestedCase === 'upper' ? 'u'
@@ -488,10 +504,10 @@ export function planBatchRename(document: DesignDocument, pageId: string, select
       onNumberToken: () => { usedNumberToken = true },
       onAlphabetToken: () => { usedAlphabetToken = true },
     }
-    const replaced = !find ? from : pattern ? replaceRegex(from, pattern, replace, rawValues) : replaceLiteral(from, find, replace, matchCase, rawValues)
+    const replaced = !find ? from : pattern ? replaceRegex(from, pattern, replace, rawValues, syntax) : replaceLiteral(from, find, replace, matchCase, rawValues, syntax)
     const values: TokenValues = replaced === from ? rawValues : { ...rawValues, name: replaced }
-    const base = renameTo ? expandTokens(renameTo, values) : replaced
-    let to = expandTokens(prefix, values) + base + expandTokens(suffix, values)
+    const base = renameTo ? expandTokens(renameTo, values, syntax) : replaced
+    let to = expandTokens(prefix, values, syntax) + base + expandTokens(suffix, values, syntax)
     if (numbering && !usedNumberToken) {
       const value = numbering.start + index * numbering.step
       if (!Number.isSafeInteger(value) || value < 0) throw new Error('编号超出有效整数范围')
@@ -519,5 +535,9 @@ export function applyBatchRename(document: DesignDocument, plan: BatchRenamePlan
     if (!available.delete(entry.id) || document.nodes[entry.id].name !== entry.from) throw new Error('重命名预览已过期，请重新打开')
     name(entry.to)
   }
-  for (const entry of plan.entries) document.nodes[entry.id].name = entry.to
+  const parents = allParents(document)
+  for (const entry of plan.entries) {
+    document.nodes[entry.id].name = entry.to
+    syncVariantPropertiesFromName(document, entry.id, parents)
+  }
 }

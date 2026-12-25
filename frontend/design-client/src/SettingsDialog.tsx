@@ -607,7 +607,7 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
               </div>
               <p className="settings-help">{text.appearanceHelp}</p>
             </div>
-            <SketchGeneralSettings locale={locale} />
+            {uiMode === 'sketch' && <SketchGeneralSettings locale={locale} />}
             <div className="settings-card">
               <h3>{text.keyboard}</h3>
               <KeyboardProfileSettings key={keyboardReset} />

@@ -17,6 +17,7 @@ import { ColorSwatchPicker } from './ColorInput'
 import { PendingEditContext } from './pending-edit-context'
 import { bodyPortalScale } from './menu-placement-scale'
 import { inspectorDockLeft } from './ColorPickerPopover'
+import { hasControlCharacters } from './shared/text'
 import {
   applySharedStyleInDraft,
   compatibleSharedStyle as compatibleStyle,
@@ -31,6 +32,19 @@ export type { SharedStyleField } from './shared-style-apply'
 
 function styleSwatchColor(field: SharedStyleField, style: StyleRecord, doc?: DesignDocument): string | undefined {
   return resolveStylePreviewColor(doc?.designSystem, style, field)
+}
+
+function isReadOnlyExternalStyle(doc: DesignDocument, styleId: string): boolean {
+  if (styleId.includes('/')) return true
+  const containers = doc.designSystem?.sketchContainers
+  if (!containers) return false
+  for (const key of ['foreignLayerStyles', 'foreignTextStyles'] as const) {
+    const rows = containers[key]
+    if (Array.isArray(rows) && rows.some(row => (row as { localSharedStyle?: { do_objectID?: string } })?.localSharedStyle?.do_objectID === styleId)) {
+      return true
+    }
+  }
+  return false
 }
 
 const fieldLabels: Record<SharedStyleField, [zh: string, en: string]> = {
@@ -169,6 +183,7 @@ export function FigmaSharedStylePicker({ editor, node: providedNode, nodes, fiel
   const triggerRef = useRef<HTMLButtonElement>(null)
   const popoverRef = useRef<HTMLDivElement>(null)
   const searchRef = useRef<HTMLInputElement>(null)
+  const composingRef = useRef(false)
   const [open, setOpen] = useState(false)
   const [search, setSearch] = useState('')
   const [newName, setNewName] = useState('')
@@ -249,6 +264,7 @@ export function FigmaSharedStylePicker({ editor, node: providedNode, nodes, fiel
       }
     }
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229 || composingRef.current) return
       if (document.querySelector('[aria-modal="true"]')) return
       if (event.key === 'Escape') {
         event.preventDefault()
@@ -304,8 +320,12 @@ export function FigmaSharedStylePicker({ editor, node: providedNode, nodes, fiel
   }
 
   const commitRename = (styleId: string) => {
+    if (editor.readOnly || isReadOnlyExternalStyle(editor.state.doc, styleId)) {
+      setRenamingId(null)
+      return
+    }
     const trimmed = renameDraft.trim()
-    if (!trimmed || trimmed.length > 512) return
+    if (!trimmed || trimmed.length > 512 || hasControlCharacters(trimmed)) return
     editor.change('重命名共享样式', draft => {
       const target = draft.designSystem?.styles[styleId]
       if (target) target.name = trimmed
@@ -314,7 +334,7 @@ export function FigmaSharedStylePicker({ editor, node: providedNode, nodes, fiel
   }
 
   const updateFromSelection = (styleId: string) => {
-    if (!canCreateFromNode || !node) return
+    if (editor.readOnly || isReadOnlyExternalStyle(editor.state.doc, styleId) || !canCreateFromNode || !node) return
     const current = editor.state.doc.nodes[node.id]
     if (!current) return
     editor.change('更新共享样式', draft => {
@@ -332,14 +352,17 @@ export function FigmaSharedStylePicker({ editor, node: providedNode, nodes, fiel
   }
 
   const deleteStyle = (styleId: string) => {
+    if (editor.readOnly || isReadOnlyExternalStyle(editor.state.doc, styleId)) return
     editor.change('删除共享样式', draft => { deleteSharedStyleInDraft(draft, styleId) })
     if (renamingId === styleId) setRenamingId(null)
   }
 
   const createAndLink = () => {
-    if (!node) return
-    const trimmed = newName.trim() || `${node.name || 'Style'} ${en ? enTitle.replace(/s$/, '') : zhTitle}`
-    if (!canCreateFromNode || trimmed.length > 512) return
+    if (editor.readOnly || !node) return
+    const rawTrimmed = newName.trim()
+    if (rawTrimmed && hasControlCharacters(rawTrimmed)) return
+    const trimmed = rawTrimmed || `${node.name || 'Style'} ${en ? enTitle.replace(/s$/, '') : zhTitle}`
+    if (!canCreateFromNode || trimmed.length > 512 || hasControlCharacters(trimmed)) return
     const current = editor.state.doc.nodes[node.id]
     if (!current) return
     const styleId = uid()
@@ -357,6 +380,7 @@ export function FigmaSharedStylePicker({ editor, node: providedNode, nodes, fiel
   }
 
   const bindStyleVariable = (styleId: string, path: string, varId: string) => {
+    if (editor.readOnly || isReadOnlyExternalStyle(editor.state.doc, styleId)) return
     editor.change('绑定样式变量', draft => {
       const targetStyle = draft.designSystem?.styles[styleId]
       if (!targetStyle) return
@@ -447,19 +471,23 @@ export function FigmaSharedStylePicker({ editor, node: providedNode, nodes, fiel
               const isRenaming = renamingId === id
               const slots = styleBindableSlots(style)
               const hasBoundVars = !!style.bindings && Object.keys(style.bindings).length > 0
-              const editingVars = editingVarsId === id
+              const readOnlyStyle = editor.readOnly || isReadOnlyExternalStyle(doc, id)
+              const editingVars = !readOnlyStyle && editingVarsId === id
               const shortLabel = folder ? style.name.slice(style.name.lastIndexOf('/') + 1).trim() : style.name
               return (
                 <div key={id} className="figma-shared-style-row" data-style-id={id}>
-                  {isRenaming ? (
+                  {isRenaming && !readOnlyStyle ? (
                     <div className="figma-shared-style-rename">
                       <input
                         aria-label={en ? 'Rename style' : '重命名样式'}
                         value={renameDraft}
                         maxLength={512}
                         autoFocus
+                        onCompositionStart={() => { composingRef.current = true }}
+                        onCompositionEnd={() => { composingRef.current = false }}
                         onChange={event => setRenameDraft(event.currentTarget.value)}
                         onKeyDown={event => {
+                          if (composingRef.current || event.nativeEvent.isComposing || event.keyCode === 229) return
                           if (event.key === 'Enter') {
                             event.preventDefault()
                             commitRename(id)
@@ -493,7 +521,7 @@ export function FigmaSharedStylePicker({ editor, node: providedNode, nodes, fiel
                         <span title={style.name}>{shortLabel}</span>
                         {hasBoundVars && <Link2 size={10} className="figma-shared-style-var-indicator" aria-hidden="true" />}
                       </button>
-                      <div className="figma-shared-style-row-actions">
+                      {!readOnlyStyle && <div className="figma-shared-style-row-actions">
                         {style.kind === 'paint' && Array.isArray(style.value) && style.value[0]?.kind === 'solid' && typeof style.value[0].color === 'string' && (
                           <PendingEditContext.Provider value={editor}>
                             <ColorSwatchPicker
@@ -501,6 +529,7 @@ export function FigmaSharedStylePicker({ editor, node: providedNode, nodes, fiel
                               label={en ? `Edit ${style.name} color` : `编辑 ${style.name} 颜色`}
                               value={style.value[0].color}
                               onChange={nextColor => {
+                                if (editor.readOnly || isReadOnlyExternalStyle(editor.state.doc, id)) return
                                 editor.change('编辑共享颜色样式', draft => {
                                   const targetStyle = draft.designSystem?.styles[id]
                                   if (targetStyle?.kind === 'paint' && Array.isArray(targetStyle.value) && targetStyle.value[0]) {
@@ -551,7 +580,7 @@ export function FigmaSharedStylePicker({ editor, node: providedNode, nodes, fiel
                         >
                           <Trash2 size={11} aria-hidden="true" />
                         </button>
-                      </div>
+                      </div>}
                       {editingVars && slots.length > 0 && (
                         <div className="figma-shared-style-variables" data-testid={`shared-style-var-editor-${id}`}>
                           {slots.map(slot => {
@@ -600,9 +629,12 @@ export function FigmaSharedStylePicker({ editor, node: providedNode, nodes, fiel
               aria-label={en ? 'New style name' : '新样式名称'}
               placeholder={canCreateFromNode ? (en ? 'New style name…' : '新建共享样式名称…') : (en ? 'Add property first' : '请先添加对应属性')}
               value={newName}
-              disabled={!canCreateFromNode}
+              disabled={editor.readOnly || !canCreateFromNode}
               maxLength={512}
+              onCompositionStart={() => { composingRef.current = true }}
+              onCompositionEnd={() => { composingRef.current = false }}
               onKeyDown={event => {
+                if (composingRef.current || event.nativeEvent.isComposing || event.keyCode === 229) return
                 if (event.key === 'Enter') {
                   event.preventDefault()
                   createAndLink()
@@ -610,7 +642,7 @@ export function FigmaSharedStylePicker({ editor, node: providedNode, nodes, fiel
               }}
               onChange={event => setNewName(event.currentTarget.value)}
             />
-            <button type="button" data-testid="shared-style-create-btn" disabled={!canCreateFromNode} onClick={createAndLink}>
+            <button type="button" data-testid="shared-style-create-btn" disabled={editor.readOnly || !canCreateFromNode} onClick={createAndLink}>
               {en ? 'Create' : '创建'}
             </button>
           </div>

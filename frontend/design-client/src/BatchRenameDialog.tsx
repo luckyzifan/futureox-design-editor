@@ -53,7 +53,7 @@ function RenamePreview({ editor, session }: { editor: Editor; session: BatchRena
   const figmaNumberToken = uiMode === 'figma' && [renameTo, prefix, suffix, replace].some(value => /\$(?:n+|N+)/.test(value))
   const pageScope = session.scope === 'page'
   const options = useMemo((): BatchRenameOptions => {
-    const value: BatchRenameOptions = { renameTo, prefix, suffix, find, replace, matchCase, useRegex }
+    const value: BatchRenameOptions = { renameTo, prefix, suffix, find, replace, matchCase, useRegex, tokenSyntax: uiMode }
     if (pageScope && filter) value.filter = filter
     if (caseTransform !== 'original') value.caseTransform = caseTransform
     if (numbered || figmaNumberToken) value.numbering = {
@@ -65,7 +65,7 @@ function RenamePreview({ editor, session }: { editor: Editor; session: BatchRena
     }
     if (letterSequence) value.alphabetical = { direction: letterDirection, uppercase: true, position, separator }
     return value
-  }, [renameTo, prefix, suffix, find, replace, matchCase, useRegex, numbered, figmaNumberToken, start, step, padding, position, separator, pageScope, filter, caseTransform, letterSequence, letterDirection])
+  }, [renameTo, prefix, suffix, find, replace, matchCase, useRegex, uiMode, numbered, figmaNumberToken, start, step, padding, position, separator, pageScope, filter, caseTransform, letterSequence, letterDirection])
   const basePreview = useMemo(() => {
     try {
       const plan = planBatchRename(session.document, session.pageId, session.selection, options)
@@ -214,8 +214,10 @@ function RenamePreview({ editor, session }: { editor: Editor; session: BatchRena
                 { value: 'titlecase', label: tr('首字母大写') },
               ]} onChange={next => { setCaseTransform(next); setFailure('') }} /></label>
           </div>
-          <label className="batch-rename-toggle"><input type="checkbox" checked={numbered} onChange={event => { setNumbered(event.target.checked); setFailure('') }} />{tr('添加连续编号')}</label>
-          <label className="batch-rename-toggle"><input type="checkbox" aria-label={tr('添加字母序列')} checked={letterSequence} onChange={event => { setLetterSequence(event.target.checked); setFailure('') }} />{tr('字母序列')}</label>
+          <div className="batch-rename-options batch-rename-sequence-options">
+            <label className="batch-rename-toggle"><input type="checkbox" checked={numbered} onChange={event => { setNumbered(event.target.checked); setFailure('') }} />{tr('添加连续编号')}</label>
+            <label className="batch-rename-toggle"><input type="checkbox" aria-label={tr('添加字母序列')} checked={letterSequence} onChange={event => { setLetterSequence(event.target.checked); setFailure('') }} />{tr('字母序列')}</label>
+          </div>
           {numbered && <div className="batch-rename-fields">
             {!figmaNumberToken && <label>{tr('起始编号')}<input type="number" min={0} step={1} value={start} onChange={event => { setStart(event.target.value); setFailure('') }} /></label>}
             <label>{tr('编号步长')}<input type="number" step={1} value={step} onChange={event => { setStep(event.target.value); setFailure('') }} /></label>

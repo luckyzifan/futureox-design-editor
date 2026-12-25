@@ -243,7 +243,7 @@ function CommandSearchDialog({ editor, scope }: { editor: Editor; scope: Command
           closeFilter()
           return
         }
-        if (primary && !event.altKey && event.key === 'ArrowDown') {
+        if (!inserting && primary && !event.altKey && event.key === 'ArrowDown') {
           event.preventDefault()
           if (event.repeat) return
           if (filterOpen) closeFilter()
@@ -310,7 +310,7 @@ function CommandSearchDialog({ editor, scope }: { editor: Editor; scope: Command
         </button>}
         <button type="button" tabIndex={figmaSimplifyActionsFocus ? -1 : undefined} aria-label={text.close} onClick={() => closeCommandSearch()}>×</button>
       </header>
-      {filterOpen && <div ref={filterMenu} className="command-search-filter-menu" role="menu" aria-label={text.resultGroup}
+      {!inserting && filterOpen && <div ref={filterMenu} className="command-search-filter-menu" role="menu" aria-label={text.resultGroup}
         onKeyDown={event => {
           if (event.key !== 'Escape') return
           event.preventDefault(); event.stopPropagation(); closeFilter()

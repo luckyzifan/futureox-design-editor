@@ -89,9 +89,16 @@
   display: flex; align-items: center; justify-content: space-between;
   width: 100%; min-height: 26px; padding: 4px 7px; background: transparent; gap: 5px;
 }
-.sketch-frame-template-list button:hover { background: var(--sketch-hover, #f0f0f2); }
+.sketch-frame-template-list button:hover,
+.sketch-frame-template-list button:focus-visible { background: var(--sketch-hover, var(--workspace-hover, #f0f0f2)); color: var(--workspace-text, inherit); }
 .sketch-frame-template-list button span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.sketch-frame-template-list button small { flex-shrink: 0; color: var(--sketch-secondary, #797981); }
+.sketch-frame-template-list button small { flex-shrink: 0; color: var(--sketch-secondary, var(--workspace-muted, #666666)); }
+:root[data-figma-appearance="dark"] .sketch-frame-template-list button:hover,
+:root[data-figma-appearance="dark"] .sketch-frame-template-list button:focus-visible,
+:root[data-sketch-appearance="dark"] .sketch-frame-template-list button:hover,
+:root[data-sketch-appearance="dark"] .sketch-frame-template-list button:focus-visible { background: var(--workspace-hover, #383838); color: var(--workspace-text, #ffffff); }
+:root[data-figma-appearance="dark"] .sketch-frame-template-list button small,
+:root[data-sketch-appearance="dark"] .sketch-frame-template-list button small { color: var(--workspace-muted, #b3b3b3); }
 .sketch-frame-template-list button .sketch-template-preview {
   flex: 0 0 38px; width: 38px; height: 26px; display: flex; align-items: center; justify-content: center;
   overflow: hidden; border-radius: 3px; border: 1px solid var(--sketch-border, #d9d9de);

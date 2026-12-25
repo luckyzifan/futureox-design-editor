@@ -70,6 +70,30 @@ function supportsTextSelectionRange(target: EditableTarget): boolean {
   try { return typeof target.selectionStart === 'number' } catch { return false }
 }
 
+/** Defer committing an inline edit while focus moves into the custom editable
+ * context menu; once pointer or focus leaves both the menu and input, commit. */
+export function deferBlurForEditableContextMenu(input: HTMLElement | null, onCommit: () => void): () => void {
+  const cleanup = () => {
+    document.removeEventListener('pointerdown', onPointerDown, true)
+    document.removeEventListener('focusin', onFocusIn, true)
+  }
+  const finish = (target: EventTarget | null) => {
+    cleanup()
+    if (target !== input) onCommit()
+  }
+  const onPointerDown = (event: PointerEvent) => {
+    if ((event.target as Element | null)?.closest?.('.editable-context-menu')) return
+    finish(event.target)
+  }
+  const onFocusIn = (event: FocusEvent) => {
+    if ((event.target as Element | null)?.closest?.('.editable-context-menu')) return
+    finish(event.target)
+  }
+  document.addEventListener('pointerdown', onPointerDown, true)
+  document.addEventListener('focusin', onFocusIn, true)
+  return cleanup
+}
+
 export function EditableContextMenuHost() {
   const { locale } = useInterfacePreferences()
   const [menu, setMenu] = useState<EditableMenuState | null>(null)

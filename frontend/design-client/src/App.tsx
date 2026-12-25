@@ -1280,7 +1280,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     setShowToolPanel(false); setShowPresentationMenu(false); setPluginPanelView(null); setPluginLaunch(null); setPluginDevRequest(null)
     setShowSketchData(false); setSketchSymbol(null); setSketchReplacement(null); setSelectionReplacement(undefined)
     setSketchMode(null); setShowPrototype(false); setSketchInsertion(null)
-    setShowAnimation(false); publishLiveAnimationSample(editor, null); setShowShapeBuilder(false); setShowColor(false); setShowFramePresets(null); setSketchTemplateTarget(null)
+    setShowAnimation(false); publishLiveAnimationSample(editor, null); setShowShapeBuilder(false); setShowColor(false); setShowFramePresets(null); setShowNewFromTemplate(false); setSketchTemplateTarget(null)
     setSpecification(null); setShowTools(false)
     exitBlurEdit()
     if (workspaceActions.current) workspaceActions.current.open = false
@@ -2300,7 +2300,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         return
       }
       if (name === 'settings') { openSettings(); return }
-      if (name === 'sketch-new-from-template') { if (!ready || switching || desktopStatus.busy || desktopStatus.transitioning || editor.state.busy || editor.interactionActive || largeDocument || source || modalOwnsKeyboard(document.activeElement)) return; if (!commitPendingEdits(editor)) return; setMenu(false); setShowNewFromTemplate(true); return }
+      if (name === 'sketch-new-from-template') { if (uiMode !== 'sketch' || !ready || switching || desktopStatus.busy || desktopStatus.transitioning || editor.state.busy || editor.interactionActive || largeDocument || source || modalOwnsKeyboard(document.activeElement)) return; if (!commitPendingEdits(editor)) return; setMenu(false); setShowNewFromTemplate(true); return }
       if (name === 'sketch-replace-graphic-template') { if (uiMode === 'sketch' && !showHome) replaceSketchTemplate(); return }
       if (name === 'sketch-find-color') {
         if (!switching && !desktopStatus.busy && !modalOwnsKeyboard(document.activeElement)) requestFindColor(editor)
@@ -3261,7 +3261,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       ? (['comments', 'annotate'].includes(s.tool) || !!s.commentDraft || !!s.commentSelection
           ? <ReviewsPanel editor={editor} />
           : <Suspense fallback={null}><DevInspector editor={editor} document={s.doc} page={s.page} selection={s.selection} locale={locale} syntax={devSyntax} onSyntaxChange={setDevSyntax} onCompareChanges={() => { setHistoryCreateMilestone(false); setHistoryInitialCompare(true); setShowHistory(true) }} /></Suspense>)
-    : ['comments','annotate'].includes(s.tool) ? <ReviewsPanel editor={editor} />
+    : (s.tool === 'comments' || (uiMode === 'figma' && s.tool === 'annotate')) ? <ReviewsPanel editor={editor} />
     : uiMode === 'figma' && activeProperties === 'prototype' ?
       <Suspense fallback={null}><DesignTools editor={editor} initialTab="prototype" embedded onClose={() => setPropertiesTab('design')}
         onPresent={startNode => setShowPrototype({ kind: 'presentation', startNode })} /></Suspense>
@@ -3927,7 +3927,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           </ErrorBoundary>)}
       {showWorkspaceLibrary && desktopSession && <WorkspaceLibrary session={desktopSession} onClose={() => setShowWorkspaceLibrary(false)} />}
       {showFramePresets && <FramePresetPanel editor={editor} intent={showFramePresets} onClose={() => setShowFramePresets(null)} />}
-      {showNewFromTemplate && <Suspense fallback={null}><NewFromTemplateDialog onClose={() => setShowNewFromTemplate(false)} onChoose={id => openWebDesign(() => createNewDocument(documentFromTemplate(id, interfacePreference.getSnapshot().locale)))} /></Suspense>}
+      {uiMode === 'sketch' && showNewFromTemplate && <Suspense fallback={null}><NewFromTemplateDialog onClose={() => setShowNewFromTemplate(false)} onChoose={id => openWebDesign(() => createNewDocument(documentFromTemplate(id, interfacePreference.getSnapshot().locale)))} /></Suspense>}
       {uiMode === 'sketch' && sketchTemplateTarget && sketchTemplateTarget.generation === editor.sessionGeneration && sketchTemplateTarget.page === s.page && sketchTemplateTarget.documentId === s.doc.id && <Suspense fallback={null}><SketchTemplateReplacementDialog editor={editor} targetId={sketchTemplateTarget.targetId} onClose={() => setSketchTemplateTarget(null)} /></Suspense>}
       {uiMode === 'sketch' && selectionReplacement && <Suspense fallback={null}><SketchSelectionReplacementDialog editor={editor} target={selectionReplacement}
         onClose={() => setSelectionReplacement(undefined)} /></Suspense>}

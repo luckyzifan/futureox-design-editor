@@ -68,7 +68,7 @@ export function SketchToolbarNotices({ editor, locale, onOpenFonts, onOpenLibrar
           }}
         />
       )}
-      {onOpenComments && (
+      {commentCount > 0 && onOpenComments && (
         <button
           type="button"
           className="header-comments-badge"

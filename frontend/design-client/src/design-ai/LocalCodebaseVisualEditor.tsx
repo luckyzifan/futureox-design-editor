@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import { AppSelect } from '../AppSelect'
+import { ColorSwatchPicker } from '../ColorInput'
 import type { Editor } from '../engine'
 import { desktopBridge, type DesktopBridge } from '../desktop'
 import { useProfessionalDialogText } from '../professional-dialog-messages'
@@ -43,6 +45,7 @@ const EDITOR_COPY = {
     clean: '与已载入源码一致',
     tokenInvalid: '令牌值无效（不能包含 ; { } < > 或 url()）',
     tokenNotFound: '未找到匹配的源码令牌。',
+    contentTooLarge: '修改后的源码文件超过 512 KiB 大小上限，已取消本次修改。',
     color: '颜色',
     length: '尺寸',
     font: '字体',
@@ -72,6 +75,7 @@ const EDITOR_COPY = {
     clean: 'Matches loaded source',
     tokenInvalid: 'Token value is invalid (no ; { } < > or url()).',
     tokenNotFound: 'No matching source token was found.',
+    contentTooLarge: 'The edited source file exceeds the 512 KiB size limit.',
     color: 'Color',
     length: 'Size',
     font: 'Font',
@@ -115,6 +119,7 @@ export function LocalCodebaseVisualEditor({
   editor,
   desktop,
   onFilesChange,
+  onSaved,
   onNotify,
 }: {
   rootName: string
@@ -124,6 +129,7 @@ export function LocalCodebaseVisualEditor({
   editor?: Editor
   desktop?: DesktopBridge | null
   onFilesChange: (files: EditableCodeFile[]) => void
+  onSaved?: (savedFiles: readonly EditableCodeFile[]) => void
   onNotify?: (tone: 'status' | 'error', text: string) => void
 }) {
   const [selectedComponentKey, setSelectedComponentKey] = useState('')
@@ -131,6 +137,10 @@ export function LocalCodebaseVisualEditor({
   const [tokenDraft, setTokenDraft] = useState('')
   const [tokenError, setTokenError] = useState('')
   const [status, setStatus] = useState('')
+  const [savedBaselineOverrides, setSavedBaselineOverrides] = useState<ReadonlyMap<string, string>>(() => new Map())
+  useEffect(() => {
+    setSavedBaselineOverrides(new Map())
+  }, [baselineFiles, rootName])
   const { locale } = useProfessionalDialogText()
   const copy = EDITOR_COPY[locale]
   const bridge = desktop ?? desktopBridge()
@@ -170,7 +180,11 @@ export function LocalCodebaseVisualEditor({
     : files[0]
   const linkedCanvasNode = canvasNodeForLocalComponent(links, selectedComponent)
   const linkedCanvasName = linkedCanvasNode && editor ? editor.state.doc.nodes[linkedCanvasNode]?.name || linkedCanvasNode : ''
-  const baselineByPath = useMemo(() => new Map((baselineFiles ?? files).map(file => [file.path, file.content])), [baselineFiles, files])
+  const baselineByPath = useMemo(() => {
+    const map = new Map((baselineFiles ?? files).map(file => [file.path, file.content]))
+    for (const [path, content] of savedBaselineOverrides) map.set(path, content)
+    return map
+  }, [baselineFiles, files, savedBaselineOverrides])
   const dirtyFiles = files.filter(file => baselineByPath.get(file.path) !== file.content)
 
   const commitToken = (nextValue: string) => {
@@ -182,7 +196,13 @@ export function LocalCodebaseVisualEditor({
     }
     const result = applyVisualTokenEdits(files, [{ kind: 'token', tokenName: activeToken.name, value: nextValue }])
     if (!result.ok) {
-      setTokenError(result.code === 'token_not_found' ? copy.tokenNotFound : copy.tokenInvalid)
+      setTokenError(
+        result.code === 'token_not_found'
+          ? copy.tokenNotFound
+          : result.code === 'content_too_large'
+            ? copy.contentTooLarge
+            : copy.tokenInvalid,
+      )
       return
     }
     const byPath = new Map(result.files.map(file => [file.path, file]))
@@ -212,20 +232,36 @@ export function LocalCodebaseVisualEditor({
     if (!dirtyFiles.length) return
     if (hostHandle && bridge?.localCodebase) {
       try {
-        let saved = 0
+        const written: EditableCodeFile[] = []
         for (const file of dirtyFiles) {
           if (!file.fileId) continue
           const result = await bridge.localCodebase.write({ handle: hostHandle, fileId: file.fileId, content: file.content })
           if (result.status !== 'ok') {
+            if (written.length > 0) {
+              setSavedBaselineOverrides(prev => {
+                const next = new Map(prev)
+                for (const item of written) next.set(item.path, item.content)
+                return next
+              })
+              onSaved?.(written)
+            }
             const message = result.status === 'error' ? result.message : 'cancelled'
             setStatus(copy.saveFailed + message)
             onNotify?.('error', message)
             return
           }
-          saved += 1
+          written.push(file)
         }
-        setStatus(copy.saved(saved))
-        onNotify?.('status', copy.saved(saved))
+        if (written.length > 0) {
+          setSavedBaselineOverrides(prev => {
+            const next = new Map(prev)
+            for (const item of written) next.set(item.path, item.content)
+            return next
+          })
+          onSaved?.(written)
+        }
+        setStatus(copy.saved(written.length))
+        onNotify?.('status', copy.saved(written.length))
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
         setStatus(copy.saveFailed + message)
@@ -302,34 +338,35 @@ export function LocalCodebaseVisualEditor({
             <div className="local-codebase-token-editor">
               <label>
                 <span>{activeToken.name}</span>
-                <select
-                  aria-label={copy.tokens}
+                <AppSelect<string>
+                  ariaLabel={copy.tokens}
+                  triggerTestId="local-codebase-token-select"
+                  menuTestId="local-codebase-token-menu"
                   value={activeToken.name}
-                  onChange={event => {
-                    const next = manifest.tokens.find(token => token.name === event.target.value)
+                  options={[
+                    ...palette.colors.map(token => ({ value: token.name, label: token.name, group: copy.color })),
+                    ...palette.lengths.map(token => ({ value: token.name, label: token.name, group: copy.length })),
+                    ...palette.fonts.map(token => ({ value: token.name, label: token.name, group: copy.font })),
+                    ...palette.other.map(token => ({ value: token.name, label: token.name, group: copy.other })),
+                  ]}
+                  onChange={nextName => {
+                    const next = manifest.tokens.find(token => token.name === nextName)
                     if (next) {
                       setSelectedToken(next.name)
                       setTokenDraft(next.value)
                       setTokenError('')
                     }
                   }}
-                >
-                  {[['color', palette.colors], ['length', palette.lengths], ['font', palette.fonts], ['other', palette.other]].map(([kind, tokens]) => (
-                    (tokens as typeof manifest.tokens).length > 0 && (
-                      <optgroup key={String(kind)} label={copy[kind as 'color' | 'length' | 'font' | 'other']}>
-                        {(tokens as typeof manifest.tokens).map(token => <option key={token.name} value={token.name}>{token.name}</option>)}
-                      </optgroup>
-                    )
-                  ))}
-                </select>
+                />
               </label>
               <div className="local-codebase-token-value">
                 {activeToken.kind === 'color' && /^#[0-9a-fA-F]{6}$/.test(tokenDraft) && (
-                  <input
-                    type="color"
-                    aria-label={`${activeToken.name} ${copy.color}`}
+                  <ColorSwatchPicker
+                    label={`${activeToken.name} ${copy.color}`}
+                    testId="local-codebase-token-color"
                     value={tokenDraft}
-                    onChange={event => commitToken(event.target.value)}
+                    commitPending={false}
+                    onChange={commitToken}
                   />
                 )}
                 <input
