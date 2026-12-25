@@ -78,6 +78,194 @@ pub(crate) fn serialized_document_size(document: &Document) -> Result<usize, Edi
     count_json_bytes(document, crate::capacity::document_byte_limit())
         .map_err(|e| error("document_budget", e.to_string()))
 }
+/// Compile-time exhaustive check that two nodes differ ONLY in `transform`.
+/// Because `Node` is destructured without `..`, adding any field to `Node`
+/// forces updating this predicate so byte-delta accounting can never drift.
+fn only_transform_changed(old: &Node, new: &Node) -> bool {
+    let Node {
+        sketch_data,
+        spatial,
+        repeat,
+        repeat_origin: _,
+        projected_inset_stroke: _,
+        paint_projection: _,
+        vector_brush,
+        dynamic_stroke,
+        guides,
+        text_path,
+        path_offset,
+        connector,
+        board,
+        layout_grid,
+        layout_grids,
+        prototype_overflow,
+        fixed_to_viewport,
+        sticky_scroll,
+        export_settings,
+        arc,
+        corner_radius,
+        constrain_proportions,
+        target_aspect_ratio,
+        graphic,
+        sketch_template,
+        sketch_fade,
+        derived_path: _,
+        motion_sample: _,
+        derived_text_paint: _,
+        boolean_operation,
+        bindings,
+        variable_modes,
+        style_refs,
+        sketch_layer_style_overridden,
+        sketch_text_style_overridden,
+        mask_type,
+        mask_chain,
+        id,
+        kind,
+        name,
+        transform: _,
+        width,
+        height,
+        children,
+        visible,
+        locked,
+        opacity,
+        blend,
+        fills,
+        strokes,
+        stroke_weights,
+        effects,
+        radii,
+        corner_style,
+        corner_styles,
+        auto_corners,
+        smoothing,
+        clip,
+        mask,
+        points,
+        inner_radius,
+        network,
+        vector_geometry,
+        text,
+        font_size,
+        text_style,
+        text_runs,
+        layout,
+        sizing,
+        constraints,
+        component,
+        component_set,
+        component_set_properties,
+        component_key,
+        instance,
+        instance_origin,
+        code_layer,
+        dev_status,
+    } = old;
+    id == &new.id
+        && kind == &new.kind
+        && name == &new.name
+        && width.to_bits() == new.width.to_bits()
+        && height.to_bits() == new.height.to_bits()
+        && visible == &new.visible
+        && locked == &new.locked
+        && opacity.to_bits() == new.opacity.to_bits()
+        && blend == &new.blend
+        && clip == &new.clip
+        && mask == &new.mask
+        && points == &new.points
+        && inner_radius.to_bits() == new.inner_radius.to_bits()
+        && path_offset.to_bits() == new.path_offset.to_bits()
+        && corner_radius.to_bits() == new.corner_radius.to_bits()
+        && smoothing.to_bits() == new.smoothing.to_bits()
+        && radii
+            .iter()
+            .zip(new.radii.iter())
+            .all(|(a, b)| a.to_bits() == b.to_bits())
+        && font_size.to_bits() == new.font_size.to_bits()
+        && constrain_proportions == &new.constrain_proportions
+        && graphic == &new.graphic
+        && sketch_template == &new.sketch_template
+        && auto_corners == &new.auto_corners
+        && component_set == &new.component_set
+        && sketch_layer_style_overridden == &new.sketch_layer_style_overridden
+        && sketch_text_style_overridden == &new.sketch_text_style_overridden
+        && children == &new.children
+        && text == &new.text
+        && fills == &new.fills
+        && strokes == &new.strokes
+        && effects == &new.effects
+        && network == &new.network
+        && vector_geometry == &new.vector_geometry
+        && stroke_weights == &new.stroke_weights
+        && corner_style == &new.corner_style
+        && corner_styles == &new.corner_styles
+        && text_style == &new.text_style
+        && text_runs == &new.text_runs
+        && layout == &new.layout
+        && sizing == &new.sizing
+        && constraints == &new.constraints
+        && component == &new.component
+        && component_set_properties == &new.component_set_properties
+        && component_key == &new.component_key
+        && instance == &new.instance
+        && instance_origin == &new.instance_origin
+        && code_layer == &new.code_layer
+        && dev_status == &new.dev_status
+        && sketch_data == &new.sketch_data
+        && spatial == &new.spatial
+        && repeat == &new.repeat
+        && vector_brush == &new.vector_brush
+        && dynamic_stroke == &new.dynamic_stroke
+        && guides == &new.guides
+        && text_path == &new.text_path
+        && connector == &new.connector
+        && board == &new.board
+        && layout_grid == &new.layout_grid
+        && layout_grids == &new.layout_grids
+        && prototype_overflow == &new.prototype_overflow
+        && fixed_to_viewport == &new.fixed_to_viewport
+        && sticky_scroll == &new.sticky_scroll
+        && export_settings == &new.export_settings
+        && arc == &new.arc
+        && target_aspect_ratio == &new.target_aspect_ratio
+        && sketch_fade == &new.sketch_fade
+        && boolean_operation == &new.boolean_operation
+        && bindings == &new.bindings
+        && variable_modes == &new.variable_modes
+        && style_refs == &new.style_refs
+        && mask_type == &new.mask_type
+        && mask_chain == &new.mask_chain
+}
+
+/// Exact serialized byte delta when only `transform` changed, avoiding full
+/// `serde_json::to_writer` traversal of heavy vector/image payloads.
+fn exact_transform_size_delta(old: &Node, new: &Node) -> Result<Option<isize>, serde_json::Error> {
+    if !only_transform_changed(old, new) {
+        return Ok(None);
+    }
+    let old_bytes = crate::scene::wire_defaults::transform_bytes(&old.transform)?;
+    let new_bytes = crate::scene::wire_defaults::transform_bytes(&new.transform)?;
+    Ok(Some(new_bytes as isize - old_bytes as isize))
+}
+
+/// Exact JSON serialized byte length of a `DocumentPatch` with empty `fields`
+/// (`{"nodes":{...},"fields":{}}`), given the exact byte length of each node value.
+fn exact_local_patch_bytes(entries: &[(&str, usize)]) -> Result<usize, serde_json::Error> {
+    // `{"nodes":{` (10) + `},"fields":{}}` (14) = 24 fixed bytes.
+    let mut total = 24usize;
+    for (idx, &(id, node_bytes)) in entries.iter().enumerate() {
+        if idx > 0 {
+            total = total.saturating_add(1); // ','
+        }
+        total = total
+            .saturating_add(serialized_size(&id)?)
+            .saturating_add(1) // ':'
+            .saturating_add(node_bytes);
+    }
+    Ok(total)
+}
+
 /// Exact wire size without allocating a discarded JSON byte buffer.
 pub(crate) fn serialized_size(value: &impl Serialize) -> Result<usize, serde_json::Error> {
     count_json_bytes(value, usize::MAX)
@@ -213,14 +401,24 @@ impl DocumentPatch {
         let mut stable_images = true;
         for (id, node) in &self.nodes {
             let node = node.as_ref().unwrap();
-            let old = serialized_size(&before.nodes[id])
-                .map_err(|e| error("serialization", e.to_string()))?;
-            let next = serialized_size(node).map_err(|e| error("serialization", e.to_string()))?;
-            bytes = bytes
-                .checked_sub(old)
-                .and_then(|size| size.checked_add(next))
-                .ok_or_else(|| error("document_budget", "Invalid incremental document size"))?;
-            stable_images &= images(&before.nodes[id]).eq(images(node));
+            let before_node = &before.nodes[id];
+            if let Some(delta) = exact_transform_size_delta(before_node, node)
+                .map_err(|e| error("serialization", e.to_string()))?
+            {
+                bytes = bytes
+                    .checked_add_signed(delta)
+                    .ok_or_else(|| error("document_budget", "Invalid incremental document size"))?;
+            } else {
+                let old = serialized_size(before_node)
+                    .map_err(|e| error("serialization", e.to_string()))?;
+                let next =
+                    serialized_size(node).map_err(|e| error("serialization", e.to_string()))?;
+                bytes = bytes
+                    .checked_sub(old)
+                    .and_then(|size| size.checked_add(next))
+                    .ok_or_else(|| error("document_budget", "Invalid incremental document size"))?;
+                stable_images &= images(before_node).eq(images(node));
+            }
         }
         // Only an actual image change needs a pass over the old owners. Read
         // them immutably; normalizing a replacement must not detach siblings.
@@ -624,6 +822,10 @@ pub struct DocumentEditor {
     transaction: Option<(Document, usize)>,
     retained_bytes: usize,
     document_bytes: usize,
+    /// Per-node exact serialized byte cache for the active `document` snapshot.
+    /// Avoids re-serializing multi-MB image/vector nodes during continuous
+    /// transform drags; cleared whenever `document` changes outside `publish_local`.
+    node_size_cache: std::collections::HashMap<String, usize>,
 }
 impl DocumentEditor {
     pub fn new(mut document: Document) -> Result<Self, EditError> {
@@ -643,6 +845,7 @@ impl DocumentEditor {
             redo: vec![],
             transaction: None,
             retained_bytes: 0,
+            node_size_cache: std::collections::HashMap::new(),
         })
     }
     pub fn document(&self) -> &Document {
@@ -745,19 +948,37 @@ impl DocumentEditor {
             fields: Default::default(),
         };
         let mut size = self.document_bytes;
+        let mut forward_sizes: Vec<(&str, usize)> = Vec::with_capacity(forward.nodes.len());
+        let mut inverse_sizes: Vec<(&str, usize)> = Vec::with_capacity(forward.nodes.len());
         for (id, n) in &forward.nodes {
-            let old = serialized_size(&self.document.nodes[id])
-                .map_err(|e| error("serialization", e.to_string()))?;
-            let new = serialized_size(n.as_ref().unwrap())
-                .map_err(|e| error("serialization", e.to_string()))?;
+            let old_node = &self.document.nodes[id];
+            let new_node = n.as_ref().unwrap();
+            let old = match self.node_size_cache.get(id).copied() {
+                Some(cached) => cached,
+                None => {
+                    serialized_size(old_node).map_err(|e| error("serialization", e.to_string()))?
+                }
+            };
+            let new = if let Some(delta) = exact_transform_size_delta(old_node, new_node)
+                .map_err(|e| error("serialization", e.to_string()))?
+            {
+                old.checked_add_signed(delta)
+                    .ok_or_else(|| error("document_budget", "Invalid incremental document size"))?
+            } else {
+                serialized_size(new_node).map_err(|e| error("serialization", e.to_string()))?
+            };
             size = size
                 .checked_sub(old)
                 .and_then(|s| s.checked_add(new))
                 .ok_or_else(|| error("document_budget", "Invalid incremental document size"))?;
+            inverse_sizes.push((id.as_str(), old));
+            forward_sizes.push((id.as_str(), new));
         }
         crate::capacity::check_document_bytes(size).map_err(|e| error("document_budget", e))?;
-        let bytes = serialized_size(&forward).map_err(|e| error("serialization", e.to_string()))?
-            + serialized_size(&inverse).map_err(|e| error("serialization", e.to_string()))?;
+        let bytes = exact_local_patch_bytes(&forward_sizes)
+            .map_err(|e| error("serialization", e.to_string()))?
+            + exact_local_patch_bytes(&inverse_sizes)
+                .map_err(|e| error("serialization", e.to_string()))?;
         if bytes > crate::capacity::expanded_value_limit() {
             return Err(error("history_budget", "Edit exceeds undo budget"));
         }
@@ -773,6 +994,12 @@ impl DocumentEditor {
             .map_err(|e| error("invalid_document", e))?;
         candidate.nodes.share();
         self.document = candidate;
+        for (id, new_len) in forward_sizes {
+            if self.node_size_cache.len() >= 1024 && !self.node_size_cache.contains_key(id) {
+                self.node_size_cache.clear();
+            }
+            self.node_size_cache.insert(id.to_owned(), new_len);
+        }
         self.retained_bytes -= self.redo.iter().map(|e| e.bytes).sum::<usize>();
         self.redo.clear();
         while self.undo.len() >= 80
@@ -821,6 +1048,7 @@ impl DocumentEditor {
         });
         self.retained_bytes += bytes;
         candidate.nodes.share();
+        self.node_size_cache.clear();
         self.document_bytes = candidate_bytes;
         self.document = candidate;
         self.revision += 1;
@@ -841,6 +1069,7 @@ impl DocumentEditor {
         let patch = entry.inverse.clone();
         let entry = self.undo.pop().expect("checked undo entry");
         self.redo.push(entry);
+        self.node_size_cache.clear();
         self.document_bytes = next_bytes;
         self.document = next;
         self.revision += 1;
@@ -861,6 +1090,7 @@ impl DocumentEditor {
         let patch = entry.forward.clone();
         let entry = self.redo.pop().expect("checked redo entry");
         self.undo.push(entry);
+        self.node_size_cache.clear();
         self.document_bytes = next_bytes;
         self.document = next;
         self.revision += 1;
@@ -881,6 +1111,7 @@ impl DocumentEditor {
             .ok_or_else(|| error("no_transaction", "Begin a transaction first"))?;
         let (next, next_bytes) = Self::apply_shared(base, *base_bytes, &patch)?;
         let changes = DocumentPatch::between(&self.document, &next)?;
+        self.node_size_cache.clear();
         self.document_bytes = next_bytes;
         self.document = next;
         Ok(self.result(changes))
@@ -890,6 +1121,7 @@ impl DocumentEditor {
             return Ok(self.result(DocumentPatch::default()));
         };
         let patch = DocumentPatch::between(&self.document, &base)?;
+        self.node_size_cache.clear();
         self.document_bytes = base_bytes;
         self.document = base;
         Ok(self.result(patch))
@@ -1041,6 +1273,105 @@ mod applied_document_size_tests {
         );
         editor.redo().unwrap();
         assert_eq!(editor.document(), &next);
+        assert_eq!(
+            editor.document_bytes,
+            serde_json::to_vec(editor.document()).unwrap().len()
+        );
+    }
+
+    #[test]
+    fn transform_delta_and_local_patch_bytes_match_exact_json_wire_size() {
+        let doc: Document = serde_json::from_value(json!({
+            "schemaVersion": 38,
+            "id": "transform-delta-test",
+            "name": "Transform Delta",
+            "pages": [{"id": "p", "name": "p", "background": "#ffffff", "children": ["n1", "n\"2\\中文"]}],
+            "nodes": {
+                "n1": {
+                    "id": "n1",
+                    "kind": "rectangle",
+                    "width": 120.0,
+                    "height": 80.0,
+                    "fills": [{"kind": "solid", "color": "#224466"}]
+                },
+                "n\"2\\中文": {
+                    "id": "n\"2\\中文",
+                    "kind": "rectangle",
+                    "width": 64.0,
+                    "height": 64.0,
+                    "transform": [1.0, 0.0, 0.0, 1.0, 12.5, -3.25],
+                    "fills": [{"kind": "solid", "color": "#cc3300"}]
+                }
+            }
+        }))
+        .unwrap();
+        let mut editor = DocumentEditor::new(doc).unwrap();
+        let steps = [
+            (
+                [1.0, 0.0, 0.0, 1.0, 100.25, -40.5],
+                [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            ),
+            (
+                [
+                    0.70710678,
+                    0.70710678,
+                    -0.70710678,
+                    0.70710678,
+                    12345.125,
+                    -0.0,
+                ],
+                [1.0, 0.0, 0.0, 1.0, 50.0, 75.0],
+            ),
+            (
+                [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0, 1.0, 12.5, -3.25],
+            ),
+        ];
+        for (idx, (t1, t2)) in steps.into_iter().enumerate() {
+            let mut n1 = editor.document().nodes["n1"].clone();
+            n1.transform.0 = t1;
+            let mut n2 = editor.document().nodes["n\"2\\中文"].clone();
+            n2.transform.0 = t2;
+            let patch = DocumentPatch {
+                nodes: BTreeMap::from([
+                    ("n1".to_owned(), Some(n1)),
+                    ("n\"2\\中文".to_owned(), Some(n2)),
+                ]),
+                fields: BTreeMap::new(),
+            };
+            let res = editor.apply(idx as u64, patch).unwrap();
+            assert_eq!(
+                editor.document_bytes,
+                serde_json::to_vec(editor.document()).unwrap().len(),
+                "step {idx}: incremental document byte accounting must be exact"
+            );
+            let entry = editor.undo.last().unwrap();
+            let exact_entry_bytes = serde_json::to_vec(&entry.forward).unwrap().len()
+                + serde_json::to_vec(&entry.inverse).unwrap().len();
+            assert_eq!(
+                entry.bytes, exact_entry_bytes,
+                "step {idx}: analytical local patch byte accounting must match exact JSON"
+            );
+            assert_eq!(res.revision, idx as u64 + 1);
+        }
+        // Non-transform property edit + undo/redo must keep exact cache coherence.
+        let mut n1 = editor.document().nodes["n1"].clone();
+        n1.opacity = 0.5;
+        editor
+            .apply(
+                editor.revision(),
+                DocumentPatch {
+                    nodes: BTreeMap::from([("n1".to_owned(), Some(n1))]),
+                    fields: BTreeMap::new(),
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            editor.document_bytes,
+            serde_json::to_vec(editor.document()).unwrap().len()
+        );
+        editor.undo().unwrap();
+        assert!(editor.node_size_cache.is_empty());
         assert_eq!(
             editor.document_bytes,
             serde_json::to_vec(editor.document()).unwrap().len()

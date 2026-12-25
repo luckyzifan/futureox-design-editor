@@ -24,6 +24,7 @@ mod linear_shadow;
 mod painter;
 #[cfg(not(target_arch = "wasm32"))]
 mod source_bands;
+mod spatial_index;
 mod text_quantization;
 
 /// Device-pixel camera scale for 2%–25600% navigation, including DPR.
@@ -947,11 +948,10 @@ pub struct Engine {
     /// Translation-free straight polylines shared by every camera at one zoom.
     pub(crate) line_basis: crate::pose_geometry::LineBasisCache,
     pub(crate) world_support: Option<crate::world_support::Cache>,
-    // Private render-only projection context, never deserialized from a file
-    // or request and never installed into an authored/editable engine.
+    pub(crate) spatial_index: Option<spatial_index::EngineSpatialIndex>,
+    // Private render-only projection context, never deserialized or editable.
     pub(crate) source_compile_context: Option<crate::gpu::SourceCompileContext>,
-    // Move, never duplicate, the prior camera until the new derived document
-    // is known. Only identical topology/configuration can retain its clean nodes.
+    // Move, never duplicate, the prior camera until the derived doc is known.
     pending_camera: Option<(
         SharedDocument,
         Option<crate::gpu::CameraPrepare>,
@@ -959,33 +959,25 @@ pub struct Engine {
         Option<crate::dirty_region::PageSupportCache>,
         bool,
     )>,
-    // Layout dependency proof does not require a warm camera. The old source
-    // must already equal its resolved document; otherwise retain full resolve.
+    // Layout dependency proof requires source == resolved; else full resolve.
     pending_layout: Option<SharedDocument>,
     pub(crate) camera_residency: crate::gpu::CameraResidency,
     pub(crate) frame_scene: crate::gpu::FrameSceneContext,
     pub(crate) page_support: Option<crate::dirty_region::PageSupportCache>,
     pub(crate) render_index: Option<Arc<crate::render_index::RenderIndex>>,
-    /// Sketch-parity tiled renderer state (tile residency, instructions,
-    /// caches, telemetry). Lazily created so export-only engines pay nothing.
+    /// Lazy Sketch-parity tiled renderer state.
     tiled: Option<crate::tiled_renderer::TiledRenderer>,
-    /// Recent exact analytic viewports. A repeat or a reversal copies them
-    /// while the shared byte budget admits the frame.
+    /// Recent exact analytic viewports reused within the shared byte budget.
     exact_viewports: Vec<ExactViewport>,
     pan_tiles: Vec<PanTile>,
-    /// Last off-bucket analytic camera that missed the exact viewport cache.
-    /// A second consecutive miss for the same key admits the frame; changing
-    /// cameras never copies a whole frame into the cache.
+    /// Last off-bucket analytic camera miss (admitted on consecutive repeat).
     settled_off_bucket_exact: Option<ExactViewportKey>,
-    /// Decoded image placements reused when a later pan keeps the same
-    /// source-coordinate bits. Not a GPU budget and not a second decode.
+    /// Decoded image placements reused when a pan preserves source coordinates.
     image_planes: crate::image_plane::ImagePlaneCache,
     analytic_backdrop_page: Option<(u64, String, bool)>,
     /// Cached per-revision scene effect facts (see `SceneFeatures`).
     scene_features: Option<(u64, SceneFeatures)>,
-    /// Page halo is translation-independent: effect support depends on the
-    /// camera's linear scale, rotation and node geometry, never its origin.
-    /// Tile batches at one zoom share this proof across every tile.
+    /// Translation-independent page halo proof shared across tiles at one zoom.
     page_halo_cache: Option<(u64, String, u64, bool, Arc<PageHalo>)>,
     /// Cached per-revision root cull classification for the unplanned path.
     plain_root_cache: Option<(
@@ -993,14 +985,10 @@ pub struct Engine {
         String,
         std::sync::Arc<Vec<Option<crate::display_cull::PlainBox>>>,
     )>,
-    /// Reused analytic pixels in front of one rigid pose. Workers clone the
-    /// entries. Settled cuts are shared so a later tile can restore pixels
-    /// captured while the previous frame was painted.
+    /// Reused analytic pixels in front of one rigid pose; settled cuts shared.
     pose_prefix: Option<PosePrefix>,
     settled_cuts: Arc<Mutex<SettledCuts>>,
-    /// Export-only. Layer-blur 2×2s whose byte average is a false half.
-    /// Cleared at the start of every surface render and consumed by the
-    /// figma tile resolver. Not a document or stats field.
+    /// Export-only layer-blur 2×2 false-half fixes, cleared per render.
     false_half_fixes: Vec<crate::fidelity::FalseHalfFix>,
 }
 impl Default for Engine {
@@ -1053,6 +1041,7 @@ impl Engine {
             pending_cpu_geometry: None,
             line_basis: crate::pose_geometry::LineBasisCache::default(),
             world_support: None,
+            spatial_index: None,
             source_compile_context: None,
             pending_camera: None,
             pending_layout: None,
@@ -1095,6 +1084,7 @@ impl Engine {
         self.line_basis.clear();
         self.camera_residency.clear();
         self.world_support = None;
+        self.spatial_index = None;
         self.page_support = None;
         self.source_compile_context = None;
         Ok(())
@@ -1121,6 +1111,7 @@ impl Engine {
         self.line_basis.clear();
         self.camera_residency.clear();
         self.world_support = None;
+        self.spatial_index = None;
         self.page_support = None;
         self.source_compile_context = None;
         self.invalidate_frame_scene_request();
@@ -1288,6 +1279,7 @@ impl Engine {
         self.cpu_geometry.clear();
         self.line_basis.clear();
         self.world_support = None;
+        self.spatial_index = None;
         self.page_support = None;
         self.camera_residency.clear();
         self.source_compile_context = None;
@@ -1337,6 +1329,7 @@ impl Engine {
         self.pending_cpu_geometry = None;
         self.line_basis.clear();
         self.world_support = None;
+        self.spatial_index = None;
         self.camera_residency.clear();
         self.paths.clear();
         self.local_strokes = Default::default();
@@ -2857,10 +2850,8 @@ impl Engine {
                     .map_err(|e| e.to_string())?;
         }
         crate::capacity::check_document_bytes(bytes)?;
-        // Pointer-up can repeat the exact last accepted pose. Keep all
-        // validation/admission above, but do not detach snapshots, advance
-        // geometry lineage or invalidate exact programs for an unchanged
-        // authored AND resolved transform. Signed zero remains significant.
+        // Pointer-up can repeat the exact last accepted pose; keep admission above
+        // without detaching snapshots or advancing lineage. Signed zero stays significant.
         let same = |a: &Transform, b: &Transform| {
             a.0.iter().zip(b.0).all(|(a, b)| a.to_bits() == b.to_bits())
         };
@@ -2904,40 +2895,45 @@ impl Engine {
         // All fallible checks have completed. Release the Weak receipt before
         // mutating so a sole owner need not detach only because of this cache.
         self.retained_source_size = None;
-        // A complete native source may have been loaded without an editing
-        // size receipt. Its first admitted pose now establishes one.
+        // Capture pre-pose deltas for O(1) persistent TLAS cluster refitting.
+        let spatial_deltas: Vec<(String, [f64; 2])> = if self.spatial_index.is_some() && !affine {
+            transforms
+                .keys()
+                .filter_map(|id| {
+                    let prev = self.doc.as_ref()?.nodes.get(id)?.transform.0;
+                    let next = resolved_transforms[id].0;
+                    Some((id.clone(), [next[4] - prev[4], next[5] - prev[5]]))
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         let source = self.source_doc.as_mut().unwrap();
         source.nodes.share();
         for (id, transform) in &transforms {
             let resolved = resolved_transforms[id];
-            source.nodes.get_mut(id).unwrap().transform = *transform;
-            self.doc
-                .as_mut()
-                .unwrap()
-                .nodes
-                .get_mut(id)
-                .unwrap()
-                .transform = resolved;
-            if let Some(node) = self
-                .text_base
-                .as_mut()
-                .and_then(|doc| doc.nodes.get_mut(id))
-            {
-                node.transform = resolved;
+            source.nodes.set_transform(id, *transform);
+            self.doc.as_mut().unwrap().nodes.set_transform(id, resolved);
+            if let Some(tb) = self.text_base.as_mut() {
+                tb.nodes.set_transform(id, resolved);
             }
         }
         self.source_doc_bytes = Some(bytes);
         let previous_revision = self.geo_revision;
         self.geo_revision += 1;
+        spatial_index::update_after_pose(
+            &mut self.spatial_index,
+            previous_revision,
+            self.geo_revision,
+            &spatial_deltas,
+            affine,
+        );
         self.interaction_transform_revision = Some((
             previous_revision,
             self.geo_revision,
             transforms.keys().cloned().collect(),
         ));
-        // The pose proof preserves effect topology and page predicates.
-        // Affine poses still invalidate camera metadata below: the sparse
-        // margin walk will compose the new resolved matrices in tree order.
-        // Shared world bounds must remain immutable for the old snapshot.
+        // Pose proof preserves effect topology/predicates; keep shared world bounds immutable.
         if self.source_compile_context.is_none()
             && let Some(cache) = &mut self.world_support
             && cache.revision == previous_revision
@@ -3767,6 +3763,7 @@ impl Engine {
         self.camera_prepare = None;
         self.camera_residency.clear();
         self.world_support = None;
+        self.spatial_index = None;
         self.page_support = None;
         self.source_compile_context = None;
         self.pose_prefix = None;
@@ -7533,6 +7530,7 @@ impl Engine {
             pending_cpu_geometry: None,
             line_basis: crate::pose_geometry::LineBasisCache::default(),
             world_support: None,
+            spatial_index: None,
             source_compile_context: None,
             pending_camera: None,
             pending_layout: self.pending_layout.clone(),
