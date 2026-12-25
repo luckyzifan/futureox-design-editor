@@ -6940,41 +6940,20 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
             selection={state.selection} sketchWire={!!state.sketchWire}
             onWireLinked={(sourceId, eventIndex, actionIndex) => setSelectedLinkId(`${sourceId}:${eventIndex}:${actionIndex}`)} />
         </>)}
-      {selectionFeedback.message && !renderPaused && <div role="status" data-testid="canvas-selection-reason"
-        style={{
-          position: 'absolute',
-          left: state.rulers ? 28 : 12,
-          top: (uiMode === 'sketch' ? sketchToolbarBottom(interfaceScale, sketchStatusOffset(host.current)) + 4 : 12) + (state.rulers ? SKETCH_RULER_SIZE : 0),
-          zIndex: 14,
-          pointerEvents: 'none',
-          padding: '5px 8px',
-          borderRadius: 4,
-          background: 'var(--workspace-panel, #ffffffeb)',
-          color: 'var(--workspace-muted, #616675)',
-          border: '1px solid var(--workspace-border, rgba(0, 0, 0, 0.08))',
-          fontSize: 11,
-        }}>
-        {presentChrome(selectionFeedback.message, locale)}
-      </div>}
-      <div className="canvas-caption">
-        <span className="status-dot" />
-        {chromeCopy.freeCanvas}<span>{chromeCopy.freeCanvasHint}</span>
-      </div>
+      {selectionFeedback.message && !renderPaused && <div role="status" data-testid="canvas-selection-reason" style={{
+        position: 'absolute', left: state.rulers ? 28 : 12,
+        top: (uiMode === 'sketch' ? sketchToolbarBottom(interfaceScale, sketchStatusOffset(host.current)) + 4 : 12) + (state.rulers ? SKETCH_RULER_SIZE : 0),
+        zIndex: 14, pointerEvents: 'none', padding: '5px 8px', borderRadius: 4, fontSize: 11,
+        background: 'var(--workspace-panel, #ffffffeb)', color: 'var(--workspace-muted, #616675)', border: '1px solid var(--workspace-border, rgba(0, 0, 0, 0.08))',
+      }}>{presentChrome(selectionFeedback.message, locale)}</div>}
+      <div className="canvas-caption"><span className="status-dot" />{chromeCopy.freeCanvas}<span>{chromeCopy.freeCanvasHint}</span></div>
       {vectorBarNode && !pen && !vectorToolbarDocked && (
         <VectorEditBar mode={uiMode} editor={editor} node={vectorBarNode} tool={state.tool} locale={locale} />
       )}
       {pen && (
         <div className="pen-hint" data-testid="pen-hint" data-pen-closed={pen.closed ? 'true' : 'false'}>
           {pen.closed ? chromeCopy.penClosedHint : chromeCopy.penHint}
-          <button
-            type="button"
-            data-testid="pen-done"
-            onClick={(e) => {
-              e.stopPropagation()
-              finishPen()
-            }}
-            onPointerDown={(e) => e.stopPropagation()}
-          >
+          <button type="button" data-testid="pen-done" onClick={(e) => { e.stopPropagation(); finishPen() }} onPointerDown={(e) => e.stopPropagation()}>
             {chromeCopy.penDone}
           </button>
         </div>

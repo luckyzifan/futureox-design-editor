@@ -11,11 +11,9 @@ const HOTSPOT_STRIPPED_BINDING_KEYS = new Set([
   'text',
   'fontSize',
   'cornerRadius',
-  TEXT_PATH_SOURCE_BINDING,
   'sketchOverlay',
   'sketchSourceBitmap',
   'sketchModernLayout',
-  sketchOrdinaryGroupBinding,
 ])
 
 const HOTSPOT_STRIPPED_BINDING_PREFIXES = [
@@ -34,7 +32,9 @@ const HOTSPOT_STRIPPED_BINDING_PREFIXES = [
 ] as const
 
 function isInvalidHotspotBinding(key: string): boolean {
-  return HOTSPOT_STRIPPED_BINDING_KEYS.has(key) ||
+  return key === TEXT_PATH_SOURCE_BINDING ||
+    key === sketchOrdinaryGroupBinding ||
+    HOTSPOT_STRIPPED_BINDING_KEYS.has(key) ||
     HOTSPOT_STRIPPED_BINDING_PREFIXES.some(prefix => key.startsWith(prefix))
 }
 
