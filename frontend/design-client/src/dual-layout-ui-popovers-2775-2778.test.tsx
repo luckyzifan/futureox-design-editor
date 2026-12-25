@@ -952,13 +952,20 @@ describe('#2777 Click Popovers 1:1 Parity & Zero Native <input type="color">', (
     await act(async () => backdrop.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })))
     expect(onCloseTools).toHaveBeenCalledOnce()
 
-    // 11. SketchSharedStyleEditor font family is an editable <select>; SketchComponentsView color form has ColorSwatchPicker.
+    // 11. SketchSharedStyleEditor uses an editable in-app font listbox; SketchComponentsView color form has ColorSwatchPicker.
     await renderNode(
       <PendingEditContext.Provider value={editor}>
         <SketchSharedStyleEditor doc={editor.state.doc} id={textStyleId} editor={editor} en disabled={false} />
       </PendingEditContext.Provider>,
     )
-    expect(mount.querySelector('select[aria-label="Font"]')).not.toBeNull()
+    const styleFont = mount.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="Font"]')
+    expect(styleFont).not.toBeNull()
+    expect(mount.querySelector('select[aria-label="Font"]')).toBeNull()
+    await act(async () => styleFont?.click())
+    const styleFontMenu = document.querySelector('[role="listbox"][aria-label="Font"]')
+    expect(styleFontMenu?.querySelectorAll('[role="option"]').length).toBeGreaterThan(0)
+    await act(async () => document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })))
+    expect(document.querySelector('[role="listbox"][aria-label="Font"]')).toBeNull()
 
     await renderNode(
       <PendingEditContext.Provider value={editor}>
