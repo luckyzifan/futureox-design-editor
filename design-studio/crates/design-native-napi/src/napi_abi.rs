@@ -53,6 +53,13 @@ unsafe extern "C" {
         bufsize: usize,
         result: *mut usize,
     ) -> NapiStatus;
+    fn napi_is_arraybuffer(env: NapiEnv, value: NapiValue, result: *mut bool) -> NapiStatus;
+    fn napi_get_arraybuffer_info(
+        env: NapiEnv,
+        value: NapiValue,
+        data: *mut *mut c_void,
+        byte_length: *mut usize,
+    ) -> NapiStatus;
     fn napi_get_value_uint32(env: NapiEnv, value: NapiValue, result: *mut u32) -> NapiStatus;
     fn napi_create_string_utf8(
         env: NapiEnv,
@@ -103,6 +110,9 @@ mod win_napi {
         ) -> NapiStatus,
         pub get_value_string_utf8:
             unsafe extern "C" fn(NapiEnv, NapiValue, *mut c_char, usize, *mut usize) -> NapiStatus,
+        pub is_arraybuffer: unsafe extern "C" fn(NapiEnv, NapiValue, *mut bool) -> NapiStatus,
+        pub get_arraybuffer_info:
+            unsafe extern "C" fn(NapiEnv, NapiValue, *mut *mut c_void, *mut usize) -> NapiStatus,
         pub get_value_uint32: unsafe extern "C" fn(NapiEnv, NapiValue, *mut u32) -> NapiStatus,
         pub create_string_utf8:
             unsafe extern "C" fn(NapiEnv, *const c_char, usize, *mut NapiValue) -> NapiStatus,
@@ -144,6 +154,8 @@ mod win_napi {
                     set_named_property: sym(host, b"napi_set_named_property\0")?,
                     get_cb_info: sym(host, b"napi_get_cb_info\0")?,
                     get_value_string_utf8: sym(host, b"napi_get_value_string_utf8\0")?,
+                    is_arraybuffer: sym(host, b"napi_is_arraybuffer\0")?,
+                    get_arraybuffer_info: sym(host, b"napi_get_arraybuffer_info\0")?,
                     get_value_uint32: sym(host, b"napi_get_value_uint32\0")?,
                     create_string_utf8: sym(host, b"napi_create_string_utf8\0")?,
                     create_uint32: sym(host, b"napi_create_uint32\0")?,
@@ -260,6 +272,51 @@ pub unsafe fn read_u32(env: NapiEnv, value: NapiValue) -> Option<u32> {
         }
     };
     (status == NAPI_OK).then_some(out)
+}
+
+/// Borrow a regular (not shared) ArrayBuffer only for this synchronous
+/// callback. The caller must not re-enter JS or retain the view; check the
+/// host byte budget before constructing a Rust slice.
+pub unsafe fn with_arraybuffer<T>(
+    env: NapiEnv,
+    value: NapiValue,
+    limit: usize,
+    f: impl FnOnce(&[u8]) -> T,
+) -> Option<T> {
+    let mut is_arraybuffer = false;
+    let status = {
+        #[cfg(unix)]
+        unsafe {
+            napi_is_arraybuffer(env, value, &mut is_arraybuffer)
+        }
+        #[cfg(target_os = "windows")]
+        unsafe {
+            (win_napi::table()?.is_arraybuffer)(env, value, &mut is_arraybuffer)
+        }
+    };
+    if status != NAPI_OK || !is_arraybuffer {
+        return None;
+    }
+    let mut data: *mut c_void = ptr::null_mut();
+    let mut len = 0usize;
+    let status = {
+        #[cfg(unix)]
+        unsafe {
+            napi_get_arraybuffer_info(env, value, &mut data, &mut len)
+        }
+        #[cfg(target_os = "windows")]
+        unsafe {
+            (win_napi::table()?.get_arraybuffer_info)(env, value, &mut data, &mut len)
+        }
+    };
+    if status != NAPI_OK || data.is_null() || len == 0 || len > limit || len > isize::MAX as usize {
+        return None;
+    }
+    // Node-API guarantees lifetime through the current callback; no N-API
+    // calls or JS re-entry occur while this view is borrowed.
+    Some(f(unsafe {
+        std::slice::from_raw_parts(data.cast::<u8>(), len)
+    }))
 }
 
 pub unsafe fn read_string(env: NapiEnv, value: NapiValue) -> Option<String> {

@@ -60,6 +60,28 @@ unsafe extern "C" fn js_destroy_session(env: NapiEnv, info: NapiCallbackInfo) ->
     }
 }
 
+unsafe extern "C" fn js_load_default_font(env: NapiEnv, info: NapiCallbackInfo) -> NapiValue {
+    unsafe {
+        run_guarded(env, || {
+            let [h, data] = napi_abi::get_args::<2>(env, info).ok_or(
+                BridgeError::InvalidArgument("Expected (handle: number, font: ArrayBuffer)"),
+            )?;
+            let handle = napi_abi::read_u32(env, h)
+                .ok_or(BridgeError::InvalidArgument("Invalid session handle"))?;
+            napi_abi::with_arraybuffer(
+                env,
+                data,
+                futureox_design_kernel::capacity::host_font_bytes_limit(),
+                |bytes| sessions::load_default_font(handle, bytes),
+            )
+            .ok_or(BridgeError::InvalidArgument(
+                "Expected a non-empty, bounded, non-shared font ArrayBuffer",
+            ))??;
+            Ok(napi_abi::create_bool(env, true))
+        })
+    }
+}
+
 unsafe extern "C" fn js_load_document(env: NapiEnv, info: NapiCallbackInfo) -> NapiValue {
     unsafe {
         run_guarded(env, || {
@@ -155,6 +177,7 @@ pub unsafe extern "C" fn napi_register_module_v1(env: NapiEnv, exports: NapiValu
         (c"createSession", js_create_session),
         (c"destroySession", js_destroy_session),
         (c"loadDocument", js_load_document),
+        (c"loadDefaultFont", js_load_default_font),
         (c"applyDocumentPatch", js_apply_document_patch),
         (
             c"applyInteractionTransforms",

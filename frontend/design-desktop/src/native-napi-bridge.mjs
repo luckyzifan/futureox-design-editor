@@ -110,6 +110,21 @@ export function createInProcessKernelHost(options = {}) {
       activeSessions.delete(handle)
       return addon.destroySession(handle)
     },
+    loadDefaultFont(handle, bytes) {
+      if (typeof addon.loadDefaultFont !== 'function') {
+        throw new Error('NATIVE_NAPI_ABI_MISMATCH: default font registration unavailable')
+      }
+      const view = bytes instanceof ArrayBuffer ? new Uint8Array(bytes) : bytes
+      if (!(view instanceof Uint8Array) || !(view.buffer instanceof ArrayBuffer) ||
+          view.byteLength === 0 || view.byteLength > 256 * 1024 * 1024) {
+        throw new TypeError('Expected bounded non-shared default font bytes')
+      }
+      // A pooled Buffer may contain other bytes. Copy just its view when
+      // needed; an exact regular ArrayBuffer is borrowed by the synchronous addon.
+      const buffer = view.byteOffset === 0 && view.byteLength === view.buffer.byteLength
+        ? view.buffer : new Uint8Array(view).buffer
+      return Boolean(addon.loadDefaultFont(handle, buffer))
+    },
     loadDocument(handle, docOrJson) {
       const text = typeof docOrJson === 'string' ? docOrJson : JSON.stringify(docOrJson)
       return JSON.parse(addon.loadDocument(handle, text))
