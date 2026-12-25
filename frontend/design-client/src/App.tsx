@@ -1,4 +1,4 @@
-import { createExportActions } from './app-export-actions'
+import { createExportActions } from './app-export-actions'; import { projectedNode, projectedNodeCount } from './immutable-document'
 import { followInlinePrototypeFrame } from './prototype-player-runtime'
 import { HostFileInput } from './HostFileInput'
 import { serializeDocumentJson } from './document-compact-json'
@@ -1139,7 +1139,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const [blurEdit, setBlurEdit] = useState<{
     session: number; document: string; page: string; node: string; index: number; effect: string; count: number; stop?: number
   } | null>(null)
-  const blurNode = blurEdit && s.doc.nodes[blurEdit.node]
+  const blurNode = blurEdit && projectedNode(s.doc, blurEdit.node)
   const blurEffect = blurEdit && blurNode && blurNode.effects[blurEdit.index]
   const blurEffectIndex = blurEdit && blurNode && blurEffect?.visible
     && (blurEffect.gradientBlur || blurEffect.zoomBlur)
@@ -1159,7 +1159,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     if (index === null) { exitBlurEdit(); return }
     if (!commitPendingEdits(editor)) return
     const state = editor.state
-    const node = state.selection.length === 1 ? state.doc.nodes[state.selection[0]] : undefined
+    const node = state.selection.length === 1 ? projectedNode(state.doc, state.selection[0]) : undefined
     const effect = node?.effects[index]
     if (state.tool !== 'select' || editor.interactionActive || !node || !effect?.visible
         || !(effect.gradientBlur || effect.zoomBlur)) return
@@ -1184,7 +1184,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       if (event.defaultPrevented || event.repeat || event.keyCode === 229 || event.isComposing ||
           event.getModifierState?.('AltGraph') || shortcutTargetOwnsKeyboard(event.target)) return
       if (uiMode === 'sketch' && event.code === 'Backslash' && event.shiftKey &&
-          editor.state.selection.some(id => editor.state.doc.nodes[id]?.kind === 'text')) return
+          editor.state.selection.some(id => projectedNode(editor.state.doc, id)?.kind === 'text')) return
       const toggled = action === 'toggle-left-sidebar' ? runChromeCommand('toggle-left-sidebar') : uiMode === 'figma' && action === 'toggle-ui' ? toggleFigmaChrome() : toggleUi()
       if (toggled) event.preventDefault()
     }
@@ -1854,7 +1854,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const openSpecification = useCallback((id: string) => {
     if (source || largeDocument || editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return
     const { doc, page, selection } = editor.state
-    const node = doc.nodes[id]
+    const node = projectedNode(doc, id)
     if (!isSpecification(node) || selection.length !== 1 || selection[0] !== id ||
         !interactivePath(doc, page, id, false, editor.parentMap()).length) return
     setSpecification({ mode: 'edit', node, session: editor.sessionGeneration, documentId: doc.id, page })
@@ -1872,7 +1872,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     if (!ready || showHome || switching || source || largeDocument || editor.state.busy ||
         editor.interactionActive || !commitPendingEdits(editor)) return
     const { doc, page, selection } = editor.state
-    if (selection.length === 1 && isSpecification(doc.nodes[selection[0]])) {
+    if (selection.length === 1 && isSpecification(projectedNode(doc, selection[0]))) {
       openSpecification(selection[0])
       return
     }
@@ -2705,7 +2705,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   }
   function resumeEditor() {
     if (!ready) return
-    const enter = () => { if (interfacePreference.getSnapshot().uiMode === 'sketch' && !Object.keys(editor.state.doc.nodes).length && !editor.state.doc.designSystem && !hasPendingEdits(editor)) editor.load(newBlankDocument()); setShowHome(false); requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-testid="canvas"]')?.focus({ preventScroll: true })) }
+    const enter = () => { if (interfacePreference.getSnapshot().uiMode === 'sketch' && !projectedNodeCount(editor.state.doc) && !editor.state.doc.designSystem && !hasPendingEdits(editor)) editor.load(newBlankDocument()); setShowHome(false); requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-testid="canvas"]')?.focus({ preventScroll: true })) }
     if (kernelLayoutReady()) enter(); else void ensureKernelLayoutEngine().then(enter, err => { recordLocalError('runtime', err, 'OPERATION_FAILED'); editor.notify(`设计内核载入失败：${String(err)}`, { key: 'kernelStartupFailed', error: String(err) }) })
   }
   useEffect(() => {
@@ -3285,7 +3285,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       document.querySelector<HTMLElement>('[data-testid="canvas"]')?.focus({ preventScroll: true })
     })
   }
-  const vectorCandidate = figmaVectorEdit && s.selection.length === 1 ? s.doc.nodes[s.selection[0]] : null
+  const vectorCandidate = figmaVectorEdit && s.selection.length === 1 ? projectedNode(s.doc, s.selection[0]) : null
   const dockedVector = isVectorEditableNode(vectorCandidate) ? vectorCandidate : null
   const designToolbar = (
     <AppDesignToolbar

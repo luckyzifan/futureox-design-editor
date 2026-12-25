@@ -11,7 +11,8 @@ import { useLazyRef } from './use-lazy-ref'
 import { isLiveAnimationActive } from './live-animation-preview'
 import { blocksLockedSelectionPointer, isEffectivelyLocked, lockedFlowMove } from './layer-lock'
 import { blurStopOffset } from './blur-settings'
-import { documentNodeCount as countDocumentNodes } from './document-node-count'
+import { projectedNode, projectedNodeCount } from './immutable-document'
+import { cloneEffectsAt, cloneFillsAt, cloneStrokesPaintAt, cloneStrokeWidthProfileAt } from './canvas-drag-clone'
 import { SourceMaterialHover } from './SourceMaterialHover'
 import { SourceOverviewImage } from './source-overview-image'
 import { SourceOpeningSurface, sourcePageClip, type SourceThumbnailCoverage } from './source-opening-preview'
@@ -247,7 +248,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const { paper } = useSketchAppearance()
   const hideSelection = uiMode === 'sketch' && !sketchOutlines, sketchSquareGrid = uiMode === 'sketch' && state.grid
   const componentDrag = useSyncExternalStore(subscribeComponentDrag, componentDragSnapshot, componentDragSnapshot)
-  const componentSelection = componentChromeSelection(uiMode, state.selection.map(id => state.doc.nodes[id]))
+  const componentSelection = componentChromeSelection(uiMode, state.selection.map(id => projectedNode(state.doc, id)))
   const selectionColor = componentSelection ? COMPONENT_PURPLE : selectionStroke(uiMode)
   const devMode = useFigmaDevMode(), drawMode = useFigmaDrawMode(), devUnit = useDevUnit()
   const devInspect = devMode && uiMode === 'figma', figmaDraw = drawMode && uiMode === 'figma'
@@ -259,7 +260,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   }, [editor, editor.state.selection.length])
   const outlineAvailable = !nativeSource && !openingSource
   const outlines = outlineAvailable && !!state.outlines
-  const documentNodeCount = useMemo(() => countDocumentNodes(state.doc.nodes), [state.doc.nodes])
+  const documentNodeCount = useMemo(() => projectedNodeCount(state.doc), [state.doc])
   const outlineScene = useMemo(() => outlines ? createOutlineScene(state.doc, state.page,
     state.outlineHiddenLayers !== false, !!state.outlineObjectBounds) : null,
   [outlines, state.doc, state.page, state.outlineHiddenLayers, state.outlineObjectBounds])
@@ -286,7 +287,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const ownsTextEntry = useCallback((entry: TextEditEntry | null) =>
     ownsCanvasTextEntry(editor, entry, textEntryOwner.current), [editor])
   const setTextEdit = useCallback((id: string | null, caret?: number) => {
-    if (id && isSpecification(editor.state.doc.nodes[id])) {
+    if (id && isSpecification(projectedNode(editor.state.doc, id))) {
       editSpecification.current?.(id)
       return
     }
@@ -300,7 +301,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const editSelectedText = useCallback((id: string) => {
     if (!commitPendingEdits(editor) || editor.interactionActive || editor.state.busy) return
     const { doc, page, selection } = editor.state
-    const editableText = doc.nodes[id]?.kind === 'text' || !!doc.nodes[id]?.connector
+    const editableText = projectedNode(doc, id)?.kind === 'text' || !!projectedNode(doc, id)?.connector
     if (selection.length !== 1 || selection[0] !== id || !editableText ||
         !interactivePath(doc, page, id, false, editor.parentMap()).length) return
     setTextEdit(id)
@@ -1119,9 +1120,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   useLayoutEffect(() => { sketchSizes.current = {} }, [editor, editor.sessionGeneration])
   useLayoutEffect(() => {
     if (uiMode !== 'sketch' || state.selection.length !== 1) return
-    const frame = state.doc.nodes[state.selection[0]]
+    const frame = projectedNode(state.doc, state.selection[0])
     if (frame?.kind !== 'frame' || frame.component || frame.instance || frame.instanceOrigin) return
-    const parent = state.doc.nodes[editor.parentMap(state.doc).get(frame.id)!]
+    const parent = projectedNode(state.doc, editor.parentMap(state.doc).get(frame.id)!)
     if (!parent || parent.kind === 'section')
       sketchSizes.current[frame.graphic ? 'graphic' : 'frame'] = { width: frame.width, height: frame.height }
   }, [editor, editor.sessionGeneration, uiMode, state.doc, state.selection])
@@ -1134,7 +1135,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     // to the same created node bridges the fill/style update until first paint.
     if (heldCreation.session !== editor.sessionGeneration ||
         heldCreation.page !== state.page ||
-        !retainHeldCreation(!!state.doc.nodes[heldCreation.node.id], presentationScopeMatches && presented?.document === state.doc)) {
+        !retainHeldCreation(!!projectedNode(state.doc, heldCreation.node.id), presentationScopeMatches && presented?.document === state.doc)) {
       setHeldCreation(null)
     }
   }, [heldCreation, editor.sessionGeneration, state.page, state.doc, presentationScopeMatches, presented?.document])
@@ -1198,9 +1199,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     bitmapEditTarget.session === editor.sessionGeneration &&
     bitmapEditTarget.docId === state.doc.id &&
     bitmapEditTarget.pageId === state.page &&
-    state.doc.nodes[bitmapEditTarget.nodeId] &&
-    !!primaryImageFill(state.doc.nodes[bitmapEditTarget.nodeId], bitmapEditTarget.paintId)
-    ? state.doc.nodes[bitmapEditTarget.nodeId]
+    projectedNode(state.doc, bitmapEditTarget.nodeId) &&
+    !!primaryImageFill(projectedNode(state.doc, bitmapEditTarget.nodeId), bitmapEditTarget.paintId)
+    ? projectedNode(state.doc, bitmapEditTarget.nodeId)
     : undefined
   const activeBitmapEditFill = activeBitmapEditNode
     ? primaryImageFill(activeBitmapEditNode, bitmapEditTarget?.paintId)
@@ -1212,8 +1213,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const activeCropNode = cropTarget && cropTarget.session === editor.sessionGeneration &&
     cropTarget.docId === state.doc.id && cropTarget.pageId === state.page &&
     state.selection.length === 1 && state.selection[0] === cropTarget.nodeId &&
-    state.doc.nodes[cropTarget.nodeId]?.fills.some(f => f.id === cropTarget.paintId && f.kind === 'image' && f.visible && f.image)
-    ? state.doc.nodes[cropTarget.nodeId] : undefined
+    projectedNode(state.doc, cropTarget.nodeId)?.fills.some(f => f.id === cropTarget.paintId && f.kind === 'image' && f.visible && f.image)
+    ? projectedNode(state.doc, cropTarget.nodeId) : undefined
   const cropSessionOpen = !!activeCropNode
   const cropFill = activeCropNode?.fills.find(fill => fill.id === cropTarget?.paintId && fill.kind === 'image' && fill.visible && !!fill.image)
   const [cropNatural, setCropNatural] = useState<{ width: number; height: number } | null>(null)
@@ -1490,7 +1491,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const entries = currentScene.entries
   const entryById = useMemo(() => new Map(entries.map(entry => [entry.id, entry])), [entries])
   const hotspots = useMemo(() => sketchInteraction
-    ? entries.filter(entry => isSketchHotspot(state.doc, state.doc.nodes[entry.id])) : [],
+    ? entries.filter(entry => isSketchHotspot(state.doc, projectedNode(state.doc, entry.id))) : [],
   [sketchInteraction, entries, state.doc])
   const links = useMemo(() => {
     if (!figmaPrototype && !sketchInteraction && !sketchDesignWire) return []
@@ -1526,8 +1527,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     window.addEventListener('pointerdown', onPointerDown, true)
     return () => { window.removeEventListener('keydown', onKey, true); window.removeEventListener('pointerdown', onPointerDown, true) }
   }, [editor, selectedLinkId, selectedPrototypeInteraction, figmaPrototype])
-  const gridFrameId = state.selection.length === 1 && state.doc.nodes[state.selection[0]]?.kind === 'frame' &&
-    state.doc.nodes[state.selection[0]].layout?.mode === 'grid' ? state.selection[0] : undefined
+  const gridFrameId = state.selection.length === 1 && projectedNode(state.doc, state.selection[0])?.kind === 'frame' &&
+    projectedNode(state.doc, state.selection[0]).layout?.mode === 'grid' ? state.selection[0] : undefined
   const solvedGrid = useMemo(() => gridFrameId ? gridOverlayPlan(state.doc, gridFrameId) : undefined,
     [state.doc, gridFrameId])
   const solvedGridRectangles = useMemo(() => {
@@ -1581,12 +1582,12 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     scene: screenPaper && interactionScene ? sourceScene(interactionScene, authoredPageDocument) : interactionScene }),
     [interactionDocument, state.selection, uiMode, editor.interactionActive, editor.sessionGeneration, interactionReady, interactionScene, drag.current?.kind,gpuReadyRevision, screenPaper, outlines, endGpuMove])
   const openingContentFrames = useMemo(() => openingSource?.items?.map(item => item.placed), [openingSource?.items])
-  const sliceEntries = useMemo(() => entries.filter(entry => state.doc.nodes[entry.id].kind === 'slice'),
+  const sliceEntries = useMemo(() => entries.filter(entry => projectedNode(state.doc, entry.id).kind === 'slice'),
     [entries, state.doc])
   const componentSetEntries = useMemo(() => uiMode === 'figma'
-    ? entries.filter(entry => state.doc.nodes[entry.id]?.componentSet) : [], [uiMode, entries, state.doc])
+    ? entries.filter(entry => projectedNode(state.doc, entry.id)?.componentSet) : [], [uiMode, entries, state.doc])
   const maskEntries = useMemo(() => uiMode === 'figma' && figmaMaskOutlines
-    ? entries.filter(entry => state.doc.nodes[entry.id]?.mask) : [], [uiMode, figmaMaskOutlines, entries, state.doc])
+    ? entries.filter(entry => projectedNode(state.doc, entry.id)?.mask) : [], [uiMode, figmaMaskOutlines, entries, state.doc])
   const initialView = editor.state.view
   const isFreshDefaultCamera = initialView.x === 40 && initialView.y === 40 && initialView.zoom === 1
   // Mount the renderer only after an opening fit has measured this canvas.
@@ -1740,19 +1741,19 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     if (!displayedSnapshot) return null
     const index = getDisplayedIndex()
     const hit = index ? editor.selectionHit(point, deep, index, displayViewRef.current.zoom, displayedSnapshot, includeLocked) : null
-    if (uiMode === 'sketch' && hit && displayedSnapshot.document.nodes[hit]?.kind === 'section' &&
+    if (uiMode === 'sketch' && hit && projectedNode(displayedSnapshot.document, hit)?.kind === 'section' &&
         (!deep || sectionFillsView(hit))) return null
-    return hover ? selectedGroupHoverHit(state.selection.length === 1 ? state.doc.nodes[state.selection[0]] : null, hit,
+    return hover ? selectedGroupHoverHit(state.selection.length === 1 ? projectedNode(state.doc, state.selection[0]) : null, hit,
       { inside: pointInContours(point, [selectionChromeCorners]), deep }) : hit
   }
   const adjacentEdges = (id: string) => {
-    const frame = state.doc.nodes[id], parents = editor.parentMap(state.doc)
+    const frame = projectedNode(state.doc, id), parents = editor.parentMap(state.doc)
     return adjacentFrameButtonPositions(frame, worldMatrix(state.doc, id, parents), displayViewRef.current, size)
   }
   const frameHover = (world: Point, screen: Point) => {
     const { doc, page, hover, hoverSource } = editor.state
     const parents = editor.parentMap(doc)
-    if (hoverSource === 'canvas' && hover && state.doc.nodes[hover] &&
+    if (hoverSource === 'canvas' && hover && projectedNode(state.doc, hover) &&
         hoveredAdjacentFrame(doc, page, hover, parents) === hover &&
         adjacentEdges(hover).some(edge => distance(edge, screen) <= 14)) return hover
     return hoveredAdjacentFrame(doc, page, displayedHoverHit(world, true), parents)
@@ -1763,7 +1764,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   // crossing the contour or a transparent fill does not unmount the handle.
   const smartHandleHoverBuffer = (world: Point): { id: string; force: boolean } | null => {
     if (state.selection.length !== 1) return null
-    const id = state.selection[0], node = state.doc.nodes[id]
+    const id = state.selection[0], node = projectedNode(state.doc, id)
     if (!node || !SMART_HANDLE_KINDS.has(node.kind)) return null
     const entry = getDisplayedScene()?.entry(id)
     if (!entry) return null
@@ -1779,7 +1780,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   // cannot clear hover and unmount the control before the press lands.
   const selectedHandleHover = (world: Point): string | null => {
     if (state.selection.length !== 1 || !SELECTION_TOOLS.has(state.tool)) return null
-    const id = state.selection[0], node = state.doc.nodes[id]
+    const id = state.selection[0], node = projectedNode(state.doc, id)
     const line = lineEndpointVertices(node)
     if (!line && node?.kind !== 'ellipse') return null
     const entry = getDisplayedScene()?.entry(id)
@@ -1886,10 +1887,10 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   }, [currentScene, selectionFeedback.ids, state.doc, state.page])
   const looseSelectionBox = useMemo(() => unionBounds(selected.map(e => e.bounds)), [selected])
   const zoom = displayView.zoom, rebase = largeCameraRebase(displayView), rebaseOrigin = rebase.ox || rebase.oy ? { x: rebase.ox, y: rebase.oy } : undefined
-  const resizeNode = selected.length === 1 ? state.doc.nodes[selected[0].id] : null
+  const resizeNode = selected.length === 1 ? projectedNode(state.doc, selected[0].id) : null
   const hasSpatialSelection = useMemo(() => uiMode === 'figma' && selected.some(entry => {
     const doc = state.doc
-    return [entry.id, ...entry.ancestors].some(id => doc.nodes[id]?.spatial?.pose?.visible || doc.nodes[id]?.spatial?.preserve3d)
+    return [entry.id, ...entry.ancestors].some(id => projectedNode(doc, id)?.spatial?.pose?.visible || projectedNode(doc, id)?.spatial?.preserve3d)
   }), [uiMode, state.doc, selected])
   const canOrient = !!resizeNode && !hasSpatialSelection
   const localSelection = useMemo(() => canOrient ? selectionLocalBounds(state.doc, resizeNode!.id) : null,
@@ -1957,7 +1958,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       : devInspect ? devInspectHover : editor.state.hoverSource === 'canvas' ? editor.state.hover : null)
     : null
   const vectorId = state.tool === 'vector' && state.selection.length === 1 ? state.selection[0] : null
-  const vectorNetwork = vectorId ? state.doc.nodes[vectorId]?.network : undefined
+  const vectorNetwork = vectorId ? projectedNode(state.doc, vectorId)?.network : undefined
   const vectorFrom = vectorNetwork?.vertices.find(vertex => vertex.id === state.editingVertex)
   const vectorTo = vectorNetwork?.vertices.find(vertex => vertex.id === vectorAnchorHover)
   const guidePair = !!(guideChrome.selected && guideChrome.hover && (guideChrome.selected.owner !== guideChrome.hover.owner || guideChrome.selected.id !== guideChrome.hover.id))
@@ -1985,14 +1986,14 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const measurementTarget = interaction?.kind === 'layers' ? interaction.id : null
   const measurementEntry = measurementTarget ? getDisplayedScene()?.entry(measurementTarget) : undefined
   const measurementDocument = displayedSnapshot?.document
-  const measurementText = uiMode === 'sketch' && measureKeys.text && measurementEntry
-    ? measurementDocument?.nodes[measurementEntry.id] : undefined
+  const measurementText = uiMode === 'sketch' && measureKeys.text && measurementEntry && measurementDocument
+    ? projectedNode(measurementDocument, measurementEntry.id) : undefined
   const measurementFonts = measurementDocument?.fonts
   const selectionMeasurementBounds = useMemo(() => {
     const sceneRef = getDisplayedScene()
     let entry = selectionBox && state.selection.length === 1 ? sceneRef?.entry(state.selection[0]) : undefined
     if (entry && uiMode === 'sketch' && measureKeys.text && state.selection.length === 1) {
-      const node = state.doc.nodes[state.selection[0]]
+      const node = projectedNode(state.doc, state.selection[0])
       if (node?.kind === 'text' && geometryReady) {
         const metrics = kernelTextVerticalMeasurement(node, state.doc.fonts)
         if (metrics) entry = { ...entry, bounds: textMeasurementBounds(entry.bounds, node.width, worldMatrix(state.doc, node.id), metrics) }
@@ -2057,7 +2058,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     !ownedDrag && !editor.interactionActive && !heldGpuRelease.current && !(gestureFollow.current && !gestureFollow.current.holding)
   const chromeDocument = textPresentationDocument ?? (!domPreviewShowsLiveDoc && !staleCpuCommitFrame && shownPixelDocument !== null && shownPixelDocument !== state.doc &&
     shownPixelDocument.pages.some(page => page.id === state.page) &&
-    selectionFeedback.ids.every(id => !!shownPixelDocument.nodes[id])
+    selectionFeedback.ids.every(id => !!projectedNode(shownPixelDocument, id))
     ? shownPixelDocument
     : state.doc)
   useLayoutEffect(() => {
@@ -2073,8 +2074,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     return resolved.length >= selectionFeedback.ids.length ? resolved : selected
   }, [chromeScene, currentScene, selected, selectionFeedback.ids])
   const chromeParents = useMemo(() => editor.parentMap(chromeDocument), [editor, chromeDocument])
-  const soleChrome = chromeSelected.length === 1 ? chromeDocument.nodes[chromeSelected[0].id] : undefined
-  const chromeComponentSelection = componentChromeSelection(uiMode, chromeSelected.map(entry => chromeDocument.nodes[entry.id]))
+  const soleChrome = chromeSelected.length === 1 ? projectedNode(chromeDocument, chromeSelected[0].id) : undefined
+  const chromeComponentSelection = componentChromeSelection(uiMode, chromeSelected.map(entry => projectedNode(chromeDocument, entry.id)))
   const componentSetSelection = uiMode === 'figma' && !!soleChrome?.componentSet
   const maskSelection = uiMode === 'figma' && !!soleChrome?.mask && !componentSetSelection && !chromeComponentSelection
   const selectionAccent = componentSetSelection || componentSelection ? COMPONENT_SET_PURPLE : maskSelection ? MASK_OUTLINE_GREEN : selectionColor
@@ -2082,12 +2083,12 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const selectionChromeKind = componentSetSelection ? 'component-set' : maskSelection ? 'mask' : undefined
   const componentDrop = !devInspect && componentDrag?.point && componentDrag.session === editor.sessionGeneration &&
     componentDrag.documentId === state.doc.id && componentDrag.page === state.page &&
-    state.doc.nodes[componentDrag.componentId]?.component
-    ? state.doc.nodes[componentDrag.componentId] : undefined
+    projectedNode(state.doc, componentDrag.componentId)?.component
+    ? projectedNode(state.doc, componentDrag.componentId) : undefined
   const chromeLooseSelectionBox = useMemo(() => chromeDocument === state.doc
     ? looseSelectionBox : unionBounds(chromeSelected.map(e => e.bounds)),
     [chromeDocument, state.doc, looseSelectionBox, chromeSelected])
-  const chromeResizeNode = chromeSelected.length === 1 ? chromeDocument.nodes[chromeSelected[0].id] : null
+  const chromeResizeNode = chromeSelected.length === 1 ? projectedNode(chromeDocument, chromeSelected[0].id) : null
   const chromeCanOrient = !!chromeResizeNode && !hasSpatialSelection
   const chromeLocalSelection = useMemo(() => chromeDocument === state.doc
     ? localSelection : (chromeCanOrient ? selectionLocalBounds(chromeDocument, chromeResizeNode!.id) : null),
@@ -2127,7 +2128,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const heldRotationMembers = holdRotationChrome && ownedDrag && chromeDocument === state.doc
     ? rotationStartMemberCorners(chromeSelected.map(entry => {
       const source = ownedDrag.sourceDocument || state.doc
-      const node = source.nodes[entry.id]
+      const node = projectedNode(source, entry.id)
       const box = node
         ? (chromeSelected.length === 1 ? selectionChromeLocalBounds(source, entry.id) : selectionLocalBounds(source, entry.id))
         : { x: Number.NaN, y: Number.NaN, width: Number.NaN, height: Number.NaN }
@@ -2170,7 +2171,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const quadTransformOpen = uiMode === 'sketch' && !!quadState && quadState.session === editor.sessionGeneration &&
     quadState.document === state.doc.id && quadState.page === state.page
   const showSelectionChrome = !quadTransformOpen && !hideSelection && !sketchMoveHideChrome && (uiMode !== 'figma' || !editingBlur)
-  const canRotateSelection = !state.selection.some(id => state.doc.nodes[id]?.kind === 'section')
+  const canRotateSelection = !state.selection.some(id => projectedNode(state.doc, id)?.kind === 'section')
   const spatialId = state.selection.length === 1 ? state.selection[0] : undefined
   const shownSpatialDocument = displayedSnapshot?.document
   const spatialControlsVisible = uiMode === 'figma' && state.tool === 'select' && !selectionFeedback.readOnly &&
@@ -2196,16 +2197,16 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   // resize/rotate frame would swallow the vertical component and can mirror
   // the node across its start. The endpoint handles replace that frame.
   const lineEndpointControl = !devInspect && canTransform && state.tool !== 'scale' && chromeSelected.length === 1 &&
-    !!lineEndpointVertices(chromeDocument.nodes[chromeSelected[0].id])
+    !!lineEndpointVertices(projectedNode(chromeDocument, chromeSelected[0].id))
   const showRotationOrigin = !quadTransformOpen && !hideSelection && !hidePanChrome && !sketchMoveHideChrome && canTransform && !editingBlur && !editingFade && !spatialPivot && !spatialOutline && !lineEndpointControl
   const showTransformHandles = showRotationOrigin && !sketchRotateHideHandles
   const showLineEndpoints = lineEndpointControl && showSelectionChrome && !sketchRotateHideHandles
   const showPixelGrid = !hidePanChrome && state.pixelGrid
   const titleEntries = useMemo(() => entries.filter(e => {
-    const n = state.doc.nodes[e.id]
-    return frameTitleShown(e, n, selection, e.depth ? state.doc.nodes[e.parent] : undefined, uiMode)
+    const n = projectedNode(state.doc, e.id)
+    return frameTitleShown(e, n, selection, e.depth ? projectedNode(state.doc, e.parent) : undefined, uiMode)
   }), [entries, state.doc, selection, uiMode])
-  const frameTitles = useMemo(() => visibleTitleEntries(titleEntries, state.doc.nodes, selection, undefined, frameTitleEdit?.id,
+  const frameTitles = useMemo(() => visibleTitleEntries(titleEntries, id => projectedNode(state.doc, id), selection, undefined, frameTitleEdit?.id,
     displayView, size, cameraFreeFlag ? PAN_RERENDER_MARGIN_PX : 0), [titleEntries, state.doc, selection, frameTitleEdit?.id, displayView.x, displayView.y, zoom, size, cameraFreeFlag])
   const sizePillTextBounds = useMemo(() => pillTextQuery(state.doc, index, selected.map(e => e.id)), [state.doc, index, selected])
   const activeGesture = !!ownedDrag
@@ -2252,10 +2253,10 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const committedHeldCreation = heldCreation &&
     heldCreation.session === editor.sessionGeneration &&
     heldCreation.page === state.page
-    ? state.doc.nodes[heldCreation.node.id] ?? null
+    ? projectedNode(state.doc, heldCreation.node.id) ?? null
     : null
   const creationGhost = creationGhostNode(shapePreview, committedHeldCreation,
-    id => !!state.doc.nodes[id] && presentationScopeMatches && presented?.document === state.doc)
+    id => !!projectedNode(state.doc, id) && presentationScopeMatches && presented?.document === state.doc)
   const creationGhostTransform = creationGhost
     ? creationGhostWorldTransform(state.doc, creationGhost, shapePreview === creationGhost)
     : null
@@ -4722,7 +4723,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       }
       if (d.parameter === 'glassLight' && d.handle !== undefined) {
         const origin = apply(d.matrices[d.node.id], { x: d.node.width / 2, y: d.node.height / 2 })
-        const effects = structuredClone(d.node.effects)
+        const effects = cloneEffectsAt(d.node.effects, d.handle)
         const glass = effects[d.handle]?.glass
         if (glass) {
           glass.lightAngle = glassLightAngle(p.x - origin.x, p.y - origin.y, e.shiftKey, glass.lightAngle)
@@ -4733,13 +4734,13 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       if ((d.parameter === 'blurEndpoint' || d.parameter === 'blurStop' || d.parameter === 'blurAspect' || d.parameter === 'zoomBlurCenter') && d.handle !== undefined) {
         const inverseMatrix = inverse(d.matrices[d.node.id])
         const at = apply(inverseMatrix, p), start = apply(inverseMatrix, d.start)
-        const effects = structuredClone(d.node.effects)
+        const effects = cloneEffectsAt(d.node.effects, d.handle)
         if (!dragBlurEffectParameter(effects, d.node.effects, d.handle,
             d.parameter as 'blurEndpoint' | 'blurStop' | 'blurAspect' | 'zoomBlurCenter',
             { blurEndpoint: d.blurEndpoint, blurStop: d.blurStop }, d.node, at,
             at.x - start.x, at.y - start.y, e.shiftKey)) return
         if (editor.preview({ [d.node.id]: { effects } })) {
-          const live = editor.state.doc.nodes[d.node.id]?.effects[d.handle]
+          const live = projectedNode(editor.state.doc, d.node.id)?.effects[d.handle]
           editor.setLiveBlur(live ? {
             session: d.session, page: d.page, documentId: editor.state.doc.id, nodeId: d.node.id, effectId: live.id,
             gradient: live.gradientBlur && {
@@ -4755,8 +4756,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       if ((d.parameter === 'gradientAngle' || d.parameter === 'gradientStart' || d.parameter === 'gradientCenter' || d.parameter === 'gradientEnd' || d.parameter === 'gradientStop' || d.parameter === 'gradientCross' || d.parameter === 'meshPoint') && d.materialFill !== undefined) {
         const local = apply(inverse(d.matrices[d.node.id]), p)
         const isStroke = d.materialChannel === 'stroke'
-        const fills = isStroke ? undefined : structuredClone(d.node.fills)
-        const strokes = isStroke ? structuredClone(d.node.strokes) : undefined
+        const fills = isStroke ? undefined : cloneFillsAt(d.node.fills, d.materialFill)
+        const strokes = isStroke ? cloneStrokesPaintAt(d.node.strokes, d.materialFill) : undefined
         const fill = isStroke ? strokes?.[d.materialFill]?.paint : fills?.[d.materialFill]
         if (fill && (d.parameter === 'gradientStart' || d.parameter === 'gradientCenter' || d.parameter === 'gradientEnd' || d.parameter === 'gradientAngle')) {
           applyGradientHandleDrag(fill, d.node.width, d.node.height, d.parameter, local, apply(inverse(d.matrices[d.node.id]), d.start), e.shiftKey)
@@ -4799,12 +4800,12 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       }
       return
     }
-    if (d.kind === 'width' && d.node && d.widthHandle && d.widthSide) {
+    if (d.kind === 'width' && d.node && d.widthHandle && d.widthSide && d.widthIndex !== undefined) {
       const local = apply(inverse(d.matrices[d.node.id]), p),
         origin = apply(inverse(d.matrices[d.node.id]), d.start),
         h = d.widthHandle
-      const strokes = structuredClone(d.node.strokes),
-        st = strokes[d.widthIndex!]
+      const strokes = cloneStrokeWidthProfileAt(d.node.strokes, d.widthIndex),
+        st = strokes[d.widthIndex]
       const factor = (st.width / 2) * (st.align === 'center' ? 1 : 2)
       const value = Math.max(
         0,
@@ -5730,7 +5731,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           marqueeIgnoreId: null,
           originSelection: [...s.selection],
           moved: false,
-          pickIndex: new SpatialIndex(scene(s.doc, s.page)),
+          pickIndex: getDisplayedIndex() ?? snapshots.currentScene(s.doc, s.page, shownPixelDocumentRef.current).index,
           lastInput: pending.lastEvent,
           lastScreen: pending.lastScreen,
           lastModifiers,

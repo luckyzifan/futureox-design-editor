@@ -1,6 +1,6 @@
 import type { DesignDocument } from './model'
 import { allParents, worldMatrix } from './geometry'
-import { hasSharedRoster, pagedDocument, projectedChanges, projectedIds, projectedNode } from './immutable-document'
+import { createProjectedSubsetDocument, hasSharedRoster, pagedDocument, patchProjectedRows, projectedChanges, projectedIds, projectedNode } from './immutable-document'
 import { imageAdjustActive } from './kernel/gpu/image-adjust'
 
 /** Canvas's support result belongs to one immutable published document/page. */
@@ -101,12 +101,12 @@ export function movePreviewPlan(document: DesignDocument, pageId: string, ids: r
   const matrix = worldMatrix(document, id, parents)
   subtree[id] = { ...root, transform: matrix }
   return { id, matrix, source: document,
-    background: { ...document, nodes: { ...document.nodes, [id]: { ...root, visible: false } } },
+    background: patchProjectedRows(document, [[id, { ...root, visible: false }]]),
     // Review pins live in the canvas overlay. Their anchors can be siblings or
     // pages outside the foreground subtree and must not enter spatial validation.
     // Prototype flows and animation tracks also reference pruned nodes; keeping
     // them made the isolated preview fail validation and crashed the workspace.
-    foreground: { ...document, reviews: undefined, prototype: undefined, animations: undefined, pages: [{ ...page, children: [id] }], nodes: subtree },
+    foreground: createProjectedSubsetDocument(document, { reviews: undefined, prototype: undefined, animations: undefined, pages: [{ ...page, children: [id] }], nodes: subtree }),
   }
 }
 
