@@ -401,8 +401,9 @@ test('get_design_context accepts connected string arguments and publishes image 
           id: 'photo', name: 'Photo', kind: 'rectangle',
           geometry: { transform: [1, 0, 0, 1, 0, 0], width: 40, height: 20 },
           fills: [
-            { kind: 'image', assetId: 'image-1', visible: true, opacity: 1 },
+            // Futureox/Figma fills stack bottom-to-top; image-1 is the top visible fill.
             { kind: 'image', assetId: 'image-remote', visible: true, opacity: 1 },
+            { kind: 'image', assetId: 'image-1', visible: true, opacity: 1 },
           ],
         }],
         rootIds: ['photo'],
@@ -1386,4 +1387,135 @@ test('get_design_context fixes paint opacity, reverse flow, gap overrides, align
   assert.ok(byName.Ellipse.classes.includes('rounded-full'))
   assert.equal(byName.Capsule.classes.some(name => name.includes('10000000')), false)
   assert.ok(byName.Capsule.classes.includes('rounded-full'))
+})
+
+test('get_design_context fixes grid justify-items distribution, linear gradient opacity, top-down images/strokes, and per-side strokes (#7269)', () => {
+  const solid = (color, opacity = 1, visible = true) => ({ kind: 'solid', color, opacity, visible, angle: 0, stops: [] })
+  const base = (id, name, kind, extra = {}) => ({
+    id, name, kind, parentId: null, opacity: 1, blend: 'normal', visible: true,
+    geometry: { transform: [1, 0, 0, 1, 0, 0], width: 120, height: 60 },
+    fills: [], strokes: [], effects: [], shape: {}, sizing: { width: 'fixed', height: 'fixed' }, constraints: {}, tokens: {}, ...extra,
+  })
+  const context = {
+    page: { id: 'page-1', name: 'R15D', background: '#ffffff' },
+    rootIds: [
+      'grid-between', 'grid-around', 'grid-evenly', 'grid-center',
+      'grad-alpha', 'grad-p3', 'grad-named', 'grad-opaque',
+      'multi-img-stroke', 'single-side-obj', 'single-side-arr', 'single-side-key',
+    ],
+    nodes: [
+      base('grid-between', 'GridBetween', 'frame', { layout: { mode: 'grid', columns: 2, justify: 'space-between', align: 'center' } }),
+      base('grid-around', 'GridAround', 'frame', { layout: { mode: 'grid', columns: 2, justify: 'space-around' } }),
+      base('grid-evenly', 'GridEvenly', 'frame', { layout: { mode: 'grid', columns: 2, justify: 'space-evenly' } }),
+      base('grid-center', 'GridCenter', 'frame', { layout: { mode: 'grid', columns: 2, justify: 'center' } }),
+      base('grad-alpha', 'GradAlpha', 'rectangle', {
+        fills: [{
+          kind: 'linear', opacity: 0.25, visible: true, angle: 0,
+          stops: [
+            { offset: 0, color: '#ff0000', opacity: 0.4 },
+            { offset: 1, color: '#0000ff', opacity: 0.1 },
+          ],
+        }],
+      }),
+      base('grad-p3', 'GradP3', 'rectangle', {
+        fills: [{
+          kind: 'linear', opacity: 0.5, visible: true, angle: 90,
+          stops: [
+            { offset: 0, color: 'color(display-p3 1 0 0)', opacity: 1 },
+            { offset: 1, color: 'color(display-p3 0 0 1 / 0.5)', opacity: 0.5 },
+          ],
+        }],
+      }),
+      base('grad-named', 'GradNamed', 'rectangle', {
+        fills: [{
+          kind: 'linear', opacity: 0.5, visible: true, angle: 0,
+          stops: [{ offset: 0, color: 'red' }, { offset: 1, color: 'blue' }],
+        }],
+      }),
+      base('grad-opaque', 'GradOpaque', 'rectangle', {
+        fills: [{
+          kind: 'linear', opacity: 1, visible: true, angle: 0,
+          stops: [{ offset: 0, color: '#ff0000' }, { offset: 1, color: '#0000ff' }],
+        }],
+      }),
+      base('multi-img-stroke', 'MultiImgStroke', 'rectangle', {
+        fills: [
+          { kind: 'image', assetId: 'img-bottom', visible: true, opacity: 1 },
+          { kind: 'image', assetId: 'img-top', visible: true, opacity: 1 },
+        ],
+        strokes: [
+          { width: 2, align: 'center', visible: true, paint: solid('#111111'), sides: { bottom: true }, sideWeights: { bottom: 4 } },
+          { width: 6, align: 'center', visible: true, paint: solid('#ff0000') },
+        ],
+      }),
+      base('single-side-obj', 'SingleSideObj', 'rectangle', {
+        strokes: [
+          { width: 2, align: 'center', visible: true, paint: solid('#111111'), sides: { bottom: true }, sideWeights: { bottom: 4 } },
+        ],
+      }),
+      base('single-side-arr', 'SingleSideArr', 'rectangle', {
+        strokes: [
+          { width: 0, align: 'center', visible: true, paint: solid('#222222'), sideWeights: [1, 0, 4, 0] },
+        ],
+      }),
+      base('single-side-key', 'SingleSideKey', 'rectangle', {
+        strokes: [
+          { width: 3, align: 'center', visible: true, paint: solid('#333333'), strokeSide: 'left' },
+        ],
+      }),
+    ],
+  }
+  const result = buildLocalDesignContext({
+    context,
+    variables: [],
+    styles: [],
+    options: {
+      assetUrls: {
+        'img-bottom': { url: 'http://127.0.0.1/bottom.png', constName: 'imgBottom', source: 'remote' },
+        'img-top': { url: 'http://127.0.0.1/top.png', constName: 'imgTop', source: 'remote' },
+      },
+    },
+  })
+  const byName = Object.fromEntries(result.tree.roots.map(node => [node.name, node]))
+
+  // 1. CSS Grid distribution justify keeps justify-between/around/evenly without illegal justify-items-* classes.
+  assert.ok(byName.GridBetween.classes.includes('justify-between'))
+  assert.equal(byName.GridBetween.classes.includes('justify-items-between'), false)
+  assert.ok(byName.GridAround.classes.includes('justify-around'))
+  assert.equal(byName.GridAround.classes.includes('justify-items-around'), false)
+  assert.ok(byName.GridEvenly.classes.includes('justify-evenly'))
+  assert.equal(byName.GridEvenly.classes.includes('justify-items-evenly'), false)
+  assert.ok(byName.GridCenter.classes.includes('justify-center'))
+  assert.ok(byName.GridCenter.classes.includes('justify-items-center'))
+
+  // 2. Linear gradient composes paint.opacity * stop.opacity (hex, Display-P3) and flags named-color loss in unmapped.
+  assert.ok(byName.GradAlpha.classes.includes('bg-[linear-gradient(90deg,rgba(255,0,0,0.1)_0%,rgba(0,0,255,0.025)_100%)]'))
+  assert.equal(result.unmapped.some(u => u.nodeId === 'grad-alpha'), false)
+  assert.ok(byName.GradP3.classes.includes('bg-[linear-gradient(180deg,color(display-p3_1_0_0_/_0.5)_0%,color(display-p3_0_0_1_/_0.125)_100%)]'))
+  assert.equal(result.unmapped.some(u => u.nodeId === 'grad-p3'), false)
+  assert.ok(result.unmapped.some(u => u.nodeId === 'grad-named' && u.field === 'fills[0].opacity'))
+  assert.ok(byName.GradOpaque.classes.includes('bg-[linear-gradient(90deg,#ff0000_0%,#0000ff_100%)]'))
+
+  // 3. Multi-image fills and multi-strokes pick top-most visible layers; per-side strokes emit directional widths.
+  assert.equal(byName.MultiImgStroke.image?.constName, 'imgTop')
+  assert.equal(byName.MultiImgStroke.image?.url, 'http://127.0.0.1/top.png')
+  assert.equal(result.unmapped.some(u => u.nodeId === 'multi-img-stroke' && u.field === 'fills[0]'), false)
+  assert.ok(result.unmapped.some(u => u.nodeId === 'multi-img-stroke' && u.field === 'fills'))
+  assert.ok(byName.MultiImgStroke.classes.includes('border-[6px]'))
+  assert.ok(byName.MultiImgStroke.classes.includes('border-[#ff0000]'))
+  assert.equal(byName.MultiImgStroke.classes.includes('border-[2px]'), false)
+  assert.equal(byName.MultiImgStroke.classes.includes('border-[#111111]'), false)
+  assert.ok(result.unmapped.some(u => u.nodeId === 'multi-img-stroke' && u.field === 'strokes'))
+
+  assert.ok(byName.SingleSideObj.classes.includes('border-b-[4px]'))
+  assert.ok(byName.SingleSideObj.classes.includes('border-[#111111]'))
+  assert.equal(byName.SingleSideObj.classes.includes('border-[2px]'), false)
+
+  assert.ok(byName.SingleSideArr.classes.includes('border-t-[1px]'))
+  assert.ok(byName.SingleSideArr.classes.includes('border-b-[4px]'))
+  assert.ok(byName.SingleSideArr.classes.includes('border-[#222222]'))
+  assert.equal(byName.SingleSideArr.classes.some(c => c.startsWith('border-r-') || c.startsWith('border-l-')), false)
+
+  assert.ok(byName.SingleSideKey.classes.includes('border-l-[3px]'))
+  assert.ok(byName.SingleSideKey.classes.includes('border-[#333333]'))
 })

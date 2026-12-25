@@ -41,10 +41,74 @@ const NAMED_COLOR_RE = /^[a-z]{3,24}$/i
 const FRAMEWORK_REACT_RE = /react|javascript|typescript|unknown/i
 const STANDARD_TYPES = new Set(['frame', 'group', 'section', 'rectangle', 'ellipse', 'text'])
 const RESPONSIVE_SIZING = new Set(['fill', 'hug', 'relative'])
+const GRID_JUSTIFY_ITEMS = new Map([
+  ['justify-start', 'justify-items-start'],
+  ['justify-center', 'justify-items-center'],
+  ['justify-end', 'justify-items-end'],
+  ['justify-stretch', 'justify-items-stretch'],
+])
+const STROKE_SIDES = ['top', 'right', 'bottom', 'left']
+const STROKE_SIDE_PREFIX = ['border-t', 'border-r', 'border-b', 'border-l']
 const INDENTS = Array.from({ length: 32 }, (_, i) => '  '.repeat(i))
 
 /** Tailwind arbitrary values cannot contain literal spaces. */
 const arbitrary = value => value.replace(WS_RE, '_')
+const clamp01 = value => Math.max(0, Math.min(1, finite(value, 1)))
+
+function parseCssAlpha(token) {
+  if (typeof token !== 'string' || !token) return null
+  if (token.endsWith('%')) {
+    const pct = Number(token.slice(0, -1))
+    return Number.isFinite(pct) ? clamp01(pct / 100) : null
+  }
+  const num = Number(token)
+  return Number.isFinite(num) ? clamp01(num) : null
+}
+
+/** Compose an opacity factor into an already-normalized Tailwind-safe CSS color.
+ * Returns `{ color, lossy }` so named CSS colors that cannot absorb alpha
+ * losslessly trigger an explicit `unmapped` record instead of silent loss. */
+function applyAlphaToCssColor(color, factor) {
+  const alphaFactor = clamp01(factor)
+  if (alphaFactor >= 1 - 1e-6) return { color, lossy: false }
+  if (color === 'transparent') return { color, lossy: false }
+  const hexMatch = HEX_COLOR_RE.exec(color)
+  if (hexMatch) {
+    const digits = hexMatch[1].toLowerCase()
+    if (digits.length === 6 || digits.length === 8) {
+      const r = parseInt(digits.slice(0, 2), 16)
+      const g = parseInt(digits.slice(2, 4), 16)
+      const b = parseInt(digits.slice(4, 6), 16)
+      const baseAlpha = digits.length === 8 ? parseInt(digits.slice(6, 8), 16) / 255 : 1
+      return { color: `rgba(${r},${g},${b},${round(clamp01(baseAlpha * alphaFactor))})`, lossy: false }
+    }
+  }
+  const fnMatch = FN_COLOR_RE.exec(color)
+  if (fnMatch) {
+    const name = fnMatch[1].toLowerCase()
+    const args = fnMatch[2].split(/[\s,_/]+/).filter(Boolean)
+    if (name === 'color' && (args.length === 4 || args.length === 5)) {
+      const baseAlpha = args.length === 5 ? parseCssAlpha(args[4]) : 1
+      if (baseAlpha !== null) {
+        return {
+          color: `color(${args[0]}_${args[1]}_${args[2]}_${args[3]}_/_${round(clamp01(baseAlpha * alphaFactor))})`,
+          lossy: false,
+        }
+      }
+    }
+    if ((name === 'rgb' || name === 'rgba' || name === 'hsl' || name === 'hsla') && (args.length === 3 || args.length === 4)) {
+      const baseAlpha = args.length === 4 ? parseCssAlpha(args[3]) : 1
+      if (baseAlpha !== null) {
+        const outFn = name.startsWith('hsl') ? 'hsl' : 'rgb'
+        return {
+          color: `${outFn}(${args[0]}_${args[1]}_${args[2]}_/_${round(clamp01(baseAlpha * alphaFactor))})`,
+          lossy: false,
+        }
+      }
+    }
+  }
+  return { color, lossy: true }
+}
 
 /** Normalize an authored CSS color to a Tailwind-arbitrary-safe literal.
  * Alpha, Display-P3 and rgb()/hsl() forms keep their authored color space so a
@@ -93,20 +157,53 @@ function normalizePaint(paint) {
     visible: paint.visible !== false,
     angle: Number.isFinite(paint.angle) ? paint.angle : 0,
     stops: list(paint.stops).slice(0, 32).map(stop => ({
-      offset: finite(stop?.offset), color: cssColor(stop?.color),
+      offset: finite(stop?.offset),
+      color: cssColor(stop?.color),
+      opacity: Number.isFinite(stop?.opacity) ? stop.opacity : 1,
     })),
     ...(typeof paint.assetId === 'string' ? { assetId: paint.assetId } : {}),
     ...(typeof paint.id === 'string' ? { paintId: paint.id } : {}),
   }
 }
 
-function normalizeStroke(stroke) {
+function normalizeStrokeSideWeights(stroke, width, fallbackWeights) {
+  if (Array.isArray(stroke.sideWeights) && stroke.sideWeights.length === 4) {
+    return stroke.sideWeights.map(value => Math.max(0, finite(value)))
+  }
+  const hasSides = isRecord(stroke.sides)
+  const hasWeightMap = isRecord(stroke.sideWeights)
+  if (hasSides || hasWeightMap) {
+    const sides = hasSides ? stroke.sides : {}
+    const weights = hasWeightMap ? stroke.sideWeights : {}
+    return STROKE_SIDES.map(dir => {
+      if (hasSides && sides[dir] === false) return 0
+      if (hasWeightMap && typeof weights[dir] === 'number' && Number.isFinite(weights[dir])) {
+        return Math.max(0, weights[dir])
+      }
+      if (hasSides && sides[dir] === true) return Math.max(0, width)
+      return 0
+    })
+  }
+  if (typeof stroke.strokeSide === 'string') {
+    const index = STROKE_SIDES.indexOf(stroke.strokeSide)
+    if (index >= 0) return STROKE_SIDES.map((_, i) => (i === index ? Math.max(0, width) : 0))
+  }
+  if (Array.isArray(fallbackWeights) && fallbackWeights.length === 4) {
+    return fallbackWeights.map(value => Math.max(0, finite(value)))
+  }
+  return null
+}
+
+function normalizeStroke(stroke, fallbackWeights) {
   if (!isRecord(stroke)) return null
+  const width = finite(stroke.width)
+  const sideWeights = normalizeStrokeSideWeights(stroke, width, fallbackWeights)
   return {
-    width: finite(stroke.width),
+    width,
     align: typeof stroke.align === 'string' ? stroke.align : 'center',
     visible: stroke.visible !== false,
     paint: normalizePaint(stroke.paint),
+    ...(sideWeights ? { sideWeights } : {}),
   }
 }
 
@@ -179,7 +276,7 @@ function normalizeNode(entry, speak) {
     blend: typeof entry.blend === 'string' ? entry.blend : 'normal',
     layout: normalizeLayout(entry.layout),
     fills: list(entry.fills).slice(0, 16).map(normalizePaint).filter(Boolean),
-    strokes: list(entry.strokes).slice(0, 16).map(normalizeStroke).filter(Boolean),
+    strokes: list(entry.strokes).slice(0, 16).map(stroke => normalizeStroke(stroke, entry.strokeWeights)).filter(Boolean),
     effects: list(entry.effects).slice(0, 16).map(normalizeEffect).filter(Boolean),
     radii: list(shape.radii).slice(0, 4).map(value => finite(value)),
     clip: shape.clip === true,
@@ -239,22 +336,43 @@ function gapClasses(mode, gap, lineGap) {
 }
 
 function paintClasses(kind, paint) {
-  if (!paint || paint.visible === false) return []
+  if (!paint || paint.visible === false) return { classes: [], unmappedOpacity: false }
   const color = paint.color
   if (paint.kind === 'solid' && color) {
-    const alpha = Math.max(0, Math.min(1, finite(paint.opacity, 1)))
+    const alpha = clamp01(paint.opacity)
     const opacity = alpha < 1 ? `/${Math.round(alpha * 100)}` : ''
-    return [`${kind}-[${color}]${opacity}`]
+    return { classes: [`${kind}-[${color}]${opacity}`], unmappedOpacity: false }
   }
   if (kind === 'bg' && paint.kind === 'linear' && paint.stops.length >= 2) {
     // CSS gradient angles are measured clockwise from "to top"; authored angles
     // are measured clockwise from "to right", so the two conventions differ by 90°.
-    if (paint.stops.some(stop => !stop.color)) return []
-    const stops = paint.stops.map(stop => `${stop.color}_${percent(stop.offset)}`).join(',')
+    if (paint.stops.some(stop => !stop.color)) return { classes: [], unmappedOpacity: false }
+    const paintAlpha = clamp01(paint.opacity)
+    let unmappedOpacity = false
+    const stops = paint.stops.map(stop => {
+      const stopAlpha = clamp01(stop.opacity)
+      const composed = applyAlphaToCssColor(stop.color, paintAlpha * stopAlpha)
+      if (composed.lossy) unmappedOpacity = true
+      return `${composed.color}_${percent(stop.offset)}`
+    }).join(',')
     const angle = round(((finite(paint.angle) % 360) + 360 + 90) % 360)
-    return [`bg-[linear-gradient(${angle}deg,${stops})]`]
+    return { classes: [`bg-[linear-gradient(${angle}deg,${stops})]`], unmappedOpacity }
   }
-  return []
+  return { classes: [], unmappedOpacity: false }
+}
+
+function strokeWidthClasses(stroke) {
+  const weights = stroke.sideWeights
+  if (!weights) return [`border-[${unit(stroke.width)}]`]
+  const [top, right, bottom, left] = weights
+  if (top === right && right === bottom && bottom === left) {
+    return top > 0 ? [`border-[${unit(top)}]`] : []
+  }
+  const result = []
+  for (let i = 0; i < 4; i++) {
+    if (weights[i] > 0) result.push(`${STROKE_SIDE_PREFIX[i]}-[${unit(weights[i])}]`)
+  }
+  return result
 }
 
 /** Build the bounded local context. The caller owns the Design API fences and
@@ -327,7 +445,8 @@ export function buildLocalDesignContext({ context, variables, styles, options = 
       if (node.layout.wrap) node.classes.push('flex-wrap')
       const justify = justifyClass(node.layout.justify), align = alignClass(node.layout.align)
       if (justify) node.classes.push(justify)
-      if (mode === 'grid' && justify) node.classes.push(justify.replace('justify-', 'justify-items-'))
+      const justifyItems = mode === 'grid' && justify ? GRID_JUSTIFY_ITEMS.get(justify) : undefined
+      if (justifyItems) node.classes.push(justifyItems)
       if (align) node.classes.push(align)
       node.classes.push(...paddingClasses(node.layout.padding))
       if (node.layout.stackingOrder !== undefined) mark(nodeId, 'layout.stackingOrder', 'paint stacking order is not represented by flex/grid classes', node.layout.stackingOrder)
@@ -372,11 +491,12 @@ export function buildLocalDesignContext({ context, variables, styles, options = 
 
     const textPaint = node.text ? [...node.fills].reverse().find(fill => fill.visible && fill.kind === 'solid') : undefined
     if (node.text) {
-      if (textPaint) node.classes.push(...paintClasses('text', textPaint))
+      if (textPaint) node.classes.push(...paintClasses('text', textPaint).classes)
       else if (node.fills.some(fill => fill.visible)) mark(nodeId, 'fills', 'text paint is not a solid color; no text color class was generated', node.fills)
     } else {
       const visible = node.fills.filter(fill => fill.visible)
-      const imageFill = visible.find(fill => fill.kind === 'image')
+      const visibleTopDown = [...visible].reverse()
+      const imageFill = visibleTopDown.find(fill => fill.kind === 'image')
       const published = imageFill?.assetId ? assetUrls[imageFill.assetId] : undefined
       if (imageFill) {
         if (published && typeof published.url === 'string' && typeof published.constName === 'string') {
@@ -385,31 +505,34 @@ export function buildLocalDesignContext({ context, variables, styles, options = 
           mark(nodeId, 'fills.image', 'the JSX places the image in the node box; crop, tile, and color adjustments are not represented', imageFill.assetId)
         } else mark(nodeId, 'fills[0]', 'image fill has no local download URL', imageFill.assetId ?? imageFill.kind)
       }
-      const first = [...visible].reverse().find(fill => fill !== imageFill)
+      const first = visibleTopDown.find(fill => fill !== imageFill && fill.kind !== 'image')
       if (first) {
-        const classes = paintClasses('bg', first)
-        node.classes.push(...classes)
-        if (!classes.length) mark(nodeId, 'fills[0]', 'paint kind has no Tailwind background equivalent', first)
+        const painted = paintClasses('bg', first)
+        node.classes.push(...painted.classes)
+        if (!painted.classes.length) mark(nodeId, 'fills[0]', 'paint kind has no Tailwind background equivalent', first)
+        else if (painted.unmappedOpacity) mark(nodeId, 'fills[0].opacity', 'linear gradient opacity on named CSS stop colors is not losslessly represented', { opacity: first.opacity, stops: first.stops })
       }
-      if (visible.length > 1) mark(nodeId, 'fills', 'only the first paint layer maps to a background; stacked paints are not represented', visible.length)
+      if (visible.length > 1) mark(nodeId, 'fills', 'only the top paint layer maps to a background; stacked paints are not represented', visible.length)
     }
 
     let stroke
     let visibleStrokeCount = 0
-    for (let i = 0; i < node.strokes.length; i++) {
+    for (let i = node.strokes.length - 1; i >= 0; i--) {
       const item = node.strokes[i]
-      if (item.visible && item.width > 0) {
+      const maxWeight = item.sideWeights ? Math.max(...item.sideWeights) : item.width
+      if (item.visible && maxWeight > 0) {
         if (!stroke) stroke = item
         visibleStrokeCount++
       }
     }
     if (stroke) {
-      const classes = paintClasses('border', stroke.paint)
-      if (classes.length) {
-        node.classes.push(`border-[${unit(stroke.width)}]`, ...classes)
+      const painted = paintClasses('border', stroke.paint)
+      const widthClasses = strokeWidthClasses(stroke)
+      if (painted.classes.length && widthClasses.length) {
+        node.classes.push(...widthClasses, ...painted.classes)
         if (stroke.align !== 'center') mark(nodeId, 'strokes[0].align', 'CSS borders do not reproduce inside/outside stroke alignment', stroke.align)
       } else mark(nodeId, 'strokes[0]', 'stroke paint has no Tailwind border equivalent', stroke.paint)
-      if (visibleStrokeCount > 1) mark(nodeId, 'strokes', 'only the first visible stroke maps to a border', node.strokes.length)
+      if (visibleStrokeCount > 1) mark(nodeId, 'strokes', 'only the top visible stroke maps to a border', node.strokes.length)
     }
     for (let i = 0; i < node.effects.length; i++) {
       const effect = node.effects[i]

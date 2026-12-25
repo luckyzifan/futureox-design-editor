@@ -1,9 +1,10 @@
 import type { Editor } from './engine'
 import { selectionParentBounds } from './canvas-view'
-import { canFitFrameContents, frameCropPatches } from './selection-properties'
+import { canFitFrameContents, frameCropPatches, instanceUsesAutoLayout, rebaseFrameCropAnimations } from './selection-properties'
 import { apply, unionBounds } from './geometry'
 import { interfacePreference } from './interface-preference'
-import { defaultSizing, type DesignDocument, type DesignNode } from './model'
+import { defaultSizing, type DesignDocument, type DesignNode, type Matrix } from './model'
+import { repeatAfterLocalTransform } from './repeat-transforms'
 import { readSketchNodeBinding } from './sketch-node-bindings'
 import { SKETCH_SECTION_PADDING } from './sketch-sections'
 import { applyWholeTextStyle } from './text'
@@ -22,7 +23,10 @@ export function executeFitFrameContent(
   const axes = fitAxes ?? ['width', 'height']
   if (frame.instance) {
     const source = before.nodes[frame.instance.componentId]
-    const children = frame.children.map(id => before.nodes[id]).filter((child): child is DesignNode => !!child?.visible)
+    const autoLayout = instanceUsesAutoLayout(before, frame)
+    const children = frame.children
+      .map(id => before.nodes[id])
+      .filter((child): child is DesignNode => !!child?.visible && (!autoLayout || !child.sizing?.absolute))
     if (!source || !children.length) return
     const content = unionBounds(children.map(child => selectionParentBounds(before, child.id)))
     let smart: { axis?: number; anchor?: number; minSize?: number; maxSize?: number; leading?: number; trailing?: number } | undefined
@@ -71,8 +75,12 @@ export function executeFitFrameContent(
       target.height = height
       unbindNodeProperties(target, fitInstanceAxes)
       if (dx || dy) {
+        const beforeTransform: Matrix = [...target.transform]
         const origin = apply(target.transform, { x: dx, y: dy })
         target.transform = [target.transform[0], target.transform[1], target.transform[2], target.transform[3], origin.x, origin.y]
+        if (target.repeat) {
+          target.repeat = repeatAfterLocalTransform(beforeTransform, target.transform, target.repeat)
+        }
       }
       const instance = target.instance
       if (instance) {
@@ -147,6 +155,7 @@ export function executeFitFrameContent(
   })
   editor.change('调整尺寸以适应内容', draft => {
     for (const [id, patch] of Object.entries(patches)) Object.assign(draft.nodes[id], patch)
+    rebaseFrameCropAnimations(draft, before, frame.id, patches[frame.id]?.transform)
     unbindNodeProperties(draft.nodes[frame.id], axes)
   })
 }
