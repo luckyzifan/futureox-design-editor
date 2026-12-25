@@ -1,12 +1,12 @@
 import type { CSSProperties } from 'react'
-import { useSyncExternalStore } from 'react'
+import { useEditorPanelSlice } from './editor-selectors'
 import { desktopBridge } from './desktop'
 import { dispatchEditorCommand } from './editor-commands'
 import type { Editor } from './engine'
 import { useFigmaDevMode } from './figma-dev-mode'
 import type { InterfaceLocale } from './interface-preference'
 import { multiEditVariantsLabel, multiEditVariantsStatus } from './multi-edit-variants'
-import { getShortcutProfile, isShortcutProfileExplicit } from './shortcut-preference'
+import { useShortcutProfile, useShortcutProfileMode } from './shortcut-preference'
 import { shortcutLabel, shortcutPlatform } from './shortcut-profiles'
 
 /** Contextual Figma Multi-edit variants switch shared by the floating toolbar,
@@ -26,18 +26,24 @@ export function MultiEditVariantsButton({
   style?: CSSProperties
   testId?: string
 }) {
-  useSyncExternalStore(editor.subscribe, editor.panelSnapshot)
+  useEditorPanelSlice(editor, panel => ({
+    doc: panel.doc, page: panel.page, selection: panel.selection, busy: panel.busy,
+    interactionActive: editor.interactionActive, readOnly: editor.readOnly,
+    session: editor.sessionGeneration,
+  }))
+  const profile = useShortcutProfile()
+  const profileMode = useShortcutProfileMode()
   const devMode = useFigmaDevMode()
   if (devMode || editor.readOnly) return null
   const status = multiEditVariantsStatus(editor)
   if (!status.available) return null
   const label = multiEditVariantsLabel(locale)
   const shortcut = shortcutLabel('toggle-multi-edit-variants', {
-    profile: getShortcutProfile(),
+    profile,
     platform: shortcutPlatform(),
     desktop: !!desktopBridge(),
     uiMode: 'figma',
-    profileExplicit: isShortcutProfileExplicit(),
+    profileExplicit: profileMode !== 'follow-layout',
   }) ?? 'Q'
   return <button
     type="button"

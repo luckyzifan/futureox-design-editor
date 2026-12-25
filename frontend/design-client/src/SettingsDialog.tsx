@@ -228,8 +228,10 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
         ...commonSections.slice(2),
       ]
     : [...commonSections]
+  const [tab, setSection] = useState<SettingsSection>(initialSection ?? 'input')
+  const section = sections.some(item => item.id === tab) ? tab : sections[0].id
   const state = useEditorPanelSlice(editor, panel => ({
-    doc: panel.doc,
+    doc: uiMode === 'sketch' && section === 'data' ? panel.doc : null,
     scrollWheelZoom: panel.scrollWheelZoom,
     snap: panel.snap,
     snapPixels: panel.snapPixels,
@@ -237,7 +239,7 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
     rulers: panel.rulers,
     checkerboard: panel.checkerboard,
     grid: panel.grid,
-  }))
+  }), undefined, [uiMode, section])
   const persistence = useSettingsPersistence()
   const layerPreferences = useSketchLayerPreferences()
   const memoryTier = useRenderMemoryTier()
@@ -272,8 +274,7 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
   }, [uiMode])
   const id = useId(), dialog = useRef<HTMLElement>(null), backdrop = useRef<HTMLDivElement>(null)
   const closeButton = useRef<HTMLButtonElement>(null), close = useRef(onClose), closing = useRef(false)
-  const restoreTarget = useRef(returnFocus), [tab, setSection] = useState<SettingsSection>(initialSection ?? 'input')
-  const section = sections.some(item => item.id === tab) ? tab : sections[0].id
+  const restoreTarget = useRef(returnFocus)
   useEffect(() => {
     if (!sections.some(item => item.id === tab)) {
       const fallback = sections[0].id
@@ -988,7 +989,7 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
               {dataError && <p role="alert" className="settings-help">{dataError}</p>}
               {dataStatus && !dataError && <p role="status" className="settings-help">{dataStatus}</p>}
               <ul className="sketch-data-settings-list">
-                {listSketchDatasets(state.doc, locale, { includeDisabled: true }).map(dataset => {
+                {state.doc && listSketchDatasets(state.doc, locale, { includeDisabled: true }).map(dataset => {
                   const enabled = isSketchDatasetEnabled(dataset.id)
                   return <li key={dataset.id} data-dataset-id={dataset.id} className="sketch-data-settings-row">
                     <label className="settings-toggle">
