@@ -1,8 +1,10 @@
 /** Sketch 2026.4.1 Size to Fill (both axes + Width/Height) & Width/Height Size to Fit. */
+import { rebaseNodeAnimations } from './animation-rebase'
 import { selectionLocalBounds, selectionParentBounds } from './canvas-view'
 import type { Editor } from './engine'
 import { allParents, multiply } from './geometry'
 import { container, defaultSizing, type Bounds, type DesignDocument, type DesignNode, type Matrix } from './model'
+import { repeatAfterLocalTransform } from './repeat-transforms'
 import { resizedNode } from './selection-properties'
 import { unbindNodeBindings } from './node-binding-unbind'
 import { applyWholeTextStyle } from './text'
@@ -42,6 +44,37 @@ function projectLocalScales(sourceLinear: Matrix, transform: Matrix): [number, n
   return [scaleX, scaleY]
 }
 
+function localTransformDelta(before: Matrix, after: Matrix): Matrix {
+  if (
+    Math.abs(before[0] - after[0]) <= 1e-12 &&
+    Math.abs(before[1] - after[1]) <= 1e-12 &&
+    Math.abs(before[2] - after[2]) <= 1e-12 &&
+    Math.abs(before[3] - after[3]) <= 1e-12
+  ) {
+    return [1, 0, 0, 1, after[4] - before[4], after[5] - before[5]]
+  }
+  const det = before[0] * before[3] - before[1] * before[2]
+  if (!Number.isFinite(det) || Math.abs(det) < 1e-12) {
+    return [1, 0, 0, 1, after[4] - before[4], after[5] - before[5]]
+  }
+  const invBefore: Matrix = [
+    before[3] / det,
+    -before[1] / det,
+    -before[2] / det,
+    before[0] / det,
+    (before[2] * before[5] - before[3] * before[4]) / det,
+    (before[1] * before[4] - before[0] * before[5]) / det,
+  ]
+  return multiply(after, invBefore)
+}
+
+function rebaseMovedNode(draft: DesignDocument, node: DesignNode, beforeTransform: Matrix): void {
+  if (node.repeat) {
+    node.repeat = repeatAfterLocalTransform(beforeTransform, node.transform, node.repeat)
+  }
+  rebaseNodeAnimations(draft, [node.id], localTransformDelta(beforeTransform, node.transform))
+}
+
 /** Resize a rotated/flipped Group without injecting scale or shear into its
  * affine matrix, keeping `.sketch` export lossless (#4620). */
 function resizeGroupWithoutShear(
@@ -56,6 +89,7 @@ function resizeGroupWithoutShear(
   targetW: number,
   targetH: number,
 ) {
+  const groupBefore: Matrix = [...group.transform]
   const [scaleX, scaleY] = projectLocalScales(group.transform, candidateTransform)
   const localBox = selectionLocalBounds(draft, group.id)
   const localScale: Matrix = [scaleX, 0, 0, scaleY, localBox.x * (1 - scaleX), localBox.y * (1 - scaleY)]
@@ -69,6 +103,7 @@ function resizeGroupWithoutShear(
     for (const childId of parent.children) {
       const child = draft.nodes[childId]
       if (!child || child.instanceOrigin) continue
+      const childBefore: Matrix = [...child.transform]
       const childCandidate = multiply(matrix, child.transform)
       if (child.kind === 'group' && !child.instance) {
         const [csx, csy] = projectLocalScales(child.transform, childCandidate)
@@ -85,7 +120,9 @@ function resizeGroupWithoutShear(
       } else {
         const [csx, csy] = projectLocalScales(child.transform, childCandidate)
         Object.assign(child, resizedNode(child, childCandidate, scaledAxes(csx, csy)))
+        if (Object.hasOwn(child, 'bindings') && child.bindings === undefined) delete child.bindings
       }
+      rebaseMovedNode(draft, child, childBefore)
     }
   }
   if (!group.instance) scaleChildren(group, localScale)
@@ -103,6 +140,7 @@ function resizeGroupWithoutShear(
   if (fillHeight && Number.isFinite(afterBox.y) && Number.isFinite(afterBox.height)) {
     group.transform[5] += targetY + (targetH - afterBox.height) / 2 - afterBox.y
   }
+  rebaseMovedNode(draft, group, groupBefore)
 }
 
 export function canSizeToFill(
@@ -170,6 +208,7 @@ export function sizeSelectionToFill(
         if (fillWidth) { nextSizing.width = 'fill'; delete nextSizing.widthRatio }
         if (fillHeight) { nextSizing.height = 'fill'; delete nextSizing.heightRatio }
         target.sizing = nextSizing
+        unbindNodeBindings(target, axes)
         // A layout width that is no longer auto-width must wrap the text box,
         // exactly like the `sketch-width-*` menu commands do (#5431, #5840).
         if (fillWidth) applyWholeTextStyle(target, { wrap: nextSizing.width !== 'hug' })
@@ -199,7 +238,10 @@ export function sizeSelectionToFill(
       if (target.kind === 'group') {
         resizeGroupWithoutShear(draft, target, nextTransform, axes, fillWidth, fillHeight, targetX, targetY, targetW, targetH)
       } else {
+        const beforeTransform: Matrix = [...target.transform]
         Object.assign(target, resizedNode(target, nextTransform, axes))
+        if (Object.hasOwn(target, 'bindings') && target.bindings === undefined) delete target.bindings
+        rebaseMovedNode(draft, target, beforeTransform)
       }
 
       if (target.sizing) {

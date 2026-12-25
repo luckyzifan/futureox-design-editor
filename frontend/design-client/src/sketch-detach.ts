@@ -1,11 +1,14 @@
+import { parentRebaseMatrix, rebaseAnimationTracksForReparent } from './animation-rebase'
 import { definitionOwner, detach, effectiveComponentProperties, instanceReferences } from './components'
 import { cloneValue } from './draft'
 import { detachMissing } from './components'
 import type { Editor } from './engine'
 import { allParents, inverse, multiply, worldMatrix } from './geometry'
 import { interfacePreference } from './interface-preference'
-import type { ComponentInstance, DesignDocument, DesignNode } from './model'
+import { clearGridPlacement, clearNonLayoutSizing } from './layout-sizing'
+import type { ComponentInstance, DesignDocument, DesignNode, Matrix } from './model'
 import { isEffectivelyLocked } from './layer-lock'
+import { repeatAfterLocalTransform } from './repeat-transforms'
 import { deleteSketchNodeBinding, readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
 import { variantMembers } from './sketch-variants'
 
@@ -54,6 +57,36 @@ function copyLayout(doc: DesignDocument, before: DesignDocument, layer: DesignNo
   }
 }
 
+function promoteNodeOutOfComponentSet(
+  node: DesignNode,
+  world: Matrix,
+  oldParentWorld: Matrix,
+  targetParent: DesignNode | undefined,
+  targetParentWorld: Matrix,
+  animRebase: Map<string, Matrix>,
+) {
+  const beforeTransform: Matrix = [...node.transform]
+  node.transform = multiply(inverse(targetParentWorld), world)
+  if (node.repeat) {
+    node.repeat = repeatAfterLocalTransform(beforeTransform, node.transform, node.repeat)
+  }
+  const rebase = parentRebaseMatrix(oldParentWorld, targetParentWorld)
+  if (rebase) animRebase.set(node.id, rebase)
+  const targetLayoutMode = targetParent?.layout?.mode
+  if (node.sizing) {
+    if (!targetLayoutMode || targetLayoutMode === 'none') {
+      const cleaned = clearNonLayoutSizing(node.sizing)
+      if (cleaned) node.sizing = cleaned
+    } else if (targetLayoutMode !== 'grid') {
+      const nextSizing = { ...node.sizing }
+      if (clearGridPlacement(nextSizing)) node.sizing = nextSizing
+    }
+  }
+  if (node.constraints) {
+    node.constraints = { ...node.constraints, referenceWidth: null, referenceHeight: null }
+  }
+}
+
 /** A detached variant source is an ordinary frame outside its variant set:
  * Sketch variant sets only contain component sources and nested sections. */
 function detachVariantSource(doc: DesignDocument, id: string): string | undefined {
@@ -67,6 +100,7 @@ function detachVariantSource(doc: DesignDocument, id: string): string | undefine
   if (!node) return undefined
   const immediateParent = doc.nodes[parents.get(id) ?? '']
   if (!immediateParent) return undefined
+  const oldParentWorld = worldMatrix(doc, immediateParent.id, parents)
   const world = worldMatrix(doc, id, parents)
   immediateParent.children = immediateParent.children.filter(child => child !== id)
   const setParentId = parents.get(set.id)
@@ -74,7 +108,9 @@ function detachVariantSource(doc: DesignDocument, id: string): string | undefine
   const list = setParent?.children ?? doc.pages.find(page => page.children.includes(set.id))?.children
   if (!list) return undefined
   const parentMatrix = setParent ? worldMatrix(doc, setParent.id, parents) : [1, 0, 0, 1, 0, 0] as DesignNode['transform']
-  node.transform = multiply(inverse(parentMatrix), world)
+  const animRebase = new Map<string, Matrix>()
+  promoteNodeOutOfComponentSet(node, world, oldParentWorld, setParent, parentMatrix, animRebase)
+  if (animRebase.size) rebaseAnimationTracksForReparent(doc, animRebase)
   const at = list.indexOf(set.id)
   list.splice(at < 0 ? list.length : at + 1, 0, id)
   return set.id
@@ -120,14 +156,24 @@ function dissolveEmptyComponentSet(doc: DesignDocument, setId: string) {
   const list = setParent?.children ?? doc.pages.find(page => page.children.includes(set.id))?.children
   if (!list) return
   const at = list.indexOf(set.id)
+  const setWorld = worldMatrix(doc, set.id, parents)
   const parentMatrix = setParent ? worldMatrix(doc, setParent.id, parents) : [1, 0, 0, 1, 0, 0] as DesignNode['transform']
+  const animRebase = new Map<string, Matrix>()
   const lifted: string[] = []
   for (const childId of set.children) {
     const child = doc.nodes[childId]
     if (!child) continue
-    child.transform = multiply(inverse(parentMatrix), worldMatrix(doc, childId, parents))
+    promoteNodeOutOfComponentSet(
+      child,
+      worldMatrix(doc, childId, parents),
+      setWorld,
+      setParent,
+      parentMatrix,
+      animRebase,
+    )
     lifted.push(childId)
   }
+  if (animRebase.size) rebaseAnimationTracksForReparent(doc, animRebase)
   if (at >= 0) list.splice(at, 1, ...lifted)
   else list.push(...lifted)
   delete doc.nodes[set.id]

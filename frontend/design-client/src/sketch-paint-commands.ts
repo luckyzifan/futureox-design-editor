@@ -1,8 +1,10 @@
 import type { Editor } from './engine'
+import { equalValue } from './document-patch'
 import { cloneValue } from './draft'
 import { interfacePreference } from './interface-preference'
 import { paint, stroke, uid, type DesignDocument, type DesignNode, type Paint, type Stroke } from './model'
 import { linkedLayerStyle } from './sketch-layer-style'
+import { linkedTextStyle } from './sketch-shared-style'
 import { isPlainSketchGroupTintHost, SKETCH_INSTANCE_TINT_ID } from './sketch-tint-fills'
 
 type UniformTextRunPaint = {
@@ -318,6 +320,7 @@ function swapNodePaints(node: DesignNode, doc?: DesignDocument) {
   }
 
   const hasStrokes = nextStrokes.length > 0
+  const hadColoredTextRuns = !!node.textRuns?.some(run => run.color !== undefined)
   remapNodeBindings(node, fillTargets, strokePaintTargets, strokeGeometryTargets, hasStrokes, doc, promotedRunStroke)
   node.fills = nextFills
   node.strokes = nextStrokes
@@ -340,6 +343,21 @@ function swapNodePaints(node: DesignNode, doc?: DesignDocument) {
       if (!Object.keys(node.styleRefs).length) delete node.styleRefs
     }
     delete node.sketchLayerStyleOverridden
+  }
+  const fillsChanged = !equalValue(oldFills, nextFills) || hadColoredTextRuns
+  const linkedText = doc && fillsChanged ? linkedTextStyle(doc, node) : undefined
+  const textStyleValue = linkedText?.style.value as { includeColor?: boolean; color?: string } | undefined
+  const textStyleOwnsFill = !!textStyleValue && textStyleValue.includeColor !== false &&
+    typeof textStyleValue.color === 'string' && textStyleValue.color.length > 0
+  if (textStyleOwnsFill) {
+    if (!node.instance && !node.instanceOrigin && uiMode === 'sketch') {
+      node.sketchTextStyleOverridden = true
+      if (doc && doc.schemaVersion < 26) doc.schemaVersion = 26
+    } else if (node.styleRefs?.textStyle) {
+      delete node.styleRefs.textStyle
+      if (!Object.keys(node.styleRefs).length) delete node.styleRefs
+      delete node.sketchTextStyleOverridden
+    }
   }
   if (node.textRuns) {
     for (const run of node.textRuns) delete run.color

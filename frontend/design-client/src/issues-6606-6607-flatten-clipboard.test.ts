@@ -524,8 +524,8 @@ describe('#6607 structural conversion guards and property clipboard validation f
     convertFigmaContainerType(editor, 'section')
     const sectionOut = editor.authoredDocument.nodes[frame.id]
     expect(sectionOut.kind).toBe('section')
+    expect(sectionOut.strokeWeights).toBeUndefined()
     expect(sectionOut.bindings).toEqual({
-      'strokeWeights.0': 'swVar',
       'fills.0.color': 'fillVar',
       'strokes.0.paint.color': 'strokeVar',
       opacity: 'opVar',

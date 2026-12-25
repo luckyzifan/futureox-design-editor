@@ -3,7 +3,8 @@ import { editableNetwork } from './editable-network'
 import { apply, edgePoints, inverse, multiply, strokeWalks, tryInverse, vertexIndex, worldMatrix } from './geometry'
 import { identity, type Bounds, type DesignDocument, type DesignNode, type Matrix, type Point, type Stroke, type WidthPoint } from './model'
 import type { View } from './engine'
-import { profileTopology, syncProfileSeamAt } from './stroke-profile'
+import { isSketchHotspot } from './sketch-hotspot'
+import { individualStrokeWeights, profileTopology, syncProfileSeamAt } from './stroke-profile'
 import type { StrokeHandle } from './kernel/picking'
 
 export interface WidthStrokePick {
@@ -53,8 +54,32 @@ function interpolateWidthAt(profile: readonly WidthPoint[], position: number): {
   return { left: 1, right: 1 }
 }
 
+function hasIndividualStrokeWeights(target: DesignNode, stroke: Stroke): boolean {
+  return stroke.sideWeights !== undefined || individualStrokeWeights(target, stroke) !== undefined
+}
+
+function strokeStyleLocksWidth(doc: DesignDocument | undefined, target: DesignNode): boolean {
+  if (target.styleRefs?.strokes) return true
+  if (!doc || !target.styleRefs?.fills || target.sketchLayerStyleOverridden) return false
+  const fillStyle = doc.designSystem?.styles[target.styleRefs.fills]
+  return fillStyle?.kind === 'paint' && (fillStyle.strokes?.length ?? 0) > 0
+}
+
+function isEditableWidthStroke(target: DesignNode, s: Stroke | undefined): s is Stroke {
+  return !!s && s.visible && s.width > 0 && !hasIndividualStrokeWeights(target, s)
+}
+
 export function canEditCanvasWidthStroke(doc: DesignDocument, target: DesignNode): boolean {
-  return target.kind !== 'text' && target.kind !== 'slice' && !target.instanceOrigin && !isEffectivelyLocked(doc, target.id)
+  if (
+    target.kind === 'text' ||
+    target.kind === 'slice' ||
+    target.instanceOrigin ||
+    isSketchHotspot(doc, target) ||
+    isEffectivelyLocked(doc, target.id) ||
+    strokeStyleLocksWidth(doc, target)
+  ) return false
+  if (target.strokes.length > 0 && !target.strokes.some(s => isEditableWidthStroke(target, s))) return false
+  return true
 }
 
 /** Hit-test/project a local point onto a stroked layer and ensure a widthProfile
@@ -66,14 +91,22 @@ export function prepareCanvasWidthStrokePick(
   preferredStroke: number,
   tolerance: number,
   worldMat?: Matrix,
+  doc?: DesignDocument,
 ): WidthStrokePick | null {
-  if (target.kind === 'text' || target.kind === 'slice' || target.locked || target.instanceOrigin) return null
+  if (
+    target.kind === 'text' ||
+    target.kind === 'slice' ||
+    target.locked ||
+    target.instanceOrigin ||
+    (doc ? isSketchHotspot(doc, target) : target.bindings?.sketchSourceHotspot === 'true') ||
+    strokeStyleLocksWidth(doc, target)
+  ) return null
   const topology = profileTopology(target)
   if (topology.branched) return null
   const preferred = target.strokes[preferredStroke]
-  const strokeIndex = preferred && preferred.visible && preferred.width > 0
+  const strokeIndex = isEditableWidthStroke(target, preferred)
     ? preferredStroke
-    : target.strokes.findIndex(s => s.visible && s.width > 0)
+    : target.strokes.findIndex(s => isEditableWidthStroke(target, s))
   if (strokeIndex < 0) return null
 
   let network
@@ -233,13 +266,13 @@ export function startCanvasWidthToolDrag(params: {
 
   for (const node of candidates) {
     if (!canEditCanvasWidthStroke(s.doc, node)) continue
-    if (!node.strokes.some(st => st.visible && st.width > 0)) continue
+    if (!node.strokes.some(st => isEditableWidthStroke(node, st))) continue
     const nodeMat = worldMatrix(s.doc, node.id)
     const invMat = tryInverse(nodeMat)
     if (!invMat) continue
     const local = apply(invMat, p)
     const preferredStroke = node.id === selectedTarget?.id ? s.widthStroke : 0
-    const found = prepareCanvasWidthStrokePick(node, local, preferredStroke, worldTolerance, nodeMat)
+    const found = prepareCanvasWidthStrokePick(node, local, preferredStroke, worldTolerance, nodeMat, s.doc)
     if (!found) continue
     candidate = node
     mat = nodeMat

@@ -1,4 +1,5 @@
 import { rebaseNodeAnimations } from './animation-rebase'
+import { migrateContainerAnimationTrack, type ContainerAnimationMigration } from './container-animation-migrate'
 import { containerContentBounds } from './commands/selection-command'
 import type { Editor } from './engine'
 import { multiply, translate } from './geometry'
@@ -10,6 +11,7 @@ import { unbindNodeBindings } from './node-binding-unbind'
 import { commitPendingEdits } from './pending-edits'
 import { pruneDemotedFrameTargets, prunePrototypeReferences } from './prototype'
 import { frameCropPatches } from './selection-properties'
+import { deleteSketchNodeBinding } from './sketch-node-bindings'
 import { canChangeSketchContainer } from './sketch-sections'
 
 const DEFAULT_CONTAINER_NAMES: Record<'frame' | 'group' | 'section', readonly string[]> = {
@@ -60,6 +62,7 @@ export function convertFigmaContainerType(editor: Editor, targetKind: 'frame' | 
   const cropPatches = new Map<string, Partial<DesignNode>>()
   const unboundSizeAxes = new Map<string, ('width' | 'height')[]>()
   const childAnimRebase = new Map<string, [number, number]>()
+  const groupAnimRebase = new Map<string, ContainerAnimationMigration>()
   if (targetKind !== 'group') {
     for (const id of ids) {
       const n = before.nodes[id]
@@ -72,6 +75,12 @@ export function convertFigmaContainerType(editor: Editor, targetKind: 'frame' | 
       if (nextHeight !== n.height) changedAxes.push('height')
       if (changedAxes.length) unboundSizeAxes.set(id, changedAxes)
       if (box.x !== 0 || box.y !== 0) childAnimRebase.set(id, [-box.x, -box.y])
+      groupAnimRebase.set(id, {
+        boxShift: { x: box.x, y: box.y },
+        beforeTransform: [...n.transform],
+        nextWidth,
+        nextHeight,
+      })
       const rebased = frameCropPatches(before, id, {
         transform: multiply(n.transform, translate(box.x, box.y)),
         width: nextWidth,
@@ -108,6 +117,13 @@ export function convertFigmaContainerType(editor: Editor, targetKind: 'frame' | 
       delete n.graphic
       if (targetKind === 'section' || targetKind === 'group') {
         delete n.codeLayer
+        delete n.devStatus
+        delete n.guides
+        delete n.strokeWeights
+        for (const s of n.strokes) {
+          delete s.sideWeights
+          delete s.strokeSide
+        }
         delete n.layout
         if (n.sizing && (n.sizing.width === 'hug' || n.sizing.height === 'hug')) {
           n.sizing = {
@@ -129,7 +145,14 @@ export function convertFigmaContainerType(editor: Editor, targetKind: 'frame' | 
         delete n.spatial
         if (n.bindings) {
           for (const key of Object.keys(n.bindings)) {
-            if (key === 'layout' || key.startsWith('layout.') || key.startsWith('layoutGrids.')) delete n.bindings[key]
+            if (
+              key === 'layout' ||
+              key.startsWith('layout.') ||
+              key.startsWith('layoutGrids.') ||
+              key.startsWith('strokeWeights.')
+            ) {
+              delete n.bindings[key]
+            }
           }
           if (!Object.keys(n.bindings).length) delete n.bindings
         }
@@ -140,9 +163,8 @@ export function convertFigmaContainerType(editor: Editor, targetKind: 'frame' | 
       }
       if (targetKind === 'group') {
         n.clip = false
-        delete n.devStatus
-        delete n.guides
-        delete n.strokeWeights
+        for (const key of ['sketchOverlay', 'sketchPrototypeViewport', 'figOverlayFrameSettings', 'prototypeDevicePreset', 'prototypeOverlayBackdrop'])
+          deleteSketchNodeBinding(draft, n, key)
         n.radii = [0, 0, 0, 0]
         n.smoothing = 0
         delete n.cornerStyle
@@ -156,7 +178,6 @@ export function convertFigmaContainerType(editor: Editor, targetKind: 'frame' | 
             if (
               key === 'cornerRadius' ||
               key.startsWith('radii.') ||
-              key.startsWith('strokeWeights.') ||
               key.startsWith('fills.') ||
               key.startsWith('strokes.')
             ) {
@@ -171,6 +192,11 @@ export function convertFigmaContainerType(editor: Editor, targetKind: 'frame' | 
           if (!Object.keys(n.styleRefs).length) delete n.styleRefs
         }
       }
+      migrateContainerAnimationTrack(draft, id, n, {
+        ...groupAnimRebase.get(id),
+        clearFills: targetKind === 'group',
+        clearStrokes: targetKind === 'group',
+      })
     }
     if (targetKind === 'group') {
       pruneDemotedFrameTargets(draft, ids)

@@ -144,7 +144,13 @@ function slots(n:DesignNode, visit:(path:string, slot:Slot, bindable:boolean)=>v
   const paint = (p:Paint, path:string) => {
     if (p.kind==='solid') visit(path+'.color',p,true)
     if (['linear','radial','angular','diamond'].includes(p.kind))
-      p.stops.forEach((stop,i)=>visit(path+'.stops.'+i+'.color',stop,true))
+      p.stops.forEach((stop,i)=>visit(
+        path+'.stops.'+i+'.color',
+        i === 0
+          ? { color: stop.color, writeColor: color => { stop.color = color; p.color = color } }
+          : stop,
+        true,
+      ))
     if (p.kind==='mesh' && p.mesh)
       p.mesh.points.forEach((pt,i)=>visit(path+'.mesh.points.'+i+'.color',pt,false))
   }
@@ -211,7 +217,18 @@ function projectSlot(doc: DesignDocument, node: DesignNode, path: string, slot: 
       if (ownsChannel) shared = node.styleRefs.fills
     }
   }
-  if (!shared && channel === 'textRuns' && !node.sketchTextStyleOverridden) shared = node.styleRefs?.textStyle
+  if (!shared && node.kind === 'text' && (channel === 'fills' || channel === 'textRuns') &&
+      node.styleRefs?.textStyle && !node.sketchTextStyleOverridden) {
+    const textStyle = doc.designSystem?.styles[node.styleRefs.textStyle]
+    if (textStyle?.kind === 'text') {
+      const value = textStyle.value as { includeColor?: boolean; color?: string }
+      if (value.includeColor !== false && typeof value.color === 'string' && value.color.length > 0) {
+        shared = node.styleRefs.textStyle
+      }
+    } else if (channel === 'textRuns') {
+      shared = node.styleRefs.textStyle
+    }
+  }
   return {
     id: node.id,
     path,

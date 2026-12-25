@@ -1,5 +1,5 @@
 import { apply, bounds, boxPoints, inverse, multiply, translate, type SceneEntry } from './geometry'
-import { selectionParentBounds } from './canvas-view'
+import { selectionLocalBounds, selectionParentBounds } from './canvas-view'
 import { readSketchNodeBinding } from './sketch-node-bindings'
 import { clamp } from './shared/format-helpers'
 import type { DesignDocument, DesignNode, Matrix, Point } from './model'
@@ -89,12 +89,18 @@ function pinFixedChild(layer: DesignNode, rect: { x: number; y: number; width: n
   return { dx, dy, targetWidth, targetHeight }
 }
 
+function projectedNodeBounds(doc: DesignDocument, node: DesignNode, matrix: Matrix) {
+  const local = node.kind === 'group'
+    ? selectionLocalBounds(doc, node.id)
+    : { x: 0, y: 0, width: node.width, height: node.height }
+  return bounds(boxPoints(local).map(point => apply(matrix, point)))
+}
+
 /** Sticky layers inside a nested scrolling viewport pin to that viewport's
  * own clip instead of the root screen's sticky surface. */
 function collectNestedStickies(doc: DesignDocument, root: DesignNode): NestedSticky[] {
   const stickies: NestedSticky[] = []
-  const localBounds = (node: DesignNode, matrix: Matrix) =>
-    bounds(boxPoints({ x: 0, y: 0, width: node.width, height: node.height }).map(point => apply(matrix, point)))
+  const localBounds = (node: DesignNode, matrix: Matrix) => projectedNodeBounds(doc, node, matrix)
   const collectDescendants = (node: DesignNode, target: Set<string>) => {
     target.add(node.id)
     for (const childId of node.children) {
@@ -136,8 +142,7 @@ function collectNestedStickies(doc: DesignDocument, root: DesignNode): NestedSti
  * and honor viewport pinning just like direct fixed children. */
 function collectNestedFixed(doc: DesignDocument, root: DesignNode): NestedFixed[] {
   const fixed: NestedFixed[] = []
-  const localBounds = (node: DesignNode, matrix: Matrix) =>
-    bounds(boxPoints({ x: 0, y: 0, width: node.width, height: node.height }).map(point => apply(matrix, point)))
+  const localBounds = (node: DesignNode, matrix: Matrix) => projectedNodeBounds(doc, node, matrix)
   const visit = (id: string, parentMatrix: Matrix, ancestors: string[]) => {
     const node = doc.nodes[id]
     if (!node || node.visible === false) return
@@ -273,27 +278,44 @@ export function nestedPrototypeView(
         return [{ id: sticky.id, localDx, localDy }]
       })
       const nestedFixed = collectNestedFixed(doc, frame)
-      const nestedFixedDeltas = nestedFixed.flatMap(item => {
+      type ProjectedDelta = { id: string; localDx: number; localDy: number; width?: number; height?: number }
+      const nestedFixedDeltas: ProjectedDelta[] = nestedFixed.flatMap(item => {
         const layer = doc.nodes[item.id]
         if (!layer) return []
-        const { dx: pinDx, dy: pinDy } = pinFixedChild(layer, item.box, frame.width, frame.height, viewWidth, viewHeight)
+        const { dx: pinDx, dy: pinDy, targetWidth, targetHeight } = pinFixedChild(layer, item.box, frame.width, frame.height, viewWidth, viewHeight)
         const dx = offset.x + pinDx
         const dy = offset.y + pinDy
-        if (!dx && !dy) return []
+        const worldMat = multiply(item.parentMatrix, layer.transform)
+        const axisAligned = layer.kind !== 'group' && Math.abs(worldMat[1]) < 1e-9 && Math.abs(worldMat[2]) < 1e-9
+        const scaleX = Math.abs(worldMat[0])
+        const scaleY = Math.abs(worldMat[3])
+        const nextWidth = targetWidth !== undefined && axisAligned && scaleX > 1e-9 ? targetWidth / scaleX : undefined
+        const nextHeight = targetHeight !== undefined && axisAligned && scaleY > 1e-9 ? targetHeight / scaleY : undefined
+        const resizedWidth = nextWidth !== undefined && Math.abs(nextWidth - layer.width) > 1e-9
+        const resizedHeight = nextHeight !== undefined && Math.abs(nextHeight - layer.height) > 1e-9
+        if (!dx && !dy && !resizedWidth && !resizedHeight) return []
         let localDx = dx
         let localDy = dy
-        try {
-          const inv = inverse(item.parentMatrix)
-          localDx = inv[0] * dx + inv[2] * dy
-          localDy = inv[1] * dx + inv[3] * dy
-        } catch (error) {
-          void error
-          localDx = 0
-          localDy = 0
+        if (dx || dy) {
+          try {
+            const inv = inverse(item.parentMatrix)
+            localDx = inv[0] * dx + inv[2] * dy
+            localDy = inv[1] * dx + inv[3] * dy
+          } catch (error) {
+            void error
+            localDx = 0
+            localDy = 0
+          }
         }
-        if (!localDx && !localDy) return []
+        if (!localDx && !localDy && !resizedWidth && !resizedHeight) return []
         for (const ancId of item.ancestors) freezeAncestors.add(ancId)
-        return [{ id: item.id, localDx, localDy }]
+        return [{
+          id: item.id,
+          localDx,
+          localDy,
+          ...(resizedWidth ? { width: nextWidth } : {}),
+          ...(resizedHeight ? { height: nextHeight } : {}),
+        }]
       })
       const displaced = !!(shifted.size || offset.x || offset.y || stickyDeltas.length || nestedFixedDeltas.length)
       if (!frame.clip || displaced) {
@@ -306,13 +328,27 @@ export function nestedPrototypeView(
             nodes[ancId] = freezeProjectedLayout(anc)
           }
         }
-        for (const delta of [...stickyDeltas, ...nestedFixedDeltas]) {
+        for (const delta of [...stickyDeltas, ...nestedFixedDeltas] as ProjectedDelta[]) {
           const layer = nodes[delta.id]
           if (!layer) continue
           const transform = layer.transform.slice() as Matrix
           transform[4] += delta.localDx
           transform[5] += delta.localDy
-          nodes[delta.id] = { ...layer, transform }
+          const resizedWidth = delta.width !== undefined
+          const resizedHeight = delta.height !== undefined
+          const nextLayer: DesignNode = {
+            ...layer,
+            transform,
+            ...(resizedWidth ? { width: delta.width } : {}),
+            ...(resizedHeight ? { height: delta.height } : {}),
+          }
+          if ((resizedWidth || resizedHeight) && nextLayer.sizing) {
+            const nextSizing = { ...nextLayer.sizing }
+            if (resizedWidth && nextSizing.width === 'hug') nextSizing.width = 'fixed'
+            if (resizedHeight && nextSizing.height === 'hug') nextSizing.height = 'fixed'
+            nextLayer.sizing = nextSizing
+          }
+          nodes[delta.id] = nextLayer
         }
       }
     }

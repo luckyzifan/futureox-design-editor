@@ -198,27 +198,81 @@ export function cornerAnchorNetwork(source: VectorCornerSource): Network {
 }
 
 /** A closed authored contour with cubic handles can still retain straight
- * point corner radii; only its topology has to stay sequential for rebuilding. */
+ * point corner radii as long as its topology remains one closed loop. */
 function isClosedMixedContour(network: Network): boolean {
   const count = network.vertices.length
   if (count < 3 || count > 10000 || network.edges.length !== count) return false
   const ids = new Set(network.vertices.map(vertex => vertex.id))
   if (ids.size !== count || new Set(network.vertices.map(({ x, y }) => `${x},${y}`)).size !== count ||
-      network.vertices.some(({ x, y }) => !Number.isFinite(x) || !Number.isFinite(y) || Math.abs(x) > 1e7 || Math.abs(y) > 1e7)) return false
-  if (network.edges.some((edge, index) => edge.from !== network.vertices[index].id ||
-      edge.to !== network.vertices[(index + 1) % count].id)) return false
+      network.vertices.some(({ x, y }) => !Number.isFinite(x) || !Number.isFinite(y) || Math.abs(x) > 1e7 || Math.abs(y) > 1e7) ||
+      network.edges.some(edge =>
+        edge.from === edge.to || !ids.has(edge.from) || !ids.has(edge.to) ||
+        (edge.c1 != null && (!Number.isFinite(edge.c1.x) || !Number.isFinite(edge.c1.y) || Math.abs(edge.c1.x) > 1e7 || Math.abs(edge.c1.y) > 1e7)) ||
+        (edge.c2 != null && (!Number.isFinite(edge.c2.x) || !Number.isFinite(edge.c2.y) || Math.abs(edge.c2.x) > 1e7 || Math.abs(edge.c2.y) > 1e7)))) return false
+  const walks = strokeWalks(network)
+  if (walks.length !== 1 || !walks[0].closed || walks[0].edges.length !== count) return false
   if (!network.filledFaces) return true
-  return network.filledFaces.length === 1 && network.filledFaces[0].length === count &&
-    new Set(network.filledFaces[0]).size === count &&
-    network.filledFaces[0].every(id => network.edges.some(edge => edge.id === id))
+  const [face] = network.filledFaces
+  const edgeIds = new Set(network.edges.map(edge => edge.id))
+  return network.filledFaces.length === 1 && face.length === count &&
+    new Set(face).size === count && face.every(id => edgeIds.has(id))
+}
+
+/** Orient a single closed contour into sequential walk order so Rust's
+ * `mixed_corner_geometry` can rebuild filleted straight corners beside curves. */
+function orderedClosedContour(network: Network): Network {
+  const count = network.vertices.length
+  if (network.edges.every((edge, index) =>
+      edge.from === network.vertices[index].id &&
+      edge.to === network.vertices[(index + 1) % count].id)) {
+    return network
+  }
+  const walks = strokeWalks(network)
+  if (walks.length !== 1 || !walks[0].closed || walks[0].edges.length !== count) return network
+  const byId = new Map(network.vertices.map(vertex => [vertex.id, vertex]))
+  const first = walks[0].edges[0]
+  const startId = first.reverse ? first.edge.to : first.edge.from
+  const start = byId.get(startId)
+  if (!start) return network
+  const vertices: Vertex[] = [{ ...start }]
+  const edges: Edge[] = []
+  for (const { edge, reverse } of walks[0].edges) {
+    const oriented: Edge = reverse
+      ? {
+          id: edge.id,
+          from: edge.to,
+          to: edge.from,
+          ...(edge.c2 != null ? { c1: { ...edge.c2 } } : {}),
+          ...(edge.c1 != null ? { c2: { ...edge.c1 } } : {}),
+        }
+      : {
+          id: edge.id,
+          from: edge.from,
+          to: edge.to,
+          ...(edge.c1 != null ? { c1: { ...edge.c1 } } : {}),
+          ...(edge.c2 != null ? { c2: { ...edge.c2 } } : {}),
+        }
+    edges.push(oriented)
+    const next = byId.get(oriented.to)
+    if (!next) return network
+    if (edges.length < count) vertices.push({ ...next })
+  }
+  if (vertices.length !== count || edges.length !== count) return network
+  return {
+    ...network,
+    vertices,
+    edges,
+    ...(network.filledFaces ? { filledFaces: [edges.map(edge => edge.id)] } : {}),
+  }
 }
 
 /** Keep the corner parameters when an anchor edit keeps the authored contour. */
 export function pointNetworkPatch(node: DesignNode, network: Network): Partial<DesignNode> {
   const common = primitiveVectorCleanupPatch(node)
   const prior = node.vectorGeometry?.cornerSource
+  const hasCurves = network.edges.some(edge => edge.c1 != null || edge.c2 != null)
   const preservesContour = !!prior && (
-    network.edges.some(edge => edge.c1 != null || edge.c2 != null)
+    hasCurves
       ? isClosedMixedContour(network)
       : isClosedStraightContour(network) || isClosedMixedContour(network)
   )
@@ -233,29 +287,31 @@ export function pointNetworkPatch(node: DesignNode, network: Network): Partial<D
     x: old && old.x * sx === point.x ? old.x : point.x / sx,
     y: old && old.y * sy === point.y ? old.y : point.y / sy,
   })
+  const unscaledNetwork: Network = {
+    ...network,
+    vertices: network.vertices.map(point => {
+      const old = authored.get(point.id)?.vertex
+      const unscaled = unscalePoint(point, old)
+      return { ...point, x: unscaled.x, y: unscaled.y }
+    }),
+    edges: network.edges.map(edge => {
+      const old = authoredEdges.get(edge.id)
+      return {
+        ...edge,
+        ...(edge.c1 != null ? { c1: unscalePoint(edge.c1, old?.c1) } : {}),
+        ...(edge.c2 != null ? { c2: unscalePoint(edge.c2, old?.c2) } : {}),
+      }
+    }),
+  }
+  const canonical = hasCurves ? orderedClosedContour(unscaledNetwork) : unscaledNetwork
   const source: VectorCornerSource = {
     ...prior,
-    network: {
-      ...network,
-      vertices: network.vertices.map(point => {
-        const old = authored.get(point.id)?.vertex
-        const unscaled = unscalePoint(point, old)
-        return { ...point, x: unscaled.x, y: unscaled.y }
-      }),
-      edges: network.edges.map(edge => {
-        const old = authoredEdges.get(edge.id)
-        return {
-          ...edge,
-          ...(edge.c1 ? { c1: unscalePoint(edge.c1, old?.c1) } : {}),
-          ...(edge.c2 ? { c2: unscalePoint(edge.c2, old?.c2) } : {}),
-        }
-      }),
-    },
-    radii: network.vertices.map(point => authored.get(point.id)?.radius ?? 0),
+    network: canonical,
+    radii: canonical.vertices.map(point => authored.get(point.id)?.radius ?? 0),
   }
   const vectorGeometry = prior.smoothings === undefined
     ? roundedGeometry(source, source.radii)
-    : roundedGeometry(source, source.radii, network.vertices.map(point => authored.get(point.id)?.smoothing ?? prior.smoothing))
+    : roundedGeometry(source, source.radii, canonical.vertices.map(point => authored.get(point.id)?.smoothing ?? prior.smoothing))
   return { ...common, network: undefined, vectorGeometry }
 }
 
