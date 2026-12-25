@@ -1,5 +1,6 @@
 import { clearPrimitiveVectorProperties, clearReplacedVectorBindings } from './vector-geometry-bindings'
 import { parentRebaseMatrix, rebaseNodeAnimations } from './animation-rebase'
+import { profileTopology, syncProfileSeamAt } from './stroke-profile'
 import type { Editor } from './engine'
 import { interfacePreference } from './interface-preference'
 import { edgePoints, multiply, segmentDistance, strokeWalks, translate, vertexIndex } from './geometry'
@@ -39,7 +40,14 @@ function vectorNode(editor: Editor): DesignNode | undefined {
   const ids = editor.topSelection()
   if (ids.length !== 1) return
   const node = doc.nodes[ids[0]]
-  return node && node.kind === 'vector' ? node : undefined
+  return node && node.kind === 'vector' && !node.instanceOrigin && !node.instance ? node : undefined
+}
+
+function syncClosedStrokeProfiles(target: DesignNode): void {
+  if (!profileTopology(target).closed) return
+  for (const stroke of target.strokes) {
+    if (stroke.widthProfile?.length) syncProfileSeamAt(stroke.widthProfile, 0)
+  }
 }
 
 function selectedVertices(editor: Editor, nodeId?: string): string[] {
@@ -92,13 +100,13 @@ export function joinFigmaVectorEndpoints(editor: Editor): boolean {
       ...(nextCurveModes && Object.keys(nextCurveModes).length ? { curveModes: nextCurveModes } : { curveModes: undefined }),
     }
     if (!merged.curveModes) delete merged.curveModes
-    return editor.updatePointNetwork(node.id, merged, [first], '连接所选路径')
+    return editor.updatePointNetwork(node.id, merged, [first], '连接所选路径', (_, target) => syncClosedStrokeProfiles(target))
   }
 
   // Close a directed contour from its last point back to its first point.
   const [from, to] = startEdge.from === first && endEdge.to === second ? [second, first] : [first, second]
   const joined = { ...network, edges: [...network.edges, { id: uid(), from, to }] }
-  return editor.updatePointNetwork(node.id, joined, selection, '连接所选路径')
+  return editor.updatePointNetwork(node.id, joined, selection, '连接所选路径', (_, target) => syncClosedStrokeProfiles(target))
 }
 
 function smoothTargets(editor: Editor, network: Network, nodeId?: string): string[] {
@@ -152,7 +160,7 @@ export function smoothJoinSelection(editor: Editor): boolean {
   const chosen = selectedVertices(editor, node.id)
   const network = structuredClone(source)
   if (chosen.length === 2 && joinEndpoints(network, chosen[0], chosen[1])) {
-    return editor.updatePointNetwork(node.id, network, [], '平滑连接')
+    return editor.updatePointNetwork(node.id, network, [], '平滑连接', (_, target) => syncClosedStrokeProfiles(target))
   }
   const targets = smoothTargets(editor, network, node.id)
   if (!targets.length || !changeCurveModes(network, targets, 'mirrored')) return false
@@ -170,7 +178,7 @@ function editableVectorEntry(editor: Editor): { node: DesignNode; network: Netwo
   const ids = editor.topSelection()
   if (ids.length !== 1) return
   const node = doc.nodes[ids[0]]
-  if (!node || !['vector', 'rectangle', 'ellipse', 'polygon', 'star', 'line'].includes(node.kind)) return
+  if (!node || node.instanceOrigin || node.instance || !['vector', 'rectangle', 'ellipse', 'polygon', 'star', 'line'].includes(node.kind)) return
   if (node.kind === 'vector' && !node.network && !node.vectorGeometry?.cornerSource) return undefined
   try {
     const network = editablePointNetwork(node, false)

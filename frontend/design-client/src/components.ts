@@ -1,3 +1,5 @@
+import { reconcileWrappedSizing } from './layout-sizing'
+import { setNodeTransformWithRepeat } from './repeat-transforms'
 import { nextSketchVariantValue, sketchVariantNames, variantMembers, variantOwner } from './sketch-variants'
 import { findComponentDropHost, matchVariantDescendantKey } from './component-drop-host'
 export { findComponentDropHost }
@@ -837,7 +839,8 @@ export function createMain(d: DesignDocument, ids: string[], page: string, figma
   ))
     throw new Error('请先分离实例；主组件内部请插入实例')
   let root = ids[0]
-  if (ids.length !== 1 || !container(d.nodes[root]) || !!d.nodes[root].instance) {
+  const tintGroup = d.nodes[root].kind === 'group' && !d.nodes[root].booleanOperation && d.nodes[root].fills.length > 0
+  if (ids.length !== 1 || !container(d.nodes[root]) || !!d.nodes[root].instance || tintGroup) {
     const chains = ids.map((id) => {
       const chain: string[] = []
       for (let at = parents.get(id); at; at = parents.get(at)) {
@@ -892,8 +895,9 @@ export function createMain(d: DesignDocument, ids: string[], page: string, figma
     }
     d.nodes[n.id] = n
     list.splice(at, 0, n.id)
+    reconcileWrappedSizing(d, parent, n, ids, parents)
     for (const id of ids) {
-      d.nodes[id].transform = multiply(inverse(wm), worldById.get(id)!)
+      setNodeTransformWithRepeat(d.nodes[id], multiply(inverse(wm), worldById.get(id)!))
       if (d.nodes[id].constraints)
         d.nodes[id].constraints = { ...d.nodes[id].constraints!, referenceWidth: null, referenceHeight: null }
       const srcParent = parents.get(id) || page

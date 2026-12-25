@@ -1,4 +1,5 @@
 import { cloneValue } from './draft'
+import { repeatAfterLocalTransform, translateRepeatPivot } from './repeat-transforms'
 import { adoptDuplicatedVariant, insertInstance, remapReferences, stripCopiedComponentKeys } from './components'
 import { allParents, apply, clampConnectorPoint, inverse, multiply, worldMatrix, type ParentMap } from './geometry'
 import { defaultNodeNames, identity, node, uid, type DesignDocument, type DesignNode, type Matrix } from './model'
@@ -238,7 +239,10 @@ export function duplicateGraph(target: DesignDocument, content: GraphCopy,
     if (copy.instanceOrigin) copy.instanceOrigin.owner = ids.get(copy.instanceOrigin.owner) || copy.instanceOrigin.owner
     // Clipboard roots are in world coordinates; an in-document duplicate keeps
     // the original parent coordinate system, including animated ancestors.
-    if (rootSet.has(id)) copy.transform = [...source.nodes[id].transform]
+    if (rootSet.has(id)) {
+      copy.transform = [...source.nodes[id].transform]
+      if (source.nodes[id].repeat) copy.repeat = cloneValue(source.nodes[id].repeat)
+    }
     for (let index = 0; index < sketchInheritedCopyBindings.length; index++) {
       const binding = inheritedBindings
         ? inheritedBindings[index]
@@ -334,7 +338,7 @@ export function duplicateGraph(target: DesignDocument, content: GraphCopy,
     } else {
       const sourceWorld = worldMatrix(source, id, parents)
       const copiedNode = target.nodes[copied]
-      const nextTransform: Matrix = unchanged && sameParentSpace ? [...original.transform]
+      const nextTransform: Matrix = unchanged && sameParentSpace ? ([...original.transform] as Matrix)
         : multiply(inverse(targetWorld(parent)), multiply(transform, sourceWorld))
       if (copiedNode.repeat && !(unchanged && sameParentSpace)) {
         const sourceParentWorld = worldMatrix(source, sourceParent, parents)

@@ -31,7 +31,7 @@ import { prepareLayoutAdd, applyLayoutAdd, prepareLayoutRemove, applyLayoutRemov
 import { reportPostcommitSubscriberError } from './postcommit-subscriber-error'
 import { clipboardRenderSnapshot, type ClipboardRenderSnapshot } from './clipboard-render-snapshot'
 import { SelectionCommandError, assertStructuralParent, directChildInParent, lowestCommonParent, prepareSelectionArrangement, prepareSelectionWrap, configureSelectionWrapper, applySelectionWrap, prepareSelectionUnwrap, applySelectionUnwrap, type SelectionArrangement } from './commands/selection-command'
-import { absoluteSizing, clearNonLayoutSizing, restoreCanvasDropSizing } from './layout-sizing'
+import { absoluteSizing, clearNonLayoutSizing, reconcileWrappedSizing, restoreCanvasDropSizing } from './layout-sizing'
 import { switchToGridLayout } from './layout-properties'
 import { uprightTransformPatches } from './text-transform'
 import { mirrorAutoLayoutNode } from './figma-flip'
@@ -55,7 +55,7 @@ import { CanvasAction, ActionSource, ActionOutcome, ActionReason, closeCanvasAct
 import { gestureCategory, patchCategory, type OperationCategory } from './canvas-operation-diagnostics'
 import { createCanvasOperationDiagnostics } from './canvas-operation-terminal'
 import { GRADIENT_SPREAD_SCHEMA, hasSchema15Features, hasSchema38Features, hasSchema41Features, hasSchema42Features, hasSchema43Features, hasSchema44Features, INDIVIDUAL_STROKE_SCHEMA, prototypeNeedsSchema38, SHADER_CODE_LAYER_SCHEMA, TEXT_BASELINE_OFFSET_SCHEMA, VERTEX_CORNER_SMOOTHING_SCHEMA } from './schema-features'
-import { executeBakeSelectionRepeats, expandRepeats, repeatAfterLocalTransform, repeatSourceId, transformRepeatPivot } from './repeat-transforms'
+import { bakeRepeatsInDocument, executeBakeSelectionRepeats, expandRepeats, repeatAfterLocalTransform, repeatSourceId, setNodeTransformWithRepeat, transformRepeatPivot, translateNodeWithRepeat } from './repeat-transforms'
 import { parentRebaseMatrix, rebaseAnimationTracksForReparent, rebaseNodeAnimations } from './animation-rebase'
 import * as ComponentSlots from './component-slots'
 import { previewLayoutSuggestion, applyLayoutSuggestion, type LayoutSuggestionPreview } from './layout-suggestions'
@@ -3011,9 +3011,10 @@ export class Editor {
         frame.children = [...roots].sort((a, b) => localX.get(a)! - localX.get(b)!)
         doc.nodes[frame.id] = frame
         siblings.splice(at, 0, frame.id)
+        reconcileWrappedSizing(doc, parent, frame, roots, docParents)
         const animRebase = doc.animations?.length ? new Map<string, Matrix>() : undefined
         for (const id of roots) {
-          doc.nodes[id].transform = multiply(inverse(world), worldById.get(id)!)
+          setNodeTransformWithRepeat(doc.nodes[id], multiply(inverse(world), worldById.get(id)!))
           if (animRebase) {
             const oldParent = docParents.get(id)
             const rebase = parentRebaseMatrix(oldParent ? worldMatrix(doc, oldParent, docParents) : identity(), world)
@@ -3806,7 +3807,7 @@ export class Editor {
     }
     roots.forEach(visit)
     roots.forEach((id) => {
-      nodes[id].transform = worldMatrix(source, id)
+      setNodeTransformWithRepeat(nodes[id], worldMatrix(source, id))
     })
     liftGeneratedCopyRoots(nodes, roots, source)
     return { nodes, roots, document: source }
@@ -4027,8 +4028,8 @@ export class Editor {
             const source=content.roots[i],placement=content.placements?.[source]
             const placed = placement ? cloneValue(placement.transform)
               : d.nodes[destination] ? multiply(inverse(parentWorld), d.nodes[id].transform) : d.nodes[id].transform
-            d.nodes[id].transform = replace && placement ? cloneValue(placement.transform)
-              : multiply(translate(centerBox ? 0 : step, centerBox ? 0 : step), placed)
+            setNodeTransformWithRepeat(d.nodes[id], replace && placement ? cloneValue(placement.transform)
+              : multiply(translate(centerBox ? 0 : step, centerBox ? 0 : step), placed))
           }
           const measure=(id:string,parent:Matrix): import('./model').Bounds => {
             const n=d.nodes[id],matrix=multiply(parent,n.transform)
@@ -4042,7 +4043,7 @@ export class Editor {
           const destinationNode = before.nodes[destination]
           const destinationHasLayout = !!destinationNode?.layout && destinationNode.layout.mode !== 'none'
           for(const id of roots) {
-            const n=d.nodes[id];n.transform[4]+=dx;n.transform[5]+=dy
+            const n=d.nodes[id];translateNodeWithRepeat(n,dx,dy)
             if (!replace && !destinationHasLayout && n.sizing) {
               const sizing = clearNonLayoutSizing(n.sizing)
               if (sizing) n.sizing = sizing
@@ -4157,7 +4158,7 @@ export class Editor {
           const placement = content.placements?.[source]
           const parentWorld = d.nodes[parent] ? worldMatrix(d, parent) : identity()
           const local = placement ? cloneValue(placement.transform) : multiply(inverse(parentWorld), d.nodes[id].transform)
-          d.nodes[id].transform = multiply(translate(step, step), local)
+          setNodeTransformWithRepeat(d.nodes[id], multiply(translate(step, step), local))
           const destinationNode = d.nodes[parent]
           if (!(destinationNode?.layout && destinationNode.layout.mode !== 'none') && d.nodes[id].sizing) {
             const sizing = clearNonLayoutSizing(d.nodes[id].sizing)
@@ -4310,9 +4311,8 @@ export class Editor {
         // insertInstance writes translation only. Mac paste of a rotated
         // instance keeps the full affine, then steps ordinary paste by delta.
         const world = multiply(translate(componentDelta.x, componentDelta.y), source.transform)
-        d.nodes[created].transform = placeIn && d.nodes[placeIn]
-          ? multiply(inverse(worldMatrix(d, placeIn)), world)
-          : world
+        const placedTransform = placeIn && d.nodes[placeIn] ? multiply(inverse(worldMatrix(d, placeIn)), world) : world
+        const createdNode = d.nodes[created]; createdNode.transform = placedTransform; if (createdNode.repeat) createdNode.repeat = repeatAfterLocalTransform(source.transform, placedTransform, createdNode.repeat)
         if (nestInSelection && !placeIn) {
           const page = d.pages.find(p => p.id === this.state.page)
           const placedNode = d.nodes[created]
@@ -4358,10 +4358,7 @@ export class Editor {
           n.id = ids.get(id)!
           n.children = n.children.map((c) => ids.get(c)!)
           if (content.roots.includes(id))
-            n.transform = multiply(
-              translate(delta.x, delta.y),
-              n.transform,
-            )
+            setNodeTransformWithRepeat(n, multiply(translate(delta.x, delta.y), n.transform))
           for (const key of sketchInheritedCopyBindings) {
             const binding = readSketchNodeBinding(content.document, source, key)
             if (binding !== undefined) setSketchNodeBinding(d, n, key, binding)
@@ -4380,7 +4377,7 @@ export class Editor {
         if (placeIn && basis && placed.length && !placed.includes(placeIn)) {
           page.children = page.children.filter(id => !placed.includes(id))
           d.nodes[placeIn].children.push(...placed)
-          for (const id of placed) d.nodes[id].transform = multiply(basis, d.nodes[id].transform)
+          for (const id of placed) setNodeTransformWithRepeat(d.nodes[id], multiply(basis, d.nodes[id].transform))
         } else if (nestInSelection && placed.length) {
           const first = d.nodes[placed[0]]
           if (first && !first.mask && first.maskChain === undefined) {

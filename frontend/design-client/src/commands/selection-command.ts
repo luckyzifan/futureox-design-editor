@@ -10,7 +10,7 @@ import { CORE_SELECTION_PROFILE } from './profiles'
 import type { AlignCommand } from '../align-engine'
 import { isMultiFrameSelection, multiFrameAlignPatches } from '../multi-edit'
 import { parentRebaseMatrix, rebaseAnimationTracksForReparent, rebaseNodeAnimations } from '../animation-rebase'
-import { absoluteSizing, clearGridPlacement, clearNonLayoutSizing } from '../layout-sizing'
+import { absoluteSizing, clearGridPlacement, clearNonLayoutSizing, reconcileWrappedSizing } from '../layout-sizing'
 import { isSketchHotspot } from '../sketch-hotspot'
 
 /** Internal command facts, not caller-supplied authority or an API version.
@@ -345,10 +345,9 @@ export function applySelectionWrap(doc: DesignDocument, plan: SelectionWrap, wra
     }
   }
   const parentNode = doc.nodes[plan.parent]
-  const parentFlows = activeLayout(parentNode)
-  const allAbsolute = parentFlows && plan.ids.length > 0 && plan.ids.every(id => !!doc.nodes[id].sizing?.absolute)
   const siblings = parentNode?.children ?? doc.pages.find(page => page.id === plan.parent)!.children
   siblings.splice(plan.index, 0, wrapper.id); doc.nodes[wrapper.id] = wrapper
+  const directParents = new Map(moving.map(entry => [entry.id, entry.parent]))
   const affectedParents = new Set<string>([plan.parent, ...moving.map(entry => entry.parent)])
   const lists = [...affectedParents].map(parent => ({
     parent,
@@ -358,16 +357,8 @@ export function applySelectionWrap(doc: DesignDocument, plan: SelectionWrap, wra
   applyChildListPlan(doc, planChildReparent(CORE_SELECTION_PROFILE, moving, lists, wrapper.id))
   applyTransformPlan(doc, plan.transforms)
   if (animationRebase?.size) rebaseAnimationTracksForReparent(doc, animationRebase)
+  reconcileWrappedSizing(doc, plan.parent, wrapper, plan.ids, directParents)
   resetReparentedConstraints(doc, plan.ids)
-  if (!activeLayout(wrapper)) {
-    for (const id of plan.ids) {
-      const child = doc.nodes[id]
-      if (!child.sizing) continue
-      const next = clearNonLayoutSizing(child.sizing)
-      if (next) child.sizing = next
-    }
-    if (allAbsolute) wrapper.sizing = absoluteSizing(wrapper.sizing)
-  }
 }
 export interface SelectionUnwrap { ids: string[]; entries: { id: string; parent: string; children: string[]; transforms: TransformPatch[] }[] }
 export function prepareSelectionUnwrap(doc: DesignDocument, selected: readonly string[], state: SelectionGeometryState): SelectionUnwrap {

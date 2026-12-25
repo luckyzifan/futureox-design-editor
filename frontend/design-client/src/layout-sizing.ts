@@ -1,3 +1,4 @@
+import { cloneValue } from './draft'
 import { readSketchNodeBinding } from './sketch-node-bindings'
 import type { Editor } from './engine'
 import { allParents } from './geometry'
@@ -322,6 +323,102 @@ export function hoistVariantSetLayoutSizing(
     }
     if (member.constraints) {
       member.constraints = { ...member.constraints, referenceWidth: null, referenceHeight: null }
+    }
+  }
+}
+
+/** Lift outer auto-layout/grid child semantics (absolute, constraints, Fill,
+ * alignment, and grid spans/starts) onto a newly created wrapper container and
+ * strip stale outer-parent sizing from the wrapped children (#6975). */
+export function reconcileWrappedSizing(
+  doc: DesignDocument,
+  parentId: string,
+  wrapper: DesignNode,
+  ids: readonly string[],
+  directParents?: ReadonlyMap<string, string>,
+): void {
+  const parentNode = doc.nodes[parentId]
+  const parentFlows = !!parentNode?.layout && parentNode.layout.mode !== 'none'
+  const parentIsGrid = parentNode?.layout?.mode === 'grid'
+  const wrapperFlows = !!wrapper.layout && wrapper.layout.mode !== 'none'
+  const allAbsolute = parentFlows && ids.length > 0 && ids.every(id => !!doc.nodes[id]?.sizing?.absolute)
+  let liftedAlignSelfId: string | undefined
+
+  if (parentFlows) {
+    if (allAbsolute) {
+      wrapper.sizing = wrapperFlows
+        ? { ...defaultSizing(), ...wrapper.sizing, absolute: true }
+        : absoluteSizing(wrapper.sizing)
+      if (ids.length === 1) {
+        const single = doc.nodes[ids[0]]
+        const direct = !directParents || directParents.get(ids[0]) === parentId
+        if (single && direct && single.constraints && !wrapper.constraints) {
+          wrapper.constraints = cloneValue(single.constraints)
+        }
+      }
+    } else if (ids.length === 1) {
+      const single = doc.nodes[ids[0]]
+      const direct = !directParents || directParents.get(ids[0]) === parentId
+      const s = single && direct ? single.sizing : undefined
+      if (s) {
+        let lifted = false
+        const next: Sizing = { ...defaultSizing(), ...wrapper.sizing }
+        if (s.width === 'fill' || s.width === 'relative') {
+          next.width = s.width
+          if (s.width === 'relative' && s.widthRatio !== undefined) next.widthRatio = s.widthRatio
+          else delete next.widthRatio
+          lifted = true
+        }
+        if (s.height === 'fill' || s.height === 'relative') {
+          next.height = s.height
+          if (s.height === 'relative' && s.heightRatio !== undefined) next.heightRatio = s.heightRatio
+          else delete next.heightRatio
+          lifted = true
+        }
+        if (s.alignSelf !== undefined && s.alignSelf !== null) {
+          next.alignSelf = s.alignSelf
+          liftedAlignSelfId = single.id
+          lifted = true
+        }
+        if (parentIsGrid) {
+          if (s.columnSpan > 1) { next.columnSpan = s.columnSpan; lifted = true }
+          if (s.rowSpan > 1) { next.rowSpan = s.rowSpan; lifted = true }
+          if (s.columnStart !== undefined) { next.columnStart = s.columnStart; lifted = true }
+          if (s.rowStart !== undefined) { next.rowStart = s.rowStart; lifted = true }
+          if (s.justifySelf !== undefined && s.justifySelf !== null) { next.justifySelf = s.justifySelf; lifted = true }
+        }
+        if (lifted) wrapper.sizing = next
+      }
+    }
+  }
+
+  for (const id of ids) {
+    const child = doc.nodes[id]
+    if (!child?.sizing) continue
+    if (!wrapperFlows) {
+      const cleaned = clearNonLayoutSizing(child.sizing)
+      if (cleaned) child.sizing = cleaned
+    } else {
+      const next: Sizing = { ...child.sizing }
+      let changed = false
+      if (next.absolute) {
+        next.absolute = false
+        changed = true
+      }
+      if (clearGridPlacement(next)) changed = true
+      if (id === liftedAlignSelfId && next.alignSelf !== null) {
+        next.alignSelf = null
+        changed = true
+      }
+      if (wrapper.sizing?.width === 'hug' && next.width === 'fill') {
+        next.width = 'fixed'
+        changed = true
+      }
+      if (wrapper.sizing?.height === 'hug' && next.height === 'fill') {
+        next.height = 'fixed'
+        changed = true
+      }
+      if (changed) child.sizing = next
     }
   }
 }

@@ -1,3 +1,4 @@
+import { translateRepeatPivot } from './repeat-transforms'
 import { containerContentBounds } from './commands/selection-command'
 import { rebaseNodeAnimations } from './animation-rebase'
 import { frameCropPatches } from './selection-properties'
@@ -76,6 +77,7 @@ export function applyInferredHierarchyToFrame(doc: DesignDocument, frameId: stri
     if (item.kind === 'leaf') {
       const leaf = doc.nodes[item.id]
       if (leaf) {
+        if (leaf.repeat) leaf.repeat = translateRepeatPivot(leaf.repeat, -originX, -originY)
         leaf.transform = [
           leaf.transform[0],
           leaf.transform[1],

@@ -110,7 +110,7 @@ export function expandRepeats(d:DesignDocument):DesignDocument {
  recentScenes.push(d);while(recentScenes.length>2)cache.delete(recentScenes.shift()!)
  return result
 }
-export { repeatAfterLocalTransform, transformRepeatPivot, translateRepeatPivot } from './commands/structure-plan'
+export { repeatAfterLocalTransform, setNodeTransformWithRepeat, transformRepeatPivot, translateNodeWithRepeat, translateRepeatPivot } from './commands/structure-plan'
 
 export function defaultRepeat(n:DesignNode):RepeatTransform {return {count:3,translation:{x:n.width+16,y:0},pivot:{x:n.transform[4],y:n.transform[5]},rotation:0,scale:{x:1,y:1}}}
 

@@ -71,11 +71,9 @@ export function transformRepeatPivot(repeat: RepeatTransform, matrix: Matrix): R
   const py = matrix[1] * repeat.pivot.x + matrix[3] * repeat.pivot.y + matrix[5]
   const tx = matrix[0] * repeat.translation.x + matrix[2] * repeat.translation.y
   const ty = matrix[1] * repeat.translation.x + matrix[3] * repeat.translation.y
-  if (!Number.isFinite(px) || !Number.isFinite(py) || !Number.isFinite(tx) || !Number.isFinite(ty)) return repeat
   const det = matrix[0] * matrix[3] - matrix[1] * matrix[2]
-  const rotation = Number.isFinite(det) && det < 0
-    ? (repeat.rotation === 0 ? 0 : -repeat.rotation)
-    : repeat.rotation
+  if (!Number.isFinite(px) || !Number.isFinite(py) || !Number.isFinite(tx) || !Number.isFinite(ty) || !Number.isFinite(det)) return repeat
+  const rotation = det < 0 && repeat.rotation !== 0 ? -repeat.rotation : repeat.rotation
   return {
     ...repeat,
     pivot: {
@@ -88,6 +86,19 @@ export function transformRepeatPivot(repeat: RepeatTransform, matrix: Matrix): R
     },
     rotation,
   }
+}
+
+/** Update a node's transform and keep its parent-space repeat aligned. */
+export function setNodeTransformWithRepeat(node: { transform: Matrix; repeat?: RepeatTransform }, nextTransform: Matrix): void {
+  if (node.repeat) node.repeat = repeatAfterLocalTransform(node.transform, nextTransform, node.repeat)
+  node.transform = nextTransform
+}
+
+/** Translate a node in parent coordinates and shift its repeat pivot by the same delta. */
+export function translateNodeWithRepeat(node: { transform: Matrix; repeat?: RepeatTransform }, dx: number, dy: number): void {
+  if (node.repeat) node.repeat = translateRepeatPivot(node.repeat, dx, dy)
+  node.transform[4] += dx
+  node.transform[5] += dy
 }
 
 /** Update a node's repeat pivot when its parent-local transform changes from `before` to `after`. */

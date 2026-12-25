@@ -9,6 +9,7 @@ import { activateDocumentFonts, prepareDocumentForEditing } from './kernel/picki
 import { applyClipboardSemantics, captureClipboardSemantics, clipboardDependencyNodes, hasClipboardSemantics } from './clipboard-semantics'
 import { importClipboardDependencies, importDefinitions, insertInstance, remapReferences, stripCopiedComponentKeys } from './components'
 import { clearNonLayoutSizing } from './layout-sizing'
+import { setNodeTransformWithRepeat, translateNodeWithRepeat } from './repeat-transforms'
 import { remapDesignDependencies } from './design-system'
 import { copyReferencedRasterAssets } from './raster-assets'
 import { remapCopiedConnector } from './clipboard-core'
@@ -127,7 +128,7 @@ function buildPlan(before: DesignDocument, pageId: string, selection: readonly s
       for (let at: string | undefined = destination; at && before.nodes[at]; at = parents.get(at))
         if (before.nodes[at].component) { enclosingComponent = true; break }
       if (enclosingComponent) stripCopiedComponentKeys(d.nodes, output)
-      for (const id of output) d.nodes[id].transform = multiply([...basis], d.nodes[id].transform)
+      for (const id of output) setNodeTransformWithRepeat(d.nodes[id], multiply([...basis], d.nodes[id].transform))
       activateDocumentFonts(d)
       const sourceBox = unionBounds(output.map(id => bounds(boxPoints(selectionLocalBounds(d, id)).map(point => apply(d.nodes[id].transform, point)))))
       const targetMatrix = destination === targetParent
@@ -138,7 +139,7 @@ function buildPlan(before: DesignDocument, pageId: string, selection: readonly s
         : bounds(boxPoints(selectionLocalBounds(before, target)).map(point => apply(targetMatrix, point)))
       const dx = targetBox.x - sourceBox.x, dy = targetBox.y - sourceBox.y
       for (const id of output) {
-        const n = d.nodes[id]; n.transform[4] += dx; n.transform[5] += dy
+        const n = d.nodes[id]; translateNodeWithRepeat(n, dx, dy)
         if (parent?.layout && parent.layout.mode !== 'none') {
           const preservesFlowSizing = !!(n.sizing && !n.sizing.absolute &&
             (n.sizing.width === 'fill' || n.sizing.width === 'hug' || n.sizing.height === 'fill' || n.sizing.height === 'hug'))

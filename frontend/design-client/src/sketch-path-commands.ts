@@ -1,4 +1,5 @@
-import { clearPrimitiveVectorProperties } from './vector-geometry-bindings'
+import { clearPrimitiveVectorProperties, clearReplacedVectorBindings } from './vector-geometry-bindings'
+import { profileTopology, syncProfileSeamAt } from './stroke-profile'
 import { commitPendingEdits } from './pending-edits'
 import { editablePointNetwork } from './editable-network'
 import { pruneEmptyGroups } from './empty-group-cleanup'
@@ -41,6 +42,8 @@ function pathNode(doc: DesignDocument, selection: readonly string[]): DesignNode
   return node
 }
 
+const OPENABLE_PRIMITIVE_KINDS = new Set<DesignNode['kind']>(['rectangle', 'ellipse', 'polygon', 'star'])
+
 /** Path commands operate on the authored point contour whether it lives in
  * `node.network` or as the editable cornerSource of vectorGeometry. */
 function contourNetwork(node: DesignNode | undefined, sketch = true): Network | undefined {
@@ -48,6 +51,17 @@ function contourNetwork(node: DesignNode | undefined, sketch = true): Network | 
   if (node.kind === 'line') return node.network
   if (node.kind !== 'vector' || (!node.network && !node.vectorGeometry)) return
   try { return editablePointNetwork(node, sketch) } catch { return undefined }
+}
+
+/** Closed contours eligible for Sketch `Layer > Path > Open Path`, including
+ * basic closed primitives (`rectangle`, `ellipse`, `polygon`, `star`). */
+function openableContourNetwork(node: DesignNode | undefined): Network | undefined {
+  if (!node) return
+  if (node.kind === 'vector') return contourNetwork(node, true)
+  if (!OPENABLE_PRIMITIVE_KINDS.has(node.kind) || node.children.length ||
+      node.booleanOperation || node.component || node.componentSet ||
+      node.instance || node.instanceOrigin || node.vectorBrush || node.dynamicStroke) return
+  try { return editablePointNetwork(node, true) } catch { return undefined }
 }
 
 type OrderedContour = { closed: boolean; vertices: Vertex[]; edges: Edge[] }
@@ -157,8 +171,7 @@ export function closeablePath(doc: DesignDocument, selection: readonly string[])
 
 export function openablePath(doc: DesignDocument, selection: readonly string[]): boolean {
   const node = pathNode(doc, selection)
-  if (!node || node.kind !== 'vector') return false
-  const network = contourNetwork(node)
+  const network = openableContourNetwork(node)
   if (!network) return false
   const { vertices, edges } = network
   if (edges.length < 2 || vertices.length !== edges.length) return false
@@ -214,14 +227,16 @@ export function sketchPathAction(editor: Editor): SketchPathAction {
   if (editor.readOnly) return 'none'
   const { doc, selection } = editor.state
   const target = pathNode(doc, selection)
-  const network = contourNetwork(target)
-  if (!network || target?.kind !== 'vector') return 'none'
+  const network = target?.kind === 'vector' ? contourNetwork(target) : openableContourNetwork(target)
+  if (!network || !target) return 'none'
   const parents = editor.parentMap(doc)
   if (isEffectivelyLocked(doc, target.id, parents) || isEffectivelyHidden(doc, target.id, parents)) return 'none'
-  const cached = pathActions.get(network)
-  if (cached) return cached
+  if (target.network) {
+    const cached = pathActions.get(network)
+    if (cached) return cached
+  }
   const action = closeablePath(doc, selection) ? 'close' : openablePath(doc, selection) ? 'open' : 'none'
-  pathActions.set(network, action)
+  if (target.network) pathActions.set(network, action)
   return action
 }
 
@@ -263,7 +278,7 @@ export function openSelectionPath(editor: Editor): boolean {
   const ids = editor.topSelection()
   const node = ids.length === 1 ? editor.state.doc.nodes[ids[0]] : undefined
   if (!node || !openablePath(editor.state.doc, ids)) return false
-  const source = contourNetwork(node)
+  const source = openableContourNetwork(node)
   const ordered = source && orderedPathContour(source)
   if (!source || !ordered?.closed || !ordered.edges.length) return false
   const next = openOrderedContour(ordered, ordered.edges.length - 1, source)
@@ -272,6 +287,15 @@ export function openSelectionPath(editor: Editor): boolean {
   const oldRadii = readPointCornerRadiiForNode(before, node)
   editor.update(ids, (n, draft) => {
     Object.assign(n, n.network ? { network: next } : pointNetworkPatch(n, next))
+    if (n.kind === 'vector') {
+      clearReplacedVectorBindings(n, { primitive: true })
+      if (n.strokeWeights !== undefined) delete n.strokeWeights
+      if (n.radii.some(radius => radius !== 0)) n.radii = [0, 0, 0, 0]
+      for (const stroke of n.strokes) {
+        if (stroke.sideWeights !== undefined) delete stroke.sideWeights
+        if (stroke.strokeSide !== undefined) delete stroke.strokeSide
+      }
+    }
     setSketchNodeBinding(draft, n, 'sketchOpenPath', 'true')
     if (oldRadii !== undefined) {
       const radiusById = new Map(source.vertices.map((vertex, index) => [vertex.id, oldRadii[index] ?? 0]))
@@ -411,6 +435,12 @@ export function closeSelectionPath(editor: Editor): boolean {
   const before = editor.state.doc
   editor.update(ids, (n, draft) => {
     Object.assign(n, n.network ? { network: next } : pointNetworkPatch(n, next))
+    if (n.kind === 'vector') clearReplacedVectorBindings(n, { primitive: true })
+    if (profileTopology(n).closed) {
+      for (const stroke of n.strokes) {
+        if (stroke.widthProfile?.length) syncProfileSeamAt(stroke.widthProfile, 0)
+      }
+    }
     deleteSketchNodeBinding(draft, n, 'sketchOpenPath')
   }, '闭合路径')
   return editor.state.doc !== before
@@ -696,14 +726,17 @@ export function deleteSketchInteriorAnchor(editor: Editor): boolean {
   }
   const deletedIndex = sourceNetwork.vertices.findIndex(v => v.id === vertex)
   let healed: Network
+  let openedClosedTriangle = false
   if (loop && loop.edges.length === 3) {
     // Removing one point from a 3-point closed triangle leaves a 2-point segment
     // connected by its single surviving edge (avoiding duplicate antiparallel edges).
+    openedClosedTriangle = true
     healed = {
       ...structuredClone(sourceNetwork),
       vertices: sourceNetwork.vertices.filter(v => v.id !== vertex).map(v => ({ ...v })),
       edges: loop.edges.filter(edge => edge.from !== vertex && edge.to !== vertex).map(e => ({ ...e })),
     }
+    pruneCurveModes(healed)
   } else {
     healed = deleteAndHealVertex({ ...sourceNetwork, edges: orderedEdges }, vertex)
     // The shared editor appends the bridge. Keep its position in the ordered
@@ -716,15 +749,18 @@ export function deleteSketchInteriorAnchor(editor: Editor): boolean {
     ? existingRadii.filter((_, index) => index !== deletedIndex)
     : undefined
   editor.updatePointNetwork(layer.id, healed, [orderedEdges[outgoing].to], '删除矢量节点',
-    nextRadii !== undefined
-      ? (draft, target) => setSketchNodeBinding(draft, target, 'sketchPointCornerRadii', JSON.stringify(nextRadii))
+    openedClosedTriangle || nextRadii !== undefined
+      ? (draft, target) => {
+        if (openedClosedTriangle) setSketchNodeBinding(draft, target, 'sketchOpenPath', 'true')
+        if (nextRadii !== undefined) setSketchNodeBinding(draft, target, 'sketchPointCornerRadii', JSON.stringify(nextRadii))
+      }
       : undefined)
   return true
 }
 
 type SketchLayerDeletionPlan =
   | { remove: true }
-  | { network: Network; selected: string[]; nextRadii?: number[] }
+  | { network: Network; selected: string[]; nextRadii?: number[]; openedPath?: boolean }
 
 function planSketchLayerDeletion(
   doc: DesignDocument,
@@ -743,12 +779,15 @@ function planSketchLayerDeletion(
     if (closed ? outgoing < 0 : outgoing <= 0) return null
     const deletedIndex = source.vertices.findIndex(point => point.id === vertex)
     let healed: Network
+    let openedPath = false
     if (closed && orderedEdges.length === 3) {
+      openedPath = true
       healed = {
         ...structuredClone(source),
         vertices: source.vertices.filter(point => point.id !== vertex).map(point => ({ ...point })),
         edges: orderedEdges.filter(edge => edge.from !== vertex && edge.to !== vertex).map(edge => ({ ...edge })),
       }
+      pruneCurveModes(healed)
     } else {
       healed = deleteAndHealVertex({ ...source, edges: orderedEdges.map(edge => ({ ...edge })) }, vertex)
       const bridge = healed.edges.pop()
@@ -765,6 +804,7 @@ function planSketchLayerDeletion(
       network: healed,
       selected: [orderedEdges[outgoing].to],
       ...(nextRadii !== undefined ? { nextRadii } : {}),
+      ...(openedPath ? { openedPath: true } : {}),
     }
   }
   const deleted = new Set(deleting)
@@ -830,8 +870,18 @@ function deleteSketchInteriorAnchors(editor: Editor): boolean {
     for (const entry of updated) {
       const target = draft.nodes[entry.layerId]
       if (!target) continue
-      if (target.kind !== 'vector' || target.vectorGeometry) Object.assign(target, pointNetworkPatch(target, entry.plan.network))
-      else target.network = entry.plan.network
+      if (target.kind !== 'vector' || target.vectorGeometry) {
+        Object.assign(target, pointNetworkPatch(target, entry.plan.network))
+        if (target.kind === 'vector') {
+          clearReplacedVectorBindings(target, { primitive: true })
+          if (target.strokeWeights !== undefined) delete target.strokeWeights
+          for (const stroke of target.strokes) {
+            if (stroke.sideWeights !== undefined) delete stroke.sideWeights
+            if (stroke.strokeSide !== undefined) delete stroke.strokeSide
+          }
+        }
+      } else target.network = entry.plan.network
+      if (entry.plan.openedPath) setSketchNodeBinding(draft, target, 'sketchOpenPath', 'true')
       if (entry.plan.nextRadii !== undefined) {
         setSketchNodeBinding(draft, target, 'sketchPointCornerRadii', JSON.stringify(entry.plan.nextRadii))
       }
@@ -855,7 +905,7 @@ function deleteSketchInteriorAnchors(editor: Editor): boolean {
       if (nodeMetadata && layerId in nodeMetadata) delete nodeMetadata[layerId]
     }
     if (affectedParents.size) pruneEmptyGroups(draft, parents, affectedParents)
-  }, remainingSelection, remainingSelection.length ? remainingSelection : selection, 'user', undefined, undefined, false, undefined, pointEdit)
+  }, remainingSelection, removed.length ? undefined : (remainingSelection.length ? remainingSelection : selection), 'user', undefined, undefined, false, undefined, pointEdit)
   if (result.status !== 'committed') return false
   if (!remainingSelection.length) {
     editor.set({ tool: 'select', editingVertex: null, editingVertices: [], editingHandle: null })

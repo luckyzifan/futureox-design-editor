@@ -1,4 +1,25 @@
+import { variableValue } from './design-system'
+import { embeddedRasterUri } from './raster-assets'
 import type { DesignDocument, DesignNode, Paint } from './model'
+
+/** Browser-supported CSS mix-blend-mode values only. Kernel-only modes
+ * (linear-burn, linear-dodge, plus-darker) have no valid Tailwind utility. */
+export const TAILWIND_BLEND_MODES = new Set<string>([
+  'multiply', 'screen', 'overlay', 'darken', 'lighten', 'color-dodge', 'color-burn',
+  'hard-light', 'soft-light', 'difference', 'exclusion', 'hue', 'saturation', 'color',
+  'luminosity', 'plus-lighter',
+])
+
+/** Resolve a paint image URI (inline data URL, HTTPS URL, or document-local
+ * `fd-raster:` asset) into a safe CSS `url(...)` source. */
+export function twSafeImageSource(image: string | undefined, document?: DesignDocument): string | undefined {
+  if (!image) return undefined
+  const resolved = document ? (embeddedRasterUri(document, image) ?? image) : image
+  const source = resolved.trim()
+  if (!/^data:image\/(?:png|jpeg|jpg|webp|gif|avif);base64,[A-Za-z0-9+/=]+$/i.test(source) &&
+      !/^https?:\/\/[^\s"'()<>]+$/i.test(source)) return undefined
+  return source
+}
 
 /** Standard 4px Tailwind spacing/radius/type scales shared by the Dev Mode
  * code generator and the Tailwind handoff exporter. Keeping the quantization
@@ -140,7 +161,18 @@ export function twParseColor(color: string): RgbaColor | undefined {
       if (![r, g, b].every(Number.isFinite)) return undefined
       return { r: clamp01(r), g: clamp01(g), b: clamp01(b), a: clamp01(alpha) }
     }
-    const h = ((Number(parts[0]) % 360) + 360) % 360
+    const parseHueDegrees = (raw: string): number => {
+      const m = /^([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)(deg|rad|grad|turn)?$/i.exec(raw.trim())
+      if (!m) return NaN
+      const value = Number(m[1])
+      const unit = (m[2] ?? 'deg').toLowerCase()
+      const deg = unit === 'rad' ? (value * 180) / Math.PI
+        : unit === 'grad' ? value * 0.9
+        : unit === 'turn' ? value * 360
+        : value
+      return ((deg % 360) + 360) % 360
+    }
+    const h = parseHueDegrees(parts[0])
     const s = clamp01(parsePercent(parts[1]))
     if (parts[2] === undefined) return undefined
     const l = clamp01(parsePercent(parts[2]))
@@ -157,10 +189,11 @@ export function twParseColor(color: string): RgbaColor | undefined {
     else [r, g, b] = [c, 0, x]
     return { r: r + m, g: g + m, b: b + m, a: Math.max(0, Math.min(1, alpha)) }
   }
-  const space = /^color\(\s*(?:srgb|display-p3)\s+([\d.eE+-]+)\s+([\d.eE+-]+)\s+([\d.eE+-]+)(?:\s*\/\s*([\d.eE+-]+))?\s*\)$/i.exec(trimmed)
+  const space = /^color\(\s*(?:srgb|display-p3)\s+([\d.eE+-]+%?)\s+([\d.eE+-]+%?)\s+([\d.eE+-]+%?)(?:\s*\/\s*([\d.eE+-]+%?))?\s*\)$/i.exec(trimmed)
   if (!space) return undefined
-  const r = Number(space[1]), g = Number(space[2]), b = Number(space[3])
-  const a = space[4] === undefined ? 1 : Number(space[4])
+  const parseUnit = (raw: string) => raw.endsWith('%') ? Number(raw.slice(0, -1)) / 100 : Number(raw)
+  const r = parseUnit(space[1]), g = parseUnit(space[2]), b = parseUnit(space[3])
+  const a = space[4] === undefined ? 1 : parseUnit(space[4])
   if (![r, g, b, a].every(Number.isFinite)) return undefined
   return { r: clamp01(r), g: clamp01(g), b: clamp01(b), a: clamp01(a) }
 }
@@ -183,12 +216,13 @@ function hex2(value: number): string {
  * an 8-bit sRGB approximation. */
 export function twFormatCssColor(color: string, opacity = 1): string {
   const trimmed = color.trim()
-  const p3 = /^color\(\s*display-p3\s+([\d.eE+-]+)\s+([\d.eE+-]+)\s+([\d.eE+-]+)(?:\s*\/\s*([\d.eE+-]+))?\s*\)$/i.exec(trimmed)
+  const p3 = /^color\(\s*display-p3\s+([\d.eE+-]+%?)\s+([\d.eE+-]+%?)\s+([\d.eE+-]+%?)(?:\s*\/\s*([\d.eE+-]+%?))?\s*\)$/i.exec(trimmed)
   if (p3) {
-    const channels = [Number(p3[1]), Number(p3[2]), Number(p3[3]), p3[4] === undefined ? 1 : Number(p3[4])]
+    const parseUnit = (raw: string) => raw.endsWith('%') ? Number(raw.slice(0, -1)) / 100 : Number(raw)
+    const channels = [parseUnit(p3[1]), parseUnit(p3[2]), parseUnit(p3[3]), p3[4] === undefined ? 1 : parseUnit(p3[4])]
     if (channels.every(Number.isFinite)) {
       const alpha = clamp01(channels[3] * clamp01(opacity))
-      const body = `color(display-p3 ${p3[1]} ${p3[2]} ${p3[3]}`
+      const body = `color(display-p3 ${twRound(channels[0], 6)} ${twRound(channels[1], 6)} ${twRound(channels[2], 6)}`
       if (alpha >= 0.999) return `${body})`
       return `${body} / ${Math.round(alpha * 1000) / 1000})`
     }
@@ -223,11 +257,16 @@ export function twColorUtility(prefix: string, color: string, opacity = 1): stri
     const suffix = alpha < 0.999 ? `/${Math.round(alpha * 100)}` : ''
     return `${prefix}-[color:${cleaned}]${suffix}`
   }
-  const p3 = /^color\(\s*(srgb|display-p3)\s+([\d.eE+-]+)\s+([\d.eE+-]+)\s+([\d.eE+-]+)(?:\s*\/\s*([\d.eE+-]+))?\s*\)$/i.exec(raw)
+  const p3 = /^color\(\s*(srgb|display-p3)\s+([\d.eE+-]+%?)\s+([\d.eE+-]+%?)\s+([\d.eE+-]+%?)(?:\s*\/\s*([\d.eE+-]+%?))?\s*\)$/i.exec(raw)
   if (p3) {
-    const a = clamp01((p3[5] === undefined ? 1 : Number(p3[5])) * alpha)
-    const body = `${p3[1].toLowerCase()}_${p3[2]}_${p3[3]}_${p3[4]}${a < 0.999 ? `_/_${Math.round(a * 1000) / 1000}` : ''}`
-    return `${prefix}-[color(${body})]`
+    const parseUnit = (v: string) => v.endsWith('%') ? Number(v.slice(0, -1)) / 100 : Number(v)
+    const c0 = parseUnit(p3[2]), c1 = parseUnit(p3[3]), c2 = parseUnit(p3[4])
+    const aRaw = p3[5] === undefined ? 1 : parseUnit(p3[5])
+    if ([c0, c1, c2, aRaw].every(Number.isFinite)) {
+      const a = clamp01(aRaw * alpha)
+      const body = `${p3[1].toLowerCase()}_${twRound(c0, 6)}_${twRound(c1, 6)}_${twRound(c2, 6)}${a < 0.999 ? `_/_${Math.round(a * 1000) / 1000}` : ''}`
+      return `${prefix}-[color(${body})]`
+    }
   }
   const rgba = twParseColor(raw)
   if (rgba) {
@@ -265,15 +304,26 @@ export function twBoundVariable(document: DesignDocument | undefined, node: Desi
 } {
   const varId = node.bindings?.[path]
   if (!varId) return {}
-  const variable = document?.designSystem?.variables[varId]
+  const system = document?.designSystem
+  const variable = system?.variables[varId]
   if (!variable) return {}
   const syntax = sanitizeWebCodeSyntax(variable.codeSyntax?.WEB)
   let dark: string | undefined
-  const collection = document?.designSystem?.collections[variable.collection]
+  const collection = system.collections[variable.collection]
   const darkMode = collection?.modes.find(mode => /^dark$/i.test(mode))
   if (darkMode && variable.kind === 'color') {
     const raw = variable.values[darkMode]
-    if (typeof raw === 'string') dark = raw
+    if (typeof raw === 'string') {
+      dark = raw
+    } else if (raw && typeof raw === 'object' && 'alias' in raw) {
+      try {
+        const modes = { ...system.activeModes, [variable.collection]: darkMode }
+        const resolved = variableValue(system, varId, modes, new Set(), variable.collection)
+        if (typeof resolved === 'string') dark = resolved
+      } catch {
+        dark = undefined
+      }
+    }
   }
   return { syntax, dark }
 }
