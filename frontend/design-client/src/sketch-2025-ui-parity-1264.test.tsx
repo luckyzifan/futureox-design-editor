@@ -210,17 +210,26 @@ describe('Issue #1264 Sketch 2025.1.3 UI, Inspector Interaction, Command Bar, Pa
     expect(editor.state.doc.prototype?.interactions[button.id]).toEqual([
       { trigger: 'click', actions: [{ kind: 'navigate', target: detail.id, transitionStyle: 'none' }] },
     ])
-    const targetSelect = section().querySelector<HTMLSelectElement>('[aria-label="链接到"]')!
-    const triggerSelect = section().querySelector<HTMLSelectElement>('[aria-label="触发方式"]')!
-    const animSelect = section().querySelector<HTMLSelectElement>('[aria-label="动画类型"]')!
+    const selectTrigger = (label: string) => section().querySelector<HTMLButtonElement>(`[role="combobox"][aria-label="${label}"]`)!
+    const openOptions = async (label: string) => {
+      const trigger = selectTrigger(label)
+      expect(trigger).not.toBeNull()
+      await act(async () => trigger.click())
+      const menu = document.getElementById(trigger.getAttribute('aria-controls') ?? '')
+      expect(menu?.getAttribute('role')).toBe('listbox')
+      return [...menu!.querySelectorAll<HTMLButtonElement>('[role="option"]')]
+    }
     const durationInput = () => section().querySelector<HTMLInputElement>('[aria-label="时长（毫秒）"]')!
-    const easingSelect = section().querySelector<HTMLSelectElement>('[aria-label="缓动"]')!
     const preserveScroll = section().querySelector<HTMLInputElement>('[aria-label="点击后保持滚动位置"]')!
     const fixedScroll = section().querySelector<HTMLInputElement>('[aria-label="滚动时保持固定"]')!
-    expect(targetSelect.value).toBe(detail.id)
+    expect(selectTrigger('链接到').dataset.value).toBe(detail.id)
+    const targetOptions = await openOptions('链接到')
+    expect(targetOptions.find(option => option.dataset.value === detail.id)?.getAttribute('aria-selected')).toBe('true')
+    await act(async () => press(selectTrigger('链接到'), 'Escape'))
 
-    // Verify Sketch 2025.1.3 slide-from-right/left/bottom/top labels and values.
-    const animOptions = [...animSelect.options].map(opt => [opt.value, opt.textContent])
+    // Verify the actual app-owned listbox values and labels, not native select APIs.
+    const options = await openOptions('动画类型')
+    const animOptions = options.map(opt => [opt.dataset.value, opt.querySelector('.app-select-option-label')?.textContent])
     expect(animOptions).toEqual([
       ['none', '即时'],
       ['smart', '智能动画'],
@@ -230,17 +239,18 @@ describe('Issue #1264 Sketch 2025.1.3 UI, Inspector Interaction, Command Bar, Pa
       ['slide-bottom', '从底部滑入'],
       ['slide-top', '从顶部滑入'],
     ])
+    await act(async () => press(selectTrigger('动画类型'), 'Escape'))
 
-    const setSelect = async (el: HTMLSelectElement, value: string) => {
-      await act(async () => {
-        Object.getOwnPropertyDescriptor(dom.window.HTMLSelectElement.prototype, 'value')!.set!.call(el, value)
-        el.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
-      })
+    const setSelect = async (label: string, value: string) => {
+      const option = (await openOptions(label)).find(item => item.dataset.value === value)
+      expect(option?.disabled).toBe(false)
+      await act(async () => option!.click())
       await renderInspector()
+      expect(selectTrigger(label).dataset.value).toBe(value)
     }
-    await setSelect(triggerSelect, 'hover')
-    await setSelect(animSelect, 'slide-right')
-    await setSelect(easingSelect, 'ease-in-out')
+    await setSelect('触发方式', 'hover')
+    await setSelect('动画类型', 'slide-right')
+    await setSelect('缓动', 'ease-in-out')
 
     // Type duration draft, verify Escape cancels draft, then commit 350ms.
     await act(async () => {
