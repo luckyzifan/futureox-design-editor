@@ -220,17 +220,22 @@ describe('Issue #1508 — Figma Individual Strokes end-to-end fidelity', () => {
       )
     })
 
-    const sideSelect = mount.querySelector<HTMLSelectElement>('select[aria-label="四边描边"]')
+    const sideSelect = mount.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="四边描边"]')
     expect(sideSelect).not.toBeNull()
-    expect(sideSelect!.value).toBe('all')
+    expect(sideSelect!.dataset.value).toBe('all')
+    const chooseSide = async (label: string, value: string) => {
+      const trigger = mount.querySelector<HTMLButtonElement>(`button[role="combobox"][aria-label="${label}"]`)
+      expect(trigger).not.toBeNull()
+      await act(async () => { trigger!.click() })
+      const option = document.querySelector<HTMLButtonElement>(`[role="listbox"][aria-label="${label}"] [role="option"][data-value="${value}"]`)
+      expect(option).not.toBeNull()
+      await act(async () => { option!.click() })
+    }
 
     // Switch to Bottom preset -> single undo step promotes schemaVersion to 38 and sets [0, 0, 2, 0]
     const beforeDoc = editor.state.doc
     const beforeVersion = editor.state.version
-    await act(async () => {
-      sideSelect!.value = 'bottom'
-      sideSelect!.dispatchEvent(new Event('change', { bubbles: true }))
-    })
+    await chooseSide('四边描边', 'bottom')
     expect(editor.state.version).toBe(beforeVersion + 1)
     expect(editor.state.doc.schemaVersion).toBe(38)
     expect(editor.state.doc.nodes[first.id].strokeWeights).toEqual([0, 0, 2, 0])
@@ -243,11 +248,7 @@ describe('Issue #1508 — Figma Individual Strokes end-to-end fidelity', () => {
     expect(editor.state.doc.nodes[first.id].strokeWeights).toEqual([0, 0, 2, 0])
 
     // Switch to Custom and edit Top side weight
-    await act(async () => {
-      const selectNow = mount.querySelector<HTMLSelectElement>('select[aria-label="四边描边"]')!
-      selectNow.value = 'custom'
-      selectNow.dispatchEvent(new Event('change', { bubbles: true }))
-    })
+    await chooseSide('四边描边', 'custom')
     const topInput = mount.querySelector<HTMLInputElement>('input[aria-label="上边粗细"]')
     expect(topInput).not.toBeNull()
     await act(async () => {
@@ -261,18 +262,15 @@ describe('Issue #1508 — Figma Individual Strokes end-to-end fidelity', () => {
 
     // English locale check
     await act(async () => { interfacePreference.set({ locale: 'en' }) })
-    expect(mount.querySelector('select[aria-label="Individual strokes"]')).not.toBeNull()
+    expect(mount.querySelector('button[role="combobox"][aria-label="Individual strokes"]')).not.toBeNull()
     expect(mount.querySelector('input[aria-label="Top stroke weight"]')).not.toBeNull()
     await act(async () => { interfacePreference.set({ locale: 'zh-CN' }) })
 
     // Multi-selection editing via MultiStylePanel
     await act(async () => { editor!.select([first.id, second.id]) })
-    const multiSelect = mount.querySelector<HTMLSelectElement>('select[aria-label="描边 1 四边"]')
+    const multiSelect = mount.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="描边 1 四边"]')
     expect(multiSelect).not.toBeNull()
-    await act(async () => {
-      multiSelect!.value = 'top'
-      multiSelect!.dispatchEvent(new Event('change', { bubbles: true }))
-    })
+    await chooseSide('描边 1 四边', 'top')
     expect(editor.state.doc.nodes[first.id].strokeWeights).toEqual([5, 0, 0, 0])
     expect(editor.state.doc.nodes[second.id].strokeWeights).toEqual([2, 0, 0, 0])
 
@@ -307,7 +305,21 @@ describe('Issue #1508 — Figma Individual Strokes end-to-end fidelity', () => {
       expect(editor.state.doc.nodes[second.id].strokeWeights).toEqual([0, 0, 6, 0])
 
       await exec('variable.unbind', { nodeId: second.id, path: 'strokeWeights.2' })
-      await exec('node.update', { ids: [second.id], patch: { strokeWeights: null } })
+      const beforeClear = editor.authoredDocument
+      const rejected = await api.execute({
+        method: 'node.update',
+        params: { ids: [second.id], patch: { strokeWeights: null } },
+        documentId: editor.state.doc.id,
+        session: editor.sessionGeneration,
+        expectedRevision: rev,
+      })
+      expect(rejected.ok).toBe(false)
+      expect(editor.authoredDocument).toEqual(beforeClear)
+      const strokes = editor.authoredDocument.nodes[second.id].strokes.map(stroke => {
+        const { strokeSide: _side, ...rest } = stroke
+        return rest
+      })
+      await exec('node.update', { ids: [second.id], patch: { strokeWeights: null, strokes } })
       expect(editor.state.doc.nodes[second.id].strokeWeights).toBeUndefined()
     } finally {
       api.dispose()
