@@ -8,7 +8,7 @@ import { isSketchFrameFillIncludedInExport, setSketchFrameFillIncludedInExport }
 import type { DesignDocument, DesignNode, Point } from './model'
 import { interactivePath } from './selection-hierarchy'
 import {
-  effectiveSketchOverlay, overlayAlignment, sketchBackdrop, sketchBackdropSwatchId, sketchBackdropSwatchWire, sketchOverlay,
+  canEditSketchOverlayFrame, effectiveSketchOverlay, overlayAlignment, sketchBackdrop, sketchBackdropSwatchId, sketchBackdropSwatchWire, sketchOverlay,
   writeSketchAlignment, writeSketchBackdrop, writeSketchOverlayInteraction,
   type BackgroundInteraction, type SketchOverlayAlignment, type SketchBackdropPatch,
 } from './sketch-overlay'
@@ -86,7 +86,7 @@ export function SketchOverlayOptions({ editor, frame: frameProp, frames, source,
   let page = frame.id
   const parents = editor.parentMap()
   while (parents.has(page)) page = parents.get(page) ?? page
-  const frameDisabled = disabled || !interactivePath(doc, page, frame.id, false, parents).length
+  const frameDisabled = disabled || !canEditSketchOverlayFrame(doc, frame, parents) || !interactivePath(doc, page, frame.id, false, parents).length
   const fillHelp = english ? 'Include frame fills in instances, exports and prototypes' : '实例、导出和原型中将包含画框填充'
   const colors = Object.entries(doc.designSystem?.variables ?? {}).filter(([, variable]) => variable.kind === 'color')
   const colorVariable = backdrop.swatchID ? sketchBackdropSwatchId(doc, backdrop.swatchID) ?? '' : ''

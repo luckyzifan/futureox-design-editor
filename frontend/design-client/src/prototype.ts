@@ -6,6 +6,7 @@ import { sketchFlowOverlay, sketchOverlay } from './sketch-overlay'
 import { isSketchVisibility, sketchVisibility } from './sketch-visibility'
 import { resolveSketchAutoLinks } from './sketch-auto-link'
 import { animation_plan_json } from './generated/design-kernel/design_kernel'
+import { kernelLayout } from './kernel/picking'
 import { resolvePrototypeMotion } from './prototype-motion'
 import type { Bounds, ComponentInstance, DesignDocument, DesignNode } from './model'
 import { variableValue } from './design-system'
@@ -958,8 +959,42 @@ function templateSubtreeNode(doc: DesignDocument, componentId: string, keyPath: 
   return found
 }
 
+const MEDIA_MAX_TIME_SECONDS = 1e6
+
+function playableVideoFill(node: DesignNode | undefined) {
+  return node?.fills?.find(f => f.visible !== false && typeof f.video === 'string' && f.video.length > 0)
+}
+
 function nodeHasPlayableVideo(node: DesignNode | undefined): boolean {
-  return !!node?.fills?.some(f => f.visible && typeof f.video === 'string' && f.video.length > 0)
+  return !!playableVideoFill(node)
+}
+
+export function defaultPrototypeMediaRuntime(node: DesignNode | undefined): PrototypeMediaRuntime {
+  const settings = playableVideoFill(node)?.videoSettings
+  const autoplay = settings?.autoplay === true
+  const rawTrimStart = settings?.trimStart
+  const trimStart = typeof rawTrimStart === 'number' && Number.isFinite(rawTrimStart)
+    ? Math.max(0, Math.min(MEDIA_MAX_TIME_SECONDS, rawTrimStart))
+    : 0
+  return {
+    playing: autoplay,
+    currentTime: trimStart,
+    muted: settings?.muted ?? autoplay,
+    serial: 0,
+    seekSerial: 0,
+  }
+}
+
+function clampPrototypeMediaTime(time: number, node: DesignNode | undefined, fallback: number): number {
+  if (!Number.isFinite(time)) return fallback
+  const settings = playableVideoFill(node)?.videoSettings
+  const min = typeof settings?.trimStart === 'number' && Number.isFinite(settings.trimStart)
+    ? Math.max(0, Math.min(MEDIA_MAX_TIME_SECONDS, settings.trimStart))
+    : 0
+  const max = typeof settings?.trimEnd === 'number' && Number.isFinite(settings.trimEnd) && settings.trimEnd >= min
+    ? Math.min(MEDIA_MAX_TIME_SECONDS, settings.trimEnd)
+    : MEDIA_MAX_TIME_SECONDS
+  return Math.max(min, Math.min(max, time))
 }
 
 function resolveMediaTargetNodeId(
@@ -975,7 +1010,7 @@ function resolveMediaTargetNodeId(
   const queue = [activeRoot]
   const seen = new Set<string>()
   while (queue.length) {
-    const cur = queue.shift()!
+    const cur = queue.shift()
     if (!cur || seen.has(cur)) continue
     seen.add(cur)
     const candidate = doc.nodes[cur]
@@ -992,16 +1027,23 @@ function applyPrototypeMediaCommand(
   hotspotId: string,
   action: PrototypeAction,
 ) {
+  for (const value of [action.mediaSkipToTime, action.mediaSkipByAmount]) {
+    if (value !== undefined && (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > MEDIA_MAX_TIME_SECONDS)) {
+      throw new Error('Invalid prototype media time')
+    }
+  }
   const liveDoc = prototypeDocument(doc, state)
   const activeRoot = state.overlays[state.overlays.length - 1] ?? state.current
   const targetId = resolveMediaTargetNodeId(liveDoc, activeRoot, hotspotId, action.kind === 'media' ? action.target : undefined)
   if (!targetId) {
     throw new Error('当前画板没有可控制的视频媒体播放动作目标')
   }
+  const targetNode = liveDoc.nodes[targetId]
+  const defaultRuntime = defaultPrototypeMediaRuntime(targetNode)
   const map = (state.mediaRuntime ??= {})
-  const prev = map[targetId] ?? { playing: false, currentTime: 0, muted: false, serial: 0 }
+  const prev = map[targetId] ?? defaultRuntime
   let playing = prev.playing
-  let currentTime = prev.currentTime
+  let currentTime = clampPrototypeMediaTime(prev.currentTime, targetNode, defaultRuntime.currentTime)
   let muted = prev.muted
   switch (action.mediaAction) {
     case 'play':
@@ -1015,7 +1057,7 @@ function applyPrototypeMediaCommand(
       break
     case 'stop':
       playing = false
-      currentTime = 0
+      currentTime = defaultRuntime.currentTime
       break
     case 'mute':
       muted = true
@@ -1028,23 +1070,25 @@ function applyPrototypeMediaCommand(
       break
     case 'forward':
     case 'next':
-      currentTime = Math.max(0, currentTime + (action.mediaSkipByAmount ?? 5))
+      currentTime = clampPrototypeMediaTime(currentTime + (action.mediaSkipByAmount ?? 5), targetNode, defaultRuntime.currentTime)
       break
     case 'rewind':
     case 'previous':
-      currentTime = Math.max(0, currentTime - (action.mediaSkipByAmount ?? 5))
+      currentTime = clampPrototypeMediaTime(currentTime - (action.mediaSkipByAmount ?? 5), targetNode, defaultRuntime.currentTime)
       break
     case 'seek':
-      if (action.mediaSkipToTime !== undefined) currentTime = Math.max(0, action.mediaSkipToTime)
+      if (action.mediaSkipToTime !== undefined) {
+        currentTime = clampPrototypeMediaTime(action.mediaSkipToTime, targetNode, defaultRuntime.currentTime)
+      }
       break
   }
   if (action.mediaSkipToTime !== undefined && action.mediaAction !== 'seek') {
-    currentTime = Math.max(0, action.mediaSkipToTime)
+    currentTime = clampPrototypeMediaTime(action.mediaSkipToTime, targetNode, defaultRuntime.currentTime)
   } else if (
     action.mediaSkipByAmount !== undefined &&
     !['forward', 'next', 'rewind', 'previous'].includes(action.mediaAction || '')
   ) {
-    currentTime = Math.max(0, currentTime + action.mediaSkipByAmount)
+    currentTime = clampPrototypeMediaTime(currentTime + action.mediaSkipByAmount, targetNode, defaultRuntime.currentTime)
   }
   const seeking = ['stop', 'seek', 'forward', 'rewind', 'next', 'previous'].includes(action.mediaAction ?? '')
     || action.mediaSkipToTime !== undefined || action.mediaSkipByAmount !== undefined
@@ -1052,32 +1096,41 @@ function applyPrototypeMediaCommand(
     seekSerial: (prev.seekSerial ?? 0) + Number(seeking) }
 }
 
-
-function resetPrototypeVideoState(doc: DesignDocument, state: PrototypeState, roots: string[]) {
-  const descendants = new Set<string>()
-  const visit = (id: string) => {
-    if (!id || descendants.has(id) || !doc.nodes[id]) return
-    descendants.add(id)
-    for (const childId of doc.nodes[id].children) visit(childId)
+function resetPrototypeVideoNodes(
+  state: PrototypeState,
+  targets: ReadonlyArray<{ doc: DesignDocument; roots: readonly string[] }>,
+) {
+  const videos = new Map<string, DesignNode>()
+  for (const { doc, roots } of targets) {
+    const seen = new Set<string>()
+    const visit = (id: string) => {
+      if (!id || seen.has(id)) return
+      const node = doc.nodes[id]
+      if (!node) return
+      seen.add(id)
+      if (playableVideoFill(node)) videos.set(id, node)
+      for (const childId of node.children) visit(childId)
+    }
+    for (const root of roots) visit(root)
   }
-  for (const root of roots) visit(root)
-  if (!descendants.size) return
+  if (!videos.size) return
   const runtime = state.mediaRuntime ??= {}
-  for (const id of descendants) {
-    const node = doc.nodes[id]
-    const fill = node?.fills?.find(item => item.visible !== false && typeof item.video === 'string' && item.video.length > 0)
-    if (!fill) continue
-    const settings = fill.videoSettings
+  for (const [id, node] of videos) {
+    const defaults = defaultPrototypeMediaRuntime(node)
     const prev = runtime[id]
     runtime[id] = {
-      playing: prev?.playing ?? settings?.autoplay === true,
+      playing: prev?.playing ?? defaults.playing,
       currentTime: 0,
-      muted: prev?.muted ?? (settings?.muted ?? settings?.autoplay === true),
+      muted: prev?.muted ?? defaults.muted,
       serial: (prev?.serial ?? 0) + 1,
       seekSerial: (prev?.seekSerial ?? 0) + 1,
     }
   }
   if (!Object.keys(runtime).length) delete state.mediaRuntime
+}
+
+function resetPrototypeVideoState(doc: DesignDocument, state: PrototypeState, roots: string[]) {
+  resetPrototypeVideoNodes(state, [{ doc, roots }])
 }
 
 function resetFrameInteractiveStates(doc: DesignDocument, state: PrototypeState, roots: string[]) {
@@ -1613,10 +1666,29 @@ export function prototypeEvent(
         next.transitionEasing = motion.easing
         next.transitionSpringParams = a.springParams ?? (a.springPreset && a.springPreset !== 'custom' ? SPRING_PRESETS[a.springPreset] : undefined)
       }
-      const sectionContains = (sectionId: string, nodeId: string): boolean => {
+      const isLayerVisible = (nodeId: string): boolean => {
+        const node = doc.nodes[nodeId]
+        if (!node) return false
+        return (next.layerVisibility?.[nodeId] ?? node.visible) !== false
+      }
+      const docParents = parentMapOf(doc)
+      const isEffectivelyVisible = (nodeId: string): boolean => {
+        if (!doc.nodes[nodeId]) return false
+        const seen = new Set<string>()
+        let at: string | undefined = nodeId
+        while (at && doc.nodes[at]) {
+          if (seen.has(at)) return false
+          seen.add(at)
+          if (!isLayerVisible(at)) return false
+          at = docParents.get(at)
+        }
+        return true
+      }
+      const sectionContainsVisible = (sectionId: string, nodeId: string): boolean => {
         const visit = (id: string, depth: number, seen: Set<string>): boolean => {
           if (depth > 64 || seen.has(id)) return false
           seen.add(id)
+          if (id !== sectionId && !isLayerVisible(id)) return false
           if (id === nodeId) return true
           const node = doc.nodes[id]
           return !!node && node.children.some(childId => visit(childId, depth + 1, seen))
@@ -1631,16 +1703,17 @@ export function prototypeEvent(
         const remembered = next.sectionHistory?.[sectionId]
         if (remembered && remembered !== sectionId) {
           const target = doc.nodes[remembered]
-          if (target && target.kind !== 'section' && !target.componentSet && sectionContains(sectionId, remembered)) return remembered
+          if (target && target.kind !== 'section' && !target.componentSet &&
+              isLayerVisible(remembered) && sectionContainsVisible(sectionId, remembered)) return remembered
         }
         for (const childId of section.children) {
           const child = doc.nodes[childId]
-          if (child?.kind === 'frame' && !child.componentSet && !child.instanceOrigin) return childId
+          if (child?.kind === 'frame' && !child.componentSet && !child.instanceOrigin && isLayerVisible(childId)) return childId
         }
         const visit = (id: string, at: number, visited: Set<string>): string | undefined => {
           if (at > 64 || visited.has(id)) return undefined
           const child = doc.nodes[id]
-          if (!child) return undefined
+          if (!child || !isLayerVisible(id)) return undefined
           visited.add(id)
           if (child.kind === 'frame' && !child.componentSet && !child.instanceOrigin) return id
           if (child.kind === 'section') return child.componentSet ? undefined : findSectionFrame(id, seen, Math.max(depth, at) + 1)
@@ -1680,7 +1753,7 @@ export function prototypeEvent(
       }
       const rememberSection = (nodeId: string) => {
         const entry = doc.nodes[nodeId]
-        if (!entry || entry.kind === 'section') return
+        if (!entry || entry.kind === 'section' || !isEffectivelyVisible(nodeId)) return
         const sections = ancestorSections(nodeId)
         if (!sections.length) return
         next.sectionHistory ??= {}
@@ -1708,8 +1781,10 @@ export function prototypeEvent(
         next.transitionSerial = (next.transitionSerial ?? 0) + 1
         if (style === 'none') next.transitionMs = 0
         next.transitionFallback = undefined
-        const wantsSmartAnimate = a.transitionShouldSmartAnimate === true ||
+        const wantsSmartAnimate = style !== 'none' && (
+          a.transitionShouldSmartAnimate === true ||
           (!style && a.transitionShouldSmartAnimate !== false)
+        )
         const planned = wantsSmartAnimate
           ? planTransition(prototypeDocument(doc, next), departing, target)
           : undefined
@@ -1861,29 +1936,40 @@ export function prototypeEvent(
           // every overlay dismissed. Swap overlay never pushes history, so
           // Back from a swapped nested overlay still lands on that frame.
           if (next.history.length) {
-            const target = next.history.pop()!
-            const previous = next.historyTransitions?.pop()
-            const reverse: Partial<Record<PrototypeTransitionStyle,PrototypeTransitionStyle>> = {
-              'slide-left': 'slide-right', 'slide-right': 'slide-left', 'slide-top': 'slide-bottom', 'slide-bottom': 'slide-top',
-              'slide-out-left': 'slide-left', 'slide-out-right': 'slide-right', 'slide-out-top': 'slide-top', 'slide-out-bottom': 'slide-bottom',
-              'move-in-left': 'move-out-right', 'move-in-right': 'move-out-left', 'move-in-top': 'move-out-bottom', 'move-in-bottom': 'move-out-top',
-              'move-out-left': 'move-in-right', 'move-out-right': 'move-in-left', 'move-out-top': 'move-in-bottom', 'move-out-bottom': 'move-in-top',
-              'push-left': 'push-right', 'push-right': 'push-left', 'push-top': 'push-bottom', 'push-bottom': 'push-top',
-              none: 'none', dissolve: 'dissolve',
+            let target: string | undefined
+            let previous: NonNullable<PrototypeState['historyTransitions']>[number] | undefined
+            while (next.history.length) {
+              const candidate = next.history.pop()
+              const candidateTransition = next.historyTransitions?.pop()
+              if (candidate && doc.nodes[candidate] && isEffectivelyVisible(candidate)) {
+                target = candidate
+                previous = candidateTransition
+                break
+              }
             }
-            if (previous && a.durationMs === undefined && !a.transitionDurationVar) next.transitionMs=previous.duration
-            if (previous && a.easingCurve === undefined && !a.transitionEasingVar) next.transitionEasing=previous.easing
-            // Back is a return, not a fresh screen: keep the prior scroll.
-            // An explicit Smart Animate back link must not be replaced by the
-            // reverse of the incoming slide/dissolve transition.
-            const backStyle = a.transitionStyle ??
-              (a.transitionShouldSmartAnimate === true ? undefined : previous?.style ? reverse[previous.style] : undefined)
-            navigate(target, backStyle, true)
-            if (previous && a.springParams === undefined && a.springPreset === undefined && !a.transitionEasingVar)
-              next.transitionSpringParams = previous.springParams
-            next.overlays = []
-            next.overlayPositions = []
-            break
+            if (target) {
+              const reverse: Partial<Record<PrototypeTransitionStyle,PrototypeTransitionStyle>> = {
+                'slide-left': 'slide-right', 'slide-right': 'slide-left', 'slide-top': 'slide-bottom', 'slide-bottom': 'slide-top',
+                'slide-out-left': 'slide-left', 'slide-out-right': 'slide-right', 'slide-out-top': 'slide-top', 'slide-out-bottom': 'slide-bottom',
+                'move-in-left': 'move-out-right', 'move-in-right': 'move-out-left', 'move-in-top': 'move-out-bottom', 'move-in-bottom': 'move-out-top',
+                'move-out-left': 'move-in-right', 'move-out-right': 'move-in-left', 'move-out-top': 'move-in-bottom', 'move-out-bottom': 'move-in-top',
+                'push-left': 'push-right', 'push-right': 'push-left', 'push-top': 'push-bottom', 'push-bottom': 'push-top',
+                none: 'none', dissolve: 'dissolve',
+              }
+              if (previous && a.durationMs === undefined && !a.transitionDurationVar) next.transitionMs=previous.duration
+              if (previous && a.easingCurve === undefined && !a.transitionEasingVar) next.transitionEasing=previous.easing
+              // Back is a return, not a fresh screen: keep the prior scroll.
+              // An explicit Smart Animate back link must not be replaced by the
+              // reverse of the incoming slide/dissolve transition.
+              const backStyle = a.transitionStyle ??
+                (a.transitionShouldSmartAnimate === true ? undefined : previous?.style ? reverse[previous.style] : undefined)
+              navigate(target, backStyle, true)
+              if (previous && a.springParams === undefined && a.springPreset === undefined && !a.transitionEasingVar)
+                next.transitionSpringParams = previous.springParams
+              next.overlays = []
+              next.overlayPositions = []
+              break
+            }
           }
           // Without page history there is no previous frame to return to;
           // retain the in-frame fallback of dismissing only the top overlay.
@@ -2009,14 +2095,15 @@ export function prototypeEvent(
           break
         }
         case 'change-to': {
-          if (a.transitionResetVideoPosition === true) resetPrototypeVideoState(doc, next, [a.target!])
+          const targetVariant = a.target
+          if (!targetVariant) throw new Error('原型目标已删除')
           const beforeStates = next.instanceStates ? structuredClone(next.instanceStates) : undefined
           const beforeDoc = prototypeDocument(doc, next)
-          const resolved = resolveChangeToTargetInstance(beforeDoc, id, a.target!)
+          const resolved = resolveChangeToTargetInstance(beforeDoc, id, targetVariant)
           const states = (next.instanceStates ??= {})
           // Migrate nested interactive states owned by this outer instance across variant key maps.
-          if (!resolved.originKey && resolved.previousVariantId !== a.target!) {
-            const keyMap = semanticKeyRemap(doc, resolved.previousVariantId, a.target!)
+          if (!resolved.originKey && resolved.previousVariantId !== targetVariant) {
+            const keyMap = semanticKeyRemap(doc, resolved.previousVariantId, targetVariant)
             const prefix = `${resolved.ownerId}::`
             const moves: Array<[string, string, string]> = []
             for (const [k, val] of Object.entries(states)) {
@@ -2031,8 +2118,23 @@ export function prototypeEvent(
             for (const [oldK] of moves) delete states[oldK]
             for (const [, newK, val] of moves) states[newK] = val
           }
-          states[resolved.stateKey] = a.target!
-          if (!only && (trigger === 'while-hovering' || trigger === 'while-pressing') && !e.endActions?.length && resolved.previousVariantId !== a.target!) {
+          states[resolved.stateKey] = targetVariant
+          const afterDoc = prototypeDocument(doc, next)
+          if (a.transitionResetVideoPosition === true) {
+            const beforeInstanceRoot = prototypeOwnerNodeId(beforeDoc, resolved.stateKey) ?? resolved.ownerId
+            let laidOutAfterDoc = afterDoc
+            try {
+              laidOutAfterDoc = kernelLayout(afterDoc)
+            } catch (err) {
+              void err
+            }
+            const afterInstanceRoot = prototypeOwnerNodeId(laidOutAfterDoc, resolved.stateKey) ?? resolved.ownerId
+            resetPrototypeVideoNodes(next, [
+              { doc: beforeDoc, roots: [beforeInstanceRoot] },
+              { doc: laidOutAfterDoc, roots: [afterInstanceRoot] },
+            ])
+          }
+          if (!only && (trigger === 'while-hovering' || trigger === 'while-pressing') && !e.endActions?.length && resolved.previousVariantId !== targetVariant) {
             synthesizedEndActions.push({
               kind: 'change-to',
               target: resolved.previousVariantId,
@@ -2045,7 +2147,7 @@ export function prototypeEvent(
           } else if (trigger !== 'while-hovering' && trigger !== 'while-pressing') {
             // Permanent (e.g. click/key/after-delay) `change-to` upgrades the
             // baseline so any currently active hold revert cannot overwrite it.
-            upgradeMaintainedChangeToBaseline(doc, next, resolved.stateKey, a.target!)
+            upgradeMaintainedChangeToBaseline(doc, next, resolved.stateKey, targetVariant)
           }
           const style = a.transitionStyle
           next.transitionStyle = style
@@ -2054,23 +2156,25 @@ export function prototypeEvent(
           next.transitionSerial = (next.transitionSerial ?? 0) + 1
           next.transitionFallback = undefined
           const topOverlay = next.overlays[next.overlays.length - 1]
-          let insideOverlay = !!topOverlay && id === topOverlay
+          let insideOverlay = !!topOverlay && (id === topOverlay || resolved.ownerId === topOverlay)
           if (topOverlay && !insideOverlay) {
-            const stack = [...(doc.nodes[topOverlay]?.children ?? [])]
+            const seenOverlay = new Set<string>([topOverlay])
+            const stack = [...(beforeDoc.nodes[topOverlay]?.children ?? [])]
             while (stack.length) {
-              const cur = stack.pop()!
-              if (cur === id) { insideOverlay = true; break }
-              const curNode = doc.nodes[cur]
+              const cur = stack.pop()
+              if (!cur || seenOverlay.has(cur)) continue
+              seenOverlay.add(cur)
+              if (cur === id || cur === resolved.ownerId) { insideOverlay = true; break }
+              const curNode = beforeDoc.nodes[cur]
               if (curNode?.children.length) stack.push(...curNode.children)
             }
           }
           const activeRoot = insideOverlay ? topOverlay : next.current
           next.transitionTarget = insideOverlay ? 'overlay' : 'screen'
-          if (resolved.previousVariantId !== a.target! && next.transitionMs > 0) {
+          if (resolved.previousVariantId !== targetVariant && next.transitionMs > 0) {
             next.changeToTransition = { root: activeRoot, fromStates: beforeStates, serial: next.transitionSerial }
             if (!style && a.transitionShouldSmartAnimate !== false) {
-              const afterDoc = prototypeDocument(doc, next)
-              const planned = planTransitionPair(beforeDoc, afterDoc, resolved.previousVariantId, a.target!)
+              const planned = planTransitionPair(beforeDoc, afterDoc, resolved.previousVariantId, targetVariant)
               next.transition = planned
               if (!planned) next.transitionFallback = 'opacity'
             } else {

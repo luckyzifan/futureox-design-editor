@@ -164,8 +164,12 @@ export function PrototypeVideoLayer({
     const video = ref.current
     if (!video) return
     const seek = () => {
-      const baseTime = runtimeTimeRef.current
-      const clamped = trimEnd !== undefined ? Math.min(Math.max(baseTime, trimStart), trimEnd) : Math.max(baseTime, trimStart)
+      const safeTrimStart = Number.isFinite(trimStart) ? Math.max(0, trimStart) : 0
+      const safeTrimEnd = trimEnd !== undefined && Number.isFinite(trimEnd) ? Math.max(safeTrimStart, trimEnd) : undefined
+      const baseTime = Number.isFinite(runtimeTimeRef.current) ? runtimeTimeRef.current : safeTrimStart
+      let clamped = safeTrimEnd !== undefined ? Math.min(Math.max(baseTime, safeTrimStart), safeTrimEnd) : Math.max(baseTime, safeTrimStart)
+      if (Number.isFinite(video.duration) && video.duration > 0) clamped = Math.min(clamped, video.duration)
+      if (!Number.isFinite(clamped)) return
       if (Math.abs(video.currentTime - clamped) > 0.05) video.currentTime = clamped
     }
     if (video.readyState >= video.HAVE_METADATA) seek()
