@@ -21,6 +21,7 @@ import { validColor } from './color'
 import { commitPendingEdits } from './pending-edits'
 import { clearWholeTextRunColor } from './text'
 import { moveEffectRow, movePaintRow, prependEffectRow, pruneInvalidIndexedBindings, removeEffectRow, removePaintRow } from './paint-row-clipboard'
+import { clearChangedStrokeWeightBindings, clearNodeBindings, styleSlotBindingPaths } from './node-binding-cleanup'
 import { beginSharedStyleEdit, detachEditedSharedStyles } from './inspector-style-edit'
 import { FigmaMultiSharedStylePicker } from './FigmaSharedStylePicker'
 import { clearStyleStack, styleKind, styleSlots, editStyleSlot, styleValue, setStyleValue, type StyleField, type StyleItem } from './style-stack'
@@ -146,11 +147,15 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
     const displayLabel = (label: string) => stylePropertyLabel(field, slot.index, label.slice(title.length), locale, uiMode)
     const update = (path: string, value: unknown, scaled = false) => {
       const units = propertyUnitReader(editor.state.doc)
+      const clearedBindings = styleSlotBindingPaths(field, slot.index, path)
       editTargets(slot.ids, n =>
       editStyleSlot(n, field, slot, item => {
         const nextVal = scaled && typeof value === 'number' ? value / units(n.id).style : value
+        const prevWeights = field === 'strokes' && path === 'width' && n.strokeWeights ? [...n.strokeWeights] : undefined
+        if (clearedBindings.length) clearNodeBindings(n, clearedBindings)
         if (sketch && field === 'strokes' && path === 'width' && typeof nextVal === 'number') {
           setSketchBorderWidth(n, slot.index, nextVal)
+          clearChangedStrokeWeightBindings(n, prevWeights)
           return
         }
         if ((path === 'angle' || path === 'paint.angle') && typeof nextVal === 'number') {
@@ -177,8 +182,10 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
           }
         }
         if (changed && field === 'fills') clearWholeTextRunColor(n)
-        if (changed && field === 'strokes' && path === 'width' && slot.index === 0 && typeof nextVal === 'number')
+        if (changed && field === 'strokes' && path === 'width' && slot.index === 0 && typeof nextVal === 'number') {
           syncSingleSideStrokeWeight(n, nextVal)
+          clearChangedStrokeWeightBindings(n, prevWeights)
+        }
       }), `批量修改${title}`)
     }
     const number = (path: string, label: string, min = 0, max = 10000, scaled = false, percent = false) => {
@@ -193,6 +200,7 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
         bases={definedBases}
         onExpression={expr => {
           const units = propertyUnitReader(editor.state.doc)
+          const clearedBindings = styleSlotBindingPaths(field, slot.index, path)
           editTargets(slot.ids, n =>
             editStyleSlot(n, field, slot, item => {
               const raw = styleValue(item, path)
@@ -200,8 +208,11 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
               const scale = (scaled ? units(n.id).style : 1) * (percent ? 100 : 1)
               const evaluated = Math.max(min, Math.min(max, propertyExpression(expr, raw * scale, fieldUnit)))
               const nextVal = evaluated / scale
+              const prevWeights = field === 'strokes' && path === 'width' && n.strokeWeights ? [...n.strokeWeights] : undefined
+              if (clearedBindings.length) clearNodeBindings(n, clearedBindings)
               if (sketch && field === 'strokes' && path === 'width') {
                 setSketchBorderWidth(n, slot.index, nextVal)
+                clearChangedStrokeWeightBindings(n, prevWeights)
                 return
               }
               if (path === 'angle' || path === 'paint.angle') {
@@ -228,8 +239,10 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
                 }
               }
               if (changed && field === 'fills') clearWholeTextRunColor(n)
-              if (changed && field === 'strokes' && path === 'width' && slot.index === 0)
+              if (changed && field === 'strokes' && path === 'width' && slot.index === 0) {
                 syncSingleSideStrokeWeight(n, nextVal)
+                clearChangedStrokeWeightBindings(n, prevWeights)
+              }
             }), `批量修改${title}`)
         }}
         onChange={v => update(path, percent ? v / 100 : v, scaled)}/>
@@ -260,9 +273,15 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
         normalize={v => v.trim()} validate={v => !v || validColor(v, managed)} onCommit={v => { if (v) update(path, v) }}/></label>
     }
     const updatePaintColor = (nextColor: string, nextOpacity?: number) => {
+      const hasOpacity = typeof nextOpacity === 'number' && Number.isFinite(nextOpacity)
+      const clearedBindings = [
+        ...styleSlotBindingPaths(field, slot.index, `${prefix}color`),
+        ...(hasOpacity ? styleSlotBindingPaths(field, slot.index, `${prefix}opacity`) : []),
+      ]
       editTargets(slot.ids, n => editStyleSlot(n, field, slot, item => {
+        if (clearedBindings.length) clearNodeBindings(n, clearedBindings)
         setStyleValue(item, `${prefix}color`, nextColor)
-        if (typeof nextOpacity === 'number' && Number.isFinite(nextOpacity))
+        if (hasOpacity)
           setStyleValue(item, `${prefix}opacity`, Math.max(0, Math.min(1, nextOpacity)))
         if (field === 'fills') clearWholeTextRunColor(n)
       }), `批量修改${title}颜色`)
@@ -489,6 +508,7 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
                   const units = propertyUnitReader(editor.state.doc)
                   editTargets(slot.ids, n => {
                     if (!supportsIndividualStrokes(n)) return
+                    clearNodeBindings(n, [`strokeWeights.${sideIdx}`])
                     const fallback = n.strokes[0]?.width ?? 1
                     const next: [number, number, number, number] = n.strokeWeights ? [...n.strokeWeights] : [fallback, fallback, fallback, fallback]
                     const scale = units(n.id).style
@@ -502,6 +522,7 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
                   const units = propertyUnitReader(editor.state.doc)
                   editTargets(slot.ids, n => {
                     if (!supportsIndividualStrokes(n)) return
+                    clearNodeBindings(n, [`strokeWeights.${sideIdx}`])
                     const fallback = n.strokes[0]?.width ?? 1
                     const next: [number, number, number, number] = n.strokeWeights ? [...n.strokeWeights] : [fallback, fallback, fallback, fallback]
                     next[sideIdx] = v / units(n.id).style

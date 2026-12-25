@@ -57,6 +57,7 @@ import { dataUrlImageSize, materializedImageTransform, rotateImageTransform } fr
 import { kernelNoiseFillPreset } from './kernel/picking'
 import { rasterUri } from './raster-assets'
 import { executeDesignSystemOperation } from './automation/design-system'
+import { rememberColorVariableForNode } from './last-color-variable'
 import { requestImageAssistant } from './design-ai/image-assistant-session'
 import { ImageAiQuickActions } from './design-ai/image-ai-actions'
 import {
@@ -306,11 +307,15 @@ export function PaintEditor({
     }
   }
   const bindingNodeId = nodeId ?? ownerNode?.id
+  const stopVariablePath = (stopIndex: number) => ownerPaintIndex >= 0
+    ? (channel === 'fill' ? `fills.${ownerPaintIndex}.stops.${stopIndex}.color` : `strokes.${ownerPaintIndex}.paint.stops.${stopIndex}.color`)
+    : undefined
   const bindGradientStopVariable = (variableId: string, stopIndex: number) => {
     if (!editor || !bindingNodeId) return
     const paintId = latestPaint.current.id
     if (!latestPaint.current.stops[stopIndex]) return
-    editor.change('绑定颜色变量', document => {
+    if (uiMode === 'sketch') rememberColorVariableForNode(editor.state.doc, bindingNodeId, variableId)
+    const result = editor.change('绑定颜色变量', document => {
       const node = document.nodes[bindingNodeId]
       if (!node) throw new Error('图层已变化，请重新选择颜色变量')
       let path: string
@@ -334,6 +339,9 @@ export function PaintEditor({
         selection: editor.state.selection,
       })
     })
+    if (result.status === 'rejected') {
+      editor.notify(result.message, { key: 'operationFailedCanvasRetained', error: result.message })
+    }
   }
   const paintKindOptions: MenuSelectOption[] = [
     { value: 'solid', label: tr("纯色") },
@@ -608,6 +616,8 @@ export function PaintEditor({
       </div>
       {gradientKind && gradientPicker && <GradientPaintDialog trigger={gradientPicker.focusOpacity ? gradientOpacityTrigger : gradientTrigger} paint={p} focusOpacity={gradientPicker.focusOpacity}
         nodeSize={nodeSize} channel={channel}
+        targetNodeId={bindingNodeId}
+        bindingPathAt={bindingNodeId && ownerPaintIndex >= 0 ? stopVariablePath : undefined}
         blend={p.blend} onBlend={blend => onChange({ ...p, blend })}
         onBindVariableAt={editor && bindingNodeId ? bindGradientStopVariable : undefined}
         onCreateStyle={editor ? name => {
@@ -754,6 +764,9 @@ export function PaintEditor({
           {p.stops.map((s, i) => (
             <div className="stop-row" key={i} data-selected={i === stopAt ? 'true' : undefined}>
               <ColorInput
+                editor={editor}
+                nodeId={bindingNodeId}
+                variablePath={stopVariablePath(i)}
                 label={`${tr("色标")} ${i + 1}`}
                 value={s.color}
                 onChange={color => {

@@ -1,15 +1,11 @@
-import { useContext, useEffect, useRef, useState } from 'react'
-import { PendingEditContext } from './pending-edit-context'
+import { useEffect, useRef, useState } from 'react'
 import { MacColorDialog, GamutBadge } from './ColorPickerPopover'
 import { usePropertyText } from './property-interface-messages'
 import { displayColorHex, validColor } from './color'
 import { pickerOpacityPercent, swatchPaint, withPickerOpacity } from './color-field'
 import { requestCanvasColor, requestScreenColor, sampledColorValue, supportsScreenEyeDropper } from './canvas-color-picker'
 import { recentColorsStore } from './recent-colors'
-import { executeDesignSystemOperation } from './automation/design-system'
-import { effectiveVariableModesForNode } from './design-system'
-import { createSketchSwatch, syncSketchSwatchTables } from './sketch-swatch'
-import { rememberColorVariableForNode, rememberLastColorVariable } from './last-color-variable'
+import { useColorVariableBinding } from './color-variable-binding'
 import type { Editor } from './engine'
 
 type SketchVariableColorInputProps = {
@@ -23,14 +19,13 @@ type SketchVariableColorInputProps = {
   editableHex?: boolean
 }
 
-const libraryVariableReadOnly = (variableId: string | undefined) => !!variableId && variableId.includes('/')
 const opacityDraft = (value: number) => String(Number((Math.max(0, Math.min(1, value)) * 100).toFixed(4)))
 
 /** A Sketch inspector color well that can bind, edit, rename, create and unbind
  * local Color Variables for non-fill targets (shadows, tints, glass tint). */
 export function SketchVariableColorInput({ editor: editorProp, nodeId, variablePath, value, opacity, label, onChange, editableHex }: SketchVariableColorInputProps) {
-  const contextEditor = useContext(PendingEditContext)
-  const editor = editorProp ?? contextEditor
+  const binding = useColorVariableBinding({ editor: editorProp, nodeId, path: variablePath })
+  const editor = binding.editor
   const { tr } = usePropertyText()
   const trigger = useRef<HTMLButtonElement>(null)
   const [open, setOpen] = useState(false)
@@ -42,21 +37,20 @@ export function SketchVariableColorInput({ editor: editorProp, nodeId, variableP
   const initialOpacity = () => hasOpacitySupport ? opacityDraft(opacity) : pickerOpacityPercent(value, documentSpace)
   const [draft, setDraftState] = useState({ color: value, opacity: initialOpacity() })
   const draftRef = useRef(draft)
+  const baselineRef = useRef(draft)
   draftRef.current = draft
   const setDraft = (next: { color: string; opacity: string } | ((cur: { color: string; opacity: string }) => { color: string; opacity: string })) => {
     const resolved = typeof next === 'function' ? next(draftRef.current) : next
     draftRef.current = resolved
     setDraftState(resolved)
   }
-  const node = editor && nodeId ? editor.state.doc.nodes[nodeId] : undefined
-  const bindingPath = variablePath && nodeId ? variablePath : undefined
-  const boundVariableId = bindingPath ? node?.bindings?.[bindingPath] : undefined
-  const system = editor?.state.doc.designSystem
-  const boundVariable = boundVariableId ? system?.variables[boundVariableId] : undefined
-  const readOnly = libraryVariableReadOnly(boundVariableId)
   const documentSpaceKey = documentSpace ?? ''
   useEffect(() => {
-    if (!open) setDraft({ color: value, opacity: hasOpacitySupport ? opacityDraft(opacity!) : pickerOpacityPercent(value, documentSpaceKey) })
+    if (!open) {
+      const next = { color: value, opacity: hasOpacitySupport ? opacityDraft(opacity) : pickerOpacityPercent(value, documentSpaceKey) }
+      setDraft(next)
+      baselineRef.current = next
+    }
   }, [value, opacity, hasOpacitySupport, documentSpaceKey, open])
   useEffect(() => {
     if (!open) return
@@ -69,102 +63,51 @@ export function SketchVariableColorInput({ editor: editorProp, nodeId, variableP
   const valid = validColor(draft.color, managed) && opacityOk(draft.opacity)
   const openDialog = () => {
     setError('')
-    setDraft({ color: value, opacity: hasOpacitySupport ? opacityDraft(opacity!) : pickerOpacityPercent(value, documentSpace) })
+    const next = { color: value, opacity: hasOpacitySupport ? opacityDraft(opacity) : pickerOpacityPercent(value, documentSpace) }
+    baselineRef.current = next
+    setDraft(next)
     setOpen(true)
   }
-  const bindVariable = (variableId: string) => {
-    if (!editor || !nodeId || !bindingPath) return
-    rememberColorVariableForNode(editor.state.doc, nodeId, variableId)
-    try {
-      editor.change('绑定颜色变量', document => {
-        if (!document.nodes[nodeId]) return
-        executeDesignSystemOperation(document, 'variable.bind', { nodeId, path: bindingPath, variableId }, {
-          pageId: editor.state.page,
-          selection: editor.state.selection,
-        })
-      })
-      setOpen(false)
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason))
-    }
-  }
-  const detachVariable = () => {
-    if (!editor || !nodeId || !bindingPath) return
-    editor.change('解绑颜色变量', document => {
-      executeDesignSystemOperation(document, 'variable.unbind', { nodeId, path: bindingPath }, {
-        pageId: editor.state.page,
-        selection: editor.state.selection,
-      })
-    })
-    setOpen(false)
-  }
-  const updateVariable = () => {
-    if (!editor || !boundVariableId || readOnly || !valid) return
-    const mode = (() => {
-      const doc = editor.state.doc
-      const variable = doc.designSystem?.variables[boundVariableId]
-      const collection = variable ? doc.designSystem?.collections[variable.collection] : undefined
-      const activeMode = variable ? effectiveVariableModesForNode(doc, nodeId ?? '')[variable.collection] : undefined
-      return activeMode ?? collection?.defaultMode ?? (variable ? Object.keys(variable.values)[0] : undefined)
-    })()
-    if (!mode) return
-    const nextColor = withPickerOpacity(draft.color, '100', documentSpace)
-    recentColorsStore.record(nextColor)
-    editor.change('更新颜色变量值', document => {
-      if (boundVariableId.includes('/')) return
-      const variable = document.designSystem?.variables[boundVariableId]
-      if (variable) variable.values[mode] = nextColor
-    })
-    setOpen(false)
-  }
-  const renameVariable = (nextName: string) => {
-    const trimmed = nextName.trim()
-    if (!editor || !boundVariableId || !trimmed || readOnly) return
-    editor.change('重命名颜色变量', document => {
-      if (boundVariableId.includes('/')) return
-      const variable = document.designSystem?.variables[boundVariableId]
-      if (variable) {
-        variable.name = trimmed
-        syncSketchSwatchTables(document)
-      }
-    })
-  }
-  const createVariable = (name: string) => {
-    if (!editor || !nodeId || !bindingPath) return
-    const nextColor = withPickerOpacity(draft.color, '100', documentSpace)
-    editor.change('新建颜色变量', document => {
-      const id = createSketchSwatch(document, name, nextColor)
-      rememberLastColorVariable(id, nextColor)
-      if (!document.nodes[nodeId]) return
-      try {
-        executeDesignSystemOperation(document, 'variable.bind', { nodeId, path: bindingPath, variableId: id }, {
-          pageId: editor.state.page,
-          selection: editor.state.selection,
-        })
-      } catch {
-        document.nodes[nodeId].bindings = { ...(document.nodes[nodeId].bindings ?? {}), [bindingPath]: id }
-      }
-    })
-    setOpen(false)
-  }
   const swatch = swatchPaint(value, documentSpace) ?? displayColorHex(value) ?? value
-  return <span className="color-input sketch-variable-color-input" data-property-preview-trigger data-variable-path={bindingPath}>
+  return <span className="color-input sketch-variable-color-input" data-property-preview-trigger data-variable-path={binding.bindingPath} data-bound-variable={binding.boundVariableId}>
     <button ref={trigger} type="button" className="color-swatch-trigger" aria-label={label} aria-haspopup="dialog" aria-expanded={open}
       data-color={displayColorHex(value)?.toLowerCase() ?? value}
       style={{ background: swatch }} onClick={event => { setInitialTab(event.altKey ? 'libraries' : 'custom'); openDialog() }}>
       <span className="sr-only">{label}</span>
     </button>
     {!hasOpacitySupport && <GamutBadge color={value} />}
-    {editableHex && <span className="color-readout" title={value}>{displayColorHex(value) ?? value}</span>}
+    {binding.boundVariable
+      ? <span className="color-readout color-readout-variable" data-bound-variable={binding.boundVariableId} title={`${binding.boundVariable.name} · ${value}`}>{binding.boundVariable.name}</span>
+      : editableHex && <span className="color-readout" title={value}>{displayColorHex(value) ?? value}</span>}
     {open && <MacColorDialog trigger={trigger} focusOpacity={false} preview={false} initialTab={initialTab}
       color={draft.color} opacity={draft.opacity} valid={valid} error={error}
-      targetNodeId={nodeId} bindingPath={bindingPath} bindingKind={node?.kind}
-      boundVariableId={boundVariableId} variableReadOnly={readOnly}
-      onBindVariable={bindingPath && nodeId ? bindVariable : undefined}
-      onDetachVariable={boundVariableId ? detachVariable : undefined}
-      onUpdateVariable={boundVariableId ? updateVariable : undefined}
-      onRenameVariable={boundVariableId ? renameVariable : undefined}
-      onCreateStyle={bindingPath && nodeId ? createVariable : undefined}
+      targetNodeId={nodeId} bindingPath={binding.bindingPath} bindingKind={binding.node?.kind}
+      boundVariableId={binding.boundVariableId} variableReadOnly={binding.variableReadOnly}
+      onBindVariable={binding.canBind ? (variableId => {
+        const res = binding.bindVariable(variableId)
+        if (!res.ok) setError(res.error)
+        else setOpen(false)
+      }) : undefined}
+      onDetachVariable={binding.boundVariableId ? (() => {
+        const res = binding.detachVariable()
+        if (!res.ok) setError(res.error)
+        else setOpen(false)
+      }) : undefined}
+      onUpdateVariable={binding.boundVariableId ? (() => {
+        if (!valid) return
+        const res = binding.updateVariable(draftRef.current.color)
+        if (!res.ok) setError(res.error)
+        else setOpen(false)
+      }) : undefined}
+      onRenameVariable={binding.boundVariableId ? (nextName => {
+        const res = binding.renameVariable(nextName)
+        if (!res.ok) setError(res.error)
+      }) : undefined}
+      onCreateStyle={binding.canBind && binding.uiMode === 'sketch' ? (name => {
+        const res = binding.createSketchVariable(name, draftRef.current.color)
+        if (!res.ok) setError(res.error)
+        else setOpen(false)
+      }) : undefined}
       onUpdate={patch => { setError(''); setDraft(cur => ({ ...cur, ...patch })) }}
       onComposition={() => {}}
       onCommit={patch => {
@@ -172,6 +115,10 @@ export function SketchVariableColorInput({ editor: editorProp, nodeId, variableP
         if (!validColor(current.color, managed) || !opacityOk(current.opacity)) {
           setError(tr('请输入有效颜色和 0–100 的不透明度'))
           return false
+        }
+        if (binding.boundVariableId && current.color === baselineRef.current.color && current.opacity === baselineRef.current.opacity) {
+          setOpen(false)
+          return true
         }
         recentColorsStore.record(current.color)
         if (hasOpacitySupport) onChange(withPickerOpacity(current.color, '100', documentSpace), Number(current.opacity) / 100)

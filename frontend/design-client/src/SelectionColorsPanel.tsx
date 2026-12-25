@@ -323,10 +323,10 @@ export const SelectionColorsPanel = memo(function SelectionColorsPanel({ editor 
               opacityMixed={opacity === 'mixed'}
               onChange={(color, nextOpacity) => {
                 if (!editableIds.length) return
-                editor.updateProperties(editableIds, node => {
+                editor.updateProperties(editableIds, (node, document) => {
                   if (nextOpacity !== undefined && Number.isFinite(nextOpacity)) updateSelectionColorOpacity(node, editableGroup, nextOpacity, includeGradients)
-                  replaceSelectionColor(node, editableUses, color, instanceLinked)
-                }, instanceLinked ? '覆盖实例颜色' : '修改选区颜色')
+                  replaceSelectionColor(node, editableUses, color, instanceLinked, document)
+                }, tr(instanceLinked ? '覆盖实例颜色' : '修改选区颜色'))
               }} />}
         </>}
         {opacity !== undefined && combineOpacity && !allLocked && (
@@ -403,18 +403,18 @@ export const SelectionColorsPanel = memo(function SelectionColorsPanel({ editor 
           aria-label={en ? 'Reset Overrides' : '重置覆盖'}
           title={en ? 'Reset Overrides' : '重置覆盖'} onClick={() => {
             if (!editableIds.length) return
-            editor.updateProperties(editableIds, (node, document) => resetSelectionColorOverrides(document, node, editableUses), '重置颜色覆盖')
+            editor.updateProperties(editableIds, (node, document) => resetSelectionColorOverrides(document, node, editableUses), tr('重置颜色覆盖'))
           }}>{en ? 'Reset Overrides' : '重置覆盖'}</button>}
         {linked && <button type="button" className="selection-color-convert" disabled={allLocked}
           aria-label={tr("转为本地颜色")}
           title={`${tr("转为本地颜色")} · ${tr("保留当前外观；所在填充、描边或效果列表的共享样式将转为本地属性")}`} onClick={() => {
           if (!editableIds.length) return
-          editor.updateProperties(editableIds, node => replaceSelectionColor(node, editableUses, group.color, true), '将选区颜色转为本地覆盖')
+          editor.updateProperties(editableIds, (node, document) => replaceSelectionColor(node, editableUses, group.color, true, document), tr('将选区颜色转为本地覆盖'))
         }}><Link2Off size={14} aria-hidden="true" /></button>}
       </div>
     })}
     {expanded && gradients.map(gradient => {
-      const gradientIds = selectionColorLayerIds(gradient as unknown as SelectionColor)
+      const gradientIds = selectionColorLayerIds(gradient, doc)
       const count = gradient.uses.length
       const references = en ? `${count} ${count === 1 ? 'reference' : 'references'}` : `${count} 处`
       const kindLabel = gradient.kind === 'linear' ? (en ? 'Linear gradient' : '线性渐变')

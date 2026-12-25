@@ -1,3 +1,4 @@
+import { cloneValue, isRecordDraft, recordValue } from '../draft'
 import { base64ToBytes } from '../shared/encoding'
 import * as ComponentSlots from '../component-slots'
 /** Local document design-system automation. No network, renderer, or editor state. */
@@ -41,7 +42,29 @@ type Params = Record<string, unknown>
 type Variable = DesignSystem['variables'][string]
 type Style = DesignSystem['styles'][string]
 const forbidden = new Set(['__proto__', 'constructor', 'prototype'])
-const copy = <T>(value: T): T => structuredClone(value)
+function unwrapDraft(value: unknown, seen = new WeakMap<object, unknown>()): unknown {
+  if (!value || typeof value !== 'object') return value
+  if (isRecordDraft(value)) return recordValue(value)
+  if (seen.has(value)) return seen.get(value)
+  if (Array.isArray(value)) {
+    const out: unknown[] = []
+    seen.set(value, out)
+    for (let i = 0; i < value.length; i++) out[i] = unwrapDraft(value[i], seen)
+    return out
+  }
+  const proto = Object.getPrototypeOf(value)
+  if (proto === Object.prototype || proto === null) {
+    const out: Record<string, unknown> = proto === null ? Object.create(null) : {}
+    seen.set(value, out)
+    for (const field of Object.keys(value)) out[field] = unwrapDraft((value as Record<string, unknown>)[field], seen)
+    return out
+  }
+  return value
+}
+const copy = <T>(value: T): T => {
+  try { return cloneValue(value) }
+  catch { return cloneValue(unwrapDraft(value)) as T }
+}
 function object(value: unknown, label: string): Params {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`${label} must be an object`)
   for (const key of Object.keys(value)) if (forbidden.has(key)) throw new Error(`Unsafe key: ${key}`)
@@ -248,7 +271,7 @@ function validateStyle(d: DesignDocument, s: Style) {
     sample.effects = copy(s.effects || [])
   } else if (s.kind === 'effect') sample.effects = copy(s.value) as DesignNode['effects']
   else if (s.kind === 'grid') sample.layoutGrids = copy(s.value) as DesignNode['layoutGrids']
-  else sample.textStyle = { ...defaultTextStyle(), ...object(s.value, 'text style') } as DesignNode['textStyle']
+  else sample.textStyle = { ...defaultTextStyle(), ...object(copy(s.value), 'text style') } as DesignNode['textStyle']
   validateSample(d, sample)
   validateStyleBindings(d, s)
 }

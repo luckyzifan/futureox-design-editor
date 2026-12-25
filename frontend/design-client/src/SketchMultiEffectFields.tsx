@@ -12,6 +12,7 @@ import { propertyExpression, type NumericUnit } from './numeric-expression'
 import { commonValue } from './selection-properties'
 import { editStyleSlot, type StyleSlot } from './style-stack'
 import { pruneInvalidIndexedBindings } from './paint-row-clipboard'
+import { clearNodeBindings } from './node-binding-cleanup'
 
 /** Sketch multi-select effect cards (#5838). The shared effect dropdown can
  * add 颜色调整 (color adjust) and 玻璃 (glass); these cards render the Sketch
@@ -19,11 +20,11 @@ import { pruneInvalidIndexedBindings } from './paint-row-clipboard'
  * material/tint/0..100 optical depth controls — instead of the empty card and
  * Figma-only bevel/splay/raw-depth fields leaked before #5838. */
 
-type EditSlotEffects = (apply: (fx: Effect, document: DesignDocument) => void, label: string) => void
+type EditSlotEffects = (apply: (fx: Effect, document: DesignDocument, node: DesignNode) => void, label: string) => void
 
 function editSlotEffectsFactory(editor: Editor, slot: StyleSlot): EditSlotEffects {
   return (apply, label) => editor.updateProperties(slot.ids, (node, document) => {
-    editStyleSlot(node, 'effects', slot, item => apply(item as Effect, document))
+    editStyleSlot(node, 'effects', slot, item => apply(item as Effect, document, node))
     pruneInvalidIndexedBindings(node)
   }, label)
 }
@@ -139,8 +140,12 @@ export function SketchMultiGlassFields({ editor, slot, selected, label, styleSca
     const values = items.map(opts.read)
     const shared = commonValue(values)
     const fieldLabel = label(opts.suffix)
-    const commit = (value: number) => edit(fx => opts.write(fx, clampNumber(value, 0, 100)), fieldLabel)
-    const commitExpression = (expr: string) => edit(fx => {
+    const commit = (value: number) => edit((fx, _doc, node) => {
+      clearNodeBindings(node, [`effects.${slot.index}.glass.${opts.key}`])
+      opts.write(fx, clampNumber(value, 0, 100))
+    }, fieldLabel)
+    const commitExpression = (expr: string) => edit((fx, _doc, node) => {
+      clearNodeBindings(node, [`effects.${slot.index}.glass.${opts.key}`])
       const base = opts.read(fx)
       opts.write(fx, Math.max(0, Math.min(100, propertyExpression(expr, base, 'number'))))
     }, fieldLabel)
@@ -155,8 +160,9 @@ export function SketchMultiGlassFields({ editor, slot, selected, label, styleSca
   const tintBase = splitColorAlpha(tintSource).color
   const tintAlpha = clampNumber(Number(splitColorAlpha(tintSource).opacity), 0, 100) / 100
   const writeTint = (color: string, opacity: number | undefined, historyLabel: string) =>
-    edit(fx => {
+    edit((fx, _doc, node) => {
       if (!fx.glass) return
+      clearNodeBindings(node, [`effects.${slot.index}.glass.tintColor`, `effects.${slot.index}.color`])
       const alpha = opacity !== undefined && Number.isFinite(opacity) ? clampNumber(opacity, 0, 1) : tintAlpha
       const tint = glassTintColor(color, alpha)
       fx.glass.tintColor = tint
@@ -184,8 +190,10 @@ export function SketchMultiGlassFields({ editor, slot, selected, label, styleSca
         data-testid="multi-sketch-glass-material"
         aria-label={en ? 'Glass material' : '玻璃材质'}
         value={material}
-        onChange={event => edit(fx => {
-          applyGlassMaterial(fx, event.currentTarget.value as 'clear' | 'tinted' | 'custom')
+        onChange={event => edit((fx, _doc, node) => {
+          const next = event.currentTarget.value as 'clear' | 'tinted' | 'custom'
+          if (next === 'clear') clearNodeBindings(node, [`effects.${slot.index}.glass.tintColor`])
+          applyGlassMaterial(fx, next)
         }, en ? 'Change glass material' : '修改玻璃材质')}
       >
         <option value="clear">{en ? 'Clear' : '清透'}</option>

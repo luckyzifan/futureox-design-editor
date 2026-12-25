@@ -48,6 +48,7 @@ import { ActionContextMenu } from './ActionContextMenu'
 import { assetLink, editLibrary } from './sketch-library-links'
 import { rememberColorVariableForNode, rememberLastColorVariable } from './last-color-variable'
 import { colorCopyValueFormats, formatColorCopyValue, readLastColorCopyFormat, rememberColorCopyFormat, writeClipboardText, type ColorCopyValueFormat } from './color-copy-value'
+import { useColorVariableBinding, type ColorVariableBindingTarget } from './color-variable-binding'
 
 function libraryVariableReadOnly(variableId: string | undefined) {
   return !!variableId && variableId.includes('/')
@@ -268,13 +269,17 @@ export function SolidFillColorInput({ target, value, label, opacity = false, kin
     if (!editor) return
     if (uiMode === 'sketch') rememberColorVariableForNode(editor.state.doc, target.nodeId, variableId)
     const nodeId = target.nodeId
-    editor.change('切换颜色变量', document => {
+    const result = editor.change('切换颜色变量', document => {
       if (!document.nodes[nodeId]) return
       executeDesignSystemOperation(document, 'variable.bind', { nodeId, path: bindingPath, variableId }, {
         pageId: editor.state.page,
         selection: editor.state.selection,
       })
     })
+    if (result.status === 'rejected') {
+      setError(result.message)
+      return
+    }
     setBoundDraft(null)
   }
   const open = () => {
@@ -404,9 +409,13 @@ export function SolidFillColorInput({ target, value, label, opacity = false, kin
           .catch(reason => { if ((reason as Error).name !== 'AbortError') setError(String(reason)) })
       } : undefined}
       onDetachVariable={() => {
-        editor.change('解绑颜色变量', document => {
+        const result = editor.change('解绑颜色变量', document => {
           executeDesignSystemOperation(document, 'variable.unbind', { nodeId: target.nodeId, path: bindingPath }, { pageId: editor.state.page, selection: editor.state.selection })
         })
+        if (result.status === 'rejected') {
+          setError(result.message)
+          return
+        }
         setBoundDraft(null)
       }}
       onUpdateVariable={() => {
@@ -870,7 +879,7 @@ export function combineColorAlpha(color: string, opacityText: string): string {
 /** Viewport-clamped color popover for legacy hex/color swatches (selection colors,
  * shadows, page background, gradient stops) so clicking a swatch inside the right inspector never
  * triggers an unpositioned native picker clipped by the right window edge. */
-export function InlineColorDialog({ trigger, color, opacity, opacityMixed = false, portalContainer, initialTab, onCommit, onCancel, onSample }: {
+export function InlineColorDialog({ trigger, color, opacity, opacityMixed = false, portalContainer, initialTab, variableBinding, onCommit, onCancel, onSample }: {
   initialTab?: 'custom' | 'libraries'
   trigger: RefObject<HTMLElement | null>
   color: string
@@ -879,19 +888,23 @@ export function InlineColorDialog({ trigger, color, opacity, opacityMixed = fals
    * write it when the user enters a value; an untouched blank keeps each layer. */
   opacityMixed?: boolean
   portalContainer?: HTMLElement | null
+  variableBinding?: ColorVariableBindingTarget
   onCommit: (nextColor: string, nextOpacity?: number) => void
   onCancel: () => void
   onSample: () => void
 }) {
   const { tr } = usePropertyText()
   const editor = useContext(PendingEditContext)
-  const documentSpace = editor?.state.doc.colorManagement?.documentSpace
+  const binding = useColorVariableBinding(variableBinding ?? {})
+  const activeEditor = binding.editor ?? editor
+  const documentSpace = activeEditor?.state.doc.colorManagement?.documentSpace
   const hasOpacitySupport = opacityMixed || (opacity !== undefined && Number.isFinite(opacity))
   const numericOpacity = opacity !== undefined && Number.isFinite(opacity) ? Math.max(0, Math.min(1, opacity)) : 1
   const initialOpacity = opacityMixed ? ''
     : hasOpacitySupport
       ? opacityDraft(numericOpacity)
       : pickerOpacityPercent(color, documentSpace)
+  const baselineRef = useRef({ color, opacity: initialOpacity })
   const [draft, setDraftState] = useState<ColorDraft>(() => ({ color, opacity: initialOpacity }))
   const draftRef = useRef<ColorDraft>(draft)
   const setDraft = (next: ColorDraft | ((value: ColorDraft) => ColorDraft)) => {
@@ -900,7 +913,7 @@ export function InlineColorDialog({ trigger, color, opacity, opacityMixed = fals
     setDraftState(resolved)
   }
   const [error, setError] = useState('')
-  const managed = !!editor?.state.doc.colorManagement
+  const managed = !!activeEditor?.state.doc.colorManagement
   const opacityOk = (value: string) => /^(?:\d+(?:\.\d*)?|\.\d+)$/.test(value.trim()) && Number(value) >= 0 && Number(value) <= 100
   const opacityValid = opacityMixed && draft.opacity.trim() === '' ? true : opacityOk(draft.opacity)
   const valid = validColor(draft.color, managed) && opacityValid
@@ -908,6 +921,36 @@ export function InlineColorDialog({ trigger, color, opacity, opacityMixed = fals
     portalContainer={portalContainer}
     color={draft.color} opacity={draft.opacity} opacityPlaceholder={opacityMixed ? tr('混合') : undefined}
     valid={valid} error={error}
+    targetNodeId={variableBinding?.nodeId}
+    bindingPath={binding.bindingPath}
+    bindingKind={binding.node?.kind}
+    boundVariableId={binding.boundVariableId}
+    variableReadOnly={binding.variableReadOnly}
+    onBindVariable={binding.canBind ? (variableId => {
+      const res = binding.bindVariable(variableId)
+      if (!res.ok) setError(res.error)
+      else onCancel()
+    }) : undefined}
+    onDetachVariable={binding.boundVariableId ? (() => {
+      const res = binding.detachVariable()
+      if (!res.ok) setError(res.error)
+      else onCancel()
+    }) : undefined}
+    onUpdateVariable={binding.boundVariableId ? (() => {
+      if (!valid) return
+      const res = binding.updateVariable(draftRef.current.color)
+      if (!res.ok) setError(res.error)
+      else onCancel()
+    }) : undefined}
+    onRenameVariable={binding.boundVariableId ? (nextName => {
+      const res = binding.renameVariable(nextName)
+      if (!res.ok) setError(res.error)
+    }) : undefined}
+    onCreateStyle={binding.canBind && binding.uiMode === 'sketch' ? (name => {
+      const res = binding.createSketchVariable(name, draftRef.current.color)
+      if (!res.ok) setError(res.error)
+      else onCancel()
+    }) : undefined}
     onUpdate={patch => { setError(''); setDraft(value => ({ ...value, ...patch })) }}
     onComposition={() => {}}
     onCommit={patch => {
@@ -916,6 +959,10 @@ export function InlineColorDialog({ trigger, color, opacity, opacityMixed = fals
       if (!validColor(current.color, managed) || !currentOpacityValid) {
         setError('请输入有效颜色和 0–100 的不透明度')
         return false
+      }
+      if (binding.boundVariableId && current.color === baselineRef.current.color && current.opacity === baselineRef.current.opacity) {
+        onCancel()
+        return true
       }
       recentColorsStore.record(current.color)
       if (hasOpacitySupport) {
@@ -2072,7 +2119,13 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
     {error && <p role="alert">{tr(error)}</p>}
     {!liveColor && <div className="property-color-actions">
       <button type="button" onClick={() => onCancel()}>{tr('取消')}</button>
-      <button type="button" onClick={() => onCommit()}>{tr('应用')}</button>
+      <button type="button" onClick={() => {
+        if (tab === 'libraries' && uiMode === 'sketch' && onBindVariable && filteredVariables[activeVariable]) {
+          applyVariable(filteredVariables[activeVariable])
+        } else {
+          onCommit()
+        }
+      }}>{tr('应用')}</button>
     </div>}
   </div>, portalContainer ?? document.body)
 }
@@ -2151,7 +2204,7 @@ function gradientStopHex(color: string) {
 }
 
 /** Live gradient editor. Kind changes among linear/radial/angular/diamond keep this dialog mounted. */
-export function GradientPaintDialog({ trigger, paint: source, focusOpacity = false, nodeSize, blend, onBlend, onCreateStyle, onBindVariable, onBindVariableAt, onChange, onKind, onVideo, onClose, channel = 'fill' }: {
+export function GradientPaintDialog({ trigger, paint: source, focusOpacity = false, nodeSize, blend, onBlend, targetNodeId, bindingPathAt, onCreateStyle, onBindVariable, onBindVariableAt, onChange, onKind, onVideo, onClose, channel = 'fill' }: {
   trigger: RefObject<HTMLElement | null>
   paint: Paint
   focusOpacity?: boolean
@@ -2159,6 +2212,8 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
   channel?: PaintChannel
   blend?: Blend
   onBlend?: (blend: Blend) => void
+  targetNodeId?: string
+  bindingPathAt?: (stopIndex: number) => string | undefined
   onCreateStyle?: (name: string) => void
   onBindVariable?: (variableId: string) => void
   onBindVariableAt?: (variableId: string, stopIndex: number) => void
@@ -2235,6 +2290,8 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
   }, [editor])
   const selected = Math.min(stopAt, Math.max(0, source.stops.length - 1))
   const stop = source.stops[selected] ?? { offset: 0, color: source.color }
+  const stopBinding = useColorVariableBinding({ editor, nodeId: targetNodeId, path: bindingPathAt?.(selected) })
+  const [bindError, setBindError] = useState('')
   const selectionScope = editor ? `${editor.sessionGeneration}:${editor.state.page}:${editor.state.selection.join(',')}` : ''
   useEffect(() => {
     setDraft({})
@@ -2444,8 +2501,26 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
     finishGesture('commit')
   }
   return <MacColorDialog trigger={trigger} focusOpacity={focusOpacity} preview={false} liveGradient
-    color={color} opacity={opacity} valid={validColor(color, managed) && opacityOk(opacity)} error=""
+    color={color} opacity={opacity} valid={validColor(color, managed) && opacityOk(opacity)} error={bindError}
     kind={source.kind}
+    targetNodeId={targetNodeId}
+    bindingPath={stopBinding.bindingPath}
+    bindingKind={stopBinding.node?.kind}
+    boundVariableId={stopBinding.boundVariableId}
+    variableReadOnly={stopBinding.variableReadOnly}
+    onDetachVariable={stopBinding.boundVariableId ? (() => {
+      const res = stopBinding.detachVariable()
+      setBindError(res.ok ? '' : res.error)
+    }) : undefined}
+    onUpdateVariable={stopBinding.boundVariableId ? (() => {
+      if (!validColor(color, managed)) return
+      const res = stopBinding.updateVariable(color)
+      setBindError(res.ok ? '' : res.error)
+    }) : undefined}
+    onRenameVariable={stopBinding.boundVariableId ? (nextName => {
+      const res = stopBinding.renameVariable(nextName)
+      setBindError(res.ok ? '' : res.error)
+    }) : undefined}
     blend={blend}
     onBlend={onBlend}
     onBlendHover={editor && source.id ? (hovered => {
@@ -2770,8 +2845,12 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
       <div className="popover-gradient-stop-head" aria-hidden="true">
         <span>{tr('偏移 %')}</span><span>{tr('颜色')}</span><span>{tr('不透明度 %')}</span><span>{tr('删除')}</span>
       </div>
-      {source.stops.map((item, index) => <div key={index} className="popover-gradient-stop-row" data-testid="gradient-stop-row"
-        data-selected={index === selected ? 'true' : undefined} role="listitem" onPointerDown={() => setStopAt(index)}>
+      {source.stops.map((item, index) => {
+        const rowPath = bindingPathAt?.(index)
+        const rowVarId = targetNodeId && rowPath ? editor?.state.doc.nodes[targetNodeId]?.bindings?.[rowPath] : undefined
+        const rowVar = rowVarId ? editor?.state.doc.designSystem?.variables[rowVarId] : undefined
+        return <div key={index} className="popover-gradient-stop-row" data-testid="gradient-stop-row"
+        data-selected={index === selected ? 'true' : undefined} data-bound-variable={rowVarId} role="listitem" onPointerDown={() => setStopAt(index)}>
         <input type="number" className="popover-gradient-stop-offset" aria-label={`${tr('偏移 %')} ${index + 1}`} title={tr('偏移 %')}
           min={0} max={100} step={1}
           value={stopOffsetDraft?.index === index ? stopOffsetDraft.value : Math.round(item.offset * 1000) / 10}
@@ -2792,8 +2871,9 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
             }
           }} />
         <span className="popover-gradient-stop-color-field">
-          <button type="button" className="popover-gradient-stop-color" aria-label={`${tr('色标')} ${index + 1}`} title={item.color}
+          <button type="button" className="popover-gradient-stop-color" aria-label={`${tr('色标')} ${index + 1}`} title={rowVar ? `${rowVar.name} · ${item.color}` : item.color}
             aria-pressed={index === selected} style={{ background: item.color }} onClick={() => setStopAt(index)} />
+          {rowVar && <span className="popover-gradient-stop-variable" title={`${rowVar.name} · ${item.color}`}>{rowVar.name}</span>}
           <input type="text" className="popover-gradient-stop-hex" aria-label={`${tr('色标 HEX')} ${index + 1}`} title={tr('色标 HEX')}
             spellCheck={false} value={stopHexDraft?.index === index ? stopHexDraft.value : gradientStopHex(item.color)}
             onChange={event => setStopHexDraft({ index, value: event.target.value })}
@@ -2834,7 +2914,7 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
           }} />
         <button type="button" className="popover-gradient-stop-delete" aria-label={`${tr('删除色标')} ${index + 1}`} title={tr('删除色标')}
           disabled={source.stops.length <= 2} onClick={() => removeStop(index)}><Trash2 size={12} /></button>
-      </div>)}
+      </div>})}
     </div>
   </>}
   />

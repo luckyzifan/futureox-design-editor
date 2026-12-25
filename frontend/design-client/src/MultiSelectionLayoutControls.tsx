@@ -17,6 +17,7 @@ import {
   applyLayoutMode, applyLayoutWrap, applyNodeSizing, notifySizingFixed, sketchRelativeRatio,
   type SizingAxis, type SizingNotice,
 } from './layout-sizing'
+import { clearNodeBindings } from './node-binding-cleanup'
 
 const packed = ['start', 'center', 'end'] as const
 const alignments = [['start', '起点'], ['center', '居中'], ['end', '终点'], ['stretch', '拉伸']] as const
@@ -121,6 +122,7 @@ export function MultiSelectionLayoutControls({ editor, nodes, sketch = false }: 
         onCommit={value => {
           const trimmed = value.trim()
           commit('修改响应式尺寸', (target, draft) => {
+            clearNodeBindings(target, [`sizing.${key}`])
             const unit = readUnits(target.id)
             const targetScale = isWidth ? unit.x : unit.y
             const nextValue = trimmed === '' ? (isMin ? 0.01 : 1e7) : Number(trimmed) / targetScale
@@ -495,6 +497,7 @@ export function MultiSelectionLayoutControls({ editor, nodes, sketch = false }: 
             label={tr('项目间距')} value={gapValue}
             onChange={gap => commit('修改自动布局', target => {
               if (!target.layout) return
+              clearNodeBindings(target, ['layout.gap'])
               const units = readUnits(target.id)
               const scale = target.layout.mode === 'vertical' ? units.y : units.x
               setLayoutProperties(target, { gap: gap / scale }, sketch)
@@ -506,6 +509,7 @@ export function MultiSelectionLayoutControls({ editor, nodes, sketch = false }: 
           label={tr('水平内边距')} value={horizontalPadding} min={0} max={1e5} clampMinimum
           onChange={padding => commit('修改自动布局', target => {
             if (!target.layout) return
+            clearNodeBindings(target, ['layout.padding.1', 'layout.padding.3'])
             const units = readUnits(target.id)
             const value = Math.max(0, padding / units.x)
             const [top, , bottom] = target.layout.padding
@@ -515,6 +519,7 @@ export function MultiSelectionLayoutControls({ editor, nodes, sketch = false }: 
           label={tr('垂直内边距')} value={verticalPadding} min={0} max={1e5} clampMinimum
           onChange={padding => commit('修改自动布局', target => {
             if (!target.layout) return
+            clearNodeBindings(target, ['layout.padding.0', 'layout.padding.2'])
             const units = readUnits(target.id)
             const value = Math.max(0, padding / units.y)
             const [, right, , left] = target.layout.padding

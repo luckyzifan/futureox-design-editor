@@ -4,6 +4,7 @@ import { PaintRowShell } from './PaintRowShell'
 import { MenuSelect } from './MenuSelect'
 import { AppSelect } from './AppSelect'
 import { appendCopiedPaintRow, copyPaintRow, duplicateEffectRow, duplicatePaintRow, hasCopiedPaintRow, moveEffectRow, movePaintRow, pruneInvalidIndexedBindings, reconcilePaintRowBindings, removeEffectRow, removeEffectRowById, removePaintRow, removePaintRowById, type PaintRowField } from './paint-row-clipboard'
+import { clearNodeBindings } from './node-binding-cleanup'
 import { usePropertyText, propertyOwnerLabel, blendModeLabel, booleanOperationLabel } from './property-interface-messages'
 import { RepeatPanel } from './RepeatPanel'
 import {BoardPanel} from './BoardPanel'
@@ -2425,9 +2426,16 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
                     </div>
                     {noise.mode !== 'multitone' && (
                       <ColorInput
+                        editor={editor}
+                        nodeId={n.id}
+                        variablePath={`effects.${i}.color`}
                         label={locale === 'en' ? 'Noise color' : '噪点主色'}
                         value={fx.color}
-                        onChange={color => update(node => { if (node.effects[i]) node.effects[i].color = color }, '修改噪点颜色')}
+                        onChange={color => update(node => {
+                          if (!node.effects[i]) return
+                          if (color !== node.effects[i].color) clearNodeBindings(node, [`effects.${i}.color`])
+                          node.effects[i].color = color
+                        }, '修改噪点颜色')}
                       />
                     )}
                     {noise.mode === 'duotone' && (
@@ -2548,12 +2556,16 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
               {['shadow', 'inner-shadow'].includes(fx.kind) && (
                 <>
                   <ColorInput
+                    editor={editor}
+                    nodeId={n.id}
+                    variablePath={`effects.${i}.color`}
                     label={tr("阴影颜色")}
                     value={fx.color}
                     opacity={fx.opacity}
                     onChange={(color, nextOpacity) =>
                       update((n) => {
                         if (n.effects[i]) {
+                          if (color !== n.effects[i].color) clearNodeBindings(n, [`effects.${i}.color`])
                           n.effects[i].color = color
                           if (nextOpacity !== undefined && Number.isFinite(nextOpacity)) {
                             n.effects[i].opacity = Math.max(0, Math.min(1, nextOpacity))
