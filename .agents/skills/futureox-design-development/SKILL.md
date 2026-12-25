@@ -9,8 +9,9 @@ Read the checkout's [AGENTS.md](../../../AGENTS.md) first. Check `git status --s
 
 ## Choose the boundary
 
-- Keep the Electron product local to the machine with local files and SQLite. Keep standalone Web hosting, server sync and peer collaboration outside the desktop application.
+- Keep the Electron product local to the machine with local files and SQLite. Keep standalone Web hosting, server sync and peer collaboration outside the desktop application. See [architecture and data flow](../../../docs/ARCHITECTURE.zh-CN.md) for the current 19-crate layering and transaction/render/plugin data flows.
 - Keep document admission, edits, history and rendering semantics in Rust. The interface and `frontend/design-mcp` invoke the same transactions. Do not duplicate models, mutate documents in the MCP adapter, or add Figma aliases to `design_*`.
+- Respect `scripts/check-ratchets.mjs` (`scripts/ratchet-baseline.json`): no ratchet count may rise, and shipped source files may not exceed 3000 lines or grow past their recorded cap—extract new logic into focused sibling submodules instead of expanding capped files. Follow [language and shader boundaries](../../../docs/LANGUAGE_BOUNDARIES.zh-CN.md) when crossing Rust, C/C++17, Go, Swift, Kotlin/JNI, or WGSL/GLSL boundaries.
 - Reject unknown fields and unauthorized operations before mutation. Only trusted host configuration grants authority or sets execution budgets. Narrow grants without wildcards. Preserve centralized codes in `design-studio/crates/design-foundation/src/error_codes.rs` and `frontend/design-client/src/kernel/error-codes.ts`. Handle poisoned locks explicitly. Keep diagnostics off by default, bounded and free of content and raw errors.
 
 ## Trace the actual consumer
@@ -23,4 +24,4 @@ Read the checkout's [AGENTS.md](../../../AGENTS.md) first. Check `git status --s
 
 Check feature-specific builds, platform stubs, dynamic loading, ABI exports, tests and negative controls before removing an apparent orphan. Delete redundant work only after checking that admission, ownership and cancellation stay intact. Exercise the old failure mode and the unaffected path.
 
-Use [incremental verification](../futureox-incremental-test-runner/SKILL.md) for the changed boundary. For canvas or GPU work also use [rendering checks](../futureox-rendering-first/SKILL.md). Keep work local unless a Git operation was requested.
+Use [incremental verification](../futureox-incremental-test-runner/SKILL.md) for the changed boundary. For canvas or GPU work also use [rendering checks](../futureox-rendering-first/SKILL.md); for Windows desktop/GPU testing use [Windows AI testing](../futureox-windows-ai-testing/SKILL.md). Keep work local unless a Git operation was requested.

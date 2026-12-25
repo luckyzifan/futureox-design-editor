@@ -12,7 +12,7 @@ import { parseEditHistory, parseFigmaReviewVisibility, parseFigmaViewOptions, pa
 import { buildApplicationMenuTemplate, linuxCommandMenu } from './app-menu-template.mjs'
 import { createDesktopPluginHost } from './ipc-plugin-handlers.mjs'; import { safeModeRequested } from './safe-mode.mjs'
 import { runDesktopSmoke } from './smoke-runner.mjs'
-import { configureIsolatedSession } from './isolated-session.mjs'
+import { APP_MIME_TYPES as MIME, configureIsolatedSession } from './isolated-session.mjs'
 import { appUserModelId, desktopProductName } from './app-identity.mjs'
 import { ensureLinuxFdMimeRegistered } from './linux-mime.mjs'
 import { probeUnixDomainSocket } from './unix-domain-socket.mjs'
@@ -30,6 +30,7 @@ import { createPetHost } from './pet/host.mjs'
 import { writeDiagnosticExport } from './diagnostic-file.mjs'
 import { exportJsonWithConfirmation } from './diagnostic-export.mjs'
 import { HOST_ERROR_LOG_DIRECTORY, configureHostErrorLog, hostErrorLogEnabled, readHostErrorLogSnapshot, writeHostErrorLogExport } from './host-error-log.mjs'
+import { CLOSE_SAVE_TIMEOUT_MS, armForceExitWatchdog, attachWindowLifecycleWatchdog, classifyHostErrorCode, createChildProcessGoneHandler, createLifecycleLogger, runShutdownStages } from './lifecycle-watchdog.mjs'
 import { normalizeDiagnosticSeverity } from './diagnostic-store.mjs'
 import { createHostDiagnosticLog } from './host-diagnostic-log.mjs'
 import { forwardNativeEditorShortcut, isMappedFigmaKeyboardLayout, isNativeShortcutCombo } from './keyboard-shortcuts.mjs'
@@ -375,6 +376,7 @@ const hostErrors = configureHostErrorLog({
   directory: path.join(diagnosticsProfileRoot, HOST_ERROR_LOG_DIRECTORY),
   onRecord: row => hostDiagnostic.record({ time: row.time, severity: normalizeDiagnosticSeverity(row.severity), component: 'desktop', code: 'HOST_ERROR', operation: row.operation }),
 })
+const lifecycleLog = createLifecycleLogger()
 if (!desktopProfile && peerWindowId === undefined) {
   // 3917bba91 renamed the app (Forma* → futureox-desgin*), which re-homes every
   // durable store under the new productName. Carry the old profile's catalog,
@@ -440,28 +442,6 @@ const executable = path.join(
   'sidecar',
   `futureox-design-desktop-backend${process.platform === 'win32' ? '.exe' : ''}`,
 )
-const MIME = {
-  '.html': 'text/html; charset=utf-8',
-  '.js': 'text/javascript; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.json': 'application/json',
-  '.webmanifest': 'application/manifest+json; charset=utf-8',
-  '.txt': 'text/plain; charset=utf-8',
-  '.wasm': 'application/wasm',
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.gif': 'image/gif',
-  '.svg': 'image/svg+xml',
-  '.tif': 'image/tiff',
-  '.tiff': 'image/tiff',
-  '.webp': 'image/webp',
-  '.ttf': 'font/ttf',
-  '.otf': 'font/otf',
-  '.woff2': 'font/woff2',
-  '.woff': 'font/woff',
-  '.ico': 'image/x-icon',
-}
 let smokeProtocolFailures = 0
 let backend
 let backendEpoch = 0
@@ -508,7 +488,13 @@ async function spawnRawSessionBackend({ recoveryDir, catalogDb, workspaceDb }) {
   }
   backendEpoch += 1
   const sidecar = new Sidecar(executable, recoveryDir, { catalogDb, workspaceDb, pluginStorageDb, sqliteCodec, transferBudget, startupTimeoutMs: 150_000 })
-  sidecar.on?.('unavailable', () => { backendEpoch += 1 })
+  sidecar.on?.('unavailable', (error) => {
+    backendEpoch += 1
+    if (!quitRequested && !shutdownPromise) {
+      lifecycleLog('sidecar-unavailable', { code: classifyHostErrorCode(error) })
+      hostDiagnostic.record({ component: 'desktop', code: 'SIDECAR_EXITED', severity: 'error' })
+    }
+  })
   return sidecar
 }
 async function createSessionBackend(config) {
@@ -525,6 +511,7 @@ async function createSessionBackend(config) {
     backendRespawnTimestamps = backendRespawnTimestamps.filter(ts => now - ts < BACKEND_RESPAWN_WINDOW_MS)
     if (backendRespawnTimestamps.length >= BACKEND_RESPAWN_LIMIT) {
       backendRespawnDisabled = true
+      lifecycleLog('sidecar-respawn-exhausted', { count: backendRespawnTimestamps.length })
       return current
     }
     const attempt = backendRespawnTimestamps.length
@@ -653,29 +640,16 @@ let shutdownComplete = false
 let quitRequested = false
 function processExitReason(reason) { return ['clean-exit','abnormal-exit','killed','crashed','oom','launch-failed','integrity-failure','memory-eviction'].indexOf(reason)+1 }
 const gpuCrashTracker = createGpuCrashTracker()
-app.on('child-process-gone', (_event, details) => {
-  const type = details?.type
-  if (type !== 'GPU' && type !== 'Utility' && type !== 'Network') return
-  if (type !== 'GPU') {
-    if (details.reason !== 'clean-exit' && !quitRequested && !permitClose) {
-      hostDiagnostic.record({
-        component: type === 'Utility' ? 'render' : 'desktop',
-        code: type === 'Utility' ? 'UTILITY_CRASHED' : 'NETWORK_CRASHED',
-        severity: 'error',
-      })
-    }
-    return
-  }
-  const status = gpuCrashTracker.record(details.reason, quitRequested || permitClose)
-  terminalDiagnostics.record('gpu-exit', { exitCode: details.exitCode, reasonCode: status.reasonCode, quitRequested, permitClose })
-  terminalDiagnostics.flush()
-  if (details.reason !== 'clean-exit' && !quitRequested && !permitClose) {
-    hostDiagnostic.record({ component: 'render', code: 'GPU_CRASHED', severity: 'error' })
-  }
-  if (window && !window.isDestroyed() && rendererReady) window.webContents.send('design-desktop:gpu-process-gone', status)
-})
-process.on('uncaughtExceptionMonitor', () => { hostDiagnostic.recordFatalSync({ component: 'runtime', code: 'UNCAUGHT_ERROR', severity: 'error' }) })
-process.on('unhandledRejection', () => { hostDiagnostic.record({ component: 'runtime', code: 'UNHANDLED_REJECTION', severity: 'error' }, { direct: true }) })
+app.on('child-process-gone', createChildProcessGoneHandler({
+  lifecycleLog,
+  gpuCrashTracker,
+  terminalDiagnostics,
+  hostDiagnostic,
+  isShuttingDown: () => ({ quitRequested, permitClose }),
+  sendGpuGone: status => { if (window && !window.isDestroyed() && rendererReady) window.webContents.send('design-desktop:gpu-process-gone', status) },
+}))
+process.on('uncaughtExceptionMonitor', (error) => { lifecycleLog('uncaught-exception', { code: classifyHostErrorCode(error) }); hostDiagnostic.recordFatalSync({ component: 'runtime', code: 'UNCAUGHT_ERROR', severity: 'error' }) })
+process.on('unhandledRejection', (reason) => { lifecycleLog('unhandled-rejection', { code: classifyHostErrorCode(reason) }); hostDiagnostic.record({ component: 'runtime', code: 'UNHANDLED_REJECTION', severity: 'error' }, { direct: true }) })
 let hostReady = false
 let windowOpening
 let detachedOpenDialog = false
@@ -2555,6 +2529,17 @@ register(
     clearTimeout(closeTimer)
     closeTimer = undefined
     closeAcknowledgedState = notice.state
+    if (notice.state === 'saving') {
+      const saveRequestId = notice.requestId
+      closeTimer = setTimeout(() => {
+        if (!closePending || closeFinalizing || closeRequestId !== saveRequestId || closeAcknowledgedState !== 'saving') return
+        closeAcknowledgedState = null
+        lifecycleLog('close-save-timeout', { timeoutMs: CLOSE_SAVE_TIMEOUT_MS, dirty, quitRequested })
+        hostDiagnostic.record({ component: 'desktop', code: 'CLOSE_TIMEOUT', severity: 'error' }, { direct: true })
+        void closeFallback(saveRequestId, 'save-timeout')
+      }, CLOSE_SAVE_TIMEOUT_MS)
+      closeTimer?.unref?.()
+    }
     return { accepted: true }
   },
   false,
@@ -2573,6 +2558,7 @@ register(
         if (!(await commitWorkspaceSwitch())) return { accepted: false }
         finishApprovedClose()
       } else {
+        if (quitRequested) lifecycleLog('quit-cancelled', { reason: 'close-response' }, 'warn')
         pendingWorkspaceRoot = undefined
         quitRequested = false
         if (parentQuitRequestId) {
@@ -2611,8 +2597,10 @@ async function commitWorkspaceSwitch() {
   }
 }
 
-async function closeFallback(expectedRequestId = closeRequestId) {
+async function closeFallback(expectedRequestId = closeRequestId, trigger = 'watchdog-timeout') {
   if (!closePending || closeFinalizing || closeAcknowledgedState || closeRequestId !== expectedRequestId || !window || window.isDestroyed()) return
+  lifecycleLog('close-fallback', { reason: trigger, dirty, quitRequested })
+  hostDiagnostic.record({ component: 'desktop', code: 'CLOSE_TIMEOUT', severity: 'error' }, { direct: true })
   const requestId = closeRequestId
   const requestWindow = window
   // A renderer that failed to load/crashed cannot approve discarding work implicitly.
@@ -2639,6 +2627,7 @@ async function closeFallback(expectedRequestId = closeRequestId) {
       if (!(await commitWorkspaceSwitch())) return
       finishApprovedClose()
     } else {
+      if (quitRequested) lifecycleLog('quit-cancelled', { reason: 'close-fallback' }, 'warn')
       pendingWorkspaceRoot = undefined
       quitRequested = false
       if (parentQuitRequestId) {
@@ -2815,6 +2804,7 @@ async function buildWindow() {
     terminalDiagnostics.record('renderer-exit',{exitCode:details.exitCode,reasonCode:processExitReason(details.reason),quitRequested,permitClose})
     terminalDiagnostics.flush()
     if (!quitRequested && !permitClose && details?.reason !== 'clean-exit') {
+      lifecycleLog('render-process-gone', { reason: details?.reason, exitCode: details?.exitCode, quitRequested, permitClose })
       hostDiagnostic.record({
         component: 'render',
         code: details?.reason === 'oom' ? 'OUT_OF_MEMORY' : 'RENDERER_CRASHED',
@@ -2843,21 +2833,25 @@ async function buildWindow() {
       void automationBridge.close()
     }
   })
-  let crashRecoveryPrompted = false
-  window.webContents.on('did-finish-load', () => { crashRecoveryPrompted = false })
+  let crashRecoveryPrompted = false, rendererLoadFailed = false
+  attachWindowLifecycleWatchdog(ownedWindow, {
+    log: lifecycleLog,
+    onLoadFinished: () => { crashRecoveryPrompted = false; rendererLoadFailed = false },
+    onLoadFailed: () => { rendererLoadFailed = true },
+    onUnresponsive: {
+      isClosePending: () => closePending,
+      handle: () => {
+        hostDiagnostic.record({ component: 'render', code: 'RENDERER_UNRESPONSIVE', severity: 'error' }, { direct: true })
+        if (closePending && !closeFinalizing && window === ownedWindow) { closeAcknowledgedState = null; clearTimeout(closeTimer); closeTimer = undefined; void closeFallback(closeRequestId, 'renderer-unresponsive') }
+      },
+    },
+  })
   window.webContents.on('render-process-gone', (_event, details) => {
-    clearEditorMenuState()
-    applyWindowProgress(ownedWindow, -1)
-    prototypeWindow.close()
-    assistantWindow.close()
-    void automationBridge.close()
-    pluginHost.clearStorage()
-    dirty = true
+    clearEditorMenuState(); applyWindowProgress(ownedWindow, -1); prototypeWindow.close(); assistantWindow.close()
+    void automationBridge.close(); pluginHost.clearStorage(); dirty = true
     if (closePending && !closeFinalizing) {
-      closeAcknowledgedState = null
-      clearTimeout(closeTimer)
-      closeTimer = undefined
-      void closeFallback(closeRequestId)
+      closeAcknowledgedState = null; clearTimeout(closeTimer); closeTimer = undefined
+      void closeFallback(closeRequestId, 'renderer-gone')
       return
     }
     if (details?.reason === 'clean-exit' || crashRecoveryPrompted || quitRequested || permitClose ||
@@ -2906,8 +2900,14 @@ async function buildWindow() {
   window.on('close', (event) => {
     void saveWindowState(ownedWindow)
     if (permitClose) return
-    // Always let the renderer drain recovery/save work, even if the last dirty flag was false.
     event.preventDefault()
+    if (!rendererReady && rendererLoadFailed && !closePending && !closeFinalizing) {
+      lifecycleLog('close-renderer-not-ready', { dirty, quitRequested })
+      if (!dirty) { finishApprovedClose(); return }
+      closePending = true; closeAcknowledgedState = null; closeRequestId = randomUUID()
+      void closeFallback(closeRequestId, 'renderer-not-ready')
+      return
+    }
     requestRendererClose()
   })
   if (process.platform === 'win32') {
@@ -3114,12 +3114,14 @@ else {
         .then(result => {
           childrenQuitPending = false
           if (result.cancelled) {
+            lifecycleLog('quit-cancelled', { reason: 'peer-cancelled' }, 'warn')
             quitRequested = false
             return
           }
           closePrimary()
         })
-        .catch(() => {
+        .catch((error) => {
+          lifecycleLog('quit-blocked', { reason: 'peer-failed', code: classifyHostErrorCode(error) })
           childrenQuitPending = false
           quitRequested = false
         })
@@ -3254,37 +3256,27 @@ let activePluginLoadPromise
 async function shutdown() {
   if (!shutdownPromise)
     shutdownPromise = (async () => {
-      await activePluginLoadPromise
-      await pluginHost.closeWatcher()
-      petHost?.dispose(); externalMcp.dispose()
-      powerHost?.dispose()
-      await automationBridge.close()
-      await windowStateWrites
-      await localeStateWrites
-      await appearanceStateWrites
-      await recentDocuments.flush()
-      await windowCleanup
-      await closeNativeRender()
-      await closeNativePreparation()
-      await memoryCleaner.dispose()
-      sourceWatch?.close()
-      await Promise.all([...grants.keys()].map(handle => releaseGrant(handle)))
-      let leaseTimer
-      if(backend)try{await Promise.race([backend.request('workspace.leave',{id:localSessionId}),new Promise((_,reject)=>{leaseTimer=setTimeout(()=>reject(new Error('Local lease cleanup timed out')),3000)})])}catch{hostErrors('workspace-leave')}finally{clearTimeout(leaseTimer)}
-      await releasePendingStartupCandidate()
-      if (backend && !(await backend.stop()))
-        hostErrors('shutdown')
-      // Detached peer windows own independent save/close flows and clean up their
-      // own profiles on exit; never force-kill unsaved child windows here.
-      await sqliteCodec.close()
-      await directoryGrants.clear()
-      grants.clear()
-      recoveryGrants.clear(); recoveredSources.clear(); recoverySlots.clearWindow()
+      const stageOpts = { log: lifecycleLog, onTimeout: () => hostDiagnostic.record({ component: 'desktop', code: 'SHUTDOWN_TIMEOUT', severity: 'error' }, { direct: true }) }
+      let backendStopped = true
+      await runShutdownStages([
+        ['plugin-load', () => activePluginLoadPromise], ['plugin-watcher', () => pluginHost.closeWatcher()],
+        ['aux-hosts', () => { petHost?.dispose(); externalMcp.dispose(); powerHost?.dispose(); sourceWatch?.close() }],
+        ['automation-close', () => automationBridge.close()],
+        ['state-writes', () => Promise.all([windowStateWrites, localeStateWrites, appearanceStateWrites, recentDocuments.flush()])],
+        ['window-cleanup', () => windowCleanup],
+        ['native-helpers', () => Promise.all([closeNativeRender(), closeNativePreparation(), memoryCleaner.dispose()])],
+        ['grants-release', () => Promise.all([...grants.keys()].map(handle => releaseGrant(handle)))],
+        ['workspace-leave', async () => { if (backend) try { await backend.request('workspace.leave', { id: localSessionId }) } catch { hostErrors('workspace-leave') } }],
+        ['startup-candidate', () => releasePendingStartupCandidate()],
+        ['backend-stop', async () => { if (backend) backendStopped = await backend.stop() }],
+        ['sqlite-codec', () => sqliteCodec.close()], ['directory-grants', () => directoryGrants.clear()],
+      ], stageOpts)
+      if (!backendStopped) hostErrors('shutdown')
+      grants.clear(); recoveryGrants.clear(); recoveredSources.clear(); recoverySlots.clearWindow()
       if (peerProfilePath) cleanupLocalWindowProfile(workspaceRoot, peerProfilePath)
       else sweepOrphanedLocalWindowProfiles(workspaceRoot)
-      await hostDiagnostic.flush()
-      shutdownComplete = true
-      app.quit()
+      await runShutdownStages([['host-diagnostic-flush', () => hostDiagnostic.flush()]], stageOpts)
+      shutdownComplete = true; armForceExitWatchdog(app, { log: lifecycleLog }); app.quit()
     })()
   return shutdownPromise
 }
