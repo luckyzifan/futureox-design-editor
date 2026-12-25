@@ -7,8 +7,7 @@ import { allParents, apply, boxPoints, unionBounds, worldMatrix } from './geomet
 import type { Editor } from './engine'
 import type { DesignDocument, Matrix } from './model'
 import { interactivePath } from './selection-hierarchy'
-import { frameCropPatches } from './selection-properties'
-import { SKETCH_SECTION_PADDING } from './sketch-sections'
+import { growSketchSection, SKETCH_SECTION_PADDING } from './sketch-sections'
 
 import { resourceLimits } from './resource-budget'
 export const MAX_GRID_CELLS = resourceLimits().maxGridCells
@@ -122,8 +121,7 @@ function expandGridSections(draft: DesignDocument, before: DesignDocument, paren
     const width = Math.max(outer.width, content.x + content.width + trailingX)
     const height = Math.max(outer.height, content.y + content.height + trailingY)
     if (Math.abs(width - outer.width) > 1e-6 || Math.abs(height - outer.height) > 1e-6) {
-      const patches = frameCropPatches(draft, outer.id, { width, height })
-      for (const [id, patch] of Object.entries(patches)) Object.assign(draft.nodes[id], patch)
+      growSketchSection(draft, outer, width, height)
     }
     const parent = draft.nodes[parents.get(outer.id) ?? '']
     outer = parent
