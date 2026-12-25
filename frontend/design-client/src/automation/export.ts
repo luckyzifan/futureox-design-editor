@@ -71,6 +71,15 @@ const number = (value: number) => {
   return String(Math.round(value * 1e6) / 1e6)
 }
 const px = (value: number) => `${number(value)}px`
+/** True only when every subpath in SVG path data ends with a close command.
+ * Checking just the trailing character misses mixed open/closed subpaths and
+ * would double/clip an open stroke against a closed silhouette. */
+function svgPathIsFullyClosed(d: string): boolean {
+  const trimmed = d.trim()
+  if (!trimmed) return false
+  const subpaths = trimmed.split(/(?=[Mm])/).map(part => part.trim()).filter(Boolean)
+  return subpaths.length > 0 && subpaths.every(part => /[Zz]$/.test(part))
+}
 function gradientBlurCssRadius(effect: Effect): number {
   const gradient = effect.gradientBlur
   if (!gradient) return Math.max(0, effect.radius)
@@ -1151,7 +1160,7 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
           // Inside/outside strokes need a closed silhouette to clip or mask.
           // Open paths and Lines have no closed fill outline, so widening them
           // would double the visible stroke without any clipping.
-          const closedOutline = !!strokeD && /[Zz]\s*$/.test(strokeD.trim())
+          const closedOutline = !!strokeD && svgPathIsFullyClosed(strokeD)
           const canClip = !!silhouette && n.kind !== 'line' && closedOutline
           const inside = item.align === 'inside' && canClip
           const outside = item.align === 'outside' && canClip
