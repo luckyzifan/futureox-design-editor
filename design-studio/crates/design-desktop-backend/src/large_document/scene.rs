@@ -901,7 +901,7 @@ fn promote_schema_version(doc: &mut Document) {
         && doc
             .nodes
             .values()
-            .any(|n| n.text_runs.iter().any(|run| run.italic))
+            .any(|n| n.text_runs.iter().any(|run| run.italic == Some(true)))
     {
         doc.schema_version = 27;
     }

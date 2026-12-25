@@ -71,7 +71,10 @@ impl Engine {
                 // The tiled route must admit the support of complete world
                 // tiles. The existing viewport renderer can still paint a
                 // smaller certified dependency region and keeps its own cap.
-                Err(error) if error == crate::export::BACKDROP_PADDING_BUDGET_ERROR => {}
+                Err(error)
+                    if error == crate::export::BACKDROP_PADDING_BUDGET_ERROR
+                        || (options.raster_profile.is_device_export()
+                            && error == "Compositing memory budget exceeded") => {}
                 Err(error) => return Err(error),
             }
         }

@@ -2384,7 +2384,7 @@ pub(super) fn import_sketch_parts_with_role(
     if doc
         .nodes
         .values()
-        .any(|n| n.text_runs.iter().any(|run| run.italic))
+        .any(|n| n.text_runs.iter().any(|run| run.italic == Some(true)))
     {
         version = version.max(27);
     }

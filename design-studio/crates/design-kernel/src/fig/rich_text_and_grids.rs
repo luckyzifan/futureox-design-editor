@@ -12,6 +12,7 @@ pub(crate) fn styled_text_runs(
     display_p3: bool,
     font_size: f64,
     base_decoration: Option<&str>,
+    base_italic: bool,
     untranslated: &mut Vec<String>,
     weights: &mut weight::WeightSlots,
 ) -> Vec<crate::font::TextRun> {
@@ -112,7 +113,7 @@ pub(crate) fn styled_text_runs(
             text_case: text_case_of(str_of(entry, "textCase")),
             color: None,
             underline: false,
-            italic: run_style.is_some_and(style_italic),
+            italic: run_style.map(style_italic).filter(|&it| it || base_italic),
             strikethrough: false,
             link: None,
             start,

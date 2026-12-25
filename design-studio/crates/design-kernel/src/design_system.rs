@@ -2631,7 +2631,7 @@ pub(crate) fn resolve_node_with_cache(
                                     run.font_id = Some(ts.font_id.clone());
                                 }
                                 run.weight = Some(ts.weight);
-                                run.italic = ts.italic;
+                                run.italic = None;
                                 run.letter_spacing = None;
                             }
                             // Paragraph and line-height values in the master's

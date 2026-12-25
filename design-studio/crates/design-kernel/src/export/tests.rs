@@ -732,6 +732,43 @@ fn overlapping_blur_support_exports_with_bounded_surfaces() {
     assert_eq!(actual, decode(&reference));
 }
 #[test]
+fn sketch_viewport_extent_excludes_offscreen_lenses_and_backdrop_halo_7190() {
+    let doc = json!({
+        "schemaVersion": 20, "id": "d", "name": "Sketch extent",
+        "pages": [{ "id": "p", "name": "p", "background": "#101828", "children": ["bg", "offscreen_lens"] }],
+        "nodes": {
+            "bg": {
+                "id": "bg", "kind": "rectangle", "width": 800, "height": 800,
+                "transform": [1, 0, 0, 1, 0, 0],
+                "fills": [{ "kind": "solid", "color": "#204080" }],
+                "effects": [{ "kind": "gaussian-blur", "radius": 10.0, "color": "#000000" }]
+            },
+            "offscreen_lens": {
+                "id": "offscreen_lens", "kind": "rectangle", "width": 700, "height": 40,
+                "transform": [1, 0, 0, 1, 200, 10],
+                "effects": [{ "kind": "background-blur", "radius": 20.0, "color": "#000000", "sketchBackdrop": true }]
+            }
+        }
+    });
+    let mut engine = Engine::new();
+    engine.load_document(&doc.to_string()).unwrap();
+    // Viewport covers world [100, 80]..[420, 400] at 200% zoom: offscreen_lens
+    // ends at y=50 (30 world px above viewport) and extends far past the right
+    // edge. Neither its own sketchBackdrop outset nor the sibling gaussian-blur
+    // halo may falsely pull offscreen_lens into the viewport's required extent.
+    let options: RenderOptions = serde_json::from_value(json!({
+        "pageId": "p", "width": 320, "height": 320,
+        "view": { "x": -200.0, "y": -160.0, "zoom": 2.0 },
+        "transparent": true, "grid": false, "rasterProfile": "figma"
+    }))
+    .unwrap();
+    let vp = Rect::new(0, 0, 512, 512);
+    let required = sketch_viewport_backdrop_extent(&engine, &options, vp)
+        .expect("offscreen lens must not exceed 1024-pixel budget");
+    // Only bg's foreground gaussian-blur (3 * 10 * 4 + 2 = 122) expands vp.
+    assert_eq!(required, vp.expand(122));
+}
+#[test]
 fn svg_keeps_arcs_and_beziers_instead_of_fixed_polygon_samples() {
     use crate::{
         math::Point,

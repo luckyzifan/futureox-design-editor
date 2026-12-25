@@ -78,6 +78,7 @@ enum TextureBundle {
     Passthrough,
 }
 mod glass_optics;
+mod effect_planes;
 mod texture_clip_rectangle;
 use texture_clip_rectangle::texture_clip_rectangle;
 impl Drop for Painter<'_> {
@@ -2397,7 +2398,8 @@ impl Painter<'_> {
                 fx.kind.as_str(),
                 "gaussian-blur" | "motion-blur" | "zoom-blur"
             ) {
-                let resolved = self.resolve_effect_planes(&planes)?;
+                drop(shadow_basis);
+                let resolved = effect_planes::resolve_owned(planes, self.compatible, &self.budget)?;
                 let kernel = if fx.kind == "motion-blur" {
                     Some(crate::spatial_blur::MotionFilter::for_effect(
                         self.doc,
@@ -2423,22 +2425,22 @@ impl Painter<'_> {
                     .flatten();
                 let compatible = self.compatible;
                 let sketch_sdr_png = self.png_region && self.doc.color_management.is_none();
-                let filter = |source: &Surface, is_mask: bool| -> Result<Surface, String> {
+                let filter = |source: Surface, is_mask: bool| -> Result<Surface, String> {
                     let mut value = if let Some(z) = fx.zoom_blur {
                         crate::zoom_blur::apply_sampled(
-                            source,
+                            &source,
                             z,
                             m,
                             [n.width, n.height],
                             crate::zoom_blur::sketch_sampling(self.doc, n),
                         )?
                     } else if let Some(kernel) = &kernel {
-                        kernel.apply(source)?
+                        kernel.apply(&source)?
                     } else if let Some(sketch_gaussian) = sketch_gaussian
                         .as_ref()
                         .filter(|plan| !is_mask || !plan.reads_bitmap())
                     {
-                        sketch_gaussian.apply(source, bitmap.as_deref())?
+                        sketch_gaussian.apply(&source, bitmap.as_deref())?
                     } else if let Some(gradient) = fx.sketch_ramp() {
                         let preserve_sharp = crate::sketch_progressive_blur::sharp_linear_layer(n)
                             && crate::sketch_progressive_blur::layer_edges_on_pixels(
@@ -2446,7 +2448,7 @@ impl Painter<'_> {
                                 m,
                             );
                         let mut filtered = crate::sketch_progressive_blur::apply(
-                            source.try_clone()?,
+                            source,
                             gradient,
                             m,
                             Point::default(),
@@ -2460,27 +2462,24 @@ impl Painter<'_> {
                         }
                         filtered
                     } else {
-                        effects::gaussian_surface(source, fx.radius * scale, compatible)?
+                        effects::gaussian_surface_owned(source, fx.radius * scale, compatible)?
                     };
                     if compatible {
                         value.quantize_rgba8();
                     }
                     Ok(value)
                 };
-                let out = Arc::new(filter(&resolved, false)?);
+                let out = Arc::new(filter(resolved, false)?);
                 planes = std::array::from_fn(|_| out.clone());
                 shadow_basis = planes.clone();
                 silhouette_blurred = true;
                 if let Some(mask) = coverage {
-                    let value = Arc::new(filter(&self.resolve_effect_planes(mask)?, true)?);
+                    let value = Arc::new(filter(self.resolve_effect_planes(mask)?, true)?);
                     *mask = std::array::from_fn(|_| value.clone());
                 }
             } else if fx.kind == "blur" {
-                let resolved = self.resolve_effect_planes(&planes)?;
-                // This blur replaces all four source planes and the shadow
-                // basis. Release them before allocating the filter's buffers.
-                drop(planes);
                 drop(shadow_basis);
+                let resolved = effect_planes::resolve_owned(planes, self.compatible, &self.budget)?;
                 silhouette_blurred = true;
                 let output = if let Some(g) = &fx.gradient_blur {
                     let inverse = m.inverse_composed(resolved.rect)?;

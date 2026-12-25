@@ -569,7 +569,7 @@ fn issue_2657_variable_font_auto_opsz_and_no_double_slant() {
     slnt_and_italic.text_runs = vec![TextRun {
         start: 0,
         end: 1,
-        italic: true,
+        italic: Some(true),
         ..TextRun::default()
     }]
     .into();

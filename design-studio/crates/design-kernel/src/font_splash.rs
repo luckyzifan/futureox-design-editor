@@ -93,13 +93,14 @@ pub(crate) fn derived_span_source<'a>(doc: &Document, source: &'a Node) -> Optio
         .text_runs
         .first()
         .and_then(|run| run.color.as_ref())?;
+    let base_italic = source.text_style.as_deref().is_some_and(|s| s.italic);
     let mut covered = 0usize;
     for run in &source.text_runs {
         if run.start != covered
             || run.end <= run.start
             || run.underline
             || run.strikethrough
-            || run.italic
+            || run.italic.unwrap_or(base_italic)
             || run.color.as_ref() != Some(color)
         {
             return None;
@@ -192,10 +193,12 @@ pub(crate) fn sketch_device_mask(
     fonts: &crate::font::Fonts,
     matrix: Transform,
 ) -> Option<Vec<Contour>> {
+    let base_italic = node.text_style.as_deref().is_some_and(|s| s.italic);
     if !sketch_line_box(node)
+        || base_italic
         || node.text_runs.iter().any(|run| {
             run.color.is_some()
-                || run.italic
+                || run.italic == Some(true)
                 || run.weight.is_some_and(|weight| (weight - 400.).abs() > 0.5)
         })
     {
@@ -209,7 +212,9 @@ pub(crate) fn device_mask_from_layout(
     fonts: &crate::font::Fonts,
     matrix: Transform,
 ) -> Option<Vec<Contour>> {
-    if node.text_runs.iter().any(|run| run.italic) {
+    if node.text_style.as_deref().is_some_and(|s| s.italic)
+        || node.text_runs.iter().any(|run| run.italic == Some(true))
+    {
         return None;
     }
     let scale = axis_scale(matrix)?;
@@ -402,7 +407,7 @@ mod tests {
         italic_node.text_runs = vec![TextRun {
             start: 0,
             end: 5,
-            italic: true,
+            italic: Some(true),
             color: Some("#111111".into()),
             ..TextRun::default()
         }]

@@ -2830,7 +2830,7 @@ fn issue_3713_fig_import_raises_italic_runs_to_schema_27_without_promoting_plain
     assert!(
         node.text_runs
             .iter()
-            .any(|run| run.italic && run.start == 0 && run.end == 5),
+            .any(|run| run.italic == Some(true) && run.start == 0 && run.end == 5),
         "{:?}",
         node.text_runs
     );
@@ -2842,7 +2842,7 @@ fn issue_3713_fig_import_raises_italic_runs_to_schema_27_without_promoting_plain
     assert!(
         node.text_runs
             .iter()
-            .any(|run| run.italic && run.start == 0 && run.end == 5)
+            .any(|run| run.italic == Some(true) && run.start == 0 && run.end == 5)
     );
 
     let plain = import(json!({

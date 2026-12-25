@@ -670,10 +670,12 @@ impl FigExporter<'_> {
                     .filter(|name| font_source.is_none_or(|s| !s.resolved.contains(*name)));
                 // With an attested base, a clear or an explicit numeric axis
                 // needs no new FontName. Keep an absent override inherited.
+                let run_italic = run.italic.unwrap_or(style.italic);
+                let italic_override = run.italic.is_some_and(|v| v != style.italic);
                 let inherits = original.is_none()
                     && weights.names.layer.is_some()
                     && id == style.font_id
-                    && !run.italic
+                    && !italic_override
                     && (weight.is_some()
                         || run.weight.is_none()
                         || run.weight == super::super::style_weight(&base.style));
@@ -681,10 +683,10 @@ impl FigExporter<'_> {
                     && (original.is_some()
                         || run.font_id.is_some()
                         || run.weight.is_some()
-                        || run.italic)
+                        || italic_override)
                 {
                     let run_weight = run.weight.unwrap_or(style.weight);
-                    let fstyle = fig_style_name(run_weight, run.italic);
+                    let fstyle = fig_style_name(run_weight, run_italic);
                     let name = if original.is_none()
                         && id == style.font_id
                         && weights.names.layer.is_some()
@@ -695,13 +697,14 @@ impl FigExporter<'_> {
                             postscript: String::new(),
                         }
                     } else {
-                        self.selected_face(id, original, run_hint, run_weight, run.italic)
+                        self.selected_face(id, original, run_hint, run_weight, run_italic)
                     };
                     let default_run = id == "default"
                         && original.is_none()
                         && run_hint.is_none()
                         && !source_identity_present
                         && weights.names.layer.is_none()
+                        && !italic_override
                         && name.family == "Inter"
                         && name.style == "Regular"
                         && name.postscript.is_empty();

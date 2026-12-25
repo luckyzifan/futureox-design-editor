@@ -1029,10 +1029,6 @@ function letterSpacingPixels(value: any, size: number) {
   if (value.units === 'PERCENT' && size >= 1) return size * value.value / 100
 }
 
-function styleWeight(style: string) {
-  return parseFigFontStyle(style).weight
-}
-
 function applyText(fields: Record<string, unknown>, override: any, target: { text?: string; textStyle?: ReturnType<typeof defaultTextStyle>; fontSize?: number; textRuns?: import('./model').TextRun[] } | undefined, warnings?: { add(message: string): unknown }, colorSpace: 'srgb' | 'display-p3' = 'srgb') {
   if(override.textData) {
     if(typeof override.textData.characters === 'string') fields.text = override.textData.characters
@@ -1080,9 +1076,14 @@ function applyText(fields: Record<string, unknown>, override: any, target: { tex
   }
   if(override.fontName) {
     if(typeof override.fontName.style === 'string') {
-      const weight = styleWeight(override.fontName.style)
-      if(weight !== undefined) { style.weight = weight; changed = true }
+      const parsed = parseFigFontStyle(override.fontName.style)
+      if(parsed.weight !== undefined) { style.weight = parsed.weight; changed = true }
       else warnings?.add('FIG 实例覆盖 fontName.style 暂不能执行，其余覆盖已保留')
+      if (parsed.italic !== Boolean(style.italic)) {
+        if (parsed.italic) style.italic = true
+        else delete style.italic
+        changed = true
+      }
     }
     if(typeof override.fontName.family === 'string' && override.fontName.family) {
       warnings?.add(`FIG 实例覆盖 fontName.family=${override.fontName.family} 暂不能执行，其余覆盖已保留`)

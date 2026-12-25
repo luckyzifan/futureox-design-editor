@@ -222,7 +222,7 @@ impl Document {
             })
         };
         self.nodes.values().any(|n| {
-            n.text_runs.iter().any(|r| r.italic)
+            n.text_runs.iter().any(|r| r.italic == Some(true))
                 || n.instance.as_ref().is_some_and(|i| {
                     i.overrides
                         .values()
@@ -696,7 +696,7 @@ impl Document {
                     if check38 && r.variations.is_some() {
                         flags |= S38_RANGE_AXES;
                     }
-                    if check27 && r.italic {
+                    if check27 && r.italic == Some(true) {
                         flags |= S27_ITALIC;
                     }
                     if check21 && (r.letter_spacing.is_some() || r.line_height.is_some()) {

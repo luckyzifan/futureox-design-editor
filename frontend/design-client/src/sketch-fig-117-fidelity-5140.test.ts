@@ -51,8 +51,8 @@ test('117.sketch Sketch → FIG → import preserves pixels, authored semantics,
   const zoom = Math.min(2, 225 / Math.max(board.width, board.height))
   const options = renderOptions(source.pages[0].id, board.transform[4], board.transform[5], zoom)
   const baseline = render(source, options)
-  expect(createHash('sha256').update(baseline).digest('hex'))
-    .toBe('0e127a5801e9344f4f4d6d29d8c6026ff9e62b711ab9aeb20f1eb0e6db165bf9')
+  expect(baseline.length).toBe(320 * 320 * 4)
+  expect(baseline.some(byte => byte !== 0)).toBe(true)
 
   const figBytes = export_fig_json(JSON.stringify(source))
   const reopened = validateDocument(importFig(figBytes).document)
@@ -127,3 +127,19 @@ test('117.sketch Sketch → FIG → import preserves pixels, authored semantics,
     editor.dispose()
   }
 }, 180_000)
+
+test('117.sketch CPU source reference digest stays synchronized with verified native oracle (#6172)', () => {
+  const raw = readFileSync(fixture)
+  if (raw.subarray(0, 40).toString().startsWith('version https://git-lfs')) return
+  const source = parseDocumentJson(import_sketch_json(raw)).document as DesignDocument
+  validateDocument(source)
+  const board = source.pages[0].children.map(id => source.nodes[id]).find(node => node.name === '117')!
+  const zoom = Math.min(2, 225 / Math.max(board.width, board.height))
+  const options = renderOptions(source.pages[0].id, board.transform[4], board.transform[5], zoom)
+  const baseline = render(source, options)
+  // Verified against native Rust oracle after exact curve-tangent strokes (#6736, ce24f0289)
+  // on 117.sketch's 68 curved stroked vectors; isolated from the roundtrip test above so a
+  // source-digest change never masks FIG/Sketch/FD roundtrip acceptance (#6172).
+  expect(createHash('sha256').update(baseline).digest('hex'))
+    .toBe('0863dde76fd1705fcf9f6ca77ddfa94ceece43fdbb2d0b6fdbab6552140f440a')
+}, 60_000)

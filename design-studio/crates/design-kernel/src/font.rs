@@ -4669,7 +4669,7 @@ impl Fonts {
                     raster.transform = scale_matrix.concat(raster.transform);
                 }
             }
-            if !glyph.skip_ink && run.map_or(style.italic, |r| r.italic) && !italic_face {
+            if !glyph.skip_ink && run.and_then(|r| r.italic).unwrap_or(style.italic) && !italic_face {
                 // Shear the ink about the shaped baseline. Layout advances
                 // and decorations still follow the original line.
                 let shear = 0.2;

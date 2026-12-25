@@ -1200,7 +1200,7 @@ fn text_operators_apply(node: &Node) -> bool {
         && node
             .text_runs
             .iter()
-            .all(|r| !r.underline && !r.strikethrough && !r.italic)
+            .all(|r| !r.underline && !r.strikethrough && r.italic != Some(true))
 }
 
 /// Emits one BT/ET block per visible solid fill, placing every glyph with

@@ -3274,7 +3274,7 @@ impl Document {
                 }
             }
             if self.schema_version < 27
-                && (n.text_runs.iter().any(|run| run.italic)
+                && (n.text_runs.iter().any(|run| run.italic == Some(true))
                     || n.instance.as_ref().is_some_and(|instance| {
                         instance.overrides.values().any(|fields| {
                             fields
@@ -4155,7 +4155,7 @@ mod fused_schema_gate_tests {
         text_node.text_runs = vec![crate::font::TextRun {
             start: 0,
             end: 2,
-            italic: true,
+            italic: Some(true),
             ..Default::default()
         }]
         .into();

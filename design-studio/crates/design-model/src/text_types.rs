@@ -324,8 +324,9 @@ pub struct TextRun {
     pub color: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub underline: bool,
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub italic: bool,
+    /// `None` inherits `TextStyle::italic`; `Some(false)` explicitly cancels it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub italic: Option<bool>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub strikethrough: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
