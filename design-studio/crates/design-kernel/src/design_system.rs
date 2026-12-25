@@ -1438,15 +1438,7 @@ fn valid_font_digest(value: &str) -> bool {
 }
 
 fn is_sketch_layout_receipt_key(key: &str) -> bool {
-    matches!(
-        key,
-        crate::sketch_smart_layout::MODEL_BINDING
-            | "sketchLegacyConstraints"
-            | "sketchFixedUnpinnedAxes"
-            | "sketchStack"
-            | "sketchModernLayout"
-            | crate::sketch_keys::SOURCE_TRANSFORM
-    )
+    crate::interop::SKETCH_LAYOUT_RECEIPT_KEYS.contains(&key)
 }
 
 fn sketch_layout_receipt_only(node: &crate::scene::Node) -> bool {

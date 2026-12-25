@@ -11,6 +11,7 @@ import {
 import { commonValue } from './selection-properties'
 import { safeAlignment, setAbsolutePositioning, setLayoutProperties } from './layout-properties'
 import { nextConstraint, syncSketchUnpinnedAxes } from './layout-constraints'
+import { setSketchReservesSpace, sketchReservesSpace } from './sketch-container-sizing'
 import {
   applyLayoutMode, applyLayoutWrap, applyNodeSizing, notifySizingFixed, sketchRelativeRatio,
   type SizingAxis, type SizingNotice,
@@ -144,6 +145,14 @@ export function MultiSelectionLayoutControls({ editor, nodes, sketch = false }: 
   const allFrames = nodes.every(node => node.kind === 'frame')
   const ignoreLayout = commonValue(nodes.map(node => !!node.sizing?.absolute))
   const showIgnoreLayout = nodes.some(flowChild)
+  const preserveSpaceItem = (node: DesignNode) => {
+    const parent = parentOf(node)
+    return sketch && !!parent?.layout && parent.layout.mode !== 'none' && parent.layout.mode !== 'grid'
+  }
+  const preserveSpaceNodes = nodes.filter(preserveSpaceItem)
+  const preserveSpaceCommon = commonValue(preserveSpaceNodes.map(node => sketchReservesSpace(doc, node)))
+  const preserveSpaceDisabled = busy || preserveSpaceNodes.some(node =>
+    !!node.sizing?.absolute || !!node.instanceOrigin || node.locked)
   const horizontalPadding = commonValue(nodes.flatMap(node => {
     const padding = node.layout?.padding ?? [0, 0, 0, 0]
     const units = readUnits(node.id)
@@ -352,6 +361,21 @@ export function MultiSelectionLayoutControls({ editor, nodes, sketch = false }: 
           }, '修改响应式尺寸')
         }} />
       <span>{tr('忽略自动布局')}</span>
+    </label>}
+    {preserveSpaceNodes.length > 0 && <label className="check-row sketch-stack-switch">
+      <input type="checkbox" role="switch" aria-label={tr('隐藏时保留空间')}
+        ref={element => { if (element) element.indeterminate = preserveSpaceCommon === undefined }}
+        aria-checked={preserveSpaceCommon === undefined ? 'mixed' : !!preserveSpaceCommon}
+        checked={preserveSpaceCommon === true} disabled={preserveSpaceDisabled}
+        onChange={event => {
+          const enabled = event.currentTarget.checked
+          commit('隐藏时保留空间', (target, draft) => {
+            const parent = draft.nodes[parents.get(target.id) ?? '']
+            if (!parent?.layout || parent.layout.mode === 'none' || parent.layout.mode === 'grid') return
+            setSketchReservesSpace(draft, target, enabled)
+          })
+        }} />
+      <span>{tr('隐藏时保留空间')}</span>
     </label>}
     {constraintsAvailable && (sketch ? <>
       <h4>{tr('父画板尺寸约束')}</h4>
