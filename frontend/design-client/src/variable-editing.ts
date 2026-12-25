@@ -4,7 +4,9 @@ import { allActions, expressionVariables } from './prototype-logic'
 import { validColor } from './color'
 import { syncSketchSwatchTables } from './sketch-swatch'
 import { cloneValue } from './draft'
-import { emptySystem, isMotionVariable, MOTION_VARIABLE_SCHEMA, variableValue, type DesignSystem, type VariableValue } from './design-system'
+import { emptySystem, effectiveVariableModesForNode, isMotionVariable, MOTION_VARIABLE_SCHEMA, variableValue, type DesignSystem, type VariableValue } from './design-system'
+import { allParents } from './geometry'
+import { COMPONENT_PROPERTY_BINDING_PREFIX } from './component-property-variables'
 import { uid, type DesignDocument, type DesignNode } from './model'
 import { isPrototypeEasing, type Interaction, type PrototypeAction } from './prototype'
 import { utf8ByteLength } from './shared/encoding'
@@ -456,52 +458,398 @@ function remapDeletedPrototypeMode(doc: DesignDocument, id: string, mode: string
       action.targetVariableData.modeId = fallback
   }
 }
+function sameBindingMap(
+  a: Record<string, string> | undefined,
+  b: Record<string, string> | undefined,
+): boolean {
+  const entriesA = a ? Object.entries(a) : []
+  const entriesB = b ? Object.entries(b) : []
+  if (entriesA.length !== entriesB.length) return false
+  for (const [k, v] of entriesA) {
+    if (!b || !Object.hasOwn(b, k) || b[k] !== v) return false
+  }
+  return true
+}
+
+function findTemplateSourceNode(doc: DesignDocument, componentId: string, key: string): DesignNode | undefined {
+  if (key === '$root') return doc.nodes[componentId]
+  const walk = (id: string, prefix: string, depth: number): DesignNode | undefined => {
+    const cur = doc.nodes[id]
+    if (!cur || depth > 16) return undefined
+    if (prefix === key) return cur
+    if (!cur.instance) {
+      for (const childId of cur.children) {
+        const child = doc.nodes[childId]
+        if (!child) continue
+        const childKey = child.componentKey || childId
+        if (childKey === key || childId === key) return child
+        const nested = walk(childId, childKey, depth + 1)
+        if (nested) return nested
+      }
+      return undefined
+    }
+    if (prefix && key.startsWith(`${prefix}/`)) {
+      return findTemplateSourceNode(doc, cur.instance.componentId, key.slice(prefix.length + 1))
+    }
+    return undefined
+  }
+  const root = doc.nodes[componentId]
+  if (!root) return undefined
+  for (const childId of root.children) {
+    const child = doc.nodes[childId]
+    if (!child) continue
+    const childKey = child.componentKey || childId
+    if (childKey === key || childId === key) return child
+    const nested = walk(childId, childKey, 1)
+    if (nested) return nested
+  }
+  return undefined
+}
+
+function applyResolvedLeafToField(
+  topField: string,
+  container: unknown,
+  rest: string[],
+  value: string | number | boolean,
+): boolean {
+  if (topField === 'effects' && Array.isArray(container) && rest.length >= 2 && /^\d+$/.test(rest[0])) {
+    const fx = container[Number(rest[0])] as Record<string, unknown> | undefined
+    if (!fx || typeof fx !== 'object') return false
+    const tail = rest.slice(1).join('.')
+    if (tail === 'glass.tintColor' && fx.glass && typeof fx.glass === 'object') {
+      ;(fx.glass as Record<string, unknown>).tintColor = value
+      fx.color = value
+      return true
+    }
+    if (tail === 'noise.density' && fx.noise && typeof fx.noise === 'object') {
+      ;(fx.noise as Record<string, unknown>).density = value
+      fx.amount = value
+      return true
+    }
+    if (tail === 'amount' && fx.kind === 'noise' && fx.noise && typeof fx.noise === 'object') {
+      ;(fx.noise as Record<string, unknown>).density = value
+      fx.amount = value
+      return true
+    }
+    if (tail === 'noise.noiseSize' && fx.noise && typeof fx.noise === 'object') {
+      ;(fx.noise as Record<string, unknown>).noiseSize = [value, value]
+      return true
+    }
+    if (tail === 'texture.noiseSize' && fx.texture && typeof fx.texture === 'object') {
+      ;(fx.texture as Record<string, unknown>).noiseSize = [value, value]
+      return true
+    }
+  }
+  let cur: unknown = container
+  for (let i = 0; i < rest.length - 1; i++) {
+    const part = rest[i]
+    const nextPart = rest[i + 1]
+    if (Array.isArray(cur)) {
+      const idx = Number(part)
+      if (!/^\d+$/.test(part) || !Number.isSafeInteger(idx) || idx >= cur.length) return false
+      cur = cur[idx]
+    } else if (cur && typeof cur === 'object') {
+      const obj = cur as Record<string, unknown>
+      if (obj[part] === undefined) {
+        if (part === 'padding' && /^\d+$/.test(nextPart)) obj[part] = [16, 16, 16, 16]
+        else if ((part === 'radii' || part === 'strokeWeights') && /^\d+$/.test(nextPart)) obj[part] = [0, 0, 0, 0]
+        else if (part === 'textStyle' || part === 'sizing') obj[part] = {}
+        else return false
+      }
+      cur = obj[part]
+    } else return false
+  }
+  const leaf = rest[rest.length - 1]
+  if (Array.isArray(cur)) {
+    const idx = Number(leaf)
+    if (!/^\d+$/.test(leaf) || !Number.isSafeInteger(idx) || idx >= cur.length) return false
+    cur[idx] = value
+    return true
+  }
+  if (cur && typeof cur === 'object') {
+    ;(cur as Record<string, unknown>)[leaf] = value
+    return true
+  }
+  return false
+}
+
+function applyLayoutGridBindingValue(grid: Record<string, unknown>, prop: string, value: string | number | boolean): boolean {
+  if (prop === 'color' || prop === 'sectionSize') { grid[prop] = value; return true }
+  if (prop === 'count' && typeof value === 'number') { grid.count = Math.round(value); return true }
+  if (prop === 'gutterSize') { grid.gutter = value; return true }
+  if (prop === 'offset') { grid.margin = value; return true }
+  return false
+}
+
+function materializeBoundPath(
+  path: string,
+  value: string | number | boolean,
+  targetNode: DesignNode | undefined,
+  sourceNode: DesignNode | undefined,
+  overrideFields?: Record<string, unknown>,
+  owner?: DesignNode,
+  overrideKey?: string,
+): void {
+  if (path.startsWith(VARIANT_BINDING_PREFIX)) return
+  if (path.startsWith(COMPONENT_PROPERTY_BINDING_PREFIX)) {
+    const propId = path.slice(COMPONENT_PROPERTY_BINDING_PREFIX.length)
+    const propVal = typeof value === 'number' ? String(value) : value
+    if (overrideFields && overrideKey && overrideKey !== '$root') {
+      const pv = overrideFields.propertyValues && typeof overrideFields.propertyValues === 'object' && !Array.isArray(overrideFields.propertyValues)
+        ? (overrideFields.propertyValues as Record<string, string | boolean>)
+        : (overrideFields.propertyValues = {} as Record<string, string | boolean>)
+      pv[propId] = propVal
+    } else if (owner?.instance) {
+      owner.instance.propertyValues[propId] = propVal
+    }
+    return
+  }
+  if (path === 'visible' && overrideKey === '$root') {
+    if (typeof value === 'boolean' && owner) owner.visible = value
+    return
+  }
+  if (path === 'cornerRadius') {
+    const r = typeof value === 'number' && Number.isFinite(value) ? Math.max(0, Math.min(1e7, value)) : undefined
+    if (r === undefined) return
+    const kind = targetNode?.kind ?? sourceNode?.kind
+    if (kind === 'rectangle' || kind === 'frame' || kind === 'section' || kind === 'slice') {
+      if (overrideFields) overrideFields.radii = [r, r, r, r]
+      if (targetNode) targetNode.radii = [r, r, r, r]
+    } else {
+      if (overrideFields) overrideFields.cornerRadius = r
+      if (targetNode) targetNode.cornerRadius = r
+    }
+    return
+  }
+  if (!path.includes('.')) {
+    const scalar = path === 'text' && typeof value === 'number' ? String(value) : value
+    if (overrideFields) overrideFields[path] = scalar
+    if (targetNode) (targetNode as unknown as Record<string, unknown>)[path] = scalar
+    return
+  }
+  const parts = path.split('.')
+  const topField = parts[0]
+  if (topField === 'sizing' && parts.length === 2) {
+    const subKey = parts[1]
+    if (overrideFields) {
+      const nextSizing = overrideFields.sizing && typeof overrideFields.sizing === 'object' && !Array.isArray(overrideFields.sizing)
+        ? cloneValue(overrideFields.sizing as Record<string, unknown>)
+        : {}
+      nextSizing[subKey] = value
+      overrideFields.sizing = nextSizing
+    }
+    if (targetNode) {
+      targetNode.sizing = { ...(targetNode.sizing ?? {}), [subKey]: value } as DesignNode['sizing']
+    }
+    return
+  }
+  if (topField === 'layoutGrids' && parts.length === 3 && /^\d+$/.test(parts[1])) {
+    const idx = Number(parts[1])
+    const prop = parts[2]
+    const base = targetNode ?? sourceNode
+    const rawGrids = overrideFields && Object.hasOwn(overrideFields, 'layoutGrids')
+      ? overrideFields.layoutGrids
+      : base?.layoutGrids
+    if (Array.isArray(rawGrids) && rawGrids.length > idx) {
+      const nextGrids = cloneValue(rawGrids)
+      if (applyLayoutGridBindingValue(nextGrids[idx] as Record<string, unknown>, prop, value)) {
+        if (overrideFields) overrideFields.layoutGrids = nextGrids
+        if (targetNode) targetNode.layoutGrids = cloneValue(nextGrids)
+      }
+      return
+    }
+    if (idx === 0) {
+      const rawGrid = overrideFields && Object.hasOwn(overrideFields, 'layoutGrid')
+        ? overrideFields.layoutGrid
+        : base?.layoutGrid
+      if (rawGrid && typeof rawGrid === 'object') {
+        const nextGrid = cloneValue(rawGrid as Record<string, unknown>)
+        if (applyLayoutGridBindingValue(nextGrid, prop, value)) {
+          if (overrideFields) overrideFields.layoutGrid = nextGrid
+          if (targetNode) targetNode.layoutGrid = cloneValue(nextGrid) as unknown as DesignNode['layoutGrid']
+        }
+      }
+    }
+    return
+  }
+  const baseValue = overrideFields && Object.hasOwn(overrideFields, topField) && overrideFields[topField] !== undefined
+    ? cloneValue(overrideFields[topField])
+    : targetNode && (targetNode as unknown as Record<string, unknown>)[topField] !== undefined
+      ? cloneValue((targetNode as unknown as Record<string, unknown>)[topField])
+      : sourceNode && (sourceNode as unknown as Record<string, unknown>)[topField] !== undefined
+        ? cloneValue((sourceNode as unknown as Record<string, unknown>)[topField])
+        : topField === 'radii' || topField === 'strokeWeights'
+          ? [0, 0, 0, 0]
+          : topField === 'textStyle'
+            ? {}
+            : undefined
+  if (baseValue === undefined) return
+  const preserveKernelLineHeightPixels =
+    path === 'textStyle.lineHeight' &&
+    !(overrideFields && Object.hasOwn(overrideFields, 'textStyle')) &&
+    typeof value === 'number' &&
+    targetNode?.textStyle?.lineHeightPixels === value
+  if (!preserveKernelLineHeightPixels) {
+    applyResolvedLeafToField(topField, baseValue, parts.slice(1), value)
+  }
+  if (overrideFields) overrideFields[topField] = baseValue
+  if (targetNode) (targetNode as unknown as Record<string, unknown>)[topField] = cloneValue(baseValue)
+}
+
 /** Figma-compatible force delete: unbinds references cleanly (materializing
  * aliases/overrides) and deletes the variable in one atomic step. */
 export function forceDeleteVariable(doc: DesignDocument, id: string) {
   const sys = doc.designSystem
   if (!sys || !Object.hasOwn(sys.variables, id)) return
-  // Resolve every alias materialization before mutating so a broken alias
-  // chain fails closed without leaving a required mode key missing.
+  // Resolve every alias & binding materialization before mutating so a broken
+  // alias chain fails closed without leaving partial edits behind.
   const replacements: Array<{ values: Record<string, VariableValue>; mode: string; value: string | number | boolean }> = []
   for (const [otherId, v] of Object.entries(sys.variables)) {
     if (otherId === id) continue
     for (const [mode, val] of Object.entries(v.values)) {
-      if (typeof val === 'object' && val.alias === id) {
+      if (typeof val === 'object' && val !== null && val.alias === id) {
         replacements.push({ values: v.values, mode, value: variableValue(sys, id, { ...sys.activeModes, [v.collection]: mode }) })
       }
     }
   }
+  const overrideReplacements: Array<{ modes: Record<string, VariableValue>; mode: string; value: string | number | boolean }> = []
+  for (const [colId, col] of Object.entries(sys.collections)) {
+    if (!col.overrides) continue
+    for (const [varId, modes] of Object.entries(col.overrides)) {
+      if (varId === id || !modes || typeof modes !== 'object') continue
+      for (const [mode, val] of Object.entries(modes)) {
+        if (typeof val === 'object' && val !== null && val.alias === id) {
+          overrideReplacements.push({
+            modes,
+            mode,
+            value: variableValue(sys, id, { ...sys.activeModes, [colId]: mode }, new Set(), colId),
+          })
+        }
+      }
+    }
+  }
+  const parents = allParents(doc)
+  const descendantByOrigin = new Map<string, DesignNode>()
+  for (const candidate of Object.values(doc.nodes)) {
+    if (candidate.instanceOrigin) {
+      const originKey = `${candidate.instanceOrigin.owner}\0${candidate.instanceOrigin.key}`
+      if (!descendantByOrigin.has(originKey)) descendantByOrigin.set(originKey, candidate)
+    }
+  }
+  const resolvedCache = new Map<string, string | number | boolean>()
+  const resolveForNode = (nodeId: string): string | number | boolean => {
+    if (resolvedCache.has(nodeId)) return resolvedCache.get(nodeId) as string | number | boolean
+    const value = variableValue(sys, id, effectiveVariableModesForNode(doc, nodeId, parents))
+    resolvedCache.set(nodeId, value)
+    return value
+  }
+  // Pre-resolve every referenced node/override binding before mutating so a
+  // broken alias fails closed atomically.
+  for (const node of Object.values(doc.nodes)) {
+    if (node.bindings && Object.values(node.bindings).includes(id)) resolveForNode(node.id)
+    if (node.instance?.overrides) {
+      for (const [key, fields] of Object.entries(node.instance.overrides)) {
+        const bindings = fields.bindings as Record<string, string> | undefined
+        if (bindings && typeof bindings === 'object' && !Array.isArray(bindings) && Object.values(bindings).includes(id)) {
+          const target = key === '$root' ? node : descendantByOrigin.get(`${node.id}\0${key}`)
+          resolveForNode(target?.id ?? node.id)
+        }
+      }
+    }
+  }
+
   for (const replacement of replacements) replacement.values[replacement.mode] = replacement.value
+  for (const replacement of overrideReplacements) replacement.modes[replacement.mode] = replacement.value
   for (const col of Object.values(sys.collections)) {
     if (!col.overrides) continue
     delete col.overrides[id]
     for (const [varId, modes] of Object.entries(col.overrides)) {
       if (!modes || typeof modes !== 'object') continue
-      for (const [mode, val] of Object.entries(modes)) {
-        if (typeof val === 'object' && val !== null && val.alias === id) delete modes[mode]
-      }
       if (!Object.keys(modes).length) delete col.overrides[varId]
     }
     if (!Object.keys(col.overrides).length) delete col.overrides
   }
+
+  // Snapshot original master bindings before stripping `id` from nodes so
+  // instance overrides know whether the master carried `id` or other bindings.
+  const sourceRemainingBindings = new Map<string, Record<string, string>>()
+  const sourceHadIdBinding = new Map<string, Set<string>>()
+  for (const node of Object.values(doc.nodes)) {
+    if (!node.bindings) continue
+    const remaining: Record<string, string> = {}
+    const owned = new Set<string>()
+    for (const [k, target] of Object.entries(node.bindings)) {
+      if (target === id) owned.add(k)
+      else remaining[k] = target
+    }
+    sourceRemainingBindings.set(node.id, remaining)
+    if (owned.size) sourceHadIdBinding.set(node.id, owned)
+  }
+
   const stripBindings = (bindings?: Record<string, string>) => {
     if (!bindings) return
     for (const [path, target] of Object.entries(bindings)) {
       if (target === id) delete bindings[path]
     }
   }
+  const handledByOverrides = new Set<string>()
+  // 1. Materialize and strip instance override bindings first while target nodes
+  // still carry their current resolved fields.
   for (const node of Object.values(doc.nodes)) {
-    stripBindings(node.bindings)
-    if (node.bindings && !Object.keys(node.bindings).length) delete node.bindings
-    if (node.instance?.overrides) {
-      for (const [key, fields] of Object.entries(node.instance.overrides)) {
-        const bindings = fields.bindings as Record<string, string> | undefined
-        stripBindings(bindings)
-        if (bindings && typeof bindings === 'object' && !Array.isArray(bindings) && !Object.keys(bindings).length) delete fields.bindings
-        if (!Object.keys(fields).length) delete node.instance.overrides[key]
+    if (!node.instance?.overrides) continue
+    for (const [key, fields] of Object.entries(node.instance.overrides)) {
+      const bindings = fields.bindings as Record<string, string> | undefined
+      if (!bindings || typeof bindings !== 'object' || Array.isArray(bindings)) continue
+      const matchedPaths = Object.entries(bindings).filter(([, target]) => target === id).map(([path]) => path)
+      if (!matchedPaths.length) continue
+      const targetNode = key === '$root' ? node : descendantByOrigin.get(`${node.id}\0${key}`)
+      const sourceNode = key === '$root'
+        ? doc.nodes[node.instance.componentId]
+        : (targetNode?.instanceOrigin?.source ? doc.nodes[targetNode.instanceOrigin.source] : undefined) ??
+          findTemplateSourceNode(doc, node.instance.componentId, key)
+      const resolvedVal = resolveForNode(targetNode?.id ?? node.id)
+      for (const path of matchedPaths) {
+        materializeBoundPath(path, resolvedVal, targetNode, sourceNode, fields, node, key)
+        handledByOverrides.add(`${node.id}\0${key}\0${path}`)
+        delete bindings[path]
       }
+      const masterRemaining = sourceNode ? (sourceRemainingBindings.get(sourceNode.id) ?? {}) : {}
+      if (sameBindingMap(bindings, masterRemaining)) delete fields.bindings
+      if (!Object.keys(fields).length) delete node.instance.overrides[key]
     }
+  }
+  // 2. Materialize and strip direct node bindings (non-instance nodes, plus
+  // placement-only `componentOverrides.*` or unrecorded instance bindings).
+  for (const node of Object.values(doc.nodes)) {
+    if (!node.bindings) continue
+    const matchedPaths = Object.entries(node.bindings).filter(([, target]) => target === id).map(([path]) => path)
+    if (!matchedPaths.length) continue
+    const resolvedVal = resolveForNode(node.id)
+    const owner = node.instanceOrigin
+      ? doc.nodes[node.instanceOrigin.owner]
+      : (node.instance ? node : undefined)
+    const key = node.instanceOrigin?.key ?? (node.instance ? '$root' : undefined)
+    const sourceNode = node.instanceOrigin
+      ? doc.nodes[node.instanceOrigin.source]
+      : (node.instance ? doc.nodes[node.instance.componentId] : undefined)
+    for (const path of matchedPaths) {
+      if (owner && key && handledByOverrides.has(`${owner.id}\0${key}\0${path}`)) {
+        delete node.bindings[path]
+        continue
+      }
+      if (node.instance && !node.instanceOrigin && path.startsWith(COMPONENT_PROPERTY_BINDING_PREFIX)) {
+        materializeBoundPath(path, resolvedVal, node, sourceNode, undefined, node, '$root')
+      } else if (!owner) {
+        materializeBoundPath(path, resolvedVal, node, undefined)
+      } else if (key && sourceNode && !sourceHadIdBinding.get(sourceNode.id)?.has(path)) {
+        const existingOverride = owner.instance?.overrides?.[key]
+        const nextFields: Record<string, unknown> = existingOverride ?? (owner.instance ? (owner.instance.overrides[key] = {}) : {})
+        materializeBoundPath(path, resolvedVal, node, sourceNode, nextFields, owner, key)
+        if (owner.instance && !Object.keys(nextFields).length) delete owner.instance.overrides[key]
+      }
+      delete node.bindings[path]
+    }
+    if (!Object.keys(node.bindings).length) delete node.bindings
   }
   for (const style of Object.values(sys.styles)) {
     stripBindings(style.bindings)

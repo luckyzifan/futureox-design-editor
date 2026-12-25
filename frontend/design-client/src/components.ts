@@ -13,6 +13,15 @@ import { isEffectivelyLocked } from './layer-lock'
 import { localizedRuntimeError } from './runtime-error-i18n'
 import { VARIANT_BINDING_PREFIX, eraseVariantAxisBinding, pruneVariantAxisBindings } from './variant-binding-paths'
 import {
+  pruneDisappearedComponentProperties,
+  pruneInvalidBindingsForTargetNode,
+  pruneRemappedOverrideBindings,
+  removeComponentProperty,
+  stripInstanceOnlyBindings,
+  stripSwapSizeBindings,
+} from './component-binding-hygiene'
+export { removeComponentProperty }
+import {
   node,
   uid,
   container,
@@ -630,6 +639,11 @@ export function captureOverrides(before: DesignDocument, d: DesignDocument, scop
       // Removing explicit root size overrides is a semantic edit: the
       // instance should fall back to its component source (and Smart Layout
       // reflow) rather than immediately re-recording a size override.
+      if (key === '$root' && old.instance?.componentId !== next.instance?.componentId) {
+        if (field === 'bindings') continue
+        if ((field === 'width' || field === 'height') && !Object.hasOwn(next.instance?.overrides?.$root || {}, field))
+          continue
+      }
       if (key === '$root' && (field === 'width' || field === 'height')) {
         const beforeRoot = old.instance?.overrides?.$root
         const afterRoot = next.instance?.overrides?.$root
@@ -992,14 +1006,11 @@ export function detach(d: DesignDocument, id: string, previous = d) {
       // The nested definition was generated inside the outer instance and has no
       // surviving master; keep the layers rather than a dangling instance.
       delete n.instance
+      stripInstanceOnlyBindings(n)
     }
   }
   delete root.instance
-  if (root.bindings) {
-    const next = Object.fromEntries(Object.entries(root.bindings).filter(([path]) => !path.startsWith(VARIANT_BINDING_PREFIX)))
-    if (Object.keys(next).length) root.bindings = next
-    else delete root.bindings
-  }
+  stripInstanceOnlyBindings(root)
 }
 export function detachMissing(before: DesignDocument, d: DesignDocument) {
   let detached = false
@@ -1051,8 +1062,10 @@ export function detachMissing(before: DesignDocument, d: DesignDocument) {
   for (const n of Object.values(d.nodes))
     if (n.instance && !d.nodes[n.instance.componentId]?.component) {
       detached = true
-      if (n.instanceOrigin) delete n.instance
-      else detach(d, n.id, before)
+      if (n.instanceOrigin) {
+        delete n.instance
+        stripInstanceOnlyBindings(n)
+      } else detach(d, n.id, before)
     }
   for (const n of Object.values(d.nodes))
     if (n.component) {
@@ -1114,7 +1127,7 @@ export function detachMissing(before: DesignDocument, d: DesignDocument) {
       }
     }
   }
-  void before
+  pruneDisappearedComponentProperties(before, d)
   return detached
 }
 function semanticPaths(d: DesignDocument, root: string, unique = false) {
@@ -1381,6 +1394,7 @@ export function remapInstance(
     next.propertyValues = {}
     for (const m of properties) next.propertyValues[m.to] = m.value
   }
+  pruneRemappedOverrideBindings(d, target, next.overrides, templateMap(d, target), templateMap)
   return next
 }
 export function swapInstance(d: DesignDocument, id: string, target: string, sketch?: 'en'|'zh-CN', keepSize?:boolean, reveal?: boolean) {
@@ -1418,6 +1432,7 @@ export function swapInstance(d: DesignDocument, id: string, target: string, sket
     const root = { ...remapped.overrides.$root }
     delete root.width
     delete root.height
+    if (!keepSize) stripSwapSizeBindings(root, n.instanceOrigin ? undefined : n)
     if (keepSize && (master.width !== n.width || master.height !== n.height)) {
       root.width = n.width
       root.height = n.height
@@ -1429,6 +1444,17 @@ export function swapInstance(d: DesignDocument, id: string, target: string, sket
     if (!keepSize && !n.instanceOrigin) {
       n.width = master.width
       n.height = master.height
+    }
+  }
+  if (!n.instanceOrigin && n.bindings) {
+    const { next: prunedRootBindings, pruned } = pruneInvalidBindingsForTargetNode(
+      n.bindings,
+      d.nodes[target],
+      remapped.overrides.$root || {},
+    )
+    if (pruned) {
+      if (Object.keys(prunedRootBindings).length) n.bindings = prunedRootBindings
+      else delete n.bindings
     }
   }
   if (n.instanceOrigin) {

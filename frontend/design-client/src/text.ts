@@ -153,6 +153,12 @@ export function setWholeTextFontSize(node: DesignNode, size: number) {
 export function clearWholeTextRunColor(node: DesignNode) {
   if (node.kind !== 'text') return
   for (const run of node.textRuns || []) delete run.color
+  if (node.bindings) {
+    for (const key of Object.keys(node.bindings)) {
+      if (/^textRuns\.\d+\.color$/.test(key)) delete node.bindings[key]
+    }
+    if (!Object.keys(node.bindings).length) delete node.bindings
+  }
 }
 
 /** Apply a typography edit to a live rich-text subrange while preserving every

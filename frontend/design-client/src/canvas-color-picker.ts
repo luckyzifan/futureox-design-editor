@@ -2,7 +2,8 @@ import { useLayoutEffect, useEffect, useState, useRef, type RefObject } from 're
 import { contentPlane } from './kernel/content-plane'
 import type { Editor } from './engine'
 import type { PropertyPreviewLease } from './property-preview'
-import { paint, stroke, type DesignNode, type Paint } from './model'
+import { paint, stroke, type DesignDocument, type DesignNode, type Paint } from './model'
+import { effectiveVariableModesForNode, variableValue } from './design-system'
 import { displayColorHex, validColor } from './color'
 import { commitPendingEdits } from './pending-edits'
 import { desktopBridge } from './desktop'
@@ -198,24 +199,32 @@ export function applySampledColorToNode(
   stopContext: GradientStopContext | null,
 ) {
   if (n.kind === 'slice' || n.locked) return
-  const updatePaint = (target: Paint, matchingStop: boolean): Paint => {
+  const updatePaint = (target: Paint, matchingStop: boolean): { paint: Paint; stopIndex: number | null } => {
     if (GRADIENT_KINDS.has(target.kind) && target.stops.length > 0 && matchingStop) {
       const idx = Math.max(0, Math.min(target.stops.length - 1, stopContext?.stopIndex ?? 0))
       const stops = target.stops.map((stop, at) => at === idx ? { ...stop, color: sampledColor } : stop)
-      return { ...target, stops, color: stops[0]?.color ?? sampledColor }
+      return { paint: { ...target, stops, color: stops[0]?.color ?? sampledColor }, stopIndex: idx }
     }
     // A sampled solid replaces the entire material. Keeping image, tile,
     // adjustment, mesh or video fields made validation reject the edit while
     // the UI still announced success.
     return {
-      id: target.id, kind: 'solid', color: sampledColor, opacity: target.opacity,
-      visible: target.visible, blend: target.blend, angle: 0, stops: [], fit: 'cover',
+      paint: {
+        id: target.id, kind: 'solid', color: sampledColor, opacity: target.opacity,
+        visible: target.visible, blend: target.blend, angle: 0, stops: [], fit: 'cover',
+      },
+      stopIndex: null,
     }
   }
-  const detach = (prefix: string, styleKey: string) => {
+  const detach = (prefix: string, styleKey: string, stopIndex: number | null) => {
     if (n.bindings) {
-      for (const key of Object.keys(n.bindings))
-        if (key === `${prefix}.color` || key.startsWith(`${prefix}.`)) delete n.bindings[key]
+      for (const key of Object.keys(n.bindings)) {
+        if (stopIndex !== null) {
+          if (key === `${prefix}.stops.${stopIndex}.color`) delete n.bindings[key]
+        } else if (key === prefix || key === `${prefix}.color` || key.startsWith(`${prefix}.stops.`)) {
+          delete n.bindings[key]
+        }
+      }
       if (!Object.keys(n.bindings).length) delete n.bindings
     }
     if (n.styleRefs) {
@@ -232,26 +241,30 @@ export function applySampledColorToNode(
     if (strokeAt >= 0) {
       const target = n.strokes[strokeAt].paint
       const matchingStop = !!stopContext && stopContext.channel === 'stroke'
-      n.strokes[strokeAt].paint = updatePaint(target, matchingStop)
-      detach(`strokes.${strokeAt}.paint`, 'strokes')
+      const updated = updatePaint(target, matchingStop)
+      n.strokes[strokeAt].paint = updated.paint
+      detach(`strokes.${strokeAt}.paint`, 'strokes', updated.stopIndex)
       return
     }
     if (strokeOnly) {
       n.strokes.push(stroke(sampledColor))
-      detach(`strokes.${n.strokes.length - 1}.paint`, 'strokes')
+      detach(`strokes.${n.strokes.length - 1}.paint`, 'strokes', null)
       return
     }
   }
   // Paint order runs bottom to top; the visible colour is the last fill.
   // Skip Sketch's container tint placeholder so eyedropper edits real fills.
   const at = n.fills.map((p, index) => p.visible && !isSketchInstanceTintPaint(p) ? index : -1).filter(index => index >= 0).at(-1) ?? -1
+  let stopIndex: number | null = null
   if (at < 0) n.fills.push(paint(sampledColor))
   else {
     const matchingStop = !!stopContext && stopContext.channel === 'fill'
-    n.fills[at] = updatePaint(n.fills[at], matchingStop)
+    const updated = updatePaint(n.fills[at], matchingStop)
+    n.fills[at] = updated.paint
+    stopIndex = updated.stopIndex
   }
   const fillIndex = at < 0 ? n.fills.length - 1 : at
-  detach(`fills.${fillIndex}`, 'fills')
+  detach(`fills.${fillIndex}`, 'fills', stopIndex)
   clearWholeTextRunColor(n)
 }
 
@@ -305,42 +318,87 @@ function figmaHitNodeAtClient(editor: Editor, host: HTMLElement, clientX: number
   return editor.hit(world, true, undefined, view.zoom)
 }
 
-function bindFigmaColorReference(editor: Editor, ids: readonly string[], reference: FigmaColorReference): number {
+function resolvedColorVariableValue(doc: DesignDocument, nodeId: string, variableId: string): string | undefined {
+  const sys = doc.designSystem
+  if (!sys?.variables?.[variableId] || sys.variables[variableId].kind !== 'color') return undefined
+  try {
+    const resolved = variableValue(sys, variableId, effectiveVariableModesForNode(doc, nodeId))
+    return typeof resolved === 'string' ? resolved : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function replacePaintWithSolid(target: Paint, color: string): Paint {
+  if (target.kind === 'solid') return { ...target, color }
+  return {
+    id: target.id, kind: 'solid', color, opacity: target.opacity,
+    visible: target.visible, blend: target.blend, angle: 0, stops: [], fit: 'cover',
+  }
+}
+
+function clearRowColorBindings(node: DesignNode, prefix: string): void {
+  if (!node.bindings) return
+  for (const key of Object.keys(node.bindings)) {
+    if (key === prefix || key === `${prefix}.color` || key.startsWith(`${prefix}.stops.`)) {
+      delete node.bindings[key]
+    }
+  }
+}
+
+export function bindFigmaColorReference(editor: Editor, ids: readonly string[], reference: FigmaColorReference): number {
   let applied = 0
   editor.change('吸管绑定颜色', draft => {
     for (const id of ids) {
       const node = draft.nodes[id]
-      if (!node || node.kind === 'slice') continue
-      const useStroke = reference.channel === 'stroke' && node.strokes.length > 0
+      if (!node || node.kind === 'slice' || node.locked) continue
+      const strokeOnly = node.kind === 'line'
+      const useStroke = (reference.channel === 'stroke' && node.strokes.length > 0) || strokeOnly
       if (reference.variableId) {
         const variable = draft.designSystem?.variables?.[reference.variableId]
         if (!variable || variable.kind !== 'color') continue
+        const resolvedColor = resolvedColorVariableValue(draft, id, reference.variableId) ?? '#000000'
         if (useStroke) {
-          if (!node.strokes.length) continue
-          const index = node.strokes.map((stroke, at) => stroke.visible && stroke.paint.visible ? at : -1).filter(at => at >= 0).at(-1) ?? 0
-          if (node.bindings) for (const key of Object.keys(node.bindings)) if (key.startsWith('strokes.')) delete node.bindings[key]
-          node.bindings = { ...node.bindings, [`strokes.${index}.paint.color`]: reference.variableId }
+          let index = node.strokes.map((s, at) => s.visible && s.paint.visible ? at : -1).filter(at => at >= 0).at(-1) ?? -1
+          if (index < 0) {
+            if (node.strokes.length > 0) index = 0
+            else if (strokeOnly && node.strokes.length < resourceLimits().maxFillsPerLayer) {
+              node.strokes.push(stroke(resolvedColor))
+              index = node.strokes.length - 1
+            } else continue
+          }
+          const prefix = `strokes.${index}.paint`
+          node.strokes[index].paint = replacePaintWithSolid(node.strokes[index].paint, resolvedColor)
+          clearRowColorBindings(node, prefix)
+          node.bindings = { ...node.bindings, [`${prefix}.color`]: reference.variableId }
           if (node.styleRefs?.strokes) {
             delete node.styleRefs.strokes
             if (!Object.keys(node.styleRefs).length) delete node.styleRefs
           }
         } else {
-          let index = node.fills.map((paint, at) => paint.visible && !isSketchInstanceTintPaint(paint) ? at : -1).filter(at => at >= 0).at(-1) ?? -1
+          let index = node.fills.map((p, at) => p.visible && !isSketchInstanceTintPaint(p) ? at : -1).filter(at => at >= 0).at(-1) ?? -1
           if (index < 0) {
             if (node.fills.length >= resourceLimits().maxFillsPerLayer) continue
-            node.fills.push(paint('#000000'))
+            node.fills.push(paint(resolvedColor))
             index = node.fills.length - 1
+          } else {
+            node.fills[index] = replacePaintWithSolid(node.fills[index], resolvedColor)
           }
-          if (node.bindings) for (const key of Object.keys(node.bindings)) if (key.startsWith('fills.')) delete node.bindings[key]
-          node.bindings = { ...node.bindings, [`fills.${index}.color`]: reference.variableId }
+          const prefix = `fills.${index}`
+          clearRowColorBindings(node, prefix)
+          node.bindings = { ...node.bindings, [`${prefix}.color`]: reference.variableId }
           if (node.styleRefs?.fills) {
             delete node.styleRefs.fills
             if (!Object.keys(node.styleRefs).length) delete node.styleRefs
           }
+          clearWholeTextRunColor(node)
         }
         applied++
       } else if (reference.styleId) {
-        if (applySharedStyleInDraft(draft, id, useStroke ? 'strokes' : 'fills', reference.styleId)) applied++
+        if (applySharedStyleInDraft(draft, id, useStroke ? 'strokes' : 'fills', reference.styleId)) {
+          if (!useStroke) clearWholeTextRunColor(node)
+          applied++
+        }
       }
     }
   })
@@ -940,7 +998,8 @@ export function useCanvasColorPicker(editor: Editor, host: RefObject<HTMLElement
           }
           if (valid && current.lastColor) {
             recentColorsStore.record(current.lastColor)
-            editor.notify(`已取样 ${HEX6.test(current.lastColor) ? current.lastColor.toUpperCase() : current.lastColor}`)
+            const displayColor = HEX6.test(current.lastColor) ? current.lastColor.toUpperCase() : current.lastColor
+            editor.notify(pickerText(`已取样 ${displayColor}`, `Sampled ${displayColor}`))
           }
         } else {
           editor.cancel()
