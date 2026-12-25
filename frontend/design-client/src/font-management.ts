@@ -417,6 +417,7 @@ export function replaceFontReferences(editor: Editor, scope: FontScope, from: st
   if (from === to) return { ...emptyResult('原字体与目标字体相同'), ...targets, status: 'unchanged' }
   const change = editor.change('批量替换文字字体', doc => {
     assertFont(doc, from); assertFont(doc, to)
+    const detachedStyles = new Set<string>()
     for (const target of targets.targets) {
       const n = doc.nodes[target.id], base = n.textStyle?.fontId ?? 'default'
       let changed = 0
@@ -442,7 +443,10 @@ export function replaceFontReferences(editor: Editor, scope: FontScope, from: st
         }
       }
       if (changed) {
-        if (options.detachSharedStyle) detachTextStyle(n)
+        if (options.detachSharedStyle) {
+          if (n.styleRefs?.textStyle) detachedStyles.add(n.styleRefs.textStyle)
+          detachTextStyle(n)
+        }
         else if (n.styleRefs?.textStyle &&
           (options.allowSharedOverride ?? interfacePreference.getSnapshot().uiMode === 'sketch')) {
           n.sketchTextStyleOverridden = true
@@ -453,7 +457,7 @@ export function replaceFontReferences(editor: Editor, scope: FontScope, from: st
     }
     if (scope.kind === 'document') {
       for (const [styleId, style] of Object.entries(doc.designSystem?.styles ?? {})) {
-        if (style.kind !== 'text' || !style.value || typeof style.value !== 'object' || Array.isArray(style.value)) continue
+        if (detachedStyles.has(styleId) || style.kind !== 'text' || !style.value || typeof style.value !== 'object' || Array.isArray(style.value)) continue
         const value = style.value as { fontId?: string; fallbacks?: string[]; variations?: unknown }
         let changed = false
         if (value.fontId === from) {
@@ -469,8 +473,9 @@ export function replaceFontReferences(editor: Editor, scope: FontScope, from: st
         if (changed) changedReferences++
       }
     }
-    if (scope.kind === 'document') {
-      // A selection replacement can leave other layers using the original
+    if (scope.kind === 'document' && !detachedStyles.size) {
+      // Detachment retains the shared style's original font identity, so its
+      // global Sketch font declarations must not be pruned. A selection replacement can leave other layers using the original
       // installed font declaration, so prune global Sketch metadata only for
       // document-wide replacements.
       pruneNonEmbeddedFontReferences(doc, [from, to, doc.fonts?.[from]?.postscript, doc.fonts?.[from]?.family,
