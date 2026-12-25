@@ -1030,7 +1030,7 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
   const [copyStatus, setCopyStatus] = useState('')
   const variableSearchRef = useRef<HTMLInputElement>(null)
   const variableListRef = useRef<HTMLDivElement>(null)
-  const panelDrag = useFloatingPanelOffset('futureox.sketch.floating.color-panel')
+  const panelDrag = useFloatingPanelOffset('futureox.sketch.floating.color-panel', true)
   const [styleName, setStyleName] = useState<string | null>(null)
   const [renamingVariable, setRenamingVariable] = useState<string | null>(null)
   const [menu, setMenu] = useState(false)
