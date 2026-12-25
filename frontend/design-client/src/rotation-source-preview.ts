@@ -1026,9 +1026,30 @@ export type RotationCompositePlan = {
   ids: readonly string[]
 }
 
+// The plan's public pixel geometry stays unchanged; retain a bounded,
+ // non-owning collision certificate only for plans built from a real scene.
+const rotationCompositeCollision = new WeakMap<RotationCompositePlan, {
+  envelope: Bounds; stationary: Bounds[]; overflow: boolean
+}>()
+
+export function rotationCompositeFits(plan: RotationCompositePlan, matrix: Matrix): boolean {
+  const proof = rotationCompositeCollision.get(plan)
+  if (!proof) return true
+  if (proof.overflow || !matrix.every(Number.isFinite)) return false
+  return plan.sprites.every(({box}) => {
+    const target = bounds(boxPoints(box).map(point => apply(matrix, point)))
+    const envelope = proof.envelope
+    return target.x >= envelope.x - AREA_EPS && target.y >= envelope.y - AREA_EPS &&
+      target.x + target.width <= envelope.x + envelope.width + AREA_EPS &&
+      target.y + target.height <= envelope.y + envelope.height + AREA_EPS &&
+      !proof.stationary.some(stationary => intersects(target, stationary))
+  })
+}
+
 export type RotationCompositeLayer = GestureFollowLayer & {
   readonly composite: true
   readonly spriteCount: number
+  canPlace(matrix: Matrix): boolean
 }
 
 export function isRotationCompositeLayer(layer: GestureFollowLayer | null | undefined): layer is RotationCompositeLayer {
@@ -1281,6 +1302,19 @@ export function rotationCompositePlan(input: {
   // Never capture pixels belonging to a stationary unselected sibling sitting
   // inside any sprite's initial bounding box.
   const STATIONARY_REACH = 4098
+  // A normal rotation around the selection center stays in this envelope.
+  // Unusually distant custom pivots fall back instead of re-scanning a full
+  // scene on every pointer event. The bounded certificate avoids O(N) work
+  // per frame and does not change the existing zero-angle admission result.
+  const selection = unionBounds(merged.map(sprite => sprite.box))
+  const radius = Math.hypot(selection.width / 2, selection.height / 2)
+  const envelope = {
+    x: selection.x + selection.width / 2 - radius,
+    y: selection.y + selection.height / 2 - radius,
+    width: 2 * radius, height: 2 * radius,
+  }
+  const stationaryBounds: Bounds[] = []
+  let overflow = false
   for (const entry of entries) {
     if (rootSet.has(entry.id) || ancestorIds.has(entry.id)) continue
     if (entry.ancestors.some(ancestor => rootSet.has(ancestor))) continue
@@ -1297,13 +1331,19 @@ export function rotationCompositePlan(input: {
       x: base.x - STATIONARY_REACH, y: base.y - STATIONARY_REACH,
       width: base.width + STATIONARY_REACH * 2, height: base.height + STATIONARY_REACH * 2,
     }
-    if (!merged.some(sprite => intersects(sprite.box, reach))) continue
+    if (!intersects(envelope, reach)) continue
     const bounds = paddedCompositeBounds(entry, stationary)
     if (!bounds) continue
     if (merged.some(sprite => intersects(sprite.box, bounds))) return null
+    if (intersects(envelope, bounds)) {
+      if (stationaryBounds.length < 1024) stationaryBounds.push(bounds)
+      else overflow = true
+    }
   }
 
-  return { sprites: merged, ids: [...roots] }
+  const plan = { sprites: merged, ids: [...roots] }
+  rotationCompositeCollision.set(plan, { envelope, stationary: stationaryBounds, overflow })
+  return plan
 }
 
 export type CapturedPresentationSnapshot = {
@@ -1628,12 +1668,16 @@ export function mountRotationComposite(host: HTMLElement, options: {
     composite: true,
     spriteCount: placed.length,
     ids: options.ids, rotatable: true,
+    canPlace(worldDelta) {
+      return !destroyed && rotationCompositeFits(plan, baseDelta ? multiply(worldDelta, baseDelta) : worldDelta)
+    },
     get holding() { return holding },
     get waiting() { return waiting },
     reconceal(next) { if (!destroyed) concealCanvasFeedback(next, options.ids, hidden) },
     place(worldDelta, screen, degrees) {
       if (destroyed) return
       const effective = baseDelta ? multiply(worldDelta, baseDelta) : worldDelta
+      if (!rotationCompositeFits(plan, effective)) { layer.destroy(); return }
       const warp = screenWarp(view, effective)
       if (!warp) return
       lastDelta = effective

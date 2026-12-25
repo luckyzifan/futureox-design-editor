@@ -523,3 +523,23 @@ test('editor.preview fallback rotation never freezes chromeDocument or outline c
   expect(editor.state.doc).toEqual(before)
   expect(outline().getAttribute('points')).toBe(beforePoints)
 })
+
+test.each([5,120])('#6707 rotation screenshot crop avoids sibling overlap at gap %s',async(gap)=>{
+  boundary.withReadyCanvas=true
+  const a=node('ellipse',80,100,100,100),b=node('rectangle',180+gap,100,80,100)
+  const before=await mountScene([a,b],{rasterProfile:'figma'})
+  await act(async()=>editor.select([a.id]))
+  const handle=mount.querySelector<HTMLElement>('[data-testid="rotate-corner-1"]')!
+  const start={x:Number(handle.dataset.anchorX),y:Number(handle.dataset.anchorY)}
+  const pt=turn(start,{x:130,y:150},45)
+  await act(async()=>pointer('pointerdown',start.x,start.y,handle))
+  await act(async()=>pointer('pointermove',pt.x,pt.y));await flushFrames()
+  const sprite=mount.querySelector('[data-testid="rotation-composite-preview"]')
+  if(gap===5)expect(sprite).toBeNull()
+  else expect(sprite).not.toBeNull()
+  await act(async()=>pointer('pointerup',pt.x,pt.y))
+  expect(editor.state.doc.nodes[a.id].transform).not.toEqual(before.nodes[a.id].transform)
+  expect(editor.state.doc.nodes[b.id]).toEqual(before.nodes[b.id])
+  await act(async()=>editor.undo())
+  expect(editor.state.doc).toEqual(before)
+})

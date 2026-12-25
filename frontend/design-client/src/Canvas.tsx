@@ -4378,6 +4378,11 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       gestureFollow.current = layer = mounted
       noteSourceRotation(true)
     }
+    if (!isRotationCompositeLayer(layer) || !layer.canPlace(matrix)) {
+      d.rotationCompositePlan = null
+      dropGestureFollow()
+      return false
+    }
     layer.place(matrix, screen, degrees)
     return true
   }
@@ -4388,7 +4393,12 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     }
     const source = d.sourceDocument || state.doc, held = gestureFollow.current
     const presentedRotationSource = rotationPresentationMatchesSource(presentedSignal.getSnapshot().frame, source, editor.sessionGeneration, state.page)
-    if (held?.rotatable && !held.rotationSource && gestureFollowCoversIds(held, d.ids)) { held.reclaim?.(); held.place(matrix, screen, degrees); return }
+    if (held?.rotatable && !held.rotationSource && gestureFollowCoversIds(held, d.ids)) {
+      if (isRotationCompositeLayer(held) && !held.canPlace(matrix)) {
+        d.rotationCompositePlan = null; dropGestureFollow(); return
+      }
+      held.reclaim?.(); held.place(matrix, screen, degrees); return
+    }
     if (held?.holding) {
       if (held.rotationSource && gestureFollowCoversIds(held, d.ids)) held.reclaim?.()
       else { if (!presentedRotationSource && gestureFollowCoversIds(held, d.ids)) return; dropGestureFollow() }
