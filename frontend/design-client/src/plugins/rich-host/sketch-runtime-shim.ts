@@ -804,6 +804,26 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
   }
 
   const __sketchParagraphStyles = new WeakMap()
+  function makeParagraphStyle(node) {
+    const state = { id: node.id, mode: host('sketchParagraphTruncation', { id: node.id }) }
+    const paragraph = {
+      lineBreakMode: function () { return state.mode === 'ending' ? 4 : 0 },
+      setLineBreakMode: function (mode) {
+        if (mode === null || mode === 0) state.mode = 'none'
+        else if (mode === 4) state.mode = 'ending'
+        else throw new Error('unsupported_api: Only no truncation and truncation at end are supported')
+      },
+      setAllowsDefaultTighteningForTruncation: function (value) {
+        if (value !== false) throw new Error('unsupported_api: Paragraph tightening is unavailable')
+      },
+      setTighteningFactorForTruncation: function (value) {
+        if (value !== 0) throw new Error('unsupported_api: Paragraph tightening is unavailable')
+      },
+    }
+    __sketchParagraphStyles.set(paragraph, state)
+    return paragraph
+  }
+
   function makeLayerSketchObject(node) {
     const obj = {
       multiplyBy: function (factor) {
@@ -821,24 +841,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
         __sketch2026Call('setLayerFlag', { id: node.id, flag: 'nameIsFixed', value: Boolean(value) })
       },
       isClippingMask: function () { return host('readSketchMask', { id: node.id }).masksSiblings },
-      paragraphStyle: function () {
-        const state = { id: node.id, mode: host('sketchParagraphTruncation', { id: node.id }) }
-        const paragraph = {
-          setLineBreakMode: function (mode) {
-            if (mode === null) state.mode = 'none'
-            else if (mode === 4) state.mode = 'ending'
-            else throw new Error('unsupported_api: Only no truncation and truncation at end are supported')
-          },
-          setAllowsDefaultTighteningForTruncation: function (value) {
-            if (value !== false) throw new Error('unsupported_api: Paragraph tightening is unavailable')
-          },
-          setTighteningFactorForTruncation: function (value) {
-            if (value !== 0) throw new Error('unsupported_api: Paragraph tightening is unavailable')
-          },
-        }
-        __sketchParagraphStyles.set(paragraph, state)
-        return paragraph
-      },
+      paragraphStyle: function () { return makeParagraphStyle(node) },
       addAttribute_value: function (key, value) {
         if (key === 'NSParagraphStyle') {
           const state = __sketchParagraphStyles.get(value)
@@ -1808,6 +1811,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
         if (key !== 'NSVerticalGlyphForm') throw new Error('unsupported_api: Only NSVerticalGlyphForm is supported by attributeForKey')
         return host('sketchVerticalGlyphForm', { id: node.id })
       },
+      paragraphStyle: function () { return makeParagraphStyle(node) },
       addAttribute_value: function (key, value) {
         if (key === 'NSParagraphStyle') {
           const state = __sketchParagraphStyles.get(value)

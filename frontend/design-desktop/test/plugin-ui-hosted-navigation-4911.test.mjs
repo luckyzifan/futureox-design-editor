@@ -448,3 +448,270 @@ test('#4957 drag-and-drop-hosted stays open when themeColors initial data: load 
   assert.equal(failedWindows[0].destroyed, true)
   assert.deepEqual(failedReported, ['plugin-ui-load'])
 })
+
+test('#4957 real Electron event order: did-start-navigation aborts loadURL (-3) before will-navigate and ignores superseded data: did-finish-load', async () => {
+  const reported = []
+  const windows = []
+  const delivered = []
+  const { session } = makeSession()
+  class RealOrderElectronWindow extends EventEmitter {
+    constructor(options) {
+      super()
+      this.options = options
+      this.webContents = Object.assign(new EventEmitter(), {
+        mainFrame: { url: '' },
+        setWindowOpenHandler() {},
+        send: (channel, payload) => delivered.push([channel, payload]),
+      })
+      this.destroyed = false
+      windows.push(this)
+    }
+    isDestroyed() { return this.destroyed }
+    loadURL(url) {
+      this.url = url
+      this.webContents.mainFrame.url = url
+      // Real Electron order: did-start-navigation fires BEFORE loadURL rejects (-3),
+      // while will-frame-navigate and will-navigate fire AFTER the rejection,
+      // followed by a superseded data: did-finish-load before the hosted commit.
+      this.webContents.emit('did-start-navigation', { url, isSameDocument: false, isMainFrame: true }, url, false, true)
+      this.webContents.emit('did-navigate', {}, url)
+      this.webContents.emit('did-start-navigation', { url: 'http://localhost:4004/', isSameDocument: false, isMainFrame: true }, 'http://localhost:4004/', false, true)
+      queueMicrotask(() => {
+        const frameEv = { url: 'http://localhost:4004/', isMainFrame: true, preventDefault() { this.prevented = true } }
+        const navEv = { url: 'http://localhost:4004/', isMainFrame: true, preventDefault() { this.prevented = true } }
+        this.webContents.emit('will-frame-navigate', frameEv)
+        this.webContents.emit('will-navigate', navEv)
+        assert.equal(frameEv.prevented, undefined)
+        assert.equal(navEv.prevented, undefined)
+        // Superseded data: did-finish-load must NOT settle open() or flush queued messages early.
+        this.webContents.emit('did-finish-load')
+        assert.equal(delivered.length, 0, 'queued startup messages must wait until hosted page commits')
+        this.url = 'http://localhost:4004/'
+        this.webContents.mainFrame.url = 'http://localhost:4004/'
+        this.webContents.emit('did-navigate', {}, 'http://localhost:4004/')
+        this.webContents.emit('did-finish-load')
+      })
+      return Promise.reject(Object.assign(new Error("ERR_ABORTED (-3) loading 'http://localhost:4004/'"), { code: 'ERR_ABORTED', errno: -3 }))
+    }
+    close() { this.destroyed = true; this.emit('closed') }
+    destroy() { this.destroyed = true; this.emit('closed') }
+  }
+  const host = createPluginUiHost({
+    BrowserWindow: RealOrderElectronWindow,
+    session,
+    ipcMain: { on() {}, handle() {} },
+    preloadPath: '/plugin-ui-preload.cjs',
+    send() {},
+    reportError: op => reported.push(op),
+    platform: 'linux',
+  })
+  const pending = host.open({
+    html: "<script>window.location = 'http://localhost:4004'</script>",
+    title: 'drag-and-drop-hosted',
+    themeColors: true,
+    allowedDomains: ['*'],
+  })
+  host.post({ type: 'startup-ping' })
+  await pending
+  assert.equal(windows[0].destroyed, false)
+  assert.equal(windows[0].url, 'http://localhost:4004/')
+  assert.deepEqual(reported, [])
+  assert.deepEqual(delivered, [['design-desktop:plugin-ui-deliver', { pluginMessage: { type: 'startup-ping' } }]])
+  host.close()
+
+  // Dead localhost port after superseded data: did-finish-load still fails closed.
+  const deadWindows = []
+  const deadReported = []
+  class DeadPortRealOrderWindow extends EventEmitter {
+    constructor() {
+      super()
+      this.webContents = Object.assign(new EventEmitter(), { mainFrame: { url: '' }, setWindowOpenHandler() {}, send() {} })
+      this.destroyed = false
+      deadWindows.push(this)
+    }
+    isDestroyed() { return this.destroyed }
+    loadURL(url) {
+      this.url = url
+      this.webContents.emit('did-start-navigation', { url: 'http://localhost:4004/', isSameDocument: false, isMainFrame: true })
+      queueMicrotask(() => {
+        this.webContents.emit('will-frame-navigate', { url: 'http://localhost:4004/', isMainFrame: true, preventDefault() {} })
+        this.webContents.emit('will-navigate', { url: 'http://localhost:4004/', isMainFrame: true, preventDefault() {} })
+        this.webContents.emit('did-finish-load')
+        this.webContents.emit('did-fail-load', {}, -102, 'ERR_CONNECTION_REFUSED', 'http://localhost:4004/', true)
+      })
+      return Promise.reject(Object.assign(new Error("ERR_ABORTED (-3) loading 'http://localhost:4004/'"), { code: 'ERR_ABORTED', errno: -3 }))
+    }
+    close() { this.destroyed = true; this.emit('closed') }
+    destroy() { this.destroyed = true; this.emit('closed') }
+  }
+  const deadHost = createPluginUiHost({
+    BrowserWindow: DeadPortRealOrderWindow,
+    session: makeSession().session,
+    ipcMain: { on() {}, handle() {} },
+    preloadPath: '/plugin-ui-preload.cjs',
+    send() {},
+    reportError: op => deadReported.push(op),
+  })
+  await assert.rejects(
+    () => deadHost.open({ html: "<script>window.location = 'http://localhost:4004'</script>", themeColors: true, allowedDomains: ['*'] }),
+    error => error.code === 'PLUGIN_UI_LOAD_FAILED',
+  )
+  assert.equal(deadWindows[0].destroyed, true)
+  assert.deepEqual(deadReported, ['plugin-ui-load'])
+
+  // Unauthorized external target aborted before will-navigate classifies as PLUGIN_UI_NAVIGATION_BLOCKED.
+  const blockedWindows = []
+  class BlockedRealOrderWindow extends EventEmitter {
+    constructor() {
+      super()
+      this.webContents = Object.assign(new EventEmitter(), { mainFrame: { url: '' }, setWindowOpenHandler() {}, send() {} })
+      this.destroyed = false
+      blockedWindows.push(this)
+    }
+    isDestroyed() { return this.destroyed }
+    loadURL(url) {
+      this.url = url
+      this.webContents.emit('did-start-navigation', { url: 'https://evil.test/secret', isSameDocument: false, isMainFrame: true })
+      return Promise.reject(Object.assign(new Error("ERR_ABORTED (-3) loading 'https://evil.test/secret'"), { code: 'ERR_ABORTED', errno: -3 }))
+    }
+    close() { this.destroyed = true; this.emit('closed') }
+    destroy() { this.destroyed = true; this.emit('closed') }
+  }
+  const blockedHost = createPluginUiHost({
+    BrowserWindow: BlockedRealOrderWindow,
+    session: makeSession().session,
+    ipcMain: { on() {}, handle() {} },
+    preloadPath: '/plugin-ui-preload.cjs',
+    send() {},
+    reportError() {},
+  })
+  await assert.rejects(
+    () => blockedHost.open({ html: "<script>window.location = 'https://evil.test/secret'</script>", themeColors: true, allowedDomains: ['*'] }),
+    error => error.code === 'PLUGIN_UI_NAVIGATION_BLOCKED',
+  )
+  assert.equal(blockedWindows[0].destroyed, true)
+})
+
+test('#4957 multi-window onBeforeRequest resolves policy by webContentsId instead of newestOpenWindow', async () => {
+  let nextId = 10
+  const { session, policies } = makeSession()
+  class MultiIdWindow extends EventEmitter {
+    constructor() {
+      super()
+      this.webContents = Object.assign(new EventEmitter(), {
+        id: ++nextId,
+        mainFrame: { url: '' },
+        setWindowOpenHandler() {},
+        send() {},
+      })
+      this.destroyed = false
+    }
+    isDestroyed() { return this.destroyed }
+    loadURL(url) { this.url = url; this.webContents.mainFrame.url = url; return Promise.resolve() }
+    close() { this.destroyed = true; this.emit('closed') }
+    destroy() { this.destroyed = true; this.emit('closed') }
+  }
+  const host = createPluginUiHost({
+    BrowserWindow: MultiIdWindow,
+    session,
+    ipcMain: { on() {}, handle() {} },
+    preloadPath: '/plugin-ui-preload.cjs',
+    send() {},
+  })
+  await host.open({ html: '<p>hosted</p>', pluginId: 'hosted.one', allowedDomains: ['http://localhost:4004'] })
+  await host.open({ html: '<p>offline</p>', pluginId: 'offline.two', allowedDomains: [] })
+  let allowedDecision
+  policies.request({ url: 'http://localhost:4004/', resourceType: 'mainFrame', webContentsId: 11 }, value => { allowedDecision = value })
+  assert.deepEqual(allowedDecision, { cancel: false })
+  let deniedDecision
+  policies.request({ url: 'http://localhost:4004/', resourceType: 'mainFrame', webContentsId: 12 }, value => { deniedDecision = value })
+  assert.deepEqual(deniedDecision, { cancel: true })
+  host.close()
+})
+
+test('#6929 forceCloseWindow uses direct destroy without close() race, drains webContents teardown before next open, and handles render-process-gone', async () => {
+  const events = []
+  const windows = []
+  const delivered = []
+  const reported = []
+  const { session } = makeSession()
+  class AsyncTeardownWindow extends EventEmitter {
+    constructor(options) {
+      super()
+      this.options = options
+      this.id = windows.length + 1
+      this.destroyed = false
+      this.wcDestroyed = false
+      this.closeCalls = 0
+      this.destroyCalls = 0
+      const self = this
+      this.webContents = Object.assign(new EventEmitter(), {
+        id: this.id,
+        mainFrame: { url: '' },
+        isDestroyed: () => self.wcDestroyed,
+        setWindowOpenHandler() {},
+        send: (channel, payload) => delivered.push([self.id, channel, payload]),
+      })
+      windows.push(this)
+      events.push(`create:${this.id}`)
+    }
+    isDestroyed() { return this.destroyed }
+    loadURL(url) {
+      this.url = url
+      this.webContents.mainFrame.url = url
+      return Promise.resolve()
+    }
+    close() {
+      this.closeCalls += 1
+      events.push(`close:${this.id}`)
+    }
+    destroy() {
+      this.destroyCalls += 1
+      events.push(`destroy:${this.id}`)
+      this.destroyed = true
+      this.emit('closed')
+      setTimeout(() => {
+        this.wcDestroyed = true
+        events.push(`wc-destroyed:${this.id}`)
+        this.webContents.emit('destroyed')
+      }, 15)
+    }
+  }
+  const host = createPluginUiHost({
+    BrowserWindow: AsyncTeardownWindow,
+    session,
+    ipcMain: { on() {}, handle() {} },
+    preloadPath: '/plugin-ui-preload.cjs',
+    send() {},
+    reportError: op => reported.push(op),
+  })
+
+  await host.open({ html: '<p>first</p>', pluginId: 'p1', allowedDomains: [] })
+  host.close()
+  assert.equal(windows[0].closeCalls, 0, 'forceCloseWindow must not invoke close() before destroy()')
+  assert.equal(windows[0].destroyCalls, 1)
+
+  // Immediate reopen must wait until win 1's webContents emits 'destroyed' before constructing win 2.
+  const secondOpen = host.open({ html: '<p>second</p>', pluginId: 'p1', allowedDomains: [] })
+  host.post({ type: 'queued-during-teardown' }, 'p1')
+  assert.equal(windows.length, 1, 'second BrowserWindow must wait for prior webContents teardown')
+  await secondOpen
+  assert.equal(windows.length, 2)
+  assert.ok(events.indexOf('wc-destroyed:1') < events.indexOf('create:2'))
+  assert.deepEqual(delivered, [[2, 'design-desktop:plugin-ui-deliver', { pluginMessage: { type: 'queued-during-teardown' }, pluginId: 'p1' }]])
+
+  // Closing while awaiting a prior teardown cancels the pending reopen cleanly without leaking a window.
+  host.close()
+  const cancelledOpen = host.open({ html: '<p>cancelled</p>', pluginId: 'p1', allowedDomains: [] })
+  host.close('p1')
+  await assert.rejects(() => cancelledOpen, /closed before loading finished/)
+  assert.equal(windows.length, 2)
+
+  // Abnormal render-process-gone destroys the dead window and records bounded diagnostic.
+  await host.open({ html: '<p>crash</p>', pluginId: 'p2', allowedDomains: [] })
+  const win3 = windows[2]
+  win3.webContents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 5 })
+  assert.equal(win3.destroyed, true)
+  assert.deepEqual(reported, ['plugin-ui-render-gone'])
+  host.close()
+})
