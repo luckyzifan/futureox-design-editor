@@ -117,6 +117,7 @@ export const CHECKED_UNITS = Object.freeze([
   ...PORTABLE_CPP17_UNITS,
   'coretext_outline.c',
   'apple_iosurface.c',
+  'apple_metal_surface.m',
   'linux_dmabuf.c',
   'dwrite_outline.cpp',
   'win_dxgi_shared.cpp',
@@ -238,6 +239,7 @@ function buildCheckPlan({
   const mobileKotlin = path.join(mobileFfiDir, 'bindings/android/FutureoxMobileEngine.kt')
   const coretextOutline = path.join(csrcDir, 'coretext_outline.c')
   const appleIoSurface = path.join(csrcDir, 'apple_iosurface.c')
+  const appleMetalSurface = path.join(csrcDir, 'apple_metal_surface.m')
   const dwriteOutline = path.join(csrcDir, 'dwrite_outline.cpp')
   const linuxDmabuf = path.join(csrcDir, 'linux_dmabuf.c')
   const winDxgiShared = path.join(csrcDir, 'win_dxgi_shared.cpp')
@@ -265,6 +267,7 @@ function buildCheckPlan({
     path.join(csrcDir, 'platform_shm.h'),
     path.join(csrcDir, 'android_font_ndk.h'),
     path.join(csrcDir, 'apple_iosurface.h'),
+    path.join(csrcDir, 'apple_metal_surface.h'),
     path.join(csrcDir, 'linux_dmabuf.h'),
     path.join(csrcDir, 'win_dxgi_shared.hpp'),
     path.join(csrcDir, 'abi_layout.h'),
@@ -274,6 +277,7 @@ function buildCheckPlan({
     mobileKotlin,
     coretextOutline,
     appleIoSurface,
+    appleMetalSurface,
     dwriteOutline,
     linuxDmabuf,
     winDxgiShared,
@@ -367,6 +371,14 @@ function buildCheckPlan({
             { tool: ccBin, unit: label, target: 'darwin-host' },
           )
         }
+        const metalObj = path.join(scratch, 'host-apple_metal_surface.m.o')
+        add(
+          ccBin,
+          ['-x', 'objective-c', '-O3', '-ffp-contract=off', '-Wall', '-Wextra', '-Werror', '-I', csrcDir, '-c', appleMetalSurface, '-o', metalObj],
+          'host cc apple_metal_surface.m',
+          metalObj,
+          { tool: ccBin, unit: 'apple_metal_surface.m', target: 'darwin-host' },
+        )
       }
     } else {
       skipped.push({ tool: ccBin, reason: 'host C compiler unavailable' })

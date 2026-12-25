@@ -74,6 +74,8 @@ fn main() {
             "csrc/coretext_outline.c",
             "csrc/apple_iosurface.h",
             "csrc/apple_iosurface.c",
+            "csrc/apple_metal_surface.h",
+            "csrc/apple_metal_surface.m",
         ] {
             println!("cargo::rerun-if-changed={file}");
         }
@@ -123,7 +125,9 @@ fn main() {
         println!("cargo::rustc-link-lib=framework=CoreText");
         println!("cargo::rustc-link-lib=framework=CoreGraphics");
         println!("cargo::rustc-link-lib=framework=CoreFoundation");
+        println!("cargo::rustc-link-lib=framework=Foundation");
         println!("cargo::rustc-link-lib=framework=IOSurface");
+        println!("cargo::rustc-link-lib=framework=Metal");
         // libcompression supplies the raw LZ4 block encoder used by the
         // prepare role's pose transport (macos_lz4raw_compress) on macOS & iOS.
         println!("cargo::rustc-link-lib=dylib=compression");
@@ -133,6 +137,16 @@ fn main() {
     }
 
     c_build.compile("futureox_native_accel");
+
+    if target_os == "macos" || target_os == "ios" {
+        let mut objc_build = cc::Build::new();
+        objc_build
+            .include("csrc")
+            .file("csrc/apple_metal_surface.m")
+            .opt_level(3)
+            .flag("-ffp-contract=off");
+        objc_build.compile("futureox_native_metal_surface");
+    }
 
     let mut cpp_build = cc::Build::new();
     cpp_build

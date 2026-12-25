@@ -24,6 +24,7 @@ pub mod serve_protocol;
 mod shadow_optics;
 pub mod tile_cache;
 pub mod tiled_host;
+pub mod zero_copy_surface;
 
 pub use device::{AdapterDescription, NativeGpu, RenderedFrame};
 pub use tile_cache::{

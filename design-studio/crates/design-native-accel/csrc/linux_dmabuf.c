@@ -2,6 +2,7 @@
 #include "linux_dmabuf.h"
 
 #if defined(__linux__) || defined(__ANDROID__)
+#include <dlfcn.h>
 #include <fcntl.h>
 #include <linux/dma-buf.h>
 #include <stdlib.h>
@@ -194,6 +195,52 @@ void futureox_linux_dmabuf_destroy(void* slot_handle) {
         close(slot->owned_fd);
     }
     free(slot);
+}
+
+int futureox_linux_dmabuf_describe(
+    const void* slot_handle,
+    uint32_t width,
+    uint32_t height,
+    uint32_t drm_fourcc,
+    uint32_t stride,
+    uint64_t modifier,
+    FutureoxLinuxDmaBufDescriptor* out_desc
+) {
+    if (slot_handle == NULL || out_desc == NULL) {
+        return -1;
+    }
+    if (width == 0u || height == 0u || width > 16384u || height > 16384u) {
+        return -2;
+    }
+    const uint64_t min_stride = (uint64_t)width * 4u;
+    if ((uint64_t)stride < min_stride) {
+        return -3;
+    }
+    const uint64_t required_bytes = (uint64_t)stride * (uint64_t)height;
+    const LinuxDmaBufHandle* slot = (const LinuxDmaBufHandle*)slot_handle;
+    if (slot->owned_fd < 3 || required_bytes > (uint64_t)slot->capacity) {
+        return -4;
+    }
+    out_desc->fd = slot->owned_fd;
+    out_desc->width = width;
+    out_desc->height = height;
+    // Default to DRM_FORMAT_ABGR8888 ('AB24' = 0x34324241) when caller passes 0.
+    out_desc->drm_fourcc = drm_fourcc == 0u ? 0x34324241u : drm_fourcc;
+    out_desc->stride = stride;
+    out_desc->offset = 0u;
+    out_desc->is_kernel_dmabuf = (uint32_t)(slot->is_dmabuf ? 1u : 0u);
+    out_desc->modifier = modifier;
+    return 0;
+}
+
+int futureox_linux_vulkan_dmabuf_probe(void) {
+    void* lib = dlopen("libvulkan.so.1", RTLD_LAZY | RTLD_LOCAL);
+    if (lib == NULL) {
+        return 0;
+    }
+    void* sym = dlsym(lib, "vkGetInstanceProcAddr");
+    (void)dlclose(lib);
+    return sym != NULL ? 1 : 0;
 }
 
 #endif // __linux__ || __ANDROID__
