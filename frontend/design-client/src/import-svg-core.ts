@@ -1905,6 +1905,8 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
       n.height = length(el, 'height', 0, elFontSize)
       if (n.width <= 0 || n.height <= 0) return
       if (tag === 'rect') {
+        // Zero geometry is legal SVG and has no rendered output.
+        if (n.width === 0 || n.height === 0) return
         const hasRx = el.hasAttribute('rx')
         const hasRy = el.hasAttribute('ry')
         const rawRx = hasRx ? Math.max(0, length(el, 'rx', 0, elFontSize)) : undefined
@@ -1953,8 +1955,16 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
         n.radii = [0, 0, 0, 0]
       }
     } else if (tag === 'circle' || tag === 'ellipse') {
-      const rx = length(el, tag === 'circle' ? 'r' : 'rx', 0, elFontSize),
-        ry = length(el, tag === 'circle' ? 'r' : 'ry', 0, elFontSize)
+      const radius = (key: 'rx' | 'ry') => {
+        const value = el.getAttribute(key)?.trim().toLowerCase()
+        return !value || value === 'auto' ? undefined : length(el, key, 0, elFontSize)
+      }
+      const xRadius = tag === 'circle' ? length(el, 'r', 0, elFontSize) : radius('rx')
+      const yRadius = tag === 'circle' ? xRadius : radius('ry')
+      // SVG 2 resolves an unspecified/auto ellipse radius from the other; an
+      // explicit zero instead disables rendering. Keep invalid-length checks.
+      const rx = xRadius ?? yRadius ?? 0, ry = yRadius ?? xRadius ?? 0
+      if (rx === 0 || ry === 0) return
       n.width = rx * 2
       n.height = ry * 2
       if (n.width <= 0 || n.height <= 0) return
