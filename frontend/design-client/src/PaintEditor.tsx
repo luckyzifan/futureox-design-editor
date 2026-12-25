@@ -68,6 +68,7 @@ import {
 } from './pattern-source-picker'
 import { requestBitmapEdit, resizeSelectionToOriginalSize } from './bitmap-pixel-edit'
 import { textRunColorAtRange, useActiveTextEditRange } from './active-text-edit'
+import { capturePointerIds } from './pointer-gestures'
 
 export const PAINT_BLENDS: Blend[] = [
   'normal',
@@ -1243,24 +1244,48 @@ function ImageAdjustControls({ paint, onChange, editor }: { paint: Paint; onChan
   const { tr } = usePropertyText()
   const adjust = { ...defaultImageAdjust(), ...paint.adjust }
   // One continuous drag is one undo step. Track transaction ownership so
-  // Escape or popover unmount never leaves `editor.interactionActive` stuck.
-  const activeSession = useRef<number | null>(null)
+  // pointer release outside, window blur, Escape or popover unmount never
+  // leaves `editor.interactionActive` stuck or commits a cancelled slider.
+  const activeSession = useRef<{ editor: Editor; session: number } | null>(null)
+  const dragPointer = useRef<number | null>(null)
   const editorRef = useRef(editor)
   editorRef.current = editor
   const begin = () => {
     const currentEditor = editorRef.current
-    if (!currentEditor || currentEditor.interactionActive) return
+    if (!currentEditor || currentEditor.interactionActive) return false
     currentEditor.begin('调整图片')
-    if (currentEditor.interactionActive) activeSession.current = currentEditor.sessionGeneration
+    if (!currentEditor.interactionActive) return false
+    activeSession.current = { editor: currentEditor, session: currentEditor.sessionGeneration }
+    return true
   }
-  const end = () => {
+  const finish = (cancel: boolean) => {
     const owner = activeSession.current
     activeSession.current = null
-    const currentEditor = editorRef.current
-    if (owner === null || !currentEditor || currentEditor.sessionGeneration !== owner || !currentEditor.interactionActive) return
-    currentEditor.commit()
+    dragPointer.current = null
+    if (!owner || owner.editor.sessionGeneration !== owner.session || !owner.editor.interactionActive) return
+    if (cancel) owner.editor.cancel()
+    else owner.editor.commit()
   }
-  useEffect(() => () => { end() }, [editor])
+  const end = () => finish(false)
+  const cancel = () => finish(true)
+  useEffect(() => {
+    const onPointerUp = (event: PointerEvent) => {
+      if (dragPointer.current !== null && dragPointer.current === event.pointerId) end()
+    }
+    const onPointerCancel = (event: PointerEvent) => {
+      if (dragPointer.current !== null && dragPointer.current === event.pointerId) cancel()
+    }
+    const onWindowBlur = () => cancel()
+    window.addEventListener('pointerup', onPointerUp)
+    window.addEventListener('pointercancel', onPointerCancel)
+    window.addEventListener('blur', onWindowBlur)
+    return () => {
+      window.removeEventListener('pointerup', onPointerUp)
+      window.removeEventListener('pointercancel', onPointerCancel)
+      window.removeEventListener('blur', onWindowBlur)
+      cancel()
+    }
+  }, [editor])
   return <div className="field-grid image-adjust-sliders" data-testid="image-adjust-controls">
     {IMAGE_ADJUST_FIELDS.map(({ key, zh }) => {
       const value = Math.round((adjust[key] ?? 0) * 100)
@@ -1268,13 +1293,22 @@ function ImageAdjustControls({ paint, onChange, editor }: { paint: Paint; onChan
       return <label key={key} className="adjust-row" aria-label={tr(zh)} title={tr('双击复位')} onDoubleClick={() => { begin(); set(0); end() }}>
         <span>{tr(zh)}</span>
         <input type="range" min={-100} max={100} step={1} value={value}
-          onPointerDown={begin} onPointerUp={end} onPointerCancel={end}
+          onPointerDown={event => {
+            if (event.button !== 0 || event.isPrimary === false) return
+            if (!begin()) return
+            dragPointer.current = event.pointerId
+            capturePointerIds(event.currentTarget, [event.pointerId])
+          }}
+          onPointerUp={event => { if (dragPointer.current === event.pointerId) end() }}
+          onPointerCancel={event => { if (dragPointer.current === event.pointerId) cancel() }}
           onKeyDown={event => {
-            if (event.key === 'Escape') { end(); return }
+            if (event.key === 'Escape') { cancel(); return }
             if (event.metaKey || event.ctrlKey || event.altKey || !RANGE_ADJUST_KEYS.has(event.key)) return
+            if (dragPointer.current !== null) return
             begin()
           }}
-          onKeyUp={end} onBlur={end}
+          onKeyUp={() => { if (dragPointer.current === null) end() }}
+          onBlur={cancel}
           onChange={event => set(Number(event.target.value))}
           onDoubleClick={event => { event.preventDefault(); event.stopPropagation(); begin(); set(0); end() }} />
         <span className="adjust-value">{value}</span>

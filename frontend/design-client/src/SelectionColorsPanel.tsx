@@ -15,6 +15,7 @@ import { interfacePreference, useInterfacePreferences } from './interface-prefer
 import { isEffectivelyLocked } from './layer-lock'
 import { disabledOverrideFields } from './disabled-override-fields'
 import type { ParentMap } from './geometry'
+import { capturePointerIds } from './pointer-gestures'
 import {
   selectionColors,
   replaceSelectionColor,
@@ -87,20 +88,37 @@ export const SelectionColorsPanel = memo(function SelectionColorsPanel({ editor 
         settingsRef.current.open = false
     }
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && sliderDragRef.current) {
+        event.preventDefault()
+        event.stopPropagation()
+        finishSliderDrag(true)
+        return
+      }
       if (event.key !== 'Escape' || !settingsRef.current?.open) return
       event.preventDefault()
       event.stopPropagation()
       settingsRef.current.open = false
       settingsRef.current.querySelector<HTMLElement>('summary')?.focus()
     }
-    const onBlur = () => { clearHover(); dismissSettings() }
+    const onPointerUp = (event: PointerEvent) => {
+      if (sliderDragRef.current?.pointerId === event.pointerId) finishSliderDrag(false)
+    }
+    const onPointerCancel = (event: PointerEvent) => {
+      if (sliderDragRef.current?.pointerId === event.pointerId) finishSliderDrag(true)
+    }
+    const onBlur = () => { finishSliderDrag(true); clearHover(); dismissSettings() }
     document.addEventListener('pointerdown', onPointerDown, true)
     window.addEventListener('keydown', onKeyDown, true)
+    window.addEventListener('pointerup', onPointerUp)
+    window.addEventListener('pointercancel', onPointerCancel)
     window.addEventListener('blur', onBlur)
     return () => {
       document.removeEventListener('pointerdown', onPointerDown, true)
       window.removeEventListener('keydown', onKeyDown, true)
+      window.removeEventListener('pointerup', onPointerUp)
+      window.removeEventListener('pointercancel', onPointerCancel)
       window.removeEventListener('blur', onBlur)
+      finishSliderDrag(true)
       clearHover()
     }
   }, [editor])
@@ -299,7 +317,7 @@ export const SelectionColorsPanel = memo(function SelectionColorsPanel({ editor 
                 rowKey, startSlider: currentSlider, baseline,
                 pointerId: event.pointerId, session: editor.sessionGeneration,
               }
-              event.currentTarget.setPointerCapture?.(event.pointerId)
+              capturePointerIds(event.currentTarget, [event.pointerId])
             }}
             onPointerUp={event => {
               if (sliderDragRef.current?.rowKey === rowKey && sliderDragRef.current.pointerId === event.pointerId)
@@ -313,7 +331,7 @@ export const SelectionColorsPanel = memo(function SelectionColorsPanel({ editor 
               if (sliderDragRef.current?.rowKey === rowKey && sliderDragRef.current.pointerId === event.pointerId)
                 finishSliderDrag(true)
             }}
-            onBlur={() => { if (sliderDragRef.current?.rowKey === rowKey) finishSliderDrag(false) }}
+            onBlur={() => { if (sliderDragRef.current?.rowKey === rowKey) finishSliderDrag(true) }}
             onChange={event => {
               if (!editableIds.length) return
               const nextVal = Number(event.currentTarget.value)
