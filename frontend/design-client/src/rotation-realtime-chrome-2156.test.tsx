@@ -523,3 +523,37 @@ test('editor.preview fallback rotation never freezes chromeDocument or outline c
   expect(editor.state.doc).toEqual(before)
   expect(outline().getAttribute('points')).toBe(beforePoints)
 })
+
+test.each([['layout',false],['page',false],['new-document',false],['escape',false],['pan',false],['zoom',false],['pan',true],['zoom',true]] as const)('#6707 held rotation retires on %s camera-free=%s without waiting for stale presentation',async(mode,cameraFree)=>{
+  vi.stubEnv('VITE_DESIGN_CANVAS_CAMERA_FREE',cameraFree?'1':'0')
+  try {
+  boundary.withReadyCanvas=true
+  const a=node('ellipse',80,100,80,60)
+  const first=await mountScene([a],{rasterProfile:'figma'})
+  let secondPage:string|undefined
+  if(mode==='page'){
+    await act(async()=>{expect(editor.addPage()).toBe(true)})
+    secondPage=editor.state.page
+    expect(secondPage).not.toBe(first.pages[0].id)
+    await act(async()=>editor.set({page:first.pages[0].id,view:{x:0,y:0,zoom:1}}))
+    await presentExact(editor.state.doc)
+  }
+  await act(async()=>editor.select([a.id]))
+  const handle=mount.querySelector<HTMLElement>('[data-testid="rotate-corner-1"]')!
+  const start={x:Number(handle.dataset.anchorX),y:Number(handle.dataset.anchorY)}
+  const pt=turn(start,{x:120,y:130},35)
+  const held=()=>mount.querySelector('[data-testid="rotation-composite-preview"],[data-testid="rotation-source-paint"]')
+  await act(async()=>pointer('pointerdown',start.x,start.y,handle))
+  await act(async()=>pointer('pointermove',pt.x,pt.y));await flushFrames()
+  expect(held()).not.toBeNull()
+  await act(async()=>pointer('pointerup',pt.x,pt.y))
+  expect(held()).not.toBeNull()
+  if(mode==='layout')await act(async()=>interfacePreference.set({uiMode:'sketch'}))
+  if(mode==='page')await act(async()=>editor.set({page:secondPage!}))
+  if(mode==='new-document')await act(async()=>editor.load(blank('new doc')))
+  if(mode==='escape')await act(async()=>key('Escape'))
+  if(mode==='pan')await act(async()=>editor.set({view:{...editor.state.view,x:editor.state.view.x+20}}))
+  if(mode==='zoom')await act(async()=>editor.set({view:{...editor.state.view,zoom:1.2}}))
+  expect(held()).toBeNull()
+  } finally { vi.unstubAllEnvs() }
+})
