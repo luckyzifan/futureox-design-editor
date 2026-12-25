@@ -1346,17 +1346,22 @@ test('117.sketch still exports its 106 editable strings despite native line boxe
   // Later native checked-line, scroll/video and prototype variable-target
   // additions grow the schema to 6304 bytes. The 117.sketch message and
   // all 575 blobs stay byte-identical; preserve their independent oracles.
+  // 80ea2523a then removed non-native MediaAction.STOP and TriggerDevice.GAMEPAD
+  // (native schema_ordinals asserts both exclusions). The compact schema is
+  // now 6292 bytes; payload, editable text and all blob oracles stay unchanged.
   const canvas = figArchive(bytes)['canvas.fig']
   expect(createHash('sha256').update(canvas).digest('hex'))
-    .toBe('1d32376cd8b8f66fc183f8aface28df8ada9a615f54d5d491929cb5696ab0165')
+    .toBe('164a18c39b53d0b494414368dc905079c9f99ced626078572395ac3eb5a07f8c')
   const schemaLength = new DataView(canvas.buffer, canvas.byteOffset, canvas.byteLength).getUint32(12, true)
-  expect(schemaLength).toBe(6304)
+  expect(schemaLength).toBe(6292)
   expect(createHash('sha256').update(canvas.slice(16, 16 + schemaLength)).digest('hex'))
-    .toBe('69a1aff09f7b83469df38e39c0a101fbd2acdc3be1c59159307d585acdb173c0')
+    .toBe('043c64f9358f2c0970217c68eb69d198a8c625d021cf6923e42478a0dfcb0a52')
   expect(createHash('sha256').update(canvas.slice(16 + schemaLength)).digest('hex'))
     .toBe('e57854a9379a3cf17027ef42d5343d4d4aed7320a613aa7cba4073d8d62b990d')
   const nativeSchema = decodeBinarySchema(inflateSync(canvas.slice(16, 16 + schemaLength)))
   const nativeField = (type: string, name: string) => nativeSchema.definitions.find(d => d.name === type)?.fields.find(f => f.name === name)
+  expect(nativeField('TriggerDevice', 'GAMEPAD')).toBeUndefined()
+  expect(nativeField('MediaAction', 'STOP')).toBeUndefined()
   expect(nativeField('VariableDataType', 'MAP')?.value).toBe(6)
   expect(nativeField('VariableResolvedDataType', 'MAP')?.value).toBe(5)
   expect(nativeField('VariableAnyValue', 'mapValue')).toMatchObject({ value: 7, type: 'VariableMap' })
