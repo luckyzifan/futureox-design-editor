@@ -725,6 +725,7 @@ dependencies = [
  "base64 0.22.1",
  "foldhash",
  "futureox-design-foundation",
+ "futureox-design-gpu-packet",
  "futureox-design-kernel",
  "mimalloc",
  "naga",
