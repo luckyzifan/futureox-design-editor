@@ -727,6 +727,7 @@ dependencies = [
  "futureox-design-foundation",
  "futureox-design-gpu-packet",
  "futureox-design-kernel",
+ "futureox-design-native-accel",
  "mimalloc",
  "naga",
  "png",
