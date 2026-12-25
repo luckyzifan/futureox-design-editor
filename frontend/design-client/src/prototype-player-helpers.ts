@@ -4,7 +4,7 @@ import type { Bounds, DesignDocument, DesignNode, Point } from './model'
 import { computeStickyScreenTop, type StickySplit } from './prototype-sticky'
 
 export function nestedPrototypeLocalClip(
-  ranges: ReadonlyMap<string, unknown>,
+  ranges: ReadonlyMap<string, { viewport?: { width: number; height: number } }>,
   doc: DesignDocument,
   table: ReadonlyMap<string, SceneEntry>,
   entry: SceneEntry,
@@ -13,9 +13,9 @@ export function nestedPrototypeLocalClip(
   if (!node) return undefined
   let polygon: Point[] | undefined
   for (const id of entry.ancestors) {
-    const range = ranges.get(id) as { width?: number; height?: number } | undefined
+    const range = ranges.get(id) as { width?: number; height?: number; viewport?: { width: number; height: number } } | undefined
     if (!range) continue
-    const frame = doc.nodes[id]
+    const frame = range.viewport ?? doc.nodes[id]
     const ancestorEntry = table.get(id)
     if (!frame || !ancestorEntry) continue
     const width = typeof range.width === 'number' ? range.width : frame.width

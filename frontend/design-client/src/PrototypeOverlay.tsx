@@ -11,6 +11,7 @@ import { reducedMotionRequested } from './prototype-motion'
 import { useProfessionalDialogText } from './professional-dialog-messages'
 import { allParents, apply, scene } from './geometry'
 import type { DesignDocument } from './model'
+import { sketchViewport } from './sketch-prototype-viewport'
 import { nestedPrototypeClip, nestedPrototypeScroll, nestedPrototypeView } from './prototype-nested-scroll'
 import { isAxisAlignedHotspotMatrix, nestedPrototypeLocalClip, prototypeHotspotStyle } from './prototype-player-helpers'
 
@@ -52,8 +53,9 @@ export function Overlay({
   const scrollOffsetsRef = useRef(scrollOffsets)
   scrollOffsetsRef.current = scrollOffsets
   const pointerDragRef = useRef<{ id: number; x: number; y: number; moved: boolean } | null>(null)
-  const view = useMemo(() => nestedPrototypeView(doc, id, scrollOffsets, true, true, { width: box.width, height: box.height }),
-    [doc, id, scrollOffsets, box.width, box.height])
+  const overlayViewport = useMemo(() => (sketch ? sketchViewport(doc, doc.nodes[id]) : undefined) ?? { width: box.width, height: box.height }, [doc, id, sketch, box.width, box.height])
+  const view = useMemo(() => nestedPrototypeView(doc, id, scrollOffsets, true, true, overlayViewport),
+    [doc, id, scrollOffsets, overlayViewport])
   const viewDoc = view.doc
   const viewEntries = useMemo(() => viewDoc === doc ? entries : scene(viewDoc, pageId), [doc, entries, pageId, viewDoc])
   const overlayEntryTable = useMemo(() => new Map(viewEntries.map(item => [item.id, item])), [viewEntries])

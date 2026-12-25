@@ -7,6 +7,7 @@ import { PROTOTYPE_SCROLL_BEHAVIOR_KEY } from './prototype-presentation'
 import { stickyCameraDelta } from './prototype-sticky'
 
 type Offsets = Record<string, Point>
+<<<<<<< HEAD
 export type NestedPrototypeViewport = { width: number; height: number }
 export type NestedPrototypeRange = {
   offset: Point; max: Point; horizontal: boolean; vertical: boolean
@@ -110,6 +111,14 @@ export function nestedPrototypeView(
   includeRoot = false,
   viewport?: NestedPrototypeViewport,
 ) {
+=======
+type Viewport = { width: number; height: number }
+type Range = { offset: Point; max: Point; horizontal: boolean; vertical: boolean; viewport?: Viewport }
+
+/** A preview-only projection of the kernel's solved layout. Scroll affects
+ * both the displayed document and its hit regions, never the authored file. */
+export function nestedPrototypeView(doc: DesignDocument, root: string, offsets: Offsets, enabled: boolean, includeRoot = false, rootViewport?: Viewport) {
+>>>>>>> origin/pr-6530
   let nodes = doc.nodes
   const ranges = new Map<string, Range>()
   function visit(id: string) {
@@ -117,15 +126,25 @@ export function nestedPrototypeView(
     if (!frame?.visible) return
     const mode = frame.prototypeOverflow
     if (frame.kind === 'frame' && mode && mode !== 'none') {
+<<<<<<< HEAD
       const override = includeRoot && id === root ? viewport : undefined
       const viewWidth = Math.max(0.01, override?.width ?? frame.width)
       const viewHeight = Math.max(0.01, override?.height ?? frame.height)
       const max = { x: 0, y: 0 }
+=======
+      const viewport = id === root ? rootViewport : undefined
+      const width = viewport?.width ?? frame.width, height = viewport?.height ?? frame.height
+      const max = {
+        x: viewport && mode !== 'vertical' ? Math.max(0, frame.width - width) : 0,
+        y: viewport && mode !== 'horizontal' ? Math.max(0, frame.height - height) : 0,
+      }
+>>>>>>> origin/pr-6530
       const padding = frame.layout && frame.layout.mode !== 'none' ? frame.layout.padding : undefined
       for (const child of frame.children) {
         const layer = doc.nodes[child]
         if (!layer.visible || layer.fixedToViewport) continue
         const rect = selectionParentBounds(doc, child)
+<<<<<<< HEAD
         if (mode !== 'vertical') max.x = Math.max(max.x, rect.x + rect.width + (padding?.[1] ?? 0) - viewWidth)
         if (mode !== 'horizontal') max.y = Math.max(max.y, rect.y + rect.height + (padding?.[2] ?? 0) - viewHeight)
       }
@@ -169,6 +188,14 @@ export function nestedPrototypeView(
         return localDx || localDy ? [{ id: sticky.id, localDx, localDy }] : []
       })
       if (!frame.clip || shifted.size || offset.x || offset.y || stickyDeltas.length) {
+=======
+        if (mode !== 'vertical') max.x = Math.max(max.x, rect.x + rect.width + (padding?.[1] ?? 0) - width)
+        if (mode !== 'horizontal') max.y = Math.max(max.y, rect.y + rect.height + (padding?.[2] ?? 0) - height)
+      }
+      const offset = { x: clamp(offsets[id]?.x || 0, 0, max.x), y: clamp(offsets[id]?.y || 0, 0, max.y) }
+      ranges.set(id, { max, offset, horizontal: mode !== 'vertical', vertical: mode !== 'horizontal', ...(viewport ? { viewport } : {}) })
+      if (!frame.clip || offset.x || offset.y) {
+>>>>>>> origin/pr-6530
         if (nodes === doc.nodes) nodes = { ...nodes }
         if (!frame.clip || offset.x || offset.y) {
           const nextFrame = { ...frame, clip: true }
@@ -217,9 +244,14 @@ export function nestedPrototypeScroll(view: View, entries: readonly SceneEntry[]
   const table = new Map(entries.map(entry => [entry.id, entry]))
   const inside = (entry: SceneEntry) => {
     const layer = view.doc.nodes[entry.id], p = apply(inverse(entry.matrix), point)
+<<<<<<< HEAD
     const range = view.ranges.get(entry.id)
     const width = range?.width ?? layer.width, height = range?.height ?? layer.height
     return p.x >= 0 && p.y >= 0 && p.x <= width && p.y <= height
+=======
+    const viewport = view.ranges.get(entry.id)?.viewport ?? layer
+    return p.x >= 0 && p.y >= 0 && p.x <= viewport.width && p.y <= viewport.height
+>>>>>>> origin/pr-6530
   }
   let parentChain: readonly string[] | undefined
   for (let index = entries.length - 1; index >= 0; index--) {
@@ -257,9 +289,14 @@ export function nestedPrototypeScroll(view: View, entries: readonly SceneEntry[]
 export function nestedPrototypeClip(view: View, table: ReadonlyMap<string, SceneEntry>, entry: SceneEntry, zoom: number) {
   let polygon: Point[] | undefined
   for (const id of entry.ancestors) {
+<<<<<<< HEAD
     const range = view.ranges.get(id)
     if (!range) continue
     const matrix = inverse(table.get(id)!.matrix)
+=======
+    if (!view.ranges.has(id)) continue
+    const frame = view.ranges.get(id)?.viewport ?? view.doc.nodes[id], matrix = inverse(table.get(id)!.matrix)
+>>>>>>> origin/pr-6530
     polygon ??= boxPoints(entry.bounds)
     for (const distance of [
       (p: Point) => p.x, (p: Point) => range.width - p.x,
