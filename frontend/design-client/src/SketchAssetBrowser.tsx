@@ -76,6 +76,7 @@ export function SketchAssetBrowser({
   commandRef,
   actions,
   insert,
+  insertMany,
   returnToCanvas,
   initialAssetId,
   sourceFilter,
@@ -94,6 +95,7 @@ export function SketchAssetBrowser({
   commandRef?: AssetCommandRef
   actions: (item: Asset) => ReactNode
   insert: (item: Asset) => void
+  insertMany?: (items: Asset[]) => void
   returnToCanvas: () => void
   initialAssetId?: string
   sourceFilter?: ReactNode
@@ -475,7 +477,11 @@ export function SketchAssetBrowser({
             : t('置入', 'Insert')}
           data-color={category === 'color' || undefined}
           data-count={targets.length}
-          onClick={() => targets.forEach(item => insert(item))}
+          onClick={() => {
+            if (targets.length === 1) insert(targets[0])
+            else if (insertMany) insertMany(targets)
+            else targets.forEach(item => insert(item))
+          }}
         >
           <LogIn size={18} />
           {targets.length > 1 && <span className="asset-place-count" aria-hidden="true">{targets.length}</span>}

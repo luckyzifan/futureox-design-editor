@@ -6,6 +6,9 @@ import { useProfessionalDialogText } from './professional-dialog-messages'
 import { editLibrary, librarySource } from './sketch-library-links'
 import { uninstallLibrary, type LibraryPackage } from './design-system'
 import { useInterfacePreferences } from './interface-preference'
+import { desktopBridge } from './desktop'
+import { pickedFileSourceToken } from './host-picked-files'
+import { useSketchLibraryPreferences, writeSketchLibraryPreferences } from './sketch-library-preferences'
 import type { DesignDocument } from './model'
 import { embeddedSketchLibraries } from './sketch-library-external'
 import {
@@ -82,6 +85,32 @@ export function SketchLibrariesManager({ editor, compact = false }: { editor: Ed
   const [error, setError] = useState('')
   const [errorSource, setErrorSource] = useState<'import' | 'uninstall' | null>(null)
   const [notice, setNotice] = useState('')
+  const preferences = useSketchLibraryPreferences()
+  const [missing, setMissing] = useState<Record<string, true>>({})
+  const [dragActive, setDragActive] = useState(false)
+  const updatePreferences = (patch: Parameters<typeof writeSketchLibraryPreferences>[0]) => {
+    writeSketchLibraryPreferences(patch)
+  }
+  useEffect(() => {
+    const bridge = desktopBridge()
+    const check = bridge?.pickedFileExists
+    let alive = true
+    const verify = async () => {
+      const next: Record<string, true> = {}
+      if (check) {
+        for (const record of records) {
+          if (!record.sourceToken) continue
+          try {
+            const result = await check({ token: record.sourceToken })
+            if (result.status === 'ok' && !result.exists) next[record.id.toLowerCase()] = true
+          } catch (failure) { void failure }
+        }
+      }
+      if (alive) setMissing(next)
+    }
+    void verify()
+    return () => { alive = false }
+  }, [records])
   const [pendingUpdate, setPendingUpdate] = useState<{
     previous?: DesignDocument
     next: LibraryPackage
@@ -127,6 +156,17 @@ export function SketchLibrariesManager({ editor, compact = false }: { editor: Ed
     }
     return [...map.values()].sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
   }, [installed, records, doc])
+  const visibleEntries = preferences.enabledOnly
+    ? entries.filter(entry => entry.record?.enabled !== false)
+    : entries
+  const dropLibraryFile = (file: File | undefined) => {
+    if (!file || busy) return
+    imports.invalidate()
+    setTarget('new')
+    setError('')
+    setErrorSource(null)
+    void importFile(file, 'new')
+  }
 
   const chooseFile = (id: string | 'new') => {
     imports.invalidate()
@@ -136,16 +176,16 @@ export function SketchLibrariesManager({ editor, compact = false }: { editor: Ed
     picker.current?.click()
   }
 
-  const importFile = async (file: File) => {
+  const importFile = async (file: File, pickedTarget: string | 'new' = target) => {
     const request = imports.begin(editor)
     setBusy(true)
     setError('')
     setErrorSource(null)
     setNotice('')
     try {
-      const existing = target !== 'new' ? entries.find(entry => entry.id.toLowerCase() === target.toLowerCase()) : undefined
-      if (existing?.installedDigest && target !== 'new') {
-        const prepared = await prepareSketchLibraryFile(editor, file, locale, request, { expectedId: target })
+      const existing = pickedTarget !== 'new' ? entries.find(entry => entry.id.toLowerCase() === pickedTarget.toLowerCase()) : undefined
+      if (existing?.installedDigest && pickedTarget !== 'new') {
+        const prepared = await prepareSketchLibraryFile(editor, file, locale, request, { expectedId: pickedTarget })
         if (!request.isCurrent()) return
         if (prepared.package.digest === existing.installedDigest) {
           applySketchLibraryUpdatePackage(editor, editor.authoredDocument, prepared.package, {
@@ -154,6 +194,7 @@ export function SketchLibrariesManager({ editor, compact = false }: { editor: Ed
             designSnapshot: prepared.sourceFormat === 'fig' || prepared.sourceFormat === 'fd',
           })
           if (existing.record?.digest) clearSketchLibraryWorkingId(existing.id, existing.record.digest)
+          setMissing(previous => { const next = { ...previous }; delete next[existing.id.toLowerCase()]; return next })
           setNotice(tr('组件库已是最新版本'))
           return
         }
@@ -168,11 +209,12 @@ export function SketchLibrariesManager({ editor, compact = false }: { editor: Ed
         return
       }
       const result = await importSketchLibraryFile(editor, file, locale, request, {
-        expectedId: target === 'new' ? undefined : target,
+        expectedId: pickedTarget === 'new' ? undefined : pickedTarget,
       })
       if (!request.isCurrent()) return
       if (existing?.record?.digest) clearSketchLibraryWorkingId(existing.id, existing.record.digest)
-      if (target === 'new') setNotice(tr('组件库已导入'))
+      setMissing(previous => { const next = { ...previous }; delete next[result.package.id.toLowerCase()]; if (existing) delete next[existing.id.toLowerCase()]; return next })
+      if (pickedTarget === 'new') setNotice(tr('组件库已导入'))
       else if (result.updated) setNotice(tr('组件库已更新'))
       else setNotice(tr('组件库已是最新版本'))
     } catch (reason) {
@@ -263,13 +305,31 @@ export function SketchLibrariesManager({ editor, compact = false }: { editor: Ed
     }
     if (pending.existing.installedDigest) clearSketchLibraryWorkingId(pending.existing.id, pending.existing.installedDigest)
     if (pending.existing.record?.digest) clearSketchLibraryWorkingId(pending.existing.id, pending.existing.record.digest)
+    setMissing(previous => { const next = { ...previous }; delete next[pkg.id.toLowerCase()]; delete next[pending.existing.id.toLowerCase()]; return next })
     setPendingUpdate(undefined)
     setNotice(tr('组件库已更新'))
   }
 
   return (
     <>
-    <section className="sketch-libraries-manager" aria-label={tr('组件库')} data-compact={compact || undefined}>
+    <section className="sketch-libraries-manager" aria-label={tr('组件库')} data-compact={compact || undefined}
+      data-testid="sketch-libraries-manager" data-drag-active={dragActive || undefined}
+      onDragOver={event => {
+        if (!event.dataTransfer?.types?.includes('Files')) return
+        event.preventDefault()
+        setDragActive(true)
+      }}
+      onDragLeave={event => {
+        if (event.currentTarget.contains(event.relatedTarget as Node | null)) return
+        setDragActive(false)
+      }}
+      onDrop={event => {
+        event.preventDefault()
+        setDragActive(false)
+        const files = [...(event.dataTransfer?.files ?? [])]
+        const file = files.find(item => /\.sketch$/i.test(item.name)) ?? files[0]
+        dropLibraryFile(file)
+      }}>
       <div className="dialog-toolbar">
         <button type="button" className="dialog-btn primary" disabled={busy} onClick={() => chooseFile('new')}>
           {tr('添加组件库…')}
@@ -287,36 +347,63 @@ export function SketchLibrariesManager({ editor, compact = false }: { editor: Ed
         />
         {notice && <span role="status" className="dialog-status-note">{notice}</span>}
       </div>
+      <div className="sketch-library-filters">
+        <label className="check-row">
+          <input type="checkbox" data-testid="sketch-libraries-enabled-only" checked={preferences.enabledOnly}
+            onChange={event => updatePreferences({ enabledOnly: event.currentTarget.checked })} />
+          <span>{libraryMessage(locale, '仅显示已启用', 'Show Enabled Only')}</span>
+        </label>
+        <label className="check-row">
+          <input type="checkbox" data-testid="sketch-libraries-auto-update" checked={preferences.autoUpdate}
+            onChange={event => updatePreferences({ autoUpdate: event.currentTarget.checked })} />
+          <span>{libraryMessage(locale, '自动更新', 'Auto Update')}</span>
+        </label>
+      </div>
+      <p className="dialog-status-note" data-testid="sketch-libraries-drop-hint">
+        {libraryMessage(locale, '可拖入 .sketch 组件库文件以添加。', 'Drop a .sketch library file here to add it.')}
+      </p>
       {error && <p role="alert" className="dialog-status-note">{error}</p>}
       {!entries.length && (
         <p className="dialog-status-note">
           {tr('还没有组件库。添加本地组件库文件（.fdlib / .fig / .fd / .sketch）后可在新文档中自动使用。')}
         </p>
       )}
-      {entries.length > 0 && (
+      {entries.length > 0 && visibleEntries.length === 0 && (
+        <p className="dialog-status-note">{libraryMessage(locale, '没有已启用的组件库。', 'No enabled libraries.')}</p>
+      )}
+      {visibleEntries.length > 0 && (
         <div className="dialog-list">
-          {entries.map(entry => {
+          {visibleEntries.map(entry => {
             const record = entry.record
             const source = librarySource(editor, entry.id) ?? (record ? sketchLibrarySourceFile(entry.id, record.digest) : undefined)
             const availableFile = source?.file
             const newerRelease = !!entry.installedDigest && !!record && record.digest !== entry.installedDigest
-            const updateAvailable = newerRelease || (!!record && !!availableFile && sketchLibraryHasUpdate(record, {
+            const updateAvailable = preferences.autoUpdate && (newerRelease || (!!record && !!availableFile && sketchLibraryHasUpdate(record, {
               size: availableFile.size,
               lastModified: availableFile.lastModified,
-            }))
+            })))
             const referenced = !!entry.installedDigest && libraryIsReferenced(doc, entry.id)
             const hasEditSource = !!(source && (source.file || source.workingId)) || !!record?.packageJson
+            const sourceToken = record?.sourceToken ?? pickedFileSourceToken(source?.file)
+            const sourceMissing = !!record && (!!missing[entry.id.toLowerCase()] ||
+              (!!record.sourceName && !record.sourceToken && !source?.file))
             return (
-              <div className="local-file-row sketch-library-row" data-library-id={entry.id} key={entry.id}>
+              <div className="local-file-row sketch-library-row" data-library-id={entry.id} key={entry.id} data-missing-library={sourceMissing || undefined}>
                 <div className="sketch-library-row-main">
                   <LibraryThumbnail entry={entry} record={record} />
                   <strong>{entry.name}</strong>
                   <span className="dialog-badge">
                     {entry.installedDigest ? tr('已安装') : tr('可用')} · v{entry.installedVersion ?? entry.version}
                   </span>
+                  {sourceMissing && <span className="dialog-badge" data-missing-library>{libraryMessage(locale, '组件库缺失', 'Missing Library')}</span>}
                   {updateAvailable && <span className="dialog-badge" data-update-available>{tr('存在可用更新')}</span>}
                   {record?.sourceName && <small>{record.sourceName}</small>}
                 </div>
+                {sourceMissing && (
+                  <p role="alert" className="dialog-status-note" data-testid={`sketch-library-missing-${entry.id}`}>
+                    {libraryMessage(locale, '组件库缺失：组件库文件已移动或删除，请重新定位以恢复。', 'Missing Library: the library file was moved or deleted. Locate it to recover.')}
+                  </p>
+                )}
                 {record && (
                   <label className="check-row">
                     <input
@@ -343,6 +430,20 @@ export function SketchLibrariesManager({ editor, compact = false }: { editor: Ed
                   <button
                     type="button"
                     className="dialog-btn"
+                    data-testid={`sketch-library-reveal-${entry.id}`}
+                    disabled={busy || !sourceToken || !desktopBridge()?.revealPickedFile}
+                    onClick={() => {
+                      if (!sourceToken) return
+                      void desktopBridge()?.revealPickedFile?.({ token: sourceToken })
+                    }}
+                    title={libraryMessage(locale, '在访达中显示组件库文件', 'Show the library file in Finder')}
+                  >
+                    {libraryMessage(locale, '在访达中显示', 'Show in Finder')}
+                  </button>
+                  <button
+                    type="button"
+                    className="dialog-btn"
+                    data-testid={`sketch-library-relocate-${entry.id}`}
                     disabled={busy}
                     onClick={() => chooseFile(entry.id)}
                     title={tr('重新定位组件库文件…')}

@@ -3,6 +3,8 @@ import type { Editor } from './engine'
 export type SketchWorkspaceAction =
   | 'toggle-agents'
   | 'start-agent-session'
+  | 'insert-text-style'
+  | 'insert-layer-style'
   | 'insert-frame-template'
   | 'insert-graphic-template'
   | 'new-from-template'

@@ -1,13 +1,37 @@
-// Host-owned generic bounded file picker. Only bounded bytes, display names
-// and optional relative paths cross back to the renderer.
-import { constants as fsConstants } from 'node:fs'
+// Host-owned generic bounded file picker. Only bounded bytes, display names,
+// optional relative paths and opaque source tokens cross back to the renderer.
+import { constants as fsConstants, existsSync } from 'node:fs'
 import { lstat, open, readdir, realpath } from 'node:fs/promises'
 import path from 'node:path'
+import { randomUUID } from 'node:crypto'
 
 const PICK_FILES_MAX_COUNT = 16
 const PICK_FILES_MAX_TOTAL_BYTES = 128 * 1024 * 1024
 const PICK_DIRECTORY_MAX_FILES = 128
 const PICK_DIRECTORY_MAX_DEPTH = 4
+const PICK_SOURCE_TOKEN_LIMIT = 256
+const pickedSourcePaths = new Map()
+
+function rememberPickedSourcePath(filePath) {
+  const token = randomUUID()
+  if (pickedSourcePaths.size >= PICK_SOURCE_TOKEN_LIMIT) {
+    const oldest = pickedSourcePaths.keys().next().value
+    if (oldest !== undefined) pickedSourcePaths.delete(oldest)
+  }
+  pickedSourcePaths.set(token, filePath)
+  return token
+}
+
+export function pickedSourcePath(token) {
+  if (typeof token !== 'string' || !/^[0-9a-f-]{36}$/i.test(token)) return undefined
+  return pickedSourcePaths.get(token)
+}
+
+export function pickedSourceExists(token) {
+  const target = pickedSourcePath(token)
+  if (!target) return true
+  try { return existsSync(target) } catch { return false }
+}
 function normalizePickFilters(value, text) {
   if (value === undefined) return []
   if (!Array.isArray(value) || value.length > 8) throw new Error('Invalid file picker filters')
@@ -68,7 +92,7 @@ async function readPickedGenericFile(admitPickedFilePath, rawPath, remainingByte
       offset += bytesRead
     }
     if (!sameFile(await file.stat({ bigint: true }))) throw changed()
-    return { displayName: path.basename(verified), bytes }
+    return { displayName: path.basename(verified), bytes, sourceToken: rememberPickedSourcePath(verified) }
   } finally {
     await file.close()
   }
@@ -113,8 +137,23 @@ async function readPickedDirectoryFiles(admitPickedFilePath, selected, filters) 
   return { status: 'ok', files }
 }
 export function registerHostFilePicker({
-  register, fileDialog, getWindow, getLocale, getText, record, cancelled, admitPickedFilePath,
+  register, fileDialog, getWindow, getLocale, getText, record, cancelled, admitPickedFilePath, shell,
 }) {
+  register('reveal-picked-file', async (value) => {
+    const { token } = record(value, ['token'])
+    const target = pickedSourcePath(token)
+    const text = getText(getLocale())
+    if (!target || typeof shell?.showItemInFolder !== 'function') {
+      return { status: 'error', code: 'PICKED_SOURCE_UNAVAILABLE', message: text.pickSourceUnavailable }
+    }
+    try { shell.showItemInFolder(target) }
+    catch { return { status: 'error', code: 'PICKED_SOURCE_REVEAL_FAILED', message: text.pickSourceUnavailable } }
+    return { status: 'ok' }
+  }, false)
+  register('picked-file-exists', async (value) => {
+    const { token } = record(value, ['token'])
+    return { status: 'ok', exists: pickedSourceExists(token) }
+  }, false)
   register('pick-files', async (value) => {
     const params = value === undefined ? {} : record(value, ['filters', 'multiple', 'directory'])
     const text = getText(getLocale())

@@ -107,6 +107,41 @@ export type LibraryActions = {
   visit: (source: string, instance: string) => void
 }
 const actions = new WeakMap<Editor, LibraryActions>()
+export type SketchUnlinkMoveNotice = {
+  documentId: string
+  pageId: string
+  nodeId: string
+  name: string
+  category: 'symbols' | 'frames' | 'graphics'
+  seq: number
+}
+let unlinkMoveSeq = 1
+const unlinkMoveListeners = new Set<(notice: SketchUnlinkMoveNotice) => void>()
+
+export function subscribeSketchUnlinkMove(listener: (notice: SketchUnlinkMoveNotice) => void) {
+  unlinkMoveListeners.add(listener)
+  return () => { unlinkMoveListeners.delete(listener) }
+}
+
+function publishSketchUnlinkMove(notice: SketchUnlinkMoveNotice) {
+  for (const listener of [...unlinkMoveListeners]) listener(notice)
+}
+
+function sketchNodePageId(doc: DesignDocument, nodeId: string): string | undefined {
+  for (const page of doc.pages) {
+    const stack = [...page.children]
+    const seen = new Set<string>()
+    while (stack.length) {
+      const id = stack.pop()
+      if (!id || seen.has(id)) continue
+      seen.add(id)
+      if (id === nodeId) return page.id
+      const node = doc.nodes[id]
+      if (node) stack.push(...node.children)
+    }
+  }
+}
+
 export function bindLibraryActions(editor: Editor, next: LibraryActions) {
   actions.set(editor, next)
   return () => {
@@ -243,6 +278,7 @@ export function unlinkAsset(editor: Editor, base: DesignDocument, link: LinkedAs
   )
     return
   let resultId = ''
+  const originalPageId = allParents(base).get(link.id)
   const result = editor.change('与组件库取消关联', draft => {
     if (link.category === 'symbols') {
       resultId = unlinkSymbol(draft, link, en)
@@ -337,5 +373,18 @@ export function unlinkAsset(editor: Editor, base: DesignDocument, link: LinkedAs
       }
     }
   })
-  return result.status === 'committed' ? resultId : undefined
+  if (result.status !== 'committed') return
+  if (resultId && (link.category === 'symbols' || link.category === 'frames' || link.category === 'graphics')) {
+    const current = editor.authoredDocument
+    const pageId = sketchNodePageId(current, resultId)
+    if (pageId && originalPageId && pageId !== originalPageId) {
+      const name = current.nodes[resultId]?.name || link.id
+      publishSketchUnlinkMove({ documentId: current.id, pageId, nodeId: resultId, name, category: link.category, seq: unlinkMoveSeq++ })
+      editor.notify(
+        en ? `"${name}" was moved to the Components page` : `“${name}”已移至组件页面`,
+        { key: 'layersMovedToPage', pageName: en ? 'Components' : '组件', layerName: name, count: 1 },
+      )
+    }
+  }
+  return resultId
 }

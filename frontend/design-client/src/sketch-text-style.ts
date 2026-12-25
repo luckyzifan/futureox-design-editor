@@ -16,7 +16,7 @@ import {
   type LayerStyle,
 } from './sketch-layer-style'
 import { readSharedStyleFade, writeSharedStyleFade } from './sketch-shared-fade'
-import { assetLink, unlinkAsset } from './sketch-library-links'
+import { assetLink, editLibrary, unlinkAsset } from './sketch-library-links'
 import { inheritSketchTypography } from './sketch-library-resources'
 import { sketchLayerPreference } from './sketch-layer-preference'
 import { defaultSharedCorners } from './sketch-shared-corners'
@@ -27,6 +27,7 @@ import { wholeTextRunValues } from './text'
 
 export const sketchSharedStyleCommandIds = [
   'sketch-style-create',
+  'sketch-style-rename',
   'sketch-style-detach',
   'sketch-style-update',
   'sketch-style-reset',
@@ -287,6 +288,37 @@ export function requestOpenAssetInView(category: OpenAssetCategory, assetId: str
   return openAssetListeners.size > 0
 }
 
+export type SketchStyleRenameRequest = { category: 'layer' | 'text'; styleId: string; currentName: string; seq: number }
+let renameStyleSeq = 1
+const renameStyleListeners = new Set<(req: SketchStyleRenameRequest) => void>()
+
+export function subscribeSketchStyleRename(listener: (req: SketchStyleRenameRequest) => void) {
+  renameStyleListeners.add(listener)
+  return () => { renameStyleListeners.delete(listener) }
+}
+
+export function requestSketchStyleRename(category: 'layer' | 'text', styleId: string, currentName: string): boolean {
+  const req: SketchStyleRenameRequest = { category, styleId, currentName, seq: renameStyleSeq++ }
+  for (const listener of [...renameStyleListeners]) listener(req)
+  return renameStyleListeners.size > 0
+}
+
+/** Rename a local shared style; library and foreign styles stay read-only. */
+export function renameSketchSharedStyle(editor: Editor, styleId: string, rawName: string): boolean {
+  const name = rawName.trim()
+  const style = editor.state.doc.designSystem?.styles[styleId]
+  if (!name || name.length > 512 || !style) return false
+  const category = style.kind === 'text' ? 'text' : 'layer'
+  if (!editableAsset(editor.state.doc, category, styleId)) return false
+  if (style.name === name) return true
+  if (!commitPendingEdits(editor)) return false
+  const result = editor.change('重命名共享样式', draft => {
+    const target = draft.designSystem?.styles[styleId]
+    if (target) target.name = name
+  })
+  return result.status === 'committed' || result.status === 'unchanged'
+}
+
 export type SketchSharedStyleMenuState = {
   kind: 'none' | 'layer' | 'text'
   linked: boolean
@@ -369,6 +401,12 @@ export function editSketchSharedStyle(editor: Editor, command: SketchSharedStyle
         bumpStyleEffectsSchema(draft, captured.effects, selected.sketchFade)
       }).status === 'committed'
     }
+    case 'sketch-style-rename': {
+      if (!activeId || libraryRef) return false
+      const style = doc.designSystem?.styles[activeId]
+      if (!style || !editableAsset(doc, activeCategory, activeId)) return false
+      return requestSketchStyleRename(activeCategory, activeId, style.name)
+    }
     case 'sketch-style-detach': {
       if (isText) return detachSketchTextStyle(editor)
       if (!layerLink) return false
@@ -422,7 +460,13 @@ export function editSketchSharedStyle(editor: Editor, command: SketchSharedStyle
     case 'sketch-style-select-layers':
       return selectLayersUsingSharedStyle(editor).length > 0
     case 'sketch-style-open-assets': {
-      if (activeId) return requestOpenAssetInView(activeCategory, activeId)
+      if (activeId) {
+        if (libraryRef) {
+          editLibrary(editor, libraryRef)
+          return true
+        }
+        return requestOpenAssetInView(activeCategory, activeId)
+      }
       for (const [path, variableId] of Object.entries(node.bindings ?? {})) {
         if (!/(?:^|\.)color$/.test(path)) continue
         if (doc.designSystem?.variables[variableId]?.kind === 'color')

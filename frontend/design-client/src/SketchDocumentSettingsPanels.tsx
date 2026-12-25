@@ -133,6 +133,7 @@ export function SketchDocumentLibraries({ editor }: { editor: Editor }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  const [dragActive, setDragActive] = useState(false)
   useEffect(() => {
     imports.activate()
     return () => imports.dispose()
@@ -261,7 +262,17 @@ export function SketchDocumentLibraries({ editor }: { editor: Editor }) {
   }
 
   return (
-    <section className="sketch-document-libraries" data-testid="document-libraries-panel" aria-label={en ? 'Document Libraries' : '文档组件库'}>
+    <section className="sketch-document-libraries" data-testid="document-libraries-panel" aria-label={en ? 'Document Libraries' : '文档组件库'}
+      data-drag-active={dragActive || undefined}
+      onDragOver={event => { if (event.dataTransfer?.types?.includes('Files')) { event.preventDefault(); setDragActive(true) } }}
+      onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragActive(false) }}
+      onDrop={event => {
+        event.preventDefault()
+        setDragActive(false)
+        const files = [...(event.dataTransfer?.files ?? [])]
+        const file = files.find(item => /\.sketch$/i.test(item.name)) ?? files[0]
+        if (file && !busy) { imports.invalidate(); void addFile(file) }
+      }}>
       <div className="dialog-toolbar">
         <button type="button" className="dialog-btn" disabled={busy} onClick={() => picker.current?.click()}>
           {en ? 'Add Local Library…' : '添加本地组件库…'}
@@ -275,6 +286,7 @@ export function SketchDocumentLibraries({ editor }: { editor: Editor }) {
           onFiles={files => { const file = files[0]; if (file) void addFile(file) }}
         />
       </div>
+      <p className="dialog-status-note">{libraryMessage(locale, '可拖入本地 .sketch 组件库文件以添加。', 'Drop a local .sketch library file here to add it.')}</p>
       {error && <p role="alert" className="dialog-status-note">{error}</p>}
       {notice && <p role="status" className="dialog-status-note">{notice}</p>}
       {!entries.length && (

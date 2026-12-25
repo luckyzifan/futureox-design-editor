@@ -10,7 +10,7 @@ export type DesktopFile = { pendingCount?: number; handle: string; displayName: 
 export type WindowSourceReference = { handle: string; dirty?: boolean; externalChanged?: boolean }
 export type WindowSourceBinding = { handle: string; displayName: string; sourceKey?: string; readonly?: boolean; externalLock?: boolean; dirty?: boolean; externalChanged?: boolean }
 /** Bytes-only result of a host-owned import picker. Paths never reach the renderer. */
-export type DesktopPickedFile = { displayName: string; bytes: Uint8Array; relativePath?: string }
+export type DesktopPickedFile = { displayName: string; bytes: Uint8Array; relativePath?: string; sourceToken?: string }
 export type DesktopPickFilter = { name: string; extensions: readonly string[] }
 export type DesktopPickFilesRequest = { filters?: readonly DesktopPickFilter[]; multiple?: boolean; directory?: boolean }
 export type DesktopPickFilesResult = { files: DesktopPickedFile[] }
@@ -41,7 +41,7 @@ export type SketchViewCommand = 'sketch-find-color' | 'sketch-replace-library' |
   'sketch-assets-symbols' | 'sketch-assets-text' | 'sketch-assets-layer' | 'sketch-assets-color' | 'sketch-assets-frames' | 'sketch-assets-graphics' |
   'sketch-assets-view-grid' | 'sketch-assets-view-list' |
   'sketch-new-from-template' | 'sketch-replace-graphic-template' |
-  'sketch-insert-frame-template' | 'sketch-insert-graphic-template' | 'sketch-data-populate' |
+  'sketch-insert-text-style' | 'sketch-insert-layer-style' | 'sketch-insert-frame-template' | 'sketch-insert-graphic-template' | 'sketch-data-populate' |
   'sketch-show-in-assets' | 'sketch-unlink-from-library' | 'sketch-view-external-components' |
   'sketch-toggle-agents' | 'sketch-start-agent-session'
   | 'sketch-run-script' | 'sketch-run-last-plugin' | 'sketch-show-plugins-folder' | 'sketch-start-mcp-server' | 'sketch-copy-layer-id'
@@ -832,6 +832,9 @@ export interface DesktopBridge {
   pickFontFiles?(): Promise<DesktopResult<DesktopPickFilesResult>>
   /** Generic bounded host picker replacing renderer <input type="file"> surfaces (#5436). */
   pickFiles?(request?: DesktopPickFilesRequest): Promise<DesktopResult<DesktopPickFilesResult>>
+  /** Reveal a host-picked file in Finder/Explorer using its opaque source token. */
+  revealPickedFile?(request: { token: string }): Promise<DesktopResult>
+  pickedFileExists?(request: { token: string }): Promise<DesktopResult<{ exists: boolean }>>
   openExternalLink?(request: { url: string }): Promise<DesktopResult<{ url: string }>>
   onSketchDownload?(callback: (receipt: {url:string; completed:boolean})=>void): () => void
   openPickedFile?(file: File): Promise<DesktopResult<DesktopFile>>

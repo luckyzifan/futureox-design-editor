@@ -138,7 +138,7 @@ function symbolCount(doc: DesignDocument) {
   return count
 }
 
-export function SketchComponentsView({ document: sourceDocument, editor: propEditor, category, onCategory, viewMode: controlledViewMode, onViewMode, searchField, onInsert, onReturnToCanvas, onManageLibraries, commandRef, initialAssetId }: {
+export function SketchComponentsView({ document: sourceDocument, editor: propEditor, category, onCategory, viewMode: controlledViewMode, onViewMode, searchField, onInsert, onInsertMany, onReturnToCanvas, onManageLibraries, commandRef, initialAssetId }: {
   commandRef?: AssetCommandRef
   document: DesignDocument
   editor?: Editor
@@ -148,6 +148,7 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
   onViewMode?: (mode: SketchComponentsViewMode) => void
   searchField: RefObject<HTMLInputElement | null>
   onInsert: (id: string) => void
+  onInsertMany?: (ids: string[]) => void
   initialAssetId?: string
   onReturnToCanvas?: () => void
   onManageLibraries?: () => void
@@ -571,7 +572,17 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
       }
       title={category === 'layer' && en ? 'Layer styles' : category === 'symbols' && en ? 'Components' : tr(active[1])} needle={needle}
       empty={tr(needle ? '暂无匹配的组件' : '此类别暂无本地资源')} icon={<Icon size={17}/>}
-      returnToCanvas={returnToCanvas} insert={insert} actions={item=>
+      returnToCanvas={returnToCanvas} insert={insert}
+      insertMany={items => {
+        if (category === 'symbols') {
+          const ids = items.map(item => item.id)
+          if (onInsertMany) onInsertMany(ids)
+          else for (const id of ids) onInsert(id)
+          return
+        }
+        for (const item of items) insert(item)
+      }}
+      actions={item=>
         <span className="sketch-component-actions">
           {category === 'symbols' && <button type="button" aria-label={(en ? 'Copy HTML ' : '复制 HTML ') + item.name}
             onClick={() => void (async () => {

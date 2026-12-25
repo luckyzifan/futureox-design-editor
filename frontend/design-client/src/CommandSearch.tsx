@@ -13,6 +13,7 @@ import type { Editor } from './engine'
 import { useInterfacePreferences } from './interface-preference'
 import { useModalOwnership, wrapModalTabFocus } from './modal-keyboard'
 import { hasPendingEdits } from './pending-edits'
+import { beginComponentDrag, endComponentDrag } from './component-drag'
 import { formatShortcutCombo, shortcutPlatform } from './shortcut-profiles'
 import { useFigmaDrawMode } from './figma-toolbelt'
 import { useFigmaDevMode } from './figma-dev-mode'
@@ -295,6 +296,7 @@ function CommandSearchDialog({ editor, scope }: { editor: Editor; scope: Command
           listId={listId}
           label={text.search}
           doc={editor.state.doc}
+          editor={editor}
           query={query}
           entries={results}
           activeIndex={index}
@@ -418,12 +420,13 @@ function CommandSearchAssetPreview({ doc, entry, previewLabel, query }: {
   </aside>
 }
 
-function CommandSearchOptions({ listId, label, doc, query, entries, activeIndex, aiSectionLabel, onActivate, onHover }: {
+function CommandSearchOptions({ listId, label, doc, editor, query, entries, activeIndex, aiSectionLabel, onActivate, onHover }: {
   listId: string
   label: string
   doc: DesignDocument
   query: string
   entries: readonly CommandSearchEntry[]
+  editor: Editor
   activeIndex: number
   aiSectionLabel: string
   onActivate(entry: CommandSearchEntry, event: ReactMouseEvent<HTMLButtonElement>): void
@@ -513,6 +516,14 @@ function CommandSearchOptions({ listId, label, doc, query, entries, activeIndex,
           data-command-menu-path={entry.menuPath?.join(' > ')}
           data-command-asset={entry.asset ? `${entry.asset.category}:${entry.asset.id}` : undefined}
           aria-disabled={entry.disabled || undefined} onMouseMove={event => onHover(event, entryIndex)}
+          draggable={!entry.disabled && entry.action.kind === 'insert-component'}
+          onDragStart={event => {
+            if (entry.action.kind !== 'insert-component' || !event.dataTransfer) return
+            beginComponentDrag(editor, entry.action.id)
+            event.dataTransfer.setData('application/x-forma-component', entry.action.id)
+            event.dataTransfer.effectAllowed = 'copy'
+          }}
+          onDragEnd={() => { if (entry.action.kind === 'insert-component') endComponentDrag() }}
           onClick={event => onActivate(entry, event)}
           style={virtualized ? { height: rowHeight(entry) } : undefined}>
           <CommandSearchThumb doc={doc} entry={entry} />

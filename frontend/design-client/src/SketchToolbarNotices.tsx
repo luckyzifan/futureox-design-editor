@@ -1,8 +1,11 @@
-import { useMemo, useSyncExternalStore } from 'react'
+import { useMemo, useState, useSyncExternalStore } from 'react'
 import { unmatchedEditableSourceFontUsage } from './font-management'
 import type { Editor } from './engine'
 import { useEditorPanelSlice } from './editor-selectors'
-import { sketchLibraryRecords, sketchLibraryUpdates, subscribeSketchLibraryRegistry } from './sketch-library-registry'
+import { clearSketchLibraryWorkingId, sketchLibraryRecords, sketchLibraryUpdates, subscribeSketchLibraryRegistry } from './sketch-library-registry'
+import { applySketchLibraryUpdatePackage, availableSketchLibraryUpdates } from './sketch-library-updates'
+import { SketchLibraryUpdateDialog } from './SketchLibraryUpdateDialog'
+import { useSketchLibraryPreferences } from './sketch-library-preferences'
 
 export function SketchToolbarNotices({ editor, locale, onOpenFonts, onOpenLibraries, hidden = false }: {
   editor: Editor
@@ -15,7 +18,10 @@ export function SketchToolbarNotices({ editor, locale, onOpenFonts, onOpenLibrar
   const doc = useEditorPanelSlice(editor, panel => panel.doc)
   const records = useSyncExternalStore(subscribeSketchLibraryRegistry, sketchLibraryRecords, () => [])
   const missingFontCount = useMemo(() => unmatchedEditableSourceFontUsage(doc).length, [doc])
-  const libraryUpdates = useMemo(() => sketchLibraryUpdates(doc.designSystem?.libraries), [doc, records])
+  const { autoUpdate } = useSketchLibraryPreferences()
+  const libraryUpdates = useMemo(() => autoUpdate ? sketchLibraryUpdates(doc.designSystem?.libraries) : [], [doc, records, autoUpdate])
+  const availableUpdate = useMemo(() => availableSketchLibraryUpdates(doc)[0], [doc, records])
+  const [updateOpen, setUpdateOpen] = useState(false)
   if (hidden || (!missingFontCount && !libraryUpdates.length)) return null
   return (
     <div className="sketch-toolbar-notices">
@@ -36,10 +42,29 @@ export function SketchToolbarNotices({ editor, locale, onOpenFonts, onOpenLibrar
           className="header-library-updates-badge"
           data-testid="header-library-updates-badge"
           title={en ? `${libraryUpdates.length} library update(s) available` : `${libraryUpdates.length} 个组件库有可用更新`}
-          onClick={onOpenLibraries}
+          onClick={() => {
+            if (availableUpdate) setUpdateOpen(true)
+            else onOpenLibraries()
+          }}
         >
           {en ? `Library updates (${libraryUpdates.length})` : `组件库更新 (${libraryUpdates.length})`}
         </button>
+      )}
+      {updateOpen && availableUpdate && (
+        <SketchLibraryUpdateDialog
+          previous={availableUpdate.previous}
+          next={availableUpdate.next}
+          locale={locale}
+          onCancel={() => setUpdateOpen(false)}
+          onApply={pkg => {
+            const applied = applySketchLibraryUpdatePackage(editor, doc, pkg, { locale })
+            if (applied) {
+              clearSketchLibraryWorkingId(availableUpdate.id, availableUpdate.installedDigest)
+              editor.notify(en ? 'Library components updated' : '组件库组件已更新', { key: 'sketchLibraryUpdated' })
+            }
+            setUpdateOpen(false)
+          }}
+        />
       )}
     </div>
   )

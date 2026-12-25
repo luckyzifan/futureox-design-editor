@@ -512,6 +512,7 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
         onClick={() => { setOpen(null); onPreview?.() }}><Play size={17} /></button>
     </div>
     )}
+    <div className="tool-group sketch-library-update-group"><SketchLibraryUpdateNotice editor={editor} enabled={!disabled} /></div>
     <div className="tool-group" data-sketch-tools="overflow">
       {menu('overflow', label('更多工具', 'More Tools'), <MoreHorizontal size={18}/>, <>
         {insertMenuItems}

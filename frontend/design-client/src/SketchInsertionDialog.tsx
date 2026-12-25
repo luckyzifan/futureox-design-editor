@@ -35,6 +35,7 @@ export function SketchInsertionDialog({ editor, anchor, onClose }: {
   const libraryRevision = useSyncExternalStore(subscribeSketchLibraryRegistry, sketchLibraryRegistryRevision, () => 0)
   const en = locale === 'en'
   const symbol = anchor.kind === 'symbol'
+  const layerStyle = anchor.kind === 'layer'
   const frameTemplate = anchor.kind === 'frame-template'
   const graphicTemplate = anchor.kind === 'graphic-template'
   const layerStyle = anchor.kind === 'layer' || anchor.kind === 'layer-style' || anchor.kind === 'paint'
@@ -113,12 +114,13 @@ export function SketchInsertionDialog({ editor, anchor, onClose }: {
       }
       return unavailable
     }
-    if (layerStyle) {
-      const layer = keyboardPlacedNode('rectangle', targetPoint, editor.state.snapPixels)
-      const result = editor.change(en ? 'Insert layer style' : '置入图层样式', draft => {
-        const style = draft.designSystem?.styles[id]
-        if (!style || (style.kind !== 'paint' && style.kind !== 'effect'))
-          throw new Error(en ? 'The layer style is unavailable.' : '此图层样式已不可用。')
+    const layer = layerStyle
+      ? keyboardPlacedNode('rectangle', targetPoint, editor.state.snapPixels)
+      : keyboardPlacedNode('text', targetPoint, editor.state.snapPixels)
+    const result = editor.change(layerStyle ? (en ? 'Insert layer style' : '置入图层样式') : (en ? 'Insert text style' : '置入文字样式'), draft => {
+      const style = draft.designSystem?.styles[id]
+      if (layerStyle) {
+        if (style?.kind !== 'paint' && style?.kind !== 'effect') throw new Error(en ? 'The layer style is unavailable.' : '此图层样式已不可用。')
         insertKeyboardPlacedNode(draft, anchor.page, layer)
         const placed = draft.nodes[layer.id]
         placed.name = style.name
@@ -127,18 +129,9 @@ export function SketchInsertionDialog({ editor, anchor, onClose }: {
           placed.effects = cloneValue(style.value as Effect[])
           placed.styleRefs = { ...placed.styleRefs, effects: id }
         }
-        if (draft.schemaVersion < 4) draft.schemaVersion = 4 as typeof draft.schemaVersion
-      }, [layer.id])
-      if (result.status === 'committed') {
-        insertCount.current += 1
-        editor.set({ tool: 'select' })
+        if (draft.schemaVersion < 12) draft.schemaVersion = 12
         return
       }
-      return result.status === 'rejected' ? result.message : unavailable
-    }
-    const layer = keyboardPlacedNode('text', targetPoint, editor.state.snapPixels)
-    const result = editor.change(en ? 'Insert text style' : '置入文字样式', draft => {
-      const style = draft.designSystem?.styles[id]
       if (style?.kind !== 'text') throw new Error(en ? 'The text style is unavailable.' : '此文字样式已不可用。')
       insertKeyboardPlacedNode(draft, anchor.page, layer)
       const placed = draft.nodes[layer.id]
