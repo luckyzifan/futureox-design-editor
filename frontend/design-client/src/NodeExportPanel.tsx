@@ -174,6 +174,7 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
   const selectedSampling = pngSampling ?? (savedProfile && savedProfile !== 'analytic' ? 'document' : 'figma')
   const selected=encoding==='srgb'||encoding==='display-p3'?encoding:(explicit?'':'srgb')
   const owner=useRef(new ExportOwner()),urls=useRef<string[]>([]),mounted=useRef(true)
+  const jpegQualityScrub = useRef<{ settingId: string; pointerId: number; session: number; base: number; element: HTMLInputElement; editor: Editor } | null>(null)
   const hasSettings = !!node.exportSettings?.length
   const vectorCheck=useMemo<{issues:string[];error:string|null}>(()=>{
     if(!hasSettings)return {issues:[],error:null}
@@ -329,6 +330,48 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
   const exportLocked = isEffectivelyLocked(editor.state.doc, node.id, editor.parentMap())
   const update=(fn:(settings:ExportSetting[], target:DesignNode, doc:import('./model').DesignDocument)=>void)=>
     editor.updateProperties([node.id],(n,doc)=>{n.exportSettings??=[];fn(n.exportSettings,n,doc)},'修改图层导出设置')
+  const finishJpegQualityScrub = (cancel: boolean, restore = true) => {
+    const active = jpegQualityScrub.current
+    if (!active) return
+    jpegQualityScrub.current = null
+    if (active.element.hasPointerCapture?.(active.pointerId)) active.element.releasePointerCapture(active.pointerId)
+    if (active.editor.sessionGeneration !== active.session) return
+    if (!active.editor.interactionActive) {
+      if (cancel && restore) active.element.value = String(active.base)
+      return
+    }
+    if (cancel) {
+      active.editor.cancel()
+      if (restore) active.element.value = String(active.base)
+    } else active.editor.commit()
+  }
+  const finishJpegQualityScrubRef = useRef(finishJpegQualityScrub)
+  finishJpegQualityScrubRef.current = finishJpegQualityScrub
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229 || !jpegQualityScrub.current) return
+      event.preventDefault(); event.stopPropagation(); event.stopImmediatePropagation?.()
+      finishJpegQualityScrubRef.current(true)
+    }
+    const onBlur = () => { if (jpegQualityScrub.current) finishJpegQualityScrubRef.current(true) }
+    const onPointerUp = (event: PointerEvent) => {
+      if (jpegQualityScrub.current?.pointerId === event.pointerId) finishJpegQualityScrubRef.current(false)
+    }
+    const onPointerCancel = (event: PointerEvent) => {
+      if (jpegQualityScrub.current?.pointerId === event.pointerId) finishJpegQualityScrubRef.current(true)
+    }
+    window.addEventListener('keydown', onKeyDown, true)
+    window.addEventListener('blur', onBlur)
+    window.addEventListener('pointerup', onPointerUp)
+    window.addEventListener('pointercancel', onPointerCancel)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true)
+      window.removeEventListener('blur', onBlur)
+      window.removeEventListener('pointerup', onPointerUp)
+      window.removeEventListener('pointercancel', onPointerCancel)
+      finishJpegQualityScrubRef.current(true, false)
+    }
+  }, [])
   const indexed = (zh: string, enLabel: string, index: number) => en ? `${enLabel} ${index + 1}` : `${zh} ${index + 1}`
   const present = (value: string) => {
     const shown = presentExportError(value, (zh, enText) => en ? enText : zh)
@@ -983,7 +1026,47 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
               step={1}
               value={rowOptions.jpegQuality}
               disabled={busy || exportLocked}
+              onPointerDown={event => {
+                if (event.button !== 0 || !event.isPrimary || busy || exportLocked || editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) {
+                  event.preventDefault()
+                  return
+                }
+                editor.begin('修改图层导出设置')
+                if (!editor.interactionActive) {
+                  event.preventDefault()
+                  return
+                }
+                jpegQualityScrub.current = {
+                  settingId: setting.id,
+                  pointerId: event.pointerId,
+                  session: editor.sessionGeneration,
+                  base: rowOptions.jpegQuality,
+                  element: event.currentTarget,
+                  editor,
+                }
+                event.currentTarget.setPointerCapture?.(event.pointerId)
+              }}
+              onPointerUp={event => {
+                if (jpegQualityScrub.current?.pointerId === event.pointerId && jpegQualityScrub.current.settingId === setting.id)
+                  finishJpegQualityScrub(false)
+              }}
+              onPointerCancel={event => {
+                if (jpegQualityScrub.current?.pointerId === event.pointerId && jpegQualityScrub.current.settingId === setting.id)
+                  finishJpegQualityScrub(true)
+              }}
+              onLostPointerCapture={event => {
+                if (jpegQualityScrub.current?.pointerId === event.pointerId && jpegQualityScrub.current.settingId === setting.id)
+                  finishJpegQualityScrub(true)
+              }}
+              onKeyDown={event => {
+                if (event.key === 'Escape' && jpegQualityScrub.current) {
+                  event.preventDefault()
+                  event.stopPropagation()
+                  finishJpegQualityScrub(true)
+                }
+              }}
               onChange={e => {
+                if (editor.interactionActive && jpegQualityScrub.current?.session !== editor.sessionGeneration) return
                 const quality = Number(e.currentTarget.value)
                 update((settings, target, doc) => {
                   const idx = settings.findIndex(item => item.id === setting.id)
