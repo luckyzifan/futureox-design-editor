@@ -9,9 +9,9 @@ function useActivity(value: number | string, identity: string) {
   const [settled, setSettled] = useState({ value, identity })
   const settledRef = useRef(settled)
   settledRef.current = settled
-  const publishSettled = (nextValue: number | string, nextIdentity: string) => {
+  const publishSettled = (nextValue: number | string, nextIdentity: string, completedPending = false) => {
     const prev = settledRef.current
-    if (Object.is(prev.value, nextValue) && prev.identity === nextIdentity) return
+    if (!completedPending && Object.is(prev.value, nextValue) && prev.identity === nextIdentity) return
     const next = { value: nextValue, identity: nextIdentity }
     settledRef.current = next
     setSettled(next)
@@ -24,7 +24,8 @@ function useActivity(value: number | string, identity: string) {
     if (state.current.queue(value)) publishSettled(value, identity)
     let frame: number | undefined
     const tick = () => {
-      if (state.current.onFrame()) publishSettled(state.current.value!, identity)
+      // An equal-value reversal still changed the published activity flag.
+      if (state.current.onFrame()) publishSettled(state.current.value!, identity, true)
       if (state.current.pending) frame = requestAnimationFrame(tick)
     }
     if (state.current.pending) frame = requestAnimationFrame(tick)
