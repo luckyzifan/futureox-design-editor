@@ -114,18 +114,25 @@ export function planNestedScrollTo(
   const baseMap = new Map(baseEntries.map(item => [item.id, item]))
   const baseTarget = baseMap.get(scrollTarget)
   if (!baseTarget) return { moves, shiftX, shiftY }
-  for (const ancId of baseTarget.ancestors) {
+  // Plan the innermost viewport first. The outer viewport must reveal the
+  // already-scrolled target, not the original document coordinate.
+  let absoluteShiftX = 0, absoluteShiftY = 0
+  const targetCorners = boxPoints(baseTarget.bounds)
+  for (let i = baseTarget.ancestors.length - 1; i >= 0; i--) {
+    const ancId = baseTarget.ancestors[i]
     const range = ranges.get(ancId)
     const ancNode = sampledDoc.nodes[ancId]
     const baseAnc = baseMap.get(ancId)
     if (!range || !ancNode || !baseAnc) continue
     const invAnc = inverse(baseAnc.matrix)
-    const corners = boxPoints(baseTarget.bounds).map(pt => apply(invAnc, pt))
+    const corners = targetCorners.map(pt => apply(invAnc, { x: pt.x - absoluteShiftX, y: pt.y - absoluteShiftY }))
     const localX = Math.min(...corners.map(pt => pt.x))
     const localY = Math.min(...corners.map(pt => pt.y))
     const mode = ancNode.prototypeOverflow
     const toX = mode !== 'vertical' ? Math.max(0, Math.min(range.max.x, localX + (scrollOffset?.x ?? 0))) : range.offset.x
     const toY = mode !== 'horizontal' ? Math.max(0, Math.min(range.max.y, localY + (scrollOffset?.y ?? 0))) : range.offset.y
+    absoluteShiftX += baseAnc.matrix[0] * toX + baseAnc.matrix[2] * toY
+    absoluteShiftY += baseAnc.matrix[1] * toX + baseAnc.matrix[3] * toY
     const dx = toX - range.offset.x
     const dy = toY - range.offset.y
     if (dx || dy) {
