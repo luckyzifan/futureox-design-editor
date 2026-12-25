@@ -151,6 +151,21 @@ fn soften_paint(
         paint.angle = 0.;
         discarded.insert("discarded-dynamic-pattern".to_owned());
     }
+    if paint.kind == "shader" || paint.shader.is_some() {
+        if paint.kind == "shader" {
+            paint.kind = "solid".into();
+            if paint.color.trim().is_empty() {
+                paint.color = "#000000".into();
+            }
+            paint.stops.clear();
+            paint.tile = None;
+            paint.source_node_id = None;
+            paint.transform = None;
+            paint.angle = 0.;
+        }
+        paint.shader = None;
+        discarded.insert("discarded-shader-fill".to_owned());
+    }
     if paint.tile.is_some() {
         use crate::pattern_fill::{ALIGN_START, GRID};
         let Some(tile) = paint.tile.as_mut() else {
@@ -232,6 +247,7 @@ fn soften_stroke(
         stroke.paint.tile = None;
         stroke.paint.source_node_id = None;
         stroke.paint.mesh = None;
+        stroke.paint.shader = None;
         discarded.insert("discarded-unsupported-stroke-paint".to_owned());
     }
     soften_paint(&mut stroke.paint, settings, target, discarded);
@@ -407,6 +423,37 @@ fn discard_proprietary_features(
                 for stroke in &mut style.strokes {
                     soften_stroke(stroke, settings, target, &mut local);
                 }
+            } else if style.kind == "effect" {
+                if let Ok(mut effects) = serde_json::from_value::<Vec<Effect>>(style.value.clone()) {
+                    let before = effects.len();
+                    effects.retain(|effect| effect.kind != "shader" && effect.shader.is_none());
+                    if effects.len() != before {
+                        local.insert("discarded-shader-effect".to_owned());
+                    }
+                    for effect in &mut effects {
+                        soften_effect(effect, settings, target, &mut local);
+                    }
+                    if let Ok(value) = serde_json::to_value(&effects) {
+                        style.value = value;
+                    }
+                } else if let Ok(mut effect) = serde_json::from_value::<Effect>(style.value.clone()) {
+                    if effect.kind == "shader" || effect.shader.is_some() {
+                        style.value = json!([]);
+                        local.insert("discarded-shader-effect".to_owned());
+                    } else {
+                        soften_effect(&mut effect, settings, target, &mut local);
+                        if let Ok(value) = serde_json::to_value(&effect) {
+                            style.value = value;
+                        }
+                    }
+                }
+            }
+            let before_effects = style.effects.len();
+            style
+                .effects
+                .retain(|effect| effect.kind != "shader" && effect.shader.is_none());
+            if style.effects.len() != before_effects {
+                local.insert("discarded-shader-effect".to_owned());
             }
             for effect in &mut style.effects {
                 soften_effect(effect, settings, target, &mut local);
@@ -461,6 +508,9 @@ fn discard_proprietary_features(
         if node.connector.take().is_some() {
             record_sketch_discard(discarded, affected, &pages, &node_id, &node_name, "discarded-connector", "connector");
         }
+        if node.code_layer.take().is_some() {
+            record_sketch_discard(discarded, affected, &pages, &node_id, &node_name, "discarded-code-layer", "codeLayer");
+        }
         if node.component_set {
             if node.clip {
                 node.clip = false;
@@ -486,6 +536,12 @@ fn discard_proprietary_features(
         }
         absorb_sketch_discard(discarded, affected, local, &pages, &node_id, &node_name, "strokes");
         local = BTreeSet::new();
+        let before_effects = node.effects.len();
+        node.effects
+            .retain(|effect| effect.kind != "shader" && effect.shader.is_none());
+        if node.effects.len() != before_effects {
+            local.insert("discarded-shader-effect".to_owned());
+        }
         for effect in &mut node.effects {
             soften_effect(effect, settings, target, &mut local);
         }
@@ -509,14 +565,85 @@ fn discard_proprietary_features(
         if let Some(instance) = node.instance.as_mut() {
             for (path, fields) in instance.overrides.iter_mut() {
                 let mut local = BTreeSet::new();
-                for value in fields.values_mut() {
-                    soften_json_value(value, settings, target, &mut local);
+                for (key, value) in fields.iter_mut() {
+                    if key == "fills"
+                        && let Ok(mut paints) = serde_json::from_value::<Vec<Paint>>(value.clone())
+                    {
+                        for paint in &mut paints {
+                            soften_paint(paint, settings, target, &mut local);
+                        }
+                        if let Ok(next) = serde_json::to_value(&paints) {
+                            *value = next;
+                        }
+                    } else if key == "strokes"
+                        && let Ok(mut strokes) =
+                            serde_json::from_value::<Vec<Stroke>>(value.clone())
+                    {
+                        for stroke in &mut strokes {
+                            soften_stroke(stroke, settings, target, &mut local);
+                        }
+                        if let Ok(next) = serde_json::to_value(&strokes) {
+                            *value = next;
+                        }
+                    } else if key == "effects"
+                        && let Ok(mut effects) =
+                            serde_json::from_value::<Vec<Effect>>(value.clone())
+                    {
+                        let before = effects.len();
+                        effects.retain(|effect| effect.kind != "shader" && effect.shader.is_none());
+                        if effects.len() != before {
+                            local.insert("discarded-shader-effect".to_owned());
+                        }
+                        for effect in &mut effects {
+                            soften_effect(effect, settings, target, &mut local);
+                        }
+                        if let Ok(next) = serde_json::to_value(&effects) {
+                            *value = next;
+                        }
+                    } else {
+                        soften_json_value(value, settings, target, &mut local);
+                    }
                 }
                 let property = format!("instance.overrides.{path}");
                 absorb_sketch_discard(discarded, affected, local, &pages, &node_id, &node_name, &property);
             }
         }
     }
+}
+
+/// Fail-closed preflight for node-level features with no editable Sketch
+/// representation (`discardProprietary: false`).
+pub(super) fn validate_strict_nodes(doc: &Document) -> super::Result<()> {
+    if let Some(node) = doc.nodes.values().find(|n| n.vector_brush.is_some()) {
+        return Err(super::Error::SketchRefusal(SketchExportRefusal::VectorBrush {
+            layer: node.id.clone(),
+        }));
+    }
+    if doc
+        .nodes
+        .values()
+        .any(|n| n.mask && n.mask_type.as_deref() == Some("luminance"))
+    {
+        return Err(super::Error::SketchRefusal(SketchExportRefusal::LuminanceMask));
+    }
+    if let Some(node) = doc.nodes.values().find(|n| n.repeat.is_some()) {
+        return Err(super::Error::SketchRefusal(
+            SketchExportRefusal::RepeatedTransforms {
+                layer: node.id.clone(),
+            },
+        ));
+    }
+    if let Some(node) = doc.nodes.values().find(|n| n.connector.is_some()) {
+        return Err(super::Error::SketchRefusal(SketchExportRefusal::Connector {
+            layer: node.id.clone(),
+        }));
+    }
+    if let Some(node) = doc.nodes.values().find(|n| n.code_layer.is_some()) {
+        return Err(super::Error::SketchRefusal(SketchExportRefusal::CodeLayer {
+            layer: node.id.clone(),
+        }));
+    }
+    Ok(())
 }
 
 /// Every lossless refusal the Sketch encoder can return. `Display` keeps the
@@ -585,6 +712,11 @@ pub enum SketchExportRefusal {
     },
     GradientSpreadMethod,
     DynamicPattern,
+    ShaderFill,
+    ShaderEffect,
+    CodeLayer {
+        layer: String,
+    },
     PatternTileSpacing,
     UnsupportedStrokePaint {
         kind: String,
@@ -657,6 +789,9 @@ impl SketchExportRefusal {
             Self::UnsupportedColorProfile { .. } => "unsupported-color-profile",
             Self::GradientSpreadMethod => "gradient-spread-method",
             Self::DynamicPattern => "dynamic-pattern",
+            Self::ShaderFill => "shader-fill",
+            Self::ShaderEffect => "shader-effect",
+            Self::CodeLayer { .. } => "code-layer",
             Self::PatternTileSpacing => "pattern-tile-spacing",
             Self::UnsupportedStrokePaint { .. } => "unsupported-stroke-paint",
             Self::BorderPaint => "border-paint",
@@ -685,6 +820,7 @@ impl SketchExportRefusal {
             | Self::VectorBrush { layer }
             | Self::RepeatedTransforms { layer }
             | Self::Connector { layer }
+            | Self::CodeLayer { layer }
             | Self::ClippingComponentSet { layer }
             | Self::ComponentSetPlacement { layer }
             | Self::AssignComponentSlots { layer }
@@ -761,6 +897,11 @@ impl std::fmt::Display for SketchExportRefusal {
             ),
             Self::GradientSpreadMethod => "Sketch export cannot preserve gradient spreadMethod".to_string(),
             Self::DynamicPattern => "Sketch export cannot preserve a dynamic pattern fill; export FIG or flatten the pattern first".to_string(),
+            Self::ShaderFill => "Sketch export cannot preserve a WGSL shader fill; save the native FD document or rasterize first".to_string(),
+            Self::ShaderEffect => "Sketch export cannot preserve a WGSL shader effect; save the native FD document or rasterize first".to_string(),
+            Self::CodeLayer { layer } => format!(
+                "Sketch export cannot preserve a Code Layer on layer `{layer}`; save the native FD document to retain the code layer"
+            ),
             Self::PatternTileSpacing => "Sketch cannot preserve pattern spacing/offset/stagger".to_string(),
             Self::UnsupportedStrokePaint { kind } => format!(
                 "Sketch export cannot preserve {kind} stroke paints; use the native format instead"
@@ -1015,6 +1156,7 @@ fn sketch_note_property(note: &str) -> &'static str {
     if note.starts_with("fill-") || note.starts_with("pattern-") || note.starts_with("video-") ||
         note.starts_with("outline-mask") || note.starts_with("discarded-gradient") ||
         note.starts_with("discarded-dynamic-pattern") || note.starts_with("discarded-pattern") ||
+        note.starts_with("discarded-shader-fill") ||
         note.starts_with("discarded-mesh") || note.starts_with("discarded-video") ||
         note.starts_with("discarded-missing-image") || note.starts_with("discarded-unsupported-paint") ||
         note.starts_with("discarded-color-clipped") {
@@ -1044,6 +1186,7 @@ fn sketch_note_property(note: &str) -> &'static str {
         "discarded-luminance-mask" => "maskType",
         "discarded-repeated-transforms" => "repeat",
         "discarded-connector" => "connector",
+        "discarded-code-layer" => "codeLayer",
         "discarded-component-set-placement" => "componentSet",
         "discarded-component-slots" => "instance.slotContents",
         "discarded-color-profile" => "colorManagement",
@@ -1171,3 +1314,7 @@ pub fn export_sketch_report_attributed(
     )?;
     Ok((bytes, notes.into_iter().collect(), affected.into_iter().collect()))
 }
+
+#[cfg(test)]
+#[path = "sketch_shader_export_tests.rs"]
+mod sketch_shader_export_tests;

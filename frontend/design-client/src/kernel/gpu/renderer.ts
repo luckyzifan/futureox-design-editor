@@ -116,7 +116,7 @@ import * as isolatedSeqOps from './renderer-isolated-and-sequential'
 import * as spatialFilterOps from './renderer-spatial-filters'
 import * as progressiveBlurOps from './renderer-progressive-blur'
 import * as glassReplayOps from './renderer-glass-and-replay'
-
+import { applyShaderEffectPlanes, applyShaderEffectSurface, type ShaderEffectHost } from './shader-effect'
 import { gradientSamplingParameters } from './gradient-paint-over'
 import { canBatchSolids } from './viewport-solids'
 import { viewportRuns } from './viewport-runs'
@@ -6730,7 +6730,7 @@ export class GpuRenderer {
       if (held) this.release(...held)
     }
     try {
-    for (const fx of n.effects) {
+    for (let fxIndex = 0; fxIndex < n.effects.length; fxIndex++) { const fx = n.effects[fxIndex]
       await this.reclaimScratch()
       if (!fx.visible || fx.kind === 'background-blur' || fx.kind === 'glass') continue
       if (fx.kind === 'blur' && fx.radius === 0) { releaseShadowBasis(); continue }
@@ -6927,7 +6927,8 @@ export class GpuRenderer {
           outputs.push(next)
         }
         planes = outputs
-      } else throw new Error(`不支持的采样效果 ${fx.kind}`)
+      } else if (fx.kind === 'shader') planes = await applyShaderEffectPlanes(this as unknown as ShaderEffectHost, n, fxIndex, planes)
+      else throw new Error(`不支持的采样效果 ${fx.kind}`)
     }
     return planes
     } finally { releaseShadowBasis() }
@@ -8053,9 +8054,8 @@ export class GpuRenderer {
                 )
               },
             )
-        this.release(layer)
-        layer = next
-      }
+        this.release(layer); layer = next
+      } else if (fx.kind === 'shader') layer = await applyShaderEffectSurface(this as unknown as ShaderEffectHost, n, fxIndex, layer)
     }
     return layer
     } finally { releaseShadowBasis() }

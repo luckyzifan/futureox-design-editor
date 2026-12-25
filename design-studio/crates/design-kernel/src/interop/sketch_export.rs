@@ -470,6 +470,9 @@ pub(super) fn export_source_paint(
         "pattern" => {
             return Err(Error::SketchRefusal(SketchExportRefusal::DynamicPattern));
         }
+        "shader" => {
+            return Err(Error::SketchRefusal(SketchExportRefusal::ShaderFill));
+        }
         _ => None,
     })
 }
@@ -614,6 +617,12 @@ pub(super) fn export_style_parts(
                 kind: stroke.paint.kind.clone(),
             },
         ));
+    }
+    if effects
+        .iter()
+        .any(|effect| effect.kind == "shader" || effect.shader.is_some())
+    {
+        return Err(Error::SketchRefusal(SketchExportRefusal::ShaderEffect));
     }
     if strokes
         .iter()
@@ -5606,33 +5615,7 @@ pub(super) fn encode_sketch(
         crate::layout::resolve_auto_corners(source.to_mut(), None);
     }
     let doc = source.as_ref();
-    if let Some(node) = doc.nodes.values().find(|n| n.vector_brush.is_some()) {
-        return Err(Error::SketchRefusal(SketchExportRefusal::VectorBrush {
-            layer: node.id.clone(),
-        }));
-    }
-    if doc
-        .nodes
-        .values()
-        .any(|n| n.mask && n.mask_type.as_deref() == Some("luminance"))
-    {
-        return Err(Error::SketchRefusal(SketchExportRefusal::LuminanceMask));
-    }
-    if let Some(node) = doc.nodes.values().find(|n| n.repeat.is_some()) {
-        return Err(Error::SketchRefusal(
-            SketchExportRefusal::RepeatedTransforms {
-                layer: node.id.clone(),
-            },
-        ));
-    }
-    // A Sketch archive has no connector layer and no endpoint-binding record,
-    // so writing one would drop every editable connector and its bindings on
-    // the next reopen. Refuse explicitly, exactly as the FIG path already does.
-    if let Some(node) = doc.nodes.values().find(|n| n.connector.is_some()) {
-        return Err(Error::SketchRefusal(SketchExportRefusal::Connector {
-            layer: node.id.clone(),
-        }));
-    }
+    super::sketch_export_compat::validate_strict_nodes(doc)?;
     // Sketch represents a variant set as a section. A section must sit directly
     // under a page or another section and cannot clip, so a component set that
     // clips, or that lives inside a frame, has no legal Sketch home. Writing

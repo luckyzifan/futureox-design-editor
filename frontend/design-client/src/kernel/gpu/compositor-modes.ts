@@ -78,6 +78,7 @@ function modesForNodes(scene: GpuScene, nodes: GpuScene['nodes'][string][], filt
       if (effect.kind === 'noise') modes.add(7)
       if (effect.colorControls) modes.add(60)
       if (effect.kind === 'texture') modes.add(8)
+      if (effect.kind === 'shader') modes.add(3)
       // Managed/cropped floating backdrop and layer blur use the endpoint compositor.
       // Analytic SDR backdrop uses the composed three-box Gaussian ramp; byte backdrop keeps the variable-radius tent.
       if (effect.gradientBlur?.sketch) modes.add(64)

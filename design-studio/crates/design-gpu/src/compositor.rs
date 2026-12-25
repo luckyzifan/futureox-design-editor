@@ -19,6 +19,7 @@ mod images;
 mod mask_lifetime;
 mod optical_batch;
 mod plane_fusion;
+mod shader_effect;
 mod solid_batch;
 use foldhash::{HashMap, HashMapExt};
 use images::{Variant, image_adjust_tag};
@@ -3033,11 +3034,7 @@ impl<'c> Compositor<'_, '_, 'c> {
                     planes = outputs;
                 }
             } else if matches!(fx.kind.as_str(), "noise" | "texture") {
-                let texture_blend = if fx.kind == "texture" {
-                    blend(fx.effective_blend())?
-                } else {
-                    0.
-                };
+                let texture_blend = if fx.kind == "texture" { blend(fx.effective_blend())? } else { 0. };
                 let mut outputs = Vec::new();
                 let mut shared = HashMap::new();
                 let addresses = self.texture_parameters(n, fx)?;
@@ -3076,11 +3073,7 @@ impl<'c> Compositor<'_, '_, 'c> {
                                 u[43] =
                                     f32::from(fx.texture.as_ref().is_some_and(|t| t.clip_to_shape));
                                 u[40..42].copy_from_slice(&[
-                                    if fx.kind == "noise" {
-                                        fx.amount as f32
-                                    } else {
-                                        (fx.amount * fx.opacity * 2.) as f32
-                                    },
+                                    if fx.kind == "noise" { fx.amount as f32 } else { (fx.amount * fx.opacity * 2.) as f32 },
                                     fx.opacity as f32,
                                 ]);
                             },
@@ -3092,6 +3085,8 @@ impl<'c> Compositor<'_, '_, 'c> {
                 }
                 self.frame.release(&planes);
                 planes = outputs;
+            } else if fx.kind == "shader" {
+                planes = self.apply_shader_effect_planes(n, effect_index, planes)?;
             } else {
                 return Err(format!("Unsupported coherent sample effect: {}", fx.kind));
             }

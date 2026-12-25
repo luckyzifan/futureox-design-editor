@@ -941,6 +941,7 @@ const phrases: Record<string, string> = {
   "追加导入文件": "Append imported file",
   "Figma 软件光栅渲染": "Figma software raster rendering",
   "图案填充": "pattern fills",
+  "着色器填充": "shader fills",
   "图片调色/平铺": "image adjustments or tiling",
   "Sketch 兼容文件已生成；完整编辑信息请同时保留 .fd 文件": "The Sketch compatibility file is ready. Also keep the .fd file for complete editing information",
   "手势超过10000个采样点，请分段操作": "The gesture has more than 10,000 samples. Continue in another stroke",

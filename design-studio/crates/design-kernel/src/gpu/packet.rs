@@ -1897,6 +1897,9 @@ impl FrameSceneContext {
                 if let Some(replay) = &mut node.texture_replay {
                     image(&mut replay.paint)?
                 }
+                for fx in &mut node.shader_effects {
+                    image(&mut fx.paint.paint)?
+                }
             }
             source_key.clear();
             if mismatched_image {
@@ -1922,6 +1925,9 @@ impl FrameSceneContext {
                 }
                 if let Some(replay) = &mut node.texture_replay {
                     transport(&mut replay.paint)
+                }
+                for fx in &mut node.shader_effects {
+                    transport(&mut fx.paint.paint)
                 }
                 wire.begin_node_resource(node, false)?;
             } else if !retain_identity {
@@ -2329,6 +2335,11 @@ impl crate::Engine {
                     for stroke in &mut node.strokes {
                         if stroke.paint.paint.image.is_some() {
                             stroke.paint.paint.image = Some(sentinel.clone());
+                        }
+                    }
+                    for fx in &mut node.shader_effects {
+                        if fx.paint.paint.image.is_some() {
+                            fx.paint.paint.image = Some(sentinel.clone());
                         }
                     }
                 }

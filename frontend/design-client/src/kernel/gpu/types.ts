@@ -152,6 +152,7 @@ export type GpuNode = {
   glassShape?: { size: [number, number]; radius: number; radii?: [number, number, number, number] }
   captureReplay?: GlassCaptureReplay
   textureReplay?: TextureReplay
+  shaderEffects?: { index: number; paint: GpuPaint }[]
   tint?: GpuPaint
   /** Every enabled Sketch group/instance tint in fill order; `tint` keeps the first entry. */
   tints?: GpuPaint[]

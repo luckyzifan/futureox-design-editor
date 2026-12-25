@@ -363,9 +363,11 @@ export function decodeScenePacket(input:ScenePacket,store?:FrameResources,lease?
       for(const paint of raw.fills)if(paint.image!=null)imageValue(paint.image)
       for(const stroke of raw.strokes)if(stroke.paint.image!=null)imageValue(stroke.paint.image)
       if(raw.textureReplay?.paint.image!=null)imageValue(raw.textureReplay.paint.image)
+      if(raw.shaderEffects?.length)for(const fx of raw.shaderEffects)if(fx.paint.image!=null)imageValue(fx.paint.image)
     }else{
       const fills=raw.fills.map(image),strokes=raw.strokes.map(s=>({...s,paint:image(s.paint)})),replay=raw.textureReplay&&{...raw.textureReplay,paint:image(raw.textureReplay.paint)}
-      node=immutable({...raw,...(childList === undefined ? {} : { children }),fills,strokes,...(replay?{textureReplay:replay}:{})})
+      const shaderEffects=raw.shaderEffects?.length?raw.shaderEffects.map(fx=>({...fx,paint:image(fx.paint)})):undefined
+      node=immutable({...raw,...(childList === undefined ? {} : { children }),fills,strokes,...(replay?{textureReplay:replay}:{}),...(shaderEffects?{shaderEffects}:{})})
       entry.node=new WeakRef(node)
     }
     bindSourceIdentity(node,resourceScope,entry.value.sourceIdentity)

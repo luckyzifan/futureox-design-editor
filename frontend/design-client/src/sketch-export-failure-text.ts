@@ -144,6 +144,21 @@ const ENTRIES: readonly RefusalEntry[] = [
     en: () => 'Cannot export Sketch: a dynamic pattern fill cannot stay live in Sketch. Export FIG or flatten the pattern first; you can also choose “Discard proprietary attributes and continue exporting” to convert it to a solid fill.',
   },
   {
+    match: /Sketch export cannot preserve a WGSL shader fill/,
+    zh: () => '无法导出 Sketch：WGSL 着色器填充无法在 Sketch 中保留。请保存原生 .fd 文件或先栅格化；也可以选择「丢弃专有属性并继续导出」转换为纯色填充。',
+    en: () => 'Cannot export Sketch: WGSL shader fills cannot be preserved in Sketch. Save the native .fd file or rasterize first; you can also choose “Discard proprietary attributes and continue exporting” to convert them to solid fills.',
+  },
+  {
+    match: /Sketch export cannot preserve a WGSL shader effect/,
+    zh: () => '无法导出 Sketch：WGSL 着色器效果无法在 Sketch 中保留。请保存原生 .fd 文件或先栅格化；也可以选择「丢弃专有属性并继续导出」移除着色器效果。',
+    en: () => 'Cannot export Sketch: WGSL shader effects cannot be preserved in Sketch. Save the native .fd file or rasterize first; you can also choose “Discard proprietary attributes and continue exporting” to omit shader effects.',
+  },
+  {
+    match: /Sketch export cannot preserve a Code Layer on layer `([^`]+)`/,
+    zh: (m, c) => `无法导出 Sketch：图层 ${c.layer(m[1])} 的代码图层无法在 Sketch 中保留。请保存原生 .fd 文件以保留代码图层；也可以选择「丢弃专有属性并继续导出」移除代码图层元数据。`,
+    en: (m, c) => `Cannot export Sketch: the Code Layer on layer ${c.layer(m[1])} cannot be preserved in Sketch. Save the native .fd file to retain the code layer; you can also choose “Discard proprietary attributes and continue exporting” to omit Code Layer metadata.`,
+  },
+  {
     match: /Sketch cannot preserve pattern spacing\/offset\/stagger/,
     zh: () => '无法导出 Sketch：图片平铺的间距、偏移或错位排布无法保留。请保留 .fd 原生文件；也可以选择「丢弃专有属性并继续导出」重置为默认网格。',
     en: () => 'Cannot export Sketch: pattern tile spacing, offset or stagger cannot be preserved. Keep the native .fd file; you can also choose “Discard proprietary attributes and continue exporting” to reset to a default grid.',
@@ -250,7 +265,7 @@ export type SketchExportRefusalCode =
   | 'assigned-component-slots' | 'rounded-oval' | 'parametric-arc' | 'independent-fill-stroke'
   | 'compound-independent-path' | 'independently-aligned-strokes' | 'scaled-sheared-placement'
   | 'image-transform-adjust' | 'font-conflict' | 'unsupported-color-profile'
-  | 'gradient-spread-method' | 'dynamic-pattern' | 'pattern-tile-spacing'
+  | 'gradient-spread-method' | 'dynamic-pattern' | 'shader-fill' | 'shader-effect' | 'code-layer' | 'pattern-tile-spacing'
   | 'unsupported-stroke-paint' | 'hdr-color' | 'color-out-of-gamut' | 'invalid-color'
   | 'edited-geometry' | 'sdr-profile-conversion' | 'foreign-style-loss'
   | 'prototype-variables-no-system' | 'prototype-variables-limit'
@@ -296,7 +311,10 @@ export function sketchExportBlockedLayers(
       (code === 'spatial-3d-effects' || /editable 3D effects/i.test(text)) ? !!node.spatial
         : (code === 'text-on-path' || /text on a path/i.test(text)) ? !!node.textPath
           : (code === 'luminance-mask' || /Luminance masks/i.test(text)) ? !!node.mask && node.maskType === 'luminance'
-            : false
+            : (code === 'shader-fill' || /WGSL shader fill/i.test(text)) ? node.fills.some(paint => paint.kind === 'shader')
+              : (code === 'shader-effect' || /WGSL shader effect/i.test(text)) ? node.effects.some(effect => effect.kind === 'shader')
+                : (code === 'code-layer' || /Code Layer on layer/i.test(text)) ? !!node.codeLayer
+                  : false
     for (const node of Object.values(document.nodes)) {
       if (matches(node)) {
         add(node.name, node.id)
@@ -313,7 +331,7 @@ const DISCARDABLE_CODES: readonly SketchExportRefusalCode[] = [
   'spatial-3d-effects', 'text-on-path', 'vector-brush', 'luminance-mask',
   'repeated-transforms', 'connector', 'clipping-component-set', 'component-set-placement',
   'assigned-component-slots', 'unsupported-color-profile', 'gradient-spread-method',
-  'dynamic-pattern', 'pattern-tile-spacing', 'unsupported-stroke-paint',
+  'dynamic-pattern', 'shader-fill', 'shader-effect', 'code-layer', 'pattern-tile-spacing', 'unsupported-stroke-paint',
   'hdr-color', 'color-out-of-gamut', 'sdr-profile-conversion',
 ]
 
@@ -330,6 +348,9 @@ const DISCARDABLE_TEXT: readonly RegExp[] = [
   /Sketch only supports sRGB or Display P3/,
   /Sketch export cannot preserve gradient spreadMethod/,
   /Sketch export cannot preserve a dynamic pattern fill/,
+  /Sketch export cannot preserve a WGSL shader fill/,
+  /Sketch export cannot preserve a WGSL shader effect/,
+  /Sketch export cannot preserve a Code Layer on layer/,
   /Sketch cannot preserve pattern spacing\/offset\/stagger/,
   /Sketch export cannot preserve (\S+) stroke paints/,
   /Sketch (?:cannot preserve HDR color|color .* (?:is outside the target .* gamut|:|requires))/,
@@ -492,6 +513,21 @@ const NOTICES: readonly { match: RegExp; zh: (m: RegExpExecArray) => string; en:
     match: /^(?:Sketch:\s*)?discarded-dynamic-pattern$/,
     zh: () => '动态图案填充已转换为纯色填充；请保留 .fd 或 .fig 文件以保留实时图案。',
     en: () => 'Dynamic pattern fills were converted to solid fills; keep the .fd or .fig file to retain live patterns.',
+  },
+  {
+    match: /^(?:Sketch:\s*)?discarded-shader-fill$/,
+    zh: () => 'WGSL 着色器填充已转换为纯色填充；请保留 .fd 文件以保留着色器。',
+    en: () => 'WGSL shader fills were converted to solid fills; keep the .fd file to retain shaders.',
+  },
+  {
+    match: /^(?:Sketch:\s*)?discarded-shader-effect$/,
+    zh: () => 'WGSL 着色器效果已从 Sketch 兼容副本中移除；请保留 .fd 文件以保留着色器效果。',
+    en: () => 'WGSL shader effects were omitted from the Sketch compatibility copy; keep the .fd file to retain shader effects.',
+  },
+  {
+    match: /^(?:Sketch:\s*)?discarded-code-layer$/,
+    zh: () => '代码图层已从 Sketch 兼容副本中移除；请保留 .fd 文件以保留代码图层。',
+    en: () => 'Code Layers were omitted from the Sketch compatibility copy; keep the .fd file to retain Code Layers.',
   },
   {
     match: /^(?:Sketch:\s*)?discarded-pattern-tile-settings$/,

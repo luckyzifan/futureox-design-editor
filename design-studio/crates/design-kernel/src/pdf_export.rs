@@ -1028,7 +1028,7 @@ fn visit_body(
             .filter(|p| p.visible)
         {
             if paint.blend != "normal"
-                || matches!(paint.kind.as_str(), "mesh" | "angular" | "diamond")
+                || matches!(paint.kind.as_str(), "mesh" | "shader" | "angular" | "diamond")
             {
                 return Err("Use a raster PDF to preserve this masked paint".into());
             }
@@ -1465,14 +1465,19 @@ fn write_fill(
             Some(rgb) => solid(pdf, &gs, rgb, evenodd, ops),
             None => Err("Use a raster PDF to preserve angular or diamond gradients".into()),
         },
-        "mesh" => {
-            let uri = crate::mesh_gradient::rasterize_mesh_png_data_uri(paint, settings, 192, 192)?;
-            let mut baked = paint.clone();
-            baked.kind = "image".into();
-            baked.fit = "stretch".into();
-            baked.transform = None;
-            baked.image = Some(uri.into());
-            baked.mesh = None;
+        "mesh" | "shader" => {
+            let baked = if paint.kind == "mesh" {
+                let uri = crate::mesh_gradient::rasterize_mesh_png_data_uri(paint, settings, 192, 192)?;
+                let mut baked = paint.clone();
+                baked.kind = "image".into();
+                baked.fit = "stretch".into();
+                baked.transform = None;
+                baked.image = Some(uri.into());
+                baked.mesh = None;
+                baked
+            } else {
+                crate::shader_bake::bake_pdf_shader_paint(paint, node)?
+            };
             let (name, width, height) = pdf.image(baked.image.as_deref().unwrap())?;
             let place = image_placement(&baked, node.width, node.height, width, height)
                 .concat(Transform([1., 0., 0., -1., 0., 1.]));
@@ -2916,5 +2921,7 @@ fn decode_image_srgb(bytes: &[u8]) -> Result<image::RgbaImage, String> {
     Ok(decode_image_for_pdf(bytes)?.0)
 }
 
+#[cfg(test)]
+mod shader_tests;
 #[cfg(test)]
 mod tests;
