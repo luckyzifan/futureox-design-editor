@@ -148,7 +148,21 @@ test('#3488 Sketch smart layout, character style, text sizing and text dropdowns
   const panel = document.querySelector<HTMLElement>('.text-style-panel')!
   expect(panel).not.toBeNull()
   expect(panel.querySelectorAll(textPanelCovered)).toHaveLength(0)
-  expect(panel.querySelector('select.sr-only-typeface-select')).not.toBeNull()
+  expect(panel.querySelector('select.sr-only-typeface-select')).toBeNull()
+  const typeface = panel.querySelector<HTMLButtonElement>('button[role="combobox"][data-layer-typeface]')
+  expect(typeface).not.toBeNull()
+  expect(typeface!.getAttribute('aria-haspopup')).toBe('listbox')
+  expect(panel.querySelector('[data-testid="figma-font-picker-trigger"][aria-haspopup="dialog"]')).not.toBeNull()
+  const currentTypeface = typeface!.dataset.value
+  expect(currentTypeface).toBe(editor.state.doc.nodes[text.id].textStyle?.fontId ?? 'default')
+  click(typeface!)
+  const typefaceList = typeface!.ownerDocument.getElementById(typeface!.getAttribute('aria-controls')!)
+  expect(typefaceList?.getAttribute('role')).toBe('listbox')
+  const currentFontOption = [...typefaceList!.querySelectorAll<HTMLButtonElement>('[role="option"]:not([aria-disabled="true"])')]
+    .find(option => option.dataset.value === currentTypeface)
+  expect(currentFontOption).toBeDefined()
+  click(currentFontOption!)
+  expect(editor.state.doc.nodes[text.id].textStyle?.fontId ?? 'default').toBe(currentTypeface)
   const sizing = document.querySelector<HTMLElement>('.text-sizing-axes')!
   expect(sizing).not.toBeNull()
   expect(sizing.querySelectorAll('select')).toHaveLength(0)
@@ -193,7 +207,8 @@ test('#3488 Sketch smart layout, character style, text sizing and text dropdowns
   expect(options(lineMenu)).toEqual([['auto', '自动'], ['percent', '%'], ['pixels', 'px']])
   click(lineMenu.querySelector('[role="option"][data-value="pixels"]')!)
   expect(editor.state.doc.nodes[text.id].textStyle?.lineHeightPixels).toBeGreaterThan(0)
-  expect(editor.state.doc.nodes[text.id].textStyle?.lineBoxBaseline).toBe('figma-pixel-leading')
+  expect(editor.state.doc.nodes[text.id].textStyle?.lineBoxBaseline).toBeUndefined()
+  expect(editor.state.doc.nodes[text.id].textStyle?.lineHeightAuto).toBe(false)
   expect(panel.querySelector<HTMLButtonElement>('button[aria-label="行高模式"]')!.dataset.value).toBe('pixels')
   expect(panel.querySelector('input[aria-label="行高（px）"]')).not.toBeNull()
 
@@ -475,10 +490,11 @@ test('#3488-#3491 listbox CSS keeps the inspector field rows and app menu chrome
     'font-size': '11px',
   })
 
-  // Source contract: no native <select> remains in the converted components
-  // except the hidden sr-only typeface hook in TextStylePanel.
-  expect(source('./TextStylePanel.tsx').match(/<select\b/g)).toHaveLength(1)
+  // Source contract: all converted controls including the hidden typeface
+  // hook use app-owned selectors, not native <select> elements.
+  expect(source('./TextStylePanel.tsx')).not.toMatch(/<select\b/)
   expect(source('./TextStylePanel.tsx')).toContain('className="sr-only-typeface-select"')
+  expect(source('./TextStylePanel.tsx')).toMatch(/<SketchSelect[\s\S]*?data-layer-typeface/)
   for (const file of ['./SketchSmartLayoutEditor.tsx', './TextSizingControls.tsx', './SketchLayerStyle.tsx']) {
     expect(source(file), file).not.toMatch(/<select\b/)
   }
