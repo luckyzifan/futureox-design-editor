@@ -160,3 +160,154 @@ fn materials_fixture_degraded_display_preserves_drop_shadow_alongside_sibling_bl
         );
     }
 }
+
+#[test]
+fn issue_6728_figma_drop_shadow_on_clipped_frame_renders_within_compositing_budget() {
+    let build_doc = |effects: serde_json::Value, fill_opacity: f64| {
+        json!({
+            "schemaVersion": 4,
+            "id": "issue-6728",
+            "name": "117",
+            "pages": [{"id": "p", "name": "117", "background": "#f6f7f9", "children": ["artboard"]}],
+            "nodes": {
+                "artboard": {
+                    "id": "artboard", "kind": "frame", "name": "117",
+                    "transform": [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+                    "width": 1922.0, "height": 1080.0, "clip": true,
+                    "fills": [{"kind": "solid", "color": "#ffffff", "opacity": 1.0, "visible": true}],
+                    "children": ["bar"]
+                },
+                "bar": {
+                    "id": "bar", "kind": "rectangle", "name": "red-bar",
+                    "transform": [1.0, 0.0, 0.0, 1.0, 487.5, 271.93],
+                    "width": 16.0, "height": 48.0,
+                    "fills": [{"kind": "solid", "color": "#ff0000", "opacity": fill_opacity, "visible": true}],
+                    "effects": effects
+                }
+            }
+        })
+        .to_string()
+    };
+
+    let figma_shadow = json!({
+        "kind": "shadow", "visible": true,
+        "radius": 32.0, "x": 0.0, "y": 40.0, "spread": 0.0,
+        "color": "#172033", "opacity": 0.25, "showShadowBehindNode": false
+    });
+    let sketch_shadow = json!({
+        "kind": "shadow", "visible": true,
+        "radius": 32.0, "x": 0.0, "y": 40.0, "spread": 0.0,
+        "color": "#172033", "opacity": 0.25, "shadowKnockout": true, "sketchShadowOffset": true
+    });
+    let inner_shadow = json!({
+        "kind": "inner-shadow", "visible": true,
+        "radius": 8.0, "x": 0.0, "y": 0.0, "spread": 0.0,
+        "color": "#172033", "opacity": 0.25
+    });
+    let layer_blur = json!({
+        "kind": "blur", "visible": true, "radius": 4.0, "color": "#172033", "opacity": 1.0
+    });
+
+    let (w, h, zoom) = (1200u32, 800u32, 7.033_f64);
+    let vx = f64::from(w) / 2.0 - (487.5 + 8.0) * zoom;
+    let vy = f64::from(h) / 2.0 - (271.93 + 24.0) * zoom;
+    let rx0 = (487.5 * zoom + vx).floor() as i32;
+    let rx1 = ((487.5 + 16.0) * zoom + vx).ceil() as i32;
+    let ry_mid = ((271.93 + 42.0) * zoom + vy).floor() as i32;
+    let opts_for = |profile: &str| -> RenderOptions {
+        serde_json::from_value(json!({
+            "pageId": "p", "width": w, "height": h,
+            "transparent": false, "grid": false, "rasterProfile": profile,
+            "view": { "x": vx, "y": vy, "zoom": zoom }
+        }))
+        .unwrap()
+    };
+
+    // 1. Exact PNG and display render for Figma drop shadow (showShadowBehindNode: false)
+    //    must stay within the 256 MiB compositing budget and render visible outer shadows
+    //    matching Sketch drop shadow on an opaque red rectangle.
+    let mut figma_engine = Engine::new();
+    figma_engine.load_document(&build_doc(json!([figma_shadow]), 1.0)).unwrap();
+    let mut sketch_engine = Engine::new();
+    sketch_engine.load_document(&build_doc(json!([sketch_shadow]), 1.0)).unwrap();
+
+    let analytic = opts_for("analytic");
+    let figma_display = figma_engine.render(&analytic).expect("Figma display render succeeds");
+    let figma_png_bytes = figma_engine.render_png(&analytic).expect("Figma exact PNG succeeds within 256 MiB");
+    let sketch_png_bytes = sketch_engine.render_png(&analytic).expect("Sketch exact PNG succeeds");
+    assert_eq!(
+        figma_png_bytes, sketch_png_bytes,
+        "opaque red rectangle drop shadow must match bit-for-bit between Figma knockout and Sketch"
+    );
+    let ledger = figma_engine.compositing_ledger();
+    assert_eq!(ledger.budget_rejections, 0);
+    assert!(ledger.scene_peak_bytes <= 256 * 1024 * 1024);
+
+    let figma_png = image::load_from_memory(&figma_png_bytes).unwrap().into_rgba8();
+    for (label, rgba) in [("display", figma_display.as_slice()), ("exact-png", figma_png.as_raw().as_slice())] {
+        let inside = sample_rgba(rgba, w, h, (rx0 + rx1) / 2, ry_mid);
+        let left = sample_rgba(rgba, w, h, rx0 - 16, ry_mid);
+        let right = sample_rgba(rgba, w, h, rx1 + 16, ry_mid);
+        assert_eq!(inside, [255, 0, 0, 255], "{label}: red fill preserved");
+        assert!(left[0] < 252 && left[3] == 255, "{label}: visible shadow outside left edge, got {left:?}");
+        assert!(right[0] < 252 && right[3] == 255, "{label}: visible shadow outside right edge, got {right:?}");
+    }
+
+    // 2. Stacked Figma drop shadow + inner shadow + layer blur (exact #6728 follow-up sequence)
+    //    must also stay within the 256 MiB compositing budget without dropping outer shadow.
+    let mut stacked_engine = Engine::new();
+    stacked_engine
+        .load_document(&build_doc(json!([figma_shadow, inner_shadow]), 1.0))
+        .unwrap();
+    let stacked_png_bytes = stacked_engine
+        .render_png(&analytic)
+        .expect("Figma drop shadow + inner shadow exact PNG succeeds");
+    let stacked_png = image::load_from_memory(&stacked_png_bytes).unwrap().into_rgba8();
+    let stacked_left = sample_rgba(stacked_png.as_raw(), w, h, rx0 - 16, ry_mid);
+    let stacked_inner = sample_rgba(stacked_png.as_raw(), w, h, rx0 + 2, ry_mid);
+    assert!(stacked_left[0] < 252, "outer shadow stays visible with inner shadow: {stacked_left:?}");
+    assert!(stacked_inner[0] < 255, "inner shadow darkens inner red edge: {stacked_inner:?}");
+
+    stacked_engine
+        .load_document(&build_doc(json!([figma_shadow, inner_shadow, layer_blur]), 1.0))
+        .unwrap();
+    let _blurred_png = stacked_engine
+        .render_png(&analytic)
+        .expect("Figma drop shadow + inner shadow + blur exact PNG succeeds");
+
+    // 3. Figma rasterProfile also renders cleanly (previously blew 256 MiB and misreported
+    //    BACKDROP_PADDING_BUDGET_ERROR via render_sketch_viewport_tile).
+    let figma_profile_rgba = figma_engine
+        .render(&opts_for("figma"))
+        .expect("figma rasterProfile render succeeds");
+    let figma_left = sample_rgba(&figma_profile_rgba, w, h, rx0 - 16, ry_mid);
+    assert!(figma_left[0] < 252, "figma profile renders visible outer shadow: {figma_left:?}");
+
+    // 4. Translucent fill knockout regression guard: showShadowBehindNode: false still knocks
+    //    out the shadow interior behind a 50% translucent fill while keeping the outer shadow.
+    let mut translucent = Engine::new();
+    translucent
+        .load_document(&build_doc(
+            json!([{
+                "kind": "shadow", "visible": true,
+                "radius": 0.0, "x": 0.0, "y": 4.0, "spread": 0.0,
+                "color": "#000000", "opacity": 1.0, "showShadowBehindNode": false
+            }]),
+            0.5,
+        ))
+        .unwrap();
+    let crop: RenderOptions = serde_json::from_value(json!({
+        "pageId": "p", "width": 80, "height": 100,
+        "transparent": false, "grid": false, "rasterProfile": "analytic",
+        "view": { "x": -460.0, "y": -260.0, "zoom": 1.0 }
+    }))
+    .unwrap();
+    let rgba = translucent.render(&crop).unwrap();
+    let interior = sample_rgba(&rgba, 80, 100, 35, 35);
+    let below = sample_rgba(&rgba, 80, 100, 35, 62);
+    assert!(
+        interior[0] > 240 && interior[1] > 110 && interior[2] > 110,
+        "knocked-out interior must not darken behind translucent red fill: {interior:?}"
+    );
+    assert_eq!(below, [0, 0, 0, 255], "outer drop shadow below rect must remain opaque black");
+}

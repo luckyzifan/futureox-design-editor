@@ -6767,7 +6767,7 @@ impl Engine {
                 )
             })
         {
-            return self.render_sketch_viewport_tile(options, coherent, tile);
+            return self.render_sketch_viewport_tile(options, coherent, tile).or(result);
         }
         result
     }

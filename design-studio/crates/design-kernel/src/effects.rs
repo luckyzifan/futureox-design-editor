@@ -1796,6 +1796,24 @@ pub(crate) fn shadow_alpha(
     blur_shadow_alpha(alpha, filter)
 }
 
+/// Consume an owned alpha silhouette (such as geometric-knockout `cast_surface`)
+/// directly instead of cloning it into a second full-layer alpha buffer.
+pub(crate) fn shadow_alpha_from_owned(
+    mut alpha: Surface,
+    filter: BlurFilter,
+    spread: f64,
+    inner: bool,
+) -> Result<Surface, String> {
+    if spread.abs() >= 0.5 {
+        alpha = morphology_alpha(
+            &alpha,
+            spread.abs().round() as i32,
+            if inner { spread < 0. } else { spread > 0. },
+        )?;
+    }
+    blur_shadow_alpha(alpha, filter)
+}
+
 pub(crate) fn knock_out_shadow(shadow: &mut Surface, silhouette: &Surface, paint_alpha: f32) {
     debug_assert_eq!(shadow.rect, silhouette.rect);
     // The shape is source-over this shadow, so it already hides

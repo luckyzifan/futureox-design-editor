@@ -2574,37 +2574,40 @@ impl Painter<'_> {
                 } else {
                     None
                 };
-                let cast_source = cast_resolved.as_ref().unwrap_or(&resolved);
                 let shadow_radius = if !self.compatible && self.doc.color_management.is_none() {
                     n.text_shadow_radius(fx, scale)
                 } else {
                     fx.blur_radius() * scale
                 };
+                let spread_filter = if paint_alpha < 1. {
+                    effects::BlurFilter::Gaussian(shadow_radius / 2.)
+                } else {
+                    self.blur_filter(shadow_radius)
+                };
                 let alpha = if let Some(alpha) =
                     crate::sketch_shadow_optics::coherent_spread_shadow_alpha(
-                        self.doc,
-                        n,
-                        fx,
-                        m,
-                        cast_source,
-                        if paint_alpha < 1. {
-                            effects::BlurFilter::Gaussian(shadow_radius / 2.)
-                        } else {
-                            self.blur_filter(shadow_radius)
-                        },
-                        self.coverage_compatible,
-                        self.compatible,
+                        self.doc, n, fx, m, cast_resolved.as_ref().unwrap_or(&resolved),
+                        spread_filter, self.coverage_compatible, self.compatible,
                     )? {
+                    drop(cast_resolved);
+                    drop(resolved);
                     alpha
                 } else if paint_alpha < 1. {
-                    effects::sketch_shadow_alpha(
-                        &resolved,
-                        shadow_radius / 2.,
-                        fx.spread * scale,
-                        paint_alpha,
-                    )?
+                    drop(cast_resolved);
+                    let a = effects::sketch_shadow_alpha(&resolved, shadow_radius / 2., fx.spread * scale, paint_alpha)?;
+                    drop(resolved);
+                    a
+                } else if let Some(cast) = cast_resolved {
+                    drop(resolved);
+                    if self.uses_figma_shadow_output_grid(shadow_radius, fx.spread * scale, inner) {
+                        effects::shadow_alpha_output_grid(&cast, (shadow_radius / 2.) as i32)?
+                    } else {
+                        effects::shadow_alpha_from_owned(cast, self.blur_filter(shadow_radius), fx.spread * scale, inner)?
+                    }
                 } else {
-                    self.shadow_mask(cast_source, shadow_radius, fx.spread * scale, inner)?
+                    let a = self.shadow_mask(&resolved, shadow_radius, fx.spread * scale, inner)?;
+                    drop(resolved);
+                    a
                 };
                 let offset = n.effect_paint_offset(fx, m);
                 let pointwise = !geometric_knockout && !glass_cast
@@ -4135,16 +4138,7 @@ impl Painter<'_> {
         let mut silhouette_blurred = false;
         let separate_outer_shadows = apply_effects && n.separates_outer_shadows();
         let mut under_shadows: Vec<(Surface, String)> = Vec::new();
-        let shares_shadow_basis = separate_outer_shadows
-            || n.effects
-                .iter()
-                .filter(|effect| {
-                    effect.visible && matches!(effect.kind.as_str(), "shadow" | "inner-shadow")
-                })
-                .take(2)
-                .count()
-                == 2;
-        for fx in n.effects.iter().filter(|e| apply_effects && e.visible) {
+        for (fx_index, fx) in n.effects.iter().enumerate().filter(|(_, e)| apply_effects && e.visible) {
             if crate::fidelity::sketch_gaussian_identity(self.doc, n, fx) {
                 continue;
             }
@@ -4236,192 +4230,129 @@ impl Painter<'_> {
                     {
                         continue;
                     }
-                    if shares_shadow_basis && shadow_basis.is_none() {
-                        shadow_basis = Some(layer.try_clone()?);
-                    }
+                    let next_shares_basis = n.effects[fx_index + 1..]
+                        .iter()
+                        .filter(|e| e.visible && !matches!(e.kind.as_str(), "glass" | "background-blur"))
+                        .next()
+                        .is_some_and(|e| matches!(e.kind.as_str(), "shadow" | "inner-shadow"));
                     let basis = shadow_basis.as_ref().unwrap_or(&layer);
                     let knock_out = n.knock_out_outer_shadow(fx);
                     let paint_alpha = if knock_out
-                        || (fx.kind == "shadow"
-                            && fx.show_shadow_behind_node == Some(true)
-                            && n.has_visible_fill())
+                        || (fx.kind == "shadow" && fx.show_shadow_behind_node == Some(true) && n.has_visible_fill())
                     {
                         n.effective_shadow_paint_alpha(self.doc.color_management)
                     } else {
                         1.
                     };
+                    let inner = fx.kind == "inner-shadow";
                     let (geometric_knockout, glass_cast) =
-                        crate::glass_shadow::shadow_cast(n, fx, fx.kind == "inner-shadow", knock_out, silhouette_blurred, paint_alpha);
-                    let cast_surface = if geometric_knockout || glass_cast {
-                        let mut surface = self.allocate(basis.rect)?;
-                        for y in basis.rect.y..basis.rect.bottom() {
-                            for x in basis.rect.x..basis.rect.right() {
-                                let idx = basis.rect.index(x, y).expect("cast shadow index");
-                                let a = basis.pixels[idx].0[3].max(fill.at(x, y)).clamp(0., 1.);
-                                surface.pixels[idx] = Pixel([a; 4]);
-                            }
-                        }
-                        Some(surface)
+                        crate::glass_shadow::shadow_cast(n, fx, inner, knock_out, silhouette_blurred, paint_alpha);
+                    let painted = crate::color::pixel(self.doc.color_management, &fx.color, fx.opacity as f32)?;
+                    let shadow_filter = self.blur_filter(if !self.compatible && self.doc.color_management.is_none() {
+                        n.text_shadow_radius(fx, scale)
                     } else {
-                        None
-                    };
-                    let shadow_source = cast_surface.as_ref().unwrap_or(basis);
+                        fx.radius * scale
+                    });
                     let mut shadow = if paint_alpha < 1. {
-                        let alpha = if let Some(alpha) =
-                            crate::sketch_shadow_optics::coherent_spread_shadow_alpha(
-                                self.doc,
-                                n,
-                                fx,
-                                m,
-                                basis,
-                                effects::BlurFilter::Gaussian(fx.radius * scale / 2.),
-                                self.coverage_compatible,
-                                self.compatible,
-                            )? {
+                        let alpha = if let Some(alpha) = crate::sketch_shadow_optics::coherent_spread_shadow_alpha(
+                            self.doc, n, fx, m, basis, effects::BlurFilter::Gaussian(fx.radius * scale / 2.),
+                            self.coverage_compatible, self.compatible,
+                        )? {
                             alpha
                         } else {
-                            effects::sketch_shadow_alpha(
-                                basis,
-                                fx.radius * scale / 2.,
-                                fx.spread * scale,
-                                paint_alpha,
-                            )?
+                            effects::sketch_shadow_alpha(basis, fx.radius * scale / 2., fx.spread * scale, paint_alpha)?
                         };
-                        let color = crate::color::pixel(
-                            self.doc.color_management,
-                            &fx.color,
-                            fx.opacity as f32,
-                        )?;
                         if self.compatible {
-                            effects::color_shadow_rgba8(
-                                basis,
-                                &alpha,
-                                color.rgb(),
-                                color.0[3],
-                                offset.x,
-                                offset.y,
-                                false,
-                            )?
+                            effects::color_shadow_rgba8(basis, &alpha, painted.rgb(), painted.0[3], offset.x, offset.y, false)?
                         } else {
-                            linear_shadow::color(basis, &alpha, color, offset.x, offset.y, false)?
+                            linear_shadow::color(basis, &alpha, painted, offset.x, offset.y, false)?
                         }
-                    } else if self.compatible {
-                        let inner = fx.kind == "inner-shadow";
-                        let alpha = if let Some(alpha) =
-                            crate::sketch_shadow_optics::coherent_spread_shadow_alpha(
-                                self.doc,
-                                n,
-                                fx,
-                                m,
-                                shadow_source,
-                                self.blur_filter(fx.radius * scale),
-                                self.coverage_compatible,
-                                self.compatible,
-                            )? {
-                            alpha
-                        } else {
-                            self.shadow_mask(
-                                shadow_source,
-                                fx.radius * scale,
-                                fx.spread * scale,
-                                inner,
-                            )?
-                        };
-                        let painted = crate::color::pixel(
-                            self.doc.color_management,
-                            &fx.color,
-                            fx.opacity as f32,
-                        )?;
-                        effects::color_shadow_rgba8(
-                            shadow_source,
-                            &alpha,
-                            painted.rgb(),
-                            painted.0[3],
-                            offset.x,
-                            offset.y,
-                            inner,
-                        )?
-                    } else if let Some(shadow) =
-                        crate::sketch_shadow_optics::single_plane_spread_shadow(
-                            self.doc,
-                            n,
-                            fx,
-                            m,
-                            shadow_source,
-                            crate::color::pixel(
-                                self.doc.color_management,
-                                &fx.color,
-                                fx.opacity as f32,
-                            )?,
-                            self.blur_filter(if self.doc.color_management.is_none() {
-                                n.text_shadow_radius(fx, scale)
-                            } else {
-                                fx.radius * scale
-                            }),
-                            offset.x,
-                            offset.y,
-                        )?
+                    } else if let Some(shadow) = (!self.compatible)
+                        .then(|| crate::sketch_shadow_optics::single_plane_spread_shadow(
+                            self.doc, n, fx, m, basis, painted, shadow_filter, offset.x, offset.y,
+                        ))
+                        .transpose()?
+                        .flatten()
                     {
                         shadow
-                    } else if (separate_outer_shadows || (glass_cast && !knock_out))
-                        && fx.kind == "shadow"
-                    {
-                        effects::shadow_with_filter(
-                            shadow_source,
-                            crate::color::pixel(
-                                self.doc.color_management,
-                                &fx.color,
-                                fx.opacity as f32,
-                            )?,
-                            self.blur_filter(if self.doc.color_management.is_none() {
-                                n.text_shadow_radius(fx, scale)
-                            } else {
-                                fx.radius * scale
-                            }),
-                            fx.spread * scale,
-                            offset.x,
-                            offset.y,
-                            false,
-                        )?
                     } else {
-                        effects::shadow_with_filter_for_composite(
-                            shadow_source,
-                            crate::color::pixel(
-                                self.doc.color_management,
-                                &fx.color,
-                                fx.opacity as f32,
-                            )?,
-                            self.blur_filter(if self.doc.color_management.is_none() {
-                                n.text_shadow_radius(fx, scale)
+                        let cast_surface = if geometric_knockout || glass_cast {
+                            let mut surface = self.allocate(basis.rect)?;
+                            for y in basis.rect.y..basis.rect.bottom() {
+                                for x in basis.rect.x..basis.rect.right() {
+                                    let idx = basis.rect.index(x, y).expect("cast shadow index");
+                                    let a = basis.pixels[idx].0[3].max(fill.at(x, y)).clamp(0., 1.);
+                                    surface.pixels[idx] = Pixel([a; 4]);
+                                }
+                            }
+                            Some(surface)
+                        } else {
+                            None
+                        };
+                        if self.compatible {
+                            let alpha = if let Some(alpha) = crate::sketch_shadow_optics::coherent_spread_shadow_alpha(
+                                self.doc, n, fx, m, cast_surface.as_ref().unwrap_or(basis),
+                                shadow_filter, self.coverage_compatible, self.compatible,
+                            )? {
+                                drop(cast_surface);
+                                alpha
+                            } else if let Some(cast) = cast_surface {
+                                if self.uses_figma_shadow_output_grid(fx.radius * scale, fx.spread * scale, inner) {
+                                    effects::shadow_alpha_output_grid(&cast, (fx.radius * scale / 2.) as i32)?
+                                } else {
+                                    effects::shadow_alpha_from_owned(cast, shadow_filter, fx.spread * scale, inner)?
+                                }
                             } else {
-                                fx.radius * scale
-                            }),
-                            fx.spread * scale,
-                            offset.x,
-                            offset.y,
-                            fx.kind == "inner-shadow",
-                        )?
+                                self.shadow_mask(basis, fx.radius * scale, fx.spread * scale, inner)?
+                            };
+                            effects::color_shadow_rgba8(basis, &alpha, painted.rgb(), painted.0[3], offset.x, offset.y, inner)?
+                        } else {
+                            let occluded = !((separate_outer_shadows || (glass_cast && !knock_out)) && !inner);
+                            if let Some(cast) = cast_surface {
+                                let alpha = effects::shadow_alpha_from_owned(
+                                    cast, shadow_filter, fx.spread * scale, inner,
+                                )?;
+                                effects::color_shadow_linear_owned_impl(
+                                    basis, alpha, painted, offset.x, offset.y, inner, occluded,
+                                )?
+                            } else if occluded {
+                                effects::shadow_with_filter_for_composite(
+                                    basis, painted, shadow_filter, fx.spread * scale, offset.x, offset.y, inner,
+                                )?
+                            } else {
+                                effects::shadow_with_filter(
+                                    basis, painted, shadow_filter, fx.spread * scale, offset.x, offset.y, false,
+                                )?
+                            }
+                        }
                     };
                     if geometric_knockout {
-                        effects::knock_out_shadow_with_coverage(&mut shadow, basis, |x, y| {
-                            fill.at(x, y)
-                        });
+                        effects::knock_out_shadow_with_coverage(&mut shadow, basis, |x, y| fill.at(x, y));
                     } else if knock_out {
                         effects::knock_out_shadow(&mut shadow, basis, paint_alpha);
                     }
                     if self.compatible {
                         shadow.quantize_rgba8();
                     }
-                    if fx.kind == "shadow" {
+                    if !inner {
                         if separate_outer_shadows {
                             under_shadows.push((shadow, fx.effective_blend().to_owned()));
                         } else {
                             let original = layer;
                             layer = shadow;
                             layer.composite_unmasked(&original, "normal", 1.);
+                            if shadow_basis.is_none() && next_shares_basis {
+                                shadow_basis = Some(original);
+                            }
                         }
                     } else {
+                        if shadow_basis.is_none() && next_shares_basis {
+                            shadow_basis = Some(layer.try_clone()?);
+                        }
                         layer.composite_unmasked(&shadow, fx.effective_blend(), 1.);
+                    }
+                    if !next_shares_basis {
+                        shadow_basis = None;
                     }
                 }
                 "blur" => {
