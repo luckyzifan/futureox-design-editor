@@ -34,6 +34,14 @@ const allowedStylesheetProperties = new Set([
   'isolation', 'clip-path', 'mask', 'mask-type', 'filter',
   'white-space', 'stop-color', 'stop-opacity', 'flood-color', 'flood-opacity', 'vector-effect', 'overflow',
 ])
+// These are optional quality hints, not geometry. For editable imports only,
+// report their omission; strict artifact parsing continues to reject them.
+const renderingHintValues = new Map<string, ReadonlySet<string>>([
+  ['enable-background', new Set(['new', 'accumulate'])],
+  ['shape-rendering', new Set(['auto', 'optimizespeed', 'crispedges', 'geometricprecision'])],
+  ['text-rendering', new Set(['auto', 'optimizespeed', 'optimizelegibility', 'geometricprecision'])],
+  ['image-rendering', new Set(['auto', 'optimizespeed', 'optimizequality', 'crisp-edges', 'pixelated'])],
+])
 const LOCAL_URL_OR_NONE_PROPS = new Set(['clip-path', 'mask', 'filter', 'marker', 'marker-start', 'marker-mid', 'marker-end'])
 const MAX_SVG_STYLE_BYTES = 256 * 1024
 const MAX_SVG_STYLE_RULES = 2048
@@ -109,7 +117,7 @@ function validateStylesheetDeclaration(prop: string, value: string): void {
  * tag, ID, and simple compound selectors (`.cls-1`, `rect`, `#hero`, `path.cls-1`).
  * Rejects empty sheets, universal/combinator selectors, at-rules, `!important`,
  * external URLs, and non-allowlisted properties fail-closed. */
-export function parseSvgStylesheet(css: string, target: SvgStylesheet = createSvgStylesheet()): SvgStylesheet {
+export function parseSvgStylesheet(css: string, target: SvgStylesheet = createSvgStylesheet(), ignoredHints?: Set<string>): SvgStylesheet {
   target.totalBytes += css.length
   if (target.totalBytes > MAX_SVG_STYLE_BYTES) {
     throw new Error('SVG style 样式表超过 256 KiB 上限；请在 Illustrator 中以「表现属性」重新导出')
@@ -151,6 +159,7 @@ export function parseSvgStylesheet(css: string, target: SvgStylesheet = createSv
       }
       const prop = trimmed.slice(0, colon).trim().toLowerCase()
       const value = trimmed.slice(colon + 1).trim()
+      if (ignoredHints && renderingHintValues.get(prop)?.has(value.toLowerCase())) { ignoredHints.add(prop); continue }
       validateStylesheetDeclaration(prop, value)
       decls[prop] = value
     }

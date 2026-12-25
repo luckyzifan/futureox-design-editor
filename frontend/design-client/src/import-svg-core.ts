@@ -515,12 +515,15 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
   }
   fonts = readSvgEmbeddedFonts(root, fonts, budget.fontBytes, true)
   doc.fonts = fonts
-  const classStyles = createSvgStylesheet()
+  const classStyles = createSvgStylesheet(), ignoredStyleHints = budget.strictTree ? undefined : new Set<string>()
   for (const styleEl of Array.from(root.getElementsByTagNameNS('*', 'style'))) {
     if (styleEl.getAttribute('data-svg-font') === '1') continue
     if (styleEl.children.length) throw new Error('SVG style 尚不能转换为可编辑图层')
-    parseSvgStylesheet(styleEl.textContent || '', classStyles)
+    parseSvgStylesheet(styleEl.textContent || '', classStyles, ignoredStyleHints)
   }
+  if (ignoredStyleHints?.has('enable-background') && Array.from(root.getElementsByTagName('*')).some(el => ['in', 'in2'].some(key => /^Background(?:Image|Alpha)$/.test(el.getAttribute(key) || ''))))
+    throw new Error('SVG enable-background 滤镜背景输入暂不支持无损导入')
+  for (const hint of ignoredStyleHints ?? []) warnings.add(`SVG ${hint} 渲染提示未保留；外观可能有差异`)
   const rootPresentation = svgRootPresentation(root, classStyles)
   const rootFontSize = parseSvgFontSize(ownDeclaredProperty(rootPresentation, root, 'font-size'), 16, 16)
   const editableFontWarning = Array.from(root.getElementsByTagNameNS('*', 'style')).some(style => style.getAttribute('data-svg-font') === '1')
