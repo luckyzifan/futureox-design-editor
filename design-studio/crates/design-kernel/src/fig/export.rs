@@ -533,7 +533,7 @@ fn decode_data_url_image(data_url: &str) -> Result<Vec<u8>, Error> {
         .map_err(|e| Error::Malformed(format!("invalid image base64: {e}")))
 }
 
-fn encode_network_blob(net: &Network, vertex_styles: Option<&[u32]>) -> Result<Vec<u8>, Error> {
+fn encode_network_blob(net: &Network, vertex_styles: Option<&[u32]>, include_regions: bool) -> Result<Vec<u8>, Error> {
     let mut v_index = HashMap::with_capacity(net.vertices.len());
     for (idx, v) in net.vertices.iter().enumerate() {
         v_index.insert(v.id.as_str(), idx as u32);
@@ -545,7 +545,8 @@ fn encode_network_blob(net: &Network, vertex_styles: Option<&[u32]>) -> Result<V
 
     // Build closed region loops if any exist so fill_rule ("evenodd" vs "nonzero") roundtrips faithfully.
     let mut region_loops: Vec<Vec<u32>> = Vec::new();
-    if let Ok(faces) = net.faces()
+    if include_regions
+        && let Ok(faces) = net.faces()
         && !faces.is_empty()
     {
         // `faces()` derives every bounded region. When the Paint Bucket
@@ -578,10 +579,8 @@ fn encode_network_blob(net: &Network, vertex_styles: Option<&[u32]>) -> Result<V
         }
     }
 
-    if net
-        .filled_faces
-        .as_ref()
-        .is_some_and(|faces| faces.is_empty())
+    if include_regions
+        && net.filled_faces.as_ref().is_some_and(|faces| faces.is_empty())
         && !net.edges.is_empty()
     {
         return Err(Error::Unsupported(
@@ -1194,7 +1193,7 @@ impl<'a> FigExporter<'a> {
         &mut self,
         brush: &crate::vector_brush::VectorBrush,
     ) -> Result<(u32, u32), Error> {
-        let net_bytes = encode_network_blob(&brush.source, None)?;
+        let net_bytes = encode_network_blob(&brush.source, None, true)?;
         let mut hasher = futureox_design_native_accel::Sha256Stream::new();
         hasher.update(brush.mode.as_bytes());
         hasher.update(&[0u8]);
@@ -2749,7 +2748,7 @@ impl<'a> FigExporter<'a> {
                     n.smoothing,
                 );
                 let net = path_to_stroke_network(&path);
-                let net_blob_id = self.push_blob(encode_network_blob(&net, None)?);
+                let net_blob_id = self.push_blob(encode_network_blob(&net, None, !path.commands.is_empty())?);
                 m.insert(
                     "vectorData".into(),
                     json!({
@@ -2814,6 +2813,7 @@ impl<'a> FigExporter<'a> {
                 let blob_id = self.push_blob(encode_network_blob(
                     net,
                     vertex_styles.as_ref().map(|(styles, _)| styles.as_slice()),
+                    true,
                 )?);
                 let mut vector_data = json!({
                     "vectorNetworkBlob": blob_id,
@@ -2834,14 +2834,12 @@ impl<'a> FigExporter<'a> {
                         .all(|s| s.start_marker.is_none() && s.end_marker.is_none()))
                 .then(|| fig_editable_corner_network(vg))
                 .flatten();
+                let has_fill = !fill_path.commands.is_empty();
                 let (net_blob_id, style_table) = if let Some((net, styles, table)) = editable {
-                    (
-                        self.push_blob(encode_network_blob(net, Some(&styles))?),
-                        Some(table),
-                    )
+                    (self.push_blob(encode_network_blob(net, Some(&styles), has_fill)?), Some(table))
                 } else {
                     let net = path_to_stroke_network(&stroke_path);
-                    (self.push_blob(encode_network_blob(&net, None)?), None)
+                    (self.push_blob(encode_network_blob(&net, None, has_fill)?), None)
                 };
                 let mut vector_data = json!({
                     "vectorNetworkBlob": net_blob_id,
@@ -2854,7 +2852,7 @@ impl<'a> FigExporter<'a> {
                     vector_data["styleOverrideTable"] = Value::Array(table);
                 }
                 m.insert("vectorData".into(), vector_data);
-                if !fill_path.commands.is_empty() {
+                if has_fill || !stroke_path.commands.is_empty() {
                     let cmd_blob_id = self.push_blob(encode_commands_blob(&fill_path));
                     let rule = if vg.fill_rule == "evenodd" {
                         "ODD"
@@ -3059,7 +3057,7 @@ impl<'a> FigExporter<'a> {
         if matches!(fig_type, "TEXT" | "TEXT_PATH") {
             self.encode_text_fields(n, &mut m)?;
             if source_text_path && let Some(tp) = n.text_path.as_deref() {
-                let blob_id = self.push_blob(encode_network_blob(&tp.network, None)?);
+                let blob_id = self.push_blob(encode_network_blob(&tp.network, None, true)?);
                 m.insert(
                     "vectorData".into(),
                     json!({

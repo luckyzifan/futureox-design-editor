@@ -329,3 +329,273 @@ fn ghent_archive_version_tracks_prototype_features() {
     })));
     assert_eq!(version(visibility), 197);
 }
+
+#[test]
+fn issue_6668_arm1_symbol_instance_variable_override_exports_prototype_variables() {
+    let doc = parse(json!({
+        "schemaVersion": 43,
+        "id": "doc-6668-arm1",
+        "name": "6668 Arm 1",
+        "pages": [{"id": "p", "name": "Page", "background": "#ffffff", "children": ["master", "inst"]}],
+        "designSystem": {
+            "collections": {
+                "theme": {"name": "Theme", "modes": ["Light", "Dark"], "defaultMode": "Light"}
+            },
+            "activeModes": {"theme": "Light"},
+            "variables": {
+                "var-1": {"name": "Count", "kind": "number", "collection": "theme", "values": {"Light": 0, "Dark": 42}},
+                "var-unused": {"name": "Unused", "kind": "number", "collection": "theme", "values": {"Light": 7, "Dark": 8}}
+            },
+            "styles": {}
+        },
+        "nodes": {
+            "master": {
+                "id": "master", "kind": "frame", "name": "ButtonMaster",
+                "width": 100, "height": 40, "component": {"variants": {}, "properties": {}},
+                "children": ["hot"]
+            },
+            "hot": {
+                "id": "hot", "kind": "rectangle", "name": "Hotspot",
+                "componentKey": "hot-key", "width": 80, "height": 30
+            },
+            "inst": {
+                "id": "inst", "kind": "frame", "name": "BtnInst",
+                "width": 100, "height": 40, "transform": [1, 0, 0, 1, 140, 0],
+                "instance": {
+                    "componentId": "master",
+                    "overrides": {
+                        "hot-key": {
+                            "prototypeInteractions": [{
+                                "trigger": "click",
+                                "actions": [{"kind": "set-variable", "target": "var-1", "value": 42}]
+                            }]
+                        }
+                    },
+                    "propertyValues": {}
+                }
+            }
+        }
+    }));
+    doc.validate().unwrap();
+    let archive = export_sketch(&doc).unwrap();
+    let files = read_zip_public(&archive).unwrap();
+    let doc_json: Value = serde_json::from_slice(&files["document.json"]).unwrap();
+    let exported_vars =
+        doc_json.pointer("/userInfo/com.futureox.design-kernel/prototypeVariables/variables");
+    assert!(
+        exported_vars.and_then(|v| v.get("var-1")).is_some(),
+        "instance-only prototype variable must be written to prototypeVariables"
+    );
+    assert!(
+        exported_vars.and_then(|v| v.get("var-unused")).is_none(),
+        "unreferenced variables must stay omitted"
+    );
+    let reopened = futureox_design_kernel::interop::import_sketch_report(&archive)
+        .unwrap()
+        .document;
+    reopened.validate().expect("reimported document with instance variable override validates");
+    assert!(
+        reopened
+            .design_system
+            .as_ref()
+            .unwrap()
+            .variables
+            .contains_key("var-1")
+    );
+}
+
+#[test]
+fn issue_6668_arm2_per_trigger_overlay_interaction_and_backdrop_roundtrip() {
+    let mut document = base_document(json!({
+        "hot": [{"trigger": "click", "actions": [{"kind": "overlay", "target": "b", "transitionStyle": "none"}]}]
+    }));
+    document["nodes"]["b"]["bindings"]["sketchOverlay"] = json!(
+        json!({
+            "interaction": 1,
+            "backdrop": {
+                "fill": {"_class": "fill", "isEnabled": true, "color": {"alpha": 0.4, "red": 0.0, "green": 0.0, "blue": 0.0}},
+                "blur": {"_class": "blur", "isEnabled": true, "radius": 8.0, "saturation": 1.0}
+            }
+        })
+        .to_string()
+    );
+    let flow_override = json!({
+        "interaction": 2,
+        "closeExisting": true,
+        "toggle": true,
+        "backdrop": {
+            "fill": {"_class": "fill", "isEnabled": true, "color": {"alpha": 0.85, "red": 1.0, "green": 0.0, "blue": 0.0}},
+            "blur": {"_class": "blur", "isEnabled": false, "radius": 0.0, "saturation": 1.0}
+        }
+    });
+    document["nodes"]["hot"]["bindings"]["sketchFlowOverlay"] = json!(flow_override.to_string());
+    let doc = parse(document);
+    let (archive, notices) = futureox_design_kernel::interop::export_sketch_report(&doc).unwrap();
+    assert!(
+        notices
+            .iter()
+            .any(|n| n.contains("flow-overlay-overrides-in-userInfo")),
+        "per-trigger overlay overrides must disclose lossy userInfo storage: {notices:?}"
+    );
+    let reopened = futureox_design_kernel::interop::import_sketch_report(&archive)
+        .unwrap()
+        .document;
+    reopened.validate().unwrap();
+    let hot = node_by_name(&reopened, "Hotspot");
+    let raw = hot
+        .bindings
+        .get("sketchFlowOverlay")
+        .map(String::as_str)
+        .or_else(|| {
+            reopened
+                .design_system
+                .as_ref()?
+                .sketch_containers
+                .get("nodeMetadata")?
+                .get(&hot.id)?
+                .get("bindings")?
+                .get("sketchFlowOverlay")?
+                .as_str()
+        })
+        .expect("sketchFlowOverlay restored");
+    let parsed: Value = serde_json::from_str(raw).unwrap();
+    assert_eq!(parsed["interaction"], 2);
+    assert_eq!(parsed["backdrop"]["fill"]["color"]["red"], 1.0);
+    assert_eq!(parsed["backdrop"]["fill"]["color"]["alpha"], 0.85);
+    assert_eq!(parsed["backdrop"]["blur"]["isEnabled"], false);
+}
+
+#[test]
+fn issue_6668_arm3_flow_destination_installed_wire_id_and_master_hotspot_inheritance() {
+    let wire_id = "DEADBEEF-DEAD-4BEE-8FED-DEADBEEF0001";
+    // Export side: _flowDestination honors sketchInstalledWireID on destination frame.
+    let doc = parse(json!({
+        "schemaVersion": 43,
+        "id": "doc-6668-arm3",
+        "name": "6668 Arm 3",
+        "pages": [{"id": "p", "name": "Page", "background": "#ffffff", "children": ["master", "b2", "inst"]}],
+        "nodes": {
+            "master": {
+                "id": "master", "kind": "frame", "name": "CardMaster",
+                "width": 120, "height": 80, "component": {"variants": {}, "properties": {}},
+                "children": ["hot"]
+            },
+            "hot": {
+                "id": "hot", "kind": "rectangle", "name": "Hotspot",
+                "componentKey": "hot-key", "width": 60, "height": 40
+            },
+            "b2": {
+                "id": "b2", "kind": "frame", "name": "B2",
+                "width": 320, "height": 480, "transform": [1, 0, 0, 1, 400, 0],
+                "bindings": {"sketchInstalledWireID": wire_id}
+            },
+            "inst": {
+                "id": "inst", "kind": "frame", "name": "CardInst",
+                "width": 120, "height": 80, "transform": [1, 0, 0, 1, 160, 0],
+                "instance": {
+                    "componentId": "master",
+                    "overrides": {
+                        "hot-key": {
+                            "prototypeInteractions": [{
+                                "trigger": "click",
+                                "actions": [{"kind": "navigate", "target": "b2", "transitionStyle": "none"}]
+                            }]
+                        }
+                    },
+                    "propertyValues": {}
+                }
+            }
+        }
+    }));
+    let archive = export_sketch(&doc).unwrap();
+    let page = page_of(&archive);
+    assert_eq!(layer_named(&page, "B2")["do_objectID"], wire_id);
+    let inst = layer_named(&page, "CardInst");
+    let flow_ov = inst["overrideValues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|ov| {
+            ov["overrideName"]
+                .as_str()
+                .is_some_and(|name| name.ends_with("_flowDestination"))
+        })
+        .expect("exported _flowDestination override");
+    assert_eq!(flow_ov["value"], wire_id);
+
+    // Import side (pure native archive): instance _flowDestination preserves all 5 master hotspot properties.
+    let native_page = json!({
+        "_class": "page", "do_objectID": "PAGE-1", "name": "Page",
+        "layers": [
+            {"_class": "artboard", "do_objectID": "ART-A", "name": "ArtA",
+             "frame": {"_class": "rect", "x": 300, "y": 0, "width": 120, "height": 80}, "layers": []},
+            {"_class": "artboard", "do_objectID": "ART-B", "name": "ArtB",
+             "frame": {"_class": "rect", "x": 480, "y": 0, "width": 120, "height": 80}, "layers": []},
+            {"_class": "symbolMaster", "do_objectID": "MASTER", "symbolID": "SYM-1", "name": "Card",
+             "frame": {"_class": "rect", "x": 0, "y": 0, "width": 120, "height": 80},
+             "layers": [{
+                 "_class": "MSImmutableHotspotLayer", "do_objectID": "HOT", "name": "Hot",
+                 "frame": {"_class": "rect", "x": 0, "y": 0, "width": 60, "height": 40},
+                 "flow": {
+                     "_class": "flow", "destinationArtboardID": "ART-A",
+                     "interactionTrigger": 2, "animationType": 1, "duration": 0.45,
+                     "animationTiming": 2, "maintainScrollPosition": true
+                 }
+             }]},
+            {"_class": "symbolInstance", "do_objectID": "INST", "symbolID": "SYM-1", "name": "Inst",
+             "frame": {"_class": "rect", "x": 160, "y": 0, "width": 120, "height": 80},
+             "overrideValues": [
+                 {"_class": "overrideValue", "overrideName": "HOT_flowDestination", "value": "ART-B"}
+             ]}
+        ]
+    });
+    let imported = futureox_design_kernel::interop::import_sketch_report(&native_archive(native_page))
+        .unwrap()
+        .document;
+    let events = &imported.nodes["INST"].instance.as_ref().unwrap().overrides["HOT"]
+        ["prototypeInteractions"];
+    assert_eq!(events[0]["trigger"], "hover");
+    assert_eq!(events[0]["actions"][0]["kind"], "navigate");
+    assert_eq!(events[0]["actions"][0]["target"], "ART-B");
+    assert_eq!(events[0]["actions"][0]["transitionStyle"], "slide-left");
+    assert_eq!(events[0]["actions"][0]["durationMs"], 450);
+    assert_eq!(events[0]["actions"][0]["easingCurve"], "ease-out");
+    assert_eq!(events[0]["actions"][0]["transitionPreserveScroll"], true);
+
+    // Import symmetry: native _flowDestination targeting an artboard whose node id came from
+    // originalId while its native do_objectID was an installed wire UUID must resolve cleanly
+    // and retain sketchInstalledWireID on subsequent re-export.
+    let wire_page = json!({
+        "_class": "page", "do_objectID": "PAGE-2", "name": "Page",
+        "layers": [
+            {"_class": "artboard", "do_objectID": wire_id, "name": "ArtWire",
+             "userInfo": {"com.futureox.design-kernel": {"originalId": "local-b2"}},
+             "frame": {"_class": "rect", "x": 480, "y": 0, "width": 120, "height": 80}, "layers": []},
+            {"_class": "symbolMaster", "do_objectID": "MASTER-2", "symbolID": "SYM-2", "name": "Card2",
+             "frame": {"_class": "rect", "x": 0, "y": 0, "width": 120, "height": 80},
+             "layers": [{
+                 "_class": "MSImmutableHotspotLayer", "do_objectID": "HOT-2", "name": "Hot2",
+                 "frame": {"_class": "rect", "x": 0, "y": 0, "width": 60, "height": 40}
+             }]},
+            {"_class": "symbolInstance", "do_objectID": "INST-2", "symbolID": "SYM-2", "name": "Inst2",
+             "frame": {"_class": "rect", "x": 160, "y": 0, "width": 120, "height": 80},
+             "overrideValues": [
+                 {"_class": "overrideValue", "overrideName": "HOT-2_flowDestination", "value": wire_id}
+             ]}
+        ]
+    });
+    let wire_imported =
+        futureox_design_kernel::interop::import_sketch_report(&native_archive(wire_page))
+            .unwrap()
+            .document;
+    let wire_inst = wire_imported.nodes["INST-2"].instance.as_ref().unwrap();
+    let wire_events = wire_inst
+        .overrides
+        .get("HOT-2")
+        .and_then(|o| o.get("prototypeInteractions"))
+        .expect("wire_id _flowDestination must resolve to local-b2");
+    assert_eq!(wire_events[0]["actions"][0]["target"], "local-b2");
+    let wire_reexported = export_sketch(&wire_imported).unwrap();
+    let wire_repage = page_of(&wire_reexported);
+    assert_eq!(layer_named(&wire_repage, "ArtWire")["do_objectID"], wire_id);
+}

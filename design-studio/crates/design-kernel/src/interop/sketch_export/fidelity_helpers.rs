@@ -375,6 +375,27 @@ pub(super) fn export_empty_symbol_instance_slot(
     Ok(())
 }
 
+/// Select the visible rendered image fill for a native Sketch `_image`
+/// override (topmost painted image first), falling back to the first image
+/// fill when every image fill is hidden so all-hidden overrides keep their
+/// historical native reference.
+pub(super) fn primary_override_image_uri(fills: &[Paint]) -> Option<&str> {
+    fn image_uri(p: &Paint) -> Option<&str> {
+        (p.kind == "image").then(|| p.image.as_deref()).flatten()
+    }
+    fills
+        .iter()
+        .rev()
+        .find_map(|p| (p.visible && p.opacity > 0.).then(|| image_uri(p)).flatten())
+        .or_else(|| {
+            fills
+                .iter()
+                .rev()
+                .find_map(|p| p.visible.then(|| image_uri(p)).flatten())
+        })
+        .or_else(|| fills.iter().find_map(image_uri))
+}
+
 #[cfg(test)]
 #[path = "../issues_6750_6623_tests.rs"]
 mod issues_6750_6623_tests;

@@ -3744,10 +3744,8 @@ fn prepare_prepared_layer_head(
                             || sketch_binding(doc, master, "sketchSourceBitmap") == Some("true"))
                             && !parts.contains_key("strokes")
                             && !parts.contains_key("effects")
-                            && let Some(img_uri) = fills
-                                .iter()
-                                .find(|p| p.kind == "image")
-                                .and_then(|p| p.image.as_deref())
+                            && let Some(img_uri) =
+                                fidelity_helpers::primary_override_image_uri(&fills)
                             && let Some((member, _)) = images.image_reference(img_uri)?
                         {
                             values.push(json!({
