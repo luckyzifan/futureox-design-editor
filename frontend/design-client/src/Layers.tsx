@@ -1966,6 +1966,8 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                   zoomToLayer(id)
                 }}
                 onContextMenu={event => {
+                  // Let the shared editable text menu own right-clicks inside inline rename.
+                  if ((event.target as Element | null)?.closest?.('.layer-rename input')) return
                   event.preventDefault(); event.stopPropagation()
                   if (!commitPendingEdits(editor) || editor.interactionActive) return
                   if (!editor.state.selection.includes(id)) editor.select([id])
@@ -2016,7 +2018,10 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                 {crop && <span className="mask-crop-arrow" data-testid="mask-crop-arrow" title={locale === 'en' ? 'Clipped by the mask below' : '受下方蒙版裁切'} aria-hidden="true">↑</span>}
                 {renaming === id ? <span className="layer-name layer-rename" onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()}
                   onKeyDown={(event) => { event.stopPropagation(); if (event.key === 'Escape' && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) { setRenaming(null); restoreFocusAfterRename(id) } else if (event.key === 'Tab' && !event.metaKey && !event.ctrlKey && !event.altKey && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) { event.preventDefault(); renameAdjacentLayer(id, event.shiftKey ? -1 : 1) } }}
-                  onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node) && commitPendingEdits(editor)) { setRenaming(null); restoreFocusAfterRename(id) } }}>
+                  onBlur={(event) => {
+                    if ((event.relatedTarget as Element | null)?.closest?.('.editable-context-menu')) return
+                    if (!event.currentTarget.contains(event.relatedTarget as Node) && commitPendingEdits(editor)) { setRenaming(null); restoreFocusAfterRename(id) }
+                  }}>
                   <DraftInput key={`${editor.sessionGeneration}:${id}`} editor={editor} aria-label={text.renameLayer} autoFocus value={n.name}
                     selectOnMount
                     normalize={(value) => value.trim()} validate={(value) => !!value && !hasControlCharacters(value)}

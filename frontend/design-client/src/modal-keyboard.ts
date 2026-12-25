@@ -185,14 +185,12 @@ export function useModalOwnership(
     }
     const view = root.ownerDocument.defaultView
     const NodeCtor = view?.Node ?? (typeof Node !== 'undefined' ? Node : undefined)
-    const ElementCtor = view?.Element ?? (typeof Element !== 'undefined' ? Element : undefined)
     const isNode = (value: unknown): value is Node => !!value && (NodeCtor ? value instanceof NodeCtor : typeof (value as Node).nodeType === 'number')
-    const isElement = (value: unknown): value is Element => !!value && (ElementCtor ? value instanceof ElementCtor : (value as Node).nodeType === 1)
     const ownsNode = (node: EventTarget | null) =>
       isNode(node) && (
         root.contains(node) ||
-        // Inline color dialogs are owned popovers rendered at body level.
-        (isElement(node) && !!node.closest('.property-color-popover'))
+        // Body-level popovers, menus, and listboxes stay owned by the modal that opened them.
+        modalPopoverOwnsNode(node)
       )
     const retain = (event: FocusEvent) => {
       if (retaining || !isNode(event.target)) return
@@ -273,14 +271,25 @@ export function dismissModalBackdrop(
   close()
 }
 
-/** Body-level color popovers stay owned by the modal that opened them even
- * though their portal node sits outside the dialog DOM subtree. */
+const MODAL_OWNED_OVERLAY_SELECTOR = '.property-color-popover, .editable-context-menu, [role="menu"], [role="listbox"]'
+
+/** Body-level color popovers, editable text menus, menus, and listboxes stay
+ * owned by the modal that opened them even though their portal node sits
+ * outside the dialog DOM subtree. */
 export function modalPopoverOwnsNode(node: EventTarget | null): boolean {
   const element = node as {
     closest?: (selector: string) => unknown
     parentElement?: { closest?: (selector: string) => unknown } | null
   } | null
-  return !!(element?.closest?.('.property-color-popover') ?? element?.parentElement?.closest?.('.property-color-popover'))
+  return !!(element?.closest?.(MODAL_OWNED_OVERLAY_SELECTOR) ?? element?.parentElement?.closest?.(MODAL_OWNED_OVERLAY_SELECTOR))
+}
+
+/** True while an open menu/listbox overlay owns Escape, excluding disclosure
+ * menus that remain mounted inside closed <details>. */
+export function menuOverlayOwnsEscape(): boolean {
+  if (typeof document === 'undefined') return false
+  return [...document.querySelectorAll('[role="menu"], [role="listbox"]')]
+    .some(element => !element.closest('details:not([open]), [hidden], [inert], [aria-hidden="true"]'))
 }
 
 export function modalOwnsKeyboard(target: EventTarget | null) {

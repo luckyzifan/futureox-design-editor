@@ -4,7 +4,7 @@ import type { Editor } from './engine'
 import { AppSelect } from './AppSelect'
 import { applyBatchRename, planBatchRename, type BatchRenameOptions } from './batch-rename'
 import { batchRenameIsCurrent, batchRenameSnapshot, closeBatchRename, recordBatchRenameFormat, subscribeBatchRename, type BatchRenameSession } from './batch-rename-session'
-import { modalKeyDown } from './modal-keyboard'
+import { modalKeyDown, modalPopoverOwnsNode } from './modal-keyboard'
 import { useInterfacePreferences } from './interface-preference'
 import { batchRenameHelp, batchRenameOverflow, batchRenameStatus, useProfessionalDialogText } from './professional-dialog-messages'
 import './batch-rename-dialog.css'
@@ -56,7 +56,11 @@ function RenamePreview({ editor, session }: { editor: Editor; session: BatchRena
     const background = [...document.body.children].filter(element => element !== backdrop.current).map(element => ({ element, inert: element.getAttribute('inert') }))
     background.forEach(({ element }) => element.setAttribute('inert', ''))
     document.body.style.overflow = 'hidden'; first.current?.focus()
-    const retainFocus = (event: FocusEvent) => { if (event.target instanceof Node && !dialog.current?.contains(event.target)) (first.current?.matches(':disabled') ? dialog.current : first.current)?.focus() }
+    const retainFocus = (event: FocusEvent) => {
+      if (!(event.target instanceof Node)) return
+      if (dialog.current?.contains(event.target) || modalPopoverOwnsNode(event.target)) return
+      ;(first.current?.matches(':disabled') ? dialog.current : first.current)?.focus()
+    }
     document.addEventListener('focusin', retainFocus)
     return () => {
       document.removeEventListener('focusin', retainFocus)

@@ -1,6 +1,6 @@
 import { SketchReadOnlyPreview } from './SketchReadOnlyPreview'
 import { useEffect, useRef, useState } from 'react'
-import { modalKeyDown } from './modal-keyboard'
+import { modalKeyDown, modalPopoverOwnsNode } from './modal-keyboard'
 import { sketchPageSummary, useProfessionalDialogText } from './professional-dialog-messages'
 import type { SketchInspection } from './sketch-inspection'
 
@@ -22,13 +22,15 @@ export function SketchInspectionDialog({ result, onClose, onChoose, pending = fa
         blurTimer = null
       }
     }
+    const owned = (target: EventTarget | null) =>
+      target instanceof Node && (!!dialog.current?.contains(target) || modalPopoverOwnsNode(target))
     const onFocusIn = (event: FocusEvent) => {
-      if (event.target instanceof Node && dialog.current?.contains(event.target)) cancelPendingBlur()
+      if (owned(event.target)) cancelPendingBlur()
     }
     const onFocusOut = (event: FocusEvent) => {
       const root = dialog.current
       if (!root || !(event.target instanceof Node) || !root.contains(event.target)) return
-      if (event.relatedTarget instanceof Node && root.contains(event.relatedTarget)) {
+      if (owned(event.relatedTarget)) {
         cancelPendingBlur()
         return
       }
@@ -37,7 +39,7 @@ export function SketchInspectionDialog({ result, onClose, onChoose, pending = fa
         blurTimer = null
         if (!root.isConnected) return
         const active = document.activeElement
-        if (active && active !== document.body && root.contains(active)) return
+        if (active && active !== document.body && owned(active)) return
         ;(close.current?.disabled ? root : close.current)?.focus({ preventScroll: true })
       }, 0)
     }
