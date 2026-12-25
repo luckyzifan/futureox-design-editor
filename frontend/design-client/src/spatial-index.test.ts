@@ -148,8 +148,12 @@ test.each([-1, 1])('canonical-valid nested transforms retain a finite far-away l
   const entries = scene(admitted, admitted.pages[0].id)
   const leafEntry = entries.find((e) => e.id === leaf.id)!
   expect(leafEntry.matrix.every(Number.isFinite)).toBe(true)
-  expect(leafEntry.bounds.width).toBe(0)
-  expect(leafEntry.bounds.height).toBe(0)
+  // The scalar span retains the true extent even though adding it to the
+  // far-away origin would round back to that origin in binary64.
+  expect(leafEntry.bounds.width).toBeCloseTo(0.001, 12)
+  expect(leafEntry.bounds.height).toBeCloseTo(0.001, 12)
+  expect(leafEntry.bounds.x + leafEntry.bounds.width).toBe(leafEntry.bounds.x)
+  expect(leafEntry.bounds.y + leafEntry.bounds.height).toBe(leafEntry.bounds.y)
   const cell = Math.floor(leafEntry.bounds.x / cellSize)
   expect(Number.isSafeInteger(cell)).toBe(false)
   expect(cell + 1).toBe(cell)
