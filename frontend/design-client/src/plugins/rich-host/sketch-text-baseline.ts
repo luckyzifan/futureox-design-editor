@@ -209,6 +209,7 @@ export function handleSketchTextBaselineHostOp(
 /** Guest-side runtime helpers; no Cocoa selector dispatch or native AppKit calls. */
 export const SKETCH_TEXT_BASELINE_SHIM = String.raw`
   globalThis.NSBaselineOffsetAttributeName = 'NSBaselineOffset'
+  globalThis.NSVerticalGlyphFormAttributeName = 'NSVerticalGlyphForm'
   globalThis.NSMakeRange = function (location, length) {
     return { location: Number(location), length: Number(length) }
   }
