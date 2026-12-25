@@ -72,6 +72,7 @@ const PATH_COMMANDS = {
   "Layer > Pin > Auto Pin Contents": "auto-pin-contents",
   "Layer > Pin > Auto Pin": "auto-pin-selection",
   "Layer > Replace Component…": "sketch-replace-with-component",
+  "Layer > Replace Graphic Template…": "sketch-replace-graphic-template",
   "Layer > Round to Pixel": "round-to-pixel",
   "Layer > Shared Style > Reset Overrides": "sketch-style-reset",
   "Layer > Size to Fit": "fit-frame-content",

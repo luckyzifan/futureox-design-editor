@@ -461,6 +461,7 @@ export function buildSketchMenus({
       ] },
       { label: 'Create Component', accelerator: crossPlatformAccelerator('CmdOrCtrl+Y', 'CmdOrCtrl+Alt+K', platform), registerAccelerator: false, click: () => sendCommand('create-component') },
       { label: 'Replace Component…', accelerator: crossPlatformAccelerator('Alt+Command+R', 'CmdOrCtrl+Alt+R', platform), registerAccelerator: false, click: () => sendCommand('sketch-replace-with-component') },
+      { label: 'Replace Graphic Template…', accelerator: crossPlatformAccelerator('Alt+Command+R', 'CmdOrCtrl+Alt+R', platform), registerAccelerator: false, click: () => sendCommand('sketch-replace-graphic-template') },
       { label: 'Component', submenu: [
         { id: 'sketch-send-components', label: 'Send to “Components” Page', click: () => sendCommand('sketch-send-components') },
         { id: 'sketch-show-in-assets', label: 'Show in Assets View', click: () => sendCommand('sketch-show-in-assets') },

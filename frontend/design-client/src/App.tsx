@@ -186,7 +186,7 @@ import {
   Clapperboard,
   Braces,
   Component,
-  LibraryBig,
+  LibraryBig, LayoutTemplate,
   Palette,
   Search,
   SlidersHorizontal,
@@ -252,16 +252,8 @@ import { ImportOwner, importStep, type ImportRequest } from './import-ownership'
 import { openAppImportDialog, type AppImportDialogMode } from './app-import-dialog'
 import { AppDesignToolbar } from './AppDesignToolbar'
 import { FigmaMainMenuSections, FigmaFileHistoryItems, figmaFileSectionLabel } from './FigmaMainMenuSections'
-import {
-  figmaDrawPaintTools,
-  loadAgentDock,
-  loadCheckDesigns,
-  loadExportPanel,
-  loadVariablesWorkspace,
-  toolItems,
-  utilityToolItems,
-} from './app-tool-catalog'
-import { useSketchWorkspaceActions } from './useSketchWorkspaceActions'
+import { figmaDrawPaintTools, loadAgentDock, loadCheckDesigns, loadExportPanel, loadVariablesWorkspace, toolItems, utilityToolItems } from './app-tool-catalog'
+import { useSketchWorkspaceActions, type SketchTemplateTarget } from './useSketchWorkspaceActions'; import { NewFromTemplateDialog } from './NewFromTemplateDialog'; import { SketchTemplateReplacementDialog } from './SketchTemplateReplacementDialog'; import { installBuiltinSketchLibrariesIntoDocument } from './sketch-builtin-libraries'
 import { ExportOwner } from './export-ownership'
 export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWorkspace}={}) {
   const workspaceCanvas = useRef<HTMLDivElement>(null)
@@ -389,6 +381,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const [showShapes, setShowShapes] = useState(false)
   const [showRegions, setShowRegions] = useState(false)
   const [showFramePresets, setShowFramePresets] = useState<'create' | 'apply' | null>(null)
+  const [showNewFromTemplate, setShowNewFromTemplate] = useState(false); const [sketchTemplateTarget, setSketchTemplateTarget] = useState<SketchTemplateTarget | null>(null)
   const [selectionReplacement,setSelectionReplacement] = useState<ReplaceSelection>()
   const [sketchReplacement, setSketchReplacement] = useState<SketchReplacementTarget | null>(null)
   const [sketchInsertion, setSketchInsertion] = useState<SketchInsertionAnchor | null>(null)
@@ -461,7 +454,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const setShowInspector = adaptivePanels.setRightOpen
   const newBlankDocument = useCallback(() => {
     const prefs = interfacePreference.getSnapshot()
-    return blankForLocale(prefs.locale, undefined, prefs.uiMode === 'sketch' ? prefs.sketchNewDocumentColorProfile : undefined)
+    const document = blankForLocale(prefs.locale, undefined, prefs.uiMode === 'sketch' ? prefs.sketchNewDocumentColorProfile : undefined)
+    return prefs.uiMode === 'sketch' ? installBuiltinSketchLibrariesIntoDocument(document) : document
   }, [])
   const [editor] = useState(() => source?.editor || new Editor(newBlankDocument()))
   useLayoutEffect(() => {
@@ -1283,7 +1277,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     setShowToolPanel(false); setShowPresentationMenu(false); setPluginPanelView(null); setPluginLaunch(null); setPluginDevRequest(null)
     setShowSketchData(false); setSketchSymbol(null); setSketchReplacement(null); setSelectionReplacement(undefined)
     setSketchMode(null); setShowPrototype(false); setSketchInsertion(null)
-    setShowAnimation(false); publishLiveAnimationSample(editor, null); setShowShapeBuilder(false); setShowColor(false); setShowFramePresets(null)
+    setShowAnimation(false); publishLiveAnimationSample(editor, null); setShowShapeBuilder(false); setShowColor(false); setShowFramePresets(null); setSketchTemplateTarget(null)
     setSpecification(null); setShowTools(false)
     exitBlurEdit()
     if (workspaceActions.current) workspaceActions.current.open = false
@@ -1985,7 +1979,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     setUiMinimized,
     setSelectionReplacement,
     setSketchSymbol,
-    setShowFramePresets,
+    setSketchTemplateTarget,
+    setShowNewFromTemplate,
     setSketchInsertion,
     setSketchComponents,
     setWorkspaceSection,
@@ -2301,6 +2296,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         return
       }
       if (name === 'settings') { openSettings(); return }
+      if (name === 'sketch-new-from-template') { if (!ready || switching || desktopStatus.busy || desktopStatus.transitioning || editor.state.busy || editor.interactionActive || largeDocument || source || modalOwnsKeyboard(document.activeElement)) return; if (!commitPendingEdits(editor)) return; setMenu(false); setShowNewFromTemplate(true); return }
+      if (name === 'sketch-replace-graphic-template') { if (uiMode === 'sketch' && !showHome) replaceSketchTemplate(); return }
       if (name === 'sketch-find-color') {
         if (!switching && !desktopStatus.busy && !modalOwnsKeyboard(document.activeElement)) requestFindColor(editor)
         return
@@ -2655,7 +2652,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     })
     const offCloseCancelled = desktop?.onCloseCancelled?.(() => { desktopSession?.cancelClose() })
     return () => { window.removeEventListener('keydown', allAssetsShortcut, true); window.removeEventListener('keydown', layout, true); window.removeEventListener('keydown', shortcut); offCommand?.(); offLaunch?.(); offClose?.(); offDeepLink?.(); offCloseCancelled?.() }
-  }, [editor, desktopSession, desktop, ready, startupError, fileImports, openSettings, showHome, switching, desktopStatus.busy, desktopStatus.transitioning, largeDocument, source, uiMode, menu, saveCurrentDesign, germanFigmaKeyboard, canUseSketchSelectionCommand, openSketchAssetCategory, openSketchAgentsToggle, openSketchAgentsSession, openSketchInsertion, showSelectedInAssetsView, unlinkSelectedFromLibrary, openLibraries, switchSketchWorkspace, changeInterfaceScale, requestSketchPreview, sketchComponentsVisible])
+  }, [editor, desktopSession, desktop, ready, startupError, fileImports, openSettings, showHome, switching, desktopStatus.busy, desktopStatus.transitioning, largeDocument, source, uiMode, menu, saveCurrentDesign, germanFigmaKeyboard, canUseSketchSelectionCommand, openSketchAssetCategory, openSketchAgentsToggle, openSketchAgentsSession, openSketchInsertion, showSelectedInAssetsView, unlinkSelectedFromLibrary, openLibraries, switchSketchWorkspace, changeInterfaceScale, requestSketchPreview, sketchComponentsVisible, replaceSketchTemplate])
   useEffect(() => {
     const live = desktop?.live
     const respondMerge = live?.respondMerge
@@ -3759,6 +3756,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
                 <button onClick={() => { void createNewDocument(newBlankDocument()) }}>
                   <Plus size={16} />{panelText.newDesign}
                 </button>
+                {uiMode === 'sketch' && <button type="button" disabled={!ready || switching || desktopStatus.busy} onClick={() => { setMenu(false); setShowNewFromTemplate(true) }}><LayoutTemplate size={16} />{menuText.newFromTemplate}</button>}
                 {desktopSession ? <>
                   <button type="button" disabled={!ready || desktopStatus.busy} onClick={() => { fileImports.invalidate(); setMenu(false); setShowCatalog(true) }}>
                     <FolderOpen size={16} />{menuText.projectFolder}
@@ -3922,6 +3920,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           </ErrorBoundary>)}
       {showWorkspaceLibrary && desktopSession && <WorkspaceLibrary session={desktopSession} onClose={() => setShowWorkspaceLibrary(false)} />}
       {showFramePresets && <FramePresetPanel editor={editor} intent={showFramePresets} onClose={() => setShowFramePresets(null)} />}
+      {showNewFromTemplate && <NewFromTemplateDialog onClose={() => setShowNewFromTemplate(false)} onChoose={id => openWebDesign(() => createNewDocument(documentFromTemplate(id, interfacePreference.getSnapshot().locale)))} />}
+      {uiMode === 'sketch' && sketchTemplateTarget && sketchTemplateTarget.generation === editor.sessionGeneration && sketchTemplateTarget.page === s.page && sketchTemplateTarget.documentId === s.doc.id && <SketchTemplateReplacementDialog editor={editor} targetId={sketchTemplateTarget.targetId} onClose={() => setSketchTemplateTarget(null)} />}
       {uiMode === 'sketch' && selectionReplacement && <SketchSelectionReplacementDialog editor={editor} target={selectionReplacement}
         onClose={() => setSelectionReplacement(undefined)} />}
       {uiMode === 'sketch' && sketchReplacement && <SketchReplacementDialog editor={editor} target={sketchReplacement} onClose={() => setSketchReplacement(null)} />}

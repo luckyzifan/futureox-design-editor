@@ -10,6 +10,7 @@ import type { UnsupportedFeatureDiagnostic } from './import-svg'
 import { validVariableCode, validVariableDescription, type Variable } from './variable-editing'
 import { validVariantAxisName, validVariantMap, validVariantValue } from './variant-names'
 import { applyFigVariableCollectionRetention } from './import-fig-variable-retention'
+import { syncSketchSwatchTables } from './sketch-swatch'
 
 type FigRecord = Record<string, any>
 type Warnings = { add(message: string): unknown }
@@ -1199,6 +1200,9 @@ export function importFigVariableNodes(doc: DesignDocument, records: Map<string,
   if (unresolvedModes) pushFigNote(doc, 'FIG variable modes that do not name a local collection mode are retained as figVariableModes')
   normalizeFigOpacityBindings(doc)
   applyFigVariableCollectionRetention(doc, records, meta)
+  // Bridge imported local color variables into native Sketch swatches so the
+  // Assets view, .sketch export and layer swatchID bindings retain them.
+  syncSketchSwatchTables(doc)
 }
 
 function opacityBindingPath(path: string) {

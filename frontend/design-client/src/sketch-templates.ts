@@ -19,6 +19,139 @@ export function sketchTemplates(doc:DesignDocument,graphic:boolean) {
       ? [{node,library:byId.get(node.id)}] : [])
 }
 
+export type SketchTemplateTargetGate = 'ready' | 'locked' | 'instance' | 'unavailable' | 'stale'
+const templateMismatchText = {
+  'zh-CN': '请为所选图层选择匹配的画框或图形模板',
+  en: 'Choose a matching Frame or Graphic template for the selected layer',
+} as const
+
+function templateTargetLocked(doc: DesignDocument, id: string, parents: ReadonlyMap<string, string>) {
+  const seen = new Set<string>()
+  for (let current: string | undefined = id; current && doc.nodes[current]; current = parents.get(current)) {
+    if (!seen.add(current)) return true
+    if (doc.nodes[current].locked) return true
+  }
+  return false
+}
+
+function templateTargetPage(doc: DesignDocument, id: string, parents: ReadonlyMap<string, string>) {
+  const seen = new Set<string>()
+  let current = id
+  while (doc.nodes[current]) {
+    if (!seen.add(current)) return
+    const parent = parents.get(current)
+    if (!parent) return
+    if (!doc.nodes[parent]) return parent
+    current = parent
+  }
+}
+
+/** Frame and Graphic containers can both be replaced by templates. Size preset
+ * gates remain stricter because they only resize ordinary frames. */
+export function sketchTemplateTargetGate(
+  doc: DesignDocument,
+  page: string,
+  selection: readonly string[],
+  parents: ReadonlyMap<string, string>,
+  targetId?: string,
+): SketchTemplateTargetGate {
+  const id = targetId ?? (selection.length === 1 ? selection[0] : '')
+  if (!id || selection.length !== 1 || selection[0] !== id) return targetId ? 'stale' : 'unavailable'
+  const target = doc.nodes[id]
+  if (!target || target.kind !== 'frame') return targetId ? 'stale' : 'unavailable'
+  if (target.instance || target.instanceOrigin || target.component || target.componentSet) return 'instance'
+  if (templateTargetLocked(doc, id, parents)) return 'locked'
+  if (templateTargetPage(doc, id, parents) !== page) return 'stale'
+  return 'ready'
+}
+
+/** Replace a selected frame or graphic container with an independent editable
+ * copy of a Frame/Graphic template while preserving its placement and size. */
+export function replaceSketchTemplateWith(editor:Editor,templateId:string,targetId?:string) {
+  const pageId=editor.state.page,generation=editor.sessionGeneration
+  if (editor.state.busy || editor.interactionActive || !commitPendingEdits(editor) ||
+      editor.state.page!==pageId || editor.sessionGeneration!==generation) return
+  const target=editor.state.doc.nodes[targetId ?? editor.state.selection[0] ?? '']
+  const gate=sketchTemplateTargetGate(editor.state.doc,pageId,editor.state.selection,editor.parentMap(),targetId)
+  const source=editor.authoredDocument.nodes[templateId]
+  if (!target || gate!=='ready' || !source?.sketchTemplate || source.instanceOrigin || source.instance || source.component ||
+      !!source.graphic!==!!target.graphic) {
+    const message = templateMismatchText[interfacePreference.getSnapshot().locale]
+    editor.notify(message, { key: 'operationFailedCanvasRetained', error: message })
+    return
+  }
+  let placedId=''
+  const result=editor.change(target.graphic ? '替换图形模板' : '替换画框模板',draft=>{
+    const graph:Record<string,DesignNode>={}
+    const pending=[templateId]
+    while(pending.length){
+      const id=pending.pop()
+      if (!id || graph[id] || !draft.nodes[id]) throw new Error('模板层级无效')
+      graph[id]=draft.nodes[id]
+      for(const child of graph[id].children) pending.push(child)
+    }
+    const oldIds=[target.id]
+    for(let cursor=0;cursor<oldIds.length;cursor++){
+      const current=draft.nodes[oldIds[cursor]]
+      if(current) for(const child of current.children) oldIds.push(child)
+    }
+    const dup=duplicateGraph(draft,{nodes:graph,roots:[templateId],document:draft},{page:pageId})
+    placedId=dup.roots[0]
+    const clearQueue=[placedId], cleared=new Set<string>()
+    while(clearQueue.length){
+      const id=clearQueue.pop()
+      if(!id || cleared.has(id)) continue
+      cleared.add(id)
+      const current=draft.nodes[id]
+      if(!current) continue
+      delete current.sketchTemplate
+      for(const child of current.children) clearQueue.push(child)
+    }
+    const page=draft.pages.find(p=>p.id===pageId)
+    let siblings:string[]|undefined=page?.children
+    let index=siblings?.indexOf(target.id) ?? -1
+    if(index<0){
+      for(const candidate of Object.values(draft.nodes)){
+        const at=candidate.children.indexOf(target.id)
+        if(at>=0){ siblings=candidate.children; index=at; break }
+      }
+    }
+    if(!siblings || index<0) throw new Error('无法定位所选模板容器')
+    const pageChildren=page?.children
+    if(pageChildren){
+      const appended=pageChildren.indexOf(placedId)
+      if(appended>=0) pageChildren.splice(appended,1)
+    }
+    siblings[index]=placedId
+    const placed=draft.nodes[placedId]
+    const [a,b,c,d,x,y]=target.transform
+    placed.transform=[a,b,c,d,x,y]
+    placed.locked=false
+    placed.visible=true
+    if(placed.width!==target.width||placed.height!==target.height){
+      const nextWidth=target.width,nextHeight=target.height
+      const contentPatches=!sketchFrameAdjustsContent(draft,placed)
+        ? sketchFrameContentPatches(draft,placedId,{width:nextWidth,height:nextHeight})
+        : undefined
+      placed.width=nextWidth
+      placed.height=nextHeight
+      if(contentPatches) for(const [childId,patch] of Object.entries(contentPatches)){
+        const child=draft.nodes[childId]
+        if(child) Object.assign(child,patch)
+      }
+    }
+    for(const oldId of oldIds) delete draft.nodes[oldId]
+    if(draft.prototype?.interactions){
+      for(const oldId of oldIds) delete draft.prototype.interactions[oldId]
+    }
+  })
+  if(result.status!=='committed')return
+  editor.select([placedId])
+  editor.set({tool:'select'})
+  editor.requestReveal([placedId])
+  return placedId
+}
+
 export function placeSketchTemplate(editor:Editor,templateId:string,options?:{swap?:boolean}) {
   const pageId=editor.state.page, generation=editor.sessionGeneration
   if (editor.state.busy || editor.interactionActive || !commitPendingEdits(editor) ||

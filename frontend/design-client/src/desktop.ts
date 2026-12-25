@@ -40,6 +40,7 @@ export type SketchViewCommand = 'sketch-find-color' | 'sketch-replace-library' |
   'sketch-select-next' | 'sketch-select-previous' | 'sketch-deselect' | 'sketch-show-canvas' | 'sketch-show-assets' |
   'sketch-assets-symbols' | 'sketch-assets-text' | 'sketch-assets-layer' | 'sketch-assets-color' | 'sketch-assets-frames' | 'sketch-assets-graphics' |
   'sketch-assets-view-grid' | 'sketch-assets-view-list' |
+  'sketch-new-from-template' | 'sketch-replace-graphic-template' |
   'sketch-insert-frame-template' | 'sketch-insert-graphic-template' | 'sketch-data-populate' |
   'sketch-show-in-assets' | 'sketch-unlink-from-library' | 'sketch-view-external-components' |
   'sketch-toggle-agents' | 'sketch-start-agent-session'

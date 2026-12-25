@@ -88,6 +88,7 @@ export function buildApplicationMenuTemplate({
         // Profile-specific page chords belong to the renderer, not a global accelerator.
         { label: 'New Page', click: () => sendCommand('new-page') },
         ...(sketchMenu ? [
+          { label: 'New from Template…', click: () => sendCommand('sketch-new-from-template') },
           { label: 'Open Workspace Document…', accelerator: crossPlatformAccelerator('Command+O', 'CmdOrCtrl+O', platform), click: () => sendCommand('sketch-open-workspace') },
           // Keep the shortcut in the native accelerator column instead of
           // embedding a tab in the label (Chromium paints tabs as an arrow and

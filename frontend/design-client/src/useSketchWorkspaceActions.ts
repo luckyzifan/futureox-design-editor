@@ -4,7 +4,7 @@ import { startOrResumeAgentSession, toggleAgentDock } from './design-ai/design-a
 import type { DesktopBridge, SketchLayerAction } from './desktop'
 import type { WorkspaceSection } from './EditorChrome'
 import type { Editor } from './engine'
-import { frameSizePresetGate } from './frame-presets'
+import { sketchTemplateTargetGate } from './sketch-templates'
 import type { InterfaceLocale, UiMode } from './interface-preference'
 import { keyboardPlacementPoint } from './keyboard-placement'
 import type { SourceWorkspace } from './LargeDocumentWorkspace'
@@ -23,6 +23,13 @@ import { openTypefaceSelect } from './typeface-shortcut'
 import { openSketchLibraryFilePicker } from './sketch-library-operations'
 import { sketchAssetComponentId } from './sketch-variants'
 import { requestSettingsSection } from './settings-section'
+
+export type SketchTemplateTarget = {
+  targetId: string
+  documentId: string
+  page: string
+  generation: number
+}
 
 export type UseSketchWorkspaceActionsParams = {
   editor: Editor
@@ -44,7 +51,8 @@ export type UseSketchWorkspaceActionsParams = {
   setUiMinimized: Dispatch<SetStateAction<boolean>>
   setSelectionReplacement: Dispatch<SetStateAction<ReplaceSelection | undefined>>
   setSketchSymbol: Dispatch<SetStateAction<SketchSymbolTarget | null>>
-  setShowFramePresets: Dispatch<SetStateAction<'create' | 'apply' | null>>
+  setSketchTemplateTarget: Dispatch<SetStateAction<SketchTemplateTarget | null>>
+  setShowNewFromTemplate: Dispatch<SetStateAction<boolean>>
   setSketchInsertion: Dispatch<SetStateAction<SketchInsertionAnchor | null>>
   setSketchComponents: Dispatch<SetStateAction<boolean>>
   setWorkspaceSection: Dispatch<SetStateAction<WorkspaceSection>>
@@ -73,7 +81,8 @@ export function useSketchWorkspaceActions({
   setUiMinimized,
   setSelectionReplacement,
   setSketchSymbol,
-  setShowFramePresets,
+  setSketchTemplateTarget,
+  setShowNewFromTemplate,
   setSketchInsertion,
   setSketchComponents,
   setWorkspaceSection,
@@ -128,11 +137,16 @@ export function useSketchWorkspaceActions({
 
   const replaceSketchTemplate = useCallback(() => {
     if (!canUseSketchSelectionCommand()) return false
-    const canApply = () => frameSizePresetGate(editor.state.doc, editor.state.page, editor.state.selection, editor.parentMap()) === 'ready'
+    const canApply = () => sketchTemplateTargetGate(editor.state.doc, editor.state.page, editor.state.selection, editor.parentMap()) === 'ready'
     if (!canApply() || !commitPendingEdits(editor) || !canApply()) return false
-    setShowFramePresets('apply')
+    setSketchTemplateTarget({
+      targetId: editor.state.selection[0],
+      documentId: editor.state.doc.id,
+      page: editor.state.page,
+      generation: editor.sessionGeneration,
+    })
     return true
-  }, [canUseSketchSelectionCommand, editor, setShowFramePresets])
+  }, [canUseSketchSelectionCommand, editor, setSketchTemplateTarget])
 
   const openSketchInsertion = useCallback((kind: SketchInsertionAnchor['kind']) => {
     if (!canUseSketchSelectionCommand() || !commitPendingEdits(editor)) return false
@@ -266,6 +280,11 @@ export function useSketchWorkspaceActions({
       else if (action === 'start-agent-session') openSketchAgentsSession()
       else if (action === 'insert-frame-template') openSketchInsertion('frame-template')
       else if (action === 'insert-graphic-template') openSketchInsertion('graphic-template')
+      else if (action === 'replace-template') replaceSketchTemplate()
+      else if (action === 'new-from-template') {
+        if (ready && !switching && !editorBusy && !desktopBusy && !desktopTransitioning &&
+            !editor.state.busy && !editor.interactionActive && commitPendingEdits(editor)) setShowNewFromTemplate(true)
+      }
       else if (action === 'show-in-assets') showSelectedInAssetsView()
       else if (action === 'start-mcp-server') handleSketchMcpServer('start')
       else if (action === 'stop-mcp-server') handleSketchMcpServer('stop')
@@ -274,7 +293,7 @@ export function useSketchWorkspaceActions({
       else if (action === 'sketch-focus-layers') sketchLayersAction?.current?.('sketch-focus-layers')
       else if (action === 'sketch-collapse-layers') sketchLayersAction?.current?.('sketch-collapse-layers')
     })
-  }, [editor, handleSketchMcpServer, locale, openSketchAgentsSession, openSketchAgentsToggle, openSketchInsertion, showSelectedInAssetsView, sketchLayersAction, uiMode])
+  }, [editor, handleSketchMcpServer, locale, openSketchAgentsSession, openSketchAgentsToggle, openSketchInsertion, replaceSketchTemplate, showSelectedInAssetsView, sketchLayersAction, uiMode, ready, switching, editorBusy, desktopBusy, desktopTransitioning, setShowNewFromTemplate])
 
   return {
     canUseSketchSelectionCommand,

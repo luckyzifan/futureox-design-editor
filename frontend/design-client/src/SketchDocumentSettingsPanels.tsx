@@ -13,6 +13,7 @@ import {
   libraryMessage,
 } from './sketch-library-operations'
 import {
+  builtinSketchLibraryRecords,
   sketchLibraryPackage,
   sketchLibraryRecords,
   subscribeSketchLibraryRegistry,
@@ -145,7 +146,7 @@ export function SketchDocumentLibraries({ editor }: { editor: Editor }) {
   const installed = doc.designSystem?.libraries ?? {}
   const entries = useMemo(() => {
     const map = new Map<string, Entry>()
-    for (const record of records) {
+    for (const record of [...builtinSketchLibraryRecords(), ...records]) {
       const key = record.id.toLowerCase()
       const library = Object.entries(installed).find(([id]) => id.toLowerCase() === key)?.[1]
       map.set(key, {

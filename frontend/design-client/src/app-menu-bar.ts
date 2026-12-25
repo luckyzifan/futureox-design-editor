@@ -25,6 +25,7 @@ const fileMenu = (sketch: boolean): AppMenu => ({
   label: { 'zh-CN': '文件', en: 'File' },
   items: [
     cmd('new', '新建', 'New', 'new'),
+    ...(sketch ? [cmd('sketch-new-from-template', '从模板新建…', 'New from Template…', 'sketch-new-from-template')] : []),
     cmd('new-page', '新建页面', 'New Page', 'new-page'),
     ...(sketch ? [
       cmd('sketch-open-workspace', '打开工作区文档…', 'Open Workspace Document…', 'sketch-open-workspace'),
@@ -289,6 +290,7 @@ const sketchMenus: AppMenu[] = [
       cmd('size-to-fill', '调整为填充', 'Size to Fill', 'size-to-fill'),
       cmd('create-component', '创建组件', 'Create Component', 'create-component'),
       cmd('sketch-replace-with-component', '替换组件…', 'Replace Component…', 'sketch-replace-with-component'),
+      cmd('sketch-replace-graphic-template', '替换图形模板…', 'Replace Graphic Template…', 'sketch-replace-graphic-template'),
       sep,
       cmd('sketch-send-components', '发送至“组件”页面', 'Send to “Components” Page', 'sketch-send-components'),
       cmd('sketch-show-in-assets', '在资源视图中显示', 'Show in Assets View', 'sketch-show-in-assets'),
