@@ -52,11 +52,14 @@ test('captured component fields exactly match the Rust FIELDS authority', async 
     /\bpub\s+const\s+FIELDS\s*:\s*&\s*\[\s*&str\s*\]\s*=\s*&\s*\[([\s\S]*?)\]\s*;/g,
   )]
   expect(declarations).toHaveLength(1)
-  // Resolve the one named string constant from the same Rust source;
+  // Resolve the named string constants from the same Rust source;
   // then parse the entire array so unknown tokens still fail closed.
-  const fade = [...source.matchAll(/\bpub\(crate\)\s+const\s+SKETCH_FADE_OVERRIDE_KEY\s*:\s*&str\s*=\s*("(?:[^"\\]|\\.)*")\s*;/g)]
-  expect(fade).toHaveLength(1)
-  const literal = declarations[0][1].replace(/\bSKETCH_FADE_OVERRIDE_KEY\b/g, fade[0][1])
+  let literal = declarations[0][1]
+  for (const name of ['SKETCH_FADE_OVERRIDE_KEY', 'SKETCH_LAYER_STYLE_OVERRIDDEN_OVERRIDE_KEY']) {
+    const match = [...source.matchAll(new RegExp(`\\bpub\\(crate\\)\\s+const\\s+${name}\\s*:\\s*&str\\s*=\\s*("(?:[^"\\\\]|\\\\.)*")\\s*;`, 'g'))]
+    expect(match, name).toHaveLength(1)
+    literal = literal.replace(new RegExp(`\\b${name}\\b`, 'g'), match[0][1])
+  }
   const rustFields: unknown = JSON.parse(`[${literal.replace(/,\s*$/, '')}]`)
   expect(Array.isArray(rustFields)).toBe(true)
   const fields = rustFields as string[]

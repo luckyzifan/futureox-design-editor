@@ -998,7 +998,7 @@ function applyImageFillToNode(doc: DesignDocument, node: DesignNode, dataUrl: st
   if (existingIdx >= 0) {
     // A dataset image must not keep a previous video fill or the old image
     // crop matrix; both make the kernel reject the paint.
-    const { video: _video, transform: _transform, tile: _tile, adjust: _adjust, mesh: _mesh, ...clean } = node.fills[existingIdx]
+    const { video: _video, videoSettings: _videoSettings, transform: _transform, tile: _tile, adjust: _adjust, mesh: _mesh, ...clean } = node.fills[existingIdx]
     node.fills[existingIdx] = { ...clean, kind: 'image', image: dataUrl, fit: 'cover', visible: true }
   } else {
     const imgPaint = paint('#ffffff', 'image')
@@ -1125,9 +1125,10 @@ function matchRecordFieldForLayer(record: Record<string, string>, layerName: str
 
 function imageFillStack(base: readonly Paint[] | undefined, dataUrl: string): Paint[] {
   const fills = cloneValue((base ?? []) as Paint[])
-  const existingIdx = fills.findIndex(fill => fill.kind === 'image')
+  const visibleIdx = fills.findIndex(fill => fill.kind === 'image' && fill.visible !== false)
+  const existingIdx = visibleIdx >= 0 ? visibleIdx : fills.findIndex(fill => fill.kind === 'image')
   if (existingIdx >= 0) {
-    const { video: _video, transform: _transform, tile: _tile, adjust: _adjust, mesh: _mesh, ...clean } = fills[existingIdx]
+    const { video: _video, videoSettings: _videoSettings, transform: _transform, tile: _tile, adjust: _adjust, mesh: _mesh, ...clean } = fills[existingIdx]
     fills[existingIdx] = { ...clean, kind: 'image', image: dataUrl, fit: 'cover', visible: true }
   } else {
     const imgPaint = paint('#ffffff', 'image')
@@ -1168,7 +1169,23 @@ function applyDatasetItemToNode(
       if (!isImageDataUri(dataUrl) || targetFieldDisabled(doc, layer, 'image')) return false
       const existing = overrides[layer.key]
       const seed = Array.isArray(existing?.fills) ? existing.fills as Paint[] : layer.sourceNode.fills
-      overrides[layer.key] = { ...existing, fills: imageFillStack(seed, dataUrl) }
+      const materialized = Object.values(doc.nodes).find(
+        n => n.instanceOrigin?.owner === target.id && n.instanceOrigin.key === layer.key,
+      )
+      const overrideStyleRefs = existing && Object.hasOwn(existing, 'styleRefs')
+        ? existing.styleRefs as Record<string, string> | null | undefined
+        : undefined
+      const hasFillStyleRef = !!(
+        overrideStyleRefs !== undefined
+          ? overrideStyleRefs?.fills
+          : (materialized?.styleRefs?.fills ?? layer.sourceNode.styleRefs?.fills)
+      )
+      overrides[layer.key] = {
+        ...existing,
+        fills: imageFillStack(seed, dataUrl),
+        ...(hasFillStyleRef ? { sketchLayerStyleOverridden: true } : {}),
+      }
+      if (hasFillStyleRef && doc.schemaVersion < 26) doc.schemaVersion = 26 as typeof doc.schemaVersion
       return true
     }
     const explicitValue = explicitField ? record?.[explicitField] : rawItem
@@ -1585,27 +1602,25 @@ export function populateSketchDataOverride(
     }
     return { populated: 1, dataset }
   }
-  const fillIndex = child.fills.findIndex(fill => fill.kind === 'image')
+  const visibleFillIndex = child.fills.findIndex(fill => fill.kind === 'image' && fill.visible !== false)
+  const fillIndex = visibleFillIndex >= 0 ? visibleFillIndex : child.fills.findIndex(fill => fill.kind === 'image')
   const image = options.field && record && isImageDataUri(record[options.field])
     ? record[options.field]
     : record ? matchRecordFieldForLayer(record, child.name) : rawItem
   if (!isImageDataUri(image)) throw new Error(sketchDataMessage('noImageItems', options.locale))
-  const result = fillIndex >= 0
-    ? editor.updateProperties([childId], (node, draft) => {
-        const fill = node.fills[fillIndex]
-        if (fill) fill.image = image
-        if (node.styleRefs?.fills) {
-          node.sketchLayerStyleOverridden = true
-          if (draft.schemaVersion < 26) draft.schemaVersion = 26 as typeof draft.schemaVersion
-        }
-      }, '覆盖实例图片数据')
-    : editor.updateProperties([childId], (node, draft) => {
-        node.fills = [...node.fills, { ...paint('#ffffff', 'image'), image, fit: 'cover', visible: true }]
-        if (node.styleRefs?.fills) {
-          node.sketchLayerStyleOverridden = true
-          if (draft.schemaVersion < 26) draft.schemaVersion = 26 as typeof draft.schemaVersion
-        }
-      }, '覆盖实例图片数据')
+  const result = editor.updateProperties([childId], (node, draft) => {
+    const existing = fillIndex >= 0 ? node.fills[fillIndex] : undefined
+    if (existing) {
+      const { video: _video, videoSettings: _videoSettings, transform: _transform, tile: _tile, adjust: _adjust, mesh: _mesh, ...clean } = existing
+      node.fills[fillIndex] = { ...clean, kind: 'image', image, fit: 'cover', visible: true }
+    } else {
+      node.fills = [...node.fills, { ...paint('#ffffff', 'image'), image, fit: 'cover', visible: true }]
+    }
+    if (node.styleRefs?.fills) {
+      node.sketchLayerStyleOverridden = true
+      if (draft.schemaVersion < 26) draft.schemaVersion = 26 as typeof draft.schemaVersion
+    }
+  }, '覆盖实例图片数据')
   if (result?.status === 'rejected') {
     throw new Error(result.message || sketchDataMessage('overrideNotApplied', options.locale))
   }

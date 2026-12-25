@@ -201,7 +201,7 @@ impl ExtractedComputeScene {
             if node.visible {
                 flags |= GPU_NODE_FLAG_VISIBLE;
             }
-            if node.clip {
+            if node.clip || node.mask || node.mask_chain.is_some() || node.sketch_fade.is_some() {
                 flags |= GPU_NODE_FLAG_CLIPS_CONTENT;
             }
             if node.effects.iter().any(|e| e.visible) {
@@ -700,5 +700,24 @@ mod tests {
             None,
         );
         assert_eq!(cycle, Err(SceneBridgeError::CycleDetected));
+    }
+
+    #[test]
+    fn marks_masked_nodes_as_clipped_so_compute_lane_fails_closed() {
+        let mut doc = make_test_document();
+        doc.nodes.get_mut("rect-a").unwrap().mask = true;
+        doc.nodes.get_mut("rect-a").unwrap().mask_type = Some("shape".into());
+        let scene = ExtractedComputeScene::from_document(
+            &doc,
+            "00000001-0000-4000-a000-000000000002",
+            None,
+        )
+        .expect("extract masked scene");
+        let slot = scene.node_slot_by_id["rect-a"] as usize;
+        assert_ne!(
+            scene.nodes[slot].flags & super::GPU_NODE_FLAG_CLIPS_CONTENT,
+            0,
+            "masked nodes must carry GPU_NODE_FLAG_CLIPS_CONTENT so the interactive compute lane falls back to the exact compositor"
+        );
     }
 }

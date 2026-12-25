@@ -10,8 +10,8 @@ import { parsePickerColor } from './color-field'
 import { apply, cloneNetwork, inverse, multiply, toNetwork, translate } from './geometry'
 import { kernelBounds } from './kernel/picking'
 import { isEffectivelyHidden, isEffectivelyLocked } from './layer-lock'
-import { uid, type DesignDocument, type DesignNode, type Edge, type Effect, type Network, type Point, type Vertex } from './model'
-import type { PrototypeAction } from './prototype'
+import { uid, type DesignDocument, type DesignNode, type Edge, type Effect, type Network, type Paint, type Point, type Stroke, type Vertex } from './model'
+import type { Interaction, PrototypeAction } from './prototype'
 import { interactivePath } from './selection-hierarchy'
 import { isSketchHotspot } from './sketch-hotspot'
 import { deleteSketchNodeBinding, readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
@@ -1025,19 +1025,58 @@ function plainPathStroke(layer: DesignNode) {
   return stroke
 }
 
+const NODE_TARGET_PROTOTYPE_ACTIONS = new Set<PrototypeAction['kind']>([
+  'navigate',
+  'swap-with',
+  'overlay',
+  'swap-overlay',
+  'change-to',
+  'set-visibility',
+  'scroll-to',
+  'media',
+])
+
 function hasPathAttachments(doc: DesignDocument, ids: readonly string[]) {
   const selected = new Set(ids)
-  const hasId = (id?: string) => id !== undefined && selected.has(id)
-  const hasTarget = (actions: PrototypeAction[]): boolean => actions.some(action =>
-    (['navigate', 'overlay', 'scroll-to'].includes(action.kind) && hasId(action.target)) ||
-    hasTarget(action.thenActions ?? []) || hasTarget(action.elseActions ?? []))
+  const hasId = (id?: unknown) => typeof id === 'string' && selected.has(id)
+  const hasTarget = (actions?: readonly PrototypeAction[]): boolean => !!actions?.some(action =>
+    (NODE_TARGET_PROTOTYPE_ACTIONS.has(action.kind) && hasId(action.target)) ||
+    hasTarget(action.thenActions) || hasTarget(action.elseActions))
+  const hasInteractionTarget = (events?: readonly Interaction[]): boolean => !!events?.some(event =>
+    hasTarget(event.actions) || hasTarget(event.endActions))
+  const paintReferencesSelected = (paint: unknown): boolean =>
+    !!paint && typeof paint === 'object' && hasId((paint as Paint).sourceNodeId)
+  const paintsReferenceSelected = (paints: unknown): boolean =>
+    Array.isArray(paints) ? paints.some(paintReferencesSelected) : paintReferencesSelected(paints)
+  const strokesReferenceSelected = (strokes: unknown): boolean =>
+    Array.isArray(strokes) && strokes.some(stroke =>
+      !!stroke && typeof stroke === 'object' && paintReferencesSelected((stroke as Stroke).paint))
   return ids.some(id => doc.designSystem?.fontSources?.[id] != null) ||
     doc.reviews?.some(review => hasId(review.nodeId)) ||
-    doc.animations?.some(clip => clip.tracks.some(track => hasId(track.nodeId))) ||
+    doc.animations?.some(clip => clip.tracks.some(track =>
+      hasId(track.nodeId) ||
+      track.keyframes.some(kf => paintsReferenceSelected(kf.value.fills) || strokesReferenceSelected(kf.value.strokes)) ||
+      track.authoredKeyframes?.some(kf => paintsReferenceSelected(kf.value.fills) || strokesReferenceSelected(kf.value.strokes)) ||
+      track.properties?.fills?.some(kf => paintsReferenceSelected(kf.value)) ||
+      track.properties?.strokes?.some(kf => strokesReferenceSelected(kf.value)))) ||
     hasId(doc.prototype?.startNode) ||
+    doc.prototype?.flows?.some(flow => hasId(flow.startNode)) ||
     Object.entries(doc.prototype?.interactions ?? {}).some(([id, events]) =>
-      hasId(id) || events.some(event => hasTarget(event.actions))) ||
-    Object.values(doc.nodes).some(node => hasId(node.connector?.from.nodeId) || hasId(node.connector?.to.nodeId))
+      hasId(id) || hasInteractionTarget(events)) ||
+    Object.values(doc.designSystem?.styles ?? {}).some(style =>
+      style.kind === 'paint' && (paintsReferenceSelected(style.value) || strokesReferenceSelected(style.strokes))) ||
+    Object.values(doc.nodes).some(node =>
+      hasId(node.connector?.from.nodeId) ||
+      hasId(node.connector?.to.nodeId) ||
+      hasId(node.bindings?.sketchTextPathSource) ||
+      paintsReferenceSelected(node.fills) ||
+      strokesReferenceSelected(node.strokes) ||
+      Object.values(node.instance?.overrides ?? {}).some(fields =>
+        !!fields && typeof fields === 'object' && (
+          paintsReferenceSelected(fields.fills) ||
+          strokesReferenceSelected(fields.strokes) ||
+          (Array.isArray(fields.prototypeInteractions) && hasInteractionTarget(fields.prototypeInteractions as Interaction[]))
+        )))
 }
 
 function closePoint(a: Point, b: Point, epsilon = 1e-6) {

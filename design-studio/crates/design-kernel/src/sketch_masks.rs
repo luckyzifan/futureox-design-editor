@@ -860,4 +860,126 @@ mod r5_mask_interval_tests {
             "second sibling masked rect must render blue"
         );
     }
+
+    #[test]
+    fn rotated_reflected_group_mask_clips_disjoint_upper_groups_across_full_patch_and_tile_compile()
+    {
+        for mask_type in ["shape", "alpha"] {
+            let before = serde_json::json!({
+                "schemaVersion": 4,
+                "id": "group-mask-7187",
+                "name": "Group Mask",
+                "pages": [{ "id": "p", "name": "P", "background": "#000000", "children": ["board"] }],
+                "nodes": {
+                    "board": {
+                        "id": "board", "kind": "frame", "name": "Board", "clip": true,
+                        "width": 320.0, "height": 200.0,
+                        "fills": [{ "kind": "solid", "color": "#102030" }],
+                        "children": ["g47", "g48", "g49"]
+                    },
+                    "g47": {
+                        "id": "g47", "kind": "group", "name": "Group 47",
+                        "transform": [0.0, 1.0, 1.0, 0.0, 120.0, 130.0],
+                        "width": 30.0, "height": 40.0,
+                        "children": ["dot"]
+                    },
+                    "dot": {
+                        "id": "dot", "kind": "rectangle", "name": "Dot",
+                        "width": 30.0, "height": 40.0,
+                        "fills": [{ "kind": "solid", "color": "#ffffff" }]
+                    },
+                    "g48": {
+                        "id": "g48", "kind": "group", "name": "Group 48",
+                        "transform": [1.0, 0.0, 0.0, 1.0, 230.0, 10.0],
+                        "width": 70.0, "height": 40.0,
+                        "children": ["r48"]
+                    },
+                    "r48": {
+                        "id": "r48", "kind": "rectangle", "name": "R48",
+                        "width": 70.0, "height": 40.0,
+                        "fills": [{ "kind": "solid", "color": "#ff0000" }]
+                    },
+                    "g49": {
+                        "id": "g49", "kind": "group", "name": "Group 49",
+                        "transform": [1.0, 0.0, 0.0, 1.0, 10.0, 20.0],
+                        "width": 80.0, "height": 50.0,
+                        "children": ["r49"]
+                    },
+                    "r49": {
+                        "id": "r49", "kind": "rectangle", "name": "R49",
+                        "width": 80.0, "height": 50.0,
+                        "fills": [{ "kind": "solid", "color": "#00ff00" }]
+                    }
+                }
+            });
+            let mut after = before.clone();
+            {
+                let nodes = after["nodes"].as_object_mut().unwrap();
+                nodes["board"]["children"] = serde_json::json!(["mg"]);
+                nodes.insert(
+                    "mg".into(),
+                    serde_json::json!({
+                        "id": "mg", "kind": "group", "name": "Mask group", "blend": "pass-through",
+                        "transform": [1.0, 0.0, 0.0, 1.0, 10.0, 10.0],
+                        "width": 290.0, "height": 150.0,
+                        "children": ["g47", "g48", "g49"]
+                    }),
+                );
+                nodes["g47"]["transform"] = serde_json::json!([0.0, 1.0, 1.0, 0.0, 110.0, 120.0]);
+                nodes["g47"]["mask"] = serde_json::json!(true);
+                nodes["g47"]["maskType"] = serde_json::json!(mask_type);
+                nodes["g48"]["transform"] = serde_json::json!([1.0, 0.0, 0.0, 1.0, 220.0, 0.0]);
+                nodes["g49"]["transform"] = serde_json::json!([1.0, 0.0, 0.0, 1.0, 0.0, 10.0]);
+            }
+            let opts: crate::renderer::RenderOptions = serde_json::from_value(serde_json::json!({
+                "pageId": "p", "width": 320, "height": 200,
+                "view": { "x": 0.0, "y": 0.0, "zoom": 1.0 },
+                "rasterProfile": "analytic"
+            }))
+            .unwrap();
+            let mut engine = crate::renderer::Engine::new();
+            engine.load_document(&before.to_string()).unwrap();
+            let before_px = engine.render(&opts).unwrap();
+            let px = |buf: &[u8], x: usize, y: usize| -> [u8; 4] {
+                let i = (y * 320 + x) * 4;
+                [buf[i], buf[i + 1], buf[i + 2], buf[i + 3]]
+            };
+            assert_eq!(px(&before_px, 250, 25), [255, 0, 0, 255], "{mask_type}: g48 visible before");
+            assert_eq!(px(&before_px, 40, 40), [0, 255, 0, 255], "{mask_type}: g49 visible before");
+
+            let patch: crate::editing::DocumentPatch = serde_json::from_value(serde_json::json!({
+                "fields": {},
+                "nodes": {
+                    "board": after["nodes"]["board"],
+                    "mg": after["nodes"]["mg"],
+                    "g47": after["nodes"]["g47"],
+                    "g48": after["nodes"]["g48"],
+                    "g49": after["nodes"]["g49"]
+                }
+            }))
+            .unwrap();
+            let dmg = engine.apply_document_patch_with_damage(&patch).unwrap();
+            assert!(dmg.full, "{mask_type}: new mask chain must invalidate full frame");
+            let after_px = engine.render(&opts).unwrap();
+            assert_eq!(
+                px(&after_px, 250, 25),
+                [0x10, 0x20, 0x30, 255],
+                "{mask_type}: disjoint upper Group 48 must be fully clipped"
+            );
+            assert_eq!(
+                px(&after_px, 40, 40),
+                [0x10, 0x20, 0x30, 255],
+                "{mask_type}: disjoint upper Group 49 must be fully clipped"
+            );
+            // Off-mask tile compile over Group 48 must keep mask_id so GPU
+            // compositing clips Group 48 even when the mask node is outside tile.
+            let crop = engine
+                .compile_gpu_region(&opts, crate::math::Rect::new(220, 0, 100, 80), None)
+                .unwrap();
+            assert!(
+                crop.nodes.values().any(|n| n.mask_id.is_some()),
+                "{mask_type}: cropped off-mask tile must retain mask_id on mask chain container"
+            );
+        }
+    }
 }

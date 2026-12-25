@@ -414,12 +414,20 @@ pub fn apply(mut r: Request) -> Result<ResultData, String> {
         _ => return Err("Unknown vector tool action".into()),
     }
     if r.action != "nearest" {
-        let (fill, _) = r.network.paths()?;
-        if suppress_open_fill && fill.commands.is_empty() && r.network.filled_faces.is_none() {
-            // Cutting the last implicit cycle leaves no closed face at all.
-            // Keep that explicit so the renderer does not close the open
-            // chain with an implicit fill chord after an endpoint drag.
-            r.network.filled_faces = Some(Vec::new());
+        if suppress_open_fill && r.network.filled_faces.is_none() {
+            // Cutting an implicit cycle leaves an open chain whose split
+            // endpoints still coincide at the cut point. Freeze the remaining
+            // genuine closed graph cycles into explicit `filled_faces` so
+            // neither the cut itself nor a later drag paints a fill chord.
+            let remaining: Vec<Vec<String>> = r
+                .network
+                .faces()?
+                .into_iter()
+                .map(|(ids, _)| ids)
+                .collect();
+            r.network.filled_faces = Some(remaining);
+        } else {
+            let _ = r.network.paths()?;
         }
     }
     Ok(ResultData {
@@ -1376,6 +1384,117 @@ mod tests {
                 "e2".into(),
                 "e3".into(),
             ]])
+        );
+    }
+    #[test]
+    fn cut_open_loop_with_coincident_endpoints_emits_no_immediate_fill_and_preserves_intact_cycles()
+    {
+        // Single implicit cycle cut: immediately after cut (before any drag,
+        // endpoints still coincide at (50, 0)), `filled_faces` is `Some([])`
+        // and `paths()` produces empty fill commands while keeping the stroke.
+        let mut r = request("cut");
+        r.network = square_network(None);
+        r.edge = Some("e0".into());
+        r.point = Point::new(50., 0.);
+        r.parameter = Some(0.5);
+        r.nonce = "c7168".into();
+        let out = apply(r).unwrap();
+        assert_eq!(out.network.filled_faces, Some(Vec::new()));
+        let (fill, stroke) = out.network.paths().unwrap();
+        assert!(
+            fill.commands.is_empty(),
+            "freshly cut open loop with coinciding endpoints must not paint fill"
+        );
+        assert!(!stroke.commands.is_empty());
+
+        // Two disjoint implicit cycles: cutting one cycle freezes `filled_faces`
+        // to ONLY the remaining intact cycle and emits no fill for the cut loop.
+        let mut two = square_network(None);
+        two.vertices.extend([
+            Vertex {
+                id: "b0".into(),
+                x: 200.,
+                y: 0.,
+            },
+            Vertex {
+                id: "b1".into(),
+                x: 300.,
+                y: 0.,
+            },
+            Vertex {
+                id: "b2".into(),
+                x: 300.,
+                y: 100.,
+            },
+            Vertex {
+                id: "b3".into(),
+                x: 200.,
+                y: 100.,
+            },
+        ]);
+        two.edges.extend([
+            Edge {
+                id: "be0".into(),
+                from: "b0".into(),
+                to: "b1".into(),
+                c1: None,
+                c2: None,
+            },
+            Edge {
+                id: "be1".into(),
+                from: "b1".into(),
+                to: "b2".into(),
+                c1: None,
+                c2: None,
+            },
+            Edge {
+                id: "be2".into(),
+                from: "b2".into(),
+                to: "b3".into(),
+                c1: None,
+                c2: None,
+            },
+            Edge {
+                id: "be3".into(),
+                from: "b3".into(),
+                to: "b0".into(),
+                c1: None,
+                c2: None,
+            },
+        ]);
+        let mut r2 = request("cut");
+        r2.network = two;
+        r2.edge = Some("e0".into());
+        r2.point = Point::new(50., 0.);
+        r2.parameter = Some(0.5);
+        r2.nonce = "c7168b".into();
+        let out2 = apply(r2).unwrap();
+        assert_eq!(out2.network.filled_faces.as_ref().map(Vec::len), Some(1));
+        let (fill2, _) = out2.network.paths().unwrap();
+        assert!(!fill2.commands.is_empty());
+        // Only the second square (x in [200, 300]) may appear in fill commands.
+        let min_x = fill2
+            .commands
+            .iter()
+            .filter_map(|cmd| match cmd {
+                crate::path::Command::Move(p) | crate::path::Command::Line(p) => Some(p.x),
+                crate::path::Command::Cubic(a, b, c) => Some(a.x.min(b.x).min(c.x)),
+                _ => None,
+            })
+            .fold(f64::INFINITY, f64::min);
+        assert!(
+            min_x >= 199.0,
+            "cut first square leaked into fill commands: min_x={min_x}"
+        );
+
+        // Sketch imported open outline (`filled_faces: None`, repeated final
+        // anchor) must keep its implicit fill intact.
+        let mut sketch_open = out.network.clone();
+        sketch_open.filled_faces = None;
+        let (sketch_fill, _) = sketch_open.paths().unwrap();
+        assert!(
+            !sketch_fill.commands.is_empty(),
+            "Sketch implicit filled_faces=None self-meeting outline must still fill"
         );
     }
     #[test]

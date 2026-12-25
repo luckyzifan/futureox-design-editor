@@ -2109,3 +2109,52 @@ fn legacy_v136_instance_style_overrides_replace_master_local_style_receipts() {
     components::resolve(&mut reopened).unwrap();
     check(&reopened);
 }
+
+#[test]
+fn instance_override_sketch_layer_style_overridden_requires_schema_26_and_preserves_local_fills() {
+    let bytes = archive(
+        document_with(vec![(
+            "layerStyles",
+            json!({"_class": "sharedStyleContainer", "objects": [paint_style("STYLE-1")]}),
+        )]),
+        styled_symbol("STYLE-1", json!("STYLE-1")),
+    );
+    let mut authored = interop::import_sketch_report(&bytes).unwrap().document;
+    {
+        let map = authored
+            .nodes
+            .get_mut("INSTANCE")
+            .unwrap()
+            .instance
+            .as_mut()
+            .unwrap()
+            .overrides
+            .get_mut("SHAPE")
+            .unwrap();
+        map.insert(
+            "fills".into(),
+            json!([{"kind": "solid", "color": "#00cc66", "opacity": 1.0, "visible": true, "blend": "normal", "angle": 0.0, "stops": []}]),
+        );
+        map.insert("sketchLayerStyleOverridden".into(), json!(true));
+    }
+    let mut old_schema = authored.clone();
+    old_schema.schema_version = 25;
+    assert!(
+        old_schema.validate().is_err(),
+        "sketchLayerStyleOverridden: true in instance overrides must require schema 26"
+    );
+
+    if authored.schema_version < 26 {
+        authored.schema_version = 26;
+    }
+    authored
+        .validate()
+        .expect("schema 26 instance override with sketchLayerStyleOverridden must validate");
+    let mut resolved = authored.clone();
+    components::resolve(&mut resolved).unwrap();
+    let shape = resolved_shape(&resolved);
+    assert!(shape.sketch_layer_style_overridden);
+    assert_eq!(shape.style_refs.get("fills").map(String::as_str), Some("STYLE-1"));
+    assert_eq!(shape.fills[0].color.to_ascii_lowercase(), "#00cc66");
+    assert_eq!(pixel(&resolved), [0, 204, 102, 255]);
+}
