@@ -287,6 +287,12 @@ function visibleEffects(node: DesignNode): Effect[] {
   return (node.effects ?? []).filter(e => e.visible)
 }
 
+function isVisibleShadow(fx: Effect): boolean {
+  if (!(fx.opacity > 0)) return false
+  const parsed = parseColorRgba(fx.color || '#000000')
+  return !parsed || parsed.a * fx.opacity > 0
+}
+
 function effectiveRadii(node: DesignNode): [number, number, number, number] {
   const radii: [number, number, number, number] = node.radii && node.radii.length === 4
     ? [
@@ -964,11 +970,11 @@ function renderTailwindNode(
   const strokes = visibleStrokes(node)
   if (strokes.length > 0) {
     const border = strokes[0]
-    const strokeBound = node.strokes?.[0] === border
-      ? twBoundVariable(document, node, 'strokes.0.paint.color')
-      : {}
-    const strokeToken = node.strokes?.[0] === border
-      ? (resolveTokenCodeSyntax(document, node, 'strokes.0.paint.color', 'tailwind') ?? strokeBound.syntax)
+    const strokeIndex = node.strokes?.indexOf(border) ?? -1
+    const strokePath = strokeIndex >= 0 ? `strokes.${strokeIndex}.paint.color` : undefined
+    const strokeBound = strokePath ? twBoundVariable(document, node, strokePath) : {}
+    const strokeToken = strokePath
+      ? (resolveTokenCodeSyntax(document, node, strokePath, 'tailwind') ?? strokeBound.syntax)
       : undefined
     const strokeColor = formatCssColor(border.paint.color, border.paint.opacity)
     const strokeClasses = (prefix: 'border' | 'outline') => [
@@ -989,6 +995,12 @@ function renderTailwindNode(
         ? tokenColor(strokeToken)
         : formatCssColor(border.paint.color, border.paint.opacity)
       classes.push(`[-webkit-text-stroke:${fmt(width)}_${colorCss}]`)
+      if (strokeBound.dark) {
+        const darkCss = /^var\(/i.test(strokeBound.dark.trim())
+          ? tokenColor(strokeBound.dark)
+          : formatCssColor(strokeBound.dark, border.paint.opacity)
+        classes.push(`dark:[-webkit-text-stroke:${fmt(width)}_${darkCss}]`)
+      }
     } else if (border.align === 'outside' && !sideWeights) {
       classes.push(border.dash?.trim() ? 'outline-dashed' : 'outline', `outline-[${fmt(border.width)}]`, ...strokeClasses('outline'), 'outline-offset-0')
     } else {
@@ -1045,6 +1057,7 @@ function renderTailwindNode(
   const textShadow = node.kind === 'text'
   for (const fx of effects) {
     if (fx.kind === 'shadow' || fx.kind === 'inner-shadow') {
+      if (!isVisibleShadow(fx)) continue
       if (textShadow) {
         // CSS text-shadow has no inset form and no spread parameter.
         if (fx.kind === 'inner-shadow') continue
@@ -1703,10 +1716,12 @@ function renderSwiftUINode(
   // Shadows, blur, glass notes
   for (const fx of effects) {
     if (fx.kind === 'shadow') {
+      if (!isVisibleShadow(fx)) continue
       lines.push(
         `  .shadow(color: ${hexToSwiftColor(fx.color || '#000000', fx.opacity)}, radius: ${round(fx.radius * scale, 2)}, x: ${round(fx.x * scale, 2)}, y: ${round(fx.y * scale, 2)})`,
       )
     } else if (fx.kind === 'inner-shadow') {
+      if (!isVisibleShadow(fx)) continue
       lines.push(
         `  // Inner shadow: color=${safeComment(fx.color ?? '')}, radius=${round(fx.radius * scale, 2)}, x=${round(fx.x * scale, 2)}, y=${round(fx.y * scale, 2)}`,
       )
@@ -2095,8 +2110,10 @@ function renderComposeNode(
   // Shadows before clip/background
   for (const fx of effects) {
     if (fx.kind === 'shadow') {
+      if (!isVisibleShadow(fx)) continue
       mods.push(`.shadow(elevation = ${round(fx.radius * scale, 2)}.dp, shape = ${shape})`)
     } else if (fx.kind === 'inner-shadow') {
+      if (!isVisibleShadow(fx)) continue
       out.push(`// Inner shadow: color=${safeComment(formatCssColor(fx.color || '#000000', fx.opacity))}, radius=${round(fx.radius * scale, 2)}.dp, x=${round(fx.x * scale, 2)}.dp, y=${round(fx.y * scale, 2)}.dp (approximate with clipped inner shadow draw)`)
     }
   }

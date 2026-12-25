@@ -76,8 +76,25 @@ const SPACING_SCALE = new Map<number, string>([
   [96, '24'],
 ])
 
-function twSpacing(prefix: string, px: number): string {
-  if (!Number.isFinite(px)) return `${prefix}-[0px]`
+function normalizeRemBase(remBase: number | undefined): number | undefined {
+  return typeof remBase === 'number' && Number.isFinite(remBase) && remBase > 0 ? remBase : undefined
+}
+
+function formatLength(px: number, remBase: number | undefined): string {
+  if (!Number.isFinite(px)) return remBase !== undefined ? '0rem' : '0px'
+  if (remBase !== undefined) {
+    const value = twRound(px / Math.max(1, remBase), 4)
+    return `${Object.is(value, -0) ? 0 : value}rem`
+  }
+  return `${round(px)}px`
+}
+
+function twSpacing(prefix: string, px: number, remBase?: number): string {
+  if (!Number.isFinite(px)) return `${prefix}-[${remBase !== undefined ? '0rem' : '0px'}]`
+  if (remBase !== undefined) {
+    if (px === 0) return `${prefix}-0`
+    return `${prefix}-[${formatLength(px, remBase)}]`
+  }
   const abs = Math.abs(px)
   const scale = SPACING_SCALE.get(abs)
   if (px < 0) {
@@ -90,7 +107,7 @@ function twSpacing(prefix: string, px: number): string {
   return `${prefix}-[${round(abs)}px]`
 }
 
-function twRadius(radii: readonly number[], width: number, height: number): string | null {
+function twRadius(radii: readonly number[], width: number, height: number, remBase?: number): string | null {
   const raw = [radii[0] ?? 0, radii[1] ?? radii[0] ?? 0, radii[2] ?? radii[0] ?? 0, radii[3] ?? radii[0] ?? 0]
   if (raw.every(value => !(value > 0))) return null
   // 1e7 is the document's "fully rounded" sentinel. Clamp every corner to the
@@ -108,10 +125,18 @@ function twRadius(radii: readonly number[], width: number, height: number): stri
   const uniform = tl === tr && tr === br && br === bl
   if (uniform) {
     if (limit > 0 && tl >= limit - 1e-6) return 'rounded-full'
+    if (remBase !== undefined) return `rounded-[${formatLength(tl, remBase)}]`
     return twRadiusClass(tl, width, height) ?? null
   }
   if (limit > 0 && [tl, tr, br, bl].every(value => value >= limit - 1e-6)) return 'rounded-full'
   const parts: string[] = []
+  if (remBase !== undefined) {
+    if (tl > 0) parts.push(`rounded-tl-[${formatLength(tl, remBase)}]`)
+    if (tr > 0) parts.push(`rounded-tr-[${formatLength(tr, remBase)}]`)
+    if (br > 0) parts.push(`rounded-br-[${formatLength(br, remBase)}]`)
+    if (bl > 0) parts.push(`rounded-bl-[${formatLength(bl, remBase)}]`)
+    return parts.join(' ')
+  }
   if (tl > 0) parts.push(twCornerClass('tl', tl))
   if (tr > 0) parts.push(twCornerClass('tr', tr))
   if (br > 0) parts.push(twCornerClass('br', br))
@@ -372,19 +397,23 @@ function tailwindFillClasses(node: DesignNode, document?: DesignDocument): strin
   return classes
 }
 
-function tailwindTextClasses(node: DesignNode, document: DesignDocument | undefined, unit: string): string[] {
+function tailwindTextClasses(node: DesignNode, document: DesignDocument | undefined, remBase?: number): string[] {
   const classes: string[] = []
   const ts = node.textStyle
   const fontId = ts?.fontId ?? 'default'
   const family = document?.fonts?.[fontId]?.family
   const familyToken = family ? twFontFamilyToken(family) : undefined
   if (familyToken) classes.push(`font-[family-name:${familyToken}]`)
-  classes.push(twFontSizeClass(node.fontSize, unit))
+  classes.push(remBase !== undefined ? `text-[${formatLength(node.fontSize, remBase)}]` : twFontSizeClass(node.fontSize, 'px'))
   if (ts?.weight !== undefined) classes.push(twFontWeightClass(ts.weight))
   if (ts?.italic) classes.push('italic')
-  const leading = twLineHeightClass(ts?.lineHeight ?? 0, ts?.lineHeightPixels, unit)
+  const leading = remBase !== undefined
+    ? (ts?.lineHeightPixels !== undefined && ts.lineHeightPixels > 0
+        ? `leading-[${formatLength(ts.lineHeightPixels, remBase)}]`
+        : twLineHeightClass(ts?.lineHeight ?? 0, undefined, 'px'))
+    : twLineHeightClass(ts?.lineHeight ?? 0, ts?.lineHeightPixels, 'px')
   if (leading) classes.push(leading)
-  if (ts?.letterSpacing) classes.push(`tracking-[${round(ts.letterSpacing)}${unit === 'px' ? 'px' : unit}]`)
+  if (ts?.letterSpacing) classes.push(`tracking-[${formatLength(ts.letterSpacing, remBase)}]`)
   if (ts?.align === 'center') classes.push('text-center')
   else if (ts?.align === 'end') classes.push('text-right')
   else if (ts?.align === 'justify') classes.push('text-justify')
@@ -401,34 +430,34 @@ function tailwindTextClasses(node: DesignNode, document: DesignDocument | undefi
   return classes
 }
 
-function formatTailwindGridTrack(track: NonNullable<AutoLayout['gridColumns']>[number]): string {
+function formatTailwindGridTrack(track: NonNullable<AutoLayout['gridColumns']>[number], remBase?: number): string {
   if (track.min !== undefined || track.max !== undefined) {
     if (track.mode === 'flex') {
-      const min = track.min === undefined ? '0px' : `${round(track.min)}px`
-      const max = track.max === undefined ? `${round(track.value)}fr` : `${round(track.max)}px`
+      const min = track.min === undefined ? formatLength(0, remBase) : formatLength(track.min, remBase)
+      const max = track.max === undefined ? `${round(track.value)}fr` : formatLength(track.max, remBase)
       return `minmax(${min},${max})`
     }
     if (track.mode === 'hug') {
-      const min = track.min === undefined ? 'auto' : `${round(track.min)}px`
-      const max = track.max === undefined ? 'auto' : `${round(track.max)}px`
+      const min = track.min === undefined ? 'auto' : formatLength(track.min, remBase)
+      const max = track.max === undefined ? 'auto' : formatLength(track.max, remBase)
       return `minmax(${min},${max})`
     }
-    return `minmax(${round(track.min ?? track.value)}px,${round(track.max ?? track.value)}px)`
+    return `minmax(${formatLength(track.min ?? track.value, remBase)},${formatLength(track.max ?? track.value, remBase)})`
   }
-  return track.mode === 'hug' ? 'auto' : track.mode === 'flex' ? `${round(track.value)}fr` : `${round(track.value)}px`
+  return track.mode === 'hug' ? 'auto' : track.mode === 'flex' ? `${round(track.value)}fr` : formatLength(track.value, remBase)
 }
 
-function tailwindGapClasses(layout: AutoLayout, node: DesignNode): string[] {
+function tailwindGapClasses(layout: AutoLayout, _node: DesignNode, remBase?: number): string[] {
   const classes: string[] = []
   const gap = layout.gap ?? 0
   const lineGap = layout.lineGap ?? 0
   if (layout.mode === 'grid') {
     const cols = layout.gridColumns?.length
-      ? `grid-cols-[${layout.gridColumns.map(formatTailwindGridTrack).join('_')}]`
+      ? `grid-cols-[${layout.gridColumns.map(track => formatTailwindGridTrack(track, remBase)).join('_')}]`
       : `grid-cols-${Math.max(1, Math.round(layout.columns || 1))}`
     classes.push(cols)
     if (layout.gridRows?.length) {
-      classes.push(`grid-rows-[${layout.gridRows.map(formatTailwindGridTrack).join('_')}]`)
+      classes.push(`grid-rows-[${layout.gridRows.map(track => formatTailwindGridTrack(track, remBase)).join('_')}]`)
     }
     // Grid tracks have independent column (x = gap) and row (y = lineGap)
     // gaps. A negative authored gap is invalid CSS, so clamp only that axis.
@@ -436,9 +465,9 @@ function tailwindGapClasses(layout: AutoLayout, node: DesignNode): string[] {
     const rowGap = Number.isFinite(lineGap) ? Math.max(0, lineGap) : 0
     if (colGap === 0 && rowGap === 0) return classes
     if (colGap > 0 && rowGap > 0 && colGap === rowGap) {
-      classes.push(twSpacing('gap', colGap))
+      classes.push(twSpacing('gap', colGap, remBase))
     } else {
-      classes.push(twSpacing('gap-x', colGap), twSpacing('gap-y', rowGap))
+      classes.push(twSpacing('gap-x', colGap, remBase), twSpacing('gap-y', rowGap, remBase))
     }
     return classes
   }
@@ -449,44 +478,91 @@ function tailwindGapClasses(layout: AutoLayout, node: DesignNode): string[] {
     // Single-line Flex only exposes its main-axis gap; keep the shorthand so
     // existing non-wrapping output stays stable.
     if (gap < 0) {
-      classes.push(horizontal ? `-space-x-[${round(Math.abs(gap))}px]` : `-space-y-[${round(Math.abs(gap))}px]`)
+      classes.push(horizontal ? `-space-x-[${formatLength(Math.abs(gap), remBase)}]` : `-space-y-[${formatLength(Math.abs(gap), remBase)}]`)
     } else if (mainGap > 0) {
-      classes.push(twSpacing('gap', mainGap))
+      classes.push(twSpacing('gap', mainGap, remBase))
     }
     return classes
   }
   if (gap < 0) {
-    classes.push(horizontal ? `-space-x-[${round(Math.abs(gap))}px]` : `-space-y-[${round(Math.abs(gap))}px]`)
+    classes.push(horizontal ? `-space-x-[${formatLength(Math.abs(gap), remBase)}]` : `-space-y-[${formatLength(Math.abs(gap), remBase)}]`)
   }
   if (mainGap === 0 && crossGap === 0 && !(lineGap < 0)) return classes
   if (mainGap > 0 && crossGap > 0 && mainGap === crossGap) {
-    classes.push(twSpacing('gap', mainGap))
+    classes.push(twSpacing('gap', mainGap, remBase))
     return classes
   }
-  if (!(gap < 0)) classes.push(twSpacing(horizontal ? 'gap-x' : 'gap-y', mainGap))
+  if (!(gap < 0)) classes.push(twSpacing(horizontal ? 'gap-x' : 'gap-y', mainGap, remBase))
   if (lineGap < 0) {
-    classes.push(horizontal ? `-space-y-[${round(Math.abs(lineGap))}px]` : `-space-x-[${round(Math.abs(lineGap))}px]`)
+    classes.push(horizontal ? `-space-y-[${formatLength(Math.abs(lineGap), remBase)}]` : `-space-x-[${formatLength(Math.abs(lineGap), remBase)}]`)
   } else {
-    classes.push(twSpacing(horizontal ? 'gap-y' : 'gap-x', crossGap))
+    classes.push(twSpacing(horizontal ? 'gap-y' : 'gap-x', crossGap, remBase))
   }
   return classes
 }
 
-function tailwindShadowClasses(effects: readonly Effect[], text = false): string[] {
+function tailwindShadowClasses(effects: readonly Effect[], text = false, remBase?: number): string[] {
   const shadowParts: string[] = []
   for (const fx of effects) {
     if (fx.kind !== 'shadow' && fx.kind !== 'inner-shadow') continue
+    if (!(fx.opacity > 0)) continue
+    const parsedColor = twParseColor(fx.color || '#000000')
+    if (parsedColor && !(parsedColor.a * fx.opacity > 0)) continue
     const color = twFormatCssColor(fx.color || '#000000', fx.opacity).replace(/\s+/g, '_')
     if (text) {
       if (fx.kind === 'inner-shadow') continue
-      shadowParts.push(`${round(fx.x)}px_${round(fx.y)}px_${round(fx.radius)}px_${color}`)
+      shadowParts.push(`${formatLength(fx.x, remBase)}_${formatLength(fx.y, remBase)}_${formatLength(fx.radius, remBase)}_${color}`)
     } else {
       const inset = fx.kind === 'inner-shadow' ? 'inset_' : ''
-      shadowParts.push(`${inset}${round(fx.x)}px_${round(fx.y)}px_${round(fx.radius)}px_${round(fx.spread)}px_${color}`)
+      shadowParts.push(`${inset}${formatLength(fx.x, remBase)}_${formatLength(fx.y, remBase)}_${formatLength(fx.radius, remBase)}_${formatLength(fx.spread, remBase)}_${color}`)
     }
   }
   if (!shadowParts.length) return []
   return [text ? `[text-shadow:${shadowParts.join(',')}]` : `shadow-[${shadowParts.join(',')}]`]
+}
+
+function sketchFadeMaskClass(fade: NonNullable<DesignNode['sketchFade']>, width: number, height: number): string {
+  const orderedStops = [...fade.stops].sort((a, b) => a.position - b.position)
+  const w = Number.isFinite(width) && width > 0 ? width : 1
+  const h = Number.isFinite(height) && height > 0 ? height : 1
+  const x0 = fade.from[0] * w
+  const y0 = fade.from[1] * h
+  const dxPx = (fade.to[0] - fade.from[0]) * w
+  const dyPx = (fade.to[1] - fade.from[1]) * h
+  if (fade.radial) {
+    const stops = orderedStops
+      .map(stop => `rgba(0,0,0,${round(Math.max(0, Math.min(1, stop.alpha)))})_${round(stop.position * 100)}%`)
+      .join(',')
+    const cxPct = round(fade.from[0] * 100)
+    const cyPct = round(fade.from[1] * 100)
+    const ratio = Number.isFinite(fade.ellipse) && fade.ellipse > 0 ? fade.ellipse : 1
+    const rxPx = Math.hypot(dxPx, -dyPx * ratio)
+    const ryPx = Math.hypot(dyPx, dxPx * ratio)
+    if (rxPx > 1e-6 && ryPx > 1e-6) {
+      const rxPct = round((rxPx / w) * 100)
+      const ryPct = round((ryPx / h) * 100)
+      return `[mask-image:radial-gradient(ellipse_${rxPct}%_${ryPct}%_at_${cxPct}%_${cyPct}%,${stops})]`
+    }
+    return `[mask-image:radial-gradient(circle_at_${cxPct}%_${cyPct}%,${stops})]`
+  }
+  const len = Math.hypot(dxPx, dyPx)
+  const rawAngle = len > 1e-9 ? (Math.atan2(dxPx, dyPx === 0 ? 0 : -dyPx) * 180) / Math.PI : 180
+  const angle = twRound(((rawAngle % 360) + 360) % 360, 2)
+  let startT = 0
+  let spanT = 1
+  if (len > 1e-9) {
+    const ux = dxPx / len
+    const uy = dyPx / len
+    const cssLength = Math.abs(w * ux) + Math.abs(h * uy)
+    if (cssLength > 1e-9) {
+      startT = ((x0 - w / 2) * ux + (y0 - h / 2) * uy) / cssLength + 0.5
+      spanT = len / cssLength
+    }
+  }
+  const stops = orderedStops
+    .map(stop => `rgba(0,0,0,${round(Math.max(0, Math.min(1, stop.alpha)))})_${round((startT + stop.position * spanT) * 100)}%`)
+    .join(',')
+  return `[mask-image:linear-gradient(${angle}deg,${stops})]`
 }
 
 function twTextSliceHtml(
@@ -495,7 +571,7 @@ function twTextSliceHtml(
   sliceStart: number,
   sliceEnd: number,
   document?: DesignDocument,
-  unit = 'px',
+  remBase?: number,
 ): string {
   const segment = text.slice(sliceStart, sliceEnd)
   if (!runs?.length) return escapeHtml(segment)
@@ -515,14 +591,16 @@ function twTextSliceHtml(
     const run = Object.assign({}, ...valid.filter(item => item.start <= start && item.end >= end)) as Partial<TextRun>
     const classes: string[] = []
     if (run.color) classes.push(twColorUtility('text', run.color, 1))
-    if (run.fontSize !== undefined) classes.push(twFontSizeClass(run.fontSize, unit))
+    if (run.fontSize !== undefined) {
+      classes.push(remBase !== undefined ? `text-[${formatLength(run.fontSize, remBase)}]` : twFontSizeClass(run.fontSize, 'px'))
+    }
     if (run.weight !== undefined) classes.push(twFontWeightClass(run.weight))
     if (run.italic) classes.push('italic')
     if (run.underline) classes.push('underline')
     if (run.strikethrough) classes.push('line-through')
-    if (run.letterSpacing !== undefined && run.letterSpacing !== 0) classes.push(`tracking-[${round(run.letterSpacing)}px]`)
+    if (run.letterSpacing !== undefined && run.letterSpacing !== 0) classes.push(`tracking-[${formatLength(run.letterSpacing, remBase)}]`)
     if (run.lineHeight !== undefined) classes.push(`leading-[${twRound(run.lineHeight, 3)}]`)
-    if (run.baselineOffset !== undefined && run.baselineOffset !== 0) classes.push(`align-[${round(run.baselineOffset)}px]`)
+    if (run.baselineOffset !== undefined && run.baselineOffset !== 0) classes.push(`align-[${formatLength(run.baselineOffset, remBase)}]`)
     if (run.fontId) {
       const family = document?.fonts?.[run.fontId]?.family
       const familyToken = family ? twFontFamilyToken(family) : undefined
@@ -542,18 +620,18 @@ function twTextSliceHtml(
   }).join('')
 }
 
-function twTextRunHtml(node: DesignNode, document?: DesignDocument, unit = 'px'): string {
-  return twTextSliceHtml(node.text, node.textRuns, 0, node.text.length, document, unit)
+function twTextRunHtml(node: DesignNode, document?: DesignDocument, remBase?: number): string {
+  return twTextSliceHtml(node.text, node.textRuns, 0, node.text.length, document, remBase)
 }
 
-function twTextListItemsHtml(node: DesignNode, document?: DesignDocument, unit = 'px'): string {
+function twTextListItemsHtml(node: DesignNode, document?: DesignDocument, remBase?: number): string {
   const text = node.text
   const items: string[] = []
   let start = 0
   while (start <= text.length) {
     const nextBreak = text.indexOf('\n', start)
     const end = nextBreak < 0 ? text.length : nextBreak
-    items.push(`<li>${twTextSliceHtml(text, node.textRuns, start, end, document, unit)}</li>`)
+    items.push(`<li>${twTextSliceHtml(text, node.textRuns, start, end, document, remBase)}</li>`)
     if (nextBreak < 0) break
     start = nextBreak + 1
   }
@@ -565,10 +643,11 @@ export function tailwindClassesForNode(
   positioned: boolean,
   parentMode: TailwindParentMode = null,
   document?: DesignDocument,
-  options?: { renderedAsVector?: boolean },
+  options?: { renderedAsVector?: boolean; remBase?: number },
 ): string {
   const classes: string[] = []
   const layout = node.layout
+  const remBase = normalizeRemBase(options?.remBase)
   const renderedAsVector = options?.renderedAsVector
     ?? (isVectorLikeNode(node) && (Boolean(node.booleanOperation) || node.children.length === 0))
   const viewport = renderedAsVector ? vectorViewport(node) : undefined
@@ -583,8 +662,8 @@ export function tailwindClassesForNode(
     classes.push('absolute')
     const tx = (node.transform[4] ?? 0) + (viewport?.viewX ?? 0)
     const ty = (node.transform[5] ?? 0) + (viewport?.viewY ?? 0)
-    if (tx !== 0) classes.push(`left-[${round(tx)}px]`)
-    if (ty !== 0) classes.push(`top-[${round(ty)}px]`)
+    if (tx !== 0) classes.push(`left-[${formatLength(tx, remBase)}]`)
+    if (ty !== 0) classes.push(`top-[${formatLength(ty, remBase)}]`)
   } else if (needsFlowContainingBlock) {
     classes.push('relative')
   }
@@ -604,7 +683,7 @@ export function tailwindClassesForNode(
   else if (widthToken.syntax) {
     classes.push(twColorUtility('w', widthToken.syntax, 1).replace(/^w-\[color:/, 'w-[length:'))
     if (widthToken.dark) classes.push(`dark:${twColorUtility('w', widthToken.dark, 1).replace(/^w-\[color:/, 'w-[length:')}`)
-  } else if (nodeWidth > 0) classes.push(`w-[${round(nodeWidth)}px]`)
+  } else if (nodeWidth > 0) classes.push(`w-[${formatLength(nodeWidth, remBase)}]`)
 
   if (sizing?.height === 'fill') {
     classes.push('h-full')
@@ -613,13 +692,13 @@ export function tailwindClassesForNode(
   else if (sizing?.height === 'relative' && sizing.heightRatio) classes.push(`h-[${round(sizing.heightRatio * 100)}%]`)
   else if (heightToken.syntax) {
     classes.push(twColorUtility('h', heightToken.syntax, 1).replace(/^h-\[color:/, 'h-[length:'))
-  } else if (nodeHeight > 0 && node.kind !== 'text') classes.push(`h-[${round(nodeHeight)}px]`)
+  } else if (nodeHeight > 0 && node.kind !== 'text') classes.push(`h-[${formatLength(nodeHeight, remBase)}]`)
 
   if (sizing) {
-    if (sizing.minWidth > 0.01) classes.push(twSpacing('min-w', sizing.minWidth))
-    if (sizing.maxWidth > 0 && sizing.maxWidth < 1e6) classes.push(twSpacing('max-w', sizing.maxWidth))
-    if (sizing.minHeight > 0.01) classes.push(twSpacing('min-h', sizing.minHeight))
-    if (sizing.maxHeight > 0 && sizing.maxHeight < 1e6) classes.push(twSpacing('max-h', sizing.maxHeight))
+    if (sizing.minWidth > 0.01) classes.push(twSpacing('min-w', sizing.minWidth, remBase))
+    if (sizing.maxWidth > 0 && sizing.maxWidth < 1e6) classes.push(twSpacing('max-w', sizing.maxWidth, remBase))
+    if (sizing.minHeight > 0.01) classes.push(twSpacing('min-h', sizing.minHeight, remBase))
+    if (sizing.maxHeight > 0 && sizing.maxHeight < 1e6) classes.push(twSpacing('max-h', sizing.maxHeight, remBase))
     const alignSelf = twAlignSelf(sizing.alignSelf)
     if (alignSelf) classes.push(alignSelf)
     const justifySelf = twAlignSelf(sizing.justifySelf)
@@ -636,27 +715,27 @@ export function tailwindClassesForNode(
   if (layout && layout.mode !== 'none') {
     if (layout.mode === 'grid') {
       classes.push('grid')
-      classes.push(...tailwindGapClasses(layout, node))
+      classes.push(...tailwindGapClasses(layout, node, remBase))
     } else {
       classes.push('flex')
       if (layout.mode === 'vertical') classes.push(layout.reverseFlow ? 'flex-col-reverse' : 'flex-col')
       else classes.push(layout.reverseFlow ? 'flex-row-reverse' : 'flex-row')
-      classes.push(...tailwindGapClasses(layout, node))
+      classes.push(...tailwindGapClasses(layout, node, remBase))
       if (layout.wrap) classes.push('flex-wrap')
       const alignContent = twAlignContent(layout)
       if (alignContent) classes.push(alignContent)
     }
     const [pt = 0, pr = 0, pb = 0, pl = 0] = layout.padding ?? [0, 0, 0, 0]
     if (pt === pr && pr === pb && pb === pl) {
-      if (pt > 0) classes.push(twSpacing('p', pt))
+      if (pt > 0) classes.push(twSpacing('p', pt, remBase))
     } else if (pt === pb && pl === pr) {
-      if (pt > 0) classes.push(twSpacing('py', pt))
-      if (pl > 0) classes.push(twSpacing('px', pl))
+      if (pt > 0) classes.push(twSpacing('py', pt, remBase))
+      if (pl > 0) classes.push(twSpacing('px', pl, remBase))
     } else {
-      if (pt > 0) classes.push(twSpacing('pt', pt))
-      if (pr > 0) classes.push(twSpacing('pr', pr))
-      if (pb > 0) classes.push(twSpacing('pb', pb))
-      if (pl > 0) classes.push(twSpacing('pl', pl))
+      if (pt > 0) classes.push(twSpacing('pt', pt, remBase))
+      if (pr > 0) classes.push(twSpacing('pr', pr, remBase))
+      if (pb > 0) classes.push(twSpacing('pb', pb, remBase))
+      if (pl > 0) classes.push(twSpacing('pl', pl, remBase))
     }
     const items = twAlignItems(layout.align)
     if (items) classes.push(items)
@@ -672,7 +751,7 @@ export function tailwindClassesForNode(
   if (!renderedAsVector) {
     if (node.kind === 'text') {
       classes.push(...tailwindFillClasses(node, document))
-      classes.push(...tailwindTextClasses(node, document, 'px'))
+      classes.push(...tailwindTextClasses(node, document, remBase))
     } else {
       classes.push(...tailwindFillClasses(node, document))
     }
@@ -691,17 +770,17 @@ export function tailwindClassesForNode(
     if (visibleStroke) {
       const weights = node.strokeWeights ?? visibleStroke.sideWeights
       const sideWeights = weights && weights.some(value => value > 0) ? weights : undefined
-      const strokeToken = node.strokes[0] === visibleStroke
-        ? twBoundVariable(document, node, 'strokes.0.paint.color')
+      const strokeIndex = node.strokes.indexOf(visibleStroke)
+      const strokeToken = strokeIndex >= 0
+        ? twBoundVariable(document, node, `strokes.${strokeIndex}.paint.color`)
         : {}
       const strokeColorClass = () => {
-        if (strokeToken.syntax) {
-          const tokenClass = twColorUtility('border', strokeToken.syntax, visibleStroke.paint.opacity)
-          return [tokenClass, ...(strokeToken.dark
-            ? [`dark:${twColorUtility('border', strokeToken.dark, visibleStroke.paint.opacity)}`]
-            : [])]
-        }
-        return [twColorUtility('border', visibleStroke.paint.color, visibleStroke.paint.opacity)]
+        const base = strokeToken.syntax
+          ? twColorUtility('border', strokeToken.syntax, visibleStroke.paint.opacity)
+          : twColorUtility('border', visibleStroke.paint.color, visibleStroke.paint.opacity)
+        return strokeToken.dark
+          ? [base, `dark:${twColorUtility('border', strokeToken.dark, visibleStroke.paint.opacity)}`]
+          : [base]
       }
       if (node.kind === 'text') {
         const width = sideWeights ? Math.max(...sideWeights) : visibleStroke.width
@@ -715,16 +794,21 @@ export function tailwindClassesForNode(
         const colorCss = strokeToken.syntax
           ? tokenColor(strokeToken.syntax)
           : twFormatCssColor(visibleStroke.paint.color, visibleStroke.paint.opacity).replace(/\s+/g, '_')
-        classes.push(`[-webkit-text-stroke:${round(width)}px_${colorCss}]`)
-        if (strokeToken.dark && strokeToken.syntax) {
-          classes.push(`dark:[-webkit-text-stroke:${round(width)}px_${tokenColor(strokeToken.dark)}]`)
+        classes.push(`[-webkit-text-stroke:${formatLength(width, remBase)}_${colorCss}]`)
+        if (strokeToken.dark) {
+          const darkCss = /^var\(/i.test(strokeToken.dark.trim())
+            ? tokenColor(strokeToken.dark)
+            : twFormatCssColor(strokeToken.dark, visibleStroke.paint.opacity).replace(/\s+/g, '_')
+          classes.push(`dark:[-webkit-text-stroke:${formatLength(width, remBase)}_${darkCss}]`)
         }
       } else {
         if (sideWeights) {
           const sides = ['t', 'r', 'b', 'l'] as const
           sideWeights.forEach((width, index) => {
-            if (width > 0) classes.push(`border-${sides[index]}-[${round(width)}px]`)
+            if (width > 0) classes.push(`border-${sides[index]}-[${formatLength(width, remBase)}]`)
           })
+        } else if (remBase !== undefined) {
+          classes.push(`border-[${formatLength(visibleStroke.width, remBase)}]`)
         } else {
           classes.push(visibleStroke.width === 1 ? 'border' : `border-[${round(visibleStroke.width)}px]`)
         }
@@ -739,7 +823,7 @@ export function tailwindClassesForNode(
   if (node.kind === 'ellipse') {
     classes.push('rounded-full')
   } else {
-    const rClass = twRadius(node.radii, node.width, node.height)
+    const rClass = twRadius(node.radii, node.width, node.height, remBase)
     if (rClass) classes.push(rClass)
   }
 
@@ -751,24 +835,16 @@ export function tailwindClassesForNode(
     classes.push(`mix-blend-${node.blend}`)
   }
   const visibleEffects = node.effects.filter(fx => fx.visible)
-  classes.push(...tailwindShadowClasses(visibleEffects, node.kind === 'text'))
+  classes.push(...tailwindShadowClasses(visibleEffects, node.kind === 'text', remBase))
   for (const fx of visibleEffects) {
     if ((fx.kind === 'blur' || fx.kind === 'gaussian-blur') && fx.radius > 0) {
-      classes.push(`blur-[${round(fx.radius)}px]`)
+      classes.push(`blur-[${formatLength(fx.radius, remBase)}]`)
     } else if ((fx.kind === 'background-blur' || fx.kind === 'glass') && fx.radius > 0) {
-      classes.push(`backdrop-blur-[${round(fx.radius)}px]`)
+      classes.push(`backdrop-blur-[${formatLength(fx.radius, remBase)}]`)
     }
   }
   if (node.sketchFade?.enabled) {
-    const fade = node.sketchFade
-    const stops = fade.stops.map(stop => `rgba(0,0,0,${round(Math.max(0, Math.min(1, stop.alpha)))})_${round(stop.position * 100)}%`).join(',')
-    if (fade.radial) classes.push(`[mask-image:radial-gradient(circle,${stops})]`)
-    else {
-      const dx = fade.to[0] - fade.from[0]
-      const dy = fade.to[1] - fade.from[1]
-      const angle = twRound(((((Math.atan2(dx, -dy) * 180) / Math.PI) % 360) + 360) % 360, 1)
-      classes.push(`[mask-image:linear-gradient(${angle}deg,${stops})]`)
-    }
+    classes.push(sketchFadeMaskClass(node.sketchFade, node.width, node.height))
   }
 
   // Rotation / flip from the 2D affine matrix (including 180deg and mirrors).
@@ -936,6 +1012,7 @@ export function exportDesignTailwindHtml(
   options: TailwindExportOptions = {},
 ): TailwindExportResult {
   const maxNodes = options.maxNodes ?? 500
+  const remBase = normalizeRemBase(options.remBase)
   const needsScope = Boolean(options.region) || Boolean(options.nodeIds?.some(id => doc.nodes[id]?.kind === 'slice'))
   const regionScope = needsScope
     ? resolveCodeExportRegionScope(doc, {
@@ -973,7 +1050,7 @@ export function exportDesignTailwindHtml(
       return Boolean(child && child.visible && !child.mask && child.kind !== 'slice' && (!included || included.has(childId)))
     })
     const renderedAsVector = isVectorLikeNode(node) && renderableChildIds.length === 0
-    const cls = tailwindClassesForNode(node, positioned, positioned ? null : parentMode, doc, { renderedAsVector })
+    const cls = tailwindClassesForNode(node, positioned, positioned ? null : parentMode, doc, { renderedAsVector, remBase })
     classesByNode[node.id] = cls
     const tag = semanticTag(node, isRoot)
     const indent = '  '.repeat(depth)
@@ -986,10 +1063,10 @@ export function exportDesignTailwindHtml(
         const listTag = listKind === 'ordered' ? 'ol' : 'ul'
         const listCls = [cls, listKind === 'ordered' ? 'list-decimal' : 'list-disc', 'list-inside'].filter(Boolean).join(' ')
         classesByNode[node.id] = listCls
-        const items = twTextListItemsHtml(node, doc, 'px')
+        const items = twTextListItemsHtml(node, doc, remBase)
         return `${indent}<${listTag}${labelAttr} class="${escapeHtml(listCls)}">${items}</${listTag}>`
       }
-      const content = twTextRunHtml(node, doc, 'px')
+      const content = twTextRunHtml(node, doc, remBase)
       return `${indent}<${tag}${labelAttr}${classAttr}>${content}</${tag}>`
     }
 
@@ -1013,10 +1090,10 @@ export function exportDesignTailwindHtml(
     : page?.background
   const bgClass = backgroundColor ? ` ${twColorUtility('bg', backgroundColor, 1)}` : ''
   const mainClass = regionScope
-    ? `relative overflow-hidden w-[${round(regionScope.bounds.width)}px] h-[${round(regionScope.bounds.height)}px]${bgClass}`
+    ? `relative overflow-hidden w-[${formatLength(regionScope.bounds.width, remBase)}] h-[${formatLength(regionScope.bounds.height, remBase)}]${bgClass}`
     : `relative min-h-screen${bgClass}`
   const contentLines = regionScope && (regionScope.bounds.x !== 0 || regionScope.bounds.y !== 0)
-    ? [`<div class="absolute left-[${round(-regionScope.bounds.x)}px] top-[${round(-regionScope.bounds.y)}px]">`, ...bodyLines, '</div>']
+    ? [`<div class="absolute left-[${formatLength(-regionScope.bounds.x, remBase)}] top-[${formatLength(-regionScope.bounds.y, remBase)}]">`, ...bodyLines, '</div>']
     : bodyLines
   const snippet = [
     '<!-- Futureox Design approximate handoff Tailwind CSS HTML (Flex/Grid semantic layout) -->',
