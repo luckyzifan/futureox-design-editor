@@ -31,6 +31,8 @@ body[data-ui-mode="figma"] :is(
   .nomi-settings-modal,
   .nomi-model-popover,
   .nomi-ctx-ring-tip,
+  .ai-annotation-queue,
+  .ai-annotation-pin-layer,
   .local-window-popover,
   .sketch-grid-backdrop,
   .gpu-memory-panel,
@@ -77,6 +79,8 @@ body[data-ui-mode="figma"] :is(
   .nomi-settings-modal,
   .nomi-model-popover,
   .nomi-ctx-ring-tip,
+  .ai-annotation-queue,
+  .ai-annotation-pin-layer,
   .local-window-popover,
   .sketch-grid-backdrop,
   .gpu-memory-panel,
@@ -148,6 +152,8 @@ body[data-ui-mode="figma"] :is(
   .nomi-settings-modal,
   .nomi-model-popover,
   .nomi-ctx-ring-tip,
+  .ai-annotation-queue,
+  .ai-annotation-pin-layer,
   .local-window-popover,
   .sketch-grid-backdrop,
   .gpu-memory-panel,
@@ -194,6 +200,8 @@ body[data-ui-mode="figma"] :is(
   .nomi-settings-modal,
   .nomi-model-popover,
   .nomi-ctx-ring-tip,
+  .ai-annotation-queue,
+  .ai-annotation-pin-layer,
   .local-window-popover,
   .sketch-grid-backdrop,
   .gpu-memory-panel,
@@ -2412,7 +2420,9 @@ body[data-ui-mode="figma"] :is(
   .figma-font-popover,
   .canvas-context-menu,
   .menu-select-menu,
-  .app-select-menu
+  .app-select-menu,
+  .ai-annotation-queue,
+  .ai-annotation-pin-layer
 ) {
   --workspace-border: #5a606c;
   --workspace-muted: #2f343d;
@@ -2443,7 +2453,9 @@ body[data-ui-mode="figma"] :is(
   .figma-font-popover,
   .canvas-context-menu,
   .menu-select-menu,
-  .app-select-menu
+  .app-select-menu,
+  .ai-annotation-queue,
+  .ai-annotation-pin-layer
 ),
 :root[data-sketch-appearance="dark"][data-enhanced-contrast="true"] body[data-ui-mode] :is(
   .modal-backdrop,
@@ -2462,7 +2474,9 @@ body[data-ui-mode="figma"] :is(
   .figma-font-popover,
   .canvas-context-menu,
   .menu-select-menu,
-  .app-select-menu
+  .app-select-menu,
+  .ai-annotation-queue,
+  .ai-annotation-pin-layer
 ) {
   --workspace-border: #8b949e;
   --workspace-muted: #d8dee6;

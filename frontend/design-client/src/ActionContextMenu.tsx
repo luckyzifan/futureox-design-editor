@@ -37,21 +37,26 @@ export function ActionContextMenu({ point, label, className, returnFocus, onClos
     first.focus({ preventScroll: true })
   }, [point.x, point.y])
 
+  useLayoutEffect(() => () => {
+    if (restore.current && returnFocus?.isConnected) returnFocus.focus({ preventScroll: true })
+  }, [returnFocus])
+
   useEffect(() => {
     const outside = (event: Event) => {
       if (event.target instanceof Node && !root.current?.contains(event.target)) close.current()
     }
     const dismiss = () => close.current()
     document.addEventListener('pointerdown', outside, true)
+    document.addEventListener('wheel', outside, { capture: true, passive: true })
     window.addEventListener('blur', dismiss)
     window.addEventListener('resize', dismiss)
     return () => {
       document.removeEventListener('pointerdown', outside, true)
+      document.removeEventListener('wheel', outside, true)
       window.removeEventListener('blur', dismiss)
       window.removeEventListener('resize', dismiss)
-      if (restore.current && returnFocus?.isConnected) returnFocus.focus({ preventScroll: true })
     }
-  }, [returnFocus])
+  }, [])
 
   return createPortal(<div ref={root} role="menu" tabIndex={-1} aria-label={label}
     data-ui-mode={uiMode}

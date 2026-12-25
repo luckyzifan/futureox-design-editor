@@ -23,6 +23,90 @@ type EditableMenuState = {
 type TextCommand = 'undo' | 'redo' | 'cut' | 'copy' | 'paste' | 'delete' | 'selectAll'
 const TEXT_INPUT_TYPES = new Set(['text', 'search', 'email', 'url', 'tel', 'password', 'number'])
 
+const editableMenuCloseListeners = new Set<() => void>()
+let activeEditableMenuTarget: EditableTarget | null = null
+
+function notifyEditableMenuClosed() {
+  for (const listener of [...editableMenuCloseListeners]) listener()
+}
+
+function closestEditableContextMenu(node: EventTarget | null): Element | null {
+  const element = node as {
+    closest?: (selector: string) => Element | null
+    parentElement?: { closest?: (selector: string) => Element | null } | null
+  } | null
+  return element?.closest?.('.editable-context-menu') ?? element?.parentElement?.closest?.('.editable-context-menu') ?? null
+}
+
+export function isEditableContextMenuBlur(event: {
+  target: EventTarget | null
+  relatedTarget: EventTarget | null
+}): boolean {
+  if (closestEditableContextMenu(event.relatedTarget)) return true
+  if (activeEditableMenuTarget && event.target &&
+      (event.target === activeEditableMenuTarget || activeEditableMenuTarget.contains(event.target as Node))) {
+    return typeof document !== 'undefined' && !!document.querySelector('.editable-context-menu')
+  }
+  return false
+}
+
+/**
+ * Keep an inline rename field alive while `.editable-context-menu` temporarily
+ * borrows keyboard focus. Cancels cleanly when focus returns to `currentTarget`
+ * (via command execution, Escape, or clicking the input), and invokes
+ * `onAbandon` if the menu closes without returning focus (outside click,
+ * outside wheel, Tab, window blur, or resize).
+ */
+export function deferBlurForEditableContextMenu(
+  event: { target: EventTarget | null; relatedTarget: EventTarget | null; currentTarget: EventTarget | null },
+  onAbandon: () => void,
+): (() => void) | null {
+  if (!isEditableContextMenuBlur(event)) return null
+  const container = event.currentTarget as Element | null
+  const doc = container?.ownerDocument ?? (typeof document === 'undefined' ? null : document)
+  if (!doc) return () => {}
+  let settled = false
+  const cleanup = () => {
+    if (settled) return
+    settled = true
+    doc.removeEventListener('focusin', onFocusIn, true)
+    doc.removeEventListener('pointerdown', onPointerDown, true)
+    editableMenuCloseListeners.delete(onMenuClose)
+  }
+  const settle = (checkFocus: boolean) => {
+    if (settled) return
+    if (container && !container.isConnected) {
+      cleanup()
+      return
+    }
+    if (checkFocus && container && doc.activeElement && container.contains(doc.activeElement)) {
+      cleanup()
+      return
+    }
+    cleanup()
+    onAbandon()
+  }
+  const onFocusIn = (focusEvent: FocusEvent) => {
+    const target = focusEvent.target as Node | null
+    if (!target || closestEditableContextMenu(target)) return
+    if (container?.contains(target)) { cleanup(); return }
+    settle(false)
+  }
+  const onPointerDown = (pointerEvent: PointerEvent) => {
+    const target = pointerEvent.target as Node | null
+    if (closestEditableContextMenu(target)) return
+    if (container?.contains(target)) { cleanup(); return }
+    settle(false)
+  }
+  const onMenuClose = () => {
+    queueMicrotask(() => settle(true))
+  }
+  doc.addEventListener('focusin', onFocusIn, true)
+  doc.addEventListener('pointerdown', onPointerDown, true)
+  editableMenuCloseListeners.add(onMenuClose)
+  return cleanup
+}
+
 function editableTarget(target: EventTarget | null): EditableTarget | null {
   if (!(target instanceof Element)) return null
   if (target.closest('[data-canvas-text-editor]')) return null
@@ -74,7 +158,31 @@ export function EditableContextMenuHost() {
   const { locale } = useInterfacePreferences()
   const [menu, setMenu] = useState<EditableMenuState | null>(null)
   const menuRef = useRef<EditableMenuState | null>(null)
+  const hadMenuRef = useRef(false)
+  const commandPendingRef = useRef(false)
   menuRef.current = menu
+  useEffect(() => {
+    if (menu) {
+      hadMenuRef.current = true
+      activeEditableMenuTarget = menu.target
+      return
+    }
+    if (hadMenuRef.current) {
+      hadMenuRef.current = false
+      if (!commandPendingRef.current) {
+        activeEditableMenuTarget = null
+        notifyEditableMenuClosed()
+      }
+    }
+  }, [menu])
+  useEffect(() => () => {
+    if (hadMenuRef.current || activeEditableMenuTarget === menuRef.current?.target) {
+      hadMenuRef.current = false
+      commandPendingRef.current = false
+      activeEditableMenuTarget = null
+      notifyEditableMenuClosed()
+    }
+  }, [])
   useEffect(() => {
     const onContextMenu = (event: MouseEvent) => {
       if (event.defaultPrevented) return
@@ -103,6 +211,7 @@ export function EditableContextMenuHost() {
         canDelete: hasSelection,
         canSelectAll: commandEnabled('selectAll'),
       }
+      activeEditableMenuTarget = target
       setMenu({
         point: { x: event.clientX, y: event.clientY },
         target,
@@ -119,32 +228,44 @@ export function EditableContextMenuHost() {
   const en = locale === 'en'
   const run = (command: TextCommand) => {
     const state = menu
+    commandPendingRef.current = true
     setMenu(null)
-    if (!state) return
+    if (!state) {
+      commandPendingRef.current = false
+      return
+    }
     const apply = () => {
-      if (!state.target.isConnected) return
-      try { state.target.focus({ preventScroll: true }) } catch { return }
-      if (document.activeElement !== state.target) return
       try {
-        if (state.target instanceof HTMLInputElement || state.target instanceof HTMLTextAreaElement) {
-          if (state.selection && command !== 'undo' && command !== 'redo' && command !== 'selectAll') {
-            if (supportsTextSelectionRange(state.target)) {
-              state.target.setSelectionRange(state.selection.start, state.selection.end)
-            } else {
-              state.target.select()
+        if (!state.target.isConnected) return
+        try { state.target.focus({ preventScroll: true }) } catch { return }
+        if (document.activeElement !== state.target) return
+        try {
+          if (state.target instanceof HTMLInputElement || state.target instanceof HTMLTextAreaElement) {
+            if (state.selection && command !== 'undo' && command !== 'redo' && command !== 'selectAll') {
+              if (supportsTextSelectionRange(state.target)) {
+                state.target.setSelectionRange(state.selection.start, state.selection.end)
+              } else {
+                state.target.select()
+              }
             }
+          } else if (state.range) {
+            const selection = window.getSelection()
+            selection?.removeAllRanges()
+            selection?.addRange(state.range.cloneRange())
           }
-        } else if (state.range) {
-          const selection = window.getSelection()
-          selection?.removeAllRanges()
-          selection?.addRange(state.range.cloneRange())
+        } catch { return }
+        const desktop = desktopBridge()
+        if (desktop?.performTextCommand) {
+          void desktop.performTextCommand(command).catch(error => { recordLocalError('desktop', error) })
+        } else {
+          try { document.execCommand(command) } catch (error) { recordLocalError('desktop', error) }
         }
-      } catch { return }
-      const desktop = desktopBridge()
-      if (desktop?.performTextCommand) {
-        void desktop.performTextCommand(command).catch(error => { recordLocalError('desktop', error) })
-      } else {
-        try { document.execCommand(command) } catch (error) { recordLocalError('desktop', error) }
+      } finally {
+        commandPendingRef.current = false
+        if (menuRef.current === null) {
+          activeEditableMenuTarget = null
+          notifyEditableMenuClosed()
+        }
       }
     }
     queueMicrotask(apply)
