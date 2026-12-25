@@ -68,7 +68,7 @@ describe('Plugin UI features (#2168)', () => {
       main: 'code.js',
       editorType: ['figma'],
       parameters: [
-        { name: 'Title', key: 'title', description: 'Card heading' },
+        { name: 'Title', key: 'title', description: 'Card heading', allowFreeform: true },
         { name: 'Rounded', key: 'rounded', type: 'boolean', optional: true },
       ],
     }

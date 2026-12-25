@@ -1,4 +1,4 @@
-import { submittedPluginParameters, type PluginParameterValue } from './rich-host/parameter-values'
+import { resolveTypedPluginParameters, submittedPluginParameters, type PluginParameterValue } from './rich-host/parameter-values'
 import { AppSelect } from '../AppSelect'
 import { HostFileInput } from '../HostFileInput'
 import { bindLocalPngDrop } from './local-png-drop'
@@ -116,6 +116,7 @@ const copy = {
     parameters: '填写插件参数',
     runWithParams: '使用参数运行',
     requiredParameter: (name: string) => `请填写必填插件参数：${name}`,
+    chooseParameter: (name: string) => `请选择有效的插件参数：${name}`,
     inputPrompt: '插件输入',
     confirm: '确定',
     cancel: '取消',
@@ -264,6 +265,7 @@ const copy = {
     parameters: 'Plugin parameters',
     runWithParams: 'Run with parameters',
     requiredParameter: (name: string) => `Fill in required plugin parameter: ${name}`,
+    chooseParameter: (name: string) => `Choose a valid plugin parameter: ${name}`,
     inputPrompt: 'Plugin input',
     confirm: 'Confirm',
     cancel: 'Cancel',
@@ -589,6 +591,8 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   const discovery = useRef<Promise<Awaited<ReturnType<typeof openPluginParameterDiscovery>> | null> | null>(null)
   const discoveryCleanup = useRef<(() => void) | null>(null)
   const discoverySequence = useRef(0)
+  const submittingParameters = useRef(false)
+  const [parameterBusy, setParameterBusy] = useState(false)
   const parameterDialog = pending?.step === 'parameters' ? pending : null
 
   // Palette file access is always host-owned: the renderer only receives bytes
@@ -736,6 +740,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   }, [desktop, editor, open, parameterDialog, running])
 
   async function lookupParam(key: string, query: string, values: Record<string, PluginParameterValue>) {
+    if (submittingParameters.current) return
     const sequence = ++discoverySequence.current
     const handle = discovery.current
     if (!handle) return
@@ -2620,9 +2625,28 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
             data-testid="plugin-parameters-form"
             onSubmit={event => {
               event.preventDefault()
-              const submission = submittedPluginParameters(pluginParametersForCommand(pending.bundle.manifest, pending.command), paramValues, paramLabels)
+              if (submittingParameters.current) return
+              const definitions = pluginParametersForCommand(pending.bundle.manifest, pending.command)
+              const submission = submittedPluginParameters(definitions, paramValues, paramLabels)
               if (!submission.ok) { setError(text.requiredParameter(submission.missing)); return }
-              void runBundle(pending.bundle, pending.notes, pending.source, pending.command, pending.launch, submission.values)
+              const handle = discovery.current, sequence = ++discoverySequence.current
+              const current = () => sequence === discoverySequence.current && handle === discovery.current
+              submittingParameters.current = true; setParameterBusy(true); setError('')
+              void (async () => {
+                try {
+                  const context = await handle
+                  if (!current()) return
+                  const result = pending.bundle.sketchAdapter ? submission : await resolveTypedPluginParameters(definitions, submission.values, paramLabels, async (key, query, previous) => context ? context.suggest(key, query, previous) : { suggestions: [], error: null }, current)
+                  if (!result || !current()) return
+                  if (!result.ok) {
+                    setParamChoices({ key: result.invalid.key, items: result.choices.suggestions, error: result.choices.error })
+                    setError(text.chooseParameter(result.invalid.name)); return
+                  }
+                  await runBundle(pending.bundle, pending.notes, pending.source, pending.command, pending.launch, result.values)
+                } catch (cause) {
+                  if (current()) setError(cause instanceof Error ? cause.message : String(cause))
+                } finally { submittingParameters.current = false; setParameterBusy(false) }
+              })()
             }}
           >
             <h3>{text.parameters}</h3>
@@ -2635,6 +2659,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
                   <input
                     type="checkbox"
                     data-testid={`plugin-param-${param.key}`}
+                    disabled={parameterBusy}
                     aria-label={param.name}
                     checked={Boolean(paramValues[param.key])}
                     onChange={event => {
@@ -2646,6 +2671,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
                   <input
                     type="text"
                     data-testid={`plugin-param-${param.key}`}
+                    disabled={parameterBusy}
                     aria-label={param.name}
                     value={paramLabels[param.key] ?? String(paramValues[param.key] ?? '')}
                     onFocus={() => void lookupParam(param.key, paramLabels[param.key] ?? String(paramValues[param.key] ?? ''), paramValues)}
@@ -2666,7 +2692,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
                 {paramChoices.items.length > 0 && <ul role="listbox" aria-label={paramChoices.key} className="plugin-local-list">
                   {paramChoices.items.map(({ name, data, icon }, index) => (
                     <li key={index}>
-                      <button type="button" role="option" aria-selected={false} onClick={() => {
+                      <button type="button" role="option" aria-selected={false} disabled={parameterBusy} onClick={() => {
                         ++discoverySequence.current
                         setParamValues(prev => ({ ...prev, [paramChoices.key]: data }))
                         setParamLabels(prev => ({ ...prev, [paramChoices.key]: name }))
@@ -2678,10 +2704,10 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
               </div>
             )}
             <div style={{ display: 'flex', gap: 8 }}>
-              <button type="submit" className="plugin-panel-primary" data-testid="plugin-parameters-submit">
+              <button type="submit" className="plugin-panel-primary" data-testid="plugin-parameters-submit" disabled={parameterBusy}>
                 {text.runWithParams}
               </button>
-              <button type="button" data-testid="plugin-parameters-cancel" onClick={() => setPending(null)}>
+              <button type="button" data-testid="plugin-parameters-cancel" onClick={() => { ++discoverySequence.current; setPending(null) }}>
                 {text.cancel}
               </button>
             </div>
