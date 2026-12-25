@@ -6,7 +6,7 @@ import { ColorInput } from './ColorInput'
 import { NumberField } from './fields'
 import { useInterfacePreferences } from './interface-preference'
 import type { DesignNode, SpatialEffects } from './model'
-import { commitPendingEdits } from './pending-edits'
+import { commitPendingEdits, hasPendingEdits } from './pending-edits'
 
 export type SpatialKind = 'pose' | 'perspective'
 
@@ -97,9 +97,14 @@ export function SpatialEffectRow({ editor, layer, kind, open, onOpen }: {
       panel.style.left = `${Math.max(8, Math.min(box.left - panel.offsetWidth - 8, window.innerWidth - panel.offsetWidth - 8))}px`
       panel.style.top = `${Math.max(8, Math.min(box.top, window.innerHeight - panel.offsetHeight - 8))}px`
     }
+    const ownedMenu = () => {
+      const control = panel.querySelector<HTMLElement>('[role="combobox"][aria-expanded="true"][aria-controls]')
+      const menuId = control?.getAttribute('aria-controls')
+      return menuId ? document.getElementById(menuId) : null
+    }
     const outside = (event: PointerEvent) => {
       const target = event.target
-      if (!(target instanceof Node) || panel.contains(target) || button.contains(target)) return
+      if (!(target instanceof Node) || panel.contains(target) || button.contains(target) || ownedMenu()?.contains(target)) return
       // ColorInput portals its picker to document.body; selecting inside it must
       // keep this settings popover open instead of closing both on pointerdown.
       if ((target as Element | null)?.closest?.('.property-color-popover')) return
@@ -109,7 +114,9 @@ export function SpatialEffectRow({ editor, layer, kind, open, onOpen }: {
     // must work even when the click that opened it left focus outside.
     const escape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return
-      if (document.querySelector('.property-color-popover')) return
+      if (document.querySelector('.property-color-popover') || ownedMenu() || editor.interactionActive) return
+      // A focused numeric draft owns the first Escape, not the settings panel.
+      if (hasPendingEdits(editor) && event.target instanceof Node && panel.contains(event.target)) return
       event.preventDefault(); event.stopPropagation(); close(true)
     }
     position()
