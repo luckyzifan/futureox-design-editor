@@ -1,6 +1,6 @@
 import { cloneValue } from './draft'
 import type { DesignSystem } from './design-system'
-import { stroke, type DesignDocument, type DesignNode } from './model'
+import { defaultTextStyle, stroke, type DesignDocument, type DesignNode } from './model'
 
 export type SharedStyleField = 'fills' | 'strokes' | 'textStyle' | 'effects' | 'layoutGrids'
 export type SharedStyleRecord = DesignSystem['styles'][string]
@@ -103,7 +103,8 @@ export function detachSharedStyleFieldInDraft(target: DesignNode, field: SharedS
     } else if (field === 'textStyle' && style.kind === 'text' && style.value && typeof style.value === 'object') {
       const { fontSize, includeAlignment: _ia, ...rest } = style.value as Record<string, unknown>
       if (typeof fontSize === 'number') target.fontSize = fontSize
-      target.textStyle = { ...target.textStyle, ...(cloneValue(rest) as NonNullable<DesignNode['textStyle']>) }
+      const existingStyle = target.textStyle ? cloneValue(target.textStyle) : defaultTextStyle()
+      target.textStyle = { ...existingStyle, ...(cloneValue(rest) as NonNullable<DesignNode['textStyle']>) }
       if (target.textStyle) materialized.textStyle = cloneValue(target.textStyle)
       if (typeof target.fontSize === 'number') materialized.fontSize = target.fontSize
     } else if (field === 'layoutGrids' && style.kind === 'grid' && Array.isArray(style.value)) {

@@ -40,6 +40,7 @@ import { withFontResource } from './font-management'
 import { importStep, ImportOwner, type ImportRequest } from './import-ownership'
 import { defaultTextStyle, type DesignDocument } from './model'
 import { applyWholeTextStyle } from './text'
+import { unbindNodeProperties } from './node-bindings'
 import { commitPendingEdits } from './pending-edits'
 import { propertyStatusText, usePropertyText, type PropertyStatus } from './property-interface-messages'
 import { resourceLimits } from './resource-budget'
@@ -281,6 +282,12 @@ function applyTransientFontToSelection(
       delete target.styleRefs.textStyle
       if (!Object.keys(target.styleRefs).length) delete target.styleRefs
     }
+    const previousFontId = target.textStyle?.fontId ?? 'default'
+    const previousWeight = target.textStyle?.weight ?? 400
+    const unbindPaths: string[] = []
+    if (previousFontId !== fontId) unbindPaths.push('textStyle.fontId')
+    if (previousWeight !== weight) unbindPaths.push('textStyle.weight')
+    unbindNodeProperties(target, unbindPaths)
     if (!target.textStyle) target.textStyle = defaultTextStyle()
     applyWholeTextStyle(target, { fontId, weight, italic })
   }

@@ -7,6 +7,7 @@ import { defaultSizing, type DesignDocument, type DesignNode } from './model'
 import { readSketchNodeBinding } from './sketch-node-bindings'
 import { SKETCH_SECTION_PADDING } from './sketch-sections'
 import { applyWholeTextStyle } from './text'
+import { unbindNodeProperties } from './node-bindings'
 
 export function executeFitFrameContent(
   editor: Editor,
@@ -53,12 +54,17 @@ export function executeFitFrameContent(
     if (smart?.axis === 1 && smart.anchor === 1) dy = (frame.height - height) / 2
     else if (smart?.axis === 1 && smart.anchor === 2) dy = frame.height - height
     const rootOverride = frame.instance.overrides.$root
+    const fitInstanceAxes: ('width' | 'height')[] = smart && (smart.axis === 0 || smart.axis === 1)
+      ? (smart.axis === 0 && axes.includes('width') ? ['width'] : smart.axis === 1 && axes.includes('height') ? ['height'] : [])
+      : [...axes]
+    const hasBoundAxis = fitInstanceAxes.some(axis => Boolean(frame.bindings?.[axis]))
     if (width === frame.width && height === frame.height && !dx && !dy &&
-        !rootOverride?.width && !rootOverride?.height) return
+        !rootOverride?.width && !rootOverride?.height && !hasBoundAxis) return
     editor.change('调整尺寸以适应内容', draft => {
       const target = draft.nodes[frame.id]
       target.width = width
       target.height = height
+      unbindNodeProperties(target, fitInstanceAxes)
       if (dx || dy) {
         const origin = apply(target.transform, { x: dx, y: dy })
         target.transform = [target.transform[0], target.transform[1], target.transform[2], target.transform[3], origin.x, origin.y]
@@ -75,17 +81,21 @@ export function executeFitFrameContent(
   }
   const sizing = { ...defaultSizing(), ...frame.sizing }
   if (frame.kind === 'text') {
+    const unboundAxes: ('width' | 'height')[] = []
     for (const axis of axes) {
       sizing[axis] = 'hug'
+      unboundAxes.push(axis)
       if (axis === 'width') delete sizing.widthRatio
       else delete sizing.heightRatio
     }
     if (sizing.width === 'hug') {
       sizing.height = 'hug'
       delete sizing.heightRatio
+      if (!unboundAxes.includes('height')) unboundAxes.push('height')
     }
     editor.updateProperties(ids, node => {
       node.sizing = sizing
+      unbindNodeProperties(node, unboundAxes)
       applyWholeTextStyle(node, { wrap: sizing.width !== 'hug' })
     }, '调整尺寸以适应内容')
     return
@@ -97,8 +107,13 @@ export function executeFitFrameContent(
     else delete sizing.heightRatio
   }
   if (stack) {
-    if (axes.every(axis => frame.sizing?.[axis] === 'hug')) return
-    editor.change('调整尺寸以适应内容', draft => { draft.nodes[frame.id].sizing = sizing })
+    const hasBoundAxis = axes.some(axis => Boolean(frame.bindings?.[axis]))
+    if (axes.every(axis => frame.sizing?.[axis] === 'hug') && !hasBoundAxis) return
+    editor.change('调整尺寸以适应内容', draft => {
+      const target = draft.nodes[frame.id]
+      target.sizing = sizing
+      unbindNodeProperties(target, axes)
+    })
     return
   }
   const children = frame.children.filter(id => before.nodes[id].visible)
@@ -119,5 +134,6 @@ export function executeFitFrameContent(
   })
   editor.change('调整尺寸以适应内容', draft => {
     for (const [id, patch] of Object.entries(patches)) Object.assign(draft.nodes[id], patch)
+    unbindNodeProperties(draft.nodes[frame.id], axes)
   })
 }

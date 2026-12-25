@@ -44,6 +44,7 @@ import { beginSharedStyleEdit, beginTextRunsEdit, detachEditedTextRuns, detachEd
 import { parseEmbeddedFontVariations } from './font-fvar'
 import { editSketchTypography, type SketchTypographyCommand } from './sketch-typography'
 import { validOpenTypeFeature } from './opentype-features'
+import { unbindTextStylePatch } from './node-bindings'
 
 /** Comma-separated draft -> string[]; empty items drop at save time only. */
 export function parseCommaList(text: string) {
@@ -155,9 +156,12 @@ export function TextStylePanel({
   const activeTextRange = useActiveTextEditRange(editor, node.kind === 'text' ? node.id : undefined)
   const applyStyle = (target: DesignNode, patch: Partial<TextStyle>, draft?: DesignDocument) => {
     if (activeTextRange && target.kind === 'text') {
+      const whole = target.text.length === 0 || (activeTextRange[0] <= 0 && activeTextRange[1] >= target.text.length)
+      if (whole) unbindTextStylePatch(target, patch)
       const fonts = applyTextStyleToRange(target, activeTextRange[0], activeTextRange[1], patch, draft ? sourceFonts(draft, target) : undefined)
       if (draft && fonts) storeRemappedSourceFonts(draft, target.id, fonts)
     } else {
+      unbindTextStylePatch(target, patch)
       applyWholeTextStyle(target, patch)
     }
   }
@@ -769,6 +773,11 @@ export function TextStylePanel({
           <FontFaceOptions fonts={doc.fonts} />
         </SketchSelect>
       </div>
+      {uiMode === 'figma' && Boolean(node.bindings?.['textStyle.fontId']) && (
+        <PropertyVariableSlot editor={editor} nodeId={node.id} path="textStyle.fontId" kinds={['string']} preserveField
+          applyLabel="应用字体变量" boundPrefix={{ zh: '字体变量', en: 'Font variable' }} unbindLabel="解除字体变量"
+          searchLabel="搜索字体变量" filterLabel="字体变量集合" listLabel="字体变量" emptyLabel="没有匹配的文字变量" />
+      )}
       {unmatchedFonts.length > 0 && <p role="status" aria-label={tr("原字体匹配状态")}>{tr("原字体未匹配：")}{unmatchedFonts.join('、')}{tr("。当前使用回退字体，可选择本机字体或导入字体替换。")}</p>}
       {fontSizeField ? (
         <div className="field-grid figma-type-weight-size">
@@ -782,6 +791,11 @@ export function TextStylePanel({
             hostFont={resolvedHostFont}
             onSelectResolved={applyResolvedFont}
           />
+          {uiMode === 'figma' && Boolean(node.bindings?.['textStyle.weight']) && (
+            <PropertyVariableSlot editor={editor} nodeId={node.id} path="textStyle.weight" kinds={['number']} preserveField
+              applyLabel="应用字重变量" boundPrefix={{ zh: '字重变量', en: 'Font weight variable' }} unbindLabel="解除字重变量"
+              searchLabel="搜索字重变量" filterLabel="字重变量集合" listLabel="字重变量" emptyLabel="没有匹配的数值变量" />
+          )}
           {fontSizeField}
         </div>
       ) : (

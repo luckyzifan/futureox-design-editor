@@ -4,6 +4,7 @@ import { defaultTextStyle, TEXT_BASELINE_OFFSET_LIMIT, TEXT_BASELINE_OFFSET_SCHE
 import { applyWholeTextStyle, styleTextRange } from './text'
 import { remapSourceFontRuns, sourceFonts, storeRemappedSourceFonts } from './font-matching'
 import { OPENTYPE_GROUPS, openTypeFeatureState } from './typography-advanced'
+import { unbindNodeProperties } from './node-bindings'
 
 export const sketchTypographyCommands = [
   'text-change-typeface', 'text-list-options', 'text-kern-default', 'text-kern-none',
@@ -189,6 +190,7 @@ export function editSketchTypography(node: DesignNode, doc: DesignDocument,
   }
   if (command === 'text-kern-default') {
     if (isWholeRange(node, range)) {
+      unbindNodeProperties(node, ['textStyle.letterSpacing'])
       applyWholeTextStyle(node, { letterSpacing: 0 })
       for (const run of node.textRuns ?? []) delete run.letterSpacing
     } else {

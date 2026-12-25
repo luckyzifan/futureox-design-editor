@@ -5,6 +5,7 @@ import type { CurveCommand, DesignDocument, DesignNode, Matrix, Network, Point, 
 import { interactivePath } from './selection-hierarchy'
 import { resizedNode } from './selection-properties'
 import { nearestPixel, stablePixelEdge as stableEdge } from './commands/affine'
+import { unbindNodeProperties } from './node-bindings'
 
 function snap(value: number) {
   return Number.isFinite(value) ? nearestPixel(value) : value
@@ -95,6 +96,7 @@ function applyPixelTransform(editor: Editor, label: string,
     }
   }
   const patches = new Map<string, Partial<DesignNode>>()
+  const unbindAxes = new Map<string, ('width' | 'height')[]>()
   let controlledByLayout = false
   for (const id of editor.topSelection()) {
     if (!interactivePath(doc, page, id, false, parents).length) continue
@@ -120,9 +122,14 @@ function applyPixelTransform(editor: Editor, label: string,
     })
     const base = axes.length ? resizedNode(layer, transform, axes, true) : { transform }
     patches.set(id, extra ? { ...base, ...extra } : base)
+    if (axes.length && layer.kind !== 'group') unbindAxes.set(id, [...axes])
   }
   if (patches.size)
-    editor.update([...patches.keys()], layer => Object.assign(layer, patches.get(layer.id)), label)
+    editor.update([...patches.keys()], layer => {
+      Object.assign(layer, patches.get(layer.id))
+      const axes = unbindAxes.get(layer.id)
+      if (axes?.length) unbindNodeProperties(layer, axes)
+    }, label)
   else if (controlledByLayout)
     editor.notify('层叠布局控制所选图层的位置，无法单独对齐到像素')
 }
