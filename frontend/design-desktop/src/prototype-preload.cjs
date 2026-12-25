@@ -57,7 +57,7 @@ if (displayDitherArguments.length > 1 || (displayDitherArguments.length === 1 &&
   throw new TypeError('--desktop-display-dither must occur at most once without a value')
 const displayDither = displayDitherArguments.length === 1
 const rustKernelFlagPrefix = '--desktop-rust-kernel-flag='
-const rustKernelFlagNames = ['FUTUREOX_CUDA_PREVIEW', 'FUTUREOX_LINE_BASIS_STRICT', 'FUTUREOX_PARALLEL_TILE_GEOMETRY']
+const rustKernelFlagNames = ['FUTUREOX_CUDA_PREVIEW', 'FUTUREOX_LINE_BASIS_STRICT']
 if (process.argv.includes('--desktop-rust-kernel-flag'))
   throw new TypeError('--desktop-rust-kernel-flag must use the canonical value form')
 const rustKernelFlagArguments = process.argv.filter(value => value.startsWith(rustKernelFlagPrefix))

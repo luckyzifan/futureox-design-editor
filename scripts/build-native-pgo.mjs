@@ -142,16 +142,118 @@ async function nativeInputs(repo) {
 
 // Fixed, synthetic documents only. No recent files, local workspace, plugins
 // or user-selected training commands enter the native child processes.
-function workload() {
+// Exercises vector rasterization, wrapped text shaping, gradients, shadows,
+// Gaussian blur, auto-layout frames, and component instances so PGO counters
+// cover production canvas hot paths.
+export function workload() {
   const nodes = {}
-  for (let i = 0; i < 144; i++) {
+  const pageChildren = []
+  for (let i = 0; i < 120; i++) {
     const id = uuid(10 + i)
-    nodes[id] = { id, kind: i % 3 === 0 ? 'ellipse' : 'rectangle', width: 27, height: 21,
+    pageChildren.push(id)
+    const isGradient = i % 7 === 0
+    const isEffect = i % 11 === 0
+    const node = {
+      id,
+      kind: i % 3 === 0 ? 'ellipse' : 'rectangle',
+      width: 27,
+      height: 21,
+      cornerRadius: i % 4 === 0 ? 5 : 0,
       transform: [1, 0, 0, 1, (i % 12) * 25 + 0.25, Math.floor(i / 12) * 19 + 0.125],
-      opacity: i % 5 ? 1 : 0.625, fills: [{ kind: 'solid', color: i % 2 ? '#456389' : '#ab5233' }] }
+      opacity: i % 5 ? 1 : 0.625,
+      fills: [
+        isGradient
+          ? {
+              kind: 'linear',
+              stops: [
+                { offset: 0, color: '#3b82f6' },
+                { offset: 1, color: '#9333ea' },
+              ],
+            }
+          : { kind: 'solid', color: i % 2 ? '#456389' : '#ab5233' },
+      ],
+    }
+    if (isEffect) {
+      node.effects = [
+        i % 22 === 0
+          ? { kind: 'blur', radius: 6, visible: true }
+          : { kind: 'shadow', x: 0, y: 3, radius: 8, color: '#000000', opacity: 0.35, visible: true },
+      ]
+    }
+    nodes[id] = node
   }
+  // Multi-line wrapped text nodes exercising HarfRust shaping, wrapping, and cache keys.
+  for (let t = 0; t < 6; t++) {
+    const id = uuid(200 + t)
+    pageChildren.push(id)
+    nodes[id] = {
+      id,
+      kind: 'text',
+      width: 140,
+      height: 44,
+      transform: [1, 0, 0, 1, 8 + (t % 2) * 150, 16 + Math.floor(t / 2) * 58],
+      text: 'Futureox PGO layout shaping benchmark paragraph ' + t,
+      fontSize: 12 + (t % 3) * 2,
+      textStyle: { wrap: true, lineHeight: 1.3 },
+      fills: [{ kind: 'solid', color: '#1e293b' }],
+    }
+  }
+  // Auto-layout container with nested items exercising Flexbox layout solver.
+  const layoutId = uuid(300)
+  const layoutChildren = []
+  for (let k = 0; k < 6; k++) {
+    const cid = uuid(301 + k)
+    layoutChildren.push(cid)
+    nodes[cid] = {
+      id: cid,
+      kind: 'rectangle',
+      width: 36,
+      height: 18,
+      fills: [{ kind: 'solid', color: k % 2 ? '#0ea5e9' : '#10b981' }],
+    }
+  }
+  nodes[layoutId] = {
+    id: layoutId,
+    kind: 'frame',
+    width: 260,
+    height: 34,
+    transform: [1, 0, 0, 1, 20, 195],
+    layout: { mode: 'horizontal', gap: 6, padding: [4, 6, 4, 6], align: 'center', justify: 'start' },
+    fills: [{ kind: 'solid', color: '#f1f5f9' }],
+    children: layoutChildren,
+  }
+  pageChildren.push(layoutId)
+  // Component master + instance exercising component propagation.
+  const compChildId = uuid(401)
+  nodes[compChildId] = {
+    id: compChildId,
+    kind: 'rectangle',
+    width: 24,
+    height: 16,
+    fills: [{ kind: 'solid', color: '#f59e0b' }],
+  }
+  const compId = uuid(400)
+  nodes[compId] = {
+    id: compId,
+    kind: 'component',
+    width: 32,
+    height: 22,
+    transform: [1, 0, 0, 1, 276, 12],
+    children: [compChildId],
+  }
+  const instId = uuid(402)
+  nodes[instId] = {
+    id: instId,
+    kind: 'instance',
+    componentId: compId,
+    width: 32,
+    height: 22,
+    transform: [1, 0, 0, 1, 276, 44],
+  }
+  pageChildren.push(compId, instId)
+
   const document = { schemaVersion: 20, id: uuid(1), name: 'pgo', nodes,
-    pages: [{ id: uuid(2), name: 'page', background: '#ffffff', children: Object.keys(nodes) }] }
+    pages: [{ id: uuid(2), name: 'page', background: '#ffffff', children: pageChildren }] }
   return [1, 1.25, 2].map((zoom, index) => ({ document, options: {
     pageId: uuid(2), width: 320, height: 240, rasterProfile: index === 1 ? 'figmaSubpixel' : 'analytic',
     view: { x: -13.5 * index, y: -4 * index, zoom },

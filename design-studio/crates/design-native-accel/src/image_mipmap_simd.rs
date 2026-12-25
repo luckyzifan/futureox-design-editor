@@ -60,7 +60,12 @@ pub fn downsample_byte_tight(source: &[Pixel], src_w: u32, src_h: u32, dst: &mut
             ) != 0
         }
     }
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        wasm_mipmap_simd::downsample_tight(source, src_w, src_h, dst, true);
+        true
+    }
+    #[cfg(all(target_arch = "wasm32", not(target_feature = "simd128")))]
     {
         let _ = (source, src_w, src_h, dst);
         false
@@ -90,10 +95,108 @@ pub fn downsample_linear_tight(
             ) != 0
         }
     }
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        wasm_mipmap_simd::downsample_tight(source, src_w, src_h, dst, false);
+        true
+    }
+    #[cfg(all(target_arch = "wasm32", not(target_feature = "simd128")))]
     {
         let _ = (source, src_w, src_h, dst);
         false
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+mod wasm_mipmap_simd {
+    use core::arch::wasm32::{
+        f32x4_add, f32x4_div, f32x4_gt, f32x4_lt, f32x4_mul, f32x4_nearest, f32x4_splat, v128,
+        v128_bitselect, v128_load, v128_store,
+    };
+    use futureox_design_foundation::pixel::Pixel;
+
+    #[inline(always)]
+    fn load_sample(px: &Pixel, byte_domain: bool, zero: v128, one: v128, c255: v128) -> v128 {
+        // SAFETY: `Pixel` is `#[repr(transparent)]` over `[f32; 4]`.
+        let v = unsafe { v128_load(px.0.as_ptr().cast::<v128>()) };
+        if byte_domain {
+            let ge0 = v128_bitselect(zero, v, f32x4_lt(v, zero));
+            let clamped = v128_bitselect(one, ge0, f32x4_gt(ge0, one));
+            f32x4_nearest(f32x4_mul(clamped, c255))
+        } else {
+            v
+        }
+    }
+
+    pub fn downsample_tight(
+        source: &[Pixel],
+        src_w: u32,
+        src_h: u32,
+        dst: &mut [Pixel],
+        byte_domain: bool,
+    ) {
+        let w = src_w as usize;
+        let h = src_h as usize;
+        let out_w = w / 2 + (w & 1);
+        let out_h = h / 2 + (h & 1);
+        let zero = f32x4_splat(0.0);
+        let one = f32x4_splat(1.0);
+        let c255 = f32x4_splat(255.0);
+        let quarter = f32x4_splat(0.25);
+        for y in 0..out_h {
+            let sy = y * 2;
+            let row0 = sy * w;
+            let has_row1 = sy + 1 < h;
+            let row1 = row0 + w;
+            let dst_row = y * out_w;
+            for x in 0..out_w {
+                let sx = x * 2;
+                let has_col1 = sx + 1 < w;
+                let (sum, scale) = if has_row1 && has_col1 {
+                    let s00 = load_sample(&source[row0 + sx], byte_domain, zero, one, c255);
+                    let s01 = load_sample(&source[row0 + sx + 1], byte_domain, zero, one, c255);
+                    let s10 = load_sample(&source[row1 + sx], byte_domain, zero, one, c255);
+                    let s11 = load_sample(&source[row1 + sx + 1], byte_domain, zero, one, c255);
+                    let acc = f32x4_add(f32x4_add(f32x4_add(s00, s01), s10), s11);
+                    (acc, quarter)
+                } else {
+                    let mut acc = load_sample(&source[row0 + sx], byte_domain, zero, one, c255);
+                    let mut count = 1u32;
+                    if has_col1 {
+                        acc = f32x4_add(
+                            acc,
+                            load_sample(&source[row0 + sx + 1], byte_domain, zero, one, c255),
+                        );
+                        count += 1;
+                    }
+                    if has_row1 {
+                        acc = f32x4_add(
+                            acc,
+                            load_sample(&source[row1 + sx], byte_domain, zero, one, c255),
+                        );
+                        count += 1;
+                        if has_col1 {
+                            acc = f32x4_add(
+                                acc,
+                                load_sample(&source[row1 + sx + 1], byte_domain, zero, one, c255),
+                            );
+                            count += 1;
+                        }
+                    }
+                    (acc, f32x4_splat(1.0_f32 / count as f32))
+                };
+                let avg = f32x4_mul(sum, scale);
+                let out = if byte_domain {
+                    f32x4_div(f32x4_nearest(avg), c255)
+                } else {
+                    avg
+                };
+                // SAFETY: `dst[dst_row + x]` is within verified tight dimensions.
+                unsafe {
+                    v128_store(dst[dst_row + x].0.as_mut_ptr().cast::<v128>(), out);
+                }
+            }
+        }
     }
 }
 

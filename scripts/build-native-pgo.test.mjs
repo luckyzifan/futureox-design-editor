@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
-import { boltArgs, boltSupportedHost, buildNativePgo, checkPackets, compilerIdentity, mergeProfiles, parsePgoCliArgs, pgoBuild, pgoFeatures, PGO_BINARIES } from './build-native-pgo.mjs'
+import { boltArgs, boltSupportedHost, buildNativePgo, checkPackets, compilerIdentity, mergeProfiles, parsePgoCliArgs, pgoBuild, pgoFeatures, PGO_BINARIES, workload } from './build-native-pgo.mjs'
 
 const script = fileURLToPath(new URL('build-native-pgo.mjs', import.meta.url))
 const host = 'aarch64-apple-darwin'
@@ -168,4 +168,17 @@ fn main() {
   assert.equal(manifest.exactCases, 3)
   assert.deepEqual(Object.keys(manifest.binaries).sort(), [...PGO_BINARIES.map(item => item.binary)].sort())
   assert.deepEqual(manifest.features, pgoFeatures(result.host))
+})
+
+test('PGO training corpus exercises text, gradients, shadows, blur, auto-layout, and components', () => {
+  const cases = workload()
+  assert.equal(cases.length, 3)
+  const nodes = Object.values(cases[0].document.nodes)
+  assert.ok(nodes.some(n => n.kind === 'text' && n.textStyle?.wrap === true))
+  assert.ok(nodes.some(n => n.fills?.some(f => f.kind === 'linear')))
+  assert.ok(nodes.some(n => n.effects?.some(e => e.kind === 'shadow')))
+  assert.ok(nodes.some(n => n.effects?.some(e => e.kind === 'blur')))
+  assert.ok(nodes.some(n => n.kind === 'frame' && n.layout?.mode === 'horizontal'))
+  assert.ok(nodes.some(n => n.kind === 'component'))
+  assert.ok(nodes.some(n => n.kind === 'instance'))
 })
