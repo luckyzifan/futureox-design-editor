@@ -29,7 +29,7 @@ try {
     !/^(ELECTRON_RUN_AS_NODE|NODE_OPTIONS|LD_PRELOAD|DYLD_)/.test(key)))
   app = await _electron.launch({
     executablePath: electronBinary,
-    args: [desktopDir, '--desktop-gui-test', ...(webgpu ? [] : ['--core-cpu-only']), '--force-device-scale-factor=1'],
+    args: [desktopDir, '--desktop-gui-test', ...(webgpu ? [] : ['--core-cpu-only']), ...(process.platform === 'linux' ? ['--force-device-scale-factor=1'] : [])],
     cwd: desktopDir,
     env: { ...env, ELECTRON_ENABLE_SECURITY_WARNINGS: 'true' },
     chromiumSandbox: true,

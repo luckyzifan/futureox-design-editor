@@ -11,6 +11,7 @@ import { commitPendingEdits } from './pending-edits'
 import { DraftInput } from './DraftInput'
 import { blankForLocale } from './model'
 import { ActionContextMenu } from './ActionContextMenu'
+import { deferBlurForEditableContextMenu } from './EditableContextMenuHost'
 import { desktopBridge } from './desktop'
 import { alignedTabScrollLeft } from './workspace-tab-scroll'
 import { sketchDocumentType } from './sketch-document-settings'
@@ -720,8 +721,9 @@ export const WorkspaceTabs = memo(function WorkspaceTabs({ session, activeId, si
           {editor && selected && renaming === tab.id
             ? <span className="sketch-document-rename"
                 onBlur={(event) => {
-                  if ((event.relatedTarget as Element | null)?.closest?.('.editable-context-menu')) return
-                  if (commitPendingEdits(editor)) rename(undefined)
+                  const finishRename = () => { if (commitPendingEdits(editor)) rename(undefined) }
+                  if (deferBlurForEditableContextMenu(event, finishRename)) return
+                  finishRename()
                 }}
                 onKeyDown={event => {
                   if (event.key === 'Escape' && event.defaultPrevented && !event.nativeEvent.isComposing) {
