@@ -69,7 +69,9 @@ test('#5262 duplicated layers with prototype interactions commit through sourceS
         [copyId]: before.prototype!.interactions[layer.id],
       },
     })
-    const forged = {
+    // The target is an owned existing child, so editing its interaction is
+    // valid in the current source-subtree protocol.
+    const edited = {
       ...after,
       nodes: { ...after.nodes },
       prototype: {
@@ -79,8 +81,25 @@ test('#5262 duplicated layers with prototype interactions commit through sourceS
           [target.id]: [{ trigger: 'click', delayMs: 0, actions: [{ kind: 'back' }] }],
         },
       },
-    }
-    expect(() => sourceSubtreeEdits(before, forged as typeof after, group.id)).toThrow()
+    } as typeof after
+    expect(sourceSubtreeEdits(before, edited, group.id)).toMatchObject({
+      subtree: { [copyId]: { id: copyId } },
+      nodePatches: { [target.id]: { set: {} } },
+      prototypeInteractions: edited.prototype!.interactions,
+    })
+    // A source that belongs to neither snapshot is still rejected.
+    const outside = node('frame', 0, 0, 10, 10)
+    const outsideEdit = {
+      ...edited,
+      prototype: {
+        ...edited.prototype!,
+        interactions: {
+          ...edited.prototype!.interactions,
+          [outside.id]: [{ trigger: 'click', delayMs: 0, actions: [{ kind: 'back' }] }],
+        },
+      },
+    } as typeof after
+    expect(() => sourceSubtreeEdits(before, outsideEdit, group.id)).toThrow()
   } finally {
     editor.dispose()
   }
