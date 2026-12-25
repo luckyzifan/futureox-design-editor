@@ -51,6 +51,7 @@ import {
 } from './sketch-image-commands'
 import { isSketchSharedStyleCommand, sketchSharedStyleMenuState } from './sketch-text-style'
 import { canEditSketchCorners, isSketchCornerCommand, sketchCornerCommandIds, sketchCornerSpecs } from './sketch-corner-commands'
+import { canAutoPinChild } from './layout-constraints'
 import { canSizeToFill } from './sketch-sizing-commands'
 import { canSetSketchThumbnail } from './sketch-thumbnail'
 import { isSketchStackCommand, sketchStackMenuState } from './sketch-stack-commands'
@@ -222,6 +223,8 @@ const catalog: readonly Spec[] = [
   { command: 'style-set-default-style', layout: 'sketch', zh: '设为默认样式', en: 'Set as Default Style', group: 'style', aliases: ['default style', '默认样式'] },
   { command: 'sketch-remove-unused-styles', layout: 'sketch', zh: '移除未使用的样式', en: 'Remove Unused Styles', group: 'style', aliases: ['未使用的样式', 'unused styles', '清理样式'] },
   { command: 'sketch-clip-content', layout: 'sketch', zh: '裁剪内容', en: 'Clip Content', group: 'layout', aliases: ['clip content', '裁剪'] },
+  { command: 'auto-pin-selection', layout: 'sketch', zh: '自动固定', en: 'Auto Pin', group: 'layout', aliases: ['auto pin', 'auto-pin', 'auto pin selection', 'auto-pin selection', 'autopin', '自动固定选区', '自动固定选区约束', '固定', '钉扎'] },
+  { command: 'auto-pin-contents', layout: 'sketch', zh: '自动固定内容', en: 'Auto Pin Contents', group: 'layout', aliases: ['auto pin contents', 'auto-pin contents', 'auto pin', 'auto-pin', 'autopin', '自动固定子图层', '自动固定内容约束', '固定', '钉扎'] },
   { command: 'pin-left', layout: 'sketch', zh: '固定到左侧', en: 'Pin to Left', group: 'layout', aliases: ['pin left', '固定', '钉扎'] },
   { command: 'pin-right', layout: 'sketch', zh: '固定到右侧', en: 'Pin to Right', group: 'layout', aliases: ['pin right', '固定', '钉扎'] },
   { command: 'pin-top', layout: 'sketch', zh: '固定到顶部', en: 'Pin to Top', group: 'layout', aliases: ['pin top', '固定', '钉扎'] },
@@ -1064,6 +1067,25 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
   }
   if (isSketchCornerCommand(command)) {
     return canEditSketchCorners(editor) ? undefined : phrase(locale, '请选择支持圆角的形状、画框或分区', 'Select unlocked rectangles, frames, or sections')
+  }
+  if (command === 'auto-pin-selection' || command === 'auto-pin-contents') {
+    const owned = mutable()
+    if (owned) return owned
+    const parents = editor.parentMap(doc)
+    const top = editor.topSelection()
+    const eligible = top.some(id => {
+      const node = doc.nodes[id]
+      if (!node) return false
+      if (command === 'auto-pin-selection') {
+        const parent = doc.nodes[parents.get(id) ?? '']
+        return !!parent && canAutoPinChild(parent, node)
+      }
+      return node.children.some(childId => {
+        const child = doc.nodes[childId]
+        return !!child && canAutoPinChild(node, child)
+      })
+    })
+    return eligible ? undefined : phrase(locale, '请选择画框或编组内可自动固定的图层', 'Select layers inside a frame that can be auto-pinned')
   }
   if (command === 'size-to-fill' || command === 'size-to-fill-width' || command === 'size-to-fill-height') {
     const owned = mutable()

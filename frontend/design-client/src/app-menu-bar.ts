@@ -18,6 +18,7 @@ export function appMenuLabel(label: Label, locale: AppMenuLocale): string {
 }
 
 const appearanceGroup: Label = { 'zh-CN': '外观', en: 'Appearance' }
+const pinGroup: Label = { 'zh-CN': '固定', en: 'Pin' }
 
 const fileMenu = (sketch: boolean): AppMenu => ({
   id: 'file',
@@ -345,6 +346,16 @@ const sketchMenus: AppMenu[] = [
       sep,
       cmd('sketch-refresh-data', '刷新数据', 'Refresh Data', 'sketch-refresh-data'),
       cmd('sketch-data-populate', '数据源…', 'Data Source…', 'sketch-data-populate'),
+      sep,
+      cmd('auto-pin-selection', '自动固定', 'Auto Pin', 'auto-pin-selection', pinGroup),
+      cmd('auto-pin-contents', '自动固定内容', 'Auto Pin Contents', 'auto-pin-contents', pinGroup),
+      cmd('pin-left', '固定到左侧', 'Pin to Left', 'pin-left', pinGroup),
+      cmd('pin-right', '固定到右侧', 'Pin to Right', 'pin-right', pinGroup),
+      cmd('pin-top', '固定到顶部', 'Pin to Top', 'pin-top', pinGroup),
+      cmd('pin-bottom', '固定到底部', 'Pin to Bottom', 'pin-bottom', pinGroup),
+      cmd('pin-all', '固定到全部', 'Pin to All', 'pin-all', pinGroup),
+      cmd('pin-none', '不固定', 'Pin to None', 'pin-none', pinGroup),
+      cmd('reset-pins', '将固定恢复为默认值', 'Reset Pins to Default', 'reset-pins', pinGroup),
       sep,
       cmd('sketch-transform', '变换', 'Transform', 'sketch-transform'),
       cmd('toggle-rotation-origin', '旋转', 'Rotate', 'toggle-rotation-origin'),
