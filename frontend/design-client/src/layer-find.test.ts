@@ -4,7 +4,7 @@ import { dispatchEditorShortcut } from './editor-shortcuts'
 import { interfaceLayoutFromShortcut } from './interface-layout'
 import { adjacentLayerFindResult, canReplaceLayerFindTarget, layerFindExclusions, layerFindResults, layerFindType, locateLayerFindResult, replaceLayerFindText, replaceLayerFindTextDetailed, type LayerFindOptions } from './layer-find'
 import { topPerformanceFindDocument } from './layer-find-fixture'
-import { closeLayerFind, layerFindRefocus, layerFindSnapshot } from './layer-find-session'
+import { closeLayerFind, layerFindMode, layerFindRefocus, layerFindSnapshot } from './layer-find-session'
 import { emptySystem } from './design-system'
 import { allParents } from './geometry'
 import { blank, node, paint, uid, type DesignDocument } from './model'
@@ -149,7 +149,9 @@ test('desktop figma Mod+F opens find and does not edit; browser, sketch, text, a
   expect(resolveShortcut(key('f', { metaKey: true }), { ...desktop, desktop: false })).toBeNull()
   expect(resolveShortcut(key('f', { ctrlKey: true }), { profile: 'figma-like', platform: 'windows', desktop: false })).toBeNull()
   expect(resolveShortcut(key('f', { metaKey: true }), { profile: 'sketch-like', platform: 'mac', desktop: true })?.command).toBe('frame-selection')
-  expect(resolveShortcut(key('f', { metaKey: true, altKey: true }), desktop)).toBeNull()
+  expect(resolveShortcut(key('f', { metaKey: true, altKey: true }), desktop)?.command).toBe('open-layer-find-replace')
+  expect(resolveShortcut(key('f', { ctrlKey: true, altKey: true }), { profile: 'figma-like', platform: 'linux', desktop: true })?.command).toBe('open-layer-find-replace')
+  expect(resolveShortcut(key('f', { metaKey: true, altKey: true }), { ...desktop, desktop: false })).toBeNull()
   expect(interfaceLayoutFromShortcut({ key: 'f', code: 'KeyF', metaKey: true, ctrlKey: false, altKey: true, shiftKey: false })).toBe('figma')
   const owned = key('f', { metaKey: true, target: { closest: () => ({}) } as unknown as EventTarget })
   expect(await dispatchEditorShortcut(editor, owned, desktop)).toBe(false)
@@ -167,6 +169,12 @@ test('desktop figma Mod+F opens find and does not edit; browser, sketch, text, a
   expect(editor.state.doc).toBe(before)
   expect(editor.canUndo).toBe(false)
   expect(editor.state.tool).toBe('select')
+  closeLayerFind()
+  const replace = key('f', { metaKey: true, altKey: true })
+  expect(await dispatchEditorShortcut(editor, replace, desktop)).toBe(true)
+  expect(layerFindSnapshot()).toBeGreaterThan(0)
+  expect(layerFindMode()).toBe('replace')
+  expect(editor.state.doc).toBe(before); expect(editor.canUndo).toBe(false)
   closeLayerFind()
   editor.begin('pointer gesture')
   expect(await dispatchEditorShortcut(editor, key('f', { metaKey: true }), desktop)).toBe(true)
