@@ -109,13 +109,13 @@ function cacheSummaryNodes(nodes) {
     const item = nodes[i]
     if (!item || typeof item.id !== 'string' || typeof item.type !== 'string') continue
     const childIds = Array.isArray(item.childIds) ? item.childIds.filter(function (childId) { return typeof childId === 'string' }) : []
-    nodeSummaries.set(item.id, { id: item.id, type: item.type, childIds: childIds, visible: item.visible !== false })
+    nodeSummaries.set(item.id, { id: item.id, type: item.type, childIds: childIds, visible: item.visible !== false, name: item.name })
   }
 }
 function cacheSummaryFromSnap(id, snap) {
   if (!snap || typeof snap.type !== 'string') return
   const childIds = Array.isArray(snap.childIds) ? snap.childIds : []
-  nodeSummaries.set(id, { id: id, type: snap.type, childIds: childIds, visible: snap.visible !== false })
+  nodeSummaries.set(id, { id: id, type: snap.type, childIds: childIds, visible: snap.visible !== false, name: snap.name })
 }
 function ensureNodeSummaries(ids) {
   if (!ids || !ids.length) return
@@ -641,6 +641,10 @@ function wrap(id) {
       if (prop === 'type') {
         const info = summaryOf(nodeId)
         return info ? info.type : read(nodeId).type
+      }
+      if (prop === 'name') {
+        const info = summaryOf(nodeId)
+        return info && typeof info.name === 'string' ? info.name : read(nodeId).name
       }
       if (prop === 'visible') {
         const info = summaryOf(nodeId)
