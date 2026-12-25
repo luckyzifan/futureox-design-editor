@@ -15,6 +15,7 @@ import type { DesignDocument, DesignNode, ComponentProperty, Paint } from './mod
 import { container, defaultPatternTile, defaultTextStyle, paint } from './model'
 import { imageData, RASTER_MIME_ACCEPT } from './image-import'
 import { definitionOwner, instanceOwner, instanceDescendantSource, family, effectiveComponentProperties, instanceHasChanges, bindLayerToComponentProperty, editInstanceOverride, instanceOverrideFields, pushInstanceChanges, removeComponentProperty, switchVariant as switchComponentVariant } from './components'
+import { isExternalLibraryComponent } from './component-push-detach'
 import { dormantVariantSet, renameSketchVariantAxis, setSketchVariantValue, setVariantAxisOrder, sketchComponentEntries, variantMembers, variantOwner, variantAxisOrder, sketchVariantChoices, toggleVariantValues } from './sketch-variants'
 import { SketchVariantEditor } from './SketchVariantEditor'
 import { VariantPropertyButton } from './SketchVariantProperty'
@@ -2215,10 +2216,11 @@ export function ComponentPanel({
           )}
           {!sketch && (() => {
             const hasChanges = instanceHasChanges(d, target.id)
+            const externalMaster = !!target.instance && isExternalLibraryComponent(d, target.instance.componentId)
             const pushLabel = ({ en: 'Push changes to main component', 'zh-CN': '将更改推送到主组件' })[locale]
             return <div className="component-actions">
               <button onClick={() => editor.goToMain(target.id)}>{tr('定位主组件')}</button>
-              <button type="button" data-testid="push-instance-changes" disabled={!hasChanges || instanceLocked}
+              <button type="button" data-testid="push-instance-changes" disabled={!hasChanges || instanceLocked || externalMaster}
                 onClick={() => editor.change('将更改推送到主组件', d => { pushInstanceChanges(d, target.id) })}>{pushLabel}</button>
               <button disabled={!hasChanges || instanceLocked} onClick={() => editor.resetInstance(n.id)}>
                 {tr(n.id === owner ? '重置全部覆盖' : '重置当前覆盖')}

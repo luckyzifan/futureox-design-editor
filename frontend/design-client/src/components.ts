@@ -17,6 +17,7 @@ import { peekChangedNodes, equalValue } from './document-patch'
 import { isEffectivelyLocked } from './layer-lock'
 import { remapUnifiedComponentPropertyReferences } from './component-property-variables'
 import { localizedRuntimeError } from './runtime-error-i18n'
+import { SKIPPED_ROOT_PUSH_FIELDS, isExternalLibraryComponent, promotePushedPropertyDefault, remapDetachedSubtreeReferences } from './component-push-detach'
 import { VARIANT_BINDING_PREFIX, eraseVariantAxisBinding, pruneVariantAxisBindings } from './variant-binding-paths'
 import {
   pruneDisappearedComponentProperties,
@@ -979,6 +980,7 @@ export function detach(d: DesignDocument, id: string, previous = d) {
   const detachedReactions = new Map<string, Interaction[]>([[id, prototypeInteractionsForDetach(authored(root), id)]])
   const descendants = Object.values(d.nodes).filter(n => n.instanceOrigin?.owner === id)
   const survivingNested = new Set(descendants.filter(n => n.instance && d.nodes[n.instance.componentId]?.component).map(n => n.id))
+  remapDetachedSubtreeReferences(d, id, root.instance.componentId, descendants, survivingNested, parents)
   for (const n of descendants) {
     if (survivingNested.has(n.id)) continue
     let nested = false
@@ -1717,10 +1719,6 @@ export function instanceHasChanges(d: DesignDocument, id: string): boolean {
   return false
 }
 
-const SKIPPED_NESTED_ROOT_PUSH_FIELDS = new Set([
-  'transform', 'visible', 'locked', 'constraints', 'variableModes', 'swapComponent', 'propertyValues', 'name',
-])
-
 function applyNodePatch(d: DesignDocument, targetId: string, patch: Record<string, unknown>) {
   const next = { ...d.nodes[targetId] } as Record<string, unknown>
   for (const [field, value] of Object.entries(patch)) {
@@ -1741,6 +1739,7 @@ function pushNestedInstanceChanges(d: DesignDocument, selected: DesignNode): boo
   const main = d.nodes[nested.componentId]
   if (!outerInstance || !main?.component) return false
   if (isEffectivelyLocked(d, main.id)) throw localizedRuntimeError('主组件已锁定，无法推送更改')
+  if (isExternalLibraryComponent(d, main.id)) throw localizedRuntimeError('外部组件库的主组件为只读，无法推送更改')
   const prefix = origin.key
   const prefixSlash = prefix + '/'
   const targets = templateMap(d, main.id)
@@ -1792,15 +1791,9 @@ function pushNestedInstanceChanges(d: DesignDocument, selected: DesignNode): boo
         if (typeof value !== (field === 'text' ? 'string' : 'boolean')) continue
         for (const targetId of targetIds) addPatch(targetId, field, value)
       }
-      if (owningSet?.componentSetProperties?.[propId]) {
-        const next = setProps ??= cloneValue(owningSet.componentSetProperties)
-        next[propId].defaultValue = value
-        delete next[propId].variantValues
-      } else if (component.properties[propId]) {
-        component.properties[propId].defaultValue = value
-        delete component.properties[propId].variantValues
-        properties = true
-      }
+      const promoted = promotePushedPropertyDefault(d, owningSet, component, main.id, propId, value, setProps)
+      setProps = promoted.setProps
+      if (promoted.componentChanged) properties = true
       for (const key of keys) promotedFields.set(`${key}:${field}`, value)
       if (remainingPropValues) delete remainingPropValues[propId]
     }
@@ -1814,7 +1807,7 @@ function pushNestedInstanceChanges(d: DesignDocument, selected: DesignNode): boo
     const targetId = targets.get(relKey)
     if (!targetId || !d.nodes[targetId]) continue
     for (const [field, value] of Object.entries(values)) {
-      if (relKey === '$root' && SKIPPED_NESTED_ROOT_PUSH_FIELDS.has(field)) continue
+      if (relKey === '$root' && SKIPPED_ROOT_PUSH_FIELDS.has(field)) continue
       const fieldKey = `${relKey}:${field}`
       if (promotedFields.has(fieldKey)) {
         if (promotedFields.get(fieldKey) === value && remainingOuter.overrides[outerKey]) {
@@ -1875,6 +1868,7 @@ export function pushInstanceChanges(d: DesignDocument, id: string): boolean {
   const main = d.nodes[instance.componentId]
   if (!main?.component) return false
   if (isEffectivelyLocked(d, main.id)) throw localizedRuntimeError('主组件已锁定，无法推送更改')
+  if (isExternalLibraryComponent(d, main.id)) throw localizedRuntimeError('外部组件库的主组件为只读，无法推送更改')
   const targets = templateMap(d, main.id)
   const allowed = new Set<string>(overrideFields)
   const patches = new Map<string, Record<string, unknown>>()
@@ -1917,15 +1911,9 @@ export function pushInstanceChanges(d: DesignDocument, id: string): boolean {
       if (typeof value !== (field === 'text' ? 'string' : 'boolean')) continue
       for (const targetId of targetIds) addPatch(targetId, field, value)
     }
-    if (owningSet?.componentSetProperties?.[propId]) {
-      const next = setProps ??= cloneValue(owningSet.componentSetProperties!)
-      next[propId].defaultValue = value
-      delete next[propId].variantValues
-    } else if (component.properties[propId]) {
-      component.properties[propId].defaultValue = value
-      delete component.properties[propId].variantValues
-      properties = true
-    }
+    const promoted = promotePushedPropertyDefault(d, owningSet, component, main.id, propId, value, setProps)
+    setProps = promoted.setProps
+    if (promoted.componentChanged) properties = true
     for (const key of keys) promotedFields.set(`${key}:${field}`, value)
     delete remaining.propertyValues[propId]
   }
@@ -1933,8 +1921,8 @@ export function pushInstanceChanges(d: DesignDocument, id: string): boolean {
     const targetId = targets.get(key)
     if (!targetId || !d.nodes[targetId]) continue
     for (const [field, value] of Object.entries(values)) {
-      // An instance layer name is local; never rename the main component root.
-      if (field === 'name' && targetId === main.id) continue
+      // Instance root pose, lock, visibility, sizing, constraints and name are local.
+      if ((key === '$root' || targetId === main.id) && SKIPPED_ROOT_PUSH_FIELDS.has(field)) continue
       const fieldKey = `${key}:${field}`
       // FIG may store a property and its identical explicit override.
       if (promotedFields.has(fieldKey)) {

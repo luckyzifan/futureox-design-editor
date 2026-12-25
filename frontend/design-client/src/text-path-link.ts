@@ -117,6 +117,20 @@ function sourceChanged(before: DesignDocument, draft: DesignDocument, sourceId: 
   return matrixDiffers(oldWorld, nextWorld)
 }
 
+function nodePageId(doc: DesignDocument, id: string, parents: Map<string, string>): string | undefined {
+  let at: string | undefined = id
+  const seen = new Set<string>()
+  while (at) {
+    if (seen.has(at)) return undefined
+    seen.add(at)
+    const parent = parents.get(at)
+    if (!parent) return doc.pages.some(p => p.id === at) ? at : undefined
+    if (!doc.nodes[parent]) return doc.pages.some(p => p.id === parent) ? parent : undefined
+    at = parent
+  }
+  return undefined
+}
+
 /** Keep linked text-on-path layers in sync with their source shape in the same
  * editor transaction. The stored network remains the last valid snapshot when
  * the source is removed, so detaching never loses the displayed path. */
@@ -139,6 +153,9 @@ export function syncLinkedTextPaths(before: DesignDocument, draft: DesignDocumen
       clearTextPathSource(node)
       continue
     }
+    const textPage = nodePageId(draft, node.id, draftParents)
+    const sourcePage = nodePageId(draft, sourceId, draftParents)
+    if (!textPage || !sourcePage || textPage !== sourcePage) continue
     if (!sourceChanged(before, draft, sourceId, beforeParents, draftParents)) continue
     const network = sourceNetwork(source)
     if (!network) continue

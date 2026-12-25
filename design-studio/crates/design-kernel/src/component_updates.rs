@@ -75,6 +75,24 @@ fn has_component_defaults(n: &Node) -> bool {
         .as_ref()
         .is_some_and(|c| !c.properties.is_empty() || !c.slots.is_empty())
 }
+fn subtree_has_connector(doc: &Document, root: &str) -> bool {
+    let mut stack = vec![root];
+    let mut visited = 0usize;
+    while let Some(id) = stack.pop() {
+        visited += 1;
+        if visited > 20_000 {
+            return true;
+        }
+        let Some(node) = doc.nodes.get(id) else {
+            continue;
+        };
+        if node.connector.is_some() {
+            return true;
+        }
+        stack.extend(node.children.iter().map(String::as_str));
+    }
+    false
+}
 pub(crate) fn plan(before: &Document, after: &Document) -> Result<Option<Plan>, String> {
     let patch = DocumentPatch::between(before, after).map_err(|e| e.to_string())?;
     plan_patch_with(before, &patch, None)
@@ -165,7 +183,12 @@ fn plan_patch_with_parents(
             }
         }
     }
-    let patched: BTreeSet<&str> = patch.nodes.keys().map(String::as_str).collect();
+    let patched: BTreeSet<&str> = patch
+        .nodes
+        .keys()
+        .chain(page_topology.iter())
+        .map(String::as_str)
+        .collect();
     let connector_blocked = match topology {
         Some(index) => index.connector_targets_transformed_subtree(before, &patched, true),
         None => connector_targets_transformed_subtree_scan(before, &patched, parent, true),
@@ -315,6 +338,14 @@ fn plan_patch_with_parents(
     }
     for id in &instances {
         if !before.nodes.contains_key(id) {
+            return Ok(None);
+        }
+        if subtree_has_connector(before, id)
+            || next(id)
+                .instance
+                .as_ref()
+                .is_some_and(|i| subtree_has_connector(before, &i.component_id))
+        {
             return Ok(None);
         }
         if let Some(&root) = ancestors(id, parent).last() {

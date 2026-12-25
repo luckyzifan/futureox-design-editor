@@ -106,8 +106,6 @@ pub fn resolve(doc: &mut Document) -> Result<(), String> {
             }
         }
     }
-    let mut transforms: BTreeMap<String, Transform> = BTreeMap::new();
-    let mut parent_world: BTreeMap<String, Transform> = BTreeMap::new();
     fn visit(
         doc: &Document,
         id: &str,
@@ -115,30 +113,31 @@ pub fn resolve(doc: &mut Document) -> Result<(), String> {
         endpoints: &BTreeSet<String>,
         transforms: &mut BTreeMap<String, Transform>,
         parent_world: &mut BTreeMap<String, Transform>,
+        page_connectors: &mut Vec<String>,
     ) {
-        let n = &doc.nodes[id];
+        let Some(n) = doc.nodes.get(id) else {
+            return;
+        };
         let world = parent.concat(n.transform);
         if n.connector.is_some() {
             parent_world.insert(id.into(), parent);
+            page_connectors.push(id.into());
         }
         if endpoints.contains(id) {
             transforms.insert(id.into(), world);
         }
         for child in &n.children {
-            visit(doc, child, world, endpoints, transforms, parent_world)
+            visit(
+                doc,
+                child,
+                world,
+                endpoints,
+                transforms,
+                parent_world,
+                page_connectors,
+            )
         }
     }
-    for p in &doc.pages {
-        for id in &p.children {
-            visit(doc, id, Transform::default(), &endpoints, &mut transforms, &mut parent_world)
-        }
-    }
-    let ids: Vec<_> = doc
-        .nodes
-        .values()
-        .filter(|n| n.connector.is_some())
-        .map(|n| n.id.clone())
-        .collect();
     struct ResolvedConnector {
         id: String,
         from: Point,
@@ -148,92 +147,111 @@ pub fn resolve(doc: &mut Document) -> Result<(), String> {
         height: f64,
         network: Network,
     }
-    let mut resolved = Vec::with_capacity(ids.len());
-    for id in ids {
-        let c = doc.nodes[&id].connector.as_ref().unwrap().clone();
-        let endpoint = |e: &Endpoint| -> Point {
-            if let Some(n) = e.node_id.as_ref().and_then(|id| doc.nodes.get(id)) {
-                let a = e.anchor.unwrap();
-                transforms[&n.id].point(Point::new(n.width * a.x, n.height * a.y))
-            } else {
-                e.point
-            }
-        };
-        let a = clamp_connector_point(endpoint(&c.from))?;
-        let b = clamp_connector_point(endpoint(&c.to))?;
-        let mut points = vec![a];
-        if c.style == "elbow" {
-            let horizontal = |e: &Endpoint| exit_horizontal(e, &transforms);
-            match (horizontal(&c.from), horizontal(&c.to)) {
-                (true, true) => {
-                    let x = (a.x + b.x) / 2.;
-                    points.extend([Point::new(x, a.y), Point::new(x, b.y)]);
-                }
-                (false, false) => {
-                    let y = (a.y + b.y) / 2.;
-                    points.extend([Point::new(a.x, y), Point::new(b.x, y)]);
-                }
-                (true, false) => points.push(Point::new(b.x, a.y)),
-                (false, true) => points.push(Point::new(a.x, b.y)),
-            }
+    let mut resolved = Vec::new();
+    for p in &doc.pages {
+        let mut transforms: BTreeMap<String, Transform> = BTreeMap::new();
+        let mut parent_world: BTreeMap<String, Transform> = BTreeMap::new();
+        let mut page_connectors: Vec<String> = Vec::new();
+        for id in &p.children {
+            visit(
+                doc,
+                id,
+                Transform::default(),
+                &endpoints,
+                &mut transforms,
+                &mut parent_world,
+                &mut page_connectors,
+            )
         }
-        points.push(b);
-        points.dedup_by(|a, b| (*a - *b).length() < 1e-9);
-        if points.len() < 2 {
-            let dx = if a.x <= CONNECTOR_COORDINATE_LIMIT - 0.01 {
-                0.01
-            } else {
-                -0.01
+        for id in page_connectors {
+            let c = doc.nodes[&id].connector.as_ref().unwrap().clone();
+            let endpoint = |e: &Endpoint| -> Point {
+                if let Some(target_id) = e.node_id.as_ref()
+                    && let Some(t) = transforms.get(target_id)
+                    && let Some(n) = doc.nodes.get(target_id)
+                {
+                    let a = e.anchor.unwrap();
+                    t.point(Point::new(n.width * a.x, n.height * a.y))
+                } else {
+                    e.point
+                }
             };
-            points.push(Point::new(a.x + dx, a.y))
+            let a = clamp_connector_point(endpoint(&c.from))?;
+            let b = clamp_connector_point(endpoint(&c.to))?;
+            let mut points = vec![a];
+            if c.style == "elbow" {
+                let horizontal = |e: &Endpoint| exit_horizontal(e, &transforms);
+                match (horizontal(&c.from), horizontal(&c.to)) {
+                    (true, true) => {
+                        let x = (a.x + b.x) / 2.;
+                        points.extend([Point::new(x, a.y), Point::new(x, b.y)]);
+                    }
+                    (false, false) => {
+                        let y = (a.y + b.y) / 2.;
+                        points.extend([Point::new(a.x, y), Point::new(b.x, y)]);
+                    }
+                    (true, false) => points.push(Point::new(b.x, a.y)),
+                    (false, true) => points.push(Point::new(a.x, b.y)),
+                }
+            }
+            points.push(b);
+            points.dedup_by(|a, b| (*a - *b).length() < 1e-9);
+            if points.len() < 2 {
+                let dx = if a.x <= CONNECTOR_COORDINATE_LIMIT - 0.01 {
+                    0.01
+                } else {
+                    -0.01
+                };
+                points.push(Point::new(a.x + dx, a.y))
+            }
+            let parent = parent_world.get(&id).copied().unwrap_or_default();
+            let local = parent.inverse()?;
+            let mut points: Vec<_> = points.into_iter().map(|p| local.point(p)).collect();
+            for p in &mut points {
+                *p = clamp_connector_point(*p)?;
+            }
+            let x = points.iter().map(|p| p.x).fold(f64::INFINITY, f64::min);
+            let y = points.iter().map(|p| p.y).fold(f64::INFINITY, f64::min);
+            let width = (points.iter().map(|p| p.x).fold(f64::NEG_INFINITY, f64::max) - x)
+                .clamp(0.01, CONNECTOR_COORDINATE_LIMIT);
+            let height = (points.iter().map(|p| p.y).fold(f64::NEG_INFINITY, f64::max) - y)
+                .clamp(0.01, CONNECTOR_COORDINATE_LIMIT);
+            for p in &mut points {
+                p.x = (p.x - x).clamp(0., width);
+                p.y = (p.y - y).clamp(0., height);
+            }
+            resolved.push(ResolvedConnector {
+                id,
+                from: a,
+                to: b,
+                transform: Transform([1., 0., 0., 1., x, y]),
+                width,
+                height,
+                network: Network {
+                    vertices: points
+                        .iter()
+                        .enumerate()
+                        .map(|(i, p)| Vertex {
+                            id: format!("v{i}"),
+                            x: p.x,
+                            y: p.y,
+                        })
+                        .collect(),
+                    edges: (0..points.len() - 1)
+                        .map(|i| Edge {
+                            id: format!("e{i}"),
+                            from: format!("v{i}"),
+                            to: format!("v{}", i + 1),
+                            c1: None,
+                            c2: None,
+                        })
+                        .collect(),
+                    fill_rule: "nonzero".into(),
+                    filled_faces: None,
+                    curve_modes: None,
+                },
+            });
         }
-        let parent = parent_world.get(&id).copied().unwrap_or_default();
-        let local = parent.inverse()?;
-        let mut points: Vec<_> = points.into_iter().map(|p| local.point(p)).collect();
-        for p in &mut points {
-            *p = clamp_connector_point(*p)?;
-        }
-        let x = points.iter().map(|p| p.x).fold(f64::INFINITY, f64::min);
-        let y = points.iter().map(|p| p.y).fold(f64::INFINITY, f64::min);
-        let width = (points.iter().map(|p| p.x).fold(f64::NEG_INFINITY, f64::max) - x)
-            .clamp(0.01, CONNECTOR_COORDINATE_LIMIT);
-        let height = (points.iter().map(|p| p.y).fold(f64::NEG_INFINITY, f64::max) - y)
-            .clamp(0.01, CONNECTOR_COORDINATE_LIMIT);
-        for p in &mut points {
-            p.x = (p.x - x).clamp(0., width);
-            p.y = (p.y - y).clamp(0., height);
-        }
-        resolved.push(ResolvedConnector {
-            id,
-            from: a,
-            to: b,
-            transform: Transform([1., 0., 0., 1., x, y]),
-            width,
-            height,
-            network: Network {
-                vertices: points
-                    .iter()
-                    .enumerate()
-                    .map(|(i, p)| Vertex {
-                        id: format!("v{i}"),
-                        x: p.x,
-                        y: p.y,
-                    })
-                    .collect(),
-                edges: (0..points.len() - 1)
-                    .map(|i| Edge {
-                        id: format!("e{i}"),
-                        from: format!("v{i}"),
-                        to: format!("v{}", i + 1),
-                        c1: None,
-                        c2: None,
-                    })
-                    .collect(),
-                fill_rule: "nonzero".into(),
-                filled_faces: None,
-                curve_modes: None,
-            },
-        });
     }
     for update in resolved {
         let n = doc.nodes.get_mut(&update.id).unwrap();

@@ -1,5 +1,6 @@
 import { sketchAlignment } from '../layout-properties'
 import { applyLayoutWrap, clearGridPlacement } from '../layout-sizing'
+import { applyMaskGroupWraps, hasDirectMaskChild, hasSketchGroupTint, isMaskGroupContainer, planMaskGroupWraps, type MaskGroupWrapPlan } from '../layout-guard-helpers'
 import { restoreSketchContainerFit } from '../sketch-container-sizing'
 import { isSketchHotspot } from '../sketch-hotspot'
 import { allParents } from '../geometry'
@@ -102,17 +103,33 @@ export function layoutCommandAdmission(doc: DesignDocument, ids: readonly string
 function fresh(state: SelectionGeometryState) {
   if (!state.fresh) reject('unsupported_derived_batch_geometry', 'Commit earlier operations, then read and retry layout.add/remove on the normalized document')
 }
-function childOrder(doc: DesignDocument, children: readonly string[], mode: LayoutAddOptions['mode'], order: 'scene' | 'axis') {
+function childOrder(
+  doc: DesignDocument,
+  children: readonly string[],
+  mode: LayoutAddOptions['mode'],
+  order: 'scene' | 'axis',
+  wrapCoords?: ReadonlyMap<string, readonly [number, number]>,
+) {
   if (order === 'scene') return [...children]
   const axis = mode === 'vertical' ? 5 : 4
+  const coord = (id: string) => {
+    const wrapped = wrapCoords?.get(id)
+    if (wrapped) return mode === 'vertical' ? wrapped[1] : wrapped[0]
+    return doc.nodes[id].transform[axis]
+  }
+  const inFlow = (id: string) => {
+    if (wrapCoords?.has(id)) return true
+    const item = doc.nodes[id]
+    return !!item && item.visible && !item.sizing?.absolute
+  }
   // Hidden/absolute children retain their slots; stable ties use scene order.
-  const flow = children.filter(id => doc.nodes[id].visible && !doc.nodes[id].sizing?.absolute)
+  const flow = children.filter(inFlow)
   const rank = new Map(children.map((id, i) => [id, i]))
-  flow.sort((a, b) => doc.nodes[a].transform[axis] - doc.nodes[b].transform[axis] || rank.get(a)! - rank.get(b)!)
+  flow.sort((a, b) => coord(a) - coord(b) || (rank.get(a) ?? 0) - (rank.get(b) ?? 0))
   let i = 0
-  return children.map(id => doc.nodes[id].visible && !doc.nodes[id].sizing?.absolute ? flow[i++] : id)
+  return children.map(id => (inFlow(id) ? flow[i++] : id))
 }
-export interface LayoutAddPlan { pageId: string; target: string; wrapper?: DesignNode; wrap?: SelectionWrap; layout: AutoLayout; childOrder: string[]; changed: boolean; sketch?: boolean }
+export interface LayoutAddPlan { pageId: string; target: string; wrapper?: DesignNode; wrap?: SelectionWrap; maskWraps?: MaskGroupWrapPlan[]; layout: AutoLayout; childOrder: string[]; changed: boolean; sketch?: boolean }
 export function prepareLayoutAdd(doc: DesignDocument, ids: readonly string[], options: LayoutAddOptions, state: SelectionGeometryState, sketch = false): LayoutAddPlan {
   const index = layoutCommandAdmission(doc, ids, 'add', sketch); fresh(state)
   if (!['horizontal', 'vertical'].includes(options.mode) || (options.order !== undefined && !['scene', 'axis'].includes(options.order))) reject('invalid_params', 'Invalid layout mode or child order')
@@ -120,8 +137,9 @@ export function prepareLayoutAdd(doc: DesignDocument, ids: readonly string[], op
   if (!sketch && selected.some(n => n.kind === 'section')) reject('invalid_parent', 'Sections do not support Auto Layout')
   if (sketch && selected.length > 1 && selected.some(n => n.kind === 'section')) reject('invalid_parent', 'Sections cannot be nested in a frame')
   if (selected.some(n => n.booleanOperation || (n.mask && n.children.length))) reject('unsupported_layout_topology', 'Boolean and mask containers require their dedicated operations')
-  const inplace = selected.length === 1 && (target.kind === 'frame' || target.kind === 'group' || sketch && target.kind === 'section')
+  const inplace = selected.length === 1 && !isMaskGroupContainer(doc, target) && (target.kind === 'frame' || target.kind === 'group' || sketch && target.kind === 'section')
   if (inplace && (target.booleanOperation || target.mask)) reject('unsupported_layout_topology', 'Boolean and mask groups cannot be converted to layout frames')
+  if (inplace && hasSketchGroupTint(target)) reject('unsupported_layout_topology', 'Remove the group tints before converting this group to a frame.')
   if (inplace && (options.id !== undefined || options.name !== undefined)) reject('invalid_params', 'id and name apply only to newly created wrappers')
   const layout = { ...defaultLayout(), ...(inplace ? target.layout : undefined), mode: options.mode }
   if (layout.mode !== 'horizontal' && layout.align === 'baseline') layout.align = 'start'
@@ -150,9 +168,22 @@ export function prepareLayoutAdd(doc: DesignDocument, ids: readonly string[], op
     layout.padding = padding
   }
   if (inplace) {
-    const children = storageOrder(childOrder(doc, target.children, options.mode, options.order ?? 'scene'))
+    const planned = hasDirectMaskChild(doc, target) ? planMaskGroupWraps(doc, target) : undefined
+    const wrapCoords = planned?.wraps.length
+      ? new Map(planned.wraps.map(w => [w.groupId, [w.x, w.y] as const]))
+      : undefined
+    const baseChildren = planned ? planned.nextChildren : target.children
+    const children = storageOrder(childOrder(doc, baseChildren, options.mode, options.order ?? 'scene', wrapCoords))
     const needsSketchTag = sketch && target.bindings?.sketchStack !== 'true'
-    return { pageId: index.pageId, target: target.id, layout, childOrder: children, changed: target.kind !== 'frame' || !equalValue(target.layout, layout) || !equalValue(target.children, children) || needsSketchTag, sketch }
+    return {
+      pageId: index.pageId,
+      target: target.id,
+      ...(planned?.wraps.length ? { maskWraps: planned.wraps } : {}),
+      layout,
+      childOrder: children,
+      changed: !!planned?.wraps.length || target.kind !== 'frame' || !equalValue(target.layout, layout) || !equalValue(target.children, children) || needsSketchTag,
+      sketch,
+    }
   }
   const wrap = prepareSelectionWrap(doc, index.ids, state, index, { allowLayoutParent: true }), wrapper = node('frame', 0, 0, wrap.width, wrap.height)
   if (options.id !== undefined) {
@@ -174,6 +205,7 @@ export function applyLayoutAdd(doc: DesignDocument, plan: LayoutAddPlan, flow = 
     applySelectionWrap(doc, plan.wrap, plan.wrapper)
   }
   const target = doc.nodes[plan.target]
+  if (plan.maskWraps?.length) applyMaskGroupWraps(doc, target.id, plan.maskWraps)
   if (target.kind !== 'section') target.kind = 'frame'
   target.layout = plan.layout; target.children = [...plan.childOrder]
   if (!plan.sketch && flow && plan.layout.wrap) applyLayoutWrap(target, true)

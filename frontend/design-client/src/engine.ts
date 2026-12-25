@@ -58,6 +58,9 @@ import { GRADIENT_SPREAD_SCHEMA, hasSchema15Features, hasSchema38Features, hasSc
 import { bakeRepeatsInDocument, expandRepeats, repeatAfterLocalTransform, repeatSourceId, transformRepeatPivot } from './repeat-transforms'
 import * as ComponentSlots from './component-slots'
 import { previewLayoutSuggestion, applyLayoutSuggestion, type LayoutSuggestionPreview } from './layout-suggestions'
+import { applyMaskGroupWraps, hasDirectMaskChild, hasSketchGroupTint, isMaskGroupContainer, planMaskGroupWraps, singleChildPreservedPadding } from './layout-guard-helpers'
+import { migrateCrossPageReparent } from './reparent-page-migration'
+import { translateRuntimeError } from './runtime-error-i18n'
 import { syncCodeBlockHeight } from './board-tools'
 import { applyIslandLayout, layoutFlowIsland, sameChildOrder } from './layout-reorder-island'
 import { gridDragPreview } from './layout-grid-drag'
@@ -2946,9 +2949,9 @@ export class Editor {
       ? (pref.locale === 'en' ? 'Stack' : '层叠')
       : (pref.locale === 'en' ? 'Auto layout' : '自动布局')
     const single = ids.length === 1 ? this.state.doc.nodes[ids[0]] : undefined
-    const singleContainer = !!single && container(single)
+    const singleContainer = !!single && container(single) && !isMaskGroupContainer(this.state.doc, single)
     const singleSketchStack = sketch && !!single && !singleContainer && !single.booleanOperation && !single.mask &&
-      requestedMode !== 'grid'
+      !isMaskGroupContainer(this.state.doc, single) && requestedMode !== 'grid'
     if (!sketch && requestedMode !== 'none' && ids.some(id => this.state.doc.nodes[id]?.kind === 'section'))
       throw new SelectionCommandError('invalid_parent', 'Sections do not support Auto Layout')
     if (sketch && requestedMode !== 'none' && ids.length > 1 && ids.some(id => this.state.doc.nodes[id]?.kind === 'section'))
@@ -2958,25 +2961,35 @@ export class Editor {
       // outset, so an aligned selection starts with zero inferred padding.
       const admitted = layoutCommandAdmission(this.state.doc, ids, 'add', sketch), roots = admitted.ids
       if (roots.some(id => this.state.doc.nodes[id].booleanOperation || this.state.doc.nodes[id].mask)) throw new Error('Boolean and mask containers require dedicated operations')
-      if (roots.length === 1 && container(this.state.doc.nodes[roots[0]])) {
+      if (roots.length === 1 && container(this.state.doc.nodes[roots[0]]) && !isMaskGroupContainer(this.state.doc, this.state.doc.nodes[roots[0]])) {
+        if (hasSketchGroupTint(this.state.doc.nodes[roots[0]])) {
+          throw new SelectionCommandError('unsupported_layout_topology', translateRuntimeError('请先移除编组色调，再将编组转换为画框。', pref.locale))
+        }
         const result = this.change(sketch ? sketchStackHistoryLabel('set', pref.locale) : '设置自动布局', doc => {
           assertOwner(doc); layoutCommandAdmission(doc, ids, 'add', sketch)
-          const inferred = JSON.parse(inferred_layout_json(serializeDocumentJson(doc), roots[0]))
           const target = doc.nodes[roots[0]]
+          const maskWraps = hasDirectMaskChild(doc, target) ? planMaskGroupWraps(doc, target, pref.locale).wraps : []
+          if (maskWraps.length) applyMaskGroupWraps(doc, target.id, maskWraps)
+          const inferred = JSON.parse(inferred_layout_json(serializeDocumentJson(doc), roots[0]))
           const hugGroup = (inferred.direction === 'horizontal' || inferred.direction === 'vertical')
             && materializeGroupContent(doc, roots[0])
           if (hugGroup) inferred.padding = [0, 0, 0, 0]
           if (!sketch || target.kind !== 'section') target.kind = 'frame'
           target.layout = { ...defaultLayout(), ...target.layout, mode: 'horizontal', ...(sketch && (!target.layout || target.layout.mode === 'none') ? { stackingOrder: 'first-on-top' as const } : {}) }
-          if (!applyInferredFrame(doc, target.id, inferred) && target.kind !== 'section' && target.children.length >= 2) {
-            const tree = JSON.parse(
-              inferred_hierarchy_json(
-                serializeDocumentJson(doc),
-                JSON.stringify(target.children),
-                JSON.stringify([target.width, target.height]),
-              ),
-            ) as InferredHierarchyNode | null
-            applyInferredHierarchyToFrame(doc, target.id, tree)
+          if (!applyInferredFrame(doc, target.id, inferred)) {
+            if (target.kind !== 'section' && target.children.length >= 2) {
+              const tree = JSON.parse(
+                inferred_hierarchy_json(
+                  serializeDocumentJson(doc),
+                  JSON.stringify(target.children),
+                  JSON.stringify([target.width, target.height]),
+                ),
+              ) as InferredHierarchyNode | null
+              applyInferredHierarchyToFrame(doc, target.id, tree)
+            } else if (maskWraps.length && target.children.length === 1) {
+              const pad = singleChildPreservedPadding(target, doc.nodes[target.children[0]])
+              if (pad) target.layout = { ...target.layout, padding: pad }
+            }
           }
           restoreSketchContainerFit(doc, target)
           if (hugGroup) target.sizing = { ...defaultSizing(), ...target.sizing, width: 'hug', height: 'hug' }
@@ -3758,53 +3771,7 @@ export class Editor {
           if (sizing) moved.sizing = sizing
         }
       }
-      // Detach connector endpoints that become cross-page after moving layers
-      // between pages so a moved target never stretches a connector on another page.
-      const pageOfNode = (doc: DesignDocument) => {
-        const map = new Map<string, string>()
-        const walk = (nodeId: string, pageId: string) => {
-          if (map.has(nodeId)) return
-          map.set(nodeId, pageId)
-          for (const childId of doc.nodes[nodeId]?.children ?? []) walk(childId, pageId)
-        }
-        for (const pg of doc.pages) {
-          for (const rootId of pg.children) walk(rootId, pg.id)
-        }
-        return map
-      }
-      const nextPages = pageOfNode(next)
-      for (const cid in next.nodes) {
-        const conn = next.nodes[cid]?.connector
-        if (!conn) continue
-        const connPage = nextPages.get(cid)
-        for (const side of ['from', 'to'] as const) {
-          const ep = conn[side]
-          if (ep.nodeId && nextPages.get(ep.nodeId) !== connPage) {
-            const oldTarget = d.nodes[ep.nodeId]
-            if (oldTarget && ep.anchor) {
-              const point = clampConnectorPoint(apply(worldMatrix(d, oldTarget.id, parents), { x: oldTarget.width * ep.anchor.x, y: oldTarget.height * ep.anchor.y })); if (point) ep.point = point
-            }
-            delete ep.nodeId
-            delete ep.anchor
-          }
-        }
-      }
-      if (next.reviews?.length) {
-        let targetPage: string | undefined = parent
-        while (targetPage && next.nodes[targetPage]) targetPage = parents.get(targetPage)
-        if (targetPage && next.pages.some(p => p.id === targetPage)) {
-          const moved = new Set<string>()
-          const collect = (id: string) => {
-            if (moved.has(id)) return
-            moved.add(id)
-            for (const child of next.nodes[id]?.children || []) collect(child)
-          }
-          for (const id of roots) collect(id)
-          for (const review of next.reviews) {
-            if (review.nodeId && moved.has(review.nodeId)) review.pageId = targetPage
-          }
-        }
-      }
+      migrateCrossPageReparent(d, next, parents, roots, parent)
     }, selectionAfter ?? roots)
     } catch (error) { action.result(ActionOutcome.rejected, ActionReason.validation); throw error }
     finally { action.finish() }
