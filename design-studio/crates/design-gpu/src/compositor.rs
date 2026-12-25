@@ -14,11 +14,18 @@ use futureox_design_kernel::{
     texture_replay::{SourcePlan, TileOutcome, TilePlan as TextureTilePlan},
 };
 mod images;
+mod mask_lifetime;
 mod optical_batch;
+mod plane_fusion;
+mod solid_batch;
 use foldhash::{HashMap, HashMapExt};
 use images::{Variant, image_adjust_tag};
 #[cfg(test)]
 use images::{adjusted_image_pixels, image_key, image_key_parts};
+use mask_lifetime::MaskLifetimes;
+#[cfg(test)]
+use solid_batch::{area_program_first, batchable, rect_box};
+use solid_batch::{BatchInstance, BatchShape, leaf_instances, scalar_leaf_instance};
 
 const BLENDS: [&str; 21] = [
     "normal",
@@ -172,237 +179,6 @@ fn seed_parameters(scene: &GpuScene, color: [f32; 3], checker: [f32; 3], u: &mut
         f32::from(scene.grid && !scene.transparent),
     ]);
 }
-/// Test-visible admission predicate for the instanced solid batch.
-#[cfg(test)]
-fn batchable(scene: &GpuScene, n: &GpuNode) -> bool {
-    let mut out = Vec::new();
-    leaf_instances(scene, n, true, &mut out).unwrap_or(false)
-}
-/// First vec4 word of a path's sampled interval program when every coherent
-/// sample is classified 0/1 by the shared `sampleCoverage` evaluator. Header 3
-/// holds four correlated spans per row, header 4 the sampled rectangle record,
-/// and header 5 the compact span-word program (`dense_coverage::pack`); the
-/// continuous area (0/1) programs keep their fractional masks and ordinary draws.
-fn area_program_first(scene: &GpuScene, p: &GpuPath) -> Option<u32> {
-    let area = p.area.as_ref()?;
-    if p.rect.empty() {
-        return None;
-    }
-    let header = *scene.curves.get(area.first as usize * 4)?;
-    (header == 3. || header == 4. || header == 5.).then_some(area.first)
-}
-/// One ordered solid-batch record: either the whole-pixel rectangle test, a
-/// sampled interval program, or the legacy winding program (`analytic`).
-#[derive(Clone, Copy)]
-enum BatchShape {
-    Rect {
-        bounds: [f32; 4],
-        even_odd: bool,
-    },
-    Area {
-        first: u32,
-    },
-    Winding {
-        first: u32,
-        count: u32,
-        bands: f32,
-        even_odd: bool,
-    },
-}
-#[derive(Clone, Copy)]
-struct BatchInstance {
-    /// Program/geometry rectangle in device coordinates (shape-local origin).
-    rect: Rect,
-    shape: BatchShape,
-    /// Premultiplied byte colour, exactly what the ordinary solid pass stores.
-    color: [f32; 4],
-}
-/// Records for one solid leaf in painter order. A leaf without strokes is one
-/// fill record. A leaf whose single centre stroke is fully opaque adds the
-/// stroke record: source-over is associative and both intermediates are exact
-/// byte bytes, so painting fill then stroke on the transparent layer and
-/// merging is the same sequence of byte blends as painting both on the target.
-fn leaf_instances(
-    scene: &GpuScene,
-    n: &GpuNode,
-    sampled_areas: bool,
-    out: &mut Vec<BatchInstance>,
-) -> Result<bool, String> {
-    if n.optical_prefix_next.is_some() {
-        return Ok(false);
-    }
-    let start = out.len();
-    let simple = n.opacity == 1.
-        && n.blend == "normal"
-        && !n.passthrough
-        && n.children.is_empty()
-        && n.effects.is_empty()
-        && n.tint.is_none()
-        && n.tints.is_empty()
-        && n.fills.len() == 1
-        && n.fills[0].visible
-        && n.fills[0].kind == "solid"
-        && n.fills[0].blend == "normal"
-        && n.fills[0].opacity == 1.
-        && !n.fills[0].figma_gradient
-        && n.fills[0].stops.len() <= 32;
-    if !simple {
-        // A stroke-only leaf owns no fill mask; its single centre outline is a
-        // sampled interval program painted straight over the destination.
-        if n.opacity != 1.
-            || n.blend != "normal"
-            || n.passthrough
-            || !n.children.is_empty()
-            || !n.effects.is_empty()
-            || n.tint.is_some()
-            || !n.tints.is_empty()
-            || !n.fills.is_empty()
-            || n.strokes.len() != 1
-            || n.mask_id.is_some()
-        {
-            return Ok(false);
-        }
-        let stroke = &n.strokes[0];
-        if !sampled_areas
-            || stroke.align != "center"
-            || stroke.paint.kind != "solid"
-            || stroke.paint.blend != "normal"
-            || stroke.paint.constant_color().is_none()
-        {
-            return Ok(false);
-        }
-        let Some(first) = area_program_first(scene, &stroke.path) else {
-            return Ok(false);
-        };
-        let color = futureox_design_kernel::paint::solid_rgba8(
-            &stroke.paint.color,
-            stroke.paint.opacity as f32,
-        )?
-        .0;
-        // A translucent stroke layers through the mask pipeline's rounded
-        // alpha multiply, which does not reproduce the premultiplied bytes at
-        // partial coherent coverage (measured: blue 90 vs 85 at alpha 48).
-        // Only a fully opaque stroke replaces the layer with identical bytes.
-        if color[3] != 1. {
-            return Ok(false);
-        }
-        out.push(BatchInstance {
-            rect: stroke.path.rect,
-            shape: BatchShape::Area { first },
-            color,
-        });
-        return Ok(true);
-    }
-    let paint = &n.fills[0];
-    let fill_shape = if let Some(bounds) = rect_box(scene, n) {
-        BatchShape::Rect {
-            bounds,
-            even_odd: n.fill.rule == "evenodd",
-        }
-    } else if sampled_areas && let Some(first) = area_program_first(scene, &n.fill) {
-        BatchShape::Area { first }
-    } else if let Some(a) = &n.fill.analytic {
-        BatchShape::Winding {
-            first: a.first,
-            count: a.count,
-            bands: a.bands.map_or(-1., |b| b as f32),
-            even_odd: n.fill.rule == "evenodd",
-        }
-    } else {
-        return Ok(false);
-    };
-    let fill_color =
-        futureox_design_kernel::paint::solid_rgba8(&paint.color, paint.opacity as f32)?.0;
-    out.push(BatchInstance {
-        rect: n.fill.rect,
-        shape: fill_shape,
-        color: fill_color,
-    });
-    // One opaque centre stroke on top keeps the ordinary layer sequence
-    // byte-identical: the stroke's exact bytes replace the layer, so the
-    // intermediate quantisation cannot change the final merge.
-    if !n.strokes.is_empty() {
-        if !sampled_areas || n.strokes.len() != 1 || n.mask_id.is_some() {
-            out.truncate(start);
-            return Ok(false);
-        }
-        let stroke = &n.strokes[0];
-        let opaque = stroke.align == "center"
-            && stroke.paint.kind == "solid"
-            && stroke.paint.blend == "normal"
-            && stroke.paint.constant_color().is_some();
-        let stroke_color = if opaque {
-            futureox_design_kernel::paint::solid_rgba8(
-                &stroke.paint.color,
-                stroke.paint.opacity as f32,
-            )?
-            .0
-        } else {
-            [0.; 4]
-        };
-        let Some(first) = opaque
-            .then(|| area_program_first(scene, &stroke.path))
-            .flatten()
-        else {
-            out.truncate(start);
-            return Ok(false);
-        };
-        // The transparent layer is 8-bit; only a premultiplied alpha of exactly
-        // one replaces it with the same bytes the batch writes.
-        if stroke_color[3] != 1. {
-            out.truncate(start);
-            return Ok(false);
-        }
-        out.push(BatchInstance {
-            rect: stroke.path.rect,
-            shape: BatchShape::Area { first },
-            color: stroke_color,
-        });
-    }
-    Ok(true)
-}
-/// Local rectangle edges of a mask whose stored program is the four-sample
-/// rectangle record (`AreaProgram::samples_at_rect`) with whole-device-pixel
-/// edges. The instanced shader tests the same four sample offsets directly, and
-/// for integer edges its f32 compare answers exactly like the program's exact
-/// binary64 compare: every remainder word is zero and the edges reduce to the
-/// integer floor/up offsets. Any fractional edge keeps the mask's exact
-/// analytic compare, so those leaves keep their ordinary draws.
-fn rect_box(scene: &GpuScene, n: &GpuNode) -> Option<[f32; 4]> {
-    let paint = n.fills.first()?;
-    if paint.kind != "solid" || paint.opacity != 1. {
-        return None;
-    }
-    let area = n.fill.area.as_ref()?;
-    if area.count != 7 {
-        return None;
-    }
-    let rect = n.fill.rect;
-    let base = area.first as usize * 4;
-    let words = scene.curves.get(base..base + 28)?;
-    // Header 4 is the sampled rectangle program. Headers 0/1/3/5 carry
-    // continuous coverage or general scanlines and must keep their masks.
-    if words[0] != 4. || words[2] != rect.w as f32 || words[3] != rect.h as f32 {
-        return None;
-    }
-    if words[12..28].iter().any(|word| *word != 0.) {
-        return None;
-    }
-    let bounds = [
-        words[4] + words[6],
-        words[8] + words[10],
-        words[5] + words[7],
-        words[9] + words[11],
-    ];
-    (bounds[0] >= 0.
-        && bounds[1] >= 0.
-        && bounds[2] > bounds[0]
-        && bounds[3] > bounds[1]
-        && bounds[2] <= rect.w as f32
-        && bounds[3] <= rect.h as f32
-        && bounds.iter().all(|v| v.abs() <= 16_777_216.))
-    .then_some(bounds)
-}
 pub(crate) fn render(
     frame: &mut Frame<'_>,
     scene: &GpuScene,
@@ -415,10 +191,12 @@ pub(crate) fn render(
     {
         return Err("Texture replay requires bounded SDR sample planes".into());
     }
+    let mask_lifetimes = MaskLifetimes::from_scene(scene);
     let mut c = Compositor {
         frame,
         scene,
         masks: HashMap::new(),
+        mask_lifetimes,
         images: HashMap::new(),
         image_dims: HashMap::new(),
         image_slots: HashMap::new(),
@@ -588,6 +366,7 @@ struct Compositor<'a, 'b, 'c> {
     frame: &'a mut Frame<'b>,
     scene: &'c GpuScene,
     masks: HashMap<MaskKey, Surface>,
+    mask_lifetimes: MaskLifetimes,
     images: HashMap<Variant, Surface>,
     image_dims: HashMap<&'c str, (usize, [u32; 2])>,
     image_slots: HashMap<Variant, [i32; 2]>,
@@ -654,12 +433,41 @@ impl<'c> Compositor<'_, '_, 'c> {
             return Err("Native GPU scene nesting exceeds 64".into());
         }
         let scene = self.scene;
-        for id in ids {
-            let Some(n) = scene.nodes.get(id) else {
+        let mut at = 0;
+        while at < ids.len() {
+            let Some(n) = scene.nodes.get(&ids[at]) else {
+                at += 1;
                 continue;
             };
+            at += 1;
             if n.opacity <= 0. {
                 continue;
+            }
+            if clip.is_none() && self.inherited_tints.is_empty() {
+                let capacity = self.frame.instance_capacity();
+                if capacity > 0
+                    && let Some(first) = scalar_leaf_instance(scene, n)?
+                {
+                    let mut instances = vec![first];
+                    let mut end = at;
+                    while end < ids.len() && instances.len() < capacity {
+                        let Some(next) = scene.nodes.get(&ids[end]) else {
+                            break;
+                        };
+                        if next.opacity <= 0. {
+                            end += 1;
+                            continue;
+                        }
+                        let Some(inst) = scalar_leaf_instance(scene, next)? else {
+                            break;
+                        };
+                        instances.push(inst);
+                        end += 1;
+                    }
+                    self.batch_scalar(&instances, target)?;
+                    at = end;
+                    continue;
+                }
             }
             if !scene.float_compositing
                 && self.inherited_tints.is_empty()
@@ -688,6 +496,7 @@ impl<'c> Compositor<'_, '_, 'c> {
                 self.configure_paint(&mut u, n, p, 4)?;
                 u[16..20].copy_from_slice(&[16., 0., n.opacity as f32, f32::from(clip.is_some())]);
                 self.frame.draw(target, u, &inputs, true, None)?;
+                self.release_path_mask(&n.fill);
                 continue;
             }
             let (source, under_shadows, coverage) = self.scalar_node(n, target, depth)?;
@@ -710,6 +519,7 @@ impl<'c> Compositor<'_, '_, 'c> {
                 self.frame.release(&[target]);
             }
             self.frame.release(&[source]);
+            self.release_path_mask(&n.fill);
             target = next;
         }
         Ok(target)
@@ -724,11 +534,6 @@ impl<'c> Compositor<'_, '_, 'c> {
             return Err("Native GPU scene nesting exceeds 64".into());
         }
         let scene = self.scene;
-        let mut layer = if n.passthrough {
-            self.copy(backdrop, n.rect)?
-        } else {
-            self.frame.empty(n.rect)?
-        };
         let fill = self.mask(&n.fill, 4)?;
         let tint_depth = self.inherited_tints.len();
         let inherited_tints = self.inherited_tints.clone();
@@ -738,7 +543,15 @@ impl<'c> Compositor<'_, '_, 'c> {
             self.inherited_tints.extend(own_tints.iter());
         }
         let backdrop_effect = futureox_design_kernel::scene::selected_backdrop(&n.effects);
+        let mut layer_opt: Option<Surface> = if n.passthrough {
+            Some(self.copy(backdrop, n.rect)?)
+        } else if backdrop_effect.is_some() {
+            Some(self.frame.empty(n.rect)?)
+        } else {
+            None
+        };
         if let Some(fx) = backdrop_effect {
+            let mut layer = layer_opt.unwrap();
             let sketch_backdrop = fx.sketch_backdrop
                 || fx
                     .gradient_blur
@@ -869,15 +682,34 @@ impl<'c> Compositor<'_, '_, 'c> {
                 self.frame.release(&[blurred, layer]);
                 layer = next;
             }
+            layer_opt = Some(layer);
         }
         for p in &n.fills {
             if !p.visible {
                 continue;
             }
             let painted = self.paint(n, p, fill, 4)?;
-            layer = self.merge(painted, layer, &p.blend, 1., None)?;
-            self.frame.release(&[painted]);
+            if layer_opt.is_none()
+                && p.blend == "normal"
+                && self.scene.color_management.is_none()
+                && painted.rect == n.rect
+            {
+                // First normal fill onto an empty transparent layer: `over(0, painted, 0)`
+                // is a 0-ULP identity, avoiding both the clear pass and the copy-compose pass.
+                layer_opt = Some(painted);
+            } else {
+                let dst = match layer_opt {
+                    Some(existing) => existing,
+                    None => self.frame.empty(n.rect)?,
+                };
+                layer_opt = Some(self.merge(painted, dst, &p.blend, 1., None)?);
+                self.frame.release(&[painted]);
+            }
         }
+        let mut layer = match layer_opt {
+            Some(existing) => existing,
+            None => self.frame.empty(n.rect)?,
+        };
         if has_children && !inherited_tints.is_empty() {
             let next = self.apply_tint_list(layer, inherited_tints.iter().copied())?;
             if next.id != layer.id {
@@ -901,6 +733,7 @@ impl<'c> Compositor<'_, '_, 'c> {
                 }
                 let masked = self.compose(raw, target, "normal", mask_node.opacity, None)?;
                 self.frame.release(&[raw, target]);
+                self.release_path_mask(&mask_node.fill);
                 masked
             } else {
                 empty
@@ -966,6 +799,7 @@ impl<'c> Compositor<'_, '_, 'c> {
             if mask.id != raw.id {
                 self.frame.release(&[mask]);
             }
+            self.release_path_mask(&s.path);
         }
         if !has_children {
             layer = self.apply_tint_list(layer, inherited_tints.iter().copied())?;
@@ -1621,6 +1455,7 @@ impl<'c> Compositor<'_, '_, 'c> {
                     self.frame.release(&[combined]);
                 }
             }
+            self.release_path_mask(&node.fill);
             return Ok(true);
         }
         let template = futureox_design_kernel::texture_replay::parameter_template()?;
@@ -1808,6 +1643,46 @@ impl<'c> Compositor<'_, '_, 'c> {
             return self.replace_region(29., src, dst, opacity, mask);
         }
         if mode != "normal" || self.scene.float_compositing {
+            if !matches!(mode, "sketch-gradient-over" | "plus-lighter") {
+                let mut region = src.rect.intersect(dst.rect);
+                if let Some(m) = mask {
+                    region = region.intersect(m.rect);
+                }
+                if region.empty() || opacity <= 0. {
+                    return Ok(dst);
+                }
+                let region_px = u64::from(region.w) * u64::from(region.h);
+                let dst_px = u64::from(dst.rect.w) * u64::from(dst.rect.h);
+                if region_px.saturating_mul(2) <= dst_px {
+                    // Pad float snapshots by +1 texel on right/bottom (clamped
+                    // to `dst.rect`) so `bsCorner4` observes identical neighbors.
+                    let snap_rect = if self.scene.float_compositing {
+                        Rect::new(
+                            region.x,
+                            region.y,
+                            (region.w + 1).min((dst.rect.right() - region.x) as u32),
+                            (region.h + 1).min((dst.rect.bottom() - region.y) as u32),
+                        )
+                    } else {
+                        region
+                    };
+                    let snapshot = self.frame.snapshot_rect(dst, snap_rect)?;
+                    let b = blend(mode)?;
+                    let mut inputs = vec![src, snapshot];
+                    inputs.extend(mask);
+                    let mut u = parameters(dst.rect, &inputs);
+                    u[16..20].copy_from_slice(&[
+                        3.,
+                        b,
+                        opacity as f32,
+                        f32::from(mask.is_some()),
+                    ]);
+                    self.frame
+                        .draw_region(dst, u, &inputs, false, None, Some(region))?;
+                    self.frame.release(&[snapshot]);
+                    return Ok(dst);
+                }
+            }
             let out = self.compose(src, dst, mode, opacity, mask)?;
             self.frame.release(&[dst]);
             return Ok(out);
@@ -1911,7 +1786,17 @@ impl<'c> Compositor<'_, '_, 'c> {
         if region.empty() || opacity <= 0. {
             return Ok(dst);
         }
-        let snapshot = self.copy(dst, region)?;
+        let snap_rect = if self.scene.float_compositing {
+            Rect::new(
+                region.x,
+                region.y,
+                (region.w + 1).min((dst.rect.right() - region.x) as u32),
+                (region.h + 1).min((dst.rect.bottom() - region.y) as u32),
+            )
+        } else {
+            region
+        };
+        let snapshot = self.frame.snapshot_rect(dst, snap_rect)?;
         let mut inputs = vec![src, snapshot];
         inputs.extend(mask);
         let mut u = parameters(dst.rect, &inputs);
@@ -1925,148 +1810,6 @@ impl<'c> Compositor<'_, '_, 'c> {
             .draw_region(dst, u, &inputs, false, None, Some(region))?;
         self.frame.release(&[snapshot]);
         Ok(dst)
-    }
-    // ---- Fused coherent-plane assembly ------------------------------------
-    // Every helper below replays four per-plane draws that shared one
-    // rectangle, one uniform block and one stream position with a single MRT
-    // draw. `plane_set` returns `None` whenever that invariant does not hold,
-    // and the caller keeps the historical per-plane loop.
-    fn plane_fusion(&self) -> bool {
-        self.frame.plane_fusion()
-    }
-    fn plane_set(surfaces: &[Surface]) -> Option<[Surface; 4]> {
-        Frame::plane_set(surfaces)
-    }
-    /// Mode-35 constant-paint over for four coherent planes. `None` keeps the
-    /// historical per-plane `paint_over` sequence.
-    fn paint_over_planes(
-        &mut self,
-        paint: &GpuPaint,
-        masks: &[Surface; 4],
-        planes: [Surface; 4],
-    ) -> Result<Option<[Surface; 4]>, String> {
-        if self.scene.float_compositing || paint.blend != "normal" {
-            return Ok(None);
-        }
-        let Some(color) = paint.constant_color() else {
-            return Ok(None);
-        };
-        let rgb = rgb(self.scene, color)?;
-        let alpha = self.scene.colors.get(color).map_or(1., |c| c[3]);
-        let source = Pixel::rgba(rgb[0], rgb[1], rgb[2], alpha).opacity(paint.opacity as f32);
-        let mut u = parameters(planes[0].rect, &[planes[0], masks[0]]);
-        u[16] = 35.;
-        u[28..32].copy_from_slice(&source.0);
-        Ok(Some(self.frame.solid_over_planes(planes, *masks, u)?))
-    }
-    /// Mode-3 compose of four coherent planes.
-    fn compose_planes(
-        &mut self,
-        sources: [Surface; 4],
-        destinations: [Surface; 4],
-        mode: &str,
-        opacity: f64,
-        masks: Option<[Surface; 4]>,
-    ) -> Result<[Surface; 4], String> {
-        let b = blend(mode)?;
-        let mut inputs = vec![sources[0], destinations[0]];
-        inputs.extend(masks.map(|masks| masks[0]));
-        let mut u = parameters(destinations[0].rect, &inputs);
-        u[16] = 3.;
-        u[17] = b;
-        u[18] = opacity as f32;
-        u[19] = f32::from(masks.is_some());
-        let masks = masks.unwrap_or_else(|| self.frame.blank_planes());
-        self.frame.compose3_planes(sources, destinations, masks, u)
-    }
-    /// Mode-28/29 region replacement of four coherent planes: one fused copy
-    /// of the backdrop snapshots, then one fused replace draw.
-    fn replace_region_planes(
-        &mut self,
-        mode: f32,
-        sources: [Surface; 4],
-        destinations: [Surface; 4],
-        opacity: f64,
-        masks: Option<[Surface; 4]>,
-    ) -> Result<[Surface; 4], String> {
-        let mut region = sources[0].rect.intersect(destinations[0].rect);
-        if let Some(masks) = masks {
-            region = region.intersect(masks[0].rect);
-        }
-        if region.empty() || opacity <= 0. {
-            return Ok(destinations);
-        }
-        let snapshots = self.frame.copy_planes(destinations, region)?;
-        let mut inputs = vec![sources[0], snapshots[0]];
-        inputs.extend(masks.map(|masks| masks[0]));
-        let mut u = parameters(destinations[0].rect, &inputs);
-        u[16..20].copy_from_slice(&[
-            mode,
-            if mode == 28. { 1. } else { 0. },
-            opacity as f32,
-            f32::from(masks.is_some()),
-        ]);
-        let masks = masks.unwrap_or_else(|| self.frame.blank_planes());
-        self.frame
-            .replace_planes(sources, snapshots, masks, destinations, u, region)?;
-        self.frame.release(&snapshots);
-        Ok(destinations)
-    }
-    fn interpolate_planes(
-        &mut self,
-        sources: [Surface; 4],
-        destinations: [Surface; 4],
-        opacity: f64,
-        masks: Option<[Surface; 4]>,
-    ) -> Result<[Surface; 4], String> {
-        self.replace_region_planes(28., sources, destinations, opacity, masks)
-    }
-    /// Same decision tree as `merge`, replayed as one MRT draw. `None` keeps
-    /// the historical per-plane loop (float surfaces).
-    fn merge_planes(
-        &mut self,
-        sources: [Surface; 4],
-        destinations: [Surface; 4],
-        mode: &str,
-        opacity: f64,
-        masks: Option<[Surface; 4]>,
-    ) -> Result<Option<[Surface; 4]>, String> {
-        if self.scene.float_compositing {
-            return Ok(None);
-        }
-        if self.scene.integrated_blur && mode == "normal" {
-            return Ok(Some(self.replace_region_planes(
-                29.,
-                sources,
-                destinations,
-                opacity,
-                masks,
-            )?));
-        }
-        if mode != "normal" {
-            return Ok(Some(self.compose_planes(
-                sources,
-                destinations,
-                mode,
-                opacity,
-                masks,
-            )?));
-        }
-        let mut inputs = vec![sources[0], sources[0]];
-        inputs.extend(masks.map(|masks| masks[0]));
-        let mut u = parameters(destinations[0].rect, &inputs);
-        u[16..20].copy_from_slice(&[15., 0., opacity as f32, f32::from(masks.is_some())]);
-        let mut region = sources[0].rect.intersect(destinations[0].rect);
-        if let Some(masks) = masks {
-            region = region.intersect(masks[0].rect);
-        }
-        if region.empty() {
-            return Ok(Some(destinations));
-        }
-        let mask_planes = masks.unwrap_or_else(|| self.frame.blank_planes());
-        self.frame
-            .merge15_planes(sources, mask_planes, destinations, u, Some(region))?;
-        Ok(Some(destinations))
     }
     fn configure_paint(
         &self,
@@ -2399,6 +2142,50 @@ impl<'c> Compositor<'_, '_, 'c> {
         self.frame.draw(out, u, &inputs, false, None)?;
         Ok(out)
     }
+    fn batch_scalar(&mut self, instances: &[BatchInstance], target: Surface) -> Result<(), String> {
+        let mut data = Vec::with_capacity(instances.len() * 20);
+        for instance in instances {
+            let r = instance.rect;
+            let b = r.intersect(target.rect);
+            if b.empty() {
+                continue;
+            }
+            let BatchShape::Rect { bounds, even_odd } = instance.shape else {
+                return Err("Scalar solid batch requires integer rectangle records".into());
+            };
+            let color = instance.color;
+            data.extend([
+                r.x as f32,
+                r.y as f32,
+                r.w as f32,
+                r.h as f32,
+                0.,
+                0.,
+                -1.,
+                2. + f32::from(even_odd),
+                bounds[0],
+                bounds[1],
+                bounds[2],
+                bounds[3],
+                color[0],
+                color[1],
+                color[2],
+                color[3],
+                b.x as f32,
+                b.y as f32,
+                b.w as f32,
+                b.h as f32,
+            ]);
+        }
+        if data.is_empty() {
+            return Ok(());
+        }
+        let range = self.frame.add_instances(&data)?;
+        let mut u = parameters(target.rect, &[]);
+        u[36] = range.0 as f32;
+        u[37] = 0.;
+        self.frame.draw(target, u, &[], true, Some(range))
+    }
     fn batch(
         &mut self,
         instances: &[BatchInstance],
@@ -2677,6 +2464,7 @@ impl<'c> Compositor<'_, '_, 'c> {
                     u[16..20].copy_from_slice(&[16., 0., 1., f32::from(clip.is_some())]);
                     self.frame.draw(targets[i], u, &inputs, true, None)?;
                 }
+                self.release_path_mask(&n.fill);
                 continue;
             }
             if !scene.float_compositing
@@ -2698,19 +2486,48 @@ impl<'c> Compositor<'_, '_, 'c> {
                 && (!n.fills[0].figma_gradient || n.direct_partial_gradient)
             {
                 let paint = &n.fills[0];
-                for i in 0..4 {
-                    let mask = self.mask(&n.fill, i)?;
-                    let (coverage, owned) = if let Some(parent) = clip {
-                        let combined = self.combine(mask, parent[i], n.rect, false)?;
+                let leaf_masks = self.mask_planes(&n.fill)?;
+                let (coverage_masks, owned_combined) = if let Some(parent) = clip {
+                    if let Some(parent_planes) = Self::plane_set(parent) {
+                        let combined = self.combine_planes(leaf_masks, parent_planes, n.rect, false)?;
                         (combined, Some(combined))
                     } else {
-                        (mask, None)
-                    };
-                    targets[i] = self.paint_over(n, paint, coverage, targets[i], i)?;
-                    if let Some(extra) = owned {
-                        self.frame.release(&[extra]);
+                        let combined = [
+                            self.combine(leaf_masks[0], parent[0], n.rect, false)?,
+                            self.combine(leaf_masks[1], parent[1], n.rect, false)?,
+                            self.combine(leaf_masks[2], parent[2], n.rect, false)?,
+                            self.combine(leaf_masks[3], parent[3], n.rect, false)?,
+                        ];
+                        (combined, Some(combined))
+                    }
+                } else {
+                    (leaf_masks, None)
+                };
+                if self.plane_fusion()
+                    && paint.constant_color().is_some()
+                    && let Some(planes) = Self::plane_set(&targets)
+                {
+                    if let Some(next) =
+                        self.paint_over_planes(paint, &coverage_masks, planes, planes[0].rect)?
+                    {
+                        self.frame.release(&planes);
+                        targets = next.to_vec();
+                    } else {
+                        for i in 0..4 {
+                            targets[i] =
+                                self.paint_over(n, paint, coverage_masks[i], targets[i], i)?;
+                        }
+                    }
+                } else {
+                    for i in 0..4 {
+                        targets[i] =
+                            self.paint_over(n, paint, coverage_masks[i], targets[i], i)?;
                     }
                 }
+                if let Some(extra) = owned_combined {
+                    self.frame.release(&extra);
+                }
+                self.release_path_mask(&n.fill);
                 continue;
             }
             // Same isolating gradient group as the CPU export: quantize the
@@ -2780,6 +2597,10 @@ impl<'c> Compositor<'_, '_, 'c> {
                         self.frame.release(&[extra]);
                     }
                 }
+                self.release_path_mask(&child.fill);
+                if clip_group {
+                    self.release_path_mask(&n.fill);
+                }
                 continue;
             }
             let needs_mask = !n.fills.is_empty()
@@ -2788,9 +2609,11 @@ impl<'c> Compositor<'_, '_, 'c> {
                 || n.effects
                     .iter()
                     .any(|e| e.kind == "glass" || e.kind == "background-blur");
-            let masks = (0..if needs_mask { 4 } else { 0 })
-                .map(|i| self.mask(&n.fill, i))
-                .collect::<Result<Vec<_>, _>>()?;
+            let masks = if needs_mask {
+                self.mask_planes(&n.fill)?.to_vec()
+            } else {
+                Vec::new()
+            };
             let mask_id = n.mask_id.as_ref();
             if n.passthrough
                 && n.opacity == 1.
@@ -2800,11 +2623,23 @@ impl<'c> Compositor<'_, '_, 'c> {
                 && n.effects.is_empty()
             {
                 let combined = match (n.clip, clip) {
-                    (true, Some(clip_surfaces)) => Some(
-                        (0..4)
-                            .map(|i| self.combine(masks[i], clip_surfaces[i], n.rect, false))
-                            .collect::<Result<Vec<_>, _>>()?,
-                    ),
+                    (true, Some(clip_surfaces)) => {
+                        let fill_masks = [masks[0], masks[1], masks[2], masks[3]];
+                        if let Some(clip_planes) = Self::plane_set(clip_surfaces) {
+                            Some(
+                                self.combine_planes(fill_masks, clip_planes, n.rect, false)?
+                                    .to_vec(),
+                            )
+                        } else {
+                            Some(
+                                (0..4)
+                                    .map(|i| {
+                                        self.combine(masks[i], clip_surfaces[i], n.rect, false)
+                                    })
+                                    .collect::<Result<Vec<_>, _>>()?,
+                            )
+                        }
+                    }
                     _ => None,
                 };
                 targets = self.draw_list(
@@ -2818,6 +2653,7 @@ impl<'c> Compositor<'_, '_, 'c> {
                 if let Some(combined) = combined {
                     self.frame.release(&combined);
                 }
+                self.release_path_mask(&n.fill);
                 continue;
             }
             let in_place = clip.is_none()
@@ -2850,7 +2686,8 @@ impl<'c> Compositor<'_, '_, 'c> {
                     let mut planes = Self::plane_set(&targets).unwrap();
                     let mask_planes = Self::plane_set(&masks).unwrap();
                     for paint in &n.fills {
-                        let Some(next) = self.paint_over_planes(paint, &mask_planes, planes)?
+                        let Some(next) =
+                            self.paint_over_planes(paint, &mask_planes, planes, planes[0].rect)?
                         else {
                             return Err("Fused paint lost its constant colour".into());
                         };
@@ -2866,33 +2703,64 @@ impl<'c> Compositor<'_, '_, 'c> {
                     }
                 }
                 targets = self.draw_list(&n.children, targets, Some(&masks), depth + 1)?;
+                self.release_path_mask(&n.fill);
                 continue;
             }
-            let mut layers =
-                if self.plane_fusion() && !scene.float_compositing && targets.len() == 4 {
-                    if n.passthrough {
-                        match Self::plane_set(&targets) {
-                            Some(planes) => self.frame.copy_planes(planes, n.rect)?.to_vec(),
-                            None => targets
-                                .iter()
-                                .map(|s| self.copy(*s, n.rect))
-                                .collect::<Result<Vec<_>, _>>()?,
-                        }
-                    } else {
-                        self.frame.empty_planes(n.rect)?.to_vec()
+            let has_backdrop = !omit_optics
+                && futureox_design_kernel::scene::selected_backdrop(&n.effects).is_some();
+            let fused_fills = self.plane_fusion()
+                && !scene.float_compositing
+                && n.fills.iter().any(|paint| paint.visible)
+                && n.fills
+                    .iter()
+                    .filter(|paint| paint.visible)
+                    .all(|paint| paint.blend == "normal" && paint.constant_color().is_some())
+                && Self::plane_set(&masks).is_some();
+            let direct_fused_layer = !n.passthrough && !has_backdrop && fused_fills && targets.len() == 4;
+            let mut layers = if direct_fused_layer {
+                // Start directly from the immutable 1x1 transparent sentinel
+                // instead of allocating and clearing four empty_planes textures
+                // that the first solid_over_planes draw would immediately read
+                // as zeros and discard.
+                let mask_planes = Self::plane_set(&masks).unwrap();
+                let mut planes: Option<[Surface; 4]> = None;
+                for paint in n.fills.iter().filter(|paint| paint.visible) {
+                    let dest = planes.unwrap_or_else(|| self.frame.blank_planes());
+                    let Some(next) =
+                        self.paint_over_planes(paint, &mask_planes, dest, n.rect)?
+                    else {
+                        return Err("Fused paint lost its constant colour".into());
+                    };
+                    if let Some(prev) = planes {
+                        self.frame.release(&prev);
+                    }
+                    planes = Some(next);
+                }
+                planes.unwrap().to_vec()
+            } else if self.plane_fusion() && !scene.float_compositing && targets.len() == 4 {
+                if n.passthrough {
+                    match Self::plane_set(&targets) {
+                        Some(planes) => self.frame.copy_planes(planes, n.rect)?.to_vec(),
+                        None => targets
+                            .iter()
+                            .map(|s| self.copy(*s, n.rect))
+                            .collect::<Result<Vec<_>, _>>()?,
                     }
                 } else {
-                    targets
-                        .iter()
-                        .map(|s| {
-                            if n.passthrough {
-                                self.copy(*s, n.rect)
-                            } else {
-                                self.frame.empty(n.rect)
-                            }
-                        })
-                        .collect::<Result<Vec<_>, _>>()?
-                };
+                    self.frame.empty_planes(n.rect)?.to_vec()
+                }
+            } else {
+                targets
+                    .iter()
+                    .map(|s| {
+                        if n.passthrough {
+                            self.copy(*s, n.rect)
+                        } else {
+                            self.frame.empty(n.rect)
+                        }
+                    })
+                    .collect::<Result<Vec<_>, _>>()?
+            };
             let mut coverage: Option<Vec<Surface>> = None;
             if !omit_optics
                 && let Some(fx) = futureox_design_kernel::scene::selected_backdrop(&n.effects)
@@ -3020,37 +2888,35 @@ impl<'c> Compositor<'_, '_, 'c> {
                         .collect::<Result<Vec<_>, _>>()?
                 });
             }
-            let mut visible_fills = n.fills.iter().filter(|paint| paint.visible).peekable();
-            let fused_fills = self.plane_fusion()
-                && !scene.float_compositing
-                && visible_fills.peek().is_some()
-                && n.fills
-                    .iter()
-                    .filter(|paint| paint.visible)
-                    .all(|paint| paint.blend == "normal" && paint.constant_color().is_some())
-                && Self::plane_set(&layers).is_some()
-                && Self::plane_set(&masks).is_some();
-            if fused_fills {
-                // The same paints, in the same order, on all four planes: each
-                // plane's chain is independent, so a single MRT draw per paint
-                // reproduces every per-plane sequence byte for byte.
-                let mut planes = Self::plane_set(&layers).unwrap();
-                let mask_planes = Self::plane_set(&masks).unwrap();
-                for paint in visible_fills {
-                    let Some(next) = self.paint_over_planes(paint, &mask_planes, planes)? else {
-                        return Err("Fused paint lost its constant colour".into());
-                    };
-                    self.frame.release(&planes);
-                    planes = next;
-                }
-                layers = planes.to_vec();
-            } else {
-                for i in 0..4 {
-                    for paint in &n.fills {
-                        if !paint.visible {
-                            continue;
+            if !direct_fused_layer {
+                let mut visible_fills = n.fills.iter().filter(|paint| paint.visible).peekable();
+                let fused_here = fused_fills
+                    && visible_fills.peek().is_some()
+                    && Self::plane_set(&layers).is_some();
+                if fused_here {
+                    // The same paints, in the same order, on all four planes: each
+                    // plane's chain is independent, so a single MRT draw per paint
+                    // reproduces every per-plane sequence byte for byte.
+                    let mut planes = Self::plane_set(&layers).unwrap();
+                    let mask_planes = Self::plane_set(&masks).unwrap();
+                    for paint in visible_fills {
+                        let Some(next) =
+                            self.paint_over_planes(paint, &mask_planes, planes, planes[0].rect)?
+                        else {
+                            return Err("Fused paint lost its constant colour".into());
+                        };
+                        self.frame.release(&planes);
+                        planes = next;
+                    }
+                    layers = planes.to_vec();
+                } else {
+                    for i in 0..4 {
+                        for paint in &n.fills {
+                            if !paint.visible {
+                                continue;
+                            }
+                            layers[i] = self.paint_over(n, paint, masks[i], layers[i], i)?;
                         }
-                        layers[i] = self.paint_over(n, paint, masks[i], layers[i], i)?;
                     }
                 }
             }
@@ -3181,19 +3047,44 @@ impl<'c> Compositor<'_, '_, 'c> {
                 layers =
                     self.draw_list(&n.children, layers, n.clip.then_some(&masks[..]), depth + 1)?;
             }
-            for i in 0..4 {
-                for stroke in &n.strokes {
-                    let raw = self.mask(&stroke.path, i)?;
-                    let mask = if stroke.align != "center" {
-                        self.combine(raw, masks[i], n.rect, stroke.align == "outside")?
-                    } else {
-                        raw
+            for stroke in &n.strokes {
+                let raw = self.mask_planes(&stroke.path)?;
+                let (stroke_masks, owned_combined) = if stroke.align != "center" {
+                    let fill_masks = [masks[0], masks[1], masks[2], masks[3]];
+                    let combined =
+                        self.combine_planes(raw, fill_masks, n.rect, stroke.align == "outside")?;
+                    (combined, Some(combined))
+                } else {
+                    (raw, None)
+                };
+                let fused_stroke = self.plane_fusion()
+                    && !scene.float_compositing
+                    && stroke.paint.blend == "normal"
+                    && stroke.paint.constant_color().is_some()
+                    && Self::plane_set(&layers).is_some();
+                if fused_stroke {
+                    let planes = Self::plane_set(&layers).unwrap();
+                    let Some(next) = self.paint_over_planes(
+                        &stroke.paint,
+                        &stroke_masks,
+                        planes,
+                        planes[0].rect,
+                    )?
+                    else {
+                        return Err("Fused stroke paint lost its constant colour".into());
                     };
-                    layers[i] = self.paint_over(n, &stroke.paint, mask, layers[i], i)?;
-                    if mask.id != raw.id {
-                        self.frame.release(&[mask]);
+                    self.frame.release(&planes);
+                    layers = next.to_vec();
+                } else {
+                    for i in 0..4 {
+                        layers[i] =
+                            self.paint_over(n, &stroke.paint, stroke_masks[i], layers[i], i)?;
                     }
                 }
+                if let Some(combined) = owned_combined {
+                    self.frame.release(&combined);
+                }
+                self.release_path_mask(&stroke.path);
             }
             if !has_children && (!inherited_tints.is_empty() || !own_tints.is_empty()) {
                 let mut shared = HashMap::new();
@@ -3282,6 +3173,7 @@ impl<'c> Compositor<'_, '_, 'c> {
             if let Some(coverage) = coverage {
                 self.frame.release(&coverage);
             }
+            self.release_path_mask(&n.fill);
         }
         if let Some((_, planes)) = optical_prefix {
             self.frame.release(&planes);

@@ -2453,3 +2453,11 @@ fn planeReplace(srcTex:texture_2d<f32>,snapTex:texture_2d<f32>,maskTex:texture_2
  out.plane0=planeReplace(sourceA,planeA0,planeB0,q);out.plane1=planeReplace(sourceB,planeA1,planeB1,q);out.plane2=planeReplace(sourceC,planeA2,planeB2,q);out.plane3=planeReplace(sourceD,planeA3,planeB3,q);
  return out;
 }
+fn planeCombine1(texA:texture_2d<f32>,texB:texture_2d<f32>,p:vec2<f32>)->vec4<f32>{
+ let b=at(texB,p,u(2)).a;return planeFinish(vec4<f32>(at(texA,p,u(1)).a*select(b,1.-b,u(9).x>0.5)));
+}
+@fragment fn fragmentPlanesCombine1(@builtin(position) p:vec4<f32>)->PlaneOutputs{
+ let q=p.xy+u(0).xy;var out:PlaneOutputs;
+ out.plane0=planeCombine1(sourceA,planeA0,q);out.plane1=planeCombine1(sourceB,planeA1,q);out.plane2=planeCombine1(sourceC,planeA2,q);out.plane3=planeCombine1(sourceD,planeA3,q);
+ return out;
+}
