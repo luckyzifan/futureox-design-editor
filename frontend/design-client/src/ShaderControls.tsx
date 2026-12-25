@@ -1,7 +1,12 @@
 import { useEffect, useMemo, useState } from 'react'
+import { ColorInput } from './ColorInput'
+import { DraftInput } from './DraftInput'
+import { displayColorHex } from './color'
 import { shaderError, shaderUniforms, SHADER_MAX_SOURCE_CHARS, type ShaderDefinition, type ShaderUniform } from './shader-model'
 import { shaderPreviewDataUrl } from './shader-eval'
 import { usePropertyText } from './property-interface-messages'
+
+const SHADER_HEX_COLOR = /^#(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/
 
 function cloneShader(shader: ShaderDefinition): ShaderDefinition {
   return {
@@ -21,6 +26,14 @@ export function patchShaderSource(shader: ShaderDefinition, source: string): Sha
   if (typeof source !== 'string' || source.length > SHADER_MAX_SOURCE_CHARS) return undefined
   const next = { ...cloneShader(shader), source }
   return shaderError(next) ? undefined : next
+}
+
+function withUniformValue(shader: ShaderDefinition, index: number, value: ShaderUniform['value']): ShaderDefinition {
+  const next = cloneShader(shader)
+  if (next.uniforms?.[index]) {
+    next.uniforms[index] = { ...next.uniforms[index], value: Array.isArray(value) ? [...value] : value }
+  }
+  return next
 }
 
 function uniformInputValue(uniform: ShaderUniform): string {
@@ -76,14 +89,18 @@ export function ShaderControls({
       )}
       <label className="labeled-select">
         <span>{tr('着色器名称')}</span>
-        <input
+        <DraftInput
+          key={`${shader.id}:name`}
           type="text"
           aria-label={tr('着色器名称')}
           value={shader.name}
           maxLength={200}
           disabled={disabled || !onChange}
-          onChange={event => {
-            const next = { ...cloneShader(shader), name: event.target.value }
+          revertOnInvalid
+          normalize={value => value.trim()}
+          validate={value => !shaderError({ ...cloneShader(shader), name: value })}
+          onCommit={name => {
+            const next = { ...cloneShader(shader), name }
             const problem = shaderError(next)
             if (problem) { setError(problem); return }
             setError('')
@@ -110,17 +127,20 @@ export function ShaderControls({
               )
             }
             if (uniform.type === 'color') {
-              const value = typeof uniform.value === 'string' && /^#[0-9a-fA-F]{6}$/.test(uniform.value) ? uniform.value : '#ffffff'
+              const value = typeof uniform.value === 'string' && SHADER_HEX_COLOR.test(uniform.value) ? uniform.value : '#ffffff'
               return (
-                <label key={uniform.key} className="shader-uniform-field">
+                <div key={uniform.key} className="shader-uniform-field">
                   <span>{label}</span>
-                  <input
-                    type="color"
-                    aria-label={label}
+                  <ColorInput
+                    label={label}
                     value={value}
-                    onChange={event => updateUniform(index, event.target.value)}
+                    editableHex
+                    onChange={next => {
+                      const hex = SHADER_HEX_COLOR.test(next) ? next : (displayColorHex(next) ?? next)
+                      updateUniform(index, hex)
+                    }}
                   />
-                </label>
+                </div>
               )
             }
             if (uniform.type === 'vec2' || uniform.type === 'vec3' || uniform.type === 'vec4') {
@@ -129,15 +149,25 @@ export function ShaderControls({
                 <div key={uniform.key} className="shader-uniform-vector" role="group" aria-label={label}>
                   <span>{label}</span>
                   {values.map((component, componentIndex) => (
-                    <input
-                      key={`${uniform.key}-${componentIndex}`}
-                      type="number"
+                    <DraftInput
+                      key={`${shader.id}:${uniform.key}-${componentIndex}`}
+                      type="text"
+                      inputMode="decimal"
                       aria-label={`${label}.${'xyzw'[componentIndex]}`}
-                      value={component}
-                      step={uniform.step ?? 0.1}
+                      value={String(component)}
                       disabled={disabled || !onChange}
-                      onChange={event => {
-                        const parsed = Number(event.target.value)
+                      revertOnInvalid
+                      normalize={raw => raw.trim()}
+                      validate={raw => {
+                        if (!raw) return false
+                        const parsed = Number(raw)
+                        if (!Number.isFinite(parsed)) return false
+                        const next = [...values]
+                        next[componentIndex] = parsed
+                        return !shaderError(withUniformValue(shader, index, next))
+                      }}
+                      onCommit={raw => {
+                        const parsed = Number(raw)
                         if (!Number.isFinite(parsed)) return
                         const next = [...values]
                         next[componentIndex] = parsed
@@ -148,21 +178,32 @@ export function ShaderControls({
                 </div>
               )
             }
+            const parseScalar = (raw: string): number | null => {
+              if (!raw) return null
+              const parsed = Number(raw)
+              if (!Number.isFinite(parsed)) return null
+              return uniform.type === 'int' ? Math.round(parsed) : parsed
+            }
             return (
               <label key={uniform.key} className="shader-uniform-field">
                 <span>{label}</span>
-                <input
-                  type="number"
+                <DraftInput
+                  key={`${shader.id}:${uniform.key}`}
+                  type="text"
+                  inputMode={uniform.type === 'int' ? 'numeric' : 'decimal'}
                   aria-label={label}
                   value={uniformInputValue(uniform)}
-                  min={uniform.min}
-                  max={uniform.max}
-                  step={uniform.step ?? (uniform.type === 'int' ? 1 : 0.1)}
                   disabled={disabled || !onChange}
-                  onChange={event => {
-                    const parsed = Number(event.target.value)
-                    if (!Number.isFinite(parsed)) return
-                    updateUniform(index, uniform.type === 'int' ? Math.round(parsed) : parsed)
+                  revertOnInvalid
+                  normalize={raw => raw.trim()}
+                  validate={raw => {
+                    const parsed = parseScalar(raw)
+                    return parsed !== null && !shaderError(withUniformValue(shader, index, parsed))
+                  }}
+                  onCommit={raw => {
+                    const parsed = parseScalar(raw)
+                    if (parsed === null) return
+                    updateUniform(index, parsed)
                   }}
                 />
               </label>

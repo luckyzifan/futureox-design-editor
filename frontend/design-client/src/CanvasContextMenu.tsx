@@ -331,7 +331,9 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
   function openBranch(name: MenuBranch, anchor: HTMLButtonElement, focus: boolean, pointer?: Point) {
     window.clearTimeout(hoverClose.current)
     if (pointer) safeApex.current = pointer
-    setBranch(current => current?.anchor === anchor && (!focus || current.focus) ? current : { name, anchor, focus })
+    // Hover may reuse an open branch, but each explicit keyboard/click entry
+    // must refocus its first enabled child even when the branch was already open.
+    setBranch(current => current?.anchor === anchor && !focus ? current : { name, anchor, focus })
   }
   function closeBranch(focus: boolean) {
     window.clearTimeout(hoverClose.current)
