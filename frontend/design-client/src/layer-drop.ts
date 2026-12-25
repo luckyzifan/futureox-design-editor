@@ -130,9 +130,16 @@ export function canReparentRoots(doc: DesignDocument, parent: string, roots: rea
     if (ancestor.component) enclosingComponents.add(at)
     if (ancestor.componentSet) enclosingComponentSet = true
   }
-  if (rootNodes.some(node => node.kind === 'section') && (target.kind !== 'section' || !!target.componentSet))
+  const plainSection = (node: DesignNode) =>
+    node.kind === 'section' && !node.component && !node.componentSet && !node.instance
+  // Variant sets may organize their sources in ordinary nested sections;
+  // component sets themselves and non-section targets still reject sections.
+  if (rootNodes.some(node => node.kind === 'section') &&
+      (target.kind !== 'section' ||
+       (!!target.componentSet && rootNodes.some(node => !plainSection(node)))))
     return false
-  if (target.componentSet && !rootNodes.every(node => !!node.component))
+  if (target.componentSet && (!rootNodes.every(node => !!node.component || plainSection(node)) ||
+      subtreeNodes(doc, roots).some(node => !node.component && !plainSection(node))))
     return false
   if (enclosingComponents.size || enclosingComponentSet) {
     for (const node of subtreeNodes(doc, roots)) {

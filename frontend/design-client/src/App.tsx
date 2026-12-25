@@ -245,7 +245,7 @@ const PrintDialog = lazy(() => import('./PrintDialog').then(m => ({ default: m.P
 import { bindPrintDialogRequest, isPrintSurfaceCommand, printDialogOpen, printSurfaceUnavailable } from './print-request'
 import { reportDesktopProgress } from './desktop-progress'
 import { guidesLockedPreference } from './guides-preferences'
-import { refreshSketchData } from './sketch-data'
+import { bindSketchDataDialog, refreshSketchData } from './sketch-data'
 import { exportDocument, exportDocumentAsync, readDesignFile } from './persistence'
 import { createImportedCopy } from './import-identity'
 import { ImportOwner, importStep, type ImportRequest } from './import-ownership'
@@ -595,7 +595,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     return () => { active = false }
   }, [desktop, editor, figmaPropertyLabels, ownsWorkspaceShell])
   useEffect(() => desktopPet.bind(editor), [editor])
-  useEffect(() => bindEditorSettings(editor), [editor])
+  useEffect(() => { bindEditorSettings(editor); return bindSketchDataDialog(editor, () => { if (uiMode !== 'sketch' || showHome) return false; setShowSketchData(true); return true }) }, [editor, uiMode, showHome])
   const [exports] = useState(() => new ExportOwner())
   const [showFramesPdf, setShowFramesPdf] = useState(false)
   // Multi-page TIFF pickers are queued so every file read from one batch gets

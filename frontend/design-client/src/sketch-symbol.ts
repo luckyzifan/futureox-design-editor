@@ -74,6 +74,31 @@ export function createSketchSymbol(doc: DesignDocument, ids: string[], pageId: s
   return instanceId
 }
 
+/** Ghent 2026.4 remembers the last Create Component page per document. */
+const destinationFallback = new Map<string, string>()
+function destinationKey(documentId: string) {
+  return `futureox.sketchSymbolDestination.${documentId}`
+}
+export function sketchSymbolDestination(documentId: string): string | undefined {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const value = localStorage.getItem(destinationKey(documentId))
+      if (value !== null) return value
+      return undefined
+    }
+  } catch (error) { void error }
+  return destinationFallback.get(documentId)
+}
+export function rememberSketchSymbolDestination(documentId: string, destination: string) {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(destinationKey(documentId), destination)
+      return
+    }
+  } catch (error) { void error }
+  destinationFallback.set(documentId, destination)
+}
+
 const dialogs = new WeakMap<Editor, () => boolean>()
 
 export function bindSketchSymbolDialog(editor: Editor, open: () => boolean) {

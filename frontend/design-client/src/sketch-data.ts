@@ -391,6 +391,15 @@ function persistGlobalDataRegistry(next: SketchDataRegistryState): boolean {
   return saved
 }
 
+const dataDialogOpeners = new WeakMap<Editor, () => boolean>()
+export function bindSketchDataDialog(editor: Editor, open: () => boolean) {
+  dataDialogOpeners.set(editor, open)
+  return () => { if (dataDialogOpeners.get(editor) === open) dataDialogOpeners.delete(editor) }
+}
+export function requestSketchDataDialog(editor: Editor): boolean {
+  return dataDialogOpeners.get(editor)?.() ?? false
+}
+
 export function sketchDataRegistrySnapshot(): SketchDataRegistryState {
   loadGlobalDataRegistry()
   return globalDataState

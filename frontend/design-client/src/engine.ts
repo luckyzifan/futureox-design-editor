@@ -21,7 +21,7 @@ import { bakePaintsForTarget, bakeStrokesForTarget } from './commands/paint-bake
 import { componentInstancePasteDelta, pastePlacementOffset } from './paste-placement'
 import { applyDuplication, prepareDuplication, continueDuplication, duplicationCanvas, repeatMatches, type DuplicationRepeat } from './commands/duplication-command'
 import { sameLiveGeometry, selectionLocalBounds, type LiveGeometry } from './canvas-view'
-import { sketchComponentAction, setVariantAxisOrder, variantAxisOrder } from './sketch-variants'
+import { renameSketchVariantValue, sketchComponentAction, setVariantAxisOrder, variantAxisOrder } from './sketch-variants'
 import { reorderVariantAxisInDoc, removeVariantAxisInDoc, reorderVariantValueInDoc, removeVariantValueInDoc } from './sketch-variant-draft'
 import { SKETCH_SECTION_PADDING, canNestSketchRoots, tilePastedSketchSections, tileSketchSection } from './sketch-sections'
 import { multiFramePasteTargets } from './multi-edit'
@@ -1212,7 +1212,6 @@ export class Editor {
     if (!documentHasSpatial(document)) return
     kernelSpatialDocument(document)
   }
-
   change(
     label: string,
     fn: (d: DesignDocument) => void,
@@ -3251,6 +3250,7 @@ export class Editor {
   reorderVariantAxis(setId: string, axis: string, delta: -1 | 1) {
     this.change('调整变体属性顺序', d => { reorderVariantAxisInDoc(d, setId, axis, delta, interfacePreference.getSnapshot().uiMode === 'sketch') })
   }
+  renameVariantValue(setId: string, axis: string, from: string, to: string) { return renameSketchVariantValue(this, setId, axis, from, to) }
   reorderVariantValue(setId: string, axis: string, value: string, delta: -1 | 1) {
     this.change('调整变体值顺序', d => { reorderVariantValueInDoc(d, setId, axis, value, delta) })
   }

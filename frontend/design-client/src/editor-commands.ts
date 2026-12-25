@@ -2207,7 +2207,11 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         if (!action.enabled || lockedSelectionIds(editor).length) break
         if (action.kind === 'add') editor.addVariant(action.source)
         else if (action.kind === 'combine') editor.combineVariants()
-        else if (requestSketchSymbolDialog(editor) === undefined) editor.createComponent()
+        else if (requestSketchSymbolDialog(editor) === undefined) {
+          const ids = editor.topSelection()
+          if (ids.length > 1) editor.createSelectedComponents(false)
+          else editor.createComponent()
+        }
         break
       }
       case 'sketch-detach-all-contents':

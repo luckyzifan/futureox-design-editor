@@ -17,6 +17,7 @@ import { assetLink, unlinkAsset } from './sketch-library-links'
 import { bindSketchSelectionReplacement, replacementSelection, type ReplaceSelection } from './sketch-replace-selection'
 import { bindSketchSymbolDialog, sketchSymbolSelection } from './sketch-symbol'
 import { bindTypographyInspector } from './sketch-typography'
+import { variantMembers } from './sketch-variants'
 import { requestSketchListOptionsDialog } from './sketch-list-options'
 import { bindSketchWorkspaceActions } from './sketch-workspace-actions'
 import { openTypefaceSelect } from './typeface-shortcut'
@@ -194,19 +195,25 @@ export function useSketchWorkspaceActions({
     if (!canUseSketchSelectionCommand() || !commitPendingEdits(editor)) return false
     const sel = editor.topSelection()
     const doc = editor.state.doc
-    const single = sel.length === 1 ? doc.nodes[sel[0]] : undefined
-    const componentId = single?.componentSet ? single.id : single?.component ? single.id : single?.instance?.componentId
-    const sourceId = componentId ? sketchAssetComponentId(doc, componentId) : undefined
-    if (!sourceId || !doc.nodes[sourceId]?.component) {
+    const sourceIds = sel.map(id => {
+      const selected = doc.nodes[id]
+      const componentId = selected?.componentSet ? selected.id
+        : selected?.component ? selected.id
+        : selected?.instance?.componentId
+        ?? (selected?.instanceOrigin ? doc.nodes[selected.instanceOrigin.owner]?.instance?.componentId : undefined)
+      return componentId ? sketchAssetComponentId(doc, componentId) : undefined
+    })
+    if (!sourceIds.length || sourceIds.some(id => !id || !doc.nodes[id]?.component)) {
       editor.notify(locale === 'en' ? 'Select a component source or instance.' : '请选择组件源或组件实例。')
       return false
     }
+    const unique = [...new Set(sourceIds as string[])]
     flushSync(() => {
       setSketchCategory('symbols')
       setSketchComponents(true)
       setUiMinimized(false)
     })
-    assetCommand.current?.('reveal:' + sourceId)
+    assetCommand.current?.('reveal:' + unique.join(','))
     return true
   }, [canUseSketchSelectionCommand, editor, locale, assetCommand, setSketchCategory, setSketchComponents, setUiMinimized])
 

@@ -7,6 +7,7 @@ import type { Editor } from './engine'
 import { type DesignDocument, type DesignNode, uid } from './model'
 import { commitPendingEdits } from './pending-edits'
 import { usePropertyText } from './property-interface-messages'
+import { disabledOverrideFields } from './disabled-override-fields'
 import { MenuSelect } from './MenuSelect'
 import { applySketchLayerStyle, bumpStyleEffectsSchema, captureLayerStyle, copyLayerStyle, resetSketchLayerStyle, updateSketchLayerStyle } from './sketch-layer-style'
 import { readSharedStyleFade, writeSharedStyleFade } from './sketch-shared-fade'
@@ -60,9 +61,13 @@ export function SketchLayerStyle({ editor, node }: { editor: Editor; node: Desig
       window.removeEventListener('keydown', onKeyDown, true)
     }
   }, [creating, choosingUpdateTarget])
+  const disabledFields = node.instanceOrigin ? disabledOverrideFields(doc, node.id) : null
+  const styleOverrideDisabled = !!disabledFields && (isText
+    ? disabledFields.has('textStyle')
+    : disabledFields.has('layerStyle') || disabledFields.has('fillColor'))
   const canEdit = () => editor.state.doc.id === doc.id && editor.sessionGeneration === session &&
     editor.state.selection.length === 1 && editor.state.selection[0] === node.id &&
-    !editor.state.busy && !editor.interactionActive && !node.locked && !node.instance && !node.instanceOrigin
+    !editor.state.busy && !editor.interactionActive && !node.locked && !node.instance && !styleOverrideDisabled
   const change = (label: string, edit: (document: DesignDocument, selected: DesignNode) => void) => {
     if (!canEdit() || !commitPendingEdits(editor) || !canEdit()) return false
     return editor.change(label, draft => {

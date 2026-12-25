@@ -1,4 +1,4 @@
-import { ChevronRight, Folder, LogIn } from 'lucide-react'
+import { ChevronRight, Component as ComponentIcon, Folder, LogIn } from 'lucide-react'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react'
 import { ActionContextMenu } from './ActionContextMenu'
 import { shortcutTargetOwnsKeyboard } from './editor-shortcuts'
@@ -12,6 +12,8 @@ import { sketchAssetDisabled } from './sketch-library-external'
 import { sketchLibraryRegistryRevision, subscribeSketchLibraryRegistry } from './sketch-library-registry'
 import { ConfirmAssetRemoval } from './ConfirmAssetRemoval'
 import { canManageAssets, copyAssets, removeAssets } from './sketch-asset-actions'
+import { family, switchVariant as switchComponentVariant } from './components'
+import { variantMembers } from './sketch-variants'
 import { AssetField, SketchAssetInspector } from './SketchAssetInspector'
 import { assetPage, SketchAssetPreview } from './SketchAssetPreview'
 import type { SketchComponentCategory } from './SketchComponentsView'
@@ -198,13 +200,22 @@ export function SketchAssetBrowser({
   }
   function command(action: string) {
     if (action.startsWith('reveal:')) {
-      const id = action.slice(7)
-      const item = items.find(a => a.id === id)
-      if (!item) return false
-      setFolder('')
-      setSelected([id])
-      setAnchor(id)
-      setRevealRequest({ id })
+      const ids = action.slice(7).split(',').filter(Boolean)
+      const found = [...new Set(ids)]
+        .map(id => items.find(a => a.id === id))
+        .filter((item): item is Asset => !!item)
+      if (!found.length) return false
+      let path = directory(found[0].name)
+      while (path && !found.every(item => within(item.name, path))) path = directory(path)
+      setFolder(path)
+      setExpanded(previous => {
+        const next = new Set(previous)
+        for (let dir = path; dir; dir = directory(dir)) next.add(dir)
+        return next
+      })
+      setSelected(found.map(item => item.id))
+      setAnchor(found[0].id)
+      setRevealRequest({ id: found[0].id })
       return true
     }
     if (action === 'edit-selection' && targets.length === 1 && editor) {
@@ -601,6 +612,11 @@ export function SketchAssetBrowser({
       {(() => {
         const renderAssetItem = (item: Asset, index: number) => {
           const c = item.color && colorFields(item.color, doc.colorManagement?.documentSpace)
+          const assetNode = doc.nodes[item.id]
+          const variantSet = category === 'symbols' && assetNode?.component
+            ? family(doc, item.id, parents) : undefined
+          const isVariant = !!variantSet?.componentSet
+          const variantEntries = assetNode?.component ? Object.entries(assetNode.component.variants) : []
           return (
             <li key={item.id}>
               <button
@@ -635,7 +651,13 @@ export function SketchAssetBrowser({
                 <span className="asset-preview" data-preview-backdrop={previewBackdrop}>
                   <SketchAssetPreview doc={doc} item={item} category={category} icon={icon} parents={parents} backdrop={previewBackdrop} />
                 </span>
+                {isVariant && <span className="asset-variant-icon" data-testid={`asset-variant-icon-${item.id}`}
+                  aria-label={t('变体','Variant')} title={t('变体','Variant')}><ComponentIcon size={13} /></span>}
                 <span className="asset-name">{leaf(item.name)}</span>
+                {isVariant && variantEntries.length > 0 && <span className="asset-variant-properties"
+                  data-testid={`asset-variant-properties-${item.id}`}>
+                  {variantEntries.map(([key, value]) => `${key}: ${value}`).join(' · ')}
+                </span>}
                 <small>{c ? '#' + c.hex + ' — ' + c.percent + '%' : item.detail}</small>
               </button>
               {actions(item)}
@@ -751,6 +773,37 @@ export function SketchAssetBrowser({
           !!editor && renameAssets(editor, doc, category, targets, a => joined(directory(a.name), value))
         }
       >
+        {editor && category === 'symbols' && targets.length === 1 && (() => {
+          const target = doc.nodes[targets[0].id]
+          const variantSet = target?.component ? family(doc, target.id, parents) : undefined
+          if (!variantSet?.componentSet) return null
+          const members = variantMembers(doc, variantSet)
+          const defaultMember = members.length ? doc.nodes[members[0]] : undefined
+          const defaultComponent = defaultMember?.component
+          if (!defaultComponent) return null
+          const resetLabel = en ? 'Reset to default variant' : '重置为默认变体'
+          return <button type="button" data-testid="sketch-asset-reset-default-variant"
+            aria-label={resetLabel} disabled={!editable}
+            onClick={() => {
+              const instances = editor.topSelection().filter(id => !!doc.nodes[id]?.instance && !doc.nodes[id]?.instanceOrigin)
+              if (!instances.length) {
+                editor.select([defaultMember.id])
+                return
+              }
+              editor.change('重置为默认变体', draft => {
+                for (const id of instances) {
+                  const node = draft.nodes[id]
+                  const source = node?.instance ? draft.nodes[node.instance.componentId] : undefined
+                  if (!source?.component) continue
+                  for (const axis of Object.keys(source.component.variants)) {
+                    const value = defaultComponent.variants[axis]
+                    if (value === undefined) continue
+                    switchComponentVariant(draft, id, axis, value, en ? 'en' : 'zh-CN')
+                  }
+                }
+              })
+            }}>{resetLabel}</button>
+        })()}
         {editor && targets.length === 1 && (
           <SketchLibraryActions
             editor={editor}
