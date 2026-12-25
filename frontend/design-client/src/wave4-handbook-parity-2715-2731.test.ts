@@ -118,8 +118,18 @@ test('#2727 eyedropper replaces the top material and detaches variables/styles',
   applySampledColorToNode(layer, '#00ff00', 'fill', null)
   expect(layer.fills[0].color).toBe('#0000ff')
   expect(layer.fills[1]).toMatchObject({ id: 'top', kind: 'solid', color: '#00ff00' })
-  expect(layer.bindings).toEqual({})
-  expect(layer.styleRefs).toEqual({})
+  expect(Object.hasOwn(layer, 'bindings')).toBe(false)
+  expect(Object.hasOwn(layer, 'styleRefs')).toBe(false)
+
+  const mixed = node('rectangle', 0, 0, 10, 10)
+  mixed.fills = [{ ...paint('#0000ff'), id: 'bottom' }, { ...paint('#ff0000'), id: 'top' }]
+  mixed.bindings = { 'fills.1.color': 'brand', 'fills.0.color': 'other' }
+  mixed.styleRefs = { fills: 'style', strokes: 'otherStyle' }
+  applySampledColorToNode(mixed, '#00ff00', 'fill', null)
+  expect(mixed.fills[0].color).toBe('#0000ff')
+  expect(mixed.fills[1]).toMatchObject({ id: 'top', kind: 'solid', color: '#00ff00' })
+  expect(mixed.bindings).toEqual({ 'fills.0.color': 'other' })
+  expect(mixed.styleRefs).toEqual({ strokes: 'otherStyle' })
 })
 
 test('#2727 copying and pasting properties in one document keeps variable identities', () => {
