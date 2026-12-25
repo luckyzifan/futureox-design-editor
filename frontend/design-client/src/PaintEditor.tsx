@@ -697,6 +697,8 @@ export function PaintEditor({
             <AngleDial
               value={p.angle}
               label={tr('渐变角度旋钮')}
+              editor={editor}
+              historyLabel="渐变角度"
               onChange={v => onChange(setGradientAngle(p, v, nodeSize))}
             />
             <NumberField historyLabel="渐变角度" diagnosticFamily={2} unit="angle"

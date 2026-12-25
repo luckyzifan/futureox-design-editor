@@ -166,10 +166,15 @@ export function cornerAnchorNetwork(source: VectorCornerSource): Network {
   const [sx, sy] = source.scale
   const { vertices, edges, fillRule, curveModes, filledFaces } = source.network
   // This also runs inside an editor draft. Copy the authored fields without
-  // passing the draft proxy to structuredClone.
+  // passing the draft proxy to structuredClone, scaling cubic handles with the
+  // same `[sx, sy]` factor Rust's `rebuild_corners` applies (#6498).
   return {
     vertices: vertices.map(vertex => ({ ...vertex, x: vertex.x * sx, y: vertex.y * sy })),
-    edges: edges.map(edge => ({ ...edge })),
+    edges: edges.map(edge => ({
+      ...edge,
+      ...(edge.c1 ? { c1: { x: edge.c1.x * sx, y: edge.c1.y * sy } } : {}),
+      ...(edge.c2 ? { c2: { x: edge.c2.x * sx, y: edge.c2.y * sy } } : {}),
+    })),
     fillRule,
     ...(curveModes ? { curveModes: { ...curveModes } } : {}),
     ...(filledFaces ? { filledFaces: filledFaces.map(face => [...face]) } : {}),
@@ -207,14 +212,27 @@ export function pointNetworkPatch(node: DesignNode, network: Network): Partial<D
   const authored = new Map(prior.network.vertices.map((vertex, index) => [vertex.id, {
     vertex, radius: prior.radii[index], smoothing: prior.smoothings?.[index] ?? prior.smoothing,
   }]))
+  const authoredEdges = new Map(prior.network.edges.map(edge => [edge.id, edge]))
+  const unscalePoint = (point: { x: number; y: number }, old?: { x: number; y: number }) => ({
+    x: old && old.x * sx === point.x ? old.x : point.x / sx,
+    y: old && old.y * sy === point.y ? old.y : point.y / sy,
+  })
   const source: VectorCornerSource = {
     ...prior,
     network: {
       ...network,
       vertices: network.vertices.map(point => {
         const old = authored.get(point.id)?.vertex
-        return { ...point, x: old && old.x * sx === point.x ? old.x : point.x / sx,
-          y: old && old.y * sy === point.y ? old.y : point.y / sy }
+        const unscaled = unscalePoint(point, old)
+        return { ...point, x: unscaled.x, y: unscaled.y }
+      }),
+      edges: network.edges.map(edge => {
+        const old = authoredEdges.get(edge.id)
+        return {
+          ...edge,
+          ...(edge.c1 ? { c1: unscalePoint(edge.c1, old?.c1) } : {}),
+          ...(edge.c2 ? { c2: unscalePoint(edge.c2, old?.c2) } : {}),
+        }
       }),
     },
     radii: network.vertices.map(point => authored.get(point.id)?.radius ?? 0),

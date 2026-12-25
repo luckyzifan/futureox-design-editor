@@ -1,12 +1,14 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { ArrowLeftRight, GripVertical, Move, RotateCw, Waves, X } from 'lucide-react'
 import { changeBlurStopRadius, insertBlurStop, isMotionZoomBlur, setMotionZoomMode, setProgressiveMode, setProgressiveRadius, setSketchBlurMode } from './blur-settings'
 import { NumberField } from './fields'
 import { AngleDial } from './AngleDial'
 import { floatingChromeTop, placeInspectorPopover } from './figma-toolbar-layout'
+import { inspectorPopoverScale, shouldYieldInspectorPopoverEscape } from './inspector-popover-placement'
 import type { LiveBlur } from './live-blur'
 import { defaultColorControls, MAX_BLUR_STOPS, type DesignNode, type Effect } from './model'
+import { PendingEditContext } from './pending-edit-context'
 import { usePropertyText } from './property-interface-messages'
 import { UnitNumberField } from './UnitNumberField'
 import type { StyleDrag } from './StylePropertyRow'
@@ -38,6 +40,7 @@ export function BlurEffectPanel({
   onOpened, editing, readout, onEdit, onChange, actions, fillNotice, drag, dragLabel,
 }: Props) {
   const { tr, locale } = usePropertyText()
+  const editor = useContext(PendingEditContext)
   const id = useId()
   const button = useRef<HTMLButtonElement>(null)
   const popup = useRef<HTMLDivElement>(null)
@@ -96,6 +99,7 @@ export function BlurEffectPanel({
     panel.showPopover?.()
     const position = () => {
       const box = trigger.getBoundingClientRect()
+      const { scale, toCss, toSizeCss } = inspectorPopoverScale(panel)
       // The Figma tool pill and its view/zoom cluster are fixed to the canvas
       // bottom. Measure the rendered chrome so this popover stops above it
       // instead of covering the controls at short window heights (#2958).
@@ -105,13 +109,13 @@ export function BlurEffectPanel({
         '.canvas-workspace > .figma-help-trigger')].map(element => element.getBoundingClientRect())
       const placement = placeInspectorPopover({
         trigger: box,
-        panel: { width: panel.offsetWidth, height: Math.max(panel.scrollHeight, panel.offsetHeight) },
+        panel: { width: panel.offsetWidth * scale, height: Math.max(panel.scrollHeight, panel.offsetHeight) * scale },
         viewport: { width: window.innerWidth, height: window.innerHeight },
         chromeTop: floatingChromeTop(window.innerHeight, chrome),
       })
-      panel.style.maxHeight = `${placement.maxHeight}px`
-      panel.style.left = `${placement.left}px`
-      panel.style.top = `${placement.top}px`
+      panel.style.maxHeight = `${toSizeCss(placement.maxHeight)}px`
+      panel.style.left = `${toCss(placement.left)}px`
+      panel.style.top = `${toCss(placement.top)}px`
     }
     const outside = (event: PointerEvent) => {
       if (!(event.target instanceof Element) ||
@@ -120,8 +124,7 @@ export function BlurEffectPanel({
       close()
     }
     const escape = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return
-      if (document.querySelector('.editable-context-menu, .canvas-context-menu')) return
+      if (shouldYieldInspectorPopoverEscape(event, { editor, panel })) return
       // Canvas handles its own Escape while a drag is active, including rollback.
       // When the settings popover owns focus, consume the key so the global
       // canvas handler cannot clear the selection and unmount the inspector.
@@ -130,7 +133,6 @@ export function BlurEffectPanel({
         event.stopPropagation()
         close(true)
       } else {
-        event.stopPropagation()
         close()
       }
     }
@@ -149,7 +151,7 @@ export function BlurEffectPanel({
       window.removeEventListener('scroll', position, true)
       if (panel.hidePopover && panel.matches(':popover-open')) panel.hidePopover()
     }
-  }, [open])
+  }, [open, editor])
 
   const name = tr(label)
   const settings = tr(`${label} · 设置`)
@@ -306,6 +308,7 @@ export function BlurEffectPanel({
           {radiusField('模糊', effect.radius, (draft, value) => { draft.radius = value })}
           {motion && <div className="angle-field-row">
             <AngleDial value={effect.motionAngle ?? 0} label={tr('运动模糊角度旋钮')}
+              editor={editor} historyLabel="运动模糊方向"
               onChange={value => onChange('运动模糊方向', draft => { draft.motionAngle = value })} />
             <NumberField label={tr('角度')} historyLabel="运动模糊方向" unit="angle" diagnosticFamily={2}
               value={effect.motionAngle ?? 0} min={-1e7} max={1e7}

@@ -6,7 +6,8 @@ import { ColorInput } from './ColorInput'
 import { NumberField } from './fields'
 import { useInterfacePreferences } from './interface-preference'
 import type { DesignNode, SpatialEffects } from './model'
-import { commitPendingEdits, hasPendingEdits } from './pending-edits'
+import { commitPendingEdits } from './pending-edits'
+import { inspectorPopoverScale, shouldYieldInspectorPopoverEscape } from './inspector-popover-placement'
 
 export type SpatialKind = 'pose' | 'perspective'
 
@@ -97,14 +98,20 @@ export function SpatialEffectRow({ editor, layer, kind, open, onOpen }: {
     panel.showPopover?.()
     const position = () => {
       const box = button.getBoundingClientRect()
-      panel.style.left = `${Math.max(8, Math.min(box.left - panel.offsetWidth - 8, window.innerWidth - panel.offsetWidth - 8))}px`
+      const { scale, toCss, toSizeCss } = inspectorPopoverScale(panel)
+      const margin = 8
+      const visualWidth = panel.offsetWidth * scale
+      const visualLeft = Math.max(margin, Math.min(box.left - visualWidth - margin, window.innerWidth - visualWidth - margin))
+      panel.style.left = `${toCss(visualLeft)}px`
       const chrome = ['.canvas-workspace > .floating-toolbar', '.canvas-workspace .canvas-controls']
         .flatMap(selector => [...document.querySelectorAll<HTMLElement>(selector)])
         .filter(element => element.getClientRects().length)
         .map(element => element.getBoundingClientRect().top)
-      const bottom = Math.min(window.innerHeight - 8, ...(chrome.length ? [Math.min(...chrome) - 8] : []))
-      panel.style.maxHeight = `${Math.max(0, bottom - 8)}px`
-      panel.style.top = `${Math.max(8, Math.min(box.top, bottom - panel.offsetHeight))}px`
+      const bottom = Math.min(window.innerHeight - margin, ...(chrome.length ? [Math.min(...chrome) - margin] : []))
+      panel.style.maxHeight = `${toSizeCss(Math.max(0, bottom - margin))}px`
+      const visualHeight = panel.offsetHeight * scale
+      const visualTop = Math.max(margin, Math.min(box.top, bottom - visualHeight))
+      panel.style.top = `${toCss(visualTop)}px`
     }
     const ownedMenu = () => {
       const control = panel.querySelector<HTMLElement>('[role="combobox"][aria-expanded="true"][aria-controls]')
@@ -122,10 +129,7 @@ export function SpatialEffectRow({ editor, layer, kind, open, onOpen }: {
     // The manual popover may open while focus stays on its trigger; Escape
     // must work even when the click that opened it left focus outside.
     const escape = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return
-      if (document.querySelector('.property-color-popover, .editable-context-menu, .canvas-context-menu') || ownedMenu() || editor.interactionActive) return
-      // A focused numeric draft owns the first Escape, not the settings panel.
-      if (hasPendingEdits(editor) && event.target instanceof Node && panel.contains(event.target)) return
+      if (shouldYieldInspectorPopoverEscape(event, { editor, panel, ownedMenu: ownedMenu() })) return
       event.preventDefault(); event.stopPropagation(); close(true)
     }
     position()
@@ -171,7 +175,8 @@ export function SpatialEffectRow({ editor, layer, kind, open, onOpen }: {
     <div ref={popup} id={id} popover="manual" hidden={!open} role="dialog" aria-label={settings}
       className="glass-settings-popover blur-settings-popover"
       onKeyDown={event => {
-        if (event.key === 'Escape' && !event.defaultPrevented) { event.preventDefault(); event.stopPropagation(); close(true) }
+        if (shouldYieldInspectorPopoverEscape(event.nativeEvent, { editor, panel: popup.current })) return
+        event.preventDefault(); event.stopPropagation(); close(true)
       }}>
       <div className="glass-settings-header">
         <strong>{name}</strong>

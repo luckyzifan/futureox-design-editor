@@ -59,11 +59,17 @@ export function fitBounds(
   size: CanvasSize,
   { padding = 40, worldPadding = 0, maxZoom = Infinity } = {},
 ): CanvasCamera {
-  const requested = Math.min(
-    maxZoom,
-    (size.width - padding * 2) / Math.max(1, bounds.width + worldPadding * 2),
-    (size.height - padding * 2) / Math.max(1, bounds.height + worldPadding * 2),
-  )
+  const availW = size.width - padding * 2
+  const availH = size.height - padding * 2
+  const spanX = bounds.width + worldPadding * 2
+  const spanY = bounds.height + worldPadding * 2
+  const requested = availW > 0 && availH > 0
+    ? Math.min(
+      maxZoom,
+      spanX > 1e-9 ? availW / spanX : Infinity,
+      spanY > 1e-9 ? availH / spanY : Infinity,
+    )
+    : 0
   const zoom = requested > 0 && Number.isFinite(requested) ? clampCanvasZoom(requested) : 1
   return {
     zoom,

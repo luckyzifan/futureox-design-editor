@@ -10,7 +10,7 @@ import {
 } from './model'
 import { commonValue } from './selection-properties'
 import { safeAlignment, setAbsolutePositioning, setLayoutProperties } from './layout-properties'
-import { canAutoPinChild, editSketchPin, nextConstraint, syncSketchUnpinnedAxes } from './layout-constraints'
+import { canAutoPinChild, isSketchEdgePinned, nextConstraint, setSketchAxisPin, setSketchEdgePin, syncSketchUnpinnedAxes } from './layout-constraints'
 import { setSketchReservesSpace, sketchReservesSpace } from './sketch-container-sizing'
 import { dispatchEditorCommand } from './editor-commands'
 import {
@@ -218,8 +218,6 @@ export function MultiSelectionLayoutControls({ editor, nodes, sketch = false }: 
   const showConstraintBox = !sketch && constraintsAvailable && !!commonParent && commonParent.kind === 'frame' && !commonParent.graphic
   const horizontalAnchor = commonValue(nodes.map(node => node.constraints?.horizontal ?? 'start'))
   const verticalAnchor = commonValue(nodes.map(node => node.constraints?.vertical ?? 'start'))
-  const sketchHorizontalAnchor = sketch ? commonValue(nodes.map(node => node.constraints?.horizontal)) : undefined
-  const sketchVerticalAnchor = sketch ? commonValue(nodes.map(node => node.constraints?.vertical)) : undefined
   const sketchAutoPinAvailable = nodes.some(node => {
     const parent = parentOf(node)
     return !!parent && canAutoPinChild(parent, node)
@@ -395,14 +393,23 @@ export function MultiSelectionLayoutControls({ editor, nodes, sketch = false }: 
           ['right', 'horizontal', 'end', '右侧'],
           ['bottom', 'vertical', 'end', '底部'],
         ] as const).map(([edge, axis, anchor, label]) => {
-          const current = axis === 'horizontal' ? sketchHorizontalAnchor : sketchVerticalAnchor
+          const opposite = anchor === 'start' ? 'end' : 'start'
+          const allPinned = nodes.every(node => isSketchEdgePinned(node.constraints?.[axis], anchor))
+          const somePinned = nodes.some(node => isSketchEdgePinned(node.constraints?.[axis], anchor))
+          const allOppositePinned = nodes.every(node => isSketchEdgePinned(node.constraints?.[axis], opposite))
+          const pressed: boolean | 'mixed' = allPinned ? true : somePinned ? 'mixed' : false
           return <button key={edge} type="button" className={`constraint-edge edge-${edge}`} aria-label={tr(label)}
             title={tr('按住 Option 修改此轴的固定')}
-            aria-pressed={current === anchor || current === 'stretch'}
+            aria-pressed={pressed}
             disabled={busy}
             onClick={event => {
-              const alternate = event.altKey
-              commit('修改约束', target => editSketchPin(target, axis, anchor, alternate))
+              if (event.altKey) {
+                const targetAnchor: ConstraintAnchor = allPinned ? 'scale' : allOppositePinned ? anchor : 'stretch'
+                commit('修改约束', target => setSketchAxisPin(target, axis, targetAnchor))
+              } else {
+                const targetPinned = !allPinned
+                commit('修改约束', target => setSketchEdgePin(target, axis, anchor, targetPinned))
+              }
             }} />
         })}
         <button type="button" className="constraint-edge edge-center" aria-label={tr('自动固定选区')}

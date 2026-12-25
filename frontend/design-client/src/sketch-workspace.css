@@ -445,17 +445,26 @@
   .inspector-scroll > section:has(.sketch-position-fields) {
     display: grid; grid-template-columns: minmax(0, 1fr) var(--sketch-pin); gap: 10px; align-items: start; padding-top: 6px;
   }
-  .sketch-position-fields { display: grid; gap: 10px; }
+  .sketch-position-fields { display: grid; gap: 10px; min-width: 0; }
   .sketch-position-fields :is(.geometry-position, .geometry-frame-edges, .geometry-rotation) {
     margin: 0; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px;
   }
+  .sketch-position-fields .geometry-rotation {
+    grid-template-columns: minmax(0, .78fr) minmax(0, 1.22fr); gap: 6px;
+  }
   .inspector .geometry-rotation .geometry-actions {
-    display: flex; align-items: center; gap: 4px; min-width: 0;
+    display: flex; align-items: center; gap: 2px; min-width: 0;
   }
   .inspector .geometry-rotation .flip-controls { display: contents; }
   .inspector :is(.geometry-actions, .geometry-dimensions) > button {
     flex: 1 1 0; min-width: 22px; width: auto; height: var(--sketch-row); padding: 0; border: 0; border-radius: 8px;
     display: grid; place-items: center; background: var(--workspace-field);
+  }
+  .inspector .geometry-rotation .geometry-actions > button {
+    min-width: 0;
+  }
+  .inspector .geometry-rotation .geometry-actions > button > svg {
+    max-width: 100%;
   }
   .inspector .geometry-actions button[aria-pressed="true"],
   .inspector .geometry-dimensions .geometry-proportion:has(input:checked) {

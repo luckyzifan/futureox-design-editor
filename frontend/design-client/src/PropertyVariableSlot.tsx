@@ -62,9 +62,10 @@ export function formatBoundPropertyValue(node: DesignNode, path: string): string
 }
 
 /** Apply, switch, or clear one property binding from the inspector. */
-export function PropertyVariableSlot({ editor, nodeId, path, additionalPaths, kinds, preserveField, applyLabel, boundPrefix, unbindLabel, searchLabel, filterLabel, listLabel, emptyLabel, children }: {
+export function PropertyVariableSlot({ editor, nodeId, nodeIds, path, additionalPaths, kinds, preserveField, applyLabel, boundPrefix, unbindLabel, searchLabel, filterLabel, listLabel, emptyLabel, children }: {
   editor: Editor
   nodeId: string
+  nodeIds?: readonly string[]
   path: string
   additionalPaths?: readonly string[]
   kinds: readonly VariableKind[]
@@ -104,10 +105,13 @@ export function PropertyVariableSlot({ editor, nodeId, path, additionalPaths, ki
   }, [editor, open])
   useEffect(() => () => { editor.clearTransientPreview() }, [editor])
   const doc = editor.state.doc
-  const node = doc.nodes[nodeId]
+  const targetIds = nodeIds && nodeIds.length ? nodeIds : [nodeId]
+  const targets = targetIds.map(id => doc.nodes[id]).filter((item): item is DesignNode => !!item)
+  const node = targets[0]
   const system = doc.designSystem
   const paths = additionalPaths?.length ? [path, ...additionalPaths] : [path]
-  const boundId = paths.map(id => node?.bindings?.[id] || '').find(Boolean) || ''
+  const targetBoundIds = targets.map(target => paths.map(id => target.bindings?.[id] || '').find(Boolean) || '')
+  const boundId = targetBoundIds.length > 0 && targetBoundIds.every(id => id && id === targetBoundIds[0]) ? targetBoundIds[0] : ''
   const bound = boundId ? system?.variables[boundId] : undefined
   const kindsKey = kinds.join('\u0000')
   const catalog = variableCatalog(system)
@@ -126,39 +130,46 @@ export function PropertyVariableSlot({ editor, nodeId, path, additionalPaths, ki
       return
     }
     editor.setTransientPreview(draft => {
-      const target = draft.nodes[nodeId]
-      if (!target || !draft.designSystem?.variables[id]) return
-      const bindings = { ...target.bindings }
-      for (const name of paths) {
-        bindings[name] = id
-        clearBindingOverride(draft, nodeId, name)
+      if (!draft.designSystem?.variables[id]) return
+      for (const tid of targetIds) {
+        const target = draft.nodes[tid]
+        if (!target) continue
+        const bindings = { ...target.bindings }
+        for (const name of paths) {
+          bindings[name] = id
+          clearBindingOverride(draft, tid, name)
+        }
+        target.bindings = bindings
       }
-      target.bindings = bindings
     })
   }
   const bind = (id: string) => {
     editor.clearTransientPreview()
     editor.change('绑定变量', draft => {
-      const target = draft.nodes[nodeId]
-      if (!target) return
-      const bindings = { ...target.bindings }
-      for (const name of paths) {
-        bindings[name] = id
-        clearBindingOverride(draft, nodeId, name)
+      for (const tid of targetIds) {
+        const target = draft.nodes[tid]
+        if (!target) continue
+        const bindings = { ...target.bindings }
+        for (const name of paths) {
+          bindings[name] = id
+          clearBindingOverride(draft, tid, name)
+        }
+        target.bindings = bindings
       }
-      target.bindings = bindings
     })
     setOpen(false)
   }
   const unbind = () => {
     editor.clearTransientPreview()
     editor.change('解除变量绑定', draft => {
-      const target = draft.nodes[nodeId]
-      if (!target?.bindings || !paths.some(name => target.bindings?.[name])) return
-      const next = { ...target.bindings }
-      for (const name of paths) delete next[name]
-      if (Object.keys(next).length) target.bindings = next
-      else delete target.bindings
+      for (const tid of targetIds) {
+        const target = draft.nodes[tid]
+        if (!target?.bindings || !paths.some(name => target.bindings?.[name])) continue
+        const next = { ...target.bindings }
+        for (const name of paths) delete next[name]
+        if (Object.keys(next).length) target.bindings = next
+        else delete target.bindings
+      }
     })
     setOpen(false)
   }

@@ -37,6 +37,25 @@ function writeSketchPins(node: DesignNode, horizontal: ConstraintAnchor, vertica
   syncSketchUnpinnedAxes(node)
 }
 
+export function isSketchEdgePinned(anchor: ConstraintAnchor | undefined, edge: 'start' | 'end'): boolean {
+  return anchor === edge || anchor === 'stretch'
+}
+
+export function setSketchEdgePin(node: DesignNode, axis: 'horizontal' | 'vertical', edge: 'start' | 'end', pinned: boolean) {
+  const opposite = edge === 'start' ? 'end' : 'start'
+  const oppositePinned = isSketchEdgePinned(node.constraints?.[axis], opposite)
+  const anchor: ConstraintAnchor = pinned
+    ? (oppositePinned ? 'stretch' : edge)
+    : (oppositePinned ? opposite : 'scale')
+  writeSketchPins(node, axis === 'horizontal' ? anchor : node.constraints?.horizontal ?? 'scale',
+    axis === 'vertical' ? anchor : node.constraints?.vertical ?? 'scale')
+}
+
+export function setSketchAxisPin(node: DesignNode, axis: 'horizontal' | 'vertical', anchor: ConstraintAnchor) {
+  writeSketchPins(node, axis === 'horizontal' ? anchor : node.constraints?.horizontal ?? 'scale',
+    axis === 'vertical' ? anchor : node.constraints?.vertical ?? 'scale')
+}
+
 export function editSketchPin(node: DesignNode, axis: 'horizontal' | 'vertical', edge: 'start' | 'end', alternate: boolean) {
   const anchor = nextSketchPin(node.constraints?.[axis], edge, alternate)
   writeSketchPins(node, axis === 'horizontal' ? anchor : node.constraints?.horizontal ?? 'scale',

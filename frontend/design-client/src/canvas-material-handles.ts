@@ -323,15 +323,16 @@ export function gradientCenterPoint(width: number, height: number, transform?: M
 
 export function gradientAngleFromLocal(
   width: number, height: number, local: Point, snap: boolean, fallback: number,
-  kind: Paint['kind'] = 'linear',
+  kind: Paint['kind'] = 'linear', transformed = false,
 ): number {
   const dx = local.x - width / 2
   const dy = local.y - height / 2
   if (!Number.isFinite(dx) || !Number.isFinite(dy) || (dx === 0 && dy === 0)) return fallback
-  // Radial handles are laid out in pixel-metric space by crossBasis; linear,
-  // diamond and angular handles parameterize the normalized object box.
+  // Radial handles are laid out in pixel-metric space by crossBasis; transformed
+  // linear gradients also rotate in pixel space via uvRotation. Untransformed
+  // linear, diamond and angular handles parameterize the normalized object box.
   let angle: number
-  if (kind === 'radial') {
+  if (kind === 'radial' || (kind === 'linear' && transformed)) {
     angle = Math.atan2(dy, dx) * 180 / Math.PI
   } else {
     const safeWidth = Number.isFinite(width) && width > 0 ? width : 1
@@ -441,6 +442,21 @@ function linearTransformFromEndpoints(width: number, height: number, start: Poin
   return nearMatrix(matrix, identityMatrix) ? undefined : matrix
 }
 
+const MIN_GRADIENT_UV = 1e-3
+
+function linearTransformPixelAngle(transform: Matrix, size?: { width: number; height: number }): number | undefined {
+  const w = size && Number.isFinite(size.width) && size.width > 0 ? size.width : 1
+  const h = size && Number.isFinite(size.height) && size.height > 0 ? size.height : 1
+  const vx = transform[0] * w, vy = transform[1] * h
+  if (!Number.isFinite(vx) || !Number.isFinite(vy) || Math.hypot(vx, vy) <= 1e-12) return undefined
+  return (Math.atan2(vy, vx) * 180) / Math.PI
+}
+
+function normalizeGradientDegrees(angle: number): number {
+  const normalized = ((angle % 360) + 360) % 360
+  return Math.abs(normalized - 360) <= 1e-9 || Math.abs(normalized) <= 1e-9 ? 0 : normalized
+}
+
 /** Transform a gradient paint for a canvas start/center/end handle drag.
  * Linear endpoints move independently; radial/angular/diamond centers translate
  * the whole gradient and the outer handle scales the radial field without
@@ -466,6 +482,19 @@ export function gradientHandleTransform(
     let end = ends.end
     if (handle === 'start' || handle === 'center') start = { x: start.x + delta.x, y: start.y + delta.y }
     if (handle === 'end' || handle === 'center') end = { x: end.x + delta.x, y: end.y + delta.y }
+    const uvLength = Math.hypot((end.x - start.x) / width, (end.y - start.y) / height)
+    if (handle !== 'center' && uvLength < MIN_GRADIENT_UV) {
+      const oldPx = ends.end.x - ends.start.x
+      const oldPy = ends.end.y - ends.start.y
+      const oldLen = Math.hypot(oldPx, oldPy)
+      const fallbackRad = ((Number.isFinite(paint.angle) ? paint.angle : 0) * Math.PI) / 180
+      const dirX = oldLen > 1e-9 ? oldPx / oldLen : Math.cos(fallbackRad)
+      const dirY = oldLen > 1e-9 ? oldPy / oldLen : Math.sin(fallbackRad)
+      const uvPerPx = Math.hypot(dirX / width, dirY / height)
+      const minPx = uvPerPx > 0 ? MIN_GRADIENT_UV / uvPerPx : MIN_GRADIENT_UV * Math.min(width, height)
+      if (handle === 'end') end = { x: start.x + dirX * minPx, y: start.y + dirY * minPx }
+      else start = { x: end.x - dirX * minPx, y: end.y - dirY * minPx }
+    }
     return linearTransformFromEndpoints(width, height, start, end, handle !== 'center')
   }
   const center = gradientCenterPoint(width, height, paint.transform)
@@ -478,12 +507,14 @@ export function gradientHandleTransform(
   const newVector = { x: oldVector.x + delta.x, y: oldVector.y + delta.y }
   const oldLength = Math.hypot(oldVector.x, oldVector.y)
   const newLength = Math.hypot(newVector.x, newVector.y)
-  if (!(oldLength > 1e-9) || !(newLength > 1e-9)) return undefined
+  if (!(oldLength > 1e-9)) return paint.transform
   const factor = Math.max(0.001, Math.min(1000, newLength / oldLength))
   const centerUv = { x: center.x / width, y: center.y / height }
   const scaled = around(centerUv, [factor, 0, 0, factor, 0, 0])
   const next = multiply(scaled, base)
-  if (!next.every(Number.isFinite)) return undefined
+  if (!next.every(Number.isFinite)) return paint.transform
+  const det = next[0] * next[3] - next[1] * next[2]
+  if (!Number.isFinite(det) || Math.abs(det) < 1e-11) return paint.transform
   return nearMatrix(next, identityMatrix) ? undefined : next
 }
 
@@ -657,7 +688,6 @@ export function setGradientAngle(
 ): Paint {
   if (!Number.isFinite(nextAngle)) return source
   const oldAngle = Number.isFinite(source.angle) ? source.angle : 0
-  const delta = nextAngle - oldAngle
   if (!source.transform) {
     return nextAngle === source.angle ? source : { ...source, angle: nextAngle }
   }
@@ -670,8 +700,16 @@ export function setGradientAngle(
     else delete next.transform
     return next
   }
+  // Linear transformed gradients encode their true axis angle in `transform`;
+  // rotating from the matrix's actual angle prevents double-rotation after an
+  // endpoint drag or `.fig` import (#6498).
+  const baseAngle = source.kind === 'linear'
+    ? (linearTransformPixelAngle(source.transform, size) ?? oldAngle)
+    : oldAngle
+  const delta = nextAngle - baseAngle
   if (Math.abs(delta) <= 1e-9) return { ...source, angle: nextAngle }
-  const rot = uvRotation(size, delta)
+  const pivot = apply(source.transform, { x: 0.5, y: 0.5 })
+  const rot = uvRotation(size, delta, pivot)
   const nextTransform = source.kind === 'angular' || source.kind === 'diamond'
     ? multiply(multiply(rot, source.transform), around({ x: 0.5, y: 0.5 }, rotate(-delta)))
     : multiply(rot, source.transform)
@@ -679,10 +717,15 @@ export function setGradientAngle(
 }
 
 /** Conjugate a pixel-space rotation into the normalised [0,1]² paint UV
- * space. Rotating directly in UV turns a 400×100 banner 45° into 14.04°. */
-function uvRotation(size: { width: number; height: number } | undefined, deltaDeg: number): Matrix {
+ * space around `pivot` (defaulting to the layer centre when unshifted).
+ * Rotating directly in UV turns a 400×100 banner 45° into 14.04°. */
+function uvRotation(
+  size: { width: number; height: number } | undefined,
+  deltaDeg: number,
+  pivot: Point = { x: 0.5, y: 0.5 },
+): Matrix {
   if (!size || !(size.width > 0) || !(size.height > 0) || !Number.isFinite(size.width) || !Number.isFinite(size.height)) {
-    return around({ x: 0.5, y: 0.5 }, rotate(deltaDeg))
+    return around(pivot, rotate(deltaDeg))
   }
   const radians = (deltaDeg * Math.PI) / 180
   const c = Math.cos(radians), s = Math.sin(radians)
@@ -691,7 +734,7 @@ function uvRotation(size: { width: number; height: number } | undefined, deltaDe
     (-s * size.height) / size.width, c,
     0, 0,
   ]
-  return around({ x: 0.5, y: 0.5 }, conjugated)
+  return around(pivot, conjugated)
 }
 
 /** Rotate a gradient paint clockwise by `deltaDeg` (typically 90°), updating both
@@ -699,23 +742,71 @@ function uvRotation(size: { width: number; height: number } | undefined, deltaDe
 export function rotateGradientPaint(
   source: Paint, deltaDeg: number, size?: { width: number; height: number },
 ): Paint {
-  const base = Number.isFinite(source.angle) ? source.angle : 0
-  const nextAngle = ((base + deltaDeg) % 360 + 360) % 360
+  const stored = Number.isFinite(source.angle) ? source.angle : 0
+  const base = source.kind === 'linear' && source.transform
+    ? (linearTransformPixelAngle(source.transform, size) ?? stored)
+    : stored
+  const nextAngle = normalizeGradientDegrees(base + deltaDeg)
   if (!source.transform) return { ...source, angle: nextAngle }
   if (size && size.width > 0 && size.height > 0 && gradientSupportsCrossAxis(source.kind) &&
       ellipseTransformMatches(size.width, size.height, source)) {
-    const radius = readGradientCrossRadius(size.width, size.height, base, source.transform)
+    const radius = readGradientCrossRadius(size.width, size.height, stored, source.transform)
     const transform = gradientEllipseTransform(size.width, size.height, nextAngle, radius)
     const next: Paint = { ...source, angle: nextAngle }
     if (transform) next.transform = transform
     else delete next.transform
     return next
   }
-  const rot = uvRotation(size, deltaDeg)
+  const pivot = apply(source.transform, { x: 0.5, y: 0.5 })
+  const rot = uvRotation(size, deltaDeg, pivot)
   const nextTransform = source.kind === 'angular' || source.kind === 'diamond'
     ? multiply(multiply(rot, source.transform), around({ x: 0.5, y: 0.5 }, rotate(-deltaDeg)))
     : multiply(rot, source.transform)
   return { ...source, angle: nextAngle, transform: nextTransform }
+}
+
+/** Apply one canvas drag sample to a gradient endpoint, center, or angle handle,
+ * keeping `paint.angle` and `paint.transform` synchronized (#6498). */
+export function applyGradientHandleDrag(
+  fill: Paint,
+  width: number,
+  height: number,
+  parameter: 'gradientStart' | 'gradientCenter' | 'gradientEnd' | 'gradientAngle',
+  local: Point,
+  localStart: Point,
+  shiftKey: boolean,
+): void {
+  if (parameter === 'gradientAngle') {
+    const center = gradientCenterPoint(width, height, fill.transform)
+    const relative = { x: width / 2 + (local.x - center.x), y: height / 2 + (local.y - center.y) }
+    const nextAngle = gradientAngleFromLocal(width, height, relative, shiftKey, fill.angle, fill.kind, !!fill.transform)
+    const next = setGradientAngle(fill, nextAngle, { width, height })
+    fill.angle = next.angle
+    if (next.transform) fill.transform = next.transform
+    else delete fill.transform
+    return
+  }
+  const delta = { x: local.x - localStart.x, y: local.y - localStart.y }
+  const handle: GradientHandle = parameter === 'gradientStart' ? 'start' : parameter === 'gradientCenter' ? 'center' : 'end'
+  if (shiftKey && fill.kind === 'linear' && handle !== 'center') {
+    const ends = gradientEndpoints(width, height, fill.angle, fill.kind, fill.transform)
+    const originalPoint = handle === 'end' ? ends.end : ends.start
+    const anchor = handle === 'end' ? ends.start : ends.end
+    const locked = lockVectorAngle(anchor, { x: originalPoint.x + delta.x, y: originalPoint.y + delta.y }, 15)
+    delta.x = locked.x - originalPoint.x
+    delta.y = locked.y - originalPoint.y
+  }
+  const transform = gradientHandleTransform(fill, width, height, handle, delta)
+  if (transform) {
+    fill.transform = transform
+    if (fill.kind === 'linear') {
+      const actual = linearTransformPixelAngle(transform, { width, height })
+      if (actual !== undefined) fill.angle = normalizeGradientDegrees(actual)
+    }
+  } else if (width > 0 && height > 0) {
+    delete fill.transform
+    if (fill.kind === 'linear') fill.angle = 0
+  }
 }
 
 /** The fill or stroke paint currently being edited, including mesh and an ellipse transform this canvas authored. */
