@@ -12,7 +12,7 @@ import { apply, inverse, type SceneEntry } from './geometry'
 import type { DesignDocument, Point } from './model'
 import { commitPendingEdits } from './pending-edits'
 import { prototypeArrowPoints } from './canvas-navigation'
-import { addPrototypeFlow, outerPrototypeFrame, prototypeFlowsOnPage } from './prototype-flows'
+import { addPrototypeFlow, hasComponentSetAncestor, outerPrototypeFrame, prototypeFlowsOnPage } from './prototype-flows'
 import { editablePrototypeWireInteractions, prototypeCanvasInteractions, removePrototypeCanvasAction } from './prototype'
 import { useInterfacePreferences } from './interface-preference'
 
@@ -108,6 +108,7 @@ export const PrototypeWire = memo(function PrototypeWire({ editor, entries, entr
     const outside = (event: globalThis.PointerEvent) => {
       const target = event.target as Node | null
       if (choiceSelect.current?.contains(target)) return
+      if (target instanceof Element && target.closest('.app-select-menu')) return
       setChoosing(null)
     }
     document.addEventListener('pointerdown', outside, true)
@@ -217,29 +218,42 @@ export const PrototypeWire = memo(function PrototypeWire({ editor, entries, entr
     }
     let linkedAt: { eventIndex: number; actionIndex: number } | undefined
     const result = editor.change('连接原型画框', draft => {
+      const draftParents = editor.parentMap(draft)
+      const variantOwner = (nodeId: string, followInstance: boolean): { variantId: string; setId: string } | null => {
+        let at: string | undefined = nodeId
+        for (let depth = 0; depth < 128 && at; depth++) {
+          const cur: DesignDocument['nodes'][string] | undefined = draft.nodes[at]
+          if (!cur) return null
+          const parentId = draftParents.get(at)
+          const parent = parentId ? draft.nodes[parentId] : undefined
+          if (cur.component && parentId && parent?.componentSet) return { variantId: at, setId: parentId }
+          at = (followInstance ? cur.instance?.componentId : undefined) || parentId
+        }
+        return null
+      }
+      const srcVariant = variantOwner(linkSourceId, true)
+      const dstVariant = variantOwner(target, false)
+      const sameComponentSet = !!srcVariant && !!dstVariant &&
+        srcVariant.setId === dstVariant.setId && srcVariant.variantId !== dstVariant.variantId
       if (expected?.head && expected.eventIndex !== undefined && expected.actionIndex !== undefined) {
         const list = editablePrototypeWireInteractions(draft, linkSourceId)
         const event = list[expected.eventIndex]
         const headAction = event?.actions[expected.actionIndex]
         if (!event || !headAction || headAction.target === target) return
+        if (headAction.kind === 'change-to' && (!draft.nodes[target]?.component || (srcVariant && !sameComponentSet))) {
+          headAction.kind = 'navigate'
+        } else if (headAction.kind !== 'change-to' && sameComponentSet) {
+          headAction.kind = 'change-to'
+          delete headAction.overlayPosition
+          delete headAction.scrollOffset
+          if (headAction.transitionStyle && headAction.transitionStyle !== 'none' && headAction.transitionStyle !== 'dissolve') {
+            delete headAction.transitionStyle
+          }
+        }
         headAction.target = target
         linkedAt = { eventIndex: expected.eventIndex, actionIndex: expected.actionIndex }
         return
       }
-      const draftParents = editor.parentMap(draft)
-      const variantOwner = (nodeId: string): { variantId: string; setId: string } | null => {
-        for (let at: string | undefined = nodeId; at; at = draftParents.get(at)) {
-          const cur = draft.nodes[at]
-          const parentId = draftParents.get(at)
-          const parent = parentId ? draft.nodes[parentId] : undefined
-          if (cur?.component && parent?.componentSet) return { variantId: at, setId: parentId! }
-        }
-        return null
-      }
-      const srcVariant = variantOwner(linkSourceId)
-      const dstVariant = variantOwner(target)
-      const sameComponentSet = !!srcVariant && !!dstVariant &&
-        srcVariant.setId === dstVariant.setId && srcVariant.variantId !== dstVariant.variantId
       const desiredKind = sameComponentSet ? 'change-to' : 'navigate'
       const existingList = editablePrototypeWireInteractions(draft, linkSourceId)
       const clickIndex = existingList.findIndex(event => event.trigger === 'click' && !event.condition &&
@@ -255,8 +269,7 @@ export const PrototypeWire = memo(function PrototypeWire({ editor, entries, entr
       }
       if (!sameComponentSet) {
         const start = outerPrototypeFrame(draft, linkSourceId, draftParents)
-        const startParentId = start ? draftParents.get(start) : undefined
-        const inComponentSet = !!start && (!!draft.nodes[start]?.componentSet || !!draft.nodes[startParentId ?? '']?.componentSet)
+        const inComponentSet = !!start && (!!draft.nodes[start]?.componentSet || hasComponentSetAncestor(draft, start, draftParents))
         if (start && !draft.nodes[start].locked && !inComponentSet && prototypeFlowsOnPage(draft, page).length === 0)
           addPrototypeFlow(draft, page, start)
       }
@@ -411,18 +424,27 @@ export const PrototypeWire = memo(function PrototypeWire({ editor, entries, entr
       return <SketchSelect ref={choiceSelect} autoFocus className="prototype-wire-choice" style={{ left: 0, top: 0, transform: `translate3d(${choiceLeft}px, ${choiceTop}px, 0)` }}
         aria-label={en ? 'Prototype destination' : '原型目标'} value=""
         onPointerDown={event => event.stopPropagation()}
-        onBlur={() => setChoosing(null)}
+        onBlur={event => {
+          if (event.relatedTarget instanceof Element && event.relatedTarget.closest('.app-select-menu')) return
+          setChoosing(null)
+        }}
         onChange={event => {
           const val = event.currentTarget.value
           if (val === '__back__' || val === '__url__') {
-            if (editor.state.doc === doc && editor.state.page === page && !editor.interactionActive && !editor.state.busy && commitPendingEdits(editor)) {
-              editor.change('添加原型交互', draft => {
+            if (editor.state.doc === doc && editor.state.page === page && !editor.interactionActive && !editor.state.busy &&
+                commitPendingEdits(editor) && editor.state.doc === doc && editor.sessionGeneration === generation &&
+                editor.state.page === page && doc.nodes[source.id] && !doc.nodes[source.id].locked) {
+              let linkedAt: { eventIndex: number; actionIndex: number } | undefined
+              const result = editor.change('添加原型交互', draft => {
                 const existingList = editablePrototypeWireInteractions(draft, source.id)
                 existingList.push({
                   trigger: 'click',
                   actions: [val === '__back__' ? { kind: 'back', transitionStyle: 'none' } : { kind: 'open-link', url: 'https://example.com', openInNewTab: true }],
                 })
+                linkedAt = { eventIndex: existingList.length - 1, actionIndex: 0 }
               })
+              if (result.status === 'committed' && linkedAt && onWireLinked)
+                onWireLinked(source.id, linkedAt.eventIndex, linkedAt.actionIndex)
             }
           } else {
             link(val)

@@ -246,11 +246,11 @@ export function nestedPrototypeScroll(view: View, entries: readonly SceneEntry[]
     const x = clamp(old.x + dx, 0, range.max.x)
     const y = clamp(old.y + dy, 0, range.max.y)
     if (x !== old.x || y !== old.y) return { id: entry.id, x, y }
-    // A scroll area that owns the requested axis also consumes the gesture at
-    // its edge: continuing to wheel inside a vertical list must not scroll the
-    // parent screen. Cross-axis wheel deltas (e.g. vertical wheel over a
-    // horizontal-only carousel) still pass through to an ancestor.
-    if ((range.horizontal && dx !== 0) || (range.vertical && dy !== 0))
+    // A scroll area that actually overflows on the requested axis consumes the
+    // gesture at its edge: continuing to wheel inside a vertical list must not
+    // scroll the parent screen. Non-overflowing containers and cross-axis wheel
+    // deltas (e.g. vertical wheel over a horizontal-only carousel) pass through.
+    if ((range.horizontal && range.max.x > 0 && dx !== 0) || (range.vertical && range.max.y > 0 && dy !== 0))
       return { id: entry.id, x, y }
   }
 }

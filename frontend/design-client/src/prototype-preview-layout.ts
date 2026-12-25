@@ -308,7 +308,7 @@ export function orderedSteppablePreviewFrames(
         visitActions(sourceFrame, action.elseActions)
         continue
       }
-      if (action.kind === 'navigate') {
+      if (action.kind === 'navigate' || action.kind === 'swap-with') {
         const dest = resolveTargetFrame(action.target)
         if (dest && allIds.has(dest)) {
           navigatedTargets.add(dest)

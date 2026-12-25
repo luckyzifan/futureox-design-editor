@@ -31,7 +31,7 @@ import type { Interaction, PrototypeAction, PrototypeEasing, PrototypeOverflow, 
 import { assignPrototypeScrollBehavior, editablePrototypeWireInteractions, isPrototypeVariableModeAction, parseBezierEasing, prototypeActionVariableTarget, prototypeCanvasInteractions, prototypeNeedsSchema12, readPrototypeScrollBehavior, SPRING_PRESETS } from './prototype'
 import { prototypeNeedsSchema38 } from './schema-features'
 import { PrototypeFlowsPanel } from './PrototypeFlowsPanel'
-import { addPrototypeFlow, defaultPrototypeNavigateTarget, outerPrototypeFrame, prototypeFlowsOnPage, topLevelPrototypeTargets } from './prototype-flows'
+import { addPrototypeFlow, defaultPrototypeNavigateTarget, hasComponentSetAncestor, outerPrototypeFrame, prototypeFlowsOnPage, topLevelPrototypeTargets } from './prototype-flows'
 import {
   DEVICE_FRAME_PRESETS,
   readPrototypeDevicePreset,
@@ -90,8 +90,7 @@ function commonPrototypeValue<T>(values: readonly T[]): T | 'mixed' {
 function appendDefaultPrototypeInteraction(doc: DesignDocument, page: string, nodeId: string) {
   const parents = allParents(doc)
   const start = outerPrototypeFrame(doc, nodeId, parents)
-  const startParentId = start ? parents.get(start) : undefined
-  const inComponentSet = !!start && (!!doc.nodes[start]?.componentSet || !!doc.nodes[startParentId ?? '']?.componentSet)
+  const inComponentSet = !!start && (!!doc.nodes[start]?.componentSet || hasComponentSetAncestor(doc, start, parents))
   if (start && !doc.nodes[start].locked && !inComponentSet && prototypeFlowsOnPage(doc, page).length === 0)
     addPrototypeFlow(doc, page, start)
   const defaultTarget = defaultPrototypeNavigateTarget(doc, page, nodeId)

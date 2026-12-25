@@ -36,6 +36,10 @@ const EXACT_EN: Readonly<Record<string, string>> = Object.freeze({
   '带透视的 3D 倾斜 / 挤出仅支持纯矢量图层，且不能与其他已启用的效果同时使用': 'Tilt with perspective requires solid vector layers without other enabled effects',
   '路径文本仅支持单条连续路径，不支持分叉或多轮廓路径': 'Text on path requires one continuous path without branches or multiple contours.',
   '主组件已锁定，无法推送更改': 'The main component is locked; changes cannot be pushed.',
+  '无法切换变体：目标必须是组件变体': 'Prototype change-to destination must be a component',
+  '无法应用交互：未找到有效的原型目标': 'Action target not found',
+  '无法应用交互：过渡动画样式无效': 'Invalid directional transition',
+  '无法应用交互：外部链接地址或打开方式无效': 'Invalid external prototype URL or target',
 })
 
 const FIG_REASON_EN: Readonly<Record<string, string>> = Object.freeze({

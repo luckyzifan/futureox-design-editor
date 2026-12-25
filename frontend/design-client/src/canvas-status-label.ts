@@ -41,6 +41,18 @@ export function canvasStatusLabel(message: string): string {
   if (stripped === 'Text requires one continuous path') {
     return '路径文本仅支持单条连续路径，不支持分叉或多轮廓路径'
   }
+  if (stripped === 'Prototype change-to destination must be a component') {
+    return '无法切换变体：目标必须是组件变体'
+  }
+  if (stripped === 'Action target not found') {
+    return '无法应用交互：未找到有效的原型目标'
+  }
+  if (stripped === 'Invalid directional transition') {
+    return '无法应用交互：过渡动画样式无效'
+  }
+  if (stripped === 'Invalid external prototype URL or target') {
+    return '无法应用交互：外部链接地址或打开方式无效'
+  }
   const budget = kernelBudgetFailureText(message, 'zh-CN')
   if (budget) return budget
   if (isDocumentCapacityError(message) || /memory allowance|working-memory|wasm memory|out of memory/i.test(message))
