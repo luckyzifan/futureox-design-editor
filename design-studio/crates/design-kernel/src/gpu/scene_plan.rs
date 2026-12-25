@@ -458,6 +458,7 @@ fn build(roots: &[String], nodes: BTreeMap<&str, NodePlan<'_>>) -> ScenePlan {
                     | "glass"
                     | "noise"
                     | "texture"
+                    | "shader"
             ) {
                 unknown.insert(id.to_owned());
             }

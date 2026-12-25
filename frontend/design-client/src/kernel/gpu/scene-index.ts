@@ -53,6 +53,7 @@ export function bindScenePlan(scene: GpuScene, plan: NativeScenePlan): SceneInde
     if (!paint?.image) throw Error('Compiled scene image binding missing')
     images.add(paint.image)
   }
+  for (const id of plan.nodes) for (const fx of scene.nodes[id].shaderEffects ?? []) if (fx.paint.image) images.add(fx.paint.image)
   imageReferences.set(images, plan.imageUses)
   const immutable=Object.isFrozen(plan)&&[plan.parents,plan.roots,plan.rootFor,plan.sampleIndependentNodes,plan.unknownEffectSubtrees].every(value=>value===undefined||Object.isFrozen(value))
   let logical=immutable?logicalPlans.get(plan):undefined

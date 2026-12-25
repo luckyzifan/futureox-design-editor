@@ -1183,7 +1183,7 @@ impl<'a> Compiler<'a> {
                     }
                     if matches!(
                         p.kind.as_str(),
-                        "linear" | "radial" | "angular" | "diamond" | "image" | "mesh"
+                        "linear" | "radial" | "angular" | "diamond" | "image" | "mesh" | "shader"
                     ) && let Some(projection) = n.copied_paint_projection()
                     {
                         // The projected contour stays the coverage path.
@@ -1199,7 +1199,7 @@ impl<'a> Compiler<'a> {
                 })
             })
             .collect::<Result<_, String>>()?;
-        let effects = n
+        let effects: Vec<crate::scene::Effect> = n
             .effects
             .iter()
             .filter(|e| {
@@ -1266,6 +1266,14 @@ impl<'a> Compiler<'a> {
                 e
             })
             .collect();
+        let shader_effects = crate::shader_bake::bake_gpu_shader_effects(
+            self.doc,
+            &effects,
+            inverse,
+            [n.width, n.height],
+            rect,
+            self.doc.color_management,
+        )?;
         Ok(Box::new(GpuNode {
             #[cfg(not(target_arch = "wasm32"))]
             export_backdrop_right: if rgba8
@@ -1404,6 +1412,7 @@ impl<'a> Compiler<'a> {
             } else {
                 None
             },
+            shader_effects,
             tint: tints.first().cloned(),
             tints,
             fill,

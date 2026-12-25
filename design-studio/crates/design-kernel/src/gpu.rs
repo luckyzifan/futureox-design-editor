@@ -1315,7 +1315,7 @@ impl GpuPaint {
         self
     }
 
-    fn new(
+    pub(crate) fn new(
         doc: &Document,
         paint: &Paint,
         inverse: Transform,
@@ -1358,26 +1358,7 @@ impl GpuPaint {
         });
         let mut canonical = paint.clone();
         canonical.video = None;
-        if canonical.kind == "mesh" {
-            let scale = (1.0 / inverse.max_scale().max(1e-6)).clamp(0.5, 4.0);
-            let mut wf = (size[0].abs() * scale).ceil().clamp(64.0, 2048.0);
-            let mut hf = (size[1].abs() * scale).ceil().clamp(64.0, 2048.0);
-            const MAX_GPU_MESH_PIXELS: f64 = 2_097_152.0;
-            if wf * hf > MAX_GPU_MESH_PIXELS {
-                let shrink = (MAX_GPU_MESH_PIXELS / (wf * hf)).sqrt();
-                wf = (wf * shrink).floor().max(64.0);
-                hf = (hf * shrink).floor().max(64.0);
-            }
-            let w = wf as u32;
-            let h = hf as u32;
-            let uri =
-                crate::mesh_gradient::rasterize_mesh_png_data_uri(paint, color_settings, w, h)?;
-            canonical.kind = "image".into();
-            canonical.fit = "stretch".into();
-            canonical.transform = None;
-            canonical.image = Some(std::sync::Arc::from(uri));
-            canonical.mesh = None;
-        }
+        crate::shader_bake::bake_gpu_paint(&mut canonical, paint, inverse, size, color_settings)?;
         canonical
             .stops
             .sort_by(|a, b| a.offset.total_cmp(&b.offset));
@@ -1681,6 +1662,8 @@ pub struct GpuNode {
     pub capture_replay: Option<crate::glass_capture::Replay>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub texture_replay: Option<crate::texture_replay::Replay>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shader_effects: Vec<crate::shader_bake::GpuShaderEffect>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tint: Option<GpuPaint>,
     /// Every enabled Sketch group/instance tint in fill order. `tint` keeps the
@@ -1757,6 +1740,8 @@ pub struct GpuScene {
 use futureox_design_gpu_packet::frame_wire;
 mod analytic_regions;
 mod packet;
+#[cfg(test)]
+mod shader_pipeline_tests;
 pub(crate) use packet::FrameSceneContext;
 pub use packet::compact_large_scene_packet;
 fn halo(n: &Node, m: Transform) -> i32 {
@@ -5411,6 +5396,7 @@ impl Engine {
                     n.source_filter_field.is_some()
                         || n.capture_replay.is_some()
                         || n.texture_replay.is_some()
+                        || !n.shader_effects.is_empty()
                         || n.analytic_region.is_some()
                 })
             {

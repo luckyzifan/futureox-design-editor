@@ -192,6 +192,7 @@ fn supported(n: &GpuNode, pre_effect: bool) -> bool {
         && !n.passthrough
         && n.capture_replay.is_none()
         && n.texture_replay.is_none()
+        && n.shader_effects.is_empty()
         && n.source_filter_field.is_none()
         && n.gaussian_region.is_none()
         && n.effects.iter().filter(|e| e.visible).all(|e| {

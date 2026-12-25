@@ -331,6 +331,7 @@ fn image_payload_fits(nodes: &[&GpuNode], byte_allowance: usize) -> bool {
             .map(|fill| &fill.paint)
             .chain(node.strokes.iter().map(|stroke| &stroke.paint.paint))
             .chain(node.texture_replay.iter().map(|replay| &replay.paint))
+            .chain(node.shader_effects.iter().map(|fx| &fx.paint.paint))
     });
     for image in paints.filter_map(|paint| paint.image.as_ref()) {
         let Some(next) = remaining.checked_sub(image.len()) else {

@@ -97,7 +97,12 @@ pub(super) fn prepare(
     let mut wanted = Vec::new();
     let mut seen = HashSet::new();
     for n in scene.nodes.values() {
-        for p in n.fills.iter().chain(n.strokes.iter().map(|s| &s.paint)) {
+        for p in n
+            .fills
+            .iter()
+            .chain(n.strokes.iter().map(|s| &s.paint))
+            .chain(n.shader_effects.iter().map(|fx| &fx.paint))
+        {
             if p.kind != "image" {
                 continue;
             }

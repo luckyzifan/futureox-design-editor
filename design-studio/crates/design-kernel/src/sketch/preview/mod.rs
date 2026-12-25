@@ -548,6 +548,7 @@ fn visit(
             glass_shape: None,
             capture_replay: None,
             texture_replay: None,
+            shader_effects: Vec::new(),
             tint: None,
             tints: Vec::new(),
             fill: GpuPath {

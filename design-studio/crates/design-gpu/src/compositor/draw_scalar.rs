@@ -839,7 +839,7 @@ impl<'c> Compositor<'_, '_, 'c> {
         // The CPU keeps its authored fill contour as the geometric knockout
         // source in that case only.
         let mut silhouette_blurred = false;
-        for fx in &n.effects {
+        for (effect_index, fx) in n.effects.iter().enumerate() {
             if !fx.visible || matches!(fx.kind.as_str(), "background-blur" | "glass") {
                 continue;
             }
@@ -1004,6 +1004,8 @@ impl<'c> Compositor<'_, '_, 'c> {
                 )?;
                 self.frame.release(&[layer]);
                 layer = next;
+            } else if fx.kind == "shader" {
+                layer = self.apply_shader_effect_scalar(n, effect_index, layer)?;
             }
         }
         if let Some(basis) = shadow_basis {
