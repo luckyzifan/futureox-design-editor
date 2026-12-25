@@ -528,14 +528,10 @@ fn flow_destination_override(
     if destination.is_empty() || destination.eq_ignore_ascii_case("none") {
         return Some(json!([]));
     }
-    if destination.eq_ignore_ascii_case("back") {
-        return Some(json!([{
-            "trigger": "click",
-            "actions": [{ "kind": "back" }]
-        }]));
-    }
-    if destination.eq_ignore_ascii_case("automatic") {
-        return Some(json!([{
+    let mut event = if destination.eq_ignore_ascii_case("back") {
+        json!({ "trigger": "click", "actions": [{ "kind": "back" }] })
+    } else if destination.eq_ignore_ascii_case("automatic") {
+        json!({
             "trigger": "click",
             "actions": [{
                 "kind": "navigate",
@@ -543,23 +539,52 @@ fn flow_destination_override(
                 "value": "sketch-auto-link-right",
                 "transitionStyle": "none"
             }]
-        }]));
+        })
+    } else {
+        let target = document.nodes.keys().find(|id| {
+            id.eq_ignore_ascii_case(destination) || sketch_id(id).eq_ignore_ascii_case(destination)
+        })?;
+        let overlay = document
+            .nodes
+            .get(target)
+            .is_some_and(|node| node.bindings.contains_key("sketchOverlay"));
+        json!({
+            "trigger": "click",
+            "actions": [{
+                "kind": if overlay { "overlay" } else { "navigate" },
+                "target": target,
+                "transitionStyle": "none"
+            }]
+        })
+    };
+    // A native flowDestination override changes the target only. Inherit the
+    // modeled source's one native trigger and transition, without copying
+    // unrelated actions, conditions, or destination-specific payloads.
+    let modeled = document.nodes.get(target_node_id).is_some_and(|node|
+        node.bindings.contains_key(crate::sketch_keys::FLOW_MODELED));
+    if modeled
+        && let Some(events) = document.prototype.as_ref()
+            .and_then(|prototype| prototype.interactions.get(target_node_id))
+        && let [source] = events.as_slice()
+        && let [source_action] = source.actions.as_slice()
+        && matches!(source.trigger.as_str(), "click" | "hover" | "mouse-down")
+        && matches!(source_action.kind.as_str(), "navigate" | "overlay" | "back")
+        && let Ok(source_action) = serde_json::to_value(source_action)
+    {
+        event["trigger"] = json!(source.trigger);
+        let action = event["actions"][0].as_object_mut()?;
+        for key in [
+            "transitionStyle", "durationMs", "easingCurve",
+            "transitionPreserveScroll", "transitionShouldSmartAnimate",
+        ] {
+            if let Some(value) = source_action.get(key) {
+                action.insert(key.into(), value.clone());
+            } else {
+                action.remove(key);
+            }
+        }
     }
-    let target = document.nodes.keys().find(|id| {
-        id.eq_ignore_ascii_case(destination) || sketch_id(id).eq_ignore_ascii_case(destination)
-    })?;
-    let overlay = document
-        .nodes
-        .get(target)
-        .is_some_and(|node| node.bindings.contains_key("sketchOverlay"));
-    Some(json!([{
-        "trigger": "click",
-        "actions": [{
-            "kind": if overlay { "overlay" } else { "navigate" },
-            "target": target,
-            "transitionStyle": "none"
-        }]
-    }]))
+    Some(json!([event]))
 }
 
 /// Map Sketch's `tintColor` override to editable paint data. Symbol/frame
