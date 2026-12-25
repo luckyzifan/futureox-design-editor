@@ -241,7 +241,7 @@ export function createExportActions({
     let request: ExportRequest | null = null
     try {
       if (!commitExportEdits(editor)) { trace.result(ActionOutcome.blocked, ActionReason.validation); return }
-      request = exports.begin(editor, 'menu:fig')
+      request = exports.begin(editor, 'menu:fig', { scope: 'document' })
       if (!request) { trace.result(ActionOutcome.blocked, ActionReason.busy); notifyExportBusy(); return }
       setMenu(false)
       editor.notify('正在生成原生 .fig 文件…', { key: 'figExportGenerating' })
@@ -297,7 +297,7 @@ export function createExportActions({
     let request: ExportRequest | null = null
     setExportRefusalChoiceBusy(true)
     try {
-      request = exports.begin(editor, 'menu:export-refusal-choice')
+      request = exports.begin(editor, 'menu:export-refusal-choice', { scope: prompt.kind === 'fig' ? 'document' : 'selection' })
       if (!request) { trace.result(ActionOutcome.blocked, ActionReason.busy); notifyExportBusy(); return }
       if (prompt.kind === 'fig') {
         const { bytes, discardedFeatures, fidelityNotes, omittedPresetFormats, affectedLayers } = await exportFigRelaxedInWorker(prompt.document, request.signal, prompt.pageId)

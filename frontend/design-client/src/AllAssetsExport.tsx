@@ -1,3 +1,4 @@
+import { gunzipSync } from 'fflate'
 import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { useEditorPanelSlice } from './editor-selectors'
 import {
@@ -52,8 +53,39 @@ const ALL_ASSETS_ROW_HEIGHT = 34
 const ALL_ASSETS_VIEWPORT_HEIGHT = 280
 const ALL_ASSETS_OVERSCAN = 5
 
-function formatLabel(format: AllAssetTask['format'], english: boolean): string {
-  if (format === 'pdf-vector') return english ? 'PDF · vector' : 'PDF · 矢量'
+function assetMimeType(format: AllAssetTask['format'], path: string): string | undefined {
+  if (path.toLowerCase().endsWith('.svgz')) return 'application/gzip'
+  switch (format) {
+    case 'png': return 'image/png'
+    case 'jpeg':
+    case 'jpg': return 'image/jpeg'
+    case 'webp': return 'image/webp'
+    case 'avif': return 'image/avif'
+    case 'svg': return 'image/svg+xml'
+    case 'pdf':
+    case 'pdf-vector': return 'application/pdf'
+    case 'eps': return 'application/postscript'
+    case 'tiff': return 'image/tiff'
+    case 'heic': return 'image/heic'
+    default: return undefined
+  }
+}
+
+function isGzipBytes(bytes: Uint8Array): boolean {
+  return bytes.byteLength >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b
+}
+
+function svgPreviewBlob(bytes: Uint8Array): Blob | undefined {
+  if (!isGzipBytes(bytes)) return undefined
+  try {
+    return bytesBlob(gunzipSync(bytes), 'image/svg+xml')
+  } catch {
+    return undefined
+  }
+}
+
+function formatLabel(format: AllAssetTask['format'], english: boolean, figmaMode = false): string {
+  if (format === 'pdf-vector' || (figmaMode && format === 'pdf')) return english ? 'PDF · vector' : 'PDF · 矢量'
   if (format === 'pdf') return english ? 'PDF · bitmap' : 'PDF · 位图'
   if (format === 'jpg') return 'JPG'
   if (format === 'jpeg') return 'JPEG'
@@ -203,7 +235,7 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false, onClose
   }, [planKey, deferredQuery, effectiveFormat, effectiveScale])
   const layerInputs = useRef(new Map<string, HTMLInputElement>())
   const request = useRef<AbortController | null>(null)
-  const [links, setLinks] = useState<{ zip: string; files: ReadonlyMap<string, string> }>({ zip: '', files: new Map() })
+  const [links, setLinks] = useState<{ zip: string; files: ReadonlyMap<string, string>; previews: ReadonlyMap<string, string> }>({ zip: '', files: new Map(), previews: new Map() })
   const [saving, setSaving] = useState(false)
   const [savingDir, setSavingDir] = useState(false)
   // A completed run belongs to the exact preset set and encoding it encoded.
@@ -236,20 +268,34 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false, onClose
   }, [])
   useLayoutEffect(() => {
     if (!currentRun?.counts.delivered) {
-      setLinks({ zip: '', files: new Map() })
+      setLinks({ zip: '', files: new Map(), previews: new Map() })
       return
     }
     const created: string[] = []
     const files = new Map<string, string>()
+    const previews = new Map<string, string>()
     for (const item of currentRun.items) {
       if (item.status !== 'delivered' || !item.bytes) continue
-      const url = URL.createObjectURL(bytesBlob(item.bytes))
+      const mime = assetMimeType(item.task.format, item.task.path)
+      const url = URL.createObjectURL(bytesBlob(item.bytes, mime))
       created.push(url)
       files.set(item.task.id, url)
+      if (['png', 'jpeg', 'jpg', 'webp', 'avif', 'svg'].includes(item.task.format)) {
+        if (item.task.format === 'svg' && (item.task.path.toLowerCase().endsWith('.svgz') || isGzipBytes(item.bytes))) {
+          const previewBlob = svgPreviewBlob(item.bytes)
+          if (previewBlob) {
+            const previewUrl = URL.createObjectURL(previewBlob)
+            created.push(previewUrl)
+            previews.set(item.task.id, previewUrl)
+          }
+        } else {
+          previews.set(item.task.id, url)
+        }
+      }
     }
     const zip = desktop ? '' : URL.createObjectURL(bytesBlob(allAssetsZip(currentRun), 'application/zip'))
     if (zip) created.push(zip)
-    setLinks({ zip, files })
+    setLinks({ zip, files, previews })
     return () => { for (const url of created) URL.revokeObjectURL(url) }
   }, [currentRun, desktop])
   async function saveNativeAssets(destination: 'zip' | 'folder') {
@@ -284,7 +330,7 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false, onClose
     setSavingFolder(true)
     try {
       const saved = await saveMultipleExports(
-        delivered.map(item => ({ relativeName: item.task.path, blob: bytesBlob(item.bytes!) })),
+        delivered.map(item => ({ relativeName: item.task.path, blob: bytesBlob(item.bytes!, assetMimeType(item.task.format, item.task.path)) })),
         { title: text('选择导出文件夹', 'Choose export folder') },
       )
       if (saved.status === 'cancelled') {
@@ -306,9 +352,13 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false, onClose
       setSavingFolder(false)
     }
   }
-  async function saveSingleItem(path: string, bytes: Uint8Array) {
+  async function saveSingleItem(task: AllAssetTask, bytes: Uint8Array) {
     try {
-      const saved = await saveSingleExport(exportLeafName(path) || path, bytesBlob(bytes), { title: text('保存资产文件', 'Save asset file') })
+      const saved = await saveSingleExport(
+        exportLeafName(task.path) || task.path,
+        bytesBlob(bytes, assetMimeType(task.format, task.path)),
+        { title: text('保存资产文件', 'Save asset file') },
+      )
       if (saved.status === 'ok') {
         setRevealToken(saved.revealToken ?? null)
         setProgress(text(`已保存 ${saved.displayName}`, `Saved ${saved.displayName}`))
@@ -457,7 +507,7 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false, onClose
       <label className="dialog-field"><span>{text('图层', 'Layer')}</span><input placeholder={text('搜索图层或后缀…', 'Search layer or suffix…')} aria-label={selectionOnly ? text('搜索选区资产', 'Search selected assets') : text('搜索全部资产', 'Search all assets')} value={query} disabled={busy} onChange={event => setQuery(event.target.value)} /></label>
       <div className="dialog-field"><span>{text('格式', 'Format')}</span><AppSelect ariaLabel={text('按格式筛选资产', 'Filter assets by format')} value={effectiveFormat} disabled={busy} minMenuWidth={150} options={[
         { value: 'all', label: text('全部格式', 'All formats') },
-        ...formats.map(format => ({ value: format, label: formatLabel(format, english) })),
+        ...formats.map(format => ({ value: format, label: formatLabel(format, english, figmaMode) })),
       ]} onChange={value => setFormatFilter(value)} /></div>
       <div className="dialog-field"><span>{text('倍率', 'Scale')}</span><AppSelect ariaLabel={text('按倍率筛选资产', 'Filter assets by scale')} value={effectiveScale} disabled={busy} minMenuWidth={120} options={[
         { value: 'all', label: text('全部倍率', 'All scales') },
@@ -510,14 +560,13 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false, onClose
             }
             const group = row.group
             const task = row.task
-            const thumbUrl = links.files.get(task.id)
-            const imageThumb = thumbUrl && ['png', 'jpeg', 'jpg', 'webp', 'avif', 'svg'].includes(task.format) ? thumbUrl : undefined
+            const imageThumb = links.previews.get(task.id)
             const dims = task.width && task.height ? `${task.width} × ${task.height}` : ''
             return <div key={row.key} style={{ ...style, paddingLeft: 20, boxSizing: 'border-box' }}>
               <label className="all-assets-task" style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, width: '100%' }}>
                 <input
                   type="checkbox"
-                  aria-label={text(`${task.nodeName} ${formatLabel(task.format, false)} ${allAssetScaleLabel(task)} ${task.suffix || '无后缀'}`, `${task.nodeName} ${formatLabel(task.format, true)} ${allAssetScaleLabel(task)} ${task.suffix || 'no suffix'}`)}
+                  aria-label={text(`${task.nodeName} ${formatLabel(task.format, false, figmaMode)} ${allAssetScaleLabel(task)} ${task.suffix || '无后缀'}`, `${task.nodeName} ${formatLabel(task.format, true, figmaMode)} ${allAssetScaleLabel(task)} ${task.suffix || 'no suffix'}`)}
                   checked={checked.has(task.id)}
                   disabled={busy || !task.executable}
                   onChange={event => toggleIds([task], event.target.checked)}
@@ -525,10 +574,10 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false, onClose
                 <AllAssetsThumbnail
                   doc={snap.doc}
                   task={task}
-                  formatTag={formatLabel(task.format, english)}
+                  formatTag={formatLabel(task.format, english, figmaMode)}
                   src={imageThumb}
                 />
-                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{formatLabel(task.format, english)} · {allAssetScaleLabel(task)}{dims ? ` · ${dims}` : ''} · {task.suffix || text('无后缀', 'no suffix')} · {task.path}{task.blockReason ? ` · ${present(task.blockReason)}` : ''}</span>
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{formatLabel(task.format, english, figmaMode)} · {allAssetScaleLabel(task)}{dims ? ` · ${dims}` : ''} · {task.suffix || text('无后缀', 'no suffix')} · {task.path}{task.blockReason ? ` · ${present(task.blockReason)}` : ''}</span>
               </label>
             </div>
           })}
@@ -559,13 +608,12 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false, onClose
             {group.hidden && <span className="dialog-badge">{text('隐藏', 'Hidden')}</span>}
           </label>
           {group.tasks.map(task => {
-            const thumbUrl = links.files.get(task.id)
-            const imageThumb = thumbUrl && ['png', 'jpeg', 'jpg', 'webp', 'avif', 'svg'].includes(task.format) ? thumbUrl : undefined
+            const imageThumb = links.previews.get(task.id)
             const dims = task.width && task.height ? `${task.width} × ${task.height}` : ''
             return <label className="all-assets-task" key={task.id} style={{ paddingLeft: 20, display: 'flex', alignItems: 'center', gap: 8 }}>
               <input
                 type="checkbox"
-                aria-label={text(`${task.nodeName} ${formatLabel(task.format, false)} ${allAssetScaleLabel(task)} ${task.suffix || '无后缀'}`, `${task.nodeName} ${formatLabel(task.format, true)} ${allAssetScaleLabel(task)} ${task.suffix || 'no suffix'}`)}
+                aria-label={text(`${task.nodeName} ${formatLabel(task.format, false, figmaMode)} ${allAssetScaleLabel(task)} ${task.suffix || '无后缀'}`, `${task.nodeName} ${formatLabel(task.format, true, figmaMode)} ${allAssetScaleLabel(task)} ${task.suffix || 'no suffix'}`)}
                 checked={checked.has(task.id)}
                 disabled={busy || !task.executable}
                 onChange={event => toggleIds([task], event.target.checked)}
@@ -573,10 +621,10 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false, onClose
               <AllAssetsThumbnail
                 doc={snap.doc}
                 task={task}
-                formatTag={formatLabel(task.format, english)}
+                formatTag={formatLabel(task.format, english, figmaMode)}
                 src={imageThumb}
               />
-              <span>{formatLabel(task.format, english)} · {allAssetScaleLabel(task)}{dims ? ` · ${dims}` : ''} · {task.suffix || text('无后缀', 'no suffix')} · {task.path}{task.blockReason ? ` · ${present(task.blockReason)}` : ''}</span>
+              <span>{formatLabel(task.format, english, figmaMode)} · {allAssetScaleLabel(task)}{dims ? ` · ${dims}` : ''} · {task.suffix || text('无后缀', 'no suffix')} · {task.path}{task.blockReason ? ` · ${present(task.blockReason)}` : ''}</span>
             </label>
           })}
         </section>
@@ -654,7 +702,7 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false, onClose
       {currentRun.items.map(item => <li key={item.task.id} data-status={item.status} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
         <span>{item.task.path} · {statusLabel(item.status, english)}{item.message ? ` · ${present(item.message)}` : ''}</span>
         {item.status === 'delivered' && (hasNativeSave && item.bytes
-          ? <button type="button" className="dialog-btn" onClick={() => void saveSingleItem(item.task.path, item.bytes!)}>{text('保存…', 'Save…')} {item.task.path}</button>
+          ? <button type="button" className="dialog-btn" onClick={() => void saveSingleItem(item.task, item.bytes!)}>{text('保存…', 'Save…')} {item.task.path}</button>
           : links.files.get(item.task.id) && <a href={links.files.get(item.task.id)} download={item.task.path.split('/').at(-1)}>{text('下载', 'Download')} {item.task.path}</a>)}
       </li>)}
     </ul>}

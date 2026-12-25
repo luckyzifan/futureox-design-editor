@@ -11,7 +11,7 @@ import { devStatusApplies, devStatusLocked, setDevStatus } from './dev-status'
 import type { Editor } from './engine'
 import { changeAnnotation } from './editor-mutation-policy'
 import { saveSingleExport } from './export-delivery'
-import { ensureExportExtension } from './export-names'
+import { ensureExportExtension, exportFileName } from './export-names'
 import { allParents, type ParentMap } from './geometry'
 import {
   APPROXIMATE_HTML_NOTICE_EN,
@@ -1073,7 +1073,7 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
       const colorOutput = layerExportColorOutput(document, layer.id, 'srgb')
       const result = await exportImage(document, page, format, 1, colorOutput, undefined, target,
         format === 'svg' ? { svgOutlineText: false } : undefined)
-      const outName = ensureExportExtension(`${layer.name || asset.nodeId}.${format}`, format)
+      const outName = exportFileName(layer.name || asset.nodeId, format)
       const saved = await saveSingleExport(outName, result.blob, en ? 'en' : 'zh-CN')
       if (mounted.current) {
         if (saved.status === 'cancelled') setExportStatus({ kind: 'status', text: en ? 'Export cancelled' : '已取消导出' })

@@ -2,6 +2,7 @@ import { layerExportTarget, rasterExportBounds, type ExportSceneCache } from './
 import { filename, safeAssetRelativePath } from './export-names'
 import { kernelExportPlan } from './kernel/picking'
 import { formatLayerExportPath, layerPresetTarget, readLayerExportOptions, readSketchExportAffixMode, readSketchExportSize, sketchExportScale, type ExportAffixMode, type SketchExportSize } from './export-metadata'
+import { layerExportEncoder } from './layer-export-choices'
 import type { DesignDocument, DesignNode, ExportSetting } from './model'
 import { resourceLimits } from './resource-budget'
 
@@ -85,14 +86,15 @@ function classify(doc: DesignDocument, pageId: string, node: DesignNode, setting
   if (size.value === 0) return { executable: false, blockReason: ALL_ASSETS_ROUND_TRIP_REASON, pixelCount: 0 }
   if (!RUNNABLE.has(setting.format)) return { executable: false, blockReason: `不支持的导出格式 ${setting.format}`, pixelCount: 0 }
   try {
+    const encoded = layerExportEncoder(setting.format, figmaMode)
     const rowOpts = readLayerExportOptions(doc, node, index)
     const target = (node.kind === 'slice' || !rowOpts.contentsOnly || rowOpts.useAbsoluteBounds)
       ? layerExportTarget(doc, pageId, node, index, figmaMode)
       : layerPresetTarget(doc, node, setting, figmaMode)
-    const bounds = rasterExportBounds(doc, pageId, target, setting.format, sessionScenes)
+    const bounds = rasterExportBounds(doc, pageId, target, encoded, sessionScenes)
     const scale = sketchExportScale(size, bounds)
     if (!Number.isFinite(scale) || scale < 0.001 || scale > 128) throw new Error('导出倍率必须在 0.001–128 之间')
-    const raster = RASTER.has(setting.format) ? kernelExportPlan(bounds, scale) : undefined
+    const raster = RASTER.has(encoded) ? kernelExportPlan(bounds, scale) : undefined
     const pixelCount = raster ? raster.width * raster.height : 0
     if (!Number.isFinite(pixelCount) || pixelCount < 0) throw new Error('导出尺寸无效')
     const width = raster ? raster.width : Math.max(1, Math.round(bounds.width * scale))

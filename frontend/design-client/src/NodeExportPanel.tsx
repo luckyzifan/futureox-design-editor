@@ -183,7 +183,7 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
   const selectedSampling = pngSampling ?? (savedProfile && savedProfile !== 'analytic' ? 'document' : 'figma')
   const selected=encoding==='srgb'||encoding==='display-p3'?encoding:(explicit?'':'srgb')
   const owner=useRef(new ExportOwner()),urls=useRef<string[]>([]),mounted=useRef(true)
-  const jpegQualityScrub = useRef<{ settingId: string; pointerId: number; session: number; base: number; element: HTMLInputElement; editor: Editor } | null>(null)
+  const qualityScrub = useRef<{ kind: 'jpeg' | 'webp'; settingId?: string; pointerId: number; session: number; base: number; element: HTMLInputElement; editor: Editor } | null>(null)
   const hasSettings = !!node.exportSettings?.length
   const vectorCheck=useMemo<{issues:string[];error:string|null}>(()=>{
     if(!hasSettings)return {issues:[],error:null}
@@ -339,10 +339,10 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
   const exportLocked = isEffectivelyLocked(editor.state.doc, node.id, editor.parentMap())
   const update=(fn:(settings:ExportSetting[], target:DesignNode, doc:import('./model').DesignDocument)=>void)=>
     editor.updateProperties([node.id],(n,doc)=>{n.exportSettings??=[];fn(n.exportSettings,n,doc)},'修改图层导出设置')
-  const finishJpegQualityScrub = (cancel: boolean, restore = true) => {
-    const active = jpegQualityScrub.current
+  const finishQualityScrub = (cancel: boolean, restore = true) => {
+    const active = qualityScrub.current
     if (!active) return
-    jpegQualityScrub.current = null
+    qualityScrub.current = null
     if (active.element.hasPointerCapture?.(active.pointerId)) active.element.releasePointerCapture(active.pointerId)
     if (active.editor.sessionGeneration !== active.session) return
     if (!active.editor.interactionActive) {
@@ -354,20 +354,20 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
       if (restore) active.element.value = String(active.base)
     } else active.editor.commit()
   }
-  const finishJpegQualityScrubRef = useRef(finishJpegQualityScrub)
-  finishJpegQualityScrubRef.current = finishJpegQualityScrub
+  const finishQualityScrubRef = useRef(finishQualityScrub)
+  finishQualityScrubRef.current = finishQualityScrub
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229 || !jpegQualityScrub.current) return
+      if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229 || !qualityScrub.current) return
       event.preventDefault(); event.stopPropagation(); event.stopImmediatePropagation?.()
-      finishJpegQualityScrubRef.current(true)
+      finishQualityScrubRef.current(true)
     }
-    const onBlur = () => { if (jpegQualityScrub.current) finishJpegQualityScrubRef.current(true) }
+    const onBlur = () => { if (qualityScrub.current) finishQualityScrubRef.current(true) }
     const onPointerUp = (event: PointerEvent) => {
-      if (jpegQualityScrub.current?.pointerId === event.pointerId) finishJpegQualityScrubRef.current(false)
+      if (qualityScrub.current?.pointerId === event.pointerId) finishQualityScrubRef.current(false)
     }
     const onPointerCancel = (event: PointerEvent) => {
-      if (jpegQualityScrub.current?.pointerId === event.pointerId) finishJpegQualityScrubRef.current(true)
+      if (qualityScrub.current?.pointerId === event.pointerId) finishQualityScrubRef.current(true)
     }
     window.addEventListener('keydown', onKeyDown, true)
     window.addEventListener('blur', onBlur)
@@ -378,7 +378,7 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
       window.removeEventListener('blur', onBlur)
       window.removeEventListener('pointerup', onPointerUp)
       window.removeEventListener('pointercancel', onPointerCancel)
-      finishJpegQualityScrubRef.current(true, false)
+      finishQualityScrubRef.current(true, false)
     }
   }, [])
   const patchSketchWebp = (patch: { webpLossless?: boolean; webpQuality?: number }) => {
@@ -1053,7 +1053,8 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
                   event.preventDefault()
                   return
                 }
-                jpegQualityScrub.current = {
+                qualityScrub.current = {
+                  kind: 'jpeg',
                   settingId: setting.id,
                   pointerId: event.pointerId,
                   session: editor.sessionGeneration,
@@ -1064,26 +1065,26 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
                 event.currentTarget.setPointerCapture?.(event.pointerId)
               }}
               onPointerUp={event => {
-                if (jpegQualityScrub.current?.pointerId === event.pointerId && jpegQualityScrub.current.settingId === setting.id)
-                  finishJpegQualityScrub(false)
+                if (qualityScrub.current?.kind === 'jpeg' && qualityScrub.current.pointerId === event.pointerId && qualityScrub.current.settingId === setting.id)
+                  finishQualityScrub(false)
               }}
               onPointerCancel={event => {
-                if (jpegQualityScrub.current?.pointerId === event.pointerId && jpegQualityScrub.current.settingId === setting.id)
-                  finishJpegQualityScrub(true)
+                if (qualityScrub.current?.kind === 'jpeg' && qualityScrub.current.pointerId === event.pointerId && qualityScrub.current.settingId === setting.id)
+                  finishQualityScrub(true)
               }}
               onLostPointerCapture={event => {
-                if (jpegQualityScrub.current?.pointerId === event.pointerId && jpegQualityScrub.current.settingId === setting.id)
-                  finishJpegQualityScrub(true)
+                if (qualityScrub.current?.kind === 'jpeg' && qualityScrub.current.pointerId === event.pointerId && qualityScrub.current.settingId === setting.id)
+                  finishQualityScrub(true)
               }}
               onKeyDown={event => {
-                if (event.key === 'Escape' && jpegQualityScrub.current) {
+                if (event.key === 'Escape' && qualityScrub.current?.kind === 'jpeg') {
                   event.preventDefault()
                   event.stopPropagation()
-                  finishJpegQualityScrub(true)
+                  finishQualityScrub(true)
                 }
               }}
               onChange={e => {
-                if (editor.interactionActive && jpegQualityScrub.current?.session !== editor.sessionGeneration) return
+                if (editor.interactionActive && qualityScrub.current?.session !== editor.sessionGeneration) return
                 const quality = Number(e.currentTarget.value)
                 update((settings, target, doc) => {
                   const idx = settings.findIndex(item => item.id === setting.id)
@@ -1200,10 +1201,62 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
               value={webpQuality}
               disabled={busy || (!figmaMode && exportLocked)}
               style={{ flex: 1 }}
+              onPointerDown={event => {
+                if (figmaMode) return
+                if (event.button !== 0 || !event.isPrimary || busy || exportLocked || editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) {
+                  event.preventDefault()
+                  return
+                }
+                editor.begin('修改图层导出设置')
+                if (!editor.interactionActive) {
+                  event.preventDefault()
+                  return
+                }
+                qualityScrub.current = {
+                  kind: 'webp',
+                  pointerId: event.pointerId,
+                  session: editor.sessionGeneration,
+                  base: webpQuality,
+                  element: event.currentTarget,
+                  editor,
+                }
+                event.currentTarget.setPointerCapture?.(event.pointerId)
+              }}
+              onPointerUp={event => {
+                if (qualityScrub.current?.kind === 'webp' && qualityScrub.current.pointerId === event.pointerId)
+                  finishQualityScrub(false)
+              }}
+              onPointerCancel={event => {
+                if (qualityScrub.current?.kind === 'webp' && qualityScrub.current.pointerId === event.pointerId)
+                  finishQualityScrub(true)
+              }}
+              onLostPointerCapture={event => {
+                if (qualityScrub.current?.kind === 'webp' && qualityScrub.current.pointerId === event.pointerId)
+                  finishQualityScrub(true)
+              }}
+              onKeyDown={event => {
+                if (event.key === 'Escape' && qualityScrub.current?.kind === 'webp') {
+                  event.preventDefault()
+                  event.stopPropagation()
+                  finishQualityScrub(true)
+                }
+              }}
               onChange={event => {
                 const next = Math.max(1, Math.min(99, Number(event.target.value) || 90))
-                if (figmaMode) setFigmaWebpQuality(next)
-                else patchSketchWebp({ webpQuality: next })
+                if (figmaMode) {
+                  setFigmaWebpQuality(next)
+                  return
+                }
+                if (editor.interactionActive && qualityScrub.current?.session !== editor.sessionGeneration) return
+                if (qualityScrub.current?.kind === 'webp' && editor.interactionActive) {
+                  update((settings, target, doc) => {
+                    settings.forEach((setting, index) => {
+                      if (setting.format === 'webp') setLayerExportOptions(doc, target, index, { webpQuality: next })
+                    })
+                  })
+                } else {
+                  patchSketchWebp({ webpQuality: next })
+                }
               }}
             />
             <span style={{ minWidth: 32, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{webpQuality}%</span>

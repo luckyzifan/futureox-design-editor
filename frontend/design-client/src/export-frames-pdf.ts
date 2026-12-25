@@ -183,7 +183,7 @@ export function sortExportablePdfFrames(
 
 export function collectExportablePdfFrames(
   doc: DesignDocument,
-  options: { pageId?: string; order?: FramePdfOrder; rasterScale?: number } = {},
+  options: { pageId?: string; order?: FramePdfOrder; rasterScale?: number; renderAsBitmaps?: boolean } = {},
 ): ExportablePdfFrame[] {
   doc = visualExportDocument(doc)
   const rasterScale = options.rasterScale ?? FRAME_PDF_SCALES.high
@@ -223,7 +223,7 @@ export function collectExportablePdfFrames(
         let maxRasterScale: number | undefined
         try {
           issues = pdfVectorIssues(doc, page.id, { kind: 'selection', nodeIds: [id] })
-          rasterFallback = issues.length > 0 || requiresSpatialRaster(doc, [id])
+          rasterFallback = options.renderAsBitmaps === true || issues.length > 0 || requiresSpatialRaster(doc, [id])
           const plan = rasterFallback ? frameRasterPlan(width, height, rasterScale) : undefined
           blocked = frameBlock(width, height, issues, rasterFallback, rasterScale)
           if (blocked === 'raster-scale' && plan) maxRasterScale = plan.maxScale
@@ -316,6 +316,7 @@ async function preparePdfPages(inputDoc: DesignDocument, options: FramePdfOption
     pageId: options.pageId,
     order: options.order ?? 'reading-row',
     rasterScale,
+    renderAsBitmaps: options.renderAsBitmaps,
   })
   const byId = new Map(available.map(frame => [frame.id, frame]))
   const selectedFrames: ExportablePdfFrame[] = []
@@ -329,7 +330,7 @@ async function preparePdfPages(inputDoc: DesignDocument, options: FramePdfOption
     ? sortExportablePdfFrames(selectedFrames, options.order)
     : selectedFrames
   const fallbackIds = new Set(ordered.filter(frame =>
-    frame.vectorIssues.length > 0 || requiresSpatialRaster(laidOut, [frame.id])).map(frame => frame.id))
+    options.renderAsBitmaps === true || frame.vectorIssues.length > 0 || requiresSpatialRaster(laidOut, [frame.id])).map(frame => frame.id))
   for (const frame of ordered) {
     if (fallbackIds.has(frame.id) && !frameRasterPlan(frame.width, frame.height, rasterScale).fits) {
       throw new Error(frameExportError({ ...frame, blocked: 'raster-scale' }, rasterScale))
