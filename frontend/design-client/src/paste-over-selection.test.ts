@@ -114,10 +114,27 @@ test.each(['locked','hidden','invalid','empty','instance-parent'] as const)('inv
   clipboard(s.packet);await dispatchEditorCommand(f.e,'paste-over-selection')
   expect(f.e.state.doc).toBe(before);expect(f.e.state.selection).toEqual(selection);expect(f.e.canUndo).toBe(undo);expect(f.e.state.message).toMatch(/目标|锁定|隐藏|单选/)
 })
-test('one target failing semantic preflight prevents every target write, including dependency imports',async()=>{
-  const f=fixture(),s=source(),d=structuredClone(s.e.state.doc);d.schemaVersion=4;d.prototype={startNode:s.a.id,interactions:{}};s.e.load(d);s.e.select([s.a.id]);clipboard(s.e.exportClipboard()!);f.e.select([f.a.id,f.b.id]);const before=f.e.state.doc
+test('prototype start node is imported only for the first target of a multi-target paste', async () => {
+  const f=fixture(),s=source(),d=structuredClone(s.e.state.doc);d.schemaVersion=4;d.prototype={startNode:s.a.id,interactions:{}};s.e.load(d);s.e.select([s.a.id]);clipboard(s.e.exportClipboard()!);f.e.select([f.a.id,f.b.id]);const before=f.e.state.doc,sourceBefore=s.e.state.doc
   await dispatchEditorCommand(f.e,'paste-over-selection',{shortcutProfile:'sketch-like'})
-  expect(f.e.state.doc).toBe(before);expect(f.e.canUndo).toBe(false);expect(f.e.state.selection).toEqual([f.a.id,f.b.id]);expect(f.e.state.message).toContain('起点')
+  const after=f.e.state.doc,[first,second]=f.e.state.selection
+  expect(f.e.state.selection).toHaveLength(2);expect(first).not.toBe(second)
+  expect(after.prototype?.startNode).toBe(first)
+  expect(after.nodes[f.a.id]).toBe(before.nodes[f.a.id]);expect(after.nodes[f.b.id]).toBe(before.nodes[f.b.id])
+  expect(after.nodes[f.parent.id].children).toEqual([f.a.id,first,f.b.id,second]);expect(s.e.state.doc).toBe(sourceBefore)
+  f.e.undo();expect(normal(f.e.state.doc)).toEqual(normal(before));expect(f.e.canUndo).toBe(false)
+  f.e.redo();expect(f.e.state.doc).toEqual(after)
+})
+test('one target failing semantic preflight prevents every target write, including dependency imports',async()=>{
+  const f=fixture(),s=source(),d=structuredClone(s.e.state.doc);d.schemaVersion=4
+  d.designSystem=emptySystem();d.designSystem.collections.theme={name:'Theme',modes:['default'],defaultMode:'default'}
+  d.designSystem.variables.amount={name:'Amount',collection:'theme',kind:'number',values:{default:.5}}
+  d.nodes[s.a.id].bindings={opacity:'amount'};s.e.load(d);s.e.select([s.a.id]);const packet=s.e.exportClipboard()!
+  f.e.update([f.b.id],{locked:true});f.e.select([f.a.id,f.b.id]);const before=f.e.state.doc,undo=f.e.canUndo,selection=[...f.e.state.selection]
+  expect(()=>planPasteOverSelection(before,before.pages[0].id,[f.a.id,f.b.id],packet,'sketch-like')).toThrow()
+  clipboard(packet);await dispatchEditorCommand(f.e,'paste-over-selection',{shortcutProfile:'sketch-like'})
+  expect(f.e.state.doc).toBe(before);expect(f.e.canUndo).toBe(undo);expect(f.e.state.selection).toEqual(selection)
+  expect(f.e.state.doc.designSystem).toBe(before.designSystem);expect(f.e.state.message).toMatch(/目标|锁定/)
 })
 test('auto-layout insertion uses absolute sizing and preserves original target geometry',async()=>{
   const f=fixture(),s=source();f.e.update([f.parent.id],{layout:{...defaultLayout(),mode:'horizontal'}});const before=f.e.state.doc;clipboard(s.packet)
