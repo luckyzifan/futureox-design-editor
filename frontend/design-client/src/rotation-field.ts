@@ -2,6 +2,7 @@ import { around, inverse, multiply, rotate } from './geometry'
 import type { UiMode } from './interface-preference'
 import type { DesignDocument, Matrix, Point } from './model'
 import { formatAngleDegrees, normalizeDegrees } from './selection-handles'
+import { projectedIds, projectedNode } from './immutable-document'
 
 /** Mirror flags and the pure rotation of a layer matrix. A reflection turns
  * the local x axis by a half turn, so the flip axis that leaves the rotation
@@ -75,12 +76,14 @@ export function syncRememberedFlipAxes(
     return
   }
   if (ids) {
-    for (const id of ids) syncRememberedFlipAxis(id, before.nodes[id]?.transform, after.nodes[id]?.transform)
+    for (const id of ids) syncRememberedFlipAxis(id, projectedNode(before, id)?.transform, projectedNode(after, id)?.transform)
     return
   }
-  const seen = new Set<string>(Object.keys(before.nodes))
-  for (const id of Object.keys(after.nodes)) seen.add(id)
-  for (const id of seen) syncRememberedFlipAxis(id, before.nodes[id]?.transform, after.nodes[id]?.transform)
+  // A complete table scan is still required without a transition witness,
+  // but neither enumeration nor keyed reads should materialize a paged table.
+  const seen = new Set<string>(projectedIds(before))
+  for (const id of projectedIds(after)) seen.add(id)
+  for (const id of seen) syncRememberedFlipAxis(id, projectedNode(before, id)?.transform, projectedNode(after, id)?.transform)
 }
 
 export function preferredNodeFlipAxis(nodeId: string | undefined, matrix: Matrix): 'h' | 'v' | undefined {
