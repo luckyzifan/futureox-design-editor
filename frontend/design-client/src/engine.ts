@@ -136,7 +136,7 @@ import { sketchStackHistoryLabel } from './sketch-compat-messages'
 import { appendedStrokeScope, documentForSchema, hasAutoCorners, independentStrokeAppend, pageEditScope, singlePageScope } from './page-edit-scope'
 import { equalValue, shareDocument, documentPatch, documentTransitionNodeIds, inheritDocumentTransition, peekChangedNodes, produceDocumentDraft, produceNodeTransformsDraft, producePoseDocument as produceBoundedPose, type EditResult } from './document-patch'
 import { documentCodeBlockIds, documentFreeConnectorIds, documentHasSpatial } from './document-derived'
-import { createEditingHistory } from './kernel/graph-history'
+import { createEditingHistory, redoHistoryDocument, undoHistoryDocument } from './kernel/graph-history'
 import { ensurePreparedDocument, takePreparedDocument, preparedDocumentEncoding, forgetPreparedDocumentEncoding, validatedPreparedPublication } from './prepared-document'
 import {captureImmutable,captureImmutableTransition,documentNodeValues,immutableDocument,projectedNode,projectedIds,tableIdentity} from './immutable-document'
 import {poseDocumentSource,producePoseDocument,retirePoseDocument,scenePoseSource} from './pose-document'
@@ -2116,7 +2116,7 @@ export class Editor {
     const operation = this.operationDiagnostics.begin(this.sessionGeneration, this.state.version, 'undo', this.state.selection.length)
     let doc: DesignDocument
     try {
-      doc = this.historyCore!.undo().document
+      doc = undoHistoryDocument(this.historyCore!)
     } catch (error) {
       this.operationDiagnostics.finish(operation, 'rejected', this.sessionGeneration, this.state.version)
       this.notify(String(error))
@@ -2124,7 +2124,7 @@ export class Editor {
     }
     this.undoStack.pop()
     this.redoStack.push({ ...h, afterPage: h.afterPage ?? this.state.page, afterSelection: h.afterSelection ?? [...this.state.selection] })
-    activateDocumentFonts(doc)
+    retirePoseDocument(doc); renewComponentResolution(doc); activateDocumentFonts(doc)
     const editIdentity = { documentId: doc.id, session: this.sessionGeneration, revision: this.state.version + 1 }
     const result = { status: 'committed' as const, revision: editIdentity.revision }
     this.committedEditReceipts.set(result, Object.freeze({ ...editIdentity, document: doc, pageId: h.page,
@@ -2219,7 +2219,7 @@ export class Editor {
     const operation = this.operationDiagnostics.begin(this.sessionGeneration, this.state.version, 'redo', this.state.selection.length)
     let doc: DesignDocument
     try {
-      doc = this.historyCore!.redo().document
+      doc = redoHistoryDocument(this.historyCore!)
     } catch (error) {
       this.operationDiagnostics.finish(operation, 'rejected', this.sessionGeneration, this.state.version)
       this.notify(String(error))
@@ -2229,7 +2229,7 @@ export class Editor {
     const redoPage = h.afterPage ?? h.page
     const redoSelection = h.pointEdit?.splitLayers ?? h.afterSelection ?? h.selection
     this.undoStack.push({ ...h, page: h.page, selection: h.selection, afterPage: redoPage, afterSelection: redoSelection })
-    activateDocumentFonts(doc)
+    retirePoseDocument(doc); renewComponentResolution(doc); activateDocumentFonts(doc)
     const editIdentity = { documentId: doc.id, session: this.sessionGeneration, revision: this.state.version + 1 }
     const result = { status: 'committed' as const, revision: editIdentity.revision }
     this.committedEditReceipts.set(result, Object.freeze({ ...editIdentity, document: doc, pageId: redoPage,

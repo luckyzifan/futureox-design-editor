@@ -156,6 +156,34 @@ export function createGraphHistoryState(
     mode = 'op-batch'
     frameBytes = nextFrameBytes
   }
+  /** A failed amend/rollback must not leave the kernel timeline one step
+   * ahead of the authored history snapshot. graph.undo() already staged the
+   * pre-transaction state on redo, so one redo restores the exact pre-failure
+   * kernel head before the JS snapshot is reinstated. */
+  const restoreFailedTransaction = (
+    error: unknown,
+    previousSnaps: HistoryProjection[],
+    previousRedo: HistoryProjection[],
+    previousCurrent: DesignDocument,
+    previousRevision: number,
+    previousMode: 'op-batch' | 'document',
+    previousFrameBytes: number,
+  ): never => {
+    try {
+      if (graph.redoDepth() > 0) graph.redo()
+    } catch (error) {
+      if (!(error instanceof Error)) throw error
+    }
+    undoSnaps.length = 0
+    undoSnaps.push(...previousSnaps)
+    redoSnaps.length = 0
+    redoSnaps.push(...previousRedo)
+    current = previousCurrent
+    revision = previousRevision
+    mode = previousMode
+    frameBytes = previousFrameBytes
+    throw error
+  }
 
   return {
     get document() { return current },
@@ -201,26 +229,39 @@ export function createGraphHistoryState(
       assertLive()
       if (expectedRevision !== revision) throw Error('编辑历史版本冲突')
       if (candidate.id !== current.id) throw Error('编辑操作不能改变文件标识')
+      if (graph.undoDepth() !== undoSnaps.length) throw Error('编辑历史与内核撤销记录不一致')
       const entry = undoSnaps.at(-1)
       const previous = entry && materializeHistory(entry, current, graph)
       if (!previous) return this.apply(expectedRevision, candidate, scope)
       const after = shareDocument(previous, candidate)
-      const cancelledPatch = after === previous ? documentPatch(current, after) : undefined
+      const cancelled = after === previous ? {
+        patch: documentPatch(current, after),
+        json: measureCpuStage(CpuStage.serialize, () => augmentedDocumentJson(after, currentPreparedDocumentJson(after))),
+      } : undefined
+      const previousSnaps = undoSnaps.slice(), previousRedo = redoSnaps.slice()
+      const previousCurrent = current, previousRevision = revision, previousMode = mode, previousFrameBytes = frameBytes
       if (!graph.undo()) throw Error('内核未完成撤销')
       undoSnaps.pop()
       redoSnaps.length = 0
       current = previous
       revision++
-      if (cancelledPatch) {
+      if (cancelled) {
         // The trusted amendment reversed its own entry. Clear only the
         // discarded redo created by graph.undo(), without adding a new undo.
-        const json = measureCpuStage(CpuStage.serialize, () => augmentedDocumentJson(after, currentPreparedDocumentJson(after)))
-        measureCpuStage(CpuStage.historyApply, () => graph.replaceDocument(json, { ...scope, ignoreUndoRedo: true }))
+        try {
+          measureCpuStage(CpuStage.historyApply, () => graph.replaceDocument(cancelled.json, { ...scope, ignoreUndoRedo: true }))
+        } catch (error) {
+          restoreFailedTransaction(error, previousSnaps, previousRedo, previousCurrent, previousRevision, previousMode, previousFrameBytes)
+        }
         mode = 'document'; frameBytes = 0
         revision++
-        return result(cancelledPatch)
+        return result(cancelled.patch)
       }
-      return this.apply(revision, after, scope)
+      try {
+        return this.apply(revision, after, scope)
+      } catch (error) {
+        return restoreFailedTransaction(error, previousSnaps, previousRedo, previousCurrent, previousRevision, previousMode, previousFrameBytes)
+      }
     },
     undo(): EditResult {
       assertLive()
@@ -260,12 +301,18 @@ export function createGraphHistoryState(
       const previous = entry && materializeHistory(entry, current, graph)
       if (!previous) return null
       const patch = documentPatch(current, previous)
+      const json = measureCpuStage(CpuStage.serialize, () => augmentedDocumentJson(previous, currentPreparedDocumentJson(previous)))
+      const previousSnaps = undoSnaps.slice(), previousRedo = redoSnaps.slice()
+      const previousCurrent = current, previousRevision = revision, previousMode = mode, previousFrameBytes = frameBytes
       if (!graph.undo()) throw Error('内核未完成撤销')
       undoSnaps.pop()
       redoSnaps.length = 0
       current = previous
-      const json = measureCpuStage(CpuStage.serialize, () => augmentedDocumentJson(previous, currentPreparedDocumentJson(previous)))
-      measureCpuStage(CpuStage.historyApply, () => graph.replaceDocument(json, { source: 'user', ignoreUndoRedo: true }))
+      try {
+        measureCpuStage(CpuStage.historyApply, () => graph.replaceDocument(json, { source: 'user', ignoreUndoRedo: true }))
+      } catch (error) {
+        restoreFailedTransaction(error, previousSnaps, previousRedo, previousCurrent, previousRevision, previousMode, previousFrameBytes)
+      }
       mode = 'document'; frameBytes = 0
       revision++
       return result(patch)
