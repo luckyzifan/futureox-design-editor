@@ -282,27 +282,66 @@ function resolveWholeLayerSourceFonts(doc: DesignDocument, node: DesignNode) {
 export type FontEditResult = { status: 'committed' | 'unchanged' | 'blocked' | 'rejected'; changedNodes: number; changedReferences: number; visitedNodes: number; visitedRuns: number; skippedLocked: number; skippedLinked: number; inherited: number; message: string }
 const emptyResult = (message: string): FontEditResult => ({ status: 'blocked', changedNodes: 0, changedReferences: 0, visitedNodes: 0, visitedRuns: 0, skippedLocked: 0, skippedLinked: 0, inherited: 0, message })
 
+function variableReferencesFontId(
+  system: DesignDocument['designSystem'],
+  variableId: string | undefined,
+  fontId: string,
+  visited = new Set<string>(),
+): boolean {
+  if (!system || !variableId || visited.has(variableId)) return false
+  visited.add(variableId)
+  const variable = system.variables?.[variableId]
+  if (!variable || variable.kind !== 'string') return false
+  const checkValue = (value: unknown): boolean => {
+    if (value === fontId) return true
+    if (value && typeof value === 'object' && !Array.isArray(value) && 'alias' in value) {
+      const alias = (value as { alias?: unknown }).alias
+      return typeof alias === 'string' && variableReferencesFontId(system, alias, fontId, visited)
+    }
+    return false
+  }
+  for (const value of Object.values(variable.values ?? {})) {
+    if (checkValue(value)) return true
+  }
+  for (const collection of Object.values(system.collections ?? {})) {
+    const overrides = collection?.overrides?.[variableId]
+    if (!overrides) continue
+    for (const value of Object.values(overrides)) {
+      if (checkValue(value)) return true
+    }
+  }
+  return false
+}
+
 export function isFontReferencedInDocument(doc: DesignDocument, fontId: string): boolean {
+  const system = doc.designSystem
   for (const node of Object.values(doc.nodes)) {
     if (node.textStyle?.fontId === fontId) return true
     if (node.textStyle?.fallbacks?.includes(fontId)) return true
     if (node.textRuns?.some(run => run.fontId === fontId)) return true
+    if (variableReferencesFontId(system, node.bindings?.['textStyle.fontId'], fontId)) return true
     if (node.instance?.overrides) {
       for (const override of Object.values(node.instance.overrides)) {
         const ts = override.textStyle as { fontId?: string; fallbacks?: string[] } | undefined
         if (ts?.fontId === fontId || ts?.fallbacks?.includes(fontId)) return true
         const runs = Array.isArray(override.textRuns) ? (override.textRuns as Array<{ fontId?: string }>) : undefined
         if (runs?.some(run => run?.fontId === fontId)) return true
+        const ovBindings = override.bindings as Record<string, string> | undefined
+        if (variableReferencesFontId(system, ovBindings?.['textStyle.fontId'], fontId)) return true
       }
     }
   }
-  for (const style of Object.values(doc.designSystem?.styles ?? {})) {
+  for (const style of Object.values(system?.styles ?? {})) {
     if (style.kind !== 'text' || !style.value || typeof style.value !== 'object') continue
     const ts = style.value as { fontId?: string; fallbacks?: string[] }
     if (ts.fontId === fontId) return true
     if (Array.isArray(ts.fallbacks) && ts.fallbacks.includes(fontId)) return true
+    if (
+      variableReferencesFontId(system, style.bindings?.['textStyle.fontId'], fontId) ||
+      variableReferencesFontId(system, style.bindings?.fontId, fontId)
+    ) return true
   }
-  const sourceLayouts = doc.designSystem?.sketchContainers?.textSourceLayouts as Record<string, { instances?: Record<string, { fontId?: string }> }> | undefined
+  const sourceLayouts = system?.sketchContainers?.textSourceLayouts as Record<string, { instances?: Record<string, { fontId?: string }> }> | undefined
   if (sourceLayouts) {
     for (const entry of Object.values(sourceLayouts)) {
       if (entry?.instances && Object.values(entry.instances).some(inst => inst?.fontId === fontId)) return true
@@ -796,6 +835,7 @@ export function auditDocumentFonts(doc: DesignDocument, localFonts: readonly Fon
   const missingNames = missingEditableSourceFontUsage(doc, localFonts).map(row => row.name)
   const missingNameSet = new Set(missingNames)
   const sourceLayerCounts = new Map<string, Set<string>>()
+  const sourceStyleCounts = new Map<string, number>()
   const sourceWeights = new Map<string, Set<number>>()
   for (const layer of Object.values(doc.nodes)) {
     if (layer.kind !== 'text') continue
@@ -819,6 +859,20 @@ export function auditDocumentFonts(doc: DesignDocument, localFonts: readonly Fon
         trackSource(name, src.runDigests?.[index], run.weight ?? baseWeight)
     }
   }
+  for (const [styleId, style] of Object.entries(doc.designSystem?.styles ?? {})) {
+    if (!style || style.kind !== 'text' || !style.value || typeof style.value !== 'object' || Array.isArray(style.value)) continue
+    const value = style.value as { fontId?: unknown; weight?: unknown }
+    if ((typeof value.fontId === 'string' ? value.fontId : 'default') !== 'default') continue
+    const { name, source } = sharedTextStyleFontSource(doc, styleId)
+    if (!name || sourceNameResolved(source, name)) continue
+    if (!(missingNameSet.has(name) && sourceFontNameMissing(name, source.digest, localFonts))) continue
+    sourceStyleCounts.set(name, (sourceStyleCounts.get(name) ?? 0) + 1)
+    if (typeof value.weight === 'number' && Number.isFinite(value.weight)) {
+      const wSet = sourceWeights.get(name) ?? new Set<number>()
+      wSet.add(Math.round(value.weight))
+      sourceWeights.set(name, wSet)
+    }
+  }
   for (const name of missingNames) {
     entries.push({
       key: `missing:${name}`,
@@ -828,7 +882,7 @@ export function auditDocumentFonts(doc: DesignDocument, localFonts: readonly Fon
       embedded: false,
       unused: false,
       layerCount: sourceLayerCounts.get(name)?.size ?? 0,
-      styleCount: 0,
+      styleCount: sourceStyleCounts.get(name) ?? 0,
       weights: [...(sourceWeights.get(name) ?? [])].sort((a, b) => a - b),
       byteSize: 0,
     })
@@ -948,25 +1002,35 @@ export function unembedFont(editor: Editor, fontId: string): EmbeddedFontPruneRe
     const records = system.fontSources ??= {}
     addInstalledFontReference(doc, family, primary)
     for (const layer of Object.values(doc.nodes)) {
+      const isHydratedCopy = !!layer.instanceOrigin
       let touched = false
-      const baseChanged = layer.textStyle?.fontId === fontId
-      const nextSource = {
-        ...(() => {
-          const source = sourceFonts(doc, layer)
-          return {
-            ...(source.style ? { style: source.style } : {}),
-            ...(source.runs ? { runs: { ...source.runs } } : {}),
-            ...(source.resolved ? { resolved: [...source.resolved] } : {}),
-            ...(source.digest ? { digest: source.digest } : {}),
-            ...(source.runDigests ? { runDigests: { ...source.runDigests } } : {}),
-          }
-        })(),
-      } as { style?: string; runs?: Record<string, string>; resolved?: string[]; digest?: string; runDigests?: Record<string, string> }
+      const boundFontRef = variableReferencesFontId(system, layer.bindings?.['textStyle.fontId'], fontId)
+      const baseChanged = layer.textStyle?.fontId === fontId || boundFontRef
+      const nextSource = isHydratedCopy
+        ? {}
+        : {
+            ...(() => {
+              const source = sourceFonts(doc, layer)
+              return {
+                ...(source.style ? { style: source.style } : {}),
+                ...(source.runs ? { runs: { ...source.runs } } : {}),
+                ...(source.resolved ? { resolved: [...source.resolved] } : {}),
+                ...(source.digest ? { digest: source.digest } : {}),
+                ...(source.runDigests ? { runDigests: { ...source.runDigests } } : {}),
+              }
+            })(),
+          } as { style?: string; runs?: Record<string, string>; resolved?: string[]; digest?: string; runDigests?: Record<string, string> }
       const reverted = new Set<string>()
-      if (baseChanged && layer.textStyle) {
-        layer.textStyle.fontId = 'default'
-        if (!nextSource.style) nextSource.style = primary
-        reverted.add(nextSource.style ?? primary)
+      if (baseChanged) {
+        unbindNodeProperties(layer, ['textStyle.fontId'])
+        if (layer.textStyle) {
+          layer.textStyle.fontId = 'default'
+          delete layer.textStyle.variations
+        }
+        if (!isHydratedCopy) {
+          if (!nextSource.style) nextSource.style = primary
+          reverted.add(nextSource.style ?? primary)
+        }
         touched = true
       }
       if (layer.textStyle?.fallbacks?.includes(fontId)) {
@@ -974,14 +1038,20 @@ export function unembedFont(editor: Editor, fontId: string): EmbeddedFontPruneRe
         touched = true
       }
       for (const [index, run] of (layer.textRuns ?? []).entries()) {
-        if (run.fontId !== fontId) continue
-        run.fontId = 'default'
-        nextSource.runs ??= {}
-        nextSource.runs[String(index)] ||= primary
-        reverted.add(nextSource.runs[String(index)])
-        touched = true
+        if (run.fontId === fontId) {
+          run.fontId = 'default'
+          delete run.variations
+          if (!isHydratedCopy) {
+            nextSource.runs ??= {}
+            nextSource.runs[String(index)] ||= primary
+            reverted.add(nextSource.runs[String(index)])
+          }
+          touched = true
+        } else if (baseChanged && run.fontId === undefined) {
+          delete run.variations
+        }
       }
-      if (touched) {
+      if (touched && !isHydratedCopy) {
         clearResolvedSourceNames(nextSource, reverted)
         if (nextSource.style || nextSource.runs || nextSource.resolved || nextSource.digest) {
           records[layer.id] = nextSource
@@ -997,29 +1067,91 @@ export function unembedFont(editor: Editor, fontId: string): EmbeddedFontPruneRe
         }
         reassignedLayers += 1
       }
+      if (isHydratedCopy) continue
       if (layer.instance?.overrides) {
+        let overrideSourceChanged = false
+        const existingOverrideRecord = records[layer.id]
+        const overrideSource = {
+          ...(existingOverrideRecord?.style ? { style: existingOverrideRecord.style } : {}),
+          ...(existingOverrideRecord?.runs ? { runs: { ...existingOverrideRecord.runs } } : {}),
+          ...(existingOverrideRecord?.resolved ? { resolved: [...existingOverrideRecord.resolved] } : {}),
+          ...(existingOverrideRecord?.digest ? { digest: existingOverrideRecord.digest } : {}),
+          ...(existingOverrideRecord?.runDigests ? { runDigests: { ...existingOverrideRecord.runDigests } } : {}),
+        } as { style?: string; runs?: Record<string, string>; resolved?: string[]; digest?: string; runDigests?: Record<string, string> }
+        const overrideReverted = new Set<string>()
         for (const override of Object.values(layer.instance.overrides)) {
-          const ts = override.textStyle as { fontId?: string; fallbacks?: string[] } | undefined
-          if (ts?.fontId === fontId) ts.fontId = 'default'
+          const ts = override.textStyle as { fontId?: string; fallbacks?: string[]; variations?: unknown } | undefined
+          const ovBindings = override.bindings && typeof override.bindings === 'object' && !Array.isArray(override.bindings)
+            ? override.bindings as Record<string, string>
+            : undefined
+          const ovBoundRef = variableReferencesFontId(system, ovBindings?.['textStyle.fontId'], fontId)
+          const ovBaseChanged = ts?.fontId === fontId || ovBoundRef
+          if (ovBaseChanged) {
+            if (ovBindings && Object.hasOwn(ovBindings, 'textStyle.fontId')) delete ovBindings['textStyle.fontId']
+            if (ts) {
+              ts.fontId = 'default'
+              delete ts.variations
+            }
+            if (!overrideSource.style) overrideSource.style = primary
+            overrideReverted.add(overrideSource.style ?? primary)
+            overrideSourceChanged = true
+          }
           if (Array.isArray(ts?.fallbacks) && ts.fallbacks.includes(fontId)) {
             ts.fallbacks = [...new Set(ts.fallbacks.map(id => id === fontId ? 'default' : id))]
           }
-          const runs = Array.isArray(override.textRuns) ? (override.textRuns as Array<{ fontId?: string }>) : undefined
-          if (runs) for (const run of runs) if (run?.fontId === fontId) run.fontId = 'default'
+          const runs = Array.isArray(override.textRuns)
+            ? (override.textRuns as Array<{ fontId?: string; variations?: unknown }>)
+            : undefined
+          if (runs) {
+            for (const [index, run] of runs.entries()) {
+              if (run?.fontId === fontId) {
+                run.fontId = 'default'
+                delete run.variations
+                overrideSource.runs ??= {}
+                overrideSource.runs[String(index)] ||= primary
+                overrideReverted.add(overrideSource.runs[String(index)])
+                overrideSourceChanged = true
+              } else if (run && ovBaseChanged && run.fontId === undefined) {
+                delete run.variations
+              }
+            }
+          }
+        }
+        if (overrideSourceChanged) {
+          clearResolvedSourceNames(overrideSource, overrideReverted)
+          if (overrideSource.style || overrideSource.runs || overrideSource.resolved || overrideSource.digest) {
+            records[layer.id] = overrideSource
+          }
         }
       }
     }
     for (const [styleId, style] of Object.entries(system.styles)) {
       if (style.kind !== 'text' || !style.value || typeof style.value !== 'object' || Array.isArray(style.value)) continue
-      const value = style.value as { fontId?: string; fallbacks?: string[] }
+      const value = style.value as { fontId?: string; fallbacks?: string[]; variations?: unknown }
       const fidelity = (system.sketchContainers?.sharedStyleFidelity as
         Record<string, { model?: { value?: unknown } }> | undefined)?.[styleId]?.model?.value
       const fidelityValue = fidelity && typeof fidelity === 'object' && !Array.isArray(fidelity)
-        ? fidelity as { fontId?: string; fallbacks?: string[] }
+        ? fidelity as { fontId?: string; fallbacks?: string[]; variations?: unknown }
         : undefined
       let styleChanged = false
-      if (value.fontId === fontId) { value.fontId = 'default'; styleChanged = true }
-      if (fidelityValue?.fontId === fontId) { fidelityValue.fontId = 'default'; styleChanged = true }
+      const styleBoundRef =
+        variableReferencesFontId(system, style.bindings?.['textStyle.fontId'], fontId) ||
+        variableReferencesFontId(system, style.bindings?.fontId, fontId)
+      if (value.fontId === fontId || styleBoundRef) {
+        value.fontId = 'default'
+        delete value.variations
+        if (style.bindings) {
+          delete style.bindings['textStyle.fontId']
+          delete style.bindings.fontId
+          if (!Object.keys(style.bindings).length) delete style.bindings
+        }
+        styleChanged = true
+      }
+      if (fidelityValue?.fontId === fontId || (styleBoundRef && fidelityValue)) {
+        fidelityValue.fontId = 'default'
+        delete fidelityValue.variations
+        styleChanged = true
+      }
       if (Array.isArray(value.fallbacks) && value.fallbacks.includes(fontId)) {
         value.fallbacks = [...new Set(value.fallbacks.map(id => id === fontId ? 'default' : id))]
         styleChanged = true
@@ -1122,12 +1254,18 @@ export function removeEmbeddedFont(
   let reassignedLayers = 0
   const result = editor.change('移除嵌入字体', doc => {
     assertFont(doc, replacementFontId)
+    const system = doc.designSystem
     for (const layer of Object.values(doc.nodes)) {
+      const isHydratedCopy = !!layer.instanceOrigin
       let touched = false
-      const changesBaseFace = layer.textStyle?.fontId === fontId
-      if (changesBaseFace && layer.textStyle) {
-        layer.textStyle.fontId = replacementFontId
-        delete layer.textStyle.variations
+      const boundFontRef = variableReferencesFontId(system, layer.bindings?.['textStyle.fontId'], fontId)
+      const changesBaseFace = layer.textStyle?.fontId === fontId || boundFontRef
+      if (changesBaseFace) {
+        unbindNodeProperties(layer, ['textStyle.fontId'])
+        if (layer.textStyle) {
+          layer.textStyle.fontId = replacementFontId
+          delete layer.textStyle.variations
+        }
         touched = true
       }
       if (layer.textStyle?.fallbacks?.includes(fontId)) {
@@ -1143,12 +1281,20 @@ export function removeEmbeddedFont(
           delete run.variations
         }
       }
-      if (layer.instance?.overrides) {
+      if (!isHydratedCopy && layer.instance?.overrides) {
         for (const override of Object.values(layer.instance.overrides)) {
           const ts = override.textStyle as { fontId?: string; fallbacks?: string[]; variations?: unknown } | undefined
-          if (ts?.fontId === fontId) {
-            ts.fontId = replacementFontId
-            delete ts.variations
+          const ovBindings = override.bindings && typeof override.bindings === 'object' && !Array.isArray(override.bindings)
+            ? override.bindings as Record<string, string>
+            : undefined
+          const ovBoundRef = variableReferencesFontId(system, ovBindings?.['textStyle.fontId'], fontId)
+          const ovBaseChanged = ts?.fontId === fontId || ovBoundRef
+          if (ovBaseChanged) {
+            if (ovBindings && Object.hasOwn(ovBindings, 'textStyle.fontId')) delete ovBindings['textStyle.fontId']
+            if (ts) {
+              ts.fontId = replacementFontId
+              delete ts.variations
+            }
             touched = true
           }
           if (Array.isArray(ts?.fallbacks) && ts.fallbacks.includes(fontId)) {
@@ -1162,24 +1308,32 @@ export function removeEmbeddedFont(
                 run.fontId = replacementFontId
                 delete run.variations
                 touched = true
-              } else if (run && changesBaseFace && run.fontId === undefined) {
+              } else if (run && ovBaseChanged && run.fontId === undefined) {
                 delete run.variations
               }
             }
           }
         }
       }
-      if (touched) reassignedLayers += 1
+      if (touched && !isHydratedCopy) reassignedLayers += 1
     }
-    for (const [styleId, style] of Object.entries(doc.designSystem?.styles ?? {})) {
+    for (const [styleId, style] of Object.entries(system?.styles ?? {})) {
       if (style.kind !== 'text' || !style.value || typeof style.value !== 'object' || Array.isArray(style.value)) continue
       const ts = style.value as { fontId?: string; fallbacks?: string[]; variations?: unknown }
-      const fidelityValue = (doc.designSystem?.sketchContainers?.sharedStyleFidelity as
+      const fidelityValue = (system?.sketchContainers?.sharedStyleFidelity as
         Record<string, { model?: { value?: unknown } }> | undefined)?.[styleId]?.model?.value
       const fidelity = fidelityValue && typeof fidelityValue === 'object' && !Array.isArray(fidelityValue)
         ? fidelityValue as { fontId?: string; fallbacks?: string[]; variations?: unknown }
         : undefined
-      if (ts.fontId === fontId || fidelity?.fontId === fontId) {
+      const styleBoundRef =
+        variableReferencesFontId(system, style.bindings?.['textStyle.fontId'], fontId) ||
+        variableReferencesFontId(system, style.bindings?.fontId, fontId)
+      if (ts.fontId === fontId || fidelity?.fontId === fontId || styleBoundRef) {
+        if (style.bindings) {
+          delete style.bindings['textStyle.fontId']
+          delete style.bindings.fontId
+          if (!Object.keys(style.bindings).length) delete style.bindings
+        }
         applySharedTextStyleFont(doc, styleId, replacementFontId)
       }
       if (Array.isArray(ts.fallbacks) && ts.fallbacks.includes(fontId)) {

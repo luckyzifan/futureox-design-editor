@@ -216,13 +216,15 @@ describe('#5856 DTCG composite import and Display P3 handling', () => {
     expect(byName.get('strokeStyle/dashed')?.kind).toBe('string')
     expect(byName.get('transition/fast')?.kind).toBe('string')
 
-    const styles = [...Object.values(system.styles)]
-    const heading = styles.find(style => style.name === 'typography/heading')
+    const styleEntries = Object.entries(system.styles)
+    const styles = styleEntries.map(([, style]) => style)
+    const headingEntry = styleEntries.find(([, style]) => style.name === 'typography/heading')
+    const heading = headingEntry?.[1]
     expect(heading).toMatchObject({
       kind: 'text',
       value: {
-        fontId: 'Inter',
-        fallbacks: ['PingFang SC'],
+        fontId: 'default',
+        fallbacks: [],
         weight: 700,
         fontSize: 32,
         lineHeightPixels: 40,
@@ -231,6 +233,7 @@ describe('#5856 DTCG composite import and Display P3 handling', () => {
         paragraphSpacing: 8,
       },
     })
+    expect(system.fontSources?.[headingEntry?.[0] ?? '']?.style).toBe('Inter')
     const shadow = styles.find(style => style.name === 'shadow/card')
     expect(shadow?.kind).toBe('effect')
     expect((shadow?.value as any[])[0]).toMatchObject({
@@ -297,9 +300,10 @@ describe('#5856 DTCG composite import and Display P3 handling', () => {
         small: { $value: { value: 4, unit: 'px' } },
       },
     }))
-    const body = [...Object.values(system.styles)].find(style => style.name === 'type/body')
-    expect(body?.kind).toBe('text')
-    expect((body?.value as any).fontId).toBe('Inter')
+    const bodyEntry = Object.entries(system.styles).find(([, style]) => style.name === 'type/body')
+    expect(bodyEntry?.[1]?.kind).toBe('text')
+    expect((bodyEntry?.[1]?.value as { fontId?: string } | undefined)?.fontId).toBe('default')
+    expect(system.fontSources?.[bodyEntry?.[0] ?? '']?.style).toBe('Inter')
     const small = [...Object.values(system.variables)].find(variable => variable.name === 'spacing/small')
     expect(small).toMatchObject({ kind: 'number', values: { Default: 4 } })
     const exported = JSON.parse(exportVariableModeTokens(doc, 'c', 'Default').json)

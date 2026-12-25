@@ -689,26 +689,25 @@ export function captureOverrides(before: DesignDocument, d: DesignDocument, scop
     if (Object.keys(changed).length) {
       const compId = d.nodes[owner].instance!.componentId
       const props = effectiveComponentProperties(d, compId, afterParents)
-      if ('bindings' in changed) {
-        const source = key === '$root' ? d.nodes[compId] : instanceDescendantSource(d, old.id)
-        if (source && sameInstanceField('bindings', source.bindings, next.bindings)) {
-          delete changed.bindings
-          editInstance(d, owner, i => {
-            if (!i.overrides[key] || !Object.hasOwn(i.overrides[key], 'bindings')) return
-            delete i.overrides[key].bindings
-            if (!Object.keys(i.overrides[key]).length) delete i.overrides[key]
-          })
+      for (const synced of ['bindings', 'styleRefs'] as const) {
+        if (synced in changed) {
+          const source = key === '$root' ? d.nodes[compId] : instanceDescendantSource(d, old.id)
+          if (source && sameInstanceField(synced, source[synced], next[synced])) {
+            delete changed[synced]
+            editInstance(d, owner, i => {
+              if (!i.overrides[key] || !Object.hasOwn(i.overrides[key], synced)) return
+              delete i.overrides[key][synced]
+              if (!Object.keys(i.overrides[key]).length) delete i.overrides[key]
+            })
+          }
         }
       }
-      if ('styleRefs' in changed) {
-        const source = key === '$root' ? d.nodes[compId] : instanceDescendantSource(d, old.id)
-        if (source && sameInstanceField('styleRefs', source.styleRefs, next.styleRefs)) {
-          delete changed.styleRefs
-          editInstance(d, owner, i => {
-            if (!i.overrides[key] || !Object.hasOwn(i.overrides[key], 'styleRefs')) return
-            delete i.overrides[key].styleRefs
-            if (!Object.keys(i.overrides[key]).length) delete i.overrides[key]
-          })
+      if (old.instanceOrigin) {
+        for (const synced of ['textStyle', 'textRuns'] as const) {
+          if (synced in changed && !Object.hasOwn(before.nodes[owner]?.instance?.overrides[key] || {}, synced)) {
+            const source = instanceDescendantSource(d, old.id)
+            if (source && sameInstanceField(synced, source[synced], next[synced])) delete changed[synced]
+          }
         }
       }
       // If an edited text override matches the main component's source text,

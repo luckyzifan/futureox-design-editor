@@ -240,7 +240,7 @@ export function assembleFigPrototype(doc: DesignDocument, records: Map<string, u
   let sequence = 1
   for (const start of chosen) {
     const node = doc.nodes[start.node]
-    if (!node || node.kind !== 'frame' || node.instanceOrigin) {
+    if (!node || node.kind !== 'frame' || node.instanceOrigin || node.componentSet) {
       if (start.name.trim()) notes.push(`FIG 原型起点「${start.name.trim()}」不是画框，未恢复`)
       continue
     }
@@ -301,12 +301,15 @@ export function assembleFigPrototype(doc: DesignDocument, records: Map<string, u
       const record = objectOf(raw)
       const id = record && resolve(record.prototypeStartNodeID)
       const node = id ? doc.nodes[id] : undefined
-      if (node?.kind === 'frame' && !node.instanceOrigin) {
+      if (node?.kind === 'frame' && !node.instanceOrigin && !node.componentSet) {
         startNode = id
         break
       }
     }
   }
+  const overrideResult = applyInstancePrototypeOverrides(doc, ctx, notes, receipts)
+  seenInteractions += overrideResult.seen
+  failed += overrideResult.failed
   if (Object.keys(interactions).length || flows.length || startNode) {
     doc.prototype = {
       ...(startNode ? { startNode } : {}),
@@ -315,42 +318,15 @@ export function assembleFigPrototype(doc: DesignDocument, records: Map<string, u
     }
   }
   let schemaFloor = 1
-  if (Object.keys(interactions).length || flows.length || startNode) {
+  if (Object.keys(interactions).length || overrideResult.interactions.length || flows.length || startNode) {
     schemaFloor = 4
     if (flows.length) schemaFloor = Math.max(schemaFloor, 35)
-    for (const events of Object.values(interactions)) {
-      for (const event of events) {
-        if (prototypeInteractionNeedsSchema38(event)) schemaFloor = Math.max(schemaFloor, 38)
-        if (['drag', 'key', 'mouse-down', 'mouse-up', 'while-hovering', 'while-pressing'].includes(event.trigger) || event.key || event.endActions?.length) {
-          schemaFloor = Math.max(schemaFloor, 37)
-        }
-        const stack = [...event.actions, ...(event.endActions ?? [])]
-        while (stack.length) {
-          const a = stack.pop()!
-          if (a.thenActions) stack.push(...a.thenActions)
-          if (a.elseActions) stack.push(...a.elseActions)
-          if (a.kind === 'media' || a.kind === 'set-visibility') {
-            schemaFloor = Math.max(schemaFloor, 38)
-          }
-          if (a.kind === 'if' || a.expression !== undefined || a.thenActions !== undefined || a.elseActions !== undefined) {
-            schemaFloor = Math.max(schemaFloor, 15)
-          }
-          if (a.transitionStyle !== undefined) schemaFloor = Math.max(schemaFloor, 20)
-          if (a.easingCurve !== undefined || a.overlayPosition !== undefined || hasSchemaExtras(a)) {
-            schemaFloor = Math.max(schemaFloor, 12)
-          }
-          if (a.overlayPosition && (
-            a.overlayPosition.backgroundColor !== undefined ||
-            a.overlayPosition.backgroundOpacity !== undefined ||
-            a.overlayPosition.closeOnOutsideClick !== undefined
-          )) {
-            schemaFloor = Math.max(schemaFloor, 39)
-          }
-        }
-      }
-    }
+    schemaFloor = Math.max(
+      schemaFloor,
+      interactionsSchemaFloor(Object.values(interactions)),
+      interactionsSchemaFloor(overrideResult.interactions),
+    )
   }
-  applyInstancePrototypeOverrides(doc, ctx, notes)
   if (canvasDevices.size) {
     const system = doc.designSystem ?? (doc.designSystem = emptySystem())
     const containers = system.sketchContainers ?? (system.sketchContainers = {})
@@ -385,44 +361,139 @@ export function assembleFigPrototype(doc: DesignDocument, records: Map<string, u
   return { status, receipts, notes, schemaFloor, frameOverlays }
 }
 
-function convertOverrideInteractions(
-  raw: unknown[],
-  sourceNodeId: string,
-  ctx: MapContext,
-): { interactions: Interaction[] } | { reason: string } {
-  const out: Interaction[] = []
-  for (const item of raw) {
-    const interaction = objectOf(item)
-    if (!interaction) return { reason: '动作格式无效' }
-    if (interaction.isDeleted === true) continue
-    const event = objectOf(interaction.event) ?? {}
-    const triggerName = typeof event.interactionType === 'string' ? event.interactionType : 'ON_CLICK'
-    const actions = Array.isArray(interaction.actions) ? interaction.actions : []
-    if (!actions.length) continue
-    const played = playableInteraction(sourceNodeId, interaction, triggerName, actions, ctx)
-    if ('reason' in played) return played
-    out.push(played.interaction)
+function interactionsSchemaFloor(groups: Iterable<readonly Interaction[]>): number {
+  let floor = 1
+  for (const events of groups) {
+    for (const event of events) {
+      floor = Math.max(floor, 4)
+      if (prototypeInteractionNeedsSchema38(event)) floor = Math.max(floor, 38)
+      if (['drag', 'key', 'mouse-down', 'mouse-up', 'while-hovering', 'while-pressing'].includes(event.trigger) || event.key || event.endActions?.length) {
+        floor = Math.max(floor, 37)
+      }
+      const stack = [...event.actions, ...(event.endActions ?? [])]
+      while (stack.length) {
+        const a = stack.pop()
+        if (!a) continue
+        if (a.thenActions) stack.push(...a.thenActions)
+        if (a.elseActions) stack.push(...a.elseActions)
+        if (a.kind === 'media' || a.kind === 'set-visibility') {
+          floor = Math.max(floor, 38)
+        }
+        if (a.kind === 'if' || a.expression !== undefined || a.thenActions !== undefined || a.elseActions !== undefined) {
+          floor = Math.max(floor, 15)
+        }
+        if (a.transitionStyle !== undefined) floor = Math.max(floor, 20)
+        if (
+          a.easingCurve !== undefined ||
+          a.springPreset !== undefined ||
+          a.springParams !== undefined ||
+          a.overlayPosition !== undefined ||
+          hasSchemaExtras(a)
+        ) {
+          floor = Math.max(floor, 12)
+        }
+        if (a.overlayPosition && (
+          a.overlayPosition.backgroundColor !== undefined ||
+          a.overlayPosition.backgroundOpacity !== undefined ||
+          a.overlayPosition.closeOnOutsideClick !== undefined
+        )) {
+          floor = Math.max(floor, 39)
+        }
+      }
+    }
   }
-  return { interactions: out }
+  return floor
 }
 
-function applyInstancePrototypeOverrides(doc: DesignDocument, ctx: MapContext, notes: string[]) {
+function appendPrototypeReceipt(
+  receipts: Array<{ id: string; prototypeFlow: string }>,
+  id: string,
+  entries: Record<string, unknown>[],
+) {
+  if (!entries.length) return
+  const existing = receipts.find(item => item.id === id)
+  if (!existing) {
+    receipts.push({ id, prototypeFlow: JSON.stringify(entries) })
+    return
+  }
+  try {
+    const parsed = JSON.parse(existing.prototypeFlow)
+    existing.prototypeFlow = Array.isArray(parsed)
+      ? JSON.stringify([...parsed, ...entries])
+      : JSON.stringify(entries)
+  } catch {
+    existing.prototypeFlow = JSON.stringify(entries)
+  }
+}
+
+function applyInstancePrototypeOverrides(
+  doc: DesignDocument,
+  ctx: MapContext,
+  notes: string[],
+  receipts: Array<{ id: string; prototypeFlow: string }>,
+): { interactions: Interaction[][]; seen: number; failed: number } {
+  const interactions: Interaction[][] = []
+  let seen = 0
+  let failed = 0
   for (const node of Object.values(doc.nodes)) {
     const instance = node.instance
     if (!instance?.overrides) continue
     for (const [path, fields] of Object.entries(instance.overrides)) {
       if (!fields || !Object.hasOwn(fields, 'prototypeInteractions')) continue
       const raw = fields.prototypeInteractions
-      if (!Array.isArray(raw)) continue
-      const sourceNodeId = path === '$root' ? node.id : (doc.nodes[path] ? path : instance.componentId)
-      const converted = convertOverrideInteractions(raw, sourceNodeId, ctx)
-      if ('reason' in converted) {
-        rememberNote(notes, `FIG 实例覆盖 prototypeInteractions（${node.name || node.id}）未能直接执行（${converted.reason}），已保留原始覆盖数据`)
+      if (!Array.isArray(raw)) {
+        delete fields.prototypeInteractions
+        if (!Object.keys(fields).length) delete instance.overrides[path]
+        seen += 1
+        failed += 1
+        rememberNote(notes, `FIG 实例覆盖 prototypeInteractions（${node.name || node.id}）格式无效，已移除`)
         continue
       }
-      fields.prototypeInteractions = converted.interactions
+      const sourceNodeId = path === '$root'
+        ? (isComponentNode(ctx, instance.componentId) ? instance.componentId : node.id)
+        : (doc.nodes[path] ? path : instance.componentId)
+      const converted: Interaction[] = []
+      const stored: Record<string, unknown>[] = []
+      let entryFailed = 0
+      for (const item of raw) {
+        const interaction = objectOf(item)
+        if (!interaction) {
+          seen += 1
+          failed += 1
+          entryFailed += 1
+          rememberNote(notes, `FIG 实例覆盖 prototypeInteractions（${node.name || node.id}）未能直接执行（动作格式无效），已移除并保留为 prototypeFlow 回执`)
+          stored.push(receiptAction('ON_CLICK', {}, ctx.resolve))
+          continue
+        }
+        if (interaction.isDeleted === true) continue
+        const event = objectOf(interaction.event) ?? {}
+        const triggerName = typeof event.interactionType === 'string' ? event.interactionType : 'ON_CLICK'
+        const actions = Array.isArray(interaction.actions) ? interaction.actions : []
+        if (!actions.length) continue
+        seen += 1
+        const played = playableInteraction(sourceNodeId, interaction, triggerName, actions, ctx)
+        if ('interaction' in played) {
+          converted.push(played.interaction)
+        } else {
+          failed += 1
+          entryFailed += 1
+          rememberNote(notes, `FIG 实例覆盖 prototypeInteractions ${triggerName}（${node.name || node.id}）未能直接执行（${played.reason}），已移除并保留为 prototypeFlow 回执`)
+          for (const action of actions) stored.push(receiptAction(triggerName, action, ctx.resolve))
+        }
+      }
+      appendPrototypeReceipt(receipts, node.id, stored)
+      if (converted.length > 0) {
+        fields.prototypeInteractions = converted
+        interactions.push(converted)
+      } else if (entryFailed === 0) {
+        fields.prototypeInteractions = []
+      } else {
+        delete fields.prototypeInteractions
+        if (!Object.keys(fields).length) delete instance.overrides[path]
+      }
     }
   }
+  return { interactions, seen, failed }
 }
 
 function readCanvasPrototypeDevice(value: unknown): Record<string, unknown> | undefined {
@@ -504,7 +575,8 @@ function owningComponentId(ctx: MapContext, startId: string): string | undefined
     if (isComponentNode(ctx, cur)) return cur
     cur = ctx.parents.get(cur)
   }
-  return undefined
+  const instComp = ctx.doc.nodes[startId]?.instance?.componentId
+  return instComp && isComponentNode(ctx, instComp) ? instComp : undefined
 }
 
 function playableInteraction(
@@ -536,10 +608,16 @@ function playableInteraction(
     result.delayMs = delay ?? 0
   } else if (trigger === 'on-media-hit') {
     const hitMs = mediaHitTimeMs(event)
-    if (hitMs === undefined) return { reason: '媒体命中时间超出范围' }
-    result.mediaHitTimeMs = hitMs
+    if (hitMs === undefined && (
+      event.mediaHitTime !== undefined ||
+      event.mediaHitTimeMs !== undefined ||
+      event.mediaHitTimeSeconds !== undefined
+    )) {
+      return { reason: '媒体命中时间超出范围' }
+    }
+    result.mediaHitTimeMs = hitMs ?? 0
   }
-  if (maintained && (trigger === 'while-hovering' || trigger === 'while-pressing')) {
+  if (trigger === 'while-hovering' || trigger === 'while-pressing') {
     if (mapped.actions.some(action => action.kind === 'overlay')) result.endActions = [{ kind: 'close-overlay' }]
     else if (mapped.actions.some(action => action.kind === 'navigate')) result.endActions = [{ kind: 'back' }]
     else {
@@ -1289,11 +1367,13 @@ function easingCurveForSource(kind: string | undefined, source: Record<string, u
 }
 
 function mediaHitTimeMs(event: Record<string, unknown>): number | undefined {
-  const direct = numberOf(event.mediaHitTimeMs)
-  if (direct !== undefined) {
-    return direct >= 0 && direct <= 3_600_000 ? Math.round(direct) : undefined
+  if (event.mediaHitTimeMs !== undefined) {
+    const direct = numberOf(event.mediaHitTimeMs)
+    return direct !== undefined && direct >= 0 && direct <= 3_600_000 ? Math.round(direct) : undefined
   }
-  const raw = numberOf(event.mediaHitTime) ?? numberOf(event.mediaHitTimeSeconds)
+  const raw = event.mediaHitTime !== undefined
+    ? numberOf(event.mediaHitTime)
+    : numberOf(event.mediaHitTimeSeconds)
   if (raw === undefined || raw < 0) return undefined
   const ms = Math.round(raw * 1000)
   return ms >= 0 && ms <= 3_600_000 ? ms : undefined
