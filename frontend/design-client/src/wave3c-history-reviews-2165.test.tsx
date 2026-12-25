@@ -51,7 +51,7 @@ describe('issue #2165: review CSV/Markdown export safety', () => {
     ]
     const edited = { [reviewEditKey(doc.id, 'rev-1', 'm-1')]: editedAt }
     const csv = exportReviewsToCsv(doc, reviews, edited)
-    expect(csv).toContain('Thread ID,Page,Type,Status,X,Y,Message #,Author,Created At,Edited At,Message')
+    expect(csv).toContain('Thread ID,Page,Section,Frame,Type,Status,X,Y,Message #,Author,Created At,Edited At,Message')
     expect(csv).toContain(`'=Alice`)
     expect(csv).toContain(`"Check, ""alignment""\nplease"`)
     expect(csv).toContain('2026-12-09T10:00:00.000Z')

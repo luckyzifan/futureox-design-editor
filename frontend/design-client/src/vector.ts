@@ -260,25 +260,34 @@ export function splitEdge(g: Network, id: string, t = 0.5): string {
   if (!edge) throw new Error('路径段不存在')
   const a = g.vertices.find((v) => v.id === edge.from)!,
     d = g.vertices.find((v) => v.id === edge.to)!
-  const b = edge.c1 || a,
-    c = edge.c2 || d
-  const ab = lerp(a, b, t),
-    bc = lerp(b, c, t),
-    cd = lerp(c, d, t),
-    abc = lerp(ab, bc, t),
-    bcd = lerp(bc, cd, t),
-    middle = lerp(abc, bcd, t)
-  const v = { ...middle, id: uid() }
   const edgeIndex = g.edges.findIndex(e => e.id === id)
   const vertexIndex = g.vertices.findIndex(vertex => vertex.id === edge.to)
-  if (vertexIndex >= 0) g.vertices.splice(vertexIndex, 0, v)
-  else g.vertices.push(v)
   const curved = !!(edge.c1 || edge.c2)
   const first = uid(), second = uid()
-  g.edges.splice(edgeIndex, 1,
-    { id: first, from: a.id, to: v.id, ...(curved ? { c1: ab, c2: abc } : {}) },
-    { id: second, from: v.id, to: d.id, ...(curved ? { c1: bcd, c2: cd } : {}) },
-  )
+  const v = curved
+    ? (() => {
+        const b = edge.c1 || a, c = edge.c2 || d
+        const ab = lerp(a, b, t), bc = lerp(b, c, t), cd = lerp(c, d, t)
+        const abc = lerp(ab, bc, t), bcd = lerp(bc, cd, t)
+        return { ...lerp(abc, bcd, t), id: uid() }
+      })()
+    : { ...lerp(a, d, t), id: uid() }
+  if (vertexIndex >= 0) g.vertices.splice(vertexIndex, 0, v)
+  else g.vertices.push(v)
+  if (!curved) {
+    g.edges.splice(edgeIndex, 1,
+      { id: first, from: a.id, to: v.id },
+      { id: second, from: v.id, to: d.id },
+    )
+  } else {
+    const b = edge.c1 || a, c = edge.c2 || d
+    const ab = lerp(a, b, t), bc = lerp(b, c, t), cd = lerp(c, d, t)
+    const abc = lerp(ab, bc, t), bcd = lerp(bc, cd, t)
+    g.edges.splice(edgeIndex, 1,
+      { id: first, from: a.id, to: v.id, c1: ab, c2: abc },
+      { id: second, from: v.id, to: d.id, c1: bcd, c2: cd },
+    )
+  }
   // Paint-bucket regions reference edge IDs. Replace the split edge with its
   // two halves in place so the filled face stays a valid closed loop.
   if (g.filledFaces) g.filledFaces = g.filledFaces.map(face => face.flatMap(edgeId => edgeId === id ? [first, second] : [edgeId]))

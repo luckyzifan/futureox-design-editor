@@ -438,8 +438,22 @@ fn project(
     let area = (tr.x - tl.x) * (bl.y - tl.y) - (tr.y - tl.y) * (bl.x - tl.x);
     let [a, b, c, d, _, _] = node.transform.0;
     let transform_det = a * d - b * c;
-    let normal = area / (transform_det * node.width * node.height);
-    if normal.abs() < 1e-12 || (!pose.backface_visible && normal < 0.) {
+    let raw_normal = area / (transform_det * node.width * node.height);
+    let normal = if raw_normal.is_finite() && raw_normal.abs() >= 1e-12 {
+        raw_normal
+    } else {
+        // Width and height can be tiny valid positive values whose product
+        // underflows, turning the ratio into 0/0. Normalize each projected
+        // edge by its local extent before testing the plane orientation.
+        let normalized = ((tr.x - tl.x) / node.width) * ((bl.y - tl.y) / node.height)
+            - ((tr.y - tl.y) / node.width) * ((bl.x - tl.x) / node.height);
+        let robust = normalized / transform_det;
+        if robust.is_finite() { robust } else { raw_normal }
+    };
+    if !normal.is_finite()
+        || normal.abs() < 1e-12
+        || (!pose.backface_visible && normal < 0.)
+    {
         return Ok(fallback);
     }
     let selection_corners = Some([tl, tr, br, bl].map(|point| page_parent.point(point)));
@@ -456,6 +470,11 @@ fn project(
                 tl.y,
             ])
         };
+        if transform.0.iter().any(|v| !v.is_finite() || v.abs() > 1e7)
+            || transform.inverse().is_err()
+        {
+            return Ok(fallback);
+        }
         let mut patch = Projection::new(transform, true);
         patch.pivot_plane = fallback.pivot_plane;
         patch.selection_corners = selection_corners;

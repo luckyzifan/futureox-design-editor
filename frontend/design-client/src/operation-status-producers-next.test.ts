@@ -5,17 +5,21 @@ const app = readFileSync(new URL('./App.tsx', import.meta.url), 'utf8')
 const colorPicker = readFileSync(new URL('./canvas-color-picker.ts', import.meta.url), 'utf8')
 const exportActions = readFileSync(new URL('./app-export-actions.ts', import.meta.url), 'utf8')
 const desktopSession = readFileSync(new URL('./desktop-session.ts', import.meta.url), 'utf8')
+const desktopSessionClose = readFileSync(new URL('./desktop-session-close.ts', import.meta.url), 'utf8')
+const desktopCloseFlow = readFileSync(new URL('./desktop-close-flow.ts', import.meta.url), 'utf8')
 const appStatus = readFileSync(new URL('./app-status-chrome.tsx', import.meta.url), 'utf8')
 const commands = readFileSync(new URL('./editor-commands.ts', import.meta.url), 'utf8')
 const fonts = readFileSync(new URL('./font-management.ts', import.meta.url), 'utf8')
 const libraryOperations = readFileSync(new URL('./sketch-library-operations.ts', import.meta.url), 'utf8')
 const libraryWorkspace = readFileSync(new URL('./SketchLibraryWorkspace.tsx', import.meta.url), 'utf8')
 const sketchDetach = readFileSync(new URL('./sketch-detach.ts', import.meta.url), 'utf8')
+const persistence = readFileSync(new URL('./persistence.ts', import.meta.url), 'utf8')
 // Explicit producer allowlist. These checks are wiring contracts, not twenty
 // independently mounted workflows or twenty claimed Electron GUI operations.
 const geometry = readFileSync(new URL('./editor-geometry-actions.ts', import.meta.url), 'utf8')
 const sources: Record<OperationStatus['key'], string> = {
  flattenSameParent: geometry, flattenUnsupported: geometry, flattenNoShapes: geometry,
+ noCommentsToExport: persistence,
  flattenNoOutline: geometry, geometrySelection: geometry, geometrySameParent: geometry, flattenLimit: geometry,
  confirmChanged: desktopSession,
  librarySaved: desktopSession,
@@ -25,8 +29,8 @@ const sources: Record<OperationStatus['key'], string> = {
  readChanged: desktopSession,
  openHandleUnavailable: desktopSession,
  copyRecovered: desktopSession,
- closePendingCalculation: desktopSession,
- closeChanged: desktopSession,
+ closePendingCalculation: desktopSessionClose,
+ closeChanged: desktopSessionClose,
  fileOperationBusy: desktopSession,
  saveDuringDrag: desktopSession,
  diskFileChanged: desktopSession,
@@ -40,9 +44,9 @@ const sources: Record<OperationStatus['key'], string> = {
  detachTabWindowUnavailable: app, detachTabWindowSaveBlocked: app, detachTabWindowOpenFailed: app, detachTabWindowClosePending: app, detachTabWindowFailed: app,
  mergeWindowsUnavailable: app, mergeWindowsBusy: app, mergeWindowsCancelled: app, mergeWindowsFailed: app, mergeWindowsTabsIncomplete: app, mergeWindowsMerged: app,
  layersMovedToPage: commands,
- imageImportFailed: app, designImportFailed: app, saveFailedCanvasRetained: app, kernelStartupFailed: app, recoveryFailedAutosavePaused: app, closeFailedDocumentRetained: app, workspaceSwitchFailedDocumentRetained: app,
+ imageImportFailed: app, designImportFailed: app, saveFailedCanvasRetained: app, kernelStartupFailed: app, recoveryFailedAutosavePaused: app, closeFailedDocumentRetained: desktopCloseFlow, workspaceSwitchFailedDocumentRetained: app,
  operationFailedCanvasRetained: readFileSync(new URL('./desktop-session.ts', import.meta.url), 'utf8'),
- finishOrCancelDrag: commands, propertiesCopied: commands, toolUnavailable: commands, unknownToolCommand: commands, sketchFitRequiresLayout: commands, sharedFontStyleNeedsLocalOverride: fonts,
+ finishOrCancelDrag: commands, propertiesCopied: commands, toolUnavailable: commands, unknownToolCommand: commands, sketchFitRequiresLayout: commands, sketchDataApplied: commands, sketchDataFailed: commands, sharedFontStyleNeedsLocalOverride: fonts,
  emptyClipboard: readFileSync(new URL('./engine.ts', import.meta.url), 'utf8'),
  codeCopied: readFileSync(new URL('./clipboard-export.ts', import.meta.url), 'utf8'),
  importInputTooLarge: readFileSync(new URL('./import-input-policy.ts', import.meta.url), 'utf8'),

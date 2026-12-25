@@ -1,5 +1,5 @@
 import type { Bounds, DesignDocument, DesignNode, Matrix } from './model'
-import type { Editor } from './engine'
+import type { CommittedEditReceipt, Editor } from './engine'
 import { allParents, apply, around, bounds, boxPoints, inverse, multiply, scene, subtreeWorldBox, translate, worldMatrix } from './geometry'
 import { repeatAfterLocalTransform } from './repeat-transforms'
 import { flipAxisFromLocalDelta, mirrorAutoLayoutNode } from './figma-flip'
@@ -213,16 +213,33 @@ export function multiFrameLocalTransform(
   return true
 }
 
-/** Edit text content of all selected text nodes simultaneously in one atomic undo step. */
-export function applyMultiEditText(editor: Editor, ids: readonly string[], nextText: string): boolean {
+export type MultiEditTextOutcome = {
+  applied: boolean
+  /** Trusted receipt for merging consecutive input events into this undo entry. */
+  receipt?: CommittedEditReceipt
+}
+
+/**
+ * Edit text content of all selected text nodes simultaneously in one atomic
+ * undo step. Passing the previous call's receipt as `amendLast` merges
+ * consecutive keystrokes into that same undo entry; the editor rejects stale
+ * or unrelated receipts so a new edit never merges across undo/redo or other
+ * operations.
+ */
+export function editMultiEditText(
+  editor: Editor,
+  ids: readonly string[],
+  nextText: string,
+  amendLast: boolean | CommittedEditReceipt = false,
+): MultiEditTextOutcome {
   const doc = editor.state.doc
   const parents = allParents(doc)
   const targets = ids.filter((id) => {
     const n = doc.nodes[id]
     return !!n && n.kind === 'text' && !isEffectivelyLocked(doc, id, parents)
   })
-  if (!targets.length) return false
-  editor.change('批量编辑文字', (draft) => {
+  if (!targets.length) return { applied: false }
+  const result = editor.change('批量编辑文字', (draft) => {
     for (const id of targets) {
       const node: DesignNode | undefined = draft.nodes[id]
       if (!node || node.kind !== 'text') continue
@@ -243,6 +260,12 @@ export function applyMultiEditText(editor: Editor, ids: readonly string[], nextT
       }
       updateTextLayerTitle(node, node.text, previousText)
     }
-  })
-  return true
+  }, undefined, undefined, 'user', 'other', undefined, amendLast)
+  if (result?.status === 'rejected') return { applied: false }
+  return { applied: true, receipt: editor.committedEditReceipt(result) }
+}
+
+/** Backward-compatible boolean wrapper for one atomic multi-edit text change. */
+export function applyMultiEditText(editor: Editor, ids: readonly string[], nextText: string): boolean {
+  return editMultiEditText(editor, ids, nextText).applied
 }

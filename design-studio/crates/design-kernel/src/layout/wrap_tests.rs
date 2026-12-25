@@ -464,3 +464,43 @@ fn quarter_turn_relative_children_keep_visual_width_and_height_ratios() {
         );
     }
 }
+
+#[test]
+fn wrapped_negative_line_gap_fill_does_not_collapse_or_escape_frame() {
+    let mut doc: Document = serde_json::from_value(serde_json::json!({
+        "schemaVersion": 1, "id": "d", "name": "d",
+        "pages": [{"id": "p", "name": "P", "background": "#ffffff", "children": ["f"]}],
+        "nodes": {
+            "f": {
+                "id": "f", "kind": "frame", "width": 100.0, "height": 100.0,
+                "layout": {
+                    "mode": "horizontal", "wrap": true, "gap": 10.0,
+                    "lineGap": -200.0, "padding": [0.0, 0.0, 0.0, 0.0]
+                },
+                "children": ["a", "b"]
+            },
+            "a": {
+                "id": "a", "kind": "rectangle", "width": 80.0, "height": 40.0,
+                "sizing": {"width": "fixed", "height": "fill"}
+            },
+            "b": {
+                "id": "b", "kind": "rectangle", "width": 80.0, "height": 40.0,
+                "sizing": {"width": "fixed", "height": "fill"}
+            }
+        }
+    }))
+    .unwrap();
+    resolve(&mut doc, &crate::font::Fonts::default()).unwrap();
+    for id in ["a", "b"] {
+        let (_, y) = place_of(&doc, id);
+        assert!((doc.nodes[id].height - 100.).abs() < 1e-6, "{id} height {}", doc.nodes[id].height);
+        assert!(
+            y >= -1e-6 && y + doc.nodes[id].height <= 100. + 1e-6,
+            "{id} escapes frame: y={y} h={}",
+            doc.nodes[id].height
+        );
+    }
+    let settled = doc.clone();
+    resolve(&mut doc, &crate::font::Fonts::default()).unwrap();
+    assert_eq!(doc, settled, "wrapped negative line gap stays idempotent");
+}

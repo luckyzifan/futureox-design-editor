@@ -1,6 +1,13 @@
 //! Native execution of our vector scene and shared WGSL, without a browser.
 //! wgpu supplies device access; geometry, coverage and compositing remain ours.
 #![forbid(unsafe_code)]
+// wgpu-hal's linked DXC is only supported on x86_64-pc-windows-msvc. The build
+// scripts gate the feature by target; direct Cargo callers fail closed too.
+#[cfg(all(
+    feature = "static-dxc",
+    not(all(target_os = "windows", target_env = "msvc", target_arch = "x86_64"))
+))]
+compile_error!("The static-dxc feature is supported only on x86_64-pc-windows-msvc");
 /// The `render` role entry point of the native multi-call binary. The
 /// executable shell (`main.rs`) owns the allocator and role dispatch.
 pub mod bin_entry;
@@ -12,6 +19,7 @@ mod exact_node_witness;
 /// Opt-in (host-created) frame slot used by the FRS1 serve transport.
 pub mod frame_shm;
 mod mask_key;
+mod shadow_optics;
 pub mod serve_protocol;
 pub mod tile_cache;
 pub mod tiled_host;

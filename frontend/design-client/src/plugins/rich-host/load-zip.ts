@@ -267,7 +267,7 @@ function decodeArchive(bytes: Uint8Array, compile?: CompileTypeScript, options?:
       originalManifestBytes: manifestBytes.byteLength,
       ...options,
     })
-    return { ...sketchBundle, sketchResources, storageScope: `zip:${archiveFingerprint}:${sketchBundle.manifest.id}` }
+    return { ...sketchBundle, sketchResources: sketchBundle.sketchResources ?? sketchResources, storageScope: `zip:${archiveFingerprint}:${sketchBundle.manifest.id}` }
   }
   if (manifestBytes.byteLength > PLUGIN_LIMITS.manifestBytes)
     throw new PluginApiError('plugin_too_large', 'manifest.json is too large')

@@ -4,7 +4,7 @@ import type { Editor } from './engine'
 import type { SceneEntry } from './geometry'
 import type { Point } from './model'
 import { commitPendingEdits } from './pending-edits'
-import { layoutSketchOverlay, overlayAlignment, sketchFlowOverlay, sketchOverlay, writeSketchAlignment } from './sketch-overlay'
+import { effectiveSketchOverlay, layoutSketchOverlay, overlayAlignment, writeSketchAlignment } from './sketch-overlay'
 import { sketchOverlayTarget } from './sketch-overlay-target'
 import { sketchWireSources } from './sketch-prototype-actions'
 import { sketchViewport } from './sketch-prototype-viewport'
@@ -41,7 +41,7 @@ export function SketchCanvasOverlay({ editor, source, frame, target, view, local
   const host = doc.nodes[frame.id]
   const scrolling = host.prototypeOverflow && host.prototypeOverflow !== 'none'
   const screen = scrolling ? sketchViewport(doc, host) ?? frame.bounds : frame.bounds
-  const align = overlayAlignment(sketchFlowOverlay(doc, doc.nodes[source.id])?.settings ?? sketchOverlay(doc, doc.nodes[target])?.settings)
+  const align = overlayAlignment(effectiveSketchOverlay(doc, doc.nodes[target], doc.nodes[source.id])?.settings)
   const trigger = { ...source.bounds, x: source.bounds.x - frame.bounds.x, y: source.bounds.y - frame.bounds.y }
   const placement = layoutSketchOverlay(align, screen, box, trigger)
   const origin = worldToScreen(view, { x: frame.bounds.x + placement.x, y: frame.bounds.y + placement.y })

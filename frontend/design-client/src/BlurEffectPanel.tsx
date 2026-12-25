@@ -1,6 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
-import { ArrowLeftRight, Move, RotateCw, Waves, X } from 'lucide-react'
+import { ArrowLeftRight, GripVertical, Move, RotateCw, Waves, X } from 'lucide-react'
 import { changeBlurStopRadius, insertBlurStop, isMotionZoomBlur, setMotionZoomMode, setProgressiveMode, setProgressiveRadius, setSketchBlurMode } from './blur-settings'
 import { NumberField } from './fields'
 import { AngleDial } from './AngleDial'
@@ -9,6 +9,7 @@ import type { LiveBlur } from './live-blur'
 import { defaultColorControls, MAX_BLUR_STOPS, type DesignNode, type Effect } from './model'
 import { usePropertyText } from './property-interface-messages'
 import { UnitNumberField } from './UnitNumberField'
+import type { StyleDrag } from './StylePropertyRow'
 
 type Props = {
   effect: Effect
@@ -28,11 +29,13 @@ type Props = {
   onChange: (label: string, apply: (effect: Effect) => void) => void
   actions: ReactNode
   fillNotice?: ReactNode
+  drag?: StyleDrag
+  dragLabel?: string
 }
 
 export function BlurEffectPanel({
   effect, layer, label, sketchModes, blurStopIndex, onSelectBlurStop, styleScale, coordinateScale, styleDescription, openOnCreate,
-  onOpened, editing, readout, onEdit, onChange, actions, fillNotice,
+  onOpened, editing, readout, onEdit, onChange, actions, fillNotice, drag, dragLabel,
 }: Props) {
   const { tr, locale } = usePropertyText()
   const id = useId()
@@ -164,8 +167,10 @@ export function BlurEffectPanel({
     })
     if (added !== undefined) onSelectBlurStop?.(added)
   }
-  return <div className="blur-effect">
+  return <div className="blur-effect" onDragOver={drag?.over} onDrop={drag?.drop}>
     <div className="blur-effect-row">
+      {drag && <span draggable className="sketch-style-grip" title={dragLabel} aria-label={dragLabel}
+        role="img" onDragStart={drag.start} onDragEnd={drag.end}><GripVertical size={14} aria-hidden /></span>}
       <button type="button" ref={button} className="blur-settings-trigger"
         aria-expanded={open} aria-haspopup="dialog" aria-controls={id} aria-label={settings}
         onClick={() => open ? close() : setOpen(true)}>

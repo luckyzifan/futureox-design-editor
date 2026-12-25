@@ -3,6 +3,7 @@ use crate::scene::{Document, Node};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+mod effect_bindings;
 
 /// Structural mode limit shared by validation and FIG import.
 pub const MAX_DOCUMENT_VARIABLE_MODES: usize = 40;
@@ -941,13 +942,7 @@ pub fn valid_property(path: &str) -> bool {
         || indexed_field(path, "strokes.", &["width"], 16)
         || stroke_paint_path(path, &["color", "opacity"])
         || stroke_stop_color_path(path)
-        || indexed_field(
-            path,
-            "effects.",
-            &["color", "radius", "spread", "x", "y"],
-            16,
-        )
-        || effect_glass_tint_path(path)
+        || effect_bindings::valid(path)
         || indexed_field(path, "textRuns.", &["color"], 64)
         || indexed_field(
             path,
@@ -1028,19 +1023,6 @@ fn stroke_stop_color_path(path: &str) -> bool {
         && stop_idx
             .parse::<usize>()
             .is_ok_and(|i| i < crate::capacity::gradient_stops_limit())
-}
-
-fn effect_glass_tint_path(path: &str) -> bool {
-    let Some(rest) = path.strip_prefix("effects.") else {
-        return false;
-    };
-    let mut parts = rest.split('.');
-    let (Some(index), Some("glass"), Some("tintColor"), None) =
-        (parts.next(), parts.next(), parts.next(), parts.next())
-    else {
-        return false;
-    };
-    index.parse::<usize>().is_ok_and(|index| index < 16)
 }
 
 fn component_override_path(path: &str) -> bool {
@@ -1249,11 +1231,12 @@ fn property_scopes_for_node(
     if stroke_opacity_path(path) {
         return Some(COLOR_OPACITY_SCOPES);
     }
-    if indexed_field(path, "effects.", &["color"], 16) || effect_glass_tint_path(path) {
-        return Some(EFFECT_COLOR_SCOPES);
-    }
-    if indexed_field(path, "effects.", &["radius", "x", "y", "spread"], 16) {
-        return Some(EFFECT_FLOAT_SCOPES);
+    if let Some(color) = effect_bindings::scope(path) {
+        return Some(if color {
+            EFFECT_COLOR_SCOPES
+        } else {
+            EFFECT_FLOAT_SCOPES
+        });
     }
     if indexed_field(path, "layoutGrids.", &["color"], 32) {
         return Some(EFFECT_COLOR_SCOPES);
@@ -1376,12 +1359,12 @@ fn validate_style_parts(doc: &Document, style: &SharedStyle) -> Result<(), Strin
                     | "diamond"
                     | "image"
                     | "mesh"
-                    | "pattern"
+                    | "pattern" | "shader"
             )
             || paint.transform.is_some_and(|t| {
                 t.0.iter().any(|v| !v.is_finite() || v.abs() > 1e7) || t.inverse().is_err()
             })
-            || !matches!(paint.fit.as_str(), "cover" | "contain" | "stretch")
+            || !matches!(paint.fit.as_str(), "cover" | "contain" | "stretch") || (paint.kind == "shader") != paint.shader.is_some() || paint.shader.as_deref().is_some_and(|s| s.validate().is_err())
             || paint.stops.len() > crate::capacity::gradient_stops_limit()
             || !crate::blend::valid_mode(&paint.blend)
         {
@@ -1426,7 +1409,8 @@ fn validate_style_parts(doc: &Document, style: &SharedStyle) -> Result<(), Strin
                     | "gaussian-blur"
                     | "motion-blur"
                     | "zoom-blur"
-            )
+                    | "shader"
+            ) || (e.kind == "shader") != e.shader.is_some() || e.shader.as_deref().is_some_and(|s| s.validate().is_err())
         {
             return Err("Invalid shared style effect parameters".into());
         }
@@ -1438,15 +1422,7 @@ fn valid_font_digest(value: &str) -> bool {
 }
 
 fn is_sketch_layout_receipt_key(key: &str) -> bool {
-    matches!(
-        key,
-        crate::sketch_smart_layout::MODEL_BINDING
-            | "sketchLegacyConstraints"
-            | "sketchFixedUnpinnedAxes"
-            | "sketchStack"
-            | "sketchModernLayout"
-            | crate::sketch_keys::SOURCE_TRANSFORM
-    )
+    crate::interop::SKETCH_LAYOUT_RECEIPT_KEYS.contains(&key)
 }
 
 fn sketch_layout_receipt_only(node: &crate::scene::Node) -> bool {
@@ -1618,8 +1594,8 @@ pub fn validate(doc: &Document) -> Result<(), String> {
                     .iter()
                     .chain(style.strokes.iter().map(|stroke| &stroke.paint))
                 {
-                    paint.validate_media_fill(doc.schema_version)?;
-                    crate::mesh_gradient::validate_paint_mesh(paint, doc.color_management)?;
+                    if (paint.kind == "shader") != paint.shader.is_some() || paint.shader.as_deref().is_some_and(|s| s.validate().is_err()) { return Err("Invalid shared style shader paint".into()); }
+                    paint.validate_media_fill(doc.schema_version)?; crate::mesh_gradient::validate_paint_mesh(paint, doc.color_management)?;
                 }
                 if !style.strokes.is_empty() || !style.effects.is_empty() {
                     if doc.schema_version < 12 {
@@ -1637,8 +1613,7 @@ pub fn validate(doc: &Document) -> Result<(), String> {
                 }
             }
             "effect" => {
-                let _: Vec<crate::scene::Effect> =
-                    Deserialize::deserialize(&style.value).map_err(|e| e.to_string())?;
+                let effects: Vec<crate::scene::Effect> = Deserialize::deserialize(&style.value).map_err(|e| e.to_string())?; if effects.iter().any(|e| (e.kind == "shader") != e.shader.is_some() || e.shader.as_deref().is_some_and(|s| s.validate().is_err())) { return Err("Invalid shared style shader effect".into()); }
                 if !style.strokes.is_empty() || !style.effects.is_empty() {
                     return Err("Only paint styles carry strokes/effects".into());
                 }
@@ -1796,7 +1771,7 @@ impl ParsedStyleCache {
 
 fn default_stroke_with_paint(paint: crate::scene::Paint) -> crate::scene::Stroke {
     crate::scene::Stroke {
-        side_weights: None,
+        side_weights: None, stroke_side: None,
         start_marker: crate::stroke::Marker::None,
         end_marker: crate::stroke::Marker::None,
         id: String::new(),
@@ -2124,49 +2099,11 @@ fn apply_typed_binding(
             _ => return Err("Binding property does not exist".into()),
         }
     }
-    if let Some(rest) = field.strip_prefix("effects.") {
-        let mut parts = rest.split('.');
-        let index = parts
-            .next()
-            .and_then(|p| p.parse::<usize>().ok())
-            .ok_or("Binding property does not exist")?;
-        let effect = n
-            .effects
-            .get_mut(index)
-            .ok_or("Binding property does not exist")?;
-        match (parts.next(), parts.next()) {
-            (Some("color"), None) => {
-                effect.color = parse_str(val)?.to_owned();
-                return Ok(());
-            }
-            (Some("glass"), Some("tintColor")) => {
-                let tint = parse_str(val)?.to_owned();
-                let glass = effect
-                    .glass
-                    .as_mut()
-                    .ok_or("Binding property does not exist")?;
-                glass.tint_color = Some(tint.clone());
-                effect.color = tint;
-                return Ok(());
-            }
-            (Some("radius"), None) => {
-                effect.radius = parse_f64(val)?;
-                return Ok(());
-            }
-            (Some("spread"), None) => {
-                effect.spread = parse_f64(val)?;
-                return Ok(());
-            }
-            (Some("x"), None) => {
-                effect.x = parse_f64(val)?;
-                return Ok(());
-            }
-            (Some("y"), None) => {
-                effect.y = parse_f64(val)?;
-                return Ok(());
-            }
-            _ => return Err("Binding property does not exist".into()),
+    if field.starts_with("effects.") {
+        if effect_bindings::apply(field, val, &mut n.effects)? {
+            return Ok(());
         }
+        return Err("Binding property does not exist".into());
     }
     if let Some(rest) = field.strip_prefix("textRuns.") {
         let mut parts = rest.split('.');

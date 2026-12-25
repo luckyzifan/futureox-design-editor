@@ -11,12 +11,15 @@ function fixture() {
   return { document, parent, child, other, page: document.pages[0].id }
 }
 
-test('tree feedback includes inherited locked layers without granting transform handles or changing the document', () => {
-  const { document, parent, child, page } = fixture()
+test('tree feedback keeps a locked-only selection transformable without changing the document', () => {
+  const { document, parent, child, other, page } = fixture()
   parent.locked = true
   const before = JSON.stringify(document)
   expect(canvasLayerFeedback(document, page, [child.id])).toEqual({
-    ids: [child.id], readOnly: true, locked: true, message: '图层已锁定，仅显示选框',
+    ids: [child.id], readOnly: false, locked: true, message: '图层已锁定，仅显示选框',
+  })
+  expect(canvasLayerFeedback(document, page, [child.id, other.id])).toEqual({
+    ids: [child.id, other.id], readOnly: true, locked: true, message: '图层已锁定，仅显示选框',
   })
   expect(JSON.stringify(document)).toBe(before)
 })

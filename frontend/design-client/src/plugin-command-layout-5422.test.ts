@@ -18,7 +18,7 @@ test.each(['figma','sketch'] as const)('official packages command search layout 
   try {
     const context: ShortcutContext = {profile: uiMode === 'figma' ? 'figma-like':'sketch-like',platform:'linux',desktop:true,uiMode}
     const result=commandSearchEntries(editor,context,'en',{plugins}).filter(e=>e.action.kind==='run-plugin')
-    expect(result.map(x=>x.label)).toEqual([uiMode==='figma'?'Run plugin: Pie Chart Sample':'Run plugin: Hello World'])
+    expect(result.map(x=>x.label)).toEqual([uiMode==='figma'?'Run plugin: Pie Chart Sample':'Hello World: Hello World!'])
   } finally { editor.dispose() }
 })
 
@@ -32,7 +32,7 @@ test('native shared package remains available across repeated layout switches', 
     for (const uiMode of ['figma','sketch','figma','sketch'] as const) {
       const context: ShortcutContext = {profile:uiMode === 'figma'?'figma-like':'sketch-like',platform:'linux',desktop:true,uiMode}
       const rows = commandSearchEntries(editor,context,'en',{plugins:[...plugins,...native]}).filter(e=>e.action.kind==='run-plugin')
-      expect(rows.map(x=>x.label)).toEqual([uiMode==='figma'?'Run plugin: Pie Chart Sample':'Run plugin: Hello World','Run plugin: Native shared'])
+      expect(rows.map(x=>x.label)).toEqual([uiMode==='figma'?'Run plugin: Pie Chart Sample':'Hello World: Hello World!','Run plugin: Native shared'])
       expect(rows.every(row=>!row.disabled)).toBe(true)
     }
   } finally {editor.dispose()}

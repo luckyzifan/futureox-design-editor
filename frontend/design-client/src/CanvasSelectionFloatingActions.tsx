@@ -11,6 +11,7 @@ import { formatShortcutCombo, shortcutLabel, shortcutPlatform } from './shortcut
 import { useShortcutProfile, useShortcutProfileMode } from './shortcut-preference'
 import { sketchComponentAction } from './sketch-variants'
 import { parentComponentId } from './component-navigation'
+import { MultiEditVariantsButton } from './MultiEditVariantsButton'
 
 export const CanvasSelectionFloatingActions = memo(function CanvasSelectionFloatingActions({
   editor,
@@ -35,6 +36,13 @@ export const CanvasSelectionFloatingActions = memo(function CanvasSelectionFloat
   const shortcutProfileMode = useShortcutProfileMode()
   const backTarget = uiMode === 'sketch'
     ? parentComponentId(editor.state.doc, node.id, editor.parentMap(editor.state.doc)) : undefined
+  const multiEditButton = uiMode === 'figma' ? (() => {
+    const corner = worldToScreen(displayView, apply(matrix, { x: 0, y: 0 }))
+    const left = Math.max(8, Math.min(corner.x, Math.max(8, size.width - 148)))
+    const top = Math.max(60, Math.min(corner.y, Math.max(60, size.height - 32)))
+    return <MultiEditVariantsButton editor={editor} locale={locale} className="canvas-multi-edit-variants"
+      style={{ position: 'absolute', left: 0, top: 0, transform: `translate3d(${left}px, ${top}px, 0)`, zIndex: 25 }} />
+  })() : null
   const backButton = backTarget ? (() => {
     const corner = worldToScreen(displayView, apply(matrix, { x: 0, y: 0 }))
     const left = Math.max(8, Math.min(corner.x, Math.max(8, size.width - 136)))
@@ -54,7 +62,7 @@ export const CanvasSelectionFloatingActions = memo(function CanvasSelectionFloat
       // (selectionSizePillLayout offsetY 21 + chip padding 5). Clear it with an
       // 8px gap so the link pill never overlaps it (#5192).
       const pillTop = Math.max(60, Math.min(anchor.y + 34, Math.max(60, size.height - 32)))
-      return <>{backButton}<button type="button" className="canvas-text-link-pill" data-testid="canvas-text-link-pill"
+      return <>{backButton}{multiEditButton}<button type="button" className="canvas-text-link-pill" data-testid="canvas-text-link-pill"
         title={safeUrl}
         style={{ position: 'absolute', left: 0, top: 0, transform: `translate3d(${pillLeft}px, ${pillTop}px, 0)`, zIndex: 25 }}
         onPointerDown={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}
@@ -72,16 +80,16 @@ export const CanvasSelectionFloatingActions = memo(function CanvasSelectionFloat
     }
   }
   if (uiMode === 'figma') {
-    if (!node.componentSet) return null
+    if (!node.componentSet) return <>{backButton}{multiEditButton}</>
     const firstVariant = node.children.find(cid => !!editor.state.doc.nodes[cid]?.component)
-    if (!firstVariant) return null
+    if (!firstVariant) return <>{backButton}{multiEditButton}</>
     const corner = worldToScreen(displayView, apply(matrix, { x: node.width / 2, y: node.height }))
     const left = Math.max(8, Math.min(corner.x - 12, Math.max(8, size.width - 32)))
     // Clear the W × H size pill, which extends 26px below the selection edge
     // (selectionSizePillLayout offsetY 21 + chip padding 5). 34px keeps an 8px gap.
     const top = Math.max(60, Math.min(corner.y + 34, Math.max(60, size.height - 32)))
     const label = ({ en: 'Add variant', 'zh-CN': '添加变体' })[locale]
-    return <button type="button" aria-label={label} title={label} className="sketch-add-variant figma-add-variant"
+    return <>{backButton}{multiEditButton}<button type="button" aria-label={label} title={label} className="sketch-add-variant figma-add-variant"
       data-testid="canvas-add-variant-btn" data-figma-add-variant={node.id}
       style={{ left: 0, top: 0, transform: `translate3d(${left}px, ${top}px, 0)` }}
       onPointerDown={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}
@@ -90,7 +98,7 @@ export const CanvasSelectionFloatingActions = memo(function CanvasSelectionFloat
         <circle cx="6.5" cy="6.5" r="5.5" />
         <path d="M3.5 6.5h6M6.5 3.5v6" />
       </svg>
-    </button>
+    </button></>
   }
   if (!node.component && !node.componentSet) return backButton
   const action = sketchComponentAction(editor.state.doc, [node.id], editor.parentMap())

@@ -191,13 +191,17 @@ export class NavigationZoom {
   }
   private shouldSample(now: number) {
     if (!this.hasUnsampledView()) return false
-    const elapsed = now - this.sampledAt
-    if (elapsed >= NAVIGATION_ZOOM_SAMPLE_MS) return true
-    if (elapsed < NAVIGATION_ZOOM_DENSE_QUIET_MS) return false
+    // A genuine reversal publishes as soon as the live target crosses back
+    // past the last sampled camera, even inside the forward coalescing guard.
+    // The crossing proof keeps an outward reversal from showing a deeper
+    // zoom than the last inward sample while the target catches down.
     const reversed =
       this.sampledDirection === 'in' && this.direction === 'out' && this.target.zoom < this.sample.view.zoom ||
       this.sampledDirection === 'out' && this.direction === 'in' && this.target.zoom > this.sample.view.zoom
     if (reversed) return true
+    const elapsed = now - this.sampledAt
+    if (elapsed >= NAVIGATION_ZOOM_SAMPLE_MS) return true
+    if (elapsed < NAVIGATION_ZOOM_DENSE_QUIET_MS) return false
     // An earlier endpoint does not retime camera-dependent moving previews.
     const adaptive = this.options.adaptiveSample ??
       (this.options.adaptiveQuiet === true || this.options.adaptiveQuiet === 'filtered')
@@ -210,7 +214,9 @@ export class NavigationZoom {
   }
   private publish(active: boolean, now: number) {
     this.sampledAt = now
-    this.sampledDirection = active && (this.direction === 'in' || this.direction === 'out') ? this.direction : undefined
+    // Keep the last measured zoom direction through pan-after-zoom-out
+    // samples: a following inward step is still a reversal of that zoom.
+    this.sampledDirection = active ? this.lastZoomDirection : undefined
     if (!active) this.lastZoomDirection = undefined
     return this.sample = { active, view: { ...this.target }, sequence: this.sample.sequence + 1 }
   }

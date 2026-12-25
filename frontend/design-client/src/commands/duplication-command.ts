@@ -38,13 +38,32 @@ export function sketchCopyName(name: string, suffix: string) {
   const next = match ? (Number.isSafeInteger(number) && number > 0 ? number + 1 : 2) : 1
   return (next === 1 ? `${stem}${suffix}` : `${stem}${suffix} ${next}`).slice(0, 200)
 }
-/** Sketch's auto-generated Graphic names advance their number on duplicate
- * ("图形 3" → "图形 4"), while custom names keep the backup suffix (#5163). */
-export function sketchGraphicCopyName(name: string, suffix: string) {
-  const match = /^(图形|Graphic)(?: ([1-9]\d*))?$/.exec(name)
-  if (!match) return sketchCopyName(name, suffix)
-  const number = match[2] ? Number(match[2]) + 1 : 2
-  return Number.isSafeInteger(number) ? `${match[1]} ${number}`.slice(0, 200) : sketchCopyName(name, suffix)
+/** Sketch generated default names (Frame, Group, Rectangle, Oval, Graphic and
+ * their localized forms) increment from sibling numbers in the immediate parent
+ * container (Dublin 2026.1). Custom names keep the backup suffix (#5163). */
+const SKETCH_DEFAULT_NAME_STEMS: ReadonlySet<string> = new Set([
+  '切片', 'Slice', '画板', '画框', 'Artboard', 'Frame', '图形', 'Graphic', '分区', 'Section',
+  '编组', 'Group', '矩形', 'Rectangle', '椭圆', 'Oval', 'Ellipse', '多边形', 'Polygon',
+  '星形', 'Star', '直线', 'Line', '矢量', 'Vector', '文字', 'Text',
+])
+function parseSketchDefaultName(name: string) {
+  const match = /^(.+?)(?: ([1-9]\d*))?$/.exec(name)
+  if (!match || !SKETCH_DEFAULT_NAME_STEMS.has(match[1])) return
+  return { stem: match[1], number: match[2] ? Number(match[2]) : 1 }
+}
+export function sketchDefaultCopyName(name: string, siblingNames: readonly string[] = []) {
+  const parsed = parseSketchDefaultName(name)
+  if (!parsed) return
+  let maximum = parsed.number
+  for (const sibling of siblingNames) {
+    const value = parseSketchDefaultName(sibling)
+    if (value?.stem === parsed.stem) maximum = Math.max(maximum, value.number)
+  }
+  const next = maximum + 1
+  return Number.isSafeInteger(next) ? `${parsed.stem} ${next}`.slice(0, 200) : undefined
+}
+export function sketchGraphicCopyName(name: string, suffix: string, siblingNames: readonly string[] = []) {
+  return sketchDefaultCopyName(name, siblingNames) ?? sketchCopyName(name, suffix)
 }
 /** An ordinary non-container, non-component layer. */
 function isOrdinaryLayer(node: DesignNode | undefined): boolean {
@@ -362,13 +381,19 @@ export function applyDuplication(doc: DesignDocument, plan: DuplicationPlan, beh
     })
   }
   if (plan.figmaDefault) accommodateFigmaDuplicateSections(doc, created, allParents(plan.content.document))
-  if (plan.sketchCopies) created.roots.forEach((id, index) => {
-    const copy = doc.nodes[id], source = doc.nodes[created.sourceRoots[index]]
-    if (!copy || !source || !plan.renameCopies) return
-    copy.name = plan.sketchGraphicRoots?.has(created.sourceRoots[index])
-      ? sketchGraphicCopyName(source.name, plan.copySuffix)
-      : sketchCopyName(source.name, plan.copySuffix)
-  })
+  if (plan.sketchCopies) {
+    const parents = plan.renameCopies ? allParents(doc) : undefined
+    created.roots.forEach((id, index) => {
+      const copy = doc.nodes[id], source = doc.nodes[created.sourceRoots[index]]
+      if (!copy || !source || !plan.renameCopies || !parents) return
+      const parentId = parents.get(id)
+      const siblings = parentId
+        ? (doc.nodes[parentId]?.children ?? doc.pages.find(page => page.id === parentId)?.children ?? [])
+          .map(siblingId => doc.nodes[siblingId]?.name).filter((value): value is string => value !== undefined)
+        : []
+      copy.name = sketchGraphicCopyName(source.name, plan.copySuffix, siblings)
+    })
+  }
   return created
 }
 /** Continue a repeat across root resize/scale/mirror and ancestor Section

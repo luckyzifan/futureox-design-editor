@@ -6,16 +6,18 @@ export type OperationStatus =
   | { key: 'flattenLimit'; limit: number }
   | { key: 'confirmChanged' | 'librarySaved' | 'revisionRestoredWithChanges' | 'revisionRestoredCanvasKept' | 'localCopySavedWithChanges' | 'readChanged' | 'openHandleUnavailable' | 'copyRecovered' | 'closePendingCalculation' | 'closeChanged' | 'fileOperationBusy' | 'saveDuringDrag' | 'diskFileChanged' | 'noDiskVersion' | 'restoreDuringDrag' | 'diskRestored' | 'switchDuringDrag' }
   | { key: 'exportPreviewGenerating' | 'exportFileReady' | 'sketchExportGenerating' | 'sketchExportReadyCompatibility' | 'sketchExportReadyStaticGrid' | 'openBlockedActiveOperation' | 'imageImportBlockedActiveOperation' | 'designImportComplete' | 'finishOrCancelDrag' | 'propertiesCopied' | 'sharedFontStyleNeedsLocalOverride' | 'instanceDetachHint' | 'importInputTooLarge' | 'importInputInvalid' | 'openCanvasBeforeImageImport' | 'figExportGenerating' | 'exportCancelled' | 'exportDiscarded' | 'exportBusy' | 'exportBlocked' | 'exportStaleRefusal' | 'devModeReadOnly' | 'devModeCannotImportImages' | 'eyedropperLockedTarget' | 'eyedropperUnsupportedTarget' | 'saveBlockedObserver' | 'saveBlockedReadonlyFile' | 'detachTabWindowUnavailable' | 'detachTabWindowSaveBlocked' | 'detachTabWindowClosePending' | 'mergeWindowsUnavailable' | 'mergeWindowsBusy' | 'mergeWindowsCancelled' | 'mergeWindowsTabsIncomplete' | 'imageReduceReadOnly' | 'imageReduceNoImages' | 'imageReduceSelectLayers' | 'textPathRequiresContinuousPath' | 'bitmapEditLayerRequired' | 'sketchFitRequiresLayout' }
-  | { key: 'importedGroupsAppended'; count: number }
+  | { key: 'importedGroupsAppended'; count: number; nodeIds?: string[] }
   | { key: 'mergeWindowsMerged'; count: number }
-  | { key: 'layersMovedToPage'; pageName: string; layerName?: string; count: number }
+  | { key: 'layersMovedToPage'; pageName: string; layerName?: string; count: number; pageId?: string; nodeIds?: string[] }
   | { key: 'imageImportFailed' | 'designImportFailed' | 'saveFailedCanvasRetained' | 'kernelStartupFailed' | 'recoveryFailedAutosavePaused' | 'closeFailedDocumentRetained' | 'workspaceSwitchFailedDocumentRetained' | 'operationFailedCanvasRetained' | 'figExportFailed' | 'sketchExportFailed' | 'sketchExportReadyNotices' | 'detachTabWindowOpenFailed' | 'detachTabWindowFailed' | 'mergeWindowsFailed'; error: string }
   | { key: 'toolUnavailable' | 'unknownToolCommand'; commandId: string }
-  | { key: 'emptyClipboard' }
-  | { key: 'codeCopied'; format: 'tailwind' | 'swiftui' | 'compose' }
+  | { key: 'emptyClipboard' | 'noCommentsToExport' }
+  | { key: 'codeCopied'; format: 'tailwind' | 'swiftui' | 'compose' | 'css' }
   | { key: 'sketchLibrarySourceUnavailable' | 'sketchLibraryWorkspaceUnavailable' | 'sketchLibraryImported' | 'sketchLibraryUpdated' }
   | { key: 'sketchLibraryImportFailed' | 'sketchLibraryUninstallFailed'; error?: string }
   | { key: 'sketchPageDeleteConfirmationUnavailable' | 'sketchPageDeleteChanged' | 'sketchPageDependencyChanged' }
+  | { key: 'sketchDataApplied'; inserted: number; populated: number }
+  | { key: 'sketchDataFailed'; error: string }
   | { key: 'sizingSetToFixed'; axis: 'width' | 'height'; layerName: string }
   | { key: 'eyedropperAppliedVariable'; variableName: string }
   | { key: 'eyedropperColorBound'; name: string }
@@ -52,7 +54,8 @@ export function operationStatusText(raw: string, presentation: MessagePresentati
     case 'diskRestored': return 'Reverted to the last saved version on disk'
     case 'switchDuringDrag': return 'Finish dragging or press Esc to cancel before switching documents.'
     case 'emptyClipboard': return 'The clipboard has no layers, images, or text to paste'
-    case 'codeCopied': return `Copied ${status.format === 'tailwind' ? 'Tailwind CSS HTML' : status.format === 'swiftui' ? 'SwiftUI code' : 'Jetpack Compose code'}.`
+    case 'noCommentsToExport': return 'No comments to export'
+    case 'codeCopied': return `Copied ${status.format === 'tailwind' ? 'Tailwind CSS HTML' : status.format === 'swiftui' ? 'SwiftUI code' : status.format === 'css' ? 'CSS code' : 'Jetpack Compose code'}.`
     case 'sketchLibrarySourceUnavailable': return 'The library source file is not available. Relocate the .sketch file first.'
     case 'sketchLibraryWorkspaceUnavailable': return 'Editing a library requires the local desktop workspace.'
     case 'sketchLibraryImported': return 'Library imported'
@@ -130,6 +133,8 @@ export function operationStatusText(raw: string, presentation: MessagePresentati
     case 'textPathRequiresContinuousPath': return 'Text on path requires one continuous path without branches or multiple contours.'
     case 'bitmapEditLayerRequired': return 'Select an editable bitmap layer.'
     case 'sketchFitRequiresLayout': return 'Fit sizing requires text or auto layout.'
+    case 'sketchDataApplied': return status.inserted ? 'Inserted data layer on the canvas.' : `Populated ${status.populated} data layer(s).`
+    case 'sketchDataFailed': return `Sketch Data operation failed: ${status.error}`
     case 'imageReduceReadOnly': return 'Read-only document cannot be modified.'
     case 'imageReduceNoImages': return 'This document has no embedded images to reduce.'
     case 'imageReduceSelectLayers': return 'Select unlocked image layers.'

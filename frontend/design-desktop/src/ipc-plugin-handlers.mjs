@@ -1006,6 +1006,8 @@ export function createDesktopPluginHost({
       openingUiGrants.clear()
       activeUiSessions.clear()
       syncActiveUiSummary()
+      activeUiGrant = null
+      activeUiPluginId = null
       if (pluginUi) pluginUi.close()
       activeStorageGrant = null
       pluginStorage.clear()

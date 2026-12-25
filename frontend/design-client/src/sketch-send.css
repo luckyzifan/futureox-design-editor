@@ -17,6 +17,17 @@
 }
 .sketch-send-notice span { text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
 .sketch-send-notice button { color: var(--workspace-accent); white-space: nowrap; }
+.sketch-send-notice .sketch-send-dismiss {
+  flex: none; width: 18px; height: 18px; min-width: 18px; padding: 0; border: 0;
+  border-radius: 4px; background: transparent; color: var(--workspace-muted);
+  font-size: 14px; line-height: 1;
+}
+.sketch-send-notice .sketch-send-dismiss:hover { background: var(--workspace-hover); color: var(--workspace-text); }
+.sketch-send-countdown {
+  position: absolute; left: 10px; right: 10px; bottom: 1px; height: 2px; overflow: hidden;
+  border-radius: 1px; pointer-events: none;
+}
+.sketch-send-countdown i { display: block; height: 100%; background: var(--workspace-accent); border-radius: inherit; }
 .sketch-send-dialog input, .sketch-send-dialog select {
   display: block; width: 100%; margin: 10px 0; padding: 6px; font: inherit;
 }

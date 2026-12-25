@@ -1440,6 +1440,7 @@ pub(crate) fn sketch_glass(blur: &Value, space: ColorSpace) -> Option<Effect> {
         shadow_knockout: false,
         sketch_shadow_offset: false,
         sketch_backdrop: true,
+        shader: None,
     })
 }
 
@@ -1740,6 +1741,49 @@ pub(super) fn restore_stroke_model(owner: &Value, style: &Value, strokes: &mut [
     true
 }
 
+/// Authored kernel node fields with no native Sketch carrier ride our
+/// namespaced layer userInfo. The report surfaces them so external Sketch
+/// readers know the native layer omits them, while our own import restores
+/// the exact editable field.
+pub(super) fn export_sketch_node_userinfo_fields(
+    node: &Node,
+    user_info: &mut Map<String, Value>,
+    lossy: &mut Vec<String>,
+) {
+    if node.path_offset != 0. {
+        user_info.insert("pathOffset".into(), json!(node.path_offset));
+        if !lossy.iter().any(|note| note == "pathOffset-in-userInfo") {
+            lossy.push("pathOffset-in-userInfo".into());
+        }
+    }
+    if let Some(sticky_scroll) = node.sticky_scroll {
+        user_info.insert("stickyScroll".into(), json!(sticky_scroll));
+        if !lossy.iter().any(|note| note == "stickyScroll-in-userInfo") {
+            lossy.push("stickyScroll-in-userInfo".into());
+        }
+    }
+}
+
+pub(super) fn restore_sketch_node_userinfo_fields(node: &mut Node, user_ns: &Value) {
+    if let Some(offset) = user_ns
+        .get("pathOffset")
+        .and_then(Value::as_f64)
+        .filter(|value| value.is_finite() && value.abs() <= 10000.)
+        && offset != 0.
+        && !matches!(
+            node.kind.as_str(),
+            "text" | "group" | "frame" | "section" | "slice"
+        )
+    {
+        node.path_offset = offset;
+    }
+    if let Some(sticky_scroll) = user_ns.get("stickyScroll").and_then(Value::as_bool)
+        && node.fixed_to_viewport != Some(true)
+    {
+        node.sticky_scroll = Some(sticky_scroll);
+    }
+}
+
 pub(super) fn is_sketch_blur(effect: &Effect) -> bool {
     matches!(
         effect.kind.as_str(),
@@ -1796,6 +1840,7 @@ mod tests {
             shadow_knockout: false,
             sketch_shadow_offset: false,
             sketch_backdrop: true,
+            shader: None,
         });
         let mut doc: Document = serde_json::from_value(json!({
             "schemaVersion": 17,

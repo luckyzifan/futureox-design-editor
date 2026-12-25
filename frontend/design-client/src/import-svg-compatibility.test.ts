@@ -193,6 +193,8 @@ test('native numeric errors reject before returning a document; existing safety/
     expect(() => importSvg(svg(content))).toThrow(/SVG/)
   // Empty/bounded <style> sheets are parsed, but unsafe CSS rules still fail
   // closed and external imports/at-rules are never accepted.
+  expect(imported(svg('<style/><rect width="1" height="1"/>'))).toBeDefined()
+  expect(imported(svg('<style>.shape { fill: #123456 }</style><rect class="shape" width="1" height="1"/>'))).toBeDefined()
   expect(() => importSvg(svg('<style>@import url(https://evil.invalid/x.css);</style><rect width="1" height="1"/>'))).toThrow(/SVG style/)
   expect(() => importSvg(svg('<style>@media (min-width: 1px) { rect { fill: #000000 } }</style><rect width="1" height="1"/>'))).toThrow(/SVG style/)
   expect(() => importSvg('<!DOCTYPE svg [<!ENTITY xxe "boom">]><svg/>')).toThrow(/声明/)

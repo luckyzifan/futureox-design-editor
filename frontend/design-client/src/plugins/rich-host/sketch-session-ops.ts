@@ -3,7 +3,7 @@ import type { DesignDocument } from '../../model'
 import { PluginApiError } from './errors'
 import { PLUGIN_LIMITS } from './limits'
 import type { AutomationOp, Command } from './session-compiler'
-import { shortText } from './value-guards'
+import { finite, shortText } from './value-guards'
 
 type SketchSessionOpContext = {
   sketchCompatibility: boolean
@@ -17,6 +17,7 @@ type SketchSessionOpContext = {
   previewDraftOps: (ops: AutomationOp[]) => void
   currentPageId: () => string
   markCommandsDirty: () => void
+  write: (id: string, key: string, value: unknown) => void
 }
 
 /** Host operations for Sketch live theme and whole-page layer ordering. */
@@ -26,6 +27,23 @@ export function handleSketchSessionOp(op: string, body: Record<string, unknown>,
   if (op === 'sketchTheme') return ctx.getTheme?.() === 'dark' ? 'dark' : 'light'
   ctx.requireDesignWrite()
   const id = shortText(body.id, 'id', 80)
+  if (op === 'setSketchUnrotatedFramePosition') {
+    if (body.axis !== 'x' && body.axis !== 'y') throw new PluginApiError('invalid_value', 'Frame position axis must be x or y')
+    const value = finite(body.value, body.axis, -1e7, 1e7)
+    ctx.syncQueued()
+    const doc = ctx.currentDoc(), node = doc.nodes[id]
+    if (!node) throw new PluginApiError('not_found', 'Layer does not exist')
+    // Resolve generated/variable/ancestor-controlled transforms the old way.
+    if (node.instance || node.instanceOrigin || node.component || node.componentSet ||
+        Object.keys(node.bindings ?? {}).length || !doc.pages.some(page => page.children.includes(id))) return false
+    const [a, b, c, d] = node.transform
+    // For an identity linear part, the unrotated frame origin is exactly the
+    // translation regardless of text width or height. Do not force a layout
+    // read just to assign it; rotated/scaled layers retain the full live path.
+    if (a !== 1 || b !== 0 || c !== 0 || d !== 1) return false
+    ctx.write(id, body.axis, value)
+    return true
+  }
   if (!ctx.currentDoc().pages.some(page => page.id === id)) throw new PluginApiError('not_found', 'Page does not exist')
   if (!Array.isArray(body.ids) || body.ids.length > PLUGIN_LIMITS.batchOps)
     throw new PluginApiError('invalid_value', 'Page layers must be a bounded layer list')

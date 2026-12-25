@@ -77,7 +77,7 @@ test('Sketch keeps +10,+10 for nested frames while first ⌘D on top-level ordin
   const nestedBefore = [...editor.state.doc.nodes[nestedFrame.id].transform]
   editor.duplicate()
   const nestedCopy = editor.state.doc.nodes[editor.state.selection[0]]
-  expect(nestedCopy.name).toBe('画板备份')
+  expect(nestedCopy.name).toBe('画板 2')
   expect(nestedCopy.transform[4] - nestedBefore[4]).toBeCloseTo(10, 8)
   expect(nestedCopy.transform[5] - nestedBefore[5]).toBeCloseTo(10, 8)
   editor.undo()

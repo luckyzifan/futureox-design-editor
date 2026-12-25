@@ -250,9 +250,9 @@ export function sampleEasing(easing: Easing, progress: number, durationMs = 1000
     return cubicEaseCurve(easing.y1, easing.y2, (lo + hi) * 0.5)
   }
   if (easing.kind !== 'spring') return progress
-  const mass = Math.max(0.0001, easing.mass)
-  const stiffness = Math.max(0.01, easing.stiffness)
-  const damping = Math.max(0, easing.damping)
+  const mass = Number.isFinite(easing.mass) ? Math.max(0.0001, easing.mass) : 0.0001
+  const stiffness = Number.isFinite(easing.stiffness) ? Math.max(0.01, easing.stiffness) : 0.01
+  const damping = Number.isFinite(easing.damping) ? Math.max(0, easing.damping) : 0
   const velocity = Number.isFinite(easing.velocity) ? easing.velocity : 0
   const seconds = durationMs / 1000
   if (!(Number.isFinite(seconds) && seconds > 0)) return 1
@@ -449,6 +449,7 @@ function clonePaintValue(paint: PaintValue): PaintValue {
 function cloneStrokeValue(stroke: StrokeValue): StrokeValue {
   const out = { ...stroke, paint: clonePaintValue(stroke.paint) }
   if (stroke.sideWeights) out.sideWeights = [...stroke.sideWeights] as typeof stroke.sideWeights
+  if (stroke.strokeSide) out.strokeSide = stroke.strokeSide
   if (stroke.widthProfile) out.widthProfile = stroke.widthProfile.map((point) => ({ ...point }))
   return out
 }

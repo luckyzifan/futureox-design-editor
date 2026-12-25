@@ -1,4 +1,4 @@
-import { MAX_BLUR_STOPS, type BlurStop, type Effect, type GradientBlur, type SketchBlurRamp } from './model'
+import { MAX_BLUR_STOPS, type BlurStop, type DesignNode, type Effect, type GradientBlur, type SketchBlurRamp } from './model'
 
 export function radToDeg(radians: number): number {
   const degrees = (radians * 180) / Math.PI
@@ -14,11 +14,29 @@ export function isMotionZoomBlur(kind: Effect['kind']): kind is 'motion-blur' | 
   return kind === 'motion-blur' || kind === 'zoom-blur'
 }
 
+export type SketchEffectNode = Pick<DesignNode, 'kind'> & Partial<Pick<DesignNode,
+  'booleanOperation' | 'instance' | 'instanceOrigin' | 'graphic'>>
+
+const SKETCH_BLUR_EFFECTS = new Set<Effect['kind']>([
+  'blur', 'gaussian-blur', 'motion-blur', 'zoom-blur', 'background-blur', 'glass',
+])
+
+/** Official Sketch effect availability for a concrete layer:
+ * - Background Blur and Glass need a painted surface, not a plain Group.
+ * - Component instances cannot take Blur or Glass effects. */
+export function sketchEffectAllowedOnNode(kind: Effect['kind'], node?: SketchEffectNode): boolean {
+  if (!node) return true
+  const plainGroup = node.kind === 'group' && !node.booleanOperation && !node.instance && !node.instanceOrigin && !node.graphic
+  if (plainGroup && (kind === 'background-blur' || kind === 'glass')) return false
+  if ((node.instance || node.instanceOrigin) && SKETCH_BLUR_EFFECTS.has(kind)) return false
+  return true
+}
+
 /** Sketch 2026.4.2 supports stacked blur layers (layer, motion/zoom, background
- * and glass). Multiple blurs ride the modern `style.blurs[]` array; only the
- * per-layer effect count cap remains. */
-export function canAddSketchEffect(_kind: Effect['kind'], effects: readonly Effect[]): boolean {
-  return effects.length < 16
+ * and glass) where the selected layer allows them. Multiple blurs ride the
+ * modern `style.blurs[]` array; only the per-layer effect count cap remains. */
+export function canAddSketchEffect(kind: Effect['kind'], effects: readonly Effect[], node?: SketchEffectNode): boolean {
+  return effects.length < 16 && sketchEffectAllowedOnNode(kind, node)
 }
 
 export function setMotionZoomMode(effect: Effect, mode: 'motion-blur' | 'zoom-blur') {

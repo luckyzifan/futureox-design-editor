@@ -92,10 +92,11 @@ test('hydrateDocumentValue restores defaults on kernel node maps and patches wit
   expect(hydrated.nodes.b.fills[0]).toMatchObject({ opacity: 1, visible: true, fit: 'cover', blend: 'normal' })
   expect(hydrated.nodes.b.fills[0].stops).toEqual([{ offset: 0, color: '#fff' }, { offset: 1, color: '#f5b8dc' }])
   expect(hydrated.extra).toEqual({ keep: true })
-  const patches: Record<string, unknown> = { p: { sizing: { width: 'hug', height: 'hug' }, constraints: {} } }
+  const patches: Record<string, unknown> = { p: { sizing: { width: 'hug', height: 'hug' }, constraints: {}, strokes: [{ width: 2, paint: { kind: 'solid', color: '#112233' } }] } }
   hydrateNodePatches(patches)
   expect((patches.p as any).sizing).toMatchObject({ minWidth: 0.01, maxWidth: 1e7, columnSpan: 1, rowSpan: 1 })
   expect((patches.p as any).constraints).toEqual({ horizontal: 'start', vertical: 'start' })
+  expect((patches.p as any).strokes[0]).toMatchObject({ align: 'center', cap: 'round', join: 'round', dash: '', visible: true, paint: { opacity: 1, visible: true, fit: 'cover', blend: 'normal' } })
 })
 
 test('override sizing stays exact and partial while safe override facets hydrate defaults', () => {

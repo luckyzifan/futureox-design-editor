@@ -72,7 +72,8 @@ export function sketchMaskScene(doc: DesignDocument): DesignDocument {
       // and their silhouette stay in their original parent space.
       const paint = nodes[op.paint]
       nodes[op.id] = {...node('group', 0, 0, paint.width, paint.height), id:op.id,
-        transform:paint.transform, sketchFade:paint.sketchFade, children:op.children}
+        transform:paint.transform, sketchFade:paint.sketchFade, children:op.children,
+        opacity:paint.opacity}
       nodes[op.paint] = {...paint, transform:identity(), sketchFade:undefined, opacity:1}
       const siblings = op.children[1]
       if (siblings) nodes[siblings] = {...nodes[siblings], transform:inverse(paint.transform)}
@@ -120,8 +121,7 @@ export function sketchMaskScene(doc: DesignDocument): DesignDocument {
       nodes[op.id] = {...nodes[op.id], mask:false, maskType:undefined, maskChain:undefined}
     } else {
       const alpha = nodes[op.id]
-      nodes[op.id] = {...alpha, visible: alpha.visible || !!alpha.sketchFade?.enabled, maskChain:undefined,
-        opacity:alpha.sketchFade?.enabled ? 1 : alpha.opacity}
+      nodes[op.id] = {...alpha, visible: alpha.visible || !!alpha.sketchFade?.enabled, maskChain:undefined}
     }
   }
   return {...doc, nodes, pages}

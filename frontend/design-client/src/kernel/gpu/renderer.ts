@@ -22,6 +22,7 @@ import { MAX_GRADIENT_STOPS } from '../../model'
 import { EMBEDDED_RASTER_URI_PREFIX } from '../../embedded-raster'
 import { FastPathWork } from '../../../../design-desktop/src/render-pass-work.mjs'
 import { shadowEffectOffset } from '../../shadow-offset'
+import { castsGlassShadowSilhouette, glassShadowMode, hasBlendedOuterShadow } from './glass-shadow'
 import { GRADIENT_PAINT_OVER_MODE, gradientFieldMaximumStop, gradientFusionWorthwhile } from './gradient-paint-over'
 import { gradientPhaseFieldLayout } from './gradient-phase-field'
 
@@ -4059,21 +4060,6 @@ export class GpuRenderer {
     this.release(source)
     return next
   }
-  private hasBlendedOuterShadow(n: GpuNode): boolean {
-    if (n.mask) return false
-    if (n.separateOuterShadows) return true
-    let sawBlended = false, sawAny = false
-    for (const fx of n.effects) {
-      if (!fx.visible) continue
-      if (fx.kind === 'shadow') {
-        sawAny = true
-        if ((fx.blend ?? 'normal') !== 'normal') sawBlended = true
-      } else if (sawAny && (fx.kind === 'blur' || fx.kind === 'gaussian-blur' || fx.kind === 'motion-blur' || fx.kind === 'zoom-blur')) {
-        return false
-      }
-    }
-    return sawBlended
-  }
   private configureNoiseUniforms(u: Float32Array, fx: Effect) {
     const np = fx.noise
     if (!np) return
@@ -4100,7 +4086,7 @@ export class GpuRenderer {
     // An externally blurred root must resample its backdrop, but its isolated
     // child groups need not repaint hundreds of paths. Cache raw child sources
     // before parent opacity/blend/clip, preserving those live dependencies.
-    const cacheable = !this.scene.skipInteractionCacheFill && !this.hasBlendedOuterShadow(n) && !n.previewDynamic && !this.nativeChanging.has(id) && this.scene.interactionRetained && this.optimized && this.driver.managed &&
+    const cacheable = !this.scene.skipInteractionCacheFill && !hasBlendedOuterShadow(n) && !n.previewDynamic && !this.nativeChanging.has(id) && this.scene.interactionRetained && this.optimized && this.driver.managed &&
       !this.scene.coherentSamples && !this.interactionCapturing && !sceneIndex(this.scene).roots.has(id) &&
       (n.children.length > 1 || n.fills.some(paint=>paint.kind==='image') ||
         n.effects.some(effect=>effect.visible) || n.rect.w*n.rect.h>=262144&&n.fills.length>0) &&
@@ -4167,10 +4153,10 @@ export class GpuRenderer {
     return Math.abs(offset.x) <= 1048576 && Math.abs(offset.y) <= 1048576 &&
       this.boundedShadowLeaf(n, fx)
   }
-  private shadow(source: Surface, blurredAlpha: Surface, n: GpuNode, fx: Effect, composite = false, boundedCorners = false, second?:{effect:Effect;alpha:Surface}, outputRect = n.rect) {
-    return this.run(composite ? 50 : 6, outputRect, second ? [source,blurredAlpha,second.alpha] : [source,blurredAlpha], (u) => {
+  private shadow(source: Surface, blurredAlpha: Surface, n: GpuNode, fx: Effect, composite = false, boundedCorners = false, second?:{effect:Effect;alpha:Surface}, outputRect = n.rect, geometryMask?: Surface) {
+    return this.run(composite ? 50 : 6, outputRect, second ? [source,blurredAlpha,second.alpha] : geometryMask ? [source,blurredAlpha,geometryMask] : [source,blurredAlpha], (u) => {
       if (boundedCorners) u[40] = 1
-      if (fx.shadowKnockout) u[41] = 1 / (n.shadowPaintAlpha ?? 1)
+      if (geometryMask) u[42] = 1; else if (fx.shadowKnockout) u[41] = 1 / (n.shadowPaintAlpha ?? 1)
       if (second) {
         const e=second.effect
         u[40]=2
@@ -5523,14 +5509,15 @@ export class GpuRenderer {
       }
       // Fills and strokes have consumed leaf coverage. Foreground effects
       // read the color planes and (for a backdrop) the replacement footprint.
-      // Do not pin four no-longer-needed masks throughout their scratch passes.
-      this.retireLeafMasks(n, undefined, clip,
-        [...targets, ...layers, ...(coverage.value || [])])
+      // Glass shadows still need the authored shape silhouette for casting.
+      const glassShadow = n.effects.some((e) => e.visible && e.kind === 'shadow' && castsGlassShadowSilhouette(n))
+      if (!glassShadow) this.retireLeafMasks(n, undefined, clip, [...targets, ...layers, ...(coverage.value || [])])
       const underShadows: { planes: Surface[]; blend: string }[] = []
       if (n.effects.some((e) => e.visible)) {
-        layers = await this.applySampleEffects(n, layers, coverage, resolvedFirstBlur, underShadows)
+        layers = await this.applySampleEffects(n, layers, coverage, resolvedFirstBlur, underShadows, masks)
         this.orderedEffectLayers++
       }
+      if (glassShadow) this.retireLeafMasks(n, undefined, clip, [...targets, ...layers, ...(coverage.value || [])])
       targets = await this.cropPainterTargets(targets, n.postCompositeBox)
       for (let k = underShadows.length - 1; k >= 0; k--) {
         const item = underShadows[k]
@@ -6685,6 +6672,7 @@ export class GpuRenderer {
     coverage: { value?: Surface[]; owned?: boolean },
     resolvedFirstBlur?: Surface,
     underShadows?: { planes: Surface[]; blend: string }[],
+    effectMasks?: Surface[],
   ): Promise<Surface[]> {
     let pendingSurfaceAdmission: Surface | Promise<Surface>
     const sc = scale(n.matrix)
@@ -6734,7 +6722,7 @@ export class GpuRenderer {
     // A blur, colour control, noise or texture starts a new chain. Glass and
     // background blur do not, matching the native painter.
     let shadowBasis: Surface[] | undefined
-    const separateOuterShadows = !!underShadows && this.hasBlendedOuterShadow(n)
+    const separateOuterShadows = !!underShadows && hasBlendedOuterShadow(n)
     const sharesShadowBasis = separateOuterShadows || n.effects.filter(e => e.visible && (e.kind === 'shadow' || e.kind === 'inner-shadow')).length >= 2
     const releaseShadowBasis = () => {
       const held = shadowBasis
@@ -6808,8 +6796,10 @@ export class GpuRenderer {
         if (sharesShadowBasis && !shadowBasis && planes.length) shadowBasis = planes.map(plane => this.retain(plane))
         const basisPlanes = shadowBasis?.length ? shadowBasis : planes
         const inner = fx.kind === 'inner-shadow'
-        const cast = fx.shadowKnockout ? n.shadowPaintAlpha : undefined
+        const glassShadow = glassShadowMode(n, fx, !!effectMasks?.length)
+        const cast = !glassShadow && fx.shadowKnockout ? n.shadowPaintAlpha : undefined
         const pointwise =
+          !glassShadow &&
           cast === undefined &&
           fx.radius === 0 &&
           fx.spread === 0 &&
@@ -6823,7 +6813,10 @@ export class GpuRenderer {
         if (!pointwise || resolvedFirstBlur || spreadMesh || sourceField || !Number.isFinite(sc)) {
           const scalarAlpha = !!(this.optimized && this.driver.managed && this.driver.scalarAlphaFilter &&
             this.scene.integratedBlur && !this.displayFilterActive(fx.radius * sc) && fx.spread === 0)
-          const resolved = resolvedFirstBlur || this.run(scalarAlpha ? 49 : 23, n.rect, basisPlanes, undefined, 15, undefined, scalarAlpha)
+          if (glassShadow && resolvedFirstBlur) this.release(resolvedFirstBlur)
+          const resolved = glassShadow
+            ? this.run(23, n.rect, effectMasks ?? [], undefined, 15)
+            : resolvedFirstBlur || this.run(scalarAlpha ? 49 : 23, n.rect, basisPlanes, undefined, 15, undefined, scalarAlpha)
           resolvedFirstBlur = undefined
           const silhouette = cast === undefined ? resolved
             : this.run(63, n.rect, [resolved], u => { u[41] = 1 / cast })
@@ -6857,7 +6850,7 @@ export class GpuRenderer {
             // that alpha lives on the retained silhouette, not the composite.
             const separateShape = inner && shape.texture !== plane.texture
             const fxBlend = fx.blend ?? 'normal'
-            if (!fx.shadowKnockout && !separateOuterShadows && fxBlend === 'normal' && !separateShape && this.optimized && this.driver.managed && !this.driver.displayMath && this.driver.exactShadowOver &&
+            if (!glassShadow && !fx.shadowKnockout && !separateOuterShadows && fxBlend === 'normal' && !separateShape && this.optimized && this.driver.managed && !this.driver.displayMath && this.driver.exactShadowOver &&
                 exactBlendLattice([n.rect, plane.rect, alphaSource.rect])) {
               if (this.surfaceNeedsAdmission(n.rect)) await this.reclaimForSurface(n.rect)
               this.checkFrameCurrent()
@@ -6866,7 +6859,7 @@ export class GpuRenderer {
               const shadowCopies = separateOuterShadows ? 1 : 2
               if (this.surfaceNeedsAdmission(n.rect, shadowCopies)) await this.reclaimForSurface(n.rect, shadowCopies)
               this.checkFrameCurrent()
-              const shadow = this.shadow(separateShape || fx.shadowKnockout ? shape : plane, alphaSource, n, fx)
+              const shadow = this.shadow(separateShape || fx.shadowKnockout || glassShadow?.geometric ? shape : plane, alphaSource, n, fx, false, false, undefined, n.rect, glassShadow?.geometric ? effectMasks?.[index] : undefined)
               if (inner) {
                 if (this.surfaceNeedsAdmission(plane.rect)) await this.reclaimForSurface(plane.rect)
                 this.checkFrameCurrent()
@@ -7762,7 +7755,7 @@ export class GpuRenderer {
       preAnalyticRaw = await this.analyticBackdrop(backdrop, n.analyticRegion.backdrop, [n.id, n.matrix, n.size, background])
     }
     try {
-      if (!fill && (n.fills.length || n.clip || background)) fill = ((pendingSurfaceAdmission = this.fillMask(n), pendingSurfaceAdmission instanceof Promise ? await pendingSurfaceAdmission : pendingSurfaceAdmission))
+      if (!fill && (n.fills.length || n.clip || background || castsGlassShadowSilhouette(n))) fill = ((pendingSurfaceAdmission = this.fillMask(n), pendingSurfaceAdmission instanceof Promise ? await pendingSurfaceAdmission : pendingSurfaceAdmission))
     } catch (error) {
       if (preAnalyticRaw) this.release(preAnalyticRaw)
       throw error
@@ -7892,11 +7885,11 @@ export class GpuRenderer {
       const surfaceTints = [...inheritedTints, ...ownTints]
       if (surfaceTints.length) layer = this.applyTintList(layer, surfaceTints)
     }
-    if (n.analyticRegion && !skipEffects && !this.hasBlendedOuterShadow(n) && !n.effects.some(e => e.visible && (e.blend ?? 'normal') !== 'normal'))
+    if (n.analyticRegion && !skipEffects && !hasBlendedOuterShadow(n) && !n.effects.some(e => e.visible && (e.blend ?? 'normal') !== 'normal'))
       return this.applyAnalyticEffects(n, layer)
     const sc = scale(n.matrix)
     let shadowBasis: Surface | undefined
-    const separateOuterShadows = !!underShadows && this.hasBlendedOuterShadow(n)
+    const separateOuterShadows = !!underShadows && hasBlendedOuterShadow(n)
     const sharesShadowBasis = separateOuterShadows || n.effects.filter(e => e.visible && (e.kind === 'shadow' || e.kind === 'inner-shadow')).length >= 2
     const releaseShadowBasis = () => {
       const held = shadowBasis
@@ -7948,25 +7941,27 @@ export class GpuRenderer {
         if (sharesShadowBasis && !shadowBasis) shadowBasis = this.retain(layer)
         const silhouette = shadowBasis ?? layer
         const inner = fx.kind === 'inner-shadow'
-        const cast = fx.shadowKnockout ? n.shadowPaintAlpha : undefined
+        const glassShadow = glassShadowMode(n, fx, !!fill)
+        const cast = !glassShadow && fx.shadowKnockout ? n.shadowPaintAlpha : undefined
         const shape = cast === undefined ? silhouette
           : this.run(63, n.rect, [silhouette], u => { u[41] = 1 / cast })
+        const alphaBase = glassShadow ? fill ?? shape : shape
         const spreadMesh = this.scene.shadowSpreadPaths?.[spreadPathKey(n.id, fx)]
         const uniformAlpha = n.uniformInnerShadow === true
         if (uniformAlpha && (!inner || spreadMesh || cast !== undefined || this.scene.integratedBlur ||
             this.scene.colorManagement || this.scene.softwareRaster || this.driver.displayMath || this.driver.hdr))
           throw Error('Invalid uniform inner-shadow support')
-        let alpha = shape
+        let alpha = alphaBase
         if (!uniformAlpha && spreadMesh)
           alpha = await this.spreadAlphaSurface(spreadMesh, n.rect)
         else if (!uniformAlpha && Math.abs(fx.spread * sc) >= 0.5 && !this.sourceShadowField(n,fx)) {
-          if (this.surfaceNeedsAdmission(shape.rect, 2)) await this.reclaimForSurface(shape.rect, 2)
+          if (this.surfaceNeedsAdmission(alphaBase.rect, 2)) await this.reclaimForSurface(alphaBase.rect, 2)
           this.checkFrameCurrent()
           alpha = this.morphology(
-            shape,
+            alphaBase,
             Math.round(Math.abs(fx.spread * sc)),
             inner ? fx.spread < 0 : fx.spread > 0,
-            inner && shape === layer && cast === undefined && !n.children.length && !n.strokes.length && !n.clip &&
+            inner && alphaBase === layer && cast === undefined && !n.children.length && !n.strokes.length && !n.clip &&
               !n.mask && !n.passthrough && !n.tint && !n.tints?.length && !inheritedTints.length && n.fills.length === 1 &&
               n.fills[0].kind === 'solid' && n.fills[0].visible && n.fills[0].blend === 'normal' &&
               n.effects.filter(effect => effect.visible).length === 1,
@@ -7996,20 +7991,20 @@ export class GpuRenderer {
           : await this.blur(alpha, fx.radius * sc / 2, false, true, false, true, false, true, useShrunkShadow ? blurOutput : undefined)
         const fxBlend = fx.blend ?? 'normal'
         const fused = this.optimized && this.driver.exactShadowOver && this.driver.managed && !this.driver.displayMath && !this.scene.colorManagement &&
-          !fx.shadowKnockout && !separateOuterShadows && fxBlend === 'normal' && (!inner || silhouette === layer) &&
+          !glassShadow && !fx.shadowKnockout && !separateOuterShadows && fxBlend === 'normal' && (!inner || silhouette === layer) &&
           exactBlendLattice([effectiveOut, layer.rect, blur.rect]) &&
           (!inner || (containsRect(layer.rect, effectiveOut) && (useShrunkShadow || containsRect(effectiveOut, layer.rect)))) &&
           this.boundedShadowLeaf(n, fx)
         const shadowCopies = fused || separateOuterShadows ? 1 : 2
         if (this.surfaceNeedsAdmission(effectiveOut, shadowCopies)) await this.reclaimForSurface(effectiveOut, shadowCopies)
         this.checkFrameCurrent()
-        const shadow = this.shadow(inner || fx.shadowKnockout ? silhouette : layer, blur, n, fx, fused, fused, undefined, effectiveOut)
+        const shadow = this.shadow(inner || fx.shadowKnockout || glassShadow?.geometric ? silhouette : layer, blur, n, fx, fused, fused, undefined, effectiveOut, glassShadow?.geometric ? fill : undefined)
         if (inner) {
           if (!fused && this.surfaceNeedsAdmission(effectiveOut)) await this.reclaimForSurface(effectiveOut)
           this.checkFrameCurrent()
           const next = fused ? shadow : this.compose(shadow, layer, fxBlend, 1, undefined, effectiveOut)
           const retiring: Surface[] = fused ? [layer] : [layer, shadow]
-          if (alpha !== shadowBasis) retiring.push(alpha)
+          if (alpha !== shadowBasis && alpha !== fill) retiring.push(alpha)
           if (shape !== silhouette && shape !== alpha) retiring.push(shape)
           if (blur !== alpha && blur !== shadowBasis) retiring.push(blur)
           this.release(...retiring)
@@ -8017,7 +8012,7 @@ export class GpuRenderer {
         } else if (separateOuterShadows) {
           underShadows!.push({ surface: shadow, blend: fxBlend })
           const retiring: Surface[] = []
-          if (alpha !== shadowBasis && alpha !== layer) retiring.push(alpha)
+          if (alpha !== shadowBasis && alpha !== layer && alpha !== fill) retiring.push(alpha)
           if (shape !== silhouette && shape !== alpha) retiring.push(shape)
           if (blur !== alpha && blur !== shadowBasis && blur !== layer) retiring.push(blur)
           this.release(...retiring)
@@ -8026,7 +8021,7 @@ export class GpuRenderer {
           this.checkFrameCurrent()
           const next = fused ? shadow : this.compose(layer, shadow, 'normal', 1, undefined, effectiveOut)
           const retiring: Surface[] = fused ? [layer] : [layer, shadow]
-          if (alpha !== shadowBasis) retiring.push(alpha)
+          if (alpha !== shadowBasis && alpha !== fill) retiring.push(alpha)
           if (shape !== silhouette && shape !== alpha) retiring.push(shape)
           if (blur !== alpha && blur !== shadowBasis) retiring.push(blur)
           this.release(...retiring)

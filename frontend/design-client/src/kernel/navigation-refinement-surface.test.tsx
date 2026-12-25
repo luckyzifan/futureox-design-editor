@@ -6,7 +6,7 @@ import { blank, effect, node, type DesignDocument } from '../model'
 import { readFile } from 'node:fs/promises'
 import { URL as FileURL } from 'node:url'
 
-const state = vi.hoisted(() => ({ active: true, sequence: 1, real: false, panAfterZoomOut: false, sampleView: undefined as any, pending: [] as any[], clients: [] as any[], composites: [] as any[] }))
+const state = vi.hoisted(() => ({ active: true, sequence: 1, real: false, zoomin: false, zoomout: false, panAfterZoomOut: false, sampleView: undefined as any, pending: [] as any[], clients: [] as any[], composites: [] as any[] }))
 vi.mock('./client', () => ({
   renderExecutionPolicy: { desktopDisplay: true, desktopFullMath: true, cpuOnly: false, hdrCompositing: false, imageMips: false, imageAtlas: false },
   currentTileSchedulePolicy: () => ({}),
@@ -48,6 +48,7 @@ vi.mock('./tile-plan-aligned', async original => {
 } })
 vi.mock('./use-navigation-zoom', () => ({ useNavigationZoom: (view: any, _identity: string, enabled: boolean) => ({
   active: enabled && state.active, suspended: false, panEnabled: true, panAfterZoomOut: state.panAfterZoomOut,
+  zoomingIn: state.zoomin, zoomingOut: state.zoomout,
   sample: enabled && state.active ? { sequence: state.sequence, view: state.sampleView || view } : undefined,
 }) }))
 vi.mock('./use-raster-density', () => ({ useRasterDensity: (density: number) => density }))
@@ -57,7 +58,7 @@ vi.mock('./ResidentCompositeSurface', () => ({ ResidentCompositeSurface: (props:
 vi.mock('./TileCompositeSurface', () => ({ TileCompositeSurface: () => null }))
 
 beforeEach(() => {
-  state.active = true; state.sequence = 1; state.real = false; state.panAfterZoomOut = false; state.sampleView = undefined; state.pending = []; state.clients = []; state.composites = []
+  state.active = true; state.sequence = 1; state.real = false; state.zoomin = false; state.zoomout = false; state.panAfterZoomOut = false; state.sampleView = undefined; state.pending = []; state.clients = []; state.composites = []
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true); vi.stubGlobal('WebGL2RenderingContext', function () {})
   Object.defineProperty(navigator, 'gpu', { configurable: true, value: {} })
   vi.stubEnv('VITE_DESIGN_NATIVE_NAVIGATION', '0'); vi.stubEnv('VITE_DESIGN_SHARP_ZOOM', '0'); vi.stubEnv('VITE_DESIGN_GESTURE_DENSITY_HEADROOM', '0')
@@ -166,6 +167,28 @@ test('a long pan after the zoom sample yields the native tile that left the view
     expect(state.clients[0].cancelTileFill.mock.calls.slice(cancels)).toEqual([[undefined, 1, true], [8]])
     await f.render({ view: { x: -4020, y: 100, zoom: 0.5 } })
     expect(state.clients[0].cancelTileFill.mock.calls.slice(cancels)).toEqual([[undefined, 1, true], [8]])
+  } finally { await act(async () => f.root.unmount()) }
+})
+
+test('an inward refinement turn is cancelled when the wheel reverses outward', async () => {
+  state.zoomin = true
+  const f = await fixture()
+  try {
+    const client = state.clients[0]
+    await f.complete(0)
+    await vi.waitFor(() => expect(state.pending.some(job => job.options.tileViewport?.length === 1)).toBe(true))
+    const tileJob = state.pending.find(job => job.options.tileViewport?.length === 1)
+    expect(tileJob.options.tileViewport[0].zoom).toBe(64)
+    const before = client.cancelTileFill.mock.calls.length
+    const outward = { x: 0, y: 0, zoom: 20 }
+    state.zoomin = false
+    state.zoomout = true
+    state.sequence++
+    state.sampleView = outward
+    await f.render({ view: outward })
+    // The stale inward focal tile density is cancelled; resident pixels stay.
+    expect(client.cancelTileFill.mock.calls.slice(before)).toContainEqual([64])
+    expect(client.cancelTileFill.mock.calls.slice(before)).toContainEqual([undefined, 40, true])
   } finally { await act(async () => f.root.unmount()) }
 })
 

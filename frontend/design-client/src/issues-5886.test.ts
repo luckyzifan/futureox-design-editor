@@ -1,7 +1,11 @@
 import { expect, test } from 'vitest'
+import { defaultColorSettings } from './color'
 import { assembleFigPrototype } from './fig-prototype'
 import { blank, node } from './model'
 import { readPrototypeDevicePreset } from './prototype-presentation'
+import { createSketchSwatch } from './sketch-swatch'
+import { formatSketchBackdropCss, setSketchOverlay, sketchBackdrop, sketchBackdropSwatchWire, sketchOverlay, writeSketchBackdrop } from './sketch-overlay'
+import { sketchNavigationIndex, sketchPrimaryInteraction } from './sketch-prototype-actions'
 
 test('#5886 canvas device preset recurses through sections and groups into child frames', () => {
   const doc = blank('Device section')
@@ -50,4 +54,40 @@ test.each(['SWAP_WITH', 'SWAP_SCREEN', 'REPLACE'] as const)('#5886 %s navigation
     actions: [{ kind: 'swap-with', target: target.id, transitionStyle: 'dissolve', durationMs: 250 }],
   }])
   expect(imported.schemaFloor).toBeGreaterThanOrEqual(38)
+})
+
+test('#5886 Sketch overlay backdrop preserves Display P3 channels and CSS opacity instead of quantizing to sRGB hex', () => {
+  const doc = blank('P3 backdrop')
+  doc.schemaVersion = 39
+  doc.colorManagement = { ...defaultColorSettings(), documentSpace: 'display-p3', compositingSpace: 'display-p3' }
+  const frame = node('frame', 0, 0, 160, 100)
+  doc.nodes[frame.id] = frame
+  doc.pages[0].children = [frame.id]
+  setSketchOverlay(doc, frame.id, 0)
+  writeSketchBackdrop(doc, frame, { color: 'color(display-p3 1 0.123456789 0.5)', opacity: 0.6, enabled: true })
+  const raw = sketchOverlay(doc, frame)?.backdrop?.fill?.color
+  expect(raw).toMatchObject({ red: 1, green: 0.123456789, blue: 0.5, alpha: 0.6 })
+  const tint = sketchBackdrop(sketchOverlay(doc, frame)?.backdrop, doc)
+  expect(tint.color).toBe('color(display-p3 1 0.123456789 0.5)')
+  expect(formatSketchBackdropCss(tint.color, tint.opacity)).toBe('color(display-p3 1 0.123456789 0.5 / 0.6)')
+  writeSketchBackdrop(doc, frame, { opacity: 0.25 })
+  const kept = sketchOverlay(doc, frame)?.backdrop?.fill?.color
+  expect(kept).toMatchObject({ red: 1, green: 0.123456789, blue: 0.5, alpha: 0.25 })
+  const swatchId = createSketchSwatch(doc, 'P3 Brand', 'color(display-p3 0.25 0.5 1)')
+  writeSketchBackdrop(doc, frame, { swatchID: sketchBackdropSwatchWire(doc, swatchId), enabled: true })
+  expect(sketchBackdrop(sketchOverlay(doc, frame)?.backdrop, doc).color).toBe('color(display-p3 0.25 0.5 1)')
+  expect(sketchOverlay(doc, frame)?.backdrop?.fill?.color).toMatchObject({ red: 0.25, green: 0.5, blue: 1 })
+})
+
+test('#5886 Sketch navigation recognizes imported swap-with, swap-overlay and close-overlay actions', () => {
+  expect(sketchNavigationIndex({ trigger: 'click', actions: [{ kind: 'swap-with', target: 'b' }] })).toBe(0)
+  expect(sketchNavigationIndex({ trigger: 'click', actions: [{ kind: 'swap-overlay', target: 'b' }] })).toBe(0)
+  expect(sketchNavigationIndex({ trigger: 'click', actions: [{ kind: 'close-overlay' }] })).toBe(0)
+  const events = [
+    { trigger: 'click' as const, actions: [{ kind: 'scroll-to' as const, target: 'b' }] },
+    { trigger: 'click' as const, actions: [{ kind: 'swap-overlay' as const, target: 'b' }] },
+  ]
+  expect(sketchPrimaryInteraction(events, 'a')?.actions[0]).toEqual({ kind: 'swap-overlay', target: 'b' })
+  expect(sketchPrimaryInteraction([{ trigger: 'click', actions: [{ kind: 'close-overlay' }] }], 'a')?.actions[0])
+    .toEqual({ kind: 'close-overlay' })
 })

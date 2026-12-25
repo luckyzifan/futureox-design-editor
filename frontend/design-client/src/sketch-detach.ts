@@ -44,7 +44,8 @@ function clearSymbol(doc: DesignDocument, layer: DesignNode) {
  * placement needs its own receipts, particularly for resizing and scale. */
 function copyLayout(doc: DesignDocument, before: DesignDocument, layer: DesignNode, source: DesignNode, instance: boolean) {
   const keys = ['sketchFixedUnpinnedAxes','sketchStack','sketchLegacyConstraints','sketchModernLayout','sketchModernLayoutModeled',
-    'sketchLayerFlags','sketchContainerCorners','sketchSourceRoundedFill','sketchSourceRoundedFillImplicit','sketchSmartLayout']
+    'sketchLayerFlags','sketchContainerCorners','sketchSourceRoundedFill','sketchSourceRoundedFillImplicit',
+    'sketchInferredGroupLayout','sketchSmartLayout']
   if (instance) keys.push('instanceOf','sketchResponsiveSymbolInstance')
   for (const key of keys) {
     const value = readSketchNodeBinding(before,source,key)
@@ -113,6 +114,8 @@ function detachPlacement(doc: DesignDocument, before: DesignDocument, id: string
   if (!root.instance || !owner) return
   detach(doc,id,before)
   clearSymbol(doc,root)
+  const master = before.nodes[owner.componentId]
+  if (master) copyLayout(doc,before,root,master,false)
   // Restore just the first surviving instance on each branch. The kernel
   // regenerates its descendants, with paths relative to their new owner.
   const reveal = (child: string, retained?: DesignNode) => {

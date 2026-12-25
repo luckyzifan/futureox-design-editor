@@ -6,6 +6,15 @@ import type { ResidentAcknowledgement } from './resident-presentation'
 /** The worker reserves this optional browser bitmap in the display ledger. */
 export const NAVIGATION_BACKING_BYTES = 1024 * 1024
 export const MAX_NAVIGATION_GAPS = 64
+/** Bounded CSS-pixel padding per side for an immutable native pan backing.
+ * The widest entry keeps a common ~120 px gesture on one accepted backing;
+ * smaller entries remain fallbacks for tile coverage, texture limits or the
+ * display budget. Every margin is a multiple of 8 CSS px for pixel alignment. */
+export const NATIVE_PAN_BACKING_MARGINS = [
+  [160, 48], [144, 48], [112, 48], [80, 32], [48, 24],
+] as const
+export const NATIVE_PAN_BACKING_MARGIN_X = NATIVE_PAN_BACKING_MARGINS[0][0]
+export const NATIVE_PAN_BACKING_MARGIN_Y = NATIVE_PAN_BACKING_MARGINS[0][1]
 export type ScreenRect = { x: number; y: number; width: number; height: number }
 export type CameraWindow = { view: CanvasCamera; width: number; height: number }
 

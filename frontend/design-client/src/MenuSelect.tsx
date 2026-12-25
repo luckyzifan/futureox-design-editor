@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type MouseEventHandler } from 'react'
+import { Fragment, useEffect, useRef, useState, type KeyboardEvent, type MouseEventHandler } from 'react'
 import { ChevronDown } from 'lucide-react'
 import { AnchoredMenu } from './anchored-menu'
 import { modalOwnsKeyboard, releaseFocusToCanvas } from './modal-keyboard'
@@ -7,6 +7,9 @@ export type MenuSelectOption<T extends string = string> = {
   value: T
   label: string
   disabled?: boolean
+  group?: string
+  italic?: boolean
+  overridden?: boolean
 }
 
 /**
@@ -177,24 +180,31 @@ export function MenuSelect<T extends string>({
         }
       }}
     >
-      <span className="menu-select-value">{selected?.label ?? ''}</span>
+      <span className="menu-select-value" data-overridden={selected?.overridden ? 'true' : undefined}
+        style={selected?.italic ? { fontStyle: 'italic' } : undefined}>{selected?.label ?? ''}</span>
       <ChevronDown size={12} aria-hidden="true" className="menu-select-chevron" />
     </button>
     {open && anchor && <AnchoredMenu anchor={anchor} className="menu-select-menu" prefer="below" avoidTrigger
       role="listbox" label={label} onKeyDown={onMenuKeyDown} onMouseOver={onMenuMouseOver} onMouseOut={onMenuMouseOut}>
-      {options.map((option, index) => <button
-        key={option.value}
-        type="button"
-        role="option"
-        data-option-index={index}
-        data-value={option.value}
-        aria-selected={option.value === value}
-        disabled={option.disabled}
-        tabIndex={index === active ? 0 : -1}
-        className={index === active ? 'is-active' : undefined}
-        onMouseEnter={() => { if (!option.disabled) setActive(index) }}
-        onClick={() => choose(option)}
-      >{option.label}</button>)}
+      {options.map((option, index) => <Fragment key={option.value}>
+        {option.group && option.group !== options[index - 1]?.group && (
+          <div className="menu-select-group" role="presentation">{option.group}</div>
+        )}
+        <button
+          type="button"
+          role="option"
+          data-option-index={index}
+          data-value={option.value}
+          data-overridden={option.overridden ? 'true' : undefined}
+          aria-selected={option.value === value}
+          disabled={option.disabled}
+          tabIndex={index === active ? 0 : -1}
+          className={index === active ? 'is-active' : undefined}
+          style={option.italic ? { fontStyle: 'italic' } : undefined}
+          onMouseEnter={() => { if (!option.disabled) setActive(index) }}
+          onClick={() => choose(option)}
+        >{option.label}</button>
+      </Fragment>)}
     </AnchoredMenu>}
   </>
 }

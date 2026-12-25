@@ -14,8 +14,20 @@ use crate::{
     path::{Command, Contour, Path, SmoothCoverageBias},
     scene::{CornerStyle, Document, Node, Stroke},
 };
+use serde::{Deserialize, Serialize};
 
 pub const INDIVIDUAL_STROKE_SCHEMA: u32 = 38;
+
+/// Explicit single-side intent retained while individual stroke weights are
+/// temporarily all zero (for example when the main stroke width is 0).
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum StrokeSide {
+    Top,
+    Right,
+    Bottom,
+    Left,
+}
 
 pub fn supports_node_kind(kind: &str) -> bool {
     matches!(kind, "rectangle" | "frame" | "section")
@@ -26,8 +38,20 @@ pub fn supports_node(node: &Node) -> bool {
 }
 
 pub fn validate_node(node: &Node, schema_version: u32) -> Result<(), String> {
-    if schema_version < INDIVIDUAL_STROKE_SCHEMA && node.strokes.iter().any(|s| s.side_weights.is_some()) {
+    if schema_version < INDIVIDUAL_STROKE_SCHEMA
+        && node
+            .strokes
+            .iter()
+            .any(|s| s.side_weights.is_some() || s.stroke_side.is_some())
+    {
         return Err("Individual stroke weights require document schema 38".into());
+    }
+    if node
+        .strokes
+        .iter()
+        .any(|s| s.stroke_side.is_some() && s.side_weights.is_none() && node.stroke_weights.is_none())
+    {
+        return Err("Individual stroke side requires individual stroke weights".into());
     }
     let Some(weights) = node.stroke_weights.as_deref() else {
         return Ok(());
@@ -52,7 +76,7 @@ pub fn validate_node(node: &Node, schema_version: u32) -> Result<(), String> {
 
 pub fn requires_schema38(doc: &Document) -> bool {
     let has_binding = |key: &str| key.starts_with("strokeWeights.");
-    let has_sides = |stroke: &Stroke| stroke.side_weights.is_some();
+    let has_sides = |stroke: &Stroke| stroke.side_weights.is_some() || stroke.stroke_side.is_some();
     doc.design_system.as_ref().is_some_and(|system| {
         system.styles.values().any(|style| style.strokes.iter().any(has_sides))
     }) || doc.animations.iter().flat_map(|clip| &clip.tracks)
@@ -64,7 +88,9 @@ pub fn requires_schema38(doc: &Document) -> bool {
                 instance.overrides.values().any(|ov| {
                     ov.contains_key("strokeWeights")
                         || ov.get("strokes").and_then(|v| v.as_array())
-                            .is_some_and(|items| items.iter().any(|s| s.get("sideWeights").is_some()))
+                            .is_some_and(|items| items.iter().any(|s| {
+                                s.get("sideWeights").is_some() || s.get("strokeSide").is_some()
+                            }))
                         || ov
                             .get("bindings")
                             .and_then(|b| b.as_object())

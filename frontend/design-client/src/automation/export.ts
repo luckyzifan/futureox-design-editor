@@ -71,6 +71,15 @@ const number = (value: number) => {
   return String(Math.round(value * 1e6) / 1e6)
 }
 const px = (value: number) => `${number(value)}px`
+/** True only when every subpath in SVG path data ends with a close command.
+ * Checking just the trailing character misses mixed open/closed subpaths and
+ * would double/clip an open stroke against a closed silhouette. */
+function svgPathIsFullyClosed(d: string): boolean {
+  const trimmed = d.trim()
+  if (!trimmed) return false
+  const subpaths = trimmed.split(/(?=[Mm])/).map(part => part.trim()).filter(Boolean)
+  return subpaths.length > 0 && subpaths.every(part => /[Zz]$/.test(part))
+}
 function gradientBlurCssRadius(effect: Effect): number {
   const gradient = effect.gradientBlur
   if (!gradient) return Math.max(0, effect.radius)
@@ -1113,6 +1122,8 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
         return value >= 1e7 ? 0 : value
       })
       declPair(`border-radius:${radii.map(px).join(' ')}`, `border-radius:${radii.map((radius, index) => lengthToken(`radii.${index}`, radius, 'px')).join(' ')}`)
+      const cornerShape = radii.some(radius => radius > 0) ? cssCornerShape(n) : undefined
+      if (cornerShape) declPair(`corner-shape:${cornerShape}`, `corner-shape:${cornerShape}`)
     }
     if (n.repeat) warn('REPEAT_TRANSFORMS_NOT_EXPORTED', 'Semantic HTML includes only the editable source, not its derived repeat appearances. Use native FD/JSON to preserve the repeat, or PNG/SVG/PDF for visual output.', n.id)
     const strokes = n.strokes.filter(s => s.visible && s.paint.visible)
@@ -1151,7 +1162,7 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
           // Inside/outside strokes need a closed silhouette to clip or mask.
           // Open paths and Lines have no closed fill outline, so widening them
           // would double the visible stroke without any clipping.
-          const closedOutline = !!strokeD && /[Zz]\s*$/.test(strokeD.trim())
+          const closedOutline = !!strokeD && svgPathIsFullyClosed(strokeD)
           const canClip = !!silhouette && n.kind !== 'line' && closedOutline
           const inside = item.align === 'inside' && canClip
           const outside = item.align === 'outside' && canClip
@@ -1504,6 +1515,15 @@ function* inspectorDeclarationParts(line: string): Iterable<string> {
   yield line.slice(start)
 }
 
+const cssCornerShapes = { rounded: 'round', angled: 'bevel', 'inside-square': 'notch', 'inside-arc': 'scoop' } as const
+
+function cssCornerShape(node: DesignNode): string | undefined {
+  const shapes = (node.cornerStyles ?? [node.cornerStyle]).map(style => style ? cssCornerShapes[style] : 'round')
+  if (!shapes.some(shape => shape !== 'round')) return undefined
+  const values = shapes.every(shape => shape === shapes[0]) ? [shapes[0]] : shapes
+  return values.join(' ')
+}
+
 /** Return the local Inspector's CSS declaration map for one layer. It shares
  * the handoff CSS values but does not traverse the selected layer's children. */
 export function nodeInspectorCss(document: DesignDocument, pageId: string, nodeId: string): Record<string, string> {
@@ -1554,8 +1574,8 @@ export function sketchCssAttributes(
         continue
       }
       const skipPattern = options?.includeLayoutDimensions
-        ? /^(position|outline|border-radius|z-index):/
-        : /^(width|height|position|overflow|outline|border-radius|z-index):/
+        ? /^(position|outline|border-radius|corner-shape|z-index):/
+        : /^(width|height|position|overflow|outline|border-radius|corner-shape|z-index):/
       if (skipPattern.test(declaration) ||
           declaration === 'opacity:1') continue
       lines.push(declaration.replace(/^([a-z-]+):/, '$1: ') + ';')
@@ -1663,17 +1683,14 @@ export function sketchCssAttributes(
       })
       if (clampedRadii.some(v=>v>0)) {
         const radii = clampedRadii.every(n=>n===clampedRadii[0]) ? [clampedRadii[0]] : clampedRadii
-        const cornerShapes = { rounded: 'round', angled: 'bevel', 'inside-square': 'notch', 'inside-arc': 'scoop' } as const
         // The document stores physical corners clockwise from the top left.
-        const shapes = (node.cornerStyles ?? [node.cornerStyle]).map(style => style ? cornerShapes[style] : 'round')
+        const shapes = (node.cornerStyles ?? [node.cornerStyle]).map(style => style ? cssCornerShapes[style] : 'round')
         const smooth = node.smoothing && shapes.includes('round')
           ? ` /* Smooth: ${number(Math.round(node.smoothing * 10_000) / 100)}% */`
           : ''
         lines.push(`border-radius: ${radii.map(px).join(' ')};${smooth}`)
-        if (shapes.some(shape => shape !== 'round')) {
-          const values = shapes.every(shape => shape === shapes[0]) ? [shapes[0]] : shapes
-          lines.push(`corner-shape: ${values.join(' ')};`)
-        }
+        const cornerShape = cssCornerShape(node)
+        if (cornerShape) lines.push(`corner-shape: ${cornerShape};`)
       }
     }
     // Comments may include user-chosen names. Never allow a closing comment

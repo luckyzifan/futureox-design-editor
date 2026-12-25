@@ -123,8 +123,7 @@ export class WebGlDriver implements Driver {
     this.parallelShaderCompile = !!gl.getExtension('KHR_parallel_shader_compile')
     this.canvas.addEventListener('webglcontextlost', (e) => {
       e.preventDefault()
-      this.lost = true
-      this.curveWords = this.vertexWords = undefined
+      this.noteLost()
     })
     const shader = (type: number, source: string) => {
       const s = gl.createShader(type)!
@@ -148,6 +147,10 @@ export class WebGlDriver implements Driver {
         gl.deleteShader(vs)
         gl.deleteShader(fs)
         gl.deleteProgram(p)
+        if (this.contextLost() || gl.getError() === gl.CONTEXT_LOST_WEBGL) {
+          this.noteLost()
+          throw new Error('WebGL 上下文已丢失')
+        }
         if (vsErr || fsErr) throw new Error(`GLSL 编译失败：${vsErr || fsErr}`)
         throw new Error(linkErr || 'WebGL 链接失败')
       }
@@ -204,6 +207,15 @@ export class WebGlDriver implements Driver {
     // host bit only re-enables it around the final canvas present in `finish`.
     gl.disable(gl.DITHER)
   }
+  private noteLost() {
+    this.lost = true
+    this.curveWords = this.vertexWords = undefined
+  }
+  /** Context loss can complete asynchronously after the command that failed. */
+  private contextLost() {
+    if (!this.lost && typeof this.gl?.isContextLost === 'function' && this.gl.isContextLost()) this.noteLost()
+    return this.lost
+  }
   async prepareScene(scene: GpuScene) {
     this.encodedP3 = scene.colorManagement?.compositingSpace === 'display-p3'
     this.softwareRaster = !!scene.softwareRaster && !this.managed
@@ -247,7 +259,7 @@ export class WebGlDriver implements Driver {
   begin(vertices: Float32Array, curves = new Float32Array(0)) {
     this.lastSolid = undefined
     this.releaseMsaa()
-    if (this.disposed || this.lost) throw new Error('WebGL 上下文已丢失')
+    if (this.disposed || this.contextLost()) throw new Error('WebGL 上下文已丢失')
     const gl = this.gl
     this.drawCalls = 0
     this.triangles = 0
@@ -317,8 +329,13 @@ export class WebGlDriver implements Driver {
     const framebuffer = gl.createFramebuffer()!
     gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer)
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, resource, 0)
-    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE)
+    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+      if (this.contextLost() || gl.getError() === gl.CONTEXT_LOST_WEBGL) {
+        this.noteLost()
+        throw new Error('WebGL 上下文已丢失')
+      }
       throw new Error('WebGL 离屏缓冲创建失败')
+    }
     const t = {
       width,
       height,
@@ -554,6 +571,10 @@ export class WebGlDriver implements Driver {
       u[16] = 31
       u[36] = path.area.first
       u[38] = sampleIndex === undefined ? 0 : sampleIndex + 1
+      // Mirrors the GPU area fragment's region origin and bounds. The full
+      // mask target is the path rect, so the fragment coordinate is already
+      // path-local and the bounds reject unsampled helper invocations.
+      u.set([0, 0, path.rect.w, path.rect.h], 40)
       this.pass(target, u, [])
       this.triangles++
       return
@@ -794,12 +815,14 @@ export class WebGlDriver implements Driver {
     const floating=source.bytes===count*4
     const values=floating?new Float32Array(count):new Uint8Array(count)
     gl.readPixels(0,0,source.width,source.height,gl.RGBA,floating?gl.FLOAT:gl.UNSIGNED_BYTE,values)
-    const error=gl.getError();if(error!==gl.NO_ERROR)throw Error(`读取精确效果表面失败 0x${error.toString(16)}`)
+    const error=gl.getError()
+    if(this.contextLost()||error===gl.CONTEXT_LOST_WEBGL){this.noteLost();throw Error('WebGL 上下文已丢失')}
+    if(error!==gl.NO_ERROR)throw Error(`读取精确效果表面失败 0x${error.toString(16)}`)
     return values instanceof Float32Array?values:rgba8Unit(values)
   }
   async checkpoint() {
     this.gl.finish()
-    if (this.lost) throw new Error('GPU 设备已丢失')
+    if (this.contextLost()) throw new Error('GPU 设备已丢失')
   }
   async finish(
     source: Texture,
@@ -870,6 +893,10 @@ export class WebGlDriver implements Driver {
     }
     gl.flush()
     const error = gl.getError()
+    if (this.contextLost() || error === gl.CONTEXT_LOST_WEBGL) {
+      this.noteLost()
+      throw new Error('WebGL 上下文已丢失')
+    }
     if (error !== gl.NO_ERROR) throw new Error(`WebGL 渲染错误 0x${error.toString(16)}`)
     if (bytePreview && linear) {
       straightRgba = linearToStraightRgba8(linear)

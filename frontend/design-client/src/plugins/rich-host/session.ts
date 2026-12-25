@@ -11,9 +11,7 @@ import { createSketchDateFormat } from './sketch-date-format'
 import { createSnapshotParentFinder } from './document-tree'
 import { figmaPluginCompatExtensions, figmaComponentPropertyReferencesView } from './figma-plugin-compat'
 import { createPluginLayoutTracker } from './plugin-draft-layout'
-import { sketchTextFragments } from './sketch-text-fragments'
-import { readSketchLegacyTextStyles } from './sketch-legacy-text-styles'
-import { parseSketchSharedStyleWrite, readSketchBoundStyle, readSketchSharedStyles, sketchSharedStyleExtension } from './sketch-shared-styles'
+import { sketchSharedStyleExtension } from './sketch-shared-styles'
 import { readSketchSwatches, sketchSwatchWrite } from './sketch-swatches'
 import { buildPluginPromptRequest, type PluginPromptRequest, type PluginPromptResult, type PluginPromptJob, type PluginSystemFontFace, type PluginSystemFonts, type PluginFontJob, type PluginExportJob, type PluginUiState, type PluginCodegenSection, type PluginCodegenOutput, type PluginCodegenTarget, type PluginPaletteFileOutcome } from './session-jobs'
 export type { PluginPromptFormField, PluginPromptRequest, PluginPromptResult, PluginPromptJob, PluginSystemFontFace, PluginSystemFonts, PluginFontJob, PluginExportJob, PluginUiState, PluginCodegenSection, PluginCodegenOutput, PluginCodegenTarget, PluginPaletteFileOpenRequest, PluginPaletteFileSaveRequest, PluginPaletteFileRequest, PluginPaletteFileOpenResult, PluginPaletteFileSaveResult, PluginPaletteFileResult, PluginPaletteFileOutcome } from './session-jobs'
@@ -31,12 +29,13 @@ import { AutomationError } from '../../automation/types'
 import { emptySystem, effectiveVariableModesForNode, setEffectiveNodeVariableMode, setPageVariableMode, variableValue as resolveVariableValue } from '../../design-system'
 import { allParents, apply, bounds, boxPoints, inverse, multiply, translate, unionBounds, worldMatrix } from '../../geometry'
 import { fitBounds } from '../../canvas-camera'
+import { activeTextEditSession } from '../../active-text-edit'
 import { readSketchNodeBinding, sketchOrdinaryGroupBinding } from '../../sketch-node-bindings'
 import { sketchGroupFitPatches, sketchOrdinaryGroupExtension } from './sketch-ordinary-group'
 import { prepareSelectionScaleBake, SelectionScaleError } from '../../selection-scale'
 import type { CommittedEditReceipt, Editor } from '../../engine'
-import { hasSchema38Features, hasSchema43Features, TEXT_BASELINE_OFFSET_SCHEMA } from '../../schema-features'
-import { kernelLayout } from '../../kernel/picking'
+import { hasSchema38Features, hasSchema43Features, hasSchema44Features, SHADER_CODE_LAYER_SCHEMA, TEXT_BASELINE_OFFSET_SCHEMA } from '../../schema-features'
+import { activateDocumentFonts, kernelLayout, kernelTextLayout } from '../../kernel/picking'
 import { defaultTextStyle, stroke, uid, type Constraints, type DesignDocument, type DesignNode, type Effect, type Kind, type LayoutGrid, type Matrix, type Paint, type Stroke, type TextStyle } from '../../model'
 import { applyLineHeightStyle, clampSize, figmaLineHeight, letterSpacingOf, lineHeightOf, parseFigmaTextCase, solveConstrainedAxis, toFigmaGridTracks, toFigmaStrokeCap, toFigmaTextCase, type StrokeStylePrefs } from './figma-session-values'
 
@@ -96,6 +95,7 @@ import { handleSketchSessionOp } from './sketch-session-ops'
 import { pluginStyleName } from './plugin-style-name'
 import { handleSketchFillHostOp } from './sketch-fills'
 import { handleSketchPathHostOp } from './sketch-path-compat'
+import { handleSketchTextExportHostOp } from './sketch-text-export-ops'
 import { handleSketchNativeGeometryHostOp, sketchNativeGeometryExtension } from './sketch-native-geometry'
 import { readNodeSummaryBatch } from './node-summary-batch'
 import { runSketchCreateSymbolFromLayers, sketchSymbolCreateExtension } from './sketch-symbol-creator'
@@ -365,7 +365,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       })
       if (staged.schemaVersion < 38 && hasSchema38Features(staged))
         staged = { ...staged, schemaVersion: 38 as const }
-      if (staged.schemaVersion < TEXT_BASELINE_OFFSET_SCHEMA && hasSchema43Features(staged)) staged = { ...staged, schemaVersion: TEXT_BASELINE_OFFSET_SCHEMA }
+      if (staged.schemaVersion < TEXT_BASELINE_OFFSET_SCHEMA && hasSchema43Features(staged)) staged = { ...staged, schemaVersion: TEXT_BASELINE_OFFSET_SCHEMA }; if (staged.schemaVersion < SHADER_CODE_LAYER_SCHEMA && hasSchema44Features(staged)) staged = { ...staged, schemaVersion: SHADER_CODE_LAYER_SCHEMA }
       const resolved = kernelLayout(staged, laidOutDraft ?? draft.base)
       laidOutDraft = resolved
       // Keep the draft object identity stable: view snapshots such as
@@ -389,7 +389,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       findParentInDoc.invalidate(current.document)
       try {
         const applied = api.pluginDraftApply(current, chunk)
-        const appliedDocument = applied.document.schemaVersion < TEXT_BASELINE_OFFSET_SCHEMA && hasSchema43Features(applied.document) ? { ...applied.document, schemaVersion: TEXT_BASELINE_OFFSET_SCHEMA } : applied.document
+        let appliedDocument = applied.document.schemaVersion < TEXT_BASELINE_OFFSET_SCHEMA && hasSchema43Features(applied.document) ? { ...applied.document, schemaVersion: TEXT_BASELINE_OFFSET_SCHEMA } : applied.document; if (appliedDocument.schemaVersion < SHADER_CODE_LAYER_SCHEMA && hasSchema44Features(appliedDocument)) appliedDocument = { ...appliedDocument, schemaVersion: SHADER_CODE_LAYER_SCHEMA }
         draftLayout.markOperations(chunk, applied.results, current.document, appliedDocument)
         current = { base: state.base, document: appliedDocument, pageId: applied.pageId, selection: applied.selection, dirty: true, newInstanceOverrides: state.newInstanceOverrides }
         findParentInDoc.invalidate(current.document)
@@ -1505,11 +1505,11 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       if (textHost.handled) return textHost.value
       if (op === 'log') {
         const message = String(body.message ?? '').slice(0, PLUGIN_LIMITS.logChars)
-        if (logs.length < PLUGIN_LIMITS.logLines) logs.push(message)
+        if (logs.length < PLUGIN_LIMITS.logLines) { logs.push(message); options.hooks?.onLog?.(message) }
         return null
       }
       if (op === 'logClear') {
-        logs.length = 0
+        logs.length = 0; options.hooks?.onLogClear?.()
         return null
       }
       if (op === 'timerSchedule') {
@@ -1891,6 +1891,29 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         let doc = stagedView(false).document
         if (draftLayout.needsInstanceLayout(doc, ids)) { resolveDraftLayout(); doc = draft!.document }
         return { nodes: readNodeSummaryBatch(doc, ids, PLUGIN_LIMITS.nodeReadBatch) }
+      }
+      if (op === 'pluginDropTarget') {
+        const x = body.x, y = body.y
+        if (typeof x !== 'number' || typeof y !== 'number' || !Number.isFinite(x) || !Number.isFinite(y))
+          throw new PluginApiError('invalid_value', 'Drop coordinates must be finite')
+        const doc = currentDoc(), page = currentPageId()
+        const fallback = { id: page, x, y }
+        const id = editor.hit({ x, y }, true)
+        if (!id) return fallback
+        const target = doc.nodes[id]
+        if (!target || !['frame', 'group', 'section'].includes(target.kind) || target.componentSet) return fallback
+        const parents = allParents(doc)
+        let at: string | undefined = id
+        while (at && doc.nodes[at]) {
+          const ancestor = doc.nodes[at]
+          if (ancestor.locked || ancestor.visible === false || ancestor.instance || ancestor.instanceOrigin) return fallback
+          at = parents.get(at)
+        }
+        if (at !== page) return fallback
+        try {
+          const local = apply(inverse(worldMatrix(doc, id)), { x, y })
+          return Number.isFinite(local.x) && Number.isFinite(local.y) ? { id, x: local.x, y: local.y } : fallback
+        } catch { return fallback }
       }
       if (op === 'readNode') {
         const id = shortText(body.id, 'id', 80)
@@ -2314,31 +2337,15 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       const sketchFill = handleSketchFillHostOp(op, body, { sketchCompatibility: options.sketchCompatibility === true, stagedDocument: () => stagedView().document, requireDesignWrite, write: (id, key, value) => write(id, key, value) })
       if (sketchFill.handled) return sketchFill.value
       if (op === 'setSketchStyleValue') return handleSketchStyleValueHostOp(body, { sketchCompatibility: options.sketchCompatibility === true, write: (id, key, value) => write(id, key, value) })
-      if (op === 'setSketchStyleFontFamily') return handleSketchStyleFontFamilyHostOp(body, { sketchCompatibility: options.sketchCompatibility === true, stagedDocument: () => stagedView().document, requireDesignWrite, write: (id, key, value) => write(id, key, value) })
-      if (op === 'sketchTheme' || op === 'setSketchPageLayers') return handleSketchSessionOp(op, body, {
-        sketchCompatibility: options.sketchCompatibility === true, getTheme: options.getTheme, requireDesignWrite, currentDoc, stagedDocument: () => stagedView().document, syncQueued, compile, commands, previewDraftOps, currentPageId, markCommandsDirty })
+      if (op === 'setSketchStyleFontFamily') return handleSketchStyleFontFamilyHostOp(body, { sketchCompatibility: options.sketchCompatibility === true, stagedDocument: () => stagedView(false).document, requireDesignWrite, write: (id, key, value) => write(id, key, value) })
+      if (op === 'sketchTheme' || op === 'setSketchPageLayers' || op === 'setSketchUnrotatedFramePosition') return handleSketchSessionOp(op, body, {
+        sketchCompatibility: options.sketchCompatibility === true, getTheme: options.getTheme, requireDesignWrite, currentDoc, stagedDocument: () => stagedView().document, syncQueued, compile, commands, previewDraftOps, currentPageId, markCommandsDirty, write })
       const sketchOverride = handleSketchOverrideHostOp(op, body, {
         sketchCompatibility: options.sketchCompatibility === true, stagedView, requireDesignWrite,
         queueSourceOverride: params => { ensureRoom(); const command: Command = { type: 'sketchSourceOverride', params }; previewDraftOps(compile([...commands, command], currentPageId())); commands.push(command); markCommandsDirty() },
         queueInstanceOverride: params => { ensureRoom(); const command: Command = { type: 'sketchInstanceOverride', params }; previewDraftOps(compile([...commands, command], currentPageId())); commands.push(command); markCommandsDirty() },
       })
       if (sketchOverride.handled) return sketchOverride.value
-      if (op === 'readSketchTextSharedStyle' || op === 'readSketchSharedStyle' || op === 'readSketchLegacyTextStyles' || op === 'readSketchSharedStyles') {
-        if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
-        const doc = stagedView().document
-        if (op === 'readSketchSharedStyles') return readSketchSharedStyles(doc)
-        if (op === 'readSketchLegacyTextStyles') return readSketchLegacyTextStyles(doc)
-        return readSketchBoundStyle(doc, shortText(body.id, 'id', 80))
-      }
-      if (op === 'writeSketchSharedStyleId') {
-        if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
-        requireDesignWrite()
-        const doc = stagedView(false).document
-        const target = parseSketchSharedStyleWrite(doc, body.id, body.styleId)
-        if ((doc.nodes[target.id]?.styleRefs?.[target.field] ?? null) !== target.styleId)
-          batch([{ method: 'plugin.sketch.sharedStyle', params: { id: target.id, styleId: target.styleId } }])
-        return null
-      }
       if (op === 'readSketchSwatches' || op === 'updateSketchSwatch') {
         if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
         const doc = stagedView(false).document
@@ -2354,6 +2361,17 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         markCommandsDirty()
         return null
       }
+      const sketchTextExport = handleSketchTextExportHostOp(op, body, {
+        sketchCompatibility: options.sketchCompatibility === true,
+        editor,
+        stagedDocument: (includeWorking = true) => stagedView(includeWorking).document,
+        requireDesignWrite,
+        shortText,
+        batch,
+        write: (id, key, value) => write(id, key, value),
+        findNodesLimit: hostLimits.findNodes,
+      })
+      if (sketchTextExport.handled) return sketchTextExport.value
       const sketchTextBaseline = handleSketchTextBaselineHostOp(op, body, { sketchCompatibility: options.sketchCompatibility === true, stagedDocument: () => stagedView().document, requireDesignWrite, ensureRoom, queueTextResult })
       if (sketchTextBaseline.handled) return sketchTextBaseline.value
       const sketchModelArchive = handleSketchModelArchiveHostOp(op, body, { sketchCompatibility: options.sketchCompatibility === true, stagedDocument: () => stagedView().document })
@@ -2368,11 +2386,6 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         batch,
       })
       if (sketchNativeGeometry.handled) return sketchNativeGeometry.value
-      if (op === 'readSketchTextFragments') {
-        if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
-        const id = shortText(body.id, 'id', 80)
-        return sketchTextFragments(stagedView().document, id)
-      }
       if (op === 'readSketchTextSpacing' || op === 'writeSketchTextSpacing') {
         if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
         const id = shortText(body.id, 'id', 80)
@@ -2391,30 +2404,6 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         markCommandsDirty()
         workingPreview.set(id, workingFromNode(id, preview.document.nodes[id]))
         return null
-      }
-      if (op === 'readSketchExportableLayers') {
-        if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
-        const id = shortText(body.id, 'id', 80)
-        const doc = stagedView().document
-        const page = doc.pages.find(p => p.id === id)
-        if (!page) return []
-        const checkBudget = (count: number) => {
-          if (count > hostLimits.findNodes) throw new PluginApiError('plugin_limit', 'Sketch exportable layer search exceeds the plugin node limit')
-        }
-        checkBudget(page.children.length)
-        const stack = [...page.children].reverse()
-        const ids: string[] = []
-        let discovered = stack.length
-        while (stack.length) {
-          const key = stack.pop()!
-          if (!Object.hasOwn(doc.nodes, key)) continue
-          const layer = doc.nodes[key]
-          if (layer.kind === 'slice' || layer.exportSettings?.length) ids.push(key)
-          discovered += layer.children.length
-          checkBudget(discovered)
-          for (let i = layer.children.length - 1; i >= 0; i--) stack.push(layer.children[i])
-        }
-        return ids
       }
       if (op === 'fitSketchGroup') {
         if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')

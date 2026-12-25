@@ -118,9 +118,29 @@ export function exportReviewsToCsv(
   editedMap: Readonly<Record<string, number>> = {},
 ): string {
   const pageNames = new Map(doc.pages.map(p => [p.id, p.name]))
+  const parents = new Map<string, string>()
+  for (const node of Object.values(doc.nodes)) {
+    for (const child of node.children) parents.set(child, node.id)
+  }
+  const location = (review: LocalReview) => {
+    let section = ''
+    let frame = ''
+    if (review.nodeId && doc.nodes[review.nodeId]) {
+      for (let at: string | undefined = review.nodeId; at; at = parents.get(at)) {
+        const node = doc.nodes[at]
+        if (!node) break
+        if (!frame && node.kind === 'frame') frame = node.name
+        if (!section && node.kind === 'section') section = node.name
+        if (frame && section) break
+      }
+    }
+    return { section, frame }
+  }
   const header = [
     'Thread ID',
     'Page',
+    'Section',
+    'Frame',
     'Type',
     'Status',
     'X',
@@ -135,6 +155,7 @@ export function exportReviewsToCsv(
   const lines: string[] = [header]
   for (const review of reviews) {
     const pageName = pageNames.get(review.pageId) || review.pageId
+    const { section, frame } = location(review)
     const kindLabel = review.kind === 'annotation' ? 'Annotation' : 'Comment'
     const statusLabel = review.resolved ? 'Resolved' : 'Open'
     const x = Math.round(review.position.x * 100) / 100
@@ -144,6 +165,8 @@ export function exportReviewsToCsv(
       const row = [
         review.id,
         pageName,
+        section,
+        frame,
         kindLabel,
         statusLabel,
         String(x),

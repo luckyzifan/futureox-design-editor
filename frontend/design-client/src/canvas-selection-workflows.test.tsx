@@ -12,7 +12,7 @@ import { applyInterfaceLayout } from './interface-layout'
 import { interfacePreference } from './interface-preference'
 import { scene } from './geometry'
 import { registerPendingEdit } from './pending-edits'
-import { KEYBOARD_MARQUEE_FILL, KEYBOARD_SELECTION_PINK, MARQUEE_FILL } from './selection-blue'
+import { KEYBOARD_MARQUEE_FILL, KEYBOARD_SELECTION_PINK, MARQUEE_FILL, SKETCH_SELECTION } from './selection-blue'
 
 vi.mock('./kernel/Surface', async () => {
   const { useLayoutEffect } = await import('react')
@@ -888,6 +888,38 @@ test('Figma Frame tool hover exposes both adjacent controls outside the drawing 
   expect(editor.canUndo).toBe(false)
   await act(async () => applyInterfaceLayout('sketch'))
   expect(host().querySelector('[data-frame-adjacent]')).toBeNull()
+})
+
+test('Sketch Graphic tool wraps enclosed existing layers on drag', async () => {
+  const existing = node('rectangle', 120, 120, 50, 40), outside = node('rectangle', 300, 300, 20, 20)
+  await render([existing, outside])
+  await act(async () => editor.set({ tool: 'graphic' }))
+  await act(async () => pointer('pointerdown', 100, 100))
+  await act(async () => pointer('pointermove', 190, 180))
+  await act(async () => pointer('pointerup', 200, 190))
+  const id = editor.state.selection[0]
+  const graphic = editor.state.doc.nodes[id]
+  expect(graphic).toMatchObject({ kind: 'frame', graphic: true, clip: true, children: [existing.id] })
+  expect(editor.state.doc.pages[0].children).toEqual([outside.id, id])
+  expect(editor.state.doc.nodes[outside.id].children).toEqual([])
+  const child = editor.state.doc.nodes[existing.id]
+  expect(child.transform).toEqual([1, 0, 0, 1, 20, 20])
+})
+
+test('Sketch Graphic selection draws hollow circular handles while Frames keep solid handles', async () => {
+  const frame = node('frame', 100, 100, 120, 80), graphic = node('frame', 300, 100, 120, 80)
+  graphic.graphic = true
+  await render([frame, graphic])
+  await act(async () => editor.select([graphic.id]))
+  expect(mount.querySelector('[data-testid="resize-0"]')?.getAttribute('fill')).toBe(SKETCH_SELECTION)
+  expect(mount.querySelector('[data-selection-resize-inset="0"]')?.getAttribute('fill')).toBe('#ffffff')
+  expect(mount.querySelector('[data-selection-handle="graphic"]')).not.toBeNull()
+  expect(mount.querySelector('[data-selection-graphic="true"]')).not.toBeNull()
+  await act(async () => editor.select([frame.id]))
+  expect(mount.querySelector('[data-testid="resize-0"]')?.getAttribute('fill')).toBe('#ffffff')
+  expect(mount.querySelector('[data-selection-resize-inset="0"]')?.getAttribute('fill')).toBe(SKETCH_SELECTION)
+  expect(mount.querySelector('[data-selection-handle="graphic"]')).toBeNull()
+  expect(mount.querySelector('[data-selection-graphic]')).toBeNull()
 })
 
 test('Figma keyboard box selection picks layers, enters children, follows the viewport and restores the original selection', async () => {

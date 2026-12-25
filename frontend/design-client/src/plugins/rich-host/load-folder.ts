@@ -102,7 +102,7 @@ export async function pluginBundleFromFiles(
         ...[...sketchResources.entries()].sort(([a], [b]) => a.localeCompare(b)).flatMap(([k, v]) => [k, imageContentId(v)]),
       ].join('\0'),
     ))
-    return { ...sketchBundle, sketchResources, storageScope: `folder:${fp}:${sketchBundle.manifest.id}` }
+    return { ...sketchBundle, sketchResources: sketchBundle.sketchResources ?? sketchResources, storageScope: `folder:${fp}:${sketchBundle.manifest.id}` }
   }
   if (manifestFile.size > PLUGIN_LIMITS.manifestBytes)
     throw new PluginApiError('plugin_too_large', 'manifest.json is too large')

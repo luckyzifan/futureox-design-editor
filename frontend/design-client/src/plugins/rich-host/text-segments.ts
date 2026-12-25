@@ -3,6 +3,7 @@ import type { DesignNode, TextCase, TextRun } from '../../model'
 import { PluginApiError } from './errors'
 import { hexToFigmaColor, type FigmaColorSpace } from './colors'
 import { formatFontStyle, styleName } from './system-font-style'
+import { normalizeSafePrototypeUrl } from '../../safe-url'
 
 export type TextSegmentHelpers = {
   familyOf?: (fontId: string) => string
@@ -344,9 +345,9 @@ export function parseFigmaHyperlink(value: unknown): string | undefined {
   if (rec.type !== 'URL' || typeof rec.value !== 'string') {
     throw new PluginApiError('unsupported_api', 'Only URL hyperlinks are supported on local text ranges')
   }
-  const url = rec.value.trim()
-  if (!url || url.length > 4096 || !/^(?:https?:\/\/|mailto:)/i.test(url)) {
-    throw new PluginApiError('invalid_value', 'Hyperlink URL must use http://, https://, or mailto:')
+  const url = normalizeSafePrototypeUrl(rec.value)
+  if (!url) {
+    throw new PluginApiError('invalid_value', 'Hyperlink URL must be a safe http://, https://, or mailto: URL')
   }
   return url
 }

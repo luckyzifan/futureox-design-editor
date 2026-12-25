@@ -99,7 +99,7 @@ async function closePlayer() {
 }
 // The DeferredPanel loads the PrototypePlayer chunk on first use; a click only
 // schedules the mount. Yield event-loop turns until the panel is actually
-// mounted so the following assertions still inspect the real player (#5818).
+// mounted so the following assertions still inspect the real player (#5818, #5904).
 async function waitForPlayer() {
   await act(async () => {
     for (let i = 0; i < 200 && !player(); i++) await new Promise(resolve => setTimeout(resolve, 0))
@@ -201,6 +201,7 @@ test('Figma Shift+Space opens the inline preview only from the focused canvas wh
 
   const preview = await press(canvas(), ' ', { code: 'Space', shiftKey: true })
   expect(preview.defaultPrevented).toBe(true)
+  await waitForPlayer()
   expect(player()).not.toBeNull()
   expect(player()?.getAttribute('aria-modal')).toBeNull()
   expect(canvas().closest('[inert]')).toBeNull()
@@ -262,6 +263,7 @@ test('Figma Option-Command-Return presents the existing prototype and Escape ret
 
   const mac = await press(canvas(), 'Enter', { code: 'Enter', metaKey: true, altKey: true })
   expect(mac.defaultPrevented).toBe(true)
+  await waitForPlayer()
   expect(player()).not.toBeNull()
   unchanged(before, version, selection)
   await closePlayer()
@@ -278,6 +280,7 @@ test('Figma Option-Command-Return presents the existing prototype and Escape ret
   Object.defineProperty(navigator, 'platform', { configurable: true, value: 'Win32' })
   const windows = await press(canvas(), 'Enter', { code: 'Enter', ctrlKey: true, altKey: true })
   expect(windows.defaultPrevented).toBe(true)
+  await waitForPlayer()
   expect(player()).not.toBeNull()
   unchanged(before, version, selection)
   await closePlayer()
@@ -291,6 +294,7 @@ test('Figma Option-Command-Return presents the existing prototype and Escape ret
   Object.defineProperty(navigator, 'platform', { configurable: true, value: 'Linux x86_64' })
   const linux = await press(canvas(), 'Enter', { code: 'Enter', ctrlKey: true, altKey: true })
   expect(linux.defaultPrevented).toBe(true)
+  await waitForPlayer()
   expect(player()).not.toBeNull()
   unchanged(before, version, selection)
   await closePlayer()
@@ -328,7 +332,7 @@ test('Sketch Command-P opens Preview Prototype without editing history', async (
   const before = editor!.authoredDocument, version = editor!.state.version
   const pressed = await press(canvas(), 'p', { metaKey: true })
   expect(pressed.defaultPrevented).toBe(true)
-  await act(async () => { for (let i = 0; i < 30; i++) await Promise.resolve() })
+  await waitForPlayer()
   expect(player()).not.toBeNull()
   unchanged(before, version, [])
   await closePlayer()
@@ -410,6 +414,9 @@ test.each(['open','update'])('oversized %s does not send a partial or oversized 
     expect(host.open).toHaveBeenCalledTimes(when==='open'?0:1)
     expect(host.update).not.toHaveBeenCalled()
     expect(host.close).toHaveBeenCalledTimes(1)
+    // The inline fallback mounts through DeferredPanel on its first load, so
+    // wait for the module promise before asserting on the player (#5904).
+    await waitForPlayer()
     expect(document.querySelector('.prototype-local-notice')?.textContent).toContain('64 MiB')
     const target=when==='open'?document.querySelector('.prototype-player')!:document.body
     // Real Esc input is cancelable: the inline player claims Escape first on

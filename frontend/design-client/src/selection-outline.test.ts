@@ -1,10 +1,10 @@
 import { expect, test } from 'vitest'
 import { apply, boxPoints, multiply, rotate, scene, translate } from './geometry'
-import { blank, node, type Matrix, type Point } from './model'
+import { blank, defaultLayout, node, type Matrix, type Point } from './model'
 import { kernelBounds } from './kernel/picking'
 import { figmaFixture } from './figma-fixtures'
 import { rotationStartOutline } from './selection-chrome-pose'
-import { selectionMemberCorners, sharedRotationFrame } from './selection-outline'
+import { selectionMemberCorners, sharedRotationFrame, sketchSelectionParentOutlineVisible } from './selection-outline'
 
 const place = (x: number, y: number, width: number, height: number, degrees: number) => {
   const shape = node('rectangle', x, y, width, height)
@@ -124,4 +124,23 @@ test('children inside one rotated frame share that world rotation', () => {
   expect(edgeAngle(frameBox!.corners[0], frameBox!.corners[1])).toBeCloseTo(30, 6)
   const held = entries.map(entry => selectionMemberCorners(doc, entry.id, entry.matrix)!)
   expect(rotationStartOutline(held, entries.map(entry => entry.matrix))).toEqual(frameBox!.corners)
+})
+
+test('Sketch parent outline skips plain groups and keeps explicit containers', () => {
+  const doc = blank('parent outline')
+  const group = node('group', 0, 0, 200, 100)
+  const frame = node('frame', 0, 0, 200, 100)
+  const section = node('section', 0, 0, 200, 100)
+  for (const item of [group, frame, section]) doc.nodes[item.id] = item
+  expect(sketchSelectionParentOutlineVisible(doc, group)).toBe(false)
+  expect(sketchSelectionParentOutlineVisible(doc, frame)).toBe(true)
+  expect(sketchSelectionParentOutlineVisible(doc, section)).toBe(true)
+  expect(sketchSelectionParentOutlineVisible(doc, { ...group, clip: true })).toBe(true)
+  expect(sketchSelectionParentOutlineVisible(doc, { ...group, mask: true })).toBe(true)
+  expect(sketchSelectionParentOutlineVisible(doc, { ...group, layout: { ...defaultLayout(), mode: 'horizontal' } })).toBe(true)
+  expect(sketchSelectionParentOutlineVisible(doc, { ...group, component: { variants: {}, properties: {} } })).toBe(true)
+  const smart = node('group', 0, 0, 200, 100)
+  smart.bindings = { sketchSmartLayout: 'true' }
+  doc.nodes[smart.id] = smart
+  expect(sketchSelectionParentOutlineVisible(doc, smart)).toBe(true)
 })

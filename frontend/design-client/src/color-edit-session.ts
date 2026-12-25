@@ -31,7 +31,7 @@ export class ColorEditSession {
     this.baselineOpacity = initialOpacity
     this.value = initial
     this.unregister = registerPendingEdit(editor, { dirty: () => this.active && (this.dirty || !this.valid || this.composing),
-      commit: () => this.commit() })
+      commit: () => this.commit(), deferNavigation: true })
     this.unsubscribe = editor.subscribe(() => {
       if (!this.closed && !this.transition && !editor.isPropertyPreviewCurrent(this.currentLease)) {
         editor.cancelProperty(this.currentLease); this.finish()

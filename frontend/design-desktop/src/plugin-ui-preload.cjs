@@ -211,10 +211,26 @@ if (window.top === window && (pluginUiProtocol === 'data:' || pluginUiProtocol =
       }
       const isFileInput = node => inputType(node) === 'file'
       const isPickerInput = node => inputType(node) === 'file' || inputType(node) === 'color'
+      const isPickerLabel = node => {
+        const tag = typeof node?.tagName === 'string' ? node.tagName.toUpperCase() : ''
+        if (tag !== 'LABEL') return false
+        try { if (node.control && isPickerInput(node.control)) return true } catch {}
+        try {
+          const target = typeof node.htmlFor === 'string' ? node.htmlFor : (typeof node.getAttribute === 'function' ? node.getAttribute('for') : '')
+          if (target && typeof document !== 'undefined' && document && typeof document.getElementById === 'function') {
+            const control = document.getElementById(target)
+            if (control && isPickerInput(control)) return true
+          }
+        } catch {}
+        try {
+          if (typeof node.querySelector === 'function' && node.querySelector('input[type="file"], input[type="color"]')) return true
+        } catch {}
+        return false
+      }
       const isPickerInputTarget = target => {
         let node = target
         for (let depth = 0; node && depth < 16; depth++) {
-          if (isPickerInput(node)) return true
+          if (isPickerInput(node) || isPickerLabel(node)) return true
           if (typeof node.closest === 'function') {
             try { if (node.closest('input[type="file"], input[type="color"]')) return true } catch {}
           }

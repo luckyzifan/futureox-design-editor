@@ -1155,28 +1155,41 @@ export function CanvasPrototypeInteractionPopover({
             </label>)}
           </div>
         })()}
-        <div className="prototype-interaction-checks" data-testid="prototype-transition-behaviors">
-          {([
-            ['transitionShouldSmartAnimate', 'Smart Animate matching layers', '智能动画匹配图层'],
-            ['transitionPreserveScroll', 'Preserve scroll position', '保留滚动位置'],
-            ['transitionResetScrollPosition', 'Reset scroll position', '重置滚动位置'],
-            ['transitionResetInteractiveComponents', 'Reset component state', '重置组件状态'],
-            ['transitionResetVideoPosition', 'Reset video state', '重置视频状态'],
-          ] as const).map(([key, labelEn, labelZh]) => <label key={key}>
+      </>}
+      {showTransition && <div className="prototype-interaction-checks" data-testid="prototype-transition-behaviors">
+        {([
+          ['transitionShouldSmartAnimate', 'Smart Animate matching layers', '智能动画匹配图层'],
+          ['transitionPreserveScroll', 'Preserve scroll position', '保留滚动位置'],
+          ['transitionResetScrollPosition', 'Reset scroll position', '重置滚动位置'],
+          ['transitionResetInteractiveComponents', 'Reset component state', '重置组件状态'],
+          ['transitionResetVideoPosition', 'Reset video state', '重置视频状态'],
+        ] as const).map(([key, labelEn, labelZh]) => {
+          if (key === 'transitionShouldSmartAnimate' && !showMotionDetails) return null
+          const checked = key === 'transitionShouldSmartAnimate' ? action[key] ?? true
+            : key === 'transitionPreserveScroll'
+              ? action.transitionPreserveScroll === true && action.transitionResetScrollPosition !== true
+              : action[key] === true
+          return <label key={key}>
             <input
               type="checkbox"
               aria-label={en ? labelEn : labelZh}
-              checked={key === 'transitionShouldSmartAnimate' ? action[key] ?? true : action[key] === true}
-              onChange={event => updateInteraction(en ? `Change ${labelEn}` : `修改${labelZh}`, (_, targetAction) => {
-                if (key === 'transitionShouldSmartAnimate') targetAction[key] = event.currentTarget.checked
-                else if (event.currentTarget.checked) targetAction[key] = true
-                else delete targetAction[key]
-              })}
+              checked={checked}
+              onChange={event => {
+                const nextChecked = event.currentTarget.checked
+                updateInteraction(en ? `Change ${labelEn}` : `修改${labelZh}`, (_, targetAction) => {
+                  if (key === 'transitionShouldSmartAnimate') targetAction[key] = nextChecked
+                  else if (nextChecked) {
+                    targetAction[key] = true
+                    if (key === 'transitionPreserveScroll') delete targetAction.transitionResetScrollPosition
+                    else if (key === 'transitionResetScrollPosition') delete targetAction.transitionPreserveScroll
+                  } else delete targetAction[key]
+                })
+              }}
             />
             <span>{en ? labelEn : labelZh}</span>
-          </label>)}
-        </div>
-      </>}
+          </label>
+        })}
+      </div>}
     </div>
     <div className="prototype-interaction-actions">
       <button type="button" data-testid="prototype-action-add" disabled={interaction.actions.length >= 32} onClick={addAction}>

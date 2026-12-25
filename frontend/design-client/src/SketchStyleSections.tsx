@@ -1,6 +1,6 @@
 import { SketchSelect } from './SketchSelect'
 import { ChevronDown, ChevronRight, ChevronUp, Minus, Plus, RotateCcw, Trash2 } from 'lucide-react'
-import { useState, type ReactNode } from 'react'
+import { Fragment, useState, type ReactNode } from 'react'
 import { AppSelect } from './AppSelect'
 import { LiveBlurEffectPanel } from './inspector-live-controls'
 import { canAddSketchEffect, degToRad, isMotionZoomBlur, isSketchProgressiveBlur, radToDeg, switchSketchBlurKind } from './blur-settings'
@@ -27,12 +27,13 @@ import { rememberDocumentEditor } from './sketch-document-editor'
 import { readSketchNodeBinding } from './sketch-node-bindings'
 import { canUseSketchFade, defaultSketchFade, SketchFadeSection } from './SketchFadeSection'
 import { SketchAppearancePreviewToggle } from './SketchSwatchActions'
-import { clearStyleStack } from './style-stack'
 import { filterEffectRows, reconcilePaintRowBindings, removeEffectRow, removePaintRow } from './paint-row-clipboard'
+import { clearStyleStack } from './style-stack'
 import { StylePropertyRow, useSketchStyleReorder } from './StylePropertyRow'
 import { resourceLimits } from './resource-budget'
 import { clearWholeTextRunColor } from './text'
 import { UnitNumberField } from './UnitNumberField'
+import { PropertyVariableSlot } from './PropertyVariableSlot'
 import { noiseSettings, patchNoiseSettings } from './effect-noise'
 
 const SKETCH_BLUR_ADD_KINDS = ['gaussian-blur', 'motion-blur', 'background-blur', 'glass'] as const
@@ -41,6 +42,7 @@ const SKETCH_BLUR_FAMILY = new Set<Effect['kind']>([
   'blur', 'gaussian-blur', 'motion-blur', 'zoom-blur', 'background-blur', 'glass',
 ])
 const TINT_BLENDS: readonly Blend[] = blendModes.filter(mode => mode !== 'plus-lighter' && mode !== 'plus-darker')
+const NOISE_TEXTURE_EFFECTS = ['noise', 'texture'] as const
 
 function isIdentityColorControls(controls: ColorControls | undefined): boolean {
   if (!controls) return true
@@ -117,6 +119,12 @@ export function SketchStyleSections({
   rememberDocumentEditor(editor)
   const { tr, locale } = usePropertyText()
   const en = locale === 'en'
+  const bindEffect = (path: string, label: string, child: ReactNode) => (
+    <PropertyVariableSlot editor={editor} nodeId={n.id} path={path} kinds={['number']}
+      applyLabel={`应用${label}变量`} boundPrefix={{ zh: `${label}变量`, en: 'Effect variable' }}
+      unbindLabel={`解除${label}变量`} searchLabel="搜索效果变量" filterLabel="效果变量集合"
+      listLabel="效果变量" emptyLabel="没有匹配的数值变量">{child}</PropertyVariableSlot>
+  )
   const reorder = useSketchStyleReorder(editor)
   const [openSections, setOpenSections] = useState({
     tints: true,
@@ -160,8 +168,17 @@ export function SketchStyleSections({
         role="switch"
         className="sketch-style-check"
         aria-label={label}
-        title={label}
+        title={`${label} · ${tr('按住 Option 点击可快速删除')}`}
         checked={fx.visible}
+        onClick={event => {
+          if (!event.altKey) return
+          event.preventDefault()
+          onEditBlur?.(null)
+          update(target => {
+            const idx = target.effects.findIndex(item => item.id === fx.id)
+            if (idx >= 0) removeEffectRow(target, idx)
+          }, `删除${labelPrefix}`)
+        }}
         onChange={event => {
           const visible = event.currentTarget.checked
           if (!visible) onEditBlur?.(null)
@@ -233,6 +250,15 @@ export function SketchStyleSections({
         </button>
       </div>
     )
+  }
+
+  const cleanupDisabledEffectsButton = (owns: (fx: Effect) => boolean) => {
+    if (!n.effects.some(fx => !fx.visible && owns(fx))) return null
+    const label = en ? 'Remove Disabled Items' : '清除未启用项'
+    return <button type="button" className="sketch-cleanup-disabled" aria-label={label} title={label}
+      onClick={() => update(target => filterEffectRows(target, item => item.visible || !owns(item)), label)}>
+      <Trash2 size={15} />
+    </button>
   }
 
   const renderShadowRows = (entries: { fx: Effect; index: number }[], kindLabel: string) => {
@@ -344,12 +370,12 @@ export function SketchStyleSections({
   }
 
   const addBlurKind = (kind: typeof SKETCH_BLUR_ADD_KINDS[number]) => {
-    if (n.effects.length >= resourceLimits().maxEffectsPerLayer || !canAddSketchEffect(kind, n.effects)) return
+    if (n.effects.length >= resourceLimits().maxEffectsPerLayer || !canAddSketchEffect(kind, n.effects, n)) return
     const added = kind === 'glass' ? createGlassEffect('sketch') : effect(kind)
     if (kind === 'background-blur') added.sketchBackdrop = true
     if (nativeBlurSettings(kind)) added.radius = 10
     update((target, document) => {
-      if (target.effects.length >= resourceLimits().maxEffectsPerLayer || !canAddSketchEffect(kind, target.effects)) return
+      if (target.effects.length >= resourceLimits().maxEffectsPerLayer || !canAddSketchEffect(kind, target.effects, target)) return
       if (added.glass) {
         prepareGlassFill(target, 'sketch')
         if (document.schemaVersion < 5) document.schemaVersion = 5
@@ -360,6 +386,23 @@ export function SketchStyleSections({
     }, '添加效果')
     if (added.glass) setGlassToOpen(added.id)
     else if (nativeBlurSettings(kind)) setBlurToOpen(added.id)
+  }
+
+  const addTint = () => {
+    update(target => {
+      const plainGroup = target.kind === 'group' && !target.booleanOperation && !target.instance
+      const tintHost = plainGroup || target.kind === 'frame' || !!target.instance
+      if (!tintHost || !supportsTints) return
+      if (plainGroup) {
+        if (target.fills.length >= resourceLimits().maxFillsPerLayer) return
+        target.fills.push(paint('#007aff'))
+      } else {
+        if (target.fills.length >= resourceLimits().maxFillsPerLayer ||
+            target.fills.some(entry => entry.id === 'sketch-instance-tint')) return
+        target.fills.push({ ...paint('#007aff'), id: 'sketch-instance-tint' })
+      }
+      clearWholeTextRunColor(target)
+    }, '添加色调')
   }
 
   const updateColorControl = (key: keyof ColorControls, value: number, historyLabel: string) => {
@@ -434,13 +477,25 @@ export function SketchStyleSections({
                 key={tint.id}
                 sketch
                 label={`${en ? 'Tint' : '色调'} ${i + 1}`}
+                drag={tintEntries.length > 1 ? reorder(n, 'fills', tint.id) : undefined}
+                dragLabel={en ? 'Drag to reorder tint' : '拖动排列色调'}
+                blendTooltip={tint.blend && tint.blend !== 'normal' ? blendModeLabel(tint.blend, locale) : undefined}
                 check={
                   <input
                     type="checkbox"
                     role="switch"
                     className="sketch-style-check"
                     aria-label={`${tr('启用')} ${en ? 'Tint' : '色调'} ${i + 1}`}
+                    title={`${tr('启用')} ${en ? 'Tint' : '色调'} ${i + 1} · ${tr('按住 Option 点击可快速删除')}`}
                     checked={tint.visible}
+                    onClick={event => {
+                      if (!event.altKey) return
+                      event.preventDefault()
+                      update(target => {
+                        const idx = target.fills.findIndex(entry => entry.id === tint.id)
+                        if (idx >= 0) removePaintRow(target, 'fills', idx)
+                      }, '删除色调')
+                    }}
                     onChange={event => {
                       const visible = event.currentTarget.checked
                       update(target => {
@@ -521,7 +576,7 @@ export function SketchStyleSections({
           open={openSections.shadows}
           onToggle={() => toggleSection('shadows')}
           title={en ? 'Shadows' : '阴影'}
-          trailing={
+          trailing={<>
             <button
               type="button"
               aria-label={removeStacks ? (en ? 'Remove all shadows' : '移除全部阴影') : (en ? 'Add shadow' : '添加阴影')}
@@ -536,7 +591,8 @@ export function SketchStyleSections({
             >
               {removeStacks ? <Minus size={15} /> : <Plus size={15} />}
             </button>
-          }
+            {cleanupDisabledEffectsButton(fx => fx.kind === 'shadow')}
+          </>}
         />
         {openSections.shadows && (
           shadows.length ? renderShadowRows(shadows, en ? 'Shadow' : '阴影')
@@ -549,7 +605,7 @@ export function SketchStyleSections({
           open={openSections.innerShadows}
           onToggle={() => toggleSection('innerShadows')}
           title={en ? 'Inner Shadows' : '内阴影'}
-          trailing={
+          trailing={<>
             <button
               type="button"
               aria-label={removeStacks ? (en ? 'Remove all inner shadows' : '移除全部内阴影') : (en ? 'Add inner shadow' : '添加内阴影')}
@@ -562,7 +618,8 @@ export function SketchStyleSections({
             >
               {removeStacks ? <Minus size={15} /> : <Plus size={15} />}
             </button>
-          }
+            {cleanupDisabledEffectsButton(fx => fx.kind === 'inner-shadow')}
+          </>}
         />
         {openSections.innerShadows && (
           innerShadows.length ? renderShadowRows(innerShadows, en ? 'Inner Shadow' : '内阴影')
@@ -570,7 +627,7 @@ export function SketchStyleSections({
         )}
       </section>
 
-      <SketchFadeSection editor={editor} key={n.id} doc={doc} node={n} update={update} />
+      <SketchFadeSection editor={editor} doc={doc} node={n} update={update} />
 
       <section data-property-section="blur" aria-label={en ? 'Blur' : '模糊'}>
         <CollapsibleHeader
@@ -599,38 +656,23 @@ export function SketchStyleSections({
               }}
             />
           }
-          trailing={
+          trailing={removeStacks ? (
+            <button
+              type="button"
+              aria-label={en ? 'Remove blur' : '移除模糊'}
+              title={en ? 'Remove blur' : '移除模糊'}
+              disabled={!blurs.length}
+              onClick={() => {
+                onEditBlur?.(null)
+                update(target => {
+                  filterEffectRows(target, item => !SKETCH_BLUR_FAMILY.has(item.kind))
+                }, '移除模糊')
+              }}
+            >
+              <Minus size={15} />
+            </button>
+          ) : (
             <>
-              {removeStacks && (
-                <button
-                  type="button"
-                  aria-label={tr('移除全部效果')}
-                  title={tr('移除全部效果')}
-                  disabled={!n.effects.length && !n.styleRefs?.effects}
-                  onClick={() => {
-                    onEditBlur?.(null)
-                    update(target => clearStyleStack(target, 'effects'), '移除全部效果')
-                  }}
-                >
-                  <Minus size={15} />
-                </button>
-              )}
-              {removeStacks && (
-                <button
-                  type="button"
-                  aria-label={en ? 'Remove blur' : '移除模糊'}
-                  title={en ? 'Remove blur' : '移除模糊'}
-                  disabled={!blurs.length}
-                  onClick={() => {
-                    onEditBlur?.(null)
-                    update(target => {
-                      filterEffectRows(target, item => !SKETCH_BLUR_FAMILY.has(item.kind))
-                    }, '移除模糊')
-                  }}
-                >
-                  <Minus size={15} />
-                </button>
-              )}
               <AppSelect
                 ariaLabel={tr('添加效果')}
                 value=""
@@ -644,23 +686,38 @@ export function SketchStyleSections({
                   ...SKETCH_BLUR_ADD_KINDS.map(kind => ({
                     value: kind,
                     label: tr(kind === 'motion-blur' ? '运动和缩放模糊' : kind === 'gaussian-blur' ? '图层模糊' : kind === 'background-blur' ? '背景模糊' : '玻璃'),
-                    disabled: !canAddSketchEffect(kind, n.effects),
+                    disabled: !canAddSketchEffect(kind, n.effects, n),
                   })),
+                  ...(supportsTints ? [{
+                    value: 'tint',
+                    label: en ? 'Tint' : '色调',
+                    disabled: plainGroupTintHost
+                      ? n.fills.length >= resourceLimits().maxFillsPerLayer
+                      : tintEntries.length >= 1 || n.fills.length >= resourceLimits().maxFillsPerLayer,
+                  }] : []),
                 ]}
                 onChange={value => {
                   if (value === 'fade') {
                     update(target => { target.sketchFade = defaultSketchFade() }, '添加渐隐')
                     editor.set({ sketchFadeEdit: { id: n.id, stop: 0 } })
+                  } else if (value === 'tint') {
+                    addTint()
                   } else if (value) {
                     addBlurKind(value as typeof SKETCH_BLUR_ADD_KINDS[number])
                   }
                 }}
               />
+              {cleanupDisabledEffectsButton(fx => SKETCH_BLUR_FAMILY.has(fx.kind))}
             </>
-          }
+          )}
         />
         {openSections.blur && (
-          blurs.length ? blurs.map(({ fx, index }, ordinal) => (
+          blurs.length ? blurs.map(({ fx, index }, ordinal) => {
+            const drag = blurs.length > 1
+              ? reorder(n, 'effects', fx.id, Array.from(SKETCH_BLUR_FAMILY), () => onEditBlur?.(null))
+              : undefined
+            const dragLabel = en ? 'Drag to reorder blur' : '拖动排列模糊'
+            return (
             <div key={fx.id} className="sketch-blur-entry">
               {fx.kind !== 'glass' && (
                 <label className="labeled-select">
@@ -668,12 +725,16 @@ export function SketchStyleSections({
                   <AppSelect<SketchBlurType>
                     ariaLabel={en ? 'Blur type' : '模糊类型'}
                     value={(fx.kind === 'blur' ? 'gaussian-blur' : fx.kind) as SketchBlurType}
-                    options={[
+                    options={([
                       { value: 'gaussian-blur', label: en ? 'Layer blur' : '图层模糊' },
                       { value: 'motion-blur', label: en ? 'Motion Blur' : '动感模糊' },
                       { value: 'zoom-blur', label: en ? 'Zoom Blur' : '缩放模糊' },
                       { value: 'background-blur', label: en ? 'Background Blur' : '背景模糊' },
-                    ]}
+                    ] as const).map(option => ({
+                      ...option,
+                      disabled: option.value !== fx.kind &&
+                        !canAddSketchEffect(option.value, n.effects, n),
+                    }))}
                     onChange={nextKind => {
                       onEditBlur?.(null)
                       update((target, document) => {
@@ -722,6 +783,8 @@ export function SketchStyleSections({
                     if (current.kind === 'zoom-blur' && document.schemaVersion < 19) document.schemaVersion = 19
                   }, label)}
                   actions={effectRowActions(index, false, en ? 'Blur' : '模糊', ordinal + 1, blurs.map(entry => entry.fx.id))}
+                  drag={drag}
+                  dragLabel={dragLabel}
                   fillNotice={backdropFillNotice(fx)}
                 />
               ) : (
@@ -729,11 +792,14 @@ export function SketchStyleSections({
                   sketch
                   label={tr('玻璃')}
                   effect
+                  drag={drag}
+                  dragLabel={dragLabel}
                   check={effectCheck(fx, en ? 'Blur' : '模糊', ordinal + 1)}
                   actions={effectRowActions(index, true, en ? 'Blur' : '模糊', ordinal + 1, blurs.map(entry => entry.fx.id))}
                   extra={fx.glass && (
                     <GlassEffectPanel
                       effect={fx}
+                      editor={editor}
                       nodeId={n.id}
                       effectIndex={index}
                       mode="sketch"
@@ -753,7 +819,8 @@ export function SketchStyleSections({
                 </StylePropertyRow>
               )}
             </div>
-          )) : <p className="muted">{en ? 'No blur' : '无模糊'}</p>
+            )
+          }) : <p className="muted">{en ? 'No blur' : '无模糊'}</p>
         )}
       </section>
 
@@ -762,26 +829,41 @@ export function SketchStyleSections({
           open={openSections.noiseTexture}
           onToggle={() => toggleSection('noiseTexture')}
           title={en ? 'Noise & Texture' : '噪声与纹理'}
-          trailing={
-            <AppSelect
-              ariaLabel={en ? 'Add Noise or Texture' : '添加噪声或纹理'}
-              value=""
-              disabled={n.effects.length >= resourceLimits().maxEffectsPerLayer}
-              options={[
-                { value: '', label: tr('＋ 添加') },
-                { value: 'noise', label: tr('噪声') },
-                { value: 'texture', label: tr('纹理') },
-              ]}
-              onChange={value => {
-                if (value === 'noise' || value === 'texture') {
-                  update(target => {
-                    if (target.effects.length < resourceLimits().maxEffectsPerLayer) target.effects.push(effect(value))
-                  }, '添加效果')
-                  setOpenSections(current => ({ ...current, noiseTexture: true }))
-                }
-              }}
-            />
-          }
+          trailing={removeStacks ? (
+            <button
+              type="button"
+              aria-label={en ? 'Remove noise and texture' : '移除噪声与纹理'}
+              title={en ? 'Remove noise and texture' : '移除噪声与纹理'}
+              disabled={!noiseAndTexture.length}
+              onClick={() => update(target => {
+                filterEffectRows(target, item => item.kind !== 'noise' && item.kind !== 'texture')
+              }, '移除噪声与纹理')}
+            >
+              <Minus size={15} />
+            </button>
+          ) : (
+            <>
+              <AppSelect
+                ariaLabel={en ? 'Add Noise or Texture' : '添加噪声或纹理'}
+                value=""
+                disabled={n.effects.length >= resourceLimits().maxEffectsPerLayer}
+                options={[
+                  { value: '', label: tr('＋ 添加') },
+                  { value: 'noise', label: tr('噪声') },
+                  { value: 'texture', label: tr('纹理') },
+                ]}
+                onChange={value => {
+                  if (value === 'noise' || value === 'texture') {
+                    update(target => {
+                      if (target.effects.length < resourceLimits().maxEffectsPerLayer) target.effects.push(effect(value))
+                    }, '添加效果')
+                    setOpenSections(current => ({ ...current, noiseTexture: true }))
+                  }
+                }}
+              />
+              {cleanupDisabledEffectsButton(fx => fx.kind === 'noise' || fx.kind === 'texture')}
+            </>
+          )}
         />
         {openSections.noiseTexture && (noiseAndTexture.length > 0 ? (() => {
           const ntGroupIds = noiseAndTexture.map(entry => entry.fx.id)
@@ -793,6 +875,9 @@ export function SketchStyleSections({
                 key={fx.id}
                 sketch
                 label={`${kindLabel} ${ordinal + 1}`}
+                drag={noiseAndTexture.length > 1 ? reorder(n, 'effects', fx.id, NOISE_TEXTURE_EFFECTS, () => onEditBlur?.(null)) : undefined}
+                dragLabel={en ? `Drag to reorder ${kindLabel.toLowerCase()}` : `拖动排列${kindLabel}`}
+                blendTooltip={fx.blend && fx.blend !== 'normal' ? blendModeLabel(fx.blend, locale) : undefined}
                 effect
                 check={effectCheck(fx, kindLabel, ordinal + 1)}
                 actions={effectRowActions(index, true, kindLabel, ordinal + 1, ntGroupIds)}
@@ -800,7 +885,7 @@ export function SketchStyleSections({
                 {fx.kind === 'noise' && noise ? (
                   <>
                     <div className="field-grid effect-fields">
-                      <UnitNumberField
+                      {bindEffect(`effects.${index}.opacity`, '噪点强度', <UnitNumberField
                         historyLabel="强度 %"
                         unit="percent"
                         diagnosticFamily={2}
@@ -814,7 +899,7 @@ export function SketchStyleSections({
                           const current = target.effects.find(item => item.id === fx.id)
                           if (current) current.opacity = value / 100
                         })}
-                      />
+                      />)}
                     </div>
                     <div className="noise-effect-controls" data-testid="noise-effect-controls">
                       <label className="labeled-select">
@@ -841,7 +926,7 @@ export function SketchStyleSections({
                         </SketchSelect>
                       </label>
                       <div className="field-grid effect-fields">
-                        <UnitNumberField
+                        {bindEffect(`effects.${index}.noise.density`, '颗粒密度', <UnitNumberField
                           historyLabel="颗粒密度"
                           unit="number"
                           diagnosticFamily={2}
@@ -855,7 +940,7 @@ export function SketchStyleSections({
                             const current = target.effects.find(item => item.id === fx.id)
                             if (current) patchNoiseSettings(current, values => { values.density = value })
                           }, '修改颗粒密度')}
-                        />
+                        />)}
                         <NumberField
                           historyLabel="噪点种子"
                           unit="number"
@@ -871,8 +956,7 @@ export function SketchStyleSections({
                           }, '修改噪点种子')}
                         />
                         {([0, 1] as const).map(axis => (
-                          <UnitNumberField
-                            key={axis}
+                          <Fragment key={axis}>{bindEffect(`effects.${index}.noise.noiseSize`, '噪点尺寸', <UnitNumberField
                             historyLabel={axis === 0 ? '噪点尺寸 X' : '噪点尺寸 Y'}
                             unit="length"
                             diagnosticFamily={2}
@@ -886,7 +970,7 @@ export function SketchStyleSections({
                               const current = target.effects.find(item => item.id === fx.id)
                               if (current) patchNoiseSettings(current, values => { values.noiseSize[axis] = value })
                             }, axis === 0 ? '修改噪点尺寸 X' : '修改噪点尺寸 Y')}
-                          />
+                          />)}</Fragment>
                         ))}
                       </div>
                       {noise.mode !== 'multitone' && (
@@ -930,7 +1014,7 @@ export function SketchStyleSections({
                 ) : fx.texture ? (
                   <>
                     <div className="field-grid effect-fields">
-                      <UnitNumberField
+                      {bindEffect(`effects.${index}.radius`, '位移半径', <UnitNumberField
                         unitDescription={styleDescription}
                         historyLabel="位移半径"
                         unit="length"
@@ -945,8 +1029,8 @@ export function SketchStyleSections({
                           const current = target.effects.find(item => item.id === fx.id)
                           if (current) current.radius = value
                         })}
-                      />
-                      <UnitNumberField
+                      />)}
+                      {bindEffect(`effects.${index}.opacity`, '纹理强度', <UnitNumberField
                         historyLabel="强度 %"
                         unit="percent"
                         diagnosticFamily={2}
@@ -960,7 +1044,7 @@ export function SketchStyleSections({
                           const current = target.effects.find(item => item.id === fx.id)
                           if (current) current.opacity = value / 100
                         })}
-                      />
+                      />)}
                     </div>
                     <label className="labeled-select">
                       {tr('纹理样式')}
@@ -982,8 +1066,7 @@ export function SketchStyleSections({
                     </label>
                     <div className="field-grid effect-fields">
                       {([0, 1] as const).map(axis => (
-                        <UnitNumberField
-                          key={axis}
+                        <Fragment key={axis}>{bindEffect(`effects.${index}.texture.noiseSize`, '纹理尺寸', <UnitNumberField
                           historyLabel={axis === 0 ? '纹理尺寸 X' : '纹理尺寸 Y'}
                           unit="length"
                           diagnosticFamily={2}
@@ -997,7 +1080,7 @@ export function SketchStyleSections({
                             const t = target.effects.find(item => item.id === fx.id)?.texture
                             if (t) t.noiseSize[axis] = value
                           })}
-                        />
+                        />)}</Fragment>
                       ))}
                     </div>
                     <label className="check-row">
@@ -1117,6 +1200,7 @@ export function SketchStyleSections({
                   <Trash2 size={13} />
                 </button>
               )}
+              {cleanupDisabledEffectsButton(fx => fx.kind === 'color-controls')}
             </>
           }
         />

@@ -7,7 +7,8 @@ import type { DesignDocument } from './model'
 /** SVG #RGB literals always describe sRGB, even beside a P3 shape.
  * Assign a profile only for explicit colors on actually admitted layers. */
 export function assignSvgProfile(doc:DesignDocument) {
-  const paints=Object.values(doc.nodes).flatMap(n=>[...n.fills,...n.strokes.map(s=>s.paint)])
+  const nodes=Object.values(doc.nodes)
+  const paints=nodes.flatMap(n=>[...n.fills,...n.strokes.map(s=>s.paint)])
   // Explicit interpolation, including the straight RGB marker that keeps SVG
   // stop alpha independent, is a schema-38 paint feature.
   if(paints.some(p=>p.colorInterpolation != null)&&doc.schemaVersion<38) doc.schemaVersion=38
@@ -17,7 +18,14 @@ export function assignSvgProfile(doc:DesignDocument) {
     metadata.sketchDocumentColorSpace=1
   }
   const p3=(color:string)=>color.startsWith('color(display-p3 ')
-  if(!paints.some(p=>p3(p.color)||p.stops.some(s=>p3(s.color))))return
+  const colors=[
+    ...paints.flatMap(p=>[p.color,...p.stops.map(s=>s.color)]),
+    ...nodes.flatMap(n=>[
+      ...(n.textRuns??[]).flatMap(run=>run.color?[run.color]:[]),
+      ...(n.effects??[]).flatMap(effect=>effect.color?[effect.color]:[]),
+    ]),
+  ]
+  if(!colors.some(p3))return
   const tagged=(color:string)=>/^#[0-9a-f]{6}$/i.test(color)
     ? 'color(srgb '+[1,3,5].map(i=>parseInt(color.slice(i,i+2),16)/255).join(' ')+')' : color
   for(const p of paints){
@@ -30,8 +38,10 @@ export function assignSvgProfile(doc:DesignDocument) {
       if(doc.schemaVersion<38) doc.schemaVersion=38
     }
   }
-  for(const node of Object.values(doc.nodes))
+  for(const node of nodes){
     for(const run of node.textRuns??[])if(run.color) run.color=tagged(run.color)
+    for(const effect of node.effects)if(effect.color) effect.color=tagged(effect.color)
+  }
   doc.colorManagement={...defaultColorSettings(),documentSpace:'display-p3',compositingSpace:'display-p3'}
   doc.rasterProfile='figma'
 }

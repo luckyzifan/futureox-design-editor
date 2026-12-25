@@ -1,12 +1,85 @@
 use super::Compositor;
 use foldhash::{HashSet, HashSetExt};
-use futureox_design_kernel::{blend::Pixel, math::Rect, paint::Images};
+use futureox_design_kernel::{
+    blend::Pixel,
+    gpu::{GpuNode, GpuPaint},
+    math::Rect,
+    paint::Images,
+};
 use std::{borrow::Cow, collections::hash_map::Entry};
 
 /// Frame-local ID assigned only after exact URI equality. Persistent device
 /// lookups still use the complete owner-qualified asset key.
 #[derive(Clone, Hash, PartialEq, Eq)]
 pub(super) struct Variant(pub(super) usize, pub(super) u32, pub(super) Option<String>);
+
+impl Compositor<'_, '_, '_> {
+    pub(super) fn configure_image_footprint(&self, u: &mut [f32; 256], n: &GpuNode, p: &GpuPaint) {
+        // Precompute the image half-scale footprint affine texel axes in
+        // binary64, then store signed Q24.40 fixed values split into four
+        // 16-bit words per scalar in u(52)..u(55) (unused by image paints).
+        if let Some(uri) = p.paint.image.as_deref()
+            && let Some(&(_, dims)) = self.image_dims.get(uri)
+        {
+            let level = self.paint_level(n, p, dims);
+            let image = futureox_design_kernel::image_mipmap::level_dimensions(dims, level);
+            let image = [f64::from(image[0]), f64::from(image[1])];
+            let size = n.size;
+            let inverse = n.inverse.0;
+            let reference = [f64::from(n.rect.x), f64::from(n.rect.y)];
+            u[224] = n.rect.x as f32;
+            u[225] = n.rect.y as f32;
+            // Signal Q24.40 byte footprint via u(56).z (226) instead of u(62).w (251),
+            // which WebGPU reserves for SCALAR_COVERAGE_UNIFORM.
+            u[226] = f32::from(self.scene.color_management.is_none());
+            let ratio = if p.paint.fit == "stretch" {
+                None
+            } else {
+                let ratios = [size[0] / image[0], size[1] / image[1]];
+                let ratio = if p.paint.fit == "contain" {
+                    ratios[0].min(ratios[1])
+                } else {
+                    ratios[0].max(ratios[1])
+                };
+                Some(ratio)
+            };
+            let placement = ratio.map(|ratio| {
+                (
+                    ratio,
+                    [
+                        (size[0] - image[0] * ratio) / 2.,
+                        (size[1] - image[1] * ratio) / 2.,
+                    ],
+                )
+            });
+            let fixed = |value: f64| -> i64 { (value * 1_099_511_627_776.0).round() as i64 };
+            let put = |u: &mut [f32; 256], offset: usize, value: f64| {
+                let bits = fixed(value) as u64;
+                for chunk in 0..4 {
+                    u[offset + chunk] = ((bits >> (chunk * 16)) & 0xffff) as f32;
+                }
+            };
+            for axis in 0..2 {
+                let (m, t) = if axis == 0 {
+                    (inverse[0], inverse[4])
+                } else {
+                    (inverse[3], inverse[5])
+                };
+                let local = m * reference[axis] + t;
+                let (a, b) = if let Some((ratio, inset)) = placement {
+                    (m / ratio, (local - inset[axis]) / ratio)
+                } else {
+                    (
+                        (m / size[axis]) * image[axis],
+                        (local / size[axis]) * image[axis],
+                    )
+                };
+                put(u, 208 + axis * 8, a);
+                put(u, 212 + axis * 8, b);
+            }
+        }
+    }
+}
 
 pub(super) fn prepare(
     c: &mut Compositor<'_, '_, '_>,

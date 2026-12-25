@@ -1,10 +1,13 @@
+use super::attribution::{insert_affected, AffectedNote};
 use super::{FigExporter, Node};
 use crate::fig::face::Name;
 use crate::font::{TextParagraph, TextStyle};
 use crate::math::Point;
 use crate::scene::{Effect, Network};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+const MAX_RETAINED_ANIMATIONS_BYTES: usize = 56 * 1024;
 
 #[derive(Default)]
 pub(super) struct ExportRetention {
@@ -15,6 +18,8 @@ pub(super) struct ExportRetention {
     pub network_handles: BTreeMap<String, BTreeMap<usize, u8>>,
     pub network_handle_count: usize,
     pub variable_collections: Option<Value>,
+    pub node_properties: BTreeMap<String, Value>,
+    pub animations: Option<Value>,
 }
 
 pub(super) fn predicted_entry_weight(entry: &Value) -> Option<f32> {
@@ -42,23 +47,24 @@ pub(super) fn predicted_entry_weight(entry: &Value) -> Option<f32> {
     predicted
 }
 
-fn note_effect_fidelity(notes: &mut BTreeSet<String>, effect: &Effect) {
+fn effect_fidelity_notes(effect: &Effect) -> Vec<&'static str> {
+    let mut out = Vec::new();
     if effect.kind != "color-controls"
         && effect
             .color_controls
             .as_ref()
             .is_some_and(|controls| !controls.is_identity())
     {
-        super::insert_fidelity_note(notes, "color-controls-not-expressible-in-fig");
+        out.push("color-controls-not-expressible-in-fig");
     }
     if effect.kind == "glass"
         && let Some(glass) = &effect.glass
     {
         if glass.material.is_some() {
-            super::insert_fidelity_note(notes, "glass-material-not-expressible-in-fig");
+            out.push("glass-material-not-expressible-in-fig");
         }
         if glass.tint_color.is_some() {
-            super::insert_fidelity_note(notes, "glass-tint-not-expressible-in-fig");
+            out.push("glass-tint-not-expressible-in-fig");
         }
     }
     if effect.kind == "texture"
@@ -67,14 +73,15 @@ fn note_effect_fidelity(notes: &mut BTreeSet<String>, effect: &Effect) {
             .as_ref()
             .is_some_and(|texture| texture.noise.is_some())
     {
-        super::insert_fidelity_note(notes, "texture-noise-not-expressible-in-fig");
+        out.push("texture-noise-not-expressible-in-fig");
     }
+    out
 }
 
-fn note_json_effect_fidelity(notes: &mut BTreeSet<String>, effect: &Value) {
-    if let Ok(parsed) = serde_json::from_value::<Effect>(effect.clone()) {
-        note_effect_fidelity(notes, &parsed);
-    }
+fn json_effect_fidelity_notes(effect: &Value) -> Vec<&'static str> {
+    serde_json::from_value::<Effect>(effect.clone())
+        .map(|parsed| effect_fidelity_notes(&parsed))
+        .unwrap_or_default()
 }
 
 impl FigExporter<'_> {
@@ -88,7 +95,7 @@ impl FigExporter<'_> {
         ) {
             Ok(Some(value)) => self.retention.variable_collections = Some(value),
             Ok(None) => {}
-            Err(()) => self.note_fidelity("variable-collection-retention-truncated"),
+            Err(()) => self.note_fidelity("variable-collection-retention-truncated", "designSystem.collections", None),
         }
     }
 
@@ -101,10 +108,133 @@ impl FigExporter<'_> {
         {
             if self.retention.local_auto_line_heights.len() < 512 {
                 self.retention.local_auto_line_heights.insert(format!("{session}:{local}"), style.line_height);
-                self.note_fidelity("text-local-auto-line-box-retained-for-futureox");
+                self.note_fidelity("text-local-auto-line-box-retained-for-futureox", "textStyle", Some(&n.id));
             } else {
-                self.note_fidelity("text-line-box-retention-truncated");
+                self.note_fidelity("text-line-box-retention-truncated", "textStyle", Some(&n.id));
             }
+        }
+    }
+
+    /// Retain authored animation clips in bounded `meta.json` under
+    /// `futureox_animations`, mapping node/page references to the archive's
+    /// GUID keys. Clips are kept whole so a partial clip never changes timing.
+    pub(super) fn retain_document_animations(&mut self) {
+        if self.doc.animations.is_empty() {
+            return;
+        }
+        fn remap_source_nodes(value: &mut Value, guids: &HashMap<String, (u32, u32)>) -> bool {
+            match value {
+                Value::Array(items) => items
+                    .iter_mut()
+                    .all(|item| remap_source_nodes(item, guids)),
+                Value::Object(map) => {
+                    if let Some(source) = map.get_mut("sourceNodeId") {
+                        let Some(id) = source.as_str().and_then(|id| guids.get(id)) else {
+                            return false;
+                        };
+                        *source = json!(format!("{}:{}", id.0, id.1));
+                    }
+                    map.values_mut()
+                        .all(|item| remap_source_nodes(item, guids))
+                }
+                _ => true,
+            }
+        }
+        let key_for = |guids: &HashMap<String, (u32, u32)>, id: &str| -> Option<String> {
+            guids
+                .get(id)
+                .map(|guid| format!("{}:{}", guid.0, guid.1))
+        };
+        let mut clips = Vec::new();
+        let mut total = 0usize;
+        let mut truncated = false;
+        for clip in &self.doc.animations {
+            let Ok(mut value) = serde_json::to_value(clip) else {
+                truncated = true;
+                continue;
+            };
+            let Some(object) = value.as_object_mut() else {
+                truncated = true;
+                continue;
+            };
+            let Some(page) = object
+                .get("pageId")
+                .and_then(Value::as_str)
+                .and_then(|id| key_for(&self.node_guids, id))
+            else {
+                truncated = true;
+                continue;
+            };
+            object.insert("pageId".into(), json!(page));
+            let mut valid = true;
+            if let Some(tracks) = object.get_mut("tracks").and_then(Value::as_array_mut) {
+                for track in tracks {
+                    let Some(node) = track
+                        .get("nodeId")
+                        .and_then(Value::as_str)
+                        .and_then(|id| key_for(&self.node_guids, id))
+                    else {
+                        valid = false;
+                        break;
+                    };
+                    if let Some(track) = track.as_object_mut() {
+                        track.insert("nodeId".into(), json!(node));
+                    }
+                }
+            } else {
+                valid = false;
+            }
+            if valid
+                && let Some(motion) = object.get_mut("motion").and_then(Value::as_object_mut)
+            {
+                for field in ["pathTrims", "textAnimations"] {
+                    let Some(entries) = motion.get_mut(field).and_then(Value::as_array_mut) else {
+                        continue;
+                    };
+                    for entry in entries {
+                        let Some(node) = entry
+                            .get("nodeId")
+                            .and_then(Value::as_str)
+                            .and_then(|id| key_for(&self.node_guids, id))
+                        else {
+                            valid = false;
+                            break;
+                        };
+                        if let Some(entry) = entry.as_object_mut() {
+                            entry.insert("nodeId".into(), json!(node));
+                        }
+                    }
+                    if !valid {
+                        break;
+                    }
+                }
+            }
+            if valid {
+                valid = remap_source_nodes(&mut value, &self.node_guids);
+            }
+            if !valid {
+                truncated = true;
+                continue;
+            }
+            let Ok(size) = serde_json::to_vec(&value).map(|bytes| bytes.len()) else {
+                truncated = true;
+                continue;
+            };
+            if total + size > MAX_RETAINED_ANIMATIONS_BYTES {
+                truncated = true;
+                break;
+            }
+            total += size;
+            clips.push(value);
+        }
+        if truncated {
+            self.note_fidelity("document-animation-tracks-retention-truncated", "animations", None);
+        }
+        if !clips.is_empty() {
+            self.retention.animations = Some(json!({
+                "version": 1,
+                "clips": clips,
+            }));
         }
     }
 
@@ -112,30 +242,48 @@ impl FigExporter<'_> {
     /// carry so they are never omitted without a fidelity note.
     pub(super) fn note_unrepresentable_export_features(&mut self) {
         let mut notes = BTreeSet::new();
-        for node in self.doc.nodes.values() {
+        let mut affected = BTreeSet::new();
+        let mut record = |note: &str, property: &str, node: &Node| {
+            super::insert_fidelity_note(&mut notes, note);
+            insert_affected(&mut affected, AffectedNote::node(note, property, &node.id, &node.name, &self.page_index));
+        };
+        let mut ids: Vec<&String> = self.doc.nodes.keys().collect();
+        ids.sort();
+        for id in ids {
+            let node = &self.doc.nodes[id];
             for effect in &node.effects {
-                note_effect_fidelity(&mut notes, effect);
+                for note in effect_fidelity_notes(effect) {
+                    record(note, "effects", node);
+                }
             }
             if let Some(instance) = &node.instance {
-                for fields in instance.overrides.values() {
+                for (path, fields) in &instance.overrides {
                     if let Some(effects) = fields.get("effects").and_then(Value::as_array) {
                         for effect in effects {
-                            note_json_effect_fidelity(&mut notes, effect);
+                            for note in json_effect_fidelity_notes(effect) {
+                                record(note, &format!("instance.overrides.{path}.effects"), node);
+                            }
                         }
                     }
                 }
             }
         }
         if let Some(system) = &self.doc.design_system {
-            for style in system.styles.values() {
+            for (id, style) in &system.styles {
                 for effect in &style.effects {
-                    note_effect_fidelity(&mut notes, effect);
+                    for note in effect_fidelity_notes(effect) {
+                        super::insert_fidelity_note(&mut notes, note);
+                        insert_affected(&mut affected, AffectedNote::document(note, &format!("designSystem.styles.{id}.effects")));
+                    }
                 }
                 if style.kind == "effect"
                     && let Some(effects) = style.value.as_array()
                 {
                     for effect in effects {
-                        note_json_effect_fidelity(&mut notes, effect);
+                        for note in json_effect_fidelity_notes(effect) {
+                            super::insert_fidelity_note(&mut notes, note);
+                            insert_affected(&mut affected, AffectedNote::document(note, &format!("designSystem.styles.{id}.value")));
+                        }
                     }
                 }
             }
@@ -148,6 +296,7 @@ impl FigExporter<'_> {
                     &mut notes,
                     "extended-variable-collection-not-expressible-in-fig",
                 );
+                insert_affected(&mut affected, AffectedNote::document("extended-variable-collection-not-expressible-in-fig", "designSystem.collections"));
             }
             if system
                 .collections
@@ -158,6 +307,7 @@ impl FigExporter<'_> {
                     &mut notes,
                     "variable-collection-overrides-not-expressible-in-fig",
                 );
+                insert_affected(&mut affected, AffectedNote::document("variable-collection-overrides-not-expressible-in-fig", "designSystem.collections"));
             }
         }
         if !self.doc.animations.is_empty() {
@@ -165,13 +315,25 @@ impl FigExporter<'_> {
                 &mut notes,
                 "document-animation-tracks-not-expressible-in-fig",
             );
+            for page in &self.doc.pages {
+                if self.doc.animations.iter().any(|clip| clip.page_id == page.id) {
+                    insert_affected(&mut affected, AffectedNote::page("document-animation-tracks-not-expressible-in-fig", "animations", &page.id, &page.name));
+                }
+            }
+            if affected.iter().all(|entry| entry.note_code != "document-animation-tracks-not-expressible-in-fig") {
+                insert_affected(&mut affected, AffectedNote::document("document-animation-tracks-not-expressible-in-fig", "animations"));
+            }
         }
         self.fidelity_notes.extend(notes);
+        for entry in affected {
+            insert_affected(&mut self.fidelity_affected, entry);
+        }
     }
 
     pub(super) fn retain_paragraph(
         &mut self,
         node_key: Option<&str>,
+        node: &Node,
         run_index: usize,
         paragraph: &TextParagraph,
         run_line_height: Option<f64>,
@@ -195,7 +357,7 @@ impl FigExporter<'_> {
                 ),
             );
         } else {
-            self.note_fidelity("text-paragraph-retention-truncated");
+            self.note_fidelity("text-paragraph-retention-truncated", "textRuns", Some(&node.id));
         }
     }
 
@@ -249,11 +411,11 @@ impl FigExporter<'_> {
                 .text_weights
                 .insert(node_key.to_owned(), values);
         } else {
-            self.note_fidelity("text-weight-retention-truncated");
+            self.note_fidelity("text-weight-retention-truncated", "textStyle", Some(&node.id));
         }
     }
 
-    pub(super) fn retain_effect_flags(&mut self, gid: (u32, u32), effects: &[Effect]) {
+    pub(super) fn retain_effect_flags(&mut self, gid: (u32, u32), node_id: &str, effects: &[Effect]) {
         for (index, effect) in effects.iter().enumerate() {
             let sketch_shadow = effect.kind == "shadow" && effect.show_shadow_behind_node.is_none();
             if !(effect.sketch_backdrop
@@ -286,7 +448,7 @@ impl FigExporter<'_> {
             {
                 self.retention.effect_flags.insert(key, flags);
             } else {
-                self.note_fidelity("effect-flag-retention-truncated");
+                self.note_fidelity("effect-flag-retention-truncated", "effects", Some(node_id));
             }
         }
     }
@@ -294,7 +456,7 @@ impl FigExporter<'_> {
     /// Retain edge handle presence that FIG's vertex-relative offsets collapse.
     /// A zero offset (or omitted handle) both encode to (0, 0); only the
     /// source presence distinction changes our single-handle quadratic path.
-    pub(super) fn retain_network_handles(&mut self, gid: (u32, u32), net: &Network) {
+    pub(super) fn retain_network_handles(&mut self, gid: (u32, u32), node_id: &str, net: &Network) {
         const LIMIT: usize = 2048;
         let vertices: HashMap<&str, Point> = net
             .vertices
@@ -325,7 +487,7 @@ impl FigExporter<'_> {
             return;
         }
         if self.retention.network_handle_count + lost.len() > LIMIT {
-            self.note_fidelity("network-handle-retention-truncated");
+            self.note_fidelity("network-handle-retention-truncated", "network", Some(node_id));
             return;
         }
         self.retention.network_handle_count += lost.len();
@@ -333,4 +495,97 @@ impl FigExporter<'_> {
             .network_handles
             .insert(format!("{}:{}", gid.0, gid.1), lost);
     }
+    /// Retain authored node properties the FIG wire cannot carry verbatim in
+    /// bounded meta.json. Unknown meta keys stay invisible to Figma while our
+    /// own readers restore the exact editable model on reopen.
+    pub(super) fn retain_node_properties(&mut self) {
+        let mut entries = BTreeMap::new();
+        let mut pending_notes: Vec<(&'static str, &'static str, Option<String>)> = Vec::new();
+        for (id, node) in &self.doc.nodes {
+            if entries.len() >= 4096 {
+                pending_notes.push(("node-property-retention-truncated", "nodes", Some(id.clone())));
+                break;
+            }
+            let Some(&gid) = self.node_guids.get(id) else { continue };
+            let mut fields = Map::new();
+            if node.path_offset != 0. {
+                fields.insert("pathOffset".into(), serde_json::json!(node.path_offset));
+                pending_notes.push(("pathOffset-retained-for-futureox", "pathOffset", Some(id.clone())));
+            }
+            if let Some(pose) = node.spatial.as_ref().and_then(|spatial| spatial.pose.as_ref())
+                && let Some(extrusion) = &pose.extrusion
+            {
+                fields.insert(
+                    "extrusion".into(),
+                    serde_json::to_value(extrusion).unwrap_or(Value::Null),
+                );
+                pending_notes.push(("extrusion-retained-for-futureox", "spatial.pose.extrusion", Some(id.clone())));
+            }
+            if let Some(layout) = &node.layout
+                && (layout.reverse_flow
+                    || matches!(layout.stacking_order, Some(crate::layout::StackingOrder::LastOnTop)))
+            {
+                fields.insert("reverseFlow".into(), serde_json::json!(layout.reverse_flow));
+                fields.insert(
+                    "stackingOrder".into(),
+                    match layout.stacking_order {
+                        Some(order) => serde_json::to_value(order).unwrap_or(Value::Null),
+                        None => Value::Null,
+                    },
+                );
+                if layout.reverse_flow {
+                    pending_notes.push(("reverseFlow-retained-for-futureox", "layout.reverseFlow", Some(id.clone())));
+                }
+                if matches!(layout.stacking_order, Some(crate::layout::StackingOrder::LastOnTop)) {
+                    pending_notes.push(("stackingOrder-retained-for-futureox", "layout.stackingOrder", Some(id.clone())));
+                }
+            }
+            if let Some(sizing) = &node.sizing {
+                let width_relative = sizing.width == crate::layout::SizeMode::Relative
+                    || sizing.width_ratio.is_some();
+                let height_relative = sizing.height == crate::layout::SizeMode::Relative
+                    || sizing.height_ratio.is_some();
+                if width_relative || height_relative {
+                    let mut entry = Map::new();
+                    if width_relative {
+                        entry.insert(
+                            "width".into(),
+                            serde_json::to_value(sizing.width).unwrap_or(Value::Null),
+                        );
+                        if let Some(ratio) = sizing.width_ratio {
+                            entry.insert("widthRatio".into(), serde_json::json!(ratio));
+                        }
+                    }
+                    if height_relative {
+                        entry.insert(
+                            "height".into(),
+                            serde_json::to_value(sizing.height).unwrap_or(Value::Null),
+                        );
+                        if let Some(ratio) = sizing.height_ratio {
+                            entry.insert("heightRatio".into(), serde_json::json!(ratio));
+                        }
+                    }
+                    fields.insert("sizing".into(), Value::Object(entry));
+                    pending_notes.push(("relativeSizing-retained-for-futureox", "sizing", Some(id.clone())));
+                }
+            }
+            if node.text_runs.iter().any(|run| run.baseline_offset.is_some()) {
+                let offsets: Vec<Value> = node
+                    .text_runs
+                    .iter()
+                    .map(|run| run.baseline_offset.map_or(Value::Null, |value| serde_json::json!(value)))
+                    .collect();
+                fields.insert("baselineOffsets".into(), Value::Array(offsets));
+                pending_notes.push(("baselineOffset-retained-for-futureox", "textRuns", Some(id.clone())));
+            }
+            if !fields.is_empty() {
+                entries.insert(format!("{}:{}", gid.0, gid.1), Value::Object(fields));
+            }
+        }
+        for (note, property, node_id) in pending_notes {
+            self.note_fidelity(note, property, node_id.as_deref());
+        }
+        self.retention.node_properties = entries;
+    }
+
 }

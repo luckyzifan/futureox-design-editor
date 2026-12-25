@@ -267,3 +267,58 @@ fn explicit_zero_kerning_round_trips_while_absent_kerning_stays_absent() {
         .unwrap();
     assert!(attrs[0]["attributes"].get("kerning").is_none());
 }
+
+#[test]
+fn baseline_offset_round_trips_per_run_and_absent_stays_absent() {
+    let mut layer = text_layer();
+    layer["attributedString"]["string"] = json!("x2x2");
+    layer["attributedString"]["attributes"] = json!([
+        {"_class": "stringAttribute", "location": 0, "length": 1,
+         "attributes": {
+            "MSAttributedStringFontAttribute": {"_class": "fontDescriptor",
+                "attributes": {"name": "Helvetica", "size": 14}}
+         }},
+        {"_class": "stringAttribute", "location": 1, "length": 1,
+         "attributes": {
+            "MSAttributedStringFontAttribute": {"_class": "fontDescriptor",
+                "attributes": {"name": "Helvetica", "size": 14}},
+            "NSBaselineOffset": 4.5
+         }},
+        {"_class": "stringAttribute", "location": 2, "length": 1,
+         "attributes": {
+            "MSAttributedStringFontAttribute": {"_class": "fontDescriptor",
+                "attributes": {"name": "Helvetica", "size": 14}},
+            "NSBaselineOffset": -2.25
+         }},
+        {"_class": "stringAttribute", "location": 3, "length": 1,
+         "attributes": {
+            "MSAttributedStringFontAttribute": {"_class": "fontDescriptor",
+                "attributes": {"name": "Helvetica", "size": 14}},
+            "NSBaselineOffset": 0
+         }}
+    ]);
+    let doc = interop::import_sketch_report(&archive(json!({"version": 160}), layer))
+        .unwrap()
+        .document;
+    let exported = exported_layer(&interop::export_sketch(&doc).unwrap());
+    let attrs = exported["attributedString"]["attributes"]
+        .as_array()
+        .unwrap();
+    assert_eq!(attrs.len(), 4);
+    assert!(attrs[0]["attributes"].get("NSBaselineOffset").is_none());
+    assert_eq!(attrs[1]["attributes"]["NSBaselineOffset"].as_f64(), Some(4.5));
+    assert_eq!(attrs[2]["attributes"]["NSBaselineOffset"].as_f64(), Some(-2.25));
+    assert_eq!(attrs[3]["attributes"]["NSBaselineOffset"].as_f64(), Some(0.));
+
+    // Out-of-range values are not admitted into the authored baseline slot.
+    let mut invalid = text_layer();
+    invalid["attributedString"]["test"] = json!("x");
+    invalid["attributedString"]["attributes"][0]["attributes"]["NSBaselineOffset"] = json!(99999);
+    let doc = interop::import_sketch_report(&archive(json!({"version": 160}), invalid))
+        .unwrap()
+        .document;
+    let exported = exported_layer(&interop::export_sketch(&doc).unwrap());
+    assert!(exported["attributedString"]["attributes"][0]["attributes"]
+        .get("NSBaselineOffset")
+        .is_none());
+}

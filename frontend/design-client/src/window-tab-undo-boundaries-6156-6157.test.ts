@@ -175,6 +175,38 @@ describe('#6156 window transfer source safety', () => {
     expect(f.session.tabsSnapshot().some(tab => tab.id === id)).toBe(false)
   })
 
+  it('#5975 switching to a portable .fd clears stale workspace-observer state and transferred .fd tabs keep saving to their disk source', async () => {
+    const portable = fixture()
+    await portable.session.start()
+    portable.session.noteWorkspaceLease(false)
+    expect(portable.session.status.workspaceObserver).toBe(true)
+    expect(portable.editor.readOnly).toBe(true)
+    delete (portable.bridge as unknown as { source?: unknown }).source
+    const diskDoc = blank('Portable disk')
+    portable.queueOpen({ handle: 'portable-handle', displayName: 'portable.fd', documentJson: JSON.stringify(diskDoc) })
+    expect(await portable.session.open()).toBe(true)
+    expect(portable.session.status.workspaceObserver).toBe(false)
+    expect(portable.editor.readOnly).toBe(false)
+    portable.editor.change('Portable edit', draft => { draft.name = 'Edited portable' })
+    expect(await portable.session.save()).toBe(true)
+    expect(vi.mocked(portable.bridge.saveDocument!)).toHaveBeenCalled()
+
+    const merged = fixture()
+    await merged.session.start()
+    const beta = blank('Beta disk')
+    const betaHandle = '10000000-0000-4000-8000-000000000099'
+    merged.queueOpen({ handle: betaHandle, displayName: 'beta.fd', documentJson: JSON.stringify(beta), sourceKey: 'source:beta' })
+    merged.rows.set(beta.id, { id: beta.id, name: beta.name, revision: 1, hash: 'beta-hash', updatedAt: 1, deleted: false, documentJson: JSON.stringify(beta) })
+    expect(merged.session.addWorkspaceTabs([
+      { id: beta.id, name: beta.name, source: { handle: betaHandle, displayName: 'beta.fd', sourceKey: 'source:beta' } },
+    ])).toBe(true)
+    expect(await merged.session.openWorkspaceAndWait(beta.id)).toBe(true)
+    merged.editor.change('Merged edit', draft => { draft.name = 'Edited beta' })
+    expect(await merged.session.save()).toBe(true)
+    expect(merged.source.save).toHaveBeenCalledWith(expect.objectContaining({ handle: betaHandle }))
+    expect(JSON.parse((merged.source.save.mock.calls.at(-1)![0] as { documentJson: string }).documentJson).name).toBe('Edited beta')
+  })
+
   it('addWorkspaceTabs adds all merged tabs atomically even while a file operation is active and installs transferred source bindings', async () => {
     const f = fixture()
     await f.session.start()

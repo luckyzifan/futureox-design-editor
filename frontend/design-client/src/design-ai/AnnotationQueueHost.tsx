@@ -1,0 +1,323 @@
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { createPortal } from 'react-dom'
+import { Layers, Plus, Trash2, X } from 'lucide-react'
+import type { Editor } from '../engine'
+import { useEditorPanelSlice } from '../editor-selectors'
+import { useInterfacePreferences } from '../interface-preference'
+import { screenToWorld, worldToScreen } from '../canvas-camera'
+import { commitPendingEdits } from '../pending-edits'
+import { findNodePageId } from './design-changes'
+import {
+  MAX_ANNOTATION_NOTE_LENGTH,
+  MAX_ANNOTATION_QUEUE_ITEMS,
+  addAnnotation,
+  addAnnotationsForSelection,
+  annotationQueueCopy,
+  annotationQueueIssues,
+  annotationQueueSnapshot,
+  annotationWorldPoint,
+  anchorFromWorldPoint,
+  clearAnnotationQueue,
+  closeAnnotationQueue,
+  locateAnnotation,
+  removeAnnotation,
+  sendAnnotationQueue,
+  setActiveAnnotation,
+  subscribeAnnotationQueue,
+  syncAnnotationQueueDocument,
+  updateAnnotation,
+} from './annotation-queue'
+import './annotation-queue.css'
+
+const queueHosts: symbol[] = []
+const queueHostListeners = new Set<() => void>()
+function emitQueueHosts() {
+  for (const listener of [...queueHostListeners]) listener()
+}
+function subscribeQueueHosts(listener: () => void) {
+  queueHostListeners.add(listener)
+  return () => { queueHostListeners.delete(listener) }
+}
+function claimQueueHost(id: symbol) {
+  if (!queueHosts.includes(id)) {
+    queueHosts.push(id)
+    emitQueueHosts()
+  }
+  return () => {
+    const index = queueHosts.indexOf(id)
+    if (index >= 0) {
+      queueHosts.splice(index, 1)
+      emitQueueHosts()
+    }
+  }
+}
+
+/** Global canvas annotation queue overlay. Mounted by CommandSearch so it is
+ * available even before the lazy assistant dock has been opened. */
+export function AnnotationQueueHost({ editor }: { editor: Editor }) {
+  const { locale } = useInterfacePreferences()
+  const copy = annotationQueueCopy(locale)
+  const queue = useSyncExternalStore(subscribeAnnotationQueue, annotationQueueSnapshot, annotationQueueSnapshot)
+  const panel = useEditorPanelSlice(editor, slice => ({
+    docId: slice.doc.id,
+    page: slice.page,
+    selection: slice.selection,
+    version: slice.version,
+  }))
+  const view = useSyncExternalStore(editor.subscribeCamera, () => editor.effectiveView(), () => editor.effectiveView())
+  const panelRef = useRef<HTMLElement>(null)
+  const [hostId] = useState(() => Symbol('annotation-queue-host'))
+  const isOwner = useSyncExternalStore(subscribeQueueHosts, () => queueHosts[0] === hostId, () => queueHosts[0] === hostId)
+  const [notice, setNotice] = useState('')
+  const [, setLayoutTick] = useState(0)
+
+  useEffect(() => claimQueueHost(hostId), [hostId])
+
+  useEffect(() => {
+    syncAnnotationQueueDocument(editor)
+  }, [editor, panel.docId])
+
+  useEffect(() => {
+    if (!queue.open || !isOwner) return
+    const bump = () => setLayoutTick(current => current + 1)
+    window.addEventListener('resize', bump)
+    const host = document.querySelector<HTMLElement>('[data-testid="canvas"]')
+    let observer: ResizeObserver | undefined
+    if (host && typeof ResizeObserver === 'function') {
+      observer = new ResizeObserver(bump)
+      observer.observe(host)
+    }
+    return () => {
+      window.removeEventListener('resize', bump)
+      observer?.disconnect()
+    }
+  }, [queue.open, isOwner])
+
+  useEffect(() => {
+    if (!queue.open || !isOwner || !queue.activeId) return
+    const field = panelRef.current?.querySelector<HTMLTextAreaElement>(
+      `[data-annotation-id="${queue.activeId}"] textarea`,
+    )
+    field?.focus({ preventScroll: true })
+  }, [queue.open, queue.activeId, isOwner])
+
+  useEffect(() => {
+    if (!queue.open || !isOwner) return
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.button !== 0) return
+      const target = event.target
+      if (!(target instanceof Element)) return
+      const host = target.closest<HTMLElement>('[data-testid="canvas"]')
+      if (!host) return
+      if (editor.state.busy || editor.interactionActive) return
+      if (!commitPendingEdits(editor)) return
+      const rect = host.getBoundingClientRect()
+      const screen = { x: event.clientX - rect.left, y: event.clientY - rect.top }
+      const world = screenToWorld(editor.effectiveView(), screen)
+      const hit = editor.hit(world, true)
+      if (!hit) return
+      const local = anchorFromWorldPoint(editor, hit, world)
+      if (!local) return
+      event.preventDefault()
+      event.stopPropagation()
+      event.stopImmediatePropagation()
+      editor.select([hit])
+      const added = addAnnotation(editor, hit, '', local)
+      setNotice(added ? '' : copy.limitReached(MAX_ANNOTATION_QUEUE_ITEMS))
+    }
+    window.addEventListener('pointerdown', onPointerDown, true)
+    return () => window.removeEventListener('pointerdown', onPointerDown, true)
+  }, [queue.open, editor, copy, isOwner])
+
+  useEffect(() => {
+    if (!queue.open || !isOwner) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229) return
+      const target = event.target
+      if (target instanceof Element && target.closest('.command-search-dialog, .nomi-model-popover, .nomi-settings-modal, .selection-ai-options-dialog, .nomi-lightbox, .comment-popover, .rich-text-editor')) return
+      event.preventDefault()
+      event.stopPropagation()
+      closeAnnotationQueue()
+    }
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
+  }, [queue.open, isOwner])
+
+  useEffect(() => { if (!queue.open) setNotice('') }, [queue.open])
+
+  if (!isOwner || !queue.open || queue.docId !== panel.docId || typeof document === 'undefined') return null
+
+  const doc = editor.state.doc
+  const canvas = document.querySelector<HTMLElement>('[data-testid="canvas"]')
+  const rect = canvas?.getBoundingClientRect() ?? { left: 0, top: 0, width: 0, height: 0 }
+  const viewportWidth = typeof window !== 'undefined' ? window.innerWidth : rect.width
+  const viewportHeight = typeof window !== 'undefined' ? window.innerHeight : rect.height
+  const panelLeft = Math.max(8, Math.min(rect.left + 12, Math.max(8, viewportWidth - 332)))
+  const panelTop = Math.max(8, Math.min(rect.top + 12, Math.max(8, viewportHeight - 420)))
+  const issues = queue.items.length > 0 ? annotationQueueIssues(editor, queue.items, locale) : []
+  const statusText = notice || issues[0] || ''
+  const pageName = (pageId: string) => doc.pages.find(page => page.id === pageId)?.name || pageId
+
+  const markers = queue.items.map((item, index) => {
+    const world = annotationWorldPoint(editor, item)
+    if (!world) return null
+    const pageId = doc.nodes[item.nodeId] ? findNodePageId(editor, item.nodeId) ?? item.pageId : item.pageId
+    if (pageId !== panel.page) return null
+    const screen = worldToScreen(view, world)
+    return (
+      <button
+        key={item.id}
+        type="button"
+        className={`ai-annotation-pin${queue.activeId === item.id ? ' is-active' : ''}`}
+        data-testid="ai-annotation-pin"
+        data-annotation-id={item.id}
+        aria-label={copy.pinLabel(index + 1, item.nodeName)}
+        title={`${item.nodeName}${item.note.trim() ? ` · ${item.note.trim()}` : ''}`}
+        style={{ left: rect.left + screen.x, top: rect.top + screen.y }}
+        onPointerDown={event => event.stopPropagation()}
+        onClick={event => {
+          event.stopPropagation()
+          locateAnnotation(editor, item)
+          setNotice('')
+        }}
+      >
+        {index + 1}
+      </button>
+    )
+  })
+
+  return createPortal(
+    <>
+      {markers}
+      <section
+        ref={panelRef}
+        className="ai-annotation-queue"
+        data-testid="ai-annotation-queue"
+        data-ai-annotation-ui=""
+        aria-label={copy.title}
+        style={{ position: 'fixed', left: panelLeft, top: panelTop, width: 320, zIndex: 72 }}
+        onPointerDown={event => event.stopPropagation()}
+        onKeyDown={event => {
+          if (event.key !== 'Escape' || event.nativeEvent.isComposing) return
+          event.preventDefault()
+          event.stopPropagation()
+          closeAnnotationQueue()
+        }}
+      >
+        <header className="ai-annotation-queue-head">
+          <strong>
+            <Layers size={13} aria-hidden="true" />
+            <span>{copy.title}</span>
+            <span className="ai-annotation-queue-count">{queue.items.length}/{MAX_ANNOTATION_QUEUE_ITEMS}</span>
+          </strong>
+          <button type="button" className="nomi-mini-btn" aria-label={copy.close} title={copy.close} onClick={closeAnnotationQueue}>
+            <X size={11} aria-hidden="true" />
+          </button>
+        </header>
+        <p className="ai-annotation-queue-hint">{copy.hint}</p>
+        <div className="ai-annotation-queue-actions">
+          <button
+            type="button"
+            className="nomi-mini-btn"
+            data-testid="ai-annotation-add-selection"
+            disabled={panel.selection.length === 0 || queue.items.length >= MAX_ANNOTATION_QUEUE_ITEMS}
+            title={panel.selection.length === 0 ? copy.addSelectionDisabled : undefined}
+            onClick={() => {
+              const result = addAnnotationsForSelection(editor)
+              setNotice(result.skipped > 0 ? copy.limitReached(MAX_ANNOTATION_QUEUE_ITEMS) : '')
+            }}
+          >
+            <Plus size={11} aria-hidden="true" />
+            <span>{copy.addSelection(panel.selection.length)}</span>
+          </button>
+        </div>
+        {queue.items.length === 0 ? (
+          <p className="ai-annotation-queue-empty">{copy.empty}</p>
+        ) : (
+          <ul className="ai-annotation-queue-list">
+            {queue.items.map((item, index) => {
+              const node = doc.nodes[item.nodeId]
+              const pageId = node ? findNodePageId(editor, item.nodeId) ?? item.pageId : item.pageId
+              return (
+                <li
+                  key={item.id}
+                  className={`ai-annotation-item${queue.activeId === item.id ? ' is-active' : ''}${node ? '' : ' is-missing'}`}
+                  data-annotation-id={item.id}
+                >
+                  <div className="ai-annotation-item-head">
+                    <button
+                      type="button"
+                      className="ai-annotation-layer"
+                      data-testid="ai-annotation-locate"
+                      disabled={!node}
+                      title={copy.locate(item.nodeName)}
+                      onClick={() => {
+                        if (locateAnnotation(editor, item)) setNotice('')
+                      }}
+                    >
+                      <Layers size={11} aria-hidden="true" />
+                      <span>{item.nodeName}</span>
+                      <code>{copy.pagePrefix} {pageName(pageId)}</code>
+                    </button>
+                    <button
+                      type="button"
+                      className="nomi-mini-btn"
+                      data-testid="ai-annotation-remove"
+                      aria-label={copy.remove(index)}
+                      title={copy.remove(index)}
+                      onClick={() => removeAnnotation(item.id)}
+                    >
+                      <Trash2 size={11} aria-hidden="true" />
+                    </button>
+                  </div>
+                  {!node && <span className="ai-annotation-missing">{copy.layerMissing}</span>}
+                  <textarea
+                    data-testid="ai-annotation-note"
+                    aria-label={copy.noteLabel(index)}
+                    value={item.note}
+                    maxLength={MAX_ANNOTATION_NOTE_LENGTH}
+                    rows={2}
+                    placeholder={copy.notePlaceholder}
+                    onChange={event => {
+                      updateAnnotation(item.id, { note: event.target.value })
+                      if (notice) setNotice('')
+                    }}
+                    onFocus={() => setActiveAnnotation(item.id)}
+                  />
+                </li>
+              )
+            })}
+          </ul>
+        )}
+        {statusText && <p className="ai-annotation-queue-status" role="status">{statusText}</p>}
+        <footer className="ai-annotation-queue-foot">
+          <button
+            type="button"
+            className="nomi-mini-btn"
+            data-testid="ai-annotation-clear"
+            disabled={queue.items.length === 0}
+            onClick={() => {
+              clearAnnotationQueue()
+              setNotice('')
+            }}
+          >
+            {copy.clear}
+          </button>
+          <button
+            type="button"
+            className="primary ai-annotation-queue-send"
+            data-testid="ai-annotation-send"
+            disabled={queue.items.length === 0 || issues.length > 0}
+            onClick={() => {
+              const result = sendAnnotationQueue(editor, locale)
+              if (!result.sent) setNotice(result.reason || copy.empty)
+            }}
+          >
+            {copy.send(queue.items.length)}
+          </button>
+        </footer>
+      </section>
+    </>,
+    document.body,
+  )
+}

@@ -1,7 +1,7 @@
 import { loadStoredSessions, saveStoredSessions, MAX_STORED_SESSIONS } from './agent-session-storage'
+import type { EditDraft, LocalWritePrompt, QueuedMessage, Row, SavedSession, SystemCardData } from './agent-panel-types'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { useEditorPanelSlice } from '../editor-selectors'
-import { createPortal } from 'react-dom'
 import {
   AppWindow,
   ArrowDown,
@@ -48,7 +48,7 @@ import { assistantStatus, cancelTurn, requestTurn, snapshotContext, type AgentTu
 import { selectionAiLocalBlockedMessage, selectionAiModelSettingsLabel } from './selection-ai-actions'
 import { compareUserFile, sketchRoundTripGaps, type DesignGap } from './format-gap'
 import type { AgentTargetDetail } from './target-event'
-import { subscribeAgentSettings, takePendingAgentSettings } from './design-agent-dock'
+import { subscribeAgentSettings, takePendingAgentSettings, takePendingAgentTemplate } from './design-agent-dock'
 import {
   DesignMcpBridge,
   DesignToolGate,
@@ -98,25 +98,25 @@ import {
   type MentionableLayer,
 } from './layer-references'
 import { PermissionCard } from './PermissionCard'
-import { ModelPickerPopover, placeFixedPopoverAboveAnchor, type PickerProvider } from './ModelPickerPopover'
+import { ModelPickerPopover, type PickerProvider } from './ModelPickerPopover'
 import { peekImageAssistantRequest, subscribeImageAssistant } from './image-assistant-session'
 import { assistantWindowHost } from '../assistant-window'
 import { assistantWindowMessages, assistantWindowPlan, assistantWindowTransient } from './assistant-window-projection'
 import { ContextCompactionBar, DesignChangesPanel, TaskPlanCard } from './DesignChangesPanel'
+import { AiCheckpointCardForRow, useAiCheckpointRecorder } from './AiCheckpointViews'
+import { SpeechInputButton } from './SpeechInputButton'
+import { WorkflowTemplatesMenu } from './WorkflowTemplatesMenu'
+import { appendSpeechTranscript } from './local-speech'
 import { truncateLlmMessagesBeforeUser, truncateLlmMessagesThroughRow } from './conversation-history'
 import { ContextUsageRing } from './ContextUsageRing'
-import { AgentSettings, type AgentSettingsSectionId } from './AgentSettings'
+import type { AgentSettingsSectionId } from './AgentSettings'
 import { ImageAssistantDialog } from './ImageAssistantDialog'
-import {
-  createUnsupportedFeatureDiagnostic,
-  imageAttachmentLimitNotice,
-  imageAttachmentReadError,
-  isSupportedImageAttachmentFile,
-  isVideoReferenceFile,
-  MAX_IMAGE_ATTACHMENTS,
-  selectImageAttachmentFiles,
-  type UnsupportedFeatureDiagnostic,
-} from './unsupported-features'
+import type { UnsupportedFeatureDiagnostic } from './unsupported-features'
+import { attachmentLocaleFor, attachmentToToolImages, buildAttachmentContext, promptAttachmentMeta, type PromptAttachment, type PromptAttachmentMeta } from './prompt-attachments'
+import { PromptAttachmentFileInput, PromptContextTray } from './PromptAttachmentTray'
+import { usePromptAttachments } from './usePromptAttachments'
+import { buildMakeKitContextForIds, type MakeKit } from './make-kits'
+import { listMakeKits, MAKE_KITS_CHANGED } from './make-kits-store'
 import {
   captureCanvasSnapshot,
   diffCanvasSnapshots,
@@ -125,6 +125,7 @@ import {
   revertDesignChanges,
   type DesignChangeItem,
 } from './design-changes'
+import { attachCheckpointToRows } from './ai-checkpoints'
 import { modalKeyDown, useModalOwnership } from '../modal-keyboard'
 import { extractDesignSystemFromCanvas } from './design-system-extract'
 import {
@@ -140,69 +141,13 @@ import {
 } from './local-ai-store'
 import './design-agent.css'
 import { useProfessionalDialogText } from '../professional-dialog-messages'
+import { AgentSettingsModal, ComposerPalette, ImageLightbox } from './DesignAgentOverlays'
+import { buildLocalTaskPlan, executeApprovedLocalPlan, planExecutionPrompt, planExecutedMessage, type PendingLocalPlan } from './plan-mode'
+import { openAnnotationQueue } from './annotation-queue'
+import { AnnotationQueueHost } from './AnnotationQueueHost'
 
-type SystemCardData = {
-  title: string
-  subtitle?: string
-  metrics?: Array<{ label: string; value: string }>
-  items?: Array<{ label: string; badge?: string; detail?: string }>
-}
-
-type FailurePrompt = { message: string; pageId: string; selection?: readonly string[]; images?: ToolExecutionImage[]; skillNote?: string }
-
-type Row = {
-  id: string
-  role: 'user' | 'agent' | 'plan' | 'tool' | 'system' | 'compaction'
-  text: string
-  reasoning?: string
-  tools?: AgentToolRecord[]
-  images?: ToolExecutionImage[]
-  systemCard?: SystemCardData
-  compaction?: ContextCompactionInfo
-  status?: string
-  provider?: string
-  model?: string
-  fallbackFrom?: string
-  redactedCount?: number
-  usage?: StreamUsage
-  streaming?: boolean
-}
-
-type QueuedMessage = {
-  id: string
-  text: string
-  pageId: string
-  images?: ToolExecutionImage[]
-  selection: string[]
-  skillNote?: string
-}
-
-export type SavedSession = {
-  id: string
-  title: string
-  rows: Row[]
-  llmMessages: LlmMessage[]
-  usage: StreamUsage
-  updatedAt: number
-  /** Conversations are scoped to the file they were started in. */
-  documentId: string
-  /** True once this conversation received untrusted external MCP tool output. */
-  sessionTainted?: boolean
-}
-
-type EditDraft = {
-  rowIndex: number
-  rows: Row[]
-  llmMessages: LlmMessage[]
-  inputBefore: string
-}
-
-type LocalWritePrompt = {
-  summary: string[]
-  pageName: string
-  resolve: (allowed: boolean) => void
-}
-
+export type { SavedSession } from './agent-panel-types'
+type FailurePrompt = { message: string; pageId: string; selection?: readonly string[]; images?: ToolExecutionImage[]; attachments?: PromptAttachment[]; skillNote?: string }
 function rowsFrom(turn: AgentTurn, previous: Row[]): Row[] {
   const next = [...previous]
   for (const item of turn.items) {
@@ -266,8 +211,12 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
   const [kbDocCount, setKbDocCount] = useState(0)
   const [pendingPermission, setPendingPermission] = useState<PermissionPrompt | null>(null)
   const [pendingQueue, setPendingQueue] = useState<QueuedMessage[]>([])
-  const [attachments, setAttachments] = useState<ToolExecutionImage[]>([])
   const [unsupportedDiagnostic, setUnsupportedDiagnostic] = useState<UnsupportedFeatureDiagnostic | null>(null)
+  const { attachments, addFiles, appendToolImages, removeAttachment, clearAttachments } = usePromptAttachments({
+    locale: attachmentLocaleFor(locale), desktop, setError, setUnsupportedDiagnostic,
+  })
+  const [kits, setKits] = useState<MakeKit[]>([])
+  const [attachedKitIds, setAttachedKitIds] = useState<string[]>([])
   const [dragOver, setDragOver] = useState(false)
   const [lightboxSrc, setLightboxSrc] = useState<string | null>(null)
   const [poppedOut, setPoppedOut] = useState(false)
@@ -289,6 +238,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
   const [localWritePrompt, setLocalWritePrompt] = useState<LocalWritePrompt | null>(null)
   const [activeSkillNote, setActiveSkillNote] = useState('')
   const [taskPlan, setTaskPlan] = useState<TaskPlanState | null>(null)
+  const pendingLocalPlanRef = useRef<PendingLocalPlan | null>(null)
   const [designChanges, setDesignChanges] = useState<DesignChangeItem[]>([])
   const [turnChangeIds, setTurnChangeIds] = useState<string[]>([])
   const [showChanges, setShowChanges] = useState(false)
@@ -296,6 +246,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
   const [copiedRowId, setCopiedRowId] = useState<string | null>(null)
   const [settingsOpen, setSettingsOpen] = useState<AgentSettingsSectionId | null>(null)
   const [imageAssistantOpen, setImageAssistantOpen] = useState(false)
+  const { record: recordCheckpoint } = useAiCheckpointRecorder(editor, snapshot.doc.id)
 
   const [initialSessionId] = useState(() => `page-${crypto.randomUUID()}`)
   const session = useRef(initialSessionId)
@@ -405,6 +356,25 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     }).catch(() => {})
   }, [editor, desktop])
 
+  useEffect(() => {
+    let live = true
+    const reload = () => {
+      void listMakeKits(desktop).then(next => {
+        if (!live) return
+        setKits(next)
+        setAttachedKitIds(prev => prev.filter(id => next.some(kit => kit.id === id && kit.enabled)).slice(0, 4))
+      }).catch(() => { if (live) setKits([]) })
+    }
+    reload()
+    window.addEventListener(MAKE_KITS_CHANGED, reload)
+    window.addEventListener(AI_STORE_CHANGED, reload)
+    return () => {
+      live = false
+      window.removeEventListener(MAKE_KITS_CHANGED, reload)
+      window.removeEventListener(AI_STORE_CHANGED, reload)
+    }
+  }, [desktop])
+
   // Selection quick actions may ask the dock to surface one settings section
   // (e.g. the image generator); consume the pending request on mount and on
   // later requests while the panel is already open.
@@ -412,6 +382,11 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     const consume = () => {
       const section = takePendingAgentSettings()
       if (section === 'image') setImageAssistantOpen(true); else if (section) setSettingsOpen(section)
+      const template = takePendingAgentTemplate()
+      if (template) {
+        setInput(template.prompt)
+        if (template.skillName) setActiveSkillNote(template.skillName)
+      }
     }
     consume()
     return subscribeAgentSettings(consume)
@@ -544,12 +519,13 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     setFailurePrompt(null)
     setPendingPermission(null)
     setPendingQueue([])
-    setAttachments([])
+    clearAttachments()
     setUnsupportedDiagnostic(null)
     setGaps([])
     setGapLabel('')
     setComparisonFile(null); setLightboxSrc(null)
     setActiveSkillNote('')
+    pendingLocalPlanRef.current = null
     setTaskPlan(null)
     setDesignChanges([])
     setTurnChangeIds([])
@@ -662,43 +638,13 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     const bridge = getBridge()
     const res = await bridge.executeTool('get_screenshot', { scale: 1 }, gateRef.current)
     if (res.ok && res.images?.length) {
-      const room = Math.max(0, MAX_IMAGE_ATTACHMENTS - attachments.length)
-      if (!room) { setError(imageAttachmentLimitNotice(locale, 0, 1)); return false }
-      const accepted = res.images.slice(0, room)
-      if (res.images.length > room) setError(imageAttachmentLimitNotice(locale, 0, res.images.length - room))
-      setAttachments(prev => prev.length >= MAX_IMAGE_ATTACHMENTS ? prev : [...prev, ...accepted].slice(0, MAX_IMAGE_ATTACHMENTS))
-      return true
+      const { accepted, overflow } = appendToolImages(res.images)
+      if (!accepted && overflow) return false
+      return accepted > 0
     }
     setError(res.error || '当前无法截取画布预览')
     return false
-  }, [attachments.length, getBridge, locale])
-
-  const addImageFiles = useCallback((files: FileList | File[]) => {
-    const incoming = Array.from(files)
-    const videoFiles = incoming.filter(file => isVideoReferenceFile(file))
-    if (videoFiles.length > 0) {
-      setUnsupportedDiagnostic(createUnsupportedFeatureDiagnostic('ai_video_reference'))
-    }
-    const validImages = incoming.filter(file => !isVideoReferenceFile(file) && isSupportedImageAttachmentFile(file))
-    if (validImages.length > 0 && videoFiles.length === 0) {
-      setUnsupportedDiagnostic(null)
-    }
-    const { accepted, tooLarge, overflow } = selectImageAttachmentFiles(validImages, attachments.length)
-    const notice = imageAttachmentLimitNotice(locale, tooLarge, overflow)
-    if (notice) setError(notice)
-    else if (accepted.length) setError('')
-    for (const f of accepted) {
-      const reader = new FileReader()
-      reader.onload = () => {
-        const data = reader.result
-        if (typeof data === 'string') {
-          setAttachments(prev => prev.length >= MAX_IMAGE_ATTACHMENTS ? prev : [...prev, { mimeType: f.type || 'image/png', data }])
-        }
-      }
-      reader.onerror = () => setError(imageAttachmentReadError(locale))
-      reader.readAsDataURL(f)
-    }
-  }, [attachments.length, locale])
+  }, [appendToolImages, getBridge, setError])
 
   const pushSystemCard = useCallback((card: SystemCardData) => {
     setRows(current => [
@@ -737,11 +683,12 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     setFailurePrompt(null)
     setPendingPermission(null)
     setPendingQueue([])
-    setAttachments([])
+    clearAttachments()
     setUnsupportedDiagnostic(null)
     setGaps([])
     setGapLabel('')
     setActiveSkillNote('')
+    pendingLocalPlanRef.current = null
     setTaskPlan(null)
     setDesignChanges([])
     setShowChanges(false)
@@ -906,6 +853,8 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
       setBusy(true)
       setError('')
       setFailurePrompt(null)
+      const juryBefore = captureCanvasSnapshot(editor)
+      const juryChanges: DesignChangeItem[] = []
 
       try {
         const juryResult = await runDesignJuryCritique({
@@ -936,6 +885,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
             },
             onChanges: newChanges => {
               if (ticket === generation.current && newChanges.length > 0) {
+                juryChanges.push(...newChanges)
                 setDesignChanges(prev => [...newChanges, ...prev].slice(0, 120))
               }
             },
@@ -980,6 +930,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
         llmMessages.current = sanitizeLlmMessages(juryResult.messages)
         if (juryResult.sessionAutoApproved !== undefined) sessionAutoApprovedRef.current = juryResult.sessionAutoApproved
         if (juryResult.sessionTainted || hasExternalMcpTaint(llmMessages.current)) sessionTaintedRef.current = true
+        if (juryChanges.length > 0) recordCheckpoint({ sessionId, turnId: `jury-${crypto.randomUUID()}`, prompt: parsed.args ? `/jury ${parsed.args}` : '/jury', toolName: 'design-jury', before: juryBefore, changes: juryChanges })
         const nextUsage: StreamUsage = {
           inputTokens: sessionUsage.inputTokens + juryResult.usage.inputTokens,
           outputTokens: sessionUsage.outputTokens + juryResult.usage.outputTokens,
@@ -1164,6 +1115,11 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
       return true
     }
 
+    if (cmd.name === 'annotate') {
+      openAnnotationQueue(editor)
+      return true
+    }
+
     if (cmd.name === 'compact') {
       const compacted = compactLlmMessages(llmMessages.current, 2)
       if (!compacted) {
@@ -1183,7 +1139,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     }
 
     return false
-  }, [activeProvider, autoCompactTokens, activeModel, availability?.tone, captureCanvasAttachment, desktop, editor, endpoint, freshConversation, getBridge, locale, page?.id, page?.name, permissionMode, providers, pushSystemCard, sessionUsage.inputTokens, sessionUsage.outputTokens, sessionUsage.totalTokens, sketchMode, snapshot.doc, snapshot.selection, useKnowledgeBase])
+  }, [activeProvider, autoCompactTokens, activeModel, availability?.tone, captureCanvasAttachment, recordCheckpoint, desktop, editor, endpoint, freshConversation, getBridge, locale, page?.id, page?.name, permissionMode, providers, pushSystemCard, sessionUsage.inputTokens, sessionUsage.outputTokens, sessionUsage.totalTokens, sketchMode, snapshot.doc, snapshot.selection, useKnowledgeBase])
 
   const stopGeneration = useCallback(() => {
     const streaming = abortRef.current
@@ -1246,18 +1202,22 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     options?: {
       useLocalRules?: boolean
       images?: ToolExecutionImage[]
+      attachments?: PromptAttachment[]
       editCut?: { rows: Row[]; llmMessages: LlmMessage[] }
       selection?: readonly string[]
       skillNote?: string
+      permissionOverride?: PermissionMode
     },
   ) => {
     const text = message.trim()
     if (!text) return
+    const turnPermissionMode = options?.permissionOverride ?? permissionMode
 
     // Nomi Pending Message Queue: if already generating, queue this follow-up instead of dropping it
     if (busy) {
       if (text.startsWith('/')) return
-      const queuedImages = options?.images ?? [...attachments]
+      const queuedAttachments = options?.attachments ?? [...attachments]
+      const queuedImages = options?.images ?? attachmentToToolImages(queuedAttachments)
       const queuedSelection = (options?.selection ?? editor.state.selection).slice()
       const queuedSkillNote = options?.skillNote ?? (activeSkillNote || undefined)
       setPendingQueue(prev => [
@@ -1268,11 +1228,12 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
           pageId,
           selection: queuedSelection,
           ...(queuedImages.length ? { images: queuedImages } : {}),
+          ...(queuedAttachments.length ? { attachments: queuedAttachments } : {}),
           ...(queuedSkillNote ? { skillNote: queuedSkillNote } : {}),
         },
       ])
       setInput('')
-      setAttachments([])
+      clearAttachments()
       setExcludedSelection([])
       if (!options?.skillNote && activeSkillNote) setActiveSkillNote('')
       return
@@ -1299,21 +1260,27 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     if (!options?.useLocalRules) {
       const quotaViolation = await checkProviderQuota(activeProvider?.id, desktop)
       if (quotaViolation) {
-        setError(providerQuotaMessage(quotaViolation, locale === 'en' ? 'en' : 'zh-CN'))
+        setError(providerQuotaMessage(quotaViolation, attachmentLocaleFor(locale)))
         return
       }
     }
 
     const ticket = generation.current
     const sessionId = session.current
-    const pendingImages = options?.images ?? [...attachments]
+    const pendingAttachments = options?.attachments ?? [...attachments]
+    const pendingImages = options?.images ?? attachmentToToolImages(pendingAttachments)
+    const attachmentContext = buildAttachmentContext(pendingAttachments)
+    const kitContext = buildMakeKitContextForIds(kits, attachedKitIds)
+    const pendingAttachmentMeta = pendingAttachments.map(attachment => promptAttachmentMeta(attachment, attachmentLocaleFor(locale)))
+    const pendingKitNames = kits.filter(kit => attachedKitIds.includes(kit.id)).map(kit => kit.name)
+    const extraContext = [kitContext, attachmentContext].filter(Boolean).join('\n')
     const effectiveSkillNote = options?.skillNote ?? activeSkillNote
     const skillPrefix = effectiveSkillNote ? `[请先调用 design_skill_load 加载并遵循技能 "${effectiveSkillNote}"]\n` : ''
     const referencedIds = parseLayerRefs(text).map(ref => ref.id)
     const requestedSelection = options?.selection ?? editor.state.selection
     const layerContext = buildLayerContextBlock(editor.state.doc, requestedSelection, referencedIds, uiMode)
     const contextPrefix = layerContext ? `${layerContext}\n` : ''
-    const effectiveMessage = `${skillPrefix}${contextPrefix}${text}`
+    const effectiveMessage = `${skillPrefix}${extraContext ? `${extraContext}\n` : ''}${contextPrefix}${text}`
     const editCut = options?.editCut
 
     if (editCut) {
@@ -1331,7 +1298,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     setFailurePrompt(null)
     setInput('')
     setCursorPos(0)
-    setAttachments([])
+    clearAttachments()
     setExcludedSelection([])
     setTurnChangeIds([])
     if (!options?.skillNote && activeSkillNote) setActiveSkillNote('')
@@ -1345,11 +1312,13 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
 
       setRows(current => [
         ...(editCut ? editCut.rows : current),
-        { id: userRowId, role: 'user', text, ...(pendingImages.length ? { images: pendingImages } : {}) },
+        { id: userRowId, role: 'user', text, ...(pendingImages.length ? { images: pendingImages } : {}), ...(pendingAttachmentMeta.length ? { attachmentMeta: pendingAttachmentMeta } : {}), ...(pendingKitNames.length ? { kitNames: pendingKitNames } : {}) },
         { id: agentRowId, role: 'agent', text: '', reasoning: '', tools: [], streaming: true },
       ])
 
       const bridge = getBridge()
+      const checkpointBefore = captureCanvasSnapshot(editor)
+      const checkpointChanges: DesignChangeItem[] = []
       const updateAgentRow = (updater: (row: Row) => Row) => {
         if (ticket !== generation.current) return
         setRows(current => current.map(row => (row.id === agentRowId ? updater(row) : row)))
@@ -1370,7 +1339,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
           bridge,
           gate: gateRef.current,
           selection: requestedSelection,
-          permissionMode,
+          permissionMode: turnPermissionMode,
           sessionAutoApproved: sessionAutoApprovedRef.current,
           sessionTainted: sessionTaintedRef.current,
           useKnowledgeBase,
@@ -1412,10 +1381,11 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
               updateAgentRow(row => ({ ...row, usage }))
             },
             onTaskPlan: plan => {
-              if (ticket === generation.current) setTaskPlan(plan)
+              if (ticket === generation.current) { pendingLocalPlanRef.current = null; setTaskPlan(plan) }
             },
             onChanges: newChanges => {
               if (ticket === generation.current && newChanges.length > 0) {
+                checkpointChanges.push(...newChanges)
                 setDesignChanges(prev => [...newChanges, ...prev].slice(0, 120))
                 setTurnChangeIds(prev => [...newChanges.map(change => change.id), ...prev].slice(0, 120))
               }
@@ -1459,9 +1429,12 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
         if (!result.ok && result.error && !result.cancelled) {
           setError(result.error.message)
           setActor(assistantStatus(result.provider || 'api', result.error))
-          setFailurePrompt({ message: text, pageId, selection: requestedSelection.slice(), ...(pendingImages.length ? { images: pendingImages } : {}), ...(effectiveSkillNote ? { skillNote: effectiveSkillNote } : {}) })
+          setFailurePrompt({ message: text, pageId, selection: requestedSelection.slice(), ...(pendingImages.length ? { images: pendingImages } : {}), ...(pendingAttachments.length ? { attachments: pendingAttachments } : {}), ...(effectiveSkillNote ? { skillNote: effectiveSkillNote } : {}) })
         }
 
+        const turnCheckpoint = checkpointChanges.length > 0
+          ? recordCheckpoint({ sessionId, turnId: agentRowId, prompt: text, toolName: checkpointChanges[0]?.toolName, before: checkpointBefore, changes: checkpointChanges })
+          : null
         setRows(current => {
           const updated = current.map(row =>
             row.id === agentRowId
@@ -1474,6 +1447,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
                   redactedCount: result.redactedCount || row.redactedCount,
                   usage: result.usage.totalTokens > 0 ? result.usage : row.usage,
                   streaming: false,
+                  ...(turnCheckpoint ? { checkpointId: turnCheckpoint.id } : {}),
                 }
               : row,
           )
@@ -1484,7 +1458,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
         if (ticket !== generation.current) return
         const msg = failure instanceof Error ? failure.message : '设计助手失败'
         setError(msg)
-        setFailurePrompt({ message: text, pageId, selection: requestedSelection.slice(), ...(pendingImages.length ? { images: pendingImages } : {}), ...(effectiveSkillNote ? { skillNote: effectiveSkillNote } : {}) })
+        setFailurePrompt({ message: text, pageId, selection: requestedSelection.slice(), ...(pendingImages.length ? { images: pendingImages } : {}), ...(pendingAttachments.length ? { attachments: pendingAttachments } : {}), ...(effectiveSkillNote ? { skillNote: effectiveSkillNote } : {}) })
         updateAgentRow(row => ({ ...row, text: row.text || msg, streaming: false }))
       } finally {
         if (abortRef.current === controller) abortRef.current = null
@@ -1497,9 +1471,15 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     const context = snapshotContext(editor, pageId, text, requestedSelection)
     const fence: AgentFence = { documentId: context.document_id, session: context.session, revision: context.revision }
     const baseRows = editCut?.rows
+    const withPromptMeta = (items: Row[]) => {
+      if (!pendingAttachmentMeta.length && !pendingKitNames.length) return items
+      const index = items.map(row => row.role).lastIndexOf('user')
+      if (index < 0) return items
+      return items.map((row, i) => i === index ? { ...row, ...(pendingAttachmentMeta.length ? { attachmentMeta: pendingAttachmentMeta } : {}), ...(pendingKitNames.length ? { kitNames: pendingKitNames } : {}) } : row)
+    }
     const finishLocalRows = (turn: AgentTurn, extra?: Row[]) => {
       setRows(current => {
-        const updated = rowsFrom(turn, baseRows ?? current)
+        const updated = withPromptMeta(rowsFrom(turn, baseRows ?? current))
         const withExtra = extra?.length ? [...updated, ...extra] : updated
         persistCurrentSession(withExtra, sessionUsage)
         return withExtra
@@ -1507,10 +1487,11 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     }
     const localController = new AbortController()
     localAbortRef.current = localController
+    let localCheckpointId: string | undefined
     try {
       const turn = await requestTurn(desktop, endpoint, {
         session_id: sessionId,
-        message: text,
+        message: extraContext ? `${extraContext}\n${text}` : text,
         history: history.current,
         context,
         use_local_rules: options?.useLocalRules === true,
@@ -1520,9 +1501,9 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
       if (turn.failure) {
         setActor(assistantStatus(turn.assistant, turn.failure))
         setError(turn.failure.message)
-        setFailurePrompt({ message: text, pageId, selection: requestedSelection.slice(), ...(effectiveSkillNote ? { skillNote: effectiveSkillNote } : {}) })
+        setFailurePrompt({ message: text, pageId, selection: requestedSelection.slice(), ...(pendingAttachments.length ? { attachments: pendingAttachments } : {}), ...(effectiveSkillNote ? { skillNote: effectiveSkillNote } : {}) })
         setRows(current => {
-          const updated = rowsFrom(turn, baseRows ?? current)
+          const updated = withPromptMeta(rowsFrom(turn, baseRows ?? current))
           persistCurrentSession(updated, sessionUsage)
           return updated
         })
@@ -1530,9 +1511,12 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
       }
       if (turn.operations.length) {
         const plannedChanges = summarizeAgentOperations(editor, turn.operations, 20, locale)
-        if (permissionMode === 'plan') {
-          // Plan mode is a read-only preview. Never submit the batch, so node
-          // properties, the current page and the undo stack stay untouched.
+        if (turnPermissionMode === 'plan') {
+          // Plan mode is a read-only preview. Stage the deterministic batch for
+          // explicit one-click approval; never submit it from Plan Mode itself.
+          const plan = buildLocalTaskPlan(plannedChanges, locale)
+          pendingLocalPlanRef.current = { planUpdatedAt: plan.updatedAt, operations: turn.operations, mutationId: turn.mutationId, fence, pageId }
+          setTaskPlan(plan)
           setActor(assistantStatus(turn.assistant, null))
           finishLocalRows(turn, [{
             id: `plan-${crypto.randomUUID()}`,
@@ -1541,13 +1525,13 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
           }])
           return
         }
-        if (permissionMode === 'ask') {
+        if (turnPermissionMode === 'ask') {
           const allowed = await requestLocalWriteConfirmation(plannedChanges, page?.name || pageId)
           if (ticket !== generation.current || localController.signal.aborted) return
           if (!allowed) {
             setActor(assistantStatus(turn.assistant, null))
             setRows(current => {
-              const updated = rowsFrom(turn, baseRows ?? current)
+              const updated = withPromptMeta(rowsFrom(turn, baseRows ?? current))
               const cancelled: Row[] = [
                 ...updated,
                 { id: `cancelled-${crypto.randomUUID()}`, role: 'agent', text: tr('已取消写入，画布保持不变。') },
@@ -1566,7 +1550,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
           setError(reason)
           setActor('')
           setRows(current => {
-            const updated = [...(baseRows ?? current), { id: `user-${crypto.randomUUID()}`, role: 'user' as const, text }, { id: `conflict-${crypto.randomUUID()}`, role: 'agent' as const, text: reason }]
+            const updated = withPromptMeta([...(baseRows ?? current), { id: `user-${crypto.randomUUID()}`, role: 'user' as const, text }, { id: `conflict-${crypto.randomUUID()}`, role: 'agent' as const, text: reason }])
             persistCurrentSession(updated, sessionUsage)
             return updated
           })
@@ -1576,18 +1560,19 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
         if (diff.length > 0) {
           setDesignChanges(prev => [...diff, ...prev].slice(0, 120))
           setTurnChangeIds(diff.map(change => change.id))
+          localCheckpointId = recordCheckpoint({ sessionId, turnId: `turn-${crypto.randomUUID()}`, prompt: text, toolName: 'local-rules', before: beforeSnap, changes: diff }).id
         }
       }
       if (ticket !== generation.current || localController.signal.aborted) return
       setActor(assistantStatus(turn.assistant, null))
       setRows(current => {
-        const updated = rowsFrom(turn, baseRows ?? current)
+        const updated = attachCheckpointToRows(withPromptMeta(rowsFrom(turn, baseRows ?? current)), localCheckpointId)
         persistCurrentSession(updated, sessionUsage)
         return updated
       })
       const failed = !turn.operations.length ? turn.items.find(item => String(item.type) === 'McpToolCall' && String(item.status) === 'Failed') : undefined
       if (failed) setError(String(failed.error || turn.summary || '操作没有执行'))
-      if (permissionMode !== 'plan' && turn.targetPageId && (pinned !== null || turn.targetPageId !== editor.state.page) && editor.state.doc.pages.some(item => item.id === turn.targetPageId)) {
+      if (turnPermissionMode !== 'plan' && turn.targetPageId && (pinned !== null || turn.targetPageId !== editor.state.page) && editor.state.doc.pages.some(item => item.id === turn.targetPageId)) {
         pinnedDocument.current = editor.state.doc.id
         setPinned(turn.targetPageId)
       }
@@ -1595,12 +1580,12 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
       if (ticket !== generation.current || localController.signal.aborted) return
       const message = failure instanceof Error ? failure.message : '设计助手失败'
       setError(message)
-      setFailurePrompt({ message: text, pageId, selection: requestedSelection.slice(), ...(effectiveSkillNote ? { skillNote: effectiveSkillNote } : {}) })
+      setFailurePrompt({ message: text, pageId, selection: requestedSelection.slice(), ...(pendingAttachments.length ? { attachments: pendingAttachments } : {}), ...(effectiveSkillNote ? { skillNote: effectiveSkillNote } : {}) })
     } finally {
       if (localAbortRef.current === localController) localAbortRef.current = null
       if (ticket === generation.current) setBusy(false)
     }
-  }, [activeModel, activeProvider?.id, activeProvider?.model, activeSkillNote, attachments, autoCompactTokens, busy, canUseStreamingMcp, desktop, editor, endpoint, executeSlashCommand, getBridge, locale, page?.name, permissionMode, persistCurrentSession, requestLocalWriteConfirmation, sessionUsage, target, uiMode, useKnowledgeBase])
+  }, [activeModel, activeProvider?.id, activeProvider?.model, activeSkillNote, attachments, attachedKitIds, autoCompactTokens, busy, canUseStreamingMcp, clearAttachments, desktop, editor, endpoint, executeSlashCommand, getBridge, kits, locale, page?.name, permissionMode, persistCurrentSession, recordCheckpoint, requestLocalWriteConfirmation, sessionUsage, target, uiMode, useKnowledgeBase])
 
   const contextSelection = useMemo(
     () => snapshot.selection.filter(id => !excludedSelection.includes(id)),
@@ -1609,6 +1594,45 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
   // A per-prompt exclusion never outlives the canvas selection it referred to.
   const selectionKey = snapshot.selection.join('\n')
   useEffect(() => { setExcludedSelection([]) }, [selectionKey])
+
+  const approveTaskPlan = useCallback(async (edited: TaskPlanState) => {
+    if (busy) return
+    const pending = pendingLocalPlanRef.current
+    if (pending && pending.planUpdatedAt === edited.updatedAt) {
+      setBusy(true)
+      setError('')
+      try {
+        const outcome = await executeApprovedLocalPlan(editor, pending, edited, locale)
+        if (!outcome.ok) {
+          setError(outcome.reason)
+          return
+        }
+        pendingLocalPlanRef.current = null
+        permissionTouchedRef.current = true
+        setPermissionMode('auto')
+        if (outcome.diff.length > 0) {
+          setDesignChanges(prev => [...outcome.diff, ...prev].slice(0, 120))
+          setTurnChangeIds(outcome.diff.map(change => change.id))
+        }
+        setTaskPlan({ ...edited, steps: edited.steps.map(step => ({ ...step, status: 'completed' as const })) })
+        const message = planExecutedMessage(edited, outcome.diff.length, locale)
+        setRows(current => {
+          const next = [...current, { id: `plan-done-${crypto.randomUUID()}`, role: 'agent' as const, text: message }]
+          persistCurrentSession(next, sessionUsage)
+          return next
+        })
+      } catch (failure) {
+        setError(failure instanceof Error ? failure.message : String(failure))
+      } finally {
+        setBusy(false)
+      }
+      return
+    }
+    permissionTouchedRef.current = true
+    setPermissionMode('auto')
+    setTaskPlan(edited)
+    void send(planExecutionPrompt(edited, locale), target, { selection: contextSelection, permissionOverride: 'auto' })
+  }, [busy, contextSelection, editor, locale, persistCurrentSession, send, sessionUsage, target])
 
   const submitComposer = (text: string, pageId = target) => {
     if (editingDraft) {
@@ -1636,7 +1660,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     return { canUndo: true, undoToken: current.token }
   }
   const assistantSnapshot = () => ({
-    locale: (locale === 'en' ? 'en' : 'zh-CN') as 'en' | 'zh-CN',
+    locale: (attachmentLocaleFor(locale)) as 'en' | 'zh-CN',
     title: tr('设计助手'),
     appearance: sketchAppearance,
     context: [editor.state.doc.name, page?.name,
@@ -1699,6 +1723,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     setPendingQueue(rest)
     void send(next.text, next.pageId, {
       images: next.images,
+      ...(next.attachments?.length ? { attachments: next.attachments } : {}),
       selection: next.selection,
       ...(next.skillNote ? { skillNote: next.skillNote } : {}),
     })
@@ -1735,13 +1760,14 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     const pageId = initial.pageId
     const action = initial.selectionAction
     const prompt = initial.prompt
+    const initialSendOptions = initial.selection ? { selection: initial.selection } : undefined
     if (action) {
       const block = (message: string) => {
         setError(message)
         setModelSetupNeeded(true)
       }
       if (!desktop?.designAgent) {
-        if (prompt) void send(prompt, pageId)
+        if (prompt) void send(prompt, pageId, initialSendOptions)
         return
       }
       void desktop.designAgent.status().then(result => {
@@ -1753,13 +1779,13 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
           block(selectionAiLocalBlockedMessage(action, locale))
           return
         }
-        if (prompt) void send(prompt, pageId)
+        if (prompt) void send(prompt, pageId, initialSendOptions)
       }).catch(failure => {
         block(failure instanceof Error ? failure.message : tr('设计助手不可用'))
       })
       return
     }
-    if (prompt) void send(prompt, pageId)
+    if (prompt) void send(prompt, pageId, initialSendOptions)
     else queueMicrotask(() => composerRef.current?.focus({ preventScroll: true }))
   }, [initial])
 
@@ -1778,6 +1804,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     setError('')
     setModelSetupNeeded(false)
     setFailurePrompt(null)
+    pendingLocalPlanRef.current = null
     setTaskPlan(null)
     setEditingDraft(null)
     setExcludedSelection([])
@@ -2231,6 +2258,14 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
                       ))}
                     </div>
                   )}
+                  {(row.attachmentMeta?.some(item => item.kind !== 'image') || (row.kitNames && row.kitNames.length > 0)) && (
+                    <div className="nomi-attach-row is-history">
+                      {(row.kitNames ?? []).map(name => <span key={`kit-${name}`} className="nomi-kit-pill is-active" data-kit-history={name}>Make Kit · {name}</span>)}
+                      {(row.attachmentMeta ?? []).filter(item => item.kind !== 'image').map(item => (
+                        <span key={item.id} className="nomi-attach-history-chip" data-attachment-kind={item.kind} title={item.name}>{item.label} · {item.name}</span>
+                      ))}
+                    </div>
+                  )}
                   <div className="nomi-user-bubble">
                     <LayerRichText text={row.text} knownNodeIds={knownNodeIds} onSelectNode={selectCanvasNode} />
                   </div>
@@ -2313,6 +2348,9 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
                     onUndo={() => editor.undo()}
                     onZoomImage={setLightboxSrc}
                   />
+                  {row.checkpointId && (
+                    <AiCheckpointCardForRow checkpointId={row.checkpointId} editor={editor} onSelectNode={selectCanvasNode} />
+                  )}
                   {!row.streaming && !busy && row.text && (
                     <div className="nomi-row-actions is-left">
                       <button type="button" className="nomi-row-act-btn" title={tr('复制 Markdown')} aria-label={tr('复制回复')} onClick={() => copyRowText(row)}>
@@ -2372,11 +2410,12 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
         )}
       </div>
 
-      {taskPlan && <TaskPlanCard plan={taskPlan} onDismiss={() => setTaskPlan(null)} />}
+      {taskPlan && <TaskPlanCard plan={taskPlan} onDismiss={() => { pendingLocalPlanRef.current = null; setTaskPlan(null) }} locale={locale} busy={busy} onApprove={permissionMode === 'plan' ? approveTaskPlan : undefined} />}
 
       {showChanges && (
         <DesignChangesPanel
           changes={designChanges}
+          editor={editor}
           onSelectNode={selectCanvasNode}
           onRevertItem={handleRevertChange}
           onRevertTurn={handleRevertTurn}
@@ -2455,7 +2494,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
           onDrop={event => {
             event.preventDefault()
             setDragOver(false)
-            if (event.dataTransfer?.files?.length) addImageFiles(event.dataTransfer.files)
+            if (event.dataTransfer?.files?.length) void addFiles(event.dataTransfer.files)
           }}
         >
           {active && slashMatches.length > 0 && !busy && (
@@ -2579,33 +2618,17 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
             </div>
           )}
 
-          {attachments.length > 0 && (
-            <div className="nomi-attach-row">
-              {attachments.map((img, idx) => (
-                <div key={idx} className="nomi-attach-item">
-                  <img src={img.data} alt={locale === 'en' ? `Attachment ${idx + 1}` : `附件 ${idx + 1}`} className="nomi-attach-thumb" onClick={() => setLightboxSrc(img.data)} />
-                  <button
-                    type="button"
-                    className="nomi-attach-remove"
-                    aria-label={locale === 'en' ? 'Remove image' : '移除图片'}
-                    onClick={() => setAttachments(prev => prev.filter((_, i) => i !== idx))}
-                  >
-                    <X size={10} />
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-
-          <HostFileInput
-            ref={imageInput}
-            accept="image/png,image/jpeg,image/webp,image/gif"
-            multiple
-            hidden
-            onFiles={files => {
-              if (files.length) addImageFiles(files)
-            }}
+          <PromptContextTray
+            locale={attachmentLocaleFor(locale)}
+            attachments={attachments}
+            kits={kits}
+            attachedKitIds={attachedKitIds}
+            onToggleKit={id => setAttachedKitIds(prev => prev.includes(id) ? prev.filter(item => item !== id) : prev.length >= 4 ? prev : [...prev, id])}
+            onRemoveAttachment={removeAttachment}
+            onPreviewImage={src => setLightboxSrc(src)}
+            onOpenKitsSettings={() => setSettingsOpen('makeKits')}
           />
+          <PromptAttachmentFileInput ref={imageInput} onFiles={files => { void addFiles(files) }} />
 
           <textarea
             ref={composerRef}
@@ -2627,7 +2650,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
             onKeyUp={event => setCursorPos(event.currentTarget.selectionStart ?? input.length)}
             onPaste={event => {
               const items = event.clipboardData?.files
-              if (items && items.length > 0) addImageFiles(items)
+              if (items && items.length > 0) void addFiles(items)
             }}
             onKeyDown={event => {
               if (event.key === 'Escape' && slashMatches.length === 0 && mentionMatches.length === 0) {
@@ -2704,6 +2727,22 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
 
           <div className="nomi-composer-bar">
             <div className="nomi-composer-left">
+              <WorkflowTemplatesMenu
+                editor={editor}
+                desktop={desktop}
+                locale={locale}
+                prompt={input}
+                activeSkillName={activeSkillNote}
+                onApplied={template => {
+                  setInput(template.promptBlueprint)
+                  if (template.makeKit.skillName) setActiveSkillNote(template.makeKit.skillName)
+                }}
+              />
+              <SpeechInputButton
+                desktop={desktop}
+                locale={locale}
+                onTranscript={text => setInput(current => appendSpeechTranscript(current, text))}
+              />
               <button
                 type="button"
                 className="nomi-pill-btn"
@@ -2718,9 +2757,20 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
               </button>
               <button
                 type="button"
+                className="nomi-pill-btn"
+                data-testid="annotation-queue-toggle"
+                title={tr('打开 AI 标注队列')}
+                aria-label={tr('打开 AI 标注队列')}
+                onClick={() => openAnnotationQueue(editor)}
+              >
+                <Pencil size={12} />
+                <span>{tr('标注队列')}</span>
+              </button>
+              <button
+                type="button"
                 className="nomi-icon-btn"
-                title={locale === 'en' ? 'Upload reference image' : '上传参考图'}
-                aria-label={locale === 'en' ? 'Upload reference image' : '上传参考图'}
+                title={locale === 'en' ? 'Attach images, PDF, text/code, audio or video' : '添加图片、PDF、文本/代码、音频或视频附件'}
+                aria-label={locale === 'en' ? 'Attach files' : '添加附件'}
                 onClick={() => imageInput.current?.click()}
               >
                 <ImagePlus size={14} />
@@ -2862,6 +2912,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
           <div className="design-ai-actions">
             <button type="button" disabled={busy} onClick={() => void send(failurePrompt.message, failurePrompt.pageId, {
               ...(failurePrompt.selection ? { selection: failurePrompt.selection } : {}), ...(failurePrompt.images?.length ? { images: failurePrompt.images } : {}),
+              ...(failurePrompt.attachments?.length ? { attachments: failurePrompt.attachments } : {}),
               ...(failurePrompt.skillNote ? { skillNote: failurePrompt.skillNote } : {}),
             })}>{tr('重试')}</button>
             <button type="button" disabled={busy} onClick={() => void send(failurePrompt.message, failurePrompt.pageId, {
@@ -2872,123 +2923,10 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
       </form>
 
       {active && lightboxSrc && <ImageLightbox src={lightboxSrc} locale={locale} onClose={() => setLightboxSrc(null)} />}
+      <AnnotationQueueHost editor={editor} />
 
       {imageAssistantOpen && <ImageAssistantDialog editor={editor} desktop={desktop} locale={locale} onClose={() => setImageAssistantOpen(false)} />}
       {settingsOpen && <AgentSettingsModal section={settingsOpen} editor={editor} locale={locale} onClose={() => setSettingsOpen(null)} />}
     </aside>
-  )
-}
-
-/** Settings dialog: owns focus, traps Tab, closes on Escape and restores the opener. */
-function AgentSettingsModal({ section, editor, locale, onClose }: {
-  section: AgentSettingsSectionId
-  editor: Editor
-  locale: 'zh-CN' | 'en'
-  onClose(): void
-}) {
-  const modal = useRef<HTMLElement>(null)
-  const closeButton = useRef<HTMLButtonElement>(null)
-  useModalOwnership(modal, closeButton)
-  return createPortal(
-    <div className="nomi-settings-backdrop" role="presentation"
-      onClick={event => { if (event.target === event.currentTarget) onClose() }}>
-      <section ref={modal} className="nomi-settings-modal" role="dialog" aria-modal="true"
-        aria-label={locale === 'en' ? 'AI Design Assistant Local Settings' : 'AI 设计助手本地设置'} tabIndex={-1}
-        onKeyDown={event => modalKeyDown(event, onClose)}>
-        <header className="nomi-settings-modal-head">
-          <div className="nomi-settings-modal-title">
-            <Sparkles size={15} />
-            <h2>{locale === 'en' ? 'AI Design Assistant Settings (Local-first)' : 'AI 设计助手设置（本地优先）'}</h2>
-          </div>
-          <button ref={closeButton} type="button" className="nomi-icon-btn"
-            aria-label={locale === 'en' ? 'Close settings' : '关闭设置'} onClick={onClose}>
-            <X size={14} />
-          </button>
-        </header>
-        <div className="nomi-settings-modal-body">
-          <AgentSettings initialSection={section} editor={editor} />
-        </div>
-      </section>
-    </div>,
-    document.body,
-  )
-}
-
-/** Image lightbox uses the same modal keyboard contract: Escape closes, focus stays inside.
- * Portaled to <body> so the floating dock's `overflow: hidden` and its scroll
- * containers cannot clip the viewport-fixed overlay (#3090). */
-function ImageLightbox({ src, locale, onClose }: { src: string; locale: 'zh-CN' | 'en'; onClose(): void }) {
-  const dialog = useRef<HTMLDivElement>(null)
-  const closeButton = useRef<HTMLButtonElement>(null)
-  useModalOwnership(dialog, closeButton)
-  return createPortal(<div ref={dialog} className="nomi-lightbox" role="dialog" aria-modal="true" aria-label={locale === 'en' ? 'Image preview' : '图片预览'} tabIndex={-1}
-    onKeyDown={event => modalKeyDown(event, onClose)}
-    onClick={event => { if (event.target === event.currentTarget) onClose() }}>
-    <img src={src} alt={locale === 'en' ? 'Full-size preview' : '大图预览'} />
-    <button ref={closeButton} type="button" className="nomi-lightbox-close" aria-label={locale === 'en' ? 'Close image preview' : '关闭图片预览'} onClick={onClose}>×</button>
-  </div>, document.body)
-}
-
-/** Composer `/` and `@` completion palettes open upwards above the input box.
- * The composer is its own `overflow-y: auto` scroll container capped at 48% of
- * the panel, so an absolutely positioned palette was clipped by that container
- * (the top rows were invisible and could not be clicked). Like the model picker,
- * the palette is portaled to <body> and placed in viewport coordinates; CSS owns
- * `position: fixed`, this component owns `left`/`top`/`width` and re-measures on
- * scroll, resize and while the match list shrinks. */
-function ComposerPalette({ anchor, active, className, label, children }: {
-  anchor: RefObject<HTMLDivElement | null>
-  active: boolean
-  className?: string
-  label: string
-  children: ReactNode
-}) {
-  const palette = useRef<HTMLDivElement>(null)
-  const [box, setBox] = useState<{ left: number; top: number; width: number | null } | null>(null)
-  const measure = useCallback(() => {
-    const anchorElement = anchor.current
-    if (!active || !anchorElement) return
-    const rect = anchorElement.getBoundingClientRect()
-    const own = palette.current?.getBoundingClientRect()
-    // The palette spans the composer box. Height comes from the rendered list so
-    // a shrinking match count keeps the palette flush with the input; jsdom and
-    // the first layout pass report zero rects, so fall back to the 260px cap.
-    const width = Math.round(rect.width)
-    const height = Math.round(own && own.height > 0 ? own.height : 260)
-    const placed = placeFixedPopoverAboveAnchor(
-      rect,
-      { width, height },
-      { width: window.innerWidth, height: window.innerHeight },
-      'left',
-      6,
-      8,
-    )
-    setBox(current => current && current.left === placed.left && current.top === placed.top && current.width === (width > 0 ? width : null)
-      ? current
-      : { ...placed, width: width > 0 ? width : null })
-  }, [active, anchor])
-  useLayoutEffect(() => { if (active) measure() })
-  useEffect(() => {
-    if (!active) return
-    window.addEventListener('resize', measure)
-    document.addEventListener('scroll', measure, true)
-    return () => {
-      window.removeEventListener('resize', measure)
-      document.removeEventListener('scroll', measure, true)
-    }
-  }, [active, measure])
-  if (!active) return null
-  return createPortal(
-    <div
-      ref={palette}
-      className={`nomi-slash-palette${className ? ` ${className}` : ''}`}
-      role="listbox"
-      aria-label={label}
-      data-composer-palette=""
-      style={box ? { left: box.left, top: box.top, width: box.width ?? undefined } : undefined}
-    >
-      {children}
-    </div>,
-    document.body,
   )
 }

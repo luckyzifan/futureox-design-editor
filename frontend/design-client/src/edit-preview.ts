@@ -8,9 +8,11 @@ export type EditPreviewSupport = { document: DesignDocument; pageId: string; sup
 /** Only the existing vector presentation's supported subset can supply live
  * editing pixels. Exact GPU/CPU output remains authoritative after settling. */
 export function supportsEditPreview(doc: DesignDocument, pageId?: string): boolean {
-  // Scene uses SVG's sRGB paint/filter/blend semantics and never applies the
-  // document's working-space/HDR policy. Keep managed edits on their renderer.
-  if (doc.colorManagement) return false
+  // Scene uses SVG's sRGB paint/filter/blend semantics and does not implement
+  // the managed float/HDR pipeline. Allow only SDR sRGB working-space documents
+  // as transient interactive feedback (exact kernel frames stay authoritative);
+  // wider/HDR spaces still fail closed and stay on their renderer.
+  if (doc.colorManagement && (doc.colorManagement.documentSpace !== 'srgb' || doc.colorManagement.compositingSpace)) return false
   // Only the displayed page can affect this preview. Hidden ancestors also
   // hide their descendants; unrelated pages must not disable a local gesture.
   const nodes: DesignDocument['nodes'][string][] = []
@@ -42,7 +44,7 @@ export function supportsEditPreview(doc: DesignDocument, pageId?: string): boole
  * document. Backdrop effects embed world-space captures, and derived layout
  * or boolean geometry must keep the regular transactional preview. */
 export function retainedSvgMove(document: DesignDocument, pageId: string, ids: readonly string[], support?: EditPreviewSupport) {
-  if (ids.length !== 1) return null
+  if (ids.length !== 1 || document.colorManagement) return null
   const supported = support?.document === document && support.pageId === pageId
     ? support.supported : supportsEditPreview(document, pageId)
   if (!supported) return null

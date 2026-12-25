@@ -15,12 +15,20 @@ export function bytesForFile(source: Uint8Array): Uint8Array<ArrayBuffer> {
 
 /** Turns host-picked import bytes into renderer Files. Host responses carry
  * display names and bytes only; filesystem paths never reach the renderer. */
+const pickedFileSourceTokens = new WeakMap<File, string>()
+
 export function pickedFilesToFiles(
   files: readonly DesktopPickedFile[],
   mimeForName: (name: string) => string | null = () => null,
 ): File[] {
   return files.map(item => {
     const mime = mimeForName(item.displayName)
-    return new File([bytesForFile(item.bytes)], item.displayName, mime ? { type: mime } : undefined)
+    const file = new File([bytesForFile(item.bytes)], item.displayName, mime ? { type: mime } : undefined)
+    if (item.sourceToken) pickedFileSourceTokens.set(file, item.sourceToken)
+    return file
   })
+}
+
+export function pickedFileSourceToken(file: File | undefined): string | undefined {
+  return file ? pickedFileSourceTokens.get(file) : undefined
 }

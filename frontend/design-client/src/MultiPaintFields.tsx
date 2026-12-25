@@ -11,6 +11,7 @@ import { commitPendingEdits } from './pending-edits'
 import type { Editor } from './engine'
 
 export const paintNames: Record<string, string> = {
+  shader: '着色器',
   solid: '纯色', linear: '线性渐变', radial: '径向渐变', angular: '角度渐变', diamond: '菱形渐变', mesh: '网格渐变', image: '图片',
 }
 
@@ -27,14 +28,16 @@ function useMultiPaintPicker({ editor, color, managed, opacity, onColor }: {
 }) {
   const swatch = useRef<HTMLButtonElement>(null)
   const [open, setOpen] = useState(false)
+  const [initialTab, setInitialTab] = useState<'custom' | 'libraries'>('custom')
   const { sample, error, setError } = useColorSample(color ?? '', onColor)
   const opacityMixed = opacity === undefined
-  const toggle = () => {
+  const toggle = (event?: { altKey?: boolean }) => {
     if (editor && (editor.interactionActive || !commitPendingEdits(editor))) return
     setError('')
+    setInitialTab(event?.altKey ? 'libraries' : 'custom')
     setOpen(value => !value)
   }
-  const dialog = open ? <InlineColorDialog trigger={swatch}
+  const dialog = open ? <InlineColorDialog trigger={swatch} initialTab={initialTab}
     color={color && validColor(color, managed) ? color : '#d9d9d9'}
     opacity={opacity !== undefined ? Math.max(0, Math.min(1, opacity / 100)) : undefined}
     opacityMixed={opacityMixed}

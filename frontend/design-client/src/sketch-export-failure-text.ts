@@ -125,8 +125,8 @@ const ENTRIES: readonly RefusalEntry[] = [
   },
   {
     match: /Sketch export cannot preserve assigned component slots on instance `([^`]+)`/,
-    zh: (m, c) => `无法导出 Sketch：实例 ${c.layer(m[1])} 的插槽内容无法保存为可编辑结构。请保存原生 .fd 文件以保留这些图层；也可以选择「丢弃专有属性并继续导出」移除插槽内容。`,
-    en: (m, c) => `Cannot export Sketch: the assigned slot contents on instance ${c.layer(m[1])} cannot be stored as editable structure. Save the native .fd document to keep these layers; you can also choose “Discard proprietary attributes and continue exporting” to omit slot contents.`,
+    zh: (m, c) => `无法导出 Sketch：实例 ${c.layer(m[1])} 的插槽内容无法保存为可编辑符号结构。请保存原生 .fd 文件以保留这些图层；也可以选择兼容烘焙/展开导出，把这些实例展开为等效可视图层组并查看保真报告。`,
+    en: (m, c) => `Cannot export Sketch: the assigned slot contents on instance ${c.layer(m[1])} cannot be stored as editable symbol structure. Save the native .fd document to keep these layers; you can also use the baked compatibility export to expand those instances into equivalent visual groups with a fidelity report.`,
   },
   {
     match: /Sketch only supports sRGB or Display P3 document profiles/,
@@ -472,6 +472,11 @@ const NOTICES: readonly { match: RegExp; zh: (m: RegExpExecArray) => string; en:
     match: /^(?:Sketch:\s*)?discarded-component-slots$/,
     zh: () => '实例插槽中已填充的内容已从 Sketch 兼容副本中移除；请保留 .fd 文件以保留插槽内容。',
     en: () => 'Populated instance slot contents were removed from the Sketch compatibility copy; keep the .fd file to retain them.',
+  },
+  {
+    match: /^(?:Sketch:\s*)?component-slot-instances-expanded$/,
+    zh: () => '含已填充插槽的实例已展开为等效可视图层组；插槽作为可编辑符号实例的关联信息不再保留，请保留 .fd 或 .fig 文件以继续编辑插槽。',
+    en: () => 'Instances with populated slots were expanded into equivalent visual layer groups; their live symbol-slot relationship is not kept, so retain the .fd or .fig file to keep editing slots.',
   },
   {
     match: /^(?:Sketch:\s*)?discarded-gradient-spread$/,

@@ -84,6 +84,8 @@ impl PollSnapshot {
 }
 
 pub(crate) fn prepare_admit(path: &Path) -> Result<PreparedAdmit> {
+    ensure_safe_directory(path)?;
+    ensure_safe_lock_path(path)?;
     let meta = storage::checked_metadata(path)?
         .ok_or_else(|| BackendError::new("NOT_FOUND", "File does not exist"))?;
     let (readonly, immutable) = classify(path, &meta)?;
@@ -97,6 +99,8 @@ pub(crate) fn prepare_admit(path: &Path) -> Result<PreparedAdmit> {
 
 pub(crate) fn prepare_poll(path: &Path) -> Result<PreparedPoll> {
     let path = storage::document_path(path)?;
+    ensure_safe_directory(&path)?;
+    ensure_safe_lock_path(&path)?;
     let meta = storage::checked_metadata(&path)?
         .ok_or_else(|| BackendError::new("NOT_FOUND", "File does not exist"))?;
     let (mode_readonly, immutable) = classify(&path, &meta)?;
@@ -107,6 +111,37 @@ pub(crate) fn prepare_poll(path: &Path) -> Result<PreparedPoll> {
         mode_readonly,
         immutable,
     })
+}
+
+fn invalid_path_error() -> BackendError {
+    BackendError::new(
+        "INVALID_PATH",
+        "Symbolic links and non-regular files are not supported",
+    )
+}
+
+fn ensure_safe_directory(path: &Path) -> Result<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| BackendError::new("INVALID_PATH", "A parent directory is required"))?;
+    for ancestor in parent.ancestors() {
+        #[cfg(target_os = "macos")]
+        if ancestor == Path::new("/var") || ancestor == Path::new("/tmp") {
+            continue;
+        }
+        let metadata = fs::symlink_metadata(ancestor).map_err(|error| {
+            BackendError::io("Cannot inspect the design file directory", error)
+        })?;
+        if metadata.file_type().is_symlink() || !metadata.is_dir() {
+            return Err(invalid_path_error());
+        }
+    }
+    Ok(())
+}
+
+fn ensure_safe_lock_path(path: &Path) -> Result<()> {
+    storage::checked_metadata(&lock_path(path))?;
+    Ok(())
 }
 
 impl FileSessions {
@@ -156,6 +191,7 @@ impl FileSessions {
                         session.readonly = true;
                         session.immutable = true;
                     }
+                    Err(LockFail::Unsafe) => return Err(invalid_path_error()),
                     Err(LockFail::Io(error)) => {
                         return Err(BackendError::io("Cannot lock the design file", error));
                     }
@@ -191,6 +227,7 @@ impl FileSessions {
                     session.readonly = true;
                     session.immutable = true;
                 }
+                Err(LockFail::Unsafe) => return Err(invalid_path_error()),
                 Err(LockFail::Io(error)) => {
                     return Err(BackendError::io("Cannot lock the design file", error));
                 }
@@ -238,6 +275,7 @@ impl FileSessions {
                 "READ_ONLY",
                 "The selected file is read-only",
             )),
+            Err(LockFail::Unsafe) => Err(invalid_path_error()),
             Err(LockFail::Io(error)) => Err(BackendError::io("Cannot lock the design file", error)),
         }
     }
@@ -296,6 +334,7 @@ impl FileSessions {
                 Err(LockFail::Denied) => {
                     session.readonly = true;
                 }
+                Err(LockFail::Unsafe) => return Err(invalid_path_error()),
                 Err(LockFail::Io(_)) => {}
             }
         }
@@ -367,6 +406,7 @@ impl FileSessions {
                     session.readonly = true;
                     session.immutable = true;
                 }
+                Err(LockFail::Unsafe) => return Err(invalid_path_error()),
                 Err(LockFail::Io(_)) => {}
             }
         }
@@ -383,6 +423,7 @@ impl FileSessions {
 enum LockFail {
     Busy,
     Denied,
+    Unsafe,
     Io(std::io::Error),
 }
 
@@ -390,7 +431,32 @@ fn lock_busy(error: &std::io::Error) -> bool {
     error.kind() == ErrorKind::WouldBlock || matches!(error.raw_os_error(), Some(11 | 35))
 }
 
+fn no_follow_error(error: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    {
+        // Linux ELOOP = 40; macOS/BSD ELOOP = 62.
+        matches!(error.raw_os_error(), Some(40 | 62))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = error;
+        false
+    }
+}
+
 fn try_exclusive(path: &Path) -> std::result::Result<File, LockFail> {
+    if ensure_safe_directory(path).is_err() {
+        return Err(LockFail::Unsafe);
+    }
+    let lock = lock_path(path);
+    match fs::symlink_metadata(&lock) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
+            return Err(LockFail::Unsafe);
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => return Err(LockFail::Io(error)),
+    }
     let mut options = OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);
     #[cfg(unix)]
@@ -398,11 +464,27 @@ fn try_exclusive(path: &Path) -> std::result::Result<File, LockFail> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let file = match options.open(lock_path(path)) {
+    storage::apply_no_follow(&mut options);
+    let file = match options.open(&lock) {
         Ok(file) => file,
         Err(error) if error.kind() == ErrorKind::PermissionDenied => return Err(LockFail::Denied),
+        Err(error) if no_follow_error(&error) => return Err(LockFail::Unsafe),
         Err(error) => return Err(LockFail::Io(error)),
     };
+    let opened = match file.metadata() {
+        Ok(metadata) => metadata,
+        Err(error) => return Err(LockFail::Io(error)),
+    };
+    if opened.file_type().is_symlink() || !opened.is_file() {
+        return Err(LockFail::Unsafe);
+    }
+    match fs::symlink_metadata(&lock) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
+            return Err(LockFail::Unsafe);
+        }
+        Ok(_) => {}
+        Err(error) => return Err(LockFail::Io(error)),
+    }
     match file.try_lock_exclusive() {
         Ok(()) => Ok(file),
         Err(error) if lock_busy(&error) => Err(LockFail::Busy),
@@ -419,17 +501,28 @@ fn lock_path(path: &Path) -> PathBuf {
 /// `readonly` is the mode bit or a write denial. `immutable` is a write denial
 /// while the mode bit still looks writable (macOS Locked / Linux immutable).
 pub(crate) fn classify(path: &Path, meta: &fs::Metadata) -> Result<(bool, bool)> {
+    ensure_safe_directory(path)?;
     if meta.permissions().readonly() {
         return Ok((true, false));
     }
-    match OpenOptions::new().read(true).write(true).open(path) {
-        Ok(_) => Ok((false, false)),
-        Err(error) if error.kind() == ErrorKind::PermissionDenied => Ok((true, true)),
-        Err(error) => Err(BackendError::io(
-            "Cannot check whether the file is writable",
-            error,
-        )),
+    let file = match storage::open_read_write_no_follow(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == ErrorKind::PermissionDenied => return Ok((true, true)),
+        Err(error) if no_follow_error(&error) => return Err(invalid_path_error()),
+        Err(error) => {
+            return Err(BackendError::io(
+                "Cannot check whether the file is writable",
+                error,
+            ));
+        }
+    };
+    let opened = file
+        .metadata()
+        .map_err(|error| BackendError::io("Cannot inspect opened file", error))?;
+    if opened.file_type().is_symlink() || !opened.is_file() {
+        return Err(invalid_path_error());
     }
+    Ok((false, false))
 }
 
 #[cfg(test)]
@@ -478,6 +571,37 @@ mod tests {
         sessions.release_normalized(&path);
         assert!(!sessions.open.contains_key(&path));
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn classify_and_directory_checks_refuse_symlinks() {
+        use std::os::unix::fs::symlink;
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("futureox-file-session-symlink-{nanos}"));
+        let real = dir.join("real");
+        fs::create_dir_all(&real).unwrap();
+        let target = real.join("target.fd");
+        fs::write(&target, b"{}").unwrap();
+        let leaf = real.join("leaf.fd");
+        symlink(&target, &leaf).unwrap();
+
+        let meta = fs::symlink_metadata(&leaf).unwrap();
+        assert_eq!(classify(&leaf, &meta).unwrap_err().code, "INVALID_PATH");
+
+        let linked_dir = dir.join("linked");
+        symlink(&real, &linked_dir).unwrap();
+        assert_eq!(
+            prepare_admit(&linked_dir.join("target.fd"))
+                .map(|_| ())
+                .unwrap_err()
+                .code,
+            "INVALID_PATH"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 

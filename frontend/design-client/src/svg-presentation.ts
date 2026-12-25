@@ -26,13 +26,13 @@ const inheritedProperties = [
   'stroke-linecap', 'stroke-linejoin', 'stroke-miterlimit', 'stroke-dasharray', 'stroke-dashoffset',
   'font-size', 'font-family', 'font-weight', 'font-style', 'letter-spacing', 'text-anchor', 'text-decoration',
   'dominant-baseline', 'marker', 'marker-start', 'marker-mid', 'marker-end', 'paint-order',
-  'visibility', 'color',
+  'visibility', 'color', 'flood-color', 'flood-opacity',
 ]
 const allowedStylesheetProperties = new Set([
   ...inheritedProperties,
   'opacity', 'display', 'mix-blend-mode',
   'isolation', 'clip-path', 'mask', 'mask-type', 'filter',
-  'white-space', 'stop-color', 'stop-opacity', 'vector-effect', 'overflow',
+  'white-space', 'stop-color', 'stop-opacity', 'flood-color', 'flood-opacity', 'vector-effect', 'overflow',
 ])
 const LOCAL_URL_OR_NONE_PROPS = new Set(['clip-path', 'mask', 'filter', 'marker', 'marker-start', 'marker-mid', 'marker-end'])
 const MAX_SVG_STYLE_BYTES = 256 * 1024

@@ -1,9 +1,19 @@
 // @ts-expect-error jsdom is a test-only runtime dependency.
-import { JSDOM } from 'jsdom'
+import { JSDOM, VirtualConsole } from 'jsdom'
 import { vi } from 'vitest'
 
+export { VirtualConsole }
 export const DESIGN_ORIGIN = 'https://design.invalid/'
 export const EMPTY_DOCUMENT = '<!doctype html><html><body></body></html>'
+
+export type TestDom = InstanceType<typeof JSDOM>
+
+/**
+ * Builds an isolated JSDOM instance without registering globals on `globalThis`.
+ */
+export function createTestDom(html: string = EMPTY_DOCUMENT, options: Record<string, unknown> = { url: DESIGN_ORIGIN }): TestDom {
+  return new JSDOM(html, options)
+}
 
 /**
  * Builds a DOM for the current test file and installs `globals` from its

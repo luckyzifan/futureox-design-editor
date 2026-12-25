@@ -732,6 +732,50 @@ test('display-frame burst presents leading frame synchronously and coalesces tra
   await vi.waitFor(() => expect(presentedZooms).toEqual([1.1, 1.4]))
 })
 
+test('display-frame outward reversal prunes an obsolete out-of-band high-density tile request', async () => {
+  const w = await bootWorker()
+  const doc = blank('Reversal density pruning')
+  const board = node('frame', 0, 0, 1200, 800)
+  doc.nodes[board.id] = board
+  doc.pages[0].children = [board.id]
+  const pageId = doc.pages[0].id
+
+  w.send({
+    id: 1,
+    document: JSON.stringify(doc),
+    documentRevision: 1,
+    options: {
+      pageId, width: 128, height: 96, view: { x: 0, y: 0, zoom: 4 },
+      rasterProfile: 'analytic', tileViewport: [], renderIntent: 'canvas',
+    },
+  })
+  expect((await w.finish(1)).error).toBeUndefined()
+
+  // Display camera moves outward from 4x to 1x before the stale tile batch
+  // starts. The 4x tile is more than 2x denser than the live display and must
+  // yield without waiting for the batch to compile or render.
+  w.send({ command: 'display-frame', sequence: 1,
+    frame: { view: { x: 0, y: 0, zoom: 4 }, width: 128, height: 96, dpr: 1, interaction: false, items: [] } })
+  w.send({ command: 'display-frame', sequence: 2,
+    frame: { view: { x: 0, y: 0, zoom: 1 }, width: 128, height: 96, dpr: 1, interaction: false, items: [] } })
+  state.compileSignals = []
+  state.onGpuRender = vi.fn()
+  w.send({
+    id: 2,
+    documentRevision: 1,
+    options: {
+      pageId, width: 128, height: 96, view: { x: 0, y: 0, zoom: 1 },
+      rasterProfile: 'analytic', renderIntent: 'canvas',
+      tileOwner: { documentId: doc.id, sessionEpoch: 1 },
+      tileViewport: [{ key: 'stale-high', x: 0, y: 0, width: 128, height: 96, zoom: 4 }],
+    },
+  })
+  const cancelled = await w.finish(2)
+  expect(String(cancelled.error)).toContain('PREVIEW_CANCELLED')
+  expect(state.compileSignals).toHaveLength(0)
+  expect(state.onGpuRender).not.toHaveBeenCalled()
+})
+
 test.each(['visible', 'disabled', 'prefetch', 'certified'] as const)(
   'only pipeline an uncached foreground tile, keeping owner order (%s)', async mode => {
     if (mode === 'disabled') vi.stubEnv('VITE_DESIGN_PREPARE_PIPELINE', '0')
