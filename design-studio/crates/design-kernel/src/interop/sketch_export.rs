@@ -3659,7 +3659,7 @@ pub(super) fn export_prepared_layer(
                                     continue;
                                 };
                                 if let Some(destination) =
-                                    prototype_variables::sketch_flow_destination_override(value)
+                                    prototype_variables::sketch_flow_destination_override(doc, value)
                                 {
                                     values.push(json!({
                                         "_class": "overrideValue",
