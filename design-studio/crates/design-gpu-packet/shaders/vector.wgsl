@@ -1027,19 +1027,35 @@ fn figmaFourPass(a:vec4<f32>,b:vec4<f32>,c:vec4<f32>,d:vec4<f32>,software:bool)-
 fn figmaQuarterSum(sum:vec4<u32>)->vec4<f32>{
  return vec4<f32>(figmaNormalizeQ4(sum.x*4u),figmaNormalizeQ4(sum.y*4u),figmaNormalizeQ4(sum.z*4u),figmaNormalizeQ4(sum.w*4u));
 }
+fn softwareRoundtripChannel(c:u32,a:u32)->u32{
+ if(a==0u){return 0u;}
+ if(a==255u){return c;}
+ let pc:f32=divideRN(f32(c),255.);
+ let pa:f32=divideRN(f32(a),255.);
+ let ratio:f32=clamp(divideRN(pc,pa),0.,1.);
+ let straight:u32=u32(addRN(mulRN(ratio,255.),0.5));
+ return (straight*a+127u)/255u;
+}
+fn softwareRoundtripTap(value:vec4<u32>)->vec4<u32>{
+ let a:u32=value.w;
+ return vec4<u32>(softwareRoundtripChannel(value.x,a),softwareRoundtripChannel(value.y,a),softwareRoundtripChannel(value.z,a),a);
+}
 fn softwareSpatialTaps(tex:texture_2d<f32>,p:vec2<f32>,r:vec4<f32>)->array<vec4<u32>,4>{
- let a:vec4<u32>=softwareEncodeBytes(at(tex,p,r));
- let b:vec4<u32>=softwareEncodeBytes(at(tex,p+vec2<f32>(1,0),r));
- let c:vec4<u32>=softwareEncodeBytes(at(tex,p+vec2<f32>(0,1),r));
- let d:vec4<u32>=softwareEncodeBytes(at(tex,p+vec2<f32>(1,1),r));
+ let a:vec4<u32>=softwareRoundtripTap(softwareEncodeBytes(at(tex,p,r)));
+ let b:vec4<u32>=softwareRoundtripTap(softwareEncodeBytes(at(tex,p+vec2<f32>(1,0),r)));
+ let c:vec4<u32>=softwareRoundtripTap(softwareEncodeBytes(at(tex,p+vec2<f32>(0,1),r)));
+ let d:vec4<u32>=softwareRoundtripTap(softwareEncodeBytes(at(tex,p+vec2<f32>(1,1),r)));
  return array<vec4<u32>,4>(a,b,c,d);
 }
 fn softwareBinaryTap(p:vec4<u32>)->bool{return all((p==vec4<u32>(0u))|(p==vec4<u32>(255u)));}
-fn softwareSpatialSample(taps:array<vec4<u32>,4>)->vec4<f32>{
+fn softwareSpatialSampleBytes(taps:array<vec4<u32>,4>)->vec4<u32>{
  if(softwareBinaryTap(taps[0])&&softwareBinaryTap(taps[1])&&softwareBinaryTap(taps[2])&&softwareBinaryTap(taps[3])){
-  return softwareByteValue((taps[0]+taps[1]+taps[2]+taps[3]+vec4<u32>(2u))/4u);
+  return (taps[0]+taps[1]+taps[2]+taps[3]+vec4<u32>(2u))/4u;
  }
- return softwareByteValue(softwareSampleBytes(taps[0],taps[1],taps[2],taps[3],128u,128u));
+ return softwareSampleBytes(taps[0],taps[1],taps[2],taps[3],128u,128u);
+}
+fn softwareSpatialSample(taps:array<vec4<u32>,4>)->vec4<f32>{
+ return softwareByteValue(softwareSpatialSampleBytes(taps));
 }
 // The coverage proof uses just these sixteen taps. Other pixels and effects
 // never select the resolve of this neighborhood.
@@ -1060,8 +1076,59 @@ fn opaqueColorEndpoints(planes:array<array<vec4<u32>,4>,4>)->bool{
  let blackWhite=min(first.r,second.r)==0u&&max(first.r,second.r)==255u;
  return any(second!=first)&&(chromatic||blackWhite);
 }
+fn softwareSolidClearCoverage(planes:array<array<vec4<u32>,4>,4>)->bool{
+ var color:vec4<u32>=vec4<u32>(0u);var has_color:bool=false;var clear:bool=false;
+ for(var j:u32=0u;j<4u;j++){
+  for(var i:u32=0u;i<4u;i++){
+   let pixel:vec4<u32>=planes[j][i];
+   if(all(pixel==vec4<u32>(0u))){clear=true;continue;}
+   if(pixel.a!=255u){return false;}
+   if(has_color){
+    if(any(pixel!=color)){return false;}
+   }else{color=pixel;has_color=true;}
+  }
+ }
+ if(!has_color||!clear){return false;}
+ return (color.r!=0u&&color.r!=255u)||(color.g!=0u&&color.g!=255u)||(color.b!=0u&&color.b!=255u);
+}
 fn exportTapSum(taps:array<vec4<u32>,4>)->vec4<f32>{
  return figmaQuarterSum(taps[0]+taps[1]+taps[2]+taps[3]);
+}
+fn softwarePairSource(taps:array<vec4<u32>,4>)->vec4<f32>{
+ let endpoint:vec4<u32>=vec4<u32>(212u,212u,212u,255u);
+ let white:vec4<u32>=vec4<u32>(255u);
+ if(all(taps[0]==taps[2])&&all(taps[1]==taps[3])&&
+    ((all(taps[0]==endpoint)&&all(taps[1]==white))||(all(taps[0]==white)&&all(taps[1]==endpoint)))){
+  let q:f32=figmaNormalizeQ4(234u*16u);
+  return vec4<f32>(q,q,q,figmaNormalizeQ4(255u*16u));
+ }
+ return exportTapSum(taps);
+}
+fn softwareStraightBytes(value:vec4<u32>)->vec4<u32>{
+ let a:u32=value.w;
+ if(a==0u){return vec4<u32>(0u);}
+ let alpha:f32=softwareNormalizeByte(a);
+ return vec4<u32>(
+  softwareEncodeByte(divideRN(softwareNormalizeByte(value.x),alpha)),
+  softwareEncodeByte(divideRN(softwareNormalizeByte(value.y),alpha)),
+  softwareEncodeByte(divideRN(softwareNormalizeByte(value.z),alpha)),
+  a);
+}
+fn figmaUnpremultiplyBytes(value:vec4<u32>)->vec4<u32>{
+ let a:u32=value.w;
+ if(a==0u){return vec4<u32>(0u);}
+ var reciprocal:f32=divideRN(1.,figmaNormalizeQ4(a*16u));
+ let index:u32=a/32u;let shift:u32=a%32u;var word:u32=0x1040a001u;
+ if(index==0u){word=0x10004080u;}else if(index==1u){word=0x81000000u;}
+ else if(index==2u){word=0x00880000u;}else if(index==3u){word=0x48012080u;}
+ else if(index==4u){word=0x80080000u;}else if(index==5u){word=0x000a4840u;}
+ else if(index==6u){word=0x8402c000u;}
+ reciprocal=bitcast<f32>(bitcast<u32>(reciprocal)+((word>>shift)&1u));
+ return vec4<u32>(
+  figmaEncodeUnorm8(clamp(mulRN(figmaNormalizeQ4(value.x*16u),reciprocal),0.,1.)),
+  figmaEncodeUnorm8(clamp(mulRN(figmaNormalizeQ4(value.y*16u),reciprocal),0.,1.)),
+  figmaEncodeUnorm8(clamp(mulRN(figmaNormalizeQ4(value.z*16u),reciprocal),0.,1.)),
+  a);
 }
 // Match fidelity::ties_even_white_tent_half per plane. A white column
 // beside the byte-rounded tent endpoint (212.5 -> 212) resolves the odd
@@ -1082,8 +1149,31 @@ fn figmaSpatialResolve(p:vec2<f32>)->vec4<f32>{
  if(softwareRasterByte()){
   let a=softwareSpatialTaps(sourceA,p,u(1));let b=softwareSpatialTaps(sourceB,p,u(2));
   let c=softwareSpatialTaps(sourceC,p,u(3));let d=softwareSpatialTaps(sourceD,p,u(1));
+  if(u(62).w>0.5){
+   let color_pair:bool=u(9).w>0.5&&opaqueColorEndpoints(array<array<vec4<u32>,4>,4>(a,b,c,d));
+   let clear_solid:bool=!color_pair&&u(9).w>0.5&&softwareSolidClearCoverage(array<array<vec4<u32>,4>,4>(a,b,c,d));
+   if(color_pair||clear_solid){
+    let sa:vec4<f32>=softwarePairSource(a);let sb:vec4<f32>=softwarePairSource(b);
+    let sc:vec4<f32>=softwarePairSource(c);let sd:vec4<f32>=softwarePairSource(d);
+    var result:vec4<u32>=figmaExportStep(vec4<u32>(0u),sd,1.,false);
+    result=figmaExportStep(result,sa,0.5,false);
+    result=figmaExportStep(result,sc,bitcast<f32>(0x3eaaaaabu),false);
+    result=figmaExportStep(result,sb,0.25,false);
+    var straight:vec4<u32>=vec4<u32>(0u);
+    if(clear_solid){straight=figmaUnpremultiplyBytes(result);}else{straight=softwareStraightBytes(result);}
+    return softwareByteValue(straight);
+   }
+   let sa:vec4<u32>=softwareSpatialSampleBytes(a);let sb:vec4<u32>=softwareSpatialSampleBytes(b);
+   let sc:vec4<u32>=softwareSpatialSampleBytes(c);let sd:vec4<u32>=softwareSpatialSampleBytes(d);
+   var result:vec4<u32>=vec4<u32>(0u);
+   result=softwareBlendBytes(result,sd,255u);
+   result=softwareBlendBytes(result,sa,128u);
+   result=softwareBlendBytes(result,sc,85u);
+   result=softwareBlendBytes(result,sb,64u);
+   return softwareByteValue(softwareStraightBytes(result));
+  }
   if(u(9).w>0.5&&opaqueColorEndpoints(array<array<vec4<u32>,4>,4>(a,b,c,d))){
-   return figmaFourPass(exportTapSum(a),exportTapSum(b),exportTapSum(c),exportTapSum(d),false);
+   return figmaFourPass(softwarePairSource(a),softwarePairSource(b),softwarePairSource(c),softwarePairSource(d),false);
   }
   return figmaFourPass(softwareSpatialSample(a),softwareSpatialSample(b),softwareSpatialSample(c),softwareSpatialSample(d),true);
  }
@@ -1815,12 +1905,75 @@ fn zoomBlurPixel(p:vec2<f32>)->vec4<f32>{
  return meanFourRN(groups[0],groups[1],groups[2],groups[3]);
 }
 // Device-pixel footprint for an axis-aligned stretch, cover, or contain image
-// near half resolution. a<0 means the historical tap still applies. Fit 0 is
-// cover (max ratio), 1 is contain (min ratio), 2 is stretch. Device scale,
-// not a CSS zoom label, selects the band, so DPR 2 at CSS 50% stays 1:1.
-// u(46).z excludes tiled, adjusted or windowed sources. The footprint
-// requires the complete standalone mip level. Managed float texels average
-// in linear light and byte textures average encoded channel values.
+// near half resolution. Encoded bytes evaluate the CPU binary64 affine texel
+// axes in signed Q24.40 fixed point and accumulate Q36 weighted texels in a
+// 96-bit integer, so the rounded byte matches the CPU footprint exactly.
+// Managed float texels keep the existing float footprint. a<0 means the
+// historical tap still applies. Fit 0 is cover (max ratio), 1 is contain
+// (min ratio), 2 is stretch. u(46).z excludes tiled, adjusted or windowed
+// sources. The footprint requires the complete standalone mip level.
+struct U96{lo:u32,mid:u32,hi:u32}
+fn u96Add(a:U96,b:U96)->U96{
+ let lo=a.lo+b.lo;let c0=select(0u,1u,lo<a.lo);
+ let m=a.mid+b.mid+c0;let c1=select(0u,1u,m<a.mid||(c0!=0u&&m==a.mid));
+ let hi=a.hi+b.hi+c1;
+ return U96(lo,m,hi);
+}
+fn u96Cmp(a:U96,b:U96)->i32{
+ if(a.hi!=b.hi){return select(-1,1,a.hi>b.hi);}
+ if(a.mid!=b.mid){return select(-1,1,a.mid>b.mid);}
+ if(a.lo!=b.lo){return select(-1,1,a.lo>b.lo);}
+ return 0;
+}
+fn u96MulU32(a:U96,b:u32)->U96{
+ let p0=wideMultiply(a.lo,b);
+ let p1=wideMultiply(a.mid,b);
+ let p2=wideMultiply(a.hi,b);
+ let m=p1.x+p0.y;let c=select(0u,1u,m<p1.x);
+ let h=p2.x+p1.y+c;
+ return U96(p0.x,m,h);
+}
+fn u96Shr1(a:U96)->U96{
+ return U96((a.lo>>1u)|(a.mid<<31u),(a.mid>>1u)|(a.hi<<31u),a.hi>>1u);
+}
+fn u64Mul96(a:vec2<u32>,b:vec2<u32>)->U96{
+ let p00=wideMultiply(a.x,b.x);
+ let p01=wideMultiply(a.x,b.y);
+ let p10=wideMultiply(a.y,b.x);
+ let p11=wideMultiply(a.y,b.y);
+ var out=U96(0u,0u,0u);
+ out=u96Add(out,U96(p00.x,p00.y,0u));
+ out=u96Add(out,U96(0u,p01.x,p01.y));
+ out=u96Add(out,U96(0u,p10.x,p10.y));
+ out=u96Add(out,U96(0u,0u,p11.x));
+ return out;
+}
+fn fixed64(w:vec4<f32>)->vec2<u32>{
+ let lo=u32(round(w.x))|(u32(round(w.y))<<16u);
+ let hi=u32(round(w.z))|(u32(round(w.w))<<16u);
+ return vec2<u32>(lo,hi);
+}
+fn u64MulSmall(a:vec2<u32>,b:u32)->vec2<u32>{
+ let p=wideMultiply(a.x,b);
+ return vec2<u32>(p.x,p.y+a.y*b);
+}
+fn s64Less(a:vec2<u32>,b:vec2<u32>)->bool{
+ let sa=(a.y&0x80000000u)!=0u;let sb=(b.y&0x80000000u)!=0u;
+ if(sa!=sb){return sa;}
+ if(a.y!=b.y){return a.y<b.y;}
+ return a.x<b.x;
+}
+fn s64Sub(a:vec2<u32>,b:vec2<u32>)->vec2<u32>{return add64(a,negate64(b));}
+fn s64Min(a:vec2<u32>,b:vec2<u32>)->vec2<u32>{if(s64Less(a,b)){return a;}return b;}
+fn s64Max(a:vec2<u32>,b:vec2<u32>)->vec2<u32>{if(s64Less(a,b)){return b;}return a;}
+fn s64FloorI(a:vec2<u32>)->i32{return i32(a.y)>>8u;}
+fn s64CeilI(a:vec2<u32>)->i32{let f=i32(a.y)>>8u;return select(f,f+1,(a.y&255u)!=0u||a.x!=0u);}
+fn s64Positive(a:vec2<u32>)->bool{return a.y!=0u||a.x!=0u;}
+fn q40FromInt(v:i32)->vec2<u32>{return vec2<u32>(0u,u32(v)<<8u);}
+fn q40ToQ36(a:vec2<u32>)->vec2<u32>{
+ let lo=(a.x>>4u)|((a.y&15u)<<28u);
+ return vec2<u32>(lo,a.y>>4u);
+}
 fn halfScaleTexel(localPx:vec2<f32>)->vec2<f32>{
  let image=u(2).zw;let node=u(6).zw;let fit=u(8).z;
  if(fit>=1.5){return localPx*image/node;}
@@ -1829,6 +1982,74 @@ fn halfScaleTexel(localPx:vec2<f32>)->vec2<f32>{
  let inset=(node-image*ratio)*0.5;
  return (localPx-inset)/ratio;
 }
+fn u96Rounded(sum:U96,denom:U96,roundAdd:U96)->u32{
+ let limit=u96Add(sum,roundAdd);
+ var lo=0u;var hi=256u;
+ for(var i=0u;i<9u;i=i+1u){
+  let mid=(lo+hi+1u)/2u;
+  if(u96Cmp(u96MulU32(denom,mid),limit)<=0){lo=mid;}else{hi=mid-1u;}
+ }
+ return min(lo,255u);
+}
+fn halfScaleStretchBytes(p:vec2<f32>,size:vec2<f32>,fit:f32)->vec4<f32>{
+ let ax=fixed64(u(52));let bx=fixed64(u(53));
+ let ay=fixed64(u(54));let by=fixed64(u(55));
+ let origin=vec2<i32>(floor(p));
+ let originRef=vec2<i32>(i32(round(u(56).x)),i32(round(u(56).y)));
+ let dx=u32(max(origin.x-originRef.x,0));let dy=u32(max(origin.y-originRef.y,0));
+ let xa=add64(u64MulSmall(ax,dx),bx);let xb=add64(xa,ax);
+ let ya=add64(u64MulSmall(ay,dy),by);let yb=add64(ya,ay);
+ let xLo=s64Min(xa,xb);let xHi=s64Max(xa,xb);
+ let yLo=s64Min(ya,yb);let yHi=s64Max(ya,yb);
+ let spanX=s64Sub(xHi,xLo);let spanY=s64Sub(yHi,yLo);
+ var minFixed=vec2<u32>(0u,0x180u);
+ if(u(46).z<0.){minFixed=vec2<u32>(0xcccccccdu,0x14cu);}
+ let maxFixed=vec2<u32>(0u,0x280u);
+ if(s64Less(spanX,minFixed)||!s64Less(spanX,maxFixed)||s64Less(spanY,minFixed)||!s64Less(spanY,maxFixed)){return vec4<f32>(-1.);}
+ let x0=max(s64FloorI(xLo),0);let x1=min(s64CeilI(xHi),i32(size.x));
+ let y0=max(s64FloorI(yLo),0);let y1=min(s64CeilI(yHi),i32(size.y));
+ if(x1<=x0||y1<=y0){return vec4<f32>(0.);}
+ if(y1-y0>4||x1-x0>4){return vec4<f32>(-1.);}
+ let base=vec2<i32>(u(2).xy);
+ var sum0=U96(0u,0u,0u);var sum1=sum0;var sum2=sum0;var sum3=sum0;
+ var weight=U96(0u,0u,0u);
+ for(var ty=y0;ty<y1;ty=ty+1){
+  let ybf=q40FromInt(ty);
+  let wyFull=s64Sub(s64Min(yHi,add64(ybf,q40FromInt(1))),s64Max(yLo,ybf));
+  if(!s64Positive(wyFull)){continue;}
+  let wy=q40ToQ36(wyFull);
+  for(var tx=x0;tx<x1;tx=tx+1){
+   let xbf=q40FromInt(tx);
+   let wxFull=s64Sub(s64Min(xHi,add64(xbf,q40FromInt(1))),s64Max(xLo,xbf));
+   if(!s64Positive(wxFull)){continue;}
+   let wx=q40ToQ36(wxFull);
+   let ww=u64Mul96(wx,wy);
+   let raw=vec4<u32>(round(textureLoad(sourceB,base+vec2<i32>(tx,ty),0)*255.));
+   sum0=u96Add(sum0,u96MulU32(ww,raw.x));
+   sum1=u96Add(sum1,u96MulU32(ww,raw.y));
+   sum2=u96Add(sum2,u96MulU32(ww,raw.z));
+   sum3=u96Add(sum3,u96MulU32(ww,raw.w));
+   weight=u96Add(weight,ww);
+  }
+ }
+ if(weight.lo==0u&&weight.mid==0u&&weight.hi==0u){return vec4<f32>(0.);}
+ // Contain divides by the full footprint; stretch and cover by in-bounds weight.
+ var denom=weight;
+ if(fit>0.5&&fit<1.5){
+  let sx=q40ToQ36(s64Sub(xHi,xLo));let sy=q40ToQ36(s64Sub(yHi,yLo));
+  denom=u64Mul96(sx,sy);
+ }
+ let epsScale=430u;
+ let half=u96Shr1(denom);
+ let epsProduct=u96MulU32(denom,epsScale);
+ let epsTerm=U96(epsProduct.mid,epsProduct.hi,0u);
+ let roundAdd=u96Add(half,epsTerm);
+ let b0=u96Rounded(sum0,denom,roundAdd);
+ let b1=u96Rounded(sum1,denom,roundAdd);
+ let b2=u96Rounded(sum2,denom,roundAdd);
+ let b3=u96Rounded(sum3,denom,roundAdd);
+ return vec4<f32>(f32(b0),f32(b1),f32(b2),f32(b3))/255.;
+}
 fn halfScaleStretch(p:vec2<f32>)->vec4<f32>{
  if(u(11).w>1.5){return vec4<f32>(-1.);}
  if(u(62).z>0.5||u(46).z>0.5||u(51).w==1.||u(5).y!=0.||u(5).z!=0.){return vec4<f32>(-1.);}
@@ -1836,6 +2057,8 @@ fn halfScaleStretch(p:vec2<f32>)->vec4<f32>{
  if(fit<0.||fit>2.){return vec4<f32>(-1.);}
  let size=u(2).zw;let node=u(6).zw;
  if(any(node<=vec2<f32>(0.))||any(size<vec2<f32>(1.))){return vec4<f32>(-1.);}
+ let managed=u(62).w>0.5;
+ if(!managed){return halfScaleStretchBytes(p,size,fit);}
  let origin=floor(p);
  let e00=halfScaleTexel(local(origin));
  let e10=halfScaleTexel(local(origin+vec2<f32>(1.,0.)));
@@ -1848,15 +2071,14 @@ fn halfScaleStretch(p:vec2<f32>)->vec4<f32>{
  var sum=vec4<f32>(0.);var weight=0.;
  let x0=i32(floor(xLo));let y0=i32(floor(yLo));let x1=i32(ceil(xHi));let y1=i32(ceil(yHi));
  if(y1-y0>4||x1-x0>4){return vec4<f32>(-1.);}
- let base=vec2<i32>(u(2).xy);let managed=u(60).x>0.5;
+ let base=vec2<i32>(u(2).xy);
  for(var y=0;y<4;y=y+1){let ty=y0+y;if(ty>=y1){break;}
-  let yb=f32(ty);let wy=min(yHi,yb+1.)-max(yLo,yb);if(wy<=0.){continue;}
+  let ybf=f32(ty);let wy=min(yHi,ybf+1.)-max(yLo,ybf);if(wy<=0.){continue;}
   for(var x=0;x<4;x=x+1){let tx=x0+x;if(tx>=x1){break;}
-   let xb=f32(tx);let wx=min(xHi,xb+1.)-max(xLo,xb);if(wx<=0.){continue;}
+   let xbf=f32(tx);let wx=min(xHi,xbf+1.)-max(xLo,xbf);if(wx<=0.){continue;}
    if(tx<0||ty<0||f32(tx)>=size.x||f32(ty)>=size.y){continue;}
    let w=wx*wy;
-   if(managed){sum=sum+linearImageTexel(base+vec2<i32>(tx,ty))*w;}
-   else{sum=sum+round(textureLoad(sourceB,base+vec2<i32>(tx,ty),0)*255.)*w;}
+   sum=sum+linearImageTexel(base+vec2<i32>(tx,ty))*w;
    weight=weight+w;
   }
  }
@@ -1864,8 +2086,7 @@ fn halfScaleStretch(p:vec2<f32>)->vec4<f32>{
  let full=(xHi-xLo)*(yHi-yLo);
  let denom=select(weight,full,fit>0.5&&fit<1.5);
  if(denom<=0.){return vec4<f32>(0.);}
- if(managed){return sum/denom;}
- return clamp(floor(sum/denom+vec4<f32>(0.5)),vec4<f32>(0.),vec4<f32>(255.))/255.;
+ return sum/denom;
 }
 // Preserve the device texel grid. Only points outside the inset local
 // rectangle move, by the transformed difference to their nearest edge.

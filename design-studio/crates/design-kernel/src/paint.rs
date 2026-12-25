@@ -408,11 +408,9 @@ impl Images {
         let mut released = 0;
         self.retain_assets(|asset| {
             let image = &mut asset.image;
-            let borrowed = Arc::get_mut(&mut image.base).is_none()
-                || image
-                    .chain
-                    .iter_mut()
-                    .any(|level| Arc::get_mut(level).is_none());
+            // Weak image-plane cache refs do not pin a surface; only strong Arc holders borrow it.
+            let borrowed = Arc::strong_count(&image.base) > 1
+                || image.chain.iter().any(|level| Arc::strong_count(level) > 1);
             if !borrowed {
                 released += image.resident_pixels();
             }
@@ -3137,7 +3135,8 @@ impl Sampler {
         Some(Pixel(sum.map(|value| {
             let averaged = value / denom;
             if self.encoded_texels {
-                averaged.round().clamp(0., 255.) as f32 / 255.
+                // Snap binary64 noise around exact half-byte ties to the GPU fixed-point boundary.
+                (averaged + 430.0 / 4_294_967_296.0).round().clamp(0., 255.) as f32 / 255.
             } else {
                 averaged as f32
             }

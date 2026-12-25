@@ -14,6 +14,9 @@ fn cvAxis(pixel:i32,range:vec4<f32>,firstEndpoint:u32)->vec3<u32>{
 fn areaCoverage(pixel:vec2<i32>)->f32{
  let header:vec4<f32>=cvFetch(0u);
  if(header.x==2.){return 0.;}
+ // Fragment helper lanes at a tile boundary can evaluate one cell beyond the
+ // target. Those coordinates must not index row records past the program.
+ if(pixel.x<0||pixel.y<0||f32(pixel.x)>=header.z||f32(pixel.y)>=header.w){return 0.;}
  if(header.x==3.||header.x==4.||header.x==5.){
   let selected:i32=cvSampleIndex();if(selected>0){return sampleCoverageWithHeader(pixel,u32(selected-1),header);}
   let samples:vec4<f32>=sampleCoverage4WithHeader(pixel,header);
