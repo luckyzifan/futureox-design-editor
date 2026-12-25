@@ -9,6 +9,7 @@ import { bumpStyleEffectsSchema, type LayerStyle } from './sketch-layer-style'
 import { inheritSketchTypography } from './sketch-library-resources'
 import { setSketchNodeBinding } from './sketch-node-bindings'
 import { styleTextRange } from './text'
+import { clearSketchStyleBindings as clearTextStyleBindings } from './sketch-style-variable-bindings'
 
 export type Typography = Partial<TextStyle> & {
   fontSize?: number
@@ -59,11 +60,16 @@ export function applyAssetTextStyle(doc: DesignDocument, n: DesignNode, id: stri
     delete base.verticalAlign
     if (typography.align !== undefined) delete base.align
   }
+  clearTextStyleBindings(n, Object.keys(typography).map(key => `textStyle.${key}`))
   const merged: TextStyle = { ...defaultTextStyle(), ...base, ...typography }
   if (shared.lineHeightPixels === undefined) delete merged.lineHeightPixels
   n.textStyle = merged
-  if (fontSize && Number.isFinite(fontSize) && fontSize >= 1 && fontSize <= 4096) n.fontSize = fontSize
+  if (fontSize && Number.isFinite(fontSize) && fontSize >= 1 && fontSize <= 4096) {
+    clearTextStyleBindings(n, ['fontSize'])
+    n.fontSize = fontSize
+  }
   if (applyColor && color && validColor(color, true)) {
+    clearTextStyleBindings(n, ['fills', 'textRuns'])
     n.fills = [paint(color)]
     for (const r of n.textRuns ?? []) delete r.color
   }
