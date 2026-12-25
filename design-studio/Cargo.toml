@@ -17,6 +17,7 @@ members = [
     "crates/design-desktop-backend",
     "crates/design-agent",
     "crates/design-mobile-ffi",
+    "crates/design-native-napi",
     "crates/splash-glyph",
     "crates/design-display-probe",
 ]
