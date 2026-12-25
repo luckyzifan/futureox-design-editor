@@ -11,150 +11,19 @@
 //! - Rigid root-artboard translations update only the TLAS cluster offset in O(1)
 //!   via `TwoLevelLbvh::translate_cluster` without rebuilding any child BLAS.
 
-use crate::math::Transform;
 use crate::renderer::Engine;
-use crate::scene::Document;
-use crate::world_support::WorldSupport;
-use futureox_design_model::scene_hot_soa::{
-    ArtboardClusterBlas, FlatLbvh, HotNodeInput, NodeId, NodeInterner, SceneHotSoA, TwoLevelLbvh,
-    node_hot_flags,
-};
-use std::collections::{HashMap, HashSet};
+use futureox_design_model::scene_hot_soa::TwoLevelLbvh;
 
 pub(crate) struct EngineSpatialIndex {
-    pub(crate) revision: u64,
-    pub(crate) page_id: String,
-    pub(crate) build_generation: u64,
+    revision: u64,
+    page_id: String,
+    quantized: bool,
+    #[cfg(test)]
+    build_generation: u64,
     tlas: TwoLevelLbvh,
-    root_ids: HashMap<String, NodeId>,
 }
 
 impl EngineSpatialIndex {
-    pub(crate) fn build(
-        doc: &Document,
-        page_id: &str,
-        support: &WorldSupport,
-        revision: u64,
-        build_generation: u64,
-    ) -> Option<Self> {
-        let page = doc.pages.iter().find(|p| p.id == page_id)?;
-        let mut interner = NodeInterner::with_capacity(doc.nodes.len().max(16));
-        let mut clusters = Vec::with_capacity(page.children.len());
-        let mut root_ids = HashMap::with_capacity(page.children.len());
-        let mut painter_rank = 0_u32;
-        let identity = Transform::default();
-
-        for root_name in &page.children {
-            let Some(root_node) = doc.nodes.get(root_name) else {
-                continue;
-            };
-            if !root_node.visible {
-                continue;
-            }
-            let Ok(root_id) = interner.intern(root_name) else {
-                return None;
-            };
-            root_ids.insert(root_name.clone(), root_id);
-
-            let mut soa = SceneHotSoA::with_capacity(root_node.children.len() + 1);
-            let mut env = [
-                f64::INFINITY,
-                f64::INFINITY,
-                f64::NEG_INFINITY,
-                f64::NEG_INFINITY,
-            ];
-            let mut has_unknown = false;
-            let mut visited = HashSet::new();
-            let mut stack: Vec<(&str, NodeId, Transform)> =
-                vec![(root_name.as_str(), NodeId::NONE, identity)];
-
-            while let Some((name, parent_id, parent_world)) = stack.pop() {
-                if !visited.insert(name) {
-                    continue;
-                }
-                let Some(node) = doc.nodes.get(name) else {
-                    continue;
-                };
-                if !node.visible {
-                    continue;
-                }
-                let Ok(nid) = interner.intern(name) else {
-                    return None;
-                };
-                let world_affine = parent_world.concat(node.transform);
-                // `WorldSupport::paint_bounds(..., identity)` returns:
-                // - `Some(Some([x0, y0, x1, y1]))`: finite conservative world box
-                // - `Some(None)`: proven empty
-                // - `None`: unknown optical support -> never cull!
-                let world_bounds = match support.paint_bounds(name, identity) {
-                    Some(Some(b)) if b.iter().all(|v| v.is_finite()) => {
-                        env[0] = env[0].min(b[0]);
-                        env[1] = env[1].min(b[1]);
-                        env[2] = env[2].max(b[2]);
-                        env[3] = env[3].max(b[3]);
-                        Some(b)
-                    }
-                    Some(None) => continue,
-                    _ => {
-                        has_unknown = true;
-                        None
-                    }
-                };
-                let mut flags = node_hot_flags::VISIBLE;
-                if node.clip {
-                    flags |= node_hot_flags::CLIP;
-                }
-                if node.mask {
-                    flags |= node_hot_flags::MASK;
-                }
-                if !node.effects.is_empty() {
-                    flags |= node_hot_flags::HAS_EFFECTS;
-                }
-                if world_bounds.is_none() {
-                    flags |= node_hot_flags::UNKNOWN_BOUNDS;
-                }
-                let rank = painter_rank;
-                painter_rank = painter_rank.saturating_add(1);
-                soa.push(HotNodeInput {
-                    id: nid,
-                    parent: parent_id,
-                    first_child: NodeId::NONE,
-                    next_sibling: NodeId::NONE,
-                    painter_rank: rank,
-                    flags_kind: flags,
-                    optical_halo: 0.0,
-                    world_bounds,
-                    world_affine: world_affine.0,
-                });
-                // Push children in reverse so pre-order DFS assigns ascending painter ranks.
-                for child_name in node.children.iter().rev() {
-                    stack.push((child_name.as_str(), nid, world_affine));
-                }
-            }
-            if soa.is_empty() {
-                continue;
-            }
-            let local_envelope =
-                (!has_unknown && env[0].is_finite() && env[2].is_finite()).then_some(env);
-            let blas = FlatLbvh::build(&soa);
-            clusters.push(ArtboardClusterBlas {
-                root_id,
-                translation: [0.0, 0.0],
-                local_envelope,
-                soa,
-                blas,
-            });
-        }
-
-        Some(Self {
-            revision,
-            page_id: page_id.to_owned(),
-            build_generation,
-            tlas: TwoLevelLbvh::new(interner, clusters),
-            root_ids,
-        })
-    }
-
     /// O(1) rigid TLAS cluster translation when `apply_interaction_transforms`
     /// translates only page-root artboards/groups by finite `(dx, dy)`.
     /// Returns `true` if all deltas were applied in-place without a rebuild.
@@ -163,12 +32,14 @@ impl EngineSpatialIndex {
             return true;
         }
         for (id, [dx, dy]) in deltas {
-            if !dx.is_finite() || !dy.is_finite() || !self.root_ids.contains_key(id) {
+            if !dx.is_finite() || !dy.is_finite() || self.tlas.interner.lookup_id(id).is_none() {
                 return false;
             }
         }
         for (id, [dx, dy]) in deltas {
-            let root_id = self.root_ids[id];
+            let Some(root_id) = self.tlas.interner.lookup_id(id) else {
+                return false;
+            };
             if self.tlas.translate_cluster(root_id, *dx, *dy).is_err() {
                 return false;
             }
@@ -208,59 +79,67 @@ pub(crate) fn update_after_pose(
 }
 
 impl Engine {
-    /// Ensure a persistent `SceneHotSoA` + `TwoLevelLbvh` index is warm for
-    /// `page_id` at the current geometry revision.
-    pub(crate) fn ensure_spatial_index(
+    fn query_resolved_page(
         &mut self,
         page_id: &str,
-    ) -> Result<&EngineSpatialIndex, String> {
-        self.resolve_layout()?;
+        world_rect: [f64; 4],
+    ) -> Result<Vec<String>, String> {
+        crate::render_cancellation::checkpoint()?;
         let revision = self.geo_revision;
-        let ready = self
+        let quantized = self.fonts.glyph_origin_quantization();
+        // Animation may change a frame without changing the authored
+        // revision. Do not cache a moving document or a partial projection.
+        let cacheable =
+            self.static_scene_revision().is_some() && self.source_compile_context.is_none();
+        if cacheable
+            && let Some(index) = &self.spatial_index
+            && index.revision == revision
+            && index.page_id == page_id
+            && index.quantized == quantized
+        {
+            return Ok(index.query_painter_ordered_ids(world_rect));
+        }
+        let doc = self
+            .doc
+            .as_deref()
+            .ok_or("Load document before spatial query")?;
+        #[cfg(test)]
+        let build_generation = self
             .spatial_index
             .as_ref()
-            .is_some_and(|idx| idx.revision == revision && idx.page_id == page_id);
-        if !ready {
-            let doc = self
-                .doc
-                .as_ref()
-                .ok_or("Load document before spatial query")?;
-            let page = doc
-                .pages
-                .iter()
-                .find(|p| p.id == page_id)
-                .ok_or("Unknown page for spatial query")?;
-            let support = self
-                .world_support
-                .as_ref()
-                .filter(|c| c.revision == revision && c.page == page_id)
-                .map(|c| std::sync::Arc::clone(&c.index));
-            let support = match support {
-                Some(s) => s,
-                None => {
-                    let built = WorldSupport::build(
-                        doc,
-                        &page.children,
-                        &self.fonts,
-                        crate::world_support::DEFAULT_SPATIAL_BUDGET,
-                    )?
-                    .unwrap_or_else(WorldSupport::disabled);
-                    std::sync::Arc::new(built)
-                }
-            };
-            let next_gen = self
-                .spatial_index
-                .as_ref()
-                .map_or(1, |prev| prev.build_generation.saturating_add(1));
-            let built = EngineSpatialIndex::build(doc, page_id, &support, revision, next_gen)
-                .ok_or("Unable to build persistent spatial index")?;
-            self.spatial_index = Some(built);
+            .map_or(1, |idx| idx.build_generation + 1);
+        self.spatial_index = None;
+        let support = self.world_support.as_ref().filter(|cache| {
+            cache.revision == revision
+                && cache.page == page_id
+                && cache.quantized == quantized
+                && cache.index.reusable_for_spatial_queries()
+        });
+        let tlas = crate::build_page_two_level_lbvh_from_document(
+            doc,
+            page_id,
+            &self.fonts,
+            support.map(|cache| cache.index.as_ref()),
+        )?;
+        let index = EngineSpatialIndex {
+            revision,
+            quantized,
+            page_id: page_id.to_owned(),
+            #[cfg(test)]
+            build_generation,
+            tlas,
+        };
+        let ids = index.query_painter_ordered_ids(world_rect);
+        // At most one warm index per engine. An oversized one-off query
+        // keeps the original transient behavior rather than growing the cache.
+        if cacheable && index.tlas.interner.len() <= super::PageProjectionCache::MAX_TOTAL_NODES {
+            self.spatial_index = Some(index);
         }
-        Ok(self.spatial_index.as_ref().unwrap())
+        Ok(ids)
     }
 
-    /// Query all visible painter-ordered node IDs intersecting closed world
-    /// rectangle `[min_x, min_y, max_x, max_y]` via persistent `TwoLevelLbvh`.
+    /// Conservative painter-ordered viewport candidates. Keep the cold
+    /// page projection isolated from the full document and its revision.
     pub fn query_visible_nodes(
         &mut self,
         page_id: &str,
@@ -272,8 +151,20 @@ impl Engine {
         {
             return Err("Invalid spatial query rectangle".into());
         }
-        let index = self.ensure_spatial_index(page_id)?;
-        Ok(index.query_painter_ordered_ids(world_rect))
+        if self.page_projection_scope_allowed() && !self.source_has_page(page_id) {
+            return Err("Unknown page id for spatial index".into());
+        }
+        if self.ensure_page_projection(page_id)? {
+            return self
+                .page_projection
+                .entries
+                .back_mut()
+                .ok_or("Load document before building spatial index")?
+                .engine
+                .query_resolved_page(page_id, world_rect);
+        }
+        self.resolve_layout()?;
+        self.query_resolved_page(page_id, world_rect)
     }
 
     /// Broad-phase SIMD point hit-test candidates within `radius` around
@@ -303,6 +194,7 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::math::Transform;
     use serde_json::json;
 
     #[test]
@@ -361,6 +253,25 @@ mod tests {
         assert!(!near_board_0.contains(&"board-4".to_string()));
         assert!(!near_board_0.contains(&"r-4-0".to_string()));
         let gen_before = engine.spatial_index.as_ref().unwrap().build_generation;
+        // Exercise the API that is actually exported as query_page_viewport_ids.
+        let oracle = crate::build_page_two_level_lbvh(&mut engine, "p1").unwrap();
+        for i in 0..125 {
+            let left = i as f64 * 61.5 - 80.0;
+            let bounds = [left, -1.0, left + 191.25, 65.125];
+            let expected: Vec<_> = oracle
+                .query_painter_ordered(bounds)
+                .into_iter()
+                .map(|id| oracle.interner.resolve(id).unwrap().to_owned())
+                .collect();
+            assert_eq!(
+                crate::query_page_viewport_nodes(&mut engine, "p1", bounds).unwrap(),
+                expected
+            );
+        }
+        assert_eq!(
+            engine.spatial_index.as_ref().unwrap().build_generation,
+            gen_before
+        );
 
         // Rigid root drag of board-0 by (+5000, +300) refits TLAS in O(1) without rebuilding BLAS!
         let moved = Transform([1.0, 0.0, 0.0, 1.0, 5000.0, 300.0]);
@@ -385,5 +296,34 @@ mod tests {
             gen_before,
             "rigid root translation must refit TwoLevelLbvh TLAS in-place without rebuilding"
         );
+        let offset = Transform([1., 0., 0., 1., 250., 10.]);
+        assert!(
+            engine
+                .apply_interaction_transforms(&[("r-0-0".into(), offset)].into())
+                .unwrap()
+        );
+        assert!(
+            engine.spatial_index.is_none(),
+            "a child change cannot translate a whole cluster"
+        );
+        assert!(
+            !engine
+                .query_point_candidates("p1", 5005., 305., 1.)
+                .unwrap()
+                .contains(&"r-0-0".to_owned())
+        );
+        assert!(
+            engine
+                .query_point_candidates("p1", 5255., 315., 1.)
+                .unwrap()
+                .contains(&"r-0-0".to_owned())
+        );
+        assert!(engine.query_visible_nodes("p1", [0., 0., -1., 0.]).is_err());
+        assert!(
+            engine
+                .query_visible_nodes("p1", [0., 0., f64::NAN, 0.])
+                .is_err()
+        );
+        assert!(engine.query_visible_nodes("other", [0.; 4]).is_err());
     }
 }

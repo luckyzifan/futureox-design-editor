@@ -7,21 +7,18 @@
 //!   support are never dropped.
 //! - Narrow phase walks surviving candidates in strict reverse painter order
 //!   (topmost first) and runs exact `hit_test_device` geometry checks.
-//! - Rigid root-artboard drags update TLAS cluster offsets in `O(1)` via
-//!   `translate_root` without rebuilding child BLAS trees.
+//! - Root drags update TLAS offsets without rebuilding child BLAS trees.
+//!   A materialized bounds view also follows the translated cluster.
 
 use crate::font::Fonts;
 use crate::math::{Point, Transform};
 use crate::scene::Document;
-use crate::world_support::WorldSupport;
 use futureox_design_model::scene_hot_soa::{
-    ArtboardClusterBlas, FlatLbvh, HotNodeInput, NodeId, NodeInterner, SceneHotSoA, TwoLevelLbvh,
-    node_hot_flags,
+    ArtboardClusterBlas, NodeId, TwoLevelLbvh, f64_to_f32_ceil_exact as up,
+    f64_to_f32_floor_exact as down, node_hot_flags,
 };
-use std::collections::{HashMap, HashSet};
+use std::cell::OnceCell;
 use std::fmt;
-
-const SPATIAL_SUPPORT_BUDGET: usize = 64 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SpatialPickError {
@@ -29,6 +26,7 @@ pub enum SpatialPickError {
     InvalidQuery,
     IndexBuildFailed,
     UnknownRoot,
+    StaleDocument,
     HitTestFailed(String),
 }
 
@@ -38,6 +36,7 @@ impl fmt::Display for SpatialPickError {
             Self::PageNotFound => write!(f, "Page not found in document"),
             Self::InvalidQuery => write!(f, "Invalid spatial query coordinates"),
             Self::IndexBuildFailed => write!(f, "Unable to construct spatial picking index"),
+            Self::StaleDocument => write!(f, "Spatial index belongs to another document"),
             Self::UnknownRoot => write!(f, "Unknown page-root artboard identifier"),
             Self::HitTestFailed(msg) => write!(f, "Geometry narrow-phase hit test failed: {msg}"),
         }
@@ -46,157 +45,84 @@ impl fmt::Display for SpatialPickError {
 
 impl std::error::Error for SpatialPickError {}
 
-/// Packed per-slot metadata enabling zero-copy linear-memory bounds export and
-/// exact narrow-phase world-transform evaluation.
-pub struct SpatialPickIndex {
+/// The same TLAS builder serves snapshot queries and the renderer. Borrow
+/// the original document for narrow-phase lookups so an edit cannot
+/// silently invalidate the geometry. The WASM wrapper only exposes indices.
+pub struct SpatialPickIndex<'doc> {
+    source: Option<&'doc Document>,
     tlas: TwoLevelLbvh,
-    root_ids: HashMap<String, NodeId>,
-    root_slot_ranges: HashMap<NodeId, (usize, usize)>,
-    world_transforms: Vec<Transform>,
-    /// Flat `[min_x, min_y, max_x, max_y]` per `NodeId` slot (`len == node_count * 4`),
-    /// readable directly from JS as a zero-copy `Float32Array` view over WASM memory.
-    packed_bounds: Vec<f32>,
+    // Dense ID -> (cluster index, row). The SoA already owns world matrices.
+    locations: Vec<(u32, u32)>,
+    packed_bounds: OnceCell<Vec<f32>>,
 }
 
-impl SpatialPickIndex {
-    pub fn build(doc: &Document, page_id: &str, fonts: &Fonts) -> Result<Self, SpatialPickError> {
-        let page = doc
-            .pages
-            .iter()
-            .find(|p| p.id == page_id)
-            .ok_or(SpatialPickError::PageNotFound)?;
-        let support = WorldSupport::build(doc, &page.children, fonts, SPATIAL_SUPPORT_BUDGET)
-            .map_err(|_| SpatialPickError::IndexBuildFailed)?
-            .unwrap_or_else(WorldSupport::disabled);
-
-        let mut interner = NodeInterner::with_capacity(doc.nodes.len().max(16));
-        let mut clusters = Vec::with_capacity(page.children.len());
-        let mut root_ids = HashMap::with_capacity(page.children.len());
-        let mut root_slot_ranges = HashMap::with_capacity(page.children.len());
-        let mut world_transforms = Vec::with_capacity(doc.nodes.len().max(16));
-        let mut packed_bounds = Vec::with_capacity(doc.nodes.len().max(16) * 4);
-        let mut painter_rank = 0u32;
-        let identity = Transform::default();
-
-        for root_name in &page.children {
-            let Some(root_node) = doc.nodes.get(root_name) else {
-                continue;
-            };
-            if !root_node.visible {
-                continue;
-            }
-            let root_id = interner
-                .intern(root_name)
-                .map_err(|_| SpatialPickError::IndexBuildFailed)?;
-            root_ids.insert(root_name.clone(), root_id);
-            let range_start = world_transforms.len();
-
-            let mut soa = SceneHotSoA::with_capacity(root_node.children.len() + 1);
-            let mut env = [
-                f64::INFINITY,
-                f64::INFINITY,
-                f64::NEG_INFINITY,
-                f64::NEG_INFINITY,
-            ];
-            let mut has_unknown = false;
-            let mut visited = HashSet::new();
-            let mut stack: Vec<(&str, NodeId, Transform)> =
-                vec![(root_name.as_str(), NodeId::NONE, identity)];
-
-            while let Some((name, parent_id, parent_world)) = stack.pop() {
-                if !visited.insert(name) {
-                    continue;
-                }
-                let Some(node) = doc.nodes.get(name) else {
-                    continue;
-                };
-                if !node.visible {
-                    continue;
-                }
-                let nid = interner
-                    .intern(name)
-                    .map_err(|_| SpatialPickError::IndexBuildFailed)?;
-                let world_affine = parent_world.concat(node.transform);
-                let world_bounds = match support.paint_bounds(name, identity) {
-                    Some(Some(b)) if b.iter().all(|v| v.is_finite()) => {
-                        env[0] = env[0].min(b[0]);
-                        env[1] = env[1].min(b[1]);
-                        env[2] = env[2].max(b[2]);
-                        env[3] = env[3].max(b[3]);
-                        Some(b)
-                    }
-                    Some(None) => {
-                        // Still track exact transform/empty bounds so `nid.0` stays 1:1 indexed.
-                        ensure_slot(&mut world_transforms, &mut packed_bounds, nid.0 as usize);
-                        world_transforms[nid.0 as usize] = world_affine;
-                        continue;
-                    }
-                    _ => {
-                        has_unknown = true;
-                        None
-                    }
-                };
-                let mut flags = node_hot_flags::VISIBLE;
-                if node.clip {
-                    flags |= node_hot_flags::CLIP;
-                }
-                if node.mask {
-                    flags |= node_hot_flags::MASK;
-                }
-                if world_bounds.is_none() {
-                    flags |= node_hot_flags::UNKNOWN_BOUNDS;
-                }
-                let slot_idx = nid.0 as usize;
-                ensure_slot(&mut world_transforms, &mut packed_bounds, slot_idx);
-                world_transforms[slot_idx] = world_affine;
-                if let Some(b) = world_bounds {
-                    let base = slot_idx * 4;
-                    packed_bounds[base] = b[0] as f32;
-                    packed_bounds[base + 1] = b[1] as f32;
-                    packed_bounds[base + 2] = b[2] as f32;
-                    packed_bounds[base + 3] = b[3] as f32;
-                }
-                let rank = painter_rank;
-                painter_rank = painter_rank.saturating_add(1);
-                soa.push(HotNodeInput {
-                    id: nid,
-                    parent: parent_id,
-                    first_child: NodeId::NONE,
-                    next_sibling: NodeId::NONE,
-                    painter_rank: rank,
-                    flags_kind: flags,
-                    optical_halo: 0.0,
-                    world_bounds,
-                    world_affine: world_affine.0,
-                });
-                for child_name in node.children.iter().rev() {
-                    stack.push((child_name.as_str(), nid, world_affine));
-                }
-            }
-            let range_end = world_transforms.len();
-            root_slot_ranges.insert(root_id, (range_start, range_end));
-            if soa.is_empty() {
-                continue;
-            }
-            let local_envelope =
-                (!has_unknown && env[0].is_finite() && env[2].is_finite()).then_some(env);
-            let blas = FlatLbvh::build(&soa);
-            clusters.push(ArtboardClusterBlas {
-                root_id,
-                translation: [0.0, 0.0],
-                local_envelope,
-                soa,
-                blas,
-            });
+fn write_bounds(bounds: &mut [f32], cluster: &ArtboardClusterBlas) {
+    let [dx, dy] = cluster.translation;
+    let soa = &cluster.soa;
+    for (i, id) in soa.node_ids.iter().enumerate() {
+        if soa.flags_kind[i] & (node_hot_flags::VISIBLE | node_hot_flags::UNKNOWN_BOUNDS)
+            != node_hot_flags::VISIBLE
+        {
+            continue;
         }
+        let base = id.0 as usize * 4;
+        // Always rebase on the outward-rounded source columns. Repeated
+        // subpixel translations must not accumulate rounded f32 deltas.
+        bounds[base..base + 4].copy_from_slice(&[
+            down(f64::from(soa.min_x[i]) + dx),
+            down(f64::from(soa.min_y[i]) + dy),
+            up(f64::from(soa.max_x[i]) + dx),
+            up(f64::from(soa.max_y[i]) + dy),
+        ]);
+    }
+}
 
-        Ok(Self {
-            tlas: TwoLevelLbvh::new(interner, clusters),
-            root_ids,
-            root_slot_ranges,
-            world_transforms,
-            packed_bounds,
-        })
+impl<'doc> SpatialPickIndex<'doc> {
+    pub fn build(
+        doc: &'doc Document,
+        page_id: &str,
+        fonts: &Fonts,
+    ) -> Result<Self, SpatialPickError> {
+        if !doc.pages.iter().any(|p| p.id == page_id) {
+            return Err(SpatialPickError::PageNotFound);
+        }
+        // The free-standing API accepts a raw Document, unlike Engine.
+        // Validate parent uniqueness and acyclicity before walking it.
+        doc.validate()
+            .map_err(|_| SpatialPickError::IndexBuildFailed)?;
+        let tlas = crate::build_page_two_level_lbvh_from_document(doc, page_id, fonts, None)
+            .map_err(|_| SpatialPickError::IndexBuildFailed)?;
+        Ok(Self::from_tlas(tlas, Some(doc)))
+    }
+
+    pub(crate) fn from_tlas(tlas: TwoLevelLbvh, source: Option<&'doc Document>) -> Self {
+        let mut locations = vec![(u32::MAX, u32::MAX); tlas.interner.len()];
+        for (i, cluster) in tlas.clusters().iter().enumerate() {
+            for (j, id) in cluster.soa.node_ids.iter().enumerate() {
+                locations[id.0 as usize] = (i as u32, j as u32);
+            }
+        }
+        Self {
+            source,
+            tlas,
+            locations,
+            packed_bounds: OnceCell::new(),
+        }
+    }
+
+    fn location(&self, slot: u32) -> Option<(&ArtboardClusterBlas, usize)> {
+        let &(cluster, row) = self.locations.get(slot as usize)?;
+        Some((self.tlas.clusters().get(cluster as usize)?, row as usize))
+    }
+
+    fn transform(&self, slot: u32) -> Result<Transform, SpatialPickError> {
+        let (cluster, row) = self
+            .location(slot)
+            .ok_or(SpatialPickError::IndexBuildFailed)?;
+        let mut world = cluster.soa.world_affine[row];
+        world[4] += cluster.translation[0];
+        world[5] += cluster.translation[1];
+        Ok(Transform(world))
     }
 
     #[inline]
@@ -211,7 +137,13 @@ impl SpatialPickIndex {
 
     #[inline]
     pub fn packed_bounds(&self) -> &[f32] {
-        &self.packed_bounds
+        self.packed_bounds.get_or_init(|| {
+            let mut bounds = vec![f32::NAN; 4 * self.node_count()];
+            for cluster in self.tlas.clusters() {
+                write_bounds(&mut bounds, cluster);
+            }
+            bounds
+        })
     }
 
     /// Return painter-ordered dense `u32` node slots intersecting closed world
@@ -250,9 +182,9 @@ impl SpatialPickIndex {
         ])
     }
 
-    /// Two-stage picking: `O(log N)` SIMD LBVH broad phase followed by exact
-    /// geometry narrow phase (`hit_test_device`) in reverse painter order
-    /// (topmost visible layer first).
+    /// Geometric broad and narrow phases in reverse painter order. This
+    /// helper is not an alpha-mask or editor selection policy. The caller
+    /// must retain the same document snapshot for the duration of a drag.
     pub fn hit_test_point_topmost(
         &self,
         doc: &Document,
@@ -260,28 +192,54 @@ impl SpatialPickIndex {
         world_y: f64,
         tolerance: f64,
     ) -> Result<Option<String>, SpatialPickError> {
+        if !self.source.is_some_and(|source| std::ptr::eq(source, doc)) {
+            return Err(SpatialPickError::StaleDocument);
+        }
         let candidates = self.query_point_slots(world_x, world_y, tolerance)?;
         let point = Point::new(world_x, world_y);
         for slot in candidates.into_iter().rev() {
-            let Some(id) = self.node_id_at(slot) else {
-                continue;
-            };
-            let Some(node) = doc.nodes.get(id) else {
-                continue;
-            };
-            let Some(&world_tf) = self.world_transforms.get(slot as usize) else {
-                continue;
-            };
+            let id = self
+                .node_id_at(slot)
+                .ok_or(SpatialPickError::IndexBuildFailed)?;
+            let node = doc.nodes.get(id).ok_or(SpatialPickError::StaleDocument)?;
+            let world_tf = self.transform(slot)?;
             if crate::hit_test_device(node, point, world_tf, tolerance)
                 .map_err(SpatialPickError::HitTestFailed)?
             {
-                return Ok(Some(id.to_owned()));
+                let (cluster, row) = self
+                    .location(slot)
+                    .ok_or(SpatialPickError::IndexBuildFailed)?;
+                let mut ancestor = cluster.soa.parent[row];
+                let mut clipped = false;
+                while ancestor.is_some() {
+                    let (cluster, row) = self
+                        .location(ancestor.0)
+                        .ok_or(SpatialPickError::IndexBuildFailed)?;
+                    if cluster.soa.flags_kind[row] & node_hot_flags::CLIP != 0 {
+                        let key = self
+                            .node_id_at(ancestor.0)
+                            .ok_or(SpatialPickError::IndexBuildFailed)?;
+                        let parent = doc.nodes.get(key).ok_or(SpatialPickError::StaleDocument)?;
+                        if !crate::hit_test_fill_device(parent, point, self.transform(ancestor.0)?)
+                            .map_err(SpatialPickError::HitTestFailed)?
+                        {
+                            clipped = true;
+                            break;
+                        }
+                    }
+                    ancestor = cluster.soa.parent[row];
+                }
+                if !clipped {
+                    return Ok(Some(id.to_owned()));
+                }
             }
         }
         Ok(None)
     }
 
-    /// `O(1)` rigid TLAS translation for a dragged page-root artboard/group.
+    /// A root translation takes constant time until a caller requests a
+    /// live bounds view. Once exported, update just that cluster's columns
+    /// in place so previously published WASM pointers remain valid.
     pub fn translate_root(
         &mut self,
         root_id: &str,
@@ -291,35 +249,27 @@ impl SpatialPickIndex {
         if !dx.is_finite() || !dy.is_finite() {
             return Err(SpatialPickError::InvalidQuery);
         }
-        let Some(&nid) = self.root_ids.get(root_id) else {
+        let id = self
+            .tlas
+            .interner
+            .lookup_id(root_id)
+            .ok_or(SpatialPickError::UnknownRoot)?;
+        let (cluster_id, _) = self.locations[id.0 as usize];
+        let cluster = self
+            .tlas
+            .clusters()
+            .get(cluster_id as usize)
+            .ok_or(SpatialPickError::UnknownRoot)?;
+        if cluster.root_id != id {
             return Err(SpatialPickError::UnknownRoot);
-        };
-        if self.tlas.translate_cluster(nid, dx, dy).is_err() {
-            return Ok(false);
         }
-        if let Some(&(start, end)) = self.root_slot_ranges.get(&nid) {
-            let fx = dx as f32;
-            let fy = dy as f32;
-            for slot in start..end {
-                self.world_transforms[slot].0[4] += dx;
-                self.world_transforms[slot].0[5] += dy;
-                let base = slot * 4;
-                if self.packed_bounds[base].is_finite() {
-                    self.packed_bounds[base] += fx;
-                    self.packed_bounds[base + 1] += fy;
-                    self.packed_bounds[base + 2] += fx;
-                    self.packed_bounds[base + 3] += fy;
-                }
-            }
+        self.tlas
+            .translate_cluster(id, dx, dy)
+            .map_err(|_| SpatialPickError::InvalidQuery)?;
+        if let Some(bounds) = self.packed_bounds.get_mut() {
+            write_bounds(bounds, &self.tlas.clusters()[cluster_id as usize]);
         }
         Ok(true)
-    }
-}
-
-fn ensure_slot(transforms: &mut Vec<Transform>, bounds: &mut Vec<f32>, slot: usize) {
-    if transforms.len() <= slot {
-        transforms.resize(slot + 1, Transform::default());
-        bounds.resize((slot + 1) * 4, f32::NAN);
     }
 }
 
@@ -398,7 +348,34 @@ mod tests {
             None
         );
 
-        // O(1) rigid drag of board-0 by (+20000, +500): old spot misses, new spot hits n-0-12!
+        let other = doc.clone();
+        assert_eq!(
+            index.hit_test_point_topmost(&other, 95.0, 40.0, 1.0),
+            Err(SpatialPickError::StaleDocument)
+        );
+        let packed_ptr = index.packed_bounds().as_ptr();
+        let initial = index.packed_bounds().to_vec();
+        for _ in 0..32 {
+            assert!(index.translate_root("board-0", 0.125, -0.0625).unwrap());
+        }
+        assert_eq!(index.packed_bounds().as_ptr(), packed_ptr);
+        assert_eq!(index.packed_bounds()[0], down(f64::from(initial[0]) + 4.0));
+        assert_eq!(index.packed_bounds()[1], down(f64::from(initial[1]) - 2.0));
+        assert_eq!(index.packed_bounds()[2], up(f64::from(initial[2]) + 4.0));
+        assert_eq!(index.packed_bounds()[3], up(f64::from(initial[3]) - 2.0));
+        assert!(index.translate_root("board-0", -4., 2.).unwrap());
+        assert_eq!(index.packed_bounds(), initial);
+        assert_eq!(
+            index.translate_root("n-0-12", 1., 2.),
+            Err(SpatialPickError::UnknownRoot)
+        );
+        assert_eq!(
+            index.translate_root("board-0", f64::NAN, 0.),
+            Err(SpatialPickError::InvalidQuery)
+        );
+        assert_eq!(index.packed_bounds(), initial);
+
+        // Refit the same BLAS. A materialized bounds view also follows the board.
         assert!(index.translate_root("board-0", 20_000.0, 500.0).unwrap());
         assert_eq!(
             index.hit_test_point_topmost(&doc, 95.0, 40.0, 1.0).unwrap(),

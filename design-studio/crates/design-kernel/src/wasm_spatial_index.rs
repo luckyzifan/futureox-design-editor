@@ -1,23 +1,27 @@
 //! Persistent WASM `TwoLevelLbvh` spatial picking & zero-copy linear-memory
 //! bounds index accelerated by `wasm32::simd128` 4-wide AABB culling.
 
-use crate::{font, scene, spatial_pick::SpatialPickIndex};
+use crate::{Engine, spatial_pick::SpatialPickIndex};
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
 pub struct WasmSpatialIndex {
-    inner: SpatialPickIndex,
+    inner: SpatialPickIndex<'static>,
 }
 
 #[wasm_bindgen]
 impl WasmSpatialIndex {
     #[wasm_bindgen(constructor)]
     pub fn new(document_json: &str, page_id: &str) -> Result<WasmSpatialIndex, JsValue> {
-        let doc: scene::Document =
-            serde_json::from_str(document_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
-        let fonts = font::Fonts::new();
-        let inner = SpatialPickIndex::build(&doc, page_id, &fonts)
-            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+        // Use normal document admission, font resolution and page projection.
+        // Raw JSON cannot bypass node/graph validation and enter the walker.
+        let mut engine = Engine::new();
+        engine
+            .load_document(document_json)
+            .map_err(|e| JsValue::from_str(&e))?;
+        let tlas = crate::build_page_two_level_lbvh(&mut engine, page_id)
+            .map_err(|e| JsValue::from_str(&e))?;
+        let inner = SpatialPickIndex::from_tlas(tlas, None);
         Ok(WasmSpatialIndex { inner })
     }
 
