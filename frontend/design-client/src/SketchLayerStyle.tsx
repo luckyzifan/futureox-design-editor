@@ -4,11 +4,15 @@ import { useEffect, useRef, useState } from 'react'
 import { ExternalLink, Layers, Link2Off, Paintbrush, Plus, RotateCcw, Type, Upload } from 'lucide-react'
 import { emptySystem } from './design-system'
 import type { Editor } from './engine'
+import { allParents } from './geometry'
+import { isEffectivelyLocked } from './layer-lock'
+import { menuOverlayOwnsEscape, modalPopoverOwnsNode } from './modal-keyboard'
 import { type DesignDocument, type DesignNode, uid } from './model'
 import { commitPendingEdits } from './pending-edits'
 import { usePropertyText } from './property-interface-messages'
 import { disabledOverrideFields } from './disabled-override-fields'
 import { MenuSelect } from './MenuSelect'
+import { editableAsset } from './sketch-assets'
 import { applySketchLayerStyle, bumpStyleEffectsSchema, captureLayerStyle, copyLayerStyle, resetSketchLayerStyle, updateSketchLayerStyle } from './sketch-layer-style'
 import { readSharedStyleFade, writeSharedStyleFade } from './sketch-shared-fade'
 import { defaultSharedCorners } from './sketch-shared-corners'
@@ -44,6 +48,7 @@ export function SketchLayerStyle({ editor, node }: { editor: Editor; node: Desig
     }))
     .sort((a, b) => sketchStyleGroupRank(a.group) - sketchStyleGroupRank(b.group) ||
       a.group.localeCompare(b.group) || a.style.name.localeCompare(b.style.name) || a.id.localeCompare(b.id))
+  const editableStyles = groupedStyles.filter(({ id }) => !!editableAsset(doc, category, id))
   const rootRef = useRef<HTMLDivElement>(null)
   const [creating, setCreating] = useState(false), [name, setName] = useState('')
   const [choosingUpdateTarget, setChoosingUpdateTarget] = useState(false)
@@ -51,13 +56,14 @@ export function SketchLayerStyle({ editor, node }: { editor: Editor; node: Desig
     if (!creating && !choosingUpdateTarget) return
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as Node | null
-      if (target && !rootRef.current?.contains(target)) {
+      if (target && !rootRef.current?.contains(target) && !modalPopoverOwnsNode(target)) {
         setCreating(false)
         setChoosingUpdateTarget(false)
       }
     }
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229) return
+      if (menuOverlayOwnsEscape() || document.querySelector('[aria-modal="true"]')) return
       event.preventDefault()
       event.stopPropagation()
       setCreating(false)
@@ -70,18 +76,19 @@ export function SketchLayerStyle({ editor, node }: { editor: Editor; node: Desig
       window.removeEventListener('keydown', onKeyDown, true)
     }
   }, [creating, choosingUpdateTarget])
+  const parents = editor.parentMap(doc)
   const disabledFields = node.instanceOrigin ? disabledOverrideFields(doc, node.id) : null
   const styleOverrideDisabled = !!disabledFields && (isText
     ? disabledFields.has('textStyle')
     : disabledFields.has('layerStyle') || disabledFields.has('fillColor'))
   const canEdit = () => editor.state.doc.id === doc.id && editor.sessionGeneration === session &&
     editor.state.selection.length === 1 && editor.state.selection[0] === node.id &&
-    !editor.state.busy && !editor.interactionActive && !node.locked && !node.instance && !styleOverrideDisabled
+    !editor.state.busy && !editor.interactionActive && !isEffectivelyLocked(doc, node.id, parents) && !node.instance && !styleOverrideDisabled
   const change = (label: string, edit: (document: DesignDocument, selected: DesignNode) => void) => {
     if (!canEdit() || !commitPendingEdits(editor) || !canEdit()) return false
     return editor.change(label, draft => {
       const selected = draft.nodes[node.id]
-      if (selected && !selected.locked) edit(draft, selected)
+      if (selected && !isEffectivelyLocked(draft, selected.id, allParents(draft))) edit(draft, selected)
     }).status === 'committed'
   }
   const detach = () => {
@@ -172,7 +179,7 @@ export function SketchLayerStyle({ editor, node }: { editor: Editor; node: Desig
         aria-expanded={creating} onClick={() => { setChoosingUpdateTarget(false); setCreating(open => !open); setName('') }}>
         <Plus size={13} />{en ? 'Create' : '创建'}
       </button>
-      <button type="button" aria-label={updateLabel} title={updateLabel} disabled={!!linked || !styles.length || !canEdit()}
+      <button type="button" aria-label={updateLabel} title={updateLabel} disabled={!!linked || (current ? !editableAsset(doc, category, current[0]) : !editableStyles.length) || !canEdit()}
         aria-expanded={choosingUpdateTarget} data-overridden={overridden || undefined}
         onClick={() => {
           setCreating(false)
@@ -256,7 +263,7 @@ export function SketchLayerStyle({ editor, node }: { editor: Editor; node: Desig
       onClick={() => { if (canEdit() && commitPendingEdits(editor)) unlinkAsset(editor, doc, linked, node.id) }}>
       {en ? 'Unlink and Update Style' : '取消关联并更新样式'}
     </button>}
-    {choosingUpdateTarget && <div className="sketch-layer-style-update">
+    {choosingUpdateTarget && editableStyles.length > 0 && <div className="sketch-layer-style-update">
       <label>{isText ? (en ? 'Update Text Style with Selection' : '用所选图层更新字符样式') : tr('用所选图层更新样式')}
         <MenuSelect
           label={isText ? (en ? 'Update Text Style with Selection' : '用所选图层更新字符样式') : tr('用所选图层更新样式')}
@@ -268,7 +275,7 @@ export function SketchLayerStyle({ editor, node }: { editor: Editor; node: Desig
               label: labelText,
               disabled: true,
             },
-            ...groupedStyles.map(({ id, style, group }) => ({ value: id, label: style.name, group })),
+            ...editableStyles.map(({ id, style, group }) => ({ value: id, label: style.name, group })),
           ]}
           onChange={id => { if (id) update(id) }}
         />

@@ -5,8 +5,11 @@ import { applySharedFade, readSharedStyleFade, writeSharedStyleFade } from './sk
 import { cloneValue } from './draft'
 import { equalValue } from './document-patch'
 import type { Editor } from './engine'
+import { allParents } from './geometry'
+import { isEffectivelyLocked } from './layer-lock'
 import type { DesignDocument, DesignNode, Effect, Paint, SketchFade } from './model'
 import { commitPendingEdits } from './pending-edits'
+import { editableAsset } from './sketch-assets'
 
 export type LayerStyle = DesignSystem['styles'][string]
 
@@ -73,7 +76,8 @@ export function keepSketchLayerStyleEdit(doc: DesignDocument, node: DesignNode, 
 }
 
 function editLayerStyle(editor: Editor, styleId: string | undefined, label: string,
-  edit: (doc: DesignDocument, node: DesignNode, id: string, style: LayerStyle) => void) {
+  edit: (doc: DesignDocument, node: DesignNode, id: string, style: LayerStyle) => void,
+  requireEditable = false) {
   const { doc, page, selection } = editor.state
   const [id] = selection
   const generation = editor.sessionGeneration
@@ -82,10 +86,10 @@ function editLayerStyle(editor: Editor, styleId: string | undefined, label: stri
         editor.state.selection.length !== 1 || editor.state.selection[0] !== id || editor.interactionActive ||
         editor.state.busy || editor.topSelection()[0] !== id) return
     const selected = editor.state.doc.nodes[id]
-    if (!selected || selected.instance) return
+    if (!selected || selected.instance || isEffectivelyLocked(editor.state.doc, selected.id, editor.parentMap())) return
     const styleKey = styleId ?? selected.styleRefs?.fills
     const style = styleKey && editor.state.doc.designSystem?.styles[styleKey]
-    if (style && style.kind === 'paint') return styleKey
+    if (style && style.kind === 'paint' && (!requireEditable || !!editableAsset(editor.state.doc, 'layer', styleKey))) return styleKey
   }
   const linked = selectedStyle()
   if (!linked || !commitPendingEdits(editor) || selectedStyle() !== linked) return false
@@ -128,9 +132,11 @@ export function updateSketchLayerStyle(editor: Editor, styleId?: string) {
     writeSharedStyleFade(doc, id, nextFade)
     if (doc.schemaVersion < 12) doc.schemaVersion = 12
     bumpStyleEffectsSchema(doc, updated.effects, nextFade)
+    const draftParents = allParents(doc)
     for (const node of Object.values(doc.nodes)) {
-      if (node.styleRefs?.fills === id && (!node.sketchLayerStyleOverridden || node.id === source.id))
+      if (node.styleRefs?.fills === id && (!node.sketchLayerStyleOverridden || node.id === source.id) &&
+          !isEffectivelyLocked(doc, node.id, draftParents))
         restoreLayerStyle(node, updated, nextFade, doc)
     }
-  })
+  }, true)
 }

@@ -3181,7 +3181,7 @@ export class Editor {
   resetInstance(id = this.state.selection[0]) {
     if (!this.isInstanceLocked(id)) this.change('重置实例覆盖', (d) => Components.resetInstance(d, id))
   }
-  swapInstance(id: string, target: string, keepSize?:boolean) {
+  swapInstance(id: string, target: string, keepSize?:boolean, reveal?: boolean) {
     const {uiMode,locale}=interfacePreference.getSnapshot()
     return this.change('替换组件实例', (d) => {
       if (this.isInstanceLocked(id, undefined, d)) throw new Error('图层已锁定')
@@ -3195,7 +3195,7 @@ export class Editor {
         }
       }
       Components.swapInstance(d, id, target,
-        uiMode==='sketch' ? locale : undefined, uiMode==='sketch' ? keepSize : undefined)
+        uiMode==='sketch' ? locale : undefined, uiMode==='sketch' ? keepSize : undefined, reveal)
     })
   }
   declareComponentSlot(targetId: string, name: string) {
@@ -3223,7 +3223,7 @@ export class Editor {
     })
   }
   exposeComponentProperty(target: string, kind: ComponentProperty['kind'], name: string) {
-    this.change('定义组件属性', (d) => Components.defineProperty(d, target, kind, name))
+    if (!isEffectivelyLocked(this.state.doc, target, this.parentMap())) this.change('定义组件属性', (d) => Components.defineProperty(d, target, kind, name))
   }
   defineComponentSetProperty(
     setId: string,
@@ -3231,9 +3231,7 @@ export class Editor {
     name: string,
     defaultValue: string | boolean,
   ) {
-    this.change('添加组件集属性', (d) =>
-      Components.defineComponentSetProperty(d, setId, kind, name, defaultValue),
-    )
+    if (!isEffectivelyLocked(this.state.doc, setId, this.parentMap())) this.change('添加组件集属性', (d) => Components.defineComponentSetProperty(d, setId, kind, name, defaultValue))
   }
   defineComponentProperty(
     componentId: string,
@@ -3241,15 +3239,13 @@ export class Editor {
     name: string,
     defaultValue: string | boolean,
   ) {
-    this.change('添加组件属性', (d) =>
-      Components.defineComponentProperty(d, componentId, kind, name, defaultValue),
-    )
+    if (!isEffectivelyLocked(this.state.doc, componentId, this.parentMap())) this.change('添加组件属性', (d) => Components.defineComponentProperty(d, componentId, kind, name, defaultValue))
   }
   removeVariantAxis(setId: string, axis: string) {
-    this.change('删除变体属性', d => { removeVariantAxisInDoc(d, setId, axis, interfacePreference.getSnapshot().uiMode === 'sketch') })
+    if (!isEffectivelyLocked(this.state.doc, setId, this.parentMap())) this.change('删除变体属性', d => { removeVariantAxisInDoc(d, setId, axis, interfacePreference.getSnapshot().uiMode === 'sketch') })
   }
   reorderVariantAxis(setId: string, axis: string, delta: -1 | 1) {
-    this.change('调整变体属性顺序', d => { reorderVariantAxisInDoc(d, setId, axis, delta, interfacePreference.getSnapshot().uiMode === 'sketch') })
+    if (!isEffectivelyLocked(this.state.doc, setId, this.parentMap())) this.change('调整变体属性顺序', d => { reorderVariantAxisInDoc(d, setId, axis, delta, interfacePreference.getSnapshot().uiMode === 'sketch') })
   }
   renameVariantValue(setId: string, axis: string, from: string, to: string) { return renameSketchVariantValue(this, setId, axis, from, to) }
   reorderVariantValue(setId: string, axis: string, value: string, delta: -1 | 1) {
@@ -3278,12 +3274,9 @@ export class Editor {
     )
   }
   addVariant(id = this.state.selection[0]) {
-    const sketch = interfacePreference.getSnapshot().uiMode === 'sketch'
-    if (sketch) {
-      const { doc, page } = this.state, parents = this.parentMap(doc)
-      if (!doc.nodes[id]?.component || !interactivePath(doc, page, id, false, parents).length ||
-          !sketchComponentAction(doc, [id], parents).enabled) return ''
-    }
+    const { doc, page } = this.state, parents = this.parentMap(doc), sketch = interfacePreference.getSnapshot().uiMode === 'sketch'
+    if (!id || !doc.nodes[id]?.component || isEffectivelyLocked(doc, id, parents)) return ''
+    if (sketch && (!interactivePath(doc, page, id, false, parents).length || !sketchComponentAction(doc, [id], parents).enabled)) return ''
     const first = sketch && !Components.family(this.state.doc, id)
     let created = ''
     this.change('添加组件变体', d => {
@@ -3295,9 +3288,10 @@ export class Editor {
     return created
   }
   combineVariants() {
-    const ids = this.topSelection(), sketch = interfacePreference.getSnapshot().uiMode === 'sketch'
+    const ids = this.topSelection(), sketch = interfacePreference.getSnapshot().uiMode === 'sketch', parents = this.parentMap()
+    if (!ids.length || ids.some(id => isEffectivelyLocked(this.state.doc, id, parents))) return
     if (sketch && (ids.length < 2 || ids.length !== this.topSelection(true).length ||
-        !sketchComponentAction(this.state.doc, ids, this.parentMap()).enabled)) return
+        !sketchComponentAction(this.state.doc, ids, parents).enabled)) return
     let id = ''
     this.change('创建组件集', d => {
       const activeLocale = interfacePreference.getSnapshot().locale
@@ -3320,6 +3314,7 @@ export class Editor {
     this.change('解除变体变量绑定', d => { unbindVariantAxisVariable(d, id, axis) })
   }
   addVariantAxis(setId: string, name: string) {
+    if (isEffectivelyLocked(this.state.doc, setId, this.parentMap())) return
     this.change('添加变体属性', (d) => {
       const set = d.nodes[setId]
       if (!set?.componentSet || !validVariantAxisName(name))

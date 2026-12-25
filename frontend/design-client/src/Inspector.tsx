@@ -914,7 +914,7 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
   const paintRowProps = (field: StyleField, index: number, id: string) => ({
     field,
     index,
-    count: n[field].length,
+    count: field === 'fills' ? fillRows.length : n[field].length,
     itemId: id,
     selected: paintRow?.field === field && paintRow.id === id,
     clipboard: field !== 'effects',
@@ -958,16 +958,28 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
         }, '切换可见性')
       }} />
   }
-  const listControls = (field: StyleField, i: number, inRow = false) => (
+  const listControls = (field: StyleField, i: number, inRow = false) => {
+    const editableIndices = field === 'fills' && n.fills[i] && !isSketchInstanceTintPaint(n.fills[i])
+      ? fillRows.map(row => row.index) : null
+    const editablePos = editableIndices ? editableIndices.indexOf(i) : -1
+    const canMoveUp = editableIndices ? editablePos > 0 : i > 0
+    const canMoveDown = editableIndices
+      ? editablePos >= 0 && editablePos < editableIndices.length - 1
+      : i < n[field].length - 1
+    const upTarget = editableIndices ? editableIndices[editablePos - 1] : i - 1
+    const downTarget = editableIndices ? editableIndices[editablePos + 1] : i + 1
+    const showReorder = sketchStyles || (editableIndices ? editableIndices.length > 1 : n[field].length > 1)
+    return (
     <div className="mini-actions" onClickCapture={field === 'effects' ? () => onEditBlur?.(null) : undefined}>
       {sketchStyles && !inRow && visibilityCheckbox(field, i)}
-      {(sketchStyles || n[field].length > 1) && <><button
+      {showReorder && <><button
         title={tr("上移")}
-        disabled={!i}
+        disabled={!canMoveUp}
         onClick={() =>
           update((n) => {
-            if (field === 'effects') moveEffectRow(n, i, i - 1)
-            else movePaintRow(n, field, i, i - 1)
+            if (!canMoveUp) return
+            if (field === 'effects') moveEffectRow(n, i, upTarget)
+            else movePaintRow(n, field, i, upTarget)
           })
         }
       >
@@ -975,11 +987,12 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
       </button>
       <button
         title={tr("下移")}
-        disabled={i === n[field].length - 1}
+        disabled={!canMoveDown}
         onClick={() =>
           update((n) => {
-            if (field === 'effects') moveEffectRow(n, i, i + 1)
-            else movePaintRow(n, field, i, i + 1)
+            if (!canMoveDown) return
+            if (field === 'effects') moveEffectRow(n, i, downTarget)
+            else movePaintRow(n, field, i, downTarget)
           })
         }
       >
@@ -1011,7 +1024,8 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
         {!sketchStyles && uiMode === 'figma' ? <Minus size={14} /> : <Trash2 size={14} />}
       </button>
     </div>
-  )
+    )
+  }
   const backdropFillNotice = (effect: Effect) => effect === activeBackdrop && opaqueFill && <div className="effect-fill-notice">
     <p>{tr('不透明填充遮住了此效果')}</p>
     <SolidFillColorInput
@@ -1824,9 +1838,9 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
                   type="button"
                   data-boolean-op={op}
                   aria-pressed={n.booleanOperation === op}
-                  disabled={s.busy || editor.interactionActive || n.locked}
+                  disabled={s.busy || editor.interactionActive || layerLocked}
                   onClick={() => {
-                    if (n.booleanOperation === op) return
+                    if (layerLocked || n.booleanOperation === op) return
                     update((target, doc) => {
                       keepCompoundOption(target, doc)
                       target.booleanOperation = op
@@ -1842,6 +1856,7 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
                 ariaLabel={tr("布尔运算")}
                 minMenuWidth={180}
                 value={n.booleanOperation}
+                disabled={s.busy || editor.interactionActive || layerLocked}
                 options={[
                   { value: 'compoundNonzero', label: tr("复合路径（非零绕组）") },
                   { value: 'compoundEvenodd', label: tr("复合路径（奇偶规则）") },
@@ -1850,12 +1865,13 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
                     label: booleanOperationLabel(op, locale, uiMode),
                   })),
                 ]}
-                onChange={(value) =>
+                onChange={(value) => {
+                  if (layerLocked) return
                   update((target, doc) => {
                     keepCompoundOption(target, doc)
                     target.booleanOperation = value
                   })
-                }
+                }}
               />
             )}
             {n.children.length > 0 && (
@@ -1877,9 +1893,9 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
             )}
             <p>{tr("在图层树选择原图形可继续修改；组合会重新计算。")}</p>
             <div className="boolean-actions-row">
-              <button type="button" onClick={() => editor.ungroup()}>{tr("释放原图形")}</button>
-              <button type="button" data-testid="boolean-flatten" disabled={s.busy || editor.interactionActive || n.locked}
-                onClick={() => void dispatchEditorCommand(editor, 'flatten')}>
+              <button type="button" disabled={s.busy || editor.interactionActive || layerLocked} onClick={() => { if (!layerLocked) editor.ungroup() }}>{tr("释放原图形")}</button>
+              <button type="button" data-testid="boolean-flatten" disabled={s.busy || editor.interactionActive || layerLocked}
+                onClick={() => { if (!layerLocked) void dispatchEditorCommand(editor, 'flatten') }}>
                 {locale === 'en' ? 'Flatten' : '展平为矢量'}
               </button>
             </div>

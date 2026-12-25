@@ -1,4 +1,4 @@
-import { useRef, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react'
+import { useEffect, useRef, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react'
 import { GripVertical } from 'lucide-react'
 import { usePropertyText } from './property-interface-messages'
 import { shortcutPlatform } from './shortcut-profiles'
@@ -25,37 +25,71 @@ export function PaintRowShell({ field, index, count, itemId, selected, clipboard
 }) {
   const { tr } = usePropertyText()
   const drop = useRef<number | null>(null), dragging = useRef<number | null>(null), pointer = useRef<number | null>(null), outside = useRef(false)
+  const stopCancel = useRef<(() => void) | null>(null)
+  useEffect(() => () => { stopCancel.current?.(); stopCancel.current = null }, [])
   const rows = (handle: HTMLElement) => [...(handle.closest('.inspector') ?? document)
     .querySelectorAll<HTMLElement>(`[data-paint-row][data-paint-field="${field}"]`)]
-  const paintDrop = (handle: HTMLElement, slot: number | null) => {
+  const modelIndexOf = (row: HTMLElement | undefined, fallback: number) => {
+    const raw = row?.getAttribute('data-paint-index')
+    const parsed = raw === null || raw === undefined ? Number.NaN : Number(raw)
+    return Number.isInteger(parsed) ? parsed : fallback
+  }
+  const paintDrop = (handle: HTMLElement, slot: number | null, activeDom?: number | null) => {
     const list = rows(handle)
     for (const row of list) { row.removeAttribute('data-paint-drop'); row.removeAttribute('data-paint-dragging') }
+    if (activeDom !== undefined && activeDom !== null) list[activeDom]?.setAttribute('data-paint-dragging', '')
     if (slot === null) return
-    for (const row of list) row.removeAttribute('data-paint-drop')
     if (slot < list.length) list[slot].setAttribute('data-paint-drop', 'before')
     else if (list.length) list[list.length - 1].setAttribute('data-paint-drop', 'after')
   }
   const finish = (handle: HTMLElement, cancel: boolean) => {
-    const from = dragging.current, slot = drop.current, remove = outside.current
+    stopCancel.current?.()
+    stopCancel.current = null
+    const fromDom = dragging.current, slot = drop.current, remove = outside.current, pid = pointer.current
     dragging.current = null; drop.current = null; pointer.current = null; outside.current = false
+    if (cancel && pid !== null && (typeof handle.hasPointerCapture !== 'function' || handle.hasPointerCapture(pid))) {
+      handle.releasePointerCapture?.(pid)
+    }
     paintDrop(handle, null)
-    if (cancel || from === null) return
+    if (cancel || fromDom === null) return
     if (remove) { onDelete(); return }
     if (slot === null) return
-    const to = slot > from ? slot - 1 : slot
-    if (to !== from) onReorder(from, to)
+    const toDom = slot > fromDom ? slot - 1 : slot
+    if (toDom === fromDom) return
+    const list = rows(handle)
+    const fromModel = modelIndexOf(list[fromDom], index)
+    const toModel = modelIndexOf(list[toDom], toDom)
+    if (toModel !== fromModel) onReorder(fromModel, toModel)
   }
   const start = (event: PointerEvent<HTMLButtonElement>) => {
     if (!event.isPrimary || event.button !== 0 || count < 2) return
     event.preventDefault()
     event.stopPropagation()
     const handle = event.currentTarget
-    dragging.current = index
-    drop.current = index
+    const list = rows(handle)
+    const currentRow = handle.closest<HTMLElement>('[data-paint-row]')
+    const fromDom = currentRow ? list.indexOf(currentRow) : list.findIndex(row => modelIndexOf(row, -1) === index)
+    if (fromDom < 0) return
+    stopCancel.current?.()
+    dragging.current = fromDom
+    drop.current = fromDom
     outside.current = false
     pointer.current = event.pointerId
     handle.setPointerCapture?.(event.pointerId)
-    paintDrop(handle, index)
+    const onCancelKey = (keyEvent: globalThis.KeyboardEvent) => {
+      if (keyEvent.key !== 'Escape' || keyEvent.isComposing || keyEvent.keyCode === 229) return
+      keyEvent.preventDefault()
+      keyEvent.stopPropagation()
+      finish(handle, true)
+    }
+    const onBlur = () => finish(handle, true)
+    window.addEventListener('keydown', onCancelKey, true)
+    window.addEventListener('blur', onBlur)
+    stopCancel.current = () => {
+      window.removeEventListener('keydown', onCancelKey, true)
+      window.removeEventListener('blur', onBlur)
+    }
+    paintDrop(handle, fromDom, fromDom)
   }
   const move = (event: PointerEvent<HTMLButtonElement>) => {
     if (pointer.current !== event.pointerId || dragging.current === null) return
@@ -77,11 +111,7 @@ export function PaintRowShell({ field, index, count, itemId, selected, clipboard
       if (event.clientY < rect.top + rect.height / 2) { slot = at; break }
     }
     drop.current = slot
-    for (const row of list) row.removeAttribute('data-paint-drop')
-    for (const row of list) row.removeAttribute('data-paint-dragging')
-    list[dragging.current]?.setAttribute('data-paint-dragging', '')
-    if (slot < list.length) list[slot].setAttribute('data-paint-drop', 'before')
-    else if (list.length) list[list.length - 1].setAttribute('data-paint-drop', 'after')
+    paintDrop(event.currentTarget, slot, dragging.current)
   }
   const key = (event: KeyboardEvent<HTMLDivElement>) => {
     const editable = (event.target as Element | null)?.closest?.('input,textarea,select,[contenteditable]:not([contenteditable="false"])')

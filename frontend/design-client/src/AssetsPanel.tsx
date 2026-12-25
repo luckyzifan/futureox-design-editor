@@ -15,6 +15,8 @@ import { installLibrary, type LibraryPackage } from './design-system'
 import {
   sketchLibraryPackage, sketchLibraryRecords, subscribeSketchLibraryRegistry, type SketchLibraryRecord,
 } from './sketch-library-registry'
+import { allParents } from './geometry'
+import { isEffectivelyLocked } from './layer-lock'
 import type { DesignDocument, DesignNode } from './model'
 
 type AssetGroup = {
@@ -369,9 +371,10 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
   }
   const beginRenameAsset = () => {
     if (!currentMenu) return
-    const target = editor.state.doc.nodes[currentMenu.targetId]
+    const currentDoc = editor.state.doc
+    const target = currentDoc.nodes[currentMenu.targetId]
     setMenu(null)
-    if (!target || target.locked || editor.state.busy || editor.interactionActive) return
+    if (!target || isEffectivelyLocked(currentDoc, target.id, editor.parentMap(currentDoc)) || editor.state.busy || editor.interactionActive) return
     setRenamingId(target.id)
     setRenameDraft(target.name)
   }
@@ -379,19 +382,21 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
     const trimmed = renameDraft.trim()
     setRenamingId(null)
     if (!trimmed || trimmed.length > 200 || editor.state.busy || editor.interactionActive) return
-    const current = editor.state.doc.nodes[id]
-    if (!current || current.locked || current.name === trimmed) return
+    const currentDoc = editor.state.doc
+    const current = currentDoc.nodes[id]
+    if (!current || isEffectivelyLocked(currentDoc, current.id, editor.parentMap(currentDoc)) || current.name === trimmed) return
     editor.change('重命名组件', draft => {
       const target = draft.nodes[id]
-      if (target) target.name = trimmed
+      if (target && !isEffectivelyLocked(draft, target.id, allParents(draft))) target.name = trimmed
     })
   }
   const duplicateAsset = () => {
     if (!currentMenu) return
     const id = currentMenu.targetId
-    const target = editor.state.doc.nodes[id]
+    const currentDoc = editor.state.doc
+    const target = currentDoc.nodes[id]
     setMenu(null)
-    if (!target || target.locked || editor.state.busy || editor.interactionActive) return
+    if (!target || isEffectivelyLocked(currentDoc, target.id, editor.parentMap(currentDoc)) || editor.state.busy || editor.interactionActive) return
     const ownerPage = editor.state.doc.pages.find(p => {
       const stack = [...p.children]
       while (stack.length) {
@@ -409,9 +414,10 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
   const deleteAsset = () => {
     if (!currentMenu) return
     const id = currentMenu.targetId
-    const target = editor.state.doc.nodes[id]
+    const currentDoc = editor.state.doc
+    const target = currentDoc.nodes[id]
     setMenu(null)
-    if (!target || target.locked || editor.state.busy || editor.interactionActive) return
+    if (!target || isEffectivelyLocked(currentDoc, target.id, editor.parentMap(currentDoc)) || editor.state.busy || editor.interactionActive) return
     editor.removeNodes([id], '删除组件')
   }
   const renderRenameForm = (id: string, item: DesignNode) => (
@@ -624,7 +630,7 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
       </div>
       {currentMenu && (() => {
         const assetNode = doc.nodes[currentMenu.targetId]
-        const assetLocked = !assetNode || assetNode.locked || editor.state.busy || editor.interactionActive
+        const assetLocked = !assetNode || isEffectivelyLocked(doc, assetNode.id, parents) || editor.state.busy || editor.interactionActive
         return <ActionContextMenu className="asset-context-menu" point={currentMenu.point} returnFocus={currentMenu.trigger}
           label={tr('组件操作')} onClose={() => setMenu(null)}>
           <button type="button" role="menuitem" data-menu-command="insert-instance" onClick={() => void place()}>{tr('插入实例')}</button>
