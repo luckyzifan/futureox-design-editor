@@ -523,3 +523,29 @@ test('editor.preview fallback rotation never freezes chromeDocument or outline c
   expect(editor.state.doc).toEqual(before)
   expect(outline().getAttribute('points')).toBe(beforePoints)
 })
+
+test('#6707 selecting another layer during held rotation retires old sprite and restores new selection handles',async()=>{
+  boundary.withReadyCanvas=true
+  const a=node('ellipse',80,100,80,60),b=node('rectangle',310,100,90,50)
+  await mountScene([a,b],{rasterProfile:'figma'})
+  await act(async()=>editor.select([a.id]))
+  const handle=mount.querySelector<HTMLElement>('[data-testid="rotate-corner-1"]')!
+  const start={x:Number(handle.dataset.anchorX),y:Number(handle.dataset.anchorY)}
+  const pt=turn(start,{x:120,y:130},35)
+  await act(async()=>pointer('pointerdown',start.x,start.y,handle))
+  await act(async()=>pointer('pointermove',pt.x,pt.y))
+  await flushFrames()
+  const preview=mount.querySelector('[data-testid="rotation-composite-preview"],[data-testid="rotation-source-paint"]')
+  expect(preview).not.toBeNull()
+  await act(async()=>pointer('pointerup',pt.x,pt.y))
+  expect(mount.querySelector('[data-testid="rotation-composite-preview"],[data-testid="rotation-source-paint"]')).not.toBeNull()
+  await act(async()=>editor.select([a.id]))
+  expect(mount.querySelector('[data-testid="rotation-composite-preview"],[data-testid="rotation-source-paint"]')).not.toBeNull()
+  await act(async()=>editor.select([b.id]))
+  expect(editor.state.selection).toEqual([b.id])
+  expect(mount.querySelector('[data-testid="rotation-composite-preview"],[data-testid="rotation-source-paint"]')).toBeNull()
+  const outlines=[...mount.querySelectorAll<SVGElement>('[data-testid="canvas-selection-outline"]')]
+  expect(outlines.length).toBeGreaterThan(0)
+  for(const outline of outlines)expect(outline.style.visibility).not.toBe('hidden')
+  expect(mount.querySelector<SVGElement>('[data-testid="rotate-corner-1"]')?.style.visibility).not.toBe('hidden')
+})

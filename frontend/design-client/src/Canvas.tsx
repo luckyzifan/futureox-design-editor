@@ -620,8 +620,15 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   useLayoutEffect(() => {
     // A render can recreate selection nodes and drop the hidden flag. Keep the
     // stale outline from painting above the snapshot that is already following.
-    if (gestureFollow.current && host.current)
-      gestureFollow.current.reconceal(host.current)
+    const layer = gestureFollow.current
+    if (!layer || !host.current) return
+    // A held snapshot owns only the selection that created it. Do not
+    // hide a newly selected layer's chrome while waiting for an old frame.
+    if (layer.holding && !gestureFollowCoversIds(layer, state.selection)) {
+      dropGestureFollow()
+      return
+    }
+    layer.reconceal(host.current)
   })
   useEffect(() => {
     let wasActive = editor.interactionActive
