@@ -10,9 +10,11 @@ import {
   defaultLayout,
   defaultSizing,
   defaultTextStyle,
+  type AutoLayout,
   type DesignNode,
   type DesignDocument,
   type Bounds,
+  type GridTrack,
   TABLE_MAX_ROWS,
   TABLE_MAX_COLUMNS,
   TABLE_MAX_CELLS,
@@ -342,6 +344,13 @@ export function boardShortcutContext(tool: string, selection: readonly string[],
     return false
   })
 }
+function resizeGridTracks(existing: GridTrack[] | undefined, count: number): GridTrack[] | undefined {
+  if (!existing?.length) return undefined
+  const next = existing.slice(0, count).map(track => ({ ...track }))
+  while (next.length < count) next.push({ mode: 'flex', value: 1 })
+  return next
+}
+
 export function resizeTable(editor: Editor, id: string, rows: number, columns: number, locale: 'zh-CN' | 'en' = 'zh-CN') {
   if (!Number.isInteger(rows) || !Number.isInteger(columns))
     throw new Error(locale !== 'zh-CN' ? 'Table rows and columns must be whole numbers.' : '表格行列必须是整数')
@@ -399,8 +408,15 @@ export function resizeTable(editor: Editor, id: string, rows: number, columns: n
         }
       }
       const next: string[] = []
+      const prevWidth = root.width
+      const prevHeight = root.height
       root.width = colWidth * columns + colGap * Math.max(0, columns - 1) + pad[1] + pad[3]
       root.height = rowHeight * rows + rowGap * Math.max(0, rows - 1) + pad[0] + pad[2]
+      if (root.bindings) {
+        if (columns !== oldCols || Math.abs(root.width - prevWidth) > 1e-6) delete root.bindings.width
+        if (rows !== oldRows || Math.abs(root.height - prevHeight) > 1e-6) delete root.bindings.height
+        if (!Object.keys(root.bindings).length) delete root.bindings
+      }
       for (let r = 0; r < rows; r++)
         for (let c = 0; c < columns; c++) {
           const existingId = r < oldRows && c < oldCols ? slotMap.get(`${r}:${c}`) : undefined
@@ -419,7 +435,14 @@ export function resizeTable(editor: Editor, id: string, rows: number, columns: n
       children.filter((cid) => !next.includes(cid)).forEach(remove)
       root.children = next
       root.board = { kind: 'table', rows, columns }
-      root.layout = { ...defaultLayout(), ...root.layout, mode: 'grid', columns, fillRows: true }
+      const nextGridColumns = resizeGridTracks(root.layout?.gridColumns, columns)
+      const nextGridRows = resizeGridTracks(root.layout?.gridRows, rows)
+      const nextLayout: AutoLayout = { ...defaultLayout(), ...root.layout, mode: 'grid', columns, fillRows: true }
+      if (nextGridColumns) nextLayout.gridColumns = nextGridColumns
+      else delete nextLayout.gridColumns
+      if (nextGridRows) nextLayout.gridRows = nextGridRows
+      else delete nextLayout.gridRows
+      root.layout = nextLayout
       for (const cid of next) {
         const cellNode = doc.nodes[cid]
         if (!cellNode) continue

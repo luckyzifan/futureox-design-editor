@@ -41,6 +41,8 @@ const EXACT_EN: Readonly<Record<string, string>> = Object.freeze({
   '路径文本仅支持单条连续路径，不支持分叉或多轮廓路径': 'Text on path requires one continuous path without branches or multiple contours.',
   '图片填充缺少图片资源': 'Image fill is missing its image asset',
   '主组件已锁定，无法推送更改': 'The main component is locked; changes cannot be pushed.',
+  '外部组件库的主组件为只读，无法推送更改': 'Main component belongs to a read-only external library; changes cannot be pushed.',
+  '请先移除编组色调，再将编组转换为画框。': 'Remove the group tints before converting this group to a frame.',
   '插槽层级存在循环引用': 'Cyclic slot ancestry',
   '插槽内容或其父级已锁定': 'Slot content or ancestor is locked',
   '插槽内容缺失、已锁定或包含主组件定义': 'Missing, locked, or component-definition content',

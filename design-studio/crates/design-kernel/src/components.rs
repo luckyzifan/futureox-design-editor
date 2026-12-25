@@ -35,7 +35,7 @@ thread_local! {
 pub(crate) fn byte_measurements() -> usize {
     COMPONENT_BYTE_MEASUREMENTS.with(std::cell::Cell::get)
 }
-fn encoded_len(value: &impl Serialize, limit: usize) -> Result<usize, String> {
+pub(crate) fn encoded_len(value: &impl Serialize, limit: usize) -> Result<usize, String> {
     #[cfg(test)]
     COMPONENT_BYTE_MEASUREMENTS.with(|count| count.set(count.get() + 1));
     struct Counter {
@@ -1777,6 +1777,7 @@ struct Builder<'a> {
     /// Qualified root override paths remapped by variant switches inside
     /// nested instances, applied to the authored root placement at the end.
     override_remaps: Vec<(String, String)>,
+    ref_scopes: Vec<crate::component_refs::Scope>,
 }
 impl Builder<'_> {
     fn authored(&mut self, id: &str, depth: usize, modes: &Modes) -> Result<String, String> {
@@ -2381,6 +2382,7 @@ impl Builder<'_> {
         n.instance_origin = origin.map(Box::new);
         n.children.clear();
         self.stack.push(spec.component_id.clone());
+        self.ref_scopes.push(crate::component_refs::Scope::new(&template.id, &n.id));
         for id in &template.children {
             let child = self.layer(
                 id,
@@ -2434,6 +2436,7 @@ impl Builder<'_> {
         }
         n.instance = Some((actual).into());
         self.stack.pop();
+        crate::component_refs::finish_scope(&mut self.ref_scopes, &mut n, &mut self.output, &mut self.remaining_bytes)?;
         self.insert(n)
     }
     fn layer(
@@ -2471,18 +2474,9 @@ impl Builder<'_> {
             {
                 spec.component_id = target.into();
             }
-            return self.instance(
-                &n,
-                &spec,
-                &path,
-                overrides,
-                (new_id, Some(origin)),
-                LayerContext {
-                    depth,
-                    modes: inherited_modes,
-                },
-                sketch_parent.is_some(),
-            );
+            let generated = self.instance(&n, &spec, &path, overrides, (new_id, Some(origin)), LayerContext { depth, modes: inherited_modes }, sketch_parent.is_some())?;
+            crate::component_refs::record_nested(&mut self.ref_scopes, self.source, id, &generated, &self.output);
+            return Ok(generated);
         }
         let fields = overrides.get(&path);
         let modes = self.apply_overrides(&mut n, fields, inherited_modes)?;
@@ -2542,7 +2536,9 @@ impl Builder<'_> {
                 n.height / template.height,
             );
         }
-        self.insert(n)
+        let inserted = self.insert(n)?;
+        crate::component_refs::record_layer(&mut self.ref_scopes, id, &inserted);
+        Ok(inserted)
     }
 }
 
@@ -2848,6 +2844,7 @@ pub(crate) fn resolve_roots_budgeted(
             remaining_bytes: byte_limit.map(|limit| limit.saturating_sub(bytes)),
             slots: BTreeMap::new(),
             override_remaps: Vec::new(),
+            ref_scopes: Vec::new(),
         };
         builder.instance(
             placement,

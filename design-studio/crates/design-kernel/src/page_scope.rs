@@ -240,9 +240,9 @@ pub(crate) fn collect(doc: &Document, page_id: &str) -> Option<PageScope> {
         .cloned()
         .collect();
     let needs_full = nodes.iter().any(|id| {
-        doc.nodes
-            .get(id)
-            .is_some_and(|node| node.repeat.is_some() || node.spatial.is_some())
+        doc.nodes.get(id).is_some_and(|node| {
+            node.repeat.is_some() || node.spatial.is_some() || node.connector.is_some()
+        })
     });
     Some(PageScope {
         page_id: page_id.to_owned(),

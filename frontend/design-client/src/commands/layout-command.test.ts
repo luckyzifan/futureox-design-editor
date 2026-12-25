@@ -93,7 +93,7 @@ test('empty frame add, single rectangle wrap and ordinary group conversion succe
   const f = fixture(); f.frame.children = []; delete f.doc.nodes[f.a.id]; delete f.doc.nodes[f.b.id]; delete f.doc.nodes[f.c.id]
   parity(f.doc, [f.frame.id], 'horizontal')
   const g = fixture(); parity(g.doc, [g.a.id], 'vertical', true)
-  g.frame.kind = 'group'; parity(g.doc, [g.frame.id], 'horizontal')
+  g.frame.kind = 'group'; g.frame.fills = []; parity(g.doc, [g.frame.id], 'horizontal')
 })
 test('active equal layout and inactive remove are zero-history no-ops', () => {
   const f = fixture(); f.frame.layout = defaultLayout()
@@ -124,7 +124,7 @@ test.each(['target', 'ancestor', 'descendant', 'conversion'] as const)('structur
   if (which === 'target') f.a.locked = true
   if (which === 'ancestor') f.frame.locked = true
   if (which === 'descendant') { f.a.locked = true; ids = [f.frame.id, outside.id] }
-  if (which === 'conversion') { f.frame.kind = 'group'; f.a.locked = true; ids = [f.frame.id] }
+  if (which === 'conversion') { f.frame.kind = 'group'; f.frame.fills = []; f.a.locked = true; ids = [f.frame.id] }
   const e = new Editor(f.doc), api = createEditorDesignAutomation(e)
   try {
     const before = e.state.doc

@@ -2,7 +2,9 @@
  * Work is bounded to 1,000 inspected nodes; each sibling list is sorted once per
  * candidate axis. Existing hierarchy is retained instead of guessing semantics. */
 import { referenceHash } from './automation/context'
+import { SelectionCommandError } from './commands/selection-command'
 import { allParents } from './geometry'
+import { hasDirectMaskChild, hasSketchGroupTint } from './layout-guard-helpers'
 import { container, defaultLayout, type AutoLayout, type DesignDocument, type DesignNode } from './model'
 import { utf8ByteLength } from './shared/encoding'
 
@@ -61,6 +63,7 @@ function grid(frame: DesignNode, children: DesignNode[]): LayoutSuggestionChange
 function inspect(doc: DesignDocument, frameId: string): DesignNode[] {
   const root = doc.nodes[frameId]
   if (!root || !container(root)) throw new Error('Select an existing frame or group to preview layout')
+  if (root.kind === 'section') throw new SelectionCommandError('invalid_parent', 'Sections do not support Auto Layout')
   const result: DesignNode[] = [], seen = new Set<string>(), pending = [frameId]
   while (pending.length) {
     const id = pending.pop()!
@@ -100,6 +103,12 @@ export function previewLayoutSuggestion(doc: DesignDocument, frameId: string): L
       continue
     }
     if (!container(frame) || frame.children.length < 2) continue
+    if (frame.kind === 'section') {
+      warnings.push(`${frame.name}: sections do not support Auto Layout`); warningDisplay.push({ key: 'explicit-edit-required', frameName: frame.name }); continue
+    }
+    if (hasDirectMaskChild(doc, frame) || hasSketchGroupTint(frame)) {
+      warnings.push(`${frame.name}: masked children or group tint require explicit layout editing`); warningDisplay.push({ key: 'explicit-edit-required', frameName: frame.name }); continue
+    }
     if (frame.layout && frame.layout.mode !== 'none') continue
     const children = frame.children.map(id => doc.nodes[id]).filter(n => n.visible && !n.sizing?.absolute)
     if (children.length < 2) continue
@@ -133,6 +142,9 @@ export function applyLayoutSuggestion(doc: DesignDocument, frameId: string, fing
   if (!selected) throw new Error('Unknown or unavailable layout suggestion')
   for (const change of selected.changes) {
     const frame = doc.nodes[change.frameId], flow = new Set(change.order)
+    if (frame.kind === 'section') throw new SelectionCommandError('invalid_parent', 'Sections do not support Auto Layout')
+    if (hasDirectMaskChild(doc, frame)) throw new SelectionCommandError('unsupported_layout_topology', 'Containers with masked children cannot be flattened into Auto Layout')
+    if (hasSketchGroupTint(frame)) throw new SelectionCommandError('unsupported_layout_topology', 'Remove the group tints before converting this group to a frame.')
     frame.kind = 'frame'
     frame.layout = change.layout
     let at = 0

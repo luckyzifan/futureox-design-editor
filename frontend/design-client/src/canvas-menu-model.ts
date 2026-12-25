@@ -31,6 +31,7 @@ import { canFitFrameContents, editableFrameCrop } from './selection-properties'
 import { multiEditVariantsStatus } from './multi-edit-variants'
 import { sketchComponentAction, sketchComponentActionLabel } from './sketch-variants'
 import { canChangeSketchContainer } from './sketch-sections'
+import { isExternalLibraryComponent } from './component-push-detach'
 import { isVectorEditableNode } from './vector-editing-depth'
 import { splitVectorPaths } from './vector-split-paths'
 import { sketchActionCommandLabel } from './tool-registry'
@@ -164,7 +165,10 @@ export function canvasMenuItems(editor: Editor, context: ShortcutContext = { pro
     items.push({ command: 'ungroup', label: '解除编组', group: 'structure', disabled: !structurallyMutable })
   if (nodes.length) items.push({ command: 'flatten', label: '展平', group: 'structure', disabled: !structurallyMutable || nodes.some(n => (n.kind === 'text' && !n.text.trim().length) || n.kind === 'slice' || !!n.instance || !!n.instanceOrigin || !!n.component || !!n.componentSet || isSketchHotspot(doc, n)) })
   const allAutoLayout = nodes.length > 0 && nodes.every(n => n.layout?.mode && n.layout.mode !== 'none')
-  const layoutBlocked = !structurallyMutable || nodes.some(n => n.kind === 'slice' || isSketchHotspot(doc, n)) ||
+  const sectionLayoutBlocked = context.uiMode === 'sketch'
+    ? nodes.length > 1 && nodes.some(n => n.kind === 'section')
+    : nodes.some(n => n.kind === 'section')
+  const layoutBlocked = !structurallyMutable || sectionLayoutBlocked || nodes.some(n => n.kind === 'slice' || isSketchHotspot(doc, n)) ||
     (context.uiMode === 'sketch' && (allAutoLayout ? nodes.some(n => !!n.instance) : nodes.length === 1 && !!nodes[0].instance))
   if (nodes.length && !allAutoLayout) items.push({ command: 'auto-layout', label: '添加自动布局', group: 'layout', disabled: layoutBlocked })
   if (allAutoLayout) items.push({ command: 'remove-auto-layout', label: '移除自动布局', group: 'layout', disabled: layoutBlocked })
@@ -768,12 +772,14 @@ export function canvasContextItems(editor: Editor, context: ShortcutContext, uiM
   if (roots.length) available.set('check-designs', {
     command: 'check-designs', label: locale === 'en' ? 'Check designs' : '检查设计', group: 'check-designs', disabled,
   })
-  if (single && container(single)) addFigma('suggest-auto-layout', '建议自动布局…', 'Suggest auto layout', true, 'layout')
+  if (single && container(single) && single.kind !== 'section') addFigma('suggest-auto-layout', '建议自动布局…', 'Suggest auto layout', true, 'layout')
   if (single && componentSourceId(editor.state.doc, single.id, editor.parentMap()))
     addFigma('go-to-main-component', '定位主组件', 'Go to main component', true, 'component', true)
   if (instances) {
+    const canPush = changed && roots.length === 1 && !!roots[0].instance &&
+      !isExternalLibraryComponent(editor.state.doc, roots[0].instance.componentId)
     addFigma('reset-instance', '重置全部更改', 'Reset all changes', changed, 'component')
-    addFigma('push-instance-changes', '将更改推送到主组件', 'Push changes to main component', changed && roots.length === 1, 'component')
+    addFigma('push-instance-changes', '将更改推送到主组件', 'Push changes to main component', canPush, 'component')
   }
   if (roots.length > 1 && roots.every(node => !!node.component))
     addFigma('combine-variants', '合并为变体', 'Combine as variants', true, 'component')
