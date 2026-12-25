@@ -323,47 +323,71 @@ export type Prototype = { startNode?: string; interactions: Record<string, Inter
 /** Remove only references invalidated by this edit; reject newly invalid input normally. */
 export function prunePrototypeReferences(before: DesignDocument, after: DesignDocument, unlink: readonly string[] = []) {
   const p = after.prototype
-  if (!p) return
   const removed = new Set(Object.keys(before.nodes).filter((id) => !after.nodes[id]))
   const afterClips = new Set((after.animations ?? []).map((c) => c.id))
   const removedClips = new Set((before.animations ?? []).map((c) => c.id).filter((id) => !afterClips.has(id)))
-  const invalidated = new Set(invalidatedFlowStarts(before, after))
-  for (const id of unlink) {
-    removed.add(id)
-    invalidated.add(id)
-  }
-  if (p.flows?.some(flow => invalidated.has(flow.startNode))) {
-    p.flows = p.flows.filter(flow => !invalidated.has(flow.startNode))
-    if (!p.flows.length) delete p.flows
-  }
-  if (!removed.size && !removedClips.size) return
-  if (p.startNode && removed.has(p.startNode)) delete p.startNode
-  for (const [id, events] of Object.entries(p.interactions)) {
-    if (removed.has(id)) {
-      delete p.interactions[id]
-      continue
+  if (p) {
+    const invalidated = new Set(invalidatedFlowStarts(before, after))
+    for (const id of unlink) invalidated.add(id)
+    if (p.flows?.some(flow => invalidated.has(flow.startNode))) {
+      p.flows = p.flows.filter(flow => !invalidated.has(flow.startNode))
+      if (!p.flows.length) delete p.flows
     }
-    const retained = events.flatMap((event) => {
-      const prune = (items: PrototypeAction[]): PrototypeAction[] => items.map(a => a.kind === 'if' ? {...a, thenActions: prune(a.thenActions || []), elseActions: prune(a.elseActions || [])} : a).filter(
-        (action) =>
-          !(
-            (['navigate', 'swap-with', 'overlay', 'swap-overlay', 'change-to', 'scroll-to', 'set-visibility'].includes(action.kind) &&
-              removed.has(action.target!)) ||
-            (action.kind === 'media' && !!action.target && removed.has(action.target)) ||
-            (['play-animation', 'pause-animation', 'stop-animation'].includes(action.kind) &&
-              !!action.clipId && removedClips.has(action.clipId))
-          ),
-      )
+  }
+  for (const id of unlink) removed.add(id)
+  if (!removed.size && !removedClips.size) return
+  const prune = (items: PrototypeAction[]): PrototypeAction[] => {
+    const kept = items.flatMap(action => {
+      if (
+        (['navigate', 'swap-with', 'overlay', 'swap-overlay', 'change-to', 'scroll-to', 'set-visibility'].includes(action.kind) &&
+          removed.has(action.target!)) ||
+        (action.kind === 'media' && !!action.target && removed.has(action.target)) ||
+        (['play-animation', 'pause-animation', 'stop-animation'].includes(action.kind) &&
+          !!action.clipId && removedClips.has(action.clipId))
+      ) return []
+      if (action.kind !== 'if') return [action]
+      const thenActions = action.thenActions ? prune(action.thenActions) : undefined
+      const elseActions = action.elseActions ? prune(action.elseActions) : undefined
+      return thenActions !== action.thenActions || elseActions !== action.elseActions
+        ? [{ ...action, thenActions, elseActions }] : [action]
+    })
+    return kept.length === items.length && kept.every((action, i) => action === items[i]) ? items : kept
+  }
+  const retain = (events: Interaction[]): Interaction[] => {
+    const kept = events.flatMap(event => {
       const actions = prune(event.actions)
       const endActions = event.endActions ? prune(event.endActions) : undefined
       if (!actions.length && !endActions?.length) return []
+      if (actions === event.actions && endActions === event.endActions) return [event]
       const next = { ...event, actions }
       if (endActions?.length) next.endActions = endActions
       else delete next.endActions
       return [next]
     })
-    if (retained.length) p.interactions[id] = retained
-    else delete p.interactions[id]
+    return kept.length === events.length && kept.every((event, i) => event === events[i]) ? events : kept
+  }
+  if (p) {
+    if (p.startNode && removed.has(p.startNode)) delete p.startNode
+    for (const [id, events] of Object.entries(p.interactions)) {
+      if (removed.has(id)) {
+        delete p.interactions[id]
+        continue
+      }
+      const retained = retain(events)
+      if (retained.length) p.interactions[id] = retained
+      else delete p.interactions[id]
+    }
+  }
+  // Imported prototype overrides are document-owned even without a root table.
+  // Retain explicit empty overrides rather than resurrecting a template reaction.
+  for (const node of Object.values(after.nodes)) {
+    if (!node.instance) continue
+    for (const fields of Object.values(node.instance.overrides)) {
+      const events = normalizedOverrideInteractions(fields)
+      if (!events?.length) continue
+      const retained = retain(events)
+      if (retained !== events) fields.prototypeInteractions = retained
+    }
   }
 }
 export type PrototypePendingLink = {
