@@ -133,13 +133,13 @@ describe('#5910 Tailwind/Dev Mode visual fidelity', () => {
   test('SCSS unit conversion skips SCSS identifiers, quoted strings and url() tokens', () => {
     expect(convertCssUnits('width:16px;height:32px;', 'rem', 1, 16)).toBe('width:1rem;height:2rem;')
     const scss = convertCssUnits(
-      '$spacing-16px: 16px;.a{width:$spacing-16px;margin:#{$spacing-16px}px;content:"16px";background:url(icon-24px.png);--gap-16px:16px;gap:var(--gap-16px, 16px)}',
+      '$spacing-16px: 16;$size-16px: 16px;$One: 1;.a{width:$size-16px;opacity:$One;margin:#{$spacing-16px}px;content:"16px";background:url(icon-24px.png);--gap-16px:16px;gap:var(--gap-16px, 16px)}',
       'rem',
       1,
       16,
     )
     expect(scss).toBe(
-      '$spacing-16px: 1rem;.a{width:$spacing-16px;margin:#{$spacing-16px}px;content:"16px";background:url(icon-24px.png);--gap-16px:1rem;gap:var(--gap-16px, 1rem)}',
+      '$spacing-16px: 16;$size-16px: 1rem;$One: 1;.a{width:$size-16px;opacity:$One;margin:#{$spacing-16px * 0.0625}rem;content:"16px";background:url(icon-24px.png);--gap-16px:1rem;gap:var(--gap-16px, 1rem)}',
     )
 
     const doc = blank('SCSS unit conversion')
@@ -163,6 +163,8 @@ describe('#5910 Tailwind/Dev Mode visual fidelity', () => {
     const generated = generateDevCode(doc, { pageId: doc.pages[0].id, nodeIds: [bound.id, literal.id], platform: 'scss', unit: 'rem' })
     expect(generated).toContain('$spacing-16px')
     expect(generated).not.toContain('$spacing-1rem')
+    expect(generated).toContain('$spacing-16px: 16;')
+    expect(generated).toContain('width:#{$spacing-16px * 0.0625}rem')
     expect(generated).toContain('width:1rem')
     expect(generated).toContain('height:2rem')
   })
