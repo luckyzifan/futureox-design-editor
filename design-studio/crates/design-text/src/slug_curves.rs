@@ -598,17 +598,24 @@ pub fn slug_root_code(v0: f32, v1: f32, v2: f32) -> u32 {
     (SLUG_ROOT_MASK >> (shift * 2)) & 0x3
 }
 
+/// Solves `a*t^2 - 2*b*t + c = 0` using the cancellation-free Citardauq form
+/// in binary64 precision so nearly-linear segments at large font-unit scales
+/// (~1000..4000 UPEM) never lose precision from dividing by tiny `a`.
 #[inline]
 fn solve_quad_roots(v0: f32, v1: f32, v2: f32) -> Option<(f32, f32)> {
+    let v0 = f64::from(v0);
+    let v1 = f64::from(v1);
+    let v2 = f64::from(v2);
     let a = v0 - 2.0 * v1 + v2;
     let b = v0 - v1;
     let c = v0;
-    if a.abs() < 1e-6 {
+    let scale = v0.abs() + 2.0 * v1.abs() + v2.abs();
+    if a.abs() <= 1e-7 * scale.max(1.0) {
         let denom = 2.0 * b;
-        if denom.abs() < 1e-12 {
+        if denom.abs() <= 1e-12 * scale.max(1.0) {
             return None;
         }
-        let t = c / denom;
+        let t = (c / denom) as f32;
         return Some((t, t));
     }
     let disc = b * b - a * c;
@@ -616,8 +623,20 @@ fn solve_quad_roots(v0: f32, v1: f32, v2: f32) -> Option<(f32, f32)> {
         return None;
     }
     let sqrt_d = disc.sqrt();
-    let inv_a = 1.0 / a;
-    Some(((b - sqrt_d) * inv_a, (b + sqrt_d) * inv_a))
+    // Citardauq avoids catastrophic cancellation in `b - sqrt_d` (when b >= 0)
+    // and `b + sqrt_d` (when b < 0), while keeping t1 = downward, t2 = upward.
+    let (t1, t2) = if b >= 0.0 {
+        let q = b + sqrt_d;
+        let t1 = if q > 0.0 { c / q } else { 0.0 };
+        let t2 = q / a;
+        (t1, t2)
+    } else {
+        let q = b - sqrt_d;
+        let t1 = q / a;
+        let t2 = if q < 0.0 { c / q } else { 0.0 };
+        (t1, t2)
+    };
+    Some((t1 as f32, t2 as f32))
 }
 
 #[inline]
