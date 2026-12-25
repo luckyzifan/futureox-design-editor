@@ -34,11 +34,13 @@ export function referenceResizePreviewMaxPixels(input: {
 }
 
 /** A discrete command-camera jump (layer reveal, zoom to selection) can land
- * outside every retained CPU frame. The old frame only reprojects as a strip
- * (or disappears) while the exact frame takes seconds on a complex high-zoom
- * page, leaving the live selection chrome around the flat page background.
- * Give an uncovered expensive destination the same bounded complete preview
- * before the exact pass; a retained frame that already covers it needs none. */
+ * outside every retained CPU frame or jump far past the preview scale limit
+ * (e.g., 69.7% overview -> 9340% Shift+2 or 4091% -> 1265% Fit Selection).
+ * The old frame only reprojects as a strip or extreme-upscale blur while the
+ * exact frame takes seconds on a complex high-zoom page, leaving the live
+ * selection chrome around blank/blurry pixels. Give an uncovered or
+ * scale-exceeded expensive destination the same bounded complete preview before
+ * the exact pass; a retained frame that covers it within scale limit needs none. */
 export function referenceCameraPreviewMaxPixels(input: {
   requested: CanvasCamera
   frames: readonly (ShownReferenceFrame | null)[]
@@ -51,8 +53,33 @@ export function referenceCameraPreviewMaxPixels(input: {
   if (!commandCamera || !(width > 0) || !(height > 0) || !(pixelRatio > 0) ||
       ![width, height, pixelRatio, requested.x, requested.y, requested.zoom].every(Number.isFinite)) return undefined
   if (!frames.some(frame => frame)) return undefined
-  if (frames.some(frame => frame && frameCovers(requested, frame.view,
-    { width: frame.width, height: frame.height }, { width, height }))) return undefined
+  if (frames.some(frame => frame &&
+    previewCameraScaleWithinLimit(frame.view.zoom, requested.zoom) &&
+    frameCovers(requested, frame.view, { width: frame.width, height: frame.height }, { width, height }))) return undefined
+  const exactPixels = width * height * pixelRatio * pixelRatio
+  if (!Number.isFinite(exactPixels) || exactPixels <= REFERENCE_RESIZE_PREVIEW_MIN_PIXELS) return undefined
+  return REFERENCE_RESIZE_PREVIEW_MAX_PIXELS
+}
+
+/** Undo/redo or structural node deletion replaces visible geometry even when
+ * the viewport and camera stay still. When no retained exact frame covers the
+ * target document within the preview scale limit on a large CPU viewport,
+ * paint a bounded low-density preview first so deleted layers clear quickly
+ * instead of lingering behind a multi-second exact CPU pass (#5490). */
+export function referenceMutationPreviewMaxPixels(input: {
+  requested: CanvasCamera
+  frames: readonly (ShownReferenceFrame | null)[]
+  width: number
+  height: number
+  pixelRatio: number
+  mutationPreviewEligible: boolean
+}): number | undefined {
+  const { requested, frames, width, height, pixelRatio, mutationPreviewEligible } = input
+  if (!mutationPreviewEligible || !(width > 0) || !(height > 0) || !(pixelRatio > 0) ||
+      ![width, height, pixelRatio, requested.x, requested.y, requested.zoom].every(Number.isFinite)) return undefined
+  if (frames.some(frame => frame &&
+    previewCameraScaleWithinLimit(frame.view.zoom, requested.zoom) &&
+    frameCovers(requested, frame.view, { width: frame.width, height: frame.height }, { width, height }))) return undefined
   const exactPixels = width * height * pixelRatio * pixelRatio
   if (!Number.isFinite(exactPixels) || exactPixels <= REFERENCE_RESIZE_PREVIEW_MIN_PIXELS) return undefined
   return REFERENCE_RESIZE_PREVIEW_MAX_PIXELS
@@ -102,12 +129,17 @@ export function retainMovedReferenceFrame(input: {
   return next > current + 1
 }
 
+function zoomScaleRatio(a: number, b: number) {
+  if (!(a > 0) || !(b > 0) || !Number.isFinite(a) || !Number.isFinite(b)) return Infinity
+  return a >= b ? a / b : b / a
+}
+
 /** Pick the retained CPU bitmap that covers the most of the live viewport.
  * The latest commit wins ties, so a finished 3200% crop stays while it still
- * fills the screen. After that crop is zoomed back out, an older wider
- * bitmap covers the board and the tight crop is only a speck. Showing the
- * wider bitmap lets the picture follow a pan until the live camera's own
- * frame arrives. */
+ * fills the screen. After that crop is zoomed back out, or after undo
+ * invalidates the latest slot and restores multiple retained frames, break
+ * full-coverage ties in favor of the zoom closest to the live camera instead
+ * of stretching an earlier wide overview over a crisp 1:1 retained frame. */
 export function coveringReferenceIndex(
   live: CanvasCamera,
   frames: readonly (ShownReferenceFrame | null)[],
@@ -121,12 +153,22 @@ export function coveringReferenceIndex(
   const latest = frames[latestIndex] ?? null
   let best = latestIndex
   let bestCoverage = coverage(latest)
+  let bestScaleError = latest ? zoomScaleRatio(latest.view.zoom, live.zoom) : Infinity
   for (let index = 0; index < frames.length; index++) {
     if (index === latestIndex) continue
-    const next = coverage(frames[index] ?? null)
+    const candidate = frames[index] ?? null
+    const next = coverage(candidate)
     if (next > bestCoverage + 1) {
       best = index
       bestCoverage = next
+      bestScaleError = candidate ? zoomScaleRatio(candidate.view.zoom, live.zoom) : Infinity
+    } else if (best !== latestIndex && candidate && next > 0 && Math.abs(next - bestCoverage) <= 1) {
+      const scaleError = zoomScaleRatio(candidate.view.zoom, live.zoom)
+      if (scaleError < bestScaleError - 1e-6) {
+        best = index
+        bestCoverage = next
+        bestScaleError = scaleError
+      }
     }
   }
   return best
@@ -185,15 +227,42 @@ export function referenceOverlayCamera(input: {
 }
 
 
+export type ReferenceSlotDescriptor = ShownReferenceFrame & {
+  document?: object
+  preview?: boolean
+}
+
 /** Select the next CPU reference slot while keeping the visible frame and the
- * widest retained frame. A third slot prevents a rapid zoom-in from evicting
- * the fit view, so zooming back out does not expose a tight partial crop. */
+ * widest retained frame. Recycle non-displayed preview slots first (previews
+ * never serve future retained coverage), and never let a stale-revision fit
+ * frame permanently pin a slot across edits while evicting the current-zoom
+ * pre-edit snapshot needed for instant undo restoration (#5490). */
 export function nextReferenceSlot(
-  frames: readonly (ShownReferenceFrame | null)[],
+  frames: readonly (ReferenceSlotDescriptor | null)[],
   displayedSlot: number,
+  options?: { currentDocument?: object },
 ): number {
   for (let index = 0; index < frames.length; index++)
     if (index !== displayedSlot && !frames[index]) return index
+  for (let index = 0; index < frames.length; index++)
+    if (index !== displayedSlot && frames[index]?.preview) return index
+  const currentDocument = options?.currentDocument
+  if (currentDocument !== undefined) {
+    const activeZoom = frames[displayedSlot]?.view.zoom
+    let staleChosen = -1
+    let staleError = -1
+    for (let index = 0; index < frames.length; index++) {
+      if (index === displayedSlot) continue
+      const frame = frames[index]
+      if (!frame || frame.document === currentDocument) continue
+      const error = activeZoom ? zoomScaleRatio(frame.view.zoom, activeZoom) : 1
+      if (staleChosen < 0 || error > staleError + 1e-6) {
+        staleChosen = index
+        staleError = error
+      }
+    }
+    if (staleChosen >= 0) return staleChosen
+  }
   let widest = -1
   for (let index = 0; index < frames.length; index++) {
     const frame = frames[index]

@@ -5,7 +5,16 @@ import { referenceFrameBytes } from './reference-frame-bytes'
 import { ProgressiveSurface } from './ProgressiveSurface'
 import { retainedPressureError, retainedPreviewStatus } from './navigation-coverage'
 import { documentLayerCount } from './document-layer-count'
-import { acceptFinishedReferenceFrame, coveringReferenceIndex, nextReferenceSlot, referenceCameraPreviewMaxPixels, referenceResizePreviewMaxPixels } from './reference-zoom-frame'
+import {
+  REFERENCE_RESIZE_PREVIEW_MAX_PIXELS,
+  REFERENCE_RESIZE_PREVIEW_MIN_PIXELS,
+  acceptFinishedReferenceFrame,
+  coveringReferenceIndex,
+  nextReferenceSlot,
+  referenceCameraPreviewMaxPixels,
+  referenceMutationPreviewMaxPixels,
+  referenceResizePreviewMaxPixels,
+} from './reference-zoom-frame'
 import { displayQueries } from './host-display-policy'
 import type { ColorPresenter } from './color-presenter'
 import { allowsColorPresentation, effectiveBackend, canvasSamplingProfile } from './render-policy'
@@ -59,6 +68,10 @@ type Request = {
   history: number
   /** One bounded retry after the native preparation session retires. */
   preparationRetried?: boolean
+  /** One bounded recovery after a CPU preview watchdog timeout. */
+  timeoutRetried?: boolean
+  /** One bounded wait if worker restart backoff is active during recovery. */
+  backoffRetried?: boolean
   /** DOM diagnostic for the exact-frame gate. It does not choose pixels. */
   revision: number
 }
@@ -160,6 +173,9 @@ export type SurfaceProps = {
 type SurfaceStatus = { scope?: string; status: string; detail: string; error: boolean }
 function surfaceStatusScope(documentId: string, pageId: string, epoch: number) {
   return `${documentId}\u0000${pageId}\u0000${epoch}`
+}
+function isCpuPreviewTimeoutError(message: string): boolean {
+  return /画布(?:瓦片)?预览超时/.test(message)
 }
 export function ReferenceSurface(
   props: SurfaceProps & {
@@ -359,7 +375,17 @@ export function ReferenceSurface(
           zoom: request.camera.zoom * metrics.ratio,
         },
       }
-      const slot = nextReferenceSlot(retainedFrames.current, displayedRef.current?.slot ?? -1)
+      const slot = nextReferenceSlot(
+        retainedFrames.current.map(frame => frame ? {
+          view: frame.view,
+          width: frame.width,
+          height: frame.height,
+          document: frame.request.document,
+          preview: !!frame.request.preview,
+        } : null),
+        displayedRef.current?.slot ?? -1,
+        { currentDocument: request.document },
+      )
       // Do not compare playback time: while playing, every completed frame can
       // be older than the clock. Epoch/clip checks invalidate seeks/replacement
       // without starving animation; the pending slot keeps the newest sample.
@@ -637,16 +663,64 @@ export function ReferenceSurface(
           // or a newer request owns the canvas status. Never paint the internal
           // cancellation code as a red error while a file opens.
           if (isPreviewCancelledError(e)) continue
-          // The bounded resize preview is only a head start for the queued
-          // exact frame; its refusal must not surface over that exact render.
-          if (request.preview) continue
           const message = e instanceof Error ? e.message : String(e)
+          // The bounded resize/command/mutation/recovery preview is only a head
+          // start for the queued exact frame; its refusal must not surface over
+          // that exact render. If a recovery preview itself times out, fail
+          // closed instead of retrying a larger exact frame behind it.
+          if (request.preview) {
+            if (isCpuPreviewTimeoutError(message)) {
+              if (request.timeoutRetried) {
+                request.followUp = undefined
+              } else {
+                if (request.followUp) request.followUp = { ...request.followUp, timeoutRetried: true }
+                continue
+              }
+            } else {
+              continue
+            }
+          }
           // A native preparation session that retires mid-edit is recoverable:
           // retry once through the exact local engine instead of painting the
           // transport failure over the canvas (#5500). The retry flag bounds it.
           if (!request.preparationRetried && isPreparationTransportError(message)) {
             const nextRequest: Request = pending.current ?? request
             pending.current = { ...nextRequest, preparationRetried: true }
+            continue
+          }
+          const backoffMs = typeof e === 'object' && e !== null &&
+            (e as { code?: unknown }).code === 'KERNEL_RESTART_BACKOFF' &&
+            typeof (e as { retryAfterMs?: unknown }).retryAfterMs === 'number'
+            ? (e as { retryAfterMs: number }).retryAfterMs : undefined
+          if (backoffMs !== undefined && !request.backoffRetried && backoffMs > 0 && backoffMs <= 2000) {
+            await new Promise<void>(resolve => setTimeout(resolve, backoffMs))
+            if (current()) {
+              pending.current = { ...(pending.current ?? request), backoffRetried: true }
+              continue
+            }
+          }
+          // A cold CPU open, heavy inline prototype preview, or high-zoom pass
+          // can trip the worker's 30s watchdog before caches warm (#5791,
+          // #5354, #5822). Perform one bounded recovery attempt on a fresh
+          // worker—painting a bounded low-density preview first on large
+          // viewports so the user sees content promptly, followed by the exact
+          // pass—and fail closed if that retry also times out.
+          const cpuBackend = request.backend === 'cpu' || renderExecutionPolicy.cpuOnly
+          if (cpuBackend && !request.timeoutRetried && isCpuPreviewTimeoutError(message)) {
+            const nextExact: Request = { ...(pending.current ?? request), timeoutRetried: true }
+            const exactPixels = nextExact.viewportWidth * nextExact.viewportHeight * nextExact.quality * nextExact.quality
+            const useRecoveryPreview = !nextExact.preview &&
+              !nextExact.options.animation && !nextExact.options.pixelPreview && !nextExact.options.transparent &&
+              Number.isFinite(exactPixels) && exactPixels > REFERENCE_RESIZE_PREVIEW_MIN_PIXELS
+            if (useRecoveryPreview) {
+              pending.current = {
+                ...nextExact,
+                preview: { maxPixels: REFERENCE_RESIZE_PREVIEW_MAX_PIXELS },
+                followUp: nextExact,
+              }
+            } else {
+              pending.current = nextExact
+            }
             continue
           }
           const displayMessage = isPreparationTransportError(message)
@@ -673,7 +747,10 @@ export function ReferenceSurface(
         }
       } finally {
         bitmap?.close()
-        if (request.followUp && !pending.current) pending.current = request.followUp
+        if (request.followUp && !pending.current && alive.current &&
+            !latest.current.paused && request.history === historyEpoch.current) {
+          pending.current = request.followUp
+        }
       }
     }
     active.current = false
@@ -772,6 +849,11 @@ export function ReferenceSurface(
     referenceScheduleOwned.current = scheduleKey
     referenceScheduleRuns.current++
     publishCounts()
+    setSurfaceStatus(current =>
+      current.scope === statusScope && current.error
+        ? { scope: statusScope, status: '正在绘制画布…', detail: '', error: false }
+        : current
+    )
     // Overscan was for translating a previous bitmap. Exact presentation never
     // does that; rendering this unused border can exceed the CPU pixel budget
     // on Retina when the sidebars collapse. Keep every visible device pixel.
@@ -819,6 +901,21 @@ export function ReferenceSurface(
     const retainedGeometry = retainedFrames.current.map(frame =>
       frame && !frame.request.preview && frameContractMatches(frame, previous?.request.document)
         ? { view: frame.view, width: frame.width, height: frame.height } : null)
+    const retainedExactForDoc = retainedFrames.current.map(frame =>
+      frame && !frame.request.preview && frameContractMatches(frame, document, true)
+        ? { view: frame.view, width: frame.width, height: frame.height } : null)
+    const previousAuthored = previous ? authoredPageDocument(previous.request.document) : undefined
+    const currentAuthored = authoredPageDocument(document)
+    const authoredChanged = !!previousAuthored && previousAuthored !== currentAuthored
+    const historyRestoreTransition = authoredChanged &&
+      !!props.subscribeHistoryChanges &&
+      !!restoredHistoryDocument.current &&
+      authoredPageDocument(restoredHistoryDocument.current) === currentAuthored
+    const exactPixels = width * height * dpr * dpr
+    const structuralNodeRemoval = authoredChanged && !historyRestoreTransition &&
+      previousAuthored.nodes !== currentAuthored.nodes &&
+      Number.isFinite(exactPixels) && exactPixels > REFERENCE_RESIZE_PREVIEW_MIN_PIXELS &&
+      documentLayerCount(currentAuthored, pageId) < documentLayerCount(previousAuthored, pageId)
     const previewPixels = referenceResizePreviewMaxPixels({
       requested: view,
       frame: previous ? { view: previous.view, width: previous.width, height: previous.height } : null,
@@ -832,6 +929,14 @@ export function ReferenceSurface(
       height,
       pixelRatio: dpr,
       commandCamera: props.commandCamera === true && !animation && !pixelPreview && !transparent,
+    }) ?? referenceMutationPreviewMaxPixels({
+      requested: view,
+      frames: retainedExactForDoc,
+      width,
+      height,
+      pixelRatio: dpr,
+      mutationPreviewEligible: (historyRestoreTransition || structuralNodeRemoval) &&
+        !animation && !pixelPreview && !transparent,
     })
     if (previewPixels !== undefined) {
       const preview = makeRequest(dpr, { maxPixels: previewPixels })
@@ -1101,7 +1206,10 @@ export function KernelSurface(props: SurfaceProps) {
     if (frame?.computeBackend && frame.computeBackend !== compute) return
     if (frame?.preview) {
       if (!first && (!transition || transition.committed) && presentationMatches(frame, { ...current,
-        epoch: current.presentationEpoch || 0, pixelRatio, displayCapability: latestNow.displayCapability })) setPreviewed(frame)
+        epoch: current.presentationEpoch || 0, pixelRatio, displayCapability: latestNow.displayCapability })) {
+        setPreviewed(frame)
+        setFailedPresentation(null)
+      }
       return
     }
     const requested = { ...current, view: latestNow.renderView, epoch: current.presentationEpoch || 0, pixelRatio, displayCapability: latestNow.displayCapability }
