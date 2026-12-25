@@ -224,6 +224,44 @@ function isHiddenVisibility(visibility: string): boolean {
   return visibility === 'hidden' || visibility === 'collapse'
 }
 
+const INERT_MASK_OR_FILTER_VALUES = new Set(['none', 'inherit', 'initial', 'unset', 'revert'])
+const INERT_BLEND_MODE_VALUES = new Set(['normal', 'inherit', 'initial', 'unset', 'revert'])
+
+function isActiveCssProp(value: string | null | undefined, inert: ReadonlySet<string>): boolean {
+  if (!value) return false
+  const normalized = value.trim().toLowerCase()
+  return normalized !== '' && !inert.has(normalized)
+}
+
+function assertSupportedCompositing(node: XmlNode): void {
+  const unsupported: string[] = []
+  const hasMask = [
+    prop(node, 'mask'),
+    prop(node, 'mask-image'),
+    styleAttr(node, '-webkit-mask'),
+    styleAttr(node, '-webkit-mask-image'),
+  ].some(value => isActiveCssProp(value, INERT_MASK_OR_FILTER_VALUES))
+  if (hasMask) {
+    unsupported.push('SVG mask 蒙版')
+  }
+  const hasFilter = [
+    prop(node, 'filter'),
+    styleAttr(node, '-webkit-filter'),
+    styleAttr(node, 'backdrop-filter'),
+    styleAttr(node, '-webkit-backdrop-filter'),
+  ].some(value => isActiveCssProp(value, INERT_MASK_OR_FILTER_VALUES))
+  if (hasFilter) {
+    unsupported.push('SVG filter 滤镜')
+  }
+  const blendVal = prop(node, 'mix-blend-mode')
+  if (isActiveCssProp(blendVal, INERT_BLEND_MODE_VALUES)) {
+    unsupported.push('mix-blend-mode 混合模式')
+  }
+  if (unsupported.length) {
+    throw new Error(`EPS 暂不支持无损导出 ${unsupported.join('、')}，请导出 PDF 或 PNG`)
+  }
+}
+
 function clampChannel(value: number): number {
   return Math.max(0, Math.min(1, Number.isFinite(value) ? value : 0))
 }
@@ -1517,6 +1555,7 @@ class EpsBuilder {
     const width = parseFloat(attr(node, 'width') ?? '0') || 0
     const height = parseFloat(attr(node, 'height') ?? '0') || 0
     if (!(width > 0) || !(height > 0)) return
+    assertSupportedCompositing(node)
     const href = hrefOf(node)?.trim()
     if (!href) throw new Error('EPS 无法导出缺少数据引用的 <image> 图层，请嵌入 PNG/JPEG 或导出 PDF/PNG')
     const dataMatch = /^data:image\/(png|jpe?g);base64,([\s\S]+)$/i.exec(href)
@@ -1612,6 +1651,7 @@ class EpsBuilder {
         this.viewBoxHeight = prevH
       }
       if (!childOut.length) return
+      assertSupportedCompositing(node)
       const transform = parseTransform(attr(node, 'transform'))
       const clipRef = attr(node, 'clip-path') ?? styleAttr(node, 'clip-path') ?? null
       const overflowVisible = (prop(node, 'overflow') ?? '').trim().toLowerCase() === 'visible'
@@ -1642,6 +1682,7 @@ class EpsBuilder {
         this.render(children[index], style, childOut)
       }
       if (!childOut.length) return
+      assertSupportedCompositing(node)
       const transform = parseTransform(attr(node, 'transform'))
       const clipRef = attr(node, 'clip-path') ?? styleAttr(node, 'clip-path') ?? null
       out.push('gsave\n')
@@ -1681,6 +1722,7 @@ class EpsBuilder {
               this.render(symChildren[i], style, inner)
             }
             if (inner.length) {
+              assertSupportedCompositing(target)
               childOut.push('gsave\n')
               if ((prop(target, 'overflow') ?? '').trim().toLowerCase() !== 'visible') {
                 childOut.push(pathCommands(roundedRectPath(0, 0, w, h, 0, 0)), 'clip\nnewpath\n')
@@ -1704,6 +1746,7 @@ class EpsBuilder {
         this.depth--
       }
       if (!childOut.length) return
+      assertSupportedCompositing(node)
       const baseTransform = parseTransform(attr(node, 'transform'))
       const ux = parseFloat(attr(node, 'x') ?? '0') || 0
       const uy = parseFloat(attr(node, 'y') ?? '0') || 0
@@ -1728,6 +1771,7 @@ class EpsBuilder {
     if (!path) return
     const style = this.resolvedStyle(node, inherited)
     if (isHiddenVisibility(style.visibility) || style.opacity <= 0) return
+    assertSupportedCompositing(node)
     const transform = parseTransform(attr(node, 'transform'))
     const clipRef = attr(node, 'clip-path') ?? styleAttr(node, 'clip-path') ?? null
     const fill = resolvePaint(style.fill, this.ids, style.color, this.viewBoxWidth, this.viewBoxHeight)
@@ -1879,6 +1923,9 @@ class EpsBuilder {
       const beforeCount = out.length
       this.collectTextSegments(child, spanStyle, nextPending, out)
       if (out.length > beforeCount) {
+        if (!isHiddenVisibility(spanStyle.visibility) && spanStyle.opacity > 0) {
+          assertSupportedCompositing(child)
+        }
         pending.x = undefined
         pending.y = undefined
         pending.dx = 0
@@ -2159,6 +2206,7 @@ class EpsBuilder {
       }
     }
     if (!commands.length) return
+    assertSupportedCompositing(node)
     out.push('gsave\n')
     out.push(psiConcat(transform))
     if (clipRef) this.clip(node, clipRef, style, out)
@@ -2176,6 +2224,7 @@ class EpsBuilder {
       if (children[index].nodeType === 3) continue
       this.render(children[index], style, out)
     }
+    if (out.length) assertSupportedCompositing(this.root)
     return out.join('')
   }
 }

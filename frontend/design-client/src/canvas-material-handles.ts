@@ -886,20 +886,27 @@ function extendedHexStop(color: string): StopColorValue | null {
       parseInt(raw[1] + raw[1], 16),
       parseInt(raw[2] + raw[2], 16),
     ]
-    return { space: 'srgb', rgb: channels.map(v => v / 255) as [number, number, number], alpha: 1, hasAlpha: false, hex: channels }
+    return { space: 'srgb', rgb: channels.map(v => v / 255) as [number, number, number], alpha: 1, hasAlpha: false, hex: channels, untaggedHex: true }
   }
-  if (raw.length === 4) {
-    const r = parseInt(raw[0] + raw[0], 16) / 255
-    const g = parseInt(raw[1] + raw[1], 16) / 255
-    const b = parseInt(raw[2] + raw[2], 16) / 255
-    const alpha = parseInt(raw[3] + raw[3], 16) / 255
-    return { space: 'srgb', rgb: [r, g, b], alpha, hasAlpha: true }
+  const channels: [number, number, number] = raw.length === 4
+    ? [
+        parseInt(raw[0] + raw[0], 16),
+        parseInt(raw[1] + raw[1], 16),
+        parseInt(raw[2] + raw[2], 16),
+      ]
+    : [
+        parseInt(raw.slice(0, 2), 16),
+        parseInt(raw.slice(2, 4), 16),
+        parseInt(raw.slice(4, 6), 16),
+      ]
+  const alphaByte = raw.length === 4
+    ? parseInt(raw[3] + raw[3], 16)
+    : parseInt(raw.slice(6, 8), 16)
+  const rgb = channels.map(v => v / 255) as [number, number, number]
+  if (alphaByte === 255) {
+    return { space: 'srgb', rgb, alpha: 1, hasAlpha: false, hex: channels, untaggedHex: true }
   }
-  const r = parseInt(raw.slice(0, 2), 16) / 255
-  const g = parseInt(raw.slice(2, 4), 16) / 255
-  const b = parseInt(raw.slice(4, 6), 16) / 255
-  const alpha = parseInt(raw.slice(6, 8), 16) / 255
-  return { space: 'srgb', rgb: [r, g, b], alpha, hasAlpha: true }
+  return { space: 'srgb', rgb, alpha: alphaByte / 255, hasAlpha: true, untaggedHex: true }
 }
 
 const STOP_UNIT = String.raw`[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?`
@@ -913,11 +920,12 @@ type StopColorValue = {
   alpha: number
   hasAlpha: boolean
   hex?: [number, number, number]
+  untaggedHex?: boolean
 }
 function parseStopColor(value: string): StopColorValue | null {
   const text = value.trim()
   const hex = hexChannels(text)
-  if (hex) return { space: 'srgb', rgb: hex.map(v => v / 255) as [number, number, number], alpha: 1, hasAlpha: false, hex }
+  if (hex) return { space: 'srgb', rgb: hex.map(v => v / 255) as [number, number, number], alpha: 1, hasAlpha: false, hex, untaggedHex: true }
   const extendedHex = extendedHexStop(text)
   if (extendedHex) return extendedHex
   const match = STOP_COLOR.exec(text)
@@ -963,9 +971,46 @@ function formatStopColor(space: string, rgb: readonly number[], alpha: number, i
   return `color(${space} ${channels}${includeAlpha ? ` / ${formatUnit(alpha)}` : ''})`
 }
 
+function effectiveStopSpace(value: StopColorValue, documentSpace?: string): string {
+  if (value.untaggedHex) {
+    return documentSpace && encodedStopSpace(documentSpace) ? documentSpace : 'srgb'
+  }
+  return value.space
+}
+
+function stopGamutRank(space: string): number {
+  const encoded = encodedStopSpace(space)
+  if (encoded === 'display-p3') return 2
+  if (encoded === 'srgb') return 1
+  return 0
+}
+
+function selectTargetStopSpace(
+  startSpace: string,
+  endSpace: string,
+  startUntagged: boolean,
+  endUntagged: boolean,
+): string {
+  if (startSpace === endSpace) return startSpace
+  const startRank = stopGamutRank(startSpace)
+  const endRank = stopGamutRank(endSpace)
+  if (startRank > endRank) return startSpace
+  if (endRank > startRank) return endSpace
+  if (startUntagged && !endUntagged) return endSpace
+  return startSpace
+}
+
+function canonicalizeExtendedHexStop(color: string, documentSpace?: string): string {
+  const extended = extendedHexStop(color)
+  if (!extended) return color
+  if (extended.hex && !extended.hasAlpha) {
+    return '#' + extended.hex.map(channel => channel.toString(16).padStart(2, '0')).join('')
+  }
+  return formatStopColor(effectiveStopSpace(extended, documentSpace), extended.rgb, extended.alpha, true)
+}
+
 function linearStopColor(value: StopColorValue, documentSpace?: string): [number, number, number] | null {
-  const space = value.hex ? (documentSpace === 'display-p3' ? 'display-p3' : 'srgb') : value.space
-  return convertStopColor(value.rgb, space, 'srgb-linear')
+  return convertStopColor(value.rgb, effectiveStopSpace(value, documentSpace), 'srgb-linear')
 }
 
 function linearSrgbToOklab([r, g, b]: readonly [number, number, number]): [number, number, number] {
@@ -1038,48 +1083,47 @@ export function gradientStopColor(
   const right = next < 0 ? ordered[ordered.length - 1] : ordered[next]
   const left = next <= 0 ? ordered[0] : ordered[next - 1]
   if (!left || !right) return '#000000'
-  if (left === right || right.offset === left.offset) return left.color
+  if (left === right || right.offset === left.offset) {
+    return canonicalizeExtendedHexStop(left.color, documentSpace)
+  }
   const t = (offset - left.offset) / (right.offset - left.offset)
   const start = parseStopColor(left.color)
   const end = parseStopColor(right.color)
   if (!start || !end) return t < 0.5 ? left.color : right.color
   const startHex = start.hex
   const endHex = end.hex
+  const startSpace = effectiveStopSpace(start, documentSpace)
+  const endSpace = effectiveStopSpace(end, documentSpace)
+  const targetSpace = selectTargetStopSpace(
+    startSpace,
+    endSpace,
+    Boolean(start.untaggedHex),
+    Boolean(end.untaggedHex),
+  )
   if (interpolation === 'oklab' || interpolation === 'oklch') {
     const sampled = perceptualStopColor(start, end, t, interpolation === 'oklch', documentSpace)
     if (sampled) {
       if (startHex && endHex) {
-        const target = documentSpace === 'display-p3' ? 'display-p3' : 'srgb'
-        const converted = convertStopColor(sampled.rgb, 'srgb-linear', target)
+        const converted = convertStopColor(sampled.rgb, 'srgb-linear', targetSpace)
         if (converted) return printableHex(converted)
       } else {
-        const target = start.space === end.space
-          ? start.space
-          : startHex && !endHex
-            ? end.space
-            : start.space
-        const converted = convertStopColor(sampled.rgb, 'srgb-linear', target)
+        const converted = convertStopColor(sampled.rgb, 'srgb-linear', targetSpace)
         if (converted) {
           const channels = converted.map(channel => Math.max(0, Math.min(1, channel)))
           const includeAlpha = start.hasAlpha || end.hasAlpha || Math.abs(sampled.alpha - 1) > 1e-9
-          return formatStopColor(target, channels, sampled.alpha, includeAlpha)
+          return formatStopColor(targetSpace, channels, sampled.alpha, includeAlpha)
         }
       }
     }
   }
-  // Preserve the historical byte-rounded hex interpolation for hex pairs.
+  // Preserve the historical byte-rounded hex interpolation for opaque hex pairs.
   if (startHex && endHex) {
     const mixed = startHex.map((channel, index) =>
       Math.max(0, Math.min(255, Math.round(channel + (endHex[index] - channel) * t))))
     return '#' + mixed.map(channel => channel.toString(16).padStart(2, '0')).join('')
   }
-  const targetSpace = start.space === end.space
-    ? start.space
-    : startHex && !endHex
-      ? end.space
-      : start.space
-  const a = convertStopColor(start.rgb, start.space, targetSpace)
-  const b = convertStopColor(end.rgb, end.space, targetSpace)
+  const a = convertStopColor(start.rgb, startSpace, targetSpace)
+  const b = convertStopColor(end.rgb, endSpace, targetSpace)
   if (!a || !b) return t < 0.5 ? left.color : right.color
   const mixed = a.map((channel, index) => channel + (b[index] - channel) * t) as [number, number, number]
   const alpha = start.alpha + (end.alpha - start.alpha) * t
@@ -1093,5 +1137,9 @@ export function insertGradientStop(
   if (!Number.isFinite(offset) || stops.length >= MAX_GRADIENT_STOPS) return null
   const clamped = Math.max(0, Math.min(1, offset))
   if (stops.some(stop => Math.abs(stop.offset - clamped) <= 0.01)) return null
-  return [...stops, { offset: clamped, color: gradientStopColor(stops, clamped, interpolation, documentSpace) }].sort((a, b) => a.offset - b.offset)
+  const normalizedStops = stops.map(stop => {
+    const canonical = canonicalizeExtendedHexStop(stop.color, documentSpace)
+    return canonical === stop.color ? stop : { ...stop, color: canonical }
+  })
+  return [...normalizedStops, { offset: clamped, color: gradientStopColor(stops, clamped, interpolation, documentSpace) }].sort((a, b) => a.offset - b.offset)
 }
