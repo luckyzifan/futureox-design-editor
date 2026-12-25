@@ -10,7 +10,7 @@ import { PendingEditContext } from './pending-edit-context'
 import { interfacePreference } from './interface-preference'
 import { blank, node, defaultTextStyle } from './model'
 import { emptySystem } from './design-system'
-import { bundledTypefaceOptions } from './bundled-import-fonts'
+import { bundledTypefaceOptions, clearVerifiedBundledFontCache } from './bundled-import-fonts'
 import { installTestGlobals } from './test-dom'
 import { encodeDocumentBinary, decodeDocumentBinary } from './kernel/binfmt'
 import type { Typography } from './sketch-shared-style'
@@ -98,3 +98,41 @@ for(const kind of ['multi','shared'] as const){
   }finally{await act(async()=>root.unmount());editor.dispose();mount.remove();interfacePreference.reset();vi.unstubAllGlobals()}
  })
 }
+
+test.each(['figma','sketch'] as const)('#6315 visible %s multi-layer FigmaFontPicker chooses bundled Poppins Regular',async mode=>{
+ clearVerifiedBundledFontCache()
+ interfacePreference.set({uiMode:mode,locale:'en'})
+ const actualBytes=readFileSync('public/fonts/poppins/Poppins-Regular.ttf')
+ const face=bundledTypefaceOptions.find(f=>f.label==='Poppins Regular (v4)')!
+ const fetchFont=vi.fn(async(path:RequestInfo|URL)=>{
+  if(!String(path).endsWith('/fonts/poppins/Poppins-Regular.ttf'))throw Error('Unexpected asset '+String(path))
+  return new Response(actualBytes,{headers:{'Content-Length':String(actualBytes.length)}})
+ })
+ installTestGlobals({IS_REACT_ACT_ENVIRONMENT:true,fetch:fetchFont})
+ const doc=blank('Visible multi font');doc.schemaVersion=40
+ const nodes=[0,1].map(i=>{const n=node('text',0,i*70,140,40);n.text='Poppins sample';n.textStyle={...defaultTextStyle(),fontId:'default'};return n})
+ for(const n of nodes){doc.nodes[n.id]=n;doc.pages[0].children.push(n.id)}
+ const editor=new Editor(doc);editor.select(nodes.map(n=>n.id));const mount=document.createElement('div');document.body.append(mount);const root=createRoot(mount)
+ function Panel(){useSyncExternalStore(fn=>editor.subscribe(fn),()=>editor.state);return <PendingEditContext.Provider value={editor}><Inspector editor={editor}/></PendingEditContext.Provider>}
+ try{
+  const before=editor.authoredDocument
+  await act(async()=>root.render(<Panel/>))
+  const trigger=mount.querySelector<HTMLButtonElement>('[data-testid="figma-font-picker-trigger"]')!
+  expect(trigger).not.toBeNull()
+  await act(async()=>trigger.click())
+  const picker=document.querySelector<HTMLElement>('[data-testid="figma-font-popover"]')!
+  expect(picker).not.toBeNull()
+  const search=picker.querySelector<HTMLInputElement>('.figma-font-search input')!
+  await act(async()=>{Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(search,'Poppins');search.dispatchEvent(new Event('input',{bubbles:true}))})
+  const option=[...picker.querySelectorAll<HTMLButtonElement>('.figma-font-item')].find(x=>x.querySelector('.figma-font-item-name')?.textContent?.trim()==='Poppins')!
+  expect(option).toBeDefined()
+  await act(async()=>{option.click();await new Promise(r=>setTimeout(r,50))})
+  for(let i=0;i<25&&!editor.authoredDocument.fonts?.[face.id];i++)await act(async()=>{await new Promise(r=>setTimeout(r,10))})
+  const after=editor.authoredDocument
+  expect(after.fonts?.[face.id]).toBeDefined();expect(fetchFont).toHaveBeenCalledTimes(1)
+  expect(Buffer.from(after.fonts![face.id].data,'base64')).toEqual(actualBytes)
+  for(const n of nodes)expect(after.nodes[n.id].textStyle?.fontId).toBe(face.id)
+  await act(async()=>editor.undo());expect(editor.authoredDocument).toEqual(before)
+ }finally{await act(async()=>root.unmount());editor.dispose();mount.remove();interfacePreference.reset();vi.unstubAllGlobals()}
+})
+
