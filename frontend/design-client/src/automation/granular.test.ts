@@ -1,7 +1,7 @@
 import { parseDocumentJson } from '../document-compact-json'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Editor } from '../engine'
-import { blank, defaultLayout, defaultSizing, defaultTextStyle, node, paint, stroke, uid, type DesignDocument, type TextRun } from '../model'
+import { blank, defaultLayout, defaultSizing, defaultTextStyle, node, paint, stroke, uid, MAX_TEXT_CODE_UNITS, type DesignDocument, type TextRun } from '../model'
 import { Graph } from '../kernel/graph'
 import * as Picking from '../kernel/picking'
 import { createEditorDesignAutomation } from './index'
@@ -131,8 +131,9 @@ describe('explicit text replacement through native Editor transactions', () => {
     rejected(f.call('text.replaceRange', { ...base, expectedText: 'wrong' }), 'value_conflict')
     const { expectedText: _expectedText, ...unguarded } = base
     rejected(f.call('text.replaceRange', unguarded), 'invalid_params')
-    for (const params of [{ text: '\u0301' }, { text: '\ud800' }, { start: 2, end: 1 }, { start: 3, end: 3 }, { text: 'x'.repeat(100000) }])
+    for (const params of [{ text: '\u0301' }, { text: '\ud800' }, { start: 2, end: 1 }, { start: 3, end: 3 }])
       rejected(f.call('text.replaceRange', { ...base, ...params }), 'invalid_text_range')
+    rejected(f.call('text.replaceRange', { ...base, text: 'x'.repeat(100001) }), 'invalid_params')
     rejected(f.call('text.replaceRange', { ...base, constructor: 1 }), 'invalid_request')
     rejected(f.call('text.replaceRange', { ...base, nodeId: f.rectangle.id }), 'invalid_kind')
     rejected(f.call('batch.apply', { operations: [op('node.patch', { ids: [f.rectangle.id], patch: { name: 'Must roll back' } }), op('text.replaceRange', { ...base, text: '\u0301' })] }), 'invalid_text_range')
@@ -144,6 +145,24 @@ describe('explicit text replacement through native Editor transactions', () => {
     }
     ok(f.call('node.patch', { ids: [f.target.id], patch: { locked: true } }))
     rejected(f.call('text.replaceRange', base), 'locked_node')
+  })
+  it('keeps range offsets usable beyond the per-call text payload cap (#6337)', () => {
+    if (MAX_TEXT_CODE_UNITS < 100002) return
+    const f = richFixture('ex'), id = f.target.id
+    const before = encodeDocumentBinary(f.editor.authoredDocument)
+    ok(f.call('text.replaceRange', { nodeId: id, start: 1, end: 1, text: 'a'.repeat(100000), expectedText: '' }))
+    const tail = f.editor.authoredDocument.nodes[id].text.length - 1
+    expect(tail).toBe(100001)
+    // Edit the suffix through both range operations without raising the per-call payload cap.
+    ok(f.call('text.replaceRange', { nodeId: id, start: tail, end: tail + 1, text: 'Q', expectedText: 'x' }))
+    expect(f.editor.authoredDocument.nodes[id].text.endsWith('Q')).toBe(true)
+    ok(f.call('text.styleRange', { nodeId: id, start: tail, end: tail + 1, patch: { weight: 700 }, expectedText: 'Q' }))
+    expect(f.editor.authoredDocument.nodes[id].textRuns).toContainEqual({ start: tail, end: tail + 1, weight: 700 })
+    const current = encodeDocumentBinary(f.editor.authoredDocument)
+    rejected(f.call('text.replaceRange', { nodeId: id, start: tail, end: tail, text: 'a'.repeat(100001), expectedText: '' }), 'invalid_params')
+    expect(encodeDocumentBinary(f.editor.authoredDocument)).toEqual(current)
+    for (let i = 0; i < 3; i++) ok(f.call('history.undo'))
+    expect(encodeDocumentBinary(f.editor.authoredDocument)).toEqual(before)
   })
   it('stages replacement without kernel calls, preserves fences, and replays one atomic commit even after undo', () => {
     const f = richFixture('ab', [{ start: 0, end: 2, weight: 700 }]), before = f.editor.state.doc, state = { ...f.editor.state }, epoch = Picking.pickingGeometryEpoch()
