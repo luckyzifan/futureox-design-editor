@@ -16,7 +16,7 @@ function sendIfEnabled(sendCommand, command) {
 export const editorMenuCommands = Object.freeze([
   'undo', 'redo', 'cut', 'copy', 'delete', 'rename', 'group', 'ungroup', 'detach-instance', 'sketch-detach-all-contents',
   'copy-as-png', 'copy-as-svg', 'copy-as-css', 'copy-as-html', 'copy-as-tailwind', 'copy-as-swiftui', 'copy-as-compose',
-  'copy-properties', 'sketch-copy-css', 'split-vector',
+  'copy-properties', 'sketch-copy-css', 'split-vector', 'simplify-vector',
 ])
 const editorMenuIds = new Map(editorMenuCommands.map(command =>
   [command === 'sketch-copy-css' ? command : `editor-${command}`, command]))
@@ -970,7 +970,7 @@ export function buildFigmaSecondaryMenus(sendCommand, platform) {
       { id: 'editor-split-vector', label: 'Split Vector', click: sendIfEnabled(sendCommand, 'split-vector') },
       { type: 'separator' },
       { label: 'Close Path', click: () => sendCommand('close-path') },
-      { label: 'Simplify Vector', click: () => sendCommand('simplify-vector') },
+      { id: 'editor-simplify-vector', label: 'Simplify Vector', click: sendIfEnabled(sendCommand, 'simplify-vector') },
       { label: 'Offset Vector', click: () => sendCommand('offset-vector') },
       { type: 'separator' },
       { label: 'Outline Stroke', click: () => sendCommand('outline-stroke') },

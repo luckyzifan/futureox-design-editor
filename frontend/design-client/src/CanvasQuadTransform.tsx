@@ -108,7 +108,7 @@ export function CanvasQuadTransform({ editor, view, paused = false }: { editor: 
   const modKey = shortcutPlatform() === 'mac' ? '⌘' : 'Ctrl'
   return (
     <svg className="canvas-quad-transform" data-testid="quad-transform-overlay"
-      style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', overflow: 'visible', pointerEvents: 'none' }}
+      style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', overflow: 'visible', pointerEvents: 'none', zIndex: 15 }}
       aria-label={en ? 'Four-corner transform' : '四角变换'}>
       <polygon data-testid="quad-transform-outline"
         points={screenCorners.map(point => `${point.x},${point.y}`).join(' ')}
