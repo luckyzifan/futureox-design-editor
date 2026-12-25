@@ -2379,7 +2379,7 @@ export class Editor {
       page: tabPage ?? visiblePage(saved?.pageId) ?? (preserveView ? visiblePage(previous.page) : undefined)
         ?? visiblePage(archivedPage) ?? visiblePages[0]?.id ?? doc.pages[0].id,
       selection:preserveView?previous.selection.filter(id=>!!doc.nodes[id]):tabSelection,
-      editingVertex: null, editingVertices: [], editingHandle: null,
+      editingVertex: null, editingVertices: [], editingHandle: null, renamingLayer: null,
       alignmentReference: undefined,
       frameCrop: null,
       outlines: false,
@@ -3369,7 +3369,8 @@ export class Editor {
    * Match PageList admission, and recheck after flushing recoverable input. */
   private admitPageMutation() {
     if (this.interactionActive || this.state.busy) return false
-    return commitPendingEdits(this) && !this.interactionActive && !this.state.busy
+    const session = this.sessionGeneration, documentId = this.state.doc.id
+    return commitPendingEdits(this) && !this.interactionActive && !this.state.busy && this.sessionGeneration === session && this.state.doc.id === documentId
   }
   addPage(options: { divider?: boolean; after?: string } = {}) {
     const action = beginEditorAction(this, CanvasAction.page, ActionSource.unknown, 210)
@@ -3546,14 +3547,8 @@ export class Editor {
     if (page !== this.state.page) {
       const outgoing = savedCamera(this.temporaryZoom?.view ?? this.effectiveView()) ?? this.state.view
       const scope = this.currentPageViewsScope()
-      if (this.pageViewsScope !== scope) {
-        this.pageViews.clear()
-        this.pageViewsScope = scope
-      }
-      if (this.pageSelectionsScope !== scope) {
-        this.pageSelections.clear()
-        this.pageSelectionsScope = scope
-      }
+      if (this.pageViewsScope !== scope) { this.pageViews.clear(); this.pageViewsScope = scope }
+      if (this.pageSelectionsScope !== scope) { this.pageSelections.clear(); this.pageSelectionsScope = scope }
       this.pageViews.set(this.state.page, { ...outgoing })
       const outgoingSelection = this.selectionOnPage(this.state.doc, this.state.page, this.state.selection)
       if (outgoingSelection.length) this.pageSelections.set(this.state.page, outgoingSelection)
@@ -3563,9 +3558,10 @@ export class Editor {
         (interfacePreference.getSnapshot().rememberViewport
           ? this.cameraState.recall(this.state.doc.id, this.state.doc.pages.map(p => p.id), page, true)?.view
           : undefined)
-      this.set({ page, selection: restoredSelection, editingVertex: null, view: restored ? { ...restored } : { x: 40, y: 40, zoom: 1 } })
+      const resetVector = this.state.tool === 'vector' || this.state.tool === 'bend' || this.state.tool === 'paint-bucket' || this.state.tool === 'cut'
+      this.set({ page, selection: restoredSelection, editingVertex: null, editingVertices: [], editingHandle: null, commentSelection: undefined, commentDraft: undefined, renamingLayer: null, ...(resetVector ? { tool: 'select' as const } : {}), view: restored ? { ...restored } : { x: 40, y: 40, zoom: 1 } })
     } else {
-      this.set({ page, selection: this.selectionOnPage(this.state.doc, page, this.state.selection), editingVertex: null })
+      this.set({ page, selection: this.selectionOnPage(this.state.doc, page, this.state.selection), editingVertex: null, editingVertices: [], editingHandle: null })
     }
     if (!ownsDocument()) return fail('changed')
     // setState's navigation guard can retain an older page when a synchronous
@@ -3579,6 +3575,7 @@ export class Editor {
   renamePage(name: string, pageId = this.state.page) {
     const action = beginEditorAction(this, CanvasAction.page, ActionSource.unknown, 215)
     try {
+    if (!this.admitPageMutation()) { action.result(ActionOutcome.blocked, this.interactionActive || this.state.busy ? ActionReason.busy : ActionReason.validation); return }
     const trimmed = name.trim()
     if (!trimmed || hasControlCharacters(trimmed)) return
     const target = this.state.doc.pages.find(p => p.id === pageId)
@@ -3594,7 +3591,7 @@ export class Editor {
     if (result.status !== 'committed' || !switchesActive) return
     const next = realPages(this.state.doc)[0]
     if (!next) return
-    this.set({ page: next.id, selection: [], editingVertex: null, editingVertices: [] })
+    this.set({ page: next.id, selection: [], editingVertex: null, editingVertices: [], editingHandle: null, commentSelection: undefined, commentDraft: undefined, renamingLayer: null })
     const entry = this.undoStack.at(-1)
     if (entry) { entry.afterPage = next.id; entry.afterSelection = [] }
     } catch (error) { action.result(ActionOutcome.rejected, ActionReason.validation); throw error }

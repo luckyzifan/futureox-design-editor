@@ -146,7 +146,7 @@ import { trySwitchTextEdit } from './canvas-text-click'
 
 import { currentPreparedDocumentJson } from './prepared-document'
 import { cropImageNode, flipImageTransform, imageFrameSize, imageNaturalSize, materializedImageTransform, rotateImageTransform } from './image-crop'
-import { cancelImageCropEdit, cancelImageCropSession, clearPlaceImageQueue, commitImageCropEdit, finishImageCropEdit, imageCropEditOwned, imageCropSnapshot, isPlaceQueueCurrent, placeImageSnapshot, previewImageCrop, requestImageCrop, subscribeImageCrop, subscribePlaceImage } from './image-editing'
+import { cancelImageCropEdit, cancelImageCropSession, clearPlaceImageQueue, commitImageCropEdit, finishImageCropEdit, imageCropEditOwned, imageCropSnapshot, isPlaceQueueCurrent, placeImageSnapshot, previewImageCrop, releaseImageCropSession, requestImageCrop, subscribeImageCrop, subscribePlaceImage } from './image-editing'
 import { BitmapEditOverlay } from './BitmapEditOverlay'
 import { embeddedRasterUri } from './raster-assets'
 import { bitmapEditSnapshot, closeBitmapEdit, isBitmapLayer, primaryImageFill, requestBitmapEdit, subscribeBitmapEdit } from './bitmap-pixel-edit'
@@ -220,7 +220,7 @@ import { CanvasFreehandToolbar } from './CanvasFreehandToolbar'
 import { CanvasHighZoomSelectionChrome } from './CanvasHighZoomSelectionChrome'
 import { CanvasVectorAndPenSvg } from './CanvasVectorAndPenSvg'
 import { CanvasQuadTransform } from './CanvasQuadTransform'
-import { quadTransformSnapshot, subscribeQuadTransform } from './quad-transform-session'
+import { isQuadTransformActive, quadTransformSnapshot, subscribeQuadTransform } from './quad-transform-session'
 import {
   LATEST_ONLY_DRAGS, TRANSFORM_DRAGS, CAPTURED_TRANSFORMS, NON_POSE_DRAGS, ROTATE_RESIZE_SCALE,
   SELECTION_TOOLS, HOVER_TOOLS, SMART_HANDLE_KINDS, SELECTION_CHROME_EXCLUDED, CANVAS_POINTER_EXCLUDED,
@@ -1206,9 +1206,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   }, [editor.sessionGeneration, state.page, state.tool, uiMode, figmaPrototype])
   useEffect(() => {
     if (cropSessionOpen) return
-    cropDragging.current = false
-    cancelImageCropEdit(editor)
-  }, [cropSessionOpen, editor])
+    cropDragging.current = false; if (cropTarget) releaseImageCropSession(editor); else cancelImageCropEdit(editor)
+  }, [cropSessionOpen, cropTarget, editor])
   useEffect(() => () => { cancelImageCropEdit(editor) }, [editor])
   useEffect(() => {
     if (!cropFill?.image || cropFill.transform || cropFill.fit === 'stretch') {
@@ -1243,7 +1242,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     commitImageCropEdit(editor)
   }
   useEffect(() => {
-    if (!activeCropNode) return
+    if (!activeCropNode || renderPaused) return
     const onKey = (event: KeyboardEvent) => {
       const field = (event.target as Element | null)?.closest?.('input,select,textarea')
       if (event.key === 'Escape') {
@@ -1273,7 +1272,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
-  }, [cropSessionOpen, editor])
+  }, [cropSessionOpen, renderPaused, editor])
   useEffect(() => {
     if (placeImageState.items.length && !isPlaceQueueCurrent(editor, placeImageState)) clearPlaceImageQueue()
   }, [editor, placeImageState, state.page, state.doc.id])
@@ -3635,6 +3634,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     if (e.button === 0 && e.ctrlKey && !rotationShortcut.current && /Mac|iPhone|iPad/.test(navigator.platform)) return
     const rightClickPan = e.button === 2 && uiMode === 'figma' && interfacePreference.getSnapshot().figmaRightClickDragToPan
     const navigation = e.button === 1 || rightClickPan || space.current || editor.state.tool === 'hand'
+    if (!navigation && isQuadTransformActive(editor)) { actionTrace.event(CanvasAction.pointer, ActionSource.pointer, ActionOutcome.blocked, ActionReason.wrongOwner); host.current?.focus({ preventScroll: true }); e.preventDefault(); return }
     if (!kind && !navigation && e.button === 0 && !space.current && state.tool === 'select' && displayViewRef.current.zoom > 16 && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey && (target === host.current || target === stage.current) && !(uiMode === 'sketch' && deepSelectChord(e, shortcutPlatform()))) {
       const rotateHandle = selectionRotateHandleAtPoint(selectionHandles(selectionChromeCorners, displayViewRef.current.zoom), screenToWorld(displayViewRef.current, screenPoint(e)), canRotateSelection, state.tool)
       if (rotateHandle !== null) { kind = 'rotate'; handle = rotateHandle }
@@ -5619,7 +5619,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
               matching: marqueeUsesMatchingSelection({ sketch: !!d.sketchMarquee, deep: plan.deep, shift: e.shiftKey, startedWithShift: !!d.shiftMarquee }) }, editor.parentMap(doc)))
         }
       }
-    } else if(d.kind==='pivot') {
+    } else if(d.kind==='pivot'||d.kind==='pan') {
       // The origin is an editing handle, not document geometry or undo state.
     } else if ((d.kind === 'vertex' || d.kind === 'handle' || d.kind === 'bend') &&
         ((release.x === d.screen.x && release.y === d.screen.y) || d.vertexZeroOffset)) {
@@ -6317,7 +6317,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
             }
           }
         }
-        if (devInspect || !displayedSnapshot || CANVAS_POINTER_EXCLUDED.has(editor.state.tool) || space.current) return
+        if (devInspect || !displayedSnapshot || CANVAS_POINTER_EXCLUDED.has(editor.state.tool) || space.current || isQuadTransformActive(editor)) return
         const displayedIndex = getDisplayedIndex()
         if (!displayedIndex) return
         if (penRef.current) {
@@ -6592,7 +6592,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         onFocusCanvas={focusCanvasHost} />
       {cameraLeaf((camera, display) => <>
       <CanvasLayoutHandles editor={editor} view={display} size={size} visible={exactOverlayMatches && !hidePanChrome && !hideSelection} uiMode={uiMode} stackDrop={stackDrop}/>
-      <CanvasQuadTransform editor={editor} view={display}/>
+      <CanvasQuadTransform editor={editor} view={display} paused={renderPaused}/>
       <CanvasSmartSelection editor={editor} view={display} size={size} entries={entries} visible={exactOverlayMatches && !hidePanChrome && !hideSelection}/>
       <div className="sr-only" role="status" aria-live="polite" aria-atomic="true" data-testid="measurement-announcement">
         <span key={announceNonce}>{measureAnnounce}</span>

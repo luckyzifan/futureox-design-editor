@@ -47,7 +47,8 @@ export function requestLayerFind(focus?: EventTarget | null, mode: 'find' | 'rep
   emit()
 }
 
-export function closeLayerFind() {
+export function closeLayerFind(restoreFocus = true) {
+  if (!restoreFocus) returnFocus = null
   if (!generation) return
   generation = 0
   emit()

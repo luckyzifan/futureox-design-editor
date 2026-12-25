@@ -226,3 +226,7 @@ export function isMultiEditVariantsActive(editor: Editor) {
   const status = multiEditVariantsStatus(editor)
   return status.available && status.active
 }
+
+export function clearMultiEditVariants(editor: Editor) {
+  sessions.delete(editor)
+}
