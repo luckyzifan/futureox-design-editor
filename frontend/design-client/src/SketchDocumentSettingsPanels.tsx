@@ -1,7 +1,9 @@
 import { HostFileInput } from './HostFileInput'
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { Editor } from './engine'
+import { useFigmaDevMode } from './figma-dev-mode'
 import { ImportOwner } from './import-ownership'
+import { useInterfacePreferences } from './interface-preference'
 import { useProfessionalDialogText } from './professional-dialog-messages'
 import { installLibrary, uninstallLibrary } from './design-system'
 import { renameSketchDocument, setSketchDocumentType, sketchDocumentType, type SketchDocumentType } from './sketch-document-settings'
@@ -22,7 +24,7 @@ import {
 
 const EMPTY_RECORDS: readonly SketchLibraryRecord[] = []
 
-function DocumentNameField({ editor, locale }: { editor: Editor; locale: 'zh-CN' | 'en' }) {
+function DocumentNameField({ editor, locale, readOnly }: { editor: Editor; locale: 'zh-CN' | 'en'; readOnly: boolean }) {
   const en = locale === 'en'
   const doc = useSyncExternalStore(editor.subscribe, () => editor.authoredDocument, () => editor.authoredDocument)
   const [name, setName] = useState(doc.name)
@@ -32,6 +34,10 @@ function DocumentNameField({ editor, locale }: { editor: Editor; locale: 'zh-CN'
     setError('')
   }, [doc.id, doc.name])
   const commit = () => {
+    if (readOnly || editor.readOnly) {
+      setError(en ? 'This document is read-only.' : '当前文档为只读，无法重命名文档。')
+      return
+    }
     if (!name.trim()) {
       setError(en ? 'Document name cannot be empty.' : '文档名称不能为空。')
       return
@@ -53,11 +59,11 @@ function DocumentNameField({ editor, locale }: { editor: Editor; locale: 'zh-CN'
         aria-label={en ? 'Document name' : '文档名称'}
         value={name}
         maxLength={200}
-        disabled={editor.state.busy || editor.interactionActive}
+        disabled={readOnly || editor.state.busy || editor.interactionActive}
         onChange={event => { setName(event.currentTarget.value); setError('') }}
       />
       <div className="dialog-footer-end">
-        <button type="submit" className="dialog-btn primary" disabled={!name.trim() || name.trim() === doc.name}>
+        <button type="submit" className="dialog-btn primary" disabled={readOnly || editor.state.busy || editor.interactionActive || !name.trim() || name.trim() === doc.name}>
           {en ? 'Rename' : '重命名'}
         </button>
       </div>
@@ -68,11 +74,18 @@ function DocumentNameField({ editor, locale }: { editor: Editor; locale: 'zh-CN'
 
 export function DocumentGeneralSettings({ editor }: { editor: Editor }) {
   const { locale } = useProfessionalDialogText()
+  const { uiMode } = useInterfacePreferences()
+  const devMode = useFigmaDevMode()
   const en = locale === 'en'
   const state = useSyncExternalStore(editor.subscribe, editor.panelSnapshot ?? editor.snapshot)
+  const readOnly = editor.readOnly || (uiMode === 'figma' && devMode)
   const type = sketchDocumentType(state.doc)
   const [error, setError] = useState('')
   const changeType = (next: SketchDocumentType) => {
+    if (readOnly || editor.readOnly) {
+      setError(en ? 'This document is read-only.' : '当前文档为只读，无法更改文档类型。')
+      return
+    }
     if (next === type) return
     if (!setSketchDocumentType(editor, next)) {
       setError(en ? 'Could not change the document type.' : '无法更改文档类型。')
@@ -82,7 +95,7 @@ export function DocumentGeneralSettings({ editor }: { editor: Editor }) {
   }
   return (
     <div data-testid="document-settings-general-panel">
-      <DocumentNameField editor={editor} locale={locale} />
+      <DocumentNameField editor={editor} locale={locale} readOnly={readOnly} />
       <fieldset className="dialog-card" data-testid="document-settings-type">
         <legend className="dialog-card-title">{en ? 'Document type' : '文档类型'}</legend>
         {([
@@ -97,7 +110,7 @@ export function DocumentGeneralSettings({ editor }: { editor: Editor }) {
               value={value}
               data-testid={`document-settings-type-${value}`}
               checked={type === value}
-              disabled={editor.state.busy || editor.interactionActive}
+              disabled={readOnly || editor.state.busy || editor.interactionActive}
               onChange={() => changeType(value)}
             />
             <span><strong>{label}</strong> · {help}</span>
@@ -125,8 +138,11 @@ type Entry = {
 
 export function SketchDocumentLibraries({ editor }: { editor: Editor }) {
   const { locale } = useProfessionalDialogText()
+  const { uiMode } = useInterfacePreferences()
+  const devMode = useFigmaDevMode()
   const en = locale === 'en'
   const doc = useSyncExternalStore(editor.subscribe, () => editor.authoredDocument, () => editor.authoredDocument)
+  const readOnly = editor.readOnly || (uiMode === 'figma' && devMode)
   const records = useSyncExternalStore(subscribeSketchLibraryRegistry, sketchLibraryRecords, () => EMPTY_RECORDS)
   const picker = useRef<HTMLInputElement>(null)
   const imports = useState(() => new ImportOwner())[0]
@@ -176,6 +192,10 @@ export function SketchDocumentLibraries({ editor }: { editor: Editor }) {
   const toggle = (entry: Entry, enabled: boolean) => {
     setError('')
     setNotice('')
+    if (readOnly || editor.readOnly) {
+      setError(en ? 'This document is read-only.' : '当前文档为只读，无法修改组件库。')
+      return
+    }
     if (enabled) {
       const pkg = entry.record ? sketchLibraryPackage(entry.record.id, entry.record.digest) : undefined
       if (entry.installed) {
@@ -244,6 +264,10 @@ export function SketchDocumentLibraries({ editor }: { editor: Editor }) {
   }
 
   const addFile = async (file: File) => {
+    if (readOnly || editor.readOnly) {
+      setError(en ? 'This document is read-only.' : '当前文档为只读，无法添加组件库。')
+      return
+    }
     const request = imports.begin(editor)
     setBusy(true)
     setError('')
@@ -263,23 +287,25 @@ export function SketchDocumentLibraries({ editor }: { editor: Editor }) {
 
   return (
     <section className="sketch-document-libraries" data-testid="document-libraries-panel" aria-label={en ? 'Document Libraries' : '文档组件库'}
-      data-drag-active={dragActive || undefined}
-      onDragOver={event => { if (event.dataTransfer?.types?.includes('Files')) { event.preventDefault(); setDragActive(true) } }}
+      data-drag-active={!readOnly && dragActive || undefined}
+      onDragOver={event => { if (!readOnly && !editor.readOnly && event.dataTransfer?.types?.includes('Files')) { event.preventDefault(); setDragActive(true) } }}
       onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragActive(false) }}
       onDrop={event => {
         event.preventDefault()
         setDragActive(false)
+        if (readOnly || editor.readOnly) return
         const files = [...(event.dataTransfer?.files ?? [])]
         const file = files.find(item => /\.sketch$/i.test(item.name)) ?? files[0]
         if (file && !busy) { imports.invalidate(); void addFile(file) }
       }}>
       <div className="dialog-toolbar">
-        <button type="button" className="dialog-btn" disabled={busy} onClick={() => picker.current?.click()}>
+        <button type="button" className="dialog-btn" disabled={readOnly || busy || editor.state.busy || editor.interactionActive} onClick={() => picker.current?.click()}>
           {en ? 'Add Local Library…' : '添加本地组件库…'}
         </button>
         <HostFileInput
           ref={picker}
           hidden
+          disabled={readOnly || busy || editor.state.busy || editor.interactionActive}
           data-testid="document-libraries-file-input"
           accept=".sketch,.fdlib,.fig,.fd"
           aria-label={en ? 'Choose a library file' : '选择组件库文件'}
@@ -303,7 +329,7 @@ export function SketchDocumentLibraries({ editor }: { editor: Editor }) {
                 <input
                   type="checkbox"
                   checked={entry.installed}
-                  disabled={busy || editor.state.busy || editor.interactionActive || (!entry.installed && !canEnable)}
+                  disabled={readOnly || busy || editor.state.busy || editor.interactionActive || (!entry.installed && !canEnable)}
                   aria-label={`${en ? 'Enable in this document' : '在此文档中启用'} ${entry.name}`}
                   onChange={event => toggle(entry, event.currentTarget.checked)}
                 />

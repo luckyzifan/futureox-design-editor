@@ -282,7 +282,7 @@ export function AppDesignToolbar({
             data-tooltip={s.selection.length === 1 && isSpecification(s.doc.nodes[s.selection[0]]) ? specificationText[locale].edit : specificationText[locale].insert}
             aria-label={s.selection.length === 1 &&
             isSpecification(s.doc.nodes[s.selection[0]]) ? specificationText[locale].edit : specificationText[locale].insert}
-            disabled={toolbarDisabled || !!source || !!largeDocument} onClick={insertSpecification}>
+            disabled={toolbarDisabled || !!source || !!largeDocument || (!(s.selection.length === 1 && isSpecification(s.doc.nodes[s.selection[0]])) && (editor.readOnly || figmaDev))} onClick={insertSpecification}>
             <FileText size={16} aria-hidden="true" />
           </button>
           <button type="button" data-tooltip={`${localizedToolLabel('comments', locale, '评论')}${toolShortcutLabel('comments', shortcutContext) ? ` (${toolShortcutLabel('comments', shortcutContext)})` : ''}`} aria-label={localizedToolLabel('comments', locale, '评论')} aria-pressed={s.tool === 'comments'} className={s.tool === 'comments' ? 'active' : ''} onClick={() => chooseTool('comments')}><toolGlyph.comments size={16} /></button>

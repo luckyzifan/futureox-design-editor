@@ -176,7 +176,7 @@ export class Editor {
   /** Single-object source editing keeps page-root paste inside the edited container. */
   setPasteRootContainer(id?:string){this.pasteRootContainer=id}
   /** Any stacked host/session read-only restriction blocks creative tools. */
-  get readOnly() { return !!this.mutationRestriction }
+  get readOnly() { return !!this.mutationRestriction }; get readOnlyMessage() { return this.mutationRestriction }
   private restricted(label?:string,exemption?:FigmaDevMutationExemption){
     if(!this.mutationRestriction)return false
     const keys=[...this.mutationReasons.keys()]
@@ -1585,7 +1585,7 @@ export class Editor {
   /** Acquire only after earlier input drafts settle; never borrow a pointer tx. */
   acquirePropertyPreview(targets: readonly PaintColorTarget[]): PropertyPreviewLease | null {
     this.clearTransientPreview()
-    if (this.disposed || this.state.busy || this.transaction || !commitPendingEdits(this)) return null
+    if (this.disposed || this.state.busy || this.transaction || this.restricted() || !commitPendingEdits(this)) return null
     if (this.transaction || !targets.length || targets.length > 1000) return null
     const seen = new Set<string>(), parents = this.parentMap()
     for (const target of targets) {
@@ -1714,7 +1714,7 @@ export class Editor {
     this.clearTransientPreview()
     if (!this.isPropertyPreviewCurrent(lease)) return 'stale'
     const owner = this.propertyPreview!
-    if (!owner.valid) return 'blocked'
+    if (this.restricted(owner.history.label, owner.history.exemption)) { this.cancelProperty(owner.lease); this.notify(this.mutationRestriction || ''); return 'rejected' }; if (!owner.valid) return 'blocked'
     const matches = (document: DesignDocument) => owner.targets.every(target => {
       const n = document.nodes[target.nodeId], base = owner.history.doc.nodes[target.nodeId]
       const p = this.propertyTargetPaint(document, target), original = this.propertyTargetPaint(owner.history.doc, target)
@@ -1865,14 +1865,14 @@ export class Editor {
     return true
   }
   begin(label: string, undoSelection?: readonly string[]) {
-    this.clearTransientPreview()
-    if (!this.settleOwnedPropertyPreview('edit')) return
+    if (this.restricted(label)) { this.lastChangeOutcome = 'rejected'; this.notify(this.mutationRestriction || ''); return false }
+    this.clearTransientPreview(); if (!this.settleOwnedPropertyPreview('edit')) return false
     if (!this.transaction) {
-      const history = this.history(label)
-      if (undoSelection !== undefined) history.undoSelection = [...undoSelection]
+      const history = this.history(label); if (undoSelection !== undefined) history.undoSelection = [...undoSelection]
       this.diagnosticOperation = this.operationDiagnostics.begin(this.sessionGeneration, this.state.version, gestureCategory(label), this.state.selection.length)
       this.transaction = history
     }
+    return true
   }
   preview(patches: Record<string, Partial<DesignNode>>, move?: CanvasMoveIntent, reuseOwnedPose = false) {
     return canvasActions(this).cpu.run(CpuStage.preview, () => this.previewCore(patches, move, reuseOwnedPose))
@@ -1880,7 +1880,7 @@ export class Editor {
   private previewLayout?: PreviewLayout
   private posePreview?:{base:DesignDocument;epoch:object;key:string;plan:TranslationPreviewPlan;allowed:boolean}
   private previewCore(patches: Record<string, Partial<DesignNode>>, move?: CanvasMoveIntent, reuseOwnedPose = false) {
-    if (this.propertyPreview && !this.propertyPreviewWrite) return false
+    if (this.restricted(this.transaction?.label, this.transaction?.exemption) || (this.propertyPreview && !this.propertyPreviewWrite)) return false
     const previewStarted = performance.now()
     const previewOwner=this.transaction
     const base = this.transaction?.previewBase || this.transaction?.doc || this.state.doc
@@ -2024,13 +2024,13 @@ export class Editor {
   }
   private commitCore(amendLast: boolean | CommittedEditReceipt = false) {
     if (this.propertyPreview && !this.propertyPreviewWrite) return
-    if (!this.transaction) return
-    const before = this.transaction
-    const previewFailure = before.subscriberFailure
-    const operation = this.diagnosticOperation
-    this.diagnosticOperation = null
+    if (!this.transaction) return this.restricted() ? (this.lastChangeOutcome = 'rejected', { status: 'rejected' as const, revision: this.state.version, message: this.mutationRestriction || '' }) : undefined
+    const before = this.transaction, previewFailure = before.subscriberFailure, operation = this.diagnosticOperation
+    this.diagnosticOperation = null; this.transaction = null
     const finish = (outcome: 'committed' | 'unchanged' | 'rejected') => { if (operation !== null) this.operationDiagnostics.finish(operation, outcome, this.sessionGeneration, this.state.version, this.state.doc, this.state.page) }
-    this.transaction = null
+    if (this.restricted(before.label, before.exemption)) {
+      const message = this.mutationRestriction || ''; this.lastChangeOutcome = 'rejected'; finish('rejected'); this.set({ doc: before.doc, selection: before.selection, message }); return { status: 'rejected' as const, revision: this.state.version, message }
+    }
     let checked:DesignDocument
     try {
       checked=measureCpuStage(CpuStage.commitValidate, () => this.publicationValid(this.state.doc) ? this.state.doc :
@@ -3059,7 +3059,7 @@ export class Editor {
     return result
   }
   previewLayoutOrder(id: string, point: Point): boolean {
-    const tx=this.transaction,hasSaved=!!tx&&(tx.copy?.flowSizing.has(id)||tx.flow?.sizing.has(id)||tx.placementSizing?.has(id)),saved=tx?.copy?.flowSizing.get(id)??tx?.flow?.sizing.get(id)??tx?.placementSizing?.get(id)
+    if (this.restricted(this.transaction?.label, this.transaction?.exemption)) return false; const tx=this.transaction,hasSaved=!!tx&&(tx.copy?.flowSizing.has(id)||tx.flow?.sizing.has(id)||tx.placementSizing?.has(id)),saved=tx?.copy?.flowSizing.get(id)??tx?.flow?.sizing.get(id)??tx?.placementSizing?.get(id)
     if(hasSaved){const parked=previewParkedStackOrder(this,id,point,saved);if(parked!==undefined)return parked}
     const base = tx?.previewBase || tx?.doc || this.state.doc,
       parents = this.parentMap(base), parent = parents.get(id),
@@ -4534,7 +4534,7 @@ export class Editor {
   /** Re-evaluate Option during a move without publishing intermediate history. */
   moveDuplication(enabled: boolean, originals: string[]): string[] {
     const transaction = this.transaction
-    if (!transaction) return originals
+    if (!transaction || this.restricted(transaction.label, transaction.exemption)) return originals
     if (enabled) {
       const parents = allParents(transaction.doc)
       for (const id of originals) {
@@ -4573,7 +4573,7 @@ export class Editor {
   }
   previewFreeMove(ids: string[], free: boolean, reusePublishedParents = false) {
     const transaction = this.transaction
-    if (!transaction) return
+    if (!transaction || this.restricted(transaction.label, transaction.exemption)) return
     if (!free && transaction.flow) {
       transaction.previewBase = transaction.flow.base
       transaction.flow = undefined
@@ -4612,7 +4612,7 @@ export class Editor {
     this.set({ doc: transaction.previewBase })
   }
   previewMoveParent(ids: string[], point: Point, force = false, preserveParent = false) {
-    const next=this.movePreviewDocument(this.state.doc, { ids, point, force, preserveParent })
+    if (this.restricted(this.transaction?.label, this.transaction?.exemption)) return; const next=this.movePreviewDocument(this.state.doc, { ids, point, force, preserveParent })
     if(next!==this.state.doc)this.set({doc:kernelLayout(next)})
   }
   /** Retained pixels cannot represent a changed clipping/parent boundary.
@@ -4845,7 +4845,7 @@ export class Editor {
   }
   finishCanvasMove(point: Point, force = false, absolute = false, preserveParent = false, allowOversize = false, startPoint?: Point) {
     const transaction = this.transaction
-    if (!transaction) return
+    if (!transaction || this.restricted(transaction.label, transaction.exemption)) return
     const roots = this.topSelection(), session = this.sessionGeneration, page = this.state.page
     const originalParents = transaction.dropIndex?.parents || allParents(transaction.previewBase || transaction.doc)
     const retained = preserveParent ? null : this.retainContainedMoveParents(this.state.doc, roots, point, force, allowOversize)
@@ -4922,7 +4922,7 @@ export class Editor {
   }
   finishMoveDuplication(point: Point) {
     const transaction = this.transaction, copy = transaction?.copy
-    if (!transaction || !copy?.flowSizing.size) return
+    if (!transaction || !copy?.flowSizing.size || this.restricted(transaction.label, transaction.exemption)) return
     const document = produceDraft(this.state.doc, draft => restoreCanvasDropSizing(draft, copy.flowSizing, copy.roots, false))
     transaction.previewBase = kernelLayout(document)
     this.set({ doc: transaction.previewBase })

@@ -3,8 +3,10 @@ import { X } from 'lucide-react'
 import { pageOfNode } from './canvas-navigation'
 import type { Editor } from './engine'
 import { MAX_TEXT_CODE_UNITS, type DesignNode } from './model'
+import { useFigmaDevMode } from './figma-dev-mode'
 import { useInterfacePreferences } from './interface-preference'
 import { modalKeyDown, useModalOwnership } from './modal-keyboard'
+import { translateProfessional } from './professional-dialog-messages'
 import { MarkdownView } from './design-ai/MarkdownView'
 import { isSpecification, MAX_SPECIFICATION_NAME_LENGTH, specificationMarkdownFileName, specificationText } from './specifications'
 import { interactivePath } from './selection-hierarchy'
@@ -24,8 +26,11 @@ export function SpecificationDialog({ editor, session, onClose }: {
   session: SpecificationSession
   onClose: () => void
 }) {
-  const { locale } = useInterfacePreferences(), copy = specificationText[locale]
+  const { locale, uiMode } = useInterfacePreferences(), copy = specificationText[locale]
+  const devMode = useFigmaDevMode()
   const snapshot = useSyncExternalStore(editor.subscribe, editor.panelSnapshot ?? editor.snapshot)
+  const readOnly = editor.readOnly || (uiMode === 'figma' && devMode)
+  const readOnlyMessage = editor.readOnlyMessage ? translateProfessional(editor.readOnlyMessage, locale) : copy.readOnly
   const [name, setName] = useState(session.node.name)
   const [markdown, setMarkdown] = useState(session.node.text)
   const [failure, setFailure] = useState('')
@@ -86,6 +91,7 @@ export function SpecificationDialog({ editor, session, onClose }: {
   const tooLong = markdown.length > MAX_TEXT_CODE_UNITS
   const nameTooLong = name.trim().length > MAX_SPECIFICATION_NAME_LENGTH
   const save = () => {
+    if (readOnly || editor.readOnly) { setFailure(readOnlyMessage); return }
     if (tooLong || nameTooLong) return
     if (isStale() || editor.state.busy || editor.interactionActive) { setFailure(copy.stale); return }
     if (editor.state.page !== session.page) {
@@ -132,11 +138,12 @@ export function SpecificationDialog({ editor, session, onClose }: {
       <header>
         <h2 id={titleId}>{isInsert ? copy.insert : copy.edit}</h2>
         <button type="button" className="dialog-close-btn" aria-label={copy.cancel} onClick={requestClose}><X size={15} /></button>
-        <label>{copy.name}<input maxLength={MAX_SPECIFICATION_NAME_LENGTH} value={name}
+        <label>{copy.name}<input maxLength={MAX_SPECIFICATION_NAME_LENGTH} value={name} disabled={readOnly}
           onChange={event => { setName(event.currentTarget.value); setFailure(''); setConfirmDiscard(false) }} /></label>
       </header>
+      {readOnly && <p role="status" className="dialog-status-note" data-testid="specification-readonly-notice">{readOnlyMessage}</p>}
       <div className="specification-panes">
-        <label>{copy.source}<textarea ref={source} aria-label={copy.source} value={markdown}
+        <label>{copy.source}<textarea ref={source} aria-label={copy.source} value={markdown} disabled={readOnly}
           onChange={event => { setMarkdown(event.currentTarget.value); setFailure(''); setConfirmDiscard(false) }} /></label>
         <section aria-label={copy.preview}><h3>{copy.preview}</h3>
           <div className="specification-preview">
@@ -160,7 +167,7 @@ export function SpecificationDialog({ editor, session, onClose }: {
         <button type="button" disabled={!markdown.length} onClick={() => download(specificationMarkdownFileName(name, copy.untitled),
           new Blob([markdown], { type: 'text/markdown;charset=utf-8' }))}>{copy.export}</button>
         <button type="button" onClick={requestClose}>{copy.cancel}</button>
-        <button type="button" className="primary" disabled={tooLong || nameTooLong} onClick={save}>{copy.save}</button>
+        <button type="button" className="primary" disabled={readOnly || tooLong || nameTooLong} onClick={save}>{copy.save}</button>
       </footer>
     </section>
   </div>

@@ -16,9 +16,11 @@ import { SKETCH_SELECTION } from './selection-blue'
 import { SketchScrollViewportHandles } from './SketchScrollViewportHandles'
 import { sketchScrollViewportSize } from './sketch-prototype-viewport'
 import { useSketchPaddingState } from './sketch-padding-mode'
+import { useFigmaDevMode } from './figma-dev-mode'
 
 function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTargetCell=null,stackDrop=null}:{editor:Editor;view:CanvasCamera;size:CanvasSize;visible:boolean;uiMode?:UiMode;dropTargetCell?:{columnStart:number;rowStart:number}|null;stackDrop?:import('./stack-drag-preview').StackDropIndicator|null}){
   const {tr}=useProfessionalDialogText()
+  const devMode = useFigmaDevMode()
   const panel = useEditorPanelSlice(
     editor,
     state => ({
@@ -27,6 +29,7 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
       selection: state.selection,
       tool: state.tool,
       rulers: !!state.rulers,
+      readOnly: editor.readOnly,
       session: editor.sessionGeneration,
     }),
   )
@@ -69,6 +72,7 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
   const sketchPadding = useSketchPaddingState(uiMode === 'sketch' ? editor : undefined, uiMode === 'sketch' ? id ?? undefined : undefined, n?.layout)
   const paddingMode = uiMode !== 'sketch' ? undefined : sketchPadding.link ? 'paired' : sketchPadding.individual ? 'individual' : 'unpaired'
   if (panel.tool !== 'select') return null
+  if (panel.readOnly || editor.readOnly || (uiMode === 'figma' && devMode)) return null
   if (!id || !n) return null
   if (n.locked) return null
   if (parentMap) {
@@ -142,9 +146,10 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
     editor.update([id], { sizing: updateGridChildSpan(current, axis, delta, maxSpan) }, axis === 'col' ? '调整网格跨列' : '调整网格跨行')
   }
   const startGridSpanDrag = (e: React.PointerEvent, axis: 'col' | 'row') => {
-    if (!selectedGridChild || !childGridGeometry?.parentOverlay || !id || !n || !visible || n.locked || e.button !== 0 || editor.interactionActive || editor.state.busy) return
+    if (!selectedGridChild || !childGridGeometry?.parentOverlay || !id || !n || !visible || n.locked || editor.readOnly || e.button !== 0 || editor.interactionActive || editor.state.busy) return
     e.stopPropagation()
     e.preventDefault()
+    if (!editor.begin(axis === 'col' ? '调整网格跨列' : '调整网格跨行')) return
     ;(e.currentTarget as Element & { setPointerCapture?: (id: number) => void }).setPointerCapture?.(e.pointerId)
     const overlay = childGridGeometry.parentOverlay
     const inverseParent = inverse(childGridGeometry.parentMatrix)
@@ -154,7 +159,6 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
     const startIndex = explicitStart !== undefined
       ? Math.max(0, Math.min(count - 1, explicitStart - 1))
       : gridTrackIndexAt(overlay, axis, axis === 'col' ? originParent.x : originParent.y)
-    editor.begin(axis === 'col' ? '调整网格跨列' : '调整网格跨行')
     activeGridSpanDrag.current = {
       pointer: e.pointerId,
       session: editor.sessionGeneration,
@@ -354,16 +358,16 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
   const point=(e:{clientX:number;clientY:number},camera=view)=>{const b=host.current!.getBoundingClientRect();return screenToWorld(camera,{x:e.clientX-b.left,y:e.clientY-b.top})}
   const start=(e:React.PointerEvent,h:LayoutHandle)=>{
     if(e.button!==0)return
-    const action=utilityAction(editor,CanvasAction.layoutHandle);if(!visible||n.locked||editor.interactionActive||editor.state.busy){action.block(ActionReason.busy);return}
-    e.stopPropagation();e.preventDefault();e.currentTarget.setPointerCapture(e.pointerId);setInput(null);editor.begin(h.padding===undefined?'调整自动布局间距':'调整内边距')
+    const action=utilityAction(editor,CanvasAction.layoutHandle);if(!visible||n.locked||editor.readOnly||editor.interactionActive||editor.state.busy){action.block(ActionReason.busy);return}
+    e.stopPropagation();e.preventDefault();setInput(null);if(!editor.begin(h.padding===undefined?'调整自动布局间距':'调整内边距')){action.block(ActionReason.locked);return};e.currentTarget.setPointerCapture(e.pointerId)
     const inv=inverse(matrix);active.current={action,pointer:e.pointerId,session:editor.sessionGeneration,page:editor.state.page,id:nodeId,handle:h,layout:structuredClone(nodeLayout),inverse:inv,view:{...view},start:apply(inv,point(e)),moved:false}
   }
   const startGridDivider = (e: React.PointerEvent, divider: GridTrackDivider) => {
-    if (!layoutGeometry.grid || e.button !== 0 || editor.interactionActive || editor.state.busy) return
+    if (!layoutGeometry.grid || editor.readOnly || e.button !== 0 || editor.interactionActive || editor.state.busy) return
     e.stopPropagation()
     e.preventDefault()
+    if (!editor.begin('调整网格轨道')) return
     e.currentTarget.setPointerCapture(e.pointerId)
-    editor.begin('调整网格轨道')
     const inv = inverse(matrix)
     const sizes = divider.axis === 'col' ? [...layoutGeometry.grid.colSizes] : [...layoutGeometry.grid.rowSizes]
     const tracks = divider.axis === 'col' ? nodeLayout.gridColumns : nodeLayout.gridRows

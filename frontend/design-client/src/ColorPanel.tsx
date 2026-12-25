@@ -1,6 +1,8 @@
 import { AppSelect } from './AppSelect'
 import { DraftInput } from './DraftInput'
 import { NumberField } from './fields'
+import { useFigmaDevMode } from './figma-dev-mode'
+import { useInterfacePreferences } from './interface-preference'
 import { fillHeading, useProfessionalDialogText } from './professional-dialog-messages'
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { modalKeyDown } from './modal-keyboard'
@@ -38,10 +40,14 @@ export function ColorPanel({
   initialTab?: DocumentSettingsTab
 }) {
   const { tr, locale } = useProfessionalDialogText()
+  const { uiMode } = useInterfacePreferences()
+  const devMode = useFigmaDevMode()
   const en = locale === 'en'
   const [tab, setTab] = useState<DocumentSettingsTab>(initialTab)
   const s = useSyncExternalStore(editor.subscribe, editor.panelSnapshot ?? editor.snapshot),
     settings = s.doc.colorManagement
+  const readOnly = editor.readOnly || (uiMode === 'figma' && devMode)
+  const readOnlyNotice = tr(editor.readOnlyMessage || '当前文档为只读，无法修改文档设置。')
   const selected = s.selection.length === 1 ? s.doc.nodes[s.selection[0]] : undefined
   const paint = selected?.fills[0]
   const gradientFill = isGradientPaint(paint)
@@ -70,6 +76,9 @@ export function ColorPanel({
   useEffect(() => {
     setError('')
   }, [selected?.id, boundVariableId])
+  useEffect(() => {
+    if (readOnly) setPendingSpace(null)
+  }, [readOnly])
   useLayoutEffect(() => {
     const previous = document.activeElement
     dialog.current?.focus()
@@ -229,6 +238,11 @@ export function ColorPanel({
           </button>
         </div>
         <div className="dialog-body">
+          {readOnly && (
+            <p role="status" className="dialog-status-note" data-testid="color-panel-readonly-notice">
+              {readOnlyNotice}
+            </p>
+          )}
           {tab === 'general' ? (
             <div role="tabpanel" id="document-settings-general-panel" aria-labelledby="document-settings-general-tab">
               <DocumentGeneralSettings editor={editor} />
@@ -252,13 +266,23 @@ export function ColorPanel({
                 <button
                   type="button"
                   className="dialog-btn primary"
-                  onClick={() =>
-                    editor.change('启用色彩管理', (d) => {
-                      d.schemaVersion = Math.max(d.schemaVersion, 3) as 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10
-                      d.rasterProfile = 'figma'
-                      d.colorManagement = defaultColorSettings()
-                    })
-                  }
+                  disabled={readOnly || busy || s.busy || editor.interactionActive}
+                  onClick={() => {
+                    try {
+                      const result = editor.change('启用色彩管理', (d) => {
+                        d.schemaVersion = Math.max(d.schemaVersion, 3) as 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10
+                        d.rasterProfile = 'figma'
+                        d.colorManagement = defaultColorSettings()
+                      })
+                      if (result.status === 'rejected') {
+                        setError(result.message || '无法启用广色域 / HDR')
+                        return
+                      }
+                      setError('')
+                    } catch (e) {
+                      setError(String(e))
+                    }
+                  }}
                 >
                   {tr('启用广色域 / HDR')}
                 </button>
@@ -274,9 +298,11 @@ export function ColorPanel({
                     <AppSelect
                       triggerRef={spaceSelect}
                       ariaLabel={tr('默认颜色空间')}
+                      disabled={readOnly || busy || s.busy || editor.interactionActive}
                       value={pendingSpace ?? settings.documentSpace}
                       options={colorSpaces.map((space) => ({ value: space, label: colorSpaceName(space) }))}
                       onChange={(nextValue) => {
+                        if (readOnly) return
                         const next = nextValue as ColorSpace
                         if (!colorSpaces.includes(next)) return
                         setPendingSpace(next === settings.documentSpace ? null : next)
@@ -290,14 +316,15 @@ export function ColorPanel({
                   {!canConvert(pendingSpace) && <p>{tr('转换仅支持 sRGB 与 Display P3。')}</p>}
                   <div className="dialog-footer-end">
                     <button type="button" className="dialog-btn" onClick={() => setPendingSpace(null)}>{tr('取消')}</button>
-                    <button type="button" className="dialog-btn" disabled={!canConvert(pendingSpace)} onClick={() => applySpace(pendingSpace, 'convert')}>{tr('转换')}</button>
-                    <button type="button" className="dialog-btn primary" onClick={() => applySpace(pendingSpace, 'assign')}>{tr('指定')}</button>
+                    <button type="button" className="dialog-btn" disabled={readOnly || !canConvert(pendingSpace)} onClick={() => applySpace(pendingSpace, 'convert')}>{tr('转换')}</button>
+                    <button type="button" className="dialog-btn primary" disabled={readOnly} onClick={() => applySpace(pendingSpace, 'assign')}>{tr('指定')}</button>
                   </div>
                 </div>}
                 <div className="dialog-grid-2">
                   <NumberField
                     label={tr('参考白 nits')}
                     historyLabel="参考白 nits"
+                    disabled={readOnly || busy || s.busy}
                     value={settings.referenceWhiteNits}
                     min={1}
                     max={Math.min(1000, settings.peakLuminanceNits)}
@@ -306,6 +333,7 @@ export function ColorPanel({
                   <NumberField
                     label={tr('峰值亮度 nits')}
                     historyLabel="峰值亮度 nits"
+                    disabled={readOnly || busy || s.busy}
                     value={settings.peakLuminanceNits}
                     min={Math.max(2, settings.referenceWhiteNits)}
                     max={10000}
@@ -329,6 +357,7 @@ export function ColorPanel({
                           <button
                             type="button"
                             className="dialog-btn"
+                            disabled={readOnly || busy || s.busy}
                             onMouseDown={(event) => event.preventDefault()}
                             onClick={() => {
                               const result = editor.change('解绑颜色变量', (doc) => {
@@ -349,6 +378,7 @@ export function ColorPanel({
                       )}
                       <DraftInput
                         aria-label={tr('扩展颜色')}
+                        disabled={readOnly || busy || s.busy}
                         value={extendedColorValue}
                         editor={editor}
                         resetRef={extendedColorReset}
@@ -357,10 +387,15 @@ export function ColorPanel({
                           if (event.key === 'Escape') setError('')
                         }}
                         onCommit={(value) => {
+                          if (readOnly || editor.readOnly) {
+                            setError(editor.readOnlyMessage || '当前文档为只读，无法修改文档设置。')
+                            return
+                          }
                           if (boundVariableName) {
                             setError(`当前填充已绑定颜色变量「${boundVariableName}」，请先解除绑定后再编辑扩展颜色。`)
                             return
                           }
+                          editor.lastChangeOutcome = 'idle'
                           editor.update([selected.id], (n) => {
                             const fill = n.fills[0]
                             if (!fill) return
@@ -373,6 +408,10 @@ export function ColorPanel({
                               if (!Object.keys(n.styleRefs).length) delete n.styleRefs
                             }
                           }, '修改扩展颜色')
+                          if ((editor.lastChangeOutcome as Editor['lastChangeOutcome']) === 'rejected') {
+                            setError(editor.readOnlyMessage || '当前文档为只读，无法修改文档设置。')
+                            return
+                          }
                           setError('')
                         }}
                       />

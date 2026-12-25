@@ -1,7 +1,9 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import type { Editor } from './engine'
 import { useInterfacePreferences } from './interface-preference'
+import { isEffectivelyLocked } from './layer-lock'
 import { modalKeyDown } from './modal-keyboard'
+import { translateProfessional } from './professional-dialog-messages'
 import { styleTextRange } from './text'
 import { normalizeSafePrototypeUrl } from './safe-url'
 
@@ -20,6 +22,8 @@ const copy = {
     placeholder: 'https://example.com',
     hint: '留空并确定可移除现有链接。仅支持 http://、https:// 或 mailto: 链接。',
     invalid: '仅支持 http://、https:// 或 mailto: 链接',
+    readOnly: '当前文档为只读，无法修改文本链接',
+    blocked: '无法修改所选文本链接，请先解锁图层及其父级后重试',
     remove: '移除链接',
     cancel: '取消',
     confirm: '确定',
@@ -31,6 +35,8 @@ const copy = {
     placeholder: 'https://example.com',
     hint: 'Leave empty and confirm to remove an existing link. Only http://, https://, and mailto: URLs are supported.',
     invalid: 'Only http://, https://, and mailto: links are supported',
+    readOnly: 'This document is read-only. Text links cannot be modified.',
+    blocked: 'Could not update the text link. Unlock the layer and its parent layers, then try again.',
     remove: 'Remove link',
     cancel: 'Cancel',
     confirm: 'Confirm',
@@ -48,21 +54,34 @@ export function validateTextLinkUrl(raw: string): { ok: true; url: string | unde
 export function applyTextLinkToNodes(editor: Editor, textIds: readonly string[], rawUrl: string): boolean {
   const checked = validateTextLinkUrl(rawUrl)
   if (!checked.ok) return false
+  if (editor.readOnly) return false
+  const parents = editor.parentMap(editor.state.doc)
   const liveIds = textIds.filter(id => {
     const node = editor.state.doc.nodes[id]
-    return node?.kind === 'text' && !node.locked
+    return node?.kind === 'text' && !isEffectivelyLocked(editor.state.doc, id, parents)
   })
-  if (!liveIds.length) return true
+  if (!liveIds.length) return false
   const link = checked.url
-  editor.updateProperties(liveIds, n => {
+  const versionBefore = editor.state.version
+  editor.lastChangeOutcome = 'idle'
+  editor.update(liveIds, n => {
     if (n.text.length > 0) styleTextRange(n, 0, n.text.length, { link })
   }, link ? '创建文本链接' : '移除文本链接')
+  const outcome = editor.lastChangeOutcome as Editor['lastChangeOutcome']
+  if (outcome === 'rejected') return false
+  if (editor.state.version === versionBefore && outcome !== 'unchanged') return false
   return true
 }
 
 export function requestTextLinkDialog(editor: Editor, textIds: string[], currentLink: string): void {
-  if (!textIds.length) return
-  const request: TextLinkRequest = { editor, textIds: [...textIds], currentLink }
+  if (!textIds.length || editor.readOnly) return
+  const parents = editor.parentMap(editor.state.doc)
+  const editableIds = textIds.filter(id => {
+    const node = editor.state.doc.nodes[id]
+    return node?.kind === 'text' && !isEffectivelyLocked(editor.state.doc, id, parents)
+  })
+  if (!editableIds.length) return
+  const request: TextLinkRequest = { editor, textIds: editableIds, currentLink }
   for (const listener of listeners) listener(request)
 }
 
@@ -103,7 +122,14 @@ export function TextLinkDialog({ editor }: { editor: Editor }) {
       setError(text.invalid)
       return
     }
-    applyTextLinkToNodes(request.editor, request.textIds, raw)
+    const readOnlyNow = request.editor.readOnly
+    if (!applyTextLinkToNodes(request.editor, request.textIds, raw)) {
+      const reason = readOnlyNow && request.editor.readOnlyMessage
+        ? translateProfessional(request.editor.readOnlyMessage, locale)
+        : (readOnlyNow ? text.readOnly : text.blocked)
+      setError(reason)
+      return
+    }
     close()
   }
 

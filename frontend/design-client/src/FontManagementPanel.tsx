@@ -2,6 +2,8 @@ import { usePropertyText, fontEditStatus, propertyStatusText, type PropertyStatu
 import { useMemo, useRef, useState } from 'react'
 import { useEditorPanelSlice } from './editor-selectors'
 import type { Editor } from './engine'
+import { useFigmaDevMode } from './figma-dev-mode'
+import { useInterfacePreferences } from './interface-preference'
 import { SystemFontPicker } from './SystemFontPicker'
 import { AppSelect } from './AppSelect'
 import { resolveFontStyleResource, useHostLocalFonts } from './FigmaFontPicker'
@@ -59,12 +61,15 @@ function localFontSearchText(font: LocalFontItem): string {
 /** Metadata-only panel: no eager font loading, glyph previews, or camera subscriptions. */
 export function FontManagementPanel({ editor, ids, includeNative = true, detachSharedStyle, onDetachSharedStyleChange }: { editor: Editor; ids?: string[]; includeNative?: boolean; detachSharedStyle?: boolean; onDetachSharedStyleChange?: (value: boolean) => void }) {
   const { locale, tr } = usePropertyText()
+  const { uiMode } = useInterfacePreferences()
+  const devMode = useFigmaDevMode()
   const { doc, selection } = useEditorPanelSlice(
     editor,
     panel => ({ doc: panel.doc, selection: ids ? undefined : panel.selection }),
     undefined,
     [Boolean(ids)],
   )
+  const readOnly = editor.readOnly || (uiMode === 'figma' && devMode)
   const selected = ids || selection || []
   const choices = useMemo(() => documentFontChoices(doc, locale), [doc.fonts, locale])
   const [query, setQuery] = useState(''), [target, setTarget] = useState('default'), [source, setSource] = useState('default')
@@ -170,7 +175,7 @@ export function FontManagementPanel({ editor, ids, includeNative = true, detachS
     return suggested
   }
   const confirmMissing = async (items: typeof missing) => {
-    if (confirming.current || !commitPendingEdits(editor)) return
+    if (readOnly || editor.readOnly || confirming.current || !commitPendingEdits(editor)) return
     confirming.current = true
     const source = editor.state.doc
     const session = editor.sessionGeneration
@@ -282,6 +287,7 @@ export function FontManagementPanel({ editor, ids, includeNative = true, detachS
     }
   }
   const embedInstalledFont = async (entry: DocumentFontAuditEntry) => {
+    if (readOnly || editor.readOnly) return
     const name = entry.sourceName ?? entry.family
     const localFont = resolveListedFace(name, localFonts)
     if (!localFont) {
@@ -333,12 +339,13 @@ export function FontManagementPanel({ editor, ids, includeNative = true, detachS
     <label className="font-management-search">{tr("搜索文档字体")}<input aria-label={tr("搜索文档字体")} placeholder={tr("名称、样式或 PostScript")} value={query} onChange={event => setQuery(event.target.value)} /></label>
     <label className="labeled-select">{tr("目标字体")}<AppSelect
       ariaLabel={tr("目标字体")}
+      disabled={readOnly}
       value={targetId}
       options={options.map(font => ({ value: font.id, label: `${font.family}${font.style ? ` · ${font.style}` : ''}` }))}
       onChange={value => setTarget(value)}
     /></label>
-    <label><input type="checkbox" checked={detach} onChange={event => setDetach(event.target.checked)} />{tr("转为本地文字样式")}</label>
-    <button type="button" disabled={!textIds.length} onClick={() => setMessage(fontEditStatus(applySelectionFont(editor, textIds, targetId, { detachSharedStyle: detach }), 'apply'))}>{locale === 'en' ? `Apply to selected text (${textIds.length})` : `应用所选文字（${textIds.length}）`}</button>
+    <label><input type="checkbox" disabled={readOnly} checked={detach} onChange={event => setDetach(event.target.checked)} />{tr("转为本地文字样式")}</label>
+    <button type="button" disabled={readOnly || !textIds.length} onClick={() => setMessage(fontEditStatus(applySelectionFont(editor, textIds, targetId, { detachSharedStyle: detach }), 'apply'))}>{locale === 'en' ? `Apply to selected text (${textIds.length})` : `应用所选文字（${textIds.length}）`}</button>
     <small>{tr("应用后将统一所选文字的字体，保留字号、字重和颜色。")}</small>
     {/* Row keeps the two local-font buttons on one line; the picker status and
         list drop below via .font-management-picker-row (#4727). */}
@@ -379,6 +386,7 @@ export function FontManagementPanel({ editor, ids, includeNative = true, detachS
           </span>
           <AppSelect
             ariaLabel={locale === 'en' ? `Replacement font for ${item.name}` : `替换 ${item.name} 的字体`}
+            disabled={readOnly}
             value={selectedReplacement}
             options={[
               ...(!rowHasSuggestedChoice ? [{
@@ -404,13 +412,13 @@ export function FontManagementPanel({ editor, ids, includeNative = true, detachS
               setMissingOverrides(prev => ({ ...prev, [item.name]: nextFontId }))
             }}
           />
-          <button type="button" onClick={() => void confirmMissing([item])}>{tr('替换这一项')}</button>
+          <button type="button" disabled={readOnly} onClick={() => void confirmMissing([item])}>{tr('替换这一项')}</button>
         </div>
       })}
       {hiddenMissing > 0 && <small>{locale === 'en'
         ? `Showing ${visibleMissing.length} of ${missing.length} missing fonts. Use Replace all with suggestions to confirm the rest.`
         : `仅显示前 ${visibleMissing.length} 项，共 ${missing.length} 项缺失字体；可使用「用建议字体替换全部」确认其余项。`}</small>}
-      <button type="button" onClick={() => void confirmMissing(missing)}>{tr('用建议字体替换全部')}</button>
+      <button type="button" disabled={readOnly} onClick={() => void confirmMissing(missing)}>{tr('用建议字体替换全部')}</button>
     </details>}
     <details data-testid="embedded-fonts-audit" open={auditOpen}>
       <summary className="embedded-fonts-audit-summary" onClick={event => { event.preventDefault(); setAuditOpen(value => !value) }}>
@@ -428,6 +436,7 @@ export function FontManagementPanel({ editor, ids, includeNative = true, detachS
           <button
             type="button"
             data-testid="prune-unused-embedded-fonts"
+            disabled={readOnly}
             onClick={() => {
               const res = pruneUnusedEmbeddedFonts(editor)
               setMessage(
@@ -485,7 +494,7 @@ export function FontManagementPanel({ editor, ids, includeNative = true, detachS
                           type="checkbox"
                           data-testid="font-embed-toggle"
                           checked={entry.embedded}
-                          disabled={embeddingSource === (entry.sourceName ?? entry.family)}
+                          disabled={readOnly || embeddingSource === (entry.sourceName ?? entry.family)}
                           aria-label={locale === 'en' ? `Embed ${entry.family}` : `嵌入 ${entry.family}`}
                           onChange={() => {
                             if (entry.embedded && entry.fontId) {
@@ -508,6 +517,7 @@ export function FontManagementPanel({ editor, ids, includeNative = true, detachS
                       {entry.embedded && entry.fontId && (
                         <button
                           type="button"
+                          disabled={readOnly}
                           onClick={() => {
                             const res = removeEmbeddedFont(editor, entry.fontId!, 'default')
                             setMessage(
@@ -528,6 +538,7 @@ export function FontManagementPanel({ editor, ids, includeNative = true, detachS
                   {entry.fontId && entry.layerCount > 0 && entry.fontId !== targetId && (
                     <button
                       type="button"
+                      disabled={readOnly}
                       onClick={() =>
                         setMessage(
                           fontEditStatus(
@@ -546,7 +557,7 @@ export function FontManagementPanel({ editor, ids, includeNative = true, detachS
                   {entry.status === 'missing' && (() => {
                     const found = missing.find(m => m.name === entry.family)
                     return found ? (
-                      <button type="button" onClick={() => void confirmMissing([found])}>
+                      <button type="button" disabled={readOnly} onClick={() => void confirmMissing([found])}>
                         {tr('替换这一项')}
                       </button>
                     ) : null
@@ -561,6 +572,7 @@ export function FontManagementPanel({ editor, ids, includeNative = true, detachS
     <details><summary>{tr("按原字体批量替换")}</summary>
       <label className="labeled-select">{tr("范围")}<AppSelect<'selection' | 'document'>
         ariaLabel={tr("字体替换范围")}
+        disabled={readOnly}
         value={scope === 'document' ? 'document' : 'selection'}
         options={[
           { value: 'selection', label: tr("所选文字") },
@@ -570,12 +582,13 @@ export function FontManagementPanel({ editor, ids, includeNative = true, detachS
       /></label>
       <label className="labeled-select">{tr("原字体")}<AppSelect
         ariaLabel={tr("原字体")}
+        disabled={readOnly}
         value={sourceId}
         options={choices.map(font => ({ value: font.id, label: `${font.family}${font.style ? ` · ${font.style}` : ''}` }))}
         onChange={value => setSource(value)}
       /></label>
-      <label><input aria-label={tr("同时替换后备字体")} type="checkbox" checked={fallbacks} onChange={event => setFallbacks(event.target.checked)} />{tr("同时替换后备字体")}</label>
-      <button type="button" disabled={sourceId === targetId || (scope === 'selection' && !textIds.length)} onClick={() => setMessage(fontEditStatus(replaceFontReferences(editor, scope === 'document' ? { kind: 'document' } : { kind: 'selection', ids: textIds }, sourceId, targetId, { includeFallbacks: fallbacks, detachSharedStyle: detach }), 'replace'))}>{tr("替换匹配的字体")}</button>
+      <label><input aria-label={tr("同时替换后备字体")} type="checkbox" disabled={readOnly} checked={fallbacks} onChange={event => setFallbacks(event.target.checked)} />{tr("同时替换后备字体")}</label>
+      <button type="button" disabled={readOnly || sourceId === targetId || (scope === 'selection' && !textIds.length)} onClick={() => setMessage(fontEditStatus(replaceFontReferences(editor, scope === 'document' ? { kind: 'document' } : { kind: 'selection', ids: textIds }, sourceId, targetId, { includeFallbacks: fallbacks, detachSharedStyle: detach }), 'replace'))}>{tr("替换匹配的字体")}</button>
       <small>{tr("仅替换匹配引用，保留混排。文档范围跳过锁定图层；组件继承继续跟随主组件。共享样式默认保留，勾选后才转为本地覆盖。")}</small>
     </details>
     <small>{tr("未覆盖的字形由已有后备字体和内置字体处理；内置与导入字体仅保留在本机，不会联网下载。")}</small>

@@ -189,6 +189,11 @@ const english: Readonly<Record<string, string>> = Object.freeze({
   "当前为渐变填充，此处编辑首个色标颜色。": "Gradient fill: editing the first stop color here.",
   "当前首个填充不支持扩展颜色编辑。": "The first fill does not support extended color editing.",
   "解除绑定": "Unbind",
+  "开发模式只能查看，不能修改文档": "Dev Mode is view-only and cannot modify the document.",
+  "当前文档为只读，无法修改文档设置。": "This document is read-only. Document settings cannot be modified.",
+  "无法启用广色域 / HDR": "Could not enable wide color / HDR.",
+  "当前文档为只读，无法修改字体设置。": "This document is read-only. Font settings cannot be modified.",
+  "当前文档为只读，无法修改组件库设置。": "This document is read-only. Library settings cannot be modified.",
   "不支持的文件格式；支持 .fd、.sketch、.fig、.svg、.svgz、.pdf、.json 以及 PNG、JPEG、WebP、GIF、TIFF 图片": "Unsupported file format. Supported formats: .fd, .sketch, .fig, .svg, .svgz, .pdf, .json, and PNG, JPEG, WebP, GIF, TIFF images."
 })
 // One lookup for both catalogs, preserving the existing english-over-surface priority.
