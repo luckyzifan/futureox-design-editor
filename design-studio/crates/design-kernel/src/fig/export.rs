@@ -144,6 +144,7 @@ fn figma_scope_name(scope: &str) -> Result<&'static str, Error> {
     })
 }
 mod prototype_wire;
+use prototype_wire::synthesized_end_actions;
 fn parse_color_rgba(doc: &Document, raw: &str) -> Result<[f64; 4], Error> {
     use crate::color::{ColorSpace, parse};
     let settings = doc.color_management.unwrap_or_default();

@@ -1029,7 +1029,7 @@ fn discard_override_fields(
                 if let Some(object) = value.as_object_mut() {
                     object.remove("centerDashes");
                 }
-                discarded.insert("discarded-center-dashes".to_owned());
+                discarded.note("discarded-center-dashes", &format!("{prefix}.strokes.centerDashes"));
             }
         }
     }

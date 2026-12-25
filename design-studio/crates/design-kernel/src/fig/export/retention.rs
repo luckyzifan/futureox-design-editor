@@ -228,7 +228,7 @@ impl FigExporter<'_> {
             clips.push(value);
         }
         if truncated {
-            self.note_fidelity("document-animation-tracks-retention-truncated");
+            self.note_fidelity("document-animation-tracks-retention-truncated", "animations", None);
         }
         if !clips.is_empty() {
             self.retention.animations = Some(json!({
@@ -500,16 +500,17 @@ impl FigExporter<'_> {
     /// own readers restore the exact editable model on reopen.
     pub(super) fn retain_node_properties(&mut self) {
         let mut entries = BTreeMap::new();
+        let mut pending_notes: Vec<(&'static str, &'static str, Option<String>)> = Vec::new();
         for (id, node) in &self.doc.nodes {
             if entries.len() >= 4096 {
-                self.note_fidelity("node-property-retention-truncated");
+                pending_notes.push(("node-property-retention-truncated", "nodes", Some(id.clone())));
                 break;
             }
             let Some(&gid) = self.node_guids.get(id) else { continue };
             let mut fields = Map::new();
             if node.path_offset != 0. {
                 fields.insert("pathOffset".into(), serde_json::json!(node.path_offset));
-                self.note_fidelity("pathOffset-retained-for-futureox");
+                pending_notes.push(("pathOffset-retained-for-futureox", "pathOffset", Some(id.clone())));
             }
             if let Some(pose) = node.spatial.as_ref().and_then(|spatial| spatial.pose.as_ref())
                 && let Some(extrusion) = &pose.extrusion
@@ -518,7 +519,7 @@ impl FigExporter<'_> {
                     "extrusion".into(),
                     serde_json::to_value(extrusion).unwrap_or(Value::Null),
                 );
-                self.note_fidelity("extrusion-retained-for-futureox");
+                pending_notes.push(("extrusion-retained-for-futureox", "spatial.pose.extrusion", Some(id.clone())));
             }
             if let Some(layout) = &node.layout
                 && (layout.reverse_flow
@@ -533,10 +534,10 @@ impl FigExporter<'_> {
                     },
                 );
                 if layout.reverse_flow {
-                    self.note_fidelity("reverseFlow-retained-for-futureox");
+                    pending_notes.push(("reverseFlow-retained-for-futureox", "layout.reverseFlow", Some(id.clone())));
                 }
                 if matches!(layout.stacking_order, Some(crate::layout::StackingOrder::LastOnTop)) {
-                    self.note_fidelity("stackingOrder-retained-for-futureox");
+                    pending_notes.push(("stackingOrder-retained-for-futureox", "layout.stackingOrder", Some(id.clone())));
                 }
             }
             if let Some(sizing) = &node.sizing {
@@ -565,7 +566,7 @@ impl FigExporter<'_> {
                         }
                     }
                     fields.insert("sizing".into(), Value::Object(entry));
-                    self.note_fidelity("relativeSizing-retained-for-futureox");
+                    pending_notes.push(("relativeSizing-retained-for-futureox", "sizing", Some(id.clone())));
                 }
             }
             if node.text_runs.iter().any(|run| run.baseline_offset.is_some()) {
@@ -575,11 +576,14 @@ impl FigExporter<'_> {
                     .map(|run| run.baseline_offset.map_or(Value::Null, |value| serde_json::json!(value)))
                     .collect();
                 fields.insert("baselineOffsets".into(), Value::Array(offsets));
-                self.note_fidelity("baselineOffset-retained-for-futureox");
+                pending_notes.push(("baselineOffset-retained-for-futureox", "textRuns", Some(id.clone())));
             }
             if !fields.is_empty() {
                 entries.insert(format!("{}:{}", gid.0, gid.1), Value::Object(fields));
             }
+        }
+        for (note, property, node_id) in pending_notes {
+            self.note_fidelity(note, property, node_id.as_deref());
         }
         self.retention.node_properties = entries;
     }
