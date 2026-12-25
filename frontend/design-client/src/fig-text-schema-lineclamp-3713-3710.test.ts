@@ -163,9 +163,12 @@ test('#3713 manual overlay position raises the imported schema floor to 12', () 
   }
   validateDocument(doc)
   const imported = importFig(exportFig(doc), 'overlay-position-3713.fig')
-  expect(imported.document.schemaVersion).toBe(12)
+  // Manual overlay position requires >= 12 (#3713); #6667 also preserves explicit
+  // overlay transitionStyle ('none' for instant), which requires schema >= 20.
+  expect(imported.document.schemaVersion).toBe(20)
   const importedOrigin = Object.values(imported.document.nodes).find(n => n.name === 'Origin')!
   const action = imported.document.prototype?.interactions[importedOrigin.id]?.[0]?.actions[0]
+  expect(action?.transitionStyle).toBe('none')
   expect(action?.overlayPosition).toMatchObject({ origin: 'manual', x: 17.25, y: 45.5 })
   expect(() => prepareDocumentForEditing(createImportedCopy(imported.document))).not.toThrow()
 

@@ -334,7 +334,8 @@ describe('#2241 — Sketch 2026.4.1 Selective Paste (14 Ops), ⌥⌘V / ⌃⌥�
 
       await dispatchEditorCommand(editor, 'paste-layout')
       expect(editor.state.doc.nodes[dst.id].layout?.mode).toBe('horizontal')
-      expect(editor.state.doc.nodes[dst.id].sizing?.width).toBe('fill')
+      // dst sits directly on the free canvas, so paste-layout sanitizes non-layout fill sizing to fixed (#6905/#6906).
+      expect(editor.state.doc.nodes[dst.id].sizing?.width).toBe('fixed')
       expect(editor.state.doc.nodes[dst.id].constraints?.horizontal).toBe('stretch')
       expect(readSketchNodeBinding(editor.state.doc, editor.state.doc.nodes[dst.id], 'sketchInferredGroupLayout')).toBe('horizontal')
       editor.undo()
