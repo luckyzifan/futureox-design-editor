@@ -1,5 +1,5 @@
 import { pinDocumentCapacity } from './document-capacity'
-import { expect, test, vi } from 'vitest'
+import { afterAll, expect, test, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { admitDocumentJsonSync, admitDocumentSync } from './document-admission'
 import { prepareDocumentJsonForEditing, prepareDocumentForEditing } from './kernel/picking'
@@ -7,6 +7,9 @@ import { blank, node, type DesignDocument } from './model'
 import { Editor } from './engine'
 import { componentFixture } from './component-fixtures'
 
+// Pin the trusted test host before evaluating imports that may read capacity.
+vi.hoisted(() => vi.stubEnv('CORE_DOCUMENT_MEMORY_BYTES', String(8 * 1024 * 1024)))
+afterAll(() => vi.unstubAllEnvs())
 // Keep multibyte boundary inputs independent of the machine's available memory.
 const capacity = pinDocumentCapacity(8 * 1024 * 1024, 'test-host')
 const fixture = JSON.parse(readFileSync(new URL('../../../design-studio/crates/design-kernel/tests/fixtures/document-admission.json', import.meta.url), 'utf8')) as {
