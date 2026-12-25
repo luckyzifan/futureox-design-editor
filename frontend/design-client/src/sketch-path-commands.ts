@@ -1,3 +1,4 @@
+import { clearReplacedVectorBindings } from './vector-geometry-bindings'
 import { commitPendingEdits } from './pending-edits'
 import { editablePointNetwork } from './editable-network'
 import { pruneEmptyGroups } from './empty-group-cleanup'
@@ -374,6 +375,7 @@ export function removeSketchScissorsSegment(editor: Editor, node: DesignNode, ed
     const target = draft.nodes[node.id]
     if (shouldRename) target.name = name
     if (target.kind !== 'vector') {
+      clearReplacedVectorBindings(target, { primitive: true })
       target.kind = 'vector'
       target.radii = [0, 0, 0, 0]
       target.smoothing = 0

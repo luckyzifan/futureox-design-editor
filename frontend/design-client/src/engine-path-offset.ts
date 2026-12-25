@@ -1,3 +1,4 @@
+import { clearReplacedVectorBindings } from './vector-geometry-bindings'
 import { cloneValue } from './draft'
 import { multiply, translate } from './geometry'
 import { interfacePreference } from './interface-preference'
@@ -57,6 +58,7 @@ export function executeBakePathOffset(
     const { bounds: box, geometry } = kernelPrepareVectorOffset(source, offset, 'round')
     const baked = cloneValue(source)
     baked.kind = 'vector'
+    clearReplacedVectorBindings(baked, { extent: true, primitive: true })
     // A horizontal or vertical line offsets to a zero-extent axis; the
     // document validator requires strictly positive frame extents.
     baked.width = Math.max(box.width, 1e-6)
