@@ -88,6 +88,8 @@ describe('#4717 plugin runtime and panel regressions', () => {
       name: 'Tailwind CSS', id: 'local.tailwind.css', api: '1.0.0', main: 'code.js', ui: 'ui.html', editorType: ['figma'],
     })
     let closeUiCalls = 0
+    const pick = vi.fn(async () => ({ status: 'cancelled' as const }))
+    const pickArchive = vi.fn(async () => ({ status: 'cancelled' as const }))
     let noticeListener: ((notice: { kind: 'message-rejected' | 'network-blocked' | 'download-saved' | 'download-cancelled' | 'download-rejected'; filename?: string }) => void) | null = null
     const desktop = {
       plugins: {
@@ -96,8 +98,8 @@ describe('#4717 plugin runtime and panel regressions', () => {
           status: 'ok' as const,
           files: { 'code.js': 'figma.showUI(__html__, { width: 300, height: 290 })', 'ui.html': '<p>Tailwind CSS</p>' },
         }),
-        pick: async () => ({ status: 'cancelled' as const }),
-        pickArchive: async () => ({ status: 'cancelled' as const }),
+        pick,
+        pickArchive,
         openUi: async () => ({ status: 'ok' as const }),
         postUi: async () => ({ status: 'ok' as const }),
         closeUi: async () => {
@@ -126,8 +128,18 @@ describe('#4717 plugin runtime and panel regressions', () => {
       const stopBtn = [...document.querySelectorAll('button')].find(button => button.textContent === '停止插件') as HTMLButtonElement
       const loadFolderBtn = [...document.querySelectorAll('button')].find(button => button.textContent === '加载插件文件夹…') as HTMLButtonElement
       const loadArchiveBtn = [...document.querySelectorAll('button')].find(button => button.textContent === '加载插件压缩包…') as HTMLButtonElement
-      expect(loadFolderBtn.disabled).toBe(true)
-      expect(loadArchiveBtn.disabled).toBe(true)
+      // Import entries remain available while a session runs. Cancelling a
+      // picker must not close the active UI or leave Stop unusable.
+      expect(loadFolderBtn.disabled).toBe(false)
+      expect(loadArchiveBtn.disabled).toBe(false)
+      const priorCloseCalls = closeUiCalls
+      await act(async () => { loadFolderBtn.click() })
+      expect(pick).toHaveBeenCalledOnce()
+      await act(async () => { loadArchiveBtn.click() })
+      expect(pickArchive).toHaveBeenCalledOnce()
+      expect(closeUiCalls).toBe(priorCloseCalls)
+      expect(stopBtn.disabled).toBe(false)
+      expect(document.body.textContent).toContain('插件界面在单独的沙箱窗口中打开。')
       const beforeCalls = closeUiCalls
       await act(async () => { stopBtn.click() })
       expect(closeUiCalls).toBeGreaterThan(beforeCalls)

@@ -496,13 +496,14 @@ describe('PluginPanel regressions (#4629, #4631, #4633, #4634, #4651)', () => {
     })
     const opened: unknown[] = []
     let closeUiCalls = 0
+    const pick = vi.fn(async () => ({ status: 'cancelled' as const }))
     let noticeListener: ((notice: { kind: 'network-blocked' | 'download-saved' | 'download-cancelled' | 'download-rejected'; filename?: string }) => void) | null = null
     let uiCode = `figma.showUI(__html__, { themeColors: true, width: 240, height: 312 })`
     const desktop = {
       plugins: {
         list: async () => ({ status: 'ok' as const, plugins: [{ grant, manifestText }] }),
         read: async () => ({ status: 'ok' as const, files: { 'code.js': uiCode, 'ui.html': '<p>Themer</p>' } }),
-        pick: async () => ({ status: 'cancelled' as const }),
+        pick,
         pickArchive: async () => ({ status: 'cancelled' as const }),
         openUi: async (request: unknown) => { opened.push(request); return { status: 'ok' as const } },
         postUi: async () => ({ status: 'ok' as const }),
@@ -537,7 +538,12 @@ describe('PluginPanel regressions (#4629, #4631, #4633, #4634, #4651)', () => {
       // 3. Click Stop plugin (#4651): closes UI window, clears desktopUi status, re-enables Load buttons.
       const stopBtn = [...document.querySelectorAll('button')].find(b => b.textContent === '停止插件') as HTMLButtonElement
       const loadFolderBtn = [...document.querySelectorAll('button')].find(b => b.textContent === '加载插件文件夹…') as HTMLButtonElement
-      expect(loadFolderBtn.disabled).toBe(true)
+      expect(loadFolderBtn.disabled).toBe(false)
+      const activeCloseCalls = closeUiCalls
+      await act(async () => { loadFolderBtn.click() })
+      expect(pick).toHaveBeenCalledOnce()
+      expect(closeUiCalls).toBe(activeCloseCalls)
+      expect(stopBtn.disabled).toBe(false)
       const beforeCloseCalls = closeUiCalls
       await act(async () => { stopBtn.click() })
       expect(closeUiCalls).toBeGreaterThan(beforeCloseCalls)
