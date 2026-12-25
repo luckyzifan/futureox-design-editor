@@ -259,13 +259,28 @@ export type NativeRenderFrameStats = {
   peak_texture_bytes?: number; gpu_memory?: NativeGpuMemoryBreakdown
 }
 export type NativeRenderFramePayload =
-  | { rgba: string; encoding?: undefined }
-  | { rgba: Uint8Array; encoding: 'rgba8' }
+  | { rgba: string; encoding?: undefined; transport?: 'json' }
+  | { rgba: Uint8Array; encoding: 'rgba8'; transport?: 'frb1' | 'shm' | 'napi-rgba8' }
+  | { transport: 'shared-texture'; frameId: number; rgba?: undefined; encoding?: undefined }
+export type NativeSharedTextureFrame = Readonly<{
+  frameId: number
+  width: number
+  height: number
+  stats: NativeRenderFrameStats
+  getVideoFrame(): VideoFrame
+  release(): void
+}>
 export interface NativeRenderBridgeApi {
   load(documentJson: string): Promise<NativeRenderReply>
-  frame(options: NativeRenderFrameOptions, pan?: number, intent?: 'preview' | 'exact'): Promise<NativeRenderReply<{ width: number; height: number; stats: NativeRenderFrameStats; queueDepth?: number } & NativeRenderFramePayload>>
+  frame(
+    options: NativeRenderFrameOptions,
+    pan?: number,
+    intent?: 'preview' | 'exact',
+    transport?: 'rgba8' | 'shared-texture',
+  ): Promise<NativeRenderReply<{ width: number; height: number; stats: NativeRenderFrameStats; queueDepth?: number } & NativeRenderFramePayload>>
   stop(): Promise<NativeRenderReply>
   stats(): Promise<NativeRenderReply<{ stats: { gpu_memory?: NativeGpuMemoryBreakdown } }>>
+  onSharedTextureFrame?(callback: (frame: NativeSharedTextureFrame) => void | Promise<void>): () => void
 }
 export type VideoEncodeStatus = { status: 'ok'; available: boolean; source: 'bundled' | 'path' | 'missing' }
 export type VideoEncodeResult =

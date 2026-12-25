@@ -7,7 +7,20 @@
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
-import { NativeRenderFrame } from './native-render-frame.mjs'
+import {
+  NATIVE_RENDER_ADMISSION_MODES,
+  NATIVE_RENDER_MAX_DOCUMENT_BYTES,
+  NATIVE_RENDER_MAX_PENDING,
+  NativeRenderBridgeError,
+  NativeRenderFrame,
+} from './native-render-frame.mjs'
+import {
+  NativeAddonRenderBridge,
+  loadNativeAddon,
+  nativeAddonEnabled,
+  resolveNativeAddonPath,
+  sharedTextureTransportEnabled,
+} from './native-addon.mjs'
 import { existsSync } from 'node:fs'
 import path from 'node:path'
 import { MAX_FRAME_BYTES, hasHostPathOrOsError } from './security.mjs'
@@ -86,11 +99,14 @@ export function* streamUtf8Chunks(text, totalBytes, chunkBytes) {
   }
 }
 
-export const NATIVE_RENDER_MAX_PENDING = 8
+export {
+  NATIVE_RENDER_ADMISSION_MODES,
+  NATIVE_RENDER_MAX_DOCUMENT_BYTES,
+  NATIVE_RENDER_MAX_PENDING,
+  NativeRenderBridgeError,
+}
 export const NATIVE_RENDER_MAX_PENDING_BYTES = 96 * 1024 * 1024
 export const NATIVE_RENDER_MAX_COMPILE_TIMEOUT_MS = 1_800_000
-/** Host-owned hard ceiling for chunked document transport (matches DOCUMENT_BYTE_LIMIT = 512 MiB). */
-export const NATIVE_RENDER_MAX_DOCUMENT_BYTES = 512 * 1024 * 1024
 /** Raw UTF-8 chunk size (16 MiB -> ~21.33 MiB base64 JSON frame, safely under 64 MiB MAX_FRAME_BYTES). */
 export const NATIVE_RENDER_LOAD_CHUNK_BYTES = 16 * 1024 * 1024
 export const NATIVE_RENDER_MAX_LOAD_CHUNK_BYTES = 32 * 1024 * 1024
@@ -107,7 +123,6 @@ export const NATIVE_RENDER_RESPONSE_BYTES = MAX_FRAME_BYTES + 2 * 1024 * 1024
 // (`SUPERSEDED`) so stale frames cannot occupy the bridge or turn into an error
 // surface, while export/exact/control requests are never dropped. 'reject'
 // preserves strict FIFO refusal (`QUEUE_FULL`) for negative-control testing.
-export const NATIVE_RENDER_ADMISSION_MODES = Object.freeze(['reject', 'coalesce'])
 
 export function selectNativeRenderAdmission(value) {
   if (value === undefined || value === 'auto' || value === 'coalesce') return 'coalesce'
@@ -116,15 +131,6 @@ export function selectNativeRenderAdmission(value) {
 }
 
 let warnedFrameTransport = false
-
-/** Structured bridge failure. Codes stay stable across the IPC boundary:
- * QUEUE_FULL and SUPERSEDED are admission signals, not render failures. */
-export class NativeRenderBridgeError extends Error {
-  constructor(code, message) {
-    super(message)
-    this.code = code
-  }
-}
 
 const admissionError = (code, message) => new NativeRenderBridgeError(code, message)
 
@@ -662,18 +668,54 @@ function safeNativeRenderIpcError(error) {
   return 'Native render request failed'
 }
 
+function resolveElectronSharedTexture(override) {
+  if (override !== undefined) return override
+  try {
+    const electron = createRequire(import.meta.url)('electron')
+    return electron?.sharedTexture
+  } catch {
+    return undefined
+  }
+}
+
 export function registerNativeRender(ipcMain, options) {
   const { resourcesRoot, cpuOnly = false, timeoutMs, gpuPreference, pipelineCacheDir, assertSender } = options
   const { binary, font } = nativeRenderPaths(resourcesRoot)
   const binaryPath = existsSync(binary) ? binary : undefined
-  if (!binaryPath) reportNativeRenderError('native-render-binary')
+  const env = options.env ?? process.env
+  const platform = options.platform ?? process.platform
+  const wantAddon = options.nativeAddon !== undefined || nativeAddonEnabled(env)
+  let loadedAddon
+  if (wantAddon) {
+    if (options.nativeAddon !== undefined) {
+      loadedAddon = options.nativeAddon
+    } else {
+      const addonPath = resolveNativeAddonPath(resourcesRoot, env)
+      loadedAddon = addonPath ? loadNativeAddon(addonPath) : undefined
+    }
+    if (!loadedAddon) reportNativeRenderError('native-render-addon')
+  }
+  if (!binaryPath && !loadedAddon) reportNativeRenderError('native-render-binary')
+  const wantSharedTexture = Boolean(
+    loadedAddon && (
+      options.frameTransport === 'shared-texture' ||
+      sharedTextureTransportEnabled(env, platform)
+    ),
+  )
+  const sharedTextureApi = wantSharedTexture
+    ? resolveElectronSharedTexture(options.sharedTexture)
+    : undefined
+  if (wantSharedTexture && !sharedTextureApi) {
+    reportNativeRenderError('native-render-shared-texture')
+  }
   const fontPath = existsSync(font) ? font : undefined
-  const backend = cpuOnly ? 'cpu' : process.platform === 'darwin' ? 'metal' : 'auto'
+  const backend = cpuOnly ? 'cpu' : platform === 'darwin' ? 'metal' : 'auto'
   if (timeoutMs !== undefined && (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0))
     throw new Error('Invalid native render request timeout')
   let bridge
   let owner
   const retiring = new Set()
+  const sharedTextureReceivers = new Set()
   const retire = () => {
     const previous = bridge
     bridge = undefined
@@ -694,20 +736,37 @@ export function registerNativeRender(ipcMain, options) {
     owners.add(sender.id)
     sender.once('destroyed', () => {
       owners.delete(sender.id)
+      sharedTextureReceivers.delete(sender.id)
       if (owner === sender.id) void retire()
     })
     sender.on('did-start-navigation', (_event, _url, inPlace, isMainFrame) => {
-      if (isMainFrame && !inPlace && owner === sender.id) void retire()
+      if (isMainFrame && !inPlace && owner === sender.id) {
+        sharedTextureReceivers.delete(sender.id)
+        void retire()
+      }
     })
   }
   const session = () => {
+    const admission = selectNativeRenderAdmission(env.CORE_NATIVE_RENDER_ADMISSION)
+    if (loadedAddon) {
+      if (!bridge) bridge = new NativeAddonRenderBridge(loadedAddon, {
+        fontPath,
+        backend,
+        cpuOnly,
+        admission,
+        transferBudget: options.transferBudget,
+        sharedTextureApi,
+        platform,
+      })
+      return bridge
+    }
     if (!binaryPath) throw new NativeRenderBridgeError('NATIVE_RENDER_UNAVAILABLE', 'Native render binary is not installed')
     const { gpuWorkingBudgetMiB } = options
     if (!bridge) bridge = new NativeRenderProcess(binaryPath, fontPath, backend, {
-      protocol: process.env.CORE_NATIVE_RENDER_PROTOCOL,
-      frameTransport: process.env.CORE_FRAME_TRANSPORT,
+      protocol: env.CORE_NATIVE_RENDER_PROTOCOL,
+      frameTransport: env.CORE_FRAME_TRANSPORT,
       spawnProcess: options.spawnProcess,
-      admission: selectNativeRenderAdmission(process.env.CORE_NATIVE_RENDER_ADMISSION),
+      admission,
       ...(timeoutMs === undefined ? {} : { timeoutMs }),
       ...(gpuPreference === undefined ? {} : { gpuPreference }),
       ...(gpuWorkingBudgetMiB === undefined ? {} : { gpuWorkingBudgetMiB }),
@@ -722,22 +781,45 @@ export function registerNativeRender(ipcMain, options) {
         assertSender?.(event)
         if (bridge?.closed) await retire()
         observeOwner(event)
-        return { ok: true, ...(await action(...args)) }
+        return { ok: true, ...(await action(event, ...args)) }
       } catch (error) {
         const code = typeof error?.code === 'string' ? { code: error.code } : {}
         return { ok: false, error: safeNativeRenderIpcError(error), ...code }
       }
     })
   }
-  handle('load', async (documentJson) => {
+  handle('load', async (_event, documentJson) => {
     if (typeof documentJson !== 'string' || !documentJson) throw new Error('Invalid document')
     await session().load(documentJson)
     return {}
   })
-  handle('frame', async (options, pan, intent) => {
+  handle('shared-texture-receiver', async (event, ready) => {
+    if (typeof ready !== 'boolean') throw new Error('Invalid native render receiver state')
+    if (ready) sharedTextureReceivers.add(event.sender.id)
+    else sharedTextureReceivers.delete(event.sender.id)
+    return { sharedTextureEnabled: Boolean(sharedTextureApi && loadedAddon) }
+  })
+  handle('frame', async (event, frameOptions, pan, intent, transport) => {
     const active = session()
-    const result = await active.frame(options, typeof pan === 'number' ? pan : 0,
-      intent === undefined ? 'exact' : intent)
+    const panStep = typeof pan === 'number' ? pan : 0
+    const frameIntent = intent === undefined ? 'exact' : intent
+    if (transport !== undefined && transport !== 'rgba8' && transport !== 'shared-texture') {
+      throw new NativeRenderBridgeError('INVALID_TRANSPORT', 'Unknown native render transport')
+    }
+    const useSharedTexture =
+      transport === 'shared-texture' ||
+      (transport === undefined && Boolean(sharedTextureApi) && sharedTextureReceivers.has(event.sender.id))
+    if (useSharedTexture) {
+      if (!sharedTextureApi || typeof active.frameSharedTexture !== 'function') {
+        throw new NativeRenderBridgeError(
+          'SHARED_TEXTURE_UNSUPPORTED',
+          'Native render shared-texture transport is not enabled on this host',
+        )
+      }
+      const result = await active.frameSharedTexture(frameOptions, panStep, frameIntent, event.senderFrame)
+      return { ...result, queueDepth: active.queueDepth }
+    }
+    const result = await active.frame(frameOptions, panStep, frameIntent)
     // The measured bridge depth lets an interactive caller close its own
     // admission loop without another round trip.
     return { ...result, queueDepth: active.queueDepth }

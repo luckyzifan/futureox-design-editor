@@ -679,6 +679,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "futureox-design-desktop-napi"
+version = "0.1.0"
+dependencies = [
+ "futureox-design-gpu",
+ "futureox-design-kernel",
+ "objc2",
+ "objc2-core-foundation",
+ "objc2-io-surface",
+ "objc2-metal",
+ "serde",
+ "serde_json",
+ "wgpu",
+]
+
+[[package]]
 name = "futureox-design-formats"
 version = "0.1.0"
 dependencies = [

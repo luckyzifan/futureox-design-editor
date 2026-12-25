@@ -27,6 +27,7 @@ const profile = buildProfile(process.argv.slice(2))
 // `bin/design-render`, and `bin/design-prepare` share one compiled image and OS code-page mapping
 // (opt out via `--separate-binaries` or `FUTUREOX_SEPARATE_BINARIES=1`).
 const separateBinaries = process.argv.includes('--separate-binaries') || process.env.FUTUREOX_SEPARATE_BINARIES === '1'
+const buildNativeAddon = process.argv.includes('--native-addon') || process.env.FUTUREOX_NATIVE_ADDON === '1'
 const nativeFeatures = desktopNativeFeatures({
   separateBinaries,
   mappedSourceSnapshot: process.argv.includes('--mapped-source-snapshot'),
@@ -189,6 +190,9 @@ await Promise.all([
       'design-display-probe',
       '--bin',
       'design-display-probe',
+      ...(buildNativeAddon
+        ? ['-p', 'futureox-design-desktop-napi', '--lib']
+        : []),
       ...cargoProfileFlags,
       ...(triple ? ['--target', triple] : []),
       ...(nativeFeatures.length ? ['--features', nativeFeatures.join(',')] : []),
@@ -256,6 +260,18 @@ if (!reuseNative) {
   // never branches on a missing resource.
   const displayProbeBinary = `design-display-probe${executable}`
   await installSidecar(path.join(nativeDir, displayProbeBinary), path.join(output, 'bin', displayProbeBinary), sidecarTarget)
+  if (buildNativeAddon) {
+    const addonCdylib = targetHost.platform === 'darwin'
+      ? 'libfutureox_design_desktop_napi.dylib'
+      : targetHost.windows
+        ? 'futureox_design_desktop_napi.dll'
+        : 'libfutureox_design_desktop_napi.so'
+    await copyFile(
+      path.join(nativeDir, addonCdylib),
+      path.join(output, 'bin', 'design-desktop-napi.node'),
+      constants.COPYFILE_FICLONE,
+    )
+  }
   if (targetHost.windows && crtContract.crt === 'static-msvc') {
     for (const relative of [
       `sidecar/${binary}`,

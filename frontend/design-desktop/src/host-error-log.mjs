@@ -56,6 +56,8 @@ const operations = new Map([
   ['native-render-shm-cleanup', ['warn', 'Native render temporary frame slot cleanup failed']],
   ['native-render-transport', ['warn', 'Native render shared-memory transport requires the frb1 protocol and was ignored']],
   ['native-render-binary', ['warn', 'Native render helper is not installed']],
+  ['native-render-addon', ['warn', 'Native render in-process addon is unavailable; falling back to helper process']],
+  ['native-render-shared-texture', ['warn', 'Native render shared-texture transport is unavailable on this host']],
   ['preparation-fatal', ['error', 'Native preparation session failed']],
   ['automation-error-dialog', ['warn', 'Local automation activation failed']],
   ['peer-merge-commit', ['error', 'Peer workspace merge commit failed']],

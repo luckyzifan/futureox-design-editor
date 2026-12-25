@@ -4,12 +4,83 @@
  * 仅桌面、仅显式启用(localStorage `forma-render-backend=native` 或构建期
  * VITE_DESIGN_NATIVE=1);默认行为不变,画布仍走 WASM worker。
  */
-import { desktopBridge, type NativeGpuMemoryBreakdown, type NativeRenderFrameOptions, type NativeRenderFrameStats } from '../desktop'
+import {
+  desktopBridge,
+  type NativeGpuMemoryBreakdown,
+  type NativeRenderFrameOptions,
+  type NativeRenderFrameStats,
+  type NativeSharedTextureFrame,
+} from '../desktop'
 import { decodeNativeRenderPixels } from './native-render-pixels'
 export { decodeNativeRenderPixels } from './native-render-pixels'
+export type { NativeSharedTextureFrame } from '../desktop'
 
 export function nativeRenderAvailable(): boolean {
   return !!desktopBridge()?.nativeRender
+}
+
+export function subscribeNativeSharedTexture(
+  callback: (frame: NativeSharedTextureFrame) => void | Promise<void>,
+): () => void {
+  const subscribe = desktopBridge()?.nativeRender?.onSharedTextureFrame
+  if (!subscribe) return () => {}
+  return subscribe(callback)
+}
+
+export type NativeSharedTextureProbeResult = {
+  frameId: number
+  width: number
+  height: number
+  stats: NativeRenderFrameStats
+  gpuMemory: NativeGpuMemoryBreakdown | null
+}
+
+/** Opt-in zero-readback shared-texture probe (macOS Metal IOSurface -> Electron 44 VideoFrame).
+ * Default canvas behavior is unaffected unless host opts in via CORE_NATIVE_ADDON=1 and
+ * CORE_FRAME_TRANSPORT=shared-texture. */
+export async function probeNativeSharedTexture(
+  documentJson: string,
+  options: NativeRenderFrameOptions,
+  onFrame: (frame: NativeSharedTextureFrame) => void | Promise<void>,
+): Promise<NativeSharedTextureProbeResult> {
+  const bridge = desktopBridge()?.nativeRender
+  if (!bridge || !bridge.onSharedTextureFrame) {
+    throw new Error('原生共享纹理桥不可用(非桌面环境或当前 Electron 版本不支持 sharedTexture)')
+  }
+  let received: Promise<void> | undefined
+  let resolveReceived: (() => void) | undefined
+  received = new Promise<void>((resolve) => {
+    resolveReceived = resolve
+  })
+  const unsubscribe = bridge.onSharedTextureFrame(async (sharedFrame) => {
+    try {
+      await onFrame(sharedFrame)
+    } finally {
+      sharedFrame.release()
+      resolveReceived?.()
+    }
+  })
+  try {
+    const loaded = await bridge.load(documentJson)
+    if (!loaded.ok) throw nativeRenderFailure('原生文档加载失败:', loaded)
+    const frame = await bridge.frame(options, 0, 'exact', 'shared-texture')
+    if (!frame.ok) throw nativeRenderFailure('原生共享纹理帧渲染失败:', frame)
+    if (frame.transport !== 'shared-texture') {
+      throw new Error('原生渲染桥未返回 shared-texture 传输帧')
+    }
+    await received
+    const stats = await bridge.stats()
+    const gpuMemory = stats.ok ? stats.stats.gpu_memory || null : frame.stats.gpu_memory || null
+    return {
+      frameId: frame.frameId,
+      width: frame.width,
+      height: frame.height,
+      stats: frame.stats,
+      gpuMemory,
+    }
+  } finally {
+    unsubscribe()
+  }
 }
 
 export type NativeRenderProbeResult = {
