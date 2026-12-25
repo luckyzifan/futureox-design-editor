@@ -1,11 +1,14 @@
 /** Deterministic, conservative geometry inference. A preview is data, never an edit.
  * Work is bounded to 1,000 inspected nodes; each sibling list is sorted once per
  * candidate axis. Existing hierarchy is retained instead of guessing semantics. */
+import { rebaseNodeAnimations } from './animation-rebase'
 import { referenceHash } from './automation/context'
 import { SelectionCommandError } from './commands/selection-command'
-import { allParents } from './geometry'
+import { allParents, multiply, translate } from './geometry'
 import { hasDirectMaskChild, hasSketchGroupTint } from './layout-guard-helpers'
 import { container, defaultLayout, type AutoLayout, type DesignDocument, type DesignNode } from './model'
+import { unbindNodeProperties } from './node-bindings'
+import { frameCropPatches } from './selection-properties'
 import { utf8ByteLength } from './shared/encoding'
 
 export const LAYOUT_SUGGESTION_LIMIT = 1000
@@ -22,41 +25,70 @@ const near = (a: number, b: number) => Math.abs(a - b) <= EPS
 const uniform = (values: number[]) => values.length === 0 || values.every(v => near(v, values[0]))
 const fixed = (n: DesignNode) => (!n.sizing || (n.sizing.width === 'fixed' && n.sizing.height === 'fixed'))
 const axisAligned = (n: DesignNode) => n.transform.slice(0, 4).every((v, i) => v === (i === 0 || i === 3 ? 1 : 0))
-function boundsOf(nodes: DesignNode[]) {
-  return nodes.reduce((b, n) => ({ x: Math.min(b.x, n.transform[4]), y: Math.min(b.y, n.transform[5]), right: Math.max(b.right, n.transform[4] + n.width), bottom: Math.max(b.bottom, n.transform[5] + n.height) }), { x: Infinity, y: Infinity, right: -Infinity, bottom: -Infinity })
+const hasSpecialChildSizing = (n: DesignNode) =>
+  !!n.sizing && (
+    n.sizing.alignSelf != null ||
+    n.sizing.justifySelf != null ||
+    (n.sizing.columnSpan ?? 1) !== 1 ||
+    (n.sizing.rowSpan ?? 1) !== 1 ||
+    n.sizing.columnStart != null ||
+    n.sizing.rowStart != null
+  )
+type LayoutBox = { x: number; y: number; width: number; height: number }
+type BoxReader = (n: DesignNode) => LayoutBox
+const nodeBox: BoxReader = n => ({ x: n.transform[4], y: n.transform[5], width: n.width, height: n.height })
+function boundsOf(nodes: DesignNode[], boxOf: BoxReader = nodeBox) {
+  return nodes.reduce((b, n) => {
+    const box = boxOf(n)
+    return {
+      x: Math.min(b.x, box.x),
+      y: Math.min(b.y, box.y),
+      right: Math.max(b.right, box.x + box.width),
+      bottom: Math.max(b.bottom, box.y + box.height),
+    }
+  }, { x: Infinity, y: Infinity, right: -Infinity, bottom: -Infinity })
 }
-function padding(frame: DesignNode, nodes: DesignNode[]): AutoLayout['padding'] | undefined {
-  const b = boundsOf(nodes), values: AutoLayout['padding'] = [b.y, frame.width - b.right, frame.height - b.bottom, b.x]
+function padding(frame: DesignNode, nodes: DesignNode[], boxOf: BoxReader = nodeBox): AutoLayout['padding'] | undefined {
+  const b = boundsOf(nodes, boxOf)
+  if (frame.kind === 'group') {
+    const width = b.right - b.x, height = b.bottom - b.y
+    return [b.x, b.y, width, height].every(Number.isFinite) && width > 0 && height > 0 && width <= 1e7 && height <= 1e7
+      ? [0, 0, 0, 0]
+      : undefined
+  }
+  const values: AutoLayout['padding'] = [b.y, frame.width - b.right, frame.height - b.bottom, b.x]
   return values.every(v => Number.isFinite(v) && v >= 0 && v <= 1e5) ? values : undefined
 }
-function stack(frame: DesignNode, children: DesignNode[], axis: 0 | 1): LayoutSuggestionChange | undefined {
-  const order = [...children].sort((a, b) => a.transform[4 + axis] - b.transform[4 + axis] || a.id.localeCompare(b.id))
-  const extent = (n: DesignNode, ax: number) => ax === 0 ? n.width : n.height
-  const gaps = order.slice(1).map((n, i) => n.transform[4 + axis] - order[i].transform[4 + axis] - extent(order[i], axis))
+function stack(frame: DesignNode, children: DesignNode[], axis: 0 | 1, boxOf: BoxReader): LayoutSuggestionChange | undefined {
+  const coord = (n: DesignNode, ax: number) => ax === 0 ? boxOf(n).x : boxOf(n).y
+  const extent = (n: DesignNode, ax: number) => ax === 0 ? boxOf(n).width : boxOf(n).height
+  const order = [...children].sort((a, b) => coord(a, axis) - coord(b, axis) || a.id.localeCompare(b.id))
+  const gaps = order.slice(1).map((n, i) => coord(n, axis) - coord(order[i], axis) - extent(order[i], axis))
   if (!uniform(gaps) || gaps.some(g => g < 0 || g > 1e5)) return
   const cross = 1 - axis
-  const align = (['start', 'center', 'end'] as const).find((_, i) => uniform(order.map(n => n.transform[4 + cross] + extent(n, cross) * i / 2)))
-  const pad = padding(frame, order)
+  const align = (['start', 'center', 'end'] as const).find((_, i) => uniform(order.map(n => coord(n, cross) + extent(n, cross) * i / 2)))
+  const pad = padding(frame, order, boxOf)
   if (!align || !pad) return
   return { frameId: frame.id, order: order.map(n => n.id), layout: { ...defaultLayout(), mode: axis === 0 ? 'horizontal' : 'vertical', gap: gaps[0] ?? 0, lineGap: 0, padding: pad, align } }
 }
-function grid(frame: DesignNode, children: DesignNode[]): LayoutSuggestionChange | undefined {
+function grid(frame: DesignNode, children: DesignNode[], boxOf: BoxReader): LayoutSuggestionChange | undefined {
   // Rectangular regular grids only. Sparse, overlapping or spanning grids need
   // a human choice of topology and are deliberately not silently repacked.
-  const order = [...children].sort((a, b) => a.transform[5] - b.transform[5] || a.transform[4] - b.transform[4] || a.id.localeCompare(b.id))
-  if (!uniform(order.map(n => n.width)) || !uniform(order.map(n => n.height))) return
+  const order = [...children].sort((a, b) => boxOf(a).y - boxOf(b).y || boxOf(a).x - boxOf(b).x || a.id.localeCompare(b.id))
+  if (!uniform(order.map(n => boxOf(n).width)) || !uniform(order.map(n => boxOf(n).height))) return
   const rows: DesignNode[][] = []
   for (const n of order) {
-    if (!rows.length || !near(rows[rows.length - 1][0].transform[5], n.transform[5])) rows.push([])
+    if (!rows.length || !near(boxOf(rows[rows.length - 1][0]).y, boxOf(n).y)) rows.push([])
     rows[rows.length - 1].push(n)
   }
   const cols = rows[0].length
   if (rows.length < 2 || cols < 2 || cols > 100 || rows.some(row => row.length !== cols)) return
-  const xs = rows[0].map(n => n.transform[4])
-  if (rows.some(row => row.some((n, i) => !near(n.transform[4], xs[i])))) return
-  const gaps = xs.slice(1).map((x, i) => x - xs[i] - order[0].width)
-  const ys = rows.map(row => row[0].transform[5]), lineGaps = ys.slice(1).map((y, i) => y - ys[i] - order[0].height)
-  const pad = padding(frame, order)
+  const xs = rows[0].map(n => boxOf(n).x)
+  if (rows.some(row => row.some((n, i) => !near(boxOf(n).x, xs[i])))) return
+  const itemW = boxOf(order[0]).width, itemH = boxOf(order[0]).height
+  const gaps = xs.slice(1).map((x, i) => x - xs[i] - itemW)
+  const ys = rows.map(row => boxOf(row[0]).y), lineGaps = ys.slice(1).map((y, i) => y - ys[i] - itemH)
+  const pad = padding(frame, order, boxOf)
   if (!pad || !uniform(gaps) || !uniform(lineGaps) || [...gaps, ...lineGaps].some(v => v < 0 || v > 1e5)) return
   return { frameId: frame.id, order: rows.flat().map(n => n.id), layout: { ...defaultLayout(), mode: 'grid', columns: cols, gap: gaps[0], lineGap: lineGaps[0], padding: pad } }
 }
@@ -95,30 +127,63 @@ export function previewLayoutSuggestion(doc: DesignDocument, frameId: string): L
       return { frameId, fingerprint, inspectedNodes: nodes.length, suggestions: [], warnings: ['Locked, hidden or component ancestor: subtree left unchanged'], warningDisplay: [{ key: 'ancestor-excluded' }] }
   }
   const excluded = new Set<string>()
-  let rootGrid: LayoutSuggestionChange | undefined
+  const warningById = new Map<string, { text: string; display: LayoutSuggestionText }>()
   for (const frame of nodes) {
     if (excluded.has(frame.id) || frame.locked || !frame.visible || frame.instance || frame.component || frame.componentSet || frame.instanceOrigin) {
       frame.children.forEach(id => excluded.add(id))
-      if (container(frame)) { warnings.push(`${frame.name}: locked, hidden or component subtree left unchanged`); warningDisplay.push({ key: 'subtree-excluded', frameName: frame.name }) }
-      continue
+      if (container(frame)) {
+        warningById.set(frame.id, {
+          text: `${frame.name}: locked, hidden or component subtree left unchanged`,
+          display: { key: 'subtree-excluded', frameName: frame.name },
+        })
+      }
     }
+  }
+  const candidateById = new Map<string, LayoutSuggestionChange>()
+  const materializedBoxById = new Map<string, LayoutBox>()
+  const boxOf: BoxReader = n => materializedBoxById.get(n.id) ?? nodeBox(n)
+  let rootGrid: LayoutSuggestionChange | undefined
+  // Evaluate containers bottom-up so converted child groups contribute their
+  // materialized content bounds when inferring parent containers.
+  for (let i = nodes.length - 1; i >= 0; i--) {
+    const frame = nodes[i]
+    if (excluded.has(frame.id) || frame.locked || !frame.visible || frame.instance || frame.component || frame.componentSet || frame.instanceOrigin) continue
     if (!container(frame) || frame.children.length < 2) continue
     if (frame.kind === 'section') {
-      warnings.push(`${frame.name}: sections do not support Auto Layout`); warningDisplay.push({ key: 'explicit-edit-required', frameName: frame.name }); continue
+      warningById.set(frame.id, { text: `${frame.name}: sections do not support Auto Layout`, display: { key: 'explicit-edit-required', frameName: frame.name } }); continue
     }
     if (hasDirectMaskChild(doc, frame) || hasSketchGroupTint(frame)) {
-      warnings.push(`${frame.name}: masked children or group tint require explicit layout editing`); warningDisplay.push({ key: 'explicit-edit-required', frameName: frame.name }); continue
+      warningById.set(frame.id, { text: `${frame.name}: masked children or group tint require explicit layout editing`, display: { key: 'explicit-edit-required', frameName: frame.name } }); continue
     }
     if (frame.layout && frame.layout.mode !== 'none') continue
-    const children = frame.children.map(id => doc.nodes[id]).filter(n => n.visible && !n.sizing?.absolute)
+    const children = frame.children
+      .map(id => doc.nodes[id])
+      .filter(n => n.visible && !n.sizing?.absolute && n.kind !== 'slice')
     if (children.length < 2) continue
-    if (!fixed(frame) || children.some(n => n.locked || !fixed(n) || !axisAligned(n) || (n.sizing && (n.sizing.alignSelf !== null || n.sizing.columnSpan !== 1 || n.sizing.rowSpan !== 1)))) {
-      warnings.push(`${frame.name}: locked, transformed or responsive children require explicit layout editing`); warningDisplay.push({ key: 'explicit-edit-required', frameName: frame.name }); continue
+    if (!fixed(frame) || children.some(n => n.locked || !fixed(n) || !axisAligned(n) || hasSpecialChildSizing(n))) {
+      warningById.set(frame.id, { text: `${frame.name}: locked, transformed or responsive children require explicit layout editing`, display: { key: 'explicit-edit-required', frameName: frame.name } }); continue
     }
-    const candidate = stack(frame, children, 0) ?? stack(frame, children, 1) ?? grid(frame, children)
-    if (!candidate) { warnings.push(`${frame.name}: irregular spacing, overlap or ambiguous geometry; no automatic rearrangement`); warningDisplay.push({ key: 'ambiguous-geometry', frameName: frame.name }); continue }
+    const candidate = stack(frame, children, 0, boxOf) ?? stack(frame, children, 1, boxOf) ?? grid(frame, children, boxOf)
+    if (!candidate) {
+      warningById.set(frame.id, { text: `${frame.name}: irregular spacing, overlap or ambiguous geometry; no automatic rearrangement`, display: { key: 'ambiguous-geometry', frameName: frame.name } }); continue
+    }
+    if (frame.kind === 'group') {
+      const b = boundsOf(children, boxOf)
+      materializedBoxById.set(frame.id, {
+        x: frame.transform[4] + b.x,
+        y: frame.transform[5] + b.y,
+        width: Math.max(0.01, b.right - b.x),
+        height: Math.max(0.01, b.bottom - b.y),
+      })
+    }
     if (candidate.layout.mode === 'grid' && frame.id === frameId) rootGrid = candidate
-    changes.push(candidate)
+    candidateById.set(frame.id, candidate)
+  }
+  for (const frame of nodes) {
+    const warning = warningById.get(frame.id)
+    if (warning) { warnings.push(warning.text); warningDisplay.push(warning.display) }
+    const candidate = candidateById.get(frame.id)
+    if (candidate) changes.push(candidate)
   }
   const suggestions: LayoutSuggestion[] = changes.length ? [{ id: 'preserve-geometry', label: changes.length > 1 ? 'Nested layouts' : changes[0].layout.mode, confidence: 1, explanation: ['Regular geometry matches to numerical precision; coordinates and sizes are preserved.', 'Existing nested containers are inferred independently; hidden and absolute children retain their slots.', ...changes.map(c => `${doc.nodes[c.frameId].name}: ${c.layout.mode}, gap ${c.layout.gap}, alignment ${c.layout.align}`)], changes }] : []
   if (rootGrid) suggestions.push({ id: 'wrapped-rows', label: 'Wrapped rows', confidence: 0.85, explanation: ['The same regular geometry also fits wrapped horizontal rows.', 'Choose grid for stable columns, or wrap for flow that adapts to available width.'], changes: changes.map(c => c === rootGrid ? { ...c, layout: { ...c.layout, mode: 'horizontal', wrap: true } } : c) })
@@ -140,11 +205,35 @@ export function applyLayoutSuggestion(doc: DesignDocument, frameId: string, fing
   if (preview.fingerprint !== fingerprint) throw new Error('Layout preview is stale; preview again before applying')
   const selected = preview.suggestions.find(s => s.id === suggestionId)
   if (!selected) throw new Error('Unknown or unavailable layout suggestion')
-  for (const change of selected.changes) {
+  // Apply deepest containers first so converted child groups materialize their
+  // real content bounds before any enclosing group materializes its own box.
+  for (let i = selected.changes.length - 1; i >= 0; i--) {
+    const change = selected.changes[i]
     const frame = doc.nodes[change.frameId], flow = new Set(change.order)
     if (frame.kind === 'section') throw new SelectionCommandError('invalid_parent', 'Sections do not support Auto Layout')
     if (hasDirectMaskChild(doc, frame)) throw new SelectionCommandError('unsupported_layout_topology', 'Containers with masked children cannot be flattened into Auto Layout')
     if (hasSketchGroupTint(frame)) throw new SelectionCommandError('unsupported_layout_topology', 'Remove the group tints before converting this group to a frame.')
+    if (frame.kind === 'group') {
+      const flowNodes = change.order.map(id => doc.nodes[id]).filter((n): n is DesignNode => !!n)
+      if (flowNodes.length) {
+        const b = boundsOf(flowNodes, nodeBox)
+        const nextWidth = Math.max(0.01, b.right - b.x)
+        const nextHeight = Math.max(0.01, b.bottom - b.y)
+        const prevWidth = frame.width, prevHeight = frame.height
+        const rebased = frameCropPatches(doc, frame.id, {
+          transform: multiply(frame.transform, translate(b.x, b.y)),
+          width: nextWidth,
+          height: nextHeight,
+        })
+        for (const [nodeId, patch] of Object.entries(rebased)) Object.assign(doc.nodes[nodeId], patch)
+        const changedAxes: ('width' | 'height')[] = []
+        if (nextWidth !== prevWidth) changedAxes.push('width')
+        if (nextHeight !== prevHeight) changedAxes.push('height')
+        if (changedAxes.length) unbindNodeProperties(frame, changedAxes)
+        if (b.x !== 0 || b.y !== 0) rebaseNodeAnimations(doc, frame.children, translate(-b.x, -b.y))
+      }
+      if (frame.blend === 'pass-through') frame.blend = 'normal'
+    }
     frame.kind = 'frame'
     frame.layout = change.layout
     let at = 0

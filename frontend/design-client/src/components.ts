@@ -14,7 +14,7 @@ import { findComponentPage, newComponentPageName } from './component-pages'
 import { interfacePreference } from './interface-preference'
 import { TEXT_PATH_SOURCE_BINDING } from './text-path-link'
 import { tileSketchSection, SKETCH_SECTION_PADDING } from './sketch-sections'
-import { isSlotHost } from './component-slots'
+import { isSlotHost, releaseInstanceSlotContents } from './component-slots'
 import { hoistVariantSetLayoutSizing } from './layout-sizing'
 import { transformRepeatPivot } from './commands/structure-plan'
 import { peekChangedNodes, equalValue } from './document-patch'
@@ -608,7 +608,14 @@ export function captureOverrides(before: DesignDocument, d: DesignDocument, scop
       const remainingSet = new Set(remaining)
       const ordered = host?.children.filter(id => remainingSet.has(id))
       if (ordered?.length === remaining.length) remaining = ordered
-      if (!same(remaining, roots)) editInstance(d, n.id, i => { i.slotContents![slot] = remaining })
+      if (!same(remaining, roots)) editInstance(d, n.id, i => {
+        if (remaining.length) {
+          if (i.slotContents) i.slotContents[slot] = remaining
+        } else if (i.slotContents) {
+          delete i.slotContents[slot]
+          if (!Object.keys(i.slotContents).length) delete i.slotContents
+        }
+      })
     }
   }
   const modeRenames = variableModeRenames(before, d)
@@ -1545,42 +1552,9 @@ export function swapInstance(d: DesignDocument, id: string, target: string, sket
  * replacement policy, while the instance falls back to the component's
  * declared slot children. */
 function releaseInstanceSlots(d: DesignDocument, ownerId: string) {
-  const owner = d.nodes[ownerId], slots = owner?.instance?.slotContents
+  const slots = d.nodes[ownerId]?.instance?.slotContents
   if (!slots || !Object.keys(slots).length) return
-  const parents = allParents(d)
-  let pageId = ownerId
-  const seen = new Set<string>()
-  while (parents.get(pageId)) {
-    const next = parents.get(pageId)!
-    if (seen.has(next)) throw new Error('Cyclic slot ancestry')
-    seen.add(next)
-    pageId = next
-  }
-  const page = d.pages.find(p => p.id === pageId)
-  if (!page) throw new Error('实例没有可恢复的页面')
-  const worlds = new Map<string, DesignNode['transform']>()
-  for (const rootId of new Set(Object.values(slots).flat()))
-    if (d.nodes[rootId]) worlds.set(rootId, worldMatrix(d, rootId, parents))
-  const componentSlots = d.nodes[owner.instance!.componentId]?.component?.slots || {}
-  for (const [slot, roots] of Object.entries(slots)) {
-    const targetKey = componentSlots[slot]?.targetKey
-    const host = Object.values(d.nodes).find(node =>
-      node.instanceOrigin?.owner === ownerId && node.instanceOrigin.key === targetKey)
-    for (const rootId of roots) {
-      const root = d.nodes[rootId]
-      if (!root) continue
-      const parent = parents.get(rootId)
-      const list = parent ? d.nodes[parent]?.children : d.pages.find(p => p.id === parent)?.children
-      if (list) {
-        const at = list.indexOf(rootId)
-        if (at >= 0) list.splice(at, 1)
-      }
-      if (host) host.children = host.children.filter(id => id !== rootId)
-      if (!page.children.includes(rootId)) page.children.push(rootId)
-      const world = worlds.get(rootId)
-      if (world) root.transform = world
-    }
-  }
+  releaseInstanceSlotContents(d, ownerId)
   editInstance(d, ownerId, i => { delete i.slotContents })
 }
 

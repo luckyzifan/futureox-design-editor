@@ -4,7 +4,7 @@ import { apply, clampConnectorPoint, worldMatrix, type ParentMap } from './geome
 import { uid, type DesignDocument } from './model'
 import { clearTextPathSource, linkedTextPathSourceId } from './text-path-link'
 import type { AnimationClip } from './animation'
-import type { Interaction, PrototypeAction } from './prototype'
+import { normalizedOverrideInteractions, type Interaction, type PrototypeAction } from './prototype'
 
 function nodePages(doc: DesignDocument): Map<string, string> {
   const map = new Map<string, string>()
@@ -41,13 +41,87 @@ function remapPagePrototypeClips(
   nextPages: ReadonlyMap<string, string>,
   clipRemap: ReadonlyMap<string, string>,
 ) {
-  const interactions = doc.prototype?.interactions
-  if (!interactions || !clipRemap.size) return
-  for (const [nodeId, events] of Object.entries(interactions)) {
-    if (nextPages.get(nodeId) !== targetPage) continue
-    for (const event of events as Interaction[]) {
+  if (!clipRemap.size) return
+  const remapEvents = (events: Interaction[]) => {
+    for (const event of events) {
       remapClipActions(event.actions, clipRemap)
-      if (event.endActions) remapClipActions(event.endActions, clipRemap)
+      if (Array.isArray(event.endActions)) remapClipActions(event.endActions, clipRemap)
+    }
+  }
+  const interactions = doc.prototype?.interactions
+  if (interactions) {
+    for (const [nodeId, events] of Object.entries(interactions)) {
+      if (nextPages.get(nodeId) !== targetPage) continue
+      remapEvents(events as Interaction[])
+    }
+  }
+  for (const [nodeId, node] of Object.entries(doc.nodes)) {
+    if (nextPages.get(nodeId) !== targetPage || !node.instance?.overrides) continue
+    for (const fields of Object.values(node.instance.overrides)) {
+      const events = normalizedOverrideInteractions(fields as Record<string, unknown>)
+      if (events?.length) remapEvents(events)
+    }
+  }
+}
+
+function clearCrossPagePatternPaint(
+  paint: unknown,
+  ownerPage: string | undefined,
+  nextPages: ReadonlyMap<string, string>,
+) {
+  if (!paint || typeof paint !== 'object') return
+  const p = paint as { kind?: unknown; sourceNodeId?: unknown }
+  if (p.kind !== 'pattern' || typeof p.sourceNodeId !== 'string') return
+  const sourcePage = nextPages.get(p.sourceNodeId)
+  if (!ownerPage || !sourcePage || ownerPage !== sourcePage) {
+    delete p.sourceNodeId
+  }
+}
+
+function clearCrossPagePatternPaints(
+  value: unknown,
+  ownerPage: string | undefined,
+  nextPages: ReadonlyMap<string, string>,
+) {
+  if (!Array.isArray(value)) return
+  for (const paint of value) clearCrossPagePatternPaint(paint, ownerPage, nextPages)
+}
+
+function clearCrossPagePatternStrokes(
+  value: unknown,
+  ownerPage: string | undefined,
+  nextPages: ReadonlyMap<string, string>,
+) {
+  if (!Array.isArray(value)) return
+  for (const stroke of value) {
+    if (stroke && typeof stroke === 'object') {
+      clearCrossPagePatternPaint((stroke as { paint?: unknown }).paint, ownerPage, nextPages)
+    }
+  }
+}
+
+function clearCrossPageAnimationPatternSources(
+  doc: DesignDocument,
+  nextPages: ReadonlyMap<string, string>,
+) {
+  for (const clip of doc.animations ?? []) {
+    for (const track of clip.tracks) {
+      const ownerPage = nextPages.get(track.nodeId) ?? clip.pageId
+      for (const list of [track.keyframes, track.authoredKeyframes]) {
+        if (!Array.isArray(list)) continue
+        for (const kf of list) {
+          clearCrossPagePatternPaints(kf.value.fills, ownerPage, nextPages)
+          clearCrossPagePatternStrokes(kf.value.strokes, ownerPage, nextPages)
+        }
+      }
+      if (track.properties) {
+        for (const entry of track.properties.fills ?? []) {
+          clearCrossPagePatternPaints(entry.value, ownerPage, nextPages)
+        }
+        for (const entry of track.properties.strokes ?? []) {
+          clearCrossPagePatternStrokes(entry.value, ownerPage, nextPages)
+        }
+      }
     }
   }
 }
@@ -177,17 +251,32 @@ export function migrateCrossPageReparent(
   }
 
   for (const node of Object.values(next.nodes)) {
+    const ownerPage = nextPages.get(node.id)
+    if (!node.instanceOrigin) {
+      clearCrossPagePatternPaints(node.fills, ownerPage, nextPages)
+      clearCrossPagePatternStrokes(node.strokes, ownerPage, nextPages)
+    }
+    if (node.instance?.overrides) {
+      for (const fields of Object.values(node.instance.overrides)) {
+        if (!fields || typeof fields !== 'object') continue
+        const f = fields as { fills?: unknown; strokes?: unknown }
+        clearCrossPagePatternPaints(f.fills, ownerPage, nextPages)
+        clearCrossPagePatternStrokes(f.strokes, ownerPage, nextPages)
+      }
+    }
     const sourceId = linkedTextPathSourceId(node)
     if (!sourceId) continue
-    const textPage = nextPages.get(node.id)
     const sourcePage = nextPages.get(sourceId)
-    if (!textPage || !sourcePage || textPage !== sourcePage) {
+    if (!ownerPage || !sourcePage || ownerPage !== sourcePage) {
       clearTextPathSource(node)
     }
   }
 
   const targetPage = nextPages.get(parent) ?? (next.pages.some(p => p.id === parent) ? parent : undefined)
-  if (!targetPage) return
+  if (!targetPage) {
+    clearCrossPageAnimationPatternSources(next, nextPages)
+    return
+  }
 
   if (next.reviews?.length) {
     const moved = new Set<string>()
@@ -203,4 +292,5 @@ export function migrateCrossPageReparent(
   }
 
   migrateCrossPageAnimations(next, targetPage, nextPages)
+  clearCrossPageAnimationPatternSources(next, nextPages)
 }
