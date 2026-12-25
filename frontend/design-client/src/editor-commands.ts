@@ -2854,7 +2854,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         await editor.flattenSelection(interfacePreference.getSnapshot().uiMode === 'figma' ? 'front' : 'back')
         break
       case 'flatten-to-bitmap':
-        if (interfacePreference.getSnapshot().uiMode === 'sketch') await flattenSelectionToBitmap(editor)
+        await flattenSelectionToBitmap(editor)
         break
       case 'fit-pixel-bounds':
         if (interfacePreference.getSnapshot().uiMode === 'sketch') fitSelectionToPixelBounds(editor)
