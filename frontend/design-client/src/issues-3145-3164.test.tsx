@@ -469,13 +469,15 @@ describe('Issues #3145–#3164 end-to-end regressions', () => {
       )
     })
     const page0Check = mount.querySelector<HTMLInputElement>('[data-testid="tiff-page-option-0"] input')!
-    const modeSelect = mount.querySelector<HTMLSelectElement>('select[aria-label="Import TIFF pages as"]')!
+    const modeSelect = mount.querySelector<HTMLButtonElement>('button[aria-label="Import TIFF pages as"]')!
+    expect(modeSelect).not.toBeNull()
     const confirmBtn = mount.querySelector<HTMLButtonElement>('[data-testid="tiff-page-picker-confirm"]')!
     await act(async () => { page0Check.click() })
-    await act(async () => {
-      modeSelect.value = 'frames'
-      modeSelect.dispatchEvent(new Event('change', { bubbles: true }))
-    })
+    await act(async () => { modeSelect.click() })
+    const frameOption = document.querySelector<HTMLButtonElement>('[role="listbox"][aria-label="Import TIFF pages as"] [role="option"][data-value="frames"]')!
+    expect(frameOption).not.toBeNull()
+    await act(async () => { frameOption.click() })
+    expect(modeSelect.textContent).toContain('Frames (Artboards)')
     await act(async () => { confirmBtn.click(); await new Promise(r => setTimeout(r, 30)) })
     expect(onClose).toHaveBeenCalledTimes(1)
     const pageChildren = editor.state.doc.pages[0].children
@@ -506,8 +508,13 @@ describe('Issues #3145–#3164 end-to-end regressions', () => {
         await act(async () => root.render(<TiffPagePickerDialog editor={editor}
           request={{fileName: 'history.tiff', data, pages, anchor: { x: 100, y: 100 }}}
           locale="en" onClose={onClose} />))
-        const mode = mount.querySelector<HTMLSelectElement>('select')!
-        await act(async () => { mode.value = importAs; mode.dispatchEvent(new Event('change', {bubbles:true})) })
+        const mode = mount.querySelector<HTMLButtonElement>('button[aria-label="Import TIFF pages as"]')!
+        expect(mode).not.toBeNull()
+        await act(async () => { mode.click() })
+        const option = document.querySelector<HTMLButtonElement>(`[role="listbox"][aria-label="Import TIFF pages as"] [role="option"][data-value="${importAs}"]`)!
+        expect(option).not.toBeNull()
+        await act(async () => { option.click() })
+        expect(mode.textContent).toContain(importAs === 'frames' ? 'Frames (Artboards)' : 'Image layers')
         const confirm = mount.querySelector<HTMLButtonElement>('[data-testid="tiff-page-picker-confirm"]')!
         await act(async () => { confirm.click(); await new Promise(r => setTimeout(r, 30)) })
         const ids = [...editor.state.selection]
