@@ -3119,7 +3119,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           if (mode === 'figma') recordShortcutUse(shortcut)
           if (shortcut.command === 'open-command-search') requestCommandSearch(e.target)
           else if (shortcut.command === 'open-quick-insert') requestCommandSearch(e.target, 'components')
-          else requestLayerFind(e.target, shortcut.command === 'open-layer-find-replace' ? 'replace' : 'find')
+          else requestLayerFind(e.target, shortcut.command === 'open-layer-find-replace' && !editor.readOnly && !(mode === 'figma' && figmaDevMode()) ? 'replace' : 'find')
         }
         return
       }

@@ -7,6 +7,7 @@ import { canReverseSelectionPath } from './sketch-path-commands'
 import type { Editor } from './engine'
 import type { InterfaceLocale } from './interface-preference'
 import { requestLayerFind } from './layer-find-session'
+import { useFigmaDevMode } from './figma-dev-mode'
 import { fileMenuText } from './file-menu-messages'
 import { commitPendingEdits } from './pending-edits'
 import { formatShortcutCombo, shortcutLabels, type ShortcutContext } from './shortcut-profiles'
@@ -124,6 +125,8 @@ export function FigmaMainMenuSections({
   const copy = PREFS_COPY[locale]
   const state = useSyncExternalStore(editor.subscribe, editor.snapshot)
   const prefs = useInterfacePreferences()
+  const figmaDev = useFigmaDevMode()
+  const readOnly = editor.readOnly || (prefs.uiMode === 'figma' && figmaDev)
   const doc = state.doc
   const selection = state.selection
   const nodes = selection.map(id => doc.nodes[id]).filter(Boolean)
@@ -133,7 +136,7 @@ export function FigmaMainMenuSections({
   const menu = new Map(canvasMenuItems(editor, shortcutContext).map(item => [item.command, item]))
   const autoLayoutActive = menu.has('remove-auto-layout')
   const disableFor = (command: MenuActionCommand): boolean => {
-    if (command === 'find-and-replace') return blocked
+    if (command === 'find-and-replace') return blocked || readOnly
     if (command === 'check-designs') return blocked || !page?.children.length
     if (command === 'toggle-multi-edit-variants') {
       const status = multiEditVariantsStatus(editor)
@@ -207,7 +210,7 @@ export function FigmaMainMenuSections({
                 onClick={() => {
                   if (disabled) return
                   close()
-                  if (item.command === 'find-and-replace') requestLayerFind(null, 'replace')
+                  if (item.command === 'find-and-replace') requestLayerFind(null, readOnly ? 'find' : 'replace')
                   else void dispatchEditorCommand(editor, item.command)
                 }}>
                 <span>{item.label[locale]}</span>

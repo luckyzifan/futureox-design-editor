@@ -928,6 +928,8 @@ const phrases: Record<string, string> = {
   "重命名文档": "Rename document",
   "重命名页面": "Rename page",
   "重置实例覆盖": "Reset instance overrides",
+  "将更改推送到主组件": "Push changes to main component",
+  "推送覆盖至主组件": "Push changes to main component",
   "追加导入文件": "Append imported file",
   "Figma 软件光栅渲染": "Figma software raster rendering",
   "图案填充": "pattern fills",

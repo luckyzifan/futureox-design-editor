@@ -153,6 +153,21 @@ export function setWholeTextFontSize(node: DesignNode, size: number) {
 export function clearWholeTextRunColor(node: DesignNode) {
   if (node.kind !== 'text') return
   for (const run of node.textRuns || []) delete run.color
+  if (node.bindings) {
+    let changed = false
+    const next: Record<string, string> = {}
+    for (const [path, varId] of Object.entries(node.bindings)) {
+      if (/^textRuns\.\d+\.color$/.test(path)) {
+        changed = true
+        continue
+      }
+      next[path] = varId
+    }
+    if (changed) {
+      if (Object.keys(next).length) node.bindings = next
+      else delete node.bindings
+    }
+  }
 }
 
 /** Apply a typography edit to a live rich-text subrange while preserving every
@@ -192,12 +207,21 @@ export function applyTextStyleToRange(
   const fonts = styleTextRange(node, from, to, runPatch, source)
   const paragraphKeys = ['align', 'paragraphSpacing', 'paragraphIndent', 'lineHeight', 'lineHeightPixels', 'lineHeightAuto', 'list', 'listLevel'] as const
   const touchesParagraph = paragraphKeys.some(key => Object.hasOwn(patch, key))
-  for (const run of node.textRuns || []) {
+  const clearingColor = Object.hasOwn(patch, 'color') && patch.color === undefined
+  const runsAfter = node.textRuns || []
+  for (let runIndex = 0; runIndex < runsAfter.length; runIndex++) {
+    const run = runsAfter[runIndex]
     if (run.start < from || run.end > to) continue
     for (const key of directKeys) {
       if (Object.hasOwn(patch, key) && (patch as Record<string, unknown>)[key] === undefined) {
         delete (run as Record<string, unknown>)[key]
       }
+    }
+    if (clearingColor && node.bindings && Object.hasOwn(node.bindings, `textRuns.${runIndex}.color`)) {
+      const nextBindings = { ...node.bindings }
+      delete nextBindings[`textRuns.${runIndex}.color`]
+      if (Object.keys(nextBindings).length) node.bindings = nextBindings
+      else delete node.bindings
     }
     if (patch.fontId !== undefined && !Object.hasOwn(patch, 'variations')) delete run.variations
     if (!touchesParagraph) continue
@@ -292,7 +316,7 @@ export function applyTextRunColorToRange(node: DesignNode, start: number, end: n
   const from = Math.max(0, Math.min(node.text.length, start))
   const to = Math.max(0, Math.min(node.text.length, end))
   if (from >= to) return
-  styleTextRange(node, from, to, color === undefined ? {} : { color })
+  styleTextRange(node, from, to, color === undefined ? { color: undefined } : { color })
   if (color === undefined) {
     for (const run of node.textRuns || []) {
       if (run.start >= from && run.end <= to) delete run.color
@@ -408,6 +432,231 @@ export function adjacentGraphemeBoundary(text: string, index: number, direction:
   }
   return index === text.length && text.length ? (direction < 0 ? previous : text.length) : 0
 }
+const MAX_TEXT_RUN_BINDING_INDEX = 64
+const TEXT_RUN_BINDING_RE = /^textRuns\.(\d+)\.(.+)$/
+
+function isBindingRecord(value: unknown): value is Record<string, string> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function textRunBindingMap(bindings: Record<string, string> | undefined): Map<number, Map<string, string>> | undefined {
+  if (!bindings) return undefined
+  let byRun: Map<number, Map<string, string>> | undefined
+  for (const [path, varId] of Object.entries(bindings)) {
+    const match = TEXT_RUN_BINDING_RE.exec(path)
+    if (!match) continue
+    const index = Number(match[1])
+    if (!Number.isInteger(index) || index < 0) continue
+    if (!byRun) byRun = new Map()
+    let props = byRun.get(index)
+    if (!props) {
+      props = new Map()
+      byRun.set(index, props)
+    }
+    props.set(match[2], varId)
+  }
+  return byRun
+}
+
+function sameRunBindings(
+  byRun: ReadonlyMap<number, ReadonlyMap<string, string>> | undefined,
+  originA: number,
+  originB: number,
+): boolean {
+  if (!byRun || originA === originB) return true
+  const a = byRun.get(originA)
+  const b = byRun.get(originB)
+  if (!a && !b) return true
+  if (!a || !b || a.size !== b.size) return false
+  for (const [prop, varId] of a) {
+    if (b.get(prop) !== varId) return false
+  }
+  return true
+}
+
+function remapTextRunBindingsRecord(
+  bindings: Record<string, string> | undefined,
+  origins: readonly number[],
+  clearedPropsByRun?: readonly (ReadonlySet<string> | undefined)[],
+): Record<string, string> | undefined {
+  if (!bindings) return undefined
+  let hasRunBinding = false
+  const next: Record<string, string> = {}
+  const byRun = new Map<number, Map<string, string>>()
+  for (const [path, varId] of Object.entries(bindings)) {
+    const match = TEXT_RUN_BINDING_RE.exec(path)
+    if (!match) {
+      if (path.startsWith('textRuns.')) hasRunBinding = true
+      else next[path] = varId
+      continue
+    }
+    hasRunBinding = true
+    const index = Number(match[1])
+    if (!Number.isInteger(index) || index < 0) continue
+    let props = byRun.get(index)
+    if (!props) {
+      props = new Map()
+      byRun.set(index, props)
+    }
+    props.set(match[2], varId)
+  }
+  if (!hasRunBinding) return Object.keys(next).length ? bindings : undefined
+  const limit = Math.min(origins.length, MAX_TEXT_RUN_BINDING_INDEX)
+  for (let newIndex = 0; newIndex < limit; newIndex++) {
+    const oldIndex = origins[newIndex]
+    if (oldIndex < 0) continue
+    const props = byRun.get(oldIndex)
+    if (!props) continue
+    const cleared = clearedPropsByRun?.[newIndex]
+    for (const [prop, varId] of props) {
+      if (cleared?.has(prop)) continue
+      next[`textRuns.${newIndex}.${prop}`] = varId
+    }
+  }
+  return Object.keys(next).length ? next : undefined
+}
+
+/** Remap `node.bindings` entries of the form `textRuns.<index>.<prop>` to match
+ * the rebuilt `node.textRuns` array, pruning any removed or out-of-range runs. */
+export function remapTextRunBindings(
+  node: DesignNode,
+  origins: readonly number[],
+  clearedPropsByRun?: readonly (ReadonlySet<string> | undefined)[],
+) {
+  if (!node.bindings) return
+  const next = remapTextRunBindingsRecord(node.bindings, origins, clearedPropsByRun)
+  if (next === node.bindings) return
+  if (next) node.bindings = next
+  else delete node.bindings
+}
+
+/** Drop text runs with no remaining attributes (nor bindings) while remapping
+ * `textRuns.<index>.*` bindings for surviving runs. */
+export function compactEmptyTextRuns(node: DesignNode) {
+  if (!node.textRuns) return
+  const byRun = textRunBindingMap(node.bindings)
+  const kept: TextRun[] = []
+  const origins: number[] = []
+  for (let i = 0; i < node.textRuns.length; i++) {
+    const run = node.textRuns[i]
+    const hasAttrs = Object.keys(run).some(
+      key => key !== 'start' && key !== 'end' && run[key as keyof typeof run] !== undefined,
+    )
+    if (hasAttrs || byRun?.has(i)) {
+      kept.push(run)
+      origins.push(i)
+    }
+  }
+  if (kept.length) node.textRuns = kept
+  else delete node.textRuns
+  remapTextRunBindings(node, origins)
+}
+
+function sameBindingsRecord(a: Record<string, string> | undefined, b: Record<string, string> | undefined): boolean {
+  const keysA = a ? Object.keys(a) : []
+  const keysB = b ? Object.keys(b) : []
+  if (keysA.length !== keysB.length) return false
+  for (const key of keysA) {
+    if (!b || !Object.hasOwn(b, key) || a?.[key] !== b[key]) return false
+  }
+  return true
+}
+
+function snapGraphemeBoundaryFloor(sortedBounds: readonly number[], position: number, maxLength: number): number {
+  const clamped = Math.max(0, Math.min(maxLength, Math.floor(position)))
+  let lo = 0
+  let hi = sortedBounds.length - 1
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1
+    if (sortedBounds[mid] <= clamped) lo = mid
+    else hi = mid - 1
+  }
+  return sortedBounds[lo] ?? 0
+}
+
+/** Reconcile pushed `text`, `textRuns`, and `textRuns.<N>.*` bindings against a
+ * main-component target node before `applyNodePatch`. */
+export function reconcilePushedTextPatch(
+  targetNode: DesignNode,
+  patch: Record<string, unknown>,
+  nestedBindingsSource?: Record<string, string>,
+) {
+  const hasText = typeof patch.text === 'string'
+  const hasTextRuns = Object.hasOwn(patch, 'textRuns')
+  const hasBindings = Object.hasOwn(patch, 'bindings')
+  if (!hasText && !hasTextRuns) {
+    if (hasBindings) {
+      const base = isBindingRecord(patch.bindings) ? patch.bindings : undefined
+      const runCount = targetNode.textRuns?.length ?? 0
+      const identityOrigins = Array.from({ length: runCount }, (_, i) => i)
+      patch.bindings = remapTextRunBindingsRecord(base, identityOrigins)
+    }
+    return
+  }
+  if (hasTextRuns) {
+    const nextText = hasText ? (patch.text as string) : targetNode.text
+    const rawRuns = Array.isArray(patch.textRuns) ? (patch.textRuns as TextRun[]) : []
+    const validBounds = graphemeBoundaries(nextText)
+    const kept: { run: TextRun; origin: number }[] = []
+    let prevEnd = 0
+    for (let i = 0; i < rawRuns.length; i++) {
+      const run = rawRuns[i]
+      if (!run || !Number.isFinite(run.start) || !Number.isFinite(run.end)) continue
+      const s = Math.max(prevEnd, snapGraphemeBoundaryFloor(validBounds, run.start, nextText.length))
+      const e = snapGraphemeBoundaryFloor(validBounds, run.end, nextText.length)
+      if (s < e) {
+        kept.push({ run: { ...run, start: s, end: e }, origin: i })
+        prevEnd = e
+      }
+    }
+    patch.textRuns = kept.length ? kept.map(item => item.run) : undefined
+    const origins = kept.map(item => item.origin)
+    if (hasBindings) {
+      const base = isBindingRecord(patch.bindings) ? patch.bindings : undefined
+      patch.bindings = remapTextRunBindingsRecord(base, origins)
+    } else if (nestedBindingsSource !== undefined) {
+      const combined: Record<string, string> = {}
+      if (targetNode.bindings) {
+        for (const [path, varId] of Object.entries(targetNode.bindings)) {
+          if (!path.startsWith('textRuns.')) combined[path] = varId
+        }
+      }
+      for (const [path, varId] of Object.entries(nestedBindingsSource)) {
+        if (path.startsWith('textRuns.')) combined[path] = varId
+      }
+      const remapped = remapTextRunBindingsRecord(Object.keys(combined).length ? combined : undefined, origins)
+      if (!sameBindingsRecord(targetNode.bindings, remapped)) {
+        patch.bindings = remapped
+      }
+    } else if (targetNode.bindings) {
+      const remapped = remapTextRunBindingsRecord(targetNode.bindings, origins)
+      if (!sameBindingsRecord(targetNode.bindings, remapped)) {
+        patch.bindings = remapped
+      }
+    }
+    return
+  }
+  const baseBindings = hasBindings
+    ? (isBindingRecord(patch.bindings) ? { ...patch.bindings } : undefined)
+    : (targetNode.bindings ? { ...targetNode.bindings } : undefined)
+  if (!targetNode.textRuns?.length && !textRunBindingMap(baseBindings)) {
+    if (hasBindings && (!baseBindings || !Object.keys(baseBindings).length)) {
+      patch.bindings = undefined
+    }
+    return
+  }
+  const probe: DesignNode = {
+    ...targetNode,
+    textRuns: targetNode.textRuns ? targetNode.textRuns.map(run => ({ ...run })) : undefined,
+    bindings: baseBindings,
+  }
+  replaceText(probe, patch.text as string)
+  patch.textRuns = probe.textRuns?.length ? probe.textRuns : undefined
+  if (hasBindings || !sameBindingsRecord(targetNode.bindings, probe.bindings)) {
+    patch.bindings = probe.bindings
+  }
+}
+
 export function styleTextRange(
   node: DesignNode, start: number, end: number, patch: Partial<Omit<TextRun, 'start' | 'end'>>,
   source?: FontSourceRecord,
@@ -416,8 +665,12 @@ export function styleTextRange(
   if (start >= end || !valid.has(start) || !valid.has(end)) throw new Error('请选择完整字素范围')
   const cuts = new Set([start, end, ...(node.textRuns || []).flatMap(run => [run.start, run.end])])
   const points = [...cuts].sort((a, b) => a - b), runs: TextRun[] = []
-  const origins: number[] = []
+  const fontOrigins: number[] = []
+  const bindingOrigins: number[] = []
+  const clearedPropsByRun: (ReadonlySet<string> | undefined)[] = []
   const setsFont = Object.hasOwn(patch, 'fontId')
+  const patchedProps = Object.keys(patch)
+  const clearedOnEdit = patchedProps.length ? new Set(patchedProps) : undefined
   for (let i = 0; i + 1 < points.length; i++) {
     const a = points[i], b = points[i + 1]
     const origin = node.textRuns?.findIndex(run => run.start <= a && b <= run.end) ?? -1
@@ -427,10 +680,13 @@ export function styleTextRange(
     const next = { ...old, ...(edited ? patch : {}), start: a, end: b }
     if (edited && setsFont && !Object.hasOwn(patch, 'variations')) delete next.variations
     runs.push(next)
-    if (source?.runs) origins.push(edited && setsFont ? -1 : origin)
+    bindingOrigins.push(origin)
+    clearedPropsByRun.push(edited ? clearedOnEdit : undefined)
+    if (source?.runs) fontOrigins.push(edited && setsFont ? -1 : origin)
   }
   node.textRuns = runs
-  return remapSourceFontRuns(source, origins)
+  remapTextRunBindings(node, bindingOrigins, clearedPropsByRun)
+  return remapSourceFontRuns(source, fontOrigins)
 }
 /** Explicit half-open UTF-16 edit; never infer its position from repeated text.
  * Inserted text inherits the run containing start (right-biased); at EOF only,
@@ -542,6 +798,7 @@ export function replaceTextSpans(
   }
   emitRange(originalCursor, old.length, shift)
   const preserveOrigin = !!source?.runs
+  const runBindings = textRunBindingMap(node.bindings)
   const merged: { run: TextRun; origin: number }[] = []
   for (const piece of pieces) {
     const prev = merged[merged.length - 1]
@@ -549,6 +806,7 @@ export function replaceTextSpans(
       prev &&
       prev.run.end === piece.run.start &&
       (!preserveOrigin || prev.origin === piece.origin) &&
+      sameRunBindings(runBindings, prev.origin, piece.origin) &&
       sameRunStyle(prev.run, piece.run)
     ) {
       prev.run.end = piece.run.end
@@ -560,6 +818,7 @@ export function replaceTextSpans(
     throw new Error('文字样式区间必须位于完整字素边界且不超过 4096 段')
   node.text = text
   if (node.textRuns) node.textRuns = merged.map(({ run }) => run)
+  remapTextRunBindings(node, merged.map(({ origin }) => origin))
   if (source?.runs) return remapSourceFontRuns(source, merged.map(({ origin }) => origin))
 }
 
@@ -593,6 +852,7 @@ function applyTextRange(node: DesignNode, start: number, end: number, inserted: 
   // Publish only after all local checks; callers may also use this on a draft.
   node.text = text
   if (node.textRuns) node.textRuns = pieces.map(({ run }) => run)
+  remapTextRunBindings(node, pieces.map(({ origin }) => origin))
   if (source?.runs) return remapSourceFontRuns(source, pieces.map(({ origin }) => origin))
 }
 
@@ -623,6 +883,7 @@ function replaceRunRanges(node: DesignNode, start: number, end: number, nextEnd:
   const run = node.textRuns?.[inherited]
   if (run && nextEnd > start) pieces.push({ run: { ...run, start, end: nextEnd }, origin: inherited })
   pieces.sort((a, b) => a.run.start - b.run.start)
+  const runBindings = textRunBindingMap(node.bindings)
   const merged: { run: TextRun; origin: number }[] = []
   for (const piece of pieces) {
     const prev = merged[merged.length - 1]
@@ -630,6 +891,7 @@ function replaceRunRanges(node: DesignNode, start: number, end: number, nextEnd:
       prev &&
       prev.run.end === piece.run.start &&
       (!preserveOrigin || prev.origin === piece.origin) &&
+      sameRunBindings(runBindings, prev.origin, piece.origin) &&
       sameRunStyle(prev.run, piece.run)
     ) {
       prev.run.end = piece.run.end
@@ -660,9 +922,10 @@ export function replaceText(node: DesignNode, text: string, source?: FontSourceR
   const inherited = node.textRuns?.findIndex(run => start === old.length
     ? run.end === start
     : run.start <= start && start < run.end) ?? -1
-  const pieces = replaceRunRanges(node, start, end, nextEnd, inherited)
+  const pieces = replaceRunRanges(node, start, end, nextEnd, inherited, !!source?.runs)
     .filter(({ run }) => run.start < run.end)
   node.text = text
   if (node.textRuns) node.textRuns = pieces.map(({ run }) => run)
+  remapTextRunBindings(node, pieces.map(({ origin }) => origin))
   if (source?.runs) return remapSourceFontRuns(source, pieces.map(({ origin }) => origin))
 }

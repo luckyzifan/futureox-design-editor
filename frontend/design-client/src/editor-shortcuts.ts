@@ -256,7 +256,7 @@ export async function dispatchEditorShortcut(editor: Editor, event: ShortcutKey 
       if (action === 'open-command-search') requestCommandSearch(event.target)
       else if (action === 'open-quick-insert' || action === 'open-sketch-components') requestCommandSearch(event.target, 'components')
       else if (action === 'open-layer-find') requestLayerFind(event.target)
-      else if (action === 'open-layer-find-replace') requestLayerFind(event.target, 'replace')
+      else if (action === 'open-layer-find-replace') requestLayerFind(event.target, editor.readOnly || (interfacePreference.getSnapshot().uiMode === 'figma' && figmaDevMode()) ? 'find' : 'replace')
       else requestShortcutReference(event.target)
     }
     return true

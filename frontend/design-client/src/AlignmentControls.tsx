@@ -5,6 +5,7 @@ import type { Editor } from './engine'
 import { alignmentAvailability, alignSelection, canTidySelection, previewAlignment, previewTidy, tidySelection } from './alignment-availability'
 import { useInterfacePreferences } from './interface-preference'
 import { dispatchEditorCommand } from './editor-commands'
+import { isMultiFrameSelection } from './multi-edit'
 import { decomposeLayerMatrix, preferredNodeFlipAxis } from './rotation-field'
 
 export function FlipControls({ editor }: { editor: Editor }) {
@@ -28,7 +29,8 @@ export function FlipControls({ editor }: { editor: Editor }) {
     }
   }, [uiMode])
   const ids = editor.topSelection()
-  const disabled = editor.state.busy || editor.interactionActive || !ids.length || editor.selectionSplitsLocked() ||
+  const multiFrame = isMultiFrameSelection(editor.state.doc, editor.topSelection(true))
+  const disabled = editor.state.busy || editor.interactionActive || !ids.length || (!multiFrame && editor.selectionSplitsLocked()) ||
     editor.state.selection.some(id => editor.state.doc.nodes[id]?.kind === 'section')
   // The flip buttons are toggles: reflect each layer's own local mirror state
   // (not inherited parent mirrors) so children inside a flipped group stay accurate.

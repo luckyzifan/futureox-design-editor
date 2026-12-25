@@ -9,6 +9,9 @@ import {
 } from './layer-find'
 import { closeLayerFind, layerFindMode } from './layer-find-session'
 import { clearLayerFindHighlight, setLayerFindHighlight } from './layer-find-highlight'
+import { useFigmaDevMode } from './figma-dev-mode'
+import { canvasStatusLabel } from './canvas-status-label'
+import { translateProfessional } from './professional-dialog-messages'
 
 const typeTextKey = {
   text: 'findTypeText', frame: 'findTypeFrame', group: 'findTypeGroup', component: 'findTypeComponent',
@@ -20,8 +23,10 @@ type FindRow = { kind: 'heading'; key: string; label: string } | { kind: 'hit'; 
 /** Figma-layout Find. Replaces the layer tree while open; it does not edit the document. */
 export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor; generation: number; refocus: number }) {
   const text = useInterfaceText()
-  const { locale } = useInterfacePreferences()
+  const { locale, uiMode } = useInterfacePreferences()
   const en = locale === 'en'
+  const figmaDev = useFigmaDevMode() && uiMode === 'figma'
+  const readOnly = editor.readOnly || figmaDev
   const s = useEditorPanelSlice(editor, panel => ({
     doc: panel.doc,
     page: panel.page,
@@ -32,7 +37,8 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
   const list = useRef<HTMLDivElement>(null)
   const [query, setQuery] = useState('')
   const deferredQuery = useDeferredValue(query)
-  const [mode, setMode] = useState<'find' | 'replace'>(() => layerFindMode())
+  const [mode, setMode] = useState<'find' | 'replace'>(() => readOnly ? 'find' : layerFindMode())
+  const activeMode: 'find' | 'replace' = readOnly ? 'find' : mode
   const [replacement, setReplacement] = useState('')
   const replaceInput = useRef<HTMLInputElement>(null)
   const pendingReplaceFocus = useRef(false)
@@ -59,8 +65,8 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
   const results = useMemo(() => layerFindResultsFromIndex(findIndex, {
     query: deferredQuery, scope, pageId: s.page, matchCase, wholeWords, useRegex,
     types,
-    textOnly: mode === 'replace',
-  }), [findIndex, s.page, deferredQuery, scope, matchCase, wholeWords, useRegex, types, mode])
+    textOnly: activeMode === 'replace',
+  }), [findIndex, s.page, deferredQuery, scope, matchCase, wholeWords, useRegex, types, activeMode])
   const rows = useMemo(() => {
     const built: FindRow[] = []
     let lastPage = ''
@@ -79,7 +85,7 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
   const selected = s.selection.length === 1 ? { id: s.selection[0], pageId: s.page } : null
   const selectedIndex = selected ? results.findIndex(result => result.id === selected.id && result.pageId === selected.pageId) : -1
   useLayoutEffect(() => {
-    const requested = layerFindMode()
+    const requested = readOnly ? 'find' : layerFindMode()
     setMode(requested)
     if (requested === 'replace' && input.current?.value) {
       pendingReplaceFocus.current = true
@@ -90,13 +96,13 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
     const field = input.current
     field?.focus()
     field?.select()
-  }, [generation, refocus])
+  }, [generation, refocus, readOnly])
   useLayoutEffect(() => {
-    if (mode !== 'replace' || !pendingReplaceFocus.current) return
+    if (activeMode !== 'replace' || !pendingReplaceFocus.current) return
     pendingReplaceFocus.current = false
     replaceInput.current?.focus()
     replaceInput.current?.select()
-  }, [mode, generation, refocus])
+  }, [activeMode, generation, refocus])
   useEffect(() => {
     const node = list.current
     if (!node || typeof ResizeObserver === 'undefined') return
@@ -117,8 +123,8 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
   }, [rows, selectedIndex, height])
   // Only a new search should reposition the selection. Navigating across
   // pages, undoing an edit or revealing a hit must not restart the search.
-  const search = useMemo(() => ({ query: deferredQuery, scope, types, matchCase, wholeWords, useRegex, mode }),
-    [deferredQuery, scope, types, matchCase, wholeWords, useRegex, mode])
+  const search = useMemo(() => ({ query: deferredQuery, scope, types, matchCase, wholeWords, useRegex, mode: activeMode }),
+    [deferredQuery, scope, types, matchCase, wholeWords, useRegex, activeMode])
   const previousSearch = useRef(search)
   useLayoutEffect(() => {
     if (previousSearch.current === search) return
@@ -129,12 +135,12 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
   const parents = useMemo(() => editor.parentMap(s.doc), [editor, s.doc])
   const selectedResult = selectedIndex >= 0 ? results[selectedIndex] : null
   const selectedEditable = useMemo(
-    () => !!selectedResult && canReplaceLayerFindTarget(s.doc, selectedResult.id, parents, exclusions),
-    [s.doc, selectedResult, parents, exclusions],
+    () => !!selectedResult && canReplaceLayerFindTarget(s.doc, selectedResult.id, parents, exclusions, readOnly),
+    [s.doc, selectedResult, parents, exclusions, readOnly],
   )
   const editableCount = useMemo(
-    () => mode === 'replace' ? results.filter(result => canReplaceLayerFindTarget(s.doc, result.id, parents, exclusions)).length : 0,
-    [mode, results, s.doc, parents, exclusions],
+    () => activeMode === 'replace' ? results.filter(result => canReplaceLayerFindTarget(s.doc, result.id, parents, exclusions, readOnly)).length : 0,
+    [activeMode, results, s.doc, parents, exclusions, readOnly],
   )
   const [replaceNotice, setReplaceNotice] = useState('')
   const replaceCursorRef = useRef<{ nodeId: string; offset: number } | null>(null)
@@ -155,8 +161,8 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
     replaceCursorRef.current = cursor
     setReplaceCursorOffset(cursor?.offset ?? null)
   }
-  useEffect(() => { setReplaceNotice('') }, [query, replacement, mode, selectedIndex, s.doc])
-  useEffect(() => { setReplaceCursor(null) }, [query, replacement, matchCase, wholeWords, useRegex, mode, selectedResult?.id])
+  useEffect(() => { setReplaceNotice('') }, [query, replacement, activeMode, selectedIndex, s.doc, readOnly])
+  useEffect(() => { setReplaceCursor(null) }, [query, replacement, matchCase, wholeWords, useRegex, activeMode, selectedResult?.id])
   useEffect(() => {
     if (!deferredQuery || !results.length) {
       clearLayerFindHighlight(editor)
@@ -192,6 +198,10 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
     setReplaceCursor(null)
   }
   function replaceMatches(which: 'one' | 'all') {
+    if (readOnly || editor.readOnly) {
+      setMode('find')
+      return
+    }
     const selected = selectedIndex >= 0 ? results[selectedIndex] : null
     const targets = which === 'all' ? results : selected?.type === 'text' ? [selected] : []
     if (!targets.length || editor.state.busy || editor.interactionActive) return
@@ -202,8 +212,9 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
     const outcome = replaceLayerFindTextDetailed(editor, targets, deferredQuery, replacement, matchCase, wholeWords, which, fromOffset, useRegex)
     if (outcome.rejection) {
       // A transaction rejected by grapheme protection is not a lock. Keep the
-      // editor's structured reason instead of mislabeling it as locked.
-      setReplaceNotice(outcome.rejection)
+      // editor's structured reason instead of mislabeling it as locked, and
+      // localize it through the shared runtime/chrome catalog.
+      setReplaceNotice(translateProfessional(canvasStatusLabel(outcome.rejection), locale))
     } else if (outcome.changed === 0 && outcome.editable === 0) {
       setReplaceNotice(en ? 'Locked or read-only text layers cannot be replaced.' : '锁定或只读文字图层无法替换。')
     } else {
@@ -274,9 +285,14 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
     if ((event.metaKey || event.ctrlKey) && event.altKey && !event.shiftKey && (event.code === 'KeyF' || event.key.toLowerCase() === 'f')) {
       event.preventDefault()
       event.stopPropagation()
+      if (readOnly) {
+        input.current?.focus()
+        input.current?.select()
+        return
+      }
       pendingReplaceFocus.current = true
       setFilterOpen(false)
-      if (mode === 'replace') {
+      if (activeMode === 'replace') {
         replaceInput.current?.focus()
         replaceInput.current?.select()
       } else {
@@ -295,14 +311,14 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
       <input ref={input} aria-label={text.searchLayers} placeholder={text.searchLayersPlaceholder} value={query}
         onChange={event => { setQuery(event.target.value); setScroll(0); if (list.current) list.current.scrollTop = 0 }} />
     </label>
-    {mode === 'replace' && <label className="layer-search layer-find-replace">
+    {activeMode === 'replace' && <label className="layer-search layer-find-replace">
       <input ref={replaceInput} aria-label={text.findReplaceWith} placeholder={text.findReplaceWith} value={replacement}
         onChange={event => setReplacement(event.target.value)} />
     </label>}
     <div className="layer-find-toolbar">
       <div role="group" aria-label={text.findModeGroup} className="layer-find-group layer-find-mode-group">
-        <button type="button" data-find-mode="find" aria-pressed={mode === 'find'} onClick={() => setMode('find')}>{text.findMode}</button>
-        <button type="button" data-find-mode="replace" aria-pressed={mode === 'replace'} onClick={() => { pendingReplaceFocus.current = true; setMode('replace'); setFilterOpen(false); if (mode === 'replace') replaceInput.current?.focus() }}>{text.findReplace}</button>
+        <button type="button" data-find-mode="find" aria-pressed={activeMode === 'find'} onClick={() => setMode('find')}>{text.findMode}</button>
+        <button type="button" data-find-mode="replace" disabled={readOnly} aria-pressed={activeMode === 'replace'} onClick={() => { if (readOnly) return; pendingReplaceFocus.current = true; setMode('replace'); setFilterOpen(false); if (activeMode === 'replace') replaceInput.current?.focus() }}>{text.findReplace}</button>
       </div>
       <div role="group" aria-label={text.findScopeGroup} className="layer-find-group layer-find-scope-group">
         <button type="button" aria-pressed={scope === 'page'} onClick={() => setScope('page')}>{text.findThisPage}</button>
@@ -324,13 +340,13 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
       <label><input type="checkbox" checked={wholeWords} onChange={() => setWholeWords(value => !value)} />{text.findWholeWords}</label>
       <label><input type="checkbox" data-find-option="regex" checked={useRegex} onChange={() => setUseRegex(value => !value)} />{text.findRegex}</label>
     </div>}
-    {mode === 'replace' && <div className="layer-find-nav" data-find-actions>
-      <button type="button" data-find-action="replace" disabled={!query || !selectedEditable || s.busy || editor.interactionActive}
+    {activeMode === 'replace' && <div className="layer-find-nav" data-find-actions>
+      <button type="button" data-find-action="replace" disabled={readOnly || !query || !selectedEditable || s.busy || editor.interactionActive}
         onMouseDown={event => event.preventDefault()} onClick={() => replaceMatches('one')}>{text.findReplaceOne}</button>
-      <button type="button" data-find-action="replace-all" disabled={!query || editableCount === 0 || s.busy || editor.interactionActive}
+      <button type="button" data-find-action="replace-all" disabled={readOnly || !query || editableCount === 0 || s.busy || editor.interactionActive}
         onMouseDown={event => event.preventDefault()} onClick={() => replaceMatches('all')}>{text.findReplaceAll}</button>
     </div>}
-    {mode === 'replace' && (replaceNotice || (query && selectedResult && !selectedEditable) || (query && results.length > 0 && editableCount === 0)) && (
+    {activeMode === 'replace' && (replaceNotice || (query && selectedResult && !selectedEditable) || (query && results.length > 0 && editableCount === 0)) && (
       <p className="layer-find-locked-notice" role="status" style={{ margin: '2px 8px', fontSize: 11, color: 'var(--workspace-muted)' }}>
         {replaceNotice || (selectedResult && !selectedEditable
           ? (en ? 'Selected text layer is locked and cannot be replaced.' : '所选文字图层已锁定，无法替换。')

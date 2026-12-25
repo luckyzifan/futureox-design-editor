@@ -9,6 +9,10 @@ export function setRuntimeErrorLocale(locale: RuntimeErrorLocale) {
 const EXACT_EN: Readonly<Record<string, string>> = Object.freeze({
   '开发模式只能查看，不能修改文档': 'Dev Mode is view-only; documents cannot be modified.',
   '开发模式只能查看，不能导入图片': 'Dev Mode is view-only; images cannot be imported.',
+  '只读文档无法修改': 'Read-only document cannot be modified.',
+  '请先完成颜色输入': 'Finish the current color input first.',
+  '请选择完整字素范围': 'Select a complete grapheme range.',
+  '插入或删除会连接选区外的字素；请扩大选区并显式提供完整字素': 'This edit would join a grapheme outside the selection. Expand the selection to include the complete grapheme.',
   'SVG 大小或声明不受支持': 'Unsupported SVG size or declaration.',
   'SVG XML 格式无效，无法导入': 'Invalid SVG XML format; unable to import.',
   '文件内容不是有效的 SVG 文档': 'File is not a valid SVG document.',

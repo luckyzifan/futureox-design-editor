@@ -164,7 +164,7 @@ import {
   editSketchTypography, isSketchTypographyCommand, isTypographyCommand, requestInlineRichTextPaste,
   requestInlineTypography, requestTypographyInspector, sketchTypographyCommands, type SketchTypographyCommand,
 } from './sketch-typography'
-import { applyWholeTextStyle, styleTextRange } from './text'
+import { applyWholeTextStyle, compactEmptyTextRuns, styleTextRange } from './text'
 import { parseClipboardRichText, richTextRunPatch } from './rich-text-paste'
 import { sourceFonts, storeRemappedSourceFonts } from './font-matching'
 import { shortcutPlatform, type ShortcutProfile } from './shortcut-profiles'
@@ -2152,10 +2152,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
             if (!n || n.kind !== 'text' || !n.text.length || isEffectivelyLocked(draft, id, draftParents)) continue
             const fonts = styleTextRange(n, 0, n.text.length, { [mark]: allMarked ? undefined : true }, sourceFonts(draft, n))
             storeRemappedSourceFonts(draft, n.id, fonts)
-            if (n.textRuns) {
-              n.textRuns = n.textRuns.filter(run => Object.keys(run).some(key => key !== 'start' && key !== 'end' && run[key as keyof typeof run] !== undefined))
-              if (!n.textRuns.length) delete n.textRuns
-            }
+            compactEmptyTextRuns(n)
           }
         })
         break
@@ -2842,9 +2839,9 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       case 'flip-horizontal':
       case 'flip-vertical': {
         if (editor.state.selection.some(id => editor.state.doc.nodes[id]?.kind === 'section')) break
-        const top = editor.topSelection()
-        if (isMultiFrameSelection(editor.state.doc, top) && !lockedSelectionIds(editor).length) {
-          multiFrameLocalTransform(editor, top, command)
+        const allTop = editor.topSelection(true)
+        if (isMultiFrameSelection(editor.state.doc, allTop)) {
+          multiFrameLocalTransform(editor, allTop, command)
           break
         }
         const box = editor.selectionBounds()
@@ -2857,13 +2854,13 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       case 'rotate-90-left':
       case 'rotate-90-right': {
         if (editor.state.selection.some(id => editor.state.doc.nodes[id]?.kind === 'section')) break
-        const top = editor.topSelection()
-        if (lockedSelectionIds(editor).length) break
+        const allTop = editor.topSelection(true)
         const customPivot = selectionPivotWorld(editor)
-        if (!customPivot && isMultiFrameSelection(editor.state.doc, top)) {
-          multiFrameLocalTransform(editor, top, command)
+        if (!customPivot && isMultiFrameSelection(editor.state.doc, allTop)) {
+          multiFrameLocalTransform(editor, allTop, command)
           break
         }
+        if (lockedSelectionIds(editor).length) break
         const box = editor.selectionBounds()
         if (!box && !customPivot) break
         // A custom rotation origin owns every rotation of the current selection.
