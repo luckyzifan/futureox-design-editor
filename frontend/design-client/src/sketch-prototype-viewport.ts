@@ -1,9 +1,10 @@
-import type { DesignDocument, DesignNode } from './model'
+import type { DesignDocument, DesignNode, Point } from './model'
 import { deleteSketchNodeBinding, readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
 
 const key = 'sketchPrototypeViewport'
 export type SketchViewport = { name: string; width: number; height: number }
 export const validViewportDimension = (size: number) => Number.isFinite(size) && size >= 1 && size <= 100000
+const clampViewportDimension = (size: number) => Math.max(1, Math.min(100000, Math.round(size)))
 
 /** This is presentation geometry only. Resizing the viewport never changes
  * the frame's dimensions, descendant layout, or scroll direction. */
@@ -23,4 +24,25 @@ export function writeSketchViewport(doc: DesignDocument, id: string, viewport?: 
   if (!viewport) { deleteSketchNodeBinding(doc, layer, key); return }
   if (!validViewportDimension(viewport.width) || !validViewportDimension(viewport.height)) throw new Error('无效的滚动视口尺寸')
   setSketchNodeBinding(doc, layer, key, JSON.stringify(viewport))
+}
+
+/** The visible viewport of an active scroll area, falling back to the frame
+ * bounds until the user authors a custom presentation size. */
+export function sketchScrollViewportSize(doc: DesignDocument, layer: DesignNode | undefined): Pick<SketchViewport, 'width' | 'height'> | undefined {
+  if (!layer || layer.kind !== 'frame' || !layer.prototypeOverflow || layer.prototypeOverflow === 'none') return
+  const viewport = sketchViewport(doc, layer)
+  return viewport ? { width: viewport.width, height: viewport.height } : { width: layer.width, height: layer.height }
+}
+
+export type SketchScrollViewportHandle = 'width' | 'height' | 'corner'
+
+/** Apply a canvas handle drag in the frame's local space. */
+export function resizeSketchViewport(
+  start: Pick<SketchViewport, 'width' | 'height'>, handle: SketchScrollViewportHandle, delta: Point,
+) {
+  if (!Number.isFinite(delta.x) || !Number.isFinite(delta.y)) return { width: start.width, height: start.height }
+  return {
+    width: handle === 'height' ? start.width : clampViewportDimension(start.width + delta.x),
+    height: handle === 'width' ? start.height : clampViewportDimension(start.height + delta.y),
+  }
 }

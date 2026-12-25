@@ -20,6 +20,7 @@ import { SketchCanvasGuides } from './SketchCanvasGuides'
 import { sketchGridFor, sketchGridMap } from './sketch-canvas-grids'
 import { SketchVariantPills } from './SketchVariantPills'
 import { variantOwner } from './sketch-variants'
+import { sketchScrollViewportSize, sketchViewport } from './sketch-prototype-viewport'
 import { ERASER_SCREEN_PX } from './vector-eraser'
 
 type SceneSnapshot = NonNullable<CanvasSceneSnapshots['current']>
@@ -258,6 +259,15 @@ export const CanvasSceneAnnotationsSvg = memo(function CanvasSceneAnnotationsSvg
       )]
     })
   }, [hidePanChrome, state.showAuthoredLayout, uiMode, state.doc, currentScene, viewport, ox, oy])
+  const sketchScrollViewports = useMemo(() => {
+    if (uiMode !== 'sketch' || hidePanChrome) return []
+    return currentScene.entries.flatMap(entry => {
+      const frame = state.doc.nodes[entry.id]
+      const size = frame ? sketchScrollViewportSize(state.doc, frame) : undefined
+      if (!frame || !size || entry.hidden || frame.visible === false || !boundsInViewport(entry.bounds, viewport)) return []
+      return [{ entry, frame, size, custom: !!sketchViewport(state.doc, frame) }]
+    })
+  }, [uiMode, hidePanChrome, state.doc, currentScene, viewport])
   return (
     <>
       {uiMode === 'sketch' &&
@@ -304,6 +314,20 @@ export const CanvasSceneAnnotationsSvg = memo(function CanvasSceneAnnotationsSvg
         transform={`translate(${rebasedViewX} ${rebasedViewY}) scale(${zoom})`}
         visibility={presentationScopeMatches ? 'visible' : 'hidden'}
       >
+        {sketchScrollViewports.map(({ entry, frame, size, custom }) => {
+          const selected = selection.has(entry.id)
+          return (
+            <g key={`sketch-scroll-viewport-${entry.id}`} data-testid="sketch-scroll-viewport"
+              data-node-id={entry.id} data-scroll-axis={frame.prototypeOverflow}
+              data-custom-viewport={custom ? 'true' : undefined} pointerEvents="none"
+              transform={matrixString(rebasedMatrix(entry.matrix))}>
+              <rect data-testid="sketch-scroll-viewport-outline" x={0} y={0}
+                width={size.width} height={size.height} fill="none" stroke={SKETCH_SELECTION}
+                strokeOpacity={selected ? 0.95 : 0.55} strokeWidth={1.25 / zoom}
+                strokeDasharray={selected ? undefined : `${5 / zoom} ${4 / zoom}`} />
+            </g>
+          )
+        })}
         {(uiMode !== 'figma' || figmaShowSlices) && visibleSlices.map((e) => {
           const sliceEntry = chromeScene === currentScene ? e : chromeScene.entry(e.id)
           if (!sliceEntry && !exactOverlayMatches) return null

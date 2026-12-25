@@ -17,6 +17,10 @@ type OverlayBackdrop = {
   fill?: { isEnabled?: boolean; color?: { alpha?: number; red?: number; green?: number; blue?: number; swatchID?: string } }
   blur?: { isEnabled?: boolean; radius?: number; saturation?: number }
 }
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  !!value && typeof value === 'object' && !Array.isArray(value)
+const isBackgroundInteraction = (value: unknown): value is BackgroundInteraction =>
+  value === 0 || value === 1 || value === 2
 
 const key = 'sketchOverlay'
 const flowKey = 'sketchFlowOverlay'
@@ -105,18 +109,72 @@ export function layoutSketchOverlay(alignment: SketchOverlayAlignment, viewport:
   }
 }
 
-type FlowOverlay = { settings?: Record<string, unknown>; closeExisting?: boolean; toggle?: boolean }
+type FlowOverlay = { settings?: Record<string, unknown>; backdrop?: OverlayBackdrop; interaction?: BackgroundInteraction; closeExisting?: boolean; toggle?: boolean }
 export function sketchFlowOverlay(doc: DesignDocument, node: DesignNode | undefined): FlowOverlay | undefined {
   if (!node) return
   const origin = node.instanceOrigin?.source ?? node.instance?.componentId
   const source = origin && !doc.prototype?.interactions[node.id]?.length ? doc.nodes[origin] : undefined
   const raw = readSketchNodeBinding(doc, source ?? node, flowKey)
-  if (raw) try { return JSON.parse(raw) } catch { /* Unknown metadata is inert. */ }
+  if (raw) try {
+    const value = JSON.parse(raw)
+    if (isRecord(value)) return value as FlowOverlay
+  } catch { /* Unknown metadata is inert. */ }
 }
 
 export function setSketchFlowOverlay(doc: DesignDocument, node: DesignNode, value?: FlowOverlay) {
-  if (!value?.settings && !value?.closeExisting && !value?.toggle) deleteSketchNodeBinding(doc, node, flowKey)
+  if (!value?.settings && !value?.backdrop && value?.interaction === undefined && !value?.closeExisting && !value?.toggle)
+    deleteSketchNodeBinding(doc, node, flowKey)
   else setSketchNodeBinding(doc, node, flowKey, JSON.stringify(value))
+}
+
+/** Flow-level override for one trigger; omitted fields inherit the target
+ * overlay's authored defaults. */
+export function effectiveSketchOverlay(doc: DesignDocument, frame: DesignNode | undefined, source?: DesignNode | string) {
+  const value = sketchOverlay(doc, frame)
+  if (!value) return
+  const link = typeof source === 'string' ? doc.nodes[source] : source
+  const flow = link ? sketchFlowOverlay(doc, link) : undefined
+  return {
+    interaction: isBackgroundInteraction(flow?.interaction) ? flow.interaction : value.interaction,
+    settings: isRecord(flow?.settings) ? flow.settings : value.settings,
+    backdrop: isRecord(flow?.backdrop) ? flow.backdrop as OverlayBackdrop : value.backdrop,
+  }
+}
+
+export function hasSketchFlowOverlayOverrides(value: FlowOverlay | undefined) {
+  return !!value && (value.settings !== undefined || value.backdrop !== undefined || value.interaction !== undefined)
+}
+
+export function resetSketchFlowOverlayOverrides(doc: DesignDocument, link: DesignNode) {
+  const flow = sketchFlowOverlay(doc, link)
+  if (!flow || !hasSketchFlowOverlayOverrides(flow)) return false
+  const next = { ...flow }
+  delete next.settings; delete next.backdrop; delete next.interaction
+  setSketchFlowOverlay(doc, link, next)
+  return true
+}
+
+/** Copy this trigger's overrides onto the target overlay defaults, then
+ * remove the now-redundant overrides while keeping flow-only flags. */
+export function promoteSketchFlowOverlayOverrides(doc: DesignDocument, frame: DesignNode, link: DesignNode) {
+  const value = sketchOverlay(doc, frame), flow = sketchFlowOverlay(doc, link)
+  if (!value || !flow || !hasSketchFlowOverlayOverrides(flow)) return false
+  const next = { ...value }
+  if (isRecord(flow.settings)) next.settings = flow.settings
+  if (isRecord(flow.backdrop)) next.backdrop = flow.backdrop as OverlayBackdrop
+  if (isBackgroundInteraction(flow.interaction)) next.interaction = flow.interaction
+  setSketchNodeBinding(doc, frame, key, JSON.stringify(next))
+  const remaining = { ...flow }
+  delete remaining.settings; delete remaining.backdrop; delete remaining.interaction
+  setSketchFlowOverlay(doc, link, remaining)
+  return true
+}
+
+export function writeSketchOverlayInteraction(doc: DesignDocument, frame: DesignNode, link: DesignNode | undefined, interaction: BackgroundInteraction) {
+  const value = sketchOverlay(doc, frame)
+  if (!value || !isBackgroundInteraction(interaction)) return
+  if (link) setSketchFlowOverlay(doc, link, { ...sketchFlowOverlay(doc, link), interaction })
+  else setSketchNodeBinding(doc, frame, key, JSON.stringify({ ...value, interaction }))
 }
 
 export function writeSketchAlignment(doc: DesignDocument, frame: DesignNode, link: DesignNode | undefined, position: SketchOverlayAlignment) {
@@ -215,10 +273,11 @@ export function formatSketchBackdropCss(color: string, opacity: number): string 
   return `color(${parsed.space} ${parsed.rgb.map(colorNumberText).join(' ')} / ${colorNumberText(clamped)})`
 }
 
-export function writeSketchBackdrop(doc: DesignDocument, frame: DesignNode, patch: SketchBackdropPatch) {
+export function writeSketchBackdrop(doc: DesignDocument, frame: DesignNode, patch: SketchBackdropPatch, link?: DesignNode) {
   const value = sketchOverlay(doc, frame)
   if (!value) return
-  const backdrop = value.backdrop ?? {}
+  const flow = link ? sketchFlowOverlay(doc, link) : undefined
+  const backdrop = ((link && isRecord(flow?.backdrop) ? flow.backdrop : value.backdrop) as OverlayBackdrop | undefined) ?? {}
   const next = { ...sketchBackdrop(backdrop, doc), ...patch }
   const requestedSwatch = patch.swatchID !== undefined ? patch.swatchID || undefined : patch.color !== undefined ? undefined : next.swatchID
   const variableId = requestedSwatch ? sketchBackdropSwatchId(doc, requestedSwatch) : undefined
@@ -236,10 +295,12 @@ export function writeSketchBackdrop(doc: DesignDocument, frame: DesignNode, patc
     ...(swatchID ? { swatchID } : {}),
   }
   if (!swatchID) delete color.swatchID
-  setSketchNodeBinding(doc, frame, key, JSON.stringify({ ...value, backdrop: {
+  const nextBackdrop = {
     fill: { ...backdrop.fill, _class: 'fill', layeringType: 2, fillType: 0, isEnabled: next.enabled,
       color: { ...color, _class: 'color', alpha: next.opacity } },
     blur: { ...backdrop.blur, _class: 'blur', layeringType: 2, type: 3, isEnabled: next.blur,
       radius: next.radius, saturation: next.saturation },
-  } }))
+  }
+  if (link) setSketchFlowOverlay(doc, link, { ...flow, backdrop: nextBackdrop })
+  else setSketchNodeBinding(doc, frame, key, JSON.stringify({ ...value, backdrop: nextBackdrop }))
 }
