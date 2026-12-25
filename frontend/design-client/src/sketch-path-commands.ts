@@ -197,10 +197,12 @@ export function reversiblePath(doc: DesignDocument, selection: readonly string[]
 }
 
 export function canOpenSelectionPath(editor: Editor): boolean {
+  if (editor.readOnly) return false
   return openablePath(editor.state.doc, editor.topSelection())
 }
 
 export function canCloseSelectionPath(editor: Editor): boolean {
+  if (editor.readOnly) return false
   const ids = editor.topSelection()
   return closeablePath(editor.state.doc, ids) || openablePath(editor.state.doc, ids)
 }
@@ -209,6 +211,7 @@ export type SketchPathAction = 'none' | 'close' | 'open'
 const pathActions = new WeakMap<Network, SketchPathAction>()
 
 export function sketchPathAction(editor: Editor): SketchPathAction {
+  if (editor.readOnly) return 'none'
   const { doc, selection } = editor.state
   const target = pathNode(doc, selection)
   const network = contourNetwork(target)
@@ -223,11 +226,12 @@ export function sketchPathAction(editor: Editor): SketchPathAction {
 }
 
 export function canReverseSelectionPath(editor: Editor): boolean {
+  if (editor.readOnly) return false
   return reversiblePath(editor.state.doc, editor.topSelection())
 }
 
 function reversibleSiblingRoots(editor: Editor): string[] | undefined {
-  if (editor.state.busy || editor.interactionActive) return
+  if (editor.readOnly || editor.state.busy || editor.interactionActive) return
   const { doc, page, selection } = editor.state
   const parents = editor.parentMap(doc)
   for (const selected of selection) {
@@ -255,7 +259,7 @@ export function canReverseSelectionOrder(editor: Editor): boolean {
 
 /** Sketch Path > Open Path: remove the closing segment of a single closed contour. */
 export function openSelectionPath(editor: Editor): boolean {
-  if (editor.state.busy || editor.interactionActive) return false
+  if (editor.readOnly || editor.state.busy || editor.interactionActive) return false
   const ids = editor.topSelection()
   const node = ids.length === 1 ? editor.state.doc.nodes[ids[0]] : undefined
   if (!node || !openablePath(editor.state.doc, ids)) return false
@@ -281,7 +285,7 @@ export function openSelectionPath(editor: Editor): boolean {
 const SCISSORS_KINDS = new Set<DesignNode['kind']>(['vector', 'rectangle', 'ellipse', 'polygon', 'star', 'line'])
 
 export function canRemoveSketchScissorsSegment(editor: Editor, node?: DesignNode): boolean {
-  if (!node || !SCISSORS_KINDS.has(node.kind) || !node.visible || node.locked ||
+  if (editor.readOnly || !node || !SCISSORS_KINDS.has(node.kind) || !node.visible || node.locked ||
       node.children.length || node.component || node.componentSet || node.instance || node.instanceOrigin ||
       node.vectorBrush || node.dynamicStroke || node.booleanOperation || node.connector ||
       node.mask || node.maskChain || node.repeat || isSketchHotspot(editor.state.doc, node)) return false
@@ -396,7 +400,7 @@ export function removeSketchScissorsSegment(editor: Editor, node: DesignNode, ed
 /** Sketch Path > Close/Open Path: join the two open ends with one straight edge,
  * or reopen a single closed contour when already closed. */
 export function closeSelectionPath(editor: Editor): boolean {
-  if (editor.state.busy || editor.interactionActive) return false
+  if (editor.readOnly || editor.state.busy || editor.interactionActive) return false
   const ids = editor.topSelection()
   if (!closeablePath(editor.state.doc, ids)) {
     return openablePath(editor.state.doc, ids) ? openSelectionPath(editor) : false
@@ -424,7 +428,7 @@ export function closeSelectionPath(editor: Editor): boolean {
  * vector path (keeping vertices and point corner radii aligned to traversal
  * order), or reverse the sibling layer order of 2+ selected siblings. */
 export function reversePathDirection(editor: Editor): boolean {
-  if (editor.state.busy || editor.interactionActive) return false
+  if (editor.readOnly || editor.state.busy || editor.interactionActive) return false
   const ids = editor.topSelection()
   const line = ids.length === 1 ? editor.state.doc.nodes[ids[0]] : undefined
   if (line?.kind === 'line' && !line.network && !line.instanceOrigin && !isSketchHotspot(editor.state.doc, line)) {
@@ -475,6 +479,7 @@ export function reversePathDirection(editor: Editor): boolean {
 /** Sketch Path > Reverse Order: reverse a path direction, or reverse the
  * stacking order of same-parent layers when no single path is selected. */
 export function reverseSelectionPath(editor: Editor): boolean {
+  if (editor.readOnly) return false
   if (reversePathDirection(editor)) return true
   if (editor.state.busy || editor.interactionActive) return false
   const roots = reversibleSiblingRoots(editor)

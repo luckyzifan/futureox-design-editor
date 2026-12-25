@@ -58,7 +58,7 @@ function selectionCenter(doc: DesignDocument, roots: readonly string[]): Point |
 /** Snapshot the admitted selection before the dialog can be answered. */
 export function rotateCopiesTarget(editor: Editor): SketchRotateCopiesTarget | null {
   const { doc, page, selection, busy } = editor.state
-  if (interfacePreference.getSnapshot().uiMode !== 'sketch' || busy || editor.interactionActive ||
+  if (editor.readOnly || interfacePreference.getSnapshot().uiMode !== 'sketch' || busy || editor.interactionActive ||
       !selection.length || selection.length > MAX_ROTATE_COPIES) return null
   if (selection.some(id => {
     const n = doc.nodes[id]
@@ -106,7 +106,7 @@ export function rotateCopiesTargetIsCurrent(editor: Editor, target: SketchRotate
  * world rotation around the pivot (the captured selection center unless the
  * live preview moved it). Duplicated copies become the selection. */
 export function applySketchRotateCopies(editor: Editor, target: SketchRotateCopiesTarget, copies: number, center: Point = target.center) {
-  if (!rotateCopiesTargetIsCurrent(editor, target) || !validRotateCopies(copies)) return
+  if (editor.readOnly || !rotateCopiesTargetIsCurrent(editor, target) || !validRotateCopies(copies)) return
   if (!Number.isFinite(center.x) || !Number.isFinite(center.y)) return
   const step = 360 / (copies + 1)
   // Sketch keeps the original in the resulting selection with its copies.

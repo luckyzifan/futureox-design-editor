@@ -137,7 +137,16 @@ function twTransformClasses(transform: readonly number[]): string[] {
   const deg = (Math.atan2(b, a) * 180) / Math.PI
   if (Math.abs(Math.abs(deg) - 180) < 0.05) classes.push('rotate-180')
   else if (Math.abs(deg) > 0.05) classes.push(`rotate-[${round(deg)}deg]`)
-  if (a * d - b * c < -eps) classes.push('-scale-y-100')
+  const sx = Math.hypot(a, b)
+  const sy = (a * d - b * c < -eps ? -1 : 1) * Math.hypot(c, d)
+  if (near(sx, sy) && !near(sx, 1) && !near(sx, -1)) {
+    classes.push(`scale-[${round(sx)}]`)
+  } else {
+    if (near(sx, -1)) classes.push('-scale-x-100')
+    else if (!near(sx, 1)) classes.push(`scale-x-[${round(sx)}]`)
+    if (near(sy, -1)) classes.push('-scale-y-100')
+    else if (!near(sy, 1)) classes.push(`scale-y-[${round(sy)}]`)
+  }
   return classes
 }
 
@@ -369,6 +378,8 @@ function tailwindTextClasses(node: DesignNode, document: DesignDocument | undefi
   if (ts?.textCase === 'upper') classes.push('uppercase')
   else if (ts?.textCase === 'lower') classes.push('lowercase')
   else if (ts?.textCase === 'title') classes.push('capitalize')
+  else if (ts?.textCase === 'smallCaps') classes.push('[font-variant-caps:small-caps]')
+  else if (ts?.textCase === 'smallCapsForced') classes.push('[font-variant-caps:all-small-caps]')
   if (ts?.truncation === 'ending') classes.push(ts.maxLines && ts.maxLines > 1 ? `line-clamp-${ts.maxLines}` : 'truncate')
   const decoration = twTextDecoration(node)
   if (decoration.underline && decoration.lineThrough) classes.push('[text-decoration-line:underline_line-through]')
@@ -377,17 +388,34 @@ function tailwindTextClasses(node: DesignNode, document: DesignDocument | undefi
   return classes
 }
 
+function formatTailwindGridTrack(track: NonNullable<AutoLayout['gridColumns']>[number]): string {
+  if (track.min !== undefined || track.max !== undefined) {
+    if (track.mode === 'flex') {
+      const min = track.min === undefined ? '0px' : `${round(track.min)}px`
+      const max = track.max === undefined ? `${round(track.value)}fr` : `${round(track.max)}px`
+      return `minmax(${min},${max})`
+    }
+    if (track.mode === 'hug') {
+      const min = track.min === undefined ? 'auto' : `${round(track.min)}px`
+      const max = track.max === undefined ? 'auto' : `${round(track.max)}px`
+      return `minmax(${min},${max})`
+    }
+    return `minmax(${round(track.min ?? track.value)}px,${round(track.max ?? track.value)}px)`
+  }
+  return track.mode === 'hug' ? 'auto' : track.mode === 'flex' ? `${round(track.value)}fr` : `${round(track.value)}px`
+}
+
 function tailwindGapClasses(layout: AutoLayout, node: DesignNode): string[] {
   const classes: string[] = []
   const gap = layout.gap ?? 0
   const lineGap = layout.lineGap ?? 0
   if (layout.mode === 'grid') {
     const cols = layout.gridColumns?.length
-      ? `grid-cols-[${layout.gridColumns.map(track => track.mode === 'hug' ? 'auto' : track.mode === 'flex' ? `${round(track.value)}fr` : `${round(track.value)}px`).join('_')}]`
-      : `grid-cols-${Math.max(1, Math.min(12, layout.columns || 1))}`
+      ? `grid-cols-[${layout.gridColumns.map(formatTailwindGridTrack).join('_')}]`
+      : `grid-cols-${Math.max(1, Math.round(layout.columns || 1))}`
     classes.push(cols)
     if (layout.gridRows?.length) {
-      classes.push(`grid-rows-[${layout.gridRows.map(track => track.mode === 'hug' ? 'auto' : track.mode === 'flex' ? `${round(track.value)}fr` : `${round(track.value)}px`).join('_')}]`)
+      classes.push(`grid-rows-[${layout.gridRows.map(formatTailwindGridTrack).join('_')}]`)
     }
     // Grid tracks have independent column (x = gap) and row (y = lineGap)
     // gaps. A negative authored gap is invalid CSS, so clamp only that axis.
@@ -478,6 +506,8 @@ function twTextRunHtml(node: DesignNode, document?: DesignDocument, unit = 'px')
     if (run.textCase === 'upper') classes.push('uppercase')
     else if (run.textCase === 'lower') classes.push('lowercase')
     else if (run.textCase === 'title') classes.push('capitalize')
+    else if (run.textCase === 'smallCaps') classes.push('[font-variant-caps:small-caps]')
+    else if (run.textCase === 'smallCapsForced') classes.push('[font-variant-caps:all-small-caps]')
     const content = escapeHtml(text.slice(start, end))
     const link = run.link && /^(?:https?:|mailto:)/i.test(run.link) ? run.link : undefined
     const classAttr = classes.length ? ` class="${escapeAttr(classes.join(' '))}"` : ''
@@ -552,8 +582,8 @@ export function tailwindClassesForNode(
     const justifySelf = twAlignSelf(sizing.justifySelf)
     if (justifySelf) classes.push(justifySelf.replace('self-', 'justify-self-'))
     if (parentMode === 'grid') {
-      if (sizing.columnSpan > 1) classes.push(`col-span-${Math.min(12, Math.round(sizing.columnSpan))}`)
-      if (sizing.rowSpan > 1) classes.push(`row-span-${Math.min(12, Math.round(sizing.rowSpan))}`)
+      if (Number.isFinite(sizing.columnSpan) && Math.round(sizing.columnSpan) > 1) classes.push(`col-span-${Math.round(sizing.columnSpan)}`)
+      if (Number.isFinite(sizing.rowSpan) && Math.round(sizing.rowSpan) > 1) classes.push(`row-span-${Math.round(sizing.rowSpan)}`)
       if (sizing.columnStart && sizing.columnStart > 0) classes.push(`col-start-${Math.round(sizing.columnStart)}`)
       if (sizing.rowStart && sizing.rowStart > 0) classes.push(`row-start-${Math.round(sizing.rowStart)}`)
     }

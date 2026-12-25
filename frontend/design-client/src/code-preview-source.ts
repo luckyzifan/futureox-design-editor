@@ -420,6 +420,25 @@ export function findPreviewElement(parsed: ParsedHtml, target: PreviewElementTar
   return undefined
 }
 
+function hasBalancedCssDelimiters(value: string): boolean {
+  let quote = ''
+  let depth = 0
+  for (let index = 0; index < value.length; index += 1) {
+    const ch = value[index]
+    if (quote) {
+      if (ch === quote) quote = ''
+      continue
+    }
+    if (ch === '"' || ch === "'") quote = ch
+    else if (ch === '(') depth += 1
+    else if (ch === ')') {
+      depth -= 1
+      if (depth < 0) return false
+    }
+  }
+  return quote === '' && depth === 0
+}
+
 function validateCssValue(property: PreviewStyleProperty, raw: string): string {
   const value = raw.trim()
   if (!value || value.length > CODE_PREVIEW_LIMITS.maxStyleValueChars) {
@@ -428,7 +447,7 @@ function validateCssValue(property: PreviewStyleProperty, raw: string): string {
   if (/[\u0000-\u001f\u007f]/.test(value)) {
     throw new CodePreviewError('invalid_style_value', `Invalid ${property} value`)
   }
-  if (/(?:url\s*\(|expression\s*\(|javascript:|@import|<\/|<!--|[;{}<>\\!])/i.test(value)) {
+  if (/(?:url\s*\(|expression\s*\(|javascript:|@import|\/\*|\*\/|<\/|<!--|-->|[;{}<>\\!])/i.test(value) || !hasBalancedCssDelimiters(value)) {
     throw new CodePreviewError('invalid_style_value', `Unsafe ${property} value`)
   }
   if (property === 'display' && !['block', 'inline-block', 'inline', 'flex', 'inline-flex', 'grid', 'none'].includes(value)) {
@@ -536,16 +555,19 @@ function replaceElementText(source: string, element: HtmlElement, text: string):
     throw new CodePreviewError('text_too_large', 'Preview text exceeds the local size limit')
   }
   if (/[\u0000]/.test(text)) throw new CodePreviewError('invalid_text', 'Preview text contains a null character')
-  const inner = source.slice(element.contentStart, element.contentEnd)
   if (!element.children.length) {
     return source.slice(0, element.contentStart) + escapeHtml(text) + source.slice(element.contentEnd)
   }
-  // Preserve nested child elements and their markup while updating the
-  // element's own text nodes. The updated copy owns the leading text slot.
-  const childMarkup = element.children
-    .map((child) => source.slice(child.start, child.end))
-    .join('')
-  return source.slice(0, element.contentStart) + escapeHtml(text) + childMarkup + source.slice(element.contentEnd)
+  // Preserve nested child elements and all inter-child / trailing text nodes
+  // instead of silently discarding text after child elements.
+  const firstChild = element.children[0]
+  const lastChild = element.children[element.children.length - 1]
+  const hasLeadingText = source.slice(element.contentStart, firstChild.start).trim().length > 0
+  const hasTrailingText = source.slice(lastChild.end, element.contentEnd).trim().length > 0
+  if (!hasLeadingText && hasTrailingText) {
+    return source.slice(0, lastChild.end) + escapeHtml(text) + source.slice(element.contentEnd)
+  }
+  return source.slice(0, element.contentStart) + escapeHtml(text) + source.slice(firstChild.start)
 }
 
 function safeInlineAssetCss(source: CodePreviewSource): string {
@@ -592,7 +614,8 @@ export function validateCodePreviewSource(source: CodePreviewSource): CodePrevie
   if (/<\s*(?:iframe|object|embed|applet)\b/i.test(source.html) || /<\s*(?:iframe|object|embed|applet)\b/i.test(source.css)) {
     throw new CodePreviewError('unsafe_source', 'Embedded documents are not allowed in the sandboxed code preview source')
   }
-  if (/\son[a-z]+\s*=/i.test(source.html)) {
+  const parsedHtml = parseHtmlElements(source.html)
+  if (parsedHtml.all.some((element) => element.attrs.some((attr) => /^on[a-z]+$/i.test(attr.name)))) {
     throw new CodePreviewError('unsafe_source', 'Inline event handlers are not allowed in the sandboxed code preview source')
   }
   if (/javascript\s*:/i.test(source.html) || /javascript\s*:/i.test(source.css)) {

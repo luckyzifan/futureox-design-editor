@@ -3,6 +3,9 @@ import { MAX_SKETCH_RADIUS, rectangleCornerTarget } from './canvas-material-hand
 import { lockedSelectionIds } from './canvas-menu-model'
 import type { Editor } from './engine'
 import type { DesignNode } from './model'
+import { clearNodeBindings } from './node-binding-cleanup'
+
+const CORNER_BINDING_PATHS = ['cornerRadius', 'radii.0', 'radii.1', 'radii.2', 'radii.3'] as const
 
 export const sketchCornerSpecs = {
   'sketch-corners-auto': { zh: '自动', en: 'Auto' },
@@ -24,7 +27,7 @@ export function isSketchCornerCommand(command: string): command is SketchCornerC
 }
 
 export function canEditSketchCorners(editor: Editor): boolean {
-  if (editor.state.busy || editor.interactionActive || lockedSelectionIds(editor).length) return false
+  if (editor.readOnly || editor.state.busy || editor.interactionActive || lockedSelectionIds(editor).length) return false
   const ids = editor.topSelection()
   if (!ids.length) return false
   return ids.every(id => {
@@ -37,10 +40,12 @@ export function applySketchCornerCommand(node: DesignNode, command: SketchCorner
   if (!rectangleCornerTarget(node)) return false
   switch (command) {
     case 'sketch-corners-auto':
+      clearNodeBindings(node, CORNER_BINDING_PATHS)
       delete node.cornerStyles
       node.autoCorners = true
       return true
     case 'sketch-corners-max':
+      clearNodeBindings(node, CORNER_BINDING_PATHS)
       delete node.autoCorners
       node.radii = [MAX_SKETCH_RADIUS, MAX_SKETCH_RADIUS, MAX_SKETCH_RADIUS, MAX_SKETCH_RADIUS]
       return true
@@ -75,6 +80,7 @@ export function applySketchCornerCommand(node: DesignNode, command: SketchCorner
       node.smoothing = 0
       return true
     case 'sketch-corners-reset':
+      clearNodeBindings(node, CORNER_BINDING_PATHS)
       delete node.autoCorners
       delete node.cornerStyle
       delete node.cornerStyles

@@ -138,7 +138,7 @@ export function AiCheckpointCard({
   const [status, setStatus] = useState('')
   const [error, setError] = useState('')
   const counts = checkpoint.summary
-  const canRestore = allowRestore && (Boolean(editor) || Boolean(onRestore))
+  const canRestore = allowRestore && !editor?.readOnly && (Boolean(editor) || Boolean(onRestore))
 
   const toggleFavorite = () => {
     setAiCheckpointFavorite(checkpoint.id, !checkpoint.favorite)

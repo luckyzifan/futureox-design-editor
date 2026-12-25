@@ -82,7 +82,7 @@ function flattenMaskChainPlan(doc: DesignDocument, siblings: readonly string[], 
 /** Sketch Layer > Flatten Selection to Bitmap: rasterizes 1..64 unlocked,
  * visible sibling layers on the active page into a single bitmap image layer. */
 export function canFlattenSelectionToBitmap(editor: Editor): boolean {
-  if (editor.state.busy || editor.interactionActive || hasLockedAncestorOrSelf(editor)) return false
+  if (editor.readOnly || editor.state.busy || editor.interactionActive || hasLockedAncestorOrSelf(editor)) return false
   const ids = editor.topSelection()
   if (!ids.length || ids.length > 64) return false
   const { doc, page } = editor.state
@@ -280,7 +280,7 @@ function canOutlineSingleInSketch(doc: DesignDocument, layer: DesignNode | undef
  * geometry kernel, converts text layers to glyph Bezier vectors, and converts
  * primitive shapes to editable Bezier networks. */
 export function canSketchConvertToOutlines(editor: Editor): boolean {
-  if (editor.state.busy || editor.interactionActive || hasLockedAncestorOrSelf(editor)) return false
+  if (editor.readOnly || editor.state.busy || editor.interactionActive || hasLockedAncestorOrSelf(editor)) return false
   const ids = editor.topSelection()
   if (!ids.length) return false
   const { doc } = editor.state
