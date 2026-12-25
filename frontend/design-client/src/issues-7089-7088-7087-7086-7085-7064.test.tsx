@@ -549,20 +549,20 @@ describe('#7085 Figma Q multi-edit variants and multiFrameLocalTransform ancesto
     return { doc, set, variants }
   }
 
-  test('isMultiFrameSelection and multiFrameAlignPatches work on active variants, and Q expands 2/3 variants and nested children', () => {
+  test('active variants align to their union bounds instead of ComponentSet border (#7295), nested children use multiFrameAlignPatches, and Q expands 2/3 variants and nested children', () => {
     interfacePreference.set({ uiMode: 'figma', locale: 'en' })
     const { doc, variants } = threeVariantFixture()
     const [a, b, c] = variants
     const editor = makeEditor(doc)
 
-    // 1. Activate multi-edit variants from 1 variant -> isMultiFrameSelection & multiFrameAlignPatches succeed.
+    // 1. Activate multi-edit variants from 1 variant -> Q expands all 3 peer variants;
+    // peer variants in one Component Set align mutually rather than snapping to the set border (#7295).
     editor.select([a.v.id])
     expect(toggleMultiEditVariants(editor)).toBe(true)
     expect(editor.state.selection).toEqual([a.v.id, b.v.id, c.v.id])
     expect(multiEditVariantsStatus(editor)).toMatchObject({ available: true, active: true, kind: 'variants' })
-    expect(isMultiFrameSelection(editor.state.doc, editor.state.selection)).toBe(true)
-    const alignPatches = multiFrameAlignPatches(editor.state.doc, editor.state.page, editor.state.selection, 'align-left')
-    expect(alignPatches).not.toBeNull()
+    expect(isMultiFrameSelection(editor.state.doc, editor.state.selection)).toBe(false)
+    expect(multiFrameAlignPatches(editor.state.doc, editor.state.page, editor.state.selection, 'align-left')).toBeNull()
 
     // 2. Selecting 2 of 3 variants offers Q expansion to all 3, then Q restores 2.
     editor.select([a.v.id, b.v.id])
@@ -578,7 +578,8 @@ describe('#7085 Figma Q multi-edit variants and multiFrameLocalTransform ancesto
     expect(toggleMultiEditVariants(editor)).toBe(true)
     expect(editor.state.selection).toEqual([a.v.id, b.v.id])
 
-    // 3. Selecting 2 of 3 nested Icon children offers Q expansion to all 3 (never collapses to 1).
+    // 3. Selecting 2 of 3 nested Icon children offers Q expansion to all 3 (never collapses to 1),
+    // and nested children across distinct variant frames DO qualify for multi-frame local alignment.
     editor.select([a.icon.id, b.icon.id])
     expect(multiEditVariantsStatus(editor)).toMatchObject({
       available: true,
@@ -589,6 +590,8 @@ describe('#7085 Figma Q multi-edit variants and multiFrameLocalTransform ancesto
     expect(toggleMultiEditVariants(editor)).toBe(true)
     expect(editor.state.selection).toEqual([a.icon.id, b.icon.id, c.icon.id])
     expect(multiEditVariantsStatus(editor)).toMatchObject({ available: true, active: true, kind: 'variants' })
+    expect(isMultiFrameSelection(editor.state.doc, editor.state.selection)).toBe(true)
+    expect(multiFrameAlignPatches(editor.state.doc, editor.state.page, editor.state.selection, 'align-left')).not.toBeNull()
     expect(toggleMultiEditVariants(editor)).toBe(true)
     expect(editor.state.selection).toEqual([a.icon.id, b.icon.id])
   })

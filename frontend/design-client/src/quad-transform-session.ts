@@ -114,15 +114,29 @@ function unionQuad(entries: readonly QuadTransformEntry[]): Quad {
 /** Sketch `Layer > Transform` (⌃⌘T). The handles start at the selected
  * layer(s) authored corners; the first drag begins one isolated history transaction. */
 export function requestQuadTransform(editor: Editor): boolean {
-  const selected = [...new Set(editor.state.selection)]
-  if (!selected.length || editor.state.busy || editor.interactionActive) return false
+  const rawSelected = [...new Set(editor.state.selection)]
+  if (!rawSelected.length || editor.state.busy || editor.interactionActive) return false
   const doc = editor.state.doc
   const parents = editor.parentMap(doc)
+  // Reject missing or locked explicit targets atomically before deduplicating
+  // so mixed locked+unlocked selections never silently drop the locked layer.
+  for (const id of rawSelected) {
+    const node = doc.nodes[id]
+    if (!node || node.locked || isEffectivelyLocked(doc, id, parents)) return false
+  }
+  // Deduplicate descendants covered by a selected ancestor so parent+child dual
+  // selection transforms only the top ancestor instead of compounding M^2 (#7300).
+  const selected = [...new Set(editor.topSelection(true))]
+  if (!selected.length) return false
   for (const id of selected) {
     const node = doc.nodes[id]
     if (!node || !node.visible || node.kind === 'slice' || node.kind === 'section' ||
         node.instanceOrigin || node.locked) return false
     if (isEffectivelyLocked(doc, id, parents)) return false
+    const parentId = parents.get(id)
+    const parent = parentId ? doc.nodes[parentId] : undefined
+    // Auto-layout / Stack flow children are positioned by layout, not arbitrary skew matrices.
+    if (parent?.layout && parent.layout.mode !== 'none' && !node.sizing?.absolute) return false
   }
   try {
     if (selected.length === 1) {

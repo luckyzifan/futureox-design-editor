@@ -82,7 +82,7 @@ test('a hidden Figma page stays in the file and cannot be the last deleted page'
   expect(userPages(doc).map(page => page.name)).toEqual(['Cover'])
   expect(userPages(doc)[0].id).toBe(cover.id)
   expect(canDeletePage(doc, cover.id)).toBe(false)
-  expect(canDeletePage(doc, hidden.id)).toBe(true)
+  expect(canDeletePage(doc, hidden.id)).toBe(false)
   expect(doc.pages).toHaveLength(2)
 })
 

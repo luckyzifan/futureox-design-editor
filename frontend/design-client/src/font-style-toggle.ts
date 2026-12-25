@@ -7,6 +7,7 @@ import { bundledImportFonts, loadBundledTypeface, peekVerifiedBundledFont } from
 import { sourceFonts, storeRemappedSourceFonts, type FontResource } from './font-matching'
 import { withFontResource } from './font-management'
 import { isEffectivelyLocked } from './layer-lock'
+import { disabledOverrideFields } from './disabled-override-fields'
 import { interfacePreference } from './interface-preference'
 import { detachSharedStyleFieldInDraft } from './shared-style-apply'
 import { keepSketchTextStyleEdit } from './sketch-text-style'
@@ -135,6 +136,15 @@ export function isNodeItalic(doc: DesignDocument, node: DesignNode): boolean {
   return cursor >= node.text.length || baseItalic
 }
 
+function isTextStyleOverrideDisabled(
+  doc: DesignDocument,
+  id: string,
+  parents: ReadonlyMap<string, string>,
+): boolean {
+  const node = doc.nodes[id]
+  return !!node?.instanceOrigin && !!disabledOverrideFields(doc, id, parents)?.has('textStyle')
+}
+
 export function applyCanvasBoldItalicToggle(
   editor: Editor,
   ids: readonly string[],
@@ -144,10 +154,12 @@ export function applyCanvasBoldItalicToggle(
   if (!ids.length) return false
   const { doc, version } = editor.state
   const parents = editor.parentMap(doc)
-  const editableIds = ids.filter(id => {
-    const node = doc.nodes[id]
-    return !!node && node.kind === 'text' && !isEffectivelyLocked(doc, id, parents)
-  })
+  const textIds = [...new Set(ids)].filter(id => doc.nodes[id]?.kind === 'text')
+  if (!textIds.length) return false
+  // Fail closed atomically when any selected text layer (or its ancestor) is locked (#7298).
+  if (textIds.some(id => isEffectivelyLocked(doc, id, parents))) return false
+  // Respect Sketch symbol disabled override locks (`textStyle` / `allowsOverrides: false`).
+  const editableIds = textIds.filter(id => !isTextStyleOverrideDisabled(doc, id, parents))
   if (!editableIds.length) return false
 
   const allActive = kind === 'bold'
@@ -167,7 +179,7 @@ export function applyCanvasBoldItalicToggle(
     const draftParents = editor.parentMap(draft)
     for (const id of editableIds) {
       const node = draft.nodes[id]
-      if (!node || node.kind !== 'text' || isEffectivelyLocked(draft, id, draftParents)) continue
+      if (!node || node.kind !== 'text' || isEffectivelyLocked(draft, id, draftParents) || isTextStyleOverrideDisabled(draft, id, draftParents)) continue
       const beforeNode = doc.nodes[id]
       const currentItalic = isNodeItalic(draft, node)
       const currentWeight = node.textStyle?.weight ?? resolveFaceInfo(draft, node.textStyle?.fontId)?.weight ?? 400
@@ -252,7 +264,7 @@ export function applyCanvasBoldItalicToggle(
       target: { nodeId: string; fontId: string; expectedFontId: string; weight: number; italic: boolean },
     ): boolean => {
       const node = currentDoc.nodes[target.nodeId]
-      if (!node || node.kind !== 'text' || isEffectivelyLocked(currentDoc, target.nodeId, currentParents)) return false
+      if (!node || node.kind !== 'text' || isEffectivelyLocked(currentDoc, target.nodeId, currentParents) || isTextStyleOverrideDisabled(currentDoc, target.nodeId, currentParents)) return false
       if ((node.textStyle?.fontId ?? 'default') !== target.expectedFontId) return false
       if (kind === 'bold') {
         const currentWeight = node.textStyle?.weight ?? resolveFaceInfo(currentDoc, node.textStyle?.fontId)?.weight ?? 400
