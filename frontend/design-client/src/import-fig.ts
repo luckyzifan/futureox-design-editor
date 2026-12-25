@@ -2903,7 +2903,7 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
     } catch { /* Older archives may omit optional display metadata. */ }
   }
   applyFigDocumentSemantics(doc, records, ids, guid, { toPaint, effectsOf, strokesOf, fallbackName: archiveName ?? name }, warnings)
-  importFigVariableNodes(doc, records, ids, paintSlots)
+  importFigVariableNodes(doc, records, ids, paintSlots, futureoxArchive ? futureoxMeta : undefined)
   storeFigVariables(doc, data)
   importFigAnnotations(doc, records, ids)
   const unhandledProps = new Set<string>()

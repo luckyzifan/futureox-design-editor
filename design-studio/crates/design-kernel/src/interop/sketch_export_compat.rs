@@ -290,6 +290,11 @@ fn soften_json_value(
 }
 
 fn discard_proprietary_features(doc: &mut Document, discarded: &mut BTreeSet<String>) {
+    if super::sketch_export_bake::expand_populated_slot_instances(doc) > 0 {
+        discarded.insert(
+            super::sketch_export_bake::COMPONENT_SLOT_EXPANDED_NOTE.to_owned(),
+        );
+    }
     let original = doc.color_management.unwrap_or_default();
     let target = if matches!(
         original.document_space,
@@ -397,12 +402,6 @@ fn discard_proprietary_features(doc: &mut Document, discarded: &mut BTreeSet<Str
                     node.kind = "frame".into();
                 }
                 discarded.insert("discarded-component-set-placement".to_owned());
-            }
-        }
-        if let Some(instance) = node.instance.as_mut() {
-            if !instance.slot_contents.is_empty() {
-                instance.slot_contents.clear();
-                discarded.insert("discarded-component-slots".to_owned());
             }
         }
         for paint in &mut node.fills {
@@ -669,7 +668,7 @@ impl std::fmt::Display for SketchExportRefusal {
                 "Sketch export cannot preserve component set on layer `{layer}`; a Sketch section must sit directly under a page or another section. Save native FD/FIG to retain the component set"
             ),
             Self::AssignComponentSlots { layer } => format!(
-                "Sketch export cannot preserve assigned component slots on instance `{layer}`; save the native FD document"
+                "Sketch export cannot preserve assigned component slots on instance `{layer}`; save the native FD document or use the baked Sketch compatibility export to expand slot instances into groups"
             ),
             Self::UnsupportedColorProfile { space } => format!(
                 "Sketch only supports sRGB or Display P3 document profiles, not {space}; preserve the native file or explicitly convert an SDR copy"

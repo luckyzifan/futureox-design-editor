@@ -6011,7 +6011,7 @@ pub fn export_sketch_baked_report(
 ) -> Result<(Vec<u8>, usize, Vec<String>)> {
     options.resolve_font_conflicts = true;
     let source = boolean_worksets::source_view(doc)?;
-    let mut doc: Document = source.as_ref().clone();
+    let mut doc: Document = source.as_ref().clone(); let expanded_slots = super::sketch_export_bake::expand_populated_slot_instances(&mut doc);
     let mut baked = 0usize;
     for node in doc.nodes.values_mut() {
         // Figma OUTLINE masks and Sketch outline masks (clippingMaskMode 0)
@@ -6049,9 +6049,9 @@ pub fn export_sketch_baked_report(
         let Some(orphan) = orphan else { break };
         baked += baked_subtree(&mut doc.nodes, orphan.as_str(), None, &mut visited);
     }
-    let mut notices = BTreeSet::new();
+    let mut notices = BTreeSet::new(); if expanded_slots > 0 { notices.insert(super::sketch_export_bake::COMPONENT_SLOT_EXPANDED_NOTE.into()); }
     let bytes = encode_sketch(&doc, None, Some(&mut notices), options)?;
-    Ok((bytes, baked, notices.into_iter().collect()))
+    Ok((bytes, baked + expanded_slots, notices.into_iter().collect()))
 }
 
 pub(super) fn shared_style_model(shared: &crate::design_system::SharedStyle) -> Value {

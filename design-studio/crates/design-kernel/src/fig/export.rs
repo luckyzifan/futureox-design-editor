@@ -21,6 +21,7 @@ mod bindings;
 mod gradients;
 mod grid;
 mod retention;
+mod slots;
 mod tint;
 use bindings::{
     attach_color_binding, attach_effect_bindings, attach_paint_bindings,
@@ -2725,6 +2726,7 @@ impl<'a> FigExporter<'a> {
         parent_node: Option<&Node>,
         enclosing_component: Option<&str>,
         out: &mut Vec<Value>,
+        slot_content_def: Option<(u32, u32)>,
     ) -> Result<(), Error> {
         export_checkpoint()?;
         let Some(n) = self.doc.nodes.get(node_id) else {
@@ -2781,6 +2783,7 @@ impl<'a> FigExporter<'a> {
         let mut m = Map::new();
         m.insert("guid".into(), guid_json(gid));
         m.insert("phase".into(), json!("CREATED"));
+        if let Some(def_gid) = slot_content_def { slots::mark_slot_content(&mut m, def_gid); }
         m.insert(
             "parentIndex".into(),
             json!({ "guid": guid_json(effective_parent_guid), "position": position_key(effective_pos_idx) }),
@@ -3613,6 +3616,7 @@ impl<'a> FigExporter<'a> {
                         .slot_guids
                         .get(&(comp_root_id.to_string(), slot_id.clone()))
                 {
+                    m.insert("isSlot".into(), json!(true));
                     refs.push(json!({
                         "defID": guid_json(s_gid),
                         "componentPropNodeField": "SLOT_CONTENT_ID",
@@ -3627,12 +3631,6 @@ impl<'a> FigExporter<'a> {
         if let Some(inst) = &n.instance
             && let Some(&sym_gid) = self.node_guids.get(&inst.component_id)
         {
-            if !inst.slot_contents.is_empty() {
-                return Err(Error::Unsupported(format!(
-                    "FIG export cannot preserve populated slot contents on instance `{}`",
-                    n.id
-                )));
-            }
             // Official Figma draws instance text from symbolOverrides. A
             // component text property that was never copied onto the child
             // stays on componentPropAssignments and comes back as the master
@@ -3760,7 +3758,7 @@ impl<'a> FigExporter<'a> {
                     "symbolOverrides": overrides,
                 }),
             );
-            if (!inst.property_values.is_empty() || !component_aliases.is_empty())
+            if (!inst.property_values.is_empty() || !component_aliases.is_empty() || !inst.slot_contents.is_empty())
                 && let Some(comp_node) = self.doc.nodes.get(&inst.component_id)
                 && let Some(comp) = &comp_node.component
             {
@@ -3834,6 +3832,7 @@ impl<'a> FigExporter<'a> {
                 if !assigns.is_empty() {
                     m.insert("componentPropAssignments".into(), Value::Array(assigns));
                 }
+                slots::append_slot_assignments(self, &mut m, &inst.component_id, &inst.slot_contents)?;
             }
         }
         // Variable Consumption Map (`bindings`) and explicit collection modes
@@ -3875,7 +3874,7 @@ impl<'a> FigExporter<'a> {
         }
         out.push(Value::Object(m));
         // Emit authored children (skipping materialized instance_origin children on INSTANCE nodes).
-        if n.instance.is_none() {
+        if n.instance.is_some() { slots::encode_instance_slot_children(self, gid, n, out)?; } else {
             // Walk the authored child ids in place; a reversed flow only changes
             // the emission order, not the child index the encoder receives.
             let reversed = n
@@ -3885,7 +3884,7 @@ impl<'a> FigExporter<'a> {
             let count = n.children.len();
             for ci in 0..count {
                 let child_id = &n.children[if reversed { count - 1 - ci } else { ci }];
-                self.encode_node_tree(child_id, gid, ci, Some(n), active_comp, out)?;
+                self.encode_node_tree(child_id, gid, ci, Some(n), active_comp, out, None)?;
             }
         }
         Ok(())

@@ -2463,8 +2463,9 @@ fn fig_export_round_trips_progressive_blur_dynamic_stroke_variable_width_and_slo
     layer_blur.nodes.get_mut("card").unwrap().effects[0].kind = "shadow".into();
     assert!(fig::export_fig(&layer_blur).is_err());
 
-    let mut bad_slot_inst = doc.clone();
+    let mut slot_inst_doc = doc.clone();
     let mut payload = sample_node("payload", "rectangle");
+    payload.name = "Slot Payload".into();
     payload.width = 20.;
     payload.height = 20.;
     let mut inst_host = sample_node("inst-slot-host", "frame");
@@ -2478,6 +2479,7 @@ fn fig_export_round_trips_progressive_blur_dynamic_stroke_variable_width_and_slo
     );
     inst_host.children = vec!["payload".into()];
     let mut inst = sample_node("inst1", "frame");
+    inst.name = "Slot Instance".into();
     inst.children = vec!["inst-slot-host".into()];
     inst.instance = Some(
         Instance {
@@ -2488,13 +2490,30 @@ fn fig_export_round_trips_progressive_blur_dynamic_stroke_variable_width_and_slo
         }
         .into(),
     );
-    bad_slot_inst.nodes.insert("payload".into(), payload);
-    bad_slot_inst
+    slot_inst_doc.nodes.insert("payload".into(), payload);
+    slot_inst_doc
         .nodes
         .insert("inst-slot-host".into(), inst_host);
-    bad_slot_inst.nodes.insert("inst1".into(), inst);
-    bad_slot_inst.pages[0].children.push("inst1".into());
-    assert!(fig::export_fig(&bad_slot_inst).is_err());
+    slot_inst_doc.nodes.insert("inst1".into(), inst);
+    slot_inst_doc.pages[0].children.push("inst1".into());
+    slot_inst_doc.validate().unwrap();
+    let slot_bytes = fig::export_fig(&slot_inst_doc).expect("populated slot content exports");
+    let slot_reopened = fig::import_fig_native(&slot_bytes).expect("slot archive reopens");
+    slot_reopened.validate().unwrap();
+    let reopened_inst = slot_reopened
+        .nodes
+        .values()
+        .find(|node| node.name == "Slot Instance")
+        .unwrap();
+    let reopened_slots = &reopened_inst.instance.as_ref().unwrap().slot_contents;
+    assert_eq!(reopened_slots.len(), 1);
+    assert_eq!(reopened_slots.values().next().unwrap().len(), 1);
+    assert!(
+        slot_reopened
+            .nodes
+            .values()
+            .any(|node| node.name == "Slot Payload")
+    );
 }
 
 #[test]

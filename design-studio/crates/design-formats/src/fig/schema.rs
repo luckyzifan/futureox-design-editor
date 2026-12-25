@@ -1915,6 +1915,12 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
             .find(|t| t.0 == "ComponentPropNodeField")
             .expect("ComponentPropNodeField schema");
         pfields.push(("SLOT_CONTENT_ID", "", false));
+        let (_, _, fields) = raw
+            .iter_mut()
+            .find(|t| t.0 == "NodeChange")
+            .expect("NodeChange schema");
+        fields.push(("isSlot", "bool", false));
+        fields.push(("isSlotContent", "bool", false));
     }
     if borders_take_space {
         let (_, _, fields) = raw
@@ -2448,6 +2454,8 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
                         ("ComponentPropRef", "defID") => 2,
                         ("ComponentPropNodeField", "SLOT_CONTENT_ID") => 4,
                         ("ComponentPropRef", "componentPropNodeField") => 4,
+                        ("NodeChange", "isSlot") => 463,
+                        ("NodeChange", "isSlotContent") => 495,
                         ("Paint", "imageScaleMode") => 10,
                         ("Paint", "rotation") => 11,
                         ("Paint", "scale") => 12,
@@ -2670,6 +2678,8 @@ pub fn encode_snapshot(
                             == Some("SLOT_CONTENT_ID")
                     })
                 })
+            || n.get("isSlot").is_some()
+            || n.get("isSlotContent").is_some()
         {
             features.slots = true;
         }
