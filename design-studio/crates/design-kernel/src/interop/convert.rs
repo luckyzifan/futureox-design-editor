@@ -3548,19 +3548,8 @@ impl<'a> Importer<'a> {
                 .filter(|v| sketch_overlay_placement(v));
             let close = flow["shouldCloseExistingOverlays"] == true;
             let toggle = flow["interactionAction"] == 2 && flow["interactionTrigger"] == 1;
-            let private = user_ns
-                .get("sketchFlowOverlayOverrides")
-                .map(sketch_styles::flow_overlay_private_fields)
-                .unwrap_or_default();
-            if settings.is_some() || close || toggle || !private.is_empty() {
-                let mut options = private;
-                options.insert("settings".into(), json!(settings));
-                options.insert("closeExisting".into(), json!(close));
-                options.insert("toggle".into(), json!(toggle));
-                node.bindings.insert(
-                    "sketchFlowOverlay".into(),
-                    Value::Object(options).to_string(),
-                );
+            if let Some(encoded) = sketch_styles::flow_overlay_binding_json(user_ns, settings, close, toggle) {
+                node.bindings.insert(crate::sketch_keys::FLOW_OVERLAY.into(), encoded);
             }
         }
         if node.kind == "frame" {

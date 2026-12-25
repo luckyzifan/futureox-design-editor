@@ -326,3 +326,33 @@ export function duplicateSketchSwatch(doc: DesignDocument, sourceId: string, nam
   if (doc.schemaVersion < 4) doc.schemaVersion = 4
   return id
 }
+
+/** Seed newly allocated swatch UUIDs from an observed mode-rename result and
+ * project the full derived Sketch swatch tables through the canonical writer. */
+export function projectSketchSwatchModeRename(
+  before: DesignDocument,
+  beforeSystem: DesignSystem,
+  observedSystem: DesignSystem,
+  expectedSystem: DesignSystem,
+): boolean {
+  const previous = (beforeSystem.sketchContainers?.sketchSwatchVariables ?? {}) as Record<string, string>
+  const observed = (observedSystem.sketchContainers?.sketchSwatchVariables ?? {}) as Record<string, string>
+  const uuid = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i
+  const used = new Set(Object.values(previous).filter(w => typeof w === 'string').map(w => w.toUpperCase()))
+  const newWires: Record<string, string> = {}
+  for (const [id, variable] of Object.entries(expectedSystem.variables))
+    if (isLocalSketchColorVariable(id, variable) && uuid.test(previous[id] ?? id))
+      used.add((previous[id] ?? id).toUpperCase())
+  for (const [id, variable] of Object.entries(expectedSystem.variables)) {
+    if (!isLocalSketchColorVariable(id, variable) || uuid.test(previous[id] ?? id)) continue
+    const wire = observed[id]
+    if (typeof wire !== 'string' || !uuid.test(wire) || used.has(wire.toUpperCase())) return false
+    used.add(wire.toUpperCase())
+    newWires[id] = wire
+  }
+  if (Object.keys(newWires).length) {
+    (expectedSystem.sketchContainers ??= {}).sketchSwatchVariables = { ...previous, ...newWires }
+  }
+  syncSketchSwatchTables({ ...before, designSystem: expectedSystem })
+  return true
+}

@@ -9,6 +9,7 @@ import { renderDiagnosticBuildIdentity } from './render-diagnostic-build.mjs'
 import { runBuildCommandAsync } from './lib/run-command.mjs'
 import { constants } from 'node:fs'
 import { mkdir, writeFile, copyFile, mkdtemp, rename, rm, readdir, stat } from 'node:fs/promises'
+import os from 'node:os'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 
@@ -28,6 +29,7 @@ const profile = buildProfile(process.argv.slice(2))
 // (opt out via `--separate-binaries` or `FUTUREOX_SEPARATE_BINARIES=1`).
 const separateBinaries = process.argv.includes('--separate-binaries') || process.env.FUTUREOX_SEPARATE_BINARIES === '1'
 const buildNativeAddon = process.argv.includes('--native-addon') || process.env.FUTUREOX_NATIVE_ADDON === '1'
+const parallelCargo = process.argv.includes('--parallel-cargo') || process.env.FUTUREOX_PARALLEL_CARGO === '1'
 const nativeFeatures = desktopNativeFeatures({
   separateBinaries,
   mappedSourceSnapshot: process.argv.includes('--mapped-source-snapshot'),
@@ -122,17 +124,9 @@ const kernelBuildFlags = wasmProfile === 'release' ? [] : ['--profile', wasmProf
 const kernelBuildArgs = kernelBuildFlags.length
   ? ['run', 'build:kernel', '--', ...kernelBuildFlags]
   : ['run', 'build:kernel']
-// Host bundling reads neither the generated bindings nor the Cargo target
-// directory. Overlap it with WASM, leaving more cores free for Vite and MSVC.
-// Vite still waits for the current kernel and the two Cargo builds never
-// compete for the shared target lock.
-await Promise.all([
-  runBuildCommandAsync(bun, kernelBuildArgs, path.join(core, 'frontend/design-client')),
-  runBuildCommandAsync(bun, ['scripts/bundle-host.mjs', `--out-dir=${output}`], desktop),
-])
-const identity = renderDiagnosticBuildIdentity(core, 'build', {
-  sources: async () => inputs,
-})
+const targetRoot = process.env.CARGO_TARGET_DIR
+  ? path.resolve(design, process.env.CARGO_TARGET_DIR)
+  : path.join(design, 'target')
 // 'debug' needs no flag (cargo dev profile); 'desktop-dev' and 'release' are
 // selected explicitly. Artifacts land in target/<profile>/ for all three, or
 // target/<triple>/<profile>/ for an explicit cross target.
@@ -142,35 +136,14 @@ const cargoProfileFlags =
     : profile === 'desktop-dev'
       ? ['--profile', 'desktop-dev']
       : []
-// Run frontend typecheck + Vite bundle and native
-// Cargo builds in parallel, once the WASM kernel build has produced the current
-// generated bindings/public WASM. Typecheck and Vite run concurrently inside
-// stageRendererBuild so a typecheck failure still aborts before the staged
-// renderer is swapped into output/renderer.
-await Promise.all([
-  identity.then(renderIdentity => stageCheckedRenderer(
-    output,
-    () => runBuildCommandAsync(bun, ['run', 'typecheck:build'], path.join(core, 'frontend/design-client')),
-    stagedRenderer => runBuildCommandAsync(
-      bun,
-      [
-        'run',
-        'vite',
-        'build',
-        '--base',
-        './',
-        '--outDir',
-        stagedRenderer,
-        '--emptyOutDir',
-      ],
-      path.join(core, 'frontend/design-client'),
-      { env: { ...process.env,
-        FUTUREOX_RENDER_DIAGNOSTIC_BUILD_IDENTITY: JSON.stringify(renderIdentity),
-        ...rendererSwitchEnvironment(experiments),
-        VITE_SOURCEMAP: rendererSourceMaps ? '1' : '0' } },
-    ),
-  )),
-  reuseNative || verifiedPgo ? undefined : runBuildCommandAsync(
+const splitJobs = Math.max(2, Math.floor((os.availableParallelism?.() ?? os.cpus().length ?? 4) / 2))
+const runNativeCargo = () => {
+  if (reuseNative || verifiedPgo) return Promise.resolve()
+  const baseEnv = nativeBuildEnvironment(profile)
+  const env = parallelCargo && !baseEnv.CARGO_BUILD_JOBS
+    ? { ...baseEnv, CARGO_BUILD_JOBS: String(splitJobs) }
+    : baseEnv
+  return runBuildCommandAsync(
     'cargo',
     [
       'build',
@@ -209,12 +182,63 @@ await Promise.all([
       ...(nativeFeatures.length ? ['--features', nativeFeatures.join(',')] : []),
     ],
     design,
-    { env: nativeBuildEnvironment(profile) },
-  ),
-])
-const targetRoot = process.env.CARGO_TARGET_DIR
-  ? path.resolve(design, process.env.CARGO_TARGET_DIR)
-  : path.join(design, 'target')
+    { env },
+  )
+}
+const kernelEnv = parallelCargo && !reuseNative && !verifiedPgo
+  ? {
+      ...process.env,
+      FUTUREOX_WASM_CARGO_TARGET_DIR: process.env.FUTUREOX_WASM_CARGO_TARGET_DIR || `${targetRoot}-wasm`,
+      ...(process.env.CARGO_BUILD_JOBS ? {} : { CARGO_BUILD_JOBS: String(splitJobs) }),
+    }
+  : process.env
+const buildRendererAfterKernel = () =>
+  renderDiagnosticBuildIdentity(core, 'build', { sources: async () => inputs }).then(renderIdentity =>
+    stageCheckedRenderer(
+      output,
+      () => runBuildCommandAsync(bun, ['run', 'typecheck:build'], path.join(core, 'frontend/design-client')),
+      stagedRenderer => runBuildCommandAsync(
+        bun,
+        [
+          'run',
+          'vite',
+          'build',
+          '--base',
+          './',
+          '--outDir',
+          stagedRenderer,
+          '--emptyOutDir',
+        ],
+        path.join(core, 'frontend/design-client'),
+        { env: { ...process.env,
+          FUTUREOX_RENDER_DIAGNOSTIC_BUILD_IDENTITY: JSON.stringify(renderIdentity),
+          ...rendererSwitchEnvironment(experiments),
+          VITE_SOURCEMAP: rendererSourceMaps ? '1' : '0' } },
+      ),
+    ),
+  )
+if (parallelCargo && !reuseNative && !verifiedPgo) {
+  // With an isolated WASM target dir, WASM + renderer and native Cargo compile concurrently.
+  await Promise.all([
+    runBuildCommandAsync(bun, kernelBuildArgs, path.join(core, 'frontend/design-client'), { env: kernelEnv })
+      .then(buildRendererAfterKernel),
+    runBuildCommandAsync(bun, ['scripts/bundle-host.mjs', `--out-dir=${output}`], desktop),
+    runNativeCargo(),
+  ])
+} else {
+  // Host bundling reads neither the generated bindings nor the Cargo target
+  // directory. Overlap it with WASM, leaving more cores free for Vite and MSVC.
+  // Vite still waits for the current kernel and the two Cargo builds never
+  // compete for the shared target lock.
+  await Promise.all([
+    runBuildCommandAsync(bun, kernelBuildArgs, path.join(core, 'frontend/design-client')),
+    runBuildCommandAsync(bun, ['scripts/bundle-host.mjs', `--out-dir=${output}`], desktop),
+  ])
+  await Promise.all([
+    buildRendererAfterKernel(),
+    runNativeCargo(),
+  ])
+}
 const nativeDir = cargoArtifactDirectory(targetRoot, triple, profile)
 const executable = targetHost.windows ? '.exe' : ''
 // A cross target builds another platform or architecture; every staged native

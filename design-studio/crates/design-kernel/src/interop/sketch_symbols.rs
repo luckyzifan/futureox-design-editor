@@ -547,7 +547,7 @@ fn flow_destination_override(
         let overlay = document
             .nodes
             .get(target)
-            .is_some_and(|node| node.bindings.contains_key("sketchOverlay"));
+            .is_some_and(|node| node.bindings.contains_key(crate::sketch_keys::OVERLAY));
         json!({
             "trigger": "click",
             "actions": [{

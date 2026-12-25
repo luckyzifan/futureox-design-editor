@@ -5491,7 +5491,7 @@ pub(super) fn export_prepared_layer(
             user_info.insert("prototypeInteractions".into(), events);
         }
         if let Some(overrides) = pending_flow_overlay_overrides {
-            user_info.insert("sketchFlowOverlayOverrides".into(), overrides);
+            user_info.insert(crate::sketch_keys::FLOW_OVERLAY_OVERRIDES.into(), overrides);
         }
         if let Some(binding) = &n.sketch_data {
             user_info.insert(

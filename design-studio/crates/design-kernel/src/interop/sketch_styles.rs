@@ -1137,6 +1137,26 @@ pub(super) fn flow_overlay_private_fields(value: &Value) -> Map<String, Value> {
     out
 }
 
+pub(super) fn flow_overlay_binding_json(
+    user_ns: &Value,
+    settings: Option<&Value>,
+    close: bool,
+    toggle: bool,
+) -> Option<String> {
+    let private = user_ns
+        .get(crate::sketch_keys::FLOW_OVERLAY_OVERRIDES)
+        .map(flow_overlay_private_fields)
+        .unwrap_or_default();
+    if settings.is_none() && !close && !toggle && private.is_empty() {
+        return None;
+    }
+    let mut options = private;
+    options.insert("settings".into(), json!(settings));
+    options.insert("closeExisting".into(), json!(close));
+    options.insert("toggle".into(), json!(toggle));
+    Some(Value::Object(options).to_string())
+}
+
 pub(super) fn sketch_overlay_placement(settings: &Value) -> bool {
     settings["_class"] == "MSImmutableFlowOverlaySettings"
         && matches!(settings["overlayType"].as_i64(), Some(0 | 1))

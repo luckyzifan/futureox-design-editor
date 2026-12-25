@@ -10,7 +10,6 @@ import { VariablesPanel } from './VariablesPanel'
 type ResizeAxis = 'width' | 'height' | 'both'
 type Place = { x: number; y: number; width: number; height: number }
 
-<<<<<<< HEAD
 type ActiveGesture =
   | {
       kind: 'resize'

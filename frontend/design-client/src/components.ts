@@ -4,7 +4,7 @@ import { retainSketchVariantCopy } from './sketch-variant-draft'
 import { cloneValue } from './draft'
 import { isSketchHotspot } from './sketch-hotspot'
 import { prototypeInteractionsForDetach, type Interaction } from './prototype'
-import { isLocalSketchColorVariable, syncSketchSwatchTables } from './sketch-swatch'
+import { projectSketchSwatchModeRename } from './sketch-swatch'
 import { readSketchNodeBinding, setSketchNodeBinding, copySketchNodeMetadata } from './sketch-node-bindings'
 import { findComponentPage, newComponentPageName } from './component-pages'
 import { interfacePreference } from './interface-preference'
@@ -478,29 +478,7 @@ function variableModeRenames(before: DesignDocument, after: DesignDocument) {
   }))
   const activeModes = Object.fromEntries(Object.entries(a.activeModes).map(([id, mode]) => [id, maps.get(id)?.get(mode) ?? mode]))
   const expected = cloneValue({ ...a, collections, variables, activeModes })
-  // A rename also regenerates derived native Sketch swatch tables. Seed only
-  // newly allocated UUIDs from the observed result, then verify the entire
-  // projection through the same writer, including existing IDs and metadata.
-  // This is not permission to accept unrelated swatch or variable edits.
-  const previous = (a.sketchContainers?.sketchSwatchVariables ?? {}) as Record<string, string>
-  const observed = (b.sketchContainers?.sketchSwatchVariables ?? {}) as Record<string, string>
-  const uuid = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i
-  const used = new Set(Object.values(previous).filter(w => typeof w === 'string').map(w => w.toUpperCase()))
-  const newWires: Record<string, string> = {}
-  for (const [id, variable] of Object.entries(variables))
-    if (isLocalSketchColorVariable(id, variable) && uuid.test(previous[id] ?? id))
-      used.add((previous[id] ?? id).toUpperCase())
-  for (const [id, variable] of Object.entries(variables)) {
-    if (!isLocalSketchColorVariable(id, variable) || uuid.test(previous[id] ?? id)) continue
-    const wire = observed[id]
-    if (typeof wire !== 'string' || !uuid.test(wire) || used.has(wire.toUpperCase())) return
-    used.add(wire.toUpperCase())
-    newWires[id] = wire
-  }
-  if (Object.keys(newWires).length) {
-    (expected.sketchContainers ??= {}).sketchSwatchVariables = { ...previous, ...newWires }
-  }
-  syncSketchSwatchTables({ ...before, designSystem: expected })
+  if (!projectSketchSwatchModeRename(before, a, b, expected)) return
   if (!equivalentJson(expected, b)) return
   return maps
 }
@@ -979,21 +957,15 @@ export function detach(d: DesignDocument, id: string, previous = d) {
   const def = definitionOwner(d, parents.get(id) || '', parents)
   const prefix = def ? (root.componentKey || id) + '/' : ''
   const overrides = root.instance.overrides || {}
-  // Snapshot before instanceOrigin and override ownership are removed. Live
-  // nested definitions keep their own inherited behavior and migrated fields.
-  const detachedReactions = new Map<string, Interaction[]>()
-  const authored = (n: DesignNode) => previous.nodes[n.id] ? previous : d
-  detachedReactions.set(id, prototypeInteractionsForDetach(authored(root), id))
+  // Snapshot before instanceOrigin and override ownership are removed.
+  const authored = (n: DesignNode) => (previous.nodes[n.id] ? previous : d)
+  const detachedReactions = new Map<string, Interaction[]>([[id, prototypeInteractionsForDetach(authored(root), id)]])
   const descendants = Object.values(d.nodes).filter(n => n.instanceOrigin?.owner === id)
-  const survivingNested = new Set(descendants
-    .filter(n => n.instance && d.nodes[n.instance.componentId]?.component)
-    .map(n => n.id))
+  const survivingNested = new Set(descendants.filter(n => n.instance && d.nodes[n.instance.componentId]?.component).map(n => n.id))
   for (const n of descendants) {
     if (survivingNested.has(n.id)) continue
     let nested = false
-    for (let at = parents.get(n.id); at && at !== id; at = parents.get(at)) {
-      if (survivingNested.has(at)) { nested = true; break }
-    }
+    for (let at = parents.get(n.id); at && at !== id; at = parents.get(at)) if (survivingNested.has(at)) { nested = true; break }
     if (!nested) detachedReactions.set(n.id, prototypeInteractionsForDetach(authored(n), n.id))
   }
   for (const n of descendants) {
