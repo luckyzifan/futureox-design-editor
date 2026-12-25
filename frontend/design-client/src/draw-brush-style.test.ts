@@ -263,7 +263,7 @@ test.each([['bubblegum', 'scatter'], ['heist', 'stretch']] as const)('a single-p
   expect(kernelSvgPaths(committed)?.fill.length).toBeGreaterThan(0)
   const pixels = dotPixels(authored)
   expect(pixels).not.toEqual(before)
-  const reopened = decodeDocumentBinary(encodeDocumentBinary(authored))
+  const reopened = decodeDocumentBinary(encodeDocumentBinary(authored)) as DesignDocument
   expect(reopened.nodes[draft.id].vectorBrush).toEqual(committed.vectorBrush)
   expect(dotPixels(reopened)).toEqual(pixels)
   editor.undo()
