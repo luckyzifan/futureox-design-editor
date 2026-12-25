@@ -1,8 +1,7 @@
-// DRAFT_NOT_RUN. Tests-only proposal outside the frozen source/active suites.
-// Intended integration location: frontend/design-client/src/ (relative imports).
 // Exactly two P09 cases: accepted image fill; stale same-ID replacement completion.
 // Real mounted Inspector -> actual file input -> production imageData -> Editor/WASM.
-// Only FileReader transport and Image.decode are controlled asynchronous doubles.
+// FileReader transport and post-admission timing are controlled. Real PNG bytes
+// go through the Rust/WASM admission decoder before the result is released.
 // jsdom supplies DOM events/File; no mocked Inspector, ownership, history or codec.
 // NOT Electron file-dialog, browser decoder, GPU/pixel or filesystem-save evidence.
 // Reuses the valid 1x1 PNG fixture from model-image-adjust.test.ts; unlike AA== it
@@ -15,6 +14,7 @@ import { Buffer } from 'node:buffer'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { Inspector } from './Inspector'
 import { RASTER_MIME_ACCEPT } from './image-import'
+import * as imageImport from './image-import'
 import { Editor } from './engine'
 import { blank, node, paint, type DesignDocument } from './model'
 import { interfacePreference } from './interface-preference'
@@ -86,27 +86,24 @@ beforeEach(() => {
       reads.push(request)
     }
   })
-  vi.stubGlobal('Image', class ControlledImage {
-    src = ''
-    naturalWidth = 0
-    naturalHeight = 0
-    decode() {
-      // A deterministic timing seam, not evidence of a real browser decode.
-      // The only permitted asset is the valid fixture with known 1x1 dimensions.
-      if (this.src !== PNG_DATA) return Promise.reject(new Error('Unknown image fixture'))
-      return new Promise<void>(resolve => {
-        const request: DecodeRequest = {
-          source: this.src, completed: false,
-          complete: () => {
-            expect(request.completed).toBe(false)
-            request.completed = true
-            this.naturalWidth = 1; this.naturalHeight = 1
-            resolve()
-          },
-        }
-        decodes.push(request)
-      })
-    }
+  // Keep the actual production admission result, but release it only when
+  // the test explicitly advances the ownership race. No fake decoder.
+  const realImageData = imageImport.imageData
+  vi.spyOn(imageImport, 'imageData').mockImplementation(async (...args) => {
+    const result = await realImageData(...args)
+    expect(result).toMatchObject({ data: PNG_DATA, width: 1, height: 1 })
+    await new Promise<void>(resolve => {
+      const request: DecodeRequest = {
+        source: result.data, completed: false,
+        complete: () => {
+          expect(request.completed).toBe(false)
+          request.completed = true
+          resolve()
+        },
+      }
+      decodes.push(request)
+    })
+    return result
   })
   mount = document.createElement('div'); document.body.append(mount)
   root = createRoot(mount)
@@ -181,7 +178,7 @@ function unchanged(before: DesignDocument, version: number) {
   expect(editor.canUndo).toBe(false); expect(editor.canRedo).toBe(false)
 }
 async function completeRead(index: number) {
-  await act(async () => { reads[index].complete(); await microtasks() })
+  await act(async () => { reads[index].complete(); await vi.waitFor(() => expect(decodes).toHaveLength(index + 1), { timeout: 2000 }); await microtasks() })
   expect(decodes[index].source).toBe(PNG_DATA)
   expect(decodes[index].completed).toBe(false)
 }
