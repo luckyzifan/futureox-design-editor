@@ -59,8 +59,10 @@ pub struct PinConstraints {
     pub vertical: u8,
 }
 impl Layer {
-    fn parse(
-        value: Value,
+    /// Single-pass parser that scans each leaf field's raw JSON once (instead of
+    /// parsing the full page into `Value` and re-lexing every nested subtree on
+    /// every recursion depth), preserving exact `fields` and `source_fields`.
+    fn parse_raw(
         source: &str,
         depth: usize,
         count: &mut usize,
@@ -73,9 +75,17 @@ impl Layer {
         if *count > 20_000 {
             return Err(Error::Limit("layer count"));
         }
-        let Value::Object(mut fields) = value else {
-            return Err(Error::Invalid("layer must be an object".into()));
-        };
+        let mut raw_fields = raw_json::fields(source)?;
+        let raw_layers = raw_fields.remove("layers");
+        let mut fields = Map::with_capacity(raw_fields.len());
+        let mut source_fields = BTreeMap::new();
+        for (key, raw) in raw_fields {
+            let text = raw.get();
+            let value: Value =
+                serde_json::from_str(text).map_err(|e| Error::Invalid(e.to_string()))?;
+            fields.insert(key.clone(), value);
+            source_fields.insert(key, text.to_owned());
+        }
         let id = fields
             .get("do_objectID")
             .and_then(Value::as_str)
@@ -89,31 +99,19 @@ impl Layer {
         if fields.get("_class").and_then(Value::as_str).is_none() {
             return Err(Error::Missing("layer _class".into()));
         }
-        let mut source_fields = raw_json::fields(source)?;
-        let source_children: Vec<&serde_json::value::RawValue> =
-            match source_fields.remove("layers") {
-                Some(raw) => {
-                    serde_json::from_str(raw.get()).map_err(|e| Error::Invalid(e.to_string()))?
-                }
-                None => Vec::new(),
-            };
-        let children = match fields.remove("layers") {
+        let children = match raw_layers {
             None => None,
-            Some(Value::Array(children)) => Some(
-                children
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, v)| {
-                        Self::parse(v, source_children[index].get(), depth + 1, count, ids)
-                    })
-                    .collect::<Result<_>>()?,
-            ),
-            Some(_) => return Err(Error::Invalid("layers must be an array".into())),
+            Some(raw) => {
+                let raw_children: Vec<&serde_json::value::RawValue> =
+                    serde_json::from_str(raw.get())
+                        .map_err(|_| Error::Invalid("layers must be an array".into()))?;
+                let mut parsed = Vec::with_capacity(raw_children.len());
+                for child in raw_children {
+                    parsed.push(Self::parse_raw(child.get(), depth + 1, count, ids)?);
+                }
+                Some(parsed)
+            }
         };
-        let source_fields = source_fields
-            .into_iter()
-            .map(|(key, raw)| (key, raw.get().to_owned()))
-            .collect();
         Ok(Self {
             fields,
             source_fields,
@@ -297,10 +295,12 @@ impl Document {
         if refs.is_empty() || refs.len() > 100 {
             return Err(Error::Limit("page count"));
         }
-        let mut pages = Vec::new();
+        enum PageSource<'a> {
+            Archive { path: String, source: &'a str },
+            Inline { path: String, source: String },
+        }
+        let mut specs = Vec::with_capacity(refs.len());
         let mut paths = HashSet::new();
-        let mut ids = HashSet::new();
-        let mut count = 0;
         for (page_index, reference) in refs.iter().enumerate() {
             if let Some(raw_ref) = reference.get("_ref").and_then(Value::as_str) {
                 let normalized = archive::normalize_archive_path(raw_ref, false)
@@ -324,17 +324,7 @@ impl Document {
                         .ok_or_else(|| Error::Missing(path.clone()))?,
                 )
                 .map_err(|e| Error::Invalid(e.to_string()))?;
-                let root = Layer::parse(parse(&path)?, source, 0, &mut count, &mut ids)?;
-                if root.kind() != LayerKind::Page {
-                    return Err(Error::Invalid(
-                        "page reference points to a non-page layer".into(),
-                    ));
-                }
-                pages.push(NativePage {
-                    archive_path: path,
-                    root,
-                    dirty: false,
-                });
+                specs.push(PageSource::Archive { path, source });
             } else if reference.get("_class").and_then(Value::as_str) == Some("page") {
                 let inline_id = reference
                     .get("do_objectID")
@@ -348,20 +338,98 @@ impl Document {
                 }
                 let source =
                     serde_json::to_string(reference).map_err(|e| Error::Invalid(e.to_string()))?;
-                let root = Layer::parse(reference.clone(), &source, 0, &mut count, &mut ids)?;
+                specs.push(PageSource::Inline { path, source });
+            } else {
+                return Err(Error::Missing("page _ref".into()));
+            }
+        }
+
+        let parse_page =
+            |spec: &PageSource<'_>| -> Result<(String, Layer, usize, HashSet<String>)> {
+                let (path, source) = match spec {
+                    PageSource::Archive { path, source } => (path.clone(), *source),
+                    PageSource::Inline { path, source } => (path.clone(), source.as_str()),
+                };
+                let mut local_count = 0usize;
+                let mut local_ids = HashSet::new();
+                let root = Layer::parse_raw(source, 0, &mut local_count, &mut local_ids)?;
                 if root.kind() != LayerKind::Page {
                     return Err(Error::Invalid(
                         "page reference points to a non-page layer".into(),
                     ));
                 }
-                pages.push(NativePage {
-                    archive_path: path,
-                    root,
-                    dirty: false,
-                });
+                Ok((path, root, local_count, local_ids))
+            };
+
+        #[cfg(not(target_arch = "wasm32"))]
+        let parsed_pages: Vec<Result<(String, Layer, usize, HashSet<String>)>> = if specs.len() >= 2
+        {
+            let workers = std::thread::available_parallelism()
+                .map(usize::from)
+                .unwrap_or(1)
+                .clamp(1, specs.len().min(8));
+            if workers > 1 {
+                let mut results: Vec<Option<Result<(String, Layer, usize, HashSet<String>)>>> =
+                    (0..specs.len()).map(|_| None).collect();
+                let next_idx = std::sync::atomic::AtomicUsize::new(0);
+                let specs_ref = &specs;
+                let next_ref = &next_idx;
+                let chunks: Vec<Vec<(usize, Result<(String, Layer, usize, HashSet<String>)>)>> =
+                    std::thread::scope(|scope| {
+                        let handles: Vec<_> = (0..workers)
+                            .map(|_| {
+                                scope.spawn(|| {
+                                    let mut mine = Vec::new();
+                                    loop {
+                                        let i = next_ref
+                                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                        if i >= specs_ref.len() {
+                                            break;
+                                        }
+                                        mine.push((i, parse_page(&specs_ref[i])));
+                                    }
+                                    mine
+                                })
+                            })
+                            .collect();
+                        handles.into_iter().map(|h| h.join().unwrap()).collect()
+                    });
+                for chunk in chunks {
+                    for (i, item) in chunk {
+                        results[i] = Some(item);
+                    }
+                }
+                results.into_iter().map(Option::unwrap).collect()
             } else {
-                return Err(Error::Missing("page _ref".into()));
+                specs.iter().map(parse_page).collect()
             }
+        } else {
+            specs.iter().map(parse_page).collect()
+        };
+        #[cfg(target_arch = "wasm32")]
+        let parsed_pages: Vec<Result<(String, Layer, usize, HashSet<String>)>> =
+            specs.iter().map(parse_page).collect();
+
+        // Merge page counts and validate cross-page ID uniqueness in exact document order.
+        let mut pages = Vec::with_capacity(specs.len());
+        let mut ids = HashSet::new();
+        let mut count = 0usize;
+        for entry in parsed_pages {
+            let (archive_path, root, local_count, local_ids) = entry?;
+            count = count.saturating_add(local_count);
+            if count > 20_000 {
+                return Err(Error::Limit("layer count"));
+            }
+            for id in local_ids {
+                if !ids.insert(id.clone()) {
+                    return Err(Error::Ambiguous(format!("duplicate layer identity {id}")));
+                }
+            }
+            pages.push(NativePage {
+                archive_path,
+                root,
+                dirty: false,
+            });
         }
         Ok(Self {
             files: std::sync::Arc::new(files),
