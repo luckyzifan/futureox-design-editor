@@ -1044,13 +1044,43 @@ fn sanitize_prototype_interactions(
     dropped
 }
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct SketchImportRole {
+    pub(super) library: bool,
+    pub(super) prune_unused_fonts: bool,
+}
+
 pub(super) fn import_sketch_files(files: &BTreeMap<String, Vec<u8>>) -> Result<Document> {
     import_sketch_file_roles(files, false)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn import_sketch_window_files(files: &BTreeMap<String, Vec<u8>>) -> Result<Document> {
+    import_sketch_file_with_role(
+        files,
+        SketchImportRole {
+            library: false,
+            prune_unused_fonts: true,
+        },
+    )
 }
 
 pub(super) fn import_sketch_file_roles(
     files: &BTreeMap<String, Vec<u8>>,
     library: bool,
+) -> Result<Document> {
+    import_sketch_file_with_role(
+        files,
+        SketchImportRole {
+            library,
+            prune_unused_fonts: false,
+        },
+    )
+}
+
+fn import_sketch_file_with_role(
+    files: &BTreeMap<String, Vec<u8>>,
+    role: SketchImportRole,
 ) -> Result<Document> {
     let meta = if files.contains_key("meta.json") {
         json_part(files, "meta.json")?
@@ -1070,20 +1100,21 @@ pub(super) fn import_sketch_file_roles(
         }
     }
 
-    import_sketch_parts(
+    import_sketch_parts_with_role(
         files,
         &meta,
         &document,
         &page_index,
         None,
         &Default::default(),
-        library,
+        role,
     )
 }
 
 // Both archive and native-source imports execute the same semantic codec.
 // Parsed native windows borrow their values instead of serializing and then
 // parsing the complete layer tree again.
+#[cfg(test)]
 pub(super) fn import_sketch_parts(
     files: &BTreeMap<String, Vec<u8>>,
     meta: &Value,
@@ -1093,6 +1124,30 @@ pub(super) fn import_sketch_parts(
     source_bitmaps: &SourceBitmapRefs,
     library: bool,
 ) -> Result<Document> {
+    import_sketch_parts_with_role(
+        files,
+        meta,
+        document,
+        page_index,
+        page_references,
+        source_bitmaps,
+        SketchImportRole {
+            library,
+            prune_unused_fonts: false,
+        },
+    )
+}
+
+pub(super) fn import_sketch_parts_with_role(
+    files: &BTreeMap<String, Vec<u8>>,
+    meta: &Value,
+    document: &Value,
+    page_index: &BTreeMap<String, Value>,
+    page_references: Option<&Value>,
+    source_bitmaps: &SourceBitmapRefs,
+    role: SketchImportRole,
+) -> Result<Document> {
+    let library = role.library;
     validate_sketch_shared_style_ids(&document)?;
 
     let mut doc = Document {
@@ -1121,7 +1176,15 @@ pub(super) fn import_sketch_parts(
     };
 
     // Restore private text identities only when this archive still owns their resources.
-    let font_aliases = crate::interop_resources::import_fonts(document, files, &mut doc)?;
+    // Bounded source windows filter out unused embedded fonts up front and prune
+    // any remaining unreferenced faces after symbol resolution.
+    let font_aliases = if role.prune_unused_fonts {
+        let needed =
+            crate::interop_resources::collect_sketch_window_needed_fonts(document, page_index);
+        crate::interop_resources::import_fonts_filtered(document, files, &mut doc, needed.as_ref())?
+    } else {
+        crate::interop_resources::import_fonts(document, files, &mut doc)?
+    };
     // Foreign library styles carry an embedded localSharedStyle. Admit that
     // definition so a layerStyle/textStyle override can resolve by either the
     // local id or the remote id. The raw foreign container stays untouched.

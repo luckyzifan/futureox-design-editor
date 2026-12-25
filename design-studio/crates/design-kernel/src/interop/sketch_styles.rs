@@ -213,12 +213,22 @@ pub(crate) fn sketch_smooth_corner_value(layer: &Value, style: &Value) -> f64 {
     0.
 }
 
+pub(super) fn has_mixed_corner_styles(node: &Node) -> bool {
+    use crate::scene::CornerStyle::Rounded;
+    node.corner_styles.as_ref().is_some_and(|s| {
+        let first = s[0].unwrap_or(Rounded);
+        s[1..].iter().any(|c| c.unwrap_or(Rounded) != first)
+    })
+}
+
 pub(super) fn sketch_corner_code(node: &Node, point: bool) -> u8 {
     use crate::scene::CornerStyle::*;
     let uniform_per_corner = node.corner_styles.as_ref().and_then(|s| {
-        (s[0] == s[1] && s[1] == s[2] && s[2] == s[3])
-            .then_some(s[0])
-            .flatten()
+        if s.iter().all(Option::is_none) {
+            return None;
+        }
+        let first = s[0].unwrap_or(Rounded);
+        s[1..].iter().all(|c| c.unwrap_or(Rounded) == first).then_some(first)
     });
     match node.corner_style.or(uniform_per_corner) {
         Some(Angled) => 2,
@@ -227,6 +237,30 @@ pub(super) fn sketch_corner_code(node: &Node, point: bool) -> u8 {
         Some(InsideArc) => 4,
         Some(Rounded) => 0,
         None => u8::from(!point && node.smoothing > 0.),
+    }
+}
+
+pub(crate) fn restore_container_corner_styles(node: &mut Node, user_ns: &Value) {
+    if node.kind == "rectangle" || node.corner_styles.is_some() {
+        return;
+    }
+    let Some(saved) = user_ns.get("cornerStyles").and_then(Value::as_object) else {
+        return;
+    };
+    let Some(radii) = saved
+        .get("radii")
+        .and_then(|v| serde_json::from_value::<[f64; 4]>(v.clone()).ok())
+    else {
+        return;
+    };
+    if radii != node.radii {
+        return;
+    }
+    if let Some(styles) = saved
+        .get("styles")
+        .and_then(|v| serde_json::from_value::<[Option<crate::scene::CornerStyle>; 4]>(v.clone()).ok())
+    {
+        node.corner_styles = Some(Box::new(styles));
     }
 }
 

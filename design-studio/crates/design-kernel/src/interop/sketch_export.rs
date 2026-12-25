@@ -1,4 +1,6 @@
 use super::sketch_canvas_grids;
+#[path = "sketch_export/fidelity_helpers.rs"]
+mod fidelity_helpers;
 #[path = "sketch_export/prototype.rs"]
 mod prototype;
 #[path = "sketch_export/stack_behavior.rs"]
@@ -258,199 +260,6 @@ pub(super) fn sketch_id(id: &str) -> String {
         &h[20..32]
     )
     .to_uppercase()
-}
-
-const MATERIALIZED_OVERRIDE_FIELDS: &[&str] = &[
-    "width",
-    "height",
-    "transform",
-    "fontSize",
-    "textStyle",
-    "textRuns",
-    "text",
-    "radii",
-    "cornerRadius",
-    "strokes",
-    "strokeWeights",
-    "effects",
-    "layout",
-    "sizing",
-];
-fn materialized_path(prefix: &str, template: &crate::scene::Node) -> String {
-    let key = template.component_key.as_deref().unwrap_or(&template.id);
-    if prefix.is_empty() {
-        key.to_owned()
-    } else {
-        format!("{prefix}/{key}")
-    }
-}
-fn derive_materialized_children(
-    doc: &Document,
-    children: &[String],
-    template_children: &[String],
-    prefix: &str,
-    existing: &crate::components::Overrides,
-    out: &mut crate::components::Overrides,
-    depth: usize,
-) {
-    if depth > 64 {
-        return;
-    }
-    let mut used = std::collections::BTreeSet::new();
-    for (index, child_id) in children.iter().enumerate() {
-        let Some(child) = doc.nodes.get(child_id) else {
-            continue;
-        };
-        let (path, template_id) = if let Some(origin) = &child.instance_origin {
-            (
-                origin.key.clone(),
-                doc.nodes.get(&origin.source).map(|_| origin.source.clone()),
-            )
-        } else {
-            let child_key = child.component_key.as_deref().unwrap_or(&child.id);
-            let mut matched = None;
-            for (i, template_id) in template_children.iter().enumerate() {
-                if used.contains(&i) {
-                    continue;
-                }
-                let Some(template) = doc.nodes.get(template_id) else {
-                    continue;
-                };
-                let template_key = template.component_key.as_deref().unwrap_or(&template.id);
-                if template_key == child_key || template.id == child.id || template_key == child.id
-                {
-                    matched = Some(i);
-                    break;
-                }
-            }
-            if matched.is_none() {
-                for (i, template_id) in template_children.iter().enumerate() {
-                    if used.contains(&i) {
-                        continue;
-                    }
-                    if doc
-                        .nodes
-                        .get(template_id)
-                        .is_some_and(|template| template.name == child.name)
-                    {
-                        matched = Some(i);
-                        break;
-                    }
-                }
-            }
-            if matched.is_none() && index < template_children.len() && !used.contains(&index) {
-                matched = Some(index);
-            }
-            if let Some(i) = matched {
-                used.insert(i);
-                let template_id = template_children[i].clone();
-                let path = doc
-                    .nodes
-                    .get(&template_id)
-                    .map(|template| materialized_path(prefix, template))
-                    .unwrap_or_default();
-                (path, Some(template_id))
-            } else {
-                (String::new(), None)
-            }
-        };
-        let template = template_id.as_deref().and_then(|id| doc.nodes.get(id));
-        if let Some(template) = template {
-            if !path.is_empty() {
-                let child_fields = crate::scene::wire_defaults::materialized(child)
-                    .ok()
-                    .and_then(|value| value.as_object().cloned())
-                    .unwrap_or_default();
-                let template_fields = crate::scene::wire_defaults::materialized(template)
-                    .ok()
-                    .and_then(|value| value.as_object().cloned())
-                    .unwrap_or_default();
-                for field in MATERIALIZED_OVERRIDE_FIELDS {
-                    let (Some(child_value), Some(template_value)) =
-                        (child_fields.get(*field), template_fields.get(*field))
-                    else {
-                        continue;
-                    };
-                    if child_value == template_value
-                        || existing
-                            .get(&path)
-                            .is_some_and(|fields| fields.contains_key(*field))
-                        || out
-                            .get(&path)
-                            .is_some_and(|fields| fields.contains_key(*field))
-                    {
-                        continue;
-                    }
-                    out.entry(path.clone())
-                        .or_default()
-                        .insert((*field).to_owned(), child_value.clone());
-                }
-            }
-            if !child.children.is_empty() {
-                derive_materialized_children(
-                    doc,
-                    &child.children,
-                    &template.children,
-                    &path,
-                    existing,
-                    out,
-                    depth + 1,
-                );
-            }
-        } else if !child.children.is_empty() {
-            derive_materialized_children(
-                doc,
-                &child.children,
-                &[],
-                &path,
-                existing,
-                out,
-                depth + 1,
-            );
-        }
-    }
-}
-
-fn derive_materialized_instance_overrides(
-    doc: &Document,
-    instance_node: &crate::scene::Node,
-    master_id: &str,
-    existing: &crate::components::Overrides,
-) -> crate::components::Overrides {
-    let mut out = crate::components::Overrides::new();
-    let Some(master) = doc.nodes.get(master_id) else {
-        return out;
-    };
-    if (instance_node.width - master.width).abs() > 1e-6
-        || (instance_node.height - master.height).abs() > 1e-6
-    {
-        let root = out.entry("$root".to_owned()).or_default();
-        if (instance_node.width - master.width).abs() > 1e-6
-            && !existing
-                .get("$root")
-                .is_some_and(|fields| fields.contains_key("width"))
-        {
-            root.insert("width".into(), json!(instance_node.width));
-        }
-        if (instance_node.height - master.height).abs() > 1e-6
-            && !existing
-                .get("$root")
-                .is_some_and(|fields| fields.contains_key("height"))
-        {
-            root.insert("height".into(), json!(instance_node.height));
-        }
-    }
-    derive_materialized_children(
-        doc,
-        &instance_node.children,
-        &master.children,
-        "",
-        existing,
-        &mut out,
-        0,
-    );
-    out.retain(|_, fields| !fields.is_empty());
-    out
 }
 
 pub(super) fn export_paint(
@@ -2515,7 +2324,7 @@ pub(super) fn export_prepared_layer(
         {
             class = "hotspot";
         }
-        if n.instance.is_some() {
+        if n.instance.is_some() || fidelity_helpers::is_empty_symbol_instance_slot(doc, n) {
             class = "symbolInstance";
         } else if n.component.is_some() || n.kind == "frame" && n.bindings.contains_key("symbolID")
         {
@@ -2569,7 +2378,7 @@ pub(super) fn export_prepared_layer(
         })
         .map(|(node, index, setting)| {
             let mut value = json!({"_class":"exportFormat","absoluteSize":0,
-                "relativeAvailabilityMethod":0,"visible":true});
+                "namingScheme":0,"visibleScaleType":0});
             if let Some(entries) = sketch_binding(doc, node, "sketchExportFormatFields")
                 .and_then(|raw| serde_json::from_str::<Vec<Value>>(raw).ok())
             {
@@ -2962,16 +2771,14 @@ pub(super) fn export_prepared_layer(
             .iter()
             .enumerate()
             .map(|(index, p)| -> Result<Option<Value>> {
-                let omit_text_solid_fill =
-                    class == "text" && p.kind == "solid" && p.blend == "normal";
+                let omit_text_solid_fill = class == "text"
+                    && n.fills.len() == 1
+                    && p.kind == "solid"
+                    && p.blend == "normal";
                 if Some(index) == bitmap_paint
                     || omit_text_solid_fill
                     || (class == "symbolInstance"
-                        && (matches!(
-                            p.id.as_str(),
-                            SKETCH_SYMBOL_BACKGROUND | SKETCH_MASTER_STYLE_FILL
-                        ) || (p.id != SKETCH_INSTANCE_TINT
-                            && sketch_binding(doc, n, "sketchGhentInstanceFill") != Some("true"))))
+                        && fidelity_helpers::symbol_instance_omits_fill(doc, n, p))
                     || (class == "symbolMaster"
                         && matches!(
                             p.id.as_str(),
@@ -2980,7 +2787,7 @@ pub(super) fn export_prepared_layer(
                 {
                     // Inherited master backgrounds live on the symbolMaster;
                     // modern Ghent symbolInstance container fills and legacy
-                    // SKETCH_INSTANCE_TINT fills both export in style.fills (#4657).
+                    // SKETCH_INSTANCE_TINT fills both export in style.fills (#4657, #6623).
                     return Ok(None);
                 }
                 if p.kind == "diamond" {
@@ -3387,6 +3194,7 @@ pub(super) fn export_prepared_layer(
                             == n.auto_corners
                         && cut_corner_style(corners["style"].as_i64().unwrap_or(0), false)
                             == n.corner_style
+                        && n.corner_styles.is_none()
                         && sketch_smooth_corner_value(&Value::Null, &json!({"corners":corners}))
                             == n.smoothing
                 });
@@ -3396,7 +3204,11 @@ pub(super) fn export_prepared_layer(
                 || n.radii != [0.; 4]
                 || n.smoothing > 0.
                 || n.corner_style.is_some()
+                || n.corner_styles.is_some()
             {
+                if has_mixed_corner_styles(n) {
+                    note_lossy(&mut lossy, "frame-mixed-corner-styles-collapsed");
+                }
                 let radii = sketch_corner_list(n.radii);
                 style.insert(
                     "corners".into(),
@@ -4078,6 +3890,8 @@ pub(super) fn export_prepared_layer(
                         }
                     }
                     layer.insert("overrideValues".into(), Value::Array(values));
+                } else if fidelity_helpers::is_empty_symbol_instance_slot(doc, n) {
+                    fidelity_helpers::export_empty_symbol_instance_slot(n, images, &mut layer)?;
                 }
             }
             "shapeGroup" => {
@@ -5344,7 +5158,7 @@ pub(super) fn export_prepared_layer(
                     .get(id)
                     .is_some_and(|child| child.instance_origin.is_none())
             }) {
-                let derived = derive_materialized_instance_overrides(
+                let derived = fidelity_helpers::derive_materialized_instance_overrides(
                     doc,
                     n,
                     &instance.component_id,
@@ -5419,6 +5233,12 @@ pub(super) fn export_prepared_layer(
         }
         if !n.layout_grids.is_empty() && n.instance.is_none() {
             user_info.insert("layoutGrids".into(), json!(&n.layout_grids));
+        }
+        if class != "rectangle" && has_mixed_corner_styles(n) {
+            user_info.insert(
+                "cornerStyles".into(),
+                json!({"radii": n.radii, "styles": n.corner_styles}),
+            );
         }
         if let Some(overflow) = n.prototype_overflow {
             use crate::prototype::Overflow;
@@ -6331,13 +6151,17 @@ pub(super) fn encode_sketch(
                         crate::layout::Flow::Horizontal | crate::layout::Flow::Vertical
                     )
                 })
-                || n.kind == "frame" && (n.smoothing > 0. || n.radii.iter().any(|v| *v > 0.))
+                || n.kind == "frame"
+                    && (n.smoothing > 0.
+                        || n.radii.iter().any(|v| *v > 0.)
+                        || n.corner_style.is_some()
+                        || n.corner_styles.is_some())
                 || sketch_binding(doc, n, "sketchModernLayout").is_some()
                 || sketch_binding(doc, n, "sketchOverlay").is_some()
                 || sketch_binding(doc, n, SKETCH_FADE).is_some()
                 || sketch_binding(doc, n, crate::sketch_round::RECEIPT) == Some("true")
                 || sketch_binding(doc, n, SKETCH_FIXED_UNPINNED_AXES).is_some()
-                || sketch_binding(doc, n, "sketchGhentInstanceFill") == Some("true")
+                || fidelity_helpers::symbol_instance_has_ghent_container_fill(doc, n)
                 || n.prototype_overflow.is_some()
                 || sketch_binding(doc, n, crate::sketch_keys::PROTOTYPE_VIEWPORT).is_some()
         })

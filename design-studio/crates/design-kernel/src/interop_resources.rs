@@ -241,6 +241,55 @@ pub(crate) fn import_fonts(
     files: &BTreeMap<String, Vec<u8>>,
     doc: &mut Document,
 ) -> Result<BTreeMap<String, String>, Error> {
+    import_fonts_filtered(source, files, doc, None)
+}
+
+fn font_reference_needed(
+    reference: &Value,
+    identities: Option<&Vec<Value>>,
+    position: usize,
+    needed: &std::collections::BTreeSet<String>,
+) -> bool {
+    let postscript_names = reference["postscriptNames"].as_array();
+    if let Some(names) = postscript_names
+        && names.iter().any(|name| {
+            name.as_str()
+                .is_some_and(|n| needed.contains(&n.to_ascii_lowercase()))
+        })
+    {
+        return true;
+    }
+    if let Some(id_list) = identities {
+        let mut match_identity = |entry: &Value| {
+            entry["id"]
+                .as_str()
+                .is_some_and(|id| needed.contains(&id.to_ascii_lowercase()))
+                || entry["name"]
+                    .as_str()
+                    .is_some_and(|name| needed.contains(&name.to_ascii_lowercase()))
+        };
+        if id_list.get(position).is_some_and(&mut match_identity) {
+            return true;
+        }
+        if let Some(names) = postscript_names
+            && id_list.iter().any(|entry| {
+                entry["name"].as_str().is_some_and(|n| {
+                    names.iter().any(|ps| ps.as_str() == Some(n)) && match_identity(entry)
+                })
+            })
+        {
+            return true;
+        }
+    }
+    false
+}
+
+pub(crate) fn import_fonts_filtered(
+    source: &Value,
+    files: &BTreeMap<String, Vec<u8>>,
+    doc: &mut Document,
+    needed: Option<&std::collections::BTreeSet<String>>,
+) -> Result<BTreeMap<String, String>, Error> {
     let Some(refs) = source.get("fontReferences").filter(|v| !v.is_null()) else {
         return Ok(BTreeMap::new());
     };
@@ -293,6 +342,14 @@ pub(crate) fn import_fonts(
             return Err(invalid(
                 "Unsupported Sketch embedded font reference; keep original archive",
             ));
+        }
+        if let Some(needed_set) = needed {
+            let _ = reference["postscriptNames"]
+                .as_array()
+                .ok_or_else(|| invalid("Sketch font postscriptNames must be an array"))?;
+            if !font_reference_needed(reference, identities, position, needed_set) {
+                continue;
+            }
         }
         let bytes: Cow<'_, [u8]> = match data["_class"].as_str() {
             Some("MSJSONOriginalDataReference") => Cow::Owned(decode(
@@ -565,4 +622,398 @@ pub(crate) fn remap_fonts(
         }
     }
     Ok(())
+}
+
+fn scan_sketch_layer_fonts(
+    layer: &Value,
+    needed_fonts: &mut std::collections::BTreeSet<String>,
+    used_style_ids: &mut std::collections::BTreeSet<String>,
+    used_symbol_ids: &mut std::collections::BTreeSet<String>,
+) -> bool {
+    if layer
+        .pointer("/userInfo/com.futureox.design-kernel/textModel")
+        .is_some()
+    {
+        return false;
+    }
+    if let Some(attr) = layer.get("attributedString") {
+        if crate::sketch::archived_text::legacy_archive(attr).is_some() {
+            return false;
+        }
+        if let Some(runs) = attr.get("attributes").and_then(Value::as_array) {
+            for run in runs {
+                if let Some(name) = run
+                    .pointer("/attributes/MSAttributedStringFontAttribute/attributes/name")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    needed_fonts.insert(name.to_ascii_lowercase());
+                }
+            }
+        }
+    }
+    if let Some(name) = layer
+        .pointer("/style/textStyle/encodedAttributes/MSAttributedStringFontAttribute/attributes/name")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        needed_fonts.insert(name.to_ascii_lowercase());
+    }
+    if let Some(style_id) = layer
+        .get("sharedStyleID")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        used_style_ids.insert(style_id.to_ascii_uppercase());
+    }
+    if layer.get("_class").and_then(Value::as_str) == Some("symbolInstance") {
+        if let Some(symbol_id) = layer
+            .get("symbolID")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            used_symbol_ids.insert(symbol_id.to_ascii_uppercase());
+        }
+        if let Some(overrides) = layer.get("overrideValues").and_then(Value::as_array) {
+            for ov in overrides {
+                let name = ov
+                    .get("overrideName")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                if name.ends_with("_symbolID")
+                    && let Some(id) = ov
+                        .get("value")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                {
+                    used_symbol_ids.insert(id.to_ascii_uppercase());
+                } else if name.ends_with("_textStyle") {
+                    if let Some(id) = ov
+                        .get("value")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                    {
+                        used_style_ids.insert(id.to_ascii_uppercase());
+                    } else if let Some(obj) = ov.get("value").filter(|v| v.is_object()) {
+                        if let Some(font) = obj
+                            .pointer("/textStyle/encodedAttributes/MSAttributedStringFontAttribute/attributes/name")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                        {
+                            needed_fonts.insert(font.to_ascii_lowercase());
+                        } else {
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+        // Legacy Sketch 43-52 overrides dict may carry arbitrary textStyle/symbol swaps.
+        if layer
+            .get("overrides")
+            .and_then(Value::as_object)
+            .is_some_and(|map| !map.is_empty())
+        {
+            return false;
+        }
+    }
+    if let Some(children) = layer.get("layers").and_then(Value::as_array) {
+        for child in children {
+            if !scan_sketch_layer_fonts(child, needed_fonts, used_style_ids, used_symbol_ids) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Statically collect lowercased font PostScript/ID names needed by a bounded
+/// Sketch source window (`pages` + transitively instantiated `foreignSymbols` +
+/// referenced shared text styles). Returns `None` when conservative full font
+/// loading is required (e.g. legacy `archivedAttributedString` or `textModel`).
+pub(crate) fn collect_sketch_window_needed_fonts(
+    document: &Value,
+    pages: &BTreeMap<String, Value>,
+) -> Option<std::collections::BTreeSet<String>> {
+    let mut needed_fonts = std::collections::BTreeSet::new();
+    let mut used_style_ids = std::collections::BTreeSet::new();
+    let mut used_symbol_ids = std::collections::BTreeSet::new();
+    for page in pages.values() {
+        if !scan_sketch_layer_fonts(
+            page,
+            &mut needed_fonts,
+            &mut used_style_ids,
+            &mut used_symbol_ids,
+        ) {
+            return None;
+        }
+    }
+    if !used_symbol_ids.is_empty()
+        && let Some(foreign) = document.get("foreignSymbols").and_then(Value::as_array)
+    {
+        let mut by_symbol: BTreeMap<String, Vec<&Value>> = BTreeMap::new();
+        for entry in foreign {
+            if let Some(master) = entry.get("symbolMaster")
+                && let Some(sid) = master
+                    .get("symbolID")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+            {
+                by_symbol
+                    .entry(sid.to_ascii_uppercase())
+                    .or_default()
+                    .push(master);
+            }
+        }
+        let mut visited = std::collections::BTreeSet::new();
+        let mut pending: Vec<String> = used_symbol_ids.iter().cloned().collect();
+        while let Some(sid) = pending.pop() {
+            if !visited.insert(sid.clone()) {
+                continue;
+            }
+            if let Some(masters) = by_symbol.get(&sid) {
+                for master in masters {
+                    let before = used_symbol_ids.len();
+                    if !scan_sketch_layer_fonts(
+                        master,
+                        &mut needed_fonts,
+                        &mut used_style_ids,
+                        &mut used_symbol_ids,
+                    ) {
+                        return None;
+                    }
+                    if used_symbol_ids.len() > before {
+                        for next in &used_symbol_ids {
+                            if !visited.contains(next) {
+                                pending.push(next.clone());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if !used_style_ids.is_empty() {
+        let mut collect_style = |object: &Value, remote: Option<&str>| {
+            let local = object.get("do_objectID").and_then(Value::as_str);
+            let matched = local.is_some_and(|id| used_style_ids.contains(&id.to_ascii_uppercase()))
+                || remote.is_some_and(|id| used_style_ids.contains(&id.to_ascii_uppercase()));
+            if matched
+                && let Some(name) = object
+                    .get("value")
+                    .or_else(|| object.get("style"))
+                    .and_then(|s| {
+                        s.pointer(
+                            "/textStyle/encodedAttributes/MSAttributedStringFontAttribute/attributes/name",
+                        )
+                    })
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+            {
+                needed_fonts.insert(name.to_ascii_lowercase());
+            }
+        };
+        if let Some(objects) = document
+            .pointer("/layerTextStyles/objects")
+            .and_then(Value::as_array)
+        {
+            for object in objects {
+                collect_style(object, None);
+            }
+        }
+        if let Some(entries) = document.get("foreignTextStyles").and_then(Value::as_array) {
+            for entry in entries {
+                if let Some(local) = entry.get("localSharedStyle") {
+                    collect_style(local, entry.get("remoteStyleID").and_then(Value::as_str));
+                }
+            }
+        }
+    }
+    Some(needed_fonts)
+}
+
+/// Return the `fonts/...` archive member paths referenced by embedded
+/// `fontReferences` that are needed for a bounded Sketch source window, or
+/// `None` when conservative loading of all embedded fonts is required.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn needed_sketch_font_archive_paths(
+    document: &Value,
+    pages: &BTreeMap<String, Value>,
+) -> Option<std::collections::BTreeSet<String>> {
+    let needed = collect_sketch_window_needed_fonts(document, pages)?;
+    let mut paths = std::collections::BTreeSet::new();
+    let identities = document
+        .pointer("/userInfo/com.futureox.design-kernel/fontIdentities")
+        .and_then(Value::as_array);
+    for (position, reference) in document
+        .get("fontReferences")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .enumerate()
+    {
+        let data = &reference["fontData"];
+        if data["_class"] == "MSJSONFileReference"
+            && data["_ref_class"] == "MSFontData"
+            && font_reference_needed(reference, identities, position, &needed)
+            && let Some(path) = data["_ref"].as_str().filter(|p| p.starts_with("fonts/"))
+        {
+            paths.insert(path.to_owned());
+        }
+    }
+    Some(paths)
+}
+
+/// Prune `doc.fonts` in a bounded Sketch source window so only embedded fonts
+/// actually referenced by nodes reachable from the projected pages (including
+/// instantiated symbols and node-referenced shared text styles) are transmitted.
+#[cfg(any(not(target_arch = "wasm32"), test))]
+pub(crate) fn prune_unused_fonts(doc: &mut Document) {
+    if doc.fonts.is_empty() {
+        return;
+    }
+    let aux_pages: std::collections::BTreeSet<&str> = doc
+        .design_system
+        .as_ref()
+        .and_then(|s| s.sketch_containers.get(concat!("sketch", "AuxiliaryPages")))
+        .and_then(Value::as_object)
+        .map(|map| map.keys().map(String::as_str).collect())
+        .unwrap_or_default();
+    let mut visited = std::collections::BTreeSet::<String>::new();
+    let mut stack: Vec<String> = Vec::new();
+    for page in &doc.pages {
+        if !aux_pages.contains(page.id.as_str()) {
+            stack.extend(page.children.iter().cloned());
+        }
+    }
+    if stack.is_empty()
+        && !doc.nodes.is_empty()
+        && doc.pages.iter().all(|p| aux_pages.contains(p.id.as_str()))
+    {
+        stack.extend(doc.nodes.keys().cloned());
+    }
+    let mut used_fonts = std::collections::BTreeSet::<String>::new();
+    let mut used_styles = std::collections::BTreeSet::<String>::new();
+    while let Some(id) = stack.pop() {
+        if !visited.insert(id.clone()) {
+            continue;
+        }
+        let Some(node) = doc.nodes.get(&id) else {
+            continue;
+        };
+        if let Some(style) = node.text_style.as_deref() {
+            if !style.font_id.is_empty() {
+                used_fonts.insert(style.font_id.clone());
+            }
+            for fallback in &style.fallbacks {
+                if !fallback.is_empty() {
+                    used_fonts.insert(fallback.clone());
+                }
+            }
+        }
+        for run in &node.text_runs {
+            if let Some(fid) = run.font_id.as_deref().filter(|s| !s.is_empty()) {
+                used_fonts.insert(fid.to_owned());
+            }
+        }
+        for style_id in node.style_refs.values() {
+            if !style_id.is_empty() {
+                used_styles.insert(style_id.clone());
+            }
+        }
+        for child in &node.children {
+            if !visited.contains(child) {
+                stack.push(child.clone());
+            }
+        }
+        if let Some(inst) = node.instance.as_deref() {
+            if !inst.component_id.is_empty() && !visited.contains(&inst.component_id) {
+                stack.push(inst.component_id.clone());
+            }
+            for ids in inst.slot_contents.values() {
+                for sid in ids {
+                    if !visited.contains(sid) {
+                        stack.push(sid.clone());
+                    }
+                }
+            }
+            for fields in inst.overrides.values() {
+                if let Some(swap) = fields.get("swapComponent").and_then(Value::as_str)
+                    && !swap.is_empty()
+                    && !visited.contains(swap)
+                {
+                    stack.push(swap.to_owned());
+                }
+                if let Some(ts) = fields.get("textStyle").and_then(Value::as_object) {
+                    if let Some(fid) = ts
+                        .get("fontId")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                    {
+                        used_fonts.insert(fid.to_owned());
+                    }
+                    if let Some(fbs) = ts.get("fallbacks").and_then(Value::as_array) {
+                        for fb in fbs.iter().filter_map(Value::as_str).filter(|s| !s.is_empty()) {
+                            used_fonts.insert(fb.to_owned());
+                        }
+                    }
+                }
+                if let Some(runs) = fields.get("textRuns").and_then(Value::as_array) {
+                    for run in runs {
+                        if let Some(fid) = run
+                            .get("fontId")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                        {
+                            used_fonts.insert(fid.to_owned());
+                        }
+                    }
+                }
+                if let Some(refs) = fields.get("styleRefs").and_then(Value::as_object) {
+                    for sid in refs
+                        .values()
+                        .filter_map(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                    {
+                        used_styles.insert(sid.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    if !used_styles.is_empty()
+        && let Some(system) = doc.design_system.as_ref()
+    {
+        if let Some(aliases) = system
+            .sketch_containers
+            .get(concat!("sketch", "StyleAliases"))
+            .and_then(Value::as_object)
+        {
+            let extra: Vec<String> = used_styles
+                .iter()
+                .filter_map(|id| aliases.get(id).and_then(Value::as_str).map(str::to_owned))
+                .collect();
+            used_styles.extend(extra);
+        }
+        for style_id in &used_styles {
+            if let Some(style) = system.styles.get(style_id)
+                && style.kind == "text"
+            {
+                if let Some(fid) = style
+                    .value
+                    .get("fontId")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    used_fonts.insert(fid.to_owned());
+                }
+                if let Some(fbs) = style.value.get("fallbacks").and_then(Value::as_array) {
+                    for fb in fbs.iter().filter_map(Value::as_str).filter(|s| !s.is_empty()) {
+                        used_fonts.insert(fb.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    doc.fonts.retain(|id, _| used_fonts.contains(id));
 }

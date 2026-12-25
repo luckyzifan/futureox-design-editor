@@ -1480,12 +1480,18 @@ pub(super) fn admit_sketch_symbols(document: &mut Document) -> Result<Vec<String
         }
     }
     // Verify every instance references a resolved symbol master before mutating.
+    // Official Sketch 100.1 writes `symbolID: ""` on empty ("No Symbol") slots;
+    // those are admitted as empty group containers rather than rejected as missing
+    // external library symbols (#6750).
     // Compute parent-chain location diagnostics lazily only on the error branch.
     for node in document.nodes.values() {
         let Some(instance) = &node.instance else {
             continue;
         };
         let symbol = &instance.component_id;
+        if symbol.is_empty() {
+            continue;
+        }
         if !symbols.contains_key(&symbol.to_ascii_uppercase()) {
             let located = node_location(document, &node.id);
             let repair = if library_context.contains("未展开") {
@@ -1507,7 +1513,41 @@ pub(super) fn admit_sketch_symbols(document: &mut Document) -> Result<Vec<String
         }
     }
     for node in document.nodes.values_mut() {
-        if let Some(instance) = &mut node.instance {
+        if node
+            .instance
+            .as_ref()
+            .is_some_and(|instance| instance.component_id.is_empty())
+        {
+            let empty_inst = node.instance.take().expect("checked above");
+            node.bindings.remove(SKETCH_RESPONSIVE_INSTANCE);
+            node.bindings.remove(SKETCH_FUTUREOX_SYMBOL_PLACEMENT);
+            if !empty_inst.overrides.is_empty() {
+                let mut retained: Vec<Value> = node
+                    .bindings
+                    .get(crate::sketch_keys::STALE_OVERRIDES)
+                    .and_then(|raw| serde_json::from_str(raw).ok())
+                    .unwrap_or_default();
+                for (path, fields) in empty_inst.overrides {
+                    for (field, value) in fields {
+                        let override_name = if path == "self" {
+                            field
+                        } else {
+                            format!("{path}/{field}")
+                        };
+                        retained.push(json!({
+                            "_class": "overrideValue",
+                            "overrideName": override_name,
+                            "value": value,
+                            "retainedOfficialOverride": true,
+                        }));
+                    }
+                }
+                if let Ok(encoded) = serde_json::to_string(&retained) {
+                    node.bindings
+                        .insert(crate::sketch_keys::STALE_OVERRIDES.into(), encoded);
+                }
+            }
+        } else if let Some(instance) = &mut node.instance {
             let resolved_id = symbols
                 .get(&instance.component_id.to_ascii_uppercase())
                 .expect("validated above");
@@ -2103,7 +2143,9 @@ pub fn import_sketch_source_window(
             "Source conversion window exceeds its memory allowance".into(),
         ));
     }
-    finish_sketch_report(import_sketch_files(files)?)
+    let mut report = finish_sketch_report(import_sketch_window_files(files)?)?;
+    crate::interop_resources::prune_unused_fonts(&mut report.document);
+    Ok(report)
 }
 
 /// Already parsed native windows, under the same serialized entry/total
@@ -2238,15 +2280,20 @@ pub(super) fn import_sketch_source_parts_inner(
                 .ok_or_else(failure)?;
         }
     }
-    finish_sketch_report(import_sketch_parts(
+    let mut report = finish_sketch_report(import_sketch_parts_with_role(
         files,
         meta,
         document,
         pages,
         page_references,
         images,
-        false,
-    )?)
+        SketchImportRole {
+            library: false,
+            prune_unused_fonts: true,
+        },
+    )?)?;
+    crate::interop_resources::prune_unused_fonts(&mut report.document);
+    Ok(report)
 }
 
 pub(super) fn finish_sketch_report(mut document: Document) -> Result<SketchImportReport> {

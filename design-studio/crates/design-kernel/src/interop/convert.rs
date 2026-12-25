@@ -29,7 +29,7 @@ mod sketch_identities;
 use sketch_identities::{SketchIdentities, native_id, original_id};
 #[path = "sketch_path_fillet.rs"]
 mod sketch_path_fillet;
-use sketch_path_fillet::fillet_sketch_shape_path;
+use sketch_path_fillet::apply_sketch_shape_path_corners;
 #[cfg(not(target_arch = "wasm32"))]
 use sketch_path_fillet::import_fig_via_converter;
 #[cfg(all(test, unix))]
@@ -2253,89 +2253,15 @@ impl<'a> Importer<'a> {
                         network.curve_modes = Some(Box::new(curve_modes));
                     }
                     let is_open = sketch_bool(path_field("isClosed")) == Some(false);
-                    let mut corners_modeled = false;
-                    let closed_ring = !is_open
-                        && node.width > 1e-6
-                        && node.height > 1e-6
-                        && points.len() >= 3
-                        && network.vertices.len() == network.edges.len()
-                        && corner_radii
-                            .iter()
-                            .all(|radius| radius.is_finite() && (0. ..=1e7).contains(radius));
-                    // A native Sketch shapePath keeps its authored anchor
-                    // count. Model closed per-point radii as editable
-                    // cornerSource geometry (4 points + radii + curveModes)
-                    // instead of baking fillets into extra zero-radius points.
-                    if any_corner_radius && closed_ring && node.smoothing.is_finite() {
-                        let mut pixel_network = network.clone();
-                        for vertex in &mut pixel_network.vertices {
-                            vertex.x *= node.width;
-                            vertex.y *= node.height;
-                        }
-                        for edge in &mut pixel_network.edges {
-                            for handle in [&mut edge.c1, &mut edge.c2].into_iter().flatten() {
-                                handle.x *= node.width;
-                                handle.y *= node.height;
-                            }
-                        }
-                        let smoothing = node.smoothing.clamp(0., 1.);
-                        let smoothings = vec![smoothing; pixel_network.vertices.len()];
-                        if let Ok(Some(mut geometry)) = crate::fig_geometry::corner_geometry(
-                            &pixel_network,
-                            &corner_radii,
-                            &smoothings,
-                        ) {
-                            geometry.corner_source = Some(
-                                crate::vector_geometry::CornerSource {
-                                    network: pixel_network,
-                                    radii: corner_radii.clone(),
-                                    smoothing,
-                                    smoothings: None,
-                                    scale: [1., 1.],
-                                }
-                                .into(),
-                            );
-                            node.vector_geometry = Some(geometry.into());
-                            node.network = None;
-                            node.bindings.remove("sketchNormalizedCoordinates");
-                            corners_modeled = true;
-                        }
-                    }
-                    if !corners_modeled {
-                        if any_corner_radius
-                            && !is_open
-                            && node.width > 1e-6
-                            && node.height > 1e-6
-                            && points.len() >= 3
-                            && let Some(filleted) = fillet_sketch_shape_path(
-                                &network,
-                                &corner_radii,
-                                [node.width, node.height],
-                                node.smoothing,
-                            )
-                        {
-                            if let Ok(raw_points) = serde_json::to_string(points)
-                                && let Ok(sig) = serde_json::to_string(&filleted)
-                            {
-                                node.bindings.insert(
-                                    "sketchSourceRoundedPath".into(),
-                                    json!({"points": raw_points, "network": sig}).to_string(),
-                                );
-                            }
-                            network = filleted;
-                            corners_modeled = true;
-                        }
-                        node.network = Some((network).into());
-                    }
-                    if any_corner_radius {
-                        node.bindings.insert(
-                            crate::sketch_keys::POINT_CORNER_RADII.into(),
-                            serde_json::to_string(&corner_radii).unwrap_or_default(),
-                        );
-                        if !corners_modeled {
-                            import_lossy.push("shapepath-point-corner-radius-not-modeled".into());
-                        }
-                    }
+                    apply_sketch_shape_path_corners(
+                        &mut node,
+                        network,
+                        points,
+                        &corner_radii,
+                        any_corner_radius,
+                        is_open,
+                        &mut import_lossy,
+                    );
                 }
             }
             "text" => {
@@ -3542,6 +3468,7 @@ impl<'a> Importer<'a> {
             node.layout_grid = None;
             node.layout_grids = grids.into();
         }
+        sketch_styles::restore_container_corner_styles(&mut node, &user_ns);
         if let Some(flow) = layer.get("flow") {
             let settings = flow
                 .get("overlaySettings")
@@ -4344,6 +4271,8 @@ pub use sketch_symbols::{
     MAX_IMPORT_WARNINGS, SketchImportReport, import_sketch_library_report, import_sketch_report,
     import_sketch_report_with_libraries,
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub use crate::interop_resources::needed_sketch_font_archive_paths;
 #[cfg(not(target_arch = "wasm32"))]
 pub use sketch_symbols::{
     import_sketch_source_bitmap_window, import_sketch_source_parts,
