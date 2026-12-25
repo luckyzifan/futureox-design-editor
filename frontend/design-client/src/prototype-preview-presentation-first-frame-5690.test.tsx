@@ -27,7 +27,8 @@ type Rect = { left: number; top: number; right: number; bottom: number; width: n
 
 const pixels: CapturedFrame[] = []
 const sharedScope: any = { postMessage: () => {} }
-let activeWorker: any
+let activeWorker: BridgeWorker | undefined
+const requestOwners = new Map<number, BridgeWorker>()
 let booted: Promise<any> | undefined
 let prepPort: MessagePort | undefined
 let heldRender: { event: MessageEvent; release: () => void } | undefined
@@ -39,7 +40,16 @@ function rect(left: number, top: number, right: number, bottom: number): Rect {
 
 function bootWorker() {
   if (booted) return booted
-  sharedScope.postMessage = (data: unknown) => activeWorker?.onmessage?.({ data })
+  // The worker module is shared only by this in-process test bridge. A second
+  // client can send a module warm-up while a prior frame is in flight; do not
+  // route that frame's reply to the most recent sender.
+  sharedScope.postMessage = (data: unknown) => {
+    const message = data as { id?: number; buffer?: unknown; error?: unknown }
+    const owner = message.id === undefined ? activeWorker : requestOwners.get(message.id)
+    if (message.id !== undefined && (message.buffer !== undefined || message.error !== undefined))
+      requestOwners.delete(message.id)
+    if (owner && !owner.terminated) owner.onmessage?.({ data })
+  }
   booted = (async () => {
     const preparationScope: any = {}
     installTestGlobals({ self: preparationScope })
@@ -73,6 +83,8 @@ class BridgeWorker {
   postMessage(data: unknown) {
     if (this.terminated) return
     activeWorker = this
+    const requestId = (data as { id?: number } | null)?.id
+    if (requestId !== undefined) requestOwners.set(requestId, this)
     const command = (data as { command?: string } | null)?.command
     void bootWorker().then(() => {
       sharedScope.onmessage?.({ data })
@@ -87,7 +99,10 @@ class BridgeWorker {
       }
     }).catch(error => { this.onerror?.({ message: String(error) }) })
   }
-  terminate() { this.terminated = true }
+  terminate() {
+    this.terminated = true
+    for (const [id, owner] of requestOwners) if (owner === this) requestOwners.delete(id)
+  }
 }
 
 let root: Root | undefined
@@ -203,6 +218,7 @@ afterEach(async () => {
   holdNextRender = false
   pixels.length = 0
   activeWorker = undefined
+  requestOwners.clear()
   vi.unstubAllGlobals()
 })
 
@@ -229,7 +245,7 @@ test('mounted Figma inline preview and presentation draw frame 117 on first rend
     })
     await vi.waitFor(() => expect(pixels.length).toBeGreaterThan(0), { timeout: 10_000 })
     const inline = pixels.at(-1)
-    expect(inline).toMatchObject({ width: 544, height: 306 })
+    expect(inline).toMatchObject({ width: 544, height: Math.floor(544 * frame.height / frame.width + 1e-6) })
     expectFrame117Pixels(inline)
     expect(host.querySelector('.prototype-inline-header strong')?.textContent).toBe('117')
 
@@ -242,7 +258,7 @@ test('mounted Figma inline preview and presentation draw frame 117 on first rend
     })
     await vi.waitFor(() => expect(pixels.length).toBeGreaterThan(beforePresentation), { timeout: 10_000 })
     const presented = pixels.at(-1)
-    expect(presented).toMatchObject({ width: 1367, height: 768 })
+    expect(presented).toMatchObject({ width: Math.floor(768 * frame.width / frame.height + 1e-6), height: 768 })
     expectFrame117Pixels(presented)
     expect(host.querySelector('.prototype-present-header strong')?.textContent).toContain('117')
 
