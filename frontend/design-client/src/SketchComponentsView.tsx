@@ -24,6 +24,7 @@ import { usePropertyText } from './property-interface-messages'
 import { lookupDocumentEditor, rememberDocumentEditor } from './sketch-document-editor'
 import { applyAssetTextStyle, type Typography } from './sketch-shared-style'
 import { applySketchLayerStyle, captureLayerStyle } from './sketch-layer-style'
+import { captureSharedContext, writeSharedStyleContext } from './sketch-shared-context'
 import { captureTextStyle } from './sketch-text-style'
 import { clearWholeTextRunColor } from './text'
 import { importSketchLibraryFile } from './sketch-library-operations'
@@ -392,6 +393,7 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
         sample.name = title
         sample.fills = [paint('#000000')]
         system.styles[id] = captureLayerStyle(sample, title)
+        writeSharedStyleContext(draft, id, captureSharedContext(sample))
         draft.schemaVersion = Math.max(12, draft.schemaVersion) as DesignDocument['schemaVersion']
       } else if (category === 'frames' || category === 'graphics') {
         const point = placementPoint(creatingEditor)

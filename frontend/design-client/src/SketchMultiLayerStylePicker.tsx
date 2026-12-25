@@ -17,6 +17,7 @@ import {
   captureLayerStyle,
   copyLayerStyle,
 } from './sketch-layer-style'
+import { captureSharedContext, readSharedStyleContext, writeSharedStyleContext } from './sketch-shared-context'
 import { readSharedStyleFade, writeSharedStyleFade } from './sketch-shared-fade'
 import { applyAssetTextStyle, type Typography } from './sketch-shared-style'
 import { sketchStyleGroup, sketchStyleGroupRank } from './sketch-style-groups'
@@ -45,6 +46,7 @@ function updateLayerStyleFromSource(editor: Editor, styleId: string, sourceId: s
     const nextFade = source.sketchFade ? cloneValue(source.sketchFade) : undefined
     Object.assign(targetStyle, updated)
     writeSharedStyleFade(draft, styleId, nextFade)
+    writeSharedStyleContext(draft, styleId, captureSharedContext(source))
     bumpStyleEffectsSchema(draft, updated.effects, nextFade)
     for (const node of Object.values(draft.nodes)) {
       if (node.styleRefs?.fills !== styleId) continue
@@ -167,11 +169,12 @@ function SketchMultiStylePicker({ editor, nodes, kind }: { editor: Editor; nodes
       const previousKey = sample.styleRefs?.fills
       const previous = previousKey ? system.styles[previousKey] : undefined
       if (previous?.kind === 'paint' && !sample.sketchLayerStyleOverridden)
-        copyLayerStyle(sample, previous, previousKey ? readSharedStyleFade(draft, previousKey) : undefined, draft)
+        copyLayerStyle(sample, previous, previousKey ? readSharedStyleFade(draft, previousKey) : undefined, draft, previousKey ? readSharedStyleContext(draft, previousKey) : undefined)
       delete sample.sketchLayerStyleOverridden
       const captured = captureLayerStyle(sample, title)
       system.styles[id] = captured
       if (sample.sketchFade) writeSharedStyleFade(draft, id, sample.sketchFade)
+      writeSharedStyleContext(draft, id, captureSharedContext(sample))
       draft.schemaVersion = Math.max(12, draft.schemaVersion) as DesignDocument['schemaVersion']
       bumpStyleEffectsSchema(draft, captured.effects, sample.sketchFade)
       for (const node of targets) {

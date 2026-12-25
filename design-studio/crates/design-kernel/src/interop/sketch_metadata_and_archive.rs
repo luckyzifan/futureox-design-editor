@@ -1460,6 +1460,7 @@ pub(super) fn import_sketch_parts_with_role(
     let mut styles = BTreeMap::new();
     let mut style_fidelity: BTreeMap<String, Value> = BTreeMap::new();
     let mut shared_style_fades: BTreeMap<String, Value> = BTreeMap::new();
+    let mut shared_style_context: BTreeMap<String, Value> = BTreeMap::new();
     let mut style_aliases: Map<String, Value> = Map::new();
     for (kind, object, foreign, remote_id) in style_inputs {
         let Some(style_id) = object.get("do_objectID").and_then(Value::as_str) else {
@@ -1699,6 +1700,13 @@ pub(super) fn import_sketch_parts_with_role(
                 .unwrap_or(fade);
             shared_style_fades.insert(style_id.to_string(), value);
         }
+        if kind == "paint" && style_object.get("contextSettings").is_some() {
+            let (opacity, blend) = blend_of(&style_object);
+            shared_style_context.insert(
+                style_id.to_string(),
+                json!({"opacity": opacity.clamp(0., 1.), "blend": blend}),
+            );
+        }
         for (key, raw) in fidelity {
             if key == "updatableColors" || key == "importLossy" {
                 entry.insert(key, serde_json::from_str(&raw).unwrap_or(Value::Null));
@@ -1834,6 +1842,12 @@ pub(super) fn import_sketch_parts_with_role(
         sketch_containers.insert(
             "sharedStyleFades".into(),
             serde_json::to_value(&shared_style_fades).unwrap_or(Value::Null),
+        );
+    }
+    if !shared_style_context.is_empty() {
+        sketch_containers.insert(
+            "sharedStyleContext".into(),
+            serde_json::to_value(&shared_style_context).unwrap_or(Value::Null),
         );
     }
     // P1-13: foreign symbols — the embedded symbolMaster copy becomes a
@@ -2037,13 +2051,13 @@ pub(super) fn import_sketch_parts_with_role(
         }
         let settings = &payload["overlaySettings"];
         let has_placement = sketch_overlay_placement(settings);
-        // In modern Sketch a flow overrides the destination's position.
-        // Preserve the old explicit overlay action for legacy destinations.
-        let overlay = !settings.is_null()
-            && !automatic
-            && !destination
-                .as_ref()
-                .is_some_and(|id| overlay_frames.contains(id));
+        // Modern Sketch marks the destination artboard with `presentationStyle: 1`
+        // (`overlay_frames`) and only attaches `flow.overlaySettings` when the wire
+        // overrides placement; legacy files may mark the wire with `overlaySettings`.
+        let destination_is_overlay = destination
+            .as_ref()
+            .is_some_and(|id| overlay_frames.contains(id));
+        let overlay = !back && !automatic && (destination_is_overlay || !settings.is_null());
         if !settings.is_null() && !has_placement {
             notes.push("flow-overlaySettings-position-unmapped".into());
         }
@@ -2060,9 +2074,11 @@ pub(super) fn import_sketch_parts_with_role(
         // Older links store duration inside MSTransition. Their explicit
         // animation still takes precedence over reversing the incoming link.
         let animation = payload.get("animationType").and_then(Value::as_i64);
-        let transition_style = if back && animation.is_none() && modern_duration.is_none() {
+        let transition_style = if (back && animation.is_none() && modern_duration.is_none())
+            || (overlay && animation.is_none())
+        {
             None
-        } else if !overlay {
+        } else {
             match animation.unwrap_or(-1) {
                 -1 => Some("none".into()),
                 0 => Some("slide-right".into()),
@@ -2070,21 +2086,16 @@ pub(super) fn import_sketch_parts_with_role(
                 2 => Some("slide-bottom".into()),
                 3 => Some("slide-top".into()),
                 4 => Some("dissolve".into()),
-                5 => None,
+                5 if !overlay => None,
+                5 => {
+                    notes.push("flow-overlay-animation-unmapped".into());
+                    None
+                }
                 other => {
                     notes.push(format!("flow-animationType={other}"));
                     None
                 }
             }
-        } else {
-            if payload
-                .get("animationType")
-                .and_then(Value::as_i64)
-                .is_some_and(|v| v != -1)
-            {
-                notes.push("flow-overlay-animation-unmapped".into());
-            }
-            None
         };
         let animated_transition = transition_style
             .as_deref()

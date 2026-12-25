@@ -724,7 +724,7 @@ export function releaseLibraryKeepingInstances(editor: Editor, base: DesignDocum
             if (styleMap.has(key) || sameLibrary(owner)) delete installedStyles[key]
           if (!Object.keys(installedStyles).length) delete containers.sketchInstalledStyles
         }
-        for (const key of ['sharedStyleFidelity', 'sharedStyleFades'] as const) {
+        for (const key of ['sharedStyleFidelity', 'sharedStyleFades', 'sharedStyleContext'] as const) {
           const table = containers[key] as Record<string, unknown> | undefined
           if (!table) continue
           const nextTable: Record<string, unknown> = {}

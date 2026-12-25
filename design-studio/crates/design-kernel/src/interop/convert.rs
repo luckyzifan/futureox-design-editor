@@ -1695,7 +1695,7 @@ impl<'a> Importer<'a> {
                         return layer.pointer("/userInfo/com.futureox.design-kernel/sketchLayerStyleOverridden")
                             .and_then(Value::as_bool) == Some(true);
                     }
-                    style.get("fills").filter(|fills| fills.is_array()).is_some_and(|fills| {
+                    sketch_styles::context_settings_overridden(definition, node.opacity, &node.blend) || style.get("fills").filter(|fills| fills.is_array()).is_some_and(|fills| {
                         // Project both sides at this layer's dimensions, including radial fills.
                         definition.get("fills") != Some(fills) && self.paints(definition, "fills", size) != node.fills
                     })

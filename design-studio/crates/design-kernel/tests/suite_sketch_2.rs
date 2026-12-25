@@ -121,3 +121,6 @@ mod sketch_sections_stack_5871;
 
 #[path = "sketch_text_interop_5905.rs"]
 mod sketch_text_interop_5905;
+
+#[path = "issues_5839_5844_sketch_styles_proto.rs"]
+mod issues_5839_5844_sketch_styles_proto;

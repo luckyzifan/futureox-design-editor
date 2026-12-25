@@ -15,9 +15,11 @@ import { ColorInput } from './ColorInput'
 import { FontFaceOptions } from './FontFaceOptions'
 import { DraftInput } from './DraftInput'
 import type { Editor } from './engine'
-import { effect, node, paint, stroke, type DesignDocument, type DesignNode, type Effect, type Paint, type SketchFade, type Stroke } from './model'
+import { blendModes, effect, node, paint, stroke, type Blend, type DesignDocument, type DesignNode, type Effect, type Paint, type SketchFade, type Stroke } from './model'
+import { blendModeLabel } from './property-interface-messages'
 import { changedColor, colorFields } from './sketch-assets'
 import { type LayerStyle } from './sketch-layer-style'
+import { DEFAULT_SHARED_STYLE_CONTEXT, readSharedStyleContext, writeSharedStyleContext, type SharedStyleContext } from './sketch-shared-context'
 import { editAssetStyles, sourceFace, type Typography } from './sketch-shared-style'
 import { gradientInterpolationMode, gradientInterpolationValue, type GradientInterpolationMode } from './gradient-paint-editing'
 import { rememberGradientInterpolation } from './gradient-presets'
@@ -192,6 +194,15 @@ export function SketchSharedStyleEditor({ doc, id, editor, en, disabled }: {
     Record<string, { nativeCornerSettings?: { corners?: unknown } }> | undefined)?.[id]?.nativeCornerSettings
   const retained = !style.sketchCorners && rawCorners?.corners !== undefined
   const sharedFade = style.kind === 'paint' ? readSharedStyleFade(doc, id) : undefined
+  const sharedContext = style.kind === 'paint'
+    ? readSharedStyleContext(doc, id) ?? DEFAULT_SHARED_STYLE_CONTEXT
+    : undefined
+  const updateContext = (fn: (ctx: SharedStyleContext) => SharedStyleContext) => {
+    update((_s, draft) => {
+      const current = readSharedStyleContext(draft, id) ?? DEFAULT_SHARED_STYLE_CONTEXT
+      writeSharedStyleContext(draft, id, fn(cloneValue(current)))
+    })
+  }
   const updateFade = (fn: (fade: SketchFade | undefined) => SketchFade | undefined) => {
     update((_s, draft) => {
       const current = readSharedStyleFade(draft, id)
@@ -253,9 +264,37 @@ export function SketchSharedStyleEditor({ doc, id, editor, en, disabled }: {
     </>}
     {opacity(p.opacity, value => set(item => { item.opacity = value }))}
   </>
+  const contextBlends: readonly Blend[] = [
+    'normal', 'darken', 'multiply', 'color-burn', 'lighten', 'screen', 'color-dodge',
+    'overlay', 'soft-light', 'hard-light', 'difference', 'exclusion', 'hue', 'saturation',
+    'color', 'luminosity', 'plus-darker', 'plus-lighter',
+  ]
+  const activeContextBlend = sharedContext?.blend ?? 'normal'
+  const blendChoices = contextBlends.includes(activeContextBlend)
+    ? contextBlends
+    : [...contextBlends, activeContextBlend]
+  const labelLocale = en ? 'en' : 'zh-CN'
   return <fieldset disabled={disabled} className="asset-style">
     <h3>{t('样式', 'Style')}</h3>
     {style.kind === 'paint' && <>
+      {sharedContext && <section aria-label={t('图层不透明度与混合模式', 'Opacity and blend mode')} data-shared-style-section="context">
+        {opacity(sharedContext.opacity, value => updateContext(ctx => ({ ...ctx, opacity: value })))}
+        <label>
+          <span>{t('混合模式', 'Blend mode')}</span>
+          <SketchSelect
+            aria-label={t('混合模式', 'Blend mode')}
+            value={activeContextBlend}
+            onChange={e => {
+              const next = e.currentTarget.value as Blend
+              if (blendModes.includes(next)) updateContext(ctx => ({ ...ctx, blend: next }))
+            }}
+          >
+            {blendChoices.map(mode => (
+              <option key={mode} value={mode}>{blendModeLabel(mode, labelLocale)}</option>
+            ))}
+          </SketchSelect>
+        </label>
+      </section>}
       <label className="shared-corner-switch">
         <input type="checkbox" disabled={retained} checked={style.sketchCorners?.enabled ?? false} onChange={e => {
           const enabled = e.target.checked

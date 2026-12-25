@@ -37,7 +37,7 @@ export type Command =
   | { type: 'sketchMask'; params: Record<string, unknown> }
   | { type: 'sketchFitGeometry'; id: string; patch: GroupFitPatch }
   | { type: 'constraintGeometry'; id: string; patch: GroupFitPatch }
-  | { type: 'rescaleGeometry'; id: string; patch: Partial<DesignNode>; unboundPaths?: string[]; working: Working }
+  | { type: 'rescaleGeometry'; id: string; patch: Partial<DesignNode>; unboundPaths?: string[]; unappliedStyles?: string[]; working: Working }
   | { type: 'textRange'; id: string; text: string; fontSize: number; textStyle: TextStyle | null; textStyleChanged?: boolean; textRuns: TextRun[] }
   | ({ type: 'vectorNetwork'; id: string } & FittedVectorNetwork)
   | { type: 'remove'; id: string }
@@ -138,16 +138,27 @@ export function rescalePatchPlan(
   nodeId: string,
   prevBindings: Record<string, string> | undefined,
   patch: Partial<DesignNode>,
-): { nodePatch: Partial<DesignNode>; unboundPaths: string[]; ops: AutomationOp[] } {
-  const { bindings, ...nodePatch } = patch
+  prevStyleRefs?: Record<string, string>,
+): { nodePatch: Partial<DesignNode>; unboundPaths: string[]; unappliedStyles: string[]; ops: AutomationOp[] } {
+  const { bindings, styleRefs, sketchLayerStyleOverridden, sketchTextStyleOverridden, ...nodePatch } = patch
   const unboundPaths = Object.hasOwn(patch, 'bindings') && prevBindings
     ? Object.keys(prevBindings).filter(path => !bindings || !Object.hasOwn(bindings, path))
     : []
+  const styleFields = new Set<string>()
+  if (Object.hasOwn(patch, 'styleRefs') && prevStyleRefs) {
+    for (const field of Object.keys(prevStyleRefs)) {
+      if (!styleRefs || !Object.hasOwn(styleRefs, field)) styleFields.add(field)
+    }
+  }
+  if (sketchLayerStyleOverridden && prevStyleRefs?.fills) styleFields.add('fills')
+  if (sketchTextStyleOverridden && prevStyleRefs?.textStyle) styleFields.add('textStyle')
+  const unappliedStyles = [...styleFields]
   const ops: AutomationOp[] = [
     ...unboundPaths.map(path => ({ method: 'variable.unbind', params: { nodeId, path } })),
+    ...unappliedStyles.map(field => ({ method: 'style.unapply', params: { nodeId, field } })),
     { method: 'node.update', params: { ids: [nodeId], patch: nodePatch } },
   ]
-  return { nodePatch, unboundPaths, ops }
+  return { nodePatch, unboundPaths, unappliedStyles, ops }
 }
 export function ensureText(working: Working) {
   if (working.kind !== 'text') throw new PluginApiError('invalid_kind', 'This property is only available on text')
@@ -838,6 +849,7 @@ export function createCommandCompiler({
       } else if (command.type === 'rescaleGeometry') {
         synthetic.set(command.id, cloneWorking(command.working))
         for (const path of command.unboundPaths ?? []) ops.push({ method: 'variable.unbind', params: { nodeId: command.id, path } })
+        for (const field of command.unappliedStyles ?? []) ops.push({ method: 'style.unapply', params: { nodeId: command.id, field } })
         ops.push({ method: 'node.update', params: { ids: [command.id], patch: command.patch } })
       } else if (command.type === 'sketchTextSpacing') {
         const working = synthetic.get(command.id) ?? fromDocument(command.id)

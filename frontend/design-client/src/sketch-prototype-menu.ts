@@ -89,7 +89,10 @@ export function canEditSketchPrototype(editor: Editor, command: SketchPrototypeE
     if (!action) return false
     if (command === 'sketch-trigger-toggle') return !!action.target && !!sketchOverlay(doc, doc.nodes[action.target])
     if (category === 'remove' || category === 'trigger') return true
-    if (category === 'easing') return action.kind === 'navigate' && action.transitionStyle !== 'none'
+    const animatedAction = action.kind === 'navigate' || action.kind === 'overlay' || action.kind === 'back'
+    if (command === 'sketch-animation-smart') return action.kind === 'navigate' || action.kind === 'back'
+    if (category === 'animation' || category === 'slide') return animatedAction
+    if (category === 'easing') return animatedAction && action.transitionStyle !== 'none'
     return action.kind === 'navigate'
   })
 }

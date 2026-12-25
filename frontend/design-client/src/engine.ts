@@ -1933,7 +1933,7 @@ export class Editor {
       }
     }
     const nodes = { ...base.nodes }
-    for (const [id, patch] of Object.entries(patches)) { const next = { ...nodes[id], ...patch }; if (Object.hasOwn(patch, 'bindings') && patch.bindings === undefined) delete next.bindings; nodes[id] = next }
+    for (const [id, patch] of Object.entries(patches)) { const next = { ...nodes[id] }; applyScaleNodePatch(next, patch); nodes[id] = next }
     try {
       const visible = measureCpuStage(CpuStage.previewPrepare, () => {
         const candidate = { ...base, nodes }
@@ -4920,7 +4920,7 @@ export class Editor {
       this.change('等比缩放图层', doc => {
         for (const [id, patch] of Object.entries(patches)) {
           const node = doc.nodes[id]
-          if (node) applyScaleNodePatch(node, patch)
+          if (node) applyScaleNodePatch(node, patch, doc)
         }
       })
       return this.state.doc !== before

@@ -7,6 +7,7 @@ pub(super) fn normalize_export_action_duration(action: &mut crate::prototype::Ac
         ),
         None => match action.kind.as_str() {
             "navigate" => action.transition_should_smart_animate != Some(false),
+            "overlay" => true,
             "back" => {
                 action.transition_should_smart_animate == Some(true)
                     || (action.transition_should_smart_animate != Some(false)
