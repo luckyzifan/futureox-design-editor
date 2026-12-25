@@ -4515,7 +4515,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     }
     const layer = gestureFollow.current
     if (!layer || !isGroupDragLayer(layer)) { d.groupFollow = null; return false }
-    if (!groupDragFits(d.groupFollow, matrix, margin)) { dropGestureFollow(); return false }
+    if (!layer.canPlace(matrix, margin)) { dropGestureFollow(); return false }
     layer.place(matrix, _screen)
     return true
   }

@@ -1,6 +1,6 @@
 import type { Bounds, DesignDocument, DesignNode, Matrix, Point } from './model'
 import { intersectBounds, intersects, unionBounds } from './geometry'
-import { apply } from './commands/affine'
+import { apply, multiply } from './commands/affine'
 import { retainedCaptureGeometry } from './retained-board-capture'
 import { concealCanvasFeedback, restoreCanvasFeedbackVisibility } from './canvas-move-feedback'
 import {
@@ -233,7 +233,7 @@ export function uniformCropColor(context: Pick<CanvasRenderingContext2D, 'getIma
   return color
 }
 
-export type GroupDragLayer = GestureFollowLayer & { readonly group: true }
+export type GroupDragLayer = GestureFollowLayer & { readonly group: true; canPlace(translation: Matrix, margin: number): boolean }
 
 export function isGroupDragLayer(layer: GestureFollowLayer): layer is GroupDragLayer {
   return (layer as GroupDragLayer).group === true
@@ -377,22 +377,32 @@ export function mountGroupDragPreview(host: HTMLElement, options: {
   let holding = false
   let waiting: DesignDocument | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
+  let baseDelta: Matrix | undefined
+  let lastDelta: Matrix | undefined
+  const effectiveDelta = (delta: Matrix) => baseDelta ? multiply(delta, baseDelta) : delta
   const layer: GroupDragLayer = {
     group: true,
     ids: options.ids,
     get holding() { return holding },
     get waiting() { return waiting },
     reconceal(next) { if (!destroyed) concealCanvasFeedback(next, options.ids, hidden) },
+    canPlace(worldDelta, margin) {
+      const effective = effectiveDelta(worldDelta)
+      return !destroyed && !!groupDragDeviceOffset(effective, options.view.zoom, pixelRatio) &&
+        groupDragFits(options.plan, effective, margin)
+    },
     place(worldDelta, _screen) {
       if (destroyed) return
       const started = import.meta.env.DEV ? performance.now() : 0
-      const offset = groupDragDeviceOffset(worldDelta, options.view.zoom, pixelRatio)
+      const effective = effectiveDelta(worldDelta)
+      const offset = groupDragDeviceOffset(effective, options.view.zoom, pixelRatio)
       if (!offset) return
+      lastDelta = effective
       for (const sprite of placed) sprite.style.transform = `translate(${offset.x}px, ${offset.y}px)`
       if (polygon) {
         const camera = followCamera(options.view)
         polygon.setAttribute('points', options.corners.map(corner => {
-          const at = apply(camera, apply(worldDelta, corner))
+          const at = apply(camera, apply(effective, corner))
           return `${at.x},${at.y}`
         }).join(' '))
       }
@@ -402,7 +412,7 @@ export function mountGroupDragPreview(host: HTMLElement, options: {
         root.dataset.placeSamples = JSON.stringify(samples.slice(-120))
       }
     },
-    holdForCommit() { holding = true },
+    holdForCommit() { holding = true; baseDelta = lastDelta },
     reclaim() {
       clearTimeout(timer)
       timer = undefined
