@@ -113,7 +113,7 @@ import { breakOpenPageMaskChain, creationToolStaysArmed } from './shape-creation
 import { isEmptyLeafAlphaMask } from './mask-coverage'
 import { deeperSelectionHit, interactivePath, navigateSelection, shallowSelectionHit, sketchDeleteSuccessor } from './selection-hierarchy'
 import * as Components from './components'
-import { allParents, worldMatrix, multiply, inverse, translate, apply, scene, subtreeWorldBox, unionBounds, boxPoints, bounds, contours, contoursToNetwork, SpatialIndex, hiddenActiveMaskSelectionEntry, type SceneEntry, type ParentMap, contains, pointInContours } from './geometry'
+import { allParents, worldMatrix, multiply, inverse, translate, apply, clampConnectorPoint, scene, subtreeWorldBox, unionBounds, boxPoints, bounds, contours, contoursToNetwork, SpatialIndex, hiddenActiveMaskSelectionEntry, type SceneEntry, type ParentMap, contains, pointInContours } from './geometry'
 import { restorePreservedMoveParents } from './canvas-preserved-parent'
 import {
   kernelSpatialDocument,
@@ -1465,7 +1465,7 @@ export class Editor {
             if (!deltaWorld.every(Number.isFinite)) continue
             const conn = draft.nodes[id].connector!
             for (const side of ['from', 'to'] as const) {
-              if (!conn[side].nodeId) conn[side].point = apply(deltaWorld, conn[side].point)
+              if (!conn[side].nodeId) { const point = clampConnectorPoint(apply(deltaWorld, conn[side].point)); if (point) conn[side].point = point }
             }
           }
         }
@@ -1479,7 +1479,7 @@ export class Editor {
               if (ep.nodeId && !projectedNode(authored, ep.nodeId)) {
                 const e = draft.nodes[id].connector![side]
                 const old = projectedNode(before.doc, ep.nodeId)
-                if (old && e.anchor) e.point = apply(worldMatrix(before.doc, ep.nodeId), { x: old.width * e.anchor.x, y: old.height * e.anchor.y })
+                if (old && e.anchor) { const point = clampConnectorPoint(apply(worldMatrix(before.doc, ep.nodeId), { x: old.width * e.anchor.x, y: old.height * e.anchor.y })); if (point) e.point = point }
                 delete e.nodeId
                 delete e.anchor
               }
@@ -3789,10 +3789,7 @@ export class Editor {
           if (ep.nodeId && nextPages.get(ep.nodeId) !== connPage) {
             const oldTarget = d.nodes[ep.nodeId]
             if (oldTarget && ep.anchor) {
-              ep.point = apply(worldMatrix(d, oldTarget.id, parents), {
-                x: oldTarget.width * ep.anchor.x,
-                y: oldTarget.height * ep.anchor.y,
-              })
+              const point = clampConnectorPoint(apply(worldMatrix(d, oldTarget.id, parents), { x: oldTarget.width * ep.anchor.x, y: oldTarget.height * ep.anchor.y })); if (point) ep.point = point
             }
             delete ep.nodeId
             delete ep.anchor

@@ -1,9 +1,13 @@
 import {
   blank,
   container,
+  defaultLayout,
+  defaultSizing,
+  LAYOUT_GAP_LIMIT,
   node,
   paint,
   uid,
+  validGridTrack,
   validateDocument,
   type AutoLayout,
   type Constraints,
@@ -23,11 +27,11 @@ import { clearWholeTextRunColor, importFonts } from './text'
 import { allParents } from './geometry'
 import { isEmbeddedRasterUri } from './embedded-raster'
 import { isRasterReference } from './raster-assets'
-import { hasExtendedPrototypeTriggers, PROTOTYPE_TRIGGER_SCHEMA } from './prototype-triggers'
+import { hasExtendedPrototypeTriggers, isPrototypeTrigger, normalizePrototypeKey, PROTOTYPE_TRIGGER_SCHEMA } from './prototype-triggers'
 import { profileTopology, syncProfileSeamAt } from './stroke-profile'
 import { prototypeInteractionNeedsSchema38 } from './schema-features'
 import { hasLogic, validateLogicActions } from './prototype-logic'
-import { prototypeNeedsSchema12, type PrototypeAction } from './prototype'
+import { isSafePrototypeUrl, prototypeNeedsSchema12, type PrototypeAction } from './prototype'
 type PrototypeEvent = NonNullable<DesignDocument['prototype']>['interactions'][string][number]
 import { readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
 import { sanitizeDesignSystemForUnmanaged, sanitizeNodeForUnmanaged } from './unmanaged-colors'
@@ -147,33 +151,205 @@ function captureSelectiveMeta(source: DesignDocument, original: DesignNode): Sel
   return meta
 }
 
+const COORDINATE_LIMIT = 1e7
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  !!value && typeof value === 'object' && !Array.isArray(value)
+const boundedNumber = (value: unknown, min: number, max: number): value is number =>
+  typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max
+const validSizeDimension = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isFinite(value) && value > 0 && value <= COORDINATE_LIMIT
+const hasOnlyKeys = (value: Record<string, unknown>, keys: readonly string[]) =>
+  Object.keys(value).every(key => keys.includes(key))
+
+const LAYOUT_KEYS = [
+  'mode', 'gap', 'lineGap', 'padding', 'wrap', 'reverseFlow', 'bordersAffectLayout',
+  'stackingOrder', 'alignContent', 'sketchWrapAlignment', 'justify', 'align', 'columns',
+  'fillRows', 'gridColumns', 'gridRows',
+] as const
+const LAYOUT_JUSTIFY = ['start', 'center', 'end', 'stretch', 'space-between', 'space-around', 'space-evenly', 'unsafe-center', 'unsafe-end']
+const LAYOUT_ALIGN = ['start', 'center', 'end', 'stretch', 'unsafe-center', 'unsafe-end']
+const LAYOUT_WRAP_ALIGN = ['start', 'center', 'end', 'space-between', 'space-around', 'space-evenly']
+const SIZING_KEYS = [
+  'width', 'height', 'widthRatio', 'heightRatio', 'minWidth', 'minHeight', 'maxWidth',
+  'maxHeight', 'absolute', 'alignSelf', 'justifySelf', 'columnSpan', 'rowSpan', 'columnStart', 'rowStart',
+] as const
+const SIZE_MODES = ['fixed', 'hug', 'fill', 'relative']
+const CONSTRAINT_KEYS = ['horizontal', 'vertical', 'referenceWidth', 'referenceHeight', 'unclampedWidth', 'unclampedHeight', 'frameScoped'] as const
+const CONSTRAINT_ANCHORS = ['start', 'center', 'end', 'stretch', 'scale']
+
+function validAutoLayoutValue(raw: unknown): raw is AutoLayout {
+  if (!isRecord(raw) || !hasOnlyKeys(raw, LAYOUT_KEYS)) return false
+  const l = { ...defaultLayout(), ...raw } as Record<string, unknown>
+  if (!['none', 'horizontal', 'vertical', 'grid'].includes(l.mode as string)) return false
+  if (!boundedNumber(l.gap, -LAYOUT_GAP_LIMIT, LAYOUT_GAP_LIMIT) ||
+      !boundedNumber(l.lineGap, -LAYOUT_GAP_LIMIT, LAYOUT_GAP_LIMIT)) return false
+  if (!Array.isArray(l.padding) || l.padding.length !== 4 || !l.padding.every(v => boundedNumber(v, 0, 1e5))) return false
+  if (typeof l.wrap !== 'boolean' || typeof l.fillRows !== 'boolean') return false
+  if (l.reverseFlow !== undefined && typeof l.reverseFlow !== 'boolean') return false
+  if (l.bordersAffectLayout !== undefined && typeof l.bordersAffectLayout !== 'boolean') return false
+  if (l.stackingOrder !== undefined && !['first-on-top', 'last-on-top'].includes(l.stackingOrder as string)) return false
+  if (l.sketchWrapAlignment !== undefined && !LAYOUT_WRAP_ALIGN.includes(l.sketchWrapAlignment as string)) return false
+  if (l.alignContent !== undefined && (l.wrap !== true || l.alignContent !== 'space-between')) return false
+  if (!Number.isInteger(l.columns) || !boundedNumber(l.columns, 1, 64)) return false
+  if (!LAYOUT_JUSTIFY.includes(l.justify as string)) return false
+  const align = l.align as string
+  if (!LAYOUT_ALIGN.includes(align) && !(align === 'baseline' && l.mode === 'horizontal')) return false
+  if (l.gridColumns !== undefined && (!Array.isArray(l.gridColumns) || l.gridColumns.length > 64 ||
+      (l.gridColumns.length > 0 && l.gridColumns.length !== l.columns) || !l.gridColumns.every(validGridTrack))) return false
+  if (l.gridRows !== undefined && (!Array.isArray(l.gridRows) || l.gridRows.length > 64 ||
+      !l.gridRows.every(validGridTrack))) return false
+  return true
+}
+
+function validSizingValue(raw: unknown): raw is Sizing {
+  if (!isRecord(raw) || !hasOnlyKeys(raw, SIZING_KEYS)) return false
+  const z = { ...defaultSizing(), ...raw } as Record<string, unknown>
+  if (!SIZE_MODES.includes(z.width as string) || !SIZE_MODES.includes(z.height as string)) return false
+  if (!boundedNumber(z.minWidth, 0.01, COORDINATE_LIMIT) || !boundedNumber(z.minHeight, 0.01, COORDINATE_LIMIT)) return false
+  if (!boundedNumber(z.maxWidth, z.minWidth as number, COORDINATE_LIMIT) ||
+      !boundedNumber(z.maxHeight, z.minHeight as number, COORDINATE_LIMIT)) return false
+  if (typeof z.absolute !== 'boolean') return false
+  if (z.alignSelf !== null && !['start', 'center', 'end', 'stretch'].includes(z.alignSelf as string)) return false
+  if (z.justifySelf !== undefined && z.justifySelf !== null &&
+      !['start', 'center', 'end', 'stretch'].includes(z.justifySelf as string)) return false
+  if (!Number.isInteger(z.columnSpan) || !boundedNumber(z.columnSpan, 1, 64) ||
+      !Number.isInteger(z.rowSpan) || !boundedNumber(z.rowSpan, 1, 64)) return false
+  if (z.columnStart !== undefined && (!Number.isInteger(z.columnStart) || !boundedNumber(z.columnStart, 1, 64))) return false
+  if (z.rowStart !== undefined && (!Number.isInteger(z.rowStart) || !boundedNumber(z.rowStart, 1, 256))) return false
+  for (const [mode, ratio] of [[z.width, z.widthRatio], [z.height, z.heightRatio]] as const) {
+    if ((mode === 'relative' || ratio !== undefined) && !boundedNumber(ratio, 0, 100)) return false
+  }
+  return true
+}
+
+function validConstraintsValue(raw: unknown): raw is Constraints {
+  if (!isRecord(raw) || !hasOnlyKeys(raw, CONSTRAINT_KEYS)) return false
+  if (raw.horizontal !== undefined && !CONSTRAINT_ANCHORS.includes(raw.horizontal as string)) return false
+  if (raw.vertical !== undefined && !CONSTRAINT_ANCHORS.includes(raw.vertical as string)) return false
+  for (const key of ['referenceWidth', 'referenceHeight'] as const) {
+    const value = raw[key]
+    if (value !== undefined && value !== null && !boundedNumber(value, 0.01, COORDINATE_LIMIT)) return false
+  }
+  for (const key of ['unclampedWidth', 'unclampedHeight'] as const) {
+    const value = raw[key]
+    if (value !== undefined && value !== null && !boundedNumber(value, -COORDINATE_LIMIT, COORDINATE_LIMIT)) return false
+  }
+  if (raw.frameScoped !== undefined && typeof raw.frameScoped !== 'boolean') return false
+  return true
+}
+
+const INTERACTION_KEYS = ['trigger', 'actions', 'delayMs', 'mediaHitTimeMs', 'condition', 'key', 'endActions'] as const
+const ACTION_KEYS = [
+  'url', 'openInNewTab', 'transitionStyle', 'springPreset', 'springParams', 'expression', 'thenActions',
+  'elseActions', 'kind', 'target', 'value', 'durationMs', 'easingCurve', 'overlayPosition', 'targetVariable',
+  'targetVariableModeId', 'targetVariableSetId', 'targetVariableSetKey', 'targetVariableData', 'mediaAction',
+  'mediaSkipByAmount', 'mediaSkipToTime', 'transitionShouldSmartAnimate', 'transitionOverridesEnabled',
+  'transitionPreserveScroll', 'transitionResetScrollPosition', 'transitionResetInteractiveComponents',
+  'transitionResetVideoPosition', 'scrollOffset', 'transitionDurationVar', 'transitionEasingVar', 'clipId',
+] as const
+const ACTION_KINDS = new Set([
+  'if', 'navigate', 'swap-with', 'overlay', 'swap-overlay', 'change-to', 'open-link', 'media',
+  'set-visibility', 'play-animation', 'pause-animation', 'stop-animation', 'back', 'close-overlay',
+  'scroll-to', 'set-variable',
+])
+const ACTION_STRING_FIELDS = [
+  'url', 'transitionStyle', 'springPreset', 'easingCurve', 'target', 'targetVariable',
+  'targetVariableModeId', 'targetVariableSetId', 'targetVariableSetKey', 'mediaAction',
+  'transitionDurationVar', 'transitionEasingVar', 'clipId',
+] as const
+const ACTION_BOOLEAN_FIELDS = [
+  'openInNewTab', 'transitionShouldSmartAnimate', 'transitionOverridesEnabled', 'transitionPreserveScroll',
+  'transitionResetScrollPosition', 'transitionResetInteractiveComponents', 'transitionResetVideoPosition',
+] as const
+const ACTION_NUMBER_FIELDS = ['durationMs', 'mediaSkipByAmount', 'mediaSkipToTime'] as const
+const ACTION_OBJECT_FIELDS = ['springParams', 'overlayPosition', 'targetVariableData', 'scrollOffset'] as const
+
+function validPrototypeActionShape(raw: unknown, depth = 0): raw is PrototypeAction {
+  if (!isRecord(raw) || depth > 16 || !hasOnlyKeys(raw, ACTION_KEYS)) return false
+  const kind = raw.kind
+  if (typeof kind !== 'string' || !ACTION_KINDS.has(kind)) return false
+  if (ACTION_STRING_FIELDS.some(key => raw[key] !== undefined && typeof raw[key] !== 'string')) return false
+  if (ACTION_BOOLEAN_FIELDS.some(key => raw[key] !== undefined && typeof raw[key] !== 'boolean')) return false
+  if (ACTION_NUMBER_FIELDS.some(key => raw[key] !== undefined && (typeof raw[key] !== 'number' || !Number.isFinite(raw[key])))) return false
+  if (ACTION_OBJECT_FIELDS.some(key => raw[key] !== undefined && !isRecord(raw[key]))) return false
+  if (raw.value !== undefined && raw.value !== null &&
+      !(typeof raw.value === 'string' || typeof raw.value === 'boolean' ||
+        (typeof raw.value === 'number' && Number.isFinite(raw.value)))) return false
+  if (raw.expression !== undefined && !isRecord(raw.expression)) return false
+  if (raw.thenActions !== undefined &&
+      (!Array.isArray(raw.thenActions) || raw.thenActions.length > 32 || !raw.thenActions.every(action => validPrototypeActionShape(action, depth + 1)))) return false
+  if (raw.elseActions !== undefined &&
+      (!Array.isArray(raw.elseActions) || raw.elseActions.length > 32 || !raw.elseActions.every(action => validPrototypeActionShape(action, depth + 1)))) return false
+  if (kind === 'if') {
+    if (!isRecord(raw.expression) || !Array.isArray(raw.thenActions) || !Array.isArray(raw.elseActions)) return false
+  } else if (raw.thenActions !== undefined || raw.elseActions !== undefined) {
+    return false
+  }
+  if (kind === 'open-link' && (!isSafePrototypeUrl(raw.url) ||
+      (raw.openInNewTab !== undefined && typeof raw.openInNewTab !== 'boolean'))) return false
+  if (kind !== 'open-link' && (raw.url !== undefined || raw.openInNewTab !== undefined)) return false
+  if (raw.scrollOffset !== undefined) {
+    const offset = raw.scrollOffset as Record<string, unknown>
+    if (kind !== 'scroll-to' || !hasOnlyKeys(offset, ['x', 'y']) ||
+        !boundedNumber(offset.x, -COORDINATE_LIMIT, COORDINATE_LIMIT) ||
+        !boundedNumber(offset.y, -COORDINATE_LIMIT, COORDINATE_LIMIT)) return false
+  }
+  const animationBridge = kind === 'play-animation' || kind === 'pause-animation' || kind === 'stop-animation'
+  if (animationBridge && (typeof raw.clipId !== 'string' || !raw.clipId || raw.clipId.length > 128)) return false
+  if (!animationBridge && raw.clipId !== undefined) return false
+  return true
+}
+
+function validPrototypeEventShape(raw: unknown): raw is PrototypeEvent {
+  if (!isRecord(raw) || !hasOnlyKeys(raw, INTERACTION_KEYS)) return false
+  const trigger = raw.trigger
+  if (!isPrototypeTrigger(trigger)) return false
+  if (!Array.isArray(raw.actions) || raw.actions.length > 32 || !raw.actions.every(action => validPrototypeActionShape(action))) return false
+  if (raw.endActions !== undefined) {
+    if (trigger !== 'while-hovering' && trigger !== 'while-pressing') return false
+    if (!Array.isArray(raw.endActions) || raw.endActions.length > 32 ||
+        !raw.endActions.every(action => validPrototypeActionShape(action))) return false
+  }
+  if (raw.key !== undefined &&
+      (trigger !== 'key' || typeof raw.key !== 'string' || normalizePrototypeKey(raw.key) !== raw.key)) return false
+  if (trigger === 'key' && raw.key === undefined) return false
+  if (raw.delayMs !== undefined && !boundedNumber(raw.delayMs, 0, 1e6)) return false
+  if (raw.mediaHitTimeMs !== undefined &&
+      (trigger !== 'on-media-hit' || raw.delayMs !== undefined || !boundedNumber(raw.mediaHitTimeMs, 0, 1e6))) return false
+  if (trigger === 'on-media-end' && raw.delayMs !== undefined && raw.delayMs !== 0) return false
+  if (raw.condition !== undefined) {
+    if (!isRecord(raw.condition) || !hasOnlyKeys(raw.condition, ['variable', 'equals']) ||
+        typeof raw.condition.variable !== 'string' || !raw.condition.variable ||
+        !Object.hasOwn(raw.condition, 'equals')) return false
+  }
+  return true
+}
+
 function sanitizeSelectiveMeta(raw: unknown): SelectiveClipboardMeta | undefined {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
-  const obj = raw as Record<string, unknown>
+  if (!isRecord(raw)) return undefined
+  const obj = raw
   const out: SelectiveClipboardMeta = {}
-  if (obj.position && typeof obj.position === 'object' && !Array.isArray(obj.position)) {
-    const p = obj.position as Record<string, unknown>
-    if (typeof p.x === 'number' && Number.isFinite(p.x) && typeof p.y === 'number' && Number.isFinite(p.y)) {
-      out.position = { x: p.x, y: p.y }
-    }
+  const position = obj.position
+  if (isRecord(position) &&
+      boundedNumber(position.x, -COORDINATE_LIMIT, COORDINATE_LIMIT) &&
+      boundedNumber(position.y, -COORDINATE_LIMIT, COORDINATE_LIMIT)) {
+    out.position = { x: position.x, y: position.y }
   }
-  if (obj.size && typeof obj.size === 'object' && !Array.isArray(obj.size)) {
-    const s = obj.size as Record<string, unknown>
-    if (typeof s.width === 'number' && Number.isFinite(s.width) && s.width > 0 &&
-        typeof s.height === 'number' && Number.isFinite(s.height) && s.height > 0) {
-      out.size = { width: s.width, height: s.height }
-    }
+  const size = obj.size
+  if (isRecord(size) && validSizeDimension(size.width) && validSizeDimension(size.height)) {
+    out.size = { width: size.width, height: size.height }
   }
-  if (obj.layout && typeof obj.layout === 'object' && !Array.isArray(obj.layout)) {
-    const l = obj.layout as Record<string, unknown>
+  if (isRecord(obj.layout)) {
+    const l = obj.layout
     const next: NonNullable<SelectiveClipboardMeta['layout']> = {}
-    if (l.layout && typeof l.layout === 'object' && !Array.isArray(l.layout)) next.layout = cloneValue(l.layout as AutoLayout)
-    if (l.sizing && typeof l.sizing === 'object' && !Array.isArray(l.sizing)) next.sizing = cloneValue(l.sizing as Sizing)
-    if (l.constraints && typeof l.constraints === 'object' && !Array.isArray(l.constraints)) next.constraints = cloneValue(l.constraints as Constraints)
+    if (validAutoLayoutValue(l.layout)) next.layout = cloneValue(l.layout)
+    if (validSizingValue(l.sizing)) next.sizing = cloneValue(l.sizing)
+    if (validConstraintsValue(l.constraints)) next.constraints = cloneValue(l.constraints)
     if (typeof l.smartLayout === 'string' && l.smartLayout.length > 0 && l.smartLayout.length <= 4096) next.smartLayout = l.smartLayout
     if (Object.keys(next).length) out.layout = next
   }
-  if (Array.isArray(obj.interactions)) {
+  if (Array.isArray(obj.interactions) && obj.interactions.length <= 32 &&
+      obj.interactions.every(event => validPrototypeEventShape(event))) {
     out.interactions = cloneValue(obj.interactions as PrototypeEvent[])
   }
   if (typeof obj.styleIncludesCorners === 'boolean') {
@@ -425,7 +601,9 @@ function validAgainstDestination(doc: DesignDocument, action: PrototypeAction): 
 
 function filterValidActions(doc: DesignDocument, actions: PrototypeAction[]): PrototypeAction[] {
   const valid: PrototypeAction[] = []
+  if (!Array.isArray(actions)) return valid
   for (const action of actions) {
+    if (!validPrototypeActionShape(action)) continue
     const copy = cloneValue(action)
     if (copy.kind === 'if') {
       copy.thenActions = copy.thenActions ? filterValidActions(doc, copy.thenActions) : []
@@ -450,7 +628,10 @@ function filterValidActions(doc: DesignDocument, actions: PrototypeAction[]): Pr
 
 function filterValidEvents(doc: DesignDocument, events: PrototypeEvent[]): PrototypeEvent[] {
   const out: PrototypeEvent[] = []
+  if (!Array.isArray(events)) return out
   for (const event of events) {
+    if (!validPrototypeEventShape(event)) continue
+    if (event.condition && (!doc.designSystem?.variables || !Object.hasOwn(doc.designSystem.variables, event.condition.variable))) continue
     const actions = filterValidActions(doc, event.actions)
     const endActions = event.endActions ? filterValidActions(doc, event.endActions) : undefined
     if (!actions.length && !endActions?.length) continue
@@ -633,6 +814,8 @@ export function pasteSelectiveProperties(
   if (mode === 'position') {
     const pos = selective?.position
     if (!pos) throw Error('剪贴板中没有位置信息；请先复制图层或拷贝属性')
+    if (!boundedNumber(pos.x, -COORDINATE_LIMIT, COORDINATE_LIMIT) ||
+        !boundedNumber(pos.y, -COORDINATE_LIMIT, COORDINATE_LIMIT)) throw Error('剪贴板中的位置信息无效')
     for (const id of ids) {
       const n = target.nodes[id]
       if (!n) throw Error('粘贴目标已移除')
@@ -644,6 +827,7 @@ export function pasteSelectiveProperties(
   if (mode === 'size') {
     const size = selective?.size
     if (!size) throw Error('剪贴板中没有尺寸信息；请先复制图层或拷贝属性')
+    if (!validSizeDimension(size.width) || !validSizeDimension(size.height)) throw Error('剪贴板中的尺寸信息无效')
     for (const id of ids) {
       const n = target.nodes[id]
       if (!n) throw Error('粘贴目标已移除')
@@ -663,6 +847,13 @@ export function pasteSelectiveProperties(
     if (!layoutInfo || (!layoutInfo.layout && !layoutInfo.sizing && !layoutInfo.constraints && !layoutInfo.smartLayout)) {
       throw Error('剪贴板中没有布局配置')
     }
+    if ((layoutInfo.layout !== undefined && !validAutoLayoutValue(layoutInfo.layout)) ||
+        (layoutInfo.sizing !== undefined && !validSizingValue(layoutInfo.sizing)) ||
+        (layoutInfo.constraints !== undefined && !validConstraintsValue(layoutInfo.constraints)) ||
+        (layoutInfo.smartLayout !== undefined &&
+          (typeof layoutInfo.smartLayout !== 'string' || layoutInfo.smartLayout.length === 0 || layoutInfo.smartLayout.length > 4096))) {
+      throw Error('剪贴板中的布局配置无效')
+    }
     let applied = 0
     for (const id of ids) {
       const n = target.nodes[id]
@@ -675,6 +866,16 @@ export function pasteSelectiveProperties(
       }
       if (layoutInfo.sizing) {
         n.sizing = cloneValue(layoutInfo.sizing)
+        if (target.schemaVersion < 29 && (
+          n.sizing.width === 'relative' || n.sizing.height === 'relative' ||
+          n.sizing.widthRatio !== undefined || n.sizing.heightRatio !== undefined)) {
+          target.schemaVersion = 29
+        }
+        if (target.schemaVersion < 38 && (
+          (n.sizing.justifySelf !== undefined && n.sizing.justifySelf !== null) ||
+          n.sizing.columnStart !== undefined || n.sizing.rowStart !== undefined)) {
+          target.schemaVersion = 38
+        }
         touched = true
       }
       if (layoutInfo.constraints) {
@@ -694,6 +895,9 @@ export function pasteSelectiveProperties(
   if (mode === 'interactions') {
     const events = selective?.interactions
     if (!events?.length) throw Error('剪贴板中没有原型交互')
+    if (!Array.isArray(events) || events.length > 32 || !events.every(event => validPrototypeEventShape(event))) {
+      throw Error('剪贴板中的原型交互无效')
+    }
     const valid = filterValidEvents(target, events)
     if (!valid.length) throw Error('剪贴板中的原型交互目标不存在于当前文档中')
     target.prototype ??= { interactions: {} }
