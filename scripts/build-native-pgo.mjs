@@ -24,8 +24,47 @@ const font = 'frontend/design-client/public/fonts/NotoSansSC.ttf'
 const lut = 'futureox-noise-luts.v1.bin'
 const trainingLabels = ['commit', 'delta', 'open', 'prepare', 'render-0', 'render-1', 'render-2']
 const uuid = i => '00000001-0000-4000-a000-' + String(i).padStart(12, '0')
-const usage = 'node scripts/build-native-pgo.mjs --dry-run | --run'
+const usage = 'node scripts/build-native-pgo.mjs --dry-run | --run [--bolt]'
 const text = (command, args, cwd) => execFileSync(command, args, { cwd, encoding: 'utf8', timeout: 30000 }).trim()
+
+export function boltSupportedHost(host) {
+  return /^(aarch64|x86_64)-unknown-linux-(gnu|musl)$/.test(host || '')
+}
+
+export function boltArgs(mode, input, output, fdata) {
+  if (mode === 'instrument') {
+    return [input, '--instrument', '--instrumentation-file=' + fdata, '-o', output]
+  }
+  if (mode === 'optimize') {
+    return [
+      input,
+      '-data=' + fdata,
+      '-o',
+      output,
+      '-reorder-blocks=ext-tsp',
+      '-reorder-functions=hfsort+',
+      '-split-functions',
+      '-split-all-cold',
+      '-icf=1',
+      '-dyno-stats',
+    ]
+  }
+  throw Error('Invalid BOLT mode: ' + mode)
+}
+
+function boltToolchain(repo, host) {
+  if (!boltSupportedHost(host)) {
+    throw Error('BOLT post-link optimization is supported only on Linux ELF hosts')
+  }
+  const tool = process.env.LLVM_BOLT ? resolve(process.env.LLVM_BOLT) : 'llvm-bolt'
+  let version
+  try {
+    version = text(tool, ['--version'], repo)
+  } catch {
+    throw Error('Install llvm-bolt or set LLVM_BOLT before enabling --bolt')
+  }
+  return { tool, version: sha256Hex(version) }
+}
 
 export function compilerIdentity(verbose, pinned, profdataVersion) {
   const host = /^host: (\S+)$/m.exec(verbose)?.[1]
@@ -58,20 +97,25 @@ export function pgoFeatures(host) {
   return [feature, ...(appleSiliconRowEncoder(host) ? [FAST_RGBA8_FEATURE] : [])]
 }
 
-export function pgoBuild(host, phase, scratch, env = process.env) {
+export function pgoBuild(host, phase, scratch, env = process.env, { bolt = false } = {}) {
   if (phase !== 'generate' && phase !== 'use') throw Error('Invalid PGO build phase')
+  if (bolt && !boltSupportedHost(host)) throw Error('BOLT post-link optimization is supported only on Linux ELF hosts')
   if (/[\x1f%]/.test(scratch)) throw Error('Invalid profile directory')
   const conflict = Object.keys(env).find(key => env[key] && /^(RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|CARGO_BUILD_RUSTFLAGS|CARGO_BUILD_RUSTC(_WRAPPER|_WORKSPACE_WRAPPER)?|CARGO_BUILD_BUILD_DIR|CARGO_TARGET_.*_RUSTFLAGS|CARGO_PROFILE_RELEASE_.*|CARGO_BUILD_TARGET|RUSTC|RUSTC_WRAPPER|RUSTC_WORKSPACE_WRAPPER|LLVM_PROFILE_FILE)$/i.test(key))
   if (conflict) throw Error('Conflicting Cargo or instrumentation override: ' + conflict)
   const target = join(scratch, 'cargo-' + phase)
   const profile = phase === 'generate' ? join(scratch, 'raw') : join(scratch, 'merged.profdata')
-  const flags = ['-Cstrip=symbols', '-Cprofile-' + phase + '=' + profile]
+  // Keep ELF relocations on Linux when post-link BOLT will rewrite basic blocks.
+  const flags = bolt && phase === 'use'
+    ? ['-Cprofile-' + phase + '=' + profile, '-Clink-arg=-Wl,--emit-relocs']
+    : ['-Cstrip=symbols', '-Cprofile-' + phase + '=' + profile]
   // Encoded rustflags replace target config, including the Windows CRT pin.
   if (host.endsWith('-msvc')) flags.push('-Ctarget-feature=+crt-static')
   const features = pgoFeatures(host)
   return {
     target,
     features,
+    bolt: Boolean(bolt),
     args: ['build', '--locked', '--release', '--target', host, '--target-dir', target,
       ...PGO_BINARIES.flatMap(item => ['-p', item.package, '--bin', item.binary]),
       '--features', features.join(',')],
@@ -201,8 +245,8 @@ export function mergeProfiles(profiler, scratch) {
   return sha256Hex(readFileSync(profile))
 }
 
-async function buildPgoBinaries(repo, scratch, tool, phase) {
-  const plan = pgoBuild(tool.host, phase, scratch)
+async function buildPgoBinaries(repo, scratch, tool, phase, options = {}) {
+  const plan = pgoBuild(tool.host, phase, scratch, process.env, options)
   execFileSync('cargo', plan.args, {
     cwd: join(repo, 'design-studio'), stdio: 'inherit',
     env: { ...process.env, CARGO_ENCODED_RUSTFLAGS: plan.flags, CARGO_INCREMENTAL: '0', CARGO_TARGET_DIR: plan.target },
@@ -216,16 +260,36 @@ async function buildPgoBinaries(repo, scratch, tool, phase) {
   return { executable: executables[binary], executables, native }
 }
 
-export async function buildNativePgo(repo = root, dryRun = true) {
+function optimizeWithBolt(boltTool, executable, repo, scratch) {
+  const fdata = join(scratch, 'bolt.fdata')
+  const instrumented = join(scratch, binary + '.bolt-inst')
+  const optimized = join(scratch, binary + '.bolt-opt')
+  execFileSync(boltTool.tool, boltArgs('instrument', executable, instrumented, fdata), { cwd: scratch, stdio: 'inherit' })
+  exerciseNative(requireRegular(instrumented), repo, scratch, 'bolt')
+  const fdataSha256 = sha256Hex(readFileSync(requireRegular(fdata)))
+  execFileSync(boltTool.tool, boltArgs('optimize', executable, optimized, fdata), { cwd: scratch, stdio: 'inherit' })
+  return { executable: requireRegular(optimized), profileSha256: fdataSha256 }
+}
+
+export async function buildNativePgo(repo = root, dryRun = true, { bolt = process.env.FUTUREOX_PGO_BOLT === '1' } = {}) {
   if (typeof dryRun !== 'boolean') throw Error('Expected explicit build mode')
   const tool = toolchain(repo)
+  const boltTool = bolt ? boltToolchain(repo, tool.host) : null
   const inputs = await nativeInputs(repo)
   const plan = { binary, feature, features: pgoFeatures(tool.host), binaries: PGO_BINARIES.map(item => item.binary),
     profile: 'release', host: tool.host, rust: tool.rust, llvm: tool.llvm,
+    bolt: boltTool ? { enabled: true, tool: boltTool.version } : { enabled: false },
     compiler: tool.compiler, cargo: tool.cargo, inputs, workload: sha256Hex(JSON.stringify(workload())) }
   const base = join(repo, '.local')
-  pgoBuild(tool.host, 'generate', base)
-  if (dryRun) return { ...plan, phases: ['generate', 'train', 'merge', 'use', 'compare'] }
+  pgoBuild(tool.host, 'generate', base, process.env, { bolt: false })
+  pgoBuild(tool.host, 'use', base, process.env, { bolt: Boolean(bolt) })
+  if (dryRun) {
+    return {
+      ...plan,
+      phases: bolt ? ['generate', 'train', 'merge', 'use', 'bolt-instrument', 'bolt-train', 'bolt-optimize', 'compare']
+        : ['generate', 'train', 'merge', 'use', 'compare'],
+    }
+  }
   mkdirSync(base, { recursive: true })
   const run = mkdtempSync(join(base, 'native-pgo-'))
   const scratch = join(run, 'work')
@@ -240,14 +304,21 @@ export async function buildNativePgo(repo = root, dryRun = true) {
     exerciseNative(training.executable, repo, scratch, 'generate')
     const profile = mergeProfiles(tool.profiler, scratch)
     await unchanged()
-    const result = await buildPgoBinaries(repo, scratch, tool, 'use')
+    const result = await buildPgoBinaries(repo, scratch, tool, 'use', { bolt: Boolean(bolt) })
     await unchanged()
     if (sha256Hex(readFileSync(join(scratch, 'merged.profdata'))) !== profile) throw Error('Profile changed during PGO build')
+    let finalExecutable = result.executable
+    let boltManifest = { enabled: false }
+    if (boltTool) {
+      const boltResult = optimizeWithBolt(boltTool, result.executable, repo, scratch)
+      finalExecutable = boltResult.executable
+      boltManifest = { enabled: true, tool: boltTool.version, profileSha256: boltResult.profileSha256 }
+    }
     mkdirSync(join(output, 'sidecar'), { recursive: true })
     mkdirSync(join(output, 'bin'))
     const suffix = process.platform === 'win32' ? '.exe' : ''
     const sidecar = join(output, 'sidecar', binary + suffix)
-    await installSidecar(result.executable, sidecar)
+    await installSidecar(finalExecutable, sidecar)
     for (const role of ['render', 'prepare']) await installSidecarLink(sidecar, join(output, 'bin', 'design-' + role + suffix))
     for (const item of PGO_BINARIES.filter(item => item.binary !== binary)) {
       await installSidecar(result.executables[item.binary], join(output, 'bin', item.binary + suffix))
@@ -263,7 +334,7 @@ export async function buildNativePgo(repo = root, dryRun = true) {
       item.binary,
       sha256Hex(readFileSync(join(output, item.binary === binary ? `sidecar/${item.binary}${suffix}` : `bin/${item.binary}${suffix}`))),
     ]))
-    const manifest = { ...plan, profileSha256: profile, binarySha256: binaryHashes[binary],
+    const manifest = { ...plan, bolt: boltManifest, profileSha256: profile, binarySha256: binaryHashes[binary],
       binaries: binaryHashes, resourceSha256: sha256Hex(readFileSync(join(output, lut))), exactCases: workload().length }
     writeFileSync(join(output, 'pgo.json'), JSON.stringify(manifest, null, 2) + '\n')
     renameSync(output, join(run, 'release'))
@@ -273,14 +344,39 @@ export async function buildNativePgo(repo = root, dryRun = true) {
   }
 }
 
+export function parsePgoCliArgs(argv) {
+  let mode = null
+  let bolt = false
+  for (const arg of argv) {
+    if (arg === '--help') {
+      if (argv.length !== 1) return null
+      return { help: true, mode: null, bolt: false }
+    }
+    if (arg === '--dry-run' || arg === '--run') {
+      if (mode) return null
+      mode = arg
+    } else if (arg === '--bolt') {
+      if (bolt) return null
+      bolt = true
+    } else {
+      return null
+    }
+  }
+  if (!mode) return null
+  return { help: false, mode, bolt }
+}
+
 if (isMainScript(import.meta.url)) {
-  const [mode, ...extra] = process.argv.slice(2)
-  if (mode === '--help' && !extra.length) console.log(usage)
-  else if (!['--dry-run', '--run'].includes(mode) || extra.length) {
+  const parsed = parsePgoCliArgs(process.argv.slice(2))
+  if (!parsed) {
     console.error(usage)
     process.exitCode = 2
+  } else if (parsed.help) {
+    console.log(usage)
   } else {
-    try { console.log(JSON.stringify(await buildNativePgo(root, mode === '--dry-run'), null, 2)) }
-    catch (error) { console.error(error.message); process.exitCode = 1 }
+    try {
+      const bolt = parsed.bolt || process.env.FUTUREOX_PGO_BOLT === '1'
+      console.log(JSON.stringify(await buildNativePgo(root, parsed.mode === '--dry-run', { bolt }), null, 2))
+    } catch (error) { console.error(error.message); process.exitCode = 1 }
   }
 }

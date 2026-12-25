@@ -55,6 +55,7 @@ function CommandSearchDialog({ editor, scope }: { editor: Editor; scope: Command
   const listId = useId()
   const dialog = useRef<HTMLElement>(null)
   const input = useRef<HTMLInputElement>(null)
+  const tabList = useRef<HTMLDivElement>(null)
   const filterTrigger = useRef<HTMLButtonElement>(null)
   const filterMenu = useRef<HTMLDivElement>(null)
   const running = useRef(false)
@@ -156,6 +157,12 @@ function CommandSearchDialog({ editor, scope }: { editor: Editor; scope: Command
   const chooseTab = (next: CommandSearchTab) => {
     setTab(next); setGroup(null); setActive(0)
   }
+  const tabs: readonly (readonly [CommandSearchTab, string])[] = [
+    ['all', text.tabAll],
+    ['assets', text.tabAssets],
+    ['plugins', text.tabPlugins],
+    ['actions', text.tabActions],
+  ]
   const activate = async (entry: CommandSearchEntry | undefined, swap = false) => {
     if (!entry || entry.disabled || running.current) return
     // In Sketch the unified Command Bar swaps a selected component instance
@@ -283,6 +290,7 @@ function CommandSearchDialog({ editor, scope }: { editor: Editor; scope: Command
         if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
           event.preventDefault()
           moveActive(event.key === 'ArrowDown' ? 1 : -1)
+          if (event.target !== input.current) input.current?.focus()
           return
         }
         if (event.key === 'Home' || event.key === 'End') {
@@ -290,7 +298,9 @@ function CommandSearchDialog({ editor, scope }: { editor: Editor; scope: Command
           moveActive(event.key === 'Home' ? 'home' : 'end')
           return
         }
-        if (event.key === 'Enter' && event.target === input.current) {
+        const targetEl = event.target as HTMLElement | null
+        const activeTabTarget = !!targetEl?.closest?.('[role="tab"]') && targetEl.getAttribute('aria-selected') === 'true'
+        if (event.key === 'Enter' && (event.target === input.current || (!filterOpen && activeTabTarget))) {
           event.preventDefault()
           if (!event.repeat) void activate(selected, swapModifier(event))
         }
@@ -319,13 +329,26 @@ function CommandSearchDialog({ editor, scope }: { editor: Editor; scope: Command
         {groups.map(item => <button type="button" role="menuitemradio" key={item} aria-checked={group === item}
           onClick={() => chooseGroup(item)}>{commandSearchGroupLabel(item, locale)}</button>)}
       </div>}
-      {showTabs && <div className="command-search-tabs" role="tablist" aria-label={text.tabsLabel}>
-        {([
-          ['all', text.tabAll],
-          ['assets', text.tabAssets],
-          ['plugins', text.tabPlugins],
-          ['actions', text.tabActions],
-        ] as const).map(([value, label]) => (
+      {showTabs && <div ref={tabList} className="command-search-tabs" role="tablist" aria-label={text.tabsLabel}
+        onKeyDown={event => {
+          if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+          if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+          if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight' && event.key !== 'Home' && event.key !== 'End') return
+          const targetTab = (event.target as HTMLElement | null)?.closest<HTMLButtonElement>('[role="tab"]')
+          if (!targetTab) return
+          event.preventDefault()
+          event.stopPropagation()
+          const currentValue = targetTab.dataset.commandTab as CommandSearchTab | undefined
+          const currentIndex = Math.max(0, tabs.findIndex(([value]) => value === (currentValue ?? tab)))
+          const nextIndex = event.key === 'Home' ? 0
+            : event.key === 'End' ? tabs.length - 1
+              : event.key === 'ArrowRight' ? (currentIndex + 1) % tabs.length
+                : (currentIndex - 1 + tabs.length) % tabs.length
+          const nextValue = tabs[nextIndex][0]
+          chooseTab(nextValue)
+          tabList.current?.querySelector<HTMLButtonElement>(`[data-command-tab="${nextValue}"]`)?.focus()
+        }}>
+        {tabs.map(([value, label]) => (
           <button key={value} type="button" role="tab" data-command-tab={value} aria-selected={tab === value}
             tabIndex={figmaSimplifyActionsFocus ? -1 : tab === value ? 0 : -1} onClick={() => chooseTab(value)}>{label}</button>
         ))}

@@ -11,12 +11,24 @@ Mechanical checks live in `node scripts/check-repo-contracts.mjs`, `node scripts
 
 ## Project workflows
 
-Check the revision before using a benchmark or a build recipe. Follow the [development skill](.agents/skills/futureox-design-development/SKILL.md) for shared operations and platform boundaries, the [rendering skill](.agents/skills/futureox-rendering-first/SKILL.md) for frame timing and exact output, and the [test runner](.agents/skills/futureox-incremental-test-runner/SKILL.md) for focused checks. Keep UI callback rate, worker submission rate and physical presentation separate.
+See [architecture & data flow](docs/ARCHITECTURE.zh-CN.md) for the pure-local desktop system layering, 19-crate map, and end-to-end data flows, and [dev workflow & verification guide](docs/DEV_WORKFLOW.zh-CN.md) for the full skill routing table, isolated worktree lifecycle, and 4-tier test matrix.
+
+Check the revision before using a benchmark or a build recipe. Keep UI callback rate, worker submission rate, and physical presentation separate. Follow the project skills:
+
+- [development](.agents/skills/futureox-design-development/SKILL.md) — shared editing transactions, multi-language & platform boundaries, error codes, safe cleanup.
+- [rendering](.agents/skills/futureox-rendering-first/SKILL.md) — frame timing, exact output, shader/GPU budgets, alternating A/B verification.
+- [incremental test runner](.agents/skills/futureox-incremental-test-runner/SKILL.md) — focused Rust/WASM/Electron/Bun/MCP checks, Cargo feature isolation, artifact reuse.
+- [Windows AI testing](.agents/skills/futureox-windows-ai-testing/SKILL.md) — automatic default-workspace launch, Win32 native modal dialog avoidance, Windows DX12/Vulkan GPU acceptance.
+- [repo storage shrink](.agents/skills/repo-storage-shrink/SKILL.md) — isolated worktree/branch teardown, stale build cache trimming, zero-data-loss disk cleanup.
+
+For isolated worktrees, initialize with `node scripts/prepare-worktree.mjs --worktree=/abs/wt` (outside the primary checkout so `.cargo/config.toml` `rustflags` do not stack) and tear down immediately after merge or push.
 
 ## Verification Commands
 
 - `node scripts/check-repo-contracts.mjs`
 - `node scripts/check-ratchets.mjs` — recorded debt (`scripts/ratchet-baseline.json`) may only fall: no ratchet count may rise, and a shipped source file may not exceed 3000 lines or grow past its recorded size. Lock in a decrease with `--lower-baseline`; raising a count is a deliberate baseline edit, never a flag.
 - `node --test scripts/repo-contracts.test.mjs scripts/check-ratchets.test.mjs scripts/test-entrypoints.test.mjs`
+- `node scripts/run-regression-suite.mjs --tier=fast` — fast unified contracts, render policy, desktop host, and MCP gate (no Rust/WASM rebuild required).
+- `node scripts/run-acceptance.mjs --dry-run` — standardized 7-stage acceptance & OS-partitioned matrix (`docs/testing/STANDARD_ACCEPTANCE_FLOW.md`).
 - `bun run --cwd frontend/design-client test:render-contracts`
 - `bun run --cwd frontend/design-mcp test`

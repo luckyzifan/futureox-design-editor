@@ -48,16 +48,17 @@ export function commitPendingEdits(owner: Owner & { notify: (message: string) =>
   return true
 }
 /** Pointerdown capture runs before the browser blurs the focused field. A
- * canvas click lets numeric fields roll back invalid drafts on blur instead of
- * deadlocking behind a retained draft. */
+ * canvas click lets fields that revert on blur settle or roll back invalid
+ * drafts without firing a spurious blocked-edit notice or deadlocking. */
 export function commitPendingEditsAtPointer(owner: Owner & { notify: (message: string) => void }, target: Element | null, active: Element | null, options?: { deferNavigation?: boolean }) {
-  if (commitPendingEdits(owner, options)) return true
-  if (!target?.closest?.('[data-testid="canvas"]') || typeof HTMLElement === 'undefined' || !(active instanceof HTMLElement) || active === target ||
-      !pendingEditRevertsOnBlur(owner, active)) return false
-  active.blur()
-  if (commitPendingEdits(owner)) return true
-  active.focus({ preventScroll: true })
-  return false
+  if (target?.closest?.('[data-testid="canvas"]') && typeof HTMLElement !== 'undefined' && active instanceof HTMLElement && active !== target &&
+      pendingEditRevertsOnBlur(owner, active)) {
+    active.blur()
+    if (commitPendingEdits(owner, options)) return true
+    active.focus({ preventScroll: true })
+    return false
+  }
+  return commitPendingEdits(owner, options)
 }
 
 const operationEpochs = new WeakMap<Owner, number>()

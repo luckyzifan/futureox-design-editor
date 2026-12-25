@@ -22,6 +22,9 @@ import { Editor } from './engine'
 import { VectorEngine, forma_decode_json, forma_encode_json, geometry_json } from './generated/design-kernel/design_kernel'
 import type { KernelOptions } from './kernel/client'
 import { interfacePreference } from './interface-preference'
+import { sketchLayerPreference } from './sketch-layer-preference'
+import { readSketchNodeBinding } from './sketch-node-bindings'
+import { decodePngRgba } from './animation-export'
 import { blank, node, paint, stroke, uid, type DesignDocument } from './model'
 import { pathNetwork } from './path-network'
 import { PendingEditContext } from './pending-edit-context'
@@ -210,17 +213,26 @@ describe('Issue #1264 Sketch 2025.1.3 UI, Inspector Interaction, Command Bar, Pa
     expect(editor.state.doc.prototype?.interactions[button.id]).toEqual([
       { trigger: 'click', actions: [{ kind: 'navigate', target: detail.id, transitionStyle: 'none' }] },
     ])
-    const targetSelect = section().querySelector<HTMLSelectElement>('[aria-label="链接到"]')!
-    const triggerSelect = section().querySelector<HTMLSelectElement>('[aria-label="触发方式"]')!
-    const animSelect = section().querySelector<HTMLSelectElement>('[aria-label="动画类型"]')!
+    const selectTrigger = (label: string) => section().querySelector<HTMLButtonElement>(`[role="combobox"][aria-label="${label}"]`)!
+    const openOptions = async (label: string) => {
+      const trigger = selectTrigger(label)
+      expect(trigger).not.toBeNull()
+      await act(async () => trigger.click())
+      const menu = document.getElementById(trigger.getAttribute('aria-controls') ?? '')
+      expect(menu?.getAttribute('role')).toBe('listbox')
+      return [...menu!.querySelectorAll<HTMLButtonElement>('[role="option"]')]
+    }
     const durationInput = () => section().querySelector<HTMLInputElement>('[aria-label="时长（毫秒）"]')!
-    const easingSelect = section().querySelector<HTMLSelectElement>('[aria-label="缓动"]')!
     const preserveScroll = section().querySelector<HTMLInputElement>('[aria-label="点击后保持滚动位置"]')!
     const fixedScroll = section().querySelector<HTMLInputElement>('[aria-label="滚动时保持固定"]')!
-    expect(targetSelect.value).toBe(detail.id)
+    expect(selectTrigger('链接到').dataset.value).toBe(detail.id)
+    const targetOptions = await openOptions('链接到')
+    expect(targetOptions.find(option => option.dataset.value === detail.id)?.getAttribute('aria-selected')).toBe('true')
+    await act(async () => press(selectTrigger('链接到'), 'Escape'))
 
-    // Verify Sketch 2025.1.3 slide-from-right/left/bottom/top labels and values.
-    const animOptions = [...animSelect.options].map(opt => [opt.value, opt.textContent])
+    // Verify the actual app-owned listbox values and labels, not native select APIs.
+    const options = await openOptions('动画类型')
+    const animOptions = options.map(opt => [opt.dataset.value, opt.querySelector('.app-select-option-label')?.textContent])
     expect(animOptions).toEqual([
       ['none', '即时'],
       ['smart', '智能动画'],
@@ -230,17 +242,18 @@ describe('Issue #1264 Sketch 2025.1.3 UI, Inspector Interaction, Command Bar, Pa
       ['slide-bottom', '从底部滑入'],
       ['slide-top', '从顶部滑入'],
     ])
+    await act(async () => press(selectTrigger('动画类型'), 'Escape'))
 
-    const setSelect = async (el: HTMLSelectElement, value: string) => {
-      await act(async () => {
-        Object.getOwnPropertyDescriptor(dom.window.HTMLSelectElement.prototype, 'value')!.set!.call(el, value)
-        el.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
-      })
+    const setSelect = async (label: string, value: string) => {
+      const option = (await openOptions(label)).find(item => item.dataset.value === value)
+      expect(option?.disabled).toBe(false)
+      await act(async () => option!.click())
       await renderInspector()
+      expect(selectTrigger(label).dataset.value).toBe(value)
     }
-    await setSelect(triggerSelect, 'hover')
-    await setSelect(animSelect, 'slide-right')
-    await setSelect(easingSelect, 'ease-in-out')
+    await setSelect('触发方式', 'hover')
+    await setSelect('动画类型', 'slide-right')
+    await setSelect('缓动', 'ease-in-out')
 
     // Type duration draft, verify Escape cancels draft, then commit 350ms.
     await act(async () => {
@@ -625,4 +638,41 @@ describe('Issue #1264 Sketch 2025.1.3 UI, Inspector Interaction, Command Bar, Pa
     editor.undo()
     expect(editor.state.doc).toEqual(beforeOutline)
   })
+})
+
+
+test.each(['figma','sketch'] as const)('#6629 rasterize command commits real CPU PNG in %s and isolates scale preference',async mode=>{
+  interfacePreference.set({uiMode:mode})
+  sketchLayerPreference.set({flattenBitmapScale:3})
+  try{
+    const doc=blank('CPU raster selection'),a=node('rectangle',10,15,64,48),b=node('ellipse',26,23,32,32)
+    a.fills=[paint('#ff5533')];b.fills=[paint('#ffffff')]
+    doc.nodes={[a.id]:a,[b.id]:b};doc.pages[0].children=[a.id,b.id]
+    const editor=makeEditor(doc);editor.select([a.id,b.id])
+    const before=editor.state.doc,scope=mode==='figma'?figmaMac:sketchMac,scale=mode==='figma'?1:3
+    const menu=canvasContextItems(editor,scope,mode).find(i=>i.command==='flatten-to-bitmap')
+    expect(menu?.disabled).toBe(false)
+    const {exportImage}=await import('./export')
+    const reference=await exportImage(before,editor.state.page,'png',scale,undefined,undefined,{kind:'selection',nodeIds:[a.id,b.id]})
+    const ref=decodePngRgba(new Uint8Array(await reference.blob.arrayBuffer()))
+    await dispatchEditorCommand(editor,'flatten-to-bitmap')
+    expect(editor.state.doc.pages[0].children).toHaveLength(1)
+    const id=editor.state.selection[0],bitmap=editor.state.doc.nodes[id]
+    expect(bitmap.fills[0].kind).toBe('image')
+    const pixels=decodePngRgba(new Uint8Array(Buffer.from(bitmap.fills[0].image!.split(',')[1],'base64')))
+    expect([pixels.width,pixels.height]).toEqual([64*scale,48*scale])
+    expect(pixels.rgba).toEqual(ref.rgba)
+    expect(readSketchNodeBinding(editor.state.doc,bitmap,'sketchSourceBitmap')).toBe(mode==='sketch'?'true':undefined)
+    expect(roundtripFd(editor.state.doc).nodes[id].fills[0].image).toBe(bitmap.fills[0].image)
+    const after=editor.state.doc;editor.undo();expect(editor.state.doc).toEqual(before);editor.redo();expect(editor.state.doc).toEqual(after)
+  }finally{sketchLayerPreference.reset()}
+})
+test('#6629 Figma Rasterize Selection locks and definitions stay protected',async()=>{
+  interfacePreference.set({uiMode:'figma'})
+  const doc=blank('locked'),shape=node('rectangle',0,0,40,30);shape.locked=true
+  doc.nodes[shape.id]=shape;doc.pages[0].children=[shape.id]
+  const editor=makeEditor(doc);editor.select([shape.id]);const before=editor.state.doc
+  expect(canvasContextItems(editor,figmaMac,'figma').find(i=>i.command==='flatten-to-bitmap')?.disabled??true).toBe(true)
+  await dispatchEditorCommand(editor,'flatten-to-bitmap')
+  expect(editor.state.doc).toEqual(before)
 })
