@@ -16,6 +16,7 @@ import { applyCanvasBoldItalicToggle } from './font-style-toggle'
 import { commitPendingEdits } from './pending-edits'
 import { interfacePreference } from './interface-preference'
 import { requestSketchWorkspaceAction } from './sketch-workspace-actions'
+import { sketchLayoutShown } from './sketch-canvas-grids'
 import { sketchPathAction } from './sketch-path-commands'
 import { startOrResumeAgentSession, openAgentDock, toggleAgentDock } from './design-ai/design-agent-dock'
 import { paintRowOwnsKeyboard } from './paint-row-keyboard'
@@ -292,7 +293,7 @@ export async function dispatchEditorShortcut(editor: Editor, event: ShortcutKey 
     }
     return true
   }
-  if (action === 'toggle-layout-guides' || action === 'toggle-pixel-grid' || action === 'toggle-pixel-preview' || action === 'toggle-pixel-snapping' || action === 'toggle-grid' || action === 'toggle-rulers') {
+  if (action === 'toggle-layout-guides' || action === 'toggle-overview' || action === 'toggle-pixel-grid' || action === 'toggle-pixel-preview' || action === 'toggle-pixel-snapping' || action === 'toggle-grid' || action === 'toggle-rulers') {
     if (!event.repeat && (action === 'toggle-pixel-preview' || !editor.interactionActive)) {
       if (action === 'toggle-pixel-grid') editor.set({ pixelGrid: !editor.state.pixelGrid })
       else if (action === 'toggle-pixel-preview') {
@@ -301,8 +302,10 @@ export async function dispatchEditorShortcut(editor: Editor, event: ShortcutKey 
       }
       else if (action === 'toggle-grid') editor.set({ grid: !editor.state.grid })
       else if (action === 'toggle-rulers') editor.set({ rulers: !editor.state.rulers })
+      else if (action === 'toggle-overview') editor.set({ showOverview: !editor.state.showOverview })
       else if (action === 'toggle-pixel-snapping') editor.set({ snapPixels: !editor.state.snapPixels })
-      else editor.set({ showAuthoredLayout: editor.state.showAuthoredLayout === false })
+      else editor.set({ showAuthoredLayout: (layout.uiMode ?? interfacePreference.getSnapshot().uiMode) === 'sketch'
+        ? !sketchLayoutShown(editor) : editor.state.showAuthoredLayout === false })
     }
     return true
   }

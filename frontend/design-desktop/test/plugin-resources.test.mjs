@@ -216,6 +216,7 @@ test('desktop IPC handlers expose Sketch resources and gate synchronous process 
       getBackend: () => ({ request: async () => [] }),
       getWindow: () => win,
       getInterfaceLocale: () => 'en',
+      getInterfaceMode: () => 'sketch',
       isRendererReady: () => true,
       isClosingOrQuitting: () => false,
       isQuitRequested: () => false,

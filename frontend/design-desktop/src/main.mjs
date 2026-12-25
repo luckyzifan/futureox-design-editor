@@ -163,7 +163,7 @@ let editorMenuState
 let editorMenuItems = []
 let installedSketchPathAction = 'none'
 function sketchPathActionForMenu(focused) {
-  return (focused || process.platform === 'linux') && rendererReady && editorMenuState?.mode === 'sketch' ? editorMenuState.sketchPathAction : 'none'
+  return (focused || process.platform === 'linux' || process.platform === 'win32') && rendererReady && editorMenuState?.mode === 'sketch' ? editorMenuState.sketchPathAction : 'none'
 }
 function refreshEditorMenu(focused = window?.isFocused?.() === true, notify = false) {
   if (interfaceMode === 'sketch' &&
@@ -172,7 +172,7 @@ function refreshEditorMenu(focused = window?.isFocused?.() === true, notify = fa
     rebuildApplicationMenu(focused)
     return
   }
-  const enabled = (focused || process.platform === 'linux') && rendererReady && editorMenuState?.mode === interfaceMode
+  const enabled = (focused || process.platform === 'linux' || process.platform === 'win32') && rendererReady && editorMenuState?.mode === interfaceMode
     ? editorMenuState.enabled : undefined
   for (const { item, command } of editorMenuItems) {
     const available = enabled?.[command] === true
@@ -187,7 +187,7 @@ function clearEditorMenuState() {
   refreshEditorMenu(false)
 }
 function notifyLinuxMenuUpdated() {
-  if (process.platform !== 'linux' || !rendererReady || !window || window.isDestroyed?.()) return
+  if ((process.platform !== 'linux' && process.platform !== 'win32') || !rendererReady || !window || window.isDestroyed?.()) return
   window.webContents?.send?.('design-desktop:menu-updated', { mode: interfaceMode, locale: interfaceLocale })
 }
 function refreshSketchViewMenu() {
@@ -1175,9 +1175,9 @@ register('set-shortcut-profile', value => {
 }, false)
 // The custom menu can request display metadata, never a host action by id.
 register('linux-menu-model', value => {
-  if (value !== undefined || process.platform !== 'linux') throw new Error('Invalid menu request')
+  if (value !== undefined || (process.platform !== 'linux' && process.platform !== 'win32')) throw new Error('Invalid menu request')
   const groups = linuxCommandMenu({
-    interfaceMode, interfaceLocale, figmaKeyboardLayout, shortcutProfile, sketchView, figmaView, figmaPropertyLabels,
+    platform: process.platform, interfaceMode, interfaceLocale, figmaKeyboardLayout, shortcutProfile, sketchView, figmaView, figmaPropertyLabels,
     figmaReview, guidesLocked, editHistory, sketchLibrarySwap, sketchPrototypeMenu,
     sketchLibraryEdit, sketchFrameOrder, sketchSmartLayoutPause,
     sketchPathAction: sketchPathActionForMenu(true), sketchThumbnailChecked, sketchStackState,

@@ -56,7 +56,10 @@ export function createSidebarChromeCommands(ctx: SidebarChromeContext) {
     if (!ctx.ready() || (ctx.uiMode === 'sketch' && ctx.propertyPreviewActive())) return false
     if (ctx.uiMode === 'figma') {
       if (ctx.uiHidden) ctx.setUiHidden(false)
-      ctx.togglePanel(side)
+      if (ctx.uiMinimized) {
+        ctx.setUiMinimized(false)
+        ;(side === 'left' ? ctx.setShowLayers : ctx.setShowInspector)(true)
+      } else ctx.togglePanel(side)
       return true
     }
     if (!ctx.commitPendingEdits()) return false

@@ -15,7 +15,7 @@ import { createPluginUiHost } from './plugin-ui.mjs'
 import { assertSender, record, resultError } from './security.mjs'
 import { SQLITE_OFFTHREAD_BYTES } from './workspace-sqlite-worker-host.mjs'
 import { createHostErrorReporter } from './host-error-log.mjs'
-import { declaredPluginEcosystem, pluginEcosystemForInterfaceMode } from './plugin-ecosystem.mjs'
+import { declaredPluginEcosystem, pluginEcosystemForInterfaceMode, pluginEcosystemMatchesLayout, pluginIdentityKey } from './plugin-ecosystem.mjs'
 
 const reportHostError = createHostErrorReporter()
 
@@ -86,6 +86,7 @@ export function createDesktopPluginHost({
   let pluginCatalog = null
   let activeUiGrant = null
   let activeUiPluginId = null
+  let activeUiEcosystem = null
   const activeUiSessions = new Map()
   let activeUiSequence = 0
   let uiOpenSequence = 0
@@ -111,10 +112,13 @@ export function createDesktopPluginHost({
     }
     activeUiGrant = latest?.grant ?? null
     activeUiPluginId = latest?.pluginId ?? null
+    activeUiEcosystem = latest?.ecosystem ?? null
   }
-  function activeUiHasPlugin(pluginId) {
+  function activeUiHasPlugin(pluginId, ecosystem = null) {
     if (typeof pluginId !== 'string' || !pluginId) return false
-    for (const entry of activeUiSessions.values()) if (entry.pluginId === pluginId) return true
+    for (const entry of activeUiSessions.values()) {
+      if (entry.pluginId === pluginId && (!ecosystem || !entry.ecosystem || entry.ecosystem === ecosystem)) return true
+    }
     return false
   }
   function activeUiHasGrant(grant) {
@@ -149,29 +153,64 @@ export function createDesktopPluginHost({
   })
 
   // Independent atomic markers avoid lost updates between detached local
-  // windows sharing a profile. Hash identity so manifest text is never a path.
-  const disabledMarker = id => path.join(getProfileRoot(), `plugin-disabled-${createHash('sha256').update(id).digest('hex')}`)
+  // windows sharing a profile. Hash (ecosystem, id) so cross-layout same-id
+  // plugins stay isolated while legacy unscoped markers still fail closed.
+  const legacyDisabledMarker = id => path.join(getProfileRoot(), `plugin-disabled-${createHash('sha256').update(id).digest('hex')}`)
+  const scopedDisabledMarker = (ecosystem, id) => path.join(getProfileRoot(), `plugin-disabled-${createHash('sha256').update(pluginIdentityKey(ecosystem, id)).digest('hex')}`)
   function enabledStateError() {
     return Object.assign(new Error('Could not read or save the local plugin enabled state.'), { code: 'PLUGIN_ENABLE_STATE' })
   }
-  function isDisabled(id) {
-    if (changingIds.has(id)) return true
+  function markerExists(markerPath) {
     try {
       // Any object occupying the marker path fails closed; no symlink reads.
-      lstatSync(disabledMarker(id))
+      lstatSync(markerPath)
       return true
     } catch (error) {
       if (error?.code === 'ENOENT') return false
       throw enabledStateError()
     }
   }
-  function assertPluginEnabled(id) {
-    if (id && isDisabled(id)) throw Object.assign(new Error('This plugin is disabled.'), { code: 'PLUGIN_DISABLED' })
+  function isDisabled(id, ecosystem = null) {
+    if (!id) return false
+    if (changingIds.has(id) || (ecosystem && changingIds.has(pluginIdentityKey(ecosystem, id)))) return true
+    if (ecosystem && markerExists(scopedDisabledMarker(ecosystem, id))) return true
+    return markerExists(legacyDisabledMarker(id))
   }
-  async function saveEnabledState(id, enabled) {
+  function assertPluginEnabled(id, ecosystem = null) {
+    if (id && isDisabled(id, ecosystem)) throw Object.assign(new Error('This plugin is disabled.'), { code: 'PLUGIN_DISABLED' })
+  }
+  function assertGrantLayout(grant) {
+    if (typeof grant !== 'string' || !grant) return
+    pluginDirectoryHost().assertEnabled(grant)
+    const ecosystem = pluginDirectoryHost().grantEcosystem(grant)
+    if (ecosystem && !pluginEcosystemMatchesLayout(ecosystem, currentLayoutEcosystem())) {
+      throw Object.assign(new Error('This plugin belongs to another editor layout.'), { code: 'PLUGIN_LAYOUT_MISMATCH' })
+    }
+  }
+  async function saveEnabledState(id, enabled, ecosystem = 'figma') {
     try {
-      if (enabled) await rm(disabledMarker(id), { force: true })
-      else await writeFileAtomic(disabledMarker(id), '', { mode: 0o600 })
+      const scoped = scopedDisabledMarker(ecosystem, id)
+      if (!enabled) {
+        await writeFileAtomic(scoped, '', { mode: 0o600 })
+        return
+      }
+      await rm(scoped, { force: true })
+      const legacy = legacyDisabledMarker(id)
+      let legacyStat = null
+      try { legacyStat = lstatSync(legacy) } catch (error) {
+        if (error?.code !== 'ENOENT') throw error
+      }
+      if (legacyStat) {
+        if (legacyStat.isFile()) {
+          for (const plugin of localPlugins) {
+            const siblingEcosystem = declaredPluginEcosystem(plugin)
+            if (plugin.id === id && siblingEcosystem !== ecosystem) {
+              await writeFileAtomic(scopedDisabledMarker(siblingEcosystem, id), '', { mode: 0o600 })
+            }
+          }
+        }
+        await rm(legacy, { force: true })
+      }
     } catch { throw enabledStateError() }
   }
 
@@ -199,7 +238,7 @@ export function createDesktopPluginHost({
 
   const pluginStorage = createPluginStorageHost({
     folderScope: grant => {
-      pluginDirectoryHost().assertEnabled(grant)
+      assertGrantLayout(grant)
       return pluginDirectoryHost().storageScope(grant)
     },
     registryPath: () => path.join(app.getPath('userData'), 'plugin-storage-scopes.json'),
@@ -239,23 +278,23 @@ export function createDesktopPluginHost({
       }
       pluginCatalogWatcher.update(watchFolders)
       const next = pluginDirectoryHost().enableDeclared(scanned.plugins).map(plugin => ({
-        ...plugin, disabled: isDisabled(plugin.id),
+        ...plugin, disabled: isDisabled(plugin.id, declaredPluginEcosystem(plugin)),
       }))
       const changed = next.length !== localPlugins.length || next.some((plugin, index) => plugin.grant !== localPlugins[index]?.grant || plugin.disabled !== localPlugins[index]?.disabled)
       localPlugins = next
       // Another detached document window may have changed the shared marker.
       // Reject any new host call immediately and close active local sessions.
-      const denied = id => !!id && isDisabled(id)
-      if (pendingPluginLaunch && denied(pluginDirectoryHost().pluginId(pendingPluginLaunch))) {
+      const denied = (id, ecosystem = null) => !!id && isDisabled(id, ecosystem)
+      if (pendingPluginLaunch && denied(pluginDirectoryHost().pluginId(pendingPluginLaunch), pluginDirectoryHost().grantEcosystem(pendingPluginLaunch))) {
         pendingPluginLaunch = null
         pendingPluginLaunchCommand = null
       }
-      if (denied(activeStorageGrant?.pluginId)) {
+      if (denied(activeStorageGrant?.pluginId, activeStorageGrant?.ecosystem)) {
         activeStorageGrant = null
         pluginStorage.clear()
       }
-      closeActiveUiEntries(entry => denied(entry.pluginId))
-      for (const session of nativeSessions.values()) if (denied(session.pluginId)) {
+      closeActiveUiEntries(entry => denied(entry.pluginId, entry.ecosystem))
+      for (const session of nativeSessions.values()) if (denied(session.pluginId, 'native')) {
         session.controller.abort('disabled')
       }
       if (scanOk) {
@@ -296,7 +335,7 @@ export function createDesktopPluginHost({
             }
           } else activeUiSessions.clear()
           syncActiveUiSummary()
-        } else if (activeUiPluginId && isDisabled(activeUiPluginId)) return
+        } else if (activeUiPluginId && isDisabled(activeUiPluginId, activeUiEcosystem)) return
         const win = getWindow()
         const outgoing = channel === 'design-desktop:plugin-ui-closed' ? { closed: true } : value
         if (win && !win.isDestroyed()) win.webContents.send(channel, outgoing)
@@ -317,64 +356,65 @@ export function createDesktopPluginHost({
       ? dialog.showOpenDialog(parent, options)
       : dialog.showOpenDialog(options)
   }
-  async function stopPluginRuntimeForOverwrite({ pluginId, previousId, previousRoot }) {
+  async function stopPluginRuntimeForOverwrite({ pluginId, ecosystem = null, previousId, previousRoot }) {
     const ids = new Set([pluginId, previousId].filter(value => typeof value === 'string' && value))
-    const matches = (candidateId, candidateGrant) => {
-      if (typeof candidateId === 'string' && ids.has(candidateId)) return true
+    const matchesEcosystem = candidateEcosystem => !ecosystem || !candidateEcosystem || candidateEcosystem === ecosystem
+    const matches = (candidateId, candidateGrant, candidateEcosystem = null) => {
+      if (typeof candidateId === 'string' && ids.has(candidateId) && matchesEcosystem(candidateEcosystem)) return true
       if (typeof candidateGrant === 'string') {
         const entry = localPlugins.find(plugin => plugin.grant === candidateGrant)
-        if (entry && ids.has(entry.id)) return true
+        if (entry && ids.has(entry.id) && matchesEcosystem(declaredPluginEcosystem(entry))) return true
       }
-      if (typeof previousRoot === 'string' && previousRoot) {
-        for (const grant of [candidateGrant]) {
-          if (!grant) continue
-          try {
-            const info = pluginDirectoryHost().grantInstallIdentity(grant)
-            if (info && path.resolve(info.root) === path.resolve(previousRoot)) return true
-          } catch { /* Grant already rotated or invalid. */ }
-        }
+      if (typeof previousRoot === 'string' && previousRoot && candidateGrant) {
+        try {
+          const info = pluginDirectoryHost().grantInstallIdentity(candidateGrant)
+          if (info && path.resolve(info.root) === path.resolve(previousRoot)) return true
+        } catch { /* Grant already rotated or invalid. */ }
       }
       return false
     }
     if (pendingPluginLaunch) {
       const pendingEntry = localPlugins.find(plugin => plugin.grant === pendingPluginLaunch)
-      if (pendingEntry && ids.has(pendingEntry.id)) {
+      if (pendingEntry && ids.has(pendingEntry.id) && matchesEcosystem(declaredPluginEcosystem(pendingEntry))) {
         pendingPluginLaunch = null
         pendingPluginLaunchCommand = null
       }
     }
-    if (activeStorageGrant && ids.has(activeStorageGrant.pluginId)) {
+    if (activeStorageGrant && ids.has(activeStorageGrant.pluginId) && matchesEcosystem(activeStorageGrant.ecosystem)) {
       activeStorageGrant = null
       pluginStorage.clear()
     }
-    for (const [grant] of [...openingUiGrants]) {
-      const openingId = openingUiGrants.get(grant)
-      if (ids.has(openingId) || matches(openingId, grant)) openingUiGrants.delete(grant)
+    for (const [grant, opening] of [...openingUiGrants]) {
+      const openingId = typeof opening === 'string' ? opening : opening?.pluginId
+      const openingEco = typeof opening === 'string' ? null : opening?.ecosystem
+      if (matches(openingId, grant, openingEco)) openingUiGrants.delete(grant)
     }
-    closeActiveUiEntries(entry => matches(entry.pluginId, entry.grant) || (typeof previousRoot === 'string' && previousRoot && (() => {
+    closeActiveUiEntries(entry => matches(entry.pluginId, entry.grant, entry.ecosystem) || (typeof previousRoot === 'string' && previousRoot && (() => {
       if (!entry.grant) return false
       try {
         const info = pluginDirectoryHost().grantInstallIdentity(entry.grant)
         return Boolean(info && path.resolve(info.root) === path.resolve(previousRoot))
       } catch { return false }
     })()))
-    const sessions = abortNativeSessions(session => matches(session.pluginId, session.grant), 'overwrite')
+    const sessions = abortNativeSessions(session => matches(session.pluginId, session.grant, 'native'), 'overwrite')
     if (sessions.length) await Promise.allSettled(sessions.map(session => session.done))
   }
   async function finishLocalInstall(installed) {
     // Re-importing over a running plugin has already stopped its sessions; a
     // fresh grant revokes stale renderer grants and forces menu/cache refresh
     // even when only script files changed and manifest text stayed identical.
-    pluginDirectoryHost().invalidateDeclared(installed.pluginId)
+    const ecosystem = installed.ecosystem ?? null
+    pluginDirectoryHost().invalidateDeclared(installed.pluginId, ecosystem)
     if (installed.previousId && installed.previousId !== installed.pluginId) {
-      pluginDirectoryHost().invalidateDeclared(installed.previousId)
+      pluginDirectoryHost().invalidateDeclared(installed.previousId, ecosystem)
     }
     await loadDeclaredPlugins()
-    let entry = localPlugins.find(plugin => plugin.id === installed.pluginId)
+    const matchesInstalled = plugin => plugin.id === installed.pluginId && (!ecosystem || declaredPluginEcosystem(plugin) === ecosystem)
+    let entry = localPlugins.find(matchesInstalled)
     if (!entry) {
       // An initial startup scan may have started before the copy committed.
       await loadDeclaredPlugins()
-      entry = localPlugins.find(plugin => plugin.id === installed.pluginId)
+      entry = localPlugins.find(matchesInstalled)
     }
     if (!entry) {
       throw Object.assign(new Error('Could not install the local plugin. Existing plugins were kept.'), { code: 'PLUGIN_INSTALL_FAILED' })
@@ -451,19 +491,26 @@ export function createDesktopPluginHost({
     }
     const change = folderInstallQueue.then(async () => {
       const target = pluginDirectoryHost().declaredRemovalTarget(grant)
-      if (isDisabled(target.id) === !enabled) return { status: 'ok', disabled: !enabled }
-      if (activeStorageGrant?.pluginId === target.id || activeUiHasPlugin(target.id) ||
-          [...openingUiGrants.values()].includes(target.id) || [...nativeSessions.values()].some(session => session.pluginId === target.id)) {
+      const targetKey = pluginIdentityKey(target.ecosystem, target.id)
+      if (isDisabled(target.id, target.ecosystem) === !enabled) return { status: 'ok', disabled: !enabled }
+      const storageBusy = activeStorageGrant?.pluginId === target.id && (!activeStorageGrant.ecosystem || activeStorageGrant.ecosystem === target.ecosystem)
+      const openingBusy = [...openingUiGrants.values()].some(opening => {
+        const id = typeof opening === 'string' ? opening : opening?.pluginId
+        const eco = typeof opening === 'string' ? null : opening?.ecosystem
+        return id === target.id && (!eco || eco === target.ecosystem)
+      })
+      const nativeBusy = target.ecosystem === 'native' && [...nativeSessions.values()].some(session => session.pluginId === target.id)
+      if (storageBusy || activeUiHasPlugin(target.id, target.ecosystem) || openingBusy || nativeBusy) {
         throw Object.assign(new Error('Stop the running plugin before changing its enabled state.'), { code: 'PLUGIN_ENABLE_BUSY' })
       }
-      changingIds.add(target.id)
+      changingIds.add(targetKey)
       try {
-        await saveEnabledState(target.id, enabled)
+        await saveEnabledState(target.id, enabled, target.ecosystem)
         if (!enabled && pendingPluginLaunch === grant) {
           pendingPluginLaunch = null
           pendingPluginLaunchCommand = null
         }
-      } finally { changingIds.delete(target.id) }
+      } finally { changingIds.delete(targetKey) }
       // Refresh after any scan that was already in flight, so its snapshot
       // cannot restore an obsolete enabled state in the panel/menu.
       await pluginScan
@@ -481,22 +528,24 @@ export function createDesktopPluginHost({
     const removal = folderInstallQueue.then(async () => {
       const target = pluginDirectoryHost().declaredRemovalTarget(grant)
       const nativeBusy = [...nativeSessions.values()].some(session => session.grant === grant)
-      if (pluginStorage.isScopeActive(target.storageScope) || activeUiHasGrant(grant) || activeUiHasPlugin(target.id) ||
+      if (pluginStorage.isScopeActive(target.storageScope) || activeUiHasGrant(grant) || activeUiHasPlugin(target.id, target.ecosystem) ||
           openingUiGrants.has(grant) || nativeBusy) {
         throw Object.assign(new Error('Stop the running plugin before removing it.'), { code: 'PLUGIN_REMOVE_BUSY' })
       }
-      await removeLocalPluginFolder(target.root, { profileRoot: getProfileRoot(), expectedId: target.id })
-      await saveEnabledState(target.id, true).catch(() => { reportHostError('plugin-enabled-state') })
+      await removeLocalPluginFolder(target.root, { profileRoot: getProfileRoot(), expectedId: target.id, expectedEcosystem: target.ecosystem })
+      await saveEnabledState(target.id, true, target.ecosystem).catch(() => { reportHostError('plugin-enabled-state') })
       if (pendingPluginLaunch === grant) {
         pendingPluginLaunch = null
         pendingPluginLaunchCommand = null
       }
       const profile = getProfileRoot()
-      try {
-        purgeNativePluginState(target.id, {
-          storagePath: path.join(profile, 'native-plugin-storage.json'),
-        })
-      } catch { reportHostError('plugin-storage-purge') }
+      if (target.ecosystem === 'native') {
+        try {
+          purgeNativePluginState(target.id, {
+            storagePath: path.join(profile, 'native-plugin-storage.json'),
+          })
+        } catch { reportHostError('plugin-storage-purge') }
+      }
       await pluginStorage.purgeScope(target.storageScope).catch(() => { reportHostError('plugin-storage-purge') })
       await loadDeclaredPlugins()
       return { id: target.id, name: target.name }
@@ -557,7 +606,7 @@ export function createDesktopPluginHost({
           const matchesTarget = grant => {
             const info = grantInfo(grant)
             if (!info) return false
-            return info.pluginId === pluginId || path.resolve(info.root) === targetReal
+            return (info.pluginId === pluginId && info.ecosystem === source) || path.resolve(info.root) === targetReal
           }
           const activeStorageGrant = pluginStorage.activeGrant?.()
           const activeUiBusy = [...activeUiSessions.values()].some(entry => matchesTarget(entry.grant))
@@ -567,7 +616,7 @@ export function createDesktopPluginHost({
           }
         },
       })
-      pluginDirectoryHost().invalidateDeclared(installed.pluginId)
+      pluginDirectoryHost().invalidateDeclared(installed.pluginId, source)
       await loadDeclaredPlugins()
       return installed
     })
@@ -640,6 +689,7 @@ export function createDesktopPluginHost({
   }
   register('plugins-read', async value => {
     record(value, ['grant', 'paths'])
+    assertGrantLayout(value.grant)
     const repaired = await maybeRepairLegacyGrant(value.grant)
     let requestedPaths = value.paths
     if (repaired && Array.isArray(repaired.sketchFiles) && repaired.sketchFiles.length > 0 && Array.isArray(value.paths)) {
@@ -669,6 +719,7 @@ export function createDesktopPluginHost({
   }, false)
   register('plugins-read-resources', async value => {
     record(value, ['grant', 'paths'])
+    assertGrantLayout(value.grant)
     return { status: 'ok', ...await pluginDirectoryHost().readResources(value.grant, value.paths) }
   }, false)
   function requestNativeHost(session, method, params) {
@@ -712,7 +763,7 @@ export function createDesktopPluginHost({
     nativeSessions.set(session.token, session)
     try {
       const result = await pluginDirectoryHost().runNative(grant, input, {
-        assertEnabled: () => assertPluginEnabled(session.pluginId),
+        assertEnabled: () => assertPluginEnabled(session.pluginId, 'native'),
         networkFetch: (request, domains) => pluginRuntimeNetwork.fetch(request, domains),
         hostRequest: (method, params) => requestNativeHost(session, method, params),
         onEventWriter: writer => { session.sendEvent = writer },
@@ -773,7 +824,7 @@ export function createDesktopPluginHost({
     }
     const session = nativeSessions.get(token)
     if (!session || typeof session.sendEvent !== 'function') throw new Error('Native plugin session is not active')
-    assertPluginEnabled(session.pluginId)
+    assertPluginEnabled(session.pluginId, 'native')
     session.sendEvent(event, payload ?? null)
     return { status: 'ok' }
   }, false)
@@ -784,12 +835,22 @@ export function createDesktopPluginHost({
   register('plugins-storage-begin', async value => {
     const { source } = record(value, ['source'])
     const token = pluginStorage.begin(source)
-    activeStorageGrant = { token, pluginId: pluginDirectoryHost().pluginId(source.folderGrant) }
+    const folderGrant = source && typeof source === 'object' ? source.folderGrant : undefined
+    activeStorageGrant = {
+      token,
+      pluginId: pluginDirectoryHost().pluginId(folderGrant),
+      ecosystem: pluginDirectoryHost().grantEcosystem(folderGrant),
+    }
     return { status: 'ok', token }
   }, false)
   register('plugins-storage-call', async value => {
     const { token, operation } = record(value, ['token', 'operation'])
-    if (activeStorageGrant?.token === token) assertPluginEnabled(activeStorageGrant.pluginId)
+    if (activeStorageGrant?.token === token) {
+      assertPluginEnabled(activeStorageGrant.pluginId, activeStorageGrant.ecosystem)
+      if (activeStorageGrant.ecosystem && !pluginEcosystemMatchesLayout(activeStorageGrant.ecosystem, currentLayoutEcosystem())) {
+        throw Object.assign(new Error('This plugin belongs to another editor layout.'), { code: 'PLUGIN_LAYOUT_MISMATCH' })
+      }
+    }
     return { status: 'ok', value: await pluginStorage.call(token, operation) }
   }, false)
   register('plugins-storage-end', async value => {
@@ -800,11 +861,12 @@ export function createDesktopPluginHost({
   }, false)
   register('plugins-fetch', async value => {
     record(value, ['grant', 'url', 'method', 'headers', 'body'])
+    if (value.grant !== undefined) assertGrantLayout(value.grant)
     const allowedDomains = value.grant !== undefined
       ? pluginDirectoryHost().allowedDomains(value.grant)
       : []
     const response = await pluginRuntimeNetwork.fetch(value, allowedDomains)
-    if (value.grant !== undefined) pluginDirectoryHost().assertEnabled(value.grant)
+    if (value.grant !== undefined) assertGrantLayout(value.grant)
     return { status: 'ok', response }
   }, false)
   register('plugins-ui-open', async value => {
@@ -819,6 +881,7 @@ export function createDesktopPluginHost({
     if (value.themeColors !== undefined && typeof value.themeColors !== 'boolean') {
       throw new Error('Plugin UI themeColors must be boolean')
     }
+    if (value.grant !== undefined) assertGrantLayout(value.grant)
     const allowedDomains = value.grant !== undefined
       ? pluginDirectoryHost().allowedDomains(value.grant)
       : []
@@ -827,11 +890,12 @@ export function createDesktopPluginHost({
       : PLUGIN_UI_BYTES
     const wildcardNetwork = hasWildcardAllowedDomain(allowedDomains)
     const pluginId = pluginDirectoryHost().pluginId(value.grant)
+    const ecosystem = pluginDirectoryHost().grantEcosystem(value.grant)
     const grant = typeof value.grant === 'string' ? value.grant : null
     const key = activeUiKey(grant, value.pluginId ?? pluginId)
     const requestToken = ++uiOpenSequence
     const modeEpoch = interfaceModeEpoch
-    if (grant) openingUiGrants.set(grant, pluginId)
+    if (grant) openingUiGrants.set(grant, { pluginId, ecosystem })
     // Re-opening the same plugin replaces its own window; other plugin
     // windows keep running. Drop only this key's stale active record first.
     if (activeUiSessions.delete(key)) syncActiveUiSummary()
@@ -858,14 +922,14 @@ export function createDesktopPluginHost({
         throw Object.assign(new Error('Editor layout changed while opening plugin UI'), { code: 'PLUGIN_UI_LOAD_FAILED' })
       }
       if (value.grant !== undefined) {
-        try { assertPluginEnabled(pluginId) }
+        try { assertGrantLayout(value.grant) }
         catch (error) {
           try { pluginUiHost().close(key) } catch { /* Best effort window cleanup. */ }
           throw error
         }
       }
       activeUiSessions.set(key, {
-        key, grant, pluginId, token: requestToken, sequence: ++activeUiSequence,
+        key, grant, pluginId, ecosystem, token: requestToken, sequence: ++activeUiSequence,
       })
       syncActiveUiSummary()
     } catch (error) {
@@ -879,7 +943,7 @@ export function createDesktopPluginHost({
         try { pluginUiHost().close(key) } catch { /* Best effort window cleanup. */ }
       }
       const known = new Set([
-        'PLUGIN_DISABLED', 'PLUGIN_UI_LOAD_FAILED', 'PLUGIN_UI_NAVIGATION_BLOCKED', 'PLUGIN_UI_LOAD_TIMEOUT', 'PLUGIN_UI_TOO_LARGE',
+        'PLUGIN_DISABLED', 'PLUGIN_LAYOUT_MISMATCH', 'PLUGIN_UI_LOAD_FAILED', 'PLUGIN_UI_NAVIGATION_BLOCKED', 'PLUGIN_UI_LOAD_TIMEOUT', 'PLUGIN_UI_TOO_LARGE',
       ])
       const code = typeof error?.code === 'string' && known.has(error.code) ? error.code : 'PLUGIN_UI_LOAD_FAILED'
       reportHostError('plugin-ui-load')
@@ -895,7 +959,8 @@ export function createDesktopPluginHost({
       throw new Error('Plugin UI plugin id is invalid')
     }
     const targetId = value.pluginId ?? activeUiPluginId
-    assertPluginEnabled(targetId)
+    const targetEntry = value.pluginId ? [...activeUiSessions.values()].find(entry => entry.pluginId === value.pluginId) : null
+    assertPluginEnabled(targetId, targetEntry ? targetEntry.ecosystem : activeUiEcosystem)
     pluginUiHost().post(value.pluginMessage, targetId ?? undefined)
     return { status: 'ok' }
   }, false)
@@ -933,7 +998,8 @@ export function createDesktopPluginHost({
     }
     if (!Number.isFinite(width) || !Number.isFinite(height)) throw new Error('Plugin UI size must be finite')
     const targetId = pluginId ?? activeUiPluginId
-    assertPluginEnabled(targetId)
+    const targetEntry = pluginId ? [...activeUiSessions.values()].find(entry => entry.pluginId === pluginId) : null
+    assertPluginEnabled(targetId, targetEntry ? targetEntry.ecosystem : activeUiEcosystem)
     pluginUi?.resize(width, height, targetId ?? undefined)
     return { status: 'ok' }
   }, false)
@@ -944,7 +1010,8 @@ export function createDesktopPluginHost({
     }
     if (typeof visible !== 'boolean') throw new Error('Plugin UI visibility must be boolean')
     const targetId = pluginId ?? activeUiPluginId
-    assertPluginEnabled(targetId)
+    const targetEntry = pluginId ? [...activeUiSessions.values()].find(entry => entry.pluginId === pluginId) : null
+    assertPluginEnabled(targetId, targetEntry ? targetEntry.ecosystem : activeUiEcosystem)
     pluginUi?.setVisible(visible, targetId ?? undefined)
     return { status: 'ok' }
   }, false)
@@ -956,15 +1023,16 @@ export function createDesktopPluginHost({
     const command = pendingPluginLaunchCommand
     pendingPluginLaunch = null
     pendingPluginLaunchCommand = null
-    if (!localPlugins.some(plugin => plugin.grant === grant && !isDisabled(plugin.id))) return
+    if (!localPlugins.some(plugin => plugin.grant === grant && !isDisabled(plugin.id, declaredPluginEcosystem(plugin)))) return
     win.webContents.send('design-desktop:plugin-launch', { grant, ...(command ? { command } : {}) })
   }
 
   function launchDeclaredPlugin(grant, command = undefined) {
     if (safeMode) return
     const plugin = localPlugins.find(entry => entry.grant === grant)
-    if (!plugin || isDisabled(plugin.id)) return
-    if (plugin.native !== true && (plugin.pluginLayout ?? declaredPluginEcosystem(plugin)) !== pluginEcosystemForInterfaceMode(getInterfaceMode?.())) return
+    const ecosystem = plugin ? declaredPluginEcosystem(plugin) : null
+    if (!plugin || isDisabled(plugin.id, ecosystem)) return
+    if (!pluginEcosystemMatchesLayout(ecosystem, getInterfaceMode?.())) return
     if (isClosingOrQuitting()) return
     if (command !== undefined && (typeof command !== 'string' || !command || command.length > 80 || /[\u0000-\u001f\u007f]/.test(command))) return
     pendingPluginLaunch = grant
@@ -981,6 +1049,7 @@ export function createDesktopPluginHost({
         if (!win || win.isDestroyed() || !isRendererReady()) throw deny()
         try { assertSender(event, win) } catch { throw deny() }
         const params = record(value, ['grant', 'file', 'args', 'cwd', 'timeoutMs', 'input', 'encoding'])
+        assertGrantLayout(params.grant)
         const result = pluginDirectoryHost().exec(params.grant, params)
         event.returnValue = { status: 'ok', result }
       } catch (error) {
@@ -995,7 +1064,7 @@ export function createDesktopPluginHost({
 
   return {
     safeMode,
-    getLocalPlugins: () => safeMode ? [] : localPlugins.filter(plugin => !isDisabled(plugin.id)),
+    getLocalPlugins: () => safeMode ? [] : localPlugins.filter(plugin => !isDisabled(plugin.id, declaredPluginEcosystem(plugin))),
     loadDeclaredPlugins,
     flushPluginLaunch,
     launchDeclaredPlugin,

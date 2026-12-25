@@ -33,27 +33,36 @@ export const LOCAL_PLUGIN_ACCEPT_LIMIT = 64
 /** Editor types this host can enable. */
 export const PLUGIN_HOST_EDITOR_TYPES: readonly PluginEditorType[] = ['figma', 'figjam', 'dev', 'slides', 'buzz']
 
-export type PluginEcosystem = 'figma' | 'sketch'
+export type PluginEcosystem = 'figma' | 'sketch' | 'native'
 
 /** Host-owned layout ecosystem of a declared local plugin. Sketch manifests are
  * adapted to the rich host with editorType ['figma']; use their manifest shape
- * (and path) instead of that adapter field so the ecosystems never cross. */
-export function declaredPluginEcosystem(plugin: { manifestText?: unknown; manifestPath?: unknown } | null | undefined): PluginEcosystem {
+ * (and path) instead of that adapter field so the ecosystems never cross.
+ * Native CLI plugins belong to the shared host-policy 'native' ecosystem. */
+export function declaredPluginEcosystem(plugin: { manifestText?: unknown; manifestPath?: unknown; native?: unknown } | null | undefined): PluginEcosystem {
   if (!plugin || typeof plugin !== 'object') return 'figma'
+  if (plugin.native === true) return 'native'
   const manifestPath = typeof plugin.manifestPath === 'string' ? plugin.manifestPath : ''
   if (manifestPath.replaceAll('\\', '/').endsWith('Contents/Sketch/manifest.json')) return 'sketch'
   if (typeof plugin.manifestText !== 'string') return 'figma'
   try {
-    return isSketchPluginManifest(JSON.parse(plugin.manifestText), manifestPath) ? 'sketch' : 'figma'
+    const raw = JSON.parse(plugin.manifestText)
+    if (isNativePluginManifest(raw)) return 'native'
+    return isSketchPluginManifest(raw, manifestPath) ? 'sketch' : 'figma'
   } catch {
     return 'figma'
   }
 }
 
+export function pluginEcosystemMatchesLayout(ecosystem: PluginEcosystem, uiMode: 'figma' | 'sketch'): boolean {
+  return ecosystem === 'native' || ecosystem === uiMode
+}
+
 export function pluginMatchesLayout(plugin: { manifestText?: unknown; manifestPath?: unknown; native?: boolean } | null | undefined, uiMode: 'figma' | 'sketch'): boolean {
-  // Native entries have passed the local package parser. A layout change
-  // never grants native execution: the host rechecks its execution policy.
-  return plugin?.native === true || declaredPluginEcosystem(plugin) === uiMode
+  // Native entries have passed the local package parser and belong to the
+  // shared 'native' ecosystem. A layout change never grants native execution:
+  // the host rechecks its execution policy.
+  return pluginEcosystemMatchesLayout(declaredPluginEcosystem(plugin), uiMode)
 }
 
 function parseDeclaredPluginRecord(
@@ -194,8 +203,5 @@ export function acceptedDeclaredPluginsForHost(
 
 /** The host editor type models the plugin API, not the editor's paper layout. */
 export function declaredPluginMatchesLayout(plugin: DeclaredPlugin, layout: 'figma' | 'sketch'): boolean {
-  if (plugin.native) return true
-  try {
-    return isSketchPluginManifest(JSON.parse(plugin.manifestText), plugin.manifestPath ?? '') === (layout === 'sketch')
-  } catch { return false }
+  return pluginEcosystemMatchesLayout(declaredPluginEcosystem(plugin), layout)
 }

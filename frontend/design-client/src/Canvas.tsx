@@ -64,7 +64,8 @@ import { recordNavigationInput } from './kernel/navigation-input'
 import { desktopPet } from './desktop-pet'
 import { nudgePreference } from './nudge-preference'
 import { createKeyboardNudgeGesture, keyboardNudgeActive } from './keyboard-nudge-gesture'
-import { canResizeKeepingContents, isDimensionNudgeCommand, nudgeSelectionDimensions, rotateSelectionShortcutEvent, rulersToggleEvent } from './canvas-workflow-shortcuts'
+import { deleteSketchInteriorAnchor, sketchDeletionLeavesNoEdge } from './sketch-path-commands'
+import { canResizeKeepingContents, isDimensionNudgeCommand, isSketchMoveFromAnywhereChord, nudgeSelectionDimensions, rotateSelectionShortcutEvent, rulersToggleEvent } from './canvas-workflow-shortcuts'
 import { canvasMarqueeSelection, marqueeReleasePlan, marqueeUsesMatchingSelection, sketchMarqueeClick } from './canvas-selection-workflows'
 import { canEnterOutlineEdit, deepSelectChord, doubleClickFollowUp, enterKeyEditsOutline, enterKeyEditsText } from './figma-basic-ops'
 import { selectionHasMatchingLayers, shiftMatchingClickTarget } from './selection-queries'
@@ -2780,28 +2781,20 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         return
       }
       const mod = e.metaKey || e.ctrlKey
-      if (shortcutContext.uiMode === 'sketch' && e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && e.code === 'KeyL' && !drag.current) {
-        e.preventDefault()
-        if (!e.repeat) editor.set({ showAuthoredLayout: !sketchLayoutShown(editor) })
-        return
-      }
-      if (shortcutContext.uiMode === 'sketch' && e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && e.code === 'KeyM' && !drag.current) {
-        e.preventDefault()
-        if (!e.repeat) editor.set({ showOverview: !editor.state.showOverview })
-        return
-      }
       // View shortcuts must not commit an in-progress pen path.
       // Sketch shows the pixel grid with Control+X. Command+' is not that chord.
-      if ((shortcut?.command === 'toggle-layout-guides' || shortcut?.command === 'toggle-pixel-grid' || shortcut?.command === 'toggle-pixel-preview' || shortcut?.command === 'toggle-pixel-snapping' || shortcut?.command === 'toggle-grid') && !drag.current && !pencil.current) {
+      if ((shortcut?.command === 'toggle-layout-guides' || shortcut?.command === 'toggle-overview' || shortcut?.command === 'toggle-rulers' || shortcut?.command === 'toggle-pixel-grid' || shortcut?.command === 'toggle-pixel-preview' || shortcut?.command === 'toggle-pixel-snapping' || shortcut?.command === 'toggle-grid') && !drag.current && !pencil.current) {
         void dispatchEditorShortcut(editor, e, shortcutContext)
         return
       }
-      if (!drag.current && rulersToggleEvent(e, shortcutContext)) {
+      if (!drag.current && !shortcut && rulersToggleEvent(e, shortcutContext)) {
         e.preventDefault()
         editor.set({ rulers: !editor.state.rulers })
         return
       }
-      if(e.altKey&&!mod&&e.code==='KeyR'&&!drag.current&&editor.topSelection(true).length){e.preventDefault();setOrigin(origin.point,!origin.visible);return}
+      if (!drag.current && (shortcut?.command === 'toggle-rotation-origin' || (!shortcut && shortcutContext.uiMode !== 'sketch' && e.altKey && !mod && !e.shiftKey && e.code === 'KeyR')) && editor.topSelection(true).length) {
+        e.preventDefault(); if (!e.repeat) setOrigin(origin.point, !origin.visible); return
+      }
       const creation = drag.current
       if (creation?.kind === 'create' && creation.creationSeed) {
         if (['Shift', 'Alt'].includes(e.key)) {
@@ -3853,8 +3846,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     }
     let dragKind = kind === 'resize' && s.tool === 'scale' ? 'scale' as const : kind || 'move',
       ids = editor.topSelection(true)
-    const moveFromAnywhere = !kind && uiMode === 'sketch' && shortcutPlatform() === 'mac' &&
-      s.tool === 'select' && e.altKey && e.metaKey && ids.length > 0 && selected.length > 0 && !selectionFeedback.readOnly
+    const moveFromAnywhere = !kind && uiMode === 'sketch' && s.tool === 'select' &&
+      isSketchMoveFromAnywhereChord(e, shortcutPlatform()) && ids.length > 0 && selected.length > 0 && !selectionFeedback.readOnly
     let clickSelection: string[] | null = null
     let alignmentReferenceClick: string | undefined
     let frameTitleHitId: string | undefined

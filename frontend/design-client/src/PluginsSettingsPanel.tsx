@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Editor } from './engine'
 import { desktopBridge, type PluginCatalogItem, type PluginCatalogSource } from './desktop'
-import { acceptedDeclaredPluginsForHost, type DeclaredPlugin } from './plugins/catalog'
+import { acceptedDeclaredPluginsForHost, pluginMatchesLayout, type DeclaredPlugin } from './plugins/catalog'
 import { useInterfacePreferences } from './interface-preference'
 import { shortcutPlatform } from './shortcut-profiles'
 
@@ -58,7 +58,7 @@ function pluginUpdateAvailable(item: PluginCatalogItem, meta: CatalogMeta | unde
 }
 
 export function PluginsSettingsPanel({ editor }: { editor: Editor }) {
-  const { locale } = useInterfacePreferences()
+  const { locale, uiMode } = useInterfacePreferences()
   const en = locale === 'en'
   const fileManager = fileManagerName(shortcutPlatform(), en)
   void editor
@@ -112,7 +112,11 @@ export function PluginsSettingsPanel({ editor }: { editor: Editor }) {
     return pluginsBridge.onChanged(() => { void reload() })
   }, [pluginsBridge, reload])
 
-  const visible = useMemo(() => plugins.slice().sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id)), [plugins])
+  const visible = useMemo(
+    () => plugins.filter(plugin => pluginMatchesLayout(plugin, uiMode))
+      .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id)),
+    [plugins, uiMode],
+  )
 
   async function toggle(plugin: DeclaredPlugin) {
     if (!pluginsBridge?.setEnabled || busy) return
@@ -170,7 +174,7 @@ export function PluginsSettingsPanel({ editor }: { editor: Editor }) {
       const meta = readMeta()
       const installed = readJsonRecord(INSTALLED_CATALOG_KEY)
       const keys = [...new Set([...Object.keys(meta), ...Object.keys(installed)])]
-      const sources = [...new Set(keys.map(key => key.split(':')[0]).filter((source): source is PluginCatalogSource => source === 'figma' || source === 'sketch'))]
+      const sources = [...new Set(keys.map(key => key.split(':')[0]).filter((source): source is PluginCatalogSource => source === uiMode))]
       let updated = 0
       const failures: string[] = []
       for (const source of sources) {

@@ -47,6 +47,7 @@ const PATH_COMMANDS = {
   "Edit > Select > Select Matching Layers": "select-matching",
   "Edit > Select > Select Parent": "select-parent",
   "Edit > Select Parent": "select-parent",
+  "File > Document Settings…": "sketch-document-settings",
   "File > Show or Hide Agents": "sketch-toggle-agents",
   "File > Start or Resume Session": "sketch-start-agent-session",
   "Insert > Graphic": "set-tool-graphic",
@@ -147,6 +148,7 @@ const PATH_COMMANDS = {
 
 const DECOUPLED_COMBOS = {
   "mac:sketch": {
+    "sketch-document-settings": null,
     "sketch-toggle-agents": null,
     "sketch-start-agent-session": null,
     "select-all-force": null,
@@ -190,7 +192,7 @@ const DECOUPLED_COMBOS = {
     "frame-selection": "Mod+Alt+G",
     "center-selection": null,
     "sketch-show-prototyping": null,
-    "toggle-left-sidebar": null,
+    "toggle-left-sidebar": "Mod+Shift+\\",
     "toggle-rulers": "Shift+R",
     "toggle-grid": null,
     "sketch-grid-settings": null,
@@ -220,6 +222,7 @@ const DECOUPLED_COMBOS = {
     "outline-stroke": "Mod+Alt+O",
     "toggle-ui": "Mod+.",
     "minimize-ui": null,
+    "toggle-left-sidebar": null,
     "zoom-fit": "Mod+1",
     "zoom-selection": "Mod+2",
     "interface-scale-in": null,
@@ -254,6 +257,7 @@ const DECOUPLED_COMBOS = {
     "sketch-collapse-layers": null
   },
   "other:sketch": {
+    "sketch-document-settings": null,
     "sketch-toggle-agents": null,
     "sketch-start-agent-session": null,
     "duplicate-behind": null,
@@ -301,7 +305,7 @@ const DECOUPLED_COMBOS = {
     "frame-selection": "Mod+Alt+G",
     "center-selection": null,
     "sketch-show-prototyping": null,
-    "toggle-left-sidebar": null,
+    "toggle-left-sidebar": "Mod+Shift+\\",
     "toggle-right-inspector": null,
     "toggle-ui": "Mod+\\",
     "zoom-previous-frame": "Shift+N",
@@ -332,6 +336,7 @@ const DECOUPLED_COMBOS = {
     "toggle-rulers": "Alt+R",
     "toggle-ui": "Mod+.",
     "minimize-ui": null,
+    "toggle-left-sidebar": null,
     "zoom-fit": "Mod+1",
     "zoom-selection": "Mod+2",
     "interface-scale-in": null,

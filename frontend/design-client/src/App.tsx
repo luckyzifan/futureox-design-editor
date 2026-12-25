@@ -134,7 +134,7 @@ import { WorkspaceTabs } from './WorkspaceTabs'
 import { PendingEditContext } from './pending-edit-context'
 import { isTextEditorKeepAliveTarget } from './TextEditor'
 import { cancelPendingOperations, commitPendingEdits, commitPendingEditsAtPointer, hasPendingEdits, pendingEditOwnsTarget, subscribePendingEdits } from './pending-edits'
-import { createSidebarChromeCommands, registerChromeCommands } from './chrome-commands'
+import { createSidebarChromeCommands, registerChromeCommands, runChromeCommand } from './chrome-commands'
 import { editableOwnsKeyboard, modalOwnsKeyboard } from './modal-keyboard'
 import type { DesignToolsTab } from './DesignTools'
 import { sketchPreviewStart } from './sketch-prototype-actions'
@@ -404,7 +404,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const [showAnimation, setShowAnimation] = useState(false)
   const [desktop] = useState(desktopBridge); const savingPrefs = useSavingPreferences()
   const workspaceStorageId = useHomeWorkspaceStorageId(desktop)
-  const appMenuBarVisible = desktop?.platform === 'linux'
+  const appMenuBarVisible = desktop?.platform === 'linux' || desktop?.platform === 'win32'
   const insetWindowControls = !!desktop && /Mac OS X/.test(navigator.userAgent)
   const adaptivePanels = useAdaptivePanels(insetWindowControls)
   const ownsWorkspaceShell = !(largeDocument && desktop?.largeDocument)
@@ -1177,12 +1177,12 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       // Resolve through the active shortcut profile + custom overrides instead
       // of matching hardcoded physical chords (#6104).
       const action = resolveShortcut(event, { ...shortcutContext, platform: shortcutPlatform() })?.command
-      if (action !== 'toggle-ui' && action !== 'minimize-ui') return
+      if (action !== 'toggle-ui' && action !== 'minimize-ui' && !(uiMode === 'figma' && action === 'toggle-left-sidebar')) return
       if (event.defaultPrevented || event.repeat || event.keyCode === 229 || event.isComposing ||
           event.getModifierState?.('AltGraph') || shortcutTargetOwnsKeyboard(event.target)) return
       if (uiMode === 'sketch' && event.code === 'Backslash' && event.shiftKey &&
           editor.state.selection.some(id => editor.state.doc.nodes[id]?.kind === 'text')) return
-      const toggled = uiMode === 'figma' && action === 'toggle-ui' ? toggleFigmaChrome() : toggleUi()
+      const toggled = action === 'toggle-left-sidebar' ? runChromeCommand('toggle-left-sidebar') : uiMode === 'figma' && action === 'toggle-ui' ? toggleFigmaChrome() : toggleUi()
       if (toggled) event.preventDefault()
     }
     window.addEventListener('keydown', minimize)
