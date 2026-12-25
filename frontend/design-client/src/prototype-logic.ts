@@ -307,6 +307,33 @@ function actionCollectionFields(action: PrototypeAction): string[] {
   return refs
 }
 
+export function isOverrideInteractionList(raw: unknown): raw is PrototypeInteractionReference[] {
+  if (!Array.isArray(raw)) return false
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') return false
+    const candidate = item as { trigger?: unknown; actions?: unknown }
+    if (typeof candidate.trigger !== 'string' || !Array.isArray(candidate.actions)) return false
+    if (candidate.actions.some(action => !action || typeof action !== 'object' || typeof (action as { kind?: unknown }).kind !== 'string')) return false
+  }
+  return true
+}
+
+/** Check one prototype interaction list (node-level or instance override) for
+ * dangling variable or collection references. */
+export function prototypeInteractionListReferences(
+  events: readonly PrototypeInteractionReference[] | undefined,
+  foreign: (id: string) => boolean,
+): boolean {
+  if (!events) return false
+  for (const event of events) {
+    if (typeof event.condition?.variable === 'string' && foreign(event.condition.variable)) return true
+    for (const action of allActions([...(event.actions ?? []), ...(event.endActions ?? [])])) {
+      if (actionVariableFields(action).some(foreign) || actionCollectionFields(action).some(foreign)) return true
+    }
+  }
+  return false
+}
+
 /** Check document-level prototype interactions for dangling variable or
  * collection references before a library release is uninstalled. */
 export function prototypeInteractionsReference(
@@ -314,24 +341,58 @@ export function prototypeInteractionsReference(
   foreign: (id: string) => boolean,
 ): boolean {
   if (!interactions) return false
-  for (const events of Object.values(interactions))
-    for (const event of events) {
-      if (typeof event.condition?.variable === 'string' && foreign(event.condition.variable)) return true
-      for (const action of allActions([...(event.actions ?? []), ...(event.endActions ?? [])])) {
-        if (actionVariableFields(action).some(foreign) || actionCollectionFields(action).some(foreign)) return true
-      }
-    }
+  for (const events of Object.values(interactions)) {
+    if (prototypeInteractionListReferences(events, foreign)) return true
+  }
   return false
 }
 
-/** Remove dangling library prototype actions/conditions while keeping clean
- * interactions valid. Transition variable fields fall back to literal motion. */
-export function stripPrototypeVariableReferences(
-  interactions: Record<string, PrototypeInteractionReference[]> | undefined,
+/** Remap variable and collection references inside a prototype interaction list
+ * (used by both document-level interactions and component instance overrides). */
+export function remapPrototypeInteractionListReferences(
+  events: PrototypeInteractionReference[] | undefined,
+  ids: { variables: ReadonlyMap<string, string>; collections: ReadonlyMap<string, string> },
+): void {
+  if (!events?.length) return
+  for (const event of events) {
+    if (typeof event.condition?.variable === 'string') {
+      event.condition.variable = ids.variables.get(event.condition.variable) ?? event.condition.variable
+    }
+    for (const action of allActions([...(event.actions ?? []), ...(event.endActions ?? [])])) {
+      if (action.kind === 'set-variable' && typeof action.target === 'string') {
+        action.target = ids.variables.get(action.target) ?? action.target
+      }
+      if (typeof action.targetVariable === 'string') {
+        action.targetVariable = ids.variables.get(action.targetVariable) ?? action.targetVariable
+      }
+      if (typeof action.targetVariableData?.id === 'string') {
+        action.targetVariableData.id = ids.variables.get(action.targetVariableData.id) ?? action.targetVariableData.id
+      }
+      if (typeof action.targetVariableSetId === 'string') {
+        action.targetVariableSetId = ids.collections.get(action.targetVariableSetId) ?? action.targetVariableSetId
+      }
+      if (typeof action.targetVariableSetKey === 'string') {
+        action.targetVariableSetKey = ids.collections.get(action.targetVariableSetKey) ?? action.targetVariableSetKey
+      }
+      if (typeof action.transitionDurationVar === 'string') {
+        action.transitionDurationVar = ids.variables.get(action.transitionDurationVar) ?? action.transitionDurationVar
+      }
+      if (typeof action.transitionEasingVar === 'string') {
+        action.transitionEasingVar = ids.variables.get(action.transitionEasingVar) ?? action.transitionEasingVar
+      }
+      for (const ref of expressionVariables(action.expression)) {
+        ref.id = ids.variables.get(ref.id) ?? ref.id
+      }
+    }
+  }
+}
+
+/** Remove dangling library prototype actions/conditions from one interaction
+ * list while keeping clean interactions valid. */
+export function stripPrototypeInteractionListVariableReferences(
+  events: PrototypeInteractionReference[],
   foreign: (id: string) => boolean,
-): boolean {
-  if (!interactions) return false
-  let changed = false
+): { events: PrototypeInteractionReference[]; changed: boolean } {
   const cleanActions = (actions: PrototypeAction[]): { actions: PrototypeAction[]; changed: boolean } => {
     let mutated = false
     const next: PrototypeAction[] = []
@@ -389,31 +450,43 @@ export function stripPrototypeVariableReferences(
     }
     return { actions: next, changed: mutated }
   }
-  for (const [id, events] of Object.entries(interactions)) {
-    let entryChanged = false
-    const retained = events.flatMap(event => {
-      if (typeof event.condition?.variable === 'string' && foreign(event.condition.variable)) {
-        entryChanged = true
-        return []
-      }
-      const actions = cleanActions(event.actions ?? [])
-      const endActions = event.endActions ? cleanActions(event.endActions) : undefined
-      if (!actions.actions.length && !endActions?.actions.length) {
-        entryChanged = true
-        return []
-      }
-      if (!actions.changed && !endActions?.changed) return [event]
+  let entryChanged = false
+  const retained = events.flatMap(event => {
+    if (typeof event.condition?.variable === 'string' && foreign(event.condition.variable)) {
       entryChanged = true
-      const next: PrototypeInteractionReference = { ...event, actions: actions.actions }
-      if (endActions?.actions.length) next.endActions = endActions.actions
-      else delete next.endActions
-      return [next]
-    })
-    if (!retained.length) {
+      return []
+    }
+    const actions = cleanActions(event.actions ?? [])
+    const endActions = event.endActions ? cleanActions(event.endActions) : undefined
+    if (!actions.actions.length && !endActions?.actions.length) {
+      entryChanged = true
+      return []
+    }
+    if (!actions.changed && !endActions?.changed) return [event]
+    entryChanged = true
+    const next: PrototypeInteractionReference = { ...event, actions: actions.actions }
+    if (endActions?.actions.length) next.endActions = endActions.actions
+    else delete next.endActions
+    return [next]
+  })
+  return { events: retained, changed: entryChanged }
+}
+
+/** Remove dangling library prototype actions/conditions while keeping clean
+ * interactions valid. Transition variable fields fall back to literal motion. */
+export function stripPrototypeVariableReferences(
+  interactions: Record<string, PrototypeInteractionReference[]> | undefined,
+  foreign: (id: string) => boolean,
+): boolean {
+  if (!interactions) return false
+  let changed = false
+  for (const [id, events] of Object.entries(interactions)) {
+    const cleaned = stripPrototypeInteractionListVariableReferences(events, foreign)
+    if (!cleaned.events.length) {
       delete interactions[id]
       changed = true
-    } else if (entryChanged) {
-      interactions[id] = retained
+    } else if (cleaned.changed) {
+      interactions[id] = cleaned.events
       changed = true
     }
   }

@@ -506,15 +506,6 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
     const copyName = nextCopyModeName(mode, collection.modes)
     if (run('复制变量模式', d => {
       addVariableMode(d, collectionId, copyName, mode)
-      const col = d.designSystem?.collections[collectionId]
-      if (col?.overrides) {
-        for (const modeMap of Object.values(col.overrides)) {
-          if (Object.hasOwn(modeMap, mode)) {
-            const v = modeMap[mode]
-            modeMap[copyName] = typeof v === 'object' && v !== null ? { ...v } : v
-          }
-        }
-      }
     })) {
       setModePage(Math.floor(collection.modes.length / MODE_PAGE_SIZE))
       setContextMenu(null)
@@ -612,11 +603,7 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
     }
     if (removal.kind === 'variable') return variableReferences(doc, removal.id, locale)
     if (removal.kind === 'mode') return removal.mode !== undefined ? modeReferences(doc, removal.id, removal.mode, locale) : []
-    const base = collectionReferences(doc, removal.id, locale)
-    const extending = Object.values(system.collections)
-      .filter(c => c.extendsCollectionId === removal.id)
-      .map(c => locale === 'en' ? `Extended collection “${c.name}”` : `扩展集合「${c.name}」`)
-    return [...base, ...extending]
+    return collectionReferences(doc, removal.id, locale)
   }, [doc, removal, removalExists, locale, system.collections, system.variables])
   const removalName = useMemo(() => {
     if (!removal || !removalExists) return ''
@@ -744,14 +731,6 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
             deleteVariableCollection(d, removal.id)
           } else if (removal.mode !== undefined) {
             deleteVariableMode(d, removal.id, removal.mode)
-            const col = d.designSystem?.collections[removal.id]
-            if (col?.overrides) {
-              for (const [vid, modeMap] of Object.entries(col.overrides)) {
-                delete modeMap[removal.mode]
-                if (!Object.keys(modeMap).length) delete col.overrides[vid]
-              }
-              if (!Object.keys(col.overrides).length) delete col.overrides
-            }
           }
         })) {
           setRemoval(null)
@@ -915,16 +894,6 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
           }}>
             <DraftInput editor={editor} disabled={readOnly} aria-label={renameModeLabel(mode, locale)} value={mode} normalize={value => value.trim()} validate={value => validVariableName(value) && (value === mode || !collection.modes.includes(value))} onCommit={value => change('重命名变量模式', d => {
               renameVariableMode(d, collectionId, mode, value)
-              const col = d.designSystem?.collections[collectionId]
-              if (col?.overrides && value.trim() !== mode) {
-                const nextName = value.trim()
-                for (const modeMap of Object.values(col.overrides)) {
-                  if (Object.hasOwn(modeMap, mode)) {
-                    modeMap[nextName] = modeMap[mode]
-                    delete modeMap[mode]
-                  }
-                }
-              }
             })} />
             <button type="button" aria-label={exportModeLabel(mode, locale)} onClick={() => exportMode(mode)}>{tr('导出模式')}</button>
             <button type="button" disabled={readOnly} aria-label={deleteModeLabel(mode, locale)} onClick={() => requestRemoval({ kind: 'mode', id: collectionId, mode })}>{tr('删除模式')}</button>

@@ -282,11 +282,45 @@ export function collectionReferences(doc: DesignDocument, id: string, locale: 'z
       result.push(locale === 'en' ? `${label} · Variable collection` : `${label} · 变量集合`)
   return result
 }
+function collectionSubtreeIds(sys: DesignSystem, id: string): string[] {
+  const targets = [id]
+  const visited = new Set<string>([id])
+  for (let i = 0; i < targets.length; i++) {
+    const parentId = targets[i]
+    for (const [childId, col] of Object.entries(sys.collections)) {
+      if (col.extendsCollectionId === parentId && !visited.has(childId)) {
+        visited.add(childId)
+        targets.push(childId)
+      }
+    }
+  }
+  return targets
+}
+function cloneVariableValue(value: VariableValue): VariableValue {
+  return typeof value === 'object' && value !== null ? { ...value } : value
+}
+const modeRefLabels = {
+  en: {
+    extDefault: (name: string) => `Extended collection “${name}” default mode`,
+    extActive: (name: string) => `Extended collection “${name}” active mode`,
+    extPage: (pageName: string, colName: string) => `Page “${pageName}” · Extended collection “${colName}” mode`,
+    extLocal: (ownerLabel: string, colName: string) => `${ownerLabel} · Extended collection “${colName}” mode`,
+    extOverride: (colName: string, varName: string, mode: string) => `Extended collection “${colName}” override · ${varName} / ${mode}`,
+  },
+  'zh-CN': {
+    extDefault: (name: string) => `扩展集合「${name}」默认模式`,
+    extActive: (name: string) => `扩展集合「${name}」当前模式`,
+    extPage: (pageName: string, colName: string) => `页面「${pageName}」· 扩展集合「${colName}」模式`,
+    extLocal: (ownerLabel: string, colName: string) => `${ownerLabel} · 扩展集合「${colName}」模式`,
+    extOverride: (colName: string, varName: string, mode: string) => `扩展集合「${colName}」覆盖 · ${varName} / ${mode}`,
+  },
+} as const
 export function modeReferences(doc: DesignDocument, id: string, mode: string, locale: 'zh-CN' | 'en' = 'zh-CN'): string[] {
-  const c = collection(doc, id), result: string[] = []
+  const c = collection(doc, id), sys = doc.designSystem, result: string[] = []
+  if (!sys) return result
   if (c.defaultMode === mode)
     result.push(locale === 'en' ? 'Collection default mode: choose another default mode first' : '集合默认模式：请先选择其他默认模式')
-  if (doc.designSystem!.activeModes[id] === mode)
+  if (sys.activeModes[id] === mode)
     result.push(locale === 'en' ? 'Document active mode: switch to another mode first' : '文档当前模式：请先切换其他模式')
   for (const page of doc.pages)
     if (page.variableModes?.[id] === mode)
@@ -296,13 +330,30 @@ export function modeReferences(doc: DesignDocument, id: string, mode: string, lo
       result.push(locale === 'en' ? `${label} · Local mode` : `${label} · 局部模式`)
   for (const [varId, modes] of Object.entries(c.overrides || {}))
     if (modes && typeof modes === 'object' && Object.hasOwn(modes, mode)) {
-      const variableName = doc.designSystem?.variables[varId]?.name || varId
-      result.push(({
-        en: `Extended collection “${c.name}” override · ${variableName} / ${mode}`,
-        'zh-CN': `扩展集合「${c.name}」覆盖 · ${variableName} / ${mode}`,
-      } as const)[locale])
+      const variableName = sys.variables[varId]?.name || varId
+      result.push(modeRefLabels[locale].extOverride(c.name, variableName, mode))
     }
-  return result.concat(prototypeVariableModeReferences(doc, id, mode, locale))
+  result.push(...prototypeVariableModeReferences(doc, id, mode, locale))
+  const labels = modeRefLabels[locale]
+  for (const childId of collectionSubtreeIds(sys, id).slice(1)) {
+    const child = sys.collections[childId]
+    if (!child) continue
+    if (child.modes.includes(mode)) {
+      if (child.defaultMode === mode) result.push(labels.extDefault(child.name))
+      if (sys.activeModes[childId] === mode) result.push(labels.extActive(child.name))
+      for (const page of doc.pages)
+        if (page.variableModes?.[childId] === mode) result.push(labels.extPage(page.name, child.name))
+      for (const n of Object.values(doc.nodes)) for (const { label, value } of refs(n, locale))
+        if (value.variableModes?.[childId] === mode) result.push(labels.extLocal(label, child.name))
+    }
+    for (const [varId, modes] of Object.entries(child.overrides || {}))
+      if (modes && typeof modes === 'object' && Object.hasOwn(modes, mode)) {
+        const variableName = sys.variables[varId]?.name || varId
+        result.push(labels.extOverride(child.name, variableName, mode))
+      }
+    if (child.modes.includes(mode)) result.push(...prototypeVariableModeReferences(doc, childId, mode, locale))
+  }
+  return result
 }
 /** Includes both imported metadata references and the player's independently resolved target/mode. */
 export function prototypeVariableModeReferences(doc: DesignDocument, id: string, mode: string, locale: 'zh-CN' | 'en' = 'zh-CN'): string[] {
@@ -390,33 +441,89 @@ export function duplicateVariables(doc: DesignDocument, collectionId: string, id
   return copies
 }
 export function addVariableMode(doc: DesignDocument, id: string, value: string, copyFrom?: string) {
-  const c = collection(doc, id), mode = name(value), from = copyFrom ?? c.defaultMode
-  if (c.modes.length >= resourceLimits().maxVariableModes) throw new Error('变量集合已达到当前设备的模式上限')
+  const c = collection(doc, id), s = doc.designSystem, mode = name(value), from = copyFrom ?? c.defaultMode
+  if (!s) throw new Error('变量集合不存在')
+  const limit = resourceLimits().maxVariableModes
+  if (c.modes.length >= limit) throw new Error('变量集合已达到当前设备的模式上限')
   if (c.modes.includes(mode)) throw new Error('此模式名称已存在')
   if (!c.modes.includes(from)) throw new Error('复制来源模式不存在')
-  c.modes.push(mode)
-  for (const v of Object.values(doc.designSystem!.variables)) if (v.collection === id)
-    v.values[mode] = typeof v.values[from] === 'object' ? { ...v.values[from] as { alias: string } } : v.values[from]
-  syncSketchSwatchTables(doc)
-}
-export function renameVariableMode(doc: DesignDocument, id: string, mode: string, value: string) {
-  const c = collection(doc, id), next = name(value), s = doc.designSystem!
-  if (!c.modes.includes(mode)) throw new Error('变量模式不存在')
-  if (mode === next) return
-  if (c.modes.includes(next)) throw new Error('此模式名称已存在')
-  c.modes = c.modes.map(m => m === mode ? next : m)
-  if (c.defaultMode === mode) c.defaultMode = next
-  if (s.activeModes[id] === mode) s.activeModes[id] = next
-  for (const v of Object.values(s.variables)) if (v.collection === id) { v.values[next] = v.values[mode]; delete v.values[mode] }
-  if (c.overrides) {
-    for (const modes of Object.values(c.overrides)) {
-      if (modes && typeof modes === 'object' && Object.hasOwn(modes, mode)) {
-        modes[next] = modes[mode]
-        delete modes[mode]
+  const descendants = collectionSubtreeIds(s, id).slice(1)
+  for (const childId of descendants) {
+    const child = s.collections[childId]
+    if (child && !child.modes.includes(mode) && child.modes.length >= limit) {
+      throw new Error('变量集合已达到当前设备的模式上限')
+    }
+  }
+  const addToCollection = (targetId: string, sourceMode: string) => {
+    const target = s.collections[targetId]
+    if (!target) return
+    target.modes.push(mode)
+    for (const v of Object.values(s.variables)) {
+      if (v.collection === targetId) v.values[mode] = cloneVariableValue(v.values[sourceMode])
+    }
+    if (target.overrides) {
+      for (const modeMap of Object.values(target.overrides)) {
+        if (modeMap && typeof modeMap === 'object' && Object.hasOwn(modeMap, sourceMode)) {
+          modeMap[mode] = cloneVariableValue(modeMap[sourceMode])
+        }
       }
     }
   }
-  remapVariableModeReferences(doc, id, mode, next)
+  addToCollection(id, from)
+  for (const childId of descendants) {
+    const child = s.collections[childId]
+    if (!child || child.modes.includes(mode)) continue
+    const childFrom = child.modes.includes(from) ? from : child.defaultMode
+    addToCollection(childId, childFrom)
+  }
+  syncSketchSwatchTables(doc)
+}
+export function renameVariableMode(doc: DesignDocument, id: string, mode: string, value: string) {
+  const c = collection(doc, id), next = name(value), s = doc.designSystem
+  if (!s) throw new Error('变量集合不存在')
+  if (!c.modes.includes(mode)) throw new Error('变量模式不存在')
+  if (mode === next) return
+  if (c.modes.includes(next)) throw new Error('此模式名称已存在')
+  const affected = collectionSubtreeIds(s, id).filter(tid => s.collections[tid]?.modes.includes(mode))
+  for (const tid of affected) {
+    if (s.collections[tid]?.modes.includes(next)) throw new Error('此模式名称已存在')
+  }
+  if (!mode) {
+    for (const tid of affected) {
+      for (const { action: a } of actions(doc)) {
+        const target = actionVariable(a), dataTarget = actionDataVariable(a)
+        const targetHere = !!target && s.variables[target]?.collection === tid
+        const setHere = a.targetVariableSetId === tid || a.targetVariableSetKey === tid
+        const dataHere = !!dataTarget && s.variables[dataTarget]?.collection === tid
+        if (a.kind === 'set-variable' &&
+          (((targetHere || setHere) && a.targetVariableModeId === mode) || (!a.targetVariableModeId && dataHere && a.targetVariableData?.modeId === mode))) {
+          throw new Error('原型使用空模式回退；请先为动作指定明确的变量模式')
+        }
+      }
+    }
+  }
+  for (const tid of affected) {
+    const target = s.collections[tid]
+    if (!target) continue
+    target.modes = target.modes.map(m => m === mode ? next : m)
+    if (target.defaultMode === mode) target.defaultMode = next
+    if (s.activeModes[tid] === mode) s.activeModes[tid] = next
+    for (const v of Object.values(s.variables)) {
+      if (v.collection === tid) {
+        v.values[next] = v.values[mode]
+        delete v.values[mode]
+      }
+    }
+    if (target.overrides) {
+      for (const modes of Object.values(target.overrides)) {
+        if (modes && typeof modes === 'object' && Object.hasOwn(modes, mode)) {
+          modes[next] = modes[mode]
+          delete modes[mode]
+        }
+      }
+    }
+    remapVariableModeReferences(doc, tid, mode, next)
+  }
   syncSketchSwatchTables(doc)
 }
 /** Shared by UI edits and the atomic automation API; never evaluates or renders. */
@@ -466,12 +573,33 @@ export function deleteVariableCollection(doc: DesignDocument, id: string) {
   syncSketchSwatchTables(doc)
 }
 export function deleteVariableMode(doc: DesignDocument, id: string, mode: string) {
-  const c = collection(doc, id)
+  const c = collection(doc, id), s = doc.designSystem
+  if (!s) throw new Error('变量集合不存在')
   if (!c.modes.includes(mode)) throw new Error('变量模式不存在')
   if (c.modes.length === 1) throw new Error('必须保留至少一个模式')
   unreferenced(modeReferences(doc, id, mode))
-  c.modes = c.modes.filter(m => m !== mode)
-  for (const v of Object.values(doc.designSystem!.variables)) if (v.collection === id) delete v.values[mode]
+  const targets = collectionSubtreeIds(s, id)
+  for (const childId of targets.slice(1)) {
+    const child = s.collections[childId]
+    if (child && child.modes.includes(mode) && child.modes.length <= 1) {
+      throw new Error('必须保留至少一个模式')
+    }
+  }
+  for (const tid of targets) {
+    const target = s.collections[tid]
+    if (!target) continue
+    if (target.overrides) {
+      for (const [varId, modes] of Object.entries(target.overrides)) {
+        if (!modes || typeof modes !== 'object') continue
+        if (Object.hasOwn(modes, mode)) delete modes[mode]
+        if (!Object.keys(modes).length) delete target.overrides[varId]
+      }
+      if (!Object.keys(target.overrides).length) delete target.overrides
+    }
+    if (!target.modes.includes(mode)) continue
+    target.modes = target.modes.filter(m => m !== mode)
+    for (const v of Object.values(s.variables)) if (v.collection === tid) delete v.values[mode]
+  }
   syncSketchSwatchTables(doc)
 }
 function prunePrototypeActions(
@@ -587,40 +715,90 @@ function findTemplateSourceNode(doc: DesignDocument, componentId: string, key: s
   return undefined
 }
 
+function clampFinite(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, value))
+}
+
+function clampNumericBindingValue(path: string, value: number, effectKind?: string): number {
+  if (!Number.isFinite(value)) return value
+  if (path === 'width' || path === 'height') return clampFinite(value, 0.01, 1e7)
+  if (path === 'fontSize') return clampFinite(value, 1, 4096)
+  if (path === 'opacity' || isFillOpacityPath(path) || isStrokeOpacityPath(path)) return clampFinite(value, 0, 1)
+  if (path === 'cornerRadius' || /^radii\.[0-3]$/.test(path)) return clampFinite(value, 0, 1e7)
+  if (path === 'layout.gap' || path === 'layout.lineGap') return clampFinite(value, -1e5, 1e5)
+  if (/^layout\.padding\.[0-3]$/.test(path)) return clampFinite(value, 0, 1e5)
+  if (path === 'textStyle.weight') return clampFinite(value, 1, 1000)
+  if (path === 'textStyle.lineHeight') return clampFinite(value, 0.1, 10)
+  if (path === 'textStyle.letterSpacing') return clampFinite(value, -1000, 1000)
+  if (path === 'textStyle.paragraphSpacing') return clampFinite(value, 0, 10000)
+  if (path === 'textStyle.paragraphIndent') return clampFinite(value, -10000, 10000)
+  if (isStrokeWidthPath(path) || /^strokeWeights\.[0-3]$/.test(path)) return clampFinite(value, 0, 10000)
+  if (path === 'sizing.minWidth' || path === 'sizing.minHeight' || path === 'sizing.maxWidth' || path === 'sizing.maxHeight') {
+    return clampFinite(value, 0.01, 1e7)
+  }
+  if (path.startsWith('effects.')) {
+    const rest = path.slice('effects.'.length)
+    const dot = rest.indexOf('.')
+    const tail = dot >= 0 ? rest.slice(dot + 1) : ''
+    if (tail === 'radius' || tail === 'glass.depth') return clampFinite(value, 0, 1000)
+    if (
+      tail === 'opacity' ||
+      tail === 'glass.splay' ||
+      tail === 'glass.refraction' ||
+      tail === 'glass.dispersion' ||
+      tail === 'glass.lightIntensity' ||
+      tail === 'noise.density' ||
+      (tail === 'amount' && effectKind === 'noise')
+    ) return clampFinite(value, 0, 1)
+    if (tail === 'noise.noiseSize' || tail === 'texture.noiseSize') return clampFinite(value, 0.001, 10000)
+    return clampFinite(value, -1e7, 1e7)
+  }
+  return clampFinite(value, -1e7, 1e7)
+}
+
 function applyResolvedLeafToField(
   topField: string,
   container: unknown,
   rest: string[],
   value: string | number | boolean,
 ): boolean {
+  const fullPath = `${topField}.${rest.join('.')}`
   if (topField === 'effects' && Array.isArray(container) && rest.length >= 2 && /^\d+$/.test(rest[0])) {
     const fx = container[Number(rest[0])] as Record<string, unknown> | undefined
     if (!fx || typeof fx !== 'object') return false
+    const effectKind = typeof fx.kind === 'string' ? fx.kind : undefined
+    const clamped = typeof value === 'number' ? clampNumericBindingValue(fullPath, value, effectKind) : value
     const tail = rest.slice(1).join('.')
     if (tail === 'glass.tintColor' && fx.glass && typeof fx.glass === 'object') {
-      ;(fx.glass as Record<string, unknown>).tintColor = value
-      fx.color = value
+      ;(fx.glass as Record<string, unknown>).tintColor = clamped
+      fx.color = clamped
       return true
     }
     if (tail === 'noise.density' && fx.noise && typeof fx.noise === 'object') {
-      ;(fx.noise as Record<string, unknown>).density = value
-      fx.amount = value
+      ;(fx.noise as Record<string, unknown>).density = clamped
+      fx.amount = clamped
       return true
     }
     if (tail === 'amount' && fx.kind === 'noise' && fx.noise && typeof fx.noise === 'object') {
-      ;(fx.noise as Record<string, unknown>).density = value
-      fx.amount = value
+      ;(fx.noise as Record<string, unknown>).density = clamped
+      fx.amount = clamped
       return true
     }
     if (tail === 'noise.noiseSize' && fx.noise && typeof fx.noise === 'object') {
-      ;(fx.noise as Record<string, unknown>).noiseSize = [value, value]
+      ;(fx.noise as Record<string, unknown>).noiseSize = [clamped, clamped]
       return true
     }
     if (tail === 'texture.noiseSize' && fx.texture && typeof fx.texture === 'object') {
-      ;(fx.texture as Record<string, unknown>).noiseSize = [value, value]
+      ;(fx.texture as Record<string, unknown>).noiseSize = [clamped, clamped]
       return true
     }
   }
+  const effectKind = topField === 'effects' && Array.isArray(container) && rest.length >= 1 && /^\d+$/.test(rest[0])
+    ? (container[Number(rest[0])] as { kind?: unknown } | undefined)?.kind
+    : undefined
+  const resolvedValue = typeof value === 'number'
+    ? clampNumericBindingValue(fullPath, value, typeof effectKind === 'string' ? effectKind : undefined)
+    : value
   let cur: unknown = container
   for (let i = 0; i < rest.length - 1; i++) {
     const part = rest[i]
@@ -644,22 +822,70 @@ function applyResolvedLeafToField(
   if (Array.isArray(cur)) {
     const idx = Number(leaf)
     if (!/^\d+$/.test(leaf) || !Number.isSafeInteger(idx) || idx >= cur.length) return false
-    cur[idx] = value
+    cur[idx] = resolvedValue
     return true
   }
   if (cur && typeof cur === 'object') {
-    ;(cur as Record<string, unknown>)[leaf] = value
+    ;(cur as Record<string, unknown>)[leaf] = resolvedValue
     return true
   }
   return false
 }
 
 function applyLayoutGridBindingValue(grid: Record<string, unknown>, prop: string, value: string | number | boolean): boolean {
-  if (prop === 'color' || prop === 'sectionSize') { grid[prop] = value; return true }
-  if (prop === 'count' && typeof value === 'number') { grid.count = Math.round(value); return true }
-  if (prop === 'gutterSize') { grid.gutter = value; return true }
-  if (prop === 'offset') { grid.margin = value; return true }
+  if (prop === 'color') { grid.color = value; return true }
+  if (typeof value !== 'number' || !Number.isFinite(value)) return false
+  if (prop === 'sectionSize') { grid.sectionSize = clampFinite(value, 0.01, 1e7); return true }
+  if (prop === 'count') {
+    const minCount = grid.sectionSize === undefined ? 1 : 0
+    grid.count = Math.round(clampFinite(value, minCount, 64))
+    return true
+  }
+  if (prop === 'gutterSize') { grid.gutter = clampFinite(value, 0, 1e7); return true }
+  if (prop === 'offset') { grid.margin = clampFinite(value, 0, 1e7); return true }
   return false
+}
+
+function applySizingBoundValue(sizing: Record<string, unknown>, subKey: string, value: string | number | boolean): void {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    sizing[subKey] = value
+    return
+  }
+  const clamped = clampFinite(value, 0.01, 1e7)
+  if (subKey === 'minWidth') {
+    sizing.minWidth = clamped
+    if (typeof sizing.maxWidth === 'number' && Number.isFinite(sizing.maxWidth) && sizing.maxWidth < clamped) {
+      sizing.maxWidth = clamped
+    }
+    return
+  }
+  if (subKey === 'minHeight') {
+    sizing.minHeight = clamped
+    if (typeof sizing.maxHeight === 'number' && Number.isFinite(sizing.maxHeight) && sizing.maxHeight < clamped) {
+      sizing.maxHeight = clamped
+    }
+    return
+  }
+  if (subKey === 'maxWidth') {
+    const minW = typeof sizing.minWidth === 'number' && Number.isFinite(sizing.minWidth) ? Math.max(0.01, sizing.minWidth) : 0.01
+    sizing.maxWidth = clampFinite(value, minW, 1e7)
+    return
+  }
+  if (subKey === 'maxHeight') {
+    const minH = typeof sizing.minHeight === 'number' && Number.isFinite(sizing.minHeight) ? Math.max(0.01, sizing.minHeight) : 0.01
+    sizing.maxHeight = clampFinite(value, minH, 1e7)
+    return
+  }
+  sizing[subKey] = clamped
+}
+
+function bindingMaterializationOrder(a: string, b: string): number {
+  const rank = (path: string) =>
+    path === 'fontSize' ? 0
+      : path === 'sizing.minWidth' || path === 'sizing.minHeight' ? 1
+        : path === 'textStyle.lineHeight' || path === 'sizing.maxWidth' || path === 'sizing.maxHeight' ? 3
+          : 2
+  return rank(a) - rank(b)
 }
 
 function materializeBoundPath(
@@ -670,6 +896,7 @@ function materializeBoundPath(
   overrideFields?: Record<string, unknown>,
   owner?: DesignNode,
   overrideKey?: string,
+  varDef?: Variable,
 ): void {
   if (path.startsWith(VARIANT_BINDING_PREFIX)) return
   if (path.startsWith(COMPONENT_PROPERTY_BINDING_PREFIX)) {
@@ -690,20 +917,27 @@ function materializeBoundPath(
     return
   }
   if (path === 'cornerRadius') {
-    const r = typeof value === 'number' && Number.isFinite(value) ? Math.max(0, Math.min(1e7, value)) : undefined
+    const r = typeof value === 'number' && Number.isFinite(value) ? clampFinite(value, 0, 1e7) : undefined
     if (r === undefined) return
     const kind = targetNode?.kind ?? sourceNode?.kind
     if (kind === 'rectangle' || kind === 'frame' || kind === 'section' || kind === 'slice') {
       if (overrideFields) overrideFields.radii = [r, r, r, r]
       if (targetNode) targetNode.radii = [r, r, r, r]
-    } else {
+    } else if (
+      !(targetNode?.network ?? sourceNode?.network) &&
+      (kind === 'polygon' || kind === 'star' || (kind === 'ellipse' && !!(targetNode?.arc ?? sourceNode?.arc)))
+    ) {
       if (overrideFields) overrideFields.cornerRadius = r
       if (targetNode) targetNode.cornerRadius = r
     }
     return
   }
   if (!path.includes('.')) {
-    const scalar = path === 'text' && typeof value === 'number' ? String(value) : value
+    const scalar = path === 'text' && typeof value === 'number'
+      ? String(value)
+      : typeof value === 'number'
+        ? clampNumericBindingValue(path, value)
+        : value
     if (overrideFields) overrideFields[path] = scalar
     if (targetNode) (targetNode as unknown as Record<string, unknown>)[path] = scalar
     return
@@ -716,11 +950,13 @@ function materializeBoundPath(
       const nextSizing = overrideFields.sizing && typeof overrideFields.sizing === 'object' && !Array.isArray(overrideFields.sizing)
         ? cloneValue(overrideFields.sizing as Record<string, unknown>)
         : {}
-      nextSizing[subKey] = value
+      applySizingBoundValue(nextSizing, subKey, value)
       overrideFields.sizing = nextSizing
     }
     if (targetNode) {
-      targetNode.sizing = { ...(targetNode.sizing ?? {}), [subKey]: value } as DesignNode['sizing']
+      const nextSizing = { ...(targetNode.sizing ?? {}) } as Record<string, unknown>
+      applySizingBoundValue(nextSizing, subKey, value)
+      targetNode.sizing = nextSizing as DesignNode['sizing']
     }
     return
   }
@@ -765,12 +1001,28 @@ function materializeBoundPath(
             ? {}
             : undefined
   if (baseValue === undefined) return
-  const preserveKernelLineHeightPixels =
-    path === 'textStyle.lineHeight' &&
-    !(overrideFields && Object.hasOwn(overrideFields, 'textStyle')) &&
-    typeof value === 'number' &&
-    targetNode?.textStyle?.lineHeightPixels === value
-  if (!preserveKernelLineHeightPixels) {
+  if (path === 'textStyle.lineHeight' && typeof value === 'number' && Number.isFinite(value) && baseValue && typeof baseValue === 'object' && !Array.isArray(baseValue)) {
+    const preserveKernelLineHeightPixels =
+      !(overrideFields && Object.hasOwn(overrideFields, 'textStyle')) &&
+      targetNode?.textStyle?.lineHeightPixels === value
+    if (!preserveKernelLineHeightPixels) {
+      const textObj = baseValue as Record<string, unknown>
+      const isPixel = !!varDef?.scopes?.includes('LINE_HEIGHT') || value > 10
+      if (isPixel) {
+        const pixels = clampFinite(value, 0.1, 40960)
+        const rawFs = overrideFields && typeof overrideFields.fontSize === 'number'
+          ? overrideFields.fontSize
+          : targetNode?.fontSize ?? sourceNode?.fontSize ?? 16
+        const fontSize = Number.isFinite(rawFs) && rawFs >= 1 ? rawFs : 16
+        textObj.lineHeightPixels = pixels
+        textObj.lineHeightAuto = false
+        textObj.lineHeight = clampFinite(pixels / fontSize, 0.1, 10)
+      } else {
+        delete textObj.lineHeightPixels
+        textObj.lineHeight = clampFinite(value, 0.1, 10)
+      }
+    }
+  } else {
     applyResolvedLeafToField(topField, baseValue, parts.slice(1), value)
   }
   if (overrideFields) overrideFields[topField] = baseValue
@@ -813,14 +1065,15 @@ function materializeStyleBoundPath(
   if (style.kind === 'text' && style.value && typeof style.value === 'object' && !Array.isArray(style.value)) {
     const textObj = style.value as Record<string, unknown>
     if (path === 'fontSize') {
-      if (typeof value === 'number' && Number.isFinite(value) && value > 0 && value <= 1e7) {
-        textObj.fontSize = value
+      if (typeof value === 'number' && Number.isFinite(value)) {
+        const clampedFs = clampFinite(value, 1, 4096)
+        textObj.fontSize = clampedFs
         if (
           typeof textObj.lineHeightPixels === 'number' &&
           Number.isFinite(textObj.lineHeightPixels) &&
           !style.bindings?.['textStyle.lineHeight']
         ) {
-          textObj.lineHeight = Math.max(0.1, Math.min(10, textObj.lineHeightPixels / value))
+          textObj.lineHeight = clampFinite(textObj.lineHeightPixels / clampedFs, 0.1, 10)
         }
       }
       return
@@ -828,7 +1081,8 @@ function materializeStyleBoundPath(
     if (path === 'textStyle.lineHeight') {
       if (typeof value === 'number' && Number.isFinite(value)) {
         const isPixel = !!varDef?.scopes?.includes('LINE_HEIGHT') || value > 10
-        if (isPixel && value >= 0.1 && value <= 40960) {
+        if (isPixel) {
+          const pixels = clampFinite(value, 0.1, 40960)
           let fontSize = typeof textObj.fontSize === 'number' && Number.isFinite(textObj.fontSize) && textObj.fontSize >= 1
             ? textObj.fontSize
             : 16
@@ -836,21 +1090,23 @@ function materializeStyleBoundPath(
           if (fsVarId && Object.hasOwn(sys.variables, fsVarId)) {
             try {
               const resolvedFs = variableValue(sys, fsVarId, sys.activeModes)
-              if (typeof resolvedFs === 'number' && Number.isFinite(resolvedFs) && resolvedFs >= 1) fontSize = resolvedFs
+              if (typeof resolvedFs === 'number' && Number.isFinite(resolvedFs)) {
+                fontSize = clampFinite(resolvedFs, 1, 4096)
+              }
             } catch (error) { void error }
           }
-          textObj.lineHeightPixels = value
+          textObj.lineHeightPixels = pixels
           textObj.lineHeightAuto = false
-          textObj.lineHeight = Math.max(0.1, Math.min(10, value / fontSize))
+          textObj.lineHeight = clampFinite(pixels / fontSize, 0.1, 10)
         } else {
           delete textObj.lineHeightPixels
-          textObj.lineHeight = value
+          textObj.lineHeight = clampFinite(value, 0.1, 10)
         }
       }
       return
     }
     if (path.startsWith('textStyle.') && parts.length === 2) {
-      textObj[parts[1]] = value
+      textObj[parts[1]] = typeof value === 'number' ? clampNumericBindingValue(path, value) : value
     }
   }
 }
@@ -869,7 +1125,7 @@ function materializeTextStyleOpacityConsumers(
       !node.instanceOrigin
     ) {
       const val = resolveForNode(node.id)
-      if (typeof val === 'number' && Number.isFinite(val)) node.opacity = val
+      if (typeof val === 'number' && Number.isFinite(val)) node.opacity = clampFinite(val, 0, 1)
     }
     if (!node.instance?.overrides) continue
     for (const [key, fields] of Object.entries(node.instance.overrides)) {
@@ -879,8 +1135,9 @@ function materializeTextStyleOpacityConsumers(
       const target = key === '$root' ? node : descendantByOrigin.get(`${node.id}\0${key}`)
       const val = resolveForNode(target?.id ?? node.id)
       if (typeof val === 'number' && Number.isFinite(val)) {
-        fields.opacity = val
-        if (target) target.opacity = val
+        const clamped = clampFinite(val, 0, 1)
+        fields.opacity = clamped
+        if (target) target.opacity = clamped
       }
     }
   }
@@ -998,6 +1255,7 @@ export function forceDeleteVariable(doc: DesignDocument, id: string) {
     if (owned.size) sourceHadIdBinding.set(node.id, owned)
   }
 
+  const deletedVar = sys.variables[id]
   const handledByOverrides = new Set<string>()
   // 1. Materialize and strip instance override bindings first while target nodes
   // still carry their current resolved fields.
@@ -1006,7 +1264,10 @@ export function forceDeleteVariable(doc: DesignDocument, id: string) {
     for (const [key, fields] of Object.entries(node.instance.overrides)) {
       const bindings = fields.bindings as Record<string, string> | undefined
       if (!bindings || typeof bindings !== 'object' || Array.isArray(bindings)) continue
-      const matchedPaths = Object.entries(bindings).filter(([path, target]) => !isSketchLayoutReceiptBinding(path) && target === id).map(([path]) => path)
+      const matchedPaths = Object.entries(bindings)
+        .filter(([path, target]) => !isSketchLayoutReceiptBinding(path) && target === id)
+        .map(([path]) => path)
+        .sort(bindingMaterializationOrder)
       if (!matchedPaths.length) continue
       const targetNode = key === '$root' ? node : descendantByOrigin.get(`${node.id}\0${key}`)
       const sourceNode = key === '$root'
@@ -1015,7 +1276,7 @@ export function forceDeleteVariable(doc: DesignDocument, id: string) {
           findTemplateSourceNode(doc, node.instance.componentId, key)
       const resolvedVal = resolveForNode(targetNode?.id ?? node.id)
       for (const path of matchedPaths) {
-        materializeBoundPath(path, resolvedVal, targetNode, sourceNode, fields, node, key)
+        materializeBoundPath(path, resolvedVal, targetNode, sourceNode, fields, node, key, deletedVar)
         handledByOverrides.add(`${node.id}\0${key}\0${path}`)
         delete bindings[path]
       }
@@ -1028,7 +1289,10 @@ export function forceDeleteVariable(doc: DesignDocument, id: string) {
   // placement-only `componentOverrides.*` or unrecorded instance bindings).
   for (const node of Object.values(doc.nodes)) {
     if (!node.bindings) continue
-    const matchedPaths = Object.entries(node.bindings).filter(([path, target]) => !isSketchLayoutReceiptBinding(path) && target === id).map(([path]) => path)
+    const matchedPaths = Object.entries(node.bindings)
+      .filter(([path, target]) => !isSketchLayoutReceiptBinding(path) && target === id)
+      .map(([path]) => path)
+      .sort(bindingMaterializationOrder)
     if (!matchedPaths.length) continue
     const resolvedVal = resolveForNode(node.id)
     const owner = node.instanceOrigin
@@ -1044,20 +1308,19 @@ export function forceDeleteVariable(doc: DesignDocument, id: string) {
         continue
       }
       if (node.instance && !node.instanceOrigin && path.startsWith(COMPONENT_PROPERTY_BINDING_PREFIX)) {
-        materializeBoundPath(path, resolvedVal, node, sourceNode, undefined, node, '$root')
+        materializeBoundPath(path, resolvedVal, node, sourceNode, undefined, node, '$root', deletedVar)
       } else if (!owner) {
-        materializeBoundPath(path, resolvedVal, node, undefined)
+        materializeBoundPath(path, resolvedVal, node, undefined, undefined, undefined, undefined, deletedVar)
       } else if (key && sourceNode && !sourceHadIdBinding.get(sourceNode.id)?.has(path)) {
         const existingOverride = owner.instance?.overrides?.[key]
         const nextFields: Record<string, unknown> = existingOverride ?? (owner.instance ? (owner.instance.overrides[key] = {}) : {})
-        materializeBoundPath(path, resolvedVal, node, sourceNode, nextFields, owner, key)
+        materializeBoundPath(path, resolvedVal, node, sourceNode, nextFields, owner, key, deletedVar)
         if (owner.instance && !Object.keys(nextFields).length) delete owner.instance.overrides[key]
       }
       delete node.bindings[path]
     }
     if (!Object.keys(node.bindings).length) delete node.bindings
   }
-  const deletedVar = sys.variables[id]
   for (const [styleId, style] of styleEntriesWithId) {
     if (!style.bindings) continue
     const matchedPaths = Object.entries(style.bindings)
@@ -1185,18 +1448,7 @@ export function forceDeleteVariableMode(doc: DesignDocument, id: string, mode: s
   if (!c.modes.includes(mode) || c.modes.length <= 1) return
   const sys = doc.designSystem
   if (!sys) return
-  const targets = [id]
-  const visited = new Set<string>([id])
-  for (let i = 0; i < targets.length; i++) {
-    const parentId = targets[i]
-    for (const [childId, col] of Object.entries(sys.collections)) {
-      if (col.extendsCollectionId === parentId && !visited.has(childId)) {
-        visited.add(childId)
-        targets.push(childId)
-      }
-    }
-  }
-  for (const targetId of targets) pruneVariableModeFromCollection(doc, targetId, mode)
+  for (const targetId of collectionSubtreeIds(sys, id)) pruneVariableModeFromCollection(doc, targetId, mode)
   syncSketchSwatchTables(doc)
 }
 export function parseVariableLiteral(kind: VariableKind, value: string, managed = false): string | number | boolean {

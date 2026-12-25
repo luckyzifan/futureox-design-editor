@@ -16,7 +16,11 @@ import type { Editor } from './engine'
 import { exportSketchInWorker, importFileInWorker } from './import-file-worker'
 import { ImportOwner, importStep, type ImportRequest } from './import-ownership'
 import { commitPendingEdits } from './pending-edits'
-import { stripPrototypeVariableReferences } from './prototype-logic'
+import {
+  isOverrideInteractionList,
+  stripPrototypeInteractionListVariableReferences,
+  stripPrototypeVariableReferences,
+} from './prototype-logic'
 import type { InterfaceLocale } from './interface-preference'
 import { interfacePreference } from './interface-preference'
 import { uid, type DesignDocument } from './model'
@@ -333,6 +337,7 @@ function stripForeignMap(
     styleRefs?: Record<string, string>
     variableModes?: Record<string, string>
     swapComponent?: string
+    propertyValues?: Record<string, unknown>
     sketchLayerStyleOverridden?: boolean
     sketchTextStyleOverridden?: boolean
   } | undefined,
@@ -357,6 +362,12 @@ function stripForeignMap(
     if (!Object.keys(record.variableModes).length) delete record.variableModes
   }
   if (foreign(record.swapComponent)) delete record.swapComponent
+  if (record.propertyValues && typeof record.propertyValues === 'object' && !Array.isArray(record.propertyValues)) {
+    for (const [key, value] of Object.entries(record.propertyValues)) {
+      if (foreign(value)) delete record.propertyValues[key]
+    }
+    if (!Object.keys(record.propertyValues).length) delete record.propertyValues
+  }
 }
 
 /** Read a local library file (.sketch, .fig, .fd, or .fdlib) for opening its
@@ -508,18 +519,47 @@ export function detachAndUninstallLibrary(editor: Editor, base: DesignDocument, 
           node.children = node.children.filter(child => !libraryNodes.has(child))
         }
         stripForeignMap(node, foreign)
-        for (const override of Object.values(node.instance?.overrides ?? {})) stripForeignMap(override, foreign)
+        if (node.instance?.overrides) {
+          for (const [overrideKey, override] of Object.entries(node.instance.overrides)) {
+            if (!override || typeof override !== 'object') continue
+            stripForeignMap(override, foreign)
+            if (isOverrideInteractionList(override.prototypeInteractions)) {
+              const cleaned = stripPrototypeInteractionListVariableReferences(override.prototypeInteractions, foreign)
+              if (cleaned.changed) {
+                if (cleaned.events.length) override.prototypeInteractions = cleaned.events
+                else delete override.prototypeInteractions
+              }
+            }
+            if (!Object.keys(override).length) delete node.instance.overrides[overrideKey]
+          }
+        }
         if (node.component) {
           for (const [key, property] of Object.entries(node.component.properties)) {
-            if (property.kind === 'instance-swap' && foreign(property.defaultValue)) {
+            if (property.kind !== 'instance-swap') continue
+            if (foreign(property.defaultValue)) {
               delete node.component.properties[key]
+            } else if (property.preferredValues) {
+              property.preferredValues = property.preferredValues.filter(value => !foreign(value))
+              if (!property.preferredValues.length) delete property.preferredValues
             }
           }
         }
         if (node.componentSetProperties) {
           for (const [key, property] of Object.entries(node.componentSetProperties)) {
-            if (property.kind === 'instance-swap' && foreign(property.defaultValue)) {
+            if (property.kind !== 'instance-swap') continue
+            if (foreign(property.defaultValue)) {
               delete node.componentSetProperties[key]
+            } else {
+              if (property.preferredValues) {
+                property.preferredValues = property.preferredValues.filter(value => !foreign(value))
+                if (!property.preferredValues.length) delete property.preferredValues
+              }
+              if (property.variantValues) {
+                for (const [vid, value] of Object.entries(property.variantValues)) {
+                  if (foreign(value)) delete property.variantValues[vid]
+                }
+                if (!Object.keys(property.variantValues).length) delete property.variantValues
+              }
             }
           }
           if (!Object.keys(node.componentSetProperties).length) delete node.componentSetProperties
