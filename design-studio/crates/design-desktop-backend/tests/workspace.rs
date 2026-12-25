@@ -254,6 +254,53 @@ async fn legacy_x86_shani_reserve_marker_still_opens_and_commits_new_revisions()
 }
 
 #[tokio::test]
+async fn copied_profile_workspace_reopens_and_commits_without_false_storage_full_6688() {
+    let src = Fixture::new();
+    let store = WorkspaceStore::open(&src.db()).await.unwrap();
+    let first = store.commit(&document(), None, "create-v1").await.unwrap();
+    store.close().await;
+
+    let src_reserve = src.0.join(".workspace.sqlite3.reopen-space-v1");
+    assert!(src_reserve.is_file(), "source workspace keeps a reopen reserve");
+    let src_reserve_bytes = fs::read(&src_reserve).unwrap();
+
+    // Simulate copying a desktop profile directory (e.g. /tmp/forma-desktop-profile-copy).
+    let copy = Fixture::new();
+    fs::copy(src.db(), copy.db()).unwrap();
+    let copy_reserve = copy.0.join(".workspace.sqlite3.reopen-space-v1");
+    fs::write(&copy_reserve, &src_reserve_bytes).unwrap();
+
+    let copied_store = WorkspaceStore::open(&copy.db()).await.unwrap();
+    assert_eq!(copied_store.read(ID, None).await.unwrap().entry, first);
+
+    let mut merged = document();
+    merged["name"] = json!("合并后");
+    let second = copied_store
+        .commit(&merged, Some(1), "flatten-v2")
+        .await
+        .expect("commit in copied profile must not falsely report WORKSPACE_STORAGE_FULL");
+    assert_eq!(second.revision, 2);
+
+    let undo = copied_store
+        .commit(&document(), Some(2), "undo-v3")
+        .await
+        .expect("undo commit in copied profile must succeed");
+    assert_eq!(undo.revision, 3);
+    copied_store.close().await;
+
+    assert_ne!(
+        fs::read(&copy_reserve).unwrap(),
+        src_reserve_bytes,
+        "copied profile reserve should refresh to the copied database path"
+    );
+    assert_eq!(
+        fs::read(&src_reserve).unwrap(),
+        src_reserve_bytes,
+        "source profile reserve must stay unchanged"
+    );
+}
+
+#[tokio::test]
 async fn legacy_x86_shani_mutation_receipt_replays_and_new_receipts_use_canonical_hash() {
     let f = Fixture::new();
     let store = WorkspaceStore::open(&f.db()).await.unwrap();

@@ -143,6 +143,50 @@ describe('Rust workspace persistence session',()=>{
     expect(f.rows.get(id)!.name).toBe('After space returns')
     expect(f.session.dirty).toBe(false)
   })
+  it('flatten followed by first undo restores both rectangles and selection even after a rejected WORKSPACE_STORAGE_FULL autosave (#6688)', async () => {
+    vi.useFakeTimers()
+    const doc = blank('117')
+    const rectA = node('rectangle', 10, 20, 80, 40)
+    const rectB = node('rectangle', 40, 30, 80, 40)
+    const ellipse = node('ellipse', 200, 100, 320, 320)
+    rectA.name = '矩形'
+    rectB.name = '矩形'
+    ellipse.name = '椭圆'
+    doc.nodes[rectA.id] = rectA
+    doc.nodes[rectB.id] = rectB
+    doc.nodes[ellipse.id] = ellipse
+    doc.pages[0].children = [rectA.id, rectB.id, ellipse.id]
+    const f = fixture(doc)
+    await f.session.start()
+    await f.session.save()
+
+    f.editor.select([rectA.id, rectB.id])
+    await f.editor.flattenSelection('front')
+    expect(f.editor.state.doc.pages[0].children).toHaveLength(2)
+    expect(f.editor.state.doc.nodes[rectA.id]).toBeUndefined()
+    expect(f.editor.state.doc.nodes[rectB.id]).toBeUndefined()
+
+    vi.mocked(f.store.commit).mockResolvedValueOnce({
+      status: 'error',
+      code: 'WORKSPACE_STORAGE_FULL',
+      message: '本机文档库空间不足，这次没有写入。',
+    })
+    await vi.advanceTimersByTimeAsync(AUTOSAVE_IDLE_MS + 50)
+    expect(f.session.status.error).toContain('本机文档库空间不足')
+
+    f.editor.undo()
+    expect(f.editor.state.doc.pages[0].children).toEqual([rectA.id, rectB.id, ellipse.id])
+    expect(f.editor.state.selection).toEqual([rectA.id, rectB.id])
+    expect(f.editor.state.selection).not.toContain(ellipse.id)
+
+    await vi.advanceTimersByTimeAsync(AUTOSAVE_IDLE_MS + 50)
+    expect(f.session.dirty).toBe(false)
+
+    f.editor.redo()
+    await vi.advanceTimersByTimeAsync(AUTOSAVE_IDLE_MS + 50)
+    expect(f.session.status.error).toBeUndefined()
+    expect(f.session.dirty).toBe(false)
+  })
   it.each(['BUSY', 'WORKSPACE_BUSY'])('autosaves a property undo after %s using the exact pending receipt', async code => {
     vi.useFakeTimers()
     const doc = blank('Property undo'), text = node('text', 75.85958862304688, 0, 120, 30)

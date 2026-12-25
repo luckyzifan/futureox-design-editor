@@ -41,6 +41,10 @@ fn sibling(database: &Path, suffix: &str) -> PathBuf {
     database.with_file_name(name)
 }
 
+const RESERVE_MARKER_PREFIX: &[u8] = b"Futureox SQLite workspace reopen reserve v1\n";
+const RESERVE_DIGEST_HEX_LEN: usize = 64;
+const RESERVE_MARKER_LEN: usize = RESERVE_MARKER_PREFIX.len() + RESERVE_DIGEST_HEX_LEN + 1;
+
 fn marker_with(digest: &str) -> String {
     format!("Futureox SQLite workspace reopen reserve v1\n{digest}\n")
 }
@@ -56,6 +60,58 @@ fn marker(database: &Path) -> String {
 fn legacy_marker(database: &Path) -> String {
     let digest = crate::legacy_hash(database.as_os_str().as_encoded_bytes());
     marker_with(&digest)
+}
+
+fn canonical_database_path(database: &Path) -> Option<PathBuf> {
+    let parent = database.parent()?;
+    let file_name = database.file_name()?;
+    let canonical = fs::canonicalize(parent).ok()?.join(file_name);
+    (canonical != database).then_some(canonical)
+}
+
+fn is_relocated_reserve_bytes(bytes: &[u8]) -> bool {
+    if bytes.len() != RESERVE_BYTES {
+        return false;
+    }
+    let marker_start = RESERVE_BYTES - RESERVE_MARKER_LEN;
+    let digest_start = marker_start + RESERVE_MARKER_PREFIX.len();
+    let digest_end = RESERVE_BYTES - 1;
+    bytes[..marker_start].iter().all(|&byte| byte == 0)
+        && &bytes[marker_start..digest_start] == RESERVE_MARKER_PREFIX
+        && bytes[digest_start..digest_end]
+            .iter()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+        && bytes[digest_end] == b'\n'
+}
+
+fn same_reserve_entry(path: &Path, file: &fs::File, opened: &fs::Metadata) -> bool {
+    let Ok(current) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    if !regular_reserve(&current) {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let _ = file;
+        opened.dev() == current.dev() && opened.ino() == current.ino()
+    }
+    #[cfg(windows)]
+    {
+        let _ = (opened, current);
+        let Some(opened_handle) = file
+            .try_clone()
+            .ok()
+            .and_then(|cloned| same_file::Handle::from_file(cloned).ok())
+        else {
+            return false;
+        };
+        let Some(current_handle) = same_file::Handle::from_path(path).ok() else {
+            return false;
+        };
+        opened_handle == current_handle
+    }
 }
 
 #[cfg(test)]
@@ -114,17 +170,62 @@ fn volume_exhausted(database: &Path) -> Option<bool> {
     }
 }
 
+fn stage_reserve(database: &Path, staging: &Path) -> bool {
+    let mut bytes = vec![0; RESERVE_BYTES];
+    let canonical = canonical_database_path(database);
+    let marker = marker(canonical.as_deref().unwrap_or(database));
+    bytes[RESERVE_BYTES - marker.len()..].copy_from_slice(marker.as_bytes());
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let Ok(mut file) = options.open(staging) else {
+        return false;
+    };
+    let written = {
+        use std::io::Write;
+        file.write_all(&bytes).and_then(|()| file.sync_all())
+    };
+    drop(file);
+    if written.is_err() {
+        let _ = fs::remove_file(staging);
+        return false;
+    }
+    true
+}
+
 pub(super) fn replenish(database: &Path) -> bool {
     let path = reserve_path(database);
     if verified_reserve(database, &path) {
         clean_staging(database);
         return true;
     }
-    if !matches!(fs::symlink_metadata(&path), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
-        || !enough_for_reserve(database)
-    {
+    if !enough_for_reserve(database) {
         return false;
     }
+    // A copied or moved profile directory carries a valid Futureox reserve
+    // whose footer hashes the previous directory path (#6688). Refresh only an
+    // unlocked, strictly verified relocated reserve; never touch foreign files,
+    // damaged markers, symlinks, or a reserve held by a live writer.
+    let relocated_lock = match fs::symlink_metadata(&path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Ok(metadata) if regular_reserve(&metadata) => {
+            let Ok(mut existing) = crate::storage::open_read_no_follow(&path) else {
+                return false;
+            };
+            if existing.try_lock().is_err() {
+                return false;
+            }
+            if !verified_relocated_reserve_handle(&path, Some(&mut existing)) {
+                return false;
+            }
+            Some(existing)
+        }
+        _ => return false,
+    };
     clean_staging(database);
     let staging = reserve_staging_path(database);
     if !matches!(
@@ -134,34 +235,47 @@ pub(super) fn replenish(database: &Path) -> bool {
         return false;
     }
     // Atomic creation stages fully allocated bytes in a database-specific temp
-    // before publishing at an absent target. An absent-target publish never
-    // replaces an existing entry, and an interrupted staging file is cleaned on
-    // reopen. Volumes without hard links publish through the move fallback.
-    let mut bytes = vec![0; RESERVE_BYTES];
-    let marker = marker(database);
-    bytes[RESERVE_BYTES - marker.len()..].copy_from_slice(marker.as_bytes());
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let Ok(mut file) = options.open(&staging) else {
-        return false;
-    };
-    let written = {
-        use std::io::Write;
-        file.write_all(&bytes).and_then(|()| file.sync_all())
-    };
-    drop(file);
-    if written.is_err() {
-        let _ = fs::remove_file(&staging);
+    // before publishing at an absent target or replacing a verified unlocked
+    // relocated reserve. Foreign targets are never replaced, and an interrupted
+    // staging file is cleaned on reopen.
+    if !stage_reserve(database, &staging) {
         return false;
     }
-    let published = crate::storage::publish_new_file(&staging, &path);
-    // A successful Windows move fallback consumes the staging file.
-    let _ = fs::remove_file(&staging);
+    let published = match relocated_lock {
+        None => {
+            let result = crate::storage::publish_new_file(&staging, &path);
+            // A successful Windows move fallback consumes the staging file.
+            let _ = fs::remove_file(&staging);
+            result
+        }
+        Some(existing) => {
+            let still_same = existing
+                .metadata()
+                .ok()
+                .is_some_and(|opened| same_reserve_entry(&path, &existing, &opened));
+            if !still_same {
+                let _ = fs::remove_file(&staging);
+                return false;
+            }
+            #[cfg(unix)]
+            {
+                let result = fs::rename(&staging, &path);
+                drop(existing);
+                if result.is_err() {
+                    let _ = fs::remove_file(&staging);
+                }
+                result
+            }
+            #[cfg(not(unix))]
+            {
+                drop(existing);
+                let result = fs::remove_file(&path)
+                    .and_then(|()| crate::storage::publish_new_file(&staging, &path));
+                let _ = fs::remove_file(&staging);
+                result
+            }
+        }
+    };
     if published.is_err() {
         return false;
     }
@@ -227,46 +341,65 @@ fn verified_reserve_handle(database: &Path, path: &Path, reuse: Option<&mut fs::
     if !regular_reserve(&opened) {
         return false;
     }
-    let marker = marker(database);
-    let mut footer = vec![0; marker.len()];
+    let marker_bytes = marker(database);
+    let mut footer = vec![0; marker_bytes.len()];
     if file.seek(SeekFrom::End(-(footer.len() as i64))).is_err()
         || file.read_exact(&mut footer).is_err()
     {
         return false;
     }
-    let Ok(current) = fs::symlink_metadata(path) else {
+    let canonical = canonical_database_path(database);
+    let marker_matches = footer == marker_bytes.as_bytes()
+        || footer == legacy_marker(database).as_bytes()
+        || canonical.as_ref().is_some_and(|canon| {
+            footer == marker(canon).as_bytes() || footer == legacy_marker(canon).as_bytes()
+        });
+    marker_matches && same_reserve_entry(path, file, &opened)
+}
+
+/// Strictly verify a Futureox reopen reserve written for another directory path
+/// (e.g. a copied or moved profile). Every leading byte must be zero and the
+/// footer must carry the exact v1 prefix, 64 lowercase hex digits, and newline.
+fn verified_relocated_reserve_handle(path: &Path, reuse: Option<&mut fs::File>) -> bool {
+    let Ok(metadata) = fs::symlink_metadata(path) else {
         return false;
     };
-    let marker_matches =
-        footer == marker.as_bytes() || footer == legacy_marker(database).as_bytes();
-    if !marker_matches || !regular_reserve(&current) {
+    if !regular_reserve(&metadata) {
         return false;
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if opened.dev() != current.dev() || opened.ino() != current.ino() {
-            return false;
+    let mut owned;
+    let file: &mut fs::File = match reuse {
+        Some(file) => file,
+        None => {
+            owned = match crate::storage::open_read_no_follow(path) {
+                Ok(file) => file,
+                Err(_) => return false,
+            };
+            &mut owned
         }
+    };
+    let Ok(opened) = file.metadata() else {
+        return false;
+    };
+    if !regular_reserve(&opened) {
+        return false;
     }
-    #[cfg(windows)]
-    {
-        let Some(opened_handle) = file
-            .try_clone()
-            .ok()
-            .and_then(|opened| same_file::Handle::from_file(opened).ok())
-        else {
-            return false;
-        };
-        let Some(current_handle) = same_file::Handle::from_path(path).ok() else {
-            return false;
-        };
-        if opened_handle != current_handle {
-            return false;
-        }
+    let mut bytes = vec![0; RESERVE_BYTES];
+    if file.seek(SeekFrom::Start(0)).is_err() || file.read_exact(&mut bytes).is_err() {
+        return false;
     }
-    let _ = file;
-    true
+    is_relocated_reserve_bytes(&bytes) && same_reserve_entry(path, file, &opened)
+}
+
+fn verified_any_reserve_handle(
+    database: &Path,
+    path: &Path,
+    mut reuse: Option<&mut fs::File>,
+) -> bool {
+    if verified_reserve_handle(database, path, reuse.as_deref_mut()) {
+        return true;
+    }
+    verified_relocated_reserve_handle(path, reuse)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -278,7 +411,7 @@ pub(super) enum ReserveRelease {
 
 fn try_release(database: &Path) -> ReserveRelease {
     let path = reserve_path(database);
-    if !verified_reserve(database, &path) {
+    if !verified_any_reserve_handle(database, &path, None) {
         return ReserveRelease::Absent;
     }
     let Ok(file) = crate::storage::open_read_no_follow(&path) else {
@@ -294,11 +427,11 @@ fn try_release(database: &Path) -> ReserveRelease {
     #[cfg(windows)]
     let (file, verified) = {
         let mut file = file;
-        let verified = verified_reserve_handle(database, &path, Some(&mut file));
+        let verified = verified_any_reserve_handle(database, &path, Some(&mut file));
         (file, verified)
     };
     #[cfg(not(windows))]
-    let verified = verified_reserve(database, &path);
+    let verified = verified_any_reserve_handle(database, &path, None);
     if !verified {
         return ReserveRelease::Absent;
     }
@@ -919,5 +1052,86 @@ mod tests {
         fs::remove_file(&directory).unwrap();
         assert!(!wal_index_usable(&database));
         fs::remove_dir_all(directory.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn copied_profile_relocated_reserve_is_refreshed_and_foreign_or_locked_files_stay_protected() {
+        let root = std::env::temp_dir().join(format!("futureox-reserve-copy-{}", crate::unique_id()));
+        let src_dir = root.join("orig");
+        let dst_dir = root.join("copy");
+        fs::create_dir_all(&src_dir).unwrap();
+        fs::create_dir_all(&dst_dir).unwrap();
+        let src_db = src_dir.join("workspace-v1.sqlite3");
+        let dst_db = dst_dir.join("workspace-v1.sqlite3");
+        fs::write(&src_db, b"sqlite").unwrap();
+        fs::write(&dst_db, b"sqlite").unwrap();
+
+        assert!(replenish(&src_db));
+        let src_reserve = reserve_path(&src_db);
+        let dst_reserve = reserve_path(&dst_db);
+        let original_bytes = fs::read(&src_reserve).unwrap();
+        fs::write(&dst_reserve, &original_bytes).unwrap();
+
+        // A live writer holding a shared lock on the relocated reserve blocks
+        // both refresh and release (fail closed).
+        let locked = crate::storage::open_read_no_follow(&dst_reserve).unwrap();
+        locked.try_lock_shared().unwrap();
+        assert!(!replenish(&dst_db));
+        assert_eq!(try_release(&dst_db), ReserveRelease::Busy);
+        assert_eq!(fs::read(&dst_reserve).unwrap(), original_bytes);
+        drop(locked);
+
+        // Once unlocked, an intact relocated Futureox reserve refreshes to the
+        // copied database path and acquires cleanly.
+        let held = acquire(&dst_db).expect("relocated reserve should refresh and acquire");
+        assert!(verified_reserve(&dst_db, &dst_reserve));
+        assert_ne!(fs::read(&dst_reserve).unwrap(), original_bytes);
+        assert_eq!(
+            fs::read(&src_reserve).unwrap(),
+            original_bytes,
+            "source profile reserve must remain untouched"
+        );
+        drop(held);
+
+        // An unlocked relocated reserve on a full volume can still be released.
+        fs::write(&dst_reserve, &original_bytes).unwrap();
+        assert_eq!(try_release(&dst_db), ReserveRelease::Released);
+        assert!(!dst_reserve.exists());
+
+        // Strict negative controls: non-zero padding, corrupted prefix, invalid
+        // hex digest, or corrupted newline are never replaced or released.
+        let mut nonzero_pad = original_bytes.clone();
+        nonzero_pad[0] = 1;
+        let mut bad_prefix = original_bytes.clone();
+        bad_prefix[RESERVE_BYTES - RESERVE_MARKER_LEN] = b'X';
+        let mut bad_hex = original_bytes.clone();
+        bad_hex[RESERVE_BYTES - 2] = b'Z';
+        let mut bad_newline = original_bytes.clone();
+        bad_newline[RESERVE_BYTES - 1] ^= 1;
+        for (label, bytes) in [
+            ("nonzero_pad", nonzero_pad),
+            ("bad_prefix", bad_prefix),
+            ("bad_hex", bad_hex),
+            ("bad_newline", bad_newline),
+        ] {
+            fs::write(&dst_reserve, &bytes).unwrap();
+            assert!(!replenish(&dst_db), "{label} must not be replaced");
+            assert_eq!(try_release(&dst_db), ReserveRelease::Absent, "{label}");
+            assert_eq!(fs::read(&dst_reserve).unwrap(), bytes, "{label} bytes intact");
+        }
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let alias_dir = root.join("alias");
+            symlink(&src_dir, &alias_dir).unwrap();
+            let alias_db = alias_dir.join("workspace-v1.sqlite3");
+            assert!(verified_reserve(&alias_db, &reserve_path(&alias_db)));
+            let held_alias = acquire(&alias_db).expect("canonical symlink alias shares reserve");
+            assert_eq!(fs::read(&src_reserve).unwrap(), original_bytes);
+            drop(held_alias);
+        }
+
+        fs::remove_dir_all(root).unwrap();
     }
 }
