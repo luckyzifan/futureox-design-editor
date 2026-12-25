@@ -687,3 +687,54 @@ fn svg_export_supports_leading_trim_hanging_punctuation_and_hanging_list() {
         "expected hung marker {marker_x} and flush body x=20 in {list_line}"
     );
 }
+
+#[test]
+fn stroke_dash_offset_and_all_zero_pattern_normalization() {
+    let line = |name: &str, dash: &str, offset: f64| {
+        node(
+            "line",
+            name,
+            json!({
+                "width": 30., "height": 0.,
+                "strokes": [{
+                    "paint": {"kind": "solid", "color": "#123456"},
+                    "width": 2.5, "cap": "butt", "join": "miter",
+                    "dash": dash, "dashOffset": offset
+                }]
+            }),
+        )
+    };
+    let svg = export_svg(&doc_with_page(vec![line("Dash", "8 4", -3.)]), "page").unwrap();
+    let element = svg.lines().find(|l| l.contains("line0")).unwrap();
+    assert!(element.contains("stroke-dasharray=\"8 4\""), "{element}");
+    assert!(element.contains("stroke-dashoffset=\"-3\""), "{element}");
+    for dash in ["0", "0 0", "0, 0"] {
+        let svg = export_svg(&doc_with_page(vec![line("Zero", dash, 5.)]), "page").unwrap();
+        assert!(!svg.contains("stroke-dasharray"), "{dash:?}: {svg}");
+        assert!(!svg.contains("stroke-dashoffset"), "{dash:?}: {svg}");
+    }
+}
+
+#[test]
+fn outline_with_miter_limit_honors_authored_limit_above_100() {
+    let contour = crate::path::Contour {
+        points: vec![
+            crate::math::Point::new(-0.05, 10.),
+            crate::math::Point::new(0., 0.),
+            crate::math::Point::new(0.05, 10.),
+        ],
+        closed: false,
+    };
+    let min_y = |limit: f64| {
+        crate::stroke::outline_with_miter_limit(&[contour.clone()], 2., "butt", "miter", limit, 0.01)
+            .unwrap()
+            .into_iter()
+            .flat_map(|c| c.points)
+            .map(|p| p.y)
+            .fold(f64::INFINITY, f64::min)
+    };
+    let capped = min_y(100.);
+    let authored = min_y(500.);
+    assert!(capped > -10., "limit 100 should bevel the sharp apex: {capped}");
+    assert!(authored < -50., "limit 500 keeps the long miter tip: {authored}");
+}

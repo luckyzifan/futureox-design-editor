@@ -609,8 +609,22 @@ impl Writer<'_> {
         if join == "miter" && stroke.miter_limit != 4. {
             let _ = write!(out, " stroke-miterlimit=\"{}\"", g6(stroke.miter_limit));
         }
-        if !stroke.dash.trim().is_empty() {
-            let _ = write!(out, " stroke-dasharray=\"{}\"", escape_xml(&stroke.dash));
+        match crate::stroke::pattern(&stroke.dash) {
+            Ok(pattern) if !pattern.is_empty() => {
+                let values = pattern.iter().map(|v| g6(*v)).collect::<Vec<_>>().join(" ");
+                let _ = write!(out, " stroke-dasharray=\"{values}\"");
+                if stroke.dash_offset != 0. {
+                    let _ = write!(out, " stroke-dashoffset=\"{}\"", g6(stroke.dash_offset));
+                }
+            }
+            Ok(_) => {}
+            Err(_) if !stroke.dash.trim().is_empty() => {
+                let _ = write!(out, " stroke-dasharray=\"{}\"", escape_xml(&stroke.dash));
+                if stroke.dash_offset != 0. {
+                    let _ = write!(out, " stroke-dashoffset=\"{}\"", g6(stroke.dash_offset));
+                }
+            }
+            Err(_) => {}
         }
         Ok(())
     }

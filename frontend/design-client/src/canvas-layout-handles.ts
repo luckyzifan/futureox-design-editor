@@ -176,9 +176,10 @@ export function computeGridOccupancy(
     const rowSpan=Math.max(1,s?.rowSpan??1)
     if(s?.columnStart!==undefined){
       const c=Math.max(0,Math.min(cols-span,s.columnStart-1))
-      let r=0
+      let r=Math.floor(cursor/cols)+(cursor%cols>c?1:0)
       while(!isFree(r,c,rowSpan,span)&&r<256)r++
       mark(r,c,rowSpan,span)
+      cursor=r*cols+c+span
       continue
     }
     let guard=0
