@@ -8,6 +8,12 @@ export const sketchInheritedCopyBindings = [
   'sketchSourceBitmap',
   'sketchSourceHotspot',
   'sketchModernLayout',
+  // Presentation settings are node-owned metadata, distinct from reaction targets.
+  'sketchOverlay',
+  'figOverlayFrameSettings',
+  'sketchPrototypeViewport',
+  'prototypeDevicePreset',
+  'sketchFlowOverlay',
   sketchOrdinaryGroupBinding,
 ] as const
 
