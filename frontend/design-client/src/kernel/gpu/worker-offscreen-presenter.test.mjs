@@ -7,16 +7,16 @@ import {
   workerOffscreenPresentEnabled,
 } from './worker-offscreen-presenter.ts'
 
-test('VITE_DESIGN_WORKER_OFFSCREEN_PRESENT remains strictly opt-in (default-off negative control)', () => {
-  for (const off of [undefined, '', '0', 'true', 'yes', 1, true]) {
+test('VITE_DESIGN_WORKER_OFFSCREEN_PRESENT defaults on and disables only on exact "0" kill switch', () => {
+  for (const on of [undefined, '', '1', 'true', 'false', 0, true]) {
     assert.equal(
-      workerOffscreenPresentEnabled({ VITE_DESIGN_WORKER_OFFSCREEN_PRESENT: off }),
-      false,
+      workerOffscreenPresentEnabled({ VITE_DESIGN_WORKER_OFFSCREEN_PRESENT: on }),
+      true,
     )
   }
   assert.equal(
-    workerOffscreenPresentEnabled({ VITE_DESIGN_WORKER_OFFSCREEN_PRESENT: '1' }),
-    true,
+    workerOffscreenPresentEnabled({ VITE_DESIGN_WORKER_OFFSCREEN_PRESENT: '0' }),
+    false,
   )
 })
 

@@ -5,13 +5,13 @@ import { CameraSeqlockMailbox, deferWorkerPan, directWorkerCanvas, newWorkerCame
 afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals() })
 
 const pan = { panGesture: true, width: 320, height: 240, dpr: 2, view: { x: 1, y: 0, zoom: 1 } }
-test.each([undefined, '0', '1'])('direct presentation requires the host switch and transferable canvas (%s)', flag => {
+test.each([undefined, '0', '1'])('direct presentation defaults on with transferable canvas and honors "0" kill switch (%s)', flag => {
   vi.stubEnv('VITE_DESIGN_WORKER_OFFSCREEN_PRESENT', flag)
   const { presenter } = descriptorPresenter(() => {})
   expect(directWorkerCanvas({} as HTMLCanvasElement)).toBe(false)
-  expect(directWorkerCanvas({ transferControlToOffscreen() {} } as unknown as HTMLCanvasElement)).toBe(flag === '1')
+  expect(directWorkerCanvas({ transferControlToOffscreen() {} } as unknown as HTMLCanvasElement)).toBe(flag !== '0')
   expect(newWorkerCamera(true)).toBeUndefined()
-  expect(!!newWorkerCamera(false)).toBe(flag === '1' && !!globalThis.crossOriginIsolated)
+  expect(!!newWorkerCamera(false)).toBe(flag !== '0' && !!globalThis.crossOriginIsolated)
   presenter.dispose()
 })
 test('mailbox only coalesces obsolete same-scale pan previews, never terminal or edited pixels', () => {

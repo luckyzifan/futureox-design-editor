@@ -296,7 +296,6 @@ const renderSwitches = [
   'VITE_DESIGN_SPATIAL_SOLID_BATCH',
   'VITE_DESIGN_VIEWPORT_SOLIDS',
   'VITE_DESIGN_WASM_THREADS',
-  'VITE_DESIGN_WORKER_OFFSCREEN_PRESENT',
 ]
 
 // Promoted high-refresh / large-file presentation switches: default on ('1'),
@@ -305,10 +304,12 @@ const renderSwitches = [
 const promotedRenderSwitches = [
   'VITE_DESIGN_ADAPTIVE_TILE_BUDGET',
   'VITE_DESIGN_CAMERA_CADENCE',
+  'VITE_DESIGN_CANVAS_CAMERA_FREE',
   'VITE_DESIGN_DOUBLE_BUFFER_PRESENT',
   'VITE_DESIGN_GPU_ZOOM',
   'VITE_DESIGN_PRESENTER_TEXTURE_POOL',
   'VITE_DESIGN_SOURCE_TILE_BYTES',
+  'VITE_DESIGN_WORKER_OFFSCREEN_PRESENT',
 ]
 
 export function renderExperiments(env = process.env) {
