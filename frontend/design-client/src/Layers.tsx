@@ -256,7 +256,7 @@ function sketchSmartLayoutGlyph(
 ): 'smart-ltr' | 'smart-h-center' | 'smart-rtl' | 'smart-ttb' | 'smart-v-center' | 'smart-btt' | undefined {
   let direction = readSketchSmartLayoutDirection(doc, node)
   if (direction === 'none' && node.instance) {
-    const source = doc.nodes[node.instance.componentId]
+    const source = projectedNode(doc, node.instance.componentId)
     if (source) direction = readSketchSmartLayoutDirection(doc, source)
   }
   return direction === 'none' ? undefined : SMART_LAYOUT_GLYPHS[direction]

@@ -3109,7 +3109,7 @@ pub(crate) fn resolve_with_smart_layout<F: TextMetrics>(
 }
 pub fn changes<F: TextMetrics>(json: &str, fonts: &F) -> Result<String, String> {
     crate::capacity::check_document_bytes(json.len())?;
-    let mut doc: Document = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    let mut doc: Document = crate::parse_json_str_fast(json)?;
     // Code block syntax-highlight runs are derived from child text + language.
     // Clear stale runs before initial validation so shortening code text never
     // fails validation before `code_blocks::resolve` regenerates them.
@@ -3132,15 +3132,13 @@ pub fn changes<F: TextMetrics>(json: &str, fonts: &F) -> Result<String, String> 
     }
     doc.validate()?;
     let fonts = fonts.with_resources(&doc.fonts)?;
-    let before = doc.clone();
+    doc.nodes.share();
+    let before_nodes = doc.nodes.clone();
     resolve(&mut doc, &fonts)?;
-    doc.validate()?;
-    let patches: BTreeMap<_, _> = doc
-        .nodes
-        .iter()
-        .filter(|(id, n)| before.nodes[*id] != **n)
-        .map(|(id, n)| (id, patch::build(&before.nodes[id], n)))
-        .collect();
+    let patches = patch::build_changes(&before_nodes, &doc.nodes);
+    if !patches.is_empty() {
+        doc.validate()?;
+    }
     serde_json::to_string(&patches).map_err(|e| e.to_string())
 }
 

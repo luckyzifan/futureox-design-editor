@@ -166,4 +166,40 @@ describe('WorkspacePager (Linux-style two-tier RAM + compressed Zswap)', () => {
       else (globalThis as { Worker?: unknown }).Worker = prior
     }
   })
+
+  test('pools a single swap worker across repeated evictions instead of respawning per eviction', async () => {
+    const prior = (globalThis as { Worker?: unknown }).Worker
+    let constructions = 0
+    class CountingWorker {
+      onmessage: ((event: { data: { id: string; bytes?: Uint8Array } }) => void) | null = null
+      onerror: ((event: unknown) => void) | null = null
+      onmessageerror: (() => void) | null = null
+      constructor() { constructions += 1 }
+      terminate() {}
+      postMessage(message: { id: string; utf8: Uint8Array }) {
+        queueMicrotask(() => {
+          const bytes = deflateSync(new Uint8Array(message.utf8), { level: 1 })
+          this.onmessage?.({ data: { id: message.id, bytes } })
+        })
+      }
+    }
+    ;(globalThis as { Worker?: unknown }).Worker = CountingWorker
+    try {
+      const json = '{"nodes":' + JSON.stringify('z'.repeat(4096)) + '}'
+      const pager = new WorkspacePager<string>({
+        ramMaxEntries: 1, ramMaxBytes: 1024 * 1024, swapMaxEntries: 8, swapMaxBytes: 512 * 1024,
+      })
+      for (const id of ['p1', 'p2', 'p3', 'p4', 'p5']) {
+        pager.put(id, makeEntry(id, json, 1))
+      }
+      await new Promise(resolve => setTimeout(resolve, 10))
+      expect(constructions).toBe(1)
+      expect(pager.stats().swapEntries).toBe(4)
+      expect((await pager.get('p1', 1)?.snapshot.read())?.json).toBe(json)
+      expect((await pager.get('p3', 1)?.snapshot.read())?.json).toBe(json)
+    } finally {
+      if (prior === undefined) delete (globalThis as { Worker?: unknown }).Worker
+      else (globalThis as { Worker?: unknown }).Worker = prior
+    }
+  })
 })

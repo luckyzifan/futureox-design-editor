@@ -14,6 +14,7 @@ import {
   export_region_plan_json,
   snap_pixel_json,
   VectorEngine,
+  WasmSpatialIndex,
   DocumentHistory,
   vector_geometry_network_json,
   vector_offset_edit_json,
@@ -35,7 +36,7 @@ import type { DesignNode, Point, DesignDocument, Bounds, Matrix, VectorGeometry 
 import { defaultLayout, defaultSizing, validNodeTransform, validateVariableModes, validateDocument } from '../model'
 import { connectorIntoSubtree, hasAutoCorners, hasSketchSmartLayout, pageEditScope, snapshotParent, type PageEditScope } from '../page-edit-scope'
 import { translationOnlyChanges } from './translation-preview'
-import { documentNodeValues, hasSharedRoster, immutableDocument, pagedDocument, projectedChanges, projectedIds, projectedNode, tableIdentity } from '../immutable-document'
+import { documentNodeValues, hasSharedRoster, immutableDocument, pagedDocument, projectedChanges, projectedIds, projectedNode, tableIdentity, patchProjectedRows, createProjectedSubsetDocument } from '../immutable-document'
 import { hydrateNodePatches, parseDocumentJson, serializeDocumentJson } from '../document-compact-json'
 import { serializeLayoutDocument } from '../../../design-desktop/src/document-compact-json.mjs'
 import { poseOrigin } from './interaction-document-source'
@@ -257,7 +258,7 @@ export function kernelSpatialDocument(doc: DesignDocument): DesignDocument {
           let derivedGeometryOnly = true
           let flatOnly = true
           for (const id of ids) {
-            const old = transition.before.nodes[id], next = doc.nodes[id]
+            const old = projectedNode(transition.before, id), next = projectedNode(doc, id)
             if (!old || !next || !validNodeTransform(next.transform) || next.spatial !== undefined || next.repeat !== undefined) {
               transformOnly = false
               derivedGeometryOnly = false
@@ -301,7 +302,7 @@ export function kernelSpatialDocument(doc: DesignDocument): DesignDocument {
             }
           } else if (derivedGeometryOnly) {
             let addedBytes = 0
-            for (const id of ids) addedBytes += JSON.stringify(doc.nodes[id]).length * 3 + 256
+            for (const id of ids) addedBytes += JSON.stringify(projectedNode(doc, id)).length * 3 + 256
             const remaining = baseBytes - addedBytes
             if (remaining >= 0) {
               spatialViews.set(doc, { view: doc, flatPoseBytes: remaining, hasRepeats: baseView?.hasRepeats })
@@ -314,7 +315,7 @@ export function kernelSpatialDocument(doc: DesignDocument): DesignDocument {
             // byte budget instead of re-serializing and projecting the whole
             // document on every inspector edit.
             let addedBytes = 0
-            for (const id of ids) addedBytes += JSON.stringify(doc.nodes[id]).length * 3 + 256
+            for (const id of ids) addedBytes += JSON.stringify(projectedNode(doc, id)).length * 3 + 256
             const remaining = baseBytes - addedBytes
             if (remaining >= 0) {
               spatialViews.set(doc, { view: doc, flatPoseBytes: remaining, hasRepeats: baseView?.hasRepeats })
@@ -336,7 +337,7 @@ export function kernelSpatialDocument(doc: DesignDocument): DesignDocument {
           if (pagesPermuted) {
             let childrenPermutedOnly = true
             for (const id of ids) {
-              const old = transition.before.nodes[id], next = doc.nodes[id]
+              const old = projectedNode(transition.before, id), next = projectedNode(doc, id)
               if (!old || !next || !sameOwnFieldsExcept(old, next, 'children') ||
                   !isChildOrderPermutation(old.children, next.children)) {
                 childrenPermutedOnly = false
@@ -363,8 +364,7 @@ export function kernelSpatialDocument(doc: DesignDocument): DesignDocument {
   if (certifiedJson !== undefined) {
     let hasSpatial = false
     let hasRepeats = false
-    for (const key in doc.nodes) {
-      const n = doc.nodes[key]
+    for (const n of documentNodeValues(doc)) {
       if (n.spatial !== undefined) { hasSpatial = true; break }
       if (n.repeat !== undefined) hasRepeats = true
     }
@@ -413,29 +413,32 @@ export function kernelSpatialDocument(doc: DesignDocument): DesignDocument {
 function applySpatialPatches(doc: DesignDocument, patches: Record<string, SpatialPatch>): DesignDocument {
   const ids = Object.keys(patches)
   if (!ids.length) return doc
-  const nodes = { ...doc.nodes }
+  const updates: [string, DesignNode][] = []
   for (const id of ids) {
     const { visible, transform, vectorGeometry: renderedGeometry, viewportGeometry, hideFills, hideStrokes } = patches[id]
     const vectorGeometry = viewportGeometry ?? renderedGeometry
-    const original = doc.nodes[id]
-    nodes[id] = { ...original, visible, transform }
-    if (hideFills) nodes[id].fills = original.fills.map(paint => ({ ...paint, visible: false }))
-    if (hideStrokes) nodes[id].strokes = []
-    delete nodes[id].spatial
+    const original = projectedNode(doc, id)
+    const next: DesignNode = { ...original, visible, transform }
+    if (hideFills) next.fills = original.fills.map(paint => ({ ...paint, visible: false }))
+    if (hideStrokes) next.strokes = []
+    delete next.spatial
     if (vectorGeometry) {
-      if (original.kind === 'frame' && !original.children.length) nodes[id].clip = false
-      nodes[id].kind = 'vector'
-      delete nodes[id].network
-      nodes[id].vectorGeometry = vectorGeometry
+      if (original.kind === 'frame' && !original.children.length) next.clip = false
+      next.kind = 'vector'
+      delete next.network
+      next.vectorGeometry = vectorGeometry
+    }
+    updates.push([id, next])
+  }
+  const patchedIds = new Set(ids)
+  for (const node of documentNodeValues(doc)) {
+    if (node.spatial && !patchedIds.has(node.id)) {
+      const stripped: DesignNode = { ...node }
+      delete stripped.spatial
+      updates.push([node.id, stripped])
     }
   }
-  for (const [id, node] of Object.entries(nodes)) {
-    if (node.spatial) {
-      nodes[id] = { ...node }
-      delete nodes[id].spatial
-    }
-  }
-  return { ...doc, nodes }
+  return patchProjectedRows(doc, updates)
 }
 export function kernelGeometryNetwork(geometry: NonNullable<DesignNode['vectorGeometry']>) {
   if(!ready)throw Error('矢量内核尚未就绪')
@@ -1456,7 +1459,7 @@ function layoutIslandDependencyClosure(
 ) {
   const addComponent = (value: unknown) => {
     if (typeof value !== 'string' || !value) return
-    if (document.nodes[value]?.component) addSubtree(value)
+    if (projectedNode(document, value)?.component) addSubtree(value)
   }
   const scanComponentRefs = (root: unknown) => {
     if (!root || typeof root !== 'object') return
@@ -1486,11 +1489,11 @@ function layoutIslandDependencyClosure(
   }
   for (let cursor = 0; cursor < queue.length; cursor++) {
     const id = queue[cursor]!
-    const n = document.nodes[id]
+    const n = projectedNode(document, id)
     if (!n) continue
     if (n.component) {
       const parentId = snapshotParent(previous, id)
-      if (parentId && document.nodes[parentId]?.componentSet) addSubtree(parentId)
+      if (parentId && projectedNode(document, parentId)?.componentSet) addSubtree(parentId)
     }
     if (n.instance) {
       addComponent(n.instance.componentId)
@@ -1553,7 +1556,7 @@ function layoutPageIsland(previous: DesignDocument, document: DesignDocument, sc
     const previousParent = snapshotParent(previous, id)
     if (previousParent) return previousParent
     for (const containerId of scopeIds) {
-      if (containerId !== id && document.nodes[containerId]?.children.includes(id)) return containerId
+      if (containerId !== id && projectedNode(document, containerId)?.children.includes(id)) return containerId
     }
     return page.children.includes(id) ? page.id : undefined
   }
@@ -1564,7 +1567,7 @@ function layoutPageIsland(previous: DesignDocument, document: DesignDocument, sc
     while (!seen.has(at)) {
       seen.add(at)
       const parent = parentOf(at)
-      if (!parent || !document.nodes[parent]) break
+      if (!parent || !projectedNode(document, parent)) break
       at = parent
     }
     roots.add(at)
@@ -1590,7 +1593,7 @@ function layoutPageIsland(previous: DesignDocument, document: DesignDocument, sc
     while (stack.length) {
       const id = stack.pop()!
       if (included.has(id)) continue
-      const n = document.nodes[id]
+      const n = projectedNode(document, id)
       if (!n || restrictionOnly(n) || smallIslandBlocked(n) || unresolvedBindings(n)) {
         blocked = true
         continue
@@ -1636,8 +1639,7 @@ function layoutPageIsland(previous: DesignDocument, document: DesignDocument, sc
     page.children.some(id => !roots.has(id)) || included.size < projectedIds(document).length ||
     (large && (!needsComponents || resourcesReduced))
   if (!smaller) return
-  const subset: DesignDocument = {
-    ...document,
+  const subset = createProjectedSubsetDocument(document, {
     schemaVersion: (injectedReceipts || needsDesignSystem ? Math.max(needsDesignSystem ? 6 : 4, document.schemaVersion) : document.schemaVersion) as DesignDocument['schemaVersion'],
     nodes,
     pages: [{ ...page, children: pageChildren }],
@@ -1647,22 +1649,21 @@ function layoutPageIsland(previous: DesignDocument, document: DesignDocument, sc
     animations: undefined,
     reviews: undefined,
     fdCompatibility: undefined,
-  }
+  })
   const saved = componentBase
   try {
     const resolved = kernelLayout(subset, undefined, false, false, undefined, !needsComponents)
-    let merged = document.nodes
+    const changedUpdates: [string, DesignNode][] = []
     const changedIds: string[] = []
     for (const [id, n] of Object.entries(resolved.nodes)) {
-      const original = document.nodes[id]
+      const original = projectedNode(document, id)
       const next = original ? withoutInjectedSketchLayoutReceipts(original, n) : n
       if (next !== original && (!original || !equalValue(original, next))) {
         changedIds.push(id)
-        if (merged === document.nodes) merged = { ...document.nodes }
-        merged[id] = next
+        changedUpdates.push([id, next])
       }
     }
-    const result = merged === document.nodes ? document : { ...document, nodes: merged }
+    const result = changedUpdates.length ? patchProjectedRows(document, changedUpdates) : document
     if (result !== previous) {
       const witness = new Set(scope.ids)
       for (const id of changedIds) witness.add(id)
@@ -1985,17 +1986,17 @@ export function kernelLayout(input: DesignDocument, previous?: DesignDocument, r
     }
     roots.forEach(include)
     if (Object.keys(nodes).length < projectedIds(document).length) {
-      const subset = {
-        ...document,
+      const subset = createProjectedSubsetDocument(document, {
         nodes,
         pages: document.pages.map((p) => ({
           ...p,
           children: p.children.filter((id) => roots.has(id)),
         })),
         animations: undefined,
-      }
+      })
       const resolved = kernelLayout(subset)
-      const next = { ...document, nodes: { ...document.nodes, ...resolved.nodes } }
+      const resolvedEntries = Object.entries(resolved.nodes)
+      const next = patchProjectedRows(document, resolvedEntries)
       rememberDocumentTransition(document, next, Object.keys(resolved.nodes))
       return next
     }
@@ -2036,8 +2037,7 @@ export function kernelLayout(input: DesignDocument, previous?: DesignDocument, r
     if (!Object.keys(changes.nodes).length && !changes.removed.length) {
       return bind(document)
     }
-    const nodes = { ...document.nodes, ...changes.nodes }
-    for (const id of changes.removed) delete nodes[id]
+    const cleanedEntries: [string, DesignNode][] = []
     for (const [id, n] of Object.entries(changes.nodes)) {
       for (const key of [
         'network',
@@ -2051,9 +2051,17 @@ export function kernelLayout(input: DesignDocument, previous?: DesignDocument, r
         'componentKey',
       ] as const)
         if (n[key] === null) delete n[key]
-      nodes[id] = omitNullImages(n)
+      cleanedEntries.push([id, omitNullImages(n)])
     }
-    const next = { ...document, nodes }
+    let next: DesignDocument
+    if (!changes.removed.length && pagedDocument(document)) {
+      next = patchProjectedRows(document, cleanedEntries)
+    } else {
+      const nodes = { ...document.nodes }
+      for (const id of changes.removed) delete nodes[id]
+      for (const [id, n] of cleanedEntries) nodes[id] = n
+      next = { ...document, nodes }
+    }
     rememberDocumentTransition(document, next, [...Object.keys(changes.nodes), ...changes.removed])
     return bind(next)
   }
@@ -2065,23 +2073,24 @@ export function kernelLayout(input: DesignDocument, previous?: DesignDocument, r
   >
   hydrateNodePatches(patches)
   if (!Object.keys(patches).length) { layoutWire.set(document, json); return document }
-  const nodes = { ...document.nodes }
+  const layoutUpdates: [string, DesignNode][] = []
   for (const [id, patch] of Object.entries(patches)) {
+    const existing = projectedNode(document, id)
     // Native layout elides both default nulls and absent grid overrides.
     // Preserve the authored representation when a layout patch omits them.
-    const prior = nodes[id].sizing
+    const prior = existing.sizing
     if (prior && patch?.sizing) {
       for (const key of ['alignSelf', 'justifySelf'] as const) {
         if (prior[key] === null && !Object.hasOwn(patch.sizing, key)) patch.sizing[key] = null
       }
     }
-    let next = { ...nodes[id], ...patch }
+    let next = { ...existing, ...patch }
     for (const key of ['network', 'vectorGeometry', 'sizing', 'constraints'] as const)
       if (next[key] === null) delete next[key]
     next = omitNullImages(next)
-    nodes[id] = next
+    layoutUpdates.push([id, next])
   }
-  const next = { ...document, nodes }
+  const next = patchProjectedRows(document, layoutUpdates)
   rememberDocumentTransition(document, next, Object.keys(patches))
   return next
 }
@@ -2326,6 +2335,17 @@ const MAX_GEOMETRY_BOUNDS_LRU = 256
 const MAX_GEOMETRY_KEY_UNITS = 8192
 const geometryBoundsLru = new Map<string, Bounds | null>()
 
+function callGeometryBounds(geomJson: string, basis: Matrix): Bounds | null {
+  const fast = (designKernel as {
+    geometry_bounds_affine?: (json: string, a: number, b: number, c: number, d: number, tx: number, ty: number) => Float64Array
+  }).geometry_bounds_affine
+  if (typeof fast === 'function' && basis.every(Number.isFinite)) {
+    const out = fast(geomJson, basis[0], basis[1], basis[2], basis[3], basis[4], basis[5])
+    return out.length === 4 ? { x: out[0], y: out[1], width: out[2], height: out[3] } : null
+  }
+  return JSON.parse(geometry_bounds_json(geomJson, JSON.stringify(basis))) as Bounds | null
+}
+
 export function kernelBounds(n: DesignNode, matrix: Matrix = [1, 0, 0, 1, 0, 0]): Bounds | null {
   if (!ready) return null
   // Translation commutes with exact path extrema. Reusing the linear part
@@ -2341,7 +2361,7 @@ export function kernelBounds(n: DesignNode, matrix: Matrix = [1, 0, 0, 1, 0, 0])
   if (cached?.key === key) return positioned(cached.value)
   const geomJson = geometryInput(n)
   if (geomJson.length + key.length + 1 > MAX_GEOMETRY_KEY_UNITS) {
-    const value = JSON.parse(geometry_bounds_json(geomJson, JSON.stringify(basis))) as Bounds | null
+    const value = callGeometryBounds(geomJson, basis)
     boundsCache.set(n, { key, value })
     return positioned(value)
   }
@@ -2353,7 +2373,7 @@ export function kernelBounds(n: DesignNode, matrix: Matrix = [1, 0, 0, 1, 0, 0])
     boundsCache.set(n, { key, value })
     return positioned(value)
   }
-  const value = JSON.parse(geometry_bounds_json(geomJson, JSON.stringify(basis))) as Bounds | null
+  const value = callGeometryBounds(geomJson, basis)
   boundsCache.set(n, { key, value })
   geometryBoundsLru.set(lruKey, value)
   if (geometryBoundsLru.size > MAX_GEOMETRY_BOUNDS_LRU) {
@@ -2415,4 +2435,97 @@ export function kernelSnapPoint(p: Point): Point {
     return { x: out[0], y: out[1] }
   }
   return JSON.parse(snap_pixel_json(JSON.stringify(p)))
+}
+
+type CachedWasmSpatial = {
+  nodes: object
+  pages: DesignDocument['pages']
+  fonts: DesignDocument['fonts']
+  pageId: string
+  geometryEpoch: object
+  index: WasmSpatialIndex
+  ids: string[]
+}
+let cachedWasmSpatial: CachedWasmSpatial | undefined
+
+export function releaseWasmSpatialIndex(): void {
+  if (cachedWasmSpatial) {
+    try { cachedWasmSpatial.index.free() } catch (error) { void error }
+    cachedWasmSpatial = undefined
+  }
+}
+
+/** Query conservative painter-ordered visible node IDs for `pageId` using the
+ * WASM `TwoLevelLbvh` (`wasm32::simd128` 4-wide AABB culling) backed by one
+ * bounded cached index per document snapshot. Returns `null` if WASM spatial
+ * indexing is unavailable so callers can cleanly fall back to JS `SpatialIndex`. */
+export function queryWasmViewportNodeIds(
+  doc: DesignDocument,
+  pageId: string,
+  bounds: Bounds,
+): string[] | null {
+  if (!ready || typeof WasmSpatialIndex !== 'function') return null
+  if (!Number.isFinite(bounds.x) || !Number.isFinite(bounds.y) ||
+      !Number.isFinite(bounds.width) || !Number.isFinite(bounds.height) ||
+      bounds.width < 0 || bounds.height < 0) return null
+  const nodesKey = tableIdentity(doc)
+  if (!cachedWasmSpatial ||
+      cachedWasmSpatial.nodes !== nodesKey ||
+      cachedWasmSpatial.pages !== doc.pages ||
+      cachedWasmSpatial.fonts !== doc.fonts ||
+      cachedWasmSpatial.pageId !== pageId ||
+      cachedWasmSpatial.geometryEpoch !== geometryEpoch) {
+    releaseWasmSpatialIndex()
+    try {
+      const index = componentBase && componentBase.engine === layoutEngine &&
+          layoutEngine && componentBase.document === doc && typeof WasmSpatialIndex.from_engine === 'function'
+        ? WasmSpatialIndex.from_engine(layoutEngine, pageId)
+        : new WasmSpatialIndex(serializeDocumentJson(doc), pageId)
+      const count = index.node_count()
+      const ids = new Array<string>(count)
+      for (let i = 0; i < count; i++) ids[i] = index.node_id_at(i) ?? ''
+      cachedWasmSpatial = { nodes: nodesKey, pages: doc.pages, fonts: doc.fonts, pageId, geometryEpoch, index, ids }
+    } catch (error) {
+      void error
+      return null
+    }
+  }
+  const slots = cachedWasmSpatial.index.query_visible_slots(
+    bounds.x,
+    bounds.y,
+    bounds.x + bounds.width,
+    bounds.y + bounds.height,
+  )
+  const out = new Array<string>(slots.length)
+  for (let i = 0; i < slots.length; i++) out[i] = cachedWasmSpatial.ids[slots[i]] ?? ''
+  return out
+}
+
+/** O(1) rigid root translation refit on the cached `WasmSpatialIndex`, avoiding
+ * rebuilding child BLAS trees during interactive artboard drags. */
+export function translateWasmSpatialRoot(
+  previous: DesignDocument,
+  next: DesignDocument,
+  pageId: string,
+  rootId: string,
+  dx: number,
+  dy: number,
+): boolean {
+  if (!cachedWasmSpatial ||
+      cachedWasmSpatial.nodes !== tableIdentity(previous) ||
+      cachedWasmSpatial.pages !== previous.pages ||
+      cachedWasmSpatial.fonts !== previous.fonts ||
+      cachedWasmSpatial.pageId !== pageId ||
+      cachedWasmSpatial.geometryEpoch !== geometryEpoch) return false
+  try {
+    if (!cachedWasmSpatial.index.translate_root(rootId, dx, dy)) return false
+    cachedWasmSpatial.nodes = tableIdentity(next)
+    cachedWasmSpatial.pages = next.pages
+    cachedWasmSpatial.fonts = next.fonts
+    return true
+  } catch (error) {
+    void error
+    releaseWasmSpatialIndex()
+    return false
+  }
 }

@@ -5807,14 +5807,12 @@ impl Engine {
         // Plain offscreen leaves match the early geometry reject. Skipping
         // them avoids a map entry and a later paint lookup per hidden layer.
         // Frame plans keep the established per-tile geometry cache.
-        let plain_roots = if geometry.is_none() {
-            cached_plain_roots
-        } else {
-            None
-        };
+        let plain_roots = geometry.is_none().then_some(cached_plain_roots).flatten();
         self.line_basis.sweep(&self.paths);
-        let mut draw_root = vec![true; roots.len()];
-        for (index, root) in roots.iter().enumerate() {
+        let (mut draw_root, root_iter, bvh_culled) = self.select_render_roots(world_support.as_deref(), &options.page_id, roots, flatten, camera, prepare_guard)?;
+        self.stats.culled += bvh_culled;
+        for index in root_iter {
+            let root = &roots[index];
             if plain_roots
                 .as_ref()
                 .and_then(|roots| roots.get(index))

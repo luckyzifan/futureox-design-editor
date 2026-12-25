@@ -862,7 +862,7 @@ export function subtreeWorldBox(doc: DesignDocument, id: string, parents: Parent
   const isPlainGroup = (node: DesignNode) =>
     node.kind === 'group' && !node.booleanOperation && !hasSketchSmartLayout(doc, node)
   const leafBox = (nodeId: string): Bounds | undefined => {
-    const node = doc.nodes[nodeId]
+    const node = projectedNode(doc, nodeId)
     if (!node) return undefined
     if (isPlainGroup(node) && node.children.length) {
       const nested = node.children.map(leafBox).filter((box): box is Bounds => box !== undefined)

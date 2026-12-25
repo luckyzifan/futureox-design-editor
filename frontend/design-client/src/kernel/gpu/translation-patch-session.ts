@@ -2,6 +2,7 @@ import type { DesignDocument, Matrix } from '../../model'
 import type { GpuScene, Rect } from './types'
 import { sceneIndex } from './scene-index'
 import { hasDeviceSpaceFilterPlan, previewTranslationDelta, translatePreviewOffsets, stableAncestorEffects } from './translated-scene'
+import { captureImmutableTransforms, patchProjectedRows, projectedNode } from '../../immutable-document'
 import { MAX_LIVE_SELECTION } from '../interaction-limit'
 
 /** One immutable document/geometry lease. Validate structural dependencies
@@ -20,7 +21,7 @@ export class TranslationPatchSession {
   get changedNodes(): ReadonlySet<string> { return this.touched }
   private constructor(scene:GpuScene,private document:DesignDocument,ids:readonly string[]) {
     this.current=scene;this.selected=[...ids]
-    this.latest=Object.fromEntries(ids.map(id=>[id,[...document.nodes[id].transform] as Matrix]))
+    this.latest=Object.fromEntries(ids.map(id=>[id,[...projectedNode(document,id).transform] as Matrix]))
   }
   static create(scene:GpuScene,document:DesignDocument,ids:readonly string[], exact = false):TranslationPatchSession|null {
     if(!ids.length||ids.length>MAX_LIVE_SELECTION||new Set(ids).size!==ids.length||scene.softwareRaster||document.animations?.length)return null
@@ -31,15 +32,15 @@ export class TranslationPatchSession {
     }
     const index=sceneIndex(scene),parents=index.parents
     const constraintsStable=(id:string)=>{
-      const node=document.nodes[id],constraint=node?.constraints,parentId=parents.get(id)
+      const node=projectedNode(document,id),constraint=node?.constraints,parentId=parents.get(id)
       if(!constraint)return true
       if(!parentId)return index.roots.has(id)
-      const parent=document.nodes[parentId],compiled=scene.nodes[parentId]
+      const parent=projectedNode(document,parentId),compiled=scene.nodes[parentId]
       return !!parent&&!!compiled&&(constraint.referenceWidth??parent.width)===parent.width&&
         (constraint.referenceHeight??parent.height)===parent.height&&compiled.size[0]===parent.width&&compiled.size[1]===parent.height
     }
     const unsupported=(id:string)=>{
-      const node=document.nodes[id]
+      const node=projectedNode(document,id)
       return !node||!scene.nodes[id]||node.instance||node.instanceOrigin||node.component||node.componentSet||node.componentKey||
         Object.keys(node.variableModes||{}).length||node.layout&&node.layout.mode!=='none'||Object.keys(node.bindings||{}).length||!constraintsStable(id)
     }
@@ -48,11 +49,11 @@ export class TranslationPatchSession {
       if(unsupported(id))return null
       const chain:string[]=[]
       if(!index.roots.has(id)){
-        if(document.nodes[id].mask)return null
+        if(projectedNode(document,id).mask)return null
         let parent=parents.get(id)
         if(!parent)return null
         while(parent){
-          const node=document.nodes[parent],compiled=scene.nodes[parent]
+          const node=projectedNode(document,parent),compiled=scene.nodes[parent]
           if(unsupported(parent)||node.mask||compiled.maskId||!exact&&!stableAncestorEffects(node))return null
           chain.push(parent);parent=parents.get(parent)
         }
@@ -71,7 +72,7 @@ export class TranslationPatchSession {
     if(scene!==this.current||Object.keys(transforms).length!==this.selected.length)return null
     const offsets=new Map<string,[number,number]>(),parents=new Set<string>(),nested=new Set<string>()
     for(const id of this.selected){
-      const transform=transforms[id],before=this.document.nodes[id].transform
+      const transform=transforms[id],before=projectedNode(this.document,id).transform
       if(!Array.isArray(transform)||transform.length!==6||!transform.every(Number.isFinite)||
         transform.slice(0,4).some((value,i)=>value!==before[i]))return null
       if(transform.every((value,i)=>value===this.latest[id][i]))continue
@@ -98,7 +99,9 @@ export class TranslationPatchSession {
     this.materialized=undefined
   }
   snapshot():DesignDocument {
-    return this.materialized??={...this.document,nodes:{...this.document.nodes,
-      ...Object.fromEntries(this.selected.map(id=>[id,{...this.document.nodes[id],transform:this.latest[id]}]))}}
+    if (this.materialized) return this.materialized
+    const entries = this.selected.map(id => [id, this.latest[id]] as [string, Matrix])
+    return this.materialized = captureImmutableTransforms(this.document, entries) ??
+      patchProjectedRows(this.document, this.selected.map(id => [id, { ...projectedNode(this.document, id), transform: this.latest[id] }]))
   }
 }

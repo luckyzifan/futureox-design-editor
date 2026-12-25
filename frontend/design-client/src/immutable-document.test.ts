@@ -3,11 +3,20 @@ import { blank, node } from './model'
 import {
   captureImmutable,
   captureImmutableTransforms,
+  createProjectedSubsetDocument,
   freezeOwnedDocument,
   freezeOwnedDocumentInTasks,
   freezeTrustedJsonDocumentInTasks,
   immutableDocument,
+  patchProjectedRows,
+  projectedNode,
+  projectedNodeCount,
+  projectedOverlayDocument,
+  projectionShape,
 } from './immutable-document'
+import { accessibilitySelectionSummary } from './accessibility-summary'
+import { visibleTitleEntries } from './page-frame-chrome'
+import { cloneEffectsAt, cloneFillsAt, cloneStrokesPaintAt, cloneStrokeWidthProfileAt } from './canvas-drag-clone'
 
 describe('immutable-document security and ownership contracts', () => {
   test('pose tables retain own-key order and current values across generations and replacements', () => {
@@ -203,4 +212,80 @@ test('editor and worker handoffs share only identical immutable rows and keep di
   expect(Object.is(signed?.nodes[a.id].transform[4],-0)).toBe(true)
   expect(captureImmutableTransforms(doc, [[b.id,[1,0,0,1,-0,11]]])?.nodes).not.toBe(signed?.nodes)
   expect(structuredClone(second.nodes)).toEqual(first.nodes)
+})
+
+test('paged COW document operations never materialize plainRows during count, overlay, patch, subset, chrome, or drag clone', () => {
+  const base = blank('Paged1024')
+  const children: string[] = []
+  for (let i = 0; i < 1024; i++) {
+    const n = { ...node('rectangle', i * 10, 0, 40, 20), id: `n-${i}`, name: `Layer ${i}` }
+    base.nodes[n.id] = n
+    children.push(n.id)
+  }
+  base.pages[0].children = children
+  expect(freezeOwnedDocument(base)).toBe(true)
+
+  const moved = captureImmutableTransforms(base, [['n-0', [1, 0, 0, 1, 99, 77]]])
+  if (!moved) throw Error('Expected moved paged document')
+  expect(projectionShape(moved, base)?.materialized).toBe(false)
+
+  // O(1) count, projected reads, accessibility summary, and frame titles keep materialized === false
+  expect(projectedNodeCount(moved)).toBe(1024)
+  expect(projectedNode(moved, 'n-0').transform[4]).toBe(99)
+  expect(accessibilitySelectionSummary(moved, [], base.pages[0].id, 'en')).toContain('1024 layers')
+  expect(accessibilitySelectionSummary(moved, ['n-0'], base.pages[0].id, 'en')).toContain('Layer 0')
+  const fakeEntries = children.slice(0, 80).map((id, i) => ({
+    id, depth: 0, parent: base.pages[0].id, ancestors: [],
+    matrix: [1, 0, 0, 1, i * 100, 0] as [number, number, number, number, number, number],
+    bounds: { x: i * 100, y: 0, width: 40, height: 20 },
+  }))
+  expect(visibleTitleEntries(fakeEntries, id => projectedNode(moved, id), new Set(), null, undefined,
+    { x: 0, y: 0, zoom: 1 }, { width: 800, height: 600 }, 0).length).toBeGreaterThan(0)
+  expect(projectionShape(moved, base)?.materialized).toBe(false)
+
+  // Transient overlay & patchProjectedRows & subset keep both base and moved un-materialized
+  const overlay = projectedOverlayDocument(moved, { 'n-1': { transform: [1, 0, 0, 1, 123, 45] } })
+  expect(projectedNode(overlay, 'n-1').transform[4]).toBe(123)
+  expect(projectionShape(moved, base)?.materialized).toBe(false)
+  expect(projectionShape(overlay, base)?.materialized).toBe(false)
+
+  const patched = patchProjectedRows(moved, [['n-2', { ...projectedNode(moved, 'n-2'), visible: false }]])
+  expect(projectedNode(patched, 'n-2').visible).toBe(false)
+  expect(projectionShape(moved, base)?.materialized).toBe(false)
+  expect(projectionShape(patched, base)?.materialized).toBe(false)
+
+  const subset = createProjectedSubsetDocument(moved, { nodes: { 'n-0': projectedNode(moved, 'n-0') } })
+  expect(Object.keys(subset.nodes)).toEqual(['n-0'])
+  expect(projectionShape(moved, base)?.materialized).toBe(false)
+
+  // Targeted drag clone shares untouched paints/effects/strokes without mutating source
+  const baseEffects = [
+    { id: 'e0', kind: 'blur' as const, visible: true, radius: 4 },
+    { id: 'e1', kind: 'glass' as const, visible: true, radius: 8, glass: { lightAngle: 45, refraction: 0.5, depth: 10, dispersion: 0.2, frost: 0.1 } },
+  ]
+  const nextEffects = cloneEffectsAt(baseEffects, 1)
+  expect(nextEffects[0]).toBe(baseEffects[0])
+  expect(nextEffects[1]).not.toBe(baseEffects[1])
+  if (nextEffects[1].glass) nextEffects[1].glass.lightAngle = 90
+  expect(baseEffects[1].glass?.lightAngle).toBe(45)
+
+  const baseFills = [
+    { id: 'f0', kind: 'solid' as const, visible: true, opacity: 1, blend: 'normal' as const, color: '#112233' },
+    { id: 'f1', kind: 'linear' as const, visible: true, opacity: 1, blend: 'normal' as const, angle: 0, stops: [{ offset: 0, color: '#000' }, { offset: 1, color: '#fff' }] },
+  ]
+  const nextFills = cloneFillsAt(baseFills, 1)
+  expect(nextFills[0]).toBe(baseFills[0])
+  if (nextFills[1].stops) nextFills[1].stops[0].offset = 0.25
+  expect(baseFills[1].stops?.[0].offset).toBe(0)
+
+  const baseStrokes = [
+    { id: 's0', visible: true, width: 2, align: 'center' as const, cap: 'butt' as const, join: 'miter' as const, paint: baseFills[0] },
+    { id: 's1', visible: true, width: 4, align: 'center' as const, cap: 'round' as const, join: 'round' as const, paint: baseFills[1], widthProfile: [{ t: 0, left: 1, right: 1 }, { t: 1, left: 1, right: 1 }] },
+  ]
+  const nextStrokePaint = cloneStrokesPaintAt(baseStrokes, 1)
+  expect(nextStrokePaint[0]).toBe(baseStrokes[0])
+  const nextStrokeWidth = cloneStrokeWidthProfileAt(baseStrokes, 1)
+  expect(nextStrokeWidth[0]).toBe(baseStrokes[0])
+  if (nextStrokeWidth[1].widthProfile) nextStrokeWidth[1].widthProfile[0].left = 2
+  expect(baseStrokes[1].widthProfile?.[0].left).toBe(1)
 })

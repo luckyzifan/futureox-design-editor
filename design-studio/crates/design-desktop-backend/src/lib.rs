@@ -347,6 +347,15 @@ impl Backend {
             .admit_prepared(opened, prepared)
     }
 
+    pub fn open_raw(&self, path: &Path) -> Result<storage::OpenedRawDocument> {
+        let opened = storage::open_raw(path)?;
+        let prepared = file_session::prepare_admit(&opened.path)?;
+        self.files
+            .write()
+            .map_err(|_| file_sessions_poisoned())?
+            .admit_prepared_raw(opened, prepared)
+    }
+
     pub fn file_write_gate(&self, path: &Path) -> Result<()> {
         let normalized = storage::document_path(path)?;
         self.files
@@ -560,7 +569,7 @@ pub(crate) fn validate_document(value: &Value) -> Result<()> {
 }
 
 pub(crate) fn validate_document_str(raw: &str) -> Result<Document> {
-    let document: Document = serde_json::from_str(raw)
+    let document: Document = futureox_design_kernel::scene_store::parse_json_str(raw)
         .map_err(|e| BackendError::new("INVALID_DOCUMENT", e.to_string()))?;
     validate_parsed_document(&document)?;
     Ok(document)

@@ -1,6 +1,7 @@
 use super::Layout;
-use crate::scene::Node;
+use crate::scene::{DocumentNodes, Node};
 use serde::Serialize;
+use std::collections::BTreeMap;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -63,4 +64,21 @@ pub(super) fn build(before: &Node, after: &Node) -> Patch {
             None
         },
     }
+}
+
+pub(super) fn build_changes<'a>(
+    before: &DocumentNodes,
+    after: &'a DocumentNodes,
+) -> BTreeMap<&'a String, Patch> {
+    let mut patches = BTreeMap::new();
+    for (id, n) in after {
+        if after.ptr_eq_node(before, id) {
+            continue;
+        }
+        let prev = &before[id];
+        if prev != n {
+            patches.insert(id, build(prev, n));
+        }
+    }
+    patches
 }

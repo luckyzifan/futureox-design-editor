@@ -146,7 +146,7 @@ import { equalValue, shareDocument, documentPatch, documentTransitionNodeIds, in
 import { documentCodeBlockIds, documentFreeConnectorIds, documentHasSpatial } from './document-derived'
 import { createEditingHistory, redoHistoryDocument, undoHistoryDocument } from './kernel/graph-history'
 import { ensurePreparedDocument, takePreparedDocument, preparedDocumentEncoding, forgetPreparedDocumentEncoding, validatedPreparedPublication } from './prepared-document'
-import {captureImmutable,captureImmutableTransition,documentNodeValues,immutableDocument,projectedNode,projectedIds,tableIdentity} from './immutable-document'
+import {captureImmutable,captureImmutableTransition,documentNodeValues,immutableDocument,projectedNode,projectedIds,projectedOverlayDocument,tableIdentity} from './immutable-document'
 import {poseDocumentSource,producePoseDocument,retirePoseDocument,scenePoseSource} from './pose-document'
 import { rigidSelectionTranslation, rigidSiblingInterval } from './kernel/rigid-sibling-repair'
 import { overrideFieldSnapshot, changedOverrideFields } from './override-field-snapshot'
@@ -4554,15 +4554,13 @@ export class Editor {
   /** Read-only projection for a move query, never published, serialized or
    * admitted as a document. The fixed gesture index supplies complete topology. */
   private moveQuery(base:DesignDocument,patches:Record<string,Partial<DesignNode>>){
-    const nodes=Object.create(base.nodes) as DesignDocument['nodes']
-    for(const [id,patch] of Object.entries(patches))Object.defineProperty(nodes,id,{value:{...base.nodes[id],...patch},enumerable:true})
-    return {...base,nodes}
+    return projectedOverlayDocument(base,patches)
   }
   private cachedMovePreview(patches:Record<string,Partial<DesignNode>>,move:CanvasMoveIntent,pruneClippedRoots=false){
     const tx=this.transaction,cache=tx?.movePreview,source=tx?.previewBase||tx?.doc
     if(!tx||!cache||source!==cache.source||cache.published!==this.state.doc||tx.page!==this.state.page||
         cache.epoch!==pickingGeometryEpoch()||tx.copy||tx.flow||move.ids.length!==1||
-        Object.keys(patches).length!==move.ids.length||move.ids.some(id=>!source.nodes[id]||!patches[id]?.transform||Object.keys(patches[id]).some(key=>key!=='transform')))return
+        Object.keys(patches).length!==move.ids.length||move.ids.some(id=>!projectedNode(source,id)||!patches[id]?.transform||Object.keys(patches[id]).some(key=>key!=='transform')))return
     const index=tx.dropIndex??=createCanvasDropIndex(source,this.state.page,pruneClippedRoots?this.parentMap(source):undefined)
     const query=this.moveQuery(source,patches)
     const plan=this.movePlacement(query, move, index, pruneClippedRoots, source)
@@ -4614,18 +4612,18 @@ export class Editor {
     let moving=tx&&!preserveParent&&!retained?ids.filter(id=>!canvasMoveKeepsContainer(source,id,force,parents)&&(frame?containingFrame(source,id,parents)!==frame:!!containingFrame(source,id,parents))&&parents.get(id)!==target):[]
     if(frame&&!force&&ids.length>1&&moving.length&&interfacePreference.getSnapshot().uiMode==='sketch')moving=this.membersReachingFrame(source,frame,moving,parents)
     const animated=new Set(source.animations?.flatMap(c=>c.tracks.map(t=>t.nodeId))||[])
-    if(moving.some(id=>{for(let at:string|undefined=id;at&&source.nodes[at];at=parents.get(at))if(animated.has(at)||source.nodes[at].instanceOrigin||(at!==id&&source.nodes[at].instance))return true;return false}))moving=[]
-    return {parents,target,moving,retained,key:JSON.stringify(ids.map(id=>[id,moving.includes(id)?target:parents.get(id)]))}
+    if(moving.some(id=>{for(let at:string|undefined=id;at&&projectedNode(source,at);at=parents.get(at)){const cur=projectedNode(source,at);if(animated.has(at)||cur.instanceOrigin||(at!==id&&cur.instance))return true}return false}))moving=[]
+    return {parents,target,moving,retained,key:ids.map(id=>`${id}\0${moving.includes(id)?target:parents.get(id)??''}`).join('\x01')}
   }
   /** Sketch: a multi-selection follows one pointer, but a member of another
    * container adopts the pointer's frame only when its own moved bounds reach
    * that frame. A distant page layer keeps its page root. */
   private membersReachingFrame(source: DesignDocument, frame: string, ids: readonly string[], parents: ParentMap): string[] {
-    const target = source.nodes[frame]
+    const target = projectedNode(source, frame)
     if (!target) return []
     const basis = inverse(worldMatrix(source, frame, parents))
     return ids.filter(id => {
-      const n = source.nodes[id]
+      const n = projectedNode(source, id)
       if (!n) return false
       const box = subtreeWorldBox(source, id, parents, basis) ?? // #5833 stale group frames
         bounds(boxPoints({ x: 0, y: 0, width: n.width, height: n.height }).map(corner => apply(multiply(basis, worldMatrix(source, id, parents)), corner)))
@@ -4649,8 +4647,8 @@ export class Editor {
     let firstFrame: string | undefined
     let hasSecondFrame = false
     for (const id of ids) {
-      const n = source.nodes[id], before = tx.doc.nodes[id], parent = original.get(id)
-      const frame = parent ? source.nodes[parent] : undefined
+      const n = projectedNode(source, id), before = projectedNode(tx.doc, id), parent = original.get(id)
+      const frame = parent ? projectedNode(source, parent) : undefined
       if (!n || !before || container(n) || n.children.length || !frame || frame.kind !== 'frame' ||
           original.get(frame.id) !== tx.page || (frame.layout && frame.layout.mode !== 'none') ||
           frame.instance || frame.instanceOrigin || n.instance || n.instanceOrigin) return null

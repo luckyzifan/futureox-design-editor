@@ -6,8 +6,8 @@ mod sketch_import;
 mod wasm_fig_export;
 #[path = "wasm_sketch_export.rs"]
 mod wasm_sketch_export;
-#[path = "wasm_spatial_index.rs"]
-mod wasm_spatial_index;
+#[path = "wasm_spatial_index.rs"] mod wasm_spatial_index;
+#[path = "wasm_numeric.rs"] mod wasm_numeric;
 
 /// Undo optional native IPC encoding; retains the 32 MiB capture limit.
 #[wasm_bindgen]

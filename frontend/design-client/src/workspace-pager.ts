@@ -178,45 +178,117 @@ function makeSwapText(slot: SwapSlot, onCorrupt?: () => void): WorkspacePageText
 }
 
 let swapWorkerSequence = 0
-/** Compress the page-out JSON in a one-shot worker when the host has Workers.
+const SWAP_WORKER_IDLE_MS = 5_000
+type SwapJob = {
+  resolve: (bytes: Uint8Array) => void
+  reject: (error: Error) => void
+  timer: ReturnType<typeof setTimeout>
+}
+let pooledSwapWorker: Worker | null = null
+let pooledSwapWorkerCtor: typeof Worker | null = null
+let pooledSwapIdleTimer: ReturnType<typeof setTimeout> | null = null
+const pendingSwapJobs = new Map<string, SwapJob>()
+
+function teardownSwapWorker(error?: Error) {
+  if (pooledSwapIdleTimer !== null) {
+    clearTimeout(pooledSwapIdleTimer)
+    pooledSwapIdleTimer = null
+  }
+  const worker = pooledSwapWorker
+  pooledSwapWorker = null
+  pooledSwapWorkerCtor = null
+  if (worker) {
+    worker.onmessage = null
+    worker.onerror = null
+    worker.onmessageerror = null
+    try { worker.terminate() } catch (terminateError) { void terminateError }
+  }
+  if (error && pendingSwapJobs.size) {
+    const jobs = [...pendingSwapJobs.values()]
+    pendingSwapJobs.clear()
+    for (const job of jobs) {
+      clearTimeout(job.timer)
+      job.reject(error)
+    }
+  }
+}
+
+function scheduleSwapWorkerIdleTeardown() {
+  if (pooledSwapIdleTimer !== null) {
+    clearTimeout(pooledSwapIdleTimer)
+    pooledSwapIdleTimer = null
+  }
+  if (pendingSwapJobs.size > 0 || !pooledSwapWorker) return
+  pooledSwapIdleTimer = setTimeout(() => {
+    pooledSwapIdleTimer = null
+    if (pendingSwapJobs.size === 0) teardownSwapWorker()
+  }, SWAP_WORKER_IDLE_MS)
+  if (typeof (pooledSwapIdleTimer as { unref?: () => void }).unref === 'function') {
+    ;(pooledSwapIdleTimer as { unref: () => void }).unref()
+  }
+}
+
+function acquireSwapWorker(): Worker | undefined {
+  if (typeof Worker !== 'function') return undefined
+  if (pooledSwapWorker && pooledSwapWorkerCtor !== Worker) teardownSwapWorker()
+  if (!pooledSwapWorker) {
+    const worker = new Worker(new URL('./workspace-swap-worker.ts', import.meta.url), { type: 'module' })
+    worker.onmessage = event => {
+      const reply = event.data as { id?: string; bytes?: Uint8Array | ArrayBuffer; error?: string }
+      if (!reply || typeof reply.id !== 'string') return
+      const job = pendingSwapJobs.get(reply.id)
+      if (!job) return
+      pendingSwapJobs.delete(reply.id)
+      clearTimeout(job.timer)
+      if (reply.error !== undefined || !reply.bytes) {
+        job.reject(new Error(reply.error || 'Workspace swap compression failed'))
+      } else {
+        job.resolve(reply.bytes instanceof Uint8Array ? reply.bytes : new Uint8Array(reply.bytes))
+      }
+      scheduleSwapWorkerIdleTeardown()
+    }
+    worker.onerror = event => {
+      event.preventDefault()
+      teardownSwapWorker(new Error('Workspace swap worker failed'))
+    }
+    worker.onmessageerror = () => {
+      teardownSwapWorker(new Error('Workspace swap worker reply unreadable'))
+    }
+    pooledSwapWorker = worker
+    pooledSwapWorkerCtor = Worker
+  }
+  if (pooledSwapIdleTimer !== null) {
+    clearTimeout(pooledSwapIdleTimer)
+    pooledSwapIdleTimer = null
+  }
+  return pooledSwapWorker
+}
+
+/** Compress the page-out JSON on a pooled worker when the host has Workers.
  * Returns undefined for hosts/tests without one so the caller keeps the
  * synchronous fallback contract. */
 function compressOffThread(utf8: Uint8Array): Promise<Uint8Array> | undefined {
   if (typeof Worker !== 'function') return undefined
   try {
-    const worker = new Worker(new URL('./workspace-swap-worker.ts', import.meta.url), { type: 'module' })
+    const worker = acquireSwapWorker()
+    if (!worker) return undefined
     return new Promise<Uint8Array>((resolve, reject) => {
       const id = `swap-${++swapWorkerSequence}-${Date.now()}`
-      let settled = false
-      const finish = (error: Error | undefined, bytes?: Uint8Array) => {
-        if (settled) return
-        settled = true
-        clearTimeout(timer)
-        worker.onmessage = null
-        worker.onerror = null
-        worker.onmessageerror = null
-        try { worker.terminate() } catch (terminateError) { void terminateError }
-        if (error) reject(error)
-        else resolve(bytes as Uint8Array)
-      }
-      const timer = setTimeout(() => finish(new Error('Workspace swap compression timed out')), 60_000)
-      worker.onmessage = event => {
-        const reply = event.data as { id?: string; bytes?: Uint8Array | ArrayBuffer; error?: string }
-        if (!reply || reply.id !== id) return
-        if (reply.error !== undefined || !reply.bytes) {
-          finish(new Error(reply.error || 'Workspace swap compression failed'))
-          return
-        }
-        finish(undefined, reply.bytes instanceof Uint8Array ? reply.bytes : new Uint8Array(reply.bytes))
-      }
-      worker.onerror = event => { event.preventDefault(); finish(new Error('Workspace swap worker failed')) }
-      worker.onmessageerror = () => finish(new Error('Workspace swap worker reply unreadable'))
+      const timer = setTimeout(() => {
+        if (!pendingSwapJobs.delete(id)) return
+        teardownSwapWorker(new Error('Workspace swap compression timed out'))
+        reject(new Error('Workspace swap compression timed out'))
+      }, 60_000)
+      pendingSwapJobs.set(id, { resolve, reject, timer })
       try {
         const owned = utf8.byteOffset === 0 && utf8.byteLength === utf8.buffer.byteLength && utf8.buffer instanceof ArrayBuffer
           ? utf8 : utf8.slice()
         worker.postMessage({ id, utf8: owned }, { transfer: [owned.buffer as ArrayBuffer] })
       } catch (error) {
-        finish(error instanceof Error ? error : new Error(String(error)))
+        pendingSwapJobs.delete(id)
+        clearTimeout(timer)
+        teardownSwapWorker()
+        reject(error instanceof Error ? error : new Error(String(error)))
       }
     })
   } catch (error) {
