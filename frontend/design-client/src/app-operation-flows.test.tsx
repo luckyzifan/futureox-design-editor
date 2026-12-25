@@ -1738,6 +1738,22 @@ test('Sketch Y opens the symbol picker and inserts an existing source only after
   expect(editor!.authoredDocument).toEqual(initial)
 })
 
+test('Sketch Shift+C and Shift+Y do not open the component insertion dialog', async () => {
+  applyInterfaceLayout('sketch')
+  await render()
+  const before = editor!.state.doc
+  await act(async () => canvas().focus())
+  for (const [key, code] of [['C', 'KeyC'], ['Y', 'KeyY']] as const) {
+    await act(async () => canvas().dispatchEvent(new KeyboardEvent('keydown', {
+      key, code, shiftKey: true, bubbles: true, cancelable: true,
+    })))
+    expect(document.querySelector('[role="dialog"][aria-label="置入组件"]')).toBeNull()
+  }
+  expect(editor!.state.doc).toBe(before)
+  await key('c', { code: 'KeyC' })
+  expect(document.querySelector('[role="dialog"][aria-label="置入组件"]')).not.toBeNull()
+})
+
 test('Sketch Option-Command-R replaces the chosen instance or shared style in one undo', async () => {
   Object.defineProperty(navigator, 'platform', { configurable: true, value: 'MacIntel' })
   applyInterfaceLayout('sketch')

@@ -1,5 +1,6 @@
-import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent as ReactMouseEvent } from 'react'
+import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
 import { createPortal, flushSync } from 'react-dom'
+import { AlignLeft, Command as CommandGlyph, Component, Copy, Eye, FileText, Layers, LayoutGrid, Orbit, Palette, Puzzle, Shapes, Sparkles, Type, Undo2 } from 'lucide-react'
 import { commandSearchEntries, commandSearchCopy, commandSearchGroupLabel, commandSearchTabForEntry, filterCommandSearch, quickInsertEntries, quickInsertSwapTarget, runCommandSearch, type CommandSearchEntry, type CommandSearchTab } from './command-search'
 import { SelectionAiOptionsHost } from './design-ai/SelectionAiOptionsDialog'
 import { LocalComponentSearchHost } from './design-ai/LocalComponentSearchDialog'
@@ -15,6 +16,10 @@ import { formatShortcutCombo, shortcutPlatform } from './shortcut-profiles'
 import { useFigmaDrawMode } from './figma-toolbelt'
 import { useFigmaDevMode } from './figma-dev-mode'
 import { useShortcutProfile, useShortcutProfileMode } from './shortcut-preference'
+import { SketchAssetPreview } from './SketchAssetPreview'
+import { SketchCategoryGlyph, type SketchComponentCategory } from './sketch-component-categories'
+import { highlightSearchMatch, searchMatchTokens } from './search-highlight'
+import type { DesignDocument } from './model'
 import './command-search.css'
 
 /** Global command search. Query, highlight and focus live in the shell, not the document. */
@@ -149,7 +154,11 @@ function CommandSearchDialog({ editor, scope }: { editor: Editor; scope: Command
   }
   const activate = async (entry: CommandSearchEntry | undefined, swap = false) => {
     if (!entry || entry.disabled || running.current) return
-    const swapTarget = swap ? quickInsertSwapTarget(editor) : undefined
+    // In Sketch the unified Command Bar swaps a selected component instance
+    // when its component result is chosen; Option/Command+Enter still selects
+    // replace explicitly in the component picker on either layout.
+    const sketchSwap = uiMode === 'sketch' && scope === 'commands' && entry.action.kind === 'insert-component'
+    const swapTarget = swap || sketchSwap ? quickInsertSwapTarget(editor) : undefined
     if (swap && !swapTarget) return
     running.current = true
     const before = editor.state.doc
@@ -162,7 +171,7 @@ function CommandSearchDialog({ editor, scope }: { editor: Editor; scope: Command
     if (pending && hasPendingEdits(editor) && editor.state.doc === before) requestCommandSearch(reopen, scope)
   }
   const swapModifier = (event: { altKey: boolean; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }) =>
-    inserting && uiMode === 'figma' && !event.metaKey && !event.shiftKey &&
+    inserting && !event.metaKey && !event.shiftKey &&
     (context.platform === 'mac' ? event.altKey && !event.ctrlKey : event.ctrlKey && !event.altKey)
   return <div className="command-search-backdrop" data-ui-mode={uiMode} onPointerDown={event => {
     if (event.target !== event.currentTarget) return
@@ -172,6 +181,7 @@ function CommandSearchDialog({ editor, scope }: { editor: Editor; scope: Command
     else closeCommandSearch()
   }}>
     <section ref={dialog} className="command-search-dialog" data-ui-mode={uiMode} data-command-group={group ?? undefined}
+      data-has-preview={uiMode === 'sketch' && selected?.asset ? 'true' : undefined}
       role="dialog" aria-modal="true" aria-labelledby={`${listId}-title`} tabIndex={-1}
       onKeyDown={event => {
         event.stopPropagation()
@@ -271,44 +281,146 @@ function CommandSearchDialog({ editor, scope }: { editor: Editor; scope: Command
           ['actions', text.tabActions],
         ] as const).map(([value, label]) => (
           <button key={value} type="button" role="tab" data-command-tab={value} aria-selected={tab === value}
-            tabIndex={tab === value ? 0 : -1} onClick={() => chooseTab(value)}>{label}</button>
+            tabIndex={figmaSimplifyActionsFocus ? -1 : tab === value ? 0 : -1} onClick={() => chooseTab(value)}>{label}</button>
         ))}
       </div>}
       <input ref={input} role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls={listId}
         aria-activedescendant={selected ? `${listId}-${selected.id}` : undefined} aria-label={text.search}
         placeholder={text.placeholder} value={query} onFocus={() => setFilterOpen(false)}
         onChange={event => { setQuery(event.target.value); setActive(0) }} />
-      {results.length ? <CommandSearchOptions
-        listId={listId}
-        label={text.search}
-        entries={results}
-        activeIndex={index}
-        aiSectionLabel={showTabs ? text.aiSection : ''}
-        onActivate={(entry, event) => void activate(entry, swapModifier(event))}
-        onHover={(event, entryIndex) => {
-          const previous = lastPointer.current
-          lastPointer.current = { x: event.clientX, y: event.clientY }
-          if (keyboardNavigation.current) {
-            const moved = !!(event.movementX || event.movementY) ||
-              !!(previous && (previous.x !== event.clientX || previous.y !== event.clientY))
-            if (!moved) return
-            keyboardNavigation.current = false
-          }
-          setActive(entryIndex)
-        }} /> : <p className="command-search-empty" role="status">{text.empty}</p>}
+      {results.length ? <div className="command-search-body">
+        <CommandSearchOptions
+          listId={listId}
+          label={text.search}
+          doc={editor.state.doc}
+          query={query}
+          entries={results}
+          activeIndex={index}
+          aiSectionLabel={showTabs ? text.aiSection : ''}
+          onActivate={(entry, event) => void activate(entry, swapModifier(event))}
+          onHover={(event, entryIndex) => {
+            const previous = lastPointer.current
+            lastPointer.current = { x: event.clientX, y: event.clientY }
+            if (keyboardNavigation.current) {
+              const moved = !!(event.movementX || event.movementY) ||
+                !!(previous && (previous.x !== event.clientX || previous.y !== event.clientY))
+              if (!moved) return
+              keyboardNavigation.current = false
+            }
+            setActive(entryIndex)
+          }} />
+        {uiMode === 'sketch' && selected?.asset ? <CommandSearchAssetPreview
+          doc={editor.state.doc} entry={selected} previewLabel={text.assetPreview} query={query} /> : null}
+      </div> : <p className="command-search-empty" role="status">{text.empty}</p>}
     </section>
   </div>
 }
 
-const COMMAND_ROW_HEIGHT = 36
-const COMMAND_ROW_HEIGHT_DETAIL = 56
+const COMMAND_ROW_HEIGHT = 46
+const COMMAND_ROW_HEIGHT_DETAIL = 62
 const COMMAND_SECTION_HEIGHT = 26
 const COMMAND_VIRTUALIZE_AFTER = 70
 const COMMAND_OVERSCAN = 8
 
-function CommandSearchOptions({ listId, label, entries, activeIndex, aiSectionLabel, onActivate, onHover }: {
+function rowHasDetail(entry: CommandSearchEntry | undefined): boolean {
+  return !!(entry?.reason || entry?.detail)
+}
+function rowHeight(entry: CommandSearchEntry | undefined): number {
+  return rowHasDetail(entry) ? COMMAND_ROW_HEIGHT_DETAIL : COMMAND_ROW_HEIGHT
+}
+
+function commandGroupGlyph(group: string): ReactNode {
+  switch (group) {
+    case 'history': return <Undo2 size={16} />
+    case 'clipboard': return <Copy size={16} />
+    case 'component': return <Component size={16} />
+    case 'visibility':
+    case 'view': return <Eye size={16} />
+    case 'naming':
+    case 'pages':
+    case 'panels': return <FileText size={16} />
+    case 'order':
+    case 'structure': return <Layers size={16} />
+    case 'layout': return <LayoutGrid size={16} />
+    case 'geometry':
+    case 'selection': return <Shapes size={16} />
+    case 'text':
+    case 'typography': return <Type size={16} />
+    case 'arrange': return <AlignLeft size={16} />
+    case 'prototype': return <Orbit size={16} />
+    case 'effects':
+    case 'style': return <Palette size={16} />
+    case 'plugins':
+    case 'libraries': return <Puzzle size={16} />
+    case 'variables':
+    case 'templates': return <LayoutGrid size={16} />
+    case 'ai': return <Sparkles size={16} />
+    default: return <CommandGlyph size={16} />
+  }
+}
+
+function CommandSearchThumb({ doc, entry }: { doc: DesignDocument; entry: CommandSearchEntry }) {
+  if (!entry.asset) {
+    return <span className="command-search-glyph" aria-hidden="true">{commandGroupGlyph(entry.group)}</span>
+  }
+  const { category, id, name } = entry.asset
+  return <span className="command-search-thumb" data-command-thumb={category} aria-hidden="true">
+    <SketchAssetPreview doc={doc} item={{ id, name }} category={category}
+      icon={<SketchCategoryGlyph category={category} size={18} />} />
+  </span>
+}
+
+function matchedCommandAlias(entry: CommandSearchEntry, query: string): string | undefined {
+  const tokens = searchMatchTokens(query)
+  if (!tokens.length) return
+  const label = entry.label.toLocaleLowerCase()
+  if (tokens.every(token => label.includes(token))) return
+  const aliases = entry.aliases.filter(alias => alias.trim().length > 0)
+  return aliases.find(alias => {
+    const lower = alias.toLocaleLowerCase()
+    return tokens.every(token => lower.includes(token))
+  })
+}
+
+function CommandSearchMeta({ entry, query }: { entry: CommandSearchEntry; query: string }) {
+  const alias = matchedCommandAlias(entry, query)
+  if (alias) {
+    return <span className="command-search-path command-search-alias" title={alias}>
+      {highlightSearchMatch(alias, query, 'search-match command-search-match')}
+    </span>
+  }
+  const path = entry.menuPath?.join(' > ')
+  if (path) return <span className="command-search-path" title={path}>{path}</span>
+  return null
+}
+
+function CommandSearchAssetPreview({ doc, entry, previewLabel, query }: {
+  doc: DesignDocument
+  entry: CommandSearchEntry
+  previewLabel: string
+  query: string
+}) {
+  const asset = entry.asset
+  if (!asset) return null
+  return <aside className="command-search-preview" data-command-preview={asset.category}
+    aria-label={previewLabel}>
+    <div className="command-search-preview-frame">
+      <SketchAssetPreview doc={doc} item={{ id: asset.id, name: asset.name }} category={asset.category}
+        icon={<SketchCategoryGlyph category={asset.category} size={44} />} />
+    </div>
+    <div className="command-search-preview-meta">
+      <strong>{highlightSearchMatch(entry.label, query, 'search-match command-search-match')}</strong>
+      {entry.detail ? <span>{entry.detail}</span> : null}
+      {entry.menuPath?.length ? <span className="command-search-path">{entry.menuPath.join(' > ')}</span> : null}
+    </div>
+  </aside>
+}
+
+function CommandSearchOptions({ listId, label, doc, query, entries, activeIndex, aiSectionLabel, onActivate, onHover }: {
   listId: string
   label: string
+  doc: DesignDocument
+  query: string
   entries: readonly CommandSearchEntry[]
   activeIndex: number
   aiSectionLabel: string
@@ -327,12 +439,12 @@ function CommandSearchOptions({ listId, label, entries, activeIndex, aiSectionLa
       const entry = entries[entryIndex]
       const heading = aiSectionLabel && entry?.group === 'ai' && entries[entryIndex - 1]?.group !== 'ai' ? COMMAND_SECTION_HEIGHT : 0
       const base = next[next.length - 1] ?? 0
-      next.push(base + heading + (entry?.reason || entry?.detail ? COMMAND_ROW_HEIGHT_DETAIL : COMMAND_ROW_HEIGHT))
+      next.push(base + heading + rowHeight(entry))
     }
     return next
   }, [entries, aiSectionLabel])
   const rowHeightAt = (entryIndex: number) => (headingAt(entryIndex) ? COMMAND_SECTION_HEIGHT : 0) +
-    (entries[entryIndex]?.reason || entries[entryIndex]?.detail ? COMMAND_ROW_HEIGHT_DETAIL : COMMAND_ROW_HEIGHT)
+    rowHeight(entries[entryIndex])
   useEffect(() => {
     setScrollTop(0)
     if (listRef.current) listRef.current.scrollTop = 0
@@ -390,16 +502,22 @@ function CommandSearchOptions({ listId, label, entries, activeIndex, aiSectionLa
     {virtualized && start > 0 && <div className="command-search-list-spacer" style={{ height: offsets[start] }} aria-hidden="true" />}
     {entries.slice(start, end).map((entry, localIndex) => {
       const entryIndex = start + localIndex
-      const detail = !!(entry.reason || entry.detail)
+      const detail = rowHasDetail(entry)
       const heading = headingAt(entryIndex)
       return <Fragment key={entry.id}>
         {heading && <div className="command-search-section-heading" role="presentation" data-command-section={entry.group}>{aiSectionLabel}</div>}
         <button type="button" id={`${listId}-${entry.id}`} role="option" tabIndex={-1} data-command-index={entryIndex}
           className="command-search-option" data-command={entry.id} data-command-group={entry.group} aria-selected={entryIndex === activeIndex}
+          data-command-menu-path={entry.menuPath?.join(' > ')}
+          data-command-asset={entry.asset ? `${entry.asset.category}:${entry.asset.id}` : undefined}
           aria-disabled={entry.disabled || undefined} onMouseMove={event => onHover(event, entryIndex)}
           onClick={event => onActivate(entry, event)}
-          style={virtualized ? { height: detail ? COMMAND_ROW_HEIGHT_DETAIL : COMMAND_ROW_HEIGHT } : undefined}>
-          <b>{entry.label}</b>
+          style={virtualized ? { height: rowHeight(entry) } : undefined}>
+          <CommandSearchThumb doc={doc} entry={entry} />
+          <span className="command-search-primary">
+            <b>{highlightSearchMatch(entry.label, query, 'search-match command-search-match')}</b>
+            <CommandSearchMeta entry={entry} query={query} />
+          </span>
           {entry.shortcut ? <kbd>{entry.shortcut}</kbd> : <span />}
           {detail ? <span className="command-search-reason">{entry.reason || entry.detail}</span> : null}
         </button>

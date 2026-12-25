@@ -17,3 +17,8 @@ export const sketchComponentCategories = [
 ] as const
 export type SketchComponentCategory = typeof sketchComponentCategories[number][0]
 export type SketchComponentsViewMode = 'list' | 'grid'
+
+export function SketchCategoryGlyph({ category, size = 16 }: { category: SketchComponentCategory; size?: number }) {
+  const Icon = sketchComponentCategories.find(([key]) => key === category)?.[2] ?? Orbit
+  return <span aria-hidden="true" style={{ display: 'inline-grid', placeItems: 'center' }}><Icon size={size} /></span>
+}

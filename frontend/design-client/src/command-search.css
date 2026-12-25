@@ -40,6 +40,9 @@
   /* The surface is opaque; filtering the canvas behind it only cost GPU time. */
   box-shadow: 0 18px 48px #0f172a28, 0 2px 8px #0f172a14;
 }
+.command-search-dialog[data-has-preview="true"] {
+  width: min(780px, 100%);
+}
 .command-search-dialog header {
   display: flex;
   align-items: center;
@@ -170,6 +173,12 @@
   letter-spacing: 0.02em;
   text-transform: uppercase;
 }
+.command-search-body {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+.command-search-body > .command-search-list { flex: 1 1 auto; min-width: 0; }
 .command-search-list {
   flex: 1 1 auto;
   min-height: 0;
@@ -184,12 +193,13 @@
 .command-search-list-spacer { flex: none; pointer-events: none; }
 .command-search-option {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 2px 12px;
+  grid-template-columns: 30px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 2px 10px;
   width: 100%;
   box-sizing: border-box;
   align-content: center;
-  padding: 7px 10px;
+  padding: 6px 10px;
   border-radius: 8px;
   text-align: left;
   color: inherit;
@@ -201,15 +211,136 @@
   color: var(--workspace-muted);
 }
 .command-search-option b {
+  display: block;
+  overflow: hidden;
   font-weight: 550;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .command-search-option kbd,
 .command-search-reason {
   color: var(--workspace-muted);
   font-size: 11px;
 }
+.command-search-option kbd { justify-self: end; }
 .command-search-reason {
   grid-column: 1 / -1;
+}
+.command-search-glyph,
+.command-search-thumb {
+  display: inline-grid;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  place-items: center;
+  overflow: hidden;
+  border-radius: 6px;
+  color: var(--workspace-muted);
+}
+.command-search-glyph { background: color-mix(in srgb, var(--workspace-text) 5%, transparent); }
+.command-search-thumb {
+  background: color-mix(in srgb, var(--workspace-text) 5%, var(--workspace-panel));
+  box-shadow: inset 0 0 0 1px var(--workspace-border);
+}
+.command-search-thumb .asset-source,
+.command-search-preview-frame .asset-source {
+  display: grid;
+  width: 86%;
+  height: 86%;
+  place-items: center;
+  overflow: hidden;
+  color: var(--workspace-muted);
+}
+.command-search-thumb .asset-source img,
+.command-search-preview-frame .asset-source img {
+  display: block;
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+.command-search-thumb .asset-color-chip {
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px #0002;
+}
+.command-search-primary {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 1px;
+}
+.command-search-path {
+  display: block;
+  overflow: hidden;
+  color: var(--workspace-muted);
+  font-size: 10.5px;
+  line-height: 1.3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.search-match,
+.command-search-match {
+  padding: 0;
+  border-radius: 2px;
+  background: transparent;
+  color: inherit;
+  box-shadow: inset 0 -2px 0 #f5b800;
+}
+.command-search-preview {
+  display: flex;
+  width: 196px;
+  min-width: 0;
+  flex: 0 0 196px;
+  flex-direction: column;
+  gap: 10px;
+  margin: 4px 0 12px;
+  padding: 10px 14px 0 12px;
+  box-sizing: border-box;
+  border-left: 1px solid var(--workspace-border);
+}
+.command-search-preview-frame {
+  display: grid;
+  width: 100%;
+  aspect-ratio: 1;
+  max-height: 166px;
+  place-items: center;
+  overflow: hidden;
+  border-radius: 10px;
+  background-color: #ffffff;
+  background-image:
+    linear-gradient(45deg, #d9d9de 25%, transparent 25%),
+    linear-gradient(-45deg, #d9d9de 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #d9d9de 75%),
+    linear-gradient(-45deg, transparent 75%, #d9d9de 75%);
+  background-size: 14px 14px;
+  background-position: 0 0, 0 7px, 7px -7px, -7px 0;
+  box-shadow: inset 0 0 0 1px var(--workspace-border);
+}
+.command-search-preview-frame .asset-color-chip {
+  width: 54px;
+  height: 54px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px #0002;
+}
+.command-search-preview-meta {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 3px;
+}
+.command-search-preview-meta strong {
+  overflow: hidden;
+  font-size: 12px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.command-search-preview-meta > span:not(.command-search-path) {
+  color: var(--workspace-muted);
+  font-size: 10.5px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
 }
 .command-search-empty {
   margin: 0;

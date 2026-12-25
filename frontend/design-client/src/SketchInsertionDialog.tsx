@@ -132,22 +132,22 @@ export function SketchInsertionDialog({ editor, anchor, onClose }: {
     </label>
   )
   if (frameTemplate) return <SketchAssetPicker title={en ? 'Insert Frame Template' : '插入画框模板'}
-    floating closeOnChoose={sketchHideInsertWindow}
+    floating closeOnChoose={sketchHideInsertWindow} doc={doc} category={category}
     headerControls={sourceControl} footerControls={hideToggle}
     searchLabel={en ? 'Search frame templates' : '搜索画框模板'} emptyLabel={en ? 'No frame templates found' : '没有可置入的画框模板'}
     confirmLabel={en ? 'Insert' : '置入'} candidates={candidates} onChoose={insert} onClose={onClose} />
   if (graphicTemplate) return <SketchAssetPicker title={en ? 'Insert Graphic Template' : '插入图形模板'}
-    floating closeOnChoose={sketchHideInsertWindow}
+    floating closeOnChoose={sketchHideInsertWindow} doc={doc} category={category}
     headerControls={sourceControl} footerControls={hideToggle}
     searchLabel={en ? 'Search graphic templates' : '搜索图形模板'} emptyLabel={en ? 'No graphic templates found' : '没有可置入的图形模板'}
     confirmLabel={en ? 'Insert' : '置入'} candidates={candidates} onChoose={insert} onClose={onClose} />
   if (symbol) return <SketchAssetPicker title={en ? 'Insert Component' : '置入组件'}
-    floating closeOnChoose={sketchHideInsertWindow}
+    floating closeOnChoose={sketchHideInsertWindow} doc={doc} category={category}
     headerControls={sourceControl} footerControls={hideToggle}
     searchLabel={en ? 'Search components' : '搜索组件'} emptyLabel={en ? 'No components found' : '没有可置入的组件'}
     confirmLabel={en ? 'Insert' : '置入'} candidates={candidates} onChoose={insert} onClose={onClose} />
   return <SketchAssetPicker title={en ? 'Insert Text Style' : '置入文字样式'}
-    floating closeOnChoose={sketchHideInsertWindow}
+    floating closeOnChoose={sketchHideInsertWindow} doc={doc} category={category}
     headerControls={sourceControl} footerControls={hideToggle}
     searchLabel={en ? 'Search text styles' : '搜索文字样式'} emptyLabel={en ? 'No text styles found' : '没有匹配的文字样式'}
     confirmLabel={en ? 'Insert' : '置入'} candidates={candidates} onChoose={insert} onClose={onClose} />
