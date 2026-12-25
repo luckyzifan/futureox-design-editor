@@ -1,11 +1,11 @@
 import { SketchSelect } from './SketchSelect'
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { ChevronRight, Layers, PanelsTopLeft } from 'lucide-react'
 import { SKETCH_BACK_CURVES, sketchFlowOverlay, setSketchFlowOverlay, sketchOverlay, setSketchOverlay } from './sketch-overlay'
 import { setSketchAnimation, setSketchTrigger, sketchPrototypeLabels } from './sketch-prototype-menu'
 import { SketchScrollControls } from './SketchScrollControls'
 import { autoLinkLabel, isSketchAutoLink } from './sketch-auto-link'
-import { sketchVisibility, setSketchVisibility, type SketchVisibility } from './sketch-visibility'
+import { isSketchVisibility, sketchVisibility, setSketchVisibility, type SketchVisibility } from './sketch-visibility'
 import { canConvertToHotspot, canSetPrototypeStart, convertSelectionToHotspot, ensureSketchOverlayTarget, isSketchStartFrame, setSketchStart, setSketchNavigation, sketchFrameTargets,
   sketchPrimaryInteraction as primaryInteraction, sketchNavigationIndex as navigationIndex, sketchWireSources } from './sketch-prototype-actions'
 import { outerPrototypeFrame } from './prototype-flows'
@@ -84,6 +84,7 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
 }) {
   const { locale } = usePropertyText()
   const english = locale === 'en'
+  const [activeEvent, setActiveEvent] = useState<{ id: string; index: number } | null>(null)
   const parents = editor.parentMap(doc)
   const wireSources = sketchWireSources(editor)
   const selectedIds = selection.filter(id => !!doc.nodes[id])
@@ -138,7 +139,23 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
   const hotspot = only && isSketchHotspot(doc, only) ? only : undefined
   const allFrames = layers.length > 0 && layers.every(node => node.kind === 'frame')
   const frameIds = allFrames ? nodeIds : []
-  const eventAt = (id: string) => primaryInteraction(doc.prototype?.interactions[id], id)
+  const singleId = !batch && only ? only.id : undefined
+  const singleEvents = singleId ? doc.prototype?.interactions[singleId] ?? [] : []
+  const singlePrimary = singleId ? primaryInteraction(singleEvents, singleId) : undefined
+  const singlePrimaryIndex = singlePrimary ? singleEvents.indexOf(singlePrimary) : -1
+  const singleActiveIndex = singleId && activeEvent?.id === singleId &&
+    activeEvent.index >= 0 && activeEvent.index < singleEvents.length &&
+    !isSketchVisibility(singleId, singleEvents[activeEvent.index])
+    ? activeEvent.index : singlePrimaryIndex
+  const singleEditableIndices = singleId
+    ? singleEvents.flatMap((event, index) => isSketchVisibility(singleId, event) ? [] : [index])
+    : []
+  const eventAt = (id: string) => {
+    if (singleId && id === singleId) {
+      return singleActiveIndex >= 0 ? doc.prototype?.interactions[singleId]?.[singleActiveIndex] : undefined
+    }
+    return primaryInteraction(doc.prototype?.interactions[id], id)
+  }
   const actionAt = (id: string) => navigationAction(eventAt(id))
   const events = nodeIds.map(eventAt)
   const actions = nodeIds.map(actionAt)
@@ -175,7 +192,13 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
         }
         if (draftLocked) return
         if (floating && !sources.includes(id)) return
-        change(draft, primaryInteraction(draft.prototype?.interactions[id], id), id)
+        const active = singleId && id === singleId && singleActiveIndex >= 0
+          ? draft.prototype?.interactions[id]?.[singleActiveIndex]
+          : undefined
+        const event = active && !isSketchVisibility(id, active)
+          ? active
+          : primaryInteraction(draft.prototype?.interactions[id], id)
+        change(draft, event, id)
       }
     })
   const setVisibility = (rule?: SketchVisibility) =>
@@ -184,6 +207,56 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
     if (!sketchVisibility(draft, id)) setSketchVisibility(draft, id, { mode: 'show', trigger: 'hover' })
   })
   const removeVisibility = () => update('移除图层可见性', (draft, _event, id) => setSketchVisibility(draft, id, undefined))
+  const addVisibilityTarget = (selected: string) => {
+    if (!selected) return
+    const added: { value?: { id: string; index: number } } = {}
+    update('添加图层显隐动作', (draft, event, id) => {
+      if (!draft.nodes[selected]) return
+      const interactions = (draft.prototype ??= { interactions: {} }).interactions
+      const list = interactions[id] ??= []
+      let current = event
+      if (!current) {
+        current = { trigger: 'click', actions: [] }
+        list.push(current)
+        added.value = { id, index: list.length - 1 }
+      }
+      if (!current.actions.some(action => action.kind === 'set-visibility' && action.target === selected)) {
+        current.actions.push({ kind: 'set-visibility', target: selected, value: 'toggle' })
+      }
+    })
+    if (added.value && !batch) setActiveEvent(added.value)
+  }
+  const removeVisibilityTarget = (index: number) => update('修改图层显隐动作', (draft, event, id) => {
+    if (!event) return
+    const at = event.actions.findIndex((item, position) => position === index && item.kind === 'set-visibility')
+    if (at < 0) return
+    event.actions.splice(at, 1)
+    if (!event.actions.length && !event.endActions?.length) {
+      const interactions = draft.prototype?.interactions
+      const list = interactions?.[id]
+      if (list) {
+        const eventAtList = list.indexOf(event)
+        if (eventAtList >= 0) list.splice(eventAtList, 1)
+        if (!list.length) delete interactions[id]
+      }
+      if (draft.prototype && !Object.keys(draft.prototype.interactions).length && !draft.prototype.startNode && !draft.prototype.flows?.length)
+        delete draft.prototype
+    }
+  })
+  const setVisibilityTarget = (index: number, selected: string) => {
+    if (!selected) { removeVisibilityTarget(index); return }
+    update('修改图层显隐动作', (draft, event) => {
+      if (!event || !draft.nodes[selected]) return
+      const action = event.actions.find((item, position) => position === index && item.kind === 'set-visibility')
+      if (action) action.target = selected
+    })
+  }
+  const setVisibilityTargetMode = (index: number, mode: 'toggle' | 'show' | 'hide') =>
+    update('修改显隐方式', (_draft, event) => {
+      if (!event) return
+      const action = event.actions.find((item, position) => position === index && item.kind === 'set-visibility')
+      if (action) action.value = mode
+    })
   const visList = nodeIds.map(id => sketchVisibility(doc, id))
   const visCommon = visList.length > 0 && visList[0] &&
     visList.every(rule => !!rule && rule.mode === visList[0]?.mode && rule.trigger === visList[0]?.trigger)
@@ -194,6 +267,11 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
     const at = visibilityIndex(current)
     return current && at >= 0 ? current.actions[at] : undefined
   })
+  const singleVisibilityActions = singleId
+    ? (eventAt(singleId)?.actions ?? []).flatMap((action, index) =>
+        action.kind === 'set-visibility' ? [{ action, index }] : [])
+    : []
+  const singleHasEvent = !!singleId && !!eventAt(singleId)
   const visibility = visCommon
   const targetsFor = nodeIds.map(id => {
     const action = actionAt(id)
@@ -262,6 +340,9 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
   }) && (nodeIds.length === 1 ? canSetPrototypeStart(editor) : true)
   const visibilityStartBlocked = nodeIds.length === 1 ? canSetPrototypeStart(editor) : startBlocked
   const expanded = !inline && !floating || anyEvent || !!hotspot || floating && !!editor.state.sketchWire
+  const showVisibilityActions = singleId
+    ? (floating ? singleHasEvent || singleVisibilityActions.length > 0 : expanded)
+    : (floating ? visActions.some(Boolean) : expanded)
   const { frames, toggleableLayers } = documentOptions
   const overlayButton = (id: string, source: string | undefined, settings?: Record<string, unknown>) => {
     const relative = settings?.overlayType === 1
@@ -273,43 +354,63 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
       <ChevronRight size={13}/>
     </button>
   }
-  const addInteraction = () => update('新增交互', (draft, existing, id) => {
-    const node = draft.nodes[id]
-    if (!node || node.locked || existing) return
-    if (floating) { setSketchNavigation(draft, [id], ''); return }
-    const interactions = (draft.prototype ??= { interactions: {} }).interactions
-    const list = interactions[id] ??= []
-    const draftParents = editor.parentMap(draft)
-    let containingFrame: string | undefined = id
-    while (containingFrame && draft.nodes[containingFrame]) {
-      if (draft.nodes[containingFrame].kind === 'frame') break
-      containingFrame = draftParents.get(containingFrame)
-    }
-    const pageFrames = (draft.pages.find(item => item.id === editor.state.page)?.children ?? [])
-      .map(child => draft.nodes[child])
-      .filter((item): item is NonNullable<typeof item> => !!item && item.kind === 'frame')
-    const allFramesList = Object.values(draft.nodes).filter(item => item.kind === 'frame')
-    const candidate = pageFrames.find(item => item.id !== id && item.id !== containingFrame)
-      ?? allFramesList.find(item => item.id !== id && item.id !== containingFrame)
-      ?? allFramesList.find(item => item.id !== id)
-    list.push({
-      trigger: 'click',
-      actions: candidate ? [{ kind: 'navigate', target: candidate.id, transitionStyle: 'none' }] : [],
+  const addInteraction = () => {
+    const added: { value?: { id: string; index: number } } = {}
+    update('新增交互', (draft, existing, id) => {
+      const node = draft.nodes[id]
+      if (!node || node.locked) return
+      const interactions = (draft.prototype ??= { interactions: {} }).interactions
+      const list = interactions[id] ??= []
+      const editable = list.filter(item => !isSketchVisibility(id, item))
+      if (floating && !existing && !editable.length) {
+        setSketchNavigation(draft, [id], '')
+        const created = list.find(item => !isSketchVisibility(id, item) && item.trigger === 'click') ??
+          list.find(item => !isSketchVisibility(id, item)) ?? list.at(-1)
+        if (created) added.value = { id, index: list.indexOf(created) }
+        return
+      }
+      // A layer may combine several triggers (for example Hover opens an
+      // overlay while Click navigates). Pick the next unused trigger.
+      const usedTriggers = new Set(editable.map(item => item.trigger))
+      const triggerOrder: Interaction['trigger'][] = ['click', 'hover', 'mouse-down', 'while-hovering', 'while-pressing', 'after-delay', 'key', 'drag', 'mouse-up', 'leave']
+      const trigger = triggerOrder.find(candidate => !usedTriggers.has(candidate)) ?? 'click'
+      const draftParents = editor.parentMap(draft)
+      let containingFrame: string | undefined = id
+      while (containingFrame && draft.nodes[containingFrame]) {
+        if (draft.nodes[containingFrame].kind === 'frame') break
+        containingFrame = draftParents.get(containingFrame)
+      }
+      const pageFrames = (draft.pages.find(item => item.id === editor.state.page)?.children ?? [])
+        .map(child => draft.nodes[child])
+        .filter((item): item is NonNullable<typeof item> => !!item && item.kind === 'frame')
+      const allFramesList = Object.values(draft.nodes).filter(item => item.kind === 'frame')
+      const candidate = pageFrames.find(item => item.id !== id && item.id !== containingFrame)
+        ?? allFramesList.find(item => item.id !== id && item.id !== containingFrame)
+        ?? allFramesList.find(item => item.id !== id)
+      list.push({
+        trigger,
+        actions: candidate ? [{ kind: 'navigate', target: candidate.id, transitionStyle: 'none' }] : [],
+      })
+      added.value = { id, index: list.length - 1 }
     })
-  })
-  const removeInteraction = () => update('移除链接', (draft, existing, id) => {
-    const node = draft.nodes[id]
-    if (!node || node.locked || !existing || !draft.prototype) return
-    const interactions = draft.prototype.interactions
-    const list = interactions[id]
-    if (!list) return
-    const at = list.indexOf(existing)
-    if (at >= 0) list.splice(at, 1)
-    if (navigationAction(existing)) setSketchFlowOverlay(draft, node)
-    if (!list.length) delete interactions[id]
-    if (!Object.keys(interactions).length && !draft.prototype.startNode && !draft.prototype.flows?.length)
-      delete draft.prototype
-  })
+    if (added.value && !batch) setActiveEvent(added.value)
+  }
+  const removeInteraction = () => {
+    update('移除链接', (draft, existing, id) => {
+      const node = draft.nodes[id]
+      if (!node || node.locked || !existing || !draft.prototype) return
+      const interactions = draft.prototype.interactions
+      const list = interactions[id]
+      if (!list) return
+      const at = list.indexOf(existing)
+      if (at >= 0) list.splice(at, 1)
+      if (navigationAction(existing)) setSketchFlowOverlay(draft, node)
+      if (!list.length) delete interactions[id]
+      if (!Object.keys(interactions).length && !draft.prototype.startNode && !draft.prototype.flows?.length)
+        delete draft.prototype
+    })
+    if (singleId) setActiveEvent(null)
+  }
   const addButtonsDisabled = layerLocked
   const addH3Class = !allHaveEvent && !layerLocked ? 'sketch-section-add' : undefined
   const visibilityAddLabel = allVisibility ? (english ? 'Remove Visibility' : '移除可见性') : (english ? 'Add Visibility' : '添加可见性')
@@ -368,18 +469,27 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
     </section>}
     <section className="sketch-interaction-panel" aria-label={title} data-hotspot={hotspot ? 'true' : undefined} data-inline={inline ? 'true' : undefined}>
     <header className="sketch-interaction-header">
-      <h3 className={addH3Class} title={!allHaveEvent && !layerLocked ? (english ? 'Add interaction' : '新增交互') : undefined}
-        onClick={() => { if (!allHaveEvent && !layerLocked) addInteraction() }}>{title}</h3>
+      <h3 className={addH3Class} title={!layerLocked ? (english ? 'Add interaction' : '新增交互') : undefined}
+        onClick={() => { if (!layerLocked) addInteraction() }}>{title}</h3>
       {floating && actions[0] && canConvertToHotspot(editor) &&
         <button type="button" title={english ? 'Convert to Hotspot' : '转换为热区'}
           onClick={() => convertSelectionToHotspot(editor)}>↝</button>}
-      {!allHaveEvent ? <button type="button" className="sketch-interaction-action" aria-label={addLabel}
+      <button type="button" className="sketch-interaction-action" aria-label={addLabel}
         title={english ? 'Add new interaction to layer.' : '新增交互至图层。'} disabled={addButtonsDisabled}
         onClick={addInteraction}>+</button>
-        : <button type="button" className="sketch-interaction-action" aria-label={removeLabel}
-            title={english ? 'Remove link from layer.' : '从图层上移除链接。'} disabled={layerLocked}
-            onClick={removeInteraction}>−</button>}
+      {anyEvent && <button type="button" className="sketch-interaction-action" aria-label={removeLabel}
+        title={english ? 'Remove link from layer.' : '从图层上移除链接。'} disabled={layerLocked}
+        onClick={removeInteraction}>−</button>}
     </header>
+    {singleId && singleEditableIndices.length > 1 && <div className="sketch-interaction-events" data-testid="sketch-interaction-events">
+      {singleEditableIndices.map(index => {
+        const item = singleEvents[index], match = triggers.find(entry => entry.value === item.trigger)
+        return <button type="button" key={index} aria-pressed={index === singleActiveIndex}
+          onClick={() => setActiveEvent({ id: singleId, index })}>
+          {match ? (english ? match.en : match.zh) : item.trigger}
+        </button>
+      })}
+    </div>}
     {expanded && <>
     <label className="sketch-prototype-target">{floating ? (english ? 'Target' : '目标') : targetLabel}<SketchSelect aria-label={targetLabel} title={targetTitle}
       disabled={layerLocked} value={targetSelectValue}
@@ -387,7 +497,7 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
         const selected = change.currentTarget.value
         if (selected === mixed) return
         update('修改交互', (draft, event, id) => {
-          setSketchNavigation(draft, [id], selected === previous || selected === automatic ? null : selected, selected === automatic)
+          setSketchNavigation(draft, [id], selected === previous || selected === automatic ? null : selected, selected === automatic, event)
           if (!floating && !selected && event && !event.actions.length) {
             const interactions = draft.prototype?.interactions
             const list = interactions?.[id]
@@ -586,7 +696,33 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
         </SketchSelect>
       </label>
     </>}
-    {(floating ? visActions.some(Boolean) : expanded) && <>
+    {showVisibilityActions && <>
+    {singleId ? <>
+      {singleVisibilityActions.map(({ action: currentAction, index }) => (
+        <div key={`${currentAction.target ?? ''}-${index}`} className="sketch-visibility-row" data-testid="sketch-visibility-row">
+          <label>{english ? 'Toggle layer visibility' : '图层显隐动作'}<SketchSelect aria-label={english ? 'Toggle layer visibility' : '图层显隐动作'}
+            disabled={layerLocked} value={currentAction.target ?? ''}
+            onChange={change => setVisibilityTarget(index, change.currentTarget.value)}>
+            <option value="">{english ? 'None' : '无'}</option>
+            {toggleableLayers.map(item => <option key={item.id} value={item.id}>{item.name || item.id}</option>)}
+          </SketchSelect></label>
+          <label>{english ? 'Visibility mode' : '显隐方式'}<SketchSelect aria-label={english ? 'Visibility mode' : '显隐方式'}
+            disabled={layerLocked}
+            value={currentAction.value === 'show' || currentAction.value === true ? 'show'
+              : currentAction.value === 'hide' || currentAction.value === false ? 'hide' : 'toggle'}
+            onChange={change => setVisibilityTargetMode(index, change.currentTarget.value as 'toggle' | 'show' | 'hide')}>
+            <option value="toggle">{english ? 'Toggle' : '切换显隐'}</option>
+            <option value="show">{english ? 'Show' : '显示'}</option>
+            <option value="hide">{english ? 'Hide' : '隐藏'}</option>
+          </SketchSelect></label>
+        </div>
+      ))}
+      <label>{english ? 'Add visibility target' : '添加显隐目标'}<SketchSelect aria-label={english ? 'Add visibility target' : '添加显隐目标'}
+        disabled={layerLocked} value="" onChange={change => addVisibilityTarget(change.currentTarget.value)}>
+        <option value="">{english ? 'Add…' : '添加…'}</option>
+        {toggleableLayers.map(item => <option key={item.id} value={item.id}>{item.name || item.id}</option>)}
+      </SketchSelect></label>
+    </> : <>
     <label>{english ? 'Toggle layer visibility' : '图层显隐动作'}<SketchSelect aria-label={english ? 'Toggle layer visibility' : '图层显隐动作'}
       disabled={layerLocked} value={toggleTarget}
       onChange={change => {
@@ -637,6 +773,7 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
       <option value="show">{english ? 'Show' : '显示'}</option>
       <option value="hide">{english ? 'Hide' : '隐藏'}</option>
     </SketchSelect></label>}
+    </>}
     </>}
     {floating && <h3>{english ? 'Scroll behavior' : '滚动行为'}</h3>}
     {expanded && (!floating || actions.some(action => action?.kind === 'navigate')) && <>

@@ -108,7 +108,7 @@ import { useInterfacePreferences } from './interface-preference'
 import { PrototypeFrameLayer, StillFrame, usePrototypeFrameLayers, type PrototypeVisualLayer } from './prototype-frame-layers'
 import { buildChangeToBakeDocument } from './prototype-bake-document'
 import { elementRect, isDesignDescendant, type HoveredElementRecord, type PressedElementRecord } from './prototype-player-types'
-import { applySketchVisibilityRules, collectSketchVisibilityRules, hoverOverlayLeaveSource, installPrototypePointerPan, pruneDeletedOverlays, sameSketchVisibilityRules, type SketchVisibilityMap } from './prototype-player-runtime'
+import { applySketchVisibilityRules, capturePrototypeScroll, collectSketchVisibilityRules, dividePrototypeScroll, hoverOverlayLeaveSource, installPrototypePointerPan, pruneDeletedOverlays, sameSketchVisibilityRules, scalePrototypeScroll, type SketchVisibilityMap } from './prototype-player-runtime'
 
 export function PrototypePlayer({
   document: liveDocument,
@@ -623,7 +623,7 @@ export function PrototypePlayer({
       })
   // A long scrolling Sketch page without a Custom Viewport fits its width in
   // Fit mode instead of shrinking the whole scroll content to an unusable scale.
-  const fitHeight = sketch && (scrollX || scrollY) && !customSketchViewport
+  const fitHeight = sketch && (scrollX || scrollY || overflow === undefined) && !customSketchViewport
     ? Math.min(screen.height, viewport.height / Math.max(1e-6, fitWidth))
     : screen.height
   const zoom = sketch
@@ -816,18 +816,14 @@ export function PrototypePlayer({
   const previousFrameWidth = previous?.entry ? Math.max(1, Math.ceil(previous.entry.bounds.width * zoom)) : 1
   const previousFrameHeight = previous?.entry ? Math.max(1, Math.ceil(previous.entry.bounds.height * zoom)) : 1
   const scrollHistoryRef = useRef<PrototypeScrollOffset[]>([])
-  const scrollSnapshotRef = useRef<PrototypeScrollOffset>({ left: 0, top: 0 })
+  const scrollSnapshotRef = useRef<PrototypeScrollOffset>({ left: 0, top: 0 }), scrollDesignSnapshotRef = useRef<PrototypeScrollOffset>({ left: 0, top: 0 })
   const prevNavStateRef = useRef(state)
   const dragRevertCancelRef = useRef<(() => void) | null>(null)
   const cancelDragRevert = () => {
     dragRevertCancelRef.current?.()
     dragRevertCancelRef.current = null
   }
-  const captureScrollSnapshot = () => {
-    const host = scroll.current
-    if (host) scrollSnapshotRef.current = { left: host.scrollLeft, top: host.scrollTop }
-    return scrollSnapshotRef.current
-  }
+  const captureScrollSnapshot = () => capturePrototypeScroll(scroll.current, zoom, scrollSnapshotRef, scrollDesignSnapshotRef)
   const pointer = useRef<{ gesture: PrototypeGesture | null; suppressClick: boolean }>({ gesture: null, suppressClick: false })
   // Timers and delayed overlays resume after awaits. They must reduce the
   // latest published state, not the render that scheduled them.
@@ -1313,21 +1309,22 @@ export function PrototypePlayer({
     const previous = prevNavStateRef.current
     prevNavStateRef.current = state
     if (!state.navigation) return
-    previousScrollRef.current = { ...scrollSnapshotRef.current }
+    previousScrollRef.current = scalePrototypeScroll(scrollDesignSnapshotRef.current, zoom)
     // History offsets are authored design coordinates, so restoring after a
     // zoom change or on a differently sized frame does not drift.
-    const result = applyScrollHistoryTransition(scrollHistoryRef.current, previous, state,
-      { left: scrollSnapshotRef.current.left / zoom, top: scrollSnapshotRef.current.top / zoom })
+    const result = applyScrollHistoryTransition(scrollHistoryRef.current, previous, state, scrollDesignSnapshotRef.current)
     scrollHistoryRef.current = result.stack
     const point = result.scroll
     const element = scroll.current
     if (!element) {
       scrollSnapshotRef.current = { left: point.left * zoom, top: point.top * zoom }
+      scrollDesignSnapshotRef.current = { ...point }
       return
     }
     element.scrollTo({ left: scrollX ? point.left * zoom : 0, top: scrollY || overflow === undefined ? point.top * zoom : 0, behavior: 'instant' })
     const applied = { left: element.scrollLeft, top: element.scrollTop }
     scrollSnapshotRef.current = applied
+    scrollDesignSnapshotRef.current = dividePrototypeScroll(applied, zoom)
     setScrollPosition(applied)
   }, [state.navigation?.serial, overflow, scrollX, scrollY])
   const afterDelayTimersRef = useRef<Map<string, number>>(new Map())
@@ -1580,6 +1577,7 @@ export function PrototypePlayer({
     const nextState = initialPrototype(liveDoc, next, startPage, sketch)
     scrollHistoryRef.current = []
     scrollSnapshotRef.current = { left: 0, top: 0 }
+    scrollDesignSnapshotRef.current = { left: 0, top: 0 }
     previousScrollRef.current = { left: 0, top: 0 }
     prevNavStateRef.current = nextState
     nestedHistoryRef.current = {}
@@ -2177,6 +2175,7 @@ export function PrototypePlayer({
           onScroll={event => {
             const position = { left: event.currentTarget.scrollLeft, top: event.currentTarget.scrollTop }
             scrollSnapshotRef.current = position
+            scrollDesignSnapshotRef.current = dividePrototypeScroll(position, zoom)
             setScrollPosition(position)
           }}
           style={{
@@ -2355,7 +2354,8 @@ export function PrototypePlayer({
                     />
                   )
                 })
-              const stickyHotspots = entries.filter(entry => layer.descendantIds.has(entry.id) && effectivePrototypeInteractions(doc, entry.id).length > 0)
+              const stickyHotspots = entries.filter(entry => layer.descendantIds.has(entry.id) &&
+                doc.nodes[entry.id]?.visible !== false && effectivePrototypeInteractions(doc, entry.id).length > 0)
                 .map(entry => (
                   <button type="button" key={`sticky-${entry.id}`} data-prototype-owner={entry.id} data-sticky-node={layer.id}
                     data-sticky-pinned={stuck ? 'true' : 'false'} aria-label={doc.nodes[entry.id].name || tr('交互区域')}

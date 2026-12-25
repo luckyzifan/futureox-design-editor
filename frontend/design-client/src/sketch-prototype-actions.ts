@@ -258,7 +258,7 @@ export function sketchPreviewStart(doc: DesignDocument, page: string, selected?:
 }
 
 /** Empty target disables navigation. Null links back to the previous frame. */
-export function setSketchNavigation(doc: DesignDocument, ids: readonly string[], target: string | null, automatic = false) {
+export function setSketchNavigation(doc: DesignDocument, ids: readonly string[], target: string | null, automatic = false, eventOverride?: Interaction) {
   const prototype = doc.prototype ??= { interactions: {} }
   let targetId = target
   if (target && doc.nodes[target]?.kind !== 'frame') {
@@ -268,7 +268,7 @@ export function setSketchNavigation(doc: DesignDocument, ids: readonly string[],
   }
   for (const id of ids) {
     const events = prototype.interactions[id] ??= []
-    let event = sketchPrimaryInteraction(events, id)
+    let event = eventOverride && events.includes(eventOverride) ? eventOverride : sketchPrimaryInteraction(events, id)
     if (!event) {
       event = { trigger: 'click', actions: [] }
       events.push(event)
