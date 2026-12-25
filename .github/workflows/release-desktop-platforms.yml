@@ -7,6 +7,12 @@ name: Cross-platform desktop packaging
 
 on:
   workflow_dispatch:
+    inputs:
+      enable_pgo:
+        description: 'Build and verify opt-in native PGO sidecars on single-arch native targets before packaging'
+        type: boolean
+        required: false
+        default: false
   push:
     tags: ['v*']
 
@@ -75,7 +81,11 @@ jobs:
           toolchain: 1.99.1
       - name: Install the required Rust targets
         shell: bash
-        run: rustup target add ${{ matrix.rust-targets }}
+        run: |
+          rustup target add ${{ matrix.rust-targets }}
+          if [ "${{ inputs.enable_pgo }}" = "true" ] && [ "${{ matrix.triple }}" != "darwin-universal" ]; then
+            rustup component add llvm-tools-preview
+          fi
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: design-studio
@@ -99,6 +109,30 @@ jobs:
             node frontend/design-desktop/scripts/build-universal.mjs --release
           else
             node frontend/design-desktop/scripts/build.mjs --release
+            if [ "${{ inputs.enable_pgo }}" = "true" ]; then
+              PGO_JSON=$(node scripts/build-native-pgo.mjs --run)
+              printf '%s\n' "$PGO_JSON" > frontend/design-desktop/dist/pgo-summary.json
+              node -e '
+                const fs = require("node:fs");
+                const path = require("node:path");
+                const summary = JSON.parse(fs.readFileSync("frontend/design-desktop/dist/pgo-summary.json", "utf8"));
+                const src = summary.output;
+                const dst = path.resolve("frontend/design-desktop/dist");
+                const exe = process.platform === "win32" ? ".exe" : "";
+                const sidecarRel = "sidecar/futureox-design-desktop-backend" + exe;
+                fs.copyFileSync(path.join(src, sidecarRel), path.join(dst, sidecarRel));
+                for (const alias of ["design-render", "design-prepare"]) {
+                  const linkPath = path.join(dst, "bin", alias + exe);
+                  fs.rmSync(linkPath, { force: true });
+                  fs.linkSync(path.join(dst, sidecarRel), linkPath);
+                }
+                for (const tool of ["futureox-design-agent", "design-display-probe"]) {
+                  fs.copyFileSync(path.join(src, "bin", tool + exe), path.join(dst, "bin", tool + exe));
+                }
+                fs.copyFileSync(path.join(src, "futureox-noise-luts.v1.bin"), path.join(dst, "futureox-noise-luts.v1.bin"));
+                fs.copyFileSync(path.join(src, "pgo.json"), path.join(dst, "pgo.json"));
+              '
+            fi
           fi
           node frontend/design-desktop/scripts/package.mjs --build-tag=ci
           node frontend/design-desktop/scripts/verify-package.mjs --build-tag=ci
@@ -110,5 +144,6 @@ jobs:
           path: |
             frontend/design-desktop/release/ci/package-verification.json
             frontend/design-desktop/release/ci/package-verification.log
+            frontend/design-desktop/dist/pgo.json
           if-no-files-found: ignore
           retention-days: 7
