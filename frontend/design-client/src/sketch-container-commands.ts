@@ -9,7 +9,7 @@ import { frameCropPatches } from './selection-properties'
 import { readSketchSmartLayoutDirection, rebaseSketchSmartLayout } from './SketchSmartLayoutEditor'
 import { deleteSketchNodeBinding, readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
 import { suspendSketchContainerFit } from './sketch-container-sizing'
-import { prunePrototypeReferences } from './prototype'
+import { prunePrototypeReferences, pruneDemotedFrameTargets } from './prototype'
 import { canChangeSketchContainer } from './sketch-sections'
 import type { DesignDocument, DesignNode } from './model'
 
@@ -171,6 +171,8 @@ export function changeSketchContainerType(editor: Editor, target: ContainerType)
         delete n.layoutGrids
         delete n.prototypeOverflow
         delete n.spatial
+        for (const key of ['sketchOverlay', 'sketchPrototypeViewport', 'figOverlayFrameSettings', 'prototypeDevicePreset', 'prototypeOverlayBackdrop'])
+          deleteSketchNodeBinding(draft, n, key)
         // Fills on a Sketch Group act as a Group Tint over all descendants;
         // clear an artboard/frame's background fill when demoting to a Group (#4569).
         const clearedFills = source.kind !== 'group'
@@ -236,6 +238,10 @@ export function changeSketchContainerType(editor: Editor, target: ContainerType)
       if (hasSketchSmartLayout(doc, source)) rebaseSketchSmartLayout(draft, n)
     }
     if (target === 'section') prunePrototypeReferences(doc, draft, ids)
+    if (target === 'group') {
+      pruneDemotedFrameTargets(draft, ids)
+      prunePrototypeReferences(doc, draft)
+    }
   }, roots)
 }
 

@@ -180,13 +180,23 @@ export function defaultPrototypeStart(doc: DesignDocument, preferred?: string, p
 }
 
 export function invalidatedFlowStarts(before: DesignDocument, after: DesignDocument): string[] {
-  const flows = before.prototype?.flows
-  if (!flows?.length) return []
+  const starts = new Set((before.prototype?.flows ?? []).map(flow => flow.startNode))
+  const legacy = before.prototype?.startNode
+  // Older imported documents may use a different kind of start marker.
+  // Apply the frame contract only to a previously valid legacy frame start.
+  if (legacy && after.prototype?.startNode === legacy) {
+    const parents = allParents(before)
+    const node = before.nodes[legacy]
+    if (node?.kind === 'frame' && !node.componentSet && !node.instanceOrigin &&
+        outerPrototypeFrame(before, legacy, parents) === legacy &&
+        !hasComponentSetAncestor(before, legacy, parents)) starts.add(legacy)
+  }
+  if (!starts.size) return []
   const parents = allParents(after)
-  return flows.flatMap(({ startNode }) => {
+  return [...starts].filter(startNode => {
     const node = after.nodes[startNode]
     return !node || node.kind !== 'frame' || node.componentSet || node.instanceOrigin ||
       outerPrototypeFrame(after, startNode, parents) !== startNode ||
-      hasComponentSetAncestor(after, startNode, parents) ? [startNode] : []
+      hasComponentSetAncestor(after, startNode, parents)
   })
 }
