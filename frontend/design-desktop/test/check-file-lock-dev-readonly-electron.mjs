@@ -29,7 +29,7 @@ async function launch(scratch, extraArgs = []) {
     executablePath: electron,
     chromiumSandbox: true,
     cwd: desktop,
-    args: [desktop, '--desktop-gui-test', '--force-device-scale-factor=1', '--core-cpu-only', ...extraArgs],
+    args: [desktop, '--desktop-gui-test', ...(process.platform === 'linux' ? ['--force-device-scale-factor=1'] : []), '--core-cpu-only', ...extraArgs],
     env: scratch.environment(),
   })
   const argv = await app.evaluate(() => process.argv)

@@ -59,25 +59,25 @@ Futureox Design 是面向界面排版、矢量绘制和本地设计文件的开�
 
 **Rust 内核**负责文档、几何、布局、历史和文件含义。**WebAssembly** 把内核接到共享的 **React** 渲染器。Electron 补上本地窗口、文件和 SQLite 工作区。画布可以走 **WebGPU 或 CPU 路径**。本地 **Model Context Protocol（MCP）** 适配器调用的是界面使用的同一套编辑事务。
 
-[原生加速层](design-studio/crates/design-native-accel/build.rs)使用 **C11** 扫描字节并接入平台接口，使用 **C++17 SIMD** 加速[像素合成](design-studio/crates/design-native-accel/csrc/pixel_simd.cpp)和 [GPU 缓冲区差异检测](design-studio/crates/design-native-accel/csrc/gpu_buffer_simd.cpp)。WebAssembly 构建走独立的 Rust 路径。已测平台、帧调度和移动端绑定进度见[下一步计划](doc/futureox-next-steps.zh-CN.md)。
+[原生加速层](design-studio/crates/design-native-accel/build.rs)使用 **C11** 扫描字节并接入平台接口，使用 **C++17 SIMD** 加速[像素合成](design-studio/crates/design-native-accel/csrc/pixel_simd.cpp)和 [GPU 缓冲区差异检测](design-studio/crates/design-native-accel/csrc/gpu_buffer_simd.cpp)。WebAssembly 构建走独立的 Rust 路径。跨语言边界、移动 FFI 与标准验收入口见[多语言与着色器边界](docs/LANGUAGE_BOUNDARIES.zh-CN.md)及[标准化验收流程](docs/testing/STANDARD_ACCEPTANCE_FLOW.md)。
 
 ## 可以从这里开始看
 
 | 方向 | 仓库里已经有的基础 | 继续阅读 |
 | --- | --- | --- |
-| **矢量与界面设计** | 形状、钢笔与路径、图层、文字、填充、描边和蒙版 | 能力核对表 |
-| **布局与复用** | 自动布局、组件与实例、变体、本地变量和样式 | [功能文档](docs/README.md) |
+| **矢量与界面设计** | 形状、钢笔与路径、图层、文字、填充、描边和蒙版 | [桌面使用方式](docs/USAGE.zh-CN.md) |
+| **布局与复用** | 自动布局、组件与实例、变体、本地变量和样式 | [文档索引](docs/README.md) |
 | **本地工作区** | 磁盘上的 Rust / SQLite、保存与恢复 | [桌面开发](frontend/design-desktop/README.md) |
-| **设计文件** | 原生 `.fd`。FIG、Sketch、SVG、PDF 的导入入口，以及相应说明里写明的导出路径 | 文件契约 |
+| **设计文件** | 原生 `.fd`。FIG、Sketch、SVG、PDF 的导入入口，以及相应说明里写明的导出路径 | [本地文件后端](design-studio/crates/design-desktop-backend/README.md) |
 | **自动化** | 本地 MCP 适配器，经共享事务查询、修改和导出 | [MCP 说明](frontend/design-mcp/README.md) |
 
-能力核对表标出的是模块和入口。它不表示每个边界、每块像素和每个操作系统都已验收。
+文档索引标出的是模块、入口与可执行契约。它不表示每个边界、每块像素和每个操作系统都已验收。
 
 ## 开发者 Alpha
 
 欢迎构建、试用，并告诉我们真实工作流在哪里断开。连续缩放、大文件、重效果、格式保真和跨平台桌面体验仍在进行。一项功能覆盖到哪里，以它自己的说明和验证记录为准。
 
-当前方向见[路线图](docs/ROADMAP.md)。2026-11-09 的 33 项按当前 main 的开闭重读，见[2026-12-08 对照](docs/verification/ISSUE_INDEX_91_20261208.zh-CN.md)；讨论仍在[索引 #91](https://github.com/luckyzifan/futureox-design-editor/issues/91)。
+当前方向见[路线图](docs/ROADMAP.md)。[#91](https://github.com/luckyzifan/futureox-design-editor/issues/91)、[#131](https://github.com/luckyzifan/futureox-design-editor/issues/131) 与 [#1696](https://github.com/luckyzifan/futureox-design-editor/issues/1696) 的最新状态对账见[2026-12-23 跟踪单核对](docs/verification/TRACKER_AUDIT_1696_91_131_20261223.zh-CN.md)。
 
 ## 下载
 
@@ -95,7 +95,7 @@ Futureox Design 是面向界面排版、矢量绘制和本地设计文件的开�
 
 ## 快速开始
 
-准备 Git、[Rust 工具链](rust-toolchain.toml)、Bun 1.4+、Node.js 26+ 和 Python 3。
+准备 Git、[Rust 工具链](rust-toolchain.toml)、Bun 1.5.0（锁定于 `.bun-version`）、Node.js 26+ 和 Python 3。
 
 原生构建还需平台编译工具。macOS 使用 Xcode Command Line Tools，Windows 使用 MSVC 和 Windows SDK，Linux 使用 GCC 或 Clang 及开发头文件。原生构建需要支持 C++17 的编译器，Zig 用于可选的交叉编译检查。
 
@@ -151,10 +151,16 @@ design-studio/
 ├── crates/design-raster/           光栅化、覆盖率、面积填充和拖动参数
 ├── crates/design-runtime/          宿主容量准入、流式大 JSON、有界遥测与工作线程池
 ├── crates/design-formats/          Sketch 归档与历史、FIG Kiwi 编解码、PDF 对象解析
+├── crates/design-gpu-packet/       共享 GPU 场景包与唯一可编辑 WGSL 着色器主源
+├── crates/design-model/            文档模型、分页节点存储与热路径 SoA 投影
+├── crates/design-text/             文字塑形、字体回退与排版测量
 ├── crates/design-kernel/           文档、布局、历史、格式互操作、场景图与 CPU/WASM 渲染
 ├── crates/design-gpu/              原生 GPU 设备、资源与渲染（生产二进制无 tokio）
 ├── crates/design-desktop-backend/  本地文件、SQLite 与恢复
 ├── crates/design-agent/            本地 Agent 进程与工具适配
+├── crates/design-display-probe/    原生显示器能力与刷新率探测
+├── crates/design-mobile-ffi/       C ABI 与 Swift/Kotlin 移动端绑定
+├── crates/design-native-napi/      原生 Node-API 加速桥接
 ├── crates/splash-glyph/            内置 FreeType 字形光栅化与 hinting
 └── scripts/                        内核构建与验证工具
 scripts/                            本地测试隔离及工程工具
@@ -162,7 +168,7 @@ docs/                               架构、使用说明、功能契约与验�
 testing/                            测试命令与回归夹具
 ```
 
-界面操作和自动化共用同一套编辑事务。桌面能力通过宿主适配接入。架构分层 · [如何运行测试](testing/README.md) · [文档索引](docs/README.md)
+界面操作和自动化共用同一套编辑事务。桌面能力通过宿主适配接入。[架构与数据流转](docs/ARCHITECTURE.zh-CN.md) · [开发流程与验证指南](docs/DEV_WORKFLOW.zh-CN.md) · [多语言与着色器边界](docs/LANGUAGE_BOUNDARIES.zh-CN.md) · [如何运行测试](testing/README.md) · [文档索引](docs/README.md)
 
 ## 一起把它做得更好
 
@@ -172,7 +178,7 @@ testing/                            测试命令与回归夹具
 - **有一条工作流**：在[功能建议](https://github.com/luckyzifan/futureox-design-editor/issues/new?template=feature_request.yml)里描述它。
 - **准备改代码**：先读[贡献指南](CONTRIBUTING.md)，把差异保持在一件事上，再开 [Pull Request](https://github.com/luckyzifan/futureox-design-editor/pulls)。
 
-较大的功能或架构调整，先在 Issue 里说清楚方向。渲染相关贡献遵循渲染优先工程规范，先处理真实的交互问题。
+较大的功能或架构调整，先在 Issue 里说清楚方向。渲染相关贡献遵循 [AGENTS.md](AGENTS.md) 与[渲染优先检查规范](.agents/skills/futureox-rendering-first/SKILL.md)，先处理真实的交互问题。
 
 ## 贡献者
 

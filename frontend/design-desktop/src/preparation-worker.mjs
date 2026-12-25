@@ -3,6 +3,7 @@
 import { parentPort, workerData } from 'node:worker_threads'
 import { spawn } from 'node:child_process'
 import { NativePreparationFrame } from './preparation-frame.mjs'
+import { createHostPoster } from './preparation-post.mjs'
 import { DOCUMENT_TRANSFER_BYTES, documentChildEnvironment, assertDocumentSerialization } from './document-capacity.mjs'
 import { serializeDocumentJson } from './document-compact-json.mjs'
 import { preparationWrites, PREPARATION_LINE_BYTES } from './document-transport.mjs'
@@ -23,10 +24,7 @@ function safeWorkerError(error, fallback = 'Native preparation failed') {
 const utilityPort = process.parentPort
 const hostPort = parentPort ?? utilityPort
 if (!hostPort) throw Error('Missing preparation host port')
-function post(message, transfers) {
- if(parentPort)parentPort.postMessage(message,transfers)
- else utilityPort.postMessage(message)
-}
+const post = createHostPoster(parentPort, utilityPort)
 function onMessage(handler) {
  if(parentPort)parentPort.on('message',handler)
  else utilityPort.on('message',event=>handler(event.data))

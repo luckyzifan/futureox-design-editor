@@ -1,8 +1,8 @@
 # Futureox Design desktop
 
-Electron hosts the shared React editor and Rust/WASM kernel. The native backend owns local file authorization boundaries, validation, atomic writes, recovery, SQLite workspace revisions and the project directory catalog. The desktop starts in local mode and can connect to the separately maintained collaboration service from Settings.
+Electron hosts the shared React editor and Rust/WASM kernel. The native backend owns local file authorization boundaries, validation, atomic writes, recovery, SQLite workspace revisions and the project directory catalog. This desktop app is strictly pure-local and offline—cloud collaboration and Web backend services live in the separate `futureox-design-web` repository (`AGENTS.md` Rule 1).
 
-Open `.fd` for the native editable document. The file menu opens native `.fd` and JSON documents. Its import entry accepts Sketch, FIG, SVG, SVGZ, and PDF files and reports format-specific results. The original remains available while edits persist to an independent working copy. For product steps and platform responsibilities, see the [desktop guide](../../docs/USAGE.zh-CN.md) and architecture.
+Open `.fd` for the native editable document. The file menu opens native `.fd` and JSON documents. Its import entry accepts Sketch, FIG, SVG, SVGZ, and PDF files and reports format-specific results. The original remains available while edits persist to an independent working copy. For product steps and platform responsibilities, see the [desktop guide](../../docs/USAGE.zh-CN.md) and [language boundaries](../../docs/LANGUAGE_BOUNDARIES.zh-CN.md).
 
 ## Develop and test
 
@@ -626,7 +626,7 @@ If the official Electron ZIP is available locally, use `ELECTRON_ZIP_DIR` to nam
 - [Electron process sandboxing](https://www.electronjs.org/docs/latest/tutorial/sandbox)
 - [Electron custom protocols](https://www.electronjs.org/docs/latest/api/protocol)
 
-See the repository architecture and rendering architecture for current boundaries.
+See [architecture & data flow](../../docs/ARCHITECTURE.zh-CN.md) and [dev workflow & verification](../../docs/DEV_WORKFLOW.zh-CN.md) for current boundaries.
 
 ## Legacy native archive admission and bounded read-only preview
 

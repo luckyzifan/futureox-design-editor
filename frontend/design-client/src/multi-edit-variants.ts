@@ -1,5 +1,7 @@
 import type { Editor } from './engine'
-import type { InterfaceLocale } from './interface-preference'
+import { figmaDevMode } from './figma-dev-mode'
+import { interfacePreference, type InterfaceLocale } from './interface-preference'
+import { isEffectivelyHidden, isEffectivelyLocked } from './layer-lock'
 import { isMultiFrameSelection } from './multi-edit'
 import type { DesignDocument } from './model'
 import { querySelection } from './selection-queries'
@@ -56,10 +58,17 @@ function enclosingVariant(doc: DesignDocument, id: string, parents: ReadonlyMap<
   return undefined
 }
 
-function variantComponents(doc: DesignDocument, set: DesignDocument['nodes'][string]) {
+function isSelectableVariantTarget(doc: DesignDocument, id: string, parents: ReadonlyMap<string, string>) {
+  const node = doc.nodes[id]
+  return !!node && node.visible && !node.locked &&
+    !isEffectivelyHidden(doc, id, parents) && !isEffectivelyLocked(doc, id, parents)
+}
+
+function variantComponents(doc: DesignDocument, set: DesignDocument['nodes'][string], parents: ReadonlyMap<string, string>) {
   return variantMembers(doc, set).filter(id => {
     const node = doc.nodes[id]
-    return !!node?.component && !node.instanceOrigin && !node.componentSet
+    return !!node?.component && !node.instanceOrigin && !node.componentSet &&
+      isSelectableVariantTarget(doc, id, parents)
   })
 }
 
@@ -85,9 +94,11 @@ function relativeVariantPath(doc: DesignDocument, variantId: string, nodeId: str
 
 function resolveVariantPath(doc: DesignDocument, variantId: string, steps: readonly VariantPathStep[]) {
   let current = variantId
+  const root = doc.nodes[current]
+  if (!root || !root.visible || root.locked) return undefined
   for (const [kind, name, twin] of steps) {
     const parent = doc.nodes[current]
-    if (!parent) return undefined
+    if (!parent || !parent.visible || parent.locked) return undefined
     let seen = 0
     let found: string | undefined
     for (const childId of parent.children) {
@@ -96,6 +107,8 @@ function resolveVariantPath(doc: DesignDocument, variantId: string, steps: reado
       if (seen++ === twin) { found = childId; break }
     }
     if (!found) return undefined
+    const resolved = doc.nodes[found]
+    if (!resolved || !resolved.visible || resolved.locked) return undefined
     current = found
   }
   return current
@@ -104,22 +117,22 @@ function resolveVariantPath(doc: DesignDocument, variantId: string, steps: reado
 function variantPlan(doc: DesignDocument, selection: readonly string[], parents: ReadonlyMap<string, string>) {
   if (selection.length !== 1) return undefined
   const id = selection[0], node = doc.nodes[id]
-  if (!node) return undefined
+  if (!node || !isSelectableVariantTarget(doc, id, parents)) return undefined
   if (node.componentSet) {
-    const targets = variantComponents(doc, node)
+    const targets = variantComponents(doc, node, parents)
     return targets.length >= 2 ? { setIds: [node.id], targets } : undefined
   }
   const variantId = enclosingVariant(doc, id, parents)
   if (!variantId) return undefined
   const set = variantOwner(doc, variantId, parents)
-  if (!set?.componentSet) return undefined
-  const members = variantComponents(doc, set)
+  if (!set?.componentSet || !isSelectableVariantTarget(doc, set.id, parents)) return undefined
+  const members = variantComponents(doc, set, parents)
   if (members.length < 2) return undefined
   if (id === variantId) return { setIds: [set.id], targets: members }
   const path = relativeVariantPath(doc, variantId, id, parents)
   if (!path?.length) return undefined
   const targets = members.map(memberId => resolveVariantPath(doc, memberId, path))
-    .filter((target): target is string => !!target)
+    .filter((target): target is string => !!target && isSelectableVariantTarget(doc, target, parents))
   if (!targets.includes(id)) targets.unshift(id)
   return targets.length >= 2 ? { setIds: [set.id], targets } : undefined
 }
@@ -137,7 +150,9 @@ function framePlan(doc: DesignDocument, pageId: string, selection: readonly stri
   if (selection.length !== 1) return undefined
   const anchor = selection[0]
   if (!doc.nodes[anchor] || insideComponentSet(doc, anchor, parents)) return undefined
+  if (!isSelectableVariantTarget(doc, anchor, parents)) return undefined
   const targets = querySelection(doc, pageId, [anchor], 'matching', 'figma')
+    .filter(target => isSelectableVariantTarget(doc, target, parents))
   if (targets.length < 2 || !isMultiFrameSelection(doc, targets, parents)) return undefined
   return { targets }
 }
@@ -148,18 +163,23 @@ function framePlan(doc: DesignDocument, pageId: string, selection: readonly stri
 export function multiEditVariantsStatus(editor: Editor): MultiEditVariantsStatus {
   const { doc, selection, page } = editor.state
   const disabled = editor.state.busy || editor.interactionActive
+  if (editor.readOnly || (interfacePreference.getSnapshot().uiMode === 'figma' && figmaDevMode())) {
+    sessions.delete(editor)
+    return unavailable(disabled)
+  }
+  const parents = editor.parentMap(doc)
   const stored = sessions.get(editor)
   if (stored) {
     const current = stored.session === editor.sessionGeneration && stored.pageId === page &&
-      stored.documentId === doc.id && stored.targets.every(id => !!doc.nodes[id]) && sameIds(selection, stored.targets)
+      stored.documentId === doc.id && stored.targets.every(id => isSelectableVariantTarget(doc, id, parents)) && sameIds(selection, stored.targets)
     if (current) return {
       kind: stored.kind, available: true, active: true, disabled,
       setIds: stored.setIds, targets: stored.targets, origin: stored.origin,
     }
     sessions.delete(editor)
   }
-  const parents = editor.parentMap(doc)
-  if (selection.length > 1 && isMultiFrameSelection(doc, selection, parents)) return {
+  if (selection.length > 1 && isMultiFrameSelection(doc, selection, parents) &&
+      selection.every(id => isSelectableVariantTarget(doc, id, parents))) return {
     kind: 'frames', available: true, active: true, disabled,
     setIds: [], targets: [...selection], origin: [...selection],
   }

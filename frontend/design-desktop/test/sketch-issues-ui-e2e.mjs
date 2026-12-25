@@ -261,7 +261,7 @@ try {
   await assertCurrentDesktopBuild(desktopDir)
   app = await _electron.launch({
     executablePath: electronBinary,
-    args: [desktopDir, '--desktop-gui-test', '--force-device-scale-factor=1'],
+    args: [desktopDir, '--desktop-gui-test', ...(process.platform === 'linux' ? ['--force-device-scale-factor=1'] : [])],
     cwd: desktopDir,
     env: { ...cleanEnv, TMPDIR: profileRoot, FUTUREOX_TEST_RUN_DIR: runRoot, ELECTRON_ENABLE_SECURITY_WARNINGS: 'true' },
     chromiumSandbox: true,

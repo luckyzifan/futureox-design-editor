@@ -100,10 +100,10 @@ import { pruneAnimations, promoteLayoutSpacingSchema } from './animation'
 import { hasInvalidMotionPathTrim } from './motion-tracks'
 import { prunePrototypeReferences, prototypeNeedsSchema12, prototypeNeedsSchema39 } from './prototype'
 import { invalidatedFlowStarts } from './prototype-flows'
-import { applyClipboardSemantics, captureClipboardSemantics, clipboardDependencyNodes, dropUnavailableClipboardTargets, hasClipboardSemantics } from './clipboard-semantics'
+import { applyClipboardSemantics, captureClipboardSemantics, clipboardDependencyNodes, dropUnavailableClipboardTargets, hasClipboardSemantics, remapPasteReplacePrototypeTarget } from './clipboard-semantics'
 import { remapCopiedConnector } from './clipboard-core'
 import { captureClipboardSourceParents, hasRestorableCutParent, restoreCutParentId } from './clipboard-cut-parents'
-import { editableNetwork, editablePointNetwork } from './editable-network'
+import { applyEditableNetwork, editableNetwork, editablePointNetwork } from './editable-network'
 import { nextVectorEditLatch } from './figma-vector-edit'
 import { defaultPencil, defaultBrush, defaultMarker, defaultTape, freehandToolActionLabel, SKETCH_PENCIL_COLOR, type FreehandTool, type PencilSettings } from './freehand'
 import { drawBrushPresetId, reconcileDrawBrush } from './draw-brush-style'
@@ -3181,7 +3181,7 @@ export class Editor {
   resetInstance(id = this.state.selection[0]) {
     if (!this.isInstanceLocked(id)) this.change('重置实例覆盖', (d) => Components.resetInstance(d, id))
   }
-  swapInstance(id: string, target: string, keepSize?:boolean) {
+  swapInstance(id: string, target: string, keepSize?:boolean, reveal?: boolean) {
     const {uiMode,locale}=interfacePreference.getSnapshot()
     return this.change('替换组件实例', (d) => {
       if (this.isInstanceLocked(id, undefined, d)) throw new Error('图层已锁定')
@@ -3195,7 +3195,7 @@ export class Editor {
         }
       }
       Components.swapInstance(d, id, target,
-        uiMode==='sketch' ? locale : undefined, uiMode==='sketch' ? keepSize : undefined)
+        uiMode==='sketch' ? locale : undefined, uiMode==='sketch' ? keepSize : undefined, reveal)
     })
   }
   declareComponentSlot(targetId: string, name: string) {
@@ -3223,7 +3223,7 @@ export class Editor {
     })
   }
   exposeComponentProperty(target: string, kind: ComponentProperty['kind'], name: string) {
-    this.change('定义组件属性', (d) => Components.defineProperty(d, target, kind, name))
+    if (!isEffectivelyLocked(this.state.doc, target, this.parentMap())) this.change('定义组件属性', (d) => Components.defineProperty(d, target, kind, name))
   }
   defineComponentSetProperty(
     setId: string,
@@ -3231,9 +3231,7 @@ export class Editor {
     name: string,
     defaultValue: string | boolean,
   ) {
-    this.change('添加组件集属性', (d) =>
-      Components.defineComponentSetProperty(d, setId, kind, name, defaultValue),
-    )
+    if (!isEffectivelyLocked(this.state.doc, setId, this.parentMap())) this.change('添加组件集属性', (d) => Components.defineComponentSetProperty(d, setId, kind, name, defaultValue))
   }
   defineComponentProperty(
     componentId: string,
@@ -3241,15 +3239,13 @@ export class Editor {
     name: string,
     defaultValue: string | boolean,
   ) {
-    this.change('添加组件属性', (d) =>
-      Components.defineComponentProperty(d, componentId, kind, name, defaultValue),
-    )
+    if (!isEffectivelyLocked(this.state.doc, componentId, this.parentMap())) this.change('添加组件属性', (d) => Components.defineComponentProperty(d, componentId, kind, name, defaultValue))
   }
   removeVariantAxis(setId: string, axis: string) {
-    this.change('删除变体属性', d => { removeVariantAxisInDoc(d, setId, axis, interfacePreference.getSnapshot().uiMode === 'sketch') })
+    if (!isEffectivelyLocked(this.state.doc, setId, this.parentMap())) this.change('删除变体属性', d => { removeVariantAxisInDoc(d, setId, axis, interfacePreference.getSnapshot().uiMode === 'sketch') })
   }
   reorderVariantAxis(setId: string, axis: string, delta: -1 | 1) {
-    this.change('调整变体属性顺序', d => { reorderVariantAxisInDoc(d, setId, axis, delta, interfacePreference.getSnapshot().uiMode === 'sketch') })
+    if (!isEffectivelyLocked(this.state.doc, setId, this.parentMap())) this.change('调整变体属性顺序', d => { reorderVariantAxisInDoc(d, setId, axis, delta, interfacePreference.getSnapshot().uiMode === 'sketch') })
   }
   renameVariantValue(setId: string, axis: string, from: string, to: string) { return renameSketchVariantValue(this, setId, axis, from, to) }
   reorderVariantValue(setId: string, axis: string, value: string, delta: -1 | 1) {
@@ -3278,12 +3274,9 @@ export class Editor {
     )
   }
   addVariant(id = this.state.selection[0]) {
-    const sketch = interfacePreference.getSnapshot().uiMode === 'sketch'
-    if (sketch) {
-      const { doc, page } = this.state, parents = this.parentMap(doc)
-      if (!doc.nodes[id]?.component || !interactivePath(doc, page, id, false, parents).length ||
-          !sketchComponentAction(doc, [id], parents).enabled) return ''
-    }
+    const { doc, page } = this.state, parents = this.parentMap(doc), sketch = interfacePreference.getSnapshot().uiMode === 'sketch'
+    if (!id || !doc.nodes[id]?.component || isEffectivelyLocked(doc, id, parents)) return ''
+    if (sketch && (!interactivePath(doc, page, id, false, parents).length || !sketchComponentAction(doc, [id], parents).enabled)) return ''
     const first = sketch && !Components.family(this.state.doc, id)
     let created = ''
     this.change('添加组件变体', d => {
@@ -3295,9 +3288,10 @@ export class Editor {
     return created
   }
   combineVariants() {
-    const ids = this.topSelection(), sketch = interfacePreference.getSnapshot().uiMode === 'sketch'
+    const ids = this.topSelection(), sketch = interfacePreference.getSnapshot().uiMode === 'sketch', parents = this.parentMap()
+    if (!ids.length || ids.some(id => isEffectivelyLocked(this.state.doc, id, parents))) return
     if (sketch && (ids.length < 2 || ids.length !== this.topSelection(true).length ||
-        !sketchComponentAction(this.state.doc, ids, this.parentMap()).enabled)) return
+        !sketchComponentAction(this.state.doc, ids, parents).enabled)) return
     let id = ''
     this.change('创建组件集', d => {
       const activeLocale = interfacePreference.getSnapshot().locale
@@ -3320,6 +3314,7 @@ export class Editor {
     this.change('解除变体变量绑定', d => { unbindVariantAxisVariable(d, id, axis) })
   }
   addVariantAxis(setId: string, name: string) {
+    if (isEffectivelyLocked(this.state.doc, setId, this.parentMap())) return
     this.change('添加变体属性', (d) => {
       const set = d.nodes[setId]
       if (!set?.componentSet || !validVariantAxisName(name))
@@ -4085,23 +4080,21 @@ export class Editor {
         targets = allowed
       }
     }
+    const replaceRootTargets = new Set(replace && structure.roots.length === 1 ? targets.filter(id => before.nodes[id]?.kind === structure.doc.nodes[structure.roots[0]]?.kind) : [])
     if(replace) {
       const removed:DesignNode[]=[]
       const visit=(id:string)=>{removed.push(before.nodes[id]);before.nodes[id].children.forEach(visit)}
       targets.forEach(visit)
-      try{captureClipboardSemantics(before,removed,targets,{cut:true})}catch(error){this.notify(String(error));return}
+      try{captureClipboardSemantics(before,removed,targets,{cut:true,replaceRootTargets})}catch{this.notify('粘贴替换无法保留关联图层或原型引用，请检查替换目标');return}
     }
     this.begin(replace ? '粘贴替换' : inPlace ? '粘贴到原位' : '粘贴到选中容器')
     const selection:string[]=[]
     // Mac Figma steps the inspector X/Y by 10, then 20, then 30 from the
-    // copied local position. Restoring the placement alone leaves that delta
-    // at (0, 0). Paste in place first, then add the step in parent space.
+    // copied local position. Restore placement then add the step in parent space.
     // Sketch ordinary paste centers in each selected frame or group. In-place
     // paste keeps the copied container-local position and does not step it.
     const step = replace || inPlace ? 0 : this.duplicateOffset
-    // Foreign clipboard roots (external SVG, OS screenshot) carry no source
-    // placement: subtracting the container origin would hide them outside the
-    // clip. Center them inside the chosen container instead.
+    // Foreign clipboard roots lack source placement; center instead of subtracting the container origin.
     const externalContent = content.roots.some(id => !content.placements?.[id])
     const centerContainers = (sketch || externalContent) && !replace && !inPlace && selectedContainers
     try {
@@ -4176,12 +4169,13 @@ export class Editor {
           if (insideComponent) Components.stripCopiedComponentKeys(d.nodes, roots)
           if (sketch && !replace && !inPlace) tileSketchSection(d, destination, roots, parents)
           if (!replace && !sketch) numberFigmaSiblingCopies(d, content.roots, roots)
+          if (replaceRootTargets.has(target)) { if (roots.length !== 1 || d.nodes[target]?.kind !== d.nodes[roots[0]]?.kind) throw new Error('粘贴替换无法确认原型目标'); remapPasteReplacePrototypeTarget(d, target, roots[0]) }
         },roots)
         if(!roots.every(id=>this.parentMap().get(id)===destination))throw new Error(this.state.message)
         selection.push(...roots)
       }
       if(!replace && !inPlace) this.duplicateOffset += 10
-      if(replace){this.select(targets);this.remove();if(targets.some(id=>this.state.doc.nodes[id]))throw new Error('替换目标无法删除')}
+      if(replace){this.select(targets);this.remove();if(targets.some(id=>this.state.doc.nodes[id]))throw new Error('粘贴替换无法删除目标；请检查关联图层或原型引用')}
       this.select(selection);this.commit()
     } catch(error){this.cancel();this.notify(error instanceof Error?error.message:String(error))}
     } catch (error) { action.result(ActionOutcome.rejected, ActionReason.validation); throw error }
@@ -5117,13 +5111,7 @@ export class Editor {
     this.update(
       ids,
       (n) => {
-        if (!container(n) && n.kind !== 'text') {
-          n.network = editableNetwork(n)
-          delete n.vectorGeometry
-          n.kind = 'vector'
-          delete n.arc
-          delete n.cornerRadius
-        }
+        if (!container(n) && n.kind !== 'text') applyEditableNetwork(n, editableNetwork(n))
       },
       '转换为矢量',
     )

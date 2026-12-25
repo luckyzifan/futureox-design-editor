@@ -2,9 +2,11 @@ import { AppSelect } from './AppSelect'
 import { DraftInput } from './DraftInput'
 import { NumberField } from './fields'
 import { fillHeading, useProfessionalDialogText } from './professional-dialog-messages'
-import { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { modalKeyDown } from './modal-keyboard'
 import type { Editor } from './engine'
+import type { Paint } from './model'
+import { clearBindingOverride } from './components'
 import { commitExportEdits, type ExportOwner, type ExportRequest } from './export-ownership'
 import {
   colorSpaceName,
@@ -19,6 +21,10 @@ import { rewriteDocumentColorsForSpace, type PickerSpace } from './color-field'
 import { FontManagementPanel } from './FontManagementPanel'
 import { DocumentGeneralSettings, SketchDocumentLibraries } from './SketchDocumentSettingsPanels'
 export type DocumentSettingsTab = 'general' | 'color' | 'fonts' | 'libraries'
+const GRADIENT_PAINT_KINDS = new Set<Paint['kind']>(['linear', 'radial', 'angular', 'diamond'])
+function isGradientPaint(fill: Paint | undefined): boolean {
+  return !!fill && GRADIENT_PAINT_KINDS.has(fill.kind) && fill.stops.length > 0
+}
 export function ColorPanel({
   editor,
   onClose,
@@ -38,6 +44,20 @@ export function ColorPanel({
     settings = s.doc.colorManagement
   const selected = s.selection.length === 1 ? s.doc.nodes[s.selection[0]] : undefined
   const paint = selected?.fills[0]
+  const gradientFill = isGradientPaint(paint)
+  const editableColorFill = !!paint && (paint.kind === 'solid' || gradientFill)
+  const extendedColorValue = paint ? (gradientFill ? paint.stops[0].color : paint.color) : ''
+  const boundPath = selected && editableColorFill
+    ? gradientFill
+      ? (selected.bindings?.['fills.0.stops.0.color']
+          ? 'fills.0.stops.0.color'
+          : selected.bindings?.['fills.0.color'] ? 'fills.0.color' : undefined)
+      : (selected.bindings?.['fills.0.color'] ? 'fills.0.color' : undefined)
+    : undefined
+  const boundVariableId = boundPath ? selected?.bindings?.[boundPath] : undefined
+  const boundVariableName = boundVariableId
+    ? s.doc.designSystem?.variables?.[boundVariableId]?.name || boundVariableId
+    : undefined
   const [error, setError] = useState(''),
     [busy, setBusy] = useState(false)
   const [sdrToneMap, setSdrToneMap] = useState<'clip' | 'reinhard'>('clip')
@@ -45,7 +65,11 @@ export function ColorPanel({
   const [pendingSpace, setPendingSpace] = useState<ColorSpace | null>(null)
   const dialog = useRef<HTMLElement>(null)
   const spaceSelect = useRef<HTMLButtonElement>(null)
+  const extendedColorReset = useRef<(() => void) | null>(null)
   const exportRequest = useRef<ExportRequest | null>(null)
+  useEffect(() => {
+    setError('')
+  }, [selected?.id, boundVariableId])
   useLayoutEffect(() => {
     const previous = document.activeElement
     dialog.current?.focus()
@@ -291,12 +315,74 @@ export function ColorPanel({
               </div>
               <div className="dialog-card">
                 {paint && selected ? (
-                  <>
-                    <strong className="dialog-card-title">{fillHeading(selected.name, locale)}</strong>
-                    <DraftInput aria-label={tr('扩展颜色')} value={paint.color} editor={editor}
-                      validate={(value) => validColor(value, true)}
-                      onCommit={(value) => editor.update([selected.id], (n) => { n.fills[0].color = value }, '修改扩展颜色')} />
-                  </>
+                  editableColorFill ? (
+                    <>
+                      <strong className="dialog-card-title">{fillHeading(selected.name, locale)}</strong>
+                      {gradientFill && (
+                        <p className="dialog-status-note">{tr('当前为渐变填充，此处编辑首个色标颜色。')}</p>
+                      )}
+                      {boundVariableName && boundPath && (
+                        <div className="dialog-row" data-testid="color-panel-bound-variable">
+                          <p className="dialog-status-note">
+                            {tr(`当前填充已绑定颜色变量「${boundVariableName}」，请先解除绑定后再编辑扩展颜色。`)}
+                          </p>
+                          <button
+                            type="button"
+                            className="dialog-btn"
+                            onMouseDown={(event) => event.preventDefault()}
+                            onClick={() => {
+                              const result = editor.change('解绑颜色变量', (doc) => {
+                                const target = doc.nodes[selected.id]
+                                if (!target?.bindings?.[boundPath]) return
+                                delete target.bindings[boundPath]
+                                if (!Object.keys(target.bindings).length) delete target.bindings
+                                clearBindingOverride(doc, selected.id, boundPath)
+                              })
+                              if (result.status === 'rejected') { setError(result.message); return }
+                              setError('')
+                              extendedColorReset.current?.()
+                            }}
+                          >
+                            {tr('解除绑定')}
+                          </button>
+                        </div>
+                      )}
+                      <DraftInput
+                        aria-label={tr('扩展颜色')}
+                        value={extendedColorValue}
+                        editor={editor}
+                        resetRef={extendedColorReset}
+                        validate={(value) => validColor(value, true)}
+                        onKeyDown={(event) => {
+                          if (event.key === 'Escape') setError('')
+                        }}
+                        onCommit={(value) => {
+                          if (boundVariableName) {
+                            setError(`当前填充已绑定颜色变量「${boundVariableName}」，请先解除绑定后再编辑扩展颜色。`)
+                            return
+                          }
+                          editor.update([selected.id], (n) => {
+                            const fill = n.fills[0]
+                            if (!fill) return
+                            fill.color = value
+                            if (isGradientPaint(fill)) {
+                              fill.stops[0] = { ...fill.stops[0], color: value }
+                            }
+                            if (n.styleRefs?.fills) {
+                              delete n.styleRefs.fills
+                              if (!Object.keys(n.styleRefs).length) delete n.styleRefs
+                            }
+                          }, '修改扩展颜色')
+                          setError('')
+                        }}
+                      />
+                    </>
+                  ) : (
+                    <>
+                      <strong className="dialog-card-title">{fillHeading(selected.name, locale)}</strong>
+                      <p className="dialog-status-note">{tr('当前首个填充不支持扩展颜色编辑。')}</p>
+                    </>
+                  )
                 ) : (
                   <p className="dialog-status-note">{tr('选择一个带填充的图层可编辑扩展颜色。')}</p>
                 )}
