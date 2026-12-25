@@ -106,6 +106,7 @@ import { isNamedMaskGroup, setMaskMode } from './mask-mode'
 import { deleteAndHealSelection, joinFigmaVectorEndpoints, requestFigmaVectorOperation, smoothJoinSelection, splitVectorSelection } from './figma-vector-menu'
 import { moveSketchLayersToFrame, promoteSketchLayers } from './sketch-hierarchy-commands'
 import { allowSketchLayerRename, sketchComponentAction } from './sketch-variants'
+import { isInstanceSublayer } from './variant-names'
 import { figmaDefaultStyle, sketchDefaultStyle } from './sketch-default-style'
 import { canChangeSketchContainer, SKETCH_SECTION_PADDING } from './sketch-sections'
 import { arrangePatches, type ArrangeCommand } from './align-engine'
@@ -1888,20 +1889,24 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         editor.duplicate(false, true)
         break
       case 'rename': {
-        if (!allowSketchLayerRename(editor,editor.state.selection)) break
+        if (editor.readOnly || !allowSketchLayerRename(editor,editor.state.selection)) break
         if (editor.state.selection.length > 1) requestBatchRename(editor)
         else if (editor.state.selection.length === 1) {
           const targetId = editor.state.selection[0]
+          if (isInstanceSublayer(editor.state.doc, targetId, editor.parentMap())) {
+            editor.notify('实例内容由主组件派生：右键“分离实例”后即可编辑子元素', { key: 'instanceDetachHint' })
+            break
+          }
           if (editor.state.doc.nodes[targetId]) editor.set({ renamingLayer: targetId })
         }
         break
       }
       case 'rename-all':
-        if (!allowSketchLayerRename(editor,editor.state.selection)) break
+        if (editor.readOnly || !allowSketchLayerRename(editor,editor.state.selection)) break
         requestBatchRename(editor, editor.state.selection.length ? 'selection' : 'page')
         break
       case 'rename-with-last-format':
-        if (!allowSketchLayerRename(editor,editor.state.selection) || lockedSelectionIds(editor).length) break
+        if (editor.readOnly || !allowSketchLayerRename(editor,editor.state.selection) || lockedSelectionIds(editor).length) break
         applyLastBatchRename(editor)
         break
       case 'sketch-detach-data': {

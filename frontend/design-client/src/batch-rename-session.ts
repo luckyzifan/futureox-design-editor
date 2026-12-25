@@ -1,6 +1,8 @@
 import type { Editor } from './engine'
+import { interfacePreference } from './interface-preference'
 import { commitPendingEdits } from './pending-edits'
 import { applyBatchRename, pageRenameLayerIds, planBatchRename, type BatchRenameOptions } from './batch-rename'
+import { allowSketchLayerRename } from './sketch-variants'
 
 export type BatchRenameSession = Readonly<{
   id: number; document: Editor['state']['doc']; pageId: string; selection: readonly string[]
@@ -23,7 +25,7 @@ export function subscribeBatchRename(editor: Editor, listener: () => void) {
 export function batchRenameSnapshot(editor: Editor) { return store(editor).session }
 export function batchRenameIsCurrent(editor: Editor, session: BatchRenameSession) {
   const source = session.sourceSelection ?? session.selection
-  return store(editor).session === session && !session.stale && editor.state.doc === session.document && editor.state.page === session.pageId && editor.state.version === session.version &&
+  return store(editor).session === session && !session.stale && !editor.readOnly && editor.state.doc === session.document && editor.state.page === session.pageId && editor.state.version === session.version &&
     editor.sessionGeneration === session.generation && !editor.state.busy && !editor.interactionActive &&
     editor.state.selection.length === source.length && editor.state.selection.every((id, index) => id === source[index])
 }
@@ -33,9 +35,13 @@ export function closeBatchRename(editor: Editor) {
   if (value.session) { value.session = null; publish(value) }
 }
 export function requestBatchRename(editor: Editor, scope: 'selection' | 'page' = 'selection') {
-  if (editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return
+  if (editor.readOnly || editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return
   const { doc: document, page: pageId, version, selection } = editor.state
-  const targets = scope === 'page' ? pageRenameLayerIds(document, pageId) : selection
+  const sketchMode = interfacePreference.getSnapshot().uiMode === 'sketch'
+  if (scope === 'selection' && sketchMode && !allowSketchLayerRename(editor, selection)) return
+  const targets = scope === 'page'
+    ? pageRenameLayerIds(document, pageId, { excludeSketchVariants: sketchMode })
+    : selection
   if (!targets.length) return
   planBatchRename(document, pageId, targets, {})
   closeBatchRename(editor)
@@ -73,10 +79,11 @@ export function batchRenameFormatRevision() {
  * Missing history, stale selection or invalid rules fail closed without a
  * partial rename. */
 export function applyLastBatchRename(editor: Editor) {
-  if (editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return false
+  if (editor.readOnly || editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return false
   const options = lastBatchRenameFormat(editor)
   const { doc: document, page: pageId, selection } = editor.state
   if (!options || !selection.length) return false
+  if (interfacePreference.getSnapshot().uiMode === 'sketch' && !allowSketchLayerRename(editor, selection)) return false
   try {
     const plan = planBatchRename(document, pageId, selection, options)
     if (!plan.entries.some(entry => entry.from !== entry.to)) return false

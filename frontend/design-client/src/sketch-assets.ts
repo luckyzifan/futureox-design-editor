@@ -8,6 +8,7 @@ import type { DesignDocument } from './model'
 import type { SketchComponentCategory } from './SketchComponentsView'
 import { variantOwner } from './sketch-variants'
 import { utf8ByteLength } from './shared/encoding'
+import { hasControlCharacters } from './shared/text'
 import { syncSketchSwatchTables } from './sketch-swatch'
 
 export type Asset = { id: string; name: string; detail?: string; keywords?: string; color?: string }
@@ -69,13 +70,14 @@ export function renameAssets(
   items: Asset[],
   name: (a: Asset) => string,
 ) {
-  if (!items.length || editor.authoredDocument !== snapshot || editor.interactionActive || editor.state.busy)
+  if (!items.length || editor.readOnly || editor.authoredDocument !== snapshot || editor.interactionActive || editor.state.busy)
     return false
   const rows = items.map(a => ({ ...a, next: name(a).trim() }))
   if (
     rows.some(
       a =>
         !a.next ||
+        hasControlCharacters(a.next) ||
         a.next.split('/').some(part => !part.trim()) ||
         utf8ByteLength(a.next) > 512 ||
         editableAsset(snapshot, category, a.id)?.name !== a.name,

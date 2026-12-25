@@ -281,17 +281,19 @@ export function createInterfacePreference(
     const leftWidths = layersWidthsFrom(value)
     const inspectorWidths = readInspectorWidths(value)
     const panelVisibility = readVisibility(value, uiMode)
+    const replaceComponentsWithCommandBar =
+      value.commandBarReplacesComponents === true || value.sketchUseCommandBarReplace === true
     return Object.freeze({ ...DEFAULT_INTERFACE_PREFERENCES,
       panelVisibility, ...panelVisibility[uiMode],
       sketchAppearance: appearanceValue(value.sketchAppearance),
       sketchCanvas: appearanceValue(value.sketchCanvas),
       interfaceScale: clampInterfaceScale(value.interfaceScale),
       documentWindows: value.documentWindows === 'separate' ? 'separate' : 'tabs',
-      commandBarReplacesComponents: value.commandBarReplacesComponents === true,
+      commandBarReplacesComponents: replaceComponentsWithCommandBar,
       sketchCommandBarHideNested: value.sketchCommandBarHideNested === true,
       sketchAppIcon: value.sketchAppIcon === 'light' || value.sketchAppIcon === 'dark' ? value.sketchAppIcon : 'default',
       sketchPreserveInstanceSize: value.sketchPreserveInstanceSize !== false,
-      sketchUseCommandBarReplace: value.sketchUseCommandBarReplace === true,
+      sketchUseCommandBarReplace: replaceComponentsWithCommandBar,
       sketchFrameOrder: value.sketchFrameOrder === 'rtl' ? 'rtl' : 'ltr',
       sketchHideInsertWindow: value.sketchHideInsertWindow !== false,
       marqueeContainMode: value.marqueeContainMode === 'contain' ? 'contain' : 'intersect',
@@ -387,7 +389,13 @@ export function createInterfacePreference(
         rightOpen: patch.rightOpen ?? visibility[nextMode].rightOpen,
       } }
       if (patch.locale === 'en' || patch.locale === 'zh-CN') savedLocale = true
-      snapshot = sanitize({ ...current, ...patch, uiMode: nextMode, leftWidths, inspectorWidths, panelVisibility })
+      const replaceComponents = patch.commandBarReplacesComponents !== undefined
+        ? patch.commandBarReplacesComponents
+        : patch.sketchUseCommandBarReplace
+      const syncedReplace = replaceComponents !== undefined
+        ? { commandBarReplacesComponents: replaceComponents, sketchUseCommandBarReplace: replaceComponents }
+        : {}
+      snapshot = sanitize({ ...current, ...patch, ...syncedReplace, uiMode: nextMode, leftWidths, inspectorWidths, panelVisibility })
       setRuntimeErrorLocale(snapshot.locale)
       if (modeChanged) { setFigmaDevMode(false); setFigmaDrawMode(false) }
       try { const target = storage(); target?.setItem(INTERFACE_PREFERENCE_KEY, JSON.stringify(snapshot)); persisted = !!target } catch { persisted = false }

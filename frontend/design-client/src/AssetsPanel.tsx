@@ -1,8 +1,9 @@
-import { memo, useId, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { memo, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { ChevronDown, ChevronRight, Folder, LayoutGrid, LibraryBig, List, Search } from 'lucide-react'
 import { ActionContextMenu } from './ActionContextMenu'
 import { deferBlurForEditableContextMenu } from './EditableContextMenuHost'
 import type { Editor } from './engine'
+import { hasControlCharacters } from './shared/text'
 import { componentSources, family } from './components'
 import { dispatchEditorCommand } from './editor-commands'
 import { usePropertyText } from './property-interface-messages'
@@ -182,6 +183,15 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
   const [collapsedSets, setCollapsedSets] = useState<Record<string, boolean>>({})
   const [renamingId, setRenamingId] = useState<string | null>(null)
   const [renameDraft, setRenameDraft] = useState('')
+  const renameDraftRef = useRef('')
+  renameDraftRef.current = renameDraft
+  const renameComposingRef = useRef(false)
+  const renameMenuBlurCleanup = useRef<(() => void) | null>(null)
+  const cancelRenameMenuBlur = () => {
+    renameMenuBlurCleanup.current?.()
+    renameMenuBlurCleanup.current = null
+  }
+  useEffect(() => cancelRenameMenuBlur, [])
   const [menu, setMenu] = useState<{
     id: string; targetId: string; point: { x: number; y: number }; trigger: HTMLButtonElement
     document: string; page: string; session: number
@@ -375,14 +385,19 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
     const currentDoc = editor.state.doc
     const target = currentDoc.nodes[currentMenu.targetId]
     setMenu(null)
-    if (!target || isEffectivelyLocked(currentDoc, target.id, editor.parentMap(currentDoc)) || editor.state.busy || editor.interactionActive) return
+    if (!target || isEffectivelyLocked(currentDoc, target.id, editor.parentMap(currentDoc)) || editor.readOnly || editor.state.busy || editor.interactionActive) return
+    cancelRenameMenuBlur()
+    renameComposingRef.current = false
     setRenamingId(target.id)
     setRenameDraft(target.name)
+    renameDraftRef.current = target.name
   }
-  const commitRenameAsset = (id: string, value = renameDraft) => {
-    const trimmed = value.trim()
+  const commitRenameAsset = (id: string, value?: string) => {
+    cancelRenameMenuBlur()
+    renameComposingRef.current = false
+    const trimmed = (value ?? renameDraftRef.current).trim()
     setRenamingId(null)
-    if (!trimmed || trimmed.length > 200 || editor.state.busy || editor.interactionActive) return
+    if (!trimmed || trimmed.length > 200 || hasControlCharacters(trimmed) || editor.readOnly || editor.state.busy || editor.interactionActive) return
     const currentDoc = editor.state.doc
     const current = currentDoc.nodes[id]
     if (!current || isEffectivelyLocked(currentDoc, current.id, editor.parentMap(currentDoc)) || current.name === trimmed) return
@@ -430,20 +445,36 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
         aria-label={locale === 'en' ? 'Rename component' : '重命名组件'}
         value={renameDraft}
         maxLength={200}
-        onFocus={event => event.currentTarget.select()}
-        onChange={event => setRenameDraft(event.currentTarget.value)}
+        onFocus={event => { cancelRenameMenuBlur(); event.currentTarget.select() }}
+        onCompositionStart={() => { renameComposingRef.current = true }}
+        onCompositionEnd={event => {
+          renameComposingRef.current = false
+          renameDraftRef.current = event.currentTarget.value
+          setRenameDraft(event.currentTarget.value)
+        }}
+        onChange={event => {
+          renameDraftRef.current = event.currentTarget.value
+          setRenameDraft(event.currentTarget.value)
+        }}
         onBlur={event => {
           const input = event.currentTarget
-          if (deferBlurForEditableContextMenu(event, () => commitRenameAsset(id, input.value))) return
+          const deferred = deferBlurForEditableContextMenu(event, () => commitRenameAsset(id, input.value))
+          if (deferred) {
+            cancelRenameMenuBlur()
+            renameMenuBlurCleanup.current = deferred
+            return
+          }
           commitRenameAsset(id, input.value)
         }}
         onKeyDown={event => {
           event.stopPropagation()
+          if (renameComposingRef.current || event.nativeEvent.isComposing || event.keyCode === 229) return
           if (event.key === 'Enter') {
             event.preventDefault()
             commitRenameAsset(id)
           } else if (event.key === 'Escape') {
             event.preventDefault()
+            cancelRenameMenuBlur()
             setRenamingId(null)
           }
         }}

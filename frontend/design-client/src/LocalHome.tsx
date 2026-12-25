@@ -829,7 +829,7 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
     const pinnedDocument=pinnedDocumentSet.has(entry.id)
     const menuOpen=menu?.id===entry.id
     const previewUrl = previewUrlFor(entry)
-    const card = <><span className="local-home-placeholder" aria-hidden="true">{previewUrl?<img className="local-home-thumb" alt="" src={previewUrl}/>:<FileMark kind={entryFormat} size={40}/>}<span className="local-home-format-badge">.{entryFormat}</span>{pinnedDocument&&<span className="local-home-star-badge" data-testid="home-entry-pinned" title={text.homePinDocument}><Pin size={12} fill="currentColor" aria-hidden="true"/></span>}{starred&&<span className="local-home-star-badge" data-testid="home-entry-starred" title={text.homeStarred}><Star size={12} fill="currentColor" aria-hidden="true"/></span>}</span>
+    const card = <><span className="local-home-placeholder" aria-hidden="true">{previewUrl?<img className="local-home-thumb" alt="" src={previewUrl}/>:<FileMark kind={entryFormat} size={40}/>}<span className="local-home-format-badge">.{entryFormat}</span>{(pinnedDocument||starred)&&<span className="local-home-corner-badges" data-testid="home-entry-badges">{pinnedDocument&&<span className="local-home-star-badge local-home-pin-badge" data-testid="home-entry-pinned" title={text.homePinDocument}><Pin size={12} fill="currentColor" aria-hidden="true"/></span>}{starred&&<span className="local-home-star-badge" data-testid="home-entry-starred" title={text.homeStarred}><Star size={12} fill="currentColor" aria-hidden="true"/></span>}</span>}</span>
      <span className="local-home-file-meta">
       {editing
        ?<input className="local-home-rename" aria-label={text.renameDesignField} defaultValue={editing.name} autoFocus

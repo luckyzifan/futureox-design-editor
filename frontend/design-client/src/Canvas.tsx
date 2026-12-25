@@ -52,7 +52,7 @@ import { canvasText } from './canvas-interface-messages'
 import { sketchSectionCoversViewport } from './sketch-sections'
 import { sketchRevealTopMargin, sketchStatusOffset } from './sketch-layout-metrics'
 import { sketchComponentAction } from './sketch-variants'
-import { COMPONENT_SET_PURPLE, MASK_OUTLINE_GREEN, frameTitleRenameLabel, frameTitleShown, isDarkCanvasBackground, visibleTitleEntries } from './page-frame-chrome'
+import { COMPONENT_SET_PURPLE, MASK_OUTLINE_GREEN, canRenameFrameTitle, commitCanvasFrameTitleRename, frameTitleRenameLabel, frameTitleShown, isDarkCanvasBackground, visibleTitleEntries } from './page-frame-chrome'
 import { interfacePreference, useInterfacePreferences } from './interface-preference'
 import { editableInstancePath } from './sketch-instance-path'
 import { figmaDevMode, useFigmaDevMode } from './figma-dev-mode'
@@ -840,22 +840,17 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const frameTitleInputRef = useRef<HTMLInputElement | null>(null)
   const ownsFrameTitleEdit = (edit: FrameTitleEditState | null): edit is FrameTitleEditState =>
     !!edit && edit.session === editor.sessionGeneration && edit.page === state.page &&
-    !!state.doc.nodes[edit.id] && !state.doc.nodes[edit.id].locked
+    canRenameFrameTitle(editor, edit.id, devInspect)
   const commitFrameTitleEdit = useCallback((restoreFocus = false) => {
     const current = frameTitleEditRef.current
     if (!current) return true
     frameTitleEditRef.current = null
     setFrameTitleEdit(null)
-    if (current.session === editor.sessionGeneration && current.page === editor.state.page) {
-      const live = editor.state.doc.nodes[current.id]
-      const next = current.draft.trim()
-      if (live && !live.locked && next && next !== live.name) {
-        editor.update([current.id], { name: next }, '重命名图层')
-      }
-    }
+    if (current.session === editor.sessionGeneration && current.page === editor.state.page)
+      commitCanvasFrameTitleRename(editor, current.id, current.draft, devInspect)
     if (restoreFocus) host.current?.focus({ preventScroll: true })
     return true
-  }, [editor])
+  }, [editor, devInspect])
   const cancelFrameTitleEdit = useCallback((restoreFocus = true) => {
     if (!frameTitleEditRef.current) return
     frameTitleEditRef.current = null
@@ -6201,7 +6196,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           const titleTarget = frameTitleHit(editor.state.doc, editor.state.page, directTitleId ?? tapTitleId)
           if (titleTarget && commitPendingEdits(editor)) {
             const targetNode = editor.state.doc.nodes[titleTarget]
-            if (targetNode && !targetNode.locked) {
+            if (targetNode && canRenameFrameTitle(editor, titleTarget, devInspect)) {
               e.preventDefault()
               editor.select([titleTarget])
               const nextEdit: FrameTitleEditState = {

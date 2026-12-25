@@ -9,7 +9,7 @@ import { closeLayerFind } from './layer-find-session'
 import { cancelToolActivation } from './tool-activation'
 import { closeBatchRename } from './batch-rename-session'
 import { sketchToolbarSupportsTool, vectorEditFallbackTool } from './interface-layout'
-import { figmaToolbarTools } from './app-tool-catalog'
+import { figmaToolbarTools, freehandToolIds } from './app-tool-catalog'
 import { isVectorEditableNode, setVectorBranchArmed } from './vector-editing-depth'
 
 /** Editor and session state owned by one interface layout is cleared atomically
@@ -58,11 +58,12 @@ export function reconcileUiModeTool(editor: Editor, uiMode: UiMode) {
   if (editable && tool === 'vector') return
   const fallback = uiMode === 'figma' && tool === 'cut' ? 'vector' : vectorEditFallbackTool(tool, uiMode)
   if (fallback && editable) {
-    editor.set({ tool: fallback, frameCrop: null })
+    editor.set({ tool: fallback, frameCrop: null, editingHandle: null })
     return
   }
   const requiresEditableTarget = (tool === 'vector' || tool === 'cut') && !editable
-  const available = !requiresEditableTarget && (
+  const modeScoped = tool === 'comments' || tool === 'annotate' || (uiMode === 'figma' && freehandToolIds.has(tool))
+  const available = !requiresEditableTarget && !modeScoped && (
     (tool === 'shape-builder' && uiMode === 'figma') ||
     (uiMode === 'sketch' ? sketchToolbarSupportsTool(tool) : figmaToolbarTools.has(tool))
   )

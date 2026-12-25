@@ -11,8 +11,10 @@ export function SketchGeneralSettings({ locale }: { locale: 'zh-CN' | 'en' }) {
   const [mcpEnabled, setMcpEnabled] = useState(false)
   const [mcpAvailable, setMcpAvailable] = useState(!!automation)
   const [mcpBusy, setMcpBusy] = useState(false)
-  const [status, setStatus] = useState('')
-  const [error, setError] = useState('')
+  const [mcpStatus, setMcpStatus] = useState('')
+  const [mcpError, setMcpError] = useState('')
+  const [dialogStatus, setDialogStatus] = useState('')
+  const [dialogError, setDialogError] = useState('')
 
   useEffect(() => {
     if (!automation) { setMcpAvailable(false); return }
@@ -24,26 +26,29 @@ export function SketchGeneralSettings({ locale }: { locale: 'zh-CN' | 'en' }) {
   }, [automation])
 
   const toggleMcp = async (enabled: boolean) => {
-    if (!automation || mcpBusy) { if (!automation) setError(en ? 'Local MCP Server is available in the desktop app.' : '本机 MCP 服务器仅在桌面端可用。'); return }
-    setMcpBusy(true); setError(''); setStatus(en ? 'Updating Local MCP Server…' : '正在更新本机 MCP 服务器…')
+    if (!automation || mcpBusy) { if (!automation) setMcpError(en ? 'Local MCP Server is available in the desktop app.' : '本机 MCP 服务器仅在桌面端可用。'); return }
+    setMcpBusy(true); setMcpError(''); setMcpStatus(en ? 'Updating Local MCP Server…' : '正在更新本机 MCP 服务器…')
     try {
       const result = enabled ? await automation.enable({ scope: 'write' }) : await automation.disable()
       setMcpEnabled(result.enabled === true)
-      setStatus(result.enabled
+      setMcpStatus(result.enabled
         ? (en ? 'Local MCP Server enabled.' : '本机 MCP 服务器已启用。')
         : (en ? 'Local MCP Server disabled.' : '本机 MCP 服务器已停用。'))
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause))
-      setStatus('')
+      setMcpError(cause instanceof Error ? cause.message : String(cause))
+      setMcpStatus('')
     } finally { setMcpBusy(false) }
   }
 
   const resetDialogs = () => {
     const saved = resetWarningDialogs()
-    setError('')
-    setStatus(saved
-      ? (en ? 'Warning dialogs reset. They will appear again next time.' : '已重置警告对话框，下次将重新显示。')
-      : (en ? 'Could not reset warning dialogs.' : '无法重置警告对话框。'))
+    if (saved) {
+      setDialogError('')
+      setDialogStatus(en ? 'Warning dialogs reset. They will appear again next time.' : '已重置警告对话框，下次将重新显示。')
+    } else {
+      setDialogStatus('')
+      setDialogError(en ? 'Could not reset warning dialogs.' : '无法重置警告对话框。')
+    }
   }
 
   return <>
@@ -104,8 +109,8 @@ export function SketchGeneralSettings({ locale }: { locale: 'zh-CN' | 'en' }) {
       <p className="settings-help">{mcpAvailable
         ? (en ? 'Runs only on 127.0.0.1; enabling grants local read/write automation for this profile.' : '仅监听 127.0.0.1；启用后将为当前配置开放本机读/写自动化。')
         : (en ? 'Local MCP Server is available in the desktop app.' : '本机 MCP 服务器仅在桌面端可用。')}</p>
-      {status && <p role="status" className="settings-help">{status}</p>}
-      {error && <p role="alert" className="settings-help">{error}</p>}
+      {mcpStatus && <p role="status" className="settings-help">{mcpStatus}</p>}
+      {mcpError && <p role="alert" className="settings-help">{mcpError}</p>}
     </div>
     <div className="settings-card" data-testid="sketch-dialogs-settings-card">
       <h3>{en ? 'Dialogs' : '对话框'}</h3>
@@ -117,6 +122,8 @@ export function SketchGeneralSettings({ locale }: { locale: 'zh-CN' | 'en' }) {
       <p className="settings-help">{en
         ? 'Previously dismissed warnings will be shown again the next time they apply.'
         : '此前已关闭的警告会在下次触发时重新显示。'}</p>
+      {dialogStatus && <p role="status" className="settings-help">{dialogStatus}</p>}
+      {dialogError && <p role="alert" className="settings-help">{dialogError}</p>}
     </div>
   </>
 }

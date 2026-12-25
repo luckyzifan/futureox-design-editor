@@ -9,7 +9,7 @@ import type { Tool } from './engine'
 export const sketchInsertTools = ['frame', 'graphic', 'section', 'slice', 'hotspot', 'rectangle', 'ellipse', 'line',
   'arrow', 'polygon', 'star', 'pen', 'pencil', 'text'] as const
 export const sketchToolMenu = ['select', 'marquee', 'hand', 'scale', 'zoom', 'pencil', 'brush', 'eraser', 'comments', 'eyedropper', 'cut', 'offset-path', 'text-path'] as const
-const sketchToolbarTools = new Set<Tool>([...sketchInsertTools, ...sketchToolMenu, 'vector'])
+const sketchToolbarTools = new Set<Tool>([...sketchInsertTools, ...sketchToolMenu])
 export function sketchToolbarSupportsTool(tool: Tool) { return sketchToolbarTools.has(tool) }
 
 /** Sketch has no bend or paint-bucket sub-tool of its own. A live vector edit

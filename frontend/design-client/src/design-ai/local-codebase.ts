@@ -398,12 +398,13 @@ export function applyVisualTokenEdits(
     normalized.push({ tokenName: edit.tokenName, value: edit.value.trim() })
   }
   let applied = 0
+  let tooLarge = false
   const changedFiles: string[] = []
   const next = files.map(file => {
     let content = file.content
     for (const edit of normalized) {
       const escaped = edit.tokenName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-      const pattern = new RegExp(`(${escaped}\\s*:\\s*)([^;{}\\r\\n]+)(;)`, 'g')
+      const pattern = new RegExp(`(?<![A-Za-z0-9_-])(${escaped}\\s*:\\s*)([^;{}\\r\\n]+)(;)`, 'g')
       let changed = false
       content = content.replace(pattern, (_match, prefix: string, _old: string, suffix: string) => {
         changed = true
@@ -412,13 +413,16 @@ export function applyVisualTokenEdits(
       })
       if (changed && !changedFiles.includes(file.path)) changedFiles.push(file.path)
     }
-    if (byteLength(content) > LOCAL_CODEBASE_LIMITS.maxFileBytes) return file
+    if (content !== file.content && byteLength(content) > LOCAL_CODEBASE_LIMITS.maxFileBytes) {
+      tooLarge = true
+      return file
+    }
     return content === file.content ? file : { ...file, content }
   })
   if (applied === 0) {
     return { ok: false, code: 'token_not_found', message: 'No matching local CSS custom property was found for that token.' }
   }
-  if (next.some((file, index) => byteLength(file.content) > LOCAL_CODEBASE_LIMITS.maxFileBytes && file.content !== files[index].content)) {
+  if (tooLarge) {
     return { ok: false, code: 'content_too_large', message: 'The edited source file exceeds the local code size bound.' }
   }
   return { ok: true, files: next, changedFiles, applied }

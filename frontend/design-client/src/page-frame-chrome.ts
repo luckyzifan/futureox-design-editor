@@ -1,7 +1,11 @@
 import type { SceneEntry } from './geometry'
+import type { Editor } from './engine'
 import type { DesignNode } from './model'
-import type { UiMode } from './interface-preference'
+import { interfacePreference, type UiMode } from './interface-preference'
 import { COMPONENT_PURPLE, SELECTION_BLUE, SKETCH_SELECTION } from './selection-blue'
+import { hasControlCharacters } from './shared/text'
+import { sketchLayerRenameBlocked } from './sketch-variants'
+import { isInstanceSublayer, syncVariantPropertiesFromName } from './variant-names'
 
 export const FRAME_TITLE_SIZE = 11
 /** Figma desktop component-set chrome. The container stays this purple when selected. */
@@ -155,6 +159,27 @@ export function frameTitleRenameLabel(node: DesignNode | undefined, locale: 'zh-
     component: { 'zh-CN': '重命名组件', en: 'Rename component' },
   } as const
   return labels[kind][locale]
+}
+
+export function canRenameFrameTitle(editor: Editor, id: string, devInspect: boolean): boolean {
+  if (devInspect || editor.readOnly) return false
+  const node = editor.state.doc.nodes[id]
+  if (!node || node.locked) return false
+  const parents = editor.parentMap()
+  if (isInstanceSublayer(editor.state.doc, id, parents)) return false
+  if (interfacePreference.getSnapshot().uiMode === 'sketch' && sketchLayerRenameBlocked(editor.state.doc, id, parents)) return false
+  return true
+}
+
+export function commitCanvasFrameTitleRename(editor: Editor, id: string, draft: string, devInspect: boolean): void {
+  if (!canRenameFrameTitle(editor, id, devInspect)) return
+  const live = editor.state.doc.nodes[id]
+  const next = draft.trim()
+  if (!live || !next || hasControlCharacters(next) || next === live.name) return
+  editor.update([id], (target, doc) => {
+    target.name = next
+    syncVariantPropertiesFromName(doc, id)
+  }, '重命名图层')
 }
 
 export function frameChromeLabel(node: DesignNode, selected: boolean, uiMode?: UiMode): FrameChrome {

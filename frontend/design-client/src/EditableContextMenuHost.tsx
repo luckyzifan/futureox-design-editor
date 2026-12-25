@@ -60,9 +60,41 @@ export function isEditableContextMenuBlur(event: {
 export function deferBlurForEditableContextMenu(
   event: { target: EventTarget | null; relatedTarget: EventTarget | null; currentTarget: EventTarget | null },
   onAbandon: () => void,
+): (() => void) | null
+export function deferBlurForEditableContextMenu(input: HTMLElement | null, onCommit: () => void): () => void
+export function deferBlurForEditableContextMenu(
+  eventOrInput: { target: EventTarget | null; relatedTarget: EventTarget | null; currentTarget: EventTarget | null } | HTMLElement | null,
+  onAbandon: () => void,
 ): (() => void) | null {
-  if (!isEditableContextMenuBlur(event)) return null
-  const container = event.currentTarget as Element | null
+  if (eventOrInput === null || eventOrInput instanceof HTMLElement) {
+    const input = eventOrInput
+    const doc = input?.ownerDocument ?? (typeof document === 'undefined' ? null : document)
+    if (!doc) return () => {}
+    let settled = false
+    const cleanup = () => {
+      if (settled) return
+      settled = true
+      doc.removeEventListener('pointerdown', onPointerDown, true)
+      doc.removeEventListener('focusin', onFocusIn, true)
+    }
+    const finish = (target: EventTarget | null) => {
+      cleanup()
+      if (target !== input) onAbandon()
+    }
+    const onPointerDown = (event: PointerEvent) => {
+      if ((event.target as Element | null)?.closest?.('.editable-context-menu')) return
+      finish(event.target)
+    }
+    const onFocusIn = (event: FocusEvent) => {
+      if ((event.target as Element | null)?.closest?.('.editable-context-menu')) return
+      finish(event.target)
+    }
+    doc.addEventListener('pointerdown', onPointerDown, true)
+    doc.addEventListener('focusin', onFocusIn, true)
+    return cleanup
+  }
+  if (!isEditableContextMenuBlur(eventOrInput)) return null
+  const container = eventOrInput.currentTarget as Element | null
   const doc = container?.ownerDocument ?? (typeof document === 'undefined' ? null : document)
   if (!doc) return () => {}
   let settled = false
