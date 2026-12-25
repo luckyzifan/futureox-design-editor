@@ -140,7 +140,8 @@ test('Sketch duplicate preferences preserve the default behavior and opt into na
   expect(defaultCopy?.status).toBe('committed')
   const defaultId = editor.state.selection[0]
   expect(editor.state.doc.nodes[defaultId].transform.slice(4)).toEqual(original.transform.slice(4))
-  expect(editor.state.doc.nodes[defaultId].name).toBe(`${original.name} Copy`)
+  // #5383 numeric sibling names apply whenever renameDuplicates is enabled.
+  expect(editor.state.doc.nodes[defaultId].name).toBe(`${original.name} 2`)
 
   sketchLayerPreference.set({ duplicateOffset: true, renameDuplicates: false })
   editor.select([child.id])
