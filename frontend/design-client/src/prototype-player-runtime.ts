@@ -59,9 +59,9 @@ export function pruneDeletedOverlays(previousState: PrototypeState, doc: DesignD
     if (!doc.nodes[id]) return
     overlays.push(id)
     const position = previousState.overlayPositions?.[index]
-    if (position) overlayPositions.push(position)
+    overlayPositions.push(position)
   })
-  return { ...previousState, overlays, overlayPositions: overlayPositions.length ? overlayPositions : undefined }
+  return { ...previousState, overlays, overlayPositions: overlays.length ? overlayPositions : undefined }
 }
 
 export function hoverOverlayLeaveSource(
