@@ -35,7 +35,7 @@ import { COMPONENT_PURPLE, HOVER_BLUE, HOVER_STROKE_PX, KEYBOARD_CURSOR_SIZE_PX,
 import { COMPONENT_SET_PURPLE, MASK_OUTLINE_GREEN } from './page-frame-chrome'
 import { componentChromeSelection } from './component-chrome'
 import { componentDragSnapshot, endComponentDrag, moveComponentDrag, subscribeComponentDrag } from './component-drag'
-import { SpatialCanvasControls, spatialPoseAfterDrag, type SpatialHandle } from './spatial-canvas-controls'
+import { SpatialCanvasControls, spatialPoseAfterDrag, beginSpatialZRotation, type SpatialHandle } from './spatial-canvas-controls'
 import { perspectiveDragSpatial, perspectiveGestureState, spatialSelectionState } from './spatial-canvas-interaction'
 import { publishLiveGeometry as publishGeometry, publishLiveRotation } from './canvas-transform-gestures'
 import { kernelSpatialDocument } from './kernel/picking'
@@ -4190,7 +4190,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     start(event, 'parameter', undefined, spatialId)
     const gesture = drag.current
     if (gesture?.kind !== 'parameter' || gesture.node?.id !== spatialId) return
-    gesture.spatial = { handle, plane: spatialPlane, pivot: spatialPivot }
+    gesture.spatial = { handle, plane: spatialPlane, pivot: spatialPivot,
+      zRotation: handle === 'rotateZ' ? beginSpatialZRotation(spatialPivot, gesture.start, gesture.view.zoom) : undefined }
     editor.begin(handle === 'origin' ? '移动 3D 原点' : '旋转 3D 图层')
   }
   function startPerspectiveGesture(event: React.PointerEvent<SVGGElement>) {
@@ -4732,9 +4733,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         return
       }
       if (d.spatial && d.node.spatial?.pose) {
-        if (p.x === d.start.x && p.y === d.start.y) { editor.preview({}); return }
-        const { handle, plane, pivot } = d.spatial
-        const pose = spatialPoseAfterDrag(d.node.spatial.pose, handle, plane, pivot, d.start, p, d.view.zoom, e.shiftKey)
+        const { handle, plane, pivot, zRotation } = d.spatial
+        if (handle !== 'rotateZ' && p.x === d.start.x && p.y === d.start.y) { editor.preview({}); return }
+        const pose = spatialPoseAfterDrag(d.node.spatial.pose, handle, plane, pivot, d.start, p, d.view.zoom, e.shiftKey, zRotation)
         if (pose) editor.preview({ [d.node.id]: { spatial: { ...d.node.spatial, pose } } })
         return
       }
