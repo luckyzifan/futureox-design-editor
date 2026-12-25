@@ -8,6 +8,7 @@ import { booleanOperationLabel as localizedBooleanOperationLabel } from '../prop
 import { indexSelection, assertUnlocked, assertStructuralParent, lowestCommonParent, prepareSelectionWrap, configureSelectionWrapper,
   applySelectionWrap, SelectionCommandError, type SelectionGeometryState, type SelectionWrap } from './selection-command'
 import { bakePaintsForTarget, bakeStrokesForTarget } from './paint-bake'
+import { readSketchNodeBinding } from '../sketch-node-bindings'
 
 export type LiveBooleanOperation = 'union' | 'subtract' | 'intersect' | 'exclude'
 /** Internal admission policy, never an editor preference or authority grant.
@@ -137,9 +138,14 @@ export function prepareBooleanCreate(doc: DesignDocument, ids: readonly string[]
   const strokeOnlyOperands = wrap.ids.every(id => !visibleFill(doc.nodes[id]))
   const inheritedStroke = source.strokes.find(s => s.visible && s.width > 0) ?? source.strokes.find(s => s.visible)
     ?? wrap.ids.map(id => doc.nodes[id]?.strokes.find(s => s.visible && s.width > 0) ?? doc.nodes[id]?.strokes.find(s => s.visible)).find(Boolean)
-  if (strokeOnlyOperands && inheritedStroke) {
+  const hasOpenStrokeOperand = wrap.ids.some(id => {
+    const operand = doc.nodes[id]
+    return operand.kind === 'line' || readSketchNodeBinding(doc, operand, 'sketchOpenPath') === 'true'
+  })
+  if (strokeOnlyOperands && inheritedStroke && !hasOpenStrokeOperand) {
     // Sketch/Combined Shape: combining border-only shapes promotes the border
     // paint to the result's fill instead of leaving the combined shape hollow.
+    // Open Sketch contours/lines must keep centerline strokes for the solver.
     const promoted = cloneValue(inheritedStroke.paint)
     wrapper.fills = bakePaintsForTarget(doc, wrap.parent, parents, source, [promoted], wrapper)
     wrapper.strokes = []
