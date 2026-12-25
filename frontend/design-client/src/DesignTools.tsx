@@ -4,7 +4,7 @@ import { AppSelect } from './AppSelect'
 import { MenuSelect } from './MenuSelect'
 import { interactionsHeading, saveStyleButton, useProfessionalDialogText } from './professional-dialog-messages'
 import { hasLogic } from './prototype-logic'
-import { normalizePrototypeKey, type PrototypeTrigger } from './prototype-triggers'
+import { normalizePrototypeKey, prototypeRecordedKey, type PrototypeTrigger } from './prototype-triggers'
 import { validatePrototype } from './automation/interactions'
 import { modalKeyDown, useModalOwnership } from './modal-keyboard'
 import { useInterfacePreferences } from './interface-preference'
@@ -718,13 +718,16 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                         <>
                           <input
                             aria-label={tr('按键')}
+                            data-prototype-key-recorder
                             readOnly
                             value={e.key?.startsWith('Gamepad:') ? '' : (e.key || 'Enter')}
                             onKeyDown={(ev) => {
-                              ev.preventDefault()
-                              ev.stopPropagation()
-                              const key = normalizePrototypeKey(ev.key)
-                              if (key && !key.startsWith('Gamepad:')) interaction(i, (event) => { event.key = key })
+                              if (ev.nativeEvent.isComposing) return
+                              if (ev.key === 'Escape' && !ev.metaKey && !ev.ctrlKey && !ev.altKey) { ev.preventDefault(); ev.stopPropagation(); ev.currentTarget.blur(); return }
+                              const key = prototypeRecordedKey(ev.nativeEvent)
+                              if (!key) return
+                              ev.preventDefault(); ev.stopPropagation()
+                              interaction(i, (event) => { event.key = key })
                             }}
                           />
                           <input

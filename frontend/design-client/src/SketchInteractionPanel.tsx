@@ -13,7 +13,7 @@ import './sketch-prototyping.css'
 import type { Editor } from './engine'
 import type { DesignDocument, DesignNode } from './model'
 import { assignFixedToViewport, type Interaction, type PrototypeAction, type PrototypeEasing, type PrototypeOverflow, type PrototypeTransitionStyle } from './prototype'
-import { normalizePrototypeKey } from './prototype-triggers'
+import { prototypeRecordedKey } from './prototype-triggers'
 import { isSketchHotspot } from './sketch-hotspot'
 import { usePropertyText } from './property-interface-messages'
 import { DraftInput } from './DraftInput'
@@ -444,11 +444,13 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
         <option key={item.value} value={item.value}>{english ? item.en : item.zh}</option>)}
       {destination && <option value="toggle-on-tap">{english ? 'Toggle on Tap' : '点按切换'}</option>}
     </SketchSelect></label>
-    {trigger === 'key' && <label>{english ? 'Key' : '按键'}<input aria-label={english ? 'Key' : '按键'} disabled={layerLocked} readOnly value={keyValue}
+    {trigger === 'key' && <label>{english ? 'Key' : '按键'}<input aria-label={english ? 'Key' : '按键'} disabled={layerLocked} data-prototype-key-recorder readOnly value={keyValue}
       onKeyDown={change => {
-        change.preventDefault()
-        const key = normalizePrototypeKey(change.key)
-        if (!key || key.startsWith('Gamepad:')) return
+        if (change.nativeEvent.isComposing) return
+        if (change.key === 'Escape' && !change.metaKey && !change.ctrlKey && !change.altKey) { change.preventDefault(); change.stopPropagation(); change.currentTarget.blur(); return }
+        const key = prototypeRecordedKey(change.nativeEvent)
+        if (!key) return
+        change.preventDefault(); change.stopPropagation()
         update('修改交互触发', (_draft, current) => { if (current) current.key = key })
       }} /></label>}
     {(trigger === 'while-hovering' || trigger === 'while-pressing') && <label>{english ? 'When it ends' : '结束时'}<SketchSelect

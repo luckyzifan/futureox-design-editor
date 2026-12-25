@@ -33,6 +33,14 @@ export function normalizePrototypeKey(value: unknown): string | undefined {
   if (!Number.isInteger(button) || button > 16 || String(button) !== pad[1]) return
   return `Gamepad:${button}`
 }
+/** The recorder owns only ordinary supported prototype keys. Navigation and
+ * document shortcuts must not overwrite the stored trigger key. */
+export function prototypeRecordedKey(event: Pick<KeyboardEvent,'key'|'metaKey'|'ctrlKey'|'altKey'|'isComposing'>): string | undefined {
+  if (event.metaKey || event.ctrlKey || event.altKey || event.isComposing || event.key === 'Tab' || event.key === 'Escape') return
+  const key = normalizePrototypeKey(event.key)
+  return key && !key.startsWith('Gamepad:') ? key : undefined
+}
+
 export function interactionMatches(
   event: { trigger: string; key?: string },
   trigger: string,
