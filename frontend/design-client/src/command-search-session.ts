@@ -5,6 +5,7 @@ const listeners = new Set<Listener>()
 let generation = 0
 let returnFocus: HTMLElement | null = null
 let scope: CommandSearchScope = 'commands'
+let initialQuery = ''
 
 function emit() {
   for (const listener of [...listeners]) listener()
@@ -26,15 +27,19 @@ export function commandSearchReturnTarget() {
 export function commandSearchScope() {
   return scope
 }
+export function commandSearchInitialQuery() {
+  return initialQuery
+}
 
 export function focusableHtmlElement(value: EventTarget | null | undefined): HTMLElement | null {
   if (typeof HTMLElement === 'undefined' || !(value instanceof HTMLElement) || value === document.body) return null
   return value
 }
-export function requestCommandSearch(focus?: EventTarget | null, nextScope: CommandSearchScope = 'commands') {
+export function requestCommandSearch(focus?: EventTarget | null, nextScope: CommandSearchScope = 'commands', query = '') {
   const element = focusableHtmlElement(focus) ?? (typeof document === 'undefined' ? null : focusableHtmlElement(document.activeElement))
   returnFocus = element
   scope = nextScope
+  initialQuery = query
   generation += 1
   emit()
 }
@@ -42,5 +47,6 @@ export function requestCommandSearch(focus?: EventTarget | null, nextScope: Comm
 export function closeCommandSearch() {
   if (!generation) return
   generation = 0
+  initialQuery = ''
   emit()
 }

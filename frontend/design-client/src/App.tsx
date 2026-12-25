@@ -3597,7 +3597,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           onEditText={id => editText.current?.(id)}
           onSection={section => switchSketchWorkspace(section === 'assets')} onImages={files => void importImageFiles(files)}
           onPresets={() => { if (commitPendingEdits(editor)) setShowFramePresets('create') }}
-          onInsertTextStyle={() => openSketchInsertion('text')}
+          onInsertTextStyle={() => openSketchInsertion('text')} onInsertLayerStyle={() => openSketchInsertion('layer')}
           onInsertSymbol={() => openSketchInsertion('symbol')}
           onInsertFrameTemplate={() => openSketchInsertion('frame-template')}
           onInsertGraphicTemplate={() => openSketchInsertion('graphic-template')}
