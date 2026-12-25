@@ -1,11 +1,12 @@
 import { deflateSync, inflateSync, strFromU8, strToU8 } from 'fflate'
-import type { DocumentText } from './resident-document-encoder'
+import { createDeflateDocumentText, type DocumentText } from './resident-document-encoder'
 
 export type WorkspacePageText = {
   bytes: number
   read(): DocumentText | Promise<DocumentText>
   /** Optional raw UTF-16 JSON or already-deflated bytes for synchronous zswap page-out. */
-  swapSource?: { kind: 'json'; json: string } | { kind: 'deflate'; bytes: Uint8Array }
+  swapSource?: { kind: 'json'; json: string } | { kind: 'deflate'; bytes: Uint8Array } |
+    { kind: 'raw-deflate'; bytes: Uint8Array; uncompressedBytes: number }
 }
 
 export type WorkspacePageEntry<P = unknown> = {
@@ -122,10 +123,11 @@ function decodeSwapText(compressed: Uint8Array): DocumentText | Promise<Document
 function makeSwapText(slot: SwapSlot): WorkspacePageText {
   const compressed = slot.compressed
   if (slot.format === 'zlib-passthrough') {
-    const bytes = compressed
+    const bytes = compressed.buffer instanceof ArrayBuffer
+      ? new Uint8Array(compressed.buffer, compressed.byteOffset, compressed.byteLength) : compressed.slice()
     return {
       bytes: bytes.byteLength,
-      read: () => ({ json: '', documentDeflate: bytes }),
+      read: () => createDeflateDocumentText(bytes),
       swapSource: { kind: 'deflate', bytes },
     }
   }
@@ -139,7 +141,7 @@ function makeSwapText(slot: SwapSlot): WorkspacePageText {
   return {
     bytes: slot.uncompressedBytes,
     read: () => decodeSwapText(compressed),
-    swapSource: { kind: 'deflate', bytes: compressed },
+    swapSource: { kind: 'raw-deflate', bytes: compressed, uncompressedBytes: slot.uncompressedBytes },
   }
 }
 
@@ -385,10 +387,10 @@ export class WorkspacePager<P = unknown> {
     let compressed: Uint8Array
     let format: SwapSlot['format']
     let uncompressedBytes: number
-    if (source.kind === 'deflate') {
+    if (source.kind !== 'json') {
       compressed = source.bytes
-      format = 'zlib-passthrough'
-      uncompressedBytes = entry.snapshot.bytes
+      format = source.kind === 'raw-deflate' ? 'raw-deflate' : 'zlib-passthrough'
+      uncompressedBytes = source.kind === 'raw-deflate' ? source.uncompressedBytes : entry.snapshot.bytes
     } else {
       const json = source.json
       if (hasLoneSurrogateOrBom(json)) {

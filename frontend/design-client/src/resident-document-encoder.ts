@@ -127,7 +127,8 @@ async function inflateDeflateAsync(bytes: Uint8Array<ArrayBuffer>): Promise<{ js
   return { json, chunks }
 }
 
-function createDeflateDocumentText(documentDeflate: Uint8Array<ArrayBuffer>): DocumentText {
+export function createDeflateDocumentText(documentDeflate: Uint8Array<ArrayBuffer>): DocumentText {
+  if (!validZlibEnvelope(documentDeflate)) throw Error('Invalid document codec receipt')
   const state: LazyDeflateState = { documentDeflate }
   const ensureSync = () => {
     if (state.json === undefined) {
