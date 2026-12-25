@@ -21,10 +21,12 @@ type Rgb = [number, number, number]
 type ColorSpaceTag = 'srgb' | 'display-p3'
 type ParsedColor = { rgb: Rgb; alpha: number; space: ColorSpaceTag }
 type GradientStop = { offset: number; rgb: Rgb; alpha: number; space: ColorSpaceTag }
+type GradientSpreadMethod = 'pad' | 'repeat' | 'reflect'
 type ResolvedGradient =
   | {
       kind: 'linear'
       units: 'objectBoundingBox' | 'userSpaceOnUse'
+      spreadMethod: GradientSpreadMethod
       transform: SvgMatrix
       x1: number
       y1: number
@@ -35,6 +37,7 @@ type ResolvedGradient =
   | {
       kind: 'radial'
       units: 'objectBoundingBox' | 'userSpaceOnUse'
+      spreadMethod: GradientSpreadMethod
       transform: SvgMatrix
       cx: number
       cy: number
@@ -44,10 +47,24 @@ type ResolvedGradient =
       fr: number
       stops: GradientStop[]
     }
+type ResolvedPattern = {
+  units: 'objectBoundingBox' | 'userSpaceOnUse'
+  contentUnits: 'objectBoundingBox' | 'userSpaceOnUse'
+  transform: SvgMatrix
+  x: number
+  y: number
+  width: number
+  height: number
+  viewBox: number[]
+  preserveAspectRatio: string | null
+  overflowVisible: boolean
+  contentNode: XmlNode
+}
 type Paint =
   | { kind: 'none' }
   | { kind: 'solid'; rgb: Rgb; alpha: number; space: ColorSpaceTag }
   | { kind: 'gradient'; gradient: ResolvedGradient }
+  | { kind: 'pattern'; pattern: ResolvedPattern }
 type Bounds = { x: number; y: number; width: number; height: number }
 type InheritedStyle = {
   fill: string
@@ -65,6 +82,11 @@ type InheritedStyle = {
   strokeDashoffset: number
   opacity: number
   fontSize: number
+  fontFamily: string
+  fontWeight: number
+  fontStyle: 'normal' | 'italic' | 'oblique'
+  letterSpacing: number
+  textDecoration: string
   textAnchor: string
 }
 type TextSegment = {
@@ -385,13 +407,16 @@ function resolveGradient(
   if (!stops.length) return undefined
   const unitsRaw = chainAttr('gradientUnits')
   const units: 'objectBoundingBox' | 'userSpaceOnUse' = unitsRaw === 'userSpaceOnUse' ? 'userSpaceOnUse' : 'objectBoundingBox'
+  const spreadRaw = (chainAttr('spreadMethod') ?? 'pad').trim().toLowerCase()
+  const spreadMethod: GradientSpreadMethod =
+    spreadRaw === 'repeat' || spreadRaw === 'reflect' ? spreadRaw : 'pad'
   const transform = parseTransform(chainAttr('gradientTransform'))
   if (tag === 'lineargradient') {
     const x1 = parseGradientCoord(chainAttr('x1'), 0, units, viewBoxWidth)
     const y1 = parseGradientCoord(chainAttr('y1'), 0, units, viewBoxHeight)
     const x2 = parseGradientCoord(chainAttr('x2'), units === 'objectBoundingBox' ? 1 : viewBoxWidth, units, viewBoxWidth)
     const y2 = parseGradientCoord(chainAttr('y2'), 0, units, viewBoxHeight)
-    return { kind: 'linear', units, transform, x1, y1, x2, y2, stops }
+    return { kind: 'linear', units, spreadMethod, transform, x1, y1, x2, y2, stops }
   }
   const diag = Math.hypot(viewBoxWidth, viewBoxHeight) / Math.SQRT2
   const cx = parseGradientCoord(chainAttr('cx'), units === 'objectBoundingBox' ? 0.5 : viewBoxWidth / 2, units, viewBoxWidth)
@@ -400,7 +425,59 @@ function resolveGradient(
   const fx = parseGradientCoord(chainAttr('fx'), cx, units, viewBoxWidth)
   const fy = parseGradientCoord(chainAttr('fy'), cy, units, viewBoxHeight)
   const fr = Math.max(0, parseGradientCoord(chainAttr('fr'), 0, units, diag))
-  return { kind: 'radial', units, transform, cx, cy, r, fx, fy, fr, stops }
+  return { kind: 'radial', units, spreadMethod, transform, cx, cy, r, fx, fy, fr, stops }
+}
+
+function resolvePattern(
+  target: XmlNode,
+  ids: Map<string, XmlNode>,
+  viewBoxWidth: number,
+  viewBoxHeight: number,
+): ResolvedPattern | undefined {
+  if (tagOf(target) !== 'pattern') return undefined
+  const chain: XmlNode[] = []
+  const visited = new Set<XmlNode>()
+  let cursor: XmlNode | undefined = target
+  while (cursor && !visited.has(cursor) && chain.length < 16) {
+    visited.add(cursor)
+    chain.push(cursor)
+    const ref = hrefOf(cursor)
+    const refId = ref?.startsWith('#') ? ref.slice(1) : undefined
+    cursor = refId ? ids.get(refId) : undefined
+  }
+  const chainAttr = (name: string): string | undefined => {
+    for (const item of chain) {
+      const val = attr(item, name)
+      if (val !== null && val !== '') return val
+    }
+    return undefined
+  }
+  let contentNode: XmlNode | undefined
+  for (const item of chain) {
+    const children = item.childNodes ?? []
+    for (let i = 0; i < children.length; i++) {
+      if (children[i].nodeType !== 3 && tagOf(children[i])) {
+        contentNode = item
+        break
+      }
+    }
+    if (contentNode) break
+  }
+  if (!contentNode) return undefined
+  const units: 'objectBoundingBox' | 'userSpaceOnUse' =
+    chainAttr('patternUnits') === 'userSpaceOnUse' ? 'userSpaceOnUse' : 'objectBoundingBox'
+  const contentUnits: 'objectBoundingBox' | 'userSpaceOnUse' =
+    chainAttr('patternContentUnits') === 'objectBoundingBox' ? 'objectBoundingBox' : 'userSpaceOnUse'
+  const x = parseGradientCoord(chainAttr('x'), 0, units, viewBoxWidth)
+  const y = parseGradientCoord(chainAttr('y'), 0, units, viewBoxHeight)
+  const width = parseGradientCoord(chainAttr('width'), 0, units, viewBoxWidth)
+  const height = parseGradientCoord(chainAttr('height'), 0, units, viewBoxHeight)
+  if (!(width > 0) || !(height > 0)) return undefined
+  const transform = parseTransform(chainAttr('patternTransform'))
+  const viewBox = numbers(chainAttr('viewBox'))
+  const preserveAspectRatio = chainAttr('preserveAspectRatio') ?? null
+  const overflowVisible = (prop(target, 'overflow') ?? '').trim().toLowerCase() === 'visible'
+  return { units, contentUnits, transform, x, y, width, height, viewBox, preserveAspectRatio, overflowVisible, contentNode }
 }
 
 function resolvePaint(
@@ -419,6 +496,8 @@ function resolvePaint(
     if (target) {
       const gradient = resolveGradient(target, ids, currentColor, viewBoxWidth, viewBoxHeight)
       if (gradient) return { kind: 'gradient', gradient }
+      const pattern = resolvePattern(target, ids, viewBoxWidth, viewBoxHeight)
+      if (pattern) return { kind: 'pattern', pattern }
     }
     if (reference[2]) {
       const fallback = parseCssColor(reference[2], currentColor)
@@ -448,7 +527,110 @@ const DEFAULT_STYLE: InheritedStyle = {
   strokeDashoffset: 0,
   opacity: 1,
   fontSize: 12,
+  fontFamily: 'Helvetica, Arial, sans-serif',
+  fontWeight: 400,
+  fontStyle: 'normal',
+  letterSpacing: 0,
+  textDecoration: 'none',
   textAnchor: 'start',
+}
+
+function parseFontWeight(raw: string | null, parentWeight: number): number {
+  if (raw === null) return parentWeight
+  const trimmed = raw.trim().toLowerCase()
+  if (!trimmed || trimmed === 'inherit') return parentWeight
+  if (trimmed === 'normal') return 400
+  if (trimmed === 'bold') return 700
+  if (trimmed === 'bolder') return Math.min(900, parentWeight + 200)
+  if (trimmed === 'lighter') return Math.max(100, parentWeight - 200)
+  const numeric = Number(trimmed)
+  return Number.isFinite(numeric) && numeric >= 1 && numeric <= 1000 ? numeric : parentWeight
+}
+
+function parseFontStyle(raw: string | null, parentStyle: 'normal' | 'italic' | 'oblique'): 'normal' | 'italic' | 'oblique' {
+  if (raw === null) return parentStyle
+  const trimmed = raw.trim().toLowerCase()
+  if (!trimmed || trimmed === 'inherit') return parentStyle
+  if (trimmed === 'italic') return 'italic'
+  if (trimmed.startsWith('oblique')) return 'oblique'
+  if (trimmed === 'normal') return 'normal'
+  return parentStyle
+}
+
+function parseLetterSpacing(raw: string | null, parentSpacing: number): number {
+  if (raw === null) return parentSpacing
+  const trimmed = raw.trim().toLowerCase()
+  if (!trimmed || trimmed === 'inherit') return parentSpacing
+  if (trimmed === 'normal') return 0
+  const parsed = parseFloat(trimmed)
+  return Number.isFinite(parsed) ? parsed : parentSpacing
+}
+
+function resolvePostScriptFont(style: InheritedStyle): string {
+  const families = style.fontFamily
+    .split(',')
+    .map(part => part.trim().replace(/^['"]|['"]$/g, '').toLowerCase())
+    .filter(Boolean)
+  let base: 'Helvetica' | 'Times' | 'Courier' = 'Helvetica'
+  for (const family of families) {
+    if (
+      family === 'monospace' ||
+      family.includes('courier') ||
+      family.includes('consolas') ||
+      family.includes('monaco') ||
+      family.includes('menlo') ||
+      family.includes('mono')
+    ) {
+      base = 'Courier'
+      break
+    }
+    if (
+      family === 'sans-serif' ||
+      family.includes('sans') ||
+      family.includes('helvetica') ||
+      family.includes('arial') ||
+      family.includes('inter') ||
+      family.includes('roboto') ||
+      family.includes('system-ui')
+    ) {
+      base = 'Helvetica'
+      break
+    }
+    if (
+      family === 'serif' ||
+      family.includes('georgia') ||
+      family.includes('times') ||
+      family.includes('garamond') ||
+      family.includes('palatino') ||
+      family.includes('baskerville') ||
+      family.includes('cambria') ||
+      family.includes('didot') ||
+      family.includes('bodoni') ||
+      family.includes('charter') ||
+      family.includes('serif')
+    ) {
+      base = 'Times'
+      break
+    }
+  }
+  const bold = style.fontWeight >= 600
+  const italic = style.fontStyle === 'italic' || style.fontStyle === 'oblique'
+  if (base === 'Times') {
+    if (bold && italic) return 'Times-BoldItalic'
+    if (bold) return 'Times-Bold'
+    if (italic) return 'Times-Italic'
+    return 'Times-Roman'
+  }
+  if (base === 'Courier') {
+    if (bold && italic) return 'Courier-BoldOblique'
+    if (bold) return 'Courier-Bold'
+    if (italic) return 'Courier-Oblique'
+    return 'Courier'
+  }
+  if (bold && italic) return 'Helvetica-BoldOblique'
+  if (bold) return 'Helvetica-Bold'
+  if (italic) return 'Helvetica-Oblique'
+  return 'Helvetica'
 }
 
 function inheritProp(value: string | null, parentValue: string): string {
@@ -472,6 +654,11 @@ function inheritStyle(node: XmlNode, parent: InheritedStyle): InheritedStyle {
   const strokeDashoffset = prop(node, 'stroke-dashoffset')
   const opacity = prop(node, 'opacity')
   const fontSize = prop(node, 'font-size')
+  const fontFamily = prop(node, 'font-family')
+  const fontWeight = prop(node, 'font-weight')
+  const fontStyle = prop(node, 'font-style')
+  const letterSpacing = prop(node, 'letter-spacing')
+  const textDecoration = prop(node, 'text-decoration')
   const textAnchor = prop(node, 'text-anchor')
   const nextColor = color !== null && !['inherit', 'currentcolor'].includes(color.trim().toLowerCase()) ? color : parent.color
   return {
@@ -490,6 +677,11 @@ function inheritStyle(node: XmlNode, parent: InheritedStyle): InheritedStyle {
     strokeDashoffset: strokeDashoffset !== null && Number.isFinite(Number(strokeDashoffset)) ? Number(strokeDashoffset) : parent.strokeDashoffset,
     opacity: opacity !== null && Number.isFinite(Number(opacity)) ? clampChannel(parent.opacity * Number(opacity)) : parent.opacity,
     fontSize: fontSize !== null && Number.isFinite(parseFloat(fontSize)) && parseFloat(fontSize) > 0 ? parseFloat(fontSize) : parent.fontSize,
+    fontFamily: inheritProp(fontFamily, parent.fontFamily),
+    fontWeight: parseFontWeight(fontWeight, parent.fontWeight),
+    fontStyle: parseFontStyle(fontStyle, parent.fontStyle),
+    letterSpacing: parseLetterSpacing(letterSpacing, parent.letterSpacing),
+    textDecoration: inheritProp(textDecoration, parent.textDecoration).trim().toLowerCase(),
     textAnchor: inheritProp(textAnchor, parent.textAnchor),
   }
 }
@@ -763,6 +955,10 @@ function decodePngToRgb(bytes: Uint8Array, layerOpacity: number): { width: numbe
   const rgb = new Uint8Array(width * height * 3)
   const opacity = clampChannel(layerOpacity)
   const blendWhite = (value: number, alpha: number) => Math.round(value * alpha + 255 * (1 - alpha))
+  const trnsGray = colorType === 0 && trns && trns.length >= 2 ? ((trns[0] << 8) | trns[1]) : -1
+  const trnsRgb = colorType === 2 && trns && trns.length >= 6
+    ? [((trns[0] << 8) | trns[1]), ((trns[2] << 8) | trns[3]), ((trns[4] << 8) | trns[5])] as const
+    : undefined
   for (let y = 0; y < height; y++) {
     const rowStart = y * (stride + 1)
     const filter = raw[rowStart]
@@ -783,9 +979,15 @@ function decodePngToRgb(bytes: Uint8Array, layerOpacity: number): { width: numbe
       const dst = (y * width + x) * 3
       let r = 0, g = 0, b = 0, a = 1
       if (colorType === 0) {
+        const sample = bitDepth === 16 ? ((curr[src] << 8) | curr[src + 1]) : curr[src]
         r = g = b = curr[src]
+        if (trnsGray >= 0 && sample === trnsGray) a = 0
       } else if (colorType === 2) {
+        const sR = bitDepth === 16 ? ((curr[src] << 8) | curr[src + 1]) : curr[src]
+        const sG = bitDepth === 16 ? ((curr[src + 2] << 8) | curr[src + 3]) : curr[src + 1]
+        const sB = bitDepth === 16 ? ((curr[src + 4] << 8) | curr[src + 5]) : curr[src + 2]
         r = curr[src]; g = curr[src + bytesPerSample]; b = curr[src + bytesPerSample * 2]
+        if (trnsRgb && sR === trnsRgb[0] && sG === trnsRgb[1] && sB === trnsRgb[2]) a = 0
       } else if (colorType === 3) {
         const idx = curr[src]
         if (!palette || idx * 3 + 2 >= palette.length) throw new Error('EPS PNG 调色板数据缺失')
@@ -871,14 +1073,18 @@ function fitAspectRect(
 class EpsBuilder {
   private readonly ids = new Map<string, XmlNode>()
   private depth = 0
+  private viewBoxWidth: number
+  private viewBoxHeight: number
   usesDisplayP3 = false
   usesLevel3 = false
 
   constructor(
     private readonly root: XmlNode,
-    private readonly viewBoxWidth: number,
-    private readonly viewBoxHeight: number,
+    viewBoxWidth: number,
+    viewBoxHeight: number,
   ) {
+    this.viewBoxWidth = viewBoxWidth
+    this.viewBoxHeight = viewBoxHeight
     this.collectIds(root)
   }
 
@@ -919,20 +1125,128 @@ class EpsBuilder {
     if (stops.length === 1 || degenerate) {
       return `${this.emitColor(stops[stops.length - 1].rgb, space)}clippath fill\n`
     }
-    // Pad stops to cover [0, 1] per SVG pad spread semantics.
+    // Pad stops to cover [0, 1] per SVG spread semantics.
     const padded: { offset: number; rgb: Rgb }[] = stops.map(stop => ({ offset: stop.offset, rgb: stop.rgb }))
     if (padded[0].offset > 0) padded.unshift({ offset: 0, rgb: padded[0].rgb })
     if (padded[padded.length - 1].offset < 1) padded.push({ offset: 1, rgb: padded[padded.length - 1].rgb })
     // Collapse coincident endpoints and ensure strictly increasing Bounds for /FunctionType 3.
-    const segments: { start: number; end: number; c0: Rgb; c1: Rgb }[] = []
+    const baseSegments: { start: number; end: number; c0: Rgb; c1: Rgb }[] = []
     for (let i = 0; i < padded.length - 1; i++) {
       const s0 = padded[i], s1 = padded[i + 1]
       if (s1.offset - s0.offset < 1e-6) continue
-      segments.push({ start: s0.offset, end: s1.offset, c0: s0.rgb, c1: s1.rgb })
+      baseSegments.push({ start: s0.offset, end: s1.offset, c0: s0.rgb, c1: s1.rgb })
     }
-    if (!segments.length) {
+    if (!baseSegments.length) {
       return `${this.emitColor(stops[stops.length - 1].rgb, space)}clippath fill\n`
     }
+    const bboxMatrix: SvgMatrix | undefined = gradient.units === 'objectBoundingBox' && bounds
+      ? [
+          bounds.width > 1e-6 ? bounds.width : 1,
+          0,
+          0,
+          bounds.height > 1e-6 ? bounds.height : 1,
+          bounds.x,
+          bounds.y,
+        ]
+      : undefined
+    const gradMatrix = bboxMatrix ? multiply(bboxMatrix, gradient.transform) : gradient.transform
+    const invGradMatrix = invert(gradMatrix)
+    if (!invGradMatrix) {
+      return `${this.emitColor(stops[stops.length - 1].rgb, space)}clippath fill\n`
+    }
+
+    const applyMat = (m: SvgMatrix, x: number, y: number): [number, number] => [
+      m[0] * x + m[2] * y + m[4],
+      m[1] * x + m[3] * y + m[5],
+    ]
+    const targetBox = bounds ?? { x: 0, y: 0, width: this.viewBoxWidth, height: this.viewBoxHeight }
+    const boxCorners: [number, number][] = [
+      applyMat(invGradMatrix, targetBox.x, targetBox.y),
+      applyMat(invGradMatrix, targetBox.x + targetBox.width, targetBox.y),
+      applyMat(invGradMatrix, targetBox.x + targetBox.width, targetBox.y + targetBox.height),
+      applyMat(invGradMatrix, targetBox.x, targetBox.y + targetBox.height),
+    ]
+
+    let segments = baseSegments
+    let coords: number[] = gradient.kind === 'linear'
+      ? [gradient.x1, gradient.y1, gradient.x2, gradient.y2]
+      : [gradient.fx, gradient.fy, gradient.fr, gradient.cx, gradient.cy, gradient.r]
+
+    const tileCycleSegments = (kMin: number, kMax: number) => {
+      const cycleCount = kMax - kMin + 1
+      const tiled: { start: number; end: number; c0: Rgb; c1: Rgb }[] = []
+      for (let k = kMin; k <= kMax; k++) {
+        const reversed = gradient.spreadMethod === 'reflect' && (((k % 2) + 2) % 2 === 1)
+        const cycleSegs = reversed
+          ? [...baseSegments].reverse().map(seg => ({
+              start: 1 - seg.end,
+              end: 1 - seg.start,
+              c0: seg.c1,
+              c1: seg.c0,
+            }))
+          : baseSegments
+        for (const seg of cycleSegs) {
+          tiled.push({
+            start: (k - kMin + seg.start) / cycleCount,
+            end: (k - kMin + seg.end) / cycleCount,
+            c0: seg.c0,
+            c1: seg.c1,
+          })
+        }
+      }
+      return tiled
+    }
+
+    if (gradient.spreadMethod !== 'pad' && gradient.kind === 'linear') {
+      const dx = gradient.x2 - gradient.x1
+      const dy = gradient.y2 - gradient.y1
+      const lenSq = dx * dx + dy * dy
+      if (lenSq > 1e-12) {
+        let minT = 0
+        let maxT = 1
+        for (const [cx, cy] of boxCorners) {
+          const t = ((cx - gradient.x1) * dx + (cy - gradient.y1) * dy) / lenSq
+          if (t < minT) minT = t
+          if (t > maxT) maxT = t
+        }
+        let kMin = Math.floor(minT)
+        let kMax = Math.max(kMin, Math.ceil(maxT) - 1)
+        if (kMax - kMin + 1 > 128) {
+          const center = Math.round((kMin + kMax) / 2)
+          kMin = center - 64
+          kMax = center + 63
+        }
+        if (kMin !== 0 || kMax !== 0) {
+          segments = tileCycleSegments(kMin, kMax)
+          coords = [
+            gradient.x1 + kMin * dx,
+            gradient.y1 + kMin * dy,
+            gradient.x1 + (kMax + 1) * dx,
+            gradient.y1 + (kMax + 1) * dy,
+          ]
+        }
+      }
+    } else if (gradient.spreadMethod !== 'pad' && gradient.kind === 'radial' && gradient.r > 1e-9) {
+      const dr = gradient.r - gradient.fr
+      const maxCornerDist = boxCorners.reduce(
+        (best, [px, py]) => Math.max(best, Math.hypot(px - gradient.cx, py - gradient.cy)),
+        gradient.r,
+      )
+      const kMax = Math.min(64, Math.max(0, Math.ceil((maxCornerDist - gradient.fr) / Math.max(gradient.r, Math.abs(dr), 1e-6)) - 1))
+      if (kMax > 0) {
+        segments = tileCycleSegments(0, kMax)
+        const scale = kMax + 1
+        coords = [
+          gradient.fx,
+          gradient.fy,
+          gradient.fr,
+          gradient.fx + (gradient.cx - gradient.fx) * scale,
+          gradient.fy + (gradient.cy - gradient.fy) * scale,
+          Math.max(0, gradient.fr + dr * scale),
+        ]
+      }
+    }
+
     this.usesLevel3 = true
     const fnFor = (c0: Rgb, c1: Rgb) =>
       `<< /FunctionType 2 /Domain [0 1] /C0 [${c0.map(num).join(' ')}] /C1 [${c1.map(num).join(' ')}] /N 1 >>`
@@ -945,25 +1259,8 @@ class EpsBuilder {
           `  /Encode [ ${segments.map(() => '0 1').join(' ')} ]`,
           '>>',
         ].join('\n')
-    const bboxMatrix: SvgMatrix | undefined = gradient.units === 'objectBoundingBox' && bounds
-      ? [
-          bounds.width > 1e-6 ? bounds.width : 1,
-          0,
-          0,
-          bounds.height > 1e-6 ? bounds.height : 1,
-          bounds.x,
-          bounds.y,
-        ]
-      : undefined
-    const gradMatrix = bboxMatrix ? multiply(bboxMatrix, gradient.transform) : gradient.transform
-    if (!invert(gradMatrix)) {
-      return `${this.emitColor(stops[stops.length - 1].rgb, space)}clippath fill\n`
-    }
     const colorSpaceToken = useP3 ? 'FutureoxDisplayP3' : '/DeviceRGB'
     const shadingType = gradient.kind === 'linear' ? 2 : 3
-    const coords = gradient.kind === 'linear'
-      ? [gradient.x1, gradient.y1, gradient.x2, gradient.y2]
-      : [gradient.fx, gradient.fy, gradient.fr, gradient.cx, gradient.cy, gradient.r]
     return [
       psiConcat(gradMatrix),
       `<< /ShadingType ${shadingType} /ColorSpace ${colorSpaceToken}`,
@@ -972,6 +1269,121 @@ class EpsBuilder {
       `  /Function ${fnDict}`,
       '>> shfill\n',
     ].filter(Boolean).join('\n')
+  }
+
+  private emitPatternFill(pattern: ResolvedPattern, paintOpacity: number, bounds: Bounds | undefined): string {
+    if (this.depth > 64 || paintOpacity <= 0) return ''
+    const targetBox = bounds ?? { x: 0, y: 0, width: this.viewBoxWidth, height: this.viewBoxHeight }
+    const tileX = pattern.units === 'objectBoundingBox' ? targetBox.x + pattern.x * targetBox.width : pattern.x
+    const tileY = pattern.units === 'objectBoundingBox' ? targetBox.y + pattern.y * targetBox.height : pattern.y
+    const tileW = pattern.units === 'objectBoundingBox' ? pattern.width * targetBox.width : pattern.width
+    const tileH = pattern.units === 'objectBoundingBox' ? pattern.height * targetBox.height : pattern.height
+    if (!(tileW > 1e-6) || !(tileH > 1e-6)) return ''
+
+    const prevW = this.viewBoxWidth
+    const prevH = this.viewBoxHeight
+    const contentChunks: string[] = []
+    this.depth++
+    try {
+      const hasVb = pattern.viewBox.length >= 4 && pattern.viewBox[2] > 0 && pattern.viewBox[3] > 0
+      this.viewBoxWidth = hasVb ? pattern.viewBox[2] : tileW
+      this.viewBoxHeight = hasVb ? pattern.viewBox[3] : tileH
+      const patStyle: InheritedStyle = { ...DEFAULT_STYLE, opacity: paintOpacity }
+      const children = pattern.contentNode.childNodes ?? []
+      for (let i = 0; i < children.length; i++) {
+        if (children[i].nodeType === 3) continue
+        this.render(children[i], patStyle, contentChunks)
+      }
+    } finally {
+      this.depth--
+      this.viewBoxWidth = prevW
+      this.viewBoxHeight = prevH
+    }
+    const tileBody = contentChunks.join('')
+    if (!tileBody) return ''
+
+    let contentTransform = IDENTITY
+    if (pattern.viewBox.length >= 4 && pattern.viewBox[2] > 0 && pattern.viewBox[3] > 0) {
+      const [vx, vy, vw, vh] = pattern.viewBox
+      const fit = fitAspectRect(0, 0, tileW, tileH, vw, vh, pattern.preserveAspectRatio)
+      const sx = fit.drawW / vw
+      const sy = fit.drawH / vh
+      contentTransform = [sx, 0, 0, sy, fit.drawX - vx * sx, fit.drawY - vy * sy]
+    } else if (pattern.contentUnits === 'objectBoundingBox') {
+      contentTransform = [targetBox.width, 0, 0, targetBox.height, 0, 0]
+    }
+
+    const invPat = invert(pattern.transform)
+    if (!invPat) return ''
+    const applyMat = (m: SvgMatrix, x: number, y: number): [number, number] => [
+      m[0] * x + m[2] * y + m[4],
+      m[1] * x + m[3] * y + m[5],
+    ]
+    const corners: [number, number][] = [
+      applyMat(invPat, targetBox.x, targetBox.y),
+      applyMat(invPat, targetBox.x + targetBox.width, targetBox.y),
+      applyMat(invPat, targetBox.x + targetBox.width, targetBox.y + targetBox.height),
+      applyMat(invPat, targetBox.x, targetBox.y + targetBox.height),
+    ]
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
+    for (const [cx, cy] of corners) {
+      if (cx < minX) minX = cx
+      if (cx > maxX) maxX = cx
+      if (cy < minY) minY = cy
+      if (cy > maxY) maxY = cy
+    }
+    const ix0 = Math.floor((minX - tileX) / tileW)
+    const ix1 = Math.max(ix0, Math.ceil((maxX - tileX) / tileW) - 1)
+    const iy0 = Math.floor((minY - tileY) / tileH)
+    const iy1 = Math.max(iy0, Math.ceil((maxY - tileY) / tileH) - 1)
+    const cols = ix1 - ix0 + 1
+    const rows = iy1 - iy0 + 1
+    const tileClip = pattern.overflowVisible
+      ? ''
+      : `${pathCommands(roundedRectPath(0, 0, tileW, tileH, 0, 0))}clip\nnewpath\n`
+    const hasInlineStream = tileBody.includes('currentfile')
+    if (hasInlineStream) {
+      if (cols * rows > 256) {
+        throw new Error('EPS 图像图案平铺次数超过安全上限，请导出 PDF 或 PNG')
+      }
+      const pieces: string[] = [psiConcat(pattern.transform)]
+      for (let iy = iy0; iy <= iy1; iy++) {
+        for (let ix = ix0; ix <= ix1; ix++) {
+          pieces.push(
+            'gsave\n',
+            psiConcat([1, 0, 0, 1, tileX + ix * tileW, tileY + iy * tileH]),
+            tileClip,
+            psiConcat(contentTransform),
+            tileBody,
+            'grestore\n',
+          )
+        }
+      }
+      return pieces.join('')
+    }
+    if (cols > 4096 || rows > 4096) {
+      throw new Error('EPS 矢量图案平铺密度超过安全上限，请调整图案尺寸或导出 PDF/PNG')
+    }
+    return [
+      psiConcat(pattern.transform),
+      '/_fxp {\n',
+      'gsave\n',
+      tileClip,
+      psiConcat(contentTransform),
+      tileBody,
+      'grestore\n',
+      '} def\n',
+      `${iy0} 1 ${iy1} {\n`,
+      '  /_py exch def\n',
+      `  ${ix0} 1 ${ix1} {\n`,
+      '    /_px exch def\n',
+      '    gsave\n',
+      `    ${num(tileX)} _px ${num(tileW)} mul add ${num(tileY)} _py ${num(tileH)} mul add translate\n`,
+      '    _fxp\n',
+      '    grestore\n',
+      '  } for\n',
+      '} for\n',
+    ].join('')
   }
 
   private paintWithPath(path: string, fill: Paint, stroke: Paint, style: InheritedStyle, bounds: Bounds | undefined): string {
@@ -996,6 +1408,15 @@ class EpsBuilder {
         out += shading
         out += 'grestore\n'
       }
+    } else if (fill.kind === 'pattern' && fillOpacity > 0) {
+      const tiled = this.emitPatternFill(fill.pattern, fillOpacity, bounds)
+      if (tiled) {
+        out += 'gsave\n'
+        out += path
+        out += style.fillRule === 'evenodd' ? 'eoclip\nnewpath\n' : 'clip\nnewpath\n'
+        out += tiled
+        out += 'grestore\n'
+      }
     }
     const strokeOpacity = clampChannel(style.opacity * style.strokeOpacity)
     if (stroke.kind === 'solid' && strokeOpacity > 0 && style.strokeWidth > 0) {
@@ -1013,9 +1434,11 @@ class EpsBuilder {
         out += 'stroke\n'
         out += 'grestore\n'
       }
-    } else if (stroke.kind === 'gradient' && strokeOpacity > 0 && style.strokeWidth > 0) {
-      const shading = this.emitGradientShading(stroke.gradient, strokeOpacity, bounds)
-      if (shading) {
+    } else if ((stroke.kind === 'gradient' || stroke.kind === 'pattern') && strokeOpacity > 0 && style.strokeWidth > 0) {
+      const painted = stroke.kind === 'gradient'
+        ? this.emitGradientShading(stroke.gradient, strokeOpacity, bounds)
+        : this.emitPatternFill(stroke.pattern, strokeOpacity, bounds)
+      if (painted) {
         out += 'gsave\n'
         out += `${num(style.strokeWidth)} setlinewidth\n`
         out += `${psiCap(style.strokeLinecap)} setlinecap\n`
@@ -1025,7 +1448,7 @@ class EpsBuilder {
         if (dashes.length) out += `[${dashes.map(num).join(' ')}] ${num(style.strokeDashoffset)} setdash\n`
         out += path
         out += 'strokepath\nclip\nnewpath\n'
-        out += shading
+        out += painted
         out += 'grestore\n'
       }
     }
@@ -1159,7 +1582,57 @@ class EpsBuilder {
     const tag = tagOf(node)
     if (!tag || tag === 'defs' || tag === 'title' || tag === 'desc' || tag === 'metadata' || tag === 'style' || tag === 'clipPath' || tag === 'clippath' || tag === 'mask' || tag === 'filter' || tag === 'pattern') return
     if (isDisplayNone(node)) return
-    if (tag === 'svg' || tag === 'g' || tag === 'a') {
+    if (tag === 'svg') {
+      const style = this.resolvedStyle(node, inherited)
+      if (style.opacity <= 0) return
+      const x = parseFloat(attr(node, 'x') ?? '0') || 0
+      const y = parseFloat(attr(node, 'y') ?? '0') || 0
+      const vb = numbers(attr(node, 'viewBox'))
+      const hasVb = vb.length >= 4 && vb[2] > 0 && vb[3] > 0
+      const widthAttr = parseFloat(attr(node, 'width') ?? '')
+      const heightAttr = parseFloat(attr(node, 'height') ?? '')
+      const width = Number.isFinite(widthAttr) && widthAttr > 0 ? widthAttr : (hasVb ? vb[2] : this.viewBoxWidth)
+      const height = Number.isFinite(heightAttr) && heightAttr > 0 ? heightAttr : (hasVb ? vb[3] : this.viewBoxHeight)
+      if (!(width > 0) || !(height > 0)) return
+      const prevW = this.viewBoxWidth
+      const prevH = this.viewBoxHeight
+      const childOut: string[] = []
+      this.depth++
+      try {
+        this.viewBoxWidth = hasVb ? vb[2] : width
+        this.viewBoxHeight = hasVb ? vb[3] : height
+        const children = node.childNodes ?? []
+        for (let index = 0; index < children.length; index++) {
+          if (children[index].nodeType === 3) continue
+          this.render(children[index], style, childOut)
+        }
+      } finally {
+        this.depth--
+        this.viewBoxWidth = prevW
+        this.viewBoxHeight = prevH
+      }
+      if (!childOut.length) return
+      const transform = parseTransform(attr(node, 'transform'))
+      const clipRef = attr(node, 'clip-path') ?? styleAttr(node, 'clip-path') ?? null
+      const overflowVisible = (prop(node, 'overflow') ?? '').trim().toLowerCase() === 'visible'
+      out.push('gsave\n')
+      out.push(psiConcat(transform))
+      if (clipRef) this.clip(node, clipRef, style, out)
+      if (x !== 0 || y !== 0) out.push(psiConcat([1, 0, 0, 1, x, y]))
+      if (!overflowVisible) {
+        out.push(pathCommands(roundedRectPath(0, 0, width, height, 0, 0)), 'clip\nnewpath\n')
+      }
+      if (hasVb) {
+        const fit = fitAspectRect(0, 0, width, height, vb[2], vb[3], attr(node, 'preserveAspectRatio'))
+        const sx = fit.drawW / vb[2]
+        const sy = fit.drawH / vb[3]
+        out.push(psiConcat([sx, 0, 0, sy, fit.drawX - vb[0] * sx, fit.drawY - vb[1] * sy]))
+      }
+      out.push(...childOut)
+      out.push('grestore\n')
+      return
+    }
+    if (tag === 'g' || tag === 'a') {
       const style = this.resolvedStyle(node, inherited)
       if (style.opacity <= 0) return
       const childOut: string[] = []
@@ -1186,19 +1659,59 @@ class EpsBuilder {
       const style = this.resolvedStyle(node, inherited)
       if (style.opacity <= 0) return
       const childOut: string[] = []
+      const targetTag = tagOf(target)
       this.depth++
       try {
-        this.render(target, style, childOut)
+        if (targetTag === 'symbol') {
+          const vb = numbers(attr(target, 'viewBox'))
+          const hasVb = vb.length >= 4 && vb[2] > 0 && vb[3] > 0
+          const wAttr = parseFloat(attr(node, 'width') ?? '')
+          const hAttr = parseFloat(attr(node, 'height') ?? '')
+          const w = Number.isFinite(wAttr) && wAttr > 0 ? wAttr : (hasVb ? vb[2] : this.viewBoxWidth)
+          const h = Number.isFinite(hAttr) && hAttr > 0 ? hAttr : (hasVb ? vb[3] : this.viewBoxHeight)
+          const prevW = this.viewBoxWidth
+          const prevH = this.viewBoxHeight
+          try {
+            this.viewBoxWidth = hasVb ? vb[2] : w
+            this.viewBoxHeight = hasVb ? vb[3] : h
+            const inner: string[] = []
+            const symChildren = target.childNodes ?? []
+            for (let i = 0; i < symChildren.length; i++) {
+              if (symChildren[i].nodeType === 3) continue
+              this.render(symChildren[i], style, inner)
+            }
+            if (inner.length) {
+              childOut.push('gsave\n')
+              if ((prop(target, 'overflow') ?? '').trim().toLowerCase() !== 'visible') {
+                childOut.push(pathCommands(roundedRectPath(0, 0, w, h, 0, 0)), 'clip\nnewpath\n')
+              }
+              if (hasVb) {
+                const fit = fitAspectRect(0, 0, w, h, vb[2], vb[3], attr(target, 'preserveAspectRatio'))
+                const sx = fit.drawW / vb[2]
+                const sy = fit.drawH / vb[3]
+                childOut.push(psiConcat([sx, 0, 0, sy, fit.drawX - vb[0] * sx, fit.drawY - vb[1] * sy]))
+              }
+              childOut.push(...inner, 'grestore\n')
+            }
+          } finally {
+            this.viewBoxWidth = prevW
+            this.viewBoxHeight = prevH
+          }
+        } else {
+          this.render(target, style, childOut)
+        }
       } finally {
         this.depth--
       }
       if (!childOut.length) return
-      const transform = multiply(
-        parseTransform(attr(node, 'transform')),
-        [1, 0, 0, 1, parseFloat(attr(node, 'x') ?? '0') || 0, parseFloat(attr(node, 'y') ?? '0') || 0],
-      )
+      const baseTransform = parseTransform(attr(node, 'transform'))
+      const ux = parseFloat(attr(node, 'x') ?? '0') || 0
+      const uy = parseFloat(attr(node, 'y') ?? '0') || 0
+      const clipRef = attr(node, 'clip-path') ?? styleAttr(node, 'clip-path') ?? null
       out.push('gsave\n')
-      out.push(psiConcat(transform))
+      out.push(psiConcat(baseTransform))
+      if (clipRef) this.clip(node, clipRef, style, out)
+      if (ux !== 0 || uy !== 0) out.push(psiConcat([1, 0, 0, 1, ux, uy]))
       out.push(...childOut)
       out.push('grestore\n')
       return
@@ -1228,26 +1741,96 @@ class EpsBuilder {
     out.push('grestore\n')
   }
 
-  private outlineTextLine(text: string, fontSize: number, x: number, y: number, textAnchor: string): string {
+  private layoutOutlineSegment(text: string, style: InheritedStyle): {
+    combinedPath: string
+    width: number
+    height: number
+    baselineY: number
+  } {
+    const fontSize = style.fontSize
     const probe = createDesignNode('text', 0, 0, Math.max(1000, text.length * fontSize * 2), Math.max(40, fontSize * 4))
     probe.text = text
     probe.fontSize = fontSize
-    probe.textStyle = { ...defaultTextStyle(), align: 'start', verticalAlign: 'top', wrap: false }
+    probe.textStyle = {
+      ...defaultTextStyle(),
+      align: 'start',
+      verticalAlign: 'top',
+      wrap: false,
+      weight: style.fontWeight,
+      italic: style.fontStyle !== 'normal',
+      letterSpacing: style.letterSpacing,
+    }
     let layout: ReturnType<typeof kernelTextLayout>
     try {
       layout = kernelTextLayout(probe)
     } catch {
       throw new Error('EPS 无法保留未转曲的非 ASCII 文字，请先将文字转为轮廓')
     }
-    const paths = layout.spans.map(span => pathCommands(span.path)).filter(Boolean)
-    if (!paths.length && text.trim()) {
+    const rawPieces = layout.spans.map(span => pathCommands(span.path, false)).filter(Boolean)
+    if (!rawPieces.length && text.trim()) {
       throw new Error('EPS 无法保留未转曲的非 ASCII 文字，请先将文字转为轮廓')
     }
-    if (!paths.length) return ''
+    const combinedPath = rawPieces.length ? `newpath\n${rawPieces.join('')}` : ''
     const line0 = layout.lines[0]
     const baselineY = line0 ? line0.y + line0.height - (line0.baselineOffset ?? 0) : fontSize
-    const anchorOffset = textAnchor === 'middle' ? layout.width / 2 : textAnchor === 'end' ? layout.width : 0
-    return `gsave\n${psiConcat([1, 0, 0, 1, x - anchorOffset, y - baselineY])}${paths.map(path => `${path}fill\n`).join('')}grestore\n`
+    return {
+      combinedPath,
+      width: layout.width,
+      height: Math.max(fontSize, layout.height),
+      baselineY,
+    }
+  }
+
+  private emitTextDecoration(
+    style: InheritedStyle,
+    fill: Paint,
+    stroke: Paint,
+    x0Expr: string,
+    y0Expr: string,
+    x1Expr: string,
+  ): string {
+    const dec = style.textDecoration
+    const hasUnderline = dec.includes('underline')
+    const hasLineThrough = dec.includes('line-through')
+    if (!hasUnderline && !hasLineThrough) return ''
+    const fillOpacity = clampChannel(style.opacity * style.fillOpacity)
+    const strokeOpacity = clampChannel(style.opacity * style.strokeOpacity)
+    let colorCmd = ''
+    if (fill.kind === 'solid' && fillOpacity * fill.alpha > 0) {
+      colorCmd = this.emitColor(applyOpacityMatte(fill.rgb, clampChannel(fillOpacity * fill.alpha)), fill.space)
+    } else if (fill.kind === 'gradient' && fillOpacity > 0) {
+      const stop0 = fill.gradient.stops[0]
+      colorCmd = this.emitColor(applyOpacityMatte(stop0.rgb, clampChannel(fillOpacity * stop0.alpha)), stop0.space)
+    } else if (stroke.kind === 'solid' && strokeOpacity * stroke.alpha > 0) {
+      colorCmd = this.emitColor(applyOpacityMatte(stroke.rgb, clampChannel(strokeOpacity * stroke.alpha)), stroke.space)
+    } else {
+      return ''
+    }
+    const thickness = Math.max(0.75, style.fontSize * 0.06)
+    let out = `gsave\n${colorCmd}${num(thickness)} setlinewidth\n0 setlinecap\n`
+    if (hasUnderline) {
+      const yOff = num(style.fontSize * 0.14)
+      out += `newpath ${x0Expr} ${y0Expr} ${yOff} add moveto ${x1Expr} ${y0Expr} ${yOff} add lineto stroke\n`
+    }
+    if (hasLineThrough) {
+      const yOff = num(-style.fontSize * 0.30)
+      out += `newpath ${x0Expr} ${y0Expr} ${yOff} add moveto ${x1Expr} ${y0Expr} ${yOff} add lineto stroke\n`
+    }
+    out += 'grestore\n'
+    return out
+  }
+
+  private emitCharPath(text: string, letterSpacing: number, forStroke: boolean): string {
+    const flag = forStroke ? 'true' : 'false'
+    if (Math.abs(letterSpacing) < 1e-6 || text.length <= 1) {
+      return `(${psiTextLiteral(text)}) ${flag} charpath\n`
+    }
+    const pieces: string[] = []
+    for (let i = 0; i < text.length; i++) {
+      pieces.push(`(${psiTextLiteral(text[i])}) ${flag} charpath`)
+      if (i + 1 < text.length) pieces.push(`${num(letterSpacing)} 0 rmoveto`)
+    }
+    return pieces.join('\n') + '\n'
   }
 
   private collectTextSegments(
@@ -1316,73 +1899,263 @@ class EpsBuilder {
     this.collectTextSegments(node, style, { x: rootX, y: rootY, dx: rootDx, dy: rootDy }, segments)
     if (!segments.length) return
 
+    // Group consecutive inline segments into SVG text chunks so centered and
+    // right-aligned multi-<tspan> runs offset by the entire chunk width (#7013).
+    type TextChunk = { x: number; y: number; hasX: boolean; hasY: boolean; anchor: string; items: TextSegment[] }
+    const chunks: TextChunk[] = []
+    let cursorX = rootX
+    let cursorY = rootY
+    for (const seg of segments) {
+      const startsChunk = chunks.length === 0 || seg.x !== undefined || seg.y !== undefined
+      if (startsChunk) {
+        const isFirst = chunks.length === 0
+        if (seg.x !== undefined) cursorX = seg.x
+        if (seg.y !== undefined) cursorY = seg.y
+        chunks.push({
+          x: cursorX,
+          y: cursorY,
+          hasX: isFirst || seg.x !== undefined,
+          hasY: isFirst || seg.y !== undefined,
+          anchor: seg.style.textAnchor.toLowerCase(),
+          items: [seg],
+        })
+      } else {
+        chunks[chunks.length - 1].items.push(seg)
+      }
+    }
+
     const transform = parseTransform(attr(node, 'transform'))
     const clipRef = attr(node, 'clip-path') ?? styleAttr(node, 'clip-path') ?? null
     const commands: string[] = []
-    let currentFontSize = -1
+    let currentFontKey = ''
     let currentColorKey = ''
-    let positioned = false
-    let cursorX = rootX
-    let cursorY = rootY
 
-    for (const seg of segments) {
-      if (seg.x !== undefined) cursorX = seg.x
-      if (seg.y !== undefined) cursorY = seg.y
-      cursorX += seg.dx
-      cursorY += seg.dy
-      if (isHiddenVisibility(seg.style.visibility) || seg.style.opacity <= 0 || seg.style.fillOpacity <= 0) continue
-      const fill = resolvePaint(seg.style.fill, this.ids, seg.style.color, this.viewBoxWidth, this.viewBoxHeight)
-      if (fill.kind === 'none') continue
-      const fillOpacity = clampChannel(seg.style.opacity * seg.style.fillOpacity)
-      let colorRgb: Rgb
-      let colorSpace: ColorSpaceTag
-      if (fill.kind === 'solid') {
-        const alpha = clampChannel(fillOpacity * fill.alpha)
-        if (alpha <= 0) continue
-        colorRgb = applyOpacityMatte(fill.rgb, alpha)
-        colorSpace = fill.space
-      } else {
-        const stop0 = fill.gradient.stops[0]
-        const alpha = clampChannel(fillOpacity * stop0.alpha)
-        if (alpha <= 0) continue
-        colorRgb = applyOpacityMatte(stop0.rgb, alpha)
-        colorSpace = stop0.space
-      }
-      const colorKey = `${colorSpace}:${colorRgb.map(num).join(',')}`
-      if (colorKey !== currentColorKey) {
-        commands.push(this.emitColor(colorRgb, colorSpace))
-        currentColorKey = colorKey
-      }
-      const segFontSize = seg.style.fontSize
-      const textAnchor = seg.style.textAnchor.toLowerCase()
-      if (/[^\x20-\x7e]/.test(seg.text)) {
-        commands.push(this.outlineTextLine(seg.text, segFontSize, cursorX, cursorY, textAnchor))
-        positioned = false
-        continue
-      }
-      if (segFontSize !== currentFontSize) {
+    const ensureFont = (segStyle: InheritedStyle) => {
+      const psFont = resolvePostScriptFont(segStyle)
+      const key = `${psFont}:${num(segStyle.fontSize)}`
+      if (key !== currentFontKey) {
         // Root CTM flips Y (SVG +Y down -> PostScript +Y up); negate font Y scale so glyphs stand upright.
-        commands.push(`/Helvetica findfont [${num(segFontSize)} 0 0 ${num(-segFontSize)} 0 0] makefont setfont\n`)
-        currentFontSize = segFontSize
+        commands.push(`/${psFont} findfont [${num(segStyle.fontSize)} 0 0 ${num(-segStyle.fontSize)} 0 0] makefont setfont\n`)
+        currentFontKey = key
       }
-      const escaped = psiTextLiteral(seg.text)
-      const explicitBoth = seg.x !== undefined && seg.y !== undefined
-      const needsAbsolute = !positioned || explicitBoth
-      if (needsAbsolute) {
-        const moveCmd = `${num(cursorX)} ${num(cursorY)} moveto`
-        if (textAnchor === 'middle') {
-          commands.push(`${moveCmd} (${escaped}) dup stringwidth pop -0.5 mul 0 rmoveto show\n`)
-        } else if (textAnchor === 'end') {
-          commands.push(`${moveCmd} (${escaped}) dup stringwidth pop neg 0 rmoveto show\n`)
-        } else {
-          commands.push(`${moveCmd} (${escaped}) show\n`)
+    }
+
+    for (const chunk of chunks) {
+      type PreparedItem = {
+        seg: TextSegment
+        fill: Paint
+        stroke: Paint
+        hasFill: boolean
+        hasStroke: boolean
+        nonAscii: boolean
+        outline?: { combinedPath: string; width: number; height: number; baselineY: number }
+      }
+      const prepared: PreparedItem[] = []
+      for (const seg of chunk.items) {
+        if (isHiddenVisibility(seg.style.visibility) || seg.style.opacity <= 0) continue
+        const fill = resolvePaint(seg.style.fill, this.ids, seg.style.color, this.viewBoxWidth, this.viewBoxHeight)
+        const stroke = resolvePaint(seg.style.stroke, this.ids, seg.style.color, this.viewBoxWidth, this.viewBoxHeight)
+        const fillOpacity = clampChannel(seg.style.opacity * seg.style.fillOpacity)
+        const strokeOpacity = clampChannel(seg.style.opacity * seg.style.strokeOpacity)
+        const hasFill =
+          fillOpacity > 0 &&
+          ((fill.kind === 'solid' && fillOpacity * fill.alpha > 0) ||
+            fill.kind === 'gradient' ||
+            fill.kind === 'pattern')
+        const hasStroke =
+          strokeOpacity > 0 &&
+          seg.style.strokeWidth > 0 &&
+          ((stroke.kind === 'solid' && strokeOpacity * stroke.alpha > 0) ||
+            stroke.kind === 'gradient' ||
+            stroke.kind === 'pattern')
+        if (!hasFill && !hasStroke) continue
+        const nonAscii = /[^\x20-\x7e]/.test(seg.text)
+        const outline = nonAscii ? this.layoutOutlineSegment(seg.text, seg.style) : undefined
+        prepared.push({ seg, fill, stroke, hasFill, hasStroke, nonAscii, outline })
+      }
+      if (!prepared.length) continue
+
+      const maxFontSize = prepared.reduce((best, item) => Math.max(best, item.seg.style.fontSize), style.fontSize)
+      const estChunkWidth = prepared.reduce((sum, item) => {
+        if (item.outline) return sum + item.outline.width + item.seg.dx
+        return sum + item.seg.text.length * item.seg.style.fontSize * 0.58 + item.seg.style.letterSpacing * Math.max(0, item.seg.text.length - 1) + item.seg.dx
+      }, 0)
+      const estStartX = chunk.anchor === 'middle'
+        ? chunk.x - estChunkWidth / 2
+        : chunk.anchor === 'end'
+          ? chunk.x - estChunkWidth
+          : chunk.x
+      const chunkBounds: Bounds = {
+        x: estStartX,
+        y: chunk.y - maxFontSize * 0.85,
+        width: Math.max(1, estChunkWidth),
+        height: Math.max(1, maxFontSize * 1.15),
+      }
+
+      let pendingChunkMove = true
+      const emitChunkMove = (inlineSuffix?: string) => {
+        if (!pendingChunkMove) return
+        pendingChunkMove = false
+        const tail = inlineSuffix ? ` ${inlineSuffix}\n` : '\n'
+        if (chunk.hasX && chunk.hasY) commands.push(`${num(chunk.x)} ${num(chunk.y)} moveto${tail}`)
+        else if (chunk.hasX) commands.push(`currentpoint exch pop ${num(chunk.x)} exch moveto${tail}`)
+        else if (chunk.hasY) commands.push(`currentpoint pop ${num(chunk.y)} moveto${tail}`)
+        else if (inlineSuffix) commands.push(`${inlineSuffix}\n`)
+      }
+
+      if (chunk.anchor === 'middle' || chunk.anchor === 'end') {
+        emitChunkMove()
+        commands.push('0\n')
+        for (let idx = 0; idx < prepared.length; idx++) {
+          const item = prepared[idx]
+          if (item.seg.dx !== 0) commands.push(`${num(item.seg.dx)} add\n`)
+          if (item.nonAscii) {
+            commands.push(`${num(item.outline?.width ?? 0)} add\n`)
+          } else {
+            ensureFont(item.seg.style)
+            commands.push(`(${psiTextLiteral(item.seg.text)}) stringwidth pop add\n`)
+            const ls = item.seg.style.letterSpacing
+            const gaps = idx === prepared.length - 1 ? Math.max(0, item.seg.text.length - 1) : item.seg.text.length
+            if (Math.abs(ls) >= 1e-6 && gaps > 0) {
+              commands.push(`${num(ls * gaps)} add\n`)
+            }
+          }
         }
-        positioned = true
-      } else {
-        if (seg.x !== undefined) commands.push(`currentpoint exch pop ${num(seg.x)} exch moveto\n`)
-        else if (seg.y !== undefined) commands.push(`currentpoint pop ${num(seg.y)} moveto\n`)
+        commands.push(chunk.anchor === 'middle' ? '-0.5 mul 0 rmoveto\n' : 'neg 0 rmoveto\n')
+      }
+
+      for (const item of prepared) {
+        const { seg, fill, stroke, hasFill, hasStroke, nonAscii, outline } = item
+        if (nonAscii && outline) {
+          emitChunkMove()
+          if (seg.dx !== 0 || seg.dy !== 0) commands.push(`${num(seg.dx)} ${num(seg.dy)} rmoveto\n`)
+          if (outline.combinedPath) {
+            const outlineBounds: Bounds = { x: 0, y: 0, width: Math.max(1, outline.width), height: outline.height }
+            const painted = this.paintWithPath(outline.combinedPath, fill, stroke, seg.style, outlineBounds)
+            const dec = this.emitTextDecoration(
+              seg.style,
+              fill,
+              stroke,
+              '0',
+              num(outline.baselineY),
+              num(outline.width),
+            )
+            commands.push(
+              'currentpoint /_ty exch def /_tx exch def\n',
+              'gsave\n',
+              `_tx _ty ${num(-outline.baselineY)} add translate\n`,
+              painted,
+              dec,
+              'grestore\n',
+              `_tx ${num(outline.width)} add _ty moveto\n`,
+            )
+            currentColorKey = ''
+          }
+          continue
+        }
+
+        const escaped = psiTextLiteral(seg.text)
+        const ls = seg.style.letterSpacing
+        const hasLs = Math.abs(ls) >= 1e-6
+        const hasDec = seg.style.textDecoration.includes('underline') || seg.style.textDecoration.includes('line-through')
+        const fillOpacity = clampChannel(seg.style.opacity * seg.style.fillOpacity)
+        const strokeOpacity = clampChannel(seg.style.opacity * seg.style.strokeOpacity)
+
+        if (hasFill && fill.kind === 'solid' && !hasStroke && !hasDec && !hasLs) {
+          const alpha = clampChannel(fillOpacity * fill.alpha)
+          const colorRgb = applyOpacityMatte(fill.rgb, alpha)
+          const colorKey = `${fill.space}:${colorRgb.map(num).join(',')}`
+          if (colorKey !== currentColorKey) {
+            commands.push(this.emitColor(colorRgb, fill.space))
+            currentColorKey = colorKey
+          }
+          ensureFont(seg.style)
+          if (pendingChunkMove && seg.dx === 0 && seg.dy === 0) {
+            emitChunkMove(`(${escaped}) show`)
+          } else {
+            emitChunkMove()
+            if (seg.dx !== 0 || seg.dy !== 0) commands.push(`${num(seg.dx)} ${num(seg.dy)} rmoveto\n`)
+            commands.push(`(${escaped}) show\n`)
+          }
+          continue
+        }
+
+        ensureFont(seg.style)
+
+        emitChunkMove()
         if (seg.dx !== 0 || seg.dy !== 0) commands.push(`${num(seg.dx)} ${num(seg.dy)} rmoveto\n`)
-        commands.push(`(${escaped}) show\n`)
+        commands.push('currentpoint /_ty exch def /_tx exch def\n')
+        let advanced = false
+        if (hasFill) {
+          if (fill.kind === 'solid') {
+            const alpha = clampChannel(fillOpacity * fill.alpha)
+            const colorRgb = applyOpacityMatte(fill.rgb, alpha)
+            commands.push(this.emitColor(colorRgb, fill.space))
+            currentColorKey = `${fill.space}:${colorRgb.map(num).join(',')}`
+            commands.push(hasLs ? `${num(ls)} 0 (${escaped}) ashow\n` : `(${escaped}) show\n`)
+            advanced = true
+          } else if (fill.kind === 'gradient' || fill.kind === 'pattern') {
+            const painted = fill.kind === 'gradient'
+              ? this.emitGradientShading(fill.gradient, fillOpacity, chunkBounds)
+              : this.emitPatternFill(fill.pattern, fillOpacity, chunkBounds)
+            if (painted) {
+              commands.push(
+                'gsave\n',
+                'newpath _tx _ty moveto\n',
+                this.emitCharPath(seg.text, ls, false),
+                'clip\nnewpath\n',
+                painted,
+                'grestore\n',
+              )
+            }
+          }
+        }
+        if (hasStroke) {
+          const strokeHeader = [
+            `${num(seg.style.strokeWidth)} setlinewidth\n`,
+            `${psiCap(seg.style.strokeLinecap)} setlinecap\n`,
+            `${psiJoin(seg.style.strokeLinejoin)} setlinejoin\n`,
+            `${num(seg.style.strokeMiterlimit)} setmiterlimit\n`,
+          ]
+          const dashes = numbers(seg.style.strokeDasharray)
+          if (dashes.length) strokeHeader.push(`[${dashes.map(num).join(' ')}] ${num(seg.style.strokeDashoffset)} setdash\n`)
+          if (stroke.kind === 'solid') {
+            const alpha = clampChannel(strokeOpacity * stroke.alpha)
+            commands.push(
+              'gsave\n',
+              this.emitColor(applyOpacityMatte(stroke.rgb, alpha), stroke.space),
+              ...strokeHeader,
+              'newpath _tx _ty moveto\n',
+              this.emitCharPath(seg.text, ls, true),
+              'stroke\n',
+              'grestore\n',
+            )
+          } else if (stroke.kind === 'gradient' || stroke.kind === 'pattern') {
+            const painted = stroke.kind === 'gradient'
+              ? this.emitGradientShading(stroke.gradient, strokeOpacity, chunkBounds)
+              : this.emitPatternFill(stroke.pattern, strokeOpacity, chunkBounds)
+            if (painted) {
+              commands.push(
+                'gsave\n',
+                ...strokeHeader,
+                'newpath _tx _ty moveto\n',
+                this.emitCharPath(seg.text, ls, true),
+                'strokepath\nclip\nnewpath\n',
+                painted,
+                'grestore\n',
+              )
+            }
+          }
+        }
+        if (!advanced) {
+          const lsExtra = hasLs ? `${num(ls * seg.text.length)} add ` : ''
+          commands.push(`_tx _ty moveto (${escaped}) stringwidth pop ${lsExtra}0 rmoveto\n`)
+        }
+        if (hasDec) {
+          commands.push('currentpoint pop /_tx2 exch def\n')
+          commands.push(this.emitTextDecoration(seg.style, fill, stroke, '_tx', '_ty', '_tx2'))
+          currentColorKey = ''
+        }
       }
     }
     if (!commands.length) return

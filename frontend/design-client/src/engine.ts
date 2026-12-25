@@ -100,7 +100,7 @@ import { assertUnlockedAnimationEdits, pruneAnimations, promoteLayoutSpacingSche
 import { hasInvalidMotionPathTrim } from './motion-tracks'
 import { prunePrototypeReferences, prototypeNeedsSchema12, prototypeNeedsSchema39 } from './prototype'
 import { invalidatedFlowStarts } from './prototype-flows'
-import { applyClipboardSemantics, captureClipboardSemantics, clipboardDependencyNodes, dropUnavailableClipboardTargets, hasClipboardSemantics, remapPasteReplacePrototypeTarget } from './clipboard-semantics'
+import { applyClipboardSemantics, applyPasteReplaceSemantics, captureClipboardSemantics, clipboardDependencyNodes, dropUnavailableClipboardTargets, hasClipboardSemantics } from './clipboard-semantics'
 import { buildPasteStructureProbe, canPasteIntoContainer } from './paste-structure-probe'
 import { remapCopiedConnector } from './clipboard-core'
 import { captureClipboardSourceParents, hasRestorableCutParent, restoreCutParentId } from './clipboard-cut-parents'
@@ -4123,7 +4123,7 @@ export class Editor {
           if (insideComponent) Components.stripCopiedComponentKeys(d.nodes, roots)
           if (sketch && !replace && !inPlace) tileSketchSection(d, destination, roots, parents)
           if (!replace && !sketch) numberFigmaSiblingCopies(d, content.roots, roots)
-          if (replaceRootTargets.has(target)) { if (roots.length !== 1 || d.nodes[roots[0]]?.kind !== replaceRootTargets.get(target)?.kind) throw new Error('粘贴替换无法确认原型目标'); remapPasteReplacePrototypeTarget(d, target, roots[0]) }
+          if (replaceRootTargets.has(target)) { if (roots.length !== 1 || d.nodes[roots[0]]?.kind !== replaceRootTargets.get(target)?.kind) throw new Error('粘贴替换无法确认原型目标'); applyPasteReplaceSemantics(d, target, roots[0]) }
         },roots)
         if(!roots.every(id=>this.parentMap().get(id)===destination))throw new Error(this.state.message)
         selection.push(...roots)

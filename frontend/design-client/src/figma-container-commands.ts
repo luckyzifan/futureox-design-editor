@@ -1,0 +1,146 @@
+import { containerContentBounds } from './commands/selection-command'
+import type { Editor } from './engine'
+import { multiply, translate } from './geometry'
+import { interfacePreference } from './interface-preference'
+import { isEffectivelyLocked } from './layer-lock'
+import { clearNonLayoutSizing } from './layout-sizing'
+import { localizedGeneratedName, type DesignNode } from './model'
+import { commitPendingEdits } from './pending-edits'
+import { pruneDemotedFrameTargets } from './prototype'
+import { frameCropPatches } from './selection-properties'
+import { canChangeSketchContainer } from './sketch-sections'
+
+const DEFAULT_CONTAINER_NAMES: Record<'frame' | 'group' | 'section', readonly string[]> = {
+  frame: ['画框', '画板', 'Frame', 'Artboard'],
+  group: ['编组', 'Group'],
+  section: ['分区', 'Section'],
+}
+
+function localizedDefaultContainerName(targetKind: 'frame' | 'group' | 'section', locale: 'zh-CN' | 'en'): string {
+  if (targetKind === 'section') return localizedGeneratedName(locale, '分区', 'Section')
+  if (targetKind === 'frame') return localizedGeneratedName(locale, '画框', 'Frame')
+  return localizedGeneratedName(locale, '编组', 'Group')
+}
+
+/** Convert selected Figma containers between Frame, Group and Section while
+ * preserving Group Tint safety, rebasing Group content bounds & child repeat
+ * pivots, stripping non-layout child sizing, and pruning demoted frame
+ * prototype targets (#6999). */
+export function convertFigmaContainerType(editor: Editor, targetKind: 'frame' | 'group' | 'section') {
+  if (editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return
+  const before = editor.state.doc
+  const containerParents = editor.parentMap(before)
+  const locale = interfacePreference.getSnapshot().locale
+  const selected = editor.topSelection()
+  const ids = selected.filter(id => {
+    const n = before.nodes[id]
+    if (!n || n.kind === targetKind) return false
+    const parentId = containerParents.get(id)
+    const parentNode = parentId ? before.nodes[parentId] : undefined
+    return canChangeSketchContainer(before, n, parentNode, targetKind)
+  })
+  if (!ids.length) return
+  if (ids.some(id => isEffectivelyLocked(before, id, containerParents))) {
+    editor.notify('请先解锁选中的图层及其父级', { key: 'lockedLayerEditBlocked' })
+    return
+  }
+  // A plain group's visible fills are a Sketch Group Tint stack; converting it
+  // directly into a frame or section would turn the tint into an opaque
+  // background rectangle and corrupt the composited artwork.
+  if (
+    targetKind !== 'group' &&
+    ids.some(id => before.nodes[id].kind === 'group' && before.nodes[id].fills.some(paint => paint.visible && paint.opacity > 0))
+  ) {
+    editor.notify('请先移除编组色调，再将编组转换为画框。', { key: 'groupTintConvertBlocked' })
+    return
+  }
+
+  const cropPatches = new Map<string, Partial<DesignNode>>()
+  if (targetKind !== 'group') {
+    for (const id of ids) {
+      const n = before.nodes[id]
+      if (n.kind !== 'group' || !n.children.length) continue
+      const box = containerContentBounds(before, id, containerParents)
+      const rebased = frameCropPatches(before, id, {
+        transform: multiply(n.transform, translate(box.x, box.y)),
+        width: Math.max(0.01, box.width),
+        height: Math.max(0.01, box.height),
+      })
+      for (const [nodeId, patch] of Object.entries(rebased)) {
+        cropPatches.set(nodeId, { ...cropPatches.get(nodeId), ...patch })
+      }
+    }
+  }
+
+  const label = targetKind === 'section' ? '转换为分区' : targetKind === 'frame' ? '转换为画框' : '转换为编组'
+  editor.change(label, draft => {
+    for (const [nodeId, patch] of cropPatches) {
+      const target = draft.nodes[nodeId]
+      if (target) Object.assign(target, patch)
+    }
+    for (const id of ids) {
+      const n = draft.nodes[id]
+      if (!n || n.kind === targetKind) continue
+      const prevKind = n.kind as 'frame' | 'group' | 'section'
+      if (DEFAULT_CONTAINER_NAMES[prevKind]?.includes(n.name)) {
+        n.name = localizedDefaultContainerName(targetKind, locale)
+      }
+      n.kind = targetKind
+      delete n.graphic
+      if (targetKind === 'section' || targetKind === 'group') {
+        delete n.layout
+        if (n.sizing && (n.sizing.width === 'hug' || n.sizing.height === 'hug')) {
+          n.sizing = {
+            ...n.sizing,
+            width: n.sizing.width === 'hug' ? 'fixed' : n.sizing.width,
+            height: n.sizing.height === 'hug' ? 'fixed' : n.sizing.height,
+          }
+        }
+        for (const childId of n.children) {
+          const child = draft.nodes[childId]
+          if (!child?.sizing) continue
+          const cleaned = clearNonLayoutSizing(child.sizing)
+          if (cleaned) child.sizing = cleaned
+        }
+        delete n.layoutGrid
+        delete n.layoutGrids
+        delete n.prototypeOverflow
+        delete n.sketchTemplate
+        delete n.spatial
+        if (n.bindings) {
+          for (const key of Object.keys(n.bindings)) {
+            if (key === 'layout' || key.startsWith('layout.') || key.startsWith('layoutGrids.')) delete n.bindings[key]
+          }
+          if (!Object.keys(n.bindings).length) delete n.bindings
+        }
+        if (n.styleRefs) {
+          delete n.styleRefs.layoutGrids
+          if (!Object.keys(n.styleRefs).length) delete n.styleRefs
+        }
+      }
+      if (targetKind === 'group') {
+        n.clip = false
+        delete n.devStatus
+        delete n.guides
+        delete n.strokeWeights
+        n.fills = []
+        n.strokes = []
+        delete n.sketchLayerStyleOverridden
+        if (n.bindings) {
+          for (const key of Object.keys(n.bindings)) {
+            if (key.startsWith('strokeWeights.') || key.startsWith('fills.') || key.startsWith('strokes.')) delete n.bindings[key]
+          }
+          if (!Object.keys(n.bindings).length) delete n.bindings
+        }
+        if (n.styleRefs) {
+          delete n.styleRefs.fills
+          delete n.styleRefs.strokes
+          if (!Object.keys(n.styleRefs).length) delete n.styleRefs
+        }
+      }
+    }
+    if (targetKind === 'group') {
+      pruneDemotedFrameTargets(draft, ids)
+    }
+  }, selected)
+}

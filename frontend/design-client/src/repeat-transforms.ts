@@ -1,5 +1,6 @@
 import { cloneValue } from './draft'
 import { utf8ByteLength } from './shared/encoding'
+import { clearNonLayoutSizing } from './layout-sizing'
 import { node as createSceneNode, uid, type DesignDocument, type DesignNode, type Matrix, type Point } from './model'
 import { scenePoseSource } from './pose-document'
 /** Total appearances includes the source. Transform = (T(delta) T(pivot)
@@ -250,6 +251,16 @@ export function bakeRepeatsInDocument(
       grp.effects = []
       grp.blend = 'pass-through'
       grp.transform = [1, 0, 0, 1, ux, uy]
+      const parentId = parentIdOf.get(rootId)
+      const parentNode = parentId ? d.nodes[parentId] : undefined
+      const parentFlows = !!parentNode?.layout && parentNode.layout.mode !== 'none'
+      if (rootSource.constraints) grp.constraints = cloneValue(rootSource.constraints)
+      if (rootSource.sizing) {
+        const inherited = cloneValue(rootSource.sizing)
+        if (inherited.width === 'hug') inherited.width = 'fixed'
+        if (inherited.height === 'hug') inherited.height = 'fixed'
+        grp.sizing = parentFlows ? inherited : (clearNonLayoutSizing(inherited) ?? inherited)
+      }
       for (const cid of expandedRoots) {
         const child = d.nodes[cid]
         if (!child) continue
@@ -261,6 +272,13 @@ export function bakeRepeatsInDocument(
           child.transform[4] - ux,
           child.transform[5] - uy,
         ]
+        if (child.sizing) {
+          const cleaned = clearNonLayoutSizing(child.sizing)
+          if (cleaned) child.sizing = cleaned
+        }
+        if (child.constraints) {
+          child.constraints = { ...child.constraints, referenceWidth: null, referenceHeight: null }
+        }
       }
       grp.children = expandedRoots
       d.nodes[groupId] = grp

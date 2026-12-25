@@ -13,6 +13,8 @@ import { interfacePreference } from './interface-preference'
 import { TEXT_PATH_SOURCE_BINDING } from './text-path-link'
 import { tileSketchSection, SKETCH_SECTION_PADDING } from './sketch-sections'
 import { isSlotHost } from './component-slots'
+import { hoistVariantSetLayoutSizing } from './layout-sizing'
+import { transformRepeatPivot } from './commands/structure-plan'
 import { peekChangedNodes, equalValue } from './document-patch'
 import { isEffectivelyLocked } from './layer-lock'
 import { remapUnifiedComponentPropertyReferences } from './component-property-variables'
@@ -2614,11 +2616,18 @@ export function variantSet(
   }
   const invWm = inverse(wm)
   ids.forEach((id, i) => {
-    d.nodes[id].transform = multiply(invWm, worldMatrix(d, id, parents))
-    if (naming) d.nodes[id].name = Object.values(naming.properties[i]).join('/')
-    d.nodes[id].component!.variants = naming?.properties[i] ?? { [copy.axis]: i === 0 ? copy.initial : `${copy.variantPrefix}${i + 1}` }
-    if (!d.nodes[id].mask) delete d.nodes[id].maskChain
+    const member = d.nodes[id]
+    if (member.repeat) {
+      const oldParent = parents.get(id) ?? page
+      const oldParentWorld = d.nodes[oldParent] ? worldMatrix(d, oldParent, parents) : ([1, 0, 0, 1, 0, 0] as const)
+      member.repeat = transformRepeatPivot(member.repeat, multiply(invWm, [...oldParentWorld]))
+    }
+    member.transform = multiply(invWm, worldMatrix(d, id, parents))
+    if (naming) member.name = Object.values(naming.properties[i]).join('/')
+    if (member.component) member.component.variants = naming?.properties[i] ?? { [copy.axis]: i === 0 ? copy.initial : `${copy.variantPrefix}${i + 1}` }
+    if (!member.mask) delete member.maskChain
   })
+  hoistVariantSetLayoutSizing(parentNode, set, ids.map((id) => d.nodes[id]))
   set.children = [...ids]
   d.nodes[set.id] = set
   list.splice(at, 0, set.id)

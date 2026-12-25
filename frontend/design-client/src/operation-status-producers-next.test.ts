@@ -14,6 +14,7 @@ const libraryOperations = readFileSync(new URL('./sketch-library-operations.ts',
 const libraryWorkspace = readFileSync(new URL('./SketchLibraryWorkspace.tsx', import.meta.url), 'utf8')
 const sketchDetach = readFileSync(new URL('./sketch-detach.ts', import.meta.url), 'utf8')
 const persistence = readFileSync(new URL('./persistence.ts', import.meta.url), 'utf8')
+const figmaContainerCommands = readFileSync(new URL('./figma-container-commands.ts', import.meta.url), 'utf8')
 // Explicit producer allowlist. These checks are wiring contracts, not twenty
 // independently mounted workflows or twenty claimed Electron GUI operations.
 const geometry = readFileSync(new URL('./editor-geometry-actions.ts', import.meta.url), 'utf8')
@@ -67,6 +68,7 @@ const sources: Record<OperationStatus['key'], string> = {
  textPathRequiresContinuousPath: readFileSync(new URL('./utility-tools.tsx', import.meta.url), 'utf8'),
  bitmapEditLayerRequired: readFileSync(new URL('./PaintEditor.tsx', import.meta.url), 'utf8'),
  imageReduceReadOnly: commands, imageReduceNoImages: commands, imageReduceSelectLayers: commands,
+ groupTintConvertBlocked: figmaContainerCommands, lockedLayerEditBlocked: figmaContainerCommands,
 }
 test.each(Object.keys(sources) as OperationStatus['key'][])('explicit producer %s localizes only tagged display; raw diagnostic/history APIs remain raw', key => {
  expect(sources[key]).toContain(`'${key}'`)

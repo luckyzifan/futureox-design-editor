@@ -3,7 +3,8 @@ import { geometry_json } from './generated/design-kernel/design_kernel'
 import { compiledKernelModule } from './kernel/module'
 import { allParents, apply, bounds, inverse, multiply, worldMatrix } from './geometry'
 import { imageUvTransform } from './image-crop'
-import { identity, node, type DesignDocument, type DesignNode, type Matrix, type Network, type Paint, type Point } from './model'
+import { interfacePreference } from './interface-preference'
+import { identity, localizedGeneratedName, node, type DesignDocument, type DesignNode, type Matrix, type Network, type Paint, type Point } from './model'
 import { registerMainThreadPickCache, shapeBuilderSegmentRegions } from './shape-builder-picking'
 import { resourceLimits } from './resource-budget'
 import { hasOpenSiblingMaskChain } from './shape-creation'
@@ -240,6 +241,13 @@ function buildReplacements(
   const parentWorld = current.parentTransform
   const toParent = inverse(parentWorld)
   const imageSizes = result.imageSizes ?? {}
+  const locale = interfacePreference.getSnapshot().locale
+  const expandedStrokes = new Set<string>()
+  for (const region of result.regions) {
+    if (region.styleSource?.stroke !== undefined) {
+      expandedStrokes.add(`${region.styleSource.node}:${region.styleSource.stroke}`)
+    }
+  }
   let requiresSchema4 = false
 
   const replacements = result.networks.map((network, index) => {
@@ -261,7 +269,9 @@ function buildReplacements(
         [e.c1, e.c2].filter((p): p is NonNullable<typeof p> => !!p),
       ),
     ])
-    n.name = mode === 'merge' && index === result.networks.length - 1 ? '合并区域' : '构建区域'
+    n.name = mode === 'merge' && index === result.networks.length - 1
+      ? localizedGeneratedName(locale, '合并区域', 'Merged Region')
+      : localizedGeneratedName(locale, '构建区域', 'Built Region')
     n.width = Math.max(0.01, box.width)
     n.height = Math.max(0.01, box.height)
     n.transform = [1, 0, 0, 1, box.x, box.y]
@@ -300,25 +310,31 @@ function buildReplacements(
     ) {
       requiresSchema4 = true
     }
-    const isMergedOutput = mode === 'merge' && index === result.networks.length - 1
     const sourceHasVisibleFill = source.fills.some((f) => f.visible && f.opacity > 0)
-    const sourceHasVisibleStroke = source.strokes.some((s) => s.visible && s.width > 0 && s.paint.visible)
-    if (style.stroke === undefined && sourceHasVisibleStroke && (!sourceHasVisibleFill || isMergedOutput)) {
-      n.strokes = source.strokes.map((st, strokeIdx) => ({
-        ...cloneValue(st),
-        paint: remapPaintToTarget(
-          st.paint,
-          source,
-          targetWorld,
-          n.width,
-          n.height,
-          imageSizes[`s:${style.node}:${strokeIdx}`],
-        ),
-      }))
+    // Keep stroke semantics consistent across merge and erase (#7010): when the
+    // kernel has already expanded a visible stroke into standalone stroke-band
+    // regions, never duplicate it onto filled interior regions (including the
+    // merged output). Keep any non-expanded strokes (and wireframe strokes on
+    // fill-less shapes) uniformly on all interior regions.
+    if (style.stroke === undefined) {
+      n.strokes = source.strokes.flatMap((st, strokeIdx) => {
+        if (sourceHasVisibleFill && expandedStrokes.has(`${style.node}:${strokeIdx}`)) return []
+        return [{
+          ...cloneValue(st),
+          paint: remapPaintToTarget(
+            st.paint,
+            source,
+            targetWorld,
+            n.width,
+            n.height,
+            imageSizes[`s:${style.node}:${strokeIdx}`],
+          ),
+        }]
+      })
     } else {
       n.strokes = []
     }
-    n.effects = []
+    n.effects = cloneValue(source.effects)
     n.opacity = source.opacity
     n.blend = source.blend
     return n
@@ -697,12 +713,15 @@ export function collectFlattenTargets(
     localPreservedSet: Set<string>,
     seen: Set<string>,
     insideContainer = false,
+    insideBoolean = false,
   ) => {
     if (seen.has(id)) return
     const n = doc.nodes[id]
     if (!n) return
     if (!n.visible || n.locked || n.kind === 'slice' || n.instance || n.component || n.componentSet) {
-      if (insideContainer && !localPreservedSet.has(id)) {
+      // Hidden operands inside a live boolean group dissolve with the boolean
+      // on flatten instead of resurrecting as sibling canvas layers (#7010).
+      if (insideContainer && !(insideBoolean && !n.visible) && !localPreservedSet.has(id)) {
         localPreservedSet.add(id)
         localPreserved.push(id)
       }
@@ -711,11 +730,11 @@ export function collectFlattenTargets(
     seen.add(id)
     if ((n.kind === 'group' || n.kind === 'frame' || n.kind === 'section') && n.children.length && !n.booleanOperation) {
       if ((n.kind === 'frame' || n.kind === 'section') && n.fills.some(fill => fill.visible && fill.opacity > 0)) into.push(id)
-      n.children.forEach(child => collectLeaves(child, into, localPreserved, localPreservedSet, seen, true))
+      n.children.forEach(child => collectLeaves(child, into, localPreserved, localPreservedSet, seen, true, insideBoolean))
       return
     }
     if (n.booleanOperation && n.children.length) {
-      n.children.forEach(child => collectLeaves(child, into, localPreserved, localPreservedSet, seen, true))
+      n.children.forEach(child => collectLeaves(child, into, localPreserved, localPreservedSet, seen, true, true))
       return
     }
     into.push(id)

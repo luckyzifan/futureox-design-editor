@@ -1,5 +1,5 @@
 import type { Bounds, DesignDocument, DesignNode, Matrix, Point } from '../model'
-import { identity } from '../model'
+import { defaultSizing, identity } from '../model'
 import { allParents, boxPoints, bounds, worldMatrix, type ParentMap } from '../geometry'
 import { kernelBounds } from '../kernel/picking'
 import { apply, inverse as affineInverse, multiply, translate, unionBounds } from './affine'
@@ -9,7 +9,7 @@ import { applyChildListPlan, applyTransformPlan } from './apply-plan'
 import { CORE_SELECTION_PROFILE } from './profiles'
 import type { AlignCommand } from '../align-engine'
 import { isMultiFrameSelection, multiFrameAlignPatches } from '../multi-edit'
-import { absoluteSizing, clearNonLayoutSizing } from '../layout-sizing'
+import { absoluteSizing, clearGridPlacement, clearNonLayoutSizing } from '../layout-sizing'
 import { isSketchHotspot } from '../sketch-hotspot'
 
 /** Internal command facts, not caller-supplied authority or an API version.
@@ -380,14 +380,64 @@ export function applySelectionUnwrap(doc: DesignDocument, plan: SelectionUnwrap)
     resetReparentedConstraints(doc, entry.children)
     const parentNode = doc.nodes[entry.parent]
     const parentFlows = activeLayout(parentNode)
+    const parentIsGrid = parentNode?.layout?.mode === 'grid'
+    const containerNode = doc.nodes[entry.id]
+    const containerSizing = containerNode?.sizing
+    const singleChild = entry.children.length === 1
     // Release only the removed container's direct mask scope. Nested scopes stay.
     // The mask layer itself stops being a mask entirely, so its mode and chain
     // marker must not survive as orphan metadata (#2621).
     for (const id of entry.children) {
       const child = doc.nodes[id]
-      if (!parentFlows && child.sizing) {
-        const next = clearNonLayoutSizing(child.sizing)
-        if (next) child.sizing = next
+      if (!parentFlows) {
+        if (child.sizing) {
+          const next = clearNonLayoutSizing(child.sizing)
+          if (next) child.sizing = next
+        }
+      } else if (containerSizing?.absolute) {
+        const next = absoluteSizing(child.sizing)
+        clearGridPlacement(next)
+        child.sizing = next
+        if (containerNode?.constraints && !child.constraints) {
+          child.constraints = { ...containerNode.constraints, referenceWidth: null, referenceHeight: null }
+        }
+      } else if (singleChild && containerSizing) {
+        const canHug = child.kind === 'text' || activeLayout(child)
+        const next = { ...defaultSizing(), ...child.sizing }
+        let changed = false
+        if (containerSizing.width === 'fill' || containerSizing.width === 'relative') {
+          next.width = containerSizing.width
+          if (containerSizing.width === 'relative' && containerSizing.widthRatio !== undefined) next.widthRatio = containerSizing.widthRatio
+          else delete next.widthRatio
+          changed = true
+        }
+        if (containerSizing.height === 'fill' || containerSizing.height === 'relative') {
+          next.height = containerSizing.height
+          if (containerSizing.height === 'relative' && containerSizing.heightRatio !== undefined) next.heightRatio = containerSizing.heightRatio
+          else delete next.heightRatio
+          changed = true
+        }
+        if (containerSizing.alignSelf && !child.sizing?.alignSelf) {
+          next.alignSelf = containerSizing.alignSelf
+          changed = true
+        }
+        if (parentIsGrid) {
+          if ((containerSizing.columnSpan ?? 1) > 1) { next.columnSpan = containerSizing.columnSpan; changed = true }
+          if ((containerSizing.rowSpan ?? 1) > 1) { next.rowSpan = containerSizing.rowSpan; changed = true }
+          if (containerSizing.columnStart !== undefined) { next.columnStart = containerSizing.columnStart; changed = true }
+          if (containerSizing.rowStart !== undefined) { next.rowStart = containerSizing.rowStart; changed = true }
+          if (containerSizing.justifySelf !== undefined) { next.justifySelf = containerSizing.justifySelf; changed = true }
+        } else if (clearGridPlacement(next)) {
+          changed = true
+        }
+        if (!canHug) {
+          if (next.width === 'hug') { next.width = 'fixed'; changed = true }
+          if (next.height === 'hug') { next.height = 'fixed'; changed = true }
+        }
+        if (changed) child.sizing = next
+      } else if (!parentIsGrid && child.sizing) {
+        const next = { ...child.sizing }
+        if (clearGridPlacement(next)) child.sizing = next
       }
       if (child.mask) {
         child.mask = false

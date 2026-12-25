@@ -1,4 +1,6 @@
 import { requestSettingsSection } from './settings-section'
+import { convertFigmaContainerType } from './figma-container-commands'
+export { convertFigmaContainerType }
 import { addSketchEffectCommand } from './sketch-effect-command'
 import { executeFitFrameContent } from './editor-fit-frame-content'
 import { copySketchLayerIds } from './sketch-plugin-actions'
@@ -620,74 +622,6 @@ export function fitEditorCamera(editor: Editor, size: { width: number; height: n
 type PaintStack = 'fills' | 'strokes'
 function nodeHasRemovablePaint(node: DesignNode | undefined, stack: PaintStack): boolean {
   return hasClearableStyleStack(node, stack)
-}
-export function convertFigmaContainerType(editor: Editor, targetKind: 'frame' | 'group' | 'section') {
-  if (editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return
-  const before = editor.state.doc
-  const containerParents = editor.parentMap(before)
-  const en = interfacePreference.getSnapshot().locale === 'en'
-  const defaultNames: Record<'frame' | 'group' | 'section', readonly string[]> = {
-    frame: ['画框', '画板', 'Frame', 'Artboard'],
-    group: ['编组', 'Group'],
-    section: ['分区', 'Section'],
-  }
-  const label = targetKind === 'section' ? '转换为分区' : targetKind === 'frame' ? '转换为画框' : '转换为编组'
-  editor.update(editor.topSelection(), n => {
-    const parentId = containerParents.get(n.id)
-    const parentNode = parentId ? before.nodes[parentId] : undefined
-    if (n.kind === targetKind || !canChangeSketchContainer(before, n, parentNode, targetKind)) return
-    const prevKind = n.kind as 'frame' | 'group' | 'section'
-    if (defaultNames[prevKind]?.includes(n.name)) {
-      n.name = targetKind === 'section' ? (en ? 'Section' : '分区') : targetKind === 'frame' ? (en ? 'Frame' : '画框') : (en ? 'Group' : '编组')
-    }
-    n.kind = targetKind
-    delete n.graphic
-    if (targetKind === 'section' || targetKind === 'group') {
-      delete n.layout
-      if (n.sizing && (n.sizing.width === 'hug' || n.sizing.height === 'hug')) {
-        n.sizing = {
-          ...n.sizing,
-          width: n.sizing.width === 'hug' ? 'fixed' : n.sizing.width,
-          height: n.sizing.height === 'hug' ? 'fixed' : n.sizing.height,
-        }
-      }
-      delete n.layoutGrid
-      delete n.layoutGrids
-      delete n.prototypeOverflow
-      delete n.sketchTemplate
-      delete n.spatial
-      if (n.bindings) {
-        for (const key of Object.keys(n.bindings)) {
-          if (key === 'layout' || key.startsWith('layout.') || key.startsWith('layoutGrids.')) delete n.bindings[key]
-        }
-        if (!Object.keys(n.bindings).length) delete n.bindings
-      }
-      if (n.styleRefs) {
-        delete n.styleRefs.layoutGrids
-        if (!Object.keys(n.styleRefs).length) delete n.styleRefs
-      }
-    }
-    if (targetKind === 'group') {
-      n.clip = false
-      delete n.devStatus
-      delete n.guides
-      delete n.strokeWeights
-      n.fills = []
-      n.strokes = []
-      delete n.sketchLayerStyleOverridden
-      if (n.bindings) {
-        for (const key of Object.keys(n.bindings)) {
-          if (key.startsWith('strokeWeights.') || key.startsWith('fills.') || key.startsWith('strokes.')) delete n.bindings[key]
-        }
-        if (!Object.keys(n.bindings).length) delete n.bindings
-      }
-      if (n.styleRefs) {
-        delete n.styleRefs.fills
-        delete n.styleRefs.strokes
-        if (!Object.keys(n.styleRefs).length) delete n.styleRefs
-      }
-    }
-  }, label)
 }
 
 export async function dispatchEditorCommand(editor: Editor, command: EditorCommand, options: {
