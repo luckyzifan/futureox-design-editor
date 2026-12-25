@@ -3947,6 +3947,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           currentDocument={s.doc} selection={s.selection}
           unsaved={desktopSession ? desktopStatus.dirty : saver.dirty}
           initialCreateMilestone={historyCreateMilestone} initialCompare={historyInitialCompare}
+          readOnly={figmaDev || desktopStatus.workspaceObserver || desktopStatus.fileReadonly || editor.readOnly}
           beforeLocalRestore={() => {
             if (hasPendingEdits(editor) || editor.interactionActive || editor.state.busy || switchGate.current)
               throw new Error('请先完成当前输入或操作，再恢复历史版本；当前修改已保留')

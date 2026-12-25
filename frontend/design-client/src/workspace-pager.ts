@@ -1,11 +1,16 @@
 import { deflateSync, inflateSync, strFromU8, strToU8 } from 'fflate'
-import type { DocumentText } from './resident-document-encoder'
+import { createDeflateDocumentText, validZlibEnvelope, type DocumentText } from './resident-document-encoder'
+
+export type WorkspaceSwapSource =
+  | { kind: 'json'; json: string }
+  | { kind: 'zlib'; bytes: Uint8Array }
+  | { kind: 'raw-deflate'; bytes: Uint8Array; uncompressedBytes: number }
 
 export type WorkspacePageText = {
   bytes: number
   read(): DocumentText | Promise<DocumentText>
-  /** Optional raw UTF-16 JSON or already-deflated bytes for synchronous zswap page-out. */
-  swapSource?: { kind: 'json'; json: string } | { kind: 'deflate'; bytes: Uint8Array }
+  /** Optional raw UTF-16 JSON or already-compressed bytes for synchronous zswap page-out. */
+  swapSource?: WorkspaceSwapSource
 }
 
 export type WorkspacePageEntry<P = unknown> = {
@@ -119,27 +124,54 @@ function decodeSwapText(compressed: Uint8Array): DocumentText | Promise<Document
   return { json: strFromU8(inflateSync(compressed)) }
 }
 
-function makeSwapText(slot: SwapSlot): WorkspacePageText {
+function makeSwapText(slot: SwapSlot, onCorrupt?: () => void): WorkspacePageText {
   const compressed = slot.compressed
   if (slot.format === 'zlib-passthrough') {
     const bytes = compressed
     return {
       bytes: bytes.byteLength,
-      read: () => ({ json: '', documentDeflate: bytes }),
-      swapSource: { kind: 'deflate', bytes },
+      read: () => {
+        try {
+          return createDeflateDocumentText(bytes, onCorrupt)
+        } catch (error) {
+          onCorrupt?.()
+          throw error
+        }
+      },
+      swapSource: { kind: 'zlib', bytes },
     }
   }
   if (slot.pending) {
     const pending = slot.pending
     return {
       bytes: slot.uncompressedBytes,
-      read: async () => decodeSwapText(await pending),
+      read: async () => {
+        try {
+          return await decodeSwapText(await pending)
+        } catch (error) {
+          onCorrupt?.()
+          throw error
+        }
+      },
     }
   }
   return {
     bytes: slot.uncompressedBytes,
-    read: () => decodeSwapText(compressed),
-    swapSource: { kind: 'deflate', bytes: compressed },
+    read: () => {
+      try {
+        const decoded = decodeSwapText(compressed)
+        return decoded instanceof Promise
+          ? decoded.catch(error => {
+              onCorrupt?.()
+              throw error
+            })
+          : decoded
+      } catch (error) {
+        onCorrupt?.()
+        throw error
+      }
+    },
+    swapSource: { kind: 'raw-deflate', bytes: compressed, uncompressedBytes: slot.uncompressedBytes },
   }
 }
 
@@ -272,7 +304,9 @@ export class WorkspacePager<P = unknown> {
       hash: swapped.hash,
       updatedAt: swapped.updatedAt,
       bytes: swapped.compressed.byteLength,
-      snapshot: makeSwapText(swapped),
+      snapshot: makeSwapText(swapped, () => {
+        if (this.swap.get(id) === swapped) this.deleteSwap(id)
+      }),
     }
   }
 
@@ -385,10 +419,18 @@ export class WorkspacePager<P = unknown> {
     let compressed: Uint8Array
     let format: SwapSlot['format']
     let uncompressedBytes: number
-    if (source.kind === 'deflate') {
+    if (source.kind === 'zlib') {
+      if (!validZlibEnvelope(source.bytes)) {
+        this.evictions += 1
+        return
+      }
       compressed = source.bytes
       format = 'zlib-passthrough'
-      uncompressedBytes = entry.snapshot.bytes
+      uncompressedBytes = entry.snapshot.bytes || compressed.byteLength
+    } else if (source.kind === 'raw-deflate') {
+      compressed = source.bytes
+      format = 'raw-deflate'
+      uncompressedBytes = source.uncompressedBytes > 0 ? source.uncompressedBytes : entry.snapshot.bytes
     } else {
       const json = source.json
       if (hasLoneSurrogateOrBom(json)) {
