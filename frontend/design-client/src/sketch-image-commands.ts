@@ -18,6 +18,7 @@ import {
 import { bytesToBase64 } from './shared/encoding'
 import { kernelTranscodeExportPngWithQuality } from './kernel/picking'
 import { managedRasterReducible, managedRasterTrimmable, encodePngBytesWithColorMetadata, encodePngDataUriWithColorMetadata } from './png-color-metadata'
+import { movePaintRow } from './paint-row-clipboard'
 import { deleteSketchNodeBinding, readSketchNodeBinding } from './sketch-node-bindings'
 
 export const sketchImageCommandIds = [
@@ -331,6 +332,11 @@ export async function trimImageTransparency(editor: Editor): Promise<TrimTranspa
       layer.transform = multiply(layer.transform, [1, 0, 0, 1, plan.rect.x, plan.rect.y])
       layer.width = plan.rect.width
       layer.height = plan.rect.height
+      if (layer.bindings) {
+        delete layer.bindings.width
+        delete layer.bindings.height
+        if (!Object.keys(layer.bindings).length) delete layer.bindings
+      }
     }
   })
   return { status: res.status === 'committed' ? 'trimmed' : 'stale', trimmedCount: plans.length }
@@ -346,8 +352,9 @@ export function replaceImageWithFill(editor: Editor): boolean {
     for (const id of ids) {
       const layer = draft.nodes[id]
       if (!layer || layer.locked) continue
-      const fill = primaryImageFill(layer)
-      if (!fill?.image) continue
+      const fillIndex = layer.fills.findIndex(f => f.kind === 'image' && !!f.image && !f.video)
+      if (fillIndex < 0) continue
+      const fill = layer.fills[fillIndex]
       const convertedFill: Paint = {
         ...cloneValue(fill),
         id: uid(),
@@ -356,8 +363,8 @@ export function replaceImageWithFill(editor: Editor): boolean {
       }
       delete convertedFill.transform
       delete convertedFill.tile
-      const others = layer.fills.filter(item => item.id !== fill.id)
-      layer.fills = [convertedFill, ...others]
+      layer.fills[fillIndex] = convertedFill
+      if (fillIndex > 0) movePaintRow(layer, 'fills', fillIndex, 0)
       // Imported Sketch bitmaps are image-filled rectangles tagged
       // sketchSourceBitmap; older documents may carry the legacy sketchBitmap
       // marker. Clear both so the layer exports as a normal shape fill.

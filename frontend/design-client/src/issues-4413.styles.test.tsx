@@ -78,24 +78,27 @@ test('#4413 updating a Figma fill style never writes strokes/effects and cleans 
   expect(editor.state.doc.nodes[linked.id].strokes).toEqual(linked.strokes)
   expect(editor.state.doc.nodes[linked.id].effects).toEqual([])
 
-  // A previously polluted fill style is repaired by a clean-source update.
-  const polluted = styleFixture()
-  polluted.doc.designSystem!.styles[polluted.styleId].strokes = [stroke('#000000', 3)]
-  polluted.doc.designSystem!.styles[polluted.styleId].effects = [effect('shadow')]
-  polluted.doc.designSystem!.styles[polluted.styleId].bindings = { 'fills.0.color': 'fillVar', 'strokes.0.paint.color': 'strokeVar' }
-  polluted.doc.nodes[polluted.source.id].strokes = []
-  polluted.doc.nodes[polluted.source.id].effects = []
-  polluted.doc.nodes[polluted.source.id].bindings = { 'fills.0.color': 'fillVar' }
-  const cleanEditor = makeEditor(polluted.doc)
-  mount(<FigmaSharedStylePicker editor={cleanEditor} node={cleanEditor.state.doc.nodes[polluted.source.id]} field="fills" />)
+  // Cross-format Sketch layer styles carrying strokes/effects keep those
+  // unrelated fields and bindings intact when only the fills palette updates (#6842).
+  const carried = styleFixture()
+  const carriedStrokes = [stroke('#000000', 3)]
+  const carriedEffects = [effect('shadow')]
+  carried.doc.designSystem!.styles[carried.styleId].strokes = carriedStrokes
+  carried.doc.designSystem!.styles[carried.styleId].effects = carriedEffects
+  carried.doc.designSystem!.styles[carried.styleId].bindings = { 'fills.0.color': 'fillVar', 'strokes.0.paint.color': 'strokeVar' }
+  carried.doc.nodes[carried.source.id].strokes = []
+  carried.doc.nodes[carried.source.id].effects = []
+  carried.doc.nodes[carried.source.id].bindings = { 'fills.0.color': 'fillVar' }
+  const cleanEditor = makeEditor(carried.doc)
+  mount(<FigmaSharedStylePicker editor={cleanEditor} node={cleanEditor.state.doc.nodes[carried.source.id]} field="fills" />)
   const triggers = [...document.querySelectorAll<HTMLButtonElement>('[data-testid="shared-style-trigger-fills"]')]
   act(() => { triggers[triggers.length - 1]!.click() })
-  const updates = [...document.querySelectorAll<HTMLButtonElement>(`[data-testid="shared-style-update-${polluted.styleId}"]`)]
+  const updates = [...document.querySelectorAll<HTMLButtonElement>(`[data-testid="shared-style-update-${carried.styleId}"]`)]
   act(() => { updates[updates.length - 1]!.click() })
-  style = cleanEditor.state.doc.designSystem!.styles[polluted.styleId]
-  expect(style.strokes).toBeUndefined()
-  expect(style.effects).toBeUndefined()
-  expect(style.bindings).toEqual({ 'fills.0.color': 'fillVar' })
+  style = cleanEditor.state.doc.designSystem!.styles[carried.styleId]
+  expect(style.strokes).toEqual(carriedStrokes)
+  expect(style.effects).toEqual(carriedEffects)
+  expect(style.bindings).toEqual({ 'fills.0.color': 'fillVar', 'strokes.0.paint.color': 'strokeVar' })
   expect(() => validateDocument(cleanEditor.authoredDocument)).not.toThrow()
 })
 

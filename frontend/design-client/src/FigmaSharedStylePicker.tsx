@@ -335,7 +335,8 @@ export function FigmaSharedStylePicker({ editor, node: providedNode, nodes, fiel
 
   const updateFromSelection = (styleId: string) => {
     if (editor.readOnly || isReadOnlyExternalStyle(editor.state.doc, styleId) || !canCreateFromNode || !node) return
-    const current = editor.state.doc.nodes[node.id]
+    editor.clearTransientPreview()
+    const current = (editor.authoredDocument ?? editor.state.doc).nodes[node.id]
     if (!current) return
     editor.change('更新共享样式', draft => {
       const existing = draft.designSystem?.styles[styleId]
@@ -343,11 +344,32 @@ export function FigmaSharedStylePicker({ editor, node: providedNode, nodes, fiel
       const next = captureStyleRecord(field, current, existing.name)
       // Field-scoped update: only this field's palette (and its bindings) is
       // replaced; unrelated carried strokes/effects stay untouched.
+      if (field === 'strokes' && existing.kind === 'paint' && existing.strokes?.length) {
+        existing.strokes = jsonClone(current.strokes)
+        const strokeBindings = captureNodeStyleBindings('strokes', current)
+        const kept: Record<string, string> = {}
+        for (const [path, varId] of Object.entries(existing.bindings ?? {})) {
+          if (!path.startsWith('strokes.')) kept[path] = varId
+        }
+        const merged = { ...kept, ...(strokeBindings ?? {}) }
+        if (Object.keys(merged).length) existing.bindings = merged
+        else delete existing.bindings
+        return
+      }
       existing.value = next.value
-      delete existing.strokes
-      delete existing.effects
-      if (next.bindings) existing.bindings = next.bindings
-      else delete existing.bindings
+      if (field === 'fills' || field === 'strokes') {
+        const kept: Record<string, string> = {}
+        for (const [path, varId] of Object.entries(existing.bindings ?? {})) {
+          if (!path.startsWith('fills.')) kept[path] = varId
+        }
+        const merged = { ...kept, ...(next.bindings ?? {}) }
+        if (Object.keys(merged).length) existing.bindings = merged
+        else delete existing.bindings
+      } else if (next.bindings) {
+        existing.bindings = next.bindings
+      } else {
+        delete existing.bindings
+      }
     })
   }
 
@@ -363,7 +385,8 @@ export function FigmaSharedStylePicker({ editor, node: providedNode, nodes, fiel
     if (rawTrimmed && hasControlCharacters(rawTrimmed)) return
     const trimmed = rawTrimmed || `${node.name || 'Style'} ${en ? enTitle.replace(/s$/, '') : zhTitle}`
     if (!canCreateFromNode || trimmed.length > 512 || hasControlCharacters(trimmed)) return
-    const current = editor.state.doc.nodes[node.id]
+    editor.clearTransientPreview()
+    const current = (editor.authoredDocument ?? editor.state.doc).nodes[node.id]
     if (!current) return
     const styleId = uid()
     const style = captureStyleRecord(field, current, trimmed)
@@ -530,10 +553,15 @@ export function FigmaSharedStylePicker({ editor, node: providedNode, nodes, fiel
                               value={style.value[0].color}
                               onChange={nextColor => {
                                 if (editor.readOnly || isReadOnlyExternalStyle(editor.state.doc, id)) return
+                                editor.clearTransientPreview()
                                 editor.change('编辑共享颜色样式', draft => {
                                   const targetStyle = draft.designSystem?.styles[id]
                                   if (targetStyle?.kind === 'paint' && Array.isArray(targetStyle.value) && targetStyle.value[0]) {
                                     targetStyle.value[0].color = nextColor
+                                    if (targetStyle.bindings && Object.hasOwn(targetStyle.bindings, 'fills.0.color')) {
+                                      delete targetStyle.bindings['fills.0.color']
+                                      if (!Object.keys(targetStyle.bindings).length) delete targetStyle.bindings
+                                    }
                                   }
                                 })
                               }}

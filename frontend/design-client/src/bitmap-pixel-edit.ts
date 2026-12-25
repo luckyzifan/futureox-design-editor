@@ -235,6 +235,11 @@ export async function resizeSelectionToOriginalSize(
         }
         layer.width = spec.width
         layer.height = spec.height
+        if (layer.bindings) {
+          delete layer.bindings.width
+          delete layer.bindings.height
+          if (!Object.keys(layer.bindings).length) delete layer.bindings
+        }
         if (spec.paintId) {
           const fill = layer.fills.find(item => item.id === spec.paintId && item.kind === 'image')
           if (fill) {
@@ -246,6 +251,12 @@ export async function resizeSelectionToOriginalSize(
           const root = layer.instance.overrides.$root
           delete root.width
           delete root.height
+          if (root.bindings && typeof root.bindings === 'object' && !Array.isArray(root.bindings)) {
+            const rootBindings = root.bindings as Record<string, string>
+            delete rootBindings.width
+            delete rootBindings.height
+            if (!Object.keys(rootBindings).length) delete root.bindings
+          }
           if (!Object.keys(root).length) delete layer.instance.overrides.$root
         }
       }

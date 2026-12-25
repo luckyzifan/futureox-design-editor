@@ -13,6 +13,7 @@ import { tileSketchSection, SKETCH_SECTION_PADDING } from './sketch-sections'
 import { isSlotHost } from './component-slots'
 import { peekChangedNodes, equalValue } from './document-patch'
 import { isEffectivelyLocked } from './layer-lock'
+import { remapUnifiedComponentPropertyReferences } from './component-property-variables'
 import { localizedRuntimeError } from './runtime-error-i18n'
 import { VARIANT_BINDING_PREFIX, eraseVariantAxisBinding, pruneVariantAxisBindings } from './variant-binding-paths'
 import {
@@ -2627,6 +2628,20 @@ export function variantSet(
   set.children = [...ids]
   d.nodes[set.id] = set
   list.splice(at, 0, set.id)
+  // Resolve nested override targets before clearing member properties so
+  // instance-swap properties on combined members remain visible to lookup.
+  const overrideTargets = new Map<string, Map<string, string | undefined>>()
+  for (const inst of Object.values(d.nodes)) {
+    if (!inst.instance) continue
+    const targets = new Map<string, string | undefined>()
+    for (const [path, fields] of Object.entries(inst.instance.overrides)) {
+      if (path === '$root' || !fields || typeof fields !== 'object' || Array.isArray(fields)) continue
+      if (fields.propertyValues || fields.bindings) {
+        targets.set(path, overrideComponent(d, inst, path, fields))
+      }
+    }
+    if (targets.size) overrideTargets.set(inst.id, targets)
+  }
   // Promote and unify any existing member component properties onto the component set (#3161).
   const hoisted: Record<string, ComponentProperty> = {}
   const propIdRemap = new Map<string, Map<string, string>>() // memberId -> (oldPropId -> setPropId)
@@ -2666,18 +2681,8 @@ export function variantSet(
   }
   if (Object.keys(hoisted).length) {
     set.componentSetProperties = hoisted
-    // Remap existing instances of combined variants to the unified set property IDs.
-    for (const inst of Object.values(d.nodes)) {
-      if (!inst.instance) continue
-      const remap = propIdRemap.get(inst.instance.componentId)
-      if (!remap) continue
-      for (const [oldId, nextId] of remap) {
-        if (oldId !== nextId && Object.hasOwn(inst.instance.propertyValues, oldId)) {
-          inst.instance.propertyValues[nextId] = inst.instance.propertyValues[oldId]
-          delete inst.instance.propertyValues[oldId]
-        }
-      }
-    }
+    // Remap direct and nested instances (propertyValues and componentOverrides.* bindings).
+    remapUnifiedComponentPropertyReferences(d, propIdRemap, overrideTargets)
   }
   return set.id
 }

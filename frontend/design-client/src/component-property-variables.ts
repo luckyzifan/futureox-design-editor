@@ -144,3 +144,90 @@ export function removeComponentPropertyBinding(
     removeFrom(fields as Record<string, unknown>)
   }
 }
+
+/** Simultaneously remap component property IDs in a propertyValues record so
+ * swapped or merged property IDs never clobber each other. */
+export function remapPropertyValuesRecord(
+  values: Record<string, unknown> | undefined,
+  remap: ReadonlyMap<string, string>,
+): boolean {
+  if (!values || typeof values !== 'object' || Array.isArray(values)) return false
+  let changed = false
+  const next: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(values)) {
+    if (!remap.has(key)) next[key] = value
+  }
+  for (const [key, value] of Object.entries(values)) {
+    const mapped = remap.get(key)
+    if (mapped === undefined) continue
+    if (mapped !== key) changed = true
+    next[mapped] = value
+  }
+  if (!changed) return false
+  for (const key of Object.keys(values)) delete values[key]
+  Object.assign(values, next)
+  return true
+}
+
+/** Simultaneously remap `componentOverrides.<oldId>` keys in a bindings record. */
+export function remapComponentOverrideBindingsRecord(
+  bindings: Record<string, string> | undefined,
+  remap: ReadonlyMap<string, string>,
+): boolean {
+  const record = bindingRecord(bindings)
+  if (!record) return false
+  let changed = false
+  const next: Record<string, string> = {}
+  for (const [path, varId] of Object.entries(record)) {
+    if (!path.startsWith(COMPONENT_PROPERTY_BINDING_PREFIX)) {
+      next[path] = varId
+      continue
+    }
+    const propId = path.slice(COMPONENT_PROPERTY_BINDING_PREFIX.length)
+    if (!remap.has(propId)) next[path] = varId
+  }
+  for (const [path, varId] of Object.entries(record)) {
+    if (!path.startsWith(COMPONENT_PROPERTY_BINDING_PREFIX)) continue
+    const propId = path.slice(COMPONENT_PROPERTY_BINDING_PREFIX.length)
+    const mapped = remap.get(propId)
+    if (mapped === undefined) continue
+    if (mapped !== propId) changed = true
+    next[componentPropertyBindingPath(mapped)] = varId
+  }
+  if (!changed) return false
+  for (const key of Object.keys(record)) delete record[key]
+  Object.assign(record, next)
+  return true
+}
+
+/** Remap direct and nested instance propertyValues and componentOverrides.*
+ * bindings after member component properties are unified onto a component set. */
+export function remapUnifiedComponentPropertyReferences(
+  doc: DesignDocument,
+  propIdRemap: ReadonlyMap<string, ReadonlyMap<string, string>>,
+  overrideTargets: ReadonlyMap<string, ReadonlyMap<string, string | undefined>>,
+): void {
+  for (const inst of Object.values(doc.nodes)) {
+    if (!inst.instance) continue
+    const directRemap = propIdRemap.get(inst.instance.componentId)
+    if (directRemap) {
+      remapPropertyValuesRecord(inst.instance.propertyValues, directRemap)
+      remapComponentOverrideBindingsRecord(inst.bindings, directRemap)
+    }
+    const targets = overrideTargets.get(inst.id)
+    for (const [path, fields] of Object.entries(inst.instance.overrides)) {
+      if (!fields || typeof fields !== 'object' || Array.isArray(fields)) continue
+      const targetComponent = path === '$root' ? inst.instance.componentId : targets?.get(path)
+      const remap = targetComponent ? propIdRemap.get(targetComponent) : undefined
+      if (!remap) continue
+      remapPropertyValuesRecord(
+        (fields as { propertyValues?: Record<string, unknown> }).propertyValues,
+        remap,
+      )
+      remapComponentOverrideBindingsRecord(
+        (fields as { bindings?: Record<string, string> }).bindings,
+        remap,
+      )
+    }
+  }
+}

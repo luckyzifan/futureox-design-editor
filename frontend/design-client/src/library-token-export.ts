@@ -1657,83 +1657,223 @@ export function exportDocumentTokens(doc: DesignDocument, options: DocumentToken
   return { fileName: documentFileName(doc, scope, 'json'), json }
 }
 
-function cssSegment(value: string) {
-  const normalized = value.trim().replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '')
+const CSS_HEX_COLOR_RE = /^#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i
+const CSS_UNIT_RE = /^[A-Za-z%]{1,16}$/
+const CSS_NUMBER_TEXT_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/
+
+function isCssIdentCodePoint(cp: number): boolean {
+  return (
+    (cp >= 0x30 && cp <= 0x39) ||
+    (cp >= 0x41 && cp <= 0x5a) ||
+    (cp >= 0x61 && cp <= 0x7a) ||
+    cp === 0x5f ||
+    cp === 0x2d ||
+    cp === 0xb7 ||
+    (cp >= 0xc0 && cp <= 0xd6) ||
+    (cp >= 0xd8 && cp <= 0xf6) ||
+    (cp >= 0xf8 && cp <= 0x37d) ||
+    (cp >= 0x37f && cp <= 0x1fff) ||
+    (cp >= 0x200c && cp <= 0x200d) ||
+    (cp >= 0x203f && cp <= 0x2040) ||
+    (cp >= 0x2070 && cp <= 0x218f) ||
+    (cp >= 0x2c00 && cp <= 0x2fef) ||
+    (cp >= 0x3001 && cp <= 0xd7ff) ||
+    (cp >= 0xf900 && cp <= 0xfdcf) ||
+    (cp >= 0xfdf0 && cp <= 0xfffd) ||
+    (cp >= 0x10000 && cp <= 0x10ffff)
+  )
+}
+
+function cssSegment(value: string): string {
+  let out = ''
+  let pendingDash = false
+  for (const ch of value.normalize('NFC').trim()) {
+    const cp = ch.codePointAt(0) ?? 0
+    if (/[\p{L}\p{M}\p{N}_-]/u.test(ch) && isCssIdentCodePoint(cp)) {
+      if (pendingDash && out.length > 0 && !out.endsWith('-') && ch !== '-') out += '-'
+      pendingDash = false
+      out += ch
+    } else {
+      pendingDash = true
+    }
+  }
+  const normalized = out.replace(/^-+|-+$/g, '')
   return normalized || 'token'
 }
-function cssAttr(value: string) {
-  return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/[\u0000-\u001f\u007f]/g, '')
+
+function cssCommentText(value: string): string {
+  return value
+    .replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, ' ')
+    .replace(/(?<=\*)\/|(?<=\/)\*/g, ' $&')
+    .trim()
 }
-function cssVariableName(collectionName: string, tokenName: string, multi: boolean) {
+
+function cssStringContent(value: string): string {
+  let out = ''
+  for (const ch of value) {
+    const cp = ch.codePointAt(0) ?? 0
+    if (cp === 0) {
+      out += '\uFFFD'
+    } else if (cp <= 0x1f || cp === 0x7f || cp === 0x2028 || cp === 0x2029) {
+      out += `\\${cp.toString(16)} `
+    } else if (ch === '"' || ch === '\\') {
+      out += `\\${ch}`
+    } else {
+      out += ch
+    }
+  }
+  return out.replace(/\/\*/g, '/\\*').replace(/\*\//g, '*\\/')
+}
+
+function cssStringLiteral(value: string): string {
+  return `"${cssStringContent(value)}"`
+}
+
+function cssAttr(value: string): string {
+  return cssStringContent(value)
+}
+
+function cssVariableBaseName(collectionName: string, tokenName: string, multi: boolean): string {
   const path = tokenName.split('/').map(cssSegment).join('-')
   return multi ? `--${cssSegment(collectionName)}-${path}` : `--${path}`
 }
-function cssLiteral(value: unknown) {
-  if (typeof value === 'number') return String(value === 0 ? 0 : value)
+
+function buildCssVariableNameMap(
+  targets: readonly ResolvedTarget[],
+  entriesByTarget: ReadonlyMap<string, readonly ExportedVariable[]>,
+  multi: boolean,
+): Map<string, string> {
+  const items: Array<{ key: string; base: string }> = []
+  const counts = new Map<string, number>()
+  for (const target of targets) {
+    const entries = entriesByTarget.get(target.collectionId) ?? []
+    for (const { id, variable } of entries) {
+      if (!isRecord(variable) || variable.kind === undefined) continue
+      const base = cssVariableBaseName(target.collection.name, variable.name, multi)
+      const key = `${target.collectionId}\0${id}`
+      items.push({ key, base })
+      counts.set(base, (counts.get(base) ?? 0) + 1)
+    }
+  }
+  const names = new Map<string, string>()
+  const used = new Set<string>()
+  for (const { key, base } of items) {
+    if (counts.get(base) === 1) {
+      names.set(key, base)
+      used.add(base)
+    }
+  }
+  for (const { key, base } of items) {
+    if (names.has(key)) continue
+    let candidate = base
+    if (used.has(candidate)) {
+      let suffix = 2
+      while (used.has(`${base}-${suffix}`)) suffix++
+      candidate = `${base}-${suffix}`
+    }
+    names.set(key, candidate)
+    used.add(candidate)
+  }
+  return names
+}
+
+function cssLiteral(value: unknown, kind: string): string | undefined {
+  if (kind === 'number') {
+    if (typeof value !== 'number' || !Number.isFinite(value)) return undefined
+    return String(value === 0 ? 0 : value)
+  }
+  if (kind === 'timing') {
+    if (typeof value !== 'number' || !Number.isFinite(value)) return undefined
+    return `${value === 0 ? 0 : value}ms`
+  }
+  if (kind === 'boolean') {
+    if (typeof value !== 'boolean') return undefined
+    return value ? 'true' : 'false'
+  }
+  if (kind === 'string') {
+    if (typeof value !== 'string') return undefined
+    return cssStringLiteral(value)
+  }
+  if (kind === 'color') {
+    if (typeof value !== 'string') return undefined
+    const trimmed = value.trim()
+    if (validColor(trimmed, true) || CSS_HEX_COLOR_RE.test(trimmed)) return trimmed
+    fail('variable-value-invalid', 'color')
+  }
+  if (kind === 'easing') {
+    if (typeof value !== 'string') return undefined
+    const trimmed = value.trim()
+    if (isPrototypeEasing(trimmed)) return trimmed
+    fail('variable-value-invalid', 'easing')
+  }
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value === 0 ? 0 : value)
   if (typeof value === 'boolean') return value ? 'true' : 'false'
-  if (typeof value === 'string') return value
+  if (typeof value === 'string') return cssStringLiteral(value)
   return undefined
 }
+
 function cssTokenValue(
   system: DesignSystem,
   target: ResolvedTarget,
   id: string,
   variable: DesignSystem['variables'][string],
   mode: string,
-  multi: boolean,
-  included: ReadonlySet<string>,
+  cssNames: ReadonlyMap<string, string>,
 ) {
   const raw = effectiveRawValue(system, target.collectionId, target, id, variable, mode)
   if (raw === undefined) return undefined
   if (isRecord(raw) && typeof raw.alias === 'string') {
     const alias = raw.alias
     const aliasVariable = system.variables?.[alias]
-    if (aliasVariable && included.has(alias)) {
-      const aliasCollection = system.collections[aliasVariable.collection]
-      if (aliasCollection) {
-        const name = cssVariableName(aliasCollection.name, aliasVariable.name, multi)
-        return `var(${name})`
-      }
-    }
+    const aliasName =
+      cssNames.get(`${target.collectionId}\0${alias}`) ??
+      (aliasVariable ? cssNames.get(`${aliasVariable.collection}\0${alias}`) : undefined)
+    if (aliasName) return `var(${aliasName})`
+    let resolved: unknown
     try {
       const modes = { ...system.activeModes, [target.collectionId]: mode }
-      const resolved = resolveVariableValue(system, alias, modes, new Set<string>(), target.collectionId)
-      const literal = cssLiteral(resolved)
-      if (literal !== undefined) return literal
+      resolved = resolveVariableValue(system, alias, modes, new Set<string>(), target.collectionId)
     } catch {
       return undefined
     }
-    return undefined
+    return cssLiteral(resolved, aliasVariable?.kind ?? variable.kind)
   }
   const metadata = readDtcgTokenMetadata(system, id, mode)
   if (metadata && Object.is(metadata.stored, raw) && metadata.type === 'dimension' && isRecord(metadata.value)) {
     const amount = metadata.value.value
     const unit = metadata.value.unit
-    if ((typeof amount === 'number' || typeof amount === 'string') && typeof unit === 'string')
-      return `${amount}${unit}`
+    if (
+      ((typeof amount === 'number' && Number.isFinite(amount)) ||
+        (typeof amount === 'string' && CSS_NUMBER_TEXT_RE.test(amount.trim()))) &&
+      typeof unit === 'string' && CSS_UNIT_RE.test(unit)
+    ) {
+      const numeric = typeof amount === 'number' ? (amount === 0 ? 0 : amount) : amount.trim()
+      return `${numeric}${unit}`
+    }
   }
-  if (variable.kind === 'timing' && typeof raw === 'number') return `${raw}ms`
-  return cssLiteral(raw)
+  return cssLiteral(raw, variable.kind)
 }
 
 function buildDocumentCss(doc: DesignDocument, scope: DocumentTokenScope, header: string): LibraryTokenCssFile {
   const { system, targets } = scope
   const multi = targets.length > 1
-  const included = new Set<string>()
+  const entriesByTarget = new Map<string, ExportedVariable[]>()
   for (const target of targets) {
-    for (const entry of listExportVariables(system, target.collectionId, target)) included.add(entry.id)
+    entriesByTarget.set(target.collectionId, listExportVariables(system, target.collectionId, target))
   }
+  const cssNames = buildCssVariableNameMap(targets, entriesByTarget, multi)
   const blocks: string[] = []
   for (const target of targets) {
-    const entries = listExportVariables(system, target.collectionId, target)
+    const entries = entriesByTarget.get(target.collectionId) ?? []
     const modes = [target.collection.defaultMode, ...target.collection.modes.filter(mode => mode !== target.collection.defaultMode)]
     for (const mode of modes) {
       const declarations: string[] = []
       for (const { id, variable } of entries) {
         if (!isRecord(variable) || variable.kind === undefined) continue
-        const value = cssTokenValue(system, target, id, variable, mode, multi, included)
+        const value = cssTokenValue(system, target, id, variable, mode, cssNames)
         if (value === undefined) continue
-        const name = cssVariableName(target.collection.name, variable.name, multi)
+        const name = cssNames.get(`${target.collectionId}\0${id}`)
+        if (!name) continue
         declarations.push(`  ${name}: ${value};`)
       }
       if (!declarations.length) continue
@@ -1759,7 +1899,8 @@ function buildDocumentCss(doc: DesignDocument, scope: DocumentTokenScope, header
 export function exportDocumentTokensCss(doc: DesignDocument, options: DocumentTokenExportOptions = {}): LibraryTokenCssFile {
   const scope = resolveDocumentScope(doc, options)
   if (!scope.targets.length) fail('collection-missing')
-  return buildDocumentCss(doc, scope, `/* Futureox design tokens · ${scope.library ? `${scope.library.name} v${scope.library.version}` : 'document'} */`)
+  const label = scope.library ? `${cssCommentText(scope.library.name)} v${scope.library.version}` : 'document'
+  return buildDocumentCss(doc, scope, `/* Futureox design tokens · ${label} */`)
 }
 
 /** One collection as multi-mode CSS custom properties. */
@@ -1774,7 +1915,9 @@ export function exportLibraryTokensCss(doc: DesignDocument, collectionId: string
     libraryIds: target.libraryIds,
     styleTarget: target,
   }
-  return buildDocumentCss(doc, scope, `/* Futureox design tokens · ${target.library ? `${target.library.name} v${target.library.version}` : 'document'} · ${target.collection.name} */`)
+  const owner = target.library ? `${cssCommentText(target.library.name)} v${target.library.version}` : 'document'
+  const collection = cssCommentText(target.collection.name)
+  return buildDocumentCss(doc, scope, `/* Futureox design tokens · ${owner} · ${collection} */`)
 }
 
 export function downloadLibraryTokensCss(file: LibraryTokenCssFile) {
