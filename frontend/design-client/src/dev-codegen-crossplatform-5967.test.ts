@@ -122,7 +122,7 @@ describe('#5967 cross-platform Dev Mode codegen parity', () => {
     expect(swift).toContain('.foregroundStyle(Color(red: 1, green: 0.333, blue: 0))')
     expect(swift).toContain('.font(.custom("Inter", size: 22).weight(.heavy))')
     expect(swift).toContain('.strikethrough()')
-    expect(swift).toMatch(/\)\n\s+\.lineSpacing\(26\)/)
+    expect(swift).toMatch(/\)\n\s+\.lineSpacing\(4\)/)
     expect(swift).toMatch(/\)\n\s+\.textCase\(\.uppercase\)/)
     expect(swift).toContain('.lineLimit(2)')
     expect(swift).toContain('.multilineTextAlignment(.center)')
@@ -163,7 +163,7 @@ describe('#5967 cross-platform Dev Mode codegen parity', () => {
 
     // Ordered bottom -> top fill layers.
     const solid = compose.indexOf('.background(Color(0xD9112233))')
-    const radial = compose.indexOf('.background(Brush.radialGradient(colors = listOf(Color(0xB3FF0088), Color(0xB30088FF))))')
+    const radial = compose.indexOf('.background(Brush.radialGradient(colorStops = arrayOf(0f to Color(0xB3FF0088), 1f to Color(0xB30088FF))))')
     expect(solid).toBeGreaterThanOrEqual(0)
     expect(radial).toBeGreaterThan(solid)
 

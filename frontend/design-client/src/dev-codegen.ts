@@ -22,6 +22,7 @@ import {
   resolveCodegenTextRuns,
   type CodegenTextSegment,
 } from './dev-codegen-text'
+import { sanitizeDevMobileCodeSyntax } from './dev-codegen-sanitize'
 import { resourceLimits } from './resource-budget'
 import { SWIFTUI_VERTICAL_WRAP } from './dev-codegen-vertical-wrap'
 
@@ -56,7 +57,7 @@ type TraversalContext = {
   usesVerticalWrap?: boolean
 }
 
-type Rgba = { r: number; g: number; b: number; a: number }
+type Rgba = { r: number; g: number; b: number; a: number; p3?: boolean }
 
 function round(value: number, places = 2): number {
   if (!Number.isFinite(value)) return 0
@@ -101,8 +102,9 @@ export function resolveTokenCodeSyntax(
   if (!variable) return undefined
   // Never fall back to WEB code syntax on iOS/Android: `var(--token)` is not
   // valid SwiftUI or Compose and leaked into comments and generated styles.
-  if (platform === 'swiftui') return variable.codeSyntax?.iOS
-  if (platform === 'compose') return variable.codeSyntax?.ANDROID
+  // Sanitize every platform fail-closed before inserting into codegen output.
+  if (platform === 'swiftui') return sanitizeDevMobileCodeSyntax(variable.codeSyntax?.iOS, 'swiftui')
+  if (platform === 'compose') return sanitizeDevMobileCodeSyntax(variable.codeSyntax?.ANDROID, 'compose')
   return sanitizeDevWebCodeSyntax(variable.codeSyntax?.WEB)
 }
 
@@ -182,12 +184,19 @@ function parseColorRgba(color: string): Rgba | undefined {
       }
     }
   }
-  const srgb = /^color\(\s*(?:srgb|display-p3)\s+([\d.e+-]+)\s+([\d.e+-]+)\s+([\d.e+-]+)(?:\s*\/\s*([\d.e+-]+))?\s*\)$/i.exec(trimmed)
-  if (srgb) {
-    const r = Number(srgb[1]), g = Number(srgb[2]), b = Number(srgb[3])
-    const a = srgb[4] === undefined ? 1 : Number(srgb[4])
+  const cs = /^color\(\s*(srgb|display-p3)\s+([\d.eE+-]+)\s+([\d.eE+-]+)\s+([\d.eE+-]+)(?:\s*\/\s*([\d.eE+-]+))?\s*\)$/i.exec(trimmed)
+  if (cs) {
+    const p3 = cs[1].toLowerCase() === 'display-p3'
+    const r = Number(cs[2]), g = Number(cs[3]), b = Number(cs[4])
+    const a = cs[5] === undefined ? 1 : Number(cs[5])
     if ([r, g, b, a].every(Number.isFinite)) {
-      return { r: Math.max(0, Math.min(1, r)), g: Math.max(0, Math.min(1, g)), b: Math.max(0, Math.min(1, b)), a: Math.max(0, Math.min(1, a)) }
+      return {
+        r: Math.max(0, Math.min(1, r)),
+        g: Math.max(0, Math.min(1, g)),
+        b: Math.max(0, Math.min(1, b)),
+        a: Math.max(0, Math.min(1, a)),
+        ...(p3 ? { p3: true } : {}),
+      }
     }
   }
   return undefined
@@ -230,9 +239,10 @@ function hexToSwiftColor(hex: string, opacity = 1): string {
     const g = round(rgba.g, 3)
     const b = round(rgba.b, 3)
     const a = round(Math.max(0, Math.min(1, rgba.a * opacity)), 3)
+    const space = rgba.p3 ? '.displayP3, ' : ''
     return a < 0.999
-      ? `Color(red: ${r}, green: ${g}, blue: ${b}, opacity: ${a})`
-      : `Color(red: ${r}, green: ${g}, blue: ${b})`
+      ? `Color(${space}red: ${r}, green: ${g}, blue: ${b}, opacity: ${a})`
+      : `Color(${space}red: ${r}, green: ${g}, blue: ${b})`
   }
   return `Color(${escapeStringLiteral(hex, false)})`
 }
@@ -240,8 +250,12 @@ function hexToSwiftColor(hex: string, opacity = 1): string {
 function hexToComposeColor(hex: string, opacity = 1): string {
   const rgba = parseColorRgba(hex)
   if (rgba) {
+    const aNorm = Math.max(0, Math.min(1, rgba.a * opacity))
+    if (rgba.p3) {
+      return `Color(colorSpace = ColorSpaces.DisplayP3, red = ${round(rgba.r, 3)}f, green = ${round(rgba.g, 3)}f, blue = ${round(rgba.b, 3)}f, alpha = ${round(aNorm, 3)}f)`
+    }
     const byte = (v: number) => Math.round(Math.max(0, Math.min(1, v)) * 255)
-    const a = byte(rgba.a * opacity)
+    const a = byte(aNorm)
     const r = byte(rgba.r)
     const g = byte(rgba.g)
     const b = byte(rgba.b)
@@ -331,9 +345,33 @@ function boundTokenNotes(document: DesignDocument, node: DesignNode, platform: D
     const variable = document.designSystem?.variables[varId]
     if (!variable) continue
     const syntax = resolveTokenCodeSyntax(document, node, path, platform)
-    notes.push(`${safeComment(path)}: ${safeComment(variable.name)}${syntax ? ` (${safeComment(syntax)})` : ''}`)
+    const rawSyntax = platform === 'swiftui'
+      ? variable.codeSyntax?.iOS
+      : platform === 'compose'
+        ? variable.codeSyntax?.ANDROID
+        : variable.codeSyntax?.WEB
+    const suffix = syntax
+      ? ` (${safeComment(syntax)})`
+      : rawSyntax?.trim()
+        ? ' (unsafe codeSyntax omitted)'
+        : ''
+    notes.push(`${safeComment(path)}: ${safeComment(variable.name)}${suffix}`)
   }
   return notes
+}
+
+/** Resolve effective total line height in design pixels when explicitly set via
+ * `lineHeightPixels` or a non-default relative `lineHeight` multiplier. */
+function resolveEffectiveLineHeightPx(node: DesignNode): number | undefined {
+  const ts = node.textStyle
+  if (!ts || ts.lineHeightAuto) return undefined
+  if (ts.lineHeightPixels !== undefined && Number.isFinite(ts.lineHeightPixels) && ts.lineHeightPixels > 0) {
+    return ts.lineHeightPixels
+  }
+  if (ts.lineHeight !== undefined && Number.isFinite(ts.lineHeight) && ts.lineHeight > 0 && Math.abs(ts.lineHeight - 1.35) > 1e-6) {
+    return node.fontSize * ts.lineHeight
+  }
+  return undefined
 }
 
 function indentLines(lines: string[], level: number): string[] {
@@ -384,6 +422,9 @@ function tailwindTextRunClasses(document: DesignDocument, run: Partial<TextRun>,
     classes.push(`tracking-[${formatUnitValue(run.letterSpacing, unit, scale, remBase)}]`)
   }
   if (run.lineHeight !== undefined) classes.push(`leading-[${round(run.lineHeight, 3)}]`)
+  if (run.baselineOffset !== undefined && run.baselineOffset !== 0) {
+    classes.push(`align-[${formatUnitValue(run.baselineOffset, unit, scale, remBase)}]`)
+  }
   if (run.fontId) {
     const family = document.fonts?.[run.fontId]?.family
     const familyToken = family ? twFontFamilyToken(family) : undefined
@@ -1130,32 +1171,67 @@ function visibleFillEntries(node: DesignNode): { paint: Paint; index: number }[]
   return (node.fills ?? []).flatMap((paint, index) => (paint.visible && paint.opacity > 0 ? [{ paint, index }] : []))
 }
 
-function swiftPaintExpr(paint: Paint, node: DesignNode, scale: number): string | undefined {
-  if (paint.kind === 'solid' && paint.color) return hexToSwiftColor(paint.color, paint.opacity)
-  if ((paint.kind === 'linear' || paint.kind === 'radial') && paint.stops?.length >= 2) {
+function swiftPaintExpr(paint: Paint, node: DesignNode, scale: number): { expr: string; note?: string } | undefined {
+  if (paint.kind === 'solid' && paint.color) return { expr: hexToSwiftColor(paint.color, paint.opacity) }
+  if ((paint.kind === 'linear' || paint.kind === 'radial' || paint.kind === 'angular' || paint.kind === 'diamond') && paint.stops?.length >= 2) {
     const stops = [...paint.stops]
       .sort((left, right) => left.offset - right.offset)
       .map(s => `.init(color: ${hexToSwiftColor(s.color, paint.opacity)}, location: ${round(s.offset, 3)})`)
       .join(', ')
     if (paint.kind === 'linear') {
       const [startPt, endPt] = swiftUnitPointsForAngle(paint.angle ?? 180)
-      return `LinearGradient(stops: [${stops}], startPoint: ${startPt}, endPoint: ${endPt})`
+      return { expr: `LinearGradient(stops: [${stops}], startPoint: ${startPt}, endPoint: ${endPt})` }
+    }
+    if (paint.kind === 'angular') {
+      const startAngle = round((((paint.angle ?? 0) % 360) + 360) % 360, 2)
+      return {
+        expr: `AngularGradient(stops: [${stops}], center: .center, startAngle: .degrees(${startAngle}), endAngle: .degrees(${round(startAngle + 360, 2)}))`,
+      }
     }
     const radius = round((Math.max(node.width, node.height) / 2) * scale, 2)
-    return `RadialGradient(stops: [${stops}], center: .center, startRadius: 0, endRadius: ${radius})`
+    return {
+      expr: `RadialGradient(stops: [${stops}], center: .center, startRadius: 0, endRadius: ${radius})`,
+      ...(paint.kind === 'diamond' ? { note: 'Diamond gradient approximated with RadialGradient (SwiftUI has no native diamond gradient)' } : {}),
+    }
+  }
+  if (paint.kind === 'mesh' && paint.mesh?.points?.length) {
+    const pts = paint.mesh.points.slice(0, 16)
+    const cols = Math.max(1, Math.round(paint.mesh.columns || 1))
+    const rows = Math.max(1, Math.round(paint.mesh.rows || 1))
+    const note = `Mesh gradient (${cols}x${rows}, ${paint.mesh.points.length} points) approximated with LinearGradient; on iOS 18+ use MeshGradient(width: ${cols}, height: ${rows}, ...)`
+    if (pts.length === 1) {
+      return { expr: hexToSwiftColor(pts[0].color, paint.opacity * (pts[0].opacity ?? 1)), note }
+    }
+    const stops = pts
+      .map((pt, idx) => `.init(color: ${hexToSwiftColor(pt.color, paint.opacity * (pt.opacity ?? 1))}, location: ${round(idx / (pts.length - 1), 3)})`)
+      .join(', ')
+    return {
+      expr: `LinearGradient(stops: [${stops}], startPoint: .topLeading, endPoint: .bottomTrailing)`,
+      note,
+    }
   }
   return undefined
 }
 
 /** Bottom-to-top paint layers, matching CSS background-image stacking. */
-function swiftFillLayers(document: DesignDocument, node: DesignNode, scale: number): string[] {
+function swiftFillLayers(document: DesignDocument, node: DesignNode, scale: number): { layers: string[]; notes: string[] } {
   const layers: string[] = []
+  const notes: string[] = []
   for (const { paint, index } of visibleFillEntries(node)) {
-    const token = resolveTokenCodeSyntax(document, node, `fills.${index}.color`, 'swiftui')
-    const expr = token ?? swiftPaintExpr(paint, node, scale)
-    if (expr) layers.push(expr)
+    const token = paint.kind === 'solid'
+      ? resolveTokenCodeSyntax(document, node, `fills.${index}.color`, 'swiftui')
+      : undefined
+    if (token) {
+      layers.push(token)
+      continue
+    }
+    const resolved = swiftPaintExpr(paint, node, scale)
+    if (resolved) {
+      layers.push(resolved.expr)
+      if (resolved.note) notes.push(resolved.note)
+    }
   }
-  return layers
+  return { layers, notes }
 }
 
 function strokeDashValues(dash: string | undefined, scale: number): { values: number[]; invalid: boolean } {
@@ -1313,6 +1389,7 @@ function swiftTextRunLines(
     if (lineThrough) mods.push('.strikethrough()')
     const tracking = run.letterSpacing ?? node.textStyle?.letterSpacing
     if (tracking) mods.push(`.tracking(${round(tracking * scale, 2)})`)
+    if (run.baselineOffset) mods.push(`.baselineOffset(${round(run.baselineOffset * scale, 2)})`)
     if (run.color && parseColorRgba(run.color)) mods.push(`.foregroundStyle(${hexToSwiftColor(run.color)})`)
     else if (baseFill) mods.push(`.foregroundStyle(${baseFill})`)
     lines.push(`${index === 0 ? '' : '+ '}Text(${escapeStringLiteral(runText, false)})`)
@@ -1342,7 +1419,8 @@ function renderSwiftUINode(
   for (const note of tokens) lines.push(`// Token ${note}`)
 
   const children = visibleChildNodes(document, node)
-  const fillLayers = swiftFillLayers(document, node, scale)
+  const { layers: fillLayers, notes: fillNotes } = swiftFillLayers(document, node, scale)
+  for (const note of fillNotes) lines.push(`// ${note}`)
   const fill = fillLayers[fillLayers.length - 1]
   const shape = swiftShapeExpr(node, scale)
   const radii = effectiveRadii(node)
@@ -1372,8 +1450,10 @@ function renderSwiftUINode(
       if (decoration.lineThrough) lines.push('  .strikethrough()')
       if (node.textStyle?.letterSpacing) lines.push(`  .tracking(${round(node.textStyle.letterSpacing * scale, 2)})`)
     }
-    if (node.textStyle?.lineHeightPixels !== undefined) {
-      lines.push(`  .lineSpacing(${round(node.textStyle.lineHeightPixels * scale, 2)})`)
+    const effectiveLineHeight = resolveEffectiveLineHeightPx(node)
+    if (effectiveLineHeight !== undefined) {
+      const extraSpacing = round(Math.max(0, effectiveLineHeight - node.fontSize) * scale, 2)
+      lines.push(`  .lineSpacing(${extraSpacing})`)
     }
     if (node.textStyle?.align === 'center') lines.push('  .multilineTextAlignment(.center)')
     else if (node.textStyle?.align === 'end') lines.push('  .multilineTextAlignment(.trailing)')
@@ -1510,7 +1590,10 @@ function renderSwiftUINode(
   const strokes = visibleStrokes(node)
   if (strokes.length > 0) {
     const border = strokes[0]
-    const strokeToken = resolveTokenCodeSyntax(document, node, 'strokes.0.paint.color', 'swiftui')
+    const strokeIndex = node.strokes?.indexOf(border) ?? -1
+    const strokeToken = strokeIndex >= 0
+      ? resolveTokenCodeSyntax(document, node, `strokes.${strokeIndex}.paint.color`, 'swiftui')
+      : undefined
     const strokeColor = strokeToken ?? hexToSwiftColor(border.paint.color, border.paint.opacity)
     const dash = strokeDashValues(border.dash, scale)
     const weights = node.strokeWeights ?? border.sideWeights
@@ -1599,25 +1682,96 @@ function composeShapeExpr(node: DesignNode, scale: number): string {
   return `RoundedCornerShape(topStart = ${radii[0]}.dp, topEnd = ${radii[1]}.dp, bottomEnd = ${radii[2]}.dp, bottomStart = ${radii[3]}.dp)`
 }
 
-function composePaintExpr(paint: Paint): { expr: string; isBrush: boolean } | undefined {
+function composeLinearOffsets(angleDeg: number, width: number, height: number, scale: number): [string, string] {
+  const norm = (((angleDeg % 360) + 360) % 360)
+  if (Math.abs(norm) < 1e-4 || Math.abs(norm - 360) < 1e-4) {
+    return ['Offset(0f, 0f)', 'Offset(Float.POSITIVE_INFINITY, 0f)']
+  }
+  if (Math.abs(norm - 90) < 1e-4) {
+    return ['Offset(0f, 0f)', 'Offset(0f, Float.POSITIVE_INFINITY)']
+  }
+  if (Math.abs(norm - 180) < 1e-4) {
+    return ['Offset(Float.POSITIVE_INFINITY, 0f)', 'Offset(0f, 0f)']
+  }
+  if (Math.abs(norm - 270) < 1e-4) {
+    return ['Offset(0f, Float.POSITIVE_INFINITY)', 'Offset(0f, 0f)']
+  }
+  const rad = (norm * Math.PI) / 180
+  const dx = Math.cos(rad)
+  const dy = Math.sin(rad)
+  const w = Math.max(1, width * scale)
+  const h = Math.max(1, height * scale)
+  const sx = round((0.5 - dx * 0.5) * w, 2)
+  const sy = round((0.5 - dy * 0.5) * h, 2)
+  const ex = round((0.5 + dx * 0.5) * w, 2)
+  const ey = round((0.5 + dy * 0.5) * h, 2)
+  return [`Offset(${sx}f, ${sy}f)`, `Offset(${ex}f, ${ey}f)`]
+}
+
+function composePaintExpr(paint: Paint, node: DesignNode, scale: number): { expr: string; isBrush: boolean; note?: string } | undefined {
   if (paint.kind === 'solid' && paint.color) return { expr: hexToComposeColor(paint.color, paint.opacity), isBrush: false }
   if ((paint.kind === 'linear' || paint.kind === 'radial' || paint.kind === 'angular' || paint.kind === 'diamond') && paint.stops?.length >= 2) {
-    const colors = [...paint.stops].sort((a, b) => a.offset - b.offset).map(s => hexToComposeColor(s.color, paint.opacity)).join(', ')
-    const fn = paint.kind === 'linear' ? 'Brush.linearGradient' : paint.kind === 'radial' ? 'Brush.radialGradient' : 'Brush.sweepGradient'
-    return { expr: `${fn}(colors = listOf(${colors}))`, isBrush: true }
+    const colorStops = [...paint.stops]
+      .sort((a, b) => a.offset - b.offset)
+      .map(s => `${round(Math.max(0, Math.min(1, Number.isFinite(s.offset) ? s.offset : 0)), 3)}f to ${hexToComposeColor(s.color, paint.opacity)}`)
+      .join(', ')
+    if (paint.kind === 'linear') {
+      const [start, end] = composeLinearOffsets(paint.angle ?? 180, node.width, node.height, scale)
+      return { expr: `Brush.linearGradient(colorStops = arrayOf(${colorStops}), start = ${start}, end = ${end})`, isBrush: true }
+    }
+    if (paint.kind === 'angular') {
+      const normAngle = round((((paint.angle ?? 0) % 360) + 360) % 360, 2)
+      return {
+        expr: `Brush.sweepGradient(colorStops = arrayOf(${colorStops}))`,
+        isBrush: true,
+        ...(normAngle !== 0 ? { note: `Angular gradient start angle: ${normAngle}° (Compose sweepGradient starts at 0° / 3 o'clock)` } : {}),
+      }
+    }
+    return {
+      expr: `Brush.radialGradient(colorStops = arrayOf(${colorStops}))`,
+      isBrush: true,
+      ...(paint.kind === 'diamond' ? { note: 'Diamond gradient approximated with Brush.radialGradient' } : {}),
+    }
+  }
+  if (paint.kind === 'mesh' && paint.mesh?.points?.length) {
+    const pts = paint.mesh.points.slice(0, 16)
+    const cols = Math.max(1, Math.round(paint.mesh.columns || 1))
+    const rows = Math.max(1, Math.round(paint.mesh.rows || 1))
+    const note = `Mesh gradient (${cols}x${rows}, ${paint.mesh.points.length} points) approximated with Brush.linearGradient (use a custom Compose ShaderBrush for exact mesh interpolation)`
+    if (pts.length === 1) {
+      return { expr: hexToComposeColor(pts[0].color, paint.opacity * (pts[0].opacity ?? 1)), isBrush: false, note }
+    }
+    const colorStops = pts
+      .map((pt, idx) => `${round(idx / (pts.length - 1), 3)}f to ${hexToComposeColor(pt.color, paint.opacity * (pt.opacity ?? 1))}`)
+      .join(', ')
+    return {
+      expr: `Brush.linearGradient(colorStops = arrayOf(${colorStops}), start = Offset.Zero, end = Offset.Infinite)`,
+      isBrush: true,
+      note,
+    }
   }
   return undefined
 }
 
 /** Bottom-to-top paint layers, matching CSS background-image stacking. */
-function composeFillLayers(document: DesignDocument, node: DesignNode): { expr: string; isBrush: boolean }[] {
+function composeFillLayers(document: DesignDocument, node: DesignNode, scale: number): { layers: { expr: string; isBrush: boolean }[]; notes: string[] } {
   const layers: { expr: string; isBrush: boolean }[] = []
+  const notes: string[] = []
   for (const { paint, index } of visibleFillEntries(node)) {
-    const token = resolveTokenCodeSyntax(document, node, `fills.${index}.color`, 'compose')
-    const layer = token ? { expr: token, isBrush: false } : composePaintExpr(paint)
-    if (layer) layers.push(layer)
+    const token = paint.kind === 'solid'
+      ? resolveTokenCodeSyntax(document, node, `fills.${index}.color`, 'compose')
+      : undefined
+    if (token) {
+      layers.push({ expr: token, isBrush: false })
+      continue
+    }
+    const layer = composePaintExpr(paint, node, scale)
+    if (layer) {
+      layers.push({ expr: layer.expr, isBrush: layer.isBrush })
+      if (layer.note) notes.push(layer.note)
+    }
   }
-  return layers
+  return { layers, notes }
 }
 
 function composeBlendMode(blend: DesignNode['blend']): string | undefined {
@@ -1720,7 +1874,13 @@ function composeAnnotatedTextExpr(
     if (run.letterSpacing !== undefined && run.letterSpacing !== 0) {
       style.push(`letterSpacing = ${round(run.letterSpacing * scale, 2)}.sp`)
     }
-    if (run.baselineOffset) style.push(`baselineShift = ${round(run.baselineOffset * scale, 2)}.sp`)
+    if (run.baselineOffset && Number.isFinite(run.baselineOffset)) {
+      const refSize = node.fontSize > 0 && Number.isFinite(node.fontSize)
+        ? node.fontSize
+        : (run.fontSize && run.fontSize > 0 && Number.isFinite(run.fontSize) ? run.fontSize : 16)
+      const ratio = round(run.baselineOffset / refSize, 3)
+      if (ratio !== 0) style.push(`baselineShift = BaselineShift(${ratio}f)`)
+    }
     const effectiveCase = run.textCase === 'original' ? undefined : (run.textCase ?? node.textStyle?.textCase)
     const appendExpr = `append(${composeTextLiteral(segment.text, effectiveCase, comments)})`
     if (style.length) {
@@ -1797,7 +1957,8 @@ function renderComposeNode(
   const hasAutoLayout = !!node.layout && node.layout.mode !== 'none'
   const parentHasAutoLayout = !!parent?.layout && parent.layout.mode !== 'none'
   const shape = composeShapeExpr(node, scale)
-  const fillLayers = composeFillLayers(document, node)
+  const { layers: fillLayers, notes: fillNotes } = composeFillLayers(document, node, scale)
+  for (const note of fillNotes) out.push(`// ${note}`)
   const fill = fillLayers[fillLayers.length - 1]
   const effects = visibleEffects(node)
   const spatial = composeSpatial(node, scale)
@@ -1839,6 +2000,28 @@ function renderComposeNode(
     if (minH || maxH) mods.push(`.heightIn(${[minH, maxH].filter(Boolean).join(', ')})`)
   }
 
+  // Whole-layer transforms, opacity, blend mode and blur apply outside-in in
+  // Compose, so they must precede shadow/clip/background/border/padding to
+  // transform and composite the node's own paint as well as its children.
+  if (spatial.modifier) mods.push(spatial.modifier)
+  const transform = decomposeLayerMatrix(node.transform)
+  if (Number.isFinite(transform.rotation) && Math.abs(transform.rotation) > 1e-4) {
+    mods.push(`.rotate(${round(transform.rotation, 2)}f)`)
+  }
+  if (transform.flipH || transform.flipV) {
+    mods.push(`.scale(scaleX = ${transform.flipH ? -1 : 1}f, scaleY = ${transform.flipV ? -1 : 1}f)`)
+  }
+  if (node.opacity < 1) mods.push(`.alpha(${round(node.opacity, 3)}f)`)
+  const blend = composeBlendMode(node.blend)
+  if (blend) mods.push(`.graphicsLayer(blendMode = BlendMode.${blend})`)
+  for (const fx of effects) {
+    if (fx.kind === 'blur' || fx.kind === 'gaussian-blur') {
+      mods.push(`.blur(${round(fx.radius * scale, 2)}.dp)`)
+    } else if (fx.kind === 'background-blur' || fx.kind === 'glass') {
+      out.push(`// ${fx.kind === 'glass' ? 'Glass' : 'Backdrop blur'} effect: radius=${round(fx.radius * scale, 2)}.dp (use Modifier.blur / RenderEffect on API 31+)`)
+    }
+  }
+
   // Shadows before clip/background
   for (const fx of effects) {
     if (fx.kind === 'shadow') {
@@ -1866,7 +2049,10 @@ function renderComposeNode(
   const strokes = visibleStrokes(node)
   if (strokes.length > 0) {
     const border = strokes[0]
-    const strokeToken = resolveTokenCodeSyntax(document, node, 'strokes.0.paint.color', 'compose')
+    const strokeIndex = node.strokes?.indexOf(border) ?? -1
+    const strokeToken = strokeIndex >= 0
+      ? resolveTokenCodeSyntax(document, node, `strokes.${strokeIndex}.paint.color`, 'compose')
+      : undefined
     const strokeExpr = strokeToken ?? hexToComposeColor(border.paint.color, border.paint.opacity)
     const dash = strokeDashValues(border.dash, scale)
     const weights = node.strokeWeights ?? border.sideWeights
@@ -1903,14 +2089,6 @@ function renderComposeNode(
     }
   }
 
-  for (const fx of effects) {
-    if (fx.kind === 'blur' || fx.kind === 'gaussian-blur') {
-      mods.push(`.blur(${round(fx.radius * scale, 2)}.dp)`)
-    } else if (fx.kind === 'background-blur' || fx.kind === 'glass') {
-      out.push(`// ${fx.kind === 'glass' ? 'Glass' : 'Backdrop blur'} effect: radius=${round(fx.radius * scale, 2)}.dp (use Modifier.blur / RenderEffect on API 31+)`)
-    }
-  }
-
   if (hasAutoLayout && node.layout) {
     const [pt, pr, pb, pl] = node.layout.padding.map(v => round(v * scale, 2))
     if (pt || pr || pb || pl) {
@@ -1919,17 +2097,6 @@ function renderComposeNode(
     }
   }
 
-  if (node.opacity < 1) mods.push(`.alpha(${round(node.opacity, 3)}f)`)
-  const blend = composeBlendMode(node.blend)
-  if (blend) mods.push(`.graphicsLayer(blendMode = BlendMode.${blend})`)
-  const transform = decomposeLayerMatrix(node.transform)
-  if (Number.isFinite(transform.rotation) && Math.abs(transform.rotation) > 1e-4) {
-    mods.push(`.rotate(${round(transform.rotation, 2)}f)`)
-  }
-  if (transform.flipH || transform.flipV) {
-    mods.push(`.scale(scaleX = ${transform.flipH ? -1 : 1}f, scaleY = ${transform.flipV ? -1 : 1}f)`)
-  }
-  if (spatial.modifier) mods.push(spatial.modifier)
   const modChain = `Modifier\n    ${mods.join('\n    ')}`
 
   if (node.kind === 'text') {
@@ -1956,7 +2123,8 @@ function renderComposeNode(
       args.push(`textDecoration = ${values.length > 1 ? `TextDecoration.combine(listOf(${values.join(', ')}))` : values[0]}`)
     }
     if (ts?.letterSpacing) args.push(`letterSpacing = ${round(ts.letterSpacing * scale, 2)}.sp`)
-    if (ts?.lineHeightPixels) args.push(`lineHeight = ${round(ts.lineHeightPixels * scale, 2)}.sp`)
+    const effectiveLineHeight = resolveEffectiveLineHeightPx(node)
+    if (effectiveLineHeight !== undefined) args.push(`lineHeight = ${round(effectiveLineHeight * scale, 2)}.sp`)
     if (ts?.align === 'center') args.push('textAlign = TextAlign.Center')
     else if (ts?.align === 'end') args.push('textAlign = TextAlign.End')
     else if (ts?.align === 'justify') args.push('textAlign = TextAlign.Justify')
@@ -2044,14 +2212,33 @@ function renderComposeNode(
   return out
 }
 
-const CSS_UNIT_CONVERSION_TOKEN = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\/\*[\s\S]*?\*\/|url\((?:[^()"']+|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')*\)|\$[A-Za-z_\u0080-\uFFFF][\w\u0080-\uFFFF-]*|var\(--[A-Za-z_0-9-]+\)|--[A-Za-z_][\w-]*|(-?\d+(?:\.\d+)?)px\b/gi
+const CSS_UNIT_CONVERSION_TOKEN = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\/\*[\s\S]*?\*\/|url\((?:[^()"']+|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')*\)|#\{\$([A-Za-z_\u0080-\uFFFF][\w\u0080-\uFFFF-]*)\}px\b|\$[A-Za-z_\u0080-\uFFFF][\w\u0080-\uFFFF-]*|var\(--[A-Za-z_0-9-]+\)|--[A-Za-z_][\w-]*|(-?\d+(?:\.\d+)?)px\b/gi
+
+function formatScssLengthVar(ident: string, unit: DevCodeUnit, scale: number, remBase: number): string {
+  const targetUnit = unit === 'dp' ? 'px' : unit
+  if (targetUnit === 'rem') {
+    const base = Math.max(1, remBase)
+    const factor = scale / base
+    if (Math.abs(factor - 1) <= 1e-9) return `#{$${ident}}rem`
+    const rounded = round(factor, 6)
+    if (Math.abs(rounded * base - scale) <= 1e-9) return `#{$${ident} * ${rounded}}rem`
+    const scaledExpr = Math.abs(scale - 1) <= 1e-9 ? `$${ident}` : `$${ident} * ${round(scale, 4)}`
+    return `calc(#{${scaledExpr}}rem / ${round(base, 4)})`
+  }
+  const factor = targetUnit === 'pt' ? convertCssLength(scale, 'pt') : scale
+  if (Math.abs(factor - 1) <= 1e-9) return `#{$${ident}}${targetUnit}`
+  return `#{$${ident} * ${round(factor, 6)}}${targetUnit}`
+}
 
 export function convertCssUnits(css: string, unit: DevCodeUnit, scale: number, remBase: number): string {
   if (unit === 'px' && scale === 1) return css
   // Skip constructs whose `px` text is not a CSS length: SCSS/CSS identifiers
   // ($spacing-16px, --gap-16px), quoted strings, comments and url(...) tokens.
+  // Convert SCSS pixel interpolations (`#{$space-md}px`) alongside numeric
+  // lengths while leaving unitless variable declarations and uses intact.
   CSS_UNIT_CONVERSION_TOKEN.lastIndex = 0
-  return css.replace(CSS_UNIT_CONVERSION_TOKEN, (match, raw) => {
+  return css.replace(CSS_UNIT_CONVERSION_TOKEN, (match, scssVar, raw) => {
+    if (scssVar !== undefined) return formatScssLengthVar(scssVar, unit, scale, remBase)
     if (raw === undefined) return match
     const n = Number(raw)
     if (!Number.isFinite(n)) return `${raw}px`

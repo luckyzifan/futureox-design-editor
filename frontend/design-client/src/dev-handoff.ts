@@ -458,6 +458,7 @@ function scaleNodeForStandaloneCss(node: DesignNode, scaleX: number, scaleY: num
       ...run,
       ...(run.fontSize !== undefined ? { fontSize: run.fontSize * scaleStyle } : {}),
       ...(run.letterSpacing !== undefined ? { letterSpacing: run.letterSpacing * scaleStyle } : {}),
+      ...(run.baselineOffset !== undefined ? { baselineOffset: run.baselineOffset * scaleStyle } : {}),
     }))
   }
   return next
@@ -556,20 +557,36 @@ export function discoverDevAssets(document: DesignDocument, nodeIds: readonly st
 }
 
 /** Dev Mode shows the selected layer's own rules instead of the standalone
- * page boilerplate (`*`, `html/body`, `.design-scene`). Node rules, run classes
- * and their exact-paint supports keep their generated declarations intact. */
+ * page boilerplate (`*`, `html/body`, `.design-scene`). SCSS `$variable` and
+ * `@mixin` declarations remain ahead of the node rules so copied SCSS compiles
+ * cleanly without undefined symbols. */
 export function focusDevCss(css: string): string {
-  const rules = css.trimEnd().split('\n').filter(line => {
+  const prelude: string[] = []
+  const rules: string[] = []
+  for (const line of css.trimEnd().split('\n')) {
     const trimmed = line.trim()
-    if (!trimmed) return false
-    if (trimmed.startsWith('*{') || trimmed.startsWith('html,body') || trimmed.startsWith('.design-scene')) return false
-    if (trimmed.startsWith('.design-fallback-fill{') || (trimmed.startsWith('@supports') && trimmed.includes('.design-fallback-fill'))) return true
-    return trimmed.includes('#design-node-') || trimmed.includes('.design-node-')
-  })
+    if (!trimmed) continue
+    if (/^\$[A-Za-z_][A-Za-z0-9_-]*\s*:.+;$/.test(trimmed) || /^@mixin\s+[A-Za-z_][A-Za-z0-9_-]*\b/.test(trimmed)) {
+      prelude.push(line)
+      continue
+    }
+    if (trimmed.startsWith('*{') || trimmed.startsWith('html,body') || trimmed.startsWith('.design-scene')) continue
+    if (trimmed.startsWith('.design-fallback-fill{') || (trimmed.startsWith('@supports') && trimmed.includes('.design-fallback-fill'))) {
+      rules.push(line)
+      continue
+    }
+    if (trimmed.includes('#design-node-') || trimmed.includes('.design-node-')) {
+      rules.push(line)
+    }
+  }
   if (!rules.length) return ''
   // Keep the minimal positioning contract for a standalone layer snippet
   // without the standalone page reset / scene wrapper boilerplate.
-  return ['.design-node{position:absolute;left:0;top:0;transform-origin:0 0;isolation:isolate}', ...rules].join('\n')
+  return [
+    ...prelude,
+    '.design-node{position:absolute;left:0;top:0;transform-origin:0 0;isolation:isolate}',
+    ...rules,
+  ].join('\n')
 }
 
 export function devHandoffCode(document: DesignDocument, pageId: string, nodeIds: readonly string[], syntax: DevSyntax, unit: DevUnit = 'px'): { text: string; error?: string } {
