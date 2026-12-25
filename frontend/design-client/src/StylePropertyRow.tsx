@@ -5,7 +5,7 @@ import { isEffectivelyLocked } from './layer-lock'
 import type { DesignDocument, DesignNode, Effect } from './model'
 import { commitPendingEdits } from './pending-edits'
 import type { StyleField, StyleItem } from './style-stack'
-import { movePaintRow } from './paint-row-clipboard'
+import { moveEffectRowInSlots, movePaintRow } from './paint-row-clipboard'
 
 export function useSketchStyleOptions(sketch: boolean) {
   const [option, setOption] = useState(false)
@@ -26,7 +26,7 @@ export function useSketchStyleOptions(sketch: boolean) {
   return sketch && option
 }
 
-type StyleDrag = {
+export type StyleDrag = {
   start: (event: DragEvent) => void
   over: (event: DragEvent) => void
   drop: (event: DragEvent) => void
@@ -95,9 +95,9 @@ export function useSketchStyleReorder(editor: Editor) {
             movePaintRow(draft, field, indexes[from], indexes[to])
             return
           }
-          const [moved] = ordered.splice(from, 1)
-          ordered.splice(to, 0, moved)
-          indexes.forEach((index, i) => { list[index] = ordered[i] })
+          // Effects are index-addressed too; remap bindings while reordering only
+          // the matching section slots so unrelated effects keep their place.
+          moveEffectRowInSlots(draft, indexes, from, to)
         }, '排列样式')
       },
       end() { active.current = null },

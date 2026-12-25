@@ -2,6 +2,7 @@ import { MAX_SHAPE_POINTS, defaultLayerExportSetting, defaultSizing, defaultText
 import { regularShapePoints, worldMatrix } from './geometry'
 import { kernelSnapPoint } from './kernel/picking'
 import { interfacePreference } from './interface-preference'
+import { readLastColorVariableRecord } from './last-color-variable'
 import { sketchLayerPreference } from './sketch-layer-preference'
 import { applyFigmaDefaultStyle, applySketchDefaultStyle } from './sketch-default-style'
 import { SKETCH_PENCIL_COLOR } from './freehand'
@@ -91,8 +92,20 @@ export function createShapeSeed(kind: ShapeCreationKind | 'graphic', id: string 
   // sections, or slices.
   const activeMode = interfacePreference.getSnapshot().uiMode
   if (['rectangle', 'ellipse', 'polygon', 'star', 'line', 'arrow', 'text'].includes(kind)) {
-    if (activeMode === 'sketch') applySketchDefaultStyle(seed)
-    else applyFigmaDefaultStyle(seed)
+    if (activeMode === 'sketch') {
+      applySketchDefaultStyle(seed)
+      // New Sketch borders start with centerDashes enabled.
+      for (const item of seed.strokes) if (item.centerDashes === undefined) item.centerDashes = true
+      // New Sketch text inherits the last used local Color Variable. The
+      // commit path validates and drops stale references against its document.
+      if (seed.kind === 'text') {
+        const stored = readLastColorVariableRecord()
+        if (stored?.id && !stored.id.includes('/') && seed.fills[0]?.kind === 'solid') {
+          if (stored.color) seed.fills[0].color = stored.color
+          seed.bindings = { ...(seed.bindings ?? {}), 'fills.0.color': stored.id }
+        }
+      }
+    } else applyFigmaDefaultStyle(seed)
   }
   return seed
 }
@@ -100,7 +113,7 @@ export function createShapeSeed(kind: ShapeCreationKind | 'graphic', id: string 
 /** New pen paths are the only call site; imported/continued paths retain their style. */
 export function applyNewPenStyle(seed: DesignNode, closed: boolean, mode: UiMode): void {
   if (mode === 'sketch' && !closed) {
-    seed.strokes = [stroke(SKETCH_PENCIL_COLOR, 1)]
+    seed.strokes = [{ ...stroke(SKETCH_PENCIL_COLOR, 1), centerDashes: true }]
     applySketchDefaultStyle(seed)
   }
 }

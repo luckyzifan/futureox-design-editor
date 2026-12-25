@@ -1,6 +1,6 @@
 import { usePropertyText } from './property-interface-messages'
 import { parseHex, paintReadout, rgbToHsl } from './color-field'
-import { GamutBadge } from './ColorPickerPopover'
+import { GamutBadge, gradientPreview } from './ColorPickerPopover'
 import { displayColorHex } from './color'
 import { opaqueHexColor, swatchPaint } from './color-field'
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
@@ -18,6 +18,8 @@ import type { ParentMap } from './geometry'
 import { capturePointerIds } from './pointer-gestures'
 import {
   selectionColors,
+  selectionGradients,
+  resetSelectionColorOverrides,
   replaceSelectionColor,
   selectionColorLayerIds,
   selectionColorOpacity,
@@ -64,6 +66,8 @@ export const SelectionColorsPanel = memo(function SelectionColorsPanel({ editor 
   const combineOpacity = sketch && sketchSelectionColorsCombineOpacity
   const [showAllFor, setShowAllFor] = useState<readonly string[] | null>(null)
   const [settingsAnchor, setSettingsAnchor] = useState<{ top: number; right: number } | null>(null)
+  const [hoveredRow, setHoveredRow] = useState<string | null>(null)
+  const [altDown, setAltDown] = useState(false)
   const [sort, setSort] = useState<'frequency' | 'hue' | 'path'>('frequency')
   const settingsRef = useRef<HTMLDetailsElement>(null)
   const sliderDragRef = useRef<{
@@ -122,6 +126,19 @@ export const SelectionColorsPanel = memo(function SelectionColorsPanel({ editor 
       clearHover()
     }
   }, [editor])
+  useEffect(() => {
+    const down = (event: KeyboardEvent) => setAltDown(event.key === 'Alt' || (event.altKey && !event.getModifierState?.('AltGraph')))
+    const up = (event: KeyboardEvent) => setAltDown(event.key === 'Alt' ? false : event.altKey && !event.getModifierState?.('AltGraph'))
+    const blur = () => setAltDown(false)
+    window.addEventListener('keydown', down, true)
+    window.addEventListener('keyup', up, true)
+    window.addEventListener('blur', blur)
+    return () => {
+      window.removeEventListener('keydown', down, true)
+      window.removeEventListener('keyup', up, true)
+      window.removeEventListener('blur', blur)
+    }
+  }, [])
   const parents = useMemo(() => editor.parentMap(doc), [editor, doc])
   const selectionLocked = sketch && selection.some(id => isEffectivelyLocked(doc, id, parents))
   const pathOf = (group: SelectionColor) => {
@@ -130,21 +147,29 @@ export const SelectionColorsPanel = memo(function SelectionColorsPanel({ editor 
     const style = group.styleId ? doc.designSystem?.styles[group.styleId] : undefined
     return style?.name || ''
   }
+  const gradients = useMemo(
+    () => selectionGradients(doc, selection, { visibleOnly: !sketch }),
+    [doc, selection, sketch],
+  )
   const groups = useMemo(() => {
-    const colors = selectionColors(doc, selection, {
+    const all = selectionColors(doc, selection, {
       separateVariables: true,
       separateStyles: true,
       splitOpacity: sketch && !sketchSelectionColorsCombineOpacity,
       splitVariableOpacity: sketch,
       visibleOnly: !sketch,
     })
+    // A paint gradient renders as one gradient row below, never as separate
+    // solid stop swatches. Stop groups shared with solid paints stay editable.
+    const colors = all.filter(group =>
+      !group.uses.length || !group.uses.every(use => /(?:^|\.)stops\.\d+\.color$/.test(use.path)))
     // Both Figma and Sketch show the section for a container with descendant
     // colors, multiple layers, or a single rich-text layer with run colors.
     // One plain leaf layer edits its own colors directly in Fill/Stroke (#4649).
     if (selection.length === 1) {
       const only = doc.nodes[selection[0]]
       const richText = only?.kind === 'text' && !!only.textRuns?.some(run => run.color !== undefined)
-      if (!richText && (!only?.children.length || !colors.some(group => group.uses.some(use => use.id !== only.id))))
+      if (!richText && (!only?.children.length || !all.some(group => group.uses.some(use => use.id !== only.id))))
         return colors.filter(group => group.variable)
     }
     if (sort === 'hue') {
@@ -164,13 +189,14 @@ export const SelectionColorsPanel = memo(function SelectionColorsPanel({ editor 
       Number(!!b.variable) - Number(!!a.variable) ||
       b.uses.length - a.uses.length)
   }, [doc, selection, sketch, sketchSelectionColorsCombineOpacity, sort])
-  if (!groups.length) return null
-  const capped = groups.length > 15
+  if (!groups.length && !gradients.length) return null
+  const totalRows = groups.length + gradients.length
+  const capped = totalRows > 15
   const expanded = sketchSelectionColorsExpanded ?? (!sketchSelectionColorsAutoCollapse || !capped)
   const showAll = showAllFor === selection
   const shown = capped && !showAll ? groups.slice(0, 15) : groups
   const headingLabel = en ? 'Selection colors' : '选区颜色'
-  return <section aria-label={headingLabel}><h3 className="selection-colors-header"><span className="selection-colors-title">{headingLabel}</span>{' '}<small className="selection-colors-count">{groups.length}</small>
+  return <section aria-label={headingLabel}><h3 className="selection-colors-header"><span className="selection-colors-title">{headingLabel}</span>{' '}<small className="selection-colors-count">{totalRows}</small>
       <span className="sketch-color-options">
         <span className="sketch-selection-sort" title={en ? 'Sort colors' : '颜色排序'}>
           <ListFilter size={14} aria-hidden />
@@ -237,6 +263,8 @@ export const SelectionColorsPanel = memo(function SelectionColorsPanel({ editor 
     {!expanded && <div className="sketch-selection-color-previews" aria-label={en ? 'Selection color previews' : '选区色板'}>
       {groups.slice(0, 15).map(group => <span key={`${group.color}\0${group.variable ?? ''}\0${group.styleId ?? ''}\0${group.opacityKey ?? ''}`}
         title={pathOf(group) || paintReadout(group.color)} style={{ backgroundColor: swatchPaint(group.color, doc.colorManagement?.documentSpace) ?? group.color }} />)}
+      {gradients.slice(0, 15).map(gradient => <span key={gradient.key} title={gradient.kind}
+        style={{ background: gradientPreview({ kind: gradient.kind, angle: gradient.angle, stops: gradient.stops }) }} />)}
     </div>}
     {expanded && shown.map((group, index) => {
       const linked = group.uses.some(use => use.linked)
@@ -266,7 +294,7 @@ export const SelectionColorsPanel = memo(function SelectionColorsPanel({ editor 
       })
       const rowKey = `${group.color}\0${group.variable ?? ''}\0${group.styleId ?? ''}\0${group.opacityKey ?? ''}`
       const count = group.uses.length
-      const references = locale === 'en' ? `${count} ${count === 1 ? 'reference' : 'references'}` : `${count} 处`
+      const references = en ? `${count} ${count === 1 ? 'reference' : 'references'}` : `${count} 处`
       const linkedLabel = linked ? <>
         <span className="linked-color-swatch" aria-hidden="true"
           style={{ background: swatchPaint(group.color, doc.colorManagement?.documentSpace) ?? group.color }} />
@@ -276,8 +304,12 @@ export const SelectionColorsPanel = memo(function SelectionColorsPanel({ editor 
         </span>
       </> : null
       return <div className="selection-color-row" data-selection-color={group.color} data-selection-opacity={group.opacityKey} key={rowKey}
-        onPointerEnter={() => editor.set({ sketchColorHover: selectionColorLayerIds(group, doc) })}
-        onPointerLeave={clearHover}>
+        onPointerEnter={event => { if (event.altKey) setAltDown(true); setHoveredRow(rowKey); editor.set({ sketchColorHover: selectionColorLayerIds(group, doc) }) }}
+        onPointerMove={event => {
+          if (event.altKey !== altDown) setAltDown(event.altKey)
+          if (hoveredRow !== rowKey) setHoveredRow(rowKey)
+        }}
+        onPointerLeave={() => { setHoveredRow(null); clearHover() }}>
         {linked && !instanceLinked ? linkedLabel : <>
           {instanceLinked && linkedLabel}
           {allLocked ? <fieldset className="sketch-locked-fieldset" disabled>
@@ -297,7 +329,7 @@ export const SelectionColorsPanel = memo(function SelectionColorsPanel({ editor 
                 }, instanceLinked ? '覆盖实例颜色' : '修改选区颜色')
               }} />}
         </>}
-        {opacity !== undefined && combineOpacity && !linked && !allLocked && (
+        {opacity !== undefined && combineOpacity && !allLocked && (
           <input
             type="range"
             className="sketch-selection-opacity-slider"
@@ -366,12 +398,42 @@ export const SelectionColorsPanel = memo(function SelectionColorsPanel({ editor 
           onClick={() => selectLayersUsingColor(editor, group)}>
           <ChevronRight size={14} />
         </button>
+        {linked && altDown && hoveredRow === rowKey && editableIds.length > 0 && <button type="button"
+          className="selection-color-reset-overrides"
+          aria-label={en ? 'Reset Overrides' : '重置覆盖'}
+          title={en ? 'Reset Overrides' : '重置覆盖'} onClick={() => {
+            if (!editableIds.length) return
+            editor.updateProperties(editableIds, (node, document) => resetSelectionColorOverrides(document, node, editableUses), '重置颜色覆盖')
+          }}>{en ? 'Reset Overrides' : '重置覆盖'}</button>}
         {linked && <button type="button" className="selection-color-convert" disabled={allLocked}
           aria-label={tr("转为本地颜色")}
           title={`${tr("转为本地颜色")} · ${tr("保留当前外观；所在填充、描边或效果列表的共享样式将转为本地属性")}`} onClick={() => {
           if (!editableIds.length) return
           editor.updateProperties(editableIds, node => replaceSelectionColor(node, editableUses, group.color, true), '将选区颜色转为本地覆盖')
         }}><Link2Off size={14} aria-hidden="true" /></button>}
+      </div>
+    })}
+    {expanded && gradients.map(gradient => {
+      const gradientIds = selectionColorLayerIds(gradient as unknown as SelectionColor)
+      const count = gradient.uses.length
+      const references = en ? `${count} ${count === 1 ? 'reference' : 'references'}` : `${count} 处`
+      const kindLabel = gradient.kind === 'linear' ? (en ? 'Linear gradient' : '线性渐变')
+        : gradient.kind === 'radial' ? (en ? 'Radial gradient' : '径向渐变')
+        : gradient.kind === 'angular' ? (en ? 'Angular gradient' : '角度渐变')
+        : (en ? 'Diamond gradient' : '菱形渐变')
+      const preview = gradientPreview({ kind: gradient.kind, angle: gradient.angle, stops: gradient.stops })
+      return <div className="selection-color-row selection-gradient-row" key={gradient.key}
+        data-selection-gradient={gradient.kind} data-selection-gradient-color={gradient.color} data-selection-color={`gradient:${gradient.kind}`}
+        onPointerEnter={() => editor.set({ sketchColorHover: gradientIds })}
+        onPointerLeave={clearHover}>
+        <span className="selection-gradient-swatch" aria-hidden="true" style={{ background: preview, width: 22, height: 14, borderRadius: 4 }} />
+        <span className="selection-gradient-label" title={`${kindLabel} · ${gradient.stops.map(stop => stop.color).join(' → ')}`}>{kindLabel}</span>
+        <span className="selection-color-count" title={references} aria-label={references}>{uiMode === 'figma' ? count : references}</span>
+        <button type="button" className="selection-color-select"
+          aria-label={tr("选择使用此颜色的图层")} title={tr("选择使用此颜色的图层")}
+          onClick={() => { if (commitPendingEdits(editor) && gradientIds.length) editor.select(gradientIds) }}>
+          <ChevronRight size={14} />
+        </button>
       </div>
     })}
     {expanded && capped && !showAll && <button type="button" className="sketch-selection-colors-show-all"

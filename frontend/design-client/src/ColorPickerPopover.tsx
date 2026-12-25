@@ -44,6 +44,10 @@ import { bitmapEditSnapshot, subscribeBitmapEdit } from './bitmap-pixel-edit'
 import { useFloatingPanelOffset } from './floating-panel-position'
 import { releaseFocusToCanvas } from './modal-keyboard'
 import { requestOpenAssetInView } from './sketch-text-style'
+import { ActionContextMenu } from './ActionContextMenu'
+import { assetLink, editLibrary } from './sketch-library-links'
+import { rememberColorVariableForNode, rememberLastColorVariable } from './last-color-variable'
+import { colorCopyValueFormats, formatColorCopyValue, readLastColorCopyFormat, rememberColorCopyFormat, writeClipboardText, type ColorCopyValueFormat } from './color-copy-value'
 
 function libraryVariableReadOnly(variableId: string | undefined) {
   return !!variableId && variableId.includes('/')
@@ -262,6 +266,7 @@ export function SolidFillColorInput({ target, value, label, opacity = false, kin
   const boundVariableReadOnly = libraryVariableReadOnly(boundVariableId)
   const bindBoundVariable = (variableId: string) => {
     if (!editor) return
+    if (uiMode === 'sketch') rememberColorVariableForNode(editor.state.doc, target.nodeId, variableId)
     const nodeId = target.nodeId
     editor.change('切换颜色变量', document => {
       if (!document.nodes[nodeId]) return
@@ -627,6 +632,7 @@ export function ColorPickerPopover({ session, trigger, focusOpacity = false, onC
   const bindingKind = fillTarget ? session.editor.state.doc.nodes[fillTarget.nodeId]?.kind : undefined
   const bindVariable = (variableId: string) => {
     if (!fillTarget || !session.active || !session.canCommit) return
+    if (uiMode === 'sketch') rememberColorVariableForNode(session.editor.state.doc, fillTarget.nodeId, variableId)
     const editor = session.editor
     const { nodeId } = fillTarget
     const authored = editor.authoredDocument, selection = editor.state.selection
@@ -670,6 +676,7 @@ export function ColorPickerPopover({ session, trigger, focusOpacity = false, onC
     if (sketchMode) {
       editor.change('新建颜色变量', document => {
         const id = createSketchSwatch(document, name, nextColor)
+        rememberLastColorVariable(id, nextColor)
         if (fillTarget && bindingPath) {
           const node = document.nodes[fillTarget.nodeId]
           if (node) {
@@ -968,6 +975,7 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
   onGestureEnd?: (action: 'commit' | 'cancel', pointerId?: number) => void
 }) {
   const { tr, locale } = usePropertyText()
+  const enDialog = locale === 'en'
   const { uiMode } = useInterfacePreferences()
   const en = locale === 'en'
   const { paper } = useSketchAppearance()
@@ -1017,6 +1025,8 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
   const [variableQuery, setVariableQuery] = useState('')
   const [variableView, setVariableView] = useState<'list' | 'grid'>('list')
   const [activeVariable, setActiveVariable] = useState(0)
+  const [variableMenu, setVariableMenu] = useState<{ x: number; y: number; id: string; name: string } | null>(null)
+  const [colorContextMenu, setColorContextMenu] = useState<{ x: number; y: number } | null>(null)
   const [copyStatus, setCopyStatus] = useState('')
   const variableSearchRef = useRef<HTMLInputElement>(null)
   const variableListRef = useRef<HTMLDivElement>(null)
@@ -1346,7 +1356,10 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
       try {
         const resolved = variableValue(system, id, modes, new Set(), variable.collection)
         if (typeof resolved !== 'string' || !validColor(resolved, !!editor?.state.doc.colorManagement)) return []
-        return [{ id, name: variable.name, color: resolved, collectionName: system.collections[variable.collection]?.name || variable.collection }]
+        const baseCollection = system.collections[variable.collection]?.name || variable.collection
+        const libraryId = id.includes('/') ? id.slice(0, id.indexOf('/')) : undefined
+        const libraryName = libraryId ? system.libraries[libraryId]?.name : undefined
+        return [{ id, name: variable.name, color: resolved, collectionName: libraryName ? `${libraryName} / ${baseCollection}` : baseCollection }]
       } catch { return [] }
     })
   }, [system, targetNodeId, editor, authoredDocument])
@@ -1446,8 +1459,23 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
   const isMedia = kind === 'image' || kind === 'pattern' || !!isVideo
   const platform = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform) ? 'mac' : 'other'
   const chooseNotation = (next: ColorNotation) => { setCssDraft(null); setHexDraft(null); setNotation(next); setMenu(false) }
+  const copyDraftColor = (format: ColorCopyValueFormat) => {
+    rememberColorCopyFormat(format)
+    const text = formatColorCopyValue(draft.color, Number(draft.opacity) / 100, format, documentSpace)
+    void writeClipboardText(text).then(
+      () => setCopyStatus(tr('已复制颜色')),
+      reason => { if ((reason as Error)?.name !== 'AbortError') setCopyStatus(tr('无法复制颜色')) },
+    )
+  }
   return createPortal(<div ref={panel} role="dialog" aria-label={tr('填充颜色和不透明度')} aria-modal="false" tabIndex={-1}
     className="property-color-popover" data-ui-mode={uiMode} data-property-preview={preview ? '' : undefined}
+    onContextMenu={event => {
+      if (!parsed || isMedia) return
+      const target = event.target as Element | null
+      if (target?.closest('input,textarea,select,[contenteditable="true"]')) return
+      event.preventDefault(); event.stopPropagation()
+      setColorContextMenu({ x: event.clientX, y: event.clientY })
+    }}
     data-panel-offset-x={panelDrag.offset.x || undefined} data-panel-offset-y={panelDrag.offset.y || undefined}
     data-picker-space={editable ? parsed?.space : undefined} data-channel-depth={editable ? String(depth) : undefined} style={{ left: position.left + panelDrag.offset.x, top: position.top + panelDrag.offset.y, ...(position.maxHeight !== undefined ? { maxHeight: position.maxHeight } : {}), outline: 'none' }}
     onKeyDown={event => {
@@ -1576,6 +1604,7 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
           aria-label={`${tr('颜色变量')} ${variable.name}`}
           title={`${variable.collectionName} / ${variable.name} · ${variable.color}`}
           data-variable-id={variable.id}
+          data-variable-source={variable.collectionName}
           data-active={index === activeVariable ? 'true' : 'false'}
           onMouseEnter={() => setActiveVariable(index)}
           onFocus={() => setActiveVariable(index)}
@@ -1583,6 +1612,10 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
             if (event.key !== 'Enter' && event.key !== ' ') return
             event.preventDefault(); event.stopPropagation()
             applyVariable(variable)
+          }}
+          onContextMenu={event => {
+            event.preventDefault(); event.stopPropagation()
+            setVariableMenu({ x: event.clientX, y: event.clientY, id: variable.id, name: variable.name })
           }}
           onClick={() => applyVariable(variable)}>
           <span className="property-color-variable-dot" style={{ background: swatchPaint(variable.color, documentSpace) ?? variable.color }} aria-hidden="true" />
@@ -1595,6 +1628,20 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
       <button type="button" className="property-color-copy" data-testid="color-copy-button" aria-label={tr('复制颜色')} title={tr('复制颜色')}
         onClick={copyCurrentColor}>{tr('复制颜色')}</button>
       {copyStatus && <p className="muted" role="status">{copyStatus}</p>}
+      {variableMenu && (() => {
+        const doc = editor?.authoredDocument
+        const link = doc && variableMenu ? assetLink(doc, 'color', variableMenu.id) : undefined
+        return <ActionContextMenu className="property-color-variable-menu" point={{ x: variableMenu.x, y: variableMenu.y }}
+          label={variableMenu.name} onClose={() => setVariableMenu(null)}>
+          <button type="button" role="menuitem" data-menu-command="open-variable-in-library"
+            disabled={!link || !editor} onClick={() => {
+              if (link && editor) editLibrary(editor, link)
+              setVariableMenu(null)
+            }}>
+            {enDialog ? 'Open in Library' : '在组件库中打开'}
+          </button>
+        </ActionContextMenu>
+      })()}
     </div> : tab === 'libraries' ? <div className="property-color-libraries" onMouseLeave={() => onPreviewSwatch?.(null)}>
       <p>{tr('颜色样式')}</p>
       {fileColors.styles.length ? <div className="property-color-swatches">{fileColors.styles.map(style => <button type="button" key={style.id}
@@ -1991,6 +2038,16 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
         </div>
       )}
     </>}
+    {colorContextMenu && <ActionContextMenu className="property-color-context-menu" point={colorContextMenu}
+      label={tr('拷贝颜色值')} onClose={() => setColorContextMenu(null)}>
+      <button type="button" role="menuitem" data-menu-command="copy-value" onClick={() => {
+        setColorContextMenu(null); copyDraftColor(readLastColorCopyFormat())
+      }}>{tr('拷贝颜色值')} ({readLastColorCopyFormat().toUpperCase()})</button>
+      {colorCopyValueFormats.map(option => <button type="button" role="menuitem" key={option.value}
+        data-menu-command={`copy-value-${option.value}`} onClick={() => { setColorContextMenu(null); copyDraftColor(option.value) }}>
+        {option.label}
+      </button>)}
+    </ActionContextMenu>}
     {error && <p role="alert">{tr(error)}</p>}
     {!liveColor && <div className="property-color-actions">
       <button type="button" onClick={() => onCancel()}>{tr('取消')}</button>

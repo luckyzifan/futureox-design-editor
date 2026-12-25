@@ -19,6 +19,7 @@ import {
   setSketchColorModeValue,
 } from './SketchSwatchActions'
 import { isLocalSketchColorVariable, SKETCH_DARK_MODE, SKETCH_LIGHT_MODE } from './sketch-swatch'
+import { colorCopyValueFormats, formatColorCopyValue, rememberColorCopyFormat, writeClipboardText } from './color-copy-value'
 
 export function AssetField({
   field,
@@ -195,7 +196,14 @@ export function SketchAssetInspector({
   const adaptive = !!localColorCollection?.modes.includes(SKETCH_LIGHT_MODE) &&
     localColorCollection.modes.includes(SKETCH_DARK_MODE)
   return (
-    <aside className="sketch-asset-inspector" onKeyDown={event => {
+    <aside className="sketch-asset-inspector"
+      onContextMenu={event => {
+        if (!color || items.length !== 1) return
+        if ((event.target as Element | null)?.closest?.('input,textarea,select,[contenteditable="true"]')) return
+        event.preventDefault(); event.stopPropagation()
+        setCopy({ x: event.clientX, y: event.clientY })
+      }}
+      onKeyDown={event => {
       // DraftInput blurs on a successful Enter. Restore the Assets command
       // scope, just as AssetField does, without stealing an invalid draft.
       const input = event.target
@@ -362,6 +370,7 @@ export function SketchAssetInspector({
                     key={label}
                     type="button"
                     role="menuitem"
+                    data-menu-command={`copy-value-${label.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`}
                     onClick={async () => {
                       setCopy(undefined)
                       try {

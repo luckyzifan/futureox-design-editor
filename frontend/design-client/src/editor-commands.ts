@@ -86,8 +86,8 @@ import { commitPendingEdits, pendingEditOwnsTarget } from './pending-edits'
 import { refreshSketchData } from './sketch-data'
 import { requestQuadTransform } from './quad-transform-session'
 import { canvasText } from './canvas-interface-messages'
-import { removePaintRow } from './paint-row-clipboard'
-import { blank, defaultSizing, defaultTextStyle, effect, node, paint, stroke, container, type Bounds, type Constraints, type DesignNode, type DesignDocument, type Point } from './model'
+import { filterEffectRows, removePaintRow } from './paint-row-clipboard'
+import { blank, defaultSizing, defaultTextStyle, effect, node, paint, sketchDefaultStroke, stroke, container, type Bounds, type Constraints, type DesignNode, type DesignDocument, type Point } from './model'
 import { canAddSketchEffect } from './blur-settings'
 import { createGlassEffect, prepareGlassFill } from './GlassEffectPanel'
 import { canUseSketchFade, defaultSketchFade } from './sketch-shared-fade'
@@ -2615,7 +2615,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         if (!ids.length || lockedSelectionIds(editor).length) break
         editor.update(ids, target => {
           if (command === 'style-add-border') {
-            if (target.strokes.length < 16) target.strokes.push(stroke('#000000', 1))
+            if (target.strokes.length < 16) target.strokes.push(sketchDefaultStroke('#000000', 1))
             return
           }
           // Tints live in the fill stack for plain groups, instances and
@@ -2642,7 +2642,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         editor.update(ids, target => {
           if (target.effects.length >= 16) return
           const sketch = interfacePreference.getSnapshot().uiMode === 'sketch'
-          if (sketch && !canAddSketchEffect(kind, target.effects)) return
+          if (sketch && !canAddSketchEffect(kind, target.effects, target)) return
           const added = effect(kind)
           if (sketch && kind === 'shadow') {
             added.shadowKnockout = true
@@ -2803,7 +2803,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
               if (target[field][index].visible === false) removePaintRow(target, field, index)
             }
           }
-          target.effects = target.effects.filter(entry => entry.visible !== false)
+          filterEffectRows(target, entry => entry.visible !== false)
         }, '移除未使用的样式')
         break
       }
@@ -2911,7 +2911,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
           : 'motion-blur'
         editor.updateProperties(ids, (target, draft) => {
           if (target.effects.length >= 16) return
-          if (uiMode === 'sketch' && !canAddSketchEffect(kind, target.effects)) return
+          if (uiMode === 'sketch' && !canAddSketchEffect(kind, target.effects, target)) return
           const added = kind === 'glass' ? createGlassEffect(uiMode) : effect(kind)
           if (uiMode === 'sketch' && kind === 'background-blur') added.sketchBackdrop = true
           if (kind === 'blur' || kind === 'gaussian-blur' || kind === 'background-blur' || kind === 'motion-blur') {

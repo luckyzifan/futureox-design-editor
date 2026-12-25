@@ -24,7 +24,7 @@ export function PaintRowShell({ field, index, count, itemId, selected, clipboard
   children: ReactNode
 }) {
   const { tr } = usePropertyText()
-  const drop = useRef<number | null>(null), dragging = useRef<number | null>(null), pointer = useRef<number | null>(null)
+  const drop = useRef<number | null>(null), dragging = useRef<number | null>(null), pointer = useRef<number | null>(null), outside = useRef(false)
   const rows = (handle: HTMLElement) => [...(handle.closest('.inspector') ?? document)
     .querySelectorAll<HTMLElement>(`[data-paint-row][data-paint-field="${field}"]`)]
   const paintDrop = (handle: HTMLElement, slot: number | null) => {
@@ -36,10 +36,12 @@ export function PaintRowShell({ field, index, count, itemId, selected, clipboard
     else if (list.length) list[list.length - 1].setAttribute('data-paint-drop', 'after')
   }
   const finish = (handle: HTMLElement, cancel: boolean) => {
-    const from = dragging.current, slot = drop.current
-    dragging.current = null; drop.current = null; pointer.current = null
+    const from = dragging.current, slot = drop.current, remove = outside.current
+    dragging.current = null; drop.current = null; pointer.current = null; outside.current = false
     paintDrop(handle, null)
-    if (cancel || from === null || slot === null) return
+    if (cancel || from === null) return
+    if (remove) { onDelete(); return }
+    if (slot === null) return
     const to = slot > from ? slot - 1 : slot
     if (to !== from) onReorder(from, to)
   }
@@ -50,12 +52,24 @@ export function PaintRowShell({ field, index, count, itemId, selected, clipboard
     const handle = event.currentTarget
     dragging.current = index
     drop.current = index
+    outside.current = false
     pointer.current = event.pointerId
     handle.setPointerCapture?.(event.pointerId)
     paintDrop(handle, index)
   }
   const move = (event: PointerEvent<HTMLButtonElement>) => {
     if (pointer.current !== event.pointerId || dragging.current === null) return
+    const inspector = event.currentTarget.closest('.inspector')?.getBoundingClientRect()
+    const outsideViewport = event.clientX < 0 || event.clientY < 0 ||
+      event.clientX > window.innerWidth || event.clientY > window.innerHeight
+    if (outsideViewport || (inspector && inspector.width > 0 && inspector.height > 0 &&
+        (event.clientX < inspector.left || event.clientX > inspector.right ||
+         event.clientY < inspector.top || event.clientY > inspector.bottom))) {
+      outside.current = true; drop.current = null
+      paintDrop(event.currentTarget, null)
+      return
+    }
+    outside.current = false
     const list = rows(event.currentTarget)
     let slot = list.length
     for (let at = 0; at < list.length; at++) {
