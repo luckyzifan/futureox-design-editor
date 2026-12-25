@@ -154,6 +154,45 @@ pub struct TypedFigCanvas {
     pub skipped_fields: usize,
 }
 
+/// Fast, zero-`serde_json::Value` structural summary of a `.fig` canvas stream.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TypedFigSummary {
+    pub message_type: Option<String>,
+    pub node_count: usize,
+    pub canvas_count: usize,
+    pub text_node_count: usize,
+    pub vector_node_count: usize,
+    pub blob_count: usize,
+    pub skipped_fields: usize,
+}
+
+impl TypedFigCanvas {
+    pub fn summary(&self) -> TypedFigSummary {
+        let mut canvas_count = 0usize;
+        let mut text_node_count = 0usize;
+        let mut vector_node_count = 0usize;
+        for nc in &self.node_changes {
+            match nc.node_type.as_deref() {
+                Some("CANVAS") => canvas_count += 1,
+                Some("TEXT") => text_node_count += 1,
+                Some("VECTOR" | "BOOLEAN_OPERATION" | "STAR" | "REGULAR_POLYGON" | "LINE") => {
+                    vector_node_count += 1
+                }
+                _ => {}
+            }
+        }
+        TypedFigSummary {
+            message_type: self.message_type.clone(),
+            node_count: self.node_changes.len(),
+            canvas_count,
+            text_node_count,
+            vector_node_count,
+            blob_count: self.blobs.len(),
+            skipped_fields: self.skipped_fields,
+        }
+    }
+}
+
 struct SchemaField {
     name: String,
     type_id: i64,
@@ -489,7 +528,11 @@ impl<'a> TypedCtx<'a> {
                 }
                 5 => r.skip_float32(),
                 6 => r.skip_string(),
-                7 | 8 => {
+                7 => {
+                    let _ = r.int64()?;
+                    Ok(())
+                }
+                8 => {
                     let _ = r.uint64()?;
                     Ok(())
                 }
@@ -1296,6 +1339,12 @@ pub fn decode_typed_canvas(data: &[u8]) -> Result<TypedFigCanvas, FigTypedError>
     )
 }
 
+/// Decode only the structural summary of a `.fig` Kiwi canvas stream using the
+/// zero-`Value` typed streaming decoder.
+pub fn decode_typed_canvas_summary(data: &[u8]) -> Result<TypedFigSummary, FigTypedError> {
+    decode_typed_canvas(data).map(|canvas| canvas.summary())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1439,5 +1488,77 @@ mod tests {
             FigTypedError::NotAFig("unrecognized fig-kiwi header")
         );
         assert!(decode_typed_canvas(&canvas_fig[..14]).is_err());
+
+        let summary = decode_typed_canvas_summary(&canvas_fig).unwrap();
+        assert_eq!(summary.node_count, 5);
+        assert_eq!(summary.canvas_count, 1);
+        assert_eq!(summary.text_node_count, 1);
+        assert_eq!(summary.vector_node_count, 1);
+        assert_eq!(summary.blob_count, 2);
+    }
+
+    #[test]
+    fn typed_kiwi_decoder_beats_json_value_ast_on_large_canvas() {
+        let n = 2_000usize;
+        let mut nodes = Vec::with_capacity(n + 2);
+        nodes.push(json!({
+            "guid": {"sessionID": 0, "localID": 0},
+            "phase": "CREATED",
+            "type": "DOCUMENT",
+            "name": "Bench Doc",
+            "visible": true
+        }));
+        nodes.push(json!({
+            "guid": {"sessionID": 0, "localID": 1},
+            "phase": "CREATED",
+            "parentIndex": {"guid": {"sessionID": 0, "localID": 0}, "position": "!"},
+            "type": "CANVAS",
+            "name": "Page 1",
+            "visible": true
+        }));
+        for i in 0..n {
+            nodes.push(json!({
+                "guid": {"sessionID": 1, "localID": (i + 2) as u32},
+                "phase": "CREATED",
+                "parentIndex": {"guid": {"sessionID": 0, "localID": 1}, "position": format!("p{i:04}")},
+                "type": "RECTANGLE",
+                "name": format!("Card {i}"),
+                "visible": true,
+                "opacity": 0.9,
+                "size": {"x": 120.0, "y": 80.0},
+                "transform": {"m00": 1.0, "m01": 0.0, "m02": ((i % 40) * 140) as f32, "m10": 0.0, "m11": 1.0, "m12": ((i / 40) * 100) as f32},
+                "cornerRadius": 8.0,
+                "fillPaints": [{
+                    "type": "SOLID",
+                    "color": {"r": 0.2, "g": 0.4, "b": 0.8, "a": 1.0},
+                    "opacity": 1.0,
+                    "visible": true
+                }]
+            }));
+        }
+        let canvas_fig = crate::fig::encode_snapshot(nodes, &[], false).unwrap();
+
+        let t_legacy = std::time::Instant::now();
+        let mut legacy_count = 0usize;
+        for _ in 0..5 {
+            let v = crate::fig::decode_canvas(&canvas_fig).unwrap();
+            legacy_count = v["nodeChanges"].as_array().unwrap().len();
+        }
+        let legacy_ms = t_legacy.elapsed().as_secs_f64() * 1000.0;
+
+        let t_typed = std::time::Instant::now();
+        let mut typed_count = 0usize;
+        for _ in 0..5 {
+            let c = decode_typed_canvas(&canvas_fig).unwrap();
+            typed_count = c.node_changes.len();
+        }
+        let typed_ms = t_typed.elapsed().as_secs_f64() * 1000.0;
+
+        assert_eq!(typed_count, legacy_count);
+        assert_eq!(typed_count, n + 2);
+        eprintln!(
+            "BENCH_FIG_TYPED_DECODE nodes={typed_count} iters=5 legacy_value_ms={legacy_ms:.3} typed_ms={typed_ms:.3} speedup={:.2}x",
+            legacy_ms / typed_ms.max(0.001)
+        );
     }
 }

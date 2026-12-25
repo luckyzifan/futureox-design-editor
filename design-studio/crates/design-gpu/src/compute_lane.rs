@@ -113,6 +113,24 @@ pub struct ComputePrimitive {
     pub corner_radius: f32,
     pub opacity: f32,
     pub visible: bool,
+    /// Optional index into `ComputeSceneInput::slug_records` for Lengyel banded
+    /// Slug evaluation. `None` runs the unbanded curve loop.
+    pub slug_record: Option<u32>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ComputeSlugRecord {
+    pub curve_offset: u32,
+    pub curve_count: u32,
+    pub h_band_offset: u32,
+    pub h_band_count: u32,
+    pub v_band_offset: u32,
+    pub v_band_count: u32,
+    pub band_index_offset: u32,
+    pub h_band_scale: f32,
+    pub h_band_offset_f: f32,
+    pub v_band_scale: f32,
+    pub v_band_offset_f: f32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -127,6 +145,134 @@ pub struct ComputeSceneInput {
     pub nodes: Vec<ComputeNode>,
     pub primitives: Vec<ComputePrimitive>,
     pub quad_curves: Vec<QuadraticCurve>,
+    pub slug_records: Vec<ComputeSlugRecord>,
+    /// Pairs of `[offset, count]` indexing relative to each record's `band_index_offset`.
+    pub slug_bands: Vec<[u32; 2]>,
+    pub slug_band_indices: Vec<u32>,
+}
+
+impl ComputeSceneInput {
+    /// Bridge an `ExtractedComputeScene` (from `design-kernel::gpu::scene_bridge`)
+    /// directly into the GPU-driven interactive compute lane, failing closed on
+    /// clips, effects, or unsupported primitive kinds so the host falls back to
+    /// the exact compositor cleanly.
+    pub fn from_extracted(
+        extracted: &futureox_design_kernel::gpu::scene_bridge::ExtractedComputeScene,
+    ) -> Result<Self, ComputeLaneError> {
+        use futureox_design_kernel::gpu::scene_bridge::{
+            GPU_NO_PARENT, GPU_NO_SLUG_RECORD, GPU_NODE_FLAG_CLIPS_CONTENT,
+            GPU_NODE_FLAG_HAS_EFFECTS, GPU_NODE_FLAG_VISIBLE, GpuPrimitiveKind,
+        };
+        let mut nodes = Vec::with_capacity(extracted.nodes.len());
+        for node in &extracted.nodes {
+            if (node.flags & (GPU_NODE_FLAG_CLIPS_CONTENT | GPU_NODE_FLAG_HAS_EFFECTS)) != 0 {
+                return Err(ComputeLaneError::InvalidScene(
+                    "clipped or effect nodes require exact compositor",
+                ));
+            }
+            let parent = if node.parent == GPU_NO_PARENT {
+                ROOT_PARENT
+            } else {
+                u32::try_from(node.parent)
+                    .map_err(|_| ComputeLaneError::InvalidScene("negative node parent"))?
+            };
+            nodes.push(ComputeNode {
+                parent,
+                depth: node.depth,
+                local_transform: node.local_transform,
+                local_bounds: node.local_bounds,
+            });
+        }
+        let mut primitives = Vec::with_capacity(extracted.primitives.len());
+        for prim in &extracted.primitives {
+            let Some(node) = extracted.nodes.get(prim.node_slot as usize) else {
+                return Err(ComputeLaneError::InvalidScene("primitive node out of range"));
+            };
+            let visible = (node.flags & GPU_NODE_FLAG_VISIBLE) != 0;
+            let opacity = node.opacity.clamp(0.0, 1.0);
+            if prim.kind == GpuPrimitiveKind::RoundedRect as u32 {
+                // Uniform corner radius only; independent radii fall back to exact compositor.
+                let r0 = prim.radii[0];
+                if prim.radii.iter().any(|&r| (r - r0).abs() > 1e-4) {
+                    return Err(ComputeLaneError::InvalidScene(
+                        "non-uniform corner radii require exact compositor",
+                    ));
+                }
+                primitives.push(ComputePrimitive {
+                    node_id: prim.node_slot,
+                    kind: ComputePrimitiveKind::RoundedRect,
+                    curve_offset: 0,
+                    curve_count: 0,
+                    color: prim.rgba,
+                    corner_radius: r0.max(0.0),
+                    opacity,
+                    visible,
+                    slug_record: None,
+                });
+            } else if prim.kind == GpuPrimitiveKind::SlugText as u32 {
+                if prim.slug_record == GPU_NO_SLUG_RECORD {
+                    return Err(ComputeLaneError::InvalidScene("missing slug record"));
+                }
+                let Some(rec) = extracted.slug_records.get(prim.slug_record as usize) else {
+                    return Err(ComputeLaneError::InvalidScene("slug record out of range"));
+                };
+                primitives.push(ComputePrimitive {
+                    node_id: prim.node_slot,
+                    kind: ComputePrimitiveKind::SlugGlyph,
+                    curve_offset: rec.curve_offset,
+                    curve_count: rec.curve_count,
+                    color: prim.rgba,
+                    corner_radius: 0.0,
+                    opacity,
+                    visible,
+                    slug_record: Some(prim.slug_record),
+                });
+            } else {
+                return Err(ComputeLaneError::InvalidScene(
+                    "primitive kind requires exact compositor",
+                ));
+            }
+        }
+        let quad_curves = extracted
+            .slug_curves
+            .iter()
+            .map(|c| QuadraticCurve {
+                p0: c.p0,
+                p1: c.p1,
+                p2: c.p2,
+            })
+            .collect();
+        let slug_records = extracted
+            .slug_records
+            .iter()
+            .map(|r| ComputeSlugRecord {
+                curve_offset: r.curve_offset,
+                curve_count: r.curve_count,
+                h_band_offset: r.h_band_offset,
+                h_band_count: r.h_band_count,
+                v_band_offset: r.v_band_offset,
+                v_band_count: r.v_band_count,
+                band_index_offset: r.band_index_offset,
+                h_band_scale: r.h_band_scale,
+                h_band_offset_f: r.h_band_offset_f,
+                v_band_scale: r.v_band_scale,
+                v_band_offset_f: r.v_band_offset_f,
+            })
+            .collect();
+        let slug_bands = extracted
+            .slug_bands
+            .iter()
+            .map(|b| [b.offset, b.count])
+            .collect();
+        Ok(Self {
+            nodes,
+            primitives,
+            quad_curves,
+            slug_records,
+            slug_bands,
+            slug_band_indices: extracted.slug_band_indices.clone(),
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -187,6 +333,8 @@ struct PersistentSceneBuffers {
     world_bounds_buf: wgpu::Buffer,
     primitives_buf: wgpu::Buffer,
     quad_curves_buf: wgpu::Buffer,
+    slug_records_buf: wgpu::Buffer,
+    slug_band_data_buf: wgpu::Buffer,
 }
 
 /// Persistent GPU-driven interactive compute lane owning compiled WGSL compute
@@ -221,7 +369,7 @@ impl ComputeInteractiveLane {
             return Err(ComputeLaneError::PolicyRejected);
         }
         let limits = device.limits();
-        if limits.max_storage_buffers_per_shader_stage < 6
+        if limits.max_storage_buffers_per_shader_stage < 8
             || limits.max_storage_textures_per_shader_stage == 0
             || limits.max_compute_workgroup_size_x < 64
             || limits.max_compute_workgroup_size_y < TILE_SIZE
@@ -329,6 +477,8 @@ impl ComputeInteractiveLane {
                     },
                     count: None,
                 },
+                entry(8, ro),
+                entry(9, ro),
             ],
         });
         let shade_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -422,7 +572,10 @@ impl ComputeInteractiveLane {
             push_f32(&mut prim_bytes, prim.corner_radius);
             push_f32(&mut prim_bytes, prim.opacity);
             push_f32(&mut prim_bytes, if prim.visible { 1.0 } else { 0.0 });
-            push_f32(&mut prim_bytes, 0.0);
+            push_f32(
+                &mut prim_bytes,
+                prim.slug_record.map_or(0.0, |idx| (idx + 1) as f32),
+            );
         }
 
         let mut curve_bytes = Vec::with_capacity(input.quad_curves.len() * 32);
@@ -435,6 +588,39 @@ impl ComputeInteractiveLane {
             push_f32(&mut curve_bytes, q.p2[1]);
             push_f32(&mut curve_bytes, 0.0);
             push_f32(&mut curve_bytes, 0.0);
+        }
+
+        // Pack SlugBandHeader pairs ([offset, count]) followed immediately by
+        // flat band_curve_indices into one storage buffer to stay strictly <= 8
+        // storage buffers per compute stage.
+        let band_headers_u32_len = (input.slug_bands.len() * 2) as u32;
+        let mut slug_band_data_bytes =
+            Vec::with_capacity((input.slug_bands.len() * 2 + input.slug_band_indices.len()) * 4);
+        for &[off, cnt] in &input.slug_bands {
+            push_u32(&mut slug_band_data_bytes, off);
+            push_u32(&mut slug_band_data_bytes, cnt);
+        }
+        for &idx in &input.slug_band_indices {
+            push_u32(&mut slug_band_data_bytes, idx);
+        }
+
+        let mut slug_record_bytes = Vec::with_capacity(input.slug_records.len() * 48);
+        for rec in &input.slug_records {
+            push_u32(&mut slug_record_bytes, rec.h_band_offset);
+            push_u32(&mut slug_record_bytes, rec.h_band_count);
+            push_u32(&mut slug_record_bytes, rec.v_band_offset);
+            push_u32(&mut slug_record_bytes, rec.v_band_count);
+            push_u32(
+                &mut slug_record_bytes,
+                band_headers_u32_len + rec.band_index_offset,
+            );
+            push_u32(&mut slug_record_bytes, rec.curve_offset);
+            push_u32(&mut slug_record_bytes, rec.curve_count);
+            push_u32(&mut slug_record_bytes, 0);
+            push_f32(&mut slug_record_bytes, rec.h_band_scale);
+            push_f32(&mut slug_record_bytes, rec.h_band_offset_f);
+            push_f32(&mut slug_record_bytes, rec.v_band_scale);
+            push_f32(&mut slug_record_bytes, rec.v_band_offset_f);
         }
 
         let create_storage = |label: &str, data: Vec<u8>, extra: wgpu::BufferUsages| {
@@ -501,6 +687,16 @@ impl ComputeInteractiveLane {
             quad_curves_buf: create_storage(
                 "compute-quad-curves",
                 curve_bytes,
+                wgpu::BufferUsages::empty(),
+            ),
+            slug_records_buf: create_storage(
+                "compute-slug-records",
+                non_empty_bytes(slug_record_bytes, 48),
+                wgpu::BufferUsages::empty(),
+            ),
+            slug_band_data_buf: create_storage(
+                "compute-slug-band-data",
+                non_empty_bytes(slug_band_data_bytes, 16),
                 wgpu::BufferUsages::empty(),
             ),
         };
@@ -828,6 +1024,8 @@ impl FrameBuffers {
                     binding: 7,
                     resource: wgpu::BindingResource::TextureView(&view),
                 },
+                binding(8, &scene.slug_records_buf),
+                binding(9, &scene.slug_band_data_buf),
             ],
         });
         Ok(Self {
@@ -970,6 +1168,55 @@ fn validate_scene(
                 .any(|v| !(0.0..=1.0).contains(v))
         {
             return Err(ComputeLaneError::InvalidScene("invalid primitive paint"));
+        }
+        if let Some(rec_idx) = p.slug_record {
+            if rec_idx as usize >= input.slug_records.len() || rec_idx >= 16_000_000 {
+                return Err(ComputeLaneError::InvalidScene("slug record index out of range"));
+            }
+        }
+    }
+    for rec in &input.slug_records {
+        if rec
+            .h_band_offset
+            .checked_add(rec.h_band_count)
+            .is_none_or(|e| e as usize > input.slug_bands.len())
+            || rec
+                .v_band_offset
+                .checked_add(rec.v_band_count)
+                .is_none_or(|e| e as usize > input.slug_bands.len())
+            || rec
+                .curve_offset
+                .checked_add(rec.curve_count)
+                .is_none_or(|e| e as usize > input.quad_curves.len())
+            || ![
+                rec.h_band_scale,
+                rec.h_band_offset_f,
+                rec.v_band_scale,
+                rec.v_band_offset_f,
+            ]
+            .iter()
+            .all(|v| v.is_finite())
+        {
+            return Err(ComputeLaneError::InvalidScene("invalid slug band record"));
+        }
+        for band_slice in [
+            &input.slug_bands[rec.h_band_offset as usize
+                ..(rec.h_band_offset + rec.h_band_count) as usize],
+            &input.slug_bands[rec.v_band_offset as usize
+                ..(rec.v_band_offset + rec.v_band_count) as usize],
+        ] {
+            for &[off, cnt] in band_slice {
+                let Some(end) = rec
+                    .band_index_offset
+                    .checked_add(off)
+                    .and_then(|s| s.checked_add(cnt))
+                else {
+                    return Err(ComputeLaneError::InvalidScene("slug band index overflow"));
+                };
+                if end as usize > input.slug_band_indices.len() {
+                    return Err(ComputeLaneError::InvalidScene("slug band index out of range"));
+                }
+            }
         }
     }
     if input.quad_curves.iter().any(|q| {
@@ -1241,6 +1488,7 @@ mod tests {
                     corner_radius: 0.0,
                     opacity: 1.0,
                     visible: true,
+                    slug_record: None,
                 },
                 ComputePrimitive {
                     node_id: 2,
@@ -1251,9 +1499,11 @@ mod tests {
                     corner_radius: 0.0,
                     opacity: 1.0,
                     visible: true,
+                    slug_record: None,
                 },
             ],
             quad_curves: curves,
+            ..Default::default()
         };
         lane.upload_scene(&scene).unwrap();
 
@@ -1293,6 +1543,59 @@ mod tests {
         assert_eq!(px(44, 20), [0, 102, 255, 255]);
         // Outside Slug curve corner (33, 9) = white background
         assert_eq!(px(33, 9), [255, 255, 255, 255]);
+
+        // Banded Lengyel Slug must match the unbanded winding interior/exterior
+        // coverage on the same quadratic Bezier contour!
+        // Curves span [2..22] x [2..22]: 2 horizontal bands & 2 vertical bands
+        // sorted by descending max_x / max_y (matching SlugGlyphBandTable).
+        let mut banded_scene = scene.clone();
+        banded_scene.slug_bands = vec![
+            [0, 4],  // h_band 0 (y in [2, 12]): descending max_x -> [0, 1, 3, 2]
+            [4, 4],  // h_band 1 (y in [12, 22]): descending max_x -> [1, 0, 2, 3]
+            [8, 4],  // v_band 0 (x in [2, 12]): descending max_y -> [2, 1, 3, 0]
+            [12, 4], // v_band 1 (x in [12, 22]): descending max_y -> [1, 2, 0, 3]
+        ];
+        banded_scene.slug_band_indices = vec![
+            0, 1, 3, 2,
+            1, 0, 2, 3,
+            2, 1, 3, 0,
+            1, 2, 0, 3,
+        ];
+        banded_scene.slug_records.push(ComputeSlugRecord {
+            curve_offset: 0,
+            curve_count: 4,
+            h_band_offset: 0,
+            h_band_count: 2,
+            v_band_offset: 2,
+            v_band_count: 2,
+            band_index_offset: 0,
+            h_band_scale: 2.0 / 20.0,
+            h_band_offset_f: -2.0 * (2.0 / 20.0),
+            v_band_scale: 2.0 / 20.0,
+            v_band_offset_f: -2.0 * (2.0 / 20.0),
+        });
+        banded_scene.primitives[1].slug_record = Some(0);
+        lane.upload_scene(&banded_scene).unwrap();
+        let banded_frame = lane
+            .dispatch_frame(RenderPurpose::InteractiveDisplay, camera, 64, 48)
+            .unwrap();
+        let bpx = |x: u32, y: u32| -> [u8; 4] {
+            let i = (y * banded_frame.width + x) as usize * 4;
+            [
+                banded_frame.rgba[i],
+                banded_frame.rgba[i + 1],
+                banded_frame.rgba[i + 2],
+                banded_frame.rgba[i + 3],
+            ]
+        };
+        assert_eq!(bpx(0, 0), [255, 255, 255, 255]);
+        assert_eq!(bpx(14, 14), [255, 51, 0, 255]);
+        assert_eq!(bpx(44, 20), [0, 102, 255, 255]);
+        assert_eq!(bpx(44, 16), [0, 102, 255, 255]);
+        assert_eq!(bpx(33, 9), [255, 255, 255, 255]);
+
+        // Restore unbanded scene for the remaining drag/resize/overflow checks.
+        lane.upload_scene(&scene).unwrap();
 
         // Incremental O(1) parent drag on GPU: move parent node 0 to (20, 24) without
         // re-uploading child node 1 or curves; Pass 1 must propagate child to [20..40, 24..44]!
@@ -1448,6 +1751,57 @@ mod tests {
         assert!(validate_scene(&input, &tiny).is_err());
     }
 
+    #[test]
+    fn compute_scene_input_from_extracted_bridges_document_and_fails_closed_on_effects() {
+        use futureox_design_kernel::gpu::scene_bridge::ExtractedComputeScene;
+        let doc: futureox_design_kernel::scene::Document = serde_json::from_value(serde_json::json!({
+            "schemaVersion": 20,
+            "id": "compute-bridge",
+            "name": "compute-bridge",
+            "pages": [{"id": "p1", "name": "Page 1", "background": "#ffffff", "children": ["r1"]}],
+            "nodes": {
+                "r1": {
+                    "id": "r1",
+                    "kind": "rectangle",
+                    "width": 100,
+                    "height": 50,
+                    "radii": [8, 8, 8, 8],
+                    "fills": [{"kind": "solid", "color": "#2266ee"}]
+                }
+            }
+        }))
+        .unwrap();
+        let extracted = ExtractedComputeScene::from_document(&doc, "p1", None).unwrap();
+        let input = ComputeSceneInput::from_extracted(&extracted).unwrap();
+        assert_eq!(input.nodes.len(), 1);
+        assert_eq!(input.primitives.len(), 1);
+        assert_eq!(input.primitives[0].corner_radius, 8.0);
+        assert_eq!(validate_scene(&input, &wgpu::Limits::default()), Ok(()));
+
+        // Clipped or effect nodes must fail closed so exact compositor owns them!
+        let clipped_doc: futureox_design_kernel::scene::Document =
+            serde_json::from_value(serde_json::json!({
+                "schemaVersion": 20,
+                "id": "compute-clip",
+                "name": "compute-clip",
+                "pages": [{"id": "p1", "name": "Page 1", "background": "#ffffff", "children": ["f1"]}],
+                "nodes": {
+                    "f1": {
+                        "id": "f1",
+                        "kind": "frame",
+                        "width": 100,
+                        "height": 50,
+                        "clip": true,
+                        "fills": [{"kind": "solid", "color": "#2266ee"}]
+                    }
+                }
+            }))
+            .unwrap();
+        let clipped_extracted =
+            ExtractedComputeScene::from_document(&clipped_doc, "p1", None).unwrap();
+        assert!(ComputeSceneInput::from_extracted(&clipped_extracted).is_err());
+    }
+
     /// Diagnostic microbenchmark only. Both paths wait for the GPU at
     /// each sample so the reported time is not just a submission rate.
     #[cfg(feature = "hardware-tests")]
@@ -1478,8 +1832,10 @@ mod tests {
                 corner_radius: 20.,
                 opacity: 1.,
                 visible: true,
+                slug_record: None,
             }],
             quad_curves: vec![],
+            ..Default::default()
         };
         lane.upload_scene(&scene).unwrap();
         let (width, height) = (1598, 1564);
