@@ -1,6 +1,8 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { Editor } from './engine'
+import { isEffectivelyLocked } from './layer-lock'
 import type { DesignNode } from './model'
+import { pendingEditsChanged, registerPendingEdit } from './pending-edits'
 import {
   clampCodeLayerSize,
   CODE_LAYER_MAX_SOURCE_CHARS,
@@ -21,21 +23,33 @@ export const DEFAULT_CODE_LAYER_SOURCE = `function render(ctx) {
  * QuickJS runtime and only validated inert draw commands reach canvas 2D. */
 export function CodeLayerPanel({ editor, node }: { editor: Editor; node: DesignNode }) {
   const { tr } = usePropertyText()
-  const layer = node.codeLayer
-  const [source, setSource] = useState(layer?.source ?? '')
+  const liveNode = useSyncExternalStore(editor.subscribe, () => editor.state.doc.nodes[node.id], () => editor.state.doc.nodes[node.id]) ?? node
+  const layer = liveNode.codeLayer
+  const committedSource = layer?.source ?? ''
+  const locked = Boolean(
+    liveNode.locked || isEffectivelyLocked(editor.state.doc, liveNode.id, editor.parentMap()) ||
+    editor.readOnly || editor.state.busy || editor.interactionActive,
+  )
+  const [source, setSource] = useState(committedSource)
+  const sourceRef = useRef(source)
+  sourceRef.current = source
+  const committedRef = useRef(committedSource)
+  committedRef.current = committedSource
+  const lockedRef = useRef(locked)
+  lockedRef.current = locked
   const [result, setResult] = useState<CodeLayerRunResult | null>(null)
   const [running, setRunning] = useState(false)
   const [runToken, setRunToken] = useState(0)
   const canvasRef = useRef<HTMLCanvasElement>(null)
-  useEffect(() => { setSource(layer?.source ?? '') }, [node.id, layer?.source])
+  useEffect(() => { setSource(committedSource) }, [node.id, committedSource])
   const preview = clampCodeLayerSize(Math.min(Math.max(node.width, 1), 640), Math.min(Math.max(node.height, 1), 480))
   useEffect(() => {
-    if (!layer) return
+    if (!committedSource) return
     const controller = new AbortController()
     let active = true
     setRunning(true)
     void runCodeLayer({
-      source: layer.source,
+      source: committedSource,
       width: preview.width,
       height: preview.height,
       signal: controller.signal,
@@ -52,7 +66,7 @@ export function CodeLayerPanel({ editor, node }: { editor: Editor; node: DesignN
       active = false
       controller.abort()
     }
-  }, [layer?.source, preview.width, preview.height, runToken, layer, tr])
+  }, [committedSource, preview.width, preview.height, runToken, tr])
   useEffect(() => {
     const canvas = canvasRef.current
     if (!canvas || !result?.ok) return
@@ -61,26 +75,40 @@ export function CodeLayerPanel({ editor, node }: { editor: Editor; node: DesignN
     context.clearRect(0, 0, canvas.width, canvas.height)
     drawCodeLayerCommands(context, result.commands, result.width, result.height)
   }, [result])
-  if (!layer) return null
-  const commitSource = (nextSource: string) => {
-    setSource(nextSource)
-    const problem = codeLayerError({ ...layer, source: nextSource, entry: 'render' })
-    if (problem || nextSource.length > CODE_LAYER_MAX_SOURCE_CHARS) return
+  const commitDraft = useCallback((): 'unchanged' | 'committed' | 'invalid' => {
+    const current = editor.state.doc.nodes[node.id]?.codeLayer
+    if (!current || lockedRef.current) return 'unchanged'
+    const nextSource = sourceRef.current
+    if (nextSource === current.source) return 'unchanged'
+    const problem = codeLayerError({ ...current, source: nextSource, entry: 'render' })
+    if (problem || nextSource.length > CODE_LAYER_MAX_SOURCE_CHARS) return 'invalid'
     try {
       editor.updateProperties([node.id], draft => {
         if (!draft.codeLayer) return
         draft.codeLayer = { ...draft.codeLayer, source: nextSource }
       }, '编辑代码图层')
+      committedRef.current = nextSource
+      pendingEditsChanged(editor)
+      return 'committed'
     } catch (error) {
       setResult({ ok: false, code: 'code_layer_invalid', message: error instanceof Error ? error.message : tr('代码图层执行失败') })
+      return 'invalid'
     }
-  }
+  }, [editor, node.id, tr])
+  useEffect(() => registerPendingEdit(editor, {
+    dirty: () => !lockedRef.current && sourceRef.current !== committedRef.current,
+    commit: () => commitDraft() !== 'invalid',
+  }), [editor, commitDraft])
+  if (!layer) return null
   const sourceProblem = codeLayerError({ ...layer, source, entry: 'render' })
   return (
     <section className="code-layer-panel" data-testid="code-layer-panel" aria-label={tr('代码图层')}>
       <h3>{tr('代码图层')} <span className="muted">{tr('零网络沙箱')}</span></h3>
       <p className="muted">{tr('本地 QuickJS 零网络沙箱预览；无 DOM、网络、存储或宿主函数权限。')}</p>
-      <button type="button" aria-label={tr('移除代码图层')} onClick={() => editor.updateProperties([node.id], draft => { delete draft.codeLayer }, '移除代码图层')}>
+      <button type="button" aria-label={tr('移除代码图层')} disabled={locked} onClick={() => {
+        if (locked) return
+        editor.updateProperties([node.id], draft => { delete draft.codeLayer }, '移除代码图层')
+      }}>
         {tr('移除代码图层')}
       </button>
       <label className="code-layer-source">
@@ -91,17 +119,33 @@ export function CodeLayerPanel({ editor, node }: { editor: Editor; node: DesignN
           rows={10}
           maxLength={CODE_LAYER_MAX_SOURCE_CHARS}
           spellCheck={false}
-          onChange={event => commitSource(event.target.value)}
+          disabled={locked}
+          onChange={event => {
+            setSource(event.target.value)
+            pendingEditsChanged(editor)
+          }}
+          onBlur={() => { commitDraft() }}
+          onKeyDown={event => {
+            if (event.key === 'Escape' && source !== committedSource) {
+              event.preventDefault()
+              event.stopPropagation()
+              setSource(committedSource)
+              pendingEditsChanged(editor)
+            }
+          }}
         />
       </label>
       {sourceProblem && <p role="alert" data-testid="code-layer-source-error">{sourceProblem}</p>}
       <div className="code-layer-actions">
         <button type="button" aria-label={tr('运行代码图层')} disabled={running || !!sourceProblem}
-          onClick={() => setRunToken(token => token + 1)}>
+          onClick={() => {
+            const outcome = commitDraft()
+            if (outcome === 'unchanged') setRunToken(token => token + 1)
+          }}>
           {tr('运行代码图层')}
         </button>
         <span role="status" data-testid="code-layer-status">
-          {running ? '…' : result?.ok ? `${result.commands.length} · ${result.elapsedMs}ms` : tr('代码图层执行失败')}
+          {running || !result ? '…' : result.ok ? `${result.commands.length} · ${result.elapsedMs}ms` : tr('代码图层执行失败')}
         </span>
       </div>
       {result && !result.ok && (
@@ -123,14 +167,22 @@ export function CodeLayerPanel({ editor, node }: { editor: Editor; node: DesignN
  * existing layers render the sandbox editor/preview above. */
 export function CodeLayerSection({ editor, node }: { editor: Editor; node: DesignNode }) {
   const { tr } = usePropertyText()
-  if (node.codeLayer) return <CodeLayerPanel editor={editor} node={node} />
-  if (node.kind !== 'frame') return null
+  const liveNode = useSyncExternalStore(editor.subscribe, () => editor.state.doc.nodes[node.id], () => editor.state.doc.nodes[node.id]) ?? node
+  if (liveNode.codeLayer) return <CodeLayerPanel editor={editor} node={liveNode} />
+  if (liveNode.kind !== 'frame') return null
+  const locked = Boolean(
+    liveNode.locked || isEffectivelyLocked(editor.state.doc, liveNode.id, editor.parentMap()) ||
+    editor.readOnly || editor.state.busy || editor.interactionActive,
+  )
   return (
     <section className="code-layer-panel" data-testid="code-layer-add">
-      <button type="button" onClick={() => editor.updateProperties([node.id], draft => {
-        if (draft.kind === 'frame' && !draft.codeLayer)
-          draft.codeLayer = { language: 'javascript', source: DEFAULT_CODE_LAYER_SOURCE, entry: 'render' }
-      }, '添加代码图层')}>
+      <button type="button" disabled={locked} onClick={() => {
+        if (locked) return
+        editor.updateProperties([liveNode.id], draft => {
+          if (draft.kind === 'frame' && !draft.codeLayer)
+            draft.codeLayer = { language: 'javascript', source: DEFAULT_CODE_LAYER_SOURCE, entry: 'render' }
+        }, '添加代码图层')
+      }}>
         {tr('添加代码图层')}
       </button>
     </section>

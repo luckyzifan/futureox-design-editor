@@ -3,6 +3,7 @@ import { useSyncExternalStore } from 'react'
 import { desktopBridge } from './desktop'
 import { dispatchEditorCommand } from './editor-commands'
 import type { Editor } from './engine'
+import { useFigmaDevMode } from './figma-dev-mode'
 import type { InterfaceLocale } from './interface-preference'
 import { multiEditVariantsLabel, multiEditVariantsStatus } from './multi-edit-variants'
 import { getShortcutProfile, isShortcutProfileExplicit } from './shortcut-preference'
@@ -26,6 +27,8 @@ export function MultiEditVariantsButton({
   testId?: string
 }) {
   useSyncExternalStore(editor.subscribe, editor.panelSnapshot)
+  const devMode = useFigmaDevMode()
+  if (devMode || editor.readOnly) return null
   const status = multiEditVariantsStatus(editor)
   if (!status.available) return null
   const label = multiEditVariantsLabel(locale)

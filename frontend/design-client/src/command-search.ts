@@ -517,7 +517,7 @@ const READ_ONLY_COMMANDS: ReadonlySet<string> = new Set([
   'select-properties', 'select-fill', 'select-stroke', 'select-effect', 'select-text', 'select-font',
   'select-instance', 'select-inverse', 'select-all', 'select-children', 'select-parent',
   'select-all-force', 'select-all-top-level',
-  'go-to-main-component', 'check-designs', 'toggle-multi-edit-variants', 'sketch-style-select-layers', 'sketch-style-open-assets',
+  'go-to-main-component', 'check-designs', 'sketch-style-select-layers', 'sketch-style-open-assets',
   'toggle-rotation-origin',
   'zoom-in', 'zoom-out', 'zoom-100', 'zoom-fit', 'zoom-selection', 'center-selection',
   'zoom-next-frame', 'zoom-previous-frame', 'next-page', 'previous-page',

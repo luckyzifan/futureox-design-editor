@@ -436,13 +436,17 @@ describe('#5865 interactive code preview point and edit', () => {
     const applyPrompt = container.querySelector<HTMLButtonElement>('button[aria-label="应用提示"]')
     await act(async () => applyPrompt?.click())
     await vi.waitFor(() => expect(container.querySelector<HTMLIFrameElement>('iframe')?.srcdoc).toContain('background-color:#ff0000'))
-    const componentSelect = container.querySelector<HTMLSelectElement>('select[aria-label="替换组件"]')
-    expect(componentSelect).toBeTruthy()
-    if (componentSelect) {
+    expect(container.querySelectorAll('select')).toHaveLength(0)
+    const componentTrigger = container.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="替换组件"]')
+    expect(componentTrigger).toBeTruthy()
+    if (componentTrigger) {
       await act(async () => {
-        const setter = Object.getOwnPropertyDescriptor(dom.window.HTMLSelectElement.prototype, 'value')?.set
-        setter?.call(componentSelect, 'Button')
-        componentSelect.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
+        componentTrigger.click()
+      })
+      const buttonOption = document.body.querySelector<HTMLButtonElement>('[role="listbox"][aria-label="替换组件"] [role="option"][data-value="Button"]')
+      expect(buttonOption).toBeTruthy()
+      await act(async () => {
+        buttonOption?.click()
       })
       await vi.waitFor(() => expect(container.querySelector<HTMLTextAreaElement>('textarea[aria-label="HTML 源码"]')?.value).toContain('Continue'))
     }

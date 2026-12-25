@@ -21,6 +21,7 @@ const CONVERTED_FILES = [
   'SketchExportReview.tsx', 'SketchTextOverrideEditor.tsx', 'TextEditor.tsx',
   'TiffPagePickerDialog.tsx', 'ComponentPanel.tsx', 'SketchVariantEditor.tsx',
   'SketchVariantPills.tsx', 'SketchSymbolDialog.tsx',
+  'InteractiveCodePreview.tsx', 'ShaderControls.tsx',
 ]
 
 const source = (file: string) => readFileSync(new FileURL(file, import.meta.url), 'utf8')

@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import type { Editor } from './engine'
 import { apply, inverse, matrixString, worldMatrix } from './geometry'
 import { rotatedResizeCursor } from './rotated-cursor'
@@ -64,6 +64,7 @@ export function InteractiveCropSvg({
   onTransform,
   onGestureStart,
   onGestureEnd,
+  onGestureCancel,
   onApply,
   screenToWorldPoint,
 }: {
@@ -77,12 +78,16 @@ export function InteractiveCropSvg({
   onTransform: (next: Matrix) => void
   onGestureStart?: () => void
   onGestureEnd: () => void
+  /** Called when an active crop gesture is cancelled (pointercancel, lostpointercapture, blur). */
+  onGestureCancel?: () => void
   /** A click on the canvas outside the crop box applies the pending crop. */
   onApply: () => void
   screenToWorldPoint: (clientX: number, clientY: number) => Point
 }) {
   const maskId = `image-crop-overflow-${useId().replace(/:/g, '')}`
-  const drag = useRef<{ pointerId: number; handle: CropHandle; startLocal: Point; startTransform: Matrix } | null>(null)
+  const drag = useRef<{ pointerId: number; target: SVGElement; handle: CropHandle; startLocal: Point; startTransform: Matrix } | null>(null)
+  const onGestureCancelRef = useRef(onGestureCancel)
+  onGestureCancelRef.current = onGestureCancel
   const inv = inverse(world)
   const pixels = imagePixelMatrix(transform, node.width, node.height)
   // Crop handle axes follow the placed image transform, then the node world
@@ -97,12 +102,27 @@ export function InteractiveCropSvg({
   const minY = Math.min(...corners.map(point => point.y))
   const maxX = Math.max(...corners.map(point => point.x))
   const maxY = Math.max(...corners.map(point => point.y))
+  const cancelDrag = useCallback(() => {
+    const active = drag.current
+    if (!active) return
+    drag.current = null
+    if (active.target.hasPointerCapture?.(active.pointerId)) active.target.releasePointerCapture(active.pointerId)
+    onGestureCancelRef.current?.()
+  }, [])
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    window.addEventListener('blur', cancelDrag)
+    return () => {
+      window.removeEventListener('blur', cancelDrag)
+      cancelDrag()
+    }
+  }, [cancelDrag])
   const begin = (event: React.PointerEvent<SVGElement>, handle: CropHandle) => {
-    if (panActive || event.button !== 0) return
+    if (panActive || event.button !== 0 || drag.current) return
     event.preventDefault()
     event.stopPropagation()
     const startLocal = apply(inv, screenToWorldPoint(event.clientX, event.clientY))
-    drag.current = { pointerId: event.pointerId, handle, startLocal, startTransform: transform }
+    drag.current = { pointerId: event.pointerId, target: event.currentTarget, handle, startLocal, startTransform: transform }
     onGestureStart?.()
     event.currentTarget.setPointerCapture?.(event.pointerId)
   }
@@ -126,11 +146,17 @@ export function InteractiveCropSvg({
     if (event.currentTarget.hasPointerCapture?.(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId)
     onGestureEnd()
   }
+  const cancel = (event: React.PointerEvent<SVGElement>) => {
+    if (drag.current?.pointerId !== event.pointerId) return
+    event.stopPropagation()
+    cancelDrag()
+  }
   const hs = 8 / zoom
   const events = {
     onPointerMove: move,
     onPointerUp: finish,
-    onPointerCancel: finish,
+    onPointerCancel: cancel,
+    onLostPointerCapture: cancel,
   }
   return (
     <>

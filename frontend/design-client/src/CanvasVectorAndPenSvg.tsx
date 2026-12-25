@@ -19,7 +19,7 @@ import { embeddedRasterUri } from './raster-assets'
 import { useInterfacePreferences } from './interface-preference'
 import type { Editor, EditorState } from './engine'
 import { apply, boxPoints, cubicAt, edgeD, inverse, matrixString, networkD, type vertexIndex, worldMatrix } from './geometry'
-import { commitImageCropEdit, finishImageCropEdit, previewImageCrop } from './image-editing'
+import { cancelImageCropEdit, commitImageCropEdit, finishImageCropEdit, previewImageCrop } from './image-editing'
 import { ALIGNMENT_GUIDE, crispOutlinePath, crispSegmentPath } from './kernel/gpu/canvas-overlay'
 import type { Bounds, CurveMode, DesignNode, Matrix, Network, Paint, Point } from './model'
 import {
@@ -515,6 +515,10 @@ export const CanvasVectorAndPenSvg = memo(function CanvasVectorAndPenSvg({
             onGestureEnd={() => {
               cropDraggingRef.current = false
               commitImageCropEdit(editor)
+            }}
+            onGestureCancel={() => {
+              cropDraggingRef.current = false
+              cancelImageCropEdit(editor)
             }}
             onApply={() => finishImageCropEdit(editor)}
             screenToWorldPoint={(clientX, clientY) => {
