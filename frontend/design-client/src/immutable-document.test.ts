@@ -1,5 +1,5 @@
 import { describe, expect, test, vi } from 'vitest'
-import { blank, node } from './model'
+import { blank, effect, node, paint, stroke } from './model'
 import {
   captureImmutable,
   captureImmutableTransforms,
@@ -235,7 +235,7 @@ test('paged COW document operations never materialize plainRows during count, ov
   expect(accessibilitySelectionSummary(moved, [], base.pages[0].id, 'en')).toContain('1024 layers')
   expect(accessibilitySelectionSummary(moved, ['n-0'], base.pages[0].id, 'en')).toContain('Layer 0')
   const fakeEntries = children.slice(0, 80).map((id, i) => ({
-    id, depth: 0, parent: base.pages[0].id, ancestors: [],
+    id, depth: 0, parent: base.pages[0].id, ancestors: [], locked: false,
     matrix: [1, 0, 0, 1, i * 100, 0] as [number, number, number, number, number, number],
     bounds: { x: i * 100, y: 0, width: 40, height: 20 },
   }))
@@ -260,8 +260,8 @@ test('paged COW document operations never materialize plainRows during count, ov
 
   // Targeted drag clone shares untouched paints/effects/strokes without mutating source
   const baseEffects = [
-    { id: 'e0', kind: 'blur' as const, visible: true, radius: 4 },
-    { id: 'e1', kind: 'glass' as const, visible: true, radius: 8, glass: { lightAngle: 45, refraction: 0.5, depth: 10, dispersion: 0.2, frost: 0.1 } },
+    { ...effect('blur'), id: 'e0', radius: 4 },
+    { ...effect('glass'), id: 'e1', radius: 8, glass: { lightAngle: 45, lightIntensity: 0.5, refraction: 0.5, depth: 10, dispersion: 0.2, frost: 0.1 } },
   ]
   const nextEffects = cloneEffectsAt(baseEffects, 1)
   expect(nextEffects[0]).toBe(baseEffects[0])
@@ -270,8 +270,8 @@ test('paged COW document operations never materialize plainRows during count, ov
   expect(baseEffects[1].glass?.lightAngle).toBe(45)
 
   const baseFills = [
-    { id: 'f0', kind: 'solid' as const, visible: true, opacity: 1, blend: 'normal' as const, color: '#112233' },
-    { id: 'f1', kind: 'linear' as const, visible: true, opacity: 1, blend: 'normal' as const, angle: 0, stops: [{ offset: 0, color: '#000' }, { offset: 1, color: '#fff' }] },
+    { ...paint('#112233'), id: 'f0' },
+    { ...paint('#000000'), id: 'f1', kind: 'linear' as const, angle: 0, stops: [{ offset: 0, color: '#000' }, { offset: 1, color: '#fff' }] },
   ]
   const nextFills = cloneFillsAt(baseFills, 1)
   expect(nextFills[0]).toBe(baseFills[0])
@@ -279,8 +279,8 @@ test('paged COW document operations never materialize plainRows during count, ov
   expect(baseFills[1].stops?.[0].offset).toBe(0)
 
   const baseStrokes = [
-    { id: 's0', visible: true, width: 2, align: 'center' as const, cap: 'butt' as const, join: 'miter' as const, paint: baseFills[0] },
-    { id: 's1', visible: true, width: 4, align: 'center' as const, cap: 'round' as const, join: 'round' as const, paint: baseFills[1], widthProfile: [{ t: 0, left: 1, right: 1 }, { t: 1, left: 1, right: 1 }] },
+    { ...stroke('#112233', 2), id: 's0', paint: baseFills[0] },
+    { ...stroke('#000000', 4), id: 's1', cap: 'round' as const, join: 'round' as const, paint: baseFills[1], widthProfile: [{ position: 0, left: 1, right: 1 }, { position: 1, left: 1, right: 1 }] },
   ]
   const nextStrokePaint = cloneStrokesPaintAt(baseStrokes, 1)
   expect(nextStrokePaint[0]).toBe(baseStrokes[0])
