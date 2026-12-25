@@ -140,11 +140,15 @@ export function applySketchTextBaseline(
   return true
 }
 
-function assertEditableText(document: DesignDocument, id: string): DesignNode {
+function assertEditableText(
+  document: DesignDocument,
+  id: string,
+  subject = 'Sketch text baseline attributes',
+): DesignNode {
   const node = document.nodes[id]
   if (!node) throw new PluginApiError('not_found', 'Layer does not exist')
   if (node.kind !== 'text') {
-    throw new PluginApiError('invalid_kind', 'Sketch text baseline attributes require a local text layer')
+    throw new PluginApiError('invalid_kind', `${subject} require a local text layer`)
   }
   const parents = allParents(document)
   for (let cursor: string | undefined = id; cursor; cursor = parents.get(cursor)) {
@@ -152,7 +156,7 @@ function assertEditableText(document: DesignDocument, id: string): DesignNode {
     if (!ancestor) break
     if (ancestor.locked) throw new PluginApiError('locked_node', 'Text layer or ancestor is locked')
     if (ancestor.instanceOrigin || (cursor !== id && ancestor.instance)) {
-      throw new PluginApiError('unsupported_api', 'Sketch text baseline attributes cannot mutate layers inside a Symbol instance')
+      throw new PluginApiError('unsupported_api', `${subject} cannot mutate layers inside a Symbol instance`)
     }
   }
   return node
@@ -259,18 +263,24 @@ export function handleSketchTextBaselineHostOp(
   if (op === 'sketchParagraphTruncation' || op === 'sketchSetParagraphTruncation') {
     if (!ctx.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
     const id = shortText(body.id, 'id', 80)
-    const node = ctx.stagedDocument().nodes[id]
+    const doc = ctx.stagedDocument()
+    const node = doc.nodes[id]
     if (!node || node.kind !== 'text') throw new PluginApiError('invalid_value', 'Paragraph style requires a text layer')
     if (node.textPath || node.textStyle?.writingMode === 'vertical')
       throw new PluginApiError('unsupported_api', 'Paragraph truncation is limited to horizontal non-path text')
     const current = node.textStyle?.truncation === 'ending' ? 'ending' : 'none'
     if (op === 'sketchParagraphTruncation') return { handled: true, value: current }
     ctx.requireDesignWrite()
+    assertEditableText(doc, id, 'Sketch paragraph style')
     const mode = body.mode
+    if (mode === 'head' || mode === 3)
+      throw new PluginApiError('unsupported_api', 'Truncation at start (NSLineBreakByTruncatingHead) is not supported in the local text model; only none and ending truncation are supported')
+    if (mode === 'middle' || mode === 5)
+      throw new PluginApiError('unsupported_api', 'Truncation in middle (NSLineBreakByTruncatingMiddle) is not supported in the local text model; only none and ending truncation are supported')
     if (mode !== 'none' && mode !== 'ending')
       throw new PluginApiError('unsupported_api', 'Only no truncation and truncation at end are supported')
     if ((current !== mode || (mode === 'none' && node.textStyle?.maxLines !== undefined)) && ctx.updateNode) {
-      const textStyle = { ...(node.textStyle ?? defaultTextStyle()), truncation: mode as 'none' | 'ending' }
+      const textStyle = { ...(node.textStyle ?? defaultTextStyle()), truncation: mode }
       if (mode === 'none') delete textStyle.maxLines
       ctx.updateNode(id, { textStyle })
     }
@@ -322,11 +332,105 @@ export const SKETCH_TEXT_BASELINE_SHIM = String.raw`
   globalThis.NSVerticalGlyphFormAttributeName = 'NSVerticalGlyphForm'
   globalThis.NSParagraphStyleAttributeName = 'NSParagraphStyle'
   globalThis.NSLineBreakByWordWrapping = 0
+  globalThis.NSLineBreakByCharWrapping = 1
+  globalThis.NSLineBreakByClipping = 2
   globalThis.NSLineBreakByTruncatingHead = 3
   globalThis.NSLineBreakByTruncatingTail = 4
   globalThis.NSLineBreakByTruncatingMiddle = 5
   globalThis.NSMakeRange = function (location, length) {
     return { location: Number(location), length: Number(length) }
+  }
+  const __sketchParagraphStyles = new WeakMap()
+  function __sketchTextAttrKey(key) {
+    return key && typeof key === 'object' && typeof key.__sketchText === 'string' ? key.__sketchText : key
+  }
+  function __createSketchParagraphStyle(ownerId, initialMode, initialLineBreakMode, mutable) {
+    const state = {
+      id: ownerId,
+      mode: initialMode === 'ending' ? 'ending' : 'none',
+      lineBreakMode: typeof initialLineBreakMode === 'number' ? initialLineBreakMode : (initialMode === 'ending' ? 4 : 0),
+      mutable: mutable !== false,
+    }
+    const className = state.mutable ? 'NSMutableParagraphStyle' : 'NSParagraphStyle'
+    const paragraph = {
+      __sketchClass: className,
+      class: function () { return state.mutable ? globalThis.NSMutableParagraphStyle : globalThis.NSParagraphStyle },
+      isKindOfClass: function (cls) {
+        const target = __cocoaBridge.classNameOf(cls)
+        if (target === 'NSParagraphStyle' || target === 'NSObject') return true
+        return state.mutable && target === 'NSMutableParagraphStyle'
+      },
+      isMemberOfClass: function (cls) { return __cocoaBridge.classNameOf(cls) === className },
+      lineBreakMode: function () { return state.lineBreakMode },
+      setLineBreakMode: function (mode) {
+        if (!state.mutable) throw new Error('unsupported_api: NSParagraphStyle is immutable; call mutableCopy() first')
+        if (mode === null || mode === 0 || mode === 1 || mode === 2) {
+          state.mode = 'none'
+          state.lineBreakMode = mode === null ? 0 : mode
+        } else if (mode === 4) {
+          state.mode = 'ending'
+          state.lineBreakMode = 4
+        } else if (mode === 3) {
+          throw new Error('unsupported_api: Truncation at start (NSLineBreakByTruncatingHead) is not supported in the local text model; only none and ending truncation are supported')
+        } else if (mode === 5) {
+          throw new Error('unsupported_api: Truncation in middle (NSLineBreakByTruncatingMiddle) is not supported in the local text model; only none and ending truncation are supported')
+        } else {
+          throw new Error('unsupported_api: Only no truncation and truncation at end are supported')
+        }
+      },
+      allowsDefaultTighteningForTruncation: function () { return false },
+      setAllowsDefaultTighteningForTruncation: function (value) {
+        if (!state.mutable) throw new Error('unsupported_api: NSParagraphStyle is immutable; call mutableCopy() first')
+        if (value !== false && value !== 0) throw new Error('unsupported_api: Paragraph tightening is unavailable')
+      },
+      tighteningFactorForTruncation: function () { return 0 },
+      setTighteningFactorForTruncation: function (value) {
+        if (!state.mutable) throw new Error('unsupported_api: NSParagraphStyle is immutable; call mutableCopy() first')
+        if (value !== 0) throw new Error('unsupported_api: Paragraph tightening is unavailable')
+      },
+      mutableCopy: function () { return __createSketchParagraphStyle(state.id, state.mode, state.lineBreakMode, true) },
+      copy: function () { return __createSketchParagraphStyle(state.id, state.mode, state.lineBreakMode, false) },
+    }
+    __sketchParagraphStyles.set(paragraph, state)
+    return paragraph
+  }
+  globalThis.NSParagraphStyle = __makeClassToken('NSParagraphStyle', {
+    defaultParagraphStyle: function () { return __createSketchParagraphStyle(null, 'none', 0, false) },
+    alloc: function () { return { init: function () { return __createSketchParagraphStyle(null, 'none', 0, false) } } },
+    new: function () { return __createSketchParagraphStyle(null, 'none', 0, false) },
+  })
+  globalThis.NSMutableParagraphStyle = __makeClassToken('NSMutableParagraphStyle', {
+    alloc: function () { return { init: function () { return __createSketchParagraphStyle(null, 'none', 0, true) } } },
+    new: function () { return __createSketchParagraphStyle(null, 'none', 0, true) },
+  })
+  function __makeSketchParagraphStyle(node) {
+    const mode = host('sketchParagraphTruncation', { id: node.id })
+    return __createSketchParagraphStyle(node.id, mode, mode === 'ending' ? 4 : 0, true)
+  }
+  function __sketchApplyParagraphStyle(node, value) {
+    const state = __sketchParagraphStyles.get(value)
+    if (!state || (state.id !== null && state.id !== node.id)) {
+      throw new Error('invalid_value: Paragraph style must belong to this text layer')
+    }
+    host('sketchSetParagraphTruncation', { id: node.id, mode: state.mode })
+  }
+  function __sketchAttributeForKey(node, key) {
+    const attrKey = __sketchTextAttrKey(key)
+    if (attrKey === 'NSVerticalGlyphForm') return host('sketchVerticalGlyphForm', { id: node.id })
+    if (attrKey === 'NSParagraphStyle' || attrKey === 'NSParagraphStyleAttributeName') return __makeSketchParagraphStyle(node)
+    throw new Error('unsupported_api: Only NSParagraphStyle and NSVerticalGlyphForm are supported by attributeForKey')
+  }
+  function __sketchAddAttributeValue(node, key, value) {
+    const attrKey = __sketchTextAttrKey(key)
+    if (attrKey === 'NSParagraphStyle' || attrKey === 'NSParagraphStyleAttributeName') {
+      __sketchApplyParagraphStyle(node, value)
+      return
+    }
+    if (attrKey === 'NSVerticalGlyphForm') {
+      host('sketchSetVerticalGlyphForm', { id: node.id, value: value })
+      return
+    }
+    throw new Error('unsupported_api: Only NSParagraphStyle and NSVerticalGlyphForm are supported by addAttribute_value')
   }
   function __sketchTextStyleAttributes(node) {
     return host('sketchTextStyleAttributes', { id: node.id })
@@ -337,9 +441,22 @@ export const SKETCH_TEXT_BASELINE_SHIM = String.raw`
     if (typeof location !== 'number' || typeof length !== 'number' || !Number.isInteger(location) || !Number.isInteger(length)) {
       throw new Error('invalid_value: addAttribute_value_forRange requires NSMakeRange(location, length)')
     }
+    const attrKey = __sketchTextAttrKey(name)
+    if (attrKey === 'NSParagraphStyle' || attrKey === 'NSParagraphStyleAttributeName') {
+      if (node.type !== 'TEXT') throw new Error('invalid_kind: addAttribute_value_forRange is only supported on local text layers')
+      const textLen = typeof node.characters === 'string' ? node.characters.length : 0
+      if (location < 0 || length < 0 || location > textLen || length > textLen - location) {
+        throw new Error('invalid_value: NSRange exceeds the text layer UTF-16 length')
+      }
+      if (location !== 0 || length !== textLen) {
+        throw new Error('unsupported_api: NSParagraphStyleAttributeName only supports full-layer range in the local text model')
+      }
+      __sketchApplyParagraphStyle(node, value)
+      return
+    }
     host('sketchTextBaselineWrite', {
       id: node.id,
-      name: String(name == null ? '' : name),
+      name: String(attrKey == null ? '' : attrKey),
       value: value == null ? null : value,
       range: { location: location, length: length },
     })

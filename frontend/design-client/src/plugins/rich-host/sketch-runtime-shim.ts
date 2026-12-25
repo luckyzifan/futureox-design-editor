@@ -803,27 +803,6 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
     return list
   }
 
-  const __sketchParagraphStyles = new WeakMap()
-  function makeParagraphStyle(node) {
-    const state = { id: node.id, mode: host('sketchParagraphTruncation', { id: node.id }) }
-    const paragraph = {
-      lineBreakMode: function () { return state.mode === 'ending' ? 4 : 0 },
-      setLineBreakMode: function (mode) {
-        if (mode === null || mode === 0) state.mode = 'none'
-        else if (mode === 4) state.mode = 'ending'
-        else throw new Error('unsupported_api: Only no truncation and truncation at end are supported')
-      },
-      setAllowsDefaultTighteningForTruncation: function (value) {
-        if (value !== false) throw new Error('unsupported_api: Paragraph tightening is unavailable')
-      },
-      setTighteningFactorForTruncation: function (value) {
-        if (value !== 0) throw new Error('unsupported_api: Paragraph tightening is unavailable')
-      },
-    }
-    __sketchParagraphStyles.set(paragraph, state)
-    return paragraph
-  }
-
   function makeLayerSketchObject(node) {
     const obj = {
       multiplyBy: function (factor) {
@@ -841,20 +820,12 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
         __sketch2026Call('setLayerFlag', { id: node.id, flag: 'nameIsFixed', value: Boolean(value) })
       },
       isClippingMask: function () { return host('readSketchMask', { id: node.id }).masksSiblings },
-      paragraphStyle: function () { return makeParagraphStyle(node) },
-      addAttribute_value: function (key, value) {
-        if (key === 'NSParagraphStyle') {
-          const state = __sketchParagraphStyles.get(value)
-          if (!state || state.id !== node.id) throw new Error('invalid_value: Paragraph style must belong to this text layer')
-          host('sketchSetParagraphTruncation', { id: node.id, mode: state.mode })
-          return
-        }
-        if (key === 'NSVerticalGlyphForm') {
-          host('sketchSetVerticalGlyphForm', { id: node.id, value: value })
-          return
-        }
-        throw new Error('unsupported_api: Only NSParagraphStyle and NSVerticalGlyphForm are supported by addAttribute_value')
-      },
+      ...(node.type === 'TEXT' ? {
+        attributeForKey: function (key) { return __sketchAttributeForKey(node, key) },
+        paragraphStyle: function () { return __makeSketchParagraphStyle(node) },
+        setParagraphStyle: function (value) { __sketchApplyParagraphStyle(node, value); return obj },
+        addAttribute_value: function (key, value) { __sketchAddAttributeValue(node, key, value) },
+      } : {}),
       styleAttributes: function () { return __sketchTextStyleAttributes(node) },
       addAttribute_value_forRange: function (name, value, range) { __sketchAddAttributeForRange(node, name, value, range) },
       immutableModelObject: function () { return __makeLocalSketchModelObject(node, 'layer') },
@@ -1807,24 +1778,13 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
       },
       textBehaviour: function () { return host('sketchTextBehaviour', { id: node.id }) },
       setTextBehaviour: function (value) { host('sketchSetTextBehaviour', { id: node.id, value: value }) },
-      attributeForKey: function (key) {
-        if (key !== 'NSVerticalGlyphForm') throw new Error('unsupported_api: Only NSVerticalGlyphForm is supported by attributeForKey')
-        return host('sketchVerticalGlyphForm', { id: node.id })
-      },
-      paragraphStyle: function () { return makeParagraphStyle(node) },
-      addAttribute_value: function (key, value) {
-        if (key === 'NSParagraphStyle') {
-          const state = __sketchParagraphStyles.get(value)
-          if (!state || state.id !== node.id) throw new Error('invalid_value: Paragraph style must belong to this text layer')
-          host('sketchSetParagraphTruncation', { id: node.id, mode: state.mode })
-          return
-        }
-        if (key === 'NSVerticalGlyphForm') {
-          host('sketchSetVerticalGlyphForm', { id: node.id, value: value })
-          return
-        }
-        throw new Error('unsupported_api: Only NSParagraphStyle and NSVerticalGlyphForm are supported by addAttribute_value')
-      },
+      ...(node.type === 'TEXT' ? {
+        attributeForKey: function (key) { return __sketchAttributeForKey(node, key) },
+        paragraphStyle: function () { return __makeSketchParagraphStyle(node) },
+        setParagraphStyle: function (value) { __sketchApplyParagraphStyle(node, value); return obj },
+        addAttribute_value: function (key, value) { __sketchAddAttributeValue(node, key, value) },
+        addAttribute_value_forRange: function (name, value, range) { __sketchAddAttributeForRange(node, name, value, range) },
+      } : {}),
       insertLayer_atIndex: function (child, index) {
         if (!child || child.__transient) return
         const target = child._figmaNode || child
