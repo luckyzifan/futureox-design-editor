@@ -65,7 +65,7 @@ export function MultiSelectionLayoutControls({ editor, nodes, sketch = false }: 
   const relativePossible = sketch && nodes.every(node => {
     if (node.sizing?.absolute) return false
     const parent = parentOf(node)
-    return !!parent && parent.kind !== 'section' && !parent.graphic && !parent.instance && !parent.instanceOrigin &&
+    return !!parent && !parent.graphic && !parent.instance && !parent.instanceOrigin &&
       (parent.kind === 'frame' || parent.layout?.mode === 'horizontal' || parent.layout?.mode === 'vertical')
   })
   const setMode = (axis: SizingAxis, mode: string) => {
