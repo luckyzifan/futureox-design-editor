@@ -387,7 +387,7 @@ function applyReplacementRows(doc: DesignDocument, ordered: readonly AssetRow[],
       }
       if (kind==='text') {
         if (!styleRefs?.textStyle || typeof field!=='string' || !styles) continue
-        syncInstanceOverrideTextStyle(doc,n,overrideKey,styles[styleRefs.textStyle]?.value,styles[to]?.value)
+        syncInstanceOverrideTextStyle(doc,n,overrideKey,styles[styleRefs.textStyle]?.value,styles[to]?.value,{ preserveBindings: true })
         styleRefs.textStyle=to
         delete ov.sketchTextStyleOverridden
         continue
@@ -433,7 +433,7 @@ function applyReplacementRows(doc: DesignDocument, ordered: readonly AssetRow[],
       if (!n.styleRefs?.textStyle || typeof field!=='string' || !styles) continue
       const prevStyle = styles[n.styleRefs.textStyle]
       const nextStyle = styles[to]
-      if (prevStyle && nextStyle) inheritSketchTypography(n, prevStyle.value, nextStyle.value)
+      if (prevStyle && nextStyle) inheritSketchTypography(n, prevStyle.value, nextStyle.value, { preserveBindings: true })
       n.styleRefs.textStyle=to
       delete n.sketchTextStyleOverridden
       continue

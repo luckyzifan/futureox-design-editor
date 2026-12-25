@@ -89,4 +89,19 @@ describe('#4795 renderer cold-start bundle boundaries', () => {
     expect(source('home-artboard-preview.ts')).not.toMatch(/import\s*\{[^}]*targetBounds[^}]*\}\s*from\s*['"]\.\/export['"]/)
     expect(source('ReviewsPanel.tsx')).not.toMatch(/from\s*['"]\.\/export['"]/)
   })
+
+  test('#7169 keeps editor-only pickers, panels and dialogs decoupled from Home static imports', () => {
+    const app = source('App.tsx')
+    for (const file of [
+      'TextEditor', 'FigmaFontPicker', 'GlassEffectPanel', 'ReviewsPanel', 'AppDesignToolbar',
+      'ColorPickerPopover', 'FramePresetPanel', 'SketchFindColor', 'SketchGridSettingsDialog',
+      'SketchPrototypePopup', 'CodeConnectPanel', 'BatchRenameDialog',
+    ]) {
+      expect(app, file).not.toMatch(new RegExp(`from\\s*['"]\\./${file}['"]`))
+    }
+    expect(source('editor-commands.ts')).not.toMatch(/from\s*['"]\.\/GlassEffectPanel['"]/)
+    expect(source('sketch-effect-command.ts')).not.toMatch(/from\s*['"]\.\/GlassEffectPanel['"]/)
+    expect(source('utility-tools.tsx')).not.toMatch(/from\s*['"]\.\/ReviewsPanel['"]/)
+    expect(source('app-export-actions.ts')).not.toMatch(/from\s*['"]\.\/SketchImageAppearanceDialog['"]/)
+  })
 })

@@ -21,10 +21,38 @@ export const SketchReplacementDialog = lazy(() => import('./SketchReplacementDia
 export const SketchSelectionReplacementDialog = lazy(() => import('./SketchReplacementDialog').then(module => ({ default: module.SketchSelectionReplacementDialog })))
 export const NewFromTemplateDialog = lazy(() => import('./NewFromTemplateDialog').then(module => ({ default: module.NewFromTemplateDialog })))
 export const SketchTemplateReplacementDialog = lazy(() => import('./SketchTemplateReplacementDialog').then(module => ({ default: module.SketchTemplateReplacementDialog })))
+export const FramePresetPanel = lazy(() => import('./FramePresetPanel').then(module => ({ default: module.FramePresetPanel })))
+export const SketchDetachDialog = lazy(() => import('./SketchDetachDialog').then(module => ({ default: module.SketchDetachDialog })))
+export const SketchImageAppearanceDialog = lazy(() => import('./SketchImageAppearanceDialog').then(module => ({ default: module.SketchImageAppearanceDialog })))
+export const ExportRefusalChoiceDialog = lazy(() => import('./ExportRefusalChoiceDialog').then(module => ({ default: module.ExportRefusalChoiceDialog })))
+export const SketchSymbolDialog = lazy(() => import('./SketchSymbolDialog').then(module => ({ default: module.SketchSymbolDialog })))
+export const SketchMakeGridDialog = lazy(() => import('./SketchMakeGridDialog').then(module => ({ default: module.SketchMakeGridDialog })))
+export const SketchRotateCopiesDialog = lazy(() => import('./SketchRotateCopiesDialog').then(module => ({ default: module.SketchRotateCopiesDialog })))
+export const SketchSmartLayoutDialog = lazy(() => import('./SketchSmartLayoutDialog').then(module => ({ default: module.SketchSmartLayoutDialog })))
+export const SketchSendControls = lazy(() => import('./SketchSendControls').then(module => ({ default: module.SketchSendControls })))
+export const SketchDistributionDialog = lazy(() => import('./SketchDistributionDialog').then(module => ({ default: module.SketchDistributionDialog })))
+export const SketchGridSettingsDialog = lazy(() => import('./SketchGridSettingsDialog').then(module => ({ default: module.SketchGridSettingsDialog })))
+export const SketchLibraryLocate = lazy(() => import('./SketchLibraryLocate').then(module => ({ default: module.SketchLibraryLocate })))
+export const SketchFindColor = lazy(() => import('./SketchFindColor').then(module => ({ default: module.SketchFindColor })))
+export const LibraryPreview = lazy(() => import('./SketchLibraryReplacement').then(module => ({ default: module.LibraryPreview })))
+export const SketchImageDialogs = lazy(() => import('./SketchImageDialogs').then(module => ({ default: module.SketchImageDialogs })))
+export const SketchStyleRenameDialog = lazy(() => import('./SketchStyleRenameDialog').then(module => ({ default: module.SketchStyleRenameDialog })))
+export const SketchLibraryUnlinkBanner = lazy(() => import('./SketchLibraryUnlinkBanner').then(module => ({ default: module.SketchLibraryUnlinkBanner })))
+export const ReviewsPanel = lazy(() => import('./ReviewsPanel').then(module => ({ default: module.ReviewsPanel })))
+export const SketchPrototypePopup = lazy(() => import('./SketchPrototypePopup').then(module => ({ default: module.SketchPrototypePopup })))
+export const SketchDesktopPreview = lazy(() => import('./SketchDesktopPreview').then(module => ({ default: module.SketchDesktopPreview })))
+export const TiffPagePickerDialog = lazy(() => import('./TiffPagePickerDialog').then(module => ({ default: module.TiffPagePickerDialog })))
+export const CodeConnectHost = lazy(() => import('./CodeConnectPanel').then(module => ({ default: module.CodeConnectHost })))
+export const BatchRenameDialog = lazy(() => import('./BatchRenameDialog').then(module => ({ default: module.BatchRenameDialog })))
+export const TextLinkDialog = lazy(() => import('./TextLinkDialog').then(module => ({ default: module.TextLinkDialog })))
+export const NativeSketchDialog = lazy(() => import('./NativeSketchDialog').then(module => ({ default: module.NativeSketchDialog })))
+export const WorkspaceLibrary = lazy(() => import('./WorkspaceLibrary').then(module => ({ default: module.WorkspaceLibrary })))
+export const AppDesignToolbar = lazy(() => import('./AppDesignToolbar').then(module => ({ default: module.AppDesignToolbar })))
 
 export function preloadEditorChunks() {
   void Promise.allSettled([
     import('./Canvas'),
+    import('./AppDesignToolbar'),
     import('./Layers'),
     import('./Inspector'),
     import('./SettingsDialog'),

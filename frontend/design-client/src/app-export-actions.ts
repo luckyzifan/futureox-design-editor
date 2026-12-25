@@ -1,4 +1,4 @@
-import { isSketchImageAppearanceRefusal, type SketchImageAppearancePrompt } from './SketchImageAppearanceDialog'
+import { isSketchImageAppearanceRefusal, type SketchImageAppearancePrompt } from './sketch-image-appearance-refusal'
 import { type ExportRefusalChoicePrompt } from './ExportRefusalChoiceDialog'
 import { beginEditorAction } from './editor-action-route'
 import { CanvasAction, ActionSource, ActionOutcome, ActionReason } from './canvas-action-diagnostics'

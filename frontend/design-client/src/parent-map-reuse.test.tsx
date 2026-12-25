@@ -113,6 +113,7 @@ function renderLayers(editor: Editor) {
     useLayoutEffect() {},
     useMemo: (fn: () => unknown) => fn(),
     useCallback: (fn: unknown) => fn,
+    useDeferredValue: (value: unknown) => value,
     useSyncExternalStore: (_subscribe: unknown, snapshot: () => unknown) => snapshot(),
   }
   const internals = (React as any).__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE

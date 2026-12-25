@@ -68,6 +68,7 @@ const ViewZoomNumberField = memo(function ViewZoomNumberField({
       value={liveZoom * 100}
       min={MIN_CANVAS_ZOOM * 100}
       max={MAX_CANVAS_ZOOM * 100}
+      clampMinimum
       clampMaximum
       rejectInvalidOnSubmit
       onChange={(v) => onZoom(v / 100)}

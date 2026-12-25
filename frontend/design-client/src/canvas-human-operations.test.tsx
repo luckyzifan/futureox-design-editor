@@ -467,7 +467,7 @@ describe('mounted <Canvas> human-operation workflows', () => {
     expect(hover()?.getAttribute('data-node-id')).toBe(other.id)
   })
 
-  test('locked layer renders locked selection chrome and transform handles at zoom=64', async () => {
+  test('locked layer renders read-only selection chrome without transform handles at zoom=64 in Figma mode', async () => {
     const lockedBox = node('rectangle', 10, 10, 80, 60)
     lockedBox.locked = true
     await mountCanvas([lockedBox], [lockedBox.id], { x: -400, y: -400, zoom: 64 })
@@ -476,7 +476,7 @@ describe('mounted <Canvas> human-operation workflows', () => {
 
     const screenChrome = mount.querySelector('.selection-screen-chrome')
     expect(screenChrome?.getAttribute('data-selection-locked')).toBe('true')
-    // Layer-tree selection keeps locked layers transformable.
-    expect(mount.querySelector('[data-testid="resize-0"]')).not.toBeNull()
+    // Figma locked layers show a read-only outline with no active resize handles (#7162).
+    expect(mount.querySelector('[data-testid="resize-0"]')).toBeNull()
   })
 })

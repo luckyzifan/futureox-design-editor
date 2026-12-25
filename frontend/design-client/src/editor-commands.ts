@@ -99,7 +99,7 @@ import { canvasText } from './canvas-interface-messages'
 import { filterEffectRows, removePaintRow } from './paint-row-clipboard'
 import { blank, defaultSizing, defaultTextStyle, effect, node, paint, sketchDefaultStroke, stroke, container, type Bounds, type Constraints, type DesignNode, type DesignDocument, type Point } from './model'
 import { canAddSketchEffect } from './blur-settings'
-import { createGlassEffect, prepareGlassFill } from './GlassEffectPanel'
+import { createGlassEffect, prepareGlassFill } from './glass-effect-helpers'
 import { canUseSketchFade, defaultSketchFade } from './sketch-shared-fade'
 import { setSelectionFillRule } from './vector-fill-rule'
 import { collectVectorEditTargets } from './vector-multi-edit'
@@ -1129,7 +1129,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       return
     }
     if(['fill','stroke','effect','text','font','instance','variant','properties','matching','inverse'].some(q=>command===`select-${q}`)){
-      editor.select(querySelection(editor.state.doc,editor.state.page,editor.state.selection,command.slice(7) as SelectionQuery,interfacePreference.getSnapshot().uiMode));return
+      editor.select(querySelection(editor.state.doc,editor.state.page,editor.state.selection,command.slice(7) as SelectionQuery,interfacePreference.getSnapshot().uiMode,editor.parentMap(editor.state.doc)));return
     }
     if (command === 'select-none') {
       editor.clearSelection()
@@ -2839,13 +2839,16 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       case 'flip-horizontal':
       case 'flip-vertical': {
         if (editor.state.selection.some(id => editor.state.doc.nodes[id]?.kind === 'section')) break
-        const allTop = editor.topSelection(true)
+        const allowLocked = interfacePreference.getSnapshot().uiMode === 'sketch'
+        if (!allowLocked && lockedSelectionIds(editor).length) break
+        const allTop = editor.topSelection(allowLocked)
+        if (!allTop.length || editor.selectionSplitsLocked()) break
         if (isMultiFrameSelection(editor.state.doc, allTop)) {
           multiFrameLocalTransform(editor, allTop, command)
           break
         }
         const box = editor.selectionBounds()
-        if (!box || editor.selectionSplitsLocked()) break
+        if (!box) break
         const horizontal = command === 'flip-horizontal'
         editor.transformSelection(horizontal ? [-1, 0, 0, 1, 2 * box.x + box.width, 0] : [1, 0, 0, -1, 0, 2 * box.y + box.height], horizontal ? '水平翻转' : '垂直翻转')
         break
@@ -2854,13 +2857,15 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       case 'rotate-90-left':
       case 'rotate-90-right': {
         if (editor.state.selection.some(id => editor.state.doc.nodes[id]?.kind === 'section')) break
-        const allTop = editor.topSelection(true)
+        const allowLocked = interfacePreference.getSnapshot().uiMode === 'sketch'
+        if (!allowLocked && lockedSelectionIds(editor).length) break
+        const allTop = editor.topSelection(allowLocked)
+        if (!allTop.length || editor.selectionSplitsLocked()) break
         const customPivot = selectionPivotWorld(editor)
         if (!customPivot && isMultiFrameSelection(editor.state.doc, allTop)) {
           multiFrameLocalTransform(editor, allTop, command)
           break
         }
-        if (lockedSelectionIds(editor).length) break
         const box = editor.selectionBounds()
         if (!box && !customPivot) break
         // A custom rotation origin owns every rotation of the current selection.

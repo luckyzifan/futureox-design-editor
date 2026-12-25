@@ -4,13 +4,15 @@ import { parseColorInput, parseHex, parsePickerColor } from './color-field'
 import { effectiveVariableModesForNode, variableValue } from './design-system'
 import { detachSharedStyleFieldInDraft, type SharedStyleField } from './shared-style-apply'
 
-const DETACHABLE_STYLE_FIELDS: ReadonlySet<string> = new Set(['fills', 'strokes', 'effects'])
+const DETACHABLE_STYLE_FIELDS: ReadonlySet<string> = new Set(['fills', 'strokes', 'effects', 'textStyle'])
 function selectionColorStyleField(field: string): SharedStyleField | undefined {
+  if (field === 'textRuns') return 'textStyle'
   return DETACHABLE_STYLE_FIELDS.has(field) ? (field as SharedStyleField) : undefined
 }
 
-/** Resolve the style ref governing a color field, including Sketch shared layer
- * styles stored under `styleRefs.fills` that also define `strokes`/`effects`. */
+/** Resolve the style ref governing a color field, including shared text styles
+ * governing text fills/runs and Sketch shared layer styles stored under
+ * `styleRefs.fills` that also define `strokes`/`effects`. */
 function resolvedSelectionStyleRef(
   document: DesignDocument | undefined,
   node: DesignNode,
@@ -20,6 +22,14 @@ function resolvedSelectionStyleRef(
   if (!styleField) return undefined
   const direct = node.styleRefs?.[styleField]
   if (direct) return { styleField, styleId: direct }
+  if (styleField === 'fills' && node.kind === 'text' && node.styleRefs?.textStyle) {
+    const textStyleId = node.styleRefs.textStyle
+    const textStyle = document?.designSystem?.styles[textStyleId]
+    const value = textStyle?.kind === 'text' ? (textStyle.value as { color?: string; includeColor?: boolean } | undefined) : undefined
+    if (!document || (value?.includeColor !== false && typeof value?.color === 'string')) {
+      return { styleField: 'textStyle', styleId: textStyleId }
+    }
+  }
   if (styleField === 'strokes' || styleField === 'effects') {
     const layerStyleId = node.styleRefs?.fills
     if (!layerStyleId) return undefined
@@ -243,12 +253,24 @@ export function replaceSelectionColor(node: DesignNode, uses: ColorUse[], color:
   for (const use of uses.filter(use => use.id === node.id)) {
     if (use.linked && !detach) throw new Error('请先将引用颜色转为本地颜色')
     if (detach) {
+      const bindings = node.bindings
+      const hasPathBinding = !!(bindings && Object.hasOwn(bindings, use.path))
+      if (hasPathBinding && bindings) {
+        delete bindings[use.path]
+        if (!Object.keys(bindings).length) delete node.bindings
+        detachedBinding = true
+        detachedFields.add(use.field)
+      }
       const styleField = selectionColorStyleField(use.field)
       const resolvedStyle = resolvedSelectionStyleRef(doc, node, use.field) ??
         (!doc && (styleField === 'strokes' || styleField === 'effects') && node.styleRefs?.fills
           ? { styleField: 'fills' as const, styleId: node.styleRefs.fills }
           : undefined)
-      if (resolvedStyle && node.styleRefs?.[resolvedStyle.styleField]) {
+      // A color variable binding on a text run/fill overrides color independently
+      // of the layer's typography textStyle; detaching that variable keeps
+      // styleRefs.textStyle intact (#6778).
+      if (resolvedStyle && node.styleRefs?.[resolvedStyle.styleField] &&
+          !(hasPathBinding && resolvedStyle.styleField === 'textStyle')) {
         const layerStyle = doc?.designSystem?.styles[resolvedStyle.styleId]
         if (resolvedStyle.styleField === 'fills' && node.sketchLayerStyleOverridden) {
           // Local Sketch overrides already live on the node; drop only the style link
@@ -261,21 +283,23 @@ export function replaceSelectionColor(node: DesignNode, uses: ColorUse[], color:
           if (styleField) detachedFields.add(styleField)
           if (layerStyle?.strokes?.length) detachedFields.add('strokes')
           if (layerStyle?.effects?.length) detachedFields.add('effects')
+        } else if (resolvedStyle.styleField === 'textStyle' && node.sketchTextStyleOverridden) {
+          delete node.styleRefs.textStyle
+          delete node.sketchTextStyleOverridden
+          if (!Object.keys(node.styleRefs).length) delete node.styleRefs
+          detachedOverriddenStyleRefs = true
+          detachedFields.add('textStyle')
+          detachedFields.add(use.field)
         } else {
           detachSharedStyleFieldInDraft(node, resolvedStyle.styleField, doc)
           detachedFields.add(resolvedStyle.styleField)
+          detachedFields.add(use.field)
           if (styleField) detachedFields.add(styleField)
           if (resolvedStyle.styleField === 'fills') {
             if (layerStyle?.strokes?.length) detachedFields.add('strokes')
             if (layerStyle?.effects?.length) detachedFields.add('effects')
           }
         }
-      }
-      if (node.bindings && Object.hasOwn(node.bindings, use.path)) {
-        delete node.bindings[use.path]
-        if (!Object.keys(node.bindings).length) delete node.bindings
-        detachedBinding = true
-        detachedFields.add(use.field)
       }
       if (use.field === 'fills') delete node.sketchLayerStyleOverridden
     }
@@ -525,7 +549,9 @@ export function resetSelectionColorOverrides(document: DesignDocument, node: Des
       const style = resolvedStyle ? document.designSystem?.styles[resolvedStyle.styleId] : undefined
       if (style) {
         const parts = path.split('.')
-        if (use.field === 'fills') {
+        if (resolvedStyle?.styleField === 'textStyle' && style.kind === 'text') {
+          color = (style.value as { color?: string } | undefined)?.color
+        } else if (use.field === 'fills') {
           const index = Number(parts[1])
           const stops = parts[2] === 'stops'
           const value = Array.isArray(style.value) ? (style.value as any[])[index] : style.value as any

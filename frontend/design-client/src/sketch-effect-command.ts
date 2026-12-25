@@ -1,5 +1,5 @@
 import type { Editor } from './engine'
-import { createGlassEffect, prepareGlassFill } from './GlassEffectPanel'
+import { createGlassEffect, prepareGlassFill } from './glass-effect-helpers'
 import { interfacePreference } from './interface-preference'
 import { effect } from './model'
 import { canAddSketchEffect } from './blur-settings'

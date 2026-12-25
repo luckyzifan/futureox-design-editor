@@ -20,6 +20,8 @@ import { resourceLimits } from './resource-budget'
 import { screenToWorld } from './canvas-camera'
 import { applySharedStyleInDraft } from './shared-style-apply'
 import { rememberLastColorVariable } from './last-color-variable'
+import { pendingCanvasColorPickers } from './canvas-color-picker-state'
+export { hasCanvasColorPicker } from './canvas-color-picker-state'
 
 const pickerText = (zh: string, en: string) => interfacePreference.getSnapshot().locale === 'en' ? en : zh
 
@@ -114,10 +116,9 @@ type Request = {
   onCancelPreview?: () => void
   finish: (color?: string) => void
 }
-const pending = new WeakMap<Editor, Request>()
+const pending = pendingCanvasColorPickers as WeakMap<Editor, Request>
 type SelectionTargetOverride = { requestId: number; channel: PaintChannel; stopContext: GradientStopContext | null }
 const selectionTargetOverrides = new WeakMap<Editor, SelectionTargetOverride>()
-export const hasCanvasColorPicker = (editor: Editor) => pending.has(editor)
 export function cancelCanvasColorPicker(editor: Editor) {
   const active = pending.get(editor)
   active?.onCancelPreview?.()

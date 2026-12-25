@@ -706,8 +706,8 @@ function visibleSelectionEntries(document:DesignDocument,pageId:string){
   for(let i=0;i<page.children.length;i++)visit(page.children[i],page.id)
   return entries
 }
-export function querySelection(d:DesignDocument,page:string,selected:string[],kind:SelectionQuery,mode?:UiMode):string[]{
-  const entries=visibleSelectionEntries(d,page),ids=new Set(selected),parents=allParents(d)
+export function querySelection(d:DesignDocument,page:string,selected:string[],kind:SelectionQuery,mode?:UiMode,parents:ParentMap=allParents(d)):string[]{
+  const entries=visibleSelectionEntries(d,page),ids=new Set(selected)
   if(kind==='inverse'){
     // Invert inside the container the selection belongs to, not the page. A
     // locked or hidden selected child still scopes to its authored parent.

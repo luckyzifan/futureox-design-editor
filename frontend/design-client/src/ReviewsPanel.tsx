@@ -84,11 +84,8 @@ import {
   reviewEditKey,
   saveReviewAuthorName,
 } from './review-export'
-export function reviewPoint(editor: Editor, review: LocalReview): Point {
-  return review.nodeId && editor.state.doc.nodes[review.nodeId]
-    ? apply(worldMatrix(editor.state.doc, review.nodeId), review.position)
-    : review.position
-}
+import { reviewPoint } from './review-geometry'
+export { reviewPoint } from './review-geometry'
 
 function saveLocalReview(
   editor: Editor,

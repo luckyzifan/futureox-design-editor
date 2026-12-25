@@ -1,21 +1,9 @@
 import { useRef } from 'react'
 import { createPortal } from 'react-dom'
-import type { SketchImageAppearanceDiagnostic } from './import-file-worker'
 import { useInterfacePreferences } from './interface-preference'
 import { modalKeyDown, useModalOwnership } from './modal-keyboard'
-import type { DesignDocument } from './model'
-
-export type SketchImageAppearancePrompt = Readonly<{
-  document: DesignDocument
-  session: number
-  version: number
-  fontConflict?: string
-  completed?: readonly SketchImageAppearanceDiagnostic[]
-}>
-
-export function isSketchImageAppearanceRefusal(error: unknown): boolean {
-  return String(error).includes('Sketch cannot preserve image transform/adjust')
-}
+import type { SketchImageAppearancePrompt } from './sketch-image-appearance-refusal'
+export { isSketchImageAppearanceRefusal, type SketchImageAppearancePrompt } from './sketch-image-appearance-refusal'
 
 export function SketchImageAppearanceDialog({prompt, busy, onCancel, onConfirm}: {
   prompt: SketchImageAppearancePrompt
