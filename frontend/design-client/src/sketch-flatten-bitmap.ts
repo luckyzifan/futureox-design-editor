@@ -9,6 +9,7 @@ import { activateDocumentFonts, kernelTextLayout } from './kernel/picking'
 import { container, node, paint, type DesignDocument, type DesignNode, type Matrix, type Network, type Point } from './model'
 import { pathNetwork } from './path-network'
 import { sketchLayerPreference } from './sketch-layer-preference'
+import { isSketchHotspot } from './sketch-hotspot'
 import { setSketchNodeBinding } from './sketch-node-bindings'
 import { bytesToDataUrl, readBlobBytes } from './shared/encoding'
 import { strokeHasInk } from './stroke-ink'
@@ -97,6 +98,7 @@ export function canFlattenSelectionToBitmap(editor: Editor): boolean {
     const layer = doc.nodes[id]
     return !!layer && layer.visible && layer.kind !== 'slice' &&
       !layer.component && !layer.componentSet && !layer.instanceOrigin &&
+      !isSketchHotspot(doc, layer) &&
       !subtreeHasProtectedLayer(doc, id) &&
       pageOfNode(doc, id, parents) === page
   })
@@ -259,8 +261,8 @@ function rebaseNetwork(network: Network): { network: Network; offset: Point; wid
   }
 }
 
-function canOutlineSingleInSketch(layer: DesignNode | undefined): boolean {
-  if (!layer || layer.kind === 'slice' || layer.instanceOrigin) return false
+function canOutlineSingleInSketch(doc: DesignDocument, layer: DesignNode | undefined): boolean {
+  if (!layer || layer.kind === 'slice' || layer.instanceOrigin || isSketchHotspot(doc, layer)) return false
   if (container(layer)) {
     if (layer.component || layer.componentSet || layer.instance) return false
     return layer.strokes.some(stroke => strokeHasInk(layer, stroke))
@@ -282,7 +284,7 @@ export function canSketchConvertToOutlines(editor: Editor): boolean {
   if (ids.some(id => !parents.get(id))) return false
   const layers = ids.map(id => doc.nodes[id])
   if (layers.some(layer => layer.kind === 'text') && layers.some(container)) return false
-  return layers.every(canOutlineSingleInSketch)
+  return layers.every(layer => canOutlineSingleInSketch(doc, layer))
 }
 
 export type OutlinePlan = { network: Network; width: number; height: number; transform: Matrix; fillColor?: string }

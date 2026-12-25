@@ -38,6 +38,7 @@ function layoutlessInstanceOriginalSize(doc: DesignDocument, layer: DesignNode |
   if (source.layout && source.layout.mode !== 'none') return undefined
   if (readSketchNodeBinding(doc, source, 'sketchSmartLayout') !== undefined ||
       readSketchNodeBinding(doc, source, 'sketchInferredGroupLayout') !== undefined) return undefined
+  if (Math.abs(layer.width - source.width) <= 1e-6 && Math.abs(layer.height - source.height) <= 1e-6) return undefined
   return { width: source.width, height: source.height }
 }
 

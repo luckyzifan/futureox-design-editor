@@ -78,6 +78,7 @@ import { requestRotateCopies } from './sketch-rotate-copies'
 import { finishImageCropEdit, requestPlaceImagePicker } from './image-editing'
 import { readPngDensityScaleFromDataUrl } from './image-import'
 import { reportImportWarnings } from './import-warnings-bus'
+import { isSketchHotspot } from './sketch-hotspot'
 import { convertSelectionToHotspot, removePrototypeLinks, setSketchNavigation, sketchWireSources, setPrototypeStart } from './sketch-prototype-actions'
 import { fitSelectionToPixelBounds, roundSelectionToPixels } from './sketch-pixel-alignment'
 import type { Editor } from './engine'
@@ -1006,6 +1007,11 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         action.result(ActionOutcome.unsupported, ActionReason.unsupported)
         return
       }
+      if (command === 'set-tool-cut' && editor.state.selection.length > 0 && (lockedSelectionIds(editor).length > 0 ||
+          editor.state.selection.some(id => { const n = editor.state.doc.nodes[id]; return !n || !!n.instanceOrigin || isSketchHotspot(editor.state.doc, n) }))) {
+        action.result(ActionOutcome.blocked, ActionReason.locked)
+        return
+      }
       clearSketchTriangleMode(editor)
       const roundedRectangle = command === 'set-tool-rounded-rectangle'
       if (!roundedRectangle) clearSketchRoundedRectangleMode(editor)
@@ -1887,7 +1893,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         const locale = interfacePreference.getSnapshot().locale
         const en = locale === 'en'
         try {
-          const count = detachSketchData(editor)
+          const count = detachSketchData(editor, locale)
           editor.notify(en ? `Disconnected ${count} data layer(s).` : `已断开 ${count} 个图层的数据绑定`, { key: 'sketchDataApplied', inserted: 0, populated: count })
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error)
@@ -1939,16 +1945,17 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       }
       case 'edit-selection': {
         const selected = editor.state.selection
-        if (!selected.length) break
+        if (!selected.length || lockedSelectionIds(editor).length) break
         const targets = collectVectorEditTargets(before, selected, editor.parentMap())
         if (selected.length > 1) {
-          if (targets.length) {
+          if (targets.length && !selected.some(id => { const n = before.nodes[id]; return !n || !!n.instanceOrigin || isSketchHotspot(before, n) })) {
             editor.select(targets)
             editor.set({ tool: 'vector', editingVertex: null, editingVertices: [], editingHandle: null })
           }
           break
         }
         const id = selected[0], node = before.nodes[id]
+        if (!node || node.instanceOrigin || isSketchHotspot(before, node)) break
         const source = componentSourceId(before, id, editor.parentMap())
         const host = typeof document === 'undefined' ? null : document.querySelector('[data-testid=canvas]')
         if (source && visitSketchSource(editor,source,id)) break
@@ -2228,7 +2235,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         if (!selection.length || lockedSelectionIds(editor).length) break
         const selectedNodes = selection.map(id => before.nodes[id]).filter((node): node is DesignNode => !!node)
         if (selectedNodes.length !== selection.length ||
-            selectedNodes.some(node => node.kind === 'slice' || node.kind === 'section' || !!node.componentSet)) break
+            selectedNodes.some(node => node.kind === 'slice' || node.kind === 'section' || !!node.componentSet || !!node.instanceOrigin || isSketchHotspot(before, node))) break
         if (interfacePreference.getSnapshot().uiMode !== 'figma') {
           if (selection.length === 1) {
             const target = before.nodes[selection[0]]
@@ -2410,7 +2417,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       case 'ignore-underlying-mask': {
         const ids = editor.topSelection().filter(id => {
           const n = before.nodes[id]
-          return !!n && !n.instanceOrigin && !n.mask
+          return !!n && !n.instanceOrigin && !n.mask && n.kind !== 'slice' && !isSketchHotspot(before, n)
         })
         if (!ids.length || lockedSelectionIds(editor).length) break
         const enable = ids.some(id => before.nodes[id]?.maskChain !== 'break')

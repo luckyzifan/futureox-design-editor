@@ -5117,7 +5117,7 @@ export class Editor {
     this.update(
       ids,
       (n) => {
-        if (!container(n) && n.kind !== 'text') {
+        if (!container(n) && n.kind !== 'text' && n.kind !== 'slice' && !n.instanceOrigin && readSketchNodeBinding(this.state.doc, n, 'sketchSourceHotspot') !== 'true') {
           n.network = editableNetwork(n)
           delete n.vectorGeometry
           n.kind = 'vector'

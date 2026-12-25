@@ -314,9 +314,11 @@ export function navigateSelection(document: DesignDocument, page: string, select
   let consumed = false
   const result = roots.flatMap(id => {
     if (action === 'children') {
+      const target = projectedNode(document, id)
+      if (sketch && (target.instance || target.instanceOrigin)) return [id]
       // Mac desktop Figma Return selects every direct child, front to back,
       // including visibility-off and locked children. Storage is back to front.
-      const children = [...projectedNode(document, id).children].reverse().filter(child =>
+      const children = [...target.children].reverse().filter(child =>
         !!projectedNode(document, child) && parents.get(child) === id)
       if (children.length) { consumed = true; return children }
       return [id]

@@ -2051,7 +2051,13 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
     {error && <p role="alert">{tr(error)}</p>}
     {!liveColor && <div className="property-color-actions">
       <button type="button" onClick={() => onCancel()}>{tr('取消')}</button>
-      <button type="button" onClick={() => onCommit()}>{tr('应用')}</button>
+      <button type="button" onClick={() => {
+        if (tab === 'libraries' && uiMode === 'sketch' && onBindVariable && filteredVariables[activeVariable]) {
+          applyVariable(filteredVariables[activeVariable])
+        } else {
+          onCommit()
+        }
+      }}>{tr('应用')}</button>
     </div>}
   </div>, portalContainer ?? document.body)
 }

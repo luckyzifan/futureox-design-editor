@@ -2904,6 +2904,13 @@ footer button {
 .menu-scroll-hint[data-direction="top"]::after { top: 2px; transform: rotate(-135deg); }
 .menu-scroll-hint[data-direction="bottom"]::after { bottom: -10px; transform: rotate(45deg); }
 .menu-scroll-hint[data-visible]::after { opacity: .9; }
+.context-menu-scroll-hint { position: fixed; z-index: 901; height: 14px; pointer-events: none; opacity: 0; transition: opacity 120ms ease; }
+.context-menu-scroll-hint[data-visible] { opacity: 1; }
+.context-menu-scroll-hint[data-direction="top"] { border-radius: 8px 8px 0 0; background: linear-gradient(to bottom, color-mix(in srgb, var(--workspace-panel, #2c2c2c) 88%, transparent), transparent); }
+.context-menu-scroll-hint[data-direction="bottom"] { border-radius: 0 0 8px 8px; background: linear-gradient(to top, color-mix(in srgb, var(--workspace-panel, #2c2c2c) 88%, transparent), transparent); }
+.context-menu-scroll-hint::after { content: ''; position: absolute; left: 50%; width: 7px; height: 7px; margin-left: -3.5px; border-right: 1.5px solid var(--workspace-muted, #999); border-bottom: 1.5px solid var(--workspace-muted, #999); }
+.context-menu-scroll-hint[data-direction="top"]::after { top: 4px; transform: rotate(-135deg); }
+.context-menu-scroll-hint[data-direction="bottom"]::after { bottom: 4px; transform: rotate(45deg); }
 .figma-size-composite { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px; align-items: center; min-width: 0; }
 .figma-size-composite > .property-variable-slot,
 .figma-size-composite .property-variable-field { min-width: 0; }
@@ -6277,7 +6284,7 @@ html[data-reduced-motion="true"] :is(
 }
 /* Body-portaled menus/popovers sit outside the zoomed shell. Scale them around
    their anchor (top-left) without changing their fixed left/top coordinates. */
-:root[data-interface-scale] body > :is(.canvas-context-menu, .tool-popover-content, .page-menu,
+:root[data-interface-scale] body > :is(.canvas-context-menu, .context-menu-scroll-hint, .tool-popover-content, .page-menu,
   .gradient-stop-context-menu, .property-color-popover, .figma-font-popover,
   .figma-shared-style-popover, .sketch-fade-popup, .multi-boolean-menu,
   .local-window-popover, .app-select-menu) {

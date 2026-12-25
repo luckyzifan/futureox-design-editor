@@ -45,7 +45,7 @@
   & > .editor-header.sketch-window-toolbar,
   &[data-window-controls="inset"] > .editor-header.sketch-window-toolbar {
     display: grid;
-    grid-template-columns: var(--workspace-layers-width) minmax(0, 1fr) auto var(--workspace-inspector-width);
+    grid-template-columns: var(--workspace-layers-width) minmax(0, 1fr) auto auto var(--workspace-inspector-width);
     gap: 0;
     padding: 0;
     background: transparent;
@@ -161,7 +161,8 @@
     font-size: 11px; font-weight: 600; line-height: 1; font-variant-numeric: tabular-nums;
     color: var(--workspace-selected-ink, #4143d3);
   }
-  .editor-header .header-right { grid-column: 4; gap: 2px; min-width: 0; }
+  .editor-header .sketch-toolbar-notices { grid-column: 4; align-self: center; margin-right: 6px; }
+  .editor-header .header-right { grid-column: 5; gap: 2px; min-width: 0; }
   .sketch-prototype-actions { display: flex; margin-right: auto; flex: none; background: #f8f8f9; box-shadow: none; -webkit-app-region: no-drag; }
   .sketch-prototype-actions > button { width: 32px; height: 30px; }
   .editor-header .header-right > * { flex: none; }
@@ -500,8 +501,12 @@
   .inspector .geometry-dimensions:not(.geometry-multiple-dimensions) {
     grid-template-columns: repeat(2, minmax(0, 1fr)) 22px 22px; gap: 4px;
   }
+  .inspector .geometry-dimensions:not(.geometry-multiple-dimensions):has(.geometry-proportion-pair > .geometry-orientation) {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) auto 22px;
+  }
   .inspector .geometry-dimensions .number-field { padding-inline: 4px; }
   .inspector .geometry-dimensions .geometry-proportion { width: auto; }
+  .inspector .geometry-dimensions .geometry-proportion-pair > .geometry-proportion { width: 22px; flex: none; }
   .layout-section-heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
   .layout-section-heading .layout-heading-actions { display: flex; align-items: center; gap: 6px; }
   .layout-heading-actions .frame-size-preset { width: auto; color: var(--workspace-muted); font-size: 10px; }
@@ -617,7 +622,7 @@
     --sketch-tool-size: 30px;
     &:not([data-docked-sketch-compact]) > .editor-header.sketch-window-toolbar,
     &:not([data-docked-sketch-compact])[data-window-controls="inset"] > .editor-header.sketch-window-toolbar {
-      grid-template-columns: auto minmax(48px, 1fr) auto auto;
+      grid-template-columns: auto minmax(48px, 1fr) auto auto auto;
       overflow-x: auto;
     }
     &:not([data-docked-sketch-compact]) .editor-header .sketch-workspace-switch { gap: 0; background: transparent; }
@@ -776,7 +781,7 @@
   border-radius: 12px; color: #252526; background: #f9f9fa;
   box-shadow: 0 8px 24px #1717202e, 0 1px 4px #17172014;
   [role=separator] { height: 1px; margin: 4px 6px; background: #87878b35; }
-  button[role=menuitem] {
+  button[role^="menuitem"] {
     min-height: 23px; height: 23px; gap: 10px; border-radius: 6px; padding: 0 8px; font-size: 12px;
     color: inherit; text-align: left;
   }

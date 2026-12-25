@@ -3,6 +3,7 @@ import { interfacePreference } from './interface-preference'
 import { interactivePath } from './selection-hierarchy'
 import { allParents, type ParentMap } from './geometry'
 import type { DesignDocument, DesignNode } from './model'
+import { isSketchHotspot } from './sketch-hotspot'
 import { readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
 import { renameVariantAxisBindingPaths } from './variant-binding-paths'
 import { validVariantAxisName, validVariantValue } from './variant-names'
@@ -62,6 +63,13 @@ export function variantMembers(doc: DesignDocument, set: DesignNode): string[] {
 }
 
 
+function insideComponentDefinition(doc: DesignDocument, id: string, parents: ParentMap): boolean {
+  for (let at: string | undefined = id; at && doc.nodes[at]; at = parents.get(at)) {
+    if (doc.nodes[at].component) return true
+  }
+  return false
+}
+
 /** The toolbar, command bar, and ⌘Y use the same context-sensitive action. */
 export function sketchComponentAction(doc: DesignDocument, ids: readonly string[], parents: ParentMap) {
   const [first] = ids
@@ -71,7 +79,14 @@ export function sketchComponentAction(doc: DesignDocument, ids: readonly string[
     return { kind: 'add', source, enabled: !!source && !doc.nodes[source].locked } as const
   }
   if (!ids.length || !ids.every(id => doc.nodes[id]?.component))
-    return { kind: 'create', enabled: ids.length > 0 && !ids.some(id => doc.nodes[id].kind === 'section') } as const
+    return {
+      kind: 'create',
+      enabled: ids.length > 0 && !ids.some(id => {
+        const n = doc.nodes[id]
+        return !n || n.kind === 'section' || n.kind === 'slice' || isSketchHotspot(doc, n) ||
+          !!n.instanceOrigin || insideComponentDefinition(doc, id, parents)
+      }),
+    } as const
   const parent = parents.get(first), owner = doc.nodes[parent!]
   const family = variantOwner(doc, first, parents)
   const eligible = (!family || family.componentSet === true) && (!owner || owner.kind === 'section' || owner.componentSet === true)

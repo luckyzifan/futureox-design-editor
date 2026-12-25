@@ -5,6 +5,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { Editor } from '../engine'
 import { desktopBridge } from '../desktop'
+import { lockedSelectionIds } from '../canvas-menu-model'
 import { useProfessionalDialogText } from '../professional-dialog-messages'
 import type { InterfaceLocale } from '../interface-preference'
 import { captureDesignAiOwner, designAiAnchor, importDesignAiLayers, pngImageDimensions, selectedDesignAiImage } from './import-layers'
@@ -36,6 +37,14 @@ const ERASE_UNSUPPORTED: Readonly<Record<InterfaceLocale, string>> = {
   'zh-CN': '当前宿主不支持对象擦除 / 局部重绘（需要本机局部重绘能力）',
   en: 'Object erase / local inpainting is not supported by this host (requires a host-owned local inpainting capability)',
 }
+const LOCKED_IMAGE_REASON: Readonly<Record<InterfaceLocale, string>> = {
+  'zh-CN': '选区或父级已锁定',
+  en: 'The selection or an ancestor is locked',
+}
+const BUSY_IMAGE_REASON: Readonly<Record<InterfaceLocale, string>> = {
+  'zh-CN': '当前操作正在进行中',
+  en: 'Another operation is in progress',
+}
 
 const ISOLATE_PROMPT = '分离主体：识别并分离画面中的主要对象，输出独立的透明前景主体图层，保持原构图、颜色、边缘与细节不变。'
 
@@ -55,6 +64,8 @@ export function designImageAiMenuLabel(action: DesignImageAiMenuAction, locale: 
 /** Shared admission for ⌘K rows and context menus. Key state stays fail-closed:
  * unconfigured services surface an explicit message, never a silent no-op. */
 export function imageAiReason(editor: Editor, locale: InterfaceLocale, desktop = desktopBridge()): string | undefined {
+  if (editor.state.busy || editor.interactionActive) return BUSY_IMAGE_REASON[locale]
+  if (lockedSelectionIds(editor).length > 0) return LOCKED_IMAGE_REASON[locale]
   if (!selectedDesignAiImage(editor))
     return locale === 'en'
       ? 'Select one layer whose single image fill is an embedded PNG/JPEG'
@@ -67,6 +78,7 @@ export function imageAiReason(editor: Editor, locale: InterfaceLocale, desktop =
 /** Make/Edit image only opens the generator panel, so it needs the desktop
  * bridge but not an existing selection or key: the panel itself guides both. */
 export function imageAiMenuReason(editor: Editor, action: DesignImageAiMenuAction, locale: InterfaceLocale, desktop = desktopBridge()): string | undefined {
+  if (editor.state.busy || editor.interactionActive) return BUSY_IMAGE_REASON[locale]
   if (action === 'erase-object') {
     const base = imageAiReason(editor, locale, desktop)
     return base ?? ERASE_UNSUPPORTED[locale]

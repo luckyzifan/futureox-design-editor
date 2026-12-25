@@ -6201,7 +6201,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       }}
       onDrop={drop}
       onContextMenu={e => {
-        if (!host.current?.contains(e.target as Node)) return
+        if (nativeSource || openingSource || !host.current?.contains(e.target as Node)) return
         if (shortcutTargetOwnsKeyboard(e.target)) return
         e.preventDefault()
         if (drag.current?.rightClickPan) return

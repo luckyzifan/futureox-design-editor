@@ -1,3 +1,4 @@
+import { isSketchHotspot } from './sketch-hotspot'
 import { dormantVariantSet, variantOwner } from './sketch-variants'
 import type { Editor } from './engine'
 import { screenToWorld, type CanvasCamera } from './canvas-camera'
@@ -21,7 +22,8 @@ export function canNestSketchRoots(parent: DesignNode | undefined, roots: readon
 export function canChangeSketchContainer(doc: DesignDocument, node: DesignNode, parent: DesignNode | undefined,
   target: 'section' | 'frame' | 'group' | 'graphic') {
   if (!['section', 'frame', 'group'].includes(node.kind) || node.locked || node.component ||
-      node.componentSet || node.instance || node.instanceOrigin || node.booleanOperation) return false
+      node.componentSet || node.instance || node.instanceOrigin || node.booleanOperation ||
+      isSketchHotspot(doc, node)) return false
   if (target === 'section') return !parent || parent.kind === 'section' && !parent.componentSet
   return !node.children.some(id => doc.nodes[id]?.kind === 'section')
 }

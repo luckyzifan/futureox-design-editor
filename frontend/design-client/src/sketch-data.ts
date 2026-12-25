@@ -1304,6 +1304,32 @@ function orderedTargetIds(doc: DesignDocument, pageId: string, rawIds: string[])
     })
 }
 
+const SKETCH_DATA_MESSAGES = Object.freeze({
+  datasetNotFound: { 'zh-CN': '未找到指定的本地数据集', en: 'The specified local dataset was not found' },
+  selectEditableTargets: { 'zh-CN': '请先选择需要填充的文本、形状或组件实例图层', en: 'Select an editable text, shape, or component instance layer first' },
+  incompatibleSelection: {
+    'zh-CN': '所选图层类型与当前数据集不匹配（文本数据集需选择文本/组件实例，图片数据集需选择形状/头像或含图片槽位的实例）',
+    en: 'Selected layers are not compatible with this dataset (choose text or component instances for text data, or shapes/image slots for image data)',
+  },
+  emptyDataset: { 'zh-CN': '数据集为空', en: 'Dataset is empty' },
+  noJsonFields: { 'zh-CN': 'JSON 数据记录没有可用字段', en: 'JSON record contains no usable fields' },
+  noTextItems: { 'zh-CN': '数据集没有可用文本项', en: 'Dataset contains no usable text items' },
+  noImageItems: { 'zh-CN': '数据集没有可用图像项', en: 'Dataset contains no usable image items' },
+  pageUnavailable: { 'zh-CN': '当前页面不可用', en: 'Current page is unavailable' },
+  selectBoundTargets: { 'zh-CN': '请先选择已绑定数据的可编辑图层', en: 'Select an editable layer bound to data first' },
+  noBoundTargets: { 'zh-CN': '当前没有已绑定 Sketch Data 的图层可刷新', en: 'No layers bound to Sketch Data are available to refresh' },
+  missingBoundDataset: { 'zh-CN': '缺少绑定的数据集', en: 'Bound dataset is missing' },
+})
+
+function sketchDataMessage(key: keyof typeof SKETCH_DATA_MESSAGES, locale?: 'zh-CN' | 'en'): string {
+  return SKETCH_DATA_MESSAGES[key][locale ?? interfacePreference.getSnapshot().locale]
+}
+
+export function canPopulateSketchDataSelection(editor: Editor): boolean {
+  const { doc, page, selection } = editor.state
+  return orderedTargetIds(doc, page, selection).length > 0
+}
+
 export function populateSketchData(
   editor: Editor,
   options: {
@@ -1316,11 +1342,11 @@ export function populateSketchData(
   },
 ): { populated: number; dataset: SketchDataset } {
   const dataset = getSketchDataset(editor.state.doc, options.datasetId, options.locale)
-  if (!dataset) throw new Error('未找到指定的本地数据集')
+  if (!dataset) throw new Error(sketchDataMessage('datasetNotFound', options.locale))
   const pageId = editor.state.page
   const requestedIds = options.targetIds !== undefined ? options.targetIds : editor.state.selection
   const targets = orderedTargetIds(editor.state.doc, pageId, requestedIds)
-  if (!targets.length) throw new Error('请先选择需要填充的文本、形状或组件实例图层')
+  if (!targets.length) throw new Error(sketchDataMessage('selectEditableTargets', options.locale))
 
   const order: SketchDataOrder = options.order ?? 'sequential'
   const seed = options.seed ?? Date.now()
@@ -1345,7 +1371,7 @@ export function populateSketchData(
       }
     }
     if (!populated) {
-      throw new Error('所选图层类型与当前数据集不匹配（文本数据集需选择文本/组件实例，图片数据集需选择形状/头像或含图片槽位的实例）')
+      throw new Error(sketchDataMessage('incompatibleSelection', options.locale))
     }
     // Materialize a global data source only after at least one target
     // accepted the edit. Its bindings and snapshot must undo together.
@@ -1386,9 +1412,9 @@ export function insertSketchData(
   },
 ): { inserted: number; ids: string[]; dataset: SketchDataset } {
   const dataset = getSketchDataset(editor.state.doc, options.datasetId, options.locale)
-  if (!dataset) throw new Error('未找到指定的本地数据集')
+  if (!dataset) throw new Error(sketchDataMessage('datasetNotFound', options.locale))
   const poolSize = dataset.records?.length || dataset.items.length
-  if (!poolSize) throw new Error('数据集为空')
+  if (!poolSize) throw new Error(sketchDataMessage('emptyDataset', options.locale))
   const order: SketchDataOrder = options.order ?? 'sequential'
   const pick = selectIndices(poolSize, 1, order, Date.now(), 0)[0] ?? 0
   const record = dataset.records?.[pick % (dataset.records.length || 1)]
@@ -1427,7 +1453,7 @@ export function insertSketchData(
         y += height + gap
       }
     }
-    if (!children.length) throw new Error('JSON 数据记录没有可用字段')
+    if (!children.length) throw new Error(sketchDataMessage('noJsonFields', options.locale))
     const groupHeight = y - gap + padding
     const groupWidth = maxWidth + padding * 2
     const group = node('group', center.x - groupWidth / 2, center.y - groupHeight / 2, groupWidth, groupHeight)
@@ -1438,7 +1464,7 @@ export function insertSketchData(
     nodesToInsert.push(group, ...children)
   } else if (dataset.kind === 'text' || (!isImageDataUri(rawItem) && dataset.kind !== 'images')) {
     const value = options.field && record ? record[options.field] : rawItem
-    if (value === undefined) throw new Error('数据集没有可用文本项')
+    if (value === undefined) throw new Error(sketchDataMessage('noTextItems', options.locale))
     const text = node('text', center.x - 120, center.y - 18, 240, 36)
     text.name = dataset.name
     text.text = value
@@ -1447,7 +1473,7 @@ export function insertSketchData(
     root = text
     nodesToInsert.push(text)
   } else {
-    if (!isImageDataUri(rawItem)) throw new Error('数据集没有可用图像项')
+    if (!isImageDataUri(rawItem)) throw new Error(sketchDataMessage('noImageItems', options.locale))
     const size = 160
     const image = node('rectangle', center.x - size / 2, center.y - size / 2, size, size)
     image.name = dataset.name
@@ -1459,7 +1485,7 @@ export function insertSketchData(
   const rootId = root.id
   const result = editor.change(`插入 Sketch Data：${dataset.name}`, draft => {
     const page = draft.pages.find(p => p.id === editor.state.page)
-    if (!page) throw new Error('当前页面不可用')
+    if (!page) throw new Error(sketchDataMessage('pageUnavailable', options.locale))
     for (const item of nodesToInsert) draft.nodes[item.id] = item
     page.children.push(rootId)
     if (!dataset.id.startsWith('builtin-')) {
@@ -1544,16 +1570,14 @@ export function sketchDataTargets(editor: Editor, targetIds?: string[]): string[
   return bound.length ? orderedTargetIds(doc, page, bound) : []
 }
 
-export function detachSketchData(editor: Editor): number {
+export function detachSketchData(editor: Editor, locale?: 'zh-CN' | 'en'): number {
   const targets = sketchDataTargets(editor, editor.state.selection)
-  if (!targets.length) throw new Error('请先选择已绑定数据的可编辑图层')
+  if (!targets.length) throw new Error(sketchDataMessage('selectBoundTargets', locale))
   changeDataset(editor, '断开 Sketch Data 绑定', draft => {
     for (const id of targets) delete draft.nodes[id].sketchData
   })
   return targets.length
 }
-
-const noBoundTargetsMessage = Object.freeze({ 'zh-CN': '当前没有已绑定 Sketch Data 的图层可刷新', en: 'No layers bound to Sketch Data are available to refresh' })
 
 export function refreshSketchData(
   editor: Editor,
@@ -1562,7 +1586,7 @@ export function refreshSketchData(
   locale?: 'zh-CN' | 'en',
 ): { refreshed: number } {
   const ordered = sketchDataTargets(editor, targetIds)
-  if (!ordered.length) throw new Error(noBoundTargetsMessage[locale ?? interfacePreference.getSnapshot().locale])
+  if (!ordered.length) throw new Error(sketchDataMessage('noBoundTargets', locale))
 
   let refreshed = 0
   changeDataset(editor, '刷新 Sketch Data 填充数据', draft => {
@@ -1580,7 +1604,7 @@ export function refreshSketchData(
     for (const [, ids] of groups) {
       const firstBinding = draft.nodes[ids[0]].sketchData!
       const dataset = getSketchDataset(draft, firstBinding.datasetId, locale)
-      if (!dataset) throw new Error('缺少绑定的数据集')
+      if (!dataset) throw new Error(sketchDataMessage('missingBoundDataset', locale))
       const poolSize = dataset.records?.length || dataset.items.length
       const startCursor = firstBinding.cursor
       const indices = selectIndices(

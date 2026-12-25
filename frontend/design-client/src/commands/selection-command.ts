@@ -10,6 +10,7 @@ import { CORE_SELECTION_PROFILE } from './profiles'
 import type { AlignCommand } from '../align-engine'
 import { isMultiFrameSelection, multiFrameAlignPatches } from '../multi-edit'
 import { absoluteSizing, clearNonLayoutSizing } from '../layout-sizing'
+import { isSketchHotspot } from '../sketch-hotspot'
 
 /** Internal command facts, not caller-supplied authority or an API version.
  * A mutable batch draft is fresh only before its first operation. A later
@@ -162,6 +163,8 @@ function assertUnwrap(doc: DesignDocument, index: SelectionIndex) {
     const n = doc.nodes[id], parent = index.parents.get(id)!
     if (!['group', 'frame', 'section'].includes(n.kind) && !n.booleanOperation)
       reject('invalid_kind', 'Only groups, frames, sections and boolean containers can be ungrouped')
+    if (isSketchHotspot(doc, n))
+      reject('invalid_kind', 'Hotspot layers cannot be ungrouped')
     if (n.component || n.componentSet || n.instance || n.instanceOrigin)
       reject('instance_structure', 'Components and instances cannot be ungrouped')
     assertStructuralParent(doc, parent, index.parents)

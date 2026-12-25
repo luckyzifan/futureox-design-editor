@@ -3620,7 +3620,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           }}
           onShapeBuilder={() => setShowShapeBuilder(true)} /></Suspense>}
           {uiMode === 'sketch' && !sketchComponentsVisible && <div ref={setSketchZoomHost} className="sketch-window-zoom" />}
-        <div className="header-right">{uiMode === 'sketch' && <SketchToolbarNotices editor={editor} locale={locale} onOpenFonts={handleOpenDocumentFonts} onOpenLibraries={() => requestSettingsSection('libraries')} onOpenComments={() => { if (editor.state.busy || editor.interactionActive) return; editor.set({ tool: 'comments' }); setShowInspector(true); setUiMinimized(false) }} hidden={showHome || !!source || !!largeDocument} />}
+        {uiMode === 'sketch' && <SketchToolbarNotices editor={editor} locale={locale} onOpenFonts={handleOpenDocumentFonts} onOpenLibraries={() => requestSettingsSection('libraries')} onOpenComments={() => { if (editor.state.busy || editor.interactionActive) return; editor.set({ tool: 'comments' }); setShowInspector(true); setUiMinimized(false) }} hidden={showHome || !!source || !!largeDocument} />}<div className="header-right">
           {uiMode === 'sketch' && !sketchComponentsVisible && <div className="sketch-prototype-actions">
             <button type="button" className="sketch-preview-tool" aria-label={locale === 'en' ? 'Preview' : '预览'}
               title={locale === 'en' ? 'Preview prototype' : '预览交互原型'}

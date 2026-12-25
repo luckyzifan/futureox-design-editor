@@ -2,6 +2,7 @@ import { nextSketchVariantValue, sketchVariantNames, variantMembers, variantOwne
 import { parseSketchTextOverrideMarkup } from './sketch-text-override-markup'
 import { retainSketchVariantCopy } from './sketch-variant-draft'
 import { cloneValue } from './draft'
+import { isSketchHotspot } from './sketch-hotspot'
 import { readSketchNodeBinding, setSketchNodeBinding, copySketchNodeMetadata } from './sketch-node-bindings'
 import { findComponentPage, newComponentPageName } from './component-pages'
 import { interfacePreference } from './interface-preference'
@@ -792,6 +793,8 @@ export function createMain(d: DesignDocument, ids: string[], page: string, figma
     if (predicate(current)) return true
     return current.children.some(childId => hasSubtreeMatch(childId, predicate))
   }
+  if (ids.some((id) => d.nodes[id]?.kind === 'slice' || isSketchHotspot(d, d.nodes[id])))
+    throw new Error('切片和热区不能创建为组件')
   if (ids.some((id) => hasSubtreeMatch(id, current => current.kind === 'section')))
     throw new Error('分区不能转换为组件')
   if (ids.some((id) =>

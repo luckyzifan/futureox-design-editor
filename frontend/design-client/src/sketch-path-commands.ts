@@ -10,6 +10,7 @@ import { isEffectivelyHidden, isEffectivelyLocked } from './layer-lock'
 import { uid, type DesignDocument, type DesignNode, type Edge, type Effect, type Network, type Point, type Vertex } from './model'
 import type { PrototypeAction } from './prototype'
 import { interactivePath } from './selection-hierarchy'
+import { isSketchHotspot } from './sketch-hotspot'
 import { deleteSketchNodeBinding, readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
 import { pointNetworkPatch } from './vector-point-corners'
 
@@ -26,7 +27,10 @@ function openEndpoints(network: Network) {
 }
 
 function pathNode(doc: DesignDocument, selection: readonly string[]): DesignNode | undefined {
-  return selection.length === 1 ? doc.nodes[selection[0]] : undefined
+  if (selection.length !== 1) return undefined
+  const node = doc.nodes[selection[0]]
+  if (!node || node.instanceOrigin || isSketchHotspot(doc, node)) return undefined
+  return node
 }
 
 /** Path commands operate on the authored point contour whether it lives in
@@ -272,7 +276,7 @@ export function canRemoveSketchScissorsSegment(editor: Editor, node?: DesignNode
   if (!node || !SCISSORS_KINDS.has(node.kind) || !node.visible || node.locked ||
       node.children.length || node.component || node.componentSet || node.instance || node.instanceOrigin ||
       node.vectorBrush || node.dynamicStroke || node.booleanOperation || node.connector ||
-      node.mask || node.maskChain || node.repeat) return false
+      node.mask || node.maskChain || node.repeat || isSketchHotspot(editor.state.doc, node)) return false
   const { doc, page, selection } = editor.state
   if (selection.length !== 1 || selection[0] !== node.id) return false
   const parents = editor.parentMap(doc)
@@ -414,7 +418,7 @@ export function reversePathDirection(editor: Editor): boolean {
   if (editor.state.busy || editor.interactionActive) return false
   const ids = editor.topSelection()
   const line = ids.length === 1 ? editor.state.doc.nodes[ids[0]] : undefined
-  if (line?.kind === 'line' && !line.network) {
+  if (line?.kind === 'line' && !line.network && !line.instanceOrigin && !isSketchHotspot(editor.state.doc, line)) {
     const before = editor.state.doc
     editor.update(ids, n => {
       for (const stroke of n.strokes) {
