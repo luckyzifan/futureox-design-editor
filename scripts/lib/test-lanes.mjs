@@ -31,14 +31,17 @@ export function runSuiteLanes(suites, concurrency, run) {
 
 // CLI flags on direct test runners avoid a second CPU-sized pool per lane.
 // Other package commands keep their own launchers and dependency resolution.
-export function limitTestWorkers(command, args, concurrency) {
-  const workers = Math.min(concurrency, 2)
+export function limitTestWorkers(command, args, concurrency, maxPerLane = 2) {
+  const workers = Math.max(1, Math.min(concurrency, maxPerLane))
   if (command === process.execPath && args[0] === '--test' && !args.some(arg => arg.startsWith('--test-concurrency'))) {
     return [args[0], `--test-concurrency=${workers}`, ...args.slice(1)]
   }
-  if (args.includes('vitest')) return [...args, `--maxWorkers=${workers}`]
-  if (args[0] === 'run' && args[1] === 'test' && args[2] === '--maxWorkers=2' && workers === 1) {
-    return ['run', 'test', '--maxWorkers=1', ...args.slice(3)]
+  const existingMaxWorkers = args.findIndex(arg => arg.startsWith('--maxWorkers='))
+  if (existingMaxWorkers >= 0) {
+    const next = [...args]
+    next[existingMaxWorkers] = `--maxWorkers=${workers}`
+    return next
   }
+  if (args.includes('vitest')) return [...args, `--maxWorkers=${workers}`]
   return args
 }

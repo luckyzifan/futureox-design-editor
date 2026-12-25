@@ -98,8 +98,9 @@ KERNEL_INPUT_EXCLUDES = (
     # design-color/src/blend.rs gates this with any(test,
     # all(feature = "fast-rgba8", target_os = "macos", target_arch = "aarch64")).
     'design-studio/crates/design-color/src/rgba8_rows.rs',
-    # design-kernel/src/font.rs uses not(target_arch = "wasm32").
-    'design-studio/crates/design-kernel/src/font/local_sources.rs',
+    # design-text/src/lib.rs uses not(target_arch = "wasm32").
+    'design-studio/crates/design-text/src/local_sources.rs',
+    'design-studio/crates/design-text/src/local_sources/matching.rs',
     # design-kernel/src/font.rs uses target_os = "macos".
     'design-studio/crates/design-kernel/src/font/macos_outlines.rs',
     # design-kernel/src/lib.rs uses not(target_arch = "wasm32").
@@ -125,7 +126,8 @@ KERNEL_INPUT_EXCLUDES = (
     'design-studio/crates/design-kernel/src/scene_store/node_json.rs',
     'design-studio/crates/design-kernel/src/scene_store/record_node.rs',
     'design-studio/crates/design-kernel/src/scene_store/render_metadata.rs',
-    'design-studio/crates/design-kernel/src/source_bitmap_pixels.rs',
+    # design-model/src/lib.rs uses not(target_arch = "wasm32").
+    'design-studio/crates/design-model/src/source_bitmap_pixels.rs',
     'design-studio/crates/design-kernel/src/source_compile.rs',
     # source_compile.rs (itself not(target_arch = "wasm32")) declares this
     # for feature = "mapped-source-snapshot".
@@ -568,6 +570,9 @@ def build(args):
     optimizer_fallback = str(tools_bin / 'wasm-opt.exe') if os.name == 'nt' else None
     optimizer = _tool('WASM_OPT', 'wasm-opt', optimizer_fallback) if args.wasm_opt else None
     env = build_environment(args.simd)
+    wasm_target_override = env.get('FUTUREOX_WASM_CARGO_TARGET_DIR', '').strip()
+    if wasm_target_override:
+        env['CARGO_TARGET_DIR'] = str(Path(wasm_target_override).expanduser().resolve())
     target = Path(env['CARGO_TARGET_DIR']).resolve() if env.get('CARGO_TARGET_DIR') else ROOT / 'design-studio/target'
     profile_dir = 'debug' if args.profile == 'dev' else args.profile
     # Preserve the WASM `target_features` custom section so wasm-bindgen keeps

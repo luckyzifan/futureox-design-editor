@@ -353,3 +353,87 @@ test('noisy command output retains bounded tails and a nonzero exit', async () =
     assert.ok(result[key] === expected)
   }
 })
+
+test('run-regression-suite: --parallel-stages overlaps non-GPU stages, keeps GPU stages serial, and fails closed', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'fx-reg-parallel-stages-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const stages = [
+    { id: 'non-gpu-a', boundary: 'a', tiers: ['standard'], timeoutMs: 10_000, commands: [{ cwd: '.', cmd: 'a', args: [] }] },
+    { id: 'non-gpu-b', boundary: 'b', tiers: ['standard'], timeoutMs: 10_000, commands: [{ cwd: '.', cmd: 'b', args: [] }] },
+    { id: 'gpu-e2e', boundary: 'gpu', tiers: ['standard'], gpuExclusive: true, timeoutMs: 10_000, commands: [{ cwd: '.', cmd: 'gpu', args: [] }] },
+  ]
+  let activeNonGpu = 0
+  let maxNonGpu = 0
+  let nonGpuFinished = 0
+  let gpuSawActiveNonGpu = false
+  let releaseBoth
+  let timeoutId
+  const bothStarted = new Promise((resolve, reject) => {
+    releaseBoth = resolve
+    timeoutId = setTimeout(() => reject(new Error('non-GPU stages did not overlap')), 2000)
+  })
+  const out = makeBufferStream()
+  const jsonOut = path.join(root, 'parallel-stages.json')
+  let code
+  try {
+    code = await runRegressionSuite(['--tier=standard', '--concurrency=4', '--parallel-stages', `--json-out=${jsonOut}`], {
+      root,
+      stages,
+      guardedFixtures: [],
+      stdout: out,
+      stderr: makeBufferStream(),
+      spawnImpl: async cmd => {
+        if (cmd === 'gpu') {
+          gpuSawActiveNonGpu = activeNonGpu > 0 || nonGpuFinished < 2
+          return { status: 0, stdout: 'gpu:ok\n' }
+        }
+        activeNonGpu += 1
+        maxNonGpu = Math.max(maxNonGpu, activeNonGpu)
+        if (activeNonGpu === 2) releaseBoth()
+        await bothStarted
+        activeNonGpu -= 1
+        nonGpuFinished += 1
+        return { status: 0, stdout: `${cmd}:ok\n` }
+      },
+    })
+  } finally {
+    clearTimeout(timeoutId)
+  }
+  assert.equal(code, 0)
+  assert.equal(maxNonGpu, 2)
+  assert.equal(gpuSawActiveNonGpu, false)
+  assert.ok(out.text.indexOf('a:ok\n') < out.text.indexOf('b:ok\n'))
+  const report = JSON.parse(await readFile(jsonOut, 'utf8'))
+  assert.equal(report.parallelStages, true)
+  assert.deepEqual(report.stages.map(s => [s.id, s.status]), [
+    ['non-gpu-a', 'PASSED'],
+    ['non-gpu-b', 'PASSED'],
+    ['gpu-e2e', 'PASSED'],
+  ])
+
+  // Failing a non-GPU stage must skip GPU-exclusive stages fail-closed.
+  const failOut = path.join(root, 'parallel-stages-fail.json')
+  let gpuCalled = false
+  const failCode = await runRegressionSuite(['--tier=standard', '--concurrency=4', '--parallel-stages', `--json-out=${failOut}`], {
+    root,
+    stages,
+    guardedFixtures: [],
+    stdout: makeBufferStream(),
+    stderr: makeBufferStream(),
+    spawnImpl: async cmd => {
+      if (cmd === 'gpu') {
+        gpuCalled = true
+        return { status: 0 }
+      }
+      return { status: cmd === 'b' ? 23 : 0 }
+    },
+  })
+  assert.equal(failCode, 23)
+  assert.equal(gpuCalled, false)
+  const failReport = JSON.parse(await readFile(failOut, 'utf8'))
+  assert.equal(failReport.overallStatus, 'FAILED')
+  assert.equal(failReport.stages[0].status, 'PASSED')
+  assert.equal(failReport.stages[1].status, 'FAILED')
+  assert.equal(failReport.stages[2].status, 'NOT_RUN')
+  assert.equal(failReport.stages[2].reason, 'aborted_after_earlier_stage_failure')
+})

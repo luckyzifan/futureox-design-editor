@@ -193,6 +193,7 @@ export const REGRESSION_STAGES = [
     id: 'electron-product-ui-e2e',
     boundary: 'real_electron_browserwindow_webgpu_sqlite_e2e',
     tiers: ['standard', 'full'],
+    gpuExclusive: true,
     timeoutMs: 120_000,
     prerequisites: [
       'frontend/design-desktop/dist/build-manifest.json',
@@ -210,6 +211,7 @@ export const REGRESSION_STAGES = [
     id: 'electron-sketch-and-figma-calibration-e2e',
     boundary: 'real_electron_sketch_interop_and_figma_calibration_e2e',
     tiers: ['full'],
+    gpuExclusive: true,
     timeoutMs: 180_000,
     prerequisites: [
       'frontend/design-desktop/dist/build-manifest.json',
@@ -238,10 +240,11 @@ const GUARDED_FIXTURES = [
 ]
 
 const usage = [
-  'Usage: node scripts/run-regression-suite.mjs [--tier=fast|standard|full] [--stage=<id>]... [--concurrency=1..8|auto] [--json-out=/abs/path.json] [--list] [--help]',
+  'Usage: node scripts/run-regression-suite.mjs [--tier=fast|standard|full] [--stage=<id>]... [--concurrency=1..8|auto] [--parallel-stages] [--json-out=/abs/path.json] [--list] [--help]',
   '',
   'Orchestrates Futureox Design layered regression stages with explicit evidence boundaries.',
   'Parallel stages default to two command lanes. All commands share the original stage deadline.',
+  'Pass --parallel-stages to overlap independent non-GPU stages before running GPU-exclusive Electron E2E stages serially.',
   'Default: fast. All tiers reuse built artifacts. The Rust compile-and-test stage requires an explicit --stage.',
   'Does not install dependencies, build missing desktop/WASM artifacts, or mark unexecuted stages as passed.',
 ].join('\n')
@@ -259,6 +262,7 @@ export async function runRegressionSuite(rawArgs = process.argv.slice(2), option
   const stderr = options.stderr ?? process.stderr
 
   let concurrency = 2
+  let parallelStages = false
   let tier = 'fast'
   let tierSpecified = false
   let listOnly = false
@@ -271,6 +275,8 @@ export async function runRegressionSuite(rawArgs = process.argv.slice(2), option
       helpOnly = true
     } else if (arg === '--list') {
       listOnly = true
+    } else if (arg === '--parallel-stages') {
+      parallelStages = true
     } else if (arg.startsWith('--concurrency=')) {
       try {
         concurrency = parseConcurrency(arg.slice('--concurrency='.length))
@@ -374,33 +380,27 @@ export async function runRegressionSuite(rawArgs = process.argv.slice(2), option
     && stage.prerequisites?.includes('frontend/design-client/public/kernel/design_kernel_bg.wasm'))
   const wasmSha256 = usesClientWasm ? sha256File(wasmPath) : null
 
-  const stageResults = []
+  const stageResultsById = new Map()
   let exitCode = 0
   let aborted = false
+  const failed = res => res.timedOut || res.error || res.status !== 0
 
-  for (const stage of stages) {
-    if (!selectedIds.has(stage.id)) {
-      stageResults.push({
-        id: stage.id,
-        boundary: stage.boundary,
-        status: 'NOT_RUN',
-        reason: requestedStages.length > 0 ? 'excluded_by_stage_filter' : `excluded_by_tier_${tier}`,
-        durationMs: 0,
-      })
-      continue
+  async function executeStage(stage, {
+    captureAll = false,
+    commandConcurrency = concurrency,
+    maxWorkersPerLane = Math.min(concurrency, 4),
+  } = {}) {
+    let bufferedOut = ''
+    let bufferedErr = ''
+    const emitOut = text => {
+      if (captureAll) bufferedOut += text
+      else stdout.write(text)
     }
-    if (aborted) {
-      stageResults.push({
-        id: stage.id,
-        boundary: stage.boundary,
-        status: 'NOT_RUN',
-        reason: 'aborted_after_earlier_stage_failure',
-        durationMs: 0,
-      })
-      continue
+    const emitErr = text => {
+      if (captureAll) bufferedErr += text
+      else stderr.write(text)
     }
-
-    stdout.write(`\n=== [REGRESSION STAGE: ${stage.id}] (${stage.boundary}) ===\n`)
+    emitOut(`\n=== [REGRESSION STAGE: ${stage.id}] (${stage.boundary}) ===\n`)
     const t0 = performance.now()
     let stageStatus = 'PASSED'
     let failedCommand = null
@@ -411,39 +411,40 @@ export async function runRegressionSuite(rawArgs = process.argv.slice(2), option
       const timeoutMs = Math.floor((stage.timeoutMs ?? 60_000) - (performance.now() - t0))
       if (timeoutMs <= 0) return { status: 124, timedOut: true }
       try {
-        return await runCommand(step.cmd, limitTestWorkers(step.cmd, step.args, concurrency), {
+        return await runCommand(step.cmd, limitTestWorkers(step.cmd, step.args, commandConcurrency, maxWorkersPerLane), {
           cwd: path.resolve(root, step.cwd),
           env: process.env,
-          ...(stage.parallel ? { captureOutput: true } : { stdio: 'inherit' }),
+          ...(stage.parallel || captureAll ? { captureOutput: true } : { stdio: 'inherit' }),
           timeoutMs,
         }) ?? { status: 1, error: true }
       } catch {
         return { status: 1, error: true }
       }
     }
-    const failed = res => res.timedOut || res.error || res.status !== 0
     const recordFailure = (step, res) => {
       stageStatus = 'FAILED'
       commandExit = res.timedOut ? 124 : res.status || 1
       failedCommand = `${step.cmd} ${step.args.join(' ')}`
       reason = res.timedOut ? 'stage_deadline_exceeded' : res.error ? 'runner_error' : 'command_failed'
-      stderr.write(`FAIL ${stage.id} (${reason}, exit ${commandExit})\n`)
-      exitCode = commandExit
-      aborted = true
+      emitErr(`FAIL ${stage.id} (${reason}, exit ${commandExit})\n`)
     }
 
     if (stage.parallel) {
-      const results = await runTestLanes(stage.commands, concurrency, runStep)
+      const results = await runTestLanes(stage.commands, commandConcurrency, runStep)
       // Keep logs and the first failure deterministic even though commands overlapped.
       for (const res of results) {
-        if (res.stdout) stdout.write(res.stdout)
-        if (res.stderr) stderr.write(res.stderr)
+        if (res.stdout) emitOut(res.stdout)
+        if (res.stderr) emitErr(res.stderr)
       }
       const index = results.findIndex(failed)
       if (index >= 0) recordFailure(stage.commands[index], results[index])
     } else {
       for (const step of stage.commands) {
         const res = await runStep(step)
+        if (captureAll) {
+          if (res.stdout) emitOut(res.stdout)
+          if (res.stderr) emitErr(res.stderr)
+        }
         if (failed(res)) {
           recordFailure(step, res)
           break
@@ -452,14 +453,95 @@ export async function runRegressionSuite(rawArgs = process.argv.slice(2), option
     }
 
     const durationMs = Number((performance.now() - t0).toFixed(1))
-    stageResults.push({
-      id: stage.id,
-      boundary: stage.boundary,
-      status: stageStatus,
-      durationMs,
-      ...(failedCommand ? { failedCommand, exitCode: commandExit, reason } : {}),
-    })
+    return {
+      result: {
+        id: stage.id,
+        boundary: stage.boundary,
+        status: stageStatus,
+        durationMs,
+        ...(failedCommand ? { failedCommand, exitCode: commandExit, reason } : {}),
+      },
+      stdout: bufferedOut,
+      stderr: bufferedErr,
+      exitCode: commandExit,
+    }
   }
+
+  const selectedStages = stages.filter(stage => selectedIds.has(stage.id))
+  const nonGpuSelected = selectedStages.filter(stage => !stage.gpuExclusive)
+  const gpuSelected = selectedStages.filter(stage => stage.gpuExclusive)
+
+  if (parallelStages && nonGpuSelected.length > 1 && concurrency > 1) {
+    const stageLanes = Math.min(concurrency, nonGpuSelected.length)
+    // Bound nested command/worker parallelism so overlapping stages do not oversubscribe CPU/RAM.
+    const innerCommandConcurrency = Math.max(1, Math.ceil(concurrency / stageLanes))
+    const outcomes = await runTestLanes(nonGpuSelected, stageLanes, stage =>
+      executeStage(stage, {
+        captureAll: true,
+        commandConcurrency: innerCommandConcurrency,
+        maxWorkersPerLane: Math.min(innerCommandConcurrency, 2),
+      }),
+    )
+    for (const outcome of outcomes) {
+      if (outcome.stdout) stdout.write(outcome.stdout)
+      if (outcome.stderr) stderr.write(outcome.stderr)
+      stageResultsById.set(outcome.result.id, outcome.result)
+      if (outcome.result.status === 'FAILED' && !aborted) {
+        exitCode = outcome.exitCode
+        aborted = true
+      }
+    }
+    for (const stage of gpuSelected) {
+      if (aborted) {
+        stageResultsById.set(stage.id, {
+          id: stage.id,
+          boundary: stage.boundary,
+          status: 'NOT_RUN',
+          reason: 'aborted_after_earlier_stage_failure',
+          durationMs: 0,
+        })
+        continue
+      }
+      const outcome = await executeStage(stage)
+      stageResultsById.set(stage.id, outcome.result)
+      if (outcome.result.status === 'FAILED') {
+        exitCode = outcome.exitCode
+        aborted = true
+      }
+    }
+  } else {
+    for (const stage of selectedStages) {
+      if (aborted) {
+        stageResultsById.set(stage.id, {
+          id: stage.id,
+          boundary: stage.boundary,
+          status: 'NOT_RUN',
+          reason: 'aborted_after_earlier_stage_failure',
+          durationMs: 0,
+        })
+        continue
+      }
+      const outcome = await executeStage(stage)
+      stageResultsById.set(stage.id, outcome.result)
+      if (outcome.result.status === 'FAILED') {
+        exitCode = outcome.exitCode
+        aborted = true
+      }
+    }
+  }
+
+  const stageResults = stages.map(stage => {
+    if (!selectedIds.has(stage.id)) {
+      return {
+        id: stage.id,
+        boundary: stage.boundary,
+        status: 'NOT_RUN',
+        reason: requestedStages.length > 0 ? 'excluded_by_stage_filter' : `excluded_by_tier_${tier}`,
+        durationMs: 0,
+      }
+    }
+    return stageResultsById.get(stage.id)
+  })
 
   const driftedFixtures = []
   for (const [relFix, beforeHash] of Object.entries(fixturesBefore)) {
@@ -486,6 +568,7 @@ export async function runRegressionSuite(rawArgs = process.argv.slice(2), option
     platform: process.platform,
     arch: process.arch,
     concurrency,
+    parallelStages,
     gitCommit,
     gitDirty,
     wasmSha256,
