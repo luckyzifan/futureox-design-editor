@@ -188,6 +188,37 @@ impl<K: Eq + Hash, V> ReadCache<K, V> {
         Some(entry.value.clone())
     }
 
+    /// Zero-allocation lookup using any borrowed key `Q` whose `Hash` output
+    /// matches `K` and whose equality is supplied by `eq(stored, query)`.
+    #[inline]
+    pub fn get_with<Q: Hash + ?Sized>(
+        &self,
+        key: &Q,
+        eq: impl Fn(&K, &Q) -> bool,
+    ) -> Option<Arc<V>> {
+        if self.table.is_empty() {
+            return None;
+        }
+        let hash = self.hash_key(key);
+        let mask = self.table.len() - 1;
+        let mut probe = (hash as usize) & mask;
+        loop {
+            let slot_idx = self.table[probe];
+            if slot_idx == EMPTY_SLOT {
+                return None;
+            }
+            let entry = self.slots[slot_idx as usize]
+                .as_ref()
+                .expect("table points to live cache slot");
+            if entry.hash == hash && eq(&entry.key, key) {
+                entry.touch();
+                self.hits[hit_shard()].0.fetch_add(1, Ordering::Relaxed);
+                return Some(Arc::clone(&entry.value));
+            }
+            probe = (probe + 1) & mask;
+        }
+    }
+
     pub fn insert(&mut self, key: K, value: V, bytes: usize) -> Arc<V> {
         // A second worker may have built the same value outside the write lock.
         let hash = self.hash_key(&key);

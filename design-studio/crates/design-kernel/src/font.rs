@@ -899,6 +899,9 @@ pub struct Glyph {
     /// advance the caret (or sit at zero width) without painting `.notdef`.
     #[serde(skip)]
     skip_ink: bool,
+    /// HarfRust `UNSAFE_TO_BREAK` certificate for single-pass wrapped-line slicing.
+    #[serde(skip)]
+    unsafe_to_break: bool,
 }
 
 impl Glyph {
@@ -1484,6 +1487,7 @@ fn text_truncation_limit(node: &crate::scene::Node) -> Option<f64> {
 mod sketch_metrics;
 use sketch_metrics::*;
 mod caret_and_truncation;
+mod fast_keys;
 mod host_font_catalog;
 fn cluster_line_height(runs: &[TextRun], cluster: usize, size: f64, style: &TextStyle) -> f64 {
     run_covering(runs, cluster)
@@ -1571,28 +1575,22 @@ impl Fonts {
         // Non-variable static faces ignore `set_variations`; canonicalize the
         // key so all requested weights share one ParsedFontFace, ShapePlan, and
         // ShapedRun without redundant parsing or cache eviction.
-        let key = FontFaceKey {
+        let key_ref = fast_keys::FontFaceKeyRef {
             font: digest,
             index,
             weight: if is_variable { weight.to_bits() } else { 0 },
-            axes: if is_variable {
-                extra
-                    .iter()
-                    .map(|v| (v.tag.to_be_bytes(), v.value.to_bits()))
-                    .collect()
-            } else {
-                Vec::new()
-            },
+            axes: if is_variable { extra } else { &[] },
         };
         if let Some(face) = self
             .faces
             .read()
             .map_err(|_| "Font face cache poisoned")?
             .inner
-            .get(&key)
+            .get_with(&key_ref, |owned, q| q.eq_owned(owned))
         {
             return Ok(face);
         }
+        let key = key_ref.to_owned();
         let shaper_face = if is_variable {
             let mut variations = Vec::with_capacity(1 + extra.len());
             variations.push(futureox_design_text::Variation {
@@ -1626,16 +1624,13 @@ impl Fonts {
         // Keep the actual resolved script/language/direction and feature ranges
         // in the key, rather than assuming all same-text runs shape alike.
         buffer.guess_segment_properties();
-        let key = ShapedRunKey {
-            face: face.borrow_key().clone(),
-            text: text.to_owned(),
-            features: features
-                .iter()
-                .map(|f| (f.tag.to_be_bytes(), f.value, f.start, f.end))
-                .collect(),
+        let key_ref = fast_keys::ShapedRunKeyRef {
+            face: face.borrow_key(),
+            text,
+            features,
             direction: buffer.direction() as u8,
             script: buffer.script(),
-            language: buffer.language().cloned(),
+            language: buffer.language(),
             flags: buffer.flags().bits(),
             cluster_level: buffer.cluster_level() as u8,
         };
@@ -1644,10 +1639,11 @@ impl Fonts {
             .read()
             .map_err(|_| "Shaping cache poisoned")?
             .inner
-            .get(&key)
+            .get_with(&key_ref, |owned, q| q.eq_owned(owned))
         {
             return Ok(shaped);
         }
+        let key = key_ref.to_owned();
         let plan = self.shape_plan(face, &buffer, features)?;
         face.borrow_face()
             .shape_with_plan(&plan, features, &mut buffer)?;
@@ -1679,32 +1675,23 @@ impl Fonts {
         let script = buffer
             .script()
             .filter(|&s| s != futureox_design_text::Script::UNKNOWN);
-        let key = ShapePlanKey {
-            face: face.borrow_key().clone(),
-            features: features
-                .iter()
-                .map(|feature| {
-                    (
-                        feature.tag.to_be_bytes(),
-                        feature.value,
-                        feature.start,
-                        feature.end,
-                    )
-                })
-                .collect(),
+        let key_ref = fast_keys::ShapePlanKeyRef {
+            face: face.borrow_key(),
+            features,
             direction: buffer.direction(),
             script,
-            language: buffer.language().cloned(),
+            language: buffer.language(),
         };
         if let Some(plan) = self
             .shape_plans
             .read()
             .map_err(|_| "Shaping plan cache poisoned")?
             .inner
-            .get(&key)
+            .get_with(&key_ref, |owned, q| q.eq_owned(owned))
         {
             return Ok(plan);
         }
+        let key = key_ref.to_owned();
         let plan = face.borrow_face().build_shape_plan(
             buffer.direction(),
             script,
@@ -1783,9 +1770,7 @@ impl Fonts {
         // Same bounded JSON identity the text-path cache uses, plus the font
         // bytes that shaping actually read. Paint, node id and outlines are
         // absent: this entry is a measurement, not a raster.
-        key.clear();
-        serde_json::to_writer(
-            &mut *key,
+        fast_keys::encode_binary_key(
             &(
                 text,
                 size.to_bits(),
@@ -1797,6 +1782,7 @@ impl Fonts {
                 max_height.map(f64::to_bits),
                 overflow_unbroken,
             ),
+            key,
         )
         .ok()?;
         if key.len() > 65_536 {
@@ -2048,48 +2034,16 @@ impl Fonts {
         let Ok(bytes) = self.bytes(&glyph.font_id) else {
             return true;
         };
-        if bytes.starts_with(b"ttcf") {
-            return true;
-        }
-        let face_index = self.face_index(&glyph.font_id);
-        if face_index != 0 {
-            return true;
-        }
-        let Ok(face) = ttf_parser::Face::parse(bytes, 0) else {
-            return true;
-        };
-        if face.tables().cff2.is_some()
-            || (face.tables().colr.is_some() && face.is_color_glyph(ttf_parser::GlyphId(glyph.id)))
-            || face.tables().sbix.is_some()
-            || face.tables().cbdt.is_some()
-            || face.tables().ebdt.is_some()
-        {
-            return true;
-        }
-        if !glyph.vars.is_empty() {
-            return true;
-        }
-        let wght_axis = face
-            .variation_axes()
-            .into_iter()
-            .find(|axis| axis.tag == ttf_parser::Tag::from_bytes(b"wght"));
-        if let Some(axis) = wght_axis {
-            // The built-in NotoSansSC default face keeps CIDFont Type0 export at
-            // the standard 400 weight (contracted by pdf_export tests); any
-            // explicit non-default weight or non-default variable font instance
-            // falls back to outlines because PDF 1.7 FontFile2 ignores fvar.
-            let default_weight = if glyph.font_id == "default" {
-                400.
-            } else {
-                axis.def_value
-            };
-            if (glyph.weight - default_weight).abs() > 0.5 {
-                return true;
-            }
-            return false;
-        }
-        let face_weight = f32::from(face.weight().to_number());
-        self.synthetic_bold_delta(false, face_weight, glyph.weight, glyph.size) > 0.
+        let digest = self
+            .shaping_face_data(&glyph.font_id)
+            .map_or(self.data_digest, |f| f.digest);
+        fast_keys::glyph_needs_outline_for_pdf(
+            self,
+            glyph,
+            bytes,
+            digest,
+            self.face_index(&glyph.font_id),
+        )
     }
     pub fn path(&self, text: &str, size: f64) -> Result<Path, String> {
         Ok(self
@@ -2475,9 +2429,7 @@ impl Fonts {
         }
         let lookup = KEY_SCRATCH.with(|cell| -> Result<Result<Arc<Path>, Vec<u8>>, String> {
             let mut buf = cell.borrow_mut();
-            buf.clear();
-            serde_json::to_writer(
-                &mut *buf,
+            fast_keys::encode_binary_key(
                 &(
                     &node.text,
                     node.font_size.to_bits(),
@@ -2487,12 +2439,11 @@ impl Fonts {
                     &node.text_runs,
                     &node.text_path,
                     self.quantize_glyph_origins,
-                    // Hug and fixed boxes can share a height while only the fixed box
-                    // hides overflow. The style alone does not record that choice.
                     text_truncation_limit(node).map(f64::to_bits),
                     host_faces,
                     overflow_unbroken,
                 ),
+                &mut buf,
             )
             .map_err(|e| e.to_string())?;
             let cached = self
@@ -2536,9 +2487,7 @@ impl Fonts {
         let lookup = SPAN_KEY_SCRATCH.with(
             |cell| -> Result<Result<Arc<Vec<CachedTextSpan>>, Vec<u8>>, String> {
                 let mut buf = cell.borrow_mut();
-                buf.clear();
-                serde_json::to_writer(
-                    &mut *buf,
+                fast_keys::encode_binary_key(
                     &(
                         &node.text,
                         node.font_size.to_bits(),
@@ -2553,6 +2502,7 @@ impl Fonts {
                         overflow_unbroken,
                         node.bindings.get("sketchUnderlineStyles"),
                     ),
+                    &mut buf,
                 )
                 .map_err(|e| e.to_string())?;
                 let hit = self
@@ -2676,15 +2626,18 @@ impl Fonts {
         let mut small_caps_features = None;
         let mut forced_caps_features = None;
         let variations = Self::variations(&style.variations)?;
-        let bidi = unicode_bidi::BidiInfo::new(
-            text,
-            paragraph_level.or_else(|| match style.direction.as_str() {
-                "ltr" => Some(unicode_bidi::Level::ltr()),
-                "rtl" => Some(unicode_bidi::Level::rtl()),
-                _ => None,
-            }),
-        );
-        let (levels, visual) = bidi.visual_runs(&bidi.paragraphs[0], 0..text.len());
+        let resolved_level = paragraph_level.or_else(|| match style.direction.as_str() {
+            "ltr" => Some(unicode_bidi::Level::ltr()),
+            "rtl" => Some(unicode_bidi::Level::rtl()),
+            _ => None,
+        });
+        let ascii_ltr = text.is_ascii() && !resolved_level.is_some_and(|level| level.is_rtl());
+        let (levels, visual) = if ascii_ltr {
+            (Vec::new(), vec![0..text.len()])
+        } else {
+            let bidi = unicode_bidi::BidiInfo::new(text, resolved_level);
+            bidi.visual_runs(&bidi.paragraphs[0], 0..text.len())
+        };
         let mut glyphs = Vec::new();
         // FIG's measured horizontal advances use a 1/1024 em grid before
         // tracking. Retain that metric for the imported FIG line-box modes.
@@ -2695,7 +2648,7 @@ impl Fonts {
         let mut coverage_faces = FxHashMap::default();
         let mut fallback_seen: FxHashSet<&str> = FxHashSet::default();
         for range in visual {
-            let rtl = levels[range.start].is_rtl();
+            let rtl = !ascii_ltr && levels[range.start].is_rtl();
             let mut pieces: Vec<(usize, usize, &str, f64, f32, Option<usize>)> = Vec::new();
             for (offset, cluster) in text[range.clone()].grapheme_indices(true) {
                 let start = range.start + offset;
@@ -3178,6 +3131,7 @@ impl Fonts {
                             wrap_advance: raw_advance,
                             vars: active_variations.to_vec(),
                             skip_ink: is_tab_cluster || is_invisible_ignorable,
+                            unsafe_to_break: glyph.flags().is_unsafe_to_break(),
                         });
                     }
                 }
@@ -3470,10 +3424,14 @@ impl Fonts {
             .map(|p| match style.direction.as_str() {
                 "rtl" => true,
                 "ltr" => false,
-                _ => unicode_bidi::BidiInfo::new(&text[p.clone()], None)
-                    .paragraphs
-                    .first()
-                    .is_some_and(|bp| bp.level.is_rtl()),
+                _ => {
+                    let s = &text[p.clone()];
+                    !s.is_ascii()
+                        && unicode_bidi::BidiInfo::new(s, None)
+                            .paragraphs
+                            .first()
+                            .is_some_and(|bp| bp.level.is_rtl())
+                }
             })
             .collect();
         let mut list_items = Vec::<Option<ListItem>>::new();
@@ -3776,6 +3734,18 @@ impl Fonts {
             for range in ranges {
                 let mut shaped = if range == paragraph {
                     initial.take().expect("whole paragraph is one line")
+                } else if let Some(sliced) = initial.as_deref().and_then(|init| {
+                    fast_keys::try_slice_wrapped_line(
+                        init,
+                        text,
+                        &paragraph,
+                        &range,
+                        is_rtl,
+                        style.writing_mode == "vertical",
+                        sketch_quartz_advances(style),
+                    )
+                }) {
+                    sliced
                 } else {
                     self.shape(
                         &text[range.clone()],

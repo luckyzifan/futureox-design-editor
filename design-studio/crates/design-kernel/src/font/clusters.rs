@@ -173,6 +173,7 @@ mod tests {
             rtl: false,
             vars: Vec::new(),
             skip_ink: false,
+            unsafe_to_break: false,
         }
     }
 
