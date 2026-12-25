@@ -8,7 +8,7 @@ import {allParents,worldMatrix,bounds,boxPoints,apply,clampConnectorPoint,unionB
 import * as Components from './components'
 import {remapDesignDependencies} from './design-system'
 import {copySketchNodeMetadata,copySketchOrdinaryGroupBinding} from './sketch-node-bindings'
-import {captureClipboardSemantics,clipboardDependencyNodes,applyClipboardSemantics,hasClipboardSemantics} from './clipboard-semantics'
+import {captureClipboardSemantics,clipboardDependencyNodes,applyClipboardSemantics,hasClipboardSemantics,normalizedClipboardOverride} from './clipboard-semantics'
 import {remapPrototypeClipIds} from './prototype-clip-remap'
 import {copyProperties,readProperties,pasteProperties,PROPERTY_PREFIX,type PropertyKind} from './property-clipboard'
 import {sanitizeDocumentColorsForUnmanaged} from './unmanaged-colors'
@@ -228,7 +228,12 @@ export function parsePortablePacket(source:string){
     projectedClipIds.set(clip.id,original.id)
     clip.id=original.id;clip.pageId=pageIds.get(clip.pageId)||clip.pageId
   })
-  if(projectedClipIds.size&&projected.prototype)for(const events of Object.values(projected.prototype.interactions))remapPrototypeClipIds(events,projectedClipIds)
+  if(projectedClipIds.size){
+    if(projected.prototype)for(const events of Object.values(projected.prototype.interactions))remapPrototypeClipIds(events,projectedClipIds)
+    for(const node of Object.values(projected.nodes))for(const fields of Object.values(node.instance?.overrides??{})){
+      const events=normalizedClipboardOverride(fields.prototypeInteractions);if(events)remapPrototypeClipIds(events,projectedClipIds)
+    }
+  }
   if(canonical(projected)!==canonical(document))throw Error('Clipboard is not a minimal selected dependency carrier')
   return {document,nodes,roots,selection:(packet.selection||roots) as string[]}
 }
