@@ -9,6 +9,7 @@ import { nudgePreference } from './nudge-preference'
 import { propertyExpression } from './numeric-expression'
 import { blank, node, type DesignDocument } from './model'
 import { PendingEditContext } from './pending-edit-context'
+import { commitPendingEdits, commitPendingEditsAtPointer, hasPendingEdits } from './pending-edits'
 import { setNodePosition } from './selection-properties'
 import { installDom, installTestGlobals } from './test-dom'
 
@@ -173,4 +174,71 @@ test('#5831 a typed mixed draft keeps undo ownership: Cmd+Z neither undoes the d
   expect(event.defaultPrevented).toBe(false)
   expect(editor.state.version).toBe(version)
   expect(input.value).toBe('2')
+})
+
+async function typeMixed(input:HTMLInputElement,text:string){
+  await act(async()=>{
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(input,text)
+    input.dispatchEvent(new dom.window.Event('input',{bubbles:true}))
+  })
+}
+function canvasTarget(){
+  const canvas=document.createElement('div')
+  canvas.dataset.testid='canvas';canvas.tabIndex=0;mount.append(canvas)
+  return canvas
+}
+test.each([['abc','pointer'],['abc','blur'],['10+','pointer'],['10+','blur']] as const)('#6605 invalid mixed input %s settles via %s without document edits',async (text,via)=>{
+    const input=await focusMixedField(),before=editor.state.doc
+    await typeMixed(input,text)
+    expect(hasPendingEdits(editor)).toBe(true)
+    const canvas=canvasTarget()
+    if(via==='pointer'){
+      let settled=false
+      await act(async()=>{settled=commitPendingEditsAtPointer(editor,canvas,input)})
+      expect(settled).toBe(true)
+    }else await act(async()=>canvas.focus())
+    expect(hasPendingEdits(editor)).toBe(false)
+    expect(input.value).toBe('')
+    expect(editor.state.doc).toEqual(before)
+    expect(commitPendingEdits(editor)).toBe(true)
+    canvas.remove()
+  await act(async()=>{await dispatchEditorCommand(editor,'group')})
+  expect(editor.state.doc.nodes[editor.state.selection[0]].kind).toBe('group')
+})
+test('#6605 explicit invalid Enter retains the editable draft until Escape; valid pointer commits both targets once',async()=>{
+  const input=await focusMixedField(),before=editor.state.doc
+  await typeMixed(input,'abc')
+  await act(async()=>input.dispatchEvent(key(input,{key:'Enter'})))
+  expect(hasPendingEdits(editor)).toBe(true)
+  expect(input.value).toBe('abc')
+  expect(editor.state.doc).toEqual(before)
+  await act(async()=>input.dispatchEvent(key(input,{key:'Escape'})))
+  expect(hasPendingEdits(editor)).toBe(false)
+  await act(async()=>input.focus())
+  await typeMixed(input,'+=5')
+  const canvas=canvasTarget()
+  let settled=false
+  await act(async()=>{settled=commitPendingEditsAtPointer(editor,canvas,input)})
+  expect(settled).toBe(true)
+  expect(selectionX()).toEqual([105,225])
+  expect(hasPendingEdits(editor)).toBe(false)
+  await act(async()=>editor.undo())
+  expect(editor.state.doc).toEqual(before)
+})
+
+test('#6605 active composition vetoes canvas boundary until the IME ends',async()=>{
+  const input=await focusMixedField(),before=editor.state.doc
+  await act(async()=>input.dispatchEvent(new dom.window.CompositionEvent('compositionstart',{bubbles:true})))
+  await typeMixed(input,'未')
+  expect(hasPendingEdits(editor)).toBe(true)
+  const target=canvasTarget()
+  let settled=true
+  await act(async()=>{settled=commitPendingEditsAtPointer(editor,target,input)})
+  expect(settled).toBe(false)
+  expect(hasPendingEdits(editor)).toBe(true)
+  expect(editor.state.doc).toEqual(before)
+  await act(async()=>input.dispatchEvent(new dom.window.CompositionEvent('compositionend',{bubbles:true,data:'未'})))
+  await act(async()=>input.dispatchEvent(key(input,{key:'Escape'})))
+  expect(hasPendingEdits(editor)).toBe(false)
+  expect(editor.state.doc).toEqual(before)
 })
