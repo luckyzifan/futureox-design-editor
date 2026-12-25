@@ -1,5 +1,6 @@
 import { clearPrimitiveVectorProperties, clearReplacedVectorBindings } from './vector-geometry-bindings'
-import { parentRebaseMatrix, rebaseNodeAnimations } from './animation-rebase'
+import { parentRebaseMatrix, rebaseNodeAnimations, rebaseNodeLocalGeometryAnimations } from './animation-rebase'
+import { isSketchHotspot } from './sketch-hotspot'
 import { profileTopology, syncProfileSeamAt } from './stroke-profile'
 import type { Editor } from './engine'
 import { interfacePreference } from './interface-preference'
@@ -42,7 +43,7 @@ function vectorNode(editor: Editor): DesignNode | undefined {
   const ids = editor.topSelection()
   if (ids.length !== 1) return
   const node = doc.nodes[ids[0]]
-  return node && node.kind === 'vector' && !node.instanceOrigin && !node.instance ? node : undefined
+  return node && node.kind === 'vector' && !node.instanceOrigin && !node.instance && !isSketchHotspot(doc, node) ? node : undefined
 }
 
 function syncClosedStrokeProfiles(target: DesignNode): void {
@@ -180,7 +181,7 @@ function editableVectorEntry(editor: Editor): { node: DesignNode; network: Netwo
   const ids = editor.topSelection()
   if (ids.length !== 1) return
   const node = doc.nodes[ids[0]]
-  if (!node || node.instanceOrigin || node.instance || !['vector', 'rectangle', 'ellipse', 'polygon', 'star', 'line'].includes(node.kind)) return
+  if (!node || node.instanceOrigin || node.instance || isSketchHotspot(doc, node) || !['vector', 'rectangle', 'ellipse', 'polygon', 'star', 'line'].includes(node.kind)) return
   if (node.kind === 'vector' && !node.network && !node.vectorGeometry?.cornerSource) return undefined
   try {
     const network = editablePointNetwork(node, false)
@@ -265,6 +266,7 @@ export function replaceVectorPaths(editor: Editor, node: DesignNode, paths: Netw
   const parentNode = parentId ? doc.nodes[parentId] : undefined
   const wrapMaskGroup = Boolean(node.mask) && paths.length > 1 && !parentNode?.booleanOperation
   const { network: _network, vectorGeometry: _vectorGeometry, ...properties } = node
+  let firstParentTransform: Matrix = node.transform
   const pieces = paths.map((path, index) => {
     const bounds = networkBounds(path)
     const clone: DesignNode = structuredClone(properties)
@@ -277,6 +279,7 @@ export function replaceVectorPaths(editor: Editor, node: DesignNode, paths: Netw
     clone.height = bounds.height
     clearReplacedVectorBindings(clone, { extent: true })
     const parentTransform = multiply(node.transform, translate(bounds.x, bounds.y))
+    if (index === 0) firstParentTransform = parentTransform
     if (parentId) {
       const paintTarget = { width: bounds.width, height: bounds.height, transform: parentTransform }
       clone.fills = bakePaintsForTarget(doc, parentId, parents, node, node.fills, paintTarget)
@@ -351,13 +354,20 @@ export function replaceVectorPaths(editor: Editor, node: DesignNode, paths: Netw
       draft.schemaVersion = 4
     }
     for (const piece of pieces) draft.nodes[piece.id] = piece
+    const primaryPiece = pieces[0]
     if (maskGroup) {
       draft.nodes[maskGroup.id] = maskGroup
       list.splice(at, 1, maskGroup.id)
+      if (primaryPiece) {
+        rebaseNodeLocalGeometryAnimations(draft, node, { ...primaryPiece, transform: firstParentTransform })
+      }
       const rebase = parentRebaseMatrix(identity(), node.transform)
       if (rebase) rebaseNodeAnimations(draft, [node.id], rebase)
     } else {
       list.splice(at, 1, ...ids)
+      if (primaryPiece) {
+        rebaseNodeLocalGeometryAnimations(draft, node, primaryPiece)
+      }
     }
   }, ids, undefined, 'user', 'other', undefined, false, undefined, pointEdit)
   if (result.status !== 'committed') return false
@@ -379,7 +389,7 @@ export function figmaVectorOperationTarget(editor: Editor, kind: FigmaVectorOper
   const ids = editor.topSelection()
   if (ids.length !== 1) return null
   const node = doc.nodes[ids[0]]
-  if (!isFigmaVectorOperationNode(node)) return null
+  if (!isFigmaVectorOperationNode(node, doc)) return null
   return {
     document: doc, revision: editor.state.version, session: editor.sessionGeneration, page,
     selection: [...selection], id: node.id, kind,
@@ -917,6 +927,7 @@ function clearPrimitiveShapeProperties(node: DesignNode) {
 
 export function previewFigmaVectorOperation(target: FigmaVectorOperationTarget, amount: number, join: FigmaOffsetJoin): DesignNode | undefined {
   const source = target.document.nodes[target.id]
+  if (!isFigmaVectorOperationNode(source, target.document)) return
   if (target.kind === 'simplify') {
     if (!amount || source.vectorBrush || source.dynamicStroke || source.connector || source.board || source.textPath) return
     const network = structuredClone(editableNetwork(source))

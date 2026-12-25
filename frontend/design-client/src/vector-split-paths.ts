@@ -1,12 +1,13 @@
-import type { DesignNode, Edge, Network, Vertex } from './model'
+import type { DesignDocument, DesignNode, Edge, Network, Vertex } from './model'
 import { editablePointNetwork } from './editable-network'
+import { isSketchHotspot } from './sketch-hotspot'
 
 const VECTOR_OPERATION_CONTAINERS = new Set<DesignNode['kind']>(['frame', 'section', 'group', 'slice', 'text'])
 
-export function isFigmaVectorOperationNode(node: DesignNode | undefined): boolean {
+export function isFigmaVectorOperationNode(node: DesignNode | undefined, doc?: DesignDocument): boolean {
   return !!node && !node.instanceOrigin && !node.instance && !node.component && !node.componentSet &&
     !node.locked && !VECTOR_OPERATION_CONTAINERS.has(node.kind) &&
-    !node.connector && !node.board && !node.textPath
+    !node.connector && !node.board && !node.textPath && !(doc && isSketchHotspot(doc, node))
 }
 
 export function splitVectorPaths(node: DesignNode | undefined, cutAt?: string): Network[] | null {
