@@ -267,7 +267,16 @@ export async function childEdits(window, fixture, kind, mode, { resizeIndex } = 
     const target = targets[kind][resizeIndex]
     return { observations: [await exercise(window, canvas, { ...target, withResize: true, verifyPixels: true })] }
   }
+  let previousBoard
   for (const target of targets[kind]) {
+    // Sketch initially lists only layers related to the selection. Use
+    // the same focus toggle as the user before traversing another board.
+    if (mode === 'Sketch' && previousBoard && previousBoard !== target.path[0]) {
+      const related = page.locator('button.sketch-focus-list')
+      if (await related.getAttribute('aria-pressed') === 'true') await related.click()
+      await window.expect(related).toHaveAttribute('aria-pressed', 'false')
+    }
+    previousBoard = target.path[0]
     // Retain every intermediate pose on Mac, not just the terminal undo.
     const checks = process.platform === 'darwin' ? { ...target, verifyPixels: true } : target
     observations.push(await exercise(window, canvas, checks))

@@ -245,7 +245,8 @@ async function checkHost(file, scratch) {
       const encoding = panel.getByLabel('图层导出输出编码',{ exact:true })
       const chooseEncoding = async value => {
         if (await encoding.getAttribute('data-value') === value) return
-        await encoding.click()
+        await encoding.press('ArrowDown')
+        await expect(encoding).toHaveAttribute('aria-expanded', 'true')
         const list = page.getByRole('listbox', { name: '图层导出输出编码', exact: true })
         await list.locator('[role=option][data-value="' + value + '"]').click()
         await expect(encoding).toHaveAttribute('data-value', value)
