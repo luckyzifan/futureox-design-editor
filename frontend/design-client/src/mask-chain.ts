@@ -4,7 +4,7 @@ export type SiblingMaskOwner = { mask: DesignNode; maskAt: number; self: boolean
 
 /** An active sibling mask: visible, or a hidden Sketch shape/outline mask
  * that still clips (engine click picking rule). */
-const activeMask = (n: DesignNode | undefined): boolean =>
+export const activeSiblingMask = (n: DesignNode | undefined): boolean =>
   !!n?.mask && (n.visible || n.maskType === 'shape')
 
 function siblingChildren(doc: DesignDocument, parentId: string): string[] | undefined {
@@ -26,11 +26,11 @@ export function owningSiblingMask(doc: DesignDocument, parentId: string | undefi
   const children = parentId ? siblingChildren(doc, parentId) : undefined
   const at = children?.indexOf(id) ?? -1
   if (!children || at < 0) return undefined
-  if (activeMask(node)) return { mask: node, maskAt: at, self: true }
+  if (activeSiblingMask(node)) return { mask: node, maskAt: at, self: true }
   for (let i = at - 1; i >= 0; i--) {
     const sibling = doc.nodes[children[i]]
     if (!sibling) continue
-    if (activeMask(sibling)) return { mask: sibling, maskAt: i, self: false }
+    if (activeSiblingMask(sibling)) return { mask: sibling, maskAt: i, self: false }
     if (sibling.maskChain === 'break') break
   }
   return undefined
@@ -41,5 +41,5 @@ export function owningSiblingMask(doc: DesignDocument, parentId: string | undefi
  * group's overflow bounds; hidden shape masks count. */
 export function hasActiveMaskChild(doc: DesignDocument, n: DesignNode): boolean {
   if (n.booleanOperation) return false
-  return n.children.some(childId => activeMask(doc.nodes[childId]))
+  return n.children.some(childId => activeSiblingMask(doc.nodes[childId]))
 }
