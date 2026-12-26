@@ -45,10 +45,23 @@ node scripts/run-desktop-review.mjs --case=cold-111-forward --case=cold-111-reve
 
 把同一工作树同时传给 baseline 和 candidate，可以校准本机抖动。该模式仍严格比较像素，异常时延写入 `TIMING_VARIANCE`。实际性能验收使用两棵工作树的产物对照。
 
+以下六个用例需要显式选择，使用本地原稿副本。每轮 FD 导出都以上一轮重开的文档为输入。检查范围包括当前页的像素和各页指定字段。跨应用原生格式还需分别验证。
+
+拖动报告里的 `-held` 表示指针按下到松开的时长。没有观察到移动姿态时，`-first-motion` 记为 `null`。对照报告在 `incomplete` 中列出有效配对数。基线能观察到、候选版丢失的姿态会导致检查失败。以上记录来自应用层，不代表屏幕物理刷新率。
+
+```bash
+node scripts/run-desktop-review.mjs --candidate=/absolute/candidate \
+  --fixture-dir=/absolute/private-copies --json-out=/absolute/new-review.json \
+  --case=fd-reopen-sketch117 --case=fd-reopen-fig --case=fd-reopen-glass \
+  --case=child-resize-sketch117 --case=child-resize-fig --case=child-resize-glass
+```
+
 | 用例 | 操作与判定 |
 | --- | --- |
 | `siblings-figma`、`siblings-sketch` | 在有位置偏移的画板拖动后层，前层保持遮挡。新建矩形后验证占位层世界位置、清理和撤销还原。 |
 | `drag-117`、`quick-undo-117` | 连续拖动深层矢量和文字，记录松手、撤销及移动帧。快速撤销在松手约 46 ms 后发出，记录实际事件间隔。逐像素检查撤销。 |
+| `fd-reopen-sketch117`、`fd-reopen-fig`、`fd-reopen-glass` | 用文件菜单连续导出三次 FD 副本，每次重开为新文档。检查图层顺序、几何、文字分段、实例和同相机精确帧像素。 |
+| `child-resize-sketch117`、`child-resize-fig`、`child-resize-glass` | 对嵌套子层依次拖动、旋转、再次拖动、调整尺寸，然后逐步撤销、重做、再撤销。每步检查目标、父级、效果参数、尺寸、变换和像素。 |
 | `cold-111-forward`、`cold-111-reverse` | 各启动新窗口进入真实源画板，200% 清晰后立即选择并拖动带投影的深层椭圆。记录松手前移动帧、精确最终帧和撤销。 |
 | `cold-sketch`、`cold-fig` | 本机文件冷导入至第一个原生清晰帧，比较时间、画布尺寸、采样率和像素。 |
 | `navigate-sketch`、`navigate-fig` | 200%、50%、150%、100% 缩放，空格平移，正反连续滚轮。记录每次到清晰的耗时和静止像素。 |

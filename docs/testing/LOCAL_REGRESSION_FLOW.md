@@ -47,10 +47,23 @@ Real-window performance comparisons use fresh user profiles, visible Electron wi
 
 Passing the same worktree for both `--baseline` and `--candidate` calibrates host noise while keeping strict pixel equality; timing anomalies are recorded under `TIMING_VARIANCE`. Real performance acceptance always compares two separate worktrees.
 
+Run the six round-trip and resize cases explicitly with local fixture copies. Each FD cycle starts from the previous copy. The readback checks cover the active page's pixels and selected fields across the document. They do not certify other applications' native formats.
+
+In drag reports, `-held` measures the pointer-down interval. A missing first moving pose is recorded as `null` in `-first-motion`. The comparison reports paired counts in `incomplete` and fails if the candidate loses a previously observed pose. These measurements describe application observations. They do not measure physical display refresh.
+
+```bash
+node scripts/run-desktop-review.mjs --candidate=/absolute/candidate \
+  --fixture-dir=/absolute/private-copies --json-out=/absolute/new-review.json \
+  --case=fd-reopen-sketch117 --case=fd-reopen-fig --case=fd-reopen-glass \
+  --case=child-resize-sketch117 --case=child-resize-fig --case=child-resize-glass
+```
+
 | Case(s) | Exercise & Assertion |
 | --- | --- |
 | `siblings-figma`, `siblings-sketch` | Drag a back layer inside an offset artboard while verifying front-layer occlusion; create a rectangle and verify placeholder world position, cleanup, and undo restore. |
 | `drag-117`, `quick-undo-117` | Continuously drag deep vector and text nodes, measuring release, undo, and motion frames; quick undo fires ~46 ms after release (recording actual interval) with byte-exact pixel undo check. |
+| `fd-reopen-sketch117`, `fd-reopen-fig`, `fd-reopen-glass` | Export three successive FD copies through the file menu, open each as a new document, and check layer order, geometry, text runs, instances and exact pixels at the same camera. |
+| `child-resize-sketch117`, `child-resize-fig`, `child-resize-glass` | Drag, rotate, drag again and resize a nested layer. Undo all four operations, redo them and undo again. Compare target, parent, effect settings, size, transform and pixels after each history step. |
 | `cold-111-forward`, `cold-111-reverse` | Fresh window into a real source artboard; after 200% sharp frame, select and drag a deep shadowed ellipse, recording pre-release motion frames, exact final frame, and undo. |
 | `cold-sketch`, `cold-fig` | Cold local import to first native sharp frame; compares elapsed time, canvas dimensions, sample rate, and pixels. |
 | `navigate-sketch`, `navigate-fig` | 200%, 50%, 150%, 100% zoom, Space pan, forward/reverse continuous wheel; measures time to sharp frame and static pixels. |
