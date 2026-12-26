@@ -112,6 +112,13 @@ export default defineConfig(async ({ command }) => {
               // Keep the Editor class separate from the Home entry. Leave its
               // shared dependencies available to smaller windows without the editor.
               { name: 'editor-engine', test: /src[\\/]engine\.ts$/, includeDependenciesRecursively: false },
+              // Keep PrototypePlayer-only media/transition runtime helpers out of the core
+              // PrototypePlayer shell chunk without creating a cycle with shared prototype.ts.
+              {
+                name: 'prototype-runtime',
+                test: /src[\\/](?:prototype-audio-bridge|prototype-overlay-transitions|PrototypeVideoLayer)\.(?:ts|tsx)$/,
+                includeDependenciesRecursively: false,
+              },
               { name: 'vite-preload', test: /vite\/preload-helper/ },
               { name: 'vendor-react', test: /node_modules[\\/](?:react|react-dom|scheduler)[\\/]/ },
               { name: 'vendor-icons', test: /node_modules[\\/]lucide-react[\\/]/ },
