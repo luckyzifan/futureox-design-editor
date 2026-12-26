@@ -22,14 +22,15 @@ function scene(...roots: DesignNode[]) {
 
 test('scaled corner anchors stay in sync after mutating only the scale tuple', () => {
   const shape = node('vector', 10, 20, 100, 70)
+  const scale: [number, number] = [2, 3]
   shape.vectorGeometry = { fillRule: 'nonzero', fill: [], cornerSource: {
     network: { vertices: [{ id: 'corner', x: 5, y: 7 }], edges: [], fillRule: 'nonzero' },
-    scale: [2, 3], radii: [2], smoothing: 0,
+    scale, radii: [2], smoothing: 0,
   } }
   const { probe } = scene(shape)
   probe(15, 27)
   probe(20, 41, 'vertex')
-  shape.vectorGeometry.cornerSource.scale[1] = 2
+  scale[1] = 2
   probe(20, 41)
   probe(20, 34, 'vertex')
 })
