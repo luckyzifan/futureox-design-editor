@@ -1532,7 +1532,7 @@ mod conversion_tests {
             ("TRIANGLE_ARROW", crate::stroke::Marker::Triangle),
             ("TRIANGLE_OPEN", crate::stroke::Marker::Triangle),
             ("DIAMOND_OPEN", crate::stroke::Marker::Diamond),
-            ("CIRCLE_OPEN", crate::stroke::Marker::Circle),
+            ("CIRCLE_OPEN", crate::stroke::Marker::OpenCircle),
             ("SQUARE_FILLED", crate::stroke::Marker::Square),
             ("BAR", crate::stroke::Marker::Bar),
         ];
