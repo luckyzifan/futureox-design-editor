@@ -103,6 +103,9 @@ export interface DuplicationPlan {
   /** Sketch keeps a nested ordinary layer on its source coordinates and names
    * the copy with the native suffix. */
   sketchCopies: boolean
+  /** Sketch places multi-select sibling copies together as a contiguous batch
+   * above the originals (preserving relative order), while Figma interleaves. */
+  batchSiblingCopies: boolean
   copySuffix: string
   renameCopies: boolean
   /** Sketch top-level graphic roots that use the generated numeric name sequence. */
@@ -245,7 +248,7 @@ export function prepareDuplication(doc: DesignDocument, selected: readonly strin
   }
   return { content: copyForDuplication(doc, index.ids, state.mutable, index.parents), transforms,
     ...(sizeRatios.size ? { sizeRatios } : {}), pageId: index.pageId,
-    figmaDefault, sketchCopies, copySuffix, renameCopies: state.renameCopies !== false,
+    figmaDefault, sketchCopies, batchSiblingCopies: state.canvas === 'ordinary', copySuffix, renameCopies: state.renameCopies !== false,
     ...(sketchGraphicRoots.size ? { sketchGraphicRoots } : {}) }
 }
 function sketchGraphicDuplicateShift(doc: DesignDocument, id: string, index: { parents: ParentMap; pageId: string }) {
@@ -422,7 +425,7 @@ export function applyDuplication(doc: DesignDocument, plan: DuplicationPlan, beh
     const node = plan.content.nodes[id]
     return [id, { width: node.width, height: node.height }] as const
   }))
-  const created = duplicateGraph(doc, plan.content, { transforms: plan.transforms, behindSource, numberFigmaCopies: plan.figmaDefault && plan.renameCopies, omitInteractions, ownedNodes: true })
+  const created = duplicateGraph(doc, plan.content, { transforms: plan.transforms, behindSource, batchSiblingCopies: plan.batchSiblingCopies, numberFigmaCopies: plan.figmaDefault && plan.renameCopies, omitInteractions, ownedNodes: true })
   remapDuplicatedSliceIncludedLayerIds(doc, created.ids)
   created.referenceSizes = new Map(created.roots.flatMap((id, index) => {
     const size = sourceSizes.get(created.sourceRoots[index])

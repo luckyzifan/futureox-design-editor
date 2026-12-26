@@ -134,7 +134,7 @@ export function variableVisibleForBinding(variable: { kind: string; scopes?: str
   if (variable.kind === 'boolean') return true
   const needed = bindingScopeNames(path, nodeKind)
   if (!needed) return false
-  if (isFillColorPath(path)) {
+  if (isFillColorPath(path) || isFillStopColorPath(path)) {
     // Without a concrete layer only a truly universal fill scope is safe.
     if (nodeKind === undefined) return variable.scopes.includes('ALL_FILLS')
     const layerScope = fillScopeForKind(nodeKind)
@@ -299,6 +299,148 @@ function collectionSubtreeIds(sys: DesignSystem, id: string): string[] {
 function cloneVariableValue(value: VariableValue): VariableValue {
   return typeof value === 'object' && value !== null ? { ...value } : value
 }
+const DTCG_TOKEN_METADATA_KEY = 'com.futureox.dtcgTokens'
+const DTCG_COLLECTION_TOKEN_METADATA_KEY = 'com.futureox.dtcgCollectionTokens'
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value)
+}
+function defineOwnProp(target: Record<string, unknown>, key: string, value: unknown) {
+  if (unsafe.has(key)) throw new Error('名称无效')
+  target[key] = value
+}
+function pruneDtcgTokenTables(sys: DesignSystem) {
+  const containers = sys.sketchContainers
+  if (!containers) return
+  const base = containers[DTCG_TOKEN_METADATA_KEY]
+  if (isPlainRecord(base)) {
+    for (const [vid, byVar] of Object.entries(base)) {
+      if (isPlainRecord(byVar) && !Object.keys(byVar).length) delete base[vid]
+    }
+    if (!Object.keys(base).length) delete containers[DTCG_TOKEN_METADATA_KEY]
+  }
+  const colTable = containers[DTCG_COLLECTION_TOKEN_METADATA_KEY]
+  if (isPlainRecord(colTable)) {
+    for (const [cid, byCol] of Object.entries(colTable)) {
+      if (!isPlainRecord(byCol)) continue
+      for (const [vid, byVar] of Object.entries(byCol)) {
+        if (isPlainRecord(byVar) && !Object.keys(byVar).length) delete byCol[vid]
+      }
+      if (!Object.keys(byCol).length) delete colTable[cid]
+    }
+    if (!Object.keys(colTable).length) delete containers[DTCG_COLLECTION_TOKEN_METADATA_KEY]
+  }
+  if (!Object.keys(containers).length) delete sys.sketchContainers
+}
+function cloneDtcgModeMetadata(sys: DesignSystem, targetId: string, sourceMode: string, targetMode: string) {
+  const containers = sys.sketchContainers
+  if (!containers) return
+  const base = containers[DTCG_TOKEN_METADATA_KEY]
+  if (isPlainRecord(base)) {
+    for (const [vid, v] of Object.entries(sys.variables)) {
+      if (v.collection !== targetId || !Object.hasOwn(base, vid)) continue
+      const byVar = base[vid]
+      if (!isPlainRecord(byVar) || !Object.hasOwn(byVar, sourceMode)) continue
+      defineOwnProp(byVar, targetMode, cloneValue(byVar[sourceMode]))
+    }
+  }
+  const colTable = containers[DTCG_COLLECTION_TOKEN_METADATA_KEY]
+  if (isPlainRecord(colTable) && Object.hasOwn(colTable, targetId)) {
+    const byCol = colTable[targetId]
+    if (isPlainRecord(byCol)) {
+      for (const byVar of Object.values(byCol)) {
+        if (!isPlainRecord(byVar) || !Object.hasOwn(byVar, sourceMode)) continue
+        defineOwnProp(byVar, targetMode, cloneValue(byVar[sourceMode]))
+      }
+    }
+  }
+}
+function renameDtcgModeMetadata(sys: DesignSystem, targetId: string, oldMode: string, nextMode: string) {
+  const containers = sys.sketchContainers
+  if (!containers) return
+  const base = containers[DTCG_TOKEN_METADATA_KEY]
+  if (isPlainRecord(base)) {
+    for (const [vid, v] of Object.entries(sys.variables)) {
+      if (v.collection !== targetId || !Object.hasOwn(base, vid)) continue
+      const byVar = base[vid]
+      if (!isPlainRecord(byVar) || !Object.hasOwn(byVar, oldMode)) continue
+      defineOwnProp(byVar, nextMode, byVar[oldMode])
+      delete byVar[oldMode]
+    }
+  }
+  const colTable = containers[DTCG_COLLECTION_TOKEN_METADATA_KEY]
+  if (isPlainRecord(colTable) && Object.hasOwn(colTable, targetId)) {
+    const byCol = colTable[targetId]
+    if (isPlainRecord(byCol)) {
+      for (const byVar of Object.values(byCol)) {
+        if (!isPlainRecord(byVar) || !Object.hasOwn(byVar, oldMode)) continue
+        defineOwnProp(byVar, nextMode, byVar[oldMode])
+        delete byVar[oldMode]
+      }
+    }
+  }
+}
+function deleteDtcgModeMetadata(sys: DesignSystem, targetId: string, mode: string, includeBase: boolean) {
+  const containers = sys.sketchContainers
+  if (!containers) return
+  if (includeBase) {
+    const base = containers[DTCG_TOKEN_METADATA_KEY]
+    if (isPlainRecord(base)) {
+      for (const [vid, v] of Object.entries(sys.variables)) {
+        if (v.collection !== targetId || !Object.hasOwn(base, vid)) continue
+        const byVar = base[vid]
+        if (isPlainRecord(byVar) && Object.hasOwn(byVar, mode)) delete byVar[mode]
+      }
+    }
+  }
+  const colTable = containers[DTCG_COLLECTION_TOKEN_METADATA_KEY]
+  if (isPlainRecord(colTable) && Object.hasOwn(colTable, targetId)) {
+    const byCol = colTable[targetId]
+    if (isPlainRecord(byCol)) {
+      for (const byVar of Object.values(byCol)) {
+        if (isPlainRecord(byVar) && Object.hasOwn(byVar, mode)) delete byVar[mode]
+      }
+    }
+  }
+  pruneDtcgTokenTables(sys)
+}
+function deleteDtcgVariableMetadata(sys: DesignSystem, variableId: string) {
+  const containers = sys.sketchContainers
+  if (!containers) return
+  const base = containers[DTCG_TOKEN_METADATA_KEY]
+  if (isPlainRecord(base) && Object.hasOwn(base, variableId)) delete base[variableId]
+  const colTable = containers[DTCG_COLLECTION_TOKEN_METADATA_KEY]
+  if (isPlainRecord(colTable)) {
+    for (const byCol of Object.values(colTable)) {
+      if (isPlainRecord(byCol) && Object.hasOwn(byCol, variableId)) delete byCol[variableId]
+    }
+  }
+  pruneDtcgTokenTables(sys)
+}
+function deleteDtcgCollectionMetadata(sys: DesignSystem, collectionId: string) {
+  const containers = sys.sketchContainers
+  if (!containers) return
+  const colTable = containers[DTCG_COLLECTION_TOKEN_METADATA_KEY]
+  if (isPlainRecord(colTable) && Object.hasOwn(colTable, collectionId)) delete colTable[collectionId]
+  pruneDtcgTokenTables(sys)
+}
+function cloneDtcgVariableMetadata(sys: DesignSystem, sourceId: string, copyId: string) {
+  const base = sys.sketchContainers?.[DTCG_TOKEN_METADATA_KEY]
+  if (!isPlainRecord(base) || !Object.hasOwn(base, sourceId)) return
+  const byVar = base[sourceId]
+  if (!isPlainRecord(byVar)) return
+  defineOwnProp(base, copyId, cloneValue(byVar))
+}
+function pruneStaleDtcgCellMetadata(sys: DesignSystem, variableId: string, mode: string, nextValue: VariableValue) {
+  const base = sys.sketchContainers?.[DTCG_TOKEN_METADATA_KEY]
+  if (!isPlainRecord(base) || !Object.hasOwn(base, variableId)) return
+  const byVar = base[variableId]
+  if (!isPlainRecord(byVar) || !Object.hasOwn(byVar, mode)) return
+  const entry = byVar[mode]
+  if (typeof nextValue === 'object' || !isPlainRecord(entry) || !Object.is(entry.stored, nextValue)) {
+    delete byVar[mode]
+    pruneDtcgTokenTables(sys)
+  }
+}
 const modeRefLabels = {
   en: {
     extDefault: (name: string) => `Extended collection “${name}” default mode`,
@@ -413,9 +555,11 @@ export function createVariable(doc: DesignDocument, collectionId: string, kind: 
 }
 export function duplicateVariables(doc: DesignDocument, collectionId: string, ids: readonly string[], figma = false): string[] {
   collection(doc, collectionId)
-  const source = [...new Set(ids)].map(id => variable(doc, id))
-  if (source.some(value => value.collection !== collectionId)) throw new Error('请选择同一集合内的变量')
-  const variables = doc.designSystem!.variables
+  const sourceEntries = [...new Set(ids)].map(id => [id, variable(doc, id)] as const)
+  if (sourceEntries.some(([, value]) => value.collection !== collectionId)) throw new Error('请选择同一集合内的变量')
+  const system = doc.designSystem
+  if (!system) throw new Error('变量集合不存在')
+  const variables = system.variables
   const names = new Set(Object.values(variables).filter(value => value.collection === collectionId).map(value => value.name))
   const copyName = (original: string, suffix: string) => {
     let available = 512 - utf8ByteLength(suffix)
@@ -427,7 +571,7 @@ export function duplicateVariables(doc: DesignDocument, collectionId: string, id
     }
     return prefix + suffix
   }
-  const copies = source.map(value => {
+  const copies = sourceEntries.map(([sourceId, value]) => {
     const base = figma ? value.name.replace(/\s+\d+$/, '') : value.name
     let sequence = figma ? 2 : 1
     let candidate = copyName(base, figma ? ' 2' : ' copy')
@@ -435,6 +579,7 @@ export function duplicateVariables(doc: DesignDocument, collectionId: string, id
     names.add(candidate)
     const id = uid()
     variables[id] = { ...cloneValue(value), name: candidate }
+    cloneDtcgVariableMetadata(system, sourceId, id)
     return id
   })
   syncSketchSwatchTables(doc)
@@ -468,6 +613,7 @@ export function addVariableMode(doc: DesignDocument, id: string, value: string, 
         }
       }
     }
+    cloneDtcgModeMetadata(s, targetId, sourceMode, mode)
   }
   addToCollection(id, from)
   for (const childId of descendants) {
@@ -522,6 +668,7 @@ export function renameVariableMode(doc: DesignDocument, id: string, mode: string
         }
       }
     }
+    renameDtcgModeMetadata(s, tid, mode, next)
     remapVariableModeReferences(doc, tid, mode, next)
   }
   syncSketchSwatchTables(doc)
@@ -562,14 +709,24 @@ export function setVariableDefaultMode(doc: DesignDocument, id: string, mode: st
 export function deleteVariable(doc: DesignDocument, id: string) {
   variable(doc, id)
   unreferenced(variableReferences(doc, id))
-  delete doc.designSystem!.variables[id]
+  const sys = doc.designSystem
+  if (!sys) return
+  delete sys.variables[id]
+  deleteDtcgVariableMetadata(sys, id)
   syncSketchSwatchTables(doc)
 }
 export function deleteVariableCollection(doc: DesignDocument, id: string) {
   collection(doc, id); unreferenced(collectionReferences(doc, id))
-  delete doc.designSystem!.collections[id]; delete doc.designSystem!.activeModes[id]
-  for (const [variableId, variable] of Object.entries(doc.designSystem!.variables))
-    if (variable.collection === id) delete doc.designSystem!.variables[variableId]
+  const sys = doc.designSystem
+  if (!sys) return
+  delete sys.collections[id]; delete sys.activeModes[id]
+  for (const [variableId, variable] of Object.entries(sys.variables)) {
+    if (variable.collection === id) {
+      delete sys.variables[variableId]
+      deleteDtcgVariableMetadata(sys, variableId)
+    }
+  }
+  deleteDtcgCollectionMetadata(sys, id)
   syncSketchSwatchTables(doc)
 }
 export function deleteVariableMode(doc: DesignDocument, id: string, mode: string) {
@@ -596,9 +753,13 @@ export function deleteVariableMode(doc: DesignDocument, id: string, mode: string
       }
       if (!Object.keys(target.overrides).length) delete target.overrides
     }
-    if (!target.modes.includes(mode)) continue
+    if (!target.modes.includes(mode)) {
+      deleteDtcgModeMetadata(s, tid, mode, false)
+      continue
+    }
     target.modes = target.modes.filter(m => m !== mode)
     for (const v of Object.values(s.variables)) if (v.collection === tid) delete v.values[mode]
+    deleteDtcgModeMetadata(s, tid, mode, true)
   }
   syncSketchSwatchTables(doc)
 }
@@ -1345,6 +1506,7 @@ export function forceDeleteVariable(doc: DesignDocument, id: string) {
   }
   prunePrototypeActions(doc, action => actionUsesVariable(action, id), event => event.condition?.variable === id)
   delete sys.variables[id]
+  deleteDtcgVariableMetadata(sys, id)
   syncSketchSwatchTables(doc)
 }
 export function forceDeleteVariableCollection(doc: DesignDocument, id: string) {
@@ -1354,10 +1516,11 @@ export function forceDeleteVariableCollection(doc: DesignDocument, id: string) {
   const memberIds = Object.entries(sys.variables).filter(([, v]) => v.collection === id).map(([vid]) => vid)
   for (const vid of memberIds) forceDeleteVariable(doc, vid)
   prunePrototypeActions(doc, action => action.targetVariableSetId === id || action.targetVariableSetKey === id)
-  for (const col of Object.values(sys.collections)) {
+  for (const [childId, col] of Object.entries(sys.collections)) {
     if (col === targetCollection || col.extendsCollectionId !== id) continue
     delete col.extendsCollectionId
     delete col.overrides
+    deleteDtcgCollectionMetadata(sys, childId)
   }
   for (const page of doc.pages) {
     if (page.variableModes && Object.hasOwn(page.variableModes, id)) {
@@ -1381,11 +1544,12 @@ export function forceDeleteVariableCollection(doc: DesignDocument, id: string) {
   }
   delete sys.collections[id]
   delete sys.activeModes[id]
+  deleteDtcgCollectionMetadata(sys, id)
   // Prune overrides in remaining descendant collections that targeted variables
   // from ancestors above the deleted collection (e.g. GP -> P -> C -> GC when
   // deleting P leaves GC extending C without GP in its ancestor chain).
+  const colDtcgTable = sys.sketchContainers?.[DTCG_COLLECTION_TOKEN_METADATA_KEY]
   for (const [cid, col] of Object.entries(sys.collections)) {
-    if (!col.overrides) continue
     const ancestors = new Set<string>()
     const seen = new Set<string>([cid])
     let parentId = col.extendsCollectionId
@@ -1394,12 +1558,24 @@ export function forceDeleteVariableCollection(doc: DesignDocument, id: string) {
       ancestors.add(parentId)
       parentId = sys.collections[parentId].extendsCollectionId
     }
-    for (const varId of Object.keys(col.overrides)) {
-      const targetVar = sys.variables[varId]
-      if (!targetVar || !ancestors.has(targetVar.collection)) delete col.overrides[varId]
+    if (col.overrides) {
+      for (const varId of Object.keys(col.overrides)) {
+        const targetVar = sys.variables[varId]
+        if (!targetVar || !ancestors.has(targetVar.collection)) delete col.overrides[varId]
+      }
+      if (!Object.keys(col.overrides).length) delete col.overrides
     }
-    if (!Object.keys(col.overrides).length) delete col.overrides
+    if (isPlainRecord(colDtcgTable) && Object.hasOwn(colDtcgTable, cid)) {
+      const byCol = colDtcgTable[cid]
+      if (isPlainRecord(byCol)) {
+        for (const varId of Object.keys(byCol)) {
+          const targetVar = sys.variables[varId]
+          if (!targetVar || !ancestors.has(targetVar.collection)) delete byCol[varId]
+        }
+      }
+    }
   }
+  pruneDtcgTokenTables(sys)
   syncSketchSwatchTables(doc)
 }
 function pruneVariableModeFromCollection(doc: DesignDocument, id: string, mode: string): void {
@@ -1414,7 +1590,10 @@ function pruneVariableModeFromCollection(doc: DesignDocument, id: string, mode: 
     }
     if (!Object.keys(c.overrides).length) delete c.overrides
   }
-  if (!c.modes.includes(mode) || c.modes.length <= 1) return
+  if (!c.modes.includes(mode) || c.modes.length <= 1) {
+    deleteDtcgModeMetadata(sys, id, mode, false)
+    return
+  }
   const fallback = c.modes.find(m => m !== mode) ?? c.modes[0]
   if (c.defaultMode === mode) c.defaultMode = fallback
   if (sys.activeModes[id] === mode) sys.activeModes[id] = fallback
@@ -1441,6 +1620,7 @@ function pruneVariableModeFromCollection(doc: DesignDocument, id: string, mode: 
   remapDeletedPrototypeMode(doc, id, mode, fallback)
   c.modes = c.modes.filter(m => m !== mode)
   for (const v of Object.values(sys.variables)) if (v.collection === id) delete v.values[mode]
+  deleteDtcgModeMetadata(sys, id, mode, true)
 }
 
 export function forceDeleteVariableMode(doc: DesignDocument, id: string, mode: string) {
@@ -1474,6 +1654,7 @@ export function setVariableCell(doc: DesignDocument, id: string, mode: string, v
     if (target.kind !== v.kind || value.alias === id) throw new Error('别名必须引用其他同类型变量')
     v.values[mode] = { alias: value.alias }
   } else v.values[mode] = parseVariableLiteral(v.kind, String(value), !!doc.colorManagement)
+  if (doc.designSystem) pruneStaleDtcgCellMetadata(doc.designSystem, id, mode, v.values[mode])
   syncSketchSwatchTables(doc)
 }
 /** Resolve the edited column, not the document's active mode. Other collections
