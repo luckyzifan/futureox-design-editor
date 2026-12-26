@@ -82,12 +82,28 @@ export function resolveFrameResizePatches(
       return merged
     }
   }
-  const contentFrameNode = d.kind === 'resize' && d.ids.length === 1 ? doc.nodes[d.ids[0]] : undefined
-  const contentFrame = uiMode === 'sketch' && contentFrameNode?.kind === 'frame' &&
-    !contentFrameNode.graphic && !contentFrameNode.instance && !contentFrameNode.instanceOrigin &&
-    !sketchFrameAdjustsContent(doc, contentFrameNode) ? contentFrameNode.id : undefined
-  if (contentFrame && basePatches[contentFrame]) {
-    return sketchFrameContentPatches(doc, contentFrame, basePatches[contentFrame]) ?? basePatches
+  if (uiMode === 'sketch' && d.kind === 'resize') {
+    let merged: Record<string, Partial<DesignNode>> | undefined
+    const multi = d.ids.length > 1
+    for (const id of d.ids) {
+      const frame = doc.nodes[id]
+      const framePatch = basePatches[id]
+      if (!frame || !framePatch || frame.kind !== 'frame' ||
+          frame.graphic || frame.instance || frame.instanceOrigin ||
+          sketchFrameAdjustsContent(doc, frame)) continue
+      // Multi-selection box drags both translate and resize each frame; anchor
+      // children to their frame's own origin instead of subtracting the box's
+      // repositioning shift, while still rebasing constraints and relative ratios.
+      const effectivePatch = multi ? { ...framePatch, transform: frame.transform } : framePatch
+      const extra = sketchFrameContentPatches(doc, id, effectivePatch)
+      if (!extra) continue
+      merged ??= { ...basePatches }
+      for (const [patchId, patch] of Object.entries(extra)) {
+        if (patchId === id && multi) continue
+        merged[patchId] = { ...merged[patchId], ...patch }
+      }
+    }
+    if (merged) return merged
   }
   return basePatches
 }

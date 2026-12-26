@@ -9,6 +9,7 @@ import type { AnimationClip } from './animation'
 import { MOTION_TRACKS_SCHEMA, supportsPathTrim } from './motion-tracks'
 import { remapPrototypeClipIds } from './prototype-clip-remap'
 import { isSketchHotspot } from './sketch-hotspot'
+import { remapDuplicatedSliceIncludedLayerIds } from './slice-export-layers'
 import { remapLinkedTextPathSource } from './text-path-link'
 
 export type ClipboardSemantics = {
@@ -487,6 +488,7 @@ export function applyClipboardSemantics(
     if (!internal) throw new Error('外部剪贴板不能引用未复制的原型目标')
     if (!target.nodes[id]) throw new Error('原型目标已不存在，请重新复制所需图层；当前设计已保留')
   }
+  remapDuplicatedSliceIncludedLayerIds(target, ids, source)
   const rootIds = new Map(roots.map(id => [id, ids.get(id)!]))
   const delta = typeof offset === 'number' ? { x: offset, y: offset } : offset
   let importedInteractions: Record<string, Interaction[]> | undefined
