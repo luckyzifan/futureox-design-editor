@@ -87,12 +87,21 @@ export async function checkWindowsSamplers(page) {
           })
           buildMs.push(Math.round(performance.now() - start))
           let index = 0
-          for (const [stage, pipeline] of pipelines.entries()) {
+          function* samples(stage) {
+            if (backdropEntries) {
+              for (let flags = 0; flags < 32; flags++) yield [flags, 0, 0]
+              return
+            }
             const blend = stage === 3
-            const cases = backdropEntries ? Array.from({ length: 32 }, (_, flags) => [flags]) : blend
+            const cases = blend
               ? [...Array.from({ length: 20 }, (_, mode) => [mode, .625, .75]), [0, 0, .5], [0, 1, 0]]
               : [[0, 0], [0.25, -0.75], [-1.125, 0.5], [0.03, 1.99]]
             for (const [x, y, z = 0] of cases) {
+              yield [x, y, z]
+            }
+          }
+          for (const [stage, pipeline] of pipelines.entries()) {
+            for (const [x, y, z] of samples(stage)) {
               if (backdropEntries) {
                 params[4] = x & 1 ? -.375 : 0
                 params[9] = x & 1 ? .25 : 0
@@ -115,7 +124,7 @@ export async function checkWindowsSamplers(page) {
               result.unmap()
               if (backdropEntries && (!words.some(Boolean) || !new Float32Array(words.buffer).every(Number.isFinite)))
                 throw Error('Invalid Windows backdrop output')
-              if (!backdropEntries && !blend && !x && !y && !words.every((word, i) => word === integers[i]))
+              if (!backdropEntries && stage !== 3 && !x && !y && !words.every((word, i) => word === integers[i]))
                 throw Error('Integer sample differs from source')
               if (!variant) reference.push(words)
               else if (!words.every((word, i) => word === reference[index][i])) throw Error('Windows sampling mismatch')
