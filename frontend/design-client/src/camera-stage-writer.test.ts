@@ -70,3 +70,55 @@ test('disabled motion leaves per-group projection and observer cleanup intact',a
    expect(stage.firstElementChild?.getAttribute('transform')).toBe('translate(9 12) scale(1)')
  } finally {writer.dispose();setStageProjection(stage,lease,false);vi.unstubAllEnvs()}
 })
+
+test('a native pan defers only the displayed pose and yields on a miss, command, zoom or detached stage',async()=>{
+ const {projectedPanSnapshot,stageHasCamera,setStageProjection}=await import('./canvas-camera-free')
+ const el=document.createElementNS('http://www.w3.org/2000/svg','svg')
+ document.body.append(el)
+ const stage={current:el}, anchor={x:1,y:2,zoom:3}
+ let current=anchor,command=false,covered=true
+ const editor={viewSnapshot:()=>current,isCommandView:()=>command}
+ const owner={hasNativePose:(v:typeof anchor)=>covered&&v.x===current.x&&v.y===current.y&&v.zoom===current.zoom}
+ const read=projectedPanSnapshot(editor,stage)
+ try {
+   current={...anchor,x:2}
+   expect(read()).toBe(current)
+   setStageProjection(el,owner,true)
+   const preview={...anchor,x:3}
+   current=preview
+   expect(read()).toBe(preview)
+   for(let x=4;x<=123;x++){
+     current={...anchor,x}
+     expect(read()).toBe(preview)
+   }
+   expect(stageHasCamera(el,anchor)).toBe(false)
+   command=true; expect(read()).toBe(current)
+   command=false; covered=false;expect(read()).toBe(current)
+   covered=true;current={...anchor,zoom:3.1};expect(read()).toBe(current)
+   current={...anchor,x:30};setStageProjection(el,owner,false);expect(read()).toBe(current)
+   setStageProjection(el,owner,true);el.remove();expect(read()).toBe(current)
+ }finally{setStageProjection(el,owner,false);el.remove()}
+})
+
+test('camera shell keeps its snapshot through covered small wheel ticks and releases on content changes',async()=>{
+ const {createShellSnapshotStore}=await import('./canvas-types')
+ const {isZoomWithinCameraFreeBudget}=await import('./canvas-camera-free')
+ let state={page:'a',selection:[] as string[]}
+ let covered=false, command=false
+ const editor={state:{view:{x:0,y:0,zoom:1}},canvasSnapshot:()=>state,isCommandView:()=>command}
+ const store=createShellSnapshotStore(editor as unknown as Parameters<typeof createShellSnapshotStore>[0],
+   (old,view)=>covered&&isZoomWithinCameraFreeBudget(old,view.zoom))
+ store.active.current=true
+ const change=(zoom:number)=>{editor.state.view={x:2,y:2,zoom};return store.getSnapshot()}
+ const first=store.getSnapshot()
+ covered=true
+ for(let n=1;n<=40;n++)expect(change(1+n/100)).toBe(first)
+ expect(change(1.5)).not.toBe(first)
+ const last=store.getSnapshot()
+ state={...state,selection:['x']}
+ expect(change(1.6)).not.toBe(last)
+ command=true
+ expect(change(1.62).zoom).toBe(1.62)
+ covered=false;command=false
+ expect(change(1.63).zoom).toBe(1.63)
+})

@@ -180,10 +180,39 @@ export function cameraSample(
 // During native projection the SVG root already carries the delta from
 // React's camera. Applying it to each world and screen group as well moves
 // titles twice and invalidates their paint on every input.
-const projections = new WeakMap<SVGSVGElement, object>()
+type Pose = Parameters<typeof cameraGroupTransform>[2]
+type StageOwner = { hasNativePose?(view: Pose): boolean }
+const projections = new WeakMap<SVGSVGElement, StageOwner>()
+
+/** Only the compositor that just projected this exact pose can defer work
+ * for the shell. A stale transform, replacement stage or unmount is a miss. */
+export function stageHasCamera(stage: SVGSVGElement | null, view: Pose) {
+  return !!stage?.isConnected && projections.get(stage)?.hasNativePose?.(view) === true
+}
+
+type LiveCamera = { viewSnapshot(): Pose; isCommandView(view: Pose): boolean }
+
+/** One selector per shell render. The pointer subscription still projects
+ * every input. The first miss or zoom immediately returns the committed
+ * camera to the renderer. Release installs a new, unfiltered selector. */
+export function projectedPanSnapshot(editor: LiveCamera, stage: { current: SVGSVGElement | null }) {
+  const anchor = editor.viewSnapshot()
+  let preview: Pose | undefined
+  return () => {
+    const view = editor.viewSnapshot()
+    if (view.zoom === anchor.zoom && view !== anchor && !editor.isCommandView(view) &&
+        stageHasCamera(stage.current, view)) {
+      // The first move must invalidate exact readiness. Only subsequent
+      // poses on this same immutable layer can share that preview snapshot.
+      return preview ??= view
+    }
+    preview = undefined
+    return view
+  }
+}
 const stageWriters = new WeakMap<SVGSVGElement, (active: boolean) => void>()
 
-export function setStageProjection(stage: SVGSVGElement, owner: object, active: boolean) {
+export function setStageProjection(stage: SVGSVGElement, owner: StageOwner, active: boolean) {
   const previous = projections.get(stage)
   if (active) {
     if (previous === owner) return true

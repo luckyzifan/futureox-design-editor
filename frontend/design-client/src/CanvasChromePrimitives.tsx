@@ -30,13 +30,14 @@ const noopCameraSnapshot = () => null
  * (and optional presented frame signal), so under VITE_DESIGN_CANVAS_CAMERA_FREE
  * the Canvas shell can stay unrendered while this child still receives every
  * view write and presented-camera update in lockstep. */
-export function CanvasCameraLeaf({ editor, display, presented, children }: {
+export function CanvasCameraLeaf({ editor, display, presented, children, readView }: {
+  readView?: () => View
   editor: Editor
   display: (live: View) => CanvasCamera
   presented?: { subscribe(listener: () => void): () => void; getSnapshot(): unknown }
   children: (view: View, displayView: CanvasCamera) => React.ReactNode
 }) {
-  const view = useSyncExternalStore(editor.subscribe, editor.viewSnapshot)
+  const view = useSyncExternalStore(editor.subscribe, readView ?? editor.viewSnapshot)
   useSyncExternalStore(
     presented ? presented.subscribe : noopCameraSubscribe,
     presented ? presented.getSnapshot : noopCameraSnapshot,

@@ -138,7 +138,7 @@ import React, { lazy, memo, Suspense, useCallback, useEffect, useImperativeHandl
 import type { Editor, EditorState, Tool, View } from './engine'
 import { offerLocalPngDrop } from './plugins/local-png-drop'
 import { KernelSurface, type PresentedFrame } from './kernel/Surface'
-import { PAN_RERENDER_MARGIN_PX, PanStableFrames, cameraStageWriter, cameraSample } from './canvas-camera-free'
+import { PAN_RERENDER_MARGIN_PX, PanStableFrames, cameraStageWriter, cameraSample, stageHasCamera, projectedPanSnapshot, isZoomWithinCameraFreeBudget } from './canvas-camera-free'
 import { isOptInFlagEnabled } from './kernel/render-flag-policy'
 import { NativeSourceSurface } from './kernel/NativeSourceSurface'
 import type { GpuMoveControl, InteractionProps } from './kernel/interaction-layers'
@@ -233,12 +233,12 @@ export function Canvas({ editor, checkVisual, pencilDocked = false, vectorToolba
   const canvasChromeSelector = 'button,input,select,textarea,[contenteditable="true"],.canvas-controls,.canvas-scrollbars,.canvas-overview,.pencil-controls,.rich-text-editor'
   // The desktop host opts into imperative pan and bounded wheel-zoom transforms.
   const cameraFreeFlag = isOptInFlagEnabled(import.meta.env, 'VITE_DESIGN_CANVAS_CAMERA_FREE')
-  // Decided at the end of each render; the subscription selectors read it.
+  const stage = useRef<SVGSVGElement>(null)
+  const nativeCamera = cameraFreeFlag && import.meta.env.VITE_DESIGN_SHARED_MOTION === '1' && desktopBridge()?.platform === 'darwin'
   const cameraFreeActiveRef = useRef(false)
-  // Stage groups opt in to the imperative pan only while the flag is on, so the
-  // default DOM carries no extra attribute.
   const panMarker = cameraFreeFlag ? 'world' : undefined
-  const shellStore = useMemo(() => createShellSnapshotStore(editor), [editor])
+  const shellStore = useMemo(() => createShellSnapshotStore(editor, nativeCamera ? (zoom, next) =>
+    isZoomWithinCameraFreeBudget(zoom, next.zoom) && stageHasCamera(stage.current, next) : undefined), [editor, nativeCamera])
   const shell = useSyncExternalStore(editor.subscribe, shellStore.getSnapshot)
   // With the flag on the committed camera is read live, so a render from any
   // other cause lays out for the real view. `state.view` is then this view.
@@ -513,7 +513,6 @@ export function Canvas({ editor, checkVisual, pencilDocked = false, vectorToolba
   // camera they were rendered with; between renders a same-zoom pan is added
   // to that camera directly, exactly like the compositor reprojection that
   // moves the whole stage, so the shell does not render (syncCamera below).
-  const stage = useRef<SVGSVGElement>(null)
   const renderedDisplay = useRef(displayView)
   renderedDisplay.current = displayView
   const appliedPan = useRef({ dx: 0, dy: 0, ratio: 1 })
@@ -5895,12 +5894,13 @@ export function Canvas({ editor, checkVisual, pencilDocked = false, vectorToolba
     !figmaPrototype && !sketchInteraction && !selectedMaterialBox && !pickSourceMaterial
   cameraFreeActiveRef.current = cameraFreeActive
   shellStore.active.current = cameraFreeActive
-  // Camera-following leaves. With the flag off a leaf is an ordinary element of this
-  // render, exactly as before the flag existed; with it on the leaf owns a camera
-  // subscription (CanvasCameraLeaf) and follows the camera without a shell render.
+  // The renderer consumes committed cameras. Only overlay leaves need to
+  // subscribe again to the presentation receipt emitted by that renderer.
+  const panRead = nativeCamera && cameraFreeActive && (panning || wheelPanning) ? projectedPanSnapshot(editor, stage) : undefined
   const cameraLeaf = cameraFreeFlag
-    ? (children: (camera: View, display: CanvasCamera) => React.ReactNode) =>
-        <CanvasCameraLeaf editor={editor} display={overlayCamera} presented={presentedSignal}>{children}</CanvasCameraLeaf>
+    ? (children: (camera: View, display: CanvasCamera) => React.ReactNode, renderer = false) =>
+        <CanvasCameraLeaf editor={editor} display={overlayCamera} readView={renderer ? panRead : undefined}
+          presented={renderer && nativeCamera ? undefined : presentedSignal}>{children}</CanvasCameraLeaf>
     : (children: (camera: View, display: CanvasCamera) => React.ReactNode) => children(view, displayView)
   return (
     <div
@@ -6454,7 +6454,7 @@ export function Canvas({ editor, checkVisual, pencilDocked = false, vectorToolba
         checkerboard={state.checkerboard}
         pixelPreview={state.pixelPreview}
         animation={animation} animationSource={editor}
-      />)}
+      />, true)}
       {selectedMaterialBox && (openingSource||nativeSource) && <div aria-hidden="true" className="source-selected-material" style={{
         position:'absolute',pointerEvents:'none',boxSizing:'border-box',zIndex:3,outline:`1px solid ${selectionColor}`,
         left:0,top:0,transform:`translate3d(${view.x+selectedMaterialBox.x*view.zoom}px, ${view.y+selectedMaterialBox.y*view.zoom}px, 0)`,

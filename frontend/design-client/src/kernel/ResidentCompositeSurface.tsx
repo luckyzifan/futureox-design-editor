@@ -157,7 +157,11 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
   }
   const projectLivePan=(live: CanvasCamera)=>{
     const p = latest.current, committed = p.view, backing = acceptedCamera.current, projection = cameraProjection.current
-    const sameZoom = coalescedSameZoomPan(live, committed)
+    // The declarative anchor can stay fixed while a native pan is covered.
+    // Returning to that anchor must still unproject the last moved pose.
+    const sameZoom = coalescedSameZoomPan(live, committed) ||
+      (p.panGestureActive && projection?.nativeProjected && !projection.hasNativePose(live) &&
+        live.zoom === committed.zoom && live.x === committed.x && live.y === committed.y)
     const visualAllowed = canProjectVisual(p, backing)
     if (!visualAllowed || !projection || !backing) return
     const sameDoc = backing.source.document === p.sourceDocument
