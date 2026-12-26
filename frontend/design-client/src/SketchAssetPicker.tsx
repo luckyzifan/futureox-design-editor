@@ -62,6 +62,7 @@ export function SketchAssetPicker({
   onClose,
   floating = false,
   closeOnChoose = true,
+  disableConfirm = false,
   headerControls,
   footerControls,
   commandBarScope = 'components',
@@ -83,6 +84,7 @@ export function SketchAssetPicker({
   onClose: () => void
   floating?: boolean
   closeOnChoose?: boolean
+  disableConfirm?: boolean
   headerControls?: ReactNode
   footerControls?: ReactNode
   commandBarScope?: CommandSearchScope
@@ -180,6 +182,7 @@ export function SketchAssetPicker({
   }
   const largePreview = previewChoice ? assetPreview(previewChoice, true) : undefined
   const choose = (id = choice?.id) => {
+    if (disableConfirm) return
     if (id) {
       const candidate = selectableOptions.find(item => item.id === id)
       if (!candidate || candidate.disabled) return
@@ -501,7 +504,7 @@ export function SketchAssetPicker({
           {footerControls}
           <div className="sketch-dialog-actions">
             <button type="button" className="dialog-btn" onClick={onClose}>{en ? 'Cancel' : '取消'}</button>
-            <button type="submit" className="dialog-btn primary" disabled={!choice && !canConfirmHideOnly}>{confirmLabel}</button>
+            <button type="submit" className="dialog-btn primary" disabled={disableConfirm || (!choice && !canConfirmHideOnly)}>{confirmLabel}</button>
           </div>
         </form>
       </section>

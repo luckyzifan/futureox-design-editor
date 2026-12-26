@@ -24,6 +24,7 @@ export function SketchSymbolDialog({ editor, target, onClose }: {
   const dialog = useRef<HTMLElement>(null), input = useRef<HTMLInputElement>(null)
   const [name, setName] = useState(target.ids.length === 1 ? editor.authoredDocument.nodes[target.ids[0]].name : (en ? 'Component' : '组件'))
   const doc = editor.authoredDocument
+  const componentPage = componentsPage(doc)
   const inPlace = target.ids.length === 1
     ? sketchSourceInPlace(doc, target.ids)
     : target.ids.every(id => sketchSourceInPlace(doc, [id]))
@@ -34,7 +35,7 @@ export function SketchSymbolDialog({ editor, target, onClose }: {
     const stored = sketchSymbolDestination(target.documentId)
     if (stored === undefined) return ''
     if (stored === '' || stored === target.page) return stored
-    if (stored === componentsPage(doc)?.id) return ''
+    if (stored === componentPage?.id) return ''
     return realPages(doc).some(page => page.id === stored) ? stored : ''
   })()
   const [destination, setDestination] = useState(rememberedDestination)
@@ -128,9 +129,9 @@ export function SketchSymbolDialog({ editor, target, onClose }: {
               ariaLabel={en ? 'Page' : '页面'}
               value={destination}
               options={[
-                { value: '', label: componentsPage(doc)?.name ?? (en ? 'New Components Page' : '新建“组件”页面') },
+                { value: '', label: componentPage?.name ?? (en ? 'New Components Page' : '新建“组件”页面') },
                 { value: target.page, label: en ? 'Current Page' : '当前页面' },
-                ...realPages(doc).filter(page => page.id !== target.page).map(page => ({
+                ...realPages(doc).filter(page => page.id !== target.page && page.id !== componentPage?.id).map(page => ({
                   value: page.id, label: page.name, group: en ? 'Pages' : '页面',
                 })),
               ]}
