@@ -9,6 +9,7 @@ import { usesDisplayTentRadiusIntent } from './display-tent-radius-intent'
  * and moving the flag into PROMOTED_DEFAULT_ON_FLAGS. */
 export const EXPERIMENTAL_OPT_IN_FLAGS = [
   'VITE_DESIGN_ADAPTIVE_PAN_TILES',
+  'VITE_DESIGN_SHARED_MOTION',
   'VITE_DESIGN_ALLOCATION_STACK',
   'VITE_DESIGN_BOUNDED_RESIZE_PREVIEW',
   'VITE_DESIGN_BYTE_TENT_PREFIX',

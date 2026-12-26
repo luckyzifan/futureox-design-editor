@@ -12,6 +12,7 @@ export type BuildRenderFlag =
 export function buildRenderFlagValue(flag: BuildRenderFlag): unknown {
   const env: Record<BuildRenderFlag, unknown> = {
     VITE_DESIGN_ADAPTIVE_PAN_TILES: import.meta.env.VITE_DESIGN_ADAPTIVE_PAN_TILES,
+    VITE_DESIGN_SHARED_MOTION: import.meta.env.VITE_DESIGN_SHARED_MOTION,
     VITE_DESIGN_ALLOCATION_STACK: import.meta.env.VITE_DESIGN_ALLOCATION_STACK,
     VITE_DESIGN_BOUNDED_RESIZE_PREVIEW: import.meta.env.VITE_DESIGN_BOUNDED_RESIZE_PREVIEW,
     VITE_DESIGN_BYTE_TENT_PREFIX: import.meta.env.VITE_DESIGN_BYTE_TENT_PREFIX,

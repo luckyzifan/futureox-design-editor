@@ -267,10 +267,12 @@ export type NativeSharedTextureFrame = Readonly<{
   width: number
   height: number
   stats: NativeRenderFrameStats
+  paintMotion?(): boolean
   getVideoFrame(): VideoFrame
   release(): void
 }>
 export interface NativeRenderBridgeApi {
+  motionAvailable?(): Promise<boolean>
   load(documentJson: string): Promise<NativeRenderReply>
   patch?(patchJson: string): Promise<NativeRenderReply<{ full?: boolean; bounds?: [number, number, number, number] | null; rects?: [number, number, number, number][] | null; translationOnly?: boolean }>>
   applyInteractionTransforms?(transforms: Record<string, [number, number, number, number, number, number]>): Promise<NativeRenderReply<{ retained: boolean }>>

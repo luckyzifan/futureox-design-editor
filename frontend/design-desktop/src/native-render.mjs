@@ -838,6 +838,12 @@ export function registerNativeRender(ipcMain, options) {
       }
     })
   }
+  // A capability query must not retire another editor's session.
+  ipcMain.handle('native-render:motion-available', event => {
+    assertSender?.(event)
+    return !cpuOnly && platform === 'darwin' && !!sharedTextureApi && !!loadedAddon &&
+      env.CORE_NATIVE_NAVIGATION === '1' && !bridge && (owner === undefined || owner === event.sender.id)
+  })
   handle('load', async (_event, documentJson) => {
     if (typeof documentJson !== 'string' || !documentJson) throw new Error('Invalid document')
     await session().load(documentJson)

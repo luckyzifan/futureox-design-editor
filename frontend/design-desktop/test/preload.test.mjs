@@ -813,6 +813,7 @@ test('native render API is frozen, maps the fixed native-render channels, and st
     'applyInteractionTransforms',
     'frame',
     'load',
+    'motionAvailable',
     'onSharedTextureFrame',
     'patch',
     'stats',

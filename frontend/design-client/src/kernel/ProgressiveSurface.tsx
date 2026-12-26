@@ -12,6 +12,7 @@ import { NavigationRefinementScheduler, navigationRefinementBudgetMs } from './n
 import { navigationPreviewContinues, navigationPreviewScheduleKey } from './navigation-preview-schedule'
 import { reuseNavigationTiles } from './navigation-reuse'
 import { isOptInFlagEnabled } from './render-flag-policy'
+import { NativeMotionPreview, motionOverlayEmpty } from './NativeMotionPreview'
 import { NavigationCost } from './navigation-cost'
 import { initializeKernelModule } from './module'
 import { shouldAllowTransientDeviceRecovery, shouldUseExactCpuFallback } from './cpu-fallback'
@@ -4501,12 +4502,7 @@ export function ProgressiveSurfaceImpl(
           top: 0,
           transformOrigin: '0 0',
           transform: singleCanvas || !(previewCameraOk || retainedFrame) ? undefined : `translate(${cameraTransform.x}px,${cameraTransform.y}px) scale(${cameraTransform.scale})`,
-          // Upload/acknowledge tiles while hidden. The first visible canvas
-          // must have a complete acknowledged viewport, including on a page
-          // change. Later camera previews keep the previous complete frame,
-          // including a jump past the preview scale limit. Hiding that bitmap
-          // before a closer frame covers is the blank pasteboard. Readiness
-          // counters cannot hide its backbuffer.
+          // A hidden startup must have a complete ACK. Keep accepted pixels across camera changes.
           visibility: props.visible === false || !retainedFrame ? 'hidden' : 'visible',
           pointerEvents: 'none',
         }}
@@ -4710,6 +4706,10 @@ export function ProgressiveSurfaceImpl(
           )
         })}
       </div>
+      {import.meta.env.VITE_DESIGN_SHARED_MOTION === '1' && residentDisplay && !hdrCompositing && !doc.colorManagement &&
+        <NativeMotionPreview doc={doc} pageId={pageId} view={requestedView} width={width} height={height} dpr={dpr} rasterProfile={rasterProfile}
+          active={!!((cameraMoving || zooming) && !complete && !props.paused && props.visible !== false && !props.animation &&
+            motionOverlayEmpty(props.overlay?.commands) && !props.transparent && !props.grid && !props.pixelPreview && !props.checkerboard && !props.interaction?.active && !commandCamera)} />}
       {!props.paused && !props.statusHidden && (!props.suppressLoadingPlaceholder || failure || retainedStatus) && <div
         className={`kernel-status ${failure ? 'error' : ''}`}
         role="status"
