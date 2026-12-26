@@ -1,12 +1,6 @@
 // @vitest-environment jsdom
-// Regression coverage for #3504 #3505 #3506 #3507: in the Linux Figma layout
-// after opening a document, the inline document tabs live in `.editor-header`
-// (grid row 2) directly below the app-owned menu bar (grid row 1). Every
-// dropdown is absolutely positioned inside `.app-menu-bar`'s stacking context,
-// so the header's z-index 90 covered the top of File/View, Edit/Object/Text/
-// Arrange/Vector/Automation, Plugins and Help menus. These checks pin the CSS
-// stacking contract and the DOM anchor for all ten Figma menus. jsdom has no
-// layout engine: no pixels or real Linux Electron window were verified here.
+// #3504–3507: dropdowns must stay above inline tabs in the shared title row.
+// jsdom covers DOM anchors and keyboard routing. Desktop acceptance measures pixels.
 import { readFileSync } from 'node:fs'
 import { URL as FileURL } from 'node:url'
 import postcss from 'postcss'
@@ -20,7 +14,7 @@ import type { UiMode } from './interface-preference'
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 // Same order as main.tsx so later stylesheets override earlier ones.
-const SHEETS = ['styles.css', 'chrome-polish.css', 'figma-editor-workspace.css', 'sketch-workspace.css', 'modal-system.css']
+const SHEETS = ['styles.css', 'chrome-polish.css', 'figma-editor-workspace.css', 'sketch-workspace.css', 'modal-system.css', 'windows-chrome.css', 'desktop-titlebar.css']
 const sheets = SHEETS.map(file => postcss.parse(readFileSync(new FileURL(`./${file}`, import.meta.url), 'utf8')))
 const normalize = (selector: string) => selector.replace(/\s+/g, ' ').trim()
 
@@ -40,7 +34,7 @@ function declarations(selector: string) {
 }
 
 test('#3504-#3507 app menu bar stacking context outranks the header/tab bar but stays below modals', () => {
-  const menuBar = declarations('.app-menu-bar')
+  const menuBar = declarations('.desktop-titlebar')
   expect(menuBar).toMatchObject({ position: 'relative' })
   const menuZ = Number(menuBar['z-index'])
   expect(Number.isInteger(menuZ)).toBe(true)
@@ -61,11 +55,11 @@ test('#3504-#3507 app menu bar stacking context outranks the header/tab bar but 
   expect(Number(declarations('.app-menu-dropdown')['z-index'])).toBe(900)
 })
 
-test('#3504-#3507 Figma inline tabs sit directly under the app menu row and keep the narrow dropdown bounds', () => {
+test('#3504-#3507 Figma inline tabs share the caption row and keep the narrow dropdown bounds', () => {
   expect(declarations('.editor-shell.app-shell[data-app-menu][data-ui-mode="figma"] > .editor-header[data-inline-tabs]'))
-    .toMatchObject({ 'grid-row': '2' })
+    .toMatchObject({ 'grid-row': '1' })
   expect(declarations('.editor-shell.app-shell[data-app-menu][data-ui-mode="figma"]:has(> .editor-header[data-inline-tabs])'))
-    .toMatchObject({ 'grid-template-rows': 'var(--editor-app-menu-row) var(--editor-chrome-row) 0px minmax(0, 1fr) auto' })
+    .toMatchObject({ 'grid-template-rows': 'var(--editor-app-menu-row) 0 0 minmax(0, 1fr) auto' })
   expect(declarations('.app-menu-dropdown')).toMatchObject({
     'min-width': '232px',
     'max-width': 'min(480px, calc(100vw - 16px))',
@@ -176,3 +170,44 @@ test('#3504-#3507 English Figma menu anchors keep their localized first items', 
     expect(document.querySelector('.app-menu-dropdown')).toBeNull()
   }
 })
+
+for (const mode of ['figma', 'sketch'] as const) {
+  test(`desktop ${mode} menu supports nested Escape, arrow keys, command focus and dismissal`, async () => {
+    const host = document.createElement('div')
+    document.body.append(host)
+    root = createRoot(host)
+    const actions: string[] = []
+    await act(async () => root?.render(<AppMenuBar compact uiMode={mode} locale="en"
+      onCommand={id => { actions.push(id); expect(document.activeElement).toBe(toggle) }} />))
+    const toggle = host.querySelector<HTMLButtonElement>('.desktop-menu-launcher')!
+    const groups = host.querySelector<HTMLElement>('.desktop-menu-groups')!
+    const triggers = host.querySelectorAll<HTMLButtonElement>('.app-menu-trigger')
+    const key = async (target: Element, key: string) => {
+      await act(async () => { target.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })) })
+    }
+    expect(groups.hidden).toBe(true)
+    await key(toggle, 'ArrowDown')
+    expect(groups.hidden).toBe(false)
+    expect(document.activeElement).toBe(triggers[0])
+    await key(triggers[0], 'ArrowUp')
+    expect(document.activeElement).toBe(triggers[triggers.length - 1])
+    await key(document.activeElement!, 'Home')
+    await key(triggers[0], 'ArrowLeft')
+    const item = () => host.querySelector<HTMLButtonElement>('.app-menu-dropdown button:not(:disabled)')!
+    expect(document.activeElement).toBe(item())
+    await key(item(), 'Escape')
+    expect(document.activeElement).toBe(triggers[0])
+    expect(groups.hidden).toBe(false)
+    await key(triggers[0], 'Escape')
+    expect(groups.hidden).toBe(true)
+    expect(document.activeElement).toBe(toggle)
+    await act(async () => toggle.click())
+    await act(async () => triggers[0].click())
+    await act(async () => { item().focus(); item().click() })
+    expect(actions).toHaveLength(1)
+    expect(groups.hidden).toBe(true)
+    await act(async () => toggle.click())
+    await act(async () => { document.body.dispatchEvent(new Event('pointerdown', { bubbles: true })) })
+    expect(groups.hidden).toBe(true)
+  })
+}

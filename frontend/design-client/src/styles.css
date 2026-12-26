@@ -2872,8 +2872,7 @@ footer button {
   z-index: 45;
 }
 /* Electron on macOS uses titleBarStyle hiddenInset, so the traffic lights
-   overlay this bar. Linux and Windows keep the OS frame outside the page
-   and do not receive this inset. 80px clears the three lights; it is not a
+   overlay this bar. 80px clears the three lights; it is not a
    measured content-y. The zoomed shell shrinks physical lengths, so divide
    by the interface scale to keep the physical clearance (#4725). */
 .editor-shell[data-window-controls="inset"] > .editor-header {
@@ -6304,13 +6303,8 @@ html[data-reduced-motion="true"] :is(
   box-sizing: border-box;
 }
 
-/* #3399 Linux app-owned top menu bar. The native Electron/GTK menu bar is
-   hidden permanently (auto-hide off, so Alt cannot reveal it); this row is the
-   app's own top menu in both layouts. macOS and Windows do not set
-   data-app-menu, so their geometry is unchanged. */
-.editor-shell[data-app-menu] {
-  --editor-app-menu-row: 28px;
-}
+/* Windows and Linux use a shared title strip. The row size comes from
+   desktop-titlebar.css and the OS window controls overlay. */
 .editor-shell.app-shell[data-app-menu][data-ui-mode] {
   grid-template-rows: var(--editor-app-menu-row) auto minmax(var(--editor-chrome-row), max-content) minmax(0, 1fr) auto;
 }
@@ -6321,14 +6315,6 @@ html[data-reduced-motion="true"] :is(
 .editor-shell.app-shell[data-app-menu][data-ui-mode] > .animation-panel { grid-row: 5; }
 .editor-shell.app-shell[data-app-menu][data-ui-mode] > .panel-error-boundary { grid-row: 5; }
 .editor-shell.app-shell[data-app-menu][data-ui-mode] > footer { grid-row: 4; }
-/* Figma inline tabs place the header in row 1; keep it below the menu bar. */
-.editor-shell.app-shell[data-app-menu][data-ui-mode="figma"] > .editor-header[data-inline-tabs] { grid-row: 2; }
-.editor-shell.app-shell[data-app-menu][data-ui-mode="figma"]:has(> .editor-header[data-inline-tabs]) {
-  grid-template-rows: var(--editor-app-menu-row) var(--editor-chrome-row) 0px minmax(0, 1fr) auto;
-}
-.editor-shell.app-shell[data-app-menu][data-ui-mode="figma"]:has(> .editor-header[data-inline-tabs]).chrome-hidden {
-  grid-template-rows: var(--editor-app-menu-row) 0 0 minmax(0, 1fr) 0;
-}
 .editor-shell.app-shell[data-app-menu][data-ui-mode="figma"].chrome-hidden {
   grid-template-rows: var(--editor-app-menu-row) 0 0 minmax(0, 1fr) 0;
 }

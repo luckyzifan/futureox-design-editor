@@ -190,7 +190,7 @@ test('#3399 AppMenuBar opens an app-owned top menu in both layouts and dispatche
   expect(buttonsIn(dropdown).some(button => button.textContent === 'Export design copy (.fd)…')).toBe(true)
 })
 
-test('#3399 the app menu bar reserves its own grid row above both layouts', () => {
+test('#3399 the title strip leaves room for standalone headers and the Sketch toolbar', () => {
   const css = readFileSync(new URL('./styles.css', import.meta.url), 'utf8')
   expect(css).toContain('.editor-shell.app-shell[data-app-menu][data-ui-mode] > .editor-header { grid-row: 3; }')
   expect(css).toContain('grid-template-rows: var(--editor-app-menu-row) 52px 0 minmax(0, 1fr) auto;')

@@ -1,3 +1,4 @@
+import { ChevronDown, ChevronLeft } from 'lucide-react'
 import { recordLocalError } from './local-diagnostics'
 import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { appMenuLabel, buildAppMenuBarModel, type AppMenu, type AppMenuLocale } from './app-menu-bar'
@@ -11,13 +12,16 @@ const MENU_VIEWPORT_MARGIN = 8
 /** App-owned top menu bar for the Linux desktop shell (#3399).
  * The native Electron/GTK menu bar stays hidden and Alt no longer reveals it;
  * this menu dispatches the same renderer commands as the native menu. */
-export const AppMenuBar = memo(function AppMenuBar({ uiMode, locale, desktop, onCommand, disabled = false }: {
+export const AppMenuBar = memo(function AppMenuBar({ uiMode, locale, desktop, onCommand, disabled = false, compact = false }: {
   uiMode: UiMode
   locale: AppMenuLocale
   desktop?: DesktopBridge | null
   onCommand: (command: DesktopCommand) => void
   disabled?: boolean
+  compact?: boolean
 }) {
+  const launcher = useRef<HTMLButtonElement>(null)
+  const [expanded, setExpanded] = useState(false)
   const defaults = useMemo(() => buildAppMenuBarModel(uiMode), [uiMode])
   const [openState, setOpenState] = useState<{ id: string; mode: UiMode; locale: AppMenuLocale } | null>(null)
   const openId = openState?.mode === uiMode && openState.locale === locale ? openState.id : null
@@ -25,9 +29,6 @@ export const AppMenuBar = memo(function AppMenuBar({ uiMode, locale, desktop, on
   const [snapshot, setSnapshot] = useState<{ mode: UiMode; locale: AppMenuLocale; menus: AppMenu[] }>()
   const [recentItems, setRecentItems] = useState<Array<{ index: number; label: string }>>([])
   const menus = snapshot?.mode === uiMode && snapshot.locale === locale ? snapshot.menus : defaults
-  useEffect(() => {
-    if (openState && (openState.mode !== uiMode || openState.locale !== locale)) setOpenState(null)
-  }, [openState, uiMode, locale])
   useEffect(() => {
     const loadModel = desktop?.linuxMenuModel
     if (!loadModel) return
@@ -80,6 +81,11 @@ export const AppMenuBar = memo(function AppMenuBar({ uiMode, locale, desktop, on
   const dropdowns = useRef(new Map<string, HTMLDivElement>())
   const idPrefix = useId()
 
+  const close = (menuId?: string) => {
+    setOpenId(null)
+    setExpanded(false)
+    if (menuId) (compact ? launcher.current : triggers.current.get(menuId))?.focus({ preventScroll: true })
+  }
   const focusTrigger = (menuId: string) => {
     queueMicrotask(() => triggers.current.get(menuId)?.focus({ preventScroll: true }))
   }
@@ -113,7 +119,7 @@ export const AppMenuBar = memo(function AppMenuBar({ uiMode, locale, desktop, on
       // instead of right-aligning it (#3636, #3637).
       element.classList.remove('app-menu-dropdown--end')
       const viewportWidth = window.innerWidth
-      if (viewportWidth > 0) {
+      if (!compact && viewportWidth > 0) {
         const box = element.getBoundingClientRect()
         if (box.width > 0 && box.right > viewportWidth - MENU_VIEWPORT_MARGIN)
           element.classList.add('app-menu-dropdown--end')
@@ -138,38 +144,52 @@ export const AppMenuBar = memo(function AppMenuBar({ uiMode, locale, desktop, on
       element.style.maxHeight = ''
       element.classList.remove('app-menu-dropdown--end')
     }
-  }, [openId, menus])
+  }, [openId, menus, compact])
 
   useEffect(() => {
-    if (!openId) return
+    if (!openId && !expanded) return
     const outside = (event: PointerEvent) => {
-      if (event.target instanceof Node && !root.current?.contains(event.target)) setOpenId(null)
+      if (event.target instanceof Node && !root.current?.contains(event.target)) close()
     }
-    const blur = () => setOpenId(null)
+    const blur = () => close()
     document.addEventListener('pointerdown', outside, true)
     window.addEventListener('blur', blur)
     return () => {
       document.removeEventListener('pointerdown', outside, true)
       window.removeEventListener('blur', blur)
     }
-  }, [openId])
+  }, [openId, expanded])
 
   useEffect(() => {
-    if (!openId) return
+    setExpanded(false)
+    setOpenState(null)
+  }, [uiMode, locale, disabled])
+
+  useEffect(() => {
+    if (!openId && !expanded) return
     const escape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229) return
       event.preventDefault()
       event.stopPropagation()
-      setOpenId(null)
-      triggers.current.get(openId)?.focus({ preventScroll: true })
+      close(openId ?? menus[0].id)
     }
     window.addEventListener('keydown', escape)
     return () => window.removeEventListener('keydown', escape)
-  }, [openId])
+  }, [openId, expanded, compact, menus])
 
   const triggerKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>, menuId: string) => {
     if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
-    if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Enter' || event.key === ' ') {
+    if (compact && ['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
+      event.preventDefault(); event.stopPropagation()
+      const at = menus.findIndex(menu => menu.id === menuId)
+      const next = event.key === 'Home' ? 0 : event.key === 'End' ? menus.length - 1
+        : (at + (event.key === 'ArrowUp' ? -1 : 1) + menus.length) % menus.length
+      setOpenId(null)
+      focusTrigger(menus[next].id)
+    } else if (compact && event.key === 'Escape') {
+      event.preventDefault(); event.stopPropagation(); close(menuId)
+    } else if ((compact && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) ||
+        event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Enter' || event.key === ' ') {
       event.preventDefault(); event.stopPropagation()
       setOpenId(menuId)
       queueMicrotask(() => focusItem(menuId, event.key === 'ArrowUp' ? 'ArrowUp' : 'ArrowDown'))
@@ -183,11 +203,11 @@ export const AppMenuBar = memo(function AppMenuBar({ uiMode, locale, desktop, on
 
   const dropdownKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>, menuId: string) => {
     if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
-    if (event.key === 'Escape') {
+    if (event.key === 'Escape' || (compact && event.key === 'ArrowRight')) {
       event.preventDefault(); event.stopPropagation()
       setOpenId(null); focusTrigger(menuId)
     } else if (event.key === 'Tab') {
-      setOpenId(null)
+      close()
     } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Home' || event.key === 'End') {
       event.preventDefault(); event.stopPropagation(); focusItem(menuId, event.key)
     } else if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
@@ -196,15 +216,14 @@ export const AppMenuBar = memo(function AppMenuBar({ uiMode, locale, desktop, on
     }
   }
 
-  return <nav ref={root} className="app-menu-bar" role="menubar"
-    aria-label={locale === 'en' ? 'Application menu' : '应用菜单'} data-testid="app-menu-bar">
-    {menus.map(menu => {
+  const label = locale === 'en' ? 'Application menu' : '应用菜单'
+  const groups = menus.map(menu => {
       const open = openId === menu.id
       const label = appMenuLabel(menu.label, locale)
       const dropdownId = `${idPrefix}-${menu.id}-menu`
       return <div key={menu.id} className="app-menu-item"
         onPointerEnter={() => {
-          if (!openId || openId === menu.id || disabled) return
+          if ((!openId && !expanded) || openId === menu.id || disabled) return
           setOpenId(menu.id)
           triggers.current.get(menu.id)?.focus({ preventScroll: true })
         }}>
@@ -213,9 +232,9 @@ export const AppMenuBar = memo(function AppMenuBar({ uiMode, locale, desktop, on
           type="button" role="menuitem" className="app-menu-trigger"
           aria-haspopup="menu" aria-expanded={open} aria-controls={open ? dropdownId : undefined}
           disabled={disabled}
-          onClick={() => setOpenId(open ? null : menu.id)}
+          onClick={() => setOpenId(open && !compact ? null : menu.id)}
           onKeyDown={event => triggerKeyDown(event, menu.id)}>
-          {label}
+          {compact && <ChevronLeft size={13} aria-hidden />}{label}
         </button>
         {open && <div
           ref={node => { if (node) dropdowns.current.set(menu.id, node); else dropdowns.current.delete(menu.id) }}
@@ -226,15 +245,13 @@ export const AppMenuBar = memo(function AppMenuBar({ uiMode, locale, desktop, on
             <div className="app-menu-section-label" role="presentation">{locale === 'en' ? 'Open Recent' : '打开最近'}</div>
             {recentItems.map(item => <button key={`recent-${item.index}-${item.label}`} type="button" role="menuitem"
               onClick={() => {
-                setOpenId(null)
-                triggers.current.get(menu.id)?.focus({ preventScroll: true })
+                close(menu.id)
                 void desktop?.openRecent?.(item.index)?.catch?.(() => {})
               }}>
               <span>{item.label}</span>
             </button>)}
             <button type="button" role="menuitem" onClick={() => {
-              setOpenId(null)
-              triggers.current.get(menu.id)?.focus({ preventScroll: true })
+              close(menu.id)
               void desktop?.clearRecentDocuments?.().then(() => setRecentItems([])).catch(error => { recordLocalError('desktop', error) })
             }}>{locale === 'en' ? 'Clear Recent Documents' : '清除最近文档'}</button>
             <div className="app-menu-separator" role="separator" />
@@ -245,14 +262,13 @@ export const AppMenuBar = memo(function AppMenuBar({ uiMode, locale, desktop, on
               role={item.checked === undefined ? 'menuitem' : 'menuitemcheckbox'} aria-checked={item.checked}
               disabled={item.disabled}
               onClick={() => {
-                setOpenId(null)
                 // Pointer clicks (Linux Chromium) and Enter activation leave
                 // focus on the menu item inside role="menu", which modal
                 // keyboard ownership would treat as a blocking modal. Close
                 // the transient menubar popup back onto its trigger before
                 // dispatching the same command as the native menu (#3635,
                 // #3653, #3654).
-                triggers.current.get(menu.id)?.focus({ preventScroll: true })
+                close(menu.id)
                 onCommand(item.command as DesktopCommand)
               }}>
               <span>{item.checked && '✓ '}{item.group && <small>{appMenuLabel(item.group, locale)} › </small>}{appMenuLabel(item.label, locale)}</span>
@@ -260,6 +276,21 @@ export const AppMenuBar = memo(function AppMenuBar({ uiMode, locale, desktop, on
             </button>)}
         </div>}
       </div>
-    })}
+    })
+  if (!compact) return <nav ref={root} className="app-menu-bar" role="menubar"
+    aria-label={label} data-testid="app-menu-bar">{groups}</nav>
+  const visible = expanded || !!openId
+  return <nav ref={root} className="app-menu-bar desktop-menu" aria-label={label} data-testid="app-menu-bar"
+    onBlur={event => { if (event.relatedTarget instanceof Node && !event.currentTarget.contains(event.relatedTarget)) close() }}>
+    <button ref={launcher} type="button" className="desktop-menu-launcher" title={label} aria-label={label}
+      aria-haspopup="menu" aria-expanded={visible} aria-controls={idPrefix} disabled={disabled}
+      onClick={() => visible ? close() : setExpanded(true)}
+      onKeyDown={event => {
+        if (event.nativeEvent.isComposing || !['ArrowDown', 'ArrowUp', 'Enter', ' '].includes(event.key)) return
+        event.preventDefault(); event.stopPropagation()
+        setExpanded(true)
+        focusTrigger(menus[event.key === 'ArrowUp' ? menus.length - 1 : 0].id)
+      }}><ChevronDown size={16} aria-hidden /></button>
+    <div id={idPrefix} className="desktop-menu-groups" role={visible ? 'menu' : undefined} hidden={!visible} aria-label={label}>{groups}</div>
   </nav>
 })
