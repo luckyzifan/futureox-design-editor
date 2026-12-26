@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { blank, node, paint, uid, validateDocument } from './model'
+import { blank, node, paint, uid, validateDocument, defaultLayout, defaultSizing } from './model'
 import { pointInContours } from './geometry'
 import { applyEraserEdits, createEraserPlanCache, downsampleEraserPoints, eraseStrokeNetwork, planVectorEraser } from './vector-eraser'
 import { Editor } from './engine'
@@ -10,6 +10,7 @@ import type { Network } from './model'
 test('a brush across an open stroke removes only the covered span and keeps both ends', () => {
   const network: Network = {
     fillRule: 'evenodd',
+    curveModes: { a: 'asymmetric', b: 'independent' },
     vertices: [{ id: 'a', x: 0, y: 0 }, { id: 'b', x: 100, y: 0 }],
     edges: [{ id: 'ab', from: 'a', to: 'b' }],
   }
@@ -18,6 +19,7 @@ test('a brush across an open stroke removes only the covered span and keeps both
   expect(cut).not.toBeNull()
   if (cut === 'unchanged' || !cut) return
   expect(cut.edges).toHaveLength(2)
+  expect(cut.vertices.map(v => cut.curveModes?.[v.id]).filter(Boolean).sort()).toEqual(['asymmetric','independent'])
   const points = cut.vertices.map(vertex => ({ x: vertex.x, y: vertex.y }))
   expect(points).toContainEqual({ x: 0, y: 0 })
   expect(points).toContainEqual({ x: 100, y: 0 })
@@ -427,4 +429,66 @@ test('#2702 erasing a notch in a filled ellipse keeps the untouched cubic arcs',
   // The opposite arc was not touched by the brush and keeps its curvature.
   const opposite = edited!.network!.vertices.filter(vertex => vertex.x < 90)
   expect(opposite.length).toBeGreaterThan(0)
+})
+
+test.each([false,true])('#7616 a collapsed transform is rejected without aborting adjacent cuts, cached=%s', cached => {
+  const doc=blank(), page=doc.pages[0]
+  const collapsed=node('rectangle',0,0,120,100), editable=node('rectangle',0,0,120,100)
+  collapsed.transform=[0,0,0,1,50,0]
+  for (const n of [collapsed,editable]) {
+    n.fills=[paint('#ff0000')]
+    doc.nodes[n.id]=n
+    page.children.push(n.id)
+  }
+  const plan=planVectorEraser(doc,page.id,[{x:50,y:50}],12,cached ? createEraserPlanCache(doc,page.id,12) : undefined)
+  expect(plan.rejected).toBe(1)
+  expect(plan.edits.map(edit=>edit.id)).toEqual([editable.id])
+})
+
+test('#7616 cutting shared paint preserves the fill reference and surviving curve modes',async()=>{
+  const {emptySystem}=await import('./design-system')
+  const doc=blank(), page=doc.pages[0]
+  doc.schemaVersion=38
+  doc.designSystem=emptySystem()
+  doc.designSystem.styles.red={kind:'paint',name:'Red',value:[paint('#ff0000')]}
+  const target=node('vector',0,0,120,100)
+  target.fills=[]
+  target.styleRefs={fills:'red'}
+  target.network={
+    vertices:[{id:'a',x:0,y:0},{id:'b',x:120,y:0},{id:'c',x:120,y:100},{id:'d',x:0,y:100}],
+    edges:['ab','bc','cd','da'].map(id=>({id,from:id[0],to:id[1]})),
+    fillRule:'nonzero',curveModes:{a:'independent',b:'straight'},
+  }
+  doc.nodes[target.id]=target
+  page.children.push(target.id)
+  const plan=planVectorEraser(doc,page.id,[{x:50,y:50}],10)
+  expect(plan.edits).toHaveLength(1)
+  applyEraserEdits(doc,plan.edits)
+  const result=doc.nodes[target.id], network=result.network!
+  expect(result.styleRefs?.fills).toBe('red')
+  expect(network.vertices.length).toBeGreaterThan(4)
+  expect(Object.values(network.curveModes ?? {}).sort()).toEqual(['independent','straight'])
+  expect(pointInContours({x:50,y:50},walks(network),'evenodd')).toBe(false)
+  validateDocument(doc)
+  expect(() => validate_document_json(JSON.stringify(doc))).not.toThrow()
+})
+
+test('#7616 trimming a stretched grid child omits cleared optional sizing keys',()=>{
+  const doc=blank(), page=doc.pages[0]
+  doc.schemaVersion=38
+  const frame=node('frame',0,0,200,200), target=node('rectangle',0,0,100,100)
+  frame.layout={...defaultLayout(),mode:'grid',columns:1}
+  target.sizing={...defaultSizing(),alignSelf:'stretch',justifySelf:'stretch'}
+  target.fills=[paint('#ff0000')]
+  frame.children=[target.id]
+  doc.nodes={[frame.id]:frame,[target.id]:target}
+  page.children=[frame.id]
+  const plan=planVectorEraser(doc,page.id,[{x:96,y:-12},{x:96,y:112}],15)
+  expect(plan.edits).toHaveLength(1)
+  applyEraserEdits(doc,plan.edits)
+  const sizing=doc.nodes[target.id].sizing!
+  expect(Object.hasOwn(sizing,'alignSelf')).toBe(false)
+  expect(Object.hasOwn(sizing,'justifySelf')).toBe(false)
+  validateDocument(doc)
+  expect(() => validate_document_json(JSON.stringify(doc))).not.toThrow()
 })

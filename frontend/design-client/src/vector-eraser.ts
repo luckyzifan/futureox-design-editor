@@ -231,6 +231,8 @@ export function eraseStrokeNetwork(
     if (existing) return existing
     const copy = uid()
     keep.set(id, copy)
+    const modes = network.curveModes
+    if (modes && Object.hasOwn(modes,id)) (next.curveModes ??= {})[copy] = modes[id]
     next.vertices.push({ id: copy, x: at.x, y: at.y })
     return copy
   }
@@ -535,7 +537,7 @@ export function eraseFilledNetwork(
     }
     const rebuilt = curvesPreservingNetwork(current, curveProvenance(network), network)
     rebuilt.fillRule = 'evenodd'
-    return rebuilt.edges.length ? rebuilt : contoursToNetwork(current)
+    return restoreCurveModes(network, rebuilt.edges.length ? rebuilt : contoursToNetwork(current))
   } catch {
     if (!space) return eraseStrokeNetwork(network, circles)
     const local = circles.map(circle => {
@@ -735,6 +737,24 @@ function closedLoopEdgeLists(network: Network): string[][] {
     .map(walk => walk.edges.map(step => step.edge.id))
 }
 
+// Boolean reconstruction and selective face welding allocate fresh ids.
+// Only unambiguous surviving anchors inherit modes. Never assign a new cut
+// point the smoothing mode of a nearby, removed vertex.
+function restoreCurveModes(source: Network, result: Network): Network {
+  const modes = source.curveModes
+  if (!modes) return result
+  const original = new Map<string, string | undefined>()
+  for (const vertex of source.vertices) {
+    const key = pointWeldKey(vertex)
+    original.set(key, original.has(key) ? undefined : vertex.id)
+  }
+  for (const vertex of result.vertices) {
+    const id = original.get(pointWeldKey(vertex))
+    if (id && Object.hasOwn(modes,id)) (result.curveModes ??= {})[vertex.id] = modes[id]
+  }
+  return result
+}
+
 function pointWeldKey(point: Point): string {
   return `${Math.round(point.x * 1e4)},${Math.round(point.y * 1e4)}`
 }
@@ -869,7 +889,8 @@ function eraseSelectiveFilledNetwork(
 
   if (!changed) return 'unchanged'
   if (!parts.length) return null
-  return mergeSelectiveNetworks(parts, source.fillRule)
+  const merged = mergeSelectiveNetworks(parts, source.fillRule)
+  return merged && restoreCurveModes(source, merged)
 }
 
 function isErasableNode(doc: DesignDocument, node: DesignNode | undefined): node is DesignNode {
@@ -951,20 +972,27 @@ function eraseOne(
   id: string,
   circles: EraserCircle[],
   parents: ReturnType<typeof allParents>,
-): EraserEdit | 'unchanged' | 'locked' {
+): EraserEdit | 'unchanged' | 'rejected' {
   const node = doc.nodes[id]
   if (!isErasableNode(doc, node)) return 'unchanged'
-  if (lockedNode(doc, id, parents)) return 'locked'
+  if (lockedNode(doc, id, parents)) return 'rejected'
   let source: Network
   try { source = editableNetwork(node) } catch { return 'unchanged' }
-  const matrix = worldMatrix(doc, id)
+  const matrix = worldMatrix(doc, id, parents)
+  const determinant = matrix[0]*matrix[3] - matrix[1]*matrix[2]
+  if (!Number.isFinite(determinant) || Math.abs(determinant) < 1e-12) return 'rejected'
+  const inverseMatrix = inverse(matrix)
+  if (!inverseMatrix.every(Number.isFinite)) return 'rejected'
   // A vector brush owns its painted body. Its guide network is the editable
   // stroke even when the brush fill is visible, so route it through the stroke
   // cut instead of subtracting the guide contour from its own fill. Open paths,
   // zero-opacity fills, and explicitly hollow `filledFaces: []` loops have no
   // painted interior to boolean-subtract, so route them through stroke cuts
   // (#7011, #7239). Selective `filledFaces` boolean-subtracts only filled faces.
-  const hasVisibleFill = node.fills.some(paint => paint.visible && paint.opacity > 0)
+  const ref = node.styleRefs?.fills
+  const shared = ref && !node.sketchLayerStyleOverridden ? doc.designSystem?.styles[ref] : undefined
+  const fills = shared?.kind === 'paint' && Array.isArray(shared.value) ? shared.value as DesignNode['fills'] : node.fills
+  const hasVisibleFill = fills.some(paint => paint.visible && paint.opacity > 0)
   const selectiveFilled = !node.vectorBrush && hasVisibleFill && (source.filledFaces?.length ?? 0) > 0
   const filled = !node.vectorBrush && hasVisibleFill && source.filledFaces === undefined && networkContours(source).length > 0
   const remapsProfile = node.strokes.some(stroke => stroke.widthProfile?.length) ||
@@ -974,16 +1002,16 @@ function eraseOne(
   const worldInk = ink * Math.max(Math.hypot(matrix[0], matrix[1]), Math.hypot(matrix[2], matrix[3]))
   const worldCircles = circles.map(circle => ({ c: circle, r: circle.r + worldInk }))
   const worldSpace = {
-    toLocal: (point: Point) => apply(inverse(matrix), point),
+    toLocal: (point: Point) => apply(inverseMatrix, point),
     toWorld: (point: Point) => apply(matrix, point),
   }
   const worldBrushCircles = circles.map(circle => ({ c: circle, r: circle.r }))
   const worldStrokeProbe: BrushProbe = point => insidePoint(apply(matrix, point), worldCircles)
   const erased = selectiveFilled
-    ? eraseSelectiveFilledNetwork(source, worldBrushCircles, worldSpace, localCircles(doc, id, circles, ink), worldStrokeProbe)
+    ? eraseSelectiveFilledNetwork(source, worldBrushCircles, worldSpace, localCircles(matrix, inverseMatrix, circles, ink), worldStrokeProbe)
     : filled
       ? eraseFilledNetwork(source, worldBrushCircles, worldSpace)
-      : eraseStrokeNetwork(source, localCircles(doc, id, circles, ink), progress, worldStrokeProbe)
+      : eraseStrokeNetwork(source, localCircles(matrix, inverseMatrix, circles, ink), progress, worldStrokeProbe)
   if (erased === 'unchanged') return 'unchanged'
   if (!erased) return { id, kind: 'delete' }
   const next = materializeEditableNetwork(node, erased)
@@ -1186,10 +1214,12 @@ function compactNetworkBounds(node: DesignNode, parentNode?: DesignNode) {
           (parentMode === 'vertical' && changedAxes.includes('width')) ||
           parentMode === 'grid')
       ) {
-        node.sizing.alignSelf = null
+        // Preserve the sparse wire shape used by hydrateSizing (#6089).
+        const sizing: Partial<typeof node.sizing> = node.sizing
+        delete sizing.alignSelf
       }
       if (parentMode === 'grid' && changedAxes.includes('width') && node.sizing.justifySelf === 'stretch') {
-        node.sizing.justifySelf = null
+        delete node.sizing.justifySelf
       }
     }
   }
@@ -1197,9 +1227,7 @@ function compactNetworkBounds(node: DesignNode, parentNode?: DesignNode) {
   node.height = height
 }
 
-function localCircles(doc: DesignDocument, id: string, circles: EraserCircle[], ink = 0): Circle[] {
-  const matrix = worldMatrix(doc, id)
-  const inverseMatrix = inverse(matrix)
+function localCircles(matrix: Matrix, inverseMatrix: Matrix, circles: EraserCircle[], ink = 0): Circle[] {
   const sx = Math.hypot(matrix[0], matrix[1]) || 1
   const sy = Math.hypot(matrix[2], matrix[3]) || 1
   // A world circle maps to an ellipse under nonuniform scale. The smallest
@@ -1229,7 +1257,7 @@ export function planVectorEraser(
     if (!isErasableNode(doc, node)) continue
     if (!hitsBox(expandedBounds(doc, id, radius), circles)) continue
     const outcome = eraseOne(doc, id, circles, parents)
-    if (outcome === 'locked') { rejected++; continue }
+    if (outcome === 'rejected') { rejected++; continue }
     if (outcome === 'unchanged') continue
     edits.push(outcome)
   }
@@ -1249,7 +1277,7 @@ function planWithCache(doc: DesignDocument, cache: EraserPlanCache, circles: Era
   for (const id of ids) {
     const outcome = eraseOne(doc, id, circles, cache.parents)
     if (outcome === 'unchanged') cache.edits.delete(id)
-    else if (outcome === 'locked') {
+    else if (outcome === 'rejected') {
       cache.edits.delete(id)
       cache.rejected.add(id)
     } else {
