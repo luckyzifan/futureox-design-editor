@@ -1,4 +1,5 @@
 import type { Editor } from './engine'
+import { isProtectedPage, pageDivider } from './fig-document'
 import { currentNewDocumentColorProfile, interfacePreference, type InterfaceLocale, type SketchNewDocumentColorProfile } from './interface-preference'
 import { installBuiltinSketchLibrariesIntoDocument } from './sketch-builtin-libraries'
 import { blankForLocale, node, paint, stroke, uid, validateDocument, type DesignDocument, type DesignNode } from './model'
@@ -8,6 +9,8 @@ import { importClipboardDependencies, remapReferences } from './components'
 import { remapDesignDependencies } from './design-system'
 import { validateDesignSystemDocument } from './automation/design-system'
 import { copyReferencedRasterAssets } from './raster-assets'
+import { copySketchNodeMetadata } from './sketch-node-bindings'
+import { remapDuplicatedSliceIncludedLayerIds } from './slice-export-layers'
 import { utf8ByteLength } from './shared/encoding'
 
 const isEnglish = (locale: InterfaceLocale) => locale !== 'zh-CN'
@@ -336,13 +339,15 @@ export function figmaTemplateSummaries(locale: InterfaceLocale = 'zh-CN'): Figma
  * touching the source document or existing layers. */
 export function insertFigmaTemplate(editor: Editor, id: string, options?: { locale?: InterfaceLocale; position?: { x: number; y: number } }): boolean {
   const locale = options?.locale ?? 'zh-CN'
+  if (editor.readOnly || editor.state.busy || editor.interactionActive) return false
+  const doc = editor.state.doc
+  const currentPage = doc.pages.find(page => page.id === editor.state.page)
+  if (!currentPage || isProtectedPage(doc, currentPage.id) || pageDivider(currentPage)) return false
   const source = documentFromLibraryTemplate(id, locale) ?? documentFromCustomTemplate(id, locale)
   if (!source) return false
   const sourcePage = source.pages[0]
   const roots = sourcePage?.children ?? []
   if (!roots.length) return false
-  const currentPage = editor.state.doc.pages.find(page => page.id === editor.state.page) ?? editor.state.doc.pages[0]
-  if (!currentPage) return false
   const view = editor.state.view
   const position = options?.position ?? { x: (-view.x + 80) / view.zoom, y: (-view.y + 80) / view.zoom }
   const firstRoot = source.nodes[roots[0]]
@@ -385,11 +390,16 @@ export function insertFigmaTemplate(editor: Editor, id: string, options?: { loca
       remapReferences(clone, dependencies.nodeIds, source)
       remapDesignDependencies(clone, dependencies.designSystem)
       draft.nodes[newId] = clone
+      copySketchNodeMetadata(source, item, draft, clone)
     }
-    const draftPage = draft.pages.find(page => page.id === currentPage.id) ?? draft.pages[0]
+    remapDuplicatedSliceIncludedLayerIds(draft, dependencies.nodeIds, source)
+    const draftPage = draft.pages.find(page => page.id === currentPage.id)
+    if (!draftPage || isProtectedPage(draft, draftPage.id) || pageDivider(draftPage)) {
+      throw new Error(isEnglish(locale) ? 'Target page is read-only' : '当前页面受保护，无法插入模板')
+    }
     for (const rootId of roots) {
       const mapped = idMap.get(rootId)
-      if (mapped && draftPage) draftPage.children.push(mapped)
+      if (mapped) draftPage.children.push(mapped)
     }
     created = roots.map(rootId => idMap.get(rootId)).filter((value): value is string => !!value)
     draft.schemaVersion = Math.max(draft.schemaVersion, source.schemaVersion) as DesignDocument['schemaVersion']

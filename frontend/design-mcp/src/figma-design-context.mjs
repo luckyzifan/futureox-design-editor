@@ -59,6 +59,16 @@ const GRID_JUSTIFY_ITEMS = new Map([
 const STROKE_SIDES = ['top', 'right', 'bottom', 'left']
 const STROKE_SIDE_PREFIX = ['border-t', 'border-r', 'border-b', 'border-l']
 const INDENTS = Array.from({ length: 32 }, (_, i) => '  '.repeat(i))
+const NON_VARIABLE_BINDING_PREFIX_RE = /^(?:sketch|prototype|fig)(?:[A-Z0-9_-]|$)/
+const NON_VARIABLE_BINDING_KEYS = new Set([
+  'exportGroupContentsOnly',
+  'sliceBackgroundColor',
+  'sourceWeightAxes',
+])
+
+function isNonVariableBindingKey(field) {
+  return NON_VARIABLE_BINDING_PREFIX_RE.test(field) || NON_VARIABLE_BINDING_KEYS.has(field)
+}
 
 /** Tailwind arbitrary values cannot contain literal spaces. */
 const arbitrary = value => value.replace(WS_RE, '_')
@@ -243,9 +253,67 @@ function normalizeEffect(effect) {
   }
 }
 
+function normalizeGridTrack(track) {
+  if (!isRecord(track)) return { invalid: true, raw: track }
+  const mode = typeof track.mode === 'string' ? track.mode : 'unknown'
+  const min = track.min === undefined ? undefined
+    : typeof track.min === 'number' && Number.isFinite(track.min) && track.min >= 0 ? track.min : NaN
+  const max = track.max === undefined ? undefined
+    : typeof track.max === 'number' && Number.isFinite(track.max) && track.max >= 0 ? track.max : NaN
+  if (Number.isNaN(min) || Number.isNaN(max) || (min !== undefined && max !== undefined && min > max)) {
+    return { invalid: true, raw: track }
+  }
+  if (mode === 'hug') {
+    return { mode: 'hug', ...(min !== undefined ? { min } : {}), ...(max !== undefined ? { max } : {}) }
+  }
+  if (mode === 'fixed') {
+    const value = typeof track.value === 'number' && Number.isFinite(track.value) && track.value >= 0 ? track.value : NaN
+    if (Number.isNaN(value)) return { invalid: true, raw: track }
+    return { mode: 'fixed', value, ...(min !== undefined ? { min } : {}), ...(max !== undefined ? { max } : {}) }
+  }
+  if (mode === 'flex') {
+    const value = typeof track.value === 'number' && Number.isFinite(track.value) && track.value > 0 ? track.value : NaN
+    if (Number.isNaN(value)) return { invalid: true, raw: track }
+    return { mode: 'flex', value, ...(min !== undefined ? { min } : {}), ...(max !== undefined ? { max } : {}) }
+  }
+  return { invalid: true, raw: track }
+}
+
+function normalizeGridTracks(raw) {
+  if (raw === undefined) return undefined
+  if (Array.isArray(raw)) return raw.slice(0, 64).map(normalizeGridTrack)
+  return [{ invalid: true, raw }]
+}
+
+function formatGridTrack(track) {
+  if (!track || track.invalid) return null
+  if (track.min !== undefined || track.max !== undefined) {
+    if (track.mode === 'flex') {
+      const min = track.min === undefined ? '0px' : unit(track.min)
+      const max = track.max === undefined ? `${round(track.value)}fr` : unit(track.max)
+      return `minmax(${min},${max})`
+    }
+    if (track.mode === 'hug') {
+      const min = track.min === undefined ? 'auto' : unit(track.min)
+      const max = track.max === undefined ? 'auto' : unit(track.max)
+      return `minmax(${min},${max})`
+    }
+    if (track.mode === 'fixed') {
+      return `minmax(${unit(track.min ?? track.value)},${unit(track.max ?? track.value)})`
+    }
+    return null
+  }
+  if (track.mode === 'hug') return 'auto'
+  if (track.mode === 'flex') return `${round(track.value)}fr`
+  if (track.mode === 'fixed') return unit(track.value)
+  return null
+}
+
 function normalizeLayout(layout) {
   const source = record(layout)
   const mode = ['horizontal', 'vertical', 'grid'].includes(source.mode) ? source.mode : 'none'
+  const gridColumns = normalizeGridTracks(source.gridColumns)
+  const gridRows = normalizeGridTracks(source.gridRows)
   return {
     mode,
     gap: finite(source.gap), lineGap: finite(source.lineGap),
@@ -254,6 +322,10 @@ function normalizeLayout(layout) {
     justify: typeof source.justify === 'string' ? source.justify : 'start',
     align: typeof source.align === 'string' ? source.align : 'start',
     columns: Math.max(0, Math.floor(finite(source.columns))),
+    ...(gridColumns !== undefined ? { gridColumns } : {}),
+    ...(gridRows !== undefined ? { gridRows } : {}),
+    ...(typeof source.alignContent === 'string' && source.alignContent ? { alignContent: source.alignContent } : {}),
+    ...(typeof source.sketchWrapAlignment === 'string' && source.sketchWrapAlignment ? { sketchWrapAlignment: source.sketchWrapAlignment } : {}),
     ...(source.stackingOrder !== undefined ? { stackingOrder: source.stackingOrder } : {}),
     ...(source.bordersAffectLayout !== undefined ? { bordersAffectLayout: source.bordersAffectLayout } : {}),
   }
@@ -293,6 +365,14 @@ function normalizeNode(entry, speak) {
   const geometry = record(entry.geometry)
   const transform = list(geometry.transform).length === 6 ? geometry.transform.map(value => finite(value, 0)) : [1, 0, 0, 1, 0, 0]
   const shape = record(entry.shape)
+  const rawTokens = record(entry.tokens)
+  const mergedVariableModes = {
+    ...record(entry.variableModes),
+    ...record(rawTokens.variableModes),
+  }
+  const tokens = Object.keys(mergedVariableModes).length
+    ? { ...rawTokens, variableModes: mergedVariableModes }
+    : rawTokens
   return {
     id: speak(entry.id),
     name: typeof entry.name === 'string' ? entry.name : '',
@@ -319,7 +399,7 @@ function normalizeNode(entry, speak) {
     sizing: record(entry.sizing),
     constraints: record(entry.constraints),
     components: record(entry.components),
-    tokens: record(entry.tokens),
+    tokens,
     children: [],
     classes: [],
   }
@@ -349,6 +429,20 @@ function alignClass(value) {
   return {
     start: 'items-start', center: 'items-center', end: 'items-end', stretch: 'items-stretch',
     'unsafe-center': 'items-center', 'unsafe-end': 'items-end',
+  }[value]
+}
+
+function alignContentClass(value) {
+  return {
+    start: 'content-start',
+    center: 'content-center',
+    'unsafe-center': 'content-center',
+    end: 'content-end',
+    'unsafe-end': 'content-end',
+    'space-between': 'content-between',
+    'space-around': 'content-around',
+    'space-evenly': 'content-evenly',
+    stretch: 'content-stretch',
   }[value]
 }
 
@@ -484,11 +578,38 @@ export function buildLocalDesignContext({ context, variables, styles, options = 
     else if (mode === 'vertical') node.classes.push('flex', node.layout.reverseFlow ? 'flex-col-reverse' : 'flex-col')
     else if (mode === 'grid') {
       node.classes.push('grid')
-      if (node.layout.columns > 0) node.classes.push(`grid-cols-[repeat(${node.layout.columns},minmax(0,1fr))]`)
+      if (node.layout.gridColumns?.length) {
+        const formatted = node.layout.gridColumns.map(formatGridTrack)
+        if (formatted.every(Boolean)) node.classes.push(`grid-cols-[${formatted.join('_')}]`)
+        else mark(nodeId, 'layout.gridColumns', 'unsupported grid column track definition', node.layout.gridColumns)
+      } else if (node.layout.columns > 0) {
+        node.classes.push(`grid-cols-[repeat(${node.layout.columns},minmax(0,1fr))]`)
+      }
+      if (node.layout.gridRows?.length) {
+        const formatted = node.layout.gridRows.map(formatGridTrack)
+        if (formatted.every(Boolean)) node.classes.push(`grid-rows-[${formatted.join('_')}]`)
+        else mark(nodeId, 'layout.gridRows', 'unsupported grid row track definition', node.layout.gridRows)
+      }
     }
     if (mode !== 'none') {
       node.classes.push(...gapClasses(mode, node.layout.gap, node.layout.lineGap))
       if (node.layout.wrap) node.classes.push('flex-wrap')
+      const rawAlignContent = node.layout.alignContent ?? node.layout.sketchWrapAlignment
+      if (rawAlignContent !== undefined) {
+        const mappedAlignContent = alignContentClass(rawAlignContent)
+        if (mappedAlignContent) node.classes.push(mappedAlignContent)
+        else {
+          const field = node.layout.alignContent !== undefined ? 'layout.alignContent' : 'layout.sketchWrapAlignment'
+          mark(nodeId, field, 'align-content value has no Tailwind utility', rawAlignContent)
+        }
+        if (
+          node.layout.alignContent !== undefined &&
+          node.layout.sketchWrapAlignment !== undefined &&
+          node.layout.sketchWrapAlignment !== node.layout.alignContent
+        ) {
+          mark(nodeId, 'layout.sketchWrapAlignment', 'overridden by layout.alignContent', node.layout.sketchWrapAlignment)
+        }
+      }
       const justify = justifyClass(node.layout.justify), align = alignClass(node.layout.align)
       if (justify) node.classes.push(justify)
       const justifyItems = mode === 'grid' && justify ? GRID_JUSTIFY_ITEMS.get(justify) : undefined
@@ -549,14 +670,22 @@ export function buildLocalDesignContext({ context, variables, styles, options = 
         node.classes.push(text.style.direction === 'rtl' ? 'text-right' : 'text-left')
     }
 
-    const textPaint = node.text ? [...node.fills].reverse().find(fill => fill.visible && fill.kind === 'solid') : undefined
-    if (node.text) {
-      if (textPaint) {
-        const painted = paintClasses('text', textPaint)
-        node.classes.push(...painted.classes)
-        if (painted.unmappedOpacity) mark(nodeId, 'fills[0].opacity', 'opacity on named CSS color is not losslessly represented', { color: textPaint.color, opacity: textPaint.opacity })
+    const isText = Boolean(node.text) || node.type === 'text'
+    if (isText) {
+      const visible = node.fills.filter(fill => fill.visible)
+      const topFill = visible[visible.length - 1]
+      if (topFill) {
+        if (topFill.kind === 'solid' && topFill.color) {
+          const painted = paintClasses('text', topFill)
+          node.classes.push(...painted.classes)
+          if (painted.unmappedOpacity) mark(nodeId, 'fills[0].opacity', 'opacity on named CSS color is not losslessly represented', { color: topFill.color, opacity: topFill.opacity })
+        } else {
+          mark(nodeId, 'fills', 'top visible text paint is not a solid color; no text color class was generated', topFill)
+        }
+        if (visible.length > 1) {
+          mark(nodeId, 'fills', 'only the top paint layer maps to text color; stacked text paints are not represented', visible.length)
+        }
       }
-      else if (node.fills.some(fill => fill.visible)) mark(nodeId, 'fills', 'text paint is not a solid color; no text color class was generated', node.fills)
     } else {
       const visible = node.fills.filter(fill => fill.visible)
       const visibleTopDown = [...visible].reverse()
@@ -590,18 +719,39 @@ export function buildLocalDesignContext({ context, variables, styles, options = 
       }
     }
     if (stroke) {
-      const painted = paintClasses('border', stroke.paint)
-      const widthClasses = strokeWidthClasses(stroke)
-      if (painted.classes.length && widthClasses.length) {
-        node.classes.push(...widthClasses, ...painted.classes)
-        if (painted.unmappedOpacity) mark(nodeId, 'strokes[0].paint.opacity', 'stroke opacity on named CSS color is not losslessly represented', { color: stroke.paint.color, opacity: stroke.paint.opacity })
-        if (stroke.dash?.length) {
-          node.classes.push('border-dashed')
-          mark(nodeId, 'strokes[0].dash', 'CSS border-dashed approximates custom dash lengths without preserving exact dash segments', stroke.dash)
+      if (isText) {
+        const strokeWidth = stroke.sideWeights ? Math.max(...stroke.sideWeights) : stroke.width
+        if (stroke.paint?.visible !== false && stroke.paint?.kind === 'solid' && stroke.paint.color && strokeWidth > 0) {
+          const composed = applyAlphaToCssColor(stroke.paint.color, stroke.paint.opacity)
+          node.classes.push(`[-webkit-text-stroke:${unit(strokeWidth)}_${composed.color}]`)
+          if (composed.lossy) mark(nodeId, 'strokes[0].paint.opacity', 'stroke opacity on named CSS color is not losslessly represented', { color: stroke.paint.color, opacity: stroke.paint.opacity })
+          if (stroke.sideWeights && !stroke.sideWeights.every(weight => weight === stroke.sideWeights[0])) {
+            mark(nodeId, 'strokes[0].sideWeights', 'per-side stroke weights are not supported on text strokes', stroke.sideWeights)
+          }
+          if (stroke.dash?.length) {
+            mark(nodeId, 'strokes[0].dash', 'CSS -webkit-text-stroke does not support dashed text strokes', stroke.dash)
+          }
+          if (stroke.align !== 'center') {
+            mark(nodeId, 'strokes[0].align', 'CSS -webkit-text-stroke does not reproduce inside/outside stroke alignment', stroke.align)
+          }
+        } else {
+          mark(nodeId, 'strokes[0]', 'text stroke paint has no CSS -webkit-text-stroke equivalent', stroke.paint)
         }
-        if (stroke.align !== 'center') mark(nodeId, 'strokes[0].align', 'CSS borders do not reproduce inside/outside stroke alignment', stroke.align)
-      } else mark(nodeId, 'strokes[0]', 'stroke paint has no Tailwind border equivalent', stroke.paint)
-      if (visibleStrokeCount > 1) mark(nodeId, 'strokes', 'only the top visible stroke maps to a border', node.strokes.length)
+        if (visibleStrokeCount > 1) mark(nodeId, 'strokes', 'only the top visible stroke maps to -webkit-text-stroke', node.strokes.length)
+      } else {
+        const painted = paintClasses('border', stroke.paint)
+        const widthClasses = strokeWidthClasses(stroke)
+        if (painted.classes.length && widthClasses.length) {
+          node.classes.push(...widthClasses, ...painted.classes)
+          if (painted.unmappedOpacity) mark(nodeId, 'strokes[0].paint.opacity', 'stroke opacity on named CSS color is not losslessly represented', { color: stroke.paint.color, opacity: stroke.paint.opacity })
+          if (stroke.dash?.length) {
+            node.classes.push('border-dashed')
+            mark(nodeId, 'strokes[0].dash', 'CSS border-dashed approximates custom dash lengths without preserving exact dash segments', stroke.dash)
+          }
+          if (stroke.align !== 'center') mark(nodeId, 'strokes[0].align', 'CSS borders do not reproduce inside/outside stroke alignment', stroke.align)
+        } else mark(nodeId, 'strokes[0]', 'stroke paint has no Tailwind border equivalent', stroke.paint)
+        if (visibleStrokeCount > 1) mark(nodeId, 'strokes', 'only the top visible stroke maps to a border', node.strokes.length)
+      }
     }
     for (let i = 0; i < node.effects.length; i++) {
       const effect = node.effects[i]
@@ -671,6 +821,7 @@ export function buildLocalDesignContext({ context, variables, styles, options = 
     const styleRefs = record(node.tokens.styleRefs)
     for (const [field, variableId] of Object.entries(bindings)) {
       if (typeof variableId !== 'string') continue
+      if (isNonVariableBindingKey(field)) continue
       usedVariables.add(variableId)
       if (!variableById.has(variableId)) mark(nodeId, `tokens.bindings.${field}`, 'variable binding has no definition in the local catalog', variableId)
     }
@@ -678,6 +829,19 @@ export function buildLocalDesignContext({ context, variables, styles, options = 
       if (typeof styleId !== 'string') continue
       usedStyles.add(styleId)
       if (!styleById.has(styleId)) mark(nodeId, `tokens.styleRefs.${field}`, 'shared style reference has no definition in the local catalog', styleId)
+    }
+    const rawVariableModes = record(node.tokens.variableModes)
+    const variableModes = {}
+    for (const [collectionId, modeName] of Object.entries(rawVariableModes)) {
+      if (typeof modeName === 'string' && modeName) variableModes[collectionId] = modeName
+    }
+    if (Object.keys(variableModes).length || isRecord(rawVariableModes.$truncated)) {
+      mark(
+        nodeId,
+        'tokens.variableModes',
+        'node-level variable mode overrides are not represented in static Tailwind classes',
+        Object.keys(variableModes).length ? variableModes : rawVariableModes,
+      )
     }
     return node
   }
