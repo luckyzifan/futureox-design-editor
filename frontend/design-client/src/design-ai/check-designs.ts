@@ -1,8 +1,16 @@
 import { executeDesignSystemOperation } from '../automation/design-system'
-import { componentLibraryOwners, effectiveNodeVariableModes, variableValue, type DesignSystem } from '../design-system'
+import {
+  collectionInheritanceChain,
+  componentLibraryOwners,
+  effectiveNodeVariableModes,
+  type DesignSystem,
+  type VariableValue,
+} from '../design-system'
 import { produceDocumentDraft } from '../document-patch'
+import { isProtectedPage, pageDivider } from '../fig-document'
 import { allParents } from '../geometry'
 import { defaultSizing, defaultTextStyle, LAYOUT_GAP_LIMIT, type DesignDocument, type DesignNode, type Paint, type TextStyle } from '../model'
+import { createProtectedNodeScope, protectedNodeReason, type ProtectedNodeScope } from '../protected-node'
 import { NUMBER_BINDING_PATHS, variableVisibleForBinding, type Variable } from '../variable-editing'
 import { lintDesignDocument, parseCssColorUnclamped } from './design-linter'
 
@@ -138,7 +146,11 @@ function numericFields(node: DesignNode, system?: DesignSystem): NumericField[] 
         }
         break
       case 'textStyle.weight': add(path, typography.weight, 1, 1000); break
-      case 'textStyle.lineHeight': add(path, typography.lineHeightPixels ?? typography.lineHeight, .1, 40960); break
+      case 'textStyle.lineHeight':
+        if (!typography.lineHeightAuto || hasBinding(path)) {
+          add(path, typography.lineHeightPixels ?? typography.lineHeight, .1, 40960)
+        }
+        break
       case 'textStyle.letterSpacing':
         if (typography.letterSpacing !== 0 || hasBinding(path)) add(path, typography.letterSpacing, -1000, 1000)
         break
@@ -245,7 +257,8 @@ function usageOf(nodes: DesignDocument['nodes']): Map<string, number> {
 
 function reviewNodes(doc: DesignDocument, { pageId, nodeIds }: DesignCheckOptions, parents: ReturnType<typeof allParents>) {
   const page = doc.pages.find(value => value.id === pageId)
-  if (!page || nodeIds.length > MAX_CHECK_LAYERS) return page ? 'too-many-layers' as const : 'invalid-selection' as const
+  if (!page || isProtectedPage(doc, page.id) || pageDivider(page)) return 'invalid-selection' as const
+  if (nodeIds.length > MAX_CHECK_LAYERS) return 'too-many-layers' as const
   // Cache the page reached by overlapping selection paths and visit each
   // descendant once, including those under a selected frame or section.
   const owners = new Map<string, string>()
@@ -277,22 +290,185 @@ function reviewNodes(doc: DesignDocument, { pageId, nodeIds }: DesignCheckOption
   return nodes
 }
 
-type NodeContext = { modes: Record<string, string>; visible: boolean; editable: boolean }
-function contextForNodes(doc: DesignDocument, parents: ReturnType<typeof allParents>) {
-  const activeModes = doc.designSystem?.activeModes ?? {}
-  const base: NodeContext = { modes: activeModes, visible: true, editable: true }
+type ModeScope = {
+  readonly parent?: ModeScope
+  readonly selections: Record<string, string>
+}
+
+function pushModes(parent: ModeScope, selections?: Record<string, string>): ModeScope {
+  return selections && Object.keys(selections).length ? { parent, selections } : parent
+}
+
+function modeInScope(scope: ModeScope, collectionId: string): string | undefined {
+  for (let current: ModeScope | undefined = scope; current; current = current.parent) {
+    if (Object.hasOwn(current.selections, collectionId)) return current.selections[collectionId]
+  }
+  return undefined
+}
+
+function uniqueExtendingInSelections(
+  system: DesignSystem,
+  baseCollectionId: string,
+  selections: Record<string, string>,
+): string | undefined {
+  const baseSelected = Object.hasOwn(selections, baseCollectionId)
+  const candidates: Array<{ id: string; chain: string[] }> = []
+  for (const cid of Object.keys(selections)) {
+    if (cid === baseCollectionId || !Object.hasOwn(system.collections, cid)) continue
+    const collection = system.collections[cid]
+    if (!collection.extendsCollectionId) continue
+    // Document activeModes always contains the base collection. Only an
+    // explicit non-default extended document mode takes precedence there,
+    // while a scoped page/layer selection (base absent) always applies.
+    if (baseSelected && selections[cid] === collection.defaultMode) continue
+    try {
+      const chain = collectionInheritanceChain(system, cid)
+      if (chain.includes(baseCollectionId)) candidates.push({ id: cid, chain })
+    } catch {
+      return undefined
+    }
+  }
+  if (candidates.length === 0) return undefined
+  if (candidates.length === 1) return candidates[0].id
+  candidates.sort((a, b) => b.chain.length - a.chain.length)
+  const deepest = candidates[0]
+  const deepestSet = new Set(deepest.chain)
+  return candidates.slice(1).every(other => deepestSet.has(other.id)) ? deepest.id : undefined
+}
+
+function extendingCollectionInScope(
+  system: DesignSystem,
+  baseCollectionId: string,
+  scope: ModeScope,
+): string | undefined {
+  for (let current: ModeScope | undefined = scope; current; current = current.parent) {
+    const child = uniqueExtendingInSelections(system, baseCollectionId, current.selections)
+    if (child) return child
+    if (Object.hasOwn(current.selections, baseCollectionId)) return undefined
+  }
+  return undefined
+}
+
+function resolveScopedVariableValue(
+  system: DesignSystem,
+  id: string,
+  scope: ModeScope,
+): string | number | boolean {
+  const seen = new Set<string>()
+  let currentId = id
+  let activeCollectionHint: string | undefined
+  for (;;) {
+    if (seen.has(currentId) || seen.size >= 64) throw new Error('变量别名循环或超过 64 层')
+    seen.add(currentId)
+    const variable = system.variables[currentId]
+    if (!variable || !Object.hasOwn(system.collections, variable.collection)) {
+      throw new Error('变量或集合不存在')
+    }
+    let resolveCol = variable.collection
+    let chain: string[] | undefined
+    if (activeCollectionHint !== undefined) {
+      const hintChain = collectionInheritanceChain(system, activeCollectionHint)
+      if (hintChain.includes(variable.collection)) {
+        resolveCol = activeCollectionHint
+        chain = hintChain
+      } else {
+        resolveCol = extendingCollectionInScope(system, variable.collection, scope) ?? variable.collection
+      }
+    } else {
+      resolveCol = extendingCollectionInScope(system, variable.collection, scope) ?? variable.collection
+    }
+    const startCol = system.collections[resolveCol]
+    if (!startCol) throw new Error('变量或集合不存在')
+    const requestedMode = modeInScope(scope, resolveCol) ?? startCol.defaultMode
+    chain ??= collectionInheritanceChain(system, resolveCol)
+    let raw: VariableValue | undefined
+    for (let step = 0; step < chain.length; step++) {
+      const cid = chain[step]
+      const col = system.collections[cid]
+      const mode = step === 0
+        ? requestedMode
+        : col.modes.includes(requestedMode) ? requestedMode : col.defaultMode
+      const overrideVal = col.overrides?.[currentId]?.[mode]
+      if (overrideVal !== undefined) {
+        raw = overrideVal
+        break
+      }
+      if (variable.collection === cid) {
+        raw = variable.values[mode]
+        break
+      }
+    }
+    if (raw === undefined) throw new Error('变量缺少模式值')
+    if (typeof raw !== 'object') return raw
+    if (!raw || !('alias' in raw) || typeof raw.alias !== 'string') throw new Error('变量值格式无效')
+    const target = system.variables[raw.alias]
+    if (!target) throw new Error('变量别名目标不存在')
+    if (target.kind !== variable.kind) throw new Error('变量别名类型不匹配')
+    activeCollectionHint = resolveCol
+    currentId = raw.alias
+  }
+}
+
+function componentSetModesFor(
+  doc: DesignDocument,
+  templateId: string,
+  parents: ReturnType<typeof allParents>,
+): Record<string, string> | undefined {
+  let current = parents.get(templateId)
+  const seen = new Set<string>()
+  while (current && !seen.has(current)) {
+    seen.add(current)
+    const parent = doc.nodes[current]
+    if (!parent) return undefined
+    if (parent.componentSet) return parent.variableModes
+    if (parent.kind !== 'section' || parent.component || parent.instance) return undefined
+    current = parents.get(parent.id)
+  }
+  return undefined
+}
+
+type NodeContext = { modes: ModeScope; visible: boolean; unlocked: boolean; editable: boolean }
+function contextForNodes(
+  doc: DesignDocument,
+  parents: ReturnType<typeof allParents>,
+  protectedScope: ProtectedNodeScope = createProtectedNodeScope(doc, parents),
+) {
+  const baseScope: ModeScope = { selections: doc.designSystem?.activeModes ?? {} }
+  const base: NodeContext = { modes: baseScope, visible: true, unlocked: true, editable: true }
   const pageBases = new Map<string, NodeContext>()
   for (const page of doc.pages) {
-    if (page.variableModes && Object.keys(page.variableModes).length) {
-      pageBases.set(page.id, { modes: { ...activeModes, ...page.variableModes }, visible: true, editable: true })
+    const pageEditable = !protectedScope.protectedPages.has(page.id) && !pageDivider(page)
+    const modes = pushModes(baseScope, page.variableModes)
+    if (!pageEditable || modes !== baseScope) {
+      pageBases.set(page.id, { modes, visible: true, unlocked: pageEditable, editable: pageEditable })
+    }
+  }
+  const slotRoots = new Set<string>()
+  for (const candidate of Object.values(doc.nodes)) {
+    const slots = candidate.instance?.slotContents
+    if (!slots) continue
+    for (const roots of Object.values(slots)) {
+      for (const rootId of roots) {
+        const rootNode = doc.nodes[rootId]
+        if (!rootNode || rootNode.instanceOrigin) continue
+        const parent = parents.get(rootId)
+        if (parent === candidate.id || (parent && doc.nodes[parent]?.instanceOrigin?.owner === candidate.id)) {
+          slotRoots.add(rootId)
+        }
+      }
     }
   }
   const contexts = new Map<string, NodeContext>()
   return (node: DesignNode): NodeContext => {
     const chain: DesignNode[] = []
+    const seen = new Set<string>()
     let at: DesignNode | undefined = node
     let parentId: string | undefined
     while (at && !contexts.has(at.id)) {
+      if (seen.has(at.id)) {
+        return { modes: baseScope, visible: false, unlocked: false, editable: false }
+      }
+      seen.add(at.id)
       chain.push(at)
       parentId = parents.get(at.id)
       at = parentId ? doc.nodes[parentId] : undefined
@@ -302,15 +478,27 @@ function contextForNodes(doc: DesignDocument, parents: ReturnType<typeof allPare
     let context = cachedContext ?? pageBase ?? base
     for (let i = chain.length - 1; i >= 0; i--) {
       const item = chain[i]
-      const replacesModes = item.instance && !item.instanceOrigin &&
-        Object.hasOwn(item.instance.overrides.$root ?? {}, 'variableModes')
-      const templateModes = item.instance && !item.instanceOrigin && !replacesModes
-        ? doc.nodes[item.instance.componentId]?.variableModes : undefined
-      const local = effectiveNodeVariableModes(item)
+      const replacesModes = Boolean(
+        item.instance && !item.instanceOrigin &&
+        Object.hasOwn(item.instance.overrides.$root ?? {}, 'variableModes'),
+      )
+      let nextModes = context.modes
+      if (item.instance && !item.instanceOrigin && !replacesModes) {
+        const template = doc.nodes[item.instance.componentId]
+        if (template) {
+          nextModes = pushModes(nextModes, componentSetModesFor(doc, template.id, parents))
+          nextModes = pushModes(nextModes, template.variableModes)
+        }
+      }
+      nextModes = pushModes(nextModes, effectiveNodeVariableModes(item))
+      const itemProtected = protectedScope.libraryOwned?.has(item.id) ?? false
+      const unlocked = context.unlocked && !item.locked && !itemProtected
+      const editableBase = slotRoots.has(item.id) ? unlocked : (context.editable && unlocked)
       context = {
-        modes: local || templateModes ? { ...context.modes, ...templateModes, ...local } : context.modes,
+        modes: nextModes,
         visible: context.visible && item.visible,
-        editable: context.editable && !item.locked && !item.instance && !item.instanceOrigin,
+        unlocked,
+        editable: editableBase && !item.instance && !item.instanceOrigin,
       }
       contexts.set(item.id, context)
     }
@@ -352,9 +540,9 @@ export function checkDesigns(doc: DesignDocument, options: DesignCheckOptions): 
     (variable.kind === 'number' || variable.kind === 'color') && allowed(id))
   const textStyles = Object.entries(system.styles).filter(([id, style]) => style.kind === 'text' && allowed(id))
   const usage = usageOf(doc.nodes), libraries = componentLibraryOwners(system)
-  const localModes = new WeakMap<Record<string, string>, Map<string, string | number | boolean>>()
-  const cached = new WeakMap<Record<string, string>, Map<string, DesignCheckChoice[]>>()
-  const numberIndexes = new WeakMap<Record<string, string>, Map<string, NumberBucket[]>>()
+  const localModes = new WeakMap<ModeScope, Map<string, string | number | boolean>>()
+  const cached = new WeakMap<ModeScope, Map<string, DesignCheckChoice[]>>()
+  const numberIndexes = new WeakMap<ModeScope, Map<string, NumberBucket[]>>()
   const styleChoices = new Map<string, DesignCheckChoice[]>()
   const detached = system.sketchContainers?.detachedLibraryComponents as Record<string, string> | undefined
   function rank(candidates: RankedChoice[], field: string) {
@@ -363,13 +551,13 @@ export function checkDesigns(doc: DesignDocument, options: DesignCheckOptions): 
     return candidates.sort((a, b) => a.distance - b.distance || named(b) - named(a) ||
       (usage.get(b.id) ?? 0) - (usage.get(a.id) ?? 0) || compare(a.name, b.name) || compare(a.id, b.id)).slice(0, choiceLimit)
   }
-  function valueFor(id: string, modes: Record<string, string>) {
+  function valueFor(id: string, modes: ModeScope) {
     let values = localModes.get(modes)
     if (!values) { values = new Map(); localModes.set(modes, values) }
-    if (!values.has(id)) values.set(id, variableValue(system!, id, modes))
+    if (!values.has(id)) values.set(id, resolveScopedVariableValue(system!, id, modes))
     return values.get(id)!
   }
-  function numericIndex(field: string, node: DesignNode, modes: Record<string, string>, explicitFontWeightOnly = false) {
+  function numericIndex(field: string, node: DesignNode, modes: ModeScope, explicitFontWeightOnly = false) {
     let indexes = numberIndexes.get(modes)
     if (!indexes) { indexes = new Map(); numberIndexes.set(modes, indexes) }
     const cacheKey = `${field}\0${node.kind}\0${explicitFontWeightOnly ? 1 : 0}`
@@ -490,17 +678,35 @@ export function checkDesigns(doc: DesignDocument, options: DesignCheckOptions): 
 export type DesignCheckFix = { row: DesignCheckRow; choice: DesignCheckChoice }
 
 export function applyDesignCheckFixes(draft: DesignDocument, fixes: readonly DesignCheckFix[]) {
+  if (!fixes.length) return
   const system = draft.designSystem
-  const contextFor = contextForNodes(draft, allParents(draft))
+  if (!system) throw new Error('Design check suggestion is no longer available')
+  const parents = allParents(draft)
+  const protectedScope = createProtectedNodeScope(draft, parents)
+  const contextFor = contextForNodes(draft, parents, protectedScope)
   for (const { row, choice } of fixes) {
-    if (!system || !row.editable || !row.choices.includes(choice)) throw new Error('Design check suggestion is no longer available')
+    if (!row.editable || !row.choices.includes(choice)) throw new Error('Design check suggestion is no longer available')
+    if (row.kind !== 'variable' && !(row.kind === 'style' && row.field === 'textStyle')) {
+      throw new Error('Design check suggestion cannot be applied')
+    }
+    if (row.kind === 'style' && !Object.hasOwn(system.styles, choice.id)) {
+      throw new Error('Design check suggestion is no longer available')
+    }
     for (const nodeId of row.nodeIds) {
       const node = draft.nodes[nodeId]
-      const context = node && contextFor(node)
-      if (!context?.visible || !context.editable) throw new Error('Design check targets changed')
+      if (!node || protectedNodeReason(draft, nodeId, protectedScope) !== null) {
+        throw new Error('Design check targets changed')
+      }
+      const context = contextFor(node)
+      if (!context.visible || !context.editable) throw new Error('Design check targets changed')
+    }
+  }
+  for (const { row, choice } of fixes) {
+    for (const nodeId of row.nodeIds) {
+      const node = draft.nodes[nodeId]
       if (row.kind === 'variable') {
         executeDesignSystemOperation(draft, 'variable.bind', { nodeId, path: row.field, variableId: choice.id })
-      } else if (row.kind === 'style' && row.field === 'textStyle') {
+      } else {
         executeDesignSystemOperation(draft, 'style.apply', { nodeId, field: row.field, styleId: choice.id })
         const style = textStyleValue(system.styles[choice.id].value)
         if (node.bindings) {
@@ -520,7 +726,7 @@ export function applyDesignCheckFixes(draft: DesignDocument, fixes: readonly Des
         }
         const size = style.fontSize
         if (size !== undefined && !node.bindings?.fontSize) node.fontSize = size
-      } else throw new Error('Design check suggestion cannot be applied')
+      }
     }
   }
 }

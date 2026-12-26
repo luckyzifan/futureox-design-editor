@@ -5,6 +5,7 @@ import { interfacePreference, useInterfacePreferences } from './interface-prefer
 import { SKETCH_RULER_SIZE, sketchToolbarBottom } from './sketch-layout-metrics'
 import type { Editor } from './engine'
 import { changeAnnotation, changeComment } from './editor-mutation-policy'
+import { isProtectedPage, protectedPageIds } from './fig-document'
 import { translateProfessional, useProfessionalDialogText } from './professional-dialog-messages'
 import { uid, type AnnotationCategory, type DesignNode, type LocalReview, type Point, type ReviewCategory } from './model'
 import {
@@ -41,29 +42,45 @@ function pinnedPropertyLabel(prop: string, en: boolean) {
   return label ? (en ? label.en : label.zh) : prop
 }
 
+function formatPinnedPx(value: number): string {
+  return `${Math.round(value * 100) / 100}px`
+}
+
 export function formatPinnedPropertyValue(node: DesignNode, prop: string): string | undefined {
   switch (prop) {
-    case 'width': return `${Math.round(node.width * 100) / 100}px`
-    case 'height': return `${Math.round(node.height * 100) / 100}px`
+    case 'width': return formatPinnedPx(node.width)
+    case 'height': return formatPinnedPx(node.height)
     case 'cornerRadius': {
-      const r = node.radii?.[0] ?? node.cornerRadius ?? 0
-      return `${Math.round(r * 100) / 100}px`
+      if (node.kind === 'polygon' || node.kind === 'star') {
+        return formatPinnedPx(node.cornerRadius ?? 0)
+      }
+      const radii = node.radii
+      if (Array.isArray(radii) && radii.length > 0 && radii.every(Number.isFinite)) {
+        const hasAnyRadius = radii.some((v) => v > 0)
+        if (!hasAnyRadius && typeof node.cornerRadius === 'number' && Number.isFinite(node.cornerRadius) && node.cornerRadius > 0) {
+          return formatPinnedPx(node.cornerRadius)
+        }
+        const uniform = radii.every((v) => Math.abs(v - radii[0]) <= 1e-6)
+        return uniform ? formatPinnedPx(radii[0]) : radii.map(formatPinnedPx).join(' / ')
+      }
+      return formatPinnedPx(node.cornerRadius ?? 0)
     }
     case 'fontSize': return node.kind === 'text' ? `${node.fontSize}px` : undefined
     case 'fills': {
-      const solid = node.fills.find((f) => f.visible && f.kind === 'solid')
-      return solid?.color ?? (node.fills[0]?.kind ?? 'none')
+      const visibleFills = node.fills.filter((f) => f.visible !== false)
+      const solid = visibleFills.find((f) => f.kind === 'solid')
+      return solid?.color ?? (visibleFills[0]?.kind ?? 'none')
     }
     case 'strokes': {
       const stroke = node.strokes.find((st) => st.visible && st.paint.visible)
       if (!stroke) return 'none'
-      const widthText = `${Math.round(stroke.width * 100) / 100}px`
+      const widthText = formatPinnedPx(stroke.width)
       return stroke.paint.kind === 'solid' && stroke.paint.color ? `${widthText} ${stroke.paint.color}` : widthText
     }
     case 'opacity': return `${Math.round(node.opacity * 100)}%`
     case 'gap':
       return node.layout && node.layout.mode !== 'none'
-        ? `${Math.round(node.layout.gap * 100) / 100}px`
+        ? formatPinnedPx(node.layout.gap)
         : undefined
     default: return undefined
   }
@@ -103,9 +120,11 @@ function saveLocalReview(
   const author = authorName.trim().slice(0, 200) || defaultReviewAuthor(locale)
   const message = { id: uid(), author, text: trimmed, createdAt: Date.now() }
   if (draft) {
+    const draftPageId = draft.pageId && state.doc.pages.some(p => p.id === draft.pageId) ? draft.pageId : state.page
+    if (isProtectedPage(state.doc, draftPageId)) return false
     const id = uid()
     const result = (draft.kind === 'annotation' ? changeAnnotation : changeComment)(editor, draft.kind === 'annotation' ? '添加标注' : '添加本地评论', (doc) => {
-      const targetPageId = draft.pageId && doc.pages.some(p => p.id === draft.pageId) ? draft.pageId : state.page
+      const targetPageId = draft.pageId && doc.pages.some(p => p.id === draft.pageId) && !isProtectedPage(doc, draft.pageId) ? draft.pageId : state.page
       const nodeId = draft.nodeId && doc.nodes[draft.nodeId] ? draft.nodeId : undefined
       const position = nodeId ? apply(inverse(worldMatrix(doc, nodeId)), draft.position) : draft.position
       const savedProps = (options?.pinnedProperties ?? options?.properties)?.slice(0, 16)
@@ -132,7 +151,7 @@ function saveLocalReview(
     editor.set({ commentDraft: undefined, commentSelection: id })
     return true
   }
-  if (!current) return false
+  if (!current || isProtectedPage(state.doc, current.pageId)) return false
   const result = (current.kind === 'annotation' ? changeAnnotation : changeComment)(editor, current.kind === 'annotation' ? '回复标注' : '回复本地评论', (doc) => {
     doc.reviews!.find((review) => review.id === current.id)!.messages.push(message)
   })
@@ -168,16 +187,19 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
     [editingMessageId, setEditingMessageId] = useState<string | null>(null),
     [editText, setEditText] = useState(''),
     [editedMap, setEditedMap] = useState<Record<string, number>>(() => loadReviewEditedMap())
+  const hiddenPages = useMemo(() => protectedPageIds(s.doc), [s.doc])
   const resolved = sketch ? sketchResolved : figmaResolved
   const reviewKindAllowed = (r: LocalReview) =>
     sketch ? r.kind === 'comment' && sketchComments : (r.kind === 'comment' ? figmaComments : figmaAnnotations)
   const reviewAvailable = (r: LocalReview) => {
+    if (hiddenPages.has(r.pageId)) return false
     if (!reviewKindAllowed(r)) return false
     if (r.resolved && !resolved) return false
     if (sketch && r.kind !== 'comment' && r.resolved) return false
     return true
   }
   const reviewVisible = (r: LocalReview, showResolved = resolved) => {
+    if (hiddenPages.has(r.pageId)) return false
     if (pageScope === 'current' && r.pageId !== s.page) return false
     if (!reviewKindAllowed(r)) return false
     if (r.resolved && !showResolved) return false
@@ -247,7 +269,7 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
       }
       return true
     })
-  }, [s.doc.reviews, s.page, pageScope, statusFilter, resolved, activeKindFilter, searchQuery, sketch, sketchComments, figmaComments, figmaAnnotations])
+  }, [s.doc.reviews, hiddenPages, s.page, pageScope, statusFilter, resolved, activeKindFilter, searchQuery, sketch, sketchComments, figmaComments, figmaAnnotations])
   const close = () => {
     if (!commitPendingEdits(editor)) return
     editor.set({ tool: 'select', commentDraft: undefined, commentSelection: undefined })
@@ -265,7 +287,10 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
   function saveEditedMessage(reviewId: string, messageId: string) {
     const nextText = editText.trim()
     if (!nextText || nextText.length > 10000) return
-    const result = changeComment(editor, '编辑本地评论', (d) => {
+    const targetReview = s.doc.reviews?.find(r => r.id === reviewId)
+    if (!targetReview || isProtectedPage(s.doc, targetReview.pageId)) return
+    const isAnn = targetReview.kind === 'annotation'
+    const result = (isAnn ? changeAnnotation : changeComment)(editor, isAnn ? '编辑标注' : '编辑本地评论', (d) => {
       const target = d.reviews?.find(r => r.id === reviewId)?.messages.find(m => m.id === messageId)
       if (target) target.text = nextText
     })
@@ -276,18 +301,21 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
   }
   function deleteSingleMessage(reviewId: string, messageId: string) {
     const targetReview = s.doc.reviews?.find(r => r.id === reviewId)
-    if (!targetReview) return
+    if (!targetReview || isProtectedPage(s.doc, targetReview.pageId)) return
+    const isAnn = targetReview.kind === 'annotation'
     if (targetReview.messages.length <= 1) {
-      changeComment(editor, '删除本地评论', (d) => {
+      const result = (isAnn ? changeAnnotation : changeComment)(editor, isAnn ? '删除标注' : '删除本地评论', (d) => {
         d.reviews = d.reviews!.filter(r => r.id !== reviewId)
       })
+      if (result.status === 'rejected') return
       editor.set({ commentSelection: undefined })
       return
     }
-    changeComment(editor, '删除评论回复', (d) => {
+    const result = (isAnn ? changeAnnotation : changeComment)(editor, isAnn ? '删除标注回复' : '删除评论回复', (d) => {
       const review = d.reviews?.find(r => r.id === reviewId)
       if (review) review.messages = review.messages.filter(m => m.id !== messageId)
     })
+    if (result.status === 'rejected') return
     if (editingMessageId === messageId) {
       setEditingMessageId(null)
       setEditText('')
@@ -449,12 +477,12 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
             aria-pressed={r.id === current?.id}
             onClick={() => {
               if (!commitPendingEdits(editor)) return
+              if (isProtectedPage(editor.state.doc, r.pageId)) return
               const nextTool = r.kind === 'annotation' ? 'annotate' : 'comments'
-              if (r.pageId !== s.page && s.doc.pages.some(p => p.id === r.pageId)) {
-                editor.set({ page: r.pageId, tool: nextTool, commentSelection: r.id, commentDraft: undefined })
-              } else {
-                editor.set({ tool: nextTool, commentSelection: r.id, commentDraft: undefined })
+              if (r.pageId !== editor.state.page) {
+                if (!editor.switchPage(r.pageId)) return
               }
+              editor.set({ tool: nextTool, commentSelection: r.id, commentDraft: undefined })
             }}
           >
             <span>
@@ -632,7 +660,7 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
             onClick={() => {
               const nextResolved = !current.resolved
               const applyReview = current.kind === 'annotation' ? changeAnnotation : changeComment
-              applyReview(
+              const result = applyReview(
                 editor,
                 current.kind === 'annotation'
                   ? (current.resolved ? '重新打开标注' : '解决标注')
@@ -641,7 +669,7 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
                   d.reviews!.find((r) => r.id === current.id)!.resolved = nextResolved
                 },
               )
-              if (nextResolved && !resolved) {
+              if (result.status !== 'rejected' && nextResolved && !resolved) {
                 dirty.current = ''
                 setText('')
                 editor.set({ commentSelection: undefined })
@@ -653,10 +681,10 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
           </button>
           <button
             onClick={() => {
-              (current.kind === 'annotation' ? changeAnnotation : changeComment)(editor, current.kind === 'annotation' ? '删除标注' : '删除本地评论', (d) => {
+              const result = (current.kind === 'annotation' ? changeAnnotation : changeComment)(editor, current.kind === 'annotation' ? '删除标注' : '删除本地评论', (d) => {
                 d.reviews = d.reviews!.filter((r) => r.id !== current.id)
               })
-              editor.set({ commentSelection: undefined })
+              if (result.status !== 'rejected') editor.set({ commentSelection: undefined })
             }}
           >
             {tr(current.kind === 'annotation' ? '删除标注' : '删除评论')}
@@ -881,7 +909,7 @@ export function CommentDraftComposer({ editor, draft, view, viewport }: {
             />
             {draft.nodeId && (
               <div className="annotation-pin-selector" role="group" aria-label={tr('钉选属性')}>
-                {PINNABLE_ANNOTATION_PROPERTIES.slice(0, 6).map((prop) => (
+                {PINNABLE_ANNOTATION_PROPERTIES.map((prop) => (
                   <label key={prop}>
                     <input type="checkbox" data-testid={`annotation-draft-pin-${prop}`} checked={pinnedProps.includes(prop)}
                       onChange={(e) => setPinnedProps((prev) => e.target.checked ? [...prev, prop] : prev.filter((p) => p !== prop))} />
@@ -1041,7 +1069,7 @@ export function CommentThreadPopover({ editor, review, view, viewport }: {
     <section
       className="comment-popover comment-thread-popover"
       data-testid="comment-thread-popover"
-      aria-label={tr('评论内容')}
+      aria-label={tr(review.kind === 'annotation' ? '标注内容' : '评论内容')}
       style={{ left: 0, top: 0, transform: `translate3d(${left}px, ${top}px, 0)` }}
       onPointerDownCapture={(event) => event.stopPropagation()}
       onWheel={(event) => event.stopPropagation()}
@@ -1066,7 +1094,7 @@ export function CommentThreadPopover({ editor, review, view, viewport }: {
     >
       <header className="comment-thread-header">
         <strong>{tr(review.kind === 'annotation' ? '标注' : '评论')}{review.resolved ? ` ${tr('· 已解决')}` : ''}</strong>
-        <button type="button" aria-label={tr('关闭评论')} onClick={close}>×</button>
+        <button type="button" aria-label={tr(review.kind === 'annotation' ? '关闭标注' : '关闭评论')} onClick={close}>×</button>
       </header>
       <div className="comment-thread-messages">
         {review.messages.map(m => (
@@ -1078,18 +1106,32 @@ export function CommentThreadPopover({ editor, review, view, viewport }: {
       </div>
       <div className="comment-actions">
         <button type="button" onClick={() => {
+          if (isProtectedPage(editor.state.doc, review.pageId)) return
           const nextResolved = !review.resolved
-          changeComment(editor, review.resolved ? '重新打开评论' : '解决评论', (d) => {
-            const target = d.reviews?.find(r => r.id === review.id)
-            if (target) target.resolved = nextResolved
-          })
+          const isAnn = review.kind === 'annotation'
+          ;(isAnn ? changeAnnotation : changeComment)(
+            editor,
+            isAnn
+              ? (review.resolved ? '重新打开标注' : '解决标注')
+              : (review.resolved ? '重新打开评论' : '解决评论'),
+            (d) => {
+              const target = d.reviews?.find(r => r.id === review.id)
+              if (target) target.resolved = nextResolved
+            },
+          )
         }}>{tr(review.resolved ? '重新打开' : '标为已解决')}</button>
         <button type="button" onClick={() => {
-          changeComment(editor, '删除本地评论', (d) => {
-            d.reviews = d.reviews?.filter(r => r.id !== review.id)
-          })
-          close()
-        }}>{tr('删除评论')}</button>
+          if (isProtectedPage(editor.state.doc, review.pageId)) return
+          const isAnn = review.kind === 'annotation'
+          const result = (isAnn ? changeAnnotation : changeComment)(
+            editor,
+            isAnn ? '删除标注' : '删除本地评论',
+            (d) => {
+              d.reviews = d.reviews?.filter(r => r.id !== review.id)
+            },
+          )
+          if (result.status !== 'rejected') close()
+        }}>{tr(review.kind === 'annotation' ? '删除标注' : '删除评论')}</button>
       </div>
       <form onSubmit={(event) => { event.preventDefault(); submit() }}>
         <textarea
