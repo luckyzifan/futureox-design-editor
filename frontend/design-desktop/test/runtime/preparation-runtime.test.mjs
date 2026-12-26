@@ -150,7 +150,10 @@ test('native host binary matches WASM packets, edits and pixels; queues and reti
   assert.equal((await call('serialize',[document])).value,JSON.stringify(document))
   reference.load_font(await readFile(fontPath));reference.load_document(JSON.stringify(document))
   await call('initialize',[false]);await call('initialize',[false],'interaction')
-  assert.equal((await call('load_document',[JSON.stringify(document)])).settings,'null')
+  // Force the large-string encoder through the real Windows child pipes.
+  // Leading whitespace is legal JSON and leaves the reference scene intact.
+  const wireDocument = (process.platform === 'win32' ? ' '.repeat(4 * 1024 * 1024) : '') + JSON.stringify(document)
+  assert.equal((await call('load_document',[wireDocument])).settings,'null')
   const [packet,pixels,linear]=await Promise.all([call('compile_gpu_packet',[options]),call('render_cpu_frame',[options]),call('render_linear',[options])])
   const baseline=comparableScene(packet.value,'canvas')
   assert.deepEqual(baseline,comparableScene(reference.compile_gpu_packet(options)))
@@ -160,7 +163,7 @@ test('native host binary matches WASM packets, edits and pixels; queues and reti
    assert.equal(value.byteOffset,0)
    assert.equal(value.buffer.byteLength,value.byteLength)
   }
-  assert.equal((await call('load_document',[JSON.stringify(document)],'interaction')).documentFork,true)
+  assert.equal((await call('load_document',[wireDocument],'interaction')).documentFork,true)
   const moved=JSON.stringify({r:[1,0,0,1,17.375,11]})
   assert.equal((await call('apply_interaction_transforms',[moved],'interaction')).value,true)
   reference.apply_interaction_transforms(moved)
@@ -174,7 +177,7 @@ test('native host binary matches WASM packets, edits and pixels; queues and reti
   assert.equal(retired.stateReceipt,null)
   assert.ok((await call('compile_gpu_packet',[options],'interaction')).error)
   assert.deepEqual((await call('render_cpu_frame',[options])).value,pixels.value)
-  assert.equal((await call('load_document',[JSON.stringify(document)],'interaction')).documentFork,true)
+  assert.equal((await call('load_document',[wireDocument],'interaction')).documentFork,true)
   assert.deepEqual(comparableScene((await call('compile_gpu_packet',[options],'interaction')).value,'interaction'),baseline)
   assert.match((await call('apply_interaction_transforms',[moved])).error,/Invalid interaction/)
   const invalid=await call('load_document',['{}']);assert.ok(invalid.error)

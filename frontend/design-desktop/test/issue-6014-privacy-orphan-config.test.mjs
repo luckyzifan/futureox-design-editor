@@ -82,7 +82,7 @@ test('issue #6014: design-agent-host appends allowlist entries without wiping ol
   }
 })
 
-test('issue #6014: design-agent-host reaps an auth-protected stale orphan recorded with its launch token', { skip: process.platform === 'win32' }, async () => {
+test('issue #6014: design-agent-host reaps an auth-protected stale orphan recorded with its launch token', async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'agent-orphan-auth-6014-'))
   const storePath = path.join(dir, 'providers.json')
   const pidPath = path.join(dir, 'design-agent-pid.json')

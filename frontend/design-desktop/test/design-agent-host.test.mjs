@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { createServer as createNetServer } from 'node:net'
-import { agentScript, builtAgent, spawnScript } from './fixtures/agent-process.mjs'
+import { builtAgent } from './agent-binary.mjs'
+import { agentScript, spawnScript } from './fixtures/agent-process.mjs'
 import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -118,12 +119,14 @@ test('a cancelled stream cannot deliver late text or release a replacement strea
 test('desktop host stores an API and a token plan, switches them, and reads CC Switch without echoing secrets', async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'design-agent-'))
   const db = path.join(dir, 'cc-switch.db')
-  const { spawnSync } = await import('node:child_process')
-  const created = spawnSync('sqlite3', [db, `CREATE TABLE providers (id TEXT NOT NULL, app_type TEXT NOT NULL, name TEXT NOT NULL, settings_config TEXT NOT NULL, is_current BOOLEAN NOT NULL DEFAULT 0, PRIMARY KEY (id, app_type));
+  const { DatabaseSync } = await import('node:sqlite')
+  const database = new DatabaseSync(db)
+  try {
+    database.exec(`CREATE TABLE providers (id TEXT NOT NULL, app_type TEXT NOT NULL, name TEXT NOT NULL, settings_config TEXT NOT NULL, is_current BOOLEAN NOT NULL DEFAULT 0, PRIMARY KEY (id, app_type));
 INSERT INTO providers VALUES ('codex-plan','codex','Codex plan','{"api_key":"do-not-leak"}',1);
 CREATE TABLE proxy_config (app_type TEXT PRIMARY KEY, listen_address TEXT, listen_port INTEGER, enabled INTEGER, proxy_enabled INTEGER);
-INSERT INTO proxy_config VALUES ('codex','127.0.0.1',15721,1,1);`])
-  assert.equal(created.status, 0, created.stderr?.toString())
+INSERT INTO proxy_config VALUES ('codex','127.0.0.1',15721,1,1);`)
+  } finally { database.close() }
   const host = createDesignAgentHost({
     bin, port: nextPort(), storePath: path.join(dir, 'providers.json'),
     env: { ...process.env, CCSWITCH_DB: db },

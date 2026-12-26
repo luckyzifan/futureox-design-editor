@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process'
+import { killProcessTree } from './process-tree.mjs'
 
 /** POSIX native plugins run as their own process group so timeout/cancel can
  * reap the whole child tree. Windows uses taskkill /T /F instead. */
@@ -16,19 +16,25 @@ function safeKill(child) {
 }
 
 /** Terminate one spawned native plugin and every descendant it created. */
-export function terminateNativeProcessTree(child, { platform = process.platform, spawnKill = spawn } = {}) {
+export async function terminateNativeProcessTree(child, { platform = process.platform, killTree = killProcessTree } = {}) {
   if (!child) return
   const pid = child.pid
   if (platform === 'win32') {
-    if (Number.isInteger(pid) && pid > 0 && typeof spawnKill === 'function') {
-      try {
-        const killer = spawnKill('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true })
-        killer?.on?.('error', () => safeKill(child))
-        killer?.unref?.()
-        return
-      } catch { /* fall through to direct kill */ }
-    }
-    safeKill(child)
+    if (child.exitCode != null || child.signalCode != null) return
+    if (!Number.isInteger(pid) || pid <= 0) { safeKill(child); return }
+    // Windows holds the staged executable and working directory open until
+    // the process exits. Subscribe before taskkill so a fast exit cannot race
+    // cleanup. The shared tree killer is bounded to three seconds.
+    await new Promise(resolve => {
+      const done = () => {
+        clearTimeout(deadline)
+        child.off('close', done)
+        resolve()
+      }
+      const deadline = setTimeout(() => { safeKill(child); done() }, 5000)
+      child.once('close', done)
+      void killTree(pid).then(ok => { if (!ok) safeKill(child) }, () => safeKill(child))
+    })
     return
   }
   if (Number.isInteger(pid) && pid > 0) {

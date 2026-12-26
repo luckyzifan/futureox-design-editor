@@ -1,3 +1,4 @@
+import { windowsPlugin } from './fixtures/windows-plugin.mjs'
 // Focused host contracts for #6100 (overwrite import, concurrency, multi-UI) and
 // #6101 (layout isolation, Linux local plugins, Sketch manifest menus/shortcuts).
 // Node mock IPC/templates only; no Electron GUI or real-GPU acceptance claim.
@@ -351,17 +352,17 @@ test('#6101 layout switch clears storage and cancels native sessions; Linux menu
   }
 })
 
-test('#6101 layout switch aborts a running native plugin session', { skip: process.platform === 'win32' || !nativePlatformKey() }, async () => {
+test('#6101 layout switch aborts a running native plugin session', { skip: !nativePlatformKey() }, async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'futureox-6101-native-'))
-  const binary = "#!/usr/bin/env node\nprocess.stdin.resume();process.stdin.on('end',()=>setTimeout(()=>process.stdout.write(JSON.stringify({protocol:1,ok:true})),5000));\n"
+  const binary = process.platform === 'win32' ? windowsPlugin() : "#!/usr/bin/env node\nprocess.stdin.resume();process.stdin.on('end',()=>setTimeout(()=>process.stdout.write(JSON.stringify({protocol:1,ok:true})),5000));\n"
   const manifest = {
     id: 'qa.6101.native', name: 'Native 6101', schema: NATIVE_PLUGIN_SCHEMA, version: '1.0.0',
-    executables: { [nativePlatformKey()]: 'bin/native' }, permissions: ['notify'],
+    executables: { [nativePlatformKey()]: process.platform === 'win32' ? 'bin/native.exe' : 'bin/native' }, permissions: ['notify'],
   }
   const folder = path.join(root, 'plugins', 'Native.nativeplugin')
   await mkdir(path.join(folder, 'bin'), { recursive: true })
   await writeFile(path.join(folder, 'manifest.json'), JSON.stringify(manifest))
-  const executable = path.join(folder, 'bin', 'native')
+  const executable = path.join(folder, manifest.executables[nativePlatformKey()])
   await writeFile(executable, binary)
   await chmod(executable, 0o755)
   await writeFile(path.join(root, 'native-plugin-policy.json'), JSON.stringify({
@@ -375,7 +376,7 @@ test('#6101 layout switch aborts a running native plugin session', { skip: proce
     const plugin = (await entry.call('plugins-list')).plugins.find(item => item.id === manifest.id)
     assert.ok(plugin)
     const start = Date.now()
-    const run = entry.call('plugins-native-run', { grant: plugin.grant, input: {} })
+    const run = entry.call('plugins-native-run', { grant: plugin.grant, input: { mode: 'slow' } })
     await new Promise(resolve => setTimeout(resolve, 150))
     entry.host.onInterfaceModeChanged()
     const result = await run
