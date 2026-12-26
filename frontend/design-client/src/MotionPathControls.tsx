@@ -1,3 +1,4 @@
+import { changeMotion, motionReadOnly } from './motion-editing'
 import { useEffect, useState } from 'react'
 import type { AnimationClip, Easing } from './animation'
 import type { Editor } from './engine'
@@ -22,10 +23,10 @@ export function MotionPathControls({ editor, clip, nodeId, time, easing }: {
   const node = editor.state.doc.nodes[nodeId]
   const keyTrack = clip.tracks.find(candidate => candidate.nodeId === nodeId)
   if (!supportsPathTrim(node, keyTrack)) return null
-  const locked = isEffectivelyLocked(editor.state.doc, nodeId, editor.parentMap(editor.state.doc))
+  const locked = motionReadOnly(editor, clip.pageId) || isEffectivelyLocked(editor.state.doc, nodeId, editor.parentMap(editor.state.doc))
   const changes = (kind: 'start' | 'end' | 'draw') => {
     if (locked) return
-    editor.change(en ? 'Edit path trim' : '编辑路径修剪', draft => {
+    changeMotion(editor, clip.pageId, en ? 'Edit path trim' : '编辑路径修剪', draft => {
       const target = draft.animations?.find(value => value.id === clip.id)
       if (!target || target.pageId !== editor.state.page || !draft.nodes[nodeId]) throw Error('Motion target changed')
       if (kind === 'draw') drawOnPath(draft, target, nodeId, easing)
@@ -43,7 +44,7 @@ export function MotionPathControls({ editor, clip, nodeId, time, easing }: {
     <button type="button" onClick={() => changes('end')}>{en ? 'Record end' : '记录终点'}</button>
     {track && <button type="button" onClick={() => {
       if (locked) return
-      editor.change(en ? 'Remove path trim' : '移除路径修剪', draft => {
+      changeMotion(editor, clip.pageId, en ? 'Remove path trim' : '移除路径修剪', draft => {
         if (isEffectivelyLocked(draft, nodeId)) throw Error('动画图层已锁定，请先解锁')
         const motion = draft.animations?.find(value => value.id === clip.id)?.motion
         if (motion) motion.pathTrims = motion.pathTrims?.filter(candidate => candidate.nodeId !== nodeId)

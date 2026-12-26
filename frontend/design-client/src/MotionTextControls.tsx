@@ -1,3 +1,4 @@
+import { changeMotion, motionReadOnly } from './motion-editing'
 import { useEffect, useRef, useState } from 'react'
 import { AppSelect } from './AppSelect'
 import { utf8ByteLength } from './shared/encoding'
@@ -99,7 +100,7 @@ export function MotionTextControls({ editor, clip, nodeId, easing }: {
     setEditIndex(undefined)
   }, [effects])
   if (doc.nodes[nodeId]?.kind !== 'text') return null
-  const locked = isEffectivelyLocked(doc, nodeId, editor.parentMap(doc))
+  const locked = motionReadOnly(editor, clip.pageId) || isEffectivelyLocked(doc, nodeId, editor.parentMap(doc))
   const editingIndex = editIndex !== undefined && editIndex >= 0 && editIndex < effects.length ? editIndex : undefined
   const styles = Object.entries(doc.designSystem?.motionTextStyles ?? {})
   const validName = !!name.trim() && utf8ByteLength(name.trim()) <= 200
@@ -107,7 +108,7 @@ export function MotionTextControls({ editor, clip, nodeId, easing }: {
   const units = { character: en ? 'Character' : '字符', word: en ? 'Word' : '词', line: en ? 'Line' : '行', paragraph: en ? 'Paragraph' : '段落' }
   const edit = (next: TextMotionEffect[]) => {
     if (locked) return
-    const result = editor.change(en ? 'Edit text animation' : '编辑文字动画', draft => {
+    const result = changeMotion(editor, clip.pageId, en ? 'Edit text animation' : '编辑文字动画', draft => {
       const active = draft.animations?.find(item => item.id === clip.id)
       if (!active || active.pageId !== editor.state.page) throw Error('Motion clip changed')
       setTextAnimation(draft, active, nodeId, next)
@@ -122,8 +123,8 @@ export function MotionTextControls({ editor, clip, nodeId, easing }: {
   }
   const save = () => {
     const styleName = name.trim()
-    if (!validName || !effects.length) return
-    editor.change(en ? 'Save text animation style' : '保存文字动画样式', draft => {
+    if (locked || !validName || !effects.length) return
+    changeMotion(editor, clip.pageId, en ? 'Save text animation style' : '保存文字动画样式', draft => {
       const system = draft.designSystem ??= emptySystem()
       const catalog = system.motionTextStyles ??= {}
       const id = Object.keys(catalog).find(id => catalog[id].name === styleName) ?? uid()
@@ -169,7 +170,7 @@ export function MotionTextControls({ editor, clip, nodeId, easing }: {
       const exit = event.target.checked
       setEffect(previous => ({ ...previous, exit }))
     }} />{en ? 'Exit' : '退场'}</label>
-    <button type="button" disabled={editingIndex === undefined && effects.length >= 8} data-testid="motion-text-add-effect"
+    <button type="button" disabled={locked || (editingIndex === undefined && effects.length >= 8)} data-testid="motion-text-add-effect"
       onClick={() => {
         const next = [...effects], value = { ...effect, easing: cloneValue(easing) }
         if (editingIndex === undefined) next.push(value)
@@ -198,7 +199,7 @@ export function MotionTextControls({ editor, clip, nodeId, easing }: {
     /></label>}
     <input type="text" aria-label={en ? 'Text animation style name' : '文字动画样式名称'} value={name}
       onChange={event => setName(event.target.value)} />
-    <button type="button" disabled={!validName || !effects.length} onClick={save}>{en ? 'Save style' : '保存样式'}</button>
+    <button type="button" disabled={locked || !validName || !effects.length} onClick={save}>{en ? 'Save style' : '保存样式'}</button>
     {error && <p role="alert">{error}</p>}
   </fieldset>
 }
