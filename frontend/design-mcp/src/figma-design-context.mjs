@@ -33,6 +33,7 @@ const record = value => isRecord(value) ? value : {}
 
 const WS_RE = /\s+/g
 const HEX_COLOR_RE = /^#([0-9a-f]{3,8})$/i
+const HEX6_COLOR_RE = /^#[0-9a-f]{6}$/i
 const FN_COLOR_RE = /^(rgba?|hsla?|color)\(([^()]*)\)$/i
 const FN_ARGS_SPLIT_RE = /[\s,/]+/
 const COLOR_SPACE_RE = /^[a-z0-9-]+$/i
@@ -41,6 +42,14 @@ const NAMED_COLOR_RE = /^[a-z]{3,24}$/i
 const FRAMEWORK_REACT_RE = /react|javascript|typescript|unknown/i
 const STANDARD_TYPES = new Set(['frame', 'group', 'section', 'rectangle', 'ellipse', 'text'])
 const RESPONSIVE_SIZING = new Set(['fill', 'hug', 'relative'])
+const SELF_ALIGN = new Map([
+  ['start', 'start'], ['center', 'center'], ['unsafe-center', 'center'],
+  ['end', 'end'], ['unsafe-end', 'end'], ['stretch', 'stretch'], ['baseline', 'baseline'],
+])
+const JUSTIFY_SELF_ALIGN = new Map([
+  ['start', 'start'], ['center', 'center'], ['unsafe-center', 'center'],
+  ['end', 'end'], ['unsafe-end', 'end'], ['stretch', 'stretch'],
+])
 const GRID_JUSTIFY_ITEMS = new Map([
   ['justify-start', 'justify-items-start'],
   ['justify-center', 'justify-items-center'],
@@ -194,16 +203,32 @@ function normalizeStrokeSideWeights(stroke, width, fallbackWeights) {
   return null
 }
 
+function normalizeStrokeDash(raw) {
+  if (Array.isArray(raw)) {
+    const nums = raw.slice(0, 64).filter(v => typeof v === 'number' && Number.isFinite(v) && v >= 0)
+    return nums.some(v => v > 0) ? nums : null
+  }
+  if (typeof raw === 'string') {
+    const parts = raw.trim().split(/[\s,]+/).filter(Boolean).slice(0, 64).map(Number)
+    if (parts.length && parts.every(v => Number.isFinite(v) && v >= 0) && parts.some(v => v > 0)) {
+      return parts
+    }
+  }
+  return null
+}
+
 function normalizeStroke(stroke, fallbackWeights) {
   if (!isRecord(stroke)) return null
   const width = finite(stroke.width)
   const sideWeights = normalizeStrokeSideWeights(stroke, width, fallbackWeights)
+  const dash = normalizeStrokeDash(stroke.dash)
   return {
     width,
     align: typeof stroke.align === 'string' ? stroke.align : 'center',
     visible: stroke.visible !== false,
     paint: normalizePaint(stroke.paint),
     ...(sideWeights ? { sideWeights } : {}),
+    ...(dash ? { dash } : {}),
   }
 }
 
@@ -247,6 +272,13 @@ function normalizeText(text) {
       weight: finite(style.weight), lineHeight: finite(style.lineHeight),
       lineHeightPixels: Number.isFinite(style.lineHeightPixels) ? style.lineHeightPixels : undefined,
       letterSpacing: finite(style.letterSpacing),
+      italic: style.italic === true ? true : undefined,
+      decoration: typeof style.decoration === 'string' ? style.decoration : undefined,
+      underline: style.underline === true ? true : undefined,
+      strikethrough: style.strikethrough === true ? true : undefined,
+      paragraphSpacing: typeof style.paragraphSpacing === 'number' && Number.isFinite(style.paragraphSpacing) && style.paragraphSpacing > 0
+        ? style.paragraphSpacing
+        : undefined,
       align: typeof style.align === 'string' ? style.align : undefined,
       textCase: typeof style.textCase === 'string' ? style.textCase : undefined,
       wrap: typeof style.wrap === 'boolean' ? style.wrap : undefined,
@@ -340,8 +372,22 @@ function paintClasses(kind, paint) {
   const color = paint.color
   if (paint.kind === 'solid' && color) {
     const alpha = clamp01(paint.opacity)
-    const opacity = alpha < 1 ? `/${Math.round(alpha * 100)}` : ''
-    return { classes: [`${kind}-[${color}]${opacity}`], unmappedOpacity: false }
+    if (alpha >= 1 - 1e-6) {
+      return { classes: [`${kind}-[${color}]`], unmappedOpacity: false }
+    }
+    // Tailwind v3 default opacity modifiers only accept 5% steps (0..95) on
+    // opaque 6-digit hex colors; non-5% steps must use arbitrary `/[alpha]`,
+    // while wide-gamut / already-alpha CSS colors compose alpha directly to
+    // avoid illegal double-alpha suffixes like `bg-[#ff000080]/50`.
+    if (HEX6_COLOR_RE.test(color)) {
+      const pct = round(alpha * 100)
+      if (Number.isInteger(pct) && pct >= 0 && pct <= 95 && pct % 5 === 0) {
+        return { classes: [`${kind}-[${color}]/${pct}`], unmappedOpacity: false }
+      }
+      return { classes: [`${kind}-[${color}]/[${round(alpha)}]`], unmappedOpacity: false }
+    }
+    const composed = applyAlphaToCssColor(color, alpha)
+    return { classes: [`${kind}-[${composed.color}]`], unmappedOpacity: composed.lossy }
   }
   if (kind === 'bg' && paint.kind === 'linear' && paint.stops.length >= 2) {
     // CSS gradient angles are measured clockwise from "to top"; authored angles
@@ -470,6 +516,7 @@ export function buildLocalDesignContext({ context, variables, styles, options = 
       const text = node.text
       if (text.fontSize > 0) node.classes.push(`text-[${unit(text.fontSize)}]`)
       if (text.style.weight > 0) node.classes.push(`font-[${Math.round(text.style.weight)}]`)
+      if (text.style.italic) node.classes.push('italic')
       if (text.style.lineHeightPixels !== undefined) node.classes.push(`leading-[${unit(text.style.lineHeightPixels)}]`)
       else if (text.style.lineHeight > 0) node.classes.push(`leading-[${round(text.style.lineHeight)}]`)
       if (text.style.letterSpacing) node.classes.push(`tracking-[${unit(text.style.letterSpacing)}]`)
@@ -480,6 +527,19 @@ export function buildLocalDesignContext({ context, variables, styles, options = 
         smallCaps: '[font-variant-caps:small-caps]', smallCapsForced: '[font-variant-caps:all-small-caps]',
       }[text.style.textCase]
       if (textCase) node.classes.push(textCase)
+      const rawDecoration = text.style.decoration?.trim().toLowerCase()
+      const decorationTokens = rawDecoration ? rawDecoration.split(/\s+/).filter(Boolean) : []
+      const hasUnderline = text.style.underline === true || decorationTokens.includes('underline')
+      const hasLineThrough = text.style.strikethrough === true || decorationTokens.includes('line-through') || decorationTokens.includes('strikethrough')
+      if (hasUnderline && hasLineThrough) node.classes.push('[text-decoration-line:underline_line-through]')
+      else if (hasUnderline) node.classes.push('underline')
+      else if (hasLineThrough) node.classes.push('line-through')
+      else if (rawDecoration && rawDecoration !== 'none') {
+        mark(nodeId, 'text.style.decoration', 'text decoration has no Tailwind utility', text.style.decoration)
+      }
+      if (text.style.paragraphSpacing !== undefined) {
+        mark(nodeId, 'text.style.paragraphSpacing', 'paragraph spacing has no single Tailwind text utility', text.style.paragraphSpacing)
+      }
       if (text.style.wrap === false) node.classes.push('whitespace-nowrap')
       if (text.truncated) mark(nodeId, 'text.content', 'context truncated the text content; the JSX contains only the returned prefix', text.characters)
       if (text.runs > 1) mark(nodeId, 'text.runs', 'per-run rich text is not represented in plain JSX text', text.runs)
@@ -491,7 +551,11 @@ export function buildLocalDesignContext({ context, variables, styles, options = 
 
     const textPaint = node.text ? [...node.fills].reverse().find(fill => fill.visible && fill.kind === 'solid') : undefined
     if (node.text) {
-      if (textPaint) node.classes.push(...paintClasses('text', textPaint).classes)
+      if (textPaint) {
+        const painted = paintClasses('text', textPaint)
+        node.classes.push(...painted.classes)
+        if (painted.unmappedOpacity) mark(nodeId, 'fills[0].opacity', 'opacity on named CSS color is not losslessly represented', { color: textPaint.color, opacity: textPaint.opacity })
+      }
       else if (node.fills.some(fill => fill.visible)) mark(nodeId, 'fills', 'text paint is not a solid color; no text color class was generated', node.fills)
     } else {
       const visible = node.fills.filter(fill => fill.visible)
@@ -510,7 +574,7 @@ export function buildLocalDesignContext({ context, variables, styles, options = 
         const painted = paintClasses('bg', first)
         node.classes.push(...painted.classes)
         if (!painted.classes.length) mark(nodeId, 'fills[0]', 'paint kind has no Tailwind background equivalent', first)
-        else if (painted.unmappedOpacity) mark(nodeId, 'fills[0].opacity', 'linear gradient opacity on named CSS stop colors is not losslessly represented', { opacity: first.opacity, stops: first.stops })
+        else if (painted.unmappedOpacity) mark(nodeId, 'fills[0].opacity', first.kind === 'linear' ? 'linear gradient opacity on named CSS stop colors is not losslessly represented' : 'opacity on named CSS color is not losslessly represented', first.kind === 'linear' ? { opacity: first.opacity, stops: first.stops } : { color: first.color, opacity: first.opacity })
       }
       if (visible.length > 1) mark(nodeId, 'fills', 'only the top paint layer maps to a background; stacked paints are not represented', visible.length)
     }
@@ -530,6 +594,11 @@ export function buildLocalDesignContext({ context, variables, styles, options = 
       const widthClasses = strokeWidthClasses(stroke)
       if (painted.classes.length && widthClasses.length) {
         node.classes.push(...widthClasses, ...painted.classes)
+        if (painted.unmappedOpacity) mark(nodeId, 'strokes[0].paint.opacity', 'stroke opacity on named CSS color is not losslessly represented', { color: stroke.paint.color, opacity: stroke.paint.opacity })
+        if (stroke.dash?.length) {
+          node.classes.push('border-dashed')
+          mark(nodeId, 'strokes[0].dash', 'CSS border-dashed approximates custom dash lengths without preserving exact dash segments', stroke.dash)
+        }
         if (stroke.align !== 'center') mark(nodeId, 'strokes[0].align', 'CSS borders do not reproduce inside/outside stroke alignment', stroke.align)
       } else mark(nodeId, 'strokes[0]', 'stroke paint has no Tailwind border equivalent', stroke.paint)
       if (visibleStrokeCount > 1) mark(nodeId, 'strokes', 'only the top visible stroke maps to a border', node.strokes.length)
@@ -559,6 +628,41 @@ export function buildLocalDesignContext({ context, variables, styles, options = 
     if (!STANDARD_TYPES.has(node.type)) mark(nodeId, 'type', 'vector/shape geometry is not reproduced by the JSX approximation', node.type)
     if (Object.keys(node.components).length) mark(nodeId, 'components', 'component/instance semantics and Code Connect are unavailable', node.components)
     const sizing = node.sizing
+    if (typeof sizing.minWidth === 'number' && Number.isFinite(sizing.minWidth) && sizing.minWidth > 0)
+      node.classes.push(`min-w-[${unit(sizing.minWidth)}]`)
+    if (typeof sizing.maxWidth === 'number' && Number.isFinite(sizing.maxWidth) && sizing.maxWidth > 0 && sizing.maxWidth < 1e6)
+      node.classes.push(`max-w-[${unit(sizing.maxWidth)}]`)
+    if (typeof sizing.minHeight === 'number' && Number.isFinite(sizing.minHeight) && sizing.minHeight > 0)
+      node.classes.push(`min-h-[${unit(sizing.minHeight)}]`)
+    if (typeof sizing.maxHeight === 'number' && Number.isFinite(sizing.maxHeight) && sizing.maxHeight > 0 && sizing.maxHeight < 1e6)
+      node.classes.push(`max-h-[${unit(sizing.maxHeight)}]`)
+    if (typeof sizing.alignSelf === 'string' && sizing.alignSelf) {
+      const mapped = SELF_ALIGN.get(sizing.alignSelf)
+      if (mapped) node.classes.push(`self-${mapped}`)
+      else mark(nodeId, 'sizing.alignSelf', 'alignSelf value has no Tailwind utility', sizing.alignSelf)
+    }
+    if (typeof sizing.justifySelf === 'string' && sizing.justifySelf) {
+      const mapped = JUSTIFY_SELF_ALIGN.get(sizing.justifySelf)
+      if (mapped) node.classes.push(`justify-self-${mapped}`)
+      else mark(nodeId, 'sizing.justifySelf', 'justifySelf value has no Tailwind utility', sizing.justifySelf)
+    }
+    const colSpan = typeof sizing.columnSpan === 'number' && Number.isFinite(sizing.columnSpan) ? Math.round(sizing.columnSpan) : 0
+    const rowSpan = typeof sizing.rowSpan === 'number' && Number.isFinite(sizing.rowSpan) ? Math.round(sizing.rowSpan) : 0
+    const colStart = typeof sizing.columnStart === 'number' && Number.isFinite(sizing.columnStart) ? Math.round(sizing.columnStart) : 0
+    const rowStart = typeof sizing.rowStart === 'number' && Number.isFinite(sizing.rowStart) ? Math.round(sizing.rowStart) : 0
+    if (parentLayout.mode === 'grid') {
+      if (colSpan > 1) node.classes.push(colSpan <= 12 ? `col-span-${colSpan}` : `col-[span_${colSpan}_/_span_${colSpan}]`)
+      if (rowSpan > 1) node.classes.push(rowSpan <= 6 ? `row-span-${rowSpan}` : `row-[span_${rowSpan}_/_span_${rowSpan}]`)
+      if (colStart > 0) node.classes.push(colStart <= 13 ? `col-start-${colStart}` : `col-start-[${colStart}]`)
+      if (rowStart > 0) node.classes.push(rowStart <= 7 ? `row-start-${rowStart}` : `row-start-[${rowStart}]`)
+    } else if (colSpan > 1 || rowSpan > 1 || colStart > 0 || rowStart > 0) {
+      mark(nodeId, 'sizing.grid', 'grid placement requires a grid parent container', {
+        ...(colSpan > 1 ? { columnSpan: colSpan } : {}),
+        ...(rowSpan > 1 ? { rowSpan } : {}),
+        ...(colStart > 0 ? { columnStart: colStart } : {}),
+        ...(rowStart > 0 ? { rowStart } : {}),
+      })
+    }
     if (RESPONSIVE_SIZING.has(sizing.width) || RESPONSIVE_SIZING.has(sizing.height))
       mark(nodeId, 'sizing', 'responsive sizing is not inferred; the JSX uses the current computed bounds', { width: sizing.width, height: sizing.height })
     if (Object.keys(node.constraints).length) mark(nodeId, 'constraints', 'responsive constraints are not represented in the JSX approximation', node.constraints)

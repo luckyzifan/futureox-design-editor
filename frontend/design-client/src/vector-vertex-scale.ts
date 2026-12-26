@@ -1,9 +1,11 @@
 import { editablePointNetwork } from './editable-network'
 import type { Editor } from './engine'
-import { allParents, apply, worldMatrix, type ParentMap } from './geometry'
+import { allParents, apply, bounds, multiply, translate, worldMatrix, type ParentMap } from './geometry'
+import { unionBounds } from './commands/affine'
 import { interfacePreference } from './interface-preference'
+import { kernelBounds } from './kernel/picking'
 import { isEffectivelyLocked } from './layer-lock'
-import type { Bounds, DesignDocument, DesignNode, Matrix, Network, Point } from './model'
+import { node as createNode, type Bounds, type DesignDocument, type DesignNode, type Matrix, type Network, type Point } from './model'
 import { clamp } from './shared/format-helpers'
 import { safeInverseMatrix } from './canvas-sketch-pen-resume'
 import { isVectorEditableNode } from './vector-editing-depth'
@@ -66,6 +68,9 @@ export function selectedVectorScaleFrame(
   const entries = selectedVectorVertexEntries(editingVertices, editingVertex)
   if (!entries.length || !selection.length) return null
   const parentMap = parents ?? allParents(doc)
+  // Atomic lock rejection: never silently skip locked layers and partially scale
+  // unlocked siblings in a mixed selection (#7393).
+  if (selection.some(id => doc.nodes[id] && isEffectivelyLocked(doc, id, parentMap))) return null
   let minX = Infinity
   let minY = Infinity
   let maxX = -Infinity
@@ -76,8 +81,7 @@ export function selectedVectorScaleFrame(
 
   for (const id of selection) {
     const node = doc.nodes[id]
-    if (!node || node.children.length || !isVectorEditableNode(node)) continue
-    if (isEffectivelyLocked(doc, id, parentMap)) continue
+    if (!node || node.children.length || node.instanceOrigin || !isVectorEditableNode(node)) continue
     const targetIds = vertexIdsForNode(entries, id)
     if (!targetIds.length) continue
     let network: Network
@@ -178,6 +182,77 @@ export function scaleNetworkVertices(
   }
 }
 
+function shiftNetworkToOrigin(network: Network, offsetX: number, offsetY: number): Network {
+  if (offsetX === 0 && offsetY === 0) return network
+  const shift = (point: Point): Point => ({
+    x: clamp(point.x - offsetX, -1e7, 1e7),
+    y: clamp(point.y - offsetY, -1e7, 1e7),
+  })
+  return {
+    ...network,
+    vertices: network.vertices.map(vertex => ({ ...vertex, ...shift(vertex) })),
+    edges: network.edges.map(edge => ({
+      ...edge,
+      ...(edge.c1 ? { c1: shift(edge.c1) } : {}),
+      ...(edge.c2 ? { c2: shift(edge.c2) } : {}),
+    })),
+  }
+}
+
+function normalizeScaledNetwork(
+  target: DesignNode,
+  scaled: Network,
+): { network: Network; transform: Matrix; width: number; height: number } | null {
+  if (!scaled.vertices.length) return null
+  let box = bounds(scaled.vertices)
+  if (scaled.edges.some(edge => edge.c1 || edge.c2)) {
+    const probe = createNode('vector')
+    probe.network = scaled
+    const curves = kernelBounds(probe)
+    if (curves) box = unionBounds([box, curves])
+  }
+  if (!Number.isFinite(box.x) || !Number.isFinite(box.y) || !Number.isFinite(box.width) || !Number.isFinite(box.height)) {
+    return null
+  }
+  if (box.width > 1e7 || box.height > 1e7) {
+    throw new Error('缩放后矢量尺寸超出文档允许范围')
+  }
+  const normalized = shiftNetworkToOrigin(scaled, box.x, box.y)
+  const nextTransform = multiply(target.transform, translate(box.x, box.y))
+  if (!nextTransform.every(Number.isFinite)) return null
+  return {
+    network: normalized,
+    transform: nextTransform,
+    width: box.width > 1e-9 ? box.width : 1,
+    height: box.height > 1e-9 ? box.height : 1,
+  }
+}
+
+function withScaledCornerRadii(
+  target: DesignNode,
+  vertexSet: ReadonlySet<string>,
+  factor: number,
+): DesignNode {
+  const cornerSource = target.vectorGeometry?.cornerSource
+  if (!cornerSource || !target.vectorGeometry) return target
+  const radii = cornerSource.radii.map((radius, index) => {
+    const vid = cornerSource.network.vertices[index]?.id
+    if (!vid || !vertexSet.has(vid) || !(radius > 0)) return radius
+    if (radius >= 1e7) return radius
+    return clamp(radius * factor, 0, 1e7)
+  })
+  return {
+    ...target,
+    vectorGeometry: {
+      ...target.vectorGeometry,
+      cornerSource: {
+        ...cornerSource,
+        radii,
+      },
+    },
+  }
+}
+
 /** Build node patches that proportionally scale only the selected vertices/subpaths. */
 export function scaleSelectedVectorVerticesPatches(
   doc: DesignDocument,
@@ -213,7 +288,17 @@ export function scaleSelectedVectorVerticesPatches(
       continue
     }
     const scaled = scaleNetworkVertices(sourceNetwork, vertexSet, factor, localPivot)
-    patches[nodeId] = node.network ? { network: scaled } : pointNetworkPatch(node, scaled)
+    const normalized = normalizeScaledNetwork(node, scaled)
+    if (!normalized) continue
+    const geometryPatch = node.network
+      ? { network: normalized.network }
+      : pointNetworkPatch(withScaledCornerRadii(node, vertexSet, factor), normalized.network)
+    patches[nodeId] = {
+      ...geometryPatch,
+      transform: normalized.transform,
+      width: normalized.width,
+      height: normalized.height,
+    }
   }
   return patches
 }
@@ -226,8 +311,10 @@ export function scaleSelectedVectorVertices(
   sketch = interfacePreference.getSnapshot().uiMode === 'sketch',
 ): boolean {
   if (editor.state.busy || editor.interactionActive) return false
+  if (editor.selectionSplitsLocked()) return false
   const { doc, selection, editingVertices, editingVertex } = editor.state
   const parents = editor.parentMap(doc)
+  if (selection.some(id => doc.nodes[id] && isEffectivelyLocked(doc, id, parents))) return false
   const frame = selectedVectorScaleFrame(doc, selection, editingVertices, editingVertex, sketch, parents)
   if (!frame) return false
   const pivot = typeof anchorOrPivot === 'number' ? vectorScaleAnchorPoint(frame, anchorOrPivot) : anchorOrPivot

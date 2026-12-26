@@ -1519,3 +1519,110 @@ test('get_design_context fixes grid justify-items distribution, linear gradient 
   assert.ok(byName.SingleSideKey.classes.includes('border-l-[3px]'))
   assert.ok(byName.SingleSideKey.classes.includes('border-[#333333]'))
 })
+
+test('get_design_context emits valid Tailwind v3 opacity classes, avoids double-alpha, and maps/reports grid placement, dashed strokes, and text decorations (#7388)', () => {
+  const solid = (color, opacity = 1, visible = true) => ({ kind: 'solid', color, opacity, visible, angle: 0, stops: [] })
+  const base = (id, name, kind, extra = {}) => ({
+    id, name, kind, parentId: null, opacity: 1, blend: 'normal', visible: true,
+    geometry: { transform: [1, 0, 0, 1, 0, 0], width: 200, height: 80 },
+    fills: [], strokes: [], effects: [], shape: {}, sizing: { width: 'fixed', height: 'fixed' }, constraints: {}, tokens: {}, ...extra,
+  })
+  const context = {
+    page: { id: 'page-1', name: 'R18C', background: '#ffffff' },
+    rootIds: ['grid-root', 'named-alpha', 'stray-grid-child'],
+    nodes: [
+      base('grid-root', 'GridRoot', 'frame', {
+        geometry: { transform: [1, 0, 0, 1, 200, 120], width: 400, height: 300 },
+        layout: { mode: 'grid', columns: 2, gap: 16, lineGap: 24, padding: [12, 12, 12, 12] },
+        fills: [solid('#2563eb', 0.33)],
+        strokes: [{ width: 2, align: 'center', visible: true, dash: [6, 4], paint: solid('#111827', 1) }],
+        shape: { radii: [8, 8, 8, 8] },
+      }),
+      base('span-cell', 'SpanCell', 'rectangle', {
+        parentId: 'grid-root',
+        sizing: {
+          width: 'fixed', height: 'fixed',
+          columnSpan: 2, rowSpan: 2, columnStart: 1, rowStart: 1,
+          justifySelf: 'center', alignSelf: 'end',
+          minWidth: 120, maxWidth: 360, minHeight: 40, maxHeight: 200,
+        },
+        fills: [solid('color(display-p3 1 0 0 / 0.5)', 0.5)],
+      }),
+      base('hex8-cell', 'Hex8Cell', 'rectangle', {
+        parentId: 'grid-root',
+        geometry: { transform: [1, 0, 0, 1, 0, 0], width: 100, height: 50 },
+        sizing: { width: 'fixed', height: 'fixed', columnSpan: 14, rowSpan: 8, columnStart: 15, rowStart: 9 },
+        fills: [solid('#ff000080', 0.5)],
+        strokes: [{ width: 1, align: 'center', visible: true, dash: '4, 2', paint: solid('color(display-p3 0 1 0)', 0.25) }],
+      }),
+      base('styled-text', 'StyledText', 'text', {
+        parentId: 'grid-root',
+        geometry: { transform: [1, 0, 0, 1, 0, 0], width: 180, height: 24 },
+        fills: [solid('#111827', 0.67)],
+        text: {
+          content: 'Styled', characters: 6, fontSize: 16,
+          style: { weight: 600, lineHeight: 1.5, align: 'start', italic: true, decoration: 'underline', paragraphSpacing: 12 },
+        },
+      }),
+      base('both-dec-text', 'BothDecText', 'text', {
+        parentId: 'grid-root',
+        fills: [solid('#2563eb', 0.5)],
+        text: {
+          content: 'Both', characters: 4, fontSize: 14,
+          style: { weight: 400, decoration: 'underline line-through' },
+        },
+      }),
+      base('named-alpha', 'NamedAlpha', 'rectangle', {
+        fills: [solid('red', 0.4)],
+        strokes: [{ width: 2, align: 'center', visible: true, paint: solid('blue', 0.3) }],
+      }),
+      base('stray-grid-child', 'StrayGridChild', 'rectangle', {
+        sizing: { width: 'fixed', height: 'fixed', columnSpan: 2 },
+      }),
+    ],
+  }
+  const result = buildLocalDesignContext({ context, variables: [], styles: [] })
+  const root = result.tree.roots.find(node => node.name === 'GridRoot')
+  const byChild = Object.fromEntries(root.children.map(node => [node.name, node]))
+  const namedAlpha = result.tree.roots.find(node => node.name === 'NamedAlpha')
+
+  // 1. Non-5% opacity emits valid Tailwind v3 arbitrary modifier; 5% step retains /50.
+  assert.ok(root.classes.includes('bg-[#2563eb]/[0.33]'))
+  assert.equal(root.classes.includes('bg-[#2563eb]/33'), false)
+  assert.ok(byChild.StyledText.classes.includes('text-[#111827]/[0.67]'))
+  assert.equal(byChild.StyledText.classes.includes('text-[#111827]/67'), false)
+  assert.ok(byChild.BothDecText.classes.includes('text-[#2563eb]/50'))
+
+  // 2. Display-P3 and 8-digit hex compose alpha via applyAlphaToCssColor with zero double-alpha suffix.
+  assert.ok(byChild.SpanCell.classes.includes('bg-[color(display-p3_1_0_0_/_0.25)]'))
+  assert.equal(byChild.SpanCell.classes.some(cls => cls.includes(']/50')), false)
+  assert.ok(byChild.Hex8Cell.classes.includes('bg-[rgba(255,0,0,0.251)]'))
+  assert.equal(byChild.Hex8Cell.classes.some(cls => cls.includes('#ff000080')), false)
+  assert.ok(byChild.Hex8Cell.classes.includes('border-[color(display-p3_0_1_0_/_0.25)]'))
+  assert.ok(namedAlpha.classes.includes('bg-[red]'))
+  assert.ok(result.unmapped.some(u => u.nodeId === 'named-alpha' && u.field === 'fills[0].opacity'))
+  assert.ok(result.unmapped.some(u => u.nodeId === 'named-alpha' && u.field === 'strokes[0].paint.opacity'))
+
+  // 3. CSS Grid placement, self-alignment, and min/max bounds map to Tailwind v3 utilities; out-of-grid reports unmapped.
+  for (const expected of [
+    'col-span-2', 'row-span-2', 'col-start-1', 'row-start-1',
+    'justify-self-center', 'self-end',
+    'min-w-[120px]', 'max-w-[360px]', 'min-h-[40px]', 'max-h-[200px]',
+  ]) {
+    assert.ok(byChild.SpanCell.classes.includes(expected), `SpanCell missing ${expected}`)
+  }
+  for (const expected of ['col-[span_14_/_span_14]', 'row-[span_8_/_span_8]', 'col-start-[15]', 'row-start-[9]']) {
+    assert.ok(byChild.Hex8Cell.classes.includes(expected), `Hex8Cell missing ${expected}`)
+  }
+  assert.ok(result.unmapped.some(u => u.nodeId === 'stray-grid-child' && u.field === 'sizing.grid'))
+
+  // 4. Dashed strokes (array & string) emit border-dashed + unmapped pattern notice; italic/decoration/paragraphSpacing handled.
+  assert.ok(root.classes.includes('border-dashed'))
+  assert.ok(result.unmapped.some(u => u.nodeId === 'grid-root' && u.field === 'strokes[0].dash'))
+  assert.ok(byChild.Hex8Cell.classes.includes('border-dashed'))
+  assert.ok(result.unmapped.some(u => u.nodeId === 'hex8-cell' && u.field === 'strokes[0].dash'))
+  assert.ok(byChild.StyledText.classes.includes('italic'))
+  assert.ok(byChild.StyledText.classes.includes('underline'))
+  assert.ok(result.unmapped.some(u => u.nodeId === 'styled-text' && u.field === 'text.style.paragraphSpacing'))
+  assert.ok(byChild.BothDecText.classes.includes('[text-decoration-line:underline_line-through]'))
+})

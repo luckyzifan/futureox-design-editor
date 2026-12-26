@@ -12,6 +12,7 @@ import type { SurfaceProps } from './Surface'
 import { ResidentPresentation, type ResidentAcknowledgement } from './resident-presentation'
 import { subscribeMemoryReclaim } from './memory-reclaim-bus'
 import { registerContentPlane } from './content-plane'
+import { displaySurfaceSpaceCode } from './display-presentation-plan'
 import { rasterCanvasCssSize } from './presentation'
 import type { CanvasCamera } from '../canvas-camera'
 import type { Bounds, DesignDocument } from '../model'
@@ -704,7 +705,9 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
       })
     }
     if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibilityChange)
+    let presentedColorSpace: 'srgb' | 'display-p3' = 'srgb'
     const unregisterContent=registerContentPlane(el,{
+      get colorSpace() { return presentedColorSpace },
       pixel:(u,v)=>actualPresentation.current?p.client.readContentPixel(u,v,actualPresentation.current):Promise.reject(Error('当前画面尚未同步')),
       capture:async()=>{const resolveSnapshot=presentation.current.snapshotResolver()
         const result=await p.client.captureContentBitmap(),frame=resolveSnapshot(result.frame)
@@ -752,6 +755,14 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
         for (const [key, value] of Object.entries(stats))
           if (key !== 'bitmap' && key !== 'presented' && key !== 'input' && key !== 'residentSample' && key !== 'missingGpuTiles')
             writeFrameAttribute(el, key, String(value))
+        if (stats.displaySurfaceSpace !== undefined) {
+          presentedColorSpace =
+            Number(stats.displaySurfaceSpace) === displaySurfaceSpaceCode['display-p3'] &&
+            Number(stats.displaySurfaceFallback) !== 1
+              ? 'display-p3'
+              : 'srgb'
+          writeFrameAttribute(el, 'colorSpace', presentedColorSpace)
+        }
         // A coverage rejection carries pose identity only for recovery. It
         // has not displayed that input and must not advance feedback or ACKs.
         const input = stats.coverageDeferred ? undefined : stats.input as { sequence: number; at: number;owner?:string } | undefined
