@@ -353,3 +353,36 @@ test('#7662 reject invalid envelope keys and malformed short UTF-8 without poiso
     assert.deepEqual(response,{result:'层'})
   } finally { await codec.close() }
 })
+
+test('SQLite encoding preserves compressed request bytes across retries including a failed encode', async t => {
+  const { deflateSync } = await import('node:zlib')
+  const codec = createWorkspaceSqliteCodec()
+  t.after(() => codec.close())
+  const source = document(2)
+  const bytes = new Uint8Array(deflateSync(JSON.stringify(source))), original = bytes.slice()
+  for (const id of ['first', 'second']) {
+    const encoded = await codec.encodeRequest(id, 'workspace.commit', { documentDeflate: bytes })
+    assert.deepEqual(JSON.parse(encoded.frame.toString()).params.document, source)
+    assert.deepEqual(bytes, original)
+  }
+  const invalid = Uint8Array.of(1, 2, 3)
+  await assert.rejects(codec.encodeRequest('bad', 'workspace.commit', { documentDeflate: invalid }))
+  assert.deepEqual([...invalid], [1, 2, 3])
+})
+
+test('oversize SQLite timeout does not wrap to 1ms and a real timeout reports once per worker', async t => {
+  const codec = createWorkspaceSqliteCodec({ timeoutMs: 3_000_000_000 })
+  t.after(() => codec.close())
+  const result = await codec.encodeRequest('ok', 'workspace.commit', { documentJson: '{}' })
+  assert.equal(JSON.parse(result.frame.toString()).id, 'ok')
+  const failures = []
+  const stalled = createWorkspaceSqliteCodec({
+    timeoutMs: 80, workerUrl: new URL('data:text/javascript,setInterval(()=>{},10000)'),
+    onWorkerFailure: event => failures.push(event),
+  })
+  t.after(() => stalled.close())
+  await Promise.all(['a','b'].map(id => assert.rejects(
+    stalled.encodeRequest(id, 'workspace.commit', { documentJson: '{}' }), { code: 'BACKEND_TIMEOUT' },
+  )))
+  assert.deepEqual(failures, [{ reason: 'timeout', code: 'BACKEND_TIMEOUT' }])
+})

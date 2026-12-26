@@ -17,7 +17,23 @@ fn fxc_area_keeps_exact_operations_and_other_backends_keep_their_source() {
     let (_, vk, _) = sources(false, None, false).unwrap();
     assert_eq!(dxc, crate::dx12_shader::sources().unwrap().area);
     assert_eq!(vk, futureox_design_kernel::gpu::area_shader());
-    assert_eq!(area.matches("min(u32(params.values[63].z),").count(), 3);
+    assert_eq!(area.matches("min(u32(params.values[63].z),").count(), 4);
+    let (_, planes) = area.split_once("fn areaPlanesFragment(").unwrap();
+    assert!(!planes.contains("sampleCoverage4WithHeader("));
+    assert_eq!(
+        planes
+            .matches("sampleCoverageWithHeader(pixel,plane,header)")
+            .count(),
+        1
+    );
+    assert!(planes.contains("else{c=vec4<f32>(areaCoverage(pixel));}"));
+    assert!(
+        compact_area(&mut dxc.replace(
+            "c=sampleCoverage4WithHeader(pixel,header);",
+            "c=vec4<f32>(1.);"
+        ))
+        .is_err()
+    );
     for operation in [
         "sampleCoverageWithHeader(pixel,index,header)",
         "return sum*0.25;",
@@ -320,6 +336,46 @@ fn device_resolve_keeps_the_four_original_device_samples() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn fxc_device_resolve_uses_one_export_step_and_preserves_the_software_path() {
+    for (dx12, compiler) in [
+        (true, Some("fxc")),
+        (true, Some("dynamic-dxc")),
+        (false, None),
+    ] {
+        let (programs, _, _) = sources(dx12, compiler, false).unwrap();
+        let code = specialize(&programs.byte, 24, DEVICE_RESOLVE).unwrap();
+        let compact = reachable::paint_source(&code).unwrap();
+        let fxc = compiler == Some("fxc");
+        assert_eq!(compact.matches("figmaDevicePair(source").count(), 4);
+        assert_eq!(compact.contains("fn fxcDeviceFourPass("), fxc);
+        assert_eq!(
+            compact.matches("=figmaExportStep(").count(),
+            if fxc { 1 } else { 4 }
+        );
+        assert!(!programs.float.contains("fxcDeviceFourPass"));
+        if fxc {
+            for step in [
+                "var color=d;",
+                "color=a;weight=0.5;",
+                "color=c;weight=bitcast<f32>(0x3eaaaaabu);",
+                "color=b;weight=0.25;",
+            ] {
+                assert!(compact.contains(step));
+            }
+            assert!(
+                programs
+                    .byte
+                    .contains("return figmaFourPass(softwareSpatialSample(")
+            );
+        }
+        validate(&compact);
+    }
+    let mut changed = futureox_design_kernel::gpu::BYTE_VECTOR_SHADER
+        .replace("result,b,0.25,software", "result,a,0.25,software");
+    assert!(fxc_byte::prepare(&mut changed).is_err());
 }
 
 #[test]

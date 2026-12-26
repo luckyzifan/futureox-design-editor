@@ -21,7 +21,7 @@ test('renderer budget derives from the trusted document allowance', () => {
   assert.equal(small.signalCooldownMs, DEFAULT_MEMORY_SIGNAL_COOLDOWN_MS)
   assert.equal(Object.isFrozen(small), true)
 
-  const large = selectMemoryGovernorPolicy({ documentMemoryBytes: 4 * GiB })
+  const large = selectMemoryGovernorPolicy({ documentMemoryBytes: 4 * GiB, total: 32 * GiB })
   assert.equal(large.rendererBudgetBytes, MAX_DESKTOP_MEMORY_BUDGET_MIB * MiB)
 
   const narrowed = selectMemoryGovernorPolicy({ documentMemoryBytes: 512 * MiB, configured: '512' })

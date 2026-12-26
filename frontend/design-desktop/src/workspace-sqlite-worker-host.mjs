@@ -7,7 +7,8 @@ export const SQLITE_OFFTHREAD_BYTES = 32 * 1024
 
 class WorkspaceSqliteWorker {
   constructor({ timeoutMs = 60_000, workerUrl = new URL('./workspace-sqlite-worker.mjs', import.meta.url), onWorkerFailure } = {}) {
-    this.timeoutMs = timeoutMs
+    if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1) throw new TypeError('Invalid SQLite worker timeout')
+    this.timeoutMs = Math.min(timeoutMs, 2_147_483_647)
     this.onWorkerFailure = typeof onWorkerFailure === 'function' ? onWorkerFailure : undefined
     this.worker = new Worker(workerUrl, { env: documentChildEnvironment(process.env) })
     this.pending = new Map()
@@ -66,6 +67,8 @@ class WorkspaceSqliteWorker {
         // Terminate a wedged worker so the host spawns a fresh thread on the next request.
         this.fail(error)
         void this.worker.terminate().catch(() => {})
+        try { this.onWorkerFailure?.({ reason: 'timeout', code: error.code }) }
+        catch { /* a diagnostic sink must not turn a timeout into a host crash */ }
       }, this.timeoutMs)
       this.pending.set(id, { resolve, reject, timer, op })
       try { this.worker.postMessage({ id, op, ...fields }, transfer) }
@@ -80,10 +83,9 @@ class WorkspaceSqliteWorker {
   encodeRequest(requestId, method, params) {
     const bytes = params && !Object.hasOwn(params, 'documentJson') ? params.documentDeflate : undefined
     if (bytes instanceof Uint8Array && bytes.byteLength > 0 && bytes.buffer instanceof ArrayBuffer) {
-      if (bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength) {
-        return this.call('encode-request', { requestId, method, params }, [bytes.buffer])
-      }
-      const copy = new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength).slice()
+      // A retry may need the original compressed payload even after the
+      // worker fails. Transfer only private, exactly sized storage.
+      const copy = new Uint8Array(bytes)
       return this.call('encode-request', { requestId, method, params: { ...params, documentDeflate: copy } }, [copy.buffer])
     }
     return this.call('encode-request', { requestId, method, params })

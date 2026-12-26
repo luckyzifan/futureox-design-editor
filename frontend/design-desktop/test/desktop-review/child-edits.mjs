@@ -115,6 +115,9 @@ async function exercise({ page, expect, note }, canvas, target) {
   }
   await nextFrame()
   const releaseMs = []
+  // Windows --full separates observing the edit from waiting for exact GPU
+  // pixels. Preserve the original end-to-end clock and all undo checks.
+  const phases = process.platform === 'win32' && process.argv.includes('--full') ? [] : undefined
   const completed = [before]
   try {
     for (const action of ['move', 'rotate', 'move']) {
@@ -135,8 +138,11 @@ async function exercise({ page, expect, note }, canvas, target) {
         const state = await read()
         return !state.active && state.version > prior.version
       }, { timeout: 8000 }).toBe(true)
+      const committed = phases && performance.now()
       await nextFrame()
-      releaseMs.push(Math.round(performance.now() - start))
+      const ready = performance.now()
+      releaseMs.push(Math.round(ready - start))
+      if (phases) phases.push({ commitMs: Math.round(committed - start), frameMs: Math.round(ready - committed) })
       const after = await observer.evaluate(snapshot => snapshot(true))
       if (target.verifySteps || target.verifyPixels) {
         await expect(canvas.getByTestId('canvas-selection-outline').first()).toBeVisible()
@@ -172,7 +178,7 @@ async function exercise({ page, expect, note }, canvas, target) {
       const duplicateMs = await check(true)
       return { releaseMs, zoom: original.zoom, pasteMs, duplicateMs }
     }
-    return { releaseMs, zoom: original.zoom }
+    return { releaseMs, zoom: original.zoom, ...(phases && { phases }) }
   } finally {
     await observer.dispose()
   }
