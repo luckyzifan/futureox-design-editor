@@ -9,7 +9,7 @@ import {
   exportAnimationLottieJson,
   exportAnimationSvgSmil,
 } from './animation-export'
-import { addDevMeasure, readDevMeasures } from './dev-measures'
+import { addDevMeasure, readDevMeasures, writeDevMeasures } from './dev-measures'
 import { createExtendedCollection, emptySystem, setCollectionOverride } from './design-system'
 import { applyGeometry } from './editor-geometry-actions'
 import { Editor } from './engine'
@@ -157,14 +157,18 @@ describe('#7053 Dev Mode dev-measures and annotations lifecycle', () => {
     expect(editor.state.doc.fdCompatibility?.extensions?.['design.futureox/dev-measures']).toBeUndefined()
     validateDocument(structuredClone(editor.state.doc))
 
-    // Defensive .fig export guard: even if a document carries an orphan measure, injectFigDevMeasures drops it
+    // Defensive .fig export guard: addDevMeasure rejects orphan pageIds, and even if a
+    // legacy/corrupt document carries an orphan measure, injectFigDevMeasures drops it
     const orphanDoc = structuredClone(editor.state.doc)
-    addDevMeasure(orphanDoc, {
+    const orphanMeasure = {
       id: 'orphan-measure',
       pageId: 'deleted-page-id',
       from: { x: 0, y: 0 },
       to: { x: 50, y: 0 },
-    })
+    }
+    expect(addDevMeasure(orphanDoc, orphanMeasure)).toBe(false)
+    writeDevMeasures(orphanDoc, [orphanMeasure])
+    expect(readDevMeasures(orphanDoc)).toHaveLength(1)
     const [rawFig] = export_fig_report_json(JSON.stringify(orphanDoc))
     const injected = injectFigDevMeasures(rawFig, orphanDoc)
     const files = unzipSync(injected)

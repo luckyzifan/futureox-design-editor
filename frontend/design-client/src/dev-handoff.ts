@@ -5,6 +5,7 @@ import { propertyUnitReader, propertyUnits, type PropertyUnitReader } from './pr
 import { convertDevLength, formatDevCssLength, type DevUnit } from './ruler-units'
 import { maximumStrokeWidth } from './stroke-profile'
 import { decomposeLayerMatrix } from './rotation-field'
+import { stackOrder } from './layer-order'
 import { sharedStyleBindingsForField, type SharedStyleField } from './shared-style-apply'
 
 export type DevSyntax = 'css' | 'swiftui' | 'compose'
@@ -68,6 +69,8 @@ export function devTokenRows(document: DesignDocument, node: DesignNode): DevTok
     })
   }
   for (const [path, styleId] of Object.entries(node.styleRefs || {})) {
+    if (path === 'fills' && node.sketchLayerStyleOverridden === true) continue
+    if (path === 'textStyle' && node.sketchTextStyleOverridden === true) continue
     const style = document.designSystem?.styles[styleId]
     if (!style) continue
     rows.push({ path, name: style.name })
@@ -144,16 +147,6 @@ function parseSolid(color: string): SolidRgba | undefined {
   const alpha = body[4] === undefined ? 1 : Number(body[4])
   if (![...values, alpha].every(value => Number.isFinite(value))) return undefined
   return { r: values[0], g: values[1], b: values[2], a: Math.max(0, Math.min(1, alpha)), p3 }
-}
-
-function topSolid(node: DesignNode): { paint: DesignNode['fills'][number]; rgba: SolidRgba } | undefined {
-  for (let index = node.fills.length - 1; index >= 0; index--) {
-    const paint = node.fills[index]
-    if (!paint.visible || !(paint.opacity > 0) || paint.kind !== 'solid') continue
-    const rgba = parseSolid(paint.color)
-    if (rgba) return { paint, rgba }
-  }
-  return undefined
 }
 
 function swiftColor(color: SolidRgba, opacity = 1) {
@@ -383,7 +376,9 @@ function swiftChildren(document: DesignDocument, node: DesignNode, unit: DevUnit
   if (!children.length) return { lines: [], absolute: [] }
   const layout = node.layout
   const hasAutoLayout = !!layout && layout.mode !== 'none'
-  const flowChildren = hasAutoLayout ? children.filter(child => !child.sizing?.absolute) : children
+  const reverseFlow = Boolean(hasAutoLayout && layout && stackOrder(layout) === 'first-on-top')
+  const rawFlowChildren = hasAutoLayout ? children.filter(child => !child.sizing?.absolute) : children
+  const flowChildren = reverseFlow ? [...rawFlowChildren].reverse() : rawFlowChildren
   const absolute = hasAutoLayout ? children.filter(child => !!child.sizing?.absolute) : []
   const flow = layout && (layout.mode === 'horizontal' || layout.mode === 'vertical')
   const gap = layout && flow ? convertDevLength(layout.gap, unit) : 0
@@ -488,8 +483,7 @@ function swiftSnippet(document: DesignDocument, node: DesignNode, unit: DevUnit 
   if (node.kind === 'text') {
     const body = sourceLiteral(node.text, 'swiftui')
     lines.push(`Text(verbatim: ${body})`, `    .font(.system(size: ${num(convert(node.fontSize * units.style))}))`)
-    const color = topSolid(node)
-    if (color) lines.push(`    .foregroundStyle(${swiftColor(color.rgba, color.paint.opacity)})`)
+    if (fill) lines.push(`    .foregroundStyle(${fill})`)
     if (node.textStyle?.weight !== undefined && node.textStyle.weight !== 400) lines.push(`    .fontWeight(${swiftFontWeight(node.textStyle.weight)})`)
     if (isItalicText(node)) lines.push('    .italic()')
     if (node.textStyle?.letterSpacing) lines.push(`    .tracking(${num(convert(node.textStyle.letterSpacing * units.style))})`)
@@ -527,8 +521,12 @@ function swiftSnippet(document: DesignDocument, node: DesignNode, unit: DevUnit 
   }
   const stroke = topVisibleStroke(node)
   if (stroke) {
-    const rgba = parseSolid(stroke.paint.color)
-    if (rgba) {
+    const rgba = stroke.paint.kind === 'solid' ? parseSolid(stroke.paint.color) : undefined
+    if (node.kind === 'text') {
+      const strokeWidth = num(convert(effectiveStrokeWidth(node, stroke) * units.style))
+      const paintDesc = rgba ? swiftColor(rgba, stroke.paint.opacity) : `${stroke.paint.kind} paint`
+      lines.push(`    // Text stroke (${strokeWidth}, ${paintDesc}): SwiftUI Text has no direct glyph-outline modifier; box border omitted.`)
+    } else if (rgba) {
       const strokeColor = swiftColor(rgba, stroke.paint.opacity)
       const sideWeights = nonUniformSideWeights(node, stroke)
       if (sideWeights) {
@@ -595,7 +593,9 @@ function composeChildren(
   if (!children.length) return { lines: [], hasAbsoluteOverlay: false }
   const layout = node.layout
   const hasAutoLayout = !!layout && layout.mode !== 'none'
-  const flowChildren = hasAutoLayout ? children.filter(child => !child.sizing?.absolute) : children
+  const reverseFlow = Boolean(hasAutoLayout && layout && stackOrder(layout) === 'first-on-top')
+  const rawFlowChildren = hasAutoLayout ? children.filter(child => !child.sizing?.absolute) : children
+  const flowChildren = reverseFlow ? [...rawFlowChildren].reverse() : rawFlowChildren
   const absoluteChildren = hasAutoLayout ? children.filter(child => !!child.sizing?.absolute) : []
   const hasAbsoluteOverlay = absoluteChildren.length > 0
   const flow = layout && (layout.mode === 'horizontal' || layout.mode === 'vertical')
@@ -717,24 +717,31 @@ function composeSnippet(document: DesignDocument, node: DesignNode, unit: DevUni
     modifiers.push(background)
   }
   const stroke = topVisibleStroke(node)
-  const strokeRgba = stroke && parseSolid(stroke.paint.color)
-  if (stroke && strokeRgba) {
-    const strokeExpr = composeColor(strokeRgba, stroke.paint.opacity)
-    const sideWeights = nonUniformSideWeights(node, stroke)
-    if (sideWeights) {
-      const edges: [number, string, string][] = [
-        [sideWeights[0], 'Offset(0f, 0f)', 'Offset(size.width, 0f)'],
-        [sideWeights[1], 'Offset(size.width, 0f)', 'Offset(size.width, size.height)'],
-        [sideWeights[2], 'Offset(0f, size.height)', 'Offset(size.width, size.height)'],
-        [sideWeights[3], 'Offset(0f, 0f)', 'Offset(0f, size.height)'],
-      ]
-      const drawLines = edges
-        .filter(([weight]) => weight > 0)
-        .map(([weight, start, end]) =>
-          `            drawLine(color = ${strokeExpr}, start = ${start}, end = ${end}, strokeWidth = ${num(convert(weight * units.style))}.dp.toPx())`)
-      if (drawLines.length) modifiers.push(`drawBehind {\n${drawLines.join('\n')}\n        }`)
-    } else {
-      modifiers.push(`border(${num(convert(effectiveStrokeWidth(node, stroke) * units.style))}.dp, ${strokeExpr}, ${shape})`)
+  const strokeRgba = stroke && stroke.paint.kind === 'solid' ? parseSolid(stroke.paint.color) : undefined
+  let textStrokeNote = ''
+  if (stroke) {
+    if (node.kind === 'text') {
+      const strokeWidth = num(convert(effectiveStrokeWidth(node, stroke) * units.style))
+      const paintDesc = strokeRgba ? composeColor(strokeRgba, stroke.paint.opacity) : `${stroke.paint.kind} paint`
+      textStrokeNote = `\n// Text stroke (${strokeWidth}.dp, ${paintDesc}): use TextStyle(drawStyle = Stroke(...)) for glyph outlines; box border omitted.`
+    } else if (strokeRgba) {
+      const strokeExpr = composeColor(strokeRgba, stroke.paint.opacity)
+      const sideWeights = nonUniformSideWeights(node, stroke)
+      if (sideWeights) {
+        const edges: [number, string, string][] = [
+          [sideWeights[0], 'Offset(0f, 0f)', 'Offset(size.width, 0f)'],
+          [sideWeights[1], 'Offset(size.width, 0f)', 'Offset(size.width, size.height)'],
+          [sideWeights[2], 'Offset(0f, size.height)', 'Offset(size.width, size.height)'],
+          [sideWeights[3], 'Offset(0f, 0f)', 'Offset(0f, size.height)'],
+        ]
+        const drawLines = edges
+          .filter(([weight]) => weight > 0)
+          .map(([weight, start, end]) =>
+            `            drawLine(color = ${strokeExpr}, start = ${start}, end = ${end}, strokeWidth = ${num(convert(weight * units.style))}.dp.toPx())`)
+        if (drawLines.length) modifiers.push(`drawBehind {\n${drawLines.join('\n')}\n        }`)
+      } else {
+        modifiers.push(`border(${num(convert(effectiveStrokeWidth(node, stroke) * units.style))}.dp, ${strokeExpr}, ${shape})`)
+      }
     }
   }
   const shadow = node.effects.find(effect => effect.visible && effect.kind === 'shadow')
@@ -751,16 +758,18 @@ function composeSnippet(document: DesignDocument, node: DesignNode, unit: DevUni
   const note = tokenComments(document, node, 'compose').map(line => `\n${line}`).join('')
   if (node.kind === 'text') {
     const body = sourceLiteral(node.text, 'compose')
-    const color = topSolid(node)
+    const fillArg = fill
+      ? (fill.startsWith('Brush.') ? `style = TextStyle(brush = ${fill})` : `color = ${fill}`)
+      : ''
     const style = [
       node.textStyle?.weight ? `fontWeight = FontWeight(${Math.round(node.textStyle.weight)})` : '',
       isItalicText(node) ? 'fontStyle = FontStyle.Italic' : '',
       node.textStyle?.letterSpacing ? `letterSpacing = ${num(convert(node.textStyle.letterSpacing * units.style))}.sp` : '',
       node.textStyle?.align === 'center' ? 'textAlign = TextAlign.Center' : node.textStyle?.align === 'end' ? 'textAlign = TextAlign.End' : '',
       node.textStyle?.maxLines && node.textStyle.maxLines < Number.MAX_SAFE_INTEGER ? `maxLines = ${node.textStyle.maxLines}` : '',
-      color ? `color = ${composeColor(color.rgba, color.paint.opacity)}` : '',
+      fillArg,
     ].filter(Boolean)
-    return `// ${layerName(node.name)}${note}\nText(\n    text = ${body},\n    fontSize = ${num(convert(node.fontSize * units.style))}.sp${style.length ? `,\n    ${style.join(',\n    ')}` : ''},\n    modifier = Modifier\n        .${modifiers.join('\n        .')}${padding}\n)`
+    return `// ${layerName(node.name)}${note}${textStrokeNote}\nText(\n    text = ${body},\n    fontSize = ${num(convert(node.fontSize * units.style))}.sp${style.length ? `,\n    ${style.join(',\n    ')}` : ''},\n    modifier = Modifier\n        .${modifiers.join('\n        .')}${padding}\n)`
   }
   const modifier = `modifier = Modifier\n        .${modifiers.join('\n        .')}${padding}`
   return container
