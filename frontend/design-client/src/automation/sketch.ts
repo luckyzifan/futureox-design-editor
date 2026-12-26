@@ -4,11 +4,12 @@ import { export_sketch_report_json, import_sketch_json } from '../generated/desi
 import { kernelModuleReady } from '../kernel/module'
 import { uid, validateDocument, type DesignDocument } from '../model'
 import { emptySystem } from '../design-system'
+import { isProtectedPage } from '../fig-document'
 import { importNativeDocument } from './export'
 import { base64ToBytes, bytesToBase64, canonicalBase64DecodedLength } from '../shared/encoding'
 import { hasControlCharacters } from '../shared/text'
 import { AutomationError, type AutomationContext, type AutomationExtension } from './types'
-import type { DesignAutomationWarning } from './context'
+import { contextOptions, type DesignAutomationWarning } from './context'
 
 /** The shared Rust codec enforces ZIP32, path/duplicate checks, CRCs, 4096
  * entries, 16 MiB per entry (40 MiB for document.json with inline fonts),
@@ -101,6 +102,9 @@ export function importSketchDocument(document: DesignDocument, params: Record<st
     throw new AutomationError('invalid_params', 'Sketch import accepts base64, optional name and optional pageId only')
   if (params.name !== undefined && (typeof params.name !== 'string' || !params.name.trim() || params.name.length > 200 || hasControlCharacters(params.name)))
     throw new AutomationError('invalid_params', 'Sketch name must contain 1–200 characters without control characters')
+  const targetPageId = contextOptions({ pageId: params.pageId }, context.pageId).pageId ?? document.pages[0]?.id
+  if (targetPageId !== undefined && isProtectedPage(document, targetPageId))
+    throw new AutomationError('protected_page', 'Cannot import a Sketch document into a protected or read-only library page')
   const report = readArchive(decodeArchive(params.base64))
   // The codec's imported-sketch identity is format-local. The destination
   // keeps its identity and importNativeDocument remaps all imported node IDs.

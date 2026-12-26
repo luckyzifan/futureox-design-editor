@@ -864,6 +864,9 @@ async function uploadAssets(facade, args, context, { failure, done, identityOf }
   const problem = remoteToolArgumentsProblem('upload_assets', args)
   if (problem) return failure('upload_assets', 'invalid_params', problem)
   if (facade.scope !== 'write') return failure('upload_assets', 'read_only', READ_ONLY)
+  if (args.nodeId !== undefined && args.nodeIds !== undefined) {
+    return failure('upload_assets', 'invalid_params', 'Provide either nodeId or nodeIds, not both. Nothing was uploaded.')
+  }
   if (args.scaleMode === 'CROP') {
     return failure('upload_assets', 'unsupported_scale_mode', 'scaleMode CROP is not supported locally because cropping requires an explicit image transform; use FILL, FIT, or STRETCH instead.')
   }
@@ -873,6 +876,8 @@ async function uploadAssets(facade, args, context, { failure, done, identityOf }
     return failure('upload_assets', 'inline_assets_required', 'This local server has no upload-URL endpoint. Send up to 60 assets inline with assets[] entries: dataUrl for PNG, JPEG, GIF, or WebP, or content for SVG. Nothing was uploaded.')
   if (args.count !== undefined && args.count !== args.assets.length)
     return failure('upload_assets', 'invalid_params', 'count must equal the number of inline assets')
+  if (args.nodeIds !== undefined && args.nodeIds.length !== args.assets.length)
+    return failure('upload_assets', 'invalid_params', 'nodeIds length must equal the number of inline assets. Nothing was uploaded.')
   const prepared = []
   let totalEncodedBytes = 0
   for (let index = 0; index < args.assets.length; index++) {
