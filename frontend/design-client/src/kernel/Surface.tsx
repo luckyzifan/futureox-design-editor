@@ -1,3 +1,4 @@
+import { takeWarmImportCanvas } from './import-canvas-warmup'
 import { RETAINED_DOCUMENT_RELEASE_MS } from './client'
 import { isPreparationTransportError, isPreviewCancelledError } from './error-codes'
 import { sanitizePreparationTransportError } from './native-preparation'
@@ -57,8 +58,8 @@ type Request = {
   width: number
   height: number
   quality: number
-  /** Complete low-density preview for an uncovered resize strip. */
-  preview?: { maxPixels: number }
+  /** Complete low-density preview. Move receipts expire at pointer release. */
+  preview?: { maxPixels: number; move?: object }
   /** Exact frame queued directly behind this preview, superseding older work. */
   followUp?: Request
   viewportWidth: number
@@ -103,6 +104,9 @@ export type PresentedFrame = ExactPresentation & {
   interactionDocument?: DesignDocument
   managed: boolean
   computeBackend?: BackendPreference
+  /** A visible CPU reference currently owns input while Windows prepares WebGPU. */
+  preparingGpu?: boolean
+  referenceMovePreview?: boolean
   /** Same-contract camera reprojection or partial refinement; never a
    * completed exact frame, including when its source was previously exact. */
   preview?: boolean
@@ -183,6 +187,7 @@ export function ReferenceSurface(
     visible?: boolean
     paused?: boolean
     fallbackFrom?: BackendPreference
+    referenceFirst?: boolean
   },
 ) {
   const sourceAnimation = useLiveAnimationSample(props.animationSource)
@@ -205,6 +210,16 @@ export function ReferenceSurface(
     animation,
     rasterProfile,
   } = props
+  // Only the already-visible Windows startup reference can feed intermediate
+  // move samples. A new gesture, camera, selection, history event or release
+  // revokes every in-flight sample. The next ordinary request is exact.
+  const dragging = props.referenceFirst && props.visible && props.interaction?.active &&
+    props.interaction.gestureKind === 'move' && !animation && !pixelPreview && !transparent && !props.paused
+  const dragSelection = dragging ? JSON.stringify(props.interaction?.selection) : undefined
+  const move = useMemo(() => dragging ? {} : undefined,
+    [dragging, dragSelection, document.id, pageId, props.presentationEpoch, view.x, view.y, view.zoom, width, height, devicePixelRatio])
+  const moveOwner = useRef(move)
+  moveOwner.current = move
   const managedCanvases = useRef<(HTMLCanvasElement | null)[]>([null, null, null]),
     presenters = useRef<(ColorPresenter | null)[]>([null, null, null]),
     presenterRoot = useRef<ColorPresenter | null>(null),
@@ -316,6 +331,7 @@ export function ReferenceSurface(
       preview: frame !== displayed || !!frame.request.preview || frame.request.viewportView.x !== camera.x ||
         frame.request.viewportView.y !== camera.y || frame.request.viewportView.zoom !== camera.zoom,
       document: frame.request.document,
+      ...(frame.request.preview?.move ? { referenceMovePreview: true } : {}),
       pageId: frame.request.options.pageId,
       epoch: frame.request.epoch,
       width: frame.request.visibleWidth,
@@ -389,8 +405,11 @@ export function ReferenceSurface(
       // Do not compare playback time: while playing, every completed frame can
       // be older than the clock. Epoch/clip checks invalidate seeks/replacement
       // without starving animation; the pending slot keeps the newest sample.
+      const sameSample = () => request.preview?.move
+        ? moveOwner.current === request.preview.move && request.document.id === latest.current.document.id
+        : request.document === latest.current.document
       const current = () =>
-        alive.current && !latest.current.paused &&
+        sameSample() && alive.current && !latest.current.paused &&
         client.current === runningClient &&
         request.backend === latestBackend.current &&
         request.displayCapability === latestCapability.current &&
@@ -401,7 +420,7 @@ export function ReferenceSurface(
           view: request.viewportView, width: request.visibleWidth, height: request.visibleHeight,
           pixelRatio: request.quality,
         }, {
-          document: latest.current.document, pageId: latest.current.pageId,
+          document: request.document, pageId: latest.current.pageId,
           epoch: latest.current.presentationEpoch || 0, view: latest.current.view,
           width: latest.current.width, height: latest.current.height, pixelRatio: latestPixelRatio.current,
         }) &&
@@ -480,7 +499,7 @@ export function ReferenceSurface(
         bitmap = result.bitmap
         const requestedCamera = latest.current.requestedView || latest.current.view
         const sameFile = alive.current && !latest.current.paused &&
-          request.document === latest.current.document &&
+          sameSample() &&
           request.options.pageId === latest.current.pageId &&
           request.epoch === (latest.current.presentationEpoch || 0) &&
           request.history === historyEpoch.current &&
@@ -759,7 +778,8 @@ export function ReferenceSurface(
   }, [])
   useEffect(() => {
     alive.current = true
-    client.current = new KernelClient()
+    client.current = (props.referenceFirst
+      ? takeWarmImportCanvas(props.navigationInputOwner, props.document.id) : undefined) ?? new KernelClient()
     return () => {
       alive.current = false
       pending.current = null
@@ -829,6 +849,7 @@ export function ReferenceSurface(
       const owned = referenceScheduleOwned.current
       if (referenceScheduleMounted.current && referenceSchedulePending.current === owned && owned !== null) return
       referenceScheduleOwned.current = null
+      if (move && move === moveOwner.current) return
       if (!cpuCoalesced || !referenceNavigationActive.current) client.current?.cancelPreview()
     }
     if (props.paused) {
@@ -858,7 +879,7 @@ export function ReferenceSurface(
     // does that; rendering this unused border can exceed the CPU pixel budget
     // on Retina when the sidebars collapse. Keep every visible device pixel.
     const padding = 0
-    const makeRequest = (quality: number, preview?: { maxPixels: number }): Request => {
+    const makeRequest = (quality: number, preview?: Request['preview']): Request => {
       const camera = { ...view, x: view.x + padding, y: view.y + padding }
       const presentation = referencePresentationPolicy(renderExecutionPolicy, backend, props.fallbackFrom)
       return {
@@ -938,7 +959,9 @@ export function ReferenceSurface(
       mutationPreviewEligible: (historyRestoreTransition || structuralNodeRemoval) &&
         !animation && !pixelPreview && !transparent,
     })
-    if (previewPixels !== undefined) {
+    if (move) {
+      pending.current = makeRequest(dpr, { maxPixels: 480_000, move })
+    } else if (previewPixels !== undefined) {
       const preview = makeRequest(dpr, { maxPixels: previewPixels })
       preview.followUp = exact
       pending.current = preview
@@ -969,6 +992,7 @@ export function ReferenceSurface(
     pump,
     backend,
     props.fallbackFrom,
+    move,
     props.paused,
     requestedRevision,
     // Every camera change already requests full device resolution. Only an
@@ -1180,7 +1204,8 @@ export function KernelSurface(props: SurfaceProps) {
     if (frame?.preview) {
       const requested = { ...current.props, epoch: current.props.presentationEpoch || 0,
         pixelRatio: current.dpr, displayCapability: current.displayCapability }
-      if (presentationContentMatches(frame, requested)) setPreviewed(frame)
+      if (!referenceDisplays(current.presented, current.props, current.referenceFirst) &&
+          presentationContentMatches(frame, requested)) setPreviewed(frame)
       return
     }
     const requested = { ...current.props, view: current.renderView, epoch: current.props.presentationEpoch || 0, pixelRatio: current.dpr, displayCapability: current.displayCapability }
@@ -1205,6 +1230,9 @@ export function KernelSurface(props: SurfaceProps) {
     const compute = transition ? 'cpu' : target === 'cpu' ? (tiledPixelPreview ? 'cpu' : preference) : 'cpu'
     if (frame?.computeBackend && frame.computeBackend !== compute) return
     if (frame?.preview) {
+      if (first && frame.referenceMovePreview && referenceDisplays(latestNow.presented, current, true) &&
+          frame.document.id === current.document.id && frame.pageId === current.pageId &&
+          frame.epoch === (current.presentationEpoch || 0)) setPreviewed(frame)
       if (!first && (!transition || transition.committed) && presentationMatches(frame, { ...current,
         epoch: current.presentationEpoch || 0, pixelRatio, displayCapability: latestNow.displayCapability })) {
         setPreviewed(frame)
@@ -1235,7 +1263,10 @@ export function KernelSurface(props: SurfaceProps) {
   // While the CPU reference covers the GPU surface, a hidden GPU preview
   // cannot replace the visible camera or invalidate a complete CPU frame.
   const liveReference = referenceDisplays(presented, props, referenceFirst)
-  const visualFrame = !liveReference && previewed && previewed.computeBackend === targetCompute && presentationContentMatches(previewed, requested)
+  const referencePreview = liveReference && previewed?.referenceMovePreview && previewed.computeBackend === 'cpu' &&
+    previewed.document.id === props.document.id && previewed.pageId === props.pageId &&
+    previewed.epoch === (props.presentationEpoch || 0)
+  const visualFrame = referencePreview ? previewed : !liveReference && previewed && previewed.computeBackend === targetCompute && presentationContentMatches(previewed, requested)
     ? previewed : sameIdentity ? frame : null
   const holding = sameIdentity && (presented?.backend !== target || presented.computeBackend !== targetCompute)
   const renderProps: SurfaceProps = { ...props, view: renderView, requestedView: props.view, onRenderFailure }
@@ -1245,8 +1276,9 @@ export function KernelSurface(props: SurfaceProps) {
   const gpuSelectionIdentity = visualFrame && (holdGpu || target === 'gpu' && !holdReference) && gpuSelection &&
     gpuSelection.documentId === visualFrame.document.id && gpuSelection.pageId === visualFrame.pageId &&
     gpuSelection.epoch === visualFrame.epoch ? gpuSelection.identity : undefined
-  const publishedFrame = useMemo(() => !visualFrame || visualFrame.gpuSelectionIdentity === gpuSelectionIdentity
-    ? visualFrame : { ...visualFrame, gpuSelectionIdentity }, [visualFrame, gpuSelectionIdentity])
+  const publishedFrame = useMemo(() => liveReference && visualFrame ? { ...visualFrame, preparingGpu: true }
+    : !visualFrame || visualFrame.gpuSelectionIdentity === gpuSelectionIdentity ? visualFrame
+    : { ...visualFrame, gpuSelectionIdentity }, [visualFrame, gpuSelectionIdentity, liveReference])
   useLayoutEffect(() => {
     props.onPresentation?.(publishedFrame || null)
   }, [publishedFrame, props.onPresentation])
@@ -1297,11 +1329,17 @@ export function KernelSurface(props: SurfaceProps) {
         const held = holdGpu && presented?.computeBackend === source
         return <ProgressiveSurface key={`gpu:${source}`}
           {...(held ? heldProps : renderProps)}
+          // Keep warming the last complete page instead of cancelling it on
+          // every drag sample. Only a current exact frame can take over.
+          document={liveReference && frame && props.interaction?.active && props.interaction.gestureKind === 'move'
+            ? frame.document : (held ? heldProps : renderProps).document}
           locale={locale}
-          // The retained source is appended last and covers the replacement.
-          // Keep the replacement GPU canvas drawable during the handoff.
+          // Keep the replacement drawable under the retained source during handoff.
           backend={source} paused={held || !!props.paused} releaseRetainedSource={held ? false : props.releaseRetainedSource} visible={true}
-          statusHidden={referenceStatusOwns}
+          statusHidden={referenceStatusOwns} referenceFirst={referenceFirst}
+          // A covered compositor cannot display its private transform patches.
+          // Leave edits on the visible CPU canvas until GPU takeover.
+          interaction={referenceFirst && referenceStatusOwns ? undefined : props.interaction}
           onPresentation={onGpuPresentation}
           onFallback={onFallback}
         />
@@ -1321,6 +1359,8 @@ export function KernelSurface(props: SurfaceProps) {
           paused={held || !!props.paused}
           releaseRetainedSource={held ? false : props.releaseRetainedSource}
           fallbackReason={fallback?.reason}
+          interaction={live ? props.interaction : undefined}
+          referenceFirst={first}
           fallbackFrom={fallback?.from ?? (first ? backend : undefined)}
           visible={held || live || (!holding && (!fallback || fallback.committed))}
           backend={source}

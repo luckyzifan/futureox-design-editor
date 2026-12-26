@@ -168,6 +168,22 @@ test.each(['text', 'vector'] as const)('%s selection warm has an exact "0" kill 
   }
 })
 
+test.each([
+  ['win32', 2, true, 1], ['win32', 2, false, 0], ['darwin', 2, true, 0], ['win32', 7, true, 0],
+] as const)('Windows blur capture respects host, density and idle ownership (%s, %i, %s)', async (platform, dpr, idle, count) => {
+  vi.stubGlobal('window', { coreDesktop: { version: 1, platform } })
+  try {
+    const f = fixture('vector', { dpr, allowIdleWarm: idle })
+    f.leaf.effects = [effect('background-blur')]
+    f.prepare(f.document)
+    await vi.advanceTimersByTimeAsync(1)
+    f.prepare(f.document)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(transport.jobs).toHaveLength(count)
+    expect(f.owner.control.isActive()).toBe(false)
+  } finally { vi.unstubAllGlobals() }
+})
+
 test('evidence effects never warm, but hidden effects remain eligible', async () => {
   enableFlag('VITE_DESIGN_TEXT_SELECTION_WARM')
   const hidden = fixture('text')

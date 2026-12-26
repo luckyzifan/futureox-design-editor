@@ -1,0 +1,57 @@
+/* The host attribute also covers dialogs mounted under body. Keep canvas
+   textures, export preview pixels and the system high-contrast palette alone. */
+@media (forced-colors: none) {
+  /* Only selected segments should look raised. Keep the native focus
+     indicator visible independently of hover and selection. */
+  :root[data-desktop-platform="win32"] .local-home-filter [role="group"] button[aria-pressed="false"]:not(:hover) {
+    background: transparent;
+    box-shadow: none;
+  }
+
+  :root[data-desktop-platform="win32"] :is(.app-menu-trigger, .local-home-filter [role="group"] button):focus-visible {
+    outline: 2px solid var(--chrome-focus, var(--workspace-accent, Highlight));
+    outline-offset: -2px;
+  }
+
+  /* On Windows a single opaque sidebar meets the header and window edge.
+     Keep sticky section headings opaque when content scrolls under them. */
+  @media (min-width: 901px) {
+    :root[data-desktop-platform="win32"] .editor-shell[data-ui-mode="sketch"]:not([data-source-document="true"]) {
+      --sketch-copenhagen-inset: 0px;
+      --sketch-copenhagen-radius: 0px;
+      --sketch-copenhagen-surface: var(--sketch-panel, var(--workspace-panel));
+      --sketch-copenhagen-backdrop: none;
+      --sketch-copenhagen-shadow: none;
+      --sketch-copenhagen-border: var(--workspace-border);
+    }
+
+    :root[data-desktop-platform="win32"] .editor-shell[data-ui-mode="sketch"]:not([data-source-document="true"]) .adaptive-layers-shell > .layers-panel {
+      border-width: 0 1px 0 0;
+    }
+
+    :root[data-desktop-platform="win32"] .editor-shell[data-ui-mode="sketch"]:not([data-source-document="true"]) .properties-workspace > :is(.properties-content:not(:has(> .sketch-prototype-popup)), .sketch-floating-design-inspector) {
+      border-width: 0;
+    }
+  }
+
+  /* Keep the scrim, without resampling a full-window moving canvas behind
+     every dialog. A nested dialog uses the outer scrim. */
+  :root[data-desktop-platform="win32"] :is(
+    .modal-backdrop, .settings-backdrop, .feature-backdrop, .animation-modal,
+    .plugin-panel-backdrop, .frame-preset-backdrop, .batch-rename-backdrop,
+    .shape-builder-backdrop, .specification-backdrop, .check-designs-backdrop
+  ) {
+    backdrop-filter: none;
+    background-color: rgb(12 15 22 / 38%);
+  }
+
+  :root[data-desktop-platform="win32"] :is(.modal-backdrop, .settings-backdrop, .feature-backdrop)
+    :is(.modal-backdrop, .settings-backdrop, .feature-backdrop) {
+    background-color: transparent;
+  }
+
+  :root[data-desktop-platform="win32"] .editor-shell[data-ui-mode="figma"] .floating-toolbar.figma-workspace-tools {
+    background: var(--workspace-panel);
+    backdrop-filter: none;
+  }
+}

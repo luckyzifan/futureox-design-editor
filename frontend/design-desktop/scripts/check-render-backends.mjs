@@ -12,7 +12,11 @@ import { assertNativeZoomFrame, describeAcceptedZoomFrame, waitForNativeZoomFram
 const desktop = electronAppDirectory(import.meta.url)
 const electron = createRequire(import.meta.url)('electron')
 const { _electron } = createRequire(path.resolve(desktop, '../design-client/package.json'))('@playwright/test')
-const fixture = path.resolve(desktop, '../../testing/fixtures/design/fig-interop-v106.fig')
+const interaction = process.argv.includes('--windows-interaction')
+if (interaction && process.platform !== 'win32') throw Error('Windows desktop required')
+const fixture = path.resolve(desktop, interaction
+  ? '../../testing/fixtures/user-regression-20261109/117.sketch'
+  : '../../testing/fixtures/design/fig-interop-v106.fig')
 const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
   !/^(CORE_|VITE_DESIGN_|FUTUREOX_ACCEPTANCE_PROFILE|ELECTRON_RUN_AS_NODE|NODE_OPTIONS|LD_PRELOAD|DYLD_)/i.test(key)))
 
@@ -44,11 +48,16 @@ async function check(backend) {
     assert.equal(policy.cpuOnly, cpu)
     assert.ok(Number.isInteger(policy.workers) && policy.workers >= 1 && policy.workers <= 8)
     if (cpu) assert.equal(policy.hold, undefined)
+    const timing = interaction && !cpu ? await import('./lib/windows-interaction.mjs') : undefined
+    const opened = performance.now()
     await page.locator('input[type=file][accept*=".fd"]').setInputFiles(fixture)
     await page.waitForFunction(() => Number(document.querySelector('[data-testid="canvas"]')?.dataset.documentNodes) > 0,
       undefined, { timeout: 60000 })
+    const first = timing ? await timing.firstEditorPicture(page) : undefined
+    const firstPictureMs = Math.round(performance.now() - opened)
     const options = { acceptStrictCpu: cpu, timeoutMs: 180000 }
     const { current } = await waitForNativeZoomFrame(page, options)
+    const readyMs = Math.round(performance.now() - opened)
     assertNativeZoomFrame(current, options)
     const frame = describeAcceptedZoomFrame(current)
     assert.equal(frame?.presentationBackend, backend)
@@ -71,6 +80,7 @@ async function check(backend) {
         return { vendor, architecture, isFallbackAdapter }
       })
       assert.equal(adapter?.isFallbackAdapter, false, 'Hardware WebGPU is required')
+      if (timing) console.log('Windows interaction', { first, firstPictureMs, readyMs, ...await timing.measureWindowsPan(page) })
       if (process.argv.includes('--check-windows-samplers')) {
         const { checkWindowsSamplers } = await import('./lib/check-windows-samplers.mjs')
         console.log('Windows managed sampler readback', await checkWindowsSamplers(page))
@@ -88,5 +98,5 @@ async function check(backend) {
 }
 
 await assertCurrentDesktopBuild(desktop)
-await check('cpu')
+if (!interaction) await check('cpu')
 await check('gpu')
