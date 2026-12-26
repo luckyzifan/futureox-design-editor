@@ -396,8 +396,35 @@ mod cli_tests {
     }
 }
 
+/// The bundled executable only displays static usage errors. Keep runtime
+/// errors (including driver and document details) out of that channel.
+#[derive(Debug)]
+pub enum LaunchError {
+    Usage(&'static str),
+    Failed(String),
+}
+
 pub fn main_with_args(argv: impl Iterator<Item = String>) -> Result<(), String> {
-    let a = args(argv)?;
+    launch(argv).map_err(|error| match error {
+        LaunchError::Usage(message) => message.to_owned(),
+        LaunchError::Failed(error) => error,
+    })
+}
+
+pub fn launch(argv: impl Iterator<Item = String>) -> Result<(), LaunchError> {
+    let a = args(argv).map_err(LaunchError::Failed)?;
+    // Reject invalid settings before opening frame slots or starting the
+    // device thread. Automatic CPU recovery is for hardware failures only.
+    #[cfg(windows)]
+    if a.backend != "cpu" {
+        let raw = std::env::var_os("CORE_GPU_WORKING_BUDGET_MIB");
+        crate::device::native_surface_budget_bytes(raw.as_ref().map(|v| v.to_str().unwrap_or("")))
+            .map_err(LaunchError::Usage)?;
+    }
+    run(a).map_err(LaunchError::Failed)
+}
+
+fn run(a: Args) -> Result<(), String> {
     if a.serve {
         return serve(a);
     }
@@ -655,14 +682,6 @@ const GPU_INIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20)
 fn acquire_gpu(backends: Backends, fallback: bool) -> Result<Option<NativeGpu>, String> {
     if backends.is_empty() {
         return Ok(None);
-    }
-    // Invalid host settings are startup errors. Only a device failure or
-    // timeout should trigger the Windows automatic CPU recovery path.
-    #[cfg(windows)]
-    if fallback {
-        crate::device::native_surface_budget_bytes(
-            std::env::var("CORE_GPU_WORKING_BUDGET_MIB").ok().as_deref(),
-        )?;
     }
     let (tx, rx) = std::sync::mpsc::channel();
     // A blocked driver call cannot be cancelled; the thread is left to the

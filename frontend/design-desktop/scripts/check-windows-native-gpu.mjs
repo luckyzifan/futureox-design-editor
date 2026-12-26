@@ -25,8 +25,8 @@ function checkBudgetRejection(scratch) {
     env.CORE_GPU_WORKING_BUDGET_MIB = value
     const result = spawnSync(renderer, ['--serve', '--backend', 'auto', '--serve-protocol', 'frb1'],
       { cwd: scratch.root, env, input: '', encoding: 'utf8', windowsHide: true, timeout: 30000 })
-    if (result.status !== 1 || !result.stderr.includes('CORE_GPU_WORKING_BUDGET_MIB') ||
-        result.stderr.includes('using CPU tiled renderer')) {
+    if (result.status !== 1 ||
+        result.stderr.trim() !== 'CORE_GPU_WORKING_BUDGET_MIB must be auto or an integer from 256 to 4096') {
       throw new Error('Invalid Windows budget must fail before automatic CPU recovery')
     }
   }
