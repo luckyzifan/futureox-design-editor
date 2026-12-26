@@ -193,6 +193,7 @@ test('local comments read, reply, create, edit and delete only through present r
         if (request.expectedRevision !== undefined && request.expectedRevision !== 9) {
           return { ok: false, method: request.method, error: { code: 'stale_revision', message: 'stale' } }
         }
+        if (request.method === 'document.get') return { ok: true, method: request.method, documentId: doc.id, session: 5, revision: 9, result: doc }
         if (request.method === 'review.list') return { ok: true, method: request.method, documentId: doc.id, session: 5, revision: 9, result: { items: [review], total: 1, nextOffset: null } }
         const result = request.method === 'review.reply' ? { id: 'm3', author: 'Automation', text: request.params.text, createdAt: 3 }
           : request.method === 'review.create' ? review
@@ -218,10 +219,11 @@ test('local comments read, reply, create, edit and delete only through present r
     assert.equal((await facade.callTool('get_comments', { annotationID: 'thread-1', reviewID: 'thread-1' })).error.code, 'invalid_params')
     if (scope === 'read') {
       const fence = { targetDocumentID: doc.id, expectedSession: 5, expectedRevision: 9, annotationID: 'thread-1' }
+      const beforeDenied = requests.length
       assert.equal((await facade.callTool('save_comment', { ...fence, text: 'x' })).error.code, 'unsupported_method')
       assert.equal((await facade.callTool('edit_comment', { ...fence, text: 'x', messageID: 'm1' })).error.code, 'unsupported_method')
       assert.equal((await facade.callTool('delete_comment', fence)).error.code, 'unsupported_method')
-      assert.deepEqual(requests.slice(-3).map(request => request.method), ['review.list', 'review.list', 'review.list'])
+      assert.equal(requests.length, beforeDenied)
     } else {
       const fence = { targetDocumentID: doc.id, expectedSession: 5, expectedRevision: 9 }
       assert.equal((await facade.callTool('save_comment', { ...fence, text: 'Reply', annotationID: 'thread-1' })).result.message.text, 'Reply')
@@ -1146,4 +1148,74 @@ test('#7371 get_symbol_overrides honors propertyValues, instance-only styleRefs/
   assert.equal(nestedRes.ok, true)
   assert.equal(nestedRes.result.rows.find(r => r.templateKey === 'title_key')?.editableInSource, true)
   assert.equal(nestedRes.result.rows.find(r => r.templateKey === 'icon_slot_key/icon_b_label')?.editableInSource, false)
+})
+
+test('#7432 get_document_info excludes protected/divider pages, forwards write scope for run_code, and reports visual bounds for rotated/flipped frames', async () => {
+  const fullDoc = {
+    id: doc.id,
+    name: 'Overview 7432',
+    nodeCount: 7,
+    pages: [
+      { id: 'page-1', name: 'Main Page', children: ['rot-frame', 'flip-frame', 'rot-sec'] },
+      { id: 'page-div', name: '---', children: [] },
+      { id: 'page-ext-lib', name: 'ExtLib', children: ['ext-master'] },
+      { id: 'page-internal', name: 'Internal', children: ['int-frame'] },
+      { id: 'page-aux', name: 'Symbols', children: ['aux-frame'] },
+    ],
+    nodes: {
+      // 80x40 rotated 90° CW around (100, 100) -> visual box (60, 100), 40x80
+      'rot-frame': { id: 'rot-frame', name: 'RotatedCard', kind: 'frame', transform: [0, 1, -1, 0, 100, 100], width: 80, height: 40, children: [] },
+      // 80x40 horizontally flipped around x=100 -> visual box (20, 50), 80x40
+      'flip-frame': { id: 'flip-frame', name: 'FlippedCard', kind: 'frame', transform: [-1, 0, 0, 1, 100, 50], width: 80, height: 40, children: [] },
+      // Rotated section with nested child frame
+      'rot-sec': { id: 'rot-sec', name: 'RotatedSection', kind: 'section', transform: [0, 1, -1, 0, 300, 10], width: 100, height: 60, children: ['nested-frame'] },
+      'nested-frame': { id: 'nested-frame', name: 'NestedFrame', kind: 'frame', transform: [1, 0, 0, 1, 10, 20], width: 30, height: 15, children: [] },
+      'ext-master': { id: 'ext-master', name: 'ExtLibMaster', kind: 'frame', transform: [1, 0, 0, 1, 0, 0], width: 50, height: 50, children: [] },
+      'int-frame': { id: 'int-frame', name: 'InternalCanvasFrame', kind: 'frame', transform: [1, 0, 0, 1, 0, 0], width: 50, height: 50, children: [] },
+      'aux-frame': { id: 'aux-frame', name: 'SymbolsAuxFrame', kind: 'frame', transform: [1, 0, 0, 1, 0, 0], width: 50, height: 50, children: [] },
+    },
+    designSystem: {
+      libraries: {
+        lib1: { name: 'ExtLib', pageId: 'page-ext-lib', componentIds: ['ext-master'] },
+      },
+      sketchContainers: {
+        figDocument: { source: 'figma', internalPages: ['page-internal'] },
+        sketchAuxiliaryPages: { 'page-aux': 'Symbols' },
+      },
+    },
+  }
+
+  // Write grant must NOT report run_code in unsupported.
+  const writeFacade = new SketchCompatibilityBackend({
+    connect: async () => native({ ...success, result: fullDoc }, [method, mutation], { documentId: doc.id, session: 5 }, 'write').backend,
+  })
+  assert.equal((await writeFacade.listTools()).some(t => t.name === 'run_code'), true)
+  const writeInfo = await writeFacade.callTool('get_document_info', {})
+  assert.equal(writeInfo.ok, true)
+  assert.equal(writeInfo.result.unsupported.includes('run_code'), false)
+  assert.deepEqual(writeInfo.result.pages.map(p => p.id), ['page-1'])
+
+  const page = writeInfo.result.pages[0]
+  assert.deepEqual(page.frames, [
+    { id: 'rot-frame', name: 'RotatedCard', type: 'Frame', x: 60, y: 100, width: 40, height: 80 },
+    { id: 'flip-frame', name: 'FlippedCard', type: 'Frame', x: 20, y: 50, width: 80, height: 40 },
+    { id: 'nested-frame', name: 'NestedFrame', type: 'Frame', x: 265, y: 20, width: 15, height: 30, sectionID: 'rot-sec' },
+  ])
+  assert.deepEqual(page.sections, [
+    { id: 'rot-sec', name: 'RotatedSection', type: 'Section', x: 240, y: 10, width: 60, height: 100 },
+  ])
+
+  // Read grant still lists run_code in unsupported.
+  const readFacade = new SketchCompatibilityBackend({
+    connect: async () => native({ ...success, result: fullDoc }, [method], { documentId: doc.id, session: 5 }, 'read').backend,
+  })
+  const readInfo = await readFacade.callTool('get_document_info', {})
+  assert.equal(readInfo.ok, true)
+  assert.equal(readInfo.result.unsupported.includes('run_code'), true)
+
+  // Malformed designSystem metadata fails closed.
+  const badMetaFacade = new SketchCompatibilityBackend({
+    connect: async () => native({ ...success, result: { ...fullDoc, designSystem: { libraries: [] } } }).backend,
+  })
+  assert.equal((await badMetaFacade.callTool('get_document_info', {})).error.code, 'invalid_document_snapshot')
 })

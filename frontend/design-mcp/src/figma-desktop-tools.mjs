@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { isRecord } from './framing.mjs'
 import { isMetadataNodeId, isSimpleNodeId, normalizeNodeId } from './figma-ids.mjs'
+import { protectedPageIds } from './protected-pages.mjs'
 
 /** Desktop and Dev Mode Figma MCP names that the base facade does not own.
  *
@@ -300,6 +301,12 @@ export function codeConnectLabelMatches(frameworks, label) {
   return !labels || labelSelected(labels, label)
 }
 
+/** Fallback store list for get_design_context live validation. */
+export function fallbackCodeConnectMappings(documentId, { stores, sessionKey = '', session = 0 } = {}) {
+  const store = stores instanceof Map ? stores.get(storeKeyFor(sessionKey, documentId, session)) : null
+  return store ? [...store.mappings.values()] : []
+}
+
 /** Mappings already stored for these nodes within a scoped Code Connect store.
  * Omit frameworks, or pass `unknown`, to use the stored Dev Mode labels.
  * A comma-separated clientFrameworks string filters by Code Connect label. */
@@ -385,11 +392,30 @@ function nodePayload(result) {
 }
 
 function componentIdentity(node) {
+  if (!isRecord(node) || (node.instanceOrigin !== undefined && node.instanceOrigin !== null)) return null
   if (isRecord(node.instance) && typeof node.instance.componentId === 'string' && node.instance.componentId) {
     return { componentId: node.instance.componentId, role: 'instance' }
   }
   if (isRecord(node.component) || node.componentSet === true) return { componentId: node.id, role: 'component' }
   return null
+}
+
+function protectedPagesOf(fences) {
+  return protectedPageIds(fences?.document, { strict: false }).hidden
+}
+
+function isNodeOnProtectedPage(pageId, nodeId, doc, hiddenPages) {
+  if (!hiddenPages || hiddenPages.size === 0) return false
+  if (typeof pageId === 'string' && pageId && hiddenPages.has(pageId)) return true
+  if (!pageId && isRecord(doc) && Array.isArray(doc.pages)) {
+    for (const page of doc.pages) {
+      if (isRecord(page) && typeof page.id === 'string' && hiddenPages.has(page.id) &&
+          Array.isArray(page.children) && page.children.includes(nodeId)) {
+        return true
+      }
+    }
+  }
+  return false
 }
 
 export function codeConnectComponentIdentity(node) {
@@ -426,7 +452,10 @@ async function readNode(facade, id, context, fence) {
   if (!facade.methodNames.has('node.get')) return { missing: true }
   const node = await facade.call('node.get', { id }, context, fence)
   if (!node.ok) return { response: node }
-  return { node: nodePayload(node.result), response: node, identity: identityOf(node) }
+  const pageId = typeof node.result?.pageId === 'string' && node.result.pageId
+    ? node.result.pageId
+    : (typeof node.result?.node?.pageId === 'string' && node.result.node.pageId ? node.result.node.pageId : undefined)
+  return { node: nodePayload(node.result), pageId, response: node, identity: identityOf(node) }
 }
 
 // Instance-specific mappings win for the same framework; other labels
@@ -520,26 +549,27 @@ function hostSaveFailure(toolName, outcome, fences) {
     outcome.field === undefined ? undefined : { field: outcome.field })
 }
 
-async function resolveHostMappingsForNode(facade, context, fences, mappings, id, componentId, requestedNode, readCache, { includeInvalid = false } = {}) {
+async function resolveHostMappingsForNode(facade, context, fences, mappings, id, componentId, requestedNode, requestedPageId, readCache, hiddenPages, { includeInvalid = false } = {}) {
   const candidateIds = componentId && componentId !== id ? [id, componentId] : [id]
   const byLabel = new Map()
   const seen = new Set()
   for (const candidateId of candidateIds) {
     for (const mapping of mappings) {
       if (mapping.nodeId !== candidateId) continue
-      const identity = `${mapping.nodeId}\u0000${mapping.label}`
+      const normalizedLabel = mapping.label.trim()
+      const identity = `${mapping.nodeId}\u0000${normalizedLabel}`
       if (seen.has(identity)) continue
       seen.add(identity)
-      const validity = await validateHostMapping(facade, context, fences, mapping, id, requestedNode, readCache)
-      const previous = byLabel.get(mapping.label)
-      if (!previous || (!previous.validity.valid && validity.valid)) byLabel.set(mapping.label, { mapping, validity })
+      const validity = await validateHostMapping(facade, context, fences, mapping, id, requestedNode, requestedPageId, readCache, hiddenPages)
+      const previous = byLabel.get(normalizedLabel)
+      if (!previous || (!previous.validity.valid && validity.valid)) byLabel.set(normalizedLabel, { mapping, validity })
     }
   }
   const found = []
   for (const candidateId of candidateIds) {
     for (const mapping of mappings) {
       if (mapping.nodeId !== candidateId) continue
-      const selected = byLabel.get(mapping.label)
+      const selected = byLabel.get(mapping.label.trim())
       if (!selected || selected.mapping !== mapping) continue
       if (!includeInvalid && !selected.validity.valid) continue
       found.push(selected)
@@ -555,14 +585,14 @@ function hasLiveNode(node) {
 async function readCachedNode(facade, context, fences, id, readCache) {
   if (readCache.has(id)) return readCache.get(id)
   const read = await readNode(facade, id, context, fences)
-  const node = hasLiveNode(read.node) ? read.node : null
-  readCache.set(id, node)
-  return node
+  const entry = { node: hasLiveNode(read.node) ? read.node : null, pageId: read.pageId }
+  readCache.set(id, entry)
+  return entry
 }
 
 async function validateLiveIdentityComponent(facade, context, fences, identity, readCache) {
   if (!identity || identity.role !== 'instance') return { valid: true }
-  const component = await readCachedNode(facade, context, fences, identity.componentId, readCache)
+  const { node: component } = await readCachedNode(facade, context, fences, identity.componentId, readCache)
   if (!component) return { valid: false, invalidReason: 'node_missing' }
   const resolvedIdentity = componentIdentity(component)
   if (!resolvedIdentity || resolvedIdentity.role !== 'component' || resolvedIdentity.componentId !== identity.componentId) {
@@ -571,8 +601,11 @@ async function validateLiveIdentityComponent(facade, context, fences, identity, 
   return { valid: true }
 }
 
-async function validateHostMapping(facade, context, fences, mapping, requestedId, requestedNode, readCache) {
+async function validateHostMapping(facade, context, fences, mapping, requestedId, requestedNode, requestedPageId, readCache, hiddenPages) {
   if (!hasLiveNode(requestedNode)) return { valid: false, invalidReason: 'node_missing' }
+  if (isNodeOnProtectedPage(requestedPageId, requestedId, fences.document, hiddenPages)) {
+    return { valid: false, invalidReason: 'protected_page' }
+  }
   const liveIdentity = componentIdentity(requestedNode)
   if (!liveIdentity) return { valid: false, invalidReason: 'not_a_component' }
   if (mapping.componentId !== liveIdentity.componentId) return { valid: false, invalidReason: 'component_mismatch' }
@@ -580,17 +613,23 @@ async function validateHostMapping(facade, context, fences, mapping, requestedId
   if (!liveComponent.valid) return liveComponent
   if (mapping.nodeId === requestedId) return { valid: true }
   if (mapping.nodeId !== liveIdentity.componentId) return { valid: false, invalidReason: 'component_mismatch' }
-  const componentNode = await readCachedNode(facade, context, fences, mapping.nodeId, readCache)
+  const { node: componentNode, pageId: componentPageId } = await readCachedNode(facade, context, fences, mapping.nodeId, readCache)
   if (!componentNode) return { valid: false, invalidReason: 'node_missing' }
+  if (isNodeOnProtectedPage(componentPageId, mapping.nodeId, fences.document, hiddenPages)) {
+    return { valid: false, invalidReason: 'protected_page' }
+  }
   const mainIdentity = componentIdentity(componentNode)
   if (!mainIdentity) return { valid: false, invalidReason: 'not_a_component' }
   if (mainIdentity.componentId !== mapping.componentId) return { valid: false, invalidReason: 'component_mismatch' }
   return { valid: true }
 }
 
-async function validateHostStoredRecord(facade, context, fences, record, readCache) {
-  const node = await readCachedNode(facade, context, fences, record.nodeId, readCache)
+async function validateHostStoredRecord(facade, context, fences, record, readCache, hiddenPages) {
+  const { node, pageId } = await readCachedNode(facade, context, fences, record.nodeId, readCache)
   if (!node) return { valid: false, invalidReason: 'node_missing' }
+  if (isNodeOnProtectedPage(pageId, record.nodeId, fences.document, hiddenPages)) {
+    return { valid: false, invalidReason: 'protected_page' }
+  }
   const identity = componentIdentity(node)
   if (!identity) return { valid: false, invalidReason: 'not_a_component' }
   if (identity.componentId !== record.componentId) return { valid: false, invalidReason: 'component_mismatch' }
@@ -607,14 +646,17 @@ async function codeConnectMap(facade, args, context) {
   if (target.boundary) return target.boundary
   const fences = await facade.fences(context)
   if (!fences.ok) return remap(fences, 'get_code_connect_map')
+  const hiddenPages = protectedPagesOf(fences)
   const useHost = hostReadsCodeConnect(facade)
-  let hostMappings = null
+  let allMappings
   if (useHost) {
     const listed = await readHostCodeConnectStore(facade, context, fences, 'get_code_connect_map')
     if (!listed.ok) return listed.response
-    hostMappings = listed.mappings
+    allMappings = listed.mappings
+  } else {
+    const store = peekDocumentStore(facade, fences, context)
+    allMappings = store ? [...store.mappings.values()] : []
   }
-  const store = useHost ? null : peekDocumentStore(facade, fences, context)
   const readCache = new Map()
   const mappings = []
   let totalMappingCount = 0
@@ -626,15 +668,11 @@ async function codeConnectMap(facade, args, context) {
     const id = resolved.localId
     const read = await readNode(facade, id, context, fences)
     if (read.response && !read.response.ok) return remap(read.response, 'get_code_connect_map')
-    const identity = read.node ? componentIdentity(read.node) : null
-    let found
-    if (useHost) {
-      found = await resolveHostMappingsForNode(
-        facade, context, fences, hostMappings, id, identity?.componentId, read.node, readCache, { includeInvalid: true },
-      )
-    } else {
-      found = mappingsForRequestedNode(store, id, identity?.componentId)
-    }
+    const protectedNode = isNodeOnProtectedPage(read.pageId, id, fences.document, hiddenPages)
+    const identity = !protectedNode && read.node ? componentIdentity(read.node) : null
+    const found = await resolveHostMappingsForNode(
+      facade, context, fences, allMappings, id, identity?.componentId, read.node, read.pageId, readCache, hiddenPages, { includeInvalid: true },
+    )
     if (!found.length) {
       if (identity) unmapped.push(requestedId)
       else unresolved.push(requestedId)
@@ -643,9 +681,8 @@ async function codeConnectMap(facade, args, context) {
     totalMappingCount += found.length
     let anyValid = false
     for (const entry of found) {
-      const mapping = useHost ? entry.mapping : entry
-      const validity = useHost ? entry.validity : { valid: true }
-      if (!useHost && mappings.length >= 100) continue
+      const mapping = entry.mapping
+      const validity = entry.validity
       if (validity.valid) anyValid = true
       if (mappings.length >= 100) continue
       mappings.push({
@@ -657,7 +694,7 @@ async function codeConnectMap(facade, args, context) {
         ...(validity.valid ? {} : { invalid: true, invalidReason: validity.invalidReason }),
       })
     }
-    if (useHost && !anyValid) {
+    if (!anyValid) {
       if (identity) unmapped.push(requestedId)
       else unresolved.push(requestedId)
     }
@@ -689,14 +726,17 @@ async function codeConnectSuggestions(facade, args, context) {
   if (!facade.methodNames.has('node.get'))
     return unsupported('get_code_connect_suggestions', 'Figma Code Connect suggestions',
       'This session does not expose node.get, so local component identity cannot be read.', fences)
+  const hiddenPages = protectedPagesOf(fences)
   const useHost = hostReadsCodeConnect(facade)
-  let hostMappings = null
+  let allMappings
   if (useHost) {
     const listed = await readHostCodeConnectStore(facade, context, fences, 'get_code_connect_suggestions')
     if (!listed.ok) return listed.response
-    hostMappings = listed.mappings
+    allMappings = listed.mappings
+  } else {
+    const store = peekDocumentStore(facade, fences, context)
+    allMappings = store ? [...store.mappings.values()] : []
   }
-  const store = useHost ? null : peekDocumentStore(facade, fences, context)
   const readCache = new Map()
   const suggestions = []
   let totalSuggestionCount = 0
@@ -707,17 +747,16 @@ async function codeConnectSuggestions(facade, args, context) {
     const id = resolved.localId
     const read = await readNode(facade, id, context, fences)
     if (read.response && !read.response.ok) return remap(read.response, 'get_code_connect_suggestions')
+    if (isNodeOnProtectedPage(read.pageId, id, fences.document, hiddenPages)) {
+      ignored.push(requestedId)
+      continue
+    }
     const node = read.node ?? {}
     const identity = componentIdentity(node)
     if (!identity) { ignored.push(requestedId); continue }
-    let storedMappings
-    if (useHost) {
-      storedMappings = (await resolveHostMappingsForNode(
-        facade, context, fences, hostMappings, id, identity.componentId, read.node, readCache, { includeInvalid: false },
-      )).map(entry => entry.mapping)
-    } else {
-      storedMappings = mappingsForRequestedNode(store, id, identity.componentId)
-    }
+    const storedMappings = (await resolveHostMappingsForNode(
+      facade, context, fences, allMappings, id, identity.componentId, read.node, read.pageId, readCache, hiddenPages, { includeInvalid: false },
+    )).map(entry => entry.mapping)
     for (const stored of storedMappings.length ? storedMappings : [null]) {
       if (stored?.confirmed) continue
       totalSuggestionCount += 1
@@ -776,33 +815,42 @@ async function addCodeConnectMap(facade, args, context) {
   if (facade.scope !== 'write')
     return failure('add_code_connect_map', 'read_only', 'This connection is read-only. Enable read and edit access to write Code Connect mappings.')
 
+  const source = args.source.trim()
+  const componentName = args.componentName.trim()
+  const label = args.label.trim()
+  const version = args.version === undefined ? undefined : args.version.trim()
+  const normalized = { ...args, source, componentName, label, version }
+
   const fences = await facade.fences(context)
   if (!fences.ok) return remap(fences, 'add_code_connect_map')
+  const hiddenPages = protectedPagesOf(fences)
   const store = documentStore(facade, fences, context)
   const resolved = await resolveToolNodeId(facade, args.nodeId, context, fences, 'add_code_connect_map')
   if (!resolved.ok) return resolved.response
   const localId = resolved.localId
-  const fingerprint = mappingFingerprint(args, localId)
+  const fingerprint = mappingFingerprint(normalized, localId)
   const replay = replayMutation(store, 'add_code_connect_map', args.mutationId, fingerprint)
   if (replay) return replay
   const read = await readNode(facade, localId, context, fences)
   if (read.response && !read.response.ok) return remap(read.response, 'add_code_connect_map')
   if (!read.node)
     return failure('add_code_connect_map', 'method_unavailable', 'node.get is not available in this Design API session, so component identity cannot be verified.', fences)
+  if (isNodeOnProtectedPage(read.pageId, localId, fences.document, hiddenPages))
+    return failure('add_code_connect_map', 'not_found', 'Nodes on external read-only library, internal, or auxiliary pages cannot be mapped.', fences)
   const identity = componentIdentity(read.node)
   if (!identity)
     return failure('add_code_connect_map', 'not_a_component', 'nodeId must identify a local main component or instance. Plain layers have no Code Connect mapping.', fences)
-  const key = `${localId}\u0000${args.label}`
+  const key = `${localId}\u0000${label}`
   if (hostWritesCodeConnect(facade)) {
     const listed = await readHostCodeConnectStore(facade, context, fences, 'add_code_connect_map')
     if (!listed.ok) return listed.response
     const hostMappings = listed.mappings
-    const existing = hostMappings.find(mapping => mapping.nodeId === localId && mapping.label === args.label)
+    const existing = hostMappings.find(mapping => mapping.nodeId === localId && mapping.label.trim() === label)
     if (existing) {
       const same = existing.componentId === identity.componentId &&
-        existing.source === args.source && existing.componentName === args.componentName &&
+        existing.source.trim() === source && existing.componentName.trim() === componentName &&
         (existing.snippet ?? '') === (args.snippet ?? '') &&
-        (existing.version ?? null) === (args.version ?? null)
+        (existing.version?.trim() ?? null) === (version ?? null)
       if (!same && args.replace !== true)
         return failure('add_code_connect_map', 'mapping_conflict',
           'A different local Code Connect mapping already exists for this nodeId and label. Pass the identical mapping, or replace: true to update it.',
@@ -812,10 +860,10 @@ async function addCodeConnectMap(facade, args, context) {
         let current = existing
         if (refreshed) {
           const saved = await saveHostCodeConnectMapping(facade, context, fences, {
-            nodeId: existing.nodeId, label: existing.label, componentId: existing.componentId,
-            componentName: existing.componentName, source: existing.source,
+            nodeId: existing.nodeId, label, componentId: existing.componentId,
+            componentName, source,
             ...(existing.snippet ? { snippet: existing.snippet } : {}),
-            ...(existing.version !== undefined ? { version: existing.version } : {}),
+            ...(version !== undefined ? { version } : {}),
             documentRevision: fences.revision,
           }, 'add_code_connect_map')
           if (!saved.ok) return saved.response
@@ -839,10 +887,10 @@ async function addCodeConnectMap(facade, args, context) {
       if (!removed.ok) return remap(removed, 'add_code_connect_map')
     }
     const saved = await saveHostCodeConnectMapping(facade, context, fences, {
-      nodeId: localId, label: args.label, componentId: identity.componentId,
-      componentName: args.componentName, source: args.source,
+      nodeId: localId, label, componentId: identity.componentId,
+      componentName, source,
       ...(args.snippet === undefined ? {} : { snippet: args.snippet }),
-      ...(args.version === undefined ? {} : { version: args.version }),
+      ...(version === undefined ? {} : { version }),
       documentRevision: fences.revision,
       ...(existing && args.replace === true ? { replace: true } : {}),
     }, 'add_code_connect_map')
@@ -859,8 +907,9 @@ async function addCodeConnectMap(facade, args, context) {
   }
   const existing = store.mappings.get(key)
   if (existing) {
-    const same = existing.source === args.source && existing.componentName === args.componentName &&
-      existing.snippet === args.snippet && existing.version === args.version
+    const same = existing.componentId === identity.componentId &&
+      existing.source === source && existing.componentName === componentName &&
+      existing.snippet === args.snippet && existing.version === version
     if (!same && args.replace !== true)
       return failure('add_code_connect_map', 'mapping_conflict',
         'A different local Code Connect mapping already exists for this nodeId and label. Pass the identical mapping, or replace: true to update it.',
@@ -891,8 +940,8 @@ async function addCodeConnectMap(facade, args, context) {
   store.revision += 1
   const mapping = {
     id: randomUUID(), documentId: fences.documentId, nodeId: localId, componentId: identity.componentId,
-    componentName: args.componentName, source: args.source, label: args.label,
-    snippet: args.snippet, version: args.version, documentRevision: fences.revision,
+    componentName, source, label,
+    snippet: args.snippet, version, documentRevision: fences.revision,
     catalogRevision: store.revision, confirmed: false, confirmedRevision: null,
   }
   store.mappings.set(key, mapping)
@@ -938,12 +987,19 @@ async function sendCodeConnectMappings(facade, args, context) {
 
   const fences = await facade.fences(context)
   if (!fences.ok) return remap(fences, 'send_code_connect_mappings')
+  const hiddenPages = protectedPagesOf(fences)
   const store = documentStore(facade, fences, context)
   const resolvedMappings = []
   for (const value of args.mappings) {
     const resolved = await resolveToolNodeId(facade, value.nodeId, context, fences, 'send_code_connect_mappings')
     if (!resolved.ok) return resolved.response
-    resolvedMappings.push({ ...value, nodeId: resolved.localId })
+    resolvedMappings.push({
+      ...value,
+      nodeId: resolved.localId,
+      source: value.source.trim(),
+      componentName: value.componentName.trim(),
+      label: value.label.trim(),
+    })
   }
   const fingerprint = sendFingerprint(resolvedMappings)
   const replay = replayMutation(store, 'send_code_connect_mappings', args.mutationId, fingerprint)
@@ -954,12 +1010,12 @@ async function sendCodeConnectMappings(facade, args, context) {
     const readCache = new Map()
     const records = []
     for (const [index, value] of resolvedMappings.entries()) {
-      const record = listed.mappings.find(mapping => mapping.nodeId === value.nodeId && mapping.label === value.label)
+      const record = listed.mappings.find(mapping => mapping.nodeId === value.nodeId && mapping.label.trim() === value.label)
       if (!record)
         return failure('send_code_connect_mappings', 'not_found',
           `mappings[${index}] does not match a local Code Connect mapping. Add it with add_code_connect_map first.`,
           fences, { index, nodeId: value.nodeId, label: value.label })
-      const same = record.source === value.source && record.componentName === value.componentName
+      const same = record.source.trim() === value.source && record.componentName.trim() === value.componentName
       if (!same)
         return failure('send_code_connect_mappings', 'mapping_conflict',
           `mappings[${index}] does not match the stored source or componentName for this nodeId and label.`,
@@ -968,7 +1024,7 @@ async function sendCodeConnectMappings(facade, args, context) {
         return failure('send_code_connect_mappings', 'stale_revision',
           'The document changed after this mapping was added, so the mapping revision no longer matches. Re-add the mapping at the current revision before confirming.',
           fences, { index, mappingRevision: record.documentRevision, currentRevision: fences.revision })
-      const validity = await validateHostStoredRecord(facade, context, fences, record, readCache)
+      const validity = await validateHostStoredRecord(facade, context, fences, record, readCache, hiddenPages)
       if (!validity.valid)
         return failure('send_code_connect_mappings', 'not_found',
           `mappings[${index}] no longer matches a live component or instance. Re-add the mapping at the current revision before confirming.`,
@@ -1001,6 +1057,7 @@ async function sendCodeConnectMappings(facade, args, context) {
     rememberMutation(store, args.mutationId, fingerprint, response)
     return response
   }
+  const readCache = new Map()
   const records = []
   for (const [index, value] of resolvedMappings.entries()) {
     const record = store.mappings.get(`${value.nodeId}\u0000${value.label}`)
@@ -1017,6 +1074,11 @@ async function sendCodeConnectMappings(facade, args, context) {
       return failure('send_code_connect_mappings', 'stale_revision',
         'The document changed after this mapping was added, so the mapping revision no longer matches. Re-add the mapping at the current revision before confirming.',
         fences, { index, mappingRevision: record.documentRevision, currentRevision: fences.revision })
+    const validity = await validateHostStoredRecord(facade, context, fences, record, readCache, hiddenPages)
+    if (!validity.valid)
+      return failure('send_code_connect_mappings', 'not_found',
+        `mappings[${index}] no longer matches a live component or instance. Re-add the mapping at the current revision before confirming.`,
+        fences, { index, nodeId: value.nodeId, label: value.label, reason: validity.invalidReason })
     records.push(record)
   }
   const changed = records.filter(record => !record.confirmed || record.confirmedRevision !== fences.revision)

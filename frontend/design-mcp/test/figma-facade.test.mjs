@@ -837,32 +837,34 @@ test('get_variable_defs flags ambiguous keys without changing the legacy project
   assert.equal(Object.hasOwn(one, 'variableDefsAmbiguities'), false)
 })
 
-test('get_variable_defs reports only active literal solid-fill shared style dependencies', async () => {
+test('get_variable_defs reports active literal and alias solid-fill shared style dependencies', async () => {
   const brand = { id: 'brand', name: 'Brand', kind: 'color', values: { Light: '#203040', Dark: '#10a050' } }
   const other = { id: 'other', name: 'Other', kind: 'color', values: { Light: '#b02020', Dark: '#c03070' } }
   const alias = { id: 'alias', name: 'Alias', kind: 'color', values: { Light: { alias: 'other' }, Dark: { alias: 'brand' } } }
+  const brokenAlias = { id: 'broken_alias', name: 'BrokenAlias', kind: 'color', values: { Light: { alias: 'missing_var' } } }
   const lookup = (source, color = 'brand') => facade({
     'node.find': () => ({ nodes: [{ id: '2:2' }], total: 1, nextCursor: null }),
     'node.get': () => ({ node: { id: '2:2', styleRefs: { fills: 'paint' }, ...source }, parentId: 'parent' }),
-    'variable.list': () => [brand, other, alias],
+    'variable.list': () => [brand, other, alias, brokenAlias],
     'style.list': () => [{ id: 'paint', kind: 'paint',
       value: [{ kind: 'solid' }, { kind: 'solid', visible: false }, { kind: 'solid' }],
       bindings: { 'fills.0.color': color, 'fills.1.color': 'other', 'fills.2.color': color },
     }],
     'variable.resolve': req => ({ value: req.params.variableId === 'other' ? '#c03070' : '#10a050' }),
   }, { methods: [...METHODS, 'variable.resolve'] })
-  for (const [source, color, vars, styles] of [
-    [{}, 'brand', ['brand'], ['paint']],
-    [{ bindings: { 'fills.0.color': 'other', 'fills.2.color': 'other' } }, 'brand', ['other'], ['paint']],
-    [{ sketchLayerStyleOverridden: true }, 'brand', [], []],
-    [{}, 'alias', [], ['paint']],
-    [{ instance: { componentId: 'main' } }, 'brand', [], ['paint']],
+  for (const [source, color, vars, resolveVars, styles] of [
+    [{}, 'brand', ['brand'], ['brand'], ['paint']],
+    [{ bindings: { 'fills.0.color': 'other', 'fills.2.color': 'other' } }, 'brand', ['other'], ['other'], ['paint']],
+    [{ sketchLayerStyleOverridden: true }, 'brand', [], [], []],
+    [{}, 'alias', ['brand', 'other', 'alias'], ['alias'], ['paint']],
+    [{}, 'broken_alias', [], [], ['paint']],
+    [{ instance: { componentId: 'main' } }, 'brand', [], [], ['paint']],
   ]) {
     const { api, calls } = lookup(source, color)
     const { result } = ok(await api.callTool('get_variable_defs', { fileKey: FILE_KEY, nodeId: '2:2' }))
     assert.deepEqual(result.variables.map(v => v.id), vars)
     assert.deepEqual(result.styles.map(s => s.id), styles)
-    assert.deepEqual(calls.filter(call => call.method === 'variable.resolve').map(call => [call.params.variableId, call.expectedRevision]), vars.map(v => [v, 4]))
+    assert.deepEqual(calls.filter(call => call.method === 'variable.resolve').map(call => [call.params.variableId, call.expectedRevision]), resolveVars.map(v => [v, 4]))
   }
 })
 
@@ -1625,4 +1627,179 @@ test('get_design_context emits valid Tailwind v3 opacity classes, avoids double-
   assert.ok(byChild.StyledText.classes.includes('underline'))
   assert.ok(result.unmapped.some(u => u.nodeId === 'styled-text' && u.field === 'text.style.paragraphSpacing'))
   assert.ok(byChild.BothDecText.classes.includes('[text-decoration-line:underline_line-through]'))
+})
+
+test('#7418 get_variable_defs resolves multi-mode aliases, glass/secondaryColor & alias style bindings, per-field Sketch overrides, and get_metadata hides protected pages', async () => {
+  const vars = [
+    { id: 'var_white', name: 'White', collection: 'col_base', kind: 'color', values: { light: '#ffffff', dark: '#ffffff' } },
+    { id: 'var_dark', name: 'Dark', collection: 'col_base', kind: 'color', values: { light: '#111827', dark: '#111827' } },
+    { id: 'var_surface', name: 'Surface', collection: 'col_theme', kind: 'color', values: { light: { alias: 'var_white' }, dark: { alias: 'var_dark' } } },
+    { id: 'var_glass_tint', name: 'GlassTint', collection: 'col_theme', kind: 'color', values: { light: '#38bdf8' } },
+    { id: 'var_noise_sec', name: 'NoiseSecondary', collection: 'col_theme', kind: 'color', values: { light: '#f43f5e' } },
+    { id: 'var_style_alias', name: 'StyleSurface', collection: 'col_theme', kind: 'color', values: { light: { alias: 'var_white' }, dark: { alias: 'var_dark' } } },
+    { id: 'var_text_size', name: 'HeadingSize', collection: 'col_type', kind: 'number', values: { light: 24 } },
+    { id: 'var_shadow_col', name: 'ShadowColor', collection: 'col_theme', kind: 'color', values: { light: '#00000040' } },
+  ]
+  const styles = [
+    {
+      id: 'st_glass', kind: 'effect', name: 'Glass',
+      value: [
+        { kind: 'glass', visible: true, glass: { tintColor: '#38bdf8' } },
+        { kind: 'noise', visible: true, noise: { secondaryColor: '#f43f5e' } },
+      ],
+      bindings: {
+        'effects.0.glass.tintColor': 'var_glass_tint',
+        'effects.1.noise.secondaryColor': 'var_noise_sec',
+      },
+    },
+    {
+      id: 'st_alias_fill', kind: 'paint', name: 'AliasFill',
+      value: [{ kind: 'solid', visible: true, color: '#ffffff' }],
+      bindings: { 'fills.0.color': 'var_style_alias' },
+    },
+    {
+      id: 'st_text', kind: 'text', name: 'Heading',
+      value: { fontSize: 24 },
+      bindings: { fontSize: 'var_text_size' },
+    },
+    {
+      id: 'st_shadow', kind: 'effect', name: 'Elevation',
+      value: [{ kind: 'dropShadow', visible: true, color: '#00000040' }],
+      bindings: { 'effects.0.color': 'var_shadow_col' },
+    },
+  ]
+  const doc = {
+    id: 'doc-1',
+    name: 'Facade 7418',
+    pages: [
+      { id: 'page_main', name: 'Main Page', children: ['root_frame'] },
+      { id: 'page_ext_lib', name: 'ExtLib', children: ['lib_node'] },
+      { id: 'page_internal', name: 'Internal', children: ['int_node'] },
+      { id: 'page_aux', name: 'Aux', children: ['aux_node'] },
+      { id: 'page_flag', name: 'Flagged', internalOnly: true, children: ['flag_node'] },
+    ],
+    designSystem: {
+      libraries: { lib1: { name: 'ExtLib', pageId: 'page_ext_lib', componentIds: ['lib_node'] } },
+      sketchContainers: {
+        figDocument: { source: 'figma', internalPages: ['page_internal'] },
+        sketchAuxiliaryPages: { page_aux: 'Aux' },
+      },
+    },
+  }
+  const nodeMap = {
+    root_frame: { id: 'root_frame', kind: 'frame', name: 'Root', pageId: 'page_main' },
+    light_card: {
+      id: 'light_card', kind: 'rectangle', name: 'LightCard', pageId: 'page_main',
+      variableModes: { col_theme: 'light' },
+      bindings: { 'fills.0.color': 'var_surface' },
+      styleRefs: { effects: 'st_glass' },
+    },
+    dark_card: {
+      id: 'dark_card', kind: 'rectangle', name: 'DarkCard', pageId: 'page_main',
+      variableModes: { col_theme: 'dark' },
+      bindings: { 'fills.0.color': 'var_surface' },
+    },
+    alias_style_card: {
+      id: 'alias_style_card', kind: 'rectangle', name: 'AliasStyleCard', pageId: 'page_main',
+      variableModes: { col_theme: 'dark' },
+      styleRefs: { fills: 'st_alias_fill' },
+    },
+    overridden_text: {
+      id: 'overridden_text', kind: 'text', name: 'OverriddenText', pageId: 'page_main',
+      styleRefs: { textStyle: 'st_text' },
+      sketchTextStyleOverridden: true,
+    },
+    overridden_fill_with_shadow: {
+      id: 'overridden_fill_with_shadow', kind: 'rectangle', name: 'ShadowCard', pageId: 'page_main',
+      styleRefs: { fills: 'st_alias_fill', effects: 'st_shadow' },
+      sketchLayerStyleOverridden: true,
+    },
+    lib_node: { id: 'lib_node', kind: 'frame', name: 'LibMaster', pageId: 'page_ext_lib' },
+  }
+  const { api } = facade({
+    'document.get': () => doc,
+    'page.list': () => ({ pages: doc.pages }),
+    'node.find': request => {
+      if (request.params.rootId === 'root_frame') {
+        return {
+          nodes: ['root_frame', 'light_card', 'dark_card', 'alias_style_card', 'overridden_text', 'overridden_fill_with_shadow']
+            .map(id => ({ id, kind: nodeMap[id].kind, pageId: 'page_main' })),
+          total: 6, nextCursor: null,
+        }
+      }
+      return {
+        nodes: Object.values(nodeMap).map(n => ({ id: n.id, kind: n.kind, pageId: n.pageId })),
+        total: Object.keys(nodeMap).length, nextCursor: null,
+      }
+    },
+    'node.get': request => ({ node: nodeMap[request.params.id], pageId: nodeMap[request.params.id]?.pageId, parentId: 'root_frame' }),
+    'variable.list': () => vars,
+    'style.list': () => styles,
+    'variable.resolve': request => {
+      const { variableId, nodeId } = request.params
+      const isDark = nodeId === 'dark_card' || nodeId === 'alias_style_card'
+      if (variableId === 'var_surface' || variableId === 'var_style_alias') {
+        return { value: isDark ? '#111827' : '#ffffff', modes: { col_theme: isDark ? 'dark' : 'light' } }
+      }
+      const literalMap = {
+        var_glass_tint: '#38bdf8',
+        var_noise_sec: '#f43f5e',
+        var_shadow_col: '#00000040',
+        var_text_size: 24,
+      }
+      return { value: literalMap[variableId] ?? '#000000', modes: { col_theme: 'light' } }
+    },
+  }, { methods: [...METHODS, 'variable.resolve'] })
+
+  // 1-4. get_variable_defs on root_frame:
+  const defs = ok(await api.callTool('get_variable_defs', { fileKey: FILE_KEY, nodeId: 'root_frame' })).result
+
+  // Multi-mode alias variable Surface resolves to primitive string in variableDefs, never { alias: ... }.
+  assert.equal(typeof defs.variableDefs.Surface, 'string')
+  assert.equal(defs.variableDefs.Surface, '#ffffff')
+  const surfaceEntry = defs.variables.find(v => v.id === 'var_surface')
+  assert.equal(surfaceEntry.resolvedValues.length, 2)
+
+  // Glass tintColor and noise secondaryColor style bindings are included.
+  assert.equal(defs.variableDefs.GlassTint, '#38bdf8')
+  assert.equal(defs.variableDefs.NoiseSecondary, '#f43f5e')
+  assert.ok(defs.variables.some(v => v.id === 'var_glass_tint'))
+  assert.ok(defs.variables.some(v => v.id === 'var_noise_sec'))
+
+  // Style-level alias variable is included and resolved.
+  assert.equal(defs.variableDefs.StyleSurface, '#111827')
+  assert.ok(defs.variables.some(v => v.id === 'var_style_alias'))
+
+  // sketchTextStyleOverridden excludes st_text and var_text_size.
+  assert.equal(defs.styles.some(s => s.id === 'st_text'), false)
+  assert.equal(defs.variables.some(v => v.id === 'var_text_size'), false)
+  assert.equal(Object.hasOwn(defs.variableDefs, 'HeadingSize'), false)
+
+  // sketchLayerStyleOverridden on ShadowCard keeps active st_shadow and var_shadow_col.
+  assert.ok(defs.styles.some(s => s.id === 'st_shadow'))
+  assert.ok(defs.variables.some(v => v.id === 'var_shadow_col'))
+  assert.equal(defs.variableDefs.ShadowColor, '#00000040')
+
+  // Verify unresolved alias without variable.resolve still projects primitive instead of { alias }.
+  const { api: noResolveApi } = facade({
+    'document.get': () => doc,
+    'page.list': () => ({ pages: doc.pages }),
+    'node.find': () => ({ nodes: [{ id: 'light_card', kind: 'rectangle', pageId: 'page_main' }], total: 1, nextCursor: null }),
+    'node.get': () => ({ node: nodeMap.light_card, pageId: 'page_main', parentId: 'root_frame' }),
+    'variable.list': () => vars,
+    'style.list': () => styles,
+  })
+  const noResolveDefs = ok(await noResolveApi.callTool('get_variable_defs', { fileKey: FILE_KEY, nodeId: 'light_card' })).result
+  assert.equal(noResolveDefs.variableDefs.Surface, '#ffffff')
+
+  // 5. get_metadata excludes external library, Figma internal, Sketch auxiliary, and internalOnly pages.
+  const meta = ok(await api.callTool('get_metadata', { fileKey: FILE_KEY })).result
+  assert.deepEqual(meta.pages, [{ id: '0:1', name: 'Main Page' }])
+  assert.doesNotMatch(meta.xml, /ExtLib|Internal|Aux|Flagged/)
+
+  // Protected page index 0:2 is not resolved to ExtLib.
+  const unknownPage = ok(await api.callTool('get_metadata', { fileKey: FILE_KEY, nodeId: '0:2' })).result
+  assert.equal(unknownPage.scope, 'pages')
+  assert.equal(unknownPage.unresolvedNodeId, '0:2')
+  assert.deepEqual(unknownPage.pages, [{ id: '0:1', name: 'Main Page' }])
 })

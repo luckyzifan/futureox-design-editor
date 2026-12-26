@@ -197,21 +197,30 @@ function disambiguateDocumentPaths(tasks: AllAssetTask[]) {
   const used = new Set<string>()
   for (const group of groups.values()) if (new Set(group.map(task => task.pageId)).size <= 1) used.add(key(group[0].path))
   for (const group of groups.values()) {
-    if (new Set(group.map(task => task.pageId)).size <= 1) continue
+    const byPage = new Map<string, AllAssetTask[]>()
     for (const task of group) {
-      const base = task.path.includes('/')
-        ? `${filename(task.pageName)}/${task.path}`
-        : `${filename(task.pageName)}-${task.path}`
+      const pageTasks = byPage.get(task.pageId)
+      if (pageTasks) pageTasks.push(task)
+      else byPage.set(task.pageId, [task])
+    }
+    if (byPage.size <= 1) continue
+    for (const pageTasks of byPage.values()) {
+      const sample = pageTasks[0]
+      const base = sample.path.includes('/')
+        ? `${filename(sample.pageName)}/${sample.path}`
+        : `${filename(sample.pageName)}-${sample.path}`
       let candidate = base
       const extension = /\.[^./]+$/.exec(base)?.[0] ?? ''
       const stem = extension ? base.slice(0, -extension.length) : base
       for (let number = 2; used.has(key(candidate)); number++) candidate = `${stem} (${number})${extension}`
       used.add(key(candidate))
-      task.path = candidate
-      if (!task.hidden && !safeAssetRelativePath(candidate)) {
-        task.executable = false
-        task.blockReason = ALL_ASSETS_PATH_REASON
-        task.pixelCount = 0
+      for (const task of pageTasks) {
+        task.path = candidate
+        if (!task.hidden && !safeAssetRelativePath(candidate)) {
+          task.executable = false
+          task.blockReason = ALL_ASSETS_PATH_REASON
+          task.pixelCount = 0
+        }
       }
     }
   }
