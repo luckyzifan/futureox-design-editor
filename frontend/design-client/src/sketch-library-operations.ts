@@ -13,6 +13,8 @@ import {
   type LibraryPackage,
 } from './design-system'
 import type { Editor } from './engine'
+import { allParents } from './geometry'
+import { isEffectivelyLocked } from './layer-lock'
 import { exportSketchInWorker, importFileInWorker } from './import-file-worker'
 import { ImportOwner, importStep, type ImportRequest } from './import-ownership'
 import { commitPendingEdits } from './pending-edits'
@@ -401,17 +403,40 @@ export async function loadLibraryDocumentForEdit(
  * Useful when a document still links instances, styles or color variables. */
 export function detachAndUninstallLibrary(editor: Editor, base: DesignDocument, id: string, locale: InterfaceLocale) {
   if (
+    editor.readOnly ||
     editor.authoredDocument !== base ||
     editor.interactionActive ||
     editor.state.busy
   )
     return false
-  const libraryPageId = base.designSystem?.libraries[id]?.pageId
+  const en = locale === 'en'
+  const lockedMessage = libraryMessage(
+    locale,
+    '存在已锁定的组件库实例，请先解锁后再解绑并卸载组件库',
+    'Unlock locked library instances before unbinding and uninstalling the library.',
+  )
+  const baseLibrary = base.designSystem?.libraries[id]
+  if (baseLibrary) {
+    const basePrefix = `${id}/`
+    const baseLowerPrefix = `${id.toLowerCase()}/`
+    const baseLibraryNodes = new Set([...Object.values(baseLibrary.nodeMap), ...baseLibrary.componentIds])
+    const baseForeign = (value: unknown) =>
+      typeof value === 'string' &&
+      (baseLibraryNodes.has(value) || sameId(value, id) || value.startsWith(basePrefix) || value.toLowerCase().startsWith(baseLowerPrefix))
+    const baseParents = allParents(base)
+    for (const node of Object.values(base.nodes)) {
+      if (baseLibraryNodes.has(node.id) || !node.instance || node.instanceOrigin) continue
+      if (baseForeign(node.instance.componentId) && isEffectivelyLocked(base, node.id, baseParents)) {
+        editor.notify(lockedMessage, { key: 'sketchLibraryUninstallFailed', error: lockedMessage })
+        return false
+      }
+    }
+  }
+  const libraryPageId = baseLibrary?.pageId
   if (libraryPageId && libraryPageId === editor.state.page) {
     const fallback = editor.state.doc.pages.find(page => page.id !== libraryPageId)
     if (fallback) editor.switchPage(fallback.id)
   }
-  const en = locale === 'en'
   let committed = false
   try {
     const result = editor.change(en ? 'Unbind and Uninstall Library' : '解绑并卸载组件库', draft => {
@@ -424,6 +449,13 @@ export function detachAndUninstallLibrary(editor: Editor, base: DesignDocument, 
       const foreign = (value: unknown) =>
         typeof value === 'string' &&
         (libraryNodes.has(value) || sameId(value, id) || value.startsWith(prefix) || value.toLowerCase().startsWith(lowerPrefix))
+      const initialParents = allParents(draft)
+      for (const node of Object.values(draft.nodes)) {
+        if (libraryNodes.has(node.id) || !node.instance || node.instanceOrigin) continue
+        if (foreign(node.instance.componentId) && isEffectivelyLocked(draft, node.id, initialParents)) {
+          throw new Error(lockedMessage)
+        }
+      }
       const beforeSystem = base.designSystem
       if (beforeSystem) {
         for (const [variableId, variable] of Object.entries(system.variables)) {
@@ -481,20 +513,27 @@ export function detachAndUninstallLibrary(editor: Editor, base: DesignDocument, 
           if (!Object.keys(page.variableModes).length) delete page.variableModes
         }
       }
-      stripPrototypeVariableReferences(draft.prototype?.interactions, foreign)
       let detached = true
       let guard = 0
       while (detached && guard++ < 64) {
         detached = false
+        const stepParents = allParents(draft)
         for (const node of Object.values(draft.nodes)) {
           if (libraryNodes.has(node.id) || !node.instance || node.instanceOrigin) continue
           if (foreign(node.instance.componentId)) {
+            if (isEffectivelyLocked(draft, node.id, stepParents)) {
+              throw new Error(lockedMessage)
+            }
             detach(draft, node.id, base)
             delete node.instance
             detached = true
           }
         }
       }
+      // Strip foreign prototype variable/collection references AFTER all
+      // `detach()` calls complete so interactions promoted from instance
+      // `overrides.$root.prototypeInteractions` (or templates) are cleaned too.
+      stripPrototypeVariableReferences(draft.prototype?.interactions, foreign)
       // Materialized descendants inherit a nested library instance through
       // instanceOrigin and cannot be detached independently; drop the live
       // foreign instance so the kernel rematerializes them from cleaned templates.
@@ -594,6 +633,12 @@ export function detachAndUninstallLibrary(editor: Editor, base: DesignDocument, 
       uninstallLibrary(draft, id)
     })
     committed = result.status === 'committed'
+    if (result.status === 'rejected' && result.message) {
+      editor.notify(result.message, {
+        key: 'sketchLibraryUninstallFailed',
+        error: result.message,
+      })
+    }
   } catch (error) {
     editor.notify(error instanceof Error ? error.message : String(error), {
       key: 'sketchLibraryUninstallFailed',

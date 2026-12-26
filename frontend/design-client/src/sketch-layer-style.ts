@@ -1,17 +1,22 @@
+import { editInstanceOverride, instanceDescendantSource } from './components'
+import { disabledOverrideFields } from './disabled-override-fields'
 import { clearSketchStyleBindings, clearSketchStyleCornerBindings } from './sketch-style-variable-bindings'
 import { captureNodeStyleBindings, variableValue, type DesignSystem } from './design-system'
 import { applySharedContext, captureSharedContext, readSharedStyleContext, writeSharedStyleContext, type SharedStyleContext } from './sketch-shared-context'
 import { applySharedCorners, captureSharedCorners } from './sketch-shared-corners'
 import { sketchLayerPreference } from './sketch-layer-preference'
 import { applySharedFade, readSharedStyleFade, writeSharedStyleFade } from './sketch-shared-fade'
+import { syncInstanceOverrideSharedCorners } from './sketch-library-resources'
 import { cloneValue } from './draft'
 import { equalValue } from './document-patch'
 import type { Editor } from './engine'
-import { allParents } from './geometry'
+import { allParents, type ParentMap } from './geometry'
 import { isEffectivelyLocked } from './layer-lock'
 import type { DesignDocument, DesignNode, Effect, Paint, SketchFade } from './model'
 import { commitPendingEdits } from './pending-edits'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason, type ProtectedNodeScope } from './protected-node'
 import { editableAsset } from './sketch-assets'
+import { readSketchNodeBinding } from './sketch-node-bindings'
 
 export type LayerStyle = DesignSystem['styles'][string]
 
@@ -208,6 +213,147 @@ export function keepSketchLayerStyleEdit(doc: DesignDocument, node: DesignNode, 
   }
 }
 
+/** True when a materialized `instanceOrigin` sublayer is disallowed from
+ * shared-style overrides by `allowsOverrides: false`, `sketchAllowsOverrides: 'false'`,
+ * `disabledOverrideFields`, `component.disabledOverrides`, or a locked/protected owner. */
+export function isSketchStyleOverrideBlocked(
+  doc: DesignDocument,
+  node: DesignNode,
+  parents: ParentMap = allParents(doc),
+  category: 'layer' | 'text' = node.kind === 'text' ? 'text' : 'layer',
+  scope: ProtectedNodeScope = createProtectedNodeScope(doc, parents),
+): boolean {
+  if (!node.instanceOrigin) return false
+  const explicitlyDisallowed = (target: DesignNode | undefined) =>
+    !!target && readSketchNodeBinding(doc, target, 'sketchAllowsOverrides') === 'false'
+  if (explicitlyDisallowed(node)) return true
+  const disabled = disabledOverrideFields(doc, node.id, parents)
+  if (disabled) {
+    if (category === 'text') {
+      if (disabled.has('textStyle')) return true
+    } else if (disabled.has('layerStyle') || disabled.has('fillColor') || disabled.has('fills')) {
+      return true
+    }
+  }
+  const sourceLeaf = instanceDescendantSource(doc, node.id) ?? doc.nodes[node.instanceOrigin.source]
+  if (explicitlyDisallowed(sourceLeaf)) return true
+  for (let at: string | undefined = sourceLeaf?.id; at && doc.nodes[at]; at = parents.get(at)) {
+    if (doc.nodes[at].component && explicitlyDisallowed(doc.nodes[at])) return true
+  }
+  let cursor: DesignNode | undefined = node
+  for (let guard = 0; cursor?.instanceOrigin && guard < 32; guard++) {
+    const owner: DesignNode | undefined = doc.nodes[cursor.instanceOrigin.owner]
+    if (!owner?.instance) return true
+    if (isEffectivelyLocked(doc, owner.id, parents) || protectedNodeReason(doc, owner.id, scope) !== null) return true
+    if (explicitlyDisallowed(owner)) return true
+    const master: DesignNode | undefined = doc.nodes[owner.instance.componentId]
+    if (!master?.component) return true
+    if (explicitlyDisallowed(master)) return true
+    const disabledKeys = master.component.disabledOverrides
+    if (disabledKeys?.length) {
+      const { key, source: sourceId } = cursor.instanceOrigin
+      if (disabledKeys.includes(key) || (sourceId && disabledKeys.includes(sourceId))) return true
+    }
+    cursor = owner
+  }
+  for (let at: string | undefined = node.id; at && doc.nodes[at]; at = parents.get(at)) {
+    const current = doc.nodes[at]
+    const compId = current.instance?.componentId
+    if (compId && explicitlyDisallowed(doc.nodes[compId])) return true
+  }
+  return false
+}
+
+function clearInstanceOverrideStyleBindings(fields: Record<string, unknown>, prefixes: readonly string[]) {
+  const raw = fields.bindings
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return
+  const next = { ...(raw as Record<string, string>) }
+  let changed = false
+  for (const key of Object.keys(next)) {
+    if (prefixes.some(prefix => key === prefix || key.startsWith(`${prefix}.`))) {
+      delete next[key]
+      changed = true
+    }
+  }
+  if (!changed) return
+  if (Object.keys(next).length) fields.bindings = next
+  else delete fields.bindings
+}
+
+function restoreInstanceLayerStyleOverride(
+  doc: DesignDocument,
+  node: DesignNode,
+  styleId: string,
+  style: LayerStyle,
+  fade?: SketchFade,
+) {
+  const origin = node.instanceOrigin
+  if (!origin) return
+  const owner = doc.nodes[origin.owner]
+  if (!owner?.instance) return
+  const sourceNode = instanceDescendantSource(doc, node.id)
+  const resetStrokes = !node.styleRefs?.strokes
+  const resetEffects = !node.styleRefs?.effects
+  editInstanceOverride(doc, node.id, fields => {
+    const prefixes = ['fills']
+    if (resetStrokes) prefixes.push('strokes')
+    if (resetEffects) prefixes.push('effects')
+    if (style.sketchCorners?.enabled && (node.kind === 'rectangle' || node.kind === 'frame')) {
+      prefixes.push('radii', 'cornerRadius')
+    }
+    clearInstanceOverrideStyleBindings(fields, prefixes)
+    delete fields.fills
+    if (resetStrokes) {
+      delete fields.strokes
+      delete fields.strokeWeights
+    }
+    if (resetEffects) delete fields.effects
+    delete fields.opacity
+    delete fields.blend
+    delete fields.sketchLayerStyleOverridden
+    if (style.sketchCorners?.enabled) {
+      delete fields.radii
+      delete fields.smoothing
+      delete fields.cornerStyle
+      delete fields.cornerStyles
+      delete fields.autoCorners
+    }
+    if (fade !== undefined) {
+      if (equalValue(sourceNode?.sketchFade, fade)) delete fields.sketchFade
+      else fields.sketchFade = cloneValue(fade)
+    } else {
+      delete fields.sketchFade
+    }
+    const nextRefs = { ...(node.styleRefs ?? {}), fills: styleId }
+    if (equalValue(sourceNode?.styleRefs ?? {}, nextRefs)) delete fields.styleRefs
+    else fields.styleRefs = nextRefs
+  })
+  if (style.sketchCorners?.enabled && owner.instance.overrides[origin.key]) {
+    syncInstanceOverrideSharedCorners(doc, owner, origin.key, style.sketchCorners)
+  }
+  if (fade && doc.schemaVersion < 38) doc.schemaVersion = 38
+}
+
+function hasActiveProtectedStyleConsumer(
+  doc: DesignDocument,
+  styleId: string,
+  channel: 'fills' | 'textStyle',
+  scope: ProtectedNodeScope,
+): boolean {
+  for (const node of Object.values(doc.nodes)) {
+    if (node.instanceOrigin) continue
+    if (channel === 'fills') {
+      if (node.styleRefs?.fills !== styleId || node.sketchLayerStyleOverridden) continue
+    } else {
+      if (node.kind !== 'text' || node.styleRefs?.textStyle !== styleId || node.sketchTextStyleOverridden) continue
+    }
+    if (protectedNodeReason(doc, node.id, scope) !== null) return true
+  }
+  return false
+}
+
+export { hasActiveProtectedStyleConsumer }
+
 function editLayerStyle(editor: Editor, styleId: string | undefined, label: string,
   edit: (doc: DesignDocument, node: DesignNode, id: string, style: LayerStyle) => void,
   requireEditable = false) {
@@ -215,19 +361,35 @@ function editLayerStyle(editor: Editor, styleId: string | undefined, label: stri
   const [id] = selection
   const generation = editor.sessionGeneration
   const selectedStyle = () => {
-    if (editor.sessionGeneration !== generation || editor.state.page !== page || editor.state.doc.id !== doc.id ||
+    if (editor.readOnly || editor.sessionGeneration !== generation || editor.state.page !== page || editor.state.doc.id !== doc.id ||
         editor.state.selection.length !== 1 || editor.state.selection[0] !== id || editor.interactionActive ||
         editor.state.busy || editor.topSelection()[0] !== id) return
-    const selected = editor.state.doc.nodes[id]
-    if (!selected || selected.instance || isEffectivelyLocked(editor.state.doc, selected.id, editor.parentMap())) return
+    const currentDoc = editor.state.doc
+    if (isProtectedPage(currentDoc, page)) return
+    const selected = currentDoc.nodes[id]
+    const parents = editor.parentMap()
+    const scope = createProtectedNodeScope(currentDoc, parents)
+    if (!selected || selected.instance || isEffectivelyLocked(currentDoc, selected.id, parents) ||
+        protectedNodeReason(currentDoc, selected.id, scope) !== null ||
+        isSketchStyleOverrideBlocked(currentDoc, selected, parents, 'layer', scope)) return
     const styleKey = styleId ?? selected.styleRefs?.fills
-    const style = styleKey && editor.state.doc.designSystem?.styles[styleKey]
-    if (style && style.kind === 'paint' && (!requireEditable || !!editableAsset(editor.state.doc, 'layer', styleKey))) return styleKey
+    const style = styleKey && currentDoc.designSystem?.styles[styleKey]
+    if (!style || style.kind !== 'paint') return
+    if (requireEditable && (!editableAsset(currentDoc, 'layer', styleKey) ||
+        hasActiveProtectedStyleConsumer(currentDoc, styleKey, 'fills', scope))) return
+    return styleKey
   }
   const linked = selectedStyle()
   if (!linked || !commitPendingEdits(editor) || selectedStyle() !== linked) return false
   const result = editor.change(label, draft => {
+    if (isProtectedPage(draft, editor.state.page)) return
     const node = draft.nodes[id]
+    const draftParents = allParents(draft)
+    const draftScope = createProtectedNodeScope(draft, draftParents)
+    if (!node || node.instance || isEffectivelyLocked(draft, node.id, draftParents) ||
+        protectedNodeReason(draft, node.id, draftScope) !== null ||
+        isSketchStyleOverrideBlocked(draft, node, draftParents, 'layer', draftScope)) return
+    if (requireEditable && hasActiveProtectedStyleConsumer(draft, linked, 'fills', draftScope)) return
     const style = draft.designSystem?.styles[linked]
     if (style?.kind === 'paint') edit(draft, node, linked, style)
   })
@@ -253,8 +415,14 @@ function restoreLayerStyle(
 }
 
 export function resetSketchLayerStyle(editor: Editor) {
-  return editLayerStyle(editor, undefined, '还原共享样式', (doc, node, id, style) =>
-    restoreLayerStyle(node, style, readSharedStyleFade(doc, id), doc, readSharedStyleContext(doc, id)))
+  return editLayerStyle(editor, undefined, '还原共享样式', (doc, node, id, style) => {
+    const fade = readSharedStyleFade(doc, id)
+    if (node.instanceOrigin) {
+      restoreInstanceLayerStyleOverride(doc, node, id, style, fade)
+      return
+    }
+    restoreLayerStyle(node, style, fade, doc, readSharedStyleContext(doc, id))
+  })
 }
 
 export function updateSketchLayerStyle(editor: Editor, styleId?: string) {
@@ -269,6 +437,7 @@ export function updateSketchLayerStyle(editor: Editor, styleId?: string) {
     else updated.sketchCorners = cloneValue(style.sketchCorners.enabled
       ? captureSharedCorners(source, style.sketchCorners) ?? style.sketchCorners : style.sketchCorners)
     const draftParents = allParents(doc)
+    const protectedScope = createProtectedNodeScope(doc, draftParents)
     const nextBindings = reconcileUpdatedStyleBindings(
       doc,
       source,
@@ -289,8 +458,13 @@ export function updateSketchLayerStyle(editor: Editor, styleId?: string) {
     writeSharedStyleContext(doc, id, nextContext)
     if (doc.schemaVersion < 12) doc.schemaVersion = 12
     bumpStyleEffectsSchema(doc, updated.effects, nextFade)
+    if (source.instanceOrigin && source.styleRefs?.fills === id) {
+      restoreInstanceLayerStyleOverride(doc, source, id, updated, nextFade)
+    }
     for (const node of Object.values(doc.nodes)) {
+      if (node.instanceOrigin) continue
       if (node.styleRefs?.fills === id && (!node.sketchLayerStyleOverridden || node.id === source.id) &&
+          protectedNodeReason(doc, node.id, protectedScope) === null &&
           !isEffectivelyLocked(doc, node.id, draftParents))
         restoreLayerStyle(node, updated, nextFade, doc, nextContext)
     }
