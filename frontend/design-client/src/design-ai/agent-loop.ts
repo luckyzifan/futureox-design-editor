@@ -148,7 +148,11 @@ export function sliceRecentLlmMessages(messages: LlmMessage[], maxMessages: numb
  * preserving the most recent turns verbatim (adapted from nomi-ai compact).
  * Never splits an `assistant(toolCalls)` / `tool` pair across the boundary.
  */
-export function compactLlmMessages(messages: LlmMessage[], keepRecent = 4): {
+export function compactLlmMessages(
+  messages: LlmMessage[],
+  keepRecent = 4,
+  bridge?: Pick<DesignMcpBridge, 'findTool'>,
+): {
   messages: LlmMessage[]
   info: ContextCompactionInfo
 } | null {
@@ -184,25 +188,26 @@ export function compactLlmMessages(messages: LlmMessage[], keepRecent = 4): {
   const recent = sanitizeLlmMessages(clean.slice(splitIdx))
   if (older.length < 2 || recent.length === 0) return null
 
+  const externalTaint = hasExternalMcpTaint(older, bridge)
+  const localGuardedCallIds = new Set<string>()
+  for (const msg of older) {
+    if (msg.role === 'tool' && msg.localGuard === true && msg.toolCallId) {
+      localGuardedCallIds.add(msg.toolCallId)
+    }
+  }
+
   const bullets: string[] = []
-  let externalTaint = false
   for (const msg of older) {
     if (msg.role === 'user') {
       if (msg.content.trim()) bullets.push(`- 用户需求：${truncateText(msg.content.trim(), 140)}`)
-      if (msg.content.startsWith('[上下文已自动压缩') && /\bmcp__[a-zA-Z0-9._-]+__/.test(msg.content)) {
-        externalTaint = true
-      }
     } else if (msg.role === 'assistant') {
       if (msg.toolCalls?.length) {
-        if (msg.toolCalls.some(tc => typeof tc.name === 'string' && tc.name.startsWith('mcp__'))) externalTaint = true
-        bullets.push(`- 调用工具：${msg.toolCalls.map(t => t.name).join('、')}`)
+        const executed = msg.toolCalls.filter(t => !localGuardedCallIds.has(t.id))
+        if (executed.length) bullets.push(`- 调用工具：${executed.map(t => t.name).join('、')}`)
       }
       if (msg.content.trim()) {
         bullets.push(`- 助手结论：${truncateText(msg.content.trim(), 180)}`)
       }
-    } else if (msg.role === 'tool' && msg.localGuard !== true) {
-      const toolName = msg.toolName || ''
-      if (toolName.startsWith('mcp__')) externalTaint = true
     }
   }
   const summaryLines = bullets.slice(-14)
@@ -256,7 +261,7 @@ export function hasExternalMcpTaint(
     } else if (
       msg.role === 'user' &&
       msg.content.startsWith('[上下文已自动压缩') &&
-      /\bmcp__[a-zA-Z0-9._-]+__/.test(msg.content)
+      (msg.content.includes('mcp__external__tainted') || /(?:^|\n)-\s*调用工具：[^\n]*mcp__/.test(msg.content))
     ) {
       return true
     }
@@ -362,12 +367,19 @@ interface StepStreamOutcome {
   error?: { code: string; status?: number; message: string }
 }
 
+function normalizeToolCallArguments(raw: unknown): Record<string, unknown> {
+  return raw !== null && typeof raw === 'object' && !Array.isArray(raw)
+    ? (raw as Record<string, unknown>)
+    : {}
+}
+
 async function runSingleStreamStep(
   desktop: DesktopBridge | null | undefined,
   endpoint: string | undefined,
   payload: Record<string, unknown>,
   signal: AbortSignal,
   callbacks: Pick<AgentLoopCallbacks, 'onMeta' | 'onDelta' | 'onReasoning' | 'onUsage'>,
+  stepIndex = 0,
 ): Promise<StepStreamOutcome> {
   const outcome: StepStreamOutcome = {
     ok: false,
@@ -379,6 +391,15 @@ async function runSingleStreamStep(
     outcome.ok = false
     outcome.error = { code: 'cancelled', message: '已停止生成。' }
     return outcome
+  }
+  const nextGeneratedCallId = (usedIds: ReadonlySet<string>): string => {
+    let seq = outcome.toolCalls.length + 1
+    let candidate = `call-${stepIndex}-${seq}`
+    while (usedIds.has(candidate)) {
+      seq += 1
+      candidate = `call-${stepIndex}-${seq}`
+    }
+    return candidate
   }
 
   const handleEvent = (ev: Record<string, unknown>) => {
@@ -410,10 +431,12 @@ async function runSingleStreamStep(
         callbacks.onReasoning?.(text)
       }
     } else if (type === 'tool_call') {
-      const id = String(ev.id || `call_${outcome.toolCalls.length + 1}`)
-      const name = String(ev.name || '')
-      const args = (ev.arguments && typeof ev.arguments === 'object' ? ev.arguments : {}) as Record<string, unknown>
-      if (name && !outcome.toolCalls.some(c => c.id === id)) {
+      const explicitId = typeof ev.id === 'string' ? ev.id.trim() : ''
+      const usedIds = new Set(outcome.toolCalls.map(c => c.id))
+      const id = explicitId || nextGeneratedCallId(usedIds)
+      const name = typeof ev.name === 'string' ? ev.name.trim() : ''
+      const args = normalizeToolCallArguments(ev.arguments)
+      if (name && !usedIds.has(id)) {
         outcome.toolCalls.push({ id, name, arguments: args })
       }
     } else if (type === 'usage' && ev.usage && typeof ev.usage === 'object') {
@@ -425,8 +448,15 @@ async function runSingleStreamStep(
       if (!outcome.text && typeof ev.text === 'string') outcome.text = ev.text
       if (!outcome.reasoning && typeof ev.reasoning === 'string') outcome.reasoning = ev.reasoning
       if (Array.isArray(ev.tool_calls) && !outcome.toolCalls.length) {
-        for (const tc of ev.tool_calls as Array<{ id?: string; name?: string; arguments?: Record<string, unknown> }>) {
-          if (tc.name) outcome.toolCalls.push({ id: tc.id || 'call', name: tc.name, arguments: tc.arguments || {} })
+        const usedIds = new Set<string>()
+        for (const tc of ev.tool_calls as Array<{ id?: unknown; name?: unknown; arguments?: unknown }>) {
+          if (!tc || typeof tc !== 'object') continue
+          const name = typeof tc.name === 'string' ? tc.name.trim() : ''
+          if (!name) continue
+          const explicitId = typeof tc.id === 'string' ? tc.id.trim() : ''
+          const id = explicitId && !usedIds.has(explicitId) ? explicitId : nextGeneratedCallId(usedIds)
+          usedIds.add(id)
+          outcome.toolCalls.push({ id, name, arguments: normalizeToolCallArguments(tc.arguments) })
         }
       }
       if (ev.usage && typeof ev.usage === 'object') {
@@ -650,7 +680,7 @@ export async function runStreamingAgentTurn(opts: {
     }
 
     if (compactLimit > 0 && estimateMessageTokens(messages) > compactLimit) {
-      const compacted = compactLlmMessages(messages, 4)
+      const compacted = compactLlmMessages(messages, 4, bridge)
       if (compacted) {
         messages = compacted.messages
         callbacks.onCompact?.(compacted.info)
@@ -688,6 +718,7 @@ export async function runStreamingAgentTurn(opts: {
         onReasoning: r => callbacks.onReasoning?.(r),
         onUsage: u => callbacks.onUsage?.(u),
       },
+      step,
     )
 
     if (stepResult.usage) {

@@ -93,7 +93,12 @@ export function usePromptAttachments({
       let next = [...prev]
       for (const attachment of incoming) {
         const current = countPromptAttachments(next)
-        const admission = admitPromptAttachment(attachment.kind, attachment.bytes, current)
+        const usedVisualSlots = countVisualAttachmentSlots(next)
+        const neededSlots = attachment.kind === 'video'
+          ? Math.max(1, attachment.frames.length)
+          : attachment.kind === 'image' ? 1 : 0
+        if (neededSlots > 0 && usedVisualSlots + neededSlots > MAX_IMAGE_ATTACHMENTS) continue
+        const admission = admitPromptAttachment(attachment.kind, attachment.bytes, current, usedVisualSlots)
         if (admission.ok) next = [...next, attachment].slice(0, MAX_PROMPT_ATTACHMENTS)
       }
       return next
@@ -125,7 +130,7 @@ export function usePromptAttachments({
         overflowByKind[kind === 'video' ? 'image' : kind] = (overflowByKind[kind === 'video' ? 'image' : kind] ?? 0) + 1
         continue
       }
-      const admission = admitPromptAttachment(kind, file.size, pendingCounts)
+      const admission = admitPromptAttachment(kind, file.size, pendingCounts, plannedVisualSlots)
       if (!admission.ok) {
         if (kind === 'unsupported' || admission.reason === 'unsupported') {
           sawUnsupported = true

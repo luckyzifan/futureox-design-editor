@@ -46,6 +46,25 @@ export function collectVisibleUserNodes(doc: DesignDocument): DesignNode[] {
   return visibleNodes
 }
 
+function canonicalColorToken(raw: string): string {
+  const trimmed = raw.trim()
+  if (trimmed.startsWith('#')) {
+    const body = trimmed.slice(1)
+    if (/^[0-9a-fA-F]{3}$/.test(body)) {
+      return `#${body[0]}${body[0]}${body[1]}${body[1]}${body[2]}${body[2]}`.toUpperCase()
+    }
+    if (/^[0-9a-fA-F]{4}$/.test(body)) {
+      const expanded = `${body[0]}${body[0]}${body[1]}${body[1]}${body[2]}${body[2]}${body[3]}${body[3]}`.toUpperCase()
+      return expanded.endsWith('FF') ? `#${expanded.slice(0, 6)}` : `#${expanded}`
+    }
+    if (/^[0-9a-fA-F]{8}$/.test(body) && body.slice(6).toUpperCase() === 'FF') {
+      return `#${body.slice(0, 6).toUpperCase()}`
+    }
+    return `#${body.toUpperCase()}`
+  }
+  return trimmed.toUpperCase()
+}
+
 export function extractDesignSystemFromCanvas(editor: Editor): ExtractedDesignSystem {
   const doc = editor.state.doc
   const nodes = collectVisibleUserNodes(doc)
@@ -60,7 +79,7 @@ export function extractDesignSystemFromCanvas(editor: Editor): ExtractedDesignSy
   for (const n of nodes) {
     for (const fill of n.fills) {
       if (fill.visible && fill.kind === 'solid' && fill.color) {
-        const hex = fill.color.toUpperCase()
+        const hex = canonicalColorToken(fill.color)
         colorCounts.set(hex, (colorCounts.get(hex) || 0) + 1)
       }
     }
@@ -76,8 +95,15 @@ export function extractDesignSystemFromCanvas(editor: Editor): ExtractedDesignSy
       }
     }
     if (Array.isArray(n.radii)) {
-      const r = Math.round(n.radii[0] || 0)
-      if (r > 0) radiusCounts.set(r, (radiusCounts.get(r) || 0) + 1)
+      const nodeRadii = new Set<number>()
+      for (const raw of n.radii.slice(0, 4)) {
+        if (typeof raw !== 'number' || !Number.isFinite(raw)) continue
+        const r = Math.round(raw)
+        if (r > 0) nodeRadii.add(r)
+      }
+      for (const r of nodeRadii) {
+        radiusCounts.set(r, (radiusCounts.get(r) || 0) + 1)
+      }
     }
     if (n.kind === 'frame' && n.width >= 200 && n.height >= 120) {
       frameSizeSet.add(`${Math.round(n.width)}×${Math.round(n.height)}`)

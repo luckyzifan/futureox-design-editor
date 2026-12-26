@@ -10,12 +10,13 @@
 import type { Editor } from '../engine'
 import type { InterfaceLocale } from '../interface-preference'
 import type { Point } from '../model'
-import { apply, inverse, worldMatrix } from '../geometry'
+import { apply, tryInverse, worldMatrix } from '../geometry'
 import { openAgentDock } from './design-agent-dock'
 import { findNodePageId } from './design-changes'
 import { formatLayerRef } from './layer-references'
 import { commitPendingEdits } from '../pending-edits'
 import { requestAgentTarget, type AgentTargetDetail } from './target-event'
+import { aiWriteBlocked } from './write-access'
 
 export const MAX_ANNOTATION_QUEUE_ITEMS = 24
 export const MAX_ANNOTATION_NOTE_LENGTH = 800
@@ -59,6 +60,7 @@ type AnnotationQueueCopy = {
   needNotes: string
   missingLayers: string
   pendingEdit: string
+  readOnly: string
   limitReached: (limit: number) => string
   pinLabel: (index: number, name: string) => string
   queueLabel: string
@@ -88,6 +90,7 @@ const ANNOTATION_QUEUE_COPY: Readonly<Record<InterfaceLocale, AnnotationQueueCop
     needNotes: '请先为每条标注填写修改说明。',
     missingLayers: '部分标注的图层已不存在，请删除或重新标注后再发送。',
     pendingEdit: '请先完成当前编辑，再发送标注队列。',
+    readOnly: '当前页面或文档处于只读模式，无法发送标注修改。',
     limitReached: limit => `标注队列最多 ${limit} 条，请先发送或删除部分标注。`,
     pinLabel: (index, name) => `AI 标注 ${index}：${name}`,
     queueLabel: 'AI 画布标注队列',
@@ -115,6 +118,7 @@ const ANNOTATION_QUEUE_COPY: Readonly<Record<InterfaceLocale, AnnotationQueueCop
     needNotes: 'Add a note to every annotation first.',
     missingLayers: 'Some annotated layers no longer exist; delete or re-anchor them before sending.',
     pendingEdit: 'Finish the current edit before sending the annotation queue.',
+    readOnly: 'This page or document is read-only; annotation edits cannot be sent.',
     limitReached: limit => `The annotation queue holds at most ${limit} annotations; send or delete some first.`,
     pinLabel: (index, name) => `AI annotation ${index}: ${name}`,
     queueLabel: 'AI canvas annotation queue',
@@ -315,7 +319,11 @@ export function annotationWorldPoint(editor: Editor, item: AiAnnotation): Point 
 export function anchorFromWorldPoint(editor: Editor, nodeId: string, world: Point): Point | null {
   const doc = editor.state.doc
   if (!doc.nodes[nodeId]) return null
-  return apply(inverse(worldMatrix(doc, nodeId)), world)
+  if (!Number.isFinite(world.x) || !Number.isFinite(world.y)) return null
+  const inv = tryInverse(worldMatrix(doc, nodeId))
+  if (!inv) return null
+  const local = apply(inv, world)
+  return Number.isFinite(local.x) && Number.isFinite(local.y) ? local : null
 }
 
 export function locateAnnotation(editor: Editor, item: AiAnnotation): boolean {
@@ -360,9 +368,21 @@ export function sendAnnotationQueue(editor: Editor, locale: InterfaceLocale): An
   const copy = annotationQueueCopy(locale)
   const current = stateForDocument(editor.state.doc.id)
   if (current.items.length === 0) return { sent: false, reason: copy.empty }
+  if (editor.readOnly || aiWriteBlocked(editor)) {
+    return { sent: false, reason: editor.readOnlyMessage || copy.readOnly }
+  }
+  if (editor.state.busy || editor.interactionActive) {
+    return { sent: false, reason: copy.pendingEdit }
+  }
   const issues = annotationQueueIssues(editor, current.items, locale)
   if (issues.length > 0) return { sent: false, reason: issues[0] }
   if (!commitPendingEdits(editor)) return { sent: false, reason: copy.pendingEdit }
+  if (editor.readOnly || aiWriteBlocked(editor)) {
+    return { sent: false, reason: editor.readOnlyMessage || copy.readOnly }
+  }
+  if (editor.state.busy || editor.interactionActive) {
+    return { sent: false, reason: copy.pendingEdit }
+  }
   const prompt = annotationQueuePrompt(editor, current.items, locale)
   const selection = [...new Set(current.items.map(item => item.nodeId))]
   const detail: AgentTargetDetail = {

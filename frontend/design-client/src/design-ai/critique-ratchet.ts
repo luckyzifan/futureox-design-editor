@@ -106,7 +106,10 @@ function parseSinglePanelistBody(body: string): {
   if (jsonCandidate.startsWith('{') && jsonCandidate.endsWith('}')) {
     try {
       const obj = JSON.parse(jsonCandidate) as Record<string, unknown>
-      const score = validScore(typeof obj.score === 'string' ? Number(obj.score) : obj.score)
+      const rawScore = typeof obj.score === 'string'
+        ? (obj.score.trim() === '' ? Number.NaN : Number(obj.score.trim()))
+        : obj.score
+      const score = validScore(rawScore)
       const summary = typeof obj.summary === 'string' ? obj.summary.trim() : ''
       const issues = Array.isArray(obj.issues)
         ? obj.issues.filter((x): x is string => typeof x === 'string' && x.trim().length > 0).map(s => s.trim())
@@ -154,7 +157,9 @@ export function parsePanelistTags(text: string): ParsedPanelistOutput {
     if (isScoringRole(role)) {
       if (parsed.score !== null) {
         scores[role] = parsed.score
-      } else if (!malformedRoles.includes(role)) {
+        const malformedIdx = malformedRoles.indexOf(role)
+        if (malformedIdx >= 0) malformedRoles.splice(malformedIdx, 1)
+      } else if (scores[role] === undefined && !malformedRoles.includes(role)) {
         malformedRoles.push(role)
       }
     }
@@ -210,9 +215,35 @@ export function createCritiqueRatchet<TSnapshot = unknown>(options: {
 
   const history: CritiqueRoundRecord<TSnapshot>[] = []
   let best: CritiqueRoundRecord<TSnapshot> | null = null
+  let terminalDecision: CritiqueDecision<TSnapshot> | null = null
 
   return {
     recordRound(parsed, snapshot) {
+      if (terminalDecision) return terminalDecision
+      if (history.length >= maxRounds) {
+        terminalDecision = best
+          ? {
+              status: 'ship_best',
+              round: history.length,
+              maxRounds,
+              threshold,
+              composite: best.composite,
+              bestRound: best,
+              missingRoles: [],
+              reason: `Reached maxRounds (${maxRounds}); shipping best round #${best.round} (${best.composite?.toFixed(2)}).`,
+            }
+          : {
+              status: 'degraded',
+              round: history.length,
+              maxRounds,
+              threshold,
+              composite: null,
+              bestRound: null,
+              missingRoles: SCORING_ROLES,
+              reason: `Reached maxRounds (${maxRounds}) without a valid scoring round.`,
+            }
+        return terminalDecision
+      }
       const round = history.length + 1
       if (!parsed.complete) {
         const rec: CritiqueRoundRecord<TSnapshot> = {
@@ -224,7 +255,7 @@ export function createCritiqueRatchet<TSnapshot = unknown>(options: {
           snapshot,
         }
         history.push(rec)
-        return {
+        const decision: CritiqueDecision<TSnapshot> = {
           status: 'degraded',
           round,
           maxRounds,
@@ -234,6 +265,8 @@ export function createCritiqueRatchet<TSnapshot = unknown>(options: {
           missingRoles: parsed.missingRoles,
           reason: `Missing required panelist scores: ${parsed.missingRoles.join(', ')}`,
         }
+        if (round >= maxRounds) terminalDecision = decision
+        return decision
       }
 
       const composite = computeWeightedComposite(parsed.scores as Record<ScoringPanelistRole, number>)
@@ -251,7 +284,7 @@ export function createCritiqueRatchet<TSnapshot = unknown>(options: {
       }
 
       if (composite >= threshold) {
-        return {
+        terminalDecision = {
           status: 'ship',
           round,
           maxRounds,
@@ -261,10 +294,11 @@ export function createCritiqueRatchet<TSnapshot = unknown>(options: {
           missingRoles: [],
           reason: `Composite ${composite.toFixed(2)} met ship threshold ${threshold.toFixed(1)}.`,
         }
+        return terminalDecision
       }
 
       if (round >= maxRounds) {
-        return {
+        terminalDecision = {
           status: 'ship_best',
           round,
           maxRounds,
@@ -274,6 +308,7 @@ export function createCritiqueRatchet<TSnapshot = unknown>(options: {
           missingRoles: [],
           reason: `Reached maxRounds (${maxRounds}); shipping best round #${best.round} (${best.composite?.toFixed(2)}).`,
         }
+        return terminalDecision
       }
 
       return {
@@ -289,7 +324,8 @@ export function createCritiqueRatchet<TSnapshot = unknown>(options: {
     },
 
     abort(reason) {
-      return {
+      if (terminalDecision) return terminalDecision
+      terminalDecision = {
         status: reason,
         round: history.length,
         maxRounds,
@@ -299,6 +335,7 @@ export function createCritiqueRatchet<TSnapshot = unknown>(options: {
         missingRoles: [],
         reason: reason === 'timed_out' ? 'Critique loop timed out; keeping best verified round.' : 'Critique loop interrupted by user.',
       }
+      return terminalDecision
     },
 
     rounds: () => history,

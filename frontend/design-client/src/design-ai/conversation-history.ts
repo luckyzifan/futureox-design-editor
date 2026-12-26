@@ -35,6 +35,37 @@ function taggedRowIndex(
   return rowsById.get(message.sourceRowId)
 }
 
+function untaggedCompactedSuffix(
+  rows: readonly ConversationHistoryRow[],
+  messages: readonly LlmMessage[],
+): {
+  allUserRowIndices: number[]
+  retainedUserIndices: number[]
+  retainedStartOrdinal: number
+} | null {
+  let lastSummaryIndex = -1
+  for (let index = 0; index < messages.length; index += 1) {
+    if (isCompactionSummary(messages[index])) lastSummaryIndex = index
+  }
+  const retainedUserIndices: number[] = []
+  for (let index = lastSummaryIndex + 1; index < messages.length; index += 1) {
+    if (messages[index].role === 'user') retainedUserIndices.push(index)
+  }
+  const allUserRowIndices: number[] = []
+  for (let index = 0; index < rows.length; index += 1) {
+    if (rows[index].role === 'user') allUserRowIndices.push(index)
+  }
+  const retainedStartOrdinal = allUserRowIndices.length - retainedUserIndices.length
+  if (retainedStartOrdinal < 0) return null
+  for (let offset = 0; offset < retainedUserIndices.length; offset += 1) {
+    const rowText = rows[allUserRowIndices[retainedStartOrdinal + offset]]?.text
+    if (rowText && !matchesRowText(messages[retainedUserIndices[offset]].content, rowText)) {
+      return null
+    }
+  }
+  return { allUserRowIndices, retainedUserIndices, retainedStartOrdinal }
+}
+
 /** Returns the message slice before the edited/regenerated user row. */
 export function truncateLlmMessagesBeforeUser(
   rows: readonly ConversationHistoryRow[],
@@ -51,6 +82,14 @@ export function truncateLlmMessagesBeforeUser(
     // The target turn was summarized away (or replaced); drop the summary and
     // every retained later turn instead of sending stale future context.
     return []
+  }
+
+  if (messages.some(isCompactionSummary)) {
+    const aligned = untaggedCompactedSuffix(rows, messages)
+    if (!aligned) return []
+    const targetOrdinal = aligned.allUserRowIndices.indexOf(rowIndex)
+    if (targetOrdinal < 0 || targetOrdinal < aligned.retainedStartOrdinal) return []
+    return messages.slice(0, aligned.retainedUserIndices[targetOrdinal - aligned.retainedStartOrdinal])
   }
 
   const userCountBefore = rows.slice(0, rowIndex).filter(row => row.role === 'user').length
@@ -75,7 +114,6 @@ export function truncateLlmMessagesBeforeUser(
       return messages.slice(0, picked)
     }
   }
-  if (messages.some(isCompactionSummary)) return []
   return messages.slice()
 }
 
@@ -91,18 +129,38 @@ export function truncateLlmMessagesThroughRow(
   const hasSummary = messages.some(isCompactionSummary)
   const taggedUsers = messages.filter(message => message.role === 'user' && message.sourceRowId)
   if (taggedUsers.length > 0) {
-    const earliestTaggedRow = Math.min(
-      ...taggedUsers
-        .map(message => taggedRowIndex(message, rowsById))
-        .filter((index): index is number => index !== undefined),
-    )
-    if (hasSummary && Number.isFinite(earliestTaggedRow) && rowIndex < earliestTaggedRow - 1) {
+    const resolvedIndices = taggedUsers
+      .map(message => taggedRowIndex(message, rowsById))
+      .filter((index): index is number => index !== undefined)
+    if (resolvedIndices.length === 0) {
+      // Zero tagged sourceRowIds resolve against visible rows: fail closed
+      // instead of leaking a stale summary or future turns.
+      return []
+    }
+    const earliestTaggedRow = Math.min(...resolvedIndices)
+    if (hasSummary && rowIndex < earliestTaggedRow - 1) {
       // The summary contains turns after the requested fork point.
       return []
     }
     for (let index = 0; index < messages.length; index += 1) {
       const row = taggedRowIndex(messages[index], rowsById)
       if (row !== undefined && row > rowIndex) return messages.slice(0, index)
+    }
+    return messages.slice()
+  }
+
+  if (hasSummary) {
+    const aligned = untaggedCompactedSuffix(rows, messages)
+    if (!aligned) return []
+    if (aligned.retainedUserIndices.length === 0) {
+      const hasLaterRows = rows.slice(rowIndex + 1).some(row => row.role === 'user' || row.role === 'agent' || row.role === 'assistant')
+      return hasLaterRows ? [] : messages.slice()
+    }
+    const earliestRetainedRow = aligned.allUserRowIndices[aligned.retainedStartOrdinal]
+    if (rowIndex < earliestRetainedRow - 1) return []
+    for (let offset = 0; offset < aligned.retainedUserIndices.length; offset += 1) {
+      const retainedRow = aligned.allUserRowIndices[aligned.retainedStartOrdinal + offset]
+      if (retainedRow > rowIndex) return messages.slice(0, aligned.retainedUserIndices[offset])
     }
     return messages.slice()
   }
@@ -114,15 +172,6 @@ export function truncateLlmMessagesThroughRow(
     if (message.role !== 'user') continue
     seenUsers += 1
     if (seenUsers > userCount) return messages.slice(0, index)
-  }
-  if (hasSummary) {
-    const nextUser = rows.slice(rowIndex + 1).find(row => row.role === 'user')
-    if (nextUser?.text) {
-      const nextIndex = messages.findIndex(message =>
-        message.role === 'user' && matchesRowText(message.content, nextUser.text || ''))
-      if (nextIndex >= 0) return messages.slice(0, nextIndex)
-    }
-    if (nextUser) return []
   }
   return messages.slice()
 }
