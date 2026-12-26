@@ -41,9 +41,19 @@ export class ZoomDemand {
 export class NavigationCost {
   private scope = ''
   private costs = new Map<string, number>()
-  private skipped = new Map<string, number>()
-  private scratch = new Map<string, number>()
-  reset(scope: string) { if (scope !== this.scope) { this.scope = scope; this.costs.clear(); this.skipped.clear(); this.scratch.clear() } }
+  // Retain only keys and small counters. Stable tile order needs neither
+  // per-frame string hashing nor one new Map per demand.
+  private previous: string[] = []
+  private ages = new Uint8Array(256)
+  private nextAges = new Uint8Array(256)
+  private nextKeys: string[] = []
+  reset(scope: string) {
+    if (scope !== this.scope) {
+      this.scope = scope
+      this.costs.clear()
+      this.previous.length = this.nextKeys.length = 0
+    }
+  }
   record(scope: string, key: string, milliseconds: number) {
     if (scope !== this.scope || !Number.isFinite(milliseconds) || milliseconds <= 0 || milliseconds > 120000) return
     const old = this.costs.get(key)
@@ -52,31 +62,55 @@ export class NavigationCost {
   }
   choose<T extends RasterTile>(ordered: readonly T[], priorities: ReadonlyMap<T, TileFillPriority>, forecast?: ViewportRect): T | undefined {
     // No array copies or Math.min(...hugeArray) on the per-tile hot path.
-    let tier = Infinity, total = 0
-    for (const tile of ordered) tier = Math.min(tier, priorities.get(tile) ?? 2)
-    for (const ms of this.costs.values()) total += ms
-    const average = this.costs.size ? total / this.costs.size : 1
+    let tier = Infinity, average: number | undefined
+    for (const tile of ordered) {
+      tier = Math.min(tier, priorities.get(tile) ?? 2)
+      if (tier === 0) break
+    }
     let selected: T | undefined, best = -Infinity, aged = false
-    const next = this.scratch
-    next.clear()
+    const keys = this.nextKeys
+    let remap: Map<string,number> | undefined
+    let winner = -1
+    keys.length = 0
     for (const tile of ordered) {
       if ((priorities.get(tile) ?? 2) !== tier) continue
-      const age = this.skipped.get(tile.key) ?? 0
-      if (next.size < 256) next.set(tile.key,age+1)
+      const index = keys.length
+      let age = 0
+      if (index < 256) {
+        if (tile.key === this.previous[index]) age = this.ages[index]
+        else if (this.previous.length) {
+          if (!remap) {
+            remap = new Map()
+            for (let i=0; i<this.previous.length; i++) remap.set(this.previous[i],this.ages[i])
+          }
+          age = remap.get(tile.key) ?? 0
+        }
+        keys.push(tile.key)
+        this.nextAges[index] = Math.min(4,age+1)
+      }
       if (aged) continue
-      if (age >= 4) { selected = tile; aged = true; continue }
-      let score = tile.width * tile.height / Math.max(1, this.costs.get(tile.key) ?? average)
+      if (age >= 4) { selected = tile; winner = index; aged = true; continue }
+      const measured = this.costs.get(tile.key)
+      if (measured === undefined && average === undefined) {
+        let total = 0
+        for (const ms of this.costs.values()) total += ms
+        average = this.costs.size ? total / this.costs.size : 1
+      }
+      let score = tile.width * tile.height / Math.max(1, measured ?? average ?? 1)
       if (forecast && tile.zoom > 0) {
         const z = tile.zoom, x = tile.x - (tile.phaseX ?? 0), y = tile.y - (tile.phaseY ?? 0)
         const w = Math.min(x+tile.width,(forecast.x+forecast.width)*z) - Math.max(x,forecast.x*z)
         const h = Math.min(y+tile.height,(forecast.y+forecast.height)*z) - Math.max(y,forecast.y*z)
         if (w>0 && h>0) score *= 1 + .25*w*h/(tile.width*tile.height)
       }
-      if (score > best) { selected = tile; best = score }
+      if (score > best) { selected = tile; best = score; winner = index }
     }
-    if (selected) next.delete(selected.key)
-    this.scratch = this.skipped
-    this.skipped = next
+    if (winner >= 0 && winner < 256) this.nextAges[winner] = 0
+    this.nextKeys = this.previous
+    this.previous = keys
+    const previousAges = this.ages
+    this.ages = this.nextAges
+    this.nextAges = previousAges
     return selected
   }
 }

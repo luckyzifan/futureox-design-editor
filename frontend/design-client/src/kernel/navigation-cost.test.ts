@@ -26,3 +26,14 @@ test('forecast biases only tied coverage tiers and releases instantly on zoom re
  expect(demand.sample(view,120,25,false)).toBeUndefined()
  expect(demand.sample({...view,zoom:1.5},60,35,false)).toBeUndefined()
 })
+test('reordered tiles keep their wait credit by identity and a replacement does not inherit it',()=>{
+ const m=new NavigationCost()
+ m.reset('page')
+ const slow={key:'slow',x:0,y:0,zoom:1,width:512,height:512},fast={...slow,key:'fast'}
+ m.record('page','slow',100)
+ m.record('page','fast',1)
+ for (let i=0;i<4;i++) expect(m.choose(i%2?[fast,slow]:[slow,fast],new Map())).toBe(fast)
+ expect(m.choose([slow,fast],new Map())).toBe(slow)
+ for(let i=0;i<4;i++) m.choose([slow,fast],new Map())
+ expect(m.choose([{...slow,key:'new'},fast],new Map())).toBe(fast)
+})
