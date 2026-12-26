@@ -745,6 +745,7 @@ export type SpatialPose = {
 }
 export type SpatialPerspective = { distance: number; visible: boolean; origin?: [number, number] }
 export type SpatialEffects = { pose?: SpatialPose; perspective?: SpatialPerspective; preserve3d?: boolean }
+export type BooleanOperandOperation = 'none' | 'union' | 'subtract' | 'intersect' | 'exclude'
 export type DesignNode = {
   sketchData?: import('./sketch-data').SketchNodeDataBinding
   spatial?: SpatialEffects
@@ -774,6 +775,7 @@ export type DesignNode = {
   /** Target width/height pair retained by the design kernel. */
   targetAspectRatio?: [number, number]
   booleanOperation?: 'union' | 'subtract' | 'intersect' | 'exclude' | 'compoundNonzero' | 'compoundEvenodd'
+  booleanOperandOperation?: BooleanOperandOperation
   bindings?: Record<string, string>
   styleRefs?: Record<string, string>
   sketchLayerStyleOverridden?: boolean
@@ -2151,10 +2153,12 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
       if (!['alpha', 'luminance', 'outline', 'shape'].includes(n.maskType)) throw new Error('蒙版类型无效')
       if (d.schemaVersion < 4) throw new Error('显式蒙版类型需要设计文件版本 4')
     }
+    if (n?.booleanOperandOperation != null && !['none', 'union', 'subtract', 'intersect', 'exclude'].includes(n.booleanOperandOperation))
+      throw new Error('无效的复合形状子路径布尔运算')
     // Node::requires_schema4 applies even to currently invisible/inactive content.
     const extendedPaint = (p: Paint) => p && (p.transform != null || p.kind === 'angular' || p.kind === 'diamond')
     if (d.schemaVersion < 4 && (
-      n?.booleanOperation != null || Object.keys(n?.bindings || {}).length > 0 || Object.keys(n?.styleRefs || {}).length > 0 ||
+      n?.booleanOperation != null || n?.booleanOperandOperation != null || Object.keys(n?.bindings || {}).length > 0 || Object.keys(n?.styleRefs || {}).length > 0 ||
       (Array.isArray(n?.textRuns) && n.textRuns.some((r) => r && (r.color != null || r.link != null || r.underline === true || r.strikethrough === true))) ||
       (n?.textStyle && ((n.textStyle.paragraphSpacing ?? 0) !== 0 || (n.textStyle.paragraphIndent ?? 0) !== 0 || n.textStyle.align === 'justify')) ||
       (Array.isArray(n?.fills) && n.fills.some(extendedPaint)) ||

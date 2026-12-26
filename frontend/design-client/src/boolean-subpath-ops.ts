@@ -1,0 +1,141 @@
+import type { Editor } from './engine'
+import { allParents, type ParentMap } from './geometry'
+import { projectedNode } from './immutable-document'
+import { isEffectivelyLocked } from './layer-lock'
+import type { BooleanOperandOperation, DesignDocument, DesignNode } from './model'
+import { isInstanceSublayer } from './variant-names'
+
+export const BOOLEAN_OPERAND_OPERATIONS: readonly BooleanOperandOperation[] = Object.freeze([
+  'none',
+  'union',
+  'subtract',
+  'intersect',
+  'exclude',
+])
+
+export function isBooleanOperandOperation(value: unknown): value is BooleanOperandOperation {
+  return typeof value === 'string' && (BOOLEAN_OPERAND_OPERATIONS as readonly string[]).includes(value)
+}
+
+export function defaultBooleanOperandOperation(
+  parentOperation: DesignNode['booleanOperation'],
+): BooleanOperandOperation {
+  switch (parentOperation) {
+    case 'union':
+    case 'subtract':
+    case 'intersect':
+    case 'exclude':
+      return parentOperation
+    case 'compoundNonzero':
+    case 'compoundEvenodd':
+    default:
+      return 'none'
+  }
+}
+
+export type BooleanOperandParentInfo = {
+  parent: DesignNode
+  index: number
+  isBase: boolean
+  effectiveOperation: BooleanOperandOperation
+}
+
+/**
+ * Returns parent Combined Shape metadata when `nodeId` is a direct child of a
+ * boolean container. Child index 0 is the base geometry; children at index >= 1
+ * evaluate with their own `booleanOperandOperation` or inherit the parent op.
+ */
+export function booleanOperandParentInfo(
+  doc: DesignDocument,
+  nodeId: string,
+  parents?: ParentMap,
+): BooleanOperandParentInfo | undefined {
+  const map = parents ?? allParents(doc)
+  const parentId = map.get(nodeId)
+  if (!parentId) return undefined
+  const parent = projectedNode(doc, parentId)
+  if (!parent?.booleanOperation) return undefined
+  const node = projectedNode(doc, nodeId)
+  if (!node) return undefined
+  const index = parent.children.indexOf(nodeId)
+  if (index < 0) return undefined
+  const effectiveOperation = index === 0
+    ? 'none'
+    : (node.booleanOperandOperation ?? defaultBooleanOperandOperation(parent.booleanOperation))
+  return {
+    parent,
+    index,
+    isBase: index === 0,
+    effectiveOperation,
+  }
+}
+
+export function effectiveBooleanOperandOperation(
+  doc: DesignDocument,
+  nodeId: string,
+  parents?: ParentMap,
+): BooleanOperandOperation | undefined {
+  const info = booleanOperandParentInfo(doc, nodeId, parents)
+  return info && !info.isBase ? info.effectiveOperation : undefined
+}
+
+/**
+ * True when `nodeId` is a non-base child (`index >= 1`) of a boolean container,
+ * unlocked (including all ancestors), and not inside a component instance.
+ */
+export function canEditBooleanOperandOperation(
+  doc: DesignDocument,
+  nodeId: string,
+  parents?: ParentMap,
+): boolean {
+  const map = parents ?? allParents(doc)
+  const info = booleanOperandParentInfo(doc, nodeId, map)
+  if (!info || info.isBase) return false
+  const node = projectedNode(doc, nodeId)
+  if (!node) return false
+  if (isEffectivelyLocked(doc, nodeId, map)) return false
+  if (
+    node.instanceOrigin ||
+    info.parent.instanceOrigin ||
+    info.parent.instance ||
+    isInstanceSublayer(doc, nodeId, map)
+  ) {
+    return false
+  }
+  return true
+}
+
+/**
+ * Atomically sets `booleanOperandOperation` on `nodeId` alone without mutating
+ * sibling children or rewriting the parent container's operation.
+ */
+export function setBooleanOperandOperation(
+  editor: Editor,
+  nodeId: string,
+  operation: BooleanOperandOperation,
+): boolean {
+  if (!isBooleanOperandOperation(operation)) return false
+  if (editor.readOnly || editor.state.busy || editor.interactionActive) return false
+  const doc = editor.state.doc
+  const parents = editor.parentMap(doc)
+  if (!canEditBooleanOperandOperation(doc, nodeId, parents)) return false
+  const info = booleanOperandParentInfo(doc, nodeId, parents)
+  if (!info || info.isBase) return false
+  const currentNode = doc.nodes[nodeId]
+  if (!currentNode) return false
+  if (info.effectiveOperation === operation) {
+    if (currentNode.booleanOperandOperation === operation || currentNode.booleanOperandOperation === undefined) {
+      return false
+    }
+  }
+  const result = editor.update(
+    [nodeId],
+    (target, draft) => {
+      if (draft.schemaVersion < 4) draft.schemaVersion = 4
+      target.booleanOperandOperation = operation
+    },
+    '切换子路径布尔运算',
+    'properties',
+  )
+  return result?.status === 'committed'
+}

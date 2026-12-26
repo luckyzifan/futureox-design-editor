@@ -2402,6 +2402,7 @@ pub(super) fn finish_sketch_report(mut document: Document) -> Result<SketchImpor
     // as format metadata and make the substitution visible before admission.
     let mut large_booleans = Vec::new();
     let mut mixed_booleans = Vec::new();
+    let mut flat_operand_ops: Vec<(String, crate::boolean::OperandOperation)> = Vec::new();
     for node in document.nodes.values_mut() {
         if node
             .bindings
@@ -2501,13 +2502,10 @@ pub(super) fn finish_sketch_report(mut document: Document) -> Result<SketchImpor
                 node.kind = "vector".into();
                 node.boolean_operation = None;
             } else {
-                let operations = codes
+                let operand_ops = codes
                     .iter()
                     .skip(1)
-                    .map(|code| match code {
-                        -1 | 0 => Some(crate::boolean::Operation::Union),
-                        value => boolean_from_code(*value),
-                    })
+                    .map(|&code| crate::boolean::OperandOperation::from_sketch_code(code))
                     .collect::<Option<Vec<_>>>()
                     .ok_or_else(|| {
                         Error::Unsupported(format!(
@@ -2515,30 +2513,39 @@ pub(super) fn finish_sketch_report(mut document: Document) -> Result<SketchImpor
                             node.id
                         ))
                     })?;
-                let ordinary = operations
-                    .first()
-                    .copied()
-                    .unwrap_or(crate::boolean::Operation::Union);
                 let compound = codes.iter().all(|code| *code == -1);
+                let first_clip = operand_ops.iter().find_map(|op| op.to_operation());
+                let uniform_clip = first_clip.filter(|first| {
+                    operand_ops.iter().all(|op| op.to_operation() == Some(*first))
+                });
                 let operation = if compound {
                     document.schema_version = document.schema_version.max(16);
+                    if node.children.len() > 64 {
+                        large_booleans.push(node.id.clone());
+                    }
                     if source["windingRule"].as_i64() == Some(0) {
                         crate::boolean::Operation::CompoundNonzero
                     } else {
                         crate::boolean::Operation::CompoundEvenodd
                     }
-                } else {
-                    ordinary
-                };
-                let operation = if !compound && operations.iter().any(|other| *other != ordinary) {
-                    let outer = *operations.last().unwrap();
-                    mixed_booleans.push((node.id.clone(), operations));
-                    outer
-                } else {
+                } else if operand_ops.is_empty() || uniform_clip.is_some() {
                     if node.children.len() > 64 {
                         large_booleans.push(node.id.clone());
                     }
-                    operation
+                    uniform_clip.unwrap_or(crate::boolean::Operation::Union)
+                } else if node.children.len() <= 64 {
+                    for (child_id, &op) in node.children.iter().skip(1).zip(&operand_ops) {
+                        flat_operand_ops.push((child_id.clone(), op));
+                    }
+                    first_clip.unwrap_or(crate::boolean::Operation::Union)
+                } else {
+                    let legacy_ops: Vec<_> = operand_ops
+                        .iter()
+                        .map(|op| op.to_operation().unwrap_or(crate::boolean::Operation::Union))
+                        .collect();
+                    let outer = *legacy_ops.last().unwrap();
+                    mixed_booleans.push((node.id.clone(), legacy_ops));
+                    outer
                 };
                 node.kind = "vector".into();
                 node.boolean_operation = Some(operation);
@@ -2650,6 +2657,11 @@ pub(super) fn finish_sketch_report(mut document: Document) -> Result<SketchImpor
             // Admission's font fallback is derived state. Keep the raw source
             // frame while certifying against the actually editable text model.
             source.insert("signature".into(), text_layout_signature(node));
+        }
+    }
+    for (child_id, operand_op) in flat_operand_ops {
+        if let Some(child) = document.nodes.get_mut(&child_id) {
+            child.boolean_operand_operation = Some(operand_op);
         }
     }
     boolean_worksets::bound(&mut document, &large_booleans)?;

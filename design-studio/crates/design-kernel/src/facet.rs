@@ -597,6 +597,7 @@ pub fn sample_node(id: &str, kind: &str) -> Node {
         sketch_fade: None,
         motion_sample: None,
         boolean_operation: None,
+        boolean_operand_operation: None,
         bindings: BTreeMap::new(),
         variable_modes: BTreeMap::new(),
         style_refs: BTreeMap::new(),

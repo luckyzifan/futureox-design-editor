@@ -151,6 +151,9 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "轮廓": "Outline",
   "可编辑布尔组合": "Editable Boolean combination",
   "布尔运算": "Boolean operation",
+  "子路径布尔运算": "Subpath Boolean",
+  "基础子路径": "Base subpath",
+  "返回布尔组": "Select Boolean",
   "复合路径（非零绕组）": "Compound path (nonzero winding)",
   "复合路径（奇偶规则）": "Compound path (even-odd)",
   "释放原图形": "Release original shapes",
@@ -1163,6 +1166,7 @@ const blendModeLabels: Readonly<Record<string, readonly [zh: string, en: string]
 })
 
 const booleanOperationLabels: Readonly<Record<string, readonly [zh: string, en: string]>> = Object.freeze({
+  none: ['无', 'None'],
   union: ['联集', 'Union'],
   subtract: ['减去', 'Subtract'],
   intersect: ['相交', 'Intersect'],
@@ -1172,10 +1176,19 @@ const booleanOperationLabels: Readonly<Record<string, readonly [zh: string, en: 
 })
 
 const sketchBooleanOperationLabels: Readonly<Record<string, readonly [zh: string, en: string]>> = Object.freeze({
+  none: ['无', 'None'],
   union: ['合并', 'Union'],
   subtract: ['减去', 'Subtract'],
   intersect: ['交集', 'Intersect'],
   exclude: ['差集', 'Exclude'],
+})
+
+const sketchBooleanOperandLabels: Readonly<Record<string, readonly [zh: string, en: string]>> = Object.freeze({
+  none: ['无', 'None'],
+  union: ['合并', 'Union'],
+  subtract: ['减去', 'Subtract'],
+  intersect: ['交集', 'Intersect'],
+  exclude: ['差集', 'Difference'],
 })
 
 export function blendModeLabel(mode: string, locale: InterfaceLocale) {
@@ -1186,6 +1199,15 @@ export function blendModeLabel(mode: string, locale: InterfaceLocale) {
 export function booleanOperationLabel(op: string, locale: InterfaceLocale, uiMode?: UiMode) {
   const pair = (uiMode === 'sketch' ? sketchBooleanOperationLabels[op] : undefined) ?? booleanOperationLabels[op]
   return pair ? pair[locale === 'en' ? 1 : 0] : op
+}
+
+export function booleanOperandOperationLabel(op: string, locale: InterfaceLocale, uiMode?: UiMode) {
+  const pair = (uiMode === 'sketch' ? sketchBooleanOperandLabels[op] : undefined) ?? booleanOperationLabels[op]
+  return pair ? pair[locale === 'en' ? 1 : 0] : op
+}
+
+export function booleanParentOperandHeading(parentName: string, locale: InterfaceLocale) {
+  return locale === 'en' ? `Operand of ${parentName}` : `布尔组合「${parentName}」的子层`
 }
 export function propertyOwnerLabel(name: string, locale: InterfaceLocale) { return locale === 'en' ? `Properties for ${name}` : `${name} 属性` }
 export function propertyLayerCount(count: number, locale: InterfaceLocale) { return locale === 'en' ? `${count} ${count === 1 ? 'layer' : 'layers'}` : `${count} 个图层` }

@@ -8,6 +8,7 @@ import { AppSelect } from './AppSelect'
 import { appendCopiedPaintRow, copyPaintRow, duplicateEffectRow, duplicatePaintRow, hasCopiedPaintRow, moveEffectRow, movePaintRow, pruneInvalidIndexedBindings, reconcilePaintRowBindings, removeEffectRow, removeEffectRowById, removePaintRow, removePaintRowById, type PaintRowField } from './paint-row-clipboard'
 import { clearNodeBindings } from './node-binding-cleanup'
 import { usePropertyText, propertyOwnerLabel, blendModeLabel, booleanOperationLabel } from './property-interface-messages'
+import { InspectorBooleanOperandBanner } from './BooleanOperandControls'
 import { RepeatPanel } from './RepeatPanel'
 import {BoardPanel} from './BoardPanel'
 import { AlignmentControls, FlipControls } from './AlignmentControls'
@@ -1345,12 +1346,15 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
           <SketchOffsetPathPanel key={`offset-${n.id}`} editor={editor} node={n} activeTool />}
         {activeComponent && <ComponentPanel editor={editor} node={n} ids={ids} />}
         {insideBooleanParent && (
-          <div className="boolean-parent-banner" data-testid="boolean-parent-banner" data-parent-id={insideBooleanParent.id}>
-            <span>{locale === 'en' ? `Operand of ${insideBooleanParent.name}` : `布尔组合「${insideBooleanParent.name}」的子层`}</span>
-            <button type="button" onClick={() => editor.select([insideBooleanParent.id])}>
-              {locale === 'en' ? 'Select Boolean' : '返回布尔组'}
-            </button>
-          </div>
+          <InspectorBooleanOperandBanner
+            editor={editor}
+            doc={s.doc}
+            node={n}
+            parent={insideBooleanParent}
+            parents={parents}
+            busy={s.busy}
+            interactionActive={editor.interactionActive}
+          />
         )}
         {styleDescription && <p role="note" className="property-unit-notice">{tr('＊ 最大缩放系数换算。')}{tr(styleDescription)}</p>}
         {uiMode === 'figma' && figmaVectorPoints && <FigmaVectorPointControls editor={editor} node={n} styleScale={units.style} />}

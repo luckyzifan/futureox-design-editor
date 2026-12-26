@@ -2,7 +2,7 @@
 //! keys authorize reuse across resolutions; no document authority, quantization,
 //! or changed tolerance.
 use crate::{
-    boolean::Operation,
+    boolean::{OperandOperation, Operation},
     math::Transform,
     path::{Command, Path},
     scene::Network,
@@ -39,20 +39,44 @@ pub(crate) struct Cache {
 
 impl Cache {
     pub fn key(inputs: &[(Path, Transform, bool)], op: Operation) -> Vec<u64> {
+        Self::key_with_operands(inputs, op, None)
+    }
+
+    pub fn key_with_operands(
+        inputs: &[(Path, Transform, bool)],
+        op: Operation,
+        operand_ops: Option<&[OperandOperation]>,
+    ) -> Vec<u64> {
         let _span = crate::drag_profile::Span::boolean_key();
-        let estimated_words: usize = 2 + inputs
+        let extra = operand_ops.map_or(0, |ops| 1 + ops.len());
+        let estimated_words: usize = 2 + extra + inputs
             .iter()
             .map(|(path, _, _)| 8 + path.commands.len() * 4)
             .sum::<usize>();
         let mut words = Vec::with_capacity(estimated_words);
-        words.push(match op {
+        let op_tag = match op {
             Operation::Union => 0,
             Operation::Subtract => 1,
             Operation::Intersect => 2,
             Operation::Exclude => 3,
             Operation::CompoundNonzero => 4,
             Operation::CompoundEvenodd => 5,
-        });
+        };
+        if let Some(ops) = operand_ops {
+            words.push(100 + op_tag);
+            words.push(ops.len() as u64);
+            for operand_op in ops {
+                words.push(match operand_op {
+                    OperandOperation::None => 0,
+                    OperandOperation::Union => 1,
+                    OperandOperation::Subtract => 2,
+                    OperandOperation::Intersect => 3,
+                    OperandOperation::Exclude => 4,
+                });
+            }
+        } else {
+            words.push(op_tag);
+        }
         words.push(inputs.len() as u64);
         for (path, m, rule) in inputs {
             words.extend(m.0.map(f64::to_bits));

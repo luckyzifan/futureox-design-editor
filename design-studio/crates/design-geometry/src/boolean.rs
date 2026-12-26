@@ -28,6 +28,62 @@ impl Operation {
         }
     }
 }
+
+/// Per-subpath boolean operator for operands (index >= 1) inside a flat
+/// Combined Shape, matching Sketch 2026.4.2 (`-1` None, `0` Union,
+/// `1` Subtract, `2` Intersect, `3` Difference/Exclude).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OperandOperation {
+    None,
+    Union,
+    Subtract,
+    Intersect,
+    Exclude,
+}
+
+impl OperandOperation {
+    pub fn to_operation(self) -> Option<Operation> {
+        match self {
+            Self::None => None,
+            Self::Union => Some(Operation::Union),
+            Self::Subtract => Some(Operation::Subtract),
+            Self::Intersect => Some(Operation::Intersect),
+            Self::Exclude => Some(Operation::Exclude),
+        }
+    }
+
+    pub fn from_operation(op: Operation) -> Self {
+        match op {
+            Operation::Union => Self::Union,
+            Operation::Subtract => Self::Subtract,
+            Operation::Intersect => Self::Intersect,
+            Operation::Exclude => Self::Exclude,
+            Operation::CompoundNonzero | Operation::CompoundEvenodd => Self::None,
+        }
+    }
+
+    pub fn sketch_code(self) -> i64 {
+        match self {
+            Self::None => -1,
+            Self::Union => 0,
+            Self::Subtract => 1,
+            Self::Intersect => 2,
+            Self::Exclude => 3,
+        }
+    }
+
+    pub fn from_sketch_code(code: i64) -> Option<Self> {
+        match code {
+            -1 => Some(Self::None),
+            0 => Some(Self::Union),
+            1 => Some(Self::Subtract),
+            2 => Some(Self::Intersect),
+            3 => Some(Self::Exclude),
+            _ => None,
+        }
+    }
+}
 #[derive(Clone)]
 struct Segment {
     a: Point,

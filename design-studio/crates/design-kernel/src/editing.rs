@@ -121,6 +121,7 @@ fn only_transform_changed(old: &Node, new: &Node) -> bool {
         motion_sample: _,
         derived_text_paint: _,
         boolean_operation,
+        boolean_operand_operation,
         bindings,
         variable_modes,
         style_refs,
@@ -287,6 +288,7 @@ fn only_transform_changed(old: &Node, new: &Node) -> bool {
         && target_aspect_ratio == &new.target_aspect_ratio
         && sketch_fade == &new.sketch_fade
         && boolean_operation == &new.boolean_operation
+        && boolean_operand_operation == &new.boolean_operand_operation
         && bindings == &new.bindings
         && variable_modes == &new.variable_modes
         && style_refs == &new.style_refs
@@ -391,6 +393,7 @@ impl DocumentPatch {
                     && old.variable_modes == n.variable_modes
                     && old.style_refs == n.style_refs
                     && old.boolean_operation == n.boolean_operation
+                    && old.boolean_operand_operation == n.boolean_operand_operation
                     && old.text == n.text
             })
     }
@@ -566,6 +569,7 @@ impl DocumentPatch {
             || new_node.instance.is_some()
             || new_node.instance_origin.is_some()
             || new_node.boolean_operation.is_some()
+            || new_node.boolean_operand_operation.is_some()
             || new_node.repeat.is_some()
             || new_node.spatial.is_some()
             || new_node.text_path.is_some()

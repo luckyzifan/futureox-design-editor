@@ -5544,16 +5544,79 @@ html[data-reduced-motion=true] .animation-modal * {
 .boolean-actions-row { display: flex; gap: 6px; margin-top: 6px; }
 .boolean-parent-banner {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  flex-direction: column;
+  gap: 6px;
   margin-bottom: 8px;
   padding: 6px 8px;
   border-radius: 6px;
   background: var(--workspace-selected);
   font-size: 11px;
 }
+.boolean-parent-banner-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
 .boolean-parent-banner button { padding: 2px 7px; color: var(--workspace-accent); background: var(--workspace-panel); }
+.boolean-operand-strip {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 3px;
+}
+.boolean-operand-strip button {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 4px 2px;
+  font-size: 10px;
+  color: var(--workspace-text);
+  background: var(--workspace-field);
+}
+.boolean-operand-strip button[aria-pressed="true"] {
+  background: var(--workspace-panel);
+  color: var(--workspace-accent);
+  border-color: var(--workspace-accent);
+  box-shadow: inset 0 0 0 0.5px var(--workspace-accent);
+}
+.boolean-operand-base-note {
+  font-size: 10px;
+  color: var(--workspace-muted);
+}
+.boolean-operand-option-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.layer-boolean-operand-badge {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  margin-left: auto;
+  margin-right: 2px;
+}
+.layer-boolean-operand-select .app-select-trigger.layer-boolean-operand-trigger {
+  min-height: 20px;
+  height: 20px;
+  padding: 0 4px;
+  gap: 2px;
+  border-radius: 4px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--workspace-muted);
+}
+.layer-boolean-operand-select .app-select-trigger.layer-boolean-operand-trigger:hover:not(:disabled),
+.layer-boolean-operand-select .app-select-trigger.layer-boolean-operand-trigger[aria-expanded="true"] {
+  border-color: var(--workspace-border);
+  background: var(--workspace-field);
+  color: var(--workspace-accent);
+}
+.layer-boolean-operand-select .app-select-chevron {
+  font-size: 9px;
+  opacity: 0.7;
+}
 .rotate-copies-floating-layer {
   position: fixed;
   top: 72px;
