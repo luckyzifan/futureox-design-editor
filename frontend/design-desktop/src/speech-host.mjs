@@ -1,7 +1,8 @@
 // Host-owned permission policy for local speech-to-text prompting (#5868).
 // The renderer may only read this policy; it can never enable dictation or
 // widen the engine itself. Missing policy files stay disabled (fail closed).
-import { readFile } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { open } from 'node:fs/promises'
 
 const ENGINES = new Set(['system-dictation', 'web-speech'])
 const MAX_POLICY_BYTES = 8 * 1024
@@ -25,8 +26,7 @@ export function parseSpeechPolicyText(raw) {
     return fail('SPEECH_POLICY_CORRUPT', '本地语音策略文件格式无效，已按关闭处理。')
   }
   const enabled = parsed.enabled === true
-  const rawEngine = typeof parsed.engine === 'string' ? parsed.engine.trim() : 'system-dictation'
-  const engine = rawEngine || 'system-dictation'
+  const engine = parsed.engine === undefined ? 'system-dictation' : parsed.engine
   if (!ENGINES.has(engine)) {
     return fail('SPEECH_POLICY_ENGINE', '本地语音引擎不在宿主允许列表内。')
   }
@@ -41,13 +41,26 @@ export function createSpeechToTextHost({ policyPath } = {}) {
     if (!file) return disabled('HOST_POLICY_MISSING')
     let raw = ''
     try {
-      raw = await readFile(file, 'utf8')
+      const handle = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
+      try {
+        const info = await handle.stat()
+        if (!info.isFile()) return fail('SPEECH_POLICY_READ', '本地语音策略读取失败，已按关闭处理。')
+        if (info.size > MAX_POLICY_BYTES) return fail('SPEECH_POLICY_TOO_LARGE', '本地语音策略文件超过大小上限。')
+        const bytes = Buffer.alloc(MAX_POLICY_BYTES + 1)
+        let size = 0
+        while (size < bytes.length) {
+          const { bytesRead } = await handle.read(bytes, size, bytes.length - size, size)
+          if (!bytesRead) break
+          size += bytesRead
+        }
+        if (size > MAX_POLICY_BYTES) return fail('SPEECH_POLICY_TOO_LARGE', '本地语音策略文件超过大小上限。')
+        raw = new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, size))
+      } finally {
+        await handle.close()
+      }
     } catch (error) {
       if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') return disabled('HOST_POLICY_DISABLED')
       return fail('SPEECH_POLICY_READ', '本地语音策略读取失败，已按关闭处理。')
-    }
-    if (Buffer.byteLength(raw, 'utf8') > MAX_POLICY_BYTES) {
-      return fail('SPEECH_POLICY_TOO_LARGE', '本地语音策略文件超过大小上限。')
     }
     return parseSpeechPolicyText(raw)
   }

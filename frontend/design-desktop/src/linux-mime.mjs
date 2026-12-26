@@ -1,6 +1,5 @@
 import { execFile } from 'node:child_process'
-import { existsSync } from 'node:fs'
-import { mkdir, readFile } from 'node:fs/promises'
+import { mkdir, readFile, stat } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -56,14 +55,19 @@ export async function ensureLinuxFdMimeRegistered({
   } catch {
     existing = null
   }
-  const cacheExists = existsSync(path.join(mimeDir, 'mime.cache'))
-  if (existing === xml && cacheExists) {
-    return { registered: true, updatedDatabase: false, targetPath }
+  if (existing === xml) {
+    try {
+      const cache = await stat(path.join(mimeDir, 'mime.cache'))
+      if (cache.isFile() && cache.mtimeMs >= (await stat(targetPath)).mtimeMs)
+        return { registered: true, updatedDatabase: false, targetPath }
+    } catch { /* Missing or unreadable cache needs a refresh. */ }
   }
   await mkdir(packagesDir, { recursive: true })
   if (existing !== xml) {
     await writeFileAtomic(targetPath, xml)
   }
-  const updatedDatabase = Boolean(await runUpdateMimeDatabase(mimeDir))
-  return { registered: true, updatedDatabase, targetPath }
+  try {
+    if (await runUpdateMimeDatabase(mimeDir) === true) return { registered: true, updatedDatabase: true, targetPath }
+  } catch { /* Report the same bounded result as an unsuccessful exit. */ }
+  return { registered: false, updatedDatabase: false, reason: 'database_update_failed', targetPath }
 }

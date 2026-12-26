@@ -19,9 +19,9 @@ function safeKill(child) {
 export async function terminateNativeProcessTree(child, { platform = process.platform, killTree = killProcessTree } = {}) {
   if (!child) return
   const pid = child.pid
+  if (!Number.isSafeInteger(pid) || pid <= 1 || pid === process.pid) return
   if (platform === 'win32') {
     if (child.exitCode != null || child.signalCode != null) return
-    if (!Number.isInteger(pid) || pid <= 0) { safeKill(child); return }
     // Windows holds the staged executable and working directory open until
     // the process exits. Subscribe before taskkill so a fast exit cannot race
     // cleanup. The shared tree killer is bounded to three seconds.
@@ -37,13 +37,10 @@ export async function terminateNativeProcessTree(child, { platform = process.pla
     })
     return
   }
-  if (Number.isInteger(pid) && pid > 0) {
-    try {
-      process.kill(-pid, 'SIGKILL')
-      return
-    } catch (error) {
-      if (error?.code === 'ESRCH') return
-    }
+  try {
+    process.kill(-pid, 'SIGKILL')
+  } catch {
+    // ESRCH can mean a live non-leader has no group with its own pid.
+    if (child.exitCode == null && child.signalCode == null) safeKill(child)
   }
-  safeKill(child)
 }

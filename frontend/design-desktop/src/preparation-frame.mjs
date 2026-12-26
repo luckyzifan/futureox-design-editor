@@ -55,9 +55,11 @@ export class NativePreparationFrame {
  decode(id){
   if(!this.expected||this.received!==this.expected.total)throw Error('Unexpected native preparation frame')
   const reply=JSON.parse(readRange(this.parts,12,this.expected.metadata).toString('utf8'))
+  if(!reply||typeof reply!=='object'||Array.isArray(reply))throw Error('Invalid native preparation metadata')
   if(reply.id!==id)throw Error('Native preparation sequence mismatch')
   const transfers=[]
-  if(reply.encoding){
+  if(reply.encoding==null&&this.expected.binary!==0)throw Error('Missing native preparation encoding')
+  if(reply.encoding!=null){
    if(reply.encoding!=='f32'&&reply.encoding!=='u8')throw Error('Unknown native preparation encoding')
    if(reply.encoding==='f32'&&this.expected.binary%4)throw Error('Misaligned native float payload')
    const binaryLen=this.expected.binary
