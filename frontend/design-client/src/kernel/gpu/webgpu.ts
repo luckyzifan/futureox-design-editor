@@ -124,6 +124,7 @@ export { formatWebGpuAdapterLabel } from './adapter-label'
 
 export class WebGpuDriver implements Driver {
   private gaussianAutoEnabled=import.meta.env.VITE_DESIGN_GAUSSIAN_AUTO!=='0'
+  private directCanvasBoxes=false
   private gaussianPrefixRequested=false
   private fullDensityRegionalGaussian=false
   canvasGaussianPrefixPasses=0
@@ -1658,14 +1659,13 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       !this.smallExactBoxBuild && !scene.interactionRetained && !scene.softwareRaster &&
       !scene.resolve && !scene.presentation && !scene.displayFilters
     const scan = sceneEffectScan(scene, canWarmSmallBox)
-    // Analytic sketches have no color-management block, but their display
-    // driver is still the float compositor. The regional prefix is the
-    // existing >512 box; uniform_box stays capped at 512.
-    const regionalGaussianGate = (scene.colorManagement?.documentSpace === 'srgb' || scene.colorManagement == null) &&
-      this.gaussianAutoEnabled && this.canvasBlurRequested && !this.hdr && !this.displayMath
+    // Cropped Windows edits change the float prefix origin. Keep ordinary
+    // analytic boxes direct across zoom and undo, even on a warm device.
+    const regionalGaussianGate = (scene.colorManagement?.documentSpace === 'srgb' || scene.colorManagement == null) && this.gaussianAutoEnabled && this.canvasBlurRequested && !this.hdr && !this.displayMath
     this.fullDensityRegionalGaussian = scan.hasRegionalGaussianCandidate && regionalGaussianGate
+    this.directCanvasBoxes = this.coldStartPrograms && scene.colorManagement == null
     this.gaussianPrefixRequested = this.fullDensityRegionalGaussian ||
-      this.gaussianAutoEnabled && this.canvasBlurRequested && scan.hasGaussianPrefixDemand
+      !this.directCanvasBoxes && this.gaussianAutoEnabled && this.canvasBlurRequested && scan.hasGaussianPrefixDemand
     this.requiresExactBoxFilters = scan.hasVisibleGaussianBlur
     this.interactiveShaders.byteBoxRequested = displayOnly && !this.managed && !this.hdr && !this.displayMath &&
       !scene.softwareRaster && scan.hasVisibleGaussianBlur && this.layerFormat === 'rgba8unorm'
@@ -2473,7 +2473,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
   private boxPrefixEligible(target:Texture,u:Float32Array,inputs:Texture[],channels:number){
     const [source,kernel]=inputs,proof=kernel&&this.boxKernels?.get(kernel)
     const wideRegionalBox = this.fullDensityRegionalGaussian && u[36] > 512 && u[36] <= 1024
-    return !!(this.boxPrefix&&(import.meta.env.VITE_DESIGN_GAUSSIAN_PREFIX==='1'||wideRegionalBox||this.gaussianAutoEnabled&&gaussianPrefixWorthwhile(u[36],u[37]===0?source?.width:source?.height,u[37]===0?target.width:target.height,target.width*target.height))&&this.canvasBlurRequested&&this.managed&&!this.hdr&&!this.displayMath&&channels===15&&
+    return !!(this.boxPrefix&&(import.meta.env.VITE_DESIGN_GAUSSIAN_PREFIX==='1'||wideRegionalBox||!this.directCanvasBoxes&&this.gaussianAutoEnabled&&gaussianPrefixWorthwhile(u[36],u[37]===0?source?.width:source?.height,u[37]===0?target.width:target.height,target.width*target.height))&&this.canvasBlurRequested&&this.managed&&!this.hdr&&!this.displayMath&&channels===15&&
       u[16]===22&&u[39]===2&&u[38]===0&&[0,1].includes(u[37])&&u[36]>=32&&
       proof&&proof.radius===u[36]&&proof.resource===kernel.resource&&proof.width===kernel.width&&proof.height===kernel.height&&
       this.textures.has(kernel)&&this.textures.has(source)&&this.textures.has(target)&&

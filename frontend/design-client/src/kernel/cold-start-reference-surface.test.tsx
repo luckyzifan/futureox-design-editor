@@ -7,20 +7,21 @@ import { ProgressiveSurface } from './ProgressiveSurface'
 
 // The launch policy is pinned once per page load from the preload bridge. This
 // file supplies it the way a desktop host would, before the surface module loads.
-const launch = vi.hoisted(() => ({ reference: false, hdr: false }))
+const launch = vi.hoisted(() => ({ reference: false, hdr: false, cpu: false }))
 vi.mock('./client', async (original) => {
   const actual = await original<typeof import('./client')>()
   return {
     ...actual,
+    backendPreference: () => launch.cpu ? 'cpu' : 'webgpu',
     get gpuColdStartReference() { return launch.reference },
-    get renderExecutionPolicy() { return { ...actual.renderExecutionPolicy, hdrCompositing: launch.hdr } },
+    get renderExecutionPolicy() { return { ...actual.renderExecutionPolicy, cpuOnly: launch.cpu, hdrCompositing: launch.hdr } },
   }
 })
 
 // Component transition boundary only. Children, workers, browser canvases and GPU
 // are not executed; the real desktop app covers what appears and when.
-function harness(component = KernelSurface) {
-  vi.stubGlobal('window', { devicePixelRatio: 2 })
+function harness(component = KernelSurface, platform = 'win32') {
+  vi.stubGlobal('window', { devicePixelRatio: 2, coreDesktop: { version: 1, platform } })
   const slots: any[] = []
   let cursor = 0
   const hooks = {
@@ -41,7 +42,7 @@ function harness(component = KernelSurface) {
 const elements = (tree: any, type: unknown) => [tree.props.children].flat(Infinity).filter((value: any) => value?.type === type)
 function child(tree: any, type: unknown) { return elements(tree, type)[0] }
 
-afterEach(() => { vi.unstubAllGlobals(); launch.reference = false; launch.hdr = false })
+afterEach(() => { vi.unstubAllGlobals(); launch.reference = false; launch.hdr = false; launch.cpu = false })
 
 function canvas(): SurfaceProps {
   const document = blank()
@@ -51,6 +52,34 @@ function canvas(): SurfaceProps {
 function frame(props: SurfaceProps, computeBackend: 'cpu' | 'webgpu'): PresentedFrame {
   return { ...props, epoch: props.presentationEpoch || 0, pixelRatio: 2, managed: false, computeBackend }
 }
+
+test.each(['cpu', 'fallback', 'darwin'])('only a visible Windows CPU target can own move previews (%s)', mode => {
+  launch.cpu = mode !== 'fallback'
+  const render = harness(KernelSurface, mode === 'darwin' ? 'darwin' : 'win32')
+  const props = canvas()
+  const interaction: NonNullable<SurfaceProps['interaction']> = {
+    document: props.document, selection: ['leaf'], epoch: 0, active: true, gestureKind: 'move',
+    control: { current: null }, onReady: vi.fn(),
+  }
+  if (!launch.cpu) child(render(props), ProgressiveSurface).props.onFallback('PREVIEW_CPU_FALLBACK: budget')
+  const initial = child(render({ ...props, interaction }), ReferenceSurface)
+  expect(initial.props.interaction).toBeUndefined()
+  initial.props.onPresentation(frame(props, 'cpu'))
+  const move = { ...props, document: { ...props.document }, interaction }
+  const cpu = child(render(move), ReferenceSurface)
+  expect(cpu.props.interaction).toBe(mode === 'darwin' ? undefined : interaction)
+  const sample = { ...frame(move, 'cpu'), preview: true, referenceMovePreview: true }
+  cpu.props.onPresentation(sample)
+  const tree = render(move)
+  expect(tree.props['data-preview-active']).toBe(String(mode !== 'darwin'))
+  expect(tree.props['data-presentation-ready']).toBe('false')
+  const released = { ...move, interaction: { ...interaction, active: false } }
+  child(render(released), ReferenceSurface).props.onPresentation(frame(released, 'cpu'))
+  render(released)
+  cpu.props.onPresentation(sample)
+  expect(render(released).props['data-presentation-ready']).toBe('true')
+  expect(render({ ...move, presentationEpoch: 1 }).props['data-preview-active']).toBe('false')
+})
 
 test('covered GPU cannot take moves from the displayed CPU reference or certify a drag sample', () => {
   launch.reference = true

@@ -463,8 +463,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const residentWebgpuEditSync = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' &&
     renderExecutionPolicy.desktopDisplay && !renderExecutionPolicy.hdrCompositing &&
     presentationScopeMatches && presented.computeBackend === 'webgpu' && !rotationDomFallbackActive
-  const startupReference = presentationScopeMatches && !!presented.preparingGpu
-  const kernelEditSync = residentWebgpuEditSync || startupReference
+  const referenceMoves = presentationScopeMatches && (presented.preparingGpu || (presented.referenceMoves && (drag.current?.kind === 'move' || presented.referenceMovePreview)))
+  const kernelEditSync = residentWebgpuEditSync || referenceMoves
   const progressiveBlurCanvas = renderExecutionPolicy.desktopDisplay && !renderExecutionPolicy.hdrCompositing &&
     presentationScopeMatches && presented.computeBackend === 'webgpu' && state.doc.rasterProfile === 'analytic' &&
     !state.doc.colorManagement && !!focusEffect?.visible && !!focusEffect.gradientBlur?.sketch && focusEffect.kind === 'background-blur'
@@ -2159,7 +2159,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const liveTransformKind = ownedDrag
     ? (ownedDrag.kind === 'move' ? (ownedDrag.moved ? 'move' : undefined) : ownedDrag.kind)
     : activeTransformKind ?? undefined
-  const sketchMoveHideChrome = (uiMode === 'sketch' && liveTransformKind === 'move' && !startupReference) || shouldHideCanvasUiDuringChanges(interfacePrefs, liveTransformKind, editor.propertyPreviewActive)
+  const sketchMoveHideChrome = (uiMode === 'sketch' && liveTransformKind === 'move' && !referenceMoves) || shouldHideCanvasUiDuringChanges(interfacePrefs, liveTransformKind, editor.propertyPreviewActive)
   const sketchRotateHideHandles = uiMode === 'sketch' && liveTransformKind === 'rotate'
   const quadState = useSyncExternalStore(subscribeQuadTransform, quadTransformSnapshot, quadTransformSnapshot)
   const quadTransformOpen = uiMode === 'sketch' && !!quadState && quadState.session === editor.sessionGeneration &&
@@ -2193,7 +2193,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const lineEndpointControl = !devInspect && canTransform && state.tool !== 'scale' && chromeSelected.length === 1 &&
     !!lineEndpointVertices(projectedNode(chromeDocument, chromeSelected[0].id))
   const showRotationOrigin = !quadTransformOpen && !hideSelection && !hidePanChrome && !sketchMoveHideChrome && canTransform && !editingBlur && !editingFade && !spatialPivot && !spatialOutline && !lineEndpointControl
-  const showTransformHandles = showRotationOrigin && !sketchRotateHideHandles && !(startupReference && liveTransformKind === 'move')
+  const showTransformHandles = showRotationOrigin && !sketchRotateHideHandles && !(referenceMoves && liveTransformKind === 'move')
   const showLineEndpoints = lineEndpointControl && showSelectionChrome && !sketchRotateHideHandles
   const showPixelGrid = !hidePanChrome && state.pixelGrid
   const titleEntries = useMemo(() => entries.filter(e => {
@@ -4489,7 +4489,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     const followHoldMs = cpuFrame ? 20_000 : 1_500
     const pureTranslation = matrix[0] === 1 && matrix[1] === 0 && matrix[2] === 0 && matrix[3] === 1 &&
       matrix.slice(0, 6).every(Number.isFinite)
-    if (!d.followPlan && d.kind === 'move' && d.ids.length === 1 && pureTranslation && d.leafFollow !== null && cpuFrame && !startupReference) {
+    if (!d.followPlan && d.kind === 'move' && d.ids.length === 1 && pureTranslation && d.leafFollow !== null && cpuFrame && !referenceMoves) {
       const source = d.sourceDocument || state.doc
       const listed = d.sourceEntries || entries
       if (d.leafFollow === undefined) {
