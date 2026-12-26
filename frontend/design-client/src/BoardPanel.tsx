@@ -6,6 +6,8 @@ import { useProfessionalDialogText } from './professional-dialog-messages'
 import { paint, type ConnectorEndpoint, type DesignNode } from './model'
 import { NumberField } from './fields'
 import { isEffectivelyLocked } from './layer-lock'
+import { unbindNodeProperties } from './node-bindings'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 import { boardToolLabel, boardToolNames, figjamStickyPalette, resizeTable, type BoardTool } from './board-tools'
 import { isSpecification, specificationMarkdownFileName, specificationText } from './specifications'
 import { download } from './persistence'
@@ -18,12 +20,18 @@ function ConnectorInspector({ editor, node }: { editor: Editor; node: DesignNode
   const doc = editor.state.doc
   const page = doc.pages.find(item => item.id === editor.state.page)
   const parents = editor.parentMap(doc)
-  const locked = isEffectivelyLocked(doc, node.id, parents)
+  const protectedScope = createProtectedNodeScope(doc, parents)
+  const locked = Boolean(
+    editor.readOnly || editor.state.busy ||
+    isProtectedPage(doc, editor.state.page) ||
+    protectedNodeReason(doc, node.id, protectedScope) !== null ||
+    isEffectivelyLocked(doc, node.id, parents),
+  )
   const eligibleTargets: DesignNode[] = []
   const collect = (ids: readonly string[]) => {
     for (const id of ids) {
       const candidate = doc.nodes[id]
-      if (!candidate || candidate.id === node.id) continue
+      if (!candidate || candidate.id === node.id || candidate.visible === false) continue
       if (!candidate.connector && candidate.kind !== 'slice') eligibleTargets.push(candidate)
       if (candidate.children.length) collect(candidate.children)
     }
@@ -31,6 +39,7 @@ function ConnectorInspector({ editor, node }: { editor: Editor; node: DesignNode
   if (page) collect(page.children)
 
   const updateEndpoint = (end: 'from' | 'to', patch: (current: ConnectorEndpoint) => ConnectorEndpoint, label: string) => {
+    if (locked) return
     editor.update([node.id], draft => {
       if (!draft.connector) return
       draft.connector = { ...draft.connector, [end]: patch(draft.connector[end]) }
@@ -38,7 +47,16 @@ function ConnectorInspector({ editor, node }: { editor: Editor; node: DesignNode
   }
   const renderEndpoint = (end: 'from' | 'to', title: string) => {
     const endpoint = connector[end]
+    const otherEnd = end === 'from' ? 'to' : 'from'
+    const oppositeNodeId = connector[otherEnd].nodeId
     const boundNode = endpoint.nodeId ? doc.nodes[endpoint.nodeId] : undefined
+    const endpointTargets = eligibleTargets.filter(target => target.id !== oppositeNodeId)
+    const options = [
+      { value: '', label: en ? 'Free point' : '自由端点' },
+      ...(boundNode && boundNode.id !== oppositeNodeId && !endpointTargets.some(target => target.id === boundNode.id)
+        ? [{ value: boundNode.id, label: boundNode.name }] : []),
+      ...endpointTargets.map(target => ({ value: target.id, label: target.name })),
+    ]
     return (
       <div className="connector-endpoint" data-connector-endpoint={end}>
         <label className="labeled-select">
@@ -47,14 +65,13 @@ function ConnectorInspector({ editor, node }: { editor: Editor; node: DesignNode
             ariaLabel={title}
             disabled={locked}
             value={boundNode ? boundNode.id : ''}
-            options={[
-              { value: '', label: en ? 'Free point' : '自由端点' },
-              ...eligibleTargets.map(target => ({ value: target.id, label: target.name })),
-            ]}
+            options={options}
             onChange={targetId => {
+              if (locked) return
               if (!targetId) {
                 updateEndpoint(end, current => ({ point: { ...current.point } }), '解绑连接线端点')
               } else {
+                if (targetId === oppositeNodeId) return
                 updateEndpoint(end, current => ({ point: { ...current.point }, nodeId: targetId, anchor: current.anchor ?? { x: 0.5, y: 0.5 } }), '绑定连接线端点')
               }
             }}
@@ -107,7 +124,7 @@ function ConnectorInspector({ editor, node }: { editor: Editor; node: DesignNode
           placeholder={en ? 'Add text on path' : '在路径上添加标签文字'}
           normalize={value => value}
           validate={value => value.length <= 500}
-          onCommit={value => editor.update([node.id], { text: value }, '修改连接器标签')}
+          onCommit={value => { if (!locked) editor.update([node.id], { text: value }, '修改连接器标签') }}
         />
       </label>
       <div className="field-grid">
@@ -117,9 +134,12 @@ function ConnectorInspector({ editor, node }: { editor: Editor; node: DesignNode
           min={0}
           max={100}
           disabled={locked}
-          onChange={value => editor.update([node.id], draft => {
-            if (draft.connector) draft.connector = { ...draft.connector, labelPosition: Math.max(0, Math.min(1, value / 100)) }
-          }, '修改连接器标签位置')}
+          onChange={value => {
+            if (locked) return
+            editor.update([node.id], draft => {
+              if (draft.connector) draft.connector = { ...draft.connector, labelPosition: Math.max(0, Math.min(1, value / 100)) }
+            }, '修改连接器标签位置')
+          }}
         />
         <label className="check-row">
           <input
@@ -127,9 +147,12 @@ function ConnectorInspector({ editor, node }: { editor: Editor; node: DesignNode
             data-testid="connector-label-background"
             disabled={locked}
             checked={connector.labelBackground !== false}
-            onChange={event => editor.update([node.id], draft => {
-              if (draft.connector) draft.connector = { ...draft.connector, labelBackground: event.target.checked }
-            }, '切换连接器标签背景')}
+            onChange={event => {
+              if (locked) return
+              editor.update([node.id], draft => {
+                if (draft.connector) draft.connector = { ...draft.connector, labelBackground: event.target.checked }
+              }, '切换连接器标签背景')
+            }}
           />
           {en ? 'Label background' : '标签背景'}
         </label>
@@ -144,7 +167,7 @@ function ConnectorInspector({ editor, node }: { editor: Editor; node: DesignNode
           value={node.name}
           normalize={value => value.trim()}
           validate={value => value.length > 0 && value.length <= 200}
-          onCommit={value => editor.update([node.id], { name: value }, '重命名连接器')}
+          onCommit={value => { if (!locked) editor.update([node.id], { name: value }, '重命名连接器') }}
         />
       </label>
       <div className="connector-style-group" role="group" aria-label={en ? 'Connector style' : '连接线样式'}>
@@ -156,7 +179,7 @@ function ConnectorInspector({ editor, node }: { editor: Editor; node: DesignNode
             aria-pressed={connector.style === style}
             disabled={locked}
             onClick={() => {
-              if (connector.style === style) return
+              if (locked || connector.style === style) return
               editor.update([node.id], draft => {
                 if (draft.connector) draft.connector = { ...draft.connector, style }
               }, '修改连接线样式')
@@ -173,10 +196,13 @@ function ConnectorInspector({ editor, node }: { editor: Editor; node: DesignNode
         className="connector-swap-btn"
         data-testid="connector-swap-ends"
         disabled={locked}
-        onClick={() => editor.update([node.id], draft => {
-          if (!draft.connector) return
-          draft.connector = { ...draft.connector, from: draft.connector.to, to: draft.connector.from }
-        }, '交换连接线起终点')}
+        onClick={() => {
+          if (locked) return
+          editor.update([node.id], draft => {
+            if (!draft.connector) return
+            draft.connector = { ...draft.connector, from: draft.connector.to, to: draft.connector.from }
+          }, '交换连接线起终点')
+        }}
       >
         {en ? 'Swap ends' : '交换起终点'}
       </button>
@@ -195,8 +221,16 @@ export function BoardPanel({ editor, node, onEditSpecification }: {
   const board = node.board
   if (!board && !node.connector) return null
   if (node.connector && !board) return <ConnectorInspector editor={editor} node={node} />
-  const locked = isEffectivelyLocked(editor.state.doc, node.id, editor.parentMap())
-  const text = node.children.map((id) => editor.state.doc.nodes[id]).find((n) => n?.kind === 'text')
+  const doc = editor.state.doc
+  const parents = editor.parentMap(doc)
+  const protectedScope = createProtectedNodeScope(doc, parents)
+  const locked = Boolean(
+    editor.readOnly || editor.state.busy ||
+    isProtectedPage(doc, editor.state.page) ||
+    protectedNodeReason(doc, node.id, protectedScope) !== null ||
+    isEffectivelyLocked(doc, node.id, parents),
+  )
+  const text = node.children.map((id) => doc.nodes[id]).find((n) => n?.kind === 'text')
   const defaultTitle = board && board.kind in boardToolNames && node.name === boardToolNames[board.kind as BoardTool]
     ? boardToolLabel(board.kind as BoardTool, locale)
     : node.name
@@ -232,13 +266,14 @@ export function BoardPanel({ editor, node, onEditSpecification }: {
                       onClick={() => {
                         if (locked) return
                         const first = node.fills[0]
-                        if (first && first.kind === 'solid' && first.visible !== false && first.color.toUpperCase() === swatch.toUpperCase()) return
+                        if (first && first.kind === 'solid' && first.visible !== false && first.color.toUpperCase() === swatch.toUpperCase() && !node.bindings?.['fills.0.color']) return
                         editor.updateProperties([node.id], draft => {
                           if (draft.fills.length && draft.fills[0].kind === 'solid') {
                             draft.fills[0] = { ...draft.fills[0], color: swatch, visible: true }
                           } else {
                             draft.fills = [paint(swatch)]
                           }
+                          unbindNodeProperties(draft, ['fills.0.color'])
                         }, '修改便签颜色')
                       }}
                     />

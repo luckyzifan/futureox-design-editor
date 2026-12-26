@@ -19,6 +19,7 @@ import { useShortcutProfile, useShortcutProfileMode } from './shortcut-preferenc
 import { sketchComponentAction } from './sketch-variants'
 import { parentComponentId } from './component-navigation'
 import { isEffectivelyLocked } from './layer-lock'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 import { MultiEditVariantsButton } from './MultiEditVariantsButton'
 
 export const CanvasSelectionFloatingActions = memo(function CanvasSelectionFloatingActions({
@@ -45,12 +46,16 @@ export const CanvasSelectionFloatingActions = memo(function CanvasSelectionFloat
   const devMode = useFigmaDevMode()
   const figmaDev = uiMode === 'figma' && devMode
   const readOnly = editor.readOnly || figmaDev
-  const parents = editor.parentMap(editor.state.doc)
-  const locked = isEffectivelyLocked(editor.state.doc, node.id, parents)
+  const doc = editor.state.doc
+  const parents = editor.parentMap(doc)
+  const locked = isEffectivelyLocked(doc, node.id, parents)
+  const protectedPage = isProtectedPage(doc, editor.state.page) ||
+    protectedNodeReason(doc, node.id, createProtectedNodeScope(doc, parents)) !== null
+  const canEdit = !readOnly && !locked && !protectedPage
   const backTarget = uiMode === 'sketch'
-    ? parentComponentId(editor.state.doc, node.id, parents) : undefined
+    ? parentComponentId(doc, node.id, parents) : undefined
   const screenBox = selectionScreenBox(node, matrix, displayView)
-  const multiEditButton = uiMode === 'figma' && !readOnly && !locked ? (() => {
+  const multiEditButton = uiMode === 'figma' && canEdit ? (() => {
     const { left, top } = figmaMultiEditButtonPosition(screenBox, size)
     return <MultiEditVariantsButton editor={editor} locale={locale} className="canvas-multi-edit-variants"
       style={{ position: 'absolute', left: 0, top: 0, transform: `translate3d(${left}px, ${top}px, 0)`, zIndex: 25 }} />
@@ -85,8 +90,8 @@ export const CanvasSelectionFloatingActions = memo(function CanvasSelectionFloat
     }
   }
   if (uiMode === 'figma') {
-    if (readOnly || locked || !node.componentSet) return <>{backButton}{multiEditButton}</>
-    const firstVariant = node.children.find(cid => !!editor.state.doc.nodes[cid]?.component)
+    if (!canEdit || !node.componentSet) return <>{backButton}{multiEditButton}</>
+    const firstVariant = node.children.find(cid => !!doc.nodes[cid]?.component)
     if (!firstVariant) return <>{backButton}{multiEditButton}</>
     const { left, top } = figmaAddVariantPosition(screenBox, size)
     const label = ({ en: 'Add variant', 'zh-CN': '添加变体' })[locale]
@@ -101,8 +106,8 @@ export const CanvasSelectionFloatingActions = memo(function CanvasSelectionFloat
       </svg>
     </button></>
   }
-  if (!node.component && !node.componentSet) return backButton
-  const action = sketchComponentAction(editor.state.doc, [node.id], editor.parentMap())
+  if (!canEdit || (!node.component && !node.componentSet)) return backButton
+  const action = sketchComponentAction(doc, [node.id], parents)
   if (!action.enabled || action.kind !== 'add') return backButton
   const { left: variantLeft, top: variantTop } = sketchAddVariantPosition(screenBox, size)
   const label = ({ en: 'Add Variant', 'zh-CN': '添加变体' })[locale]
