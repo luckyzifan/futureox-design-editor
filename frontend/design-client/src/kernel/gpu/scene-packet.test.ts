@@ -7,6 +7,7 @@ import { decodeFrameValue } from './frame-wire'
 import { emptyFrame, frameValue } from './frame-wire.test-helper'
 import {copyWitness} from '../compilation-witness'
 import { sceneIndex, opaqueSolidRuns } from './scene-index'
+import { compositorModes } from './compositor-modes'
 const png='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jhxsAAAAASUVORK5CYII='
 
 test('leased child lists preserve offscreen slots and resolve before reusing materialized nodes', () => {
@@ -57,6 +58,20 @@ function fixture(){
   const engine=new VectorEngine();engine.load_document(JSON.stringify(doc))
   return {engine,shape,options:{pageId:doc.pages[0].id,width:64,height:64,view:{x:.125,y:-.375,zoom:1.137},rasterProfile:'figmaSubpixel'}}
 }
+test('a Windows display and exact readback sharing a frozen packet keep distinct program sets', () => {
+  const f = fixture()
+  f.engine.bind_frame_scene_scope('windows-mode-cache')
+  try {
+    const scene = decodeScenePacket(f.engine.compile_gpu_packet(JSON.stringify(f.options)))
+    expect(Object.isFrozen(scene.nodes)).toBe(true)
+    const display = compositorModes(scene, true)
+    expect(display.has(25)).toBe(false)
+    expect(compositorModes(scene).has(25)).toBe(true)
+    display.add(25)
+    expect(compositorModes(scene, true).has(25)).toBe(false)
+    expect(compositorModes(scene).has(25)).toBe(true)
+  } finally { f.engine.free() }
+})
 function sameScene(actual:any,expected:any){
   expect({...actual,vertices:[],curves:[]}).toEqual({...expected,vertices:[],curves:[]})
   for(const key of ['vertices','curves']) {

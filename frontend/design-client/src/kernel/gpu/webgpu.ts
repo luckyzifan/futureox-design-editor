@@ -44,7 +44,7 @@ import { managedBackgroundEntryPoint, managedBackgroundWgsl } from './managed-ba
 import { translatorSamplingSource, type WgslStageEntry } from './wgsl-specialization'
 import { checkedShader, windowsCompositor } from './windows-shader-cache'
 import { RenderBundleCache, decodeFloat16ToFloat32, formatBytesPerPixel, type ManagedLayerFormat, selectManagedLayerFormat } from './render-bundle-cache'
-import { baseCompositorModes, compositorModes, constantCompositorModes, SOLID_BIN_DRAW_MODE } from './compositor-modes'
+import { baseCompositorModes, compositorModes, constantCompositorModes, SOLID_BIN_DRAW_MODE, windowsWarmModes } from './compositor-modes'
 import { coldStartProgramsEnabled, trackProgramBuilds } from './program-builds'
 import { gaussianReductionWgsl } from './gaussian-reduction'
 import type { ImageAdjust } from '../../model'
@@ -1717,7 +1717,8 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     if (displayOnly && deferDisplayUpgrades && scene.roots?.length) this.displayUpgradesWanted = true
     // Every remaining demand input is a pure synchronous scene/flag read, so
     // the compositor mode set is finalized before any compilation starts.
-    const modes = this.managed ? compositorModes(scene) : new Set([...compositorModes(scene)].filter(mode => mode === 61 || mode === 62))
+    const modes = this.managed ? compositorModes(scene, this.coldStartPrograms && displayOnly && !this.hdr)
+      : new Set([...compositorModes(scene)].filter(mode => mode === 61 || mode === 62))
     // Filter preparation runs concurrently. Its prefix may become ready only
     // after this method finishes, so pipeline demand must use requested policy
     // rather than the other task's transient readiness.
@@ -1856,7 +1857,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       // layers, filters and dense programs on demand before its first frame.
       await Promise.all([
         this.pipelines.prepare(['compose']),
-        this.prepareModes(new Set(baseCompositorModes)),
+        this.prepareModes(new Set(windowsWarmModes)),
       ])
       return
     }
@@ -1867,9 +1868,8 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       ...(import.meta.env.VITE_DESIGN_DENSE_PAINT!=='0'?[this.prepareDensePaint()]:[])
     ])
   }
-  /** Strict opt-in idle warmup (`VITE_DESIGN_PIPELINE_IDLE_WARMUP === '1'`):
-   * after the first presented frame, compile the fixed base compositor mode
-   * set and the two canvas spatial blur programs while the device is idle.
+  /** After first presentation, warm the host's fixed base modes and blur programs.
+   * Windows leaves conditional modes to the first scene that requires them.
    * The warmup set is a code constant, never inferred from document content,
    * and every entry goes through the ordinary preparation admission (registry
    * dedup, sticky failure, publication owner checks) with the same descriptors
@@ -1918,7 +1918,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
   private async runPipelineWarmup() {
     const start = performance.now()
     try {
-      await this.prepareModes(new Set(baseCompositorModes))
+      await this.prepareModes(new Set(this.coldStartPrograms && this.managed && !this.hdr ? windowsWarmModes : baseCompositorModes))
       if (performance.now() - start >= WebGpuDriver.warmupTimeBudgetMs) return
       if (this.disposed || this.lost || this.parkedForReuse || this.frameScopeOpen || this.activeOver) return
       if (this.displayImageBaseSource) await this.prepareCanvasSpatialBlur(new Set(WebGpuDriver.warmupBlurModes))

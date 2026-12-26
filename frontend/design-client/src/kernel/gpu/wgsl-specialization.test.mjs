@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 import { compositorSpecialization, specializeWgslEntry, translatorSamplingSource } from './wgsl-specialization.ts'
 import { baseCompositorModes, constantCompositorModes, SKETCH_LAYER_GAUSSIAN_MODE } from './compositor-modes.ts'
 import { scalarCoverageSource } from './scalar-coverage.ts'
+import { hostedByteImageSource, imageCoordinateSource } from './image-coordinate-source.ts'
 import { managedBackgroundEntryPoint, managedBackgroundWgsl } from './managed-background.ts'
 
 const shaderRoot = new URL('../../../../../design-studio/crates/design-gpu-packet/shaders/', import.meta.url)
@@ -370,6 +371,24 @@ test('Windows managed paint keeps exact arithmetic and drops unreachable byte im
   assert.equal(shade(25).match(/over\(dst,src,/g)?.length, 1)
   assert.doesNotMatch(shade(25), /round\(clamp\(over/)
   assert.doesNotMatch(shade(26), /smpBytes\(/)
+})
+
+test('Windows managed paint shares only byte/linear image arms proven identical', () => {
+  const source = hostedByteImageSource(scalarCoverageSource(imageCoordinateSource(read('vector.wgsl'))))
+  const paint = code => body(compositorSpecialization(code, [
+    { entryPoint: 'fragment', constants: { COMPOSITOR_MODE: 2 } },
+  ]).code, 'shade_COMPOSITOR_MODE2_mode0')
+  const compact = translatorSamplingSource(source, true)
+  assert.equal(body(compact, 'linearImageTexel'), body(source, 'linearImageTexel'))
+  assert.match(body(compact, 'linearImageTexel'), /hostedByteWord/)
+  assert.match(paint(compact), /if\(u\(46\)\.w>0\.5\)/)
+  assert.equal(paint(compact).match(/linearImage\(p\)/g)?.length, 1)
+  assert.doesNotMatch(paint(compact), /hostedStraightByteImage\(p\)/)
+  assert.match(paint(translatorSamplingSource(source)), /hostedStraightByteImage\(p\)/)
+  const drift = source.replace('{return linearImage(p);}', '{return linearImage(p.xy);}')
+  assert.match(paint(translatorSamplingSource(drift, true)), /hostedStraightByteImage\(p\)/)
+  const different = source.replace('mulRN4(hostedStraightByteImage(p),', 'mulRN4(hostedStraightByteImage(q),')
+  assert.match(paint(translatorSamplingSource(different, true)), /hostedStraightByteImage\(q\)/)
 })
 
 test('managed branch folding does not discard effects, compound alternatives or unfamiliar selectors', () => {

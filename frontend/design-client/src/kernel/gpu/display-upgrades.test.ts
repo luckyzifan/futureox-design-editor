@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { PipelineRegistry } from './pipeline-registry'
 import { WebGpuDriver } from './webgpu'
+import { baseCompositorModes, compositorModes } from './compositor-modes'
 import type { GpuScene } from './types'
 
 // CPU-only admission and command contracts for the two programs a displayed
@@ -234,6 +235,54 @@ describe('Windows cold-start coverage program demand', () => {
     hasTarget(descriptor, 'rgba8unorm') && /^(?:fragment|maskExtrema)/.test(descriptor.fragment.entryPoint))
   const scalarPrograms = (starts: Descriptor[]) => starts.filter(descriptor =>
     hasTarget(descriptor, 'r32float') && entryOf(descriptor) !== 'exactAlphaResolve')
+
+  const conditional = [25, 26, 27, 28, 30]
+  const conditionalStarts = (starts: Descriptor[]) => starts.map(modeOf)
+    .filter(mode => conditional.includes(mode)).sort((a, b) => a - b)
+
+  test('Windows first display waits only for used programs and later exact work fills the same registry', async () => {
+    const { driver, starts } = await startDriver()
+    await driver.prepareSourceDisplay()
+    await driver.prepareScene(nonemptyScene(), true)
+    expect(conditionalStarts(starts)).toEqual([])
+    const lens = nonemptyScene([{ kind: 'background-blur', visible: true, radius: 2 }])
+    await driver.prepareScene(lens, true)
+    expect(conditionalStarts(starts)).toEqual([25, 26, 27])
+    await driver.prepareScene(lens, true)
+    await driver.prepareScene(nonemptyScene(), false)
+    expect(conditionalStarts(starts)).toEqual(conditional)
+  })
+
+  test('Windows display admits rotated backdrops, glass, passthrough and luminance independently', () => {
+    const plain = nonemptyScene()
+    const selected = (s: GpuScene) => conditional.filter(mode => compositorModes(s, true).has(mode))
+    expect(compositorModes(plain, true)).toEqual(new Set(baseCompositorModes.filter(m => !conditional.includes(m))))
+    expect(compositorModes(plain)).toEqual(new Set(baseCompositorModes))
+    expect(selected(nonemptyScene([{ kind: 'glass', visible: true }]))).toEqual([25, 26, 27])
+    expect(selected(nonemptyScene([{ kind: 'background-blur', visible: false }]))).toEqual([])
+    expect(selected(nonemptyScene([{ kind: 'blur', visible: true, radius: 8 }]))).toEqual([])
+    plain.nodes.node!.passthrough = true
+    expect(selected(plain)).toEqual([28])
+    plain.nodes.node!.maskType = 'luminance'
+    expect(selected(plain)).toEqual([28, 30])
+    plain.nodes.node!.rotatedBackdropBounds = [0, 0, 8, 8]
+    expect(selected(plain)).toEqual(conditional)
+  })
+
+  test('without Windows host policy, display still prepares the entire base set', async () => {
+    const { driver, starts } = await startDriver(undefined, undefined, undefined, true, false)
+    await driver.prepareScene(nonemptyScene(), true)
+    expect(conditionalStarts(starts)).toEqual(conditional)
+  })
+
+  test('a required Windows backdrop pipeline failure is reported and never recompiled on that device', async () => {
+    const { driver, starts } = await startDriver(d => { if (modeOf(d) === 25) throw Error('backdrop build failed') })
+    await driver.prepareScene(nonemptyScene(), true)
+    const lens = nonemptyScene([{ kind: 'background-blur', visible: true, radius: 2 }])
+    await expect(driver.prepareScene(lens, true)).rejects.toThrow('backdrop build failed')
+    await expect(driver.prepareScene(lens, true)).rejects.toThrow('backdrop build failed')
+    expect(starts.filter(d => modeOf(d) === 25)).toHaveLength(1)
+  })
 
   test('a plain scene prepares neither coverage group; only the binary paint program follows the first presented frame', async () => {
     const { driver, starts } = await startDriver()
