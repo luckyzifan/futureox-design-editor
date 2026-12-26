@@ -5,6 +5,7 @@ import { appMenuLabel, buildAppMenuBarModel, type AppMenu, type AppMenuLocale } 
 import type { DesktopBridge, DesktopCommand } from './desktop'
 import type { UiMode } from './interface-preference'
 import { formatShortcutCombo, shortcutBindings, type ShortcutContext } from './shortcut-profiles'
+import { isCompositionKey, isPlainKey } from './modal-keyboard'
 import { wholeRowsHeight } from './menu-rows'
 
 /** Keep an open dropdown this far inside the viewport's right edge. */
@@ -35,10 +36,12 @@ export const AppMenuBar = memo(function AppMenuBar({ uiMode, locale, desktop, on
     const loadModel = desktop?.linuxMenuModel
     if (!loadModel) return
     let live = true
+    let retry: ReturnType<typeof setTimeout> | undefined
     let attempts = 0
     let sequence = 0
     const load = () => {
       if (!live) return
+      clearTimeout(retry)
       const request = ++sequence
       void loadModel.call(desktop).then(result => {
         if (!live || request !== sequence || result.status !== 'ok') return
@@ -47,7 +50,7 @@ export const AppMenuBar = memo(function AppMenuBar({ uiMode, locale, desktop, on
         // dropping the live disabled/checked rows and keeping old dropdowns.
         // The host's menu-updated push below also reloads after it commits.
         if (result.mode !== uiMode || result.locale !== locale) {
-          if (attempts++ < 4) queueMicrotask(load)
+          if (attempts < 4) retry = setTimeout(load, 25 * 2 ** attempts++)
           return
         }
         if (result.groups.length !== defaults.length) return
@@ -64,11 +67,11 @@ export const AppMenuBar = memo(function AppMenuBar({ uiMode, locale, desktop, on
           }
         })
         setSnapshot({ mode: uiMode, locale, menus: items })
-      }).catch(() => { if (live) setSnapshot(undefined) })
+      }).catch(() => { if (live && request === sequence) setSnapshot(undefined) })
     }
     load()
     const unsubscribe = desktop?.onMenuUpdated?.(() => { attempts = 0; load() })
-    return () => { live = false; unsubscribe?.() }
+    return () => { live = false; clearTimeout(retry); unsubscribe?.() }
   }, [desktop, defaults, locale, uiMode, openId])
   useEffect(() => {
     if (openId !== 'file' || !desktop?.recentItems) { setRecentItems([]); return }
@@ -180,7 +183,7 @@ export const AppMenuBar = memo(function AppMenuBar({ uiMode, locale, desktop, on
   }, [openId, expanded, compact, menus])
 
   const triggerKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>, menuId: string) => {
-    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+    if (!isPlainKey(event)) return
     if (compact && ['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
       event.preventDefault(); event.stopPropagation()
       const at = menus.findIndex(menu => menu.id === menuId)
@@ -204,7 +207,8 @@ export const AppMenuBar = memo(function AppMenuBar({ uiMode, locale, desktop, on
   }
 
   const dropdownKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>, menuId: string) => {
-    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+    if (event.defaultPrevented || isCompositionKey(event.nativeEvent)) return
+    if (event.key !== 'Tab' && !isPlainKey(event)) return
     if (event.key === 'Escape' || (compact && event.key === 'ArrowRight')) {
       event.preventDefault(); event.stopPropagation()
       setOpenId(null); focusTrigger(menuId)
@@ -297,7 +301,7 @@ export const AppMenuBar = memo(function AppMenuBar({ uiMode, locale, desktop, on
       aria-haspopup="menu" aria-expanded={visible} aria-controls={idPrefix} disabled={disabled}
       onClick={() => visible ? close() : setExpanded(true)}
       onKeyDown={event => {
-        if (event.nativeEvent.isComposing || !['ArrowDown', 'ArrowUp', 'Enter', ' '].includes(event.key)) return
+        if (!isPlainKey(event) || !['ArrowDown', 'ArrowUp', 'Enter', ' '].includes(event.key)) return
         event.preventDefault(); event.stopPropagation()
         setExpanded(true)
         focusTrigger(menus[event.key === 'ArrowUp' ? menus.length - 1 : 0].id)

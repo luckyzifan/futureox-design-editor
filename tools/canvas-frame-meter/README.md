@@ -95,3 +95,101 @@ counter windows contribute to rates. The input latency field is the median of
 nonempty window p95 histogram bounds for input to worker submission. Missing
 correlations report null. The collector holds at most 180 records. Never mix
 these observations with normal timing pairs.
+
+## Metal motion verification on macOS
+
+The following native checks require a development build implementing the
+experimental shared-motion staging canvases and the native host contract
+under review in [#7380](https://github.com/luckyzifan/futureox-design-editor/pull/7380).
+A normal checkout can use the independent window meter and Chromium display
+feedback without an addon. The instrumentation does not enable any shipping
+render flags.
+
+Keep experimental presentation off for a control build. For an opt-in
+desktop-dev build set `VITE_DESIGN_SHARED_MOTION=1` in the trusted build
+environment. Build the macOS addon from the very same source tree with
+`cargo build --locked --profile desktop-dev --manifest-path design-studio/Cargo.toml -p futureox-design-desktop-napi`
+and stage the resulting dylib as a regular local `.node` file. For the
+isolated measurement process set `FUTUREOX_METER_DEV=1` and pass the absolute
+path in `FUTUREOX_METER_NATIVE_ADDON`. The meter enables the native host and
+shared-texture transport only in that child. Keep the normal sample grid,
+gesture counts, pixel checks and comparison thresholds.
+
+The auxiliary surface becomes eligible after the exact display is ready
+and the producer has finished an idle capture. When comparing steady motion,
+use the same pre-gesture quiet interval in both builds and report it.
+For example, set `FUTUREOX_METER_QUIET_MS=8000` on both sides. This
+development-only wait defaults to zero and is excluded from open time. Measure
+cold start separately. Failures to prepare a surface should remain visible
+in the report. A cached surface alone does not prove that it was displayed.
+
+- `nativeMotion` records pending, cached and rejected transitions.
+- `camera.motion.visibleSamples` counts UI samples with an attached visible
+  preview and matching chrome ownership. `changingSamples` requires different
+  transforms on consecutive visible samples. These counts measure path use.
+  Continue to use ScreenCaptureKit changes to report window motion.
+- Each gesture checks the visibility of mounted titles on the first visible
+  preview sample. Selections, guides, measurements and unsupported overlays
+  retain the regular presenter. Release must restore the exact canvas.
+- An opt-in trial fails on a rejected preview, a hidden title, a preview
+  surviving release or missing visible motion. Preserve the JSON written
+  for a failed trial for diagnosis and exclude it from accepted results.
+
+When investigating zoom handoff, compare the **visible UI samples / total UI
+samples** ratio from the same gesture profile. Count the first sample for
+each trial as well as its recorded intervals. Report the moving transform
+count separately. Motion coverage is not an FPS metric.
+
+The idle producer reserves a wide image with a pan margin. It may sample
+up to 11/8 of the anchor density on each axis. If there is sufficient
+headroom, a second centered crop supplies higher zooms. Its dimensions
+are 1.5 times the device viewport and its density is 2.4 times the
+anchor. The crop first becomes eligible at 1.6 times the anchor zoom. After a crop loses coverage, the producer can wait for additional overlap before re-entering it.
+The magnification limit for either image is 1.25 times the source density.
+An off-center gesture must still fit entirely inside the chosen image.
+Both surfaces stay within 8,388,608 pixels each and their total RGBA
+storage, including 256-byte row padding, must fit the 64 MiB pool.
+This is a surface budget, not an estimate of process or driver memory.
+
+Compare each staged image to the full RGBA render for the same physical
+camera before timing. Check that the projected image is never visible
+alongside another native image. The subset of visible UI samples using
+the sharper level is recorded in `camera.motion.detailSamples`.
+During preparation there can be two distinct scene compilations for the
+two cameras. Reprojection itself must not submit a new native frame.
+A missing or unverified crop cannot displace the verified wide image.
+
+Record concurrent compiler and swap activity. Pair runs in opposite orders
+and keep long gestures, release probes and worker diagnostics separate.
+A busy Mac can still provide useful timing data. Report that load with
+the result and keep any repeats separate from the original samples.
+
+### macOS display feedback and Metal handoff
+
+For a paired run, set `FUTUREOX_METER_PRESENTATION=1` on **both** invocations.
+The isolated target uses a short, in-memory Chromium trace around each gesture.
+The meter retains at most 4,096 numeric samples per series. It measures display
+link ticks, Viz draw and swap, Core Animation commits, and unique Chromium
+display feedback timestamps. Multiple callbacks sharing a timestamp count once
+toward cadence. Draw duration is a CPU span. The callbacks cannot establish
+whether every scanout contained different artwork. Continue to check the
+independent window change series and final pixels. Match tracing settings
+across sides. An incomplete trace or missing feedback fails the comparison.
+Window-only measurements remain available with tracing off.
+
+The Swift meter accepts `FUTUREOX_METER_DISPLAY_CLOCK=1` to clock a single
+window from its containing display using a window inclusion filter. The test
+window must fit fully on one display. The default uses an independent window.
+Use the same stream mode on both sides and inspect the actual capture rate.
+
+In a **separate** diagnostic run with the native addon, set
+`FUTUREOX_METER_STAGES=1`. This enables host diagnostics and GPU timestamps,
+which can add synchronization. The two staging canvases report only bounded
+durations in milliseconds and fixed failure classes. Compile is the initial
+scene. Crops are part of encode. GPU spans are optional device timestamps
+through the last draw/copy of each part, summed only for a complete set.
+Present includes IOSurface preparation, blit and its completion wait.
+Transfer includes import and sending the texture. Arrival and IPC reply
+are relative to the same renderer request and can overlap. Paint is the
+renderer draw call. These fields must not be summed. Timed diagnostic runs
+are excluded from the A/B command.

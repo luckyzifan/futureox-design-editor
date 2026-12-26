@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, type ReactNode, type Ref } from 'react'
 import { createPortal } from 'react-dom'
 import { AnchoredMenu } from './anchored-menu'
-import { modalTabStops, useModalOwnership } from './modal-keyboard'
+import { dismissModalBackdrop, isCompositionKey, isPlainKey, modalTabStops, useModalOwnership } from './modal-keyboard'
 import type { PropertiesTab } from './prototype-chrome'
 import { useInterfacePreferences } from './interface-preference'
 
@@ -33,7 +33,7 @@ type InspectorTabs = {
 
 function PropertyTabs({ label, tab, onTab, titles }: InspectorTabs & { label: string }) {
   return <div className="properties-tab-buttons" role="tablist" aria-label={label} onKeyDown={event => {
-    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
+    if (!isPlainKey(event) || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
     event.preventDefault()
     event.stopPropagation()
     const next = event.key === 'Home' ? 'design' : event.key === 'End' ? 'prototype' : tab === 'design' ? 'prototype' : 'design'
@@ -59,7 +59,8 @@ export function SketchPropertiesWorkspace({ panelRef, label, resize, children, a
     {layered && onTab && <div className="properties-tabs">
       <PropertyTabs label={label} tab={tab} onTab={onTab} titles={titles} />
     </div>}
-    {layered && tab === 'prototype' ? prototype : <div className="properties-content" role="region" id={documentView ? undefined : 'design-properties'}
+    {layered ? <PropertyTabContent tab={tab}>{tab === 'prototype' ? prototype : children}</PropertyTabContent>
+      : <div className="properties-content" role="region" id={documentView ? undefined : 'design-properties'}
       aria-label={documentView ? label : titles.design}>{children}</div>}
     {agent}
   </div>
@@ -129,6 +130,7 @@ function focusFileMenuItem(item: HTMLElement | undefined | null) {
 }
 function FileMenuPortal({ anchor, close, children, className }: FileMenuProps & { className: string }) {
   const layer = useRef<HTMLDivElement>(null), first = useRef<HTMLElement>(null), latestClose = useRef(close)
+  const dismissed = useRef(false)
   latestClose.current = close
   useLayoutEffect(() => {
     const menu = layer.current?.querySelector<HTMLElement>('.file-menu')
@@ -140,6 +142,7 @@ function FileMenuPortal({ anchor, close, children, className }: FileMenuProps & 
       raw.stopImmediatePropagation()
       if (raw.type !== 'keydown') { raw.preventDefault(); return }
       const event = raw as KeyboardEvent, menu = layer.current?.querySelector<HTMLElement>('.file-menu')
+      if (event.defaultPrevented || isCompositionKey(event)) return
       const active = document.activeElement as HTMLElement | null
       if (event.key === 'Escape') {
         event.preventDefault()
@@ -162,7 +165,7 @@ function FileMenuPortal({ anchor, close, children, className }: FileMenuProps & 
         items[next]?.focus({ preventScroll: true })
         return
       }
-      if (!inside || !menu || event.isComposing || event.keyCode === 229) { event.preventDefault(); return }
+      if (!inside || !menu) { event.preventDefault(); return }
       if (event.repeat && ['Enter', ' ', 'Escape'].includes(event.key)) { event.preventDefault(); return }
       const targetElement = (event.target instanceof Element ? event.target : active) as Element | null
       const summaryGroup = fileMenuSummaryDetails(targetElement, menu) ?? fileMenuSummaryDetails(active, menu)
@@ -223,18 +226,21 @@ function FileMenuPortal({ anchor, close, children, className }: FileMenuProps & 
         if (button && items.includes(button)) button.click()
       } else event.preventDefault()
     }
-    for (const type of ['keydown', 'keyup', 'keypress', 'copy', 'cut', 'paste', 'beforeinput'])
+    for (const type of ['keydown', 'keypress', 'copy', 'cut', 'paste', 'beforeinput'])
       window.addEventListener(type, boundary, true)
     const blur = () => latestClose.current()
     window.addEventListener('blur', blur)
     return () => {
-      for (const type of ['keydown', 'keyup', 'keypress', 'copy', 'cut', 'paste', 'beforeinput'])
+      for (const type of ['keydown', 'keypress', 'copy', 'cut', 'paste', 'beforeinput'])
         window.removeEventListener(type, boundary, true)
       window.removeEventListener('blur', blur)
     }
   }, [])
   return createPortal(<div ref={layer} className="file-menu-layer" onKeyDown={event => event.stopPropagation()}>
-    <div className="menu-scrim" onClick={close} />
+    <div className="menu-scrim"
+      onPointerDown={event => dismissModalBackdrop(event, close, dismissed)}
+      onClick={event => dismissModalBackdrop(event, close, dismissed)}
+      onContextMenu={event => { event.preventDefault(); event.stopPropagation() }} />
     <AnchoredMenu anchor={anchor} className={`file-menu ${className}`} prefer="below" role="menu" label={anchor?.getAttribute('aria-label') ?? undefined}>{children}</AnchoredMenu>
   </div>, document.body)
 }

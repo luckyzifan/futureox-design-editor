@@ -680,3 +680,94 @@
 .motion-audio-menu button:disabled {
   opacity: 0.4;
 }
+
+.animation-panel[data-design-motion] {
+  position: relative;
+  max-height: 70vh;
+  min-height: 0;
+}
+.motion-dock-resize {
+  position: absolute;
+  inset: 0 0 auto;
+  height: 6px;
+  touch-action: none;
+  cursor: ns-resize;
+}
+.motion-dock-resize:is(:hover, :focus-visible) { border-top: 2px solid var(--workspace-accent); }
+.animation-panel[data-design-motion] .animation-dock-topbar {
+  max-height: 50%;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.animation-panel[data-design-motion] [data-testid=motion-collapse] { margin-left: auto; }
+.animation-panel[data-design-motion] .animation-heading > button:last-child { margin-left: 0; }
+.animation-panel[data-design-motion][data-collapsed] {
+  height: auto;
+  padding-block: 5px;
+}
+.animation-panel[data-design-motion][data-collapsed] .animation-dock-topbar {
+  max-height: none;
+  padding: 0;
+  border: 0;
+}
+.animation-panel[data-design-motion][data-collapsed] > :is(.animation-dock-body, p),
+.animation-panel[data-design-motion][data-collapsed] .animation-properties,
+.animation-panel[data-design-motion][data-collapsed] [data-testid=timeline-inline-stop] { display: none; }
+.animation-panel[data-design-motion] .animation-timeline-scroll {
+  user-select: none;
+  touch-action: none;
+  overscroll-behavior: contain;
+}
+.animation-panel[data-design-motion] .animation-track-name {
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  white-space: nowrap;
+  text-align: left;
+  font-size: inherit;
+}
+.animation-panel[data-design-motion] .animation-track-name:hover { color: var(--workspace-accent); }
+.animation-panel[data-design-motion] .animation-keyframe {
+  background: var(--workspace-panel);
+  border: 1.5px solid #4597f7;
+}
+.animation-panel[data-design-motion] .animation-keyframe[aria-pressed=true] {
+  background: #4597f7;
+  box-shadow: none;
+}
+.motion-selection-box {
+  position: fixed;
+  z-index: 4;
+  pointer-events: none;
+  border: 1px solid var(--workspace-accent);
+  background: color-mix(in srgb, var(--workspace-accent) 12%, transparent);
+}
+.animation-timeline-scroll[data-panning] :is(.animation-track-lane, button) { cursor: grab; }
+.animation-timeline-scroll[data-panning=drag] :is(.animation-track-lane, button) { cursor: grabbing; }
+
+.animation-panel[data-design-motion] .animation-track-label {
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  background: var(--workspace-panel);
+  border-right: 1px solid var(--workspace-border);
+}
+.animation-panel[data-design-motion] .animation-ruler .animation-tick:has(+ .animation-playhead) span {
+  left: auto;
+  right: 3px;
+}
+.motion-grid-controls {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.motion-grid-time {
+  min-width: 58px;
+  font-variant-numeric: tabular-nums;
+  color: var(--workspace-accent);
+}
+.animation-panel [data-testid=motion-auto-key][aria-pressed=true] {
+  border-color: var(--workspace-accent);
+  background: color-mix(in srgb, var(--workspace-accent) 24%, var(--workspace-panel));
+}

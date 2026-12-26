@@ -3,6 +3,7 @@ import { X } from 'lucide-react'
 import { commandTitleForShortcuts } from './command-search'
 import { desktopBridge } from './desktop'
 import { FIGMA_KEYBOARD_LAYOUTS, interfacePreference, isFigmaKeyboardLayout, useInterfacePreferences, type DocumentedFigmaKeyboardLayout, type InterfaceLocale, type UiMode } from './interface-preference'
+import { isCompositionKey, isPlainKey, menuOverlayOwnsEscape } from './modal-keyboard'
 import { AppSelect } from './AppSelect'
 import { formatShortcutCombo, shortcutBindings, shortcutPlatform, type ShortcutAction, type ShortcutBinding, type ShortcutPlatform } from './shortcut-profiles'
 import { shortcutPreference, useShortcutProfile, useShortcutProfileMode, type ShortcutProfileMode } from './shortcut-preference'
@@ -362,7 +363,7 @@ function ShortcutDock() {
   const visibleTabs: readonly Tab[] = windowsDesign ? designTabs : profile === 'sketch-like' ? ['tools', 'edit', 'view', 'file'] : allTabs
   const [tab, setTab] = useState<Tab>(visibleTabs[0])
   const [query, setQuery] = useState('')
-  const activeTab: Tab = visibleTabs.includes(tab) ? tab : 'tools'
+  const activeTab: Tab = visibleTabs.includes(tab) ? tab : visibleTabs[0]
   const dock = useRef<HTMLElement | null>(null)
   useLayoutEffect(() => {
     const panel = dock.current
@@ -436,14 +437,14 @@ function ShortcutDock() {
 
   return <section ref={dock} role="dialog" className="shortcut-reference" data-windows-design={windowsDesign || undefined} data-ui-mode={uiMode} data-shortcut-profile={profile} aria-label={text.title} onKeyDown={event => {
     event.stopPropagation()
-    if (event.nativeEvent.isComposing || event.keyCode === 229) return
+    if (event.defaultPrevented || isCompositionKey(event.nativeEvent)) return
     if (event.ctrlKey && event.shiftKey && !event.metaKey && !event.altKey &&
         (event.code === 'Slash' || event.key === '/' || event.key === '?')) {
       event.preventDefault()
       if (!event.repeat) closeShortcutReference()
       return
     }
-    if (event.key !== 'Escape') return
+    if (event.key !== 'Escape' || menuOverlayOwnsEscape()) return
     event.preventDefault()
     if (!event.repeat) {
       if (query) setQuery('')
@@ -474,7 +475,7 @@ function ShortcutDock() {
       <X size={16} />
     </button></header>
     <div role="tablist" aria-label={text.title} onKeyDown={event => {
-      if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
+      if (!isPlainKey(event) || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
       event.preventDefault()
       const next = event.key === 'Home' ? visibleTabs[0] : event.key === 'End' ? visibleTabs.at(-1)! :
         visibleTabs[(visibleTabs.indexOf(activeTab) + (event.key === 'ArrowRight' ? 1 : visibleTabs.length - 1)) % visibleTabs.length]
