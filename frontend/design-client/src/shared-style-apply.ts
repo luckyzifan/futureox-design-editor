@@ -370,15 +370,17 @@ export function deleteSharedStyleInDraft(doc: DesignDocument, styleId: string): 
   const style = system?.styles[styleId]
   if (!system || !style) return false
   const fields: SharedStyleField[] = ['fills', 'strokes', 'textStyle', 'effects', 'layoutGrids']
+  const metadata = system.sketchContainers?.nodeMetadata as
+    Record<string, { styleRefs?: Record<string, string> }> | undefined
   for (const candidate of Object.values(doc.nodes)) {
     if (candidate.instanceOrigin || candidate.instance || !candidate.styleRefs) continue
     for (const field of fields) {
       if (candidate.styleRefs?.[field] !== styleId) continue
-      // Deleting the definition is the last chance to retain its variable
-      // links. Keep literal overrides and existing node-level links intact.
+      // An override owns its literals. Only migrate links still referenced
+      // by the matching Sketch receipt before asset deletion clears it.
       const local = (field === 'fills' && candidate.sketchLayerStyleOverridden) ||
         (field === 'textStyle' && candidate.sketchTextStyleOverridden)
-      if (local) {
+      if (local && metadata?.[candidate.id]?.styleRefs?.[field] === styleId) {
         for (const [path, variable] of Object.entries(sharedStyleBindingsForField(field, style))) {
           if (candidate.bindings?.[path] || !system.variables[variable]) continue
           let value: unknown = candidate
