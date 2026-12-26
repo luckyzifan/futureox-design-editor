@@ -146,3 +146,24 @@ test('#5887 fade layer number-key opacity is reflected by rendered SVG opacity',
   expect(editor.state.doc.nodes[rect.id].opacity).toBe(0.5)
   expect(visualOpacity()).toBe('0.5')
 })
+
+test('#7723 page sending rejects control characters before creating a destination',async()=>{
+  interfacePreference.set({uiMode:'sketch',locale:'en'})
+  const doc=blank('Send')
+  const rect=node('frame')
+  doc.nodes[rect.id]=rect
+  doc.pages[0].children=[rect.id]
+  const editor=new Editor(doc)
+  editors.push(editor)
+  editor.select([rect.id])
+  await mount(<SketchSendControls editor={editor} canOpen={()=>true}/>)
+  await act(async()=>{requestSketchSend(editor,'sketch-send-new-page')})
+  const field=document.querySelector<HTMLInputElement>('.sketch-send-dialog input')!
+  await act(async()=>{
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(field,'Unsafe\u0007Page')
+    field.dispatchEvent(new Event('input',{bubbles:true}))
+  })
+  expect(document.querySelector<HTMLButtonElement>('.sketch-send-dialog [type=submit]')?.disabled).toBe(true)
+  expect(document.querySelector('.sketch-send-dialog [role=alert]')).not.toBeNull()
+  expect(editor.state.doc.pages).toHaveLength(1)
+})

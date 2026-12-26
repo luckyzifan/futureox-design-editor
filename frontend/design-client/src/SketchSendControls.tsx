@@ -1,3 +1,4 @@
+import { hasControlCharacters } from './shared/text'
 import { SketchSelect } from './SketchSelect'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
@@ -68,6 +69,7 @@ function PromptDialog({ editor, en, prompt, close, apply }: {
   const [name, setName] = useState(suggestedSendPage(prompt.owner, en))
   useModalOwnership(dialog, input)
   useEffect(() => { if (!choice) input.current?.select() }, [choice])
+  const invalidName = !choice && (!name.trim() || hasControlCharacters(name))
   const title = prompt.newPage ? (en ? 'New Page' : '新建页面') : (en ? 'Send To' : '发送至')
   return createPortal(<div className="modal-backdrop" onPointerDown={e => {
     e.stopPropagation()
@@ -75,7 +77,7 @@ function PromptDialog({ editor, en, prompt, close, apply }: {
   }}>
     <form ref={dialog} className="remote-modal dialog-compact-alert sketch-send-dialog" role="dialog" tabIndex={-1}
       aria-modal="true" aria-label={title} onKeyDown={e => modalKeyDown(e, close)}
-      onSubmit={e => { e.preventDefault(); apply(choice ? { id: choice } : { newPage: name }) }}>
+      onSubmit={e => { e.preventDefault(); if (!invalidName) apply(choice ? { id: choice } : { newPage: name }) }}>
       <h2>{title}</h2>
       {!prompt.newPage && <SketchSelect aria-label={en ? 'Page or section' : '页面或分区'} value={choice}
         onChange={event => choose(event.target.value)}>
@@ -86,9 +88,10 @@ function PromptDialog({ editor, en, prompt, close, apply }: {
         <input aria-label={en ? 'Page name' : '页面名称'} ref={input} value={name} maxLength={256}
           onChange={e => setName(e.currentTarget.value)} />
       </label>}
+      {!choice && hasControlCharacters(name) && <p role="alert">{en ? 'Remove control characters from the page name.' : '请移除页面名称中的控制字符。'}</p>}
       <div className="remote-actions">
         <button type="button" onClick={close}>{en ? 'Cancel' : '取消'}</button>
-        <button type="submit" className="primary" disabled={!choice && !name.trim()}>
+        <button type="submit" className="primary" disabled={invalidName}>
           {choice ? (en ? 'Move' : '移动') : (en ? 'Create' : '创建')}
         </button>
       </div>

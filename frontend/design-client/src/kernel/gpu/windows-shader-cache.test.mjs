@@ -16,6 +16,26 @@ const source = translatorSamplingSource(scalarCoverageSource([
   read('vector.wgsl'),
 ].join('\n')), true)
 
+test('normal replacement keeps the complete source and removes only the unreachable blend dispatch', () => {
+  const stages = [request(25)]
+  const control = windowsCompositor(source, stages)
+  const fast = windowsCompositor(source, stages, true)
+  assert.equal(fast.normalBackdrop, true)
+  assert.equal(control.normalBackdrop, false)
+  assert.notEqual(fast, control)
+  assert.equal(fast, windowsCompositor(source, stages, true))
+  assert.deepEqual(fast.entry('fragment', request(25).constants), control.entry('fragment', request(25).constants))
+  const normal = fast.entry('fragment', request(99).constants)
+  assert.equal(normal.constants, undefined)
+  assert.notEqual(normal.entryPoint, fast.entry('fragment', request(25).constants).entryPoint)
+  const generic = source.split('\n').find(line => line.includes('if(mode==25)') && line.includes('addRN4(over('))
+  assert.ok(generic)
+  assert.ok(fast.code.includes(generic.trim()))
+  assert.ok(fast.code.includes(generic.trim().replace('mode==25', 'mode==99').replace('over(dst,src,i32(u(4).y))', 'over(dst,src,0)')))
+  assert.equal(windowsCompositor(source.replace('over(dst,src,i32(u(4).y))', 'over(dst,src,1)'), stages, true).normalBackdrop, false)
+  assert.equal(windowsCompositor(source + '\n// mode==99', stages, true).normalBackdrop, false)
+})
+
 test('Windows recipes reuse the exact managed source, bindings and entry order', t => {
   const entries = constantCompositorModes.map(request)
   const direct = compositorSpecialization(source, entries)
