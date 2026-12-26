@@ -1,5 +1,5 @@
-/** Camera-free canvas shell (promoted default-on VITE_DESIGN_CANVAS_CAMERA_FREE
- * with explicit `'0'` kill switch). Pure stores and predicates, no DOM or
+/** Camera-free canvas shell (VITE_DESIGN_CANVAS_CAMERA_FREE=1
+ * in trusted builds). Pure stores and predicates, no DOM or
  * React, so the contracts run in node. The shell stops re-rendering for
  * same-zoom pans and continuous wheel-zoom ticks inside the ratio budget; the
  * exact frame handoff in referenceOverlayCamera is untouched and every other
