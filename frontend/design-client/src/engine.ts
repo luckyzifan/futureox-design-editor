@@ -15,10 +15,7 @@ import { PoseTopology, TranslationPreviewPlan, translationOnlyChanges } from './
 import type { OperationStatus, MessagePresentation } from './operation-status-messages'
 import { selectionErrorNotice } from './selection-error-messages'
 import { prepareBooleanCreate, applyBooleanCreate, booleanOperationLabel } from './commands/boolean-command'
-import { collectFlattenTargets } from './shape-builder'
-import { copyFlattenStyleMetadata, flattenEditableNetworks, flattenMixedOperands, flattenOperandNode } from './commands/flatten-command'
-import { runOutlineCommand } from './commands/outline-command'
-import { bakePaintsForTarget, bakeStrokesForTarget } from './commands/paint-bake'
+import { reconcileBooleanContainerOperands, reconcileBooleanReparent } from './boolean-subpath-ops'
 import { componentInstancePasteDelta, pastePlacementOffset } from './paste-placement'
 import { applyDuplication, prepareDuplication, continueDuplication, duplicationCanvas, repeatMatches, type DuplicationRepeat } from './commands/duplication-command'
 import { sameLiveGeometry, selectionLocalBounds, type LiveGeometry } from './canvas-view'
@@ -2890,7 +2887,7 @@ export class Editor {
           }
           del(id)
         }
-        for (const { list, drop } of byParent.values()) list.splice(0, list.length, ...list.filter((id) => !drop.has(id)))
+        for (const [p, { list, drop }] of byParent) { list.splice(0, list.length, ...list.filter((id) => !drop.has(id))); reconcileBooleanContainerOperands(d, p) }
         if (pruneEmpty) pruneEmptyGroups(d, parents, byParent.keys())
       },
       selection,
@@ -3739,6 +3736,7 @@ export class Editor {
       const list = next.nodes[parent]?.children || next.pages.find(p => p.id === parent)!.children
       const at = before ? list.indexOf(before) : -1
       list.splice(at < 0 ? list.length : at, 0, ...roots)
+      reconcileBooleanReparent(next, roots, parent, parents)
       pruneEmptyGroups(next, parents, roots.map(id => parents.get(id)))
       const targetNode = next.nodes[parent]
       const targetAutoLayout = !!targetNode?.layout && targetNode.layout.mode !== 'none'
@@ -3794,6 +3792,7 @@ export class Editor {
               [list[i], list[j]] = [list[j], list[i]]
           }
         }
+        reconcileBooleanContainerOperands(d, parent)
       }
     })
     } catch (error) { action.result(ActionOutcome.rejected, ActionReason.validation); throw error }

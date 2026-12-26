@@ -74,7 +74,7 @@ test('#3695/#3700 Linux Figma native menu template and command model expose expo
   const exportImages = file.find(item => item.label === '导出图像 / 资产…')
   assert.ok(exportCopy)
   assert.ok(exportImages)
-  assert.equal(exportCopy.accelerator, 'CmdOrCtrl+Shift+S')
+  assert.equal(exportCopy.accelerator, undefined)
   exportCopy.click()
   assert.equal(sent, 'saveAs')
   exportImages.click()
@@ -104,7 +104,7 @@ test('#3695/#3700 Linux Figma native menu template and command model expose expo
     rows.filter(row => row.command === 'saveAs' || row.command === 'export-all-assets')
       .map(row => ({ command: row.command, label: row.label, shortcut: row.shortcut, disabled: row.disabled })),
     [
-      { command: 'saveAs', label: '导出设计副本 (.fd)…', shortcut: 'Ctrl+Shift+S', disabled: false },
+      { command: 'saveAs', label: '导出设计副本 (.fd)…', shortcut: '', disabled: false },
       { command: 'export-all-assets', label: '导出图像 / 资产…', shortcut: 'Ctrl+Shift+E', disabled: false },
     ],
   )

@@ -400,21 +400,22 @@ export async function enterCanvas(page, { timeout = 30000, pollMs = 100 } = {}) 
   await canvas.waitFor({ state: 'visible', timeout: 5000 })
 }
 
-async function clickMenu(app, accelerator) {
-  await app.evaluate(({ Menu }, accelerator) => {
+async function clickMenu(app, selector) {
+  await app.evaluate(({ Menu }, selector) => {
+    const labels = Array.isArray(selector) ? selector : null
     const walk = menu => {
       if (!menu) return null
       for (const item of menu.items) {
-        if (item.accelerator === accelerator) return item
+        if (labels ? labels.includes(item.label) : item.accelerator === selector) return item
         const nested = item.submenu ? walk(item.submenu) : null
         if (nested) return nested
       }
       return null
     }
     const item = walk(Menu.getApplicationMenu())
-    if (!item) throw new Error(`Menu item ${accelerator} is missing`)
+    if (!item) throw new Error(`Menu item ${JSON.stringify(selector)} is missing`)
     item.click()
-  }, accelerator)
+  }, selector)
 }
 
 async function installSaveDialog(app, paths) {
@@ -971,7 +972,7 @@ async function main() {
       await mkdir(path.dirname(exportPath), { recursive: true, mode: 0o700 })
       reached.native_export = true
       await installSaveDialog(app, [originalPath, exportPath])
-      await clickMenu(app, 'CmdOrCtrl+Shift+S')
+      await clickMenu(app, ['Export design copy (.fd)…', '导出设计副本 (.fd)…'])
       await waitFor(async () => dialogCalls(app), value => value >= 1, 20000, 'rejected original export dialog')
       const duringReject = hashReadonlyFile(originalPath)
       if (duringReject.sha256 !== originalBefore.sha256) throw new Error('Original design file changed while export to that path was rejected')
@@ -980,7 +981,7 @@ async function main() {
       // A menu click during that window is ignored, so pause and try again.
       await new Promise(resolve => setTimeout(resolve, 600))
       for (let attempt = 0; attempt < 3 && await dialogCalls(app) < 2; attempt += 1) {
-        await clickMenu(app, 'CmdOrCtrl+Shift+S')
+        await clickMenu(app, ['Export design copy (.fd)…', '导出设计副本 (.fd)…'])
         await new Promise(resolve => setTimeout(resolve, 700))
       }
       await waitFor(async () => dialogCalls(app), value => value >= 2, 20000, 'independent export dialog')

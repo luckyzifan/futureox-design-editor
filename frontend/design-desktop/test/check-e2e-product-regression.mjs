@@ -541,7 +541,7 @@ try {
   await app.evaluate(({ Menu }) => {
     const walk = menu => {
       for (const item of menu?.items ?? []) {
-        if (item.accelerator === 'CmdOrCtrl+Shift+S') return item
+        if (['Export design copy (.fd)…', '导出设计副本 (.fd)…'].includes(item.label)) return item
         const sub = item.submenu ? walk(item.submenu) : null
         if (sub) return sub
       }

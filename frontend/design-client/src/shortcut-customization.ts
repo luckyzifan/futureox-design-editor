@@ -59,7 +59,7 @@ const NATIVE_RESERVED_SHORTCUTS: readonly ReservedShortcutRule[] = [
   { combo: 'Mod+N', command: 'new-document' },
   { combo: 'Mod+O', command: 'open-document' },
   { combo: 'Mod+S', command: 'save-document' },
-  { combo: 'Mod+Shift+S', command: 'save-as' },
+  { combo: 'Mod+Shift+S', command: 'save-as', uiMode: 'sketch' },
   { combo: 'Mod+W', command: 'close-window' },
   { combo: 'Mod+Shift+W', command: 'close-window' },
   { combo: 'Mod+Shift+T', command: 'reopen-closed-tab' },

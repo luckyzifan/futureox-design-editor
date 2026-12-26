@@ -9,6 +9,7 @@ import { appendCopiedPaintRow, copyPaintRow, duplicateEffectRow, duplicatePaintR
 import { clearNodeBindings } from './node-binding-cleanup'
 import { usePropertyText, propertyOwnerLabel, blendModeLabel, booleanOperationLabel } from './property-interface-messages'
 import { InspectorBooleanOperandBanner } from './BooleanOperandControls'
+import { setContainerBooleanOperation } from './boolean-subpath-ops'
 import { RepeatPanel } from './RepeatPanel'
 import {BoardPanel} from './BoardPanel'
 import { AlignmentControls, FlipControls } from './AlignmentControls'
@@ -1877,7 +1878,7 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
                     if (layerLocked || n.booleanOperation === op) return
                     update((target, doc) => {
                       keepCompoundOption(target, doc)
-                      target.booleanOperation = op
+                      setContainerBooleanOperation(doc, target, op)
                     }, '切换布尔运算')
                   }}
                 >
@@ -1903,7 +1904,7 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
                   if (layerLocked) return
                   update((target, doc) => {
                     keepCompoundOption(target, doc)
-                    target.booleanOperation = value
+                    setContainerBooleanOperation(doc, target, value)
                   })
                 }}
               />

@@ -1,7 +1,6 @@
 /** Pure Component Slots workflow commands (`Convert to Slot`, `Convert to Frame`,
  * `Wrap in New Slot`, `Reset Slot`) built strictly on top of `component-slots.ts`
  * and `selection-command.ts` primitives. */
-import { rebaseNodeAnimations } from './animation-rebase'
 import { assignSlot, declareSlot, isSlotHost, removeSlot } from './component-slots'
 import { definitionOwner, templateMap } from './components'
 import {
@@ -11,12 +10,12 @@ import {
   selectionCommandAdmission,
 } from './commands/selection-command'
 import type { Editor } from './engine'
-import { allParents, inverse, multiply, worldMatrix, type ParentMap } from './geometry'
+import { allParents, type ParentMap } from './geometry'
 import { interfacePreference, type InterfaceLocale } from './interface-preference'
 import { isEffectivelyLocked } from './layer-lock'
 import { hasSketchGroupTint } from './layout-guard-helpers'
 import { clearNonLayoutSizing } from './layout-sizing'
-import { container, node, type DesignDocument, type DesignNode } from './model'
+import { container, node, type DesignDocument } from './model'
 import { commitPendingEdits } from './pending-edits'
 
 export type SlotCommandId =
@@ -419,8 +418,14 @@ export function canResetSlot(
     if (target.hostId && isEffectivelyLocked(doc, target.hostId, parents)) return { ok: false, reason: 'locked' }
     const roots = doc.nodes[target.instanceId]?.instance?.slotContents?.[target.slotId] ?? []
     for (const rootId of roots) {
-      if (doc.nodes[rootId] && isEffectivelyLocked(doc, rootId, parents)) {
+      if (!doc.nodes[rootId]) continue
+      if (isEffectivelyLocked(doc, rootId, parents)) {
         return { ok: false, reason: 'locked' }
+      }
+      for (const descendantId of nodeSubtreeIds(doc, rootId)) {
+        if (doc.nodes[descendantId]?.locked) {
+          return { ok: false, reason: 'locked' }
+        }
       }
     }
   }
@@ -440,16 +445,6 @@ function nodeSubtreeIds(doc: DesignDocument, rootId: string): Set<string> {
   return result
 }
 
-function safeRebaseDelta(world: DesignNode['transform'], local: DesignNode['transform']): DesignNode['transform'] | null {
-  try {
-    const delta = multiply(world, inverse(local))
-    return delta.every(Number.isFinite) ? delta : null
-  } catch (error) {
-    void error
-    return null
-  }
-}
-
 export function resetSelectionSlot(editor: Editor): boolean {
   if (isReadOnlyEditor(editor) || !commitPendingEdits(editor)) return false
   const before = editor.state.doc
@@ -463,13 +458,10 @@ export function resetSelectionSlot(editor: Editor): boolean {
     return false
   }
   const releasedSubtrees = new Set<string>()
-  const preTransforms = new Map<string, { local: DesignNode['transform']; world: DesignNode['transform'] }>()
   for (const target of check.targets) {
     const roots = before.nodes[target.instanceId]?.instance?.slotContents?.[target.slotId] ?? []
     for (const rootId of roots) {
-      const root = before.nodes[rootId]
-      if (!root) continue
-      preTransforms.set(rootId, { local: [...root.transform], world: worldMatrix(before, rootId, parents) })
+      if (!before.nodes[rootId]) continue
       for (const id of nodeSubtreeIds(before, rootId)) releasedSubtrees.add(id)
     }
   }
@@ -481,6 +473,8 @@ export function resetSelectionSlot(editor: Editor): boolean {
     const touchedInstances = new Set<string>()
     for (const target of check.targets) {
       const releasedRoots = [...(draft.nodes[target.instanceId]?.instance?.slotContents?.[target.slotId] ?? [])]
+      // `assignSlot(..., null)` already rebases released root animations from
+      // host-local to page world coordinates; do not rebase a second time.
       assignSlot(draft, target.instanceId, target.slotId, null)
       touchedInstances.add(target.instanceId)
       for (const rootId of releasedRoots) {
@@ -492,11 +486,6 @@ export function resetSelectionSlot(editor: Editor): boolean {
           if (released.sizing.alignSelf !== null) {
             released.sizing = { ...released.sizing, alignSelf: null }
           }
-        }
-        const pre = preTransforms.get(rootId)
-        if (pre) {
-          const delta = safeRebaseDelta(pre.world, pre.local)
-          if (delta) rebaseNodeAnimations(draft, [rootId], delta)
         }
       }
     }

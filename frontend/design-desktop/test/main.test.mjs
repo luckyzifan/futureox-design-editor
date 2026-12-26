@@ -2789,7 +2789,7 @@ for (const platform of ['darwin', 'win32', 'linux']) {
         assert.ok(settings)
         if (platform === 'darwin') assert.equal(edit.submenu.some(item => item.label === (chinese ? '设置…' : 'Settings…')), false)
         assert.equal(file.submenu.find(item => item.label === (chinese ? '编辑会自动保存' : 'Edits are saved automatically')).enabled, false)
-        assert.equal(save.accelerator, 'CmdOrCtrl+Shift+S')
+        assert.equal(save.accelerator, undefined)
         assert.equal(paste.accelerator, 'CmdOrCtrl+Shift+V')
         // Settings stays in the native accelerator column right-aligned with the
         // other Edit rows and lets the renderer keep owning the chord (#3323).
@@ -2844,7 +2844,7 @@ for (const platform of ['darwin', 'win32', 'linux']) {
       assert.equal(figmaFile.some(item => item.label === 'Save' && item.enabled !== false), true)
       assert.equal(figmaFile.some(item => item.label === 'Duplicate document'), true)
       assert.equal(figmaFile.some(item => item.label === 'Revert to Saved'), true)
-      assert.equal(figmaFile.find(item => item.label === 'Export design copy (.fd)…').accelerator, 'CmdOrCtrl+Shift+S')
+      assert.equal(figmaFile.find(item => item.label === 'Export design copy (.fd)…').accelerator, undefined)
       assert.equal(state.requests.length, beforeRequests, 'Locale and menu dispatch do not create sidecar document mutations')
       assert.equal(state.prompts.length, beforePrompts)
     } finally { await state.dispose() }
@@ -3130,7 +3130,7 @@ test('startup enables declared plugins in the menu without exposing filesystem p
     assert.equal(english.submenu[0].label, 'Open plugin host…')
     assert.equal(english.submenu.find(item => item.label === 'Save').label, 'Save')
     const fileSave = state.menu.find(item => item.label === 'File').submenu.find(item => item.label === 'Export design copy (.fd)…')
-    assert.equal(fileSave.accelerator, 'CmdOrCtrl+Shift+S')
+    assert.equal(fileSave.accelerator, undefined)
   } finally { await state.dispose() }
 })
 

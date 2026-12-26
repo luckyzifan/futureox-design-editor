@@ -1,10 +1,10 @@
 import { resourceLimits } from './resource-budget'
 import { collectFlattenTargets } from './shape-builder'
-import { copyFlattenStyleMetadata, flattenEditableNetworks, flattenMixedOperands, flattenOperandNode, pickFlattenStyleDonor } from './commands/flatten-command'
+import { copyFlattenStyleMetadata, evaluateBooleanContainer, flattenEditableNetworks, flattenMixedOperands, pickFlattenStyleDonor } from './commands/flatten-command'
 import { remapReplacedNodeReferences } from './commands/node-replacement-refs'
 import { runOutlineCommand } from './commands/outline-command'
 import { bakePaintsForTarget, bakeStrokesForTarget } from './commands/paint-bake'
-import { type DesignDocument, type DesignNode, type Point, container, defaultSizing, localizedGeneratedName, node } from './model'
+import { type DesignNode, type Point, container, defaultSizing, localizedGeneratedName, node } from './model'
 import { cloneValue } from './draft'
 import { allParents, worldMatrix, multiply, inverse, bounds, contoursToNetwork } from './geometry'
 import { interfacePreference } from './interface-preference'
@@ -20,15 +20,9 @@ type GeometryActions = {
   runGeometry: (payload: unknown) => Promise<Point[][][]>
 }
 
-function containsBoolean(doc: DesignDocument, id: string): boolean {
-  const n = doc.nodes[id]
-  if (!n) return false
-  if (n.booleanOperation) return true
-  return n.children.some(child => containsBoolean(doc, child))
-}
 /** Bake the selection into one vector. A single boolean uses its own
- * operation, and a boolean nested inside it is baked first. A boolean mixed
- * with other layers is baked with its own operation, then unioned. */
+ * operation (including per-subpath booleanOperandOperation overrides and
+ * nested booleans). A boolean mixed with other layers is baked first, then unioned. */
 export async function flattenSelection({ editor, disposed, runGeometry }: GeometryActions, stack: 'back' | 'front' = 'back') {
   if (disposed() || editor.state.busy || editor.interactionActive) return
   const ids = editor.topSelection()
@@ -50,7 +44,7 @@ export async function flattenSelection({ editor, disposed, runGeometry }: Geomet
   const siblings = doc.nodes[parent]?.children || doc.pages.find(page => page.id === parent)?.children
   if (!siblings) return
   const ordered = [...ids].sort((a, b) => siblings.indexOf(a) - siblings.indexOf(b))
-  const { sources, consumed, preserved, preservedSet, preservedTransforms, operation, only } = collectFlattenTargets(doc, ordered, parent, parents)
+  const { sources, consumed, preserved, preservedSet, preservedTransforms, only } = collectFlattenTargets(doc, ordered, parent, parents)
   const mixed = consumed.length > 1 && consumed.some(id => !!doc.nodes[id].booleanOperation)
   if (!sources.length || !consumed.length || sources.length > resourceLimits().maxShapeBuilderSources) {
     editor.notify(sources.length > resourceLimits().maxShapeBuilderSources ? `一次最多展平 ${resourceLimits().maxShapeBuilderSources} 个形状` : '没有可展平的形状',
@@ -65,9 +59,10 @@ export async function flattenSelection({ editor, disposed, runGeometry }: Geomet
   editor.set({ busy: true, message: '正在展平…' })
   try {
     if (!current()) return
-    const nestedSingle = !!only?.booleanOperation && only.children.some(child => containsBoolean(doc, child))
-    let results: Point[][][]
-    if (!mixed && !nestedSingle && !only?.booleanOperation) {
+    const singleBoolean = !mixed && !!only?.booleanOperation && only.children.length > 0
+    let contours: Point[][] = []
+    let fillRule: 'nonzero' | 'evenodd' = 'evenodd'
+    if (!mixed && !singleBoolean) {
       const flattened = flattenEditableNetworks(doc, sources, parent, parents, named, front)
       if ('message' in flattened) { editor.notify(flattened.message); return }
       const vector = flattened.vector
@@ -103,28 +98,38 @@ export async function flattenSelection({ editor, disposed, runGeometry }: Geomet
       }, [vector.id])
       return
     }
-    if (mixed || nestedSingle) {
-      const inputs = await flattenMixedOperands(doc, consumed, parents, payload => runGeometry(payload), parent)
+    if (singleBoolean && only) {
+      const evaluated = await evaluateBooleanContainer(
+        doc,
+        only,
+        parents,
+        payload => runGeometry(payload),
+        parent,
+        { skipLocked: true },
+      )
+      if (!current()) return
+      contours = evaluated.rings
+      fillRule = evaluated.fillRule
+    } else {
+      const inputs = await flattenMixedOperands(
+        doc,
+        consumed,
+        parents,
+        payload => runGeometry(payload),
+        parent,
+        { skipLocked: true },
+      )
       if (!current()) return
       if (!inputs.length || inputs.length > resourceLimits().maxShapeBuilderSources) {
         editor.notify(inputs.length > resourceLimits().maxShapeBuilderSources ? `一次最多展平 ${resourceLimits().maxShapeBuilderSources} 个形状` : '没有可展平的形状',
           inputs.length > resourceLimits().maxShapeBuilderSources ? { key: 'flattenLimit', limit: resourceLimits().maxShapeBuilderSources } : { key: 'flattenNoShapes' })
         return
       }
-      results = await runGeometry({ operation: 'union', nodes: inputs })
-    } else {
-      const operands = sources
-        .map(id => flattenOperandNode(doc, id, parents, parent))
-        .filter((item): item is DesignNode => item !== null)
-      if (!operands.length) {
-        editor.notify('没有可展平的形状', { key: 'flattenNoShapes' })
-        return
-      }
-      results = await runGeometry({ operation, nodes: operands })
+      const results = await runGeometry({ operation: 'union', nodes: inputs })
+      contours = results[0] || []
     }
     if (!current()) return
     if (editor.state.doc !== before) throw new Error('文档已发生变化，请重新展平')
-    const contours = results[0] || []
     if (!contours.length) {
       editor.notify('展平没有产生轮廓', { key: 'flattenNoOutline' })
       return
@@ -137,6 +142,7 @@ export async function flattenSelection({ editor, disposed, runGeometry }: Geomet
     const vector = node('vector', box.x, box.y, Math.max(0.01, box.width), Math.max(0.01, box.height))
     vector.name = named.name
     vector.network = contoursToNetwork(contours.map(ring => ring.map(point => ({ x: point.x - box.x, y: point.y - box.y }))))
+    vector.network.fillRule = fillRule
     // A live boolean owns its appearance: subtracting a blue hole from a red
     // base must stay red, and a hollow stroked Figma boolean must stay hollow.
     // For an ordinary mixed selection, prefer top-most visible fills/strokes.
