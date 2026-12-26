@@ -41,7 +41,8 @@ import { canvasSpatialBlurWgsl } from './canvas-spatial-blur'
 import { ZOOM_MASK_SUMMARY_MODE, ZOOM_MASK_COMPOSITE_MODE, zoomFocusMaskWgsl } from './zoom-focus-mask'
 import { exactFilterPacketLayout, exactFilterPacketTexels } from './exact-filter-packet-layout'
 import { managedBackgroundEntryPoint, managedBackgroundWgsl } from './managed-background'
-import { compositorSpecialization, translatorSamplingSource, type WgslStageEntry } from './wgsl-specialization'
+import { translatorSamplingSource, type WgslStageEntry } from './wgsl-specialization'
+import { checkedShader, windowsCompositor } from './windows-shader-cache'
 import { RenderBundleCache, decodeFloat16ToFloat32, formatBytesPerPixel, type ManagedLayerFormat, selectManagedLayerFormat } from './render-bundle-cache'
 import { baseCompositorModes, compositorModes, constantCompositorModes, SOLID_BIN_DRAW_MODE } from './compositor-modes'
 import { coldStartProgramsEnabled, trackProgramBuilds } from './program-builds'
@@ -690,7 +691,7 @@ private queuedNativeInteractionPresentation = false
   /** Specialized entries of the compositor module. Absent when the source has
    * no shape this build can specialize or the backend rejects the clones;
    * every pipeline then keeps its generic entry and constants. */
-  private compositorEntries?: ReturnType<typeof compositorSpecialization>
+  private compositorEntries?: ReturnType<typeof windowsCompositor>
   gestureSoftEffects = false
   sourceSoftEffects = false
   displayPyramidBlur = false
@@ -1158,25 +1159,21 @@ fn canonicalShadowZero(v:vec4<f32>)->vec4<f32>{
     const addressedCode = translatorCompact ? translatorSamplingSource(addressedBase, this.managed) : addressedBase
     if (this.managed && !this.displayMath && !this.hdr) this.displayImageBaseSource = addressedCode
     const compositorSource = this.displayMath ? displayArithmeticSource(addressedCode, import.meta.env.VITE_DESIGN_NATIVE_DIVISION !== '0') : addressedCode
-    const compile = (code: string) => this.device.createShaderModule({ code, label: 'Self-developed vector compositor' })
-    const validate = async (m: GPUShaderModule) => {
-      const info = await m.getCompilationInfo()
-      return info.messages.filter((m) => m.type === 'error')
-    }
+    const compile = (code: string) => checkedShader(this.device, code, 'Self-developed vector compositor', translatorCompact)
     // Generic entries stay. A specialized one is the same program without the
     // branches its pipeline constants make unreachable, which the Windows
     // backend translator would otherwise inline before folding, per program.
     this.compositorEntries = this.specializeCompositor(compositorSource, paintEntryPoint)
-    let module = compile(this.compositorEntries?.code ?? compositorSource)
-    const mask = this.device.createShaderModule({ code: maskShader, label: 'Stencil and cover' })
-    const [initialErrors, maskErrors] = await Promise.all([validate(module), validate(mask)])
+    const [initial, { module: mask, errors: maskErrors }] = await Promise.all([
+      compile(this.compositorEntries?.code ?? compositorSource),
+      checkedShader(this.device, maskShader, 'Stencil and cover', translatorCompact),
+    ])
     if (maskErrors.length) throw new Error(maskErrors.map((e) => `${e.lineNum}:${e.message}`).join('\n'))
-    let errors = initialErrors
+    let { module, errors } = initial
     if (errors.length && this.compositorEntries) {
       this.noteSpecialization({ ready: 0 })
       this.compositorEntries = undefined
-      module = compile(compositorSource)
-      errors = await validate(module)
+      ;({ module, errors } = await compile(compositorSource))
     }
     if (errors.length) throw new Error(errors.map((e) => `${e.lineNum}:${e.message}`).join('\n'))
     this.compositorModule = module
@@ -1235,10 +1232,7 @@ fn canonicalShadowZero(v:vec4<f32>)->vec4<f32>{
     if (this.managed) this.modePipelines.set(12, this.paintPipeline)
     })
     register('area', async () => {
-      const areaModule = this.device.createShaderModule({ code: areaShaderWgsl })
-      const errors = (await areaModule.getCompilationInfo()).messages.filter(
-        (m) => m.type === 'error',
-      )
+      const { module: areaModule, errors } = await checkedShader(this.device, areaShaderWgsl, '', translatorCompact)
       if (errors.length) throw new Error(errors.map((m) => `${m.lineNum}:${m.message}`).join('\n'))
       const areaJobs: Promise<GPURenderPipeline>[] = [
         this.device.createRenderPipelineAsync({
@@ -1523,7 +1517,7 @@ fn canonicalShadowZero(v:vec4<f32>)->vec4<f32>{
     if (!this.coldStartPrograms) return undefined
     if (import.meta.env.VITE_DESIGN_SHADER_SPECIALIZATION === '0') return undefined
     try {
-      const specialization = compositorSpecialization(code, this.compositorRequests(paintEntryPoint))
+      const specialization = windowsCompositor(code, this.compositorRequests(paintEntryPoint))
       this.noteSpecialization({ ready: 1, entries: specialization.entries })
       return specialization
     } catch (error) {

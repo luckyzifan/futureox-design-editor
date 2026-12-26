@@ -294,7 +294,8 @@ export class CameraReprojection {
     this.history.show(backing, {view:{x,y,zoom}, width, height})
   }
   private paintMargins(backing?: ResidentAcknowledgement) {
-    const {width,height,tx=0,ty=0,scale,zoom,hasUnderlay,gapColor} = this.pose!
+    if (!this.pose) return
+    const {width,height,tx=0,ty=0,scale,zoom,hasUnderlay,gapColor} = this.pose
     // Same-zoom pans expose strips around the accepted canvas. Keep them
     // out of the picture and let the acknowledged history fill them.
     // Use fixed per-edge slots (0: left, 1: right, 2: top, 3: bottom) so

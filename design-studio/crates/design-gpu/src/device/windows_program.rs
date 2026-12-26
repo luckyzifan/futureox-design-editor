@@ -5,6 +5,8 @@
 use super::{MAX_FLOAT_PAINT_MODE, NativeGpu};
 use std::borrow::Cow;
 
+mod reachable;
+
 const FIRST_EXTRA: usize = MAX_FLOAT_PAINT_MODE + 1;
 const SOLID: usize = FIRST_EXTRA;
 const SOLID_MASKED: usize = SOLID + 1;
@@ -23,7 +25,8 @@ const GRADIENT_MASKED: usize = GRADIENT + 1;
 const EXACT_TEXTURE_NORMAL: usize = GRADIENT_MASKED + 1;
 const EXACT_TEXTURE: usize = EXACT_TEXTURE_NORMAL + 1;
 const EXACT_ANALYTIC_GLASS: usize = EXACT_TEXTURE + 1;
-pub(super) const SLOTS: usize = EXACT_ANALYTIC_GLASS + 1;
+const DEVICE_RESOLVE: usize = EXACT_ANALYTIC_GLASS + 1;
+pub(super) const SLOTS: usize = DEVICE_RESOLVE + 1;
 #[derive(Clone)]
 pub(super) struct Sources {
     pub float: Cow<'static, str>,
@@ -94,6 +97,7 @@ fn slot(mode: usize, u: &[f32; 256]) -> usize {
     let gradient =
         matches!(u[28], 1. | 2. | 4. | 5.) && u[199] != -1. && u[240] == 1. && u[34] >= 0.;
     match mode {
+        24 if u[240] == 0. && u[253] == 0. => DEVICE_RESOLVE,
         2 if gradient => GRADIENT,
         16 if gradient => GRADIENT_MASKED,
         2 if u[28] == 0. => SOLID,
@@ -265,6 +269,18 @@ fn specialize(source: &str, mode: usize, slot: usize) -> Result<String, &'static
         TEXTURE_NORMAL | TEXTURE | EXACT_TEXTURE_NORMAL | EXACT_TEXTURE | GLASS => {
             return Err(INVALID);
         }
+        DEVICE_RESOLVE => {
+            // Byte device resolve has neither managed samples nor the
+            // software raster flag. Preserve the shader's coordinate math.
+            let (_, rest) = body
+                .split_once("if(BYTE_SURFACE&&mode==24){")
+                .ok_or(INVALID)?;
+            let (resolve, _) = take_block(rest)?;
+            if mode != 24 || !resolve.contains("return figmaSpatialResolve(q);") {
+                return Err(INVALID);
+            }
+            out.push_str(resolve);
+        }
         _ => dispatch(body, mode, slot, &mut out)?,
     }
     if !out[first..].contains("return ") {
@@ -272,6 +288,23 @@ fn specialize(source: &str, mode: usize, slot: usize) -> Result<String, &'static
     }
     out.push('}');
     out.push_str(after);
+    if slot == DEVICE_RESOLVE {
+        let (head, rest) = out.split_once("fn figmaSpatialResolve(").ok_or(INVALID)?;
+        let (signature, body) = rest.split_once('{').ok_or(INVALID)?;
+        let start = head.len() + "fn figmaSpatialResolve(".len() + signature.len() + 1;
+        let software = body
+            .trim_start()
+            .strip_prefix("if(softwareRasterByte()){")
+            .ok_or(INVALID)?;
+        let (_, device) = take_block(software)?;
+        if !device
+            .trim_start()
+            .starts_with("return figmaFourPass(figmaDevicePair(")
+        {
+            return Err(INVALID);
+        }
+        out.replace_range(start..out.len() - device.len(), "");
+    }
     if mode == 12 || matches!(slot, NORMAL | POINT_NORMAL | POINT_REPLACE) {
         // Background grid and normal source-over never call a blend mode.
         // Retain the exact alpha exits, addRN and mulRN operation order.
@@ -344,7 +377,39 @@ fn compact_samples(source: &mut String) -> Result<(), &'static str> {
     Ok(())
 }
 
+// A dispersed glass ray samples the chosen channel and alpha. Keep the
+// integer corner shortcut and weight setup intact, but give FXC only one
+// copy of the full wide accumulator. As in compact_samples, termCount is 9.
+fn compact_ray_pair(source: &mut String) -> Result<(), &'static str> {
+    let function = source.find("fn bsBilinearChannelAlpha(").ok_or(INVALID)?;
+    let first = function + source[function..].find('{').ok_or(INVALID)? + 1;
+    let (block, _) = take_block(&source[first..])?;
+    let (head, tail) = block.rsplit_once("return vec2<f32>(").ok_or(INVALID)?;
+    let channel = "bsBilinearWithWeights(vec4<f32>(a[channel],b[channel],c[channel],d[channel]),k.x,k.y,x,y,w0,w1,w2,w3,hasWeights,wordLimit,termCount)";
+    let alpha = channel.replace("[channel]", ".w");
+    if tail.split_whitespace().collect::<String>() != format!("{channel},{alpha});") {
+        return Err(INVALID);
+    }
+    let call = channel.replace("[channel]", "[lane]");
+    source.replace_range(
+        first + head.len()..first + block.len(),
+        &format!(
+            "
+ var pair=vec2<f32>(0);
+ for(var i=0u;i<min(termCount,2u);i++){{
+  let lane=select(channel,3u,i==1u);
+  let value={call};
+  pair=select(pair,vec2<f32>(value),vec2<bool>(i==0u,i==1u));
+ }}
+ return pair;
+"
+        ),
+    );
+    Ok(())
+}
+
 fn fxc_samples(source: &mut String) -> Result<(), &'static str> {
+    compact_ray_pair(source)?;
     // The optional short accumulators are only fast paths. FXC expands
     // their complete arithmetic at every call site, even on untaken paths.
     let first = source.find("fn bsBilinearWithWeights(").ok_or(INVALID)?;
@@ -438,6 +503,7 @@ impl NativeGpu {
         };
         let source = if byte { &sources.byte } else { &sources.float };
         let shader = specialize(source, mode, slot)?;
+        let shader = reachable::paint_source(&shader).unwrap_or(shader);
         Ok(self
             .device
             .create_shader_module(wgpu::ShaderModuleDescriptor {

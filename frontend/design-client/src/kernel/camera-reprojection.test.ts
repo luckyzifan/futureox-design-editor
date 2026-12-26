@@ -554,12 +554,13 @@ test('native occlusion defers hidden pan strips and reveals only the latest pose
    expect(projection.nativeProjected).toBe(true)
    expect(show).not.toHaveBeenCalled()
    expect(host.querySelectorAll('div')).toHaveLength(0)
-   reveal!()
+   if (!reveal) throw new Error("missing native reveal")
+   reveal()
    expect(show).toHaveBeenCalledExactlyOnceWith(backing,{view:{x:41.75,y:24,zoom:1},width:100,height:80})
    expect(projection.nativeProjected).toBe(false)
    expect(host.querySelector('div')?.style.width).toBe('31.75px')
    projection.update(backing,{x:14,y:25,zoom:1},100,80,true)
-   const lateReveal = reveal!
+   const lateReveal = reveal
    projection.dispose()
    expect(reveal).toBeUndefined()
    lateReveal()

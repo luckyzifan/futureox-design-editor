@@ -209,6 +209,15 @@ compiler:
   timeout. The timeout and automatic CPU fallback policy still apply.
   Explicit backend choices and native library clients keep their existing paths.
 
+  On Windows, byte solid, source-over and four-target sample batches compile
+  on first use under the same frame budget as other lazy pipelines. A float
+  frame can avoid all three. The per-mode WGSL sent to wgpu retains every
+  reachable helper for the vertex, fragment and four-plane entries. If the
+  built-in module cannot be indexed, the renderer keeps the full per-mode
+  shader. The [Direct3D 12 pipeline cache](https://learn.microsoft.com/en-us/windows/win32/direct3d12/pipeline-state-cache)
+  and OS driver state can affect a fresh process. Compare the first observed
+  run separately from repeated process launches.
+
   DX12 defaults to **FXC**. Setting `FUTUREOX_DX12_COMPILER` keeps the DX12
   preference in auto mode, including when explicitly set to `fxc`.
   The host can select a compiler at launch with
@@ -285,12 +294,27 @@ original selection. This limits expansion of unused code during translation
 to HLSL. See Microsoft's [HLSL optimization guidance](https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/dx-graphics-hlsl-optimize)
 and [pipeline state overview](https://learn.microsoft.com/en-us/windows/win32/direct3d12/managing-graphics-pipeline-state-in-direct3d-12).
 
+On the Windows specialization path, each worker retains up to four compositor
+transformations keyed by the full WGSL and ordered entry bindings, with a
+combined limit of 2,097,152 source, signature and result characters.
+[WebGPU shader modules](https://www.w3.org/TR/webgpu/#shader-module-creation)
+and in-flight validation are shared only within one device, with up to four
+sources of at most 524,288 characters each. Validation errors, rejection and
+device loss invalidate the corresponding entries. Pipelines and layouts stay
+with their driver. This cache is in memory and expires with the worker.
+
 The desktop kernel loader reads each response once. For known lengths it
 fills one contiguous buffer while passing admitted views to
 [`WebAssembly.compileStreaming`](https://developer.mozilla.org/en-US/docs/WebAssembly/Reference/JavaScript_interface/compileStreaming_static).
 The same bytes support identity checks and buffered compilation if the streaming
 compiler stops early. The 64 MiB Wasm ceiling applies to actual bytes even when
 a header is absent or inaccurate. An aborted fetch cannot publish a module.
+
+The Wasm shadow path uses [Rust wasm32 SIMD](https://doc.rust-lang.org/core/arch/wasm32/index.html)
+when built with `simd128`. It checks four alpha values per iteration and
+multiplies the four paint channels together for each pixel. Portable builds
+keep the scalar path. Run `node design-studio/scripts/check-wasm-shadow.mjs`
+from the repository root to compare both modules on strided rows and tails.
 
 For every pipeline constant the driver binds (a compositor mode) and every
 literal argument it passes, the module keeps a clone of the entry with the
