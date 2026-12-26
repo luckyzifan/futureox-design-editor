@@ -538,7 +538,7 @@ test('custom gapBackground matches the active page background while preserving #
 
 test('native occlusion defers hidden pan strips and reveals only the latest pose before release', async()=>{
  const {bindNativeProjection}=await import('./native-motion-projection')
- const {host,projection,backing}=fixture()
+ const {host,canvas,projection,backing}=fixture()
  host.className='kernel-tiles'
  vi.stubEnv('VITE_DESIGN_SHARED_MOTION','1')
  let reveal:(()=>void)|undefined
@@ -554,11 +554,13 @@ test('native occlusion defers hidden pan strips and reveals only the latest pose
    expect(projection.nativeProjected).toBe(true)
    expect(show).not.toHaveBeenCalled()
    expect(host.querySelectorAll('div')).toHaveLength(0)
+   expect(canvas.style.transform).toBe('')
    if (!reveal) throw new Error("missing native reveal")
    reveal()
    expect(show).toHaveBeenCalledExactlyOnceWith(backing,{view:{x:41.75,y:24,zoom:1},width:100,height:80})
    expect(projection.nativeProjected).toBe(false)
    expect(host.querySelector('div')?.style.width).toBe('31.75px')
+   expect(canvas.style.transform).toBe('translate(31.75px, 4px) scale(1)')
    projection.update(backing,{x:14,y:25,zoom:1},100,80,true)
    const lateReveal = reveal
    projection.dispose()

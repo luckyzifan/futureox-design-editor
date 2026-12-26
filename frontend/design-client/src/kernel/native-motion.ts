@@ -135,6 +135,12 @@ export class NativeMotion {
     this.hide()
   }
   project(view?: Camera['view'], reveal?: () => void) {
+    // Input, layout and an ACK can all publish one camera. Do not redo
+    // placement or allocate another transform for an identical live pose.
+    if (view && this.covers(view)) {
+      if (reveal) this.reveal = reveal
+      return true
+    }
     const basis = this.basis
     const dpr = basis?.request.dpr
     if (this.live && this.idleOnly && basis && dpr && view && !this.busy) {

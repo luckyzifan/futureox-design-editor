@@ -248,7 +248,6 @@ export class CameraReprojection {
       prior.hasUnderlay !== hasUnderlay || prior.scaleOk !== scaleOk || prior.gapColor !== gapColor
     if (changed) {
       if (!prior) this.canvas.style.transformOrigin = '0 0'
-      this.canvas.style.transform = placed && transform ? `translate(${transform.x}px, ${transform.y}px) scale(${transform.scale})` : ''
       if (!prior || prior.active !== active || (prior.scale !== undefined) !== placed) {
         this.canvas.style.visibility = active && !placed ? 'hidden' : ''
         this.canvas.style.imageRendering = placed ? 'auto' : ''
@@ -261,7 +260,6 @@ export class CameraReprojection {
         width, height, backingWidth: backing?.width, backingHeight: backing?.height,
         x: shown.x, y: shown.y, zoom: shown.zoom, hasUnderlay, scaleOk, gapColor }
     }
-    this.syncStageTransform(placed ? shown : undefined)
     // The projection may synchronously reveal the resident canvas. During
     // this call the current update owns the repair, outside it the owner
     // calls revealMargins before unmasking the compositor (including edits).
@@ -275,11 +273,12 @@ export class CameraReprojection {
       // and SVG clip paths behind this opaque layer cannot affect the frame.
       this.occluded = backing
     } else {
-      if (changed || wasCovered) this.paintMargins(backing)
+      if (changed || wasCovered) this.paintBacking(backing)
       // A warm tile can add coverage with the same camera and CSS placement.
       if (placed && backing) this.history.show(backing, {view, width, height})
       else this.history.hide()
     }
+    this.syncStageTransform(placed ? shown : undefined)
     return { active: placed, changed, view: shown }
   }
   private occluded?: ResidentAcknowledgement
@@ -289,13 +288,21 @@ export class CameraReprojection {
     this.occluded = undefined
     this.nativeProjected = false
     if (this.canvas.parentElement !== this.host) return
-    this.paintMargins(backing)
+    this.paintBacking(backing)
     const {x,y,zoom,width,height} = this.pose
     this.history.show(backing, {view:{x,y,zoom}, width, height})
   }
-  private paintMargins(backing?: ResidentAcknowledgement) {
+  private backingTransform() {
+    const pose = this.pose
+    return pose?.scale === undefined ? '' : `translate(${pose.tx}px, ${pose.ty}px) scale(${pose.scale})`
+  }
+  private paintBacking(backing?: ResidentAcknowledgement) {
     if (!this.pose) return
     const {width,height,tx=0,ty=0,scale,zoom,hasUnderlay,gapColor} = this.pose
+    // Apply the bitmap and its edge repairs together. When native pixels
+    // cover this pose, changing an invisible compositor transform on every
+    // pointer event only dirties a second layer.
+    this.canvas.style.transform = this.backingTransform()
     // Same-zoom pans expose strips around the accepted canvas. Keep them
     // out of the picture and let the acknowledged history fill them.
     // Use fixed per-edge slots (0: left, 1: right, 2: top, 3: bottom) so
@@ -363,13 +370,13 @@ export class CameraReprojection {
     // including any outside reset, before building and parsing the CSS again.
     if (shown && previous && previous.scale === scale && previous.x === shown.x &&
         previous.y === shown.y && previous.css === style.transform) return
-    const safeFallback = !shown || !this.displayedBacking || shown.zoom <= this.displayedBacking.view.zoom * 16
-      ? this.canvas.style.transform : ''
     const delta = shown && chromeZoom > 0
       ? (scale > 0 && Number.isFinite(scale) && scale <= 16
           ? `translate(calc(${shown.x}px - var(--canvas-chrome-x) * ${scale}), calc(${shown.y}px - var(--canvas-chrome-y) * ${scale})) scale(${scale})`
           : '')
-      : safeFallback
+      : shown && (!this.displayedBacking || shown.zoom <= this.displayedBacking.view.zoom * 16)
+        ? this.occluded ? this.backingTransform() : this.canvas.style.transform
+        : ''
     if (style.transform !== delta) style.transform = delta
     this.stagePose = shown && scale > 0 && scale <= 16 && style.transform
       ? { x: shown.x, y: shown.y, scale, css: style.transform }
