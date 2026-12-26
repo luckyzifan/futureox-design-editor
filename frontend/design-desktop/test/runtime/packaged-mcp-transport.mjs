@@ -213,9 +213,17 @@ export async function verifyPackagedMcpTransport({ resources, executable, hostSo
   const mark = (id, entry) => steps.push({ id, entry, status: 'passed' })
   try {
     const resourceLink = path.join(links, 'resources')
-    const executableLink = path.join(links, path.basename(executable))
+    let executableLink = path.join(links, path.basename(executable))
     await symlink(resources, resourceLink, process.platform === 'win32' ? 'junction' : 'dir')
-    await symlink(executable, executableLink)
+    try {
+      await symlink(executable, executableLink)
+    } catch (error) {
+      if (process.platform !== 'win32' || error.code !== 'EPERM') throw error
+      // A directory junction also exercises the path alias on a standard account.
+      const appLink = path.join(links, 'app')
+      await symlink(path.dirname(executable), appLink, 'junction')
+      executableLink = path.join(appLink, path.basename(executable))
+    }
     bridge.setEditor({ documentId: target.documentId, session: target.session, name: 'Transport fixture', methods: session.methods })
     const grant = await bridge.enable('write')
     token = grant.token
@@ -260,6 +268,7 @@ export async function verifyPackagedMcpTransport({ resources, executable, hostSo
     assert.equal('LD_PRELOAD' in config.env, false)
     assert.equal(Object.keys(config.env).some(key => key.startsWith('FUTUREOX_MCP_')), false)
     assert.equal(await realpath(config.command), await realpath(executable))
+    if (process.platform === 'win32') assert.equal(config.command, await realpath(executable))
     const call = async (client, name, args) => {
       const response = await client.rpc('tools/call', { name, arguments: args })
       assert.equal(response.error, undefined, name)

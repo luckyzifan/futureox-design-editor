@@ -88,7 +88,7 @@ test('local document codec roundtrips UTF-8 and rejects oversized/invalid input 
   assert.equal(encoded,JSON.stringify(document))
   assert.deepEqual((await call('parse',encoded)).value,JSON.parse(JSON.stringify(document)))
   assert.ok((await call('parse','{')).error)
-  assert.match((await call('serialize','x'.repeat(DOCUMENT_BYTE_LIMIT))).error,/working-memory/)
+  assert.match((await call('serialize','\u0000'.repeat(Math.ceil(DOCUMENT_BYTE_LIMIT / 6)))).error,/working-memory/)
   assert.deepEqual((await call('parse','{"name":"still usable"}')).value,{name:'still usable'})
  }finally{await codec.close()}
 })
@@ -354,45 +354,24 @@ test('pose packet buffers move across a message port without a second byte copy'
 })
 
 test('chunked preparation request encoding matches JSON.stringify across >4 MiB strings and surrogate boundaries', async () => {
-  const { mkdtempSync, writeFileSync, chmodSync, rmSync } = await import('node:fs')
-  const { tmpdir } = await import('node:os')
-  const path = await import('node:path')
-  const dir = mkdtempSync(path.join(tmpdir(), 'prep-large-arg-'))
-  const mockBin = path.join(dir, 'mock-prepare.mjs')
-  const assemblerUrl = new URL('../src/document-transport.mjs', import.meta.url).href
-  writeFileSync(mockBin, `#!/usr/bin/env node
-import readline from 'node:readline'
-import { createHash } from 'node:crypto'
-import { DocumentFrameAssembler } from ${JSON.stringify(assemblerUrl)}
-const assembler = new DocumentFrameAssembler(512 * 1024 * 1024)
-const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity })
-rl.on('line', line => {
-  const assembled = assembler.accept(Buffer.from(line, 'utf8'))
-  if (!assembled) return
-  const req = JSON.parse(assembled.toString('utf8'))
-  const sha = createHash('sha256').update(req.args[0], 'utf8').digest('hex')
-  const body = Buffer.from(JSON.stringify({ id: req.id, value: { len: req.args[0].length, sha } }), 'utf8')
-  const header = Buffer.from('FPR1', 'ascii')
-  const lenBuf = Buffer.alloc(4); lenBuf.writeUInt32LE(body.length, 0)
-  const binLen = Buffer.alloc(4); binLen.writeUInt32LE(0, 0)
-  process.stdout.write(Buffer.concat([header, lenBuf, binLen, body]))
-})
-`)
-  chmodSync(mockBin, 0o755)
-  const { createHash } = await import('node:crypto')
-  const prep = new NativePreparation(mockBin, '/unused-font')
-  try {
-    // Place surrogate pairs ('😀' = 2 UTF-16 code units) right across 65536 boundaries, plus quotes & lone surrogates
-    const block = 'a'.repeat(65535) + '😀"\\\n\ud800'
-    const bigJson = JSON.stringify({ id: 'big', payload: block.repeat(70) })
-    assert.ok(bigJson.length > 4 * 1024 * 1024)
-    const expectedSha = createHash('sha256').update(bigJson, 'utf8').digest('hex')
-    const reply = await prep.request({ lane: 'canvas', method: 'load_document', args: [bigJson] })
-    assert.equal(reply.error, undefined)
-    assert.deepEqual(reply.value, { len: bigJson.length, sha: expectedSha })
-  } finally {
-    await prep.close()
-    rmSync(dir, { recursive: true, force: true })
+  const { encodePreparationRequest, DocumentFrameAssembler, documentFrames } = await import('../src/document-transport.mjs')
+  const { assertDocumentSerialization } = await import('../src/document-capacity.mjs')
+  // Exercise a pair straddling the slice boundary, a lone surrogate and JSON escaping.
+  const block = 'a'.repeat(65535) + '😀"\\\n\ud800'
+  const payload = block.repeat(70)
+  for (const input of [payload, JSON.stringify({ id: 'big', payload })]) {
+    assert.ok(input.length > 4 * 1024 * 1024)
+    const request = { id: 1, lane: 'canvas', method: 'load_document', args: [input] }
+    const expected = Buffer.from(JSON.stringify(request))
+    const bytes = encodePreparationRequest(request, assertDocumentSerialization(request))
+    assert.ok(bytes.equals(expected))
+    const assembler = new DocumentFrameAssembler(expected.length)
+    let assembled
+    for (const line of documentFrames(bytes, String(request.id), 2 * 1024 * 1024)) {
+      assert.equal(assembled, undefined)
+      assembled = assembler.accept(line.subarray(0, -1))
+    }
+    assert.ok(assembled?.equals(expected))
   }
 })
 

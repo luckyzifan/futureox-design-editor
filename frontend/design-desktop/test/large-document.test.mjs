@@ -1,4 +1,5 @@
 import test from 'node:test'
+import { normalize } from 'node:path'
 import assert from 'node:assert/strict'
 import { LargeDocumentHost, admitLargeStatus } from '../src/large-document.mjs'
 const owner={documentId:'known-document',sessionEpoch:1}
@@ -29,7 +30,7 @@ test('recovered bitmap storage remains bound to the current window and closes wi
  assert.equal(host.bitmapOwner('original-source-1'),true)
  assert.equal(host.bitmapOwner('unrelated-1'),false)
  assert.equal(host.bitmapGrant(8,'/cache'),undefined)
- assert.deepEqual(host.bitmapGrant(7,'/cache'),{owner:'original-source-1',directory:'/cache/large-documents/original-source-1/bitmaps'})
+ assert.deepEqual(host.bitmapGrant(7,'/cache'),{owner:'original-source-1',directory:normalize('/cache/large-documents/original-source-1/bitmaps')})
  await host.close({owner:opened.owner,expectedRevision:opened.revision})
  assert.equal(host.bitmapOwner('original-source-1'),false)
  for(const bitmapScope of ['../other','a/b','',3,{},'x'.repeat(161)])assert.throws(()=>admitLargeStatus({...status(owner),bitmapScope}))
@@ -178,7 +179,7 @@ test('native canvas snapshots expose only opaque, window-and-revision-bound capa
  const window={isDestroyed:()=>false,webContents:{id:17}};let current=window,live,snapshotCalls=0
  const host=new LargeDocumentHost(async(method,params)=>{
   if(method==='large.open')return live={...status({documentId:params.documentId,sessionEpoch:params.sessionEpoch}),format:'sketch'}
-  if(method==='large.canvasSnapshot'){snapshotCalls++;return {owner:live.owner,revision:live.revision,path:`/native/cache/canvas-native-${live.revision}.scene`,bytes:600*1024**2,
+  if(method==='large.canvasSnapshot'){snapshotCalls++;return {owner:live.owner,revision:live.revision,path:normalize(`/native/cache/canvas-native-${live.revision}.scene`),bytes:600*1024**2,
    store:{generation:`${live.owner.documentId}:${live.owner.sessionEpoch}:${live.revision}`,documentId:live.owner.documentId,bytes:600*1024**2,nodes:124447,footerHash:Array(32).fill(42)},nodes:124447,roots:306,pageId:'page',stageId:'stage',bounds:{x:0,y:0,width:20000,height:30000},warnings:[],rasterProfile:'figma',colorManaged:true}}
   if(method==='large.canvasPreview')return {phase:'ready',image:{width:1,height:1,scale:1/30000,png:'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+nHoQAAAAASUVORK5CYII='}}
   if(method==='large.apply')return live={...live,revision:live.revision+1}
@@ -191,7 +192,7 @@ test('native canvas snapshots expose only opaque, window-and-revision-bound capa
  await assert.rejects(()=>host.canvasPreview({...request,token:'different'}),/Stale/)
  const preview=await host.canvasPreview({...request,token:snapshot.token})
  assert.equal(preview.phase,'ready');assert.equal(preview.width,1)
- const grant=host.resolveCanvasSnapshot(snapshot.token,17);assert.equal(grant.descriptor.path,'/native/cache/canvas-native-0.scene');assert.equal(Object.isFrozen(grant.descriptor),true)
+ const grant=host.resolveCanvasSnapshot(snapshot.token,17);assert.equal(grant.descriptor.path,normalize('/native/cache/canvas-native-0.scene'));assert.equal(Object.isFrozen(grant.descriptor),true)
  assert.throws(()=>host.resolveCanvasSnapshot(snapshot.token,18),/foreign/)
  assert.throws(()=>host.resolveCanvasSnapshot({path:'/renderer/forged'},17),/foreign/)
  assert.equal((await host.canvasSnapshot(request)).token,snapshot.token);assert.equal(snapshotCalls,1)
@@ -213,7 +214,7 @@ test('detail snapshot capability includes the requested material set and cannot 
   calls++
   const keys=params.materialKeys,scope=keys?createHash('sha256').update([...keys].sort().join(',')).digest('hex'):undefined
   const suffix=scope?'-'+scope:''
-  return {owner:live.owner,revision:0,path:'/native/canvas-native-0'+suffix+'.scene',scope,bytes:123,
+  return {owner:live.owner,revision:0,path:normalize('/native/canvas-native-0'+suffix+'.scene'),scope,bytes:123,
    store:{generation:live.owner.documentId+':'+live.owner.sessionEpoch+':0'+suffix,documentId:live.owner.documentId,bytes:123,nodes:2,footerHash:Array(32).fill(0)},
    pageId:'p',stageId:'s',nodes:2,roots:keys?.length??10,bounds:{x:0,y:0,width:100,height:100},rasterProfile:'figma',colorManaged:true,warnings:[]}
  },dialog,()=>win)
@@ -255,7 +256,7 @@ test('pending Sketch material only publishes its current window-bound display to
   if(method==='large.open'){owner={documentId:req.documentId,sessionEpoch:req.sessionEpoch};waiting();return new Promise(r=>finish=r)}
   assert.equal(method,'large.openingView')
   const scope=overrideScope||createHash('sha256').update('preview-0').digest('hex')
-  const snapshot={owner,revision:0,path:'/native/canvas-native-0-'+scope+'.scene',scope,bytes:80,nodes:3,roots:1,pageId:'p',stageId:'s',
+  const snapshot={owner,revision:0,path:normalize('/native/canvas-native-0-'+scope+'.scene'),scope,bytes:80,nodes:3,roots:1,pageId:'p',stageId:'s',
    colorManaged:true,rasterProfile:'figma',warnings:[],bounds:box,
    store:{bytes:80,nodes:3,documentId:owner.documentId,footerHash:Array(32).fill(1),generation:owner.documentId+':'+owner.sessionEpoch+':0-'+scope}}
   return {phase:'available',owner,revision:0,bounds:box,total:1,offset:0,items:[{key:'preview-0',id:'material',kind:'artboard',name:'a',pageId:'p',pageName:'p',source:box,placed:box}],

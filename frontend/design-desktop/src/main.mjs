@@ -60,7 +60,8 @@ import { createOpenFileDialogHandler } from './open-file-dialog.mjs'
 import { portableSourceKey } from './portable-source-key.mjs'
 import { app, BrowserWindow, WebContentsView, crashReporter, dialog, ipcMain, Menu, nativeTheme, protocol, session, clipboard, desktopCapturer, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage, shell, utilityProcess } from 'electron'
 import path from 'node:path'
-import { constants as fsConstants, existsSync, mkdtempSync, realpathSync, statSync, watch } from 'node:fs'
+import { constants as fsConstants, existsSync, mkdtempSync, realpathSync, statSync } from 'node:fs'
+import { watchSourceFile } from './source-file-watch.mjs'
 import { spawn } from 'node:child_process'
 import { homedir, tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
@@ -748,7 +749,7 @@ function watchGrant(handle) {
     } else if (accessChanged) publishFileAccess(handle, { ...polled, changed: false, missing: false })
   }
   try {
-    state.watcher = watch(target.path, { persistent: false }, () => { void publish() })
+    state.watcher = watchSourceFile(target.path, publish)
     state.watcher.on('error', () => {
       try { state.watcher?.close() } catch {}
       state.watcher = undefined
@@ -756,7 +757,6 @@ function watchGrant(handle) {
   } catch { /* polling still notices a replaced inode */ }
   state.interval = setInterval(() => { void publish() }, 2000)
   state.interval.unref?.()
-  state.watcher?.unref?.()
   fileWatches.set(handle, state)
 }
 let sourceWatch
@@ -777,7 +777,7 @@ function watchExternalSource(kind, filePath) {
   }
   let watcher
   try {
-    watcher = watch(filePath, { persistent: false }, notify)
+    watcher = watchSourceFile(filePath, notify)
     watcher.on('error', () => {
       try { watcher?.close() } catch {}
       watcher = undefined
@@ -785,7 +785,6 @@ function watchExternalSource(kind, filePath) {
   } catch {}
   const interval = setInterval(notify, 2000)
   interval.unref?.()
-  watcher?.unref?.()
   sourceWatch = { close() { clearInterval(interval); watcher?.close() } }
 }
 async function lookup(handle, metadataOnly = false) {
