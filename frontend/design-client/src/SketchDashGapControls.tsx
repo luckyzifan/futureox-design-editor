@@ -4,8 +4,7 @@ import { UnitNumberField } from './UnitNumberField'
 
 function dashTokens(dash: string) {
   const tokens = dash.trim() ? dash.trim().split(/[\s,]+/).filter(Boolean) : []
-  const values = tokens.map(token => Number(token)).filter(Number.isFinite)
-  return { tokens, values }
+  return tokens.map(Number).filter(Number.isFinite)
 }
 
 /** Sketch 2026.4 keeps dash length and gap length as independent fields and
@@ -19,20 +18,20 @@ export function SketchDashGapControls({ dash, unitScale, description, onChange, 
 }) {
   const { tr, locale } = usePropertyText()
   const en = locale === 'en'
-  const { tokens, values } = dashTokens(dash)
+  const values = dashTokens(dash)
   const dashValue = values[0] ?? 0
   const gapValue = values[1] ?? values[0] ?? 0
   const [override, setOverride] = useState<{dash: string; auto: boolean} | null>(null)
-  const autoGap = override?.dash === dash ? override.auto : tokens.length < 2 || values[1] === values[0]
+  const autoGap = override?.dash === dash ? override.auto : values.length < 2 || values[1] === values[0]
   useLayoutEffect(() => {
     setOverride(previous => previous?.dash === dash ? previous : null)
   }, [dash])
-  const rest = tokens.slice(2)
+  const rest = values.slice(2)
   const commit = (nextDash: number, nextGap: number, keepAuto = autoGap) => {
     if (disabled) return
     const d = Math.max(0, Math.min(1e7, Number.isFinite(nextDash) ? nextDash : 0))
     const g = keepAuto ? d : Math.max(0, Math.min(1e7, Number.isFinite(nextGap) ? nextGap : 0))
-    const next = [d, g, ...rest.map(Number).filter(Number.isFinite)]
+    const next = [d, g, ...rest]
     const rounded = next.map(value => Number(value.toFixed(6)))
     const pattern = rounded.some(value=>value !== 0) ? rounded.join(' ') : ''
     setOverride({dash:pattern, auto:keepAuto})

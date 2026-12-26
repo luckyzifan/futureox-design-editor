@@ -267,6 +267,13 @@ test('Offset vector uses AppSelect with miter/bevel joins and WASM produces dist
   })
   expect(amount.isConnected).toBe(true)
   expect(Number(amount.value)).toBe(old + 0.5)
+  for (const options of [{isComposing:true},{keyCode:229},{metaKey:true}]) {
+    const submit = new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true,...options})
+    await act(async () => { amount.dispatchEvent(submit) })
+    expect(submit.defaultPrevented).toBe(true)
+  }
+  await act(async () => { amount.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',shiftKey:true,bubbles:true})) })
+  expect(amount.isConnected).toBe(true)
   const trigger = host.querySelector<HTMLButtonElement>('[data-testid="figma-vector-operation-join"]')!
   expect(trigger).toBeTruthy()
   await act(async () => click(trigger))
