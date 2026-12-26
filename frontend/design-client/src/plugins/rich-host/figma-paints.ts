@@ -24,11 +24,12 @@ function boundColorAlias(fill: Record<string, unknown>): string | null {
   return entry.type === 'VARIABLE_ALIAS' && typeof entry.id === 'string' && entry.id.length > 0 && entry.id.length <= 128 ? entry.id : null
 }
 function boundColorOpacity(rawOpacity: number, alphas: { defaultAlpha: number; effectiveAlpha: number }): number {
-  // setBoundVariableForPaint reflects the variable's default-mode alpha in
-  // Figma's paint opacity. The bound color already carries that alpha, so store
-  // only the independent multiplier to avoid applying it twice. Readback after
-  // a mode switch reflects the node's effective alpha and round-trips to 1.
-  if (Math.abs(rawOpacity - alphas.defaultAlpha) <= 1e-6) return 1
+  // Bound colors already carry the variable's effective-mode alpha, so store
+  // only the independent paint opacity multiplier. Collapse matching alpha to
+  // 1 against effectiveAlpha (which equals defaultAlpha when no non-default
+  // mode overrides it) so an explicit opacity in another mode that happens to
+  // equal defaultAlpha is preserved instead of forced back to 1.
+  if (Math.abs(rawOpacity - alphas.effectiveAlpha) <= 1e-6) return 1
   if (alphas.effectiveAlpha > 1e-6) return Math.min(1, Math.max(0, rawOpacity / alphas.effectiveAlpha))
   return rawOpacity > 0 ? rawOpacity : 1
 }
@@ -136,8 +137,10 @@ function mapFill(value: unknown, images?: Map<string, PluginImage>, colorSpace: 
     if (scale === 'TILE') {
       made.fit = 'cover'
       const tile = { mode: 'grid' as const, size: [0, 0] as [number, number], offset: [0, 0] as [number, number], ...(rotation ? { rotation } : {}) }
-      if (fill.scale !== undefined) {
-        const scaleFactor = finite(fill.scale, 'fill.scale', 0.001, 1e6)
+      const rawScale = fill.scalingFactor !== undefined ? fill.scalingFactor : fill.scale
+      if (rawScale !== undefined) {
+        const field = fill.scalingFactor !== undefined ? 'fill.scalingFactor' : 'fill.scale'
+        const scaleFactor = finite(rawScale, field, 0.001, 1e6)
         if (scaleFactor !== 1) (tile as { scale?: number }).scale = scaleFactor
       }
       made.tile = tile
@@ -421,9 +424,22 @@ export function mapEffects(value: unknown, colorSpace: FigmaColorSpace = 'srgb')
     throw new PluginApiError('unsupported_api', `Effect ${String(effectValue.type)} is not available`)
   })
 }
-function authoredImageMode(item: Paint) {
-  return item.tile && item.tile.mode !== 'none' ? 'TILE' : item.transform ? 'CROP'
-    : item.fit === 'contain' ? 'FIT' : item.fit === 'stretch' ? 'CROP' : 'FILL'
+function isPureCenteredRotation(m: Matrix): boolean {
+  const [a, b, c, d, tx, ty] = m
+  if (Math.abs(Math.hypot(a, b) - 1) > 1e-5) return false
+  if (Math.abs(a - d) > 1e-5 || Math.abs(b + c) > 1e-5) return false
+  const cx = 0.5 * a + 0.5 * c + tx
+  const cy = 0.5 * b + 0.5 * d + ty
+  return Math.abs(cx - 0.5) <= 1e-5 && Math.abs(cy - 0.5) <= 1e-5
+}
+function matrixToFigmaTransform(m: Matrix): [[number, number, number], [number, number, number]] {
+  return [[m[0], m[2], m[4]], [m[1], m[3], m[5]]]
+}
+function authoredImageMode(item: Paint): 'TILE' | 'CROP' | 'FIT' | 'FILL' {
+  if (item.tile && item.tile.mode !== 'none') return 'TILE'
+  if (item.fit === 'stretch') return 'CROP'
+  if (item.transform && !isPureCenteredRotation(item.transform)) return 'CROP'
+  return item.fit === 'contain' ? 'FIT' : 'FILL'
 }
 function imageRotationValue(item: Paint): number {
   if (typeof item.tile?.rotation === 'number' && Math.abs(item.tile.rotation) > 1e-6) return item.tile.rotation
@@ -539,12 +555,24 @@ export function mapNodeFills(value: unknown, images: Map<string, PluginImage>, i
     if (mapped.kind !== 'image') return mapped
     const origin = previous.find(p => hasLocalImageSettings(p) && id + ':' + p.id === raw.__futureoxPaintOrigin)
     if (!origin) throw new PluginApiError('image_paint_changed', 'The source image fill changed. Read fills again before writing.')
+    const authoredMode = authoredImageMode(origin)
     const authoredFilters = mapFigmaFiltersToView(origin.adjust)
     const rawFilters = mapFigmaFiltersToView(mapImageFilters(raw.filters))
     const filtersChanged = raw.filters !== undefined && JSON.stringify(rawFilters ?? null) !== JSON.stringify(authoredFilters ?? null)
     const authoredRotation = imageRotationValue(origin)
     const rotationChanged = raw.rotation !== undefined && Math.abs(Number(raw.rotation) - authoredRotation) > 1e-3
-    if (raw.scaleMode !== authoredImageMode(origin) || ['imageTransform', 'scalingFactor'].some(k => Object.hasOwn(raw, k)) || filtersChanged || rotationChanged)
+    const rawScaling = raw.scalingFactor !== undefined ? raw.scalingFactor : raw.scale
+    const scalingFactorChanged = rawScaling !== undefined && (
+      authoredMode !== 'TILE' ||
+      Math.abs(finite(rawScaling, raw.scalingFactor !== undefined ? 'fill.scalingFactor' : 'fill.scale', 0.001, 1e6) - (origin.tile?.scale ?? 1)) > 1e-6
+    )
+    const originTransform = origin.transform
+    const imageTransformChanged = raw.imageTransform !== undefined && (
+      authoredMode !== 'CROP' ||
+      !originTransform ||
+      parseGradientTransform(raw.imageTransform).some((n, idx) => Math.abs(n - originTransform[idx]) > 1e-6)
+    )
+    if (raw.scaleMode !== authoredMode || scalingFactorChanged || imageTransformChanged || filtersChanged || rotationChanged)
       throw new PluginApiError('unsupported_api', 'Editing crop, tiling, or image filters on a local image fill is not supported. The fill was left unchanged.')
     const copyId = used.has(origin.id) ? mapped.id : origin.id
     used.add(origin.id)
@@ -576,14 +604,16 @@ export function toFigmaFills(fills: Paint[], images?: Map<string, PluginImage>, 
           urls.set(item.image, hash)
         }
       }
-      const scale = item.tile && item.tile.mode !== 'none'
-        ? 'TILE'
-        : item.fit === 'contain' ? 'FIT' : item.fit === 'stretch' ? 'CROP' : 'FILL'
+      const scaleMode = authoredImageMode(item)
       const keep = nodeId && hasLocalImageSettings(item) ? { __futureoxPaintOrigin: nodeId + ':' + item.id } : {}
       const filters = mapFigmaFiltersToView(item.adjust)
       const rotation = imageRotationValue(item)
+      const scalingFactor = scaleMode === 'TILE' ? (item.tile?.scale ?? 1) : undefined
+      const imageTransform = scaleMode === 'CROP' && item.transform ? matrixToFigmaTransform(item.transform) : undefined
       return {
-        type: 'IMAGE', imageHash: hash, scaleMode: keep.__futureoxPaintOrigin ? authoredImageMode(item) : scale,
+        type: 'IMAGE', imageHash: hash, scaleMode,
+        ...(scalingFactor !== undefined ? { scalingFactor } : {}),
+        ...(imageTransform ? { imageTransform } : {}),
         ...(filters ? { filters } : {}), ...(rotation ? { rotation } : {}),
         opacity: item.opacity, visible: item.visible, blendMode, ...keep,
       }
@@ -608,12 +638,16 @@ export function toFigmaFills(fills: Paint[], images?: Map<string, PluginImage>, 
     return { type: 'UNSUPPORTED', kind: item.kind }
   })
 }
+function effectColorView(color: string, opacity: number, colorSpace: FigmaColorSpace) {
+  const c = hexToFigmaColor(color, colorSpace)
+  return { r: c.r, g: c.g, b: c.b, a: Math.min(1, Math.max(0, opacity * (c.a ?? 1))) }
+}
 export function toFigmaEffects(effects: Effect[], colorSpace: FigmaColorSpace = 'srgb') {
   return effects.map(item => {
     if (item.kind === 'shadow' || item.kind === 'inner-shadow') return {
       type: item.kind === 'shadow' ? 'DROP_SHADOW' : 'INNER_SHADOW', visible: item.visible,
-      color: { ...hexToFigmaColor(item.color, colorSpace), a: item.opacity }, offset: { x: item.x, y: item.y }, radius: item.radius, spread: item.spread,
-      blendMode: BLEND_TO_FIGMA[item.blend ?? 'normal'] || 'NORMAL',
+      color: effectColorView(item.color, item.opacity, colorSpace), offset: { x: item.x, y: item.y }, radius: item.radius, spread: item.spread,
+      blendMode: figmaPaintBlend(item.blend ?? 'normal') || 'NORMAL',
       ...(item.showShadowBehindNode !== undefined ? { showShadowBehindNode: item.showShadowBehindNode } : {}),
     }
     if ((item.kind === 'blur' || item.kind === 'gaussian-blur' || item.kind === 'background-blur') && item.gradientBlur) {
@@ -658,8 +692,8 @@ export function toFigmaEffects(effects: Effect[], colorSpace: FigmaColorSpace = 
         noiseType: n.mode.toUpperCase(),
         density: n.density,
         noiseSize: n.noiseSize[0] === n.noiseSize[1] ? n.noiseSize[0] : [...n.noiseSize],
-        color: { ...hexToFigmaColor(item.color, colorSpace), a: item.opacity },
-        blendMode: BLEND_TO_FIGMA[item.blend ?? 'normal'] || 'NORMAL',
+        color: effectColorView(item.color, item.opacity, colorSpace),
+        blendMode: figmaPaintBlend(item.blend ?? 'normal') || 'NORMAL',
         ...(n.secondaryColor ? { secondaryColor: hexToFigmaColor(n.secondaryColor, colorSpace) } : {}),
         ...(n.seed !== undefined ? { seed: n.seed } : {}),
       }

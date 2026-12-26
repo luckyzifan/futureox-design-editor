@@ -2,7 +2,7 @@ import { insertTextWithNeighborStyle, replaceTextRange, styleTextRange } from '.
 import type { DesignNode, TextCase, TextRun } from '../../model'
 import { PluginApiError } from './errors'
 import { hexToFigmaColor, type FigmaColorSpace } from './colors'
-import { formatFontStyle, styleName } from './system-font-style'
+import { styleName } from './system-font-style'
 import { normalizeSafePrototypeUrl } from '../../safe-url'
 
 export type TextSegmentHelpers = {
@@ -52,11 +52,10 @@ function makeReaders(node: DesignNode, helpers?: TextSegmentHelpers) {
       const fontId = run?.fontId ?? style?.fontId ?? 'default'
       const weight = run?.weight ?? style?.weight ?? 400
       const italic = Boolean(run?.italic ?? style?.italic)
+      const base = styleNameOf(weight)
       return {
         family: familyOf(fontId),
-        style: styleNameOf === styleName
-          ? formatFontStyle(weight, italic)
-          : (italic ? `${styleNameOf(weight)} Italic` : styleNameOf(weight)),
+        style: italic ? (base === 'Regular' ? 'Italic' : `${base} Italic`) : base,
       }
     },
     fills: (run?: TextRun) => (run?.color ? [solidTextPaint(run.color, 1, colorSpace)] : baseFills()),

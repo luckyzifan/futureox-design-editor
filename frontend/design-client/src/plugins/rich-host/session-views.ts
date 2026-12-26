@@ -23,6 +23,7 @@ import { gridStyleView, legacyGridView } from './grid-style-host'
 import { figmaMaskType } from './figma-masks'
 import { attachFillBindings, attachStrokeBindings, fillBindingWrites, colorVariableAlphas } from './figma-variable-bind'
 import { COMPONENT_PROPERTY_BINDING_PREFIX, componentPropertyBindingVariable } from '../../component-property-variables'
+import { owningComponentSet } from './session-component-ops'
 import type { Editor } from '../../engine'
 import type { PluginSessionOptions } from './session'
 import type { Working, Command } from './session-compiler'
@@ -133,8 +134,7 @@ export function createSessionViews(context: SessionViewContext) {
     // The existing parent index covers both the node and its actual main component.
     // Only component-set members have authored variant axes.
     const variantMain = type === 'INSTANCE' && node.instance ? doc.nodes[node.instance.componentId] : type === 'COMPONENT' ? node : undefined
-    const variantParentId = variantMain && parents.get(variantMain.id)
-    const variantProperties = variantMain?.component && variantParentId && doc.nodes[variantParentId]?.componentSet
+    const variantProperties = variantMain?.component && owningComponentSet(doc, variantMain.id, parents)
       ? { ...variantMain.component.variants }
       : null
     const same = node.radii.every(radius => radius === node.radii[0])
@@ -216,10 +216,7 @@ export function createSessionViews(context: SessionViewContext) {
     }
     if (type === 'INSTANCE' && node.instance) {
       const component = doc.nodes[node.instance.componentId]
-      const set = component?.componentSet
-        ? component
-        : component && doc.nodes[parents.get(component.id) ?? '']?.componentSet
-          ? doc.nodes[parents.get(component.id)!] : undefined
+      const set = component ? owningComponentSet(doc, component.id, parents) : undefined
       const props = { ...(set?.componentSetProperties ?? {}), ...(component?.component?.properties ?? {}) }
       const componentProperties: Record<string, { type: 'VARIABLE_ALIAS'; id: string }> = {}
       for (const [propertyId, prop] of Object.entries(props)) {
