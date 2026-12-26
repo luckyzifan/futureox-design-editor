@@ -4,6 +4,8 @@ import { propertyUnitReader } from './property-units'
 import { MenuSelect, type MenuSelectOption } from './MenuSelect'
 import { MixedNumberField } from './MixedNumberField'
 import { DraftInput } from './DraftInput'
+import { NumberField } from './fields'
+import { propertyExpression } from './numeric-expression'
 import type { Editor } from './engine'
 import {
   defaultSizing, type AutoLayout, type ConstraintAnchor, type DesignDocument, type DesignNode, type Sizing,
@@ -172,21 +174,52 @@ export function MultiSelectionLayoutControls({ editor, nodes, sketch = false }: 
     const units = readUnits(node.id)
     return [padding[0] * units.y, padding[2] * units.y]
   }))
-  const gapValue = commonValue(nodes.map(node => {
+  const gapValues = nodes.map(node => {
     const layout = node.layout
     if (!layout) return 0
     const units = readUnits(node.id)
     return layout.gap * (layout.mode === 'vertical' ? units.y : units.x)
-  }))
+  })
+  const gapValue = commonValue(gapValues)
   const modes = nodes.map(node => node.layout?.mode)
-  const verticalFlow = modes.every(mode => mode === 'vertical')
-  const autoGapAll = nodes.every(node => !!node.layout && safeAlignment(node.layout.justify).startsWith('space-'))
-  const justifyCommon = commonValue(nodes.map(node => safeAlignment(node.layout?.justify ?? 'start')))
-  const alignCommon = commonValue(nodes.map(node => safeAlignment(node.layout?.align ?? 'start')))
+  const hasGrid = modes.includes('grid')
+  const autoGapFlags = nodes.map(node =>
+    !!node.layout && node.layout.mode !== 'grid' && safeAlignment(node.layout.justify).startsWith('space-'),
+  )
+  const autoGapAll = autoGapFlags.length > 0 && autoGapFlags.every(Boolean)
+  const autoGapSome = autoGapFlags.some(Boolean)
+  const visualHorizontal = (layout: AutoLayout | undefined) => {
+    if (!layout) return 'start'
+    const justify = safeAlignment(layout.justify ?? 'start')
+    const align = safeAlignment(layout.align ?? 'start')
+    if (layout.mode === 'vertical') return align
+    return justify.startsWith('space-') ? 'space' : justify
+  }
+  const visualVertical = (layout: AutoLayout | undefined) => {
+    if (!layout) return 'start'
+    const justify = safeAlignment(layout.justify ?? 'start')
+    const align = safeAlignment(layout.align ?? 'start')
+    if (layout.mode === 'vertical') return justify.startsWith('space-') ? 'space' : justify
+    return align
+  }
+  const visualColCommon = commonValue(nodes.map(node => visualHorizontal(node.layout)))
+  const visualRowCommon = commonValue(nodes.map(node => visualVertical(node.layout)))
   const wrapAllowed = modes.every(mode => mode === 'horizontal' || mode === 'vertical')
   const wrapCommon = wrapAllowed ? commonValue(nodes.map(node => !!node.layout?.wrap)) : false
   const clipCommon = commonValue(nodes.map(node => !!node.clip))
   const modeCommon = commonValue(modes)
+  const commitGapValue = (gap: number) => commit('修改自动布局', target => {
+    if (!target.layout) return
+    clearNodeBindings(target, ['layout.gap'])
+    const units = readUnits(target.id)
+    const scale = target.layout.mode === 'vertical' ? units.y : units.x
+    const isSpaceBetween = target.layout.mode !== 'grid' && safeAlignment(target.layout.justify).startsWith('space-')
+    setLayoutProperties(target, isSpaceBetween ? { gap: gap / scale, justify: 'start' } : { gap: gap / scale }, sketch)
+  })
+  const commitAutoGapMode = () => commit('修改自动布局', target => {
+    if (!target.layout || target.layout.mode === 'grid') return
+    setLayoutProperties(target, { justify: 'space-between' }, sketch)
+  })
   const setAlignment = (row: typeof packed[number], col: typeof packed[number]) =>
     commit('修改自动布局', target => {
       const layout = target.layout
@@ -486,17 +519,15 @@ export function MultiSelectionLayoutControls({ editor, nodes, sketch = false }: 
       <div className="figma-autolayout-align-gap">
         <div className="align-pad" role="group" aria-label={tr('对齐')}>
           {packed.flatMap(row => packed.map(col => {
-            const vertical = verticalFlow
-            const justify = vertical ? row : col
-            const align = vertical ? col : row
             const horizontalLabel = tr(col === 'start' ? '左侧' : col === 'end' ? '右侧' : '居中')
             const verticalLabel = tr(row === 'start' ? '顶部' : row === 'end' ? '底部' : '居中')
-            const justifyMatches = autoGapAll ? justify === 'center' : justifyCommon === justify
-            const pressed = justifyMatches && alignCommon === align
+            const colMatches = visualColCommon === 'space' ? col === 'center' : visualColCommon === col
+            const rowMatches = visualRowCommon === 'space' ? row === 'center' : visualRowCommon === row
+            const pressed = colMatches && rowMatches
             return <button key={`${row}-${col}`} type="button" aria-pressed={pressed}
               aria-label={`${horizontalLabel} ${verticalLabel}`} onClick={() => setAlignment(row, col)}
               onDoubleClick={event => {
-                if (modes.includes('grid')) return
+                if (hasGrid) return
                 event.stopPropagation()
                 commit('修改自动布局', target => {
                   if (!target.layout) return
@@ -506,15 +537,49 @@ export function MultiSelectionLayoutControls({ editor, nodes, sketch = false }: 
           }))}
         </div>
         <div className="figma-autolayout-gaps">
-          <MixedNumberField historyLabel="项目间距" diagnosticFamily={2} unit="length"
-            label={tr('项目间距')} value={gapValue}
-            onChange={gap => commit('修改自动布局', target => {
-              if (!target.layout) return
-              clearNodeBindings(target, ['layout.gap'])
-              const units = readUnits(target.id)
-              const scale = target.layout.mode === 'vertical' ? units.y : units.x
-              setLayoutProperties(target, { gap: gap / scale }, sketch)
-            })} />
+          {autoGapAll ? (
+            <NumberField
+              key="auto-gap"
+              historyLabel="项目间距"
+              diagnosticFamily={2}
+              unit="length"
+              label={tr('项目间距')}
+              value={gapValue ?? gapValues[0] ?? 0}
+              displayText="Auto"
+              commitEqualValue
+              resolveInput={!hasGrid ? (text, original) => /^(?:auto|自动)$/i.test(text.trim())
+                ? { value: original, unitChanged: true, commit: commitAutoGapMode }
+                : undefined : undefined}
+              onChange={commitGapValue}
+            />
+          ) : (
+            <MixedNumberField
+              key="fixed-gap"
+              historyLabel="项目间距"
+              diagnosticFamily={2}
+              unit="length"
+              label={tr('项目间距')}
+              value={autoGapSome ? undefined : gapValue}
+              bases={gapValues}
+              resolveExpression={!hasGrid ? (text, base) => /^(?:auto|自动)$/i.test(text.trim()) ? base : undefined : undefined}
+              onExpression={!hasGrid ? text => {
+                if (/^(?:auto|自动)$/i.test(text.trim())) {
+                  commitAutoGapMode()
+                  return
+                }
+                commit('修改自动布局', target => {
+                  if (!target.layout) return
+                  clearNodeBindings(target, ['layout.gap'])
+                  const units = readUnits(target.id)
+                  const scale = target.layout.mode === 'vertical' ? units.y : units.x
+                  const nextGap = propertyExpression(text, target.layout.gap * scale, 'length')
+                  const isSpaceBetween = target.layout.mode !== 'grid' && safeAlignment(target.layout.justify).startsWith('space-')
+                  setLayoutProperties(target, isSpaceBetween ? { gap: nextGap / scale, justify: 'start' } : { gap: nextGap / scale }, sketch)
+                })
+              } : undefined}
+              onChange={commitGapValue}
+            />
+          )}
         </div>
       </div>
       <div className="field-grid">

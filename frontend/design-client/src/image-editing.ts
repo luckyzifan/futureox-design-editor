@@ -15,7 +15,8 @@ import {
 import { cloneValue } from './draft'
 import type { CommittedEditReceipt, Editor } from './engine'
 import { canvasDropFrame } from './canvas-drop'
-import { apply, inverse, worldMatrix } from './geometry'
+import { apply, inverse, worldMatrix, type ParentMap } from './geometry'
+import { isEffectivelyLocked } from './layer-lock'
 import { unbindNodePropertiesWhere } from './node-bindings'
 import { detachSharedStyleFieldInDraft } from './shared-style-apply'
 
@@ -69,32 +70,44 @@ function hasContainedUnitAxis(linear: CenteredImageLinear): boolean {
     (Math.abs(linear.sy - 1) < 1e-3 && linear.sx <= 1 + 1e-3)
 }
 
-/** Detect a pure centered 90°/180°/270° rotation transform (as produced by
- * Rotate 90° on an uncropped Fill/Fit image) so it does not falsely downgrade
- * the image fill mode to Crop or lock the Fit selector. Mirrors (negative
- * determinant) and zoomed/single-axis crop scales are not pure rotations. */
+/** Detect a centered 90°/180°/270° rotation or mirror transform (as produced
+ * by Rotate 90° / Flip on an uncropped Fill/Fit image) so it does not falsely
+ * downgrade the image fill mode to Crop or trap flipped images in Crop mode.
+ * Zoomed crops and positive single-axis enlargements remain Crop (#7464). */
 export function isPureRotatedImageTransform(m: Paint['transform'] | undefined): boolean {
-  const linear = centeredImageLinear(m)
-  if (!linear || !(linear.det > 1e-9)) return false
-  if (linear.antiDiagonal) {
-    // Quarter turns swap the normalized axes; one axis stays 1 after a
-    // uniform pixel-space cover/contain scale in a non-square frame.
-    return linear.b * linear.c < 0 && hasUnitImageAxis(linear)
-  }
-  if (linear.a < 0 && linear.d < 0) return hasUnitImageAxis(linear) // 180° rotation
-  // An unrotated Fit placement keeps one normalized axis at 1 while the other
-  // stays contained (<=1); positive single-axis enlargement is a crop/stretch.
-  return linear.a > 0 && linear.d > 0 && hasContainedUnitAxis(linear)
-}
-
-/** Centered quarter turns and mirrors produced by crop rotate/flip controls.
- * Unlike a pure rotation this also accepts reflections, but still excludes
- * zoomed crop scales so switching to Fill/Fit exits Crop cleanly. */
-function preservesImageOrientation(m: Paint['transform'] | undefined): boolean {
   const linear = centeredImageLinear(m)
   if (!linear) return false
   if (linear.antiDiagonal || linear.a < 0 || linear.d < 0) return hasUnitImageAxis(linear)
+  // An unrotated Fit placement keeps one normalized axis at 1 while the other
+  // stays contained (<=1); positive single-axis enlargement is a crop/stretch.
   return hasContainedUnitAxis(linear)
+}
+
+function cleanMatrixZero(value: number): number {
+  return Math.abs(value) < 1e-12 ? 0 : value
+}
+
+/** Recalculate a centered quarter-turn / 180° / reflection transform to the
+ * exact uniform Fill (`cover`) or Fit (`contain`) scale semantics while keeping
+ * its orientation. Upright non-flipped transforms drop the explicit matrix so
+ * native `fit` takes over cleanly (#7464). */
+function reorientedImageTransform(m: Paint['transform'] | undefined, mode: 'fill' | 'fit'): Matrix | undefined {
+  const linear = centeredImageLinear(m)
+  if (!linear) return undefined
+  if (!(linear.antiDiagonal || linear.a < 0 || linear.d < 0)) return undefined
+  if (!hasUnitImageAxis(linear)) return undefined
+  const scale = mode === 'fit'
+    ? 1 / Math.max(linear.sx, linear.sy)
+    : 1 / Math.min(linear.sx, linear.sy)
+  if (Math.abs(scale - 1) < 1e-12 && m) return [...m] as Matrix
+  const a = cleanMatrixZero(linear.a * scale)
+  const b = cleanMatrixZero(linear.b * scale)
+  const c = cleanMatrixZero(linear.c * scale)
+  const d = cleanMatrixZero(linear.d * scale)
+  const e = cleanMatrixZero(0.5 - 0.5 * (a + c))
+  const f = cleanMatrixZero(0.5 - 0.5 * (b + d))
+  const next: Matrix = [a, b, c, d, e, f]
+  return next.every(Number.isFinite) ? next : undefined
 }
 
 /** Infer canonical 4-state image fill mode from an authored Paint.
@@ -122,7 +135,7 @@ export function applyImageFillMode(p: Paint, mode: ImageFillMode): Paint {
     return { ...rest }
   }
   const { tile: _dropTile, transform, ...rest } = p
-  const orientation = transform && preservesImageOrientation(transform) ? [...transform] as Matrix : undefined
+  const orientation = reorientedImageTransform(transform, mode)
   return {
     ...rest,
     ...(orientation ? { transform: orientation } : {}),
@@ -211,10 +224,11 @@ export function imageCropSnapshot() {
 }
 
 export function requestImageCrop(editor: Editor, nodeId: string, paintId?: string): boolean {
-  const n = editor.state.doc.nodes[nodeId]
+  const doc = editor.state.doc
+  const n = doc.nodes[nodeId]
   // Image fills crop in node-local space; vector networks are equally valid
   // fill hosts once the fill itself is an image.
-  if (!n || n.locked) return false
+  if (!n || editor.readOnly || isEffectivelyLocked(doc, nodeId, editor.parentMap(doc))) return false
   const fill = n.fills.find(f => f.kind === 'image' && f.visible && f.image && (paintId === undefined || f.id === paintId))
   if (!fill) return false
   if (!activeCropTarget || activeCropTarget.nodeId !== nodeId || activeCropTarget.paintId !== fill.id) {
@@ -225,7 +239,7 @@ export function requestImageCrop(editor: Editor, nodeId: string, paintId?: strin
     nodeId,
     paintId: fill.id,
     session: editor.sessionGeneration,
-    docId: editor.state.doc.id,
+    docId: doc.id,
     pageId: editor.state.page,
   }
   detachCropEditor()
@@ -238,7 +252,8 @@ export function requestImageCrop(editor: Editor, nodeId: string, paintId?: strin
     const validTarget = target.session === editor.sessionGeneration &&
       target.docId === s.doc.id &&
       target.pageId === s.page &&
-      !!node && !node.locked &&
+      !editor.readOnly &&
+      !!node && !isEffectivelyLocked(s.doc, target.nodeId, editor.parentMap(s.doc)) &&
       node.fills.some(f => f.id === target.paintId && f.kind === 'image' && f.visible && !!f.image)
     const selectionChanged = !sameSelection(s.selection, cropLastSelection)
     const targetSelected = s.selection.length === 1 && s.selection[0] === target.nodeId
@@ -318,9 +333,10 @@ export function previewImageCrop(editor: Editor, nodeId: string, paintId: string
   if (!transform.every(Number.isFinite)) return false
   if (!beginImageCropEdit(editor)) return false
   const baseDoc = cropEditBaseDoc ?? editor.state.doc
-  const node = editor.state.doc.nodes[nodeId]
+  const currentDoc = editor.state.doc
+  const node = currentDoc.nodes[nodeId]
   const baseNode = baseDoc.nodes[nodeId] ?? node
-  if (!node || node.locked) return false
+  if (!node || editor.readOnly || isEffectivelyLocked(currentDoc, nodeId, editor.parentMap(currentDoc))) return false
   const current = node.fills.find(fill => fill.id === paintId && fill.kind === 'image' && fill.image)
   if (!current) return false
   if (!current.tile && sameTransform(current.transform, transform)) return true
@@ -562,8 +578,14 @@ function defaultPlacementSize(item: PlaceImageItem): { width: number; height: nu
  * sections are containers: a click inside them inserts an image child layer. */
 const FILLABLE_KINDS = new Set<DesignNode['kind']>(['rectangle', 'ellipse', 'polygon', 'star', 'vector'])
 
-export function canFillNodeWithPlacedImage(node: DesignNode | undefined): boolean {
-  return !!node && !node.locked && node.visible && FILLABLE_KINDS.has(node.kind)
+export function canFillNodeWithPlacedImage(
+  node: DesignNode | undefined,
+  doc?: DesignDocument,
+  parents?: ParentMap,
+): boolean {
+  if (!node || node.locked || !node.visible || !FILLABLE_KINDS.has(node.kind)) return false
+  if (doc && isEffectivelyLocked(doc, node.id, parents)) return false
+  return true
 }
 
 /** Place one queued image at a clicked world point (centered) atomically. */
@@ -616,11 +638,13 @@ export function placeImageInRect(editor: Editor, item: PlaceImageItem, rect: Bou
 
 /** Fill an existing unlocked shape/frame directly with a queued image atomically. */
 export function fillNodeWithPlacedImage(editor: Editor, nodeId: string, item: PlaceImageItem): boolean {
-  const existing = editor.state.doc.nodes[nodeId]
-  if (!canFillNodeWithPlacedImage(existing)) return false
+  if (editor.readOnly) return false
+  const baseDoc = editor.state.doc
+  const existing = baseDoc.nodes[nodeId]
+  if (!canFillNodeWithPlacedImage(existing, baseDoc, editor.parentMap(baseDoc))) return false
   const result = editor.change('置入图片到图层', doc => {
     const n = doc.nodes[nodeId]
-    if (!canFillNodeWithPlacedImage(n)) return
+    if (!canFillNodeWithPlacedImage(n, doc)) return
     if (n.styleRefs?.fills) detachSharedStyleFieldInDraft(n, 'fills', doc)
     // Replacement starts from a clean placement. Carrying the old crop,
     // tile, video or colour adjustments stretched the new image.

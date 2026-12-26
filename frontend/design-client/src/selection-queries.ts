@@ -80,11 +80,18 @@ function normalizeStrokeWeights(n: DesignNode) {
 }
 function normalizeTextStyleForProperties(n: DesignNode) {
   if (!n.textStyle) return undefined
-  if (!n.bindings) return n.textStyle
-  const keys = Object.keys(n.bindings).filter(key => key.startsWith('textStyle.'))
-  if (!keys.length) return n.textStyle
+  const boundKeys = n.bindings ? Object.keys(n.bindings).filter(key => key.startsWith('textStyle.')) : []
+  const autoLineHeight = n.textStyle.lineHeightAuto === true
+  const pixelLineHeight = !autoLineHeight && n.textStyle.lineHeightPixels !== undefined
+  if (!boundKeys.length && !autoLineHeight && !pixelLineHeight) return n.textStyle
   const copy: Record<string, unknown> = { ...n.textStyle }
-  for (const key of keys) {
+  if (autoLineHeight) {
+    copy.lineHeight = undefined
+    copy.lineHeightPixels = undefined
+  } else if (pixelLineHeight) {
+    copy.lineHeight = undefined
+  }
+  for (const key of boundKeys) {
     const field = key.slice('textStyle.'.length)
     copy[field] = undefined
     if (field === 'lineHeight') {
@@ -93,6 +100,13 @@ function normalizeTextStyleForProperties(n: DesignNode) {
     }
   }
   return copy
+}
+function textBindings(bindings: Record<string, string> | undefined): [string, string][] | undefined {
+  if (!bindings) return undefined
+  const entries = Object.entries(bindings)
+    .filter(([key]) => key === 'fontSize' || key.startsWith('textStyle.') || key.startsWith('textRuns.'))
+    .sort(([a], [b]) => a.localeCompare(b))
+  return entries.length ? entries : undefined
 }
 function normalizedFontSet(n: DesignNode): [string, number, boolean][] {
   const baseFont = n.textStyle?.fontId || 'default'
@@ -171,7 +185,13 @@ function signature(n:DesignNode,kind:SelectionQuery,variantSetId?:string|null){
     case 'text':{
       if(n.kind!=='text')return undefined
       const runs=n.textRuns?.map(r=>({...r,start:undefined,end:undefined}))
-      return [n.fontSize,n.textStyle,runs?.length?runs:undefined]
+      return [
+        hasBinding(n.bindings,'fontSize')?undefined:n.fontSize,
+        normalizeTextStyleForProperties(n),
+        runs?.length?runs:undefined,
+        n.styleRefs?.textStyle,
+        textBindings(n.bindings),
+      ]
     }
     case 'instance':return n.instance?.componentId
     case 'variant':return n.instance ? ['instance-variant', n.instance.componentId] : n.component?.variants && Object.keys(n.component.variants).length ? ['component-variant', variantSetId ?? null, n.component.variants] : undefined
@@ -511,9 +531,9 @@ function fastSelectionKey(n:DesignNode,kind:SelectionQuery,variantSetId?:string|
       case 'text':{
         if(n.kind!=='text')return undefined
         out.push('[')
-        if(!writeCanonical(n.fontSize,out))out.push('null')
+        if(!writeCanonical(hasBinding(n.bindings,'fontSize')?undefined:n.fontSize,out))out.push('null')
         out.push(',')
-        if(!writeCanonical(n.textStyle,out))out.push('null')
+        if(!writeCanonical(normalizeTextStyleForProperties(n),out))out.push('null')
         out.push(',')
         if(!n.textRuns)out.push('null')
         else if(!Array.isArray(n.textRuns))throw LEGACY_KEY
@@ -528,6 +548,10 @@ function fastSelectionKey(n:DesignNode,kind:SelectionQuery,variantSetId?:string|
           }
           out.push(']')
         }
+        out.push(',')
+        if(!writeCanonical(n.styleRefs?.textStyle,out))out.push('null')
+        out.push(',')
+        if(!writeCanonical(textBindings(n.bindings),out))out.push('null')
         out.push(']')
         return out.join('')
       }

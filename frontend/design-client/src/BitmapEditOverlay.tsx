@@ -308,13 +308,12 @@ export function BitmapEditOverlay({
   }
 
   const handleDone = () => {
-    if (buffer) {
+    if (buffer && dirty) {
       let finalBuffer: PixelBuffer = buffer
       let cropPayload =
         cropAccum && originalSize
           ? { sourceWidth: originalSize.width, sourceHeight: originalSize.height, rect: cropAccum }
           : undefined
-      let changed = dirty
       const pixels = new Uint8Array(buffer.data.buffer, buffer.data.byteOffset, buffer.data.byteLength)
       const trimmed = trimRgbaTransparency(buffer.width, buffer.height, pixels)
       if (trimmed.status === 'trimmed') {
@@ -331,12 +330,9 @@ export function BitmapEditOverlay({
             height: trimmed.height,
           },
         }
-        changed = true
       }
-      if (changed) {
-        const pngUrl = encodeRgbaToPngDataUrl(finalBuffer.data, finalBuffer.width, finalBuffer.height)
-        commitEditedBitmapToLayer(editor, { nodeId: node.id, paintId }, pngUrl, cropPayload)
-      }
+      const pngUrl = encodeRgbaToPngDataUrl(finalBuffer.data, finalBuffer.width, finalBuffer.height)
+      commitEditedBitmapToLayer(editor, { nodeId: node.id, paintId }, pngUrl, cropPayload)
     }
     dismiss()
   }

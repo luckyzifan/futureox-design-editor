@@ -1,13 +1,16 @@
 import { containerContentBounds, SelectionCommandError } from './commands/selection-command'
 import { applyLayoutRemove, prepareLayoutRemove } from './commands/layout-command'
 import { rebaseNodeAnimations } from './animation-rebase'
+import { findDeclaredSlot } from './component-slot-commands'
 import { migrateContainerAnimationTrack, type ContainerAnimationMigration } from './container-animation-migrate'
 import type { Editor } from './engine'
 import { multiply, translate } from './geometry'
 import { interfacePreference } from './interface-preference'
 import { pageMoveRoots } from './layer-drop'
+import { isEffectivelyLocked } from './layer-lock'
 import { unbindNodeBindings } from './node-binding-unbind'
 import { hasSketchSmartLayout } from './page-edit-scope'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 import { frameCropPatches } from './selection-properties'
 import { readSketchSmartLayoutDirection, rebaseSketchSmartLayout } from './SketchSmartLayoutEditor'
 import { deleteSketchNodeBinding, readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
@@ -17,6 +20,13 @@ import { canChangeSketchContainer } from './sketch-sections'
 import type { DesignDocument, DesignNode } from './model'
 
 type ContainerType = 'frame' | 'graphic' | 'group' | 'section'
+const FRAME_OVERLAY_BINDING_KEYS = [
+  'sketchOverlay',
+  'sketchPrototypeViewport',
+  'figOverlayFrameSettings',
+  'prototypeDevicePreset',
+  'prototypeOverlayBackdrop',
+] as const
 const names = { section: ['分区', 'Section'], frame: ['画框', 'Frame'], graphic: ['图形', 'Graphic'], group: ['编组', 'Group'] } as const
 const typeOf = (n: DesignNode): ContainerType => n.kind === 'section' ? 'section' : n.graphic ? 'graphic' : n.kind === 'group' ? 'group' : 'frame'
 
@@ -70,11 +80,15 @@ function captureStackPadding(source: DesignNode, flags: Record<string, unknown>)
 export function changeSketchContainerType(editor: Editor, target: ContainerType) {
   const { doc, page, selection } = editor.state, parents = editor.parentMap()
   const { uiMode, locale } = interfacePreference.getSnapshot()
-  if (uiMode !== 'sketch') return
+  if (editor.readOnly || uiMode !== 'sketch' || isProtectedPage(doc, page)) return
   const roots = pageMoveRoots(doc, page, selection, parents, true)
-  if (!roots?.length || roots.some(id => !canChangeSketchContainer(doc, doc.nodes[id], doc.nodes[parents.get(id)!], target))) return
+  if (!roots?.length) return
+  const protectedScope = createProtectedNodeScope(doc, parents)
+  if (roots.some(id => protectedNodeReason(doc, id, protectedScope) !== null)) return
+  if (roots.some(id => !canChangeSketchContainer(doc, doc.nodes[id], doc.nodes[parents.get(id) ?? ''], target))) return
   const ids = roots.filter(id => typeOf(doc.nodes[id]) !== target)
   if (!ids.length) return
+  if (ids.some(id => !!findDeclaredSlot(doc, id, parents))) return
   const en = locale === 'en'
   // A plain group's fill stack is its tint stack. A frame would silently treat
   // those paints as its own background, changing the composited result and
@@ -203,7 +217,7 @@ export function changeSketchContainerType(editor: Editor, target: ContainerType)
         delete n.layoutGrids
         delete n.prototypeOverflow
         delete n.spatial
-        for (const key of ['sketchOverlay', 'sketchPrototypeViewport', 'figOverlayFrameSettings', 'prototypeDevicePreset', 'prototypeOverlayBackdrop'])
+        for (const key of FRAME_OVERLAY_BINDING_KEYS)
           deleteSketchNodeBinding(draft, n, key)
         // Fills on a Sketch Group act as a Group Tint over all descendants;
         // clear an artboard/frame's background fill when demoting to a Group (#4569).
@@ -248,6 +262,8 @@ export function changeSketchContainerType(editor: Editor, target: ContainerType)
         delete n.layoutGrid
         delete n.layoutGrids
         delete n.spatial
+        for (const key of FRAME_OVERLAY_BINDING_KEYS)
+          deleteSketchNodeBinding(draft, n, key)
         if (n.bindings) {
           for (const key of Object.keys(n.bindings)) {
             if (
@@ -306,18 +322,36 @@ export function changeSketchContainerType(editor: Editor, target: ContainerType)
 export function convertPageGroupsToFrames(editor: Editor): boolean {
   const { doc, page } = editor.state
   const { uiMode, locale } = interfacePreference.getSnapshot()
-  if (uiMode !== 'sketch') return false
+  if (editor.readOnly || uiMode !== 'sketch' || isProtectedPage(doc, page)) return false
   const en = locale === 'en'
   const parents = editor.parentMap(doc)
+  const protectedScope = createProtectedNodeScope(doc, parents)
   const pageRoots = doc.pages.find(entry => entry.id === page)?.children ?? []
   const convertible: string[] = []
   const flagsById = new Map<string, Record<string, unknown>>()
+  const visited = new Set<string>()
   const visit = (id: string) => {
+    if (visited.has(id)) return
+    visited.add(id)
     const n = doc.nodes[id]
-    if (!n || n.locked || n.component || n.componentSet || n.instance || n.instanceOrigin || n.booleanOperation) return
+    if (!n || n.locked || protectedNodeReason(doc, id, protectedScope) !== null) return
+    if (n.instance) {
+      const slotContents = n.instance.slotContents
+      if (slotContents) {
+        for (const roots of Object.values(slotContents)) {
+          for (const rootId of roots) {
+            if (!isEffectivelyLocked(doc, rootId, parents)) visit(rootId)
+          }
+        }
+      }
+      return
+    }
+    if (n.component || n.componentSet || n.instanceOrigin || n.booleanOperation) return
     for (const childId of n.children) visit(childId)
     if (n.kind !== 'group') return
+    if (findDeclaredSlot(doc, id, parents)) return
     const parentNode = doc.nodes[parents.get(id) ?? '']
+    if (n.layout && n.layout.mode !== 'none' && parentNode?.instanceOrigin) return
     if (!canChangeSketchContainer(doc, n, parentNode, 'frame')) return
     const flags = readLayerFlags(doc, n)
     if (!flags || n.layout?.mode === 'grid' ||
