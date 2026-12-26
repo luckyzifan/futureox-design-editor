@@ -354,7 +354,9 @@ pub(super) fn finalize_layer_tail(
         let mut user_info = Map::new();
         export_sketch_node_userinfo_fields(n, &mut user_info, &mut lossy);
         user_info.insert("originalId".into(), json!(id));
-        save_appearance_receipts(n, &layer, &mut user_info);
+        if let Some(style) = layer.get("style") {
+            save_appearance_receipts(n, style, &mut user_info);
+        }
         if let Some(saved) = outline_mask_info {
             user_info.insert("outlineMask".into(), saved);
         }

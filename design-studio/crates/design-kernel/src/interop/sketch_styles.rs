@@ -1850,8 +1850,8 @@ pub(super) fn export_sketch_node_userinfo_fields(
 // Sketch's native angular gradient stores two points, not a full UV basis.
 // A proof is restricted to the exact slot, frame size and gradient exported.
 // Preserve external edits by ignoring stale (or malformed) receipts.
-fn native_angular(layer: &Value, index: usize) -> Option<Value> {
-    let border = layer.get("style")?.get("borders")?.get(index)?;
+fn native_angular(style: &Value, index: usize) -> Option<Value> {
+    let border = style.get("borders")?.get(index)?;
     let gradient = border.get("gradient")?;
     if gradient.get("gradientType")?.as_u64()? != 2 {
         return None;
@@ -1862,23 +1862,23 @@ fn native_angular(layer: &Value, index: usize) -> Option<Value> {
     (from.len() <= 160 && to.len() <= 160).then(|| json!([from, to, gradient.get("elipseLength")]))
 }
 
-fn normal_carrier(layer: &Value, node: &Node) -> bool {
+fn normal_carrier(style: &Value, node: &Node) -> bool {
     matches!(node.kind.as_str(), "frame" | "group" | "section")
-        && layer
-            .pointer("/style/contextSettings/blendMode")
+        && style
+            .pointer("/contextSettings/blendMode")
             .and_then(Value::as_u64)
             == Some(0)
 }
 
-pub(super) fn save_appearance_receipts(node: &Node, layer: &Value, info: &mut Map<String, Value>) {
-    if node.blend == "pass-through" && normal_carrier(layer, node) {
+pub(super) fn save_appearance_receipts(node: &Node, style: &Value, info: &mut Map<String, Value>) {
+    if node.blend == "pass-through" && normal_carrier(style, node) {
         info.insert("passThrough".into(), Value::Bool(true));
     }
     let mut angular = Map::new();
     for (i, stroke) in node.strokes.iter().enumerate() {
         if stroke.paint.kind == "angular"
             && let Some(matrix) = stroke.paint.transform
-            && let Some(native) = native_angular(layer, i)
+            && let Some(native) = native_angular(style, i)
         {
             angular.insert(
                 i.to_string(),
@@ -1894,9 +1894,9 @@ pub(super) fn save_appearance_receipts(node: &Node, layer: &Value, info: &mut Ma
     }
 }
 
-fn restore_appearance_receipts(node: &mut Node, layer: &Value, info: &Value) {
+fn restore_appearance_receipts(node: &mut Node, style: &Value, info: &Value) {
     if node.blend == "normal"
-        && normal_carrier(layer, node)
+        && normal_carrier(style, node)
         && sketch_bool(info.get("passThrough")) == Some(true)
     {
         node.blend = "pass-through".into();
@@ -1911,7 +1911,7 @@ fn restore_appearance_receipts(node: &mut Node, layer: &Value, info: &Value) {
         let Some(entry) = saved.get(&i.to_string()) else {
             continue;
         };
-        if let Some(native) = native_angular(layer, i)
+        if let Some(native) = native_angular(style, i)
             && entry.get("native") == Some(&native)
             && entry.pointer("/size/0").and_then(Value::as_f64) == Some(node.width)
             && entry.pointer("/size/1").and_then(Value::as_f64) == Some(node.height)
@@ -1932,7 +1932,9 @@ fn restore_appearance_receipts(node: &mut Node, layer: &Value, info: &Value) {
 }
 
 pub(super) fn restore_sketch_node_userinfo_fields(node: &mut Node, user_ns: &Value, layer: &Value) {
-    restore_appearance_receipts(node, layer, user_ns);
+    if let Some(style) = layer.get("style") {
+        restore_appearance_receipts(node, style, user_ns);
+    }
     if let Some(offset) = user_ns
         .get("pathOffset")
         .and_then(Value::as_f64)
