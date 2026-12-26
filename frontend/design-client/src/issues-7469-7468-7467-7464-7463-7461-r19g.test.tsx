@@ -815,7 +815,7 @@ describe('#7464 Image Fill Modes, BitmapEditOverlay Zero-Edit & Ancestor Lock Gu
       <BitmapEditOverlay editor={editor} node={editor.state.doc.nodes[icon.id]} paintId={fill.id} imageUri={uri} initialBuffer={buffer} />,
     )
     await mountedDone.render()
-    const doneBtn = [...mountedDone.host.querySelectorAll('button')].find(btn => btn.textContent?.trim() === '完成')
+    const doneBtn = [...document.body.querySelectorAll('.bitmap-edit-overlay:not([inert]) button')].find(btn => btn.textContent?.trim() === '完成')
     expect(doneBtn).toBeTruthy()
     await act(async () => { doneBtn!.click() })
     expect(bitmapEditSnapshot()).toBeNull()

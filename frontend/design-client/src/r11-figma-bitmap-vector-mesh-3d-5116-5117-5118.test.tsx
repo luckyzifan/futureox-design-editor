@@ -292,7 +292,7 @@ describe('#5116 Bitmap Edit Overlay & Text on Path', () => {
       )
     })
 
-    const nestedTrigger = host.querySelector<HTMLButtonElement>('button[aria-label="填充选区颜色"]')!
+    const nestedTrigger = document.body.querySelector<HTMLButtonElement>('button[aria-label="填充选区颜色"]')!
     expect(nestedTrigger).not.toBeNull()
 
     // Open nested color picker, then press Escape on a non-input element inside the nested picker.

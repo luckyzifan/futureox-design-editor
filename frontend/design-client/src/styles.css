@@ -122,7 +122,7 @@
   gap: 8px;
 }
 .figma-vector-operation-fields [role="spinbutton"] { width: 72px; }
-.figma-vector-operation-fields [role="slider"] {
+:is(.figma-vector-operation-fields,.bitmap-edit-tolerance) [role="slider"] {
   width: min(118px, 30vw);
   height: 22px;
   position: relative;
@@ -130,7 +130,7 @@
   touch-action: none;
   background: linear-gradient(var(--workspace-border) 0 0) center / 100% 3px no-repeat;
 }
-.figma-vector-operation-fields [role="slider"] span {
+:is(.figma-vector-operation-fields,.bitmap-edit-tolerance) [role="slider"] span {
   position: absolute;
   top: 50%;
   transform: translate(-50%,-50%);
@@ -3291,9 +3291,13 @@ footer button {
 .ruler-origin::before{left:5px;right:5px;top:9px;height:1px}
 .ruler-origin::after{top:5px;bottom:5px;left:9px;width:1px}
 .ruler-origin[data-origin-custom="true"]::before,.ruler-origin[data-origin-custom="true"]::after{background:#0d99ff}
-.bitmap-edit-overlay{position:absolute;inset:0;z-index:1700;display:flex;flex-direction:column;background:rgba(16,18,24,0.82);backdrop-filter:blur(4px);color:#f3f4f6}
+.bitmap-edit-overlay{position:fixed;inset:0;z-index:1700;display:flex;flex-direction:column;background:rgba(16,18,24,0.82);backdrop-filter:blur(4px);color:#f3f4f6}
 .bitmap-edit-toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:10px 14px;background:var(--workspace-panel,#1f232c);color:var(--workspace-text,#1f2329);border-bottom:1px solid var(--workspace-border,#e2e4ea);font-size:12px}
-.bitmap-edit-title{font-size:12px;margin-right:4px}
+.bitmap-edit-title{font-size:12px;margin-right:4px;max-width:min(22vw,200px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bitmap-confirm-backdrop{position:absolute;inset:0;display:grid;place-items:center;background:#101218a8;z-index:1}
+.bitmap-confirm-backdrop .bitmap-edit-toolbar{padding:20px;border-radius:10px;box-shadow:0 8px 32px #0004}
+.bitmap-edit-toolbar button{white-space:nowrap;flex-shrink:0}
+.bitmap-edit-group{max-width:100%;flex-wrap:wrap}
 .bitmap-edit-group{display:inline-flex;align-items:center;gap:6px}
 .bitmap-edit-actions{margin-left:auto}
 .bitmap-edit-toolbar button{padding:4px 10px;border-radius:6px;border:1px solid var(--workspace-border,#d5d8df);background:var(--workspace-field,#f6f7f9);color:inherit;font-size:12px;cursor:pointer}
