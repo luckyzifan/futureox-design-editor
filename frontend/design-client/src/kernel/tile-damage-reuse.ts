@@ -255,6 +255,7 @@ function memoForegroundEffectBases(memo: NodeDamageMemo, node: DesignNode): read
 type PageGraphTopology = {
   parentById: Map<string, string>
   backdropReaderIds: Set<string>
+  nonlocalInputs: ReadonlySet<string>
   connectorTargets: ReadonlySet<string>
   /** Position of each page root in `page.children`, for ordered traversal roots. */
   rootOrder: ReadonlyMap<string, number>
@@ -298,6 +299,31 @@ function pagesStructurallyMatch(doc: DesignDocument, entry: PageTopologyEntry): 
   return true
 }
 
+// A shared paint can carry Sketch strokes and effects. Keep unrelated
+// edits local, but never apply the bare node's 16px halo to a styled edit.
+// A shared backdrop may sample a sibling anywhere in the affected stack.
+function indexPaintDependencies(doc: DesignDocument, n: DesignNode, inputs: Set<string>) {
+  for (const fill of n.fills) if (fill.sourceNodeId) inputs.add(fill.sourceNodeId)
+  for (const stroke of n.strokes) if (stroke.paint?.sourceNodeId) inputs.add(stroke.paint.sourceNodeId)
+  const refs = n.styleRefs
+  if (!refs) return true
+  for (const key of ['fills','strokes','effects'] as const) {
+    const id = refs[key]
+    if (!id) continue
+    const style = doc.designSystem?.styles[id]
+    if (!style || !Array.isArray(style.value)) return false
+    const effects = style.kind === 'effect' ? style.value : style.effects
+    if (effects?.some(e => e?.visible !== false && (e?.kind === 'glass' || e?.kind === 'background-blur'))) return false
+    if (key !== 'fills' || effects?.length || style.strokes?.length) inputs.add(n.id)
+    for (const item of style.value) {
+      const source = item?.sourceNodeId ?? item?.paint?.sourceNodeId
+      if (source) inputs.add(source)
+    }
+    for (const stroke of style.strokes ?? []) if (stroke.paint?.sourceNodeId) inputs.add(stroke.paint.sourceNodeId)
+  }
+  return true
+}
+
 function scanPageStructure(
   doc: DesignDocument,
   pageId: string,
@@ -312,6 +338,7 @@ function scanPageStructure(
 
   const parentById = new Map<string, string>()
   const backdropReaderIds = new Set<string>()
+  const nonlocalInputs = new Set<string>()
   const connectorNodeIds = new Set<string>()
   const rootOrder = new Map<string, number>()
   for (let i = 0; i < page.children.length; i++) {
@@ -360,7 +387,7 @@ function scanPageStructure(
     if (!node) return null
     parentById.set(id, parent)
 
-    if (node.repeat || node.spatial) return null
+    if (node.repeat || node.spatial || !indexPaintDependencies(doc,node,nonlocalInputs)) return null
     if (node.instance && componentHasBackdropOrSpecial(node.instance.componentId)) return null
     if (node.connector) {
       connectorNodeIds.add(id)
@@ -377,7 +404,7 @@ function scanPageStructure(
     }
   }
 
-  return { topology: { parentById, backdropReaderIds, connectorTargets, rootOrder }, connectorNodeIds }
+  return { topology: { parentById, backdropReaderIds, nonlocalInputs, connectorTargets, rootOrder }, connectorNodeIds }
 }
 
 function freshPageEntry(
@@ -479,7 +506,7 @@ function validatePageGraph(
     while (cursor && cursor !== pageId) {
       if (++guard > 128) return null
       const anc = doc.nodes[cursor]
-      if (!anc) return null
+      if (!anc || topology.nonlocalInputs.has(anc.id)) return null
       if (
         hasMaskSemantic(anc) ||
         anc.booleanOperation != null ||
@@ -550,7 +577,7 @@ function validatePageGraph(
       if (id !== rootId && (n.effects.length > 0 && hasVisibleBackdropKind(n, 'background-blur')) && !isolatedAncestor) {
         return null
       }
-      if (connectorTargets.size > 0 && connectorTargets.has(id)) return null
+      if (connectorTargets.has(id) || topology.nonlocalInputs.has(id)) return null
       const childIsolated = isolatedAncestor || isIsolatedNode(n)
       for (const childId of n.children) {
         subIds.push(childId)
@@ -869,7 +896,7 @@ export function computeLocalizedDocumentDamage(
   const prevPage = prevDoc.pages.find(page => page.id === pageId)
   const nextPage = nextDoc.pages.find(page => page.id === pageId)
   if (!prevPage || !nextPage) return null
-  if (prevPage.background !== nextPage.background) return null
+  if (prevPage.background !== nextPage.background || !equalValue(prevPage.variableModes, nextPage.variableModes)) return null
   const changedIds: string[] = []
   const layoutChangedIds = new Set<string>()
   if (!sameChildList(prevPage.children, nextPage.children)) {
@@ -935,7 +962,7 @@ export function computeLocalizedDocumentDamage(
   if (!prevTopology) return null
   // Node identity and child order are unchanged across this transition, so the
   // second revision reuses the first revision's parent links and page scan.
-  const nextTopology = sameTopologyTransition(prevDoc, nextDoc)
+  const nextTopology = sameTopologyTransition(prevDoc, nextDoc) && visualTopologyMatches(prevDoc,nextDoc,changedSet)
     ? prevTopology
     : localizedPageTopology(nextDoc, pageId, nextPage, changedSet)
   if (!nextTopology) return null

@@ -260,7 +260,7 @@ export class LargeDocumentHost {
       if (!image||!integer(image.index)||image.index>=result.total||typeof image.png!=='string'||image.png.length>limit) throw Error('Invalid material thumbnail')
       const b=Buffer.from(image.png,'base64')
       if (b.length<24||!isCanonicalBase64(image.png,b.length)||b.readUInt32BE(0)!==0x89504e47||b.readUInt32BE(4)!==0x0d0a1a0a||
-          b.toString('ascii',12,16)!=='IHDR'||![b.readUInt32BE(16),b.readUInt32BE(20)].every(n=>n>=1&&n<=side)||b.readUInt32BE(16)*b.readUInt32BE(20)>384*384) throw Error('Invalid material PNG')
+          b.toString('ascii',12,16)!=='IHDR'||![b.readUInt32BE(16),b.readUInt32BE(20)].every(n=>n>=1&&n<=side)) throw Error('Invalid material PNG')
     }
     for (const image of result.images)checkImage(image,384,192*1024)
     if(result.nextDetailCursor!==undefined){
@@ -458,14 +458,14 @@ export class LargeDocumentHost {
     if(value.limit!==undefined&&(!integer(value.limit)||value.limit<1))throw Error('Invalid page working-set limit')
     if(active.status.format==='json') {
       if(value.offset||value.limit!==undefined)throw Error('JSON objects do not have page working sets')
-      const {offset,...projectRequest}=value
+      const {offset,limit,...projectRequest}=value
       // Rust already counted the admitted nodes when it built this projection.
       // Keep the JSON opaque here. The editor performs its own admission.
       return this.project(projectRequest)
     }
     const result=await this.request('large.scene',value)
     this.#check(value,['owner','expectedRevision','key','offset','limit'])
-    if(!object(result)||!integer(result.bytes)||result.bytes>DOCUMENT_BYTE_LIMIT||!/^[0-9a-f]{64}$/.test(result.hash)||!Array.isArray(result.warnings)||result.warnings.some(v=>typeof v!=='string'))throw Error('Invalid source scene response')
+    if(!object(result)||!integer(result.bytes)||!result.bytes||result.bytes>DOCUMENT_BYTE_LIMIT||!/^[0-9a-f]{64}$/.test(result.hash)||!Array.isArray(result.warnings)||result.warnings.some(v=>typeof v!=='string'))throw Error('Invalid source scene response')
     const range=result.pageRange
     if((value.offset||value.limit!==undefined)&&range==null)throw Error('Missing source page range')
     if(range!=null&&(!object(range)||!integer(range.offset)||!integer(range.end)||!integer(range.totalRoots)||range.offset!==(value.offset??0)||range.end<range.offset||range.end===range.offset&&range.totalRoots!==0||range.end>range.totalRoots||value.limit!==undefined&&range.end-range.offset>value.limit||range.nextOffset!==(range.end<range.totalRoots?range.end:null)))throw Error('Invalid source page range')
@@ -540,7 +540,7 @@ export class LargeDocumentHost {
     this.#check(value,fieldsAllowed)
     await assertIndependentExport(destination,active.sourcePath)
     const result=await this.request('large.export',{owner:value.owner,expectedRevision:value.expectedRevision,...(target?{selection:target}:{}),path:destination,requestId:randomUUID()})
-    if(result.exported!==true)throw Error('Large document export was not confirmed')
+    if(!object(result)||result.exported!==true)throw Error('Large document export was not confirmed')
     active.status=admitLargeStatus(result.document,active.status.owner)
     return {status:'ok',...active.status,exported:true,displayName:path.basename(destination),...(result.warning?{saveWarning:result.warning}:{})}
   }) }

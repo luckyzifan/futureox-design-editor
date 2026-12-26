@@ -180,9 +180,13 @@ function hydrateOverrideFields(fields: unknown): unknown {
   const source = fields as RecordValue
   let record: RecordValue | undefined
   const writable = () => (record ??= { ...source })
-  if ('layout' in source && isRecord(source.layout)) writable().layout = hydrateLayout(source.layout)
-  if ('constraints' in source && isRecord(source.constraints)) writable().constraints = hydrateConstraints(source.constraints)
-  if ('textStyle' in source && isRecord(source.textStyle)) writable().textStyle = hydrateTextStyle(source.textStyle)
+  // Keep explicit reset fields in authored order. Older compact documents
+  // can still append defaults that were absent on the wire.
+  const restore = (raw: unknown, hydrate: (value: unknown) => unknown) =>
+    ({ ...raw as RecordValue, ...hydrate(raw) as RecordValue })
+  if ('layout' in source && isRecord(source.layout)) writable().layout = restore(source.layout, hydrateLayout)
+  if ('constraints' in source && isRecord(source.constraints)) writable().constraints = restore(source.constraints, hydrateConstraints)
+  if ('textStyle' in source && isRecord(source.textStyle)) writable().textStyle = restore(source.textStyle, hydrateTextStyle)
   if (Array.isArray(source.fills)) writable().fills = source.fills.map(hydratePaint)
   if (Array.isArray(source.strokes)) writable().strokes = source.strokes.map(hydrateStroke)
   return record ?? source

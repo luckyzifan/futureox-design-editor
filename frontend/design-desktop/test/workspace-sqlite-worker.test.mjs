@@ -340,3 +340,16 @@ test('SWAR streaming validator handles UTF-8, escapes, and rejects control/bad-e
     await codec.close()
   }
 })
+
+test('#7662 reject invalid envelope keys and malformed short UTF-8 without poisoning subsequent requests', async () => {
+  const codec = createWorkspaceSqliteCodec()
+  try {
+    for (const params of [[], JSON.parse('{"__proto__":1}')]) {
+      await assert.rejects(codec.encodeRequest('invalid','workspace.open',params), /Invalid request parameters/)
+    }
+    await assert.rejects(codec.decodeResponse([Buffer.from('{"result":"'), Buffer.from([0xff]), Buffer.from('"}')]), /encoded data|UTF-8|utf-8/)
+    const encoded = Buffer.from('{"result":"层"}')
+    const {response} = await codec.decodeResponse([encoded.subarray(0,12),encoded.subarray(12)])
+    assert.deepEqual(response,{result:'层'})
+  } finally { await codec.close() }
+})

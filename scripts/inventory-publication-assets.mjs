@@ -566,7 +566,7 @@ export async function inventoryPublicationAssets(root = repo) {
         while (directory === limit || directory.startsWith(limit + path.sep)) {
           for (const name of names) {
             const candidate = path.join(directory, name)
-            if (await cachedExists(candidate)) return path.relative(root, candidate)
+            if (await cachedExists(candidate)) return path.relative(root, candidate).split(path.sep).join('/')
           }
           if (directory === limit) break
           directory = path.dirname(directory)

@@ -231,7 +231,7 @@ test('local comments read, reply, create, edit and delete only through present r
       assert.equal((await facade.callTool('edit_comment', { ...fence, text: 'Edited', annotationID: 'thread-1', messageID: 'm2' })).result.message.text, 'Edited')
       assert.equal((await facade.callTool('delete_comment', { ...fence, annotationID: 'thread-1', messageID: 'm2' })).result.messageId, 'm2')
       assert.equal((await facade.callTool('delete_comment', { ...fence, annotationID: 'thread-1' })).result.id, 'thread-1')
-      assert.deepEqual(requests.slice(-5).map(request => request.method), ['review.reply', 'review.create', 'review.edit', 'review.deleteMessage', 'review.delete'])
+      assert.deepEqual(requests.slice(-6).map(request => request.method), ['review.reply', 'document.get', 'review.create', 'review.edit', 'review.deleteMessage', 'review.delete'])
       assert.equal((await facade.callTool('save_comment', { ...fence, expectedRevision: 8, text: 'Stale', annotationID: 'thread-1' })).error.code, 'revision_mismatch')
       assert.equal((await facade.callTool('save_comment', { text: 'Missing guard', annotationID: 'thread-1' })).error.code, 'invalid_params')
       assert.equal((await facade.callTool('save_comment', { ...fence, targetDocumentID: 'other', text: 'Wrong doc', annotationID: 'thread-1' })).error.code, 'document_mismatch')
@@ -668,7 +668,9 @@ test('get_symbol_overrides reads more than 12 text children plus image, style, v
     instance: { componentId: 'inner-component', overrides: {}, propertyValues: {} } })
   nodes.set('inner-text', { id: 'inner-text', kind: 'text', name: 'Inner', text: 'Inner source', componentKey: 'inner', parentId: 'inner-component', children: [] })
   nodes.set('swapped-text', { id: 'swapped-text', kind: 'text', name: 'Swapped Inner', text: 'Swapped source', componentKey: 'inner', parentId: 'swapped-component', children: [] })
-  const sourceChildren = [...children, 'image', 'styled', 'nested']
+  nodes.set('twin', { ...nodes.get('nested'), id:'twin', componentKey:'twin',
+    instance:{componentId:'swapped-component',overrides:{},propertyValues:{}} })
+  const sourceChildren = [...children, 'image', 'styled', 'nested', 'twin']
   const template = Object.fromEntries(sourceChildren.flatMap(id => { const key = nodes.get(id).componentKey; return key && key !== id ? [[id, id], [key, id]] : [[id, id]] }))
   const componentTemplate = { 'inner': 'inner-text' }
   const swappedTemplate = { 'inner': 'swapped-text' }
@@ -707,7 +709,10 @@ test('get_symbol_overrides reads more than 12 text children plus image, style, v
   const result = await facade.callTool('get_symbol_overrides', { targetDocumentID: doc.id, instanceID: 'instance', expectedSession: 5, expectedRevision: 9 })
   assert.equal(result.ok, true)
   assert.match(result.result.scope, /overrides/)
-  assert.equal(result.result.rows.filter(row => row.property === 'stringValue').length, 15)
+  assert.equal(result.result.rows.filter(row => row.property === 'stringValue').length, 16)
+  assert.equal(result.result.rows.find(row => row.templateKey === 'twin/inner').sourceLayerID, 'swapped-text')
+  assert.equal(result.result.rows.some(row => row.templateKey === 'text-12' && row.property === 'textStyle'), false)
+  assert.equal(calls.filter(c => c.name === 'design_component_get' && c.args.params.componentId === 'swapped-component').length, 1)
   assert.equal(result.result.rows.find(row => row.templateKey === 'text-13').storedText, null)
   assert.equal(result.result.rows.find(row => row.templateKey === 'text-12').storedText, 'Changed 12')
   assert.equal(result.result.rows.find(row => row.templateKey === 'photo').property, 'image')
@@ -1226,6 +1231,15 @@ test('#7371 get_symbol_overrides honors propertyValues, instance-only styleRefs/
   // Root master allowsOverrides:false disables every row including nested swapped children
   assert.ok(rows.every(r => r.editableInSource === false))
 
+  for (const sketchLayerFlags of ['malformed','null','{"allowsOverrides":"yes"}',false]) {
+    const corrupted = buildFacade({ nodeMetadata: { comp_btn:{ bindings:{ sketchLayerFlags } } } })
+    const check = await corrupted.facade.callTool('get_symbol_overrides', {
+      targetDocumentID: doc.id, instanceID:'inst_btn', expectedSession:8, expectedRevision:12,
+    })
+    assert.equal(check.ok,true)
+    assert.ok(check.result.rows.length && check.result.rows.every(row => !row.editableInSource))
+  }
+
   // 2. Nested-only allowsOverrides:false only disables nested component rows while keeping outer rows editable
   const nestedLocked = buildFacade({
     propertyValues: { prop_icon: 'comp_icon_b' },
@@ -1562,5 +1576,24 @@ test('#7474 get_symbol_overrides blocks protected pages, honors nested group & c
     })
     assert.equal(badRes.ok, true)
     assert.equal(badRes.result.rows[0].editableInSource, false)
+  }
+})
+
+test('#7645 internal pages, bounded string versions and grid maximums',async()=>{
+  const fixture=structuredClone(doc)
+  const load=()=>new SketchCompatibilityBackend({connect:async()=>native({...success,result:fixture}).backend})
+  fixture.designSystem={libraries:{kit:{version:'2.3.1',name:'Kit'}}}
+  fixture.pages.push({id:'internal',name:'Internal',internalOnly:true,children:['private']})
+  fixture.nodes.private={id:'private',name:'Hidden',kind:'rectangle',children:[]}
+  fixture.nodeCount++
+  fixture.nodes.frame.layout={mode:'grid',columns:1,gap:0,padding:[0,0,0,0],gridColumns:[{mode:'flex',min:5,max:64,value:2}]}
+  const result=await load().callTool('get_layer_tree_summary',{})
+  assert.equal(result.ok,true)
+  assert.doesNotMatch(result.result.text,/Hidden|Internal/)
+  assert.match(result.result.text,/2fr.*64px/)
+  assert.equal((await load().callTool('get_libraries',{})).result.libraries[0].version,'2.3.1')
+  for (const kind of [undefined,'frame\nInjected']) {
+    fixture.nodes.frame.kind=kind
+    assert.equal((await load().callTool('get_layer_tree_summary',{})).ok,false)
   }
 })

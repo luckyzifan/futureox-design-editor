@@ -279,3 +279,32 @@ test('prototype player uses single-trigger backdrop and interaction overrides', 
   await act(async () => backdrop.click())
   expect(mount.querySelector(`[data-prototype-overlay="${overlay.id}"]`)).toBeNull()
 })
+
+test('#7654 an editable source cannot edit a locked overlay',async()=>{
+  const {doc,trigger,overlay}=overlayFixture()
+  overlay.locked=true
+  const editor=editorFor(doc)
+  editor.select([trigger.id])
+  const before=editor.authoredDocument
+  await render(<PendingEditContext.Provider value={editor}>
+    <SketchOverlayOptions editor={editor} frame={editor.state.doc.nodes[overlay.id]} source={editor.state.doc.nodes[trigger.id]} english />
+  </PendingEditContext.Provider>)
+  const toggle=mount.querySelector<HTMLInputElement>('input[aria-label="Backdrop color"]')
+  expect(toggle?.disabled).toBe(true)
+  await act(async()=>toggle?.click())
+  expect(editor.authoredDocument).toBe(before)
+})
+
+test('#7654 hidden and orphaned variables do not leak into color choices',async()=>{
+  const {emptySystem}=await import('./design-system')
+  const {documentColorChoices}=await import('./sketch-find-color')
+  const {doc}=overlayFixture()
+  const system=emptySystem()
+  doc.designSystem=system
+  system.collections.local={name:'Local',defaultMode:'Default',modes:['Default']}
+  const variable={kind:'color' as const,collection:'local',name:'Shown',values:{Default:'#aabbcc'}}
+  system.variables.visible=variable
+  system.variables.hidden={...variable,scopes:[]}
+  system.variables.orphan={...variable,collection:'missing'}
+  expect(documentColorChoices(doc).filter(choice=>choice.variable).map(choice=>choice.variable)).toEqual(['visible'])
+})

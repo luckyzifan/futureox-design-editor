@@ -114,7 +114,7 @@ test('persistent host store validates, saves atomically with 0600, reloads after
   const originalKey = 'comp-1\u0000React'
   const moved = await reloaded.save('doc-1', draft({ label: 'Vue', source: 'src/Other.tsx', documentRevision: 5, originalKey }))
   assert.equal(moved.ok, true)
-  assert.equal(moved.created, true)
+  assert.equal(moved.created, false)
   const afterMove = await reloaded.list('doc-1')
   assert.deepEqual(afterMove.mappings.map(mapping => mapping.label), ['Vue'])
   assert.equal(afterMove.mappings[0].source, 'src/Other.tsx')
@@ -277,4 +277,46 @@ test('renderer Code Connect IPC shares the host store, validates sender/params, 
   assert.equal(corrupt.status, 'error')
   assert.equal(corrupt.code, 'CODE_CONNECT_STORE_CORRUPT')
   assert.equal(JSON.stringify(corrupt).includes(file), false)
+})
+
+test('#7601 reserved document identifiers stay separate across restarts and obey limits', async t => {
+  const {file,host}=await temporaryStore(t,{limits:{maxDocuments:3}})
+  for (const id of ['__proto__','constructor','toString']) {
+    assert.deepEqual((await host.list(id)).mappings,[])
+    assert.equal((await host.save(id,draft())).created,true)
+  }
+  assert.equal((await host.save('other',draft())).code,'limit_reached')
+  const second=createCodeConnectHost({storePath:file})
+  for (const id of ['__proto__','constructor','toString'])
+    assert.equal((await second.list(id)).mappings[0].documentId,id)
+  assert.deepEqual((await second.list('mappings')).mappings,[])
+})
+
+test('#7601 distinct hosts see replacements and serialize updates without losing an earlier mapping', async t => {
+  const {file,host}=await temporaryStore(t)
+  const peer=createCodeConnectHost({storePath:file})
+  const add=(h,label)=>h.save('a',draft({label}))
+  await add(host,'One')
+  await host.list('a')
+  await add(peer,'Two')
+  assert.equal((await host.list('a')).mappings.length,2)
+  const list=await Promise.all([add(host,'Three'),add(peer,'Four'),host.list('a')])
+  assert.equal(list[2].mappings.length,4)
+  assert.equal((await createCodeConnectHost({storePath:file}).list('a')).mappings.length,4)
+})
+
+test('#7601 refresh confirmation is revision bound and execute propagates mapping conflicts', async t => {
+  const {host}=await temporaryStore(t)
+  await host.save('a',draft())
+  const confirmed=await host.save('a',draft({documentRevision:5,confirmed:true,confirmedRevision:5}))
+  assert.equal(confirmed.mapping.confirmed,true)
+  assert.equal(confirmed.mapping.confirmedRevision,5)
+  const stale=await host.save('a',draft({documentRevision:6,confirmed:true,confirmedRevision:5}))
+  assert.equal(stale.mapping.confirmed,false)
+  assert.equal(stale.mapping.confirmedRevision,null)
+  const bad=await host.execute({scope:'write',documentId:'a',session:7,deadline:Date.now()+5000,request:{
+    method:'codeConnect.save',documentId:'a',session:7,expectedRevision:6,params:draft({source:'different.tsx'}),
+  }})
+  assert.equal(bad.ok,false)
+  assert.equal(bad.result.code,'mapping_conflict')
 })
