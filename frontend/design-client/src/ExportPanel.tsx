@@ -44,10 +44,10 @@ import { commitExportEdits } from './export-ownership'
 import { useFigExportReview } from './FigExportReview'
 import { DEFAULT_SKETCH_MESH_RASTER_SIZE, sketchExportMeshPresent, useSketchExportReview } from './SketchExportReview'
 import { figPresetOmissionMessage } from './file-menu-messages'
-import { sketchExportBlockedLayers, sketchExportFailureNotice, sketchExportFailureText, sketchExportFallbackKind, sketchExportNoticeText } from './sketch-export-failure-text'
+import { sketchCompatibilityFailure, sketchExportBlockedLayers, sketchExportFailureNotice, sketchExportFailureText, sketchExportFallbackKind, sketchExportNoticeText } from './sketch-export-failure-text'
 import { sketchSelectionDedupedFontsReadyText } from './sketch-compat-messages'
 import { kernelBudgetFailureText } from './canvas-status-label'
-import { figExportDiscardableRefusal, figExportFailureText } from './fig-export-failure-text'
+import { figExportDiscardableRefusal, figExportFailureNotice, figExportFailureText } from './fig-export-failure-text'
 import { supportsAvifEncode } from './export'
 import { isSketchImageAppearanceRefusal, type SketchImageAppearancePrompt } from './sketch-image-appearance-refusal'
 import { ExportRefusalChoiceDialog, type ExportRefusalChoicePrompt } from './ExportRefusalChoiceDialog'
@@ -1364,9 +1364,10 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
       }
     } catch (error) {
       if (!current()) return
-      setStatus((prompt.kind === 'fig'
-        ? figExportFailureText(error, locale)
-        : sketchExportFailureText(error, locale, id => prompt.document.nodes[id]?.name) ?? sketchExportFailureNotice(error, locale)) ?? (error instanceof Error ? error.message : String(error)))
+      setRefusalChoice(null)
+      if (prompt.kind === 'fig') setStatus(figExportFailureText(error, locale) ?? figExportFailureNotice(error, locale))
+      else if (prompt.fallback === 'rasterize-png') setStatus(sketchExportFailureNotice(error, locale))
+      else setStatus(sketchCompatibilityFailure(error, locale, prompt.document))
     } finally {
       if (request.current === controller) request.current = null
       setRefusalChoiceBusy(false)

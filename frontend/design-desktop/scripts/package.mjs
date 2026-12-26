@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
-import { assertCleanRendererStaging, packageRendererFilter, packageSourceFilter } from './package-source.mjs'
+import { assertCleanRendererStaging, packageRendererFilter, packageSourceFilter, rendererAsarOptions } from './package-source.mjs'
 import { stageOfflineFontPack } from '../src/offline-font-pack.mjs'
 import { hashReadonlyFile, stageElectronNotices, writeUnsignedResourceList } from './release-package-resources.mjs'
 
@@ -235,7 +235,7 @@ const outputs = await (async () => {
       appVersion: metadata.version,
       out: path.join(root, 'release', ...(local ? ['local'] : exact ? ['exact'] : preview ? ['preview'] : []), ...(buildTag ? [buildTag] : [])),
       overwrite: true,
-      asar: true,
+      asar: rendererAsarOptions(staging),
       prune: false,
       extraResource: [mcp, path.join(root, 'dist/sidecar'), packagedBin, path.join(root, 'dist/fonts'), path.join(root, 'dist/futureox-noise-luts.v1.bin'), path.join(root, 'third-party-notices'), projectLicense],
     })

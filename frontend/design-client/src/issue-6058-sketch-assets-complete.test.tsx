@@ -415,6 +415,24 @@ test('#6058 embedded external library appears in insertion source filter and hid
   await act(async () => { host.querySelector<HTMLButtonElement>('[data-testid="sketch-components-source"]')!.click() })
   const options = [...document.querySelectorAll<HTMLElement>('[role="option"], .app-select-option')]
   expect(options.some(option => option.textContent?.toLowerCase().includes(external.toLowerCase().slice(0, 4)))).toBe(true)
+  registerSketchLibrary({ id: external, name: 'External', version: 1, digest: 'd', enabled: true })
+  await act(async () => {
+    root.render(<SketchInsertionDialog editor={editor}
+      anchor={{ documentId: doc.id, page: doc.pages[0].id, generation: editor.sessionGeneration, point: { x: 10, y: 10 }, kind: 'symbol' }}
+      onClose={() => {}} />)
+  })
+  await act(async () => { document.querySelector<HTMLButtonElement>('.sketch-insert-source button')!.click() })
+  const library = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(el => el.dataset.value?.toLowerCase() === external.toLowerCase())!
+  await act(async () => { library.click() })
+  const candidates = () => [...document.querySelectorAll<HTMLButtonElement>('.sketch-asset-picker-option')]
+  expect(candidates().some(el => el.textContent?.includes('Local Card'))).toBe(false)
+  await act(async () => { candidates()[0].click() })
+  const insert = document.querySelector<HTMLButtonElement>('[role="dialog"] button[type="submit"]')!
+  expect(insert.disabled).toBe(false)
+  await act(async () => editor.setMutationRestriction('Read only'))
+  expect(insert.disabled).toBe(true)
+  await act(async () => { setSketchLibraryEnabled(external, false) })
+  expect(candidates().some(el => el.textContent?.includes('Local Card'))).toBe(true)
 })
 
 test('#6058 embedded external styles/swatches stay out of Current Document and insertion source lists them', async () => {

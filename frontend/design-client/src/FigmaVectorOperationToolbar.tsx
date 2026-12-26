@@ -13,7 +13,8 @@ import {
   type FigmaVectorOperationTarget,
 } from './figma-vector-menu'
 import { matrixString, multiply, worldMatrix } from './geometry'
-import type { InterfaceLocale } from './interface-preference'
+import { useEditorReadOnly } from './editor-selectors'
+import { useInterfacePreferences, type InterfaceLocale } from './interface-preference'
 import { kernelSvgPaths } from './kernel/picking'
 
 type Preview = { amount: number; join: FigmaOffsetJoin; path?: string; matrix?: string; failed?: true }
@@ -26,6 +27,8 @@ export function FigmaVectorOperationToolbar({ editor, view, locale, focusCanvas 
 }) {
   const [open, setOpen] = useState<{ id: number; target: FigmaVectorOperationTarget } | null>(null)
   const nextId = useRef(0)
+  const { uiMode } = useInterfacePreferences()
+  const readOnly = useEditorReadOnly(editor)
   useEffect(() => bindFigmaVectorDialog(editor, target => setOpen({ id: ++nextId.current, target })), [editor])
   useEffect(() => {
     if (!open) return
@@ -36,7 +39,7 @@ export function FigmaVectorOperationToolbar({ editor, view, locale, focusCanvas 
     const unsubscribe = editor.subscribe(invalidate)
     invalidate()
     return unsubscribe
-  }, [editor, open])
+  }, [editor, open, uiMode, readOnly])
   if (!open || !figmaVectorOperationIsCurrent(editor, open.target)) return null
   return <Operation key={open.id} editor={editor} target={open.target} view={view} locale={locale}
     onClose={() => { setOpen(null); focusCanvas() }} />

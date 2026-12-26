@@ -1,5 +1,6 @@
+import { useEditorReadOnly } from './editor-selectors'
 import { SketchSelect } from './SketchSelect'
-import { useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { assetDescription, directory } from './sketch-assets'
 import { SketchAssetPicker } from './SketchAssetPicker'
 import type { SketchComponentCategory } from './sketch-component-categories'
@@ -41,14 +42,20 @@ export function SketchInsertionDialog({ editor, anchor, onClose }: {
   const graphicTemplate = anchor.kind === 'graphic-template'
   const layerStyle = anchor.kind === 'layer' || anchor.kind === 'layer-style' || anchor.kind === 'paint'
   const template = frameTemplate || graphicTemplate
-  const [sourceFilter, setSourceFilter] = useState<'all' | 'document' | string>('all')
+  const [requestedSource, setSourceFilter] = useState('all')
   const [allowDisabled, setAllowDisabled] = useState(false)
   const insertCount = useRef(0)
-  const doc = editor.authoredDocument
+  const doc = useSyncExternalStore(editor.subscribe, () => editor.authoredDocument)
+  const readOnly = useEditorReadOnly(editor)
   const insertionBlocked = () => editor.readOnly || isProtectedPage(editor.authoredDocument, anchor.page)
-  const disableConfirm = useSyncExternalStore(editor.subscribe, insertionBlocked)
+  const disableConfirm = readOnly || isProtectedPage(doc, anchor.page)
   const libraries = useMemo(() => allSketchLibraries(doc)
     .filter(lib => !sketchLibraryDisabledForDocument(doc, lib.id)), [doc, libraryRevision])
+  const sourceFilter = requestedSource === 'document' || libraries.some(lib => lib.id === requestedSource)
+    ? requestedSource : 'all'
+  useEffect(() => {
+    if (requestedSource !== sourceFilter) setSourceFilter(sourceFilter)
+  }, [requestedSource, sourceFilter])
   const entries = symbol
     ? sketchComponentEntries(doc)
     : template

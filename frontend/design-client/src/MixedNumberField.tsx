@@ -208,7 +208,9 @@ export function MixedNumberField({ label, value, onChange, disabled = false, min
           const [, op, rhs] = explicit
           expr = op === '-'
             ? `-=(${rhs})${sign === '+' ? '-' : '+'}${delta}`
-            : `${op}(${rhs})${sign}${delta}`
+            // Preserve explicit addition. Multiplication and division use
+            // shorthand so the nudge applies after scaling each base.
+            : `${op === '+' ? '+=' : op}(${rhs})${sign}${delta}`
         } else if (/^[+*/]/.test(current)) {
           expr = `${current}${sign}${delta}`
         } else {

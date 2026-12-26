@@ -1,3 +1,4 @@
+import { useEditorReadOnly } from './editor-selectors'
 import { useContext, useState, type ReactNode } from 'react'
 import { MixedNumberField } from './MixedNumberField'
 import { AppSelect, type AppSelectOption } from './AppSelect'
@@ -77,6 +78,7 @@ export function SketchBorderControls({ nodes, index, update, scale, widthField, 
   const { uiMode } = useInterfacePreferences()
   const editor = useContext(PendingEditContext)
   const [expanded, setExpanded] = useState(false)
+  const readOnly = useEditorReadOnly(editor)
   const doc = editor?.state.doc
   const parents = editor && doc ? editor.parentMap(doc) : undefined
   const protectedScope = doc && parents ? createProtectedNodeScope(doc, parents) : undefined
@@ -88,17 +90,19 @@ export function SketchBorderControls({ nodes, index, update, scale, widthField, 
   const hasLockedNode = uiMode === 'sketch' && nodes.some(n =>
     doc && parents && doc.nodes[n.id] ? isEffectivelyLocked(doc, n.id, parents) : !!n.locked,
   )
-  const editBlocked = Boolean(editor?.readOnly || editor?.state.busy || hasProtectedNode || hasLockedNode)
-  if (!nodes.every(supportsIndividualStrokes)) {
+  const editBlocked = Boolean(readOnly || editor?.state.busy || hasProtectedNode || hasLockedNode)
+  const rows = nodes.filter(n => n.strokes[index])
+  if (!rows.length) return null
+  if (!rows.every(supportsIndividualStrokes)) {
     return (
       <fieldset className="sketch-locked-fieldset" disabled={editBlocked}>
         <div className="field-grid">{widthField}{positionField}</div>
       </fieldset>
     )
   }
-  const modes = nodes.map(n => mode(n, index))
+  const modes = rows.map(n => mode(n, index))
   const custom = modes.includes('custom') ||
-    (expanded && nodes.every(n => !!individualStrokeWeights(n, n.strokes[index])))
+    (expanded && rows.every(n => !!individualStrokeWeights(n, n.strokes[index])))
   const active = custom && expanded ? 'custom' : commonValue(modes)
   const label = locale === 'en' ? `Border ${index + 1} sides` : `边框 ${index + 1} 边`
   const sideOptions: AppSelectOption<IndividualStrokeSide | ''>[] = [
@@ -136,7 +140,7 @@ export function SketchBorderControls({ nodes, index, update, scale, widthField, 
         {custom && <div className="sketch-border-weights">
           {fieldSides.map((side, order) => {
             const key = INDIVIDUAL_STROKE_SIDE_LABELS[side]
-            const values = nodes.map(n => {
+            const values = rows.map(n => {
               const stroke = n.strokes[index]
               return (individualStrokeWeights(n, stroke)?.[side] ?? stroke.width) * scale(n)
             })
@@ -144,7 +148,7 @@ export function SketchBorderControls({ nodes, index, update, scale, widthField, 
               disabled={editBlocked}
               unitDescription={description} historyLabel={key} label={tr(key)}
               caption={(locale === 'en' ? ['T', 'L', 'B', 'R'] : ['上', '左', '下', '右'])[order]}
-              value={commonValue(values)} bases={values} min={0} max={10000 * Math.min(...nodes.map(scale))}
+              value={commonValue(values)} bases={values} min={0} max={10000 * Math.min(...rows.map(scale))}
               onExpression={expr => {
                 if (editBlocked) return
                 update(n => {

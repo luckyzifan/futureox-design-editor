@@ -303,6 +303,10 @@ describe('#6041 Text Style defaults, thumbnail, menus, updates, replacement, and
     expect(dialog).not.toBeNull()
     expect(dialog.querySelector('[data-testid="library-update-before"]')?.textContent).toContain('Before')
     expect(dialog.querySelector('[data-testid="library-update-after"]')?.textContent).toContain('After')
+    const row = dialog.querySelectorAll<HTMLElement>('.sketch-library-update-row')[1]
+    await act(async () => { row.querySelector('strong')!.click() })
+    expect(row.dataset.active).toBe('true')
+    expect(row.querySelector('input')?.checked).toBe(true)
     const cardCheckbox = dialog.querySelector<HTMLInputElement>('input[aria-label="Update Card"]')!
     expect(cardCheckbox.checked).toBe(true)
     await act(async () => { cardCheckbox.click() })
@@ -339,6 +343,10 @@ describe('#6041 Text Style defaults, thumbnail, menus, updates, replacement, and
     const second = await publishLibrary(styles, 3, true)
     await render(<SketchLibraryUpdateDialog {...props} next={second} />)
     expect(check()?.checked).toBe(true)
+    await act(async () => {
+      document.querySelector('.sketch-library-backdrop')!.dispatchEvent(new MouseEvent('pointerdown', { button: 2, bubbles: true }))
+    })
+    expect(props.onCancel).not.toHaveBeenCalled()
     await act(async () => check()?.click())
     expect(document.querySelector<HTMLButtonElement>('.sketch-library-update-dialog button.primary')?.disabled).toBe(true)
   })

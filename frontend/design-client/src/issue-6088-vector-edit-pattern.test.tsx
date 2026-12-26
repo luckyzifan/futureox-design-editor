@@ -276,6 +276,18 @@ test('Offset vector uses AppSelect with miter/bevel joins and WASM produces dist
   const bevelOption = document.querySelector<HTMLButtonElement>('[role="listbox"] [role="option"][data-value="bevel"]')!
   await act(async () => click(bevelOption))
   expect(host.querySelector<HTMLButtonElement>('[data-testid="figma-vector-operation-join"]')?.textContent).toContain('斜角')
+  const active = () => host.querySelector('[data-testid="figma-vector-operation"]')
+  expect(active()).toBeTruthy()
+  await act(async () => { interfacePreference.set({ uiMode: 'sketch' }) })
+  expect(active()).toBeNull()
+  await act(async () => { interfacePreference.set({ uiMode: 'figma' }) })
+  expect(active()).toBeNull()
+  await act(async () => { requestFigmaVectorOperation(editor, 'offset') })
+  expect(active()).toBeTruthy()
+  await act(async () => editor.setMutationRestriction('Read only'))
+  expect(active()).toBeNull()
+  await act(async () => editor.setMutationRestriction())
+  expect(active()).toBeNull()
 })
 
 test('pattern source candidates and mounted PaintEditor exclude descendants, cross-page layers and reference cycles', async () => {

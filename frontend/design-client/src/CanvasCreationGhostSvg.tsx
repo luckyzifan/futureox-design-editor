@@ -1,6 +1,7 @@
 import type { DesignNode, Matrix, StrokeMarker } from './model'
 import { largeCameraRebase, rebaseMatrix } from './canvas-rebase'
-import { matrixString } from './geometry'
+import { selectionStroke } from './selection-blue'
+import { matrixString, shapeD } from './geometry'
 import { creationVisiblePaint } from './shape-creation'
 
 const CREATION_MARKER_VIEWBOX = '-4 -4 6 8'
@@ -30,11 +31,15 @@ function markerGlyph(marker: StrokeMarker, color: string) {
   }
 }
 
+function visibleStroke(node: DesignNode) {
+  return node.strokes.find(s => s.visible && s.paint.visible && s.paint.kind === 'solid' && s.paint.color)
+}
+
 function CreationLineGhost({ node, color }: { node: DesignNode; color: string }) {
   const vertices = node.network?.vertices
   if (!vertices || vertices.length !== 2) return null
-  const primaryStroke = node.strokes[0]
-  const strokeWidth = Math.max(primaryStroke?.width || 1, 1)
+  const primaryStroke = visibleStroke(node)
+  if (!primaryStroke) return null
   const startMarker = primaryStroke?.startMarker && primaryStroke.startMarker !== 'none' ? primaryStroke.startMarker : undefined
   const endMarker = primaryStroke?.endMarker && primaryStroke.endMarker !== 'none' ? primaryStroke.endMarker : undefined
   const startId = startMarker ? `fx-creation-start-${startMarker}` : undefined
@@ -57,7 +62,7 @@ function CreationLineGhost({ node, color }: { node: DesignNode; color: string })
               markerUnits="strokeWidth"
               overflow="visible"
             >
-              {markerGlyph(startMarker, color)}
+              <g opacity={primaryStroke.paint.opacity}>{markerGlyph(startMarker, color)}</g>
             </marker>
           )}
           {endMarker && endId && (
@@ -74,7 +79,7 @@ function CreationLineGhost({ node, color }: { node: DesignNode; color: string })
               markerUnits="strokeWidth"
               overflow="visible"
             >
-              {markerGlyph(endMarker, color)}
+              <g opacity={primaryStroke.paint.opacity}>{markerGlyph(endMarker, color)}</g>
             </marker>
           )}
         </defs>
@@ -85,8 +90,11 @@ function CreationLineGhost({ node, color }: { node: DesignNode; color: string })
         x2={vertices[1].x}
         y2={vertices[1].y}
         stroke={color}
-        strokeWidth={strokeWidth}
-        strokeLinecap="round"
+        strokeWidth={primaryStroke.width}
+        strokeOpacity={primaryStroke.paint.opacity}
+        strokeLinecap={primaryStroke.cap}
+        strokeDasharray={primaryStroke.dash || undefined}
+        strokeDashoffset={primaryStroke.dashOffset}
         markerStart={startId ? `url(#${startId})` : undefined}
         markerEnd={endId ? `url(#${endId})` : undefined}
       />
@@ -112,6 +120,19 @@ export function CanvasCreationGhostSvg({
   uiMode: 'figma' | 'sketch'
 }) {
   const fill = creationVisiblePaint(creationGhost)
+  const paint = creationGhost.fills.find(p => p.visible && p.kind === 'solid' && p.color)
+  const stroke = visibleStroke(creationGhost)
+  // Figma's polygon and star previews show only authored strokes (#1185).
+  const outline = !creationPolygonPoints || uiMode === 'sketch'
+  const appearance = {
+    fill, fillOpacity: paint?.opacity,
+    stroke: stroke?.paint.color ?? (outline ? selectionStroke(uiMode) : undefined),
+    strokeWidth: stroke?.width ?? (outline ? 1 / zoom : undefined),
+    strokeOpacity: stroke?.paint.opacity,
+    strokeDasharray: stroke?.dash || undefined,
+    strokeDashoffset: stroke?.dashOffset,
+    strokeLinejoin: stroke?.join,
+  }
   const { ox, oy, viewX, viewY } = largeCameraRebase({ x: displayView.x, y: displayView.y, zoom })
   return (
     <g
@@ -121,34 +142,27 @@ export function CanvasCreationGhostSvg({
       transform={`translate(${viewX} ${viewY}) scale(${zoom})`}
       pointerEvents="none"
     >
-      <g data-testid="creation-fill" data-fill={fill} transform={matrixString(rebaseMatrix(creationGhostTransform, ox, oy))}>
+      <g data-testid="creation-fill" data-fill={fill} opacity={creationGhost.opacity} transform={matrixString(rebaseMatrix(creationGhostTransform, ox, oy))}>
         {creationGhost.kind === 'ellipse' ? (
           <ellipse
             cx={creationGhost.width / 2}
             cy={creationGhost.height / 2}
             rx={Math.max(creationGhost.width, 0.01) / 2}
             ry={Math.max(creationGhost.height, 0.01) / 2}
-            fill={fill}
-            stroke="#0d99ff"
-            strokeWidth={1 / zoom}
+            {...appearance}
           />
         ) : creationGhost.kind === 'line' && creationGhost.network?.vertices.length === 2 ? (
           <CreationLineGhost node={creationGhost} color={fill} />
         ) : creationPolygonPoints ? (
-          <polygon
-            points={creationPolygonPoints}
-            fill={fill}
-            stroke={uiMode === 'sketch' ? '#0d99ff' : undefined}
-            strokeWidth={uiMode === 'sketch' ? 1 / zoom : undefined}
-          />
+          <polygon points={creationPolygonPoints} {...appearance} />
+        ) : creationGhost.radii.some(radius => radius !== creationGhost.radii[0]) ? (
+          <path d={shapeD(creationGhost)} {...appearance} />
         ) : (
           <rect
             width={creationGhost.width}
             height={creationGhost.height}
             rx={creationGhost.radii?.[0] || 0}
-            fill={fill}
-            stroke="#0d99ff"
-            strokeWidth={1 / zoom}
+            {...appearance}
           />
         )}
       </g>

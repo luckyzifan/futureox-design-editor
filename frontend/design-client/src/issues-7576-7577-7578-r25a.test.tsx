@@ -376,8 +376,19 @@ describe('#7577: AlignmentControls, alignment-availability & CanvasSelectionFloa
     expect(alignmentAvailability(editor)).toEqual({ align: true, distribute: true })
     expect(canTidySelection(editor)).toBe(true)
 
+    await act(async () => root!.render(<AlignmentControls editor={editor} compact />))
+    const tidy = document.querySelector<HTMLButtonElement>('button[aria-label="整理"]')!
+    const hover = () => act(() => { tidy.dispatchEvent(new MouseEvent('pointerover', {bubbles:true})) })
+    hover()
+    expect(editor.liveArrangement).toBeTruthy()
+    act(() => { tidy.dispatchEvent(new MouseEvent('pointerout', {bubbles:true})) })
+    expect(editor.liveArrangement).toBeNull()
+    hover()
+    expect(editor.liveArrangement).toBeTruthy()
     // Read-only mode: all align/distribute/tidy/flip disabled, hover/preview never leaks liveArrangement.
-    editor.setMutationRestriction('Viewer read-only')
+    act(() => editor.setMutationRestriction('Viewer read-only'))
+    expect(tidy.disabled).toBe(true)
+    expect(editor.liveArrangement).toBeNull()
     expect(alignmentAvailability(editor)).toEqual({ align: false, distribute: false })
     expect(canTidySelection(editor)).toBe(false)
     await act(async () => {

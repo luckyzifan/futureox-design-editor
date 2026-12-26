@@ -21,6 +21,8 @@ import { interfacePreference } from './interface-preference'
 import { blank, node, paint, uid, type DesignDocument } from './model'
 
 const importWorkerMocks = vi.hoisted(() => ({
+  exportSketchReportInWorker: vi.fn(),
+  exportSketchBakedInWorker: vi.fn(),
   exportFigInWorker: vi.fn(),
   exportFigRelaxedInWorker: vi.fn(),
 }))
@@ -29,8 +31,7 @@ vi.mock('./import-file-worker', async importOriginal => {
   const actual = await importOriginal<typeof import('./import-file-worker')>()
   return {
     ...actual,
-    exportFigInWorker: importWorkerMocks.exportFigInWorker,
-    exportFigRelaxedInWorker: importWorkerMocks.exportFigRelaxedInWorker,
+    ...importWorkerMocks,
   }
 })
 
@@ -55,6 +56,8 @@ beforeEach(() => {
   document.body.innerHTML = '<div id="root"></div>'
   ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
   interfacePreference.set({ locale: 'zh-CN', uiMode: 'figma' })
+  importWorkerMocks.exportSketchReportInWorker.mockReset()
+  importWorkerMocks.exportSketchBakedInWorker.mockReset()
   importWorkerMocks.exportFigInWorker.mockReset()
   importWorkerMocks.exportFigRelaxedInWorker.mockReset()
 })
@@ -204,6 +207,7 @@ describe('#6601 defect 2: FigExportReview locate button preserves ExportOwner an
   }
 
   function mountFigReviewHost(editor: Editor, owner: ExportOwner) {
+    const setExportRefusalChoice = vi.fn()
     let actionsRef: ReturnType<typeof createExportActions> | null = null
     function Harness() {
       const figReview = useFigExportReview('zh-CN', editor)
@@ -215,7 +219,7 @@ describe('#6601 defect 2: FigExportReview locate button preserves ExportOwner an
         setMenu: () => {},
         currentLibrary: () => undefined,
         setSketchImageAppearance: () => {},
-        setExportRefusalChoice: () => {},
+        setExportRefusalChoice,
         exportRefusalChoiceBusy: false,
         setExportRefusalChoiceBusy: () => {},
         figReview,
@@ -225,8 +229,37 @@ describe('#6601 defect 2: FigExportReview locate button preserves ExportOwner an
       })
       return <>{figReview.dialog}</>
     }
-    return { Harness, getActions: () => actionsRef! }
+    return { Harness, setExportRefusalChoice, getActions: () => actionsRef! }
   }
+
+  test.each(['discard', 'bake'] as const)('a refused Sketch %s retry consumes the original choice and reports the remaining layer', async fallback => {
+    const { doc, first } = multiPageFigDoc()
+    const editor = makeEditor(doc)
+    const owner = new ExportOwner({ createObjectURL: () => 'blob:unused', revokeObjectURL: () => {} })
+    owners.push(owner)
+    owner.activate(editor)
+    const notify = vi.spyOn(editor, 'notify')
+    const { Harness, getActions, setExportRefusalChoice } = mountFigReviewHost(editor, owner)
+    await mount(<Harness />)
+    const worker = fallback === 'discard' ? importWorkerMocks.exportSketchReportInWorker : importWorkerMocks.exportSketchBakedInWorker
+    const reason = fallback === 'discard' ? 'Sketch export cannot preserve the clipping component set' : 'Sketch export cannot represent scaled or sheared affine placement'
+    worker.mockRejectedValueOnce(new Error(reason + ' on layer `' + first.id + '`'))
+    const initial = editor.authoredDocument
+    await act(async () => {
+      await getActions().generateRefusalChoiceExport({
+        kind: 'sketch', fallback, document: editor.state.doc, label: 'test', reason: 'primary',
+        session: editor.sessionGeneration, version: editor.state.version,
+      })
+    })
+    expect(worker).toHaveBeenCalledTimes(1)
+    expect(setExportRefusalChoice).toHaveBeenLastCalledWith(null)
+    expect(notify).toHaveBeenLastCalledWith(expect.stringContaining('兼容副本'), {
+      key: 'sketchExportFailed', error: expect.stringContaining(first.name),
+    })
+    expect(notify.mock.calls.at(-1)?.[0]).not.toContain('也可以选择')
+    expect(notify.mock.calls.at(-1)?.[1]).toEqual(expect.objectContaining({ error: expect.not.stringContaining('you can also choose') }))
+    expect(editor.authoredDocument).toBe(initial)
+  })
 
   test('clicking Locate affected layer in generateFigExport switches page/selection without aborting export or closing dialog, then Export anyway saves', async () => {
     const { doc, affected, page2Id, entry } = multiPageFigDoc()
