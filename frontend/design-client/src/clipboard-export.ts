@@ -8,6 +8,7 @@ import { commitExportEdits, ExportOwner } from './export-ownership'
 import { sketchCssAttributes } from './automation/export'
 import { applyAncestorScaleForDevCss } from './dev-handoff'
 import { allParents } from './geometry'
+import { isEffectivelyHidden } from './layer-lock'
 import { bytesToDataUrl, readBlobBytes } from './shared/encoding'
 const active = new WeakMap<Editor, ExportOwner>()
 function allowsSdrClipboard(doc: DesignDocument, pageId: string, selected: readonly string[]) {
@@ -25,37 +26,51 @@ export function cancelClipboardAsset(editor: Editor) {
 
 const ALL_LAYERS_CSS_MAX_NODES = 500
 
-function collectSubtreeNodeIds(doc: DesignDocument, roots: readonly string[]): string[] {
+function collectSubtreeNodeIds(doc: DesignDocument, roots: readonly string[], limit = ALL_LAYERS_CSS_MAX_NODES): string[] {
   const seen = new Set<string>()
-  const out: string[] = []
-  const walk = (id: string) => {
-    if (out.length >= ALL_LAYERS_CSS_MAX_NODES || seen.has(id)) return
+  const parents = allParents(doc)
+  const pending = roots.filter(id => !isEffectivelyHidden(doc, id, parents)).reverse()
+  while (pending.length && seen.size < limit) {
+    const id = pending.pop()
+    if (!id || seen.has(id)) continue
     const item = doc.nodes[id]
-    if (!item || !item.visible) return
+    if (!item?.visible) continue
     seen.add(id)
-    out.push(id)
-    for (const childId of item.children) walk(childId)
+    for (let i = item.children.length - 1; i >= 0; i--) pending.push(item.children[i])
   }
-  for (const id of roots) walk(id)
-  return out
+  return [...seen]
 }
 
 function findAnimationClipForSelection(doc: DesignDocument, pageId: string, selection: readonly string[]) {
-  const clips = (doc.animations ?? []).filter(clip => clip.pageId === pageId)
-  if (!clips.length) return undefined
-  const subtree = new Set(collectSubtreeNodeIds(doc, selection))
-  return clips.find(clip => clip.tracks.some(track => subtree.has(track.nodeId))) ?? clips[0]
+  if (!doc.animations?.length) return
+  const subtree = new Set(collectSubtreeNodeIds(doc, selection, Infinity))
+  const selected = (track: { nodeId: string }) => subtree.has(track.nodeId)
+  for (const clip of doc.animations) {
+    if (clip.pageId !== pageId) continue
+    const unsupported = clip.motion?.pathTrims?.some(selected) || clip.motion?.textAnimations?.some(selected)
+    if (unsupported || clip.tracks.some(selected)) return { clip, unsupported }
+  }
 }
 
-const ANIMATED_SVG_NOTICE = {
+const CLIPBOARD_NOTICE = {
   en: {
     copied: 'Copied Animated SVG (SMIL).',
-    missing: 'No animation clip on this page to copy as Animated SVG.',
+    missing: 'No animation clip found for the selected layers.',
+    unsupported: 'SVG SMIL cannot preserve path trims or text animations. Use video export for this selection.',
+    hidden: 'Select a visible layer to copy CSS.',
+    cancelled: 'Copy cancelled.',
+    changed: 'Copy cancelled because the document or selection changed.',
+    oversized: 'The image exceeds the clipboard limit. Export a PNG instead.',
     cssAll: (count: number) => `Copied CSS for ${count} layer${count === 1 ? '' : 's'}.`,
   },
   'zh-CN': {
     copied: '已复制动态 SVG（SMIL）。',
-    missing: '当前页面没有可复制为动态 SVG 的动效片段。',
+    missing: '所选图层没有可复制为动态 SVG 的动效片段。',
+    unsupported: 'SVG SMIL 无法保留路径修剪或文字动画，请将此选区导出为视频。',
+    hidden: '请选择可见图层以复制 CSS。',
+    cancelled: '复制已取消',
+    changed: '复制已取消：文档或选区已变化',
+    oversized: '剪贴板图像超过大小限制，请使用 PNG 导出',
     cssAll: (count: number) => `已复制全部 ${count} 个图层的 CSS。`,
   },
 } as const
@@ -63,9 +78,10 @@ const ANIMATED_SVG_NOTICE = {
 export async function copySelectionAsset(editor: Editor, format: 'png'|'svg'|'css'|'css-all'|'animated-svg'|'html'|'tailwind'|'swiftui'|'compose', signal?: AbortSignal) {
   if (signal?.aborted) return
   if (!commitExportEdits(editor)) return
-  if (!editor.state.selection.length) throw new Error('请选择要复制的图层')
   const { locale, uiMode } = interfacePreference.getSnapshot()
   const en = locale === 'en'
+  const notice = CLIPBOARD_NOTICE[locale]
+  if (!editor.state.selection.length) throw new Error(en ? 'Select a layer to copy.' : '请选择要复制的图层')
   if (format === 'png' && !allowsSdrClipboard(editor.state.doc, editor.state.page, editor.state.selection))
     throw new Error(en ? 'Use color-managed PNG export to keep the original HDR or extended values.'
       : '请使用保留色彩配置的 PNG 导出，以保留原始 HDR 或扩展色值。')
@@ -82,12 +98,11 @@ export async function copySelectionAsset(editor: Editor, format: 'png'|'svg'|'cs
         import('./automation/export'),
         import('./html-handoff-utils'),
       ])
-      const en = interfacePreference.getSnapshot().locale === 'en'
       if (!request.isCurrent()) return
       const scaledDoc = applyAncestorScaleForDevCss(request.document, request.selection, allParents(request.document))
       const result = exportDesignCode(scaledDoc, { pageId: request.page, nodeIds: [...request.selection], maxNodes: 500 })
       const text = formatHtmlCssSnippet(result)
-      assertClipboardSize(text)
+      assertClipboardSize(text, en)
       if (!request.isCurrent()) return
       const native = desktopBridge()?.clipboard
       if (native) {
@@ -111,7 +126,11 @@ export async function copySelectionAsset(editor: Editor, format: 'png'|'svg'|'cs
       let text: string
       let warnings: readonly { code: string }[] = []
       if (format === 'css-all') {
-        const ids = targetIds.length ? targetIds : [...request.selection]
+        if (!targetIds.length) {
+          editor.notify(notice.hidden, { key: 'cssNoVisibleLayers' })
+          return
+        }
+        const ids = targetIds
         const parents = allParents(request.document)
         const parts: string[] = []
         for (const id of ids) {
@@ -121,7 +140,7 @@ export async function copySelectionAsset(editor: Editor, format: 'png'|'svg'|'cs
         }
         text = parts.join('\n\n')
       } else {
-        const ids = targetIds.length ? targetIds : [...request.selection]
+        const ids = targetIds
         const scaledDoc = applyAncestorScaleForDevCss(request.document, ids, allParents(request.document))
         const single = sketchCssAttributes(
           scaledDoc,
@@ -132,7 +151,7 @@ export async function copySelectionAsset(editor: Editor, format: 'png'|'svg'|'cs
         text = single.text
         warnings = single.warnings
       }
-      assertClipboardSize(text)
+      assertClipboardSize(text, en)
       if (!current()) return
       const native = desktopBridge()?.clipboard
       if (native) {
@@ -144,7 +163,7 @@ export async function copySelectionAsset(editor: Editor, format: 'png'|'svg'|'cs
       }
       if (current()) {
         if (format === 'css-all') {
-          editor.notify(ANIMATED_SVG_NOTICE[locale].cssAll(targetIds.length || request.selection.length), { key: 'codeCopied', format: 'css-all' })
+          editor.notify(notice.cssAll(targetIds.length), { key: 'codeCopied', format: 'css-all' })
         } else {
           editor.notify(cssCopyNotice(warnings.map(w => w.code), en), { key: 'codeCopied', format: 'css' })
         }
@@ -154,15 +173,21 @@ export async function copySelectionAsset(editor: Editor, format: 'png'|'svg'|'cs
     if (format === 'animated-svg') {
       const current = () => request.isCurrent()
       if (!current()) return
-      const clip = findAnimationClipForSelection(request.document, request.page, request.selection)
-      if (!clip) {
-        editor.notify(ANIMATED_SVG_NOTICE[locale].missing, { key: 'animatedSvgUnavailable' })
+      const match = findAnimationClipForSelection(request.document, request.page, request.selection)
+      if (!match) {
+        editor.notify(notice.missing, { key: 'animatedSvgUnavailable' })
+        return
+      }
+      // The SMIL exporter explicitly omits trim and text effects. Preserve
+      // the clipboard instead of writing an empty or unrelated animation.
+      if (match.unsupported) {
+        editor.notify(notice.unsupported, { key: 'animatedSvgUnsupportedMotion' })
         return
       }
       const { exportAnimationSvgSmil } = await import('./animation-export')
       if (!current()) return
-      const svg = exportAnimationSvgSmil(request.document, clip).svg
-      assertClipboardSize(svg)
+      const svg = exportAnimationSvgSmil(request.document, match.clip).svg
+      assertClipboardSize(svg, en)
       if (!current()) return
       const native = desktopBridge()?.clipboard
       if (native) {
@@ -172,7 +197,7 @@ export async function copySelectionAsset(editor: Editor, format: 'png'|'svg'|'cs
         if (!navigator.clipboard?.writeText) throw Error(en ? 'The clipboard is unavailable.' : '无法写入系统剪贴板。')
         await navigator.clipboard.writeText(svg)
       }
-      if (current()) editor.notify(ANIMATED_SVG_NOTICE[locale].copied, { key: 'codeCopied', format: 'animated-svg' })
+      if (current()) editor.notify(notice.copied, { key: 'codeCopied', format: 'animated-svg' })
       return
     }
     if (format === 'tailwind' || format === 'swiftui' || format === 'compose') {
@@ -196,7 +221,7 @@ export async function copySelectionAsset(editor: Editor, format: 'png'|'svg'|'cs
           unit: format === 'swiftui' ? 'pt' : 'dp',
         })
       }
-      assertClipboardSize(text)
+      assertClipboardSize(text, en)
       if (!current()) return
       const native = desktopBridge()?.clipboard
       if (native) {
@@ -232,7 +257,7 @@ export async function copySelectionAsset(editor: Editor, format: 'png'|'svg'|'cs
       ? await abortable(exportRasterBatch(request.document, request.page, [2], target,
         { space: 'srgb', toneMap: 'clip' }, request.signal, 'clipboard-png'), request.signal)
       : undefined
-    let asset = managedPng
+    const asset = managedPng
       ? batch?.[0]
       : format === 'svg'
         ? await abortable(exportImage(request.document, request.page, format, 1, undefined, request.signal, target, { svgIncludeId: true }), request.signal)
@@ -244,26 +269,26 @@ export async function copySelectionAsset(editor: Editor, format: 'png'|'svg'|'cs
             } catch { throw error }
           })
         : await abortable(exportImage(request.document, request.page, format, format === 'png' ? 2 : 1, undefined, request.signal, target), request.signal)
-    if (!request.isCurrent()) throw new Error('复制已取消：文档或选区已变化')
-    if (!asset) throw new Error('复制已取消：文档或选区已变化')
+    if (!request.isCurrent() || !asset) throw new Error(notice.changed)
     const { blob } = asset
-    const svg = format === 'svg' ? await readBlobText(blob, request.signal) : undefined
-    if (!request.isCurrent()) throw new Error('复制已取消：文档或选区已变化')
-    if (format === 'svg' && svg === undefined) throw new Error('复制已取消：文档或选区已变化')
-    const payload = svg !== undefined ? {svg, text:svg} : {image:await dataUrl(blob, signal)}
-    if(!request.isCurrent()) throw new Error('复制已取消：文档或选区已变化')
+    const payload = format === 'svg'
+      ? { svg: await readBlobText(blob, request.signal) }
+      : { image: await dataUrl(blob, request.signal) }
+    if (!request.isCurrent()) throw new Error(notice.changed)
     const native=desktopBridge()?.clipboard
     if(native) {
-      const result=await native.write(payload)
-      if(result.status!=='ok') throw new Error(result.status==='cancelled'?'复制已取消':result.message)
-    } else if(format==='svg') await navigator.clipboard.writeText(payload.text!)
-    else {
-      if(!navigator.clipboard?.write || typeof ClipboardItem==='undefined') throw new Error('当前浏览器不支持图像剪贴板，请使用 PNG 导出')
+      const result=await native.write(payload.svg === undefined ? payload : { svg: payload.svg, text: payload.svg })
+      if(result.status!=='ok') throw new Error(result.status==='cancelled'?notice.cancelled:result.message)
+    } else if (payload.svg !== undefined) {
+      if (!navigator.clipboard?.writeText) throw Error(en ? 'The clipboard is unavailable.' : '无法写入系统剪贴板。')
+      await navigator.clipboard.writeText(payload.svg)
+    } else {
+      if(!navigator.clipboard?.write || typeof ClipboardItem==='undefined') throw new Error(en ? 'Image copying is unavailable. Export a PNG instead.' : '当前浏览器不支持图像剪贴板，请使用 PNG 导出')
       await navigator.clipboard.write([new ClipboardItem({'image/png':blob})])
     }
     if(request.isCurrent()) editor.notify(managedPng
       ? (en ? 'Copied 2× PNG as 8-bit sRGB.' : '已复制 2× PNG（8 位 sRGB）。')
-      : `已复制 ${format.toUpperCase()}${format==='png'?'（2×）':''}`)
+      : en ? (format === 'png' ? 'Copied 2× PNG.' : 'Copied SVG.') : `已复制 ${format.toUpperCase()}${format==='png'?'（2×）':''}`)
   } catch (error) {
     if (signal?.aborted) return
     throw error
@@ -304,21 +329,21 @@ function abortable<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T | un
   })
 }
 async function readBlobText(blob: Blob, signal?: AbortSignal): Promise<string> {
-  if (signal?.aborted) throw new Error('复制已取消')
+  if (signal?.aborted) throw new Error(CLIPBOARD_NOTICE[interfacePreference.getSnapshot().locale].cancelled)
   if (typeof blob.text === 'function') {
     const text = await abortable(blob.text(), signal)
-    if (signal?.aborted || text === undefined) throw new Error('复制已取消')
+    if (signal?.aborted || text === undefined) throw new Error(CLIPBOARD_NOTICE[interfacePreference.getSnapshot().locale].cancelled)
     return text
   }
   const bytes = await abortable(readBlobBytes(blob), signal)
-  if (signal?.aborted || bytes === undefined) throw new Error('复制已取消')
+  if (signal?.aborted || bytes === undefined) throw new Error(CLIPBOARD_NOTICE[interfacePreference.getSnapshot().locale].cancelled)
   return new TextDecoder().decode(bytes)
 }
 async function dataUrl(blob: Blob, signal?: AbortSignal) {
-  if (signal?.aborted) throw new Error('复制已取消')
-  if(blob.size>24*1024*1024) throw new Error('剪贴板图像超过大小限制，请使用 PNG 导出')
+  if (signal?.aborted) throw new Error(CLIPBOARD_NOTICE[interfacePreference.getSnapshot().locale].cancelled)
+  if(blob.size>24*1024*1024) throw new Error(CLIPBOARD_NOTICE[interfacePreference.getSnapshot().locale].oversized)
   const bytes = await abortable(readBlobBytes(blob), signal)
-  if (signal?.aborted || bytes === undefined) throw new Error('复制已取消')
+  if (signal?.aborted || bytes === undefined) throw new Error(CLIPBOARD_NOTICE[interfacePreference.getSnapshot().locale].cancelled)
   return bytesToDataUrl(bytes, 'image/png')
 }
 
@@ -347,7 +372,7 @@ export async function renderSketchClipboardRepresentations(
   let image: string | undefined
   try {
     if (signal?.aborted) return {}
-    const { createExportSession } = await import('./export')
+    const { createExportSession, compatibleSketchSvg } = await import('./export')
     if (signal?.aborted) return {}
     // SVG and PNG describe one immutable clipboard revision. Reuse its
     // prepared page and release the worker after both representations.
@@ -355,7 +380,13 @@ export async function renderSketchClipboardRepresentations(
     try {
       try {
         if (signal?.aborted) return {}
-        const svgAsset = await abortable(session.exportImage(pageId, 'svg', 1, undefined, target), signal)
+        let svgAsset
+        try {
+          svgAsset = await abortable(session.exportImage(pageId, 'svg', 1, undefined, target, { svgIncludeId: true }), signal)
+        } catch {
+          if (signal?.aborted) return {}
+          svgAsset = compatibleSketchSvg(doc, pageId, target, 1, 'none', true)
+        }
         if (signal?.aborted) return {}
         if (svgAsset) {
           const svgText = await readBlobText(svgAsset.blob, signal)

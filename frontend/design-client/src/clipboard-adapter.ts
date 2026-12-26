@@ -78,8 +78,10 @@ function extractHtmlClipboard(html: string): DesktopClipboard | { htmlSvg: strin
   return null
 }
 
-export function assertClipboardSize(value: string) {
-  if (utf8ByteLength(value) > MAX_CLIPBOARD_BYTES) throw new Error(`剪贴板内容超过 ${Math.round(MAX_CLIPBOARD_BYTES / 1024 / 1024)} MiB`)
+export function assertClipboardSize(value: string, en = false) {
+  if (utf8ByteLength(value) <= MAX_CLIPBOARD_BYTES) return
+  const limit = Math.round(MAX_CLIPBOARD_BYTES / 1024 / 1024)
+  throw new Error(en ? `Clipboard content exceeds ${limit} MiB.` : `剪贴板内容超过 ${limit} MiB`)
 }
 function unsupported(error: unknown) { return error instanceof Error && error.name === 'NotSupportedError' }
 async function blobText(blob: Blob): Promise<string> {
