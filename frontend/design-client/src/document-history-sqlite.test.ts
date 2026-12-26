@@ -48,7 +48,12 @@ test.skipIf(!enabled)('actual SQLite history: diff, stale CAS, restore, reopen, 
   expect(await history.restore(id, 1, 2)).toBe(false)
   expect(editor.state.doc.name).toBe('Second version')
   expect((await sidecar.request('workspace.open', { id })).revision).toBe(3)
-  expect(await history.restore(id, 1, 3)).toMatchObject({ restored: true, revision: 4 })
+  // Match the History dialog's explicit Refresh action after a conflict.
+  expect(session.status).toMatchObject({ conflict: true, conflictSource: 'workspace' })
+  const refreshed = await history.list(id)
+  expect(refreshed.entries[0].revision).toBe(3)
+  session.clearHistoryConflict()
+  expect(await history.restore(id, 1, refreshed.entries[0].revision)).toMatchObject({ restored: true, revision: 4 })
   expect(editor.state.doc.name).toBe('First saved version')
   expect(editor.state.doc.fdCompatibility).toEqual(doc.fdCompatibility)
   expect(editor.canUndo).toBe(false)

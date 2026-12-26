@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { isProtectedPage } from './fig-document'
+import { editableOwnsKeyboard, modalOwnsKeyboard } from './modal-keyboard'
+import { useSyncExternalStore, useCallback, useEffect, useRef, useState } from 'react'
 import { cloneValue } from './draft'
 import type { Editor } from './engine'
 import { allParents, networkD } from './geometry'
@@ -40,19 +42,21 @@ function ownsTextInput(target: EventTarget | null): boolean {
  * layers, pan, and zoom. Each completed merge/erase gesture commits immediately
  * as one atomic undoable Editor edit; Escape cancels an active drag trail or
  * exits cleanly to Select keeping all completed work. */
-export function ShapeBuilderCanvasOverlay({
-  editor,
-  view,
-  size,
-  spaceHeld = false,
-  transport,
-}: {
+interface ShapeBuilderCanvasProps {
   editor: Editor
   view: { x: number; y: number; zoom: number }
   size: { width: number; height: number }
   spaceHeld?: boolean
   transport?: ShapeBuilderTransport
-}) {
+}
+
+export function ShapeBuilderCanvasOverlay(props: ShapeBuilderCanvasProps) {
+  const { editor } = props
+  const blocked = useSyncExternalStore(editor.subscribe, () => editor.readOnly || isProtectedPage(editor.state.doc, editor.state.page))
+  return blocked ? null : <EditableShapeBuilder {...props} />
+}
+
+function EditableShapeBuilder({ editor, view, size, spaceHeld = false, transport }: ShapeBuilderCanvasProps) {
   const { tr, locale } = useProfessionalDialogText()
   const en = locale === 'en'
   const svgRef = useRef<SVGSVGElement>(null)
@@ -303,6 +307,8 @@ export function ShapeBuilderCanvasOverlay({
   // Capture-phase keyboard handler for Escape, Enter, session Cmd+Z/Shift+Cmd+Z, and Alt modifier indicator.
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || editor.readOnly ||
+          editableOwnsKeyboard(e.target) || modalOwnsKeyboard(e.target)) return
       if (e.key === 'Alt') {
         setAltHeld(true)
         if (draggingRef.current) {
@@ -537,7 +543,7 @@ export function ShapeBuilderCanvasOverlay({
         height={size.height > 0 ? size.height : '100%'}
         aria-label={tr('可选择的形状区域')}
         onPointerDown={(e) => {
-          if (spaceHeld || computingRef.current || draggingRef.current || e.button !== 0 || !previewRef.current) return
+          if (editor.readOnly || spaceHeld || computingRef.current || draggingRef.current || e.button !== 0 || !previewRef.current) return
           e.stopPropagation()
           e.preventDefault()
           const mode: ShapeBuilderMode = e.altKey ? 'erase' : 'merge'

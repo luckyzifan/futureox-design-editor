@@ -650,3 +650,32 @@ describe('#6604 — cross-parent QuadTransform math, canvas drag isolation, and 
     expect(editor.state.doc.nodes[rect.id].transform).toEqual(afterEdgeDrag)
   })
 })
+
+test('#7739 quad corner follows live modifiers and exits on read-only transition',async()=>{
+  interfacePreference.set({uiMode:'sketch'})
+  const doc = blank('Perspective')
+  const rect = node('rectangle',100,100,100,100)
+  doc.nodes[rect.id] = rect
+  doc.pages[0].children = [rect.id]
+  const editor = track(doc)
+  editor.select([rect.id])
+  const show = () => root.render(<CanvasQuadTransform editor={editor} view={{x:0,y:0,zoom:1}}/>)
+  await act(async()=>{ expect(requestQuadTransform(editor)).toBe(true);show() })
+  const handle=mount.querySelector<SVGElement>('[data-testid="quad-transform-handle-0"]')!
+  const opposite={...quadTransformSnapshot()!.corners[2]}
+  await act(async()=>{
+    pointer('pointerdown',100,100,{buttons:1,metaKey:true},handle)
+    pointer('pointermove',110,110,{buttons:1,metaKey:true},handle)
+  })
+  expect(quadTransformSnapshot()?.corners[2]).toEqual(opposite)
+  await act(async()=>{
+    pointer('pointermove',120,120,{buttons:1},handle)
+    window.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'Escape',isComposing:true}))
+  })
+  expect(quadTransformSnapshot()).not.toBeNull()
+  expect(quadTransformSnapshot()?.corners[2]).not.toEqual(opposite)
+  editor.setMutationRestriction('Viewer')
+  await act(async()=>show())
+  expect(quadTransformSnapshot()).toBeNull()
+  expect(editor.interactionActive).toBe(false)
+})

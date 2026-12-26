@@ -337,3 +337,33 @@ describe('#5139 close all persisted local documents', () => {
     expect(f.trash).not.toHaveBeenCalled()
   })
 })
+
+it('#7755 stale milestone revisions cannot authorize a newer write', async()=>{
+  const f=fixture()
+  await f.session.start()
+  f.rename('First')
+  await f.session.save()
+  f.rename('Second')
+  await f.session.save()
+  expect(f.session.status.revision).toBe(2)
+  await expect(f.session.createWorkspaceMilestone(f.editor.state.doc,1,'Old')).rejects.toThrow()
+  expect(f.createMilestone).not.toHaveBeenCalled()
+  expect(f.session.status.conflict).toBe(true)
+})
+
+it('#7755 queued tabs resume after an automation save and opened background tabs cannot be purged',async()=>{
+  const f=fixture()
+  await f.session.start()
+  const next=f.record(blank('Second'))
+  const id=f.editor.state.doc.id
+  const guard={documentId:id,session:f.editor.sessionGeneration,expectedRevision:f.editor.state.version}
+  const save=f.session.automationWorkspace('workspace.save',{mutationId:'save_a',expectedStorageRevision:null},guard,new AbortController().signal)
+  const queued=f.session.openWorkspaceAndWait(next.id)
+  const saved=await save
+  expect(await queued).toBe(true)
+  expect(f.editor.state.doc.id).toBe(next.id)
+  const purge=vi.fn(async()=>cancelled)
+  Object.assign(f.store,{purge})
+  await expect(f.session.purgeWorkspaceFile(saved)).rejects.toThrow()
+  expect(purge).not.toHaveBeenCalled()
+})

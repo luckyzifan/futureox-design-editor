@@ -135,6 +135,8 @@ async function readEditorState(page) {
       id: doc.id,
       name: doc.name,
       revision: editor.state.revision ?? null,
+      outlines: !!editor.state.outlines,
+      pixelPreview: editor.state.pixelPreview,
       pageCount: doc.pages?.length ?? 0,
       nodeCount: Object.keys(doc.nodes || {}).length,
       selection: editor.state.selection ?? [],
@@ -413,6 +415,27 @@ try {
 
   const drawBox = await canvasLocator.boundingBox()
   await page.mouse.click(drawBox.x + drawBox.width * 0.5, drawBox.y + drawBox.height * 0.5)
+  if (process.platform === 'win32') {
+    // Live key delivery catches shortcuts intercepted before editor dispatch.
+    for (const [chord, field, on, off] of [
+      ['Control+Shift+o', 'outlines', true, false],
+      ['Control+Shift+p', 'pixelPreview', 1, 0],
+    ]) {
+      for (const value of [on, off]) {
+        await page.keyboard.press(chord)
+        await expect.poll(async () => (await readEditorState(page))?.[field]).toBe(value)
+        await expect(page.locator('.render-profile-panel')).toHaveCount(0)
+      }
+    }
+    await page.keyboard.press('Control+Shift+Slash')
+    const reference = page.locator('.shortcut-reference[data-windows-design]')
+    await expect(reference.getByRole('tab')).toHaveCount(14)
+    await reference.getByRole('tab', { name: /^(Text|文本)$/ }).click()
+    await expect(reference.locator('[data-shortcut-command="text-align-center"] kbd')).toHaveText('Ctrl+Alt+T')
+    await page.keyboard.press('Escape')
+    await expect(reference).toHaveCount(0)
+    await canvasLocator.focus()
+  }
   await page.keyboard.press('r')
   const startX = Math.round(drawBox.x + drawBox.width * 0.3)
   const startY = Math.round(drawBox.y + drawBox.height * 0.3)
@@ -558,7 +581,11 @@ try {
   const sidecar = new Sidecar(sidecarBinary, sidecarDir)
   try {
     await sidecar.request('health')
-    const reopenedFd = await sidecar.request('open', { path: fdOut })
+    // Electron may still own the exported file's exclusive lock. Decode the
+    // exact bytes captured above under a separate name in the test directory.
+    const verifyFd = path.join(exportsDir, 'regression-reopen.fd')
+    await writeFile(verifyFd, fdBytes, { flag: 'wx' })
+    const reopenedFd = await sidecar.request('open', { path: verifyFd })
     assert.equal(reopenedFd.document.name, targetDocName)
   } finally {
     await sidecar.stop()
