@@ -113,7 +113,30 @@ export function quadTransformPatch(node: DesignNode, quad: Quad): Partial<Design
     throw new Error('变换角点无效')
   }
   const affine = quadAffine(node.width, node.height, quad)
-  if (affine) return { transform: affine }
+  if (affine) {
+    const bx0 = Math.hypot(node.transform[0], node.transform[1])
+    const by0 = Math.hypot(node.transform[2], node.transform[3])
+    const bx1 = Math.hypot(affine[0], affine[1])
+    const by1 = Math.hypot(affine[2], affine[3])
+    const scaledAxes: ('width' | 'height')[] = []
+    if (Math.abs(bx1 - bx0) > 1e-6 * Math.max(1, bx0)) scaledAxes.push('width')
+    if (Math.abs(by1 - by0) > 1e-6 * Math.max(1, by0)) scaledAxes.push('height')
+    let cleanedBindings: Record<string, string> | undefined
+    let updateBindings = false
+    if (scaledAxes.length && node.bindings) {
+      const kept = Object.fromEntries(
+        Object.entries(node.bindings).filter(([key]) => !scaledAxes.includes(key as 'width' | 'height')),
+      )
+      if (Object.keys(kept).length !== Object.keys(node.bindings).length) {
+        updateBindings = true
+        cleanedBindings = Object.keys(kept).length ? kept : undefined
+      }
+    }
+    return {
+      transform: affine,
+      ...(updateBindings ? { bindings: cleanedBindings } : {}),
+    }
+  }
   const network = straightNetwork(node)
   const homography = unitQuadHomography(quad)
   if (!network || !homography) {
