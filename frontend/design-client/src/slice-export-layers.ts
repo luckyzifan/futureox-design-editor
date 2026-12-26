@@ -182,12 +182,34 @@ export function setSliceLayerMode(
 }
 
 /** Remap `sketchExportIncludedLayerIds` on duplicated slices when their
- * referenced layers were duplicated in the same group or multi-selection. */
+ * referenced layers were duplicated in the same group, copy/paste, page copy,
+ * or multi-selection. Supports native node IDs, case-insensitive UUIDs, and
+ * imported Sketch `do_objectID` bindings on source layers. */
 export function remapDuplicatedSliceIncludedLayerIds(
   doc: DesignDocument,
   idMap: ReadonlyMap<string, string>,
+  sourceDoc: DesignDocument = doc,
 ): void {
   if (!idMap.size) return
+  let aliasMap: Map<string, string> | undefined
+  const resolveMapped = (layerId: string): string | undefined => {
+    const direct = idMap.get(layerId)
+    if (direct) return direct
+    if (!aliasMap) {
+      aliasMap = new Map()
+      for (const [oldId, newId] of idMap) {
+        if (oldId === newId) continue
+        aliasMap.set(oldId.toUpperCase(), newId)
+        const src = sourceDoc.nodes[oldId]
+        if (!src || src.kind === 'slice') continue
+        for (const bindingKey of ['sketchObjectId', 'sketchLayerFromLibraryObjectID', 'sketchInstalledWireID'] as const) {
+          const bound = readBindingString(sourceDoc, src, bindingKey)
+          if (bound) aliasMap.set(bound.toUpperCase(), newId)
+        }
+      }
+    }
+    return aliasMap.get(layerId.toUpperCase())
+  }
   for (const copiedId of idMap.values()) {
     const node = doc.nodes[copiedId]
     if (!node || node.kind !== 'slice') continue
@@ -195,7 +217,7 @@ export function remapDuplicatedSliceIncludedLayerIds(
     if (!included.length) continue
     let changed = false
     const remapped = included.map(layerId => {
-      const next = idMap.get(layerId)
+      const next = resolveMapped(layerId)
       if (next && next !== layerId) {
         changed = true
         return next

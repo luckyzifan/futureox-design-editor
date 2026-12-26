@@ -11,18 +11,23 @@ import type { Drag } from './canvas-types'
 import type { UiMode } from './interface-preference'
 import type { Bounds, Point } from './model'
 
-/** Minimum horizontal drag in CSS pixels before Sketch Zoom enters scrubby zoom. */
+/** Minimum pointer drag distance in CSS pixels before Sketch Zoom enters scrubby zoom. */
 export const SCRUBBY_ZOOM_THRESHOLD_PX = 4
 
 /** Horizontal drag distance (CSS px) that doubles (right) or halves (left) zoom. */
 export const SCRUBBY_ZOOM_PIXELS_PER_DOUBLE = 120
+
+/** Active Sketch scrubby drags currently paused by holding Option/Alt so
+ * pointer release commits the frozen preview instead of jumping. */
+const pausedScrubbyDrags = new WeakSet<Drag>()
 
 export function hasScrubbyZoomActivated(
   startScreen: Point,
   currentScreen: Point,
   alreadyActive: boolean,
 ): boolean {
-  return alreadyActive || Math.abs(currentScreen.x - startScreen.x) >= SCRUBBY_ZOOM_THRESHOLD_PX
+  if (alreadyActive) return true
+  return Math.hypot(currentScreen.x - startScreen.x, currentScreen.y - startScreen.y) >= SCRUBBY_ZOOM_THRESHOLD_PX
 }
 
 export function scrubbyZoomFactor(
@@ -45,7 +50,8 @@ export function computeScrubbyZoomCamera(
   return zoomAt(startView, targetZoom, anchorScreen)
 }
 
-/** Update a Z-tool drag gesture: Sketch uses Scrubby Zoom on horizontal drag;
+/** Update a Z-tool drag gesture: Sketch uses Scrubby Zoom once total drag
+ * exceeds the click threshold (pausing preview while Option/Alt is held);
  * Figma keeps marquee zoom box selection. */
 export function updateCanvasZoomDrag(options: {
   d: Drag
@@ -59,11 +65,17 @@ export function updateCanvasZoomDrag(options: {
   const { d, uiMode, altKey, worldPoint, pointerScreen, scheduleView, setRubber } = options
   d.pointer = worldPoint
   if (uiMode === 'sketch') {
-    if (!altKey && hasScrubbyZoomActivated(d.screen, pointerScreen, !!d.scrubbyZoomActive)) {
+    if (hasScrubbyZoomActivated(d.screen, pointerScreen, !!d.scrubbyZoomActive)) {
       d.scrubbyZoomActive = true
-      const nextView = computeScrubbyZoomCamera(d.view, d.screen, pointerScreen.x)
-      d.scrubbyZoomView = nextView
-      scheduleView(nextView)
+      if (altKey) {
+        pausedScrubbyDrags.add(d)
+        d.scrubbyZoomView ??= d.view
+      } else {
+        pausedScrubbyDrags.delete(d)
+        const nextView = computeScrubbyZoomCamera(d.view, d.screen, pointerScreen.x)
+        d.scrubbyZoomView = nextView
+        scheduleView(nextView)
+      }
     }
     setRubber(null)
     return
@@ -81,13 +93,18 @@ export function resolveCanvasZoomRelease(options: {
   viewport: { width: number; height: number }
 }): { nextView: CanvasCamera; scrubby: boolean } {
   const { d, uiMode, altKey, releaseScreen, viewport } = options
-  if (uiMode === 'sketch' && d.scrubbyZoomActive) {
-    return {
-      nextView: computeScrubbyZoomCamera(d.view, d.screen, releaseScreen.x),
-      scrubby: true,
-    }
-  }
   if (uiMode === 'sketch') {
+    const scrubby = !!d.scrubbyZoomActive || hasScrubbyZoomActivated(d.screen, releaseScreen, false)
+    if (scrubby) {
+      const paused = altKey || pausedScrubbyDrags.has(d)
+      pausedScrubbyDrags.delete(d)
+      return {
+        nextView: paused
+          ? (d.scrubbyZoomView ?? d.view)
+          : computeScrubbyZoomCamera(d.view, d.screen, releaseScreen.x),
+        scrubby: true,
+      }
+    }
     return {
       nextView: zoomAt(d.view, zoomStep(d.view.zoom, altKey ? -1 : 1, uiMode), releaseScreen),
       scrubby: false,

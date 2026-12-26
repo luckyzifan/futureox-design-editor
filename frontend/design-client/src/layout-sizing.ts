@@ -487,6 +487,14 @@ export function reconcileWrappedSizing(
   }
 }
 
+/** Non-layout containers that support Sketch relative child sizing:
+ * frames and ordinary (non-boolean, non-graphic) groups (#7396). */
+function supportsFreeRelativeParent(parent: DesignNode | undefined): boolean {
+  if (!parent || parent.graphic) return false
+  if (parent.kind === 'frame') return true
+  return parent.kind === 'group' && !parent.booleanOperation
+}
+
 /** Restore temporarily parked flow sizing only where the destination parent
  * can consume it. A free canvas parent requires fixed dimensions, while an
  * absolute drop inside an auto-layout parent pins fixed axes plus `absolute`. */
@@ -515,7 +523,7 @@ export function restoreCanvasDropSizing(
         continue
       }
       if (saved) {
-        if (parent?.kind === 'frame' && (saved.width === 'relative' || saved.height === 'relative')) {
+        if (supportsFreeRelativeParent(parent) && (saved.width === 'relative' || saved.height === 'relative')) {
           const next = relativeSizingForParent(doc, node, parent, saved)
           clearGridPlacement(next)
           node.sizing = next
