@@ -36,7 +36,8 @@ import { TILE_SIDE, budgetTileLimit, displayTileBudget, lodBucketScale, tilesCov
 import { NATIVE_PAN_BACKING_MARGIN_X, NATIVE_PAN_BACKING_MARGIN_Y } from './navigation-backing'
 import { clipAlignedTile, planTilesAligned, planTilesWithPrefetchRim, tilePrefetchRings } from './tile-plan-aligned'
 import { preservesNativePanPhase, canvasLodScale, canvasRasterPlan, canvasRasterPhaseMatches, canvasSamplingDpr, canvasSamplingScale, motionRasterScale, nativeTileMotionScale, gestureRasterScale, gestureViewportCapture } from './canvas-raster-plan'
-import { needsEffectViewport, pageHasFilteredContent, pageHasSketchBackdrop } from './canvas-effect-sampling'
+import { needsEffectViewport } from './canvas-effect-sampling'
+import { boardEffects } from './board-effects'
 import { scenePoseSource } from '../pose-document'
 import { frameTransform, presentationMatches, useDevicePixelRatio, useDisplayCapability } from './presentation'
 import { LodSnapshotCache } from './lod-snapshot-cache'
@@ -200,7 +201,7 @@ export function ProgressiveSurfaceImpl(
   // Keep its payload owners until React commits the successor display.
   const heldDisplay = useRef<DisplayFrame | null>(null)
   const nativeLeafHistory = import.meta.env.VITE_DESIGN_NATIVE_LEAF_HISTORY !== '0' && (
-    (!!historyLeaf && (historyLeaf.kind === 'vector' || historyLeaf.kind === 'text') && !historyLeaf.children.length &&
+    (!!historyLeaf && (historyLeaf.kind === 'vector' || historyLeaf.kind === 'text' || !!historyLeaf.instance) && (!historyLeaf.children.length || !!historyLeaf.instance) &&
       historyLeaf.effects.every(effect => !effect.visible || effect.kind === 'inner-shadow')) ||
     (residentEditHistory && pageShapeHistoryCandidate(heldDisplay.current?.document, doc, pageId)))
   const editHistoryFrame = useRef<{ frame: DisplayFrame; witness: SurfaceProps['document'] } | null>(null)
@@ -458,10 +459,8 @@ export function ProgressiveSurfaceImpl(
   const filterDocument = import.meta.env.VITE_DESIGN_RIGID_SIBLING_SELECTION === '1' &&
     props.interaction?.active && selectionCount > 16 && selectionCount <= 128
     ? scenePoseSource(doc)?.document ?? doc : doc
-  const filteredContent = useMemo(() => pageHasFilteredContent(filterDocument, pageId),
-    [filterDocument.nodes, filterDocument.pages, pageId])
-  const sketchBackdropContent = useMemo(() => pageHasSketchBackdrop(filterDocument, pageId),
-    [filterDocument.nodes, filterDocument.pages, pageId])
+  const { filteredContent, sketchBackdropContent } = useMemo(() => boardEffects(filterDocument, pageId),
+    [tableIdentity(filterDocument), filterDocument.pages, pageId])
   const dpr = useDevicePixelRatio()
   const clippedBoardSetting = import.meta.env.VITE_DESIGN_CLIPPED_BOARD_DRAG
   const poseTransportSetting = import.meta.env.VITE_DESIGN_CLIPPED_POSE_CURVE_RESOURCES

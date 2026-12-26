@@ -77,7 +77,12 @@ pub(crate) fn document_size_count_calls() -> usize {
 pub(crate) fn serialized_document_size(document: &Document) -> Result<usize, EditError> {
     #[cfg(test)]
     DOCUMENT_SIZE_COUNT_CALLS.with(|calls| calls.set(calls.get() + 1));
-    count_json_bytes(document, crate::capacity::document_byte_limit())
+    let limit = crate::capacity::document_byte_limit();
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(bytes) = crate::components::wire_budget::document(document, limit) {
+        return Ok(bytes);
+    }
+    count_json_bytes(document, limit)
         .map_err(|e| error("document_budget", e.to_string()))
 }
 fn shared_payload<T>(left: &Option<std::sync::Arc<T>>, right: &Option<std::sync::Arc<T>>) -> bool {

@@ -1,3 +1,4 @@
+import { observeOpen, exerciseSubtree } from './benchmark-editor-trace.mjs'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
@@ -6,9 +7,9 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 
-// node benchmark-editor-p0.mjs <checkout> <absolute fixture> <new result.json> [open|zoom|edit|kernel]
-// Use independent processes in ABBA order. Only the input and output hashes
-// and aggregate measurements leave the isolated scratch profile.
+// node benchmark-editor-p0.mjs <checkout> <absolute fixture> <new result.json> [open|zoom|edit|kernel|cold|instance|group]
+// Use independent processes in ABBA order. Keep measurements (including
+// camera state and fingerprints) private. Share only the comparator output.
 const [repo, file, output, mode = 'edit'] = process.argv.slice(2)
 assert(
   repo &&
@@ -18,7 +19,7 @@ assert(
     output &&
     path.isAbsolute(output) &&
     /\.json$/i.test(output) &&
-    ['open', 'zoom', 'edit', 'kernel'].includes(mode),
+    ['open', 'zoom', 'edit', 'kernel', 'cold', 'instance', 'group'].includes(mode),
   'Supply a checkout, an absolute design file, a new absolute .json output and the measurement mode',
 )
 const desktop = path.resolve(repo, 'frontend/design-desktop')
@@ -125,7 +126,8 @@ try {
     assertNativeZoomFrame(current, options)
     return describeAcceptedZoomFrame(current)
   }
-  // Inspect the document exclusively after timing. All edits use real input.
+  // Read state outside the action-to-ready interval. Subtree selection and
+  // property editing use the live editor. History is driven by the keyboard.
   const read = () =>
     canvas.evaluate((el) => {
       let f = el[Object.keys(el).find((x) => x.startsWith('__reactFiber$'))]
@@ -153,6 +155,7 @@ try {
         return Array.from(new Uint8Array(hash), (n) => n.toString(16).padStart(2, '0')).join('')
       })
   const field = page.locator('input[type=file][accept*=".fd"]').first()
+  const finishOpen = ['cold','instance','group','edit'].includes(mode) ? await observeOpen(page) : undefined
   await startTrace()
   const begin = performance.now()
   await field.setInputFiles(file)
@@ -166,6 +169,7 @@ try {
   const first = await ready()
   const open = performance.now() - begin
   const trace = await stopTrace()
+  if (finishOpen) result.openTrace = await finishOpen()
   const notice = page.getByRole('button', { name: '关闭导入提示', exact: true })
   if (await notice.isVisible()) await notice.click()
   await delay(400)
@@ -174,7 +178,9 @@ try {
   await ready({ zoom: state.view.zoom, zoomTolerance: 1e-6 })
   const initial = await pixels()
   await mark({ name: 'open', shell, open, ...first, ...trace, ...state, hash: initial })
-  if (mode === 'kernel') {
+  if (mode === 'instance' || mode === 'group') {
+    await exerciseSubtree({canvas, page, mark, read, ready, pixels, group: mode === 'group'})
+  } else if (mode === 'kernel') {
     const { measureResidentKernel } = await import('./measure-resident-kernel.mjs')
     const serialized = await canvas.evaluate(el => {
       let f = el[Object.keys(el).find(key => key.startsWith('__reactFiber$'))]
@@ -182,7 +188,7 @@ try {
       return JSON.stringify(f.memoizedProps.editor.state.doc)
     })
     result.kernel = await measureResidentKernel(repo, serialized, result.wasm)
-  } else if (mode !== 'open') {
+  } else if (mode !== 'open' && mode !== 'cold') {
     const box = await canvas.boundingBox()
     const x = box.x + box.width / 2,
       y = box.y + box.height / 2

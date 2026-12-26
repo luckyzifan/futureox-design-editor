@@ -1784,7 +1784,19 @@ export class KernelClient {
   }
   async warmCanvasPreparation() {
     if (!canWarmDesktopCanvas() || this.disposed) return
-    await this.request({ command: 'warm-canvas-preparation', backend: 'webgpu', channel: 'canvas' })
+    await this.submitGpu(() => this.request({ command: 'warm-canvas-preparation', backend: 'webgpu', channel: 'canvas' }))
+  }
+  /** Only a fresh local import owner may do speculative work. Do not set
+   * documentSnapshot, advance the public revision, or publish an ACK here.
+   * Adoption still supplies the complete authoritative wire and font scope. */
+  async stageCanvasDocument(wire: string, pageId: string) {
+    if (!canWarmDesktopCanvas() || !renderExecutionPolicy.desktopDisplay || !renderExecutionPolicy.desktopFullMath || this.disposed ||
+        wasmWorkerUsesLocalFonts(this.nativePreparationFailed) || this.documentRevision || this.sourceCanvas) return
+    await this.submitGpu(async () => {
+      if (this.disposed || this.documentRevision || this.sourceCanvas || this.nativePreparationFailed) return
+      await this.request({command: 'stage-canvas-document', channel: 'canvas', backend: 'webgpu',
+        document: wire, pageId})
+    })
   }
   renderSource(snapshot:SourceRenderSnapshot,options:KernelOptions,progress?:(tile:TileResult)=>void,signal?:AbortSignal,backendOverride?:BackendPreference):Promise<KernelResult> {
     if(this.disposed)return Promise.reject(Error('渲染器已关闭'))

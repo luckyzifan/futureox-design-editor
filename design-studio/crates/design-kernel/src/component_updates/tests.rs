@@ -2,6 +2,57 @@ use super::*;
 use serde_json::json;
 
 #[test]
+fn sliced_preparation_is_atomic_and_cannot_supersede_a_newer_model() {
+    let fonts = Fonts::new();
+    let json = serde_json::to_string(&fixture()).unwrap();
+    let mut state = State::default();
+    let old = state.start_warmup(&json, &fonts).unwrap();
+    let latest = state.start_warmup(&json, &fonts).unwrap();
+    state.cancel_warmup(old);
+    assert!(state.advance_warmup(old, &fonts).is_err());
+    for _ in 0..2 {
+        assert!(state.advance_warmup(latest, &fonts).unwrap().is_none());
+        assert!(state.document.is_none());
+        assert_eq!(state.receipt, 0);
+    }
+    let answer = state.advance_warmup(latest, &fonts).unwrap().unwrap();
+    let mut full = State::default();
+    assert_eq!(answer, full.full(&json, &fonts).unwrap());
+    assert_eq!(state.document, full.document);
+    assert_eq!(state.ledger.as_ref().unwrap().bytes(), full.ledger.as_ref().unwrap().bytes());
+    let pending = state.start_warmup(&json, &fonts).unwrap();
+    state.full(&json, &fonts).unwrap();
+    assert!(state.advance_warmup(pending, &fonts).is_err());
+    let cancelled = state.start_warmup(&json, &fonts).unwrap();
+    state.cancel_warmup(cancelled);
+    assert!(state.advance_warmup(cancelled, &fonts).is_err());
+    assert_eq!(state.receipt, 2);
+}
+
+#[test]
+fn master_index_tracks_a_swapped_instance_and_matches_the_full_plan() {
+    let fonts = Fonts::new();
+    let mut state = State::default();
+    state.full(&serde_json::to_string(&fixture()).unwrap(), &fonts).unwrap();
+    for master in ["b", "a"] {
+        let previous = state.document.as_ref().unwrap();
+        let mut next = previous.clone();
+        next.nodes.get_mut("ia").unwrap().instance.as_mut().unwrap().component_id = master.into();
+        next.nodes.get_mut(&format!("{master}-child")).unwrap().width += 1.;
+        let patch = DocumentPatch::between(previous, &next).unwrap();
+        let indexed = plan_patch_with(previous, &patch, state.topology.as_ref()).unwrap().unwrap();
+        let full = plan_patch(previous, &patch).unwrap().unwrap();
+        assert_eq!(indexed.instances, full.instances);
+        assert_eq!(indexed.roots, full.roots);
+        assert!(indexed.instances.contains("ia"));
+        state.patch(&serde_json::to_string(&patch).unwrap(), state.receipt, &fonts).unwrap();
+        resolve_full(&mut next, &fonts).unwrap();
+        assert_eq!(state.document.as_ref().unwrap(), &next);
+        state.topology.as_ref().unwrap().assert_matches(&next);
+    }
+}
+
+#[test]
 fn shared_component_reply_matches_stateless_expansion_and_wire_budget() {
     let fonts = Fonts::new();
     let mut document = fixture();

@@ -45,9 +45,33 @@ export function decodeFrameValue(bytes: Uint8Array): any {
     if(tag===4){need(8);const n=view.getFloat64(at,true);at+=8;if(!Number.isFinite(n))throw Error('Invalid frame number');return n}
     if(tag===5){const i=word();if(i>=strings.length)throw Error('Invalid frame string reference');return strings[i]}
     if(tag===6){const n=word();need(n);const text=decodeShortAsciiOrUtf8(bytes,at,n);at+=n;strings.push(text);return text}
-    if(tag===7){const result=[];while(true){need(1);if(bytes[at]===0){at++;return result}result.push(value())}}
+    if(tag===7){
+      const result = []
+      for (;;) {
+        need(1)
+        if (bytes[at] === 0) { at++; return result }
+        // Transforms, bounds and paint records contain long number runs.
+        // Keep the binary64 representation, including negative zero.
+        if (bytes[at] === 4) {
+          need(9)
+          const n = view.getFloat64(at + 1, true)
+          at += 9
+          if (!Number.isFinite(n)) throw Error('Invalid frame number')
+          result.push(n)
+        } else result.push(value())
+      }
+    }
     if(tag===8){const result:Record<string,unknown>={};while(true){need(1);if(bytes[at]===0){at++;return result}
-      const key=value();if(typeof key!=='string'||Object.hasOwn(result,key))throw Error('Invalid frame map key')
+      let key
+      // Repeated property names dominate large packets. Read the existing
+      // string directly without recursive value dispatch or allocating a key.
+      if (bytes[at] === 5) {
+        at++
+        const index = word()
+        if (index >= strings.length) throw Error('Invalid frame string reference')
+        key = strings[index]
+      } else key = value()
+      if(typeof key!=='string'||Object.hasOwn(result,key))throw Error('Invalid frame map key')
       const decoded=value()
       // Ordinary metadata fields need no descriptor allocation. Preserve an
       // own __proto__ data property without invoking Object.prototype's setter.

@@ -2,6 +2,54 @@ use super::*;
 use crate::facet::sample_node;
 
 #[test]
+fn closed_subtree_removal_checks_projection_history_liveness_and_scope() {
+    let mut doc: Document = serde_json::from_str(&document_json()).unwrap();
+    doc.design_system = Some(serde_json::from_value(serde_json::json!({
+        "sketchContainers": {
+            "nodeMetadata": {"other":{"kept":true}, "leaf":{"remove":true}},
+            "textSourceLayouts": {"branch":{"remove":true}}
+        }
+    })).unwrap());
+    doc.nodes.get_mut("f1").unwrap().children = vec!["branch".into(), "other".into()];
+    let mut group = sample_node("branch", "group");
+    group.children = vec!["leaf".into()];
+    doc.nodes.insert("branch".into(), group);
+    doc.nodes.insert("leaf".into(), sample_node("leaf", "ellipse"));
+    doc.nodes.insert("other".into(), sample_node("other", "rectangle"));
+    let mut g = GraphApi::new(&serde_json::to_string(&doc).unwrap()).unwrap();
+    let before = g.document_json();
+    let handle = g.node_handle("leaf");
+    let other = g.store.arc_ptr("other");
+    let scope = EditScope::default();
+    let list = r#"["branch","leaf"]"#;
+    for invalid in [r#"["branch"]"#, r#"["other","branch"]"#, r#"["leaf","leaf"]"#, "[]", "{"] {
+        assert!(g.remove_subtree_scoped("f1", 0, invalid, scope).is_err());
+    }
+    assert!(g.remove_subtree_scoped("f1", 1, list, scope).is_err());
+    g.set_document_readonly(true);
+    assert!(matches!(g.remove_subtree_scoped("f1", 0, list, scope), Err(Error::ReadOnly)));
+    g.set_document_readonly(false);
+    assert_eq!(g.undo_depth(), 0);
+    assert_eq!(g.document_json(), before);
+    g.remove_subtree_scoped("f1", 0, list, scope).unwrap();
+    assert!(!g.node_exists(handle));
+    assert_eq!(g.store.arc_ptr("other"), other);
+    let metadata = &g.base.design_system.as_ref().unwrap().sketch_containers;
+    assert_eq!(metadata["nodeMetadata"], serde_json::json!({"other":{"kept":true}}));
+    assert_eq!(metadata["textSourceLayouts"], serde_json::json!({}));
+    let after = g.document_json();
+    assert!(g.undo().unwrap());
+    assert_eq!(g.document_json(), before);
+    assert!(g.redo().unwrap());
+    assert_eq!(g.document_json(), after);
+    g.remove_subtree_scoped("p1", 0, r#"["f1","other"]"#, scope).unwrap();
+    assert!(g.base.pages[0].children.is_empty());
+    assert!(g.store.get("p1").unwrap().children.is_empty());
+    assert!(g.undo().unwrap());
+    assert_eq!(g.document_json(), after);
+}
+
+#[test]
 fn page_leaf_delete_stages_metadata_and_store_before_commit() {
     let mut api = GraphApi::new(&document_json()).unwrap();
     let original = api.document_json();

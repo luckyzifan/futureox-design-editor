@@ -1,4 +1,4 @@
-import { pageShapeEdit } from './page-shape-edit'
+import { structuralEdit, instanceOpacityOnly } from './component-edit-scope'
 import { removeLayers } from './remove-layers'
 import { publishReadOnly, restrictionMessage } from './read-only-observers'
 import { GeometryCancelled, applyGeometry, flattenSelection } from './editor-geometry-actions'
@@ -1255,7 +1255,7 @@ export class Editor {
       // keeps the check on plain structurally shared records and prevents any
       // component/connector/layout walk from observing an invalid tree.
       let authored = produceTextPathSyncedDraft(before.doc, fn)
-      const shape = !this.pausesSmartLayout && this.publicationValid(before.doc) ? pageShapeEdit(before.doc, authored) : undefined
+      const shape = !this.pausesSmartLayout && this.publicationValid(before.doc) ? structuralEdit(before.doc, authored) : undefined
       if (shape) authored = shape.document
       if (!shape && before.doc.schemaVersion < TEXT_BASELINE_OFFSET_SCHEMA && hasSchema43Features(authored)) authored = produceDocumentDraft(authored, draft => { draft.schemaVersion = TEXT_BASELINE_OFFSET_SCHEMA })
       if (!shape && before.doc.schemaVersion < SHADER_CODE_LAYER_SCHEMA && hasSchema44Features(authored)) authored = produceDocumentDraft(authored, draft => { draft.schemaVersion = SHADER_CODE_LAYER_SCHEMA })
@@ -1517,8 +1517,9 @@ export class Editor {
         if (!skipDeletedScan) prunePrototypeReferences(before.doc, draft as DesignDocument)
       }))
       const paused = this.pausesSmartLayout
-      const independent = !paused && !local && !scope && !certifiedPose && this.publicationValid(before.doc) &&
-        (independentPageRemoval(before.doc, d) || selection?.length === 1 && independentStrokeAppend(before.doc, d, selection[0]))
+      const eligible = !paused && !local && !scope && !certifiedPose && this.publicationValid(before.doc)
+      const opacity = eligible && instanceOpacityOnly(before.doc, d)
+      const independent = eligible && (opacity || independentPageRemoval(before.doc, d) || selection?.length === 1 && independentStrokeAppend(before.doc, d, selection[0]))
       const resolvedLayout = local || certifiedPose || independent || (scope && !scope.layout)
         ? d : kernelLayout(d, before.doc, false, paused, this.state.page)
       const laid = reconcilePostLayoutTextPaths(d, paused ? rebasePausedSmartLayouts(before.doc, resolvedLayout) : resolvedLayout, next => kernelLayout(next, before.doc, false, paused, this.state.page), paused ? next => rebasePausedSmartLayouts(before.doc, next) : undefined)
@@ -1545,7 +1546,7 @@ export class Editor {
       const pubScope = certifiedIds && scope
         ? { pageId: scope.pageId, ids: certifiedIds }
         : scope && validationIds ? { pageId: scope.pageId, ids: validationIds } : undefined
-      resolved=this.validatePublication(resolved,before.doc, pubScope)
+      resolved=this.validatePublication(resolved,before.doc, shape?.validateAll ? undefined : opacity && resolved === d ? opacity : pubScope)
       if (shape && resolved === shape.document) this.validatedPublications.add(resolved)
       if (resolved !== before.doc) this.admitSpatial(resolved)
       if (local) proveLocalEdit(before.doc,resolved)
@@ -2835,7 +2836,7 @@ export class Editor {
     this.change(
       label,
       (d) => {
-        removeLayers(d, ids, pruneEmpty)
+        removeLayers(d, ids, pruneEmpty, this.propertyPreviewWrite ? undefined : this.state.doc)
       },
       selection,
     )

@@ -150,6 +150,7 @@ pub(super) fn connector_targets_transformed_subtree_scan(
 
 pub(super) struct TopologyIndex {
     parents: HashMap<String, String>,
+    instances: HashMap<String, BTreeSet<String>>,
     connectors: HashSet<String>,
     code_blocks: HashSet<String>,
     auto_corners: usize,
@@ -160,6 +161,7 @@ pub(super) struct TopologyIndex {
 #[inline]
 fn topology_unchanged(old: &Node, next: &Node) -> bool {
     old.children == next.children
+        && old.instance.as_ref().map(|i| &i.component_id) == next.instance.as_ref().map(|i| &i.component_id)
         && old.connector.is_some() == next.connector.is_some()
         && is_code_block(old) == is_code_block(next)
         && old.auto_corners == next.auto_corners
@@ -171,6 +173,7 @@ impl TopologyIndex {
     pub(super) fn new(doc: &Document) -> Self {
         let mut index = Self {
             parents: HashMap::with_capacity(doc.nodes.len()),
+            instances: HashMap::new(),
             connectors: HashSet::new(),
             code_blocks: HashSet::new(),
             auto_corners: 0,
@@ -184,6 +187,9 @@ impl TopologyIndex {
     }
 
     fn insert_node(&mut self, id: &str, node: &Node) {
+        if let Some(instance) = &node.instance {
+            self.instances.entry(instance.component_id.clone()).or_default().insert(id.to_owned());
+        }
         for child in &node.children {
             self.parents.insert(child.clone(), id.to_owned());
         }
@@ -205,6 +211,14 @@ impl TopologyIndex {
     }
 
     fn remove_node(&mut self, id: &str, node: &Node) {
+        if let Some(instance) = &node.instance
+            && let Some(ids) = self.instances.get_mut(&instance.component_id)
+        {
+            ids.remove(id);
+            if ids.is_empty() {
+                self.instances.remove(&instance.component_id);
+            }
+        }
         for child in &node.children {
             if self.parents.get(child).is_some_and(|parent| parent == id) {
                 self.parents.remove(child);
@@ -225,6 +239,10 @@ impl TopologyIndex {
         if node.spatial.is_some() {
             self.spatials = self.spatials.saturating_sub(1);
         }
+    }
+
+    pub(super) fn instances_of(&self, master: &str) -> impl Iterator<Item = &String> {
+        self.instances.get(master).into_iter().flatten()
     }
 
     /// Update only the affected island after a validated scoped mutation.
@@ -308,6 +326,7 @@ impl TopologyIndex {
     pub(super) fn assert_matches(&self, doc: &Document) {
         let fresh = Self::new(doc);
         assert_eq!(self.parents, fresh.parents, "topology parents drifted");
+        assert_eq!(self.instances, fresh.instances, "component targets drifted");
         assert_eq!(
             self.connectors, fresh.connectors,
             "topology connectors drifted"

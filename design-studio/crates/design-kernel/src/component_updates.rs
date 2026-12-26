@@ -13,6 +13,8 @@ mod byte_ledger;
 pub(crate) mod nested_drag;
 mod pose;
 mod topology;
+#[cfg(any(test, target_arch = "wasm32"))]
+mod warmup;
 use topology::{
     ParentLookup, TopologyIndex, ancestors, borrowed_parents,
     connector_targets_transformed_subtree_scan,
@@ -291,7 +293,18 @@ fn plan_patch_with_parents(
     if !definitions.is_empty() {
         for depth in 0..=32 {
             let count = definitions.len();
-            for id in before.nodes.keys() {
+            // The resident links cover the previous revision. Include patched
+            // rows too so swapping a master in this same transaction is seen.
+            // Re-check the new target below before expanding any island.
+            let candidates: BTreeSet<_>;
+            let visit: Box<dyn Iterator<Item = &String> + '_> = if let Some(index) = topology {
+                candidates = definitions.iter().flat_map(|master| index.instances_of(master))
+                    .chain(patch.nodes.keys()).collect();
+                Box::new(candidates.iter().copied())
+            } else {
+                Box::new(before.nodes.keys())
+            };
+            for id in visit {
                 let n = next(id);
                 if n.instance
                     .as_ref()
@@ -393,10 +406,19 @@ fn resolve_scoped_model(
     Ok(())
 }
 fn resolve_full(doc: &mut Document, fonts: &Fonts) -> Result<Option<byte_ledger::Ledger>, String> {
+    resolve_definitions(doc)?;
+    resolve_geometry(doc, fonts)?;
+    certify_resolved(doc)
+}
+fn resolve_definitions(doc: &mut Document) -> Result<(), String> {
     design_system::resolve_authored(doc)?;
-    components::resolve(doc)?;
+    components::resolve(doc)
+}
+fn resolve_geometry(doc: &mut Document, fonts: &Fonts) -> Result<(), String> {
     layout::resolve(doc, fonts)?;
-    curve_boolean::resolve_with_fonts(doc, fonts)?;
+    curve_boolean::resolve_with_fonts(doc, fonts)
+}
+fn certify_resolved(doc: &mut Document) -> Result<Option<byte_ledger::Ledger>, String> {
     // Reuse the exact count we need for future edits. Oversize documents
     // go through the original check for its component-specific error.
     let ledger = byte_ledger::Ledger::new(doc)?;
@@ -425,6 +447,10 @@ struct Reply<'a> {
 }
 #[derive(Default)]
 pub struct State {
+    #[cfg(any(test, target_arch = "wasm32"))]
+    warmup: Option<Box<warmup::Pending>>,
+    #[cfg(any(test, target_arch = "wasm32"))]
+    warmup_serial: u32,
     document: Option<Document>,
     receipt: u32,
     ledger: Option<byte_ledger::Ledger>,
@@ -434,6 +460,8 @@ pub struct State {
 }
 impl State {
     pub fn clear(&mut self) {
+        #[cfg(any(test, target_arch = "wasm32"))]
+        { self.warmup = None; }
         self.document = None;
         self.ledger = None;
         self.topology = None;
