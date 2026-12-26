@@ -1,12 +1,14 @@
-import { parentRebaseMatrix, rebaseAnimationTracksForReparent } from './animation-rebase'
+import { parentRebaseMatrix, rebaseAnimationTracksForReparent, rebaseNodeLocalGeometryAnimations } from './animation-rebase'
 import { fitBounds } from './canvas-camera'
 import { selectionParentBounds } from './canvas-view'
+import { cloneValue } from './draft'
 import type { Editor } from './engine'
 import { realPages } from './fig-document'
 import { inverse, multiply, unionBounds, worldMatrix, type ParentMap } from './geometry'
 import { interfacePreference } from './interface-preference'
 import { pageMoveRoots } from './layer-drop'
 import { identity, uid, type DesignDocument, type Matrix, type Page } from './model'
+import { unbindNodeProperties } from './node-bindings'
 import { commitPendingEdits } from './pending-edits'
 import { migrateCrossPageReparent } from './reparent-page-migration'
 import { setNodeTransformWithRepeat, translateNodeWithRepeat } from './repeat-transforms'
@@ -134,8 +136,14 @@ function place(doc: DesignDocument, target: SendTarget, roots: string[], parents
     const width = Math.max(n.width, b.x + b.width + Math.max(0, b.x))
     const height = Math.max(n.height, b.y + b.height + Math.max(0, b.y))
     if (width === n.width && height === n.height) break
+    const previous = doc.animations?.length ? cloneValue(n) : undefined
+    const axes: ('width' | 'height')[] = []
+    if (width !== n.width) axes.push('width')
+    if (height !== n.height) axes.push('height')
+    unbindNodeProperties(n, axes)
     for (const [child, patch] of Object.entries(frameCropPatches(doc, id, { width, height })))
       Object.assign(doc.nodes[child], patch)
+    if (previous && doc.nodes[id]) rebaseNodeLocalGeometryAnimations(doc, previous, doc.nodes[id])
   }
   return deltas
 }

@@ -2,7 +2,9 @@
  * - Main Component: Push Changes to Main Component, Restore Main Component
  * - More Layout Options: Suggest Auto Layout, Remove All Auto Layout
  * - Delete Contents */
+import { current, isDraft } from 'immer'
 import { pruneAnimations } from './animation'
+import { rebaseNodeAnimations } from './animation-rebase'
 import { isSlotHost } from './component-slots'
 import { isExternalLibraryComponent } from './component-push-detach'
 import {
@@ -23,6 +25,8 @@ import {
   bounds,
   boxPoints,
   clampConnectorPoint,
+  multiply,
+  tryInverse,
   worldMatrix,
   type ParentMap,
 } from './geometry'
@@ -39,12 +43,16 @@ import {
   type ComponentInstance,
   type DesignDocument,
   type DesignNode,
+  type Matrix,
   type Sizing,
 } from './model'
 import { cleanupDeletedNodeMetadata, cleanupDeletedPatternSources } from './pattern-source-cleanup'
 import { commitPendingEdits } from './pending-edits'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 import { prunePrototypeReferences } from './prototype'
-import { deleteSketchNodeBinding } from './sketch-node-bindings'
+import { migrateCrossPageReparent } from './reparent-page-migration'
+import { deleteSketchNodeBinding, readSketchNodeBinding } from './sketch-node-bindings'
+import { readSliceIncludedLayerIds, setSliceIncludedLayerIds } from './slice-export-layers'
 import { migrateVariantAxisBindings, pruneVariantAxisBindings, VARIANT_BINDING_PREFIX } from './variant-binding-paths'
 
 export type FigmaObjectCommandId =
@@ -156,11 +164,18 @@ export function canPushChangesToMainComponent(
   if (!target || !componentId || !doc.nodes[componentId]?.component) {
     return { ok: false, reason: 'missing-main' }
   }
-  if (isEffectivelyLocked(doc, targetId, parents) || isEffectivelyLocked(doc, componentId, parents)) {
-    return { ok: false, reason: 'locked' }
-  }
+  const scope = createProtectedNodeScope(doc, parents)
   if (isExternalLibraryComponent(doc, componentId)) {
     return { ok: false, reason: 'external-library' }
+  }
+  const targetProtected = protectedNodeReason(doc, targetId, scope)
+  if (targetProtected === 'library') return { ok: false, reason: 'external-library' }
+  if (targetProtected !== null) return { ok: false, reason: 'protected-page' }
+  const mainProtected = protectedNodeReason(doc, componentId, scope)
+  if (mainProtected === 'library') return { ok: false, reason: 'external-library' }
+  if (mainProtected !== null) return { ok: false, reason: 'protected-page' }
+  if (isEffectivelyLocked(doc, targetId, parents) || isEffectivelyLocked(doc, componentId, parents)) {
+    return { ok: false, reason: 'locked' }
   }
   if (!instanceHasChanges(doc, targetId)) {
     return { ok: false, reason: 'no-changes' }
@@ -171,6 +186,7 @@ export function canPushChangesToMainComponent(
 export function pushSelectionChangesToMainComponent(editor: Editor): boolean {
   if (isReadOnlyEditor(editor) || !commitPendingEdits(editor)) return false
   const doc = editor.state.doc
+  if (isProtectedPage(doc, editor.state.page)) return false
   const parents = editor.parentMap(doc)
   const check = canPushChangesToMainComponent(doc, editor.state.selection, parents)
   if (!check.ok) {
@@ -208,12 +224,24 @@ export function canRestoreMainComponent(
   doc: DesignDocument,
   selection: readonly string[],
   parents: ParentMap = allParents(doc),
+  targetPageId?: string,
 ): ObjectCommandCheck<{ instanceId: string; componentId: string; mode: RestoreMainComponentMode }> {
   const instanceId = resolveOuterInstanceForRestore(doc, selection)
   if (!instanceId) return { ok: false, reason: 'select-one-instance' }
   const instNode = doc.nodes[instanceId]
   const spec = instNode?.instance
   if (!instNode || !spec) return { ok: false, reason: 'select-one-instance' }
+  const scope = createProtectedNodeScope(doc, parents)
+  if (protectedNodeReason(doc, instanceId, scope) !== null) {
+    return { ok: false, reason: 'protected-page' }
+  }
+  const instancePageId = ownerPageId(doc, instanceId, parents)
+  if (instancePageId && isProtectedPage(doc, instancePageId)) {
+    return { ok: false, reason: 'protected-page' }
+  }
+  if (targetPageId && isProtectedPage(doc, targetPageId)) {
+    return { ok: false, reason: 'protected-page' }
+  }
   if (isEffectivelyLocked(doc, instanceId, parents)) return { ok: false, reason: 'locked' }
   const componentId = spec.componentId
   const main = doc.nodes[componentId]
@@ -437,8 +465,9 @@ export function restoreMainComponentInDoc(
   instanceId: string,
   locale: InterfaceLocale = 'en',
 ): string | undefined {
+  if (isProtectedPage(draft, pageId)) return undefined
   const parents = allParents(draft)
-  const check = canRestoreMainComponent(draft, [instanceId], parents)
+  const check = canRestoreMainComponent(draft, [instanceId], parents, pageId)
   if (!check.ok) return undefined
   const targetPage = draft.pages.find(page => page.id === pageId)
   const instanceNode = draft.nodes[instanceId]
@@ -453,6 +482,8 @@ export function restoreMainComponentInDoc(
   if (check.mode === 'move-hidden' || check.mode === 'attach-unattached') {
     const main = draft.nodes[check.componentId]
     if (!main?.component) return undefined
+    const beforeDoc = isDraft(draft) ? current(draft) : cloneValue(draft)
+    const oldTransform: Matrix = [...main.transform]
     const effectiveProps = effectiveComponentProperties(draft, main.id, parents)
     const oldParentId = parents.get(main.id)
     let enclosingSet: DesignNode | undefined
@@ -498,6 +529,14 @@ export function restoreMainComponentInDoc(
       if (cleaned) main.sizing = cleaned
     }
     if (!targetPage.children.includes(main.id)) targetPage.children.push(main.id)
+    if (draft.animations?.length) {
+      const invOld = tryInverse(oldTransform)
+      const rebase: Matrix = invOld
+        ? multiply(main.transform, invOld)
+        : [1, 0, 0, 1, x - oldTransform[4], y - oldTransform[5]]
+      rebaseNodeAnimations(draft, [main.id], rebase)
+    }
+    migrateCrossPageReparent(beforeDoc, draft, parents, [main.id], pageId)
     return main.id
   }
 
@@ -537,8 +576,9 @@ export function restoreMainComponentInDoc(
 export function restoreSelectionMainComponent(editor: Editor): string | undefined {
   if (isReadOnlyEditor(editor) || !commitPendingEdits(editor)) return undefined
   const doc = editor.state.doc
+  if (isProtectedPage(doc, editor.state.page)) return undefined
   const parents = editor.parentMap(doc)
-  const check = canRestoreMainComponent(doc, editor.state.selection, parents)
+  const check = canRestoreMainComponent(doc, editor.state.selection, parents, editor.state.page)
   if (!check.ok) {
     if (check.reason === 'locked') {
       editor.notify('请先解锁选中的图层及其父级', { key: 'lockedLayerEditBlocked' })
@@ -570,6 +610,8 @@ export function canSuggestAutoLayout(
   if (!target || !container(target) || target.kind === 'section' || target.instance || target.instanceOrigin) {
     return { ok: false, reason: 'not-layout-container' }
   }
+  const scope = createProtectedNodeScope(doc, parents)
+  if (protectedNodeReason(doc, frameId, scope) !== null) return { ok: false, reason: 'protected-page' }
   if (isEffectivelyLocked(doc, frameId, parents)) return { ok: false, reason: 'locked' }
   return { ok: true, frameId }
 }
@@ -577,6 +619,7 @@ export function canSuggestAutoLayout(
 export function suggestAutoLayoutForSelection(editor: Editor): boolean {
   if (isReadOnlyEditor(editor) || !commitPendingEdits(editor)) return false
   const doc = editor.state.doc
+  if (isProtectedPage(doc, editor.state.page)) return false
   const parents = editor.parentMap(doc)
   const check = canSuggestAutoLayout(doc, editor.topSelection(), parents)
   if (!check.ok) {
@@ -610,11 +653,13 @@ function collectNestedAutoLayoutTargets(
   parents: ParentMap,
 ): ObjectCommandCheck<{ targetIds: string[] }> {
   if (!rootIds.length) return { ok: false, reason: 'no-selection' }
+  const scope = createProtectedNodeScope(doc, parents)
   const targetIds: string[] = []
   const visited = new Set<string>()
   for (const rootId of rootIds) {
     const root = doc.nodes[rootId]
     if (!root) return { ok: false, reason: 'no-selection' }
+    if (protectedNodeReason(doc, rootId, scope) !== null) return { ok: false, reason: 'protected-page' }
     if (root.instanceOrigin || root.instance) return { ok: false, reason: 'instance-structure' }
     if (isEffectivelyLocked(doc, rootId, parents)) return { ok: false, reason: 'locked' }
     const stack = [rootId]
@@ -625,6 +670,7 @@ function collectNestedAutoLayoutTargets(
       const n = doc.nodes[id]
       if (!n || n.instance || n.instanceOrigin) continue
       if (n.layout && n.layout.mode !== 'none') {
+        if (protectedNodeReason(doc, id, scope) !== null) return { ok: false, reason: 'protected-page' }
         if (isEffectivelyLocked(doc, id, parents)) return { ok: false, reason: 'locked' }
         for (const childId of n.children) {
           if (doc.nodes[childId]?.locked) return { ok: false, reason: 'locked' }
@@ -648,6 +694,8 @@ export function canRemoveAllAutoLayout(
 
 export function removeAllAutoLayoutInDoc(draft: DesignDocument, targetIds: readonly string[]): string[] {
   const parents = allParents(draft)
+  const scope = createProtectedNodeScope(draft, parents)
+  if (targetIds.some(id => protectedNodeReason(draft, id, scope) !== null)) return []
   const stripped = new Set(targetIds)
   const changed: string[] = []
   for (const id of targetIds) {
@@ -728,6 +776,7 @@ export function removeAllAutoLayoutInDoc(draft: DesignDocument, targetIds: reado
 export function removeAllAutoLayoutForSelection(editor: Editor): boolean {
   if (isReadOnlyEditor(editor) || !commitPendingEdits(editor)) return false
   const doc = editor.state.doc
+  if (isProtectedPage(doc, editor.state.page)) return false
   const parents = editor.parentMap(doc)
   const check = canRemoveAllAutoLayout(doc, editor.topSelection(), parents)
   if (!check.ok) {
@@ -783,6 +832,7 @@ export function canDeleteContents(
   parents: ParentMap = allParents(doc),
 ): ObjectCommandCheck<{ containerIds: string[]; childRootIds: string[]; slotHostClears: { hostId: string; instanceId: string; slotId: string; roots: string[] }[] }> {
   if (!selection.length) return { ok: false, reason: 'no-selection' }
+  const scope = createProtectedNodeScope(doc, parents)
   const containerIds: string[] = []
   const childRootIds: string[] = []
   const slotHostClears: { hostId: string; instanceId: string; slotId: string; roots: string[] }[] = []
@@ -791,6 +841,9 @@ export function canDeleteContents(
     if (!n || !container(n) || n.componentSet || n.booleanOperation) {
       return { ok: false, reason: 'not-container' }
     }
+    if (protectedNodeReason(doc, id, scope) !== null) {
+      return { ok: false, reason: 'protected-page' }
+    }
     if (n.instance && !n.instanceOrigin) {
       return { ok: false, reason: 'instance-structure' }
     }
@@ -798,6 +851,7 @@ export function canDeleteContents(
     if (n.instanceOrigin) {
       const assignment = slotHostAssignment(doc, id)
       if (!assignment) return { ok: false, reason: 'instance-structure' }
+      if (protectedNodeReason(doc, assignment.instanceId, scope) !== null) return { ok: false, reason: 'protected-page' }
       if (isEffectivelyLocked(doc, assignment.instanceId, parents)) return { ok: false, reason: 'locked' }
       if (assignment.roots.length) {
         slotHostClears.push({ hostId: id, ...assignment })
@@ -812,6 +866,7 @@ export function canDeleteContents(
   if (!childRootIds.length) return { ok: false, reason: 'empty-container' }
   const removed = collectRemovedSubtree(doc, childRootIds)
   for (const id of removed) {
+    if (protectedNodeReason(doc, id, scope) !== null) return { ok: false, reason: 'protected-page' }
     if (doc.nodes[id]?.locked) return { ok: false, reason: 'locked' }
   }
   // Fail closed if deleting descendants inside a Main Component would remove a
@@ -919,6 +974,25 @@ export function deleteContainerContentsInDoc(
     }
   }
 
+  // Prune removed descendants from every surviving Sketch slice's includedLayerIds.
+  const removedUpper = new Set<string>()
+  for (const id of removed) {
+    removedUpper.add(id.toUpperCase())
+    const beforeNode = before.nodes[id]
+    if (!beforeNode) continue
+    for (const aliasKey of ['sketchObjectId', 'sketchLayerFromLibraryObjectID', 'sketchInstalledWireID'] as const) {
+      const alias = readSketchNodeBinding(before, beforeNode, aliasKey)
+      if (alias) removedUpper.add(alias.toUpperCase())
+    }
+  }
+  for (const candidate of Object.values(draft.nodes)) {
+    if (candidate.kind !== 'slice') continue
+    const included = readSliceIncludedLayerIds(draft, candidate)
+    if (!included.length) continue
+    const kept = included.filter(entry => !removed.has(entry) && !removedUpper.has(entry.toUpperCase()))
+    if (kept.length !== included.length) setSliceIncludedLayerIds(draft, candidate, kept)
+  }
+
   // Clean animations, prototype refs, pattern sources, and sketch metadata.
   pruneAnimations(draft)
   cleanupDeletedPatternSources(draft, removed)
@@ -930,6 +1004,7 @@ export function deleteContainerContentsInDoc(
 export function deleteSelectionContents(editor: Editor): boolean {
   if (isReadOnlyEditor(editor) || !commitPendingEdits(editor)) return false
   const before = editor.state.doc
+  if (isProtectedPage(before, editor.state.page)) return false
   const parents = editor.parentMap(before)
   const roots = editor.topSelection()
   const check = canDeleteContents(before, roots, parents)
@@ -956,17 +1031,21 @@ export function figmaObjectCommandReason(
 ): string | undefined {
   const doc = editor.state.doc
   const parents = editor.parentMap(doc)
+  const protectedReason = localeText(locale, '受保护页面为只读，无法修改', 'Protected or read-only pages cannot be modified')
+  if (isProtectedPage(doc, editor.state.page)) return protectedReason
   if (command === 'push-instance-changes') {
     const check = canPushChangesToMainComponent(doc, editor.state.selection, parents)
     if (check.ok) return undefined
+    if (check.reason === 'protected-page') return protectedReason
     if (check.reason === 'locked') return localeText(locale, '实例或主组件已锁定', 'The instance or main component is locked')
     if (check.reason === 'external-library') return localeText(locale, '外部组件库的主组件为只读', 'External library main components are read-only')
     if (check.reason === 'no-changes') return localeText(locale, '当前实例没有可推送的更改', 'This instance has no changes to push')
     return localeText(locale, '请选择一个组件实例', 'Select one component instance')
   }
   if (command === 'restore-main-component') {
-    const check = canRestoreMainComponent(doc, editor.state.selection, parents)
+    const check = canRestoreMainComponent(doc, editor.state.selection, parents, editor.state.page)
     if (check.ok) return undefined
+    if (check.reason === 'protected-page') return protectedReason
     if (check.reason === 'locked') return localeText(locale, '实例或主组件已锁定', 'The instance or main component is locked')
     if (check.reason === 'already-visible') return localeText(locale, '主组件已存在于可见页面中', 'The main component is already on a visible page')
     return localeText(locale, '请选择主组件已缺失或归档的组件实例', 'Select an instance whose main component is archived or missing')
@@ -974,18 +1053,21 @@ export function figmaObjectCommandReason(
   if (command === 'suggest-auto-layout') {
     const check = canSuggestAutoLayout(doc, editor.topSelection(), parents)
     if (check.ok) return undefined
+    if (check.reason === 'protected-page') return protectedReason
     if (check.reason === 'locked') return localeText(locale, '所选图层已锁定', 'The selection is locked')
     return localeText(locale, '请选择单个非分区的画框或编组', 'Select one frame or group (not a section)')
   }
   if (command === 'remove-all-auto-layout') {
     const check = canRemoveAllAutoLayout(doc, editor.topSelection(), parents)
     if (check.ok) return undefined
+    if (check.reason === 'protected-page') return protectedReason
     if (check.reason === 'locked') return localeText(locale, '选区或其嵌套自动布局图层已锁定', 'The selection or a nested auto-layout layer is locked')
     if (check.reason === 'instance-structure') return localeText(locale, '请先分离实例再移除自动布局', 'Detach the instance before removing auto layout')
     return localeText(locale, '所选图层及其子级没有自动布局', 'No auto layout found in selection or descendants')
   }
   const check = canDeleteContents(doc, editor.topSelection(), parents)
   if (check.ok) return undefined
+  if (check.reason === 'protected-page') return protectedReason
   if (check.reason === 'locked') return localeText(locale, '所选容器或其子图层已锁定', 'The container or a child layer is locked')
   if (check.reason === 'instance-structure') return localeText(locale, '实例内部结构由主组件控制，请先分离实例', 'Detach the instance before deleting its contents')
   if (check.reason === 'assigned-slot-descendant') return localeText(locale, '请先重置或分离已使用内部插槽的实例', 'Reset or detach instances using nested slots first')

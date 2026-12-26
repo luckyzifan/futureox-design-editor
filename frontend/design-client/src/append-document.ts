@@ -1,4 +1,5 @@
 import { assertFdAppendSupported } from './fd-extensions'
+import { isProtectedPage, protectedPageIds } from './fig-document'
 import { copySketchOrdinaryGroupBinding } from './sketch-node-bindings'
 import { cloneValue } from './draft'
 import { equalValue } from './document-patch'
@@ -84,7 +85,9 @@ export function appendDocument(target: DesignDocument, source: DesignDocument, p
   assertFdAppendSupported(source)
   const page = target.pages.find(p => p.id === pageId)
   if (!page) throw new Error('追加导入的页面已不存在')
-  const sourcePages = source.pages.filter(p => p.children.length)
+  if (isProtectedPage(target, pageId)) throw new Error('不能向受保护或只读页面追加导入图层')
+  const hiddenSourcePages = protectedPageIds(source)
+  const sourcePages = source.pages.filter(p => !hiddenSourcePages.has(p.id) && p.children.length)
   if (!sourcePages.length) throw new Error('文件没有可导入的图层')
   const localCatalogs = planLocalCatalogs(target, source)
   const empty = !Object.keys(target.nodes).length
@@ -125,7 +128,10 @@ export function appendDocument(target: DesignDocument, source: DesignDocument, p
       if (n) pending.push(...n.children)
     }
   }
-  const roots = sourcePages.flatMap(p => p.children), nodes = Object.values(source.nodes)
+  const roots = sourcePages.flatMap(p => p.children)
+  const nodes = [...sourcePageOf.keys()]
+    .map(id => source.nodes[id])
+    .filter((entry): entry is DesignNode => entry !== undefined)
   const includedIds = new Set(nodes.map(n => n.id))
   const semantics = captureClipboardSemantics(source, nodes, roots)
   // A canvas has one default prototype start; keep it when appending another

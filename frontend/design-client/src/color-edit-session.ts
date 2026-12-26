@@ -116,12 +116,16 @@ export class ColorEditSession {
   checkpoint(): boolean {
     if (!this.active || !this.canCommit) return false
     if (!this.dirty) return true
+    const committedColor = this.value.color
     this.transition = true
     let result: PropertyPreviewResult
     try {
       result = this.editor.commitProperty(this.currentLease)
       if (result === 'committed' || result === 'unchanged') {
-        if (result === 'committed') { this.committedSteps++; this.undoneSteps = 0 }
+        if (result === 'committed') {
+          recentColorsStore.record(committedColor)
+          this.committedSteps++; this.undoneSteps = 0
+        }
         if (!this.reopen()) { this.finish(); return false }
       } else {
         this.error = result === 'stale' ? '当前颜色已失效，请重新打开' : '颜色提交失败，输入已保留'
