@@ -1080,14 +1080,28 @@ describe('#7284 Figma Editor Main Menu keyboard navigation expands/collapses col
     await pressKey('ArrowDown')
     expect(document.activeElement).toBe(editSummary)
 
-    // Focus all-disabled 「文本」 group: ArrowRight expands it and stays on summary without jumping away
+    // Focus 「文本」 group: #5821 added always-enabled toggle-spell-check so ArrowRight focuses it and Escape collapses back
     await act(async () => { textSummary?.focus() })
     await pressKey('ArrowRight')
     expect(textGroup?.open).toBe(true)
-    expect(document.activeElement).toBe(textSummary)
+    expect(document.activeElement?.getAttribute('data-menu-command')).toBe('toggle-spell-check')
     await pressKey('Escape')
     expect(textGroup?.open).toBe(false)
     expect(document.activeElement).toBe(textSummary)
+    expect(closed).toBe(0)
+
+    // Clear selection so 「矢量」 group is genuinely all-disabled: ArrowRight expands and stays on summary
+    await act(async () => { ed.select([]) })
+    const vectorGroup = document.querySelector<HTMLDetailsElement>('details[data-figma-menu-section="vector"]')
+    const vectorSummary = vectorGroup?.querySelector<HTMLElement>('summary') ?? null
+    expect(vectorSummary).not.toBeNull()
+    await act(async () => { vectorSummary?.focus() })
+    await pressKey('ArrowRight')
+    expect(vectorGroup?.open).toBe(true)
+    expect(document.activeElement).toBe(vectorSummary)
+    await pressKey('Escape')
+    expect(vectorGroup?.open).toBe(false)
+    expect(document.activeElement).toBe(vectorSummary)
     expect(closed).toBe(0)
   })
 })
