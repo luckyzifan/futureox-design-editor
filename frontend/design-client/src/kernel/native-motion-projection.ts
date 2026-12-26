@@ -1,3 +1,4 @@
+import type { DisplayFrame, PaintedTile } from './resident-frame-history'
 import type { CanvasOverlay } from './gpu/canvas-overlay'
 import type { CanvasCamera } from '../canvas-camera'
 
@@ -44,4 +45,27 @@ export function motionChromeSupported(commands?: CanvasOverlay) {
   if (commands.selection || commands.guides?.length || commands.measurements?.length ||
       (commands.transforms && Object.keys(commands.transforms).length)) return false
   return !commands.labels?.some(label => label.kind !== 'frame-title' && label.kind !== 'section-title')
+}
+
+/** Avoid rebuilding a shrinking series of previews on the way back to a
+ * still-resident anchor. This can only suppress speculative work while
+ * another layer visibly covers the entire camera. It cannot certify the
+ * requested camera or suppress the final, equal-zoom handoff. */
+export function insideResidentReturn(frame: DisplayFrame, view: CanvasCamera, w: number, h: number,
+  dpr: number, live: ReadonlyMap<string, PaintedTile>, ready: ReadonlySet<string>,
+  device: {client:object | null; key?:string}) {
+  if (!device.client || !device.key || frame.preview || frame.adaptivePan ||
+      frame.width !== w || frame.height !== h || frame.dpr !== dpr || frame.samplingMode !== 'native' ||
+      !frame.ids.size || frame.rasterScale !== frame.view.zoom*dpr) return false
+  const scale = view.zoom / frame.view.zoom
+  const x = view.x - frame.view.x * scale, y = view.y - frame.view.y * scale
+  if (!(scale > 1 && scale <= 1.125 && x <= 0 && y <= 0 && x + w*scale >= w && y + h*scale >= h)) return false
+  for (const key of frame.ids) {
+    const tile = live.get(key)
+    if (!tile?.gpuTile || tile !== frame.residents.get(key) || !ready.has(key) ||
+        tile.document !== frame.document || tile.revision !== frame.revision ||
+        tile.zoom !== frame.rasterScale || tile.viewportPreview ||
+        tile.residentDevice?.client !== device.client || tile.residentDevice.key !== device.key) return false
+  }
+  return true
 }

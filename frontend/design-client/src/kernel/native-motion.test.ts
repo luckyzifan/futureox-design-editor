@@ -418,3 +418,35 @@ test('coalesced high zoom uses a verified native crop without certifying magnifi
  } finally {h.owner.dispose()}
  expect(h.owner.canPreviewDetail(centered(2.91),799,782,2)).toBe(false)
 })
+
+test('only a still-mounted exact GPU cohort may suppress a preview while returning inside its viewport', async()=>{
+  const {insideResidentReturn}=await import('./native-motion-projection')
+  const document={}, device={client:{},key:'active'}
+  const tile={document,revision:5,gpuTile:12,zoom:2,residentDevice:device}
+  const ready=new Set(['tile']), live=new Map([['tile',tile]])
+  const frame={document,revision:5,view:{x:100,y:20,zoom:1},width:800,height:600,dpr:2,rasterScale:2,
+    samplingMode:'native',ids:new Set(ready),residents:new Map(live)}
+  const view={x:70,y:-8,zoom:1.1}
+  type Input=Parameters<typeof insideResidentReturn>
+  const proof=(camera=view,change:object={},geometry=[800,600,2])=>insideResidentReturn(
+    {...frame,...change} as unknown as Input[0], camera,geometry[0],geometry[1],geometry[2],
+    live as unknown as Input[5],ready,device)
+  expect(proof()).toBe(true)
+  for(const missed of [frame.view,{...view,x:111},{...view,y:-39},{...view,zoom:1.13},
+      {...view,zoom:NaN},{...view,zoom:.8}]) expect(proof(missed)).toBe(false)
+  for(const change of [{revision:6},{document:{}},{rasterScale:1.8},{preview:true},
+      {adaptivePan:true},{ids:new Set()},{samplingMode:'density-cache'}]) expect(proof(view,change)).toBe(false)
+  expect(proof(view,{},[801,600,2])).toBe(false)
+  expect(proof(view,{},[800,600,1])).toBe(false)
+  for(const change of [{gpuTile:0},{viewportPreview:true},{residentDevice:{client:{},key:'active'}},
+      {residentDevice:{client:device.client,key:'lost'}}]){
+    const replacement={...tile,...change}
+    live.set('tile',replacement)
+    expect(proof(view,{residents:new Map(live)})).toBe(false)
+  }
+  live.set('tile',{...tile})
+  expect(proof()).toBe(false)
+  live.set('tile',tile)
+  ready.clear()
+  expect(proof()).toBe(false)
+})

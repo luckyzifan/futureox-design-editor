@@ -165,6 +165,11 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
     const visualAllowed = canProjectVisual(p, backing)
     if (!visualAllowed || !projection || !backing) return
     const sameDoc = backing.source.document === p.sourceDocument
+    // A wheel or pan publishes the input synchronously, then republishes it
+    // when that exact camera commits. Only skip the second camera listener.
+    // Layout and real worker receipts still revalidate the backing and SVG.
+    if (sameDoc && !p.commandCamera && !panOwner?.isCommandView?.(live) &&
+        projection.hasNativePose(live) && canvas.current?.isConnected) return
     projection.history.bind(currentHistoryScope.current)
     // Project directly from a verified native crop above the resident
     // backing's preview limit. Do not wait for a React commit on reversal.

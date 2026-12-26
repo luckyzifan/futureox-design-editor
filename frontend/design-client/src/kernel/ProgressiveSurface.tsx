@@ -12,7 +12,7 @@ import { NavigationRefinementScheduler, navigationRefinementBudgetMs } from './n
 import { navigationPreviewContinues, navigationPreviewScheduleKey } from './navigation-preview-schedule'
 import { reuseNavigationTiles } from './navigation-reuse'
 import { isOptInFlagEnabled } from './render-flag-policy'
-import { nativeProjectionCovers } from './native-motion-projection'
+import { insideResidentReturn, nativeProjectionCovers } from './native-motion-projection'
 import { NativeMotionPreview, motionChromeSupported } from './NativeMotionPreview'
 import { NavigationCost, ZoomDemand } from './navigation-cost'
 import { initializeKernelModule } from './module'
@@ -1459,7 +1459,8 @@ export function ProgressiveSurfaceImpl(
     const scheduleKey = navigationSchedulePending.current
     const covered = import.meta.env.VITE_DESIGN_SHARED_MOTION === '1' && !scheduleKey &&
       (props.panGestureActive || navigationZoom.active) && !preflightSync.current && syncedDoc.current === doc &&
-      displayed?.document === doc && displayed.revision === contract.revision && nativeProjectionCovers(tilesHost.current, requestedView, !props.panGestureActive && navigationZoom.zoomingOut === true)
+      displayed?.document === doc && displayed.revision === contract.revision && nativeProjectionCovers(tilesHost.current, requestedView,
+        !props.panGestureActive && navigationZoom.zoomingOut === true && !(previewDevice.current.client === c && insideResidentReturn(displayed, requestedView, width, height, dpr, tileRef.current, ready.current, previewDevice.current)))
     if (covered || navigationPreviewContinues(navigationScheduleOwned.current, scheduleKey)) {
       const pendingPreflight = preflightSync.current
       if (pendingPreflight && !pendingPreflight.disposed) {

@@ -138,6 +138,7 @@ import React, { lazy, memo, Suspense, useCallback, useEffect, useImperativeHandl
 import type { Editor, EditorState, Tool, View } from './engine'
 import { offerLocalPngDrop } from './plugins/local-png-drop'
 import { KernelSurface, type PresentedFrame } from './kernel/Surface'
+import { listenForCapturedPan, alreadyPanned } from './native-pan-input'
 import { PAN_RERENDER_MARGIN_PX, PanStableFrames, cameraStageWriter, cameraSample, stageHasCamera, projectedPanSnapshot, isZoomWithinCameraFreeBudget } from './canvas-camera-free'
 import { isOptInFlagEnabled } from './kernel/render-flag-policy'
 import { NativeSourceSurface } from './kernel/NativeSourceSurface'
@@ -997,16 +998,13 @@ export function Canvas({ editor, checkVisual, pencilDocked = false, vectorToolba
   }), [editor])
   const queuePointerMove = (event: React.PointerEvent) => actionTrace.cpu.run(CpuStage.pointerQueue, () => queuePointerMoveImpl(event), drag.current?.actionToken)
   const queuePointerMoveImpl = (event: React.PointerEvent) => {
-    // The two finger camera is frame-exact: it must not be deferred behind
-    // gesture frame batching.
     if (event.pointerType === 'touch' && gesturePointerMove(event)) return
     const active = drag.current
     if (active?.pointerId === event.pointerId) { if (active.ownerButtonReleased) return; if (((event.buttons ?? 0) & 2) !== 0 && dragButtonOwner(active) !== 2) active.secondaryRight = true; if (dragOwnerButtonReleased(active, event.buttons ?? 0)) { cancelQueuedMove(); moveCallback.current(event); return } }
     const hover = !active && !pencil.current && !utility.active()
-    // A captured Mac pan already parks one latest view in the editor.
     if (active?.kind === 'pan' && import.meta.env.VITE_DESIGN_SHARED_MOTION === '1' &&
         dispatchCapturedPan(active, event, editor, desktopBridge()?.platform)) {
-      cancelQueuedMove(); moveCallback.current(event); return
+      cancelQueuedMove(); if (!alreadyPanned(active.lastInput, event)) moveCallback.current(event); return
     }
     const latestOnly = active && (LATEST_ONLY_DRAGS.has(active.kind) ||
       active.kind === 'vertex' && !!active.node)
@@ -1460,6 +1458,8 @@ export function Canvas({ editor, checkVisual, pencilDocked = false, vectorToolba
     marqueeHeld.current = false; vectorMarqueeHeld.current = false; setMarqueeKeyHeld(false)
   }, [editor, editor.sessionGeneration, state.page])
   const [panning, setPanning] = useState(false)
+  useLayoutEffect(() => nativeCamera && panning ? listenForCapturedPan(host.current, editor, drag, stage, moveCallback) : undefined,
+    [nativeCamera, panning, editor, drag])
   const [wheelPanning, setWheelPanning] = useState(false)
   const wheelPanTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const clearWheelPan = () => {
@@ -5894,12 +5894,12 @@ export function Canvas({ editor, checkVisual, pencilDocked = false, vectorToolba
     !figmaPrototype && !sketchInteraction && !selectedMaterialBox && !pickSourceMaterial
   cameraFreeActiveRef.current = cameraFreeActive
   shellStore.active.current = cameraFreeActive
-  // The renderer consumes committed cameras. Only overlay leaves need to
-  // subscribe again to the presentation receipt emitted by that renderer.
+  // Only overlay leaves need a second subscription to renderer receipts.
   const panRead = nativeCamera && cameraFreeActive && (panning || wheelPanning) ? projectedPanSnapshot(editor, stage) : undefined
   const cameraLeaf = cameraFreeFlag
     ? (children: (camera: View, display: CanvasCamera) => React.ReactNode, renderer = false) =>
         <CanvasCameraLeaf editor={editor} display={overlayCamera} readView={renderer ? panRead : undefined}
+          wheelStage={renderer && nativeCamera && cameraFreeActive && !panRead ? stage : undefined}
           presented={renderer && nativeCamera ? undefined : presentedSignal}>{children}</CanvasCameraLeaf>
     : (children: (camera: View, display: CanvasCamera) => React.ReactNode) => children(view, displayView)
   return (
