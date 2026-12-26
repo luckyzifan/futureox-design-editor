@@ -34,6 +34,8 @@ use sketch_path_fillet::apply_sketch_shape_path_corners;
 use sketch_path_fillet::import_fig_via_converter;
 #[cfg(all(test, unix))]
 use sketch_path_fillet::import_fig_via_converter_at;
+#[path = "sketch_text_lists.rs"]
+mod sketch_text_lists;
 #[path = "sketch_text_path.rs"]
 mod sketch_text_path;
 #[path = "start_points.rs"]
@@ -2513,10 +2515,7 @@ impl<'a> Importer<'a> {
                                         .unwrap_or(0.),
                                     ..crate::font::TextParagraph::default()
                                 };
-                                if let Some((list, level)) = sketch_native_text_list(p) {
-                                    value.list = list;
-                                    value.list_level = level;
-                                }
+                                sketch_text_lists::apply_native_list_to_paragraph(p, &mut value);
                                 if value.validate().is_ok() {
                                     Some(value)
                                 } else {
@@ -2650,10 +2649,7 @@ impl<'a> Importer<'a> {
                                 // allowsDefaultTighteningForTruncation has no
                                 // kernel TextStyle slot; ride bindings and
                                 // report instead of silently dropping.
-                                if let Some((list, level)) = sketch_native_text_list(para) {
-                                    style.list = list;
-                                    style.list_level = level;
-                                }
+                                sketch_text_lists::apply_native_list_to_style(para, &mut style);
                                 if sketch_bool(para.get("allowsDefaultTighteningForTruncation"))
                                     == Some(true)
                                 {
@@ -2724,8 +2720,7 @@ impl<'a> Importer<'a> {
                             && p.align == style.align
                             && p.spacing == style.paragraph_spacing
                             && p.indent == style.paragraph_indent
-                            && p.list == style.list
-                            && p.list_level == style.list_level
+                            && sketch_text_lists::paragraph_matches_style_list(p, &style)
                     })
                 }) {
                     for run in &mut node.text_runs {
@@ -2829,10 +2824,7 @@ impl<'a> Importer<'a> {
                                 .entry("sketchParagraphLineSpacing".into())
                                 .or_insert_with(|| json!({"default": ls}).to_string());
                         }
-                        if let Some((list, level)) = sketch_native_text_list(para) {
-                            style.list = list;
-                            style.list_level = level;
-                        }
+                        sketch_text_lists::apply_native_list_to_style(para, &mut style);
                     }
                     if let Some(kerning) = encoded
                         .get("kerning")

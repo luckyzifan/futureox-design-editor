@@ -36,6 +36,7 @@ struct ExportSchemaFeatures {
     extended_text: bool,
     text_typography: bool,
     text_direction: bool,
+    text_checklist: bool,
     open_type: bool,
     export_bounds: bool,
     export_options: bool,
@@ -100,6 +101,7 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
         extended_text,
         text_typography,
         text_direction,
+        text_checklist,
         open_type,
         export_bounds,
         export_options,
@@ -507,11 +509,20 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
         (
             "LineType",
             0,
-            vec![
-                ("PLAIN", "", false),
-                ("ORDERED_LIST", "", false),
-                ("UNORDERED_LIST", "", false),
-            ],
+            if text_checklist {
+                vec![
+                    ("PLAIN", "", false),
+                    ("ORDERED_LIST", "", false),
+                    ("UNORDERED_LIST", "", false),
+                    ("CHECKLIST", "", false),
+                ]
+            } else {
+                vec![
+                    ("PLAIN", "", false),
+                    ("ORDERED_LIST", "", false),
+                    ("UNORDERED_LIST", "", false),
+                ]
+            },
         ),
         ("Axis", 0, vec![("X", "", false), ("Y", "", false)]),
         (
@@ -2531,6 +2542,7 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
                         ("TextLineData", "directionality") => 12,
                         ("TextLineData", "directionalityIntent") => 13,
                         ("TextLineData", "isLineChecked") => 5,
+                        ("LineType", "CHECKLIST") => 5,
                         ("Stroke", "strokeJoin") => 9,
                         ("Stroke", "miterLimit") => 10,
                         ("Stroke", "dashPattern") => 11,
@@ -2715,18 +2727,22 @@ pub fn encode_snapshot(
         {
             features.text_typography = true;
         }
-        if n.get("textData")
+        if let Some(lines) = n
+            .get("textData")
             .and_then(|td| td.get("lines"))
             .and_then(Value::as_array)
-            .is_some_and(|lines| {
-                lines.iter().any(|line| {
-                    line.get("sourceDirectionality").is_some()
-                        || line.get("directionality").is_some()
-                        || line.get("directionalityIntent").is_some()
-                })
-            })
         {
-            features.text_direction = true;
+            for line in lines {
+                if line.get("sourceDirectionality").is_some()
+                    || line.get("directionality").is_some()
+                    || line.get("directionalityIntent").is_some()
+                {
+                    features.text_direction = true;
+                }
+                if line.get("lineType").and_then(Value::as_str) == Some("CHECKLIST") {
+                    features.text_checklist = true;
+                }
+            }
         }
         if has_open_type_fields(n) {
             features.open_type = true;

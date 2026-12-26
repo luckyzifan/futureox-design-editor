@@ -496,9 +496,21 @@ fn discard_unrepresentable_text_style(
         discarded.note("discarded-text-style-line-box-baseline", &format!("{base}.lineBoxBaseline"));
     }
     if !text.list.is_empty() && text.list != "none" {
-        object.remove("list");
-        object.remove("listLevel");
-        object.remove("listSpacing");
+        for key in [
+            "list",
+            "listLevel",
+            "listSpacing",
+            "listStart",
+            "listStartOffset",
+            "isFirstLineOfList",
+            "checklistChecked",
+            "listPrefix",
+            "listSuffix",
+            "listBullet",
+            "listNumberStyle",
+        ] {
+            object.remove(key);
+        }
         discarded.note("discarded-text-style-list", &format!("{base}.list"));
     }
     if !matches!(text.wrap_style.as_str(), "" | "auto" | "balance" | "pretty") {
