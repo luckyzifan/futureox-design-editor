@@ -161,8 +161,23 @@ test('#6042 custom frame presets persist, filter, create and delete through Sett
 test('#6042 Data settings import dropped TXT/JSON, reveal original files, and list local data plugins', async () => {
   interfacePreference.set({ uiMode: 'sketch', locale: 'en' })
   const grant = '00000000-0000-4000-8000-000000000042'
-  const manifest = JSON.stringify({ name: 'Data Filler', id: 'data.filler', api: '1.0.0', main: 'code.js', editorType: ['figma'] })
-  const list = vi.fn(async () => ({ status: 'ok' as const, plugins: [{ grant, id: 'data.filler', name: 'Data Filler', displayName: 'Data Filler', manifestText: manifest }] }))
+  const manifest = JSON.stringify({
+    name: 'Data Filler',
+    identifier: 'data.filler',
+    version: '1.0.0',
+    commands: [{ name: 'Fill', identifier: 'fill', script: 'code.js' }],
+  })
+  const list = vi.fn(async () => ({
+    status: 'ok' as const,
+    plugins: [{
+      grant,
+      id: 'data.filler',
+      name: 'Data Filler',
+      displayName: 'Data Filler',
+      manifestPath: 'DataFiller.sketchplugin/Contents/Sketch/manifest.json',
+      manifestText: manifest,
+    }],
+  }))
   const revealPickedFile = vi.fn(async () => ({ status: 'ok' as const }))
   Object.defineProperty(window, 'coreDesktop', {
     configurable: true,
