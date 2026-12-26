@@ -11,6 +11,7 @@ import {
 import { kernelSvgPaths } from './kernel/picking'
 import { pathNetwork } from './path-network'
 import { createProtectedNodeScope, protectedNodeReason } from './protected-node'
+import { isEffectivelyLocked } from './layer-lock'
 import { NumberField } from './fields'
 import { AppSelect } from './AppSelect'
 
@@ -126,6 +127,15 @@ export function VectorBrushPanel({ editor, node }: { editor: Editor; node: Desig
   const [open, setOpen] = useState(false)
   const [errorState, setErrorState] = useState<{ nodeId: string; message: string } | null>(null)
   if (node.kind !== 'vector' || !node.network) return null
+  const doc = editor.state.doc
+  const session = editor.sessionGeneration
+  const canEdit = () => {
+    if (editor.readOnly || editor.sessionGeneration !== session || editor.state.doc !== doc || !doc.nodes[node.id]) return false
+    const parents = editor.parentMap(doc)
+    return !isEffectivelyLocked(doc, node.id, parents) &&
+      protectedNodeReason(doc, node.id, createProtectedNodeScope(doc, parents)) === null
+  }
+  const disabled = !canEdit()
   const brush = node.vectorBrush
   const error = errorState?.nodeId === node.id ? errorState.message : ''
   const formatBrushError = (raw: string) => {
@@ -148,6 +158,7 @@ export function VectorBrushPanel({ editor, node }: { editor: Editor; node: Desig
       '修改矢量笔刷',
     )
   const attempt = (action: () => ReturnType<Editor['updateProperties']> | void) => {
+    if (!canEdit()) return
     const beforeSerial = editor.state.messageSerial
     setErrorState(null)
     try {
@@ -159,7 +170,6 @@ export function VectorBrushPanel({ editor, node }: { editor: Editor; node: Desig
       reportFailure(err instanceof Error ? err.message : String(err))
     }
   }
-  const doc = editor.state.doc
   const candidates =
     open || brush
       ? (() => {
@@ -190,7 +200,7 @@ export function VectorBrushPanel({ editor, node }: { editor: Editor; node: Desig
         })()
       : []
 
-  return (
+  const panel = (
     <details className="vector-brush-panel" onToggle={event => setOpen(event.currentTarget.open)}>
       <summary>
         {tr('矢量笔刷')} {brush ? `· ${brush.mode}` : ''}
@@ -202,6 +212,7 @@ export function VectorBrushPanel({ editor, node }: { editor: Editor; node: Desig
         )}
       </p>
       <AppSelect
+        disabled={disabled}
         ariaLabel={tr('笔刷源图形')}
         value={source}
         minMenuWidth={220}
@@ -215,7 +226,7 @@ export function VectorBrushPanel({ editor, node }: { editor: Editor; node: Desig
         onChange={setSource}
       />
       <button
-        disabled={!source}
+        disabled={disabled || !source}
         onClick={() =>
           attempt(() => {
             const currentDoc = editor.state.doc
@@ -275,7 +286,7 @@ export function VectorBrushPanel({ editor, node }: { editor: Editor; node: Desig
               ))}
             </div>
           )}
-          <AppSelect<VectorBrush['mode']>
+          <AppSelect<VectorBrush['mode']> disabled={disabled}
             ariaLabel={tr('矢量笔刷模式')}
             value={brush.mode}
             options={[
@@ -284,7 +295,7 @@ export function VectorBrushPanel({ editor, node }: { editor: Editor; node: Desig
             ]}
             onChange={mode => attempt(() => update({ mode }))}
           />
-          <AppSelect<'forward' | 'backward'>
+          <AppSelect<'forward' | 'backward'> disabled={disabled}
             ariaLabel={tr('笔刷方向')}
             value={brush.direction ?? 'forward'}
             options={[
@@ -415,4 +426,5 @@ export function VectorBrushPanel({ editor, node }: { editor: Editor; node: Desig
       )}
     </details>
   )
+  return disabled ? <fieldset disabled style={{ display:'contents' }}>{panel}</fieldset> : panel
 }

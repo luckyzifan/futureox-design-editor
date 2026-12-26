@@ -17,6 +17,8 @@ const english: Readonly<Record<string, string>> = Object.freeze({
   "垂直滚动": "Vertical",
   "双向滚动": "Both directions",
   "形状构建器": "Shape builder",
+  "只读文档无法使用形状构建器": "Shape builder is unavailable in a read-only document.",
+  "只读外部库页、内部隐藏页或辅助页上的图层无法执行形状构建": "Shape builder is unavailable on read-only library, internal or auxiliary pages.",
   "形状生成器": "Shape builder",
   "界面渲染出现异常": "Interface rendering error",
   "当前视图未能完成渲染，未保存的更改仍可尝试恢复。请点击重试或重新加载界面。": "The current view could not finish rendering. Unsaved changes may still be recoverable. Retry or reload the interface.",

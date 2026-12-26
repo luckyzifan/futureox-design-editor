@@ -1,3 +1,4 @@
+import { availableSketchColor } from './sketch-find-color'
 import { SketchSelect } from './SketchSelect'
 import { ArrowLeftRight, ArrowUpDown, Blend, CircleHelp, Droplet, Plus } from 'lucide-react'
 import { ColorSwatchPicker } from './ColorInput'
@@ -59,11 +60,19 @@ export function SketchOverlayOptions({ editor, frame: frameProp, frames, source,
   const alignment = (document: DesignDocument) => overlayAlignment(
     effectiveSketchOverlay(document, document.nodes[frame.id], source ? document.nodes[source.id] : undefined)?.settings)
   const align = alignment(doc), backdrop = sketchBackdrop(effective.backdrop, doc, frame.id)
-  const editable = sketchWireSources(editor)
-  const disabled = source ? !editable.includes(source.id) : !targets.every(target => editable.includes(target.id))
+  const session = editor.sessionGeneration
+  const parents = editor.parentMap()
+  const canWrite = () => {
+    if (editor.readOnly || editor.sessionGeneration !== session) return false
+    const current = editor.state.doc
+    const tree = editor.parentMap(current)
+    if (!targets.every(target => canEditSketchOverlayFrame(current, current.nodes[target.id], tree))) return false
+    const editable = sketchWireSources(editor)
+    return source ? editable.includes(source.id) : targets.every(target => editable.includes(target.id))
+  }
+  const disabled = !canWrite()
   const update = (write: (doc: DesignDocument, target: DesignNode) => void) =>
-    editor.change('修改覆盖层选项', draft => {
-      if (source && !sketchWireSources(editor).includes(source.id)) return
+    canWrite() && editor.change('修改覆盖层选项', draft => {
       const writable = source ? [draft.nodes[frame.id]] : targets.map(target => draft.nodes[target.id])
       for (const target of writable) {
         if (!target || !sketchOverlay(draft, target)) continue
@@ -84,11 +93,10 @@ export function SketchOverlayOptions({ editor, frame: frameProp, frames, source,
       onCommit={s => set(parse(s))} />
   }
   let page = frame.id
-  const parents = editor.parentMap()
   while (parents.has(page)) page = parents.get(page) ?? page
   const frameDisabled = disabled || !canEditSketchOverlayFrame(doc, frame, parents) || !interactivePath(doc, page, frame.id, false, parents).length
   const fillHelp = english ? 'Include frame fills in instances, exports and prototypes' : '实例、导出和原型中将包含画框填充'
-  const colors = Object.entries(doc.designSystem?.variables ?? {}).filter(([, variable]) => variable.kind === 'color')
+  const colors = Object.entries(doc.designSystem?.variables ?? {}).filter(([id]) => !!doc.designSystem && availableSketchColor(doc.designSystem,id))
   const colorVariable = backdrop.swatchID ? sketchBackdropSwatchId(doc, backdrop.swatchID) ?? '' : ''
   return <section className="sketch-interaction-panel sketch-overlay-options">
     <div className="sketch-overlay-inclusion">
@@ -143,6 +151,7 @@ export function SketchOverlayOptions({ editor, frame: frameProp, frames, source,
         disabled={disabled} value={colorVariable}
         onChange={event => {
           const id = event.currentTarget.value
+          if (id && !colors.some(([key]) => key === id)) return
           tint(id ? { swatchID: sketchBackdropSwatchWire(doc, id), enabled: true } : { swatchID: null })
         }}>
         <option value="">{english ? 'None' : '无'}</option>

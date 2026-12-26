@@ -16,13 +16,15 @@ import './shape-builder.css'
 export function ShapeBuilderDialog({ editor, onClose }: { editor: Editor; onClose: () => void }) {
   const { tr, locale } = useProfessionalDialogText()
   const snapshot = useRef({ doc: editor.state.doc, page: editor.state.page, session: editor.sessionGeneration })
+  const readOnly = editor.readOnly
   const preview = useMemo(() => {
+    if (readOnly) return { value:null, error:'只读文档无法使用形状构建器' }
     try {
       return { value: previewShapeBuilder(snapshot.current.doc, editor.state.selection), error: '' }
     } catch (e) {
       return { value: null, error: String(e instanceof Error ? e.message : e) }
     }
-  }, [editor])
+  }, [editor, readOnly])
   const [selected, setSelected] = useState<string[]>([])
   const [hover, setHover] = useState<string | null>(null)
   const [error, setError] = useState('')
@@ -87,7 +89,7 @@ export function ShapeBuilderDialog({ editor, onClose }: { editor: Editor; onClos
 
   const sweep = (e: { clientX: number; clientY: number }) => {
     const point = pointerPoint(e)
-    if (!point || !preview.value) return
+    if (editor.readOnly || !point || !preview.value) return
     try {
       const hit = shapeBuilderSegmentRegions(
         preview.value.regions,
@@ -110,7 +112,7 @@ export function ShapeBuilderDialog({ editor, onClose }: { editor: Editor; onClos
   }
 
   const commit = () => {
-    if (!preview.value) return
+    if (editor.readOnly || !preview.value) return
     if (editor.interactionActive || editor.state.busy || hasPendingEdits(editor)) {
       setError('请先结束当前编辑再应用形状构建')
       return
@@ -174,7 +176,7 @@ export function ShapeBuilderDialog({ editor, onClose }: { editor: Editor; onClos
             aria-label={tr('可选择的形状区域')}
             viewBox={`${regionBounds.x - padding} ${regionBounds.y - padding} ${regionBounds.width + 2 * padding} ${regionBounds.height + 2 * padding}`}
             onPointerDown={(e) => {
-              if (e.button !== 0) return
+              if (editor.readOnly || e.button !== 0) return
               e.preventDefault()
               dragging.current = true
               lastPointer.current = null
@@ -225,7 +227,7 @@ export function ShapeBuilderDialog({ editor, onClose }: { editor: Editor; onClos
                 onPointerEnter={() => setHover(r.id)}
                 onFocus={() => setHover(r.id)}
                 onKeyDown={(e) => {
-                  if (e.key === ' ' || e.key === 'Enter') {
+                  if (!editor.readOnly && (e.key === ' ' || e.key === 'Enter')) {
                     e.preventDefault()
                     e.stopPropagation()
                     setSelected((ids) =>
@@ -246,7 +248,7 @@ export function ShapeBuilderDialog({ editor, onClose }: { editor: Editor; onClos
             <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
               <span>{tr('操作')}</span>
               <AppSelect
-                ariaLabel={tr('操作')}
+                disabled={readOnly} ariaLabel={tr('操作')}
                 value={mode}
                 options={[
                   { value: 'merge', label: tr('合并所选区域') },
@@ -255,11 +257,11 @@ export function ShapeBuilderDialog({ editor, onClose }: { editor: Editor; onClos
                 onChange={next => setMode(next as ShapeBuilderMode)}
               />
             </label>
-            <button type="button" onClick={() => setSelected([])}>{tr('清除选择')}</button>
+            <button type="button" disabled={readOnly} onClick={() => setSelected([])}>{tr('清除选择')}</button>
           </div>
           <div className="dialog-footer-end">
             <button type="button" onClick={onClose}>{tr('取消')}</button>
-            <button type="button" className="primary" disabled={!selected.length || !preview.value} onClick={commit}>
+            <button type="button" className="primary" disabled={readOnly || !selected.length || !preview.value} onClick={commit}>
               {tr('应用')}
             </button>
           </div>

@@ -199,3 +199,29 @@ test('#6571 open vector paths are excluded from candidates and invalid JSON / op
     editor.dispose()
   }
 })
+
+test.each(['read-only','locked','protected'])('#7666 vector brush blocks a %s target including synthetic clicks', async kind => {
+  const doc=blank(), target=node('vector',0,0,40,20)
+  doc.schemaVersion=38
+  target.network=pathNetwork('M0 0L40 0')
+  target.vectorBrush=defaultVectorBrush(pathNetwork('M0 0L4 0L4 2L0 2Z'))
+  doc.pages[0].children=[target.id]
+  doc.nodes[target.id]=target
+  if (kind==='locked') target.locked=true
+  if (kind==='protected') {
+    const {emptySystem}=await import('./design-system')
+    doc.designSystem=emptySystem()
+    doc.designSystem.sketchContainers={figDocument:{source:'figma',internalPages:[doc.pages[0].id]}}
+  }
+  const editor=new Editor(doc), box=document.createElement('div'), root=createRoot(box)
+  if (kind==='read-only') editor.setMutationRestriction('Read only')
+  try {
+    const before=editor.authoredDocument
+    await act(async()=>root.render(<VectorBrushPanel editor={editor} node={editor.state.doc.nodes[target.id]}/>))
+    const remove=[...box.querySelectorAll('button')].find(b=>/移除笔刷|Remove.*[Bb]rush/.test(b.textContent ?? ''))
+    expect(remove?.matches(':disabled')).toBe(true)
+    await act(async()=>{remove?.dispatchEvent(new MouseEvent('click',{bubbles:true}))})
+    expect(editor.authoredDocument).toBe(before)
+    expect(editor.canUndo).toBe(false)
+  } finally { await act(async()=>root.unmount());editor.dispose() }
+})
