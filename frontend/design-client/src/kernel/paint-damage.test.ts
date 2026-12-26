@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { analyticDisplayDamage, disjointNativeRepair, paintDamageIntersects, paintDamageRects, viewportDamage } from './paint-damage'
+import { analyticDisplayDamage, disjointNativeRepair, paintDamageIntersects, paintDamageRects, strokeDisplayDamage, tileRepairRects, viewportDamage, type PaintRect } from './paint-damage'
 
 test('disjoint damage retains tiles in the union gap and invalidates both endpoints',()=>{
   const damage={full:false,bounds:[0,0,1100,100] as [number,number,number,number],rects:[[0,0,100,100],[1000,0,100,100]] as [number,number,number,number][]}
@@ -49,4 +49,45 @@ test('an indexed leaf batch can use a bounded viewport union while default repai
   expect(viewportDamage(damage, camera, 128, 128)).toBeUndefined()
   expect(viewportDamage(damage, camera, 128, 128, 256)).toEqual({ x: 9, y: 14, w: 34, h: 50 })
   expect(viewportDamage({ ...damage, full: true }, camera, 128, 128, 256)).toBeUndefined()
+})
+
+test('native stroke damage keeps an empty arc interior and clips each pose to the requested tile', () => {
+  const camera = { x: .25, y: -.5, zoom: 40 }
+  const coarse = analyticDisplayDamage([[0,0,32,32],[8,0,32,32]],[],camera)!
+  const old: PaintRect[] = [[1,1,3,4],[3,3,2,4],[28,25,2,4]]
+  const next: PaintRect[] = [[9,1,2,4],[36,25,2,4]]
+  const fine = strokeDisplayDamage(coarse, [old,next])
+  expect(fine.poseSplit).toBe(3)
+  expect(fine.rects).toEqual([...old,...next])
+  expect(paintDamageIntersects({ full:false, rects:fine.rects }, [14,14,12,10])).toBe(false)
+  expect(tileRepairRects(fine, camera, 514, 514)).toEqual([[1,1,4,6],[9,1,2,4]])
+  expect(tileRepairRects(fine, { ...camera, x:-1024, y:-900 }, 514, 514)).toEqual([old[2],next[1]])
+  expect(tileRepairRects(fine, { ...camera, x:-548, y:-548 }, 514, 400)).toEqual([])
+  expect(tileRepairRects(coarse, camera, 514, 514)).toBe(coarse.rects)
+})
+
+test('each two-pixel sampling neighbour survives fractional tile crossings', () => {
+  const camera = { x:-40.5, y:-40.5, zoom:40 }
+  const coarse = analyticDisplayDamage([[0,0,20,20],[0,0,20,20]],[],camera)!
+  const edges: PaintRect[] = [[0,1,1,2],[13.875,1,1,2]]
+  const fine = strokeDisplayDamage(coarse, [[edges[0]],[edges[1]]])
+  expect(tileRepairRects(fine, camera, 514, 514)).toEqual(edges)
+  expect(viewportDamage({full:false,rects:[edges[0]]},camera,514,514)?.w).toBe(2)
+  expect(viewportDamage({full:false,rects:[edges[1]]},camera,514,514)?.w).toBe(2)
+})
+
+test('incomplete or untrusted partitions preserve the coarse certificate for both poses', () => {
+  const camera = { x:0, y:0, zoom:48 }
+  const coarse = analyticDisplayDamage([[0,0,32,32],[2,2,32,32]],[],camera)!
+  const a: PaintRect = [5,5,2,2]
+  const invalid: (PaintRect[][] | undefined)[] = [undefined, [], [[a]], [[],[a]], [[a],[]],
+    [[a],[a],[a]], [[a],[[1,1,3,3]]], [[[0,0,33,5]],[a]], [[a],[[2,2,0,1]]],
+    [[a],[[NaN,5,2,2]]], [Array(17).fill(a),[a]]]
+  for (const parts of invalid) expect(strokeDisplayDamage(coarse, parts)).toBe(coarse)
+  for (const zoom of [31,65]) {
+    const other = { ...coarse, zoom }
+    expect(strokeDisplayDamage(other, [[a],[a]])).toBe(other)
+  }
+  const reader = { ...coarse, rects:[...coarse.rects,a] }
+  expect(strokeDisplayDamage(reader, [[a],[a]])).toBe(reader)
 })

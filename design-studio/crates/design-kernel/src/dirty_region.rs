@@ -162,11 +162,11 @@ pub(crate) struct AnalyticDisplayDamage {
     reads: Vec<AnalyticBackdropRead>,
     #[serde(rename = "repairBlockers", skip_serializing_if = "Option::is_none")]
     repair_blockers: Option<Vec<[f64; 4]>>,
+    #[serde(rename = "strokeParts", skip_serializing_if = "Option::is_none")]
+    stroke_parts: Option<outlined_stroke::StrokeParts>,
 }
 
-/// Collect finite stationary readers in painter order on the moved leaf's page.
-/// Caller already proved a transform-only patch of the resolved scene. Consumers use
-/// these bounds only at the current native display sampling scale.
+/// Collect stationary readers for a proven pose at the native display scale.
 pub(crate) fn analytic_display_damage(
     doc: &Document,
     parents: &crate::render_index::Parents,
@@ -194,14 +194,13 @@ pub(crate) fn analytic_display_damage(
     {
         return None;
     }
-    let outlined_stroke =
-        outlined_stroke_pose_bounds(doc, parents, moved, transform, native_zoom);
+    let outlined_stroke = outlined_stroke_pose_bounds(doc, parents, moved, transform, native_zoom);
     // Linear changes require both outlines at their own device tolerances.
     // The more general translation envelope is not a certificate for them.
     if selected.transform.0[..4] != transform.0[..4] && outlined_stroke.is_none() {
         return None;
     }
-    let mut repair_blockers = outlined_stroke.map(|_| Vec::new());
+    let mut repair_blockers = outlined_stroke.as_ref().map(|_| Vec::new());
     let root = parents.ancestors(moved).last().unwrap_or(moved);
     let page = doc
         .pages
@@ -296,15 +295,16 @@ pub(crate) fn analytic_display_damage(
     if !painted_move {
         return None;
     }
-    // The general damage envelope may interleave ancestor or reader bounds.
-    // Issue the old and new resolved footprints directly for this certificate.
     let direct = outlined_stroke
+        .as_ref()
+        .map(|stroke| stroke.bounds)
         .or_else(|| resolved_translation_bounds(doc, parents, moved, transform, fonts))?
         .map(bounds_rect);
     Some(AnalyticDisplayDamage {
         direct,
         reads,
         repair_blockers,
+        stroke_parts: outlined_stroke.and_then(|stroke| stroke.parts),
     })
 }
 

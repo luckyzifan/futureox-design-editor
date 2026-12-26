@@ -679,7 +679,9 @@ fn curved_stroke_uses_its_expanded_outline_at_native_density() {
     })).unwrap());
     let parents = crate::render_index::Parents::new(&doc);
     let next = Transform([1., 0., 0., 1., 60., 32.]);
-    let [old, moved] = outlined_stroke_pose_bounds(&doc, &parents, "a", next, 0.85).unwrap();
+    let [old, moved] = outlined_stroke_pose_bounds(&doc, &parents, "a", next, 0.85)
+        .unwrap()
+        .bounds;
     let rotated = Transform([0., 1., -1., 0., 60., 32.]);
     let damage =
         analytic_display_damage(&doc, &parents, "a", rotated, 0.85, &Fonts::new()).unwrap();
@@ -691,8 +693,40 @@ fn curved_stroke_uses_its_expanded_outline_at_native_density() {
     assert!((rotated_bounds[2] - old[3]).abs() < 1e-9);
     assert!((rotated_bounds[3] - old[2]).abs() < 1e-9);
     let scaled = Transform([0., 2., -2., 0., 60., 32.]);
-    let [before, after] = outlined_stroke_pose_bounds(&doc, &parents, "a", scaled, 0.85).unwrap();
-    let [denser, _] = outlined_stroke_pose_bounds(&doc, &parents, "a", next, 1.7).unwrap();
+    let [before, after] = outlined_stroke_pose_bounds(&doc, &parents, "a", scaled, 0.85)
+        .unwrap()
+        .bounds;
+    let [denser, _] = outlined_stroke_pose_bounds(&doc, &parents, "a", next, 1.7)
+        .unwrap()
+        .bounds;
+    assert!(damage.stroke_parts.is_none());
+    let fine = analytic_display_damage(&doc, &parents, "a", rotated, 48., &Fonts::new()).unwrap();
+    let parts = fine.stroke_parts.unwrap();
+    let node = &doc.nodes["a"];
+    let (_, path) = node.paths().unwrap();
+    let tol = 0.125 / 48.;
+    let polygons = crate::stroke::expand_path(&path, &node.strokes[0], tol, tol, 0.).unwrap();
+    for ((rects, [x, y, w, h]), pose) in
+        parts.iter().zip(fine.direct).zip([node.transform, rotated])
+    {
+        assert!((2..=16).contains(&rects.len()));
+        for &[a, b, width, height] in rects {
+            assert!(a >= x && b >= y && a + width <= x + w && b + height <= y + h);
+        }
+        // Every complete ink polygon and its sampling neighbours must fit
+        // in one region, including those crossing a partition boundary.
+        for polygon in &polygons {
+            assert!(
+                rects
+                    .iter()
+                    .any(|&[l, t, w, h]| polygon.points.iter().all(|&p| {
+                        let p = pose.point(p);
+                        let pad = 3. / 48.;
+                        p.x - pad >= l && p.x + pad <= l + w && p.y - pad >= t && p.y + pad <= t + h
+                    }))
+            );
+        }
+    }
     assert_eq!(bounds_rect(before), old);
     assert!((after[0] - (60. - 2. * (denser[3] - 2.) - 2.)).abs() < 1e-9);
     assert!((after[3] - (32. + 2. * (denser[2] - 2.) + 2.)).abs() < 1e-9);
