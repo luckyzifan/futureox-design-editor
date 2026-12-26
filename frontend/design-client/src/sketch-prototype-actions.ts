@@ -1,7 +1,7 @@
 import { sketchFlowOverlay, sketchOverlay, setSketchFlowOverlay, setSketchOverlay } from './sketch-overlay'
 import { isSketchVisibility } from './sketch-visibility'
 import { SKETCH_AUTO_LINK } from './sketch-auto-link'
-import { realPages } from './fig-document'
+import { isProtectedPage, realPages } from './fig-document'
 import { interactivePath } from './selection-hierarchy'
 import type { Interaction, PrototypeAction } from './prototype'
 import { addPrototypeFlow, hasComponentSetAncestor, prototypeFlowsOnPage, removePrototypeFlow, outerPrototypeFrame } from './prototype-flows'
@@ -12,6 +12,7 @@ import { allParents } from './geometry'
 import { applySelectionWrap, configureSelectionWrapper, prepareSelectionWrap } from './commands/selection-command'
 import { presentChrome } from './english-chrome'
 import { interfacePreference } from './interface-preference'
+import { isNodeOnProtectedPage } from './protected-page-guard'
 import { authorSketchHotspot, isSketchHotspot, subtreeHasComponentSource, subtreeHasLockedChild } from './sketch-hotspot'
 
 /** Native Sketch Prototype menu edits. All three go through the same
@@ -21,11 +22,12 @@ const startable = (doc: DesignDocument, node: DesignNode | undefined): node is D
   !!node && node.kind === 'frame' && !node.locked && !node.instance && !node.instanceOrigin && !node.componentSet && !isSketchHotspot(doc, node)
 
 export function prototypeStartCandidate(editor: Editor): DesignNode | undefined {
-  const { doc, selection } = editor.state
-  if (selection.length !== 1) return
+  if (editor.readOnly) return
+  const { doc, page, selection } = editor.state
+  if (isProtectedPage(doc, page) || selection.length !== 1) return
   const node = doc.nodes[selection[0]]
   const parents = editor.parentMap()
-  return startable(doc, node) && !node.componentSet && !sketchOverlay(doc, node) && interactivePath(doc, editor.state.page, node.id, false, parents).length &&
+  return startable(doc, node) && !isNodeOnProtectedPage(doc, node.id, parents) && !node.componentSet && !sketchOverlay(doc, node) && interactivePath(doc, page, node.id, false, parents).length &&
     outerPrototypeFrame(doc, node.id, parents) === node.id && !hasComponentSetAncestor(doc, node.id, parents) ? node : undefined
 }
 
@@ -66,11 +68,23 @@ const hotspotSource = (doc: DesignDocument, node: DesignNode | undefined): node 
   !subtreeHasComponentSource(doc, node) && !subtreeHasLockedChild(doc, node) && !isSketchHotspot(doc, node)
 
 export function hotspotCandidates(editor: Editor): DesignNode[] {
-  const { doc } = editor.state
+  if (editor.readOnly) return []
+  const { doc, page, selection } = editor.state
+  if (isProtectedPage(doc, page) || !selection.length) return []
   const parents = editor.parentMap()
+  // Atomic rejection: a selection containing any effectively locked node (or
+  // locked descendant) or protected-page node must not partially convert siblings.
+  if (selection.some(id => {
+    const selected = doc.nodes[id]
+    return !!selected && (
+      isEffectivelyLocked(doc, id, parents) ||
+      subtreeHasLockedChild(doc, selected) ||
+      isNodeOnProtectedPage(doc, id, parents)
+    )
+  })) return []
   return editor.topSelection().flatMap(id => {
     const node = doc.nodes[id]
-    if (!node || !hotspotSource(doc, node)) return []
+    if (!node || !hotspotSource(doc, node) || isNodeOnProtectedPage(doc, id, parents)) return []
     // A locked ancestor keeps the whole subtree out of the edit.
     for (let parent = parents.get(id); parent; parent = parents.get(parent)) if (doc.nodes[parent]?.locked) return []
     return [node]
@@ -112,8 +126,18 @@ function editableSelectionSubtree(doc: DesignDocument, roots: readonly string[],
 
 /** Remove All Interactions covers the selected unlocked layers and unlocked descendants. */
 export function linkedSelection(editor: Editor) {
-  const { doc, selection } = editor.state
+  if (editor.readOnly) return []
+  const { doc, page, selection } = editor.state
+  if (isProtectedPage(doc, page) || !selection.length) return []
   const parents = editor.parentMap()
+  if (selection.some(id => {
+    const selected = doc.nodes[id]
+    return !!selected && (
+      isEffectivelyLocked(doc, id, parents) ||
+      subtreeHasLockedChild(doc, selected) ||
+      isNodeOnProtectedPage(doc, id, parents)
+    )
+  })) return []
   return editableSelectionSubtree(doc, selection, parents).filter(id =>
     !!doc.prototype?.interactions[id]?.length || !!sketchFlowOverlay(doc, doc.nodes[id]))
 }
@@ -195,7 +219,9 @@ export function wrapSketchOverlayTarget(doc: DesignDocument, id: string) {
 export function sketchWireSources(editor: Editor) {
   if (editor.readOnly) return []
   const { doc, page, selection } = editor.state, parents = editor.parentMap()
+  if (isProtectedPage(doc, page)) return []
   if (!selection.every(id => interactivePath(doc, page, id, false, parents).length &&
+      !isNodeOnProtectedPage(doc, id, parents) &&
       !doc.nodes[id].instanceOrigin && !['section', 'slice'].includes(doc.nodes[id].kind))) return []
   return editor.topSelection()
 }

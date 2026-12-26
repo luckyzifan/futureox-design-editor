@@ -12,6 +12,7 @@ import { resolvePrototypeMotion } from './prototype-motion'
 import type { Bounds, ComponentInstance, DesignDocument, DesignNode } from './model'
 import { activeVariableCollection, effectiveVariableModesForNode, variableValue, type DesignSystem } from './design-system'
 import { applyScopedVariableMode, evaluate, prototypeScalarsEqual, resolveOpenLinkUrl, resolvesVariableCollection, selectConditionalBranch, tick, validateLogicActions, allActions, type ConditionalBranch, type Expr } from './prototype-logic'
+import { applyRuntimePageVariableModes } from './prototype-page-modes'
 import { isEffectivelyLocked } from './layer-lock'
 import { defaultPrototypeStart, invalidatedFlowStarts, type PrototypeFlow } from './prototype-flows'
 import { interactionMatches, normalizePrototypeKey, type PrototypeTrigger } from './prototype-triggers'
@@ -2804,6 +2805,7 @@ export function prototypeDocument(doc: DesignDocument, state: PrototypeState): D
   if (!hasVarOverrides && !instanceEntries.length && !visibilityEntries.length && !nodeModeEntries.length && !hasVariantBindings) return doc
   let nodes = doc.nodes
   let designSystem = doc.designSystem
+  const pages = applyRuntimePageVariableModes(doc.pages, state.activeModes)
   if (hasVarOverrides && designSystem) {
     designSystem = structuredClone(designSystem)
     if (state.activeModes) Object.assign(designSystem.activeModes, state.activeModes)
@@ -2945,7 +2947,7 @@ export function prototypeDocument(doc: DesignDocument, state: PrototypeState): D
   }
   if (hasVariantBindings && designSystem) {
     nodes = applyRuntimeVariantVariableBindings(
-      { ...doc, designSystem, nodes },
+      { ...doc, pages, designSystem, nodes },
       nodes,
       designSystem,
       state.instanceStates,
@@ -2988,5 +2990,5 @@ export function prototypeDocument(doc: DesignDocument, state: PrototypeState): D
       if (target) nodes[nodeId] = { ...target, variableModes: { ...(target.variableModes ?? {}), ...modes } }
     }
   }
-  return { ...doc, ...(designSystem ? { designSystem } : {}), nodes }
+  return { ...doc, pages, ...(designSystem ? { designSystem } : {}), nodes }
 }

@@ -1,6 +1,8 @@
 import {codeFontResource} from './tool-activation'
+import {isProtectedPage} from './fig-document'
 import {allParents} from './geometry'
 import {isEffectivelyLocked} from './layer-lock'
+import {isNodeOnProtectedPage, pruneSliceIncludedLayerIds, subtreeHasLockedNode} from './protected-page-guard'
 import {cloneValue} from './draft'
 import {
   node,
@@ -320,11 +322,16 @@ export function nextStickyNoteBounds(root: DesignNode): Bounds {
 export function nextStickyNoteObjects(root: DesignNode, locale: 'zh-CN' | 'en' = 'zh-CN') {
   const created = boardObjects('sticky', nextStickyNoteBounds(root), locale)
   const nextRoot = created.nodes.find(n => n.id === created.root)
-  if (nextRoot && root.fills.length) {
-    nextRoot.fills = root.fills.map(fill => ({ ...cloneValue(fill), id: uid() }))
-    const fillBindings = Object.fromEntries(Object.entries(root.bindings || {}).filter(([key]) => key.startsWith('fills.')))
-    if (Object.keys(fillBindings).length) nextRoot.bindings = fillBindings
-    if (root.styleRefs?.fills) nextRoot.styleRefs = { fills: root.styleRefs.fills }
+  if (nextRoot) {
+    if (root.fills.length) {
+      nextRoot.fills = root.fills.map(fill => ({ ...cloneValue(fill), id: uid() }))
+      const fillBindings = Object.fromEntries(Object.entries(root.bindings || {}).filter(([key]) => key.startsWith('fills.')))
+      if (Object.keys(fillBindings).length) nextRoot.bindings = fillBindings
+      if (root.styleRefs?.fills) nextRoot.styleRefs = { fills: root.styleRefs.fills }
+    }
+    if (root.variableModes && Object.keys(root.variableModes).length) {
+      nextRoot.variableModes = cloneValue(root.variableModes)
+    }
   }
   return created
 }
@@ -351,6 +358,67 @@ function resizeGridTracks(existing: GridTrack[] | undefined, count: number): Gri
   return next
 }
 
+function computeTableSlotMap(doc: DesignDocument, root: DesignNode) {
+  const oldRows = Math.max(1, root.board?.rows || 3)
+  const oldCols = Math.max(1, root.board?.columns || 3)
+  const pad = root.layout?.padding ?? [0, 0, 0, 0]
+  const colGap = root.layout?.gap ?? 0
+  const rowGap = root.layout?.lineGap ?? 0
+  const innerWidth = Math.max(0, root.width - pad[1] - pad[3] - colGap * Math.max(0, oldCols - 1))
+  const innerHeight = Math.max(0, root.height - pad[0] - pad[2] - rowGap * Math.max(0, oldRows - 1))
+  const colWidth = Math.max(64, innerWidth / oldCols)
+  const rowHeight = Math.max(40, innerHeight / oldRows)
+  const children = [...root.children]
+  const slotMap = new Map<string, string>()
+  if (children.length < oldRows * oldCols) {
+    const colStep = Math.max(1, colWidth + colGap)
+    const rowStep = Math.max(1, rowHeight + rowGap)
+    const unplaced: string[] = []
+    for (const cid of children) {
+      const child = doc.nodes[cid]
+      if (!child) continue
+      const c = Math.max(0, Math.min(oldCols - 1, Math.round((child.transform[4] - pad[3]) / colStep)))
+      const r = Math.max(0, Math.min(oldRows - 1, Math.round((child.transform[5] - pad[0]) / rowStep)))
+      const key = `${r}:${c}`
+      if (!slotMap.has(key)) slotMap.set(key, cid)
+      else unplaced.push(cid)
+    }
+    let ui = 0
+    for (let r = 0; r < oldRows && ui < unplaced.length; r++) {
+      for (let c = 0; c < oldCols && ui < unplaced.length; c++) {
+        const key = `${r}:${c}`
+        if (!slotMap.has(key)) slotMap.set(key, unplaced[ui++])
+      }
+    }
+  } else {
+    for (let r = 0; r < oldRows; r++) {
+      for (let c = 0; c < oldCols; c++) {
+        const cid = children[r * oldCols + c]
+        if (cid) slotMap.set(`${r}:${c}`, cid)
+      }
+    }
+  }
+  return { oldRows, oldCols, pad, colGap, rowGap, colWidth, rowHeight, children, slotMap }
+}
+
+function droppedTableCells(
+  children: readonly string[],
+  slotMap: ReadonlyMap<string, string>,
+  oldRows: number,
+  oldCols: number,
+  rows: number,
+  columns: number,
+): string[] {
+  const kept = new Set<string>()
+  for (let r = 0; r < Math.min(rows, oldRows); r++) {
+    for (let c = 0; c < Math.min(columns, oldCols); c++) {
+      const cid = slotMap.get(`${r}:${c}`)
+      if (cid) kept.add(cid)
+    }
+  }
+  return children.filter(cid => !kept.has(cid))
+}
+
 export function resizeTable(editor: Editor, id: string, rows: number, columns: number, locale: 'zh-CN' | 'en' = 'zh-CN') {
   if (!Number.isInteger(rows) || !Number.isInteger(columns))
     throw new Error(locale !== 'zh-CN' ? 'Table rows and columns must be whole numbers.' : '表格行列必须是整数')
@@ -362,53 +430,24 @@ export function resizeTable(editor: Editor, id: string, rows: number, columns: n
     rows * columns > TABLE_MAX_CELLS
   )
     throw new Error(locale !== 'zh-CN' ? 'Tables support at most 50 rows, 30 columns, and 600 cells.' : '表格最多50行、30列、600个单元格')
-  const currentRoot = editor.state.doc.nodes[id]
+  if (editor.readOnly) return
+  const currentDoc = editor.state.doc
+  const currentRoot = currentDoc.nodes[id]
   if (!currentRoot || currentRoot.board?.kind !== 'table') return
-  if (isEffectivelyLocked(editor.state.doc, id, editor.parentMap())) return
+  const parents = editor.parentMap()
+  if (isProtectedPage(currentDoc, editor.state.page) || isNodeOnProtectedPage(currentDoc, id, parents)) return
+  if (isEffectivelyLocked(currentDoc, id, parents)) return
+  const prePlan = computeTableSlotMap(currentDoc, currentRoot)
+  const preDropped = droppedTableCells(prePlan.children, prePlan.slotMap, prePlan.oldRows, prePlan.oldCols, rows, columns)
+  if (preDropped.some(cid => subtreeHasLockedNode(currentDoc, cid))) return
   editor.change(
     '修改表格行列',
     (doc) => {
       const root = doc.nodes[id]
       if (!root || root.board?.kind !== 'table') return
-      const oldRows = Math.max(1, root.board?.rows || 3)
-      const oldCols = Math.max(1, root.board?.columns || 3)
-      const pad = root.layout?.padding ?? [0, 0, 0, 0]
-      const colGap = root.layout?.gap ?? 0
-      const rowGap = root.layout?.lineGap ?? 0
-      const innerWidth = Math.max(0, root.width - pad[1] - pad[3] - colGap * Math.max(0, oldCols - 1))
-      const innerHeight = Math.max(0, root.height - pad[0] - pad[2] - rowGap * Math.max(0, oldRows - 1))
-      const colWidth = Math.max(64, innerWidth / oldCols)
-      const rowHeight = Math.max(40, innerHeight / oldRows)
-      const children = [...root.children]
-      const slotMap = new Map<string, string>()
-      if (children.length < oldRows * oldCols) {
-        const colStep = Math.max(1, colWidth + colGap)
-        const rowStep = Math.max(1, rowHeight + rowGap)
-        const unplaced: string[] = []
-        for (const cid of children) {
-          const child = doc.nodes[cid]
-          if (!child) continue
-          const c = Math.max(0, Math.min(oldCols - 1, Math.round((child.transform[4] - pad[3]) / colStep)))
-          const r = Math.max(0, Math.min(oldRows - 1, Math.round((child.transform[5] - pad[0]) / rowStep)))
-          const key = `${r}:${c}`
-          if (!slotMap.has(key)) slotMap.set(key, cid)
-          else unplaced.push(cid)
-        }
-        let ui = 0
-        for (let r = 0; r < oldRows && ui < unplaced.length; r++) {
-          for (let c = 0; c < oldCols && ui < unplaced.length; c++) {
-            const key = `${r}:${c}`
-            if (!slotMap.has(key)) slotMap.set(key, unplaced[ui++])
-          }
-        }
-      } else {
-        for (let r = 0; r < oldRows; r++) {
-          for (let c = 0; c < oldCols; c++) {
-            const cid = children[r * oldCols + c]
-            if (cid) slotMap.set(`${r}:${c}`, cid)
-          }
-        }
-      }
+      const { oldRows, oldCols, pad, colGap, rowGap, colWidth, rowHeight, children, slotMap } = computeTableSlotMap(doc, root)
+      const dropped = droppedTableCells(children, slotMap, oldRows, oldCols, rows, columns)
+      if (dropped.some(cid => subtreeHasLockedNode(doc, cid))) return
       const next: string[] = []
       const prevWidth = root.width
       const prevHeight = root.height
@@ -430,11 +469,17 @@ export function resizeTable(editor: Editor, id: string, rows: number, columns: n
             next.push(added[0].id)
           }
         }
-      const remove = (nodeId: string) => {
-        doc.nodes[nodeId]?.children.forEach(remove)
-        delete doc.nodes[nodeId]
+      if (dropped.length) {
+        const removed = new Set<string>()
+        const collect = (nodeId: string) => {
+          if (removed.has(nodeId)) return
+          removed.add(nodeId)
+          doc.nodes[nodeId]?.children.forEach(collect)
+        }
+        dropped.forEach(collect)
+        pruneSliceIncludedLayerIds(doc, removed)
+        for (const removedId of removed) delete doc.nodes[removedId]
       }
-      children.filter((cid) => !next.includes(cid)).forEach(remove)
       root.children = next
       root.board = { kind: 'table', rows, columns }
       const nextGridColumns = resizeGridTracks(root.layout?.gridColumns, columns)
@@ -506,12 +551,14 @@ export function stepTableCellTextId(
   delta: 1 | -1,
   locale: 'zh-CN' | 'en' = 'zh-CN',
 ): string | null {
+  if (editor.readOnly) return null
   const doc = editor.state.doc
   const ctx = findTableCellContext(doc, textNodeId)
   if (!ctx) return null
   const table = doc.nodes[ctx.tableId]
   if (!table || table.board?.kind !== 'table') return null
   const parents = editor.parentMap()
+  if (isProtectedPage(doc, editor.state.page) || isNodeOnProtectedPage(doc, ctx.tableId, parents)) return null
   for (let nextIndex = ctx.index + delta; nextIndex >= 0 && nextIndex < table.children.length; nextIndex += delta) {
     const found = editableTableCellTextId(doc, table.children[nextIndex], parents)
     if (found) return found
@@ -521,7 +568,8 @@ export function stepTableCellTextId(
     const appendIndex = table.children.length
     resizeTable(editor, ctx.tableId, ctx.rows + 1, ctx.columns, locale)
     const updated = editor.state.doc.nodes[ctx.tableId]
-    return editableTableCellTextId(editor.state.doc, updated?.children[appendIndex], editor.parentMap())
+    if (!updated || updated.children.length <= appendIndex) return null
+    return editableTableCellTextId(editor.state.doc, updated.children[appendIndex], editor.parentMap())
   }
   return null
 }

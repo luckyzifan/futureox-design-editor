@@ -1,12 +1,25 @@
+import { remapPasteReplacePrototypeTarget } from './clipboard-semantics'
+import { cloneValue } from './draft'
 import { duplicateGraph } from './duplicate-graph'
 import type { Editor } from './engine'
+import { internalPageIds, isProtectedPage, protectedPageIds } from './fig-document'
 import { interfacePreference } from './interface-preference'
 import { framePlacementRight } from './frame-presets'
-import { apply, bounds, boxPoints } from './geometry'
+import { allParents, apply, bounds, boxPoints } from './geometry'
 import type { DesignDocument, DesignNode } from './model'
 import { commitPendingEdits } from './pending-edits'
+import { isNodeOnProtectedPage, owningPageId, pruneSliceIncludedLayerIds, subtreeHasLockedNode } from './protected-page-guard'
 import { sketchFrameAdjustsContent, sketchFrameContentPatches } from './sketch-frame-resize'
 import { sketchTemplateSection, tileSketchSection } from './sketch-sections'
+
+function hiddenNonLibraryPageIds(doc: DesignDocument): Set<string> {
+  const hidden = new Set(internalPageIds(doc))
+  const auxiliary = doc.designSystem?.sketchContainers?.sketchAuxiliaryPages
+  if (auxiliary && typeof auxiliary === 'object' && !Array.isArray(auxiliary)) {
+    for (const id of Object.keys(auxiliary)) hidden.add(id)
+  }
+  return hidden
+}
 
 /** Library records remain source definitions. Placing a template always
  * creates an independent editable graph, including authored grids and guides. */
@@ -14,9 +27,25 @@ export function sketchTemplates(doc:DesignDocument,graphic:boolean) {
   const byId = new Map<string, string>()
   for (const [key,lib] of Object.entries(doc.designSystem?.libraries??{}))
     for(const id of Object.values(lib.nodeMap)) byId.set(id,key)
-  return Object.values(doc.nodes).flatMap(node=>
-    node.sketchTemplate && !!node.graphic===graphic && !node.instanceOrigin && !node.instance && !node.component && !node.componentSet
-      ? [{node,library:byId.get(node.id)}] : [])
+  const nonLibraryHidden = hiddenNonLibraryPageIds(doc)
+  const protectedPages = protectedPageIds(doc)
+  const parents = allParents(doc)
+  return Object.values(doc.nodes).flatMap(node=>{
+    if (!node.sketchTemplate || !!node.graphic!==graphic || node.instanceOrigin || node.instance || node.component || node.componentSet) return []
+    const library = byId.get(node.id)
+    const pageId = owningPageId(doc, node.id, parents)
+    if (pageId && nonLibraryHidden.has(pageId)) return []
+    if (!library && pageId && protectedPages.has(pageId)) return []
+    return [{node,library}]
+  })
+}
+
+function isTemplateSourceAllowed(doc: DesignDocument, templateId: string): boolean {
+  const source = doc.nodes[templateId]
+  if (!source?.sketchTemplate || source.instanceOrigin || source.instance || source.component || source.componentSet) return false
+  const pageId = owningPageId(doc, templateId, allParents(doc))
+  if (pageId && hiddenNonLibraryPageIds(doc).has(pageId)) return false
+  return true
 }
 
 export type SketchTemplateTargetGate = 'ready' | 'locked' | 'instance' | 'unavailable' | 'stale'
@@ -31,7 +60,7 @@ function templateTargetLocked(doc: DesignDocument, id: string, parents: Readonly
     if (!seen.add(current)) return true
     if (doc.nodes[current].locked) return true
   }
-  return false
+  return subtreeHasLockedNode(doc, id)
 }
 
 function templateTargetPage(doc: DesignDocument, id: string, parents: ReadonlyMap<string, string>) {
@@ -46,6 +75,47 @@ function templateTargetPage(doc: DesignDocument, id: string, parents: ReadonlyMa
   }
 }
 
+/** Locate the owning component instance slot entry when `targetId` sits directly
+ * inside a materialized slot host. Returns `null` if its direct parent is a
+ * non-slot `instance` / `instanceOrigin` container that forbids structural edits. */
+function findOwnedSlotEntry(
+  doc: DesignDocument,
+  targetId: string,
+  parents: ReadonlyMap<string, string>,
+): { ownerId: string; slotId: string } | null | undefined {
+  const parentId = parents.get(targetId)
+  const parent = parentId ? doc.nodes[parentId] : undefined
+  if (!parent) return undefined
+  if (parent.instance && !parent.instanceOrigin) return null
+  if (!parent.instanceOrigin) return undefined
+  const owner = doc.nodes[parent.instanceOrigin.owner]
+  const spec = owner?.instance
+  if (!owner || !spec?.slotContents) return null
+  const compSlots = doc.nodes[spec.componentId]?.component?.slots
+  for (const [slotId, roots] of Object.entries(spec.slotContents)) {
+    if (compSlots?.[slotId]?.targetKey === parent.instanceOrigin.key && roots.includes(targetId)) {
+      return { ownerId: owner.id, slotId }
+    }
+  }
+  return null
+}
+
+function subtreeAllowedInComponentSlot(doc: DesignDocument, rootId: string): boolean {
+  const stack = [rootId]
+  const seen = new Set<string>()
+  while (stack.length) {
+    const id = stack.pop()
+    if (!id || seen.has(id)) continue
+    seen.add(id)
+    const layer = doc.nodes[id]
+    if (!layer || layer.locked || layer.component || layer.componentSet || layer.kind === 'section' || (id === rootId && layer.kind === 'slice')) {
+      return false
+    }
+    for (const childId of layer.children) stack.push(childId)
+  }
+  return true
+}
+
 /** Frame and Graphic containers can both be replaced by templates. Size preset
  * gates remain stricter because they only resize ordinary frames. */
 export function sketchTemplateTargetGate(
@@ -55,12 +125,14 @@ export function sketchTemplateTargetGate(
   parents: ReadonlyMap<string, string>,
   targetId?: string,
 ): SketchTemplateTargetGate {
+  if (isProtectedPage(doc, page)) return 'locked'
   const id = targetId ?? (selection.length === 1 ? selection[0] : '')
   if (!id || selection.length !== 1 || selection[0] !== id) return targetId ? 'stale' : 'unavailable'
   const target = doc.nodes[id]
   if (!target || target.kind !== 'frame') return targetId ? 'stale' : 'unavailable'
   if (target.instance || target.instanceOrigin || target.component || target.componentSet) return 'instance'
-  if (templateTargetLocked(doc, id, parents)) return 'locked'
+  if (findOwnedSlotEntry(doc, id, parents) === null) return 'instance'
+  if (isNodeOnProtectedPage(doc, id, parents) || templateTargetLocked(doc, id, parents)) return 'locked'
   if (templateTargetPage(doc, id, parents) !== page) return 'stale'
   return 'ready'
 }
@@ -69,12 +141,12 @@ export function sketchTemplateTargetGate(
  * copy of a Frame/Graphic template while preserving its placement and size. */
 export function replaceSketchTemplateWith(editor:Editor,templateId:string,targetId?:string) {
   const pageId=editor.state.page,generation=editor.sessionGeneration
-  if (editor.state.busy || editor.interactionActive || !commitPendingEdits(editor) ||
-      editor.state.page!==pageId || editor.sessionGeneration!==generation) return
+  if (editor.readOnly || isProtectedPage(editor.state.doc, pageId) || editor.state.busy || editor.interactionActive ||
+      !commitPendingEdits(editor) || editor.state.page!==pageId || editor.sessionGeneration!==generation) return
   const target=editor.state.doc.nodes[targetId ?? editor.state.selection[0] ?? '']
   const gate=sketchTemplateTargetGate(editor.state.doc,pageId,editor.state.selection,editor.parentMap(),targetId)
   const source=editor.authoredDocument.nodes[templateId]
-  if (!target || gate!=='ready' || !source?.sketchTemplate || source.instanceOrigin || source.instance || source.component ||
+  if (!target || gate!=='ready' || !isTemplateSourceAllowed(editor.authoredDocument, templateId) || !source ||
       !!source.graphic!==!!target.graphic) {
     const message = templateMismatchText[interfacePreference.getSnapshot().locale]
     editor.notify(message, { key: 'operationFailedCanvasRetained', error: message })
@@ -82,6 +154,12 @@ export function replaceSketchTemplateWith(editor:Editor,templateId:string,target
   }
   let placedId=''
   const result=editor.change(target.graphic ? '替换图形模板' : '替换画框模板',draft=>{
+    const draftParents = allParents(draft)
+    if (isProtectedPage(draft, pageId) || isNodeOnProtectedPage(draft, target.id, draftParents) || templateTargetLocked(draft, target.id, draftParents)) {
+      throw new Error('目标图层已锁定或位于受保护页面')
+    }
+    const slotEntry = findOwnedSlotEntry(draft, target.id, draftParents)
+    if (slotEntry === null) throw new Error('实例内部结构由主组件控制，请先分离实例')
     const graph:Record<string,DesignNode>={}
     const pending=[templateId]
     while(pending.length){
@@ -107,6 +185,9 @@ export function replaceSketchTemplateWith(editor:Editor,templateId:string,target
       delete current.sketchTemplate
       for(const child of current.children) clearQueue.push(child)
     }
+    if (slotEntry && !subtreeAllowedInComponentSlot(draft, placedId)) {
+      throw new Error('模板内容包含无法置入组件插槽的图层')
+    }
     const page=draft.pages.find(p=>p.id===pageId)
     let siblings:string[]|undefined=page?.children
     let index=siblings?.indexOf(target.id) ?? -1
@@ -123,11 +204,20 @@ export function replaceSketchTemplateWith(editor:Editor,templateId:string,target
       if(appended>=0) pageChildren.splice(appended,1)
     }
     siblings[index]=placedId
+    if (slotEntry) {
+      const slotRoots = draft.nodes[slotEntry.ownerId]?.instance?.slotContents?.[slotEntry.slotId]
+      if (slotRoots) {
+        const slotIndex = slotRoots.indexOf(target.id)
+        if (slotIndex >= 0) slotRoots[slotIndex] = placedId
+      }
+    }
     const placed=draft.nodes[placedId]
     const [a,b,c,d,x,y]=target.transform
     placed.transform=[a,b,c,d,x,y]
     placed.locked=false
     placed.visible=true
+    if (target.exportSettings?.length) placed.exportSettings = cloneValue(target.exportSettings)
+    if (target.devStatus !== undefined) placed.devStatus = cloneValue(target.devStatus)
     if(placed.width!==target.width||placed.height!==target.height){
       const nextWidth=target.width,nextHeight=target.height
       const contentPatches=!sketchFrameAdjustsContent(draft,placed)
@@ -140,6 +230,13 @@ export function replaceSketchTemplateWith(editor:Editor,templateId:string,target
         if(child) Object.assign(child,patch)
       }
     }
+    remapPasteReplacePrototypeTarget(draft, target.id, placedId)
+    if (draft.reviews?.length) {
+      for (const review of draft.reviews) {
+        if (review.nodeId === target.id) review.nodeId = placedId
+      }
+    }
+    pruneSliceIncludedLayerIds(draft, new Set(oldIds), new Map([[target.id, placedId]]))
     for(const oldId of oldIds) delete draft.nodes[oldId]
     if(draft.prototype?.interactions){
       for(const oldId of oldIds) delete draft.prototype.interactions[oldId]
@@ -154,10 +251,10 @@ export function replaceSketchTemplateWith(editor:Editor,templateId:string,target
 
 export function placeSketchTemplate(editor:Editor,templateId:string,options?:{swap?:boolean}) {
   const pageId=editor.state.page, generation=editor.sessionGeneration
-  if (editor.state.busy || editor.interactionActive || !commitPendingEdits(editor) ||
-      editor.state.page!==pageId || editor.sessionGeneration!==generation) return
+  if (editor.readOnly || isProtectedPage(editor.state.doc, pageId) || editor.state.busy || editor.interactionActive ||
+      !commitPendingEdits(editor) || editor.state.page!==pageId || editor.sessionGeneration!==generation) return
   const source=editor.authoredDocument.nodes[templateId]
-  if (!source?.sketchTemplate || source.instanceOrigin || source.instance || source.component) {
+  if (!isTemplateSourceAllowed(editor.authoredDocument, templateId) || !source) {
     editor.notify(interfacePreference.getSnapshot().locale === 'en'
       ? 'This template is no longer available'
       : '该模板已不可用')

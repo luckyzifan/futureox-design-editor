@@ -1,5 +1,6 @@
 import { allParents } from './geometry'
 import type { Bounds, DesignDocument, DesignNode, Point } from './model'
+import { isNodeOnProtectedPage } from './protected-page-guard'
 import type { PrototypeAction } from './prototype'
 import { effectiveVariableModesForNode, variableValue } from './design-system'
 import { convertEncoded, documentPickerColor, opaqueHexColor, parsePickerColor } from './color-field'
@@ -44,6 +45,7 @@ export function canEditSketchOverlayFrame(
 ): boolean {
   if (!frame || frame.kind !== 'frame' || frame.locked || frame.instanceOrigin) return false
   const map = parents ?? allParents(doc)
+  if (isNodeOnProtectedPage(doc, frame.id, map)) return false
   const seen = new Set<string>([frame.id])
   for (let at = map.get(frame.id); at && !seen.has(at); at = map.get(at)) {
     seen.add(at)
@@ -59,6 +61,7 @@ export function canEditSketchOverlayLink(
 ): boolean {
   if (!link || link.locked || link.instanceOrigin) return false
   const map = parents ?? allParents(doc)
+  if (isNodeOnProtectedPage(doc, link.id, map)) return false
   const seen = new Set<string>([link.id])
   for (let at = map.get(link.id); at && !seen.has(at); at = map.get(at)) {
     seen.add(at)
