@@ -8,6 +8,7 @@ import { ColorSwatchPicker } from './ColorInput'
 import { opaqueHexColor } from './color-field'
 import type { DesignDocument } from './model'
 import { commitPendingEdits } from './pending-edits'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 import {
   bindSketchGridDialog, layoutColumnWidth, setSketchGridDefault, sketchGridDefaults, sketchGridFor, sketchGridMap,
   sketchGridTarget, validSketchLayout, validSquareGrid, writeSketchGrid, type SketchGridDialog, type SketchLayoutGrid,
@@ -21,7 +22,14 @@ export function SketchGridSettingsDialog({ editor, available }: { editor: Editor
   useEffect(() => {
     if (!available) { setActive(undefined); return }
     return bindSketchGridDialog(editor, request => {
-      if (editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return
+      const doc = editor.state.doc
+      if (editor.readOnly || isProtectedPage(doc, request.target.pageId) ||
+          editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return
+      const targetIds = request.target.frameIds ?? (request.target.frame ? [request.target.frame.id] : [])
+      if (targetIds.length) {
+        const protectedScope = createProtectedNodeScope(doc, editor.parentMap(doc))
+        if (targetIds.some(id => protectedNodeReason(doc, id, protectedScope) !== null)) return
+      }
       setActive({ ...request, document: editor.state.doc, session: editor.sessionGeneration })
     })
   }, [editor, available])
@@ -90,6 +98,7 @@ function GridSettings({ editor, active, close }: { editor: Editor; active: Owned
     gutterHeight: gridNumber(initial.layout.gutterHeight),
   }))
   const [draftErrors, setDraftErrors] = useState<Partial<Record<GridDraftKey, boolean>>>({})
+  const [centerEachFrame, setCenterEachFrame] = useState(false)
   const [message, setMessage] = useState('')
   const dialog = useRef<HTMLDivElement>(null)
   const first = useRef<HTMLInputElement>(null)
@@ -218,6 +227,7 @@ function GridSettings({ editor, active, close }: { editor: Editor; active: Owned
     }
     setSquare(committed.square)
     setLayout(committed.layout)
+    if (key === 'offset') setCenterEachFrame(false)
     setDrafts(prev => {
       const next = { ...prev }
       switch (key) {
@@ -258,23 +268,48 @@ function GridSettings({ editor, active, close }: { editor: Editor; active: Owned
     setMessage('')
     return { square: nextSquare, layout: nextLayout }
   }
-  const save = (nextSquare = square, nextLayout = layout, allowedError?: GridDraftKey | 'all') => {
+  const save = (
+    nextSquare = square,
+    nextLayout = layout,
+    allowedError?: GridDraftKey | 'all',
+    centerFrames = centerEachFrame,
+  ) => {
     if (!(isSquare ? validSquareGrid(nextSquare) : validSketchLayout(nextLayout))) return
     if (allowedError !== 'all' && Object.entries(draftErrors).some(([key, flagged]) => flagged && key !== allowedError)) return
-    const latest = sketchGridTarget(editor)
+    const doc = editor.state.doc
     const targetIds = target.frameIds ?? [target.id]
+    const protectedScope = createProtectedNodeScope(doc, editor.parentMap(doc))
+    if (editor.readOnly || isProtectedPage(doc, target.pageId) ||
+        targetIds.some(targetId => targetId !== target.pageId && protectedNodeReason(doc, targetId, protectedScope) !== null)) {
+      setMessage(t('无法保存网格设置。', 'The grid settings could not be saved.'))
+      return
+    }
+    const latest = sketchGridTarget(editor)
     const latestIds = latest?.frameIds ?? (latest ? [latest.id] : [])
     const sameTarget = !!latest && latest.pageId === target.pageId && latestIds.length === targetIds.length &&
       targetIds.every(id => latestIds.includes(id))
-    if (editor.sessionGeneration !== active.session || editor.state.doc !== active.document ||
+    if (editor.sessionGeneration !== active.session || doc !== active.document ||
         !sameTarget || editor.state.busy || editor.interactionActive) {
       setMessage(t('目标已更改。请关闭后重新打开设置。', 'The target changed. Close and reopen settings.'))
+      return
+    }
+    const perFrameLayouts = !isSquare && centerFrames && target.frameIds && target.frameIds.length > 1
+      ? new Map(targetIds.map(frameId => {
+          const frameNode = doc.nodes[frameId]
+          const centered = frameNode?.kind === 'frame'
+            ? { ...nextLayout, offset: (frameNode.width - nextLayout.totalWidth) / 2 }
+            : nextLayout
+          return [frameId, centered] as const
+        }))
+      : null
+    if (perFrameLayouts && [...perFrameLayouts.values()].some(entry => !validSketchLayout(entry))) {
+      setMessage(t('无法保存网格设置。', 'The grid settings could not be saved.'))
       return
     }
     const result = editor.change(title, draft => {
       for (const id of targetIds) {
         if (isSquare) writeSketchGrid(draft, id, 'square', nextSquare)
-        else writeSketchGrid(draft, id, 'layout', nextLayout)
+        else writeSketchGrid(draft, id, 'layout', perFrameLayouts?.get(id) ?? nextLayout)
       }
     })
     if (result.status !== 'committed' && result.status !== 'unchanged') {
@@ -296,12 +331,32 @@ function GridSettings({ editor, active, close }: { editor: Editor; active: Owned
     } catch { setMessage(t('无法保存默认设置。', 'The default settings could not be saved.')) }
   }
   const center = () => {
+    const committed = commitPendingDrafts()
+    const activeSquare = committed?.square ?? square
+    const activeLayout = committed?.layout ?? layout
     const frameWidth = target.frame?.width
-    if (frameWidth !== undefined) update({ offset: (frameWidth - layout.totalWidth) / 2 })
-    else {
+    if (target.frameIds && target.frameIds.length > 1) {
+      setCenterEachFrame(true)
+      if (frameWidth !== undefined) {
+        const next = { ...activeLayout, offset: (frameWidth - activeLayout.totalWidth) / 2 }
+        setLayout(next)
+        refreshDrafts(activeSquare, next)
+      }
+      return
+    }
+    setCenterEachFrame(false)
+    if (frameWidth !== undefined) {
+      const next = { ...activeLayout, offset: (frameWidth - activeLayout.totalWidth) / 2 }
+      setLayout(next)
+      refreshDrafts(activeSquare, next)
+    } else {
       const width = document.querySelector<HTMLElement>('[data-testid="canvas"]')?.clientWidth
       const view = editor.effectiveView()
-      if (width) update({ offset: (width / 2 - view.x) / view.zoom - layout.totalWidth / 2 })
+      if (width) {
+        const next = { ...activeLayout, offset: (width / 2 - view.x) / view.zoom - activeLayout.totalWidth / 2 }
+        setLayout(next)
+        refreshDrafts(activeSquare, next)
+      }
     }
   }
   const inputDraftProps = (key: GridDraftKey, focus = false) => ({
@@ -310,12 +365,14 @@ function GridSettings({ editor, active, close }: { editor: Editor; active: Owned
     onChange: (event: { currentTarget: HTMLInputElement }) => {
       const value = event.currentTarget.value
       setDrafts(prev => ({ ...prev, [key]: value }))
+      if (key === 'offset') setCenterEachFrame(false)
       clearDraftError(key)
       setMessage('')
     },
     onInput: (event: { currentTarget: HTMLInputElement }) => {
       const value = event.currentTarget.value
       setDrafts(prev => ({ ...prev, [key]: value }))
+      if (key === 'offset') setCenterEachFrame(false)
       clearDraftError(key)
       setMessage('')
     },
@@ -330,7 +387,7 @@ function GridSettings({ editor, active, close }: { editor: Editor; active: Owned
       if (event.key !== 'Enter') return
       event.preventDefault()
       const committed = commitField(key, event.currentTarget.value)
-      if (committed) save(committed.square, committed.layout, key)
+      if (committed) save(committed.square, committed.layout, key, key === 'offset' ? false : centerEachFrame)
     },
   })
   const number = (key: GridDraftKey, name: string, label: string, min: number, max: number,

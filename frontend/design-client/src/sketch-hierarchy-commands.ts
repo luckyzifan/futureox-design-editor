@@ -1,4 +1,5 @@
 import { rebaseAnimationTracksForReparent } from './animation-rebase'
+import { reconcileBooleanReparent } from './boolean-subpath-ops'
 import { applyChildListPlan } from './commands/apply-plan'
 import { CORE_SELECTION_PROFILE } from './commands/profiles'
 import { planChildReparent } from './commands/structure-plan'
@@ -6,16 +7,21 @@ import type { Editor } from './engine'
 import { multiply } from './geometry'
 import { absoluteSizing, clearGridPlacement, clearNonLayoutSizing } from './layout-sizing'
 import type { Matrix } from './model'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 import { transformRepeatPivot } from './repeat-transforms'
 import { interactivePath } from './selection-hierarchy'
 import { stackOrder } from './layer-order'
 import { pageMoveRoots } from './layer-drop'
 
 export function promoteSketchLayers(editor: Editor, toPage: boolean) {
+  if (editor.readOnly) return
   const { doc, page, selection } = editor.state
+  if (isProtectedPage(doc, page)) return
   const parents = editor.parentMap()
   const ids = pageMoveRoots(doc, page, selection, parents, true)
   if (!ids?.length) return
+  const protectedScope = createProtectedNodeScope(doc, parents)
+  if (ids.some(id => protectedNodeReason(doc, id, protectedScope) !== null)) return
   if (toPage) {
     const nested = ids.filter(id => parents.get(id) !== page)
     if (!nested.length) return
@@ -47,6 +53,7 @@ export function promoteSketchLayers(editor: Editor, toPage: boolean) {
         { parent, children: source.children }, { parent: destination, children: list },
       ], destination, list.indexOf(parent) + 1)
       applyChildListPlan(draft, plan)
+      reconcileBooleanReparent(draft, children, destination, parents)
       const rebase = doc.nodes[parent].transform
       const destinationLayoutMode = destinationNode?.layout?.mode
       const destinationAutoLayout = !!destinationLayoutMode && destinationLayoutMode !== 'none'
@@ -57,7 +64,7 @@ export function promoteSketchLayers(editor: Editor, toPage: boolean) {
         rebaseByNodeId.set(id, rebase)
         layer.transform = multiply(rebase, doc.nodes[id].transform)
         if (layer.constraints) layer.constraints = { ...layer.constraints, referenceWidth: null, referenceHeight: null }
-        if (!destinationNode && layer.mask) {
+        if ((!destinationNode || destinationAutoLayout) && layer.mask) {
           layer.mask = false
           delete layer.maskType
           if (layer.maskChain === 'start') delete layer.maskChain
@@ -83,9 +90,13 @@ export function promoteSketchLayers(editor: Editor, toPage: boolean) {
 
 /** Unlike Move Up or Move to Top, each layer goes to its own outer frame. */
 export function sketchFrameMovePlan(editor: Editor, ordered = false) {
+  if (editor.readOnly) return
   const { doc, page, selection } = editor.state, parents = editor.parentMap(doc)
+  if (isProtectedPage(doc, page)) return
   const roots = pageMoveRoots(doc, page, selection, parents, ordered)
   if (!roots?.length) return
+  const protectedScope = createProtectedNodeScope(doc, parents)
+  if (roots.some(id => protectedNodeReason(doc, id, protectedScope) !== null)) return
   const destinations = new Map<string, string[]>()
   for (const id of roots) {
     const path = interactivePath(doc, page, id, false, parents)
