@@ -20,7 +20,7 @@ function Hooks({ duration = 1000 }) {
   keys = useTimelineKeys({ editor: e, clip, design: true, selected: { nodeId: clip.tracks[0].nodeId, timeMs: 0 },
     onSelect, onTime: vi.fn(), timeAt: grid.timeAt, playhead: 0, locked: () => false })
   return <div>{dock.separator}<div id="area" {...keys.area}>
-    <button>Interactive</button><span contentEditable="" /><div className="animation-track-lane" />
+    <button>Interactive</button><span ref={element => { element?.setAttribute('contenteditable', '') }} /><div className="animation-track-lane" />
   </div></div>
 }
 
