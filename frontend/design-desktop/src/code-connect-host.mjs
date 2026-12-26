@@ -3,7 +3,7 @@
 // validated strictly, bounded, and written atomically with mode 0o600. No
 // filesystem paths or document payloads cross the bridge/renderer boundary.
 import { randomUUID } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
 import { writeFileAtomic } from './atomic-replace.mjs'
 import { permitsAutomationMethod } from './workspace-automation.mjs'
 
@@ -169,7 +169,7 @@ function normalizeState(parsed, limits) {
   if (!plain(parsed) || !ownKeys(parsed, ['version', 'documents']) || parsed.version !== 1 || !plain(parsed.documents)) throw corruptStore()
   const documentIds = Object.keys(parsed.documents)
   if (documentIds.length > limits.maxDocuments) throw corruptStore()
-  const documents = {}
+  const documents = Object.create(null)
   for (const documentId of documentIds) {
     if (!validDocumentId(documentId) || documentId.length > limits.maxDocumentId) throw corruptStore()
     const raw = parsed.documents[documentId]
@@ -198,6 +198,19 @@ function writeError(error) {
   return storageUnavailable()
 }
 
+// Serialize hosts sharing a local file without retaining idle store paths.
+const fileQueues = new Map()
+async function fileVersion(file) {
+  if (!file) return null
+  try {
+    const info = await stat(file, { bigint: true })
+    return [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join('/')
+  } catch (error) {
+    if (error?.code === 'ENOENT') return null
+    throw storageUnavailable()
+  }
+}
+
 /** Create the host-owned Code Connect store and its automation capability host. */
 export function createCodeConnectHost({ storePath, makeId = randomUUID, limits: overrides = {} } = {}) {
   const limits = {
@@ -214,18 +227,29 @@ export function createCodeConnectHost({ storePath, makeId = randomUUID, limits: 
     ...overrides,
   }
   const filePath = () => (typeof storePath === 'function' ? storePath() : storePath)
-  let cache = null, cacheKey = null
-  let tail = Promise.resolve()
+  let cache = null, cacheKey = null, stamp = null
+  const inMemory = Symbol()
   const enqueue = task => {
-    const run = tail.then(task, task)
-    tail = run.then(() => undefined, () => undefined)
-    return run
+    const key = filePath() ?? inMemory
+    const previous = fileQueues.get(key) ?? Promise.resolve()
+    const start = () => {
+      if ((filePath() ?? inMemory) !== key) throw storageUnavailable()
+      return task()
+    }
+    const run = previous.then(start, start)
+    fileQueues.set(key,run)
+    return run.finally(() => { if (fileQueues.get(key) === run) fileQueues.delete(key) })
   }
-  const emptyState = () => ({ version: 1, documents: {} })
+  const emptyState = () => ({ version: 1, documents: Object.create(null) })
 
   async function load() {
     const file = filePath() ?? null
-    if (cache && cacheKey === file) return cache
+    const current = await fileVersion(file)
+    if (cache && cacheKey === file && current === stamp) return cache
+    // Invalidate the cached identity before parsing, so a failed reload
+    // never assigns a new version to the last good catalogue.
+    cache = null
+    stamp = current
     if (!file) { cache = emptyState(); cacheKey = null; return cache }
     let raw
     try {
@@ -245,12 +269,17 @@ export function createCodeConnectHost({ storePath, makeId = randomUUID, limits: 
 
   async function persist(state) {
     const file = filePath() ?? null
+    if (cacheKey !== file || stamp !== await fileVersion(file)) {
+      throw fail('CODE_CONNECT_STORE_CHANGED', 'The mapping store changed. Reload and try again.')
+    }
     if (file) {
       const json = JSON.stringify(state, null, 2)
       if (Buffer.byteLength(json, 'utf8') > limits.maxFileBytes) throw fail('CODE_CONNECT_LIMIT', 'The local Code Connect store size limit was reached.')
       try { await writeFileAtomic(file, json, { mode: 0o600 }) } catch (error) { throw writeError(error) }
     }
-    cache = state
+    // An external writer can replace the file between rename and stat.
+    // Re-read after a disk write instead of stamping our state as theirs.
+    cache = file ? null : state
     cacheKey = file
   }
 
@@ -304,10 +333,14 @@ export function createCodeConnectHost({ storePath, makeId = randomUUID, limits: 
       (existing.version ?? null) === (input.version ?? null)
   }
 
-  async function list(documentId) {
+  function list(documentId) {
+    return enqueue(() => readList(documentId))
+  }
+
+  async function readList(documentId) {
     if (!validDocumentId(documentId)) return { ok: false, code: 'invalid_field', field: 'nodeId' }
     const state = await load()
-    const doc = state.documents[documentId]
+    const doc = has(state.documents, documentId) ? state.documents[documentId] : undefined
     return {
       ok: true,
       mappings: doc ? doc.mappings.map(cloneMapping) : [],
@@ -322,7 +355,7 @@ export function createCodeConnectHost({ storePath, makeId = randomUUID, limits: 
     const input = normalized.input
     return enqueue(async () => {
       const state = await load()
-      const existingDoc = state.documents[documentId]
+      const existingDoc = has(state.documents, documentId) ? state.documents[documentId] : undefined
       const existingMappings = existingDoc?.mappings ?? []
       const key = `${input.nodeId}\u0000${input.label}`
       const originalKey = input.originalKey
@@ -339,23 +372,22 @@ export function createCodeConnectHost({ storePath, makeId = randomUUID, limits: 
 
       if (existing && originalKey === undefined && sameFields(existing, input)) {
         const sameRevision = existing.documentRevision === input.documentRevision
-        const desiredConfirmed = input.confirmed === undefined ? existing.confirmed : input.confirmed
-        const desiredConfirmedRevision = input.confirmedRevision !== undefined
-          ? input.confirmedRevision
-          : (desiredConfirmed ? existing.confirmedRevision : null)
+        const desiredConfirmed = sameRevision ? input.confirmed ?? existing.confirmed :
+          input.confirmed === true && input.confirmedRevision === input.documentRevision
+        const desiredConfirmedRevision = !desiredConfirmed ? null :
+          input.confirmedRevision === undefined ? existing.confirmedRevision : input.confirmedRevision
         if (sameRevision && desiredConfirmed === existing.confirmed && desiredConfirmedRevision === existing.confirmedRevision) {
           return { ok: true, mapping: cloneMapping(existing), created: false, unchanged: true, refreshed: false }
         }
         const catalogRevision = (existingDoc?.catalogRevision ?? 0) + 1
-        const nextMapping = sameRevision
-          ? { ...existing, confirmed: desiredConfirmed, confirmedRevision: desiredConfirmedRevision, catalogRevision }
-          : { ...existing, documentRevision: input.documentRevision, confirmed: false, confirmedRevision: null, catalogRevision }
+        const nextMapping = { ...existing, documentRevision: input.documentRevision,
+          confirmed: desiredConfirmed, confirmedRevision: desiredConfirmedRevision, catalogRevision }
         const nextMappings = existingMappings.slice()
         nextMappings[existingIndex] = nextMapping
         const nextState = {
           version: 1,
           documents: {
-            ...state.documents,
+            __proto__: null, ...state.documents,
             [documentId]: { catalogRevision, mappings: nextMappings },
           },
         }
@@ -396,12 +428,12 @@ export function createCodeConnectHost({ storePath, makeId = randomUUID, limits: 
       const nextState = {
         version: 1,
         documents: {
-          ...state.documents,
+          __proto__: null, ...state.documents,
           [documentId]: { catalogRevision, mappings: nextMappings },
         },
       }
       await persist(nextState)
-      const created = existing === undefined
+      const created = base === undefined
       return { ok: true, mapping: cloneMapping(mapping), created, unchanged: false, refreshed: false }
     })
   }
@@ -411,13 +443,13 @@ export function createCodeConnectHost({ storePath, makeId = randomUUID, limits: 
     const params = parseRemoveParams(rawParams)
     return enqueue(async () => {
       const state = await load()
-      const doc = state.documents[documentId]
+      const doc = has(state.documents, documentId) ? state.documents[documentId] : undefined
       if (!doc) return { ok: true, removed: false }
       const key = `${params.nodeId}\u0000${params.label}`
       const index = doc.mappings.findIndex(mapping => mappingKey(mapping) === key)
       if (index < 0) return { ok: true, removed: false }
       const nextMappings = doc.mappings.filter((_, at) => at !== index)
-      const documents = { ...state.documents }
+      const documents = { __proto__: null, ...state.documents }
       if (nextMappings.length === 0) delete documents[documentId]
       else documents[documentId] = { catalogRevision: doc.catalogRevision + 1, mappings: nextMappings }
       await persist({ version: 1, documents })
@@ -497,7 +529,7 @@ export function createCodeConnectHost({ storePath, makeId = randomUUID, limits: 
         documentId: payload.documentId,
         session: payload.session,
         revision: safeInteger(request.expectedRevision) ? request.expectedRevision : 0,
-        ok: true,
+        ok: result.ok,
         result,
       }
     },
