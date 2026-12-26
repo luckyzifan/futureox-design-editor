@@ -87,10 +87,16 @@ export function decodeRgbaPng(bytes) {
   const idat = []
   while (offset + 8 <= bytes.length) {
     const length = bytes.readUInt32BE(offset)
-    const type = bytes.subarray(offset + 4, offset + 8).toString('ascii')
     if (offset + 12 + length > bytes.length) throw new Error('Truncated PNG chunk')
+    const type = bytes.subarray(offset + 4, offset + 8).toString('ascii')
     const data = bytes.subarray(offset + 8, offset + 8 + length)
+    const expectedCrc = bytes.readUInt32BE(offset + 8 + length)
+    const actualCrc = crc32(bytes.subarray(offset + 4, offset + 8 + length)) >>> 0
+    if (actualCrc !== expectedCrc) {
+      throw new Error(`Invalid PNG chunk CRC32 for ${type}`)
+    }
     if (type === 'IHDR') {
+      if (length !== 13) throw new Error('Invalid PNG IHDR chunk length')
       width = data.readUInt32BE(0)
       height = data.readUInt32BE(4)
       bitDepth = data[8]
@@ -174,6 +180,29 @@ export function decodeRgbaPng(bytes) {
 }
 
 export function resizeRgba(source, targetWidth, targetHeight) {
+  if (
+    !Number.isSafeInteger(targetWidth) ||
+    !Number.isSafeInteger(targetHeight) ||
+    targetWidth < 1 ||
+    targetHeight < 1 ||
+    targetWidth > MAX_DIMENSION ||
+    targetHeight > MAX_DIMENSION
+  ) {
+    throw new RangeError(`Resize target dimensions must be integers from 1 to ${MAX_DIMENSION}`)
+  }
+  if (
+    !source ||
+    !Number.isSafeInteger(source.width) ||
+    !Number.isSafeInteger(source.height) ||
+    source.width < 1 ||
+    source.height < 1 ||
+    source.width > MAX_DIMENSION ||
+    source.height > MAX_DIMENSION ||
+    !(source.rgba instanceof Uint8Array) ||
+    source.rgba.length !== source.width * source.height * 4
+  ) {
+    throw new RangeError('Invalid source RGBA image buffer')
+  }
   const out = Buffer.allocUnsafe(targetWidth * targetHeight * 4)
   const columns = new Uint32Array(targetWidth)
   for (let x = 0; x < targetWidth; x += 1) {

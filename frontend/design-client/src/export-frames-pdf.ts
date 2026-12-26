@@ -214,15 +214,19 @@ export function collectExportablePdfFrames(
   let layerIndex = 0
   for (const page of pages) {
     const entries = new Map(scene(doc, page.id).map(entry => [entry.id, entry]))
-    const visitRoots = (children: readonly string[], container?: DesignNode) => {
+    const seen = new Set<string>()
+    const visitRoots = (children: readonly string[], container?: DesignNode, depth = 0) => {
+      if (depth > 64) return
       for (const id of displayedLayerChildren(container, children)) {
+        if (seen.has(id)) continue
+        seen.add(id)
         const current = doc.nodes[id]
-        if (!current || !current.visible) continue
-        if (current.kind === 'section') {
-          visitRoots(current.children, current)
+        if (!current || !current.visible || current.componentSet || current.component || current.instanceOrigin) continue
+        if ((current.kind === 'section' || current.kind === 'group') && !current.instance) {
+          visitRoots(current.children, current, depth + 1)
           continue
         }
-        if (current.kind !== 'frame' || current.componentSet) continue
+        if (current.kind !== 'frame') continue
         const entry = entries.get(id)
         const bounds = entry?.bounds ?? {
           x: current.transform[4],

@@ -1,10 +1,12 @@
 import { clearPrimitiveVectorProperties } from './vector-geometry-bindings'
 import { cloneValue } from './draft'
+import { isProtectedPage } from './fig-document'
 import { multiply, translate } from './geometry'
 import { interfacePreference } from './interface-preference'
 import { kernelPrepareVectorOffset } from './kernel/picking'
 import { copyName, uid, type DesignDocument } from './model'
 import { interactivePath } from './selection-hierarchy'
+import { copySketchNodeMetadata } from './sketch-node-bindings'
 import { withEditableCornerSource } from './vector-point-corners'
 
 export type PathOffsetBakeOutcome =
@@ -16,9 +18,49 @@ const offsetLabels = {
   'zh-CN': { label: '烘焙路径偏移', suffix: ' / 偏移' },
 } as const
 
+function owningPageIdForOffset(doc: DesignDocument, nodeId: string, parents: ReadonlyMap<string, string>): string | undefined {
+  let at: string | undefined = nodeId
+  const seen = new Set<string>()
+  while (at && !seen.has(at)) {
+    seen.add(at)
+    if (doc.pages.some(page => page.id === at)) return at
+    at = parents.get(at)
+  }
+  return doc.pages.find(page => page.children.includes(nodeId))?.id
+}
+
+function hasValidOffsetSlotAncestry(doc: DesignDocument, nodeId: string, parents: ReadonlyMap<string, string>): boolean {
+  let current = nodeId
+  let parentId = parents.get(current)
+  const seen = new Set<string>([current])
+  while (parentId && doc.nodes[parentId]) {
+    if (seen.has(parentId)) return false
+    seen.add(parentId)
+    const ancestor = doc.nodes[parentId]
+    if (ancestor.instanceOrigin) {
+      const slotOwnerId = ancestor.instanceOrigin.owner
+      const slotOwner = doc.nodes[slotOwnerId]
+      const spec = slotOwner?.instance
+      const compSlots = spec ? doc.nodes[spec.componentId]?.component?.slots : undefined
+      const inSlot = !!(spec?.slotContents && compSlots && Object.entries(spec.slotContents).some(
+        ([slotId, roots]) => compSlots[slotId]?.targetKey === ancestor.instanceOrigin?.key && roots.includes(current),
+      ))
+      if (!inSlot) return false
+      current = slotOwnerId
+      parentId = parents.get(current)
+      continue
+    }
+    if (ancestor.instance) return false
+    current = parentId
+    parentId = parents.get(current)
+  }
+  return true
+}
+
 export function executeBakePathOffset(
   context: {
     disposed: boolean
+    readOnly?: boolean
     busy: boolean
     interactionActive: boolean
     doc: DesignDocument
@@ -33,14 +75,18 @@ export function executeBakePathOffset(
   createNewLayer: boolean,
 ): PathOffsetBakeOutcome {
   const { doc, page, selection } = context
-  if (context.disposed || context.busy || context.interactionActive ||
+  if (context.disposed || context.readOnly || context.busy || context.interactionActive ||
       selection.length !== 1 || selection[0] !== id) return { ok: false }
+  if (isProtectedPage(doc, page)) return { ok: false }
   if (!Number.isFinite(offset) || Math.abs(offset) > 10000) {
     return { ok: false, notice: '路径偏移距离无效' }
   }
   const source = doc.nodes[id], parents = context.parentMap(doc)
   const parent = parents.get(id)
+  const ownerPage = owningPageIdForOffset(doc, id, parents)
+  if (ownerPage && isProtectedPage(doc, ownerPage)) return { ok: false }
   if (!source || !parent || !interactivePath(doc, page, id, false, parents).length ||
+      !hasValidOffsetSlotAncestry(doc, id, parents) ||
       source.instanceOrigin || source.instance || source.component || source.componentSet ||
       !['vector', 'rectangle', 'ellipse', 'polygon', 'star', 'line'].includes(source.kind)) {
     return { ok: false, notice: '请选择可偏移的矢量图层' }
@@ -72,10 +118,30 @@ export function executeBakePathOffset(
     const result = context.change(copy.label, draft => {
       draft.nodes[baked.id] = baked
       if (createNewLayer) {
+        copySketchNodeMetadata(doc, source, draft, baked)
         delete draft.nodes[id].pathOffset
-        const children = draft.nodes[parent]?.children ?? draft.pages.find(item => item.id === parent)?.children
+        const parentNode = draft.nodes[parent]
+        const children = parentNode?.children ?? draft.pages.find(item => item.id === parent)?.children
         if (!children || !children.includes(id)) throw new Error('原图层已移动')
         children.splice(children.indexOf(id) + 1, 0, baked.id)
+        const origin = parentNode?.instanceOrigin
+        if (origin) {
+          const owner = draft.nodes[origin.owner]
+          const spec = owner?.instance
+          const compSlots = spec ? draft.nodes[spec.componentId]?.component?.slots : undefined
+          if (!spec?.slotContents || !compSlots) throw new Error('插槽上下文无效')
+          let synced = false
+          for (const [slotId, roots] of Object.entries(spec.slotContents)) {
+            if (compSlots[slotId]?.targetKey === origin.key && roots.includes(id)) {
+              const nextRoots = [...roots]
+              nextRoots.splice(nextRoots.indexOf(id) + 1, 0, baked.id)
+              spec.slotContents[slotId] = nextRoots
+              synced = true
+              break
+            }
+          }
+          if (!synced) throw new Error('插槽内容归属无效')
+        }
       }
     }, [baked.id])
     if (result.status !== 'committed') return { ok: false }

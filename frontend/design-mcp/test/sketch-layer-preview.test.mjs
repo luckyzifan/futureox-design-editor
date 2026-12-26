@@ -122,3 +122,102 @@ test('layer screenshot still accepts an omitted targetDocumentID and rejects inv
     ['design_preview_capture', { params: { pageId: 'second-page', nodeIds: ['exact'], format: 'png', contentsOnly: true, scale: 1, maxDimension: 1024 }, expectedRevision: 2 }],
   ])
 })
+
+test('#7456 get_screenshot blocks protected-page previews via layerID and default active page', async () => {
+  const docMeta = {
+    id: target.documentId,
+    name: 'Protected Preview Doc',
+    pages: [
+      { id: 'page_main', name: 'Main', children: ['layer_main'] },
+      { id: 'page_ext_lib', name: 'ExtLib', children: ['layer_lib'] },
+      { id: 'page_hidden', name: 'Internal', children: ['layer_hidden'] },
+      { id: 'page_aux', name: 'Symbols', children: ['layer_aux'] },
+      { id: 'page_flag', name: 'Flagged', internalOnly: true, children: ['layer_flag'] },
+    ],
+    designSystem: {
+      libraries: { lib1: { name: 'ExtLib', pageId: 'page_ext_lib', componentIds: ['layer_lib'] } },
+      sketchContainers: {
+        figDocument: { source: 'figma', internalPages: ['page_hidden'] },
+        sketchAuxiliaryPages: { page_aux: 'Symbols' },
+      },
+    },
+  }
+  const layerPages = {
+    layer_main: 'page_main',
+    layer_lib: 'page_ext_lib',
+    layer_hidden: 'page_hidden',
+    layer_aux: 'page_aux',
+    layer_flag: 'page_flag',
+  }
+  let activePageId = 'page_main'
+  let docOverride = null
+  const calls = []
+  const tools = [{ name: 'design_document_get' }, { name: 'design_node_get' }, { name: 'design_preview_capture' }]
+  const operation = {
+    target,
+    listTools: () => tools,
+    callTool: async (name, req) => {
+      calls.push([name, req])
+      if (name === 'design_document_get') {
+        return docOverride ?? { ...base, result: docMeta }
+      }
+      if (name === 'design_node_get') {
+        const id = req.params.id
+        const pageId = layerPages[id]
+        if (!pageId) return { ok: false, error: { code: 'not_found' } }
+        return { ...base, result: { id, node: { id }, pageId } }
+      }
+      if (name === 'design_preview_capture') {
+        const isLayer = Array.isArray(req.params.nodeIds)
+        const pageId = isLayer ? req.params.pageId : activePageId
+        return {
+          ...base,
+          result: {
+            ...preview.result,
+            pageId,
+            target: isLayer ? 'selection' : 'page',
+            nodeIds: isLayer ? req.params.nodeIds : ['root-1'],
+          },
+        }
+      }
+      return { ok: false, error: { code: 'unsupported_method' } }
+    },
+  }
+  const facade = new SketchCompatibilityBackend({ connect: async () => operation })
+
+  // Visible layer and active visible page succeed.
+  const okLayer = await facade.callTool('get_screenshot', { layerID: 'layer_main' })
+  assert.equal(okLayer.ok, true)
+  assert.equal(okLayer.result.pageId, 'page_main')
+
+  const okPage = await facade.callTool('get_screenshot', {})
+  assert.equal(okPage.ok, true)
+  assert.equal(okPage.result.pageId, 'page_main')
+
+  // Protected layerIDs fail closed with layer_unavailable BEFORE calling design_preview_capture.
+  for (const hiddenLayerId of ['layer_lib', 'layer_hidden', 'layer_aux', 'layer_flag']) {
+    calls.length = 0
+    const res = await facade.callTool('get_screenshot', { layerID: hiddenLayerId })
+    assert.equal(res.ok, false, hiddenLayerId)
+    assert.equal(res.error.code, 'layer_unavailable', hiddenLayerId)
+    assert.equal(res.result, undefined)
+    assert.equal(calls.some(([toolName]) => toolName === 'design_preview_capture'), false, hiddenLayerId)
+  }
+
+  // Omitting layerID when active page is protected fails closed without leaking PNG bytes.
+  for (const hiddenPageId of ['page_ext_lib', 'page_hidden', 'page_aux', 'page_flag']) {
+    activePageId = hiddenPageId
+    const res = await facade.callTool('get_screenshot', {})
+    assert.equal(res.ok, false, hiddenPageId)
+    assert.equal(res.error.code, 'preview_unavailable', hiddenPageId)
+    assert.equal(res.result, undefined)
+  }
+
+  // Malformed designSystem metadata fails closed with invalid_preview_snapshot.
+  activePageId = 'page_main'
+  docOverride = { ...base, result: { ...docMeta, designSystem: { libraries: [] } } }
+  const badMeta = await facade.callTool('get_screenshot', {})
+  assert.equal(badMeta.ok, false)
+  assert.equal(badMeta.error.code, 'invalid_preview_snapshot')
+  assert.equal(badMeta.result, undefined)
+})

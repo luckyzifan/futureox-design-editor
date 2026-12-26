@@ -1,4 +1,7 @@
+import { allParents, type ParentMap } from './geometry'
+import { isEffectivelyLocked } from './layer-lock'
 import type { DesignDocument, DesignNode } from './model'
+import { createProtectedNodeScope, protectedNodeReason, type ProtectedNodeScope } from './protected-node'
 import { frameCropPatches } from './selection-properties'
 import { readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
 
@@ -27,31 +30,54 @@ export function setSketchFrameAdjustsContent(doc: DesignDocument, node: DesignNo
   setSketchNodeBinding(doc, node, 'sketchLayerFlags', JSON.stringify(flags))
 }
 
-/** Keep direct children at their current geometry when a Sketch frame resizes
- * with "Adjust content on resize" off. Rebasing constraint references suppresses
- * the kernel's constraint delta; relative-sized children stay fixed. */
-export function sketchFrameContentPatches(
+function eligibleSketchResizeFrame(
+  doc: DesignDocument,
+  frame: DesignNode | undefined,
+  patch: Partial<DesignNode>,
+): boolean {
+  if (!frame || frame.kind !== 'frame' || frame.graphic || frame.instance || frame.instanceOrigin ||
+      sketchFrameAdjustsContent(doc, frame)) return false
+  const width = patch.width ?? frame.width
+  const height = patch.height ?? frame.height
+  return width !== frame.width || height !== frame.height
+}
+
+function isProtectedOrLocked(
+  doc: DesignDocument,
+  id: string,
+  parents: ParentMap,
+  protectedScope: ProtectedNodeScope,
+): boolean {
+  return isEffectivelyLocked(doc, id, parents) || protectedNodeReason(doc, id, protectedScope) !== null
+}
+
+function computeSketchFrameContentPatches(
   doc: DesignDocument,
   id: string,
   patch: Partial<DesignNode>,
+  parents: ParentMap,
+  protectedScope: ProtectedNodeScope,
 ): Record<string, Partial<DesignNode>> | undefined {
   const frame = doc.nodes[id]
-  if (!frame || frame.kind !== 'frame' || frame.graphic || frame.instance || frame.instanceOrigin ||
-      sketchFrameAdjustsContent(doc, frame)) return
+  if (!frame || !eligibleSketchResizeFrame(doc, frame, patch)) return
+  if (isProtectedOrLocked(doc, id, parents, protectedScope)) return
   const width = patch.width ?? frame.width
   const height = patch.height ?? frame.height
-  if (width === frame.width && height === frame.height) return
   const patches = frameCropPatches(doc, id, {
     transform: patch.transform ?? frame.transform,
     width, height, sizing: patch.sizing ?? frame.sizing,
   })
+  for (const patchId of Object.keys(patches)) {
+    if (patchId === id) continue
+    if (isProtectedOrLocked(doc, patchId, parents, protectedScope)) delete patches[patchId]
+  }
   const stack = frame.layout?.mode === 'horizontal' || frame.layout?.mode === 'vertical'
   const padding = frame.layout?.padding
   const capacityX = stack && padding ? width - padding[1] - padding[3] : width
   const capacityY = stack && padding ? height - padding[0] - padding[2] : height
   for (const childId of frame.children) {
     const child = doc.nodes[childId]
-    if (!child?.sizing) continue
+    if (!child?.sizing || isProtectedOrLocked(doc, childId, parents, protectedScope)) continue
     const widthRelative = child.sizing.width === 'relative'
     const heightRelative = child.sizing.height === 'relative'
     if (!widthRelative && !heightRelative) continue
@@ -72,6 +98,20 @@ export function sketchFrameContentPatches(
   return patches
 }
 
+/** Keep direct children at their current geometry when a Sketch frame resizes
+ * with "Adjust content on resize" off. Rebasing constraint references suppresses
+ * the kernel's constraint delta; relative-sized children stay fixed. Locked or
+ * protected children are skipped and never receive compensating patches. */
+export function sketchFrameContentPatches(
+  doc: DesignDocument,
+  id: string,
+  patch: Partial<DesignNode>,
+): Record<string, Partial<DesignNode>> | undefined {
+  if (!eligibleSketchResizeFrame(doc, doc.nodes[id], patch)) return
+  const parents = allParents(doc)
+  return computeSketchFrameContentPatches(doc, id, patch, parents, createProtectedNodeScope(doc, parents))
+}
+
 /** Apply `sketchFrameContentPatches` for one resized frame directly onto an
  * active transaction draft (single- or multi-selection Inspector / keyboard). */
 export function applySketchFrameContentPatches(
@@ -79,15 +119,23 @@ export function applySketchFrameContentPatches(
   draft: DesignDocument,
   node: DesignNode,
 ): void {
-  const patches = sketchFrameContentPatches(source, node.id, {
+  if (node.locked) return
+  const patch = {
     transform: node.transform,
     width: node.width,
     height: node.height,
     sizing: node.sizing,
-  })
+  }
+  if (!eligibleSketchResizeFrame(source, source.nodes[node.id], patch)) return
+  const parents = allParents(source)
+  const protectedScope = createProtectedNodeScope(source, parents)
+  const patches = computeSketchFrameContentPatches(source, node.id, patch, parents, protectedScope)
   if (!patches) return
-  for (const [patchId, patch] of Object.entries(patches)) {
-    if (patchId !== node.id && draft.nodes[patchId]) Object.assign(draft.nodes[patchId], patch)
+  for (const [patchId, childPatch] of Object.entries(patches)) {
+    if (patchId === node.id) continue
+    const target = draft.nodes[patchId]
+    if (!target || target.locked || isProtectedOrLocked(source, patchId, parents, protectedScope)) continue
+    Object.assign(target, childPatch)
   }
 }
 
@@ -99,6 +147,8 @@ export function applySketchFrameResizePatches(
   basePatches: Record<string, Partial<DesignNode>>,
 ): Record<string, Partial<DesignNode>> {
   let merged: Record<string, Partial<DesignNode>> | undefined
+  let parents: ParentMap | undefined
+  let protectedScope: ProtectedNodeScope | undefined
   const multi = ids.length > 1
   for (const id of ids) {
     const frame = doc.nodes[id]
@@ -108,7 +158,10 @@ export function applySketchFrameResizePatches(
     // children to their frame's own origin instead of subtracting the box's
     // repositioning shift, while still rebasing constraints and relative ratios.
     const effectivePatch = multi ? { ...patch, transform: frame.transform } : patch
-    const extra = sketchFrameContentPatches(doc, id, effectivePatch)
+    if (!eligibleSketchResizeFrame(doc, frame, effectivePatch)) continue
+    parents ??= allParents(doc)
+    protectedScope ??= createProtectedNodeScope(doc, parents)
+    const extra = computeSketchFrameContentPatches(doc, id, effectivePatch, parents, protectedScope)
     if (!extra) continue
     merged ??= { ...basePatches }
     for (const [patchId, childPatch] of Object.entries(extra)) {

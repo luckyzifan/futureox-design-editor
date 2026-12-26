@@ -241,10 +241,34 @@ export function nodesInSubtree(nodes, rootId) {
 }
 
 /** Local stand-in for "vector layers best represented as SVG". A pure frame
- * or group is one asset and its descendants are not also exported. This is
- * not Figma's icon classifier and not a set get_design_context returns. */
+ * or group (including nested pure SVG groups/frames) is one asset and its
+ * descendants are not also exported. Hidden nodes (`visible === false` or under
+ * a hidden ancestor) are skipped. This is not Figma's icon classifier and not a
+ * set get_design_context returns. */
 export function selectSvgAssetNodes(nodes) {
-  const list = (Array.isArray(nodes) ? nodes : []).filter(node => isRecord(node) && typeof node.id === 'string')
+  const all = (Array.isArray(nodes) ? nodes : []).filter(node => isRecord(node) && typeof node.id === 'string')
+  const allById = new Map(all.map(node => [node.id, node]))
+  const visibilityCache = new Map()
+  const isEffectivelyVisible = id => {
+    const cached = visibilityCache.get(id)
+    if (cached !== undefined) return cached
+    const path = []
+    const seen = new Set()
+    let current = allById.get(id)
+    let visible = true
+    while (current && !seen.has(current.id)) {
+      const memo = visibilityCache.get(current.id)
+      if (memo !== undefined) { visible = memo; break }
+      seen.add(current.id)
+      path.push(current.id)
+      if (current.visible === false) { visible = false; break }
+      if (typeof current.parentId !== 'string') break
+      current = allById.get(current.parentId)
+    }
+    for (const item of path) visibilityCache.set(item, visible)
+    return visible
+  }
+  const list = all.filter(node => isEffectivelyVisible(node.id))
   const byId = new Map(list.map(node => [node.id, node]))
   const childIds = new Map()
   for (const node of list) {
@@ -261,14 +285,39 @@ export function selectSvgAssetNodes(nodes) {
     }
     return out
   }
+  const pureSubtreeCache = new Map()
+  const isPureSvgSubtree = (id, visiting = new Set()) => {
+    const cached = pureSubtreeCache.get(id)
+    if (cached !== undefined) return cached
+    if (visiting.has(id)) return false
+    const node = byId.get(id)
+    if (!node) return false
+    if (SVG_LEAF_KINDS.has(node.kind)) {
+      pureSubtreeCache.set(id, true)
+      return true
+    }
+    if (!SVG_CONTAINER_KINDS.has(node.kind)) {
+      pureSubtreeCache.set(id, false)
+      return false
+    }
+    const children = childIds.get(id) ?? []
+    if (!children.length) {
+      pureSubtreeCache.set(id, false)
+      return false
+    }
+    visiting.add(id)
+    const ok = children.every(child => isPureSvgSubtree(child, visiting))
+    visiting.delete(id)
+    pureSubtreeCache.set(id, ok)
+    return ok
+  }
   const pure = []
   const pureDescendants = new Map()
   for (const node of list) {
     if (!SVG_CONTAINER_KINDS.has(node.kind)) continue
-    const below = descendantIds(node.id)
-    if (below.length && below.every(id => SVG_LEAF_KINDS.has(byId.get(id)?.kind))) {
+    if (isPureSvgSubtree(node.id)) {
       pure.push(node)
-      pureDescendants.set(node.id, below)
+      pureDescendants.set(node.id, descendantIds(node.id))
     }
   }
   const pureIds = new Set(pure.map(node => node.id))
@@ -334,21 +383,56 @@ export function libraryFor(entryOrId, libraries) {
   return { key, name: typeof library.name === 'string' && library.name ? library.name : key }
 }
 
-/** Authored instance overrides, token bags, and paint bindings carry variable/style references. */
-export function bindingRefs(source) {
-  if (!isRecord(source)) return []
-  const refs = [source]
-  if (isRecord(source.tokens)) refs.push(source.tokens)
-  for (const list of [source.fills, source.strokes]) {
-    if (!Array.isArray(list)) continue
-    for (const paint of list) {
-      if (!isRecord(paint) || paint.visible === false) continue
-      if (isRecord(paint.bindings)) refs.push(paint)
-      else if (typeof paint.variableId === 'string' && paint.variableId) refs.push({ bindings: { color: paint.variableId } })
+function pushPaintBindingRefs(paint, refs) {
+  if (!isRecord(paint) || paint.visible === false) return
+  if (isRecord(paint.bindings)) refs.push(paint)
+  if (typeof paint.variableId === 'string' && paint.variableId) refs.push({ bindings: { color: paint.variableId } })
+  if (Array.isArray(paint.stops)) {
+    for (const stop of paint.stops) {
+      if (!isRecord(stop)) continue
+      if (isRecord(stop.bindings)) refs.push(stop)
+      if (typeof stop.variableId === 'string' && stop.variableId) refs.push({ bindings: { color: stop.variableId } })
     }
   }
+}
+
+function pushBagBindingRefs(bag, refs) {
+  if (!isRecord(bag)) return
+  refs.push(bag)
+  if (isRecord(bag.tokens)) refs.push(bag.tokens)
+  if (Array.isArray(bag.fills)) {
+    for (const fill of bag.fills) pushPaintBindingRefs(fill, refs)
+  }
+  if (Array.isArray(bag.strokes)) {
+    for (const stroke of bag.strokes) {
+      if (!isRecord(stroke) || stroke.visible === false) continue
+      pushPaintBindingRefs(stroke, refs)
+      if (isRecord(stroke.paint)) pushPaintBindingRefs(stroke.paint, refs)
+    }
+  }
+  if (Array.isArray(bag.effects)) {
+    for (const effect of bag.effects) {
+      if (!isRecord(effect) || effect.visible === false) continue
+      if (isRecord(effect.bindings)) refs.push(effect)
+      if (typeof effect.variableId === 'string' && effect.variableId) refs.push({ bindings: { color: effect.variableId } })
+      for (const nested of [effect.glass, effect.noise]) {
+        if (!isRecord(nested)) continue
+        if (isRecord(nested.bindings)) refs.push(nested)
+        if (typeof nested.variableId === 'string' && nested.variableId) refs.push({ bindings: { color: nested.variableId } })
+      }
+    }
+  }
+}
+
+/** Authored instance overrides, token bags, paint/stroke/stop bindings, and effect bindings carry variable/style references. */
+export function bindingRefs(source) {
+  if (!isRecord(source)) return []
+  const refs = []
+  pushBagBindingRefs(source, refs)
   const overrides = source.instance?.overrides
-  if (isRecord(overrides)) for (const fields of Object.values(overrides)) if (isRecord(fields)) refs.push(fields)
+  if (isRecord(overrides)) {
+    for (const fields of Object.values(overrides)) pushBagBindingRefs(fields, refs)
+  }
   return refs
 }
 

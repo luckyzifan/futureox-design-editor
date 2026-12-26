@@ -19,14 +19,18 @@ import {
 import { apply, inverse, multiply } from './commands/affine'
 import { allParents, boxPoints, regularShapePoints } from './geometry'
 import {
+  buildLottieTextOpacityStops,
   clampedRectRadii,
+  collectMotionTrackWarnings,
   collectSmilPaintWarnings,
   ellipseArcCurveCommands,
   hasNonTrivialArc,
   hasUniformRadii,
   isFullDonutArc,
   regularShapeCornerCommands,
+  renderSmilTextElement,
   roundedRectCurveCommands,
+  unwrappedTrackRotationAt,
 } from './animation-export-shapes'
 import type { CurveCommand, DesignDocument, Matrix, Network, Paint, VectorGeometry } from './model'
 import { crc32 } from './shared/checksums'
@@ -441,7 +445,9 @@ function poseCssDeclarations(pose: Pose, warnings: Set<string>): string[] {
   decls.push(`width: ${fmt(pose.width)}px`)
   decls.push(`height: ${fmt(pose.height)}px`)
   decls.push(`opacity: ${fmt(pose.opacity)}`)
-  if (pose.radii.some((r) => r > 0)) {
+  if (pose.kind === 'ellipse') {
+    decls.push('border-radius: 50%')
+  } else if (pose.radii.some((r) => r > 0)) {
     const same = pose.radii.every((r) => Math.abs(r - pose.radii[0]) < 1e-4)
     decls.push(
       same
@@ -468,7 +474,18 @@ function poseCssDeclarations(pose: Pose, warnings: Set<string>): string[] {
     const top = visibleStrokes[visibleStrokes.length - 1]
     if (top.paint.kind === 'solid') {
       const color = cssRgbaColor(top.paint.color, top.paint.opacity) ?? top.paint.color
-      decls.push(`border: ${fmt(top.width)}px solid ${color}`)
+      if (pose.kind === 'text') {
+        decls.push(`-webkit-text-stroke: ${fmt(top.width)}px ${color}`)
+        if (top.dash?.trim()) {
+          warnings.add('Dashed text strokes are approximated as solid -webkit-text-stroke in CSS @keyframes.')
+        }
+      } else {
+        const isDashed = Boolean(top.dash?.trim())
+        decls.push(`border: ${fmt(top.width)}px ${isDashed ? 'dashed' : 'solid'} ${color}`)
+        if (isDashed) {
+          warnings.add('Custom stroke dash pattern is approximated with CSS border-style: dashed in CSS @keyframes.')
+        }
+      }
     } else {
       warnings.add('Non-solid strokes are omitted from CSS @keyframes border declarations.')
     }
@@ -583,6 +600,7 @@ export function exportAnimationCss(doc: DesignDocument, clip: AnimationClip): An
       'Staggered per-property tracks were merged into composite CSS @keyframes stops to preserve independent channel timing.',
     )
   }
+  collectMotionTrackWarnings(clip, 'css', warnings)
 
   return {
     css: blocks.join('\n\n') + (blocks.length ? '\n' : ''),
@@ -1147,6 +1165,7 @@ export function exportAnimationLottieJson(
 
   const fontFamilies = new Map<string, { fName: string; fFamily: string; fStyle: string; ascent: number }>()
   const layers: LottieLayer[] = []
+  const exportedLottieTrimNodeIds = new Set<string>()
   clip.tracks.forEach((track, index) => {
     const node = doc.nodes[track.nodeId]
     const initial = initialPoses[index]
@@ -1381,10 +1400,30 @@ export function exportAnimationLottieJson(
         const c = lottieColorRgba(f.color, [0, 0, 0, 1], warnings, `${name} text fill`)
         return Math.min(1, Math.max(0, c[3] * (Number.isFinite(f.opacity) ? f.opacity : 1)))
       }
-      const textOpacityStops = opacityStops.map((stop) => ({
-        ...stop,
-        value: [round4(stop.value[0] * textFillAlphaAt(stop.timeMs))],
-      }))
+      const textOpacityStops = buildLottieTextOpacityStops(
+        track,
+        opacityStops,
+        clampTime,
+        (timeMs) => sampledWorld(timeMs).pose.opacity * 100,
+        textFillAlphaAt,
+      )
+      const textFillRgbAt = (timeMs: number): string | undefined => {
+        const p = sampleTrackPose(track, timeMs)
+        const f = [...p.fills].reverse().find((item) => item.visible && item.kind === 'solid')
+        if (!f) return undefined
+        const c = lottieColorRgba(f.color, [0, 0, 0, 1], warnings, `${name} text fill`)
+        return `${round4(c[0])},${round4(c[1])},${round4(c[2])}`
+      }
+      const firstRgb = textOpacityStops.length ? textFillRgbAt(textOpacityStops[0].timeMs) : undefined
+      if (textOpacityStops.some((stop) => textFillRgbAt(stop.timeMs) !== firstRgb)) {
+        warnings.add(`Animated text fill color on "${name}" is exported as its initial color in Lottie JSON.`)
+      }
+      if (initial.strokes.some((s) => s.visible && s.paint.visible) || (track.properties?.strokes?.length ?? 0) > 0) {
+        warnings.add(`Text strokes on "${name}" are omitted from Lottie JSON text layer export.`)
+      }
+      if (clip.motion?.pathTrims?.some((pt) => pt.nodeId === track.nodeId)) {
+        warnings.add(`Path trim track on text layer "${name}" is omitted from Lottie JSON export.`)
+      }
       const lh = style?.lineHeightPixels ?? fontSize * (style?.lineHeight || 1.2)
       const align = style?.align
       const anchorX = align === 'center' ? 0 : align === 'end' ? -initial.width * 0.5 : initial.width * 0.5
@@ -1544,6 +1583,7 @@ export function exportAnimationLottieJson(
     // Path Trim operator (`ty: 'tm'`) when clip.motion.pathTrims targets this node.
     const trimTrack = clip.motion?.pathTrims?.find((pt) => pt.nodeId === track.nodeId)
     if (trimTrack && ((trimTrack.start?.length ?? 0) > 0 || (trimTrack.end?.length ?? 0) > 0)) {
+      exportedLottieTrimNodeIds.add(track.nodeId)
       const startStops = (trimTrack.start ?? []).map((k) => ({
         timeMs: k.timeMs,
         value: [Math.min(100, Math.max(0, k.value * 100))],
@@ -1654,6 +1694,8 @@ export function exportAnimationLottieJson(
       bm: 0,
     })
   })
+
+  collectMotionTrackWarnings(clip, 'lottie', warnings, exportedLottieTrimNodeIds)
 
   const lottie: LottieAnimation = {
     v: '5.7.4',
@@ -1999,6 +2041,14 @@ export function exportAnimationSvgSmil(doc: DesignDocument, clip: AnimationClip)
     const decomp = sampledPoses.map((p, i) =>
       decomposeTransform2d(worldMatrixAt(track, sourceFracs[i] * clip.durationMs, p.transform)),
     )
+    const ancTracks = animatedAncestors.flatMap((ancId) => {
+      const ancTrack = trackByNode.get(ancId)
+      return ancTrack ? [ancTrack] : []
+    })
+    const sumUnwrappedRot = (timeMs: number) =>
+      unwrappedTrackRotationAt(track, timeMs) + ancTracks.reduce((acc, anc) => acc + unwrappedTrackRotationAt(anc, timeMs), 0)
+    const rotBaseOffset = initialDecomp.rotationDeg - sumUnwrappedRot(0)
+    const rotDegs = sourceFracs.map((f) => rotBaseOffset + sumUnwrappedRot(f * clip.durationMs))
 
     const solidFill = (p: Pose) => {
       const f = [...p.fills].reverse().find((item) => item.visible && item.kind === 'solid')
@@ -2017,6 +2067,12 @@ export function exportAnimationSvgSmil(doc: DesignDocument, clip: AnimationClip)
     const initialStroke = solidStroke(initial)
     if (sampledPoses.some(poseHasActiveSpatial3d)) {
       warnings.add(`3D spatial transform on "${name}" is not representable in 2D SVG SMIL export and was omitted.`)
+    }
+    if (sampledPoses.some((p) => p.effects.some((e) => e.visible))) {
+      warnings.add(`Layer effects on "${name}" (shadows/blurs/glass) are omitted from SVG SMIL export.`)
+    }
+    if (sampledPoses.length >= 2 && sampledPoses.some((p) => p.radii.some((r, ri) => Math.abs(r - initial.radii[ri]) > 1e-3))) {
+      warnings.add(`Animated corner radii on "${name}" are exported as their initial value in SVG SMIL export.`)
     }
 
     const anims: string[] = []
@@ -2059,8 +2115,8 @@ export function exportAnimationSvgSmil(doc: DesignDocument, clip: AnimationClip)
     }
 
     if (sampledPoses.length >= 2) {
-      const rotValues = decomp.map((d) => `${fmt(d.rotationDeg)} 0 0`).join(';')
-      if (!autoRotateAlongPath && decomp.some((d) => Math.abs(d.rotationDeg - decomp[0].rotationDeg) > 1e-3 || Math.abs(d.rotationDeg) > 1e-3)) {
+      const rotValues = rotDegs.map((deg) => `${fmt(deg)} 0 0`).join(';')
+      if (!autoRotateAlongPath && rotDegs.some((deg) => Math.abs(deg - rotDegs[0]) > 1e-3 || Math.abs(deg) > 1e-3)) {
         anims.push(
           `    <animateTransform attributeName="transform" type="rotate" additive="sum" dur="${dur}"${begin} repeatCount="${repeatCount}" fill="freeze" calcMode="${calcMode}" keyTimes="${keyTimesAttr}"${keySplinesAttr} values="${rotValues}" />`,
         )
@@ -2108,6 +2164,12 @@ export function exportAnimationSvgSmil(doc: DesignDocument, clip: AnimationClip)
           strokeOpacityAnimates = true
           anims.push(
             `    <animate attributeName="stroke-opacity" dur="${dur}"${begin} repeatCount="${repeatCount}" fill="freeze" calcMode="${calcMode}" keyTimes="${keyTimesAttr}"${keySplinesAttr} values="${strokeOpacities.map((v) => fmt(v)).join(';')}" />`,
+          )
+        }
+        const strokeWidths = strokeSamples.map((s) => s?.width ?? 0)
+        if (strokeWidths.some((w) => Math.abs(w - strokeWidths[0]) > 1e-3)) {
+          anims.push(
+            `    <animate attributeName="stroke-width" dur="${dur}"${begin} repeatCount="${repeatCount}" fill="freeze" calcMode="${calcMode}" keyTimes="${keyTimesAttr}"${keySplinesAttr} values="${strokeWidths.map((w) => fmt(w)).join(';')}" />`,
           )
         }
       }
@@ -2169,10 +2231,10 @@ export function exportAnimationSvgSmil(doc: DesignDocument, clip: AnimationClip)
         )
       }
     } else if (initial.kind === 'text') {
-      const fontSize = node?.fontSize ?? 16
+      const textEl = renderSmilTextElement(node, initial, doc, fmt, xmlEscape)
       elements.push(
         `  <g ${idAttr}${baseTransformAttr} opacity="${baseOpacity}" fill="${baseFill}"${fillOpacityAttr}${strokeAttrs}>\n` +
-        `    <text x="0" y="${fmt(fontSize)}" font-size="${fmt(fontSize)}">${xmlEscape(node?.text ?? '')}</text>\n` +
+        `    ${textEl}\n` +
         `${shapeAnims}  </g>`,
       )
     } else {
@@ -2239,6 +2301,7 @@ export function exportAnimationSvgSmil(doc: DesignDocument, clip: AnimationClip)
     }
   })
 
+  collectMotionTrackWarnings(clip, 'smil', warnings)
   const svg =
     `<?xml version="1.0" encoding="UTF-8"?>\n` +
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${vx} ${vy} ${vw} ${vh}" width="${vw}" height="${vh}">\n` +

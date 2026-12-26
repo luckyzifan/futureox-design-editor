@@ -4,6 +4,7 @@
  * saves, undo/redo and Futureox `.fig` meta round-trips preserve them without
  * changing artwork pixels or renderer semantics. */
 import { clippedEntryBounds } from './canvas-measurement-space'
+import { isProtectedPage } from './fig-document'
 import { apply, inverse } from './geometry'
 import { uid, type DesignDocument, type Matrix, type Point } from './model'
 
@@ -114,6 +115,9 @@ export function writeDevMeasures(document: DesignDocument, measures: readonly De
 
 export function addDevMeasure(document: DesignDocument, measure: DevMeasure): boolean {
   if (!validDevMeasure(measure)) return false
+  if (!document.pages.some(page => page.id === measure.pageId) || isProtectedPage(document, measure.pageId)) {
+    return false
+  }
   const current = readDevMeasures(document)
   if (current.length >= DEV_MEASURE_LIMIT || current.some(item => item.id === measure.id)) return false
   writeDevMeasures(document, [...current, measure])

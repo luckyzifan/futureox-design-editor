@@ -30,6 +30,7 @@ const REQUIRED_EXPORTS = [
 ]
 
 const admissionError = (code, message) => new NativeRenderBridgeError(code, message)
+const DEFAULT_SHARED_TEXTURE_DRAIN_TIMEOUT_MS = 250
 
 export function nativeAddonEnabled(env = process.env) {
   return env?.CORE_NATIVE_ADDON === '1'
@@ -98,6 +99,7 @@ export class NativeAddonRenderBridge {
       transferBudget,
       sharedTextureApi,
       platform = process.platform,
+      sharedTextureDrainTimeoutMs = DEFAULT_SHARED_TEXTURE_DRAIN_TIMEOUT_MS,
     } = {},
   ) {
     if (!addon || typeof addon.createSession !== 'function') {
@@ -109,6 +111,9 @@ export class NativeAddonRenderBridge {
     if (!Number.isSafeInteger(maxDocumentBytes) || maxDocumentBytes <= 0 || maxDocumentBytes > NATIVE_RENDER_MAX_DOCUMENT_BYTES) {
       throw new Error('Invalid native render max document byte limit')
     }
+    if (!Number.isSafeInteger(sharedTextureDrainTimeoutMs) || sharedTextureDrainTimeoutMs < 0) {
+      throw new Error('Invalid native render shared texture drain timeout')
+    }
     this.addon = addon
     this.fontPath = fontPath
     this.backend = backend
@@ -118,13 +123,18 @@ export class NativeAddonRenderBridge {
     this.transferBudget = transferBudget
     this.sharedTextureApi = sharedTextureApi
     this.platform = platform
+    this.sharedTextureDrainTimeoutMs = sharedTextureDrainTimeoutMs
     this.sessionId = undefined
     this.sessionOpening = undefined
     this.pending = undefined
+    this.pendingPromise = undefined
     this.queue = []
+    this.activeSharedTextures = new Set()
+    this.sharedTextureDrainWaiters = new Set()
+    this.destroyedSessionIds = new Set()
     this.nextFrameId = 0
-    this.surfaceLeases = new Set()
     this.closed = false
+    this.stopError = undefined
     this.stopping = undefined
   }
 
@@ -136,8 +146,60 @@ export class NativeAddonRenderBridge {
     return this.queue.length + Number(!!this.pending)
   }
 
+  get activeSharedTextureCount() {
+    return this.activeSharedTextures.size
+  }
+
+  stoppedError() {
+    return this.stopError || new Error('Bridge stopped')
+  }
+
+  async destroySessionOnce(sessionId) {
+    if (sessionId === undefined || this.destroyedSessionIds.has(sessionId)) return
+    this.destroyedSessionIds.add(sessionId)
+    try {
+      await this.addon.destroySession(sessionId)
+    } catch {
+      // Best-effort teardown on bridge shutdown.
+    }
+  }
+
+  notifySharedTextureDrained() {
+    if (this.sharedTextureDrainWaiters.size === 0) return
+    const waiters = [...this.sharedTextureDrainWaiters]
+    this.sharedTextureDrainWaiters.clear()
+    for (const resolve of waiters) resolve()
+  }
+
+  drainActiveSharedTextures() {
+    if (this.activeSharedTextures.size === 0 || this.sharedTextureDrainTimeoutMs === 0) {
+      return Promise.resolve()
+    }
+    return new Promise(resolve => {
+      let settled = false
+      let timer
+      const done = () => {
+        if (settled) return
+        settled = true
+        if (timer !== undefined) {
+          clearTimeout(timer)
+          timer = undefined
+        }
+        this.sharedTextureDrainWaiters.delete(done)
+        resolve()
+      }
+      this.sharedTextureDrainWaiters.add(done)
+      if (this.activeSharedTextures.size === 0) {
+        done()
+        return
+      }
+      timer = setTimeout(done, this.sharedTextureDrainTimeoutMs)
+      timer.unref?.()
+    })
+  }
+
   async ensureSession() {
-    if (this.closed) throw new Error('Bridge stopped')
+    if (this.closed) throw this.stoppedError()
     if (this.sessionId !== undefined) return this.sessionId
     if (!this.sessionOpening) {
       const config = JSON.stringify({
@@ -146,11 +208,11 @@ export class NativeAddonRenderBridge {
         ...(this.fontPath ? { fontPath: this.fontPath } : {}),
       })
       this.sessionOpening = Promise.resolve(this.addon.createSession(config)).then(
-        created => {
+        async created => {
           this.sessionOpening = undefined
           if (this.closed) {
-            void Promise.resolve(this.addon.destroySession(created.sessionId)).catch(() => {})
-            throw new Error('Bridge stopped')
+            await this.destroySessionOnce(created.sessionId)
+            throw this.stoppedError()
           }
           this.sessionId = created.sessionId
           return this.sessionId
@@ -165,7 +227,7 @@ export class NativeAddonRenderBridge {
   }
 
   enqueue(taskFn, { supersedable = false } = {}) {
-    if (this.closed) return Promise.reject(new Error('Bridge stopped'))
+    if (this.closed) return Promise.reject(this.stoppedError())
     const full = this.queueDepth >= NATIVE_RENDER_MAX_PENDING
     let displaced
     if (this.admission === 'coalesce' && (supersedable || full)) {
@@ -192,20 +254,30 @@ export class NativeAddonRenderBridge {
     if (this.closed || this.pending || !this.queue.length) return
     const item = this.queue.shift()
     this.pending = item
-    void Promise.resolve()
-      .then(() => item.taskFn())
+    const run = Promise.resolve()
+      .then(() => {
+        if (this.closed) throw this.stoppedError()
+        return item.taskFn()
+      })
       .then(
         value => {
-          if (this.pending === item) this.pending = undefined
+          if (this.pending === item) {
+            this.pending = undefined
+            this.pendingPromise = undefined
+          }
           item.resolve(value)
           this.drain()
         },
         error => {
-          if (this.pending === item) this.pending = undefined
+          if (this.pending === item) {
+            this.pending = undefined
+            this.pendingPromise = undefined
+          }
           item.reject(error)
           this.drain()
         },
       )
+    this.pendingPromise = run
   }
 
   async load(documentJson) {
@@ -222,6 +294,7 @@ export class NativeAddonRenderBridge {
     try {
       await this.enqueue(async () => {
         const id = await this.ensureSession()
+        if (this.closed || this.sessionId !== id) throw this.stoppedError()
         await this.addon.loadDocument(id, documentJson)
       })
     } finally {
@@ -244,6 +317,7 @@ export class NativeAddonRenderBridge {
     }
     return this.enqueue(async () => {
       const id = await this.ensureSession()
+      if (this.closed || this.sessionId !== id) throw this.stoppedError()
       return this.addon.applyDocumentPatch(id, patchJson)
     })
   }
@@ -278,6 +352,7 @@ export class NativeAddonRenderBridge {
     }
     return this.enqueue(async () => {
       const id = await this.ensureSession()
+      if (this.closed || this.sessionId !== id) throw this.stoppedError()
       if (hasBinary) {
         return this.addon.applyInteractionTransformsBinary(id, ids.join('\n'), matrices)
       }
@@ -294,6 +369,7 @@ export class NativeAddonRenderBridge {
     if (typeof optionsJson !== 'string') throw new Error('Invalid native render options')
     return this.enqueue(async () => {
       const id = await this.ensureSession()
+      if (this.closed || this.sessionId !== id) throw this.stoppedError()
       const buf = await this.addon.compileGpuPacket(id, optionsJson)
       return buf instanceof Uint8Array ? new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength) : new Uint8Array(0)
     })
@@ -307,7 +383,9 @@ export class NativeAddonRenderBridge {
     return this.enqueue(
       async () => {
         const id = await this.ensureSession()
+        if (this.closed || this.sessionId !== id) throw this.stoppedError()
         const result = await this.addon.renderFrame(id, optionsJson, panStep)
+        if (this.closed || this.sessionId !== id) throw this.stoppedError()
         const buf = result.rgba
         const rgba = buf instanceof Uint8Array
           ? new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength)
@@ -340,36 +418,37 @@ export class NativeAddonRenderBridge {
     return this.enqueue(
       async () => {
         const id = await this.ensureSession()
-        // Keep the producing session alive from dispatch through Chromium's
-        // final reference. A returned IOSurface pointer becomes invalid once
-        // destroySession clears the slot pool, even before the import begins.
-        if (this.closed || id !== this.sessionId) throw admissionError('SUPERSEDED', 'Native session retired')
-        let settle
-        const lease = new Promise(resolve => { settle = resolve })
-        this.surfaceLeases.add(lease)
-        const retire = () => { this.surfaceLeases.delete(lease); settle() }
-        let rendered
-        try {
-          rendered = await this.addon.renderSharedTexture(id, optionsJson, panStep)
-        } catch (error) {
-          retire()
-          throw error
-        }
+        if (this.closed || this.sessionId !== id) throw this.stoppedError()
+        const rendered = await this.addon.renderSharedTexture(id, optionsJson, panStep)
         let released = false
+        const lease = { sessionId: id, handleId: rendered?.handleId }
         const releaseHandle = () => {
           if (released) return
           released = true
+          this.activeSharedTextures.delete(lease)
           try {
-            this.addon.releaseSharedTexture(id, rendered.handleId)
+            if (rendered?.handleId !== undefined) {
+              this.addon.releaseSharedTexture(id, rendered.handleId)
+            }
           } catch {
-            // The native session also owns any unreleased slot at teardown.
-          } finally {
-            retire()
+            // Session may already have been destroyed cleanly.
           }
+          if (this.activeSharedTextures.size === 0) {
+            this.notifySharedTextureDrained()
+          }
+        }
+        this.activeSharedTextures.add(lease)
+        // Strict close/session guard BEFORE importing raw native handles into
+        // Electron (`sharedTexture.importSharedTexture` calls `CFRetain` on raw
+        // `IOSurfaceRef` bytes). Never pass a handle from a stopped/superseded
+        // session into `importSharedTexture`.
+        if (this.closed || this.sessionId !== id) {
+          releaseHandle()
+          throw this.stoppedError()
         }
         let imported
         try {
-          if (this.closed || this.sessionId !== id || senderFrame.detached || senderFrame.isDestroyed?.())
+          if (senderFrame.detached || senderFrame.isDestroyed?.())
             throw admissionError('SUPERSEDED', 'Native surface owner retired')
           imported = this.sharedTextureApi.importSharedTexture({
             textureInfo: {
@@ -383,6 +462,14 @@ export class NativeAddonRenderBridge {
         } catch (error) {
           releaseHandle()
           throw error
+        }
+        if (this.closed || this.sessionId !== id) {
+          try {
+            imported.release()
+          } catch {
+            releaseHandle()
+          }
+          throw this.stoppedError()
         }
         const frameId = ++this.nextFrameId
         const metadata = {
@@ -406,6 +493,9 @@ export class NativeAddonRenderBridge {
             releaseHandle()
           }
         }
+        if (this.closed || this.sessionId !== id) {
+          throw this.stoppedError()
+        }
         return {
           transport: 'shared-texture',
           frameId,
@@ -421,35 +511,42 @@ export class NativeAddonRenderBridge {
   async stats() {
     return this.enqueue(async () => {
       const id = await this.ensureSession()
+      if (this.closed || this.sessionId !== id) throw this.stoppedError()
       return (await this.addon.stats(id)) || {}
     })
   }
 
-  stop(error = new Error('Bridge stopped')) {
+  stop(error = admissionError('SUPERSEDED', 'Bridge stopped')) {
     if (this.stopping) return this.stopping
     this.closed = true
+    this.stopError = error
     const queued = this.queue.splice(0)
     for (const item of queued) item.reject(error)
     const id = this.sessionId
     this.sessionId = undefined
     const opening = this.sessionOpening
     this.sessionOpening = undefined
+    const pending = this.pendingPromise
     this.stopping = (async () => {
+      if (pending) {
+        try {
+          await pending
+        } catch {
+          // In-flight task rejections are already delivered to their callers.
+        }
+      }
       let resolvedId = id
       if (opening) {
         try {
-          resolvedId = await opening
+          const openedId = await opening
+          if (resolvedId === undefined) resolvedId = openedId
         } catch {
-          resolvedId = undefined
+          // `ensureSession()` destroys any session created after close.
         }
       }
-      if (this.surfaceLeases.size) await Promise.all(this.surfaceLeases)
+      await this.drainActiveSharedTextures()
       if (resolvedId !== undefined) {
-        try {
-          await this.addon.destroySession(resolvedId)
-        } catch {
-          // Best-effort teardown on bridge shutdown.
-        }
+        await this.destroySessionOnce(resolvedId)
       }
     })()
     return this.stopping

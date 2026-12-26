@@ -193,6 +193,7 @@ test('local comments read, reply, create, edit and delete only through present r
         if (request.expectedRevision !== undefined && request.expectedRevision !== 9) {
           return { ok: false, method: request.method, error: { code: 'stale_revision', message: 'stale' } }
         }
+        if (request.method === 'document.get') return { ok: true, method: request.method, documentId: doc.id, session: 5, revision: 9, result: doc }
         if (request.method === 'review.list') return { ok: true, method: request.method, documentId: doc.id, session: 5, revision: 9, result: { items: [review], total: 1, nextOffset: null } }
         const result = request.method === 'review.reply' ? { id: 'm3', author: 'Automation', text: request.params.text, createdAt: 3 }
           : request.method === 'review.create' ? review
@@ -218,10 +219,11 @@ test('local comments read, reply, create, edit and delete only through present r
     assert.equal((await facade.callTool('get_comments', { annotationID: 'thread-1', reviewID: 'thread-1' })).error.code, 'invalid_params')
     if (scope === 'read') {
       const fence = { targetDocumentID: doc.id, expectedSession: 5, expectedRevision: 9, annotationID: 'thread-1' }
+      const beforeDenied = requests.length
       assert.equal((await facade.callTool('save_comment', { ...fence, text: 'x' })).error.code, 'unsupported_method')
       assert.equal((await facade.callTool('edit_comment', { ...fence, text: 'x', messageID: 'm1' })).error.code, 'unsupported_method')
       assert.equal((await facade.callTool('delete_comment', fence)).error.code, 'unsupported_method')
-      assert.deepEqual(requests.slice(-3).map(request => request.method), ['review.list', 'review.list', 'review.list'])
+      assert.equal(requests.length, beforeDenied)
     } else {
       const fence = { targetDocumentID: doc.id, expectedSession: 5, expectedRevision: 9 }
       assert.equal((await facade.callTool('save_comment', { ...fence, text: 'Reply', annotationID: 'thread-1' })).result.message.text, 'Reply')
@@ -292,7 +294,7 @@ test('Frame template inventory augments only an existing read-only asset catalog
     sketchTemplate: id !== 'plain', graphic: id === 'graphic',
     ...(id === 'instance-child' ? { instanceOrigin: { owner: 'o', key: 'k', source: 's' } } : {}),
   }]))
-  const full = { ...success, result: { ...doc, nodeCount: Object.keys(rows).length, nodes: rows } }
+  const full = { ...success, result: { ...doc, pages: [{ id: 'page', name: 'Page', children: Object.keys(rows) }], nodeCount: Object.keys(rows).length, nodes: rows } }
   for (const [methods, expected] of [
     [[method], []], [[styleRead], []], [[componentRead], []],
     [[method, componentRead], ['symbol', 'frame-template', 'graphic-template', 'color-swatch']],
@@ -329,9 +331,10 @@ test('Frame template inventory keeps fenced and complete result limits', async (
     return new SketchCompatibilityBackend({ connect: async () => backend }).callTool('get_design_assets', { ...args, ...override })
   }
   const frame = id => ({ id, name: id, kind: 'frame', sketchTemplate: true })
-  const withCount = n => ({ ...success, result: { ...doc, nodeCount: n, nodes: Object.fromEntries(
-    Array.from({ length: n }, (_, i) => ['f'+i, frame('f'+i)]),
-  ) } })
+  const withCount = n => {
+    const nodes = Object.fromEntries(Array.from({ length: n }, (_, i) => ['f'+i, frame('f'+i)]))
+    return { ...success, result: { ...doc, pages: [{ id: 'page', name: 'Page', children: Object.keys(nodes) }], nodeCount: n, nodes } }
+  }
   const atLimit = await call(withCount(1024))
   assert.equal(atLimit.ok, true)
   assert.equal(atLimit.result.items.length, 1024)
@@ -360,7 +363,7 @@ test('Graphic templates share the same no-prefix result budget as Frame template
       const id = 'g' + i
       return [id, { id, name: id, kind: 'frame', sketchTemplate: true, graphic: true }]
     }))
-    const { backend } = native({ ...success, result: { ...doc, nodes, nodeCount: count } }, [method, componentRead])
+    const { backend } = native({ ...success, result: { ...doc, pages: [{ id: 'page', name: 'Page', children: Object.keys(nodes) }], nodes, nodeCount: count } }, [method, componentRead])
     const facade = new SketchCompatibilityBackend({ connect: async () => backend })
     const result = await facade.callTool('get_design_assets', {
       kind: 'graphic-template', targetDocumentID: doc.id, expectedSession: 5, expectedRevision: 9,
@@ -525,6 +528,96 @@ test('#7327 get_design_assets includes lowercase UUID & custom local color swatc
   assert.equal(layerStyles.ok, true)
   assert.deepEqual(layerStyles.result.items, [
     { id: 'local-ls-1', name: 'LocalCardStyle' },
+  ])
+})
+
+test('#7405 get_design_assets excludes protected-page templates, template-flagged components, foreign/installed text styles, and external library symbols', async () => {
+  const componentRead = { name: 'component.list', inputSchema: { type: 'object' }, description: 'Components', mutates: false }
+  const styleRead = { name: 'style.list', inputSchema: { type: 'object' }, description: 'Styles', mutates: false }
+  const nodes = {
+    tmpl_local: { id: 'tmpl_local', name: 'LocalTemplate', kind: 'frame', sketchTemplate: true, graphic: false, children: [] },
+    tmpl_graphic_local: { id: 'tmpl_graphic_local', name: 'LocalGraphicTemplate', kind: 'frame', sketchTemplate: true, graphic: true, children: [] },
+    tmpl_ext_lib: { id: 'tmpl_ext_lib', name: 'ExtLibTemplate', kind: 'frame', sketchTemplate: true, graphic: false, children: [] },
+    tmpl_graphic_ext_lib: { id: 'tmpl_graphic_ext_lib', name: 'ExtLibGraphicTemplate', kind: 'frame', sketchTemplate: true, graphic: true, children: [] },
+    tmpl_fig_hidden: { id: 'tmpl_fig_hidden', name: 'HiddenInternalTemplate', kind: 'frame', sketchTemplate: true, graphic: false, children: [] },
+    tmpl_sketch_aux: { id: 'tmpl_sketch_aux', name: 'SketchAuxTemplate', kind: 'frame', sketchTemplate: true, graphic: false, children: [] },
+    tmpl_component: { id: 'tmpl_component', name: 'ComponentWithTemplateFlag', kind: 'frame', sketchTemplate: true, graphic: false, component: { variants: {}, properties: {} }, children: [] },
+    tmpl_component_set: { id: 'tmpl_component_set', name: 'ComponentSetWithTemplateFlag', kind: 'frame', sketchTemplate: true, graphic: false, componentSet: true, children: ['comp_variant_local'] },
+    comp_local: { id: 'comp_local', name: 'LocalSymbol', kind: 'frame', component: { variants: {}, properties: {} }, children: [] },
+    comp_variant_local: { id: 'comp_variant_local', name: 'State=Primary', kind: 'frame', component: { variants: { State: 'Primary' }, properties: {} }, children: [] },
+    comp_ext_lib: { id: 'comp_ext_lib', name: 'ExtLibSymbol', kind: 'frame', component: { variants: {}, properties: {} }, children: [] },
+    comp_ext_nodemap: { id: 'comp_ext_nodemap', name: 'ExtLibNodeMapSymbol', kind: 'frame', component: { variants: {}, properties: {} }, children: [] },
+    comp_fig_hidden: { id: 'comp_fig_hidden', name: 'HiddenInternalSymbol', kind: 'frame', component: { variants: {}, properties: {} }, children: [] },
+    comp_sketch_aux: { id: 'comp_sketch_aux', name: 'SketchAuxSymbol', kind: 'frame', component: { variants: {}, properties: {} }, children: [] },
+  }
+  const packet = {
+    ...success,
+    result: {
+      id: doc.id,
+      name: 'Local ownership fixture',
+      nodeCount: Object.keys(nodes).length,
+      pages: [
+        { id: 'page-local', name: 'Page 1', children: ['tmpl_local', 'tmpl_graphic_local', 'tmpl_component', 'tmpl_component_set', 'comp_local', 'comp_ext_nodemap'] },
+        { id: 'page-ext-lib', name: 'External Library', children: ['tmpl_ext_lib', 'tmpl_graphic_ext_lib', 'comp_ext_lib'] },
+        { id: 'page-fig-hidden', name: 'Internal Only Canvas', children: ['tmpl_fig_hidden', 'comp_fig_hidden'] },
+        { id: 'page-sketch-aux', name: 'Symbols Aux', children: ['tmpl_sketch_aux', 'comp_sketch_aux'] },
+      ],
+      nodes,
+      designSystem: {
+        libraries: {
+          lib_ext: {
+            name: 'External Kit',
+            pageId: 'page-ext-lib',
+            componentIds: ['comp_ext_lib'],
+            nodeMap: { remote_1: 'comp_ext_nodemap' },
+          },
+        },
+        styles: {
+          st_text_local: { kind: 'text', name: 'Heading', value: {} },
+          'lib_ext/st_text_remote': { kind: 'text', name: 'ExternalLibHeading', value: {} },
+          st_text_foreign: { kind: 'text', name: 'ForeignSketchHeading', value: {} },
+          st_text_foreign_mapped: { kind: 'text', name: 'ForeignMappedHeading', value: {} },
+          st_text_installed: { kind: 'text', name: 'InstalledLibHeading', value: {} },
+          st_layer_local: { kind: 'paint', name: 'CardFill', value: [] },
+        },
+        sketchContainers: {
+          figDocument: { source: 'figma', internalPages: ['page-fig-hidden'] },
+          sketchAuxiliaryPages: { 'page-sketch-aux': 'Symbols Aux' },
+          foreignTextStyles: [
+            { localSharedStyle: { do_objectID: 'st_text_foreign' } },
+            { localSharedStyle: { do_objectID: 'wire-text-2' } },
+          ],
+          sharedStyleIds: { 'wire-text-2': 'st_text_foreign_mapped' },
+          sketchInstalledStyles: {
+            'lib_ext/st_text_remote': 'lib_ext',
+            st_text_installed: 'lib_ext',
+          },
+        },
+      },
+    },
+  }
+  const { backend } = native(packet, [method, componentRead, styleRead])
+  const facade = new SketchCompatibilityBackend({ connect: async () => backend })
+  const fence = { targetDocumentID: doc.id, expectedSession: 5, expectedRevision: 9 }
+
+  const frameTemplates = await facade.callTool('get_design_assets', { ...fence, kind: 'frame-template' })
+  assert.equal(frameTemplates.ok, true)
+  assert.deepEqual(frameTemplates.result.items, [{ id: 'tmpl_local', name: 'LocalTemplate' }])
+
+  const graphicTemplates = await facade.callTool('get_design_assets', { ...fence, kind: 'graphic-template' })
+  assert.equal(graphicTemplates.ok, true)
+  assert.deepEqual(graphicTemplates.result.items, [{ id: 'tmpl_graphic_local', name: 'LocalGraphicTemplate' }])
+
+  const textStyles = await facade.callTool('get_design_assets', { ...fence, kind: 'text-style' })
+  assert.equal(textStyles.ok, true)
+  assert.deepEqual(textStyles.result.items, [{ id: 'st_text_local', name: 'Heading' }])
+
+  const symbols = await facade.callTool('get_design_assets', { ...fence, kind: 'symbol' })
+  assert.equal(symbols.ok, true)
+  assert.deepEqual(symbols.result.items, [
+    { id: 'tmpl_component', name: 'ComponentWithTemplateFlag' },
+    { id: 'comp_variant_local', name: 'State=Primary' },
+    { id: 'comp_local', name: 'LocalSymbol' },
   ])
 })
 
@@ -1146,4 +1239,328 @@ test('#7371 get_symbol_overrides honors propertyValues, instance-only styleRefs/
   assert.equal(nestedRes.ok, true)
   assert.equal(nestedRes.result.rows.find(r => r.templateKey === 'title_key')?.editableInSource, true)
   assert.equal(nestedRes.result.rows.find(r => r.templateKey === 'icon_slot_key/icon_b_label')?.editableInSource, false)
+})
+
+test('#7432 get_document_info excludes protected/divider pages, forwards write scope for run_code, and reports visual bounds for rotated/flipped frames', async () => {
+  const fullDoc = {
+    id: doc.id,
+    name: 'Overview 7432',
+    nodeCount: 7,
+    pages: [
+      { id: 'page-1', name: 'Main Page', children: ['rot-frame', 'flip-frame', 'rot-sec'] },
+      { id: 'page-div', name: '---', children: [] },
+      { id: 'page-ext-lib', name: 'ExtLib', children: ['ext-master'] },
+      { id: 'page-internal', name: 'Internal', children: ['int-frame'] },
+      { id: 'page-aux', name: 'Symbols', children: ['aux-frame'] },
+    ],
+    nodes: {
+      // 80x40 rotated 90° CW around (100, 100) -> visual box (60, 100), 40x80
+      'rot-frame': { id: 'rot-frame', name: 'RotatedCard', kind: 'frame', transform: [0, 1, -1, 0, 100, 100], width: 80, height: 40, children: [] },
+      // 80x40 horizontally flipped around x=100 -> visual box (20, 50), 80x40
+      'flip-frame': { id: 'flip-frame', name: 'FlippedCard', kind: 'frame', transform: [-1, 0, 0, 1, 100, 50], width: 80, height: 40, children: [] },
+      // Rotated section with nested child frame
+      'rot-sec': { id: 'rot-sec', name: 'RotatedSection', kind: 'section', transform: [0, 1, -1, 0, 300, 10], width: 100, height: 60, children: ['nested-frame'] },
+      'nested-frame': { id: 'nested-frame', name: 'NestedFrame', kind: 'frame', transform: [1, 0, 0, 1, 10, 20], width: 30, height: 15, children: [] },
+      'ext-master': { id: 'ext-master', name: 'ExtLibMaster', kind: 'frame', transform: [1, 0, 0, 1, 0, 0], width: 50, height: 50, children: [] },
+      'int-frame': { id: 'int-frame', name: 'InternalCanvasFrame', kind: 'frame', transform: [1, 0, 0, 1, 0, 0], width: 50, height: 50, children: [] },
+      'aux-frame': { id: 'aux-frame', name: 'SymbolsAuxFrame', kind: 'frame', transform: [1, 0, 0, 1, 0, 0], width: 50, height: 50, children: [] },
+    },
+    designSystem: {
+      libraries: {
+        lib1: { name: 'ExtLib', pageId: 'page-ext-lib', componentIds: ['ext-master'] },
+      },
+      sketchContainers: {
+        figDocument: { source: 'figma', internalPages: ['page-internal'] },
+        sketchAuxiliaryPages: { 'page-aux': 'Symbols' },
+      },
+    },
+  }
+
+  // Write grant must NOT report run_code in unsupported.
+  const writeFacade = new SketchCompatibilityBackend({
+    connect: async () => native({ ...success, result: fullDoc }, [method, mutation], { documentId: doc.id, session: 5 }, 'write').backend,
+  })
+  assert.equal((await writeFacade.listTools()).some(t => t.name === 'run_code'), true)
+  const writeInfo = await writeFacade.callTool('get_document_info', {})
+  assert.equal(writeInfo.ok, true)
+  assert.equal(writeInfo.result.unsupported.includes('run_code'), false)
+  assert.deepEqual(writeInfo.result.pages.map(p => p.id), ['page-1'])
+
+  const page = writeInfo.result.pages[0]
+  assert.deepEqual(page.frames, [
+    { id: 'rot-frame', name: 'RotatedCard', type: 'Frame', x: 60, y: 100, width: 40, height: 80 },
+    { id: 'flip-frame', name: 'FlippedCard', type: 'Frame', x: 20, y: 50, width: 80, height: 40 },
+    { id: 'nested-frame', name: 'NestedFrame', type: 'Frame', x: 265, y: 20, width: 15, height: 30, sectionID: 'rot-sec' },
+  ])
+  assert.deepEqual(page.sections, [
+    { id: 'rot-sec', name: 'RotatedSection', type: 'Section', x: 240, y: 10, width: 60, height: 100 },
+  ])
+
+  // Read grant still lists run_code in unsupported.
+  const readFacade = new SketchCompatibilityBackend({
+    connect: async () => native({ ...success, result: fullDoc }, [method], { documentId: doc.id, session: 5 }, 'read').backend,
+  })
+  const readInfo = await readFacade.callTool('get_document_info', {})
+  assert.equal(readInfo.ok, true)
+  assert.equal(readInfo.result.unsupported.includes('run_code'), true)
+
+  // Malformed designSystem metadata fails closed.
+  const badMetaFacade = new SketchCompatibilityBackend({
+    connect: async () => native({ ...success, result: { ...fullDoc, designSystem: { libraries: [] } } }).backend,
+  })
+  assert.equal((await badMetaFacade.callTool('get_document_info', {})).error.code, 'invalid_document_snapshot')
+})
+
+test('#7474 get_symbol_overrides blocks protected pages, honors nested group & color disable rules, filters non-color bindings, and fails closed on corrupt sketchOverrideProperties', async () => {
+  const makeFixture = ({ nodeMetadata = {}, extraNodes = new Map(), instanceMeta = {} } = {}) => {
+    const nodes = new Map([
+      ['inst_main', {
+        parentId: 'page_main',
+        pageId: 'page_main',
+        node: {
+          id: 'inst_main', kind: 'frame', name: 'Main Instance', instanceOrigin: null,
+          instance: { componentId: 'comp_card', overrides: {}, propertyValues: {} },
+        },
+      }],
+      ['inst_corrupt', {
+        parentId: 'page_main',
+        pageId: 'page_main',
+        node: {
+          id: 'inst_corrupt', kind: 'frame', name: 'Corrupt Instance', instanceOrigin: null,
+          instance: { componentId: 'comp_corrupt', overrides: {}, propertyValues: {} },
+        },
+      }],
+      ['inst_lib', {
+        parentId: 'page_lib',
+        pageId: 'page_lib',
+        node: {
+          id: 'inst_lib', kind: 'frame', name: 'Lib Instance', instanceOrigin: null,
+          instance: { componentId: 'comp_card', overrides: { txt_title: { text: 'Secret Lib Override' } }, propertyValues: {} },
+        },
+      }],
+      ['inst_lib_nested_frame', {
+        parentId: 'page_lib',
+        node: { id: 'inst_lib_nested_frame', kind: 'frame', name: 'Lib Frame', children: ['inst_lib_deep'] },
+      }],
+      ['inst_lib_deep', {
+        parentId: 'inst_lib_nested_frame',
+        node: {
+          id: 'inst_lib_deep', kind: 'frame', name: 'Deep Lib Instance', instanceOrigin: null,
+          instance: { componentId: 'comp_card', overrides: { txt_title: { text: 'Secret Deep Override' } }, propertyValues: {} },
+        },
+      }],
+      ['inst_hidden', {
+        parentId: 'page_internal',
+        pageId: 'page_internal',
+        node: {
+          id: 'inst_hidden', kind: 'frame', name: 'Hidden Instance', instanceOrigin: null,
+          instance: { componentId: 'comp_card', overrides: { txt_title: { text: 'Secret Internal' } }, propertyValues: {} },
+        },
+      }],
+      ['inst_aux', {
+        parentId: 'page_aux',
+        pageId: 'page_aux',
+        node: {
+          id: 'inst_aux', kind: 'frame', name: 'Aux Instance', instanceOrigin: null,
+          instance: { componentId: 'comp_card', overrides: { txt_title: { text: 'Secret Aux' } }, propertyValues: {} },
+        },
+      }],
+      ['inst_using_lib_comp', {
+        parentId: 'page_main',
+        pageId: 'page_main',
+        node: {
+          id: 'inst_using_lib_comp', kind: 'frame', name: 'Visible Instance Of Lib Master', instanceOrigin: null,
+          instance: { componentId: 'comp_lib_master', overrides: { lib_txt: { text: 'Allowed Visible Override' } }, propertyValues: {} },
+        },
+      }],
+      ['grp1', {
+        parentId: 'comp_card',
+        node: { id: 'grp1', kind: 'group', name: 'Group 1', componentKey: 'grp1', children: ['txt_title', 'txt_open', 'rect_tint'] },
+      }],
+      ['txt_title', {
+        parentId: 'grp1',
+        node: { id: 'txt_title', kind: 'text', name: 'Title', text: 'Default Title', componentKey: 'txt_title', children: [] },
+      }],
+      ['txt_open', {
+        parentId: 'grp1',
+        node: { id: 'txt_open', kind: 'text', name: 'Open', text: 'Default Open', componentKey: 'txt_open', children: [] },
+      }],
+      ['rect_tint', {
+        parentId: 'grp1',
+        node: {
+          id: 'rect_tint', kind: 'rectangle', name: 'Tint', componentKey: 'rect_tint', children: [],
+          bindings: { 'fills.0.color': 'var_tint' },
+        },
+      }],
+      ['rect_bg', {
+        parentId: 'comp_card',
+        node: {
+          id: 'rect_bg', kind: 'rectangle', name: 'Bg', componentKey: 'rect_bg', children: [],
+          bindings: {
+            'fills.0.color': 'var_fill_color',
+            'fills.0.opacity': 'var_float_opacity',
+            'strokes.0.width': 'var_float_stroke_w',
+            'strokes.0.paint.opacity': 'var_float_stroke_op',
+            'strokes.0.paint.color': 'var_stroke_color',
+            'effects.0.color': 'var_shadow_color',
+            'effects.0.radius': 'var_float_blur',
+            'effects.0.glass.tintColor': 'var_glass_tint',
+            'visible': 'var_bool_vis',
+          },
+        },
+      }],
+      ['txt_corrupt', {
+        parentId: 'comp_corrupt',
+        node: { id: 'txt_corrupt', kind: 'text', name: 'Corrupt', text: 'Corrupt Default', componentKey: 'txt_corrupt', children: [] },
+      }],
+      ['lib_txt', {
+        parentId: 'comp_lib_master',
+        node: { id: 'lib_txt', kind: 'text', name: 'Lib Text', text: 'Lib Default', componentKey: 'lib_txt', children: [] },
+      }],
+      ...extraNodes,
+    ])
+    for (const [id, meta] of Object.entries(instanceMeta)) {
+      if (nodes.has(id)) nodes.set(id, { ...nodes.get(id), ...meta })
+    }
+    const components = new Map([
+      ['comp_card', {
+        id: 'comp_card',
+        component: { disabledOverrides: [] },
+        children: ['grp1', 'rect_bg'],
+        template: {
+          grp1: 'grp1',
+          txt_title: 'txt_title',
+          txt_open: 'txt_open',
+          rect_tint: 'rect_tint',
+          rect_bg: 'rect_bg',
+        },
+      }],
+      ['comp_corrupt', {
+        id: 'comp_corrupt',
+        component: { disabledOverrides: [] },
+        children: ['txt_corrupt'],
+        template: { txt_corrupt: 'txt_corrupt' },
+      }],
+      ['comp_lib_master', {
+        id: 'comp_lib_master',
+        component: { disabledOverrides: [] },
+        children: ['lib_txt'],
+        template: { lib_txt: 'lib_txt' },
+      }],
+    ])
+    const operation = {
+      target: { documentId: doc.id, session: 9 },
+      listTools: () => ['design_document_get', 'design_node_get', 'design_component_get'].map(name => ({ name })),
+      callTool: async (name, args) => {
+        const base = { ok: true, documentId: doc.id, session: 9, revision: 15 }
+        if (name === 'design_document_get') {
+          return {
+            ...base,
+            result: {
+              id: doc.id,
+              pages: [
+                { id: 'page_main', name: 'Main', children: ['inst_main', 'inst_corrupt', 'inst_using_lib_comp'] },
+                { id: 'page_lib', name: 'External Library', children: ['inst_lib', 'inst_lib_nested_frame', 'comp_lib_master'] },
+                { id: 'page_internal', name: 'Internal', children: ['inst_hidden'] },
+                { id: 'page_aux', name: 'Auxiliary', children: ['inst_aux'] },
+              ],
+              designSystem: {
+                libraries: {
+                  kit: { name: 'External Kit', pageId: 'page_lib', componentIds: ['comp_lib_master'] },
+                },
+                sketchContainers: {
+                  figDocument: { source: 'figma', internalPages: ['page_internal'] },
+                  sketchAuxiliaryPages: { page_aux: 'Auxiliary' },
+                  nodeMetadata,
+                },
+              },
+            },
+          }
+        }
+        if (name === 'design_node_get') {
+          const found = nodes.get(args.params.id)
+          return found ? { ...base, result: found } : { ok: false, error: { code: 'not_found' } }
+        }
+        if (name === 'design_component_get') {
+          const comp = components.get(args.params.componentId)
+          return comp ? { ...base, result: comp } : { ok: false, error: { code: 'not_found' } }
+        }
+        return { ok: false, error: { code: 'unsupported_method' } }
+      },
+    }
+    return new SketchCompatibilityBackend({ connect: async () => operation })
+  }
+
+  const facade = makeFixture({
+    nodeMetadata: {
+      comp_card: {
+        bindings: {
+          sketchOverrideProperties: JSON.stringify([
+            { overrideName: 'grp1/txt_title_stringValue', canOverride: false },
+            { overrideName: 'grp1/rect_tint_tintColor', canOverride: false },
+            { overrideName: 'rect_bg_fillColor', canOverride: false },
+          ]),
+        },
+      },
+      comp_corrupt: {
+        bindings: {
+          sketchOverrideProperties: '{corrupt-json',
+        },
+      },
+    },
+  })
+
+  // 1. Protected pages (external library, nested inside library frame without pageId, Figma internal, Sketch aux) are rejected.
+  for (const protectedInstance of ['inst_lib', 'inst_lib_deep', 'inst_hidden', 'inst_aux']) {
+    const blocked = await facade.callTool('get_symbol_overrides', {
+      targetDocumentID: doc.id, instanceID: protectedInstance, expectedSession: 9, expectedRevision: 15,
+    })
+    assert.equal(blocked.ok, false, `${protectedInstance} must be rejected`)
+    assert.equal(blocked.error.code, 'not_found')
+  }
+
+  // Visible-page instance instantiating a master stored on a library page still works.
+  const visibleOfLib = await facade.callTool('get_symbol_overrides', {
+    targetDocumentID: doc.id, instanceID: 'inst_using_lib_comp', expectedSession: 9, expectedRevision: 15,
+  })
+  assert.equal(visibleOfLib.ok, true)
+  assert.equal(visibleOfLib.result.rows.find(r => r.sourceLayerID === 'lib_txt')?.storedText, 'Allowed Visible Override')
+
+  // 2. Nested group container path disable rules, fillColor/tintColor disable rules, and strict color binding classification.
+  const mainRes = await facade.callTool('get_symbol_overrides', {
+    targetDocumentID: doc.id, instanceID: 'inst_main', expectedSession: 9, expectedRevision: 15,
+  })
+  assert.equal(mainRes.ok, true)
+  const mainRows = mainRes.result.rows
+  assert.equal(mainRows.find(r => r.sourceLayerID === 'txt_title' && r.property === 'stringValue')?.editableInSource, false)
+  assert.equal(mainRows.find(r => r.sourceLayerID === 'txt_open' && r.property === 'stringValue')?.editableInSource, true)
+  assert.equal(mainRows.find(r => r.sourceLayerID === 'rect_tint' && r.property === 'colorVariable')?.editableInSource, false)
+
+  const bgColorRows = mainRows.filter(r => r.sourceLayerID === 'rect_bg' && r.property === 'colorVariable')
+  assert.deepEqual(
+    bgColorRows.map(r => r.bindingPath).sort(),
+    ['effects.0.color', 'effects.0.glass.tintColor', 'fills.0.color', 'strokes.0.paint.color'],
+  )
+  assert.equal(bgColorRows.find(r => r.bindingPath === 'fills.0.color')?.editableInSource, false)
+
+  // 3. Corrupt sketchOverrideProperties JSON fails closed (editableInSource: false).
+  const corruptRes = await facade.callTool('get_symbol_overrides', {
+    targetDocumentID: doc.id, instanceID: 'inst_corrupt', expectedSession: 9, expectedRevision: 15,
+  })
+  assert.equal(corruptRes.ok, true)
+  assert.equal(corruptRes.result.rows.length, 1)
+  assert.equal(corruptRes.result.rows[0].sourceLayerID, 'txt_corrupt')
+  assert.equal(corruptRes.result.rows[0].editableInSource, false)
+
+  // Also test malformed non-array / malformed entry shape in sketchOverrideProperties.
+  for (const badPayload of ['{}', JSON.stringify([{ overrideName: 123, canOverride: false }])]) {
+    const badFacade = makeFixture({
+      nodeMetadata: { comp_corrupt: { bindings: { sketchOverrideProperties: badPayload } } },
+    })
+    const badRes = await badFacade.callTool('get_symbol_overrides', {
+      targetDocumentID: doc.id, instanceID: 'inst_corrupt', expectedSession: 9, expectedRevision: 15,
+    })
+    assert.equal(badRes.ok, true)
+    assert.equal(badRes.result.rows[0].editableInSource, false)
+  }
 })

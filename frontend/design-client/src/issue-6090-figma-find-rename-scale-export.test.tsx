@@ -175,11 +175,14 @@ test('batch rename isolates Figma tokens, fixes locked-layer wording and shows i
   expect(status).not.toContain('实例内部继承图层不可批量重命名')
   const numberButton = [...dialog.querySelectorAll<HTMLButtonElement>('.batch-rename-tokens button')].find(button => button.textContent === '升序编号 ↑')!
   await act(async () => numberButton.click())
-  expect(rename.value).toBe('$n')
+  expect(rename.value).toBe('$nn')
   const inline = dialog.querySelector<HTMLInputElement>('[data-testid="batch-rename-inline-start"] input')!
   expect(inline).not.toBeNull()
   await act(async () => setValue(inline, '5'))
   expect(inline.value).toBe('5')
+  expect([...dialog.querySelectorAll('tbody tr td:nth-child(2)')].map(cell => cell.textContent)).toEqual(['05', '06'])
+  // Manual single-digit $n continues to produce unpadded numbers.
+  await act(async () => setValue(rename, '$n'))
   expect([...dialog.querySelectorAll('tbody tr td:nth-child(2)')].map(cell => cell.textContent)).toEqual(['5', '6'])
   expect(editor.canUndo).toBe(false)
   // The default Sketch negative control retains its own token wording only.

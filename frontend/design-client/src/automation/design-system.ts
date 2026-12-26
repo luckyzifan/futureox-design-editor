@@ -34,9 +34,10 @@ import { utf8ByteLength } from '../shared/encoding'
 import { resourceLimits } from '../resource-budget'
 import { variableModeLimit } from '../variable-limits'
 import { VARIANT_BINDING_PREFIX, variantBindingAxis } from '../variant-binding-paths'
-import { validVariantAxisName, validVariantMap, validVariantValue } from '../variant-names'
+import { formatVariantName, parseVariantName, syncVariantNameFromProperties, validVariantAxisName, validVariantMap, validVariantValue } from '../variant-names'
 import { bindVariantAxisVariable, unbindVariantAxisVariable } from '../variant-bindings'
 import { isLocalSketchColorVariable, SKETCH_COLORS_COLLECTION, syncSketchSwatchTables } from '../sketch-swatch'
+import { assertEditableNode, assertEditablePage } from './edit-guards'
 
 type Params = Record<string, unknown>
 type Variable = DesignSystem['variables'][string]
@@ -105,13 +106,14 @@ function instance(d: DesignDocument, value: unknown): DesignNode {
 }
 /** Structural edits follow core node-edit locks. Explicit property-panel edits
  * (overrides, properties, typography, bindings) retain their existing semantics. */
-function assertStructureUnlocked(d: DesignDocument, id: string) {
+function assertStructureUnlocked(d: DesignDocument, id: string, allowLockedIds?: ReadonlySet<string>) {
   const parents = allParents(d), seen = new Set<string>()
   let current: string | undefined = id
   while (current && d.nodes[current]) {
     if (seen.has(current)) throw new Error('Cyclic layer ancestry')
     seen.add(current)
-    if (d.nodes[current].locked) throw new AutomationError('locked_node', `Node ${current} is locked`)
+    if (d.nodes[current].locked && !allowLockedIds?.has(current))
+      throw new AutomationError('locked_node', `Node ${current} is locked`)
     current = parents.get(current)
   }
 }
@@ -363,6 +365,21 @@ export function validateDesignSystemDocument(d: DesignDocument): void {
       if (modes.length > variableModeLimit() || !modes.includes(c.defaultMode)) throw new Error('Invalid collection default mode')
       if (c.hiddenFromPublishing !== undefined && typeof c.hiddenFromPublishing !== 'boolean') throw new Error('Invalid collection hiddenFromPublishing')
     }
+    const collectionChain = (startId: string): string[] => {
+      const chain = [startId]
+      let current = startId
+      let depth = 0
+      while (s.collections[current]?.extendsCollectionId !== undefined) {
+        const parentId = s.collections[current].extendsCollectionId
+        if (typeof parentId !== 'string' || !parentId) throw new Error('Extended parent collection does not exist')
+        depth += 1
+        if (depth > 16 || chain.includes(parentId)) throw new Error('Collection inheritance cycle or depth exceeded')
+        if (!Object.hasOwn(s.collections, parentId)) throw new Error('Extended parent collection does not exist')
+        chain.push(parentId)
+        current = parentId
+      }
+      return chain
+    }
     for (const [id, mode] of Object.entries(s.activeModes)) if (!resource(s.collections, id, 'collection').modes.includes(mode)) throw new Error('Unknown active variable mode')
     for (const [id, v] of Object.entries(s.variables)) {
       key(id); key(v.name, 'variable name', 512)
@@ -375,6 +392,23 @@ export function validateDesignSystemDocument(d: DesignDocument): void {
       if (v.hiddenFromPublishing !== undefined && typeof v.hiddenFromPublishing !== 'boolean') throw new Error('Invalid variable hiddenFromPublishing')
       if (Object.keys(object(v.values, 'values')).length !== c.modes.length || c.modes.some(m => !Object.hasOwn(v.values, m))) throw new Error('Variable requires exactly one value for every collection mode')
       Object.values(v.values).forEach(value => validateVariableValue(d, v, value))
+    }
+    for (const [id, c] of Object.entries(s.collections)) {
+      if (c.extendsCollectionId !== undefined) collectionChain(id)
+      const overrides = c.overrides
+      if (overrides && Object.keys(overrides).length > 0) {
+        if (c.extendsCollectionId === undefined) throw new Error('Collection overrides require extendsCollectionId')
+        if (Object.keys(overrides).length > 4096) throw new Error('Design-system resource budget exceeded')
+        const ancestors = new Set(collectionChain(id).slice(1))
+        for (const [varId, modeMap] of Object.entries(overrides)) {
+          const targetVar = resource(s.variables, varId, 'variable')
+          if (!ancestors.has(targetVar.collection)) throw new Error('Overridden variable must belong to an ancestor collection')
+          for (const [mode, rawVal] of Object.entries(object(modeMap, 'overrides'))) {
+            if (!c.modes.includes(mode)) throw new Error('Unknown collection override mode')
+            validateVariableValue(d, targetVar, rawVal)
+          }
+        }
+      }
     }
     // Check all possible inherited selections. Reusing a collection fixes its mode:
     // aliases in mutually exclusive modes must not be mistaken for a real cycle.
@@ -390,6 +424,14 @@ export function validateDesignSystemDocument(d: DesignDocument): void {
       for (const mode of modes.has(v.collection) ? [modes.get(v.collection)!] : c.modes) {
         const value = v.values[mode]
         if (typeof value === 'object') visit(value.alias, new Map(modes).set(v.collection, mode), next)
+      }
+      for (const [extId, ext] of Object.entries(s.collections)) {
+        const overrideModes = ext.overrides?.[id]
+        if (!overrideModes) continue
+        for (const mode of modes.has(extId) ? [modes.get(extId)!] : Object.keys(overrideModes)) {
+          const value = overrideModes[mode]
+          if (typeof value === 'object' && value !== null) visit(value.alias, new Map(modes).set(extId, mode), next)
+        }
       }
       done.add(cacheKey)
     }
@@ -625,7 +667,7 @@ export const designSystemExtensions: AutomationExtension[] = [
   extension('font.apply', 'Apply a document font and optional weight/spacing/direction to text layers. Mixed-run overrides are retained unless preserveRuns is false.', {
     nodeIds: ids, fontId: str, weight: { type: 'number', minimum: 1, maximum: 1000 }, letterSpacing: { type: 'number', minimum: -1000, maximum: 1000 },
     lineHeight: { type: 'number', minimum: 0.1, maximum: 10 }, direction: { enum: ['auto', 'ltr', 'rtl'] }, preserveRuns: { type: 'boolean' },
-  }, ['nodeIds', 'fontId'], true, (d, p) => {
+  }, ['nodeIds', 'fontId'], true, (d, p, c) => {
     const id = key(p.fontId, 'fontId'), selected = strings(p.nodeIds, 'nodeIds')
     if (id !== 'default') resource(d.fonts, id, 'font')
     if (p.preserveRuns !== undefined && typeof p.preserveRuns !== 'boolean') throw new Error('preserveRuns must be boolean')
@@ -638,6 +680,8 @@ export const designSystemExtensions: AutomationExtension[] = [
     }
     for (const nodeId of selected) {
       const n = requiredNode(d, nodeId)
+      assertEditableNode(d, n.id)
+      assertStructureUnlocked(d, n.id, c.allowLockedIds)
       if (n.kind !== 'text') throw new Error('Font application requires text layers')
       if (p.preserveRuns === false) applyWholeTextStyle(n, fields)
       else n.textStyle = { ...patch, ...n.textStyle, ...fields }
@@ -647,11 +691,29 @@ export const designSystemExtensions: AutomationExtension[] = [
     }
     return { nodeIds: selected, fontId: id }
   }),
-  extension('component.declareSlot', 'Declare a named free-content slot on a main component container; its current children remain fallback.', { nodeId: str, name: str, slotId: str }, ['nodeId', 'name'], true, (d, p) => ComponentSlots.declareSlot(d, key(p.nodeId), key(p.name, 'name', 128), p.slotId === undefined ? undefined : key(p.slotId))),
-  extension('component.removeSlot', 'Remove a slot declaration only after assigned instances are reset or detached.', { componentId: str, slotId: str }, ['componentId', 'slotId'], true, (d, p) => ComponentSlots.removeSlot(d, key(p.componentId), key(p.slotId))),
+  extension('component.declareSlot', 'Declare a named free-content slot on a main component container; its current children remain fallback.', { nodeId: str, name: str, slotId: str }, ['nodeId', 'name'], true, (d, p) => {
+    const nodeId = key(p.nodeId)
+    requiredNode(d, nodeId)
+    assertEditableNode(d, nodeId)
+    return ComponentSlots.declareSlot(d, nodeId, key(p.name, 'name', 128), p.slotId === undefined ? undefined : key(p.slotId))
+  }),
+  extension('component.removeSlot', 'Remove a slot declaration only after assigned instances are reset or detached.', { componentId: str, slotId: str }, ['componentId', 'slotId'], true, (d, p) => {
+    const componentId = key(p.componentId)
+    requiredNode(d, componentId)
+    assertEditableNode(d, componentId)
+    return ComponentSlots.removeSlot(d, componentId, key(p.slotId))
+  }),
   extension('component.assignSlot', 'Move authored subtree roots into an instance slot; [] empties it, null restores fallback. Replaced content is retained on its page.', { nodeId: str, slotId: str, nodeIds: { anyOf: [{ type: 'array', items: str }, { type: 'null' }] } }, ['nodeId', 'slotId', 'nodeIds'], true, (d, p) => {
     if (p.nodeIds !== null && !Array.isArray(p.nodeIds)) throw new Error('nodeIds must be an array or null')
-    return ComponentSlots.assignSlot(d, key(p.nodeId), key(p.slotId), p.nodeIds === null ? null : (p.nodeIds as unknown[]).map(id => key(id)))
+    const nodeId = key(p.nodeId)
+    requiredNode(d, nodeId)
+    assertEditableNode(d, nodeId)
+    const slotNodeIds = p.nodeIds === null ? null : (p.nodeIds as unknown[]).map(id => key(id))
+    for (const id of slotNodeIds ?? []) {
+      requiredNode(d, id)
+      assertEditableNode(d, id)
+    }
+    return ComponentSlots.assignSlot(d, nodeId, key(p.slotId), slotNodeIds)
   }),
   extension('component.list', 'List local main components and component sets.', {}, [], false, d => Object.values(d.nodes).filter(n => n.component || n.componentSet).map(n => ({ id: n.id, name: n.name, componentSet: !!n.componentSet, variants: n.component?.variants, properties: n.component?.properties, slots: n.component?.slots }))),
   extension('component.get', 'Read a main component, its template keys, and instance IDs.', { componentId: str }, ['componentId'], false, (d, p) => {
@@ -660,37 +722,43 @@ export const designSystemExtensions: AutomationExtension[] = [
   }),
   extension('component.create', 'Convert sibling layers into a main component.', { nodeIds: ids, pageId: str, name: str }, ['nodeIds'], true, (d, p, c) => {
     const selected = strings(p.nodeIds, 'nodeIds'), pageId = page(d, p, c)
-    for (const id of selected) { requiredNode(d, id); assertStructureUnlocked(d, id); if (pageOf(d, id) !== pageId) throw new Error('Selected node is on another page') }
+    assertEditablePage(d, pageId)
+    for (const id of selected) { requiredNode(d, id); assertEditableNode(d, id); assertStructureUnlocked(d, id, c.allowLockedIds); if (pageOf(d, id) !== pageId) throw new Error('Selected node is on another page') }
     const id = Components.createMain(d, selected, pageId)
     if (p.name !== undefined) d.nodes[id].name = key(p.name, 'name', 200)
     return created(c, id)
   }),
   extension('component.instantiate', 'Insert a local component instance at a document-space position.', { componentId: str, pageId: str, parentId: str, x: { type: 'number' }, y: { type: 'number' } }, ['componentId'], true, (d, p, c) => {
     const source = component(d, p.componentId), pageId = page(d, p, c)
+    assertEditablePage(d, pageId)
     const parent = p.parentId === undefined ? undefined : requiredNode(d, p.parentId)
     if (parent && (!container(parent) || parent.componentSet || Components.instanceOwner(d, parent.id) || pageOf(d, parent.id) !== pageId)) throw new Error('Invalid instance parent')
-    if (parent) assertStructureUnlocked(d, parent.id)
+    if (parent) { assertEditableNode(d, parent.id); assertStructureUnlocked(d, parent.id, c.allowLockedIds) }
     return created(c, Components.insertInstance(d, source.id, pageId, { x: number(p.x ?? 0, 'x'), y: number(p.y ?? 0, 'y') }, parent?.id))
   }),
-  extension('component.detach', 'Detach a resolved outer instance while preserving its appearance.', { nodeId: str }, ['nodeId'], true, (d, p) => {
+  extension('component.detach', 'Detach a resolved outer instance while preserving its appearance.', { nodeId: str }, ['nodeId'], true, (d, p, c) => {
     const n = instance(d, p.nodeId), source = component(d, n.instance!.componentId)
-    assertStructureUnlocked(d, n.id)
+    assertEditableNode(d, n.id)
+    assertStructureUnlocked(d, n.id, c.allowLockedIds)
     if (source.children.length && !n.children.length) throw new Error('Instance must be resolved before detach; commit its creation first')
     Components.detach(d, n.id)
     return { id: n.id }
   }),
-  extension('component.swap', 'Swap an instance using existing semantic override/property remapping.', { nodeId: str, componentId: str }, ['nodeId', 'componentId'], true, (d, p) => {
+  extension('component.swap', 'Swap an instance using existing semantic override/property remapping.', { nodeId: str, componentId: str }, ['nodeId', 'componentId'], true, (d, p, c) => {
     const n = instance(d, p.nodeId), target = component(d, p.componentId)
-    assertStructureUnlocked(d, n.id)
+    assertEditableNode(d, n.id)
+    assertStructureUnlocked(d, n.id, c.allowLockedIds)
     Components.swapInstance(d, n.id, target.id); return { id: n.id, componentId: target.id }
   }),
   extension('component.reset', 'Reset an instance or generated descendant to its component defaults.', { nodeId: str }, ['nodeId'], true, (d, p) => {
     const n = requiredNode(d, p.nodeId)
+    assertEditableNode(d, n.id)
     if (!Components.instanceOwner(d, n.id)) throw new Error('Node does not belong to an instance')
     Components.resetInstance(d, n.id); return { id: n.id }
   }),
   extension('component.setOverride', 'Set validated nonstructural fields for an instance template key.', { nodeId: str, targetKey: str, values: obj }, ['nodeId', 'targetKey', 'values'], true, (d, p) => {
     const n = instance(d, p.nodeId), path = key(p.targetKey, 'targetKey'), values = object(p.values, 'values')
+    assertEditableNode(d, n.id)
     if (n.instanceOrigin) throw new Error('Set overrides on the outer owning instance')
     validateOverride(d, n, path, values)
     if (Object.hasOwn(values, 'strokeWeights') && d.schemaVersion < INDIVIDUAL_STROKE_SCHEMA) d.schemaVersion = INDIVIDUAL_STROKE_SCHEMA
@@ -698,6 +766,7 @@ export const designSystemExtensions: AutomationExtension[] = [
   }),
   extension('component.clearOverride', 'Remove selected fields or all overrides for a template key.', { nodeId: str, targetKey: str, fields: ids }, ['nodeId', 'targetKey'], true, (d, p) => {
     const n = instance(d, p.nodeId), path = key(p.targetKey, 'targetKey')
+    assertEditableNode(d, n.id)
     if (n.instanceOrigin) throw new Error('Clear overrides on the outer owning instance')
     overrideTarget(d, n, path)
     if (p.fields === undefined) delete n.instance!.overrides[path]
@@ -707,22 +776,28 @@ export const designSystemExtensions: AutomationExtension[] = [
     }
     return { id: n.id, targetKey: path }
   }),
-  extension('component.defineProperty', 'Expose a text, boolean, or instance-swap property on a main component child.', { nodeId: str, kind: { enum: ['text', 'boolean', 'instance-swap'] }, name: str }, ['nodeId', 'kind', 'name'], true, (d, p) => {
+  extension('component.defineProperty', 'Expose a text, boolean, or instance-swap property on a main component child.', { nodeId: str, kind: { enum: ['text', 'boolean', 'instance-swap'] }, name: str }, ['nodeId', 'kind', 'name'], true, (d, p, c) => {
     const n = requiredNode(d, p.nodeId), owner = Components.definitionOwner(d, n.id)
+    assertEditableNode(d, n.id)
     if (!owner || !['text', 'boolean', 'instance-swap'].includes(String(p.kind))) throw new Error('Invalid component property target or kind')
+    assertEditableNode(d, owner)
+    assertStructureUnlocked(d, n.id, c.allowLockedIds)
     if (p.kind === 'text' && n.kind !== 'text') throw new Error('Text properties require a text layer')
     const before = new Set(Object.keys(d.nodes[owner].component!.properties))
     Components.defineProperty(d, n.id, p.kind as ComponentProperty['kind'], key(p.name, 'name', 128))
     return { componentId: owner, propertyId: Object.keys(d.nodes[owner].component!.properties).find(id => !before.has(id)) }
   }),
-  extension('component.updateProperty', 'Rename a property or change its validated default value.', { componentId: str, propertyId: str, name: str, defaultValue: {} }, ['componentId', 'propertyId'], true, (d, p) => {
+  extension('component.updateProperty', 'Rename a property or change its validated default value.', { componentId: str, propertyId: str, name: str, defaultValue: {} }, ['componentId', 'propertyId'], true, (d, p, c) => {
     const n = component(d, p.componentId), property = resource(n.component!.properties, p.propertyId, 'property')
+    assertEditableNode(d, n.id)
+    assertStructureUnlocked(d, n.id, c.allowLockedIds)
     if (p.name !== undefined) property.name = key(p.name, 'name', 128)
     if (Object.hasOwn(p, 'defaultValue')) property.defaultValue = propertyValue(d, property, p.defaultValue)
     return { componentId: n.id, propertyId: p.propertyId }
   }),
   extension('component.setProperty', 'Set a typed literal, variable alias, or unbind for an instance property, including nested-instance property overrides.', { nodeId: str, propertyId: str, value: {} }, ['nodeId', 'propertyId', 'value'], true, (d, p) => {
     const n = instance(d, p.nodeId), source = component(d, n.instance!.componentId), id = key(p.propertyId, 'propertyId')
+    assertEditableNode(d, n.id)
     const property = resource(source.component!.properties, id, 'property')
     let value: string | boolean | null | ComponentPropertyVariableAlias
     if (p.value === null) {
@@ -751,11 +826,18 @@ export const designSystemExtensions: AutomationExtension[] = [
       if (parentNode) {
         if (parentNode.componentSet) throw new Error('Component set cannot contain another component set')
         if (!container(parentNode) || parentNode.instance || parentNode.instanceOrigin) throw new Error('Invalid component set parent')
-        assertStructureUnlocked(d, parentId)
+        assertEditableNode(d, parentId)
+        assertStructureUnlocked(d, parentId, c.allowLockedIds)
         pageId = pageOf(d, parentId)
-      } else pageId = parentId
-    } else pageId = page(d, p, c)
-    for (const id of selected) { component(d, id); assertStructureUnlocked(d, id); if (pageOf(d, id) !== pageId) throw new Error('Component is on another page') }
+      } else {
+        assertEditablePage(d, parentId)
+        pageId = parentId
+      }
+    } else {
+      pageId = page(d, p, c)
+      assertEditablePage(d, pageId)
+    }
+    for (const id of selected) { component(d, id); assertEditableNode(d, id); assertStructureUnlocked(d, id, c.allowLockedIds); if (pageOf(d, id) !== pageId) throw new Error('Component is on another page') }
     if (p.index !== undefined && (typeof p.index !== 'number' || !Number.isInteger(p.index) || p.index < 0)) throw new Error('Invalid component set index')
     const destination = parentId !== undefined || p.index !== undefined ? { parentId, index: p.index as number | undefined } : undefined
     const id = Components.variantSet(d, selected, pageId, undefined, destination)
@@ -764,31 +846,44 @@ export const designSystemExtensions: AutomationExtension[] = [
   }),
   extension('component.addVariant', 'Clone a main component into a new unique variant.', { componentId: str }, ['componentId'], true, (d, p, c) => {
     const n = component(d, p.componentId)
-    assertStructureUnlocked(d, n.id)
+    assertEditableNode(d, n.id)
+    assertStructureUnlocked(d, n.id, c.allowLockedIds)
     return created(c, Components.addVariant(d, n.id, pageOf(d, n.id)))
   }),
-  extension('component.setVariants', 'Set variant axis values; component-set combinations must remain unique.', { componentId: str, variants: obj }, ['componentId', 'variants'], true, (d, p) => {
+  extension('component.setVariants', 'Set variant axis values; component-set combinations must remain unique.', { componentId: str, variants: obj }, ['componentId', 'variants'], true, (d, p, c) => {
     const n = component(d, p.componentId), variants = record(p.variants, 'variants')
+    assertEditableNode(d, n.id)
+    assertStructureUnlocked(d, n.id, c.allowLockedIds)
     if (!validVariantMap(variants)) throw new Error('Invalid variant axis or value')
-    if (n.component) n.component.variants = variants; return { id: n.id }
+    if (n.component) {
+      n.component.variants = variants
+      if (!syncVariantNameFromProperties(d, n.id) && Object.keys(variants).length && parseVariantName(n.name)) {
+        const formatted = formatVariantName(variants)
+        if (formatted) n.name = formatted
+      }
+    }
+    return { id: n.id }
   }),
-  extension('component.addVariantAxis', 'Add a variant axis to every member of a component set.', { setId: str, name: str, defaultValue: str }, ['setId', 'name'], true, (d, p) => {
+  extension('component.addVariantAxis', 'Add a variant axis to every member of a component set.', { setId: str, name: str, defaultValue: str }, ['setId', 'name'], true, (d, p, c) => {
     const set = requiredNode(d, p.setId), name = key(p.name, 'axis name', 128), value = key(p.defaultValue ?? 'Default', 'axis value', 128)
     if (!set.componentSet) throw new Error('Node is not a component set')
     if (!validVariantAxisName(name) || !validVariantValue(value)) throw new Error('Invalid variant axis or value')
-    assertStructureUnlocked(d, set.id)
+    assertEditableNode(d, set.id)
+    assertStructureUnlocked(d, set.id, c.allowLockedIds)
     const members = Components.variantMembers(d, set)
-    for (const id of members) assertStructureUnlocked(d, id)
+    for (const id of members) { assertEditableNode(d, id); assertStructureUnlocked(d, id, c.allowLockedIds) }
     for (const id of members) {
       const variants = component(d, id).component!.variants
       if (Object.hasOwn(variants, name)) throw new Error('Variant axis already exists')
       variants[name] = value
+      syncVariantNameFromProperties(d, id)
     }
     return { id: set.id, axis: name }
   }),
-  extension('component.switchVariant', 'Choose an instance variant while preserving matching other axes and overrides.', { nodeId: str, axis: str, value: str }, ['nodeId', 'axis', 'value'], true, (d, p) => {
+  extension('component.switchVariant', 'Choose an instance variant while preserving matching other axes and overrides.', { nodeId: str, axis: str, value: str }, ['nodeId', 'axis', 'value'], true, (d, p, c) => {
     const n = instance(d, p.nodeId)
-    assertStructureUnlocked(d, n.id)
+    assertEditableNode(d, n.id)
+    assertStructureUnlocked(d, n.id, c.allowLockedIds)
     Components.switchVariant(d, n.id, key(p.axis, 'axis', 128), key(p.value, 'value', 128)); return { id: n.id }
   }),
   extension('collection.list', 'List local variable collections and active modes.', {}, [], false, d => list(d.designSystem?.collections).map(c => ({ ...c, activeMode: d.designSystem?.activeModes[c.id] ?? c.defaultMode }))),
@@ -809,9 +904,19 @@ export const designSystemExtensions: AutomationExtension[] = [
     return { id: p.collectionId }
   }),
   extension('collection.delete', 'Delete an empty, unreferenced variable collection.', { collectionId: str }, ['collectionId'], true, (d, p) => {
-    const id = key(p.collectionId, 'collectionId'), s = d.designSystem!
+    const id = key(p.collectionId, 'collectionId'), s = d.designSystem
     resource(s?.collections, id, 'collection')
-    if (Object.values(s.variables).some(v => v.collection === id) || Object.values(d.nodes).some(n => bindings(n).some(r => Object.hasOwn(r.variableModes || {}, id)))) throw new Error('Collection is still referenced')
+    if (!s) throw new Error('Unknown collection')
+    if (Object.entries(s.collections).some(([childId, col]) => childId !== id && col.extendsCollectionId === id)) {
+      throw new AutomationError('invalid_operation', 'Collection is extended by another variable collection; delete or detach the extended collection first')
+    }
+    if (
+      Object.values(s.variables).some(v => v.collection === id) ||
+      d.pages.some(page => Object.hasOwn(page.variableModes || {}, id)) ||
+      Object.values(d.nodes).some(n => bindings(n).some(r => Object.hasOwn(r.variableModes || {}, id)))
+    ) {
+      throw new AutomationError('invalid_operation', 'Collection is still referenced')
+    }
     delete s.collections[id]; delete s.activeModes[id]; return { id }
   }),
   extension('collection.addMode', 'Add a mode, copying each variable value from an existing mode.', { collectionId: str, mode: str, copyFrom: str }, ['collectionId', 'mode'], true, (d, p) => {
@@ -845,6 +950,9 @@ export const designSystemExtensions: AutomationExtension[] = [
     const id = key(p.collectionId), c = resource(d.designSystem?.collections, id, 'collection'), mode = key(p.mode, 'mode')
     if (!c.modes.includes(mode)) throw new Error('Unknown mode')
     if (prototypeUsesMode(d, id, mode)) throw new Error('Mode is referenced by a prototype action; update or remove that action first')
+    if (Object.values(c.overrides || {}).some(modes => modes && Object.hasOwn(modes, mode))) {
+      throw new AutomationError('invalid_operation', 'Mode is still referenced by extended collection overrides')
+    }
     if (c.defaultMode === mode || d.designSystem!.activeModes[id] === mode || Object.values(d.nodes).some(n => bindings(n).some(r => r.variableModes?.[id] === mode))) throw new Error('Mode is still referenced or is the default')
     c.modes = c.modes.filter(m => m !== mode)
     for (const v of Object.values(d.designSystem!.variables)) if (v.collection === id) delete v.values[mode]
@@ -853,8 +961,10 @@ export const designSystemExtensions: AutomationExtension[] = [
   extension('collection.setActiveMode', 'Set the document-wide active variable mode.', { collectionId: str, mode: str }, ['collectionId', 'mode'], true, (d, p) => {
     const id = key(p.collectionId), mode = key(p.mode, 'mode'); setVariableMode(d, id, mode); return { collectionId: id, mode }
   }),
-  extension('collection.setNodeMode', 'Set an effective local mode, or null to inherit, including replacing root overrides.', { nodeId: str, collectionId: str, mode: nullableStr }, ['nodeId', 'collectionId', 'mode'], true, (d, p) => {
+  extension('collection.setNodeMode', 'Set an effective local mode, or null to inherit, including replacing root overrides.', { nodeId: str, collectionId: str, mode: nullableStr }, ['nodeId', 'collectionId', 'mode'], true, (d, p, c) => {
     const n = requiredNode(d, p.nodeId), id = key(p.collectionId); resource(d.designSystem?.collections, id, 'collection')
+    assertEditableNode(d, n.id)
+    assertStructureUnlocked(d, n.id, c.allowLockedIds)
     setEffectiveNodeVariableMode(d, n.id, id, p.mode === null ? undefined : key(p.mode, 'mode')); return { id: n.id }
   }),
   extension('variable.list', 'List local variables, optionally within one collection.', { collectionId: str }, [], false, (d, p) => {
@@ -923,15 +1033,29 @@ export const designSystemExtensions: AutomationExtension[] = [
   extension('variable.delete', 'Delete an unbound variable with no alias references.', { variableId: str }, ['variableId'], true, (d, p) => {
     const id = key(p.variableId); const v = resource(d.designSystem?.variables, id, 'variable')
     if (prototypeUsesVariable(d, id)) throw new Error('Variable is referenced by a prototype action or condition; update or remove it first')
-    if (Object.values(d.designSystem!.variables).some(v => Object.values(v.values).some(value => typeof value === 'object' && value.alias === id)) ||
-      Object.values(d.designSystem?.styles ?? {}).some(style => Object.values(style.bindings || {}).includes(id)) ||
-      Object.values(d.nodes).some(n => bindings(n).some(r => Object.values(r.bindings || {}).includes(id)))) throw new Error('Variable is still referenced')
-    delete d.designSystem!.variables[id]
-    if (v.kind === 'color' && (v.collection === SKETCH_COLORS_COLLECTION || (d.designSystem?.sketchContainers && isLocalSketchColorVariable(id, v)))) syncSketchSwatchTables(d)
+    const s = d.designSystem
+    if (!s) throw new Error('Unknown variable')
+    const referencedInExtendedOverrides = Object.values(s.collections).some(col =>
+      Object.entries(col.overrides || {}).some(([varId, modes]) =>
+        varId === id || Object.values(modes || {}).some(value => typeof value === 'object' && value !== null && value.alias === id),
+      ),
+    )
+    if (
+      referencedInExtendedOverrides ||
+      Object.values(s.variables).some(item => Object.values(item.values).some(value => typeof value === 'object' && value.alias === id)) ||
+      Object.values(s.styles).some(style => Object.values(style.bindings || {}).includes(id)) ||
+      Object.values(d.nodes).some(n => bindings(n).some(r => Object.values(r.bindings || {}).includes(id)))
+    ) {
+      throw new AutomationError('invalid_operation', 'Variable is still referenced')
+    }
+    delete s.variables[id]
+    if (v.kind === 'color' && (v.collection === SKETCH_COLORS_COLLECTION || (s.sketchContainers && isLocalSketchColorVariable(id, v)))) syncSketchSwatchTables(d)
     return { id }
   }),
-  extension('variable.bind', 'Bind a supported node property to a compatible local variable, including an instance variant axis.', { nodeId: str, path: str, variableId: str }, ['nodeId', 'path', 'variableId'], true, (d, p) => {
+  extension('variable.bind', 'Bind a supported node property to a compatible local variable, including an instance variant axis.', { nodeId: str, path: str, variableId: str }, ['nodeId', 'path', 'variableId'], true, (d, p, c) => {
     const n = requiredNode(d, p.nodeId), path = key(p.path, 'path'), id = key(p.variableId), v = resource(d.designSystem?.variables, id, 'variable')
+    assertEditableNode(d, n.id)
+    assertStructureUnlocked(d, n.id, c.allowLockedIds)
     if (!variableMatchesPath(path, v.kind)) throw new Error('Variable/property type mismatch')
     if (path.startsWith(VARIANT_BINDING_PREFIX)) {
       const axis = variantBindingAxis(path)
@@ -985,8 +1109,10 @@ export const designSystemExtensions: AutomationExtension[] = [
     }
     n.bindings = { ...n.bindings, [path]: id }; return { id: n.id, path, variableId: id }
   }),
-  extension('variable.unbind', 'Remove one supported node variable binding, including an instance variant axis.', { nodeId: str, path: str }, ['nodeId', 'path'], true, (d, p) => {
+  extension('variable.unbind', 'Remove one supported node variable binding, including an instance variant axis.', { nodeId: str, path: str }, ['nodeId', 'path'], true, (d, p, c) => {
     const n = requiredNode(d, p.nodeId), path = key(p.path, 'path'); variableKindForPath(path)
+    assertEditableNode(d, n.id)
+    assertStructureUnlocked(d, n.id, c.allowLockedIds)
     if (path.startsWith(VARIANT_BINDING_PREFIX)) {
       const axis = variantBindingAxis(path)
       if (axis) unbindVariantAxisVariable(d, n.id, axis)
@@ -1080,8 +1206,10 @@ export const designSystemExtensions: AutomationExtension[] = [
     if (Object.values(d.nodes).some(n => bindings(n).some(r => Object.values(r.styleRefs || {}).includes(id)))) throw new Error('Style is still referenced')
     delete d.designSystem!.styles[id]; return { id }
   }),
-  extension('style.apply', 'Apply a compatible shared style to a node. Layout-grid styles bind to frames and replace a single layoutGrid.', { nodeId: str, field: styleFieldSchema, styleId: str }, ['nodeId', 'field', 'styleId'], true, (d, p) => {
+  extension('style.apply', 'Apply a compatible shared style to a node. Layout-grid styles bind to frames and replace a single layoutGrid.', { nodeId: str, field: styleFieldSchema, styleId: str }, ['nodeId', 'field', 'styleId'], true, (d, p, c) => {
     const n = requiredNode(d, p.nodeId), field = styleField(p.field), id = key(p.styleId), s = resource(d.designSystem?.styles, id, 'style')
+    assertEditableNode(d, n.id)
+    assertStructureUnlocked(d, n.id, c.allowLockedIds)
     if (s.kind !== styleFields[field] || (field === 'textStyle' && n.kind !== 'text') || (field === 'layoutGrids' && n.kind !== 'frame'))
       throw new Error('Style/property type mismatch')
     n.styleRefs = { ...n.styleRefs, [field]: id }
@@ -1090,8 +1218,10 @@ export const designSystemExtensions: AutomationExtension[] = [
     if (field === 'layoutGrids') delete n.layoutGrid
     return { id: n.id, field, styleId: id }
   }),
-  extension('style.unapply', 'Remove a shared style reference while retaining currently resolved node values.', { nodeId: str, field: styleFieldSchema }, ['nodeId', 'field'], true, (d, p) => {
+  extension('style.unapply', 'Remove a shared style reference while retaining currently resolved node values.', { nodeId: str, field: styleFieldSchema }, ['nodeId', 'field'], true, (d, p, c) => {
     const n = requiredNode(d, p.nodeId), field = styleField(p.field)
+    assertEditableNode(d, n.id)
+    assertStructureUnlocked(d, n.id, c.allowLockedIds)
     const styleId = n.styleRefs?.[field]
     const shared = styleId ? d.designSystem?.styles[styleId] : undefined
     if (field === 'strokes' && shared?.kind === 'paint') materializePaintStyleStrokes(n, shared)

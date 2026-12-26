@@ -248,7 +248,9 @@ function scanPngPhysChunk(bytes: Uint8Array): { found: true; scale: { x: number;
       if (unit !== 1) return { found: true, scale: null }
       const x = pngPpuToScale(view.getUint32(offset + 8, false))
       const y = pngPpuToScale(view.getUint32(offset + 12, false))
-      return { found: true, scale: x > 1 || y > 1 ? { x, y } : null }
+      // Ignore asymmetric/non-square pHYs density so anomalous metadata never
+      // distorts the image's natural pixel aspect ratio on import.
+      return { found: true, scale: x > 1 && x === y ? { x, y } : null }
     }
     offset = next
   }
@@ -256,7 +258,7 @@ function scanPngPhysChunk(bytes: Uint8Array): { found: true; scale: { x: number;
 }
 
 /** Parse PNG `pHYs` physical pixel density (meters) into logical placement scale.
- * Returns null when absent, unknown unit, or baseline 72/96 DPI. */
+ * Returns null when absent, unknown unit, non-square density, or baseline 72/96 DPI. */
 export function readPngDensityScale(bytes: Uint8Array): { x: number; y: number } | null {
   const result = scanPngPhysChunk(bytes)
   return result.found ? result.scale : null
@@ -432,8 +434,15 @@ export async function extractTiffPages(
   if (!Number.isSafeInteger(maxPixels) || maxPixels < 1 || maxPixels > 16_777_216) {
     throw new Error('无效的图片像素预算')
   }
-  const unique = [...new Set(pageIndices)].filter(idx => Number.isInteger(idx) && idx >= 0)
-  if (!unique.length) throw new Error('请至少选择一个 TIFF 页面')
+  if (!Array.isArray(pageIndices) || !pageIndices.length) {
+    throw new Error('请至少选择一个 TIFF 页面')
+  }
+  for (const idx of pageIndices) {
+    if (!Number.isSafeInteger(idx) || idx < 0 || idx > 0xffff_ffff) {
+      throw new Error('无效的 TIFF 页面索引')
+    }
+  }
+  const unique = [...new Set(pageIndices)]
   const data = await tiffFileToDataUrl(fileOrData)
   const { extract_tiff_page_json } = await import('./generated/design-kernel/design_kernel.js')
   const cmJson = colorManagement ? JSON.stringify(colorManagement) : undefined

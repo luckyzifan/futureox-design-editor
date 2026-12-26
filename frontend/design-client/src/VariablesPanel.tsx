@@ -40,7 +40,10 @@ import {
   validVariableCode, validVariableDescription, validVariableName, variableGroup,
   variableIndex, variableKinds, variableReferences, variableVisibleForBinding, type Variable, type VariableKind,
 } from './variable-editing'
-import { downloadVariableModeTokens, exportVariableModeTokens, importVariableModeTokens } from './variable-tokens'
+import { downloadVariableModeTokens, exportVariableModeTokens, importVariableModeTokens, type ImportVariableModeOptions } from './variable-tokens'
+import { allParents, type ParentMap } from './geometry'
+import { isEffectivelyLocked } from './layer-lock'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 import {
   downloadLibraryTokens,
   downloadLibraryTokensCss,
@@ -323,6 +326,7 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
   const [detailsId, setDetailsId] = useState<string | null>(null)
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null)
   const [statusNotice, setStatusNotice] = useState('')
+  const [importDisplayP3, setImportDisplayP3] = useState<NonNullable<ImportVariableModeOptions['displayP3']>>('error')
   useEffect(() => {
     if (!detailsId) return
     const timer = setTimeout(() => {
@@ -616,6 +620,22 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
     return system.collections[removal.id]?.name ?? ''
   }, [removal, removalExists, system.variables, system.collections])
   const n = doc.nodes[selection[0]]
+  const canEditLocalModes = useCallback((targetDoc: DesignDocument, ids: readonly string[], parents?: ParentMap) => {
+    if (!ids.length) return false
+    const parentMap = parents ?? allParents(targetDoc)
+    const protectedScope = createProtectedNodeScope(targetDoc, parentMap)
+    return ids.every(
+      id =>
+        !!targetDoc.nodes[id] &&
+        !isEffectivelyLocked(targetDoc, id, parentMap) &&
+        protectedNodeReason(targetDoc, id, protectedScope) === null,
+    )
+  }, [])
+  const localModesDisabled = useMemo(
+    () => readOnly || !canEditLocalModes(doc, selection, editor.parentMap(doc)),
+    [readOnly, canEditLocalModes, doc, selection, editor],
+  )
+  const pageModeDisabled = readOnly || isProtectedPage(doc, editor.state.page)
   const bindingKind = selection.length && selection.every(id => doc.nodes[id]?.kind === n?.kind) ? n?.kind : undefined
   const selectedBindings = selection.map(id => doc.nodes[id]?.bindings?.[property] || '')
   const binding = selectedBindings.every(value => value === selectedBindings[0]) ? selectedBindings[0] || '' : '__mixed__'
@@ -820,6 +840,19 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
             >
               {tr('导出 CSS 令牌')}
             </button>
+            <AppSelect<NonNullable<ImportVariableModeOptions['displayP3']>>
+              disabled={readOnly}
+              triggerTestId="variables-import-display-p3"
+              ariaLabel={variablePanelLabels[locale].displayP3Import}
+              value={importDisplayP3}
+              minMenuWidth={200}
+              options={[
+                { value: 'error', label: variablePanelLabels[locale].displayP3Reject },
+                { value: 'enable-document', label: variablePanelLabels[locale].displayP3EnableDocument },
+                { value: 'convert-to-srgb', label: variablePanelLabels[locale].displayP3ConvertSrgb },
+              ]}
+              onChange={setImportDisplayP3}
+            />
             <label className="variables-import" aria-disabled={readOnly || undefined}>
               <span className="variables-import-trigger">{tr('导入模式')}</span>
               <HostFileInput className="sr-only" disabled={readOnly} accept=".json,.tokens.json,application/json" aria-label={tr('导入模式 JSON')} onFiles={files => {
@@ -827,7 +860,7 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
                 const file = files[0]
                 if (!file) return
                 if (file.size > 16 * 1024 * 1024) { setError(tr('模式文件不能超过 16 MB')); return }
-                void file.text().then(text => run('导入变量模式', draft => importVariableModeTokens(draft, collectionId, text))).catch(reason => setError(reason instanceof Error ? reason.message : String(reason)))
+                void file.text().then(text => run('导入变量模式', draft => importVariableModeTokens(draft, collectionId, text, { displayP3: importDisplayP3 }))).catch(reason => setError(reason instanceof Error ? reason.message : String(reason)))
               }} />
             </label>
             <button type="button" disabled={readOnly} onClick={() => requestRemoval({ kind: 'collection', id: collectionId })}>{tr('删除集合')}</button></div>
@@ -853,7 +886,7 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
           <div className="variables-mode-settings" title={tr('未指定当前模式时使用默认模式；页面与图层局部模式优先。')}>
             <label>{tr('当前模式')}<AppSelect disabled={readOnly} ariaLabel={collectionModeLabel(collection.name, '当前模式', locale)} value={system.activeModes[collectionId] ?? collection.defaultMode} options={collection.modes.map(mode => ({ value: mode, label: mode }))} onChange={next => run('切换主题', d => setVariableMode(d, collectionId, next))} /></label>
             <label>{variablePanelLabels[locale].pageMode}<AppSelect
-              disabled={readOnly}
+              disabled={pageModeDisabled}
               ariaLabel={locale === 'en' ? `${collection.name} page mode` : `${collection.name} 当前页模式`}
               value={doc.pages.find(p => p.id === editor.state.page)?.variableModes?.[collectionId] ?? '__inherit__'}
               options={[
@@ -861,8 +894,12 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
                 ...collection.modes.map(mode => ({ value: mode, label: mode })),
               ]}
               onChange={next => {
+                if (readOnly || isProtectedPage(editor.state.doc, editor.state.page)) return
                 const mode = next === '__inherit__' ? undefined : next
-                run('设置页面变量模式', d => setPageVariableMode(d, editor.state.page, collectionId, mode))
+                run('设置页面变量模式', d => {
+                  if (isProtectedPage(d, editor.state.page)) return
+                  setPageVariableMode(d, editor.state.page, collectionId, mode)
+                })
               }}
             /></label>
             <label>{tr('默认模式')}<AppSelect disabled={readOnly} ariaLabel={collectionModeLabel(collection.name, '默认模式', locale)} value={collection.defaultMode} options={collection.modes.map(mode => ({ value: mode, label: mode }))} onChange={next => run('设置默认变量模式', d => setVariableDefaultMode(d, collectionId, next))} /></label>
@@ -1007,9 +1044,13 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
         }]
         if (value === 'mixed') options.push({ value: 'mixed', label: tr('多种模式'), disabled: true })
         options.push(...c.modes.map(mode => ({ value: `mode:${mode}`, label: mode })))
-        return <label key={cid}>{c.name}<AppSelect disabled={readOnly} ariaLabel={layerModeLabel(c.name, locale)} value={value} options={options} onChange={next => run('设置图层局部模式', d => {
-          for (const id of selection) setEffectiveNodeVariableMode(d, id, cid, next === 'inherit' ? undefined : next.slice(5))
-        })} /></label>
+        return <label key={cid}>{c.name}<AppSelect disabled={localModesDisabled} ariaLabel={layerModeLabel(c.name, locale)} value={value} options={options} onChange={next => {
+          if (readOnly || !canEditLocalModes(editor.state.doc, selection, editor.parentMap(editor.state.doc))) return
+          run('设置图层局部模式', d => {
+            if (!canEditLocalModes(d, selection)) return
+            for (const id of selection) setEffectiveNodeVariableMode(d, id, cid, next === 'inherit' ? undefined : next.slice(5))
+          })
+        }} /></label>
       })}</div>
       <div className="variables-binding-controls"><AppSelect disabled={readOnly} ariaLabel={tr('绑定属性')} value={property} minMenuWidth={150}
         options={[

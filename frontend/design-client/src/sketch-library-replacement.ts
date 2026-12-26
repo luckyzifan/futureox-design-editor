@@ -8,6 +8,7 @@ import { effectiveComponentProperties, remapInstance, swapInstance } from './com
 import { equalValue } from './document-patch'
 import { installLibrary, isSketchLayoutReceiptBinding, uninstallLibrary, type LibraryPackage } from './design-system'
 import type { Editor } from './engine'
+import { protectedPageIds } from './fig-document'
 import { allParents, type ParentMap } from './geometry'
 import { interfacePreference } from './interface-preference'
 import { stroke, type ComponentInstance, type DesignDocument, type DesignNode, type Effect, type LayoutGrid, type Paint } from './model'
@@ -124,7 +125,7 @@ export function previewLibrarySwaps(doc:DesignDocument,from:string,to:string,sel
   const a=catalog(doc,libraries[from],parents), b=catalog(doc,libraries[to],parents)
   const selected=selection && new Set(selection)
   const installed=Object.values(libraries)
-  const libraryPages=new Set(installed.map(lib=>lib.pageId))
+  const skippedPages=protectedPageIds(doc)
   const libraryNodes=new Set(installed.flatMap(lib=>Object.values(lib.nodeMap)))
   const symbols=new Map<string,string>()
   const conflicting=new Set<string>()
@@ -205,7 +206,7 @@ export function previewLibrarySwaps(doc:DesignDocument,from:string,to:string,sel
   }
   const visited = new Set<string>()
   for (const page of doc.pages) {
-    if (libraryPages.has(page.id)) continue
+    if (skippedPages.has(page.id)) continue
     const visit=(id:string,included:boolean)=>{
       if (visited.has(id)) return
       const node=doc.nodes[id]
@@ -329,7 +330,7 @@ export function previewLibraryResources(doc:DesignDocument, from:string, to:stri
   if (kind==='symbol') return attachSourceTargets(rows)
   const a=resourceIndex(working,from),b=resourceIndex(working,to)
   const parent=allParents(working)
-  const pages=new Set(Object.values(s.libraries).map(lib=>lib.pageId))
+  const skippedPages=protectedPageIds(working)
   const libraryNodes=new Set(Object.values(s.libraries).flatMap(lib=>Object.values(lib.nodeMap)))
   const roots=selection && new Set(selection)
   const selectedDerivedKeys=(ownerId:string)=>{
@@ -343,7 +344,7 @@ export function previewLibraryResources(doc:DesignDocument, from:string, to:stri
   }
   const visited = new Set<string>()
   for (const page of working.pages) {
-    if(pages.has(page.id)) continue
+    if(skippedPages.has(page.id)) continue
     const visit=(id:string,within:boolean)=>{
       if (visited.has(id)) return
       const n=working.nodes[id]
@@ -506,16 +507,28 @@ function applyReplacementRows(doc: DesignDocument, ordered: readonly AssetRow[],
         ov.styleRefs={...styleRefs,[field]:to}
         if (field==='fills') {
           delete ov.fills
-          if (paintStyleOwnsChannel(oldStyle, 'strokes') || paintStyleOwnsChannel(newStyle, 'strokes')) delete ov.strokes
+          if (paintStyleOwnsChannel(oldStyle, 'strokes') || paintStyleOwnsChannel(newStyle, 'strokes')) {
+            delete ov.strokes
+            if (!newStyle?.strokes?.length) delete ov.strokeWeights
+          }
           if (paintStyleOwnsChannel(oldStyle, 'effects') || paintStyleOwnsChannel(newStyle, 'effects')) delete ov.effects
           delete ov.sketchLayerStyleOverridden
           syncInstanceOverrideSharedCorners(doc,n,overrideKey,newStyle?.sketchCorners)
         } else if (field==='strokes') {
           delete ov.strokes
+          if (!newStyle?.strokes?.length && (!Array.isArray(newStyle?.value) || !newStyle.value.length)) {
+            delete ov.strokeWeights
+          }
         } else if (field==='effects') {
           delete ov.effects
         } else if (field==='layoutGrids') {
           delete ov.layoutGrids
+          if (bindings) {
+            for (const key of Object.keys(bindings)) {
+              if (key === 'layoutGrids' || key.startsWith('layoutGrids.')) delete bindings[key]
+            }
+            if (!Object.keys(bindings).length) delete ov.bindings
+          }
         }
         continue
       }
@@ -574,10 +587,15 @@ function applyReplacementRows(doc: DesignDocument, ordered: readonly AssetRow[],
           }
           n.strokes.length = paints.length
         }
+        if (!n.strokes.length) {
+          clearSketchStyleBindings(n, ['strokeWeights'])
+          delete n.strokeWeights
+        }
         n.styleRefs = { ...n.styleRefs, strokes: to }
         continue
       }
       if (field==='layoutGrids') {
+        clearSketchStyleBindings(n, ['layoutGrids'])
         n.layoutGrids = cloneValue(nextStyle.value as LayoutGrid[])
         n.styleRefs = { ...n.styleRefs, layoutGrids: to }
         if (doc.schemaVersion < 14) doc.schemaVersion = 14
@@ -590,6 +608,10 @@ function applyReplacementRows(doc: DesignDocument, ordered: readonly AssetRow[],
       if (!n.styleRefs?.strokes && (paintStyleOwnsChannel(oldStyle, 'strokes') || paintStyleOwnsChannel(nextStyle, 'strokes'))) {
         clearSketchStyleBindings(n, ['strokes'])
         n.strokes = cloneValue(nextStyle.strokes ?? [])
+        if (!n.strokes.length) {
+          clearSketchStyleBindings(n, ['strokeWeights'])
+          delete n.strokeWeights
+        }
       }
       if (!n.styleRefs?.effects && (paintStyleOwnsChannel(oldStyle, 'effects') || paintStyleOwnsChannel(nextStyle, 'effects'))) {
         clearSketchStyleBindings(n, ['effects'])

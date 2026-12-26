@@ -5,7 +5,7 @@ import { editablePointNetwork, materializeEditableNetwork } from './editable-net
 import { apply, worldMatrix } from './geometry'
 import { kernelSnapPoint } from './kernel/picking'
 import { constrainToAngles, constrainToDirection, dragBezierHandle } from './pen-geometry'
-import type { DesignNode, Matrix, Network, Point } from './model'
+import type { DesignNode, Edge, Matrix, Network, Point } from './model'
 import { pixelSnapStep, vectorPointSnaps } from './canvas-view'
 import { nearestGeometrySnap } from './snap-to-geometry'
 import { interfacePreference } from './interface-preference'
@@ -70,6 +70,7 @@ export function vectorVertexDragDelta(
 }
 
 const vertexPlans = new WeakMap<Drag, ReturnType<typeof beginVertexDrag>>()
+const insertFrozenOpposite = new WeakMap<Drag, { edgeId: string; control: 'c1' | 'c2'; point: Point | undefined }>()
 
 /** Release even on pointer cancellation, page changes or unmount. */
 export function createDragSlot() {
@@ -80,6 +81,7 @@ export function createDragSlot() {
       if (active && active !== next) {
         vertexPlans.get(active)?.free()
         vertexPlans.delete(active)
+        insertFrozenOpposite.delete(active)
       }
       active = next
     },
@@ -105,20 +107,77 @@ export function previewVectorVertexDrag(
     const matrix = worldMatrix(editor.state.doc, node.id, editor.parentMap())
     const localFromWorld = safeInverseMatrix(matrix)
     if (!localFromWorld) return true
-    const local = apply(localFromWorld, pointerWorld)
     const next = structuredClone(split)
     const anchor = next.vertices.find(vertex => vertex.id === vertexId)
     if (anchor && (pointerScreen.x !== drag.screen.x || pointerScreen.y !== drag.screen.y)) {
-      const start = apply(localFromWorld, drag.start)
-      const dx = local.x - start.x, dy = local.y - start.y
-      if (dx !== 0 || dy !== 0) {
-        const handle = { x: anchor.x + dx, y: anchor.y + dy }
-        const mirrored = { x: anchor.x - dx, y: anchor.y - dy }
+      const worldDx = pointerWorld.x - drag.start.x
+      const worldDy = pointerWorld.y - drag.start.y
+      if (worldDx !== 0 || worldDy !== 0) {
+        const anchorWorld = apply(matrix, anchor)
+        const rawHandleWorld = { x: anchorWorld.x + worldDx, y: anchorWorld.y + worldDy }
+        const targetHandleWorld = modifiers.shiftKey
+          ? constrainToAngles(anchorWorld, rawHandleWorld)
+          : rawHandleWorld
+        const handle = apply(localFromWorld, targetHandleWorld)
+        const mirrored = { x: 2 * anchor.x - handle.x, y: 2 * anchor.y - handle.y }
+
+        const incident: Array<{ edge: Edge; control: 'c1' | 'c2' }> = []
         for (const edge of next.edges) {
-          if (edge.from === vertexId) edge.c1 = { ...handle }
-          if (edge.to === vertexId) edge.c2 = { ...mirrored }
+          if (edge.from === vertexId) incident.push({ edge, control: 'c1' })
+          if (edge.to === vertexId) incident.push({ edge, control: 'c2' })
         }
-        next.curveModes = { ...(next.curveModes ?? {}), [vertexId]: 'mirrored' }
+        let primaryIndex = -1
+        if (drag.edge) {
+          primaryIndex = incident.findIndex(
+            item => item.edge.id === drag.edge && (!drag.control || item.control === drag.control),
+          )
+        }
+        if (primaryIndex < 0) {
+          const outgoingIndices = incident
+            .map((item, idx) => (item.control === 'c1' ? idx : -1))
+            .filter(idx => idx >= 0)
+          const incomingIndices = incident
+            .map((item, idx) => (item.control === 'c2' ? idx : -1))
+            .filter(idx => idx >= 0)
+          if (outgoingIndices.length === 1 && incomingIndices.length === 1) {
+            primaryIndex = outgoingIndices[0]
+          } else if (incident.length > 0) {
+            primaryIndex = 0
+          }
+        }
+
+        const primary = primaryIndex >= 0 ? incident[primaryIndex] : undefined
+        const opposite = incident.length === 2 ? incident[primaryIndex === 0 ? 1 : 0] : undefined
+        const modifierIndependent = modifiers.altKey || modifiers.metaKey
+        if (modifierIndependent && !drag.penAltBreak) {
+          drag.penAltBreak = true
+          if (opposite) {
+            const prevEdge = drag.insertNetwork?.edges.find(item => item.id === opposite.edge.id)
+            const prevPoint = prevEdge?.[opposite.control]
+            insertFrozenOpposite.set(drag, {
+              edgeId: opposite.edge.id,
+              control: opposite.control,
+              point: prevPoint ? { ...prevPoint } : undefined,
+            })
+          }
+        }
+        const independent = modifierIndependent || !!drag.penAltBreak
+
+        if (primary) primary.edge[primary.control] = { ...handle }
+        if (opposite) {
+          if (independent) {
+            const frozen = insertFrozenOpposite.get(drag)
+            if (frozen && frozen.edgeId === opposite.edge.id && frozen.control === opposite.control) {
+              if (frozen.point) opposite.edge[opposite.control] = { ...frozen.point }
+              else delete opposite.edge[opposite.control]
+            }
+          } else {
+            opposite.edge[opposite.control] = { ...mirrored }
+          }
+        }
+        if (primary || opposite) {
+          next.curveModes = { ...(next.curveModes ?? {}), [vertexId]: independent ? 'independent' : 'mirrored' }
+        }
       }
     }
     drag.insertNetwork = next

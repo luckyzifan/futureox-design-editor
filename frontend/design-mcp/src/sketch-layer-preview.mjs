@@ -1,7 +1,9 @@
 import { isRecord } from './framing.mjs'
+import { protectedPageIds } from './protected-pages.mjs'
 
 const nativeNodeTool = 'design_node_get'
 const nativePreviewTool = 'design_preview_capture'
+const nativeDocumentTool = 'design_document_get'
 const tool = 'get_screenshot'
 const previewFormat = 'futureox.design-preview.v1'
 const maxSide = 1024
@@ -109,6 +111,28 @@ function previewResult(target, revision, p, { pageId, nodeIds, resultTarget, sou
       dataUrl: p.dataUrl, inlineImage: true } }
 }
 
+async function loadProtectedPages(operation, target, expectedRevision, context, check) {
+  const reply = await operation.callTool(nativeDocumentTool, {
+    params: {},
+    ...(expectedRevision === undefined ? {} : { expectedRevision }),
+  }, context)
+  check()
+  if (reply?.ok !== true) return { error: nativeFailure(reply, 'The document metadata could not be read for preview.') }
+  if (reply.documentId !== target.documentId || reply.session !== target.session || !counter(reply.revision)) {
+    return { error: invalid('invalid_preview_snapshot', 'The native document metadata did not match the authorized snapshot.') }
+  }
+  if (expectedRevision !== undefined && reply.revision !== expectedRevision) {
+    return { error: invalid('revision_mismatch', 'The requested revision is not current.') }
+  }
+  const doc = reply.result
+  if (!isRecord(doc) || (doc.id !== undefined && doc.id !== target.documentId)) {
+    return { error: invalid('invalid_preview_snapshot', 'The native document metadata for preview is incomplete or malformed.') }
+  }
+  const hiddenResult = protectedPageIds(doc, { strict: true })
+  if (hiddenResult.error) return { error: invalid('invalid_preview_snapshot', hiddenResult.error) }
+  return { hidden: hiddenResult.hidden, revision: reply.revision }
+}
+
 export async function readSketchLayerPreview(operation, args, context, terminalSignal) {
   const check = () => { context?.signal?.throwIfAborted(); terminalSignal?.throwIfAborted() }
   check()
@@ -123,20 +147,28 @@ export async function readSketchLayerPreview(operation, args, context, terminalS
   const targetDocumentID = args.targetDocumentID ?? target.documentId
   if (targetDocumentID !== target.documentId) return invalid('document_mismatch', 'The requested document is not the granted document.')
   if (args.expectedSession !== undefined && args.expectedSession !== target.session) return invalid('session_mismatch', 'The requested session is not the granted editor session.')
-  if (!hasNativePreviewTools(operation.listTools())) return invalid('unsupported_method', 'This bridge grant does not provide the native layer-read and preview operations.')
+  const availableTools = operation.listTools()
+  if (!hasNativePreviewTools(availableTools)) return invalid('unsupported_method', 'This bridge grant does not provide the native layer-read and preview operations.')
+  const hasDocTool = availableTools.some(t => t.name === nativeDocumentTool)
   check()
 
   if (args.layerID === undefined) {
+    let protectedMeta = null
+    if (hasDocTool) {
+      protectedMeta = await loadProtectedPages(operation, target, args.expectedRevision, context, check)
+      if (protectedMeta.error) return protectedMeta.error
+    }
+    const captureRevision = protectedMeta ? protectedMeta.revision : args.expectedRevision
     const capture = await operation.callTool(nativePreviewTool, {
       params: { format: 'png', contentsOnly: true, scale: 1, maxDimension: maxSide },
-      ...(args.expectedRevision === undefined ? {} : { expectedRevision: args.expectedRevision }),
+      ...(captureRevision === undefined ? {} : { expectedRevision: captureRevision }),
     }, context)
     check()
     if (capture?.ok !== true) return nativeFailure(capture, 'The active page preview could not be produced.')
     if (capture.documentId !== target.documentId || capture.session !== target.session || !counter(capture.revision)) {
       return invalid('invalid_preview_snapshot', 'The native page preview did not match the authorized document and session.')
     }
-    if (args.expectedRevision !== undefined && capture.revision !== args.expectedRevision) {
+    if (captureRevision !== undefined && capture.revision !== captureRevision) {
       return invalid('revision_mismatch', 'The requested revision is not current.')
     }
     const p = capture.result
@@ -144,6 +176,9 @@ export async function readSketchLayerPreview(operation, args, context, terminalS
         !validId(p.pageId) || !Array.isArray(p.nodeIds) || p.nodeIds.length > 10000 || p.nodeIds.some(id => !validId(id)) ||
         p.target !== 'page' || !validPreviewBody(p)) {
       return invalid('invalid_preview_snapshot', 'The native image did not match the authorized active page snapshot.')
+    }
+    if (protectedMeta && protectedMeta.hidden.has(p.pageId)) {
+      return invalid('preview_unavailable', 'The active page is a protected page and cannot be previewed.')
     }
     if (p.width > maxSide || p.height > maxSide || p.width * p.height > maxPixels) return invalid('preview_limit', 'The full page preview exceeds the local image dimension limit.')
     const valid = await validatedPng(p)
@@ -163,6 +198,13 @@ export async function readSketchLayerPreview(operation, args, context, terminalS
   if (args.expectedRevision !== undefined && args.expectedRevision !== read.revision) return invalid('revision_mismatch', 'The requested revision is not current.')
   const layer = read.result
   if (!isRecord(layer) || layer.id !== args.layerID || layer.node?.id !== args.layerID || !validId(layer.pageId)) return invalid('layer_unavailable', 'The read did not resolve the exact requested layer and page.')
+  if (hasDocTool) {
+    const protectedMeta = await loadProtectedPages(operation, target, read.revision, context, check)
+    if (protectedMeta.error) return protectedMeta.error
+    if (protectedMeta.hidden.has(layer.pageId)) {
+      return invalid('layer_unavailable', 'The exact layer is not available in the authorized document.')
+    }
+  }
   const capture = await operation.callTool(nativePreviewTool, { params: { pageId: layer.pageId, nodeIds: [args.layerID],
     format: 'png', contentsOnly: true, scale: 1, maxDimension: maxSide }, expectedRevision: read.revision }, context)
   check()

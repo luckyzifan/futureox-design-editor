@@ -9,7 +9,7 @@ export type FigmaDevMutationExemption = 'dev-status' | 'annotation' | 'comment' 
 const EXEMPT_LABELS: Record<FigmaDevMutationExemption, ReadonlySet<string>> = {
   'dev-status': new Set(['标记待开发', '清除交付状态']),
   annotation: new Set([
-    '添加标注', '回复标注', '解决标注', '重新打开标注', '删除标注', '更新标注分类', '更新锚定属性',
+    '添加标注', '编辑标注', '回复标注', '删除标注回复', '解决标注', '重新打开标注', '删除标注', '更新标注分类', '更新锚定属性',
   ]),
   comment: new Set([
     '添加本地评论', '编辑本地评论', '回复本地评论', '删除评论回复', '解决评论', '重新打开评论', '删除本地评论', '移动评论图钉',

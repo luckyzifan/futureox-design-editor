@@ -5,6 +5,7 @@ import { applyNotationChannel, convertEncoded, type ColorNotation } from './colo
 import { validColor } from './color'
 import type { Editor } from './engine'
 import type { DesignDocument } from './model'
+import { createProtectedNodeScope, protectedNodeReason } from './protected-node'
 import type { SketchComponentCategory } from './SketchComponentsView'
 import { variantOwner } from './sketch-variants'
 import { utf8ByteLength } from './shared/encoding'
@@ -45,7 +46,27 @@ export function editableAsset(doc: DesignDocument, category: SketchComponentCate
   const system = doc.designSystem
   if (category === 'color' || category === 'layer' || category === 'text') {
     if (!system || id.includes('/')) return
-    if (category === 'color') return system.variables[id]
+    if (category === 'color') {
+      const variable = system.variables[id]
+      if (!variable || variable.collection.includes('/')) return
+      const wires = system.sketchContainers?.sketchSwatchVariables as Record<string, string> | undefined
+      const wireUpper = typeof wires?.[id] === 'string' ? wires[id].toUpperCase() : ''
+      const idUpper = id.toUpperCase()
+      const foreignSwatches = system.sketchContainers?.foreignSwatches
+      if (
+        Array.isArray(foreignSwatches) &&
+        foreignSwatches.some(row => {
+          const local = (row as { localSwatch?: { do_objectID?: unknown } } | null)?.localSwatch?.do_objectID
+          if (typeof local !== 'string' || !local) return false
+          const localUpper = local.toUpperCase()
+          return localUpper === idUpper || (!!wireUpper && localUpper === wireUpper)
+        })
+      )
+        return
+      return variable
+    }
+    const installed = system.sketchContainers?.sketchInstalledStyles as Record<string, string> | undefined
+    if (installed?.[id]) return
     const foreign = system.sketchContainers?.[category === 'text' ? 'foreignTextStyles' : 'foreignLayerStyles']
     if (Array.isArray(foreign) && foreign.some(row => row.localSharedStyle?.do_objectID === id)) return
     return system.styles[id]
@@ -54,10 +75,12 @@ export function editableAsset(doc: DesignDocument, category: SketchComponentCate
   const family = category === 'symbols' ? variantOwner(doc, id, parents) : undefined
   const node = family?.componentSet ? family : doc.nodes[id]
   if (!node) return
+  const scope = createProtectedNodeScope(doc, parents)
+  if (protectedNodeReason(doc, id, scope) || protectedNodeReason(doc, node.id, scope)) return
   let current = node
   while (current) {
-    if (current.locked || current.instanceOrigin || readSketchNodeBinding(doc,current,'sketchForeignLibraryID') ||
-        Object.values(system?.libraries ?? {}).some(lib=>lib.componentIds.includes(current.id))) return
+    if (current.locked || current.instanceOrigin || readSketchNodeBinding(doc, current, 'sketchForeignLibraryID') ||
+        Object.values(system?.libraries ?? {}).some(lib => lib.componentIds.includes(current.id) || Object.values(lib.nodeMap).includes(current.id))) return
     current = doc.nodes[parents.get(current.id)!]
   }
   return node
@@ -205,7 +228,7 @@ export function editSwatches(
   value: string,
   mode?: ColorNotation,
 ) {
-  if (editor.authoredDocument !== snapshot || editor.interactionActive || editor.state.busy) return false
+  if (!items.length || editor.readOnly || editor.authoredDocument !== snapshot || editor.interactionActive || editor.state.busy) return false
   const space = snapshot.colorManagement?.documentSpace ?? 'srgb'
   const rows = items.map(item => ({
     id: item.id,
@@ -243,6 +266,7 @@ export function describeAssets(
 ) {
   if (
     !validVariableDescription(description) ||
+    editor.readOnly ||
     editor.authoredDocument !== snapshot ||
     editor.interactionActive ||
     editor.state.busy ||

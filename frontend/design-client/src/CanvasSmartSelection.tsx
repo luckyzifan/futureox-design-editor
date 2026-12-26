@@ -16,14 +16,17 @@ const gapHandleSize = 12
 const SMART_SELECTION_OVERLAY_BLOCK =
   '[role="menu"],[role="menuitem"],[role="dialog"],[role="alertdialog"],[role="listbox"],.context-menu,.action-context-menu,.canvas-context-menu,.floating-toolbar,.canvas-controls,.canvas-scrollbars,.canvas-overview,.pencil-controls,.rich-text-editor,.canvas-multi-edit-variants,.canvas-back-to-parent,.canvas-text-link-pill,.sketch-add-variant,.frame-adjacent-button,.canvas-frame-title-input,.interactive-crop-bar,.vector-edit-bar,.pen-hint,button,input,select,textarea,[contenteditable="true"]'
 
-function gapBand(prev: Bounds, next: Bounds, axis: 'x' | 'y'): Bounds {
+function gapBand(prev: Bounds, next: Bounds, axis: 'x' | 'y', clipOverlap = false): Bounds {
   const length = axis === 'x' ? 'width' : 'height'
   const cross = axis === 'x' ? 'y' : 'x'
   const crossLength = axis === 'x' ? 'height' : 'width'
   const start = prev[axis] + prev[length]
   const end = next[axis]
-  const crossStart = Math.min(prev[cross], next[cross])
-  const crossEnd = Math.max(prev[cross] + prev[crossLength], next[cross] + next[crossLength])
+  const overlapStart = Math.max(prev[cross], next[cross])
+  const overlapEnd = Math.min(prev[cross] + prev[crossLength], next[cross] + next[crossLength])
+  const useOverlap = clipOverlap && overlapEnd > overlapStart + 0.01
+  const crossStart = useOverlap ? overlapStart : Math.min(prev[cross], next[cross])
+  const crossEnd = useOverlap ? overlapEnd : Math.max(prev[cross] + prev[crossLength], next[cross] + next[crossLength])
   const main = Math.abs(end - start)
   const origin = Math.min(start, end)
   return axis === 'x'
@@ -225,7 +228,7 @@ function CanvasSmartSelectionImpl({editor,view,size,entries,visible}:{editor:Edi
   // Figma previews every gap in the hovered axis, not just the dot under the
   // pointer. The same geometry becomes the drag band once scrubbing starts.
   const gapBands = (axis: 'x' | 'y', preview: boolean) => model && model[axis].slice(1).flatMap((track, index) => {
-    const band = gapBand(model[axis][index].bounds, track.bounds, axis)
+    const band = gapBand(model[axis][index].bounds, track.bounds, axis, model.x.length > 1 && model.y.length > 1)
     if (band.width <= 0.01 || band.height <= 0.01) return []
     const points = [
       { x: band.x, y: band.y },
@@ -276,7 +279,11 @@ function CanvasSmartSelectionImpl({editor,view,size,entries,visible}:{editor:Edi
       })}
       {showHandles && model && (['x','y'] as const).flatMap(axis=>model[axis].slice(1).map((t,i)=>{
         const prev=model[axis][i].bounds,b=t.bounds,length=axis==='x'?'width':'height'
-        const across=axis==='x'?Math.max(prev.y,b.y)+Math.min(prev.height,b.height)/2:Math.max(prev.x,b.x)+Math.min(prev.width,b.width)/2
+        const overlapStart=axis==='x'?Math.max(prev.y,b.y):Math.max(prev.x,b.x)
+        const overlapEnd=axis==='x'?Math.min(prev.y+prev.height,b.y+b.height):Math.min(prev.x+prev.width,b.x+b.width)
+        const across=overlapEnd>overlapStart
+          ?(overlapStart+overlapEnd)/2
+          :axis==='x'?Math.max(prev.y,b.y)+Math.min(prev.height,b.height)/2:Math.max(prev.x,b.x)+Math.min(prev.width,b.width)/2
         const mid=(prev[axis]+prev[length]+b[axis])/2,p=screen(axis==='x'?{x:mid,y:across}:{x:across,y:mid})
         return <g key={axis+i} data-testid={`smart-gap-${axis}`} onPointerDown={e=>begin(e,axis,undefined,i)}
           onPointerEnter={()=>setHoverAxis(axis)}

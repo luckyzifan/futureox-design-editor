@@ -8,9 +8,13 @@ import { validTextLinkUrl } from './safe-url'
 import {
   blank,
   GRADIENT_SPREAD_SCHEMA,
+  INDIVIDUAL_STROKE_SCHEMA,
+  TEXT_BASELINE_OFFSET_SCHEMA,
   hasSchema20Features,
   hasSchema21Features,
+  hasSchema38Features,
   hasSchema42Features,
+  hasSchema43Features,
   hasStrokeMarkers,
   node,
   paint,
@@ -2894,6 +2898,8 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
                 ? 8
                 : 4
   assignSvgProfile(doc)
+  if (doc.schemaVersion < INDIVIDUAL_STROKE_SCHEMA && hasSchema38Features(doc, nodes)) doc.schemaVersion = INDIVIDUAL_STROKE_SCHEMA
   if (doc.schemaVersion < GRADIENT_SPREAD_SCHEMA && hasSchema42Features(doc, nodes)) doc.schemaVersion = GRADIENT_SPREAD_SCHEMA
+  if (doc.schemaVersion < TEXT_BASELINE_OFFSET_SCHEMA && hasSchema43Features(doc, nodes)) doc.schemaVersion = TEXT_BASELINE_OFFSET_SCHEMA
   return { document: doc, warnings: [...warnings] }
 }

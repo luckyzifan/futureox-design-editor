@@ -71,12 +71,10 @@ export class CameraState {
   flush() {
     if (this.timer !== undefined) clearTimeout(this.timer)
     this.timer = undefined
-    if (!this.dirty) return
+    if (!this.dirty || !this.persist()) return
     try {
-      if (this.persist()) {
-        const encoded = JSON.stringify({ version: 1, entries: this.read() })
-        if (encoded.length <= MAX_BYTES) this.storage()?.setItem(CAMERA_STATE_KEY, encoded)
-      }
+      const encoded = JSON.stringify({ version: 1, entries: this.read() })
+      if (encoded.length <= MAX_BYTES) this.storage()?.setItem(CAMERA_STATE_KEY, encoded)
     } catch { /* Memory recall remains available when persistence is denied. */ }
     this.dirty = false
   }

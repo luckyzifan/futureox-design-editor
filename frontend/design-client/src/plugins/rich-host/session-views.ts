@@ -22,6 +22,7 @@ import { pluginStyleName } from './plugin-style-name'
 import { gridStyleView, legacyGridView } from './grid-style-host'
 import { figmaMaskType } from './figma-masks'
 import { attachEffectBindings, attachFillBindings, attachStrokeBindings, fillBindingWrites, colorVariableAlphas, resolveConsumerVariableCollection } from './figma-variable-bind'
+import { readNodeCornerStyle, sketchBorderOptionsView, sketchTextStyleView, strokeAlignToSketchPosition } from './sketch-style-bridge'
 import { COMPONENT_PROPERTY_BINDING_PREFIX, componentPropertyBindingVariable } from '../../component-property-variables'
 import { owningComponentSet } from './session-component-ops'
 import type { Editor } from '../../engine'
@@ -242,15 +243,16 @@ export function createSessionViews(context: SessionViewContext) {
       : legacyGridStyle
         ? legacyGridStyle.layoutGrids
         : documentLayoutGridsToFigma(rawLayoutGrids, figmaDocumentColorSpace(doc))
-    const gridBindings = storedPluginData.layoutGridBindings?.[id] ?? {}
-    for (const [path, varId] of Object.entries(gridBindings)) {
-      boundVariables[path] = { type: 'VARIABLE_ALIAS', id: varId }
-    }
+    const legacyGridBindings = storedPluginData.layoutGridBindings?.[id] ?? {}
     const layoutGrids = baseLayoutGrids.map((grid, index) => {
       const fields: Record<string, unknown> = {}
       for (const field of ['color', 'count', 'sectionSize', 'gutterSize', 'offset']) {
-        const varId = gridBindings[`layoutGrids.${index}.${field}`]
-        if (varId) fields[field] = { type: 'VARIABLE_ALIAS', id: varId }
+        const path = `layoutGrids.${index}.${field}`
+        const varId = node.bindings?.[path] ?? legacyGridBindings[path]
+        if (varId) {
+          fields[field] = { type: 'VARIABLE_ALIAS', id: varId }
+          if (!boundVariables[path]) boundVariables[path] = { type: 'VARIABLE_ALIAS', id: varId }
+        }
       }
       return Object.keys(fields).length ? { ...grid, boundVariables: fields } : grid
     })
@@ -267,8 +269,13 @@ export function createSessionViews(context: SessionViewContext) {
       id: node.id, type, name: node.name, x: node.transform[4], y: node.transform[5],
       ...(type === 'COMPONENT' || type === 'INSTANCE' ? { variantProperties } : {}),
       ...(expanded !== undefined ? { expanded } : {}),
-      ...(options.sketchCompatibility ? { ...(type === 'FRAME' && readSketchNodeBinding(doc, node, sketchOrdinaryGroupBinding) === 'true' ? { sketchOrdinaryGroup: true } : {}),
-        ...(type === 'RECTANGLE' && readSketchNodeBinding(doc, node, 'sketchSourceBitmap') === 'true' ? { sketchSourceBitmap: true } : {}) } : {}),
+      ...(options.sketchCompatibility ? {
+        ...(type === 'FRAME' && readSketchNodeBinding(doc, node, sketchOrdinaryGroupBinding) === 'true' ? { sketchOrdinaryGroup: true } : {}),
+        ...(type === 'RECTANGLE' && readSketchNodeBinding(doc, node, 'sketchSourceBitmap') === 'true' ? { sketchSourceBitmap: true } : {}),
+        sketchBorderPositions: visibleStrokes.map(item => strokeAlignToSketchPosition(item.align)),
+        sketchBorderOptions: sketchBorderOptionsView(firstStroke, prefs),
+        ...(node.kind === 'text' ? { sketchTextStyle: sketchTextStyleView(node) } : {}),
+      } : {}),
       ...(type === 'FRAME' || type === 'COMPONENT' || type === 'INSTANCE'
         ? { numberOfFixedChildren: fixedChildCount(node, doc), layoutGrids } : {}),
       width: node.width,
@@ -293,6 +300,7 @@ export function createSessionViews(context: SessionViewContext) {
       dashPattern: (firstStroke?.dash ?? prefs?.dash ?? '').split(/[\s,]+/).filter(Boolean).map(Number),
       cornerRadius: same ? node.radii[0] : null,
       cornerSmoothing: node.smoothing ?? 0,
+      cornerStyle: readNodeCornerStyle(node),
       topLeftRadius: node.radii[0], topRightRadius: node.radii[1], bottomRightRadius: node.radii[2], bottomLeftRadius: node.radii[3],
       strokeTopWeight: node.strokeWeights?.[0] ?? firstStroke?.width ?? prefs?.weight ?? 0,
       strokeRightWeight: node.strokeWeights?.[1] ?? firstStroke?.width ?? prefs?.weight ?? 0,

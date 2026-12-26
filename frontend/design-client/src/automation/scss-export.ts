@@ -245,7 +245,7 @@ export function createScssColorSession(
     },
     fillColor(node: DesignNode, index: number, literal: string): string | undefined {
       const styleId = node.styleRefs?.fills
-      if (!system || !styleId) return
+      if (!system || !styleId || node.sketchLayerStyleOverridden === true) return
       const style = system.styles[styleId]
       if (!style || !plainSolidPaints(style)) return
       const paint = (style.value as { visible?: boolean; color?: string }[])[index]
@@ -544,10 +544,11 @@ function omissionWarnings(
   const exported = new Set(entries.map(entry => entry.node.id))
   for (const { node } of entries) {
     if (node.children.some(id => exported.has(id))) nestingPossible = true
-    const fills = node.styleRefs?.fills
+    const fills = node.sketchLayerStyleOverridden === true ? undefined : node.styleRefs?.fills
     const strokes = node.styleRefs?.strokes
     if (strokes || (fills && !emittedPaint.has(fills))) paintOmitted = true
-    if (node.styleRefs?.textStyle && !state.textMixed.has(node.styleRefs.textStyle)) textOmitted = true
+    const textStyle = node.sketchTextStyleOverridden === true ? undefined : node.styleRefs?.textStyle
+    if (textStyle && !state.textMixed.has(textStyle)) textOmitted = true
   }
   const warnings: DesignAutomationWarning[] = []
   if (state.booleanMismatch) warnings.push({ code: 'SCSS_BOOLEAN_MISMATCH', message: 'A bound boolean did not match the resolved visibility, so no Sass boolean was emitted for it.' })

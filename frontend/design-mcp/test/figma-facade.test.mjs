@@ -837,32 +837,34 @@ test('get_variable_defs flags ambiguous keys without changing the legacy project
   assert.equal(Object.hasOwn(one, 'variableDefsAmbiguities'), false)
 })
 
-test('get_variable_defs reports only active literal solid-fill shared style dependencies', async () => {
+test('get_variable_defs reports active literal and alias solid-fill shared style dependencies', async () => {
   const brand = { id: 'brand', name: 'Brand', kind: 'color', values: { Light: '#203040', Dark: '#10a050' } }
   const other = { id: 'other', name: 'Other', kind: 'color', values: { Light: '#b02020', Dark: '#c03070' } }
   const alias = { id: 'alias', name: 'Alias', kind: 'color', values: { Light: { alias: 'other' }, Dark: { alias: 'brand' } } }
+  const brokenAlias = { id: 'broken_alias', name: 'BrokenAlias', kind: 'color', values: { Light: { alias: 'missing_var' } } }
   const lookup = (source, color = 'brand') => facade({
     'node.find': () => ({ nodes: [{ id: '2:2' }], total: 1, nextCursor: null }),
     'node.get': () => ({ node: { id: '2:2', styleRefs: { fills: 'paint' }, ...source }, parentId: 'parent' }),
-    'variable.list': () => [brand, other, alias],
+    'variable.list': () => [brand, other, alias, brokenAlias],
     'style.list': () => [{ id: 'paint', kind: 'paint',
       value: [{ kind: 'solid' }, { kind: 'solid', visible: false }, { kind: 'solid' }],
       bindings: { 'fills.0.color': color, 'fills.1.color': 'other', 'fills.2.color': color },
     }],
     'variable.resolve': req => ({ value: req.params.variableId === 'other' ? '#c03070' : '#10a050' }),
   }, { methods: [...METHODS, 'variable.resolve'] })
-  for (const [source, color, vars, styles] of [
-    [{}, 'brand', ['brand'], ['paint']],
-    [{ bindings: { 'fills.0.color': 'other', 'fills.2.color': 'other' } }, 'brand', ['other'], ['paint']],
-    [{ sketchLayerStyleOverridden: true }, 'brand', [], []],
-    [{}, 'alias', [], ['paint']],
-    [{ instance: { componentId: 'main' } }, 'brand', [], ['paint']],
+  for (const [source, color, vars, resolveVars, styles] of [
+    [{}, 'brand', ['brand'], ['brand'], ['paint']],
+    [{ bindings: { 'fills.0.color': 'other', 'fills.2.color': 'other' } }, 'brand', ['other'], ['other'], ['paint']],
+    [{ sketchLayerStyleOverridden: true }, 'brand', [], [], []],
+    [{}, 'alias', ['brand', 'other', 'alias'], ['alias'], ['paint']],
+    [{}, 'broken_alias', [], [], ['paint']],
+    [{ instance: { componentId: 'main' } }, 'brand', [], [], ['paint']],
   ]) {
     const { api, calls } = lookup(source, color)
     const { result } = ok(await api.callTool('get_variable_defs', { fileKey: FILE_KEY, nodeId: '2:2' }))
     assert.deepEqual(result.variables.map(v => v.id), vars)
     assert.deepEqual(result.styles.map(s => s.id), styles)
-    assert.deepEqual(calls.filter(call => call.method === 'variable.resolve').map(call => [call.params.variableId, call.expectedRevision]), vars.map(v => [v, 4]))
+    assert.deepEqual(calls.filter(call => call.method === 'variable.resolve').map(call => [call.params.variableId, call.expectedRevision]), resolveVars.map(v => [v, 4]))
   }
 })
 
@@ -1625,4 +1627,343 @@ test('get_design_context emits valid Tailwind v3 opacity classes, avoids double-
   assert.ok(byChild.StyledText.classes.includes('underline'))
   assert.ok(result.unmapped.some(u => u.nodeId === 'styled-text' && u.field === 'text.style.paragraphSpacing'))
   assert.ok(byChild.BothDecText.classes.includes('[text-decoration-line:underline_line-through]'))
+})
+
+test('#7418 get_variable_defs resolves multi-mode aliases, glass/secondaryColor & alias style bindings, per-field Sketch overrides, and get_metadata hides protected pages', async () => {
+  const vars = [
+    { id: 'var_white', name: 'White', collection: 'col_base', kind: 'color', values: { light: '#ffffff', dark: '#ffffff' } },
+    { id: 'var_dark', name: 'Dark', collection: 'col_base', kind: 'color', values: { light: '#111827', dark: '#111827' } },
+    { id: 'var_surface', name: 'Surface', collection: 'col_theme', kind: 'color', values: { light: { alias: 'var_white' }, dark: { alias: 'var_dark' } } },
+    { id: 'var_glass_tint', name: 'GlassTint', collection: 'col_theme', kind: 'color', values: { light: '#38bdf8' } },
+    { id: 'var_noise_sec', name: 'NoiseSecondary', collection: 'col_theme', kind: 'color', values: { light: '#f43f5e' } },
+    { id: 'var_style_alias', name: 'StyleSurface', collection: 'col_theme', kind: 'color', values: { light: { alias: 'var_white' }, dark: { alias: 'var_dark' } } },
+    { id: 'var_text_size', name: 'HeadingSize', collection: 'col_type', kind: 'number', values: { light: 24 } },
+    { id: 'var_shadow_col', name: 'ShadowColor', collection: 'col_theme', kind: 'color', values: { light: '#00000040' } },
+  ]
+  const styles = [
+    {
+      id: 'st_glass', kind: 'effect', name: 'Glass',
+      value: [
+        { kind: 'glass', visible: true, glass: { tintColor: '#38bdf8' } },
+        { kind: 'noise', visible: true, noise: { secondaryColor: '#f43f5e' } },
+      ],
+      bindings: {
+        'effects.0.glass.tintColor': 'var_glass_tint',
+        'effects.1.noise.secondaryColor': 'var_noise_sec',
+      },
+    },
+    {
+      id: 'st_alias_fill', kind: 'paint', name: 'AliasFill',
+      value: [{ kind: 'solid', visible: true, color: '#ffffff' }],
+      bindings: { 'fills.0.color': 'var_style_alias' },
+    },
+    {
+      id: 'st_text', kind: 'text', name: 'Heading',
+      value: { fontSize: 24 },
+      bindings: { fontSize: 'var_text_size' },
+    },
+    {
+      id: 'st_shadow', kind: 'effect', name: 'Elevation',
+      value: [{ kind: 'dropShadow', visible: true, color: '#00000040' }],
+      bindings: { 'effects.0.color': 'var_shadow_col' },
+    },
+  ]
+  const doc = {
+    id: 'doc-1',
+    name: 'Facade 7418',
+    pages: [
+      { id: 'page_main', name: 'Main Page', children: ['root_frame'] },
+      { id: 'page_ext_lib', name: 'ExtLib', children: ['lib_node'] },
+      { id: 'page_internal', name: 'Internal', children: ['int_node'] },
+      { id: 'page_aux', name: 'Aux', children: ['aux_node'] },
+      { id: 'page_flag', name: 'Flagged', internalOnly: true, children: ['flag_node'] },
+    ],
+    designSystem: {
+      libraries: { lib1: { name: 'ExtLib', pageId: 'page_ext_lib', componentIds: ['lib_node'] } },
+      sketchContainers: {
+        figDocument: { source: 'figma', internalPages: ['page_internal'] },
+        sketchAuxiliaryPages: { page_aux: 'Aux' },
+      },
+    },
+  }
+  const nodeMap = {
+    root_frame: { id: 'root_frame', kind: 'frame', name: 'Root', pageId: 'page_main' },
+    light_card: {
+      id: 'light_card', kind: 'rectangle', name: 'LightCard', pageId: 'page_main',
+      variableModes: { col_theme: 'light' },
+      bindings: { 'fills.0.color': 'var_surface' },
+      styleRefs: { effects: 'st_glass' },
+    },
+    dark_card: {
+      id: 'dark_card', kind: 'rectangle', name: 'DarkCard', pageId: 'page_main',
+      variableModes: { col_theme: 'dark' },
+      bindings: { 'fills.0.color': 'var_surface' },
+    },
+    alias_style_card: {
+      id: 'alias_style_card', kind: 'rectangle', name: 'AliasStyleCard', pageId: 'page_main',
+      variableModes: { col_theme: 'dark' },
+      styleRefs: { fills: 'st_alias_fill' },
+    },
+    overridden_text: {
+      id: 'overridden_text', kind: 'text', name: 'OverriddenText', pageId: 'page_main',
+      styleRefs: { textStyle: 'st_text' },
+      sketchTextStyleOverridden: true,
+    },
+    overridden_fill_with_shadow: {
+      id: 'overridden_fill_with_shadow', kind: 'rectangle', name: 'ShadowCard', pageId: 'page_main',
+      styleRefs: { fills: 'st_alias_fill', effects: 'st_shadow' },
+      sketchLayerStyleOverridden: true,
+    },
+    lib_node: { id: 'lib_node', kind: 'frame', name: 'LibMaster', pageId: 'page_ext_lib' },
+  }
+  const { api } = facade({
+    'document.get': () => doc,
+    'page.list': () => ({ pages: doc.pages }),
+    'node.find': request => {
+      if (request.params.rootId === 'root_frame') {
+        return {
+          nodes: ['root_frame', 'light_card', 'dark_card', 'alias_style_card', 'overridden_text', 'overridden_fill_with_shadow']
+            .map(id => ({ id, kind: nodeMap[id].kind, pageId: 'page_main' })),
+          total: 6, nextCursor: null,
+        }
+      }
+      return {
+        nodes: Object.values(nodeMap).map(n => ({ id: n.id, kind: n.kind, pageId: n.pageId })),
+        total: Object.keys(nodeMap).length, nextCursor: null,
+      }
+    },
+    'node.get': request => ({ node: nodeMap[request.params.id], pageId: nodeMap[request.params.id]?.pageId, parentId: 'root_frame' }),
+    'variable.list': () => vars,
+    'style.list': () => styles,
+    'variable.resolve': request => {
+      const { variableId, nodeId } = request.params
+      const isDark = nodeId === 'dark_card' || nodeId === 'alias_style_card'
+      if (variableId === 'var_surface' || variableId === 'var_style_alias') {
+        return { value: isDark ? '#111827' : '#ffffff', modes: { col_theme: isDark ? 'dark' : 'light' } }
+      }
+      const literalMap = {
+        var_glass_tint: '#38bdf8',
+        var_noise_sec: '#f43f5e',
+        var_shadow_col: '#00000040',
+        var_text_size: 24,
+      }
+      return { value: literalMap[variableId] ?? '#000000', modes: { col_theme: 'light' } }
+    },
+  }, { methods: [...METHODS, 'variable.resolve'] })
+
+  // 1-4. get_variable_defs on root_frame:
+  const defs = ok(await api.callTool('get_variable_defs', { fileKey: FILE_KEY, nodeId: 'root_frame' })).result
+
+  // Multi-mode alias variable Surface resolves to primitive string in variableDefs, never { alias: ... }.
+  assert.equal(typeof defs.variableDefs.Surface, 'string')
+  assert.equal(defs.variableDefs.Surface, '#ffffff')
+  const surfaceEntry = defs.variables.find(v => v.id === 'var_surface')
+  assert.equal(surfaceEntry.resolvedValues.length, 2)
+
+  // Glass tintColor and noise secondaryColor style bindings are included.
+  assert.equal(defs.variableDefs.GlassTint, '#38bdf8')
+  assert.equal(defs.variableDefs.NoiseSecondary, '#f43f5e')
+  assert.ok(defs.variables.some(v => v.id === 'var_glass_tint'))
+  assert.ok(defs.variables.some(v => v.id === 'var_noise_sec'))
+
+  // Style-level alias variable is included and resolved.
+  assert.equal(defs.variableDefs.StyleSurface, '#111827')
+  assert.ok(defs.variables.some(v => v.id === 'var_style_alias'))
+
+  // sketchTextStyleOverridden excludes st_text and var_text_size.
+  assert.equal(defs.styles.some(s => s.id === 'st_text'), false)
+  assert.equal(defs.variables.some(v => v.id === 'var_text_size'), false)
+  assert.equal(Object.hasOwn(defs.variableDefs, 'HeadingSize'), false)
+
+  // sketchLayerStyleOverridden on ShadowCard keeps active st_shadow and var_shadow_col.
+  assert.ok(defs.styles.some(s => s.id === 'st_shadow'))
+  assert.ok(defs.variables.some(v => v.id === 'var_shadow_col'))
+  assert.equal(defs.variableDefs.ShadowColor, '#00000040')
+
+  // Verify unresolved alias without variable.resolve still projects primitive instead of { alias }.
+  const { api: noResolveApi } = facade({
+    'document.get': () => doc,
+    'page.list': () => ({ pages: doc.pages }),
+    'node.find': () => ({ nodes: [{ id: 'light_card', kind: 'rectangle', pageId: 'page_main' }], total: 1, nextCursor: null }),
+    'node.get': () => ({ node: nodeMap.light_card, pageId: 'page_main', parentId: 'root_frame' }),
+    'variable.list': () => vars,
+    'style.list': () => styles,
+  })
+  const noResolveDefs = ok(await noResolveApi.callTool('get_variable_defs', { fileKey: FILE_KEY, nodeId: 'light_card' })).result
+  assert.equal(noResolveDefs.variableDefs.Surface, '#ffffff')
+
+  // 5. get_metadata excludes external library, Figma internal, Sketch auxiliary, and internalOnly pages.
+  const meta = ok(await api.callTool('get_metadata', { fileKey: FILE_KEY })).result
+  assert.deepEqual(meta.pages, [{ id: '0:1', name: 'Main Page' }])
+  assert.doesNotMatch(meta.xml, /ExtLib|Internal|Aux|Flagged/)
+
+  // Protected page index 0:2 is not resolved to ExtLib.
+  const unknownPage = ok(await api.callTool('get_metadata', { fileKey: FILE_KEY, nodeId: '0:2' })).result
+  assert.equal(unknownPage.scope, 'pages')
+  assert.equal(unknownPage.unresolvedNodeId, '0:2')
+  assert.deepEqual(unknownPage.pages, [{ id: '0:1', name: 'Main Page' }])
+})
+
+test('get_design_context filters non-variable metadata bindings, avoids text box borders, flags top non-solid/stacked text fills, and handles grid tracks, alignContent, and variableModes (#7492)', () => {
+  const solid = (color, opacity = 1, visible = true) => ({ kind: 'solid', color, opacity, visible, angle: 0, stops: [] })
+  const linear = (c1, c2, visible = true, opacity = 1) => ({
+    kind: 'linear', opacity, visible, angle: 0,
+    stops: [{ offset: 0, color: c1, opacity: 1 }, { offset: 1, color: c2, opacity: 1 }],
+  })
+  const base = (id, name, kind, extra = {}) => ({
+    id, name, kind, parentId: null, opacity: 1, blend: 'normal', visible: true,
+    geometry: { transform: [1, 0, 0, 1, 0, 0], width: 200, height: 60 },
+    fills: [], strokes: [], effects: [], shape: {}, sizing: { width: 'fixed', height: 'fixed' }, constraints: {}, tokens: {}, ...extra,
+  })
+  const context = {
+    page: { id: 'page-1', name: 'R19K', background: '#ffffff' },
+    rootIds: ['n_frame', 'wrap_sketch', 'wrap_bad', 'grid_minmax', 'grid_bad', 'txt_img', 'txt_multi_solid', 'txt_hidden_grad', 'txt_stroke_variants', 'box_stroke'],
+    nodes: [
+      base('n_frame', 'Frame', 'frame', {
+        geometry: { transform: [1, 0, 0, 1, 0, 0], width: 320, height: 200 },
+        layout: {
+          mode: 'grid', columns: 2, gap: 12, lineGap: 16, padding: [16, 16, 16, 16],
+          gridColumns: [{ mode: 'fixed', value: 100 }, { mode: 'flex', value: 2 }],
+          gridRows: [{ mode: 'fixed', value: 48 }, { mode: 'hug' }],
+          alignContent: 'space-between',
+        },
+        fills: [solid('#ffffff')],
+        shape: { radii: [8, 8, 8, 8] },
+        tokens: {
+          bindings: {
+            'fills.0.color': 'var_bg',
+            opacity: 'var_missing',
+            sketchLayerFlags: '{"clippingBehavior":1}',
+            sketchSmartLayout: '{"axis":0,"anchor":1}',
+            sketchExportIncludedLayerIds: '["n_txt"]',
+            sketchExportPresetBindings: '["png"]',
+            sketchExportFormatFields: '{}',
+            sketchOmitFrameFillInExport: 'true',
+            prototypeDevicePreset: 'iphone-15',
+            figOverlayFrameSettings: '{"overlayPositionType":"CENTER"}',
+            exportGroupContentsOnly: 'true',
+            sliceBackgroundColor: '#ffffff',
+            sourceWeightAxes: '[]',
+          },
+          variableModes: { col_brand: 'Dark' },
+        },
+      }),
+      base('n_txt', 'Heading', 'text', {
+        parentId: 'n_frame',
+        geometry: { transform: [1, 0, 0, 1, 0, 0], width: 200, height: 32 },
+        fills: [solid('#ff0000'), linear('#2563eb', '#9333ea')],
+        strokes: [{ width: 2, align: 'center', visible: true, paint: solid('#111111') }],
+        text: { content: 'Gradient', characters: 8, fontSize: 20, style: { weight: 700, lineHeight: 1.4 } },
+      }),
+      base('wrap_sketch', 'WrapSketch', 'frame', {
+        layout: { mode: 'horizontal', wrap: true, sketchWrapAlignment: 'center' },
+        variableModes: { col_density: 'Compact' },
+      }),
+      base('wrap_bad', 'WrapBad', 'frame', {
+        layout: { mode: 'horizontal', wrap: true, alignContent: 'baseline' },
+      }),
+      base('grid_minmax', 'GridMinMax', 'frame', {
+        layout: {
+          mode: 'grid', columns: 2,
+          gridColumns: [{ mode: 'flex', value: 1, min: 120 }, { mode: 'hug', max: 240 }],
+          gridRows: [{ mode: 'fixed', value: 32, min: 24, max: 64 }],
+        },
+      }),
+      base('grid_bad', 'GridBad', 'frame', {
+        layout: { mode: 'grid', columns: 2, gridColumns: [{ mode: 'subgrid' }], gridRows: [{ mode: 'invalid' }] },
+      }),
+      base('txt_img', 'ImageText', 'text', {
+        fills: [solid('#00ff00'), { kind: 'image', assetId: 'img-1', visible: true, opacity: 1 }],
+        text: { content: 'Photo', characters: 5, fontSize: 18, style: { weight: 600, lineHeight: 1.2 } },
+      }),
+      base('txt_multi_solid', 'MultiSolidText', 'text', {
+        fills: [solid('#ff0000'), solid('#0000ff')],
+        text: { content: 'Stacked', characters: 7, fontSize: 16, style: { weight: 500, lineHeight: 1.2 } },
+      }),
+      base('txt_hidden_grad', 'HiddenGradText', 'text', {
+        fills: [solid('#222222'), linear('#2563eb', '#9333ea', false)],
+        text: { content: 'Clean', characters: 5, fontSize: 16, style: { weight: 400, lineHeight: 1.2 } },
+      }),
+      base('txt_stroke_variants', 'TextStrokeVariants', 'text', {
+        fills: [solid('#111111')],
+        strokes: [
+          { width: 1, align: 'center', visible: true, paint: solid('#999999') },
+          { width: 3, align: 'outside', visible: true, dash: [4, 2], paint: solid('#ff0000', 0.5) },
+        ],
+        text: { content: 'Outlined', characters: 8, fontSize: 24, style: { weight: 700, lineHeight: 1.2 } },
+      }),
+      base('box_stroke', 'BoxStroke', 'rectangle', {
+        strokes: [{ width: 2, align: 'center', visible: true, paint: solid('#111111') }],
+      }),
+    ],
+  }
+  const result = buildLocalDesignContext({
+    context,
+    variables: [{ id: 'var_bg', name: 'Surface', collection: 'col_brand', values: { Light: '#ffffff', Dark: '#0f172a' } }],
+    styles: [],
+  })
+  const byId = new Map()
+  const visit = n => { byId.set(n.id, n); for (const c of n.children) visit(c) }
+  for (const r of result.tree.roots) visit(r)
+
+  // 1. Internal non-variable receipt keys never leak into usedVariables or unmapped; real missing vars still report.
+  assert.deepEqual(result.usedVariables, ['var_bg', 'var_missing'])
+  assert.equal(result.unmapped.some(u => /sketch|prototype|figOverlay|exportGroup|sliceBackground|sourceWeight/.test(u.field)), false)
+  assert.ok(result.unmapped.some(u => u.nodeId === 'n_frame' && u.field === 'tokens.bindings.opacity' && u.value === 'var_missing'))
+  assert.equal(result.unmapped.some(u => u.nodeId === 'n_frame' && u.field === 'tokens.bindings.fills.0.color'), false)
+
+  // 2. Text strokes emit -webkit-text-stroke and NEVER box-model border-* classes; non-text boxes keep border-*.
+  const heading = byId.get('n_txt')
+  assert.ok(heading.classes.includes('[-webkit-text-stroke:2px_#111111]'))
+  assert.equal(heading.classes.some(c => c.startsWith('border')), false)
+  const headingTag = result.code.split('\n').find(line => line.includes('data-node-id={"n_txt"}'))
+  assert.ok(headingTag && headingTag.includes('<p ') && headingTag.includes('[-webkit-text-stroke:2px_#111111]') && !headingTag.includes('border-'))
+  const variants = byId.get('txt_stroke_variants')
+  assert.ok(variants.classes.includes('[-webkit-text-stroke:3px_rgba(255,0,0,0.5)]'))
+  assert.equal(variants.classes.some(c => c.startsWith('border')), false)
+  assert.ok(result.unmapped.some(u => u.nodeId === 'txt_stroke_variants' && u.field === 'strokes[0].dash'))
+  assert.ok(result.unmapped.some(u => u.nodeId === 'txt_stroke_variants' && u.field === 'strokes[0].align'))
+  assert.ok(result.unmapped.some(u => u.nodeId === 'txt_stroke_variants' && u.field === 'strokes'))
+  const box = byId.get('box_stroke')
+  assert.ok(box.classes.includes('border-[2px]'))
+  assert.ok(box.classes.includes('border-[#111111]'))
+
+  // 3. Topmost non-solid / stacked visible text fills emit explicit unmapped and never fall back to underlying solid.
+  assert.equal(heading.classes.includes('text-[#ff0000]'), false)
+  assert.ok(result.unmapped.some(u => u.nodeId === 'n_txt' && u.field === 'fills'))
+  const imgText = byId.get('txt_img')
+  assert.equal(imgText.classes.includes('text-[#00ff00]'), false)
+  assert.ok(result.unmapped.some(u => u.nodeId === 'txt_img' && u.field === 'fills'))
+  const multiSolid = byId.get('txt_multi_solid')
+  assert.ok(multiSolid.classes.includes('text-[#0000ff]'))
+  assert.equal(multiSolid.classes.includes('text-[#ff0000]'), false)
+  assert.ok(result.unmapped.some(u => u.nodeId === 'txt_multi_solid' && u.field === 'fills'))
+  const hiddenGrad = byId.get('txt_hidden_grad')
+  assert.ok(hiddenGrad.classes.includes('text-[#222222]'))
+  assert.equal(result.unmapped.some(u => u.nodeId === 'txt_hidden_grad' && u.field === 'fills'), false)
+
+  // 4. Non-uniform Grid tracks, alignContent/sketchWrapAlignment, and node variableModes are handled explicitly.
+  const frame = byId.get('n_frame')
+  assert.ok(frame.classes.includes('grid-cols-[100px_2fr]'))
+  assert.ok(frame.classes.includes('grid-rows-[48px_auto]'))
+  assert.equal(frame.classes.includes('grid-cols-[repeat(2,minmax(0,1fr))]'), false)
+  assert.ok(frame.classes.includes('content-between'))
+  assert.ok(result.unmapped.some(u => u.nodeId === 'n_frame' && u.field === 'tokens.variableModes'))
+
+  const wrapSketch = byId.get('wrap_sketch')
+  assert.ok(wrapSketch.classes.includes('flex-wrap'))
+  assert.ok(wrapSketch.classes.includes('content-center'))
+  assert.ok(result.unmapped.some(u => u.nodeId === 'wrap_sketch' && u.field === 'tokens.variableModes'))
+
+  assert.ok(result.unmapped.some(u => u.nodeId === 'wrap_bad' && u.field === 'layout.alignContent'))
+
+  const gridMinMax = byId.get('grid_minmax')
+  assert.ok(gridMinMax.classes.includes('grid-cols-[minmax(120px,1fr)_minmax(auto,240px)]'))
+  assert.ok(gridMinMax.classes.includes('grid-rows-[minmax(24px,64px)]'))
+
+  const gridBad = byId.get('grid_bad')
+  assert.equal(gridBad.classes.some(c => c.startsWith('grid-cols-')), false)
+  assert.equal(gridBad.classes.some(c => c.startsWith('grid-rows-')), false)
+  assert.ok(result.unmapped.some(u => u.nodeId === 'grid_bad' && u.field === 'layout.gridColumns'))
+  assert.ok(result.unmapped.some(u => u.nodeId === 'grid_bad' && u.field === 'layout.gridRows'))
 })

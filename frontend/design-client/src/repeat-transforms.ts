@@ -1,10 +1,14 @@
 import { cloneValue } from './draft'
 import { rebaseNodeAnimations } from './animation-rebase'
+import { allParents, type ParentMap } from './geometry'
+import { interfacePreference, type InterfaceLocale } from './interface-preference'
+import { isEffectivelyLocked } from './layer-lock'
 import { utf8ByteLength } from './shared/encoding'
 import { clearNonLayoutSizing } from './layout-sizing'
 import { node as createSceneNode, uid, type DesignDocument, type DesignNode, type Matrix, type Point } from './model'
 import type { OperationStatus } from './operation-status-messages'
 import { scenePoseSource } from './pose-document'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 /** Total appearances includes the source. Transform = (T(delta) T(pivot)
  * R(radians) S(scale) T(-pivot))^i × source transform, in parent coordinates. */
 export type RepeatTransform = { count: number; translation: Point; pivot: Point; rotation: number; scale: Point }
@@ -155,6 +159,106 @@ function collectSubtreeSnap(d: DesignDocument, id: string, out: Record<string, D
   for (const childId of n.children) collectSubtreeSnap(d, childId, out)
 }
 
+const REPEAT_VARIANT_ERROR: Record<InterfaceLocale, string> = {
+  'zh-CN': '组件集变体成员不能直接烘焙重复变换，请先移出组件集或取消重复变换',
+  en: 'Variant members inside a component set cannot bake repeat transforms directly.',
+}
+
+const REPEAT_PROTECTED_ERROR: Record<InterfaceLocale, string> = {
+  'zh-CN': '受保护页面为只读，无法修改',
+  en: 'Protected or read-only pages cannot be modified.',
+}
+
+function isInsideComponentSetStructure(
+  d: DesignDocument,
+  nodeId: string,
+  parents: ParentMap,
+): boolean {
+  let at = parents.get(nodeId)
+  const seen = new Set<string>()
+  while (at && d.nodes[at] && !seen.has(at)) {
+    seen.add(at)
+    const parent = d.nodes[at]
+    if (parent.componentSet) return true
+    if (parent.kind === 'section' && !parent.component && !parent.instance) {
+      at = parents.get(at)
+      continue
+    }
+    break
+  }
+  return false
+}
+
+function subtreeHasLockedRepeat(
+  d: DesignDocument,
+  id: string,
+  underRepeat: boolean,
+  seen = new Set<string>(),
+): boolean {
+  if (seen.has(id)) return false
+  seen.add(id)
+  const n = d.nodes[id]
+  if (!n || n.instanceOrigin) return false
+  const nextUnderRepeat = underRepeat || n.repeat !== undefined
+  if (n.locked && (nextUnderRepeat || subtreeHasRepeat(d, id))) return true
+  if (n.instance) return false
+  return n.children.some(childId => subtreeHasLockedRepeat(d, childId, nextUnderRepeat, seen))
+}
+
+function componentSetSubtreeHasVariantRepeat(
+  d: DesignDocument,
+  id: string,
+  seen = new Set<string>(),
+): boolean {
+  if (seen.has(id)) return false
+  seen.add(id)
+  const n = d.nodes[id]
+  if (!n || n.instanceOrigin) return false
+  for (const childId of n.children) {
+    const child = d.nodes[childId]
+    if (!child || child.instanceOrigin) continue
+    if (child.repeat !== undefined) return true
+    if (child.kind === 'section' && !child.component && !child.instance) {
+      if (componentSetSubtreeHasVariantRepeat(d, childId, seen)) return true
+    }
+  }
+  return false
+}
+
+export type BakeRepeatsBlockReason = 'protected' | 'locked' | 'component-set-variant'
+
+export function bakeRepeatsBlockReason(
+  d: DesignDocument,
+  targetIds: readonly string[],
+  parents: ParentMap = allParents(d),
+): BakeRepeatsBlockReason | null {
+  const uniqueIds = [...new Set(targetIds)]
+  if (!uniqueIds.length) return null
+  const scope = createProtectedNodeScope(d, parents)
+  for (const id of uniqueIds) {
+    if (!d.nodes[id]) continue
+    if (protectedNodeReason(d, id, scope) !== null) return 'protected'
+  }
+  for (const id of uniqueIds) {
+    const n = d.nodes[id]
+    if (!n) continue
+    if (isEffectivelyLocked(d, id, parents)) return 'locked'
+    if (!n.instanceOrigin && subtreeHasLockedRepeat(d, id, false)) return 'locked'
+  }
+  for (const id of uniqueIds) {
+    const n = d.nodes[id]
+    if (!n || n.instanceOrigin) continue
+    if (n.repeat !== undefined && isInsideComponentSetStructure(d, id, parents)) {
+      return 'component-set-variant'
+    }
+    if ((n.componentSet || (n.kind === 'section' && !n.component && !n.instance && isInsideComponentSetStructure(d, id, parents))) &&
+        componentSetSubtreeHasVariantRepeat(d, id)) {
+      return 'component-set-variant'
+    }
+  }
+  return null
+}
+
 /** Freeze non-destructive `repeat` transforms on `targetIds` (and any nested repeats)
  * into real, independently editable `DesignNode` layers inside a group at the original z-index. */
 export function bakeRepeatsInDocument(
@@ -163,6 +267,8 @@ export function bakeRepeatsInDocument(
   makeId: () => string = uid,
 ): string[] {
   validateRepeatDocument(d)
+  const parents = allParents(d)
+  if (bakeRepeatsBlockReason(d, targetIds, parents) !== null) return []
   const parentChildren = new Map<string, string[]>()
   const parentIdOf = new Map<string, string>()
   for (const page of d.pages) {
@@ -174,17 +280,11 @@ export function bakeRepeatsInDocument(
       parentIdOf.set(cid, n.id)
     }
   }
-  const effectivelyLocked = (id: string) => {
-    for (let at: string | undefined = id; at && d.nodes[at]; at = parentIdOf.get(at)) {
-      if (d.nodes[at].locked) return true
-    }
-    return false
-  }
 
   const bakedSelection: string[] = []
   const uniqueTargets = [...new Set(targetIds)].filter(id => {
     const n = d.nodes[id]
-    return !!n && !n.instanceOrigin && !effectivelyLocked(id) && parentChildren.has(id) && subtreeHasRepeat(d, id)
+    return !!n && !n.instanceOrigin && !isEffectivelyLocked(d, id, parents) && parentChildren.has(id) && subtreeHasRepeat(d, id)
   })
 
   for (const rootId of uniqueTargets) {
@@ -335,30 +435,50 @@ export function bakeRepeatsInDocument(
  * instance protection and localized user notices (#6889). */
 export function executeBakeSelectionRepeats(
   editor: {
-    state: { doc: DesignDocument; version: number }
+    state: { doc: DesignDocument; version: number; page?: string }
     topSelection: () => string[]
     change: (label: string, fn: (doc: DesignDocument) => void, selection?: string[]) => { status: string; message?: string; revision: number }
     notify: (message: string, status?: OperationStatus) => void
   },
   selected?: readonly string[],
 ) {
+  const doc = editor.state.doc
+  const locale = interfacePreference.getSnapshot().locale
+  if (editor.state.page && isProtectedPage(doc, editor.state.page)) {
+    editor.notify(REPEAT_PROTECTED_ERROR[locale], { key: 'geometryReadOnly' })
+    return { status: 'rejected' as const, revision: editor.state.version }
+  }
   const ids = [...(selected ?? editor.topSelection())]
   if (!ids.length) return
-  const probe = cloneValue(editor.state.doc)
+  const blocked = bakeRepeatsBlockReason(doc, ids)
+  if (blocked === 'protected') {
+    editor.notify(REPEAT_PROTECTED_ERROR[locale], { key: 'geometryReadOnly' })
+    return { status: 'rejected' as const, revision: editor.state.version }
+  }
+  if (blocked === 'locked') {
+    editor.notify('请先解锁选中的图层及其父级', { key: 'lockedLayerEditBlocked' })
+    return { status: 'rejected' as const, revision: editor.state.version }
+  }
+  if (blocked === 'component-set-variant') {
+    const message = REPEAT_VARIANT_ERROR[locale]
+    editor.notify(message, { key: 'operationFailedCanvasRetained', error: message })
+    return { status: 'rejected' as const, revision: editor.state.version, message }
+  }
+  const probe = cloneValue(doc)
   const nextSelection = bakeRepeatsInDocument(probe, ids)
   if (!nextSelection.length) {
-    if (hasBlockedInstanceRepeatTarget(editor.state.doc, ids)) {
+    if (hasBlockedInstanceRepeatTarget(doc, ids)) {
       editor.notify('实例内部结构由主组件控制，请先分离实例', { key: 'repeatInstanceProtected' })
       return { status: 'rejected' as const, revision: editor.state.version }
     }
     return
   }
-  const seededIds = Object.keys(probe.nodes).filter(k => !editor.state.doc.nodes[k])
+  const seededIds = Object.keys(probe.nodes).filter(k => !doc.nodes[k])
   let cursor = 0
   const result = editor.change(
     '烘焙重复变换',
-    doc => {
-      bakeRepeatsInDocument(doc, ids, () => seededIds[cursor++] ?? uid())
+    draft => {
+      bakeRepeatsInDocument(draft, ids, () => seededIds[cursor++] ?? uid())
     },
     nextSelection,
   )

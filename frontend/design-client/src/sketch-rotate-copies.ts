@@ -1,4 +1,4 @@
-import { allParents, apply, bounds, boxPoints, around, rotate, unionBounds, worldMatrix } from './geometry'
+import { allParents, apply, bounds, boxPoints, around, inverse, rotate, unionBounds, worldMatrix } from './geometry'
 import { selectionLocalBounds } from './canvas-view'
 import { applyBooleanCreate, prepareBooleanCreate } from './commands/boolean-command'
 import { prepareDuplication, type DuplicationPlan } from './commands/duplication-command'
@@ -10,9 +10,11 @@ import { sketchTargetIsCurrent } from './editor-preview-channel'
 import type { Editor } from './engine'
 import { interfacePreference } from './interface-preference'
 import { node, type DesignDocument, type DesignNode, type Point } from './model'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 import { resourceLimits } from './resource-budget'
 import { isSketchHotspot } from './sketch-hotspot'
 import { readSketchNodeBinding } from './sketch-node-bindings'
+import { readSliceIncludedLayerIds, setSliceIncludedLayerIds } from './slice-export-layers'
 
 /** Native Sketch 2025.1.3 Layer > Path > Rotate Copies asks for a copy count
  * and rotates copies around a center point. The sheet default is 6 copies,
@@ -63,7 +65,7 @@ function selectionCenter(doc: DesignDocument, roots: readonly string[]): Point |
 export function rotateCopiesTarget(editor: Editor): SketchRotateCopiesTarget | null {
   const { doc, page, selection, busy } = editor.state
   if (editor.readOnly || interfacePreference.getSnapshot().uiMode !== 'sketch' || busy || editor.interactionActive ||
-      !selection.length || selection.length > MAX_ROTATE_COPIES) return null
+      isProtectedPage(doc, page) || !selection.length || selection.length > MAX_ROTATE_COPIES) return null
   if (selection.some(id => {
     const n = doc.nodes[id]
     return !n || n.kind === 'section' || n.kind === 'slice' || isSketchHotspot(doc, n)
@@ -72,6 +74,8 @@ export function rotateCopiesTarget(editor: Editor): SketchRotateCopiesTarget | n
     const plan = prepareDuplication(doc, selection, { kind: 'world-offset', x: 0, y: 0 },
       { fresh: true, singleStep: true, mutable: false })
     const roots = plan.content.roots, parents = editor.parentMap()
+    const protectedScope = createProtectedNodeScope(doc, parents)
+    if (isProtectedPage(doc, plan.pageId) || roots.some(id => protectedNodeReason(doc, id, protectedScope) !== null)) return null
     // Sections, slices and hotspots are not rotate-copy operands.
     if (!roots.length || roots.some(id => !doc.nodes[id] || doc.nodes[id].kind === 'section' || doc.nodes[id].kind === 'slice' || isSketchHotspot(doc, doc.nodes[id]))) return null
     // Native layout owns the placement of flow children, so a rotated copy
@@ -122,13 +126,24 @@ function canCombineMaskCopiesAsBoolean(
   return true
 }
 
-/** Combine a rotated `mask: true` root and its copies into one unified mask
- * scope so siblings never stack `N + 1` mutually-cutting `mask: true` layers.
- * Shape/outline masks combine into a single boolean union (matching Sketch's
- * Combined Shape mask); non-boolean/alpha/luminance masks wrap into a single
- * mask group. */
-function combineRotatedMaskCopies(
+function collectSourceSliceAliases(doc: DesignDocument, source: DesignNode): Set<string> {
+  const aliases = new Set<string>([source.id.toUpperCase()])
+  for (const bindingKey of ['sketchObjectId', 'sketchLayerFromLibraryObjectID', 'sketchInstalledWireID'] as const) {
+    const bound = readSketchNodeBinding(doc, source, bindingKey)
+    if (bound) aliases.add(bound.toUpperCase())
+  }
+  return aliases
+}
+
+/** Combine a `mask: true` root and its duplicated copies (from Rotate Copies or
+ * Make Grid) into one unified mask scope so siblings never stack mutually
+ * cutting `mask: true` layers. Shape/outline masks combine into a single
+ * boolean union; other masks wrap into a single mask group. Preserves
+ * `exportSettings` and remaps attached `reviews` and Sketch slice references
+ * onto the unified mask container (#7469). */
+export function combineMaskCopies(
   draft: DesignDocument,
+  before: DesignDocument,
   sourceId: string,
   copyRootIds: readonly string[],
   copyNodeIds: readonly string[],
@@ -145,6 +160,14 @@ function combineRotatedMaskCopies(
   const originalStrokes = cloneValue(source.strokes)
   const originalStyleRefs = source.styleRefs ? cloneValue(source.styleRefs) : undefined
   const originalConstraints = source.constraints ? cloneValue(source.constraints) : undefined
+  const originalExportSettings = source.exportSettings?.length ? cloneValue(source.exportSettings) : undefined
+  const sourceWorld = worldMatrix(draft, sourceId)
+  const sourceAliases = collectSourceSliceAliases(draft, source)
+  const beforeSource = before.nodes[sourceId]
+  if (beforeSource) {
+    for (const alias of collectSourceSliceAliases(before, beforeSource)) sourceAliases.add(alias)
+  }
+  const beforeReviewIds = new Set((before.reviews ?? []).map(review => review.id))
   const useBoolean = canCombineMaskCopiesAsBoolean(draft, source, memberIds, copyNodeIds)
 
   for (const id of new Set([...memberIds, ...copyNodeIds])) {
@@ -206,6 +229,51 @@ function combineRotatedMaskCopies(
       if (sketchFade !== undefined) wrapper.sketchFade = sketchFade
       wrapper.visible = wasVisible
       if (originalConstraints && !wrapper.constraints) wrapper.constraints = originalConstraints
+      if (originalExportSettings) {
+        wrapper.exportSettings = originalExportSettings
+        for (const id of new Set([...memberIds, ...copyNodeIds])) {
+          const item = draft.nodes[id]
+          if (item && id !== wrapperId) delete item.exportSettings
+        }
+      }
+      if (draft.reviews?.length) {
+        const copyIdSet = new Set([...copyRootIds, ...copyNodeIds])
+        copyIdSet.delete(sourceId)
+        copyIdSet.delete(wrapperId)
+        let invWrapperWorld: ReturnType<typeof inverse> | undefined
+        try {
+          invWrapperWorld = inverse(worldMatrix(draft, wrapperId))
+        } catch (error) {
+          void error
+        }
+        draft.reviews = draft.reviews.filter(
+          review => beforeReviewIds.has(review.id) || !review.nodeId || !copyIdSet.has(review.nodeId),
+        )
+        for (const review of draft.reviews) {
+          if (review.nodeId !== sourceId) continue
+          review.nodeId = wrapperId
+          if (invWrapperWorld) {
+            const mapped = apply(invWrapperWorld, apply(sourceWorld, review.position))
+            if (Number.isFinite(mapped.x) && Number.isFinite(mapped.y)) {
+              review.position = mapped
+            }
+          }
+        }
+      }
+      for (const candidate of Object.values(draft.nodes)) {
+        if (candidate.kind !== 'slice') continue
+        const included = readSliceIncludedLayerIds(draft, candidate)
+        if (!included.length) continue
+        let changed = false
+        const remapped = included.map(layerId => {
+          if (layerId === sourceId || sourceAliases.has(layerId.toUpperCase())) {
+            changed = true
+            return wrapperId
+          }
+          return layerId
+        })
+        if (changed) setSliceIncludedLayerIds(draft, candidate, remapped)
+      }
     }
     return [wrapperId]
   } catch (error) {
@@ -226,6 +294,9 @@ function combineRotatedMaskCopies(
  * live preview moved it). Duplicated copies become the selection. */
 export function applySketchRotateCopies(editor: Editor, target: SketchRotateCopiesTarget, copies: number, center: Point = target.center) {
   if (editor.readOnly || !rotateCopiesTargetIsCurrent(editor, target) || !validRotateCopies(copies)) return
+  const protectedScope = createProtectedNodeScope(target.document)
+  if (isProtectedPage(target.document, target.page) ||
+      target.roots.some(id => protectedNodeReason(target.document, id, protectedScope) !== null)) return
   if (!Number.isFinite(center.x) || !Number.isFinite(center.y)) return
   const step = 360 / (copies + 1)
   const hasMaskRoot = target.roots.some(id => !!target.document.nodes[id]?.mask)
@@ -256,7 +327,7 @@ export function applySketchRotateCopies(editor: Editor, target: SketchRotateCopi
       const copyRoots = copyRootsBySource.get(sourceId) ?? []
       if (target.document.nodes[sourceId]?.mask) {
         const copyNodes = copyNodesBySource.get(sourceId) ?? []
-        selection.push(...combineRotatedMaskCopies(draft, sourceId, copyRoots, copyNodes))
+        selection.push(...combineMaskCopies(draft, target.document, sourceId, copyRoots, copyNodes))
       } else {
         selection.push(sourceId, ...copyRoots)
       }

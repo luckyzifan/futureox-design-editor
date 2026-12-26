@@ -4,7 +4,9 @@ import { duplicateGraph } from './duplicate-graph'
 import type { Editor } from './engine'
 import { allParents } from './geometry'
 import { interfacePreference, type InterfaceLocale } from './interface-preference'
+import { isEffectivelyLocked } from './layer-lock'
 import { uid, type DesignDocument, type DesignNode } from './model'
+import { createProtectedNodeScope, protectedNodeReason } from './protected-node'
 import { deleteSharedStyleInDraft } from './shared-style-apply'
 import { editableAsset, type Asset } from './sketch-assets'
 import { readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
@@ -36,7 +38,9 @@ function sources(doc: DesignDocument, category: Category, items: Asset[]) {
 }
 
 export const canManageAssets = (doc: DesignDocument, category: Category, rows: Asset[]) =>
-  category === 'color' ? localSwatches(doc, rows) : !!sources(doc, category, rows)
+  category === 'color'
+    ? rows.every(item => !!editableAsset(doc, 'color', item.id)) && localSwatches(doc, rows)
+    : !!sources(doc, category, rows)
 
 export function assetTree(doc: DesignDocument, root: string) {
   const nodes: Record<string, DesignNode> = Object.create(null)
@@ -97,9 +101,40 @@ export function cloneAssetMetadata(doc: DesignDocument, ids: Map<string, string>
 
 const current = (editor: Editor, doc: DesignDocument) =>
   interfacePreference.getSnapshot().uiMode === 'sketch' &&
+  !editor.readOnly &&
   !editor.state.busy &&
   !editor.interactionActive &&
   editor.authoredDocument === doc
+
+function hasProtectedAssetConsumer(
+  doc: DesignDocument,
+  removing: ReadonlySet<string>,
+  field: 'styleRefs' | 'bindings',
+): boolean {
+  const parents = allParents(doc)
+  const scope = createProtectedNodeScope(doc, parents)
+  for (const candidate of Object.values(doc.nodes)) {
+    const direct = candidate[field]
+    let references = !!direct && Object.values(direct).some(ref => removing.has(ref))
+    if (!references && candidate.instance?.overrides) {
+      for (const fieldsValue of Object.values(candidate.instance.overrides)) {
+        const map = fieldsValue && typeof fieldsValue === 'object'
+          ? (fieldsValue as Record<string, unknown>)[field]
+          : undefined
+        if (map && typeof map === 'object' && !Array.isArray(map) &&
+            Object.values(map as Record<string, string>).some(ref => removing.has(ref))) {
+          references = true
+          break
+        }
+      }
+    }
+    if (!references) continue
+    if (isEffectivelyLocked(doc, candidate.id, parents) || protectedNodeReason(doc, candidate.id, scope)) {
+      return true
+    }
+  }
+  return false
+}
 
 const SKETCH_ASSET_LABELS: Record<InterfaceLocale, {
   duplicateAsset: string
@@ -122,7 +157,10 @@ const assetActionLabels = () => SKETCH_ASSET_LABELS[interfacePreference.getSnaps
 
 export function copyAssets(editor: Editor, doc: DesignDocument, category: Category, items: Asset[]) {
   if (!current(editor, doc)) return false
-  if (category === 'color') return duplicateSwatches(editor, doc, items)
+  if (category === 'color') {
+    if (!items.length || items.some(item => !editableAsset(doc, 'color', item.id))) return false
+    return duplicateSwatches(editor, doc, items)
+  }
   const ids = sources(doc, category, items)
   if (!ids) return false
   const style = category === 'layer' || category === 'text'
@@ -172,7 +210,11 @@ export function copyAssets(editor: Editor, doc: DesignDocument, category: Catego
 
 export function removeAssets(editor: Editor, doc: DesignDocument, category: Category, items: Asset[]) {
   if (!current(editor, doc)) return false
-  if (category === 'color') return removeSwatches(editor, doc, items)
+  if (category === 'color') {
+    if (!items.length || items.some(item => !editableAsset(doc, 'color', item.id))) return false
+    if (hasProtectedAssetConsumer(doc, new Set(items.map(item => item.id)), 'bindings')) return false
+    return removeSwatches(editor, doc, items)
+  }
   const ids = sources(doc, category, items)
   if (!ids) return false
   const labels = assetActionLabels()
@@ -183,6 +225,7 @@ export function removeAssets(editor: Editor, doc: DesignDocument, category: Cate
     return ids.every(id => !editor.authoredDocument.nodes[id])
   }
   const removing = new Set(ids)
+  if (hasProtectedAssetConsumer(doc, removing, 'styleRefs')) return false
   return (
     editor.change(labels.deleteSharedStyle, draft => {
       const system = draft.designSystem

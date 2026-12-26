@@ -3,7 +3,7 @@ import { allParents, type ParentMap } from './geometry'
 import { projectedNode } from './immutable-document'
 import { isEffectivelyLocked } from './layer-lock'
 import type { BooleanOperandOperation, DesignDocument, DesignNode } from './model'
-import { isInstanceSublayer } from './variant-names'
+import { createProtectedNodeScope, protectedNodeReason } from './protected-node'
 
 export const BOOLEAN_OPERAND_OPERATIONS: readonly BooleanOperandOperation[] = Object.freeze([
   'none',
@@ -79,9 +79,52 @@ export function effectiveBooleanOperandOperation(
   return info && !info.isBase ? info.effectiveOperation : undefined
 }
 
+function isInheritedInstanceSublayer(
+  doc: DesignDocument,
+  nodeId: string,
+  parents: ParentMap,
+): boolean {
+  let current: string | undefined = nodeId
+  const seen = new Set<string>()
+  while (current && !seen.has(current)) {
+    const currentId = current
+    seen.add(currentId)
+    const curNode = projectedNode(doc, currentId)
+    if (!curNode) return false
+    if (curNode.instanceOrigin) return true
+    const parentId = parents.get(currentId)
+    if (!parentId) return false
+    const parentNode = projectedNode(doc, parentId)
+    if (!parentNode) return false
+    if (parentNode.instanceOrigin) {
+      const ownerId = parentNode.instanceOrigin.owner
+      const owner = projectedNode(doc, ownerId)
+      const isAssignedSlotRoot = !!owner?.instance?.slotContents &&
+        Object.values(owner.instance.slotContents).some(roots => roots.includes(currentId))
+      if (isAssignedSlotRoot) {
+        current = ownerId
+        continue
+      }
+      return true
+    }
+    if (parentNode.instance) {
+      const isAssignedSlotRoot = !!parentNode.instance.slotContents &&
+        Object.values(parentNode.instance.slotContents).some(roots => roots.includes(currentId))
+      if (isAssignedSlotRoot) {
+        current = parentId
+        continue
+      }
+      return true
+    }
+    current = parentId
+  }
+  return false
+}
+
 /**
  * True when `nodeId` is a non-base child (`index >= 1`) of a boolean container,
- * unlocked (including all ancestors), and not inside a component instance.
+ * unlocked (including all ancestors), on an editable page, and not an inherited
+ * sublayer of a component instance (user-authored slotContents remain editable).
  */
 export function canEditBooleanOperandOperation(
   doc: DesignDocument,
@@ -93,12 +136,13 @@ export function canEditBooleanOperandOperation(
   if (!info || info.isBase) return false
   const node = projectedNode(doc, nodeId)
   if (!node) return false
+  if (protectedNodeReason(doc, nodeId, createProtectedNodeScope(doc, map)) !== null) return false
   if (isEffectivelyLocked(doc, nodeId, map)) return false
   if (
     node.instanceOrigin ||
     info.parent.instanceOrigin ||
     info.parent.instance ||
-    isInstanceSublayer(doc, nodeId, map)
+    isInheritedInstanceSublayer(doc, nodeId, map)
   ) {
     return false
   }

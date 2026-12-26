@@ -4272,12 +4272,7 @@ fn prepare_prepared_layer_head(
                     {
                         para.insert("lineSpacing".into(), json!(ls));
                     }
-                    super::sketch_styles::apply_native_text_lists(
-                        &mut para,
-                        style.map(|s| s.list.as_str()).unwrap_or(""),
-                        style.and_then(|s| s.list_level),
-                        paragraph,
-                    );
+                    super::sketch_text_lists::apply_native_text_lists(&mut para, style.map(Box::as_ref), paragraph);
                     attrs.insert("paragraphStyle".into(), Value::Object(para));
                     Ok(
                         json!({"_class": "stringAttribute", "attributes": Value::Object(attrs),
@@ -4438,6 +4433,7 @@ fn prepare_prepared_layer_head(
                         text_style["encodedAttributes"]["paragraphStyle"] = Value::Object(para);
                     }
                     text_features::export(n, &mut attributes, &mut text_style, &mut lossy);
+                    super::sketch_text_lists::note_node_list_lossy(n, &mut lossy);
                     native_style.insert("textStyle".into(), text_style);
                 }
                 if let Some(name) = requested_default {

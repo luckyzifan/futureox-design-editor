@@ -1,15 +1,34 @@
+import { rebaseNodeAnimations, rebaseNodeLocalGeometryAnimations } from './animation-rebase'
 import { FIGMA_TOP_LEVEL_FRAME_DUPLICATE_GAP as gap, applyDuplication, prepareDuplication } from './commands/duplication-command'
 import type { Editor } from './engine'
+import { isProtectedPage, pageDivider } from './fig-document'
 import { allParents, apply, bounds, boxPoints, multiply, translate, worldMatrix, type ParentMap } from './geometry'
 import { interfacePreference } from './interface-preference'
+import { unbindNodeProperties } from './node-bindings'
+import { createProtectedNodeScope, protectedNodeReason, type ProtectedNodeScope } from './protected-node'
+import { repeatAfterLocalTransform } from './repeat-transforms'
 import { interactivePath } from './selection-hierarchy'
 import { commitPendingEdits } from './pending-edits'
-import { node, type DesignDocument, type DesignNode } from './model'
+import { node, type DesignDocument, type DesignNode, type Matrix } from './model'
 import { rememberFigmaFrameSize } from './figma-frame-size'
 
 export type FrameSide = -1 | 1
 
-function availableFrame(doc: DesignDocument, page: string, id: string, parents: ParentMap) {
+function editablePage(doc: DesignDocument, page: string) {
+  const target = doc.pages.find(item => item.id === page)
+  if (!target || isProtectedPage(doc, page) || pageDivider(target)) return undefined
+  return target
+}
+
+function availableFrame(
+  doc: DesignDocument,
+  page: string,
+  id: string,
+  parents: ParentMap,
+  protectedScope: ProtectedNodeScope = createProtectedNodeScope(doc, parents),
+) {
+  const currentPage = editablePage(doc, page)
+  if (!currentPage || protectedNodeReason(doc, id, protectedScope)) return undefined
   const frame = doc.nodes[id], ownerId = parents.get(id)
   const section = ownerId === page ? undefined : doc.nodes[ownerId ?? '']
   if (!frame || frame.kind !== 'frame' || frame.graphic || frame.instance || frame.instanceOrigin ||
@@ -19,14 +38,16 @@ function availableFrame(doc: DesignDocument, page: string, id: string, parents: 
     const node = doc.nodes[id]
     return node.locked || node.instance || node.instanceOrigin
   })) return undefined
-  const owner = section ?? doc.pages.find(item => item.id === page)
+  const owner = section ?? currentPage
   if (!owner || section?.layout && section.layout.mode !== 'none') return undefined
   return { frame, owner, section }
 }
 
 export function hoveredAdjacentFrame(doc: DesignDocument, page: string, hit: string | null, parents: ParentMap) {
-  for (let id = hit ?? undefined; id && id !== page; id = parents.get(id))
-    if (availableFrame(doc, page, id, parents)) return id
+  if (!hit || !editablePage(doc, page)) return null
+  const protectedScope = createProtectedNodeScope(doc, parents)
+  for (let id: string | undefined = hit; id && id !== page; id = parents.get(id))
+    if (availableFrame(doc, page, id, parents, protectedScope)) return id
   return null
 }
 
@@ -35,11 +56,12 @@ function localBox(node: DesignNode) {
 }
 
 export function addAdjacentFigmaFrame(editor: Editor, source: string, side: FrameSide, empty: boolean): boolean {
-  if (interfacePreference.getSnapshot().uiMode !== 'figma' || editor.state.tool !== 'frame' ||
+  if (editor.readOnly || interfacePreference.getSnapshot().uiMode !== 'figma' || editor.state.tool !== 'frame' ||
       editor.state.busy || editor.interactionActive || !editor.settleOwnedPropertyPreview('edit') || !commitPendingEdits(editor)) return false
   const { doc, page } = editor.state
   const parents = allParents(doc)
-  const scope = availableFrame(doc, page, source, parents)
+  const protectedScope = createProtectedNodeScope(doc, parents)
+  const scope = availableFrame(doc, page, source, parents, protectedScope)
   if (!scope) return false
   const { frame, owner, section } = scope
   const box = localBox(frame), offset = side * (box.width + gap)
@@ -59,7 +81,7 @@ export function addAdjacentFigmaFrame(editor: Editor, source: string, side: Fram
   for (const other of neighbours) {
     const current = front(other.box)
     if (current >= reach) break
-    if (doc.nodes[other.id].locked || doc.nodes[other.id].instanceOrigin) {
+    if (doc.nodes[other.id].locked || doc.nodes[other.id].instanceOrigin || protectedNodeReason(doc, other.id, protectedScope)) {
       editor.notify('相邻画板已锁定，无法让出空位')
       return false
     }
@@ -83,23 +105,53 @@ export function addAdjacentFigmaFrame(editor: Editor, source: string, side: Fram
         siblings.splice(siblings.indexOf(source) + (side > 0 ? 1 : 0), 0, blankFrame.id)
         selected.push(blankFrame.id)
       } else selected.push(...applyDuplication(draft, plan!, side < 0).roots)
-      for (const [id, delta] of moves) draft.nodes[id].transform[4] += delta
+      for (const [id, delta] of moves) {
+        const target = draft.nodes[id]
+        const beforeTransform: Matrix = [...target.transform]
+        target.transform[4] += delta
+        if (target.repeat) target.repeat = repeatAfterLocalTransform(beforeTransform, target.transform, target.repeat)
+        rebaseNodeAnimations(draft, [id], translate(delta, 0))
+      }
       if (section) {
         const next = draft.nodes[section.id]
-        let left = 0, right = next.width
+        let left = 0, right = section.width
         for (const id of [...selected, ...moves.keys()]) {
           const box = localBox(draft.nodes[id])
           left = Math.min(left, box.x)
           right = Math.max(right, box.x + box.width)
         }
-        if (left !== 0 || right !== next.width) {
-          next.transform = multiply(next.transform, translate(left, 0))
-          next.width = right - left
+        const nextWidth = right - left
+        if (left !== 0 || right !== section.width || next.width !== nextWidth) {
+          const previousSection: DesignNode = {
+            ...next,
+            transform: [...next.transform],
+            width: section.width,
+            height: section.height,
+          }
+          if (left !== 0) {
+            next.transform = multiply(next.transform, translate(left, 0))
+            if (next.repeat) next.repeat = repeatAfterLocalTransform(previousSection.transform, next.transform, next.repeat)
+            if (next.guides) {
+              next.guides = next.guides.map(guide =>
+                guide.axis === 'x' ? { ...guide, position: guide.position - left } : guide,
+              )
+            }
+          }
+          const widthChanged = nextWidth !== section.width || nextWidth !== next.width
+          next.width = nextWidth
+          if (widthChanged) unbindNodeProperties(next, ['width'])
+          rebaseNodeLocalGeometryAnimations(draft, previousSection, next)
           for (const id of next.children) {
             const child = draft.nodes[id]
-            child.transform[4] -= left
+            if (!child) continue
+            if (left !== 0) {
+              const beforeChildTransform: Matrix = [...child.transform]
+              child.transform[4] -= left
+              if (child.repeat) child.repeat = repeatAfterLocalTransform(beforeChildTransform, child.transform, child.repeat)
+            }
             if (child.constraints?.referenceWidth != null) child.constraints.referenceWidth = next.width
           }
+          if (left !== 0) rebaseNodeAnimations(draft, next.children, translate(-left, 0))
         }
       }
     }, selected)

@@ -21,6 +21,8 @@ import { useSketchAppearance } from './sketch-appearance'
 import { pixelSnapStep } from './canvas-view'
 import { drawRulerCanvas, formatRulerRangeLabel, rulerTicks, type RulerPalette } from './canvas-ruler'
 import { useFigmaDevMode } from './figma-dev-mode'
+import { nudgePreference } from './nudge-preference'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 
 function nearestSketchFrameOrigin(doc: DesignDocument, selection: readonly string[] | undefined, uiMode: string): Point | undefined {
   if (uiMode !== 'sketch' || !selection?.length) return undefined
@@ -56,13 +58,15 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
   const {locale,tr}=useProfessionalDialogText()
   const {uiMode,sketchGuideColor}=useInterfacePreferences()
   const devMode = useFigmaDevMode()
-  const readOnly = editor.readOnly || (uiMode === 'figma' && devMode)
   const rulerUnit=useRulerUnit()
   const pxPerUnit=rulerPxPerUnit(rulerUnit)
   const panel = useEditorPanelSlice(
     editor,
     state => ({ doc: state.rulers ? state.doc : undefined, page: state.page, rulers: !!state.rulers, selection: state.rulers ? state.selection : undefined, session: editor.sessionGeneration }),
   )
+  const doc=panel.doc ?? editor.state.doc,page=panel.page
+  const protectedPage = isProtectedPage(doc, page)
+  const readOnly = editor.readOnly || protectedPage || (uiMode === 'figma' && devMode)
   const host=useRef<HTMLDivElement>(null),[selected,setSelected]=useState<GuideRef|null>(null)
   const [rulerMenu,setRulerMenu]=useState<{axis:'x'|'y';x:number;y:number;worldPoint:Point;page:string;session:number}|null>(null)
   const [guideMenu,setGuideMenu]=useState<{owner:string;id:string;axis:'x'|'y';x:number;y:number;page:string;session:number}|null>(null)
@@ -79,7 +83,6 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
   // Ruler visibility is host UI state that must update live during ruler-origin
   // drags (panel snapshots hold authored fields while a transaction is active).
   const shown=useSyncExternalStore(editor.subscribe,()=>editor.state.rulers)
-  const doc=panel.doc ?? editor.state.doc,page=panel.page
   const frameRulerOrigin = nearestSketchFrameOrigin(doc, panel.selection, uiMode)
   const rulerOrigin = frameRulerOrigin ?? pageRulerOrigin
   const guides = useMemo(() => shown && !guidesHidden ? worldGuides(doc,page,entries) : [], [shown,guidesHidden,doc,page,entries])
@@ -122,8 +125,9 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
       if(e.key==='Escape'&&originDrag.current){e.preventDefault();e.stopImmediatePropagation();cancel();return}
       if(!selected||!shown||guidesHidden||editingBlocked||(e.target instanceof Element&&e.target.closest('input,textarea,[contenteditable],[role="menu"]')))return
       if(e.key==='Escape'){e.preventDefault();e.stopImmediatePropagation();cancel();setSelected(null)}
-      if(['Delete','Backspace'].includes(e.key)&&!active.current){e.preventDefault();e.stopImmediatePropagation();runUtilityAction(editor,CanvasAction.guide,ActionSource.keyboard,()=>editor.change('删除参考线',d=>{const owner=guideOwner(d,selected.owner);if(owner)owner.guides=owner.guides?.filter(g=>g.id!==selected.id)}));setSelected(null)}
+      if(['Delete','Backspace'].includes(e.key)&&!active.current){if(isProtectedPage(editor.state.doc,editor.state.page))return;e.preventDefault();e.stopImmediatePropagation();runUtilityAction(editor,CanvasAction.guide,ActionSource.keyboard,()=>editor.change('删除参考线',d=>{const owner=guideOwner(d,selected.owner);if(owner)owner.guides=owner.guides?.filter(g=>g.id!==selected.id)}));setSelected(null)}
       if(['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key)&&!active.current){
+        if(isProtectedPage(editor.state.doc,editor.state.page))return
         const guide=guideOwner(editor.state.doc,selected.owner)?.guides?.find(g=>g.id===selected.id)
         const axis=guide?.axis
         if(guide&&axis){
@@ -131,10 +135,11 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
           const matches=axis==='x'?['ArrowLeft','ArrowRight'].includes(e.key):['ArrowUp','ArrowDown'].includes(e.key)
           if(matches){
             const forward=e.key==='ArrowRight'||e.key==='ArrowDown'
-            const delta=(e.shiftKey?10:1)*(forward?1:-1)
+            const preference=nudgePreference.getSnapshot()
+            const delta=(e.shiftKey?preference.big:preference.small)*(forward?1:-1)
             runUtilityAction(editor,CanvasAction.guide,ActionSource.keyboard,()=>editor.change('微调参考线',d=>{
               const target=guideOwner(d,selected.owner)?.guides?.find(g=>g.id===selected.id)
-              if(target)target.position=Math.max(-1e7,Math.min(1e7,target.position+delta))
+              if(target)target.position=Math.max(-1e7,Math.min(1e7,Number((target.position+delta).toFixed(4))))
             }))
           }
         }
@@ -207,11 +212,12 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
    * to the page, and singular frames are skipped without throwing. */
   const frameOwnerAt=(point:Point):string=>{
     const count = entries?.length ?? 0
+    const protectedScope = createProtectedNodeScope(doc, editor.parentMap(doc))
     for(let at=count-1;at>=0;at--){
       const entry=entries?.[at]
       if(!entry)continue
       const node=doc.nodes[entry.id]
-      if(!node||(node.kind!=='frame'&&node.kind!=='section')||node.instance||node.instanceOrigin||entry.locked)continue
+      if(!node||(node.kind!=='frame'&&node.kind!=='section')||node.instance||node.instanceOrigin||entry.locked||protectedNodeReason(doc,entry.id,protectedScope)!==null)continue
       const b=entry.bounds
       if(point.x<b.x||point.y<b.y||point.x>b.x+b.width||point.y>b.y+b.height)continue
       const m=entry.matrix
@@ -231,7 +237,7 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
       ?current:{owner:g.owner,id:g.guide.id,screen})
   }
   const start=(e:React.PointerEvent,axis:'x'|'y',owner:string,existing?:RulerGuide)=>{
-    if(guidesHidden||readOnly)return
+    if(guidesHidden||readOnly||isProtectedPage(editor.state.doc,editor.state.page))return
     e.stopPropagation();if(existing&&intercept(e))return
     const action=utilityAction(editor,CanvasAction.guide)
     if(editingBlocked||e.button!==0||editor.state.busy||editor.interactionActive){action.block(ActionReason.busy);return}
@@ -375,7 +381,7 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
   const removeGuides=(which:'x'|'y'|'all')=>{
     const menu=rulerMenu
     setRulerMenu(null)
-    if(!menu||editingBlocked) return
+    if(!menu||editingBlocked||isProtectedPage(editor.state.doc,menu.page)) return
     const current=()=>editor.sessionGeneration===menu.session && editor.state.page===menu.page &&
       !!editor.state.rulers && !editor.state.busy && !editor.interactionActive
     if(!current() || !commitPendingEdits(editor) || !current()) return
@@ -389,7 +395,7 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
   const addGuideFromMenu = (axis: 'x' | 'y') => {
     const menu = rulerMenu
     setRulerMenu(null)
-    if (!menu || editingBlocked) return
+    if (!menu || editingBlocked || isProtectedPage(editor.state.doc, menu.page)) return
     const current = () =>
       editor.sessionGeneration === menu.session &&
       editor.state.page === menu.page &&
@@ -444,7 +450,10 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
   const selectedFrameMatrix = selectedFrame ? worldMatrix(doc, selectedFrame.id) : null
   const selectedFrameInvertible = !!selectedFrameMatrix &&
     Math.abs(selectedFrameMatrix[0] * selectedFrameMatrix[3] - selectedFrameMatrix[1] * selectedFrameMatrix[2]) >= 1e-12
-  const owner=selectedFrame&&selectedFrameInvertible&&['frame','section'].includes(selectedFrame.kind)&&!selectedFrame.instance&&!selectedFrame.instanceOrigin&&!selectedFrame.locked?selectedFrame.id:page
+  const selectedFrameEditable = !!selectedFrame && selectedFrameInvertible &&
+    ['frame','section'].includes(selectedFrame.kind) && !selectedFrame.instance && !selectedFrame.instanceOrigin &&
+    !selectedFrame.locked && protectedNodeReason(doc, selectedFrame.id, createProtectedNodeScope(doc, editor.parentMap(doc))) === null
+  const owner=selectedFrameEditable?selectedFrame.id:page
   return <div ref={host} tabIndex={-1} className="canvas-guide-layer" onPointerMove={move} onPointerUp={end} onPointerCancel={cancel} onLostPointerCapture={()=>{if(originDrag.current||active.current)cancel()}}>
     <svg className="ruler-guide-lines" width={size.width} height={size.height}>
       {guides.map(g=>{const a=g.page?(g.guide.axis==='x'?{x:g.from.x,y:-view.y/view.zoom}:{x:-view.x/view.zoom,y:g.from.y}):g.from,b=g.page?(g.guide.axis==='x'?{x:g.to.x,y:(size.height-view.y)/view.zoom}:{x:(size.width-view.x)/view.zoom,y:g.to.y}):g.to
@@ -489,7 +498,7 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
       const deleteOneGuide = () => {
         const current = guideMenu
         setGuideMenu(null)
-        if (editingBlocked || editor.sessionGeneration !== current.session || editor.state.page !== current.page || editor.state.busy || editor.interactionActive) return
+        if (editingBlocked || isProtectedPage(editor.state.doc, current.page) || editor.sessionGeneration !== current.session || editor.state.page !== current.page || editor.state.busy || editor.interactionActive) return
         if (!commitPendingEdits(editor)) return
         runUtilityAction(editor, CanvasAction.guide, ActionSource.menu, () =>
           editor.change('删除参考线', d => {
@@ -568,13 +577,13 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
             return { value: propertyExpression(raw, original, 'number') }
           }}
           onChange={relativePosition=>{
-            if(editingBlocked)return
+            if(editingBlocked||isProtectedPage(editor.state.doc,editor.state.page))return
             const nextAbsolute = Number((relativePosition * pxPerUnit + originOffset).toFixed(4))
             if(!Number.isFinite(nextAbsolute)||Math.abs(nextAbsolute)>1e7)return
             runUtilityAction(editor,CanvasAction.guide,ActionSource.properties,()=>editor.change('设置参考线位置',d=>{const g=guideOwner(d,selected.owner)?.guides?.find(g=>g.id===selected.id);if(g)g.position=nextAbsolute}))
           }}
         />
-        <button disabled={editingBlocked} onClick={()=>{if(editingBlocked)return;runUtilityAction(editor,CanvasAction.guide,ActionSource.properties,()=>editor.change('删除参考线',d=>{const o=guideOwner(d,selected.owner);if(o)o.guides=o.guides?.filter(g=>g.id!==selected.id)}));setSelected(null)}}>{tr('删除')}</button>
+        <button disabled={editingBlocked} onClick={()=>{if(editingBlocked||isProtectedPage(editor.state.doc,editor.state.page))return;runUtilityAction(editor,CanvasAction.guide,ActionSource.properties,()=>editor.change('删除参考线',d=>{const o=guideOwner(d,selected.owner);if(o)o.guides=o.guides?.filter(g=>g.id!==selected.id)}));setSelected(null)}}>{tr('删除')}</button>
       </div>
     })()}
   </div>

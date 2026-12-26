@@ -5,6 +5,7 @@ export { readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindi
 import type { Editor } from './engine'
 import { isEffectivelyLocked } from './layer-lock'
 import type { DesignDocument, DesignNode } from './model'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 import { usePropertyText } from './property-interface-messages'
 import { MenuSelect } from './MenuSelect'
 
@@ -102,7 +103,10 @@ export function applySketchSmartLayoutDirection(
   }
   const spec = smartLayoutDirections.find(entry => entry.id === direction)
   if (!spec || spec.axis === undefined || spec.anchor === undefined) return
-  const existingLimits = readSketchSmartLayoutLimits(document, node)
+  const previousDirection = readSketchSmartLayoutDirection(document, node)
+  const previousSpec = smartLayoutDirections.find(entry => entry.id === previousDirection)
+  const sameAxis = previousSpec?.axis !== undefined && previousSpec.axis === spec.axis
+  const existingLimits = sameAxis ? readSketchSmartLayoutLimits(document, node) : { minSize: 0, maxSize: 0 }
   const sanitize = (value: unknown, fallback: number) =>
     value === undefined ? fallback : (typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0)
   const minSize = sanitize(limits?.minSize, existingLimits.minSize)
@@ -126,7 +130,9 @@ export function applySketchSmartLayoutDirection(
 }
 
 export function supportsSketchSmartLayout(node: DesignNode): boolean {
-  return !node.graphic && (node.kind === 'group' || node.kind === 'frame' || !!node.component || !!node.instance)
+  if (node.graphic || node.componentSet) return false
+  if (node.layout && node.layout.mode !== 'none') return false
+  return node.kind === 'group' || node.kind === 'frame' || !!node.component || !!node.instance
 }
 
 export function parseSmartLayoutLimitDraft(raw: string): { valid: boolean; value: number } {
@@ -182,7 +188,17 @@ export function SketchSmartLayoutEditor({
     if (focusedAxis.current !== 'max') setMaxDraft(formatLimit(limits.maxSize))
   }, [node.id, limits.maxSize])
   if (!supportsSketchSmartLayout(node)) return null
-  const locked = isEffectivelyLocked(doc, node.id, editor.parentMap(doc))
+  const parents = editor.parentMap(doc)
+  const targetIds = ids.includes(node.id) ? ids : [node.id, ...ids]
+  const protectedScope = createProtectedNodeScope(doc, parents)
+  const locked =
+    editor.readOnly ||
+    isProtectedPage(doc, editor.state.page) ||
+    targetIds.some(
+      id =>
+        isEffectivelyLocked(doc, id, parents) ||
+        protectedNodeReason(doc, id, protectedScope) !== null,
+    )
   const label = en ? 'Smart Layout' : '智能布局'
   const minLabel = en ? 'Min Size' : '最小尺寸'
   const maxLabel = en ? 'Max Size' : '最大尺寸'
@@ -198,6 +214,7 @@ export function SketchSmartLayoutEditor({
     if (check.minInvalid || check.maxInvalid) return false
     if (check.min !== limits.minSize || check.max !== limits.maxSize) {
       editor.update(ids, (target, draft) => {
+        if (!supportsSketchSmartLayout(target)) return
         applySketchSmartLayoutDirection(draft, target, current, { minSize: check.min, maxSize: check.max })
       }, '修改智能布局')
     }
@@ -222,6 +239,7 @@ export function SketchSmartLayoutEditor({
           onChange={next => {
             if (locked) return
             editor.update(ids, (target, draft) => {
+              if (!supportsSketchSmartLayout(target)) return
               applySketchSmartLayoutDirection(draft, target, next)
             }, '修改智能布局')
           }}

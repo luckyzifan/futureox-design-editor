@@ -7,6 +7,7 @@ import { allParents, apply, clampConnectorPoint, inverse, multiply, tryInverse, 
 import { defaultNodeNames, identity, node, uid, type DesignDocument, type DesignNode, type Matrix } from './model'
 import { MOTION_TRACKS_SCHEMA } from './motion-tracks'
 import { allActions } from './prototype-logic'
+import { prototypeFlowsOnPage } from './prototype-flows'
 import type { Interaction } from './prototype'
 import { readSketchNodeBinding, setSketchNodeBinding, sketchInheritedCopyBindings } from './sketch-node-bindings'
 import { remapDuplicatedSliceIncludedLayerIds } from './slice-export-layers'
@@ -15,11 +16,33 @@ import { clearNonLayoutSizing } from './layout-sizing'
 import { unbindNodeBindings } from './node-binding-unbind'
 
 
+const NODE_TARGET_ACTION_KINDS = new Set([
+  'navigate', 'swap-with', 'overlay', 'swap-overlay', 'change-to', 'scroll-to', 'set-visibility', 'media',
+])
+
 function remapCopiedPrototypeTargets(events: Interaction[], ids: Map<string, string>) {
-  for (const event of events)
-    for (const action of [...allActions(event.actions), ...allActions(event.endActions || [])])
-      if (action.target && ['navigate', 'swap-with', 'overlay', 'swap-overlay', 'change-to', 'scroll-to', 'set-visibility', 'media'].includes(action.kind))
+  for (const event of events) {
+    for (const action of [...allActions(event.actions), ...allActions(event.endActions || [])]) {
+      if (action.target && NODE_TARGET_ACTION_KINDS.has(action.kind)) {
         action.target = ids.get(action.target) || action.target
+      }
+      if (action.targetNodeId) {
+        action.targetNodeId = ids.get(action.targetNodeId) || action.targetNodeId
+      }
+    }
+  }
+}
+
+function allocateUniqueFlowName(preferred: string, usedNames: Set<string>): string {
+  if (!usedNames.has(preferred)) {
+    usedNames.add(preferred)
+    return preferred
+  }
+  let sequence = 1
+  while (usedNames.has(`Flow ${sequence}`)) sequence++
+  const next = `Flow ${sequence}`
+  usedNames.add(next)
+  return next
 }
 
 /** Imported raw FIG override records must remain opaque; only normalized
@@ -37,6 +60,9 @@ function copiedOverrideInteractions(copy: DesignNode, ids: Map<string, string>, 
     const validActions = (actions: unknown, depth = 0): boolean =>
       depth <= 128 && Array.isArray(actions) && actions.every(action => action && typeof action.kind === 'string'
         && (action.thenActions === undefined || validActions(action.thenActions, depth + 1))
+        && (action.elseIf === undefined || (Array.isArray(action.elseIf)
+          && action.elseIf.every((branch: unknown) => branch !== null && typeof branch === 'object'
+            && 'actions' in branch && validActions(branch.actions, depth + 1))))
         && (action.elseActions === undefined || validActions(action.elseActions, depth + 1)))
     if (!events.every(event => event && typeof event.trigger === 'string' && validActions(event.actions)
       && (event.endActions === undefined || validActions(event.endActions)))) continue
@@ -162,7 +188,7 @@ export function numberFigmaSiblingCopies(doc: DesignDocument, sources: readonly 
 /** Copy inside one native document. Existing resource/variable references stay
  * local, copied component/interaction targets are remapped together. */
 export function duplicateGraph(target: DesignDocument, content: GraphCopy,
-  options: { page?: string; sourcePageId?: string; wrapAnimated?: boolean; transforms?: Map<string, Matrix>; behindSource?: boolean; numberFigmaCopies?: boolean; omitInteractions?: boolean; preserveComponents?: boolean; ownedNodes?: boolean } = {}): Duplication {
+  options: { page?: string; sourcePageId?: string; wrapAnimated?: boolean; transforms?: Map<string, Matrix>; behindSource?: boolean; batchSiblingCopies?: boolean; numberFigmaCopies?: boolean; omitInteractions?: boolean; preserveComponents?: boolean; ownedNodes?: boolean } = {}): Duplication {
   const source = content.document, parents = content.parents ?? allParents(source)
   const siblingOffset = options.behindSource ? 0 : 1
   const master = content.roots.length === 1 ? source.nodes[content.roots[0]] : undefined
@@ -308,6 +334,31 @@ export function duplicateGraph(target: DesignDocument, content: GraphCopy,
       appendAll(list, missing)
       return
     }
+    if (options.batchSiblingCopies) {
+      const batch: string[] = []
+      let firstIndex = -1
+      let lastIndex = -1
+      for (let i = 0; i < list.length; i++) {
+        const copies = after.get(list[i])
+        if (!copies) continue
+        if (firstIndex === -1) firstIndex = i
+        lastIndex = i
+        appendAll(batch, copies)
+      }
+      if (batch.length) {
+        const insertAt = siblingOffset === 0 ? firstIndex : lastIndex + 1
+        const next: string[] = []
+        for (let i = 0; i < insertAt; i++) next.push(list[i])
+        appendAll(next, batch)
+        for (let i = insertAt; i < list.length; i++) next.push(list[i])
+        appendAll(next, missing)
+        list.length = 0
+        appendAll(list, next)
+        return
+      }
+      appendAll(list, missing)
+      return
+    }
     const next: string[] = []
     for (const item of list) {
       const copies = after.get(item)
@@ -421,11 +472,23 @@ export function duplicateGraph(target: DesignDocument, content: GraphCopy,
     }
   }
   for (const list of [...pendingLists.keys()]) flushList(list)
+  let finalTargetParents: ParentMap | undefined
+  const getFinalTargetParents = () => finalTargetParents ??= allParents(target)
+  const resolveTargetPageId = (id: string | undefined): string | undefined => {
+    if (!id) return undefined
+    if (targetPagesById.has(id)) return id
+    const map = getFinalTargetParents()
+    let current: string | undefined = id
+    for (let depth = 0; current && target.nodes[current] && depth < 512; depth++) {
+      current = map.get(current)
+    }
+    return current && targetPagesById.has(current) ? current : undefined
+  }
   // Synchronize free (and newly detached) connector world endpoints to match
   // the copied connector's translated/transformed world pose so subsequent
   // `connectors::resolve` never snaps duplicated connectors back to the source.
   if (copiedConnector) {
-    const afterTargetParents = allParents(target)
+    const afterTargetParents = getFinalTargetParents()
     for (const [origId, copiedId] of ids) {
       const copy = target.nodes[copiedId]
       if (!copy?.connector) continue
@@ -445,11 +508,30 @@ export function duplicateGraph(target: DesignDocument, content: GraphCopy,
   const copiedBehaviorIds: string[] = []
   if (source.prototype && !options.omitInteractions) {
     target.prototype ??= { interactions: {} }
-    const flows = source.prototype.flows?.flatMap(flow => {
-      const startNode = ids.get(flow.startNode)
-      return startNode ? [{ ...cloneValue(flow), id: uid(), startNode }] : []
-    })
-    if (flows?.length) (target.prototype.flows ??= []).push(...flows)
+    if (source.prototype.flows?.length) {
+      const usedFlowNamesByPage = new Map<string, Set<string>>()
+      const flowNamesForPage = (pageId: string | undefined) => {
+        const key = pageId ?? ''
+        let names = usedFlowNamesByPage.get(key)
+        if (!names) {
+          names = new Set(
+            pageId
+              ? prototypeFlowsOnPage(target, pageId).map(existing => existing.name)
+              : (target.prototype?.flows ?? []).map(existing => existing.name),
+          )
+          usedFlowNamesByPage.set(key, names)
+        }
+        return names
+      }
+      const flows = source.prototype.flows.flatMap(flow => {
+        const startNode = ids.get(flow.startNode)
+        if (!startNode) return []
+        const flowPageId = resolveTargetPageId(startNode)
+        const name = allocateUniqueFlowName(flow.name, flowNamesForPage(flowPageId))
+        return [{ ...cloneValue(flow), id: uid(), name, startNode }]
+      })
+      if (flows.length) (target.prototype.flows ??= []).push(...flows)
+    }
     for (const [id, events] of Object.entries(source.prototype.interactions)) {
       if (!ids.has(id)) continue
       const copiedId = ids.get(id)
@@ -464,6 +546,7 @@ export function duplicateGraph(target: DesignDocument, content: GraphCopy,
   if (source.animations?.length) {
     target.animations ??= []
     let hasMotion = false
+    const animationTargetPageId = options.page ? resolveTargetPageId(options.page) : undefined
     for (const clip of source.animations) {
       const tracks = clip.tracks
         .filter(track => ids.has(track.nodeId))
@@ -485,8 +568,11 @@ export function duplicateGraph(target: DesignDocument, content: GraphCopy,
           ? cloneValue(clip.motion.audioAssets)
           : undefined
         if (!tracks.length && !pathTrims.length && !textAnimations.length && !audio.length) continue
+        const copiedPageId = animationTargetPageId
+          ?? (targetPagesById.has(clip.pageId) ? clip.pageId : target.pages[0]?.id)
+        if (!copiedPageId || !targetPagesById.has(copiedPageId)) continue
         const copiedId = uid()
-        const copiedClip = { ...cloneValue(clip), id: copiedId, pageId: options.page, tracks }
+        const copiedClip = { ...cloneValue(clip), id: copiedId, pageId: copiedPageId, tracks }
         clipIdMap.set(clip.id, copiedId)
         if (pathTrims.length || textAnimations.length || audio.length) {
           copiedClip.motion = {
@@ -541,14 +627,9 @@ export function duplicateGraph(target: DesignDocument, content: GraphCopy,
       usedReviewIds.add(id)
       return id
     }
-    let annotationParents: ParentMap | undefined
     const pageForCopiedNode = (nodeId: string, fallbackPageId: string) => {
       if (options.page && targetPagesById.has(options.page)) return options.page
-      annotationParents ??= allParents(target)
-      let cur: string | undefined = annotationParents.get(nodeId)
-      while (cur && target.nodes[cur]) cur = annotationParents.get(cur)
-      if (cur && targetPagesById.has(cur)) return cur
-      return targetPagesById.has(fallbackPageId) ? fallbackPageId : target.pages[0]?.id
+      return resolveTargetPageId(nodeId) ?? (targetPagesById.has(fallbackPageId) ? fallbackPageId : target.pages[0]?.id)
     }
     let clonedAnnotations = false
     for (const review of sourceReviews) {

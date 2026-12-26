@@ -1,3 +1,4 @@
+import { rebaseNodeLocalGeometryAnimations } from './animation-rebase'
 import { selectionLocalBounds, selectionParentBounds } from './canvas-view'
 import type { Editor } from './engine'
 import { apply, bounds, boxPoints, inverse, multiply, worldMatrix, type ParentMap } from './geometry'
@@ -5,6 +6,7 @@ import { interfacePreference } from './interface-preference'
 import { relativeBase } from './layout-sizing'
 import { defaultSizing, type Bounds, type CurveCommand, type DesignDocument, type DesignNode, type Matrix, type Network, type Point, type VectorCornerSource, type VectorGeometry } from './model'
 import { translateProfessional } from './professional-dialog-messages'
+import { createProtectedNodeScope, protectedNodeReason } from './protected-node'
 import { repeatAfterLocalTransform } from './repeat-transforms'
 import { interactivePath } from './selection-hierarchy'
 import { resizedNode } from './selection-properties'
@@ -270,11 +272,14 @@ function alignedTextPath(
 function applyPixelTransform(editor: Editor, label: string,
   transformLayer: (doc: DesignDocument, id: string, matrix: Matrix, parents: ParentMap) => Matrix | PixelPatch | undefined) {
   const { doc, page, tool, selection } = editor.state
-  if (editor.interactionActive || editor.state.busy || !['select', 'scale', 'vector'].includes(tool)) return
+  if (editor.readOnly || editor.interactionActive || editor.state.busy || !['select', 'scale', 'vector'].includes(tool)) return
   const parents = editor.parentMap(doc)
+  const protectedScope = createProtectedNodeScope(doc, parents)
+  if (protectedScope.protectedPages.has(page)) return
   // Validate the complete explicit selection before editing anything: a mixed
-  // locked/unlocked selection must reject as one unit rather than partially move.
+  // locked/unlocked or protected selection must reject as one unit rather than partially move.
   for (const id of selection) {
+    if (protectedNodeReason(doc, id, protectedScope) !== null) return
     let at: string | undefined = id
     while (at && doc.nodes[at]) {
       if (doc.nodes[at].locked) return
@@ -345,13 +350,26 @@ function applyPixelTransform(editor: Editor, label: string,
       }
     }
     patches.set(id, merged)
-    if (axes.length && layer.kind !== 'group') unbindAxes.set(id, [...axes])
+    const changedDimAxes: ('width' | 'height')[] = [...axes]
+    if (merged.width !== undefined && Math.abs(merged.width - layer.width) > 1e-9 && !changedDimAxes.includes('width')) {
+      changedDimAxes.push('width')
+    }
+    if (merged.height !== undefined && Math.abs(merged.height - layer.height) > 1e-9 && !changedDimAxes.includes('height')) {
+      changedDimAxes.push('height')
+    }
+    if (changedDimAxes.length && layer.kind !== 'group') unbindAxes.set(id, changedDimAxes)
   }
   if (patches.size)
-    editor.update([...patches.keys()], layer => {
+    editor.update([...patches.keys()], (layer, draft) => {
+      const beforeLayer = doc.nodes[layer.id]
       Object.assign(layer, patches.get(layer.id))
       const axes = unbindAxes.get(layer.id)
       if (axes?.length) unbindNodeProperties(layer, axes)
+      if (beforeLayer) {
+        rebaseNodeLocalGeometryAnimations(draft, beforeLayer, layer, {
+          syncNetwork: !!(layer.network || layer.vectorGeometry),
+        })
+      }
     }, label)
   else if (controlledByLayout)
     editor.notify(translateProfessional('层叠布局控制所选图层的位置，无法单独对齐到像素', interfacePreference.getSnapshot().locale))
@@ -462,13 +480,23 @@ export function roundSelectionToPixels(editor: Editor) {
       // instead of mapping localMin through the transform (which teleports
       // rotated/flipped vectors by -W/-H and shifts on off-curve handles, #4944/#4948).
       const measuredDoc = geometry ? { ...doc, nodes: { ...doc.nodes, [id]: { ...layer, ...geometry } } } : doc
+      const localBox = selectionLocalBounds(measuredDoc, id)
+      const nextWidth = localBox.width > 1e-9 ? (snapExactInteger(localBox.width) ?? localBox.width) : layer.width
+      const nextHeight = localBox.height > 1e-9 ? (snapExactInteger(localBox.height) ?? localBox.height) : layer.height
+      const widthChanged = Math.abs(nextWidth - layer.width) > 1e-9
+      const heightChanged = Math.abs(nextHeight - layer.height) > 1e-9
       const box = selectionParentBounds(measuredDoc, id, matrix)
       const targetX = nearestPixel(box.x), targetY = nearestPixel(box.y)
       const dx = targetX - box.x, dy = targetY - box.y
       const moved = Math.abs(dx) > 1e-10 || Math.abs(dy) > 1e-10
-      if (!geometry && !moved) return
+      if (!geometry && !moved && !widthChanged && !heightChanged) return
       const transform = moved ? multiply([1, 0, 0, 1, dx, dy], matrix) : matrix
-      return geometry ? { transform, patch: geometry } : { transform }
+      const patch: Partial<DesignNode> = {
+        ...(geometry ?? {}),
+        ...(widthChanged ? { width: nextWidth } : {}),
+        ...(heightChanged ? { height: nextHeight } : {}),
+      }
+      return Object.keys(patch).length ? { transform, patch } : { transform }
     }
     // A group must never gain a fractional scale just to round its bounds:
     // that turns integer children into subpixels and makes Sketch export

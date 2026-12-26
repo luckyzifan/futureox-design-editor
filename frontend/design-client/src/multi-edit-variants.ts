@@ -4,6 +4,7 @@ import { interfacePreference, type InterfaceLocale } from './interface-preferenc
 import { isEffectivelyHidden, isEffectivelyLocked } from './layer-lock'
 import { isMultiFrameSelection } from './multi-edit'
 import type { DesignDocument } from './model'
+import { createProtectedNodeScope, protectedNodeReason } from './protected-node'
 import { matchingLayerKey, querySelection } from './selection-queries'
 import { variantMembers, variantOwner } from './sketch-variants'
 
@@ -217,10 +218,21 @@ export function multiEditVariantsStatus(editor: Editor): MultiEditVariantsStatus
     return unavailable(disabled)
   }
   const parents = editor.parentMap(doc)
+  const protectedScope = createProtectedNodeScope(doc, parents)
+  if (
+    protectedScope.protectedPages.has(page) ||
+    selection.some(id => protectedNodeReason(doc, id, protectedScope) !== null)
+  ) {
+    sessions.delete(editor)
+    framePlanCache.delete(editor)
+    return unavailable(disabled)
+  }
   const stored = sessions.get(editor)
   if (stored) {
     const current = stored.session === editor.sessionGeneration && stored.pageId === page &&
-      stored.documentId === doc.id && stored.targets.every(id => isSelectableVariantTarget(doc, id, parents)) && sameIds(selection, stored.targets)
+      stored.documentId === doc.id &&
+      stored.targets.every(id => isSelectableVariantTarget(doc, id, parents) && protectedNodeReason(doc, id, protectedScope) === null) &&
+      sameIds(selection, stored.targets)
     if (current) return {
       kind: stored.kind, available: true, active: true, disabled,
       setIds: stored.setIds, targets: stored.targets, origin: stored.origin,

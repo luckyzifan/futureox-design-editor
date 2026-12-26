@@ -578,8 +578,8 @@ describe('#7280 2-vertex closed curve open path, multi-layer anchor delete textP
   })
 })
 
-describe('#7279 Sketch corner style commands preserve autoCorners concentric linkage', () => {
-  test('switching between Smooth, Angled, Inside Square, Inside Arc, and Rounded keeps autoCorners active', () => {
+describe('#7279 / #7455 Sketch corner style commands clear autoCorners when switching to explicit styles and restore concentric linkage on Auto', () => {
+  test('switching to Smooth, Angled, Inside Square, Inside Arc, or Rounded clears autoCorners so explicit styles take effect, while Auto restores concentric linkage', () => {
     const doc = blank('Concentric Corners')
     doc.schemaVersion = 38
     const parent = node('frame', 0, 0, 320, 220)
@@ -597,40 +597,40 @@ describe('#7279 Sketch corner style commands preserve autoCorners concentric lin
     try {
       expect(editor.state.doc.nodes[child.id].radii).toEqual([16, 16, 16, 16])
 
-      // Standalone autoCorners layer retains autoCorners while switching all 5 corner styles.
+      // Standalone autoCorners layer clears autoCorners when switched to explicit styles (#7455).
       editor.select([standalone.id])
       expect(editSketchCorners(editor, 'sketch-corners-smooth')).toBe(true)
-      expect(editor.state.doc.nodes[standalone.id].autoCorners).toBe(true)
+      expect(editor.state.doc.nodes[standalone.id].autoCorners).toBeUndefined()
       expect(editor.state.doc.nodes[standalone.id].smoothing).toBeCloseTo(0.6, 6)
+      expect(editSketchCorners(editor, 'sketch-corners-auto')).toBe(true)
+      expect(editor.state.doc.nodes[standalone.id].autoCorners).toBe(true)
       expect(editSketchCorners(editor, 'sketch-corners-angled')).toBe(true)
-      expect(editor.state.doc.nodes[standalone.id].autoCorners).toBe(true)
+      expect(editor.state.doc.nodes[standalone.id].autoCorners).toBeUndefined()
       expect(editor.state.doc.nodes[standalone.id].cornerStyle).toBe('angled')
+      expect(editSketchCorners(editor, 'sketch-corners-auto')).toBe(true)
       expect(editSketchCorners(editor, 'sketch-corners-inside-square')).toBe(true)
-      expect(editor.state.doc.nodes[standalone.id].autoCorners).toBe(true)
+      expect(editor.state.doc.nodes[standalone.id].autoCorners).toBeUndefined()
       expect(editor.state.doc.nodes[standalone.id].cornerStyle).toBe('inside-square')
+      expect(editSketchCorners(editor, 'sketch-corners-auto')).toBe(true)
       expect(editSketchCorners(editor, 'sketch-corners-inside-arc')).toBe(true)
-      expect(editor.state.doc.nodes[standalone.id].autoCorners).toBe(true)
+      expect(editor.state.doc.nodes[standalone.id].autoCorners).toBeUndefined()
       expect(editor.state.doc.nodes[standalone.id].cornerStyle).toBe('inside-arc')
+      expect(editSketchCorners(editor, 'sketch-corners-auto')).toBe(true)
       expect(editSketchCorners(editor, 'sketch-corners-rounded')).toBe(true)
-      expect(editor.state.doc.nodes[standalone.id].autoCorners).toBe(true)
+      expect(editor.state.doc.nodes[standalone.id].autoCorners).toBeUndefined()
       expect(editor.state.doc.nodes[standalone.id].cornerStyle).toBeUndefined()
       expect(editor.state.doc.nodes[standalone.id].smoothing).toBe(0)
 
-      // Nested concentric child preserves autoCorners across all 5 corner style commands.
+      // Nested concentric child clears autoCorners so explicit corner styles persist past resolve_auto_corners.
       editor.select([child.id])
-      for (const cmd of [
-        'sketch-corners-smooth',
-        'sketch-corners-angled',
-        'sketch-corners-inside-square',
-        'sketch-corners-inside-arc',
-        'sketch-corners-rounded',
-      ] as const) {
-        expect(editSketchCorners(editor, cmd)).toBe(true)
-        expect(editor.state.doc.nodes[child.id].autoCorners).toBe(true)
-        expect(() => validateDocument(editor.state.doc)).not.toThrow()
-      }
+      expect(editSketchCorners(editor, 'sketch-corners-angled')).toBe(true)
+      expect(editor.state.doc.nodes[child.id].autoCorners).toBeUndefined()
+      expect(editor.state.doc.nodes[child.id].cornerStyle).toBe('angled')
+      expect(() => validateDocument(editor.state.doc)).not.toThrow()
 
-      // Enlarging parent radii 32 -> 48 dynamically updates concentric child to [32, 32, 32, 32].
+      // Re-enabling Auto restores concentric linkage so enlarging parent radii 32 -> 48 updates child to 32.
+      expect(editSketchCorners(editor, 'sketch-corners-auto')).toBe(true)
+      expect(editor.state.doc.nodes[child.id].autoCorners).toBe(true)
       editor.update([parent.id], p => { p.radii = [48, 48, 48, 48] }, 'Enlarge parent radii')
       expect(editor.state.doc.nodes[child.id].autoCorners).toBe(true)
       expect(editor.state.doc.nodes[child.id].radii).toEqual([32, 32, 32, 32])

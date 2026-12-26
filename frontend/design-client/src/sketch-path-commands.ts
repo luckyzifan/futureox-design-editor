@@ -9,6 +9,7 @@ import type { Editor } from './engine'
 import { parsePickerColor } from './color-field'
 import { apply, cloneNetwork, inverse, multiply, toNetwork, translate } from './geometry'
 import { kernelBounds } from './kernel/picking'
+import { isProtectedPage } from './fig-document'
 import { isEffectivelyHidden, isEffectivelyLocked } from './layer-lock'
 import { uid, type DesignDocument, type DesignNode, type Edge, type Effect, type Network, type Paint, type Point, type Stroke, type Vertex } from './model'
 import type { Interaction, PrototypeAction } from './prototype'
@@ -209,15 +210,75 @@ export function reversiblePath(doc: DesignDocument, selection: readonly string[]
   return (node.kind === 'vector' || node.kind === 'line') && !!contourNetwork(node)?.edges.length
 }
 
+function owningPageId(doc: DesignDocument, nodeId: string, parents: ReadonlyMap<string, string>): string | undefined {
+  let at: string | undefined = nodeId
+  const seen = new Set<string>()
+  while (at && !seen.has(at)) {
+    seen.add(at)
+    if (doc.pages.some(page => page.id === at)) return at
+    at = parents.get(at)
+  }
+  return doc.pages.find(page => page.children.includes(nodeId))?.id
+}
+
+function isProtectedPathTarget(
+  doc: DesignDocument,
+  pageId: string,
+  nodeId?: string,
+  parents?: ReadonlyMap<string, string>,
+): boolean {
+  if (isProtectedPage(doc, pageId)) return true
+  if (!nodeId || !parents) return false
+  const ownerPage = owningPageId(doc, nodeId, parents)
+  return !!ownerPage && isProtectedPage(doc, ownerPage)
+}
+
+function isUserAuthoredSlotAncestryValid(
+  doc: DesignDocument,
+  nodeId: string,
+  parents: ReadonlyMap<string, string>,
+): boolean {
+  let current = nodeId
+  let parentId = parents.get(current)
+  const seen = new Set<string>([current])
+  while (parentId && doc.nodes[parentId]) {
+    if (seen.has(parentId)) return false
+    seen.add(parentId)
+    const ancestor = doc.nodes[parentId]
+    if (ancestor.instanceOrigin) {
+      const slotOwnerId = ancestor.instanceOrigin.owner
+      const slotOwner = doc.nodes[slotOwnerId]
+      const spec = slotOwner?.instance
+      const compSlots = spec ? doc.nodes[spec.componentId]?.component?.slots : undefined
+      const inSlot = !!(spec?.slotContents && compSlots && Object.entries(spec.slotContents).some(
+        ([slotId, roots]) => compSlots[slotId]?.targetKey === ancestor.instanceOrigin?.key && roots.includes(current),
+      ))
+      if (!inSlot) return false
+      current = slotOwnerId
+      parentId = parents.get(current)
+      continue
+    }
+    if (ancestor.instance) return false
+    current = parentId
+    parentId = parents.get(current)
+  }
+  return true
+}
+
 export function canOpenSelectionPath(editor: Editor): boolean {
   if (editor.readOnly) return false
-  return openablePath(editor.state.doc, editor.topSelection())
+  const { doc, page } = editor.state
+  const ids = editor.topSelection()
+  if (isProtectedPathTarget(doc, page, ids[0], editor.parentMap(doc))) return false
+  return openablePath(doc, ids)
 }
 
 export function canCloseSelectionPath(editor: Editor): boolean {
   if (editor.readOnly) return false
+  const { doc, page } = editor.state
   const ids = editor.topSelection()
-  return closeablePath(editor.state.doc, ids) || openablePath(editor.state.doc, ids)
+  if (isProtectedPathTarget(doc, page, ids[0], editor.parentMap(doc))) return false
+  return closeablePath(doc, ids) || openablePath(doc, ids)
 }
 
 export type SketchPathAction = 'none' | 'close' | 'open'
@@ -225,11 +286,12 @@ const pathActions = new WeakMap<Network, SketchPathAction>()
 
 export function sketchPathAction(editor: Editor): SketchPathAction {
   if (editor.readOnly) return 'none'
-  const { doc, selection } = editor.state
+  const { doc, page, selection } = editor.state
   const target = pathNode(doc, selection)
   const network = target?.kind === 'vector' ? contourNetwork(target) : openableContourNetwork(target)
   if (!network || !target) return 'none'
   const parents = editor.parentMap(doc)
+  if (isProtectedPathTarget(doc, page, target.id, parents)) return 'none'
   if (isEffectivelyLocked(doc, target.id, parents) || isEffectivelyHidden(doc, target.id, parents)) return 'none'
   if (target.network) {
     const cached = pathActions.get(network)
@@ -242,13 +304,17 @@ export function sketchPathAction(editor: Editor): SketchPathAction {
 
 export function canReverseSelectionPath(editor: Editor): boolean {
   if (editor.readOnly) return false
-  return reversiblePath(editor.state.doc, editor.topSelection())
+  const { doc, page } = editor.state
+  const ids = editor.topSelection()
+  if (isProtectedPathTarget(doc, page, ids[0], editor.parentMap(doc))) return false
+  return reversiblePath(doc, ids)
 }
 
 function reversibleSiblingRoots(editor: Editor): string[] | undefined {
   if (editor.readOnly || editor.state.busy || editor.interactionActive) return
   const { doc, page, selection } = editor.state
   const parents = editor.parentMap(doc)
+  if (isProtectedPathTarget(doc, page, selection[0], parents)) return
   for (const selected of selection) {
     let at: string | undefined = selected
     while (at && doc.nodes[at]) {
@@ -258,6 +324,7 @@ function reversibleSiblingRoots(editor: Editor): string[] | undefined {
   }
   const ids = editor.topSelection()
   if (ids.length < 2) return
+  if (ids.some(id => isProtectedPathTarget(doc, page, id, parents))) return
   const parentId = parents.get(ids[0])
   if (!parentId || ids.some(id => parents.get(id) !== parentId)) return
   const parent = doc.nodes[parentId]
@@ -275,9 +342,12 @@ export function canReverseSelectionOrder(editor: Editor): boolean {
 /** Sketch Path > Open Path: remove the closing segment of a single closed contour. */
 export function openSelectionPath(editor: Editor): boolean {
   if (editor.readOnly || editor.state.busy || editor.interactionActive) return false
+  const { doc, page } = editor.state
   const ids = editor.topSelection()
-  const node = ids.length === 1 ? editor.state.doc.nodes[ids[0]] : undefined
-  if (!node || !openablePath(editor.state.doc, ids)) return false
+  const node = ids.length === 1 ? doc.nodes[ids[0]] : undefined
+  if (!node || !openablePath(doc, ids)) return false
+  const parents = editor.parentMap(doc)
+  if (isProtectedPathTarget(doc, page, node.id, parents) || isEffectivelyLocked(doc, node.id, parents)) return false
   const source = openableContourNetwork(node)
   const ordered = source && orderedPathContour(source)
   if (!source || !ordered?.closed || !ordered.edges.length) return false
@@ -316,11 +386,9 @@ export function canRemoveSketchScissorsSegment(editor: Editor, node?: DesignNode
   const { doc, page, selection } = editor.state
   if (selection.length !== 1 || selection[0] !== node.id) return false
   const parents = editor.parentMap(doc)
+  if (isProtectedPathTarget(doc, page, node.id, parents)) return false
   if (!interactivePath(doc, page, node.id, false, parents).length) return false
-  for (let at = parents.get(node.id); at && doc.nodes[at]; at = parents.get(at)) {
-    const ancestor = doc.nodes[at]
-    if (ancestor.instance || ancestor.instanceOrigin) return false
-  }
+  if (!isUserAuthoredSlotAncestryValid(doc, node.id, parents)) return false
   let source: Network
   try { source = editablePointNetwork(node, true) } catch { return false }
   const ordered = orderedPathContour(source)
@@ -417,9 +485,11 @@ export function removeSketchScissorsSegment(editor: Editor, node: DesignNode, ed
  * or reopen a single closed contour when already closed. */
 export function closeSelectionPath(editor: Editor): boolean {
   if (editor.readOnly || editor.state.busy || editor.interactionActive) return false
+  const { doc, page } = editor.state
   const ids = editor.topSelection()
-  if (!closeablePath(editor.state.doc, ids)) {
-    return openablePath(editor.state.doc, ids) ? openSelectionPath(editor) : false
+  if (isProtectedPathTarget(doc, page, ids[0], editor.parentMap(doc))) return false
+  if (!closeablePath(doc, ids)) {
+    return openablePath(doc, ids) ? openSelectionPath(editor) : false
   }
   const node = editor.state.doc.nodes[ids[0]]
   const network = contourNetwork(node)
@@ -451,8 +521,10 @@ export function closeSelectionPath(editor: Editor): boolean {
  * order), or reverse the sibling layer order of 2+ selected siblings. */
 export function reversePathDirection(editor: Editor): boolean {
   if (editor.readOnly || editor.state.busy || editor.interactionActive) return false
+  const { doc, page } = editor.state
   const ids = editor.topSelection()
-  const line = ids.length === 1 ? editor.state.doc.nodes[ids[0]] : undefined
+  if (isProtectedPathTarget(doc, page, ids[0], editor.parentMap(doc))) return false
+  const line = ids.length === 1 ? doc.nodes[ids[0]] : undefined
   if (line?.kind === 'line' && !line.network && !line.instanceOrigin && !isSketchHotspot(editor.state.doc, line)) {
     const before = editor.state.doc
     editor.update(ids, n => {
@@ -673,14 +745,16 @@ function healedContour(source: Network, remaining: readonly Vertex[], edges: rea
  * that can no longer carry an edge removes the layer instead of committing an
  * invisible zero-edge ghost vector (#5833). */
 export function deleteSketchInteriorAnchor(editor: Editor): boolean {
-  const { doc, selection, editingVertex, editingVertices } = editor.state
+  if (editor.readOnly) return false
+  const { doc, page, selection, editingVertex, editingVertices } = editor.state
   if (selection.length > 1) return deleteSketchInteriorAnchors(editor)
   if (selection.length !== 1) return false
   const deleting = vertexIdsForNode(selectedVectorVertexEntries(editingVertices, editingVertex), selection[0])
   const vertex = deleting[0]
   if (!vertex) return false
   const layer = doc.nodes[selection[0]]
-  if (!layer || (layer.vectorGeometry && !layer.vectorGeometry.cornerSource)) return false
+  if (!layer || isProtectedPathTarget(doc, page, layer.id, editor.parentMap(doc)) ||
+      (layer.vectorGeometry && !layer.vectorGeometry.cornerSource)) return false
   const editableKind = layer.kind === 'vector' ||
     ['rectangle', 'ellipse', 'polygon', 'star', 'line'].includes(layer.kind)
   if (!editableKind) return false
@@ -822,10 +896,13 @@ function planSketchLayerDeletion(
 }
 
 function deleteSketchInteriorAnchors(editor: Editor): boolean {
+  if (editor.readOnly) return false
   const { selection, editingVertex, editingVertices, busy } = editor.state
   const requested = selectedVectorVertexEntries(editingVertices, editingVertex)
   if (!requested.length || busy || editor.interactionActive || !commitPendingEdits(editor)) return false
   const live = editor.state.doc
+  const liveParents = editor.parentMap(live)
+  if (isProtectedPage(live, editor.state.page) || selection.some(id => isProtectedPathTarget(live, editor.state.page, id, liveParents))) return false
   const top = new Set(editor.topSelection())
   const plans: { layerId: string; plan: SketchLayerDeletionPlan; single: boolean }[] = []
   let unhandledTargets = false
@@ -952,8 +1029,10 @@ export function commitSketchEdgeInsert(
   vertexId: string,
   label = '插入矢量节点',
 ): boolean {
-  const layer = editor.state.doc.nodes[layerId]
-  if (!layer) return false
+  if (editor.readOnly) return false
+  const { doc, page } = editor.state
+  const layer = doc.nodes[layerId]
+  if (!layer || isProtectedPathTarget(doc, page, layerId, editor.parentMap(doc))) return false
   let source: Network
   try { source = editablePointNetwork(layer, true) } catch (error) { void error; return false }
   const radii = readPointCornerRadiiForNode(editor.state.doc, layer)
@@ -975,9 +1054,10 @@ export function commitSketchEdgeInsert(
 /** Split the hit segment at its midpoint while retaining the authored
  * traversal order, point corner radii, and the selected fill regions. */
 export function insertSketchSegmentMidpoint(editor: Editor, layer: DesignNode, edgeId: string): boolean {
-  if (!SCISSORS_KINDS.has(layer.kind) || layer.children.length || layer.instance || layer.instanceOrigin ||
+  if (editor.readOnly || !SCISSORS_KINDS.has(layer.kind) || layer.children.length || layer.instance || layer.instanceOrigin ||
       layer.component || layer.componentSet || layer.booleanOperation || layer.vectorBrush ||
       layer.dynamicStroke || editor.state.busy || editor.interactionActive ||
+      isProtectedPathTarget(editor.state.doc, editor.state.page, layer.id, editor.parentMap(editor.state.doc)) ||
       !commitPendingEdits(editor) || editor.state.doc.nodes[layer.id] !== layer) return false
   let source: Network
   try { source = editablePointNetwork(layer, true) } catch { return false }
@@ -1139,12 +1219,13 @@ type JoinChain = {
 }
 
 function planJoin(editor: Editor) {
-  if (editor.state.busy || editor.interactionActive || editor.state.selection.length < 2)
+  if (editor.readOnly || editor.state.busy || editor.interactionActive || editor.state.selection.length < 2)
     return
   const ids = editor.topSelection()
   if (ids.length < 2 || ids.length !== editor.state.selection.length ||
       new Set(ids).size !== ids.length) return
   const { doc, page } = editor.state, parents = editor.parentMap()
+  if (isProtectedPage(doc, page)) return
   const parentId = parents.get(ids[0])
   if (!parentId || ids.some(id => parents.get(id) !== parentId)) return
   const parent = doc.nodes[parentId]

@@ -54,13 +54,13 @@ for(const op of ['simplify','scissors'] as const) test(`#6869 ${op} clears polyg
  }finally{e.dispose();interfacePreference.reset()}
 })
 
-test('#6869 simplification that actually converts an unrounded primitive clears its radius alias',()=>{
+test('#6869/#7519 simplification that actually converts an unrounded primitive clears its radius and obsolete extent aliases',()=>{
  const n=node('polygon',40,40,100,100);n.points=16;n.bindings={cornerRadius:'r',width:'width'}
  const e=setup(n,'figma',0);const before=encodeDocumentBinary(e.authoredDocument)
  try{
   const t=figmaVectorOperationTarget(e,'simplify')!;expect(t).toBeDefined()
   expect(previewFigmaVectorOperation(t,50,'round')).toBeDefined()
   expect(applyFigmaVectorOperation(e,t,50)?.status).toBe('committed')
-  const out=e.state.doc.nodes[n.id];expect(out.kind).toBe('vector');expect(out.width).toBe(100);expect(out.bindings).toEqual({width:'width','fills.0.color':'c1'});rollback(e,before)
+  const out=e.state.doc.nodes[n.id];expect(out.kind).toBe('vector');expect(out.width).toBe(100);expect(out.bindings).toEqual({'fills.0.color':'c1'});rollback(e,before)
  }finally{e.dispose();interfacePreference.reset()}
 })

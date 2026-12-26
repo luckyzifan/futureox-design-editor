@@ -5,6 +5,7 @@ import { allParents } from './geometry'
 import type { DesignDocument, DesignNode } from './model'
 import { utf8ByteLength } from './shared/encoding'
 import { readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
+import { isInheritedInstanceSublayer } from './slot-content-ancestry'
 import { migrateVariantAxisBindings } from './variant-binding-paths'
 
 const VARIANT_AXIS_ORDER_KEY = 'figmaVariantAxisOrder'
@@ -31,17 +32,14 @@ export function validVariantMap(value: unknown): value is Record<string, string>
 }
 
 /** True when `id` is an inherited child inside a component instance rather than
- * the instance root itself. Both single-layer and batch renames refuse these. */
+ * the instance root or user-authored `slotContents` layers. Both single-layer
+ * and batch renames refuse inherited sublayers while allowing authored slots. */
 export function isInstanceSublayer(
   doc: DesignDocument,
   id: string,
   parents: ReadonlyMap<string, string> = allParents(doc),
 ): boolean {
-  for (let at: string | undefined = id; at && doc.nodes[at]; at = parents.get(at)) {
-    const node = doc.nodes[at]
-    if (node.instanceOrigin || (at !== id && node.instance)) return true
-  }
-  return false
+  return isInheritedInstanceSublayer(doc, id, parents)
 }
 
 export function parseVariantName(name: string): Record<string, string> | undefined {
@@ -253,6 +251,49 @@ export function syncVariantPropertiesFromName(
     syncComponentSetAxisMetadata(doc, ownerSet, retiredRenames, retiredRemoved)
   }
   return true
+}
+
+/** Pre-validate component-set variant axis consistency and combination
+ * uniqueness before committing a batch rename so conflicts fail during preview
+ * instead of surfacing only at Rust document validation (#7401). */
+export function validateVariantRenameBatch(
+  doc: DesignDocument,
+  plannedNames: ReadonlyMap<string, string>,
+  parents: ReadonlyMap<string, string> = allParents(doc),
+): void {
+  const affectedSets = new Map<string, DesignNode>()
+  for (const id of plannedNames.keys()) {
+    const node = doc.nodes[id]
+    if (!node?.component) continue
+    const set = ownerComponentSet(doc, id, parents)
+    if (set) affectedSets.set(set.id, set)
+  }
+  for (const set of affectedSets.values()) {
+    const members = componentSetMembers(doc, set)
+    let expectedAxes: string[] | undefined
+    const seenCombinations = new Set<string>()
+    for (const member of members) {
+      const plannedName = plannedNames.get(member.id)
+      const parsed = plannedName !== undefined ? parseVariantName(plannedName) : undefined
+      const variants = parsed && validVariantMap(parsed) ? parsed : member.component?.variants || {}
+      const axes = Object.keys(variants).sort()
+      if (!axes.length) {
+        throw new Error('组件集内的变体名称必须包含有效的“属性=值”组合')
+      }
+      if (
+        expectedAxes &&
+        (axes.length !== expectedAxes.length || axes.some((axis, idx) => axis !== expectedAxes?.[idx]))
+      ) {
+        throw new Error('同一组件集内的所有变体必须使用相同的属性轴，请同时调整该组件集下其他变体的名称')
+      }
+      expectedAxes = axes
+      const signature = JSON.stringify(axes.map(axis => [axis, variants[axis]]))
+      if (seenCombinations.has(signature)) {
+        throw new Error('同一组件集内存在重复的变体属性组合，请确保每个变体名称对应唯一组合')
+      }
+      seenCombinations.add(signature)
+    }
+  }
 }
 
 /** Keep a Figma variant member's layer name synchronized with its

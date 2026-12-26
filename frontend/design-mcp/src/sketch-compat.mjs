@@ -1,4 +1,5 @@
 import { isRecord } from './framing.mjs'
+import { isDividerPage, protectedPageIds } from './protected-pages.mjs'
 import { canReadSketchLayerPreview, readSketchLayerPreview, sketchLayerPreviewTool } from './sketch-layer-preview.mjs'
 import { discoverSketchAssets, sketchAssetKinds, sketchAssets } from './sketch-design-assets.mjs'
 import { canReadSymbolOverrides, readSymbolOverrides, symbolOverrides } from './sketch-symbol-overrides.mjs'
@@ -52,7 +53,7 @@ const unavailableFor = (assetKinds, names, scope = 'read') => [
 ]
 const assetKindsFor = names => names.has(overviewOperation) ? sketchAssetKinds(names) : []
 
-function documentOverview(reply, target, assetKinds, names) {
+function documentOverview(reply, target, assetKinds, names, scope = 'read') {
   if (reply?.ok !== true) {
     return error(info.name, 'document_unavailable', 'The granted document could not be read.')
   }
@@ -64,6 +65,9 @@ function documentOverview(reply, target, assetKinds, names) {
   }
   const tooLarge = () => error(info.name, 'document_limit', 'The local overview exceeds the page, node, section, frame or size limit; no partial overview was returned.')
   if (doc.pages.length > limits.pages || doc.nodeCount > limits.nodes) return tooLarge()
+  const hiddenResult = protectedPageIds(doc, { strict: true })
+  if (hiddenResult.error) return error(info.name, 'invalid_document_snapshot', hiddenResult.error)
+  const hiddenPages = hiddenResult.hidden
   const metadata = doc.designSystem?.sketchContainers?.nodeMetadata
   const hasBinding = (node, key) => typeof node?.bindings?.[key] === 'string' ||
     typeof metadata?.[node.id]?.bindings?.[key] === 'string'
@@ -75,6 +79,20 @@ function documentOverview(reply, target, assetKinds, names) {
     parent[0] * local[4] + parent[2] * local[5] + parent[4],
     parent[1] * local[4] + parent[3] * local[5] + parent[5],
   ]
+  const cleanZero = n => (Object.is(n, -0) ? 0 : n)
+  const pageBounds = (m, w, h) => {
+    const [a, b, c, d, tx, ty] = m
+    const xs = [tx, a * w + tx, c * h + tx, a * w + c * h + tx]
+    const ys = [ty, b * w + ty, d * h + ty, b * w + d * h + ty]
+    const minX = Math.min(...xs), maxX = Math.max(...xs)
+    const minY = Math.min(...ys), maxY = Math.max(...ys)
+    return {
+      x: cleanZero(minX),
+      y: cleanZero(minY),
+      width: cleanZero(maxX - minX),
+      height: cleanZero(maxY - minY),
+    }
+  }
   let frameCount = 0
   let sectionCount = 0
   const all = new Set()
@@ -84,12 +102,13 @@ function documentOverview(reply, target, assetKinds, names) {
       return error(info.name, 'invalid_document_snapshot', 'The native snapshot has an invalid page.')
     }
     if (page.children.length > limits.nodes) return tooLarge()
+    const excludedPage = hiddenPages.has(page.id) || page.internalOnly === true || isDividerPage(page)
     let layerCount = 0
     const todo = page.children.map(id => ({ id, parentKind: 'page', parentTransform: [1, 0, 0, 1, 0, 0], parentSectionID: null, root: true })).reverse()
     const frames = []
     const sections = []
     while (todo.length) {
-      const { id, parentKind, parentTransform, parentSectionID, root } = todo.pop()
+      const { id, parentKind, parentTransform, parentSectionID } = todo.pop()
       const node = Object.hasOwn(doc.nodes, id) ? doc.nodes[id] : undefined
       if (!validId(id) || all.has(id) || !isRecord(node) || node.id !== id || !Array.isArray(node.children)) {
         return error(info.name, 'invalid_document_snapshot', 'The native snapshot has an incomplete or inconsistent layer tree.')
@@ -104,19 +123,27 @@ function documentOverview(reply, target, assetKinds, names) {
       const isSectionLike = node.kind === 'section' || variantSet
       const nodeTransform = Array.isArray(transform) && transform.length === 6 && transform.every(Number.isFinite)
         ? multiplyTransform(parentTransform, transform) : parentTransform
-      if (isSectionLike) {
+      if (!excludedPage && isSectionLike) {
         if (++sectionCount > limits.sections) return tooLarge()
         if (!validGeometry()) return error(info.name, 'invalid_document_snapshot', 'The native snapshot has invalid section geometry.')
+        const box = pageBounds(nodeTransform, node.width, node.height)
+        if (![box.x, box.y, box.width, box.height].every(Number.isFinite)) {
+          return error(info.name, 'invalid_document_snapshot', 'The native snapshot has invalid section geometry.')
+        }
         sections.push({ id, name: node.name, type: variantSet ? 'VariantSet' : 'Section',
-          x: nodeTransform[4], y: nodeTransform[5], width: node.width, height: node.height,
+          x: box.x, y: box.y, width: box.width, height: box.height,
           ...(parentSectionID ? { parentSectionID } : {}) })
       }
       const isFrameLike = node.kind === 'frame' && !variantSet && (parentKind === 'page' || parentKind === 'section')
-      if (isFrameLike) {
+      if (!excludedPage && isFrameLike) {
         if (++frameCount > limits.frames) return tooLarge()
         if (!validGeometry()) return error(info.name, 'invalid_document_snapshot', 'The native snapshot has invalid frame geometry.')
+        const box = pageBounds(nodeTransform, node.width, node.height)
+        if (![box.x, box.y, box.width, box.height].every(Number.isFinite)) {
+          return error(info.name, 'invalid_document_snapshot', 'The native snapshot has invalid frame geometry.')
+        }
         frames.push({ id, name: node.name, type: node.graphic ? 'Graphic' : 'Frame',
-          x: nodeTransform[4], y: nodeTransform[5], width: node.width, height: node.height,
+          x: box.x, y: box.y, width: box.width, height: box.height,
           ...(parentSectionID ? { sectionID: parentSectionID } : {}) })
       }
       if (todo.length + node.children.length > limits.nodes) return tooLarge()
@@ -127,13 +154,13 @@ function documentOverview(reply, target, assetKinds, names) {
         todo.push({ id: node.children[i], parentKind: childKind, parentTransform: childTransform, parentSectionID: childSectionID, root: false })
       }
     }
-    pages.push({ id: page.id, name: page.name, layerCount, frames, sections })
+    if (!excludedPage) pages.push({ id: page.id, name: page.name, layerCount, frames, sections })
   }
   if (all.size !== doc.nodeCount) {
     return error(info.name, 'invalid_document_snapshot', 'The native snapshot does not contain the complete page layer trees.')
   }
   const result = { format, compatibility: 'partial-local', documentID: doc.id, fileName: doc.name, fileNameSource: 'authored-document-name', pages,
-    frameScope: 'page-sections-variants-and-frames', assetKinds, unsupported: unavailableFor(assetKinds, names, 'read') }
+    frameScope: 'page-sections-variants-and-frames', assetKinds, unsupported: unavailableFor(assetKinds, names, scope) }
   if (Buffer.byteLength(JSON.stringify(result)) > limits.outputBytes) return tooLarge()
   return { ok: true, method: info.name, documentId: reply.documentId, session: reply.session, revision: reply.revision, result }
 }
@@ -263,7 +290,7 @@ export class SketchCompatibilityBackend {
     const reply = await operation.callTool(overviewOperation, { params: { includeNodes: true } }, context)
     context?.signal?.throwIfAborted()
     this.terminalSignal?.throwIfAborted()
-    return documentOverview(reply, target, assetKinds, names)
+    return documentOverview(reply, target, assetKinds, names, operation.scope)
   }
 
   close() { return this.closeBackend?.() }

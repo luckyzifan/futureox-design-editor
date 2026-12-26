@@ -129,6 +129,9 @@ test('BitmapEditOverlay marquee adds with Shift, subtracts with Option, and auto
   drag(canvas, { x: 10, y: 10 }, { x: 29, y: 29 }, { altKey: true })
   expect(host?.textContent ?? '').toContain('4 像素')
   expect(host?.textContent ?? '').not.toContain('2 × 2 px（8 像素）')
+  const fill = [...(host?.querySelectorAll('button') ?? [])].find(button => button.textContent?.trim() === '填充选区')
+  if (!fill) throw new Error('missing fill button')
+  act(() => { fill.click() })
 
   await act(async () => {
     host?.querySelector<HTMLElement>('[data-testid="bitmap-edit-overlay"]')?.dispatchEvent(

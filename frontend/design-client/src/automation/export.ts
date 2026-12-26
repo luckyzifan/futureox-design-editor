@@ -11,6 +11,7 @@ import { SVG_OPTION_SCHEMA, validateSvgOptions, svgFileBytes, decodeSvgFileBytes
 import { encodeDocumentBinary, decodeDocumentBinary } from '../kernel/binfmt'
 import { svgSource } from '../export'
 import { appendDocument } from '../append-document'
+import { isProtectedPage } from '../fig-document'
 import { validateDocument } from '../model'
 import { kernelLayout, kernelExportLayout, kernelExportPlan, kernelSvgPaths, prepareDocumentForEditing } from '../kernel/picking'
 import { allParents, apply, bounds as pointBounds, boxPoints, intersectBounds, multiply, scene, shapeD, unionBounds } from '../geometry'
@@ -216,10 +217,17 @@ export function decodeNativeImportDocument(params: Record<string, unknown>): unk
 export function importNativeDocument(document: DesignDocument, params: Record<string, unknown>, context: AutomationContext) {
   const value = decodeNativeImportDocument(params)
   const options = contextOptions({ pageId: params.pageId }, context.pageId)
+  const targetPageId = options.pageId
+  if (!targetPageId || !document.pages.some(page => page.id === targetPageId)) {
+    throw new AutomationError('invalid_params', 'Import target page does not exist')
+  }
+  if (isProtectedPage(document, targetPageId)) {
+    throw new AutomationError('read_only_page', 'Cannot import into a read-only external library, internal, or auxiliary page')
+  }
   const source = prepareDocumentForEditing(value)
   let draft = structuredClone(document)
   const previousIds = new Set(Object.keys(draft.nodes))
-  const rootIds = appendDocument(draft, source, options.pageId!)
+  const rootIds = appendDocument(draft, source, targetPageId)
   // Instance descendants derive IDs from their newly remapped owner. Resolve
   // them before building the public mapping, just as the commit boundary does.
   draft = prepareDocumentForEditing(draft)
@@ -236,7 +244,7 @@ export function importNativeDocument(document: DesignDocument, params: Record<st
   const createdIds = Object.keys(draft.nodes).filter(id => !previousIds.has(id))
   Object.assign(document, draft)
   context.createdIds.push(...createdIds)
-  return { format: 'futureox.design-import.v1', mode: 'append', documentId: document.id, pageId: options.pageId, rootIds, nodeIdMap, createdIds }
+  return { format: 'futureox.design-import.v1', mode: 'append', documentId: document.id, pageId: targetPageId, rootIds, nodeIdMap, createdIds }
 }
 function codeOptions(params: Record<string, unknown>, pageId?: string): CodeExportOptions {
   const options = contextOptions({ pageId: params.pageId, nodeIds: params.nodeIds }, pageId)

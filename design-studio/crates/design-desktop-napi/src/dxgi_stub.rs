@@ -105,6 +105,8 @@ impl SharedTexturePool {
         false
     }
 
+    pub fn shutdown(&mut self) {}
+
     pub fn clear_all(&self) {}
 
     pub fn in_flight_count(&self) -> usize {

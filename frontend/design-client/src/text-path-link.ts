@@ -355,7 +355,7 @@ export function syncLinkedTextPaths(
   before: DesignDocument,
   draft: DesignDocument,
   syncedIds?: string[],
-  checkTextParentShift = false,
+  checkTextParentShift = true,
 ) {
   const texts: { id: string; node: DesignNode; sourceId: string }[] = []
   for (const [id, node] of Object.entries(draft.nodes)) {
@@ -380,9 +380,12 @@ export function syncLinkedTextPaths(
     const sourcePage = nodePageId(draft, sourceId, draftParents)
     if (!textPage || !sourcePage || textPage !== sourcePage) continue
     const textParent = ownerParent(draft, node.id, draftParents)
-    const textParentMoved = checkTextParentShift && !!textParent && !!before.nodes[textParent] &&
-      matrixDiffers(worldMatrix(before, textParent, beforeParents), worldMatrix(draft, textParent, draftParents))
-    if (!textParentMoved && !sourceChanged(before, draft, sourceId, beforeParents, draftParents)) continue
+    const textParentChanged = checkTextParentShift && !!before.nodes[node.id] && (
+      beforeParents.get(node.id) !== draftParents.get(node.id) ||
+      (!!textParent && !!before.nodes[textParent] &&
+        matrixDiffers(worldMatrix(before, textParent, beforeParents), worldMatrix(draft, textParent, draftParents)))
+    )
+    if (!textParentChanged && !sourceChanged(before, draft, sourceId, beforeParents, draftParents)) continue
     let resolveDoc = draft
     let resolveSource = source
     let resolveParents = draftParents
@@ -443,6 +446,6 @@ export function reconcilePostLayoutTextPaths(
 export function produceTextPathSyncedDraft(before: DesignDocument, recipe: (draft: DesignDocument) => void): DesignDocument {
   return produceDocumentDraft(before, draft => {
     recipe(draft)
-    syncLinkedTextPaths(before, draft)
+    syncLinkedTextPaths(before, draft, undefined, true)
   })
 }

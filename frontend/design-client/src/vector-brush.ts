@@ -336,10 +336,67 @@ function trySvgPathFill(
     const paths = nodeSvgPaths(n)
     if (!paths?.fill) return undefined
     const net = pathNetwork(paths.fill)
+    if (n.vectorGeometry?.fillRule === 'evenodd') net.fillRule = 'evenodd'
     return isClosedBrushNetwork(net) ? net : undefined
   } catch {
     return undefined
   }
+}
+
+function vectorGeometryBrushNetwork(n: DesignNode): Network | undefined {
+  const geom = n.vectorGeometry
+  if (!geom || !Array.isArray(geom.fill) || !geom.fill.length) return undefined
+  const parts: string[] = []
+  for (const cmd of geom.fill) {
+    if (cmd === 'close') parts.push('Z')
+    else if ('move' in cmd) parts.push(`M${cmd.move[0]} ${cmd.move[1]}`)
+    else if ('line' in cmd) parts.push(`L${cmd.line[0]} ${cmd.line[1]}`)
+    else if ('quad' in cmd) parts.push(`Q${cmd.quad[0]} ${cmd.quad[1]} ${cmd.quad[2]} ${cmd.quad[3]}`)
+    else if ('cubic' in cmd) parts.push(`C${cmd.cubic[0]} ${cmd.cubic[1]} ${cmd.cubic[2]} ${cmd.cubic[3]} ${cmd.cubic[4]} ${cmd.cubic[5]}`)
+  }
+  if (!parts.length) return undefined
+  try {
+    const net = pathNetwork(parts.join(' '))
+    net.fillRule = geom.fillRule === 'evenodd' ? 'evenodd' : 'nonzero'
+    return isClosedBrushNetwork(net) ? net : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function frameIncludesBackgroundFill(doc: DesignDocument, n: DesignNode): boolean {
+  const metadata = doc.designSystem?.sketchContainers?.nodeMetadata as
+    | Record<string, { bindings?: Record<string, unknown> }>
+    | undefined
+  const raw = n.bindings?.sketchOmitFrameFillInExport ?? metadata?.[n.id]?.bindings?.sketchOmitFrameFillInExport
+  if (raw === 'true') return false
+  if (raw === 'false') return true
+  return !n.graphic
+}
+
+function frameBackgroundFill(doc: DesignDocument, n: DesignNode): Paint | undefined {
+  if (n.kind !== 'frame' || !n.visible || n.opacity <= 0) return undefined
+  if (!Number.isFinite(n.width) || !Number.isFinite(n.height) || n.width <= 0 || n.height <= 0) return undefined
+  if (!frameIncludesBackgroundFill(doc, n)) return undefined
+  return [...n.fills].reverse().find(f => f.visible !== false && f.opacity > 0)
+}
+
+function frameBackgroundBrushNetwork(
+  n: DesignNode,
+  nodeSvgPaths?: (n: DesignNode) => { fill: string } | null,
+): Network | undefined {
+  const w = n.width
+  const h = n.height
+  if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) return undefined
+  const hasCorners = !!n.autoCorners || !!n.cornerRadius || (Array.isArray(n.radii) && n.radii.some(r => r > 0))
+  if (hasCorners && nodeSvgPaths) {
+    const fromSvg = trySvgPathFill(n, nodeSvgPaths)
+    if (fromSvg) return fromSvg
+  }
+  return closedPolygonNetwork(
+    [{ x: 0, y: 0 }, { x: w, y: 0 }, { x: w, y: h }, { x: 0, y: h }],
+    'f_',
+  )
 }
 
 function primitiveBrushNetwork(
@@ -350,6 +407,10 @@ function primitiveBrushNetwork(
   if (nodeSvgPaths) {
     const fromSvg = trySvgPathFill(n, nodeSvgPaths)
     if (fromSvg) return fromSvg
+  }
+  if (n.vectorGeometry) {
+    const fromGeom = vectorGeometryBrushNetwork(n)
+    if (fromGeom) return fromGeom
   }
   if (!isBrushPrimitiveKind(n.kind)) return undefined
   const w = n.width, h = n.height
@@ -401,6 +462,7 @@ function hasClosedBrushChild(
   selfId: string,
   depth: number,
   seen: Set<string>,
+  nodeSvgPaths?: (n: DesignNode) => { fill: string } | null,
 ): boolean {
   if (depth > 16) return false
   for (const cid of container.children) {
@@ -409,12 +471,13 @@ function hasClosedBrushChild(
     const child = doc.nodes[cid]
     if (!child || !child.visible) continue
     if (child.kind === 'group' || child.kind === 'frame') {
-      if (hasClosedBrushChild(doc, child, selfId, depth + 1, seen)) return true
+      if (child.kind === 'frame' && frameBackgroundFill(doc, child)) return true
+      if (hasClosedBrushChild(doc, child, selfId, depth + 1, seen, nodeSvgPaths)) return true
       continue
     }
     if (!child.fills.some(f => f.visible !== false && f.opacity > 0)) continue
     if (child.kind === 'vector') {
-      if (!child.vectorBrush && isClosedBrushNetwork(child.network)) return true
+      if (!child.vectorBrush && isClosedBrushNetwork(primitiveBrushNetwork(child, nodeSvgPaths))) return true
     } else if (isBrushPrimitiveKind(child.kind) && child.width > 0 && child.height > 0) {
       return true
     }
@@ -422,13 +485,18 @@ function hasClosedBrushChild(
   return false
 }
 
-export function isCompoundBrushCandidate(doc: DesignDocument, n: DesignNode, selfId: string): boolean {
+export function isCompoundBrushCandidate(
+  doc: DesignDocument,
+  n: DesignNode,
+  selfId: string,
+  nodeSvgPaths?: (n: DesignNode) => { fill: string } | null,
+): boolean {
   if (n.id === selfId || !n.visible) return false
   if (
     n.kind === 'vector' &&
     !n.vectorBrush &&
     n.fills.some(f => f.visible !== false) &&
-    isClosedBrushNetwork(n.network)
+    isClosedBrushNetwork(primitiveBrushNetwork(n, nodeSvgPaths))
   ) {
     return true
   }
@@ -440,8 +508,11 @@ export function isCompoundBrushCandidate(doc: DesignDocument, n: DesignNode, sel
   ) {
     return true
   }
+  if (n.kind === 'frame' && frameBackgroundFill(doc, n)) {
+    return true
+  }
   if ((n.kind === 'group' || n.kind === 'frame') && n.children.length > 0) {
-    return hasClosedBrushChild(doc, n, selfId, 0, new Set([n.id]))
+    return hasClosedBrushChild(doc, n, selfId, 0, new Set([n.id]), nodeSvgPaths)
   }
   return false
 }
@@ -453,9 +524,11 @@ export function extractBrushSourcePayload(
 ): { source: Network; sourceBounds?: [number, number, number, number]; layers?: VectorBrushLayer[] } {
   const root = doc.nodes[sourceNodeId]
   if (!root) throw new Error('源图形已不存在')
-  if (root.kind === 'vector' && root.network) {
-    validateClosedNetwork(root.network, true)
-    return { source: structuredClone(root.network) }
+  if (root.kind === 'vector') {
+    const vectorNet = primitiveBrushNetwork(root, nodeSvgPaths)
+    if (!vectorNet) throw new Error('矢量笔刷源图形必须为闭合轮廓')
+    validateClosedNetwork(vectorNet, true)
+    return { source: vectorNet }
   }
   if (isBrushPrimitiveKind(root.kind)) {
     const primitiveNet = primitiveBrushNetwork(root, nodeSvgPaths)
@@ -468,12 +541,26 @@ export function extractBrushSourcePayload(
   }
 
   const layers: VectorBrushLayer[] = []
+  const pushFrameBackground = (frame: DesignNode, relMatrix: Matrix) => {
+    if (layers.length >= 16) return
+    const bgFill = frameBackgroundFill(doc, frame)
+    if (!bgFill) return
+    const localNet = frameBackgroundBrushNetwork(frame, nodeSvgPaths)
+    if (!isClosedBrushNetwork(localNet) || !localNet) return
+    const mapped = transformNetwork(localNet, relMatrix, `l${layers.length}`)
+    layers.push({
+      source: mapped,
+      color: extractBrushFillColor(bgFill),
+      opacity: Math.max(0, Math.min(1, bgFill.opacity * frame.opacity)),
+    })
+  }
   const collect = (id: string, depth: number, parentRel: Matrix) => {
     if (depth > 16 || layers.length >= 16) return
     const n = doc.nodes[id]
     if (!n || !n.visible) return
     const relMatrix = multiply(parentRel, n.transform)
     if (n.kind === 'group' || n.kind === 'frame') {
+      if (n.kind === 'frame') pushFrameBackground(n, relMatrix)
       for (const cid of n.children) collect(cid, depth + 1, relMatrix)
       return
     }
@@ -489,6 +576,7 @@ export function extractBrushSourcePayload(
     })
   }
   const rootIdentity: Matrix = [1, 0, 0, 1, 0, 0]
+  if (root.kind === 'frame') pushFrameBackground(root, rootIdentity)
   for (const cid of root.children) collect(cid, 0, rootIdentity)
   if (!layers.length) {
     throw new Error('编组内未找到闭合填充图形子图层')

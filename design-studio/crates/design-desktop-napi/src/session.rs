@@ -126,6 +126,8 @@ struct SessionHandle {
 struct SessionRegistry {
     next_id: AtomicU64,
     sessions: Mutex<HashMap<u64, SessionHandle>>,
+    #[cfg(target_os = "macos")]
+    retired_releasers: Mutex<HashMap<u64, SharedSlotReleaser>>,
 }
 
 fn registry() -> &'static SessionRegistry {
@@ -133,7 +135,20 @@ fn registry() -> &'static SessionRegistry {
     REGISTRY.get_or_init(|| SessionRegistry {
         next_id: AtomicU64::new(1),
         sessions: Mutex::new(HashMap::new()),
+        #[cfg(target_os = "macos")]
+        retired_releasers: Mutex::new(HashMap::new()),
     })
+}
+
+#[cfg(target_os = "macos")]
+fn prune_retired_releaser_if_empty(session_id: u64) {
+    if let Ok(mut retired) = registry().retired_releasers.lock()
+        && retired
+            .get(&session_id)
+            .is_some_and(SharedSlotReleaser::can_prune_retired)
+    {
+        retired.remove(&session_id);
+    }
 }
 
 fn env_truthy(name: &str) -> bool {
@@ -904,7 +919,7 @@ pub fn create_session(options_json: Option<String>) -> Result<CreatedSessionInfo
                         let _ = reply.send(state.handle_stats());
                     }
                     Command::Shutdown { reply } => {
-                        state.shared_pool.clear_all();
+                        state.shared_pool.shutdown();
                         state.tile_cache.clear();
                         state.engine = None;
                         state.host = None;
@@ -914,7 +929,7 @@ pub fn create_session(options_json: Option<String>) -> Result<CreatedSessionInfo
                     }
                 }
             }
-            state.shared_pool.clear_all();
+            state.shared_pool.shutdown();
         })
         .map_err(|e| NapiError::new(format!("Could not spawn session thread: {e}")))?;
 
@@ -1072,11 +1087,30 @@ pub fn render_shared_texture(
 pub fn release_shared_texture(session_id: u64, handle_id: u64) -> bool {
     #[cfg(target_os = "macos")]
     {
-        let Ok(map) = registry().sessions.lock() else {
+        let releaser = {
+            let active = registry()
+                .sessions
+                .lock()
+                .ok()
+                .and_then(|map| map.get(&session_id).map(|h| h.releaser.clone()));
+            if active.is_some() {
+                active
+            } else {
+                registry()
+                    .retired_releasers
+                    .lock()
+                    .ok()
+                    .and_then(|retired| retired.get(&session_id).cloned())
+            }
+        };
+        let Some(releaser) = releaser else {
             return false;
         };
-        map.get(&session_id)
-            .is_some_and(|handle| handle.releaser.release(handle_id))
+        let released = releaser.release(handle_id);
+        if releaser.can_prune_retired() {
+            prune_retired_releaser_if_empty(session_id);
+        }
+        released
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -1096,18 +1130,29 @@ pub fn session_stats(session_id: u64) -> Result<serde_json::Value, NapiError> {
 }
 
 pub fn destroy_session(session_id: u64) -> Result<(), NapiError> {
-    let handle = {
+    let mut handle = {
         let mut map = registry()
             .sessions
             .lock()
             .map_err(|_| NapiError::new("Session registry poisoned"))?;
-        map.remove(&session_id)
+        let Some(handle) = map.remove(&session_id) else {
+            return Ok(());
+        };
+        // Register the releaser in `retired_releasers` BEFORE releasing the
+        // `sessions` lock so concurrent `release_shared_texture` calls never
+        // observe a gap where `session_id` is absent from both maps.
+        #[cfg(target_os = "macos")]
+        if let Ok(mut retired) = registry().retired_releasers.lock() {
+            retired.insert(session_id, handle.releaser.clone());
+        }
+        handle
     };
-    let Some(mut handle) = handle else {
-        return Ok(());
-    };
+    // Mark closing without force-releasing `in_flight` IOSurfaceRefs:
+    // `Command::Shutdown` clears `idle` surfaces and detaches Metal texture
+    // views while keeping any still-`in_flight` `OwnedIoSurfaceRef` retained
+    // until `release_shared_texture` (`allReferencesReleased`) or teardown.
     #[cfg(target_os = "macos")]
-    handle.releaser.clear_all();
+    handle.releaser.mark_closing();
     let (reply_tx, reply_rx) = mpsc::sync_channel(1);
     if handle
         .tx
@@ -1118,6 +1163,11 @@ pub fn destroy_session(session_id: u64) -> Result<(), NapiError> {
     }
     if let Some(thread) = handle.thread.take() {
         let _ = thread.join();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        handle.releaser.mark_shutdown_complete();
+        prune_retired_releaser_if_empty(session_id);
     }
     Ok(())
 }
@@ -1130,6 +1180,17 @@ pub fn destroy_all_sessions() {
         .unwrap_or_default();
     for id in ids {
         let _ = destroy_session(id);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let retired: Vec<SharedSlotReleaser> = registry()
+            .retired_releasers
+            .lock()
+            .map(|mut map| map.drain().map(|(_, releaser)| releaser).collect())
+            .unwrap_or_default();
+        for releaser in retired {
+            releaser.clear_all();
+        }
     }
 }
 
@@ -1159,4 +1220,11 @@ pub fn session_shared_pool_counts(session_id: u64) -> Option<(usize, usize)> {
     let map = registry().sessions.lock().ok()?;
     let h = map.get(&session_id)?;
     Some((h.releaser.in_flight_count(), h.releaser.idle_count()))
+}
+
+#[cfg(target_os = "macos")]
+pub fn retired_shared_pool_counts(session_id: u64) -> Option<(usize, usize)> {
+    let map = registry().retired_releasers.lock().ok()?;
+    let releaser = map.get(&session_id)?;
+    Some((releaser.in_flight_count(), releaser.idle_count()))
 }

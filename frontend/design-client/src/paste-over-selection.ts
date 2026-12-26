@@ -1,6 +1,7 @@
 import { assertDocumentStructure } from './document-capacity'
 import { cloneValue, produceDraft } from './draft'
-import { defaultSizing, node, uid, validateDocument, validateStructure, type DesignDocument, type DesignNode } from './model'
+import { isProtectedPage } from './fig-document'
+import { container, defaultSizing, node, uid, validateDocument, validateStructure, type DesignDocument, type DesignNode } from './model'
 import { allParents, apply, bounds, boxPoints, inverse, multiply, unionBounds, worldMatrix } from './geometry'
 import { selectionLocalBounds } from './canvas-view'
 import { canReparentRoots } from './layer-drop'
@@ -14,7 +15,8 @@ import { setNodeTransformWithRepeat, translateNodeWithRepeat } from './repeat-tr
 import { remapDesignDependencies } from './design-system'
 import { copyReferencedRasterAssets } from './raster-assets'
 import { remapCopiedConnector } from './clipboard-core'
-import { copySketchOrdinaryGroupBinding } from './sketch-node-bindings'
+import { copySketchNodeMetadata, copySketchOrdinaryGroupBinding } from './sketch-node-bindings'
+import { findSlotAssignmentForRoot, isInheritedInstanceSublayer, resolveSlotHost } from './slot-content-ancestry'
 import { sanitizeDocumentColorsForUnmanaged } from './unmanaged-colors'
 import type { ShortcutProfile } from './shortcut-profiles'
 import { utf8ByteLength } from './shared/encoding'
@@ -89,11 +91,64 @@ function scopeSemanticsToComponentInstance(
   }
 }
 
+function isInsideComponentSlot(
+  doc: DesignDocument,
+  nodeId: string,
+  parents: ReadonlyMap<string, string>,
+): boolean {
+  if (resolveSlotHost(doc, nodeId)) return true
+  if (isInheritedInstanceSublayer(doc, nodeId, parents)) return false
+  const seen = new Set<string>([nodeId])
+  let childId = nodeId
+  let at = parents.get(nodeId)
+  while (at && doc.nodes[at] && !seen.has(at)) {
+    seen.add(at)
+    if (findSlotAssignmentForRoot(doc, childId, at)) return true
+    childId = at
+    at = parents.get(at)
+  }
+  return false
+}
+
+function canPasteIntoSlotDestination(
+  doc: DesignDocument,
+  destination: string,
+  roots: readonly string[],
+  parents: ReadonlyMap<string, string>,
+): boolean {
+  const destNode = doc.nodes[destination]
+  if (!destNode || !container(destNode) || !roots.length) return false
+  const isSlotHostNode = !!resolveSlotHost(doc, destination)
+  if (!isSlotHostNode && (destNode.instance || destNode.instanceOrigin || destNode.component || destNode.componentSet)) {
+    return false
+  }
+  if (!isInsideComponentSlot(doc, destination, parents)) return false
+  const destAncestors = new Set<string>()
+  for (let at: string | undefined = destination; at && doc.nodes[at] && !destAncestors.has(at); at = parents.get(at)) {
+    destAncestors.add(at)
+  }
+  const visited = new Set<string>()
+  const inspect = (id: string, depth: number): boolean => {
+    if (depth > 64 || visited.has(id) || destAncestors.has(id)) return false
+    visited.add(id)
+    const item = doc.nodes[id]
+    if (!item || item.component || item.componentSet || item.kind === 'section') return false
+    return item.children.every(child => inspect(child, depth + 1))
+  }
+  for (const id of roots) {
+    const root = doc.nodes[id]
+    if (!root || root.instanceOrigin || root.kind === 'section' || root.kind === 'slice') return false
+    if (!inspect(id, 0)) return false
+  }
+  return true
+}
+
 export function planPasteOverSelection(before: DesignDocument, pageId: string, selection: readonly string[], serialized: string, profile: ShortcutProfile) {
   try { return buildPlan(before, pageId, selection, serialized, profile) }
   finally { activateDocumentFonts(before) }
 }
 function buildPlan(before: DesignDocument, pageId: string, selection: readonly string[], serialized: string, _profile: ShortcutProfile) {
+  if (isProtectedPage(before, pageId)) throw Error('不能向只读外部库页、内部隐藏页或辅助页覆盖粘贴')
   const parents = allParents(before), unique = [...new Set(selection)]
   if (!unique.length) throw Error('请选择覆盖粘贴的目标图层')
   if (unique.length > MAX_TARGETS) throw Error(`一次覆盖粘贴最多支持 ${MAX_TARGETS} 个目标`)
@@ -101,7 +156,7 @@ function buildPlan(before: DesignDocument, pageId: string, selection: readonly s
   for (const id of unique) {
     const path = interactivePath(before, pageId, id, false, parents)
     if (!path.length) throw Error('粘贴目标包含隐藏、锁定或无效图层')
-    if (path.slice(0, -1).some(id => before.nodes[id].instance || before.nodes[id].instanceOrigin)) throw Error('不能向组件实例内部粘贴新结构')
+    if (isInheritedInstanceSublayer(before, id, parents)) throw Error('不能向组件实例内部粘贴新结构')
     paths.set(id, path)
   }
   const uniqueSet = new Set(unique)
@@ -189,6 +244,7 @@ function buildPlan(before: DesignDocument, pageId: string, selection: readonly s
           remapReferences(n, dependencies.nodeIds, source); remapDesignDependencies(n, dependencies.designSystem)
           if (n.instanceOrigin && original.instanceOrigin) n.instanceOrigin.owner = ids.get(original.instanceOrigin.owner) || n.instanceOrigin.owner
           n.id = ids.get(original.id)!; n.children = n.children.map(id => ids.get(id)!)
+          copySketchNodeMetadata(source, original, d, n)
           copySketchOrdinaryGroupBinding(source, original, d, n)
           d.nodes[n.id] = n
         }
@@ -223,9 +279,11 @@ function buildPlan(before: DesignDocument, pageId: string, selection: readonly s
         targetNode.kind === 'frame' && !targetNode.instance && !targetNode.instanceOrigin &&
         !targetNode.component && !targetNode.componentSet && !targetNode.locked
       const targetParent = parents.get(target) ?? pageId
+      const canPasteInto = (dest: string) =>
+        canReparentRoots(d, dest, output, draftParents) || canPasteIntoSlotDestination(d, dest, output, draftParents)
       let destination = pasteIntoFrame ? target : targetParent
-      if (!canReparentRoots(d, destination, output, draftParents)) {
-        if (pasteIntoFrame && canReparentRoots(d, targetParent, output, draftParents)) {
+      if (!canPasteInto(destination)) {
+        if (pasteIntoFrame && canPasteInto(targetParent)) {
           pasteIntoFrame = false
           destination = targetParent
         } else {
@@ -311,6 +369,17 @@ function buildPlan(before: DesignDocument, pageId: string, selection: readonly s
         const anchorIndex = anchor ? siblings.indexOf(anchor) : -1
         if (anchorIndex >= 0) siblings.splice(anchorIndex + 1, 0, ...output)
         else siblings.push(...output)
+      }
+      const slotHost = resolveSlotHost(d, destination)
+      if (slotHost) {
+        const owner = d.nodes[slotHost.ownerId]
+        const spec = owner?.instance
+        if (spec) {
+          const slotContents = (spec.slotContents ??= {})
+          const existing = new Set(slotContents[slotHost.slotId] ?? [])
+          for (const id of output) existing.add(id)
+          slotContents[slotHost.slotId] = siblings.filter(id => existing.has(id))
+        }
       }
       inserted.push(...output)
     }

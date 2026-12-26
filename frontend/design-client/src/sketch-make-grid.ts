@@ -4,12 +4,15 @@ import { prepareDuplication } from './commands/duplication-command'
 import { assertStructuralParent, indexSelection, SelectionCommandError } from './commands/selection-command'
 import { duplicateGraph } from './duplicate-graph'
 import { createEditorPreviewChannel, sketchTargetIsCurrent } from './editor-preview-channel'
-import { allParents, apply, boxPoints, clampConnectorPoint, unionBounds, worldMatrix } from './geometry'
+import { allParents, apply, boxPoints, clampConnectorPoint, multiply, translate, unionBounds, worldMatrix } from './geometry'
 import type { Editor } from './engine'
 import type { DesignDocument, Matrix } from './model'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 import { repeatAfterLocalTransform } from './repeat-transforms'
 import { interactivePath } from './selection-hierarchy'
+import { frameCropPatches } from './selection-properties'
 import { isSketchHotspot } from './sketch-hotspot'
+import { combineMaskCopies } from './sketch-rotate-copies'
 import { growSketchSection, SKETCH_SECTION_PADDING } from './sketch-sections'
 
 import { resourceLimits } from './resource-budget'
@@ -47,10 +50,15 @@ function gridAxis(points: number[], size: number) {
  * order supplies the template, while position determines occupied cells. */
 function gridSource(editor: Editor): GridSource | null {
   const { doc, page, selection, busy } = editor.state
-  if (editor.readOnly || busy || editor.interactionActive || !selection.length || selection.length > MAX_GRID_CELLS) return null
+  if (editor.readOnly || busy || editor.interactionActive || isProtectedPage(doc, page) ||
+      !selection.length || selection.length > MAX_GRID_CELLS) return null
   try {
     const { ids, parents, pageId } = indexSelection(doc, selection, false, editor.parentMap(doc))
-    const parent = parents.get(ids[0])!, owner = doc.nodes[parent]
+    const protectedScope = createProtectedNodeScope(doc, parents)
+    if (isProtectedPage(doc, pageId) || ids.some(id => protectedNodeReason(doc, id, protectedScope) !== null)) return null
+    const parent = parents.get(ids[0])
+    if (!parent) return null
+    const owner = doc.nodes[parent]
     if (pageId !== page || owner?.booleanOperation || ids.some(id => parents.get(id) !== parent ||
         !interactivePath(doc, page, id, false, parents).length ||
         (owner?.layout && owner.layout.mode !== 'none' && !doc.nodes[id].sizing?.absolute))) return null
@@ -117,13 +125,32 @@ function expandGridSections(draft: DesignDocument, before: DesignDocument, paren
     const children = outer.children.map(id => draft.nodes[id]).filter((child): child is NonNullable<typeof child> => !!child)
     if (!children.length) break
     const content = unionBounds(children.map(child => selectionParentBounds(draft, child.id)))
+    const leadingX = oldSection && oldContent ? Math.max(0, oldContent.x) : SKETCH_SECTION_PADDING
+    const leadingY = oldSection && oldContent ? Math.max(0, oldContent.y) : SKETCH_SECTION_PADDING
     const trailingX = oldSection && oldContent
       ? Math.max(0, oldSection.width - (oldContent.x + oldContent.width)) : SKETCH_SECTION_PADDING
     const trailingY = oldSection && oldContent
       ? Math.max(0, oldSection.height - (oldContent.y + oldContent.height)) : SKETCH_SECTION_PADDING
-    const width = Math.max(outer.width, content.x + content.width + trailingX)
-    const height = Math.max(outer.height, content.y + content.height + trailingY)
-    if (Math.abs(width - outer.width) > 1e-6 || Math.abs(height - outer.height) > 1e-6) {
+    const expandLeft = content.x < -1e-6 ? leadingX - content.x : 0
+    const expandTop = content.y < -1e-6 ? leadingY - content.y : 0
+    const width = Math.max(outer.width + expandLeft, content.x + expandLeft + content.width + trailingX)
+    const height = Math.max(outer.height + expandTop, content.y + expandTop + content.height + trailingY)
+    if (expandLeft > 1e-6 || expandTop > 1e-6) {
+      const nextTransform = multiply(outer.transform, translate(-expandLeft, -expandTop))
+      if (outer.bindings) {
+        const next = { ...outer.bindings }
+        if (Math.abs(width - outer.width) > 1e-6) delete next.width
+        if (Math.abs(height - outer.height) > 1e-6) delete next.height
+        if (Object.keys(next).length) outer.bindings = next
+        else delete outer.bindings
+      }
+      const patches = frameCropPatches(draft, outer.id, { transform: nextTransform, width, height })
+      for (const [id, patch] of Object.entries(patches)) {
+        const targetNode = draft.nodes[id]
+        if (targetNode) Object.assign(targetNode, patch)
+      }
+      rebaseNodeAnimations(draft, outer.children, translate(expandLeft, expandTop))
+    } else if (Math.abs(width - outer.width) > 1e-6 || Math.abs(height - outer.height) > 1e-6) {
       growSketchSection(draft, outer, width, height)
     }
     const parent = draft.nodes[parents.get(outer.id) ?? '']
@@ -158,14 +185,20 @@ function shiftSubtreeFreeConnectors(draft: DesignDocument, rootId: string, world
 
 export function applySketchGrid(editor: Editor, target: MakeGridTarget, options: MakeGridOptions) {
   if (editor.readOnly || !makeGridTargetIsCurrent(editor, target) || !validMakeGridOptions(target, options)) return
+  const protectedScope = createProtectedNodeScope(target.document)
+  if (isProtectedPage(target.document, target.page) ||
+      target.source.cells.some(cell => protectedNodeReason(target.document, cell.id, protectedScope) !== null)) return
   const { cells, template, originX, originY, cellWidth, cellHeight } = target.source
   const bySlot = new Map(cells.map(cell => [cell.row * options.columns + cell.column, cell]))
   const copies = options.rows * options.columns - cells.length
   const copyPlan = copies ? prepareDuplication(target.document, [template.id], { kind: 'world-offset', x: 0, y: 0 },
     { fresh: true, singleStep: true, mutable: false }) : null
   const parentMatrix = makeGridPreviewMatrix(target)
+  const templateIsMask = Boolean(target.document.nodes[template.id]?.mask) && copies > 0
   const selection: string[] = []
   return editor.change('制作网格', draft => {
+    const copyRoots: string[] = []
+    const copyNodes: string[] = []
     for (let row = 0; row < options.rows; row++) {
       for (let column = 0; column < options.columns; column++) {
         const existing = bySlot.get(row * options.columns + column)
@@ -184,14 +217,24 @@ export function applySketchGrid(editor: Editor, target: MakeGridTarget, options:
             shiftSubtreeFreeConnectors(draft, existing.id, worldDx, worldDy)
             rebaseNodeAnimations(draft, [existing.id], [1, 0, 0, 1, dx, dy])
           }
-          selection.push(existing.id)
+          if (!(templateIsMask && existing.id === template.id)) selection.push(existing.id)
         } else if (copyPlan) {
           const worldDelta: Matrix = [1, 0, 0, 1, worldDx, worldDy]
           const transforms = new Map<string, Matrix>([[template.id, worldDelta]])
-          const id = duplicateGraph(draft, copyPlan.content, { transforms, wrapAnimated: true }).roots[0]
-          selection.push(id)
+          const created = duplicateGraph(draft, copyPlan.content, { transforms, wrapAnimated: true })
+          const rootCopy = created.roots[0]
+          if (templateIsMask) {
+            if (rootCopy) copyRoots.push(rootCopy)
+            const nodeCopy = created.ids.get(template.id) ?? rootCopy
+            if (nodeCopy) copyNodes.push(nodeCopy)
+          } else if (rootCopy) {
+            selection.push(rootCopy)
+          }
         }
       }
+    }
+    if (templateIsMask && copyRoots.length) {
+      selection.push(...combineMaskCopies(draft, target.document, template.id, copyRoots, copyNodes))
     }
     expandGridSections(draft, target.document, target.source.parentId)
   }, selection)

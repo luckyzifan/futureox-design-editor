@@ -1,7 +1,9 @@
 import { useContext, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { ColorInput } from './ColorInput'
 import { NumberField } from './fields'
+import { isEffectivelyLocked } from './layer-lock'
 import { PendingEditContext } from './pending-edit-context'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 import {
   MESH_COORDINATE_MAX,
   MESH_COORDINATE_MIN,
@@ -142,25 +144,134 @@ function applyMeshPreview(draft: DesignDocument, target: MeshPaintTarget, next: 
   stroke.paint.mesh = next
 }
 
-function meshMatchesPreset(mesh: MeshGradient, id: MeshPresetId): boolean {
-  const preset = createMeshPreset(id)
-  if (mesh.rows !== preset.rows || mesh.columns !== preset.columns) return false
-  if (mesh.points.length !== preset.points.length) return false
+function isMeshEditingBlocked(currentEditor: Editor | null, targetNodeId?: string): boolean {
+  if (!currentEditor) return false
+  if (currentEditor.readOnly) return true
+  const doc = currentEditor.state.doc
+  if (isProtectedPage(doc, currentEditor.state.page)) return true
+  const ids = targetNodeId ? [targetNodeId] : currentEditor.state.selection
+  if (!ids.length) return false
+  const parents = currentEditor.parentMap(doc)
+  const scope = createProtectedNodeScope(doc, parents)
+  return ids.some(id => {
+    if (!doc.nodes[id]) return false
+    return isEffectivelyLocked(doc, id, parents) || protectedNodeReason(doc, id, scope) !== null
+  })
+}
+
+const resizedPresetCache = new Map<string, MeshGradient>()
+
+function parseHexRgb(color: string): [number, number, number] | null {
+  const match = /^#([0-9a-f]{6})$/i.exec(color.trim())
+  if (!match) return null
+  return [
+    parseInt(match[1].slice(0, 2), 16),
+    parseInt(match[1].slice(2, 4), 16),
+    parseInt(match[1].slice(4, 6), 16),
+  ]
+}
+
+function fallbackResizePreset(base: MeshGradient, rows: number, columns: number): MeshGradient {
+  const points: MeshGradient['points'] = []
+  for (let r = 0; r < rows; r++) {
+    const v = rows > 1 ? r / (rows - 1) : 0
+    const sr = v * (base.rows - 1)
+    const r0 = Math.floor(sr)
+    const r1 = Math.min(base.rows - 1, r0 + 1)
+    const fr = sr - r0
+    for (let c = 0; c < columns; c++) {
+      const u = columns > 1 ? c / (columns - 1) : 0
+      const sc = u * (base.columns - 1)
+      const c0 = Math.floor(sc)
+      const c1 = Math.min(base.columns - 1, c0 + 1)
+      const fc = sc - c0
+      const p00 = parseHexRgb(base.points[r0 * base.columns + c0]?.color ?? '#000000') ?? [0, 0, 0]
+      const p10 = parseHexRgb(base.points[r0 * base.columns + c1]?.color ?? '#000000') ?? [0, 0, 0]
+      const p01 = parseHexRgb(base.points[r1 * base.columns + c0]?.color ?? '#000000') ?? [0, 0, 0]
+      const p11 = parseHexRgb(base.points[r1 * base.columns + c1]?.color ?? '#000000') ?? [0, 0, 0]
+      const rgb = [0, 1, 2].map(ch => {
+        const top = p00[ch] * (1 - fc) + p10[ch] * fc
+        const bot = p01[ch] * (1 - fc) + p11[ch] * fc
+        return Math.max(0, Math.min(255, Math.round(top * (1 - fr) + bot * fr)))
+      })
+      const hex = '#' + rgb.map(v => v.toString(16).padStart(2, '0')).join('')
+      points.push({
+        x: Math.round(u * 1000) / 1000,
+        y: Math.round(v * 1000) / 1000,
+        color: hex,
+        opacity: 1,
+      })
+    }
+  }
+  return { rows, columns, points }
+}
+
+function expectedPresetMesh(id: MeshPresetId, rows: number, columns: number, colorSettings?: ColorSettings): MeshGradient {
+  const base = createMeshPreset(id)
+  if (rows === base.rows && columns === base.columns) return base
+  const cacheKey = `${id}:${rows}x${columns}:${colorSettings ? JSON.stringify(colorSettings) : ''}`
+  const cached = resizedPresetCache.get(cacheKey)
+  if (cached) return cached
+  let resized: MeshGradient
+  try {
+    resized = resizeMeshGradient(base, rows, columns, colorSettings)
+  } catch {
+    resized = fallbackResizePreset(base, rows, columns)
+  }
+  if (resizedPresetCache.size >= 128) resizedPresetCache.clear()
+  resizedPresetCache.set(cacheKey, resized)
+  return resized
+}
+
+function meshColorMatches(actual: string, expected: string): boolean {
+  if (actual.toLowerCase() === expected.toLowerCase()) return true
+  const a = parseHexRgb(actual)
+  const b = parseHexRgb(expected)
+  if (!a || !b) return false
+  return Math.abs(a[0] - b[0]) <= 1 && Math.abs(a[1] - b[1]) <= 1 && Math.abs(a[2] - b[2]) <= 1
+}
+
+function hasUniformPresetGrid(mesh: MeshGradient): boolean {
+  if (mesh.rows < 2 || mesh.columns < 2 || mesh.points.length !== mesh.rows * mesh.columns) return false
+  for (let r = 0; r < mesh.rows; r++) {
+    const expectedY = r / (mesh.rows - 1)
+    for (let c = 0; c < mesh.columns; c++) {
+      const point = mesh.points[r * mesh.columns + c]
+      if (!point) return false
+      const expectedX = c / (mesh.columns - 1)
+      if (
+        Math.abs(point.x - expectedX) >= 0.001 ||
+        Math.abs(point.y - expectedY) >= 0.001 ||
+        Math.abs((point.opacity ?? 1) - 1) >= 0.0005
+      ) {
+        return false
+      }
+    }
+  }
+  return true
+}
+
+function meshMatchesPreset(mesh: MeshGradient, id: MeshPresetId, colorSettings?: ColorSettings): boolean {
+  if (!hasUniformPresetGrid(mesh)) return false
+  const expectedMesh = expectedPresetMesh(id, mesh.rows, mesh.columns, colorSettings)
+  if (mesh.rows !== expectedMesh.rows || mesh.columns !== expectedMesh.columns) return false
+  if (mesh.points.length !== expectedMesh.points.length) return false
   return mesh.points.every((point, index) => {
-    const expected = preset.points[index]
+    const expected = expectedMesh.points[index]
     if (!expected) return false
     return (
-      Math.abs(point.x - expected.x) < 0.0005 &&
-      Math.abs(point.y - expected.y) < 0.0005 &&
-      Math.abs((point.opacity ?? 1) - 1) < 0.0005 &&
-      point.color.toLowerCase() === expected.color.toLowerCase()
+      Math.abs(point.x - expected.x) < 0.001 &&
+      Math.abs(point.y - expected.y) < 0.001 &&
+      Math.abs((point.opacity ?? 1) - (expected.opacity ?? 1)) < 0.0005 &&
+      meshColorMatches(point.color, expected.color)
     )
   })
 }
 
-function detectPreset(mesh: MeshGradient): MeshPresetId | null {
+function detectPreset(mesh: MeshGradient, colorSettings?: ColorSettings): MeshPresetId | null {
+  if (!hasUniformPresetGrid(mesh)) return null
   for (const [id] of MESH_PRESETS) {
-    if (meshMatchesPreset(mesh, id)) return id
+    if (meshMatchesPreset(mesh, id, colorSettings)) return id
   }
   return null
 }
@@ -251,7 +362,9 @@ export function MeshGradientEditor({
     }
   }, [canvasEdit, nodeId, paintId, editor, displayMesh.points.length])
   const activePoint = displayMesh.points[activeIdx] ?? { x: 0, y: 0, color: '#4f46e5', opacity: 1 }
-  const activePreset = chosenPreset ?? detectPreset(displayMesh)
+  const activePreset = chosenPreset ?? detectPreset(displayMesh, colorSettings)
+  const resolvedTargetNodeId = nodeId ?? (editor ? findMeshTarget(editor, mesh, { nodeId, channel, paintId })?.nodeId : undefined)
+  const editingBlocked = () => isMeshEditingBlocked(editorRef.current, resolvedTargetNodeId)
 
   const patchPoint = (source: MeshGradient, index: number, patch: Partial<MeshGradient['points'][number]>): MeshGradient => ({
     ...source,
@@ -259,6 +372,7 @@ export function MeshGradientEditor({
   })
 
   const updatePoint = (index: number, patch: Partial<MeshGradient['points'][number]>) => {
+    if (editingBlocked()) return
     setChosenPreset(null)
     onChange(patchPoint(mesh, index, patch))
   }
@@ -279,11 +393,12 @@ export function MeshGradientEditor({
       padRef.current.releasePointerCapture(active.pointerId)
     }
     clearTransientPreview()
-    const finalDraft = commit && active.moved ? draftRef.current : null
+    const currentEditor = editorRef.current
+    const blocked = isMeshEditingBlocked(currentEditor, active.target?.nodeId ?? resolvedTargetNodeId)
+    const finalDraft = !blocked && commit && active.moved ? draftRef.current : null
     draftRef.current = null
     setDraftMesh(null)
     if (!finalDraft) return
-    const currentEditor = editorRef.current
     if (currentEditor && !currentEditor.interactionActive && !currentEditor.state.busy) {
       currentEditor.begin('调整网格渐变')
       if (currentEditor.interactionActive) {
@@ -303,6 +418,9 @@ export function MeshGradientEditor({
   finishDragRef.current = finishDrag
 
   const moveVertexFromPointer = (index: number, clientX: number, clientY: number) => {
+    const target = draggingRef.current?.target
+    const currentEditor = editorRef.current
+    if (isMeshEditingBlocked(currentEditor, target?.nodeId ?? resolvedTargetNodeId)) return
     const rect = padRef.current?.getBoundingClientRect()
     if (!rect || rect.width <= 0 || rect.height <= 0) return
     const x = clampMeshCoordinate((clientX - rect.left) / rect.width)
@@ -312,8 +430,6 @@ export function MeshGradientEditor({
     setChosenPreset(null)
     draftRef.current = next
     setDraftMesh(next)
-    const target = draggingRef.current?.target
-    const currentEditor = editorRef.current
     if (target && currentEditor) {
       const previewed = currentEditor.setTransientPreview(draft => {
         applyMeshPreview(draft, target, next)
@@ -348,6 +464,7 @@ export function MeshGradientEditor({
           max={MAX_MESH_AXIS}
           step={1}
           onChange={rows => {
+            if (editingBlocked()) return
             selectMeshIndex(0)
             setChosenPreset(null)
             onChange(resizeMeshGradient(mesh, rows, mesh.columns, colorSettings))
@@ -360,6 +477,7 @@ export function MeshGradientEditor({
           max={MAX_MESH_AXIS}
           step={1}
           onChange={columns => {
+            if (editingBlocked()) return
             selectMeshIndex(0)
             setChosenPreset(null)
             onChange(resizeMeshGradient(mesh, mesh.rows, columns, colorSettings))
@@ -384,6 +502,7 @@ export function MeshGradientEditor({
               data-mesh-preset={id}
               aria-pressed={pressed}
               onClick={() => {
+                if (editingBlocked()) return
                 const next = resizeMeshGradient(createMeshPreset(id), mesh.rows, mesh.columns, colorSettings)
                 selectMeshIndex(0)
                 setChosenPreset(id)
@@ -503,6 +622,8 @@ export function MeshGradientEditor({
                   draggingRef.current?.cleanup()
                   clearTransientPreview()
                   selectMeshIndex(index)
+                  const target = editor ? findMeshTarget(editor, mesh, { nodeId, channel, paintId }) : null
+                  if (isMeshEditingBlocked(editor, target?.nodeId ?? resolvedTargetNodeId)) return
                   draftRef.current = mesh
                   const pointerId = event.pointerId
                   const onWinUp = (e: PointerEvent) => finishDragRef.current(true, e.pointerId)
@@ -518,7 +639,6 @@ export function MeshGradientEditor({
                   window.addEventListener('pointercancel', onWinCancel)
                   window.addEventListener('keydown', onWinKeyDown, true)
                   window.addEventListener('blur', onWinBlur)
-                  const target = editor ? findMeshTarget(editor, mesh, { nodeId, channel, paintId }) : null
                   draggingRef.current = {
                     index,
                     pointerId,

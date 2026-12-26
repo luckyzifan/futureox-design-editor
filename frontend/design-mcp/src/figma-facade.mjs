@@ -1,7 +1,8 @@
 import { isRecord } from './framing.mjs'
+import { protectedPageIds } from './protected-pages.mjs'
 import { buildLocalDesignContext, DESIGN_CONTEXT_NODE_LIMIT } from './figma-design-context.mjs'
 import { FIGMA_COMPATIBILITY_TOOLS, callCompatibilityTool, connectedSessionIdProblem, isCompatibilityTool } from './figma-weave-tools.mjs'
-import { FIGMA_DESKTOP_TOOL_SPECS, callFigmaDesktopTool, clearCodeConnectSession, codeConnectComponentIdentity, codeConnectLabelMatches, codeConnectMappingsFor, isFigmaDesktopTool } from './figma-desktop-tools.mjs'
+import { FIGMA_DESKTOP_TOOL_SPECS, callFigmaDesktopTool, clearCodeConnectSession, codeConnectComponentIdentity, codeConnectLabelMatches, codeConnectMappingsFor, fallbackCodeConnectMappings, isFigmaDesktopTool } from './figma-desktop-tools.mjs'
 import { REMOTE_FIGMA_TOOL_NAMES, REMOTE_FIGMA_TOOLS, callRemoteFigmaTool } from './figma-remote-tools.mjs'
 import { TemporaryAssetStore, curlForAsset, startTemporaryAssetServer } from './figma-assets.mjs'
 import { LocalWeaveRuntime, inspectMediaBytes } from './figma-weave.mjs'
@@ -128,6 +129,7 @@ export class FigmaFacade {
     this.pluginRun = pluginRun === true
     this.nodeIndex = null
     this.pageCache = null
+    this.documentCache = null
     this.codeConnectStores = new Map()
     this.weaveRuntime = weaveRuntime instanceof LocalWeaveRuntime ? weaveRuntime : new LocalWeaveRuntime()
     this.localWeave = localWeave === undefined
@@ -139,6 +141,7 @@ export class FigmaFacade {
       this.codeConnectStores.clear()
       this.nodeIndex = null
       this.pageCache = null
+      this.documentCache = null
       void this.close()
     }
     if (this.terminalSignal?.aborted) {
@@ -164,6 +167,7 @@ export class FigmaFacade {
   clearSessionState(sessionKey) {
     clearCodeConnectSession(this, sessionKey)
     this.pageCache = null
+    this.documentCache = null
   }
 
   async close() {
@@ -173,6 +177,7 @@ export class FigmaFacade {
     this.codeConnectStores.clear()
     this.nodeIndex = null
     this.pageCache = null
+    this.documentCache = null
     if (this.autoAssetServer) {
       const server = this.autoAssetServer
       this.autoAssetServer = null
@@ -266,13 +271,21 @@ export class FigmaFacade {
     }
     const response = await this.execute(request, context)
     if (!isRecord(response) || typeof response.ok !== 'boolean') return failure(method, 'invalid_backend', 'Design API returned an invalid response')
+    if (method === 'document.get' && response.ok === true && isRecord(response.result) && typeof response.documentId === 'string') {
+      this.documentCache = {
+        key: `${response.documentId}:${response.session}:${response.revision}`,
+        document: response.result,
+      }
+    }
     return response
   }
 
   async fences(context) {
     const read = await this.call('document.get', {}, context)
     if (!read.ok) return read
-    return { ok: true, ...identityOf(read) }
+    const result = { ok: true, ...identityOf(read) }
+    Object.defineProperty(result, 'document', { value: read.result, enumerable: false })
+    return result
   }
 
   fileKeyProblem(fileKey) {
@@ -297,7 +310,7 @@ export class FigmaFacade {
     return { ok: true, identity, fileKey, document: read.result }
   }
 
-  async loadPages(context, identity) {
+  async loadPages(context, identity, docHint) {
     const cacheKey = identity && identity.ok !== false && typeof identity.documentId === 'string'
       ? `${identity.documentId}:${identity.session}:${identity.revision}` : null
     if (cacheKey && this.pageCache?.key === cacheKey) {
@@ -306,8 +319,18 @@ export class FigmaFacade {
     }
     const pages = await this.call('page.list', {}, context, identity)
     if (!pages.ok) return pages
-    const pageList = Array.isArray(pages.result?.pages) ? pages.result.pages.filter(page => page && typeof page.id === 'string') : []
-    const value = { ok: true, pages: pageList, map: pageIdMap(pageList), identity: identity ?? identityOf(pages) }
+    const resolvedIdentity = identity ?? identityOf(pages)
+    const docKey = typeof resolvedIdentity.documentId === 'string'
+      ? `${resolvedIdentity.documentId}:${resolvedIdentity.session}:${resolvedIdentity.revision}` : null
+    const doc = isRecord(docHint)
+      ? docHint
+      : (docKey && this.documentCache?.key === docKey ? this.documentCache.document : null)
+    const hiddenPages = protectedPageIds(doc, { strict: false }).hidden
+    const pageList = Array.isArray(pages.result?.pages)
+      ? pages.result.pages.filter(page =>
+        page && typeof page.id === 'string' && !hiddenPages.has(page.id) && page.internalOnly !== true)
+      : []
+    const value = { ok: true, pages: pageList, map: pageIdMap(pageList), hiddenPages, identity: resolvedIdentity }
     if (cacheKey) this.pageCache = { key: cacheKey, value }
     return value
   }
@@ -345,7 +368,7 @@ export class FigmaFacade {
     return returnedId === expectedId
   }
 
-  async advanceNodeIndex(index, pages, context, identity, stopWhen) {
+  async advanceNodeIndex(index, pages, context, identity, stopWhen, hiddenPages) {
     if (!this.methodNames.has('node.find')) {
       index.exhausted = true
       return { ok: true }
@@ -391,6 +414,7 @@ export class FigmaFacade {
           index.pagesFetched += 1
           for (const node of batch) {
             if (typeof node?.id !== 'string') continue
+            if (hiddenPages?.size && typeof node.pageId === 'string' && hiddenPages.has(node.pageId)) continue
             if (!index.localIds.has(node.id)) {
               index.localIds.add(node.id)
               if (index.nodes.length < NODE_INDEX_MAX_NODES) index.nodes.push(node)
@@ -441,9 +465,10 @@ export class FigmaFacade {
     }
     const pages = this.methodNames.has('page.list')
       ? await this.loadPages(context, identity)
-      : { ok: true, pages: [], map: pageIdMap([]), identity: identity ?? (this.methodNames.has('document.get') ? await this.fences(context) : { ok: true, documentId: '', session: 0, revision: 0 }) }
+      : { ok: true, pages: [], map: pageIdMap([]), hiddenPages: new Set(), identity: identity ?? (this.methodNames.has('document.get') ? await this.fences(context) : { ok: true, documentId: '', session: 0, revision: 0 }) }
     if (!pages.ok) return pages
     if (pages.identity && pages.identity.ok === false) return pages.identity
+    const hiddenPages = pages.hiddenPages instanceof Set ? pages.hiddenPages : new Set()
     const resolvedIdentity = pages.identity ?? { documentId: '', session: 0, revision: 0 }
     if (figmaValid) {
       const pageLocal = pages.map.figmaToLocal.get(normalized)
@@ -478,6 +503,7 @@ export class FigmaFacade {
         const scanned = await this.advanceNodeIndex(
           index, pages.pages, context, resolvedIdentity,
           () => index.localIds.has(figmaId),
+          hiddenPages,
         )
         if (!scanned.ok) return scanned
         if (index.localIds.has(figmaId)) {
@@ -486,7 +512,8 @@ export class FigmaFacade {
       }
       if ((!this.methodNames.has('node.find') || index.truncated) && this.methodNames.has('node.get')) {
         const direct = await this.call('node.get', { id: figmaId }, context, resolvedIdentity)
-        if (this.directNodePresent(direct, figmaId)) {
+        const directPageId = typeof direct?.result?.pageId === 'string' ? direct.result.pageId : undefined
+        if (this.directNodePresent(direct, figmaId) && !(directPageId && hiddenPages.has(directPageId))) {
           const spoken = this.speak(figmaId, pages.pages)
           index.localIds.add(figmaId)
           if (!index.figmaToLocal.has(spoken)) index.figmaToLocal.set(spoken, figmaId)
@@ -501,6 +528,7 @@ export class FigmaFacade {
       const scanned = await this.advanceNodeIndex(
         index, pages.pages, context, resolvedIdentity,
         () => index.figmaToLocal.has(normalized),
+        hiddenPages,
       )
       if (!scanned.ok) return scanned
       localId = index.figmaToLocal.get(normalized)
@@ -508,7 +536,8 @@ export class FigmaFacade {
     }
     if ((!this.methodNames.has('node.find') || index.truncated) && this.methodNames.has('node.get')) {
       const direct = await this.call('node.get', { id: normalized }, context, resolvedIdentity)
-      if (this.directNodePresent(direct, normalized)) {
+      const directPageId = typeof direct?.result?.pageId === 'string' ? direct.result.pageId : undefined
+      if (this.directNodePresent(direct, normalized) && !(directPageId && hiddenPages.has(directPageId))) {
         index.localIds.add(normalized)
         index.figmaToLocal.set(normalized, normalized)
         return { ok: true, localId: normalized, figmaId: normalized, kind: 'node', pages: pages.pages, identity: resolvedIdentity }
@@ -569,7 +598,10 @@ export class FigmaFacade {
     const bound = await this.boundFile(args, context, 'get_metadata')
     if (!bound.ok) return bound
     if (bound.branch) {
-      const branchPages = Array.isArray(bound.branch.pagesSnapshot) ? bound.branch.pagesSnapshot : []
+      const rawBranchPages = Array.isArray(bound.branch.pagesSnapshot) ? bound.branch.pagesSnapshot : []
+      const branchHidden = protectedPageIds(bound.branch.documentSnapshot, { strict: false }).hidden
+      const branchPages = rawBranchPages.filter(page =>
+        page && typeof page.id === 'string' && !branchHidden.has(page.id) && page.internalOnly !== true)
       const pageRecords = branchPages.map(page => ({ id: this.speak(page.id, branchPages), name: page.name ?? '' }))
       const xml = this.pageXml(branchPages)
       return done('get_metadata', bound.identity, {
@@ -577,7 +609,7 @@ export class FigmaFacade {
         xml, pages: pageRecords, modelText: xml,
       })
     }
-    const pages = await this.loadPages(context, bound.identity)
+    const pages = await this.loadPages(context, bound.identity, bound.document)
     if (!pages.ok) return pages
     const pageRecords = pages.pages.map(page => ({ id: this.speak(page.id, pages.pages), name: page.name ?? '' }))
     if (args.nodeId === undefined) {
@@ -837,11 +869,18 @@ export class FigmaFacade {
           return failure('get_design_context', 'invalid_backend', 'The local Code Connect host returned an invalid mapping list.', identity)
         mappings = await this.hostCodeConnectMappingsForContext(raw.mappings, resolved, context, identity, parsed.clientFrameworks)
       } else {
-        mappings = codeConnectMappingsFor(identity.documentId, [resolved.localId, resolved.figmaId], parsed.clientFrameworks, {
+        const fallbackList = fallbackCodeConnectMappings(identity.documentId, {
           stores: this.codeConnectStores,
           sessionKey: context?.localSessionId ?? this.localSessionId ?? '',
           session: identity.session,
         })
+        mappings = this.methodNames.has('node.get')
+          ? await this.hostCodeConnectMappingsForContext(fallbackList, resolved, context, identity, parsed.clientFrameworks)
+          : codeConnectMappingsFor(identity.documentId, [resolved.localId, resolved.figmaId], parsed.clientFrameworks, {
+            stores: this.codeConnectStores,
+            sessionKey: context?.localSessionId ?? this.localSessionId ?? '',
+            session: identity.session,
+          })
       }
       if (mappings.length && typeof result.code === 'string') {
         const block = mappings.map(mapping => `/* Code Connect ${mapping.label}: ${mapping.componentName} (${mapping.source}) */\n${mapping.snippet}`).join('\n')
@@ -1041,21 +1080,37 @@ export class FigmaFacade {
     const stylesById = new Map(styleList.map(style => [style.id, style]))
     const variableList = asList(variables.result)
     const byId = new Map(variableList.map(variable => [variable.id, variable]))
-    const literalKinds = new Map()
-    const isLiteralKind = (id, kind) => {
+    const validKinds = new Map()
+    const matchesKind = (id, kind, visiting = new Set()) => {
       if (typeof id !== 'string' || !id) return false
       const key = `${kind}\0${id}`
-      if (!literalKinds.has(key)) {
-        const entry = byId.get(id)
-        const values = entry?.kind === kind && isRecord(entry.values) ? Object.values(entry.values) : []
-        literalKinds.set(key, values.length > 0 && values.every(value =>
-          kind === 'color' || kind === 'string' ? typeof value === 'string'
-            : kind === 'number' ? typeof value === 'number' && Number.isFinite(value)
-              : false))
+      if (validKinds.has(key)) return validKinds.get(key)
+      if (visiting.has(id)) return false
+      const entry = byId.get(id)
+      const values = entry?.kind === kind && isRecord(entry.values) ? Object.values(entry.values) : []
+      if (!values.length) {
+        validKinds.set(key, false)
+        return false
       }
-      return literalKinds.get(key)
+      visiting.add(id)
+      const ok = values.every(value => {
+        if (isRecord(value) && typeof value.alias === 'string' && value.alias) {
+          return matchesKind(value.alias, kind, visiting)
+        }
+        return kind === 'color' || kind === 'string' ? typeof value === 'string'
+          : kind === 'number' ? typeof value === 'number' && Number.isFinite(value)
+            : kind === 'boolean' ? typeof value === 'boolean'
+              : false
+      })
+      visiting.delete(id)
+      validKinds.set(key, ok)
+      return ok
     }
-    const expectedKind = path => path.endsWith('.color') ? 'color' : path.endsWith('.fontId') ? 'string' : 'number'
+    const expectedKind = path =>
+      path.endsWith('.color') || path.endsWith('.tintColor') || path.endsWith('.secondaryColor') ? 'color'
+        : path.endsWith('.fontId') || path.endsWith('.fontFamily') || path.endsWith('.fontStyle') ? 'string'
+          : path === 'visible' ? 'boolean'
+            : 'number'
     const styleBindingAllowed = (field, style, path, source) => {
       if (style.kind === 'paint') {
         if (field === 'fills') {
@@ -1070,6 +1125,7 @@ export class FigmaFacade {
       }
       if (style.kind === 'text' && field === 'textStyle') return path === 'fontSize' || path.startsWith('textStyle.')
       if (style.kind === 'effect' && field === 'effects') return path.startsWith('effects.')
+      if (style.kind === 'grid' && field === 'layoutGrids') return path.startsWith('layoutGrids.')
       return false
     }
     const styleBindingActive = (style, path) => {
@@ -1110,31 +1166,34 @@ export class FigmaFacade {
     }
     const take = (source, nodeId, parentId, sensitive) => {
       const ordinary = !source.instance && !source.instanceOrigin
+      const styleFieldOverridden = field =>
+        (field === 'fills' && source.sketchLayerStyleOverridden === true) ||
+        ((field === 'textStyle' || field === 'text') && source.sketchTextStyleOverridden === true)
       for (const ref of bindingRefs(source)) {
         if (isRecord(ref.bindings)) for (const value of Object.values(ref.bindings)) noteBinding(value, nodeId, parentId, sensitive)
         if (isRecord(ref.styleRefs)) for (const [field, value] of Object.entries(ref.styleRefs)) {
           if (typeof value !== 'string' || !value) continue
-          if (ref === source && field === 'fills' && ordinary && source.sketchLayerStyleOverridden === true) continue
+          if (ref === source && ordinary && styleFieldOverridden(field)) continue
           usedStyles.add(value)
         }
       }
       // The kernel installs shared style payloads before applying node-level
-      // bindings. Project active style-level literal bindings only: instance
-      // overrides need effective provenance, node bindings win on the same
-      // path, hidden paint/effect entries do not contribute, and expanding an
-      // alias's authored values could claim dependencies from inactive modes.
-      if (!ordinary || source.sketchLayerStyleOverridden === true) return
+      // bindings. Project active style-level bindings (both direct literals and
+      // valid alias chains) per non-overridden field; instance overrides need
+      // effective provenance, node bindings win on the same path, and hidden
+      // paint/effect entries do not contribute.
+      if (!ordinary) return
       const styleRefs = isRecord(source.styleRefs) ? source.styleRefs : {}
       for (const [field, styleId] of Object.entries(styleRefs)) {
         if (typeof styleId !== 'string' || !styleId) continue
-        if (field === 'fills' && source.sketchLayerStyleOverridden === true) continue
+        if (styleFieldOverridden(field)) continue
         const style = stylesById.get(styleId)
         if (!isRecord(style) || !isRecord(style.bindings)) continue
         for (const [path, variableId] of Object.entries(style.bindings)) {
           if (!styleBindingAllowed(field, style, path, source)) continue
           if (!styleBindingActive(style, path)) continue
           if (isRecord(source.bindings) && Object.hasOwn(source.bindings, path)) continue
-          if (isLiteralKind(variableId, expectedKind(path))) noteBinding(variableId, nodeId, parentId, sensitive)
+          if (matchesKind(variableId, expectedKind(path))) noteBinding(variableId, nodeId, parentId, sensitive)
         }
       }
     }
@@ -1231,6 +1290,22 @@ export class FigmaFacade {
     for (const entry of [...selectedVariables, ...selectedStyles]) {
       if (typeof entry.libraryKey === 'string' && !usedLibraries.some(library => library.key === entry.libraryKey)) usedLibraries.push({ key: entry.libraryKey, name: entry.libraryName })
     }
+    const resolveAuthoredFallback = (entry, visited = new Set()) => {
+      if (!isRecord(entry) || !isRecord(entry.values)) return undefined
+      if (typeof entry.id === 'string') {
+        if (visited.has(entry.id)) return undefined
+        visited.add(entry.id)
+      }
+      const firstVal = Object.values(entry.values)[0]
+      if (isRecord(firstVal) && typeof firstVal.alias === 'string' && firstVal.alias) {
+        const target = byId.get(firstVal.alias)
+        return target ? resolveAuthoredFallback(target, visited) : undefined
+      }
+      if (typeof firstVal === 'string' || typeof firstVal === 'number' || typeof firstVal === 'boolean') {
+        return firstVal
+      }
+      return undefined
+    }
     const projection = new Map()
     const idsByProjectionKey = new Map()
     for (const entry of selectedVariables) {
@@ -1239,9 +1314,11 @@ export class FigmaFacade {
       ids.add(entry.id)
       idsByProjectionKey.set(key, ids)
       if (entry.resolvedValue !== undefined) projection.set(key, entry.resolvedValue)
-      else if (isRecord(entry.values)) {
-        const firstVal = Object.values(entry.values)[0]
-        if (firstVal !== undefined) projection.set(key, firstVal)
+      else if (Array.isArray(entry.resolvedValues) && entry.resolvedValues.length > 0 && entry.resolvedValues[0]?.value !== undefined) {
+        projection.set(key, entry.resolvedValues[0].value)
+      } else {
+        const fallbackVal = resolveAuthoredFallback(entry)
+        if (fallbackVal !== undefined) projection.set(key, fallbackVal)
       }
     }
     // Keep the historical projection intact; only the typed variables can

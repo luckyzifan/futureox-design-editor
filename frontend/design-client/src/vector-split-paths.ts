@@ -1,5 +1,7 @@
 import type { DesignDocument, DesignNode, Edge, Network, Vertex } from './model'
 import { editablePointNetwork } from './editable-network'
+import { isEffectivelyLocked } from './layer-lock'
+import { protectedNodeReason } from './protected-node'
 import { isSketchHotspot } from './sketch-hotspot'
 
 const VECTOR_OPERATION_CONTAINERS = new Set<DesignNode['kind']>(['frame', 'section', 'group', 'slice', 'text'])
@@ -7,7 +9,8 @@ const VECTOR_OPERATION_CONTAINERS = new Set<DesignNode['kind']>(['frame', 'secti
 export function isFigmaVectorOperationNode(node: DesignNode | undefined, doc?: DesignDocument): boolean {
   return !!node && !node.instanceOrigin && !node.instance && !node.component && !node.componentSet &&
     !node.locked && !VECTOR_OPERATION_CONTAINERS.has(node.kind) &&
-    !node.connector && !node.board && !node.textPath && !(doc && isSketchHotspot(doc, node))
+    !node.connector && !node.board && !node.textPath &&
+    !(doc && (isSketchHotspot(doc, node) || isEffectivelyLocked(doc, node.id) || protectedNodeReason(doc, node.id) !== null))
 }
 
 export function splitVectorPaths(node: DesignNode | undefined, cutAt?: string): Network[] | null {

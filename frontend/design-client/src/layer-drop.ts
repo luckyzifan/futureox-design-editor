@@ -3,6 +3,7 @@ import { projectedNode } from './immutable-document'
 import { isEffectivelyLocked } from './layer-lock'
 import { displayedLayerChildren, layerFlowOrder, usesFigmaLayerFlow } from './layer-order'
 import { container, type DesignDocument, type DesignNode } from './model'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 import { assertStructuralParent, indexSelection, SelectionCommandError } from './commands/selection-command'
 import { prepareBooleanCreate } from './commands/boolean-command'
 import { isSketchHotspot } from './sketch-hotspot'
@@ -55,11 +56,14 @@ export function layerDropPosition(isContainer: boolean, fraction: number, expand
 /** Validate the explicit selection before dropping any locked or derived
  * member. Move the whole selection, or leave it unmodified. */
 export function pageMoveRoots(doc: DesignDocument, page: string, selected: readonly string[], parents: ParentMap, ordered = false) {
+  if (isProtectedPage(doc, page)) return
   try {
     const index = indexSelection(doc, selected, ordered, parents)
     if (index.pageId !== page || !index.ids.length) return
+    const scope = createProtectedNodeScope(doc, parents)
     for (const id of new Set(selected)) {
       if (projectedNode(doc, id).instanceOrigin) return
+      if (protectedNodeReason(doc, id, scope) !== null) return
       assertStructuralParent(doc, parents.get(id)!, parents)
     }
     return index.ids
@@ -107,10 +111,12 @@ function referencesComponent(doc: DesignDocument, componentId: string, targets: 
 /** Structural invariants shared by layer-tree drop targets and Editor.reparentMany. */
 export function canReparentRoots(doc: DesignDocument, parent: string, roots: readonly string[], parents: ParentMap = allParents(doc)): boolean {
   if (!roots.length) return false
+  const scope = createProtectedNodeScope(doc, parents)
   const rootNodes: DesignNode[] = []
   for (const id of roots) {
     const node = projectedNode(doc, id)
     if (!node || node.instanceOrigin) return false
+    if (protectedNodeReason(doc, id, scope) !== null) return false
     const oldParent = parents.get(id)
     for (let at: string | undefined = oldParent; at; at = parents.get(at)) {
       const ancestor = projectedNode(doc, at)
@@ -120,7 +126,8 @@ export function canReparentRoots(doc: DesignDocument, parent: string, roots: rea
     rootNodes.push(node)
   }
   const target = projectedNode(doc, parent)
-  if (!target) return doc.pages.some(p => p.id === parent)
+  if (!target) return doc.pages.some(p => p.id === parent) && !isProtectedPage(doc, parent)
+  if (protectedNodeReason(doc, parent, scope) !== null) return false
   if (!container(target)) return false
   const enclosingComponents = new Set<string>()
   let enclosingComponentSet = false
@@ -160,7 +167,7 @@ export function canReparentRoots(doc: DesignDocument, parent: string, roots: rea
  * `before` is the storage sibling the drop is inserted ahead of. */
 export function layerDropPlan(doc: DesignDocument, page: string, dragged: readonly string[], target: string | null,
   position: LayerDropPosition, parents?: ParentMap, figmaFlow = usesFigmaLayerFlow(doc)): { parent: string; before?: string } | undefined {
-  if (!dragged.length) return
+  if (!dragged.length || isProtectedPage(doc, page)) return
   parents ??= allParents(doc)
   // A locked layer, or a layer inside a locked parent, cannot be reparented.
   // Hide the drop line instead of accepting a drop the editor will discard.
@@ -209,14 +216,15 @@ export function sketchUnionDropOperands(
   target: string | null,
   parents: ParentMap = allParents(doc),
 ): string[] | undefined {
-  if (!target || !dragged.length) return undefined
+  if (!target || !dragged.length || isProtectedPage(doc, page)) return undefined
+  const scope = createProtectedNodeScope(doc, parents)
   const targetNode = projectedNode(doc, target)
   if (!targetNode || targetNode.kind === 'section' || targetNode.kind === 'slice' || isSketchHotspot(doc, targetNode) || targetNode.component || targetNode.componentSet) return undefined
   const roots = [...new Set([...dragged, target])]
   if (roots.length < 2 || roots.length > 64) return undefined
   for (const id of roots) {
     const node = projectedNode(doc, id)
-    if (!node || node.locked || node.mask || node.visible === false || isEffectivelyLocked(doc, id, parents)) return undefined
+    if (!node || node.locked || node.mask || node.visible === false || isEffectivelyLocked(doc, id, parents) || protectedNodeReason(doc, id, scope) !== null) return undefined
     if (node.kind === 'section' || node.kind === 'slice' || isSketchHotspot(doc, node) || node.component || node.componentSet) return undefined
     if (node.kind === 'group' && !node.booleanOperation) return undefined
   }

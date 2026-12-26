@@ -336,17 +336,17 @@ export async function startLoopbackFigmaMcp({
       }
       return
     }
-    if (!Object.hasOwn(message, 'id')) {
-      if (!response.writableEnded && !response.destroyed) respond(response, 202)
-      return
-    }
     const problem = modernHeaderProblem(request.headers, message, metadata)
     if (problem) {
-      respond(response, 400, rpcError(-32020, `Header mismatch: ${problem}`, message.id))
+      respond(response, 400, rpcError(-32020, `Header mismatch: ${problem}`, message.id ?? null))
       return
     }
     if (closing || sharedBackend.terminalSignal?.aborted) {
-      respond(response, 404, rpcError(-32000, 'The desktop authorization has ended', message.id))
+      respond(response, 404, rpcError(-32000, 'The desktop authorization has ended', message.id ?? null))
+      return
+    }
+    if (!Object.hasOwn(message, 'id')) {
+      if (!response.writableEnded && !response.destroyed) respond(response, 202)
       return
     }
     if (modernPending >= MAX_MODERN_PENDING) {
@@ -506,13 +506,13 @@ export async function startLoopbackFigmaMcp({
           respond(response, 400, rpcError(-32600, 'Expected one JSON-RPC request or notification'))
           return
         }
+        if (id !== undefined && !existing) {
+          respond(response, 404, rpcError(-32000, 'MCP session not found', Object.hasOwn(message, 'id') ? message.id : null))
+          return
+        }
         const modernBody = hasModernEnvelope(message) || (!existing && protocolVersion === MODERN_PROTOCOL_VERSION)
         if (modernBody && !existing) {
           await handleModernRequest(request, response, message, bytes, ssePost)
-          return
-        }
-        if (id !== undefined && !existing) {
-          respond(response, 404, rpcError(-32000, 'MCP session not found'))
           return
         }
         if (existing) {

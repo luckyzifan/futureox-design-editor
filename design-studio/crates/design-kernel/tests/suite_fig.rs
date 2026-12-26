@@ -124,3 +124,6 @@ mod fig_issues_6622_6667_6847;
 
 #[path = "issue_6673_fig_kiwi_roundtrip.rs"]
 mod issue_6673_fig_kiwi_roundtrip;
+
+#[path = "issues_7421_7422_text_lists.rs"]
+mod issues_7421_7422_text_lists;

@@ -9,6 +9,7 @@ import type { Editor } from './engine'
 import { NumberField } from './fields'
 import { isEffectivelyLocked } from './layer-lock'
 import { defaultLayoutGrid, MAX_LAYOUT_GRIDS, type DesignNode, type LayoutGrid } from './model'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 import { getNumberFormat } from './intl-text'
 import { commitPendingEdits } from './pending-edits'
 import { usePropertyText } from './property-interface-messages'
@@ -19,9 +20,12 @@ import { pruneInvalidIndexedBindings } from './paint-row-clipboard'
 import { clearLayoutGridEditBindings, remapLayoutGridBindings, type LayoutGridBindingField } from './node-binding-cleanup'
 import { inspectorPopoverScale, shouldYieldInspectorPopoverEscape } from './inspector-popover-placement'
 
-function GridFields({ grid, update, unitScale, editor, nodeId, nodeIds, index }: {
+type LinearGridPreset = Pick<LayoutGrid, 'count' | 'gutter' | 'margin' | 'alignment' | 'sectionSize'>
+
+function GridFields({ grid, update, onAxisChange, unitScale, editor, nodeId, nodeIds, index }: {
   grid: LayoutGrid
   update: (patch: Partial<LayoutGrid>, clearFields?: readonly LayoutGridBindingField[]) => void
+  onAxisChange: (axis: LayoutGrid['axis']) => void
   unitScale: number
   editor: Editor; nodeId: string; nodeIds?: readonly string[]; index: number
 }) {
@@ -46,11 +50,8 @@ function GridFields({ grid, update, unitScale, editor, nodeId, nodeIds, index }:
         { value: 'uniform' as const, label: tr('方块') },
       ]}
       onChange={axis => {
-        // Uniform grids need a fixed square block size and never stretch across
-        // unequal axes; initializing alignment + sectionSize + zero gutter/count keeps crisp square grid lines.
-        update(axis === 'uniform'
-          ? { axis, alignment: grid.alignment === 'stretch' ? 'start' : (grid.alignment ?? 'start'), sectionSize: grid.sectionSize ?? 32, count: 0, gutter: 0 }
-          : { axis })
+        if (axis === grid.axis) return
+        onAxisChange(axis)
       }} /></label>
     <label className="labeled-select">{tr('网格对齐')}<MenuSelect
       label={tr('网格对齐')}
@@ -114,9 +115,26 @@ export function LayoutGuidePanel({ editor, frame, frames, ids, compact = false }
   const firstSignature = targetFrames.length > 1 ? JSON.stringify(firstGrids) : ''
   const mixed = targetFrames.length > 1 && targetFrames.some(item => JSON.stringify(frameGrids(item)) !== firstSignature)
   const grids = mixed ? [] : firstGrids
-  const parents = editor.parentMap()
-  const allLocked = targetFrames.every(item => isEffectivelyLocked(editor.state.doc, item.id, parents))
-  const units = propertyUnits(editor.state.doc, frame.id, parents)
+  const doc = editor.state.doc
+  const parents = editor.parentMap(doc)
+  const protectedScope = createProtectedNodeScope(doc, parents)
+  const checkedIds = [...new Set([...targetFrames.map(item => item.id), ...ids])]
+  const editingDisabled =
+    editor.readOnly ||
+    isProtectedPage(doc, editor.state.page) ||
+    checkedIds.some(
+      id =>
+        isEffectivelyLocked(doc, id, parents) ||
+        protectedNodeReason(doc, id, protectedScope) !== null,
+    )
+  const units = propertyUnits(doc, frame.id, parents)
+  const savedLinearRef = useRef<Map<number, LinearGridPreset>>(new Map())
+  const savedLinearOwnerRef = useRef('')
+  const selectionKey = `${editor.sessionGeneration}:${targetFrames.map(item => item.id).join(',')}`
+  if (savedLinearOwnerRef.current !== selectionKey) {
+    savedLinearOwnerRef.current = selectionKey
+    savedLinearRef.current.clear()
+  }
   const [active, setActive] = useState<{ index: number; trigger: HTMLButtonElement } | null>(null)
   const popover = useRef<HTMLDivElement>(null)
   const popoverId = useId()
@@ -185,8 +203,9 @@ export function LayoutGuidePanel({ editor, frame, frames, ids, compact = false }
       window.removeEventListener('scroll', place, true)
     }
   }, [active, editor, hasGrid])
-  const edit = (transform: (current: LayoutGrid[], target: DesignNode) => LayoutGrid[], label: string) =>
-    editor.updateProperties(ids, target => {
+  const edit = (transform: (current: LayoutGrid[], target: DesignNode) => LayoutGrid[], label: string) => {
+    if (editingDisabled) return
+    return editor.updateProperties(ids, target => {
       if (target.kind !== 'frame') return
       const styleEdit = beginSharedStyleEdit(target)
       const current = target.layoutGrids ?? (target.layoutGrid ? [target.layoutGrid] : [])
@@ -200,13 +219,68 @@ export function LayoutGuidePanel({ editor, frame, frames, ids, compact = false }
       pruneInvalidIndexedBindings(target)
       detachEditedSharedStyles(target, styleEdit)
     }, label)
+  }
   const update = (index: number, patch: Partial<LayoutGrid>, clearFields?: readonly LayoutGridBindingField[]) =>
     edit((current, target) => {
       const prev = current[index]
       if (prev) clearLayoutGridEditBindings(target, index, prev, patch, clearFields)
       return current.map((value, i) => i === index ? { ...value, ...patch } : value)
     }, '修改布局网格')
+  const changeAxis = (index: number, currentGrid: LayoutGrid, axis: LayoutGrid['axis']) => {
+    if (axis === 'uniform') {
+      if (currentGrid.axis !== 'uniform') {
+        savedLinearRef.current.set(index, {
+          count: currentGrid.count,
+          gutter: currentGrid.gutter,
+          margin: currentGrid.margin,
+          alignment: currentGrid.alignment ?? 'stretch',
+          sectionSize: currentGrid.sectionSize,
+        })
+      }
+      // Uniform grids need a fixed square block size and never stretch across
+      // unequal axes; initializing alignment + sectionSize + zero gutter/count keeps crisp square grid lines.
+      update(index, {
+        axis,
+        alignment: currentGrid.alignment === 'stretch' ? 'start' : (currentGrid.alignment ?? 'start'),
+        sectionSize: currentGrid.sectionSize ?? 32,
+        count: 0,
+        gutter: 0,
+      })
+      return
+    }
+    if (currentGrid.axis === 'uniform') {
+      const saved = savedLinearRef.current.get(index)
+      if (saved && (saved.count > 0 || saved.gutter > 0 || saved.alignment === 'stretch')) {
+        const restoredAlignment = saved.alignment ?? 'stretch'
+        update(index, {
+          axis,
+          count: saved.count,
+          gutter: saved.gutter,
+          margin: saved.margin,
+          alignment: restoredAlignment,
+          sectionSize: restoredAlignment === 'stretch' ? undefined : saved.sectionSize,
+        })
+        return
+      }
+      const defaults = defaultLayoutGrid()
+      update(index, {
+        axis,
+        count: currentGrid.count > 0 ? currentGrid.count : defaults.count,
+        gutter: currentGrid.gutter > 0 ? currentGrid.gutter : defaults.gutter,
+        alignment: 'stretch',
+        sectionSize: undefined,
+      })
+      return
+    }
+    update(index, { axis })
+  }
   const remove = (index: number) => {
+    const nextSaved = new Map<number, LinearGridPreset>()
+    for (const [savedIndex, preset] of savedLinearRef.current.entries()) {
+      if (savedIndex < index) nextSaved.set(savedIndex, preset)
+      else if (savedIndex > index) nextSaved.set(savedIndex - 1, preset)
+    }
+    savedLinearRef.current = nextSaved
     setActive(current => !current ? null : current.index === index ? null : current.index > index ? { ...current, index: current.index - 1 } : current)
     edit((current, target) => {
       if (index < 0 || index >= current.length) return current
@@ -215,15 +289,17 @@ export function LayoutGuidePanel({ editor, frame, frames, ids, compact = false }
     }, '移除布局网格')
   }
   const addLabel = tr(compact ? '添加布局辅助线' : '添加布局网格')
-  const add = <button type="button" aria-label={addLabel} title={addLabel} disabled={allLocked || targetFrames.every(item => frameGrids(item).length >= MAX_LAYOUT_GRIDS)}
+  const add = <button type="button" aria-label={addLabel} title={addLabel} disabled={editingDisabled || targetFrames.every(item => frameGrids(item).length >= MAX_LAYOUT_GRIDS)}
     onClick={() => edit(current => current.length < MAX_LAYOUT_GRIDS ? [...current, defaultLayoutGrid()] : current, '添加布局网格')}><Plus size={16} /></button>
   const targetIds = targetFrames.map(item => item.id)
   const fields = (value: LayoutGrid, index: number) => <GridFields grid={value}
-    update={(patch, clearFields) => update(index, patch, clearFields)} unitScale={value.axis === 'row' ? units.y : units.x}
+    update={(patch, clearFields) => update(index, patch, clearFields)}
+    onAxisChange={axis => changeAxis(index, value, axis)}
+    unitScale={value.axis === 'row' ? units.y : units.x}
     editor={editor} nodeId={frame.id} nodeIds={targetIds} index={index} />
   if (!compact) return <div className="layout-grid-list">
     <h4 id="layout-grid-settings" tabIndex={-1}>{tr('布局网格')} {add}</h4>
-    {grids.map((value, index) => <fieldset key={index} className="layout-grid-editor" data-testid="layout-grid-editor" disabled={allLocked}>
+    {grids.map((value, index) => <fieldset key={index} className="layout-grid-editor" data-testid="layout-grid-editor" disabled={editingDisabled}>
       <legend>{tr('布局网格')} {index + 1}</legend>
       <label className="check-row"><input type="checkbox" aria-label={tr('显示布局网格')}
         checked={value.visible} onChange={event => update(index, { visible: event.target.checked })} />{tr('显示网格')}</label>
@@ -251,9 +327,9 @@ export function LayoutGuidePanel({ editor, frame, frames, ids, compact = false }
             else if (commitPendingEdits(editor)) setActive({ index, trigger: event.currentTarget })
           }}><Icon size={16} /><span title={summary}>{summary}</span></button>
         <button type="button" aria-label={`${tr('显示布局网格')} · ${summary}`} aria-pressed={value.visible}
-          disabled={allLocked} onClick={() => update(index, { visible: !value.visible })}>{value.visible ? <Eye size={14} /> : <EyeOff size={14} />}</button>
+          disabled={editingDisabled} onClick={() => update(index, { visible: !value.visible })}>{value.visible ? <Eye size={14} /> : <EyeOff size={14} />}</button>
         <button type="button" title={tr('移除网格')} aria-label={`${tr('移除网格')} · ${summary}`}
-          disabled={allLocked} onClick={() => remove(index)}><Minus size={16} /></button>
+          disabled={editingDisabled} onClick={() => remove(index)}><Minus size={16} /></button>
       </div>
     })}
     {active && grid && <div ref={popover} id={popoverId} role="dialog" tabIndex={-1}
@@ -266,7 +342,7 @@ export function LayoutGuidePanel({ editor, frame, frames, ids, compact = false }
         <strong>{settings}</strong>
         <button type="button" aria-label={tr('关闭')} onClick={() => close(true)}><X size={14} /></button>
       </div>
-      <fieldset className="layout-grid-editor" data-testid="layout-grid-editor" disabled={allLocked}>{fields(grid, active.index)}</fieldset>
+      <fieldset className="layout-grid-editor" data-testid="layout-grid-editor" disabled={editingDisabled}>{fields(grid, active.index)}</fieldset>
     </div>}
   </section>
 }

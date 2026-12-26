@@ -1,3 +1,4 @@
+import { protectedPageIds } from '../fig-document'
 import { immutableDocument } from '../immutable-document'
 import { kernelLayout, kernelTextLayout } from '../kernel/picking'
 import { validateDocument } from '../model'
@@ -134,8 +135,18 @@ function reachableOnPage(document: DesignDocument, page: DesignDocument['pages']
 /** Select in authored child order using the page's validated ownership walk. */
 export function contextEntries(document: DesignDocument, input: ContextOptions = {}) {
   const options = contextOptions(input as Record<string, unknown>)
-  const page = document.pages.find(item => item.id === (options.pageId ?? document.pages[0]?.id))
-  if (!page) throw new AutomationError('invalid_params', 'Page does not exist')
+  const hiddenPages = protectedPageIds(document)
+  const targetPageId = options.pageId ?? document.pages.find(item => !hiddenPages.has(item.id))?.id
+  const page = targetPageId === undefined ? undefined : document.pages.find(item => item.id === targetPageId)
+  if (!page) {
+    if (options.pageId === undefined && document.pages.length > 0) {
+      throw new AutomationError('protected_page', 'Cannot inspect a protected or read-only library page')
+    }
+    throw new AutomationError('invalid_params', 'Page does not exist')
+  }
+  if (hiddenPages.has(page.id)) {
+    throw new AutomationError('protected_page', 'Cannot inspect a protected or read-only library page')
+  }
   const reachable = reachableOnPage(document, page)
   const requested = options.nodeIds === undefined ? page.children : [...new Set(options.nodeIds)]
   if (!requested.length && options.nodeIds !== undefined) throw new AutomationError('invalid_params', 'nodeIds must not be empty')

@@ -1,5 +1,5 @@
 import React from 'react'
-import { blank, node, defaultTextStyle, validateDocument, type DesignDocument, type DesignNode } from './model'
+import { blank, node, defaultTextStyle, SHADER_CODE_LAYER_SCHEMA, validateDocument, type DesignDocument, type DesignNode } from './model'
 import { kernelTextLayout } from './kernel/picking'
 import { cssFontStyle } from './svg-font-face'
 import { xmlSafeText } from './svg-xml'
@@ -7,10 +7,11 @@ import { xmlSafeText } from './svg-xml'
 export const EDITABLE_TEXT_WARNING = 'Editable SVG references font families without embedding fonts. Missing fonts, fallback, shaping and browser layout can change appearance; use outlines for visual fidelity.'
 const EDITABLE_RUN_COLOR_RE = /^(?:#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})|color\(\s*(?:srgb|display-p3)\s+-?(?:\d+\.?\d*|\.\d+)\s+-?(?:\d+\.?\d*|\.\d+)\s+-?(?:\d+\.?\d*|\.\d+)(?:\s*\/\s*(?:\d+\.?\d*|\.\d+)%?)?\s*\))$/i
 const EDITABLE_TEXT_STYLE_RE = /^(?:white-space\s*:\s*pre|mix-blend-mode\s*:\s*(?:normal|multiply|screen|overlay|darken|lighten|color-dodge|color-burn|hard-light|soft-light|difference|exclusion|hue|saturation|color|luminosity))$/i
+const EDITABLE_BASELINE_SHIFT_RE = /^-?(?:\d+\.?\d*|\.\d+)px$/
 function supported(n: DesignNode) {
   const s = n.textStyle
   if (n.textRuns?.some(r => r.color && !EDITABLE_RUN_COLOR_RE.test(r.color.trim()))) throw new Error('Editable SVG run colors require hexadecimal or CSS Color 4 sRGB/Display P3 colors')
-  if (n.textPath || s?.writingMode === 'vertical' || s?.features?.length || s?.variations?.length || s?.align === 'justify' || (s?.textCase && s.textCase !== 'original') || n.textRuns?.some(r => r.paragraph?.align === 'justify' || r.link || (r.textCase && r.textCase !== 'original')))
+  if (n.textPath || s?.writingMode === 'vertical' || s?.features?.length || s?.variations?.length || s?.align === 'justify' || (s?.textCase && s.textCase !== 'original') || n.textRuns?.some(r => r.paragraph?.align === 'justify' || r.link || r.features?.length || r.variations !== undefined || (r.textCase && r.textCase !== 'original')))
     throw new Error('Editable SVG does not support text paths, vertical/justified text, OpenType overrides, case transforms or links; use outlines')
   if (n.fills.filter(p => p.visible).length !== 1 || n.strokes.some(s => s.visible)) throw new Error('Editable SVG requires one visible text fill and no text strokes; use outlines')
 }
@@ -50,13 +51,22 @@ export function EditableSvgText({ n, fonts, paintProps }: { n: DesignNode; fonts
       const cuts = [...new Set([line.start, line.end, ...(n.textRuns || []).flatMap(r => [r.start,r.end]).filter(p => p > line.start && p < line.end)])].sort((a,b)=>a-b)
       const ellipsisRun = isTruncatedLastLine ? n.textRuns?.find(r => r.start <= line.start && r.end > line.start) : undefined
       const ellipsisFont = ellipsisRun?.fontId || n.textStyle?.fontId || 'default'
-      return <tspan key={i} x={x} y={glyph?.y ?? line.y + n.fontSize}>{cuts.slice(0,-1).map((start,j) => {
+      const firstGlyphRun = glyph ? n.textRuns?.find(r => r.start <= glyph.cluster && r.end > glyph.cluster) : undefined
+      const unshiftedGlyph = glyphs.find(g => {
+        const run = n.textRuns?.find(r => r.start <= g.cluster && r.end > g.cluster)
+        return !run?.baselineOffset
+      })
+      const lineY = unshiftedGlyph?.y ?? (glyph ? glyph.y + (firstGlyphRun?.baselineOffset ?? 0) : line.y + n.fontSize)
+      return <tspan key={i} x={x} y={lineY}>{cuts.slice(0,-1).map((start,j) => {
         const run = n.textRuns?.find(r => r.start <= start && r.end > start)
         const runFont = run?.fontId || n.textStyle?.fontId || 'default'
         const textStyleDeco = n.textStyle as (typeof n.textStyle & { underline?: boolean; strikethrough?: boolean }) | undefined
         const hasUnderline = run?.underline ?? textStyleDeco?.underline
         const hasStrike = run?.strikethrough ?? textStyleDeco?.strikethrough
-        return <tspan key={j} fontFamily={cssFamily(run?.fontId)} fontSize={run?.fontSize || n.fontSize} fontStyle={italicFor(runFont, run?.italic) ? 'italic' : cssFontStyle(family(runFont), fonts?.[runFont]?.postscript)} fontWeight={run?.weight || n.textStyle?.weight || 400} letterSpacing={run?.letterSpacing} fill={run?.color || paintProps.fill} textDecoration={[hasUnderline ? 'underline' : '', hasStrike ? 'line-through' : ''].filter(Boolean).join(' ') || undefined}>{xmlSafeText(n.text.slice(start,cuts[j+1]).replace(/\n/g,''))}</tspan>
+        const baselineShift = run?.baselineOffset !== undefined && Number.isFinite(run.baselineOffset) && run.baselineOffset !== 0
+          ? `${Math.round(run.baselineOffset * 1000) / 1000}px`
+          : undefined
+        return <tspan key={j} fontFamily={cssFamily(run?.fontId)} fontSize={run?.fontSize || n.fontSize} fontStyle={italicFor(runFont, run?.italic) ? 'italic' : cssFontStyle(family(runFont), fonts?.[runFont]?.postscript)} fontWeight={run?.weight || n.textStyle?.weight || 400} letterSpacing={run?.letterSpacing} baselineShift={baselineShift} fill={run?.color || paintProps.fill} textDecoration={[hasUnderline ? 'underline' : '', hasStrike ? 'line-through' : ''].filter(Boolean).join(' ') || undefined}>{xmlSafeText(n.text.slice(start,cuts[j+1]).replace(/\n/g,''))}</tspan>
       })}{isTruncatedLastLine ? <tspan key="ellipsis" data-truncation-ellipsis="1" fontFamily={cssFamily(ellipsisRun?.fontId)} fontSize={ellipsisRun?.fontSize || n.fontSize} fontStyle={italicFor(ellipsisFont, ellipsisRun?.italic) ? 'italic' : cssFontStyle(family(ellipsisFont), fonts?.[ellipsisFont]?.postscript)} fontWeight={ellipsisRun?.weight || n.textStyle?.weight || 400} letterSpacing={0} fill={ellipsisRun?.color || paintProps.fill}>…</tspan> : null}</tspan>
     })}
   </text>
@@ -72,13 +82,17 @@ export function readEditableSvgText(el: Element, target: DesignNode, fonts: Desi
   // The ordinary importer does not visit these model-backed descendants.
   // Charge them to its SAME depth/node budget before reading the model. Walk
   // with DOM pointers, avoiding recursion or an unbounded selector result.
-  const allowedChildAttrs = ['x','y','font-family','font-size','font-style','font-weight','letter-spacing','fill','text-decoration','data-list-marker','data-truncation-ellipsis']
+  const allowedChildAttrs = ['x','y','font-family','font-size','font-style','font-weight','letter-spacing','baseline-shift','fill','text-decoration','data-list-marker','data-truncation-ellipsis']
   let child: Element | null = el.firstElementChild, relativeDepth = 1
   let markerCount = 0
   let sawEllipsis = false
   while (child) {
     admitDescendant(relativeDepth)
     if (child.localName !== 'tspan' || Array.from(child.attributes).some(a => !allowedChildAttrs.includes(a.name))) throw new Error('Unsupported editable SVG text child or attribute')
+    const baselineShiftAttr = child.getAttribute('baseline-shift')
+    if (baselineShiftAttr !== null && !EDITABLE_BASELINE_SHIFT_RE.test(baselineShiftAttr.trim())) {
+      throw new Error('Unsupported editable SVG text child or attribute')
+    }
     const isMarker = child.hasAttribute('data-list-marker')
     const isEllipsis = child.hasAttribute('data-truncation-ellipsis')
     if (isMarker && isEllipsis) throw new Error('Unsupported editable SVG text child or attribute')
@@ -131,10 +145,10 @@ export function readEditableSvgText(el: Element, target: DesignNode, fonts: Desi
   if (probe.textStyle) { probe.textStyle = {...probe.textStyle, fontId: resolve(probe.textStyle.fontId ?? 'default'), fallbacks: Array.isArray(probe.textStyle.fallbacks) ? probe.textStyle.fallbacks.map(resolve) : probe.textStyle.fallbacks} }
   if (embeddedDefault && probe.textStyle && probe.textStyle.fontId !== '__svg_bundled_default' && !probe.textStyle.fallbacks.includes('__svg_bundled_default')) probe.textStyle.fallbacks = [...probe.textStyle.fallbacks, '__svg_bundled_default']
   if (Array.isArray(probe.textRuns)) probe.textRuns = probe.textRuns.map(r=>({...r,...(r.fontId ? {fontId:resolve(r.fontId)} : {})}))
-  // The reader must validate its own exported italic (27), list (33) and
-  // ending-truncation (37) text. Use the newest schema for this admission
-  // probe; the target document keeps its authored version.
-  const doc = blank(); doc.schemaVersion = 39; doc.fonts = fonts; doc.nodes[probe.id] = probe; doc.pages[0].children = [probe.id]
+  // The reader must validate its own exported italic (27), list (33),
+  // ending-truncation (37), and baselineOffset (43) text. Use the newest
+  // schema for this admission probe; the target document promotes as needed.
+  const doc = blank(); doc.schemaVersion = SHADER_CODE_LAYER_SCHEMA; doc.fonts = fonts; doc.nodes[probe.id] = probe; doc.pages[0].children = [probe.id]
   if (probe.textRuns?.some(r => r.color && /^color\(\s*(?:display-p3|srgb)\b/i.test(r.color.trim()))) {
     doc.colorManagement = { documentSpace: 'display-p3', compositingSpace: 'display-p3', referenceWhiteNits: 203, peakLuminanceNits: 203 }
     delete doc.rasterProfile

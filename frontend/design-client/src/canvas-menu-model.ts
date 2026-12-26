@@ -10,6 +10,7 @@ import { container, type DesignDocument, type DesignNode, type Point } from './m
 import { maskGroupMaskChild } from './mask-mode'
 import { strokeHasInk } from './stroke-ink'
 import { realPages } from './fig-document'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 import { formatShortcutCombo, shortcutLabel, shortcutLabels, shortcutPlatform, type ShortcutAction, type ShortcutContext } from './shortcut-profiles'
 import { getShortcutProfile, isShortcutProfileExplicit } from './shortcut-preference'
 import { desktopBridge } from './desktop'
@@ -80,10 +81,15 @@ export function lockedSelectionIds(editor: Editor): string[] {
   return [...locked]
 }
 function menuSelection(editor: Editor) {
-  const { doc, selection, busy } = editor.state, nodes = selection.map((id) => doc.nodes[id]).filter(Boolean)
+  const { doc, selection, busy, page } = editor.state, nodes = selection.map((id) => doc.nodes[id]).filter(Boolean)
   const roots = editor.topSelection(), parents = editor.parentMap(), locks = lockedSelectionIds(editor)
-  const mutable = !!roots.length && !locks.length && !busy && !editor.interactionActive
-  return { doc, selection, busy, nodes, roots, parents, locks, mutable }
+  const protectedScope = createProtectedNodeScope(doc, parents)
+  const pageProtected = isProtectedPage(doc, page)
+  const selectionProtected = pageProtected || selection.some((id) => protectedNodeReason(doc, id, protectedScope) !== null)
+  const pageWritable = !editor.readOnly && !pageProtected && !busy && !editor.interactionActive
+  const selectionWritable = !editor.readOnly && !selectionProtected && !busy && !editor.interactionActive
+  const mutable = !!roots.length && !locks.length && selectionWritable
+  return { doc, selection, busy, nodes, roots, parents, locks, pageProtected, selectionProtected, pageWritable, selectionWritable, mutable }
 }
 function canUngroupMenuNodes(doc: DesignDocument, nodes: readonly DesignNode[]) {
   return nodes.length > 0 && nodes.every(n => (['group', 'frame', 'section'].includes(n.kind) || n.booleanOperation) &&
@@ -96,14 +102,15 @@ export function nativeEditorMenuAvailability(editor: Editor, mode: UiMode, canva
   const blocked = !canvasAvailable || editor.state.busy || editor.interactionActive
   const state = !blocked && editor.state.selection.length ? menuSelection(editor) : null
   const devReadOnly = mode === 'figma' && figmaDevMode()
+  const historyWritable = !blocked && !editor.readOnly && !isProtectedPage(editor.state.doc, editor.state.page) && !state?.selectionProtected
   const mutable = !!state?.mutable && !devReadOnly
   const nodes = state?.nodes ?? []
-  const sketchDetach = !!state && mode === 'sketch' && canDetachSketchSymbols(editor)
+  const sketchDetach = mutable && mode === 'sketch' && canDetachSketchSymbols(editor)
   const splitNode = mode === 'figma' && state?.mutable && !devReadOnly && state.roots.length === 1
     ? state.doc.nodes[state.roots[0]] : undefined
   return {
-    undo: !blocked && editor.canUndo,
-    redo: !blocked && editor.canRedo,
+    undo: historyWritable && editor.canUndo,
+    redo: historyWritable && editor.canRedo,
     copy: !!nodes.length,
     cut: mutable,
     delete: mutable,
@@ -112,7 +119,7 @@ export function nativeEditorMenuAvailability(editor: Editor, mode: UiMode, canva
     ungroup: mutable && !!state && canUngroupMenuNodes(state.doc, nodes),
     'detach-instance': mode === 'sketch' ? sketchDetach : mutable && canDetachFigmaMenuNodes(nodes),
     'sketch-detach-all-contents': sketchDetach,
-    'mask-image': mode === 'sketch' && canApplyMaskImage(editor),
+    'mask-image': mode === 'sketch' && mutable && canApplyMaskImage(editor),
     'copy-as-png': !!nodes.length,
     'copy-as-svg': !!nodes.length,
     'copy-as-css': !!nodes.length,
@@ -128,7 +135,7 @@ export function nativeEditorMenuAvailability(editor: Editor, mode: UiMode, canva
   }
 }
 export function canvasMenuItems(editor: Editor, context: ShortcutContext = { profile: getShortcutProfile(), platform: shortcutPlatform(), desktop: !!desktopBridge(), uiMode: interfacePreference.getSnapshot().uiMode, figmaDraw: interfacePreference.getSnapshot().uiMode === 'figma' && figmaDrawMode(), figmaDev: interfacePreference.getSnapshot().uiMode === 'figma' && figmaDevMode(), profileExplicit: isShortcutProfileExplicit() }): CanvasMenuItem[] {
-  const { doc, selection, busy, nodes, roots, parents, locks, mutable } = menuSelection(editor)
+  const { doc, selection, busy, nodes, roots, parents, locks, pageWritable, selectionWritable, mutable } = menuSelection(editor)
   const devReadOnly = context.uiMode === 'figma' && figmaDevMode()
   const hasInstanceChild = nodes.some(n => !!n.instanceOrigin)
   const structurallyMutable = mutable && !hasInstanceChild
@@ -138,8 +145,8 @@ export function canvasMenuItems(editor: Editor, context: ShortcutContext = { pro
   if (nodes.length) items.push(
     { command: 'copy', label: '复制', group: 'clipboard', disabled: busy || editor.interactionActive },
     { command: 'cut', label: '剪切', group: 'clipboard', disabled: !structurallyMutable },
-    { command: 'paste-here', label: '粘贴到此处', group: 'clipboard', disabled: busy || locks.length > 0 || hasInstanceChild },
-    { command: 'paste-in-place', label: '粘贴到原位', group: 'clipboard', disabled: busy || locks.length > 0 || hasInstanceChild },
+    { command: 'paste-here', label: '粘贴到此处', group: 'clipboard', disabled: !selectionWritable || locks.length > 0 || hasInstanceChild },
+    { command: 'paste-in-place', label: '粘贴到原位', group: 'clipboard', disabled: !selectionWritable || locks.length > 0 || hasInstanceChild },
     { command: 'paste-to-replace', label: '粘贴替换', group: 'clipboard', disabled: !structurallyMutable },
     { command: 'paste-over-selection', label: '覆盖粘贴（保留目标）', group: 'clipboard', disabled: !structurallyMutable },
     { command: 'duplicate', label: '创建副本', group: 'clipboard', disabled: !structurallyMutable },
@@ -186,10 +193,10 @@ export function canvasMenuItems(editor: Editor, context: ShortcutContext = { pro
       disabled: !structurallyMutable || nodes.some(n => n.kind === 'section' || n.kind === 'slice' || isSketchHotspot(doc, n) || !!n.instanceOrigin || !!definitionOwner(doc, n.id, parents)),
     },
     { command: 'detach-instance', label: '分离实例', group: 'component', disabled: !mutable || !canDetachFigmaMenuNodes(nodes) },
-    locks.length ? { command: 'unlock-selection', label: locks.some((id) => !selection.includes(id)) ? '解锁图层及父级' : '解锁图层', group: 'visibility', disabled: busy }
-      : { command: 'lock-selection', label: '锁定图层', group: 'visibility', disabled: busy || editor.interactionActive },
-    nodes.every((n) => n.visible) ? { command: 'hide-selection', label: '隐藏图层', group: 'visibility', disabled: busy || editor.interactionActive || locks.length > 0 }
-      : { command: 'show-selection', label: '显示图层', group: 'visibility', disabled: busy || editor.interactionActive || locks.length > 0 },
+    locks.length ? { command: 'unlock-selection', label: locks.some((id) => !selection.includes(id)) ? '解锁图层及父级' : '解锁图层', group: 'visibility', disabled: !selectionWritable || hasInstanceChild }
+      : { command: 'lock-selection', label: '锁定图层', group: 'visibility', disabled: !selectionWritable || hasInstanceChild },
+    nodes.every((n) => n.visible) ? { command: 'hide-selection', label: '隐藏图层', group: 'visibility', disabled: !selectionWritable || locks.length > 0 }
+      : { command: 'show-selection', label: '显示图层', group: 'visibility', disabled: !selectionWritable || locks.length > 0 },
     { command: 'flip-horizontal', label: '水平翻转', group: 'transform', disabled: !structurallyMutable },
     { command: 'flip-vertical', label: '垂直翻转', group: 'transform', disabled: !structurallyMutable },
     { command: 'rotate-180', label: '旋转 180°', group: 'transform', disabled: !structurallyMutable },
@@ -212,7 +219,7 @@ export function canvasMenuItems(editor: Editor, context: ShortcutContext = { pro
     { command: 'image-vectorize', label: '位图转可编辑矢量…', group: 'geometry', disabled: !mutable },
   )
   if (context.uiMode === 'sketch') {
-    if (nodes.length) items.push({ command: 'outline-stroke', label: '轮廓化', group: 'geometry', disabled: !canSketchConvertToOutlines(editor) })
+    if (nodes.length) items.push({ command: 'outline-stroke', label: '轮廓化', group: 'geometry', disabled: !mutable || !canSketchConvertToOutlines(editor) })
   } else if (nodes.length &&
              nodes.every((n) => !n.instanceOrigin && n.kind !== 'slice' && (n.kind === 'text' ? n.text.trim().length > 0 : (!n.component && !n.instance && !n.componentSet))) &&
              nodes.some((n) => (n.kind === 'text' && n.text.trim().length > 0) || n.strokes.some((stroke) => strokeHasInk(n, stroke))))
@@ -266,8 +273,8 @@ export function canvasMenuItems(editor: Editor, context: ShortcutContext = { pro
       { command: 'center-selection', label: '居中选区（保留缩放）', group: 'view' },
     )
   } else items.push(
-    { command: 'paste-here', label: '粘贴到此处', group: 'clipboard', disabled: busy || locks.length > 0 },
-    { command: 'paste-in-place', label: '粘贴到原位', group: 'clipboard', disabled: busy || locks.length > 0 },
+    { command: 'paste-here', label: '粘贴到此处', group: 'clipboard', disabled: !pageWritable || locks.length > 0 },
+    { command: 'paste-in-place', label: '粘贴到原位', group: 'clipboard', disabled: !pageWritable || locks.length > 0 },
     { command: 'select-all', label: '全选', group: 'selection', disabled: !doc.pages.find((p) => p.id === editor.state.page)?.children.length },
     { command: 'zoom-fit', label: '缩放至全部内容', group: 'view', disabled: !doc.pages.find((p) => p.id === editor.state.page)?.children.length },
   )
@@ -275,7 +282,7 @@ export function canvasMenuItems(editor: Editor, context: ShortcutContext = { pro
     const multiEdit = multiEditVariantsStatus(editor)
     if (multiEdit.available) items.push({
       command: 'toggle-multi-edit-variants', label: '同步编辑变体', group: 'component',
-      disabled: multiEdit.disabled, checked: multiEdit.active,
+      disabled: multiEdit.disabled || !selectionWritable, checked: multiEdit.active,
       shortcut: shortcutLabel('toggle-multi-edit-variants', context),
     })
   }
@@ -300,11 +307,11 @@ export function canvasMenuItems(editor: Editor, context: ShortcutContext = { pro
       : singleEditable)
     items.push(
       { command: 'edit-selection', label: '进入编辑', group: 'structure', disabled: !editContext },
-      { command: 'close-path', label: canOpenSelectionPath(editor) ? '开放路径' : '闭合路径', group: 'path', disabled: !canCloseSelectionPath(editor) },
-      { command: 'join-paths', label: '连接路径', group: 'path', disabled: !canJoinSelectionPaths(editor) },
-      { command: 'reverse-order', label: '倒序', group: 'path', disabled: !canReverseSelectionOrder(editor) },
-      { command: 'rotate-copies', label: '旋转副本', group: 'path', disabled: !canRotateCopies(editor) },
-      { command: 'flatten-to-bitmap', label: '拼合选中图像', group: 'geometry', disabled: !canFlattenSelectionToBitmap(editor) },
+      { command: 'close-path', label: canOpenSelectionPath(editor) ? '开放路径' : '闭合路径', group: 'path', disabled: !mutable || !canCloseSelectionPath(editor) },
+      { command: 'join-paths', label: '连接路径', group: 'path', disabled: !mutable || !canJoinSelectionPaths(editor) },
+      { command: 'reverse-order', label: '倒序', group: 'path', disabled: !mutable || !canReverseSelectionOrder(editor) },
+      { command: 'rotate-copies', label: '旋转副本', group: 'path', disabled: !mutable || !canRotateCopies(editor) },
+      { command: 'flatten-to-bitmap', label: '拼合选中图像', group: 'geometry', disabled: !mutable || !canFlattenSelectionToBitmap(editor) },
       { command: 'select-containing-symbol', label: '选择包含的组件', group: 'selection',
         disabled: !single || !containingSymbolId(doc, single.id, parents) },
     )
@@ -315,8 +322,8 @@ export function canvasMenuItems(editor: Editor, context: ShortcutContext = { pro
     { command: 'zoom-previous-frame', label: '缩放到上一画板', group: 'view', disabled: !hasFrame },
     { command: 'next-page', label: '下一页', group: 'view', disabled: pageIndex < 0 || pageIndex >= visiblePages.length - 1 },
     { command: 'previous-page', label: '上一页', group: 'view', disabled: pageIndex <= 0 },
-    { command: 'undo', label: '撤销', group: 'history', disabled: !editor.canUndo || busy },
-    { command: 'redo', label: '重做', group: 'history', disabled: !editor.canRedo || busy },
+    { command: 'undo', label: '撤销', group: 'history', disabled: !selectionWritable || !editor.canUndo },
+    { command: 'redo', label: '重做', group: 'history', disabled: !selectionWritable || !editor.canRedo },
   )
   if (hasActiveCodePreview(editor)) items.push({
     command: 'copy-as-design-layers', label: '复制为设计图层', group: 'copy-as', disabled: busy || editor.interactionActive,
@@ -349,9 +356,8 @@ export function canvasMenuItems(editor: Editor, context: ShortcutContext = { pro
 }
 
 export function sketchSelectionCommands(editor: Editor) {
-  const { doc, selection, busy } = editor.state
-  const roots = editor.topSelection(), chosen = new Set(roots), parents = editor.parentMap()
-  const mutable = roots.length > 0 && !busy && !editor.interactionActive && !lockedSelectionIds(editor).length
+  const { doc, selection, roots, parents, mutable } = menuSelection(editor)
+  const chosen = new Set(roots)
   const parentsOfSelection = new Set(roots.map(id => parents.get(id)))
   const canStep = (step: 1 | -1) => mutable && !roots.some(id => !!doc.nodes[id]?.instanceOrigin) && [...parentsOfSelection].some(parent => {
     const siblings = (parent && doc.nodes[parent]?.children) || doc.pages.find(page => page.id === parent)?.children
@@ -498,6 +504,7 @@ function emptyCanvasMenu(editor: Editor, context: ShortcutContext, uiMode: UiMod
   const locale = interfacePreference.getSnapshot().locale
   const text = (zh: string, en: string) => locale === 'en' ? en : zh
   const disabled = editor.state.busy || editor.interactionActive
+  const pageWritable = !disabled && !editor.readOnly && !isProtectedPage(editor.state.doc, editor.state.page)
   const pageChildren = editor.state.doc.pages.find(page => page.id === editor.state.page)?.children.length ?? 0
   const layoutShortcut = uiMode === 'sketch'
     ? (context.platform === 'mac' ? formatShortcutCombo('Ctrl+L', 'mac') : undefined)
@@ -508,7 +515,7 @@ function emptyCanvasMenu(editor: Editor, context: ShortcutContext, uiMode: UiMod
     shortcut: 'shortcut' in extra ? extra.shortcut : menuShortcut(command, context),
   })
   if (uiMode === 'figma') return [
-    row('paste-here', '粘贴到此处', 'Paste here', 'clipboard', { disabled: figmaDevMode() }),
+    row('paste-here', '粘贴到此处', 'Paste here', 'clipboard', { disabled: figmaDevMode() || !pageWritable }),
     row('select-all', '全选', 'Select all', 'selection', { disabled: !pageChildren }),
     row('check-designs', '检查设计', 'Check designs', 'component', { disabled: !pageChildren }),
     row('toggle-rulers', '标尺', 'Rulers', 'view', { checked: !!editor.state.rulers }),
@@ -524,7 +531,7 @@ function emptyCanvasMenu(editor: Editor, context: ShortcutContext, uiMode: UiMod
     row('zoom-100', '缩放至 100%', 'Zoom to 100%', 'zoom'),
   ]
   return [
-    row('paste-here', '粘贴', 'Paste', 'clipboard', { shortcut: menuShortcut('paste', context) }),
+    row('paste-here', '粘贴', 'Paste', 'clipboard', { disabled: !pageWritable, shortcut: menuShortcut('paste', context) }),
     row('select-all', '全选', 'Select All', 'selection', { disabled: !pageChildren }),
     row('zoom-100', '缩放至实际尺寸', 'Actual Size', 'zoom'),
     row('zoom-fit', '适应画布', 'Fit Canvas', 'zoom'),
@@ -564,21 +571,20 @@ export function canvasContextItems(editor: Editor, context: ShortcutContext, uiM
   origin: ContextMenuOrigin = editor.state.selection.length ? 'canvas' : 'empty-canvas'): CanvasMenuItem[] {
   if (origin === 'empty-canvas') return emptyCanvasMenu(editor, { ...context, uiMode }, uiMode)
   const available = new Map(canvasMenuItems(editor, { ...context, uiMode }).map(item => [item.command, item]))
+  const selectionState = menuSelection(editor)
   const { busy, selection } = editor.state
   const disabled = busy || editor.interactionActive
   const locale = interfacePreference.getSnapshot().locale
   const devReadOnly = uiMode === 'figma' && figmaDevMode()
   if (uiMode === 'sketch') {
     const commands = sketchSelectionCommands(editor)
+    const { parents, mutable, selectionWritable, nodes: selectedNodes } = selectionState
     if (selection.length) available.set('move-to-page', {
       command: 'move-to-page', label: canvasText[locale].moveToPage, group: 'stack',
-      disabled: disabled || realPages(editor.state.doc).length < 2 ||
-        !pageMoveRoots(editor.state.doc, editor.state.page, selection, editor.parentMap()),
+      disabled: !mutable || realPages(editor.state.doc).length < 2 ||
+        !pageMoveRoots(editor.state.doc, editor.state.page, selection, parents),
     })
     const en = locale === 'en'
-    const parents = editor.parentMap()
-    const mutable = !disabled && !lockedSelectionIds(editor).length && editor.topSelection().length > 0
-    const selectedNodes = selection.map(id => editor.state.doc.nodes[id]).filter(Boolean)
     const hasInstanceChild = selectedNodes.some(n => !!n.instanceOrigin)
     const structurallyMutable = mutable && !hasInstanceChild
     const nested = selection.some(id => parents.get(id) !== editor.state.page)
@@ -595,8 +601,8 @@ export function canvasContextItems(editor: Editor, context: ShortcutContext, uiM
       add('detach-instance', source ? '分离组件' : '分离实例', source ? 'Detach Component' : 'Detach Instance', mutable, 'component')
       add('sketch-detach-all-contents', '分离全部内容', 'Detach All Contents', mutable, 'component')
     } else available.delete('detach-instance')
-    add('sketch-replace-layer-style', '替换图层样式…', 'Replace Layer Style…', canReplaceSketchSelection(editor, 'paint'), 'style')
-    add('sketch-replace-with-component', '替换组件…', 'Replace Component…', canReplaceSketchSelection(editor, 'component'), 'component')
+    add('sketch-replace-layer-style', '替换图层样式…', 'Replace Layer Style…', mutable && canReplaceSketchSelection(editor, 'paint'), 'style')
+    add('sketch-replace-with-component', '替换组件…', 'Replace Component…', mutable && canReplaceSketchSelection(editor, 'component'), 'component')
     add('sketch-copy-css', '拷贝 CSS 代码', 'Copy CSS Code', !!selection.length, 'copy-as')
     add('sketch-copy-layer-id', '拷贝图层 ID', 'Copy Layer ID', !!selection.length, 'copy-as')
     add('copy-as-html', '拷贝为 HTML', 'Copy as HTML', !!selection.length, 'copy-as')
@@ -610,7 +616,7 @@ export function canvasContextItems(editor: Editor, context: ShortcutContext, uiM
     add('graphic-selection', '图形', 'Graphic', commands.canGroup, 'structure')
     add('duplicate-behind', '在后面复制', 'Duplicate Behind', structurallyMutable, 'clipboard')
     add('duplicate-without-interactions', '复制但不含交互', 'Duplicate Without Interactions', structurallyMutable, 'clipboard')
-    add('paste-as-rich-text', '粘贴为富文本', 'Paste as Rich Text', !disabled, 'clipboard')
+    add('paste-as-rich-text', '粘贴为富文本', 'Paste as Rich Text', selectionWritable, 'clipboard')
     add('sketch-move-up', '移至父级', 'Move to Parent', structurallyMutable && nested, 'order')
     add('sketch-move-to-top', '移至画布', 'Move to Canvas', structurallyMutable && nested, 'order')
     const isStackItem = selection.length > 0 && selection.every(id => {
@@ -670,17 +676,17 @@ export function canvasContextItems(editor: Editor, context: ShortcutContext, uiM
       })
     }
     if (selection.length && selection.every(id => isImageLayer(editor.state.doc.nodes[id]))) {
-      add('sketch-image-replace', '替换…', 'Replace…', canReplaceImageLayer(editor), 'image')
-      add('sketch-image-remove-bg-people', '从人物移除背景', 'Remove Background from People', canRemoveImageBackground(editor), 'image')
-      add('sketch-image-remove-bg-object', '从对象移除背景', 'Remove Background from Object', canRemoveImageBackground(editor), 'image')
-      add('sketch-image-trim-transparency', '裁剪透明区域', 'Trim Transparency', canTrimImageTransparency(editor), 'image')
-      add('sketch-image-reduce-size', '减小图像大小…', 'Reduce Image Size…', canReduceImageSize(editor), 'image')
-      add('sketch-image-replace-with-fill', '将图像替换为填充', 'Replace Image with Fill', canReplaceImageWithFill(editor), 'image')
+      add('sketch-image-replace', '替换…', 'Replace…', mutable && canReplaceImageLayer(editor), 'image')
+      add('sketch-image-remove-bg-people', '从人物移除背景', 'Remove Background from People', mutable && canRemoveImageBackground(editor), 'image')
+      add('sketch-image-remove-bg-object', '从对象移除背景', 'Remove Background from Object', mutable && canRemoveImageBackground(editor), 'image')
+      add('sketch-image-trim-transparency', '裁剪透明区域', 'Trim Transparency', mutable && canTrimImageTransparency(editor), 'image')
+      add('sketch-image-reduce-size', '减小图像大小…', 'Reduce Image Size…', mutable && canReduceImageSize(editor), 'image')
+      add('sketch-image-replace-with-fill', '将图像替换为填充', 'Replace Image with Fill', mutable && canReplaceImageWithFill(editor), 'image')
     }
     available.set('swap-fills-and-strokes', {
       command: 'swap-fills-and-strokes', group: 'style',
       label: en ? 'Swap Fills and Borders' : '交换填充和边框',
-      disabled: disabled || !selectedPaintSwap(editor)?.length,
+      disabled: !mutable || !selectedPaintSwap(editor)?.length,
       shortcut: shortcutLabel('swap-fills-and-strokes', { ...context, uiMode }),
     })
     available.set('fit-pixel-bounds', { command: 'fit-pixel-bounds', group: 'geometry', disabled: !structurallyMutable,
@@ -691,12 +697,12 @@ export function canvasContextItems(editor: Editor, context: ShortcutContext, uiM
     for (const command of alignmentCommandIds) {
       const { label, mode } = alignmentCommands[command]
       available.set(command, { command, label: label[en ? 1 : 0], group: 'alignment',
-        disabled: hasInstanceChild || (mode === 'distribute' ? !distribute : !align),
+        disabled: !structurallyMutable || (mode === 'distribute' ? !distribute : !align),
         shortcut: shortcutLabel(command, { ...context, uiMode }) })
     }
     if (selection.length) available.set('make-grid', {
       command: 'make-grid', label: en ? 'Make Grid…' : '制作网格…', group: 'arrange',
-      disabled: disabled || !canMakeSketchGrid(editor),
+      disabled: !mutable || !canMakeSketchGrid(editor),
     })
     add('set-tool-scale', '缩放…', 'Scale…', structurallyMutable, 'transform')
     if (commands.canCombine) {
@@ -707,7 +713,7 @@ export function canvasContextItems(editor: Editor, context: ShortcutContext, uiM
     }
     add('export-selected', '导出所选…', 'Export Selected…', selection.length > 0, 'export')
     available.set('paste', { command: 'paste', label: en ? 'Paste' : '粘贴', group: 'clipboard',
-      disabled: disabled || hasInstanceChild, shortcut: shortcutLabel('paste', context) })
+      disabled: !selectionWritable || hasInstanceChild, shortcut: shortcutLabel('paste', context) })
     if (selection.length && !available.has('ungroup'))
       available.set('ungroup', { command: 'ungroup', label: '', group: 'structure', shortcut: shortcutLabel('ungroup', context) })
     return sketchContextOrder.flatMap(command => {
@@ -740,7 +746,7 @@ export function canvasContextItems(editor: Editor, context: ShortcutContext, uiM
   const single = roots.length === 1 ? roots[0] : undefined
   const instances = roots.length > 0 && roots.every(node => !!node.instance)
   const changed = instances && roots.some(node => instanceHasChanges(editor.state.doc, node.id))
-  const editable = !disabled && !lockedSelectionIds(editor).length
+  const editable = selectionState.selectionWritable && !selectionState.locks.length
   const addFigma = (command: EditorCommand, zh: string, en: string, allowed: boolean, group: string, readOnly = false) => {
     available.set(command, {
       command, group, label: locale === 'en' ? en : zh,

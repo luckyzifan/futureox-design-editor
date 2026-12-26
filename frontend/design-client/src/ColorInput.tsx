@@ -22,6 +22,7 @@ type ColorInputProps = {
   label: string
   target?: PaintColorTarget
   editableHex?: boolean
+  disabled?: boolean
   editor?: Editor | null
   nodeId?: string
   variablePath?: string
@@ -154,6 +155,7 @@ function LegacyColorInput({
   onChange,
   label,
   editableHex,
+  disabled = false,
   editor: editorProp,
   nodeId,
   variablePath,
@@ -164,6 +166,7 @@ function LegacyColorInput({
   onChange: (value: string, opacity?: number) => void
   label: string
   editableHex?: boolean
+  disabled?: boolean
   editor?: Editor | null
   nodeId?: string
   variablePath?: string
@@ -199,6 +202,7 @@ function LegacyColorInput({
       data-variable-path={variablePath}
       data-bound-variable={boundVariableId}
       onKeyDown={(e) => {
+        if (disabled) return
         if (
           e.ctrlKey &&
           !e.metaKey &&
@@ -222,10 +226,11 @@ function LegacyColorInput({
             aria-label={editableHex ? (en ? `${label} picker` : `${label} 色板`) : label}
             aria-haspopup="dialog"
             aria-expanded={pickerOpen}
+            disabled={disabled}
             style={{ background: shown.toLowerCase() }}
             onClick={(e) => {
               e.preventDefault()
-              if (e.currentTarget.matches(':disabled')) return
+              if (disabled || e.currentTarget.matches(':disabled')) return
               if (resolvedEditor && (resolvedEditor.interactionActive || !commitPendingEdits(resolvedEditor))) return
               setError('')
               setPickerTab(e.altKey ? 'libraries' : 'custom')
@@ -243,6 +248,7 @@ function LegacyColorInput({
             onSample={() => void sample()} />}
           {editableHex ? (
             <DraftInput type="text" aria-label={label} className="color-readout" size={8} spellCheck={false}
+              disabled={disabled}
               value={shown} diagnosticFamily={InputFamily.color} normalize={normalizeHexEntry}
               validate={next => hexColor.test(next) || !!parseColorInput(next)} onCommit={next => onChange(commitPaintReadout(next, value, documentSpace))} />
           ) : (variableReadout ?? <span className="color-readout">{shown}</span>)}
@@ -257,10 +263,11 @@ function LegacyColorInput({
             aria-label={editableHex ? (en ? `${label} picker` : `${label} 色板`) : label}
             aria-haspopup="dialog"
             aria-expanded={pickerOpen}
+            disabled={disabled}
             style={{ background: previewPaint ?? compact.hex.toLowerCase() }}
             onClick={(e) => {
               e.preventDefault()
-              if (e.currentTarget.matches(':disabled')) return
+              if (disabled || e.currentTarget.matches(':disabled')) return
               if (resolvedEditor && (resolvedEditor.interactionActive || !commitPendingEdits(resolvedEditor))) return
               setError('')
               setPickerTab(e.altKey ? 'libraries' : 'custom')
@@ -278,6 +285,7 @@ function LegacyColorInput({
             onSample={() => void sample()} />}
           {editableHex ? (
             <DraftInput type="text" aria-label={label} className="color-readout" size={12} spellCheck={false}
+              disabled={disabled}
               value={compact.text} diagnosticFamily={InputFamily.color}
               normalize={text => text.trim()}
               validate={next => {
@@ -296,10 +304,11 @@ function LegacyColorInput({
         <>
           <button ref={wideSwatch} type="button" className="color-swatch-trigger" data-color={value} aria-haspopup="dialog" aria-expanded={pickerOpen}
             aria-label={editableHex ? (en ? `${label} picker` : `${label} 色板`) : label}
+            disabled={disabled}
             style={{ background: previewPaint }}
             onClick={(e) => {
               e.preventDefault()
-              if (e.currentTarget.matches(':disabled')) return
+              if (disabled || e.currentTarget.matches(':disabled')) return
               if (resolvedEditor && (resolvedEditor.interactionActive || !commitPendingEdits(resolvedEditor))) return
               setError('')
               setPickerTab(e.altKey ? 'libraries' : 'custom')
@@ -313,6 +322,7 @@ function LegacyColorInput({
             onSample={() => void sample()} />}
           {editableHex ? (
             <DraftInput type="text" aria-label={label} className="color-readout" size={Math.max(8, wideReadout.length + 1)} spellCheck={false}
+              disabled={disabled}
               value={wideReadout} diagnosticFamily={InputFamily.color}
               normalize={text => commitPaintReadout(text, value, documentSpace)}
               validate={next => validColor(next, true)} onCommit={next => onChange(next)} />
@@ -323,13 +333,14 @@ function LegacyColorInput({
           {/^color\(/i.test(value) && <GamutBadge color={value} />}
           <DraftInput diagnosticFamily={InputFamily.color}
             aria-label={label}
+            disabled={disabled}
             value={value}
             onCommit={onChange}
             validate={(color) => validColor(color, true)}
           />
         </>
       )}
-      <button type="button" aria-label={en ? `Sample ${label}` : `吸取${label}`} title={tr("从画布取样")} onClick={() => void sample()}>
+      <button type="button" disabled={disabled} aria-label={en ? `Sample ${label}` : `吸取${label}`} title={tr("从画布取样")} onClick={() => { if (!disabled) void sample() }}>
         <Pipette size={14} />
       </button>
       {error && <span role="alert">{error}</span>}

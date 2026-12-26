@@ -1,16 +1,18 @@
 /** Sketch 2026.4.1 Layer > Image suite & File > Reduce File Size… */
 import type { Editor } from './engine'
-import { rebaseNodeAnimations } from './animation-rebase'
+import { rebaseNodeAnimations, rebaseNodeLocalGeometryAnimations } from './animation-rebase'
 import { cloneValue } from './draft'
 import { isEmbeddedRasterUri } from './embedded-raster'
 import { embeddedRasterUri } from './raster-assets'
-import { allParents, multiply, worldMatrix } from './geometry'
+import { allParents, multiply, worldMatrix, type ParentMap } from './geometry'
 import { imageUvTransform } from './image-crop'
 import { interfacePreference } from './interface-preference'
 import { desktopBridge, type DesktopResult } from './desktop'
 import { uid, type DesignDocument, type DesignNode, type Matrix, type Paint, type Sizing, type Stroke } from './model'
 import { isEffectivelyLocked } from './layer-lock'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 import { setNodeTransformWithRepeat } from './repeat-transforms'
+import { editableAsset } from './sketch-assets'
 import {
   dataUriByteLength,
   decodeEmbeddedRasterRgba,
@@ -71,13 +73,26 @@ function hasLockedSelection(editor: Editor): boolean {
 }
 
 function mutableSelectedImageIds(editor: Editor): string[] {
-  if (editor.state.busy || editor.interactionActive || editor.readOnly || hasLockedSelection(editor)) return []
+  if (
+    editor.state.busy ||
+    editor.interactionActive ||
+    editor.readOnly ||
+    editor.selectionSplitsLocked() ||
+    hasLockedSelection(editor)
+  ) {
+    return []
+  }
   const ids = editor.topSelection()
   if (!ids.length) return []
   const doc = editor.state.doc
+  if (isProtectedPage(doc, editor.state.page)) return []
+  const parents = editor.parentMap(doc)
+  const protectedScope = createProtectedNodeScope(doc, parents)
   return ids.filter(id => {
     const n = doc.nodes[id]
-    return !!n && !n.instance && !n.instanceOrigin && isImageLayer(n)
+    return !!n && !n.instance && !n.instanceOrigin &&
+      protectedNodeReason(doc, id, protectedScope) === null &&
+      isImageLayer(n)
   })
 }
 
@@ -123,11 +138,72 @@ export function canRemoveImageBackground(editor: Editor): boolean {
   })
 }
 
+function collectProtectedImageScope(doc: DesignDocument, parents: ParentMap) {
+  const protectedScope = createProtectedNodeScope(doc, parents)
+  const protectedNodeIds = new Set<string>()
+  const protectedStyleIds = new Set<string>()
+  const protectedRasterKeys = new Set<string>()
+  const recordProtectedRaster = (p: Paint | undefined) => {
+    if (p?.kind === 'image' && typeof p.image === 'string' && p.image.startsWith('fd-raster:') && !p.video) {
+      protectedRasterKeys.add(p.image)
+    }
+  }
+  for (const styleId of Object.keys(doc.designSystem?.styles ?? {})) {
+    if (!editableAsset(doc, 'layer', styleId)) protectedStyleIds.add(styleId)
+  }
+  for (const n of Object.values(doc.nodes)) {
+    const lockedOrProtected =
+      isEffectivelyLocked(doc, n.id, parents) ||
+      protectedNodeReason(doc, n.id, protectedScope) !== null
+    if (!lockedOrProtected) continue
+    protectedNodeIds.add(n.id)
+    for (const fill of n.fills) recordProtectedRaster(fill)
+    for (const stroke of n.strokes) recordProtectedRaster(stroke?.paint)
+    for (const [field, styleId] of Object.entries(n.styleRefs ?? {})) {
+      if ((field === 'fills' || field === 'strokes') && typeof styleId === 'string' && styleId) {
+        protectedStyleIds.add(styleId)
+      }
+    }
+    for (const fields of Object.values(n.instance?.overrides ?? {})) {
+      if (!fields || typeof fields !== 'object') continue
+      const fills = (fields as { fills?: unknown }).fills
+      if (Array.isArray(fills)) for (const fill of fills) recordProtectedRaster(fill as Paint)
+      const strokes = (fields as { strokes?: unknown }).strokes
+      if (Array.isArray(strokes)) {
+        for (const stroke of strokes) recordProtectedRaster((stroke as { paint?: Paint } | null)?.paint)
+      }
+      const styleRefs = (fields as { styleRefs?: unknown }).styleRefs
+      if (styleRefs && typeof styleRefs === 'object' && !Array.isArray(styleRefs)) {
+        for (const [field, styleId] of Object.entries(styleRefs as Record<string, unknown>)) {
+          if ((field === 'fills' || field === 'strokes') && typeof styleId === 'string' && styleId) {
+            protectedStyleIds.add(styleId)
+          }
+        }
+      }
+    }
+  }
+  for (const styleId of protectedStyleIds) {
+    const style = doc.designSystem?.styles[styleId]
+    if (!style || style.kind !== 'paint') continue
+    if (Array.isArray(style.value)) {
+      for (const fill of style.value) recordProtectedRaster(fill as Paint)
+    }
+    if (Array.isArray(style.strokes)) {
+      for (const stroke of style.strokes) recordProtectedRaster((stroke as { paint?: Paint } | null)?.paint)
+    }
+  }
+  return { protectedScope, protectedNodeIds, protectedStyleIds, protectedRasterKeys }
+}
+
 export function canReduceFileSize(editor: Editor): boolean {
   if (editor.state.busy || editor.interactionActive || editor.readOnly) return false
   const doc = editor.state.doc
+  const parents = editor.parentMap(doc)
+  const { protectedNodeIds, protectedStyleIds, protectedRasterKeys } = collectProtectedImageScope(doc, parents)
   const hasEmbedded = (p: Paint | undefined) =>
-    p?.kind === 'image' && !!p.image && !p.video && embeddedRasterUri(doc, p.image) !== undefined
+    p?.kind === 'image' && !!p.image && !p.video &&
+    !protectedRasterKeys.has(p.image) &&
+    embeddedRasterUri(doc, p.image) !== undefined
   const hasOverride = (n: DesignNode) => Object.values(n.instance?.overrides ?? {}).some(fields => {
     const fills = (fields as { fills?: unknown }).fills
     const strokes = (fields as { strokes?: unknown }).strokes
@@ -135,14 +211,17 @@ export function canReduceFileSize(editor: Editor): boolean {
       (Array.isArray(strokes) && strokes.some(s => hasEmbedded((s as { paint?: Paint } | null)?.paint)))
   })
   if (Object.values(doc.nodes).some(
-    n => !n.instanceOrigin && (n.fills.some(hasEmbedded) || n.strokes.some(s => hasEmbedded(s.paint)) || hasOverride(n)),
+    n => !n.instanceOrigin && !protectedNodeIds.has(n.id) &&
+      (n.fills.some(hasEmbedded) || n.strokes.some(s => hasEmbedded(s.paint)) || hasOverride(n)),
   )) return true
-  if (Object.values(doc.designSystem?.styles ?? {}).some(style => {
-    if (style.kind !== 'paint') return false
+  if (Object.entries(doc.designSystem?.styles ?? {}).some(([styleId, style]) => {
+    if (style.kind !== 'paint' || protectedStyleIds.has(styleId)) return false
     return (Array.isArray(style.value) && style.value.some(p => hasEmbedded(p as Paint))) ||
       (Array.isArray(style.strokes) && style.strokes.some(s => hasEmbedded((s as { paint?: Paint } | null)?.paint)))
   })) return true
-  return Object.values(doc.designSystem?.rasterAssets ?? {}).some(uri => isEmbeddedRasterUri(uri))
+  return Object.entries(doc.designSystem?.rasterAssets ?? {}).some(
+    ([key, uri]) => !protectedRasterKeys.has(key) && isEmbeddedRasterUri(uri),
+  )
 }
 
 function detachOrOverrideFillStyle(draft: DesignDocument, layer: DesignNode) {
@@ -165,12 +244,17 @@ function detachOrOverrideFillStyle(draft: DesignDocument, layer: DesignNode) {
 export function replaceImageLayerSource(editor: Editor, nodeId: string, imageUri: string): boolean {
   if (!isEmbeddedRasterUri(imageUri) || editor.state.busy || editor.interactionActive || editor.readOnly) return false
   const doc = editor.state.doc
+  if (isProtectedPage(doc, editor.state.page)) return false
   const target = doc.nodes[nodeId]
   if (!target || target.instance || target.instanceOrigin || !primaryImageFill(target)) return false
-  if (isEffectivelyLocked(doc, nodeId, editor.parentMap(doc))) return false
+  const parents = editor.parentMap(doc)
+  if (isEffectivelyLocked(doc, nodeId, parents)) return false
+  if (protectedNodeReason(doc, nodeId, createProtectedNodeScope(doc, parents)) !== null) return false
   const res = editor.change('替换图像', draft => {
+    const draftParents = allParents(draft)
     const n = draft.nodes[nodeId]
-    if (!n || isEffectivelyLocked(draft, nodeId)) return
+    if (!n || isEffectivelyLocked(draft, nodeId, draftParents)) return
+    if (protectedNodeReason(draft, nodeId, createProtectedNodeScope(draft, draftParents)) !== null) return
     const idx = primaryImageFillIndex(n)
     if (idx < 0) return
     const next = { ...n.fills[idx], image: imageUri }
@@ -348,8 +432,28 @@ export async function trimImageTransparency(editor: Editor): Promise<TrimTranspa
     for (const plan of plans) {
       const layer = draft.nodes[plan.id]
       if (!layer || !layer.fills[plan.fillIndex]) continue
+      const beforeLayer = cloneValue(layer)
+      const beforeFillImage = beforeLayer.fills[plan.fillIndex]?.image
+      const matchingKeyframeFillKeys = new Set<string>()
+      if (beforeFillImage && draft.animations?.length) {
+        draft.animations.forEach((clip, clipIdx) => {
+          clip.tracks.forEach((track, trackIdx) => {
+            if (track.nodeId !== layer.id) return
+            track.keyframes.forEach((kf, kfIdx) => {
+              if (kf.value.fills[plan.fillIndex]?.image === beforeFillImage) {
+                matchingKeyframeFillKeys.add(`${clipIdx}:${trackIdx}:k:${kfIdx}`)
+              }
+            })
+            ;(track.authoredKeyframes ?? []).forEach((kf, kfIdx) => {
+              if (kf.value.fills[plan.fillIndex]?.image === beforeFillImage) {
+                matchingKeyframeFillKeys.add(`${clipIdx}:${trackIdx}:a:${kfIdx}`)
+              }
+            })
+          })
+        })
+      }
       const nextFill: Paint = {
-        ...layer.fills[plan.fillIndex],
+        ...cloneValue(layer.fills[plan.fillIndex]),
         image: plan.nextUri,
       }
       if (plan.fillTransform) {
@@ -358,7 +462,7 @@ export async function trimImageTransparency(editor: Editor): Promise<TrimTranspa
       } else {
         delete nextFill.transform
       }
-      layer.fills[plan.fillIndex] = nextFill
+      layer.fills[plan.fillIndex] = cloneValue(nextFill)
       detachOrOverrideFillStyle(draft, layer)
       setNodeTransformWithRepeat(layer, multiply(layer.transform, [1, 0, 0, 1, plan.rect.x, plan.rect.y]))
       layer.width = plan.rect.width
@@ -377,6 +481,24 @@ export async function trimImageTransparency(editor: Editor): Promise<TrimTranspa
           if (height !== 'relative') delete nextSizing.heightRatio
           layer.sizing = nextSizing
         }
+      }
+      rebaseNodeLocalGeometryAnimations(draft, beforeLayer, layer, { syncNetwork: false })
+      if (matchingKeyframeFillKeys.size && draft.animations?.length) {
+        draft.animations.forEach((clip, clipIdx) => {
+          clip.tracks.forEach((track, trackIdx) => {
+            if (track.nodeId !== layer.id) return
+            track.keyframes.forEach((kf, kfIdx) => {
+              if (matchingKeyframeFillKeys.has(`${clipIdx}:${trackIdx}:k:${kfIdx}`) && kf.value.fills[plan.fillIndex]) {
+                kf.value.fills[plan.fillIndex] = cloneValue(nextFill)
+              }
+            })
+            ;(track.authoredKeyframes ?? []).forEach((kf, kfIdx) => {
+              if (matchingKeyframeFillKeys.has(`${clipIdx}:${trackIdx}:a:${kfIdx}`) && kf.value.fills[plan.fillIndex]) {
+                kf.value.fills[plan.fillIndex] = cloneValue(nextFill)
+              }
+            })
+          })
+        })
       }
       if ((plan.rect.x !== 0 || plan.rect.y !== 0) && layer.children.length > 0) {
         const childShift: Matrix = [1, 0, 0, 1, -plan.rect.x, -plan.rect.y]
@@ -598,6 +720,7 @@ export async function analyzeImageSizeReduction(
 ): Promise<ImageReductionPlan> {
   const scope: 'selection' | 'document' = targetNodeIds ? 'selection' : 'document'
   const parents = allParents(doc)
+  const { protectedNodeIds, protectedStyleIds, protectedRasterKeys } = collectProtectedImageScope(doc, parents)
   const scopedIds = targetNodeIds ? new Set(targetNodeIds) : null
   const maxFactor = Number.isFinite(maxScale) && maxScale > 0 ? maxScale : 2
 
@@ -672,8 +795,9 @@ export async function analyzeImageSizeReduction(
   for (const n of Object.values(doc.nodes)) {
     // Generated instance children derive from their master component (or owner
     // instance overrides); never count them as independent storage copies or
-    // node-scope blockers (#7147).
-    if (n.instanceOrigin) continue
+    // node-scope blockers (#7147). Protected library/hidden/auxiliary pages and
+    // locked layers are never rewritten by Reduce File Size (#7446).
+    if (n.instanceOrigin || protectedNodeIds.has(n.id)) continue
     const scale = scaleById.get(n.id) ?? { sx: 1, sy: 1 }
     const fillGeometry = nodeGeometry(n, scale.sx, scale.sy)
     for (const fill of n.fills) record(n.id, n.name, fillGeometry, fill)
@@ -748,7 +872,7 @@ export async function analyzeImageSizeReduction(
   }
 
   for (const [styleId, style] of Object.entries(doc.designSystem?.styles ?? {})) {
-    if (style.kind !== 'paint') continue
+    if (style.kind !== 'paint' || protectedStyleIds.has(styleId)) continue
     const users = styleUserMap.get(styleId) ?? []
     const paints = Array.isArray(style.value) ? style.value as Paint[] : []
     for (const paint of paints) {
@@ -788,7 +912,7 @@ export async function analyzeImageSizeReduction(
 
   const animationRefs = animationRasterRefs(doc)
   for (const key of Object.keys(doc.designSystem?.rasterAssets ?? {})) {
-    if (usageByUri.has(key) || animationRefs.has(key) || !embeddedRasterUri(doc, key)) continue
+    if (usageByUri.has(key) || animationRefs.has(key) || protectedRasterKeys.has(key) || !embeddedRasterUri(doc, key)) continue
     const entry = ensureUsage(key)
     entry.orphan = true
     entry.storageCopies = 1
@@ -799,6 +923,7 @@ export async function analyzeImageSizeReduction(
   let totalAfterBytes = 0
 
   for (const [rawUri, usage] of usageByUri.entries()) {
+    if (protectedRasterKeys.has(rawUri)) continue
     if (!usage.orphan && usage.nodeIds.size === 0) continue
     if (scopedIds) {
       if (usage.orphan) continue
@@ -957,16 +1082,19 @@ export function applyImageSizeReduction(
     }
   }
   const res = editor.change(label, draft => {
+    const draftParents = allParents(draft)
+    const { protectedNodeIds, protectedStyleIds, protectedRasterKeys } = collectProtectedImageScope(draft, draftParents)
     const table = draft.designSystem?.rasterAssets
     if (table) {
       for (const item of plan.items) {
         if (!item.sourceUri.startsWith('fd-raster:') || !Object.hasOwn(table, item.sourceUri)) continue
+        if (protectedRasterKeys.has(item.sourceUri)) continue
         if (item.removed || !item.reducedUri) delete table[item.sourceUri]
         else table[item.sourceUri] = item.reducedUri
       }
     }
     for (const n of Object.values(draft.nodes)) {
-      if (n.instanceOrigin) continue
+      if (n.instanceOrigin || protectedNodeIds.has(n.id)) continue
       if (scoped && !scoped.has(n.id)) continue
       for (const fill of n.fills) replacePaint(fill)
       for (const stroke of n.strokes) replacePaint(stroke.paint)
@@ -983,7 +1111,7 @@ export function applyImageSizeReduction(
     if (scoped) {
       linkedStyles = new Set()
       for (const n of Object.values(draft.nodes)) {
-        if (!scoped.has(n.id)) continue
+        if (!scoped.has(n.id) || protectedNodeIds.has(n.id)) continue
         for (const styleId of Object.values(n.styleRefs ?? {})) {
           if (typeof styleId === 'string' && styleId) linkedStyles.add(styleId)
         }
@@ -997,6 +1125,7 @@ export function applyImageSizeReduction(
       }
     }
     for (const [styleId, style] of Object.entries(draft.designSystem?.styles ?? {})) {
+      if (protectedStyleIds.has(styleId)) continue
       if (linkedStyles && !linkedStyles.has(styleId)) continue
       if (style.kind !== 'paint') continue
       if (Array.isArray(style.value)) {
@@ -1183,8 +1312,14 @@ export function subscribeReplaceImagePicker(fn: (req: ReplaceRequest) => void) {
 }
 export function requestReplaceImagePicker(editor: Editor, nodeId?: string): boolean {
   if (editor.state.busy || editor.interactionActive || editor.readOnly) return false
+  const doc = editor.state.doc
+  if (isProtectedPage(doc, editor.state.page)) return false
   const id = nodeId ?? (canReplaceImageLayer(editor) ? editor.topSelection()[0] : undefined)
   if (!id) return false
+  const parents = editor.parentMap(doc)
+  if (isEffectivelyLocked(doc, id, parents) || protectedNodeReason(doc, id, createProtectedNodeScope(doc, parents)) !== null) {
+    return false
+  }
   const req = { editor, nodeId: id, id: nextReqId++ }
   for (const fn of [...replaceListeners]) fn(req)
   return replaceListeners.size > 0

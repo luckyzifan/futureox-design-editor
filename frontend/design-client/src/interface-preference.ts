@@ -165,6 +165,23 @@ export type MarqueeContainMode = 'intersect' | 'contain'
 export type LetterSpacingUnit = 'px' | 'percent'
 export type LetterSpacingUnits = Readonly<Record<UiMode, LetterSpacingUnit>>
 export const DEFAULT_LETTER_SPACING_UNITS: LetterSpacingUnits = Object.freeze({ figma: 'px', sketch: 'px' })
+export type RememberViewportByMode = Readonly<Record<UiMode, boolean>>
+export const DEFAULT_REMEMBER_VIEWPORT_BY_MODE: RememberViewportByMode = Object.freeze({ figma: false, sketch: true })
+function readRememberViewport(value: Record<string, unknown>): RememberViewportByMode {
+  const saved = value.rememberViewportByMode
+  if (saved && typeof saved === 'object' && !Array.isArray(saved)) {
+    const record = saved as Record<string, unknown>
+    return Object.freeze({
+      figma: typeof record.figma === 'boolean' ? record.figma : DEFAULT_REMEMBER_VIEWPORT_BY_MODE.figma,
+      sketch: typeof record.sketch === 'boolean' ? record.sketch : DEFAULT_REMEMBER_VIEWPORT_BY_MODE.sketch,
+    })
+  }
+  // Pre-#7498 stored one shared boolean defaulted to false. Preserve an explicit
+  // opt-in (true) across both modes while letting Sketch adopt its native
+  // restore-last-view default when only the legacy false default was serialized.
+  if (value.rememberViewport === true) return Object.freeze({ figma: true, sketch: true })
+  return DEFAULT_REMEMBER_VIEWPORT_BY_MODE
+}
 function readLetterSpacingUnits(value: unknown): LetterSpacingUnits {
   const raw = value && typeof value === 'object' ? value as Record<string, unknown> : undefined
   return Object.freeze({
@@ -228,12 +245,12 @@ export type InterfacePreferences = Readonly<{ sketchAppearance: SketchAppearance
   figmaSmartQuotes: boolean; figmaUseNumberKeysForOpacity: boolean; figmaOldShortcutsForOutlines: boolean;
   figmaRotateLayersWithArrowKeys: boolean; figmaMinimizeLeftNav: boolean; figmaSpellCheck: boolean;
   sketchSelectionColorsAutoCollapse: boolean; sketchSelectionColorsExpanded: boolean | null; sketchSelectionColorsCombineOpacity: boolean;
-  sketchComments: boolean; sketchResolved: boolean; sketchPrototyping: boolean; sketchPreserveInstanceSize: boolean; sketchUseCommandBarReplace: boolean; sketchCommandBar: string; sketchOutlines: boolean; sketchHighlights: boolean; sketchGuides: boolean; leftWidth: number; leftWidths: LayersWidths; rightWidth: number; inspectorWidths: InspectorWidths; panelVisibility: PanelVisibilityByMode; leftOpen: boolean; rightOpen: boolean; reducedMotion: boolean; rememberViewport: boolean; locale: InterfaceLocale; uiMode: UiMode; figmaKeyboardLayout: FigmaKeyboardLayout; figmaPropertyLabels: boolean;
+  sketchComments: boolean; sketchResolved: boolean; sketchPrototyping: boolean; sketchPreserveInstanceSize: boolean; sketchUseCommandBarReplace: boolean; sketchCommandBar: string; sketchOutlines: boolean; sketchHighlights: boolean; sketchGuides: boolean; leftWidth: number; leftWidths: LayersWidths; rightWidth: number; inspectorWidths: InspectorWidths; panelVisibility: PanelVisibilityByMode; leftOpen: boolean; rightOpen: boolean; reducedMotion: boolean; rememberViewportByMode: RememberViewportByMode; rememberViewport: boolean; locale: InterfaceLocale; uiMode: UiMode; figmaKeyboardLayout: FigmaKeyboardLayout; figmaPropertyLabels: boolean;
   sketchAnimateZoom: boolean; sketchZoomSelection: boolean; sketchZoomBack: boolean; sketchInvertScroll: boolean; sketchGuideColor: string;
   sketchMeasureColor: string; sketchPrototypeColor: string; sketchNewDocumentColorProfile: SketchNewDocumentColorProfile;
   letterSpacingUnits: LetterSpacingUnits; shortcutOverrides: ShortcutOverridesByScheme }>
 export const INTERFACE_PREFERENCE_KEY = 'forma.interface-preferences.v1'
-export const DEFAULT_INTERFACE_PREFERENCES: InterfacePreferences = Object.freeze({ sketchAppearance: 'system', sketchCanvas: 'system', interfaceScale: 1, documentWindows: 'tabs', commandBarReplacesComponents: false, sketchCommandBarHideNested: false, sketchAppIcon: 'default', sketchPreserveInstanceSize: true, sketchUseCommandBarReplace: false, sketchFrameOrder: 'ltr', sketchHideInsertWindow: true, marqueeContainMode: 'intersect', sketchCommandBar: DEFAULT_SKETCH_COMMAND_BAR, sketchOutlines: true, sketchHighlights: true, sketchGuides: true, figmaComments: true, figmaAnnotations: true, figmaResolved: false, figmaMaskOutlines: false, figmaScreenReader: false, figmaSimplifyActionsFocus: false, figmaEnhancedContrast: false, figmaIgnoreTextShortcuts: false, figmaKeepToolSelected: false, figmaRightClickDragToPan: false, figmaShowSlices: true, figmaFrameOutlines: false, figmaInvertZoomDirection: false, figmaKeyboardZoomsIntoSelection: true, figmaRenameDuplicatedLayers: true, figmaSnapToGeometry: true, figmaSnapToObjects: true, figmaFlipObjectsWhileResizing: true, figmaHighlightLayersOnHover: true, figmaShowDimensionsOnObjects: true, figmaHideCanvasUiDuringChanges: false, figmaSmartQuotes: false, figmaUseNumberKeysForOpacity: true, figmaOldShortcutsForOutlines: false, figmaRotateLayersWithArrowKeys: false, figmaMinimizeLeftNav: false, figmaSpellCheck: true, sketchSelectionColorsAutoCollapse: true, sketchSelectionColorsExpanded: null, sketchSelectionColorsCombineOpacity: false, sketchComments: true, sketchResolved: false, sketchPrototyping: false, leftWidth: FIGMA_LAYERS_WIDTH, leftWidths: DEFAULT_LAYERS_WIDTHS, rightWidth: FIGMA_INSPECTOR_WIDTH, inspectorWidths: OFFICIAL_INSPECTOR_WIDTHS, panelVisibility: defaultVisibility, leftOpen: true, rightOpen: true, reducedMotion: false, rememberViewport: false, locale: 'zh-CN', uiMode: 'figma', figmaKeyboardLayout: 'us-qwerty', figmaPropertyLabels: false, sketchAnimateZoom: false, sketchZoomSelection: false, sketchZoomBack: false, sketchInvertScroll: false, sketchGuideColor: DEFAULT_SKETCH_GUIDE_COLOR, sketchMeasureColor: DEFAULT_SKETCH_MEASURE_COLOR, sketchPrototypeColor: DEFAULT_SKETCH_PROTOTYPE_COLOR, sketchNewDocumentColorProfile: DEFAULT_SKETCH_NEW_DOCUMENT_COLOR_PROFILE, letterSpacingUnits: DEFAULT_LETTER_SPACING_UNITS, shortcutOverrides: EMPTY_SHORTCUT_OVERRIDES_BY_SCHEME })
+export const DEFAULT_INTERFACE_PREFERENCES: InterfacePreferences = Object.freeze({ sketchAppearance: 'system', sketchCanvas: 'system', interfaceScale: 1, documentWindows: 'tabs', commandBarReplacesComponents: false, sketchCommandBarHideNested: false, sketchAppIcon: 'default', sketchPreserveInstanceSize: true, sketchUseCommandBarReplace: false, sketchFrameOrder: 'ltr', sketchHideInsertWindow: true, marqueeContainMode: 'intersect', sketchCommandBar: DEFAULT_SKETCH_COMMAND_BAR, sketchOutlines: true, sketchHighlights: true, sketchGuides: true, figmaComments: true, figmaAnnotations: true, figmaResolved: false, figmaMaskOutlines: false, figmaScreenReader: false, figmaSimplifyActionsFocus: false, figmaEnhancedContrast: false, figmaIgnoreTextShortcuts: false, figmaKeepToolSelected: false, figmaRightClickDragToPan: false, figmaShowSlices: true, figmaFrameOutlines: false, figmaInvertZoomDirection: false, figmaKeyboardZoomsIntoSelection: true, figmaRenameDuplicatedLayers: true, figmaSnapToGeometry: true, figmaSnapToObjects: true, figmaFlipObjectsWhileResizing: true, figmaHighlightLayersOnHover: true, figmaShowDimensionsOnObjects: true, figmaHideCanvasUiDuringChanges: false, figmaSmartQuotes: false, figmaUseNumberKeysForOpacity: true, figmaOldShortcutsForOutlines: false, figmaRotateLayersWithArrowKeys: false, figmaMinimizeLeftNav: false, figmaSpellCheck: true, sketchSelectionColorsAutoCollapse: true, sketchSelectionColorsExpanded: null, sketchSelectionColorsCombineOpacity: false, sketchComments: true, sketchResolved: false, sketchPrototyping: false, leftWidth: FIGMA_LAYERS_WIDTH, leftWidths: DEFAULT_LAYERS_WIDTHS, rightWidth: FIGMA_INSPECTOR_WIDTH, inspectorWidths: OFFICIAL_INSPECTOR_WIDTHS, panelVisibility: defaultVisibility, leftOpen: true, rightOpen: true, reducedMotion: false, rememberViewportByMode: DEFAULT_REMEMBER_VIEWPORT_BY_MODE, rememberViewport: false, locale: 'zh-CN', uiMode: 'figma', figmaKeyboardLayout: 'us-qwerty', figmaPropertyLabels: false, sketchAnimateZoom: false, sketchZoomSelection: false, sketchZoomBack: false, sketchInvertScroll: false, sketchGuideColor: DEFAULT_SKETCH_GUIDE_COLOR, sketchMeasureColor: DEFAULT_SKETCH_MEASURE_COLOR, sketchPrototypeColor: DEFAULT_SKETCH_PROTOTYPE_COLOR, sketchNewDocumentColorProfile: DEFAULT_SKETCH_NEW_DOCUMENT_COLOR_PROFILE, letterSpacingUnits: DEFAULT_LETTER_SPACING_UNITS, shortcutOverrides: EMPTY_SHORTCUT_OVERRIDES_BY_SCHEME })
 export function panelMinWidth(side: 'left' | 'right', mode: UiMode = 'figma') {
   if (mode === 'sketch') return side === 'left' ? SKETCH_LEFT_PANEL_MIN : SKETCH_RIGHT_PANEL_MIN
   return side === 'left' ? LEFT_PANEL_MIN : RIGHT_PANEL_MIN
@@ -282,6 +299,7 @@ export function createInterfacePreference(
     const leftWidths = layersWidthsFrom(value)
     const inspectorWidths = readInspectorWidths(value)
     const panelVisibility = readVisibility(value, uiMode)
+    const rememberViewportByMode = readRememberViewport(value)
     const replaceComponentsWithCommandBar =
       value.commandBarReplacesComponents === true || value.sketchUseCommandBarReplace === true
     return Object.freeze({ ...DEFAULT_INTERFACE_PREFERENCES,
@@ -332,7 +350,9 @@ export function createInterfacePreference(
       sketchSelectionColorsExpanded: typeof value.sketchSelectionColorsExpanded === 'boolean' ? value.sketchSelectionColorsExpanded : null,
       sketchSelectionColorsCombineOpacity: value.sketchSelectionColorsCombineOpacity === true,
       sketchComments: value.sketchComments !== false, sketchResolved: value.sketchResolved === true, sketchPrototyping: value.sketchPrototyping === true,
-      ...Object.fromEntries(['reducedMotion', 'rememberViewport'].flatMap(key => typeof value[key] === 'boolean' ? [[key, value[key]]] : [])),
+      reducedMotion: value.reducedMotion === true,
+      rememberViewportByMode,
+      rememberViewport: rememberViewportByMode[uiMode],
       leftWidths,
       leftWidth: leftWidths[uiMode],
       inspectorWidths,
@@ -404,6 +424,15 @@ export function createInterfacePreference(
         leftOpen: patch.leftOpen ?? visibility[nextMode].leftOpen,
         rightOpen: patch.rightOpen ?? visibility[nextMode].rightOpen,
       } }
+      const rememberViewportByMode = patch.rememberViewportByMode
+        ? {
+            figma: typeof patch.rememberViewportByMode.figma === 'boolean' ? patch.rememberViewportByMode.figma : current.rememberViewportByMode.figma,
+            sketch: typeof patch.rememberViewportByMode.sketch === 'boolean' ? patch.rememberViewportByMode.sketch : current.rememberViewportByMode.sketch,
+          }
+        : { ...current.rememberViewportByMode }
+      if (typeof patch.rememberViewport === 'boolean' && !patch.rememberViewportByMode) {
+        rememberViewportByMode[nextMode] = patch.rememberViewport
+      }
       if (patch.locale === 'en' || patch.locale === 'zh-CN') savedLocale = true
       const replaceComponents = patch.commandBarReplacesComponents !== undefined
         ? patch.commandBarReplacesComponents
@@ -411,13 +440,20 @@ export function createInterfacePreference(
       const syncedReplace = replaceComponents !== undefined
         ? { commandBarReplacesComponents: replaceComponents, sketchUseCommandBarReplace: replaceComponents }
         : {}
-      snapshot = sanitize({ ...current, ...patch, ...syncedReplace, uiMode: nextMode, leftWidths, inspectorWidths, panelVisibility })
+      snapshot = sanitize({ ...current, ...patch, ...syncedReplace, uiMode: nextMode, leftWidths, inspectorWidths, panelVisibility, rememberViewportByMode })
       setRuntimeErrorLocale(snapshot.locale)
       if (modeChanged) { setFigmaDevMode(false); setFigmaDrawMode(false) }
       try { const target = storage(); target?.setItem(INTERFACE_PREFERENCE_KEY, JSON.stringify(snapshot)); persisted = !!target } catch { persisted = false }
       listeners.forEach(listener => listener()); return persisted
     },
-    reset(preserve?: Partial<InterfacePreferences>) { return this.set(preserve ? { ...DEFAULT_INTERFACE_PREFERENCES, ...preserve } : DEFAULT_INTERFACE_PREFERENCES) },
+    reset(preserve?: Partial<InterfacePreferences>) {
+      if (!preserve) return this.set(DEFAULT_INTERFACE_PREFERENCES)
+      const nextMode: UiMode = preserve.uiMode === 'sketch' ? 'sketch' : 'figma'
+      const rememberViewportByMode = typeof preserve.rememberViewport === 'boolean' && !preserve.rememberViewportByMode
+        ? { ...DEFAULT_REMEMBER_VIEWPORT_BY_MODE, [nextMode]: preserve.rememberViewport }
+        : preserve.rememberViewportByMode ?? DEFAULT_REMEMBER_VIEWPORT_BY_MODE
+      return this.set({ ...DEFAULT_INTERFACE_PREFERENCES, ...preserve, rememberViewportByMode })
+    },
     subscribe(listener: () => void) { getSnapshot(); listeners.add(listener); if (listeners.size === 1 && typeof window !== 'undefined') window.addEventListener('storage', external)
       return () => { listeners.delete(listener); if (!listeners.size && typeof window !== 'undefined') window.removeEventListener('storage', external) } },
   }

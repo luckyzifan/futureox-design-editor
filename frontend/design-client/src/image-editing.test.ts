@@ -80,14 +80,14 @@ describe('image-editing (#1927)', () => {
     expect(imageFillMode({ ...base, fit: 'stretch' })).toBe('stretch')
   })
 
-  test('#6138 image fill mode rejects mirrors and single-axis crops while pure quarter turns stay Fill/Fit', () => {
+  test('#6138/#7464 image fill mode rejects single-axis crops while pure quarter turns and centered mirrors stay Fill/Fit', () => {
     const base: Paint = { ...paint('#ffffff'), kind: 'image', image: PNG_1X1, fit: 'cover' }
     const identity: Matrix = [1, 0, 0, 1, 0, 0]
     const flipH = flipImageTransform(identity, 200, 100, 'horizontal')
     const flipV = flipImageTransform(identity, 200, 100, 'vertical')
-    expect(imageFillMode({ ...base, transform: flipH })).toBe('crop')
-    expect(imageFillMode({ ...base, fit: 'contain', transform: flipH })).toBe('crop')
-    expect(imageFillMode({ ...base, transform: flipV })).toBe('crop')
+    expect(imageFillMode({ ...base, transform: flipH })).toBe('fill')
+    expect(imageFillMode({ ...base, fit: 'contain', transform: flipH })).toBe('fit')
+    expect(imageFillMode({ ...base, transform: flipV })).toBe('fill')
     // Center-scaled one axis only: a Fill/Fit placement with a single-axis crop,
     // not a pure rotation.
     const singleAxis: Matrix = [1, 0, 0, 2, 0, -0.5]
@@ -106,24 +106,41 @@ describe('image-editing (#1927)', () => {
     expect(imageFillMode({ ...base, transform: rotateImageTransform(halfTurn, 100, 100, true) })).toBe('fill')
   })
 
-  test('#6138 switching Fill ↔ Fit keeps quarter-turn and mirror placement but resets a crop scale', () => {
+  test('#6138/#7464 switching Fill ↔ Fit preserves quarter-turn/mirror orientation with recalculated scale and resets crop scales', () => {
     const base: Paint = { ...paint('#ffffff'), kind: 'image', image: PNG_1X1, fit: 'contain' }
     const identity: Matrix = [1, 0, 0, 1, 0, 0]
     const flipH = flipImageTransform(identity, 200, 120, 'horizontal')
     const flipV = flipImageTransform(identity, 200, 120, 'vertical')
     const rotated = rotateImageTransform(materializedImageTransform({ fit: 'cover' }, 200, 120, { width: 100, height: 100 }), 200, 120, true)
     const flippedRotated = flipImageTransform(rotated, 200, 120, 'horizontal')
-    for (const transform of [rotated, flipH, flipV, flippedRotated]) {
+    for (const transform of [flipH, flipV]) {
       const toFill = applyImageFillMode({ ...base, transform }, 'fill')
       expect(toFill.fit).toBe('cover')
       expect(toFill.transform).toEqual(transform)
       expect(toFill.transform).not.toBe(transform)
+      expect(imageFillMode(toFill)).toBe('fill')
       const toFit = applyImageFillMode(toFill, 'fit')
       expect(toFit.fit).toBe('contain')
       expect(toFit.transform).toEqual(transform)
+      expect(imageFillMode(toFit)).toBe('fit')
+    }
+    for (const transform of [rotated, flippedRotated]) {
+      const toFill = applyImageFillMode({ ...base, transform }, 'fill')
+      expect(toFill.fit).toBe('cover')
+      expect(toFill.transform).toEqual(transform)
+      expect(imageFillMode(toFill)).toBe('fill')
+      const toFit = applyImageFillMode(toFill, 'fit')
+      expect(toFit.fit).toBe('contain')
+      expect(toFit.transform).toBeDefined()
+      expect(imageFillMode(toFit)).toBe('fit')
+      // Rescaled from 200x200 cover to 120x120 contain in a 200x120 frame.
+      expect(Math.hypot(toFit.transform![0] * 200, toFit.transform![1] * 120)).toBeCloseTo(120, 6)
+      expect(Math.hypot(toFit.transform![2] * 200, toFit.transform![3] * 120)).toBeCloseTo(120, 6)
+      const backToFill = applyImageFillMode(toFit, 'fill')
+      expect(backToFill.transform?.map(v => Number(v.toFixed(6)))).toEqual(transform.map(v => Number(v.toFixed(6))))
     }
     const unrotatedFit: Matrix = [0.5, 0, 0, 1, 0.25, 0]
-    expect(applyImageFillMode({ ...base, transform: unrotatedFit }, 'fill').transform).toEqual(unrotatedFit)
+    expect(applyImageFillMode({ ...base, transform: unrotatedFit }, 'fill').transform).toBeUndefined()
     const cropScale: Matrix = [2, 0, 0, 2, -0.5, -0.5]
     expect(applyImageFillMode({ ...base, transform: cropScale }, 'fill').transform).toBeUndefined()
     expect(applyImageFillMode({ ...base, transform: [1, 0, 0, 2, 0, -0.5] }, 'fit').transform).toBeUndefined()

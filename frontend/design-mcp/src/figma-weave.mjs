@@ -13,6 +13,73 @@ export function inspectMediaBytes(bytes, mimeType) {
   return inspectMediaDimensions(bytes, mimeType, { strictSignatures: true, allowSvg: true })
 }
 
+function sanitizeAssetFileName(raw) {
+  if (typeof raw !== 'string') return 'uploaded-asset'
+  const withoutControls = raw.replace(/[\u0000-\u001f\u007f]+/g, '')
+  const segments = withoutControls.split(/[/\\]+/).filter(part => part && part !== '.' && part !== '..')
+  const tail = segments.length ? segments[segments.length - 1] : ''
+  const cleaned = tail
+    .replace(/\.\.+/g, '_')
+    .replace(/[;"'<>:*?|]+/g, '_')
+    .replace(/^\.+/, '')
+    .trim()
+    .slice(0, 200)
+  return cleaned || 'uploaded-asset'
+}
+
+function isValidSvgBytes(bytes) {
+  if (!Buffer.isBuffer(bytes) || !bytes.length || bytes.includes(0)) return false
+  const text = bytes.toString('utf8')
+  let cursor = text.replace(/^\ufeff/, '').trimStart()
+  let guard = 0
+  while (guard++ < 32) {
+    if (cursor.startsWith('<?')) {
+      const end = cursor.indexOf('?>')
+      if (end < 0) return false
+      cursor = cursor.slice(end + 2).trimStart()
+      continue
+    }
+    if (cursor.startsWith('<!--')) {
+      const end = cursor.indexOf('-->')
+      if (end < 0) return false
+      cursor = cursor.slice(end + 3).trimStart()
+      continue
+    }
+    if (/^<!doctype\s/i.test(cursor)) {
+      const end = cursor.indexOf('>')
+      if (end < 0) return false
+      cursor = cursor.slice(end + 1).trimStart()
+      continue
+    }
+    break
+  }
+  if (!/^<svg(?:\s|>|\/)/i.test(cursor)) return false
+  const openEnd = cursor.indexOf('>')
+  if (openEnd < 0) return false
+  return cursor[openEnd - 1] === '/' || /<\/svg\s*>/i.test(cursor)
+}
+
+function awaitWithAbort(promise, signal) {
+  if (!signal) return promise
+  if (signal.aborted) {
+    return Promise.reject(signal.reason ?? new DOMException('Aborted', 'AbortError'))
+  }
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(signal.reason ?? new DOMException('Aborted', 'AbortError'))
+    signal.addEventListener('abort', onAbort, { once: true })
+    Promise.resolve(promise).then(
+      value => {
+        signal.removeEventListener('abort', onAbort)
+        resolve(value)
+      },
+      error => {
+        signal.removeEventListener('abort', onAbort)
+        reject(error)
+      },
+    )
+  })
+}
+
 export const LOCAL_WEAVE_TOOL_CATALOG = Object.freeze([
   {
     id: 'local:png-resize',
@@ -259,7 +326,7 @@ export class LocalWeaveRuntime {
 
   uploadAsset(args = {}, { identity = {}, publishAsset } = {}) {
     const recipeId = typeof args.recipeId === 'string' ? args.recipeId : typeof args.toolId === 'string' ? args.toolId : 'local:asset-inspect'
-    const fileName = typeof args.fileName === 'string' && args.fileName.trim() ? args.fileName.trim().slice(0, 200) : 'uploaded-asset'
+    const fileName = sanitizeAssetFileName(args.fileName)
     let mimeType = typeof args.mimeType === 'string' ? args.mimeType.trim().toLowerCase() : undefined
     let bytes = null
     if (typeof args.dataUrl === 'string' || (typeof args.assetData === 'string' && args.assetData.startsWith('data:'))) {
@@ -289,6 +356,23 @@ export class LocalWeaveRuntime {
     if (!bytes.length || bytes.length > this.maxSingleAssetBytes) {
       return failEnvelope('weave_upload_asset', 'invalid_params', `Asset byte size must be between 1 and ${this.maxSingleAssetBytes} bytes (within the 1 MiB HTTP request body limit)`, identity)
     }
+    const dims = inspectMediaBytes(bytes, mimeType)
+    if (mimeType === 'image/svg+xml') {
+      if (!isValidSvgBytes(bytes)) {
+        return failEnvelope('weave_upload_asset', 'invalid_params', 'Asset bytes are not valid SVG markup', identity)
+      }
+      if ((dims.width !== null && (!Number.isFinite(dims.width) || dims.width <= 0)) ||
+          (dims.height !== null && (!Number.isFinite(dims.height) || dims.height <= 0))) {
+        return failEnvelope('weave_upload_asset', 'invalid_params', 'SVG asset has invalid dimensions', identity)
+      }
+    } else if (!Number.isInteger(dims.width) || !Number.isInteger(dims.height) || dims.width <= 0 || dims.height <= 0) {
+      return failEnvelope(
+        'weave_upload_asset',
+        'invalid_params',
+        `Asset bytes do not match ${mimeType} signature or lack valid dimensions`,
+        identity,
+      )
+    }
     while (this.uploadedAssets.size >= this.maxUploadedAssets || this.uploadedBytes + bytes.length > this.maxAssetBytes) {
       const oldest = this.uploadedAssets.keys().next().value
       if (oldest === undefined) break
@@ -298,7 +382,6 @@ export class LocalWeaveRuntime {
     }
     const assetId = `weave-asset-${randomUUID()}`
     const sha256 = createHash('sha256').update(bytes).digest('hex')
-    const dims = inspectMediaBytes(bytes, mimeType)
     const published = typeof publishAsset === 'function' ? publishAsset(bytes, mimeType, fileName) : null
     const record = {
       assetId,
@@ -339,7 +422,16 @@ export class LocalWeaveRuntime {
     return { error: 'Pass assetId from weave_upload_asset or a PNG dataUrl' }
   }
 
-  async executeProcessor(spec, params, { call, publishAsset, resolveNodeId } = {}) {
+  async executeProcessor(spec, params, { call, publishAsset, resolveNodeId, identity, signal } = {}) {
+    if (signal?.aborted) return { error: 'Tool run was cancelled' }
+    const callOptions = signal
+      ? {
+          signal,
+          ...(typeof identity?.documentId === 'string' && identity.documentId
+            ? { documentId: identity.documentId, session: identity.session }
+            : {}),
+        }
+      : undefined
     if (spec.id === 'local:png-resize') {
       const width = Number(params.width)
       const height = Number(params.height)
@@ -417,14 +509,18 @@ export class LocalWeaveRuntime {
       if (!Number.isSafeInteger(maxDimension) || maxDimension < 1 || maxDimension > MAX_DIMENSION) {
         return { error: `maxDimension must be an integer from 1 to ${MAX_DIMENSION}` }
       }
-      const localId = typeof resolveNodeId === 'function' ? await resolveNodeId(params.nodeId) : params.nodeId
+      const localId = typeof resolveNodeId === 'function'
+        ? await awaitWithAbort(resolveNodeId(params.nodeId, callOptions), signal)
+        : params.nodeId
+      if (signal?.aborted) return { error: 'Tool run was cancelled' }
       if (!localId) return { error: `Node ${params.nodeId} was not found` }
-      const captured = await call('preview.capture', {
+      const captured = await awaitWithAbort(call('preview.capture', {
         format: 'png',
         nodeIds: [localId],
         maxDimension,
         contentsOnly: params.contentsOnly === true,
-      })
+      }, callOptions), signal)
+      if (signal?.aborted) return { error: 'Tool run was cancelled' }
       if (!captured?.ok) return { error: captured?.error?.message || 'preview.capture failed' }
       const dataUrl = captured.result?.dataUrl
       const bytes = typeof dataUrl === 'string' && dataUrl.startsWith('data:image/png;base64,')
@@ -449,9 +545,13 @@ export class LocalWeaveRuntime {
       if (typeof call !== 'function') return { error: 'Design API call is unavailable' }
       const scale = params.scale === undefined ? 1 : Number(params.scale)
       if (!Number.isFinite(scale) || scale < 0.01 || scale > 4) return { error: 'scale must be between 0.01 and 4' }
-      const localId = typeof resolveNodeId === 'function' ? await resolveNodeId(params.nodeId) : params.nodeId
+      const localId = typeof resolveNodeId === 'function'
+        ? await awaitWithAbort(resolveNodeId(params.nodeId, callOptions), signal)
+        : params.nodeId
+      if (signal?.aborted) return { error: 'Tool run was cancelled' }
       if (!localId) return { error: `Node ${params.nodeId} was not found` }
-      const exported = await call('vector.export', { nodeIds: [localId], scale })
+      const exported = await awaitWithAbort(call('vector.export', { nodeIds: [localId], scale }, callOptions), signal)
+      if (signal?.aborted) return { error: 'Tool run was cancelled' }
       if (!exported?.ok || typeof exported.result?.content !== 'string') {
         return { error: exported?.error?.message || 'vector.export failed' }
       }
@@ -477,6 +577,7 @@ export class LocalWeaveRuntime {
       if (oldest === undefined) break
       const entry = this.runs.get(oldest)
       if (entry?.timer) clearTimeout(entry.timer)
+      try { entry?.controller?.abort() } catch {}
       this.runs.delete(oldest)
     }
   }
@@ -538,7 +639,7 @@ export class LocalWeaveRuntime {
       const finishExecution = async () => {
         if (record.status === 'cancelled' || controller.signal.aborted) return
         try {
-          const outcome = await this.executeProcessor(spec, params, runtimeContext)
+          const outcome = await this.executeProcessor(spec, params, { ...runtimeContext, signal: controller.signal })
           if (record.status === 'cancelled' || controller.signal.aborted) return
           if (outcome.error) {
             record.status = 'failed'
@@ -548,12 +649,12 @@ export class LocalWeaveRuntime {
             record.output = outcome.output
           }
         } catch (error) {
-          if (record.status !== 'cancelled') {
+          if (record.status !== 'cancelled' && !controller.signal.aborted) {
             record.status = 'failed'
             record.error = error?.message || 'Local processor failed'
           }
         }
-        record.finishedAt = new Date().toISOString()
+        if (record.status !== 'cancelled') record.finishedAt = new Date().toISOString()
       }
 
       if (deferMs > 0) {
@@ -584,11 +685,23 @@ export class LocalWeaveRuntime {
       ? args.runIds
       : typeof args.runId === 'string' ? [args.runId] : null
     if (requestedIds) {
-      const runs = requestedIds.slice(0, 100).map(runId => {
+      const runs = []
+      for (const runId of requestedIds.slice(0, 100)) {
         const found = this.runs.get(runId)
-        if (!found) return { runId, recipeId: recipeId ?? null, status: 'unknown', isLocalFirst: true, output: null }
-        return this.serializeRun(found)
-      })
+        if (!found) {
+          runs.push({ runId, recipeId: recipeId ?? null, status: 'unknown', isLocalFirst: true, output: null })
+          continue
+        }
+        if (recipeId && found.recipeId !== recipeId) {
+          return failEnvelope(
+            'weave_get_tool_run_output',
+            'invalid_params',
+            'Requested run does not match the specified recipeId',
+            identity,
+          )
+        }
+        runs.push(this.serializeRun(found))
+      }
       return okEnvelope('weave_get_tool_run_output', identity, {
         isLocalFirst: true,
         recipeId: recipeId ?? runs[0]?.recipeId ?? null,

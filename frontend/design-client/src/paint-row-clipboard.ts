@@ -7,6 +7,8 @@ import { uid, type DesignDocument, type DesignNode, type Effect, type Paint, typ
 import { isValidPatternSourceInDoc } from './pattern-source-picker'
 import { isRasterReference, RASTER_REF } from './raster-assets'
 import { resourceLimits } from './resource-budget'
+import { supportsIndividualStrokes } from './schema-features'
+import { supportsStrokeAlignment } from './stroke-profile'
 import { clearWholeTextRunColor } from './text'
 import {
   sanitizeEffectValueForUnmanaged,
@@ -757,8 +759,9 @@ export function appendCopiedPaintRow(
   doc?: DesignDocument,
 ): number | null {
   if (!copied || copied.field !== field) return null
+  if (node.kind === 'slice') return null
   if (field === 'fills') {
-    if (node.fills.length >= MAX_PAINT_ROWS) return null
+    if (node.kind === 'line' || node.connector || node.fills.length >= MAX_PAINT_ROWS) return null
     const next = freshPaint(copied.value as Paint, managed)
     sanitizePastedPattern(next, node.id, doc)
     attachCopiedRasterAsset(next, copied, doc)
@@ -770,6 +773,11 @@ export function appendCopiedPaintRow(
   if (field === 'strokes') {
     if (node.strokes.length >= MAX_STROKE_ROWS) return null
     const next = freshStroke(copied.value as Stroke, managed)
+    if (!supportsStrokeAlignment(node)) next.align = 'center'
+    if (!supportsIndividualStrokes(node)) {
+      delete next.sideWeights
+      delete next.strokeSide
+    }
     sanitizePastedPattern(next.paint, node.id, doc)
     attachCopiedRasterAsset(next.paint, copied, doc)
     node.strokes.push(next)

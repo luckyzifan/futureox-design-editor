@@ -252,7 +252,14 @@ export function TextInput({
       onChange={(e) => {
         diagnostic.start()
         const prefs = interfacePreference.getSnapshot()
-        if (!composing.current && prefs.uiMode === 'figma' && prefs.figmaSmartQuotes) {
+        const inputType = (e.nativeEvent as InputEvent)?.inputType
+        if (
+          !composing.current &&
+          prefs.uiMode === 'figma' &&
+          prefs.figmaSmartQuotes &&
+          (!inputType || inputType === 'insertText') &&
+          e.currentTarget.selectionStart === e.currentTarget.selectionEnd
+        ) {
           const smart = applySmartTypographyEdit(value.current, e.currentTarget.value, e.currentTarget.selectionStart)
           if (smart) {
             e.currentTarget.value = smart.text
@@ -654,7 +661,10 @@ export function CanvasTextEditor({
     latest.current = next
     setDraft(next)
   }, [node])
-  const change = (text: string) => {
+  const change = (
+    text: string,
+    smartEdit?: { replaceStart: number; styledStart: number; styledEnd: number },
+  ) => {
     diagnostic.start()
     let n = structuredClone(latest.current)
     const pending = typingStyle.current, source = editedSource.current ?? originalSource
@@ -662,10 +672,31 @@ export function CanvasTextEditor({
     beforeInputRange.current = null
     const addedEnd = text.length - (n.text.length - end)
     const atTypingCaret = pending && start === end && start === pending.offset
+    const isSmartTyping = !!smartEdit && atTypingCaret &&
+      smartEdit.replaceStart >= 0 && smartEdit.replaceStart <= start &&
+      smartEdit.styledStart === smartEdit.replaceStart && smartEdit.styledEnd > smartEdit.styledStart &&
+      text.slice(0, smartEdit.replaceStart) === n.text.slice(0, smartEdit.replaceStart) &&
+      text.slice(smartEdit.styledEnd) === n.text.slice(end)
     const isInsertion = atTypingCaret && addedEnd > start &&
       text.slice(0, start) === n.text.slice(0, start) && text.slice(addedEnd) === n.text.slice(end)
     let fonts: FontSourceRecord | undefined
-    if (isInsertion) {
+    if (isSmartTyping) {
+      try {
+        fonts = replaceTextRange(
+          n,
+          smartEdit.replaceStart,
+          end,
+          text.slice(smartEdit.styledStart, smartEdit.styledEnd),
+          source,
+        )
+        fonts = styleTextRange(n, smartEdit.styledStart, smartEdit.styledEnd, pending.patch, fonts ?? source) ?? fonts
+        if ((n.textRuns?.length ?? 0) > 4096) throw new Error('文字样式区间超过 4096 段')
+        pending.offset = smartEdit.styledEnd
+      } catch {
+        n = structuredClone(latest.current)
+        fonts = replaceText(n, text, source)
+      }
+    } else if (isInsertion) {
       try {
         fonts = replaceTextRange(n, start, end, text.slice(start, addedEnd), source)
         fonts = styleTextRange(n, start, addedEnd, pending.patch, fonts ?? source) ?? fonts
@@ -2085,15 +2116,31 @@ export function CanvasTextEditor({
             return
           }
           if (e.target.value === latest.current.text) {
+            beforeInputRange.current = null
             sync()
             return
           }
           const prefs = interfacePreference.getSnapshot()
-          if (prefs.uiMode === 'figma' && prefs.figmaSmartQuotes) {
-            const smart = applySmartTypographyEdit(latest.current.text, e.target.value, e.target.selectionStart)
+          const inputType = (e.nativeEvent as InputEvent)?.inputType
+          if (
+            prefs.uiMode === 'figma' &&
+            prefs.figmaSmartQuotes &&
+            (!inputType || inputType === 'insertText') &&
+            e.target.selectionStart === e.target.selectionEnd
+          ) {
+            const rawCaret = e.target.selectionStart
+            const smart = applySmartTypographyEdit(
+              latest.current.text,
+              e.target.value,
+              rawCaret,
+              beforeInputRange.current,
+            )
             if (smart) {
-              change(smart.text)
-              requestAnimationFrame(() => input.current?.setSelectionRange(smart.caret, smart.caret))
+              const consumedBefore = rawCaret - smart.caret
+              const replaceStart = Math.max(0, rawCaret - 1 - consumedBefore)
+              e.target.value = smart.text
+              e.target.setSelectionRange(smart.caret, smart.caret)
+              change(smart.text, { replaceStart, styledStart: replaceStart, styledEnd: smart.caret })
               return
             }
           }

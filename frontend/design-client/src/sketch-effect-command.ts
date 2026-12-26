@@ -1,7 +1,10 @@
 import type { Editor } from './engine'
+import { isProtectedPage } from './fig-document'
 import { createGlassEffect, prepareGlassFill } from './glass-effect-helpers'
 import { interfacePreference } from './interface-preference'
+import { isEffectivelyLocked } from './layer-lock'
 import { effect } from './model'
+import { isNodeOnProtectedPage } from './protected-page-guard'
 import { canAddSketchEffect } from './blur-settings'
 
 export type SketchAddEffectCommand =
@@ -11,6 +14,13 @@ export type SketchAddEffectCommand =
   | 'sketch-add-motion-zoom-blur'
 
 export function addSketchEffectCommand(editor: Editor, ids: readonly string[], command: SketchAddEffectCommand) {
+  if (editor.readOnly || editor.state.busy || editor.interactionActive || !ids.length) return
+  const { doc, page } = editor.state
+  if (isProtectedPage(doc, page)) return
+  const parents = editor.parentMap(doc)
+  if (ids.some(id => !doc.nodes[id] || isEffectivelyLocked(doc, id, parents) || isNodeOnProtectedPage(doc, id, parents))) {
+    return
+  }
   const uiMode = interfacePreference.getSnapshot().uiMode
   const kind = command === 'sketch-add-glass' ? 'glass'
     : command === 'sketch-add-layer-blur' ? (uiMode === 'sketch' ? 'gaussian-blur' : 'blur')

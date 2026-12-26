@@ -1,8 +1,8 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { EXPORT_LIMITS, exportDesignCode } from './automation/export'
-import { DEV_CODEGEN_LIMITS, generateDevCode, type DevCodePlatform, type DevCodeUnit } from './dev-codegen'
+import { DEV_CODEGEN_LIMITS, devCodeCompatibilityWarnings, generateDevCode, type DevCodePlatform, type DevCodeUnit } from './dev-codegen'
 import { maximumStrokeWidth } from './stroke-profile'
-import { devBoxModel, devExportRows, devHandoffCode, devTokenRows, discoverDevAssets, type DevAutoAsset, type DevSyntax } from './dev-handoff'
+import { applyAncestorScaleForDevCss, devBoxModel, devExportRows, devTokenRows, discoverDevAssets, type DevAutoAsset, type DevSyntax } from './dev-handoff'
 import { paintReadout, parsePickerColor } from './color-field'
 import { dispatchEditorCommand } from './editor-commands'
 import { selectionParentBounds } from './canvas-view'
@@ -74,6 +74,19 @@ const LANG_LABELS: Record<CodeLanguage, string> = {
   html: 'HTML',
   swiftui: 'iOS (SwiftUI)',
   compose: 'Android (Compose)',
+}
+
+const COMPOSE_COMPAT_NOTICE = {
+  en: (minVersion: string, api: string) =>
+    `Compatibility: ${api} requires Jetpack ${minVersion}. Projects on Compose UI 1.7/1.8 will fail to compile unless upgraded or drawn via drawWithContent / Canvas.`,
+  'zh-CN': (minVersion: string, api: string) =>
+    `兼容性提示：${api} 需要 Jetpack ${minVersion}。Compose UI 1.7/1.8 项目直接编译会报错，请升级 Compose UI 或改用 drawWithContent / Canvas 绘制。`,
+} as const
+
+function defaultCodeUnitFor(language: CodeLanguage, devUnit: DevUnit): DevCodeUnit {
+  if (language === 'swiftui') return 'pt'
+  if (language === 'compose') return 'dp'
+  return devUnit === 'dp' ? 'px' : devUnit
 }
 
 const CODE_LANGUAGES: readonly CodeLanguage[] = ['css', 'scss', 'tailwind', 'react-tailwind', 'html', 'swiftui', 'compose']
@@ -859,10 +872,11 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
   onCompareChanges?: () => void
 }) {
   const { uiMode } = useInterfacePreferences()
+  const devUnit = useDevUnit()
   const [code, setCode] = useState('')
   const [language, setLanguage] = useState<CodeLanguage>(syntax)
   const [reactComponentWrapper, setReactComponentWrapper] = useState(false)
-  const [codeUnit, setCodeUnit] = useState<DevCodeUnit>('px')
+  const [codeUnit, setCodeUnit] = useState<DevCodeUnit>(() => defaultCodeUnitFor(syntax, devUnitPreference.getSnapshot()))
   const [unitScale, setUnitScale] = useState<number>(1)
   const [customGeneratedLabel, setCustomGeneratedLabel] = useState<string | null>(null)
   const [previewDoc, setPreviewDoc] = useState<string | null>(null)
@@ -876,6 +890,7 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
   const [devExportColorProfile, setDevExportColorProfile] = useState<LayerExportColorProfile>('DOCUMENT')
   const mounted = useRef(true)
   const lastEmittedSyntax = useRef<DevSyntax>(syntax)
+  const prevDevUnitRef = useRef<DevUnit>(devUnit)
   useEffect(() => {
     mounted.current = true
     return () => { mounted.current = false }
@@ -883,7 +898,13 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
   useEffect(() => {
     setDevExportColorProfile('DOCUMENT')
   }, [document.id])
-  const devUnit = useDevUnit()
+  useEffect(() => {
+    if (prevDevUnitRef.current === devUnit) return
+    prevDevUnitRef.current = devUnit
+    if (language !== 'swiftui' && language !== 'compose') {
+      setCodeUnit(defaultCodeUnitFor(language, devUnit))
+    }
+  }, [devUnit, language])
   const en = locale === 'en'
   const documentSpace = document.colorManagement?.documentSpace ?? 'srgb'
   const copyPlain = useCallback(async (text: string, label: string) => {
@@ -954,7 +975,7 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
     }
     setMessage('')
   }, [])
-  const generateCode = useCallback((force = false, manual = false) => {
+  const generateCode = useCallback((force = false) => {
     setCustomGeneratedLabel(null)
     if (!selection.length) {
       setCode('')
@@ -971,28 +992,16 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
     }
     try {
       if (language === 'css') {
-        if (manual || codeUnit !== 'px' || unitScale !== 1) {
-          const generated = generateDevCode(document, {
-            pageId: page,
-            nodeIds: selection,
-            platform: 'css',
-            unit: codeUnit,
-            unitScale,
-          })
-          setCode(generated)
-          clearTransientMessage()
-          return
-        }
-        const result = devHandoffCode(document, page, selection, 'css', devUnit)
-        setCode(result.text)
-        if (result.error) {
-          preserveNextMessageRef.current = false
-          setMessage(result.error)
-        } else {
-          clearTransientMessage()
-        }
-        if (result.error) setPreviewDoc(null)
-        else setPreviewDoc(prev => {
+        const generated = generateDevCode(document, {
+          pageId: page,
+          nodeIds: selection,
+          platform: 'css',
+          unit: codeUnit,
+          unitScale,
+        })
+        setCode(generated)
+        clearTransientMessage()
+        setPreviewDoc(prev => {
           if (!prev) return null
           try {
             return sandboxedCodePreview(exportDesignCode(document, { pageId: page, nodeIds: selection, maxNodes: EXPORT_LIMITS.nodes }))
@@ -1012,7 +1021,8 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
         return
       }
       if (language === 'html') {
-        const result = exportDesignCode(document, {
+        const scaledDoc = applyAncestorScaleForDevCss(document, selection, parents)
+        const result = exportDesignCode(scaledDoc, {
           pageId: page,
           nodeIds: selection,
           maxNodes: EXPORT_LIMITS.nodes,
@@ -1038,13 +1048,14 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
       preserveNextMessageRef.current = false
       setMessage(error instanceof Error ? error.message : String(error))
     }
-  }, [document, page, selection, devUnit, language, effectivePlatform, codeUnit, unitScale, largeSelection, en, clearTransientMessage])
+  }, [document, page, selection, parents, language, effectivePlatform, codeUnit, unitScale, largeSelection, en, clearTransientMessage])
   useEffect(() => { generateCode() }, [generateCode])
   useEffect(() => {
     if (syntax === lastEmittedSyntax.current) return
     lastEmittedSyntax.current = syntax
     setLanguage(syntax)
-  }, [syntax])
+    setCodeUnit(defaultCodeUnitFor(syntax, devUnit))
+  }, [syntax, devUnit])
   const chooseLanguage = (next: CodeLanguage, preserveNotice = false) => {
     if (!preserveNotice) {
       preserveNextMessageRef.current = false
@@ -1054,7 +1065,7 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
     setReactComponentWrapper(next === 'react-tailwind')
     if (next === 'swiftui') setCodeUnit('pt')
     else if (next === 'compose') setCodeUnit('dp')
-    else if (codeUnit === 'pt' || codeUnit === 'dp') setCodeUnit('px')
+    else if (codeUnit === 'pt' || codeUnit === 'dp') setCodeUnit(defaultCodeUnitFor(next, devUnit))
     const mapped: DevSyntax = next === 'swiftui' ? 'swiftui' : next === 'compose' ? 'compose' : 'css'
     lastEmittedSyntax.current = mapped
     onSyntaxChange?.(mapped)
@@ -1483,7 +1494,7 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
           ]}
           onChange={scale => setUnitScale(Number(scale))}
         />
-        <button type="button" data-testid="dev-generate-code" onClick={() => generateCode(true, true)}>
+        <button type="button" data-testid="dev-generate-code" onClick={() => generateCode(true)}>
           {en ? `Generate ${langTitle}` : `生成 ${langTitle}`}
         </button>
         {(language === 'tailwind' || language === 'react-tailwind') && (
@@ -1611,6 +1622,17 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
         />
       )}
       {code && <>
+        {devCodeCompatibilityWarnings(effectivePlatform, code).map(warning => (
+          <p
+            key={warning.id}
+            role="note"
+            data-testid="dev-code-compat-notice"
+            data-min-version={warning.minVersion}
+            style={{ fontSize: 11, margin: '4px 0', padding: '6px 8px', borderRadius: 6, background: 'var(--surface-warning, rgba(245, 158, 11, 0.12))', color: 'var(--text-warning, #b45309)' }}
+          >
+            {COMPOSE_COMPAT_NOTICE[en ? 'en' : 'zh-CN'](warning.minVersion, warning.api)}
+          </p>
+        ))}
         <pre data-testid="dev-generated-code" aria-label={customGeneratedLabel
           ? (en ? `Generated ${customGeneratedLabel}` : `生成的 ${customGeneratedLabel}`)
           : en ? `Generated ${activeCodeLabel}` : `生成的 ${activeCodeLabel}`}>{codeDisplay}</pre>

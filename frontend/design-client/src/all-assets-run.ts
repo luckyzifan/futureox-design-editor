@@ -122,30 +122,35 @@ export async function encodeAllAssetTask(
   const target = isVector
     ? presetTarget
     : fitSketchExport(presetTarget, task.absoluteSize, remainingPixels)
-  const runOptions = rowOptions ? {
-    jpegQuality: format === 'jpeg' ? rowOptions.jpegQuality : undefined,
-    svgIncludeId: format === 'svg' ? rowOptions.svgIncludeId : undefined,
-    svgOutlineText: format === 'svg' ? rowOptions.svgOutlineText : undefined,
-    svgSimplifyStroke: format === 'svg' ? rowOptions.svgSimplifyStroke : undefined,
-    svgCompression: format === 'svg' ? rowOptions.svgCompression : undefined,
-    pdfRasterScale: format === 'pdf-vector' ? exportPdfQualityScale(rowOptions.pdfQuality) : undefined,
+  const effectiveJpegQuality = rasterOptions?.jpegQuality !== undefined
+    ? rasterOptions.jpegQuality
+    : rowOptions?.jpegQuality
+  const effectiveWebpLossless = rasterOptions?.webpLossless !== undefined
+    ? rasterOptions.webpLossless
+    : rowOptions?.webpLossless
+  const effectiveWebpQuality = rasterOptions?.webpQuality !== undefined
+    ? rasterOptions.webpQuality
+    : rowOptions?.webpQuality
+  const runOptions = rowOptions || (format === 'jpeg' && effectiveJpegQuality !== undefined) ? {
+    jpegQuality: format === 'jpeg' ? effectiveJpegQuality : undefined,
+    svgIncludeId: format === 'svg' ? rowOptions?.svgIncludeId : undefined,
+    svgOutlineText: format === 'svg' ? rowOptions?.svgOutlineText : undefined,
+    svgSimplifyStroke: format === 'svg' ? rowOptions?.svgSimplifyStroke : undefined,
+    svgCompression: format === 'svg' ? rowOptions?.svgCompression : undefined,
+    pdfRasterScale: format === 'pdf-vector' && rowOptions ? exportPdfQualityScale(rowOptions.pdfQuality) : undefined,
   } : undefined
   const effectiveEncoding = rowOptions?.colorProfile === 'DISPLAY_P3' ? 'display-p3'
     : rowOptions?.colorProfile === 'SRGB' ? 'srgb' : encoding
   const colorOutput = layerExportColorOutput(document, node.id, effectiveEncoding)
-  const batchChoseWebp = rasterOptions !== undefined && (
-    (rasterOptions.webpLossless !== undefined && rasterOptions.webpLossless !== true) ||
-    (rasterOptions.webpQuality !== undefined && rasterOptions.webpQuality !== 90))
   const mergedRasterOptions: RasterEncodeOptions = {
     ...rasterOptions,
+    ...(effectiveJpegQuality !== undefined ? { jpegQuality: effectiveJpegQuality } : {}),
+    ...(format === 'webp' && effectiveWebpLossless !== undefined ? { webpLossless: effectiveWebpLossless } : {}),
+    ...(format === 'webp' && effectiveWebpQuality !== undefined ? { webpQuality: effectiveWebpQuality } : {}),
     ...(rowOptions && {
-      jpegQuality: rasterOptions?.jpegQuality !== undefined && rasterOptions.jpegQuality < 100
-        ? rasterOptions.jpegQuality : rowOptions.jpegQuality,
-      ...(format === 'webp' && !batchChoseWebp
-        ? { webpLossless: rowOptions.webpLossless, webpQuality: rowOptions.webpQuality } : {}),
-      saveForWeb: rasterOptions?.saveForWeb || rowOptions.saveForWeb,
-      interlacePng: rasterOptions?.interlacePng || rowOptions.interlacePng,
-      progressiveJpeg: rasterOptions?.progressiveJpeg || rowOptions.progressiveJpeg,
+      saveForWeb: rasterOptions?.saveForWeb ?? rowOptions.saveForWeb,
+      interlacePng: rasterOptions?.interlacePng ?? rowOptions.interlacePng,
+      progressiveJpeg: rasterOptions?.progressiveJpeg ?? rowOptions.progressiveJpeg,
     }),
   }
   const customPng = format === 'png' && needsCustomPngTranscode(mergedRasterOptions)
