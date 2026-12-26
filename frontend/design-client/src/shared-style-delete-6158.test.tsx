@@ -144,3 +144,19 @@ test('#6158 both DesignTools and FigmaSharedStylePicker delete paths preserve bi
   expect(generated?.fills[0].color).toBe('#2563eb')
   expect(() => validateDocument(pickerEditor.state.doc)).not.toThrow()
 })
+
+test('#6158 style deletion ignores stale Sketch references and preserves authored bindings', () => {
+  const { doc, overriddenHeading, linked } = fixture()
+  doc.designSystem!.sketchContainers = { nodeMetadata: {
+    [overriddenHeading.id]: { styleRefs: { textStyle: 'older' } },
+    [linked.id]: { styleRefs: { fills: 'fillStyle' } },
+  } }
+  doc.designSystem!.variables.local = { ...doc.designSystem!.variables.brand, name: 'Local' }
+  linked.sketchLayerStyleOverridden = true
+  linked.bindings = { 'fills.0.color': 'local' }
+  deleteSharedStyleInDraft(doc, 'heading')
+  deleteSharedStyleInDraft(doc, 'fillStyle')
+  expect(overriddenHeading.bindings).toBeUndefined()
+  expect(overriddenHeading.textStyle?.weight).toBe(600)
+  expect(linked.bindings).toEqual({ 'fills.0.color': 'local' })
+})

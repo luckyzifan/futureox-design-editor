@@ -47,7 +47,6 @@ impl NativeGpu {
         };
         #[cfg(not(windows))]
         let shader_compiler: Option<&'static str> = None;
-        let instance = wgpu::Instance::new(descriptor);
         let create = |adapter: wgpu::Adapter| {
             let compiler = if adapter.get_info().backend == wgpu::Backend::Dx12 {
                 shader_compiler
@@ -64,6 +63,29 @@ impl NativeGpu {
         };
 
         #[cfg(windows)]
+        let mut try_vulkan = prefer_vulkan(
+            _render_process,
+            backends,
+            std::env::var_os("FUTUREOX_DX12_COMPILER").is_some(),
+        );
+        #[cfg(windows)]
+        if try_vulkan && let Some(id) = lightweight_preference(gpu_preference) {
+            // No DX12 device, compiler or driver state on the successful path.
+            let mut vk = wgpu::InstanceDescriptor::new_without_display_handle();
+            vk.backends = Backends::VULKAN;
+            let instance = wgpu::Instance::new(vk);
+            if let Some(adapter) = matching_vulkan(&instance, &id).await {
+                match create(adapter).await {
+                    Ok(gpu) => return Ok(gpu),
+                    Err(_) => {
+                        eprintln!("Native Vulkan initialization failed, retrying DX12");
+                        try_vulkan = false;
+                    }
+                }
+            }
+        }
+        let instance = wgpu::Instance::new(descriptor);
+        #[cfg(windows)]
         if backends.contains(Backends::DX12) {
             let selected = instance
                 .enumerate_adapters(Backends::DX12)
@@ -77,11 +99,8 @@ impl NativeGpu {
             if let Some((_, preferred)) = selected {
                 // The byte-stream renderer has no DXGI surface affinity. Vulkan
                 // avoids FXC expanding the exact arithmetic in each material.
-                if prefer_vulkan(
-                    _render_process,
-                    backends,
-                    std::env::var_os("FUTUREOX_DX12_COMPILER").is_some(),
-                ) && let Some(vk) = matching_vulkan(&instance, &preferred).await
+                if try_vulkan
+                    && let Some(vk) = matching_vulkan(&instance, &Hardware::from(&preferred)).await
                 {
                     // Still inside the same initialization deadline, before
                     // uploading any document or submitting a frame.
@@ -107,16 +126,35 @@ impl NativeGpu {
 }
 
 #[cfg(windows)]
-async fn matching_vulkan(
-    instance: &wgpu::Instance,
-    preferred: &wgpu::Adapter,
-) -> Option<wgpu::Adapter> {
-    let id = Hardware::from(preferred);
+fn lightweight_preference(preference: super::GpuPreference) -> Option<Hardware> {
+    let integrated = preference == super::GpuPreference::Integrated;
+    let a = futureox_design_native_accel::windows_adapter::preferred_hardware(integrated)?;
+    let id = Hardware {
+        vendor: a.vendor,
+        device: a.device,
+        kind: if a.integrated {
+            wgpu::DeviceType::IntegratedGpu
+        } else {
+            wgpu::DeviceType::DiscreteGpu
+        },
+        bus: String::new(),
+        luid: Some(a.luid),
+    };
+    is_first_choice(&id, preference).then_some(id)
+}
+
+#[cfg(any(windows, test))]
+fn is_first_choice(id: &Hardware, preference: super::GpuPreference) -> bool {
+    id.eligible() && id.luid.is_some() && super::adapter_rank_for(id.kind, preference) == Some(0)
+}
+
+#[cfg(windows)]
+async fn matching_vulkan(instance: &wgpu::Instance, id: &Hardware) -> Option<wgpu::Adapter> {
     if !id.eligible() {
         return None;
     }
     let mut vk = instance.enumerate_adapters(Backends::VULKAN).await;
-    let index = matching_device(&id, vk.iter().map(Hardware::from))?;
+    let index = matching_device(id, vk.iter().map(Hardware::from))?;
     Some(vk.swap_remove(index))
 }
 
@@ -202,6 +240,25 @@ mod tests {
             bus: "0000:01:00.0".into(),
             luid: None,
         }
+    }
+
+    #[test]
+    fn lightweight_selection_requires_unambiguous_first_choice() {
+        use super::super::GpuPreference::*;
+        let d = Hardware {
+            luid: std::num::NonZeroU64::new(4),
+            ..gpu()
+        };
+        let i = Hardware {
+            kind: DeviceType::IntegratedGpu,
+            luid: std::num::NonZeroU64::new(7),
+            ..gpu()
+        };
+        assert!(is_first_choice(&d, Auto));
+        assert!(is_first_choice(&i, Integrated));
+        assert!(!is_first_choice(&gpu(), Discrete));
+        assert!(!is_first_choice(&d, Integrated));
+        assert!(!is_first_choice(&i, Discrete));
     }
 
     #[test]

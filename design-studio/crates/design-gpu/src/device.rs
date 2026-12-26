@@ -79,7 +79,7 @@ mod surface_tiles;
 mod windows_program;
 pub use pso_cache::PipelineCacheFactory;
 pub struct NativeGpu {
-    windows_sources: Option<windows_program::Sources>,
+    programs: windows_program::Programs,
     pub(crate) device: wgpu::Device,
     pub(crate) queue: wgpu::Queue,
     layout: wgpu::BindGroupLayout,
@@ -91,7 +91,7 @@ pub struct NativeGpu {
     byte_motion: OnceCell<wgpu::RenderPipeline>,
     byte_zoom: OnceCell<wgpu::RenderPipeline>,
     /// Float-module byte-format modes staged for lazy compilation.
-    byte_exact_module: Option<(wgpu::ShaderModule, wgpu::PipelineLayout)>,
+    byte_exact_layout: Option<wgpu::PipelineLayout>,
     area: OnceCell<wgpu::RenderPipeline>,
     byte_area: OnceCell<wgpu::RenderPipeline>,
     /// Four-plane MRT area mask pipeline (`areaPlanesFragment`), lazily compiled.
@@ -100,9 +100,6 @@ pub struct NativeGpu {
     area_module: (wgpu::ShaderModule, wgpu::PipelineLayout),
     compose: ComposePipelines,
     solids: solid_batch::Programs,
-    /// Byte module shared by every fused coherent-plane program (one draw per
-    /// non-batched operation instead of four). Lazily compiled per program.
-    plane_module: wgpu::ShaderModule,
     /// Texture-only bind group layout for a plane set's second and third input
     /// (mask, snapshot or destination surfaces), one texture per sample plane.
     plane_layout: wgpu::BindGroupLayout,
@@ -121,6 +118,8 @@ pub struct NativeGpu {
     errors: Arc<Mutex<Vec<String>>>,
     device_lost: Arc<AtomicBool>,
     surface_budget_bytes: u64,
+    #[cfg(windows)]
+    residency: residency::Residency,
     commands_per_submission: usize,
     compile_budget: Option<Duration>,
     frame_compile_elapsed: std::cell::Cell<Duration>,
@@ -188,7 +187,6 @@ struct ResidentWords {
 enum FloatPaintPipelines {
     Generic(wgpu::RenderPipeline),
     PerMode {
-        module: wgpu::ShaderModule,
         layout: wgpu::PipelineLayout,
         by_mode: Box<[OnceCell<wgpu::RenderPipeline>; windows_program::SLOTS]>,
     },
@@ -203,7 +201,6 @@ enum ComposePipelines {
         planes: wgpu::RenderPipeline,
     },
     PerMode {
-        module: wgpu::ShaderModule,
         layout: wgpu::PipelineLayout,
         paint: Box<[OnceCell<wgpu::RenderPipeline>; windows_program::SLOTS]>,
         over: Box<[OnceCell<wgpu::RenderPipeline>; windows_program::SLOTS]>,
@@ -216,31 +213,17 @@ mod dx12_compiler;
 mod initialization;
 
 fn switch_from_str(raw: &str) -> bool {
-    matches!(
-        raw.trim().to_ascii_lowercase().as_str(),
-        "1" | "true" | "on" | "yes"
-    )
+    matches!(raw.trim().to_ascii_lowercase().as_str(), "1" | "true" | "on" | "yes")
 }
 fn env_switch(name: &str) -> bool {
     std::env::var(name).is_ok_and(|raw| switch_from_str(&raw))
 }
 fn default_on_env_switch(name: &str) -> bool {
-    !std::env::var(name).is_ok_and(|raw| {
-        matches!(
-            raw.trim().to_ascii_lowercase().as_str(),
-            "0" | "false" | "off" | "no"
-        )
-    })
+    !std::env::var(name).is_ok_and(|raw| matches!(raw.trim().to_ascii_lowercase().as_str(), "0" | "false" | "off" | "no"))
 }
-fn gpu_timestamps_from_env() -> bool {
-    env_switch("FUTUREOX_GPU_TIMESTAMPS")
-}
-fn pipelined_readback_from_env() -> bool {
-    default_on_env_switch("FUTUREOX_PIPELINED_READBACK")
-}
-fn plane_fusion_from_env() -> bool {
-    default_on_env_switch("DESIGN_GPU_PLANE_FUSION")
-}
+fn gpu_timestamps_from_env() -> bool { env_switch("FUTUREOX_GPU_TIMESTAMPS") }
+fn pipelined_readback_from_env() -> bool { default_on_env_switch("FUTUREOX_PIPELINED_READBACK") }
+fn plane_fusion_from_env() -> bool { default_on_env_switch("DESIGN_GPU_PLANE_FUSION") }
 
 fn use_per_mode_compose(
     backend: wgpu::Backend,
@@ -467,11 +450,7 @@ fn create_planes_pipeline(
         module,
         layout,
         if batch { "solidQuad" } else { "quad" },
-        if batch {
-            "solidPlanesFragment"
-        } else {
-            "fragmentPlanes"
-        },
+        if batch { "solidPlanesFragment" } else { "fragmentPlanes" },
         batch,
         mode,
         cache,
@@ -537,6 +516,7 @@ const POOLED_FRAME_TEXTURE_BYTES: u64 = 64 * 1024 * 1024;
 mod plane_batch;
 mod pool;
 mod readback_pool;
+mod residency;
 use plane_batch::{
     PendingPlaneBatch, PendingPlaneDraw, PlanePassSpec, PlaneProgram, PlanePrograms,
     plane_bind_entry, single_target_references_any,
@@ -546,11 +526,11 @@ use pool::{
     evict_resident_images,
 };
 #[cfg(test)]
-use readback_pool::unpad_readback_slot;
-use readback_pool::{PooledReadbackBuffer, ReadbackStagingPool};
+pub(crate) use readback_pool::{split_mapped_rects, unpad_readback_rows};
 pub(crate) use readback_pool::{ReadbackBatch, ReadbackMapping, readback_plan, readback_stride};
 #[cfg(test)]
-pub(crate) use readback_pool::{split_mapped_rects, unpad_readback_rows};
+use readback_pool::unpad_readback_slot;
+use readback_pool::{PooledReadbackBuffer, ReadbackStagingPool};
 
 /// Image texels are a function of both the working color settings and the
 /// storage domain. A URI alone cannot identify those derived pixels.
@@ -783,43 +763,18 @@ impl NativeGpu {
         let cache_dir = std::env::var_os("FUTUREOX_PIPELINE_CACHE_DIR")
             .map(PathBuf::from)
             .filter(|dir| dir.is_absolute());
-        let pso_cache = cache_dir
-            .as_deref()
-            .zip(cache_factory)
-            .and_then(|(dir, f)| {
-                pso_cache::NativePipelineCache::open(
-                    dir,
-                    &info,
-                    shader_compiler,
-                    &shader_sources,
-                    &device,
-                    f,
-                )
-            });
-        let pso_handle = pso_cache
-            .as_ref()
-            .map(pso_cache::NativePipelineCache::handle);
+        let pso_cache = cache_dir.as_deref().zip(cache_factory).and_then(|(dir, f)| {
+            pso_cache::NativePipelineCache::open(dir, &info, shader_compiler, &shader_sources, &device, f)
+        });
+        let pso_handle = pso_cache.as_ref().map(pso_cache::NativePipelineCache::handle);
         let compile_journal = cache_dir.map(|dir| {
             PipelineCompileJournal::open(dir.join(pipeline_cache_filename(
-                info.vendor,
-                info.device,
-                info.backend,
-                &info.driver,
-                &info.driver_info,
-                shader_compiler,
-                &shader_sources,
+                info.vendor, info.device, info.backend, &info.driver, &info.driver_info,
+                shader_compiler, &shader_sources,
             )))
         });
-        let windows_sources = cfg!(windows).then(|| programs.clone());
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Shared self-developed vector WGSL"),
-            source: wgpu::ShaderSource::Wgsl(programs.float),
-        });
-        let byte_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Byte-surface vector program"),
-            source: wgpu::ShaderSource::Wgsl(programs.byte),
-        });
+        let programs = windows_program::Programs::new(&device, programs);
         let solid_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Instanced solid-batch vector program"),
             source: wgpu::ShaderSource::Wgsl(SOLID_BATCH_SHADER.into()),
@@ -919,35 +874,36 @@ impl NativeGpu {
                 ..Default::default()
             }),
         ];
-        let pipeline =
-            |over: bool, format: wgpu::TextureFormat, area: bool, exact_mode: Option<f64>| {
-                let module = if area {
-                    &area_module
-                } else if format == wgpu::TextureFormat::Rgba32Float || exact_mode.is_some() {
-                    &module
-                } else {
-                    &byte_module
-                };
-                let pipeline_layout =
-                    device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                        label: None,
-                        bind_group_layouts: &[Some(&layout)],
-                        ..Default::default()
-                    });
-                create_vector_pipeline(
-                    &device,
-                    module,
-                    &pipeline_layout,
-                    VectorPipelineOptions {
-                        solid: false,
-                        over,
-                        format,
-                        area,
-                        exact_mode,
-                        cache: pso_handle,
-                    },
-                )
+        let pipeline = |over: bool,
+                        format: wgpu::TextureFormat,
+                        area: bool,
+                        exact_mode: Option<f64>| {
+            let module = if area {
+                &area_module
+            } else if format == wgpu::TextureFormat::Rgba32Float || exact_mode.is_some() {
+                programs.full(&device, false)
+            } else {
+                programs.full(&device, true)
             };
+            let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: None,
+                bind_group_layouts: &[Some(&layout)],
+                ..Default::default()
+            });
+            create_vector_pipeline(
+                &device,
+                module,
+                &pipeline_layout,
+                VectorPipelineOptions {
+                    solid: false,
+                    over,
+                    format,
+                    area,
+                    exact_mode,
+                    cache: pso_handle,
+                },
+            )
+        };
         let planes_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Vector solid sample planes"),
             bind_group_layouts: &[Some(&layout), Some(&solid_layout)],
@@ -973,7 +929,6 @@ impl NativeGpu {
                 ..Default::default()
             });
             ComposePipelines::PerMode {
-                module: byte_module.clone(),
                 layout: compose_layout,
                 paint: Box::new(std::array::from_fn(|_| OnceCell::new())),
                 over: Box::new(std::array::from_fn(|_| OnceCell::new())),
@@ -983,14 +938,7 @@ impl NativeGpu {
             ComposePipelines::Generic {
                 paint: pipeline(false, wgpu::TextureFormat::Rgba8Unorm, false, None),
                 over: pipeline(true, wgpu::TextureFormat::Rgba8Unorm, false, None),
-                planes: create_planes_pipeline(
-                    &device,
-                    &byte_module,
-                    &paint_layout,
-                    false,
-                    None,
-                    pso_handle,
-                ),
+                planes: create_planes_pipeline(&device, programs.full(&device, true), &paint_layout, false, None, pso_handle),
             }
         };
         let float_filter_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -1010,7 +958,6 @@ impl NativeGpu {
                 ..Default::default()
             });
             FloatPaintPipelines::PerMode {
-                module: module.clone(),
                 layout: pipeline_layout,
                 by_mode: Box::new(std::array::from_fn(|_| OnceCell::new())),
             }
@@ -1038,17 +985,22 @@ impl NativeGpu {
                 true,
                 None,
             ));
-            let _ = byte_area.set(pipeline(false, wgpu::TextureFormat::Rgba8Unorm, true, None));
+            let _ = byte_area.set(pipeline(
+                false,
+                wgpu::TextureFormat::Rgba8Unorm,
+                true,
+                None,
+            ));
         }
         let byte_motion = OnceCell::new();
         let byte_zoom = OnceCell::new();
-        let byte_exact_module = if per_mode_compose {
+        let byte_exact_layout = if per_mode_compose {
             let exact_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("Byte exact programs"),
                 bind_group_layouts: &[Some(&layout)],
                 ..Default::default()
             });
-            Some((module.clone(), exact_layout))
+            Some(exact_layout)
         } else {
             let _ = byte_motion.set(pipeline(
                 false,
@@ -1161,7 +1113,7 @@ impl NativeGpu {
             return Err(format!("Native vector pipeline: {error}"));
         }
         Ok(Self {
-            windows_sources,
+            programs,
             device,
             queue,
             layout,
@@ -1172,14 +1124,13 @@ impl NativeGpu {
             float_filter: OnceCell::new(),
             byte_motion,
             byte_zoom,
-            byte_exact_module,
+            byte_exact_layout,
             area,
             byte_area,
             area_planes,
             area_module: area_stage,
             compose,
             solids,
-            plane_module: byte_module.clone(),
             plane_layout,
             plane_layouts,
             plane_programs: PlanePrograms::new(),
@@ -1192,6 +1143,8 @@ impl NativeGpu {
             errors,
             device_lost,
             surface_budget_bytes,
+            #[cfg(windows)]
+            residency: residency::Residency::new(&adapter),
             commands_per_submission,
             compile_budget,
             frame_compile_elapsed: std::cell::Cell::new(Duration::ZERO),
@@ -1247,9 +1200,7 @@ impl NativeGpu {
         eprintln!("FUTUREOX_NATIVE_PROGRESS compiled");
     }
     fn pso_handle(&self) -> Option<&wgpu::PipelineCache> {
-        self.pso_cache
-            .as_ref()
-            .map(pso_cache::NativePipelineCache::handle)
+        self.pso_cache.as_ref().map(pso_cache::NativePipelineCache::handle)
     }
     fn float_filter_pipeline(&self) -> Result<&wgpu::RenderPipeline, String> {
         if let Some(pipeline) = self.float_filter.get() {
@@ -1260,10 +1211,7 @@ impl NativeGpu {
             &self.device,
             &self.float_filter_module,
             &self.float_filter_layout,
-            VectorPipelineOptions {
-                cache: self.pso_handle(),
-                ..FLOAT_PAINT_OPTIONS
-            },
+            VectorPipelineOptions { cache: self.pso_handle(), ..FLOAT_PAINT_OPTIONS },
         );
         self.finish_lazy_compile("float_filter", started);
         self.check_errors()?;
@@ -1273,7 +1221,6 @@ impl NativeGpu {
         match &self.float_paint {
             FloatPaintPipelines::Generic(pipeline) => Ok(pipeline),
             FloatPaintPipelines::PerMode {
-                module,
                 layout,
                 by_mode,
             } => {
@@ -1284,7 +1231,7 @@ impl NativeGpu {
                     return Ok(pipeline);
                 }
                 let started = self.begin_lazy_compile()?;
-                let module = &self.paint_module(module, false, mode, key)?;
+                let module = &self.paint_module(false, mode, key)?;
                 let pipeline = create_vector_pipeline(
                     &self.device,
                     module,
@@ -1316,7 +1263,6 @@ impl NativeGpu {
                 ..
             } => Ok(if over { over_pipe } else { paint }),
             ComposePipelines::PerMode {
-                module,
                 layout,
                 paint,
                 over: over_table,
@@ -1330,19 +1276,10 @@ impl NativeGpu {
                     return Ok(pipeline);
                 }
                 let started = self.begin_lazy_compile()?;
-                let module = &self.paint_module(module, true, mode, key)?;
+                let module = &self.paint_module(true, mode, key)?;
                 let pipeline = create_vector_pipeline(
-                    &self.device,
-                    module,
-                    layout,
-                    VectorPipelineOptions {
-                        solid: false,
-                        over,
-                        format: wgpu::TextureFormat::Rgba8Unorm,
-                        area: false,
-                        exact_mode: Some(mode as f64),
-                        cache: self.pso_handle(),
-                    },
+                    &self.device, module, layout,
+                    VectorPipelineOptions { solid: false, over, format: wgpu::TextureFormat::Rgba8Unorm, area: false, exact_mode: Some(mode as f64), cache: self.pso_handle() },
                 );
                 self.finish_lazy_compile(
                     &format!("byte_{}_{mode}", if over { "over" } else { "paint" }),
@@ -1357,7 +1294,6 @@ impl NativeGpu {
         match &self.compose {
             ComposePipelines::Generic { planes, .. } => Ok(planes),
             ComposePipelines::PerMode {
-                module,
                 layout,
                 planes,
                 ..
@@ -1369,14 +1305,9 @@ impl NativeGpu {
                     return Ok(pipeline);
                 }
                 let started = self.begin_lazy_compile()?;
-                let module = &self.paint_module(module, true, mode, key)?;
+                let module = &self.paint_module(true, mode, key)?;
                 let pipeline = create_planes_pipeline(
-                    &self.device,
-                    module,
-                    layout,
-                    false,
-                    Some(mode as f64),
-                    self.pso_handle(),
+                    &self.device, module, layout, false, Some(mode as f64), self.pso_handle(),
                 );
                 self.finish_lazy_compile(&format!("byte_planes_{mode}"), started);
                 self.check_errors()?;
@@ -1393,24 +1324,15 @@ impl NativeGpu {
         if let Some(pipeline) = slot.get() {
             return Ok(pipeline);
         }
-        let (module, layout) = self
-            .byte_exact_module
+        let layout = self
+            .byte_exact_layout
             .as_ref()
             .ok_or("Byte exact program is not staged for lazy compilation")?;
         let started = self.begin_lazy_compile()?;
-        let module = &self.paint_module(module, false, mode as usize, mode as usize)?;
+        let module = &self.paint_module(false, mode as usize, mode as usize)?;
         let pipeline = create_vector_pipeline(
-            &self.device,
-            module,
-            layout,
-            VectorPipelineOptions {
-                solid: false,
-                over: false,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                area: false,
-                exact_mode: Some(mode as f64),
-                cache: self.pso_handle(),
-            },
+            &self.device, module, layout,
+            VectorPipelineOptions { solid: false, over: false, format: wgpu::TextureFormat::Rgba8Unorm, area: false, exact_mode: Some(mode as f64), cache: self.pso_handle() },
         );
         self.finish_lazy_compile(&format!("byte_exact_{mode}"), started);
         self.check_errors()?;
@@ -1633,7 +1555,7 @@ impl NativeGpu {
         }
         let pipeline = create_planes_entry(
             &self.device,
-            &self.plane_module,
+            self.programs.full(&self.device, true),
             &self.plane_layouts[program.input_groups()],
             "quad",
             program.entry(),
@@ -1784,6 +1706,7 @@ impl NativeGpu {
         }
         (entry.buffer.clone(), entry.capacity, uploaded)
     }
+
 }
 
 impl Drop for NativeGpu {
@@ -2050,8 +1973,7 @@ impl<'a> Frame<'a> {
             gpu,
             color,
             floating,
-            software_raster: software_raster && !floating,
-            software_straight_resolved: false,
+            software_raster: software_raster && !floating, software_straight_resolved: false,
             encoder: Some(first_encoder),
             textures: Vec::new(),
             free_textures: FrameFreeList::default(),
@@ -2107,30 +2029,9 @@ impl<'a> Frame<'a> {
             id: 0,
             rect: Rect::new(0, 0, 1, 1),
         };
-        if gpu.ledger.needs_free() {
-            gpu.texture_pool.borrow_mut().clear();
-            if let Ok(mut pool) = gpu.readback_pool.lock() {
-                pool.clear();
-            }
-        }
-        // Device-resident images join this frame's texture registry so bind
-        // groups address them like any other input; their bytes count against
-        // the frame budget through the seeded total. Eviction happens here,
-        // between composes, so no in-frame handle can dangle.
-        {
-            let mut persistent = gpu.image_textures.borrow_mut();
-            evict_resident_images(
-                &mut persistent,
-                &gpu.image_texture_bytes,
-                &gpu.ledger,
-                gpu.image_generation.get(),
-                PERSISTENT_IMAGE_BYTES,
-            );
-            // Bind device-resident images into `frame.textures` lazily on first
-            // hit in `persistent_surface` instead of copying every cached entry
-            // and cloning/rehashing all image keys on every tile compose.
-            frame.bytes += gpu.image_texture_bytes.get();
-        }
+        gpu.trim_between_frames();
+        // Resident images bind lazily, but are charged even before first use.
+        frame.bytes += gpu.image_texture_bytes.get();
         frame
     }
     /// Borrow a device-resident image by cache key for this compose.
@@ -2968,14 +2869,7 @@ impl<'a> Frame<'a> {
             return Err("Managed solid batches must use the float paint path".into());
         }
         let gpu = self.gpu;
-        self.draw_planes(
-            targets,
-            u,
-            inputs,
-            Some(instances),
-            gpu.solid_pipeline(solid_batch::Kind::Planes)?,
-            false,
-        )
+        self.draw_planes(targets, u, inputs, Some(instances), gpu.solid_pipeline(solid_batch::Kind::Planes)?, false)
     }
     /// Seed all four coherent sample planes with the same background content in
     /// one render pass. The four `run(12., …)` seed draws this replaces encoded
@@ -3595,7 +3489,7 @@ impl<'a> Frame<'a> {
         let stride = (width * bpp).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
             * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
         let band_rows =
-            (MAX_READBACK_STAGING_BYTES / u64::from(stride)).min(u64::from(height)) as u32;
+            (self.gpu.staging_band_limit(stride) / u64::from(stride)).min(u64::from(height)) as u32;
         if band_rows == 0 {
             return Err("GPU readback row exceeds the staging budget".into());
         }
@@ -3805,12 +3699,12 @@ impl<'a> Frame<'a> {
             let submission = self.submit();
             buffers[slot].mark_mapped(true);
             let (tx, rx) = std::sync::mpsc::sync_channel(1);
-            buffers[slot].buffer().slice(0..band_bytes).map_async(
-                wgpu::MapMode::Read,
-                move |result| {
+            buffers[slot]
+                .buffer()
+                .slice(0..band_bytes)
+                .map_async(wgpu::MapMode::Read, move |result| {
                     let _ = tx.send(result);
-                },
-            );
+                });
             if let Some((prev_slot, prev_submission, prev_rx, prev_bytes)) = inflight.take() {
                 self.consume_band(
                     &buffers[prev_slot],
@@ -4035,13 +3929,7 @@ impl<'a> Frame<'a> {
         let (rgba, linear) = if self.software_straight_resolved && !self.floating {
             (rgba, None)
         } else {
-            present_bytes(
-                rgba,
-                self.floating,
-                self.color,
-                self.software_raster,
-                straight_bytes,
-            )?
+            present_bytes(rgba, self.floating, self.color, self.software_raster, straight_bytes)?
         };
         Ok(RenderedFrame {
             linear,
@@ -4077,7 +3965,7 @@ impl Drop for Frame<'_> {
                     tex.floating,
                     tex.texture,
                     tex.view,
-                    POOLED_FRAME_TEXTURE_BYTES,
+                    self.gpu.texture_pool_limit(),
                     POOLED_FRAME_TEXTURE_MAX_COUNT,
                 );
             }

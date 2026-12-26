@@ -853,10 +853,12 @@ dependencies = [
  "cc",
  "futureox-design-foundation",
  "half",
+ "libloading",
  "sha1",
  "sha2",
  "unicode-segmentation",
  "wgpu",
+ "windows",
 ]
 
 [[package]]
