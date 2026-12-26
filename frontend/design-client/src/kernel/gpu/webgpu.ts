@@ -1155,7 +1155,7 @@ fn canonicalShadowZero(v:vec4<f32>)->vec4<f32>{
     const parameterCode = this.gradientPhaseFields ? gradientPhaseSource(imageAddressedCode) : imageAddressedCode
     const translatorCompact = this.coldStartPrograms && import.meta.env.VITE_DESIGN_SHADER_SPECIALIZATION !== '0'
     const addressedBase = this.managed ? hostedByteImageSource(scalarCoverageSource(gradientWindowSource(parameterCode))) : imageAddressedCode
-    const addressedCode = translatorCompact ? translatorSamplingSource(addressedBase) : addressedBase
+    const addressedCode = translatorCompact ? translatorSamplingSource(addressedBase, this.managed) : addressedBase
     if (this.managed && !this.displayMath && !this.hdr) this.displayImageBaseSource = addressedCode
     const compositorSource = this.displayMath ? displayArithmeticSource(addressedCode, import.meta.env.VITE_DESIGN_NATIVE_DIVISION !== '0') : addressedCode
     const compile = (code: string) => this.device.createShaderModule({ code, label: 'Self-developed vector compositor' })
@@ -4530,10 +4530,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     const deferRelease = queuedPose && this.releasePose && waitReason === 'periodic' &&
       !prefixCounterBoundary && !this.boxPrefix?.scratchBytes && !this.imageTables.size &&
       !byteTentSnapshot.length && !retiredTables.length
-    // Pipeline ordinary periodic presentation backpressure one window behind
-    // (await the previous 4-tile window before arming the next) instead of
-    // hard-draining the GPU queue mid-viewport. Scratch/readback/exact fences
-    // remain strictly synchronous.
+    // Overlap one four-tile window. Scratch, readback and exact fences stay synchronous.
     const pipelinedPeriodic = !deferRelease && waitReason === 'periodic' &&
       !prefixCounterBoundary && !this.boxPrefix?.scratchBytes && !this.imageTables.size &&
       !byteTentSnapshot.length && !retiredTables.length
@@ -4553,11 +4550,14 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
         if (!this.lost) this.completedResourceEpoch = Math.max(this.completedResourceEpoch, prior.epoch)
         if (this.lost) { releasePendingStaging(); throw new Error('GPU 设备已丢失') }
       }
-      // Observe rejection immediately and propagate the same failure when
-      // the next periodic submission consumes this fence.
-      const nextCompletion = this.waitForQueue('periodic', undefined, true).then(
-        () => undefined, (error: unknown) => ({ error }))
-      this.periodicFence = { device: this.device, epoch: this.resourceEpoch, completion: nextCompletion }
+      // Retire the covered epoch even if no next window arrives. Keep errors for the next boundary.
+      const device = this.device, epoch = this.resourceEpoch
+      const completion = this.waitForQueue('periodic', undefined, true).then(() => {
+        if (this.periodicFence?.epoch === epoch && this.device === device && !this.lost && !this.disposed)
+          this.completedResourceEpoch = Math.max(this.completedResourceEpoch, epoch)
+        return undefined
+      }, (error: unknown) => ({ error }))
+      this.periodicFence = { device, epoch, completion }
       this.presentationSubmissions = 0
     } else if (waitReason) {
       this.periodicFence = undefined

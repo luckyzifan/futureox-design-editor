@@ -3,6 +3,7 @@ import test from 'node:test'
 import { readFileSync } from 'node:fs'
 import { compositorSpecialization, specializeWgslEntry, translatorSamplingSource } from './wgsl-specialization.ts'
 import { baseCompositorModes, constantCompositorModes, SKETCH_LAYER_GAUSSIAN_MODE } from './compositor-modes.ts'
+import { scalarCoverageSource } from './scalar-coverage.ts'
 import { managedBackgroundEntryPoint, managedBackgroundWgsl } from './managed-background.ts'
 
 const shaderRoot = new URL('../../../../../design-studio/crates/design-gpu-packet/shaders/', import.meta.url)
@@ -319,6 +320,24 @@ test('constantCompositorModes lists every mode the scene can bind to the composi
   // Resampling (74, 75) has its own entry and is never a compositor constant.
   assert.equal(constantCompositorModes.includes(74), false)
   assert.equal(constantCompositorModes.includes(75), false)
+})
+
+test('managed Windows samplers retain every exact tap and the byte programs keep the original branch', () => {
+  const source = scalarCoverageSource(read('vector.wgsl').replaceAll('\r\n', '\n'))
+  const optimized = translatorSamplingSource(source, true)
+  assert.equal(translatorSamplingSource(source.replaceAll('\n', '\r\n'), true), optimized)
+  for (const name of ['materialSample', 'smp', 'smpIndex', ...[...'ABCD'].flatMap(slot =>
+    ['coverage_smp_' + slot, 'coverage_smpIndex_' + slot])]) {
+    const full = body(source, name)
+    const [prefix, guarded] = full.split('if(u(60).x>0.5){')
+    assert.ok(guarded.startsWith('return bsBilinear4('))
+    assert.equal(body(optimized, name), prefix + guarded.split('}')[0])
+    assert.equal(body(translatorSamplingSource(source), name), full)
+  }
+  assert.equal(body(optimized, 'smpBytes'), body(source, 'smpBytes'))
+  assert.equal(body(optimized, 'coverage_at_A'), body(source, 'coverage_at_A'))
+  const drift = source.replace('let x:f32=addRN(1.,-k.x)', 'let changed=0.')
+  assert.equal(body(translatorSamplingSource(drift, true), 'materialSample'), body(drift, 'materialSample'))
 })
 
 test('shared sampling.wgsl stays unrolled for Metal/Vulkan while translatorSamplingSource compacts loops for Windows DXC', () => {

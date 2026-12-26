@@ -116,7 +116,7 @@ test('a hung module download times out and aborts its owned fetch signal', async
   assert.deepEqual(api.installed, [])
 })
 
-test('streaming compilation publishes the tee-identity hash without a buffered download', async () => {
+test('streaming compilation publishes the streamed identity hash without a buffered download', async () => {
   const reads = []
   const api = moduleBoundary(
     async () => { throw new Error('unexpected buffered compile') },
@@ -166,7 +166,7 @@ test('caller-supplied bytes never take the streaming fetch path', async () => {
   assert.equal(api.kernelModuleResourceIdentity().bundled, false)
 })
 
-test('streaming compile hashes the exact tee\'d bytes and keeps the fixed same-origin fetch contract', async () => {
+test('streaming compile hashes the exact admitted bytes and keeps the fixed same-origin fetch contract', async () => {
   const previousFetch = globalThis.fetch
   const calls = []
   // Minimal valid WASM module (header + version), so the real compileStreaming
@@ -218,6 +218,67 @@ test('wrong MIME and failed streaming compile use the bytes from the same bounde
     globalThis.fetch = previousFetch
     WebAssembly.compileStreaming = previousCompileStreaming
   }
+})
+
+test('length hints cannot pad or truncate fallback compilation when streaming stops early', async () => {
+  const original = globalThis.fetch
+  const compileStreaming = WebAssembly.compileStreaming
+  const wasm = Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0)
+  try {
+    for (const hint of ['4', '12', '8', 'unknown', undefined]) {
+      let requests = 0
+      globalThis.fetch = async () => {
+        requests++
+        const headers = { 'Content-Type': 'application/wasm' }
+        if (hint) headers['Content-Length'] = hint
+        return new Response(new ReadableStream({ start(controller) {
+          controller.enqueue(wasm.slice(0, 4))
+          controller.enqueue(new Uint8Array())
+          controller.enqueue(wasm.slice(4))
+          controller.close()
+        } }), { headers })
+      }
+      let header
+      WebAssembly.compileStreaming = async response => {
+        const reader = response.body.getReader()
+        header = (await reader.read()).value
+        await reader.cancel()
+        throw Error('compiler stopped after header')
+      }
+      const result = await compileKernelAssetStreaming('/kernel/design_kernel_bg.wasm', 64, new AbortController().signal,
+        async bytes => {
+          assert.deepEqual(bytes, wasm)
+          assert.equal(bytes.buffer.byteLength, wasm.length)
+          return 'admitted'
+        })
+      assert.ok(result.module instanceof WebAssembly.Module)
+      assert.deepEqual(header, wasm.slice(0, 4))
+      assert.equal(result.wasmSha256, 'admitted')
+      assert.equal(requests, 1)
+    }
+  } finally {
+    globalThis.fetch = original
+    WebAssembly.compileStreaming = compileStreaming
+  }
+})
+
+test('an aborted Wasm read cancels its source without publishing an identity', async () => {
+  const original = globalThis.fetch
+  const abort = new AbortController()
+  let hashed = false, cancelled = false
+  try {
+    globalThis.fetch = async () => new Response(new ReadableStream({
+      pull(controller) {
+        controller.enqueue(Uint8Array.of(0, 97, 115, 109))
+        abort.abort()
+      },
+      cancel() { cancelled = true },
+    }), { headers: { 'Content-Type': 'application/wasm', 'Content-Length': '8' } })
+    await assert.rejects(compileKernelAssetStreaming('/kernel/design_kernel_bg.wasm', 64, abort.signal,
+      async () => { hashed = true }), /取消/)
+    assert.equal(cancelled, true)
+    assert.equal(hashed, false)
+  } finally { globalThis.fetch = original }
 })
 
 test('streaming HTTP and byte-limit failures keep the canonical bounded errors', async () => {

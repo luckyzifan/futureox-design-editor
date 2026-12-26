@@ -71,6 +71,10 @@ async function check(backend) {
         return { vendor, architecture, isFallbackAdapter }
       })
       assert.equal(adapter?.isFallbackAdapter, false, 'Hardware WebGPU is required')
+      if (process.argv.includes('--check-windows-samplers')) {
+        const { checkWindowsSamplers } = await import('./lib/check-windows-samplers.mjs')
+        console.log('Windows managed sampler readback', await checkWindowsSamplers(page))
+      }
       if (process.argv.includes('--check-byte-box')) console.log('Byte box readback', await checkByteBox(page))
     }
     assert.equal(errors, 0)

@@ -39,9 +39,18 @@ fn cache_separates_command_variants_and_rejects_unsafe_point_sampling() {
     assert_eq!(slot(16, &u), 16);
     assert_eq!(slot(8, &u), 8);
     u[42] = 1.;
-    assert_eq!(slot(8, &u), TEXTURE_NORMAL);
+    assert_eq!(slot(8, &u), EXACT_TEXTURE_NORMAL);
+    assert_eq!(slot(34, &u), EXACT_ANALYTIC_GLASS);
     u[46] = 1.;
-    assert_eq!(slot(8, &u), TEXTURE);
+    assert_eq!(slot(8, &u), EXACT_TEXTURE);
+    for flag in [0., 0.5, f32::NAN] {
+        u[240] = flag;
+        u[46] = 0.;
+        assert_eq!(slot(8, &u), TEXTURE_NORMAL);
+        assert_eq!(slot(34, &u), 34);
+        u[46] = 1.;
+        assert_eq!(slot(8, &u), TEXTURE);
+    }
     u[43] = 1.;
     assert_eq!(slot(11, &u), GLASS);
     for mode in 0..=MAX_FLOAT_PAINT_MODE {
@@ -90,6 +99,35 @@ fn dispatch_is_bounded_and_keeps_the_selected_body() {
 }
 
 #[test]
+fn float_material_slots_preserve_the_original_exact_taps_and_reject_drift() {
+    let shader = futureox_design_kernel::gpu::VECTOR_SHADER;
+    let sample = |text: &str| {
+        let body = text
+            .split_once("fn materialSample(")
+            .unwrap()
+            .1
+            .split_once('{')
+            .unwrap()
+            .1;
+        take_block(body).unwrap().0.to_owned()
+    };
+    let original = sample(shader);
+    let (loads, branch) = original.split_once("if(u(60).x>0.5){").unwrap();
+    let expected = format!("{loads}{}", take_block(branch).unwrap().0);
+    for (mode, key) in [
+        (8, EXACT_TEXTURE_NORMAL),
+        (8, EXACT_TEXTURE),
+        (34, EXACT_ANALYTIC_GLASS),
+    ] {
+        assert_eq!(sample(&specialize(shader, mode, key).unwrap()), expected);
+        assert!(specialize(&shader.replace("if(u(60).x>0.5){", "if(false){"), mode, key).is_err());
+    }
+    for (mode, key) in [(8, TEXTURE_NORMAL), (8, TEXTURE), (34, 34)] {
+        assert_eq!(sample(&specialize(shader, mode, key).unwrap()), original);
+    }
+}
+
+#[test]
 fn windows_shaders_validate_for_both_compilers_and_byte_and_float_surfaces() {
     for compiler in ["fxc", "dynamic-dxc"] {
         let (programs, area, filter) = sources(true, Some(compiler), false).unwrap();
@@ -101,6 +139,9 @@ fn windows_shaders_validate_for_both_compilers_and_byte_and_float_surfaces() {
             (2, SOLID),
             (2, GRADIENT),
             (3, POINT_NORMAL),
+            (8, EXACT_TEXTURE_NORMAL),
+            (8, EXACT_TEXTURE),
+            (34, EXACT_ANALYTIC_GLASS),
             (8, TEXTURE_NORMAL),
             (8, TEXTURE),
             (11, GLASS),
