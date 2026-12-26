@@ -141,7 +141,7 @@ export function resolveTokenCodeSyntax(
 
 function safeComment(text: string): string {
   return text
-    .replace(/[\r\n\u2028\u2029]+/g, ' ')
+    .replace(/[\p{Cc}\u2028\u2029]+/gu, ' ')
     .replace(/\*\//g, '* /')
     .replace(/[{}]/g, '')
     .trim()

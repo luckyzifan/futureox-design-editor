@@ -680,17 +680,17 @@ describe('#7130 dev-handoff box model, scaled CSS, indirect style tokens, and Sw
     doc.pages[0].children = [radial.id, linear.id, row.id, col.id]
 
     const swiftRadial = devHandoffCode(doc, doc.pages[0].id, [radial.id], 'swiftui').text
-    expect(swiftRadial).toContain('RadialGradient(colors: [')
+    expect(swiftRadial).toContain('RadialGradient(stops: [.init(color: Color(red: 1, green: 0, blue: 0), location: 0), .init(color: Color(red: 0, green: 1, blue: 0), location: 1)]')
     expect(swiftRadial).toContain('center: .center, startRadius: 0, endRadius: 60)')
     expect(swiftRadial).not.toContain('startPoint:')
     expect(swiftRadial).toContain('lineWidth: 4')
 
     const composeLinear = devHandoffCode(doc, doc.pages[0].id, [linear.id], 'compose').text
-    expect(composeLinear).toContain('Brush.linearGradient(listOf(Color(0xFFFF0000), Color(0xFF00FF00)))')
+    expect(composeLinear).toContain('Brush.linearGradient(colorStops = arrayOf(0f to Color(0xFFFF0000), 1f to Color(0xFF00FF00)), start = Offset(')
     expect(composeLinear).toContain('border(4.dp,')
 
     const composeRadial = devHandoffCode(doc, doc.pages[0].id, [radial.id], 'compose').text
-    expect(composeRadial).toContain('Brush.radialGradient(listOf(Color(0xFFFF0000), Color(0xFF00FF00)))')
+    expect(composeRadial).toContain('Brush.radialGradient(colorStops = arrayOf(0f to Color(0xFFFF0000), 1f to Color(0xFF00FF00)))')
 
     const composeRow = devHandoffCode(doc, doc.pages[0].id, [row.id], 'compose').text
     expect(composeRow).toContain('Row(horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically)')
