@@ -6,7 +6,7 @@ import type { Editor } from './engine'
 import type { DesignNode, DesignDocument } from './model'
 import { useInterfacePreferences } from './interface-preference'
 import { commitPendingEdits } from './pending-edits'
-import { modalKeyDown, useModalOwnership } from './modal-keyboard'
+import { modalKeyDown, useBackdropRelease, useModalOwnership } from './modal-keyboard'
 import { canEditVariantSet, readVariantDraft, variantIssues, commitVariantDraft, unusedVariantEntries, newProperty, newValue, editVariantProperty, type VariantDraft } from './sketch-variant-draft'
 import './sketch-variants.css'
 
@@ -59,11 +59,9 @@ export function EditVariants({editor,base,setId,draft,close,focusCell}:{
   const {unusedProperties,unusedValues} = unusedVariantEntries({properties,rows})
   const unused = new Set(unusedValues)
   useModalOwnership(panel,first)
+  const backdrop = useBackdropRelease(close)
   const title = label('编辑变体','Edit variants')
-  return createPortal(<div className="modal-backdrop" onPointerDown={event => {
-    event.stopPropagation()
-    if (event.target === event.currentTarget) close()
-  }} onClick={event=>event.stopPropagation()} onDoubleClick={event=>event.stopPropagation()}>
+  return createPortal(<div className="modal-backdrop" {...backdrop} onClick={event=>event.stopPropagation()} onDoubleClick={event=>event.stopPropagation()}>
     <section ref={panel} role="dialog" aria-modal="true" aria-label={title} tabIndex={-1}
       className="remote-modal sketch-edit-variants" onKeyDown={event => modalKeyDown(event,close)}>
       <h2>{base.nodes[setId].name} · {title}</h2>

@@ -1,3 +1,4 @@
+import { isPlainKey } from './modal-keyboard'
 import { changeMotion, motionReadOnly } from './motion-editing'
 import { useEffect, useRef, useState } from 'react'
 import { AppSelect } from './AppSelect'
@@ -64,7 +65,7 @@ function MotionNumberInput({ name, label, value, min, max, onCommit }: {
       commit(event.currentTarget.value)
     }}
     onKeyDown={event => {
-      if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+      if (!isPlainKey(event)) return
       if (event.key === 'Enter') {
         event.preventDefault()
         event.stopPropagation()
@@ -188,6 +189,7 @@ export function MotionTextControls({ editor, clip, nodeId, easing }: {
     </ol>}
     {styles.length > 0 && <label>{en ? 'Saved styles' : '保存的样式'} <AppSelect
       name="motion-text-styles"
+      disabled={locked}
       ariaLabel={en ? 'Saved styles' : '保存的样式'}
       value=""
       options={[

@@ -569,10 +569,39 @@ test('#7879 used variant IDs survive renaming, and read-only transitions dismiss
     field.dispatchEvent(new Event('input',{ bubbles:true }))
   })
   expect(document.querySelector<HTMLButtonElement>('button[aria-label="Delete value 1"]')!.disabled).toBe(true)
+  const secondaryPress = () => {
+    for (const button of [1, 2]) {
+      act(() => { document.querySelector('.modal-backdrop')?.dispatchEvent(new MouseEvent('pointerdown', { button, bubbles:true })) })
+    }
+  }
+  secondaryPress()
+  expect(field.isConnected && field.value).toBe('Renamed')
+  const rows = () => document.querySelectorAll('.sketch-property-value-row').length
+  const before = rows()
+  for (const options of [{ctrlKey:true,metaKey:true}, {ctrlKey:true,shiftKey:true}, {metaKey:true,altKey:true}, {ctrlKey:true,keyCode:229}]) {
+    act(() => { field.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true,...options})) })
+    expect(rows()).toBe(before)
+  }
   act(() => editor.setMutationRestriction('Read only'))
   expect(document.querySelector('.sketch-property-dialog')).toBeNull()
   expect(property.disabled && variants.disabled).toBe(true)
   act(() => editor.setMutationRestriction())
+  await click(variants)
+  secondaryPress()
+  const panel = document.querySelector('.sketch-edit-variants')!
+  const backdrop = document.querySelector('.modal-backdrop')!
+  const press = (target: Element, type: string) => act(() => {
+    target.dispatchEvent(new MouseEvent(type, {button:0, bubbles:true, cancelable:true}))
+  })
+  press(backdrop, 'pointerdown')
+  press(panel, 'pointerup')
+  expect(panel.isConnected).toBe(true)
+  press(panel, 'pointerdown')
+  press(backdrop, 'pointerup')
+  expect(panel.isConnected).toBe(true)
+  press(backdrop, 'pointerdown')
+  press(backdrop, 'pointerup')
+  expect(panel.isConnected).toBe(false)
   await click(variants)
   expect(document.querySelector('.sketch-edit-variants')).toBeTruthy()
   act(() => editor.setMutationRestriction('Read only'))

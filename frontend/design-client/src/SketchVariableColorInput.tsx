@@ -64,7 +64,8 @@ export function SketchVariableColorInput({ editor: editorProp, nodeId, variableP
   useEffect(() => {
     if (!open) return
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !event.defaultPrevented && !isCompositionKey(event)) setOpen(false)
+      if (event.key === 'Escape' && !event.defaultPrevented && !isCompositionKey(event) &&
+          !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) setOpen(false)
     }
     // MacColorDialog handles its own Escape; this only closes after it did not.
     window.addEventListener('keydown', onKey)
@@ -143,11 +144,11 @@ export function SketchVariableColorInput({ editor: editorProp, nodeId, variableP
       onSample={() => {
         if (!editor) return
         void requestCanvasColor(editor).then(result => setDraft(cur => ({ ...cur, color: sampledColorValue(result) })))
-          .catch(reason => { if ((reason as Error).name !== 'AbortError') setError(tr('画布取色失败，请重试')) })
+          .catch(reason => { if ((reason as Error | null)?.name !== 'AbortError') setError(tr('画布取色失败，请重试')) })
       }}
       onScreenSample={supportsScreenEyeDropper() ? () => {
         void requestScreenColor().then(result => setDraft(cur => ({ ...cur, color: sampledColorValue(result) })))
-          .catch(reason => { if ((reason as Error).name !== 'AbortError') setError(String(reason)) })
+          .catch(reason => { if ((reason as Error | null)?.name !== 'AbortError') setError(tr('屏幕取色失败，请重试')) })
       } : undefined}
     />}
     {error && !open && <span role="alert">{tr(error)}</span>}

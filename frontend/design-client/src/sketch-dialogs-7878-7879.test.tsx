@@ -3,6 +3,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type { SketchSessionBridge } from './desktop'
+import * as picker from './canvas-color-picker'
 import { Editor } from './engine'
 import { interfacePreference } from './interface-preference'
 import { blank, node, stroke } from './model'
@@ -35,6 +36,7 @@ afterEach(() => {
   editor.dispose()
   document.body.replaceChildren()
   interfacePreference.reset()
+  vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
 
@@ -83,6 +85,11 @@ test('color replacement only validates active opacity drafts and reacts to read-
     expect(document.querySelector('.sketch-find-percent-error')).toBeNull()
     expect(submit.disabled).toBe(false)
   }
+  const field = document.querySelector<HTMLInputElement>('input[aria-label="Replace with color"]')!
+  for (const modifier of ['altKey','metaKey','ctrlKey','shiftKey']) {
+    act(() => { field.dispatchEvent(new KeyboardEvent('keydown',{ key:'Enter', bubbles:true, cancelable:true, [modifier]:true })) })
+    expect(editor.canUndo).toBe(false)
+  }
   act(() => editor.setMutationRestriction('Read only'))
   expect(submit.disabled).toBe(true)
 })
@@ -113,10 +120,24 @@ test('heterogeneous borders only inspect available rows and honor read-only stat
   expect(document.querySelector('fieldset')?.disabled).toBe(true)
 })
 
+test('#7928 screen picker shows only a translated retry message', async () => {
+  vi.spyOn(picker, 'supportsScreenEyeDropper').mockReturnValue(true)
+  vi.spyOn(picker, 'requestScreenColor').mockRejectedValue(Error('PRIVATE_SCREEN_DETAIL'))
+  act(() => root.render(<SketchVariableColorInput editor={editor} nodeId={boxId} value="#112233" label="Tint" onChange={vi.fn()}/>))
+  act(() => document.querySelector<HTMLButtonElement>('.color-swatch-trigger')!.click())
+  await act(async () => { document.querySelector<HTMLButtonElement>('.property-color-screen-dropper')!.click() })
+  expect(document.body.textContent).not.toContain('PRIVATE_SCREEN_DETAIL')
+  expect(document.querySelector('[role="alert"]')?.textContent).toBe('Screen sampling failed. Try again.')
+})
+
 test('IME and handled Escape leave the color well open, read-only dismisses it', () => {
   act(() => root.render(<SketchVariableColorInput editor={editor} nodeId={boxId} value="#112233" label="Tint" onChange={vi.fn()}/>))
   const trigger = document.querySelector<HTMLButtonElement>('.color-swatch-trigger')!
   act(() => trigger.click())
+  for (const target of [window, document.querySelector('[role="dialog"]')!]) {
+    act(() => { target.dispatchEvent(new KeyboardEvent('keydown',{ key:'Escape', metaKey:true, cancelable:true, bubbles:true })) })
+    expect(trigger.getAttribute('aria-expanded')).toBe('true')
+  }
   for (const composing of [true, false]) {
     const event = new KeyboardEvent('keydown',{ key:'Escape', isComposing:composing, cancelable:true, bubbles:true })
     if (!composing) event.preventDefault()

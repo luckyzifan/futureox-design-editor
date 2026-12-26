@@ -68,7 +68,7 @@ export function CornerRadiusFields({ editor, nodeId, radii, tr, update, unitDesc
       formatValue={formatCornerValue}
       bases={radii.map(r => r * unitScale)}
       onExpression={expr => editRadii(node => {
-        node.radii = node.radii.map(r => Math.max(0, propertyExpression(expr, r * unitScale, 'length') / unitScale)) as [number, number, number, number]
+        node.radii = node.radii.map(r => Math.min(MAX_SKETCH_RADIUS, Math.max(0, propertyExpression(expr, r * unitScale, 'length') / unitScale))) as [number, number, number, number]
       })}
       onChange={value => editRadii(node => { node.radii = uniformRadii(value / unitScale) })} />
   )

@@ -12,7 +12,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSy
 import { useEditorPanelSlice } from './editor-selectors'
 import { createPortal } from 'react-dom'
 import type { Editor } from './engine'
-import { modalPopoverOwnsNode, modalTabStops } from './modal-keyboard'
+import { isPlainKey, modalPopoverOwnsNode, modalTabStops } from './modal-keyboard'
 import { NudgeSettings } from './NudgeSettings'
 import { nudgePreference } from './nudge-preference'
 import { KeyboardProfileSettings } from './KeyboardProfileSettings'
@@ -488,7 +488,7 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
       onKeyDown={event => {
         event.stopPropagation()
         if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
-        if (event.key === 'Escape') {
+        if (event.key === 'Escape' && isPlainKey(event)) {
           event.preventDefault(); if (!event.repeat) dismiss(); return
         }
         if (event.key !== 'Tab') return

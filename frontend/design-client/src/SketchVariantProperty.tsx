@@ -5,7 +5,7 @@ import { formatShortcutCombo, shortcutPlatform } from './shortcut-profiles'
 import type { Editor } from './engine'
 import type { DesignDocument, DesignNode } from './model'
 import { useInterfacePreferences } from './interface-preference'
-import { modalKeyDown, useModalOwnership } from './modal-keyboard'
+import { isCompositionKey, modalKeyDown, useBackdropRelease, useModalOwnership } from './modal-keyboard'
 import { commitPendingEdits } from './pending-edits'
 import { interactivePath } from './selection-hierarchy'
 import {
@@ -72,6 +72,7 @@ function PropertyDialog({editor,base,draft,index,setId,value,close}:Session & {
   const [error,setError] = useState('')
   const [focusId,setFocusId] = useState('')
   useModalOwnership(panel,first)
+  const backdrop = useBackdropRelease(close)
   const next = editVariantProperty(draft,property)
   const without = removeVariantProperty(draft,index)
   const add = (i:number) => {
@@ -104,10 +105,7 @@ function PropertyDialog({editor,base,draft,index,setId,value,close}:Session & {
     else setError(label('文档已更改或变体不可编辑。','The document changed or a variant is unavailable.'))
   }
   const dirty = property !== draft.properties[index]
-  return createPortal(<div className="modal-backdrop" onPointerDown={event=>{
-    event.stopPropagation()
-    if(event.target===event.currentTarget) close()
-  }} onClick={event=>event.stopPropagation()} onDoubleClick={event=>event.stopPropagation()}>
+  return createPortal(<div className="modal-backdrop" {...backdrop} onClick={event=>event.stopPropagation()} onDoubleClick={event=>event.stopPropagation()}>
     <section role="dialog" aria-modal="true" aria-label={title} tabIndex={-1} ref={panel}
       className="remote-modal sketch-property-dialog" onKeyDown={event=>modalKeyDown(event,close)}>
       <h2>{title}</h2>
@@ -124,8 +122,9 @@ function PropertyDialog({editor,base,draft,index,setId,value,close}:Session & {
             <input aria-label={label('值 ','Value ')+(i+1)}
               value={v.name} autoFocus={focusId===v.do_objectID}
               onFocus={e=>e.currentTarget.select()} onKeyDown={e=>{
-                const primary = shortcutPlatform() === 'mac' ? e.metaKey : e.ctrlKey
-                if(e.key !== 'Enter' || !primary || e.nativeEvent.isComposing || e.repeat) return
+                const primary = shortcutPlatform() === 'mac' ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey
+                if (e.key !== 'Enter' || !primary || e.altKey || e.shiftKey || e.defaultPrevented ||
+                    isCompositionKey(e.nativeEvent) || e.repeat) return
                 e.preventDefault()
                 add(i)
               }}

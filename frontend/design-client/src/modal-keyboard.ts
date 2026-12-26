@@ -17,6 +17,25 @@ export function primaryBackdropPress(event: React.PointerEvent, close: () => voi
   if (event.button === 0 && event.isPrimary !== false) close()
 }
 
+// Variant dialogs contain uncommitted text. A drag into or out of the
+// dialog must not discard it, even when the release is over the backdrop.
+export function useBackdropRelease(close: () => void) {
+  const pressed = useRef<number | null>(null)
+  return {
+    onPointerDownCapture(event: React.PointerEvent) {
+      pressed.current = null
+      if (event.target === event.currentTarget) primaryBackdropPress(event, () => { pressed.current = event.pointerId })
+    },
+    onPointerDown(event: React.PointerEvent) { event.stopPropagation() },
+    onPointerCancel() { pressed.current = null },
+    onPointerUp(event: React.PointerEvent) {
+      const matches = pressed.current === event.pointerId
+      pressed.current = null
+      if (matches) primaryBackdropPress(event, close)
+    },
+  }
+}
+
 // React delegates portal events to BODY. Stop direct backdrop presses in
 // capture so native BODY bubble listeners cannot act on the same gesture.
 // Inner controls must still receive pointer events before the modal owns them.
@@ -357,7 +376,7 @@ export function wrapModalTabFocus(
 export function modalKeyDown(event: ReactKeyboardEvent<HTMLElement>, close: () => void) {
   event.stopPropagation()
   if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
-  if (event.key === 'Escape') {
+  if (event.key === 'Escape' && isPlainKey(event)) {
     event.preventDefault()
     if (!event.repeat) close()
   }
