@@ -232,18 +232,30 @@ function sliceVectorSnapshot(
   if (!page) throw new Error('导出页面不存在')
   const entries = scene(doc, pageId)
   const includedSet = includedLayerIds !== undefined ? new Set(includedLayerIds) : undefined
+  const includedSubtree = new Set<string>()
+  if (includedSet) {
+    for (const entry of entries) {
+      if (includedSet.has(entry.id) || entry.ancestors.some((id) => includedSet.has(id))) {
+        includedSubtree.add(entry.id)
+      }
+    }
+  }
   const inside = entries.filter((entry) => {
     const node = doc.nodes[entry.id]
     if (!node || node.kind === 'slice') return false
     if (groupNodeId && entry.id !== groupNodeId && !entry.ancestors.includes(groupNodeId)) return false
-    if (includedSet && !includedSet.has(entry.id) && !entry.ancestors.some((id) => includedSet.has(id))) return false
+    if (includedSet && !includedSubtree.has(entry.id)) return false
     const margin = effectMargin(doc, node, entry.matrix) + strokeMargin(node, entry.matrix)
     const ink = margin > 0 ? grow(entry.hitBounds || entry.bounds, margin) : (entry.hitBounds || entry.bounds)
     return intersectBounds(ink, slice) !== null
   })
   const keep = new Set<string>()
+  const ancestorShells = new Set<string>()
   const addAncestors = (entry: SceneEntry) => {
-    for (const ancestor of entry.ancestors) keep.add(ancestor)
+    for (const ancestor of entry.ancestors) {
+      keep.add(ancestor)
+      if (includedSet && !includedSubtree.has(ancestor)) ancestorShells.add(ancestor)
+    }
   }
   for (const entry of inside) {
     keep.add(entry.id)
@@ -253,7 +265,9 @@ function sliceVectorSnapshot(
   // own bounds do not intersect the viewport.
   const addSubtree = (id: string) => {
     const node = doc.nodes[id]
-    if (!node || keep.has(id)) return
+    if (!node) return
+    ancestorShells.delete(id)
+    if (keep.has(id)) return
     keep.add(id)
     for (const childId of node.children) addSubtree(childId)
   }
@@ -263,10 +277,10 @@ function sliceVectorSnapshot(
     if (id === undefined) continue
     const node = doc.nodes[id]
     if (!node) continue
-    if (node.booleanOperation) {
+    if (node.booleanOperation && (!includedSet || includedSubtree.has(id))) {
       for (const childId of node.children) addSubtree(childId)
     }
-    if (maskChild(doc, node)) {
+    if (maskChild(doc, node) && (!includedSet || includedSubtree.has(id))) {
       for (const childId of node.children) {
         if (doc.nodes[childId]?.mask && !keep.has(childId)) {
           addSubtree(childId)
@@ -274,9 +288,25 @@ function sliceVectorSnapshot(
       }
     }
     // A kept container may supply a sibling mask for its kept children.
-    for (const childId of node.children) {
-      if (keep.has(childId)) continue
-      if (doc.nodes[childId]?.mask) addSubtree(childId)
+    if (includedSet) {
+      for (let i = 0; i < node.children.length; i++) {
+        const childId = node.children[i]
+        if (!keep.has(childId)) continue
+        const keptChild = doc.nodes[childId]
+        if (!keptChild || keptChild.maskChain === 'break') continue
+        for (let k = i - 1; k >= 0; k--) {
+          const sibId = node.children[k]
+          const sib = doc.nodes[sibId]
+          if (!sib) continue
+          if (sib.mask && !keep.has(sibId)) addSubtree(sibId)
+          if (sib.maskChain === 'break') break
+        }
+      }
+    } else {
+      for (const childId of node.children) {
+        if (keep.has(childId)) continue
+        if (doc.nodes[childId]?.mask) addSubtree(childId)
+      }
     }
   }
   const nodes = { ...doc.nodes }
@@ -284,7 +314,20 @@ function sliceVectorSnapshot(
     const node = doc.nodes[id]
     if (!node) continue
     const children = node.children.filter((childId) => keep.has(childId))
-    if (children.length !== node.children.length) nodes[id] = { ...node, children }
+    if (ancestorShells.has(id)) {
+      // Excluded ancestor containers stay as transparent shells so container
+      // opacity, blend, clip, and transforms still govern included descendants (#7345).
+      nodes[id] = {
+        ...node,
+        children,
+        fills: [],
+        strokes: [],
+        effects: [],
+        sketchFade: undefined,
+      }
+    } else if (children.length !== node.children.length) {
+      nodes[id] = { ...node, children }
+    }
   }
   const roots = page.children.filter((id) => keep.has(id))
   const snapshot: DesignDocument = {
@@ -1300,25 +1343,6 @@ function svgSourceFromAuthored(
         if (groupEntry) doc.nodes[groupEntry.id] = { ...doc.nodes[groupEntry.id], transform: [...groupEntry.matrix] }
         closeVectorExportSnapshot(doc, hasRepeats(authored), pageId)
       }
-    } else if (target.includedLayerIds !== undefined) {
-      const includedSet = new Set(target.includedLayerIds)
-      const page = doc.pages.find(p => p.id === pageId)
-      if (page) {
-        if (includedSet.size === 0) {
-          doc = { ...doc, pages: [{ ...page, children: [] }], nodes: { ...doc.nodes } }
-        } else if (shouldClipSketchAncestors(doc, { kind: 'selection', nodeIds: target.includedLayerIds })) {
-          doc = isolateSelectionWithAncestorClips(doc, pageId, includedSet).doc
-        } else {
-          const roots = scene(doc, pageId).filter(entry => includedSet.has(entry.id) && !entry.ancestors.some(id => includedSet.has(id)))
-          doc = {
-            ...doc,
-            pages: [{ ...page, children: roots.map(entry => entry.id) }],
-            nodes: { ...doc.nodes },
-          }
-          for (const entry of roots) doc.nodes[entry.id] = { ...doc.nodes[entry.id], transform: [...entry.matrix] }
-        }
-        closeVectorExportSnapshot(doc, hasRepeats(authored), pageId)
-      }
     }
     if (!target.transparentBackground) {
       const pageBackground = target.includePageBackground
@@ -1897,8 +1921,12 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
       doc = sliceVectorSnapshot(doc, pageId, target.bounds, repeatedVisual, groupNodeId, target.includedLayerIds)
     }
     doc = omitExportFrameFills(doc, pageId, target)
-    const issueTarget = target.kind === 'slice' && target.transform
-      ? { ...target, transform: undefined }
+    const issueTarget = target.kind === 'slice' && (target.transform || target.includedLayerIds !== undefined)
+      ? {
+          ...target,
+          ...(target.transform ? { transform: undefined } : {}),
+          ...(target.includedLayerIds !== undefined ? { includedLayerIds: undefined } : {}),
+        }
       : target
     const issues = pdfVectorIssues(doc, pageId, issueTarget)
     if (issues.includes('扩展 sRGB 预览'))
@@ -1926,9 +1954,7 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
       ? new Set(target.nodeIds)
       : target.kind === 'slice' && target.exportGroupContentsOnly && target.groupNodeId
         ? new Set([target.groupNodeId])
-        : target.kind === 'slice' && target.includedLayerIds !== undefined
-          ? new Set(target.includedLayerIds)
-          : undefined
+        : undefined
     const page = doc.pages.find((p) => p.id === pageId)!
     const roots = selected
       ? scene(doc, pageId).filter(e => selected.has(e.id) && !e.ancestors.some(id => selected.has(id)))
