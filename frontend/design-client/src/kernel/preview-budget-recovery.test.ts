@@ -15,7 +15,7 @@ test('classification cannot relabel device loss as a preview-budget retry', () =
 })
 
 test.each(['GPU 表面内存预算超限', 'GPU surface budget exceeded',
-  'GPU analytic interval program budget exceeded', 'Scene path budget exceeded',
+  'Sample interval program budget exceeded', 'GPU analytic interval program budget exceeded', 'Scene path budget exceeded',
   'Sampling coordinate field exceeds 64 MiB', 'Parameter field exceeds 64 MiB',
   'Invalid GPU viewport', 'Invalid GPU tile viewport'])
 ('optional preview preserves the device and resident certificates after %s', async message => {

@@ -128,18 +128,29 @@ Test nested child moves separately from panning. From this directory run
 ```sh
 node test/check-windows-child-drag.mjs
 node test/check-windows-child-drag.mjs --figma
+node test/check-windows-child-drag.mjs --cpu-only
+node test/check-windows-child-drag.mjs --cpu-only --figma
+node test/check-windows-child-drag.mjs --full
+node test/check-windows-child-drag.mjs --full --figma
 ```
 
-Both commands select the nested ellipse in `117.sketch` through the layer tree
+The first two commands select the nested ellipse in `117.sketch` through the layer tree
 in an isolated Windows profile. They compare content at two held positions,
 verify that the same layer translated without resizing, undo and check the
 restored GPU pixels. A GPU-first launch skips the CPU interval. The durations
 include test input and readback, so they are unsuitable for FPS estimates.
 
-When a CPU reference is on screen during WebGPU startup, it owns the drag.
+The `--cpu-only` runs require the host CPU policy, two held CPU samples,
+a full-density changed frame on release and byte-identical pixels on undo.
+The separate `--full` runs require hardware WebGPU. They zoom to each of five
+children with Shift+2, move, rotate, move again and undo three times. The
+checks cover hierarchy, effects, transforms, camera and restored content.
+
+A visible Windows CPU reference owns moves during WebGPU startup, on
+CPU-only launches and after an exact CPU fallback commits.
 It coalesces pending positions, rendering up to 480,000 pixels per temporary
-move preview. These frames cannot establish exact readiness. The GPU keeps
-preparing the last complete page. Release, cancellation or a changed camera
+move preview. These frames cannot establish exact readiness. During startup
+the GPU keeps preparing the last complete page. Release, cancellation or a changed camera
 invalidates the move samples and the ordinary full-resolution request resumes.
 Once WebGPU takes over, Windows can prepare one capture for a selected nested
 group or blur layer on a settled viewport of at most 4,194,304 device pixels.

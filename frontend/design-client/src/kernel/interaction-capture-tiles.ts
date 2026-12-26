@@ -1,3 +1,4 @@
+import { isSampleProgramBudget } from './preview-tiles'
 import { TILE_SIDE, type RasterTile } from './tile-cache'
 
 /** Exact-density tiles preserve the original camera and world pixel lattice.
@@ -13,5 +14,5 @@ export function interactionCaptureTiles(x:number,y:number,width:number,height:nu
   return tiles
 }
 export function recoverableInteractionBudget(error:unknown) {
-  return /GPU (?:表面内存预算超限|surface budget exceeded|analytic interval program budget exceeded)|Invalid GPU (?:tile )?viewport/.test(String(error))
+  return isSampleProgramBudget(error) || /GPU (?:表面内存预算超限|surface budget exceeded|analytic interval program budget exceeded)|Invalid GPU (?:tile )?viewport/.test(String(error))
 }

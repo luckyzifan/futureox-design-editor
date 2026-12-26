@@ -2,6 +2,8 @@
 // held for both pixel samples so a release-only redraw cannot satisfy it.
 import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
+import { assertNativeZoomFrame, describeAcceptedZoomFrame, waitForNativeZoomFrame } from '../scripts/lib/high-zoom-contract.mjs'
+import { childEdits } from './desktop-review/child-edits.mjs'
 import { firstEditorPicture } from '../scripts/lib/windows-interaction.mjs'
 import { dismissImportNotice, expand, revealLayer } from './desktop-review/gestures.mjs'
 import { certifiedPixels, exactFrame, importLocal, openBuild, samplePixels, withReviewWindow } from './desktop-review/window.mjs'
@@ -10,9 +12,17 @@ if (process.platform !== 'win32') throw Error('Windows desktop required')
 const root = fileURLToPath(new URL('../../../', import.meta.url))
 const source = fileURLToPath(new URL('../../../testing/fixtures/user-regression-20261109/117.sketch', import.meta.url))
 const mode = process.argv.includes('--figma') ? 'Figma' : 'Sketch'
+const cpuOnly = process.argv.includes('--cpu-only')
+const full = process.argv.includes('--full')
+assert.ok(!full || !cpuOnly, '--full requires hardware WebGPU')
 const result = await withReviewWindow(await openBuild(root), {
-  timeoutMs: 180_000, closeUnsavedDraft: true, offscreen: true,
+  timeoutMs: full ? 300_000 : 180_000, cpuOnly, closeUnsavedDraft: true, offscreen: true,
 }, async window => {
+  if (full) {
+    const { observations } = await childEdits({ ...window, note() {} }, source, 'sketch117', mode)
+    assert.equal(observations.length, 5)
+    return { mode, observations }
+  }
   const { page, expect } = window
   const { canvas } = await importLocal(window, source, '117.sketch', mode)
   const first = await firstEditorPicture(page)
@@ -34,6 +44,16 @@ const result = await withReviewWindow(await openBuild(root), {
     return [node.width, node.height, ...node.transform]
   })
   const original = await position()
+  const referenceSelector = '.kernel-surface[data-frame-visible="true"]'
+  const exactCpuPixels = async () => {
+    const options = { acceptStrictCpu: true, timeoutMs: 60_000 }
+    const { current } = await waitForNativeZoomFrame(page, options)
+    assertNativeZoomFrame(current, options)
+    const frame = describeAcceptedZoomFrame(current)
+    assert.equal(frame.presentationBackend, 'cpu')
+    assert.equal(frame.fallbackPhase, 'none')
+    return samplePixels(canvas, referenceSelector)
+  }
   const drag = async cpu => {
     await page.mouse.move(x, y)
     await page.mouse.down()
@@ -50,7 +70,7 @@ const result = await withReviewWindow(await openBuild(root), {
               r && r.revision === r.requestedRevision
           }, undefined, { timeout: 5000 })
         }
-        const pixels = () => cpu ? samplePixels(canvas, '.kernel-surface[data-frame-visible="true"]')
+        const pixels = () => cpu ? samplePixels(canvas, referenceSelector)
           : samplePixels(canvas, '.kernel-compositor', true)
         if (previous) await expect.poll(async () => (await pixels()).hash, { timeout: 3000 }).not.toBe(previous.hash)
         else previous = await pixels()
@@ -63,16 +83,27 @@ const result = await withReviewWindow(await openBuild(root), {
     const moved = await position()
     assert.deepEqual(moved.slice(0, 6), original.slice(0, 6), 'Child resized or rotated')
     assert.ok(moved[6] > original[6] && moved[7] > original[7], 'Child did not translate')
+    if (cpuOnly) {
+      const released = await exactCpuPixels()
+      assert.notEqual(released.hash, baseline.hash, 'Released CPU frame unchanged')
+      assert.deepEqual([released.width, released.height], [baseline.width, baseline.height])
+    }
     await page.keyboard.press('Control+z')
     await expect.poll(position).toEqual(original)
     await page.mouse.move(2, 2)
     return heldMs
   }
+  if (cpuOnly) assert.equal(first, 'cpu')
+  const baseline = cpuOnly ? await exactCpuPixels() : undefined
   const cpuMs = first === 'cpu' ? await drag(true) : undefined
+  if (cpuOnly) {
+    assert.deepEqual(await exactCpuPixels(), baseline, 'CPU undo pixels differ')
+    return { mode, first, cpuMs }
+  }
   await exactFrame(page, { timeoutMs: 120_000 })
   const before = await certifiedPixels(canvas, page)
   const gpuMs = await drag(false)
   assert.deepEqual(await certifiedPixels(canvas, page), before, 'Undo pixels differ')
   return { mode, first, cpuMs, gpuMs }
 })
-console.log('Windows nested drag, held sampling and undo', result)
+console.log(full ? 'Windows child zoom, move, rotate and undo' : 'Windows nested drag, held sampling and undo', JSON.stringify(result))
