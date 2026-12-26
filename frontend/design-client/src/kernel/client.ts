@@ -1,3 +1,4 @@
+import { omitUnchangedPreviewPages } from '../canvas-preview-document'
 import { MAX_STRETCH_HINT_UNITS } from './render-work-queue'
 import { rgba8ImageData } from './rgba8-image-data'
 import { documentCapacity } from '../document-capacity'
@@ -1553,6 +1554,8 @@ export class KernelClient {
           if (deriveFrom) { /* Empty derivation carries no authored JSON or patch. */ }
           else if (snapshot?.id === document.id && !interactionDirty) {
             const transition = beforeReceipt ? prepareAuthoredPatchTransition(snapshot, document) : { patch: documentPatch(snapshot, document), canAcknowledge: false }
+            if (!interaction && !png && !readback && options.renderIntent === 'canvas' && !transition.canAcknowledge)
+              omitUnchangedPreviewPages(snapshot, document, transition.patch)
             // Workset adoption/replacement already sends every node and new
             // page structure. A bulk patch cannot renew a property-patch
             // receipt, leaving later gestures to serialize this same graph.

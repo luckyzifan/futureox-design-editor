@@ -19,6 +19,7 @@ export interface EditingGraph {
   free(): void
   replaceDocument(json: string, scope?: EditScope): number
   appendPageLeaf?(pageId: string, index: number, nodeJson: string, scope: EditScope): void
+  removePageLeaf?(pageId: string, index: number, id: string, scope: EditScope): void
   historyTransforms?(ids: readonly string[], redo: boolean): Float64Array
   undo(): boolean
   redo(): boolean

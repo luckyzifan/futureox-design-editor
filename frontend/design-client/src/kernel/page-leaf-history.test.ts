@@ -57,6 +57,42 @@ test('appending page ink updates both projections and restores exact snapshots a
   } finally { history.free() }
 })
 
+test('removing the final page leaf commits both projections and preserves undo with no document replacement', () => {
+  const d = fixture(), a = append(d)
+  const graph = Graph.open(augmentedDocumentJson(a))
+  const history = createGraphHistoryState(a, graph)
+  const remove = vi.spyOn(graph, 'removePageLeaf')
+  const replace = vi.spyOn(graph, 'replaceDocument')
+  try {
+    graph.api.set_document_readonly(true)
+    expect(() => history.apply(0, d)).toThrow()
+    expect(history.document).toBe(a)
+    expect(history.revision).toBe(0)
+    graph.api.set_document_readonly(false)
+    history.apply(0, d)
+    expect(remove).toHaveBeenCalledTimes(2)
+    expect(replace).not.toHaveBeenCalled()
+    expect(graph.documentJson()).toBe(projected(d))
+    history.undo()
+    expect(graph.documentJson()).toBe(projected(a))
+    history.redo()
+    expect(graph.documentJson()).toBe(projected(d))
+  } finally { history.free() }
+})
+
+test('deleting a root alongside metadata changes preserves both edits', () => {
+  const d = fixture(), a = append(d)
+  const graph = Graph.open(augmentedDocumentJson(a))
+  const history = createGraphHistoryState(a, graph)
+  const remove = vi.spyOn(graph, 'removePageLeaf')
+  try {
+    d.pages[0].name += ' changed'
+    history.apply(0, d)
+    expect(remove).not.toHaveBeenCalled()
+    expect(graph.documentJson()).toBe(projected(d))
+  } finally { history.free() }
+})
+
 test('an append with other edits or a different insertion position preserves the complete publication', () => {
   const d = fixture()
   for (const change of [

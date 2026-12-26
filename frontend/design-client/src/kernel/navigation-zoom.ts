@@ -56,6 +56,14 @@ export class NavigationZoom {
   get active() { return this.sample.active }
   get zoom() { return this.target.zoom }
   get pointerHeld() { return this.held }
+  finishWheel(view: CanvasCamera, now: number) {
+    if (!this.active || this.held || this.panning || this.direction !== 'in' && this.direction !== 'out' ||
+        this.target.x !== view.x || this.target.y !== view.y || this.target.zoom !== view.zoom) return
+    this.direction = undefined
+    this.changedAt = -Infinity
+    this.stableFrames = 0
+    return this.publish(false, now)
+  }
   /** Includes incoming zoom steps before the preview sampling cadence. */
   isZoomingIn(view: CanvasCamera) {
     if (view.zoom !== this.target.zoom) return view.zoom > this.target.zoom
@@ -183,6 +191,12 @@ export class NavigationZoom {
           const displayFrame = 1000 / displayHz
           const missed = 2 * cadence + displayFrame
           quiet = Math.min(quiet, Math.max(floor, missed, slowest + displayFrame))
+          // A sustained inward zoom from fit coalesces intermediate focus
+          // work. Start the native viewport after a missed packet and two
+          // display intervals, retaining the existing filtered timing floor.
+          if (this.options.adaptiveQuiet === 'filtered' && this.direction === 'in' &&
+              this.target.zoom < 1 && displayHz >= 90 && slowest <= 40)
+            quiet = Math.min(quiet, Math.max(floor, slowest + 2 * displayFrame))
         }
       }
       // Account for the actual wheel cadence as well as the display.
