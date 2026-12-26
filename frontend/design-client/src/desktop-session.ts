@@ -220,6 +220,8 @@ export class DesktopSession {
     return true
   }
   private forgetDocumentState(id: string, releaseBinding = true) {
+    if (this.workspacePending?.id === id) this.workspacePending = undefined
+    if (this.workspaceDeltaPending?.document.id === id) this.workspaceDeltaPending = undefined
     if (this.tabRequest?.id === id) this.cancelTabRequest()
     this.forgetWorkspaceSnapshot(id)
     this.workspaceHeads.delete(id)
@@ -392,8 +394,6 @@ export class DesktopSession {
     const expectedRevision = Math.max(document.revision, this.workspaceHeads.get(id) ?? 0)
     const result = await store.trash({ id, expectedRevision, mutationId: crypto.randomUUID(), deleted })
     if (result.status === 'ok' && deleted) {
-      if (this.workspacePending?.id === id) this.workspacePending = undefined
-      if (this.workspaceDeltaPending?.document.id === id) this.workspaceDeltaPending = undefined
       this.forgetDocumentState(id)
       this.publish()
     }
@@ -402,9 +402,6 @@ export class DesktopSession {
     } catch (error) { trace.result(ActionOutcome.rejected, ActionReason.validation); throw error }
     finally { trace.finish() }
   }
-  private forgetPurgedDocument(id: string) {
-    this.forgetDocumentState(id)
-  }
   /** Permanently delete one trashed document after the Home confirmation. */
   async purgeWorkspaceFile(document: Pick<WorkspaceDocument, 'id' | 'revision'>) {
     const trace = beginEditorAction(this.editor, CanvasAction.delete, ActionSource.menu, 332)
@@ -412,10 +409,11 @@ export class DesktopSession {
       const store = this.bridge.workspace
       if (!store?.purge) throw new Error('本机文档库不支持永久删除')
       if (document.id === this.currentDocument.id) throw new Error(localizedSessionText('请先打开其他设计，再永久删除', 'Open or switch to another design before deleting this one permanently'))
+      if (this.tabsValue.some(tab => tab.id === document.id)) throw new Error(localizedSessionText('该设计已在标签页中打开，请先关闭标签页再永久删除', 'Close the open tab before deleting this design permanently'))
       const result = await store.purge({
         id: document.id, expectedRevision: document.revision, mutationId: crypto.randomUUID(),
       })
-      if (result.status === 'ok') this.forgetPurgedDocument(document.id)
+      if (result.status === 'ok') this.forgetDocumentState(document.id)
       trace.result(result.status === 'ok' ? ActionOutcome.observed : result.status === 'cancelled' ? ActionOutcome.cancelled : ActionOutcome.rejected, result.status === 'ok' ? ActionReason.none : ActionReason.validation)
       return result
     } catch (error) {
@@ -435,7 +433,7 @@ export class DesktopSession {
         if (result.status === 'cancelled') return { purged: 0, reclaimedBytes: 0 }
         throw new Error(result.message)
       }
-      for (const document of result.documents) this.forgetPurgedDocument(document.id)
+      for (const document of result.documents) this.forgetDocumentState(document.id)
       trace.result(ActionOutcome.observed, ActionReason.none)
       return { purged: result.documents.length, reclaimedBytes: result.reclaimedBytes ?? 0, ...(result.warning ? { warning: result.warning } : {}) }
     } catch (error) {
@@ -781,12 +779,16 @@ export class DesktopSession {
       const snapshot = await this.captureSnapshot()
       if (this.disposed || this.currentDocument.id !== snapshot.document.id) return null
       if (this.rejectReadOnly(snapshot.document.id, READONLY_HISTORY_MESSAGES.milestone)) return null
-      const expected = expectedRevision !== null
-        ? Math.max(expectedRevision, this.workspaceHeads.get(snapshot.document.id) || 0)
-        : (this.workspaceHeads.get(snapshot.document.id) ?? null)
+      const head = this.workspaceHeads.get(snapshot.document.id)
+      if (expectedRevision !== null && (!Number.isSafeInteger(expectedRevision) || expectedRevision < 1 || (head !== undefined && head !== expectedRevision))) {
+        this.failed({ status: 'conflict', code: 'WORKSPACE_CONFLICT', message: localizedSessionText('历史列表已过期，请刷新后再保存版本', 'Refresh the history before saving a version.') })
+        return null
+      }
+      const documentJson = await materializeDocumentJson(snapshot.encoding)
+      if (this.disposed || this.currentDocument.id !== snapshot.document.id || this.rejectReadOnly(snapshot.document.id, READONLY_HISTORY_MESSAGES.milestone)) return null
       const result = await create.call(store, {
-        documentJson: snapshot.json,
-        expectedRevision: expected,
+        documentJson,
+        expectedRevision: expectedRevision ?? head ?? null,
         mutationId: crypto.randomUUID(),
         title,
         note,
@@ -1618,13 +1620,12 @@ export class DesktopSession {
       if (!this.adoptWorkspace(document, restored, false, true, true, undefined, false, false)) fail('EDITOR_REJECTED', 'The restored design could not be adopted; the current editor is preserved')
       return metadata(restored)
     }).finally(() => {
-      this.active = null; this.operation = 'idle'; this.publish()
+      this.active = null; this.operation = 'idle'; this.publish(); this.scheduleTabRetry()
       if (this.started && this.dirty) this.scheduleRecovery()
     })
     this.active = task
     return task
   }
-
 
   saveCopy() {
     return this.run('save', () => this.copyToWorkspace())
@@ -2782,7 +2783,10 @@ export class DesktopSession {
       this.editor.notify('确认期间设计有新修改，已保留当前画布；请重试', { key: 'confirmChanged' })
       return null
     }
-    if (decision === 'discard') this.workspacePending = undefined
+    if (decision === 'discard') {
+      if (this.workspacePending?.id === this.currentDocument.id) this.workspacePending = undefined
+      if (this.workspaceDeltaPending?.document.id === this.currentDocument.id) this.workspaceDeltaPending = undefined
+    }
     if (decision === 'save') {
       if (!(await this.saveCurrent())) return null
       if (this.dirty) {

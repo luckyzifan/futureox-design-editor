@@ -839,6 +839,7 @@ export class KernelClient {
   onDamage?: (damage: TileDamage) => void
   private gpuPermit: 'none' | 'pending' | 'held' = 'none'
   private gpuPermitWaiter?: GpuPermitWaiter
+  private unsubmittedGpuPermit?: { users: number }
   private parkingGpu?: Promise<void>
   private authoredPreparation = new AuthoredPreparationBinding<DesignDocument>()
   // Separate from cancellable presentation promises: accepted mutations still
@@ -881,10 +882,11 @@ export class KernelClient {
   }) {
     this.gpuContention = options?.gpuContention === 'fallback' ? 'fallback' : 'queue'
     this.deferWorker = this.gpuContention === 'fallback'
-    this.maxConsecutiveResets = Math.max(1, Math.trunc(options?.maxConsecutiveResets ?? 5))
-    this.resetWindowMs = Math.max(100, Math.trunc(options?.resetWindowMs ?? 10_000))
-    this.resetBackoffBaseMs = Math.max(0, Math.trunc(options?.resetBackoffBaseMs ?? 150))
-    this.resetBackoffMaxMs = Math.max(this.resetBackoffBaseMs, Math.trunc(options?.resetBackoffMaxMs ?? 2_000))
+    const finite = (value: number | undefined, fallback: number) => value !== undefined && Number.isFinite(value) ? value : fallback
+    this.maxConsecutiveResets = Math.max(1, Math.trunc(finite(options?.maxConsecutiveResets, 5)))
+    this.resetWindowMs = Math.max(100, Math.trunc(finite(options?.resetWindowMs, 10_000)))
+    this.resetBackoffBaseMs = Math.max(0, Math.trunc(finite(options?.resetBackoffBaseMs, 150)))
+    this.resetBackoffMaxMs = Math.max(this.resetBackoffBaseMs, Math.trunc(finite(options?.resetBackoffMaxMs, 2_000)))
     activeClients.add(this)
     if (!this.deferWorker) this.startWorker()
     this.stopTileSchedule = subscribeTileSchedulePolicy(policy => {
@@ -1339,11 +1341,31 @@ export class KernelClient {
       return pending
     }
     activeGpuClients++
+    if (this.deferWorker) this.unsubmittedGpuPermit = { users: 0 }
     this.gpuPermit = 'held'
     return undefined
   }
+  // Auxiliary clients can fail during document preparation before their
+  // first worker submission. Release only that generation and only when
+  // every concurrent preparation has left without sending a GPU command.
+  private submitGpu<T>(submit: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    const wait = this.acquireGpuPermit(signal)
+    if (!this.deferWorker) return wait ? wait.then(submit) : submit()
+    const admitted = () => {
+      const permit = this.unsubmittedGpuPermit
+      if (!permit) return submit()
+      const done = () => {
+        if (--permit.users === 0 && permit === this.unsubmittedGpuPermit)
+          this.releaseGpuPermit(new Error('GPU request was not submitted'))
+      }
+      permit.users++
+      try { return submit().finally(done) }
+      catch (error) { done(); return Promise.reject(error) }
+    }
+    return wait ? wait.then(admitted) : admitted()
+  }
   private parkIdleGpu(): Promise<void> | undefined {
-    if (this.presentationAttached || this.disposed || this.parkingGpu || this.gpuPermit !== 'held' || this.pending.size || !this.worker) return
+    if (this.unsubmittedGpuPermit?.users || this.presentationAttached || this.disposed || this.parkingGpu || this.gpuPermit !== 'held' || this.pending.size || !this.worker) return
     const operation = this.request({ command: 'park-gpu' }).then(() => {
       this.releaseGpuPermit(new Error('GPU device parked'))
     }, error => {
@@ -1360,6 +1382,7 @@ export class KernelClient {
     this.detachGpuPermit(closedWith)?.()
   }
   private detachGpuPermit(closedWith: Error): (() => void) | undefined {
+    this.unsubmittedGpuPermit = undefined
     const waiter = this.gpuPermitWaiter
     if (waiter) {
       waiter.reject(closedWith)
@@ -1478,7 +1501,6 @@ export class KernelClient {
     // page GPU slot first. CPU-only requests never queue, and the
     // immediately-granted path stays synchronous so message order (and thus
     // document revisions) is preserved exactly as before.
-    const gpuSlot = backend !== 'cpu' ? this.acquireGpuPermit(signal) : undefined
     const submit = (): Promise<KernelResult> => {
       if (this.disposed) return Promise.reject(new Error('渲染器已关闭'))
       if (cancelled()) return Promise.reject(new Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED))
@@ -1690,7 +1712,7 @@ export class KernelClient {
       }
       return prepare().then(({ result }) => result)
     }
-    const result = gpuSlot ? gpuSlot.then(submit) : submit()
+    const result = backend === 'cpu' ? submit() : this.submitGpu(submit, signal)
     if (wantsCpuPool && deferPoolToPrimary) {
       const poolWorkers = cpuPoolWorkers
       result.then(() => {
@@ -1746,8 +1768,7 @@ export class KernelClient {
    * source model stays native and never enters JSON.stringify/structuredClone. */
   async prepareSourceDisplay(){
     if(this.disposed||effectiveBackend(renderExecutionPolicy,backendPreference(),false)!=='webgpu'||renderExecutionPolicy.hdrCompositing)return
-    await this.acquireGpuPermit()
-    if(!this.disposed)await this.request({command:'prepare-source-display',backend:'webgpu',channel:'canvas'})
+    await this.submitGpu(() => this.request({command:'prepare-source-display',backend:'webgpu',channel:'canvas'}))
   }
   async warmCanvasPreparation() {
     if (!canWarmDesktopCanvas() || this.disposed) return
@@ -1771,8 +1792,7 @@ export class KernelClient {
       // physical admission cannot leave a later camera request without a model.
       return this.request({sourceSnapshot:source,documentRevision:this.documentRevision,channel:'canvas',options,backend,png:false,readback:false},progress,[],signal)
     }
-    const permit=backend!=='cpu'?this.acquireGpuPermit(signal):undefined
-    return permit?permit.then(submit):submit()
+    return backend === 'cpu' ? submit() : this.submitGpu(submit, signal)
   }
   /** Debug snapshot from the worker that owns the live engine and GPU device:
    * the renderer texture ledger, kernel buckets and driver's byte accounting. Control
@@ -1788,9 +1808,7 @@ export class KernelClient {
   async loseDeviceForTesting() {
     if (renderExecutionPolicy.cpuOnly) throw new Error('CPU-only execution forbids device tests')
     if (!import.meta.env.DEV) throw new Error('Development check only')
-    const gpuSlot = this.acquireGpuPermit()
-    if (gpuSlot) await gpuSlot
-    await this.request({ command: 'lose-device' })
+    await this.submitGpu(() => this.request({ command: 'lose-device' }))
   }
   cancelTileFill(abandonedDensity?: number, liveDensity?: number, reversing?: boolean) {
     this.tileFillEpoch++
@@ -1876,6 +1894,10 @@ export class KernelClient {
           requestId: id, channel: (payload as {channel?:string}).channel === 'interaction' ? 1 : 0,
           x: options.view?.x, y: options.view?.y, zoom: options.view?.zoom, width: options.width, height: options.height })
         activeWorker.postMessage({ id, ...payload, executionPolicy: renderExecutionPolicy, ...(gpuColdStartPrograms ? { coldStartPrograms: true } : {}), ...coldStartHoldFields, documentMemoryBytes: documentCapacity().memoryBytes },transfer)
+        if (this.unsubmittedGpuPermit && this.worker === activeWorker) {
+          const { backend, command } = payload as { backend?: string; command?: string }
+          if ((backend && backend !== 'cpu') || command === 'lose-device') this.unsubmittedGpuPermit = undefined
+        }
       } catch (error) {
         rejectSubmission?.()
         this.reset(error instanceof Error ? error : new Error(String(error)))
