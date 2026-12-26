@@ -1,5 +1,6 @@
 import { current, isDraft } from 'immer'
-import { produceDocumentDraft } from './document-patch'
+import { inspectNodeRows, produceDocumentDraft } from './document-patch'
+import { documentNodeValues } from './immutable-document'
 import { editableNetwork } from './editable-network'
 import { allParents, apply, multiply, strokeWalks, tryInverse, worldMatrix } from './geometry'
 import { kernelExportLayout, kernelLayoutReady, kernelSvgPaths } from './kernel/picking'
@@ -358,11 +359,11 @@ export function syncLinkedTextPaths(
   checkTextParentShift = true,
 ) {
   const texts: { id: string; node: DesignNode; sourceId: string }[] = []
-  for (const [id, node] of Object.entries(draft.nodes)) {
-    if (node.kind !== 'text' || !node.textPath || node.locked || node.instance || node.instanceOrigin) continue
+  inspectNodeRows(draft, (node, id) => {
+    if (node.kind !== 'text' || !node.textPath || node.locked || node.instance || node.instanceOrigin) return
     const sourceId = linkedTextPathSourceId(node)
-    if (sourceId) texts.push({ id, node, sourceId })
-  }
+    if (sourceId) texts.push({ id, node: draft.nodes[id], sourceId })
+  })
   if (!texts.length) return
   const beforeParents = allParents(before)
   const draftParents = allParents(draft)
@@ -416,7 +417,7 @@ export function reconcilePostLayoutTextPaths(
 ): DesignDocument {
   if (laid === preLayout) return laid
   let hasLinked = false
-  for (const node of Object.values(laid.nodes)) {
+  for (const node of documentNodeValues(laid)) {
     if (node.kind === 'text' && node.textPath && linkedTextPathSourceId(node)) {
       hasLinked = true
       break

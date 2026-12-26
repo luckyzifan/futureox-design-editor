@@ -1,6 +1,7 @@
 import type { DesignDocument, Paint, Stroke } from './model'
 import { pruneDevMeasures } from './dev-measures'
-import { projectedNode } from './immutable-document'
+import { projectedIds, projectedNode } from './immutable-document'
+import { documentTransitionNodeIds, inspectNodeRows } from './document-patch'
 
 function degradePatternPaint(paint: unknown, removed: ReadonlySet<string>): boolean {
   if (!paint || typeof paint !== 'object') return false
@@ -69,18 +70,21 @@ function cleanAnimationClip(clip: unknown, removed: ReadonlySet<string>) {
 
 export function cleanupDeletedPatternSources(doc: DesignDocument, removed: ReadonlySet<string>) {
   if (!removed.size) return
-  for (const node of Object.values(doc.nodes)) {
+  inspectNodeRows(doc, (row, id) => {
+    if (!row.instance && !row.fills?.some(p => p?.kind === 'pattern') &&
+        !row.strokes?.some(s => s?.paint?.kind === 'pattern')) return
+    const node = doc.nodes[id]
     cleanPaints(node.fills, removed)
     cleanStrokes(node.strokes, removed)
     const overrides = node.instance?.overrides
-    if (!overrides) continue
+    if (!overrides) return
     for (const fields of Object.values(overrides)) {
       if (!fields || typeof fields !== 'object') continue
       const f = fields as { fills?: unknown; strokes?: unknown }
       cleanPaints(f.fills, removed)
       cleanStrokes(f.strokes, removed)
     }
-  }
+  })
   for (const style of Object.values(doc.designSystem?.styles ?? {})) {
     if (style.kind !== 'paint') continue
     cleanPaints(style.value, removed)
@@ -96,7 +100,8 @@ export function cleanupDeletedDocumentReferences(
 ) {
   pruneDevMeasures(draft)
   const removed = new Set<string>()
-  for (const id of Object.keys(before.nodes)) if (!projectedNode(authored, id)) removed.add(id)
+  const candidates = documentTransitionNodeIds(before, authored) ?? projectedIds(before)
+  for (const id of candidates) if (projectedNode(before, id) && !projectedNode(authored, id)) removed.add(id)
   if (!removed.size) return
   cleanupDeletedPatternSources(draft, removed)
   cleanupDeletedNodeMetadata(draft, removed)

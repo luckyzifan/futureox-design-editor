@@ -74,10 +74,10 @@ export class NavigationRefinementScheduler {
           more = await goal.run() === true && goal.continuous === true
           const cost = Math.max(0, performance.now() - started)
           spent += cost
-          // A high-refresh burst cannot interrupt a tile in progress. Only
+          // A burst cannot interrupt a tile in progress. Only
           // admit another optional repair if the last one would fit again.
           // Do not borrow the next input's credit or queue a private retry.
-          reserve = goal.budgetMs !== undefined && goal.budgetMs < NAVIGATION_REFINEMENT_BUDGET_MS ? cost : 0
+          reserve = goal.budgetMs === undefined ? 0 : cost
         }
       })
       turns++
