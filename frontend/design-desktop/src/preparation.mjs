@@ -296,6 +296,23 @@ export function bindPosePreparationPort(port,worker,current,retire){
  port.start();movesBuffers=portMovesArrayBuffers(port)
 }
 
+// The host checks the V1 wire shape. The owning kernel independently
+// compares the complete receipt with the currently acknowledged canvas.
+const receiptKeys = ['protocol', 'sessionGeneration', 'canvasOwner', 'lane',
+ 'documentIncarnation', 'synchronizedRevision', 'resourceEpoch', 'nonce']
+function validCanvasReceipt(receipt) {
+ if (!receipt || typeof receipt !== 'object' || Array.isArray(receipt) ||
+     Object.keys(receipt).length !== receiptKeys.length || !receiptKeys.every(key => Object.hasOwn(receipt, key))) return false
+ if (receipt.protocol !== 1 || receipt.lane !== 'canvas' || receipt.sessionGeneration !== receipt.canvasOwner ||
+     typeof receipt.canvasOwner !== 'string' || !/^[a-zA-Z0-9-]{1,128}$/.test(receipt.canvasOwner)) return false
+ for (const field of ['documentIncarnation', 'synchronizedRevision', 'resourceEpoch', 'nonce']) {
+  const serial = receipt[field]
+  if (typeof serial !== 'string' || !/^[1-9][0-9]{0,19}$/.test(serial) ||
+      (serial.length === 20 && serial > '18446744073709551615')) return false
+ }
+ return true
+}
+
 /** Direct worker-to-host port strictly for authoritative canvas document patches
  * (`apply_document_patch_with_damage`), sharing the same physical queue as
  * ordinary calls without stalling behind main-thread UI rendering. */
@@ -304,9 +321,15 @@ function validCanvasPatchOptions(value) {
  for (const key of Object.keys(value)) {
   if (!CANVAS_PATCH_OPTION_KEYS.has(key)) return false
  }
- if (Object.hasOwn(value, 'bitmapRotation') && typeof value.bitmapRotation !== 'boolean') return false
- if (Object.hasOwn(value, 'analyticDisplayDamage') &&
-     (typeof value.analyticDisplayDamage !== 'number' || !Number.isFinite(value.analyticDisplayDamage) || value.analyticDisplayDamage <= 0)) return false
+ if (!Object.keys(value).length) return false
+ if (Object.hasOwn(value, 'expectedBaseReceipt') && !validCanvasReceipt(value.expectedBaseReceipt)) return false
+ // Match design-kernel preparation.rs. Rotation and analytic damage are
+ // mutually exclusive, and the rotation flag is omitted when disabled.
+ if (Object.hasOwn(value, 'bitmapRotation') && value.bitmapRotation !== true) return false
+ if (Object.hasOwn(value, 'analyticDisplayDamage')) {
+  const scale = value.analyticDisplayDamage
+  if (value.bitmapRotation || !Number.isFinite(scale) || scale < 0.5 || scale > 64) return false
+ }
  return true
 }
 export function bindCanvasPatchPort(port,worker,current,retire){

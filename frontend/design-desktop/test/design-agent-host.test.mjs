@@ -570,3 +570,24 @@ test('throwing SSE consumers cancel and release the active reader exactly once',
     host.dispose()
   }
 })
+
+test('#7932 concurrent implicit stream IDs stay distinct in a single millisecond', { timeout: 15_000 }, async t => {
+  let requests = 0
+  const host = createDesignAgentHost({
+    bin, port: nextPort(), env: agentEnv(),
+    fetchImpl(url, options) {
+      if (new URL(url).pathname !== '/v1/chat/stream') return fetch(url, options)
+      requests++
+      return Promise.resolve(new Response('data: {"type":"done"}\n\n'))
+    },
+  })
+  try {
+    const now = Date.now()
+    const clock = t.mock.method(Date, 'now', () => now)
+    const turns = [host.stream({}, () => {}), host.stream({}, () => {})]
+    clock.mock.restore()
+    const results = await Promise.all(turns)
+    assert.deepEqual(results.map(r => r.status), ['ok', 'ok'])
+    assert.equal(requests, 2)
+  } finally { host.dispose() }
+})

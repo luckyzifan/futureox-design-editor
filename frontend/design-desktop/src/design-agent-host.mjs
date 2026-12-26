@@ -6,7 +6,7 @@
 // event with no listener becomes an uncaught exception, so the listener is
 // attached synchronously before the first await.
 import { spawn } from 'node:child_process'
-import { randomBytes } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { readFile, rm } from 'node:fs/promises'
 import path from 'node:path'
 import { writeFileAtomic } from './atomic-replace.mjs'
@@ -766,7 +766,7 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, configPath,
       if (activeStreams.size >= MAX_ACTIVE_STREAMS) {
         return fail(Object.assign(new Error('并发流式请求已达上限，请等待当前生成结束。'), { code: 'AGENT_STREAM_LIMIT' }))
       }
-      const streamId = typeof value?.streamId === 'string' && value.streamId ? value.streamId : `stream-${Date.now()}`
+      const streamId = typeof value?.streamId === 'string' && value.streamId ? value.streamId : `stream-${randomUUID()}`
       if (activeStreams.has(streamId)) {
         return fail(Object.assign(new Error('重复的流式请求标识。'), { code: 'AGENT_STREAM_LIMIT' }))
       }

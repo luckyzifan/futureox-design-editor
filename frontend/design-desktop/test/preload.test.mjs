@@ -1227,3 +1227,12 @@ test('preload preserves a full volume as zero bytes without accepting malformed 
   assert.equal(Object.isFrozen(budget), true)
   for (const invalid of ['00', '-1', '', '4097']) assert.throws(() => load(args(invalid)), /disk budget/)
 })
+
+test('#7932 host policy rejects assigned or repeated CPU flags and bare numeric switches', () => {
+  for (const argv of [
+    ['--core-cpu-only=0'], ['--core-cpu-only', '--core-cpu-only'],
+    ...['gpu-budget-max-mib', 'gpu-cold-start-fallback-ms', 'tile-frame-budget-ms',
+        'document-memory-bytes', 'host-disk-available-bytes', 'host-disk-total-bytes'].map(name => ['--core-' + name]),
+    ['--core-gpu-budget-max-mib=4096', '--core-gpu-budget-max-mib'],
+  ]) assert.throws(() => load(argv), { name: 'TypeError' })
+})

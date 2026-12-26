@@ -1,10 +1,12 @@
 'use strict'
 // Sandboxed preloads can require Electron, but must not expose it or ipcRenderer.
 const { contextBridge, ipcRenderer, sharedTexture, webUtils } = require('electron')
-// Sandboxed preload cannot import local host modules. Accept only the host's
-// canonical numeric argument, with the same launch bounds as the pure parser.
+// Sandboxed preloads cannot require a local module. Keep the same parser
+// in each window so a missing value cannot fall back to the default budget.
+const hostValueArguments = prefix => process.argv.filter(value =>
+  value === prefix.slice(0, -1) || value.startsWith(prefix))
 const gpuBudgetMaxPrefix = '--core-gpu-budget-max-mib='
-const gpuBudgetMaxArguments = process.argv.filter(value => value.startsWith(gpuBudgetMaxPrefix))
+const gpuBudgetMaxArguments = hostValueArguments(gpuBudgetMaxPrefix)
 let gpuBudgetMaxMiB = 4096
 if (gpuBudgetMaxArguments.length) {
   const rawMax = gpuBudgetMaxArguments.length === 1 ? gpuBudgetMaxArguments[0].slice(gpuBudgetMaxPrefix.length) : ''
@@ -34,7 +36,7 @@ if (workerArguments.length) {
 }
 // Same canonical numeric argument and launch bounds as the host's pure parser.
 const gpuColdStartPrefix = '--core-gpu-cold-start-fallback-ms='
-const gpuColdStartArguments = process.argv.filter(value => value.startsWith(gpuColdStartPrefix))
+const gpuColdStartArguments = hostValueArguments(gpuColdStartPrefix)
 let gpuColdStartFallbackMs
 if (gpuColdStartArguments.length) {
   const raw = gpuColdStartArguments[0].slice(gpuColdStartPrefix.length)
@@ -70,12 +72,13 @@ function exactBareHostSwitch(flag) {
     throw new TypeError(`${flag} must occur at most once without a value`)
   return matches.length === 1
 }
+const cpuOnly = exactBareHostSwitch('--core-cpu-only')
 const gpuColdStartReference = exactBareHostSwitch('--core-gpu-cold-start-reference')
 const gpuColdStartPrograms = exactBareHostSwitch('--core-gpu-cold-start-programs')
 
 // Same canonical numeric argument and launch bounds as the host's pure parser.
 const tileFrameBudgetPrefix = '--core-tile-frame-budget-ms='
-const tileFrameBudgetArguments = process.argv.filter(value => value.startsWith(tileFrameBudgetPrefix))
+const tileFrameBudgetArguments = hostValueArguments(tileFrameBudgetPrefix)
 let tileFrameBudgetMs
 if (tileFrameBudgetArguments.length) {
   const raw = tileFrameBudgetArguments[0].slice(tileFrameBudgetPrefix.length)
@@ -109,7 +112,7 @@ if (displayFrequencyArguments.length) {
   if (displayFrequencyHz === undefined) throw invalid()
 }
 const documentBudgetPrefix = '--core-document-memory-bytes='
-const documentBudgetArguments = process.argv.filter(value => value.startsWith(documentBudgetPrefix))
+const documentBudgetArguments = hostValueArguments(documentBudgetPrefix)
 let documentMemoryBytes
 if (documentBudgetArguments.length) {
   const raw = documentBudgetArguments[0].slice(documentBudgetPrefix.length)
@@ -119,8 +122,8 @@ if (documentBudgetArguments.length) {
 }
 const diskAvailablePrefix = '--core-host-disk-available-bytes='
 const diskTotalPrefix = '--core-host-disk-total-bytes='
-const diskAvailableArguments = process.argv.filter(value => value.startsWith(diskAvailablePrefix))
-const diskTotalArguments = process.argv.filter(value => value.startsWith(diskTotalPrefix))
+const diskAvailableArguments = hostValueArguments(diskAvailablePrefix)
+const diskTotalArguments = hostValueArguments(diskTotalPrefix)
 let hostDiskBudget
 if (diskAvailableArguments.length || diskTotalArguments.length) {
   if (diskAvailableArguments.length !== 1 || diskTotalArguments.length !== 1)
@@ -635,7 +638,7 @@ contextBridge.exposeInMainWorld(
     }),
     pickScreenColor: () => invoke('pick-screen-color'),
     renderPolicy: Object.freeze({
-      cpuOnly: process.argv.includes('--core-cpu-only'),
+      cpuOnly,
       // Default off. The renderer pins this once; documents and render
       // requests cannot override it.
       hdrDisplay,

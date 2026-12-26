@@ -4,8 +4,12 @@
 // needed by the renderer; no filesystem, raw IPC, storage or network bridge.
 const { contextBridge, ipcRenderer } = require('electron')
 
+// Sandboxed preloads cannot require a local module. Keep the same parser
+// in each window so a missing value cannot fall back to the default budget.
+const hostValueArguments = prefix => process.argv.filter(value =>
+  value === prefix.slice(0, -1) || value.startsWith(prefix))
 const gpuBudgetMaxPrefix = '--core-gpu-budget-max-mib='
-const gpuBudgetMaxArguments = process.argv.filter(value => value.startsWith(gpuBudgetMaxPrefix))
+const gpuBudgetMaxArguments = hostValueArguments(gpuBudgetMaxPrefix)
 let gpuBudgetMaxMiB = 4096
 if (gpuBudgetMaxArguments.length) {
   const rawMax = gpuBudgetMaxArguments.length === 1 ? gpuBudgetMaxArguments[0].slice(gpuBudgetMaxPrefix.length) : ''
@@ -151,6 +155,7 @@ contextBridge.exposeInMainWorld('prototypeWindow', Object.freeze({
   close: () => ipcRenderer.invoke('design-prototype:action', { kind: 'close' }),
   read: revision => ipcRenderer.invoke('design-prototype:read', revision),
   onChange: callback => {
+    if (typeof callback !== 'function') throw new TypeError('Expected a prototype change callback')
     const listener = () => callback()
     ipcRenderer.on('design-prototype:changed', listener)
     return () => ipcRenderer.removeListener('design-prototype:changed', listener)

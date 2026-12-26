@@ -239,7 +239,17 @@ if (window.top === window && (pluginUiProtocol === 'data:' || pluginUiProtocol =
         return false
       }
       const blockPickerInputClick = event => {
-        if (!event || !isPickerInputTarget(event.target)) return
+        if (!event) return
+        // Retargeting exposes the shadow host as event.target. The composed
+        // path still contains the actual control for an open shadow root.
+        let blocked = isPickerInputTarget(event.target)
+        if (!blocked && typeof event.composedPath === 'function') {
+          try {
+            const path = event.composedPath()
+            blocked = Array.isArray(path) && path.some(node => isPickerInput(node) || isPickerLabel(node))
+          } catch { blocked = true }
+        }
+        if (!blocked) return
         if (typeof event.preventDefault === 'function') event.preventDefault()
         if (typeof event.stopImmediatePropagation === 'function') event.stopImmediatePropagation()
         else if (typeof event.stopPropagation === 'function') event.stopPropagation()

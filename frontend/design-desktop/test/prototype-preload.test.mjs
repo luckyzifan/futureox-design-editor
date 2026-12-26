@@ -103,3 +103,10 @@ test('#5886 prototype preload fails closed on malformed launch arguments', () =>
     ['--desktop-rust-kernel-flag=UNKNOWN'],
   ]) assert.throws(() => load(argv), argv.join(' '))
 })
+
+test('#7932 prototype preload rejects a missing ceiling and invalid subscribers before registering', () => {
+  assert.throws(() => load(['--core-gpu-budget-max-mib']), { name: 'TypeError' })
+  const { prototypeWindow } = load()
+  for (const callback of [null, {}, 0, 'event']) assert.throws(() => prototypeWindow.onChange(callback), { name: 'TypeError' })
+  assert.equal(typeof prototypeWindow.onChange(() => {}), 'function')
+})

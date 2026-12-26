@@ -391,7 +391,8 @@ test('canvas patch port admits only single-flight monotonic canvas patch calls a
     closed: false,
     request() {
       requestedCount++
-      onRequested?.()
+      if (!onRequested) return Promise.resolve({ value: 'unexpected' })
+      onRequested()
       return new Promise(resolve => { resolveJob = resolve })
     },
   }
@@ -399,6 +400,8 @@ test('canvas patch port admits only single-flight monotonic canvas patch calls a
     bindCanvasPatchPort(port1, worker, () => true, () => {})
     assert.deepEqual(await nextMessage(), { canvasPatchReady: true })
 
+    const receipt = { protocol: 1, sessionGeneration: 'host-1', canvasOwner: 'host-1',
+      lane: 'canvas', documentIncarnation: '1', synchronizedRevision: '2', resourceEpoch: '2', nonce: '2' }
     // Reject disallowed lane, method, extra keys in options, non-string patch, and extra args.
     for (const invalid of [
       { id: 1, lane: 'interaction', method: 'apply_document_patch_with_damage', args: ['{}'] },
@@ -409,6 +412,13 @@ test('canvas patch port admits only single-flight monotonic canvas patch calls a
       { id: 1, lane: 'canvas', method: 'apply_document_patch_with_damage', args: ['{}', { bitmapRotation: 'yes' }] },
       { id: 1, lane: 'canvas', method: 'apply_document_patch_with_damage', args: ['{}', { analyticDisplayDamage: 0 }] },
       { id: 1, lane: 'canvas', method: 'apply_document_patch_with_damage', args: ['{}', {}, 'extra'] },
+      ...[
+        {}, { bitmapRotation: false }, { bitmapRotation: true, analyticDisplayDamage: 1 },
+        ...[1e308, 64.1, 0.49, NaN].map(analyticDisplayDamage => ({ analyticDisplayDamage })),
+        ...[null, 'r1', {}, { ...receipt, protocol: 2 }, { ...receipt, nonce: 2 }, { ...receipt, nonce: '' },
+          { ...receipt, lane: 'interaction' }, { ...receipt, extra: 'unexpected' },
+          { ...receipt, sessionGeneration: 's'.repeat(8193) }].map(expectedBaseReceipt => ({ expectedBaseReceipt })),
+      ].map(options => ({ id: 1, lane: 'canvas', method: 'apply_document_patch_with_damage', args: ['{}', options] })),
     ]) {
       port2.postMessage(invalid)
       const reply = await nextMessage()
@@ -420,7 +430,7 @@ test('canvas patch port admits only single-flight monotonic canvas patch calls a
     const started = new Promise(resolve => { onRequested = resolve })
     port2.postMessage({
       id: 2, lane: 'canvas', method: 'apply_document_patch_with_damage',
-      args: ['{"fields":{},"nodes":{}}', { expectedBaseReceipt: 'r1', bitmapRotation: false, analyticDisplayDamage: 1 }],
+      args: ['{"fields":{},"nodes":{}}', { expectedBaseReceipt: receipt, analyticDisplayDamage: 1 }],
     })
     await started
     port2.postMessage({ id: 3, lane: 'canvas', method: 'apply_document_patch_with_damage', args: ['{}'] })
@@ -439,6 +449,15 @@ test('canvas patch port admits only single-flight monotonic canvas patch calls a
     const nonMonotonic = await nextMessage()
     assert.match(nonMonotonic.error, /Invalid canvas patch preparation request/)
     assert.equal(requestedCount, 1)
+
+    for (const options of [{ analyticDisplayDamage: 0.5 }, { analyticDisplayDamage: 64 }, { bitmapRotation: true, expectedBaseReceipt: receipt }]) {
+      const started = new Promise(resolve => { onRequested = resolve })
+      const id = requestedCount + 3
+      port2.postMessage({ id, lane: 'canvas', method: 'apply_document_patch_with_damage', args: ['{}', options] })
+      await started
+      resolveJob({ value: 'ok' })
+      assert.deepEqual(await nextMessage(), { id, value: 'ok' })
+    }
   } finally {
     port1.close()
     port2.close()
