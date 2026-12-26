@@ -45,7 +45,10 @@ function decodeEntities(value: string): string {
   return value.replace(/&(#x[0-9a-f]+|#\d+|[a-z][a-z0-9]+);/gi, (match, body: string) => {
     if (body[0] === '#') {
       const code = body[1]?.toLowerCase() === 'x' ? parseInt(body.slice(2), 16) : parseInt(body.slice(1), 10)
-      return Number.isFinite(code) && code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : match
+      if (!Number.isFinite(code) || code <= 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) {
+        return '\ufffd'
+      }
+      return String.fromCodePoint(code)
     }
     return namedEntities[body.toLowerCase()] ?? match
   })
@@ -209,11 +212,55 @@ function preservesWhitespaceStyle(style: string): boolean {
   return false
 }
 
+const RAW_IGNORED_TAGS = new Set(['script', 'style', 'title'])
+
+function stripIgnoredHtmlBlocks(input: string): string {
+  const withoutComments = input.replace(/<!--[\s\S]*?-->/g, '')
+  let out = ''
+  let cursor = 0
+  while (cursor < withoutComments.length) {
+    const tagToken = nextHtmlTag(withoutComments, cursor)
+    if (!tagToken) {
+      out += withoutComments.slice(cursor)
+      break
+    }
+    const raw = tagToken.raw.trim()
+    const match = !raw.startsWith('/') && !raw.startsWith('!') && !raw.startsWith('?')
+      ? /^([a-zA-Z][a-zA-Z0-9:-]*)/.exec(raw)
+      : null
+    const tag = match ? match[1].toLowerCase() : ''
+    const selfClosing = raw.endsWith('/')
+    if (!selfClosing && (RAW_IGNORED_TAGS.has(tag) || tag === 'head')) {
+      const closeRe = new RegExp(`<\\/${tag}(?=[\\s/>])[^>]*>`, 'gi')
+      closeRe.lastIndex = tagToken.end
+      const closeMatch = closeRe.exec(withoutComments)
+      if (closeMatch) {
+        out += withoutComments.slice(cursor, tagToken.start)
+        cursor = closeMatch.index + closeMatch[0].length
+        continue
+      }
+      if (RAW_IGNORED_TAGS.has(tag)) {
+        // HTML5 raw-text elements without a closing tag extend to EOF so CSS/JS
+        // source is never pasted as plain text.
+        out += withoutComments.slice(cursor, tagToken.start)
+        cursor = withoutComments.length
+        break
+      }
+      // HTML5 <head> has an optional end tag; drop the opening tag without
+      // swallowing a following <body>, while still stripping nested style/script/title.
+      out += withoutComments.slice(cursor, tagToken.start)
+      cursor = tagToken.end
+      continue
+    }
+    out += withoutComments.slice(cursor, tagToken.end)
+    cursor = tagToken.end
+  }
+  return out
+}
+
 export function parseRichTextHtml(input: string): ParsedRichText | null {
   if (typeof input !== 'string' || !input) return null
-  const cleaned = input
-    .replace(/<!--[\s\S]*?-->/g, '')
-    .replace(/<(?:script|style|head|title)\b[^>]*>[\s\S]*?<\/(?:script|style|head|title)>/gi, '')
+  const cleaned = stripIgnoredHtmlBlocks(input)
   const pieces: { text: string; style: StyleState }[] = []
   const stack: { tag: string; prev: StyleState; prevPre: boolean }[] = []
   const rowCellCounts: number[] = []
