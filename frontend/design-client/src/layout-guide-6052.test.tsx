@@ -29,7 +29,7 @@ afterEach(async () => {
   interfacePreference.reset()
 })
 
-function mountPanel(doc: ReturnType<typeof blank>, frameId: string) {
+function mountPanel(doc: ReturnType<typeof blank>, frameId: string, compact = false) {
   editor = new Editor(doc)
   editor.select([frameId])
   host = document.createElement('div')
@@ -45,7 +45,7 @@ function mountPanel(doc: ReturnType<typeof blank>, frameId: string) {
     const state = useSyncExternalStore(editor!.subscribe, editor!.snapshot)
     const frame = state.doc.nodes[frameId]
     return <PendingEditContext.Provider value={editor!}>
-      {frame && <LayoutGuidePanel editor={editor!} frame={frame} ids={[frameId]} />}
+      {frame && <LayoutGuidePanel compact={compact} editor={editor!} frame={frame} ids={[frameId]} />}
     </PendingEditContext.Provider>
   }
   return { render, host }
@@ -95,4 +95,17 @@ test('#6052 layout guide fields expose layoutGrids variable slots and label star
   expect(colorOption).not.toBeNull()
   await act(async () => { colorOption.click(); for (let i = 0; i < 4; i++) await Promise.resolve() })
   expect(editor!.state.doc.nodes[frame.id].bindings?.['layoutGrids.0.color']).toBe('color')
+})
+
+test('#7801 leaving the application closes the layout guide popover', async () => {
+  const doc = blank(), frame = node('frame')
+  frame.layoutGrids = [defaultLayoutGrid()]
+  doc.nodes[frame.id] = frame
+  doc.pages[0].children = [frame.id]
+  const panel = mountPanel(doc, frame.id, true)
+  await panel.render()
+  act(() => panel.host.querySelector<HTMLButtonElement>('.layout-guide-trigger')!.click())
+  expect(document.querySelector('.layout-guide-popover')).toBeTruthy()
+  act(() => { window.dispatchEvent(new Event('blur')) })
+  expect(document.querySelector('.layout-guide-popover')).toBeNull()
 })

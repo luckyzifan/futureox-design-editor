@@ -194,11 +194,14 @@ export function LayoutGuidePanel({ editor, frame, frames, ids, compact = false }
     panel.focus({ preventScroll: true })
     document.addEventListener('pointerdown', outside, true)
     document.addEventListener('keydown', escape)
+    const blur = () => close(false)
+    window.addEventListener('blur', blur)
     window.addEventListener('resize', place)
     window.addEventListener('scroll', place, true)
     return () => {
       document.removeEventListener('pointerdown', outside, true)
       document.removeEventListener('keydown', escape)
+      window.removeEventListener('blur', blur)
       window.removeEventListener('resize', place)
       window.removeEventListener('scroll', place, true)
     }
