@@ -378,10 +378,13 @@ function tokenComments(document: DesignDocument, node: DesignNode, syntax: 'swif
   })
 }
 
-function swiftChildren(document: DesignDocument, node: DesignNode, unit: DevUnit, parents?: ParentMap, depth = 0, unitsFor?: PropertyUnitReader): string[] {
+function swiftChildren(document: DesignDocument, node: DesignNode, unit: DevUnit, parents?: ParentMap, depth = 0, unitsFor?: PropertyUnitReader): { lines: string[]; absolute: DesignNode[] } {
   const children = node.children.flatMap(id => document.nodes[id] && document.nodes[id].visible ? [document.nodes[id]] : [])
-  if (!children.length) return []
+  if (!children.length) return { lines: [], absolute: [] }
   const layout = node.layout
+  const hasAutoLayout = !!layout && layout.mode !== 'none'
+  const flowChildren = hasAutoLayout ? children.filter(child => !child.sizing?.absolute) : children
+  const absolute = hasAutoLayout ? children.filter(child => !!child.sizing?.absolute) : []
   const flow = layout && (layout.mode === 'horizontal' || layout.mode === 'vertical')
   const gap = layout && flow ? convertDevLength(layout.gap, unit) : 0
   const lines: string[] = []
@@ -389,7 +392,7 @@ function swiftChildren(document: DesignDocument, node: DesignNode, unit: DevUnit
     const colGap = convertDevLength(layout.gap, unit)
     const rowGap = convertDevLength(layout.lineGap ?? layout.gap, unit)
     const cols = Math.max(1, layout.gridColumns?.length || layout.columns || 1)
-    const hasSpans = children.some(child => (child.sizing?.columnSpan ?? 1) > 1 || (child.sizing?.rowSpan ?? 1) > 1)
+    const hasSpans = flowChildren.some(child => (child.sizing?.columnSpan ?? 1) > 1 || (child.sizing?.rowSpan ?? 1) > 1)
     if (layout.gridRows?.length) {
       lines.push(`// Grid rows: ${formatGridTrackSummary(layout.gridRows, unit)}`)
     }
@@ -413,7 +416,7 @@ function swiftChildren(document: DesignDocument, node: DesignNode, unit: DevUnit
         rowBuf = []
         colAcc = 0
       }
-      for (const child of children) {
+      for (const child of flowChildren) {
         const span = Math.max(1, Math.round(child.sizing?.columnSpan ?? 1))
         if (colAcc > 0 && colAcc + span > cols) flushRow()
         rowBuf.push(child)
@@ -438,7 +441,7 @@ function swiftChildren(document: DesignDocument, node: DesignNode, unit: DevUnit
           })
         : Array.from({ length: cols }, () => `GridItem(.flexible(), spacing: ${num(colGap)})`)
       lines.push(`LazyVGrid(columns: [${colSpecs.join(', ')}], spacing: ${num(rowGap)}) {`)
-      for (const child of children) {
+      for (const child of flowChildren) {
         lines.push(...swiftSnippet(document, child, unit, parents, depth + 1, unitsFor).split('\n').map(line => '    ' + line))
       }
       lines.push('}')
@@ -451,7 +454,7 @@ function swiftChildren(document: DesignDocument, node: DesignNode, unit: DevUnit
         : (horizontal ? '.top' : '.leading')
     if (layout.wrap) lines.push('// Wrap requires a custom SwiftUI Layout; this stack is a non-wrapping approximation.')
     lines.push(`${stack}(alignment: ${align}, spacing: ${num(gap)}) {`)
-    for (const child of children) lines.push(...swiftSnippet(document, child, unit, parents, depth + 1, unitsFor).split('\n').map(line => '    ' + line))
+    for (const child of flowChildren) lines.push(...swiftSnippet(document, child, unit, parents, depth + 1, unitsFor).split('\n').map(line => '    ' + line))
     lines.push('}')
   } else {
     lines.push('ZStack(alignment: .topLeading) {')
@@ -465,7 +468,7 @@ function swiftChildren(document: DesignDocument, node: DesignNode, unit: DevUnit
     }
     lines.push('}')
   }
-  return lines
+  return { lines, absolute }
 }
 
 function swiftSnippet(document: DesignDocument, node: DesignNode, unit: DevUnit = 'px', parents?: ParentMap, depth = 0, unitsFor?: PropertyUnitReader) {
@@ -476,7 +479,7 @@ function swiftSnippet(document: DesignDocument, node: DesignNode, unit: DevUnit 
   const radii = cornerRadii(node, units)
   const shape = swiftShape(node, radii, unit)
   const fill = paintFill(document, node, 'swiftui', box, unit)
-  const children = swiftChildren(document, node, unit, parents, depth, unitsFor)
+  const { lines: children, absolute } = swiftChildren(document, node, unit, parents, depth, unitsFor)
   const container = children.length > 0
   const paddingLine = box.padding.some(value => value > 0)
     ? `    .padding(EdgeInsets(top: ${num(convert(box.padding[0]))}, leading: ${num(convert(box.padding[3]))}, bottom: ${num(convert(box.padding[2]))}, trailing: ${num(convert(box.padding[1]))}))`
@@ -500,6 +503,22 @@ function swiftSnippet(document: DesignDocument, node: DesignNode, unit: DevUnit 
     if (paddingLine) lines.push(paddingLine)
     lines.push(frameLine)
     if (fill) lines.push(`    .background(${shape}.fill(${fill}))`)
+    if (absolute.length > 0) {
+      lines.push('    .overlay(alignment: .topLeading) {')
+      if (absolute.length > 1) lines.push('        ZStack(alignment: .topLeading) {')
+      const indent = absolute.length > 1 ? '            ' : '        '
+      for (const child of absolute) {
+        const nested = swiftSnippet(document, child, unit, parents, depth + 1, unitsFor).split('\n')
+        const offsetX = convert(child.transform[4] * units.x)
+        const offsetY = convert(child.transform[5] * units.y)
+        if (offsetX !== 0 || offsetY !== 0) {
+          nested.push(`    .offset(x: ${num(offsetX)}, y: ${num(offsetY)})`)
+        }
+        lines.push(...nested.map(line => indent + line))
+      }
+      if (absolute.length > 1) lines.push('        }')
+      lines.push('    }')
+    }
   } else {
     lines.push(`    ${shape}`)
     if (fill) lines.push(`    .fill(${fill})`)
@@ -563,12 +582,29 @@ function composeWrapArrangement(alignment: string, gap: number, horizontal: bool
   return `Arrangement.spacedBy(${num(gap)}.dp${suffix})`
 }
 
-function composeChildren(document: DesignDocument, node: DesignNode, unit: DevUnit, parents?: ParentMap, depth = 0, unitsFor?: PropertyUnitReader): string[] {
+function composeChildren(
+  document: DesignDocument,
+  node: DesignNode,
+  unit: DevUnit,
+  parents?: ParentMap,
+  depth = 0,
+  unitsFor?: PropertyUnitReader,
+  innerPaddingModifier?: string,
+): { lines: string[]; hasAbsoluteOverlay: boolean } {
   const children = node.children.flatMap(id => document.nodes[id] && document.nodes[id].visible ? [document.nodes[id]] : [])
-  if (!children.length) return []
+  if (!children.length) return { lines: [], hasAbsoluteOverlay: false }
   const layout = node.layout
+  const hasAutoLayout = !!layout && layout.mode !== 'none'
+  const flowChildren = hasAutoLayout ? children.filter(child => !child.sizing?.absolute) : children
+  const absoluteChildren = hasAutoLayout ? children.filter(child => !!child.sizing?.absolute) : []
+  const hasAbsoluteOverlay = absoluteChildren.length > 0
   const flow = layout && (layout.mode === 'horizontal' || layout.mode === 'vertical')
   const gap = layout && flow ? convertDevLength(layout.gap, unit) : 0
+  const flowModifierArg = hasAbsoluteOverlay && innerPaddingModifier
+    ? `modifier = Modifier.fillMaxSize()${innerPaddingModifier}`
+    : hasAbsoluteOverlay
+      ? 'modifier = Modifier.fillMaxSize()'
+      : undefined
   const lines: string[] = []
   if (layout?.mode === 'grid') {
     const cols = Math.max(1, layout.gridColumns?.length || layout.columns || 1)
@@ -583,9 +619,10 @@ function composeChildren(document: DesignDocument, node: DesignNode, unit: DevUn
       `    columns = GridCells.Fixed(${cols}),`,
       `    horizontalArrangement = Arrangement.spacedBy(${num(hGap)}.dp),`,
       `    verticalArrangement = Arrangement.spacedBy(${num(vGap)}.dp),`,
+      ...(flowModifierArg ? [`    ${flowModifierArg},`] : []),
       ') {',
     )
-    for (const child of children) {
+    for (const child of flowChildren) {
       const span = Math.max(1, Math.round(child.sizing?.columnSpan ?? 1))
       lines.push(span > 1 ? `    item(span = { GridItemSpan(${span}) }) {` : '    item {')
       const nested = composeSnippet(document, child, unit, parents, depth + 1, unitsFor).split('\n')
@@ -612,22 +649,26 @@ function composeChildren(document: DesignDocument, node: DesignNode, unit: DevUn
       const arrangement = horizontal
         ? `horizontalArrangement = ${main}, verticalArrangement = ${cross}, itemVerticalAlignment = ${align}`
         : `verticalArrangement = ${main}, horizontalArrangement = ${cross}, itemHorizontalAlignment = ${align}`
-      lines.push(`${horizontal ? 'FlowRow' : 'FlowColumn'}(modifier = Modifier.fillMaxSize(), ${arrangement}) {`)
+      const wrapModifier = hasAbsoluteOverlay && innerPaddingModifier
+        ? `Modifier.fillMaxSize()${innerPaddingModifier}`
+        : 'Modifier.fillMaxSize()'
+      lines.push(`${horizontal ? 'FlowRow' : 'FlowColumn'}(modifier = ${wrapModifier}, ${arrangement}) {`)
     } else {
       const main = composeWrapArrangement(layout.justify, gap, horizontal)
       const center = layout.align === 'center' || layout.align === 'unsafe-center'
       const end = layout.align === 'end' || layout.align === 'unsafe-end'
+      const modPrefix = flowModifierArg ? `${flowModifierArg}, ` : ''
       if (horizontal) {
         const alignArg = center ? ', verticalAlignment = Alignment.CenterVertically'
           : end ? ', verticalAlignment = Alignment.Bottom' : ''
-        lines.push(`Row(horizontalArrangement = ${main}${alignArg}) {`)
+        lines.push(`Row(${modPrefix}horizontalArrangement = ${main}${alignArg}) {`)
       } else {
         const alignArg = center ? ', horizontalAlignment = Alignment.CenterHorizontally'
           : end ? ', horizontalAlignment = Alignment.End' : ''
-        lines.push(`Column(verticalArrangement = ${main}${alignArg}) {`)
+        lines.push(`Column(${modPrefix}verticalArrangement = ${main}${alignArg}) {`)
       }
     }
-    for (const child of children) {
+    for (const child of flowChildren) {
       const nested = composeSnippet(document, child, unit, parents, depth + 1, unitsFor).split('\n')
       lines.push(...nested.map(line => '    ' + line))
     }
@@ -643,7 +684,16 @@ function composeChildren(document: DesignDocument, node: DesignNode, unit: DevUn
     }
     lines.push('}')
   }
-  return lines
+  if (hasAbsoluteOverlay) {
+    for (const child of absoluteChildren) {
+      const nested = composeSnippet(document, child, unit, parents, depth + 1, unitsFor, {
+        x: convertDevLength(child.transform[4], unit),
+        y: convertDevLength(child.transform[5], unit),
+      }).split('\n')
+      lines.push(...nested)
+    }
+  }
+  return { lines, hasAbsoluteOverlay }
 }
 
 function composeSnippet(document: DesignDocument, node: DesignNode, unit: DevUnit = 'px', parents?: ParentMap, depth = 0, unitsFor?: PropertyUnitReader, offset?: { x: number; y: number }) {
@@ -652,11 +702,12 @@ function composeSnippet(document: DesignDocument, node: DesignNode, unit: DevUni
   const box = devBoxModel(node, document, parents, units)
   const shape = composeShape(node, cornerRadii(node, units), unit, box.width, box.height)
   const fill = paintFill(document, node, 'compose', box, unit)
-  const children = composeChildren(document, node, unit, parents, depth, unitsFor)
-  const container = children.length > 0
-  const padding = box.padding.some(value => value > 0)
-    ? `\n    .padding(start = ${num(convert(box.padding[3]))}.dp, top = ${num(convert(box.padding[0]))}.dp, end = ${num(convert(box.padding[1]))}.dp, bottom = ${num(convert(box.padding[2]))}.dp)`
+  const rawPadding = box.padding.some(value => value > 0)
+    ? `.padding(start = ${num(convert(box.padding[3]))}.dp, top = ${num(convert(box.padding[0]))}.dp, end = ${num(convert(box.padding[1]))}.dp, bottom = ${num(convert(box.padding[2]))}.dp)`
     : ''
+  const { lines: children, hasAbsoluteOverlay } = composeChildren(document, node, unit, parents, depth, unitsFor, rawPadding || undefined)
+  const container = children.length > 0
+  const padding = rawPadding && !hasAbsoluteOverlay ? `\n    ${rawPadding}` : ''
   const modifiers: string[] = [`size(${num(convert(box.width))}.dp, ${num(convert(box.height))}.dp)`]
   if (offset && (offset.x !== 0 || offset.y !== 0)) {
     modifiers.push(`offset(x = ${num(offset.x)}.dp, y = ${num(offset.y)}.dp)`)

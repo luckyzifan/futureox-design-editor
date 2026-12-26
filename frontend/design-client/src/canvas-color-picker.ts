@@ -9,11 +9,14 @@ import { displayColorHex, validColor } from './color'
 import { commitPendingEdits } from './pending-edits'
 import { desktopBridge } from './desktop'
 import { clearWholeTextRunColor } from './text'
-import { convertEncoded, eyedropperReadout, formatPickerColor, parsePickerColor } from './color-field'
+import { convertEncoded, eyedropperReadout, formatPickerColor, opaqueHexColor, parsePickerColor } from './color-field'
 import { rememberedGradientStop, rememberedPaintChannel, sampledPaintChannel, type GradientStopContext, type PaintChannel } from './eyedropper-target'
 import { interfacePreference } from './interface-preference'
 import { recentColorsStore } from './recent-colors'
 import { isEffectivelyLocked } from './layer-lock'
+import { allParents, type ParentMap } from './geometry'
+import { disabledOverrideFields } from './disabled-override-fields'
+import { displaySurfaceSpaceCode } from './kernel/display-presentation-plan'
 import { applySampledVariableToNode, sampleColorVariableAt, type SampledVariable } from './eyedropper-variables'
 import { isSketchInstanceTintPaint } from './sketch-tint-fills'
 import { resourceLimits } from './resource-budget'
@@ -369,8 +372,10 @@ export function figmaEyedropperReferenceForNode(editor: Editor, nodeId: string):
       validColorVariable(editor, bindings[`fills.${fillIndex}.color`] ?? bindings[`fills.${fillIndex}`]) ??
       gradientStopColorVariable(editor, bindings, `fills.${fillIndex}`, fillPaint)
     if (variableId) return { variableId, channel: 'fill' }
-    const styleId = validPaintStyle(editor, node.styleRefs?.fills)
-    if (styleId) return { styleId, channel: 'fill' }
+    if (!node.sketchLayerStyleOverridden) {
+      const styleId = validPaintStyle(editor, node.styleRefs?.fills)
+      if (styleId) return { styleId, channel: 'fill' }
+    }
   }
   const strokeIndex = node.strokes.map((stroke, index) => stroke.visible && stroke.paint.visible ? index : -1).filter(index => index >= 0).at(-1)
   if (strokeIndex !== undefined) {
@@ -421,15 +426,50 @@ function clearRowColorBindings(node: DesignNode, prefix: string): void {
   }
 }
 
+function isColorOverrideDisabled(
+  doc: DesignDocument,
+  id: string,
+  parents: ParentMap,
+  useStroke: boolean,
+  isStyle: boolean,
+): boolean {
+  const node = doc.nodes[id]
+  if (!node?.instanceOrigin) return false
+  const disabled = disabledOverrideFields(doc, id, parents)
+  if (disabled) {
+    if (isStyle) {
+      if (disabled.has('layerStyle') || disabled.has(useStroke ? 'strokes' : 'fills')) return true
+    } else if (useStroke) {
+      if (disabled.has('strokes') || disabled.has('fillColor')) return true
+    } else if (disabled.has('fillColor') || disabled.has('fills')) {
+      return true
+    }
+  }
+  let cursor: DesignNode | undefined = node
+  for (let guard = 0; cursor?.instanceOrigin && guard < 32; guard++) {
+    const owner: DesignNode | undefined = doc.nodes[cursor.instanceOrigin.owner]
+    const source: DesignNode | undefined = owner?.instance ? doc.nodes[owner.instance.componentId] : undefined
+    const disabledKeys = source?.component?.disabledOverrides
+    if (disabledKeys?.length) {
+      const { key, source: sourceId } = cursor.instanceOrigin
+      if (disabledKeys.includes(key) || (sourceId && disabledKeys.includes(sourceId))) return true
+    }
+    cursor = owner
+  }
+  return false
+}
+
 export function bindFigmaColorReference(editor: Editor, ids: readonly string[], reference: FigmaColorReference): number {
   let applied = 0
   editor.change('吸管绑定颜色', draft => {
+    const parents = allParents(draft)
     for (const id of ids) {
       const node = draft.nodes[id]
-      if (!node || node.kind === 'slice' || node.locked) continue
+      if (!node || node.kind === 'slice' || isEffectivelyLocked(draft, id, parents)) continue
       const strokeOnly = node.kind === 'line'
       const useStroke = reference.channel === 'stroke' || strokeOnly
       if (reference.variableId) {
+        if (isColorOverrideDisabled(draft, id, parents, useStroke, false)) continue
         const variable = draft.designSystem?.variables?.[reference.variableId]
         if (!variable || variable.kind !== 'color') continue
         const resolvedColor = resolvedColorVariableValue(draft, id, reference.variableId) ?? '#000000'
@@ -461,6 +501,16 @@ export function bindFigmaColorReference(editor: Editor, ids: readonly string[], 
             if (draft.schemaVersion < 26) draft.schemaVersion = 26
           }
         } else {
+          const keepSketchLayerStyle = preservesSketchLayerStyle(node, draft)
+          const sketchStyle = keepSketchLayerStyle ? linkedSketchLayerStyle(node, draft) : undefined
+          if (sketchStyle && !node.sketchLayerStyleOverridden) {
+            if (Array.isArray(sketchStyle.value)) node.fills = cloneValue(sketchStyle.value as Paint[])
+            if (sketchStyle.strokes?.length && !node.styleRefs?.strokes) node.strokes = cloneValue(sketchStyle.strokes)
+            if (sketchStyle.effects?.length && !node.styleRefs?.effects) node.effects = cloneValue(sketchStyle.effects)
+            if (sketchStyle.bindings && Object.keys(sketchStyle.bindings).length) {
+              node.bindings = { ...sketchStyle.bindings, ...(node.bindings ?? {}) }
+            }
+          }
           let index = node.fills.map((p, at) => p.visible && !isSketchInstanceTintPaint(p) ? at : -1).filter(at => at >= 0).at(-1) ?? -1
           if (index < 0) {
             if (node.fills.length >= resourceLimits().maxFillsPerLayer) continue
@@ -473,14 +523,20 @@ export function bindFigmaColorReference(editor: Editor, ids: readonly string[], 
           clearRowColorBindings(node, prefix)
           node.bindings = { ...node.bindings, [`${prefix}.color`]: reference.variableId }
           if (node.styleRefs?.fills) {
-            delete node.styleRefs.fills
-            delete node.sketchLayerStyleOverridden
-            if (!Object.keys(node.styleRefs).length) delete node.styleRefs
+            if (keepSketchLayerStyle) {
+              node.sketchLayerStyleOverridden = true
+              if (draft.schemaVersion < 26) draft.schemaVersion = 26
+            } else {
+              delete node.styleRefs.fills
+              delete node.sketchLayerStyleOverridden
+              if (!Object.keys(node.styleRefs).length) delete node.styleRefs
+            }
           }
           clearWholeTextRunColor(node)
         }
         applied++
       } else if (reference.styleId) {
+        if (isColorOverrideDisabled(draft, id, parents, useStroke, true)) continue
         if (applySharedStyleInDraft(draft, id, useStroke ? 'strokes' : 'fills', reference.styleId)) {
           if (!useStroke) clearWholeTextRunColor(node)
           applied++
@@ -575,7 +631,11 @@ function sampledColorBlockReason(editor: Editor, ids: readonly string[]): 'locke
 }
 
 function sampledColorDisplayText(color: string, model: SampleColorModel): string {
-  if (parsePickerColor(color)?.space === 'display-p3') return `P3 ${color}`
+  if (parsePickerColor(color)?.space === 'display-p3') {
+    if (model === 'HEX') return color
+    const hex = opaqueHexColor(color)
+    return hex ? eyedropperReadout(hex, model) : color
+  }
   return model === 'HEX' ? color.toUpperCase() : eyedropperReadout(color, model)
 }
 
@@ -697,16 +757,34 @@ function compositeHex(pixel: ArrayLike<number>, layers: readonly Backdrop[], off
   const rgb = compositeRgb(pixel, layers, offset)
   return '#' + hexByte(rgb[0]) + hexByte(rgb[1]) + hexByte(rgb[2])
 }
+function surfaceDatasetColorSpace(
+  canvas: HTMLCanvasElement,
+  reader?: ReturnType<typeof contentPlane>,
+): ReadbackSpace {
+  if (reader?.colorSpace === 'display-p3') return 'display-p3'
+  if (reader?.colorSpace === 'srgb') return 'srgb'
+  if (canvas.dataset.colorSpace === 'display-p3') return 'display-p3'
+  if (canvas.dataset.colorSpace === 'srgb') return 'srgb'
+  if (
+    canvas.dataset.displaySurfaceSpace === String(displaySurfaceSpaceCode['display-p3']) &&
+    canvas.dataset.displaySurfaceFallback !== '1'
+  ) {
+    return 'display-p3'
+  }
+  return 'srgb'
+}
+
 function detectColorSpace(
   canvas: HTMLCanvasElement,
   context?: CanvasRenderingContext2D | null,
   imageData?: { colorSpace?: string } | null,
 ): ReadbackSpace {
   if (imageData?.colorSpace === 'display-p3') return 'display-p3'
+  if (imageData?.colorSpace === 'srgb') return 'srgb'
   const attrs = typeof context?.getContextAttributes === 'function' ? context.getContextAttributes() : undefined
   if (attrs?.colorSpace === 'display-p3') return 'display-p3'
-  if (canvas.dataset.colorSpace === 'display-p3') return 'display-p3'
-  return 'srgb'
+  if (attrs?.colorSpace === 'srgb') return 'srgb'
+  return surfaceDatasetColorSpace(canvas)
 }
 function getImageDataInSpace(
   context: CanvasRenderingContext2D,
@@ -856,7 +934,7 @@ function readDeviceBlock(
   const x1 = Math.min(canvas.width, x + width), y1 = Math.min(canvas.height, y + height)
   if (x1 <= x0 || y1 <= y0) return { data: out, colorSpace: 'srgb' }
   const sw = x1 - x0, sh = y1 - y0, dx = x0 - x, dy = y0 - y
-  const preferP3 = documentSpace === 'display-p3' || canvas.dataset.colorSpace === 'display-p3'
+  const preferP3 = documentSpace === 'display-p3' || surfaceDatasetColorSpace(canvas) === 'display-p3'
   const context2d = canvas.dataset.compositor ? null : canvas.getContext('2d')
   if (context2d) {
     const readSpace: ReadbackSpace = preferP3 && detectColorSpace(canvas, context2d) === 'display-p3' ? 'display-p3' : 'srgb'
@@ -877,9 +955,13 @@ function readDeviceBlock(
   slot.context.drawImage(canvas, x0, y0, sw, sh, dx, dy, sw, sh)
   const imageData = getImageDataInSpace(slot.context, 0, 0, width, height, slot.colorSpace)
   const effectiveSpace: ReadbackSpace =
-    imageData.colorSpace === 'display-p3' || (slot.colorSpace === 'display-p3' && canvas.dataset.colorSpace === 'display-p3')
+    imageData.colorSpace === 'display-p3'
       ? 'display-p3'
-      : 'srgb'
+      : imageData.colorSpace === 'srgb'
+        ? 'srgb'
+        : slot.colorSpace === 'display-p3' && surfaceDatasetColorSpace(canvas) === 'display-p3'
+          ? 'display-p3'
+          : 'srgb'
   return { data: imageData.data, colorSpace: effectiveSpace }
 }
 function publishedGridFromHit(
@@ -911,10 +993,8 @@ async function contentPlaneCaptureGrid(
     capture = await reader.capture()
     const bitmap = capture.bitmap
     if (!bitmap?.width || !bitmap?.height) throw new Error('Content capture has no pixels')
-    const preferP3 =
-      documentSpace === 'display-p3' ||
-      reader.colorSpace === 'display-p3' ||
-      hit.canvas.dataset.colorSpace === 'display-p3'
+    const planeSpace = surfaceDatasetColorSpace(hit.canvas, reader)
+    const preferP3 = documentSpace === 'display-p3' || planeSpace === 'display-p3'
     const slot = createReadbackContext(span, span, preferP3 ? 'display-p3' : 'srgb')
     if (!slot) throw new Error('Content capture probe unavailable')
     const u = Math.min(1, Math.max(0, (x - hit.rect.left) / hit.rect.width))
@@ -926,10 +1006,13 @@ async function contentPlaneCaptureGrid(
     const imageData = getImageDataInSpace(slot.context, 0, 0, span, span, slot.colorSpace)
     pixels.set(imageData.data)
     readSpace =
-      imageData.colorSpace === 'display-p3' ||
-      (slot.colorSpace === 'display-p3' && (reader.colorSpace === 'display-p3' || hit.canvas.dataset.colorSpace === 'display-p3'))
+      imageData.colorSpace === 'display-p3'
         ? 'display-p3'
-        : 'srgb'
+        : imageData.colorSpace === 'srgb'
+          ? 'srgb'
+          : slot.colorSpace === 'display-p3' && planeSpace === 'display-p3'
+            ? 'display-p3'
+            : 'srgb'
   } catch (error) {
     void error
     return null
@@ -951,8 +1034,7 @@ async function contentPlanePixelGrid(
   const radius = (span - 1) >> 1
   const pixels = new Uint8ClampedArray(span * span * 4)
   const { canvas, ix, iy } = hit
-  const sampleSpace: ReadbackSpace =
-    reader.colorSpace === 'display-p3' || canvas.dataset.colorSpace === 'display-p3' ? 'display-p3' : 'srgb'
+  const sampleSpace = surfaceDatasetColorSpace(canvas, reader)
   for (let row = 0; row < span; row++) {
     const sy = iy - radius + row
     if (sy < 0 || sy >= canvas.height) continue
@@ -1008,8 +1090,7 @@ export async function canvasContentPixelAt(host: HTMLElement, x: number, y: numb
     const reader = contentPlane(canvas)
     if (reader) {
       const sample = await reader.pixel((x - r.left) / r.width, (y - r.top) / r.height)
-      const pixelSpace: ReadbackSpace =
-        reader.colorSpace === 'display-p3' || canvas.dataset.colorSpace === 'display-p3' ? 'display-p3' : 'srgb'
+      const pixelSpace = surfaceDatasetColorSpace(canvas, reader)
       return pixelColor(sample, canvas, documentSpace, pixelSpace)
     }
     break
@@ -1025,7 +1106,7 @@ export function canvasPixelAt(host: HTMLElement, x: number, y: number, documentS
     if (!canvas.width || !canvas.height || !r.width || !r.height || x < r.left || y < r.top || x >= r.right || y >= r.bottom || !visible(canvas)) continue
     const ix = Math.min(canvas.width - 1, Math.max(0, Math.floor((x - r.left) * canvas.width / r.width)))
     const iy = Math.min(canvas.height - 1, Math.max(0, Math.floor((y - r.top) * canvas.height / r.height)))
-    const preferP3 = documentSpace === 'display-p3' || canvas.dataset.colorSpace === 'display-p3'
+    const preferP3 = documentSpace === 'display-p3' || surfaceDatasetColorSpace(canvas) === 'display-p3'
     const context = canvas.dataset.compositor ? null : canvas.getContext('2d')
     let pixel: Uint8ClampedArray
     let pixelSpace: ReadbackSpace = 'srgb'
@@ -1051,9 +1132,13 @@ export function canvasPixelAt(host: HTMLElement, x: number, y: number, documentS
       const imageData = getImageDataInSpace(slot.context, 0, 0, 1, 1, slot.colorSpace)
       pixel = imageData.data
       pixelSpace =
-        imageData.colorSpace === 'display-p3' || (slot.colorSpace === 'display-p3' && canvas.dataset.colorSpace === 'display-p3')
+        imageData.colorSpace === 'display-p3'
           ? 'display-p3'
-          : 'srgb'
+          : imageData.colorSpace === 'srgb'
+            ? 'srgb'
+            : slot.colorSpace === 'display-p3' && surfaceDatasetColorSpace(canvas) === 'display-p3'
+              ? 'display-p3'
+              : 'srgb'
       // WebGPU swapchains may not preserve the drawing buffer; fail closed rather than silently reading blank white.
       if (canvas.dataset.compositor === 'webgpu' && pixel[0] === 0 && pixel[1] === 0 && pixel[2] === 0 && pixel[3] === 0) {
         throw new Error('当前 WebGPU 画面未保留可读像素缓冲；请等待保留帧就绪或使用屏幕取色')
@@ -1618,7 +1703,10 @@ export function useCanvasColorPicker(editor: Editor, host: RefObject<HTMLElement
     return()=>{alive=false;queued=null;if(drag)finishDrag(false);window.removeEventListener('pointermove',move,true);window.removeEventListener('pointerdown',down,true);window.removeEventListener('pointerup',up,true);window.removeEventListener('pointercancel',cancel,true);window.removeEventListener('keydown',key,true);window.removeEventListener('keyup',keyup,true);window.removeEventListener('blur',blur);window.removeEventListener('wheel',wheel,{capture:true} as EventListenerOptions);window.removeEventListener('contextmenu',contextmenu,true);cancelCanvasColorPicker(editor)}
   },[editor,host])
   const label=hover?sampledColorDisplayText(hover.color,model):''
-  const hex=hover?(HEX6.test(hover.color)?hover.color.toUpperCase():(displayColorHex(hover.color)?.toUpperCase()??hover.color)):''
-  const rgb=hex&&/^#[0-9a-f]{6}$/i.test(hex)?`rgb(${[1,3,5].map(at=>parseInt(hex.slice(at,at+2),16)).join(', ')})`:''
+  const parsedHover=hover?parsePickerColor(hover.color):null
+  const hex=hover?(HEX6.test(hover.color)?hover.color.toUpperCase():(displayColorHex(hover.color)??opaqueHexColor(hover.color)??hover.color).toUpperCase()):''
+  const rgb=parsedHover?.space==='display-p3'
+    ?`p3(${parsedHover.rgb.map(channel=>Math.round(Math.max(0,Math.min(1,channel))*1000)/1000).join(', ')})`
+    :(hex&&/^#[0-9a-f]{6}$/i.test(hex)?`rgb(${[1,3,5].map(at=>parseInt(hex.slice(at,at+2),16)).join(', ')})`:'')
   return hover?{...hover,label,model,span:hover.span,center:(hover.span*hover.span-1)/2,hex,rgb}:null
 }
