@@ -322,7 +322,11 @@ describe('selection SCSS color variables', () => {
     const plain = exportDesignCode(document)
     const result = exportDesignCode(document, { syntax: 'scss' })
     expect(result.css).toBe(plain.css)
+    // #5625. A dormant mode cannot change the active number's unit.
     expect(result.scss).toContain('$One: 1;')
+    expect(result.scss).toContain('$One-dark: 2;')
+    expect(result.scss).not.toContain('opacity:0.01')
+    expect(result.warnings.some(w => w.code === 'SCSS_NUMBER_MISMATCH')).toBe(false)
     expect(result.scss).not.toContain('$One: 1px')
     expect(result.scss).toContain('opacity:$One')
     expect(result.scss).toContain('font-size:#{$One}px')
