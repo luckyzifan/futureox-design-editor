@@ -72,7 +72,7 @@ import { ImageXTablePipeline, ImageXTableStorage } from './image-x-table-gpu'
 import { CAPACITY_SHRINK_FRAMES, IMAGE_RETIREMENT_BATCHES, IMAGE_RETIREMENT_BYTES, PARKED_REAP_MS, type ImageTableRetirement } from './driver-lifetime'
 import { scalarCoverageSource } from './scalar-coverage'
 import { ResidentPresenter, type ResidentFrame } from './resident-presenter'
-import { RasterQueuePacer, RASTER_SLICE_COMMANDS } from './raster-queue-pacer'
+import { RasterQueuePacer, RASTER_SLICE_COMMANDS, MIN_ADAPTIVE_SLICE_COMMANDS } from './raster-queue-pacer'
 import { gradientWindowSource } from './gradient-window-source'
 import { gradientPhaseFieldLayout, gradientPhaseSource } from './gradient-phase-field'
 import { isDisplayBudgetError } from './display-budget'
@@ -328,8 +328,7 @@ export class WebGpuDriver implements Driver {
       this.presentationDevice ? undefined : completion=>this.observeResidentRasterCompletion(completion), this.displayBudgetBytes)
   }
   private observeResidentRasterCompletion(completion: Promise<void>) {
-    // Snapshot the last fully validated raster before awaiting the compositor
-    // fence. A later encoder may still be open when this promise resolves.
+    // Snapshot validated raster ownership before awaiting the compositor fence.
     const focus = this.focusRasterSubmitted, clipped = this.clippedRasterSubmitted, device = this.device
     const observeFocus = focus > this.focusRasterCompleted
     const observeClipped = clipped && clipped.epoch > Math.max(this.completedResourceEpoch, this.clippedRasterObserved)
@@ -352,9 +351,7 @@ export class WebGpuDriver implements Driver {
   waitForQueuedFrame(frame:ResidentFrame, signal?:AbortSignal) { return this.presenter?.waitForQueuedFrame(frame, signal) }
   presentFrame(frame: ResidentFrame) {
     this.presenter?.draw(frame)
-    // The first presented frame of a scene that draws something asks for the
-    // two programs later frames may adopt: none of them competed with the
-    // programs a first frame waited for, and a blank canvas never needs them.
+    // Start optional upgrades after a nonblank first frame.
     if (this.displayUpgradesWanted && !this.displayUpgrades) void this.requestDisplayUpgrades().catch(() => {})
     this.schedulePipelineWarmup()
   }
@@ -446,6 +443,8 @@ export class WebGpuDriver implements Driver {
     return this.drawCalls - this.submittedDrawCalls + this.variableFilterPasses - this.submittedVariableFilterPasses
   }
   rasterCommandLimit(frameMs: number) {
+    // Bound prefix work sharing a device with an outstanding interactive composite.
+    if (!this.presentationDevice && this.presenter?.navigationAwaitingPixels) return MIN_ADAPTIVE_SLICE_COMMANDS
     const pacing = this.rasterPacer
     if (!pacing || pacing.device !== this.device || this.submissionSequence <= this.completedSubmissionSequence)
       return RASTER_SLICE_COMMANDS

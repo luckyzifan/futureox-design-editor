@@ -637,3 +637,36 @@ test('prioritizeTileFill supports an optional clamped focal point without changi
   expect(prioritizeTileFill([left, right], viewport, { x: 50, y: 100 }).onScreen.map(t => t.key))
     .toEqual([left.key, right.key])
 })
+
+test('paced visible work ranks globally and yields after expensive camera tiles', async () => {
+  const c = clock(), raf = manualDriver()
+  const work = [tile(0,0), tile(512,0), tile(0,512), tile(512,512)]
+  const received: RasterTile[] = []
+  const scheduler = new TileFillScheduler({
+    viewport, driver: raf.driver, rankInteractive: all => all.reverse(),
+    budget: { now: c.now, timeBudgetMs: 8.33, tileRenderBudget: 4 },
+    submit(chunk) { received.push(...chunk); c.advance(5) },
+  })
+  const expected = prioritizeTileFill(work, viewport).onScreen.reverse()
+  const done = scheduler.fill(work)
+  for (let i=1; i<=4; i++) {
+    await settleMicrotasks()
+    expect(received).toEqual(expected.slice(0,i))
+    expect(raf.pendingFrames()).toBe(Number(i!==4))
+    raf.flush()
+  }
+  await done
+  expect(scheduler.counters.onScreenSubmitted).toBe(4)
+})
+test('an obsolete camera can cancel between visible batches without dispatching the rim', async () => {
+  const c = clock(), raf = manualDriver(), submit = vi.fn(() => c.advance(10))
+  const scheduler = new TileFillScheduler({ viewport, driver: raf.driver, submit,
+    budget: {now:c.now, timeBudgetMs:8}, rankInteractive: all => all })
+  const done = scheduler.fill([tile(0,0),tile(512,0),rimTile(1200,0)])
+  await settleMicrotasks()
+  scheduler.cancel()
+  raf.flush()
+  await done
+  expect(submit).toHaveBeenCalledTimes(1)
+  expect(raf.pendingFrames()).toBe(0)
+})

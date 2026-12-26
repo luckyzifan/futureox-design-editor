@@ -226,6 +226,11 @@ export class ResidentPresenter {
   // quality, linear and affine previews never enter this speculative path.
   private bitmapFront?: ResidentPresenter['bitmapPending']
   private readonly doubleBuffer = import.meta.env?.VITE_DESIGN_DOUBLE_BUFFER_PRESENT !== '0'
+  get navigationAwaitingPixels() {
+    const pending = this.bitmapPending
+    return !!pending && !pending.sent && !pending.frame.terminalQuality && !pending.frame.interaction &&
+      !!(pending.frame.panGesture || pending.frame.zoomSample)
+  }
   private canPipeline(frame: ResidentFrame) {
     const pending = this.bitmapPending
     if (!this.doubleBuffer || this.bitmapFront || !pending?.sent || pending.onReleased) return false
@@ -1585,6 +1590,7 @@ export class ResidentPresenter {
       pending.onReleased?.()
       this.report({error:String(error)})
     }
+    let queueDoneEpoch: number | undefined
     const publish = () => {
       if (this.disposed || this.bitmapPending !== pending) return
       pending.publish = undefined
@@ -1602,7 +1608,7 @@ export class ResidentPresenter {
         const bitmap = this.canvas.transferToImageBitmap()
         try {
           pending.sent = true
-          this.report({...report, atomicPresentation:true, bitmap, completedEpoch:performance.timeOrigin+performance.now()})
+          this.report({...report, atomicPresentation:true, bitmap, queueDoneEpoch, completedEpoch:performance.timeOrigin+performance.now()})
         } catch (error) { bitmap.close(); throw error }
       } catch (error) { fail(error); return }
       if (this.latest && this.canPipeline(this.latest)) {
@@ -1611,6 +1617,7 @@ export class ResidentPresenter {
     }
     void completion.then(() => {
       if (this.disposed || this.bitmapPending !== pending) return
+      if (frame.diagnosticSequence !== undefined) queueDoneEpoch = performance.timeOrigin + performance.now()
       if (this.bitmapFront) pending.publish = publish
       else publish()
     }, fail)

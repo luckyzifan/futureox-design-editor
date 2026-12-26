@@ -56,7 +56,7 @@ import { focusTileDuringZoom, focusTilesDuringZoom, hasCachedMaximumZoomCoverage
 import { captureMostlyOffscreen, coversOutwardPreview, deferCoveredOutwardPreview, liveNavigationCapture, navigationCoverageBounds, navigationCoverageTiles, navigationHasCoverage, navigationCoverageFlight, navigationReadyDensity, previewUnderlayHides, retainedPressureError, retainedPreviewStatus, ZOOM_OUT_DETAIL_MIN_ZOOM, type NavigationCoverageFlight } from './navigation-coverage'
 import { RenderMailbox } from './render-mailbox'
 import { scheduleRasterMaintenance } from './idle-raster-maintenance'
-import { panPrefetch } from './pan-prefetch'
+import { panPrefetch, PanVelocityPredictor } from './pan-prefetch'
 import { tilePrepareViewport, tileBatchPrepareViewport } from './tile-prepare-viewport'
 import { TileCompositeSurface } from './TileCompositeSurface'
 import { ResidentCompositeSurface, type ProjectedPageOverview } from './ResidentCompositeSurface'
@@ -178,6 +178,7 @@ export function ProgressiveSurfaceImpl(
   const translationRequest = useRef<TranslationFill | undefined>(undefined)
   const rasterOwner = useRef<object | null>(null)
   const fillOwner = useRef<{ contract: object; key: string } | null>(null)
+  const panPredictor = useLazyRef(() => new PanVelocityPredictor())
   const previousFillView = useRef<SurfaceProps['view'] | undefined>(undefined)
   const coverageDirection = useRef<{ contract?: object; zoomOut: boolean; panActive?: boolean; adaptivePanHeld?: boolean }>({ zoomOut: false })
   const coverageGeneration = useRef(0)
@@ -1509,7 +1510,11 @@ export function ProgressiveSurfaceImpl(
     coverageRetention.current.trim(contract.revision, displayBudget, tileRef.current)
     const previousView = previousFillView.current
     previousFillView.current = view
-    if (coverageDirection.current.contract !== contract) coverageDirection.current = { contract, zoomOut: false }
+    if (coverageDirection.current.contract !== contract) {
+      panPredictor.current.reset()
+      coverageDirection.current = { contract, zoomOut: false }
+    }
+    const panMomentum = panPredictor.current.sample(view)
     // Explicit input direction also catches a reversal before the committed view crosses the previous zoom.
     const inputZoomingIn = navigationZoom.zoomingIn === true, inputZoomingOut = navigationZoom.zoomingOut === true, zoomedOut = !!previousView && previousView.zoom !== view.zoom && view.zoom < previousView.zoom, zoomedIn = !!previousView && previousView.zoom !== view.zoom && view.zoom > previousView.zoom
     const nextZoomOut = inputZoomingOut || !inputZoomingIn && (zoomedOut || !zoomedIn && coverageDirection.current.zoomOut), flippedToZoomOut = nextZoomOut && !coverageDirection.current.zoomOut
@@ -2308,13 +2313,12 @@ export function ProgressiveSurfaceImpl(
         if (rimMissing.length) await submitChunk(rimMissing)
         return
       }
-      // Viewport-distance priority + per-frame budget (see tile-scheduler.ts):
-      // on-screen tiles submit in full,
-      // exempt from the budget; off-screen tiles defer frame by frame under
-      // the 16 ms / 2-rasterization budget without ever dropping a request.
-      // The fill set is viewport misses plus prefetch-rim misses — the rim is
-      // geometrically outside the viewport, so the scheduler's two phases
-      // deliver every on-screen tile first and pace the rim with the budget.
+      // Never split atomic replacement, uncovered startup, edits or managed output.
+      const policy = currentTileSchedulePolicy()
+      const paced = import.meta.env.VITE_DESIGN_ADAPTIVE_TILE_BUDGET !== '0' && (policy.displayFrequencyHz ?? 0) > 60 &&
+        (cameraMoving || zooming) && residentDisplay && !hdrCompositing && !props.interaction?.active &&
+        !clippedCommit && !repairCurrent() && (!atomicViewportRefine || navigationZoom.active) &&
+        displayed?.document === doc && displayed.revision === contract.revision
       activeFill.current?.cancel()
       const createScheduler = (base?: TileFillCounters) => new TileFillScheduler({
         // Keep the preparation worker available for the pointer-up outline.
@@ -2323,18 +2327,13 @@ export function ProgressiveSurfaceImpl(
           // Batch protocol/serialization overhead. The worker yields at every
           // completed tile for latest poses and cancellation of stale cameras.
           const batch = import.meta.env.VITE_DESIGN_TILE_BATCH === '1' || nativeVisibleTiles && (cameraMoving || zooming) ? 1 : cameraMoving && !zooming ? 4 : 32
-          // Rank the full center-out queue before slicing: a visible hole in
-          // a later batch must beat already-covered center refinement. Keep
-          // the submit-time residency check for tiles delivered while waiting
-          // on the mailbox, and leave the shared prepare/halo extent intact.
-          // A single batch is ranked inside the mailbox against fresh
-          // residents. Avoid doing the same union sweep before waiting.
-          const ordered = tiles.length <= batch ? tiles : orderVisibleWork(tiles)
+          // Rank globally before slicing, recheck residency in the mailbox.
+          const ordered = paced || tiles.length <= batch ? tiles : orderVisibleWork(tiles)
           for (let i = 0; i < ordered.length && current(); i += batch)
             await submitChunk(ordered.slice(i, i + batch))
         },
         viewport,
-        budget: tileFrameBudgetOptions(currentTileSchedulePolicy()),
+        budget: tileFrameBudgetOptions(policy), rankInteractive: paced ? orderVisibleWork : undefined,
         onCutoff: (reason, counters) => {
           scheduleCounters.current = base ? {
             frames: base.frames + counters.frames,
@@ -3457,7 +3456,7 @@ export function ProgressiveSurfaceImpl(
         const prefetch = adaptivePan ? { rim: [], cacheLimitSkipped: 0 }
           : props.progressiveBlurRepair || props.interaction?.selection.length || zooming || nativeVisibleTiles && cameraMoving
           ? {rim:boardRim,cacheLimitSkipped:0}
-          : cameraMoving ? { rim: cameraDependent ? [] : panPrefetch(rim, previousView, view, viewport), cacheLimitSkipped: 0, protect: true }
+          : cameraMoving ? { rim: cameraDependent ? [] : panPrefetch(rim, previousView, view, viewport, undefined, panMomentum), cacheLimitSkipped: 0, protect: true }
           : { rim, cacheLimitSkipped: planned.cacheLimitSkipped }
         // Keep the original exact partition through the first commit and the request.
         const restoredViewport = !navigationZoom.active && !props.interaction?.active && !adaptivePan && !bands &&

@@ -20,9 +20,26 @@ export class FrameMeasurements {
   private visible = true
   private uiAt?: number; private submitAt?: number
   private ui = new Histogram(); private submits = new Histogram(); private latency = new Histogram()
+  private stages = this.newStages()
+  private presentedInput = 0
+  private acceptedToken?: { sequence: number; token: number; gpuEpoch: number; inputEpoch: number; inputSequence: number }
+  private newStages() {
+    return { inputToRequest: new Histogram(), requestToSubmit: new Histogram(), submitToQueueDone: new Histogram(),
+      queueDoneToCanvas: new Histogram(), inputToCanvas: new Histogram() }
+  }
+  private stageFields() {
+    const result: Record<string, number> = {}
+    for (const [name, metric] of Object.entries(this.stages)) {
+      if (!metric.count) continue
+      result[name+'Count'] = metric.count
+      result[name+'P95Ms'] = metric.p95()
+      result[name+'MaxMs'] = metric.max
+    }
+    return result
+  }
   private counters = this.empty()
   private submitSpan = 0; private submitIntervals = 0
-  private requests = new Map<number, {view:Camera; inputSequence:number; inputEpoch:number}>()
+  private requests = new Map<number, {view:Camera; requestedEpoch:number; inputSequence:number; inputEpoch:number}>()
   private latestSequence = 0; private submittedSequence = 0; private observedInput = 0
   private lastAcceptedInput = 0
   private previous?: Camera; private previousDpr = 1
@@ -49,7 +66,7 @@ export class FrameMeasurements {
     const linked = Number.isFinite(inputEpoch) && inputEpoch > 0 &&
       Number.isSafeInteger(input.inputSequence) && input.inputSequence > 0
     this.requests.set(sequence, {
-      view: { ...view }, inputSequence: linked ? input.inputSequence : 0, inputEpoch: linked ? inputEpoch : 0,
+      view: { ...view }, requestedEpoch: this.epoch(), inputSequence: linked ? input.inputSequence : 0, inputEpoch: linked ? inputEpoch : 0,
     })
     if (linked) {
       this.counters.inputLinkedRequests++
@@ -62,7 +79,7 @@ export class FrameMeasurements {
     if(this.uiAt!==undefined) { const gap=at-this.uiAt; this.ui.add(gap); if(gap>50)this.counters.uiLongFrames++; if(gap>250)this.counters.uiStalls++ }
     this.uiAt=at; this.counters.uiFrames++; this.tick(at)
   }
-  submit(sequence:number, view:Camera, dpr:number, submittedEpoch:number) {
+  submit(sequence:number, view:Camera, dpr:number, submittedEpoch:number, queueDoneEpoch?:number, token?:number) {
     if (!this.visible || !Number.isFinite(submittedEpoch)) return
     const at=this.now()
     // Timestamp is recorded immediately after queue.submit in the worker; IPC arrival is not submission cadence.
@@ -85,8 +102,19 @@ export class FrameMeasurements {
       // A retained submission may still show another camera. A request ID
       // alone does not make that submission an observation of its input.
       else if(target.inputSequence>this.observedInput && submittedEpoch>=target.inputEpoch) {
+        this.stages.inputToRequest.add(target.requestedEpoch-target.inputEpoch)
         this.latency.add(submittedEpoch-target.inputEpoch);this.observedInput=target.inputSequence
         if(target.inputEpoch>=this.pendingInputEpoch)this.pendingInputEpoch=0
+      }
+    }
+    // The worker sends at most one outstanding bitmap. A direct-canvas
+    // submission never implies completion, bitmap acceptance or scanout.
+    if (target && target.view.x === view.x && target.view.y === view.y && target.view.zoom === view.zoom) {
+      this.stages.requestToSubmit.add(submittedEpoch - target.requestedEpoch)
+      if (typeof queueDoneEpoch === 'number' && Number.isFinite(queueDoneEpoch) && queueDoneEpoch >= submittedEpoch &&
+          typeof token === 'number' && Number.isSafeInteger(token) && token > 0) {
+        this.stages.submitToQueueDone.add(queueDoneEpoch - submittedEpoch)
+        this.acceptedToken = {sequence, token, gpuEpoch:queueDoneEpoch, inputEpoch:target.inputEpoch, inputSequence:target.inputSequence}
       }
     }
     if(this.previous) {
@@ -97,10 +125,23 @@ export class FrameMeasurements {
     }
     this.previous={...view};this.previousDpr=dpr;this.tick(at)
   }
+  canvas(token: number, accepted: boolean) {
+    const entry = this.acceptedToken
+    if (!entry || token !== entry.token) return
+    this.acceptedToken = undefined
+    if (!accepted || !this.visible || entry.sequence < this.submittedSequence) return
+    const now = this.epoch()
+    if (!Number.isFinite(now) || now < entry.gpuEpoch) return
+    this.stages.queueDoneToCanvas.add(now - entry.gpuEpoch)
+    if (entry.inputSequence > this.presentedInput && entry.inputEpoch > 0 && entry.inputEpoch <= entry.gpuEpoch) {
+      this.stages.inputToCanvas.add(now - entry.inputEpoch)
+      this.presentedInput = entry.inputSequence
+    }
+  }
   tick(at=this.now()) { if(this.visible && at-this.start>=1000)this.flush(0,at) }
   visibility(visible:boolean) { if(visible===this.visible)return;this.flush(visible?2:1);this.visible=visible;this.clearCorrelation() }
   reset() { this.flush(3);this.clearCorrelation() }
-  private clearCorrelation() { this.uiAt=undefined;this.submitAt=undefined;this.requests.clear();this.latestSequence=0;this.submittedSequence=0;this.observedInput=0;this.lastAcceptedInput=0;this.previous=undefined;this.pendingInputEpoch=0 }
+  private clearCorrelation() { this.acceptedToken=undefined;this.presentedInput=0; this.uiAt=undefined;this.submitAt=undefined;this.requests.clear();this.latestSequence=0;this.submittedSequence=0;this.observedInput=0;this.lastAcceptedInput=0;this.previous=undefined;this.pendingInputEpoch=0 }
   private flush(reason:number, at=this.now()) {
     const duration=Math.max(0,at-this.start)
     if (this.visible && duration >= MIN_FRAME_WINDOW_MS) {
@@ -108,7 +149,7 @@ export class FrameMeasurements {
       const inputToSubmitP95Ms = this.latency.p95()
       try {
         this.sink('frame-window', {
-          ...this.counters, frameStatsVersion: FRAME_STATS_VERSION,
+          ...this.counters, ...this.stageFields(), frameStatsVersion: FRAME_STATS_VERSION,
           windowMs: Math.min(duration, 120000), windowCapped: Number(duration > 120000), windowResetReason: reason,
           uiRafHz, uiIntervalCount: this.ui.count,
           uiIntervalP95Ms: this.ui.p95(), uiIntervalMaxMs: this.ui.max, uiIntervalCapped: Number(this.ui.capped),
@@ -128,6 +169,6 @@ export class FrameMeasurements {
         })
       } catch { /* Diagnostics must not interrupt rendering. */ }
     }
-    this.start=at;this.counters=this.empty();this.submitSpan=0;this.submitIntervals=0;this.ui=new Histogram();this.submits=new Histogram();this.latency=new Histogram()
+    this.start=at;this.stages=this.newStages();this.counters=this.empty();this.submitSpan=0;this.submitIntervals=0;this.ui=new Histogram();this.submits=new Histogram();this.latency=new Histogram()
   }
 }

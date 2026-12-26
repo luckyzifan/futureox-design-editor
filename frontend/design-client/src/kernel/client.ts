@@ -730,7 +730,11 @@ export class KernelClient {
     this.worker.postMessage({ command: 'display-attach', canvas, atomic,
       ...(this.workerCamera ? { cameraBuffer: this.workerCamera.buffer } : {}), executionPolicy: renderExecutionPolicy, ...(gpuColdStartPrograms ? { coldStartPrograms: true } : {}), ...coldStartHoldFields, documentMemoryBytes: documentCapacity().memoryBytes }, [canvas])
   }
-  acceptPresentation(token:number|undefined,accepted=true){if(Number.isSafeInteger(token)&&token!>0)this.worker?.postMessage({command:'display-accept',token,accepted})}
+  acceptPresentation(token:number|undefined,accepted=true) {
+    if (typeof token !== 'number' || !Number.isSafeInteger(token) || token <= 0) return
+    if (this.terminalDiagnostics.enabled) this.frameMeasurements.canvas(token, accepted)
+    this.worker?.postMessage({command:'display-accept',token,accepted})
+  }
   presentationDiagnosticsEnabled() { return this.terminalDiagnostics.detail }
   present(frame: import('./gpu/resident-presenter').ResidentFrame) {
     if (frame.terminalQuality && this.terminalDiagnostics.detail) frame = { ...frame, terminalQuality: { ...frame.terminalQuality,
@@ -1010,7 +1014,7 @@ export class KernelClient {
       if (e.data.presentation) {
         const stats=e.data.presentation, presented=stats.presented
         if(this.terminalDiagnostics.enabled && presented?.view && Number.isSafeInteger(stats.diagnosticSequence) && typeof stats.submittedEpoch==='number')
-          this.frameMeasurements.submit(stats.diagnosticSequence,presented.view,presented.dpr,stats.submittedEpoch)
+          this.frameMeasurements.submit(stats.diagnosticSequence,presented.view,presented.dpr,stats.submittedEpoch,stats.queueDoneEpoch,presented.presentationToken)
         if (this.navigationJournal.recording && typeof e.data.presentation.compositorFrames === 'number')
           this.navigationJournal.record(9, { frames: e.data.presentation.compositorFrames })
         if (e.data.presentation.residentSample) recordRenderProfile('拖动中间帧', e.data.presentation.residentSample)
