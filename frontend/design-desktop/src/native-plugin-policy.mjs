@@ -1,4 +1,5 @@
 import path from 'node:path'
+import { allowedPatterns } from './plugin-ui-network.mjs'
 
 const TOP_LEVEL_KEYS = new Set(['version', 'plugins'])
 const PLUGIN_KEYS = new Set(['enabled', 'platforms'])
@@ -8,6 +9,29 @@ const SANDBOX_KEYS = new Set(['command'])
 const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
 const RESERVED_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/
+
+// Manifest and policy must agree on one exact HTTPS origin. Reject patterns
+// with paths or wildcards even when the shared UI network parser accepts them.
+export function validNativeDomains(domains) {
+  if (!Array.isArray(domains) || domains.length > 40) return false
+  for (const value of domains) {
+    if (typeof value !== 'string' || value.length > 200 || value !== value.trim() ||
+        !/^(?:https:\/\/)?[a-z0-9.-]+(?::443)?\/?$/i.test(value)) return false
+    const [rule] = allowedPatterns([value])
+    if (!rule || rule.subdomains || rule.pathPrefix ||
+        rule.host.split('.').some(label => label.length > 63 || label.startsWith('-') || label.endsWith('-'))) return false
+    try {
+      // URL parsing canonicalizes non-decimal and abbreviated IPv4 names.
+      if (new URL('https://' + rule.host).hostname !== rule.host) return false
+    } catch { return false }
+  }
+  return true
+}
+
+function canonicalBase64(text) {
+  return typeof text === 'string' && text.length > 0 && text.length <= 4096 &&
+    Buffer.from(text, 'base64').toString('base64') === text
+}
 
 function invalidPolicy() {
   return Object.assign(new Error('Native plugin host policy is invalid'), { code: 'NATIVE_POLICY_DENIED' })
@@ -27,13 +51,11 @@ function assertKnownKeys(value, allowed) {
   }
 }
 
-function assertStringArray(value, { max, maxItemLength, allowed = null, allowEmptyItems = false }) {
+function assertStringArray(value, { max, maxItemLength, allowed }) {
   if (!Array.isArray(value) || value.length > max) throw invalidPolicy()
   for (const item of value) {
     if (typeof item !== 'string' || item.length > maxItemLength || CONTROL_CHARS.test(item)) throw invalidPolicy()
-    const text = allowEmptyItems ? item : item.trim()
-    if (!text) throw invalidPolicy()
-    if (allowed && !allowed.has(text)) throw invalidPolicy()
+    if (!allowed.has(item)) throw invalidPolicy()
   }
 }
 
@@ -69,7 +91,7 @@ export function validateNativePluginPolicy(policy, {
         assertStringArray(entry.permissions, { max: 16, maxItemLength: 64, allowed: permissionSet })
       }
       if (entry.networkDomains !== undefined) {
-        assertStringArray(entry.networkDomains, { max: 40, maxItemLength: 200 })
+        if (!validNativeDomains(entry.networkDomains)) throw invalidPolicy()
       }
       if (entry.timeoutMs !== undefined) {
         if (!Number.isInteger(entry.timeoutMs) || entry.timeoutMs < 100 || entry.timeoutMs > maxTimeoutMs) throw invalidPolicy()
@@ -81,10 +103,8 @@ export function validateNativePluginPolicy(policy, {
         assertPlainRecord(entry.signature)
         assertKnownKeys(entry.signature, SIGNATURE_KEYS)
         if (entry.signature.algorithm !== 'ed25519' ||
-            typeof entry.signature.publicKeySpkiBase64 !== 'string' || !entry.signature.publicKeySpkiBase64 ||
-            entry.signature.publicKeySpkiBase64.length > 4096 ||
-            typeof entry.signature.signatureBase64 !== 'string' || !entry.signature.signatureBase64 ||
-            entry.signature.signatureBase64.length > 4096) {
+            !canonicalBase64(entry.signature.publicKeySpkiBase64) ||
+            !canonicalBase64(entry.signature.signatureBase64)) {
           throw invalidPolicy()
         }
       }
@@ -94,7 +114,7 @@ export function validateNativePluginPolicy(policy, {
         const command = entry.sandbox.command
         if (!Array.isArray(command) || command.length < 1 || command.length > 32 ||
             command.some(item => typeof item !== 'string' || !item || item.length > 4000 || CONTROL_CHARS.test(item)) ||
-            !path.isAbsolute(command[0])) {
+            !path.isAbsolute(command[0]) || command[0].split(/[\\/]/).includes('..')) {
           throw invalidPolicy()
         }
       }

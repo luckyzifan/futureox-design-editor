@@ -28,7 +28,7 @@ function normalizeOptions(options, locale) {
   const defaultOk = desktopText[locale].dialogOk
   const raw = options && typeof options === 'object' ? options : {}
   const buttons = Array.isArray(raw.buttons) && raw.buttons.length > 0
-    ? raw.buttons.slice(0, MAX_BUTTONS).map(label => cleanText(label, MAX_BUTTON_LABEL) || defaultOk)
+    ? raw.buttons.slice(0, MAX_BUTTONS).map(label => cleanText(label, MAX_BUTTON_LABEL).trim() || defaultOk)
     : [defaultOk]
   const defaultId = Number.isInteger(raw.defaultId) && raw.defaultId >= 0 && raw.defaultId < buttons.length
     ? raw.defaultId : 0

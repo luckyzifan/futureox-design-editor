@@ -622,6 +622,7 @@ export function registerAutomationBridge({ ipcMain, getWindow, assertSender, dia
   const enable = async (scope, grants = {}) => {
     if (dialogOpen) return
     dialogOpen = true
+    let enabledSessionId
     try {
       const editor = bridge.editor, window = getWindow()
       if (!editor || !window || window.isDestroyed()) throw fail('NO_EDITOR', 'Open a design before enabling local automation.')
@@ -644,6 +645,7 @@ export function registerAutomationBridge({ ipcMain, getWindow, assertSender, dia
       if (confirmation.response !== 1) return
       if (rootAtPrompt && workspace.getRoot() !== rootAtPrompt) throw fail('WRONG_ROOT', 'The workspace changed during confirmation; review and enable again')
       const config = await bridge.enable(scope, editor, grants)
+      enabledSessionId = config.sessionId
       const withFigma = figma ? await figma.afterEnable(config) : config
       const shown = sketch ? await sketch.afterEnable(withFigma) : withFigma
       const copy = await showMessage(window, {
@@ -653,9 +655,16 @@ export function registerAutomationBridge({ ipcMain, getWindow, assertSender, dia
       })
       if (bridge.active?.sessionId === config.sessionId && [1, 2].includes(copy.response)) {
         const connection = bridge.connection()
-        if (connection) clipboard.writeText(JSON.stringify(copy.response === 2 && clientConfig ? clientConfig(connection) : connection, null, 2))
+        if (connection) {
+          const details = copy.response === 2 && clientConfig ? await clientConfig(connection) : connection
+          if (bridge.active?.sessionId === enabledSessionId) await clipboard.writeText(JSON.stringify(details, null, 2))
+        }
       }
     } catch (error) {
+      // An older prompt may settle after another session has replaced it.
+      if (enabledSessionId && bridge.active?.sessionId === enabledSessionId) {
+        await bridge.close().catch(() => reportAutomationHostError('automation-error-dialog'))
+      }
       reportAutomationHostError('automation-error-dialog')
       const window = getWindow()
       const t = text()
@@ -688,9 +697,10 @@ export function registerAutomationBridge({ ipcMain, getWindow, assertSender, dia
           !Number.isSafeInteger(value.revision) || value.revision < 1 || !['user', 'automation'].includes(value.source) ||
           !['edit', 'undo', 'redo'].includes(value.kind) || typeof value.summary !== 'string' || value.summary.length > 400) throw fail('INVALID_REQUEST', 'Invalid committed edit metadata')
       if (value.revision <= editRevision) return { accepted: false }
-      editRevision = value.revision
       const summary = Array.from(value.summary.replace(/[\u0000-\u001f\u007f-\u009f]/g, '')).slice(0, 200).join('')
-      return { accepted: enqueueAudit({ event: 'edit', method: `editor.${value.kind}`, documentId: value.documentId, session: value.session, revision: value.revision, source: value.source, summary, status: 'ok' }) }
+      const accepted = enqueueAudit({ event: 'edit', method: `editor.${value.kind}`, documentId: value.documentId, session: value.session, revision: value.revision, source: value.source, summary, status: 'ok' })
+      if (accepted) editRevision = value.revision
+      return { accepted }
     },
     'audit-history': value => {
       const params = value ?? {}

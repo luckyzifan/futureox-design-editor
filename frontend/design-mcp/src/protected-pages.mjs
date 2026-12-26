@@ -7,10 +7,18 @@ const validId = value => typeof value === 'string' && value.length > 0 && value.
  * With `strict: true`, malformed metadata fails closed with an `error` message. */
 export function protectedPageIds(doc, { strict = true } = {}) {
   const hidden = new Set()
-  if (!isRecord(doc)) return { hidden }
+  if (!isRecord(doc)) return strict ? { error: 'Invalid native document.' } : { hidden }
+  if (strict && doc.pages !== undefined && !Array.isArray(doc.pages)) return { error: 'Invalid native pages.' }
   if (Array.isArray(doc.pages)) {
     for (const page of doc.pages) {
-      if (isRecord(page) && validId(page.id) && page.internalOnly === true) hidden.add(page.id)
+      if (!isRecord(page) || !validId(page.id)) {
+        if (strict) return { error: 'Invalid native page.' }
+        continue
+      }
+      if (page.internalOnly !== undefined && typeof page.internalOnly !== 'boolean') {
+        if (strict) return { error: 'Invalid internal page marker.' }
+        hidden.add(page.id)
+      } else if (page.internalOnly) hidden.add(page.id)
     }
   }
   if (doc.libraries != null) {
@@ -30,10 +38,8 @@ export function protectedPageIds(doc, { strict = true } = {}) {
   }
   const libraries = system.libraries
   if (libraries !== undefined && libraries !== null) {
-    if (!isRecord(libraries)) {
-      return strict ? { error: 'The native document library metadata is invalid.' } : { hidden }
-    }
-    for (const library of Object.values(libraries)) {
+    if (!isRecord(libraries) && strict) return { error: 'The native document library metadata is invalid.' }
+    if (isRecord(libraries)) for (const library of Object.values(libraries)) {
       if (!isRecord(library)) {
         if (strict) return { error: 'A linked library record is incomplete or malformed.' }
         continue
@@ -54,15 +60,13 @@ export function protectedPageIds(doc, { strict = true } = {}) {
     }
     const figDocument = containers.figDocument
     if (figDocument !== undefined && figDocument !== null) {
-      if (!isRecord(figDocument)) {
-        return strict ? { error: 'The native Figma document metadata is invalid.' } : { hidden }
-      }
-      const internalPages = figDocument.internalPages
+      if (!isRecord(figDocument) && strict) return { error: 'The native Figma document metadata is invalid.' }
+      const internalPages = isRecord(figDocument) ? figDocument.internalPages : undefined
       if (internalPages !== undefined && internalPages !== null) {
-        if (!Array.isArray(internalPages) || internalPages.some(id => !validId(id))) {
-          if (strict) return { error: 'The native internal page list is invalid.' }
-        } else {
-          for (const id of internalPages) hidden.add(id)
+        if (!Array.isArray(internalPages) && strict) return { error: 'The native internal page list is invalid.' }
+        if (Array.isArray(internalPages)) for (const id of internalPages) {
+          if (validId(id)) hidden.add(id)
+          else if (strict) return { error: 'The native internal page list is invalid.' }
         }
       }
     }
@@ -71,7 +75,10 @@ export function protectedPageIds(doc, { strict = true } = {}) {
       if (!isRecord(auxiliary)) {
         return strict ? { error: 'The native auxiliary page metadata is invalid.' } : { hidden }
       }
-      for (const id of Object.keys(auxiliary)) hidden.add(id)
+      for (const id of Object.keys(auxiliary)) {
+        if (validId(id)) hidden.add(id)
+        else if (strict) return { error: 'Invalid auxiliary page identifier.' }
+      }
     }
   }
   return { hidden }
@@ -88,6 +95,7 @@ export function isDividerPage(page) {
 export function validArchivedComponents(doc, all) {
   // Validate legitimate unattached archived main components (and their subtrees)
   // that live in `doc.nodes` without being mounted under `pages[].children`.
+  if (!isRecord(doc) || !isRecord(doc.nodes) || !(all instanceof Set)) return false
   const unmounted = []
   for (const key of Object.keys(doc.nodes)) {
     if (all.has(key)) continue
@@ -111,7 +119,8 @@ export function validArchivedComponents(doc, all) {
     const archivedRoots = unmounted.filter(id => !unmountedChildIds.has(id))
     for (const rootId of archivedRoots) {
       const rootNode = doc.nodes[rootId]
-      if (!rootNode.component && !rootNode.componentSet) {
+      if (rootNode.instanceOrigin != null || rootNode.instance != null ||
+          (!isRecord(rootNode.component) && !isRecord(rootNode.componentSet))) {
         return false
       }
       const stack = [rootId]

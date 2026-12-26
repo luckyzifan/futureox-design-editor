@@ -7,7 +7,7 @@ import {
   attachWindowLifecycleWatchdog,
   classifyHostErrorCode,
   createLifecycleLogger,
-  formatLifecycleLine,
+  formatLifecycleLine, createNativePanicStderrScanner,
   runBoundedStage,
   runShutdownStages,
 } from '../src/lifecycle-watchdog.mjs'
@@ -120,4 +120,20 @@ test('armForceExitWatchdog invokes app.exit(0) after timeout and can be cancelle
   assert.equal(CLOSE_SAVE_TIMEOUT_MS, 60_000)
   const bounded = await runBoundedStage('ok-stage', async () => 'done', { timeoutMs: 100, log })
   assert.equal(bounded.value, 'done')
+})
+
+test('overlong diagnostic lines cannot forge a panic and throwing timeout hooks cannot stop shutdown', async () => {
+  assert.equal(formatLifecycleLine('uncaught-exception', null), formatLifecycleLine('uncaught-exception'))
+  const reports = []
+  const scan = createNativePanicStderrScanner(row => reports.push(row))
+  scan('X'.repeat(300) + ' '.repeat(270) + 'FUTUREOX_NATIVE_PANIC role=sidecar code=in_text')
+  scan('\nFUTUREOX_NATIVE_PANIC role=sidecar code=real\n')
+  scan.flush()
+  assert.deepEqual(reports, [{ role: 'sidecar', code: 'real' }])
+  const stages = await runShutdownStages([
+    ['slow', () => new Promise(resolve => setTimeout(resolve, 100))],
+    ['next', () => true],
+  ], { timeoutMs: 10, onTimeout() { throw new Error('hook failed') } })
+  assert.equal(stages[0].timedOut, true)
+  assert.equal(stages[1].ok, true)
 })

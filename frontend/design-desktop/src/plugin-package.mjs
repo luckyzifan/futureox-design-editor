@@ -3,6 +3,7 @@ import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, rea
 import path from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { crc32 as nodeCrc32, inflateRawSync } from 'node:zlib'
+import { validManifestDomain } from './plugin-ui-network.mjs'
 import { renameWithRetry } from './atomic-replace.mjs'
 import { declaredPluginEcosystem, parsedPluginEcosystem, pluginIdentityKey } from './plugin-ecosystem.mjs'
 import { CATALOG_PLUGIN_FOLDER_PATTERN, PLUGIN_INSTALL_LAYOUT_MESSAGE, isPluginLayoutMismatch, validateExpectedLayout } from './plugin-install-layout.mjs'
@@ -119,6 +120,12 @@ async function selectLocalPluginFolderRoot(rootReal) {
 const sketchSuffixes = new Set(['js', 'mjs', 'cocoascript', 'sketchscript', 'json'])
 const NAMED_UI_LIMIT = 16
 const LOCAL_FOLDER_ID_PREFIX = 'futureox.local.folder:'
+function checkSuppliedIdentity(manifest) {
+  for (const id of [manifest?.id, manifest?.identifier]) {
+    if (typeof id === 'string' && (id.trim().startsWith(LOCAL_FOLDER_ID_PREFIX) || id.trim().startsWith('local-folder:')))
+      throw new Error('Reserved local plugin id')
+  }
+}
 const EOCD_SIG = 0x06054b50
 const CD_SIG = 0x02014b50
 const LFH_SIG = 0x04034b50
@@ -302,14 +309,14 @@ function namedUiFiles(value) {
   const entries = Object.entries(value)
   if (entries.length === 0 || entries.length > NAMED_UI_LIMIT) throw new Error('Invalid plugin UI file count')
   return Object.fromEntries(entries.map(([name, file]) => {
-    if (requiredText(name, 80) !== name) throw new Error('Invalid plugin UI name')
+    if (['__proto__', 'constructor', 'prototype'].includes(name) || requiredText(name, 80) !== name) throw new Error('Invalid plugin UI name')
     return [name, uiPath(file)]
   }))
 }
 
 function parseDomainArray(list) {
   if (list == null) return []
-  if (!Array.isArray(list) || list.length > 40 || list.some(item => typeof item !== 'string' || item.length > 200)) {
+  if (!Array.isArray(list) || list.length > 40 || !list.every(validManifestDomain)) {
     throw new Error('Invalid plugin manifest')
   }
   return list.filter(item => item !== 'none')
@@ -527,7 +534,7 @@ function admitSketchDeclaredManifest(value, originalManifestBytes, resolveScript
 }
 
 /** Same declaration rules as the client manifest parser. A valid manifest enables a plugin; it does not run it. */
-export function parseDeclaredPluginManifest(text, { manifestPath = 'manifest.json' } = {}) {
+export function parseDeclaredPluginManifest(text, { manifestPath = 'manifest.json', archive = false } = {}) {
   if (typeof text !== 'string') throw new Error('Invalid plugin manifest')
   const bytes = Buffer.byteLength(text, 'utf8')
   if (bytes > SKETCH_MANIFEST_SCAN_BYTES) throw new Error('Invalid plugin manifest')
@@ -535,6 +542,7 @@ export function parseDeclaredPluginManifest(text, { manifestPath = 'manifest.jso
   let value
   try { value = JSON.parse(normalizedText) } catch { throw new Error('Invalid plugin manifest') }
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid plugin manifest')
+  if (archive) checkSuppliedIdentity(value)
   if (isNativePluginManifestObject(value)) {
     return parseNativePluginManifestValue(value)
   }
@@ -603,16 +611,11 @@ async function readLocalManifestDescriptor(rootReal) {
   if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
     return { manifestText: text, rawManifestText, manifestPath, sketchPrefix }
   }
+  checkSuppliedIdentity(manifest)
   if (isNativePluginManifestObject(manifest)) {
-    if (typeof manifest.id === 'string' && manifest.id.trim().startsWith(LOCAL_FOLDER_ID_PREFIX)) {
-      throw new Error('Reserved local plugin id')
-    }
     return { manifestText: rawManifestText, rawManifestText, manifestPath, sketchPrefix }
   }
   if (isSketchPluginManifestObject(manifest, manifestPath)) {
-    if (typeof manifest.identifier === 'string' && manifest.identifier.trim().startsWith(LOCAL_FOLDER_ID_PREFIX)) {
-      throw new Error('Reserved local plugin id')
-    }
     let resolved = manifest
     let resolvedText = rawManifestText
     let resolvedBytes = rawManifestBytes
@@ -648,7 +651,6 @@ async function readLocalManifestDescriptor(rootReal) {
   if (rawManifestBytes > PLUGIN_MANIFEST_BYTES) {
     throw Object.assign(new Error('Plugin manifest exceeds the 64 KiB size limit'), { code: 'PLUGIN_MANIFEST_TOO_LARGE' })
   }
-  if (typeof manifest.id === 'string' && manifest.id.trim().startsWith(LOCAL_FOLDER_ID_PREFIX)) throw new Error('Reserved local plugin id')
   if (Object.hasOwn(manifest, 'id') && String(manifest.id ?? '').trim()) {
     return { manifestText: rawManifestText, rawManifestText, manifestPath, sketchPrefix }
   }
@@ -1227,7 +1229,7 @@ function prepareLocalArchiveInstall(entries, repairSketchCase = false) {
   const manifestBuf = entries.get(manifestPath)
   if (manifestBuf.length > SKETCH_MANIFEST_SCAN_BYTES || manifestBuf.includes(0)) throw new Error('Invalid plugin manifest')
   let manifestText = manifestBuf.toString('utf8')
-  let parsed = parseDeclaredPluginManifest(manifestText, { manifestPath })
+  let parsed = parseDeclaredPluginManifest(manifestText, { manifestPath, archive: true })
   if (!parsed.sketch && manifestBuf.length > PLUGIN_MANIFEST_BYTES) throw new Error('Invalid plugin manifest')
   const archiveRoot = manifestPath.slice(0, -'manifest.json'.length)
   const sketchBundle = parsed.sketch && isSketchBundleManifestPath(manifestPath)
@@ -2133,6 +2135,7 @@ export async function materializePluginSourceFallback(parsed, files) {
   if (!parsed || parsed.sketch || parsed.native || !(files instanceof Map)) return
   if (!files.has(parsed.main)) {
     const sourceEntry = pluginEntrySourcePaths(parsed.main).find(candidate => files.has(candidate))
+    let classic = false
     if (sourceEntry && entryFlavor(sourceEntry) === 'javascript') {
       const value = files.get(sourceEntry)
       const source = typeof value === 'string' ? value : Buffer.isBuffer(value) || value instanceof Uint8Array ? Buffer.from(value).toString('utf8') : null
@@ -2141,11 +2144,11 @@ export async function materializePluginSourceFallback(parsed, files) {
           // A bounded classic JavaScript fallback already runs directly; leave
           // the source archive untouched like the existing loader did.
           await validatePluginJavaScript(source)
-          return
+          classic = true
         } catch { /* Runtime modules still need the bounded bundle below. */ }
       }
     }
-    if (sourceEntry && entryFlavor(sourceEntry) !== 'tsx') {
+    if (!classic && sourceEntry && entryFlavor(sourceEntry) !== 'tsx') {
       const sourceFiles = bundleFilesFromMap(files)
       try {
         const script = await bundlePluginSource({ entry: sourceEntry, files: sourceFiles, maxBytes: PLUGIN_FILE_BYTES })
@@ -2224,9 +2227,9 @@ async function readResolvedPackageFile(rootReal, relative, typeSource, sketchScr
 
 function safeZipEntryPath(name) {
   const cleaned = String(name).replaceAll('\\', '/').replace(/^\.\//, '')
-  if (!cleaned || cleaned.startsWith('/') || cleaned.includes('\0')) return null
+  if (!cleaned || cleaned.startsWith('/') || /[\p{Cc}\p{Bidi_Control}]/u.test(cleaned)) return null
   const parts = cleaned.split('/')
-  if (parts.some(part => !part || part === '.' || part === '..')) return null
+  if (parts.some(part => !part || part === '.' || part === '..' || part === '__proto__')) return null
   return parts.join('/')
 }
 
@@ -2282,7 +2285,7 @@ function extractPluginEntries(bytes, owned) {
       throw new Error('Plugin archive format is unsupported')
     }
     const rel = safeZipEntryPath(normalizedRaw)
-    if (!rel || rel === '__proto__' || files.has(rel)) throw new Error('Plugin archive contains an unsafe or duplicate path')
+    if (!rel || files.has(rel)) throw new Error('Plugin archive contains an unsafe or duplicate path')
     count += 1
     if (count > PLUGIN_ZIP_ENTRIES) throw new Error('Plugin archive has too many files')
     if (localOffset + 30 > cdOffset || buf.readUInt32LE(localOffset) !== LFH_SIG) throw new Error('Plugin archive is not a valid zip')
@@ -2448,6 +2451,7 @@ export function createPluginDirectoryHost({ nativePolicyPath = null, nativeStora
       const rawManifestText = manifestBuf.toString('utf8').replace(/^\uFEFF/, '')
       let rawManifestValue
       try { rawManifestValue = JSON.parse(rawManifestText) } catch { throw new Error('Invalid plugin manifest') }
+      checkSuppliedIdentity(rawManifestValue)
       let manifestText = rawManifestText
       let parsed
       let sketchCommandIndex

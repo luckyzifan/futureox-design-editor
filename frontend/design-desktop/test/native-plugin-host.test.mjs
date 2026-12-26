@@ -7,7 +7,7 @@ import test from 'node:test'
 import { windowsPlugin } from './fixtures/windows-plugin.mjs'
 import { crc32 } from 'node:zlib'
 import {
-  NATIVE_PLUGIN_SCHEMA, isNativePluginManifestObject, nativePlatformKey, parseNativePluginManifest, parseNativePluginManifestValue,
+  NATIVE_PLUGIN_SCHEMA, runNativePlugin, isNativePluginManifestObject, nativePlatformKey, parseNativePluginManifest, parseNativePluginManifestValue,
 } from '../src/native-plugin-host.mjs'
 import { createPluginDirectoryHost, scanDeclaredPlugins } from '../src/plugin-package.mjs'
 import { createDesktopPluginHost } from '../src/ipc-plugin-handlers.mjs'
@@ -190,6 +190,13 @@ test('native CLI plugins are scanned and run only with host-policy digest, signa
     assert.deepEqual(ran.messages, [{ type: 'notify', text: 'native:com.example.native.echo:notify' }])
     assert.equal(ran.result.echo.command, 'notify')
     assert.equal(ran.result.env, plugin.manifest.id)
+    if (process.platform !== 'win32') {
+      await assert.rejects(host.runNative(enabled.grant, { mode: 'notify', command: 'a\u202eb' }), { code: 'NATIVE_PROTOCOL_ERROR' })
+    }
+    await assert.rejects(runNativePlugin({
+      manifest: { ...plugin.manifest, permissions: null }, executableName: path.basename(plugin.executablePath),
+      executableBytes: plugin.bytes, policyPath,
+    }), { code: 'NATIVE_PERMISSION_DENIED' })
 
     // Host policy narrows manifest permissions: undeclared manifest permission cannot be used.
     const noDeclared = { ...plugin.manifest, permissions: [] }
@@ -635,4 +642,27 @@ test('desktop IPC forwards protocol 2 host requests to the renderer and awaits t
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
+})
+
+test('native policy and manifest accept only exact public HTTPS origins and well-formed grants', async () => {
+  const { validateNativePluginPolicy } = await import('../src/native-plugin-policy.mjs')
+  const policy = fields => validateNativePluginPolicy({
+    version: 1, plugins: { demo: { enabled: true, platforms: { test: { sha256: 'a'.repeat(64), ...fields } } } },
+  }, { platforms: ['test'], permissions: ['notify'] })
+  for (const domain of ['*', '*.example.org', 'http://127.0.0.1', '127.1', '127.0.0.1', 'file:///example',
+    'http://test.example', 'https://api.example.com/path', 'dev.localhost', 'a..example', '-test.example', 'a.example:81']) {
+    const fields = { networkDomains: [domain] }
+    assert.throws(() => parseNativePluginManifestValue(nativeManifest(fields)), undefined, domain)
+    assert.throws(() => policy(fields), { code: 'NATIVE_POLICY_DENIED' }, domain)
+  }
+  const fields = { networkDomains: ['api.example.org', 'https://api.example.org'] }
+  assert.deepEqual(parseNativePluginManifestValue(nativeManifest(fields)).networkDomains, fields.networkDomains)
+  policy(fields)
+  assert.throws(() => policy({ permissions: [' notify '] }), { code: 'NATIVE_POLICY_DENIED' })
+  const signature = signExecutable(Buffer.from('example'))
+  policy({ signature })
+  for (const signatureBase64 of ['bad!', 'a\0b', 'x'.repeat(4097)]) {
+    assert.throws(() => policy({ signature: { ...signature, signatureBase64 } }), { code: 'NATIVE_POLICY_DENIED' })
+  }
+  assert.throws(() => policy({ sandbox: { command: [path.resolve('bin') + '/../other'] } }), { code: 'NATIVE_POLICY_DENIED' })
 })

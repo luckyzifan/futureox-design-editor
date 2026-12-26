@@ -151,6 +151,15 @@ test('plugin ui window is sandboxed and only its messages reach the editor', asy
   for (const pluginDrop of [
     {},
     { files: [] },
+    ...['../icon.svg', 'dir\\image.svg', 'a\u202eexe.svg', '', 'C:icon.svg'].map(name =>
+      ({ files: [{ ...fileDrop.files[0], name }] })),
+    ...['<svg onload="run()"></svg>', '<svg><script>run()</script></svg>',
+      '<svg><use href="https://example.org/x"/></svg>'].flatMap(data => [
+        { items: [{ type: 'image/svg+xml', data }] },
+        { files: [{ ...fileDrop.files[0], base64: Buffer.from(data).toString('base64') }] },
+      ]),
+    { ...fileDrop, dropMetadata: { label: 'x'.repeat(1024 * 1024) } },
+    { items: [{ type: 'text/plain', data: 'x'.repeat(512 * 1024 - 4) }], dropMetadata: 'more' },
     { files: [{ name: 'bad.svg', type: 'text/html', base64: 'PHN2Zz4=' }] },
     { files: [{ name: 'bad.svg', type: 'image/svg+xml', base64: '***' }] },
     { files: [{ name: 'x'.repeat(256), type: 'image/svg+xml', base64: 'PHN2Zz4=' }] },
@@ -1015,6 +1024,11 @@ test('#2678 plugins-ui-open and plugins-fetch derive allowedDomains strictly fro
     assert.equal(listed.plugins.length, 1)
     const grant = listed.plugins[0].grant
 
+    for (const [method, code] of [['set-enabled', 'PLUGIN_ENABLE_INVALID'], ['remove', 'PLUGIN_REMOVE_INVALID'], ['reveal', 'PLUGIN_REVEAL_INVALID']]) {
+      const input = { grant: '-'.repeat(36), ...(method === 'set-enabled' ? { enabled: true } : {}) }
+      await assert.rejects(handlers.get('plugins-' + method)(input), { code })
+    }
+    await assert.rejects(handlers.get('plugins-ui-close')({ grant: '-'.repeat(36) }), /grant is invalid/)
     // Caller-supplied allowedDomains MUST be rejected by strict record() validation
     await assert.rejects(
       () => handlers.get('plugins-ui-open')({ html: '<p>x</p>', allowedDomains: ['https://evil.test'] }),
@@ -1327,4 +1341,11 @@ test('#4699 #4702 plugin-ui-preload intercepts outgoing pluginMessage/pluginDrop
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(oversizedRead, false)
   assert.equal(ipcSent.length, 4)
+})
+
+test('wrapPluginUiDocument preserves a narrower host budget measured in UTF-8 bytes', () => {
+  assert.match(wrapPluginUiDocument('测', { maxUiBytes: 3 }), /测/)
+  for (const maxUiBytes of [0, 1, 2, -1, Infinity, NaN, 3.1]) {
+    assert.throws(() => wrapPluginUiDocument('测', { maxUiBytes }), { code: 'PLUGIN_UI_TOO_LARGE' })
+  }
 })

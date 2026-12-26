@@ -18,7 +18,7 @@ import path from 'node:path'
 import vm from 'node:vm'
 import { fileURLToPath } from 'node:url'
 import { DOCUMENT_BYTE_LIMIT, DOCUMENT_MEMORY_BYTES } from '../src/document-capacity.mjs'
-import { deepLinksFromArgv, parseDeepLinkUrl } from '../src/deep-link.mjs'
+import { createDeepLinkQueue, deepLinksFromArgv, parseDeepLinkUrl } from '../src/deep-link.mjs'
 
 const sha256 = value => createHash('sha256').update(value).digest('hex')
 
@@ -452,4 +452,37 @@ test('#2385: local futureox-design:// page deep links parse page-id strictly, re
   events.emit('design-desktop:deep-link', {}, { documentId: docId, pageId: 'page-2', remoteUrl: 'https://evil.invalid' })
   off()
   assert.deepEqual(received, [{ documentId: docId, pageId: 'page-2' }])
+})
+
+test('deep links validate immutable snapshots, open once and retain a failed delivery for retry', async () => {
+  const documentId = '11111111-2222-4333-8444-555555555555'
+  const url = 'futureox-design://' + documentId
+  const ready = Promise.withResolvers()
+  let opening = 0, accepting = false, fail = true
+  const received = [], errors = []
+  const queue = createDeepLinkQueue({
+    canSchedule: () => true, isClosing: () => false, canDeliver: () => accepting,
+    hasReadyWindow: () => accepting, focusWindow() {},
+    openWindow: () => { opening++; return ready.promise },
+    deliver(link) {
+      if (fail) { fail = false; throw new Error('busy') }
+      received.push(link)
+    },
+    reportError: err => errors.push(err),
+  })
+  for (const bad of [url + '\n', url + '?node-id=%2e', url + '?page-id=..', {}, [], { documentId: 'bad' },
+    { documentId, other: 1 }, { documentId, nodeId: '..' }]) assert.equal(queue.enqueue(bad), false)
+  const link = { documentId, pageId: 'page-a' }
+  assert.ok(queue.enqueue(link))
+  link.pageId = 'changed'
+  assert.ok(queue.enqueue(url + '?node-id=b'))
+  assert.equal(opening, 1)
+  accepting = true
+  ready.resolve()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(errors.length, 1)
+  assert.equal(queue.pending(), 2)
+  assert.ok(queue.flush())
+  assert.deepEqual(received, [{ documentId, pageId: 'page-a' }, { documentId, nodeId: 'b' }])
+  assert.equal(queue.pending(), 0)
 })

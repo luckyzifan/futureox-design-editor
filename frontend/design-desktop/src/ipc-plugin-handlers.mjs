@@ -12,7 +12,7 @@ import { compilePluginTypeScript } from './plugin-source.mjs'
 import { purgeNativePluginState } from './native-plugin-host.mjs'
 import { createPluginRuntimeNetwork, hasWildcardAllowedDomain } from './plugin-ui-network.mjs'
 import { createPluginUiHost } from './plugin-ui.mjs'
-import { assertSender, record, resultError } from './security.mjs'
+import { assertSender, record, resultError, validHandle } from './security.mjs'
 import { SQLITE_OFFTHREAD_BYTES } from './workspace-sqlite-worker-host.mjs'
 import { createHostErrorReporter } from './host-error-log.mjs'
 import { declaredPluginEcosystem, pluginEcosystemForInterfaceMode, pluginEcosystemMatchesLayout, pluginIdentityKey } from './plugin-ecosystem.mjs'
@@ -490,7 +490,7 @@ export function createDesktopPluginHost({
   }, false)
   register('plugins-set-enabled', async value => {
     const { grant, enabled } = record(value, ['grant', 'enabled'])
-    if (typeof grant !== 'string' || !/^[0-9a-f-]{36}$/.test(grant) || typeof enabled !== 'boolean') {
+    if (!validHandle(grant) || typeof enabled !== 'boolean') {
       throw Object.assign(new Error('Invalid plugin enabled state.'), { code: 'PLUGIN_ENABLE_INVALID' })
     }
     const change = folderInstallQueue.then(async () => {
@@ -526,7 +526,7 @@ export function createDesktopPluginHost({
   }, false)
   register('plugins-remove', async value => {
     const { grant } = record(value, ['grant'])
-    if (typeof grant !== 'string' || !/^[0-9a-f-]{36}$/.test(grant)) {
+    if (!validHandle(grant)) {
       throw Object.assign(new Error('The selected plugin cannot be removed.'), { code: 'PLUGIN_REMOVE_INVALID' })
     }
     const removal = folderInstallQueue.then(async () => {
@@ -561,7 +561,7 @@ export function createDesktopPluginHost({
   register('plugins-reveal', async value => {
     const { grant } = record(value, ['grant'])
     if (safeMode) throw Object.assign(new Error('Plugins are disabled in Safe Mode.'), { code: 'PLUGIN_SAFE_MODE' })
-    if (typeof grant !== 'string' || !/^[0-9a-f-]{36}$/.test(grant)) {
+    if (!validHandle(grant)) {
       throw Object.assign(new Error('The selected plugin cannot be revealed.'), { code: 'PLUGIN_REVEAL_INVALID' })
     }
     const target = pluginDirectoryHost().declaredRemovalTarget(grant)
@@ -808,7 +808,7 @@ export function createDesktopPluginHost({
   }, false)
   register('plugins-native-cancel', async value => {
     const { grant } = record(value, ['grant'])
-    if (typeof grant !== 'string' || !/^[0-9a-f-]{36}$/.test(grant)) throw new Error('Invalid native plugin grant')
+    if (!validHandle(grant)) throw new Error('Invalid native plugin grant')
     const sessions = [...nativeSessions.values()].filter(session => session.grant === grant)
     for (const session of sessions) session.controller.abort()
     await Promise.all(sessions.map(session => session.done))
@@ -991,7 +991,7 @@ export function createDesktopPluginHost({
       if (request.pluginId !== undefined && (typeof request.pluginId !== 'string' || !request.pluginId || request.pluginId.length > 128 || /[\u0000-\u001f\u007f]/.test(request.pluginId))) {
         throw new Error('Plugin UI plugin id is invalid')
       }
-      if (request.grant !== undefined && (typeof request.grant !== 'string' || !/^[0-9a-f-]{36}$/.test(request.grant))) {
+      if (request.grant !== undefined && !validHandle(request.grant)) {
         throw new Error('Plugin UI grant is invalid')
       }
       pluginId = request.pluginId ?? null

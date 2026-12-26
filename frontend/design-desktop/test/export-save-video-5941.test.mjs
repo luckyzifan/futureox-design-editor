@@ -21,10 +21,10 @@ const WEBM_BYTES = Buffer.from([
   0x42, 0x82, 0x84, 0x77, 0x65, 0x62, 0x6d,
   0x42, 0x87, 0x81, 0x02,
   0x42, 0x85, 0x81, 0x02,
-  0x77, 0x65, 0x62, 0x6d,
+  0x18, 0x53, 0x80, 0x67, 0xff, 0x15, 0x49, 0xa9, 0x66, 0x80, // streaming Segment with Info
 ])
 
-function createExportHost(dialogImpl) {
+function createExportHost(dialogImpl, locale = 'zh-CN') {
   const handlers = new Map()
   registerExports({
     register: (name, handler) => { handlers.set(name, handler) },
@@ -36,7 +36,7 @@ function createExportHost(dialogImpl) {
     nativeImage: { createFromBuffer: () => ({ isEmpty: () => true }) },
     shell: { showItemInFolder: () => {} },
     currentWindow: () => ({ isDestroyed: () => false }),
-    currentLocale: () => 'zh-CN',
+    currentLocale: () => locale,
   })
   return handlers.get('save-export-file')
 }
@@ -103,5 +103,15 @@ test('#5941 save-export-file writes MP4/WebM through the same atomic single-expo
     assert.deepEqual((await readdir(dir)).sort(), ['clip-once.mp4', 'clip-once.webm'])
   } finally {
     await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('unrecognized locale keys use English export labels', async () => {
+  for (const locale of ['fr-FR', 'constructor']) {
+    const save = createExportHost(async (_, options) => {
+      assert.equal(options.title, desktopText.en.exportDesign)
+      return { canceled: true }
+    }, locale)
+    assert.equal((await save({ defaultName: 'clip.mp4', bytes: MP4_BYTES })).status, 'cancelled')
   }
 })

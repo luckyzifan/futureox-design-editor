@@ -1,6 +1,7 @@
 // Top-level application menu template assembly (pure platform-parameterized builder).
 import { buildViewMenu, editorMenuCommands, buildFigmaPreferencesSubmenu, buildFigmaSecondaryMenus, buildSketchMenus, buildSketchSelectSubmenu, buildTrailingMenus, editHistoryMenuLabels } from './application-menu.mjs'
 import { crossPlatformAccelerator, nativeMenuShortcut, nativeSettingsAccelerator } from './keyboard-shortcuts.mjs'
+import { validHandle } from './security.mjs'
 import { pendingNativeFileMenuLabel } from './linux-mime.mjs'
 import { localizeNativeMenu } from './native-locale.mjs'
 import { applyProfileMenuAccelerators } from './menu-shortcut-profiles.mjs'
@@ -461,7 +462,7 @@ export function linuxCommandMenu({
     sketchThumbnailChecked, sketchStackState, sketchSharedStyleState, shortcutOverrides, viewMenu, autoSave,
     localPlugins,
     launchDeclaredPlugin: (grant, pluginCommand) => {
-      if (typeof grant !== 'string' || !/^[0-9a-f-]{36}$/.test(grant)) return
+      if (!validHandle(grant)) return
       const commandId = typeof pluginCommand === 'string' && pluginCommand && pluginCommand.length <= 80 && !/[\u0000-\u001f\u007f]/.test(pluginCommand)
         ? pluginCommand : null
       command = commandId ? `plugin-launch:${grant}|${encodeURIComponent(commandId)}` : `plugin-launch:${grant}`
@@ -498,7 +499,7 @@ export function linuxCommandMenu({
         rows.push({
           command, group, label: item.label.replace(/\s+Ctrl\+[.,]$/, '').trimEnd(),
           shortcut: shortcut(item.accelerator || literal?.[1]),
-          disabled: !parentEnabled || (editable && enabled ? enabled[command] !== true : item.enabled === false),
+          disabled: !parentEnabled || item.enabled === false || Boolean(editable && enabled && enabled[command] !== true),
           checked: item.type === 'checkbox' || item.type === 'radio' ? !!item.checked : undefined,
         })
       }

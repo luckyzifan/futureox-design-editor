@@ -195,38 +195,48 @@ async function moveFileAcrossDevices(sourcePath, targetPath) {
   }
 }
 
+// Dragged SVGs are static artwork. Permit local fragment references (gradients,
+// masks and symbols), but no active content, external references or XML entities.
+function validDroppedSvg(value) {
+  const text = value.trim().replace(/^<\?xml\s+[^?]*\?>\s*/i, '')
+  if (!/^<svg(?=[\s/>])/i.test(text) || !/(?:<\/svg\s*>|\/>)$/i.test(text)) return false
+  if (/\0|<\?|<!(?:DOCTYPE|ENTITY)|<(?:[\w.-]+:)?(?:script|foreignObject|iframe|object|embed|set|animate\w*)\b|\bon[a-z]+\s*=|javascript\s*:/i.test(text)) return false
+  if (/\b(?:href|src)\s*=(?!\s*["']#)|@import|url\s*\((?!\s*["']?#)/i.test(text)) return false
+  return true
+}
+
 function clonePluginValue(value, budget, seen, depth) {
   if (depth > MAX_MESSAGE_DEPTH) throw new Error('Plugin message exceeds maximum nesting depth')
   if (value === null) {
     budget.bytes += 4
-    if (budget.bytes > PLUGIN_MESSAGE_BYTES) throw new Error('Plugin message exceeds 4 MiB limit')
+    if (budget.bytes > budget.limit) throw new Error('Plugin message exceeds 4 MiB limit')
     return null
   }
   const kind = typeof value
   if (kind === 'boolean') {
     budget.bytes += value ? 4 : 5
-    if (budget.bytes > PLUGIN_MESSAGE_BYTES) throw new Error('Plugin message exceeds 4 MiB limit')
+    if (budget.bytes > budget.limit) throw new Error('Plugin message exceeds 4 MiB limit')
     return value
   }
   if (kind === 'number') {
     budget.bytes += 8
-    if (budget.bytes > PLUGIN_MESSAGE_BYTES) throw new Error('Plugin message exceeds 4 MiB limit')
+    if (budget.bytes > budget.limit) throw new Error('Plugin message exceeds 4 MiB limit')
     return Number.isFinite(value) ? value : null
   }
   if (kind === 'string') {
     budget.bytes += Buffer.byteLength(value, 'utf8') + 2
-    if (budget.bytes > PLUGIN_MESSAGE_BYTES) throw new Error('Plugin message exceeds 4 MiB limit')
+    if (budget.bytes > budget.limit) throw new Error('Plugin message exceeds 4 MiB limit')
     return value
   }
   if (kind !== 'object') throw new Error('Plugin message must be serializable up to 4 MiB')
   if (value instanceof Uint8Array) {
     budget.bytes += value.byteLength + 16
-    if (budget.bytes > PLUGIN_MESSAGE_BYTES) throw new Error('Plugin message exceeds 4 MiB limit')
+    if (budget.bytes > budget.limit) throw new Error('Plugin message exceeds 4 MiB limit')
     return new Uint8Array(value)
   }
   if (value instanceof ArrayBuffer) {
     budget.bytes += value.byteLength + 16
-    if (budget.bytes > PLUGIN_MESSAGE_BYTES) throw new Error('Plugin message exceeds 4 MiB limit')
+    if (budget.bytes > budget.limit) throw new Error('Plugin message exceeds 4 MiB limit')
     return new Uint8Array(value.slice(0))
   }
   if (seen.has(value)) throw new Error('Plugin message cannot contain circular references')
@@ -234,13 +244,16 @@ function clonePluginValue(value, budget, seen, depth) {
   try {
     if (Array.isArray(value)) {
       budget.bytes += 2
-      if (budget.bytes > PLUGIN_MESSAGE_BYTES) throw new Error('Plugin message exceeds 4 MiB limit')
+      if (budget.bytes > budget.limit) throw new Error('Plugin message exceeds 4 MiB limit')
+      if (budget.limit < PLUGIN_MESSAGE_BYTES) {
+        budget.bytes += Math.max(0, value.length - 1)
+        if (value.length > budget.limit - budget.bytes) throw new Error('Plugin drop exceeds the byte limit')
+      }
       const out = new Array(value.length)
       for (let i = 0; i < value.length; i++) {
         const item = value[i]
-        out[i] = item === undefined || typeof item === 'function' || typeof item === 'symbol'
-          ? null
-          : clonePluginValue(item, budget, seen, depth + 1)
+        const empty = item === undefined || typeof item === 'function' || typeof item === 'symbol'
+        out[i] = clonePluginValue(empty ? null : item, budget, seen, depth + 1)
       }
       return out
     }
@@ -249,13 +262,13 @@ function clonePluginValue(value, budget, seen, depth) {
       throw new Error('Plugin message must be plain data or Uint8Array')
     }
     budget.bytes += 2
-    if (budget.bytes > PLUGIN_MESSAGE_BYTES) throw new Error('Plugin message exceeds 4 MiB limit')
+    if (budget.bytes > budget.limit) throw new Error('Plugin message exceeds 4 MiB limit')
     const out = {}
     for (const [key, entry] of Object.entries(value)) {
       if (FORBIDDEN_KEYS.has(key)) continue
       if (entry === undefined || typeof entry === 'function' || typeof entry === 'symbol') continue
       budget.bytes += Buffer.byteLength(key, 'utf8') + 4
-      if (budget.bytes > PLUGIN_MESSAGE_BYTES) throw new Error('Plugin message exceeds 4 MiB limit')
+      if (budget.bytes > budget.limit) throw new Error('Plugin message exceeds 4 MiB limit')
       out[key] = clonePluginValue(entry, budget, seen, depth + 1)
     }
     return out
@@ -268,7 +281,7 @@ export function jsonPluginMessage(value) {
   if (value === undefined || typeof value === 'function' || typeof value === 'symbol' || typeof value === 'bigint') {
     throw new Error('Plugin message must be JSON or Uint8Array up to 4 MiB')
   }
-  return clonePluginValue(value, { bytes: 0 }, new Set(), 0)
+  return clonePluginValue(value, { bytes: 0, limit: PLUGIN_MESSAGE_BYTES }, new Set(), 0)
 }
 
 export function pluginUiSize(width, height) {
@@ -346,11 +359,15 @@ function linuxPluginChromeHead(title, dark) {
   return `<style id="futureox-linux-plugin-chrome">html{padding-top:${LINUX_PLUGIN_TITLEBAR_HEIGHT}px !important;box-sizing:border-box !important;}#futureox-linux-plugin-bar{position:fixed;top:0;left:0;right:0;height:${LINUX_PLUGIN_TITLEBAR_HEIGHT}px;display:flex;align-items:center;justify-content:space-between;padding:0 8px 0 10px;background:${bg};color:${fg};border-bottom:1px solid ${border};font:500 12px/${LINUX_PLUGIN_TITLEBAR_HEIGHT}px system-ui,-apple-system,sans-serif;box-sizing:border-box;z-index:2147483647;-webkit-app-region:drag;user-select:none;}#futureox-linux-plugin-bar button{-webkit-app-region:no-drag;border:0;background:transparent;color:inherit;width:22px;height:22px;border-radius:4px;cursor:pointer;font-size:14px;line-height:1;display:grid;place-items:center;padding:0;}#futureox-linux-plugin-bar button:hover{background:rgba(128,128,128,.2);}</style><script>(function(){function mount(){if(document.getElementById('futureox-linux-plugin-bar')||!document.documentElement)return;var bar=document.createElement('div');bar.id='futureox-linux-plugin-bar';bar.setAttribute('data-plugin-drag-bar','true');var label=document.createElement('span');label.textContent=${safeTitle};label.style.cssText='overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';var btn=document.createElement('button');btn.type='button';btn.setAttribute('aria-label','Close plugin window');btn.textContent='\\u00d7';btn.addEventListener('click',function(){window.close();});bar.appendChild(label);bar.appendChild(btn);document.documentElement.appendChild(bar);}if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',mount,{once:true});else mount();})();</script>`
 }
 
+function boundedUiBytes(value) {
+  if (!Number.isSafeInteger(value) || value < 0) return -1
+  if (value === PLUGIN_CODEGEN_UI_BYTES || value === PLUGIN_SKETCH_UI_BYTES) return value
+  return Math.min(value, PLUGIN_UI_BYTES)
+}
+
 export function wrapPluginUiDocument(html, { themeColors = false, theme = 'light', linuxChrome = false, title = 'Plugin', maxUiBytes = PLUGIN_UI_BYTES } = {}) {
   if (typeof html !== 'string') throw new TypeError('Plugin UI must be a string')
-  const limit = maxUiBytes === PLUGIN_CODEGEN_UI_BYTES
-    ? PLUGIN_CODEGEN_UI_BYTES
-    : maxUiBytes === PLUGIN_SKETCH_UI_BYTES ? PLUGIN_SKETCH_UI_BYTES : PLUGIN_UI_BYTES
+  const limit = boundedUiBytes(maxUiBytes)
   if (Buffer.byteLength(html, 'utf8') > limit) {
     const error = new Error(`Plugin UI exceeds ${limit} UTF-8 bytes`)
     error.code = 'PLUGIN_UI_TOO_LARGE'
@@ -434,7 +451,6 @@ export function createPluginUiHost({
   const windowKeys = new WeakMap()
   const windowPluginIds = new WeakMap()
   const windowGrants = new WeakMap()
-  const activeDocumentUrls = new Set()
   let pluginSession = null
   let listening = false
   const silent = new WeakSet()
@@ -664,10 +680,7 @@ export function createPluginUiHost({
     const frameUrl = event.senderFrame?.url
     if (typeof frameUrl === 'string' && frameUrl !== expected) {
       if (!navigationPolicies.get(owner)?.allows(frameUrl)) return false
-      const previous = urls.get(owner)
-      if (previous) activeDocumentUrls.delete(previous)
       urls.set(owner, frameUrl)
-      activeDocumentUrls.add(frameUrl)
     }
     return true
   }
@@ -795,11 +808,15 @@ export function createPluginUiHost({
         callback({ cancel: false })
         return
       }
-      if (activeDocumentUrls.has(url) && details?.resourceType !== 'subFrame') {
+      // URL equality does not imply ownership. Multiple windows may contain
+      // identical HTML, and a closed window's ID cannot borrow a sibling's grant.
+      const owner = details?.webContentsId === undefined
+        ? (children.size === 1 ? newestOpenWindow() : null)
+        : openWindowByWebContentsId(details.webContentsId)
+      if (owner && !navigatedAway.has(owner) && urls.get(owner) === url && details?.resourceType !== 'subFrame') {
         callback({ cancel: false })
         return
       }
-      const owner = openWindowByWebContentsId(details?.webContentsId) ?? newestOpenWindow()
       if (details?.resourceType === 'mainFrame' && owner && !owner.isDestroyed()) {
         if (navigationPolicies.get(owner)?.allows(url)) {
           callback({ cancel: false })
@@ -869,20 +886,26 @@ export function createPluginUiHost({
         for (const entry of entries) {
           if (!entry || typeof entry.type !== 'string' || !UI_DROP_TYPES.has(entry.type)) return
           if (hasFiles) {
-            if (typeof entry.name !== 'string' || entry.name.length > 255 || typeof entry.base64 !== 'string' || entry.base64.length > maxBase64Chars) return
+            if (typeof entry.name !== 'string' || !entry.name.trim() || entry.name.length > 255 ||
+                /[\\/:\p{Cc}\p{Bidi_Control}\u2028\u2029]/u.test(entry.name) || /^\.+$/.test(entry.name.trim()) ||
+                typeof entry.base64 !== 'string' || entry.base64.length > maxBase64Chars) return
             const byteLength = entry.base64 === '' ? 0 : canonicalBase64DecodedLength(entry.base64)
             if (byteLength < 0) return
             bytes += byteLength
             if (bytes > maxBytes) return
+            if (entry.type === 'image/svg+xml' &&
+                !validDroppedSvg(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.from(entry.base64, 'base64')))) return
             files.push({ name: entry.name, type: entry.type, base64: entry.base64 })
           } else {
             if (typeof entry.data !== 'string') return
             bytes += Buffer.byteLength(entry.data, 'utf8')
             if (bytes > maxBytes) return
+            if (entry.type === 'image/svg+xml' && !validDroppedSvg(entry.data)) return
             items.push({ type: entry.type, data: entry.data })
           }
         }
-        const dropMetadata = drop.dropMetadata === undefined ? undefined : jsonPluginMessage(drop.dropMetadata)
+        const dropMetadata = drop.dropMetadata === undefined ? undefined :
+          clonePluginValue(drop.dropMetadata, { bytes, limit: maxBytes }, new Set(), 0)
         const pluginId = uiPluginIds.get(owner)
         send('design-desktop:plugin-ui-drop', {
           pluginDrop: { clientX, clientY, ...(hasItems ? { items } : { files }), ...(dropMetadata === undefined ? {} : { dropMetadata }) },
@@ -927,7 +950,6 @@ export function createPluginUiHost({
   function closeWindow(target) {
     if (!target) return
     const existed = children.delete(target)
-    activeDocumentUrls.delete(urls.get(target))
     if (child === target) child = newestOpenWindow()
     if (target.isDestroyed()) return
     if (!existed && !closingDownloads.has(target)) {
@@ -967,23 +989,14 @@ export function createPluginUiHost({
       const key = typeof pluginKey === 'string' && pluginKey
         ? pluginKey
         : resolvedPluginId ? `plugin:${resolvedPluginId}` : null
-      if (key) {
-        for (const existing of [...children]) {
-          if (windowKeys.get(existing) === key) closeWindow(existing)
-        }
-      } else if (child) {
-        closeWindow(child)
-      }
       const size = pluginUiSize(width, height)
-      const safeTitle = typeof title === 'string' ? title.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 80) || 'Plugin' : 'Plugin'
+      const safeTitle = typeof title === 'string' ? title.replace(/[\p{Cc}\p{Bidi_Control}\u2028\u2029]/gu, ' ').trim().slice(0, 80) || 'Plugin' : 'Plugin'
       const linuxChrome = platform === 'linux'
       const windowHeight = linuxChrome ? size.height + LINUX_PLUGIN_TITLEBAR_HEIGHT : size.height
       // Defense in depth (#5136): offline codegen UI allowance applies only when no network domains are permitted.
       const hasNetworkDomains = Array.isArray(allowedDomains) && allowedDomains.some(d => typeof d === 'string' && d.trim() && d.trim() !== 'none')
-      const requestedUiBytes = maxUiBytes === PLUGIN_CODEGEN_UI_BYTES
-        ? PLUGIN_CODEGEN_UI_BYTES
-        : maxUiBytes === PLUGIN_SKETCH_UI_BYTES ? PLUGIN_SKETCH_UI_BYTES : PLUGIN_UI_BYTES
-      const effectiveMaxUiBytes = !hasNetworkDomains ? requestedUiBytes : PLUGIN_UI_BYTES
+      const requestedUiBytes = boundedUiBytes(maxUiBytes)
+      const effectiveMaxUiBytes = hasNetworkDomains ? Math.min(requestedUiBytes, PLUGIN_UI_BYTES) : requestedUiBytes
       let document
       try {
         document = wrapPluginUiDocument(html, {
@@ -1008,6 +1021,13 @@ export function createPluginUiHost({
           const y = Math.round(pb.y + Math.max(margin, Math.min(pb.height - windowHeight - margin, Math.floor((pb.height - windowHeight) * 0.7))))
           position = { x, y }
         }
+      }
+      if (key) {
+        for (const existing of [...children]) {
+          if (windowKeys.get(existing) === key) closeWindow(existing)
+        }
+      } else if (child) {
+        closeWindow(child)
       }
       const createAndLoadWindow = () => {
         const opened = new BrowserWindow({
@@ -1049,7 +1069,6 @@ export function createPluginUiHost({
         windowKeys.set(opened, key)
         windowPluginIds.set(opened, resolvedPluginId)
         windowGrants.set(opened, typeof grant === 'string' && grant ? grant : undefined)
-        activeDocumentUrls.add(url)
         scopes.set(opened, scope)
         if (hasWildcardAllowedDomain(allowedDomains)) wildcardDomains.add(opened)
         urls.set(opened, url)
@@ -1116,14 +1135,11 @@ export function createPluginUiHost({
         opened.webContents.on('did-navigate', (_event, nextUrl) => {
           if (nextUrl === urls.get(opened)) return
           if (navigation.allows(nextUrl)) {
-            activeDocumentUrls.delete(urls.get(opened))
             urls.set(opened, nextUrl)
-            activeDocumentUrls.add(nextUrl)
             authorizedNavigationCommitted = true
             return
           }
           navigatedAway.add(opened)
-          activeDocumentUrls.delete(urls.get(opened))
           try { scope.close() } catch {}
         })
         opened.webContents.on('did-navigate-in-page', (_event, nextUrl, isMainFrame) => {
@@ -1187,7 +1203,6 @@ export function createPluginUiHost({
           } finally {
             try {
               children.delete(opened)
-              activeDocumentUrls.delete(urls.get(opened))
               if (child === opened) child = newestOpenWindow()
               if (restoreFocus && !child) restoreOwnerFocus(opened)
               else { focusedWindows.delete(opened); restoreFocusWindows.delete(opened); owners.delete(opened) }

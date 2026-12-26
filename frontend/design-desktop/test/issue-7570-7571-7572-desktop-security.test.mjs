@@ -222,7 +222,9 @@ test('#7571 validateExportContent("webm") parses EBML DocType (0x42 0x82) and re
     0x42, 0x82, 0x84, 0x77, 0x65, 0x62, 0x6d, // DocType = 'webm'
     0x42, 0x87, 0x81, 0x02,
     0x42, 0x85, 0x81, 0x02,
+    0x18, 0x53, 0x80, 0x67, 0x85, 0x15, 0x49, 0xa9, 0x66, 0x80, // Segment with Info
   ])
+  assert.throws(() => validateExportContent('webm', realWebm.subarray(0, 36)), { reason: 'content' })
   assert.deepEqual(validateExportContent('webm', realWebm), realWebm)
 
   // Matroska header with DocType='matroska' followed by ASCII 'comment:not-a-webm-file'

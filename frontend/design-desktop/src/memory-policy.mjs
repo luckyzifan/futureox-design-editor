@@ -10,11 +10,14 @@ export const MIN_DESKTOP_MEMORY_BUDGET_MIB = 512
 export const MAX_DESKTOP_MEMORY_BUDGET_MIB = 8192
 export const MAX_DESKTOP_MEMORY_BUDGET_ABSOLUTE_MIB = 65536
 const MAX_DOCUMENT_MEMORY_BYTES = 4 * 1024 * MIB
-export function desktopMemoryBudgetCeilingMib({ total, available } = {}) {
-  if (!Number.isSafeInteger(total) || total <= 0) return MAX_DESKTOP_MEMORY_BUDGET_MIB
-  const usable = Number.isSafeInteger(available) && available > 0 ? available : total
-  const derived = Math.floor(Math.min(total / 4, usable * 0.75) / MIB)
-  return Math.max(MAX_DESKTOP_MEMORY_BUDGET_MIB, Math.min(MAX_DESKTOP_MEMORY_BUDGET_ABSOLUTE_MIB, derived))
+export function desktopMemoryBudgetCeilingMib({ total, available, constrained } = {}) {
+  const hostTotal = Number.isSafeInteger(total) && total > 0 ? total : 0
+  const usable = Number.isSafeInteger(available) && available > 0 ? available : hostTotal
+  const derived = Math.floor(Math.min(hostTotal / 4, usable * 0.75) / MIB)
+  const host = Math.max(MAX_DESKTOP_MEMORY_BUDGET_MIB, Math.min(MAX_DESKTOP_MEMORY_BUDGET_ABSOLUTE_MIB, derived))
+  if (!Number.isSafeInteger(constrained) || constrained <= 0) return host
+  if (constrained < MIB) throw new TypeError('Invalid desktop memory constraint')
+  return Math.min(host, Math.max(1, Math.floor(constrained * 0.75 / MIB)))
 }
 export const RENDERER_BUDGET_DOCUMENT_MULTIPLIER = 2
 export const ELEVATED_PRESSURE_RATIO = 0.8
@@ -28,10 +31,12 @@ export const DEFAULT_MEMORY_SIGNAL_COOLDOWN_MS = 120_000
 export function selectMemoryGovernorPolicy({ documentMemoryBytes, configured, total, available, constrained } = {}) {
   if (!Number.isSafeInteger(documentMemoryBytes) || documentMemoryBytes < MIB || documentMemoryBytes > MAX_DOCUMENT_MEMORY_BYTES)
     throw new TypeError('Invalid trusted document memory allowance')
-  const memoryCeilingMib = desktopMemoryBudgetCeilingMib({ total, available })
+  const memoryCeilingMib = desktopMemoryBudgetCeilingMib({ total, available, constrained })
   const sampleHeadroom = [total, available, constrained].filter(value => Number.isSafeInteger(value) && value > 0)
   const hostShare = sampleHeadroom.length ? Math.floor(Math.min(...sampleHeadroom) * 0.25) : 0
-  const ceiling = Math.min(memoryCeilingMib * MIB,
+  const groupCeiling = Math.min(memoryCeilingMib * MIB,
+    Math.max(MIN_DESKTOP_MEMORY_BUDGET_MIB * MIB, Math.floor(Math.min(...sampleHeadroom) * 0.75)))
+  const ceiling = Math.min(groupCeiling,
     Math.max(MIN_DESKTOP_MEMORY_BUDGET_MIB * MIB, documentMemoryBytes * RENDERER_BUDGET_DOCUMENT_MULTIPLIER, hostShare))
   let budgetBytes = ceiling
   if (configured !== undefined && configured !== '') {
@@ -45,10 +50,7 @@ export function selectMemoryGovernorPolicy({ documentMemoryBytes, configured, to
   // Count editor, browser, GPU and preparation utilities as one additional
   // pressure signal. Keep one quarter of measured startup headroom outside
   // it. The renderer-only threshold still applies independently.
-  const sample = [total, available, constrained].filter(value => Number.isSafeInteger(value) && value > 0)
-  const groupBudgetBytes = Math.max(MIN_DESKTOP_MEMORY_BUDGET_MIB * MIB, Math.min(
-    memoryCeilingMib * MIB, Math.floor(1.5 * budgetBytes),
-    Math.floor(Math.min(...sample) * 0.75)))
+  const groupBudgetBytes = Math.min(groupCeiling, Math.floor(1.5 * budgetBytes))
   return Object.freeze({
     rendererBudgetBytes: budgetBytes,
     groupBudgetBytes,
@@ -96,11 +98,14 @@ function validateInterval(value, min, max, message) {
 export function createMemoryGovernor({ policy, metrics, processId, notify, onLevel, now = Date.now } = {}) {
   const budgetBytes = policy?.rendererBudgetBytes
   const groupBudget = policy?.groupBudgetBytes
-  if (groupBudget !== undefined) validateInterval(groupBudget, MIN_DESKTOP_MEMORY_BUDGET_MIB * MIB,
+  if (groupBudget !== undefined) validateInterval(groupBudget, MIB,
     MAX_DESKTOP_MEMORY_BUDGET_ABSOLUTE_MIB * MIB, 'Invalid desktop aggregate budget')
   const sampleIntervalMs = policy?.sampleIntervalMs
   const signalCooldownMs = policy?.signalCooldownMs
-  validateInterval(budgetBytes, MIN_DESKTOP_MEMORY_BUDGET_MIB * MIB, MAX_DESKTOP_MEMORY_BUDGET_ABSOLUTE_MIB * MIB,
+  // The 512 MiB minimum applies to configuration. A measured hard constraint
+  // may force a smaller pressure threshold, never a wider one.
+  validateInterval(budgetBytes, groupBudget === undefined ? MIN_DESKTOP_MEMORY_BUDGET_MIB * MIB : MIB,
+    groupBudget ?? MAX_DESKTOP_MEMORY_BUDGET_ABSOLUTE_MIB * MIB,
     'Invalid desktop renderer memory budget')
   validateInterval(sampleIntervalMs, MIN_MEMORY_SAMPLE_INTERVAL_MS, MAX_MEMORY_SAMPLE_INTERVAL_MS,
     'Invalid desktop memory sample interval')

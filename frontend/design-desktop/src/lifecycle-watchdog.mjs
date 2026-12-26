@@ -73,7 +73,7 @@ const ALLOWED_REASONS = new Set([
   'unknown',
 ])
 
-const NATIVE_PANIC_RE = /^FUTUREOX_NATIVE_PANIC role=([a-z0-9_-]{1,32}) code=([a-z0-9_-]{1,32})$/
+const NATIVE_PANIC_RE = /^FUTUREOX_NATIVE_PANIC role=([a-z0-9_-]{1,32}) code=([A-Za-z0-9_-]{1,32})$/
 
 export function parseNativePanicLine(line) {
   if (typeof line !== 'string') return null
@@ -86,22 +86,26 @@ export function parseNativePanicLine(line) {
  * on stderr `end`/`close` to inspect any trailing unterminated marker line. */
 export function createNativePanicStderrScanner(onPanic) {
   let carry = ''
-  const scan = chunk => {
-    const text = carry + (Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk ?? ''))
-    const lines = text.split(/\r?\n/)
-    carry = (lines.pop() || '').slice(-256)
-    for (const line of lines) {
-      const parsed = parseNativePanicLine(line)
-      if (parsed) onPanic?.(parsed)
-    }
-  }
-  scan.flush = () => {
-    if (!carry) return
-    const remaining = carry
+  let discarding = false
+  const finishLine = () => {
+    const parsed = discarding ? null : parseNativePanicLine(carry)
     carry = ''
-    const parsed = parseNativePanicLine(remaining)
+    discarding = false
     if (parsed) onPanic?.(parsed)
   }
+  const scan = chunk => {
+    const text = Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk ?? '')
+    for (let start = 0; start < text.length;) {
+      const newline = text.indexOf('\n', start)
+      const end = newline < 0 ? text.length : newline
+      if (carry.length + end - start > 256) discarding = true
+      if (!discarding) carry += text.slice(start, end)
+      if (newline < 0) break
+      finishLine()
+      start = end + 1
+    }
+  }
+  scan.flush = finishLine
   return scan
 }
 
@@ -128,6 +132,7 @@ function sanitizeToken(value, allowSet) {
 }
 
 export function formatLifecycleLine(event, fields = {}) {
+  fields ??= {}
   const safeEvent = ALLOWED_EVENTS.has(event) ? event : 'unknown'
   const parts = [`[futureox-host] event=${safeEvent}`]
   const ordered = [
@@ -214,7 +219,9 @@ export async function runBoundedStage(stage, task, { timeoutMs = SHUTDOWN_STAGE_
     settled = true
     if (outcome.status === 'timeout') {
       log?.('shutdown-stage-timeout', { stage, timeoutMs: effectiveTimeoutMs }, 'error')
-      onTimeout?.(stage, effectiveTimeoutMs)
+      try {
+        Promise.resolve(onTimeout?.(stage, effectiveTimeoutMs)).catch(() => {})
+      } catch { /* A reporting hook must never interrupt remaining shutdown stages. */ }
       return { ok: false, timedOut: true }
     }
     if (outcome.status === 'error') {
