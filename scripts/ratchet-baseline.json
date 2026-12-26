@@ -13,7 +13,7 @@
     "design-studio/crates/design-kernel/src/interop/convert.rs": 4364,
     "design-studio/crates/design-kernel/src/interop/sketch_export.rs": 6251,
     "design-studio/crates/design-kernel/src/layout.rs": 3204,
-    "design-studio/crates/design-kernel/src/paint.rs": 3491,
+    "design-studio/crates/design-kernel/src/paint.rs": 3487,
     "design-studio/crates/design-kernel/src/pdf_import.rs": 4688,
     "design-studio/crates/design-kernel/src/renderer.rs": 8382,
     "design-studio/crates/design-kernel/src/renderer/painter.rs": 4424,

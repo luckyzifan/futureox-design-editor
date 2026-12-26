@@ -16,7 +16,9 @@ use std::{
 pub mod binary_asset_pool;
 mod tiff;
 pub use binary_asset_pool::{AssetPoolError, BinaryAssetPool};
-pub use tiff::{extract_tiff_page_data_uri, inspect_tiff_data_uri, ExtractedTiffPage, TiffPageSummary};
+pub use tiff::{
+    ExtractedTiffPage, TiffPageSummary, extract_tiff_page_data_uri, inspect_tiff_data_uri,
+};
 
 const UNMANAGED_IMAGE_PIXEL_LIMIT: u64 = 16_777_216;
 const MANAGED_IMAGE_PIXEL_LIMIT: u64 = 8_388_608;
@@ -355,7 +357,10 @@ impl Images {
         let settings = self.settings;
         let encoded_srgb = self.encoded_srgb;
         let pooled_bytes = if binary_asset_pool::is_asset_uri(data) {
-            let pool = self.binary_pool.as_ref().ok_or("Binary image asset pool is not attached")?;
+            let pool = self
+                .binary_pool
+                .as_ref()
+                .ok_or("Binary image asset pool is not attached")?;
             Some(Arc::clone(pool.resolve(data).map_err(|e| e.to_string())?))
         } else {
             None
@@ -2490,39 +2495,7 @@ pub(crate) enum SharedPaint<'a> {
     },
 }
 
-fn byte_gradient(
-    coordinates: &GradientCoordinates,
-    stops: &[[f32; 4]],
-    opacity: f32,
-    device: Point,
-) -> Option<Pixel> {
-    let (left, right, k) = coordinates.locate(device)?;
-    let value = if left == right {
-        stops[left]
-    } else {
-        std::array::from_fn(|c| (stops[right][c] - stops[left][c]).mul_add(k, stops[left][c]))
-    };
-    Some(Pixel(value.map(|v| (v * opacity).round_ties_even() / 255.)))
-}
-
 impl SharedPaint<'_> {
-    // Interpolate the same quantized stops as the scalar byte painter.
-    // Interpolating normalized floats first moves exact half-code ties.
-    pub(crate) fn at_rgba8(&self, device: Point) -> Pixel {
-        if let Self::Gradient {
-            coordinates,
-            byte_stops,
-            opacity,
-            ramp: None,
-            ..
-        } = self
-            && let Some(pixel) = byte_gradient(coordinates, byte_stops, *opacity, device)
-        {
-            return pixel;
-        }
-        self.at(device).rgba8_quantized()
-    }
-
     pub(crate) fn at(&self, device: crate::math::Point) -> Pixel {
         match self {
             Self::Solid(pixel) => *pixel,
@@ -2789,8 +2762,18 @@ impl Sampler {
         } else {
             None
         };
-        let shader = if p.kind == "shader" { p.shader.as_deref().and_then(crate::shader_eval::CompiledShader::compile).map(Box::new) } else { None };
-        let (shader_inverse, shader_size) = ((p.kind == "shader").then(|| m.inverse().ok()).flatten(), [n.width, n.height]);
+        let shader = if p.kind == "shader" {
+            p.shader
+                .as_deref()
+                .and_then(crate::shader_eval::CompiledShader::compile)
+                .map(Box::new)
+        } else {
+            None
+        };
+        let (shader_inverse, shader_size) = (
+            (p.kind == "shader").then(|| m.inverse().ok()).flatten(),
+            [n.width, n.height],
+        );
         // Preserve validation even for constant paints without coordinate fields.
         m.inverse_composed(samples)?;
         p.transform.map(|m| m.inverse()).transpose()?;
@@ -2798,7 +2781,9 @@ impl Sampler {
             gradient_coordinates,
             color_ramp: crate::gradient_color::Ramp::new(p, images.settings)?,
             mesh_sampler,
-            shader, shader_inverse, shader_size,
+            shader,
+            shader_inverse,
+            shader_size,
             image_coordinates,
             sketch_cover_fill_footprint: false,
             sketch_png_footprint,
@@ -3160,10 +3145,23 @@ impl Sampler {
 
     pub fn at(&self, device: Point) -> Pixel {
         if self.kind == "shader" {
-            let (Some(shader), Some(inverse)) = (&self.shader, self.shader_inverse) else { return Pixel::default(); };
+            let (Some(shader), Some(inverse)) = (&self.shader, self.shader_inverse) else {
+                return Pixel::default();
+            };
             let local = inverse.point(device);
-            let uv = [local.x / self.shader_size[0].max(1e-9), local.y / self.shader_size[1].max(1e-9)];
-            if let Some(sample) = shader.sample(uv, self.shader_size, 0.0) { let alpha = sample[3] * self.opacity; return Pixel([sample[0] * alpha, sample[1] * alpha, sample[2] * alpha, alpha]); }
+            let uv = [
+                local.x / self.shader_size[0].max(1e-9),
+                local.y / self.shader_size[1].max(1e-9),
+            ];
+            if let Some(sample) = shader.sample(uv, self.shader_size, 0.0) {
+                let alpha = sample[3] * self.opacity;
+                return Pixel([
+                    sample[0] * alpha,
+                    sample[1] * alpha,
+                    sample[2] * alpha,
+                    alpha,
+                ]);
+            }
             return Pixel::default();
         }
         if let Some(image) = &self.image {
@@ -3480,12 +3478,10 @@ impl PlainLinearImage {
             .map_or(Pixel::default(), |index| self.image.pixels[index])
     }
 }
-pub fn solid_rgba8(color: &str, opacity: f32) -> Result<Pixel, String> {
-    Ok(premultiply_byte_color(Pixel::hex(color, 1.)?, opacity))
-}
 mod byte_color;
 mod decoded_copy;
-use byte_color::premultiply_byte_color;
+pub use byte_color::solid_rgba8;
+use byte_color::{byte_gradient, premultiply_byte_color};
 
 #[cfg(test)]
 mod tests;
