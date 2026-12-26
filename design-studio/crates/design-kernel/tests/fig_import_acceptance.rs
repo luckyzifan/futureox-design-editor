@@ -1842,23 +1842,44 @@ fn issues_7542_and_7543_mixed_regions_and_over64_booleans_native_parity() {
             "vectorData": {"vectorNetworkBlob": 0, "normalizedSize": {"x": 50., "y": 20.}}
         }
     ]});
-    let doc_eq = fig::document_from_canvas(&mixed_ok, BTreeMap::new(), vec![net_eq.clone(), r0.clone(), r1.clone()]).unwrap();
+    let doc_eq = fig::document_from_canvas(
+        &mixed_ok,
+        BTreeMap::new(),
+        vec![net_eq.clone(), r0.clone(), r1.clone()],
+    )
+    .unwrap();
     doc_eq.validate().unwrap();
     assert_eq!(doc_eq.nodes["fig-1-3"].kind, "group");
     assert_eq!(doc_eq.nodes["fig-1-3"].children.len(), 2);
     assert_eq!(
-        doc_eq.nodes["fig-1-3:region:0"].vector_geometry.as_ref().unwrap().fill_rule,
+        doc_eq.nodes["fig-1-3:region:0"]
+            .vector_geometry
+            .as_ref()
+            .unwrap()
+            .fill_rule,
         "nonzero"
     );
     assert_eq!(
-        doc_eq.nodes["fig-1-3:region:1"].vector_geometry.as_ref().unwrap().fill_rule,
+        doc_eq.nodes["fig-1-3:region:1"]
+            .vector_geometry
+            .as_ref()
+            .unwrap()
+            .fill_rule,
         "evenodd"
     );
 
     // #7542: genuine winding conflict stays rejected.
     let net_conflict = two_region_network(0, 0, 0, 1);
-    let err = fig::document_from_canvas(&mixed_ok, BTreeMap::new(), vec![net_conflict, r0.clone(), r1.clone()]).unwrap_err();
-    assert!(err.to_string().contains("does not match its source region"), "{err}");
+    let err = fig::document_from_canvas(
+        &mixed_ok,
+        BTreeMap::new(),
+        vec![net_conflict, r0.clone(), r1.clone()],
+    )
+    .unwrap_err();
+    assert!(
+        err.to_string().contains("does not match its source region"),
+        "{err}"
+    );
 
     // #7543: 77-operand SUBTRACT without fillGeometry structures left-associatively and exports cleanly.
     let mut sub_changes = vec![
@@ -1879,7 +1900,12 @@ fn issues_7542_and_7543_mixed_regions_and_over64_booleans_native_parity() {
             "size": {"x": if idx == 0 { 200. } else { 8. }, "y": if idx == 0 { 160. } else { 8. }}
         }));
     }
-    let sub_doc = fig::document_from_canvas(&json!({"nodeChanges": sub_changes}), BTreeMap::new(), Vec::new()).unwrap();
+    let sub_doc = fig::document_from_canvas(
+        &json!({"nodeChanges": sub_changes}),
+        BTreeMap::new(),
+        Vec::new(),
+    )
+    .unwrap();
     sub_doc.validate().unwrap();
     assert_eq!(sub_doc.nodes["fig-1-3"].children.len(), 14);
     let sub_exported = fig::export_fig(&sub_doc).unwrap();
@@ -1916,12 +1942,21 @@ fn issues_7542_and_7543_mixed_regions_and_over64_booleans_native_parity() {
             "size": {"x": 4., "y": 4.}
         }));
     }
-    let deep_doc = fig::document_from_canvas(&json!({"nodeChanges": deep_changes}), BTreeMap::new(), vec![r0]).unwrap();
+    let deep_doc = fig::document_from_canvas(
+        &json!({"nodeChanges": deep_changes}),
+        BTreeMap::new(),
+        vec![r0],
+    )
+    .unwrap();
     deep_doc.validate().unwrap();
     assert_eq!(deep_doc.nodes["fig-1-200"].kind, "group");
     assert!(deep_doc.nodes["fig-1-200"].boolean_operation.is_none());
     assert_eq!(deep_doc.nodes["fig-1-200"].children.len(), 66);
-    assert!(deep_doc.nodes["fig-1-200:baked-boolean"].vector_geometry.is_some());
+    assert!(
+        deep_doc.nodes["fig-1-200:baked-boolean"]
+            .vector_geometry
+            .is_some()
+    );
 }
 
 #[test]

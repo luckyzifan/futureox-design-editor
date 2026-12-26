@@ -985,7 +985,8 @@ impl<'a> Importer<'a> {
             out.push((
                 part,
                 Stroke {
-                    side_weights, stroke_side: None,
+                    side_weights,
+                    stroke_side: None,
                     start_marker,
                     end_marker,
                     id: String::new(),
@@ -1359,9 +1360,13 @@ impl<'a> Importer<'a> {
                 .insert("sketchLayerFromLibraryObjectID".into(), wire.into());
         }
         // Sections default to unclipped; preserve an authored Sketch clip code.
-        if kind == "section" { node.clip = clipping == Some(1); }
-        node.graphic = kind == "frame" && layer.get("groupBehavior").and_then(Value::as_i64) == Some(2);
-        node.sketch_template = kind == "frame" && class != "symbolMaster" && bool_at(layer, "isTemplate");
+        if kind == "section" {
+            node.clip = clipping == Some(1);
+        }
+        node.graphic =
+            kind == "frame" && layer.get("groupBehavior").and_then(Value::as_i64) == Some(2);
+        node.sketch_template =
+            kind == "frame" && class != "symbolMaster" && bool_at(layer, "isTemplate");
         if kind == "frame" {
             let wire_id = sketch_id(&id);
             node.guides = crate::sketch::rulers::import(
@@ -2446,7 +2451,10 @@ impl<'a> Importer<'a> {
                                     None
                                 }
                             });
-                        let run_italic = font_name.as_deref().is_some_and(crate::fig::style_italic).then_some(true);
+                        let run_italic = font_name
+                            .as_deref()
+                            .is_some_and(crate::fig::style_italic)
+                            .then_some(true);
                         node.text_runs.push(crate::font::TextRun {
                             paragraph,
                             variations: sketch_font_axes(
@@ -3389,8 +3397,11 @@ impl<'a> Importer<'a> {
                 .filter(|v| sketch_overlay_placement(v));
             let close = flow["shouldCloseExistingOverlays"] == true;
             let toggle = flow["interactionAction"] == 2 && flow["interactionTrigger"] == 1;
-            if let Some(encoded) = sketch_styles::flow_overlay_binding_json(&user_ns, settings, close, toggle) {
-                node.bindings.insert(crate::sketch_keys::FLOW_OVERLAY.into(), encoded);
+            if let Some(encoded) =
+                sketch_styles::flow_overlay_binding_json(&user_ns, settings, close, toggle)
+            {
+                node.bindings
+                    .insert(crate::sketch_keys::FLOW_OVERLAY.into(), encoded);
             }
         }
         if node.kind == "frame" {
@@ -3959,10 +3970,16 @@ impl<'a> Importer<'a> {
                 crate::layout::Flow::Horizontal | crate::layout::Flow::Vertical
             )
         });
-        let regular_group = node.kind == "group" && class == "group" && behavior.unwrap_or(0) == 0 && node.boolean_operation.is_none();
+        let regular_group = node.kind == "group"
+            && class == "group"
+            && behavior.unwrap_or(0) == 0
+            && node.boolean_operation.is_none();
         let child_frame = ((node.kind == "frame" || regular_group)
             && !node.graphic
-            && node.layout.as_ref().is_none_or(|l| l.mode == crate::layout::Flow::None))
+            && node
+                .layout
+                .as_ref()
+                .is_none_or(|l| l.mode == crate::layout::Flow::None))
         .then_some(SketchParentFrame {
             size: [node.width, node.height],
             native: self.native_archive && class == "group" && behavior == Some(1),
@@ -4077,7 +4094,8 @@ impl<'a> Importer<'a> {
             node.bindings
                 .insert("sketchDataRaw".into(), binding.to_string());
         }
-        store_sketch_layer_flags(&mut node, layer); sketch_styles::restore_sketch_node_userinfo_fields(&mut node, &user_ns);
+        store_sketch_layer_flags(&mut node, layer);
+        sketch_styles::restore_sketch_node_userinfo_fields(&mut node, &user_ns);
         if node.kind == "slice" {
             if bool_at(layer, "hasBackgroundColor")
                 && let Some(bg) = layer.get("backgroundColor")
@@ -4175,14 +4193,14 @@ use sketch_metadata_and_archive::*;
 pub use sketch_metadata_and_archive::{import_sketch, sketch_page_color};
 #[path = "sketch_symbols.rs"]
 mod sketch_symbols;
+#[cfg(not(target_arch = "wasm32"))]
+pub use crate::interop_resources::needed_sketch_font_archive_paths;
 #[allow(unused_imports)]
 use sketch_symbols::*;
 pub use sketch_symbols::{
     MAX_IMPORT_WARNINGS, SketchImportReport, import_sketch_library_report, import_sketch_report,
     import_sketch_report_with_libraries,
 };
-#[cfg(not(target_arch = "wasm32"))]
-pub use crate::interop_resources::needed_sketch_font_archive_paths;
 #[cfg(not(target_arch = "wasm32"))]
 pub use sketch_symbols::{
     import_sketch_source_bitmap_window, import_sketch_source_parts,
@@ -4215,8 +4233,10 @@ pub use sketch_export::{
     export_fig, export_sketch, export_sketch_baked, export_sketch_baked_report,
     export_sketch_report, export_sketch_report_with_options, export_sketch_with_options,
 };
-pub use sketch_export_compat::{export_sketch_report_attributed, SketchExportAffectedLayer, SketchExportOptions};
 pub(crate) use sketch_export_compat::SketchExportRefusal;
+pub use sketch_export_compat::{
+    SketchExportAffectedLayer, SketchExportOptions, export_sketch_report_attributed,
+};
 #[path = "sketch_image_appearance.rs"]
 mod sketch_image_appearance;
 pub use sketch_image_appearance::{

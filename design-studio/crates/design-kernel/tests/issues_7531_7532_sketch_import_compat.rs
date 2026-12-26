@@ -68,7 +68,13 @@ fn sketch_68_2_meta() -> Value {
     })
 }
 
-fn curve_point(point: &str, curve_from: &str, curve_to: &str, has_from: bool, has_to: bool) -> Value {
+fn curve_point(
+    point: &str,
+    curve_from: &str,
+    curve_to: &str,
+    has_from: bool,
+    has_to: bool,
+) -> Value {
     json!({
         "_class": "curvePoint",
         "cornerRadius": 0,
@@ -175,8 +181,12 @@ fn issue_7531_vertical_zero_width_open_shapepath_nan_x_imports_and_roundtrips() 
     assert!(!inspection.has_duplicate_id_conflicts);
     assert_eq!(inspection.degenerate_zero_extent_nan_path_count, 1);
 
-    let report = interop::import_sketch_report(&bytes).expect("zero-width vertical NaN path imports");
-    assert_eq!(bytes, original_bytes, "source archive bytes must stay untouched");
+    let report =
+        interop::import_sketch_report(&bytes).expect("zero-width vertical NaN path imports");
+    assert_eq!(
+        bytes, original_bytes,
+        "source archive bytes must stay untouched"
+    );
     report.document.validate().unwrap();
     assert!(report.duplicate_id_repair.is_none());
     assert!(
@@ -212,8 +222,14 @@ fn issue_7531_vertical_zero_width_open_shapepath_nan_x_imports_and_roundtrips() 
         "re-exported archive must not retain NaN coordinates"
     );
     let reopened_net = reopened.document.nodes[PATH_ID].network.as_ref().unwrap();
-    assert_eq!((reopened_net.vertices[0].x, reopened_net.vertices[0].y), (0.0, 0.0));
-    assert_eq!((reopened_net.vertices[1].x, reopened_net.vertices[1].y), (0.0, 64.0));
+    assert_eq!(
+        (reopened_net.vertices[0].x, reopened_net.vertices[0].y),
+        (0.0, 0.0)
+    );
+    assert_eq!(
+        (reopened_net.vertices[1].x, reopened_net.vertices[1].y),
+        (0.0, 64.0)
+    );
 }
 
 #[test]
@@ -252,8 +268,14 @@ fn issue_7531_horizontal_zero_height_open_shapepath_nan_y_imports_and_roundtrips
     let reopened = interop::import_sketch_report(&reexported).unwrap();
     reopened.document.validate().unwrap();
     let reopened_net = reopened.document.nodes[PATH_ID].network.as_ref().unwrap();
-    assert_eq!((reopened_net.vertices[0].x, reopened_net.vertices[0].y), (0.0, 0.0));
-    assert_eq!((reopened_net.vertices[1].x, reopened_net.vertices[1].y), (64.0, 0.0));
+    assert_eq!(
+        (reopened_net.vertices[0].x, reopened_net.vertices[0].y),
+        (0.0, 0.0)
+    );
+    assert_eq!(
+        (reopened_net.vertices[1].x, reopened_net.vertices[1].y),
+        (64.0, 0.0)
+    );
 }
 
 #[test]
@@ -432,9 +454,18 @@ fn issue_7531_collapsed_axis_handles_work_while_nondegenerate_and_infinite_value
 
     // Scene-level finite coordinate validation stays strictly intact.
     let mut doc = report.document;
-    let net = std::sync::Arc::make_mut(doc.nodes.get_mut(PATH_ID).unwrap().network.as_mut().unwrap());
+    let net = std::sync::Arc::make_mut(
+        doc.nodes
+            .get_mut(PATH_ID)
+            .unwrap()
+            .network
+            .as_mut()
+            .unwrap(),
+    );
     net.vertices[0].x = f64::NAN;
-    let scene_err = doc.validate().expect_err("scene validation must reject NaN vertices");
+    let scene_err = doc
+        .validate()
+        .expect_err("scene validation must reject NaN vertices");
     assert!(scene_err.contains("Invalid vector network"), "{scene_err}");
 }
 
@@ -444,7 +475,10 @@ fn issue_7532_default_strict_import_rejects_and_explicit_isolated_repair_succeed
         (sketch_68_2_meta(), DUP_ID.to_string()),
         (sketch_70_3_meta(), DUP_ID.to_ascii_lowercase()),
     ] {
-        let bytes = sketch_archive(meta, vec![shape_group_with_child(DUP_ID, valid_open_path(&child_id))]);
+        let bytes = sketch_archive(
+            meta,
+            vec![shape_group_with_child(DUP_ID, valid_open_path(&child_id))],
+        );
         let snapshot = bytes.clone();
 
         // 1. Default strict import MUST remain fail-closed.
@@ -738,7 +772,10 @@ fn issue_7532_ambiguous_flow_export_alias_sibling_and_mixed_conflicts_fail_close
     });
     let bytes_export = sketch_archive(
         sketch_70_3_meta(),
-        vec![shape_group_with_child(DUP_ID, valid_open_path(DUP_ID)), slice],
+        vec![
+            shape_group_with_child(DUP_ID, valid_open_path(DUP_ID)),
+            slice,
+        ],
     );
     let insp_export = interop::inspect_sketch_import_compatibility(&bytes_export).unwrap();
     assert!(!insp_export.can_repair_unambiguous);

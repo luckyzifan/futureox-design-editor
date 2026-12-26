@@ -372,8 +372,10 @@ fn layer_has_degenerate_zero_extent_nan(layer: &Value, native_archive: bool) -> 
         return false;
     };
     let frame = layer.get("frame").unwrap_or(&Value::Null);
-    let collapse =
-        DegenerateAxisCollapse::from_frame(frame, layer_uses_normalized_points(layer, native_archive));
+    let collapse = DegenerateAxisCollapse::from_frame(
+        frame,
+        layer_uses_normalized_points(layer, native_archive),
+    );
     if !collapse.zero_width && !collapse.zero_height {
         return false;
     }
@@ -742,7 +744,10 @@ fn is_valid_shape_group_path_chain(sorted: &[&ObjectOccurrence]) -> bool {
         return false;
     }
     let page_slot = sorted[0].page_slot;
-    if sorted.iter().any(|occ| occ.page_slot != page_slot || occ.layer_path.is_empty()) {
+    if sorted
+        .iter()
+        .any(|occ| occ.page_slot != page_slot || occ.layer_path.is_empty())
+    {
         return false;
     }
     for pair in sorted.windows(2) {
@@ -821,7 +826,8 @@ fn analyze_sketch_archive(
                 has_original_id: page_has_alias,
                 is_flow_home: false,
             });
-        if let Some(native) = native_id(page).filter(|id| !id.eq_ignore_ascii_case(&page_ref.file_id))
+        if let Some(native) =
+            native_id(page).filter(|id| !id.eq_ignore_ascii_case(&page_ref.file_id))
         {
             push_upper(&mut refs.all_known_ids, native);
             occurrences_by_id
@@ -1133,8 +1139,7 @@ pub fn repair_sketch_archive_copy(
         let page = page_index
             .get(&file_id)
             .ok_or_else(|| Error::MissingPart(format!("pages/{file_id}.json")))?;
-        let encoded =
-            serde_json::to_vec(page).map_err(|e| Error::MalformedJson(e.to_string()))?;
+        let encoded = serde_json::to_vec(page).map_err(|e| Error::MalformedJson(e.to_string()))?;
         files.insert(format!("pages/{file_id}.json"), encoded);
     }
     if modified_inline_doc {

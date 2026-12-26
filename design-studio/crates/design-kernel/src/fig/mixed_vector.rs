@@ -161,9 +161,8 @@ pub(super) fn styled_mixed_vector(
     }
     let mut children = Vec::with_capacity(entries.len() + 1);
     let mut commands = 0usize;
-    let region_mismatch = || {
-        Error::Unsupported("Mixed FIG baked fill does not match its source region".into())
-    };
+    let region_mismatch =
+        || Error::Unsupported("Mixed FIG baked fill does not match its source region".into());
     for (index, entry) in entries.iter().enumerate() {
         let baked_style = entry["styleID"].as_u64().unwrap_or(0);
         let (path, rule) = importer.baked_geometry(std::slice::from_ref(entry))?;
@@ -242,8 +241,7 @@ pub(super) fn styled_mixed_vector(
                 display
             }
         };
-        let mut fill =
-            crate::facet::sample_node(&format!("{}:region:{index}", layer.id), "vector");
+        let mut fill = crate::facet::sample_node(&format!("{}:region:{index}", layer.id), "vector");
         fill.name = format!("Fill region {}", index + 1);
         fill.width = layer.width;
         fill.height = layer.height;

@@ -234,7 +234,9 @@ fn try_degrade_with_baked_outline(
     untranslated_by_id
         .entry(id.to_owned())
         .or_default()
-        .push(format!("booleanOperation={op:?}(>64 operands baked:{reason})"));
+        .push(format!(
+            "booleanOperation={op:?}(>64 operands baked:{reason})"
+        ));
     true
 }
 
@@ -300,10 +302,7 @@ pub(super) fn bound_over64_booleans(
             max_h.max(subtree_height(nodes, cid, &mut seen))
         });
         let available_extra_depth = MAX_TREE_DEPTH.saturating_sub(depth + 1 + max_child_height);
-        let stroke_mode = node
-            .bindings
-            .get("figBooleanStrokeOperands")
-            .cloned();
+        let stroke_mode = node.bindings.get("figBooleanStrokeOperands").cloned();
 
         let mut degrade_reason: Option<&str> = None;
         if original_count > MAX_SOURCE_OPERANDS {
