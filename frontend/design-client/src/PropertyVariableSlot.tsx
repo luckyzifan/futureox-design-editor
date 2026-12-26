@@ -135,6 +135,8 @@ export function PropertyVariableSlot({ editor, nodeId, nodeIds, path, additional
     }
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as Node | null
+      const menu = target instanceof Element ? target.closest('.app-select-menu') : null
+      if (menu?.id && slotRef.current?.querySelector('[role="combobox"]')?.getAttribute('aria-controls') === menu.id) return
       if (target && !slotRef.current?.contains(target)) {
         editor.clearTransientPreview()
         setOpen(false)

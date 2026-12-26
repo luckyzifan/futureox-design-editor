@@ -20,6 +20,7 @@ import { SketchOffsetPathPanel } from './SketchOffsetPathPanel'
 import { isOffsetPathSupportedNode } from './offset-path-support'
 import { SketchStyleSections } from './SketchStyleSections'
 import { SketchFadeSection, canUseSketchFade, defaultSketchFade } from './SketchFadeSection'
+import { isProtectedPage } from './fig-document'
 import { EffectsAddMenu } from './EffectsAddMenu'
 import { applyBlurEffectEdit, canAddSketchEffect, isMotionZoomBlur, isSketchProgressiveBlur, setProgressiveMode } from './blur-settings'
 import { GlassEffectPanel, createGlassEffect, prepareGlassFill } from './GlassEffectPanel'
@@ -663,6 +664,7 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
   const maskGroupTarget = uiMode === 'figma' ? maskGroupMaskChild(s.doc, n) : undefined
   const maskFieldNode = n.mask ? n : maskGroupTarget
   const layerLocked = isEffectivelyLocked(s.doc, n.id, parents)
+  const propertyEditBlocked = readOnly || !!s.busy || isProtectedPage(s.doc, s.page)
   const en = locale === 'en'
   const sketchPropertyLock = uiMode === 'sketch' && layerLocked
   const sketchLocked = sketchPropertyLock
@@ -1085,6 +1087,7 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
     </details>}
   </>
   const addEffectChoice = (choice: string) => {
+    if (propertyEditBlocked || editor.readOnly) return
     if (choice === 'fade') {
       if (uiMode === 'sketch' && canUseSketchFade(n) && !n.sketchFade) {
         update(target => { if (canUseSketchFade(target) && !target.sketchFade) target.sketchFade = defaultSketchFade() }, '添加渐隐')
@@ -1659,7 +1662,7 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
             if (uiMode === 'figma' && hasCorners) {
               const showMore = roundedCorners && n.smoothing > 0
               return <>
-                <CornerRadiusFields editor={editor} nodeId={n.id} radii={n.radii} tr={tr} update={update}
+                <CornerRadiusFields disabled={propertyEditBlocked} editor={editor} nodeId={n.id} radii={n.radii} tr={tr} update={update}
                   leadingField={opacityControl} unitDescription={styleDescription} unitScale={units.style}
                   uniformOnly={booleanCorners} autoCorners={!!n.autoCorners} />
                 <div className="field-grid figma-appearance-pair">
@@ -1711,7 +1714,7 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
                   />
                 </div>
                 {n.kind === 'vector' && n.vectorGeometry?.cornerSource &&
-                  <VectorCornerFields key={n.id} geometry={n.vectorGeometry} styleScale={units.style}
+                  <VectorCornerFields disabled={propertyEditBlocked || sketchPropertyLock} key={n.id} geometry={n.vectorGeometry} styleScale={units.style}
                     styleDescription={styleDescription} update={update}/>}
               </>
             }
@@ -1722,7 +1725,7 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
               {hasCorners && <SketchCornerControls key={n.id} node={n} update={update}
                 unitDescription={styleDescription} unitScale={units.style} uniformOnly={booleanCorners} />}
               {n.kind === 'vector' && n.vectorGeometry?.cornerSource &&
-                <VectorCornerFields key={n.id} geometry={n.vectorGeometry} styleScale={units.style}
+                <VectorCornerFields disabled={propertyEditBlocked || sketchPropertyLock} key={n.id} geometry={n.vectorGeometry} styleScale={units.style}
                   styleDescription={styleDescription} update={update}/>}
             </>
           })()}
@@ -2285,7 +2288,7 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
           glassToOpen={glassToOpen} setGlassToOpen={setGlassToOpen}
           blurToOpen={blurToOpen} setBlurToOpen={setBlurToOpen} /> : <section data-property-section="effects">
           <h3>{tr("效果")}<span className="inspector-heading-actions">{quick3DButton}{uiMode === 'figma' && <FigmaSharedStylePicker editor={editor} node={n} field="effects" />}{removeStacks ? stackButton('effects') : uiMode === 'figma'
-            ? <EffectsAddMenu items={effectAddItems} onChoose={addEffectChoice} label={tr("添加效果")} />
+            ? <EffectsAddMenu disabled={propertyEditBlocked} items={effectAddItems} onChoose={addEffectChoice} label={tr("添加效果")} />
             : <AppSelect
               ariaLabel={tr("添加效果")}
               value=""

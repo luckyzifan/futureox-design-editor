@@ -94,6 +94,18 @@ export function editVectorCornerRadii(geometry: VectorGeometry, radii: readonly 
   )) as VectorGeometry
 }
 
+/** Use the uniform kernel when all overrides agree, keeping the compact source representation. */
+export function editVectorCornerSmoothings(geometry: VectorGeometry, values: readonly number[]): VectorGeometry {
+  const source = geometry.cornerSource
+  if (!source) return geometry
+  if (!values.length || values.length !== source.radii.length || values.some(v => !Number.isFinite(v) || v < 0 || v > 1))
+    throw Error('矢量圆角平滑度无效')
+  const input = JSON.stringify(geometry), radii = Float64Array.from(source.radii)
+  return JSON.parse(values.every(v => v === values[0])
+    ? edit_vector_corners_json(input, radii, values[0])
+    : edit_vector_corners_per_point_json(input, radii, Float64Array.from(values))) as VectorGeometry
+}
+
 export function setEditablePointCorner(node: DesignNode, corner: PointCorner, radius: number): void {
   setEditablePointCorners(node, [corner], radius)
 }

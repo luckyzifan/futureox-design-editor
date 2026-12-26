@@ -1,3 +1,4 @@
+import { isCompositionKey } from './modal-keyboard'
 import { prepareRadiusEdit } from './node-binding-cleanup'
 import { Maximize, Settings, SquareRoundCorner } from 'lucide-react'
 import { useRef, useState } from 'react'
@@ -67,14 +68,20 @@ function changeCornerStyle(node: DesignNode, corner: number, next: CornerStyle |
   }
 }
 
-export function SketchCornerControls({ node, update, unitDescription, unitScale, uniformOnly = false }: {
+type SketchCornerProps = {
   node: DesignNode
   update: (fn: (target: DesignNode) => void, label: string) => void
   unitDescription?: string
   unitScale: number
   /** Combined shapes expose one outer-contour radius, not per-corner styles. */
   uniformOnly?: boolean
-}) {
+}
+
+export function SketchCornerControls(props: SketchCornerProps) {
+  return <CornerControls key={props.node.id} {...props} />
+}
+
+function CornerControls({ node, update, unitDescription, unitScale, uniformOnly = false }: SketchCornerProps) {
   const { locale, tr } = usePropertyText()
   const en = locale === 'en'
   const [showCorners, setShowCorners] = useState<boolean>()
@@ -112,7 +119,9 @@ export function SketchCornerControls({ node, update, unitDescription, unitScale,
   ]
   return (
     <div className="sketch-corner-controls" data-uniform-only={resultUniformOnly || undefined} onKeyDown={event => {
+      if (event.defaultPrevented || isCompositionKey(event.nativeEvent)) return
       if (settings && event.key === 'Escape') {
+        event.preventDefault()
         setSettings(false)
         event.stopPropagation()
       }
@@ -199,6 +208,7 @@ export function SketchCornerControls({ node, update, unitDescription, unitScale,
                 trigger: event.currentTarget.querySelector('input')!, source: node })
             }}
             onKeyDown={event => {
+              if (event.defaultPrevented || isCompositionKey(event.nativeEvent) || event.altKey || event.metaKey || event.ctrlKey) return
               if (!canChangePoint || event.currentTarget.closest('fieldset[disabled]') || !event.currentTarget.querySelector('input:enabled') || !(event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10'))) return
               event.preventDefault()
               event.stopPropagation()
