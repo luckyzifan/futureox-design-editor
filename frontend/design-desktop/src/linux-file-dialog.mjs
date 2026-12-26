@@ -716,6 +716,7 @@ const DIALOG_JS = `(() => {
         }
       })
       trigger.addEventListener('keydown', event => {
+        if (event.isComposing || event.keyCode === 229) return
         if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
           event.preventDefault()
           event.stopPropagation()
@@ -776,6 +777,7 @@ const DIALOG_JS = `(() => {
     })
     el('path-wrap').addEventListener('dblclick', () => openPathEditor())
     el('path-input').addEventListener('keydown', event => {
+      if (event.isComposing || event.keyCode === 229) return
       if (event.key === 'Enter') {
         event.preventDefault()
         const target = el('path-input').value.trim()
@@ -792,6 +794,7 @@ const DIALOG_JS = `(() => {
     el('show-hidden').addEventListener('change', () => renderListing())
     el('filename-input').addEventListener('input', () => { hideOverwrite(); updateConfirmEnabled() })
     el('filename-input').addEventListener('keydown', event => {
+      if (event.isComposing || event.keyCode === 229) return
       if (event.key === 'Enter') { event.preventDefault(); void submit(false) }
     })
     el('new-folder-btn').addEventListener('click', () => {
@@ -809,11 +812,13 @@ const DIALOG_JS = `(() => {
       await loadDir(res.path)
     })
     el('new-folder-input').addEventListener('keydown', event => {
+      if (event.isComposing || event.keyCode === 229) return
       if (event.key === 'Enter') { event.preventDefault(); el('new-folder-create').click() }
       else if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); el('new-folder-bar').classList.add('hidden') }
     })
 
     document.addEventListener('keydown', event => {
+      if (event.isComposing || event.keyCode === 229) return
       if (filterOpen) {
         if (event.key === 'Escape') {
           event.preventDefault()
@@ -1047,9 +1052,13 @@ export async function listDialogDirectory(targetPath) {
 export function resolveSaveTargetFilename(filename, extensions = []) {
   const cleaned = typeof filename === 'string' ? filename.trim() : ''
   if (!isSafeDialogEntryName(cleaned)) return null
-  const usable = Array.isArray(extensions)
-    ? extensions.filter(ext => typeof ext === 'string' && ext && ext !== '*').map(ext => ext.replace(/^\./, '').toLowerCase())
-    : []
+  if (!Array.isArray(extensions)) return null
+  if (extensions.length === 1 && extensions[0] === '*') return cleaned
+  const usable = []
+  for (const ext of extensions) {
+    if (typeof ext !== 'string' || !/^\.?[a-z0-9][a-z0-9+_-]*(?:\.[a-z0-9][a-z0-9+_-]*)*$/i.test(ext)) return null
+    usable.push(ext.replace(/^\./, '').toLowerCase())
+  }
   if (!usable.length) return cleaned
   const lower = cleaned.toLowerCase()
   const matched = usable.find(ext => lower.endsWith(`.${ext}`))
@@ -1218,7 +1227,14 @@ export function createLinuxDialogFacade({
         if (typeof dir !== 'string' || !path.isAbsolute(dir) || dir.includes('\0')) {
           return { ok: false, error: state.text.invalidPath }
         }
-        const finalName = resolveSaveTargetFilename(payload?.filename, payload?.extensions)
+        // The renderer may select an offered filter, never supply its own suffix.
+        const { filters } = state.initPayload
+        const requested = payload?.extensions ?? filters[0]?.extensions ?? []
+        const offered = filters.length ? filters : [{ extensions: [] }]
+        const selected = Array.isArray(requested) && offered.find(({ extensions }) =>
+          extensions.length === requested.length && extensions.every((ext, i) => ext === requested[i]))
+        if (!selected) return { ok: false, error: state.text.invalidName }
+        const finalName = resolveSaveTargetFilename(payload?.filename, selected.extensions)
         if (!finalName) return { ok: false, error: state.text.invalidName }
         let resolvedDir
         try {
@@ -1255,8 +1271,22 @@ export function createLinuxDialogFacade({
       const rawPaths = Array.isArray(payload?.paths) ? payload.paths : []
       const paths = rawPaths.filter(item => typeof item === 'string' && path.isAbsolute(item) && !item.includes('\0'))
       if (!paths.length || paths.length !== rawPaths.length) return { ok: false, error: state.text.invalidPath }
-      const chosen = state.initPayload.multi ? paths : [paths[0]]
-      finishActive({ canceled: false, filePaths: chosen })
+      const { multi, directoryOnly, filters } = state.initPayload
+      const invalid = { ok: false, error: state.text.invalidPath }
+      if (!multi && paths.length !== 1) return invalid
+      const attempt = ++state.attempt
+      try {
+        for (const target of paths) {
+          const info = await stat(target)
+          if (active !== state || state.attempt !== attempt) return invalid
+          if (directoryOnly ? !info.isDirectory() : !info.isFile()) return invalid
+          if (!directoryOnly && filters.length && !filters.some(({ extensions }) =>
+            extensions.some(ext => ext === '*' || target.toLowerCase().endsWith('.' + ext.toLowerCase())))) return invalid
+        }
+      } catch {
+        return invalid
+      }
+      finishActive({ canceled: false, filePaths: paths })
       return { ok: true }
     })
     ipcMain.handle('design-linux-dialog:cancel', event => {

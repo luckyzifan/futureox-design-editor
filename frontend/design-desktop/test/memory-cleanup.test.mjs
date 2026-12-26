@@ -137,3 +137,28 @@ test('Electron memory cleaner serializes destructive cleanup after ordinary recl
   assert.deepEqual(reported, ['memory-large-document-trim'])
   await cleaner.dispose()
 })
+
+test('dispose suppresses pending callbacks and separate windows own their idle timers', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const left = new EventEmitter(), right = new EventEmitter()
+  const barrier = Promise.withResolvers()
+  const notifications = []
+  let trims = 0
+  const cleaner = createElectronMemoryCleaner({
+    getWindow: () => left, idleDelayMs: 5,
+    trimLargeDocuments() { trims++; return barrier.promise },
+    notifyRenderer: reason => notifications.push(reason),
+  })
+  cleaner.attachWindow(left)
+  cleaner.attachWindow(right)
+  left.emit('hide')
+  right.emit('minimize')
+  right.emit('focus')
+  t.mock.timers.tick(5)
+  assert.equal(trims, 1)
+  const done = cleaner.dispose()
+  barrier.resolve()
+  await done
+  assert.deepEqual(notifications, [])
+  assert.equal(cleaner.stats.lastReason, 'shutdown')
+})

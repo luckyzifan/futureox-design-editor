@@ -142,3 +142,21 @@ test('profiles without durable stores, markers in the target, and missing source
     cleanup()
   }
 })
+
+test('migration skips a non-directory and a dangling state and rejects nested recovery links atomically', t => {
+  const { appData, cleanup } = sandbox()
+  t.after(cleanup)
+  const userData = path.join(appData, 'target')
+  mkdirSync(appData)
+  writeFileSync(path.join(appData, 'Forma Local'), 'file')
+  const bad = legacyProfile(appData, 'Forma', { workspace: false, catalog: false })
+  symlinkSync(path.join(appData, 'missing'), path.join(bad, 'window-state-v1.json'))
+  assert.equal(planLegacyUserDataMigration({ appData, userData }), null)
+  const source = legacyProfile(appData, 'Forma Preview', { recovery: true })
+  const sub = path.join(source, 'recovery-v1', 'sub')
+  mkdirSync(sub)
+  symlinkSync(path.join(source, 'catalog-v1.sqlite3'), path.join(sub, 'leak.link'))
+  const plan = planLegacyUserDataMigration({ appData, userData })
+  assert.throws(() => runLegacyUserDataMigration(plan), { code: 'ELOOP' })
+  assert.equal(existsSync(userData), false)
+})

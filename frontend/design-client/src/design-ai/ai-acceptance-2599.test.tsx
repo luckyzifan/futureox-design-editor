@@ -298,12 +298,13 @@ describe('issue #2599 deterministic AI acceptance coverage', () => {
       { method: 'collection.create', params: { id: 'theme', name: 'Theme', modes: ['Light', 'Dark'], defaultMode: 'Light' } },
       { method: 'variable.create', params: { id: 'brand', name: 'Brand', collectionId: 'theme', kind: 'color', values: { Light: '#123456', Dark: '#abcdef' } } },
       { method: 'variable.create', params: { id: 'space', name: 'Space', collectionId: 'theme', kind: 'number', values: { Light: 12, Dark: 16 } } },
+      { method: 'variable.create', params: { id: 'alpha', name: 'Opacity', collectionId: 'theme', kind: 'number', values: { Light: 0.8, Dark: 0.6 } } },
       { method: 'style.create', params: { id: 'card-fill', name: 'Card fill', kind: 'paint', value: [paint('#123456')], bindings: { 'fills.0.color': 'brand' } } },
       { method: 'style.create', params: { id: 'title-type', name: 'Title type', kind: 'text', value: { ...defaultTextStyle(), weight: 700 }, bindings: { fontSize: 'space' } } },
       { method: 'layout.set', params: { ids: [frame.id], layout: { mode: 'vertical', gap: 12, padding: [16, 16, 16, 16] } } },
       { method: 'style.apply', params: { nodeId: swatch.id, field: 'fills', styleId: 'card-fill' } },
       { method: 'style.apply', params: { nodeId: label.id, field: 'textStyle', styleId: 'title-type' } },
-      { method: 'variable.bind', params: { nodeId: swatch.id, path: 'opacity', variableId: 'space' } },
+      { method: 'variable.bind', params: { nodeId: swatch.id, path: 'opacity', variableId: 'alpha' } },
       { method: 'component.defineProperty', params: { nodeId: label.id, kind: 'text', name: 'Label' } },
       { method: 'text.replaceRange', params: { nodeId: label.id, start: 0, end: 'Original'.length, expectedText: 'Original', text: 'Updated' } },
       { method: 'component.instantiate', params: { componentId: mainId, pageId: editor.state.page, x: 24, y: 24 } },
@@ -321,6 +322,14 @@ describe('issue #2599 deterministic AI acceptance coverage', () => {
     expect(editor.state.doc.reviews).toBeUndefined()
 
     const before = editor.state.doc
+    // A spacing token (12 or 16) is out of range for opacity. The entire
+    // proposal must roll back, leaving the same revision available for retry.
+    const invalid = operations.map(op => op.method === 'variable.bind'
+      ? { ...op, params: { ...op.params, variableId: 'space' } } : op)
+    const rejected = await bridge.executeTool('design_batch_apply', { params: { label: 'Invalid opacity', operations: invalid } }, gate)
+    expect(rejected.ok).toBe(false)
+    expect(editor.state.doc).toBe(before)
+    expect(editor.state.version).toBe(fence.expectedRevision)
     const applied = await bridge.executeTool('design_batch_apply', { params: { label: 'Design system proposal', operations } }, gate)
     expect(applied.ok, applied.output).toBe(true)
     const next = editor.state.doc
@@ -329,7 +338,7 @@ describe('issue #2599 deterministic AI acceptance coverage', () => {
     expect(next.designSystem?.styles['title-type']?.bindings).toEqual({ fontSize: 'space' })
     expect(next.nodes[frame.id].layout).toMatchObject({ mode: 'vertical', gap: 12, padding: [16, 16, 16, 16] })
     expect(next.nodes[swatch.id].styleRefs?.fills).toBe('card-fill')
-    expect(next.nodes[swatch.id].bindings?.opacity).toBe('space')
+    expect(next.nodes[swatch.id].bindings?.opacity).toBe('alpha')
     expect(next.nodes[label.id].styleRefs?.textStyle).toBe('title-type')
     expect(next.nodes[label.id].text).toBe('Updated')
     const instance = Object.values(next.nodes).find(item => item.instance?.componentId === mainId && !item.instanceOrigin)

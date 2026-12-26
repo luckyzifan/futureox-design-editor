@@ -41,8 +41,7 @@ function isValidVlqMappingsString(value) {
       c === 43 ||
       c === 47 ||
       c === 44 ||
-      c === 59 ||
-      c === 61
+      c === 59
     if (!valid) return false
   }
   return true
@@ -110,7 +109,7 @@ export function createSketchDebugSourceMapBudget() {
     },
     tryExclude(name, bytes) {
       if (seen.has(name)) throw new Error('Duplicate Sketch plugin resource')
-      if (!this.canConsider(name, bytes.byteLength)) return false
+      if (!(bytes instanceof Uint8Array) || !this.canConsider(name, bytes.byteLength)) return false
       if (!isVerifiedSketchDebugSourceMapBytes(name, bytes)) return false
       seen.add(name)
       count += 1

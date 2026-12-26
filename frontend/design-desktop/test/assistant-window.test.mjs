@@ -4,10 +4,10 @@ import assert from 'node:assert/strict'
 import { APP_URL } from '../src/security.mjs'
 import { createAssistantWindow } from '../src/assistant-window.mjs'
 
-function fixture() {
+function fixture(platform = process.platform) {
   const received = [], childSent = [], handlers = new Map()
   let child
-  const parent = {
+  let parent = {
     isDestroyed: () => false,
     webContents: { mainFrame: { url: APP_URL }, send: (_, value) => received.push(value) },
   }
@@ -37,7 +37,7 @@ function fixture() {
     root: '/tmp/assistant-window-test',
     preload: '/tmp/assistant-preload.cjs',
     mime: {},
-    getWindow: () => parent,
+    getWindow: () => parent, platform,
   })
   const state = {
     locale: 'zh-CN', title: '设计助手', context: 'doc · Page · 已选 2 层',
@@ -46,7 +46,8 @@ function fixture() {
   }
   return {
     host, state, received, childSent, handlers,
-    sender: () => ({ sender: child.webContents }),
+    changeOwner: send => { parent = { ...parent, webContents: { ...parent.webContents, send } } },
+    sender: () => ({ sender: child.webContents, senderFrame: child.webContents.mainFrame }),
     child: () => child,
   }
 }
@@ -214,4 +215,27 @@ test('#6010 snapshots mirror bounded transient state and relay detached actions'
   await assert.rejects(host.open({ ...state, writeConfirmation: { pageName: 'p', summary: Array.from({ length: 21 }, () => 'x') } }), /write summary/)
   await assert.rejects(host.open({ ...state, writeConfirmation: { pageName: 'p', summary: ['x'.repeat(501)] } }), /write summary/)
   await assert.rejects(host.open({ ...state, writeConfirmation: { pageName: 'p', summary: ['ok'], extra: true } }), /Invalid desktop request/)
+})
+
+test('assistant rejects subframes and isolates prompts across editor owners', async () => {
+  const { host, state, handlers, sender, child, changeOwner } = fixture('linux')
+  await host.open(state)
+  const old = sender()
+  const events = []
+  const read = handlers.get('design-assistant:read')
+  assert.throws(() => read({ ...old, senderFrame: {} }), /active assistant/)
+  assert.throws(() => read({ sender: old.sender }), /active assistant/)
+  changeOwner((_, value) => events.push(value))
+  await host.open({ ...state, draft: 'other' })
+  assert.throws(() => read(old), /active assistant/)
+  assert.equal(read(sender()).draft, 'other')
+  handlers.get('design-assistant:event')(sender(), { kind: 'prompt', text: 'new' })
+  assert.equal(events.at(-1).text, 'new')
+  const prefs = child().options.webPreferences
+  assert.equal(prefs.nodeIntegrationInWorker, false)
+  assert.equal(prefs.nodeIntegrationInSubFrames, false)
+  child().webContents.emit('before-input-event', { preventDefault() {} }, {
+    type: 'keyDown', control: true, code: 'KeyW',
+  })
+  assert.ok(child().isDestroyed())
 })

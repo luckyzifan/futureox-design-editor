@@ -27,7 +27,10 @@ function fixture({ pixel = () => [0x12, 0x34, 0x56] } = {}) {
     constructor(options) {
       super()
       this.options = options
-      this.webContents = { id: windows.length + 1 }
+      this.webContents = Object.assign(new EventEmitter(), {
+        id: windows.length + 1, mainFrame: {},
+        setWindowOpenHandler: handler => { this.openHandler = handler },
+      })
       this.shown = false
       this.destroyed = false
       windows.push(this)
@@ -63,7 +66,7 @@ function fixture({ pixel = () => [0x12, 0x34, 0x56] } = {}) {
     if (windows.at(-1)?.shown) resolve(windows.at(-1))
     else { const previous = ready; ready = () => { ready = previous; previous?.(); resolve(windows.at(-1)) } }
   })
-  return { pick, windows, ipcMain, waitOverlay, setPoint: value => { point = value } }
+  return { pick, windows, ipcMain, waitOverlay, desktopCapturer, setPoint: value => { point = value } }
 }
 
 test('screen picker samples the cursor across displays and validates overlay IPC senders', async () => {
@@ -82,7 +85,7 @@ test('screen picker samples the cursor across displays and validates overlay IPC
   assert.equal(overlay.destroyed, false)
   // Point on display 2 (scale 2): normalized (0.25, 0.25) -> thumbnail (100, 50).
   setPoint({ x: 150, y: 25 })
-  ipcMain.emit(SCREEN_PICK_COMMIT, { sender: overlay.webContents })
+  ipcMain.emit(SCREEN_PICK_COMMIT, { sender: overlay.webContents, senderFrame: overlay.webContents.mainFrame })
   const result = await pending
   assert.equal(result.status, 'ok')
   assert.equal(result.sRGBHex, '#64327f')
@@ -96,7 +99,7 @@ test('screen picker cancels on overlay cancel/close and rejects concurrent picks
   const busy = await pick()
   assert.equal(busy.status, 'error')
   assert.equal(busy.code, 'SCREEN_PICK_BUSY')
-  ipcMain.emit(SCREEN_PICK_CANCEL, { sender: overlay.webContents })
+  ipcMain.emit(SCREEN_PICK_CANCEL, { sender: overlay.webContents, senderFrame: overlay.webContents.mainFrame })
   assert.deepEqual(await first, { status: 'cancelled' })
   assert.equal(overlay.destroyed, true)
   const second = pick()
@@ -110,7 +113,7 @@ test('screen picker reports structured error when capture is unavailable', async
   const first = base.pick()
   const firstOverlay = await base.waitOverlay()
   const WindowClass = base.windows[0].constructor
-  base.ipcMain.emit(SCREEN_PICK_CANCEL, { sender: firstOverlay.webContents })
+  base.ipcMain.emit(SCREEN_PICK_CANCEL, { sender: firstOverlay.webContents, senderFrame: firstOverlay.webContents.mainFrame })
   await first
   const resultPromise = createScreenColorPicker({
     BrowserWindow: WindowClass,
@@ -125,7 +128,7 @@ test('screen picker reports structured error when capture is unavailable', async
   })()
   await new Promise(resolve => setImmediate(resolve))
   const created = base.windows.at(-1)
-  base.ipcMain.emit(SCREEN_PICK_COMMIT, { sender: created.webContents })
+  base.ipcMain.emit(SCREEN_PICK_COMMIT, { sender: created.webContents, senderFrame: created.webContents.mainFrame })
   const res = await resultPromise
   assert.equal(res.status, 'error')
   assert.equal(res.code, 'SCREEN_PICK_FAILED')
@@ -138,4 +141,36 @@ test('sampleCapturedColor converts BGRA bitmap rows to hex', () => {
   }
   assert.equal(sampleCapturedColor(image, 0, 0), '#102030')
   assert.equal(sampleCapturedColor(image, 1, 0), '#0000ff')
+})
+
+test('only a main frame can start a single capture and a renderer crash releases the picker', async () => {
+  const { pick, ipcMain, waitOverlay, desktopCapturer } = fixture()
+  let calls = 0
+  const sources = Promise.withResolvers()
+  desktopCapturer.getSources = () => { calls++; return sources.promise }
+  const first = pick()
+  const overlay = await waitOverlay()
+  const sender = overlay.webContents
+  for (const event of [{}, { sender }, { sender, senderFrame: {} }]) {
+    ipcMain.emit(SCREEN_PICK_COMMIT, event)
+    ipcMain.emit(SCREEN_PICK_CANCEL, event)
+  }
+  assert.equal(calls, 0)
+  const event = { sender, senderFrame: sender.mainFrame }
+  ipcMain.emit(SCREEN_PICK_COMMIT, event)
+  ipcMain.emit(SCREEN_PICK_COMMIT, event)
+  assert.equal(calls, 1)
+  assert.equal(overlay.options.webPreferences.devTools, false)
+  assert.deepEqual(overlay.openHandler(), { action: 'deny' })
+  let blocked = false
+  sender.emit('will-navigate', { preventDefault() { blocked = true } })
+  assert.equal(blocked, true)
+  sender.emit('render-process-gone')
+  assert.equal((await first).status, 'error')
+  assert.equal(ipcMain.listenerCount(SCREEN_PICK_COMMIT), 0)
+  const second = pick()
+  sources.resolve([])
+  ;(await waitOverlay()).emit('closed')
+  assert.deepEqual(await second, { status: 'cancelled' })
+  assert.throws(() => sampleCapturedColor(fakeImage(1, 1, () => [0,0,0]), NaN, 0))
 })

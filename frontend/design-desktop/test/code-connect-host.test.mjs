@@ -320,3 +320,21 @@ test('#7601 refresh confirmation is revision bound and execute propagates mappin
   assert.equal(bad.ok,false)
   assert.equal(bad.result.code,'mapping_conflict')
 })
+
+test('mapping writes respect the same component and document limits as a fresh reader', async t => {
+  const { file, host } = await temporaryStore(t, { limits: { maxDocumentId: 5 } })
+  assert.equal((await host.save('doc-1', draft())).ok, true)
+  const before = await readFile(file)
+  assert.equal((await host.save('doc-1', draft({ nodeId: 'other', componentId: 'bad\0id' }))).ok, false)
+  assert.equal((await host.save('long-doc', draft())).ok, false)
+  assert.deepEqual(await readFile(file), before)
+  const reader = createCodeConnectHost({ storePath: file, limits: { maxDocumentId: 5 } })
+  assert.equal((await reader.list('doc-1')).mappings.length, 1)
+})
+
+test('only finite positive and narrowing Code Connect store budgets are accepted', () => {
+  for (const maxMappings of [NaN, Infinity, -1, 0, 1.5, 2001]) {
+    assert.throws(() => createCodeConnectHost({ limits: { maxMappings } }), TypeError)
+  }
+  assert.throws(() => createCodeConnectHost({ limits: { maxFileBytes: NaN } }), TypeError)
+})

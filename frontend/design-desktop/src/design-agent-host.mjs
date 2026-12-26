@@ -808,7 +808,6 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, configPath,
             if (done) break
             if (!chunk || chunk.byteLength === 0) continue
             if (carryBytes + chunk.byteLength > MAX_STREAM_CARRY_BYTES) {
-              await reader.cancel().catch(() => {})
               throw Object.assign(new Error('设计助手流式事件超过单条大小上限。'), { code: 'AGENT_STREAM_LIMIT' })
             }
             carry += decoder.decode(chunk, { stream: true })
@@ -816,7 +815,6 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, configPath,
             carry = parts.pop() || ''
             carryBytes = Buffer.byteLength(carry, 'utf8')
             if (carryBytes > MAX_STREAM_CARRY_BYTES) {
-              await reader.cancel().catch(() => {})
               throw Object.assign(new Error('设计助手流式事件超过单条大小上限。'), { code: 'AGENT_STREAM_LIMIT' })
             }
             for (const block of parts) emitSseBlock(block, onEvent)
@@ -826,6 +824,9 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, configPath,
             throw Object.assign(new Error('设计助手流式事件超过单条大小上限。'), { code: 'AGENT_STREAM_LIMIT' })
           }
           if (carry.trim()) emitSseBlock(carry, onEvent)
+        } catch (error) {
+          try { await reader.cancel() } catch { /* retain the original failure */ }
+          throw error
         } finally {
           reader.releaseLock?.()
         }
@@ -873,9 +874,9 @@ function emitSseBlock(block, onEvent) {
   if (!dataLines.length) return
   const raw = dataLines.join('\n').trim()
   if (!raw || raw === '[DONE]') return
-  try {
-    onEvent(JSON.parse(raw))
-  } catch {}
+  let event
+  try { event = JSON.parse(raw) } catch { return }
+  onEvent(event)
 }
 
 function emitSseChunk(text, onEvent) {

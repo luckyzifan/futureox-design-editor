@@ -76,3 +76,30 @@ test('#7623 English built-in bodies are localized with host-owned locale',async(
     assert.match(loaded.skill.body,/get_selection|get_metadata/)
   }
 })
+
+test('a disabled skill keeps its metadata, withholds instructions and requires a boolean to re-enable', async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'fx-disabled-skill-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const host = createDesignSkillsHost({ skillsDir: dir })
+  const name = 'local'
+  const body = 'Only visible when enabled'
+  await host.save({ name, body, description: 'local workflow' })
+  await host.toggle({ name, enabled: false })
+  for (const enabled of ['false', undefined, null, 1]) {
+    assert.equal((await host.toggle({ name, enabled })).code, 'SKILL_INVALID')
+  }
+  const { skill } = await host.load({ name })
+  assert.equal(skill.enabled, false)
+  assert.equal(skill.body, '')
+  await host.toggle({ name, enabled: true })
+  assert.equal((await host.load({ name })).skill.body, body)
+})
+
+test('frontmatter is sanitized after scalar decoding, preserving the Markdown body', async () => {
+  const { parseSkillMarkdown } = await import('../src/skills-host.mjs')
+  const parsed = parseSkillMarkdown('---\nname: local\u0000\ntitle: "A\\u202eB"\ndescription: C\x07D\n---\nA\u202eB')
+  assert.equal(parsed.name, 'local')
+  assert.equal(parsed.title, 'A B')
+  assert.equal(parsed.description, 'C D')
+  assert.equal(parsed.body, 'A\u202eB')
+})

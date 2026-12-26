@@ -209,3 +209,16 @@ test('darwin declares macOS Arabic/symbol/script fallback policy and missing/non
     undefined,
   )
 })
+
+test('font directories reject parent traversal and malformed home paths', () => {
+  const baseFontDir = 'C:\\Windows\\Fonts'
+  assert.deepEqual(windowsRegistryFontDirectories({
+    baseFontDir, isDir: () => true, values: ['..\\evil\\bad.ttf', 'C:/Fonts/../bad.ttf', 'ok.ttf'],
+  }), [baseFontDir])
+  for (const platform of ['darwin', 'linux']) {
+    const clean = platformFontFallbackSpec({ platform, env: {} })
+    for (const HOME of ['/unsafe\0home', '/unsafe\nhome']) {
+      assert.equal(platformFontFallbackSpec({ platform, env: { HOME } }), clean)
+    }
+  }
+})

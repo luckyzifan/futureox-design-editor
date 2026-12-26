@@ -176,6 +176,9 @@ test('#2961 & #2966: Linux app-owned file dialog replaces native GTK open/save d
     assert.equal(listed.ok, true)
     assert.ok(listed.entries.some(e => e.name === '01有料素材.fig'))
 
+    for (const paths of [[figFile, figFile], [sub], [path.join(sub, 'missing.fig')]]) {
+      assert.equal((await ipcHandlers.get('design-linux-dialog:confirm')(senderEvent, { paths })).ok, false)
+    }
     await ipcHandlers.get('design-linux-dialog:confirm')(senderEvent, { mode: 'open', paths: [figFile] })
     const openResult = await openPromise
     assert.deepEqual(openResult, { canceled: false, filePaths: [figFile] })
@@ -193,6 +196,11 @@ test('#2961 & #2966: Linux app-owned file dialog replaces native GTK open/save d
     const saveWin = createdWindows[1]
     const saveEvent = { sender: saveWin.webContents, senderFrame: saveWin.webContents.mainFrame }
 
+    for (const extensions of [['../escape'], ['exe'], ['*'], [], ['fd', 'exe']]) {
+      assert.equal((await ipcHandlers.get('design-linux-dialog:confirm')(saveEvent,
+        { dir: sub, filename: 'existing', extensions })).ok, false)
+    }
+    assert.equal(resolveSaveTargetFilename('design', ['../escape']), null)
     const overwriteCheck = await ipcHandlers.get('design-linux-dialog:confirm')(saveEvent, {
       mode: 'save',
       dir: sub,
