@@ -8,6 +8,8 @@
  */
 import type { Editor } from '../engine'
 import type { DesignMemoryCategory } from '../desktop'
+import { pageDivider, protectedPageIds } from '../fig-document'
+import type { DesignDocument, DesignNode } from '../model'
 
 export interface ExtractedDesignSystem {
   docName: string
@@ -21,9 +23,32 @@ export interface ExtractedDesignSystem {
   knowledgeDoc: { title: string; tags: string[]; content: string }
 }
 
+/** Walk visible user-editable pages top-down, pruning hidden subtrees and excluding
+ * protected pages (external read-only libraries, Figma internal pages, Sketch auxiliary pages). */
+export function collectVisibleUserNodes(doc: DesignDocument): DesignNode[] {
+  const hiddenPages = protectedPageIds(doc)
+  const visibleNodes: DesignNode[] = []
+  const visited = new Set<string>()
+  const visit = (id: string) => {
+    if (visited.has(id)) return
+    const current = doc.nodes[id]
+    if (!current || !current.visible) return
+    visited.add(id)
+    visibleNodes.push(current)
+    if (Array.isArray(current.children)) {
+      for (const childId of current.children) visit(childId)
+    }
+  }
+  for (const page of doc.pages) {
+    if (hiddenPages.has(page.id) || pageDivider(page)) continue
+    for (const rootId of page.children) visit(rootId)
+  }
+  return visibleNodes
+}
+
 export function extractDesignSystemFromCanvas(editor: Editor): ExtractedDesignSystem {
   const doc = editor.state.doc
-  const nodes = Object.values(doc.nodes).filter(n => n && n.visible)
+  const nodes = collectVisibleUserNodes(doc)
 
   const colorCounts = new Map<string, number>()
   const sizeCounts = new Map<number, number>()
@@ -42,8 +67,13 @@ export function extractDesignSystemFromCanvas(editor: Editor): ExtractedDesignSy
     if (n.kind === 'text') {
       const sz = Math.round(n.fontSize || 14)
       if (sz > 0) sizeCounts.set(sz, (sizeCounts.get(sz) || 0) + 1)
-      const fam = n.textStyle?.fontId?.trim()
-      if (fam) familyCounts.set(fam, (familyCounts.get(fam) || 0) + 1)
+      const rawFontId = n.textStyle?.fontId?.trim()
+      if (rawFontId && rawFontId.toLowerCase() !== 'default') {
+        const resolvedFamily = doc.fonts?.[rawFontId]?.family?.trim() || rawFontId
+        if (resolvedFamily && resolvedFamily.toLowerCase() !== 'default') {
+          familyCounts.set(resolvedFamily, (familyCounts.get(resolvedFamily) || 0) + 1)
+        }
+      }
     }
     if (Array.isArray(n.radii)) {
       const r = Math.round(n.radii[0] || 0)

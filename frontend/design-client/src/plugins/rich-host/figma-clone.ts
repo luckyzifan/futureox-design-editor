@@ -1,9 +1,11 @@
 import type { AutomationExtension } from '../../automation'
+import { AutomationError } from '../../automation/types'
 import { copyForDuplication, duplicationIntent, prepareDuplication } from '../../commands/duplication-command'
 import { duplicateGraph, liftGeneratedCopyRoots } from '../../duplicate-graph'
 import type { DesignDocument } from '../../model'
 import { indexSelection } from '../../commands/selection-command'
 import { inverse, worldMatrix } from '../../geometry'
+import { createProtectedNodeScope, protectedNodeReason } from '../../protected-node'
 import { PluginApiError } from './errors'
 
 /**
@@ -24,10 +26,24 @@ export const figmaPluginCloneExtension: AutomationExtension = {
   execute(doc: DesignDocument, params: Record<string, unknown>, context) {
     const id = String(params.id)
     if (!doc.nodes[id]) throw new PluginApiError('not_found', 'Node does not exist')
+    const protectedScope = createProtectedNodeScope(doc)
+    const protectedReason = protectedNodeReason(doc, id, protectedScope)
+    if (protectedReason === 'library') {
+      throw new AutomationError('protected_page', 'Cannot clone nodes belonging to a read-only external library')
+    }
+    if (protectedReason === 'page') {
+      throw new AutomationError('protected_page', 'Cannot clone nodes inside a protected or read-only page')
+    }
+    if (protectedReason === 'cycle') {
+      throw new PluginApiError('invalid_structure', 'Cyclic layer ancestry')
+    }
     // A generated child cannot be inserted into its source instance. Lift a
     // copy to the current page with its original local coordinates so the guest
     // can append it to a new frame without changing the source structure.
     if (doc.nodes[id].instanceOrigin) {
+      if (protectedScope.protectedPages.has(context.pageId)) {
+        throw new AutomationError('protected_page', 'Cannot clone nodes into a protected or read-only page')
+      }
       const index = indexSelection(doc, [id], false)
       const parentId = index.parents.get(id)
       if (!parentId) throw new PluginApiError('invalid_structure', 'Generated node has no parent')

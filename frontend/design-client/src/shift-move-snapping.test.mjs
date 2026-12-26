@@ -122,7 +122,7 @@ function drag({ delta = { x: 10, y: 2 }, shift = true, alt = false, ctrl = false
     kernelSnapPoint: p => { pixelCalls++; return { x: Math.round(p.x), y: Math.round(p.y) } },
     smartGuidesSnapWorld, placedSmartGuides, smartGuideTargets, layoutGridSnapTargets,
     releaseGuideIndex: () => { guideIndex.current = null },
-    dropGestureFollow() {}, clearMoveGuides() {},
+    dropGestureFollow() {}, clearMoveGuides() {}, pendingBoardMove: { current: null }, retainedMove: { current: null }, restoreGpuOverlays() {},
     // The native index is the only kernel call in this branch. Same contract
     // as the historical canvas twin: integer-grid rects, one guide per axis.
     createSmartGuidesIndex: (parent, siblings) => ({

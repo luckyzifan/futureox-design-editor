@@ -22,7 +22,7 @@ import { applyTextOutlines, planTextOutlines, type OutlinePlan as TextOutlinePla
 import { strokeHasInk } from '../stroke-ink'
 import { interfacePreference } from '../interface-preference'
 import { clearPrimitiveVectorProperties } from '../vector-geometry-bindings'
-import { contourVector, flattenMixedOperands, isCompatibleVectorBinding } from './flatten-command'
+import { contourVector, evaluateBooleanContainer, isCompatibleVectorBinding } from './flatten-command'
 import { remapReplacedNodeReferences, sanitizeSizingForNonAutoLayout } from './node-replacement-refs'
 import { rebasePaintGeometry } from './paint-bake'
 
@@ -169,12 +169,15 @@ async function resolvedBooleanPayload(
   parents: ParentMap,
   runGeometry: GeometryRunner,
 ): Promise<DesignNode | null> {
-  const inputs = await flattenMixedOperands(doc, [source.id], parents, runGeometry, source.id)
-  if (!inputs.length) return null
-  const results = await runGeometry({ operation: 'union', nodes: inputs })
-  const rings = results[0] ?? []
-  if (!rings.length) return null
-  const contour = contourVector(rings)
+  const evaluated = await evaluateBooleanContainer(
+    doc,
+    source,
+    parents,
+    payload => runGeometry(payload),
+    source.id,
+  )
+  if (!evaluated.rings.length) return null
+  const contour = contourVector(evaluated.rings, evaluated.fillRule)
   const sourceWorld = worldMatrix(doc, source.id, parents)
   const payload = cloneValue(source)
   clearPrimitiveVectorProperties(payload)

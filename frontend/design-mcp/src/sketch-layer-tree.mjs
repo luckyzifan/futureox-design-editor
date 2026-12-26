@@ -127,6 +127,59 @@ function layerLine(node, depth) {
   return indent + parts.join(' ')
 }
 
+function hiddenPageIds(doc) {
+  const hidden = new Set()
+  const system = doc.designSystem
+  if (system === undefined || system === null) return { hidden }
+  if (!isRecord(system)) {
+    return { error: failure(layerTreeName, 'invalid_document_snapshot', 'The native document design-system metadata is invalid.') }
+  }
+  const libraries = system.libraries
+  if (libraries !== undefined && libraries !== null) {
+    if (!isRecord(libraries)) {
+      return { error: failure(layerTreeName, 'invalid_document_snapshot', 'The native document library metadata is invalid.') }
+    }
+    for (const library of Object.values(libraries)) {
+      if (!isRecord(library)) {
+        return { error: failure(layerTreeName, 'invalid_document_snapshot', 'A linked library record is incomplete or malformed.') }
+      }
+      if (library.pageId !== undefined && library.pageId !== null) {
+        if (!validId(library.pageId)) {
+          return { error: failure(layerTreeName, 'invalid_document_snapshot', 'A linked library page identifier is invalid.') }
+        }
+        hidden.add(library.pageId)
+      }
+    }
+  }
+  const containers = system.sketchContainers
+  if (containers !== undefined && containers !== null) {
+    if (!isRecord(containers)) {
+      return { error: failure(layerTreeName, 'invalid_document_snapshot', 'The native document container metadata is invalid.') }
+    }
+    const figDocument = containers.figDocument
+    if (figDocument !== undefined && figDocument !== null) {
+      if (!isRecord(figDocument)) {
+        return { error: failure(layerTreeName, 'invalid_document_snapshot', 'The native Figma document metadata is invalid.') }
+      }
+      const internalPages = figDocument.internalPages
+      if (internalPages !== undefined && internalPages !== null) {
+        if (!Array.isArray(internalPages) || internalPages.some(id => !validId(id))) {
+          return { error: failure(layerTreeName, 'invalid_document_snapshot', 'The native internal page list is invalid.') }
+        }
+        for (const id of internalPages) hidden.add(id)
+      }
+    }
+    const auxiliary = containers.sketchAuxiliaryPages
+    if (auxiliary !== undefined && auxiliary !== null) {
+      if (!isRecord(auxiliary)) {
+        return { error: failure(layerTreeName, 'invalid_document_snapshot', 'The native auxiliary page metadata is invalid.') }
+      }
+      for (const id of Object.keys(auxiliary)) hidden.add(id)
+    }
+  }
+  return { hidden }
+}
+
 export async function readSketchLayerTree(operation, args, context, terminalSignal, available = true) {
   if (!available) return failure(layerTreeName, 'unsupported_method', 'This bridge grant does not expose the document overview needed for a layer tree summary.')
   if (!isRecord(args) ||
@@ -154,13 +207,18 @@ export async function readSketchLayerTree(operation, args, context, terminalSign
   if (doc.pages.length > limits.pages || doc.nodeCount > limits.nodes) {
     return failure(layerTreeName, 'document_limit', 'The local document exceeds the layer-tree page or node limit; no partial summary was returned.')
   }
+  const hiddenResult = hiddenPageIds(doc)
+  if (hiddenResult.error) return hiddenResult.error
+  const hiddenPages = hiddenResult.hidden
   const all = new Set()
+  const visibleNodes = new Set()
   const pageRows = []
   for (const page of doc.pages) {
     if (!isRecord(page) || !validId(page.id) || !validName(page.name) || !Array.isArray(page.children)) {
       return failure(layerTreeName, 'invalid_document_snapshot', 'The native snapshot has an invalid page.')
     }
     if (page.children.length > limits.nodes) return failure(layerTreeName, 'document_limit', 'The local document exceeds the layer-tree node limit; no partial summary was returned.')
+    const isHiddenPage = hiddenPages.has(page.id)
     const todo = [...page.children].map(id => ({ id, depth: 0 }))
     while (todo.length) {
       const { id, depth } = todo.pop()
@@ -169,12 +227,13 @@ export async function readSketchLayerTree(operation, args, context, terminalSign
         return failure(layerTreeName, 'invalid_document_snapshot', 'The native snapshot has an incomplete or inconsistent layer tree.')
       }
       all.add(id)
+      if (!isHiddenPage) visibleNodes.add(id)
       if (all.size > limits.nodes) return failure(layerTreeName, 'document_limit', 'The local document exceeds the layer-tree node limit; no partial summary was returned.')
       const node = doc.nodes[id]
       if (todo.length + node.children.length > limits.nodes) return failure(layerTreeName, 'document_limit', 'The local document exceeds the layer-tree node limit; no partial summary was returned.')
       for (let i = node.children.length - 1; i >= 0; i--) todo.push({ id: node.children[i], depth: depth + 1 })
     }
-    pageRows.push(page)
+    if (!isHiddenPage) pageRows.push(page)
   }
   if (all.size !== doc.nodeCount) {
     return failure(layerTreeName, 'invalid_document_snapshot', 'The native snapshot does not contain the complete page layer trees.')
@@ -183,7 +242,7 @@ export async function readSketchLayerTree(operation, args, context, terminalSign
     const page = pageRows.find(page => page.id === args.pageID)
     if (!page) return failure(layerTreeName, 'not_found', 'The requested page is not in the granted document.')
     pageRows.splice(0, pageRows.length, page)
-  } else if (rootID !== undefined && !all.has(rootID)) {
+  } else if (rootID !== undefined && !visibleNodes.has(rootID)) {
     return failure(layerTreeName, 'not_found', 'The requested root layer is not in the granted document.')
   }
 

@@ -3,6 +3,7 @@ import type {PropertyKind} from '../property-clipboard'
 import type {DesignDocument} from '../model'
 import {AutomationError,type AutomationExtension} from './types'
 import { utf8ByteLength } from '../shared/encoding'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from '../protected-node'
 const id={type:'string',minLength:1,maxLength:128}
 const ids=(maxItems=64)=>({type:'array',items:id,minItems:1,maxItems,uniqueItems:true})
 const object=(properties:Record<string,unknown>,required:string[])=>({type:'object',properties,required,additionalProperties:false})
@@ -30,6 +31,7 @@ export const clipboardExtensions:AutomationExtension[]=[
   inputSchema:{type:'object',anyOf:[object({packet,pageId:id,mode:{enum:['inPlace']}},['packet','pageId','mode']),object({packet,pageId:id,mode:{enum:['here']},position:point},['packet','pageId','mode','position'])]},
   execute(doc,p,ctx){
    const options={pageId:p.pageId,mode:p.mode,...(p.mode==='here'?{position:p.position}:{})} as PageRootPaste
+   if(isProtectedPage(doc,options.pageId))throw new AutomationError('protected_page','Cannot paste into a protected or read-only library page')
    const plan=planNodePaste(doc,p.packet as string,options)
    if(plan.createdRoots.length>64)throw new AutomationError('clipboard_root_limit','Clipboard paste supports at most 64 roots')
    const createdNodeCount=Object.keys(plan.candidate.nodes).filter(id=>!Object.hasOwn(doc.nodes,id)).length
@@ -39,5 +41,14 @@ export const clipboardExtensions:AutomationExtension[]=[
  {name:'clipboard.pasteProperties',mutates:true,
   description:'Apply explicit style-only property packet to 1–64 explicit whole-layer targets. Preserves text content and geometry; whole-text style intentionally clears textRuns. Current Core clipboard policy rejects locked targets/ancestors atomically. No range/caret properties or OS clipboard. One Editor transaction; use batch.apply mutationId for idempotent retries.',
   inputSchema:object({packet,targetIds:ids()},['packet','targetIds']),
-  execute(doc,p){const targetIds=p.targetIds as string[],plan=planPropertyPaste(doc,p.packet as string,targetIds);replaceStage(doc,plan.candidate);return {targetCount:targetIds.length,scope:'whole-layer'}}},
+  execute(doc,p){
+   const targetIds=p.targetIds as string[]
+   const protectedScope=createProtectedNodeScope(doc)
+   for(const targetId of targetIds){
+    if(!doc.nodes[targetId])continue
+    const reason=protectedNodeReason(doc,targetId,protectedScope)
+    if(reason==='library'||reason==='page')throw new AutomationError('protected_page','Cannot paste properties onto a protected or read-only library layer')
+   }
+   const plan=planPropertyPaste(doc,p.packet as string,targetIds);replaceStage(doc,plan.candidate);return {targetCount:targetIds.length,scope:'whole-layer'}
+  }},
 ]

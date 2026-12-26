@@ -63,7 +63,7 @@ import { figmaType, supportsBackgrounds } from './node-type'
 import { PLUGIN_LIMITS, resolvePluginHostLimits, type PluginHostLimitOverrides } from './limits'
 import { pluginEditorType, type PluginLaunchMode } from './manifest'
 import { mixedTextProperties, type TextSegmentHelpers } from './text-segments'
-import { applyNodeNavigationReactions, readNodeNavigationReactions, writeNavigationReactions } from './prototype-reactions'
+import { applyNodeNavigationReactions, parsePluginReactions, readNodeNavigationReactions, validateSetReactionsTarget } from './prototype-reactions'
 import { fitVectorNetwork, readVectorNetwork } from './vector-network'
 import { fitVectorPaths, readVectorPaths } from './vector-paths'
 import type { PluginEditorEvent } from './ui-document'
@@ -1358,19 +1358,10 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       if (op === 'setReactions') {
         requireDesignWrite()
         const id = shortText(body.id, 'id', 80)
-        let events
-        try { events = writeNavigationReactions(body.reactions) }
-        catch (error) {
-          const rawCode = error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined
-          const code = typeof rawCode === 'string' ? rawCode : 'invalid_value'
-          throw new PluginApiError(code, error instanceof Error ? error.message : String(error))
-        }
+        const events = parsePluginReactions(body.reactions)
+        const allowLocked = turnSelfLockedAdds.size ? new Set([...selfLockedIds, ...turnSelfLockedAdds]) : selfLockedIds
+        validateSetReactionsTarget(stagedView().document, id, events, allowLocked)
         flushQueued()
-        const doc = stagedView(false).document
-        if (!doc.nodes[id]) throw new PluginApiError('not_found', 'Node does not exist')
-        for (const event of events) for (const action of [...event.actions, ...(event.endActions ?? [])])
-          if (action.kind === 'navigate' && action.target && !doc.nodes[action.target])
-            throw new PluginApiError('not_found', 'Reaction destination node does not exist')
         const result = changeDocument('插件设置交互', draft => applyNodeNavigationReactions(draft, id, events))
         if (result.status === 'rejected') throw new PluginApiError('invalid_value', 'Failed to update reactions')
         return null
@@ -2747,6 +2738,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
           body, stagedDocument: () => stagedView().document, styleRecord, writeStyle,
           pushCommand: command => commands.push(command), newId: () => crypto.randomUUID(), colorSpace: () => figmaDocumentColorSpace(stagedView().document),
           requireDesignWrite, ensureRoom, markCommandsDirty, validateLayoutGrids,
+          allowLockedIds: () => turnSelfLockedAdds.size ? new Set([...selfLockedIds, ...turnSelfLockedAdds]) : selfLockedIds,
           loadStore: () => { loadPluginStore(); return pluginStore },
           currentStore: () => pluginStoreDirty ? pluginStore : readPluginData(stagedView().document),
           setStoreDirty: () => { pluginStoreDirty = true },

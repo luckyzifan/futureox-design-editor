@@ -9,6 +9,7 @@ import { MOTION_TRACKS_SCHEMA } from './motion-tracks'
 import { allActions } from './prototype-logic'
 import type { Interaction } from './prototype'
 import { readSketchNodeBinding, setSketchNodeBinding, sketchInheritedCopyBindings } from './sketch-node-bindings'
+import { remapDuplicatedSliceIncludedLayerIds } from './slice-export-layers'
 import { remapPrototypeClipIds } from './prototype-clip-remap'
 import { clearNonLayoutSizing } from './layout-sizing'
 import { unbindNodeBindings } from './node-binding-unbind'
@@ -254,6 +255,7 @@ export function duplicateGraph(target: DesignDocument, content: GraphCopy,
     }
     target.nodes[copy.id] = copy
   }
+  remapDuplicatedSliceIncludedLayerIds(target, ids, source)
   let targetParents: Map<string, string> | undefined
   const targetParentMap = () => targetParents ??= allParents(target)
   const sourcePageIds = new Set(source.pages.map(page => page.id))

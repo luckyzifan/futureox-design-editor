@@ -517,6 +517,7 @@ fn issue_6667_spring_presets_and_physics_params_roundtrip() {
             mass: 2.5,
             stiffness: 450.0,
             damping: 14.0,
+            initial_velocity: None,
         })
     );
 }

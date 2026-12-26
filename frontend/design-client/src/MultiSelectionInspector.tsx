@@ -31,7 +31,7 @@ import { MultiEditVariantsButton } from './MultiEditVariantsButton'
 import { multiEditVariantsLabel, multiEditVariantsStatus } from './multi-edit-variants'
 import { SelectionColorsPanel } from './SelectionColorsPanel'
 import type { CommittedEditReceipt, Editor } from './engine'
-import { type DesignNode, type NodeBlend, type TextStyle, blendModes } from './model'
+import { type DesignDocument, type DesignNode, type NodeBlend, type TextStyle, blendModes } from './model'
 import { applyWholeTextStyle, setWholeTextFontSize } from './text'
 import { commonValue, resizeNodeDimension, selectionMetric, setNodePosition, type SelectionMetric } from './selection-properties'
 import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
@@ -67,6 +67,7 @@ import { selectionFillRuleState, setSelectionFillRule, type VectorFillRule } fro
 import { editMultiEditText, isMultiFrameSelection } from './multi-edit'
 import { applyMultiInstanceDetach, applyMultiInstanceResetOverrides, applyMultiInstanceSwap } from './multi-instance'
 import { canReduceImageSize, canRemoveImageBackground, canTrimImageTransparency } from './sketch-image-commands'
+import { applySketchFrameContentPatches } from './sketch-frame-resize'
 
 /** Figma keeps one shared font family field and missing-font notice when every
  * selected text layer still points at the same face. Applying from the picker
@@ -242,13 +243,18 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
     () => styleUnitDescription(baseDoc, nodes.filter(n => n.kind === 'text' || n.strokes.length || n.effects.length).map(n => n.id), parents),
     [baseDoc, nodes, parents],
   )
-  const update = (label: string, change: (node: DesignNode, units: PropertyUnitReader) => void, targets = ids) => {
+  const update = (
+    label: string,
+    change: (node: DesignNode, units: PropertyUnitReader, draft: DesignDocument, source: DesignDocument) => void,
+    targets = ids,
+  ) => {
     // Read the current published snapshot when an edit commits, rather than
     // closing over the possibly older panel render or an evolving Immer draft.
-    const units = propertyUnitReader(editor.state.doc)
-    editor.updateProperties(targets, node => {
+    const source = editor.state.doc
+    const units = propertyUnitReader(source)
+    editor.updateProperties(targets, (node, draft) => {
       const styleEdit = sketch ? undefined : beginSharedStyleEdit(node)
-      change(node, units)
+      change(node, units, draft, source)
       if (styleEdit) detachEditedSharedStyles(node, styleEdit)
       pruneInvalidIndexedBindings(node)
     }, label)
@@ -295,35 +301,35 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
     return { value, anchor: suffix.anchor }
   }
   const metric = (field: SelectionMetric, input: number | string) => {
-    update('修改所选图层属性', (node, units) => {
+    update('修改所选图层属性', (node, units, draft, source) => {
       const resolved = field === 'rotation' || field === 'opacity' ? undefined : units(node.id)
-      const offset = positionOffset(node, field, editor.state.doc, resolved)
+      const offset = positionOffset(node, field, source, resolved)
       const base = field === 'rotation'
         ? panelRotationDegrees(node.transform, uiMode, node.id)
-        : selectionMetric(node, field, editor.state.doc, resolved) + offset
-      const anchored = typeof input === 'string' && resolved ? resolveAnchor(node, field, input, base, editor.state.doc, resolved) : undefined
-      const bounds = selectionParentBounds(editor.state.doc, node.id)
+        : selectionMetric(node, field, source, resolved) + offset
+      const anchored = typeof input === 'string' && resolved ? resolveAnchor(node, field, input, base, source, resolved) : undefined
+      const bounds = selectionParentBounds(source, node.id)
       const variables = resolved ? {
-        w: selectionMetric(node, 'width', editor.state.doc, resolved), h: selectionMetric(node, 'height', editor.state.doc, resolved),
-        x: (bounds.x + positionOffset(node, 'x', editor.state.doc, resolved)) * resolved.parentX,
-        y: (bounds.y + positionOffset(node, 'y', editor.state.doc, resolved)) * resolved.parentY,
+        w: selectionMetric(node, 'width', source, resolved), h: selectionMetric(node, 'height', source, resolved),
+        x: (bounds.x + positionOffset(node, 'x', source, resolved)) * resolved.parentX,
+        y: (bounds.y + positionOffset(node, 'y', source, resolved)) * resolved.parentY,
       } : undefined
       const value = anchored?.value ?? (typeof input === 'string' ? propertyExpression(input, base, field === 'opacity' ? 'percent' : field === 'rotation' ? 'angle' : 'length', variables) : input)
-      if (field === 'x' || field === 'y') setNodePosition(node, field, value - offset, editor.state.doc, resolved)
+      if (field === 'x' || field === 'y') setNodePosition(node, field, value - offset, source, resolved)
       else if (field === 'rotation') {
         const flipV = nodeFlipVertical(node.transform, node.id)
-        if (anglePivot) rotateNodeAroundWorld(editor.state.doc, node, nodeDegreesForPanelAngle(value, uiMode, flipV), anglePivot, editor.parentMap())
-        else rotateNode(node, nodeDegreesForPanelAngle(value, uiMode, flipV), selectionLocalBounds(editor.state.doc, node.id))
+        if (anglePivot) rotateNodeAroundWorld(source, node, nodeDegreesForPanelAngle(value, uiMode, flipV), anglePivot, editor.parentMap(source))
+        else rotateNode(node, nodeDegreesForPanelAngle(value, uiMode, flipV), selectionLocalBounds(source, node.id))
       }
       else if (field === 'opacity') {
         clearNodeBindings(node, ['opacity'])
         node.opacity = Math.max(0, Math.min(1, value / 100))
       } else {
         clearNodeBindings(node, node.constrainProportions ? ['width', 'height'] : [field])
-        const doc = editor.state.doc
-        const parent = sketch ? doc.nodes[editor.parentMap(doc).get(node.id) ?? ''] : undefined
+        const parent = sketch ? source.nodes[editor.parentMap(source).get(node.id) ?? ''] : undefined
         const pins = parent && canAutoPinChild(parent, node) ? node.constraints : undefined
-        resizeNodeDimension(node, field, value, doc, resolved, anchored?.anchor ?? pins)
+        resizeNodeDimension(node, field, value, source, resolved, anchored?.anchor ?? pins)
+        if (sketch) applySketchFrameContentPatches(source, draft, node)
       }
     })
     if (field === 'rotation' && selectionPivot?.visible && anglePivot) repinSelectionPivot(editor, anglePivot)

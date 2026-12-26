@@ -72,7 +72,7 @@ import { commandSearchEntries } from './command-search'
 import { dispatchEditorCommand } from './editor-commands'
 import { dispatchEditorShortcut } from './editor-shortcuts'
 import { Editor } from './engine'
-import { scene } from './geometry'
+import { apply, scene } from './geometry'
 import { interfacePreference } from './interface-preference'
 import { registerContentPlane } from './kernel/content-plane'
 import { initializePicking } from './kernel/picking'
@@ -566,10 +566,26 @@ describe('Issue #6759 Section I — Figma Canvas Operations, Zoom, Vector Scale 
 
     // ScaleInspector commits proportional vertex scaling around centroid (anchor 4) and supports single Undo.
     expect(scaleSelectedVectorVertices(editor, 2, 4, false)).toBe(true)
-    const afterNet = editor.state.doc.nodes[vec.id].network
-    expect(afterNet?.vertices.find(v => v.id === 'v0')).toEqual({ id: 'v0', x: -20, y: -20 })
-    expect(afterNet?.vertices.find(v => v.id === 'v2')).toEqual({ id: 'v2', x: 60, y: 60 })
-    expect(afterNet?.vertices.find(v => v.id === 'v4')).toEqual({ id: 'v4', x: 60, y: 60 })
+    const afterNode = editor.state.doc.nodes[vec.id]
+    const afterNet = afterNode.network
+    expect(afterNet).toBeDefined()
+    if (afterNet) {
+      const worldOf = (vid: string) => {
+        const pt = afterNet.vertices.find(v => v.id === vid)
+        expect(pt).toBeDefined()
+        return pt ? apply(afterNode.transform, pt) : { x: NaN, y: NaN }
+      }
+      expect(worldOf('v0')).toEqual({ x: 80, y: 80 })
+      expect(worldOf('v2')).toEqual({ x: 160, y: 160 })
+      expect(worldOf('v4')).toEqual({ x: 160, y: 160 })
+      // Local vertices remain normalized inside [0..width, 0..height] (#7382).
+      for (const v of afterNet.vertices) {
+        expect(v.x).toBeGreaterThanOrEqual(-1e-6)
+        expect(v.y).toBeGreaterThanOrEqual(-1e-6)
+        expect(v.x).toBeLessThanOrEqual(afterNode.width + 1e-6)
+        expect(v.y).toBeLessThanOrEqual(afterNode.height + 1e-6)
+      }
+    }
 
     editor.undo()
     expect(editor.state.doc.nodes[vec.id].network?.vertices.find(v => v.id === 'v0')).toEqual({ id: 'v0', x: 0, y: 0 })
@@ -598,12 +614,23 @@ describe('Issue #6759 Section I — Figma Canvas Operations, Zoom, Vector Scale 
       pointerEvent('pointermove', 180, 180, {}, canvasHost)
       pointerEvent('pointerup', 180, 180, {}, canvasHost)
     })
-    const draggedNet = editor.state.doc.nodes[vec.id].network
-    expect(draggedNet?.vertices.find(v => v.id === 'v0')?.x).toBeCloseTo(0, 2)
-    expect(draggedNet?.vertices.find(v => v.id === 'v2')?.x).toBeCloseTo(80, 1)
-    expect(draggedNet?.vertices.find(v => v.id === 'v2')?.y).toBeCloseTo(80, 1)
-    // Unselected subpath stays untouched!
-    expect(draggedNet?.vertices.find(v => v.id === 'v4')).toEqual({ id: 'v4', x: 60, y: 60 })
+    const draggedNode = editor.state.doc.nodes[vec.id]
+    const draggedNet = draggedNode.network
+    expect(draggedNet).toBeDefined()
+    if (draggedNet) {
+      const worldOf = (vid: string) => {
+        const pt = draggedNet.vertices.find(v => v.id === vid)
+        expect(pt).toBeDefined()
+        return pt ? apply(draggedNode.transform, pt) : { x: NaN, y: NaN }
+      }
+      expect(worldOf('v0').x).toBeCloseTo(100, 1)
+      expect(worldOf('v0').y).toBeCloseTo(100, 1)
+      expect(worldOf('v2').x).toBeCloseTo(180, 1)
+      expect(worldOf('v2').y).toBeCloseTo(180, 1)
+      // Unselected subpath stays untouched in world space!
+      expect(worldOf('v4').x).toBeCloseTo(160, 1)
+      expect(worldOf('v4').y).toBeCloseTo(160, 1)
+    }
 
     // Pressing Escape returns from latched K scale back to vector edit tool.
     await act(async () => {

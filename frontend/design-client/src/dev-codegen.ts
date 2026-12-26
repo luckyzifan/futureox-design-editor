@@ -938,6 +938,8 @@ function renderTailwindNode(
   const comments: string[] = []
   const children = visibleChildNodes(document, node)
   const hasAutoLayout = !!node.layout && node.layout.mode !== 'none'
+  const flowChildren = hasAutoLayout ? children.filter(child => !child.sizing?.absolute) : children
+  const absoluteChildren = hasAutoLayout ? children.filter(child => !!child.sizing?.absolute) : []
   const parentHasAutoLayout = !!parent?.layout && parent.layout.mode !== 'none'
 
   // Positioning relative to parent. Auto Layout containers with absolute
@@ -1601,6 +1603,8 @@ function renderSwiftUINode(
   const shape = swiftShapeExpr(node, scale)
   const radii = effectiveRadii(node)
   const hasAutoLayout = !!node.layout && node.layout.mode !== 'none'
+  const flowChildren = hasAutoLayout ? children.filter(child => !child.sizing?.absolute) : children
+  const absoluteChildren = hasAutoLayout ? children.filter(child => !!child.sizing?.absolute) : []
 
   if (node.kind === 'text') {
     const segments = resolveCodegenTextRuns(node)
@@ -1644,7 +1648,7 @@ function renderSwiftUINode(
     if (!segments && fill) lines.push(`  .foregroundStyle(${fill})`)
   } else if (hasAutoLayout && node.layout?.mode === 'grid') {
     const layout = node.layout
-    const orderedChildren = reversesLayoutFlow(layout) ? [...children].reverse() : children
+    const orderedChildren = reversesLayoutFlow(layout) ? [...flowChildren].reverse() : flowChildren
     const hasSpans = orderedChildren.some(c => (c.sizing?.columnSpan ?? 1) > 1 || (c.sizing?.rowSpan ?? 1) > 1)
     const spacing = round((layout.gap ?? 0) * scale, 2)
     if (hasSpans) {
@@ -1657,8 +1661,9 @@ function renderSwiftUINode(
         lines.push('  GridRow {')
         for (const child of rowBuf) {
           const rendered = renderSwiftUINode(ctx, child, depth + 1, node)
-          if ((child.sizing?.columnSpan ?? 1) > 1) {
-            rendered.push(`  .gridCellColumns(${Math.round(child.sizing!.columnSpan)})`)
+          const span = Math.round(child.sizing?.columnSpan ?? 1)
+          if (span > 1) {
+            rendered.push(`  .gridCellColumns(${span})`)
           }
           lines.push(...indentLines(rendered, 2))
         }
@@ -1691,7 +1696,7 @@ function renderSwiftUINode(
     }
   } else if (hasAutoLayout && (node.layout?.mode === 'horizontal' || node.layout?.mode === 'vertical')) {
     const layout = node.layout
-    const orderedChildren = reversesLayoutFlow(layout) ? [...children].reverse() : children
+    const orderedChildren = reversesLayoutFlow(layout) ? [...flowChildren].reverse() : flowChildren
     const isH = layout.mode === 'horizontal'
     const stack = isH ? 'HStack' : 'VStack'
     const alignment = isH
@@ -1757,6 +1762,24 @@ function renderSwiftUINode(
     }
   } else if (node.kind !== 'text' && hasBackdropMaterial) {
     lines.push('  .background(.ultraThinMaterial)')
+  }
+
+  // Absolute-positioned children ("Ignore Auto Layout") float in the container's
+  // top-leading local coordinate space without taking a stack/grid flow slot.
+  if (hasAutoLayout && absoluteChildren.length > 0) {
+    const orderedAbs = reversesLayoutFlow(node.layout) ? [...absoluteChildren].reverse() : absoluteChildren
+    lines.push('  .overlay(alignment: .topLeading) {')
+    if (orderedAbs.length > 1) lines.push('    ZStack(alignment: .topLeading) {')
+    const itemIndent = orderedAbs.length > 1 ? 3 : 2
+    for (const child of orderedAbs) {
+      const rendered = renderSwiftUINode(ctx, child, depth + 1, node)
+      const ox = round((child.transform?.[4] ?? 0) * scale, 2)
+      const oy = round((child.transform?.[5] ?? 0) * scale, 2)
+      if (ox !== 0 || oy !== 0) rendered.push(`  .offset(x: ${ox}, y: ${oy})`)
+      lines.push(...indentLines(rendered, itemIndent))
+    }
+    if (orderedAbs.length > 1) lines.push('    }')
+    lines.push('  }')
   }
 
   // Clip shape / corner radius
@@ -1845,10 +1868,6 @@ function renderSwiftUINode(
     lines.push(`  .scaleEffect(x: ${transform.flipH ? -1 : 1}, y: ${transform.flipV ? -1 : 1})`)
   }
   lines.push(...swiftSpatialModifiers(node, scale))
-
-  if (parent && parent.layout && parent.layout.mode !== 'none' && node.sizing?.absolute) {
-    lines.push(`  .offset(x: ${round((node.transform?.[4] ?? 0) * scale, 2)}, y: ${round((node.transform?.[5] ?? 0) * scale, 2)})`)
-  }
 
   ctx.visited.delete(node.id)
   return lines
@@ -2142,6 +2161,8 @@ function renderComposeNode(
 
   const children = visibleChildNodes(document, node)
   const hasAutoLayout = !!node.layout && node.layout.mode !== 'none'
+  const flowChildren = hasAutoLayout ? children.filter(child => !child.sizing?.absolute) : children
+  const absoluteChildren = hasAutoLayout ? children.filter(child => !!child.sizing?.absolute) : []
   const parentHasAutoLayout = !!parent?.layout && parent.layout.mode !== 'none'
   const shape = composeShapeExpr(node, scale)
   const { layers: fillLayers, notes: fillNotes } = composeFillLayers(document, node, scale)
@@ -2278,15 +2299,35 @@ function renderComposeNode(
     }
   }
 
+  let paddingMod: string | undefined
   if (hasAutoLayout && node.layout) {
     const [pt, pr, pb, pl] = node.layout.padding.map(v => round(v * scale, 2))
     if (pt || pr || pb || pl) {
-      if (pt === pb && pr === pl && pt === pr) mods.push(`.padding(${pt}.dp)`)
-      else mods.push(`.padding(start = ${pl}.dp, top = ${pt}.dp, end = ${pr}.dp, bottom = ${pb}.dp)`)
+      paddingMod = pt === pb && pr === pl && pt === pr
+        ? `.padding(${pt}.dp)`
+        : `.padding(start = ${pl}.dp, top = ${pt}.dp, end = ${pr}.dp, bottom = ${pb}.dp)`
+      if (absoluteChildren.length === 0) mods.push(paddingMod)
     }
   }
 
   const modChain = `Modifier\n    ${mods.join('\n    ')}`
+  const hasAbsoluteOverlay = hasAutoLayout && absoluteChildren.length > 0
+  const flowModChain = hasAbsoluteOverlay
+    ? `Modifier\n    .fillMaxSize()${paddingMod ? `\n    ${paddingMod}` : ''}`
+    : modChain
+  const wrapComposeAbsoluteOverlay = (flowLines: string[]) => {
+    if (!hasAbsoluteOverlay) {
+      out.push(...flowLines)
+      return
+    }
+    const orderedAbs = reversesLayoutFlow(node.layout) ? [...absoluteChildren].reverse() : absoluteChildren
+    out.push(`Box(\n  modifier = ${modChain}\n) {`)
+    out.push(...indentLines(flowLines, 1))
+    for (const child of orderedAbs) {
+      out.push(...indentLines(renderComposeNode(ctx, child, depth + 1, node), 1))
+    }
+    out.push('}')
+  }
 
   if (node.kind === 'text') {
     const ts = node.textStyle
@@ -2326,29 +2367,32 @@ function renderComposeNode(
     out.push(`Text(\n  ${args.join(',\n  ')}\n)`)
   } else if (hasAutoLayout && node.layout?.mode === 'grid') {
     const layout = node.layout
-    const orderedChildren = reversesLayoutFlow(layout) ? [...children].reverse() : children
+    const orderedChildren = reversesLayoutFlow(layout) ? [...flowChildren].reverse() : flowChildren
     const cols = Math.max(1, layout.gridColumns?.length || layout.columns || 1)
     const hGap = round((layout.gap ?? 0) * scale, 2)
     const vGap = round((layout.lineGap || layout.gap || 0) * scale, 2)
-    out.push(`// Grid layout (${cols} columns)`)
-    out.push(`LazyVerticalGrid(`)
-    out.push(`  columns = GridCells.Fixed(${cols}),`)
-    out.push(`  horizontalArrangement = Arrangement.spacedBy(${hGap}.dp),`)
-    out.push(`  verticalArrangement = Arrangement.spacedBy(${vGap}.dp),`)
-    out.push(`  modifier = ${modChain}`)
-    out.push(`) {`)
+    const flowLines: string[] = [
+      `// Grid layout (${cols} columns)`,
+      'LazyVerticalGrid(',
+      `  columns = GridCells.Fixed(${cols}),`,
+      `  horizontalArrangement = Arrangement.spacedBy(${hGap}.dp),`,
+      `  verticalArrangement = Arrangement.spacedBy(${vGap}.dp),`,
+      `  modifier = ${flowModChain}`,
+      ') {',
+    ]
     for (const child of orderedChildren) {
       const span = Math.max(1, Math.round(child.sizing?.columnSpan ?? 1))
       const itemHead = span > 1 ? `  item(span = { GridItemSpan(${span}) }) {` : '  item {'
-      out.push(itemHead)
-      out.push(...indentLines(renderComposeNode(ctx, child, depth + 1, node), 2))
-      out.push('  }')
+      flowLines.push(itemHead)
+      flowLines.push(...indentLines(renderComposeNode(ctx, child, depth + 1, node), 2))
+      flowLines.push('  }')
     }
-    if (!orderedChildren.length) out.push(`  // ${safeComment(node.name)}`)
-    out.push('}')
+    if (!orderedChildren.length) flowLines.push(`  // ${safeComment(node.name)}`)
+    flowLines.push('}')
+    wrapComposeAbsoluteOverlay(flowLines)
   } else if (hasAutoLayout && node.layout?.mode === 'horizontal') {
     const layout = node.layout
-    const orderedChildren = reversesLayoutFlow(layout) ? [...children].reverse() : children
+    const orderedChildren = reversesLayoutFlow(layout) ? [...flowChildren].reverse() : flowChildren
     const comp = layout.wrap ? 'FlowRow' : 'Row'
     const vAlign = layout.align === 'center' ? 'Alignment.CenterVertically'
       : layout.align === 'end' ? 'Alignment.Bottom' : 'Alignment.Top'
@@ -2357,37 +2401,39 @@ function renderComposeNode(
       layout.wrap
         ? `verticalArrangement = Arrangement.spacedBy(${round((layout.lineGap || layout.gap) * scale, 2)}.dp)`
         : `verticalAlignment = ${vAlign}`,
-      `modifier = ${modChain}`,
+      `modifier = ${flowModChain}`,
     ]
-    out.push(`${comp}(\n  ${headerArgs.join(',\n  ')}\n) {`)
+    const flowLines: string[] = [`${comp}(\n  ${headerArgs.join(',\n  ')}\n) {`]
     if (orderedChildren.length > 0) {
       for (const child of orderedChildren) {
-        out.push(...indentLines(renderComposeNode(ctx, child, depth + 1, node), 1))
+        flowLines.push(...indentLines(renderComposeNode(ctx, child, depth + 1, node), 1))
       }
     } else {
-      out.push(`  // ${safeComment(node.name)}`)
+      flowLines.push(`  // ${safeComment(node.name)}`)
     }
-    out.push('}')
+    flowLines.push('}')
+    wrapComposeAbsoluteOverlay(flowLines)
   } else if (hasAutoLayout && node.layout?.mode === 'vertical') {
     const layout = node.layout
-    const orderedChildren = reversesLayoutFlow(layout) ? [...children].reverse() : children
+    const orderedChildren = reversesLayoutFlow(layout) ? [...flowChildren].reverse() : flowChildren
     const hAlign = layout.align === 'center' || layout.align === 'unsafe-center' ? 'Alignment.CenterHorizontally'
       : layout.align === 'end' || layout.align === 'unsafe-end' ? 'Alignment.End' : 'Alignment.Start'
     const cross = layout.alignContent === 'space-between' ? 'Arrangement.SpaceBetween' : `Arrangement.spacedBy(${round((layout.lineGap ?? layout.gap) * scale, 2)}.dp)`
     const headerArgs = [
       `verticalArrangement = ${composeVerticalArrangement(layout, scale)}`,
       ...(layout.wrap ? [`horizontalArrangement = ${cross}`, `itemHorizontalAlignment = ${hAlign}`] : [`horizontalAlignment = ${hAlign}`]),
-      `modifier = ${modChain}`,
+      `modifier = ${flowModChain}`,
     ]
-    out.push(`${layout.wrap ? 'FlowColumn' : 'Column'}(\n  ${headerArgs.join(',\n  ')}\n) {`)
+    const flowLines: string[] = [`${layout.wrap ? 'FlowColumn' : 'Column'}(\n  ${headerArgs.join(',\n  ')}\n) {`]
     if (orderedChildren.length > 0) {
       for (const child of orderedChildren) {
-        out.push(...indentLines(renderComposeNode(ctx, child, depth + 1, node), 1))
+        flowLines.push(...indentLines(renderComposeNode(ctx, child, depth + 1, node), 1))
       }
     } else {
-      out.push(`  // ${safeComment(node.name)}`)
+      flowLines.push(`  // ${safeComment(node.name)}`)
     }
-    out.push('}')
+    flowLines.push('}')
+    wrapComposeAbsoluteOverlay(flowLines)
   } else {
     out.push(`Box(\n  modifier = ${modChain}\n) {`)
     if (children.length > 0) {

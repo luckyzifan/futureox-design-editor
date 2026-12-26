@@ -1,8 +1,23 @@
-import { effectiveVariableModesForNode } from '../../design-system'
-import type { DesignDocument } from '../../model'
+import type { DesignDocument, DesignNode } from '../../model'
 import { hexToFigmaColor, type FigmaColorSpace } from './colors'
 import { PluginApiError } from './errors'
 import { resourceLimits } from '../../resource-budget'
+
+function componentSetOwner(
+  doc: DesignDocument,
+  componentId: string,
+  parents: ReadonlyMap<string, string>,
+): DesignNode | undefined {
+  let current = parents.get(componentId)
+  for (let depth = 0; current && depth < 128; depth++) {
+    const parent = doc.nodes[current]
+    if (!parent) return undefined
+    if (parent.componentSet) return parent
+    if (parent.kind !== 'section' || parent.component || parent.instance) return undefined
+    current = parents.get(parent.id)
+  }
+  return undefined
+}
 
 /** Reject invalid guest mode insertion before any queued mutation. */
 export function validateNewCollectionMode(modes: readonly string[], name: string): void {
@@ -145,10 +160,27 @@ export function strokeBindingWrites(strokes: unknown[], currentBindings: Record<
   return paintBindingWritesFor('strokes', strokes, currentBindings)
 }
 
+const EFFECT_WRITE_FIELDS: ReadonlyArray<readonly [figmaField: string, kernelField: string]> = [
+  ['color', 'color'],
+  ['radius', 'radius'],
+  ['spread', 'spread'],
+  ['offsetX', 'x'],
+  ['offsetY', 'y'],
+  ['x', 'x'],
+  ['y', 'y'],
+]
+
+const EFFECT_READ_FIELDS: ReadonlyArray<readonly [kernelField: string, figmaField: string]> = [
+  ['color', 'color'],
+  ['radius', 'radius'],
+  ['spread', 'spread'],
+  ['x', 'offsetX'],
+  ['y', 'offsetY'],
+]
+
 export function effectBindingWrites(effects: unknown[], currentBindings: Record<string, string> | undefined): FillBindingWrite[] {
   const writes: FillBindingWrite[] = []
   const kept = new Set<string>()
-  const fields = ['color', 'radius', 'spread', 'x', 'y'] as const
   const bounded = effects.length > 16 ? effects.slice(0, 16) : effects
   bounded.forEach((effect, index) => {
     const bound = effect && typeof effect === 'object' && !Array.isArray(effect)
@@ -156,16 +188,17 @@ export function effectBindingWrites(effects: unknown[], currentBindings: Record<
       : undefined
     if (!bound || typeof bound !== 'object' || Array.isArray(bound)) return
     const entries = bound as Record<string, unknown>
-    for (const field of fields) {
+    for (const [field, kernelField] of EFFECT_WRITE_FIELDS) {
       if (entries[field] === undefined) continue
-      const alias = entries[field]
-      const id = alias && typeof alias === 'object' && !Array.isArray(alias)
-        && (alias as { type?: unknown }).type === 'VARIABLE_ALIAS' && typeof (alias as { id?: unknown }).id === 'string'
-        ? (alias as { id: string }).id
-        : null
-      if (id === null || id === '' || id.length > 128)
-        throw new PluginApiError('invalid_value', `effects[${index}].boundVariables.${field} must be a variable alias with a variable id`)
-      const path = `effects.${index}.${field}`
+      const id = parsePaintVariableAliasId(entries[field], `effects[${index}].boundVariables.${field}`)
+      const path = `effects.${index}.${kernelField}`
+      if (kept.has(path)) {
+        const existing = writes.find(write => write.path === path)
+        if (existing && existing.variableId !== id) {
+          throw new PluginApiError('invalid_value', `effects[${index}].boundVariables.${field} conflicts with offset alias`)
+        }
+        continue
+      }
       kept.add(path)
       writes.push({ path, variableId: id })
     }
@@ -174,6 +207,20 @@ export function effectBindingWrites(effects: unknown[], currentBindings: Record<
     if (EFFECT_BINDING_PATH.test(path) && !kept.has(path)) writes.push({ path, variableId: null })
   }
   return writes
+}
+
+/** Exposes official Figma effect-level `boundVariables` (`color`, `radius`,
+ * `spread`, `offsetX`, `offsetY`) from stored kernel `effects.<i>.*` bindings. */
+export function attachEffectBindings(effects: Record<string, unknown>[], bindings: Record<string, string> | undefined): Record<string, unknown>[] {
+  if (!bindings || !effects.length) return effects
+  return effects.map((mapped, index) => {
+    const fields: Record<string, unknown> = {}
+    for (const [kernelField, figmaField] of EFFECT_READ_FIELDS) {
+      const id = bindings[`effects.${index}.${kernelField}`]
+      if (id) fields[figmaField] = { type: 'VARIABLE_ALIAS', id }
+    }
+    return Object.keys(fields).length ? { ...mapped, boundVariables: fields } : mapped
+  })
 }
 
 export function layoutGridBindingWrites(grids: unknown[], currentBindings: Record<string, string> | undefined): FillBindingWrite[] {
@@ -210,7 +257,16 @@ export function layoutGridBindingWrites(grids: unknown[], currentBindings: Recor
 export type ColorVariableAlphas = { defaultAlpha: number; effectiveAlpha: number }
 
 type OverlayVariable = { collectionId: string; kind: string; values: Record<string, unknown> }
-type OverlayCollection = { modes: string[]; defaultMode: string }
+type OverlayCollection = {
+  modes: string[]
+  defaultMode: string
+  extendsCollectionId?: string
+  overrides?: Record<string, Record<string, unknown>>
+}
+type OverlaySystem = {
+  collections: Record<string, OverlayCollection>
+  variables: Record<string, OverlayVariable>
+}
 
 function record(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined
@@ -224,51 +280,188 @@ function aliasId(value: unknown): string | undefined {
   return undefined
 }
 
-function pendingVariable(document: DesignDocument, pending: readonly unknown[] | undefined, variableId: string): OverlayVariable | undefined {
-  const authored = document.designSystem?.variables?.[variableId]
-  let found: OverlayVariable | undefined = authored
-    ? { collectionId: authored.collection, kind: authored.kind, values: { ...authored.values } }
-    : undefined
+function buildOverlaySystem(document: DesignDocument, pending: readonly unknown[] | undefined): OverlaySystem {
+  const collections: Record<string, OverlayCollection> = {}
+  for (const [id, col] of Object.entries(document.designSystem?.collections ?? {})) {
+    const overrides: Record<string, Record<string, unknown>> | undefined = col.overrides
+      ? Object.fromEntries(Object.entries(col.overrides).map(([varId, modeMap]) => [varId, { ...modeMap }]))
+      : undefined
+    collections[id] = {
+      modes: [...col.modes],
+      defaultMode: col.defaultMode,
+      ...(col.extendsCollectionId ? { extendsCollectionId: col.extendsCollectionId } : {}),
+      ...(overrides ? { overrides } : {}),
+    }
+  }
+  const variables: Record<string, OverlayVariable> = {}
+  for (const [id, variable] of Object.entries(document.designSystem?.variables ?? {})) {
+    variables[id] = { collectionId: variable.collection, kind: variable.kind, values: { ...variable.values } }
+  }
   for (const raw of pending ?? []) {
     const cmd = record(raw)
     if (!cmd) continue
-    if (cmd.type === 'variableCreate' && cmd.id === variableId && typeof cmd.collectionId === 'string' && typeof cmd.kind === 'string') {
-      found = { collectionId: cmd.collectionId, kind: cmd.kind, values: { ...(record(cmd.values) ?? {}) } }
-    } else if (cmd.type === 'collectionRenameMode' && found && cmd.id === found.collectionId && typeof cmd.mode === 'string' && typeof cmd.name === 'string') {
-      if (Object.hasOwn(found.values, cmd.mode)) {
-        found.values[cmd.name] = found.values[cmd.mode]
-        delete found.values[cmd.mode]
+    if (cmd.type === 'collectionCreate' && typeof cmd.id === 'string') {
+      const modes = Array.isArray(cmd.modes) ? cmd.modes.filter((mode): mode is string => typeof mode === 'string') : []
+      collections[cmd.id] = { modes: modes.length ? modes : ['Mode 1'], defaultMode: modes[0] ?? 'Mode 1' }
+    } else if (cmd.type === 'collectionAddMode' && typeof cmd.id === 'string' && typeof cmd.mode === 'string') {
+      const col = collections[cmd.id]
+      if (col && !col.modes.includes(cmd.mode)) col.modes.push(cmd.mode)
+    } else if (cmd.type === 'collectionRenameMode' && typeof cmd.id === 'string' && typeof cmd.mode === 'string' && typeof cmd.name === 'string') {
+      const col = collections[cmd.id]
+      if (col) {
+        const index = col.modes.indexOf(cmd.mode)
+        if (index >= 0) col.modes[index] = cmd.name
+        if (col.defaultMode === cmd.mode) col.defaultMode = cmd.name
+        if (col.overrides) {
+          for (const modeMap of Object.values(col.overrides)) {
+            if (Object.hasOwn(modeMap, cmd.mode)) {
+              modeMap[cmd.name] = modeMap[cmd.mode]
+              delete modeMap[cmd.mode]
+            }
+          }
+        }
       }
-    } else if (cmd.type === 'variableSet' && found && cmd.id === variableId && typeof cmd.mode === 'string') {
-      found.values[cmd.mode] = cmd.value
+      for (const variable of Object.values(variables)) {
+        if (variable.collectionId === cmd.id && Object.hasOwn(variable.values, cmd.mode)) {
+          variable.values[cmd.name] = variable.values[cmd.mode]
+          delete variable.values[cmd.mode]
+        }
+      }
+    } else if (cmd.type === 'collectionRemoveMode' && typeof cmd.id === 'string' && typeof cmd.mode === 'string') {
+      const col = collections[cmd.id]
+      if (col) {
+        col.modes = col.modes.filter(mode => mode !== cmd.mode)
+        if (col.overrides) {
+          for (const modeMap of Object.values(col.overrides)) delete modeMap[cmd.mode]
+        }
+      }
+    } else if (cmd.type === 'variableCreate' && typeof cmd.id === 'string' && typeof cmd.collectionId === 'string' && typeof cmd.kind === 'string') {
+      variables[cmd.id] = { collectionId: cmd.collectionId, kind: cmd.kind, values: { ...(record(cmd.values) ?? {}) } }
+    } else if (cmd.type === 'variableSet' && typeof cmd.id === 'string' && typeof cmd.mode === 'string') {
+      const variable = variables[cmd.id]
+      if (variable) variable.values[cmd.mode] = cmd.value
     }
   }
-  return found
+  return { collections, variables }
 }
 
-function pendingCollection(document: DesignDocument, pending: readonly unknown[] | undefined, collectionId: string): OverlayCollection | undefined {
-  const authored = document.designSystem?.collections?.[collectionId]
-  let found: OverlayCollection | undefined = authored
-    ? { modes: [...authored.modes], defaultMode: authored.defaultMode }
-    : undefined
-  for (const raw of pending ?? []) {
-    const cmd = record(raw)
-    if (!cmd || cmd.id !== collectionId) continue
-    if (cmd.type === 'collectionCreate') {
-      const modes = Array.isArray(cmd.modes) ? cmd.modes.filter((mode): mode is string => typeof mode === 'string') : []
-      found = { modes: modes.length ? modes : ['Mode 1'], defaultMode: modes[0] ?? 'Mode 1' }
-    } else if (!found) continue
-    else if (cmd.type === 'collectionAddMode' && typeof cmd.mode === 'string') {
-      if (!found.modes.includes(cmd.mode)) found.modes.push(cmd.mode)
-    } else if (cmd.type === 'collectionRenameMode' && typeof cmd.mode === 'string' && typeof cmd.name === 'string') {
-      const index = found.modes.indexOf(cmd.mode)
-      if (index >= 0) found.modes[index] = cmd.name
-      if (found.defaultMode === cmd.mode) found.defaultMode = cmd.name
-    } else if (cmd.type === 'collectionRemoveMode' && typeof cmd.mode === 'string') {
-      found.modes = found.modes.filter(mode => mode !== cmd.mode)
+function overlayInheritanceChain(overlay: OverlaySystem, collectionId: string): string[] | undefined {
+  if (!Object.hasOwn(overlay.collections, collectionId)) return undefined
+  const chain: string[] = [collectionId]
+  const seen = new Set<string>([collectionId])
+  let current = collectionId
+  for (let depth = 0; depth < 16; depth++) {
+    const parentId = overlay.collections[current]?.extendsCollectionId
+    if (!parentId) return chain
+    if (seen.has(parentId) || !Object.hasOwn(overlay.collections, parentId)) return undefined
+    seen.add(parentId)
+    chain.push(parentId)
+    current = parentId
+  }
+  return undefined
+}
+
+function uniqueExtendingInScope(
+  overlay: OverlaySystem,
+  baseCollectionId: string,
+  scope: Record<string, string>,
+): string | undefined {
+  const baseSelected = Object.hasOwn(scope, baseCollectionId)
+  const candidates: Array<{ id: string; chain: string[] }> = []
+  for (const cid of Object.keys(scope)) {
+    if (cid === baseCollectionId || !Object.hasOwn(overlay.collections, cid)) continue
+    const col = overlay.collections[cid]
+    if (!col.extendsCollectionId) continue
+    if (baseSelected && scope[cid] === col.defaultMode) continue
+    const chain = overlayInheritanceChain(overlay, cid)
+    if (chain && chain.includes(baseCollectionId)) candidates.push({ id: cid, chain })
+  }
+  if (candidates.length === 0) return undefined
+  if (candidates.length === 1) return candidates[0].id
+  candidates.sort((a, b) => b.chain.length - a.chain.length)
+  const deepest = candidates[0]
+  const deepestSet = new Set(deepest.chain)
+  return candidates.slice(1).every(other => deepestSet.has(other.id)) ? deepest.id : undefined
+}
+
+function extendingCollectionForScopes(
+  overlay: OverlaySystem,
+  baseCollectionId: string,
+  scopes: readonly Record<string, string>[],
+): string | undefined {
+  for (const scope of scopes) {
+    const child = uniqueExtendingInScope(overlay, baseCollectionId, scope)
+    if (child) return child
+    if (Object.hasOwn(scope, baseCollectionId)) return undefined
+  }
+  return undefined
+}
+
+function modeForScopes(
+  scopes: readonly Record<string, string>[],
+  collectionId: string,
+  col: OverlayCollection,
+): string {
+  for (const scope of scopes) {
+    if (Object.hasOwn(scope, collectionId)) {
+      const selected = scope[collectionId]
+      return col.modes.includes(selected) ? selected : col.defaultMode
     }
   }
-  return found
+  return col.defaultMode
+}
+
+/** Ordered innermost-to-outermost mode scopes mirroring Rust `Modes`. */
+function nodeModeScopes(
+  document: DesignDocument,
+  nodeId: string,
+  parentIndex?: ReadonlyMap<string, string>,
+): Record<string, string>[] {
+  const scopes: Record<string, string>[] = []
+  const parents = parentIndex ?? (() => {
+    const index = new Map<string, string>()
+    for (const node of Object.values(document.nodes)) {
+      for (const child of node.children) index.set(child, node.id)
+    }
+    return index
+  })()
+  const chain: DesignNode[] = []
+  const seen = new Set<string>()
+  let current: string | undefined = nodeId
+  while (current && !seen.has(current)) {
+    seen.add(current)
+    const node = document.nodes[current]
+    if (!node) break
+    chain.push(node)
+    current = parents.get(current)
+  }
+  for (const node of chain) {
+    const replaces = node.instance && !node.instanceOrigin &&
+      Object.hasOwn(node.instance.overrides.$root || {}, 'variableModes')
+    if (replaces && node.instance) {
+      const rootModes = node.instance.overrides.$root.variableModes as Record<string, string> | undefined
+      if (rootModes && Object.keys(rootModes).length) scopes.push(rootModes)
+      continue
+    }
+    if (node.variableModes && Object.keys(node.variableModes).length) scopes.push(node.variableModes)
+    if (node.instance && !node.instanceOrigin) {
+      const template = document.nodes[node.instance.componentId]
+      if (template?.variableModes && Object.keys(template.variableModes).length) scopes.push(template.variableModes)
+      if (template) {
+        const set = componentSetOwner(document, template.id, parents)
+        if (set?.variableModes && Object.keys(set.variableModes).length) scopes.push(set.variableModes)
+      }
+    }
+  }
+  const rootId = chain[chain.length - 1]?.id
+  const page = rootId
+    ? document.pages.find(candidate => candidate.id === rootId || candidate.children.includes(rootId))
+    : undefined
+  if (page?.variableModes && Object.keys(page.variableModes).length) scopes.push(page.variableModes)
+  if (document.designSystem?.activeModes && Object.keys(document.designSystem.activeModes).length) {
+    scopes.push(document.designSystem.activeModes)
+  }
+  return scopes
 }
 
 function colorAlpha(value: unknown, colorSpace: FigmaColorSpace): number | undefined {
@@ -285,29 +478,70 @@ function colorAlpha(value: unknown, colorSpace: FigmaColorSpace): number | undef
 }
 
 function variableAlpha(
-  document: DesignDocument,
-  pending: readonly unknown[] | undefined,
+  overlay: OverlaySystem,
   variableId: string,
-  modes: Record<string, string>,
+  scopes: readonly Record<string, string>[],
   colorSpace: FigmaColorSpace,
   depth = 0,
+  collectionHint?: string,
 ): number | undefined {
   if (depth >= 16) return undefined
-  const variable = pendingVariable(document, pending, variableId)
+  const variable = overlay.variables[variableId]
   if (!variable || variable.kind !== 'color') return undefined
-  const collection = pendingCollection(document, pending, variable.collectionId)
-  if (!collection) return undefined
-  const selected = modes[variable.collectionId]
-  const mode = selected && collection.modes.includes(selected) ? selected : collection.defaultMode
-  const value = variable.values[mode] ?? variable.values[collection.defaultMode] ?? Object.values(variable.values)[0]
+  if (!Object.hasOwn(overlay.collections, variable.collectionId)) return undefined
+  let resolveCol = variable.collectionId
+  if (collectionHint !== undefined) {
+    const hintChain = overlayInheritanceChain(overlay, collectionHint)
+    if (hintChain && hintChain.includes(variable.collectionId)) resolveCol = collectionHint
+    else resolveCol = extendingCollectionForScopes(overlay, variable.collectionId, scopes) ?? variable.collectionId
+  } else {
+    resolveCol = extendingCollectionForScopes(overlay, variable.collectionId, scopes) ?? variable.collectionId
+  }
+  const startCol = overlay.collections[resolveCol]
+  if (!startCol) return undefined
+  const requestedMode = modeForScopes(scopes, resolveCol, startCol)
+  const chain = overlayInheritanceChain(overlay, resolveCol)
+  if (!chain) return undefined
+  let value: unknown
+  for (let step = 0; step < chain.length; step++) {
+    const cid = chain[step]
+    const col = overlay.collections[cid]
+    const mode = step === 0
+      ? requestedMode
+      : col.modes.includes(requestedMode) ? requestedMode : col.defaultMode
+    const overrideVal = col.overrides?.[variableId]?.[mode]
+    if (overrideVal !== undefined) {
+      value = overrideVal
+      break
+    }
+    if (variable.collectionId === cid) {
+      value = variable.values[mode] ?? variable.values[col.defaultMode] ?? Object.values(variable.values)[0]
+      break
+    }
+  }
   const alias = aliasId(value)
-  if (alias) return variableAlpha(document, pending, alias, modes, colorSpace, depth + 1)
+  if (alias) return variableAlpha(overlay, alias, scopes, colorSpace, depth + 1, resolveCol)
   return colorAlpha(value, colorSpace)
+}
+
+/** Resolve the active collection (extended or base) owning `variableId` at `nodeId`
+ * using layered node/page/document mode scopes matching Rust `Modes`. */
+export function resolveConsumerVariableCollection(
+  document: DesignDocument,
+  variableId: string,
+  nodeId: string,
+  parents?: ReadonlyMap<string, string>,
+): string | undefined {
+  const variable = document.designSystem?.variables?.[variableId]
+  if (!variable || !document.nodes[nodeId]) return undefined
+  const overlay = buildOverlaySystem(document, undefined)
+  const scopes = nodeModeScopes(document, nodeId, parents)
+  return extendingCollectionForScopes(overlay, variable.collection, scopes) ?? variable.collection
 }
 
 /** Resolve a color variable's alpha in its default mode and at the node's effective modes.
  * Pending plugin commands are applied as an overlay so variables created earlier in the
- * same plugin turn serialize with the correct alpha. */
+ * same plugin turn serialize with the correct alpha, including extended collection overrides. */
 export function colorVariableAlphas(
   document: DesignDocument,
   pending: readonly unknown[] | undefined,
@@ -315,10 +549,11 @@ export function colorVariableAlphas(
   nodeId: string | undefined,
   colorSpace: FigmaColorSpace,
 ): ColorVariableAlphas | undefined {
-  const defaultAlpha = variableAlpha(document, pending, variableId, {}, colorSpace)
+  const overlay = buildOverlaySystem(document, pending)
+  const defaultAlpha = variableAlpha(overlay, variableId, [], colorSpace)
   if (defaultAlpha === undefined) return undefined
-  const modes = nodeId && document.nodes[nodeId] ? effectiveVariableModesForNode(document, nodeId) : {}
-  const effectiveAlpha = variableAlpha(document, pending, variableId, modes, colorSpace)
+  const scopes = nodeId && document.nodes[nodeId] ? nodeModeScopes(document, nodeId) : []
+  const effectiveAlpha = variableAlpha(overlay, variableId, scopes, colorSpace)
   return effectiveAlpha === undefined ? undefined : { defaultAlpha, effectiveAlpha }
 }
 

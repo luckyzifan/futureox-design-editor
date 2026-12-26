@@ -598,6 +598,9 @@ test('get_symbol_overrides reads more than 12 text children plus image, style, v
         const parentId = node?.parentId === 'inner-component' ? 'inner-component' : node?.parentId
         return { ...base, result: { node, parentId } }
       }
+      if (name === 'design_document_get') {
+        return { ...base, result: { id: doc.id, designSystem: {} } }
+      }
       if (name === 'design_component_get') {
         if (args.params.componentId === 'component') return { ...base, result: { id: 'component', component: { disabledOverrides: [] }, children: sourceChildren, template } }
         if (args.params.componentId === 'inner-component') return { ...base, result: { id: 'inner-component', component: { disabledOverrides: [] }, children: ['inner-text'], template: componentTemplate } }
@@ -646,7 +649,10 @@ test('#7248 get_symbol_overrides traverses swapped nested component trees, prote
           const found = nodes.get(id)
           return found ? { ...base, result: { node: found.node, parentId: found.parentId } } : { ok: false, error: { code: 'not_found' } }
         }
-        if (name === 'design_component_get') {
+        if (name === 'design_document_get') {
+        return { ...base, result: { id: doc.id, designSystem: {} } }
+      }
+      if (name === 'design_component_get') {
           const comp = components.get(args.params.componentId)
           return comp ? { ...base, result: comp } : { ok: false, error: { code: 'not_found' } }
         }
@@ -846,4 +852,298 @@ test('get_comments filters local review threads by frameID and sectionID and rej
   assert.equal((await facade.callTool('get_comments', { frameID: '' })).error.code, 'invalid_params')
   assert.equal((await facade.callTool('get_comments', { unread: true })).error.code, 'unsupported_filter')
   assert.equal((await facade.callTool('get_comments', { unread: 'yes' })).error.code, 'invalid_params')
+})
+
+test('#7358 get_layer_tree_summary excludes external library, Figma internal, and Sketch auxiliary pages on both full and direct lookups', async () => {
+  const fullDoc = {
+    id: doc.id,
+    name: 'Hidden pages fixture',
+    nodeCount: 4,
+    pages: [
+      { id: 'page-1', name: 'Main Page', children: ['frame-1'] },
+      { id: 'page-lib', name: 'Library • Design Kit', children: ['lib-comp-1'] },
+      { id: 'page-internal', name: 'Internal', children: ['int-comp-1'] },
+      { id: 'page-aux', name: 'Templates Auxiliary', children: ['aux-frame-1'] },
+    ],
+    nodes: {
+      'frame-1': { id: 'frame-1', name: 'Home', kind: 'frame', transform: [1, 0, 0, 1, 0, 0], width: 375, height: 812, children: [] },
+      'lib-comp-1': { id: 'lib-comp-1', name: 'LibButton', kind: 'frame', transform: [1, 0, 0, 1, 0, 0], width: 100, height: 40, component: {}, children: [] },
+      'int-comp-1': { id: 'int-comp-1', name: 'InternalMaster', kind: 'frame', transform: [1, 0, 0, 1, 0, 0], width: 100, height: 40, component: {}, children: [] },
+      'aux-frame-1': { id: 'aux-frame-1', name: 'AuxTemplate', kind: 'frame', transform: [1, 0, 0, 1, 0, 0], width: 200, height: 200, children: [] },
+    },
+    designSystem: {
+      libraries: {
+        'lib-kit': { name: 'Design Kit', pageId: 'page-lib', componentIds: ['lib-comp-1'] },
+      },
+      sketchContainers: {
+        figDocument: { source: 'figma', internalPages: ['page-internal'] },
+        sketchAuxiliaryPages: { 'page-aux': 'Templates Auxiliary' },
+      },
+    },
+  }
+  const facade = new SketchCompatibilityBackend({ connect: async () => native({ ...success, result: fullDoc }).backend })
+
+  // Full traversal only exposes user page-1 and its nodes.
+  const all = await facade.callTool('get_layer_tree_summary', { targetDocumentID: doc.id, expectedSession: 5, expectedRevision: 9 })
+  assert.equal(all.ok, true)
+  assert.equal(all.result.visited, 1)
+  assert.match(all.result.text, /Page "Main Page" id=page-1/)
+  assert.match(all.result.text, /id=frame-1/)
+  assert.doesNotMatch(all.result.text, /page-lib|LibButton|lib-comp-1/)
+  assert.doesNotMatch(all.result.text, /page-internal|InternalMaster|int-comp-1/)
+  assert.doesNotMatch(all.result.text, /page-aux|AuxTemplate|aux-frame-1/)
+
+  // Direct user page & node lookups succeed.
+  const directUserPage = await facade.callTool('get_layer_tree_summary', { pageID: 'page-1' })
+  assert.equal(directUserPage.ok, true)
+  assert.equal(directUserPage.result.visited, 1)
+  const directUserNode = await facade.callTool('get_layer_tree_summary', { layerID: 'frame-1' })
+  assert.equal(directUserNode.ok, true)
+  assert.equal(directUserNode.result.visited, 1)
+
+  // Direct pageID lookups for hidden/read-only pages return not_found.
+  for (const pageID of ['page-lib', 'page-internal', 'page-aux']) {
+    const res = await facade.callTool('get_layer_tree_summary', { pageID })
+    assert.equal(res.ok, false)
+    assert.equal(res.error.code, 'not_found')
+  }
+
+  // Direct layerID and rootID lookups for nodes inside hidden/read-only pages return not_found.
+  for (const hiddenNodeId of ['lib-comp-1', 'int-comp-1', 'aux-frame-1']) {
+    const byLayer = await facade.callTool('get_layer_tree_summary', { layerID: hiddenNodeId })
+    assert.equal(byLayer.ok, false)
+    assert.equal(byLayer.error.code, 'not_found')
+    const byRoot = await facade.callTool('get_layer_tree_summary', { rootID: hiddenNodeId })
+    assert.equal(byRoot.ok, false)
+    assert.equal(byRoot.error.code, 'not_found')
+  }
+
+  // Full snapshot completeness check still validates hidden pages and malformed metadata fails closed.
+  const badSnapshots = [
+    { ...fullDoc, nodeCount: 1 },
+    { ...fullDoc, nodes: { ...fullDoc.nodes, 'lib-comp-1': { ...fullDoc.nodes['lib-comp-1'], id: 'wrong' } } },
+    { ...fullDoc, designSystem: [] },
+    { ...fullDoc, designSystem: { libraries: [] } },
+    { ...fullDoc, designSystem: { libraries: { bad: { name: 'Bad', pageId: '' } } } },
+    { ...fullDoc, designSystem: { sketchContainers: [] } },
+    { ...fullDoc, designSystem: { sketchContainers: { figDocument: [] } } },
+    { ...fullDoc, designSystem: { sketchContainers: { figDocument: { internalPages: [''] } } } },
+    { ...fullDoc, designSystem: { sketchContainers: { sketchAuxiliaryPages: [] } } },
+  ]
+  for (const badDoc of badSnapshots) {
+    const badFacade = new SketchCompatibilityBackend({ connect: async () => native({ ...success, result: badDoc }).backend })
+    const res = await badFacade.callTool('get_layer_tree_summary', {})
+    assert.equal(res.ok, false)
+    assert.equal(res.error.code, 'invalid_document_snapshot')
+  }
+})
+
+test('#7371 get_symbol_overrides honors propertyValues, instance-only styleRefs/bindings, top-down visible image fills, and Sketch allowsOverrides:false', async () => {
+  const buildFacade = ({ overrides = {}, propertyValues = {}, nodeMetadata = {}, extraComponents = new Map(), extraNodes = new Map() } = {}) => {
+    const calledMethods = []
+    const nodes = new Map([
+      ['btn_title', {
+        parentId: 'comp_btn',
+        node: { id: 'btn_title', kind: 'text', name: 'Title', text: 'Submit', componentKey: 'title_key', children: [] },
+      }],
+      ['btn_subtitle', {
+        parentId: 'comp_btn',
+        node: { id: 'btn_subtitle', kind: 'text', name: 'Subtitle', text: 'Sub', componentKey: 'sub_key', children: [] },
+      }],
+      ['btn_bg', {
+        parentId: 'comp_btn',
+        node: { id: 'btn_bg', kind: 'rectangle', name: 'Background', componentKey: 'bg_key', children: [] },
+      }],
+      ['btn_photo', {
+        parentId: 'comp_btn',
+        node: {
+          id: 'btn_photo', kind: 'rectangle', name: 'Photo', componentKey: 'photo_key', children: [],
+          fills: [
+            { kind: 'image', visible: true, image: 'asset://bottom-cover.png' },
+            { kind: 'image', visible: true, image: 'asset://top-active.png' },
+            { kind: 'image', visible: false, image: 'asset://top-hidden.png' },
+          ],
+        },
+      }],
+      ['btn_icon_slot', {
+        parentId: 'comp_btn',
+        node: {
+          id: 'btn_icon_slot', kind: 'frame', name: 'IconSlot', componentKey: 'icon_slot_key', children: [],
+          instance: { componentId: 'comp_icon_a', overrides: {}, propertyValues: {} },
+        },
+      }],
+      ['icon_a_label', {
+        parentId: 'comp_icon_a',
+        node: { id: 'icon_a_label', kind: 'text', name: 'IconALabel', text: 'Icon A', componentKey: 'icon_a_label', children: [] },
+      }],
+      ['icon_b_label', {
+        parentId: 'comp_icon_b',
+        node: { id: 'icon_b_label', kind: 'text', name: 'IconBLabel', text: 'Icon B', componentKey: 'icon_b_label', children: [] },
+      }],
+      ...extraNodes,
+    ])
+    const components = new Map([
+      ['comp_btn', {
+        id: 'comp_btn',
+        component: {
+          disabledOverrides: [],
+          properties: {
+            prop_title: { name: 'Title', kind: 'text', targetKey: 'title_key', alsoTargets: ['sub_key'], defaultValue: 'Submit' },
+            prop_icon: { name: 'Icon', kind: 'instance-swap', targetKey: 'icon_slot_key', defaultValue: 'comp_icon_a' },
+          },
+        },
+        children: ['btn_title', 'btn_subtitle', 'btn_bg', 'btn_photo', 'btn_icon_slot'],
+        template: {
+          title_key: 'btn_title',
+          sub_key: 'btn_subtitle',
+          bg_key: 'btn_bg',
+          photo_key: 'btn_photo',
+          icon_slot_key: 'btn_icon_slot',
+        },
+      }],
+      ['comp_icon_a', {
+        id: 'comp_icon_a',
+        component: { disabledOverrides: [] },
+        children: ['icon_a_label'],
+        template: { icon_a_label: 'icon_a_label' },
+      }],
+      ['comp_icon_b', {
+        id: 'comp_icon_b',
+        component: { disabledOverrides: [] },
+        children: ['icon_b_label'],
+        template: { icon_b_label: 'icon_b_label' },
+      }],
+      ...extraComponents,
+    ])
+    const operation = {
+      target: { documentId: doc.id, session: 8 },
+      listTools: () => ['design_document_get', 'design_node_get', 'design_component_get'].map(name => ({ name })),
+      callTool: async (name, args) => {
+        calledMethods.push(name)
+        const base = { ok: true, documentId: doc.id, session: 8, revision: 12 }
+        if (name === 'design_document_get') {
+          return {
+            ...base,
+            result: {
+              id: doc.id,
+              designSystem: { sketchContainers: { nodeMetadata } },
+            },
+          }
+        }
+        if (name === 'design_node_get') {
+          const id = args.params.id
+          if (id === 'inst_btn') {
+            return {
+              ...base,
+              result: {
+                node: {
+                  id: 'inst_btn', kind: 'frame', name: 'BtnInstance', instanceOrigin: null,
+                  instance: { componentId: 'comp_btn', overrides, propertyValues },
+                },
+                parentId: 'page',
+              },
+            }
+          }
+          const found = nodes.get(id)
+          return found ? { ...base, result: { node: found.node, parentId: found.parentId } } : { ok: false, error: { code: 'not_found' } }
+        }
+        if (name === 'design_component_get') {
+          const comp = components.get(args.params.componentId)
+          return comp ? { ...base, result: comp } : { ok: false, error: { code: 'not_found' } }
+        }
+        return { ok: false, error: { code: 'unsupported_method' } }
+      },
+    }
+    return { facade: new SketchCompatibilityBackend({ connect: async () => operation }), calledMethods }
+  }
+
+  // 1. Combined repro: propertyValues (text + alsoTargets + instance-swap), instance-only styleRefs/bindings, top-down visible image fills, allowsOverrides:false
+  const { facade, calledMethods } = buildFacade({
+    propertyValues: { prop_title: 'Confirm Order', prop_icon: 'comp_icon_b' },
+    overrides: {
+      sub_key: { text: 'Explicit Subtitle Wins' },
+      bg_key: {
+        styleRefs: { fills: 'style_brand_fill' },
+        bindings: { 'fills.0.color': 'var_brand_primary' },
+      },
+      photo_key: {
+        fills: [
+          { kind: 'image', visible: true, image: 'asset://override-bottom.png' },
+          { kind: 'image', visible: true, image: 'asset://override-top.png' },
+          { kind: 'image', visible: false, image: 'asset://override-top-hidden.png' },
+        ],
+      },
+      'icon_slot_key/icon_b_label': { text: 'Swapped B Text' },
+    },
+    nodeMetadata: {
+      comp_btn: { bindings: { sketchLayerFlags: JSON.stringify({ allowsOverrides: false }) } },
+    },
+  })
+
+  const res = await facade.callTool('get_symbol_overrides', {
+    targetDocumentID: doc.id, instanceID: 'inst_btn', expectedSession: 8, expectedRevision: 12,
+  })
+  assert.equal(res.ok, true)
+  assert.ok(calledMethods.includes('design_document_get'))
+  const rows = res.result.rows
+
+  // Text propertyValues populated on primary target
+  const titleRow = rows.find(r => r.templateKey === 'title_key' && r.property === 'stringValue')
+  assert.equal(titleRow.storedText, 'Confirm Order')
+  assert.equal(titleRow.storedValue, 'Confirm Order')
+  // Explicit override takes precedence over propertyValues (matching Rust expansion)
+  const subRow = rows.find(r => r.templateKey === 'sub_key' && r.property === 'stringValue')
+  assert.equal(subRow.storedText, 'Explicit Subtitle Wins')
+  // Instance-swap via propertyValues resolves comp_icon_b and recurses into IconBLabel (dropping IconALabel)
+  const slotRow = rows.find(r => r.templateKey === 'icon_slot_key' && r.property === 'symbolID')
+  assert.equal(slotRow.sourceValue, 'comp_icon_a')
+  assert.equal(slotRow.storedValue, 'comp_icon_b')
+  assert.equal(rows.find(r => r.sourceLayerID === 'icon_a_label'), undefined)
+  const iconBLabel = rows.find(r => r.templateKey === 'icon_slot_key/icon_b_label')
+  assert.ok(iconBLabel)
+  assert.equal(iconBLabel.sourceLayerID, 'icon_b_label')
+  assert.equal(iconBLabel.storedText, 'Swapped B Text')
+  // Instance-only styleRefs and bindings on unstyled master layer are reported
+  const bgStyleRow = rows.find(r => r.templateKey === 'bg_key' && r.property === 'layerStyle')
+  assert.deepEqual(bgStyleRow, {
+    sourceLayerID: 'btn_bg',
+    templateKey: 'bg_key',
+    name: 'Background',
+    property: 'layerStyle',
+    styleField: 'fills',
+    sourceValue: null,
+    storedValue: 'style_brand_fill',
+    editableInSource: false,
+  })
+  const bgBindingRow = rows.find(r => r.templateKey === 'bg_key' && r.property === 'colorVariable')
+  assert.deepEqual(bgBindingRow, {
+    sourceLayerID: 'btn_bg',
+    templateKey: 'bg_key',
+    name: 'Background',
+    property: 'colorVariable',
+    bindingPath: 'fills.0.color',
+    sourceValue: null,
+    storedValue: 'var_brand_primary',
+    editableInSource: false,
+  })
+  // Top-down visible image fills selected on both source and instance override
+  const photoRow = rows.find(r => r.templateKey === 'photo_key' && r.property === 'image')
+  assert.equal(photoRow.sourceValue, 'asset://top-active.png')
+  assert.equal(photoRow.storedValue, 'asset://override-top.png')
+  // Root master allowsOverrides:false disables every row including nested swapped children
+  assert.ok(rows.every(r => r.editableInSource === false))
+
+  // 2. Nested-only allowsOverrides:false only disables nested component rows while keeping outer rows editable
+  const nestedLocked = buildFacade({
+    propertyValues: { prop_icon: 'comp_icon_b' },
+    nodeMetadata: {
+      comp_icon_b: { bindings: { sketchLayerFlags: JSON.stringify({ allowsOverrides: false }) } },
+    },
+  })
+  const nestedRes = await nestedLocked.facade.callTool('get_symbol_overrides', {
+    targetDocumentID: doc.id, instanceID: 'inst_btn', expectedSession: 8, expectedRevision: 12,
+  })
+  assert.equal(nestedRes.ok, true)
+  assert.equal(nestedRes.result.rows.find(r => r.templateKey === 'title_key')?.editableInSource, true)
+  assert.equal(nestedRes.result.rows.find(r => r.templateKey === 'icon_slot_key/icon_b_label')?.editableInSource, false)
 })

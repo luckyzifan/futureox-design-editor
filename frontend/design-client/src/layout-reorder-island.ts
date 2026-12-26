@@ -1,4 +1,5 @@
 import type { DesignDocument, DesignNode } from './model'
+import { hasSketchLayoutMetadata } from './sketch-node-bindings'
 
 /** A flow reorder whose layout inputs live in one ancestor island.
  * Anything that can see another page, a component, text measurement or a
@@ -7,12 +8,12 @@ export function sameChildOrder(current: readonly string[], next: readonly string
   return current.length === next.length && next.every((id, index) => id === current[index])
 }
 
-function blocks(node: DesignNode | undefined): boolean {
+function blocks(doc: DesignDocument, node: DesignNode | undefined): boolean {
   return !!node && !!(node.component || node.componentSet || node.componentKey != null || node.instance ||
     node.instanceOrigin || node.booleanOperation || node.connector || node.repeat || node.textPath || node.graphic ||
     node.kind === 'text' || (node.board?.kind === 'code-block' && node.board.language) ||
     Object.keys(node.bindings || {}).length || Object.keys(node.styleRefs || {}).length ||
-    Object.keys(node.variableModes || {}).length)
+    Object.keys(node.variableModes || {}).length || hasSketchLayoutMetadata(doc, node.id))
 }
 
 function reflows(node: DesignNode): boolean {
@@ -71,7 +72,7 @@ export function layoutFlowIsland(
     seen.add(at)
     const node = doc.nodes[at]
     if (!node) break
-    if (blocks(node)) return undefined
+    if (blocks(doc, node)) return undefined
     if (reflows(node)) root = at
     at = parents.get(at)
   }
@@ -81,7 +82,7 @@ export function layoutFlowIsland(
   const visit = (id: string): boolean => {
     if (nodes[id]) return true
     const source = doc.nodes[id]
-    if (!source || blocks(source)) return false
+    if (!source || blocks(doc, source)) return false
     const node = id === frameId ? { ...source, children: [...nextChildren] } : source
     nodes[id] = node
     return node.children.every(visit)

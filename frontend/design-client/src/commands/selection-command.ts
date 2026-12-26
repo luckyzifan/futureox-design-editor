@@ -11,6 +11,7 @@ import type { AlignCommand } from '../align-engine'
 import { isMultiFrameSelection, multiFrameAlignPatches } from '../multi-edit'
 import { parentRebaseMatrix, rebaseAnimationTracksForReparent, rebaseNodeAnimations } from '../animation-rebase'
 import { absoluteSizing, clearGridPlacement, clearNonLayoutSizing, reconcileWrappedSizing } from '../layout-sizing'
+import { clearBooleanOperandOperation, reconcileBooleanContainerOperands } from '../boolean-subpath-ops'
 import { isSketchHotspot } from '../sketch-hotspot'
 
 /** Internal command facts, not caller-supplied authority or an API version.
@@ -451,8 +452,10 @@ export function applySelectionUnwrap(doc: DesignDocument, plan: SelectionUnwrap)
         delete child.maskType
         if (child.maskChain === 'start') delete child.maskChain
       }
+      clearBooleanOperandOperation(child)
       revealed.push(id)
     }
+    if (parentNode?.booleanOperation) reconcileBooleanContainerOperands(doc, entry.parent)
     delete doc.nodes[entry.id]
   }
   return revealed

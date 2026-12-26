@@ -92,7 +92,7 @@ export type CanvasMoveIntent = {
   point: Point
   force: boolean
   preserveParent: boolean
-  allowOversize?: boolean; startPoint?: Point
+  allowOversize?: boolean; startPoint?: Point; ignoreAutoLayout?: boolean
 }
 
 /** Internal audit receipt, not replay authorization. The normalized document is

@@ -3,7 +3,8 @@ import type { EditorCommand } from './editor-commands'
 import type { InterfaceLocale } from './interface-preference'
 import { defaultNodeName, node, paint, type DesignDocument, type DesignNode } from './model'
 import { isEffectivelyHidden, isEffectivelyLocked } from './layer-lock'
-import { allParents, type ParentMap } from './geometry'
+import { allParents, apply, bounds, boxPoints, worldMatrix, type ParentMap } from './geometry'
+import { isProtectedPage, pageDivider } from './fig-document'
 import { isSketchHotspot } from './sketch-hotspot'
 import { componentSourceId } from './component-navigation'
 import { instanceHasChanges } from './components'
@@ -70,15 +71,28 @@ export function canToggleSketchMaskMode(nodes: readonly DesignNode[]): boolean {
   return nodes.length > 0 && nodes.every(n => !!n.mask && !n.instanceOrigin)
 }
 
-export function canToggleSketchTemplate(doc: DesignDocument, nodes: readonly DesignNode[]): boolean {
-  return nodes.length > 0 && nodes.every(layer =>
-    layer.kind === 'frame' &&
-    !layer.component &&
-    !layer.componentSet &&
-    !layer.instance &&
-    !layer.instanceOrigin &&
-    !isSketchHotspot(doc, layer),
+export function canToggleSketchTemplate(
+  doc: DesignDocument,
+  nodes: readonly DesignNode[],
+  parents?: ParentMap,
+): boolean {
+  if (!nodes.length) return false
+  const parentMap = parents ?? allParents(doc)
+  const editablePages = new Set(
+    doc.pages.filter(page => !isProtectedPage(doc, page.id) && !pageDivider(page)).map(page => page.id),
   )
+  return nodes.every(layer => {
+    const parentId = parentMap.get(layer.id)
+    return (
+      layer.kind === 'frame' &&
+      !layer.component &&
+      !layer.componentSet &&
+      !layer.instance &&
+      !layer.instanceOrigin &&
+      !isSketchHotspot(doc, layer) &&
+      Boolean(parentId && editablePages.has(parentId))
+    )
+  })
 }
 
 export function canAttachOrToggleSketchTextOnPath(
@@ -86,17 +100,23 @@ export function canAttachOrToggleSketchTextOnPath(
   nodes: readonly DesignNode[],
   parents: ParentMap,
 ): boolean {
-  const textLayer = nodes.find(n => n.kind === 'text')
-  if (!textLayer) return false
-  if (isEffectivelyLocked(doc, textLayer.id, parents) || isEffectivelyHidden(doc, textLayer.id, parents)) return false
-  if (insideComponentInstance(doc, textLayer, parents)) return false
-  const isPathShape = (n: DesignNode) =>
-    !['text', 'frame', 'section', 'group', 'slice'].includes(n.kind) &&
-    !n.booleanOperation &&
+  if (!nodes.length) return false
+  const isEditable = (n: DesignNode) =>
     !isEffectivelyLocked(doc, n.id, parents) &&
     !isEffectivelyHidden(doc, n.id, parents) &&
     !insideComponentInstance(doc, n, parents)
-  return nodes.every(n => n.kind === 'text' || isPathShape(n))
+  const isPathShape = (n: DesignNode) =>
+    !['text', 'frame', 'section', 'group', 'slice'].includes(n.kind) &&
+    !n.booleanOperation &&
+    isEditable(n)
+  if (nodes.length === 1) {
+    const solo = nodes[0]
+    return solo.kind === 'text' && !!solo.textPath && isEditable(solo)
+  }
+  const hasText = nodes.some(n => n.kind === 'text')
+  const hasPath = nodes.some(isPathShape)
+  if (!hasText || !hasPath) return false
+  return nodes.every(n => (n.kind === 'text' ? isEditable(n) : isPathShape(n)))
 }
 
 /** Populate Sketch-mode official context menu additions (Mask mode, Component source
@@ -151,7 +171,7 @@ export function populateSketchStandardContextItems(options: {
   }
 
   // 3. Frame / Artboard selected -> Set as Template
-  if (canToggleSketchTemplate(doc, selectedNodes)) {
+  if (canToggleSketchTemplate(doc, selectedNodes, parents)) {
     setItem('sketch-toggle-template', 'structure', mutable, {
       checked: selectedNodes.every(n => !!n.sketchTemplate),
     })
@@ -203,7 +223,7 @@ export function createNewSketchFrameFromLayers(editor: Editor, locale: Interface
   const gap = 80
   const doc = editor.state.doc
   const page = doc.pages.find(item => item.id === editor.state.page)
-  if (!page) return null
+  if (!page || isProtectedPage(doc, page.id) || pageDivider(page)) return null
   let x = 0
   let y = 0
   let maxRight = -Infinity
@@ -212,9 +232,14 @@ export function createNewSketchFrameFromLayers(editor: Editor, locale: Interface
   for (const childId of page.children) {
     const child = doc.nodes[childId]
     if (!child || parents.get(childId) !== page.id) continue
-    const right = child.transform[4] + child.width
+    const matrix = worldMatrix(doc, childId, parents)
+    const worldBox = bounds(
+      boxPoints({ x: 0, y: 0, width: child.width, height: child.height }).map(pt => apply(matrix, pt)),
+    )
+    if (!Number.isFinite(worldBox.x) || !Number.isFinite(worldBox.y) || !Number.isFinite(worldBox.width)) continue
+    const right = worldBox.x + worldBox.width
     if (right > maxRight) maxRight = right
-    if (firstTop === undefined) firstTop = child.transform[5]
+    if (firstTop === undefined) firstTop = worldBox.y
   }
   if (Number.isFinite(maxRight)) {
     x = Math.round(maxRight + gap)

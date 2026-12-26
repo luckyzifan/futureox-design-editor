@@ -15,10 +15,7 @@ import { PoseTopology, TranslationPreviewPlan, translationOnlyChanges } from './
 import type { OperationStatus, MessagePresentation } from './operation-status-messages'
 import { selectionErrorNotice } from './selection-error-messages'
 import { prepareBooleanCreate, applyBooleanCreate, booleanOperationLabel } from './commands/boolean-command'
-import { collectFlattenTargets } from './shape-builder'
-import { copyFlattenStyleMetadata, flattenEditableNetworks, flattenMixedOperands, flattenOperandNode } from './commands/flatten-command'
-import { runOutlineCommand } from './commands/outline-command'
-import { bakePaintsForTarget, bakeStrokesForTarget } from './commands/paint-bake'
+import { reconcileBooleanContainerOperands, reconcileBooleanReparent } from './boolean-subpath-ops'
 import { componentInstancePasteDelta, pastePlacementOffset } from './paste-placement'
 import { applyDuplication, prepareDuplication, continueDuplication, duplicationCanvas, repeatMatches, type DuplicationRepeat } from './commands/duplication-command'
 import { sameLiveGeometry, selectionLocalBounds, type LiveGeometry } from './canvas-view'
@@ -88,7 +85,7 @@ import { canActivatePage, canDeletePage, firstRealPageId, pageCountWithoutDivide
 import { geometry_json, inferred_hierarchy_json, inferred_layout_json } from './generated/design-kernel/design_kernel'
 import { ResidentGeometryWorker } from './kernel/geometry-worker-client'
 import { applyScaleNodePatch, applySelectionScaleBake, prepareSelectionScaleBake } from './selection-scale'
-import { autoLayoutInsertionParent, canvasDropFrame, canvasMoveKeepsContainer, containingFrame, createCanvasDropIndex, releaseDropIndex, type CanvasDropIndex } from './canvas-drop'
+import { autoLayoutInsertionParent, canvasDropFrame, canvasMoveKeepsContainer, containingFrame, createCanvasDropIndex, releaseDropIndex, retainedFigmaAutoLayoutTrack, type CanvasDropIndex } from './canvas-drop'
 import { duplicateGraph, liftGeneratedCopyRoots, numberFigmaSiblingCopies, type GraphCopy } from './duplicate-graph'
 import { copySketchNodeMetadata, readSketchNodeBinding, setSketchNodeBinding, sketchInheritedCopyBindings } from './sketch-node-bindings'
 import { appendDocument } from './append-document'
@@ -104,7 +101,7 @@ import { assertUnlockedAnimationEdits, pruneAnimations, promoteLayoutSpacingSche
 import { hasInvalidMotionPathTrim } from './motion-tracks'
 import { prunePrototypeReferences, prototypeNeedsSchema12, prototypeNeedsSchema39 } from './prototype'
 import { invalidatedFlowStarts } from './prototype-flows'
-import { applyClipboardSemantics, applyPasteReplaceSemantics, captureClipboardSemantics, clipboardDependencyNodes, dropUnavailableClipboardTargets, hasClipboardSemantics } from './clipboard-semantics'
+import { applyClipboardSemantics, applyPasteReplaceSemantics, captureClipboardSemantics, clipboardDependencyNodes, dropCrossPageClipboardTargets, dropUnavailableClipboardTargets, hasClipboardSemantics } from './clipboard-semantics'
 import { buildPasteStructureProbe, canPasteIntoContainer } from './paste-structure-probe'
 import { remapCopiedConnector } from './clipboard-core'
 import { captureClipboardSourceParents, hasRestorableCutParent, restoreCutParentId } from './clipboard-cut-parents'
@@ -2890,7 +2887,7 @@ export class Editor {
           }
           del(id)
         }
-        for (const { list, drop } of byParent.values()) list.splice(0, list.length, ...list.filter((id) => !drop.has(id)))
+        for (const [p, { list, drop }] of byParent) { list.splice(0, list.length, ...list.filter((id) => !drop.has(id))); reconcileBooleanContainerOperands(d, p) }
         if (pruneEmpty) pruneEmptyGroups(d, parents, byParent.keys())
       },
       selection,
@@ -3079,7 +3076,7 @@ export class Editor {
     if (!p?.layout || p.layout.mode === 'none' || n.sizing?.absolute || n.kind === 'slice') return false
     const cursor = apply(inverse(worldMatrix(base, p.id, parents)), point),
       axis = p.layout.mode === 'vertical' ? 1 : 0
-    if(requireInside&&(cursor.x<0||cursor.y<0||cursor.x>p.width||cursor.y>p.height))return false
+    if(requireInside&&(cursor.x<0||cursor.y<0||cursor.x>p.width||cursor.y>p.height)&&retainedFigmaAutoLayoutTrack(base,this.state.page,[id],point,parents)!==p.id)return false
     if (p.layout.mode === 'grid') {
       const preview = gridDragPreview(base, p.id, id, cursor)
       if (!preview) return false
@@ -3739,6 +3736,7 @@ export class Editor {
       const list = next.nodes[parent]?.children || next.pages.find(p => p.id === parent)!.children
       const at = before ? list.indexOf(before) : -1
       list.splice(at < 0 ? list.length : at, 0, ...roots)
+      reconcileBooleanReparent(next, roots, parent, parents)
       pruneEmptyGroups(next, parents, roots.map(id => parents.get(id)))
       const targetNode = next.nodes[parent]
       const targetAutoLayout = !!targetNode?.layout && targetNode.layout.mode !== 'none'
@@ -3794,6 +3792,7 @@ export class Editor {
               [list[i], list[j]] = [list[j], list[i]]
           }
         }
+        reconcileBooleanContainerOperands(d, parent)
       }
     })
     } catch (error) { action.result(ActionOutcome.rejected, ActionReason.validation); throw error }
@@ -4267,13 +4266,13 @@ export class Editor {
     }
     const content = this.clipboard
     const internal = content.sourceSession === this.sessionEpoch && content.document.id === this.state.doc.id
+    const sketch = interfacePreference.getSnapshot().uiMode === 'sketch'
     let semantics: ReturnType<typeof captureClipboardSemantics>
-    try { semantics = captureClipboardSemantics(content.document, Object.values(content.nodes), content.roots, { external: !internal }) }
+    try { semantics = captureClipboardSemantics(content.document, Object.values(content.nodes), content.roots, { external: !internal }); if (internal && !sketch) dropCrossPageClipboardTargets(semantics, this.state.doc, this.state.page) }
     catch (error) { this.notify(error instanceof Error ? error.message : String(error)); return }
     const promoteComponent = content.roots.length === 1 && !!content.nodes[content.roots[0]]?.component && !content.nodes[content.roots[0]].componentSet && !hasClipboardSemantics(semantics)
     const pastedRoots = content.pastedRoots
     const openContainer = this.openContainerSelection()
-    const sketch = interfacePreference.getSnapshot().uiMode === 'sketch'
     let placeIn = position && nestInSelection && !sketch
       ? this.figmaPasteFrame(position)
       : inPlace && !position && nestInSelection
@@ -4579,7 +4578,7 @@ export class Editor {
     index??=tx?(tx.dropIndex??=createCanvasDropIndex(tx.previewBase||tx.doc,this.state.page)):createCanvasDropIndex(source,this.state.page)
     const parents=index.parents
     const retained=tx&&!preserveParent?this.retainContainedMoveParents(source, ids, point, force, allowOversize, projectionBase, index):null
-    const frame=tx&&!preserveParent&&!retained?canvasDropFrame(source, this.state.page, ids, point, force, index, { pruneClippedRoots, allowOversize, retainMembership: true, moveStart: move.startPoint }):undefined,target=frame||this.state.page
+    const frame=tx&&!preserveParent&&!retained?canvasDropFrame(source, this.state.page, ids, point, force, index, { pruneClippedRoots, allowOversize, retainMembership: true, moveStart: move.startPoint, sourceDoc: tx.flow?.base, ignoreAutoLayout: move.ignoreAutoLayout }):undefined,target=frame||this.state.page
     let moving=tx&&!preserveParent&&!retained?ids.filter(id=>!canvasMoveKeepsContainer(source,id,force,parents)&&(frame?containingFrame(source,id,parents)!==frame:!!containingFrame(source,id,parents))&&parents.get(id)!==target):[]
     if(frame&&!force&&ids.length>1&&moving.length&&interfacePreference.getSnapshot().uiMode==='sketch')moving=this.membersReachingFrame(source,frame,moving,parents)
     const animated=new Set(source.animations?.flatMap(c=>c.tracks.map(t=>t.nodeId))||[])
@@ -4765,11 +4764,11 @@ export class Editor {
     // again (layout can resize targets and change which overlapping frame wins).
     const receipt=transaction.placement
     const previewed=receipt?.document===doc&&receipt.force===force&&receipt.preserveParent===preserveParent&&
-      (receipt.allowOversize ?? false)===allowOversize&&
+      (receipt.allowOversize ?? false)===allowOversize&&(receipt.ignoreAutoLayout ?? false)===absolute&&
       receipt.point.x===point.x&&receipt.point.y===point.y&&receipt.ids.length===roots.length&&
       receipt.ids.every((id,i)=>id===roots[i])
     const frame = previewed ? undefined : canvasDropFrame(doc, this.state.page, roots, point, force,
-      releaseDropIndex(transaction.dropIndex, doc, this.state.page), { allowOversize, retainMembership: true, moveStart: startPoint })
+      releaseDropIndex(transaction.dropIndex, doc, this.state.page), { allowOversize, retainMembership: true, moveStart: startPoint, sourceDoc: transaction.flow?.base, ignoreAutoLayout: absolute })
     const target = frame || this.state.page
     let relocating = previewed || preserveParent || retained ? [] : roots.filter(id => {
       const currentFrame = containingFrame(doc,id,parents)
@@ -4788,9 +4787,9 @@ export class Editor {
     const restore = new Map([...(transaction.placementSizing || []), ...(transaction.flow?.sizing || []), ...(transaction.copy?.flowSizing || [])])
     const copy = transaction.copy && interfacePreference.getSnapshot().uiMode === 'figma' &&
       transaction.copy.roots.some(id => doc.nodes[id]) ? transaction.copy : undefined
-    if (copy || restore.size || (absolute && placed.length)) this.change('完成图层放置', draft=> {
+    if (copy || restore.size || (absolute && roots.length)) this.change('完成图层放置', draft=> {
       if (copy) numberFigmaSiblingCopies(draft, copy.originals, copy.roots)
-      restoreCanvasDropSizing(draft, restore, placed, absolute)
+      restoreCanvasDropSizing(draft, restore, absolute ? roots : placed, absolute)
     })
     transaction.previewBase = this.state.doc
     transaction.flow = undefined

@@ -6,8 +6,8 @@ import type { DesignDocument } from './model'
 import { hasSchemaExtras, isPrototypeEasing, normalizeSafePrototypeUrl, type Interaction, type PrototypeAction, type SpringPreset } from './prototype'
 import { validFlowDescription } from './prototype-flows'
 import type { DeviceFramePresetId } from './prototype-device'
-import { readPrototypeDevicePreset, writePrototypeDevicePreset } from './prototype-presentation'
-import type { Expr } from './prototype-logic'
+import { readPrototypeDevicePreset, writePrototypeDeviceOrientation, writePrototypeDevicePreset } from './prototype-presentation'
+import type { ConditionalBranch, Expr } from './prototype-logic'
 import { prototypeInteractionNeedsSchema38 } from './schema-features'
 import { utf8ByteLength } from './shared/encoding'
 
@@ -189,6 +189,8 @@ export function assembleFigPrototype(doc: DesignDocument, records: Map<string, u
   const nodeStarts: Start[] = []
   const frameOverlays: Array<{ id: string; settings: string }> = []
   const canvasDevices = new Map<string, Record<string, unknown>>()
+  const canvasBackgrounds = new Map<string, string>()
+  const displayP3 = doc.colorManagement?.documentSpace === 'display-p3'
   const recordsByNodeId = new Map<string, Record<string, any>>()
   const parents = new Map<string, string>()
   for (const [nodeId, node] of Object.entries(doc.nodes)) {
@@ -213,6 +215,8 @@ export function assembleFigPrototype(doc: DesignDocument, records: Map<string, u
     if (record.type === 'CANVAS' && mappedId) {
       const device = readCanvasPrototypeDevice(record.prototypeDevice)
       if (device) canvasDevices.set(mappedId, device)
+      const protoBg = readCanvasPrototypeBackgroundColor(record.prototypeBackgroundColor, displayP3)
+      if (protoBg) canvasBackgrounds.set(mappedId, protoBg)
     }
     const points = record.flowStartingPoints
     if (Array.isArray(points)) {
@@ -327,7 +331,7 @@ export function assembleFigPrototype(doc: DesignDocument, records: Map<string, u
       interactionsSchemaFloor(overrideResult.interactions),
     )
   }
-  if (canvasDevices.size) {
+  if (canvasDevices.size || canvasBackgrounds.size) {
     const system = doc.designSystem ?? (doc.designSystem = emptySystem())
     const containers = system.sketchContainers ?? (system.sketchContainers = {})
     const stored: Record<string, unknown> = {}
@@ -336,13 +340,19 @@ export function assembleFigPrototype(doc: DesignDocument, records: Map<string, u
       if (!page) continue
       stored[pageId] = device
       const preset = devicePresetFromFigma(device)
-      if (!preset) continue
+      const isLandscape = device.rotation === 'CCW_90'
+      if (!preset && !isLandscape) continue
       const visit = (ids: readonly string[]) => {
         for (const id of ids) {
           const node = doc.nodes[id]
           if (!node || node.instanceOrigin) continue
-          if (node.kind === 'frame' && readPrototypeDevicePreset(doc, node) === 'none') {
-            writePrototypeDevicePreset(doc, node, preset)
+          if (node.kind === 'frame') {
+            if (preset && readPrototypeDevicePreset(doc, node) === 'none') {
+              writePrototypeDevicePreset(doc, node, preset)
+            }
+            if (isLandscape) {
+              writePrototypeDeviceOrientation(doc, node, 'landscape')
+            }
           }
           visit(node.children)
         }
@@ -350,6 +360,11 @@ export function assembleFigPrototype(doc: DesignDocument, records: Map<string, u
       visit(page.children)
     }
     if (Object.keys(stored).length) containers.figCanvasPrototypeDevices = stored
+    const storedBackgrounds: Record<string, string> = {}
+    for (const [pageId, bg] of canvasBackgrounds) {
+      if (doc.pages.some(item => item.id === pageId)) storedBackgrounds[pageId] = bg
+    }
+    if (Object.keys(storedBackgrounds).length) containers.figCanvasPrototypeBackgrounds = storedBackgrounds
   }
   const status: FigPrototypeStatus = seenInteractions === 0 && !flows.length && !startNode
     ? 'absent'
@@ -367,7 +382,7 @@ function interactionsSchemaFloor(groups: Iterable<readonly Interaction[]>): numb
     for (const event of events) {
       floor = Math.max(floor, 4)
       if (prototypeInteractionNeedsSchema38(event)) floor = Math.max(floor, 38)
-      if (['drag', 'key', 'mouse-down', 'mouse-up', 'while-hovering', 'while-pressing'].includes(event.trigger) || event.key || event.endActions?.length) {
+      if (['drag', 'key', 'mouse-down', 'mouse-up', 'touch-down', 'touch-up', 'while-hovering', 'while-pressing'].includes(event.trigger) || event.key || event.endActions?.length) {
         floor = Math.max(floor, 37)
       }
       const stack = [...event.actions, ...(event.endActions ?? [])]
@@ -375,11 +390,14 @@ function interactionsSchemaFloor(groups: Iterable<readonly Interaction[]>): numb
         const a = stack.pop()
         if (!a) continue
         if (a.thenActions) stack.push(...a.thenActions)
+        if (a.elseIf) {
+          for (const branch of a.elseIf) stack.push(...branch.actions)
+        }
         if (a.elseActions) stack.push(...a.elseActions)
         if (a.kind === 'media' || a.kind === 'set-visibility') {
           floor = Math.max(floor, 38)
         }
-        if (a.kind === 'if' || a.expression !== undefined || a.thenActions !== undefined || a.elseActions !== undefined) {
+        if (a.kind === 'if' || a.expression !== undefined || a.thenActions !== undefined || a.elseActions !== undefined || (a.elseIf?.length ?? 0) > 0 || a.linkParam !== undefined) {
           floor = Math.max(floor, 15)
         }
         if (a.transitionStyle !== undefined) floor = Math.max(floor, 20)
@@ -496,6 +514,19 @@ function applyInstancePrototypeOverrides(
   return { interactions, seen, failed }
 }
 
+function readCanvasPrototypeBackgroundColor(value: unknown, displayP3: boolean): string | undefined {
+  const source = objectOf(value)
+  if (!source) return undefined
+  const r = numberOf(source.r), g = numberOf(source.g), b = numberOf(source.b)
+  const a = source.a === undefined ? 1 : numberOf(source.a)
+  if (r === undefined || g === undefined || b === undefined || a === undefined) return undefined
+  if ([r, g, b, a].some(v => v < 0 || v > 1)) return undefined
+  if (!displayP3 && Math.abs(a - 1) < 1e-6 && [r, g, b].every(v => Math.abs(Math.round(v * 255) / 255 - v) < 1e-6)) {
+    return '#' + [r, g, b].map(v => Math.round(v * 255).toString(16).padStart(2, '0')).join('')
+  }
+  return `color(${displayP3 ? 'display-p3' : 'srgb'} ${r} ${g} ${b} / ${a})`
+}
+
 function readCanvasPrototypeDevice(value: unknown): Record<string, unknown> | undefined {
   const source = objectOf(value)
   if (!source) return undefined
@@ -600,12 +631,14 @@ function playableInteraction(
     if (!key) return { reason: '不支持的按键触发配置' }
     result.key = key
   }
-  if (trigger === 'after-delay') {
+  if (trigger === 'after-delay' || trigger === 'hover' || trigger === 'leave') {
     const delay = delayMs(event)
     if (delay === undefined && (event.transitionTimeout !== undefined || event.interactionDuration !== undefined)) {
       return { reason: '延迟时间超出范围' }
     }
-    result.delayMs = delay ?? 0
+    if (trigger === 'after-delay' || (delay !== undefined && delay > 0)) {
+      result.delayMs = delay ?? 0
+    }
   } else if (trigger === 'on-media-hit') {
     const hitMs = mediaHitTimeMs(event)
     if (hitMs === undefined && (
@@ -647,6 +680,8 @@ function classifyTrigger(trigger: string, maintained: boolean): Interaction['tri
     case 'MOUSE_OUT': return 'leave'
     case 'MOUSE_DOWN': return maintained ? 'while-pressing' : 'mouse-down'
     case 'MOUSE_UP': return 'mouse-up'
+    case 'TOUCH_DOWN': return 'touch-down'
+    case 'TOUCH_UP': return 'touch-up'
     case 'DRAG':
     case 'ON_DRAG': return 'drag'
     case 'ON_HOVER': return 'while-hovering'
@@ -692,13 +727,24 @@ function playableAction(
   }
   if (connection === 'CLOSE') return { action: { kind: 'close-overlay' } }
   if (connection === 'URL' || connection === 'OPEN_URL' || connection === 'OPEN_LINK') {
-    if (action.linkParam != null && action.connectionURL === undefined && action.url === undefined) {
-      return { reason: '动态 linkParam 链接暂不支持' }
+    let linkParam: Expr | undefined
+    if (action.linkParam != null) {
+      const exprResult = mapVariableExpr(action.linkParam, ctx, 0, budget)
+      if ('reason' in exprResult) return exprResult
+      if (exprResult.kind !== 'string') return { reason: '动态链接表达式必须返回文本' }
+      if (exprResult.expr.kind === 'literal' && !normalizeSafePrototypeUrl(String(exprResult.expr.value))) {
+        return { reason: '不安全或不支持的外部链接协议' }
+      }
+      linkParam = exprResult.expr
     }
     const rawUrl = stringOf(action.connectionURL) ?? stringOf(action.url) ?? stringOf(action.destinationUrl)
-    if (!rawUrl) return { reason: '缺少外部链接地址' }
-    const safeUrl = normalizeSafePrototypeUrl(rawUrl)
-    if (!safeUrl) return { reason: '不安全或不支持的外部链接协议' }
+    let safeUrl: string | undefined
+    if (rawUrl) {
+      const normalized = normalizeSafePrototypeUrl(rawUrl)
+      if (!normalized) return { reason: '不安全或不支持的外部链接协议' }
+      safeUrl = normalized
+    }
+    if (!safeUrl && !linkParam) return { reason: '缺少外部链接地址' }
     const openInNewTab = typeof action.openUrlInNewTab === 'boolean'
       ? action.openUrlInNewTab
       : typeof action.openInNewTab === 'boolean'
@@ -707,7 +753,8 @@ function playableAction(
     return {
       action: {
         kind: 'open-link',
-        url: safeUrl,
+        ...(safeUrl ? { url: safeUrl } : {}),
+        ...(linkParam ? { linkParam } : {}),
         ...(openInNewTab !== undefined ? { openInNewTab } : {}),
       },
     }
@@ -914,11 +961,22 @@ function playableSetVariableMode(
   const modeVal = action.targetVariableModeID ?? action.targetVariableModeId ?? action.variableModeId
   const modeName = ctx.catalog.resolveMode(collectionId, modeVal)
   if (!modeName) return { reason: '目标变量集合模式不存在' }
+  const targetRef = action.transitionNodeID ?? action.targetNodeId ?? action.targetNodeID
+  let targetNodeId: string | undefined
+  if (targetRef !== undefined && targetRef !== null) {
+    const g = objectOf(targetRef)
+    const isNullGuid = g && g.sessionID === 4294967295 && g.localID === 4294967295
+    if (!isNullGuid) {
+      targetNodeId = ctx.resolve(targetRef)
+      if (!targetNodeId) return { reason: '目标节点不存在' }
+    }
+  }
   return {
     action: {
       kind: 'set-variable',
       targetVariableSetId: collectionId,
       targetVariableModeId: modeName,
+      ...(targetNodeId ? { targetNodeId } : {}),
     },
   }
 }
@@ -935,9 +993,7 @@ function playableConditional(
       ? action.conditionalBlocks
       : undefined
   if (!rawBlocks?.length) return { reason: '缺少条件分支定义' }
-  const hasElse = objectOf(rawBlocks.at(-1))?.condition == null
-  const armCount = rawBlocks.length - Number(hasElse)
-  if (depth + armCount > 16) return { reason: '条件分支嵌套过深' }
+  if (depth + 1 > 16 || rawBlocks.length > 33) return { reason: '条件分支嵌套过深' }
   const arms: Array<{ expr: Expr; thenActions: PrototypeAction[] }> = []
   let elseActions: PrototypeAction[] = []
   for (let idx = 0; idx < rawBlocks.length; idx++) {
@@ -948,32 +1004,28 @@ function playableConditional(
       const exprResult = mapVariableExpr(block.condition, ctx, 0, budget)
       if ('reason' in exprResult) return exprResult
       if (exprResult.kind !== 'boolean') return { reason: '条件表达式必须返回布尔值' }
-      const mappedBranch = playableActionList(branchActions, ctx, depth + 1 + idx, budget)
+      const mappedBranch = playableActionList(branchActions, ctx, depth + 1, budget)
       if ('reason' in mappedBranch) return mappedBranch
       arms.push({ expr: exprResult.expr, thenActions: mappedBranch.actions })
     } else {
       if (idx + 1 !== rawBlocks.length || !arms.length) return { reason: '无条件 else 分支位置无效' }
-      const mappedElse = playableActionList(branchActions, ctx, depth + idx, budget)
+      const mappedElse = playableActionList(branchActions, ctx, depth + 1, budget)
       if ('reason' in mappedElse) return mappedElse
       elseActions = mappedElse.actions
     }
   }
   if (!arms.length) return { reason: '缺少有效条件表达式' }
-  let currentElse = elseActions
-  while (arms.length) {
-    const arm = arms.pop()!
-    const folded: PrototypeAction = {
+  const [primary, ...rest] = arms
+  const elseIf: ConditionalBranch[] = rest.map(arm => ({ condition: arm.expr, actions: arm.thenActions }))
+  return {
+    action: {
       kind: 'if',
-      expression: arm.expr,
-      thenActions: arm.thenActions,
-      elseActions: currentElse,
-    }
-    if (!arms.length) return { action: folded }
-    budget.nodes += 1
-    if (budget.nodes > 256) return { reason: '动作节点预算超限' }
-    currentElse = [folded]
+      expression: primary.expr,
+      thenActions: primary.thenActions,
+      ...(elseIf.length ? { elseIf } : {}),
+      elseActions,
+    },
   }
-  return { reason: '空条件动作' }
 }
 
 function isExprOrAliasData(data: unknown): boolean {
@@ -1215,7 +1267,14 @@ function springParamsForSource(kind: string | undefined, source: Record<string, 
     const r = Number(v.toPrecision(7))
     return Object.is(r, -0) ? 0 : r
   }
-  return { mass: clean(mass), stiffness: clean(stiffness), damping: clean(damping) }
+  const rawVel = fn.length >= 4 ? numberOf(fn[3]) : undefined
+  const initialVelocity = rawVel !== undefined && Math.abs(rawVel) <= 1e6 && rawVel !== 0 ? clean(rawVel) : undefined
+  return {
+    mass: clean(mass),
+    stiffness: clean(stiffness),
+    damping: clean(damping),
+    ...(initialVelocity !== undefined ? { initialVelocity } : {}),
+  }
 }
 
 function styled(action: PrototypeAction, source: Record<string, unknown>, ctx: MapContext): PrototypeAction | undefined {

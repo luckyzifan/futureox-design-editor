@@ -8,9 +8,11 @@
  */
 
 import { effectiveNodeVariableModes, variableValue, type DesignSystem } from '../design-system'
+import { pageDivider, protectedPageIds } from '../fig-document'
 import type { DesignDocument, DesignNode, Paint } from '../model'
 import type { ColorSettings } from '../color'
 import { convertEncoded } from '../color-field'
+import { readSketchNodeBinding } from '../sketch-node-bindings'
 
 export type LintSeverity = 'P0' | 'P1' | 'P2'
 
@@ -329,15 +331,24 @@ function resolveBoundNumber(
   return undefined
 }
 
+function isLayerStyleOverridden(doc: DesignDocument, node: DesignNode): boolean {
+  return node.sketchLayerStyleOverridden === true || readSketchNodeBinding(doc, node, 'sketchLayerStyleOverridden') === 'true'
+}
+
+function isTextStyleOverridden(doc: DesignDocument, node: DesignNode): boolean {
+  return node.sketchTextStyleOverridden === true || readSketchNodeBinding(doc, node, 'sketchTextStyleOverridden') === 'true'
+}
+
 function activeSharedStyle(
+  doc: DesignDocument,
   node: DesignNode,
   system: DesignSystem | undefined,
   refKey: 'fills' | 'textStyle',
   expectedKind: 'paint' | 'text',
 ): DesignSystem['styles'][string] | undefined {
   if (!system) return undefined
-  if (refKey === 'fills' && node.sketchLayerStyleOverridden) return undefined
-  if (refKey === 'textStyle' && node.sketchTextStyleOverridden) return undefined
+  if (refKey === 'fills' && isLayerStyleOverridden(doc, node)) return undefined
+  if (refKey === 'textStyle' && isTextStyleOverridden(doc, node)) return undefined
   const styleId = node.styleRefs?.[refKey]
   if (!styleId) return undefined
   const style = system.styles[styleId]
@@ -352,11 +363,12 @@ function sharedStyleValueObject(
 }
 
 function resolvedNodeFills(
+  doc: DesignDocument,
   node: DesignNode,
   system: DesignSystem | undefined,
 ): { fills: readonly Pick<Paint, 'kind' | 'visible' | 'color' | 'opacity'>[]; styleBindings?: Record<string, string> } {
-  const paintStyle = activeSharedStyle(node, system, 'fills', 'paint')
-  const textStyle = node.kind === 'text' ? activeSharedStyle(node, system, 'textStyle', 'text') : undefined
+  const paintStyle = activeSharedStyle(doc, node, system, 'fills', 'paint')
+  const textStyle = node.kind === 'text' ? activeSharedStyle(doc, node, system, 'textStyle', 'text') : undefined
   const textVal = sharedStyleValueObject(textStyle)
   if (textVal && textVal.includeColor !== false && typeof textVal.color === 'string' && textVal.color.length > 0) {
     return {
@@ -370,11 +382,11 @@ function resolvedNodeFills(
   return { fills: node.fills }
 }
 
-function effectiveNodeOpacity(node: DesignNode, system: DesignSystem | undefined, modes: Record<string, string>): number {
-  const textStyle = node.kind === 'text' ? activeSharedStyle(node, system, 'textStyle', 'text') : undefined
+function effectiveNodeOpacity(doc: DesignDocument, node: DesignNode, system: DesignSystem | undefined, modes: Record<string, string>): number {
+  const textStyle = node.kind === 'text' ? activeSharedStyle(doc, node, system, 'textStyle', 'text') : undefined
   const bound = resolveBoundNumber(system, modes, node.bindings?.opacity, textStyle?.bindings?.opacity)
   if (bound !== undefined) return Math.max(0, Math.min(1, bound))
-  const fillStyleId = !node.sketchLayerStyleOverridden ? node.styleRefs?.fills : undefined
+  const fillStyleId = !isLayerStyleOverridden(doc, node) ? node.styleRefs?.fills : undefined
   const sharedCtx = fillStyleId
     ? (system?.sketchContainers?.sharedStyleContext as Record<string, { opacity?: unknown }> | undefined)?.[fillStyleId]
     : undefined
@@ -385,11 +397,12 @@ function effectiveNodeOpacity(node: DesignNode, system: DesignSystem | undefined
 }
 
 function effectiveTextTypography(
+  doc: DesignDocument,
   node: DesignNode,
   system: DesignSystem | undefined,
   modes: Record<string, string>,
 ): { fontSize: number; weight: number } {
-  const textStyle = activeSharedStyle(node, system, 'textStyle', 'text')
+  const textStyle = activeSharedStyle(doc, node, system, 'textStyle', 'text')
   const styleVal = sharedStyleValueObject(textStyle)
   const boundFontSize = resolveBoundNumber(system, modes, node.bindings?.fontSize, textStyle?.bindings?.fontSize)
   const styleFontSize =
@@ -411,14 +424,15 @@ function effectiveTextTypography(
 }
 
 function topVisibleSolidFill(
+  doc: DesignDocument,
   node: DesignNode,
   system: DesignSystem | undefined,
   modes: Record<string, string>,
   settings: ColorSettings | undefined,
+  effectiveOpacity: number,
 ): Rgba | null {
-  const { fills, styleBindings } = resolvedNodeFills(node, system)
+  const { fills, styleBindings } = resolvedNodeFills(doc, node, system)
   if (!Array.isArray(fills) || fills.length === 0) return null
-  const nodeOpacity = effectiveNodeOpacity(node, system, modes)
   for (let i = fills.length - 1; i >= 0; i--) {
     const p = fills[i]
     if (!p || !p.visible || p.kind !== 'solid') continue
@@ -435,7 +449,7 @@ function topVisibleSolidFill(
     const fillOpacity = boundFillOpacity !== undefined
       ? Math.max(0, Math.min(1, boundFillOpacity))
       : (p.opacity ?? 1)
-    const alpha = Math.max(0, Math.min(1, base.a * fillOpacity * nodeOpacity))
+    const alpha = Math.max(0, Math.min(1, base.a * fillOpacity * effectiveOpacity))
     if (alpha <= 0.01) continue
     return { r: base.r, g: base.g, b: base.b, a: alpha, ...(alpha === 1 && base.y !== undefined ? { y: base.y } : {}) }
   }
@@ -445,9 +459,10 @@ function topVisibleSolidFill(
 /** The kernel materializes explicit run colors as their own solid paints,
  * except when a non-solid layer fill supplies the text appearance. */
 function worstTextContrast(
+  doc: DesignDocument,
   node: DesignNode, own: Rgba | null, bg: Rgba, system: DesignSystem | undefined,
   modes: Record<string, string>, fontSize: number, weight: number, contrast: 'AA' | 'AAA' | undefined,
-  settings: ColorSettings | undefined, mode: ContrastCompositing,
+  settings: ColorSettings | undefined, mode: ContrastCompositing, effectiveOpacity: number,
 ): { ratio: number; minRatio: number; severity: LintSeverity } | undefined {
   let worst: { ratio: number; minRatio: number; severity: LintSeverity } | undefined
   const consider = (color: Rgba | null, size: number, w: number) => {
@@ -461,8 +476,7 @@ function worstTextContrast(
   const runs = node.textRuns
   if (!runs?.length) { consider(own, fontSize, weight); return worst }
   const text = node.text || ''
-  const nonSolid = resolvedNodeFills(node, system).fills?.some(p => p.visible && p.opacity > 0 && p.kind !== 'solid')
-  const opacity = effectiveNodeOpacity(node, system, modes)
+  const nonSolid = resolvedNodeFills(doc, node, system).fills?.some(p => p.visible && p.opacity > 0 && p.kind !== 'solid')
   let end = 0
   for (const [index, run] of runs.entries()) {
     if (/\S/.test(text.slice(end, run.start))) consider(own, fontSize, weight)
@@ -470,7 +484,7 @@ function worstTextContrast(
     if (!/\S/.test(text.slice(run.start, run.end))) continue
     const boundColor = safeVariableValue(system, node.bindings?.[`textRuns.${index}.color`], modes)
     const override = nonSolid ? null : parseContrastColor(typeof boundColor === 'string' ? boundColor : run.color, settings)
-    const color = override ? { ...override, a: override.a * opacity } : own
+    const color = override ? { ...override, a: override.a * effectiveOpacity } : own
     consider(color, run.fontSize ?? fontSize, run.weight ?? weight)
   }
   if (/\S/.test(text.slice(end))) consider(own, fontSize, weight)
@@ -540,9 +554,10 @@ export function lintDesignDocument(
     findings.push(finding)
   }
 
+  const hiddenPages = protectedPageIds(doc)
   const targetPages = options.pageId
     ? doc.pages.filter(p => p.id === options.pageId)
-    : doc.pages
+    : doc.pages.filter(p => !hiddenPages.has(p.id) && !pageDivider(p))
 
   const filterSet = options.nodeIds && options.nodeIds.length > 0 ? new Set(options.nodeIds) : null
   const visited = new Set<string>()
@@ -559,7 +574,13 @@ export function lintDesignDocument(
     return local || templateModes ? { ...inheritedModes, ...templateModes, ...local } : inheritedModes
   }
 
-  function inspectNode(node: DesignNode, inheritedBg: Rgba, inheritedModes: Record<string, string>, inScope: boolean): void {
+  function inspectNode(
+    node: DesignNode,
+    inheritedBg: Rgba,
+    inheritedModes: Record<string, string>,
+    inheritedOpacity: number,
+    inScope: boolean,
+  ): void {
     if (budgetExhausted || !node || !node.visible || visited.has(node.id)) return
     visitedCount += 1
     if ((visitedCount & 63) === 0 && Date.now() - startedAt >= maxDurationMs) {
@@ -570,7 +591,9 @@ export function lintDesignDocument(
 
     const modes = nextModes(node, inheritedModes)
     const active = inScope || (filterSet ? filterSet.has(node.id) : true)
-    const ownSolid = topVisibleSolidFill(node, doc.designSystem, modes, doc.colorManagement)
+    const ownOpacity = effectiveNodeOpacity(doc, node, doc.designSystem, modes)
+    const effectiveOpacity = Math.max(0, Math.min(1, inheritedOpacity * ownOpacity))
+    const ownSolid = topVisibleSolidFill(doc, node, doc.designSystem, modes, doc.colorManagement, effectiveOpacity)
     const surfaceBg = ownSolid && node.kind !== 'text' ? compositeOver(ownSolid, inheritedBg, composition) : inheritedBg
 
     if (active) {
@@ -582,7 +605,7 @@ export function lintDesignDocument(
 
       // 1. Text typography, contrast, placeholder copy, and emoji overuse.
       if (node.kind === 'text') {
-        const { fontSize, weight } = effectiveTextTypography(node, doc.designSystem, modes)
+        const { fontSize, weight } = effectiveTextTypography(doc, node, doc.designSystem, modes)
         if (fontSize < 12) {
           push({
             rule: 'min-font-size',
@@ -594,7 +617,20 @@ export function lintDesignDocument(
           })
         }
 
-        const failure = worstTextContrast(node, ownSolid, inheritedBg, doc.designSystem, modes, fontSize, weight, options.contrast, doc.colorManagement, composition)
+        const failure = worstTextContrast(
+          doc,
+          node,
+          ownSolid,
+          inheritedBg,
+          doc.designSystem,
+          modes,
+          fontSize,
+          weight,
+          options.contrast,
+          doc.colorManagement,
+          composition,
+          effectiveOpacity,
+        )
         if (failure) {
           const { ratio, minRatio, severity } = failure
           push({
@@ -673,8 +709,20 @@ export function lintDesignDocument(
 
       // 4. Unbound hardcoded solid fill when document defines color variables.
       if (docHasColorTokens && ownSolid && unboundColorReports < 20) {
+        const activePaintStyle = activeSharedStyle(doc, node, doc.designSystem, 'fills', 'paint')
+        const activeTextStyle = node.kind === 'text'
+          ? activeSharedStyle(doc, node, doc.designSystem, 'textStyle', 'text')
+          : undefined
+        const textStyleVal = sharedStyleValueObject(activeTextStyle)
+        const hasTextStyleColor = Boolean(
+          textStyleVal &&
+          textStyleVal.includeColor !== false &&
+          typeof textStyleVal.color === 'string' &&
+          textStyleVal.color.length > 0,
+        )
         const hasFillBinding =
-          Boolean(node.styleRefs?.fills) ||
+          Boolean(activePaintStyle) ||
+          hasTextStyleColor ||
           Boolean(node.bindings && Object.keys(node.bindings).some(k => k.startsWith('fills')))
         if (!hasFillBinding) {
           unboundColorReports += 1
@@ -714,7 +762,7 @@ export function lintDesignDocument(
     for (const childId of node.children || []) {
       if (budgetExhausted) break
       const child = doc.nodes[childId]
-      if (child) inspectNode(child, surfaceBg, modes, active)
+      if (child) inspectNode(child, surfaceBg, modes, effectiveOpacity, active)
     }
   }
 
@@ -726,7 +774,7 @@ export function lintDesignDocument(
     for (const rootId of page.children || []) {
       if (budgetExhausted) break
       const root = doc.nodes[rootId]
-      if (root) inspectNode(root, pageBg, pageModes, filterSet === null)
+      if (root) inspectNode(root, pageBg, pageModes, 1, filterSet === null)
     }
   }
 

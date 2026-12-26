@@ -11,7 +11,7 @@ import { kernelLayout } from './kernel/picking'
 import { resolvePrototypeMotion } from './prototype-motion'
 import type { Bounds, ComponentInstance, DesignDocument, DesignNode } from './model'
 import { activeVariableCollection, effectiveVariableModesForNode, variableValue, type DesignSystem } from './design-system'
-import { evaluate, prototypeScalarsEqual, resolvesVariableCollection, tick, validateLogicActions, allActions, type Expr } from './prototype-logic'
+import { applyScopedVariableMode, evaluate, prototypeScalarsEqual, resolveOpenLinkUrl, resolvesVariableCollection, selectConditionalBranch, tick, validateLogicActions, allActions, type ConditionalBranch, type Expr } from './prototype-logic'
 import { isEffectivelyLocked } from './layer-lock'
 import { defaultPrototypeStart, invalidatedFlowStarts, type PrototypeFlow } from './prototype-flows'
 import { interactionMatches, normalizePrototypeKey, type PrototypeTrigger } from './prototype-triggers'
@@ -19,6 +19,7 @@ import {
   clearAllPrototypeExtendedKeys,
   collectDetachedExtendedKey,
   hydratePrototypeExtendedKeys,
+  remapInstanceOverrideExtendedKeys,
   remapPrototypeExtendedKeys,
   shiftPrototypeExtendedKeysAfterRemove,
   writePrototypeExtendedKeysMap,
@@ -33,7 +34,8 @@ import { validColor } from './color'
 import { normalizeSafePrototypeUrl } from './safe-url'
 export { normalizeSafePrototypeUrl, isSafePrototypeUrl } from './safe-url'
 export type SpringPreset = 'gentle' | 'quick' | 'bouncy' | 'slow' | 'custom'
-export type SpringParams = { mass: number; stiffness: number; damping: number }
+export type SpringParams = { mass: number; stiffness: number; damping: number; initialVelocity?: number }
+export type PrototypeScrollAlign = 'start' | 'center' | 'end'
 export const SPRING_PRESETS: Record<Exclude<SpringPreset, 'custom'>, SpringParams> = {
   gentle: { mass: 1, stiffness: 100, damping: 15 },
   quick: { mass: 1, stiffness: 300, damping: 20 },
@@ -188,24 +190,31 @@ export type PrototypeAction = {
   clipId?: string
   expression?: Expr
   thenActions?: PrototypeAction[]
+  elseIf?: ConditionalBranch[]
   elseActions?: PrototypeAction[]
   target?: string
   value?: string | number | boolean
   durationMs?: number
   /** `scrollOffset`: X/Y offset in design units for `scroll-to` actions. */
   scrollOffset?: { x: number; y: number }
+  alignX?: PrototypeScrollAlign
+  alignY?: PrototypeScrollAlign
   /** Transition easing, shared with the animation module's curve set. */
   easingCurve?: PrototypeEasing
   /** Named spring preset (`gentle`, `quick`, `bouncy`, `slow`, `custom`). */
   springPreset?: SpringPreset
-  /** Custom spring physics (`mass`, `stiffness`, `damping`). */
+  /** Custom spring physics (`mass`, `stiffness`, `damping`, optional `initialVelocity`). */
   springParams?: SpringParams
   /** Overlay placement for overlay and swap-overlay actions (kiwi OverlayPositionType). */
   overlayPosition?: OverlayPosition
   /** Safe external link URL (`https:`, `http:`, `mailto:`) for `open-link`. */
   url?: string
+  /** Dynamic string expression supplying the external URL for `open-link`. */
+  linkParam?: Expr
   /** Open confirmed external link in a new tab/window (defaults to true). */
   openInNewTab?: boolean
+  /** Optional local container/frame/instance node ID for scoped `SetVariableMode`. */
+  targetNodeId?: string
   /* Names match the kernel's serde camelCase. The player executes variable
    * transitions, smart-animation gating, scroll and overlay placement;
    * unsupported media actions report an explicit playback error. */
@@ -295,7 +304,9 @@ export function overlayPositionHasBackdropExtras(position: OverlayPosition | und
 
 function actionsHaveBackdropExtras(actions: PrototypeAction[] | undefined): boolean {
   return !!actions?.some(action => overlayPositionHasBackdropExtras(action.overlayPosition) ||
-    actionsHaveBackdropExtras(action.thenActions) || actionsHaveBackdropExtras(action.elseActions))
+    actionsHaveBackdropExtras(action.thenActions) ||
+    !!action.elseIf?.some(b => actionsHaveBackdropExtras(b.actions)) ||
+    actionsHaveBackdropExtras(action.elseActions))
 }
 
 /** Sticky scroll and custom overlay scrims need schema 39. */
@@ -327,7 +338,7 @@ export function assignPrototypeScrollBehavior(node: DesignNode, behavior: Protot
 export function prototypeNeedsSchema12(doc: DesignDocument): boolean {
   const walk = (actions: PrototypeAction[]): boolean => actions.some(action =>
     action.easingCurve !== undefined || action.overlayPosition !== undefined || hasSchemaExtras(action) ||
-    walk(action.thenActions || []) || walk(action.elseActions || []))
+    walk(action.thenActions || []) || !!action.elseIf?.some(b => walk(b.actions)) || walk(action.elseActions || []))
   return Object.values(doc.prototype?.interactions || {}).some(events =>
     events.some(event => walk(event.actions) || walk(event.endActions || [])))
 }
@@ -391,15 +402,18 @@ export function prunePrototypeReferences(before: DesignDocument, after: DesignDo
       if (
         (['navigate', 'swap-with', 'overlay', 'swap-overlay', 'change-to', 'scroll-to', 'set-visibility'].includes(action.kind) &&
           removed.has(action.target!)) ||
+        (action.kind === 'set-variable' && !!action.targetNodeId && removed.has(action.targetNodeId)) ||
         (action.kind === 'media' && !!action.target && removed.has(action.target)) ||
         (['play-animation', 'pause-animation', 'stop-animation'].includes(action.kind) &&
           !!action.clipId && removedClips.has(action.clipId))
       ) return []
       if (action.kind !== 'if') return [action]
       const thenActions = action.thenActions ? prune(action.thenActions) : undefined
+      const elseIf = action.elseIf?.map(b => ({ ...b, actions: prune(b.actions) }))
       const elseActions = action.elseActions ? prune(action.elseActions) : undefined
-      return thenActions !== action.thenActions || elseActions !== action.elseActions
-        ? [{ ...action, thenActions, elseActions }] : [action]
+      return thenActions !== action.thenActions || elseActions !== action.elseActions ||
+        (elseIf && elseIf.some((b, idx) => b.actions !== action.elseIf?.[idx]?.actions))
+        ? [{ ...action, thenActions, ...(elseIf ? { elseIf } : {}), elseActions }] : [action]
     })
     return kept.length === items.length && kept.every((action, i) => action === items[i]) ? items : kept
   }
@@ -421,11 +435,14 @@ export function prunePrototypeReferences(before: DesignDocument, after: DesignDo
   // Retain explicit empty overrides rather than resurrecting a template reaction.
   for (const node of Object.values(after.nodes)) {
     if (!node.instance) continue
-    for (const fields of Object.values(node.instance.overrides)) {
+    for (const [overrideKey, fields] of Object.entries(node.instance.overrides)) {
       const events = normalizedOverrideInteractions(fields)
       if (!events?.length) continue
-      const { kept } = retainPrunedEvents(events, prune)
-      if (kept !== events) fields.prototypeInteractions = kept
+      const { kept, keptIndices } = retainPrunedEvents(events, prune)
+      if (kept !== events) {
+        fields.prototypeInteractions = kept
+        if (keptIndices.length !== events.length) remapInstanceOverrideExtendedKeys(after, node.id, overrideKey, keptIndices)
+      }
     }
   }
 }
@@ -457,11 +474,14 @@ export function pruneDemotedFrameTargets(
     if (keptIndices.length !== events.length) remapPrototypeExtendedKeys(doc, id, keptIndices)
   }
   for (const node of Object.values(doc.nodes)) if (node.instance) {
-    for (const fields of Object.values(node.instance.overrides)) {
+    for (const [overrideKey, fields] of Object.entries(node.instance.overrides)) {
       const events = normalizedOverrideInteractions(fields)
       if (!events?.length) continue
-      const { kept } = retainPrunedEvents(events, prune, true)
-      if (kept !== events) fields.prototypeInteractions = kept
+      const { kept, keptIndices } = retainPrunedEvents(events, prune, true)
+      if (kept !== events) {
+        fields.prototypeInteractions = kept
+        if (keptIndices.length !== events.length) remapInstanceOverrideExtendedKeys(doc, node.id, overrideKey, keptIndices)
+      }
     }
   }
 }
@@ -542,9 +562,12 @@ export type PrototypeState = {
   overlayPositions?: ((OverlayPosition & { sketchSource?: string; sketchAnchor?: Bounds; motion?: SketchOverlayMotion
     sketchHold?: 'while-hovering' | 'while-pressing'; figmaHold?: 'while-hovering' | 'while-pressing'; overlayToken?: number; toggle?: boolean; triggerId?: string; triggerAnchor?: Bounds }) | undefined)[]
   navigation?: { serial: number; preserveScroll: boolean }
+  /** Runtime local container/frame/instance variable mode overrides (`nodeId -> collectionId -> mode`). */
+  nodeVariableModes?: Record<string, Record<string, string>>
   scrollTarget?: string
   /** X/Y offset in design units for the active scroll-to request. */
   scrollOffset?: { x: number; y: number }
+  scrollAlign?: { alignX?: PrototypeScrollAlign; alignY?: PrototypeScrollAlign }
   scrollRequest?: number
   /** Set when a smart-animate plan could not be built. The player crossfades opacity instead of sampling. */
   transitionFallback?: 'opacity'
@@ -1994,7 +2017,7 @@ export function prototypeEvent(
         if (authored.mediaAction || authored.mediaSkipByAmount !== undefined || authored.mediaSkipToTime !== undefined) {
           applyPrototypeMediaCommand(doc, next, id, authored)
         }
-        execute(evaluate(authored.expression!, read, budget) === true ? authored.thenActions! : authored.elseActions!)
+        execute(selectConditionalBranch(authored, read, budget))
         continue
       }
       const a = authored.expression ? { ...authored, value: evaluate(authored.expression, read, budget) } : authored
@@ -2605,8 +2628,7 @@ export function prototypeEvent(
           break
         }
         case 'open-link': {
-          const safeUrl = normalizeSafePrototypeUrl(a.url)
-          if (!safeUrl) throw new Error('外部链接仅支持 http、https 或 mailto 协议')
+          const safeUrl = resolveOpenLinkUrl(a, read, budget)
           next.pendingLink = {
             url: safeUrl,
             openInNewTab: a.openInNewTab !== false,
@@ -2617,6 +2639,7 @@ export function prototypeEvent(
         case 'scroll-to':
           next.scrollTarget = a.target
           next.scrollOffset = a.scrollOffset ? { x: a.scrollOffset.x, y: a.scrollOffset.y } : undefined
+          next.scrollAlign = (a.alignX || a.alignY) ? { alignX: a.alignX, alignY: a.alignY } : undefined
           next.scrollRequest = (next.scrollRequest ?? 0) + 1
           break
         case 'set-variable': {
@@ -2626,7 +2649,8 @@ export function prototypeEvent(
           if (!varTarget && a.value === undefined && mode && collectionId) {
             const collection = doc.designSystem?.collections[collectionId]
             if (!collection || !collection.modes.includes(mode)) throw new Error('原型变量模式不存在')
-            ;(next.activeModes ??= {})[collectionId] = mode
+            if (a.targetNodeId && !doc.nodes[a.targetNodeId]) throw new Error('原型目标已删除')
+            applyScopedVariableMode(next, collectionId, mode, a.targetNodeId)
             clearVariantBoundInstanceStates(doc, next, undefined, collectionId)
             break
           }
@@ -2775,8 +2799,9 @@ export function prototypeDocument(doc: DesignDocument, state: PrototypeState): D
   )
   const instanceEntries = Object.entries(state.instanceStates || {})
   const visibilityEntries = Object.entries(state.layerVisibility || {})
+  const nodeModeEntries = Object.entries(state.nodeVariableModes || {})
   const hasVariantBindings = hasAnyVariantAxisBinding(doc)
-  if (!hasVarOverrides && !instanceEntries.length && !visibilityEntries.length && !hasVariantBindings) return doc
+  if (!hasVarOverrides && !instanceEntries.length && !visibilityEntries.length && !nodeModeEntries.length && !hasVariantBindings) return doc
   let nodes = doc.nodes
   let designSystem = doc.designSystem
   if (hasVarOverrides && designSystem) {
@@ -2954,6 +2979,13 @@ export function prototypeDocument(doc: DesignDocument, state: PrototypeState): D
         const fields = { ...instance.overrides[key], opacity, visible }
         nodes[owner] = { ...nodes[owner], instance: { ...instance, overrides: { ...instance.overrides, [key]: fields } } }
       }
+    }
+  }
+  if (nodeModeEntries.length) {
+    if (nodes === doc.nodes) nodes = { ...doc.nodes }
+    for (const [nodeId, modes] of nodeModeEntries) {
+      const target = nodes[nodeId]
+      if (target) nodes[nodeId] = { ...target, variableModes: { ...(target.variableModes ?? {}), ...modes } }
     }
   }
   return { ...doc, ...(designSystem ? { designSystem } : {}), nodes }

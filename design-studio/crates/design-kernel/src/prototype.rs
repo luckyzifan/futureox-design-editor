@@ -59,7 +59,7 @@ struct InteractionWire {
     trigger: String,
     actions: Vec<Action>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    delay_ms: Option<u32>,
+    delay_ms: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     media_hit_time_ms: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -76,7 +76,7 @@ impl Serialize for Interaction {
         let wire = InteractionWire {
             trigger: self.trigger.clone(),
             actions: self.actions.clone(),
-            delay_ms: (!is_media_hit && self.delay_ms != 0).then_some(self.delay_ms),
+            delay_ms: (!is_media_hit && self.delay_ms != 0).then_some(f64::from(self.delay_ms)),
             media_hit_time_ms: is_media_hit.then_some(self.delay_ms),
             condition: self.condition.clone(),
             key: self.key.clone(),
@@ -99,10 +99,24 @@ impl<'de> Deserialize<'de> for Interaction {
                 "mediaHitTimeMs requires on-media-hit trigger",
             ));
         }
+        let parsed_delay = match wire.delay_ms {
+            None => None,
+            Some(ms) => {
+                if !ms.is_finite() || ms < 0.0 {
+                    return Err(serde::de::Error::custom("Invalid prototype delayMs"));
+                }
+                let rounded = ms.round();
+                Some(if rounded > f64::from(u32::MAX) {
+                    u32::MAX
+                } else {
+                    rounded as u32
+                })
+            }
+        };
         let delay_ms = if wire.trigger == "on-media-hit" {
-            wire.media_hit_time_ms.or(wire.delay_ms).unwrap_or(0)
+            wire.media_hit_time_ms.or(parsed_delay).unwrap_or(0)
         } else {
-            wire.delay_ms.unwrap_or(0)
+            parsed_delay.unwrap_or(0)
         };
         Ok(Interaction {
             trigger: wire.trigger,
@@ -115,6 +129,67 @@ impl<'de> Deserialize<'de> for Interaction {
     }
 }
 
+/// Canonical typed trigger variants matching `Interaction.trigger`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PrototypeTrigger {
+    Click,
+    Hover,
+    Leave,
+    AfterDelay,
+    Drag,
+    Key,
+    MouseDown,
+    MouseUp,
+    TouchDown,
+    TouchUp,
+    WhileHovering,
+    WhilePressing,
+    OnMediaHit,
+    OnMediaEnd,
+}
+
+impl PrototypeTrigger {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Click => "click",
+            Self::Hover => "hover",
+            Self::Leave => "leave",
+            Self::AfterDelay => "after-delay",
+            Self::Drag => "drag",
+            Self::Key => "key",
+            Self::MouseDown => "mouse-down",
+            Self::MouseUp => "mouse-up",
+            Self::TouchDown => "touch-down",
+            Self::TouchUp => "touch-up",
+            Self::WhileHovering => "while-hovering",
+            Self::WhilePressing => "while-pressing",
+            Self::OnMediaHit => "on-media-hit",
+            Self::OnMediaEnd => "on-media-end",
+        }
+    }
+
+    pub fn parse(trigger: &str) -> Option<Self> {
+        Some(match trigger {
+            "click" => Self::Click,
+            "hover" => Self::Hover,
+            "leave" => Self::Leave,
+            "after-delay" => Self::AfterDelay,
+            "drag" => Self::Drag,
+            "key" => Self::Key,
+            "mouse-down" => Self::MouseDown,
+            "mouse-up" => Self::MouseUp,
+            "touch-down" => Self::TouchDown,
+            "touch-up" => Self::TouchUp,
+            "while-hovering" => Self::WhileHovering,
+            "while-pressing" => Self::WhilePressing,
+            "on-media-hit" => Self::OnMediaHit,
+            "on-media-end" => Self::OnMediaEnd,
+            _ => return None,
+        })
+    }
+}
+
 pub fn extended_trigger(trigger: &str) -> bool {
     matches!(
         trigger,
@@ -122,6 +197,8 @@ pub fn extended_trigger(trigger: &str) -> bool {
             | "key"
             | "mouse-down"
             | "mouse-up"
+            | "touch-down"
+            | "touch-up"
             | "while-hovering"
             | "while-pressing"
             | "on-media-hit"
@@ -161,12 +238,21 @@ pub struct ScrollOffset {
     pub x: f64,
     pub y: f64,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ScrollAlign {
+    Start,
+    Center,
+    End,
+}
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SpringParams {
     pub mass: f64,
     pub stiffness: f64,
     pub damping: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_velocity: Option<f64>,
 }
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -179,6 +265,9 @@ pub struct Action {
     pub expression: Option<crate::prototype_logic::Expr>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub then_actions: Option<Vec<Action>>,
+    /// Chained `else if` branches for `kind == "if"` conditionals.
+    #[serde(default, rename = "elseIf", skip_serializing_if = "Vec::is_empty")]
+    pub else_if_branches: Vec<crate::prototype_logic::ConditionalBranch>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub else_actions: Option<Vec<Action>>,
     #[serde(default)]
@@ -194,7 +283,7 @@ pub struct Action {
     /// Named spring preset ("gentle" | "quick" | "bouncy" | "slow" | "custom").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spring_preset: Option<String>,
-    /// Custom spring physics parameters (mass, stiffness, damping).
+    /// Custom spring physics parameters (mass, stiffness, damping, optional initialVelocity).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spring_params: Option<SpringParams>,
     /// Overlay placement for `overlay` and `swap-overlay` actions (kiwi
@@ -205,6 +294,15 @@ pub struct Action {
     /// `open-link` actions (`ConnectionType::URL` / `OPEN_URL`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    /// Dynamic string expression supplying the destination URL for `open-link`
+    /// actions (`PrototypeAction.linkParam`, ordinal 34). Evaluated fail-closed
+    /// against safe URL protocols (`https:`, `http:`, `mailto:`).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "urlExpr"
+    )]
+    pub link_param: Option<crate::prototype_logic::Expr>,
     /// Whether `open-link` opens in a new tab/window upon user confirmation.
     #[serde(
         default,
@@ -212,6 +310,11 @@ pub struct Action {
         alias = "openUrlInNewTab"
     )]
     pub open_in_new_tab: Option<bool>,
+    /// Optional local container/frame/instance node ID for scoped
+    /// `SetVariableMode` (`set-variable` mode switching). Absent retains
+    /// global collection-level mode switching.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_node_id: Option<String>,
     // --- Figma action-schema fields. ---
     /// `targetVariable`: id of the variable an action binds. Schema
     /// passthrough only — `set-variable` still reads `target`/`value`.
@@ -280,6 +383,12 @@ pub struct Action {
     /// `extraScrollOffset`: X/Y offset used by `scroll-to` actions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scroll_offset: Option<ScrollOffset>,
+    /// Horizontal viewport alignment for `scroll-to` actions ("start" | "center" | "end").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub align_x: Option<ScrollAlign>,
+    /// Vertical viewport alignment for `scroll-to` actions ("start" | "center" | "end").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub align_y: Option<ScrollAlign>,
     /// `transitionDurationVar`: number variable supplying the duration
     /// (Figma binds durations to number variables only). Schema
     /// passthrough only.
@@ -747,6 +856,28 @@ pub struct Condition {
     pub variable: String,
     pub equals: Value,
 }
+fn node_on_any_page(doc: &Document, node_id: &str) -> bool {
+    if node_id.is_empty() || !doc.nodes.contains_key(node_id) {
+        return false;
+    }
+    let mut visited = BTreeSet::new();
+    let mut stack: Vec<&str> = doc
+        .pages
+        .iter()
+        .flat_map(|page| page.children.iter().map(String::as_str))
+        .collect();
+    while let Some(id) = stack.pop() {
+        if id == node_id {
+            return true;
+        }
+        if visited.insert(id)
+            && let Some(node) = doc.nodes.get(id)
+        {
+            stack.extend(node.children.iter().map(String::as_str));
+        }
+    }
+    false
+}
 pub fn validate(doc: &Document) -> Result<(), String> {
     let Some(p) = &doc.prototype else {
         return Ok(());
@@ -844,6 +975,9 @@ pub fn validate(doc: &Document) -> Result<(), String> {
                 if let Some(branch) = &a.then_actions {
                     pending.extend(branch);
                 }
+                for branch in &a.else_if_branches {
+                    pending.extend(&branch.actions);
+                }
                 if let Some(branch) = &a.else_actions {
                     pending.extend(branch);
                 }
@@ -892,7 +1026,10 @@ pub fn validate(doc: &Document) -> Result<(), String> {
                         || !sp.stiffness.is_finite()
                         || !(1. ..=10_000.).contains(&sp.stiffness)
                         || !sp.damping.is_finite()
-                        || !(0.1..=1000.).contains(&sp.damping))
+                        || !(0.1..=1000.).contains(&sp.damping)
+                        || sp
+                            .initial_velocity
+                            .is_some_and(|v| !v.is_finite() || v.abs() > 1e6))
                 {
                     return Err("Invalid prototype spring parameters".into());
                 }
@@ -942,8 +1079,18 @@ pub fn validate(doc: &Document) -> Result<(), String> {
                 {
                     return Err("Invalid prototype scroll offset".into());
                 }
-                if a.kind != "open-link" && (a.url.is_some() || a.open_in_new_tab.is_some()) {
+                if (a.align_x.is_some() || a.align_y.is_some()) && a.kind != "scroll-to" {
+                    return Err("Prototype scroll alignment requires scroll-to action".into());
+                }
+                if a.kind != "open-link"
+                    && (a.url.is_some() || a.link_param.is_some() || a.open_in_new_tab.is_some())
+                {
                     return Err("Prototype link fields require open-link action".into());
+                }
+                if a.kind != "set-variable" && a.target_node_id.is_some() {
+                    return Err(
+                        "Prototype targetNodeId requires a set-variable mode action".into(),
+                    );
                 }
                 let is_animation_bridge = matches!(
                     a.kind.as_str(),
@@ -1006,7 +1153,12 @@ pub fn validate(doc: &Document) -> Result<(), String> {
                         if a.target.is_some() {
                             return Err("Prototype open-link action cannot target a node".into());
                         }
-                        if !a.url.as_deref().is_some_and(valid_prototype_link_url) {
+                        if a.url.is_none() && a.link_param.is_none() {
+                            return Err("Invalid or unsafe prototype link URL".into());
+                        }
+                        if let Some(url) = a.url.as_deref()
+                            && !valid_prototype_link_url(url)
+                        {
                             return Err("Invalid or unsafe prototype link URL".into());
                         }
                     }
@@ -1073,7 +1225,17 @@ pub fn validate(doc: &Document) -> Result<(), String> {
                             if !collection.modes.iter().any(|m| m == mode) {
                                 return Err("Unknown prototype variable mode".into());
                             }
+                            if let Some(node_id) = a.target_node_id.as_deref()
+                                && !node_on_any_page(doc, node_id)
+                            {
+                                return Err("Missing prototype target node".into());
+                            }
                             continue;
+                        }
+                        if a.target_node_id.is_some() {
+                            return Err(
+                                "Prototype targetNodeId requires a set-variable mode action".into(),
+                            );
                         }
                         let system = doc
                             .design_system
@@ -1650,6 +1812,7 @@ mod tests {
             mass: 0.0,
             stiffness: 600.0,
             damping: 15.0,
+            initial_velocity: None,
         });
         d.prototype
             .as_mut()
@@ -1930,5 +2093,134 @@ mod tests {
                 "case {idx} should fail closed"
             );
         }
+    }
+
+    #[test]
+    fn issue_6673_touch_triggers_hover_delay_spring_velocity_scroll_align_and_scoped_mode() {
+        assert_eq!(PrototypeTrigger::TouchDown.as_str(), "touch-down");
+        assert_eq!(PrototypeTrigger::TouchUp.as_str(), "touch-up");
+        assert_eq!(PrototypeTrigger::parse("touch-down"), Some(PrototypeTrigger::TouchDown));
+        assert_eq!(PrototypeTrigger::parse("touch-up"), Some(PrototypeTrigger::TouchUp));
+
+        let mut d: Document = serde_json::from_value(json!({
+            "schemaVersion": 39,
+            "id": "d-6673",
+            "name": "Issue 6673 Schema",
+            "pages": [{"id": "p", "name": "Page", "background": "#ffffff", "children": ["a", "o"]}],
+            "nodes": {
+                "a": {"id": "a", "kind": "frame", "width": 100., "height": 100.},
+                "o": {"id": "o", "kind": "frame", "width": 100., "height": 100.}
+            },
+            "designSystem": {
+                "collections": {"theme": {"name": "Theme", "modes": ["Light", "Dark"], "defaultMode": "Light"}},
+                "variables": {"flag": {"name": "Flag", "collection": "theme", "kind": "boolean", "values": {"Light": false, "Dark": true}}}
+            },
+            "prototype": {
+                "startNode": "a",
+                "interactions": {
+                    "a": [
+                        {
+                            "trigger": "touch-down",
+                            "actions": [{
+                                "kind": "navigate",
+                                "target": "o",
+                                "durationMs": 300,
+                                "easingCurve": "custom-spring",
+                                "springPreset": "custom",
+                                "springParams": {"mass": 1.0, "stiffness": 200.0, "damping": 18.0, "initialVelocity": 15.0}
+                            }]
+                        },
+                        {
+                            "trigger": "touch-up",
+                            "actions": [{
+                                "kind": "scroll-to",
+                                "target": "o",
+                                "alignX": "center",
+                                "alignY": "end"
+                            }]
+                        },
+                        {
+                            "trigger": "hover",
+                            "delayMs": 250.0,
+                            "actions": [{
+                                "kind": "set-variable",
+                                "targetVariableSetId": "theme",
+                                "targetVariableModeId": "Dark",
+                                "targetNodeId": "o"
+                            }]
+                        },
+                        {
+                            "trigger": "leave",
+                            "delayMs": 120,
+                            "actions": [{
+                                "kind": "set-variable",
+                                "targetVariableSetId": "theme",
+                                "targetVariableModeId": "Light"
+                            }]
+                        }
+                    ]
+                }
+            }
+        }))
+        .unwrap();
+        assert!(validate(&d).is_ok(), "{:?}", validate(&d));
+        let roundtrip: Document = serde_json::from_str(&serde_json::to_string(&d).unwrap()).unwrap();
+        assert_eq!(roundtrip.prototype, d.prototype);
+        assert_eq!(roundtrip.prototype.as_ref().unwrap().interactions["a"][2].delay_ms, 250);
+        assert_eq!(
+            roundtrip.prototype.as_ref().unwrap().interactions["a"][1].actions[0].align_x,
+            Some(ScrollAlign::Center)
+        );
+        assert_eq!(
+            roundtrip.prototype.as_ref().unwrap().interactions["a"][1].actions[0].align_y,
+            Some(ScrollAlign::End)
+        );
+
+        // Touch triggers require schema 37
+        let mut old_schema = d.clone();
+        old_schema.schema_version = 36;
+        assert!(validate(&old_schema).unwrap_err().contains("schema 37"));
+
+        // Negative delayMs fails closed on deserialization
+        assert!(serde_json::from_value::<Interaction>(json!({
+            "trigger": "hover",
+            "delayMs": -10,
+            "actions": [{"kind": "back"}]
+        })).is_err());
+
+        // Non-finite or out-of-range initialVelocity fails closed
+        let mut bad_vel = d.clone();
+        bad_vel.prototype.as_mut().unwrap().interactions.get_mut("a").unwrap()[0].actions[0]
+            .spring_params.as_mut().unwrap().initial_velocity = Some(f64::NAN);
+        assert_eq!(validate(&bad_vel).unwrap_err(), "Invalid prototype spring parameters");
+
+        // alignX on non-scroll-to fails closed
+        let mut bad_align = d.clone();
+        bad_align.prototype.as_mut().unwrap().interactions.get_mut("a").unwrap()[0].actions[0]
+            .align_x = Some(ScrollAlign::Start);
+        assert_eq!(
+            validate(&bad_align).unwrap_err(),
+            "Prototype scroll alignment requires scroll-to action"
+        );
+
+        // Missing targetNodeId on SetVariableMode fails closed
+        let mut bad_node = d.clone();
+        bad_node.prototype.as_mut().unwrap().interactions.get_mut("a").unwrap()[2].actions[0]
+            .target_node_id = Some("missing-node".into());
+        assert_eq!(validate(&bad_node).unwrap_err(), "Missing prototype target node");
+
+        // targetNodeId on ordinary variable assignment fails closed
+        d.prototype.as_mut().unwrap().interactions.get_mut("a").unwrap()[3].actions[0] =
+            serde_json::from_value(json!({
+                "kind": "set-variable",
+                "target": "flag",
+                "value": true,
+                "targetNodeId": "o"
+            }))
+            .unwrap();
+        assert_eq!(
+            validate(&d).unwrap_err(),
+            "Prototype targetNodeId requires a set-variable mode action"
+        );
     }
 }

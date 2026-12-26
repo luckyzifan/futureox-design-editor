@@ -9,6 +9,7 @@ import type { AnimationClip } from './animation'
 import { MOTION_TRACKS_SCHEMA, supportsPathTrim } from './motion-tracks'
 import { remapPrototypeClipIds } from './prototype-clip-remap'
 import { isSketchHotspot } from './sketch-hotspot'
+import { remapDuplicatedSliceIncludedLayerIds } from './slice-export-layers'
 import { remapLinkedTextPathSource } from './text-path-link'
 
 export type ClipboardSemantics = {
@@ -414,13 +415,25 @@ export function captureClipboardSemantics(
   return { prototype, overrideInteractions, animations, variables, collectionModes, retainedTargets }
 }
 
-/** An ordinary external copy cannot carry a link to a node that is not in the
- * copied graph. Figma copies the layer and drops that link; only Cut, which
- * would destroy the interaction, is rejected. */
-export function dropUnavailableClipboardTargets(semantics: ClipboardSemantics): ClipboardSemantics {
-  if (!semantics.retainedTargets.size) return semantics
+function pageNodeIds(doc: DesignDocument, pageId: string): Set<string> {
+  const ids = new Set<string>()
+  const page = doc.pages.find(candidate => candidate.id === pageId)
+  if (!page) return ids
+  const stack = [...page.children]
+  while (stack.length) {
+    const id = stack.pop()
+    if (!id || ids.has(id)) continue
+    ids.add(id)
+    const current = doc.nodes[id]
+    if (current) stack.push(...current.children)
+  }
+  return ids
+}
+
+function pruneClipboardTargets(semantics: ClipboardSemantics, droppedTargets: ReadonlySet<string>): ClipboardSemantics {
+  if (!droppedTargets.size) return semantics
   const prune = (actions: PrototypeAction[]): PrototypeAction[] => actions.flatMap(action => {
-    if (nodeActions.has(action.kind) && action.target && semantics.retainedTargets.has(action.target)) return []
+    if (nodeActions.has(action.kind) && action.target && droppedTargets.has(action.target)) return []
     const next: PrototypeAction = { ...action }
     const hadBranches = !!action.thenActions?.length || !!action.elseActions?.length
     if (action.thenActions) next.thenActions = prune(action.thenActions)
@@ -447,7 +460,7 @@ export function dropUnavailableClipboardTargets(semantics: ClipboardSemantics): 
       semantics.prototype = undefined
   }
   for (const override of semantics.overrideInteractions) override.events = pruneEvents(override.events)
-  semantics.retainedTargets.clear()
+  for (const id of droppedTargets) semantics.retainedTargets.delete(id)
   semantics.variables.clear()
   semantics.collectionModes.clear()
   for (const events of Object.values(semantics.prototype?.interactions ?? {}))
@@ -455,6 +468,31 @@ export function dropUnavailableClipboardTargets(semantics: ClipboardSemantics): 
   for (const override of semantics.overrideInteractions)
     collectEventVariableDependencies(override.events, semantics.variables, semantics.collectionModes)
   return semantics
+}
+
+/** An ordinary external copy cannot carry a link to a node that is not in the
+ * copied graph. Figma copies the layer and drops that link; only Cut, which
+ * would destroy the interaction, is rejected. */
+export function dropUnavailableClipboardTargets(semantics: ClipboardSemantics): ClipboardSemantics {
+  if (!semantics.retainedTargets.size) return semantics
+  return pruneClipboardTargets(semantics, new Set(semantics.retainedTargets))
+}
+
+/** Figma prototype links are page-scoped: pasting a same-document copy onto
+ * another page strips outbound links whose uncopied targets live on another
+ * page, while preserving same-page links and internal copied links (#7342). */
+export function dropCrossPageClipboardTargets(
+  semantics: ClipboardSemantics,
+  targetDoc: DesignDocument,
+  destinationPageId: string,
+): ClipboardSemantics {
+  if (!semantics.retainedTargets.size) return semantics
+  const pageNodes = pageNodeIds(targetDoc, destinationPageId)
+  const crossPage = new Set<string>()
+  for (const id of semantics.retainedTargets) {
+    if (targetDoc.nodes[id] && !pageNodes.has(id)) crossPage.add(id)
+  }
+  return pruneClipboardTargets(semantics, crossPage)
 }
 
 /** An ephemeral dependency carrier; it is never inserted into the authored graph.
@@ -487,6 +525,7 @@ export function applyClipboardSemantics(
     if (!internal) throw new Error('外部剪贴板不能引用未复制的原型目标')
     if (!target.nodes[id]) throw new Error('原型目标已不存在，请重新复制所需图层；当前设计已保留')
   }
+  remapDuplicatedSliceIncludedLayerIds(target, ids, source)
   const rootIds = new Map(roots.map(id => [id, ids.get(id)!]))
   const delta = typeof offset === 'number' ? { x: offset, y: offset } : offset
   let importedInteractions: Record<string, Interaction[]> | undefined

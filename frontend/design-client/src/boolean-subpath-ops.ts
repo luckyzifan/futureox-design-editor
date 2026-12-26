@@ -105,6 +105,67 @@ export function canEditBooleanOperandOperation(
   return true
 }
 
+export function clearBooleanOperandOperation(target: DesignNode | undefined): void {
+  if (target && target.booleanOperandOperation !== undefined) {
+    delete target.booleanOperandOperation
+  }
+}
+
+/**
+ * Ensures the base child (`index 0`) of a boolean container never retains a
+ * stale `booleanOperandOperation` after reordering, reparenting, or deletion.
+ */
+export function reconcileBooleanContainerOperands(doc: DesignDocument, containerId: string): void {
+  const containerNode = doc.nodes[containerId]
+  if (!containerNode?.booleanOperation || !containerNode.children.length) return
+  clearBooleanOperandOperation(doc.nodes[containerNode.children[0]])
+}
+
+/**
+ * Cleans `booleanOperandOperation` after reparenting/reordering layers:
+ * - Moving a layer out of a boolean container into a non-boolean parent clears
+ *   its stale `booleanOperandOperation`.
+ * - Moving a layer from another container into a boolean container clears any
+ *   stale `booleanOperandOperation` inherited from its previous container.
+ * - Any boolean container whose child order changed (source or target) has its
+ *   new base child (`index 0`) cleared.
+ */
+export function reconcileBooleanReparent(
+  doc: DesignDocument,
+  movedIds: readonly string[],
+  targetParentId: string,
+  previousParents: ParentMap,
+): void {
+  const targetIsBoolean = Boolean(doc.nodes[targetParentId]?.booleanOperation)
+  const touchedContainers = new Set<string>()
+  if (targetIsBoolean) touchedContainers.add(targetParentId)
+  for (const id of movedIds) {
+    const oldParent = previousParents.get(id)
+    if (oldParent && doc.nodes[oldParent]?.booleanOperation) touchedContainers.add(oldParent)
+    if (!targetIsBoolean || oldParent !== targetParentId) {
+      clearBooleanOperandOperation(doc.nodes[id])
+    }
+  }
+  for (const containerId of touchedContainers) {
+    reconcileBooleanContainerOperands(doc, containerId)
+  }
+}
+
+/**
+ * Switches a boolean container's overall operation and clears per-child
+ * `booleanOperandOperation` overrides so all operands adopt the new operation.
+ */
+export function setContainerBooleanOperation(
+  doc: DesignDocument,
+  target: DesignNode,
+  operation: NonNullable<DesignNode['booleanOperation']>,
+): void {
+  target.booleanOperation = operation
+  for (const childId of target.children) {
+    clearBooleanOperandOperation(doc.nodes[childId])
+  }
+}
+
 /**
  * Atomically sets `booleanOperandOperation` on `nodeId` alone without mutating
  * sibling children or rewriting the parent container's operation.

@@ -15,6 +15,7 @@ use futureox_design_formats::fig::encode_snapshot;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 mod bindings;
+mod boolean_operands;
 mod gradients;
 mod grid;
 mod retention;
@@ -30,6 +31,7 @@ mod attribution;
 pub(crate) use attribution::{export_fig_relaxed_report_owned, export_fig_report_owned};
 mod compat;
 mod easing;
+mod export_settings;
 mod override_styles;
 mod overlay;
 mod overrides;
@@ -2674,29 +2676,11 @@ impl<'a> FigExporter<'a> {
                 m.insert("starInnerScale".into(), json!(n.inner_radius));
             }
         }
-        if fig_type == "BOOLEAN_OPERATION" {
-            let op = match n.boolean_operation.unwrap_or(BooleanOp::Union) {
-                BooleanOp::Union => "UNION",
-                BooleanOp::CompoundNonzero => {
-                    // FIG retains the operands but cannot carry nonzero
-                    // compound winding as an editable Boolean operation.
-                    m.insert("futureoxCompoundNonzero".into(), json!(true));
-                    self.note_fidelity("compound-nonzero-exported-as-union-in-fig", if n.network.is_some() { "network.fillRule" } else { "booleanOperation" }, Some(&n.id));
-                    "UNION"
-                }
-                BooleanOp::Subtract => "SUBTRACT",
-                BooleanOp::Intersect => "INTERSECT",
-                BooleanOp::Exclude => "XOR",
-                BooleanOp::CompoundEvenodd => {
-                    // The native XOR fallback cannot represent contour parity
-                    // within one operand. Preserve the local operation separately.
-                    m.insert("futureoxCompoundEvenodd".into(), json!(true));
-                    self.note_fidelity("compound-evenodd-exported-as-xor-in-fig", if n.network.is_some() { "network.fillRule" } else { "booleanOperation" }, Some(&n.id));
-                    "XOR"
-                }
-            };
-            m.insert("booleanOperation".into(), json!(op));
-        }
+        let boolean_plan = if fig_type == "BOOLEAN_OPERATION" {
+            Some(boolean_operands::encode_boolean_header(self, n, &mut m)?)
+        } else {
+            None
+        };
 
         // Vector geometry / network blobs
         let mut endpoint_styles: Option<(Vec<u32>, Vec<Value>)> = None;
@@ -2912,89 +2896,7 @@ impl<'a> FigExporter<'a> {
         }
 
         // Export Settings
-        let preset_note = has_fig_node_untranslated(self.doc, n, "exportSettings")
-            || has_fig_node_untranslated(self.doc, n, "导出预设");
-        if !n.export_settings.is_empty() {
-            let format_fields: Option<Vec<Value>> =
-                crate::interop::sketch_binding(self.doc, n, "sketchExportFormatFields")
-                    .and_then(|raw| serde_json::from_str(raw).ok());
-            let mut preset_options_omitted = preset_note;
-            if let Some(list) = format_fields.as_ref() {
-                for entry in list {
-                    if let Some(fields) = entry.get("fields").and_then(Value::as_object) {
-                        if fields.keys().any(|key| {
-                            !matches!(
-                                key.as_str(),
-                                "absoluteSize" | "visibleScaleType" | "useAbsoluteBounds"
-                            )
-                        }) {
-                            preset_options_omitted = true;
-                        }
-                    }
-                }
-            }
-            let exps: Vec<Value> = n
-                .export_settings
-                .iter()
-                .enumerate()
-                .filter_map(|(index, es)| {
-                    let img_type = match es.format.to_ascii_lowercase().as_str() {
-                        "png" => "PNG",
-                        "jpg" | "jpeg" => "JPG",
-                        "svg" => "SVG",
-                        "pdf" | "pdf-vector" => "PDF",
-                        _ => {
-                            self.omitted_preset_formats
-                                .insert(es.format.to_ascii_uppercase());
-                            return None;
-                        }
-                    };
-                    let constraint = if es.scale == 0. {
-                        let fields = format_fields
-                            .as_ref()
-                            .and_then(|list| {
-                                list.iter()
-                                    .find(|entry| entry["index"].as_u64() == Some(index as u64))
-                            })
-                            .and_then(|entry| entry.get("fields"));
-                        let abs = fields
-                            .and_then(|f| f.get("absoluteSize"))
-                            .and_then(Value::as_f64);
-                        let stype = fields
-                            .and_then(|f| f.get("visibleScaleType"))
-                            .and_then(Value::as_u64);
-                        match (stype, abs) {
-                            (Some(1), Some(px)) if px > 0. => {
-                                json!({ "type": "CONTENT_WIDTH", "value": px })
-                            }
-                            (Some(2), Some(px)) if px > 0. => {
-                                json!({ "type": "CONTENT_HEIGHT", "value": px })
-                            }
-                            _ => json!({ "type": "CONTENT_SCALE", "value": es.scale }),
-                        }
-                    } else {
-                        json!({ "type": "CONTENT_SCALE", "value": es.scale })
-                    };
-                    let mut setting = json!({
-                        "suffix": es.suffix,
-                        "imageType": img_type,
-                        "constraint": constraint,
-                    });
-                    if es.include_bounding_box == Some(true) {
-                        setting["useAbsoluteBounds"] = Value::Bool(true);
-                    }
-                    Some(setting)
-                })
-                .collect();
-            if !exps.is_empty() {
-                m.insert("exportSettings".into(), Value::Array(exps));
-            }
-            if preset_options_omitted {
-                self.note_fidelity("export-preset-options-not-expressible-in-fig", "exportSettings", Some(&n.id));
-            }
-        } else if preset_note {
-            self.note_fidelity("export-preset-options-not-expressible-in-fig", "exportSettings", Some(&n.id));
-        }
+        self.encode_node_export_settings(n, &mut m);
 
         // Spatial 3D effects (scene3d / transform3d / transformOrigin)
         if let Some(sp) = &n.spatial {
@@ -3484,7 +3386,10 @@ impl<'a> FigExporter<'a> {
         }
         out.push(Value::Object(m));
         // Emit authored children (skipping materialized instance_origin children on INSTANCE nodes).
-        if n.instance.is_some() { slots::encode_instance_slot_children(self, gid, n, out)?; } else {
+        if n.instance.is_some() { slots::encode_instance_slot_children(self, gid, n, out)?; }
+        else if let Some(plan) = boolean_plan.filter(|p| !p.nested_runs.is_empty()) {
+            boolean_operands::encode_nested_boolean_children(self, gid, n, plan, active_comp, out)?;
+        } else {
             // Walk the authored child ids in place; a reversed flow only changes
             // the emission order, not the child index the encoder receives.
             let reversed = n

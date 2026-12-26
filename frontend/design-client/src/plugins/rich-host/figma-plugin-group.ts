@@ -1,9 +1,10 @@
 import type { AutomationExtension } from '../../automation'
 import { allParents, apply, bounds, boxPoints, inverse, multiply, unionBounds } from '../../geometry'
-import { applySelectionWrap, assertStructuralParent, assertUnlocked, configureSelectionWrapper, indexSelection } from '../../commands/selection-command'
+import { kernelBounds } from '../../kernel/picking'
+import { applySelectionWrap, assertStructuralParent, assertUnlocked, configureSelectionWrapper, indexSelection, SelectionCommandError } from '../../commands/selection-command'
 import { planContainerPlacement } from '../../commands/structure-plan'
 import { CORE_SELECTION_PROFILE } from '../../commands/profiles'
-import { identity, node as createNode, type DesignDocument, type DesignNode, type Kind, type Matrix } from '../../model'
+import { identity, node as createNode, type Bounds, type DesignDocument, type DesignNode, type Kind, type Matrix } from '../../model'
 import { PluginApiError } from './errors'
 
 type AutomationOp = { method: string; params?: Record<string, unknown> }
@@ -62,6 +63,13 @@ export const figmaPluginGroupExtension: AutomationExtension = {
       if (!['frame', 'group', 'section'].includes(targetParentNode.kind)) {
         throw new PluginApiError('invalid_parent', 'Group parent cannot hold child layers')
       }
+      for (let at: string | undefined = parentId; at && doc.nodes[at]; at = parents.get(at)) {
+        const ancestor = doc.nodes[at]
+        if (ancestor.componentSet) {
+          throw new PluginApiError('instance_structure', 'Component sets only contain main components and nested sections')
+        }
+        if (ancestor.component || ancestor.instance || ancestor.instanceOrigin) break
+      }
     }
 
     // Verify target parent is on the same page and not inside any grouped node.
@@ -82,6 +90,9 @@ export const figmaPluginGroupExtension: AutomationExtension = {
       if (!item) throw new PluginApiError('not_found', 'A selected node no longer exists')
       if (item.instanceOrigin) {
         throw new PluginApiError('instance_structure', 'Component and instance containers require their dedicated structural operations')
+      }
+      if (item.kind === 'section' && !item.componentSet) {
+        throw new PluginApiError('invalid_parent', 'Sections must be on a page or inside another section')
       }
       const sourceParent = parents.get(id)
       if (!sourceParent) throw new PluginApiError('invalid_structure', 'Selection has no valid parent')
@@ -107,12 +118,25 @@ export const figmaPluginGroupExtension: AutomationExtension = {
     }
     const parentWorld = matrixOf(parentId)
     const basis = inverse(parentWorld)
-    const rects = index.ids.map(id => {
+    const measured = new Map<string, Bounds>()
+    const measure = (id: string): Bounds => {
+      const hit = measured.get(id)
+      if (hit) return hit
       const n = doc.nodes[id]
       if (!n) throw new PluginApiError('not_found', 'A selected node no longer exists')
       const m = multiply(basis, matrixOf(id))
-      return bounds(boxPoints({ x: 0, y: 0, width: n.width, height: n.height }).map(point => apply(m, point)))
-    })
+      let rect: Bounds
+      if (n.kind === 'group' && n.children.length) {
+        rect = unionBounds(n.children.map(measure))
+      } else if (n.network || n.vectorGeometry || n.textPath || n.pathOffset || n.vectorBrush || n.booleanOperation) {
+        rect = kernelBounds({ ...n }, m) ?? (() => { throw new PluginApiError('geometry_unavailable', 'Exact selection geometry is unavailable') })()
+      } else {
+        rect = bounds(boxPoints({ x: 0, y: 0, width: n.width, height: n.height }).map(point => apply(m, point)))
+      }
+      measured.set(id, rect)
+      return rect
+    }
+    const rects = index.ids.map(measure)
     const box = unionBounds(rects)
     if (![box.x, box.y, box.width, box.height].every(Number.isFinite)) {
       throw new PluginApiError('geometry_unavailable', 'Selection geometry is not finite')
@@ -120,8 +144,13 @@ export const figmaPluginGroupExtension: AutomationExtension = {
     const placement = planContainerPlacement(CORE_SELECTION_PROFILE, box, parentWorld)
     const childBasis = inverse(multiply(parentWorld, placement.transform))
     const targetList = targetParentNode ? targetParentNode.children : (targetPage ? targetPage.children : [])
+    if (requestedIndex !== undefined) {
+      if (!Number.isInteger(requestedIndex) || requestedIndex < 0 || requestedIndex > targetList.length) {
+        throw new SelectionCommandError('invalid_value', 'group index exceeds the current sibling count')
+      }
+    }
     const slot = requestedIndex !== undefined
-      ? Math.max(0, Math.min(targetList.length, requestedIndex))
+      ? requestedIndex
       : Math.min(...index.ids.map(id => {
         const at = targetList.indexOf(id)
         return at >= 0 ? at : targetList.length
@@ -320,43 +349,57 @@ export function runFigmaPluginGroupOp(
     throw new PluginApiError('invalid_value', 'index must be a non-negative integer')
   const doc = ctx.doc()
   const kindOf = (id: string) => doc.nodes[id]?.kind
+  const targetChildren = doc.nodes[parentId]?.children ?? doc.pages.find(page => page.id === parentId)?.children
+  if (typeof index === 'number' && targetChildren !== undefined && index > targetChildren.length) {
+    throw new PluginApiError('invalid_value', 'group index exceeds the current sibling count')
+  }
   // Resolve every selected parent from one parent index instead of re-reading
   // each node through a full document snapshot.
   const parentIndex = allParents(doc)
   const parents = selected.map(id => parentIndex.get(id))
   const allSameParent = parents.length > 0 && parents.every(p => p === parents[0])
-  if (!allSameParent) {
-    const prepMoves: AutomationOp[] = []
-    const parentById = new Map(parentIndex)
-    const groupRemaining = new Map<string, Set<string>>()
-    for (let i = 0; i < selected.length; i++) {
-      if (parents[i] !== parentId) {
-        appendPluginMoveOps(prepMoves, doc, parentById, groupRemaining, { id: selected[i], parentId }, kindOf, true)
-      }
-    }
-    if (prepMoves.length) ctx.batch(prepMoves)
-  }
   const groupId = crypto.randomUUID()
-  // Moving the only children out of a source group (with no prep move) leaves
-  // that GroupNode empty, so remove it and any emptied ancestor groups.
+  // Moving the last children out of any source group leaves that GroupNode
+  // empty, so delete it (and any emptied ancestor groups) in the same atomic
+  // batch after wrapping succeeds.
   const emptiedSourceOps = (): AutomationOp[] => {
-    const source = allSameParent && parents[0] !== parentId ? parents[0] : undefined
-    if (!source || kindOf(source) !== 'group') return []
     const selectedSet = new Set(selected)
-    if (!(doc.nodes[source]?.children ?? []).every(id => selectedSet.has(id))) return []
+    const topSelected = [...selectedSet].filter(id => {
+      for (let at = parentIndex.get(id); at && doc.nodes[at]; at = parentIndex.get(at)) {
+        if (selectedSet.has(at)) return false
+      }
+      return true
+    })
     const ops: AutomationOp[] = []
     const parentById = new Map(parentIndex)
     const groupRemaining = new Map<string, Set<string>>()
-    groupRemaining.set(source, new Set())
     // The new wrapper group is added to the target parent in the same batch;
-    // keep an ancestor target group from looking empty after the source leaves.
+    // keep an ancestor target group from looking empty after a source leaves.
     if (kindOf(parentId) === 'group') {
       groupRemaining.set(parentId, new Set([...(doc.nodes[parentId]?.children ?? []), groupId]))
     }
-    appendEmptyGroupDeletes(ops, doc, parentById, groupRemaining, source, kindOf)
+    const affectedGroups: string[] = []
+    const seenGroups = new Set<string>()
+    for (const id of topSelected) {
+      const source = parentIndex.get(id)
+      parentById.set(id, groupId)
+      if (source && kindOf(source) === 'group') {
+        ensureGroupChildren(doc, groupRemaining, source).delete(id)
+        if (!seenGroups.has(source)) {
+          seenGroups.add(source)
+          affectedGroups.push(source)
+        }
+      }
+    }
+    for (const source of affectedGroups) {
+      if (!parentById.has(source)) continue
+      if (ensureGroupChildren(doc, groupRemaining, source).size === 0) {
+        appendEmptyGroupDeletes(ops, doc, parentById, groupRemaining, source, kindOf)
+      }
+    }
     return ops
   }
-  if (selectionHasComponentOrInstance(doc, selected)) {
+  if (selectionHasComponentOrInstance(doc, selected) || !allSameParent) {
     return { id: ctx.resultId(ctx.batch([
       { method: 'plugin.figma.group', params: { ids: selected, parentId, id: groupId, ...(index === undefined ? {} : { index }) } },
       ...emptiedSourceOps(),
@@ -365,8 +408,7 @@ export function runFigmaPluginGroupOp(
   const needsTargetMove = allSameParent && parents[0] !== parentId
   let insertionIndex = index
   if (typeof index === 'number' && allSameParent && parents[0] === parentId) {
-    const siblings = doc.nodes[parentId]?.children ?? doc.pages.find(page => page.id === parentId)?.children ?? []
-    if (index > siblings.length) throw new PluginApiError('invalid_value', 'group index exceeds the current sibling count')
+    const siblings = targetChildren ?? []
     const grouped = new Set(selected)
     // The Figma argument is a slot among the current children; node.move
     // receives a slot after both grouping and removal of the group itself.

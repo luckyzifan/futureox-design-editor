@@ -12,6 +12,7 @@ import { commonValue } from './selection-properties'
 import { safeAlignment, setAbsolutePositioning, setLayoutProperties } from './layout-properties'
 import { canAutoPinChild, isSketchEdgePinned, nextConstraint, setSketchAxisPin, setSketchEdgePin, syncSketchUnpinnedAxes } from './layout-constraints'
 import { setSketchReservesSpace, sketchReservesSpace } from './sketch-container-sizing'
+import { setSketchFrameAdjustsContent, sketchFrameAdjustsContent } from './sketch-frame-resize'
 import { dispatchEditorCommand } from './editor-commands'
 import {
   applyLayoutMode, applyLayoutWrap, applyNodeSizing, notifySizingFixed, sketchRelativeRatio,
@@ -146,6 +147,11 @@ export function MultiSelectionLayoutControls({ editor, nodes, sketch = false }: 
     return !parent.layout || parent.layout.mode === 'none' || !!node.sizing?.absolute
   })
   const allFrames = nodes.every(node => node.kind === 'frame')
+  const allSketchFrames = sketch && nodes.length > 0 && nodes.every(node => node.kind === 'frame' && !node.graphic)
+  const adjustContentCommon = allSketchFrames
+    ? commonValue(nodes.map(node => sketchFrameAdjustsContent(doc, node)))
+    : undefined
+  const adjustContentDisabled = busy || nodes.some(node => !!node.instance || !!node.instanceOrigin)
   const ignoreLayout = commonValue(nodes.map(node => !!node.sizing?.absolute))
   const showIgnoreLayout = nodes.some(flowChild)
   const preserveSpaceItem = (node: DesignNode) => {
@@ -552,6 +558,19 @@ export function MultiSelectionLayoutControls({ editor, nodes, sketch = false }: 
           editor.updateProperties(ids, target => { target.clip = clip }, '裁剪超出内容')
         }} />
       <span>{tr('裁剪超出内容')}</span>
+    </label>}
+    {allSketchFrames && <label className="check-row geometry-adjust-content">
+      <input type="checkbox" aria-label={tr('调整大小时调整内容')}
+        ref={element => { if (element) element.indeterminate = adjustContentCommon === undefined }}
+        aria-checked={adjustContentCommon === undefined ? 'mixed' : !!adjustContentCommon}
+        checked={adjustContentCommon === true} disabled={adjustContentDisabled}
+        onChange={event => {
+          const adjusts = event.target.checked
+          editor.updateProperties(ids, (target, draft) => {
+            setSketchFrameAdjustsContent(draft, target, adjusts)
+          }, '调整大小时调整内容')
+        }} />
+      <span>{tr('调整大小时调整内容')}</span>
     </label>}
   </>
 }

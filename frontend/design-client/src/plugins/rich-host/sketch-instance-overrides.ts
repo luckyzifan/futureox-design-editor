@@ -284,6 +284,105 @@ function validateSketchInstanceOverrideWrite(
   return { row, targetChild }
 }
 
+/** Clear component text property bindings (`componentOverrides.<propId>`) and
+ * per-layer `text` bindings so a Sketch text override or reset is not snapped
+ * back on the next component resolution pass. */
+export function clearSketchTextOverrideBindings(
+  document: DesignDocument,
+  childId: string,
+  options?: { preserveSourceTextBinding?: boolean },
+): void {
+  const child = document.nodes[childId]
+  const origin = child?.instanceOrigin
+  if (!child || !origin) return
+  const owner = document.nodes[origin.owner]
+  if (!owner?.instance) return
+  const key = origin.key
+  const props = effectiveComponentProperties(document, owner.instance.componentId)
+  const matchingPropPaths = Object.entries(props)
+    .filter(([, prop]) => prop.kind === 'text' && (prop.targetKey === key || prop.alsoTargets?.includes(key)))
+    .map(([propId]) => `componentOverrides.${propId}`)
+
+  if (matchingPropPaths.length && owner.bindings) {
+    let changed = false
+    const nextOwnerBindings = { ...owner.bindings }
+    for (const path of matchingPropPaths) {
+      if (Object.hasOwn(nextOwnerBindings, path)) {
+        delete nextOwnerBindings[path]
+        changed = true
+      }
+    }
+    if (changed) {
+      if (Object.keys(nextOwnerBindings).length) owner.bindings = nextOwnerBindings
+      else delete owner.bindings
+    }
+  }
+
+  let overrides = owner.instance.overrides
+  let overridesChanged = false
+  const ensureOverridesCopy = () => {
+    if (!overridesChanged) {
+      overrides = { ...overrides }
+      overridesChanged = true
+    }
+    return overrides
+  }
+
+  if (matchingPropPaths.length && overrides.$root?.bindings && typeof overrides.$root.bindings === 'object' && !Array.isArray(overrides.$root.bindings)) {
+    const rootBindings = { ...(overrides.$root.bindings as Record<string, unknown>) }
+    let rootChanged = false
+    for (const path of matchingPropPaths) {
+      if (Object.hasOwn(rootBindings, path)) {
+        delete rootBindings[path]
+        rootChanged = true
+      }
+    }
+    if (rootChanged) {
+      const nextRoot = { ...overrides.$root }
+      if (Object.keys(rootBindings).length) nextRoot.bindings = rootBindings
+      else delete nextRoot.bindings
+      const copy = ensureOverridesCopy()
+      if (Object.keys(nextRoot).length) copy.$root = nextRoot
+      else delete copy.$root
+    }
+  }
+
+  const sourceChild = instanceDescendantSource(document, childId)
+  const sourceHasTextBinding = !options?.preserveSourceTextBinding &&
+    Boolean(sourceChild?.bindings && Object.hasOwn(sourceChild.bindings, 'text'))
+  const existingEntry = overrides[key]
+  const existingBindings = existingEntry?.bindings && typeof existingEntry.bindings === 'object' && !Array.isArray(existingEntry.bindings)
+    ? existingEntry.bindings as Record<string, unknown>
+    : undefined
+
+  if (existingBindings && Object.hasOwn(existingBindings, 'text')) {
+    const nextBindings = { ...existingBindings }
+    delete nextBindings.text
+    const nextEntry = { ...existingEntry }
+    if (Object.keys(nextBindings).length || sourceHasTextBinding) nextEntry.bindings = nextBindings
+    else delete nextEntry.bindings
+    const copy = ensureOverridesCopy()
+    if (Object.keys(nextEntry).length) copy[key] = nextEntry
+    else delete copy[key]
+  } else if (sourceHasTextBinding) {
+    const nextBindings: Record<string, unknown> = { ...(sourceChild?.bindings ?? {}) }
+    delete nextBindings.text
+    const copy = ensureOverridesCopy()
+    copy[key] = { ...(existingEntry ?? {}), bindings: nextBindings }
+  }
+
+  if (overridesChanged) {
+    document.nodes[owner.id] = { ...owner, instance: { ...owner.instance, overrides } }
+  }
+
+  if (!options?.preserveSourceTextBinding && child.bindings && Object.hasOwn(child.bindings, 'text')) {
+    const nextChildBindings = { ...child.bindings }
+    delete nextChildBindings.text
+    if (Object.keys(nextChildBindings).length) child.bindings = nextChildBindings
+    else delete child.bindings
+  }
+}
+
 export const sketchInstanceOverrideExtension: AutomationExtension = {
   name: 'plugin.sketch.setInstanceOverride',
   description: 'Update one editable text override on a local Sketch SymbolInstance.',
@@ -302,6 +401,7 @@ export const sketchInstanceOverrideExtension: AutomationExtension = {
     const params = sketchInstanceOverrideParams(body)
     const { row, targetChild } = validateSketchInstanceOverrideWrite(document, params)
     applySketchTextOverride(document, row.childNodeId, params.value, { explicitBlank: params.value === '' })
+    clearSketchTextOverrideBindings(document, row.childNodeId)
     targetChild.text = params.value
     return null
   },

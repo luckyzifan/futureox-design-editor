@@ -13,7 +13,8 @@ import {
 } from '../geometry'
 import { pathNetwork } from '../path-network'
 import { activateDocumentFonts, kernelTextLayout } from '../kernel/picking'
-import { node, paint, type DesignDocument, type DesignNode, type Point } from '../model'
+import { node, paint, type BooleanOperandOperation, type DesignDocument, type DesignNode, type Point } from '../model'
+import { defaultBooleanOperandOperation } from '../boolean-subpath-ops'
 import { resourceLimits } from '../resource-budget'
 import { bakePaintsForTarget, bakeStrokesForTarget } from './paint-bake'
 import { sanitizeSizingForNonAutoLayout } from './node-replacement-refs'
@@ -377,37 +378,245 @@ export function flattenEditableNetworks(
   return { vector }
 }
 
-/** World-space contour as a geometry operand. The kernel reads the network. */
-export function contourVector(rings: Point[][]): DesignNode {
-  const box = bounds(rings.flat())
+/** World-space (or parent-local) contour as a geometry operand. The kernel reads the network. */
+export function contourVector(rings: Point[][], fillRule: 'nonzero' | 'evenodd' = 'evenodd'): DesignNode {
+  const valid = rings.filter(ring => ring.length >= 3)
+  const box = bounds(valid.flat())
   const vector = node('vector', box.x, box.y, Math.max(0.01, box.width), Math.max(0.01, box.height))
   vector.strokes = []
   vector.fills = [paint()]
-  vector.network = contoursToNetwork(rings.map(ring => ring.map(point => ({ x: point.x - box.x, y: point.y - box.y }))))
+  vector.network = contoursToNetwork(valid.map(ring => ring.map(point => ({ x: point.x - box.x, y: point.y - box.y }))))
+  vector.network.fillRule = fillRule
   return vector
 }
 
-/** Resolve each boolean with its own operation, including nested booleans,
- * then return world-space operands for a final union. */
+export type BooleanEvaluationResult = {
+  rings: Point[][]
+  fillRule: 'nonzero' | 'evenodd'
+}
+
+type GeometryRunner = (payload: { operation: NonNullable<DesignNode['booleanOperation']>; nodes: DesignNode[] }) => Promise<Point[][][]>
+
+type EvaluatedChild = {
+  node?: DesignNode
+  rings?: Point[][]
+  fillRule: 'nonzero' | 'evenodd'
+  operandOp?: BooleanOperandOperation
+}
+
+function nodeFillRule(n: DesignNode): 'nonzero' | 'evenodd' {
+  if (n.vectorGeometry?.fillRule === 'evenodd' || n.network?.fillRule === 'evenodd') return 'evenodd'
+  return 'nonzero'
+}
+
+/**
+ * Evaluates a boolean container with exact per-subpath `booleanOperandOperation`
+ * sequential folding matching Rust `curve_boolean_operands::fold_bezier_operands`
+ * (including `none` contour concatenation without merging, nested booleans, and
+ * uniform-clipping fast paths).
+ */
+export async function evaluateBooleanContainer(
+  doc: DesignDocument,
+  containerNode: DesignNode,
+  parents: ParentMap,
+  runGeometry: GeometryRunner,
+  parent?: string,
+  options: { skipLocked?: boolean } = {},
+): Promise<BooleanEvaluationResult> {
+  const parentOp = containerNode.booleanOperation
+  if (!parentOp || !containerNode.children.length) return { rings: [], fillRule: 'evenodd' }
+  const maxSources = resourceLimits().maxShapeBuilderSources
+  const skipLocked = options.skipLocked === true
+  const leaf = (id: string): DesignNode | null => flattenOperandNode(doc, id, parents, parent)
+
+  const toRings = async (entry: EvaluatedChild): Promise<Point[][]> => {
+    if (entry.rings) return entry.rings
+    if (!entry.node) return []
+    const op = entry.fillRule === 'evenodd' ? 'compoundEvenodd' : 'union'
+    const res = await runGeometry({ operation: op, nodes: [entry.node] })
+    return (res[0] ?? []).filter(ring => ring.length >= 3)
+  }
+
+  const toNode = (entry: EvaluatedChild): DesignNode | null => {
+    if (entry.node) return entry.node
+    if (!entry.rings?.length) return null
+    return contourVector(entry.rings, entry.fillRule)
+  }
+
+  const collectGroupLeaves = async (id: string): Promise<DesignNode[]> => {
+    const n = doc.nodes[id]
+    if (!n || !n.visible || (skipLocked && n.locked) || n.kind === 'slice' || n.instance || n.component || n.componentSet) return []
+    if (n.booleanOperation && n.children.length) {
+      const evaluated = await evaluateBooleanContainer(doc, n, parents, runGeometry, parent, options)
+      return evaluated.rings.length ? [contourVector(evaluated.rings, evaluated.fillRule)] : []
+    }
+    if ((n.kind === 'group' || n.kind === 'frame' || n.kind === 'section') && n.children.length) {
+      const parts: DesignNode[] = []
+      if ((n.kind === 'frame' || n.kind === 'section') && n.fills.some(fill => fill.visible && fill.opacity > 0)) {
+        const frameLeaf = leaf(id)
+        if (frameLeaf) parts.push(frameLeaf)
+      }
+      for (const childId of n.children) parts.push(...await collectGroupLeaves(childId))
+      return parts
+    }
+    const built = leaf(id)
+    return built ? [built] : []
+  }
+
+  const entries: EvaluatedChild[] = []
+  for (const childId of containerNode.children) {
+    const child = doc.nodes[childId]
+    if (!child || !child.visible || (skipLocked && child.locked) || child.kind === 'slice' || child.instance || child.component || child.componentSet) {
+      continue
+    }
+    if (child.booleanOperation && child.children.length) {
+      const evaluated = await evaluateBooleanContainer(doc, child, parents, runGeometry, parent, options)
+      entries.push({
+        rings: evaluated.rings,
+        fillRule: evaluated.fillRule,
+        operandOp: child.booleanOperandOperation,
+      })
+    } else if ((child.kind === 'group' || child.kind === 'frame' || child.kind === 'section') && child.children.length) {
+      const parts = await collectGroupLeaves(childId)
+      if (!parts.length) continue
+      if (parts.length > maxSources) throw new Error(`一次最多展平 ${maxSources} 个形状`)
+      if (parts.length === 1) {
+        entries.push({
+          node: parts[0],
+          fillRule: nodeFillRule(parts[0]),
+          operandOp: child.booleanOperandOperation,
+        })
+      } else {
+        const unioned = await runGeometry({ operation: 'union', nodes: parts })
+        const rings = (unioned[0] ?? []).filter(ring => ring.length >= 3)
+        entries.push({ rings, fillRule: 'evenodd', operandOp: child.booleanOperandOperation })
+      }
+    } else {
+      const built = leaf(childId)
+      if (!built) continue
+      entries.push({
+        node: built,
+        fillRule: nodeFillRule(built),
+        operandOp: child.booleanOperandOperation,
+      })
+    }
+  }
+
+  if (entries.length > maxSources) throw new Error(`一次最多展平 ${maxSources} 个形状`)
+  if (!entries.length) return { rings: [], fillRule: 'evenodd' }
+  if (entries.length === 1) {
+    const rings = await toRings(entries[0])
+    return { rings, fillRule: entries[0].fillRule }
+  }
+
+  const hasPerOperandOverride = entries.slice(1).some(entry => entry.operandOp !== undefined)
+  if (!hasPerOperandOverride) {
+    const nodes = entries.map(toNode).filter((item): item is DesignNode => item !== null)
+    if (!nodes.length) return { rings: [], fillRule: 'evenodd' }
+    if (nodes.length === 1) {
+      return { rings: await toRings({ node: nodes[0], fillRule: nodeFillRule(nodes[0]) }), fillRule: nodeFillRule(nodes[0]) }
+    }
+    const results = await runGeometry({ operation: parentOp, nodes })
+    const rings = (results[0] ?? []).filter(ring => ring.length >= 3)
+    return { rings, fillRule: parentOp === 'compoundNonzero' ? 'nonzero' : 'evenodd' }
+  }
+
+  const fallback = defaultBooleanOperandOperation(parentOp)
+  const operandOps = entries.slice(1).map(entry => entry.operandOp ?? fallback)
+  const firstOp = operandOps[0]
+  if (firstOp !== 'none' && operandOps.every(op => op === firstOp)) {
+    const nodes = entries.map(toNode).filter((item): item is DesignNode => item !== null)
+    if (!nodes.length) return { rings: [], fillRule: 'evenodd' }
+    if (firstOp === 'intersect' && nodes.length < entries.length) return { rings: [], fillRule: 'evenodd' }
+    if (nodes.length === 1) {
+      return { rings: await toRings({ node: nodes[0], fillRule: nodeFillRule(nodes[0]) }), fillRule: nodeFillRule(nodes[0]) }
+    }
+    const results = await runGeometry({ operation: firstOp, nodes })
+    return { rings: (results[0] ?? []).filter(ring => ring.length >= 3), fillRule: 'evenodd' }
+  }
+
+  let accRings = await toRings(entries[0])
+  let accFillRule: 'nonzero' | 'evenodd' = entries[0].fillRule
+  let clippedAny = false
+  let endedInNone = false
+
+  let i = 0
+  while (i < operandOps.length) {
+    const op = operandOps[i]
+    if (op === 'none') {
+      while (i < operandOps.length && operandOps[i] === 'none') {
+        const nextRings = await toRings(entries[i + 1])
+        if (nextRings.length) accRings = [...accRings, ...nextRings]
+        i += 1
+      }
+      accFillRule = clippedAny || parentOp !== 'compoundNonzero' ? 'evenodd' : 'nonzero'
+      endedInNone = true
+      continue
+    }
+
+    const runNodes: DesignNode[] = []
+    let anyEmptyChild = false
+    while (i < operandOps.length && operandOps[i] === op) {
+      const childNode = toNode(entries[i + 1])
+      if (!childNode) anyEmptyChild = true
+      else runNodes.push(childNode)
+      i += 1
+    }
+
+    if (op === 'intersect') {
+      if (!accRings.length || anyEmptyChild) {
+        accRings = []
+        accFillRule = 'evenodd'
+        clippedAny = true
+        endedInNone = false
+        continue
+      }
+    } else if (op === 'subtract') {
+      if (!accRings.length || !runNodes.length) {
+        clippedAny = true
+        endedInNone = false
+        continue
+      }
+    } else if (!runNodes.length) {
+      clippedAny = true
+      endedInNone = false
+      continue
+    }
+
+    const batch: DesignNode[] = []
+    if (accRings.length) batch.push(contourVector(accRings, accFillRule))
+    batch.push(...runNodes)
+    const results = await runGeometry({ operation: op, nodes: batch })
+    accRings = (results[0] ?? []).filter(ring => ring.length >= 3)
+    accFillRule = 'evenodd'
+    clippedAny = true
+    endedInNone = false
+  }
+
+  const finalFillRule: 'nonzero' | 'evenodd' =
+    !clippedAny && endedInNone && parentOp === 'compoundNonzero' ? 'nonzero' : 'evenodd'
+  return { rings: accRings, fillRule: finalFillRule }
+}
+
+/** Resolve each boolean with its own operation (including per-subpath
+ * `booleanOperandOperation` overrides and nested booleans), then return
+ * parent-local operands for a final union. */
 export async function flattenMixedOperands(
   doc: DesignDocument,
   ordered: readonly string[],
   parents: ParentMap,
-  runGeometry: (payload: { operation: NonNullable<DesignNode['booleanOperation']>; nodes: DesignNode[] }) => Promise<Point[][][]>,
+  runGeometry: GeometryRunner,
   parent?: string,
+  options: { skipLocked?: boolean } = {},
 ): Promise<DesignNode[]> {
+  const skipLocked = options.skipLocked === true
   const leaf = (id: string): DesignNode | null => flattenOperandNode(doc, id, parents, parent)
   const operands = async (id: string): Promise<DesignNode[]> => {
     const n = doc.nodes[id]
-    if (!n || !n.visible || n.kind === 'slice' || n.instance || n.component) return []
+    if (!n || !n.visible || (skipLocked && n.locked) || n.kind === 'slice' || n.instance || n.component || n.componentSet) return []
     if (n.booleanOperation && n.children.length) {
-      const parts: DesignNode[] = []
-      for (const child of n.children) parts.push(...await operands(child))
-      if (parts.length > resourceLimits().maxShapeBuilderSources) throw new Error(`一次最多展平 ${resourceLimits().maxShapeBuilderSources} 个形状`)
-      if (parts.length <= 1) return parts
-      const results = await runGeometry({ operation: n.booleanOperation, nodes: parts })
-      const rings = results[0] || []
-      return rings.length ? [contourVector(rings)] : []
+      const evaluated = await evaluateBooleanContainer(doc, n, parents, runGeometry, parent, options)
+      return evaluated.rings.length ? [contourVector(evaluated.rings, evaluated.fillRule)] : []
     }
     if ((n.kind === 'group' || n.kind === 'frame' || n.kind === 'section') && n.children.length) {
       const parts: DesignNode[] = []

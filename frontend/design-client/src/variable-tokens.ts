@@ -322,26 +322,23 @@ export function importVariableModeTokens(
     seenStyles.add(token.name)
   }
   const snapshot = {
+    collections: cloneValue(system.collections),
     variables: cloneValue(system.variables),
     styles: cloneValue(system.styles),
     fontSources: cloneValue(system.fontSources),
     sketchContainers: cloneValue(system.sketchContainers),
-    modes: [...collection.modes],
-    overrides: cloneValue(collection.overrides),
     colorManagement: cloneValue(doc.colorManagement),
     schemaVersion: doc.schemaVersion,
     rasterProfile: doc.rasterProfile,
   }
   const restore = () => {
+    system.collections = snapshot.collections
     system.variables = snapshot.variables
     system.styles = snapshot.styles
     if (snapshot.fontSources === undefined) delete system.fontSources
     else system.fontSources = snapshot.fontSources
     if (snapshot.sketchContainers === undefined) delete system.sketchContainers
     else system.sketchContainers = snapshot.sketchContainers
-    collection.modes = snapshot.modes
-    if (snapshot.overrides === undefined) delete collection.overrides
-    else collection.overrides = snapshot.overrides
     if (snapshot.colorManagement === undefined) delete doc.colorManagement
     else doc.colorManagement = snapshot.colorManagement
     doc.schemaVersion = snapshot.schemaVersion
@@ -351,22 +348,69 @@ export function importVariableModeTokens(
   try {
     const plannedStyles = planImportedStyles(doc, system, styleTokens, options)
     const addedMode = !collection.modes.includes(mode)
-    if (addedMode && collection.modes.length >= resourceLimits().maxVariableModes) throw new Error('变量集合已达到当前设备的模式上限')
     if (addedMode) {
-      // Importing a new mode must carry every existing variable into the new
-      // column, otherwise the collection has a mode gap that fails validation.
-      const oldModes = [...collection.modes]
-      const sourceMode = oldModes.includes(collection.defaultMode) ? collection.defaultMode : oldModes[0]
-      collection.modes.push(mode)
-      for (const variable of Object.values(system.variables)) {
-        if (variable.collection !== collectionId) continue
-        const seed = variable.values[sourceMode]
-        variable.values[mode] = typeof seed === 'object' && seed !== null ? { ...seed } : seed
+      const limit = resourceLimits().maxVariableModes
+      if (collection.modes.length >= limit) throw new Error('变量集合已达到当前设备的模式上限')
+      const descendants = collectionSubtreeIds(system, collectionId).slice(1)
+      for (const childId of descendants) {
+        const child = system.collections[childId]
+        if (child && !child.modes.includes(mode) && child.modes.length >= limit) {
+          throw new Error('变量集合已达到当前设备的模式上限')
+        }
       }
-      for (const variableId of Object.keys(system.variables)) {
-        if (system.variables[variableId].collection !== collectionId) continue
-        const sourceMetadata = readDtcgTokenMetadata(system, variableId, sourceMode)
-        if (sourceMetadata) writeDtcgTokenMetadata(system, variableId, mode, { ...sourceMetadata })
+      // Importing a new mode must carry every existing variable, override, and
+      // extending child collection into the new column, mirroring addVariableMode
+      // so descendants stay in sync and prior overrides never silently drop (#7347).
+      const rootOldModes = [...collection.modes]
+      const rootSourceMode = rootOldModes.includes(collection.defaultMode) ? collection.defaultMode : rootOldModes[0]
+      const seedCollectionMode = (targetId: string, preferredSourceMode: string) => {
+        const target = system.collections[targetId]
+        if (!target || target.modes.includes(mode)) return
+        const oldModes = [...target.modes]
+        const sourceMode = oldModes.includes(preferredSourceMode)
+          ? preferredSourceMode
+          : oldModes.includes(target.defaultMode)
+            ? target.defaultMode
+            : oldModes[0]
+        target.modes.push(mode)
+        for (const [variableId, variable] of Object.entries(system.variables)) {
+          if (variable.collection !== targetId) continue
+          const seed = variable.values[sourceMode]
+          variable.values[mode] = typeof seed === 'object' && seed !== null ? { ...seed } : seed
+          const sourceMetadata = readBaseDtcgTokenMetadata(system, variableId, sourceMode)
+          if (sourceMetadata) {
+            writeDtcgTokenMetadata(system, variableId, mode, {
+              type: sourceMetadata.type,
+              value: cloneJson(sourceMetadata.value),
+              stored: sourceMetadata.stored,
+            })
+          }
+        }
+        if (target.overrides) {
+          for (const [variableId, modeMap] of Object.entries(target.overrides)) {
+            if (!modeMap || typeof modeMap !== 'object' || !Object.hasOwn(modeMap, sourceMode)) continue
+            const seed = modeMap[sourceMode]
+            modeMap[mode] = typeof seed === 'object' && seed !== null ? { ...seed } : seed
+            const sourceColMeta = readCollectionDtcgTokenMetadata(system, targetId, variableId, sourceMode)
+            if (sourceColMeta) {
+              writeDtcgTokenMetadata(
+                system,
+                variableId,
+                mode,
+                {
+                  type: sourceColMeta.type,
+                  value: cloneJson(sourceColMeta.value),
+                  stored: sourceColMeta.stored,
+                },
+                targetId,
+              )
+            }
+          }
+        }
+      }
+      seedCollectionMode(collectionId, rootSourceMode)
+      for (const childId of descendants) {
+        seedCollectionMode(childId, rootSourceMode)
       }
     }
     const reserved = new Set(Object.keys(system.variables))
@@ -484,12 +528,27 @@ export function importVariableModeTokens(
       if (Array.isArray(scopes) && scopes.every(scope => typeof scope === 'string'))
         variable.scopes = scopes.slice(0, 16) as typeof variable.scopes
     }
-    if (updatedOverrides) validateCollectionInheritance(system)
+    validateCollectionInheritance(system)
     applyImportedStyles(doc, system, plannedStyles)
   } catch (error) {
     restore()
     throw error
   }
+}
+
+function collectionSubtreeIds(system: DesignSystem, rootId: string): string[] {
+  const targets = [rootId]
+  const visited = new Set<string>([rootId])
+  for (let i = 0; i < targets.length; i++) {
+    const parentId = targets[i]
+    for (const [childId, col] of Object.entries(system.collections)) {
+      if (col.extendsCollectionId === parentId && !visited.has(childId)) {
+        visited.add(childId)
+        targets.push(childId)
+      }
+    }
+  }
+  return targets
 }
 
 function tokenParts(name: string) {

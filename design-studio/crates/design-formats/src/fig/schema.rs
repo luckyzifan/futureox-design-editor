@@ -38,6 +38,8 @@ struct ExportSchemaFeatures {
     text_direction: bool,
     open_type: bool,
     export_bounds: bool,
+    export_options: bool,
+    export_svg_simplify_stroke: bool,
     internal_pages: bool,
     spatial_3d: bool,
     progressive_blur: bool,
@@ -61,6 +63,8 @@ struct ExportSchemaFeatures {
     grid_track_flex: bool,
     shader_code_layer: bool,
     prototype_transition_vars: bool,
+    prototype_background_color: bool,
+    prototype_link_param: bool,
 }
 
 fn cached_export_schema(features: ExportSchemaFeatures) -> Arc<(Vec<TypeDef>, Vec<u8>)> {
@@ -98,6 +102,8 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
         text_direction,
         open_type,
         export_bounds,
+        export_options,
+        export_svg_simplify_stroke,
         internal_pages,
         spatial_3d,
         progressive_blur,
@@ -121,6 +127,8 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
         grid_track_flex,
         shader_code_layer,
         prototype_transition_vars,
+        prototype_background_color,
+        prototype_link_param,
     } = features;
     let mut raw: Vec<(&str, u8, Vec<(&str, &str, bool)>)> = vec![
         (
@@ -1559,6 +1567,54 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
             .expect("ExportSettings schema");
         fields.push(("useAbsoluteBounds", "bool", false));
     }
+    if export_options {
+        raw.push((
+            "ExportSVGIDMode",
+            0,
+            vec![("IF_NEEDED", "", false), ("ALWAYS", "", false)],
+        ));
+        raw.push((
+            "ExportColorProfile",
+            0,
+            vec![
+                ("DOCUMENT", "", false),
+                ("SRGB", "", false),
+                ("DISPLAY_P3_V4", "", false),
+                ("CMYK", "", false),
+            ],
+        ));
+        let (_, _, fields) = raw
+            .iter_mut()
+            .find(|t| t.0 == "ExportSettings")
+            .expect("ExportSettings schema");
+        fields.extend([
+            ("svgIDMode", "ExportSVGIDMode", false),
+            ("svgOutlineText", "bool", false),
+            ("contentsOnly", "bool", false),
+            ("colorProfile", "ExportColorProfile", false),
+        ]);
+    }
+    if export_svg_simplify_stroke {
+        let (_, _, fields) = raw
+            .iter_mut()
+            .find(|t| t.0 == "ExportSettings")
+            .expect("ExportSettings schema");
+        fields.push(("svgSimplifyStroke", "bool", false));
+    }
+    if prototype_background_color {
+        raw.iter_mut()
+            .find(|t| t.0 == "NodeChange")
+            .expect("NodeChange schema")
+            .2
+            .push(("prototypeBackgroundColor", "Color", false));
+    }
+    if prototype_link_param {
+        raw.iter_mut()
+            .find(|t| t.0 == "PrototypeAction")
+            .expect("PrototypeAction schema")
+            .2
+            .push(("linkParam", "VariableData", false));
+    }
     if extended_text {
         raw.push((
             "TextWrapStyle",
@@ -2379,7 +2435,12 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
                     type_id: if kind == 0 { 0 } else { resolve_type(ftype) },
                     array,
                     ordinal: match (name, fname) {
+                        ("ExportSettings", "svgIDMode") => 5,
+                        ("ExportSettings", "svgOutlineText") => 6,
+                        ("ExportSettings", "contentsOnly") => 7,
                         ("ExportSettings", "useAbsoluteBounds") => 9,
+                        ("ExportSettings", "colorProfile") => 10,
+                        ("ExportSettings", "svgSimplifyStroke") => 701,
                         ("NodeChange", "backgroundEnabled") => 116,
                         ("NodeChange", "backgroundOpacity") => 117,
                         ("NodeChange", "fontVariantNumericFigure") => 133,
@@ -2402,6 +2463,7 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
                         ("NodeChange", "isPublishable") => 174,
                         ("NodeChange", "inheritFillStyleIDForStroke") => 185,
                         ("NodeChange", "prototypeStartNodeID") => 140,
+                        ("NodeChange", "prototypeBackgroundColor") => 141,
                         ("NodeChange", "prototypeDevice") => 184,
                         ("NodeChange", "prototypeInteractions") => 226,
                         ("NodeChange", "prototypeStartingPoint") => 249,
@@ -2536,6 +2598,7 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
                         ("PrototypeAction", "transitionResetInteractiveComponents") => 26,
                         ("PrototypeAction", "targetVariableSetID") => 27,
                         ("PrototypeAction", "targetVariableModeID") => 28,
+                        ("PrototypeAction", "linkParam") => 34,
                         ("PrototypeAction", "transitionDurationVar") => 701,
                         ("PrototypeAction", "transitionEasingVar") => 702,
                         ("VariableField", "LETTER_SPACING") => 34,
@@ -2674,15 +2737,25 @@ pub fn encode_snapshot(
         {
             features.spatial_3d = true;
         }
-        if n.get("exportSettings")
-            .and_then(Value::as_array)
-            .is_some_and(|settings| {
-                settings
-                    .iter()
-                    .any(|setting| setting.get("useAbsoluteBounds").is_some())
-            })
-        {
-            features.export_bounds = true;
+        if n.get("prototypeBackgroundColor").is_some() {
+            features.prototype_background_color = true;
+        }
+        if let Some(settings) = n.get("exportSettings").and_then(Value::as_array) {
+            for setting in settings {
+                if setting.get("useAbsoluteBounds").is_some() {
+                    features.export_bounds = true;
+                }
+                if setting.get("svgIDMode").is_some()
+                    || setting.get("svgOutlineText").is_some()
+                    || setting.get("contentsOnly").is_some()
+                    || setting.get("colorProfile").is_some()
+                {
+                    features.export_options = true;
+                }
+                if setting.get("svgSimplifyStroke").is_some() {
+                    features.export_svg_simplify_stroke = true;
+                }
+            }
         }
         if n.get("effects")
             .and_then(Value::as_array)
@@ -2823,37 +2896,36 @@ pub fn encode_snapshot(
                 features.grid_track_flex = true;
             }
         }
-        if n.get("prototypeInteractions")
-            .and_then(Value::as_array)
-            .is_some_and(|interactions| {
-                fn actions_have_transition_vars(actions: &[Value]) -> bool {
-                    actions.iter().any(|action| {
-                        action.get("transitionDurationVar").is_some()
-                            || action.get("transitionEasingVar").is_some()
-                            || action
-                                .get("conditionalActions")
-                                .and_then(Value::as_array)
-                                .is_some_and(|blocks| {
-                                    blocks.iter().any(|block| {
-                                        block
-                                            .get("actions")
-                                            .and_then(Value::as_array)
-                                            .is_some_and(|nested| {
-                                                actions_have_transition_vars(nested)
-                                            })
-                                    })
-                                })
-                    })
+        if let Some(interactions) = n.get("prototypeInteractions").and_then(Value::as_array) {
+            fn scan_actions(actions: &[Value], vars: &mut bool, link: &mut bool) {
+                for action in actions {
+                    if action.get("transitionDurationVar").is_some()
+                        || action.get("transitionEasingVar").is_some()
+                    {
+                        *vars = true;
+                    }
+                    if action.get("linkParam").is_some() {
+                        *link = true;
+                    }
+                    if let Some(blocks) = action.get("conditionalActions").and_then(Value::as_array)
+                    {
+                        for block in blocks {
+                            if let Some(nested) = block.get("actions").and_then(Value::as_array) {
+                                scan_actions(nested, vars, link);
+                            }
+                        }
+                    }
                 }
-                interactions.iter().any(|interaction| {
-                    interaction
-                        .get("actions")
-                        .and_then(Value::as_array)
-                        .is_some_and(|actions| actions_have_transition_vars(actions))
-                })
-            })
-        {
-            features.prototype_transition_vars = true;
+            }
+            for interaction in interactions {
+                if let Some(actions) = interaction.get("actions").and_then(Value::as_array) {
+                    scan_actions(
+                        actions,
+                        &mut features.prototype_transition_vars,
+                        &mut features.prototype_link_param,
+                    );
+                }
+            }
         }
         if n.get("type")
             .and_then(Value::as_str)

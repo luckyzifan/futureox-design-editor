@@ -121,6 +121,7 @@ import { applyMaskImage, canApplyMaskImage } from './sketch-mask-actions'
 import { cloneValue } from './draft'
 import { clearStyleStack, hasClearableStyleStack } from './style-stack'
 import { lockedSelectionIds, sketchSelectionCommands } from './canvas-menu-model'
+import { canToggleSketchTemplate } from './sketch-context-menu-items'
 import { isEffectivelyHidden, isEffectivelyLocked } from './layer-lock'
 import { isNamedMaskGroup, setMaskMode } from './mask-mode'
 import { deleteAndHealSelection, joinFigmaVectorEndpoints, requestFigmaVectorOperation, smoothJoinSelection, splitVectorSelection } from './figma-vector-menu'
@@ -849,14 +850,12 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
     return
   }
   if (command === 'detach-text-on-path') {
-    if (!commitPendingEdits(editor)) return
+    if (!commitPendingEdits(editor) || lockedSelectionIds(editor).length) return
     const textIds = editor.state.selection.filter(id => {
       const target = editor.state.doc.nodes[id]
-      return target?.kind === 'text' && !!target.textPath && !target.locked
+      return target?.kind === 'text' && !!target.textPath
     })
-    if (textIds.length) {
-      editor.update(textIds, target => { detachTextPath(target) }, '解除路径文本')
-    }
+    if (textIds.length) editor.update(textIds, target => { detachTextPath(target) }, '解除路径文本')
     return
   }
   if (command === 'sketch-text-on-path') {
@@ -2080,17 +2079,17 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       case 'text-case-none':
       case 'text-case-upper':
       case 'text-case-lower': {
-        const parents = editor.parentMap(editor.state.doc)
-        const textIds = editor.state.selection.filter(id =>
-          editor.state.doc.nodes[id]?.kind === 'text' && !isEffectivelyLocked(editor.state.doc, id, parents))
+        if (lockedSelectionIds(editor).length) break
+        const textIds = editor.state.selection.filter(id => editor.state.doc.nodes[id]?.kind === 'text')
         if (!textIds.length) break
         const textCase = command === 'text-case-upper' ? 'upper' : command === 'text-case-lower' ? 'lower' : 'original'
         editor.change('修改文字大小写', draft => {
           const draftParents = allParents(draft)
           if (textCase !== 'original' && draft.schemaVersion < 15) draft.schemaVersion = 15
+          if (textIds.some(id => isEffectivelyLocked(draft, id, draftParents))) return
           for (const id of textIds) {
             const n = draft.nodes[id]
-            if (n?.kind === 'text' && !isEffectivelyLocked(draft, id, draftParents)) applyWholeTextStyle(n, { textCase })
+            if (n?.kind === 'text') applyWholeTextStyle(n, { textCase })
           }
         })
         break
@@ -2169,11 +2168,11 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       }
       case 'text-underline':
       case 'text-strikethrough': {
+        if (lockedSelectionIds(editor).length) break
         const mark = command === 'text-underline' ? 'underline' : 'strikethrough'
-        const parents = editor.parentMap(editor.state.doc)
         const textIds = editor.state.selection.filter(id => {
           const n = editor.state.doc.nodes[id]
-          return n?.kind === 'text' && n.text.length > 0 && !isEffectivelyLocked(editor.state.doc, id, parents)
+          return n?.kind === 'text' && n.text.length > 0
         })
         if (!textIds.length) break
         const allMarked = textIds.every(id => {
@@ -2187,13 +2186,12 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
           return pos >= n.text.length
         })
         editor.change('修改文字样式', draft => {
-          if (!allMarked) {
-            if (draft.schemaVersion < 4) draft.schemaVersion = 4
-          }
+          if (!allMarked && draft.schemaVersion < 4) draft.schemaVersion = 4
           const draftParents = editor.parentMap(draft)
+          if (textIds.some(id => isEffectivelyLocked(draft, id, draftParents))) return
           for (const id of textIds) {
             const n = draft.nodes[id]
-            if (!n || n.kind !== 'text' || !n.text.length || isEffectivelyLocked(draft, id, draftParents)) continue
+            if (!n || n.kind !== 'text' || !n.text.length) continue
             const fonts = styleTextRange(n, 0, n.text.length, { [mark]: allMarked ? undefined : true }, sourceFonts(draft, n))
             storeRemappedSourceFonts(draft, n.id, fonts)
             compactEmptyTextRuns(n)
@@ -2574,10 +2572,8 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       case 'sketch-toggle-template': {
         if (interfacePreference.getSnapshot().uiMode !== 'sketch' || lockedSelectionIds(editor).length) break
         const ids = editor.topSelection()
-        if (!ids.length || !ids.every(id => {
-          const layer = before.nodes[id]
-          return layer.kind === 'frame' && !layer.component && !layer.componentSet && !layer.instance && !layer.instanceOrigin
-        })) break
+        const layers = ids.map(id => before.nodes[id]).filter(Boolean)
+        if (!ids.length || layers.length !== ids.length || !canToggleSketchTemplate(before, layers, editor.parentMap(before))) break
         const enabled = ids.some(id => !before.nodes[id].sketchTemplate)
         editor.updateProperties(ids, node => {
           if (enabled) node.sketchTemplate = true

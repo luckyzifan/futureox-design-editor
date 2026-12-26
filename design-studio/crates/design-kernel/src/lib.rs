@@ -196,6 +196,7 @@ pub use futureox_design_foundation::render_cancellation;
 pub mod protocol;
 pub mod prototype;
 pub mod prototype_logic;
+pub mod spring_physics;
 pub use futureox_design_color::rational_filter;
 pub use futureox_design_geometry::raster_surface;
 pub use futureox_design_raster::raster;

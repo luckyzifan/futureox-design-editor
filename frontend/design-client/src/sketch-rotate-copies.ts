@@ -1,14 +1,18 @@
-import { apply, bounds, boxPoints, around, rotate, unionBounds, worldMatrix } from './geometry'
+import { allParents, apply, bounds, boxPoints, around, rotate, unionBounds, worldMatrix } from './geometry'
 import { selectionLocalBounds } from './canvas-view'
+import { applyBooleanCreate, prepareBooleanCreate } from './commands/boolean-command'
 import { prepareDuplication, type DuplicationPlan } from './commands/duplication-command'
-import { SelectionCommandError } from './commands/selection-command'
+import { bakePaintsForTarget, bakeStrokesForTarget } from './commands/paint-bake'
+import { applySelectionWrap, configureSelectionWrapper, prepareSelectionWrap, SelectionCommandError } from './commands/selection-command'
+import { cloneValue } from './draft'
 import { duplicateGraph } from './duplicate-graph'
 import { sketchTargetIsCurrent } from './editor-preview-channel'
 import type { Editor } from './engine'
 import { interfacePreference } from './interface-preference'
-import type { DesignDocument, Point } from './model'
+import { node, type DesignDocument, type DesignNode, type Point } from './model'
 import { resourceLimits } from './resource-budget'
 import { isSketchHotspot } from './sketch-hotspot'
+import { readSketchNodeBinding } from './sketch-node-bindings'
 
 /** Native Sketch 2025.1.3 Layer > Path > Rotate Copies asks for a copy count
  * and rotates copies around a center point. The sheet default is 6 copies,
@@ -102,6 +106,121 @@ export function rotateCopiesTargetIsCurrent(editor: Editor, target: SketchRotate
   return sketchTargetIsCurrent(editor, target)
 }
 
+function canCombineMaskCopiesAsBoolean(
+  doc: DesignDocument,
+  source: DesignNode,
+  memberIds: readonly string[],
+  copyNodeIds: readonly string[],
+): boolean {
+  if (memberIds.length < 2 || memberIds.length > resourceLimits().maxBooleanOperands) return false
+  if (source.maskType !== 'shape' && source.maskType !== 'outline') return false
+  if (!['rectangle', 'ellipse', 'polygon', 'star', 'vector'].includes(source.kind)) return false
+  if (source.children.length > 0 && !source.booleanOperation) return false
+  if (source.component || source.componentSet || source.instance || source.instanceOrigin || source.repeat) return false
+  if (readSketchNodeBinding(doc, source, 'sketchOpenPath') === 'true') return false
+  if (memberIds.slice(1).some((id, idx) => id !== copyNodeIds[idx])) return false
+  return true
+}
+
+/** Combine a rotated `mask: true` root and its copies into one unified mask
+ * scope so siblings never stack `N + 1` mutually-cutting `mask: true` layers.
+ * Shape/outline masks combine into a single boolean union (matching Sketch's
+ * Combined Shape mask); non-boolean/alpha/luminance masks wrap into a single
+ * mask group. */
+function combineRotatedMaskCopies(
+  draft: DesignDocument,
+  sourceId: string,
+  copyRootIds: readonly string[],
+  copyNodeIds: readonly string[],
+): string[] {
+  const source = draft.nodes[sourceId]
+  if (!source || !copyRootIds.length) return [sourceId, ...copyRootIds]
+  const memberIds = [sourceId, ...copyRootIds]
+  const maskType = source.maskType
+  const maskChain = source.maskChain
+  const sketchFade = source.sketchFade !== undefined ? cloneValue(source.sketchFade) : undefined
+  const wasVisible = source.visible
+  const originalName = source.name
+  const originalFills = cloneValue(source.fills)
+  const originalStrokes = cloneValue(source.strokes)
+  const originalStyleRefs = source.styleRefs ? cloneValue(source.styleRefs) : undefined
+  const originalConstraints = source.constraints ? cloneValue(source.constraints) : undefined
+  const useBoolean = canCombineMaskCopiesAsBoolean(draft, source, memberIds, copyNodeIds)
+
+  for (const id of new Set([...memberIds, ...copyNodeIds])) {
+    const item = draft.nodes[id]
+    if (!item) continue
+    item.mask = false
+    delete item.maskType
+    delete item.maskChain
+    delete item.sketchFade
+    if (!wasVisible) item.visible = true
+  }
+
+  try {
+    let wrapperId: string
+    if (useBoolean) {
+      const plan = prepareBooleanCreate(
+        draft,
+        memberIds,
+        { operation: 'union', name: originalName },
+        { fresh: true },
+        'existing-fill',
+      )
+      // Preserve an empty-fill mask's exact fills/strokes instead of promoting
+      // border-only strokes to a solid fill inside the mask silhouette.
+      if (!originalFills.some(fill => fill.visible && fill.opacity > 0)) {
+        const parents = allParents(draft)
+        plan.wrapper.fills = bakePaintsForTarget(draft, plan.wrap.parent, parents, source, originalFills, plan.wrapper)
+        plan.wrapper.strokes = bakeStrokesForTarget(draft, plan.wrap.parent, parents, source, originalStrokes, plan.wrapper)
+        if (originalStyleRefs) plan.wrapper.styleRefs = cloneValue(originalStyleRefs)
+        else delete plan.wrapper.styleRefs
+        if (plan.wrapper.bindings) {
+          for (const key of Object.keys(plan.wrapper.bindings)) {
+            if (key.startsWith('fills.')) delete plan.wrapper.bindings[key]
+          }
+          if (!Object.keys(plan.wrapper.bindings).length) delete plan.wrapper.bindings
+        }
+      }
+      applyBooleanCreate(draft, plan)
+      wrapperId = plan.wrapper.id
+    } else {
+      const wrap = prepareSelectionWrap(draft, memberIds, { fresh: true }, undefined, {
+        allowLayoutParent: true,
+        stack: 'back',
+      })
+      const group = node('group', 0, 0, wrap.width, wrap.height)
+      configureSelectionWrapper(group, wrap)
+      group.name = originalName
+      applySelectionWrap(draft, wrap, group)
+      wrapperId = group.id
+    }
+    const wrapper = draft.nodes[wrapperId]
+    if (wrapper) {
+      wrapper.name = originalName
+      wrapper.mask = true
+      if (maskType !== undefined) wrapper.maskType = maskType
+      else delete wrapper.maskType
+      if (maskChain !== undefined) wrapper.maskChain = maskChain
+      else delete wrapper.maskChain
+      if (sketchFade !== undefined) wrapper.sketchFade = sketchFade
+      wrapper.visible = wasVisible
+      if (originalConstraints && !wrapper.constraints) wrapper.constraints = originalConstraints
+    }
+    return [wrapperId]
+  } catch (error) {
+    if (!(error instanceof SelectionCommandError)) throw error
+    // Unwrappable structural context (e.g. a component set): restore the single
+    // original mask while keeping copies unmasked so no stacked mask chain forms.
+    source.mask = true
+    if (maskType !== undefined) source.maskType = maskType
+    if (maskChain !== undefined) source.maskChain = maskChain
+    if (sketchFade !== undefined) source.sketchFade = sketchFade
+    source.visible = wasVisible
+    return memberIds
+  }
+}
+
 /** One undoable edit. Each step copies the same admitted roots and applies a
  * world rotation around the pivot (the captured selection center unless the
  * live preview moved it). Duplicated copies become the selection. */
@@ -109,13 +228,38 @@ export function applySketchRotateCopies(editor: Editor, target: SketchRotateCopi
   if (editor.readOnly || !rotateCopiesTargetIsCurrent(editor, target) || !validRotateCopies(copies)) return
   if (!Number.isFinite(center.x) || !Number.isFinite(center.y)) return
   const step = 360 / (copies + 1)
+  const hasMaskRoot = target.roots.some(id => !!target.document.nodes[id]?.mask)
   // Sketch keeps the original in the resulting selection with its copies.
-  const selection: string[] = [...target.roots]
+  const selection: string[] = hasMaskRoot ? [] : [...target.roots]
   return editor.change('旋转副本', draft => {
+    if (!hasMaskRoot) {
+      for (let index = 1; index <= copies; index++) {
+        const transforms = new Map(target.roots.map(id => [id, around(center, rotate(step * index))]))
+        const created = duplicateGraph(draft, target.content, { transforms, wrapAnimated: true })
+        selection.push(...created.roots)
+      }
+      return
+    }
+    const copyRootsBySource = new Map<string, string[]>(target.roots.map(id => [id, []]))
+    const copyNodesBySource = new Map<string, string[]>(target.roots.map(id => [id, []]))
     for (let index = 1; index <= copies; index++) {
       const transforms = new Map(target.roots.map(id => [id, around(center, rotate(step * index))]))
       const created = duplicateGraph(draft, target.content, { transforms, wrapAnimated: true })
-      selection.push(...created.roots)
+      created.sourceRoots.forEach((sourceId, at) => {
+        const rootCopy = created.roots[at]
+        if (rootCopy) copyRootsBySource.get(sourceId)?.push(rootCopy)
+        const nodeCopy = created.ids.get(sourceId)
+        if (nodeCopy) copyNodesBySource.get(sourceId)?.push(nodeCopy)
+      })
+    }
+    for (const sourceId of target.roots) {
+      const copyRoots = copyRootsBySource.get(sourceId) ?? []
+      if (target.document.nodes[sourceId]?.mask) {
+        const copyNodes = copyNodesBySource.get(sourceId) ?? []
+        selection.push(...combineRotatedMaskCopies(draft, sourceId, copyRoots, copyNodes))
+      } else {
+        selection.push(sourceId, ...copyRoots)
+      }
     }
   }, selection)
 }

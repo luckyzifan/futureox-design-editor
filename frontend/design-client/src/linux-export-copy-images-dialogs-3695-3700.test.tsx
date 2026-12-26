@@ -186,37 +186,35 @@ test('#3695 focused Figma File > Export images / assets opens the app export pan
   expect(document.querySelector('.app-menu-dropdown')).toBeNull()
 })
 
-test('#3700 Figma Ctrl+Shift+S routes to the host save-as path; a real modal still blocks it', async () => {
+test('#3700/#7377 Figma Ctrl+Shift+S belongs exclusively to Convert to Slot (never hijacking save-as) while Ctrl+S saves and a real modal blocks it', async () => {
   const saveDocument = vi.fn(async (_request: Record<string, unknown>) => ({ status: 'cancelled' as const }))
   const host = bridge({ saveDocument })
   await renderApp(host)
 
+  // #7377: In Figma mode, Ctrl+Shift+S belongs exclusively to Object > Slots > Convert to Slot
+  // and must not fire save-as outside a main component.
   await pressSaveShortcut(true)
+  await flush()
+  expect(saveDocument).not.toHaveBeenCalled()
+
+  // Ctrl+S (without Shift) remains a normal save, not Export design copy.
+  await pressSaveShortcut(false)
   await settle(() => saveDocument.mock.calls.length === 1)
-  expect(saveDocument).toHaveBeenCalledTimes(1)
-  expect(saveDocument).toHaveBeenCalledWith(expect.objectContaining({
-    saveAs: true,
-    documentName: '未命名设计',
-  }))
+  expect(saveDocument.mock.calls[0][0]).toEqual(expect.objectContaining({ saveAs: false }))
 
   // Negative control: an actual aria-modal dialog keeps owning keyboard input,
-  // so Ctrl+Shift+S must not dispatch a second host save-as request.
+  // so Ctrl+S must not dispatch a second host save request.
   const modal = document.createElement('div')
   modal.setAttribute('role', 'dialog')
   modal.setAttribute('aria-modal', 'true')
   document.body.append(modal)
-  await pressSaveShortcut(true)
+  await pressSaveShortcut(false)
   await flush()
   expect(saveDocument).toHaveBeenCalledTimes(1)
   modal.remove()
-
-  // Ctrl+S (without Shift) remains a normal save, not Export design copy.
-  await pressSaveShortcut(false)
-  await settle(() => saveDocument.mock.calls.length === 2)
-  expect(saveDocument.mock.calls[1][0]).toEqual(expect.objectContaining({ saveAs: false }))
 })
 
-test('#3700/#3466 Linux Figma Ctrl+Shift+S and Sketch File > Export design copy request host save-as with the host dialog backdrop', async () => {
+test('#3700/#3466/#7377 Linux Figma & Sketch File > Export design copy request host save-as with the host dialog backdrop', async () => {
   let emitDialogState: ((state: { active: boolean }) => void) | undefined
   let resolveSave: ((result: DesktopResult<never>) => void) | undefined
   const requests: Record<string, unknown>[] = []
@@ -251,12 +249,12 @@ test('#3700/#3466 Linux Figma Ctrl+Shift+S and Sketch File > Export design copy 
   })
   expect(document.querySelector('.host-file-dialog-backdrop')).toBeNull()
 
-  // #3700: Figma Ctrl+Shift+S routes through the same host save-as modal.
+  // #3700/#7377: Figma File > Export design copy (.fd)… routes through the same host save-as modal.
   await act(async () => {
     interfacePreference.set({ uiMode: 'figma', locale: 'zh-CN' })
     for (let i = 0; i < 20; i++) await Promise.resolve()
   })
-  await pressSaveShortcut(true)
+  await activate('文件', '导出设计副本 (.fd)…')
   await settle(() => saveDocument.mock.calls.length === 2)
   expect(requests[1]).toEqual(expect.objectContaining({ saveAs: true }))
   expect(document.querySelector('.host-file-dialog-backdrop')).not.toBeNull()

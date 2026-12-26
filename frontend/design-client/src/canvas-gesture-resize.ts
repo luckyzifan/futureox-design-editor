@@ -10,7 +10,7 @@ import type { ParentMap } from './geometry'
 import { frameCropPatches } from './selection-properties'
 import { transformCursor } from './selection-handles'
 import { shortcutPlatform, type ShortcutPlatform } from './shortcut-profiles'
-import { sketchFrameAdjustsContent, sketchFrameContentPatches } from './sketch-frame-resize'
+import { applySketchFrameResizePatches } from './sketch-frame-resize'
 
 /** Figma/Sketch modifier that temporarily ignores child constraints while
  * resizing a frame: Command on macOS, Control on Windows/Linux. */
@@ -82,12 +82,8 @@ export function resolveFrameResizePatches(
       return merged
     }
   }
-  const contentFrameNode = d.kind === 'resize' && d.ids.length === 1 ? doc.nodes[d.ids[0]] : undefined
-  const contentFrame = uiMode === 'sketch' && contentFrameNode?.kind === 'frame' &&
-    !contentFrameNode.graphic && !contentFrameNode.instance && !contentFrameNode.instanceOrigin &&
-    !sketchFrameAdjustsContent(doc, contentFrameNode) ? contentFrameNode.id : undefined
-  if (contentFrame && basePatches[contentFrame]) {
-    return sketchFrameContentPatches(doc, contentFrame, basePatches[contentFrame]) ?? basePatches
+  if (uiMode === 'sketch' && d.kind === 'resize') {
+    return applySketchFrameResizePatches(doc, d.ids, basePatches)
   }
   return basePatches
 }

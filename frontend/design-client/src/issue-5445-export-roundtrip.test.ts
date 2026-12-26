@@ -255,7 +255,7 @@ test('#5445 FIG notes report dropped image threshold, comments and unsupported e
     ...emptySystem(),
     sketchContainers: {
       nodeMetadata: {
-        [rect.id]: { format: 'fig', bindings: { sketchExportFormatFields: JSON.stringify([{ index: 0, fields: { colorProfile: 'SRGB' } }]) } },
+        [rect.id]: { format: 'fig', bindings: { sketchExportFormatFields: JSON.stringify([{ index: 0, fields: { saveForWeb: true } }]) } },
       },
     },
   }

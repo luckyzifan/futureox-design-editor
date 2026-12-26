@@ -1,7 +1,9 @@
 import { allParents, apply, boxPoints, inverse, multiply, worldMatrix, type ParentMap } from './geometry'
 import { selectionLocalBounds } from './canvas-view'
 import { kernelFillWorld } from './kernel/picking'
-import { interfacePreference } from './interface-preference'
+import { interfacePreference, type UiMode } from './interface-preference'
+import { deepSelectChord, ignoreAutoLayoutDragChord } from './figma-basic-ops'
+import { shortcutPlatform } from './shortcut-profiles'
 import { canNestSketchRoots } from './sketch-sections'
 import { isActiveSiblingMask } from './mask-crop'
 import { interactivePath } from './selection-hierarchy'
@@ -76,7 +78,7 @@ function dropFrameGeometry(doc: DesignDocument, page: string, node: DesignNode, 
 /** Frame-local geometry handles rotation. The optional gesture index avoids a
  * full scene walk on every pointermove; it never caches camera-space pixels. */
 export function canvasDropFrame(doc: DesignDocument, page: string, roots: readonly string[], point: Point, force = false, index?: CanvasDropIndex,
-  { pruneClippedRoots = false, allowOversize = false, detachedRoot, retainMembership = false, moveStart }: { pruneClippedRoots?: boolean; allowOversize?: boolean; detachedRoot?: DesignNode; retainMembership?: boolean; moveStart?: Point } = {}): string | undefined {
+  { pruneClippedRoots = false, allowOversize = false, detachedRoot, retainMembership = false, moveStart, sourceDoc, ignoreAutoLayout = false }: { pruneClippedRoots?: boolean; allowOversize?: boolean; detachedRoot?: DesignNode; retainMembership?: boolean; moveStart?: Point; sourceDoc?: DesignDocument; ignoreAutoLayout?: boolean } = {}): string | undefined {
   const gesture = index?.document === doc.id && index.page === page ? index : undefined
   const indexed = gesture ?? createCanvasDropIndex(doc, page)
   const moving=new Set(roots),parents=indexed.parents
@@ -117,6 +119,10 @@ export function canvasDropFrame(doc: DesignDocument, page: string, roots: readon
     // not the rotation-inflated AABB or the source layer's previous parent.
     return Math.hypot(matrix[0], matrix[1]) * Math.abs(local.width) > n.width + 1e-9 ||
       Math.hypot(matrix[2], matrix[3]) * Math.abs(local.height) > n.height + 1e-9
+  }
+  if (retainMembership && !force && !ignoreAutoLayout && !detachedRoot && uiMode === 'figma' && roots.length) {
+    const retainedTrack = retainedFigmaAutoLayoutTrack(doc, page, roots, point, parents, { force, detachedRoot, uiMode, sourceDoc })
+    if (retainedTrack && (!checkStructure || canReparentRoots(doc, retainedTrack, roots, parents))) return retainedTrack
   }
   let lastRoot: string | undefined, outsideRoot = false
   for(const entry of indexed.frames) {
@@ -232,11 +238,90 @@ export function canvasMoveKeepsContainer(doc:DesignDocument,id:string,force:bool
   if (interfacePreference.getSnapshot().uiMode !== 'sketch') return false
   return !!parent.booleanOperation || parent.children.some(childId => isActiveSiblingMask(doc.nodes[childId]))
 }
+/** In Figma mode, dragging in-flow children of a linear auto-layout track
+ * without the explicit reparent modifier (`force`) keeps ownership in that
+ * track while the pointer remains inside the track itself or a contiguous
+ * enclosing auto-layout ancestor (including adjacent nested tracks, #7372).
+ * Crossing completely outside the enclosing auto layout, holding `force`
+ * (Cmd on macOS / Ctrl on Windows & Linux), or using Sketch mode exits
+ * retention so normal cross-container reparenting applies. */
+export function retainedFigmaAutoLayoutTrack(
+  doc: DesignDocument,
+  page: string,
+  roots: readonly string[],
+  point: Point,
+  parents: ParentMap = allParents(doc),
+  { force = false, detachedRoot, uiMode = interfacePreference.getSnapshot().uiMode, sourceDoc }: {
+    force?: boolean
+    detachedRoot?: DesignNode
+    uiMode?: UiMode
+    sourceDoc?: DesignDocument
+  } = {},
+): string | undefined {
+  if (uiMode !== 'figma' || force || detachedRoot || !roots.length) return undefined
+  const trackId = parents.get(roots[0])
+  if (!trackId) return undefined
+  const track = doc.nodes[trackId]
+  if (!track || track.kind !== 'frame' || track.componentSet ||
+      !track.layout || (track.layout.mode !== 'horizontal' && track.layout.mode !== 'vertical')) return undefined
+  if (roots.some(id => {
+    if (parents.get(id) !== trackId) return true
+    const n = doc.nodes[id]
+    const authored = sourceDoc?.nodes[id] ?? n
+    return !n || !authored || !!authored.sizing?.absolute || n.kind === 'slice' || n.kind === 'section'
+  })) return undefined
+  const trackPath = interactivePath(doc, page, trackId, false, parents)
+  if (!trackPath.length || trackPath.some(id => doc.nodes[id]?.instance || doc.nodes[id]?.instanceOrigin)) return undefined
+  for (let i = trackPath.length - 1; i >= 0; i--) {
+    const containerId = trackPath[i]
+    const container = doc.nodes[containerId]
+    if (!container || container.kind !== 'frame' || container.componentSet) break
+    if (containerId !== trackId && (!container.layout || container.layout.mode === 'none')) break
+    const world = worldMatrix(doc, containerId, parents)
+    const local = apply(inverse(world), point)
+    if (local.x < 0 || local.y < 0 || local.x > container.width || local.y > container.height) continue
+    if (!kernelFillWorld(container, point, world, 1)) continue
+    let clippedOut = false
+    for (let j = 0; j < i; j++) {
+      const outer = doc.nodes[trackPath[j]]
+      if (outer?.clip && !kernelFillWorld(outer, point, worldMatrix(doc, outer.id, parents), 1)) {
+        clippedOut = true
+        break
+      }
+    }
+    if (!clippedOut) return trackId
+  }
+  return undefined
+}
+export type InsideParentFrameOptions = {
+  page?: string
+  uiMode?: UiMode
+  event?: { metaKey?: boolean; ctrlKey?: boolean }
+  moveFromAnywhere?: boolean
+  duplicating?: boolean
+  preserveParent?: boolean
+}
 /** The pointer and source geometry are fixed for one sample. Siblings share
  * the same frame fill test, even when nested in different groups. */
 export function insideParentFrame(doc: DesignDocument, selection: string | readonly string[], point: Point,
-  parents: ParentMap = allParents(doc)): boolean {
+  parents: ParentMap = allParents(doc), options?: InsideParentFrameOptions): boolean {
   const ids = typeof selection === 'string' ? [selection] : selection
+  if (options && !options.duplicating && !options.preserveParent && options.uiMode === 'figma' && options.page && ids.length) {
+    const platform = shortcutPlatform()
+    if (options.event && !options.moveFromAnywhere && ignoreAutoLayoutDragChord(options.event, platform, options.uiMode)) {
+      return false
+    }
+    const force = !!options.event && !options.moveFromAnywhere &&
+      deepSelectChord({ metaKey: !!options.event.metaKey, ctrlKey: !!options.event.ctrlKey }, platform)
+    if (!force && retainedFigmaAutoLayoutTrack(doc, options.page, ids, point, parents, { force: false, uiMode: 'figma' })) {
+      return true
+    }
+    if (force && ids.length === 1 && insideParentFrame(doc, ids, point, parents)) {
+      const currentFrame = containingFrame(doc, ids[0], parents)
+      const forcedTarget = canvasDropFrame(doc, options.page, ids, point, true, undefined, { allowOversize: true, retainMembership: true })
+      if (forcedTarget && forcedTarget !== currentFrame) return false
+    }
+  }
   const tested = ids.length > 1 ? new Set<string>() : undefined
   for (const id of ids) {
     const frame = containingFrame(doc, id, parents)

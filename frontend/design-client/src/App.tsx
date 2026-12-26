@@ -2569,6 +2569,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           (e.altKey && !figmaSaveVersion && !sketchSaveAs) || (shortcutTargetOwnsKeyboard(e.target) && !propertySave && !(printDialogOpen() && key === 'p' && !e.shiftKey && (shortcutPlatform() === 'mac' ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey)))) return
       if (shortcutPlatform() === 'mac' ? (!e.metaKey || e.ctrlKey) : (!e.ctrlKey || e.metaKey)) return
       if (key === 's') {
+        if (!figmaSaveVersion && !sketchSaveAs && e.shiftKey && uiMode === 'figma') return
         e.preventDefault()
         if (figmaSaveVersion) command('save-version-history'); else if (sketchSaveAs) command('saveAs')
         else if (desktopSession) command(!e.shiftKey ? 'save' : !savingPreference.getSnapshot().autoSave ? 'saveAs' : sketchWorkspace && !e.altKey ? 'duplicate-document' : 'saveAs'); else saveCurrentDesign()
@@ -3775,7 +3776,6 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
                   else void switchDocument({ ...structuredClone(s.doc), id: uid(), name: duplicateName(s.doc.name, locale === 'en' ? 'en' : 'zh-CN') }, undefined, false)
                 }}>
                   <Plus size={16} />{source ? menuText.exportFull : menuText.exportCopy}
-                  {desktopSession?.supportsWorkspace && !source && uiMode === 'figma' && <kbd>{formatShortcutCombo('Mod+Shift+S', shortcutContext.platform)}</kbd>}
                 </button>
                 <button type="button" disabled={!ready || switching || desktopStatus.busy} onClick={() => { setMenu(false); void triggerImportFile('open') }}><FolderOpen size={16} />{menuText.importFormats}</button>
                 <button type="button" disabled={!ready || switching || desktopStatus.busy} onClick={() => { setMenu(false); void dispatchEditorCommand(editor, 'place-image') }}><ImagePlus size={16} />{menuText.placeImage}<kbd>{formatShortcutCombo('Mod+Shift+K', shortcutContext.platform)}</kbd></button>
