@@ -27,6 +27,11 @@ impl NativeGpu {
             .map_or(0, |(uniform, instances, _)| {
                 uniform.size() + instances.size()
             });
+        // Delta uploads compare against the contents of those exact buffers.
+        // A replacement buffer starts zeroed, even for an identical camera.
+        // Discard both CPU mirrors together with the allocation they describe.
+        *self.uniform_mirror.get_mut() = Vec::new();
+        *self.instance_mirror.get_mut() = Vec::new();
         textures.saturating_add(buffers)
     }
 

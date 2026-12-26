@@ -841,6 +841,10 @@ mod tests {
             created.session_id,
             second.handle_id
         ));
+        // The first readback after a shared copy must re-upload its uniforms
+        // and instances. A stale CPU mirror makes the new buffers draw zeroes.
+        let exact = session::render_frame(created.session_id, opts.clone(), 0.0).unwrap();
+        assert!(exact.rgba.chunks_exact(4).any(|pixel| pixel[3] != 0));
         let moved = session::render_shared_texture(created.session_id, opts.clone(), 3.0).unwrap();
         assert_eq!(moved.stats["scene_compiles"], 1);
         let pending =
