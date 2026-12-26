@@ -297,14 +297,17 @@ test('#5150 Clear→Custom glass does not surface the 35% ghost tint', async () 
   })
   vi.spyOn(trigger, 'getBoundingClientRect').mockReturnValue({ left: 100, top: 100, right: 124, bottom: 124, width: 24, height: 24, x: 100, y: 100, toJSON() {} } as DOMRect)
   click(trigger)
-  const select = document.querySelector<HTMLSelectElement>('select[aria-label="Glass material"]')!
-  expect(select.value).toBe('clear')
+  const selector = 'button[role="combobox"][aria-label="Glass material"]'
+  expect(document.querySelector<HTMLElement>(selector)?.dataset.value).toBe('clear')
   const setMaterial = (value: string) => {
-    const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!
-    act(() => {
-      setter.call(select, value)
-      select.dispatchEvent(new Event('change', { bubbles: true }))
-    })
+    const button = document.querySelector<HTMLButtonElement>(selector)
+    if (!button) throw new Error('Missing glass material selector')
+    act(() => button.click())
+    const menu = document.getElementById(button.getAttribute('aria-controls') ?? '')
+    const option = menu?.querySelector<HTMLButtonElement>(`[role="option"][data-value="${value}"]`)
+    if (!option) throw new Error('Missing glass material')
+    act(() => option.click())
+    expect(latest.glass?.material).toBe(value)
   }
   setMaterial('custom')
   expect(latest.glass?.tintColor).toBeTruthy()

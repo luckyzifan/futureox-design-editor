@@ -240,9 +240,11 @@ test('English home and rectangle sections follow the locale while Chinese and au
     inspectorSamples[`${mode}-zh`] = sampleInspector()
   }
   for (const mode of modes) {
-    const english = { ...englishInspector,
+    // The inspector hosts Repeat in the Figma-only extra controls.
+    const hiddenRepeat = mode === 'sketch' ? {repeatLabel: '', repeatTitle: '', repeatAction: ''} : {}
+    const english = { ...englishInspector, ...hiddenRepeat,
       componentTitle: mode === 'figma' ? 'Create component' : '', componentAction: mode === 'figma' ? 'Create component' : '', sliceAction: mode === 'sketch' ? 'Create Slice' : '', position: mode === 'figma' ? englishInspector.position : '' }
-    const chinese = { ...chineseInspector,
+    const chinese = { ...chineseInspector, ...hiddenRepeat,
       componentTitle: mode === 'figma' ? '创建组件' : '', componentAction: mode === 'figma' ? '创建组件' : '', sliceAction: mode === 'sketch' ? '创建切片' : '', position: mode === 'figma' ? chineseInspector.position : '' }
     for (const hit of diff(inspectorSamples[`${mode}-en`], english)) mismatches.push({ surface: `${mode}-inspector-en`, ...hit })
     for (const hit of diff(inspectorSamples[`${mode}-zh`], chinese)) mismatches.push({ surface: `${mode}-inspector-zh`, ...hit })

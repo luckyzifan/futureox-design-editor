@@ -372,7 +372,17 @@ export function collectTextLinkHotspots(
         ? localLinkBoxesFromLayout(n, span, layout, geometry)
         : []
       const resolvedBoxes = localBoxes.length ? localBoxes : [fallbackSpanLocalBox(n, span, spans.length)]
-      for (const localBox of resolvedBoxes) {
+      for (const box of resolvedBoxes) {
+        // A glyph line may be taller than a fixed text box. Clip in local
+        // coordinates first, so rotation never moves a hit area outside it.
+        let localBox = box
+        if (!n.textPath && n.height > 0 && localBoxes.length) {
+          const top = Math.max(0, box.y)
+          const bottom = Math.min(n.height, box.y + box.height)
+          if (bottom <= top) continue
+          if (top !== box.y || bottom !== box.y + box.height)
+            localBox = { ...box, y: top, height: bottom - top }
+        }
         const fullBox =
           spans.length === 1 &&
           localBoxes.length === 0 &&

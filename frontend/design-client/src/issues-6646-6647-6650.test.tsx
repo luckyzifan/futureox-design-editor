@@ -544,8 +544,16 @@ test('#6650: multiFrameLocalTransform and flip/rotate commands skip ancestor-loc
   editor.undo()
   expect(editor.state.doc.nodes[childUnlocked.id].transform).toEqual(unlockedBefore)
 
-  // Command path (Shift+H and rotate-90-right) with mixed selection across frames.
+  // Commands reject the entire mixed selection before invoking the local transform.
   editor.select([childLocked.id, childUnlocked.id])
+  const beforeMixed = editor.authoredDocument
+  for (const command of ['flip-horizontal', 'rotate-90-right'] as const) {
+    await dispatchEditorCommand(editor, command)
+    expect(editor.authoredDocument).toBe(beforeMixed)
+    expect(editor.state.doc.nodes[childLocked.id].transform).toEqual(lockedBefore)
+    expect(editor.state.doc.nodes[childUnlocked.id].transform).toEqual(unlockedBefore)
+  }
+  editor.select([childUnlocked.id])
   await dispatchEditorCommand(editor, 'flip-horizontal')
   expect(editor.state.doc.nodes[childLocked.id].transform).toEqual(lockedBefore)
   expect(editor.state.doc.nodes[childUnlocked.id].transform[0]).toBeCloseTo(-1, 6)

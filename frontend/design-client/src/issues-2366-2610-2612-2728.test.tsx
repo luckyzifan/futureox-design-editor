@@ -369,7 +369,7 @@ describe('Issue #2610: 2.5D / 3D Spatial transforms', () => {
     }
   })
 
-  test('3. Copy/Paste Properties & Selective Paste include spatial, and Sketch Inspector exposes 3D creation entry', async () => {
+  test('3. Copy/Paste Properties & Selective Paste include spatial, and the 3D creation shortcut respects the active layout', async () => {
     const doc = blank('Clipboard3D')
     doc.schemaVersion = 25
     const rect3d = node('rectangle', 0, 0, 80, 60)
@@ -410,7 +410,7 @@ describe('Issue #2610: 2.5D / 3D Spatial transforms', () => {
     expect(targetSelective.schemaVersion).toBe(25)
     validateDocument(targetSelective)
 
-    // Sketch layout Inspector exposes 3D transform / Perspective creation entry
+    // #6064 keeps spatial transforms in the Figma inspector only.
     interfacePreference.set({ uiMode: 'sketch', locale: 'zh-CN' })
     const sketchDoc = blank('Sketch3DEntry')
     const sketchRect = node('rectangle', 20, 20, 100, 80)
@@ -427,13 +427,14 @@ describe('Issue #2610: 2.5D / 3D Spatial transforms', () => {
         )
       })
       expect(mount.querySelector('select[aria-label="添加 3D 效果"]')).toBeNull()
-      const addTrigger = mount.querySelector<HTMLButtonElement>('button[aria-label="添加 3D 效果"]')!
-      expect(addTrigger).toBeTruthy()
-      expect(addTrigger.classList.contains('app-select-trigger')).toBe(true)
-      await act(async () => { addTrigger.click() })
-      const pose = document.querySelector<HTMLButtonElement>('[role="listbox"][aria-label="添加 3D 效果"] [role="option"][data-value="pose"]')!
-      expect(pose).toBeTruthy()
-      await act(async () => { pose.click() })
+      const quick = () => mount.querySelector<HTMLButtonElement>('[data-testid="inspector-3d-quick-entry"]')
+      expect(quick()).toBeNull()
+      expect(editor.authoredDocument.nodes[sketchRect.id].spatial).toBeUndefined()
+      await act(async () => { interfacePreference.set({ uiMode: 'figma' }) })
+      const addTrigger = quick()
+      if (!addTrigger) throw new Error('Missing Figma 3D entry')
+      expect(addTrigger.getAttribute('aria-pressed')).toBe('false')
+      await act(async () => addTrigger.click())
       expect(editor.authoredDocument.nodes[sketchRect.id].spatial?.pose).toMatchObject({
         rotateX: 0,
         rotateY: 0,
@@ -566,9 +567,9 @@ describe('Issue #2612: .sketch 2026 & .fig layout constraint round-trip', () => 
       ignoreLayout: false,
       preserveSpaceWhenHidden: false,
     })
-    // Only constrained axes are emitted in Sketch 2026 minSize/maxSize
-    expect(rawChild1.minSize).toEqual({ width: 80 })
-    expect(rawChild1.maxSize).toEqual({ width: 240 })
+    // Sketch's NSSize string uses zero for an unconstrained axis (#4615).
+    expect(rawChild1.minSize).toBe('{80, 0}')
+    expect(rawChild1.maxSize).toBe('{240, 0}')
 
     const rawChild2 = findSketchLayer(page.layers, 'StackChild2')
     expect(rawChild2.flexItem).toMatchObject({
@@ -576,8 +577,8 @@ describe('Issue #2612: .sketch 2026 & .fig layout constraint round-trip', () => 
       alignSelf: 2,
       ignoreLayout: false,
     })
-    expect(rawChild2.minSize).toEqual({ height: 36 })
-    expect(rawChild2.maxSize).toEqual({ height: 96 })
+    expect(rawChild2.minSize).toBe('{0, 36}')
+    expect(rawChild2.maxSize).toBe('{0, 96}')
 
     const reimported = parseDocumentJson(import_sketch_json(bytes)).document as DesignDocument
     const reChild1 = Object.values(reimported.nodes).find(n => n.name === 'StackChild1')!

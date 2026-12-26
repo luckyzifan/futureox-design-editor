@@ -110,8 +110,8 @@ function setInputValue(input: HTMLInputElement, value: string) {
   input.dispatchEvent(new window.Event('input', { bubbles: true }))
 }
 
-const FORMAT_VALUES = ['png', 'jpeg', 'webp', 'svg', 'pdf', 'pdf-vector', 'tiff', 'heic']
-const FORMAT_LABELS = ['PNG', 'JPG', 'WEBP', 'SVG', 'PDF', 'PDF (Vector)', 'TIFF', 'HEIC']
+const FORMAT_VALUES = ['png', 'jpeg', 'webp', 'svg', 'eps', 'pdf', 'pdf-vector', 'tiff', 'heic']
+const FORMAT_LABELS = ['PNG', 'JPG', 'WEBP', 'SVG', 'EPS', 'PDF', 'PDF (Vector)', 'TIFF', 'HEIC']
 
 test('#3570 #3571 #3573 #3574 preset edit form uses app listboxes in both layouts and locales', async () => {
   for (const uiMode of ['figma', 'sketch'] as const) {

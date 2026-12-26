@@ -96,7 +96,7 @@ test('real DOM apply and replacement differ correctly, undo restores bytes, and 
 
 test('invalid drafts and active IME remain recoverable and block all font mutations', async () => {
   const { editor, ids } = fixture(1)
-  await render(editor, <DraftInput editor={editor} aria-label="Pending name" value={editor.state.doc.nodes[ids[0]].name} validate={value => value !== 'invalid'} onCommit={value => editor.updateProperties(ids, { name: value })} />)
+  await render(editor, <DraftInput editor={editor} revertOnBlur={false} aria-label="Pending name" value={editor.state.doc.nodes[ids[0]].name} validate={value => value !== 'invalid'} onCommit={value => editor.updateProperties(ids, { name: value })} />)
   const before = editor.state.doc
   type(field('Pending name'), 'invalid'); choose('目标字体', 'latin'); click(button('应用所选文字（1）'))
   expect(editor.state.doc).toBe(before); expect(field('Pending name').value).toBe('invalid'); expect(hasPendingEdits(editor)).toBe(true)

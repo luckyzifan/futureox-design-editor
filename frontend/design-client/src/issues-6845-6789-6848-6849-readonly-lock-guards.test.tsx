@@ -609,8 +609,15 @@ describe('#6848 P1: TextLinkDialog / text-create-link and text-case-* read-only 
       expect(editor.state.version).toBe(beforeVersion)
     }
 
-    // Mixed selection: unlocked text updates while ancestor-locked text stays untouched.
+    // #7390 requires an atomic rejection before editing a mixed selection.
     editor.select([childText.id, freeText.id])
+    for (const cmd of ['text-case-upper', 'text-case-lower', 'text-case-none'] as const) {
+      await dispatchEditorCommand(editor, cmd)
+      expect(editor.state.version).toBe(beforeVersion)
+      expect(editor.state.doc.nodes[freeText.id].textStyle?.textCase).toBeUndefined()
+      expect(editor.state.doc.nodes[childText.id].textStyle?.textCase).toBeUndefined()
+    }
+    editor.select([freeText.id])
     await dispatchEditorCommand(editor, 'text-case-upper')
     expect(editor.state.doc.nodes[freeText.id].textStyle?.textCase).toBe('upper')
     expect(editor.state.doc.nodes[childText.id].textStyle?.textCase).toBeUndefined()

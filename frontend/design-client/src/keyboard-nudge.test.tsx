@@ -168,7 +168,11 @@ test('fractional movement under scaled/rotated parents, vector movement and dime
   const v = node('vector', 100, 100, 20, 20); v.network = { fillRule: 'nonzero', vertices: [{ id: 'a', x: 0, y: 0 }, { id: 'b', x: 20, y: 20 }], edges: [{ id: 'ab', from: 'a', to: 'b' }] }
   const vectorBefore = await render([v])
   await act(async () => { editor.select([v.id]); editor.set({ tool: 'vector', editingVertex: 'a' }); key('ArrowRight'); key('ArrowRight', { repeat: true }); key('ArrowRight', {}, 'keyup') })
-  expect(editor.state.doc.nodes[v.id].network!.vertices[0].x).toBe(.5)
+  // A normalized network can move its origin along with the first point.
+  const moved = editor.state.doc.nodes[v.id]
+  const [first, second] = moved.network!.vertices
+  expect(first.x + moved.transform[4]).toBe(100.5)
+  expect(second.x + moved.transform[4]).toBe(120)
   await act(async () => editor.undo()); expect(editor.state.doc).toEqual(vectorBefore)
 })
 

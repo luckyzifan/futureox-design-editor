@@ -260,15 +260,16 @@ describe('#5024 ExportPanel assets batch mode, NodeExportPanel preview/512w+512h
         </PendingEditContext.Provider>,
       )
     })
-    const startSel = mount.querySelector<HTMLSelectElement>('[data-testid="multi-stroke-startMarker"]')
-    const endSel = mount.querySelector<HTMLSelectElement>('[data-testid="multi-stroke-endMarker"]')
+    const startSel = mount.querySelector('[data-testid="multi-stroke-startMarker"]')
+    const endSel = mount.querySelector<HTMLElement>('[data-testid="multi-stroke-endMarker"]')
     expect(startSel).not.toBeNull()
-    expect(endSel).not.toBeNull()
-    expect([...endSel!.options].map(o => o.value)).toContain('reversed-triangle')
-    await act(async () => {
-      endSel!.value = 'reversed-triangle'
-      endSel!.dispatchEvent(new Event('change', { bubbles: true }))
-    })
+    const button = endSel?.matches('[role="combobox"]') ? endSel : endSel?.querySelector<HTMLElement>('[role="combobox"]')
+    if (!button) throw new Error('Missing end marker selector')
+    await act(async () => button.click())
+    const list = document.getElementById(button.getAttribute('aria-controls') ?? '')
+    const option = list?.querySelector<HTMLButtonElement>('[role="option"][data-value="reversed-triangle"]')
+    if (!option) throw new Error('Missing reversed triangle marker')
+    await act(async () => option.click())
     expect(ed.state.doc.nodes[a1.id].strokes[0].endMarker).toBe('reversed-triangle')
     expect(ed.state.doc.nodes[a2.id].strokes[0].endMarker).toBe('reversed-triangle')
   })
@@ -343,7 +344,7 @@ describe('#5024 ExportPanel assets batch mode, NodeExportPanel preview/512w+512h
 })
 
 describe('#5034 Boolean menu guard & fail-closed existing-fill admission', () => {
-  test('MultiSelectionInspector disables figma-quick-boolean for two frames and editor.group rejects fail-closed', async () => {
+  test('Boolean admission allows frames on existing-fill only, preserving children and rejecting verified-fill', async () => {
     const doc = blank('BoolFrames')
     const f1 = node('frame', 0, 0, 120, 80)
     f1.name = 'BoolFrame1'
@@ -368,15 +369,16 @@ describe('#5034 Boolean menu guard & fail-closed existing-fill admission', () =>
     })
     const boolBtn = mount.querySelector<HTMLButtonElement>('[data-testid="figma-quick-boolean"]')
     expect(boolBtn).not.toBeNull()
-    expect(boolBtn!.disabled).toBe(true)
-
-    // Direct command call rejects fail-closed without mutating frames or children.
-    const before = ed.state.doc
+    expect(boolBtn!.disabled).toBe(false)
+    // Existing-fill now supports non-component frames. The stricter
+    // verified-fill path must still reject them without changing the tree.
+    const options = { operation: 'union' as const }
+    expect(() => prepareBooleanCreate(doc, [f1.id, f2.id], options, { fresh: true }, 'verified-fill')).toThrow(/frames/)
+    expect(() => prepareBooleanCreate(doc, [f1.id, f2.id], options, { fresh: true }, 'existing-fill')).not.toThrow()
     await ed.geometry('union')
-    expect(ed.state.doc).toBe(before)
     expect(ed.state.doc.nodes[f1.id].children).toEqual([label.id])
     expect(ed.state.doc.nodes[f2.id].children).toEqual([dot.id])
-    expect(() => prepareBooleanCreate(doc, [f1.id, f2.id], { operation: 'union' }, { fresh: true }, 'existing-fill')).toThrow(/cannot be combined/)
+    expect(ed.state.doc.nodes[ed.state.selection[0]].booleanOperation).toBe('union')
   })
 
   test('negative control: two shapes keep figma-quick-boolean enabled and union cleanly', async () => {

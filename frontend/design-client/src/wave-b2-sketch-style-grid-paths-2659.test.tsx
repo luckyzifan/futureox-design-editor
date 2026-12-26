@@ -37,7 +37,7 @@ function openGrid(editor: Editor): MakeGridTarget {
   return target!
 }
 
-test('Sketch style-add-tint skips frames/sections and style-add-fill skips plain groups (#2659)', async () => {
+test('Sketch frame tint is distinct from a background, and style-add-fill skips plain groups (#2659)', async () => {
   interfacePreference.set({ locale: 'en', uiMode: 'sketch' })
   const doc = blank('sketch-styles')
   doc.schemaVersion = 19
@@ -53,9 +53,12 @@ test('Sketch style-add-tint skips frames/sections and style-add-fill skips plain
 
   const editor = new Editor(doc)
   try {
-    // Add Tint on a plain frame must NOT paint the frame blue.
+    // Frame tint has its own marker and must never be duplicated (#5150).
     editor.select([frame.id])
     await dispatchEditorCommand(editor, 'style-add-tint')
+    await dispatchEditorCommand(editor, 'style-add-tint')
+    expect(editor.state.doc.nodes[frame.id].fills.map(fill => fill.id)).toEqual(['sketch-instance-tint'])
+    editor.undo()
     expect(editor.state.doc.nodes[frame.id].fills).toEqual([])
 
     // Add Fill on a plain group must NOT add a gray overlay onto the group.

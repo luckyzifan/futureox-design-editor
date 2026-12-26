@@ -2,6 +2,7 @@ import { allParents } from '../../geometry'
 import type { DesignDocument } from '../../model'
 import { hasSketchSmartLayout } from '../../scene-dependencies'
 import { operationsMayNeedLayout } from './session-compiler'
+import { SKETCH_STYLE_PATCH_EXTENSION } from './sketch-style-bridge'
 import { SKETCH_FONT_FAMILY_EXTENSION } from './sketch-style-value'
 
 type DraftOperation = { method: string; params?: Record<string, unknown> }
@@ -73,6 +74,15 @@ export function createPluginLayoutTracker() {
       if (operation.method === SKETCH_FONT_FAMILY_EXTENSION) continue
       const params = operation.params ?? {}
       const result = results[index]?.result as { id?: unknown } | null | undefined
+      // A Sketch typography patch belongs to a single text node. Related
+      // layout ancestors still invalidate via affectsNode. Unrelated reads
+      // must not force a second layout of the whole draft before commit.
+      if (operation.method === SKETCH_STYLE_PATCH_EXTENSION && params.action === 'textStyle' &&
+          typeof params.id === 'string' && afterDoc.nodes[params.id]?.kind === 'text' &&
+          !needsKernelResolution(afterDoc, params.id)) {
+        markDirty(params.id)
+        continue
+      }
       if (operation.method === 'node.update') {
         if (Array.isArray(params.ids)) {
           const patch = params.patch && typeof params.patch === 'object' && !Array.isArray(params.patch)

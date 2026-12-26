@@ -253,7 +253,9 @@ test('Sketch Option+Command drags the existing selection from elsewhere with one
   expect(editor.canUndo).toBe(false)
 
   await drag([670, 365], [700, 385], { ...chord, shiftKey: true })
-  expect(editor.state.doc.nodes[child.id].transform.slice(4)).toEqual([80, 55])
+  // 30 × 20 falls inside the 45° Shift octant (#6759). The constrained
+  // translation is the projection onto that diagonal, 25 × 25.
+  expect(editor.state.doc.nodes[child.id].transform.slice(4)).toEqual([75, 80])
   await act(async () => editor.undo())
   for (const modifiers of [{ altKey: true }, { metaKey: true }]) {
     await act(async () => editor.select([child.id]))

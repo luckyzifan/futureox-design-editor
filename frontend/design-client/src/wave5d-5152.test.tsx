@@ -332,9 +332,9 @@ test('#5152.5 RTL stepping, Sketch inline hotspot hints, R replay of chosen fram
   await act(async () => root!.render(
     <SketchInteractionPanel editor={editor!} doc={editor!.state.doc} selection={[lockedBtn.id]} armed={false} />,
   ))
-  expect(host!.querySelector<HTMLSelectElement>('select[aria-label="Link to"]')?.disabled).toBe(true)
-  expect(host!.querySelector<HTMLSelectElement>('select[aria-label="Trigger On"]')?.disabled).toBe(true)
-  expect(host!.querySelector<HTMLSelectElement>('select[aria-label="Animation Type"]')?.disabled).toBe(true)
+  expect(host!.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="Link to"]')?.disabled).toBe(true)
+  expect(host!.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="Trigger On"]')?.disabled).toBe(true)
+  expect(host!.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="Animation Type"]')?.disabled).toBe(true)
 
   editor.select([unlockedBack.id])
   await act(async () => root!.render(

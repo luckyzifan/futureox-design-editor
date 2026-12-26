@@ -680,14 +680,17 @@ describe('#7130 dev-handoff box model, scaled CSS, indirect style tokens, and Sw
     doc.pages[0].children = [radial.id, linear.id, row.id, col.id]
 
     const swiftRadial = devHandoffCode(doc, doc.pages[0].id, [radial.id], 'swiftui').text
-    expect(swiftRadial).toContain('RadialGradient(stops: [.init(color: Color(red: 1, green: 0, blue: 0), location: 0), .init(color: Color(red: 0, green: 1, blue: 0), location: 1)]')
+    expect(swiftRadial).toContain('RadialGradient(stops: [Gradient.Stop(color: Color(red: 1, green: 0, blue: 0, opacity: 1), location: 0), Gradient.Stop(color: Color(red: 0, green: 1, blue: 0, opacity: 1), location: 1)]')
     expect(swiftRadial).toContain('center: .center, startRadius: 0, endRadius: 60)')
     expect(swiftRadial).not.toContain('startPoint:')
-    expect(swiftRadial).toContain('lineWidth: 4')
+    expect(swiftRadial).toContain('.overlay(alignment: .bottom)')
+    expect(swiftRadial).toContain('.frame(height: 4)')
+    expect(swiftRadial).not.toContain('.overlay(alignment: .top)')
 
     const composeLinear = devHandoffCode(doc, doc.pages[0].id, [linear.id], 'compose').text
     expect(composeLinear).toContain('Brush.linearGradient(colorStops = arrayOf(0f to Color(0xFFFF0000), 1f to Color(0xFF00FF00)), start = Offset(')
-    expect(composeLinear).toContain('border(4.dp,')
+    expect(composeLinear).toContain('start = Offset(0f, size.height), end = Offset(size.width, size.height), strokeWidth = 4.dp.toPx()')
+    expect(composeLinear.match(/drawLine\(/g)).toHaveLength(1)
 
     const composeRadial = devHandoffCode(doc, doc.pages[0].id, [radial.id], 'compose').text
     expect(composeRadial).toContain('Brush.radialGradient(colorStops = arrayOf(0f to Color(0xFFFF0000), 1f to Color(0xFF00FF00)))')
