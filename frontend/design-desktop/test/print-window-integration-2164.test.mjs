@@ -10,6 +10,7 @@ import {
   MAC_TABBING_IDENTIFIER,
   applyWindowProgress,
   cancelHostPrint,
+  desktopTitleBarOptions,
   macWindowOptions,
   normalizeWindowProgress,
   runHostPrint,
@@ -19,6 +20,19 @@ import {
 } from '../src/window-integration.mjs'
 import { desktopText } from '../src/native-locale.mjs'
 import { DOCUMENT_BYTE_LIMIT, DOCUMENT_MEMORY_BYTES } from '../src/document-capacity.mjs'
+
+test('Windows and Linux use native caption controls over the document strip', () => {
+  for (const platform of ['win32', 'linux']) {
+    for (const dark of [false, true]) {
+      assert.deepEqual(desktopTitleBarOptions(platform, { shouldUseDarkColors: dark }), {
+        titleBarStyle: 'hidden',
+        titleBarOverlay: { height: 38, color: '#00000000', symbolColor: dark ? '#ffffff' : '#282828' },
+      })
+    }
+  }
+  assert.deepEqual(desktopTitleBarOptions('darwin'), {})
+  assert.deepEqual(desktopTitleBarOptions('unknown'), {})
+})
 
 test('macWindowOptions sets tabbingIdentifier and hiddenInset only on macOS', () => {
   const mac = macWindowOptions('darwin')

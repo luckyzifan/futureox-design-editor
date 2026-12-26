@@ -185,7 +185,7 @@ test('visible toolbar tooltip refreshes its language without replacing the focus
 test('App source wires locale into tool-label memoization while keeping Editor initialization stable (source contract only)', () => {
   const source = readFileSync(new URL('./App.tsx', import.meta.url), 'utf8')
   // Further preference fields (such as the keyboard layout) may join the destructuring.
-  expect(source).toMatch(/const \{ locale, uiMode(?:, [a-zA-Z]+)* \} = useInterfacePreferences\(\)/)
+  expect(source).toMatch(/const \{ locale, uiMode(?:, [a-zA-Z]+(?:: [a-zA-Z]+)?)* \} = useInterfacePreferences\(\)/)
   expect(source).toContain('libraryRailVisible(uiMode, libraryHostKind(desktopSession))')
   expect(source).toContain('const toolbarText = canvasText[locale]')
   expect(source.match(/localizedToolLabel\(tool\.id, locale, tool\.label\)/g)?.length).toBe(2)
@@ -194,7 +194,9 @@ test('App source wires locale into tool-label memoization while keeping Editor i
   const toolbar = readFileSync(new URL('./AppDesignToolbar.tsx', import.meta.url), 'utf8')
   expect(toolbar).toContain('localizedToolLabel(id, locale, utilityToolNames[id])')
   expect(toolbar).toContain('localizedToolLabel(id, locale, label)')
-  expect(source).toContain('const [editor] = useState(() => source?.editor || new Editor(blankForLocale(interfacePreference.getSnapshot().locale)))')
+  expect(source).toContain('const prefs = interfacePreference.getSnapshot()')
+  expect(source).toContain('const document = blankForLocale(prefs.locale,')
+  expect(source).toContain('const [editor] = useState(() => source?.editor || new Editor(newBlankDocument(kernelLayoutReady())))')
   expect(source).not.toMatch(/key=\{locale\}/)
 })
 

@@ -213,3 +213,29 @@ test('#4862 source reveal error names the platform file manager instead of hardc
     expect(notify).toHaveBeenLastCalledWith(expected)
   }
 })
+
+test('desktop Ctrl+Tab enters the tab strip from Home and cycles a single document with its chooser', async () => {
+  tabs = tabs.slice(0, 1)
+  const host = session()
+  const select = vi.fn()
+  const resume = vi.fn()
+  const render = async (home: boolean, selected: boolean) => {
+    await act(async () => root.render(<WorkspaceTabs session={host} activeId={editor.state.doc.id} titleBar
+      homeSelected={home} newDocumentTab={{ selected, select, close: vi.fn() }} onActivateDocument={resume} />))
+  }
+  const cycle = async (shiftKey = false) => {
+    const event = new KeyboardEvent('keydown', { key: 'Tab', ctrlKey: true, shiftKey, bubbles: true, cancelable: true })
+    await act(async () => { window.dispatchEvent(event) })
+    expect(event.defaultPrevented).toBe(true)
+  }
+  await render(true, false)
+  expect(mount.querySelector('[role="tab"][aria-selected="true"]')).toBeNull()
+  await cycle()
+  expect(resume).toHaveBeenCalledTimes(1)
+  await render(false, false)
+  await cycle()
+  expect(select).toHaveBeenCalledTimes(1)
+  await render(false, true)
+  await cycle(true)
+  expect(resume).toHaveBeenCalledTimes(2)
+})

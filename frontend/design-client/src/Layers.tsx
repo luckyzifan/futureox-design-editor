@@ -1717,7 +1717,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
         </label>}
       </div>}
       {uiMode === 'figma' && <div className="layer-heading">
-        {railNavigation ? <h2>{tab === 'layers' ? ({ en: 'File', 'zh-CN': '文件' }[locale]) : ({ en: 'Assets', 'zh-CN': '资源' }[locale])}</h2>
+        {railNavigation ? <h2>{tab === 'layers' ? ({ en: 'Layers', 'zh-CN': '图层' }[locale]) : ({ en: 'Assets', 'zh-CN': '资源' }[locale])}</h2>
           : <div role="tablist" aria-label={text.sidebarContent} className="layer-tabs">
           {(['layers', 'assets'] as const).map((name, index) => <button key={name} type="button"
             id={`${tabId}-${name}-tab`} role="tab" aria-selected={tab === name} aria-pressed={tab === name}

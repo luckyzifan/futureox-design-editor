@@ -76,14 +76,49 @@ try {
   }
   await page.getByTestId('home-new-design').click()
   await page.locator('.kernel-presentation[data-presentation-ready="true"]').first().waitFor({ timeout: 45000 })
+  const checkTitleBar = () => expect.poll(() => page.evaluate(() => {
+    const rect = selector => document.querySelector(selector)?.getBoundingClientRect()
+    const area = navigator.windowControlsOverlay?.getTitlebarAreaRect()
+    const bar = rect('.desktop-titlebar')
+    const menu = rect('.desktop-menu-launcher')
+    const tabs = rect('.editor-header .workspace-tabs')
+    const actions = rect('.editor-header .header-right')
+    const canvas = rect('.canvas-workspace')
+    return !!(area && bar && tabs && actions && menu && canvas &&
+      bar.height >= area.height - 1 && Math.abs(canvas.top - bar.bottom) <= 1 &&
+      tabs.width > 100 && tabs.left >= area.left && tabs.right <= actions.left + 1 &&
+      actions.right <= menu.left + 1 && menu.right <= area.right + 1)
+  })).toBe(true)
   for (const width of [960, 1024, 1180, 1200, 1280]) {
     await resize(width)
     await page.waitForFunction(width => innerWidth === width, width)
+    if (windows) {
+      await checkTitleBar()
+      if (width === 960) {
+        await page.getByTestId('canvas').click({ position: { x: 60, y: 180 } })
+        await page.keyboard.press('Control+t')
+        await page.locator('.desktop-titlebar [role=tab][aria-selected=true]').waitFor()
+        await page.keyboard.press('Control+Shift+Tab')
+        await page.locator('.editor-header .workspace-tab.active').waitFor()
+        for (let step = 0; step < 5; step++) await page.keyboard.press('Control+Alt+Shift+Equal')
+        await expect(page.locator('html')).toHaveAttribute('data-interface-scale', '1.5')
+        await checkTitleBar()
+        await page.locator('.editor-header .workspace-actions > summary').click()
+        await expect(page.locator('.workspace-actions-menu .locale-switch')).toBeVisible()
+        await expect(page.locator('.workspace-actions-menu .document-location')).toBeVisible()
+        await page.keyboard.press('Escape')
+      }
+    }
     await expect.poll(async () => {
       const status = await page.locator('.kernel-status:visible').first().boundingBox()
       const help = await page.locator('.figma-help-trigger:visible').first().boundingBox()
       return !!status && !!help && status.y + status.height < help.y
     }).toBe(true)
+    if (windows && width === 960) {
+      await page.keyboard.press('Control+Alt+Shift+Digit0')
+      await page.locator('.editor-header:not([data-compact-title])').waitFor()
+      await checkTitleBar()
+    }
   }
   for (const mode of ['Figma', 'Sketch']) {
     if (mode === 'Sketch') await page.locator('.ui-mode-switch:visible').getByText(mode, { exact: true }).click()

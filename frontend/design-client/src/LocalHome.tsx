@@ -129,13 +129,14 @@ export function clampFloatingMenuPosition(input: {
   return { left, top, ...(needsScroll ? { maxHeight: availableHeight } : {}) }
 }
 
-export function LocalHome({source,ready,busy=false,startupError,importError,currentName,chooseLayout=false,libraries=[],workspaceId,onOpenLibrary,onManageLibraries,onResume,onContinue,onNew,onNewSpecification,onOpenFile,onDropFiles,onCreateTemplate,onSaveTemplate,onSettings}: {
+export function LocalHome({source,ready,busy=false,startupError,importError,currentName,chooseLayout=false,libraries=[],workspaceId,onOpenLibrary,onManageLibraries,onResume,onContinue,onNew,onNewTab,onNewSpecification,onOpenFile,onDropFiles,onCreateTemplate,onSaveTemplate,onSettings}: {
  source:HomeSource;ready:boolean;busy?:boolean;startupError?:string;importError?:string;currentName:string;chooseLayout?:boolean
  libraries?:readonly HomeLibraryEntry[]
  /** Opaque workspace ID for desktop-local metadata. `undefined` keeps the
   * legacy web key; `null` means unresolved/unavailable (fail closed). */
  workspaceId?:string|null
  onOpenLibrary?:(id:string)=>Promise<boolean>|void;onManageLibraries?:()=>void
+ onNewTab?:()=>void
  onResume:()=>void;onContinue?:(recentId?:string)=>Promise<boolean>;onNew:(folderId?:string|null)=>Promise<boolean|string>;onNewSpecification?:()=>Promise<boolean>
  onCreateTemplate?:(id:string)=>Promise<boolean>;onSaveTemplate?:(name:string)=>Promise<boolean>;onOpenFile:()=>Promise<boolean|'pending'>;onDropFiles?:(files:File[])=>Promise<boolean|'pending'>|void;onSettings:()=>void
 }) {
@@ -210,7 +211,7 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
    .filter((element): element is HTMLElement =>
     element instanceof HTMLElement &&
     element !== root.current &&
-    !element.hasAttribute('data-document-chooser-strip') &&
+    !element.hasAttribute('data-document-chooser-strip') && !element.hasAttribute('data-desktop-titlebar') &&
     !element.matches('nav[data-workspace-tabs][data-document-chooser-strip]'))
    .map(element=>({element,inert:element.getAttribute('inert')}))
   background.forEach(({element})=>element.setAttribute('inert',''));search.current?.focus()
@@ -437,6 +438,12 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
   event.stopPropagation()
   if(event.nativeEvent.isComposing||event.nativeEvent.keyCode===229||renaming&&composing.current)return
   const primary=shortcutPlatform()==='mac'?event.metaKey&&!event.ctrlKey:event.ctrlKey&&!event.metaKey
+  if(onNewTab && primary && !event.altKey && !event.shiftKey && !renaming && !menu && !disabled && !event.repeat &&
+     (event.code === 'KeyT' || event.key.toLowerCase() === 't')) {
+   event.preventDefault()
+   onNewTab()
+   return
+  }
   if(!renaming&&primary&&!event.altKey&&!event.shiftKey&&(event.key==='/'||event.code==='Slash')){
    event.preventDefault()
    dismissEntryMenu(false)
