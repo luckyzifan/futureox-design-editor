@@ -443,7 +443,13 @@ fn run(a: Args) -> Result<(), String> {
         _ => return Err("Unknown backend".into()),
     };
     #[cfg(windows)]
-    let pending = start_gpu(backends)?;
+    let (ready, pending) = if overlap_scene_load(
+        backends, std::env::var("CORE_GPU_PREFERENCE").ok().as_deref(),
+    ) {
+        (None, start_gpu(backends)?)
+    } else {
+        (acquire_gpu(backends, a.backend == "auto" && !a.compare)?, None)
+    };
     #[cfg(not(windows))]
     let mut gpu = if backends.is_empty() {
         None
@@ -486,10 +492,9 @@ fn run(a: Args) -> Result<(), String> {
         let mut frame_report = serde_json::Value::Null;
         let mut rgba = Vec::new();
         let mut linear: Option<Vec<f32>> = None;
-        // Windows already acquires the adapter on its own thread. CPU
-        // admission, fonts and scene loading do not need a live device.
+        // Only the explicitly discrete path can still be initializing.
         #[cfg(windows)]
-        let mut gpu = finish_gpu(pending, a.backend == "auto" && !compare)?;
+        let mut gpu = ready.or(finish_gpu(pending, a.backend == "auto" && !compare)?);
         if image_mips {
             engine.set_image_mips(true);
             if let Some(gpu) = &mut gpu {
@@ -682,6 +687,26 @@ fn run(a: Args) -> Result<(), String> {
 // CPU tiled renderer instead of stalling the first frame; an explicitly named
 // backend keeps reporting the failure.
 const GPU_INIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+
+// Preserve the serialized startup order for unpinned and integrated
+// adapters. A hybrid Intel Vulkan run faulted during concurrent startup.
+#[cfg(any(windows, test))]
+fn overlap_scene_load(backends: Backends, preference: Option<&str>) -> bool {
+    preference == Some("discrete") && backends.contains(Backends::VULKAN)
+}
+
+#[cfg(test)]
+#[test]
+fn only_explicit_discrete_vulkan_candidates_overlap_scene_load() {
+    for api in [Backends::PRIMARY, Backends::VULKAN] {
+        assert!(overlap_scene_load(api, Some("discrete")));
+        for value in [None, Some("auto"), Some("integrated"), Some("invalid")] {
+            assert!(!overlap_scene_load(api, value));
+        }
+    }
+    assert!(!overlap_scene_load(Backends::DX12, Some("discrete")));
+    assert!(!overlap_scene_load(Backends::empty(), Some("discrete")));
+}
 
 fn acquire_gpu(backends: Backends, fallback: bool) -> Result<Option<NativeGpu>, String> {
     finish_gpu(start_gpu(backends)?, fallback)

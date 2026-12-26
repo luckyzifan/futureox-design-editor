@@ -89,11 +89,11 @@ try {
   assertNativeZoomFrame(initial.current)
   let previous = Number(initial.current.presentation.find(f => f.presentationReady === 'true').cameraZoom)
   await page.mouse.move(x, y)
-  async function wheel(delta) {
+  async function wheel(delta, hold = keepModifier) {
     const start = performance.now()
-    if (!keepModifier) await page.keyboard.down('Control')
+    if (!hold) await page.keyboard.down('Control')
     try { await page.mouse.wheel(0, delta) } finally {
-      if (!keepModifier) await page.keyboard.up('Control')
+      if (!hold) await page.keyboard.up('Control')
     }
     const changed = await page.waitForFunction(pr => Array.from(document.querySelectorAll('.kernel-presentation'))
       .map(el => Number(el.dataset.requestedCameraZoom))
@@ -107,11 +107,15 @@ try {
     assert.ok(detail.presentationBackend === 'gpu' && detail.fallbackPhase === 'none' && !detail.fallbackReason)
     return Math.round(performance.now() - start)
   }
-  if (keepModifier) await page.keyboard.down('Control')
-  await wheel(-65)
+  // The release fast path may remove the tile diagnostics immediately.
+  // Use the same held warm-up for both trials and verify its adapter
+  // before releasing Control or starting the measurement.
+  await page.keyboard.down('Control')
+  await wheel(-65, true)
   const adapters = await page.evaluate(() => [...new Set([...document.querySelectorAll('[data-gpu-adapter]')]
     .map(el => el.dataset.gpuAdapter).filter(Boolean))])
   assert.ok(adapters.length && adapters.every(a => !/software|swiftshader|warp/i.test(a)))
+  if (!keepModifier) await page.keyboard.up('Control')
   await app.evaluate(({ contentTracing }) => contentTracing.startRecording({
     included_categories: ['viz', 'benchmark'], record_mode: 'record-continuously', trace_buffer_size_in_kb: 12288,
   }))
