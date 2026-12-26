@@ -1626,3 +1626,167 @@ test('get_design_context emits valid Tailwind v3 opacity classes, avoids double-
   assert.ok(result.unmapped.some(u => u.nodeId === 'styled-text' && u.field === 'text.style.paragraphSpacing'))
   assert.ok(byChild.BothDecText.classes.includes('[text-decoration-line:underline_line-through]'))
 })
+
+test('get_design_context filters non-variable metadata bindings, avoids text box borders, flags top non-solid/stacked text fills, and handles grid tracks, alignContent, and variableModes (#7492)', () => {
+  const solid = (color, opacity = 1, visible = true) => ({ kind: 'solid', color, opacity, visible, angle: 0, stops: [] })
+  const linear = (c1, c2, visible = true, opacity = 1) => ({
+    kind: 'linear', opacity, visible, angle: 0,
+    stops: [{ offset: 0, color: c1, opacity: 1 }, { offset: 1, color: c2, opacity: 1 }],
+  })
+  const base = (id, name, kind, extra = {}) => ({
+    id, name, kind, parentId: null, opacity: 1, blend: 'normal', visible: true,
+    geometry: { transform: [1, 0, 0, 1, 0, 0], width: 200, height: 60 },
+    fills: [], strokes: [], effects: [], shape: {}, sizing: { width: 'fixed', height: 'fixed' }, constraints: {}, tokens: {}, ...extra,
+  })
+  const context = {
+    page: { id: 'page-1', name: 'R19K', background: '#ffffff' },
+    rootIds: ['n_frame', 'wrap_sketch', 'wrap_bad', 'grid_minmax', 'grid_bad', 'txt_img', 'txt_multi_solid', 'txt_hidden_grad', 'txt_stroke_variants', 'box_stroke'],
+    nodes: [
+      base('n_frame', 'Frame', 'frame', {
+        geometry: { transform: [1, 0, 0, 1, 0, 0], width: 320, height: 200 },
+        layout: {
+          mode: 'grid', columns: 2, gap: 12, lineGap: 16, padding: [16, 16, 16, 16],
+          gridColumns: [{ mode: 'fixed', value: 100 }, { mode: 'flex', value: 2 }],
+          gridRows: [{ mode: 'fixed', value: 48 }, { mode: 'hug' }],
+          alignContent: 'space-between',
+        },
+        fills: [solid('#ffffff')],
+        shape: { radii: [8, 8, 8, 8] },
+        tokens: {
+          bindings: {
+            'fills.0.color': 'var_bg',
+            opacity: 'var_missing',
+            sketchLayerFlags: '{"clippingBehavior":1}',
+            sketchSmartLayout: '{"axis":0,"anchor":1}',
+            sketchExportIncludedLayerIds: '["n_txt"]',
+            sketchExportPresetBindings: '["png"]',
+            sketchExportFormatFields: '{}',
+            sketchOmitFrameFillInExport: 'true',
+            prototypeDevicePreset: 'iphone-15',
+            figOverlayFrameSettings: '{"overlayPositionType":"CENTER"}',
+            exportGroupContentsOnly: 'true',
+            sliceBackgroundColor: '#ffffff',
+            sourceWeightAxes: '[]',
+          },
+          variableModes: { col_brand: 'Dark' },
+        },
+      }),
+      base('n_txt', 'Heading', 'text', {
+        parentId: 'n_frame',
+        geometry: { transform: [1, 0, 0, 1, 0, 0], width: 200, height: 32 },
+        fills: [solid('#ff0000'), linear('#2563eb', '#9333ea')],
+        strokes: [{ width: 2, align: 'center', visible: true, paint: solid('#111111') }],
+        text: { content: 'Gradient', characters: 8, fontSize: 20, style: { weight: 700, lineHeight: 1.4 } },
+      }),
+      base('wrap_sketch', 'WrapSketch', 'frame', {
+        layout: { mode: 'horizontal', wrap: true, sketchWrapAlignment: 'center' },
+        variableModes: { col_density: 'Compact' },
+      }),
+      base('wrap_bad', 'WrapBad', 'frame', {
+        layout: { mode: 'horizontal', wrap: true, alignContent: 'baseline' },
+      }),
+      base('grid_minmax', 'GridMinMax', 'frame', {
+        layout: {
+          mode: 'grid', columns: 2,
+          gridColumns: [{ mode: 'flex', value: 1, min: 120 }, { mode: 'hug', max: 240 }],
+          gridRows: [{ mode: 'fixed', value: 32, min: 24, max: 64 }],
+        },
+      }),
+      base('grid_bad', 'GridBad', 'frame', {
+        layout: { mode: 'grid', columns: 2, gridColumns: [{ mode: 'subgrid' }], gridRows: [{ mode: 'invalid' }] },
+      }),
+      base('txt_img', 'ImageText', 'text', {
+        fills: [solid('#00ff00'), { kind: 'image', assetId: 'img-1', visible: true, opacity: 1 }],
+        text: { content: 'Photo', characters: 5, fontSize: 18, style: { weight: 600, lineHeight: 1.2 } },
+      }),
+      base('txt_multi_solid', 'MultiSolidText', 'text', {
+        fills: [solid('#ff0000'), solid('#0000ff')],
+        text: { content: 'Stacked', characters: 7, fontSize: 16, style: { weight: 500, lineHeight: 1.2 } },
+      }),
+      base('txt_hidden_grad', 'HiddenGradText', 'text', {
+        fills: [solid('#222222'), linear('#2563eb', '#9333ea', false)],
+        text: { content: 'Clean', characters: 5, fontSize: 16, style: { weight: 400, lineHeight: 1.2 } },
+      }),
+      base('txt_stroke_variants', 'TextStrokeVariants', 'text', {
+        fills: [solid('#111111')],
+        strokes: [
+          { width: 1, align: 'center', visible: true, paint: solid('#999999') },
+          { width: 3, align: 'outside', visible: true, dash: [4, 2], paint: solid('#ff0000', 0.5) },
+        ],
+        text: { content: 'Outlined', characters: 8, fontSize: 24, style: { weight: 700, lineHeight: 1.2 } },
+      }),
+      base('box_stroke', 'BoxStroke', 'rectangle', {
+        strokes: [{ width: 2, align: 'center', visible: true, paint: solid('#111111') }],
+      }),
+    ],
+  }
+  const result = buildLocalDesignContext({
+    context,
+    variables: [{ id: 'var_bg', name: 'Surface', collection: 'col_brand', values: { Light: '#ffffff', Dark: '#0f172a' } }],
+    styles: [],
+  })
+  const byId = new Map()
+  const visit = n => { byId.set(n.id, n); for (const c of n.children) visit(c) }
+  for (const r of result.tree.roots) visit(r)
+
+  // 1. Internal non-variable receipt keys never leak into usedVariables or unmapped; real missing vars still report.
+  assert.deepEqual(result.usedVariables, ['var_bg', 'var_missing'])
+  assert.equal(result.unmapped.some(u => /sketch|prototype|figOverlay|exportGroup|sliceBackground|sourceWeight/.test(u.field)), false)
+  assert.ok(result.unmapped.some(u => u.nodeId === 'n_frame' && u.field === 'tokens.bindings.opacity' && u.value === 'var_missing'))
+  assert.equal(result.unmapped.some(u => u.nodeId === 'n_frame' && u.field === 'tokens.bindings.fills.0.color'), false)
+
+  // 2. Text strokes emit -webkit-text-stroke and NEVER box-model border-* classes; non-text boxes keep border-*.
+  const heading = byId.get('n_txt')
+  assert.ok(heading.classes.includes('[-webkit-text-stroke:2px_#111111]'))
+  assert.equal(heading.classes.some(c => c.startsWith('border')), false)
+  const headingTag = result.code.split('\n').find(line => line.includes('data-node-id={"n_txt"}'))
+  assert.ok(headingTag && headingTag.includes('<p ') && headingTag.includes('[-webkit-text-stroke:2px_#111111]') && !headingTag.includes('border-'))
+  const variants = byId.get('txt_stroke_variants')
+  assert.ok(variants.classes.includes('[-webkit-text-stroke:3px_rgba(255,0,0,0.5)]'))
+  assert.equal(variants.classes.some(c => c.startsWith('border')), false)
+  assert.ok(result.unmapped.some(u => u.nodeId === 'txt_stroke_variants' && u.field === 'strokes[0].dash'))
+  assert.ok(result.unmapped.some(u => u.nodeId === 'txt_stroke_variants' && u.field === 'strokes[0].align'))
+  assert.ok(result.unmapped.some(u => u.nodeId === 'txt_stroke_variants' && u.field === 'strokes'))
+  const box = byId.get('box_stroke')
+  assert.ok(box.classes.includes('border-[2px]'))
+  assert.ok(box.classes.includes('border-[#111111]'))
+
+  // 3. Topmost non-solid / stacked visible text fills emit explicit unmapped and never fall back to underlying solid.
+  assert.equal(heading.classes.includes('text-[#ff0000]'), false)
+  assert.ok(result.unmapped.some(u => u.nodeId === 'n_txt' && u.field === 'fills'))
+  const imgText = byId.get('txt_img')
+  assert.equal(imgText.classes.includes('text-[#00ff00]'), false)
+  assert.ok(result.unmapped.some(u => u.nodeId === 'txt_img' && u.field === 'fills'))
+  const multiSolid = byId.get('txt_multi_solid')
+  assert.ok(multiSolid.classes.includes('text-[#0000ff]'))
+  assert.equal(multiSolid.classes.includes('text-[#ff0000]'), false)
+  assert.ok(result.unmapped.some(u => u.nodeId === 'txt_multi_solid' && u.field === 'fills'))
+  const hiddenGrad = byId.get('txt_hidden_grad')
+  assert.ok(hiddenGrad.classes.includes('text-[#222222]'))
+  assert.equal(result.unmapped.some(u => u.nodeId === 'txt_hidden_grad' && u.field === 'fills'), false)
+
+  // 4. Non-uniform Grid tracks, alignContent/sketchWrapAlignment, and node variableModes are handled explicitly.
+  const frame = byId.get('n_frame')
+  assert.ok(frame.classes.includes('grid-cols-[100px_2fr]'))
+  assert.ok(frame.classes.includes('grid-rows-[48px_auto]'))
+  assert.equal(frame.classes.includes('grid-cols-[repeat(2,minmax(0,1fr))]'), false)
+  assert.ok(frame.classes.includes('content-between'))
+  assert.ok(result.unmapped.some(u => u.nodeId === 'n_frame' && u.field === 'tokens.variableModes'))
+
+  const wrapSketch = byId.get('wrap_sketch')
+  assert.ok(wrapSketch.classes.includes('flex-wrap'))
+  assert.ok(wrapSketch.classes.includes('content-center'))
+  assert.ok(result.unmapped.some(u => u.nodeId === 'wrap_sketch' && u.field === 'tokens.variableModes'))
+
+  assert.ok(result.unmapped.some(u => u.nodeId === 'wrap_bad' && u.field === 'layout.alignContent'))
+
+  const gridMinMax = byId.get('grid_minmax')
+  assert.ok(gridMinMax.classes.includes('grid-cols-[minmax(120px,1fr)_minmax(auto,240px)]'))
+  assert.ok(gridMinMax.classes.includes('grid-rows-[minmax(24px,64px)]'))
+
+  const gridBad = byId.get('grid_bad')
+  assert.equal(gridBad.classes.some(c => c.startsWith('grid-cols-')), false)
+  assert.equal(gridBad.classes.some(c => c.startsWith('grid-rows-')), false)
+  assert.ok(result.unmapped.some(u => u.nodeId === 'grid_bad' && u.field === 'layout.gridColumns'))
+  assert.ok(result.unmapped.some(u => u.nodeId === 'grid_bad' && u.field === 'layout.gridRows'))
+})
