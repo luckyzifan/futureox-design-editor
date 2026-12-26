@@ -13,6 +13,7 @@ import { isFigmaVectorOperationNode, splitVectorPaths } from './vector-split-pat
 import { kernelPrepareVectorOffset } from './kernel/picking'
 import { editableNetwork, editablePointNetwork } from './editable-network'
 import { pointNetworkPatch } from './vector-point-corners'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 import { selectedVectorVertexEntries, vertexIdsForNode } from './vector-vertex-key'
 import { identity, node as createNode, uid, type DesignDocument, type DesignNode, type Edge, type Matrix, type Network, type Point } from './model'
 
@@ -38,12 +39,14 @@ const MAX_SELECTED_VERTICES = 512
 
 function vectorNode(editor: Editor): DesignNode | undefined {
   if (interfacePreference.getSnapshot().uiMode !== 'figma') return
-  const { doc, busy } = editor.state
-  if (busy || editor.interactionActive || lockedSelectionIds(editor).length) return
+  const { doc, page, busy } = editor.state
+  if (editor.readOnly || busy || editor.interactionActive || isProtectedPage(doc, page) || lockedSelectionIds(editor).length) return
   const ids = editor.topSelection()
   if (ids.length !== 1) return
   const node = doc.nodes[ids[0]]
-  return node && node.kind === 'vector' && !node.instanceOrigin && !node.instance && !isSketchHotspot(doc, node) ? node : undefined
+  if (!node || node.kind !== 'vector' || node.instanceOrigin || node.instance || isSketchHotspot(doc, node)) return
+  if (protectedNodeReason(doc, node.id, createProtectedNodeScope(doc, editor.parentMap(doc)))) return
+  return node
 }
 
 function syncClosedStrokeProfiles(target: DesignNode): void {
@@ -176,12 +179,13 @@ export function smoothJoinSelection(editor: Editor): boolean {
 
 function editableVectorEntry(editor: Editor): { node: DesignNode; network: Network } | undefined {
   if (interfacePreference.getSnapshot().uiMode !== 'figma') return
-  const { doc, busy } = editor.state
-  if (busy || editor.interactionActive || lockedSelectionIds(editor).length) return
+  const { doc, page, busy } = editor.state
+  if (editor.readOnly || busy || editor.interactionActive || isProtectedPage(doc, page) || lockedSelectionIds(editor).length) return
   const ids = editor.topSelection()
   if (ids.length !== 1) return
   const node = doc.nodes[ids[0]]
   if (!node || node.instanceOrigin || node.instance || isSketchHotspot(doc, node) || !['vector', 'rectangle', 'ellipse', 'polygon', 'star', 'line'].includes(node.kind)) return
+  if (protectedNodeReason(doc, node.id, createProtectedNodeScope(doc, editor.parentMap(doc)))) return
   if (node.kind === 'vector' && !node.network && !node.vectorGeometry?.cornerSource) return undefined
   try {
     const network = editablePointNetwork(node, false)
@@ -260,8 +264,10 @@ export function splitVectorSelection(editor: Editor): boolean {
 }
 
 export function replaceVectorPaths(editor: Editor, node: DesignNode, paths: Network[], label: string, keepPointEdit = false): boolean {
-  const { doc, page, editingVertex, editingVertices } = editor.state
+  const { doc, page, busy, editingVertex, editingVertices } = editor.state
+  if (editor.readOnly || busy || isProtectedPage(doc, page)) return false
   const parents = editor.parentMap(doc)
+  if (protectedNodeReason(doc, node.id, createProtectedNodeScope(doc, parents))) return false
   const parentId = parents.get(node.id)
   const parentNode = parentId ? doc.nodes[parentId] : undefined
   const wrapMaskGroup = Boolean(node.mask) && paths.length > 1 && !parentNode?.booleanOperation
@@ -286,6 +292,7 @@ export function replaceVectorPaths(editor: Editor, node: DesignNode, paths: Netw
       clone.strokes = bakeStrokesForTarget(doc, parentId, parents, node, node.strokes, paintTarget)
     }
     if (paths.length > 1) {
+      delete clone.repeat
       if (node.mask) {
         clone.mask = false
         delete clone.maskType
@@ -384,12 +391,13 @@ export function replaceVectorPaths(editor: Editor, node: DesignNode, paths: Netw
 export function figmaVectorOperationTarget(editor: Editor, kind: FigmaVectorOperationKind): FigmaVectorOperationTarget | null {
   if (interfacePreference.getSnapshot().uiMode !== 'figma') return null
   const { doc, page, busy, selection } = editor.state
-  if (busy || editor.interactionActive || !selection.length || selection.length > MAX_SELECTED_VERTICES) return null
-  if (lockedSelectionIds(editor).length) return null
+  if (editor.readOnly || busy || editor.interactionActive || !selection.length || selection.length > MAX_SELECTED_VERTICES) return null
+  if (isProtectedPage(doc, page) || lockedSelectionIds(editor).length) return null
   const ids = editor.topSelection()
   if (ids.length !== 1) return null
   const node = doc.nodes[ids[0]]
   if (!isFigmaVectorOperationNode(node, doc)) return null
+  if (protectedNodeReason(doc, node.id, createProtectedNodeScope(doc, editor.parentMap(doc)))) return null
   return {
     document: doc, revision: editor.state.version, session: editor.sessionGeneration, page,
     selection: [...selection], id: node.id, kind,
@@ -401,12 +409,14 @@ export function figmaVectorOperationTarget(editor: Editor, kind: FigmaVectorOper
 
 export function figmaVectorOperationIsCurrent(editor: Editor, target: FigmaVectorOperationTarget) {
   const state = editor.state
-  return interfacePreference.getSnapshot().uiMode === 'figma' && !state.busy && !editor.interactionActive &&
+  return interfacePreference.getSnapshot().uiMode === 'figma' && !editor.readOnly && !state.busy && !editor.interactionActive &&
+    !isProtectedPage(state.doc, state.page) && !isProtectedPage(state.doc, target.page) &&
     state.doc === target.document && state.version === target.revision &&
     editor.sessionGeneration === target.session && state.page === target.page &&
     state.selection.length === target.selection.length &&
     state.selection.every((id, index) => id === target.selection[index]) &&
-    !!state.doc.nodes[target.id]
+    !!state.doc.nodes[target.id] &&
+    !protectedNodeReason(state.doc, target.id, createProtectedNodeScope(state.doc, editor.parentMap(state.doc)))
 }
 
 export function validFigmaVectorValue(target: FigmaVectorOperationTarget, raw: number) {
@@ -926,6 +936,7 @@ function clearPrimitiveShapeProperties(node: DesignNode) {
 }
 
 export function previewFigmaVectorOperation(target: FigmaVectorOperationTarget, amount: number, join: FigmaOffsetJoin): DesignNode | undefined {
+  if (isProtectedPage(target.document, target.page) || protectedNodeReason(target.document, target.id)) return
   const source = target.document.nodes[target.id]
   if (!isFigmaVectorOperationNode(source, target.document)) return
   if (target.kind === 'simplify') {
@@ -934,6 +945,7 @@ export function previewFigmaVectorOperation(target: FigmaVectorOperationTarget, 
     if (!simplifyNetwork(network, amount)) return
     const next = structuredClone(source)
     clearPrimitiveShapeProperties(next)
+    clearReplacedVectorBindings(next, { extent: true })
     next.network = network
     delete next.vectorGeometry
     return next
