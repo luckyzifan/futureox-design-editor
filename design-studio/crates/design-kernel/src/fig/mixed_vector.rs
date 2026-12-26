@@ -1,4 +1,81 @@
 use super::{Error, FigImporter, Node, Value, bool_of, f64_of, positive_axis_scale, str_of};
+use crate::scene::Paint;
+
+enum ResolvedRegionStyle {
+    LayerDefault(Vec<Paint>),
+    ExplicitPaints(Vec<Paint>),
+    Missing,
+    Duplicate,
+    UnresolvedSharedLink,
+    InvalidPaints,
+    UnrepresentablePaints,
+}
+
+impl ResolvedRegionStyle {
+    fn concrete_paints(&self) -> Option<&[Paint]> {
+        match self {
+            Self::LayerDefault(paints) | Self::ExplicitPaints(paints) => Some(paints),
+            _ => None,
+        }
+    }
+}
+
+fn paints_equivalent(left: &[Paint], right: &[Paint]) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    left.iter().zip(right.iter()).all(|(a, b)| {
+        let mut lhs = a.clone();
+        let mut rhs = b.clone();
+        lhs.id.clear();
+        rhs.id.clear();
+        lhs == rhs
+    })
+}
+
+fn resolve_region_style(
+    importer: &FigImporter<'_>,
+    style_id: u64,
+    table: Option<&Vec<Value>>,
+    layer: &Node,
+) -> ResolvedRegionStyle {
+    if style_id == 0 {
+        return ResolvedRegionStyle::LayerDefault(layer.fills.clone());
+    }
+    let mut matches = table
+        .into_iter()
+        .flatten()
+        .filter(|entry| entry["styleID"].as_u64() == Some(style_id));
+    let Some(definition) = matches.next() else {
+        return ResolvedRegionStyle::Missing;
+    };
+    if matches.next().is_some() {
+        return ResolvedRegionStyle::Duplicate;
+    }
+    if let Some(link) = definition.get("inheritFillStyleID")
+        && !(link["sessionID"].as_u64() == Some(u64::from(u32::MAX))
+            && link["localID"].as_u64() == Some(u64::from(u32::MAX)))
+    {
+        return ResolvedRegionStyle::UnresolvedSharedLink;
+    }
+    let Some(raw_paints) = definition.get("fillPaints") else {
+        return ResolvedRegionStyle::LayerDefault(layer.fills.clone());
+    };
+    let Some(source_paints) = raw_paints.as_array() else {
+        return ResolvedRegionStyle::InvalidPaints;
+    };
+    let mut discard_notes = Vec::new();
+    let paints: Vec<Paint> = source_paints
+        .iter()
+        .filter_map(|paint| {
+            importer.paint_for_node(paint, Some([layer.width, layer.height]), &mut discard_notes)
+        })
+        .collect();
+    if paints.is_empty() && !source_paints.is_empty() {
+        return ResolvedRegionStyle::UnrepresentablePaints;
+    }
+    ResolvedRegionStyle::ExplicitPaints(paints)
+}
 
 pub(super) fn styled_mixed_vector(
     importer: &FigImporter<'_>,
@@ -14,13 +91,16 @@ pub(super) fn styled_mixed_vector(
                 })
             })
     };
+    let region_rule = |entry: &Value| {
+        if matches!(str_of(entry, "windingRule"), Some("ODD" | "EVENODD")) {
+            "evenodd"
+        } else {
+            "nonzero"
+        }
+    };
     let Some(entries) = record["fillGeometry"].as_array().filter(|entries| {
-        let mixed_winding = entries
-            .iter()
-            .any(|entry| matches!(str_of(entry, "windingRule"), Some("ODD" | "EVENODD")))
-            && entries
-                .iter()
-                .any(|entry| str_of(entry, "windingRule") == Some("NONZERO"));
+        let mixed_winding = entries.iter().any(|entry| region_rule(entry) == "evenodd")
+            && entries.iter().any(|entry| region_rule(entry) == "nonzero");
         let styled_multi_region = entries.len() > 1
             && entries
                 .iter()
@@ -37,12 +117,8 @@ pub(super) fn styled_mixed_vector(
             "Mixed FIG fill geometry requires an ordinary vector layer".into(),
         ));
     }
-    let mixed_winding = entries
-        .iter()
-        .any(|entry| matches!(str_of(entry, "windingRule"), Some("ODD" | "EVENODD")))
-        && entries
-            .iter()
-            .any(|entry| str_of(entry, "windingRule") == Some("NONZERO"));
+    let mixed_winding = entries.iter().any(|entry| region_rule(entry) == "evenodd")
+        && entries.iter().any(|entry| region_rule(entry) == "nonzero");
     let source = &record["vectorData"];
     let blob = source["vectorNetworkBlob"]
         .as_u64()
@@ -75,9 +151,9 @@ pub(super) fn styled_mixed_vector(
         None => None,
     };
     if mixed_winding
-        && decoded
-            .as_ref()
-            .is_some_and(|d| d.region_styles.len() != entries.len())
+        && decoded.as_ref().is_some_and(|d| {
+            d.region_styles.len() != entries.len() || d.region_windings.len() != entries.len()
+        })
     {
         return Err(Error::Unsupported(
             "Mixed FIG fill geometry does not cover every source region".into(),
@@ -85,16 +161,20 @@ pub(super) fn styled_mixed_vector(
     }
     let mut children = Vec::with_capacity(entries.len() + 1);
     let mut commands = 0usize;
+    let region_mismatch = || {
+        Error::Unsupported("Mixed FIG baked fill does not match its source region".into())
+    };
     for (index, entry) in entries.iter().enumerate() {
-        let style = entry["styleID"].as_u64().unwrap_or(0);
+        let baked_style = entry["styleID"].as_u64().unwrap_or(0);
         let (path, rule) = importer.baked_geometry(std::slice::from_ref(entry))?;
+        let network_style = decoded
+            .as_ref()
+            .and_then(|d| d.region_styles.get(index).copied().map(u64::from));
         if mixed_winding
             && let Some(ref d) = decoded
-            && (u64::from(d.region_styles[index]) != style || d.region_windings[index] != rule)
+            && d.region_windings[index] != rule
         {
-            return Err(Error::Unsupported(
-                "Mixed FIG baked fill does not match its source region".into(),
-            ));
+            return Err(region_mismatch());
         }
         commands += path.commands.len();
         if commands > crate::vector_geometry::MAX_COMMANDS {
@@ -102,58 +182,64 @@ pub(super) fn styled_mixed_vector(
                 "FIG baked geometry exceeds its command allowance".into(),
             ));
         }
-        let paints = if style == 0 {
-            layer.fills.clone()
-        } else {
-            let table = source["styleOverrideTable"]
-                .as_array()
-                .into_iter()
-                .flatten();
-            let mut matches = table.filter(|entry| entry["styleID"].as_u64() == Some(style));
-            let definition = matches
-                .next()
-                .filter(|_| matches.next().is_none());
-            if definition.is_none() {
-                notes.push(format!(
-                    "mixed FIG fill region {index} has no unique paint style; using layer fills"
-                ));
-            }
-            let mut fallback = definition.is_none();
-            if let Some(definition) = definition
-                && let Some(link) = definition.get("inheritFillStyleID")
-                && !(link["sessionID"].as_u64() == Some(u64::from(u32::MAX))
-                    && link["localID"].as_u64() == Some(u64::from(u32::MAX)))
-            {
-                notes.push(format!(
-                    "mixed FIG fill region {index} uses inheritFillStyleID; preserving local fill paints"
-                ));
-            }
-            if fallback {
-                layer.fills.clone()
-            } else if let Some(raw_paints) = definition.and_then(|d| d.get("fillPaints")) {
-                let source_paints = raw_paints.as_array();
-                if source_paints.is_none() {
+        let paints = if !mixed_winding || network_style == Some(baked_style) {
+            match resolve_region_style(importer, baked_style, style_table, &layer) {
+                ResolvedRegionStyle::LayerDefault(p) | ResolvedRegionStyle::ExplicitPaints(p) => p,
+                ResolvedRegionStyle::Missing | ResolvedRegionStyle::Duplicate => {
+                    notes.push(format!(
+                        "mixed FIG fill region {index} has no unique paint style; using layer fills"
+                    ));
+                    layer.fills.clone()
+                }
+                ResolvedRegionStyle::UnresolvedSharedLink => {
+                    notes.push(format!(
+                        "mixed FIG fill region {index} uses inheritFillStyleID; using layer fills"
+                    ));
+                    layer.fills.clone()
+                }
+                ResolvedRegionStyle::InvalidPaints => {
                     notes.push(format!(
                         "mixed FIG fill region {index} has invalid fillPaints; using layer fills"
                     ));
-                    fallback = true;
+                    layer.fills.clone()
                 }
-                let source_paints = source_paints.map_or(&[][..], Vec::as_slice);
-                let paints: Vec<_> = source_paints
-                    .iter()
-                    .filter_map(|paint| {
-                        importer.paint_for_node(paint, Some([layer.width, layer.height]), notes)
-                    })
-                    .collect();
-                if paints.len() != source_paints.len() {
+                ResolvedRegionStyle::UnrepresentablePaints => {
                     notes.push(format!(
                         "mixed FIG fill region {index} fill cannot be represented; using layer fills"
                     ));
-                    fallback = true;
+                    layer.fills.clone()
                 }
-                if fallback { layer.fills.clone() } else { paints }
-            } else {
+            }
+        } else {
+            let net_style = network_style.unwrap_or(baked_style);
+            let baked_res = resolve_region_style(importer, baked_style, style_table, &layer);
+            let net_res = resolve_region_style(importer, net_style, style_table, &layer);
+            let equivalent_concrete = match (baked_res.concrete_paints(), net_res.concrete_paints())
+            {
+                (Some(lhs), Some(rhs)) => paints_equivalent(lhs, rhs),
+                _ => false,
+            };
+            let unoverridden_default =
+                baked_style == 0 && matches!(net_res, ResolvedRegionStyle::Missing);
+            if equivalent_concrete {
+                baked_res
+                    .concrete_paints()
+                    .map_or_else(|| layer.fills.clone(), ToOwned::to_owned)
+            } else if unoverridden_default {
                 layer.fills.clone()
+            } else if baked_style != 0 && net_style != 0 {
+                return Err(region_mismatch());
+            } else {
+                let display = match (baked_res.concrete_paints(), net_res.concrete_paints()) {
+                    (Some(bp), Some(np)) if bp.is_empty() && !np.is_empty() => np.to_vec(),
+                    (Some(bp), _) => bp.to_vec(),
+                    (None, Some(np)) if !np.is_empty() => np.to_vec(),
+                    _ => layer.fills.clone(),
+                };
+                notes.push(format!(
+                    "mixed FIG fill region {index} has ambiguous baked style ({baked_style}) vs network region style ({net_style}); preserved separate geometries via degraded baked display path"
+                ));
+                display
             }
         };
         let mut fill =
