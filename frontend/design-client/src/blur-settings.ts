@@ -1,4 +1,5 @@
 import { MAX_BLUR_STOPS, type BlurStop, type DesignNode, type Effect, type GradientBlur, type SketchBlurRamp } from './model'
+import { unbindNodeProperties } from './node-bindings'
 
 export function radToDeg(radians: number): number {
   const degrees = (radians * 180) / Math.PI
@@ -54,6 +55,12 @@ export function setMotionZoomMode(effect: Effect, mode: 'motion-blur' | 'zoom-bl
   effect.kind = mode
 }
 
+export function progressiveExceedsUniformMax(effect: Pick<Effect, 'radius' | 'gradientBlur'>): boolean {
+  const gradient = effect.gradientBlur
+  if (!gradient) return false
+  return Math.max(gradient.startCount, gradient.endCount) * effect.radius > 1000
+}
+
 export function setProgressiveMode(effect: Effect, progressive: boolean, width: number, height: number) {
   if (progressive) {
     if (effect.gradientBlur) return
@@ -69,10 +76,10 @@ export function setProgressiveMode(effect: Effect, progressive: boolean, width: 
       setProgressiveRadius(effect, 'endCount', uniform)
     }
   } else if (effect.gradientBlur) {
+    if (progressiveExceedsUniformMax(effect)) return
     const start = effect.radius * effect.gradientBlur.startCount
     const end = effect.radius * effect.gradientBlur.endCount
     const uniform = Math.max(start, end)
-    if (uniform > 1000) return
     effect.inactiveGradientBlur = { baseRadius: effect.radius, parameters: effect.gradientBlur }
     effect.radius = uniform
     delete effect.gradientBlur
@@ -233,4 +240,46 @@ export function changeBlurStopRadius(effect: Effect, index: number, radius: numb
   stops.forEach((stop, i) => {
     stop.strength = nextMax === 0 ? 0 : radii[i] / nextMax
   })
+}
+
+export function removeBlurStop(effect: Effect, index: number): boolean {
+  const stops = effect.gradientBlur?.sketch?.stops
+  if (!stops || stops.length <= 2 || index < 0 || index >= stops.length) return false
+  stops.splice(index, 1)
+  const radii = stops.map(stop => Math.max(0, stop.strength * effect.radius))
+  const nextMax = radii.reduce((max, value) => Math.max(max, value), 0)
+  effect.radius = nextMax
+  stops.forEach((stop, i) => {
+    stop.strength = nextMax === 0 ? 0 : radii[i] / nextMax
+  })
+  return true
+}
+
+/** Apply a blur-panel edit to one effect slot and clear `effects.<i>.radius`
+ * whenever the edit writes a manual radius or transitions into/out of a
+ * progressive or motion/zoom ramp, so variable resolution cannot revert manual
+ * edits or multiply a bound uniform radius by progressive pass counts. */
+export function applyBlurEffectEdit(
+  node: DesignNode,
+  effectId: string,
+  apply: (effect: Effect) => void,
+  options?: { unbindRadius?: boolean; promoteBlurToGaussian?: boolean },
+): Effect | undefined {
+  const index = node.effects.findIndex(item => item.id === effectId)
+  if (index < 0) return undefined
+  const current = node.effects[index]
+  if (options?.promoteBlurToGaussian && current.kind === 'blur') current.kind = 'gaussian-blur'
+  const prevRadius = current.radius
+  const prevKind = current.kind
+  const prevGradient = Boolean(current.gradientBlur)
+  const prevSketchShape = current.gradientBlur?.sketch?.shape
+  apply(current)
+  const radiusChanged = !Object.is(current.radius, prevRadius)
+  const modeChanged = current.kind !== prevKind
+    || Boolean(current.gradientBlur) !== prevGradient
+    || current.gradientBlur?.sketch?.shape !== prevSketchShape
+  if (options?.unbindRadius || radiusChanged || modeChanged) {
+    unbindNodeProperties(node, [`effects.${index}.radius`])
+  }
+  return current
 }
