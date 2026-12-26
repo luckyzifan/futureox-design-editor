@@ -792,7 +792,12 @@ impl NativeGpu {
             label: Some("Instanced solid-batch vector program"),
             source: wgpu::ShaderSource::Wgsl(SOLID_BATCH_SHADER.into()),
         });
-        let float_filter_module = filter_programs::Filter::new(&device, filter_source);
+        // Discrete Vulkan showed no consistent startup gain from deferral.
+        let defer_filters = lazy_dx12
+            || (cfg!(windows)
+                && info.backend == wgpu::Backend::Vulkan
+                && info.device_type == wgpu::DeviceType::IntegratedGpu);
+        let float_filter_module = filter_programs::Filter::new(&device, filter_source, defer_filters);
         let area_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Analytic interval coverage"),
             source: wgpu::ShaderSource::Wgsl(area_source.into()),
@@ -1057,7 +1062,7 @@ impl NativeGpu {
                 },
             ],
         });
-        let slides = filter_programs::Slides::new(&device, &slide_layout, pso_handle);
+        let slides = filter_programs::Slides::new(&device, &slide_layout, pso_handle, defer_filters);
         let make_blank = |floating: bool| {
             let texture = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("Blank sentinel"),

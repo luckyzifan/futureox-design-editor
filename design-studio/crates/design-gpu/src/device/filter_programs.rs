@@ -1,5 +1,5 @@
-//! Windows defers filter modules and the sliding box pipeline until use.
-//! Keep the eager validation scope and tiled variants on other platforms.
+//! Defer filter modules and the sliding box pipeline on Windows DX12
+//! and integrated Vulkan. Keep eager validation on other targets.
 use super::{NativeGpu, OnceCell};
 
 pub(super) const SLIDE_SOURCE: &str =
@@ -11,8 +11,8 @@ pub(super) enum Filter {
 }
 
 impl Filter {
-    pub(super) fn new(device: &wgpu::Device, source: String) -> Self {
-        if cfg!(windows) {
+    pub(super) fn new(device: &wgpu::Device, source: String, defer: bool) -> Self {
+        if defer {
             Self::Source(source)
         } else {
             Self::Ready(Self::compile(device, &source))
@@ -44,9 +44,10 @@ impl Slides {
         device: &wgpu::Device,
         layout: &wgpu::BindGroupLayout,
         cache: Option<&wgpu::PipelineCache>,
+        defer: bool,
     ) -> OnceCell<Self> {
         let slot = OnceCell::new();
-        if !cfg!(windows) {
+        if !defer {
             slot.get_or_init(|| Self::build(device, layout, cache));
         }
         slot
@@ -116,11 +117,17 @@ async fn filters_cache_success_only_and_wrap_the_uniform_arena() {
             gpu.description.device_type.to_lowercase(),
             format!("{preference}gpu")
         );
-        assert!(gpu.slides.get().is_none() && gpu.float_filter.get().is_none());
+        let deferred = api == wgpu::Backends::DX12 || preference == "integrated";
+        assert_eq!(gpu.slides.get().is_none(), deferred);
+        assert_eq!(
+            matches!(gpu.float_filter_module, Filter::Source(_)),
+            deferred
+        );
         gpu.compile_budget = Some(std::time::Duration::ZERO);
-        assert!(gpu.slide_pipelines().is_err());
+        assert_eq!(gpu.slide_pipelines().is_err(), deferred);
         assert!(gpu.float_filter_pipeline().is_err());
-        assert!(gpu.slides.get().is_none() && gpu.float_filter.get().is_none());
+        assert_eq!(gpu.slides.get().is_none(), deferred);
+        assert!(gpu.float_filter.get().is_none());
         gpu.compile_budget = None;
         let rect = Rect::new(0, 0, 11, 9);
         let pixels = [17, 47, 110, 255].repeat((rect.w * rect.h) as usize);
