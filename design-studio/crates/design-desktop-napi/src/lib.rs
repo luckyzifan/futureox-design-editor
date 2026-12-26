@@ -831,5 +831,121 @@ mod tests {
             resized.handle_id
         ));
         session::destroy_session(created.session_id).unwrap();
+        assert_eq!(session::retired_shared_pool_counts(created.session_id), None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn issue_7419_destroy_session_clears_idle_and_preserves_in_flight_until_released() {
+        let created = session::create_session(Some(r#"{"backend":"metal"}"#.into())).unwrap();
+        assert_eq!(created.backend.to_ascii_lowercase(), "metal");
+        session::load_document(created.session_id, sample_doc(), None).unwrap();
+        let opts = json!({
+            "pageId": "p",
+            "width": 96,
+            "height": 64,
+            "transparent": true,
+            "view": {"x": 0, "y": 0, "zoom": 1}
+        })
+        .to_string();
+
+        // Allocate two slots: release `first` so it becomes `idle`, keep `second` `in_flight`.
+        let first = session::render_shared_texture(created.session_id, opts.clone(), 0.0).unwrap();
+        let second = session::render_shared_texture(created.session_id, opts, 0.0).unwrap();
+        assert_ne!(first.handle_id, second.handle_id);
+        assert_eq!(
+            session::session_shared_pool_counts(created.session_id),
+            Some((2, 0))
+        );
+        assert!(session::release_shared_texture(
+            created.session_id,
+            first.handle_id
+        ));
+        assert_eq!(
+            session::session_shared_pool_counts(created.session_id),
+            Some((1, 1))
+        );
+
+        // Destroying the session must immediately drop `idle` (1 -> 0) while
+        // preserving the unreleased `in_flight` IOSurfaceRef in the decoupled
+        // retired store so any late CFRetain/importSharedTexture never UAFs.
+        session::destroy_session(created.session_id).unwrap();
+        assert_eq!(session::session_shared_pool_counts(created.session_id), None);
+        assert_eq!(
+            session::retired_shared_pool_counts(created.session_id),
+            Some((1, 0))
+        );
+        assert!(
+            crate::iosurface_metal::probe_cf_retain_release(second.io_surface_bytes),
+            "in-flight IOSurfaceRef must remain valid for CFRetain after destroy_session"
+        );
+
+        // Once JS/Electron invokes `releaseSharedTexture` (`allReferencesReleased`),
+        // the detached lease frees cleanly and the retired store prunes to 0 leaks.
+        assert!(session::release_shared_texture(
+            created.session_id,
+            second.handle_id
+        ));
+        assert!(!session::release_shared_texture(
+            created.session_id,
+            second.handle_id
+        ));
+        assert_eq!(session::retired_shared_pool_counts(created.session_id), None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn issue_7419_multiple_in_flight_handles_and_idempotent_destroy_release_cleanly() {
+        let created = session::create_session(Some(r#"{"backend":"metal"}"#.into())).unwrap();
+        session::load_document(created.session_id, sample_doc(), None).unwrap();
+        let opts = json!({
+            "pageId": "p",
+            "width": 64,
+            "height": 64,
+            "transparent": true,
+            "view": {"x": 0, "y": 0, "zoom": 1}
+        })
+        .to_string();
+
+        let idle_candidate =
+            session::render_shared_texture(created.session_id, opts.clone(), 0.0).unwrap();
+        let h1 = session::render_shared_texture(created.session_id, opts.clone(), 0.0).unwrap();
+        let h2 = session::render_shared_texture(created.session_id, opts.clone(), 0.0).unwrap();
+        let h3 = session::render_shared_texture(created.session_id, opts, 0.0).unwrap();
+        assert!(session::release_shared_texture(
+            created.session_id,
+            idle_candidate.handle_id
+        ));
+        assert_eq!(
+            session::session_shared_pool_counts(created.session_id),
+            Some((3, 1))
+        );
+
+        session::destroy_session(created.session_id).unwrap();
+        // Repeated destroy_session must be idempotent and never prematurely free retired leases.
+        session::destroy_session(created.session_id).unwrap();
+        assert_eq!(
+            session::retired_shared_pool_counts(created.session_id),
+            Some((3, 0))
+        );
+
+        for tex in [&h1, &h2, &h3] {
+            assert!(crate::iosurface_metal::probe_cf_retain_release(
+                tex.io_surface_bytes
+            ));
+        }
+
+        assert!(session::release_shared_texture(created.session_id, h2.handle_id));
+        assert_eq!(
+            session::retired_shared_pool_counts(created.session_id),
+            Some((2, 0))
+        );
+        assert!(session::release_shared_texture(created.session_id, h1.handle_id));
+        assert_eq!(
+            session::retired_shared_pool_counts(created.session_id),
+            Some((1, 0))
+        );
+        assert!(session::release_shared_texture(created.session_id, h3.handle_id));
+        assert_eq!(session::retired_shared_pool_counts(created.session_id), None);
     }
 }
