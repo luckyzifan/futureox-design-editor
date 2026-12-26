@@ -7,19 +7,20 @@ import { editablePointNetwork } from './editable-network'
 export const VECTOR_EDIT_CHROME_TOOLS = new Set<Tool>(['vector', 'pen', 'bend', 'paint-bucket', 'cut'])
 
 /** Next latched state after a tool write. Entering vector edit latches the
- * session; its sub-tools keep the latch; any other tool clears it. */
-export function nextVectorEditLatch(tool: Tool, latched = false): boolean {
-  return tool === 'vector' || (latched && VECTOR_EDIT_CHROME_TOOLS.has(tool))
+ * session; its sub-tools keep the latch (and `scale` keeps it while vertices
+ * are selected for proportional vertex/subpath scaling); any other tool clears it. */
+export function nextVectorEditLatch(tool: Tool, latched = false, preserveScale = false): boolean {
+  return tool === 'vector' || (latched && (VECTOR_EDIT_CHROME_TOOLS.has(tool) || (preserveScale && tool === 'scale')))
 }
 
 export function vectorEditChrome(tool: Tool, latched: boolean) {
-  const active = tool === 'vector' || (latched && VECTOR_EDIT_CHROME_TOOLS.has(tool))
-  const nextLatched = tool === 'vector' || (active && VECTOR_EDIT_CHROME_TOOLS.has(tool))
+  const active = tool === 'vector' || (latched && (VECTOR_EDIT_CHROME_TOOLS.has(tool) || tool === 'scale'))
+  const nextLatched = tool === 'vector' || (active && (VECTOR_EDIT_CHROME_TOOLS.has(tool) || tool === 'scale'))
   return { active, latched: nextLatched }
 }
 
 /** Shortcut context for a live Figma vector-edit session. Entered vector edit
- * keeps its context while switching among Move, Pen, Bend, Bucket and Cut. */
+ * keeps its context while switching among Move, Pen, Bend, Bucket, Cut and vertex Scale. */
 export function vectorEditShortcutActive(
   tool: Tool,
   editingVertex?: string | null,
@@ -27,7 +28,7 @@ export function vectorEditShortcutActive(
   latched = false,
 ): boolean {
   if (tool === 'vector' || tool === 'bend' || tool === 'paint-bucket' || tool === 'cut') return true
-  if (latched && VECTOR_EDIT_CHROME_TOOLS.has(tool)) return true
+  if (latched && (VECTOR_EDIT_CHROME_TOOLS.has(tool) || tool === 'scale')) return true
   return tool === 'pen' && (!!editingVertex || !!editingVertices?.length)
 }
 

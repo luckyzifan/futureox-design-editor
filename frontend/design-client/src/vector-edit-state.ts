@@ -21,7 +21,7 @@ export function useVectorEditState(
     if (handle && (state.tool !== 'vector' || !state.selection.includes(handle.nodeId) || !state.doc.nodes[handle.nodeId]))
       editor.set({ editingHandle: null })
   }, [editor, state.tool, state.selection, state.doc, state.editingHandle])
-  const showing = state.tool === 'vector' || (state.tool === 'pen' && !!state.vectorEditLatched && !pen)
+  const showing = state.tool === 'vector' || ((state.tool === 'pen' || state.tool === 'scale') && !!state.vectorEditLatched && !pen)
   const overlays = useMemo(() => showing
     ? vectorOverlayEntries(state.doc, state.selection, new Set(editor.topSelection()), uiMode === 'sketch')
     : [], [showing, state.selection, state.doc, uiMode, editor])
@@ -31,7 +31,7 @@ export function useVectorEditState(
   const vertices = useMemo(() => node?.network ? vertexIndex(node.network) : undefined, [node?.network])
   const degrees = useMemo(() => node?.network ? vectorVertexDegrees(node.network) : undefined, [node?.network])
   const barNode = useMemo(() => {
-    const active = ['vector', 'bend', 'cut', 'paint-bucket'].includes(state.tool) || (state.tool === 'pen' && !!state.vectorEditLatched)
+    const active = ['vector', 'bend', 'cut', 'paint-bucket'].includes(state.tool) || ((state.tool === 'pen' || state.tool === 'scale') && !!state.vectorEditLatched)
     if (!active || !state.selection.length) return null
     for (const id of state.selection) {
       const candidate = state.doc.nodes[id]

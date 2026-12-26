@@ -90,7 +90,9 @@ const ViewZoomPresets = memo(function ViewZoomPresets({
   sketch,
   active,
   locale,
+  zoom50Key,
   zoom100Key,
+  zoom200Key,
   onZoom,
   onCloseMenu,
 }: {
@@ -98,7 +100,9 @@ const ViewZoomPresets = memo(function ViewZoomPresets({
   sketch: boolean
   active: boolean
   locale: 'zh-CN' | 'en'
+  zoom50Key?: string
   zoom100Key?: string
+  zoom200Key?: string
   onZoom: (value: number) => void
   onCloseMenu: (restoreFocus?: boolean) => void
 }) {
@@ -107,15 +111,20 @@ const ViewZoomPresets = memo(function ViewZoomPresets({
     () => editor.effectiveView().zoom,
     () => editor.state.view.zoom,
   )
+  const shortcutFor = (p: number) => p === 50 ? zoom50Key : p === 100 ? zoom100Key : p === 200 ? zoom200Key : undefined
+  const figmaPresetPrefix = { 'zh-CN': '缩放至 ', en: 'Zoom to ' }[locale]
   return (
     <div className={sketch ? "zoom-presets" : "zoom-presets figma-zoom-presets"}>
-      {(sketch ? [25, 50, 100, 200, 400, 800] : [50, 100, 200]).map((p) => (
-        <button type="button" key={p} aria-pressed={Math.abs(liveZoom * 100 - p) < .05}
-          onClick={() => { onZoom(p / 100); onCloseMenu() }}>
-          {sketch ? `${p}%` : (locale === 'en' ? `Zoom to ${p}%` : `缩放到 ${p}%`)}
-          {!sketch && p === 100 && zoom100Key && <kbd>{zoom100Key}</kbd>}
-        </button>
-      ))}
+      {(sketch ? [25, 50, 100, 200, 400, 800] : [50, 100, 200]).map((p) => {
+        const keyLabel = !sketch ? shortcutFor(p) : undefined
+        return (
+          <button type="button" key={p} aria-pressed={Math.abs(liveZoom * 100 - p) < .05}
+            onClick={() => { onZoom(p / 100); onCloseMenu() }}>
+            {sketch ? `${p}%` : `${figmaPresetPrefix}${p}%`}
+            {keyLabel && <kbd>{keyLabel}</kbd>}
+          </button>
+        )
+      })}
     </div>
   )
 })
@@ -172,7 +181,9 @@ export function ViewControls({
   const pixelSnapKey = shortcutLabel('toggle-pixel-snapping', shortcut)
   const prototypingKey = shortcutLabel('sketch-show-prototyping', shortcut)
   const shortcutReferenceKey = shortcutLabel('open-shortcut-reference', shortcut)
+  const zoom50Key = shortcutLabel('zoom-50', shortcut)
   const zoom100Key = shortcutLabel('zoom-100', shortcut)
+  const zoom200Key = shortcutLabel('zoom-200', shortcut)
   const guidesLocked = useGuidesLocked()
   const rulerOrigin = useRulerOrigin(editor)
   const menu = useRef<HTMLDetailsElement>(null)
@@ -408,7 +419,7 @@ export function ViewControls({
           <ViewZoomNumberField editor={editor} sketch={sketch} active={menuOpen} label={text.zoomRatio} onZoom={zoom} onCloseMenu={closeMenu} />
           {!sketch && zoomSteps}
           {!sketch && fitButtons}
-          <ViewZoomPresets editor={editor} sketch={sketch} active={menuOpen} locale={locale} zoom100Key={zoom100Key} onZoom={zoom} onCloseMenu={closeMenu} />
+          <ViewZoomPresets editor={editor} sketch={sketch} active={menuOpen} locale={locale} zoom50Key={zoom50Key} zoom100Key={zoom100Key} zoom200Key={zoom200Key} onZoom={zoom} onCloseMenu={closeMenu} />
           {sketch && fitButtons}
           {sketch && <button type="button" disabled={!viewState.hasSelection} onClick={() => {
             closeMenu(true)

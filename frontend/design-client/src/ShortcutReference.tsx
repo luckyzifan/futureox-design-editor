@@ -165,6 +165,8 @@ const titles: Partial<Record<ShortcutAction, readonly [string, string]>> = {
   'text-numbered-list': ['编号列表', 'Numbered list'],
   'text-change-typeface': ['切换字体', 'Change typeface'],
   'sketch-replace-with-component': ['替换组件…', 'Replace Component…'],
+  'zoom-50': ['缩放至 50%', 'Zoom to 50%'],
+  'zoom-200': ['缩放至 200%', 'Zoom to 200%'],
   'zoom-top-level-frame': ['缩放至顶层画板', 'Zoom to top-level frame'],
   'center-selection': ['居中显示选区', 'Center selection'],
   'figma-show-comments': ['显示或隐藏评论', 'Show or hide comments'],

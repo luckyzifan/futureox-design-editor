@@ -52,6 +52,11 @@ import {
   isImageLayer,
 } from './sketch-image-commands'
 import { canApplyMaskImage } from './sketch-mask-actions'
+import {
+  populateSketchStandardContextItems,
+  SKETCH_MASK_MODE_COMMANDS,
+  SKETCH_TEXT_SUBMENU_COMMANDS,
+} from './sketch-context-menu-items'
 
 export type CanvasMenuItem = { command: EditorCommand; label: string; group: string; disabled?: boolean; shortcut?: string; danger?: boolean; checked?: boolean }
 export type ContextMenuOrigin = 'canvas' | 'empty-canvas' | 'layers' | 'inspector'
@@ -399,14 +404,15 @@ const sketchContextOrder: EditorCommand[] = [
   ...sketchSelectivePasteCommandIds,
   'swap-fills-and-strokes',
   'select-all-force', 'select-all-top-level', 'select-inverse',
-  'group', 'frame-selection', 'section-selection', 'sketch-container-section', 'sketch-set-thumbnail', 'ungroup', 'rename', 'create-component', 'detach-instance', 'sketch-detach-all-contents', 'auto-layout', 'remove-auto-layout',
+  'group', 'frame-selection', 'section-selection', 'sketch-container-section', 'sketch-set-thumbnail', 'sketch-toggle-template', 'ungroup', 'rename', 'create-component', 'go-to-main-component', 'reset-instance', 'detach-instance', 'sketch-detach-all-contents', 'auto-layout', 'remove-auto-layout',
   'edit-selection', 'set-tool-cut', 'select-containing-symbol',
   'lock-selection', 'unlock-selection', 'hide-selection', 'show-selection',
   ...alignmentCommandIds,
   'make-grid', 'close-path', 'join-paths', 'reverse-order', 'rotate-copies',
   'set-tool-scale', 'flip-horizontal', 'flip-vertical', 'rotate-180', 'rotate-90-left', 'rotate-90-right',
   'boolean-union', 'boolean-subtract', 'boolean-intersect', 'boolean-exclude',
-  'fit-frame-content', 'size-to-fill', 'fit-pixel-bounds', 'round-to-pixel', 'resize-to-original-size', 'edit-bitmap', 'mask-selection', 'mask-image', 'ignore-underlying-mask', 'flatten', 'flatten-to-bitmap', 'convert-vector', 'outline-stroke',
+  'fit-frame-content', 'size-to-fill', 'fit-pixel-bounds', 'round-to-pixel', 'resize-to-original-size', 'edit-bitmap', 'mask-selection', ...SKETCH_MASK_MODE_COMMANDS, 'mask-image', 'ignore-underlying-mask', 'flatten', 'flatten-to-bitmap', 'convert-vector', 'outline-stroke',
+  ...SKETCH_TEXT_SUBMENU_COMMANDS,
   'sketch-image-replace', 'sketch-image-remove-bg-people', 'sketch-image-remove-bg-object', 'sketch-image-trim-transparency', 'sketch-image-reduce-size', 'sketch-image-replace-with-fill',
   'set-prototype-start', 'convert-to-hotspot', 'remove-prototype-links',
   'export-selected',
@@ -633,6 +639,17 @@ export function canvasContextItems(editor: Editor, context: ShortcutContext, uiM
     if (canSetPrototypeStart(editor)) add('set-prototype-start', '将画框设为起点', 'Use Frame as Start Point', mutable, 'prototype')
     if (canConvertToHotspot(editor)) add('convert-to-hotspot', '转换为热区', 'Convert to Hotspot Layer', mutable, 'prototype')
     if (canRemovePrototypeLinks(editor)) add('remove-prototype-links', '移除所有交互', 'Remove All Interactions', mutable, 'prototype')
+    populateSketchStandardContextItems({
+      editor,
+      available,
+      context,
+      locale,
+      selectedNodes,
+      parents,
+      disabled,
+      mutable,
+      structurallyMutable,
+    })
     const pasteStyle = available.get('paste-properties')
     if (pasteStyle) available.set('paste-properties-no-corners', {
       ...pasteStyle, command: 'paste-properties-no-corners',

@@ -33,6 +33,11 @@ import { bodyPortalScale } from './menu-placement-scale'
 import { useBodyOverlayPresence } from './workspace-body-state'
 import type { CanvasLayerCandidate } from './canvas-layer-candidates'
 import { applySketchDataMenu, canPopulateSketchDataSelection, listSketchDatasets, sketchDataTargets } from './sketch-data'
+import {
+  SKETCH_MASK_MODE_COMMANDS,
+  SKETCH_TEXT_SUBMENU_COMMANDS,
+  sketchContextLabel,
+} from './sketch-context-menu-items'
 
 export type { CanvasLayerCandidate } from './canvas-layer-candidates'
 export type VectorContextTarget = { nodeId: string; vertexId?: string; edgeId?: string }
@@ -105,6 +110,7 @@ const sketchBranches = {
     'sketch-image-replace', 'sketch-image-remove-bg-people', 'sketch-image-remove-bg-object',
     'sketch-image-trim-transparency', 'sketch-image-reduce-size', 'sketch-image-replace-with-fill',
   ],
+  text: [...SKETCH_TEXT_SUBMENU_COMMANDS],
   data: [],
 } satisfies Record<string, EditorCommand[]>
 type SketchBranch = keyof typeof sketchBranches
@@ -112,9 +118,9 @@ type MenuBranch = SketchBranch | 'more' | 'pages' | 'plugins' | 'widgets' | 'cop
 const sketchDirect: EditorCommand[] = [
   'cut', 'copy', 'paste', 'duplicate', 'delete',
   'auto-layout', 'remove-auto-layout',
-  'rename', 'lock-selection', 'unlock-selection', 'hide-selection', 'show-selection', 'sketch-ignore-stack', 'sketch-set-thumbnail',
-  'create-component', 'detach-instance',
-  'mask-selection', 'swap-fills-and-strokes',
+  'rename', 'lock-selection', 'unlock-selection', 'hide-selection', 'show-selection', 'sketch-ignore-stack', 'sketch-set-thumbnail', 'sketch-toggle-template',
+  'create-component', 'go-to-main-component', 'reset-instance', 'detach-instance',
+  'mask-selection', ...SKETCH_MASK_MODE_COMMANDS, 'swap-fills-and-strokes',
   'set-prototype-start', 'convert-to-hotspot', 'remove-prototype-links',
   'export-selected',
 ]
@@ -226,6 +232,7 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
     align: locale === 'en' ? 'Align' : '对齐', transform: locale === 'en' ? 'Transform' : '变换',
     path: locale === 'en' ? 'Path' : '路径',
     image: locale === 'en' ? 'Image' : '图像',
+    text: sketchContextLabel('text-branch', locale),
     data: enLocale ? 'Data' : '数据',
     more: locale === 'en' ? 'More' : '更多',
     order: locale === 'en' ? 'Arrange' : '排列',
@@ -751,12 +758,13 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
           {branchButton('copy', busyOrActive)}{branchButton('paste', busyOrActive)}
           <div role="separator"/>
           {branchButton('group', busyOrActive)}{byCommand.has('boolean-union') && branchButton('boolean', busyOrActive)}{branchButton('move', busyOrActive)}{branchButton('align', busyOrActive)}{branchButton('transform', busyOrActive)}{branchButton('path', busyOrActive)}
+          {byCommand.has('text-align-left') && branchButton('text', busyOrActive)}
           {byCommand.has('sketch-image-replace') && branchButton('image', busyOrActive)}{branchButton('data', busyOrActive)}
           {commandRows(['auto-layout', 'remove-auto-layout'])}
           <div role="separator"/>
-          {commandRows(['rename', 'lock-selection', 'unlock-selection', 'hide-selection', 'show-selection', 'sketch-ignore-stack', 'sketch-set-thumbnail'])}
+          {commandRows(['rename', 'lock-selection', 'unlock-selection', 'hide-selection', 'show-selection', 'sketch-ignore-stack', 'sketch-set-thumbnail', 'sketch-toggle-template'])}
           <div role="separator"/>
-          {commandRows(['create-component', 'detach-instance', 'mask-selection', 'swap-fills-and-strokes'])}
+          {commandRows(['create-component', 'go-to-main-component', 'reset-instance', 'detach-instance', 'mask-selection', ...SKETCH_MASK_MODE_COMMANDS, 'swap-fills-and-strokes'])}
           {(byCommand.has('set-prototype-start') || byCommand.has('convert-to-hotspot') || byCommand.has('remove-prototype-links')) && <>
             <div role="separator"/>
             {commandRows(['set-prototype-start', 'convert-to-hotspot', 'remove-prototype-links'])}

@@ -2,6 +2,7 @@ import type { PresentedFrame } from './Surface'
 type Reader = {
   pixel: (u:number,v:number)=>Promise<number[]>
   capture: ()=>Promise<{bitmap:ImageBitmap;frame?:PresentedFrame}>
+  colorSpace?: 'srgb' | 'display-p3'
 }
 const readers=new WeakMap<HTMLCanvasElement,Reader>()
 export function registerContentPlane(canvas:HTMLCanvasElement,reader:Reader){readers.set(canvas,reader);return()=>readers.delete(canvas)}
