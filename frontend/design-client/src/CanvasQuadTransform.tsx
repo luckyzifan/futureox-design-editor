@@ -1,3 +1,4 @@
+import { SKETCH_SELECTION } from './selection-blue'
 import { useEditorReadOnly } from './editor-selectors'
 import { useEffect, useRef, useSyncExternalStore } from 'react'
 import { isProtectedPage } from './fig-document'
@@ -40,7 +41,7 @@ export function CanvasQuadTransform({ editor, view, paused = false }: { editor: 
       if (event.key === 'Escape') {
         event.preventDefault(); event.stopImmediatePropagation()
         cancelQuadTransform(editor)
-      } else if (event.key === 'Enter') {
+      } else if (event.key === 'Enter' && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && !event.repeat) {
         event.preventDefault(); event.stopImmediatePropagation()
         endQuadTransform(editor)
       }
@@ -118,11 +119,11 @@ export function CanvasQuadTransform({ editor, view, paused = false }: { editor: 
       aria-label={en ? 'Four-corner transform' : '四角变换'}>
       <polygon data-testid="quad-transform-outline"
         points={screenCorners.map(point => `${point.x},${point.y}`).join(' ')}
-        fill="none" stroke="#0d99ff" strokeWidth={1.5} strokeDasharray="4 3" vectorEffect="non-scaling-stroke" />
+        fill="none" stroke={SKETCH_SELECTION} strokeWidth={1.5} strokeDasharray="4 3" vectorEffect="non-scaling-stroke" />
       {screenCorners.map((point, index) => (
         <rect key={index} data-testid={`quad-transform-handle-${index}`}
           x={point.x - 5} y={point.y - 5} width={10} height={10} rx={1.5}
-          fill="#ffffff" stroke="#0d99ff" strokeWidth={1.5} style={{ pointerEvents: 'all', cursor: 'crosshair' }}
+          fill="#ffffff" stroke={SKETCH_SELECTION} strokeWidth={1.5} style={{ pointerEvents: 'all', cursor: 'crosshair' }}
           onPointerDown={event => begin(event, 'corner', index)}
           onPointerMove={move} onPointerUp={finish} onPointerCancel={finish} onLostPointerCapture={lostCapture} />
       ))}
@@ -137,11 +138,11 @@ export function CanvasQuadTransform({ editor, view, paused = false }: { editor: 
             <rect data-testid={`quad-transform-handle-${4 + index}`} data-quad-edge={index}
               x={point.x - 4} y={point.y - 4} width={8} height={8} rx={1}
               transform={`rotate(45 ${point.x} ${point.y})`}
-              fill="#ffffff" stroke="#0d99ff" strokeWidth={1.5} style={{ pointerEvents: 'all' }} />
+              fill="#ffffff" stroke={SKETCH_SELECTION} strokeWidth={1.5} style={{ pointerEvents: 'all' }} />
           </g>
         )
       })}
-      <text x={screenCorners[0].x} y={screenCorners[0].y - 12} fill="#0d99ff" fontSize={11}>
+      <text x={screenCorners[0].x} y={screenCorners[0].y - 12} fill={SKETCH_SELECTION} fontSize={11}>
         {en ? `Transform · ${modKey} single corner · Enter apply · Esc cancel` : `四角变换 · ${modKey} 移动单角 · Enter 确认 · Esc 取消`}
       </text>
       {state.error && <text x={screenCorners[0].x} y={screenCorners[0].y - 26} fill="#bf3d34" fontSize={11}>{state.error}</text>}

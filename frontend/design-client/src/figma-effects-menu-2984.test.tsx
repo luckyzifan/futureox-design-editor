@@ -7,6 +7,7 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
+import { AnchoredMenu } from './anchored-menu'
 import { Inspector } from './Inspector'
 import { Editor } from './engine'
 import { interfacePreference } from './interface-preference'
@@ -216,4 +217,19 @@ test('#7801 add effects respects IME, Tab, window blur and changes to host permi
   expect(document.querySelector<HTMLButtonElement>('.corner-independence')!.disabled).toBe(true)
   act(() => live.setMutationRestriction())
   expect(trigger.disabled).toBe(false)
+})
+
+test('#7880 a whole-row menu flipped above its trigger stays above the trigger', () => {
+  layout(260,400)
+  const anchor = document.createElement('button')
+  anchor.className = 'figma-effects-add-trigger'
+  const host = document.createElement('div')
+  document.body.append(anchor,host)
+  root = createRoot(host)
+  act(() => root!.render(<AnchoredMenu className="figma-effects-menu" anchor={anchor} wholeRows avoidTrigger>
+    {Array.from({ length:14 }, (_,i) => <button key={i}>{i}</button>)}
+  </AnchoredMenu>))
+  const style = host.querySelector<HTMLElement>('.figma-effects-menu')!.style
+  expect(parseFloat(style.maxHeight)).toBeLessThanOrEqual(244)
+  expect(parseFloat(style.top)+parseFloat(style.maxHeight)).toBeLessThanOrEqual(252)
 })
