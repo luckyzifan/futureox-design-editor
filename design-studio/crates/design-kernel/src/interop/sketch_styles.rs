@@ -1,10 +1,5 @@
 use super::*;
 
-pub(super) fn point_to_point(v: &Value) -> crate::math::Point {
-    let (x, y) = point_xy(v);
-    crate::math::Point::new(x, y)
-}
-
 /// Native Sketch detach oracle (100→200): bit 4 flexes leading margin,
 /// bit 2 flexes size, bit 1 flexes trailing margin. Bits 3 and 6 pin one edge
 /// (start or end) while scaling size with the parent; `sketchLegacyConstraints`
