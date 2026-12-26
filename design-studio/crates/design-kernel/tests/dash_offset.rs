@@ -79,7 +79,10 @@ fn zero_length_dashes_keep_round_and_square_caps_and_drop_butt() {
     for x in [18., 30., 42., 119.] {
         assert!(!covered(&round, x, 46.), "round gap at x={x}");
     }
-    assert!(!covered(&round, 20.5, 42.5), "round cap is not a square corner");
+    assert!(
+        !covered(&round, 20.5, 42.5),
+        "round cap is not a square corner"
+    );
 
     let square = expand(&svg_line(), &dot_stroke("square", "0 12", 0.), 0.01, 0.).unwrap();
     assert!(covered(&square, 20.5, 42.5), "square cap fills its corner");
@@ -87,7 +90,10 @@ fn zero_length_dashes_keep_round_and_square_caps_and_drop_butt() {
     assert!(!covered(&square, 30., 46.));
 
     let butt = expand(&svg_line(), &dot_stroke("butt", "0 12", 0.), 0.01, 0.).unwrap();
-    assert!(butt.is_empty(), "butt caps stay invisible for zero-length dashes");
+    assert!(
+        butt.is_empty(),
+        "butt caps stay invisible for zero-length dashes"
+    );
 
     // Offset 3 skips 9px of the 12px gap: dots move to x=33,…,117.
     let shifted = expand(&svg_line(), &dot_stroke("round", "0 12", 3.), 0.01, 0.).unwrap();
@@ -102,7 +108,10 @@ fn zero_length_dashes_keep_round_and_square_caps_and_drop_butt() {
         closed: false,
     }];
     let rotated = expand(&diagonal, &dot_stroke("square", "0 200", 0.), 0.01, 0.).unwrap();
-    assert!(covered(&rotated, 30., 25.2), "rotated square covers the diagonal tip");
+    assert!(
+        covered(&rotated, 30., 25.2),
+        "rotated square covers the diagonal tip"
+    );
     assert!(
         !covered(&rotated, 26.5, 26.5),
         "rotated square leaves the axis-aligned corner empty"
@@ -137,24 +146,48 @@ fn zero_length_dashes_match_profiled_traversal_and_keep_all_zero_solid() {
         closed: false,
     }];
     for cap in ["round", "square"] {
-        let out = expand(
-            &endpoint_line,
-            &dot_stroke(cap, "0 12", 0.),
-            0.01,
-            0.,
-        )
-        .unwrap();
+        let out = expand(&endpoint_line, &dot_stroke(cap, "0 12", 0.), 0.01, 0.).unwrap();
         assert!(covered(&out, 120., 46.), "endpoint dot for {cap}");
     }
     // All-zero patterns remain SVG "none" (solid), and invalid patterns fail closed.
-    let solid = expand(
-        &svg_line(),
-        &dot_stroke("round", "0 0", 0.),
-        0.01,
-        0.,
-    )
-    .unwrap();
+    let solid = expand(&svg_line(), &dot_stroke("round", "0 0", 0.), 0.01, 0.).unwrap();
     assert!(covered(&solid, 71.5, 46.));
     assert!(expand(&svg_line(), &dot_stroke("round", "-1 12", 0.), 0.01, 0.).is_err());
-    assert!(expand(&svg_line(), &dot_stroke("round", "0 0.0000001", 0.), 0.01, 0.).is_err());
+    assert!(
+        expand(
+            &svg_line(),
+            &dot_stroke("round", "0 0.0000001", 0.),
+            0.01,
+            0.
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn a_short_gap_cannot_fill_a_long_gap_or_drop_a_zero_length_dot() {
+    for cap in ["round", "square"] {
+        let stroke = dot_stroke(cap, "6 2 0 18", 0.);
+        let geometry = expand(&svg_line(), &stroke, 0.01, 0.).unwrap();
+        assert!(
+            covered(&geometry, 35., 46.),
+            "{cap} dot must extend beyond the first dash"
+        );
+        assert!(
+            !covered(&geometry, 41., 46.),
+            "{cap} longer gap must stay clear"
+        );
+        assert!(
+            covered(&geometry, 51., 46.),
+            "{cap} next period must start with ink"
+        );
+        let short = dot_stroke(cap, "6 2 4 3", 0.);
+        let joined = expand(&svg_line(), &short, 0.01, 0.).unwrap();
+        for x in 25..118 {
+            assert!(covered(&joined, f64::from(x), 46.));
+        }
+    }
+    let butt = dot_stroke("butt", "6 2", 0.);
+    let geometry = expand(&svg_line(), &butt, 0.01, 0.).unwrap();
+    assert!(!covered(&geometry, 31., 46.));
 }
