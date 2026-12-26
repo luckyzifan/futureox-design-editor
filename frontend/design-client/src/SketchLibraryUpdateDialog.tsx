@@ -1,7 +1,7 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { DesignDocument } from './model'
-import { modalKeyDown, useModalOwnership } from './modal-keyboard'
+import { modalKeyDown, primaryBackdropPress, useModalOwnership } from './modal-keyboard'
 import { variableValue, type LibraryPackage } from './design-system'
 import { SketchAssetPreview } from './SketchAssetPreview'
 import {
@@ -119,10 +119,9 @@ export function SketchLibraryUpdateDialog({
           : change.variableKind && change.variableKind !== 'color' ? (en ? 'Variable' : '变量')
             : (en ? 'Color Variable' : '颜色变量')
   return createPortal(
-    <div className="modal-backdrop sketch-library-backdrop" onPointerDown={event => {
-      event.stopPropagation()
-      if (event.target === event.currentTarget && !working && !busy) onCancel()
-    }}>
+    <div className="modal-backdrop sketch-library-backdrop" onPointerDown={event => primaryBackdropPress(event, () => {
+      if (!working && !busy) onCancel()
+    })}>
       <section
         ref={dialog}
         role="dialog"
@@ -148,12 +147,11 @@ export function SketchLibraryUpdateDialog({
           <div className="sketch-library-update-body" style={{ display: 'grid', gridTemplateColumns: 'minmax(180px, 1fr) minmax(240px, 2fr)', gap: 16 }}>
             <div className="dialog-list" role="list" style={{ maxHeight: 360, overflow: 'auto' }}>
               {changes.map(change => (
-                <label
+                <div role="listitem"
                   key={change.key}
                   className="check-row sketch-library-update-row"
                   data-update-key={change.key}
                   data-active={active?.key === change.key || undefined}
-                  onClick={() => setActiveKey(change.key)}
                 >
                   <input
                     ref={change.key === changes[0]?.key ? firstInput : undefined}
@@ -163,11 +161,12 @@ export function SketchLibraryUpdateDialog({
                     onChange={event => toggle(change.key, event.currentTarget.checked)}
                     aria-label={`${en ? 'Update' : '更新'} ${change.name}`}
                   />
-                  <span>
+                  <button type="button" className="sketch-library-update-preview"
+                    onClick={() => setActiveKey(change.key)}>
                     <strong>{change.name}</strong>
                     <small>{kindLabel(change)} · {statusLabel(change.status)}</small>
-                  </span>
-                </label>
+                  </button>
+                </div>
               ))}
             </div>
             {active && (

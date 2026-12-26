@@ -1,3 +1,4 @@
+import { useEditorReadOnly } from './editor-selectors'
 import { useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { AppSelect } from './AppSelect'
@@ -6,7 +7,7 @@ import { ColorSwatchPicker } from './ColorInput'
 import { variableValue } from './design-system'
 import type { Editor } from './engine'
 import { useInterfacePreferences } from './interface-preference'
-import { modalKeyDown, useModalOwnership } from './modal-keyboard'
+import { modalKeyDown, primaryBackdropPress, useModalOwnership } from './modal-keyboard'
 import type { DesignDocument } from './model'
 import { availableSketchColor, colorPlan, documentColorChoices, replaceDocumentColors, type ColorChoice } from './sketch-find-color'
 import { selectionColors, type SelectionColor } from './selection-colors'
@@ -28,6 +29,7 @@ function initialColorPercent(doc:DesignDocument, color?:SelectionColor):string {
   return String(Number((100*Math.max(0,Math.min(1,opacity))).toFixed(2)))
 }
 export function SketchFindColor({editor,doc,close}: {editor:Editor;doc:DesignDocument;close:()=>void}) {
+  const readOnly=useEditorReadOnly(editor)
   const en=useInterfacePreferences().locale==='en'
   const label=(zh:string,english:string)=>en?english:zh
   const title=label('查找并替换颜色','Find and Replace Color')
@@ -45,20 +47,20 @@ export function SketchFindColor({editor,doc,close}: {editor:Editor;doc:DesignDoc
   const vars=useMemo(()=>Object.entries(system?.variables??{}).filter(([id])=>!!system && availableSketchColor(system,id)),[system])
   const palette=useMemo(()=>documentColorChoices(doc),[doc])
   const options=useMemo(()=>{
-    function choice({value,percent,variable}:Draft):ColorChoice {
+    function choice({value,percent,variable}:Draft, ignoreOpacity:boolean):ColorChoice {
       return {color:variable?String(variableValue(system!,variable)):/^[0-9a-f]{6}$/i.test(value)?'#'+value:value,
-        opacity:/^\d+(\.\d+)?$/.test(percent)?Number(percent)/100:NaN,variable:variable||undefined}
+        opacity:ignoreOpacity?1:/^\d+(\.\d+)?$/.test(percent)?Number(percent)/100:NaN,variable:variable||undefined}
     }
-    return {find:choice(find),replace:choice(replace),create,allOpacities:all,preserveOpacity:preserve}
+    return {find:choice(find,all),replace:choice(replace,preserve),create,allOpacities:all,preserveOpacity:preserve}
   },[system,find,replace,all,preserve,create])
   const {changes,skipped}=useMemo(()=>colorPlan(doc,options),[doc,options])
   // colorPlan treats an unparseable or out-of-range opacity as "nothing to
   // change", so surface the reason inline instead of a silent 0/0 status (#4731).
   const percentValid=(percent:string)=>{const value=Number(percent);return /^\d+(\.\d+)?$/.test(percent)&&value>=0&&value<=100}
-  const findPercentValid=percentValid(find.percent),replacePercentValid=percentValid(replace.percent)
+  const findPercentValid=all||percentValid(find.percent),replacePercentValid=preserve||percentValid(replace.percent)
   const percentInvalid=!findPercentValid||!replacePercentValid
   const apply=()=>{
-    if(editor.readOnly || !changes.length) return
+    if(editor.readOnly || percentInvalid || !changes.length) return
     if(replaceDocumentColors(editor,doc,options)) close()
     else setError(true)
   }
@@ -126,7 +128,7 @@ export function SketchFindColor({editor,doc,close}: {editor:Editor;doc:DesignDoc
         onChange={e=>(search?setAll:setPreserve)(e.target.checked)}/>{toggle}</label>
     </fieldset>
   }
-  return createPortal(<div className="modal-backdrop sketch-library-backdrop" onPointerDown={e=>{if(e.target===e.currentTarget)close()}}>
+  return createPortal(<div className="modal-backdrop sketch-library-backdrop" onPointerDown={e=>primaryBackdropPress(e,close)}>
     <section role="dialog" aria-label={title} aria-modal="true" tabIndex={-1} ref={dialog}
       className="remote-modal sketch-library-preview sketch-find-color" onKeyDown={event=>{
         modalKeyDown(event,close)
@@ -148,7 +150,7 @@ export function SketchFindColor({editor,doc,close}: {editor:Editor;doc:DesignDoc
       {error && <p role="alert">{label('文档已变化或无法应用替换，请重试。','The document changed or could not be updated. Try again.')}</p>}
       <div className="remote-actions">
         <button type="button" onClick={close}>{label('取消','Cancel')}</button>
-        <button type="button" className="primary" disabled={editor.readOnly || !changes.length} onClick={apply}>{label('替换','Replace')}</button>
+        <button type="button" className="primary" disabled={readOnly || percentInvalid || !changes.length} onClick={apply}>{label('替换','Replace')}</button>
       </div>
     </section>
   </div>,document.body)

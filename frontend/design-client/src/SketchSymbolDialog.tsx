@@ -1,11 +1,12 @@
+import { useEditorReadOnly } from './editor-selectors'
 import { SketchSelect } from './SketchSelect'
-import { useRef, useState } from 'react'
+import { useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { AppSelect } from './AppSelect'
 import { AppSuggestionInput } from './AppSuggestionInput'
 import type { Editor } from './engine'
 import { useInterfacePreferences } from './interface-preference'
-import { modalKeyDown, useModalOwnership } from './modal-keyboard'
+import { modalKeyDown, primaryBackdropPress, useModalOwnership } from './modal-keyboard'
 import { commitPendingEdits } from './pending-edits'
 import { realPages } from './fig-document'
 import { sketchComponentEntries } from './sketch-variants'
@@ -22,8 +23,10 @@ export function SketchSymbolDialog({ editor, target, onClose }: {
   const en = locale === 'en'
   const title = en ? 'Create Component' : '创建组件'
   const dialog = useRef<HTMLElement>(null), input = useRef<HTMLInputElement>(null)
-  const [name, setName] = useState(target.ids.length === 1 ? editor.authoredDocument.nodes[target.ids[0]].name : (en ? 'Component' : '组件'))
-  const doc = editor.authoredDocument
+  const readOnly = useEditorReadOnly(editor)
+  const doc = useSyncExternalStore(editor.subscribe, () => editor.authoredDocument)
+  const missingTarget = !target.ids.length || target.ids.some(id => !doc.nodes[id])
+  const [name, setName] = useState(target.ids.length === 1 ? doc.nodes[target.ids[0]]?.name ?? '' : (en ? 'Component' : '组件'))
   const componentPage = componentsPage(doc)
   const inPlace = target.ids.length === 1
     ? sketchSourceInPlace(doc, target.ids)
@@ -48,15 +51,12 @@ export function SketchSymbolDialog({ editor, target, onClose }: {
   useModalOwnership(dialog, input)
   const ownsSelection = () => {
     const ids = sketchSymbolSelection(editor)
-    return !editor.state.busy && !editor.interactionActive && editor.state.doc.id === target.documentId &&
+    return !editor.readOnly && !missingTarget && !editor.state.busy && !editor.interactionActive && editor.state.doc.id === target.documentId &&
       editor.state.page === target.page && editor.sessionGeneration === target.generation &&
       ids.length === target.ids.length && ids.every(id => target.ids.includes(id))
   }
   return createPortal(
-    <div className="frame-preset-backdrop" onPointerDown={event => {
-      event.stopPropagation()
-      if (event.target === event.currentTarget) onClose()
-    }}>
+    <div className="frame-preset-backdrop" onPointerDown={event => primaryBackdropPress(event, onClose)}>
       <section ref={dialog} tabIndex={-1} className="frame-preset-panel sketch-replacement-panel"
         role="dialog" aria-modal="true" aria-label={title} onKeyDown={event => modalKeyDown(event, onClose)}>
         <header>
@@ -75,7 +75,7 @@ export function SketchSymbolDialog({ editor, target, onClose }: {
           const names = target.ids.map(id => editor.authoredDocument.nodes[id]?.name.trim() || (en ? 'Component' : '组件'))
           rememberSketchSymbolDestination(target.documentId, destination)
           const result = editor.change('创建组件', doc => {
-            const path = group.trim().replace(/\/+$/, '')
+            const path = group.trim().replace(/^\/+|\/+$/g, '').trim()
             const applyLayout = (created: string) => {
               if (smartLayout === 'none') return
               const createdNode = doc.nodes[created]
@@ -141,7 +141,7 @@ export function SketchSymbolDialog({ editor, target, onClose }: {
           {error && <p role="alert">{error}</p>}
           <div className="sketch-dialog-actions">
             <button type="button" className="dialog-btn" onClick={onClose}>{en ? 'Cancel' : '取消'}</button>
-            <button type="submit" className="dialog-btn primary" disabled={!multiple && !name.trim()}>{en ? 'Create' : '创建'}</button>
+            <button type="submit" className="dialog-btn primary" disabled={readOnly || missingTarget || (!multiple && !name.trim())}>{en ? 'Create' : '创建'}</button>
           </div>
         </form>
       </section>

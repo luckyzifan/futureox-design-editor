@@ -552,3 +552,29 @@ test('#6039 real WASM Show fills as instances round-trips includeBackgroundColor
   const importedMaster = Object.values(again.nodes).find(candidate => candidate.name === 'Panel')!
   expect(readSketchNodeBinding(again, importedMaster, 'sketchIncludeBackgroundInInstance')).toBe('false')
 })
+
+test('#7879 used variant IDs survive renaming, and read-only transitions dismiss both editors', async () => {
+  interfacePreference.set({ uiMode: 'sketch', locale: 'en' })
+  const { doc, set } = variantSetDoc()
+  const editor = new Editor(doc)
+  editors.push(editor)
+  const owner = editor.authoredDocument.nodes[set.id]
+  const { host } = mount(<><VariantPropertyButton editor={editor} owner={owner} axis="State" /><SketchVariantEditor editor={editor} owner={owner} /></>)
+  const property = host.querySelector<HTMLButtonElement>('.sketch-property-button')!
+  const variants = host.querySelector<HTMLButtonElement>('[data-sketch-edit-variants]')!
+  await click(property)
+  const field = document.querySelector<HTMLInputElement>('input[aria-label="Value 1"]')!
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(field,'Renamed')
+    field.dispatchEvent(new Event('input',{ bubbles:true }))
+  })
+  expect(document.querySelector<HTMLButtonElement>('button[aria-label="Delete value 1"]')!.disabled).toBe(true)
+  act(() => editor.setMutationRestriction('Read only'))
+  expect(document.querySelector('.sketch-property-dialog')).toBeNull()
+  expect(property.disabled && variants.disabled).toBe(true)
+  act(() => editor.setMutationRestriction())
+  await click(variants)
+  expect(document.querySelector('.sketch-edit-variants')).toBeTruthy()
+  act(() => editor.setMutationRestriction('Read only'))
+  expect(document.querySelector('.sketch-edit-variants')).toBeNull()
+})
