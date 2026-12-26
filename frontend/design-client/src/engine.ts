@@ -82,6 +82,7 @@ import {
   validateMovedStructure, validateStructure,
 } from './model'
 import { canActivatePage, canDeletePage, firstRealPageId, pageCountWithoutDividers, pageDivider, realPages, userPages } from './fig-document'
+import { applyRestoredPageStates, captureWorkspaceTabView, rememberWorkspaceTabView, resolveTabLoadTarget, selectionIdsOnPage, snapshotWorkspaceTabState, type RestoredTabSelectionHint, type WorkspaceTabView } from './workspace-session-restore'
 import { geometry_json, inferred_hierarchy_json, inferred_layout_json } from './generated/design-kernel/design_kernel'
 import { ResidentGeometryWorker } from './kernel/geometry-worker-client'
 import { applyScaleNodePatch, applySelectionScaleBake, prepareSelectionScaleBake } from './selection-scale'
@@ -531,10 +532,12 @@ export class Editor {
   }
   private releaseCameraLifecycle: (() => void) | undefined
   restoredCamera = false
-  private saveCamera = () => {
+  flushCameraState() {
+    for (const [docId, tab] of this.workspaceTabViews) this.cameraState.remember(docId, tab.page, tab.view)
     this.cameraState.remember(this.state.doc.id, this.state.page, this.temporaryZoom?.view ?? this.effectiveView())
     this.cameraState.flush()
   }
+  private saveCamera = () => { this.flushCameraState() }
   private sessionEpoch = 0
   get sessionGeneration() { return this.sessionEpoch }
   get interactionActive() { return this.transaction !== null }
@@ -2282,9 +2285,15 @@ export class Editor {
   private get pausesSmartLayout() {
     return !!this.state.sketchSmartLayoutPaused && interfacePreference.getSnapshot().uiMode === 'sketch'
   }
-  private readonly workspaceTabViews = new Map<string, { page: string; selection: string[]; view: View }>()
-  forgetWorkspaceTabView(id: string) {
-    this.workspaceTabViews.delete(id)
+  private readonly workspaceTabViews = new Map<string, WorkspaceTabView>()
+  private readonly restoredTabSelections = new Map<string, RestoredTabSelectionHint>()
+  forgetWorkspaceTabView(id: string) { this.workspaceTabViews.delete(id); this.restoredTabSelections.delete(id) }
+  seedRestoredTabSelection(id: string, pageId?: string, selection?: readonly string[]) {
+    if (!pageId && !selection?.length) { this.restoredTabSelections.delete(id); return }
+    this.restoredTabSelections.set(id, { ...(pageId ? { pageId } : {}), selection: selection ? [...selection] : [] })
+  }
+  workspaceTabSnapshot(id: string) {
+    return snapshotWorkspaceTabState({ id, currentDoc: this.state.doc, currentPage: this.state.page, currentSelection: this.state.selection, parents: () => this.parentMap(this.state.doc), tabViews: this.workspaceTabViews, restoredHints: this.restoredTabSelections })
   }
   load(value: unknown, preserveView=false, restoreTabView=false, restoreHistory=false) {
     if (this.disposed) return false
@@ -2298,28 +2307,16 @@ export class Editor {
     const doc = takePreparedDocument(prepared)!
     if (!restoreTabView && !(preserveView && previous.doc.id === doc.id)) this.pausedSketchTabs.clear()
     this.cameraState.remember(previous.doc.id, previous.page, previousView)
-    if (restoreTabView && previous.doc.id !== doc.id) {
-      this.workspaceTabViews.delete(previous.doc.id)
-      this.workspaceTabViews.set(previous.doc.id, { page: previous.page, selection: [...previous.selection], view: previousView })
-      if (this.workspaceTabViews.size > 16) {
-        const oldest = this.workspaceTabViews.keys().next().value
-        if (oldest !== undefined) this.workspaceTabViews.delete(oldest)
-      }
-    }
-    const visiblePages = realPages(doc)
-    const visiblePage = (id: unknown) =>
-      typeof id === 'string' && visiblePages.some(page => page.id === id) ? id : undefined
-    const tabView = restoreTabView && !preserveView ? this.workspaceTabViews.get(doc.id) : undefined
-    const tabPage = visiblePage(tabView?.page)
-    const tabParents = tabPage && tabView!.selection.length ? allParents(doc) : undefined
-    const tabSelection = tabPage && tabParents
-      ? tabView!.selection.filter(id => interactivePath(doc, tabPage, id, true, tabParents).length) : []
-    const saved = !preserveView && interfacePreference.getSnapshot().rememberViewport
-      ? this.cameraState.recall(doc.id, doc.pages.map(p => p.id)) : undefined
-    const sketch = doc.designSystem?.sketchContainers
-    const archivedIndex = sketch?.currentPageIndex
-    const archivedPage = typeof sketch?.sketchCurrentPageId === 'string' ? sketch.sketchCurrentPageId
-      : typeof archivedIndex === 'number' && Number.isSafeInteger(archivedIndex) ? doc.pages[archivedIndex]?.id : undefined
+    const prevScope = this.currentPageViewsScope(previous.doc.id)
+    const capturedPrevious = (restoreTabView && previous.doc.id !== doc.id) || (preserveView && previous.doc.id === doc.id)
+      ? captureWorkspaceTabView({ doc: previous.doc, page: previous.page, selection: previous.selection, view: previousView, pageViews: this.pageViews, pageSelections: this.pageSelections, inViewScope: this.pageViewsScope === prevScope, inSelectionScope: this.pageSelectionsScope === prevScope, parents: this.parentMap(previous.doc) })
+      : undefined
+    if (restoreTabView && previous.doc.id !== doc.id && capturedPrevious)
+      rememberWorkspaceTabView(this.workspaceTabViews, previous.doc.id, capturedPrevious)
+    const { tabView, saved, page: targetPage, selection: targetSelection, view: targetView } = resolveTabLoadTarget({
+      doc, previousPage: previous.page, previousSelection: previous.selection, previousView, preserveView, restoreTabView,
+      rememberViewport: interfacePreference.getSnapshot().rememberViewport, tabViews: this.workspaceTabViews, restoredHints: this.restoredTabSelections, cameraState: this.cameraState,
+    })
     this.restoredCamera = !!saved || !!tabView
     this.operationDiagnostics.endSession()
     this.diagnosticOperation = null
@@ -2367,18 +2364,13 @@ export class Editor {
       this.historyCore = null
     }
     this.transaction = null
-    if (preserveView && previous.doc.id === doc.id) {
-      this.pageViewsScope = this.currentPageViewsScope(doc.id)
-    } else {
-      this.pageViews.clear()
-      this.pageSelections.clear()
-    }
+    this.pageViews.clear()
+    this.pageSelections.clear()
     this.set({
       doc,
       sketchSmartLayoutPaused: this.pausedSketchTabs.has(doc.id),
-      page: tabPage ?? visiblePage(saved?.pageId) ?? (preserveView ? visiblePage(previous.page) : undefined)
-        ?? visiblePage(archivedPage) ?? visiblePages[0]?.id ?? doc.pages[0].id,
-      selection:preserveView?previous.selection.filter(id=>!!doc.nodes[id]):tabSelection,
+      page: targetPage,
+      selection: targetSelection,
       editingVertex: null, editingVertices: [], editingHandle: null, renamingLayer: null,
       alignmentReference: undefined,
       frameCrop: null,
@@ -2386,11 +2378,14 @@ export class Editor {
       hover: null,
       hoverSource: null,
       tool: 'select', commentSelection:undefined, commentDraft:undefined,
-      view:(tabPage && tabView?.view) || saved?.view || (preserveView?previousView:{x:40,y:40,zoom:1}),
+      view: targetView,
       version: adoptedVersion,
       message: '设计已打开',
       busy: false,
     })
+    const restoredPages = tabView ?? (preserveView && previous.doc.id === doc.id ? capturedPrevious : undefined)
+    if (restoredPages && this.sessionEpoch === adoptedSession && this.state.doc === doc)
+      applyRestoredPageStates({ doc, activePage: this.state.page, sourcePageViews: restoredPages.pageViews, sourcePageSelections: restoredPages.pageSelections, targetPageViews: this.pageViews, targetPageSelections: this.pageSelections, parents: this.parentMap(doc) })
     encoding?.bindCurrent(doc, () => !this.disposed && this.state.doc === doc &&
       this.state.version === adoptedVersion && this.sessionEpoch === adoptedSession)
     return true
@@ -3484,28 +3479,8 @@ export class Editor {
     entry.afterPage = page
     return true
   }
-  /** Filter a selection to ids that still live under `pageId` in `doc`. */
   private selectionOnPage(doc: DesignDocument, pageId: string, ids: readonly string[]): string[] {
-    if (!ids.length) return []
-    const parents = this.parentMap(doc)
-    const pageIds = new Set(doc.pages.map(item => item.id))
-    const seen = new Set<string>()
-    return ids.filter(id => {
-      if (seen.has(id) || !doc.nodes[id]) return false
-      let current = id
-      for (let depth = 0; depth < 256; depth++) {
-        const parent = parents.get(current)
-        if (!parent) return false
-        if (pageIds.has(parent)) {
-          if (parent !== pageId) return false
-          seen.add(id)
-          return true
-        }
-        if (!doc.nodes[parent]) return false
-        current = parent
-      }
-      return false
-    })
+    return selectionIdsOnPage(doc, pageId, ids, this.parentMap(doc))
   }
   switchPage(page: string) {
     const action = beginEditorAction(this, CanvasAction.page, ActionSource.unknown, 214)
