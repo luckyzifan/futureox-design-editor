@@ -66,18 +66,28 @@ impl super::Frame<'_> {
         let size = 2 * u64::from(wgpu::QUERY_SIZE);
         let encoder = self.encoder.as_mut().expect("live surface encoder");
         t.mark(encoder, super::TIMESTAMP_COPY_START);
-        encoder.resolve_query_set(&t.query_set, 0..2, &t.resolve, 0);
-        encoder.copy_buffer_to_buffer(&t.resolve, 0, &t.readback, 0, size);
-        let submission = self.submit();
+        // Metal can resolve the previous pass's counter when the marker
+        // and resolve are in the same command buffer. Fence this diagnostic
+        // submission before reading the pair. Normal rendering exits above.
+        let render = self.submit();
+        let device = &self.gpu.device;
+        device
+            .poll(wgpu::PollType::Wait {
+                submission_index: Some(render),
+                timeout: Some(std::time::Duration::from_secs(1)),
+            })
+            .ok()?;
+        let mut resolve = device.create_command_encoder(&Default::default());
+        resolve.resolve_query_set(&t.query_set, 0..2, &t.resolve, 0);
+        resolve.copy_buffer_to_buffer(&t.resolve, 0, &t.readback, 0, size);
+        let submission = self.gpu.queue.submit([resolve.finish()]);
         let (send, receive) = std::sync::mpsc::sync_channel(1);
         t.readback
             .slice(0..size)
             .map_async(wgpu::MapMode::Read, move |r| {
                 let _ = send.send(r);
             });
-        let complete = self
-            .gpu
-            .device
+        let complete = device
             .poll(wgpu::PollType::Wait {
                 submission_index: Some(submission),
                 timeout: Some(std::time::Duration::from_secs(1)),
