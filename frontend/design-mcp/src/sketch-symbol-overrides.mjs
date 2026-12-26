@@ -1,3 +1,4 @@
+import { protectedPageIds } from './protected-pages.mjs'
 import { isRecord } from './framing.mjs'
 
 const name = 'get_symbol_overrides'
@@ -60,45 +61,6 @@ function colorBindingDisabledFields(path) {
   return ['colorVariable', 'fillColor', 'tintColor', 'layerStyle']
 }
 
-function hiddenPageIds(doc) {
-  const hidden = new Set()
-  const system = doc.designSystem
-  if (system === undefined || system === null) return { hidden }
-  if (!isRecord(system)) return { error: invalidSnapshot() }
-  const libraries = system.libraries
-  if (libraries !== undefined && libraries !== null) {
-    if (!isRecord(libraries)) return { error: invalidSnapshot() }
-    for (const library of Object.values(libraries)) {
-      if (!isRecord(library)) return { error: invalidSnapshot() }
-      if (library.pageId !== undefined && library.pageId !== null) {
-        if (!validId(library.pageId)) return { error: invalidSnapshot() }
-        hidden.add(library.pageId)
-      }
-    }
-  }
-  const containers = system.sketchContainers
-  if (containers !== undefined && containers !== null) {
-    if (!isRecord(containers)) return { error: invalidSnapshot() }
-    const figDocument = containers.figDocument
-    if (figDocument !== undefined && figDocument !== null) {
-      if (!isRecord(figDocument)) return { error: invalidSnapshot() }
-      const internalPages = figDocument.internalPages
-      if (internalPages !== undefined && internalPages !== null) {
-        if (!Array.isArray(internalPages) || internalPages.some(id => !validId(id))) {
-          return { error: invalidSnapshot() }
-        }
-        for (const id of internalPages) hidden.add(id)
-      }
-    }
-    const auxiliary = containers.sketchAuxiliaryPages
-    if (auxiliary !== undefined && auxiliary !== null) {
-      if (!isRecord(auxiliary)) return { error: invalidSnapshot() }
-      for (const id of Object.keys(auxiliary)) hidden.add(id)
-    }
-  }
-  return { hidden }
-}
-
 function findImageFill(fills) {
   if (!Array.isArray(fills)) return undefined
   for (let i = fills.length - 1; i >= 0; i--) {
@@ -113,9 +75,11 @@ function findImageFill(fills) {
 }
 
 function readSketchBinding(source, nodeMetadata, componentId, key) {
-  if (isRecord(source?.bindings) && typeof source.bindings[key] === 'string') return source.bindings[key]
+  if (isRecord(source?.bindings) && Object.hasOwn(source.bindings,key))
+    return typeof source.bindings[key] === 'string' ? source.bindings[key] : null
   const metaEntry = nodeMetadata && Object.hasOwn(nodeMetadata, componentId) ? nodeMetadata[componentId] : undefined
-  if (isRecord(metaEntry?.bindings) && typeof metaEntry.bindings[key] === 'string') return metaEntry.bindings[key]
+  if (isRecord(metaEntry?.bindings) && Object.hasOwn(metaEntry.bindings,key))
+    return typeof metaEntry.bindings[key] === 'string' ? metaEntry.bindings[key] : null
   return undefined
 }
 
@@ -124,9 +88,8 @@ function parseSketchAllowsOverrides(source, nodeMetadata, componentId) {
   if (raw === undefined) return true
   try {
     const parsed = JSON.parse(raw)
-    if (isRecord(parsed) && parsed.allowsOverrides === false) return false
-  } catch { /* ignore malformed metadata, matching sketch-source-overrides.ts */ }
-  return true
+    return isRecord(parsed) && (!Object.hasOwn(parsed,'allowsOverrides') || parsed.allowsOverrides === true)
+  } catch { return false }
 }
 
 function parseSketchDisabledOverrideNames(source, nodeMetadata, componentId) {
@@ -239,8 +202,8 @@ export async function readSymbolOverrides(operation, available, args, context, t
   const docSnapshot = await read('design_document_get', {})
   if (docSnapshot.error) return docSnapshot.error
   if (docSnapshot.value.id !== undefined && docSnapshot.value.id !== documentId) return invalidSnapshot()
-  const hiddenResult = hiddenPageIds(docSnapshot.value)
-  if (hiddenResult.error) return hiddenResult.error
+  const hiddenResult = protectedPageIds(docSnapshot.value, { strict: true })
+  if (hiddenResult.error) return invalidSnapshot()
   const hiddenPages = hiddenResult.hidden
   const notFound = () => failure('not_found', 'The requested instance is not in the granted document.')
   if (instance.value.pageId !== undefined) {
@@ -309,7 +272,7 @@ export async function readSymbolOverrides(operation, available, args, context, t
   const rows = []
   const componentCache = new Map()
   const readComponent = async (id) => {
-    if (componentCache.has(id)) return componentCache.get(id)
+    if (componentCache.has(id)) return { value: componentCache.get(id) }
     const component = await read('design_component_get', { componentId: id })
     if (component.error) return component
     const source = component.value
@@ -439,7 +402,7 @@ export async function readSymbolOverrides(operation, available, args, context, t
         }
       }
       for (const styleField of VALID_STYLE_FIELDS) {
-        if (Object.hasOwn(saved, styleField) && typeof saved[styleField] === 'string' && validId(saved[styleField])) {
+        if (styleField !== 'text' && Object.hasOwn(saved, styleField) && typeof saved[styleField] === 'string' && validId(saved[styleField])) {
           styleFields.add(styleField)
         }
       }
@@ -449,7 +412,7 @@ export async function readSymbolOverrides(operation, available, args, context, t
         const sourceStyle = typeof rawSourceStyle === 'string' && validId(rawSourceStyle) ? rawSourceStyle : null
         const rawStoredStyle = isRecord(saved.styleRefs) && Object.hasOwn(saved.styleRefs, styleField)
           ? saved.styleRefs[styleField]
-          : (Object.hasOwn(saved, styleField) && typeof saved[styleField] === 'string' ? saved[styleField] : null)
+          : (styleField !== 'text' && Object.hasOwn(saved, styleField) && typeof saved[styleField] === 'string' ? saved[styleField] : null)
         const storedStyle = typeof rawStoredStyle === 'string' && validId(rawStoredStyle) ? rawStoredStyle : null
         if (sourceStyle === null && storedStyle === null) continue
         const property = styleField === 'textStyle' || styleField === 'text' ? 'textStyle' : 'layerStyle'
@@ -509,7 +472,7 @@ export async function readSymbolOverrides(operation, available, args, context, t
         const nested = await visitComponent(
           targetComponentId,
           pathKey,
-          depth + 1,
+          depthNow + 1,
           activeSet,
           effectiveAllows,
           propScopes,

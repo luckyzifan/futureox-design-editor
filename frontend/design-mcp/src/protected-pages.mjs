@@ -13,15 +13,18 @@ export function protectedPageIds(doc, { strict = true } = {}) {
       if (isRecord(page) && validId(page.id) && page.internalOnly === true) hidden.add(page.id)
     }
   }
-  const system = doc.designSystem
-  if (system === undefined || system === null) {
-    if (isRecord(doc.libraries)) {
-      for (const library of Object.values(doc.libraries)) {
-        if (isRecord(library) && validId(library.pageId)) hidden.add(library.pageId)
+  if (doc.libraries != null) {
+    if (!isRecord(doc.libraries) && strict) return { error:'Invalid linked library catalogue.' }
+    if (isRecord(doc.libraries)) for (const library of Object.values(doc.libraries)) {
+      if (!isRecord(library) || (library.pageId != null && !validId(library.pageId))) {
+        if (strict) return { error:'Invalid linked library page.' }
+        continue
       }
+      if (library.pageId) hidden.add(library.pageId)
     }
-    return { hidden }
   }
+  const system = doc.designSystem
+  if (system === undefined || system === null) return { hidden }
   if (!isRecord(system)) {
     return strict ? { error: 'The native document design-system metadata is invalid.' } : { hidden }
   }
@@ -80,4 +83,53 @@ export function isDividerPage(page) {
   return isRecord(page) &&
     Array.isArray(page.children) && page.children.length === 0 &&
     typeof page.name === 'string' && /^[\s\-–—_*=~·•]+$/.test(page.name)
+}
+
+export function validArchivedComponents(doc, all) {
+  // Validate legitimate unattached archived main components (and their subtrees)
+  // that live in `doc.nodes` without being mounted under `pages[].children`.
+  const unmounted = []
+  for (const key of Object.keys(doc.nodes)) {
+    if (all.has(key)) continue
+    const node = doc.nodes[key]
+    if (!validId(key) || !isRecord(node) || node.id !== key || !validId(node.kind) || !Array.isArray(node.children)) {
+      return false
+    }
+    unmounted.push(key)
+  }
+  const archivedNodes = new Set()
+  if (unmounted.length) {
+    const unmountedChildIds = new Set()
+    for (const id of unmounted) {
+      for (const childId of doc.nodes[id].children) {
+        if (!validId(childId) || all.has(childId) || !Object.hasOwn(doc.nodes, childId)) {
+          return false
+        }
+        unmountedChildIds.add(childId)
+      }
+    }
+    const archivedRoots = unmounted.filter(id => !unmountedChildIds.has(id))
+    for (const rootId of archivedRoots) {
+      const rootNode = doc.nodes[rootId]
+      if (!rootNode.component && !rootNode.componentSet) {
+        return false
+      }
+      const stack = [rootId]
+      while (stack.length) {
+        const id = stack.pop()
+        if (archivedNodes.has(id) || all.has(id) || !Object.hasOwn(doc.nodes, id)) {
+          return false
+        }
+        archivedNodes.add(id)
+        for (const childId of doc.nodes[id].children) stack.push(childId)
+      }
+    }
+    if (archivedNodes.size !== unmounted.length) {
+      return false
+    }
+  }
+  if (all.size + archivedNodes.size !== doc.nodeCount) {
+    return false
+  }
+  return true
 }

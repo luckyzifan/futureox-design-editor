@@ -42,7 +42,7 @@ const sampleTree = {
   },
 }
 
-function makeFacade({ includeDocumentGet = true, documentReply = null } = {}) {
+function makeFacade({ includeDocumentGet = true, documentReply = null, nextOffset = null } = {}) {
   const methods = [
     { name: 'review.list', description: 'list', mutates: false, inputSchema: { type: 'object' } },
     ...(includeDocumentGet
@@ -63,7 +63,7 @@ function makeFacade({ includeDocumentGet = true, documentReply = null } = {}) {
           documentId: DOC_ID,
           session: SESSION,
           revision: REVISION,
-          result: { items: sampleReviews, total: sampleReviews.length, nextOffset: null },
+          result: { items: sampleReviews, total: sampleReviews.length, nextOffset },
         }
       }
       if (request.method === 'document.get') {
@@ -209,7 +209,7 @@ test('#7456 get_comments isolates protected pages across full & filtered paths, 
   const tree = {
     id: DOC_ID,
     name: 'Protected Comments 7456',
-    nodeCount: 8,
+    nodeCount: 9,
     pages: [
       { id: 'page_main', name: 'Main Page', children: ['frame_main', 'comp_main', 'inst_main'] },
       { id: 'page_ext_lib', name: 'ExtLib', children: ['lib_sec'] },
@@ -218,6 +218,7 @@ test('#7456 get_comments isolates protected pages across full & filtered paths, 
       { id: 'page_internal_flag', name: 'FlaggedInternal', internalOnly: true, children: ['internal_flag_frame'] },
     ],
     nodes: {
+      archived: {id:'archived',kind:'frame',component:{},children:[]},
       frame_main: { id: 'frame_main', name: 'MainFrame', kind: 'frame', children: [] },
       comp_main: { id: 'comp_main', name: 'MainComponent', kind: 'frame', component: {}, children: [] },
       inst_main: { id: 'inst_main', name: 'MainInstance', kind: 'frame', instance: { componentId: 'comp_main' }, children: [] },
@@ -336,9 +337,23 @@ test('#7456 get_comments isolates protected pages across full & filtered paths, 
   assert.equal(createRequests.length, 0)
 
   // Single pageID or single pageId succeeds.
+  for (const pageID of ['page_ext_lib', 'page_hidden', 'page_internal_flag']) {
+    const denied = await facade.callTool('save_comment', {...fence,pageID})
+    assert.equal(denied.ok,false)
+  }
+  assert.equal((await facade.callTool('save_comment',{...fence,pageID:'page_main',text:'  '})).ok,false)
+  assert.equal(createRequests.length,0)
   const singleUpper = await facade.callTool('save_comment', { ...fence, pageID: 'page_main' })
   assert.equal(singleUpper.ok, true)
   const singleLower = await facade.callTool('save_comment', { ...fence, pageId: 'page_main' })
   assert.equal(singleLower.ok, true)
   assert.equal(createRequests.length, 2)
+})
+
+test('#7645 a non-advancing review cursor fails on the first reply',async()=>{
+  const {facade,requests}=makeFacade({nextOffset:0})
+  const result=await facade.callTool('get_comments',{resolved:false})
+  assert.equal(result.ok,false)
+  assert.equal(result.error.code,'invalid_comments_snapshot')
+  assert.equal(requests.filter(r=>r.method==='review.list').length,1)
 })
