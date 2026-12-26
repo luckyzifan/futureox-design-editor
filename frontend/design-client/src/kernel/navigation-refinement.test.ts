@@ -6,6 +6,43 @@ const deferred = () => { let resolve!: () => void; return { promise: new Promise
 const goal = (scope = 'one', sequence = 1): NavigationRefinementGoal => ({ scope, sequence,
   current: () => true, run: vi.fn(async () => {}), failed: vi.fn() })
 
+test('a covered overview burst leaves the mailbox free for the settled viewport', async () => {
+  vi.useFakeTimers()
+  try {
+    const mailbox = new RenderMailbox(), owner = new NavigationRefinementScheduler(mailbox)
+    const first = { ...goal(), coveredOverviewZoom: 0.1 }
+    owner.update(first)
+    expect(await owner.request()).toBe(false)
+    const next = { ...goal('one', 2), coveredOverviewZoom: 0.11 }
+    owner.update(next)
+    expect(await owner.request()).toBe(false)
+    const work = vi.fn(async () => {})
+    await mailbox.runImmediate(() => true, work)
+    owner.update()
+    await vi.advanceTimersByTimeAsync(500)
+    expect(work).toHaveBeenCalledOnce()
+    expect(first.run).not.toHaveBeenCalled()
+    expect(next.run).not.toHaveBeenCalled()
+  } finally { vi.useRealTimers() }
+})
+
+test('sustained inward motion promotes only the current camera and resets across device scopes', async () => {
+  const owner = new NavigationRefinementScheduler(new RenderMailbox())
+  const begin = { ...goal(), coveredOverviewZoom: 0.1 }
+  const promoted = { ...goal('one', 2), coveredOverviewZoom: 0.15 }
+  owner.update(begin)
+  expect(await owner.request()).toBe(false)
+  owner.update(promoted)
+  expect(await owner.request()).toBe(true)
+  expect(promoted.run).toHaveBeenCalledOnce()
+  owner.update({ ...goal('other', 3), coveredOverviewZoom: 0.4 })
+  expect(await owner.request()).toBe(false)
+  const normal = goal('other', 4)
+  owner.update(normal)
+  expect(await owner.request()).toBe(true)
+  expect(normal.run).toHaveBeenCalledOnce()
+})
+
 test('one sampled camera earns at most one turn, regardless of raw event count', async () => {
   const scheduler = new NavigationRefinementScheduler(new RenderMailbox()), current = goal()
   scheduler.update(current)

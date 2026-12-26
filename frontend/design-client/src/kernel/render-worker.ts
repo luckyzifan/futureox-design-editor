@@ -1318,7 +1318,7 @@ const fullNativeViewport = session.native === true && coversDisplay && ownsSelec
         const fullNativePose = fullNativeViewport
         const fullNativeAffine = fullNativeViewport && session.affine === true
         const clippedTranslation = fullNativeViewport && session.clippedBoard === true && !session.affine
-const terminalTransport = session.native && !session.affine && ownsSelection && !session.scene.interactionLocalFootprint
+        const terminalTransport = session.native && (!session.affine || fullNativeAffine) && ownsSelection && !session.scene.interactionLocalFootprint
           ? 'confirmed-curves' : 'inline-lz4'
         const terminalOptions = clippedTranslation ? session.terminalOptions : undefined
         const boundedTextPatch = session.boundedLeaf && !session.affine && ids.length === 1 &&
@@ -3553,7 +3553,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                     captureViewport: { x: region.x, y: region.y, w: region.width, h: region.height },
                     ...(focusCapture && { prepareViewport: { x: crop.x, y: crop.y, w: width, h: height } }),
                     gpuAnalyticRegions: (focusCapture || wholeViewportCapture) && renderOptions.gpuAnalyticRegions,
-                  }), packetWait?.controller.signal)
+                  }), packetWait?.controller.signal, wholeViewportCapture && kernel.canPrepareConcurrently && !request.referenceGpu ? 'confirmed-curves' : 'exact')
                   return { packet, compileMs: performance.now() - at }
                 }
                 let compileMs = 0, graphMs = 0, finishMs = 0, checkpointMs = 0, drawCalls = 0, peakTextureBytes = 0

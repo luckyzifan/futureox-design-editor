@@ -32,10 +32,23 @@ for (const [index, run] of rows.entries()) {
     if (i > 0 && i < 5) assert(step.wheel === 18 && step.n > 0, 'Incomplete wheel trace')
   }
 }
+// Older result files only contain action-to-ready timings. If any new
+// sample is present the whole group must contain the same complete trace.
+const hasDispatch = rows.some(run => run.steps.some(s => 'inputMs' in s || 'dragMs' in s))
 function metrics(row) {
   const [open, cold, ...rest] = row.steps
   const warm = rest.slice(0, 3), edits = rest.slice(3)
+  const dispatch = {}
+  if (hasDispatch) {
+    dispatch.drawDrag = [edits[0].dragMs]
+    for (const step of edits) {
+      assert(step.inputMs > 0 && step.inputMs <= step.settle, 'Invalid action dispatch interval')
+      dispatch[step.name + 'Input'] = [step.inputMs]
+    }
+    dispatch.editWithDrag = [edits[0].dragMs + edits.reduce((sum, step) => sum + step.settle, 0)]
+  }
   return {
+    ...dispatch,
     shell: [open.shell], open: [open.open], firstZoom: [cold.settle],
     warmZoom: warm.map(s => s.settle), wheelRafP95: [cold, ...warm].map(s => s.raf95),
     ...Object.fromEntries(edits.map(step => [step.name, [step.settle]])),

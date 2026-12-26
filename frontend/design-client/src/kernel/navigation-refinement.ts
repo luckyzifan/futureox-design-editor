@@ -32,6 +32,7 @@ export type NavigationRefinementGoal = {
   /** Identifies a useful demand for this single raster turn. */
   sequence: number | string
   continuous?: boolean
+  coveredOverviewZoom?: number
   budgetMs?: number
   current(): boolean
   /** Resolve one current visible native miss at execution time, then await it. */
@@ -46,16 +47,36 @@ export type NavigationRefinementGoal = {
 export class NavigationRefinementScheduler {
   private goal?: NavigationRefinementGoal
   private busy = false
+  private overview?: { scope: string; zoom: number; start: number }
   private credit?: { scope: string; sequence: NavigationRefinementGoal['sequence'] }
 
   constructor(private readonly mailbox: Pick<RenderMailbox, 'run'>) {}
 
-  update(goal?: NavigationRefinementGoal) { this.goal = goal }
+  update(goal?: NavigationRefinementGoal) {
+    this.goal = goal
+    if (goal && (goal.scope !== this.overview?.scope || !goal.coveredOverviewZoom)) this.overview = undefined
+  }
+
+  /** Coalesce the first burst of sub-unit inward focus requests. The exact
+   * settled viewport is independent and never waits for this speculative
+   * work. Only a new camera can start it, never a timer firing after input. */
+  private waitForOverview(scope: string, zoom: number) {
+    const now = performance.now(), pending = this.overview
+    if (!pending || pending.scope !== scope || zoom < pending.zoom) {
+      this.overview = { scope, zoom, start: now }
+      return true
+    }
+    // Promote sustained motion once it crosses a half octave, or on the
+    // next camera after a sample period. Repeated stationary callbacks do
+    // not compete with the exact full camera.
+    return zoom === pending.zoom || zoom < pending.zoom * Math.SQRT2 && now - pending.start < 160
+  }
 
   async request(): Promise<boolean> {
     const requested = this.goal
     if (!requested || this.busy || !requested.current() ||
         this.credit?.scope === requested.scope && this.credit.sequence === requested.sequence) return false
+    if (requested.coveredOverviewZoom && this.waitForOverview(requested.scope, requested.coveredOverviewZoom)) return false
     this.busy = true
     const owns = () => this.goal?.scope === requested.scope && this.goal.current()
     try {

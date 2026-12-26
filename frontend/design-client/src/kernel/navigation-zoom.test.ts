@@ -67,6 +67,18 @@ test.each([60, 120])('one-second 0.1x to 32x zoom at %i Hz has bounded previews 
   expect(owner.frame(10_000)).toBe(finals[0].value)
 })
 
+test('a dense inward overview starts exact work at the filtered floor, never a short resume', () => {
+  const owner = new NavigationZoom(camera(.05), { adaptiveQuiet: 'filtered', includeTranslation: true })
+  for (let n = 1; n <= 10; n++) owner.update(camera(.05 + n * .01), 25 * n)
+  expect(owner.frame(290, 120).active).toBe(true)
+  expect(owner.frame(297, 120).active).toBe(true)
+  expect(owner.frame(298, 120)).toMatchObject({ active: false, view: camera(.05 + .1) })
+  owner.update(camera(.2), 310)
+  expect(owner.frame(360, 120).active).toBe(true)
+  expect(owner.frame(380, 120).active).toBe(true)
+  expect(owner.frame(470, 120).active).toBe(false)
+})
+
 test('80ms wheel bursts retain the conservative quiet window and two observed stable frames', () => {
   const owner = new NavigationZoom(camera(1)), log = journal(owner)
   for (let at = 0; at <= 720; at += 16) {

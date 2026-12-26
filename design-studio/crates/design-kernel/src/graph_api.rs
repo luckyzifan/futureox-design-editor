@@ -374,6 +374,54 @@ impl GraphApi {
         Ok(())
     }
 
+    /// Inverse of append_page_leaf_scoped. The page and its addressable
+    /// projection must agree before either one can advance. The supplied id
+    /// and index are preconditions, never authorization to remove a subtree.
+    pub fn remove_page_leaf_scoped(
+        &mut self,
+        page_id: &str,
+        index: usize,
+        id: &str,
+        scope: EditScope,
+    ) -> Result<(), Error> {
+        let scope = self.authorize_write(self.scope_for_commit(Some(scope))?)?;
+        let stale = || Error::Protocol("Stale page leaf projection".into());
+        if id.is_empty()
+            || self.base.pages.iter().any(|p| p.id == id)
+            || !self.store.get(id).is_some_and(|node| {
+                node.id == id && node.kind != "page" && node.children.is_empty()
+            })
+        {
+            return Err(stale());
+        }
+        let page = self.base.pages.iter().find(|p| p.id == page_id).ok_or_else(stale)?;
+        if page.children.len().checked_sub(1) != Some(index)
+            || page.children[index] != id
+            || page.children[..index].iter().any(|other| other == id)
+            || self.base.pages.iter().any(|p| {
+                p.id != page_id && p.children.iter().any(|other| other == id)
+            })
+            || !self.store.get(page_id).is_some_and(|node| {
+                node.id == page_id && node.kind == "page" && node.children == page.children
+            })
+        {
+            return Err(stale());
+        }
+        let mut next = self.snapshot(scope.source);
+        let pages = &mut Arc::make_mut(&mut next.base).pages;
+        pages.iter_mut().find(|p| p.id == page_id).ok_or_else(stale)?.children.pop();
+        next.store.update(page_id, |node| { node.children.pop(); }).ok_or_else(stale)?;
+        next.store.remove(id).ok_or_else(stale)?;
+        next.derived = None;
+        self.commit_scoped(next, scope);
+        // The complete change is a single deletion. Avoid rebuilding the
+        // full parent index just to retire a single handle.
+        if let Some(raw) = self.handle_by_id.remove(id) {
+            self.nodes.free(Handle::from_raw(raw));
+        }
+        Ok(())
+    }
+
     fn replace_document_with_scope(
         &mut self,
         document_json: &str,

@@ -1,3 +1,5 @@
+import { pageShapeEdit } from './page-shape-edit'
+import { removeLayers } from './remove-layers'
 import { publishReadOnly, restrictionMessage } from './read-only-observers'
 import { GeometryCancelled, applyGeometry, flattenSelection } from './editor-geometry-actions'
 import { materializeGroupContent, applyInferredFrame, applyInferredHierarchyToFrame, autoLayoutWrapperName, type InferredHierarchyNode } from './inferred-frame-layout'
@@ -1254,15 +1256,17 @@ export class Editor {
       // keeps the check on plain structurally shared records and prevents any
       // component/connector/layout walk from observing an invalid tree.
       let authored = produceTextPathSyncedDraft(before.doc, fn)
-      if (before.doc.schemaVersion < TEXT_BASELINE_OFFSET_SCHEMA && hasSchema43Features(authored)) authored = produceDocumentDraft(authored, draft => { draft.schemaVersion = TEXT_BASELINE_OFFSET_SCHEMA })
-      if (before.doc.schemaVersion < SHADER_CODE_LAYER_SCHEMA && hasSchema44Features(authored)) authored = produceDocumentDraft(authored, draft => { draft.schemaVersion = SHADER_CODE_LAYER_SCHEMA })
-      const local = proveLocalEdit(before.doc, authored)
+      const shape = !this.pausesSmartLayout && this.publicationValid(before.doc) ? pageShapeEdit(before.doc, authored) : undefined
+      if (shape) authored = shape.document
+      if (!shape && before.doc.schemaVersion < TEXT_BASELINE_OFFSET_SCHEMA && hasSchema43Features(authored)) authored = produceDocumentDraft(authored, draft => { draft.schemaVersion = TEXT_BASELINE_OFFSET_SCHEMA })
+      if (!shape && before.doc.schemaVersion < SHADER_CODE_LAYER_SCHEMA && hasSchema44Features(authored)) authored = produceDocumentDraft(authored, draft => { draft.schemaVersion = SHADER_CODE_LAYER_SCHEMA })
+      const local = shape ?? proveLocalEdit(before.doc, authored)
       const flowInvalid = !local && invalidatedFlowStarts(before.doc, authored).length > 0
       const appendedScope = !local && !flowInvalid && selection?.length === 1
         ? appendedStrokeScope(before.doc, authored, selection[0]) : undefined
-      const scope = local ? singlePageScope(before.doc, local.ids)
+      const scope = shape ?? (local ? singlePageScope(before.doc, local.ids)
         : flowInvalid ? undefined
-        : appendedScope ?? pageEditScope(before.doc, authored)
+        : appendedScope ?? pageEditScope(before.doc, authored))
       let certifiedPose: DesignDocument | undefined
       let certifiedIds: string[] | undefined
       if (!this.pausesSmartLayout && before.doc.schemaVersion >= 2 && !!before.doc.rasterProfile &&
@@ -1543,6 +1547,7 @@ export class Editor {
         ? { pageId: scope.pageId, ids: certifiedIds }
         : scope && validationIds ? { pageId: scope.pageId, ids: validationIds } : undefined
       resolved=this.validatePublication(resolved,before.doc, pubScope)
+      if (shape && resolved === shape.document) this.validatedPublications.add(resolved)
       if (resolved !== before.doc) this.admitSpatial(resolved)
       if (local) proveLocalEdit(before.doc,resolved)
       admitResolved?.(resolved)
@@ -2831,36 +2836,7 @@ export class Editor {
     this.change(
       label,
       (d) => {
-        const parents = allParents(d)
-        const rawMetadata = d.designSystem?.sketchContainers?.nodeMetadata
-        const nodeMetadata = rawMetadata && typeof rawMetadata === 'object' && !Array.isArray(rawMetadata)
-          ? (rawMetadata as Record<string, unknown>) : undefined
-        const del = (id: string) => {
-          d.nodes[id]?.children.forEach(del)
-          delete d.nodes[id]
-          if (nodeMetadata && id in nodeMetadata) delete nodeMetadata[id]
-        }
-        const byParent = new Map<string, { list: string[]; drop: Set<string> }>()
-        for (const id of ids) {
-          let blocked = !d.nodes[id] || d.nodes[id].locked
-          let current = parents.get(id)
-          // Page ids appear as parents of root layers; they are not lockable nodes.
-          while (!blocked && current && d.nodes[current]) {
-            blocked = d.nodes[current].locked
-            current = parents.get(current)
-          }
-          if (blocked) continue
-          const p = parents.get(id)
-          const list = d.nodes[p || '']?.children || d.pages.find((v) => v.id === p)?.children
-          if (list && p) {
-            const group = byParent.get(p)
-            if (group) group.drop.add(id)
-            else byParent.set(p, { list, drop: new Set([id]) })
-          }
-          del(id)
-        }
-        for (const [p, { list, drop }] of byParent) { list.splice(0, list.length, ...list.filter((id) => !drop.has(id))); reconcileBooleanContainerOperands(d, p) }
-        if (pruneEmpty) pruneEmptyGroups(d, parents, byParent.keys())
+        removeLayers(d, ids, pruneEmpty)
       },
       selection,
     )

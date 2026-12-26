@@ -218,8 +218,10 @@ try {
       await page.keyboard.press('r')
       await delay(250)
       await page.mouse.move(x - 50, y - 30)
+      const drawAt = performance.now()
       await page.mouse.down()
       await page.mouse.move(x + 50, y + 30, { steps: 8 })
+      const dragMs = performance.now() - drawAt
       await delay(140)
       let revision = result.steps.at(-1).revision
       const editHashes = new Map()
@@ -232,11 +234,12 @@ try {
       ]) {
         const start = performance.now()
         await action()
+        const inputMs = performance.now() - start
         const frame = await ready({ afterRevision: revision })
         const settle = performance.now() - start
         const current = await read()
         const hash = await pixels()
-        await mark({ name, settle, ...frame, ...current, hash })
+        await mark({ name, settle, inputMs, ...(name === 'insert' && { dragMs }), ...frame, ...current, hash })
         assert.equal(current.nodes, state.nodes + delta)
         if (editHashes.has(delta)) assert.equal(hash, editHashes.get(delta), 'Undo/redo did not restore exact pixels')
         editHashes.set(delta, hash)
