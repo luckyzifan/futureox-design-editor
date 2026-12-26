@@ -95,3 +95,19 @@ test('filtered history and clipped textures keep the canonical sampling domain',
   assert.equal(effectRepairBounds(damage, 4096, 2048, true), damage)
   assert.equal(effectRepairBounds(undefined, 1918, 1804, true), undefined)
 })
+
+test('filtered vector shadow and nested contour edits use the same sampling domain as undo and redo', () => {
+  for (const shape of [
+    node('button', { kind: 'vector', effects: [effect('shadow')] }),
+    node('dots', { kind: 'vector', children: ['first', 'second'] }),
+  ]) {
+    assert.equal(needsEffectViewport(true, false, shape, false), true)
+    assert.equal(needsEffectViewport(true, false, shape, true), true)
+    assert.equal(needsEffectViewport(false, false, shape, false), false)
+    assert.equal(needsEffectViewport(true, true, shape, false), false)
+    assert.equal(needsEffectViewport(true, true, shape, true), false)
+  }
+  for (const shape of [node('plain', { kind: 'vector' }), node('label', { kind: 'text' }),
+    node('off', { kind: 'vector', effects: [effect('shadow', false)] })])
+    assert.equal(needsEffectViewport(true, false, shape, false), false)
+})
