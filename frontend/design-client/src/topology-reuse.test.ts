@@ -4,18 +4,10 @@
 // one encoding when both sides are the same document.
 import { afterEach, expect, test, vi } from 'vitest'
 
+import * as compact from './document-compact-json'
+
 const topology = vi.hoisted(() => ({ passes: 0 }))
-const encodings = vi.hoisted(() => ({ count: 0 }))
-vi.mock('./document-compact-json', async importOriginal => {
-  const actual = await importOriginal<typeof import('./document-compact-json')>()
-  return {
-    ...actual,
-    serializeDocumentJson: (value: unknown) => {
-      encodings.count += 1
-      return actual.serializeDocumentJson(value)
-    },
-  }
-})
+
 vi.mock('./geometry', async importOriginal => {
   const actual = await importOriginal<typeof import('./geometry')>()
   return {
@@ -37,7 +29,7 @@ const editors: Editor[] = []
 afterEach(() => {
   editors.splice(0).forEach(editor => editor.dispose())
   topology.passes = 0
-  encodings.count = 0
+  vi.restoreAllMocks()
 })
 
 test('selecting the layers that use a shared style reads the topology once whatever the node count', () => {
@@ -119,17 +111,24 @@ test('pasting layers into a container reads the topology once whatever the layer
 
 test('a smart-animate navigation encodes the whole document once, not once per side', () => {
   const doc = blank('smart animate')
+  doc.schemaVersion = 40
   const from = node('frame', 0, 0, 100, 80)
   const to = node('frame', 240, 0, 140, 90)
   doc.nodes = { [from.id]: from, [to.id]: to }
   doc.pages[0].children = [from.id, to.id]
   doc.prototype = {
+    startNode: from.id,
     interactions: {
-      [from.id]: [{ trigger: 'click', actions: [{ kind: 'navigate', target: to.id, durationMs: 300, easingCurve: 'ease-out' }] }],
+      [from.id]: [{ trigger: 'click', actions: [{ kind: 'navigate', target: to.id, transitionShouldSmartAnimate: true, durationMs: 300, easingCurve: 'ease-out' }] }],
     },
   }
-  const played = prototypeEvent(doc, initialPrototype(doc), from.id, 'click')
+  const initial = initialPrototype(doc, from.id)
+  expect(initial.current).toBe(from.id)
+  // The WASM setup imports the serializer before file-level module mocks.
+  const encode = vi.spyOn(compact, 'serializeDocumentJson')
+  const played = prototypeEvent(doc, initial, from.id, 'click')
   expect(played.current).toBe(to.id)
   // Both sides of the frame pair are the same document: one encoding carries both.
-  expect(encodings.count).toBe(1)
+  expect(played.transition).toMatchObject({ from: from.id, to: to.id })
+  expect(encode).toHaveBeenCalledTimes(1)
 })
