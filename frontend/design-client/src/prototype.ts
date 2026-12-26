@@ -15,7 +15,14 @@ import { evaluate, prototypeScalarsEqual, resolvesVariableCollection, tick, vali
 import { isEffectivelyLocked } from './layer-lock'
 import { defaultPrototypeStart, invalidatedFlowStarts, type PrototypeFlow } from './prototype-flows'
 import { interactionMatches, normalizePrototypeKey, type PrototypeTrigger } from './prototype-triggers'
-import { clearAllPrototypeExtendedKeys, hydratePrototypeExtendedKeys, remapPrototypeExtendedKeys } from './prototype-key-bindings'
+import {
+  clearAllPrototypeExtendedKeys,
+  collectDetachedExtendedKey,
+  hydratePrototypeExtendedKeys,
+  remapPrototypeExtendedKeys,
+  shiftPrototypeExtendedKeysAfterRemove,
+  writePrototypeExtendedKeysMap,
+} from './prototype-key-bindings'
 import {
   applyRuntimeVariantVariableBindings,
   clearVariantBoundInstanceStates,
@@ -935,7 +942,10 @@ export function removePrototypeCanvasAction(doc: DesignDocument, id: string, eve
       event.actions.length === 1 && !event.endActions?.length)
     throw new Error('无法删除最后一条导入的实例交互：这会启用此前被覆盖的本地交互')
   event.actions.splice(actionIndex, 1)
-  if (!event.actions.length && !event.endActions?.length) list.splice(eventIndex, 1)
+  if (!event.actions.length && !event.endActions?.length) {
+    list.splice(eventIndex, 1)
+    shiftPrototypeExtendedKeysAfterRemove(doc, id, eventIndex)
+  }
   if (list === direct && !list.length) delete doc.prototype!.interactions[id]
 }
 
@@ -944,8 +954,8 @@ export function effectivePrototypeInteractions(doc: DesignDocument, id: string):
   if (!node) return doc.prototype?.interactions[id] || []
   const override = normalizedOverrideInteractions(instancePrototypeFields(doc, node))
   if (override) {
-    if (node.instanceOrigin || override.length) return override
-    return doc.prototype?.interactions[id] || []
+    if (node.instanceOrigin || override.length) return hydratePrototypeExtendedKeys(doc, id, override)
+    return hydratePrototypeExtendedKeys(doc, id, doc.prototype?.interactions[id] || [])
   }
   if (!doc.prototype) return []
   const sources = [id]
@@ -980,22 +990,36 @@ export function effectivePrototypeInteractions(doc: DesignDocument, id: string):
 
 /** A detached plain layer owns the same authored reactions, without baking a
  * relative Sketch automatic link to the current viewport order. */
-export function prototypeInteractionsForDetach(doc: DesignDocument, id: string): Interaction[] {
+export function prototypeInteractionsForDetach(
+  doc: DesignDocument,
+  id: string,
+  targetDoc: DesignDocument = doc,
+): Interaction[] {
   const node = doc.nodes[id]
   if (!node) return []
+  const extendedKeys: Record<string, string> = {}
   const override = normalizedOverrideInteractions(instancePrototypeFields(doc, node))
-  if (override) return (node.instanceOrigin || override.length
-    ? override : doc.prototype?.interactions[id] || []).map(event => cloneValue(event))
+  if (override) {
+    const chosen = (node.instanceOrigin || override.length
+      ? override : doc.prototype?.interactions[id] || []).map(event => cloneValue(event))
+    chosen.forEach((event, index) => collectDetachedExtendedKey(doc, id, index, event, index, extendedKeys))
+    writePrototypeExtendedKeysMap(targetDoc, id, extendedKeys)
+    return chosen
+  }
   const sources = new Set([id, node.instanceOrigin?.source, node.instance?.componentId])
   const out: Interaction[] = []
   for (const source of sources) {
     if (!source) continue
     const events = cloneValue(doc.prototype?.interactions[source] || [])
-    for (const event of events)
+    for (let srcIdx = 0; srcIdx < events.length; srcIdx++) {
+      const event = events[srcIdx]
       for (const action of [...allActions(event.actions), ...allActions(event.endActions || [])])
         if (isSketchAutoLink(action, source)) action.target = id
-    out.push(...events)
+      collectDetachedExtendedKey(doc, source, srcIdx, event, out.length, extendedKeys)
+      out.push(event)
+    }
   }
+  writePrototypeExtendedKeysMap(targetDoc, id, extendedKeys)
   return out
 }
 
