@@ -1683,3 +1683,31 @@ fn decoded_copy_samples_like_its_sampler() {
         }
     }
 }
+
+#[test]
+fn gpu_solid_bytes_match_the_unmanaged_paint_sampler_for_css_and_hex() {
+    for alpha in [0.0, 0.25, 0.5, 1.0] {
+        for color in [
+            "#00ff7f",
+            "color(srgb 0 1 0.5 / 0.75)",
+            "color(srgb 1 0.25 0 / 0)",
+        ] {
+            let source = crate::color::pixel(None, color, 1.).unwrap();
+            let expected = premultiply_byte_color(source, alpha);
+            assert_eq!(solid_rgba8(color, alpha).unwrap().0, expected.0);
+        }
+        for byte in 0..=255 {
+            let hex = format!("#{byte:02x}80ff");
+            let expected = premultiply_byte_color(Pixel::hex(&hex, 1.).unwrap(), alpha);
+            assert_eq!(solid_rgba8(&hex, alpha).unwrap().0, expected.0);
+        }
+    }
+    for color in [
+        "bad",
+        "#00000g",
+        "color(display-p3 0 0 0)",
+        "color(srgb 2 0 0)",
+    ] {
+        assert!(solid_rgba8(color, 1.).is_err());
+    }
+}
