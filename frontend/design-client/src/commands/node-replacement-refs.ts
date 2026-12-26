@@ -1,9 +1,12 @@
-import type { Keyframe, Pose } from '../animation'
+import { sampleTrackPose, type Keyframe, type Pose } from '../animation'
 import { cloneValue } from '../draft'
 import { editableNetwork } from '../editable-network'
-import { toNetwork } from '../geometry'
-import type { DesignDocument, DesignNode, Sizing } from '../model'
+import { allParents, apply, inverse, multiply, toNetwork, worldMatrix } from '../geometry'
+import type { DesignDocument, DesignNode, Matrix, Paint, Sizing, Stroke } from '../model'
+import { copyPreservedSketchReplacementMetadata } from '../node-edit-guards'
 import { normalizedOverrideInteractions, type Interaction, type PrototypeAction } from '../prototype'
+import { remapSliceIncludedLayerIds } from '../slice-ref-maintenance'
+import { tryInverse } from './affine'
 
 const REMAP_ALWAYS_ACTION_KINDS = new Set<PrototypeAction['kind']>(['scroll-to', 'set-visibility', 'media'])
 const REMAP_FRAME_ACTION_KINDS = new Set<PrototypeAction['kind']>(['navigate', 'swap-with', 'overlay', 'swap-overlay'])
@@ -143,15 +146,93 @@ function migrateKeyframeList(keyframes: Keyframe[] | undefined, sourceNode: Desi
   return true
 }
 
+function remapPatternPaint(paint: unknown, oldId: string, newId: string): void {
+  if (!paint || typeof paint !== 'object') return
+  const candidate = paint as Paint
+  if (candidate.kind === 'pattern' && candidate.sourceNodeId === oldId) {
+    candidate.sourceNodeId = newId
+  }
+}
+
+function remapPatternPaints(list: unknown, oldId: string, newId: string): void {
+  if (!Array.isArray(list)) return
+  for (const item of list) remapPatternPaint(item, oldId, newId)
+}
+
+function remapPatternStrokes(list: unknown, oldId: string, newId: string): void {
+  if (!Array.isArray(list)) return
+  for (const item of list) {
+    if (item && typeof item === 'object') remapPatternPaint((item as Stroke).paint, oldId, newId)
+  }
+}
+
+function adaptOutlineKeyframe(
+  keyframe: Keyframe,
+  sourceNode: DesignNode,
+  newNode: DesignNode,
+  localOffset: Matrix,
+): boolean {
+  const pose = keyframe.value
+  if (newNode.kind === 'vector') {
+    const nextWidth = sourceNode.width > 1e-6 && newNode.width !== sourceNode.width
+      ? Math.max(0.01, Math.min(1e7, pose.width * (newNode.width / sourceNode.width)))
+      : pose.width
+    const nextHeight = sourceNode.height > 1e-6 && newNode.height !== sourceNode.height
+      ? Math.max(0.01, Math.min(1e7, pose.height * (newNode.height / sourceNode.height)))
+      : pose.height
+    const nextTransform = multiply(pose.transform, localOffset)
+    if (
+      nextTransform.every(v => Number.isFinite(v) && Math.abs(v) <= 1e7) &&
+      Math.abs(nextTransform[0] * nextTransform[3] - nextTransform[1] * nextTransform[2]) >= 1e-12
+    ) {
+      pose.transform = nextTransform
+    }
+    pose.kind = 'vector'
+    pose.width = nextWidth
+    pose.height = nextHeight
+    pose.fills = cloneValue(newNode.fills)
+    pose.strokes = []
+    pose.radii = [0, 0, 0, 0]
+    pose.smoothing = 0
+    delete pose.arc
+    delete pose.cornerRadius
+    delete pose.vectorGeometry
+    delete pose.layoutGap
+    if (newNode.network) {
+      pose.network = scaledFallbackNetwork(newNode.network, newNode.width, newNode.height, nextWidth, nextHeight)
+    } else {
+      delete pose.network
+    }
+    return true
+  }
+  if (newNode.kind === 'group' || newNode.kind === 'frame') {
+    pose.kind = newNode.kind
+    pose.fills = []
+    pose.strokes = []
+    delete pose.arc
+    delete pose.cornerRadius
+    delete pose.network
+    delete pose.vectorGeometry
+    delete pose.layoutGap
+    if (newNode.kind === 'group') {
+      pose.radii = [0, 0, 0, 0]
+      pose.smoothing = 0
+    }
+    return true
+  }
+  return false
+}
+
 /** Migrate document-level references (prototype interactions/targets/flows,
- * connector endpoints, and optionally animation tracks) when a single node
+ * connector endpoints, reviews, pattern sources, Sketch slice inclusions,
+ * Sketch node metadata, and optionally animation tracks) when a single node
  * `oldId` is replaced by a newly created node `newId`. Call after inserting
  * `newId` into `draft.nodes` and before deleting `oldId`. */
 export function remapReplacedNodeReferences(
   draft: DesignDocument,
   oldId: string,
   newId: string,
-  options: { remapAnimations?: boolean; sourceNode?: DesignNode } = {},
+  options: { remapAnimations?: boolean; sourceNode?: DesignNode; outlineReplacement?: boolean } = {},
 ): void {
   if (oldId === newId) return
   const newNode = draft.nodes[newId]
@@ -160,6 +241,10 @@ export function remapReplacedNodeReferences(
   const canHostFlowStart = newNode.kind === 'frame' && !newNode.componentSet && !newNode.instanceOrigin
   const allowFrameTargets = sourceNode?.kind !== 'frame' || newNode.kind === 'frame'
   const allowComponentTargets = !!newNode.component
+
+  if (sourceNode) {
+    copyPreservedSketchReplacementMetadata(draft, sourceNode, draft, newNode)
+  }
 
   if (draft.prototype) {
     const interactions = draft.prototype.interactions
@@ -189,6 +274,8 @@ export function remapReplacedNodeReferences(
       if (node.connector.from.nodeId === oldId) node.connector.from.nodeId = newId
       if (node.connector.to.nodeId === oldId) node.connector.to.nodeId = newId
     }
+    remapPatternPaints(node.fills, oldId, newId)
+    remapPatternStrokes(node.strokes, oldId, newId)
     if (node.instance?.overrides) {
       for (const fields of Object.values(node.instance.overrides)) {
         remapInteractionList(
@@ -198,14 +285,138 @@ export function remapReplacedNodeReferences(
           allowFrameTargets,
           allowComponentTargets,
         )
+        const record = fields as { fills?: unknown; strokes?: unknown }
+        remapPatternPaints(record.fills, oldId, newId)
+        remapPatternStrokes(record.strokes, oldId, newId)
+      }
+    }
+  }
+
+  for (const style of Object.values(draft.designSystem?.styles ?? {})) {
+    if (style.kind !== 'paint') continue
+    remapPatternPaints(style.value, oldId, newId)
+    remapPatternStrokes(style.strokes, oldId, newId)
+  }
+
+  if (draft.reviews?.length) {
+    const parents = allParents(draft)
+    const oldWorld = draft.nodes[oldId] ? worldMatrix(draft, oldId, parents) : undefined
+    const invNewWorld = tryInverse(worldMatrix(draft, newId, parents))
+    for (const review of draft.reviews) {
+      if (review.nodeId !== oldId) continue
+      review.nodeId = newId
+      if (oldWorld && invNewWorld) {
+        const mapped = apply(invNewWorld, apply(oldWorld, review.position))
+        if (Number.isFinite(mapped.x) && Number.isFinite(mapped.y)) {
+          review.position = mapped
+        }
+      }
+    }
+  }
+
+  remapSliceIncludedLayerIds(draft, oldId, newId)
+
+  if (draft.animations?.length) {
+    for (const clip of draft.animations) {
+      for (const track of clip.tracks) {
+        for (const kf of track.keyframes) {
+          remapPatternPaints(kf.value.fills, oldId, newId)
+          remapPatternStrokes(kf.value.strokes, oldId, newId)
+        }
+        for (const kf of track.authoredKeyframes ?? []) {
+          remapPatternPaints(kf.value.fills, oldId, newId)
+          remapPatternStrokes(kf.value.strokes, oldId, newId)
+        }
+        if (track.properties) {
+          for (const entry of track.properties.fills ?? []) remapPatternPaints(entry.value, oldId, newId)
+          for (const entry of track.properties.strokes ?? []) remapPatternStrokes(entry.value, oldId, newId)
+        }
       }
     }
   }
 
   if (options.remapAnimations && draft.animations?.length) {
+    const invSource = sourceNode ? tryInverse(sourceNode.transform) : null
+    const localOffset: Matrix = sourceNode && invSource
+      ? multiply(invSource, newNode.transform)
+      : sourceNode
+        ? [1, 0, 0, 1, newNode.transform[4] - sourceNode.transform[4], newNode.transform[5] - sourceNode.transform[5]]
+        : [1, 0, 0, 1, 0, 0]
+    const parentDx = sourceNode ? newNode.transform[4] - sourceNode.transform[4] : 0
+    const parentDy = sourceNode ? newNode.transform[5] - sourceNode.transform[5] : 0
+    const hasShift = Math.abs(parentDx) > 1e-12 || Math.abs(parentDy) > 1e-12
+    const shiftCoord = (value: number, delta: number) => {
+      const next = value + delta
+      return Number.isFinite(next) && Math.abs(next) <= 1e7 ? next : value
+    }
     for (const clip of draft.animations) {
       for (const track of clip.tracks) {
         if (track.nodeId !== oldId) continue
+        if (options.outlineReplacement && sourceNode) {
+          const nextPositions =
+            newNode.kind === 'vector' && hasShift && track.properties?.position?.length
+              ? track.properties.position.map(pkf => {
+                  const poseAt = sampleTrackPose(track, pkf.timeMs)
+                  const shifted = multiply(poseAt.transform, localOffset)
+                  return Number.isFinite(shifted[4]) && Number.isFinite(shifted[5]) &&
+                    Math.abs(shifted[4]) <= 1e7 && Math.abs(shifted[5]) <= 1e7
+                    ? { x: shifted[4], y: shifted[5] }
+                    : pkf.value
+                })
+              : undefined
+          const clonedKeyframes = cloneValue(track.keyframes)
+          const clonedAuthored = track.authoredKeyframes ? cloneValue(track.authoredKeyframes) : undefined
+          const ok =
+            clonedKeyframes.every(kf => adaptOutlineKeyframe(kf, sourceNode, newNode, localOffset)) &&
+            (!clonedAuthored || clonedAuthored.every(kf => adaptOutlineKeyframe(kf, sourceNode, newNode, localOffset)))
+          if (ok) {
+            track.nodeId = newId
+            track.keyframes = clonedKeyframes
+            if (clonedAuthored) track.authoredKeyframes = clonedAuthored
+            if (track.properties) {
+              delete track.properties.fills
+              delete track.properties.strokes
+              if (newNode.kind === 'vector' || newNode.kind === 'group') delete track.properties.radii
+              if (nextPositions && track.properties.position) {
+                track.properties.position.forEach((pkf, index) => {
+                  pkf.value = nextPositions[index]
+                })
+              }
+              if (
+                newNode.kind === 'vector' &&
+                track.properties.size?.length &&
+                sourceNode.width > 1e-6 &&
+                sourceNode.height > 1e-6 &&
+                (newNode.width !== sourceNode.width || newNode.height !== sourceNode.height)
+              ) {
+                const rx = newNode.width / sourceNode.width
+                const ry = newNode.height / sourceNode.height
+                for (const skf of track.properties.size) {
+                  skf.value = {
+                    width: Math.max(0.01, Math.min(1e7, skf.value.width * rx)),
+                    height: Math.max(0.01, Math.min(1e7, skf.value.height * ry)),
+                  }
+                }
+              }
+              if (!Object.keys(track.properties).length) delete track.properties
+            }
+            if (newNode.kind === 'vector' && hasShift && track.motionPath) {
+              track.motionPath = {
+                ...track.motionPath,
+                points: track.motionPath.points.map(pt => ({
+                  ...pt,
+                  x: shiftCoord(pt.x, parentDx),
+                  y: shiftCoord(pt.y, parentDy),
+                  ...(pt.inX !== undefined ? { inX: shiftCoord(pt.inX, parentDx) } : {}),
+                  ...(pt.inY !== undefined ? { inY: shiftCoord(pt.inY, parentDy) } : {}),
+                  ...(pt.outX !== undefined ? { outX: shiftCoord(pt.outX, parentDx) } : {}),
+                  ...(pt.outY !== undefined ? { outY: shiftCoord(pt.outY, parentDy) } : {}),
+                })),
+              }
+            }
+          }
+          continue
+        }
         const clonedKeyframes = cloneValue(track.keyframes)
         const clonedAuthored = track.authoredKeyframes ? cloneValue(track.authoredKeyframes) : undefined
         if (

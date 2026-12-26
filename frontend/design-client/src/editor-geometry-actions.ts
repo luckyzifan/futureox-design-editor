@@ -4,12 +4,17 @@ import { copyFlattenStyleMetadata, evaluateBooleanContainer, flattenEditableNetw
 import { remapReplacedNodeReferences } from './commands/node-replacement-refs'
 import { runOutlineCommand } from './commands/outline-command'
 import { bakePaintsForTarget, bakeStrokesForTarget } from './commands/paint-bake'
+import { isSlotHost } from './component-slots'
 import { type DesignNode, type Point, container, defaultSizing, localizedGeneratedName, node } from './model'
 import { cloneValue } from './draft'
 import { allParents, worldMatrix, multiply, inverse, bounds, contoursToNetwork } from './geometry'
 import { interfacePreference } from './interface-preference'
 import { isEffectivelyLocked } from './layer-lock'
+import { replaceSlotRoots } from './node-edit-guards'
+import { cleanupDeletedNodeMetadata } from './pattern-source-cleanup'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 import { isSketchHotspot } from './sketch-hotspot'
+import { pruneDeletedSliceIncludedLayerIds } from './slice-ref-maintenance'
 import type { Editor } from './engine'
 
 export class GeometryCancelled extends Error {}
@@ -25,10 +30,26 @@ type GeometryActions = {
  * nested booleans). A boolean mixed with other layers is baked first, then unioned. */
 export async function flattenSelection({ editor, disposed, runGeometry }: GeometryActions, stack: 'back' | 'front' = 'back') {
   if (disposed() || editor.state.busy || editor.interactionActive) return
-  const ids = editor.topSelection()
-  if (!ids.length) return
+  if (editor.readOnly) {
+    editor.notify('当前文档为只读', { key: 'geometryReadOnly' })
+    return
+  }
   const doc = editor.state.doc
   const parents = allParents(doc)
+  if (
+    editor.selectionSplitsLocked() ||
+    editor.state.selection.some(id => doc.nodes[id] && isEffectivelyLocked(doc, id, parents))
+  ) {
+    editor.notify('所选图层已锁定', { key: 'geometryLocked' })
+    return
+  }
+  const ids = editor.topSelection()
+  if (!ids.length) return
+  const protectedScope = createProtectedNodeScope(doc, parents)
+  if (isProtectedPage(doc, editor.state.page) || ids.some(id => protectedNodeReason(doc, id, protectedScope) !== null)) {
+    editor.notify('当前文档为只读', { key: 'geometryReadOnly' })
+    return
+  }
   const parent = parents.get(ids[0])
   if (!parent || ids.some(id => parents.get(id) !== parent)) {
     editor.notify('展平需要选择同一容器内的图层', { key: 'flattenSameParent' })
@@ -71,12 +92,15 @@ export async function flattenSelection({ editor, disposed, runGeometry }: Geomet
         if ((vector.mask || vector.fills.some(p => p.transform != null) || vector.strokes.some(s => s.paint.transform != null)) && next.schemaVersion < 4) {
           next.schemaVersion = 4
         }
+        const removedIds = new Set<string>()
         const removeTree = (id: string) => {
           if (preservedSet.has(id)) return
           for (const child of [...(next.nodes[id]?.children || [])]) removeTree(child)
+          removedIds.add(id)
           delete next.nodes[id]
         }
-        const list = next.nodes[parent]?.children || next.pages.find(page => page.id === parent)!.children
+        const list = next.nodes[parent]?.children || next.pages.find(page => page.id === parent)?.children
+        if (!list) return
         next.nodes[vector.id] = vector
         for (const pid of preserved) {
           const pnode = next.nodes[pid]
@@ -84,6 +108,9 @@ export async function flattenSelection({ editor, disposed, runGeometry }: Geomet
           if (pnode && t) pnode.transform = t
         }
         list.splice(Math.max(position, 0), 0, vector.id, ...preserved)
+        if (isSlotHost(next, parent)) {
+          replaceSlotRoots(next, parent, consumed, [vector.id, ...preserved])
+        }
         if (consumed.length === 1) {
           remapReplacedNodeReferences(next, consumed[0], vector.id, {
             remapAnimations: true,
@@ -95,6 +122,10 @@ export async function flattenSelection({ editor, disposed, runGeometry }: Geomet
           if (at >= 0) list.splice(at, 1)
           removeTree(id)
         }
+        if (consumed.length > 1) {
+          pruneDeletedSliceIncludedLayerIds(next, removedIds, before)
+        }
+        cleanupDeletedNodeMetadata(next, removedIds)
       }, [vector.id])
       return
     }
@@ -164,12 +195,15 @@ export async function flattenSelection({ editor, disposed, runGeometry }: Geomet
       if ((vector.mask || vector.fills.some(p => p.transform != null) || vector.strokes.some(s => s.paint.transform != null)) && next.schemaVersion < 4) {
         next.schemaVersion = 4
       }
+      const removedIds = new Set<string>()
       const removeTree = (id: string) => {
         if (preservedSet.has(id)) return
         for (const child of [...(next.nodes[id]?.children || [])]) removeTree(child)
+        removedIds.add(id)
         delete next.nodes[id]
       }
-      const list = next.nodes[parent]?.children || next.pages.find(page => page.id === parent)!.children
+      const list = next.nodes[parent]?.children || next.pages.find(page => page.id === parent)?.children
+      if (!list) return
       // Insert at the original sibling slot before removing the selected
       // layers, as with a selection wrapper.
       next.nodes[vector.id] = vector
@@ -179,6 +213,9 @@ export async function flattenSelection({ editor, disposed, runGeometry }: Geomet
         if (pnode && t) pnode.transform = t
       }
       list.splice(Math.max(position, 0), 0, vector.id, ...preserved)
+      if (isSlotHost(next, parent)) {
+        replaceSlotRoots(next, parent, consumed, [vector.id, ...preserved])
+      }
       if (consumed.length === 1) {
         remapReplacedNodeReferences(next, consumed[0], vector.id, {
           remapAnimations: true,
@@ -190,6 +227,10 @@ export async function flattenSelection({ editor, disposed, runGeometry }: Geomet
         if (at >= 0) list.splice(at, 1)
         removeTree(id)
       }
+      if (consumed.length > 1) {
+        pruneDeletedSliceIncludedLayerIds(next, removedIds, before)
+      }
+      cleanupDeletedNodeMetadata(next, removedIds)
     }, [vector.id])
   } catch (error) {
     if (current()) editor.notify(error instanceof Error ? error.message : String(error))
@@ -209,6 +250,23 @@ export async function applyGeometry(
   }
   if (editor.state.busy || editor.interactionActive) return
   if (editor.readOnly) {
+    editor.notify('当前文档为只读', { key: 'geometryReadOnly' })
+    return
+  }
+  const initialDoc = editor.state.doc
+  const initialParents = allParents(initialDoc)
+  const initialProtectedScope = createProtectedNodeScope(initialDoc, initialParents)
+  if (
+    editor.selectionSplitsLocked() ||
+    editor.state.selection.some(id => initialDoc.nodes[id] && isEffectivelyLocked(initialDoc, id, initialParents))
+  ) {
+    editor.notify('所选图层已锁定', { key: 'geometryLocked' })
+    return
+  }
+  if (
+    isProtectedPage(initialDoc, editor.state.page) ||
+    editor.state.selection.some(id => initialDoc.nodes[id] && protectedNodeReason(initialDoc, id, initialProtectedScope) !== null)
+  ) {
     editor.notify('当前文档为只读', { key: 'geometryReadOnly' })
     return
   }

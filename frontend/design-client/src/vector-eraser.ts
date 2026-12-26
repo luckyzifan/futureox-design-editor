@@ -1,11 +1,16 @@
+import { pruneAnimations } from './animation'
 import { rebaseNodeLocalGeometryAnimations } from './animation-rebase'
 import { rebasePaintGeometry } from './commands/paint-bake'
+import { releaseSlotRoot } from './component-slots'
+import { pruneDevMeasures } from './dev-measures'
+import { cloneValue } from './draft'
 import { editableNetwork, materializeEditableNetwork } from './editable-network'
 import { unbindNodeBindings } from './node-binding-unbind'
 import {
   allParents,
   apply,
   bounds,
+  clampConnectorPoint,
   contoursToNetwork,
   distance,
   edgePoints,
@@ -16,7 +21,11 @@ import {
   worldMatrix,
 } from './geometry'
 import { uid, type DesignDocument, type DesignNode, type Matrix, type Network, type Point } from './model'
+import { cleanupDeletedNodeMetadata, cleanupDeletedPatternSources } from './pattern-source-cleanup'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
+import { prunePrototypeReferences } from './prototype'
 import { isSketchHotspot } from './sketch-hotspot'
+import { pruneDeletedSliceIncludedLayerIds } from './slice-ref-maintenance'
 import { booleanContours } from './vector'
 
 export const ERASER_SCREEN_PX = 12
@@ -563,17 +572,50 @@ function lockedNode(doc: DesignDocument, id: string, parents: ReturnType<typeof 
 
 /** Visible, independently authored geometry only. Hidden subtrees, component
  * instance internals and live boolean operands are derived or invisible to the
- * user; the eraser must never rewrite them silently. */
+ * user; the eraser must never rewrite them silently. User-authored nodes
+ * assigned inside component `slotContents` remain erasable while the instance
+ * and intermediate slot host chain stay visible and unmasked (#7430). */
 function pageNodeIds(doc: DesignDocument, pageId: string) {
+  if (isProtectedPage(doc, pageId)) return []
   const page = doc.pages.find(item => item.id === pageId)
   if (!page) return []
+  const parents = allParents(doc)
+  const protectedScope = createProtectedNodeScope(doc, parents)
   const ids: string[] = []
+  const seen = new Set<string>()
+  const slotChainVisible = (rootId: string, ownerId: string): boolean => {
+    let at = parents.get(rootId)
+    const visited = new Set<string>()
+    while (at && at !== ownerId && doc.nodes[at]) {
+      if (visited.has(at)) return false
+      visited.add(at)
+      const ancestor = doc.nodes[at]
+      if (!ancestor.visible || ancestor.mask) return false
+      at = parents.get(at)
+    }
+    return at === ownerId
+  }
   const visit = (id: string, ancestorsVisible: boolean) => {
+    if (seen.has(id)) return
+    seen.add(id)
     const node = doc.nodes[id]
     if (!node || node.mask) return
+    if (protectedNodeReason(doc, id, protectedScope) !== null) return
     const visible = ancestorsVisible && node.visible
-    if (!node.booleanOperation && visible) ids.push(id)
-    if (node.instance || node.instanceOrigin || node.booleanOperation) return
+    if (node.instance) {
+      if (visible && node.instance.slotContents) {
+        for (const roots of Object.values(node.instance.slotContents)) {
+          for (const rootId of roots) {
+            const rootNode = doc.nodes[rootId]
+            if (!rootNode || rootNode.instanceOrigin) continue
+            if (slotChainVisible(rootId, node.id)) visit(rootId, true)
+          }
+        }
+      }
+      return
+    }
+    if (node.instanceOrigin || node.booleanOperation) return
+    if (visible) ids.push(id)
     node.children.forEach(child => visit(child, visible))
   }
   page.children.forEach(id => visit(id, true))
@@ -832,6 +874,7 @@ function eraseSelectiveFilledNetwork(
 
 function isErasableNode(doc: DesignDocument, node: DesignNode | undefined): node is DesignNode {
   return !!node && node.visible && !node.mask && ERASABLE.has(node.kind) &&
+    !node.instance && !node.instanceOrigin && !node.component && !node.componentSet &&
     !node.connector && !node.board && !isSketchHotspot(doc, node)
 }
 
@@ -1173,6 +1216,7 @@ export function planVectorEraser(
   radius: number,
   cache?: EraserPlanCache,
 ): { edits: EraserEdit[]; rejected: number } {
+  if (isProtectedPage(doc, pageId)) return { edits: [], rejected: 0 }
   const samples = downsampleEraserPoints(points, radius)
   const circles = samples.map(point => ({ ...point, r: radius }))
   if (cache && cache.source === doc && cache.pageId === pageId && cache.radius === radius)
@@ -1231,18 +1275,40 @@ export function eraserPreviewPatches(edits: EraserEdit[]): Record<string, Partia
 }
 
 export function applyEraserEdits(doc: DesignDocument, edits: EraserEdit[]) {
+  if (!edits.length) return
   const parents = allParents(doc)
-  for (const edit of edits) {
+  const protectedScope = createProtectedNodeScope(doc, parents)
+  const eligible = edits.filter(edit => {
+    const previous = doc.nodes[edit.id]
+    if (!previous) return false
+    if (protectedNodeReason(doc, edit.id, protectedScope) !== null) return false
+    if (lockedNode(doc, edit.id, parents)) return false
+    return true
+  })
+  if (!eligible.length) return
+  const hasDeletes = eligible.some(edit => edit.kind === 'delete')
+  const beforeDoc = hasDeletes ? cloneValue(doc) : undefined
+  const removed = new Set<string>()
+  const deleteSubtree = (id: string) => {
+    const target = doc.nodes[id]
+    if (target) {
+      for (const childId of [...target.children]) deleteSubtree(childId)
+    }
+    removed.add(id)
+    delete doc.nodes[id]
+  }
+  for (const edit of eligible) {
     const previous = doc.nodes[edit.id]
     if (!previous) continue
     if (edit.kind === 'delete') {
+      releaseSlotRoot(doc, edit.id)
       const parent = parents.get(edit.id)
       const list = doc.nodes[parent || '']?.children || doc.pages.find(page => page.id === parent)?.children
       if (list) {
         const index = list.indexOf(edit.id)
         if (index >= 0) list.splice(index, 1)
       }
-      delete doc.nodes[edit.id]
+      deleteSubtree(edit.id)
     } else {
       if (
         (edit.node.fills.some(fill => fill.transform != null) ||
@@ -1257,5 +1323,43 @@ export function applyEraserEdits(doc: DesignDocument, edits: EraserEdit[]) {
       doc.nodes[edit.id] = edit.node
       rebaseNodeLocalGeometryAnimations(doc, previous, edit.node)
     }
+  }
+  if (removed.size > 0 && beforeDoc) {
+    for (const candidate of Object.values(doc.nodes)) {
+      const conn = candidate.connector
+      if (!conn) continue
+      for (const side of ['from', 'to'] as const) {
+        const ep = conn[side]
+        if (!ep.nodeId || !removed.has(ep.nodeId)) continue
+        const old = beforeDoc.nodes[ep.nodeId]
+        if (old && ep.anchor) {
+          const pt = clampConnectorPoint(apply(worldMatrix(beforeDoc, ep.nodeId, parents), {
+            x: old.width * ep.anchor.x,
+            y: old.height * ep.anchor.y,
+          }))
+          if (pt) ep.point = pt
+        }
+        delete ep.nodeId
+        delete ep.anchor
+      }
+    }
+    if (doc.reviews?.length) {
+      doc.reviews = doc.reviews.filter(
+        review => !(review.kind === 'annotation' && review.nodeId && removed.has(review.nodeId)),
+      )
+      for (const review of doc.reviews) {
+        if (!review.nodeId || !removed.has(review.nodeId)) continue
+        if (beforeDoc.nodes[review.nodeId]) {
+          review.position = apply(worldMatrix(beforeDoc, review.nodeId, parents), review.position)
+        }
+        delete review.nodeId
+      }
+    }
+    pruneAnimations(doc)
+    cleanupDeletedPatternSources(doc, removed)
+    cleanupDeletedNodeMetadata(doc, removed)
+    pruneDevMeasures(doc)
+    prunePrototypeReferences(beforeDoc, doc)
+    pruneDeletedSliceIncludedLayerIds(doc, removed, beforeDoc)
   }
 }

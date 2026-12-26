@@ -7,6 +7,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { Canvas } from './Canvas'
 import { alignmentAvailability, alignSelection } from './alignment-availability'
 import { Editor } from './engine'
+import { apply, worldMatrix } from './geometry'
 import { interfacePreference } from './interface-preference'
 import { blank, node, stroke, type DesignDocument, type Network } from './model'
 import { shortcutPreference } from './shortcut-preference'
@@ -218,9 +219,16 @@ test('#6545 nudging, dragging, and aligning duplicated vectors only touch target
   await act(async () => pointer('pointerup', 100, 100))
   expect(editor.state.editingVertices).toEqual([vectorVertexKey(v1Id, 'v0')])
 
+  const worldVertex = (nodeId: string, vertexId: string) => {
+    const target = editor.state.doc.nodes[nodeId]
+    const vertex = target?.network?.vertices.find(v => v.id === vertexId)
+    if (!target || !vertex) return undefined
+    return apply(worldMatrix(editor.state.doc, nodeId), vertex)
+  }
+
   await act(async () => key('ArrowRight'))
-  expect(editor.state.doc.nodes[v1Id].network?.vertices.find(v => v.id === 'v0')?.x).toBe(1)
-  expect(editor.state.doc.nodes[v2Id].network?.vertices.find(v => v.id === 'v0')?.x).toBe(0)
+  expect(worldVertex(v1Id, 'v0')?.x).toBeCloseTo(1, 6)
+  expect(worldVertex(v2Id, 'v0')?.x).toBeCloseTo(300, 6)
 
   // Shift-click v2's v1 so (v1, v0) and (v2, v1) are selected, then drag v1's v0:
   // v1's v1 must NOT be dragged along just because v2's v1 is selected.
@@ -232,17 +240,18 @@ test('#6545 nudging, dragging, and aligning duplicated vectors only touch target
   ]))
 
   await act(async () => key('ArrowDown'))
-  expect(editor.state.doc.nodes[v1Id].network?.vertices.find(v => v.id === 'v0')?.y).toBe(1)
-  expect(editor.state.doc.nodes[v1Id].network?.vertices.find(v => v.id === 'v1')?.y).toBe(0)
-  expect(editor.state.doc.nodes[v2Id].network?.vertices.find(v => v.id === 'v0')?.y).toBe(0)
-  expect(editor.state.doc.nodes[v2Id].network?.vertices.find(v => v.id === 'v1')?.y).toBe(1)
+  expect(worldVertex(v1Id, 'v0')?.y).toBeCloseTo(1, 6)
+  expect(worldVertex(v1Id, 'v1')?.y).toBeCloseTo(0, 6)
+  expect(worldVertex(v2Id, 'v0')?.y).toBeCloseTo(0, 6)
+  expect(worldVertex(v2Id, 'v1')?.y).toBeCloseTo(1, 6)
 
-  const v1v1BeforeDrag = structuredClone(editor.state.doc.nodes[v1Id].network?.vertices.find(v => v.id === 'v1'))
+  const v1v1BeforeDrag = worldVertex(v1Id, 'v1')
   await act(async () => pointer('pointerdown', 101, 101, {}, v1Anchor0))
   await act(async () => pointer('pointermove', 121, 111))
   await flushFrames()
   await act(async () => pointer('pointerup', 121, 111))
-  expect(editor.state.doc.nodes[v1Id].network?.vertices.find(v => v.id === 'v1')).toEqual(v1v1BeforeDrag)
+  expect(worldVertex(v1Id, 'v1')?.x).toBeCloseTo(v1v1BeforeDrag!.x, 6)
+  expect(worldVertex(v1Id, 'v1')?.y).toBeCloseTo(v1v1BeforeDrag!.y, 6)
 
   // Alignment on v1's (v0, v2) leaves v2 untouched and keeps editingVertices scoped.
   await act(async () => editor.set({
