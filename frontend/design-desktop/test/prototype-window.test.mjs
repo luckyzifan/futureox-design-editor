@@ -157,7 +157,7 @@ test('#3208 Linux prototype preview window opens frameless (no OS native titleba
     BrowserWindow: class extends EventEmitter {
       constructor(opts) {
         super()
-        seenOptions.push({ platform, opts })
+        seenOptions.push({ platform, opts, window: this })
         this.webContents = Object.assign(new EventEmitter(), {
           mainFrame: {}, send() {}, setIgnoreMenuShortcuts() {}, setWindowOpenHandler() {},
         })
@@ -175,6 +175,13 @@ test('#3208 Linux prototype preview window opens frameless (no OS native titleba
     follow: true, floating: false, locale: 'zh-CN', snapshot: '{}' }
   const linuxHost = makeHost('linux')
   await linuxHost.open(input)
+  const preview = seenOptions[0].window
+  assert.equal(seenOptions[0].opts.webPreferences.nodeIntegrationInWorker, false)
+  assert.equal(seenOptions[0].opts.webPreferences.nodeIntegrationInSubFrames, false)
+  preview.webContents.emit('before-input-event', { preventDefault() {} }, {
+    type: 'keyDown', control: true, code: 'KeyW',
+  })
+  assert.equal(preview.isDestroyed(), true)
   linuxHost.close()
   assert.equal(seenOptions[0].opts.frame, false)
   assert.equal(seenOptions[0].opts.autoHideMenuBar, true)

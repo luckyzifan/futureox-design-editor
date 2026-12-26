@@ -32,7 +32,7 @@ export function createElectronMemoryCleaner({
   reportError = () => {},
 } = {}) {
   let disposed = false
-  let pendingTimer
+  const pendingTimers = new Map()
   let inFlight = null
   let lastReclaimAt = 0
   const stats = { runs: 0, lastReason: null }
@@ -68,7 +68,7 @@ export function createElectronMemoryCleaner({
         safeRun(destructive ? 'memory-large-document-dispose' : 'memory-large-document-trim', destructive ? disposeLargeDocuments : trimLargeDocuments),
         ...(destructive ? [safeRun('memory-sketch-dispose', disposeSketchSessions)] : []),
       ])
-      if (!destructive) {
+      if (!disposed && !destructive) {
         const win = getWindow()
         if (win && !win.isDestroyed?.()) {
           try { notifyRenderer(reason) } catch { /* ignore dead webContents */ }
@@ -86,25 +86,29 @@ export function createElectronMemoryCleaner({
     return task
   }
 
-  function schedule(reason) {
+  function schedule(win, reason) {
     if (disposed) return
-    clearTimeout(pendingTimer)
+    cancelWindowTimer(win)
     if (idleDelayMs <= 0) {
       void runReclaim(reason)
       return
     }
-    pendingTimer = setTimeout(() => {
-      pendingTimer = undefined
+    const timer = setTimeout(() => {
+      pendingTimers.delete(win)
       if (!disposed) void runReclaim(reason)
     }, idleDelayMs)
-    if (typeof pendingTimer?.unref === 'function') pendingTimer.unref()
+    pendingTimers.set(win, timer)
+    timer.unref?.()
+  }
+
+  function cancelWindowTimer(win) {
+    clearTimeout(pendingTimers.get(win))
+    pendingTimers.delete(win)
   }
 
   function cancelScheduled() {
-    if (pendingTimer !== undefined) {
-      clearTimeout(pendingTimer)
-      pendingTimer = undefined
-    }
+    for (const timer of pendingTimers.values()) clearTimeout(timer)
+    pendingTimers.clear()
   }
 
   const onSuspend = () => { void runReclaim('power-suspend') }
@@ -115,19 +119,19 @@ export function createElectronMemoryCleaner({
   }
 
   function attachWindow(win) {
-    if (!win || typeof win.on !== 'function') return () => {}
-    const onMinimize = () => schedule('window-minimize')
-    const onHide = () => schedule('window-hide')
-    const onRestore = () => cancelScheduled()
-    const onShow = () => cancelScheduled()
-    const onFocus = () => cancelScheduled()
+    if (disposed || !win || typeof win.on !== 'function') return () => {}
+    const onMinimize = () => schedule(win, 'window-minimize')
+    const onHide = () => schedule(win, 'window-hide')
+    const onRestore = () => cancelWindowTimer(win)
+    const onShow = () => cancelWindowTimer(win)
+    const onFocus = () => cancelWindowTimer(win)
     win.on('minimize', onMinimize)
     win.on('hide', onHide)
     win.on('restore', onRestore)
     win.on('show', onShow)
     win.on('focus', onFocus)
     return () => {
-      cancelScheduled()
+      cancelWindowTimer(win)
       win.removeListener?.('minimize', onMinimize)
       win.removeListener?.('hide', onHide)
       win.removeListener?.('restore', onRestore)
