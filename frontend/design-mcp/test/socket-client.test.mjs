@@ -97,3 +97,22 @@ test('#7705 the handshake redactor holds no separate credential after the token 
   backend.close()
   assert.equal(backend.token,undefined)
 })
+
+test('the socket backend rejects timer overflow, invalid targets and unknown queue sizes', async t => {
+  assert.doesNotThrow(() => new SocketDesignBackend({ endpoint: '/socket', sessionId: 'sid', token,
+    timeoutMs: 0x7fffffff, connectTimeoutMs: 0x7fffffff }))
+  for (const key of ['connectTimeoutMs', 'timeoutMs']) {
+    assert.throws(() => new SocketDesignBackend({ endpoint: '/socket', sessionId: 'sid', token, [key]: 2 ** 31 }), RangeError)
+  }
+  for (const patch of [{ documentId: '' }, { documentId: ' ' }, { session: -1 }, { session: undefined }]) {
+    const { backend } = fixture(t, { handshakeResult: {
+      protocolVersion: 1, sessionId: 'sid', scope: 'read', capabilities, documentId: 'doc', session: 3, ...patch,
+    } })
+    await assert.rejects(backend.connect(), { code: 'bridge_protocol_error' })
+  }
+  const f = fixture(t)
+  await f.backend.connect()
+  Object.defineProperty(f.stream(), 'writableLength', { value: undefined })
+  await assert.rejects(f.backend.request('execute', {}), { code: 'bridge_busy' })
+  assert.equal(f.messages.length, 1)
+})

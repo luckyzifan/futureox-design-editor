@@ -51,9 +51,17 @@ export async function startLoopbackSketchMcp({
   }
 }
 
-function extractHttpFlags(argv, env = process.env) {
+function parsePort(value) {
+  if (typeof value !== 'string' || !/^[0-9]{1,5}$/.test(value) || Number(value) > 65535) {
+    throw new Error('--port requires an integer between 0 and 65535')
+  }
+  return Number(value)
+}
+
+export function extractHttpFlags(argv, env = process.env) {
   const forward = []
-  let port = env.FUTUREOX_SKETCH_MCP_PORT !== undefined ? Number(env.FUTUREOX_SKETCH_MCP_PORT) : undefined
+  const envPort = env.FUTUREOX_SKETCH_MCP_PORT?.trim()
+  let port
   let allowUnauthenticatedLoopback = env.FUTUREOX_SKETCH_UNAUTHENTICATED_LOOPBACK === '1' || env.FUTUREOX_SKETCH_UNAUTHENTICATED_LOOPBACK === 'true'
     ? true
     : undefined
@@ -63,13 +71,13 @@ function extractHttpFlags(argv, env = process.env) {
       allowUnauthenticatedLoopback = true
       continue
     }
-    if (flag === '--port') {
-      if (!argv[i + 1]) throw new Error('--port requires an integer between 0 and 65535')
-      port = Number(argv[++i])
+    if (flag === '--port' || flag.startsWith('--port=')) {
+      port = parsePort(flag === '--port' ? argv[++i] : flag.slice(7))
       continue
     }
     forward.push(flag)
   }
+  if (port === undefined && envPort) port = parsePort(envPort)
   return { forward, port, allowUnauthenticatedLoopback }
 }
 

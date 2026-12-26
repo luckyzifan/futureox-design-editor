@@ -1,3 +1,5 @@
+import { encodeRgbaPng } from '../src/figma-png-codec.mjs'
+import { pngChunk } from './png-fixture.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import http from 'node:http'
@@ -584,13 +586,11 @@ test('HTTP upload_assets succeeds at the advertised 512 KiB single-asset limit a
   t.after(() => server.close())
   const [sessionA, sessionB] = await Promise.all([openClient(server.url), openClient(server.url)])
 
-  // Build an exact 512 KiB PNG payload (header + padding) — must NOT trigger HTTP 413
-  const png512k = Buffer.alloc(512 * 1024, 0)
-  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(png512k, 0)
-  png512k.writeUInt32BE(13, 8)
-  png512k.write('IHDR', 12, 'ascii')
-  png512k.writeUInt32BE(64, 16)
-  png512k.writeUInt32BE(64, 20)
+  // A valid 512 KiB PNG with a private ancillary chunk must not trigger HTTP 413.
+  const image = encodeRgbaPng(64, 64, Buffer.alloc(64 * 64 * 4))
+  const padding = pngChunk('paDd', Buffer.alloc(512 * 1024 - image.length - 12))
+  const png512k = Buffer.concat([image.subarray(0, 33), padding, image.subarray(33)])
+  assert.equal(png512k.length, 512 * 1024)
   const uploadRes = await post(server.url, {
     jsonrpc: '2.0', id: 2, method: 'tools/call',
     params: {
