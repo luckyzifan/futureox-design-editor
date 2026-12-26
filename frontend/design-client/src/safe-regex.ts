@@ -31,7 +31,7 @@ function anyCharSet(): CharSet {
   return { w0: ALL_BITS, w1: ALL_BITS, w2: ALL_BITS, w3: ALL_BITS, nonAsciiSpace: true, nonAsciiOther: true }
 }
 
-function addCodePoint(set: CharSet, code: number): void {
+function addCodePoint(set: CharSet, code: number, ignoreCase = false): void {
   if (code < 0) return
   if (code < 32) set.w0 = (set.w0 | (1 << code)) >>> 0
   else if (code < 64) set.w1 = (set.w1 | (1 << (code - 32))) >>> 0
@@ -39,17 +39,45 @@ function addCodePoint(set: CharSet, code: number): void {
   else if (code < 128) set.w3 = (set.w3 | (1 << (code - 96))) >>> 0
   else if (/\s/.test(String.fromCodePoint(code))) set.nonAsciiSpace = true
   else set.nonAsciiOther = true
+
+  if (ignoreCase) {
+    if (code >= 65 && code <= 90) {
+      const lower = code + 32
+      set.w3 = (set.w3 | (1 << (lower - 96))) >>> 0
+    } else if (code >= 97 && code <= 122) {
+      const upper = code - 32
+      set.w2 = (set.w2 | (1 << (upper - 64))) >>> 0
+    } else if (code === 0x017f) {
+      // Latin small letter long s (ſ) folds to S/s under Unicode /iu.
+      addCodePoint(set, 83, false)
+      addCodePoint(set, 115, false)
+    } else if (code === 0x212a) {
+      // Kelvin sign (K) folds to K/k under Unicode /iu.
+      addCodePoint(set, 75, false)
+      addCodePoint(set, 107, false)
+    }
+  }
 }
 
-function addRange(set: CharSet, from: number, to: number): void {
+function addRange(set: CharSet, from: number, to: number, ignoreCase = false): void {
   const asciiEnd = Math.min(to, 127)
-  for (let code = Math.max(from, 0); code <= asciiEnd; code++) addCodePoint(set, code)
+  for (let code = Math.max(from, 0); code <= asciiEnd; code++) addCodePoint(set, code, ignoreCase)
   if (to >= 128) {
     if (to - Math.max(from, 128) <= 256) {
-      for (let code = Math.max(from, 128); code <= to; code++) addCodePoint(set, code)
+      for (let code = Math.max(from, 128); code <= to; code++) addCodePoint(set, code, ignoreCase)
     } else {
       set.nonAsciiSpace = true
       set.nonAsciiOther = true
+      if (ignoreCase) {
+        if (from <= 0x017f && to >= 0x017f) {
+          addCodePoint(set, 83, false)
+          addCodePoint(set, 115, false)
+        }
+        if (from <= 0x212a && to >= 0x212a) {
+          addCodePoint(set, 75, false)
+          addCodePoint(set, 107, false)
+        }
+      }
     }
   }
 }
@@ -89,10 +117,10 @@ function charSetsOverlap(a: CharSet, b: CharSet): boolean {
   )
 }
 
-function singleCharSet(char: string): CharSet {
+function singleCharSet(char: string, ignoreCase = false): CharSet {
   const set = emptyCharSet()
   const code = char.codePointAt(0)
-  if (code !== undefined) addCodePoint(set, code)
+  if (code !== undefined) addCodePoint(set, code, ignoreCase)
   return set
 }
 
@@ -191,7 +219,7 @@ type ParsedClassAtom = {
   next: number
 }
 
-function readClassAtom(pattern: string, at: number): ParsedClassAtom | null {
+function readClassAtom(pattern: string, at: number, ignoreCase = false): ParsedClassAtom | null {
   if (at >= pattern.length) return null
   const char = pattern[at]
   if (char !== '\\') {
@@ -199,7 +227,7 @@ function readClassAtom(pattern: string, at: number): ParsedClassAtom | null {
     if (code === undefined) return null
     const step = code > 0xffff ? 2 : 1
     const set = emptyCharSet()
-    addCodePoint(set, code)
+    addCodePoint(set, code, ignoreCase)
     return { charset: set, singleCodePoint: code, unknown: false, next: at + step }
   }
   const next = at + 1
@@ -217,7 +245,7 @@ function readClassAtom(pattern: string, at: number): ParsedClassAtom | null {
   if (escaped === 'x' && /^[0-9a-fA-F]{2}$/.test(pattern.slice(next + 1, next + 3))) {
     const code = Number.parseInt(pattern.slice(next + 1, next + 3), 16)
     const set = emptyCharSet()
-    addCodePoint(set, code)
+    addCodePoint(set, code, ignoreCase)
     return { charset: set, singleCodePoint: code, unknown: false, next: next + 3 }
   }
   if (escaped === 'u' && pattern[next + 1] === '{') {
@@ -228,19 +256,19 @@ function readClassAtom(pattern: string, at: number): ParsedClassAtom | null {
     const code = Number.parseInt(raw, 16)
     if (code > 0x10ffff) return null
     const set = emptyCharSet()
-    addCodePoint(set, code)
+    addCodePoint(set, code, ignoreCase)
     return { charset: set, singleCodePoint: code, unknown: false, next: close + 1 }
   }
   if (escaped === 'u' && /^[0-9a-fA-F]{4}$/.test(pattern.slice(next + 1, next + 5))) {
     const code = Number.parseInt(pattern.slice(next + 1, next + 5), 16)
     const set = emptyCharSet()
-    addCodePoint(set, code)
+    addCodePoint(set, code, ignoreCase)
     return { charset: set, singleCodePoint: code, unknown: false, next: next + 5 }
   }
   if (escaped === 'c' && next + 1 < pattern.length) {
     const code = pattern.charCodeAt(next + 1) % 32
     const set = emptyCharSet()
-    addCodePoint(set, code)
+    addCodePoint(set, code, ignoreCase)
     return { charset: set, singleCodePoint: code, unknown: false, next: next + 2 }
   }
   const literal =
@@ -255,11 +283,11 @@ function readClassAtom(pattern: string, at: number): ParsedClassAtom | null {
   const code = literal.codePointAt(0)
   if (code === undefined) return null
   const set = emptyCharSet()
-  addCodePoint(set, code)
+  addCodePoint(set, code, ignoreCase)
   return { charset: set, singleCodePoint: code, unknown: false, next: next + 1 }
 }
 
-function parseCharacterClass(pattern: string, openIndex: number): { charset: CharSet; next: number } | null {
+function parseCharacterClass(pattern: string, openIndex: number, ignoreCase = false): { charset: CharSet; next: number } | null {
   let cursor = openIndex + 1
   const negated = pattern[cursor] === '^'
   if (negated) cursor++
@@ -274,7 +302,7 @@ function parseCharacterClass(pattern: string, openIndex: number): { charset: Cha
       return { charset: finalSet, next: cursor + 1 }
     }
     first = false
-    const startAtom = readClassAtom(pattern, cursor)
+    const startAtom = readClassAtom(pattern, cursor, ignoreCase)
     if (!startAtom) return null
     cursor = startAtom.next
     if (
@@ -283,11 +311,11 @@ function parseCharacterClass(pattern: string, openIndex: number): { charset: Cha
       cursor + 1 < pattern.length &&
       pattern[cursor + 1] !== ']'
     ) {
-      const endAtom = readClassAtom(pattern, cursor + 1)
+      const endAtom = readClassAtom(pattern, cursor + 1, ignoreCase)
       if (!endAtom || endAtom.singleCodePoint === null || endAtom.singleCodePoint < startAtom.singleCodePoint) {
         return null
       }
-      addRange(set, startAtom.singleCodePoint, endAtom.singleCodePoint)
+      addRange(set, startAtom.singleCodePoint, endAtom.singleCodePoint, ignoreCase)
       cursor = endAtom.next
     } else {
       if (startAtom.unknown) hasUnknown = true
@@ -369,11 +397,16 @@ function pushElement(frame: RegexFrame, el: PushedElement): boolean {
   return true
 }
 
+export type SafeRegexOptions = {
+  ignoreCase?: boolean
+}
+
 /** Fail closed on patterns that could backtrack catastrophically or that the
  * replacement syntax cannot express safely. The message never echoes the
  * pattern or the engine error text. */
-export function safeRegex(pattern: string): boolean {
+export function safeRegex(pattern: string, options?: SafeRegexOptions): boolean {
   if (/\\[1-9]/.test(pattern) || /\(\?<[=!]/.test(pattern)) return false
+  const ignoreCase = options?.ignoreCase === true
   const root = createFrame(false)
   const frames: RegexFrame[] = [root]
   const current = () => frames[frames.length - 1]
@@ -387,7 +420,8 @@ export function safeRegex(pattern: string): boolean {
       if (next >= pattern.length) return false
       const escaped = pattern[next]
       if (escaped === 'b' || escaped === 'B') {
-        current().lastRepeating = null
+        // Zero-width boundary assertions never clear `lastRepeating` so
+        // overlapping quantifiers like `a+\Ba+` and `\w+\B\w+` stay rejected.
         at = next + 1
         continue
       }
@@ -406,7 +440,7 @@ export function safeRegex(pattern: string): boolean {
         const code = Number.parseInt(pattern.slice(next + 1, next + 3), 16)
         next += 3
         charset = emptyCharSet()
-        addCodePoint(charset, code)
+        addCodePoint(charset, code, ignoreCase)
       } else if (escaped === 'u' && pattern[next + 1] === '{') {
         const close = pattern.indexOf('}', next + 2)
         if (close < 0) return false
@@ -416,17 +450,17 @@ export function safeRegex(pattern: string): boolean {
         if (code > 0x10ffff) return false
         next = close + 1
         charset = emptyCharSet()
-        addCodePoint(charset, code)
+        addCodePoint(charset, code, ignoreCase)
       } else if (escaped === 'u' && /^[0-9a-fA-F]{4}$/.test(pattern.slice(next + 1, next + 5))) {
         const code = Number.parseInt(pattern.slice(next + 1, next + 5), 16)
         next += 5
         charset = emptyCharSet()
-        addCodePoint(charset, code)
+        addCodePoint(charset, code, ignoreCase)
       } else if (escaped === 'c' && next + 1 < pattern.length) {
         const code = pattern.charCodeAt(next + 1) % 32
         next += 2
         charset = emptyCharSet()
-        addCodePoint(charset, code)
+        addCodePoint(charset, code, ignoreCase)
       } else {
         const literal =
           escaped === 'n' ? '\n'
@@ -437,7 +471,7 @@ export function safeRegex(pattern: string): boolean {
                     : escaped === '0' ? '\0'
                       : escaped
         next += 1
-        charset = singleCharSet(literal)
+        charset = singleCharSet(literal, ignoreCase)
       }
       const q = readQuantifier(pattern, next)
       if (q.invalid) return false
@@ -455,7 +489,7 @@ export function safeRegex(pattern: string): boolean {
     }
 
     if (char === '[') {
-      const parsed = parseCharacterClass(pattern, at)
+      const parsed = parseCharacterClass(pattern, at, ignoreCase)
       if (!parsed) return false
       const q = readQuantifier(pattern, parsed.next)
       if (q.invalid) return false
@@ -547,7 +581,7 @@ export function safeRegex(pattern: string): boolean {
     }
 
     if (char === '^' || char === '$') {
-      current().lastRepeating = null
+      // Zero-width anchors never clear `lastRepeating` so `a+^a+` / `a+$a+` stay rejected.
       at += 1
       continue
     }
@@ -561,7 +595,7 @@ export function safeRegex(pattern: string): boolean {
     const code = pattern.codePointAt(at)
     if (code === undefined) return false
     const step = code > 0xffff ? 2 : 1
-    const charset = char === '.' ? ANY_SET : singleCharSet(pattern.slice(at, at + step))
+    const charset = char === '.' ? ANY_SET : singleCharSet(pattern.slice(at, at + step), ignoreCase)
     const q = readQuantifier(pattern, at + step)
     if (q.invalid) return false
     if (q.optional && ++optionalCount > MAX_OPTIONAL_QUANTIFIERS) return false
