@@ -103,5 +103,6 @@ export function useEditorPanelSlice<T>(
 export function useEditorReadOnly(editor: Editor | null | undefined) {
   const subscribe = useCallback((listener: () => void) =>
     editor ? observeReadOnly(editor, listener) : () => {}, [editor])
-  return useSyncExternalStore(subscribe, () => !!editor?.readOnly)
+  const getSnapshot = () => !!editor?.readOnly
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
 }

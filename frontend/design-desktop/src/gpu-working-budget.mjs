@@ -6,7 +6,10 @@ const MAX_GPU_WORKING_BUDGET_ABSOLUTE_MIB = 65536
 const GiB = 1024 ** 3
 const MIB = 1024 ** 2
 
-export function maxGpuWorkingBudgetMiB({ platform = process.platform, total, available } = {}) {
+export function maxGpuWorkingBudgetMiB({ platform = process.platform, total, available, constrained } = {}) {
+  if (Number.isSafeInteger(constrained) && constrained > 0) {
+    total = Number.isSafeInteger(total) && total > 0 ? Math.min(total, constrained) : constrained
+  }
   if (!Number.isSafeInteger(total) || total <= 0) return MAX_GPU_WORKING_BUDGET_MIB
   const usable = Number.isSafeInteger(available) && available > 0 ? available : total
   const derived = Math.floor(Math.min(total / 4, usable / 2) / MIB)
@@ -33,7 +36,7 @@ function applyBatteryWorkingBudgetCap(budget, powerSnapshot) {
 }
 
 export function selectGpuWorkingBudgetMiB(value, { platform, arch, total, available, constrained, viewport, scaleFactor, powerSnapshot } = {}) {
-  const configured = parseGpuWorkingBudgetMiB(value, maxGpuWorkingBudgetMiB({ platform, total, available }))
+  const configured = parseGpuWorkingBudgetMiB(value, maxGpuWorkingBudgetMiB({ platform, total, available, constrained }))
   if (configured !== undefined) return configured
   if (!Number.isSafeInteger(total) || !Number.isSafeInteger(available)) return undefined
   const usable = constrained > 0 ? Math.min(available, constrained) : available

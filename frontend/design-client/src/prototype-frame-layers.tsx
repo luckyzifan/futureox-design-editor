@@ -1,4 +1,4 @@
-import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DOMAttributes } from 'react'
+import { memo, useCallback, useLayoutEffect, useRef, useState, type CSSProperties, type DOMAttributes } from 'react'
 import type { AnimationSample } from './animation'
 import type { SceneEntry } from './geometry'
 import { KernelSurface, type PresentedFrame } from './kernel/Surface'
@@ -28,30 +28,27 @@ export type PrototypeVisualLayer = {
  * its own surface presents a frame. Instant hotspot navigation used to unmount
  * the painted canvas immediately, exposing the blank page backdrop (#6085). */
 export function usePrototypeFrameLayers(activeVisualLayer: PrototypeVisualLayer) {
-  const [presentedLayerKey, setPresentedLayerKey] = useState<string | null>(null)
-  const activeLayerContractRef = useRef({ key: activeVisualLayer.key, document: activeVisualLayer.document, pageId: activeVisualLayer.pageId })
-  activeLayerContractRef.current = { key: activeVisualLayer.key, document: activeVisualLayer.document, pageId: activeVisualLayer.pageId }
+  // Each navigation mounts a new surface. A → B → A may have two A surfaces
+  // at once, even on the same page and with the same document object.
+  const { key, pageId, document } = activeVisualLayer
+  const [visit, setVisit] = useState({ key, pageId, id: 0, presented: false })
+  const { id, presented } = visit
+  if (visit.key !== key || visit.pageId !== pageId) setVisit({ key, pageId, id: id + 1, presented: false })
+  const painted = useRef<{ id: number; layer: PrototypeVisualLayer } | null>(null)
   const onActiveLayerPresented = useCallback((frame: PresentedFrame | null) => {
-    const active = activeLayerContractRef.current
-    if (!frame || frame.pageId !== active.pageId || frame.document !== active.document) return
-    setPresentedLayerKey(active.key)
-  }, [])
-  const committedActiveLayerRef = useRef<PrototypeVisualLayer | null>(null)
-  const retainedLayerRef = useRef<PrototypeVisualLayer | null>(null)
-  const retainedVisualLayer = useMemo(() => {
-    if (presentedLayerKey === activeVisualLayer.key) return null
-    const persisted = retainedLayerRef.current
-    if (persisted && persisted.key !== activeVisualLayer.key) return persisted
-    const previouslyActive = committedActiveLayerRef.current
-    if (previouslyActive && previouslyActive.key !== activeVisualLayer.key &&
-        presentedLayerKey === previouslyActive.key) return previouslyActive
-    return null
-  }, [activeVisualLayer.key, presentedLayerKey])
+    if (!frame || frame.pageId !== pageId || frame.document !== document) return
+    setVisit(current => current.id === id && !current.presented ? { ...current, presented: true } : current)
+  }, [id, pageId, document])
+  const retained = presented ? null : painted.current
   useLayoutEffect(() => {
-    committedActiveLayerRef.current = activeVisualLayer
-    retainedLayerRef.current = presentedLayerKey === activeVisualLayer.key ? null : retainedVisualLayer
-  }, [activeVisualLayer, retainedVisualLayer, presentedLayerKey])
-  return { retainedVisualLayer, onActiveLayerPresented }
+    if (presented) painted.current = { id, layer: activeVisualLayer }
+  }, [id, activeVisualLayer, presented])
+  return {
+    activeSurfaceId: id,
+    retainedSurfaceId: retained?.id,
+    retainedVisualLayer: retained?.layer ?? null,
+    onActiveLayerPresented,
+  }
 }
 
 export function PrototypeFrameLayer({ layer, retained = false, hidden = false, onPresentation }: {

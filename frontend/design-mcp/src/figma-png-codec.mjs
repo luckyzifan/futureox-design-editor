@@ -25,6 +25,21 @@ const IEND_TAG = Buffer.from('IEND', 'ascii')
 const EMPTY_CHUNK_DATA = Buffer.alloc(0)
 export const MAX_DIMENSION = 4096
 
+const PNG_DEPTHS = new Map([
+  [0, [1, 2, 4, 8, 16]], [2, [8, 16]], [3, [1, 2, 4, 8]], [4, [8, 16]], [6, [8, 16]],
+])
+
+/** Check the complete IHDR without imposing the local pixel decoder's format limits. */
+export function validPngHeader(bytes) {
+  if (!Buffer.isBuffer(bytes) || bytes.length < 33 || !bytes.subarray(0, 8).equals(PNG_MAGIC) ||
+      bytes.readUInt32BE(8) !== 13 || !bytes.subarray(12, 16).equals(IHDR_TAG)) return false
+  const width = bytes.readUInt32BE(16)
+  const height = bytes.readUInt32BE(20)
+  return width > 0 && width <= 0x7fffffff && height > 0 && height <= 0x7fffffff &&
+    PNG_DEPTHS.get(bytes[25])?.includes(bytes[24]) === true && bytes[26] === 0 && bytes[27] === 0 &&
+    bytes[28] <= 1 && (crc32(bytes.subarray(12, 29)) >>> 0) === bytes.readUInt32BE(29)
+}
+
 /** Write one PNG chunk in place and return the offset just past it. */
 function writePngChunk(out, offset, tag, data) {
   out.writeUInt32BE(data.length, offset)
@@ -38,7 +53,7 @@ export function encodeRgbaPng(width, height, rgba) {
   if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 1 || height < 1 || width > MAX_DIMENSION || height > MAX_DIMENSION) {
     throw new RangeError('PNG dimensions must be integers from 1 to 4096')
   }
-  if (!Buffer.isBuffer(rgba) || rgba.length !== width * height * 4) {
+  if (!(rgba instanceof Uint8Array) || rgba.length !== width * height * 4) {
     throw new RangeError('RGBA byte length does not match width * height * 4')
   }
   const ihdr = Buffer.alloc(13)
@@ -51,7 +66,7 @@ export function encodeRgbaPng(width, height, rgba) {
   const raw = Buffer.allocUnsafe(stride * height)
   for (let row = 0; row < height; row += 1) {
     raw[row * stride] = 0
-    rgba.copy(raw, row * stride + 1, row * rowBytes, (row + 1) * rowBytes)
+    raw.set(rgba.subarray(row * rowBytes, (row + 1) * rowBytes), row * stride + 1)
   }
   const compressed = deflateSync(raw)
   // Assemble signature and chunks straight into the final buffer: the deflated
@@ -85,11 +100,12 @@ export function decodeRgbaPng(bytes) {
   let colorType = 0
   let interlace = 0
   let ended = false
+  let idatEnded = false
   const idat = []
   while (offset + 8 <= bytes.length) {
     const length = bytes.readUInt32BE(offset)
     if (offset + 12 + length > bytes.length) throw new Error('Truncated PNG chunk')
-    const type = bytes.subarray(offset + 4, offset + 8).toString('ascii')
+    const type = bytes.toString('latin1', offset + 4, offset + 8)
     const data = bytes.subarray(offset + 8, offset + 8 + length)
     const expectedCrc = bytes.readUInt32BE(offset + 8 + length)
     const actualCrc = crc32(bytes.subarray(offset + 4, offset + 8 + length)) >>> 0
@@ -97,6 +113,8 @@ export function decodeRgbaPng(bytes) {
       throw new Error(`Invalid PNG chunk CRC32 for ${type}`)
     }
     if ((offset === 8) !== (type === 'IHDR')) throw new Error('PNG must start with a single IHDR')
+    if (idat.length && type !== 'IDAT') idatEnded = true
+    if (type === 'tRNS') throw new Error('Unsupported PNG tRNS transparency')
     if (type === 'IHDR') {
       if (length !== 13) throw new Error('Invalid PNG IHDR chunk length')
       width = data.readUInt32BE(0)
@@ -106,6 +124,7 @@ export function decodeRgbaPng(bytes) {
       if (data[10] !== 0 || data[11] !== 0) throw new Error('Unsupported PNG compression or filter method')
       interlace = data[12]
     } else if (type === 'IDAT') {
+      if (idatEnded) throw new Error('PNG IDAT chunks must be consecutive')
       idat.push(data)
     } else if (type === 'IEND') {
       if (length !== 0 || offset + 12 !== bytes.length) throw new Error('Invalid PNG end chunk')

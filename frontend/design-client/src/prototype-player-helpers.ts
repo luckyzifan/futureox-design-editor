@@ -2,7 +2,7 @@ import type { CSSProperties } from 'react'
 import { apply, bounds, boxPoints, multiply, scene, type SceneEntry } from './geometry'
 import { tryInverse } from './commands/affine'
 import type { Bounds, DesignDocument, DesignNode, Matrix, Point } from './model'
-import { nestedPrototypeClip, type nestedPrototypeView } from './prototype-nested-scroll'
+import { nestedPrototypeClip, prototypeClipBox, type nestedPrototypeView } from './prototype-nested-scroll'
 import type { Interaction, PrototypeState } from './prototype'
 import { computeStickyScreenTop, type StickySplit } from './prototype-sticky'
 import { kernelLayoutReady, kernelTextLayout } from './kernel/picking'
@@ -21,15 +21,12 @@ export function nestedPrototypeLocalClip(
   const nodeHeight = localSize ? localSize.height : node.height
   let polygon: Point[] | undefined
   for (const id of entry.ancestors) {
-    const range = ranges.get(id) as { width?: number; height?: number; viewport?: { width: number; height: number } } | undefined
-    if (!range) continue
-    const frame = range.viewport ?? doc.nodes[id]
+    const clip = prototypeClipBox(doc, id, ranges.get(id))
+    if (!clip) continue
+    const { width, height } = clip
     const ancestorEntry = table.get(id)
-    if (!frame || !ancestorEntry) continue
-    const width = typeof range.width === 'number' ? range.width : frame.width
-    const height = typeof range.height === 'number' ? range.height : frame.height
-    const matrix = tryInverse(ancestorEntry.matrix)
-    if (!matrix) continue
+    const matrix = ancestorEntry && tryInverse(ancestorEntry.matrix)
+    if (!matrix) return 'inset(100%)'
     if (!polygon) {
       const m = entry.matrix
       polygon = [

@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { Editor } from './engine'
+import { useEditorReadOnly } from './editor-selectors'
+import { isCompositionKey } from './modal-keyboard'
 import { isEffectivelyLocked } from './layer-lock'
 import type { DesignNode } from './model'
 import { pendingEditsChanged, registerPendingEdit } from './pending-edits'
@@ -24,6 +26,7 @@ export const DEFAULT_CODE_LAYER_SOURCE = `function render(ctx) {
  * QuickJS runtime and only validated inert draw commands reach canvas 2D. */
 export function CodeLayerPanel({ editor, node }: { editor: Editor; node: DesignNode }) {
   const { tr } = usePropertyText()
+  const readOnly = useEditorReadOnly(editor)
   const liveNode = useSyncExternalStore(editor.subscribe, () => editor.state.doc.nodes[node.id], () => editor.state.doc.nodes[node.id]) ?? node
   const layer = liveNode.codeLayer
   const committedSource = layer?.source ?? ''
@@ -34,7 +37,7 @@ export function CodeLayerPanel({ editor, node }: { editor: Editor; node: DesignN
     liveNode.locked || isEffectivelyLocked(doc, liveNode.id, parents) ||
     isProtectedPage(doc, editor.state.page) ||
     protectedNodeReason(doc, liveNode.id, protectedScope) !== null ||
-    editor.readOnly || editor.state.busy || editor.interactionActive,
+    readOnly || editor.state.busy || editor.interactionActive,
   )
   const [source, setSource] = useState(committedSource)
   const sourceRef = useRef(source)
@@ -140,6 +143,7 @@ export function CodeLayerPanel({ editor, node }: { editor: Editor; node: DesignN
           }}
           onBlur={() => { commitDraft() }}
           onKeyDown={event => {
+            if (isCompositionKey(event.nativeEvent)) return
             if (event.key === 'Escape' && source !== committedSource) {
               event.preventDefault()
               event.stopPropagation()
@@ -181,6 +185,7 @@ export function CodeLayerPanel({ editor, node }: { editor: Editor; node: DesignN
  * existing layers render the sandbox editor/preview above. */
 export function CodeLayerSection({ editor, node }: { editor: Editor; node: DesignNode }) {
   const { tr } = usePropertyText()
+  const readOnly = useEditorReadOnly(editor)
   const liveNode = useSyncExternalStore(editor.subscribe, () => editor.state.doc.nodes[node.id], () => editor.state.doc.nodes[node.id]) ?? node
   if (liveNode.codeLayer) return <CodeLayerPanel editor={editor} node={liveNode} />
   if (liveNode.kind !== 'frame') return null
@@ -191,7 +196,7 @@ export function CodeLayerSection({ editor, node }: { editor: Editor; node: Desig
     liveNode.locked || isEffectivelyLocked(doc, liveNode.id, parents) ||
     isProtectedPage(doc, editor.state.page) ||
     protectedNodeReason(doc, liveNode.id, protectedScope) !== null ||
-    editor.readOnly || editor.state.busy || editor.interactionActive,
+    readOnly || editor.state.busy || editor.interactionActive,
   )
   return (
     <section className="code-layer-panel" data-testid="code-layer-add">

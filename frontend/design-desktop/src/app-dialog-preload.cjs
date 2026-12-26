@@ -30,17 +30,15 @@ const STYLE = [
   '.btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }',
 ].join('\n')
 
-function dismiss(response) {
-  if (!active) return
-  const current = active
-  active = null
-  window.removeEventListener('keydown', current.onKeyDown, true)
-  ipcRenderer.send('design-app-dialog:respond', { id: current.payload.id, response })
-}
-
 function render(payload) {
   if (!payload || typeof payload !== 'object') return
-  active = payload
+  if (active) window.removeEventListener('keydown', active.onKeyDown, true)
+  const dismiss = response => {
+    if (active !== current) return
+    active = null
+    window.removeEventListener('keydown', current.onKeyDown, true)
+    ipcRenderer.send('design-app-dialog:respond', { id: payload.id, response })
+  }
   document.documentElement.lang = payload.lang
   document.documentElement.dataset.theme = payload.dark ? 'dark' : 'light'
   document.title = payload.title
@@ -93,6 +91,8 @@ function render(payload) {
     return button
   })
   const onKeyDown = event => {
+    if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.repeat ||
+        event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return
     if (event.key === 'Escape') {
       event.preventDefault()
       event.stopPropagation()
@@ -105,10 +105,9 @@ function render(payload) {
       dismiss(payload.defaultId)
     }
   }
-  if (active && active.id === payload.id) {
-    active.onKeyDown = onKeyDown
-    window.addEventListener('keydown', onKeyDown, true)
-  }
+  const current = { onKeyDown }
+  active = current
+  window.addEventListener('keydown', onKeyDown, true)
   shell.append(titlebar, body, actions)
   document.body.append(style, shell)
   const focusButton = buttons[payload.defaultId] ?? buttons[0]

@@ -1,6 +1,6 @@
 import { timingSafeEqual } from 'node:crypto'
+import { validPngHeader } from './figma-png-codec.mjs'
 
-const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
 const LOOPBACK_HOST_RE = /^(?:127\.0\.0\.1|localhost|\[::1\])(?::(\d{1,5}))?$/i
 
 export function loopbackAddressAllowed(address) {
@@ -144,7 +144,7 @@ export function inspectMediaDimensions(bytes, mimeType, { strictSignatures = tru
   if (!Buffer.isBuffer(bytes)) return { width: null, height: null }
   if (mimeType === 'image/png') {
     const validHeader = strictSignatures
-      ? (bytes.length >= 33 && bytes.subarray(0, 8).equals(PNG_MAGIC) && bytes.readUInt32BE(8) === 13 && bytes.toString('ascii', 12, 16) === 'IHDR')
+      ? validPngHeader(bytes)
       : bytes.length >= 24
     if (validHeader) {
       const width = bytes.readUInt32BE(16)

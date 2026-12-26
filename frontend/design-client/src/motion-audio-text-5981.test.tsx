@@ -248,6 +248,30 @@ describe('#5981 motion audio headers, budgets and text animation numeric drafts'
     expect(host.querySelector('[data-testid="motion-text-add-effect"]')?.textContent).toMatch(/添加效果|Add effect/)
   })
 
+  test('#7881 existing text effects retain their easing and follow live read-only changes', () => {
+    const { doc, textId, clip } = motionDoc()
+    const easing = { kind: 'cubic', x1: 0.1, y1: 0.9, x2: 0.2, y2: 1 } as const
+    setTextAnimation(doc, clip, textId, [
+      { property: 'x', unit: 'character', amount: 20, durationMs: 300, staggerMs: 40, reverse: false, exit: false, easing },
+    ])
+    const ed = new Editor(doc)
+    editor = ed
+    const host = document.createElement('div')
+    document.body.append(host)
+    root = createRoot(host)
+    act(() => root!.render(<MotionTextControls editor={ed} clip={ed.state.doc.animations![0]} nodeId={textId} easing={{ kind: 'linear' }} />))
+    const field = host.querySelector('fieldset')!
+    act(() => host.querySelector<HTMLButtonElement>('.motion-text-effects li button')!.click())
+    act(() => field.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click())
+    act(() => host.querySelector<HTMLButtonElement>('[data-testid="motion-text-add-effect"]')!.click())
+    const effect = ed.state.doc.animations![0].motion!.textAnimations!.find(track => track.nodeId === textId)!.effects[0]
+    expect(effect).toMatchObject({ easing, reverse: true })
+    act(() => ed.setMutationRestriction('Read only'))
+    expect(field.disabled).toBe(true)
+    act(() => ed.setMutationRestriction(undefined))
+    expect(field.disabled).toBe(false)
+  })
+
   test('MotionTextControls clears a stale edit index on Undo and keeps the add/update disabled state current', () => {
     const { doc, textId } = motionDoc()
     setTextAnimation(doc, doc.animations![0], textId, [

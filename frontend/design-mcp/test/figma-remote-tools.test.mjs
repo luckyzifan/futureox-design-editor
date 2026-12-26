@@ -1,3 +1,5 @@
+import { encodeRgbaPng } from '../src/figma-png-codec.mjs'
+import { crc32 } from './png-fixture.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { PassThrough } from 'node:stream'
@@ -77,12 +79,16 @@ const batchUploadResult = request => ({
 
 const ok = response => { assert.equal(response.ok, true, JSON.stringify(response.error)); return response }
 const pngDataUrl = (width, height) => {
-  const bytes = Buffer.alloc(33)
-  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(bytes, 0)
-  bytes.writeUInt32BE(13, 8)
-  bytes.write('IHDR', 12, 'ascii')
-  bytes.writeUInt32BE(width, 16)
-  bytes.writeUInt32BE(height, 20)
+  // Use a complete image for ordinary uploads. Exercise the dimension guard
+  // with a valid IHDR checksum without allocating the oversized raster.
+  const small = width > 0 && height > 0 && width <= 64 && height <= 64
+  const bytes = small ? encodeRgbaPng(width, height, Buffer.alloc(width * height * 4))
+    : encodeRgbaPng(1, 1, Buffer.alloc(4)).subarray(0, 33)
+  if (!small) {
+    bytes.writeUInt32BE(width, 16)
+    bytes.writeUInt32BE(height, 20)
+    bytes.writeUInt32BE(crc32(bytes.subarray(12, 29)), 29)
+  }
   return `data:image/png;base64,${bytes.toString('base64')}`
 }
 const SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10"/></svg>'

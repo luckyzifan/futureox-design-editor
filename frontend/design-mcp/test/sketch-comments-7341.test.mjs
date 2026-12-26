@@ -97,10 +97,11 @@ test('#7341 get_comments fails closed when design_document_get is not granted fo
   // Fails closed before scanning reviews.
   assert.deepEqual(requests, [])
 
-  // Unfiltered reads still work when review.list is granted.
+  // An unfiltered read still needs page metadata to exclude internal threads.
   const plainRes = await facade.callTool('get_comments', {})
-  assert.equal(plainRes.ok, true)
-  assert.equal(plainRes.result.total, sampleReviews.length)
+  assert.equal(plainRes.ok, false)
+  assert.equal(plainRes.error.code, 'unsupported_method')
+  assert.deepEqual(requests, [])
 })
 
 test('#7341 get_comments fails closed when design_document_get fails or returns invalid snapshot', async () => {
@@ -238,8 +239,11 @@ test('#7456 get_comments isolates protected pages across full & filtered paths, 
       },
     },
   }
-  const createRequests = []
+  const createRequests = [], otherWrites = []
   const methods = [
+    ...['review.reply', 'review.edit', 'review.delete', 'review.deleteMessage'].map(name => ({
+      name, description: 'mutate', mutates: true, inputSchema: { type: 'object', additionalProperties: true },
+    })),
     { name: 'document.get', description: 'doc', mutates: false, inputSchema: { type: 'object' } },
     { name: 'review.list', description: 'list', mutates: false, inputSchema: { type: 'object' } },
     { name: 'review.create', description: 'create', mutates: true, inputSchema: { type: 'object', additionalProperties: true } },
@@ -267,6 +271,10 @@ test('#7456 get_comments isolates protected pages across full & filtered paths, 
           revision: REVISION,
           result: { items: filtered, total: filtered.length, nextOffset: null },
         }
+      }
+      if (request.method !== 'review.create') {
+        otherWrites.push(request)
+        return { ok: true, documentId: DOC_ID, session: SESSION, revision: REVISION + 1, result: {} }
       }
       if (request.method === 'review.create') {
         createRequests.push(request)
@@ -343,7 +351,19 @@ test('#7456 get_comments isolates protected pages across full & filtered paths, 
   }
   assert.equal((await facade.callTool('save_comment',{...fence,pageID:'page_main',text:'  '})).ok,false)
   assert.equal(createRequests.length,0)
-  const singleUpper = await facade.callTool('save_comment', { ...fence, pageID: 'page_main' })
+  const guard = { targetDocumentID: DOC_ID, expectedSession: SESSION, expectedRevision: REVISION }
+  for (const [method, extra] of [['save_comment', { text: 'Reply' }], ['edit_comment', { text: 'Edit', messageID: 'm1' }],
+    ['delete_comment', {}], ['delete_comment', { messageID: 'm1' }]]) {
+    const denied = await facade.callTool(method, { ...guard, annotationID: 'rev_hidden', ...extra })
+    assert.equal(denied.error?.code, 'not_found')
+  }
+  assert.equal(otherWrites.length, 0)
+  for (const nodeID of ['hidden_frame', 'lib_frame', 'archived', 'missing']) {
+    const denied = await facade.callTool('save_comment', { ...fence, pageID: 'page_main', nodeID })
+    assert.equal(denied.error?.code, 'not_found')
+  }
+  assert.equal(createRequests.length, 0)
+  const singleUpper = await facade.callTool('save_comment', { ...fence, pageID: 'page_main', nodeID: 'frame_main' })
   assert.equal(singleUpper.ok, true)
   const singleLower = await facade.callTool('save_comment', { ...fence, pageId: 'page_main' })
   assert.equal(singleLower.ok, true)

@@ -34,3 +34,26 @@ test('reimport accepts its own italic, list and ending-truncation model instead 
     dom.window.close()
   }
 })
+
+test('#7881 malformed runs are rejected before font resolution and leave the target untouched', () => {
+  for (const textRuns of [[null], [1], [[]], [{ color: 3 }], {}]) {
+    const { el, dom } = editableText({ text: 'x', textRuns }, 'x')
+    try {
+      const target = node('text'), before = structuredClone(target)
+      expect(() => readEditableSvgText(el, target, {}, () => {})).toThrow('Invalid editable SVG text metadata')
+      expect(target).toEqual(before)
+    } finally { dom.window.close() }
+  }
+})
+
+test('#7881 CRLF metadata retains original run offsets while tspans omit line breaks', () => {
+  const text = 'A\r\nB', textRuns = [{ start: 3, end: 4, italic: true }]
+  const { el, dom } = editableText({ text, textRuns }, 'AB')
+  try {
+    const target = node('text')
+    expect(readEditableSvgText(el, target, {}, () => {})).toBe(true)
+    expect(target).toMatchObject({ text, textRuns })
+    el.textContent = 'AC'
+    expect(() => readEditableSvgText(el, target, {}, () => {})).toThrow('does not match')
+  } finally { dom.window.close() }
+})

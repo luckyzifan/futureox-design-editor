@@ -355,6 +355,33 @@ describe('#6519 Defect 2: ShaderControls drafts/ColorInput and CodeLayerPanel de
     expect(current.uniforms?.[3].value).toBe('#ff3366')
   })
 
+  it('#7881 code layer draft survives IME escape and editability follows restrictions', async () => {
+    const doc = blank()
+    doc.schemaVersion = 44
+    const frame = node('frame'), empty = node('frame')
+    frame.codeLayer = { language: 'javascript', source: DEFAULT_CODE_LAYER_SOURCE, entry: 'render' }
+    doc.nodes = { [frame.id]: frame, [empty.id]: empty }
+    doc.pages[0].children = [frame.id, empty.id]
+    const editor = makeEditor(doc)
+    vi.spyOn(codeLayerSandbox, 'runCodeLayer').mockResolvedValue({ ok: true, commands: [], width: 160, height: 120, elapsedMs: 1 })
+    const { host, render } = mount(<><CodeLayerSection editor={editor} node={frame} /><CodeLayerSection editor={editor} node={empty} /></>)
+    await render()
+    const source = host.querySelector('textarea')!
+    const add = host.querySelector<HTMLButtonElement>('[data-testid="code-layer-add"] button')!
+    const draft = DEFAULT_CODE_LAYER_SOURCE + '\n// 草稿'
+    await act(async () => { setFieldValue(source, draft) })
+    for (const options of [{ isComposing: true }, { keyCode: 229 }]) {
+      await act(async () => { source.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, ...options })) })
+      expect(source.value).toBe(draft)
+    }
+    await act(async () => editor.setMutationRestriction('Read only'))
+    expect(source.disabled && add.disabled).toBe(true)
+    expect(editor.canUndo).toBe(false)
+    await act(async () => editor.setMutationRestriction(undefined))
+    expect(source.disabled || add.disabled).toBe(false)
+    expect(source.value).toBe(draft)
+  })
+
   it('CodeLayerPanel does not flash error on first render, avoids per-keystroke undo/QuickJS restart, and respects lock state', async () => {
     const doc = blank('CodeLayer 6519')
     doc.schemaVersion = 44

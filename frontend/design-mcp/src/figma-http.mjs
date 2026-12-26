@@ -415,6 +415,7 @@ export async function startLoopbackFigmaMcp({
       }
       response.writeHead(200, {
         'content-type': entry.mimeType,
+        'x-content-type-options': 'nosniff',
         'content-length': entry.bytes.length,
         'cache-control': 'private, no-store',
         'content-disposition': `attachment; filename="${String(entry.filename).replace(/["\r\n]/g, '')}"`,
