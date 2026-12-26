@@ -73,6 +73,7 @@ pub struct RenderedFrame {
     pub readback_ms: f64,
 }
 mod pso_cache;
+mod solid_batch;
 mod windows_program;
 pub use pso_cache::PipelineCacheFactory;
 pub struct NativeGpu {
@@ -96,10 +97,7 @@ pub struct NativeGpu {
     /// Analytic interval module and layout for lazy area / area-planes compilation.
     area_module: (wgpu::ShaderModule, wgpu::PipelineLayout),
     compose: ComposePipelines,
-    solid: wgpu::RenderPipeline,
-    solid_over: wgpu::RenderPipeline,
-    /// One solid batch writing all four coherent sample planes as MRT targets.
-    solid_planes: wgpu::RenderPipeline,
+    solids: solid_batch::Programs,
     /// Byte module shared by every fused coherent-plane program (one draw per
     /// non-batched operation instead of four). Lazily compiled per program.
     plane_module: wgpu::ShaderModule,
@@ -898,28 +896,20 @@ impl NativeGpu {
                 ..Default::default()
             }),
         ];
-        let pipeline = |solid: bool,
-                        over: bool,
+        let pipeline = |over: bool,
                         format: wgpu::TextureFormat,
                         area: bool,
                         exact_mode: Option<f64>| {
             let module = if area {
                 &area_module
-            } else if solid {
-                &solid_module
             } else if format == wgpu::TextureFormat::Rgba32Float || exact_mode.is_some() {
                 &module
             } else {
                 &byte_module
             };
-            let layouts = if solid {
-                vec![Some(&layout), Some(&solid_layout)]
-            } else {
-                vec![Some(&layout)]
-            };
             let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: None,
-                bind_group_layouts: &layouts,
+                bind_group_layouts: &[Some(&layout)],
                 ..Default::default()
             });
             create_vector_pipeline(
@@ -927,7 +917,7 @@ impl NativeGpu {
                 module,
                 &pipeline_layout,
                 VectorPipelineOptions {
-                    solid,
+                    solid: false,
                     over,
                     format,
                     area,
@@ -936,15 +926,12 @@ impl NativeGpu {
                 },
             )
         };
-        let solid = pipeline(true, false, wgpu::TextureFormat::Rgba8Unorm, false, None);
-        let solid_over = pipeline(true, true, wgpu::TextureFormat::Rgba8Unorm, false, None);
         let planes_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Vector solid sample planes"),
             bind_group_layouts: &[Some(&layout), Some(&solid_layout)],
             ..Default::default()
         });
-        let solid_planes =
-            create_planes_pipeline(&device, &solid_module, &planes_layout, true, None, pso_handle);
+        let solids = solid_batch::Programs::new(&device, solid_module, planes_layout, pso_handle);
         let paint_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Vector sample plane seeds"),
             bind_group_layouts: &[Some(&layout)],
@@ -972,8 +959,8 @@ impl NativeGpu {
             }
         } else {
             ComposePipelines::Generic {
-                paint: pipeline(false, false, wgpu::TextureFormat::Rgba8Unorm, false, None),
-                over: pipeline(false, true, wgpu::TextureFormat::Rgba8Unorm, false, None),
+                paint: pipeline(false, wgpu::TextureFormat::Rgba8Unorm, false, None),
+                over: pipeline(true, wgpu::TextureFormat::Rgba8Unorm, false, None),
                 planes: create_planes_pipeline(&device, &byte_module, &paint_layout, false, None, pso_handle),
             }
         };
@@ -1001,7 +988,6 @@ impl NativeGpu {
         } else {
             FloatPaintPipelines::Generic(pipeline(
                 false,
-                false,
                 wgpu::TextureFormat::Rgba32Float,
                 false,
                 None,
@@ -1019,13 +1005,11 @@ impl NativeGpu {
         if !(lazy_dx12 || windows_vulkan) {
             let _ = area.set(pipeline(
                 false,
-                false,
                 wgpu::TextureFormat::Rgba32Float,
                 true,
                 None,
             ));
             let _ = byte_area.set(pipeline(
-                false,
                 false,
                 wgpu::TextureFormat::Rgba8Unorm,
                 true,
@@ -1044,13 +1028,11 @@ impl NativeGpu {
         } else {
             let _ = byte_motion.set(pipeline(
                 false,
-                false,
                 wgpu::TextureFormat::Rgba8Unorm,
                 false,
                 Some(61.),
             ));
             let _ = byte_zoom.set(pipeline(
-                false,
                 false,
                 wgpu::TextureFormat::Rgba8Unorm,
                 false,
@@ -1172,9 +1154,7 @@ impl NativeGpu {
             area_planes,
             area_module: area_stage,
             compose,
-            solid,
-            solid_over,
-            solid_planes,
+            solids,
             plane_module: byte_module.clone(),
             plane_layout,
             plane_layouts,
@@ -2975,9 +2955,9 @@ impl<'a> Frame<'a> {
         } else if u[16] == 62. {
             self.gpu.byte_exact_pipeline(62)?
         } else if instances.is_some() && over {
-            &self.gpu.solid_over
+            self.gpu.solid_pipeline(solid_batch::Kind::Over)?
         } else if instances.is_some() {
-            &self.gpu.solid
+            self.gpu.solid_pipeline(solid_batch::Kind::Paint)?
         } else {
             self.gpu.byte_paint_pipeline(&u, over)?
         };
@@ -3035,7 +3015,7 @@ impl<'a> Frame<'a> {
             return Err("Managed solid batches must use the float paint path".into());
         }
         let gpu = self.gpu;
-        self.draw_planes(targets, u, inputs, Some(instances), &gpu.solid_planes, false)
+        self.draw_planes(targets, u, inputs, Some(instances), gpu.solid_pipeline(solid_batch::Kind::Planes)?, false)
     }
     /// Seed all four coherent sample planes with the same background content in
     /// one render pass. The four `run(12., …)` seed draws this replaces encoded
