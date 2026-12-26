@@ -35,6 +35,22 @@ describe('prepare window admission', () => {
     expect(remember).toHaveBeenCalledTimes(1)
   })
 
+  it('subdivides only the clipped four-sample program at the original density', async () => {
+    const message = 'Sample interval program budget exceeded'
+    expect(prepareWindowRetriable(Error(message))).toBe(true)
+    for (const text of [message + '; device lost', 'Unknown: ' + message, 'Scanline work budget exceeded'])
+      expect(prepareWindowRetriable(Error(text))).toBe(false)
+    const tile = { x: 0, y: 0, width: 131, height: 79 }
+    let attempts = 0
+    const assembled = await renderPreviewTiles(tile.width, tile.height, async crop => {
+      attempts++
+      if (crop.width > 66) throw Error(message)
+      return pixels(crop)
+    }, 256)
+    expect(attempts).toBe(3)
+    expect(assembled.pixels).toEqual(pixels(tile))
+  })
+
   it('retries a wide guard only for aggregate program or path budgets', () => {
     expect(prepareWindowRetriable(Error('Scene path budget exceeded'))).toBe(true)
     expect(prepareWindowRetriable(Error('GPU analytic interval program budget exceeded'))).toBe(true)

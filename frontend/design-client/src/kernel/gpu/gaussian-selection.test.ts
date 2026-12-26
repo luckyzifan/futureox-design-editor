@@ -70,6 +70,19 @@ test('actual allocation requires private live coefficient proof and remaining or
   f.driver.prepareCanvasBoxPass(f.target,f.u,inputs,15,BOX_PREFIX_BYTES);expect(f.reserve).not.toHaveBeenCalled()
 })
 
+test('a warm prefix cannot change ordinary Windows analytic boxes during edits',()=>{
+  const f=fixture(),inputs=[f.source,f.kernel]
+  f.raw.directCanvasBoxes=true
+  f.raw.fullDensityRegionalGaussian=true
+  const prepare=()=>f.driver.prepareCanvasBoxPass(f.target,f.u,inputs,15,BOX_PREFIX_BYTES)
+  prepare()
+  expect(f.reserve).not.toHaveBeenCalled()
+  f.u[36]=513
+  f.raw.boxKernels.set(f.kernel,{radius:513,resource:f.kernel.resource,width:f.kernel.width,height:f.kernel.height})
+  prepare()
+  expect(f.reserve).toHaveBeenCalledOnce()
+})
+
 test('unknown physical resource, fractional phase, HDR, exact and small work retain direct execution',()=>{
   for(const mutate of [
     (f:any)=>{f.source.resource={...f.source.resource,format:'rgba16float'}},

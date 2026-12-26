@@ -19,6 +19,8 @@ test('exact capture tiles partition the pixel lattice once, including negative o
 test('working capture limits permit a tiled retry; device loss and display residency errors do not', () => {
   expect(recoverableInteractionBudget(Error('GPU 表面内存预算超限'))).toBe(true)
   expect(recoverableInteractionBudget(Error('GPU analytic interval program budget exceeded'))).toBe(true)
+  expect(recoverableInteractionBudget(Error('Sample interval program budget exceeded'))).toBe(true)
+  expect(recoverableInteractionBudget(Error('Sample interval program budget exceeded; device lost'))).toBe(false)
   expect(recoverableInteractionBudget(Error('GPU display resident budget exceeded'))).toBe(false)
   expect(recoverableInteractionBudget(Error('WebGPU device lost'))).toBe(false)
 })
