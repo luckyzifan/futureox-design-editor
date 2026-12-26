@@ -133,6 +133,60 @@ function mirrorStrokeSide(
   return side === 'top' ? 'bottom' : side === 'bottom' ? 'top' : side
 }
 
+/** The command preflight and draft mutation must agree even for an otherwise
+ * symmetric frame. Fade/zoom use UV space, gradient blur uses local pixels. */
+function directionalFrameChanges(node: DesignNode, axis: FlipAxis, apply: boolean): boolean {
+  const horizontal = axis === 'horizontal'
+  const i = horizontal ? 0 : 1
+  const size = horizontal ? node.width : node.height
+  let changed = false
+  const reflect = (point: [number, number] | undefined, extent = 1) => {
+    if (!point || point[i] === extent / 2) return
+    changed = true
+    if (apply) point[i] = extent - point[i]
+  }
+  const angle = (value: number) => normalizeAngle(horizontal ? 180 - value : -value)
+  reflect(node.sketchFade?.from)
+  reflect(node.sketchFade?.to)
+  for (const effect of node.effects) {
+    if (effect.kind === 'shadow' || effect.kind === 'inner-shadow') {
+      const key = horizontal ? 'x' : 'y'
+      if (effect[key] !== 0) {
+        changed = true
+        if (apply) effect[key] = -effect[key]
+      }
+    }
+    const gradient = effect.gradientBlur ?? effect.inactiveGradientBlur?.parameters
+    reflect(gradient?.start, size)
+    reflect(gradient?.end, size)
+    reflect(effect.zoomBlur?.center)
+    reflect(effect.motionZoomOrigin)
+    if (effect.motionAngle != null && angle(effect.motionAngle) !== normalizeAngle(effect.motionAngle)) {
+      changed = true
+      if (apply) effect.motionAngle = angle(effect.motionAngle)
+    }
+    if (effect.glass && angle(effect.glass.lightAngle) !== normalizeAngle(effect.glass.lightAngle)) {
+      changed = true
+      if (apply) effect.glass.lightAngle = angle(effect.glass.lightAngle)
+    }
+  }
+  const grids = new Set(node.layoutGrids)
+  if (node.layoutGrid) grids.add(node.layoutGrid)
+  for (const grid of grids) {
+    if (grid.axis !== (horizontal ? 'column' : 'row')) continue
+    if (grid.alignment !== 'start' && grid.alignment !== 'end') continue
+    changed = true
+    if (apply) grid.alignment = grid.alignment === 'start' ? 'end' : 'start'
+  }
+  return changed
+}
+
+function pinnedChild(node: DesignNode, child: DesignNode | undefined, axis: FlipAxis) {
+  if (node.layout && node.layout.mode !== 'none' && !child?.sizing?.absolute) return false
+  const pin = child?.constraints?.[axis]
+  return pin === 'start' || pin === 'end'
+}
+
 /** Check whether an upright-kept frame has asymmetric appearance properties
  * (radii, cornerStyles, individual strokes, directional gradients, bindings)
  * that change when mirrored along `axis` (#7064). */
@@ -164,14 +218,14 @@ export function hasUprightFrameAppearanceMirror(node: DesignNode, axis: FlipAxis
   for (const fill of node.fills) {
     if (paintChangesOnMirror(fill, axis)) return true
   }
-  return false
+  return directionalFrameChanges(node, axis, false)
 }
 
 /** Mirror an upright-kept frame's own asymmetric geometry and paint properties
  * (radii, cornerStyles, individual stroke weights/sides, variable bindings, and
  * directional gradients) so flipping a frame matches flipping a shape (#7064). */
 export function mirrorUprightFrameAppearance(node: DesignNode, axis: FlipAxis, doc?: DesignDocument): boolean {
-  let changed = false
+  let changed = directionalFrameChanges(node, axis, true)
   const [tl, tr, br, bl] = node.radii
   if (axis === 'horizontal' ? (tl !== tr || bl !== br) : (tl !== bl || tr !== br)) {
     node.radii = axis === 'horizontal' ? [tr, tl, bl, br] : [bl, br, tr, tl]
@@ -235,12 +289,14 @@ export function hasLockedFlippedLayoutChild(
   flips: ReadonlyMap<string, FlipAxis>,
   parents?: ParentMap,
 ): boolean {
-  for (const id of flips.keys()) {
+  for (const [id, axis] of flips) {
     const node = doc.nodes[id]
-    if (!node?.layout || node.layout.mode === 'none') continue
+    if (!node) continue
+    const flow = node.layout && node.layout.mode !== 'none'
     if (node.locked || isEffectivelyLocked(doc, id, parents)) return true
     for (const childId of node.children) {
-      if (doc.nodes[childId] && isEffectivelyLocked(doc, childId, parents)) return true
+      const child = doc.nodes[childId]
+      if (child && (flow || pinnedChild(node, child, axis)) && child.locked) return true
     }
   }
   return false
@@ -253,6 +309,7 @@ export function hasFlippedFrameChanges(doc: DesignDocument, flips: ReadonlyMap<s
     if (!node) continue
     if (node.layout && node.layout.mode !== 'none') return true
     if (hasUprightFrameAppearanceMirror(node, axis)) return true
+    if (node.children.some(id => pinnedChild(node, doc.nodes[id], axis))) return true
   }
   return false
 }
@@ -261,7 +318,16 @@ export function hasFlippedFrameChanges(doc: DesignDocument, flips: ReadonlyMap<s
 export function mirrorFlippedFrameNode(node: DesignNode, axis: FlipAxis, doc?: DesignDocument): boolean {
   const layoutChanged = mirrorAutoLayoutNode(node, axis, doc)
   const appearanceChanged = mirrorUprightFrameAppearance(node, axis, doc)
-  return layoutChanged || appearanceChanged
+  let anchorsChanged = false
+  if (doc) {
+    for (const id of node.children) {
+      const child = doc.nodes[id]
+      if (!child?.constraints || child.locked || !pinnedChild(node, child, axis)) continue
+      child.constraints[axis] = child.constraints[axis] === 'start' ? 'end' : 'start'
+      anchorsChanged = true
+    }
+  }
+  return layoutChanged || appearanceChanged || anchorsChanged
 }
 
 /** Padding bindings follow their reflected edge, not the old array index. */
