@@ -4543,7 +4543,7 @@ export function ProgressiveSurfaceImpl(
           allowPageTranslation={!props.grid&&!props.checkerboard&&!props.pixelPreview}
           interaction={navigationZoom.active ? undefined : props.interaction?{...props.interaction,navigating:cameraMoving}:undefined} pageId={pageId} rasterProfile={rasterProfile} backend={backend}
           settledDocument={fullPlanReady ? doc : undefined}
-          onPresented={(frame,source,device?: ViewportPreviewDevice,projectedOnly)=>{
+          onPresented={(frame,source,device?: ViewportPreviewDevice,projectedOnly=false)=>{
             if (projectedOnly && source?.preview && frame.preview && !frame.interaction && source.document === doc &&
                 source.pageId === pageId && source.epoch === (props.presentationEpoch ?? 0) && !props.commandCamera &&
                 !renderDiagnostics.recording && !presentationWaiters.current.length && !nativeNavigationHandoff.current &&
