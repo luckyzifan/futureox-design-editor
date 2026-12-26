@@ -464,6 +464,15 @@ async function preparePdfPages(inputDoc: DesignDocument, options: FramePdfOption
         return cloned
       })()
     : baseVectorSpatial
+  if (resolvedColorProfile !== sourceColorProfile) {
+    const convertedBackgrounds = new Map(vectorSpatial.pages.map(page => [page.id, page.background]))
+    for (const spec of specs) {
+      if (spec.background !== null) {
+        const converted = convertedBackgrounds.get(spec.pageId)
+        if (converted !== undefined) spec.background = converted
+      }
+    }
+  }
   const baseTitle = options.pageId
     ? (vectorSpatial.pages.find(page => page.id === options.pageId)?.name || vectorSpatial.name)
     : vectorSpatial.name

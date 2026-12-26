@@ -104,7 +104,7 @@ import { assertUnlockedAnimationEdits, pruneAnimations, promoteLayoutSpacingSche
 import { hasInvalidMotionPathTrim } from './motion-tracks'
 import { prunePrototypeReferences, prototypeNeedsSchema12, prototypeNeedsSchema39 } from './prototype'
 import { invalidatedFlowStarts } from './prototype-flows'
-import { applyClipboardSemantics, applyPasteReplaceSemantics, captureClipboardSemantics, clipboardDependencyNodes, dropUnavailableClipboardTargets, hasClipboardSemantics } from './clipboard-semantics'
+import { applyClipboardSemantics, applyPasteReplaceSemantics, captureClipboardSemantics, clipboardDependencyNodes, dropCrossPageClipboardTargets, dropUnavailableClipboardTargets, hasClipboardSemantics } from './clipboard-semantics'
 import { buildPasteStructureProbe, canPasteIntoContainer } from './paste-structure-probe'
 import { remapCopiedConnector } from './clipboard-core'
 import { captureClipboardSourceParents, hasRestorableCutParent, restoreCutParentId } from './clipboard-cut-parents'
@@ -4267,13 +4267,13 @@ export class Editor {
     }
     const content = this.clipboard
     const internal = content.sourceSession === this.sessionEpoch && content.document.id === this.state.doc.id
+    const sketch = interfacePreference.getSnapshot().uiMode === 'sketch'
     let semantics: ReturnType<typeof captureClipboardSemantics>
-    try { semantics = captureClipboardSemantics(content.document, Object.values(content.nodes), content.roots, { external: !internal }) }
+    try { semantics = captureClipboardSemantics(content.document, Object.values(content.nodes), content.roots, { external: !internal }); if (internal && !sketch) dropCrossPageClipboardTargets(semantics, this.state.doc, this.state.page) }
     catch (error) { this.notify(error instanceof Error ? error.message : String(error)); return }
     const promoteComponent = content.roots.length === 1 && !!content.nodes[content.roots[0]]?.component && !content.nodes[content.roots[0]].componentSet && !hasClipboardSemantics(semantics)
     const pastedRoots = content.pastedRoots
     const openContainer = this.openContainerSelection()
-    const sketch = interfacePreference.getSnapshot().uiMode === 'sketch'
     let placeIn = position && nestInSelection && !sketch
       ? this.figmaPasteFrame(position)
       : inPlace && !position && nestInSelection

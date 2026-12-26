@@ -1,4 +1,4 @@
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { Fragment, type ReactNode, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { HostFileInput } from './HostFileInput'
 import { createPortal } from 'react-dom'
 import { useEditorPanelSlice } from './editor-selectors'
@@ -214,11 +214,11 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
       setCustomizeAnchor(null)
     }
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        event.stopPropagation()
-        setCustomizeAnchor(null)
-      }
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return
+      if (document.querySelector('[aria-modal="true"]')) return
+      event.preventDefault()
+      event.stopPropagation()
+      setCustomizeAnchor(null)
     }
     document.addEventListener('pointerdown', onPointerDown, true)
     document.addEventListener('keydown', onKeyDown, true)
@@ -612,7 +612,47 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
     combine: combinePopover,
     preview: previewButton,
   }
+  const replaceTemplateButton = onReplaceTemplate && node?.kind === 'frame' ? (
+    <button
+      type="button"
+      data-toolbar-item-id="replace-template"
+      aria-label={replaceLabel}
+      aria-haspopup="dialog"
+      data-tooltip={`${replaceLabel}${replaceTemplateKey ? ` (${replaceTemplateKey})` : ''}`}
+      disabled={s.busy || sketchTemplateTargetGate(s.doc, s.page, s.selection, editor.parentMap()) !== 'ready'}
+      onClick={onReplaceTemplate}
+    >
+      {showIcons && <Frame size={17} />}
+      {showLabels && <span className="sketch-toolbar-label">{replaceLabel}</span>}
+    </button>
+  ) : null
+  const replaceStyleButton = node && node.kind !== 'frame' ? (() => {
+    const isText = node.kind === 'text'
+    const replaceTitle = isText ? label('替换文字样式…', 'Replace Text Style…') : label('替换图层样式…', 'Replace Layer Style…')
+    return (
+      <button
+        type="button"
+        data-toolbar-item-id="replace-style"
+        aria-haspopup="dialog"
+        disabled={!canReplaceSketchSelection(editor, isText ? 'text' : 'paint')}
+        data-tooltip={replaceTitle}
+        aria-label={replaceTitle}
+        onClick={() => invoke(isText ? 'sketch-replace-text-style' : 'sketch-replace-layer-style')}
+      >
+        {showIcons && (isText ? <Type size={18} /> : <Paintbrush size={18} />)}
+        {showLabels && <span className="sketch-toolbar-label">{replaceTitle}</span>}
+      </button>
+    )
+  })() : null
+  const contextualReplaceButton = replaceTemplateButton ?? replaceStyleButton
   const hasCustomOrder = !isDefaultToolbarOrder(toolbarPrefs.order)
+  const hasFlexibleSpace = toolbarPrefs.order.some(entryId => toolbarSpacerKind(entryId) === 'flexible-space')
+  const lastEditOrderIndex = (() => {
+    for (let i = toolbarPrefs.order.length - 1; i >= 0; i--) {
+      if (TOOLBAR_ITEM_GROUP[toolbarPrefs.order[i]] === 'edit') return i
+    }
+    return -1
+  })()
   return <DesignToolbar className="sketch-window-tools" disabled={disabled} context={sketchContext} dataToolbarLabels={showLabels} dataToolbarDisplayMode={toolbarPrefs.displayMode}>
     <HostFileInput ref={imageInput} accept={RASTER_FILE_ACCEPT} multiple hidden onFiles={files => {
       if (files.length) onImages(files)
@@ -620,35 +660,63 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
     {hasCustomOrder ? (
       <>
         {contextualTools && <div className="tool-group sketch-context-tools" data-sketch-tools="context">{contextualTools}</div>}
-        <div className="tool-group sketch-custom-toolbar-strip" data-sketch-toolbar-custom-order="true">
-          {toolbarPrefs.order.map(entryId => {
+        <div
+          className="tool-group sketch-custom-toolbar-strip"
+          data-sketch-toolbar-custom-order="true"
+          data-has-flexible-space={hasFlexibleSpace ? 'true' : 'false'}
+          style={hasFlexibleSpace ? undefined : { flex: '0 1 auto' }}
+        >
+          {toolbarPrefs.order.map((entryId, index) => {
             const spacer = toolbarSpacerKind(entryId)
+            const replaceSlot = index === lastEditOrderIndex && visibleGroups.edit && contextualReplaceButton ? (
+              <span
+                className="sketch-custom-toolbar-slot sketch-custom-toolbar-replace-slot"
+                data-sketch-toolbar-contextual-replace="true"
+                hidden={!contextGroups.edit}
+              >
+                {contextualReplaceButton}
+              </span>
+            ) : null
             if (spacer) {
               return (
-                <div
-                  key={entryId}
-                  className={spacer === 'flexible-space' ? 'sketch-toolbar-spacer sketch-toolbar-flexible-space' : 'sketch-toolbar-spacer sketch-toolbar-space'}
-                  data-toolbar-spacer={spacer}
-                  data-toolbar-entry-id={entryId}
-                  aria-hidden="true"
-                />
+                <Fragment key={entryId}>
+                  <div
+                    className={spacer === 'flexible-space' ? 'sketch-toolbar-spacer sketch-toolbar-flexible-space' : 'sketch-toolbar-spacer sketch-toolbar-space'}
+                    data-toolbar-spacer={spacer}
+                    data-toolbar-entry-id={entryId}
+                    aria-hidden="true"
+                  />
+                  {replaceSlot}
+                </Fragment>
               )
             }
             const group = TOOLBAR_ITEM_GROUP[entryId]
-            if (group && !visibleGroups[group]) return null
-            const rendered = toolbarItemNodes[entryId]
-            if (!rendered) return null
+            const rendered = group && !visibleGroups[group] ? null : toolbarItemNodes[entryId]
+            if (!rendered && !replaceSlot) return null
             return (
-              <span
-                key={entryId}
-                className="sketch-custom-toolbar-slot"
-                data-toolbar-entry-id={entryId}
-                hidden={group ? !contextGroups[group] : false}
-              >
-                {rendered}
-              </span>
+              <Fragment key={entryId}>
+                {rendered && (
+                  <span
+                    className="sketch-custom-toolbar-slot"
+                    data-toolbar-entry-id={entryId}
+                    hidden={group ? !contextGroups[group] : false}
+                  >
+                    {rendered}
+                  </span>
+                )}
+                {replaceSlot}
+              </Fragment>
             )
           })}
+          {lastEditOrderIndex < 0 && visibleGroups.edit && contextualReplaceButton && (
+            <span
+              className="sketch-custom-toolbar-slot sketch-custom-toolbar-replace-slot"
+              data-sketch-toolbar-contextual-replace="true"
+              hidden={!contextGroups.edit}
+            >
+              {contextualReplaceButton}
+            </span>
+          )}
         </div>
       </>
     ) : (
@@ -678,21 +746,8 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
       {toolbarItemNodes['create-component']}
       {dataButton}
       {viewPopover}
-      {onReplaceTemplate && node?.kind === 'frame' && <button type="button"
-        aria-label={replaceLabel} aria-haspopup="dialog" data-tooltip={`${replaceLabel}${replaceTemplateKey ? ` (${replaceTemplateKey})` : ''}`}
-        disabled={s.busy || sketchTemplateTargetGate(s.doc, s.page, s.selection, editor.parentMap()) !== 'ready'}
-        onClick={onReplaceTemplate}>{showIcons && <Frame size={17} />}{showLabels && <span className="sketch-toolbar-label">{replaceLabel}</span>}</button>}
-      {node && node.kind !== 'frame' && (() => {
-        const isText = node.kind === 'text'
-        const replaceTitle = isText ? label('替换文字样式…', 'Replace Text Style…') : label('替换图层样式…', 'Replace Layer Style…')
-        return <button type="button" aria-haspopup="dialog"
-          disabled={!canReplaceSketchSelection(editor, isText ? 'text' : 'paint')}
-          data-tooltip={replaceTitle} aria-label={replaceTitle}
-          onClick={() => invoke(isText ? 'sketch-replace-text-style' : 'sketch-replace-layer-style')}>
-          {showIcons && (isText ? <Type size={18}/> : <Paintbrush size={18}/>)}
-          {showLabels && <span className="sketch-toolbar-label">{replaceTitle}</span>}
-        </button>
-      })()}
+      {replaceTemplateButton}
+      {replaceStyleButton}
     </div>}
     {visibleGroups.tools && <div className="tool-group" data-sketch-tools="tools" hidden={!contextGroups.tools}>
       {toolsPopover}
