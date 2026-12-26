@@ -11,8 +11,13 @@
 //!   (from Electron's `allReferencesReleased` callback or cleanup guard).
 //! - Slots are never recycled while in-flight.
 //! - On resize, idle slots of old dimensions are evicted immediately.
-//! - On `destroySession`, all idle and in-flight slots drop cleanly with
-//!   `wgpu_view` -> `wgpu_texture` (`MTLTexture`) -> `CFRelease(IOSurfaceRef)`.
+//! - On `destroySession`, `idle` slots drop immediately (`wgpu_view` ->
+//!   `wgpu_texture` -> `CFRelease(IOSurfaceRef)`), while any still-`in_flight`
+//!   slots release their `wgpu`/Metal texture views immediately and keep their
+//!   `OwnedIoSurfaceRef` CF-retained in a detached store until
+//!   `releaseSharedTexture` (`allReferencesReleased`) or process teardown
+//!   releases them cleanly (preventing `CFRetain` UAF if shutdown races an
+//!   in-flight handle).
 
 #![cfg(target_os = "macos")]
 
@@ -136,6 +141,8 @@ fn fs_unpremultiply(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32>
 
 unsafe extern "C" {
     fn CFRelease(cf: *mut c_void);
+    #[cfg(test)]
+    fn CFRetain(cf: *const c_void) -> *const c_void;
 }
 
 /// Owns a CoreFoundation-retained `IOSurfaceRef` and calls `CFRelease` on drop.
@@ -177,18 +184,29 @@ impl OwnedIoSurfaceSlot {
         let ptr_value = self.surface.0.as_ptr() as usize as u64;
         ptr_value.to_ne_bytes()
     }
+
+    /// Separate GPU/Metal wrappers from the kernel `IOSurfaceRef` retain so
+    /// `wgpu::TextureView` and `wgpu::Texture` drop while the session GPU
+    /// device is still alive, while keeping `OwnedIoSurfaceRef` CF-retained
+    /// until JS/Electron invokes `releaseSharedTexture`.
+    fn split_gpu_resources(self) -> (wgpu::TextureView, wgpu::Texture, OwnedIoSurfaceRef) {
+        (self.wgpu_view, self.wgpu_texture, self.surface)
+    }
 }
 
 #[derive(Default)]
 struct SharedSlotStore {
     next_handle_id: u64,
+    closing: bool,
+    shutdown_complete: bool,
     in_flight: HashMap<u64, OwnedIoSurfaceSlot>,
+    detached_in_flight: HashMap<u64, OwnedIoSurfaceRef>,
     idle: Vec<OwnedIoSurfaceSlot>,
 }
 
 impl SharedSlotStore {
     fn total_slots(&self) -> usize {
-        self.in_flight.len() + self.idle.len()
+        self.in_flight.len() + self.detached_in_flight.len() + self.idle.len()
     }
 
     fn total_bytes(&self) -> usize {
@@ -207,31 +225,119 @@ pub struct SharedSlotReleaser {
 
 impl SharedSlotReleaser {
     pub fn release(&self, handle_id: u64) -> bool {
-        let Ok(mut store) = self.store.lock() else {
-            return false;
+        let mut dropped_slot: Option<OwnedIoSurfaceSlot> = None;
+        let mut dropped_surface: Option<OwnedIoSurfaceRef> = None;
+        let released = {
+            let Ok(mut store) = self.store.lock() else {
+                return false;
+            };
+            if let Some(slot) = store.in_flight.remove(&handle_id) {
+                if !store.closing
+                    && store.idle.len() < MAX_POOL_SLOTS
+                    && store.total_bytes() + slot.bytes <= MAX_POOL_BYTES.max(slot.bytes)
+                {
+                    store.idle.push(slot);
+                } else {
+                    dropped_slot = Some(slot);
+                }
+                true
+            } else if let Some(surface) = store.detached_in_flight.remove(&handle_id) {
+                dropped_surface = Some(surface);
+                true
+            } else {
+                false
+            }
         };
-        let Some(slot) = store.in_flight.remove(&handle_id) else {
-            return false;
-        };
-        if store.idle.len() < MAX_POOL_SLOTS
-            && store.total_bytes() + slot.bytes <= MAX_POOL_BYTES.max(slot.bytes)
-        {
-            store.idle.push(slot);
-        }
-        true
+        drop(dropped_slot);
+        drop(dropped_surface);
+        released
     }
 
-    pub fn clear_all(&self) {
+    /// Prevent new presentations from allocating or recycling surfaces while
+    /// preserving any already-published `in_flight` `IOSurfaceRef` leases.
+    pub fn mark_closing(&self) {
         if let Ok(mut store) = self.store.lock() {
-            store.in_flight.clear();
-            store.idle.clear();
+            store.closing = true;
         }
+    }
+
+    /// Immediately release all `idle` slots and all `wgpu`/Metal texture views
+    /// of `in_flight` slots, while keeping each `in_flight` `OwnedIoSurfaceRef`
+    /// CF-retained in `detached_in_flight` until `release()` or process teardown.
+    pub fn detach_in_flight_and_clear_idle(&self) {
+        let mut dropped_idle = Vec::new();
+        let mut dropped_gpu_views = Vec::new();
+        if let Ok(mut store) = self.store.lock() {
+            store.closing = true;
+            std::mem::swap(&mut dropped_idle, &mut store.idle);
+            let in_flight: Vec<(u64, OwnedIoSurfaceSlot)> = store.in_flight.drain().collect();
+            for (handle_id, slot) in in_flight {
+                let (view, texture, surface) = slot.split_gpu_resources();
+                dropped_gpu_views.push((view, texture));
+                store.detached_in_flight.insert(handle_id, surface);
+            }
+        }
+        // Drop Metal texture wrappers and idle slots outside the mutex lock.
+        // Detached `OwnedIoSurfaceRef`s remain retained in `detached_in_flight`,
+        // so every `IOSurfaceRef` strictly outlives its `MTLTexture` wrapper.
+        drop(dropped_gpu_views);
+        drop(dropped_idle);
+    }
+
+    /// Mark worker shutdown finished (no more handles can ever be created for
+    /// this session) and ensure any remaining slots are detached.
+    pub fn mark_shutdown_complete(&self) {
+        let mut dropped_idle = Vec::new();
+        let mut dropped_gpu_views = Vec::new();
+        if let Ok(mut store) = self.store.lock() {
+            store.closing = true;
+            store.shutdown_complete = true;
+            std::mem::swap(&mut dropped_idle, &mut store.idle);
+            let in_flight: Vec<(u64, OwnedIoSurfaceSlot)> = store.in_flight.drain().collect();
+            for (handle_id, slot) in in_flight {
+                let (view, texture, surface) = slot.split_gpu_resources();
+                dropped_gpu_views.push((view, texture));
+                store.detached_in_flight.insert(handle_id, surface);
+            }
+        }
+        drop(dropped_gpu_views);
+        drop(dropped_idle);
+    }
+
+    /// Returns true once the owning worker has shut down and zero leases remain.
+    pub fn can_prune_retired(&self) -> bool {
+        self.store
+            .lock()
+            .map(|store| {
+                store.shutdown_complete
+                    && store.in_flight.is_empty()
+                    && store.detached_in_flight.is_empty()
+                    && store.idle.is_empty()
+            })
+            .unwrap_or(true)
+    }
+
+    /// Force-release every slot and detached `IOSurfaceRef` on process/env teardown.
+    pub fn clear_all(&self) {
+        let mut dropped_idle = Vec::new();
+        let mut dropped_in_flight = Vec::new();
+        let mut dropped_detached = Vec::new();
+        if let Ok(mut store) = self.store.lock() {
+            store.closing = true;
+            store.shutdown_complete = true;
+            std::mem::swap(&mut dropped_idle, &mut store.idle);
+            dropped_in_flight.extend(store.in_flight.drain().map(|(_, slot)| slot));
+            dropped_detached.extend(store.detached_in_flight.drain().map(|(_, surface)| surface));
+        }
+        drop(dropped_in_flight);
+        drop(dropped_idle);
+        drop(dropped_detached);
     }
 
     pub fn in_flight_count(&self) -> usize {
         self.store
             .lock()
-            .map(|store| store.in_flight.len())
+            .map(|store| store.in_flight.len() + store.detached_in_flight.len())
             .unwrap_or(0)
     }
 
@@ -337,12 +443,12 @@ impl SharedTexturePool {
         (Self { store, blit: None }, releaser)
     }
 
-    pub fn clear_all(&mut self) {
+    pub fn shutdown(&mut self) {
         self.blit = None;
-        if let Ok(mut store) = self.store.lock() {
-            store.in_flight.clear();
-            store.idle.clear();
-        }
+        let releaser = SharedSlotReleaser {
+            store: Arc::clone(&self.store),
+        };
+        releaser.detach_in_flight_and_clear_idle();
     }
 
     pub fn present(
@@ -454,10 +560,18 @@ impl SharedTexturePool {
             submission_index: Some(submission),
             timeout: Some(Duration::from_secs(5)),
         }) {
-            // Return the slot to idle if wait failed before publishing.
+            // Return the slot to idle if wait failed before publishing (unless closing).
+            let mut dropped_slot = None;
             if let Ok(mut store) = self.store.lock() {
-                store.idle.push(slot);
+                if !store.closing {
+                    store.idle.push(slot);
+                } else {
+                    dropped_slot = Some(slot);
+                }
+            } else {
+                dropped_slot = Some(slot);
             }
+            drop(dropped_slot);
             return Err((
                 "GPU_PRESENT_FAILED".to_owned(),
                 format!("Metal IOSurface present wait failed: {err}"),
@@ -473,6 +587,14 @@ impl SharedTexturePool {
                 .store
                 .lock()
                 .map_err(|_| ("INTERNAL_ERROR".to_owned(), "Shared slot store poisoned".to_owned()))?;
+            if store.closing {
+                drop(store);
+                drop(slot);
+                return Err((
+                    "SESSION_CLOSED".to_owned(),
+                    "Native render session closed while presenting shared texture".to_owned(),
+                ));
+            }
             store.next_handle_id = store.next_handle_id.wrapping_add(1).max(1);
             let id = store.next_handle_id;
             // Ensure slot is retained in `in_flight` before returning pointer to JS.
@@ -515,6 +637,12 @@ impl SharedTexturePool {
                 .store
                 .lock()
                 .map_err(|_| ("INTERNAL_ERROR".to_owned(), "Shared slot store poisoned".to_owned()))?;
+            if store.closing {
+                return Err((
+                    "SESSION_CLOSED".to_owned(),
+                    "Native render session is shutting down".to_owned(),
+                ));
+            }
             // Reuse an idle slot of exact matching dimensions and pixel format.
             if let Some(pos) = store.idle.iter().position(|s| {
                 s.width == width && s.height == height && s.pixel_format == pixel_format
@@ -732,4 +860,22 @@ fn create_iosurface_slot(
         pixel_format,
         surface,
     })
+}
+
+/// Test-only helper mirroring Electron's `sharedTexture.importSharedTexture`
+/// `CFRetain` / `CFRelease` probe on a raw `IOSurfaceRef` pointer.
+#[cfg(test)]
+pub(crate) fn probe_cf_retain_release(handle_bytes: [u8; 8]) -> bool {
+    let raw = u64::from_ne_bytes(handle_bytes) as usize as *mut c_void;
+    if raw.is_null() {
+        return false;
+    }
+    unsafe {
+        let retained = CFRetain(raw);
+        if retained.is_null() {
+            return false;
+        }
+        CFRelease(retained.cast_mut());
+    }
+    true
 }
