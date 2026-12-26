@@ -20,7 +20,7 @@ import type { SketchComponentCategory } from './SketchComponentsView'
 export type SketchLibraryChangeStatus = 'changed' | 'added' | 'removed'
 export type SketchLibraryChange = {
   key: string
-  kind: 'component' | 'template' | 'style' | 'variable'
+  kind: 'component' | 'template' | 'style' | 'variable' | 'collection'
   id: string
   name: string
   status: SketchLibraryChangeStatus
@@ -198,16 +198,76 @@ export function sketchLibraryChanges(previous: DesignDocument | undefined, next:
       ...(afterColor ? { color: afterColor, afterColor } : {}),
     })
   }
+
+  const oldCollections = new Map(Object.entries(previous?.designSystem?.collections ?? {}))
+  const newCollections = new Map(Object.entries(next.designSystem?.collections ?? {}))
+  if (previous) {
+    for (const [id, oldCol] of oldCollections) {
+      const newCol = newCollections.get(id)
+      if (
+        newCol &&
+        equalValue(oldCol.modes, newCol.modes) &&
+        oldCol.defaultMode === newCol.defaultMode &&
+        oldCol.extendsCollectionId === newCol.extendsCollectionId &&
+        equalValue(oldCol.overrides ?? {}, newCol.overrides ?? {})
+      ) continue
+      changes.push({
+        key: `collection:${id}`,
+        kind: 'collection',
+        id,
+        name: newCol?.name ?? oldCol.name,
+        status: newCol ? 'changed' : 'removed',
+        category: 'color',
+      })
+    }
+  }
+  for (const [id, newCol] of newCollections) {
+    if (oldCollections.has(id)) continue
+    if (!previous && !newCol.extendsCollectionId && !Object.keys(newCol.overrides ?? {}).length) continue
+    changes.push({
+      key: `collection:${id}`,
+      kind: 'collection',
+      id,
+      name: newCol.name,
+      status: 'added',
+      category: 'color',
+    })
+  }
   return changes.sort((a, b) => a.name.localeCompare(b.name) || a.key.localeCompare(b.key))
+}
+
+function deleteNodeMetadataEntries(doc: DesignDocument, ids: Iterable<string>) {
+  const system = doc.designSystem
+  if (!system) return
+  const containers = system.sketchContainers
+  if (containers) {
+    for (const tableKey of ['nodeMetadata', 'textSourceLayouts'] as const) {
+      const table = containers[tableKey] as Record<string, unknown> | undefined
+      if (!table || typeof table !== 'object' || Array.isArray(table)) continue
+      for (const id of ids) {
+        if (Object.hasOwn(table, id)) delete table[id]
+      }
+      if (!Object.keys(table).length) delete containers[tableKey]
+    }
+  }
+  const fontSources = system.fontSources
+  if (fontSources && typeof fontSources === 'object' && !Array.isArray(fontSources)) {
+    for (const id of ids) {
+      if (Object.hasOwn(fontSources, id)) delete fontSources[id]
+    }
+    if (!Object.keys(fontSources).length) delete system.fontSources
+  }
 }
 
 function removeNodeGraph(doc: DesignDocument, rootId: string) {
   const graph = nodeGraph(doc, rootId)
-  for (const id of Object.keys(graph)) delete doc.nodes[id]
+  const removedIds = Object.keys(graph)
+  for (const id of removedIds) delete doc.nodes[id]
   for (const page of doc.pages) page.children = page.children.filter(id => !(id in graph))
   for (const node of Object.values(doc.nodes)) {
     if (node.children.some(id => id in graph)) node.children = node.children.filter(id => !(id in graph))
   }
+  deleteNodeMetadataEntries(doc, removedIds)
 }
 
 function copyNodeMetadataEntries(
@@ -342,8 +402,29 @@ export async function buildSketchLibraryUpdatePackage(
   merged.designSystem ??= {
     collections: {}, variables: {}, activeModes: {}, styles: {}, libraries: {},
   }
+  const selectedVariableCollections = new Set<string>()
+  const markCollectionChain = (colId: string | undefined) => {
+    let cursor = colId
+    const seen = new Set<string>()
+    while (cursor && !seen.has(cursor)) {
+      seen.add(cursor)
+      selectedVariableCollections.add(cursor)
+      cursor = merged.designSystem?.collections[cursor]?.extendsCollectionId
+    }
+  }
+  for (const change of changes) {
+    if (change.kind === 'variable' && selected.has(change.key)) {
+      const nextVar = next.document.designSystem?.variables[change.id]
+      if (nextVar?.collection) markCollectionChain(nextVar.collection)
+    }
+  }
+  const uncheckedCollections: SketchLibraryChange[] = []
   for (const change of changes) {
     if (selected.has(change.key)) continue
+    if (change.kind === 'collection') {
+      uncheckedCollections.push(change)
+      continue
+    }
     if (change.kind === 'component' || change.kind === 'template') {
       if (change.afterNodeId) removeNodeGraph(merged, change.afterNodeId)
       if (previous && change.beforeNodeId) restoreNodeGraph(merged, previous, change.beforeNodeId)
@@ -392,16 +473,96 @@ export async function buildSketchLibraryUpdatePackage(
     }
   }
   const mergedSystem = merged.designSystem
+  const alignOverridesToModes = (
+    overrides: DesignSystem['collections'][string]['overrides'],
+    modes: readonly string[],
+    fallbackDefault?: string,
+  ): DesignSystem['collections'][string]['overrides'] => {
+    if (!overrides) return undefined
+    const nextOverrides: NonNullable<DesignSystem['collections'][string]['overrides']> = {}
+    for (const [varId, modeMap] of Object.entries(overrides)) {
+      if (!modeMap || typeof modeMap !== 'object' || !Object.hasOwn(mergedSystem.variables, varId)) continue
+      const fallbackMode =
+        (fallbackDefault && Object.hasOwn(modeMap, fallbackDefault) ? fallbackDefault : undefined) ??
+        Object.keys(modeMap)[0]
+      const fallbackVal = fallbackMode !== undefined ? modeMap[fallbackMode] : undefined
+      const aligned: Record<string, DesignSystem['variables'][string]['values'][string]> = {}
+      for (const mode of modes) {
+        if (Object.hasOwn(modeMap, mode)) aligned[mode] = cloneValue(modeMap[mode])
+        else if (fallbackVal !== undefined) aligned[mode] = cloneValue(fallbackVal)
+      }
+      if (Object.keys(aligned).length) nextOverrides[varId] = aligned
+    }
+    return Object.keys(nextOverrides).length ? nextOverrides : undefined
+  }
+  for (const change of uncheckedCollections) {
+    const oldCol = previous?.designSystem?.collections[change.id]
+    if (!oldCol) {
+      const stillReferenced =
+        selectedVariableCollections.has(change.id) ||
+        Object.values(mergedSystem.variables).some(v => v.collection === change.id) ||
+        Object.values(mergedSystem.collections).some(c => c.extendsCollectionId === change.id)
+      if (!stillReferenced) {
+        delete mergedSystem.collections[change.id]
+        delete mergedSystem.activeModes[change.id]
+      }
+      continue
+    }
+    const currentCol = mergedSystem.collections[change.id]
+    if (!currentCol) {
+      if (!oldCol.extendsCollectionId || mergedSystem.collections[oldCol.extendsCollectionId]) {
+        mergedSystem.collections[change.id] = cloneValue(oldCol)
+        const prevActive = previous?.designSystem?.activeModes?.[change.id]
+        mergedSystem.activeModes[change.id] =
+          prevActive !== undefined && oldCol.modes.includes(prevActive) ? prevActive : oldCol.defaultMode
+      }
+      continue
+    }
+    if (selectedVariableCollections.has(change.id)) {
+      const restoredOverrides = alignOverridesToModes(oldCol.overrides, currentCol.modes, oldCol.defaultMode)
+      if (restoredOverrides) currentCol.overrides = restoredOverrides
+      else delete currentCol.overrides
+    } else {
+      mergedSystem.collections[change.id] = cloneValue(oldCol)
+      const prevActive = previous?.designSystem?.activeModes?.[change.id]
+      mergedSystem.activeModes[change.id] =
+        prevActive !== undefined && oldCol.modes.includes(prevActive) ? prevActive : oldCol.defaultMode
+    }
+  }
   for (const [colId, col] of Object.entries(mergedSystem.collections)) {
+    if (col.extendsCollectionId && mergedSystem.collections[col.extendsCollectionId]) {
+      const parentCol = mergedSystem.collections[col.extendsCollectionId]
+      if (!equalValue(col.modes, parentCol.modes)) {
+        col.modes = [...parentCol.modes]
+        if (!col.modes.includes(col.defaultMode)) col.defaultMode = parentCol.defaultMode
+      }
+    }
     if (!col.modes.includes(mergedSystem.activeModes[colId])) {
       mergedSystem.activeModes[colId] = col.defaultMode
     }
     if (col.overrides) {
-      for (const varId of Object.keys(col.overrides)) {
-        if (!Object.hasOwn(mergedSystem.variables, varId)) delete col.overrides[varId]
-      }
-      if (!Object.keys(col.overrides).length) delete col.overrides
+      const aligned = alignOverridesToModes(col.overrides, col.modes, col.defaultMode)
+      if (aligned) col.overrides = aligned
+      else delete col.overrides
     }
+  }
+  for (const variable of Object.values(mergedSystem.variables)) {
+    const col = mergedSystem.collections[variable.collection]
+    if (!col) continue
+    const missingOrExtra =
+      col.modes.some(mode => !Object.hasOwn(variable.values, mode)) ||
+      Object.keys(variable.values).some(mode => !col.modes.includes(mode))
+    if (!missingOrExtra) continue
+    const fallbackMode =
+      (Object.hasOwn(variable.values, col.defaultMode) ? col.defaultMode : undefined) ??
+      Object.keys(variable.values)[0]
+    const fallbackVal = fallbackMode !== undefined ? variable.values[fallbackMode] : undefined
+    const aligned: typeof variable.values = {}
+    for (const mode of col.modes) {
+      if (Object.hasOwn(variable.values, mode)) aligned[mode] = cloneValue(variable.values[mode])
+      else if (fallbackVal !== undefined) aligned[mode] = cloneValue(fallbackVal)
+    }
+    variable.values = aligned
   }
   const previousSystem = previous?.designSystem
   if (previousSystem) {

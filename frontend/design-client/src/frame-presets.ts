@@ -1,11 +1,15 @@
 import { useSyncExternalStore } from 'react'
+import { rebaseNodeLocalGeometryAnimations } from './animation-rebase'
 import { interfacePreference, type UiMode } from './interface-preference'
 import { sketchTemplateSection, tileSketchSection } from './sketch-sections'
 import { rememberFigmaFrameSize } from './figma-frame-size'
 import type { Editor } from './engine'
 import { defaultSizing, node, type DesignDocument, type DesignNode, type Matrix } from './model'
-import { apply, bounds, boxPoints, multiply } from './geometry'
+import { allParents, apply, bounds, boxPoints, multiply } from './geometry'
+import { isEffectivelyLocked } from './layer-lock'
+import { unbindNodeProperties } from './node-bindings'
 import { commitPendingEdits } from './pending-edits'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 import { createShapeSeed } from './shape-creation'
 import { canvasActions, CanvasAction, ActionSource, ActionOutcome, ActionReason } from './canvas-action-diagnostics'
 import { sketchFrameAdjustsContent, sketchFrameContentPatches } from './sketch-frame-resize'
@@ -238,8 +242,16 @@ function validCustomFramePreset(value: unknown): value is CustomFramePreset {
 }
 function loadCustomFramePresets(): readonly CustomFramePreset[] {
   const target = customFrameStorage()
+  if (!target) {
+    if (!customFrameLoaded) {
+      customFrameLoaded = true
+      customFrameRaw = null
+      customFrameSnapshot = Object.freeze([])
+    }
+    return customFrameSnapshot
+  }
   let raw: string | null = null
-  try { raw = target?.getItem(CUSTOM_FRAME_PRESETS_KEY) ?? null } catch { raw = null }
+  try { raw = target.getItem(CUSTOM_FRAME_PRESETS_KEY) ?? null } catch { raw = null }
   if (customFrameLoaded && raw === customFrameRaw) return customFrameSnapshot
   customFrameLoaded = true; customFrameRaw = raw
   if (!raw) { customFrameSnapshot = Object.freeze([]); return customFrameSnapshot }
@@ -262,9 +274,10 @@ function persistCustomFramePresets(next: readonly CustomFramePreset[]): boolean 
   customFrameLoaded = true
   customFrameSnapshot = Object.freeze(next.slice(0, MAX_CUSTOM_FRAME_PRESETS))
   const serialized = JSON.stringify(customFrameSnapshot)
-  customFrameRaw = serialized
+  const target = customFrameStorage()
   let saved = true
-  try { customFrameStorage()?.setItem(CUSTOM_FRAME_PRESETS_KEY, serialized) } catch { saved = false }
+  try { target?.setItem(CUSTOM_FRAME_PRESETS_KEY, serialized) } catch { saved = false }
+  customFrameRaw = target && saved ? serialized : null
   customFrameListeners.forEach(listener => listener())
   return saved
 }
@@ -286,11 +299,22 @@ export function useCustomFramePresets(): readonly CustomFramePreset[] {
   }, customFramePresets, () => [])
 }
 export function createCustomFramePreset(name: string, width: number, height: number): CustomFramePreset {
+  const en = interfacePreference.getSnapshot().locale === 'en'
   const clean = name.trim()
-  if (!clean || clean.length > 80 || /[\u0000-\u001f\u007f]/.test(clean)) throw new Error('预设名称须为 1–80 个可见字符 / Preset name must be 1–80 printable characters')
-  if (!validFrameSize(width, height)) throw new Error('宽高必须为 1–100000 的整数 / Width and height must be integers from 1 to 100000')
+  if (!clean || clean.length > 80 || /[\u0000-\u001f\u007f]/.test(clean)) {
+    throw new Error(en ? 'Preset name must be 1–80 printable characters' : '预设名称须为 1–80 个可见字符')
+  }
+  if (!validFrameSize(width, height)) {
+    throw new Error(en ? 'Width and height must be integers from 1 to 100000' : '宽高必须为 1–100000 的整数')
+  }
   const current = loadCustomFramePresets()
-  if (current.length >= MAX_CUSTOM_FRAME_PRESETS) throw new Error('自定义画框预设数量已达上限 / Custom frame preset limit reached')
+  if (current.length >= MAX_CUSTOM_FRAME_PRESETS) {
+    throw new Error(en ? 'Custom frame preset limit reached' : '自定义画框预设数量已达上限')
+  }
+  const normalizedName = clean.toLocaleLowerCase()
+  if (current.some(item => item.name.trim().toLocaleLowerCase() === normalizedName)) {
+    throw new Error(en ? 'A custom frame preset with this name already exists' : '已存在同名的自定义画框预设')
+  }
   const preset = { id: `custom-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`, name: clean, width, height }
   persistCustomFramePresets([...current, preset])
   return preset
@@ -354,12 +378,16 @@ export function createPresetFrame(editor: Editor, size: { name: string; width: n
   let widthComparison = 0, heightComparison = 0
   try {
     if (!validFrameSize(size.width,size.height)) return { ok: false, error: '宽高必须为 1–100000 的整数' }
+    if (editor.readOnly) {
+      outcome = ActionOutcome.blocked; reason = ActionReason.validation
+      return { ok: false, error: '只读文档不能创建画板' }
+    }
     if (editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) {
       outcome = ActionOutcome.blocked; reason = ActionReason.busy
       return { ok: false, error: '请先结束当前输入或操作' }
     }
     const { doc, page, view } = editor.state, owner = doc.pages.find(p => p.id === page)
-    if (!owner) return { ok: false, error: '当前页面不可用' }
+    if (!owner || isProtectedPage(doc, page)) return { ok: false, error: '当前页面不可用' }
     let x = (80 - view.x) / view.zoom, y = (80 - view.y) / view.zoom
     const sketch = interfacePreference.getSnapshot().uiMode === 'sketch'
     const section = sketch ? sketchTemplateSection(editor) : undefined
@@ -407,6 +435,7 @@ export function createPresetFrame(editor: Editor, size: { name: string; width: n
     }
     frame.name = size.name || (interfacePreference.getSnapshot().locale === 'en' ? 'Custom frame' : '自定义画板')
     const result = editor.change(frame.graphic ? '创建图形模板' : '创建设备画板', draft => {
+      if (isProtectedPage(draft, page)) throw new Error('当前页面不可用')
       if (frame.graphic && draft.schemaVersion < 23) draft.schemaVersion = 23
       draft.nodes[frame.id] = frame
       if (section) {
@@ -427,9 +456,10 @@ export function createPresetFrame(editor: Editor, size: { name: string; width: n
   }
 }
 
-export type FrameSizePresetGate = 'ready' | 'locked' | 'instance' | 'graphic' | 'unavailable' | 'stale'
+export type FrameSizePresetGate = 'ready' | 'locked' | 'protected' | 'instance' | 'graphic' | 'unavailable' | 'stale'
 const framePresetRefusalText: Record<Exclude<FrameSizePresetGate, 'ready'>, string> = {
   locked: '画板已锁定',
+  protected: '只读文档或受保护页面不能修改画板尺寸',
   instance: '组件实例不能直接套用画板尺寸预设',
   graphic: '图形容器不使用画板尺寸预设',
   unavailable: '请先选中一个画板',
@@ -455,11 +485,20 @@ function owningPage(doc: DesignDocument, id: string, parents: ReadonlyMap<string
   }
 }
 /** Ordinary selected frames only. Graphic containers stay on their own template path. */
-export function frameSizePresetGate(doc: DesignDocument, page: string, selection: readonly string[], parents: ReadonlyMap<string, string>, frameId?: string): FrameSizePresetGate {
+export function frameSizePresetGate(
+  doc: DesignDocument,
+  page: string,
+  selection: readonly string[],
+  parents: ReadonlyMap<string, string>,
+  frameId?: string,
+  readOnly = false,
+): FrameSizePresetGate {
+  if (readOnly || isProtectedPage(doc, page)) return 'protected'
   const id = frameId ?? (selection.length === 1 ? selection[0] : '')
   if (!id || selection.length !== 1 || selection[0] !== id) return frameId ? 'stale' : 'unavailable'
   const target = doc.nodes[id]
   if (!target || target.kind !== 'frame') return frameId ? 'stale' : 'unavailable'
+  if (protectedNodeReason(doc, id, createProtectedNodeScope(doc, parents)) !== null) return 'protected'
   if (target.graphic) return 'graphic'
   if (target.instance || target.instanceOrigin) return 'instance'
   if (chainLocked(doc, id, parents)) return 'locked'
@@ -484,10 +523,11 @@ function parentStretchOwnsSize(doc: DesignDocument, id: string, parents: Readonl
  * A result that does not keep the requested size is refused before history. */
 export function applyFrameSizePreset(editor: Editor, size: { width: number; height: number }, frameId?: string) {
   if (!validFrameSize(size.width, size.height)) return { ok: false as const, error: '宽高必须为 1–100000 的整数' }
+  if (editor.readOnly) return { ok: false as const, error: framePresetRefusalText.protected }
   if (editor.state.busy || editor.interactionActive || !commitPendingEdits(editor))
     return { ok: false as const, error: '请先结束当前输入或操作' }
   const id = frameId ?? (editor.state.selection.length === 1 ? editor.state.selection[0] : '')
-  const gate = frameSizePresetGate(editor.state.doc, editor.state.page, editor.state.selection, editor.parentMap(), frameId)
+  const gate = frameSizePresetGate(editor.state.doc, editor.state.page, editor.state.selection, editor.parentMap(), frameId, editor.readOnly)
   if (gate !== 'ready') return { ok: false as const, error: framePresetRefusalText[gate] }
   const target = editor.state.doc.nodes[id]
   if (!target) return { ok: false as const, error: framePresetRefusalText.stale }
@@ -496,10 +536,16 @@ export function applyFrameSizePreset(editor: Editor, size: { width: number; heig
   if (parentStretchOwnsSize(editor.state.doc, id, editor.parentMap()))
     return { ok: false as const, error: '父级自动布局会改写该画板尺寸，预设未应用' }
   const source = editor.state.doc
+  const pageId = editor.state.page
   const result = editor.change('应用画板尺寸预设', draft => {
+    const draftParents = allParents(draft)
+    const protectedScope = createProtectedNodeScope(draft, draftParents)
+    if (isProtectedPage(draft, pageId) || protectedNodeReason(draft, id, protectedScope) !== null)
+      throw new Error(framePresetRefusalText.protected)
     const node = draft.nodes[id]
-    if (!node || node.kind !== 'frame' || node.graphic || node.instance || node.instanceOrigin || node.locked)
+    if (!node || node.kind !== 'frame' || node.graphic || node.instance || node.instanceOrigin || isEffectivelyLocked(draft, id, draftParents))
       throw new Error(framePresetRefusalText.stale)
+    unbindNodeProperties(node, ['width', 'height'])
     node.width = size.width
     node.height = size.height
     if (node.sizing || node.layout && node.layout.mode !== 'none') {
@@ -507,6 +553,9 @@ export function applyFrameSizePreset(editor: Editor, size: { width: number; heig
       delete sizing.widthRatio
       delete sizing.heightRatio
       node.sizing = sizing
+    }
+    if (source.nodes[id]) {
+      rebaseNodeLocalGeometryAnimations(draft, source.nodes[id], node)
     }
     if (interfacePreference.getSnapshot().uiMode === 'sketch' && !sketchFrameAdjustsContent(source, node)) {
       const patches = sketchFrameContentPatches(source, id, { width: size.width, height: size.height, sizing: node.sizing })

@@ -386,6 +386,10 @@ export function setSketchColorModes(
   }
   if (cleaned.some(mode => !validSketchModeName(mode))) throw new Error('颜色模式无效')
   if (!collectionId || collectionId.includes('/')) throw new Error('颜色模式无效')
+  const existingBeforeInit = doc.designSystem?.collections[collectionId]
+  if (existingBeforeInit?.extendsCollectionId?.trim()) {
+    throw new Error('扩展变量集合的模式继承自父集合，请在父集合中修改模式')
+  }
   const system = (doc.designSystem ??= emptySystem())
   const existing = system.collections[collectionId]
   const chosenDefault = defaultMode && cleaned.includes(defaultMode)

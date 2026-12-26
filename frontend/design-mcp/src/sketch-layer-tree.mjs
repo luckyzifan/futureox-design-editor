@@ -100,6 +100,33 @@ function escapeText(value, max = 120) {
   return JSON.stringify(text.length > max ? text.slice(0, max) + '…' : text)
 }
 
+function formatGridTrack(track) {
+  if (!isRecord(track) || typeof track.mode !== 'string') return ''
+  const hasMin = Number.isFinite(track.min)
+  const hasMax = Number.isFinite(track.max)
+  if (hasMin || hasMax) {
+    if (track.mode === 'flex' && Number.isFinite(track.value)) {
+      return `minmax(${hasMin ? `${track.min}px` : '0px'},${track.value}fr)`
+    }
+    if (track.mode === 'hug') {
+      return `minmax(${hasMin ? `${track.min}px` : 'hug'},${hasMax ? `${track.max}px` : 'hug'})`
+    }
+    if (track.mode === 'fixed' && Number.isFinite(track.value)) {
+      return `minmax(${hasMin ? track.min : track.value}px,${hasMax ? track.max : track.value}px)`
+    }
+    return ''
+  }
+  if (track.mode === 'hug') return 'hug'
+  if (track.mode === 'flex' && Number.isFinite(track.value)) return `${track.value}fr`
+  if (track.mode === 'fixed' && Number.isFinite(track.value)) return `${track.value}px`
+  return ''
+}
+
+function formatGridTracks(tracks) {
+  if (!Array.isArray(tracks) || !tracks.length) return ''
+  return tracks.map(formatGridTrack).filter(Boolean).join(',')
+}
+
 function layerLine(node, depth) {
   const indent = '  '.repeat(depth + 1)
   const name = typeof node.name === 'string' ? node.name : ''
@@ -119,7 +146,17 @@ function layerLine(node, depth) {
   }
   if (node.layout && node.layout.mode !== 'none') {
     const padding = Array.isArray(node.layout.padding) ? node.layout.padding.join(',') : ''
-    parts.push(`stack=${node.layout.mode} gap=${node.layout.gap} padding=${padding}`)
+    const layoutParts = [`stack=${node.layout.mode}`, `gap=${node.layout.gap}`]
+    if (node.layout.mode === 'grid') {
+      if (Number.isFinite(node.layout.lineGap)) layoutParts.push(`lineGap=${node.layout.lineGap}`)
+      if (Number.isInteger(node.layout.columns) && node.layout.columns > 0) layoutParts.push(`columns=${node.layout.columns}`)
+      const cols = formatGridTracks(node.layout.gridColumns)
+      if (cols) layoutParts.push(`gridColumns=${cols}`)
+      const rows = formatGridTracks(node.layout.gridRows)
+      if (rows) layoutParts.push(`gridRows=${rows}`)
+    }
+    layoutParts.push(`padding=${padding}`)
+    parts.push(layoutParts.join(' '))
   }
   if (node.visible === false) parts.push('hidden')
   if (node.locked) parts.push('locked')
@@ -204,21 +241,23 @@ export async function readSketchLayerTree(operation, args, context, terminalSign
   if (!validName(doc.name) || !Array.isArray(doc.pages) || !isRecord(doc.nodes) || !counter(doc.nodeCount)) {
     return failure(layerTreeName, 'invalid_document_snapshot', 'The native overview did not contain a complete layer tree.')
   }
-  if (doc.pages.length > limits.pages || doc.nodeCount > limits.nodes) {
-    return failure(layerTreeName, 'document_limit', 'The local document exceeds the layer-tree page or node limit; no partial summary was returned.')
-  }
   const hiddenResult = hiddenPageIds(doc)
   if (hiddenResult.error) return hiddenResult.error
   const hiddenPages = hiddenResult.hidden
   const all = new Set()
   const visibleNodes = new Set()
+  const hiddenNodes = new Set()
   const pageRows = []
   for (const page of doc.pages) {
     if (!isRecord(page) || !validId(page.id) || !validName(page.name) || !Array.isArray(page.children)) {
       return failure(layerTreeName, 'invalid_document_snapshot', 'The native snapshot has an invalid page.')
     }
-    if (page.children.length > limits.nodes) return failure(layerTreeName, 'document_limit', 'The local document exceeds the layer-tree node limit; no partial summary was returned.')
     const isHiddenPage = hiddenPages.has(page.id)
+    if (!isHiddenPage) {
+      if (pageRows.length + 1 > limits.pages || page.children.length > limits.nodes) {
+        return failure(layerTreeName, 'document_limit', 'The local document exceeds the layer-tree page or node limit; no partial summary was returned.')
+      }
+    }
     const todo = [...page.children].map(id => ({ id, depth: 0 }))
     while (todo.length) {
       const { id, depth } = todo.pop()
@@ -227,15 +266,69 @@ export async function readSketchLayerTree(operation, args, context, terminalSign
         return failure(layerTreeName, 'invalid_document_snapshot', 'The native snapshot has an incomplete or inconsistent layer tree.')
       }
       all.add(id)
-      if (!isHiddenPage) visibleNodes.add(id)
-      if (all.size > limits.nodes) return failure(layerTreeName, 'document_limit', 'The local document exceeds the layer-tree node limit; no partial summary was returned.')
+      if (isHiddenPage) {
+        hiddenNodes.add(id)
+      } else {
+        visibleNodes.add(id)
+        if (visibleNodes.size > limits.nodes) {
+          return failure(layerTreeName, 'document_limit', 'The local document exceeds the layer-tree node limit; no partial summary was returned.')
+        }
+      }
       const node = doc.nodes[id]
-      if (todo.length + node.children.length > limits.nodes) return failure(layerTreeName, 'document_limit', 'The local document exceeds the layer-tree node limit; no partial summary was returned.')
+      if (!isHiddenPage && todo.length + node.children.length > limits.nodes) {
+        return failure(layerTreeName, 'document_limit', 'The local document exceeds the layer-tree node limit; no partial summary was returned.')
+      }
       for (let i = node.children.length - 1; i >= 0; i--) todo.push({ id: node.children[i], depth: depth + 1 })
     }
     if (!isHiddenPage) pageRows.push(page)
   }
-  if (all.size !== doc.nodeCount) {
+  // Exclude hidden/protected external library pages from the user-query node budget.
+  if (doc.nodeCount - hiddenNodes.size > limits.nodes) {
+    return failure(layerTreeName, 'document_limit', 'The local document exceeds the layer-tree page or node limit; no partial summary was returned.')
+  }
+  // Validate legitimate unattached archived main components (and their subtrees)
+  // that live in `doc.nodes` without being mounted under `pages[].children`.
+  const unmounted = []
+  for (const key of Object.keys(doc.nodes)) {
+    if (all.has(key)) continue
+    const node = doc.nodes[key]
+    if (!validId(key) || !isRecord(node) || node.id !== key || !Array.isArray(node.children)) {
+      return failure(layerTreeName, 'invalid_document_snapshot', 'The native snapshot has an incomplete or inconsistent layer tree.')
+    }
+    unmounted.push(key)
+  }
+  const archivedNodes = new Set()
+  if (unmounted.length) {
+    const unmountedChildIds = new Set()
+    for (const id of unmounted) {
+      for (const childId of doc.nodes[id].children) {
+        if (!validId(childId) || all.has(childId) || !Object.hasOwn(doc.nodes, childId)) {
+          return failure(layerTreeName, 'invalid_document_snapshot', 'The native snapshot has an incomplete or inconsistent layer tree.')
+        }
+        unmountedChildIds.add(childId)
+      }
+    }
+    const archivedRoots = unmounted.filter(id => !unmountedChildIds.has(id))
+    for (const rootId of archivedRoots) {
+      const rootNode = doc.nodes[rootId]
+      if (!rootNode.component && !rootNode.componentSet) {
+        return failure(layerTreeName, 'invalid_document_snapshot', 'The native snapshot does not contain the complete page layer trees.')
+      }
+      const stack = [rootId]
+      while (stack.length) {
+        const id = stack.pop()
+        if (archivedNodes.has(id) || all.has(id) || !Object.hasOwn(doc.nodes, id)) {
+          return failure(layerTreeName, 'invalid_document_snapshot', 'The native snapshot has an incomplete or inconsistent layer tree.')
+        }
+        archivedNodes.add(id)
+        for (const childId of doc.nodes[id].children) stack.push(childId)
+      }
+    }
+    if (archivedNodes.size !== unmounted.length) {
+      return failure(layerTreeName, 'invalid_document_snapshot', 'The native snapshot does not contain the complete page layer trees.')
+    }
+  }
+  if (all.size + archivedNodes.size !== doc.nodeCount) {
     return failure(layerTreeName, 'invalid_document_snapshot', 'The native snapshot does not contain the complete page layer trees.')
   }
   if (args.pageID !== undefined) {

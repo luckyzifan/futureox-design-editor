@@ -1,4 +1,5 @@
 /** Sketch 2026.4.1 Text Shared Styles, Include Color/Alignment/Corners, and Layer > Shared Style (11 commands). */
+import { editInstanceOverride, instanceDescendantSource } from './components'
 import { emptySystem, variableValue } from './design-system'
 import { cloneValue } from './draft'
 import type { Editor } from './engine'
@@ -7,12 +8,15 @@ import { isEffectivelyLocked } from './layer-lock'
 import { interfacePreference } from './interface-preference'
 import { uid, type DesignDocument, type DesignNode } from './model'
 import { commitPendingEdits } from './pending-edits'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 import { hasControlCharacters } from './shared/text'
 import { editableAsset } from './sketch-assets'
 import {
   bumpStyleEffectsSchema,
   captureLayerStyle,
   copyLayerStyle,
+  hasActiveProtectedStyleConsumer,
+  isSketchStyleOverrideBlocked,
   linkedLayerStyle,
   reconcileUpdatedStyleBindings,
   resetSketchLayerStyle,
@@ -82,21 +86,96 @@ export function keepSketchTextStyleEdit(doc: DesignDocument, node: DesignNode, b
 }
 
 function mutableSingleSelection(editor: Editor): DesignNode | undefined {
-  if (editor.state.busy || editor.interactionActive || editor.state.selection.length !== 1) return undefined
+  if (editor.readOnly || editor.state.busy || editor.interactionActive || editor.state.selection.length !== 1) return undefined
   const id = editor.state.selection[0]
   if (editor.topSelection()[0] !== id) return undefined
-  const node = editor.state.doc.nodes[id]
-  if (!node || isEffectivelyLocked(editor.state.doc, node.id, editor.parentMap()) || node.instance) return undefined
+  const doc = editor.state.doc
+  if (isProtectedPage(doc, editor.state.page)) return undefined
+  const node = doc.nodes[id]
+  if (!node || node.instance) return undefined
+  const parents = editor.parentMap()
+  const scope = createProtectedNodeScope(doc, parents)
+  if (isEffectivelyLocked(doc, node.id, parents) || protectedNodeReason(doc, node.id, scope) !== null) return undefined
+  if (isSketchStyleOverrideBlocked(doc, node, parents, node.kind === 'text' ? 'text' : 'layer', scope)) return undefined
   return node
+}
+
+function canMutateDraftStyleNode(
+  draft: DesignDocument,
+  pageId: string,
+  node: DesignNode | undefined,
+  category: 'layer' | 'text',
+): node is DesignNode {
+  if (!node || node.instance || isProtectedPage(draft, pageId)) return false
+  const parents = allParents(draft)
+  const scope = createProtectedNodeScope(draft, parents)
+  if (isEffectivelyLocked(draft, node.id, parents) || protectedNodeReason(draft, node.id, scope) !== null) return false
+  return !isSketchStyleOverrideBlocked(draft, node, parents, category, scope)
+}
+
+function clearInstanceTextOverrideBindings(fields: Record<string, unknown>, includeColor: boolean) {
+  const raw = fields.bindings
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return
+  const prefixes = [
+    'fontSize', 'textStyle.fontId', 'textStyle.weight', 'textStyle.italic',
+    'textStyle.textCase', 'textStyle.letterSpacing', 'textStyle.lineHeight',
+    'textStyle.lineHeightPixels', 'textStyle.paragraphSpacing', 'textStyle.paragraphIndent',
+    'textStyle.align', 'textStyle.verticalAlign',
+  ]
+  if (includeColor) prefixes.push('fills')
+  const next = { ...(raw as Record<string, string>) }
+  let changed = false
+  for (const key of Object.keys(next)) {
+    const runColor = includeColor && /^textRuns\.\d+\.color(?:\.|$)/.test(key)
+    const runTypo = /^textRuns\.\d+\.(?:fontId|fontSize|weight|italic|letterSpacing|textCase|lineHeight|features|variations|underline|strikethrough)(?:\.|$)/.test(key)
+    if (runColor || runTypo || prefixes.some(prefix => key === prefix || key.startsWith(`${prefix}.`))) {
+      delete next[key]
+      changed = true
+    }
+  }
+  if (!changed) return
+  if (Object.keys(next).length) fields.bindings = next
+  else delete fields.bindings
+}
+
+function detachInstanceStyleRef(
+  draft: DesignDocument,
+  selected: DesignNode,
+  channel: 'textStyle' | 'fills',
+) {
+  const sourceNode = instanceDescendantSource(draft, selected.id)
+  const nextRefs = { ...(selected.styleRefs ?? {}) }
+  delete nextRefs[channel]
+  editInstanceOverride(draft, selected.id, fields => {
+    if (channel === 'textStyle') {
+      if (sourceNode && selected.fontSize !== sourceNode.fontSize) fields.fontSize = selected.fontSize
+      if (sourceNode && !equalValue(selected.textStyle, sourceNode.textStyle)) fields.textStyle = cloneValue(selected.textStyle)
+      if (sourceNode && !equalValue(selected.fills, sourceNode.fills)) fields.fills = cloneValue(selected.fills)
+      if (sourceNode && !equalValue(selected.textRuns, sourceNode.textRuns)) fields.textRuns = cloneValue(selected.textRuns)
+      delete fields.sketchTextStyleOverridden
+    } else {
+      if (sourceNode && !equalValue(selected.fills, sourceNode.fills)) fields.fills = cloneValue(selected.fills)
+      if (sourceNode && !selected.styleRefs?.strokes && !equalValue(selected.strokes, sourceNode.strokes)) fields.strokes = cloneValue(selected.strokes)
+      if (sourceNode && !selected.styleRefs?.effects && !equalValue(selected.effects, sourceNode.effects)) fields.effects = cloneValue(selected.effects)
+      delete fields.sketchLayerStyleOverridden
+    }
+    if (equalValue(sourceNode?.styleRefs ?? {}, nextRefs)) delete fields.styleRefs
+    else fields.styleRefs = nextRefs
+  })
 }
 
 export function detachSketchTextStyle(editor: Editor): boolean {
   const node = mutableSingleSelection(editor)
   if (!node || !linkedTextStyle(editor.state.doc, node)) return false
   if (!commitPendingEdits(editor)) return false
+  const pageId = editor.state.page
   const res = editor.change('解除字符样式', draft => {
     const selected = draft.nodes[node.id]
-    if (!selected || selected.kind !== 'text' || !selected.styleRefs?.textStyle) return
+    if (!canMutateDraftStyleNode(draft, pageId, selected, 'text') || selected.kind !== 'text' || !selected.styleRefs?.textStyle) return
+    if (selected.instanceOrigin) {
+      detachInstanceStyleRef(draft, selected, 'textStyle')
+      return
+    }
     delete selected.styleRefs.textStyle
     delete selected.sketchTextStyleOverridden
     if (!Object.keys(selected.styleRefs).length) delete selected.styleRefs
@@ -109,10 +188,28 @@ export function resetSketchTextStyle(editor: Editor): boolean {
   const linked = node ? linkedTextStyle(editor.state.doc, node) : undefined
   if (!node || !linked) return false
   if (!commitPendingEdits(editor)) return false
+  const pageId = editor.state.page
   const res = editor.change('还原字符样式', draft => {
     const selected = draft.nodes[node.id]
     const style = draft.designSystem?.styles[linked.id]
-    if (!selected || selected.kind !== 'text' || style?.kind !== 'text') return
+    if (!canMutateDraftStyleNode(draft, pageId, selected, 'text') || selected.kind !== 'text' || style?.kind !== 'text') return
+    if (selected.instanceOrigin) {
+      const typ = style.value as Typography
+      const includeColor = typ.includeColor !== false && typ.color !== undefined && !selected.styleRefs?.fills
+      const sourceNode = instanceDescendantSource(draft, selected.id)
+      const nextRefs = { ...(selected.styleRefs ?? {}), textStyle: linked.id }
+      editInstanceOverride(draft, selected.id, fields => {
+        delete fields.fontSize
+        delete fields.textStyle
+        delete fields.textRuns
+        if (includeColor) delete fields.fills
+        delete fields.sketchTextStyleOverridden
+        clearInstanceTextOverrideBindings(fields, includeColor)
+        if (equalValue(sourceNode?.styleRefs ?? {}, nextRefs)) delete fields.styleRefs
+        else fields.styleRefs = nextRefs
+      })
+      return
+    }
     applyAssetTextStyle(draft, selected, linked.id, style.value as Typography)
     delete selected.sketchTextStyleOverridden
   })
@@ -124,13 +221,20 @@ export function updateSketchTextStyle(editor: Editor, styleId?: string): boolean
   if (!node || node.kind !== 'text') return false
   const targetId = styleId ?? node.styleRefs?.textStyle
   if (!targetId) return false
-  const style = editor.state.doc.designSystem?.styles[targetId]
-  if (!style || style.kind !== 'text' || !editableAsset(editor.state.doc, 'text', targetId)) return false
+  const doc = editor.state.doc
+  const style = doc.designSystem?.styles[targetId]
+  if (!style || style.kind !== 'text' || !editableAsset(doc, 'text', targetId)) return false
+  const initialScope = createProtectedNodeScope(doc, editor.parentMap())
+  if (hasActiveProtectedStyleConsumer(doc, targetId, 'textStyle', initialScope)) return false
   if (!commitPendingEdits(editor)) return false
+  const pageId = editor.state.page
   const res = editor.change('更新字符样式', draft => {
     const source = draft.nodes[node.id]
     const current = draft.designSystem?.styles[targetId]
-    if (!source || source.kind !== 'text' || current?.kind !== 'text') return
+    if (!canMutateDraftStyleNode(draft, pageId, source, 'text') || source.kind !== 'text' || current?.kind !== 'text') return
+    const draftParents = allParents(draft)
+    const protectedScope = createProtectedNodeScope(draft, draftParents)
+    if (hasActiveProtectedStyleConsumer(draft, targetId, 'textStyle', protectedScope)) return
     const previousValue = cloneValue(current.value) as Typography
     const resolvedPreviousValue = cloneValue(previousValue)
     const draftSystem = draft.designSystem
@@ -154,7 +258,6 @@ export function updateSketchTextStyle(editor: Editor, styleId?: string): boolean
     }
     const next = captureTextStyle(source, current.name, previousValue)
     const nextValue = next.value as Typography
-    const draftParents = allParents(draft)
     const nextBindings = reconcileUpdatedStyleBindings(
       draft,
       source,
@@ -167,21 +270,37 @@ export function updateSketchTextStyle(editor: Editor, styleId?: string): boolean
     if (nextBindings) current.bindings = nextBindings
     else delete current.bindings
     if (draft.schemaVersion < 4) draft.schemaVersion = 4
-    source.styleRefs = { ...source.styleRefs, textStyle: targetId }
-    delete source.sketchTextStyleOverridden
     const includeColor = nextValue.includeColor !== false && nextValue.color !== undefined
     const includeAlignment = nextValue.includeAlignment !== false
-    const clearFields = ['fontSize', 'textStyle.fontId', 'textStyle.weight', 'textStyle.italic',
-      'textStyle.textCase', 'textStyle.letterSpacing', 'textStyle.lineHeight',
-      'textStyle.lineHeightPixels', 'textStyle.paragraphSpacing', 'textStyle.paragraphIndent']
-    if (includeAlignment) clearFields.push('textStyle.align', 'textStyle.verticalAlign')
-    if (includeColor && !source.styleRefs.fills) clearFields.push('fills')
-    clearSketchStyleBindings(source, clearFields)
-    clearSketchTextRunStyleBindings(source, includeColor && !source.styleRefs.fills)
+    if (source.instanceOrigin) {
+      const sourceNode = instanceDescendantSource(draft, source.id)
+      const nextRefs = { ...(source.styleRefs ?? {}), textStyle: targetId }
+      editInstanceOverride(draft, source.id, fields => {
+        delete fields.fontSize
+        delete fields.textStyle
+        delete fields.textRuns
+        if (includeColor && !source.styleRefs?.fills) delete fields.fills
+        delete fields.sketchTextStyleOverridden
+        clearInstanceTextOverrideBindings(fields, includeColor && !source.styleRefs?.fills)
+        if (equalValue(sourceNode?.styleRefs ?? {}, nextRefs)) delete fields.styleRefs
+        else fields.styleRefs = nextRefs
+      })
+    } else {
+      source.styleRefs = { ...source.styleRefs, textStyle: targetId }
+      delete source.sketchTextStyleOverridden
+      const clearFields = ['fontSize', 'textStyle.fontId', 'textStyle.weight', 'textStyle.italic',
+        'textStyle.textCase', 'textStyle.letterSpacing', 'textStyle.lineHeight',
+        'textStyle.lineHeightPixels', 'textStyle.paragraphSpacing', 'textStyle.paragraphIndent']
+      if (includeAlignment) clearFields.push('textStyle.align', 'textStyle.verticalAlign')
+      if (includeColor && !source.styleRefs.fills) clearFields.push('fills')
+      clearSketchStyleBindings(source, clearFields)
+      clearSketchTextRunStyleBindings(source, includeColor && !source.styleRefs.fills)
+    }
     const hadResolvedDelta = !equalValue(resolvedPreviousValue, previousValue)
     for (const candidate of Object.values(draft.nodes)) {
       if (candidate.kind !== 'text' || candidate.instanceOrigin || candidate.styleRefs?.textStyle !== targetId) continue
       if (candidate.id === source.id || candidate.sketchTextStyleOverridden) continue
+      if (protectedNodeReason(draft, candidate.id, protectedScope) !== null) continue
       if (isEffectivelyLocked(draft, candidate.id, draftParents)) continue
       inheritSketchTypography(candidate, previousValue, nextValue)
       if (hadResolvedDelta) inheritSketchTypography(candidate, resolvedPreviousValue, nextValue)
@@ -196,14 +315,23 @@ export function createSketchTextStyle(editor: Editor, name: string): string | nu
   if (!title || !node || node.kind !== 'text') return null
   if (!commitPendingEdits(editor)) return null
   let createdId: string | null = null
+  const pageId = editor.state.page
   const res = editor.change('保存字符样式', draft => {
     const selected = draft.nodes[node.id]
-    if (!selected || selected.kind !== 'text') return
+    if (!canMutateDraftStyleNode(draft, pageId, selected, 'text') || selected.kind !== 'text') return
     const system = (draft.designSystem ??= emptySystem())
     const id = uid()
     system.styles[id] = captureTextStyle(selected, title)
-    selected.styleRefs = { ...selected.styleRefs, textStyle: id }
-    delete selected.sketchTextStyleOverridden
+    if (selected.instanceOrigin) {
+      const nextRefs = { ...(selected.styleRefs ?? {}), textStyle: id }
+      editInstanceOverride(draft, selected.id, fields => {
+        fields.styleRefs = nextRefs
+        delete fields.sketchTextStyleOverridden
+      })
+    } else {
+      selected.styleRefs = { ...selected.styleRefs, textStyle: id }
+      delete selected.sketchTextStyleOverridden
+    }
     if (draft.schemaVersion < 4) draft.schemaVersion = 4
     createdId = id
   })
@@ -366,11 +494,26 @@ export function editSketchSharedStyle(editor: Editor, command: SketchSharedStyle
       const title = node.name.trim() || (isText ? 'Text Style' : 'Layer Style')
       if (isText) return createSketchTextStyle(editor, title) !== null
       if (!commitPendingEdits(editor)) return false
+      const pageId = editor.state.page
       return editor.change('保存共享样式', draft => {
         const selected = draft.nodes[node.id]
-        if (!selected || selected.locked) return
+        if (!canMutateDraftStyleNode(draft, pageId, selected, 'layer')) return
         const system = (draft.designSystem ??= emptySystem())
         const id = uid()
+        if (selected.instanceOrigin) {
+          const captured = captureLayerStyle(selected, title, sketchLayerPreference.getSnapshot().newLayerStyleIncludeCorners)
+          system.styles[id] = captured
+          if (selected.sketchFade) writeSharedStyleFade(draft, id, selected.sketchFade)
+          writeSharedStyleContext(draft, id, captureSharedContext(selected))
+          const nextRefs = { ...(selected.styleRefs ?? {}), fills: id }
+          editInstanceOverride(draft, selected.id, fields => {
+            fields.styleRefs = nextRefs
+            delete fields.sketchLayerStyleOverridden
+          })
+          draft.schemaVersion = Math.max(12, draft.schemaVersion) as DesignDocument['schemaVersion']
+          bumpStyleEffectsSchema(draft, captured.effects, selected.sketchFade)
+          return
+        }
         const previousKey = selected.styleRefs?.fills
         const previous = system.styles[previousKey || '']
         if (previous?.kind === 'paint' && !selected.sketchLayerStyleOverridden)
@@ -395,9 +538,14 @@ export function editSketchSharedStyle(editor: Editor, command: SketchSharedStyle
       if (isText) return detachSketchTextStyle(editor)
       if (!layerLink) return false
       if (!commitPendingEdits(editor)) return false
+      const pageId = editor.state.page
       return editor.change('解除图层样式', draft => {
         const selected = draft.nodes[node.id]
-        if (!selected || selected.styleRefs?.fills !== layerLink.id) return
+        if (!canMutateDraftStyleNode(draft, pageId, selected, 'layer') || selected.styleRefs?.fills !== layerLink.id) return
+        if (selected.instanceOrigin) {
+          detachInstanceStyleRef(draft, selected, 'fills')
+          return
+        }
         delete selected.sketchLayerStyleOverridden
         delete selected.styleRefs.fills
         if (!Object.keys(selected.styleRefs).length) delete selected.styleRefs
