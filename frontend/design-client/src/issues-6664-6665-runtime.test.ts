@@ -110,6 +110,9 @@ describe('#6664 defect 1: On drag + Smart Animate resolves dragged layer displac
     expect(targetState.transition?.frameDelta).toEqual([0, 100])
     const delta = resolveSmartAnimateDragDelta(doc, targetState, toggle.id)
     expect(delta).toEqual([100, 0])
+    const rotated = structuredClone(doc)
+    rotated.nodes[toggle.id].transform = [0, 1.5, -1.5, 0, 180, 40]
+    expect(resolveSmartAnimateDragDelta(rotated, targetState, toggle.id)).toEqual([0, 150])
     const axis = resolveDragScrubAxis(undefined, delta)
     expect(axis).toEqual({ axis: 'x', sign: 1 })
     expect(computeDragScrubProgress(100, 0, 100, axis.axis, axis.sign)).toBe(1)
