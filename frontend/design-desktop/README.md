@@ -145,6 +145,9 @@ a full-density changed frame on release and byte-identical pixels on undo.
 The separate `--full` runs require hardware WebGPU. They zoom to each of five
 children with Shift+2, move, rotate, move again and undo three times. The
 checks cover hierarchy, effects, transforms, camera and restored content.
+For the nested ellipse, each release must change the exact content pixels.
+Each undo must reproduce the matching intermediate frame, including the
+rotated pose. Release times include waiting for the exact frame.
 
 A visible Windows CPU reference owns moves during WebGPU startup, on
 CPU-only launches and after an exact CPU fallback commits.

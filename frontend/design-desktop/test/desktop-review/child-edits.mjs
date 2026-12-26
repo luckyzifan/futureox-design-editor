@@ -12,7 +12,7 @@ const targets = {
     { path: ['15_ToDo_Add_Task', 'Background', 'Products', 'Print', 'Print icon'], verifySteps: true },
   ],
   sketch117: [
-    { path: ['117', '组合 36', '组合 18', '椭圆 39'] },
+    { path: ['117', '组合 36', '组合 18', '椭圆 39'], verifyPixels: process.platform === 'win32' },
     { path: ['117', '椭圆 7'], effect: 'background-blur' },
     { path: ['117', 'Image'], effect: 'gaussian-blur', image: true },
     { path: ['117', '矩形 5'], effect: 'background-blur' },
@@ -138,7 +138,7 @@ async function exercise({ page, expect, note }, canvas, target) {
       await nextFrame()
       releaseMs.push(Math.round(performance.now() - start))
       const after = await observer.evaluate(snapshot => snapshot(true))
-      if (target.verifySteps) {
+      if (target.verifySteps || target.verifyPixels) {
         await expect(canvas.getByTestId('canvas-selection-outline').first()).toBeVisible()
         const frame = await certifiedPixels(canvas, page, original.zoom)
         assert.notEqual(frame.hash, completed.at(-1).hash, 'CHILD_RENDER_ONE_STEP_BEHIND')
@@ -157,7 +157,7 @@ async function exercise({ page, expect, note }, canvas, target) {
       await page.keyboard.press(undo)
       await expect.poll(async () => (await read()).restored).toBe(index)
       await nextFrame()
-      if (target.verifySteps) {
+      if (target.verifySteps || target.verifyPixels) {
         assert.deepEqual(await certifiedPixels(canvas, page, original.zoom), completed[index], 'CHILD_UNDO_INTERMEDIATE_PIXELS_DIFFER')
       }
     }

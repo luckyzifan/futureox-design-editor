@@ -320,6 +320,18 @@ fn specialize(source: &str, mode: usize, slot: usize) -> Result<String, &'static
         TEXTURE_NORMAL | TEXTURE | EXACT_TEXTURE_NORMAL | EXACT_TEXTURE | GLASS => {
             return Err(INVALID);
         }
+        // Mode 31 normally uses the independent analytic area pipeline.
+        // Only a proven FXC rectangle enters this slot. Its edge fractions
+        // have at most 12 bits, so the product fits binary32 exactly.
+        31 if mode == 31 => {
+            out.push_str(
+                "let cell=floor(p-u(0).xy);
+                 let lo=clamp(u(9).xy-cell,vec2<f32>(0.),vec2<f32>(1.));
+                 let hi=clamp(u(9).zw-cell,vec2<f32>(0.),vec2<f32>(1.));
+                 let extent=hi-lo;
+                 return vec4<f32>(extent.x*extent.y);",
+            );
+        }
         DEVICE_RESOLVE => {
             // Byte device resolve has neither managed samples nor the
             // software raster flag. Preserve the shader's coordinate math.

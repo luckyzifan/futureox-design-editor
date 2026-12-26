@@ -2930,7 +2930,7 @@ impl<'a> Frame<'a> {
         if self.commands > self.command_limit {
             return Err("GPU command work budget exceeded".into());
         }
-        let pipeline = if u[16] == 31. {
+        let pipeline = if u[16] == 31. && u[40] == 0. {
             self.gpu.area_pipeline(self.floating)?
         } else if self.floating && u[16] == 22. {
             self.gpu.float_filter_pipeline()?

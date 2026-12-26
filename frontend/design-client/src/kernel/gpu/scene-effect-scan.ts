@@ -4,6 +4,7 @@ import { isImmutablePacketNodeTable } from './scene-packet'
 import { backdropEffect } from '../render-dependency'
 import { containsRect } from './renderer-surface-math'
 import { sceneScale } from './scene-index'
+import { TILE_SIDE } from '../tile-cache'
 
 /** Device policy and live scene-level paint stay in prepareScene. */
 type SceneEffectScan = Readonly<{
@@ -34,6 +35,16 @@ type SceneEffectScan = Readonly<{
 }>
 
 const scans = new WeakMap<GpuScene['nodes'], SceneEffectScan>()
+
+/** The scene-wide maximum can come from a blur wider than an entire tile.
+ * It does not prove that any drawn pass needs a prefix. On a cold device
+ * use the existing exact reducer for these tiles. Warm prefixes still work. */
+export function deferTileBoxPrefix(coldPrograms: boolean, scene: GpuScene, scan: SceneEffectScan): boolean {
+  const output = scene.output
+  return coldPrograms && !!output && !scene.interactionRetained && !scene.integratedBlur &&
+    !scan.hasAnalyticRegion && scan.maxShadowScaledRadius === 0 &&
+    Math.max(output.w, output.h) <= TILE_SIDE + 2 && scan.maxBoxEffectScaledRadius >= TILE_SIDE
+}
 
 export function sceneEffectScan(scene: GpuScene, checkMaskedBitmap: boolean): SceneEffectScan {
   const nodes = scene.nodes

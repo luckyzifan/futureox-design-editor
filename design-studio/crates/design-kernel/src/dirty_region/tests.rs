@@ -441,6 +441,8 @@ fn analytic_display_uses_resolved_footprints_and_declines_unknown_readers() {
     let parents = crate::render_index::Parents::new(&doc);
     let moved = Transform([1., 0., 0., 1., 40., 56.]);
     let fonts = Fonts::new();
+    let rotated = Transform([0., 1., -1., 0., 40., 56.]);
+    assert!(analytic_display_damage(&doc, &parents, "a", rotated, 1., &fonts).is_none());
     let damage = analytic_display_damage(&doc, &parents, "a", moved, 1., &fonts).unwrap();
     assert_eq!(damage.direct, [[22., 22., 64., 44.], [38., 54., 64., 44.]]);
     assert_eq!(
@@ -677,9 +679,25 @@ fn curved_stroke_uses_its_expanded_outline_at_native_density() {
     })).unwrap());
     let parents = crate::render_index::Parents::new(&doc);
     let next = Transform([1., 0., 0., 1., 60., 32.]);
-    let [old, moved] = outlined_stroke_translation_bounds(&doc, &parents, "a", next, 0.85).unwrap();
+    let [old, moved] = outlined_stroke_pose_bounds(&doc, &parents, "a", next, 0.85).unwrap();
+    let rotated = Transform([0., 1., -1., 0., 60., 32.]);
+    let damage =
+        analytic_display_damage(&doc, &parents, "a", rotated, 0.85, &Fonts::new()).unwrap();
+    assert!(damage.repair_blockers.as_ref().is_some_and(Vec::is_empty));
+    assert_eq!(damage.direct[0], bounds_rect(old));
+    let rotated_bounds = damage.direct[1];
     let old = bounds_rect(old);
     let moved = bounds_rect(moved);
+    assert!((rotated_bounds[2] - old[3]).abs() < 1e-9);
+    assert!((rotated_bounds[3] - old[2]).abs() < 1e-9);
+    let scaled = Transform([0., 2., -2., 0., 60., 32.]);
+    let [before, after] = outlined_stroke_pose_bounds(&doc, &parents, "a", scaled, 0.85).unwrap();
+    let [denser, _] = outlined_stroke_pose_bounds(&doc, &parents, "a", next, 1.7).unwrap();
+    assert_eq!(bounds_rect(before), old);
+    assert!((after[0] - (60. - 2. * (denser[3] - 2.) - 2.)).abs() < 1e-9);
+    assert!((after[3] - (32. + 2. * (denser[2] - 2.) + 2.)).abs() < 1e-9);
+    let too_large = Transform([0., 100., -100., 0., 60., 32.]);
+    assert!(analytic_display_damage(&doc, &parents, "a", too_large, 1., &Fonts::new()).is_none());
     assert!(old[2] > 24. && old[2] < 40.);
     assert!((moved[0] - old[0] - 60.).abs() < 1e-9);
     assert!((moved[1] - old[1] - 32.).abs() < 1e-9);

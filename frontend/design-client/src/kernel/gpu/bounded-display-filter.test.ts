@@ -1,11 +1,12 @@
 import { afterEach, expect, test, vi } from 'vitest'
+import { installTestGlobals } from '../../test-dom'
 import { WebGpuDriver } from './webgpu'
 import { TexturePrefix } from './texture-prefix'
 import { parameters, type GpuScene, type Texture } from './types'
 
 afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.restoreAllMocks() })
 function fixture() {
-  vi.stubGlobal('OffscreenCanvas', class {})
+  installTestGlobals({ OffscreenCanvas: class {} })
   vi.stubEnv('VITE_DESIGN_BOUNDED_DISPLAY_FILTER', '1')
   const chosen: any[] = [], descriptors: any[] = []
   const prefix = { encode: vi.fn((..._args: any[]) => true), lastRenderPasses: 2, scratchBytes: 0,
@@ -118,6 +119,7 @@ test('flag-off, invalid limits, HDR, global native math and exact-output scenes 
 })
 
 test('a bounded shader failure preserves exact readiness and does not repeat compilation or enable a later exact scene', async () => {
+  installTestGlobals({ coreDesktop: { renderDiagnostics: true } })
   const f = fixture(), warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
   f.shader.mockImplementation(descriptor => ({ ...descriptor, getCompilationInfo: async () => ({ messages: descriptor.label === 'Canvas integrated tent'
     ? [{ type: 'error', lineNum: 1, message: 'fixture optional shader failure' } as GPUCompilationMessage] : [] }) }))
@@ -126,6 +128,7 @@ test('a bounded shader failure preserves exact readiness and does not repeat com
   await f.driver.prepareScene(f.scene()); await f.driver.prepareFilters(true)
   expect(f.shader.mock.calls.filter(([d]) => d.label === 'Canvas integrated tent')).toHaveLength(1)
   expect(warn).toHaveBeenCalledTimes(1)
+  expect(warn).toHaveBeenCalledWith('[render-fallback] Bounded display filter unavailable; using exact filters')
   await f.driver.prepareScene(f.scene(32, false)); f.pass(19)
   expect(f.chosen.at(-1).fragment.module.label).toBe('Exact rational filter')
 })

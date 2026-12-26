@@ -1,4 +1,5 @@
 import { afterEach, expect, test, vi } from 'vitest'
+import { installTestGlobals } from '../../test-dom'
 import { canvasBlurPassEligible, canvasBlurSceneEligible } from './canvas-blur-filter'
 import { WebGpuDriver } from './webgpu'
 import { GpuRenderer } from './renderer'
@@ -52,7 +53,7 @@ test('pass metadata separates explicit boxes, tent kernels and unsupported work'
 })
 
 function fixture() {
-  vi.stubGlobal('OffscreenCanvas', class {})
+  installTestGlobals({ OffscreenCanvas: class {} })
   const chosen: any[] = []
   const driver = new WebGpuDriver(true), raw = driver as any
   Object.assign(raw, { device: { features: new Set(), createShaderModule: (d: any) => ({ ...d, getCompilationInfo: async () => ({ messages: [] }) }),
@@ -94,6 +95,7 @@ test('production pass selects the candidate, revokes certificates, and returns t
 })
 
 test('optional pipeline rejection retains exact rendering without repeated preparation', async () => {
+  installTestGlobals({ coreDesktop: { renderDiagnostics: true } })
   const f = fixture(), warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
   const create = f.raw.device.createRenderPipelineAsync
   f.raw.device.createRenderPipelineAsync = vi.fn((d: any) => d.fragment.module.label.startsWith('Canvas') ? Promise.reject(Error('fixture')) : create(d))
@@ -103,6 +105,7 @@ test('optional pipeline rejection retains exact rendering without repeated prepa
   await f.driver.prepareScene(f.scene, true); await f.driver.prepareFilters()
   expect(f.raw.device.createRenderPipelineAsync).toHaveBeenCalledTimes(calls)
   expect(warn).toHaveBeenCalledOnce()
+  expect(warn).toHaveBeenCalledWith('[render-fallback] Canvas blur arithmetic unavailable; using exact filters')
 })
 
 test('a synchronous shader exception balances its error scope before exact fallback', async () => {
