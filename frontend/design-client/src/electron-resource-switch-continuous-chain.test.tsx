@@ -1,8 +1,6 @@
-// DRAFT_NOT_RUN. Tests-only proposal outside the frozen source/active suites.
-// Intended integration location: frontend/design-client/src/ (relative imports).
 // C06 single continuous preview/stack/async session-replacement/resource/history chain.
 // Real mounted Inspector -> actual file input -> production imageData -> Editor/WASM.
-// Only FileReader transport and Image.decode are controlled asynchronous doubles.
+// FileReader transport and delivery after real WASM admission are controlled.
 // jsdom supplies DOM events/File; no mocked Inspector, ownership, history or codec.
 // NOT Electron file-dialog, browser decoder, GPU/pixel or filesystem-save evidence.
 // Reuses the valid 1x1 PNG fixture from model-image-adjust.test.ts; unlike AA== it
@@ -11,7 +9,7 @@
 import { JSDOM } from 'jsdom'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { Buffer } from 'node:buffer'
+import { controlImageAdmission, PNG_BYTES, PNG_DATA } from './__tests__/image-admission.fixture'
 import { mkdtempSync,writeFileSync,readFileSync,rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -38,14 +36,9 @@ const bootstrap = await vi.hoisted(async () => {
 bootstrap.window.close()
 vi.mock('./kernel/Surface',async()=>{const {useLayoutEffect}=await import('react');return {KernelSurface(props:import('./kernel/Surface').SurfaceProps){useLayoutEffect(()=>{props.onPresentation?.({...props,epoch:props.presentationEpoch!,pixelRatio:1,managed:false})},[props.document,props.pageId,props.view,props.width,props.height,props.presentationEpoch,props.onPresentation]);return <div/>}}})
 
-const PNG_DATA = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
-const PNG_BYTES = Uint8Array.from(Buffer.from(PNG_DATA.split(',')[1], 'base64'))
-
-type ReadRequest = { file: File; complete: () => void; completed: boolean }
-type DecodeRequest = { source: string; complete: () => void; completed: boolean }
 let dom: any, root: Root, mount: HTMLDivElement, editor: Editor
 let targetId: string, untouchedId: string, fillId: string
-let files: WeakMap<File, string>, reads: ReadRequest[], decodes: DecodeRequest[]
+let admission: ReturnType<typeof controlImageAdmission>
 let consoleErrors: ReturnType<typeof vi.spyOn>, alertCalls: ReturnType<typeof vi.spyOn>
 
 beforeEach(() => {
@@ -68,56 +61,7 @@ beforeEach(() => {
   vi.stubGlobal('CSS',{escape:(s:string)=>s});dom.window.matchMedia=()=>({matches:false,addEventListener(){},removeEventListener(){}})
   vi.stubGlobal('ResizeObserver',class{observe(){}disconnect(){}});vi.spyOn(dom.window.HTMLCanvasElement.prototype,'getContext').mockReturnValue(null)
   dom.window.HTMLElement.prototype.setPointerCapture=()=>{};dom.window.HTMLElement.prototype.releasePointerCapture=()=>{};dom.window.HTMLElement.prototype.hasPointerCapture=()=>false
-  files = new WeakMap(); reads = []; decodes = []
-
-  vi.stubGlobal('FileReader', class ControlledFileReader {
-    result: string | ArrayBuffer | null = null
-    error: DOMException | null = null
-    onload: ((event: Event) => void) | null = null
-    onerror: ((event: Event) => void) | null = null
-    onabort: ((event: Event) => void) | null = null
-    readAsDataURL(file: File) {
-      // Unknown files are rejected, not turned into a canned successful image.
-      const data = files.get(file)
-      if (data === undefined) {
-        this.error = new DOMException('Unregistered fixture file', 'NotReadableError')
-        this.onerror?.(new Event('error'))
-        return
-      }
-      const request: ReadRequest = {
-        file, completed: false,
-        complete: () => {
-          expect(request.completed).toBe(false)
-          request.completed = true
-          this.result = data
-          this.onload?.(new Event('load'))
-        },
-      }
-      reads.push(request)
-    }
-  })
-  vi.stubGlobal('Image', class ControlledImage {
-    src = ''
-    naturalWidth = 0
-    naturalHeight = 0
-    decode() {
-      // A deterministic timing seam, not evidence of a real browser decode.
-      // The only permitted asset is the valid fixture with known 1x1 dimensions.
-      if (this.src !== PNG_DATA) return Promise.reject(new Error('Unknown image fixture'))
-      return new Promise<void>(resolve => {
-        const request: DecodeRequest = {
-          source: this.src, completed: false,
-          complete: () => {
-            expect(request.completed).toBe(false)
-            request.completed = true
-            this.naturalWidth = 1; this.naturalHeight = 1
-            resolve()
-          },
-        }
-        decodes.push(request)
-      })
-    }
-  })
+  admission = controlImageAdmission()
   mount = document.createElement('div'); document.body.append(mount)
   root = createRoot(mount)
 })
@@ -175,22 +119,14 @@ async function chooseImage(name: string) {
   input.removeEventListener('click', clicked)
   expect(clicked).toHaveBeenCalledOnce()
   const file = new File([Uint8Array.from(PNG_BYTES)], name, { type: 'image/png' })
-  files.set(file, PNG_DATA)
+  admission.files.set(file, PNG_DATA)
   expect(file.size).toBe(PNG_BYTES.length)
   // jsdom cannot open an OS picker. Supply its selected File to the real input,
   // then dispatch the native change event; never invoke React props directly.
   Object.defineProperty(input, 'files', { configurable: true, value: [file] })
   await act(async () => { input.dispatchEvent(new Event('change', { bubbles: true })); await microtasks() })
-  expect(reads.at(-1)?.file).toBe(file)
+  expect(admission.reads.at(-1)?.file).toBe(file)
   return input
-}
-async function completeRead(index: number) {
-  await act(async () => { reads[index].complete(); await microtasks() })
-  expect(decodes[index].source).toBe(PNG_DATA)
-  expect(decodes[index].completed).toBe(false)
-}
-async function completeDecode(index: number) {
-  await act(async () => { decodes[index].complete(); await microtasks() })
 }
 async function draft(input:HTMLInputElement,value:string){await act(async()=>{input.focus();Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(input,value);input.dispatchEvent(new Event('input',{bubbles:true}))})}
 async function click(element:Element){await act(async()=>{element.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true}));await microtasks()})}
@@ -201,11 +137,11 @@ test('C06 Inspector preview stack edits then stale image after same-ID document 
  const color=document.querySelector<HTMLInputElement>('input[aria-label="填充颜色值"]')!;expect(color).not.toBeNull();await draft(color,'#112233');const preview=editor.state.doc;expect(editor.authoredDocument).toBe(original);expect(editor.state.version).toBe(0)
  await click(solid.closest('.property-card')!.querySelector('button[title="上移"]')!);const reordered=editor.state.doc;expect(editor.propertyPreviewActive).toBe(false);expect(editor.state.version).toBe(2);expect(reordered.nodes[targetId].fills.map(p=>p.id)).toEqual([original.nodes[targetId].fills[1].id,fillId]);expect(reordered.nodes[targetId].fills[0].color).toBe('#112233');expect(reordered.nodes[untouchedId]).toEqual(original.nodes[untouchedId])
  const movedSolid=mount.querySelectorAll<HTMLElement>('.paint-editor')[0];await click(movedSolid.closest('.property-card')!.querySelector('button[title="下移"]')!);expect(editor.state.version).toBe(3);expect(editor.state.doc).toEqual(preview)
- const input=await chooseImage('prior-owner.png');await completeRead(0);const waiting=editor.state.doc,revision=editor.state.version,generation=editor.sessionGeneration;expect(waiting.nodes[targetId].fills[0].image).toBeUndefined()
+ const input=await chooseImage('prior-owner.png');await admission.completeRead(0);const waiting=editor.state.doc,revision=editor.state.version,generation=editor.sessionGeneration;expect(waiting.nodes[targetId].fills[0].image).toBeUndefined()
  const replacement=structuredClone(waiting);replacement.name='C06 replacement';replacement.nodes[targetId].fills[0].fit='stretch';replacement.nodes[untouchedId].name='New owner sentinel'
  await act(async()=>{expect(editor.load(replacement,true)).toBe(true);await microtasks()});const adopted=editor.state.doc,adoptedVersion=editor.state.version;expect(editor.sessionGeneration).toBe(generation+1);expect(adoptedVersion).toBe(revision+1);expect(fileInput()).toBe(input);expect(editor.canUndo).toBe(false);expect(editor.canRedo).toBe(false)
- await completeDecode(0);expect(editor.state.doc).toBe(adopted);expect(editor.state.version).toBe(adoptedVersion);expect(editor.state.selection).toEqual([targetId]);expect(alertCalls).not.toHaveBeenCalled()
- expect(await chooseImage('current-owner.png')).toBe(input);await completeRead(1);expect(editor.state.doc).toBe(adopted);await completeDecode(1);const imageDoc=editor.state.doc;expect(imageDoc.nodes[targetId].fills[0].image).toBe(PNG_DATA);expect(imageDoc.nodes[targetId].fills[1]).toEqual(adopted.nodes[targetId].fills[1]);expect(editor.state.version).toBe(adoptedVersion+1)
+ await admission.completeDecode(0);expect(editor.state.doc).toBe(adopted);expect(editor.state.version).toBe(adoptedVersion);expect(editor.state.selection).toEqual([targetId]);expect(alertCalls).not.toHaveBeenCalled()
+ expect(await chooseImage('current-owner.png')).toBe(input);await admission.completeRead(1);expect(editor.state.doc).toBe(adopted);await admission.completeDecode(1);const imageDoc=editor.state.doc;expect(imageDoc.nodes[targetId].fills[0].image).toBe(PNG_DATA);expect(imageDoc.nodes[targetId].fills[1]).toEqual(adopted.nodes[targetId].fills[1]);expect(editor.state.version).toBe(adoptedVersion+1)
  const imagePanel=fileInput().closest('.paint-editor')!,alpha=imagePanel.querySelector<HTMLInputElement>('input[aria-label="不透明度 %"]')!;expect(alpha).not.toBeNull();await draft(alpha,'25');await act(async()=>alpha.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true})));console.log('C06 numeric ownership diagnostic', JSON.stringify({value:alpha.value,validationMessage:alpha.validationMessage,customError:alpha.validity.customError,generationBefore:generation,generationNow:editor.sessionGeneration,version:editor.state.version,expectedVersion:adoptedVersion+2,focused:document.activeElement===alpha,opacity:editor.state.doc.nodes[targetId].fills[0].opacity}));const final=editor.state.doc;expect(final.nodes[targetId].fills[0].opacity).toBe(.25);expect(final.nodes[targetId].fills[0].image).toBe(PNG_DATA);expect(final.nodes[untouchedId]).toEqual(adopted.nodes[untouchedId]);expect(editor.state.version).toBe(adoptedVersion+2)
  await historyKey();expect(editor.state.doc).toEqual(imageDoc);await historyKey();expect(editor.state.doc).toEqual(adopted);expect(editor.canUndo).toBe(false);await historyKey(true);expect(editor.state.doc).toEqual(imageDoc);await historyKey(true);expect(editor.state.doc).toEqual(final);expect(editor.canRedo).toBe(false)
  const bytes=encodeDocumentBinary(final),dir=mkdtempSync(join(tmpdir(),'c06-fd-'));let restored:DesignDocument;try{const path=join(dir,'c06.fd');writeFileSync(path,bytes);const actual=readFileSync(path);expect([...actual]).toEqual([...bytes]);restored=decodeDocumentBinary(new Uint8Array(actual)) as DesignDocument}finally{rmSync(dir,{recursive:true,force:true})}expect(restored!).toEqual(final);const reopened=new Editor(restored as DesignDocument);try{expect(reopened.state.doc).toEqual(final);expect(reopened.state.doc.nodes[targetId].fills[0].image).toBe(PNG_DATA);expect(reopened.canUndo).toBe(false);expect(reopened.state.selection).toEqual([])}finally{reopened.dispose()}

@@ -10,11 +10,10 @@
 import { JSDOM } from 'jsdom'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { Buffer } from 'node:buffer'
+import { controlImageAdmission, PNG_BYTES, PNG_DATA } from './__tests__/image-admission.fixture'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { Inspector } from './Inspector'
 import { RASTER_MIME_ACCEPT } from './image-import'
-import * as imageImport from './image-import'
 import { Editor } from './engine'
 import { blank, node, paint, type DesignDocument } from './model'
 import { interfacePreference } from './interface-preference'
@@ -32,14 +31,9 @@ const bootstrap = await vi.hoisted(async () => {
 })
 bootstrap.window.close()
 
-const PNG_DATA = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
-const PNG_BYTES = Uint8Array.from(Buffer.from(PNG_DATA.split(',')[1], 'base64'))
-
-type ReadRequest = { file: File; complete: () => void; completed: boolean }
-type DecodeRequest = { source: string; complete: () => void; completed: boolean }
 let dom: any, root: Root, mount: HTMLDivElement, editor: Editor
 let targetId: string, untouchedId: string, fillId: string
-let files: WeakMap<File, string>, reads: ReadRequest[], decodes: DecodeRequest[]
+let admission: ReturnType<typeof controlImageAdmission>
 let consoleErrors: ReturnType<typeof vi.spyOn>, alertCalls: ReturnType<typeof vi.spyOn>
 
 beforeEach(() => {
@@ -58,53 +52,7 @@ beforeEach(() => {
   consoleErrors = vi.spyOn(console, 'error') // Call through: do not suppress failures.
   alertCalls = vi.spyOn(globalThis, 'alert')
   interfacePreference.reset()
-  files = new WeakMap(); reads = []; decodes = []
-
-  vi.stubGlobal('FileReader', class ControlledFileReader {
-    result: string | ArrayBuffer | null = null
-    error: DOMException | null = null
-    onload: ((event: Event) => void) | null = null
-    onerror: ((event: Event) => void) | null = null
-    onabort: ((event: Event) => void) | null = null
-    readAsDataURL(file: File) {
-      // Unknown files are rejected, not turned into a canned successful image.
-      const data = files.get(file)
-      if (data === undefined) {
-        this.error = new DOMException('Unregistered fixture file', 'NotReadableError')
-        this.onerror?.(new Event('error'))
-        return
-      }
-      const request: ReadRequest = {
-        file, completed: false,
-        complete: () => {
-          expect(request.completed).toBe(false)
-          request.completed = true
-          this.result = data
-          this.onload?.(new Event('load'))
-        },
-      }
-      reads.push(request)
-    }
-  })
-  // Keep the actual production admission result, but release it only when
-  // the test explicitly advances the ownership race. No fake decoder.
-  const realImageData = imageImport.imageData
-  vi.spyOn(imageImport, 'imageData').mockImplementation(async (...args) => {
-    const result = await realImageData(...args)
-    expect(result).toMatchObject({ data: PNG_DATA, width: 1, height: 1 })
-    await new Promise<void>(resolve => {
-      const request: DecodeRequest = {
-        source: result.data, completed: false,
-        complete: () => {
-          expect(request.completed).toBe(false)
-          request.completed = true
-          resolve()
-        },
-      }
-      decodes.push(request)
-    })
-    return result
-  })
+  admission = controlImageAdmission()
   mount = document.createElement('div'); document.body.append(mount)
   root = createRoot(mount)
 })
@@ -162,13 +110,13 @@ async function chooseImage(name: string) {
   input.removeEventListener('click', clicked)
   expect(clicked).toHaveBeenCalledOnce()
   const file = new File([Uint8Array.from(PNG_BYTES)], name, { type: 'image/png' })
-  files.set(file, PNG_DATA)
+  admission.files.set(file, PNG_DATA)
   expect(file.size).toBe(PNG_BYTES.length)
   // jsdom cannot open an OS picker. Supply its selected File to the real input,
   // then dispatch the native change event; never invoke React props directly.
   Object.defineProperty(input, 'files', { configurable: true, value: [file] })
   await act(async () => { input.dispatchEvent(new Event('change', { bubbles: true })); await microtasks() })
-  expect(reads.at(-1)?.file).toBe(file)
+  expect(admission.reads.at(-1)?.file).toBe(file)
   return input
 }
 function unchanged(before: DesignDocument, version: number) {
@@ -176,14 +124,6 @@ function unchanged(before: DesignDocument, version: number) {
   expect(editor.state.version).toBe(version)
   expect(editor.state.selection).toEqual([targetId])
   expect(editor.canUndo).toBe(false); expect(editor.canRedo).toBe(false)
-}
-async function completeRead(index: number) {
-  await act(async () => { reads[index].complete(); await vi.waitFor(() => expect(decodes).toHaveLength(index + 1), { timeout: 2000 }); await microtasks() })
-  expect(decodes[index].source).toBe(PNG_DATA)
-  expect(decodes[index].completed).toBe(false)
-}
-async function completeDecode(index: number) {
-  await act(async () => { decodes[index].complete(); await microtasks() })
 }
 async function assertAccepted(before: DesignDocument, version: number) {
   const expected = structuredClone(before)
@@ -216,12 +156,12 @@ test('P09a mounted Inspector file input commits a valid image exactly once after
   await mountFixture()
   const before = editor.state.doc, version = editor.state.version
   await chooseImage('accepted.png')
-  expect(reads).toHaveLength(1); expect(decodes).toHaveLength(0)
+  expect(admission.reads).toHaveLength(1); expect(admission.decodes).toHaveLength(0)
   unchanged(before, version)
-  await completeRead(0)
-  expect(decodes).toHaveLength(1)
+  await admission.completeRead(0)
+  expect(admission.decodes).toHaveLength(1)
   unchanged(before, version) // Proves this case reached, but has not skipped, the await.
-  await completeDecode(0)
+  await admission.completeDecode(0)
   await assertAccepted(before, version)
 })
 
@@ -230,8 +170,8 @@ test('P09b mounted Inspector rejects old image completion after same-ID replacem
   const original = editor.state.doc, originalVersion = editor.state.version
   const generation = editor.sessionGeneration, page = editor.state.page
   const input = await chooseImage('old-session.png')
-  await completeRead(0)
-  expect(reads).toHaveLength(1); expect(decodes).toHaveLength(1)
+  await admission.completeRead(0)
+  expect(admission.reads).toHaveLength(1); expect(admission.decodes).toHaveLength(1)
   unchanged(original, originalVersion)
 
   const replacement = structuredClone(original)
@@ -251,7 +191,7 @@ test('P09b mounted Inspector rejects old image completion after same-ID replacem
   expect(fileInput()).toBe(input)
   unchanged(adopted, adoptedVersion)
 
-  await completeDecode(0)
+  await admission.completeDecode(0)
   unchanged(adopted, adoptedVersion)
   expect(editor.state.doc).toEqual(replacement)
   expect(editor.state.doc.nodes[targetId].fills[0].image).toBeUndefined()
@@ -260,11 +200,11 @@ test('P09b mounted Inspector rejects old image completion after same-ID replacem
   // Positive control on the retained DOM input: rejecting the stale result must
   // not accidentally leave image selection permanently inert for the new owner.
   expect(await chooseImage('new-session.png')).toBe(input)
-  expect(reads).toHaveLength(2); expect(decodes).toHaveLength(1)
+  expect(admission.reads).toHaveLength(2); expect(admission.decodes).toHaveLength(1)
   unchanged(adopted, adoptedVersion)
-  await completeRead(1)
-  expect(decodes).toHaveLength(2)
+  await admission.completeRead(1)
+  expect(admission.decodes).toHaveLength(2)
   unchanged(adopted, adoptedVersion)
-  await completeDecode(1)
+  await admission.completeDecode(1)
   await assertAccepted(adopted, adoptedVersion)
 })
