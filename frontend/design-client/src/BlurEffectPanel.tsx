@@ -1,7 +1,7 @@
 import { useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { ArrowLeftRight, GripVertical, Move, RotateCw, Waves, X } from 'lucide-react'
-import { changeBlurStopRadius, insertBlurStop, isMotionZoomBlur, setMotionZoomMode, setProgressiveMode, setProgressiveRadius, setSketchBlurMode } from './blur-settings'
+import { changeBlurStopRadius, insertBlurStop, isMotionZoomBlur, progressiveExceedsUniformMax, removeBlurStop, setMotionZoomMode, setProgressiveMode, setProgressiveRadius, setSketchBlurMode } from './blur-settings'
 import { NumberField } from './fields'
 import { AngleDial } from './AngleDial'
 import { floatingChromeTop, placeInspectorPopover } from './figma-toolbar-layout'
@@ -204,7 +204,7 @@ export function BlurEffectPanel({
             </button>
           ) : ([false, true] as const).map(progressive =>
             <button type="button" key={String(progressive)} aria-pressed={!!gradient === progressive}
-              disabled={!progressive && !!gradient && gradient.endCount * effect.radius > 1000}
+              disabled={!progressive && progressiveExceedsUniformMax(effect)}
               onClick={() => onChange('模糊模式', draft => setProgressiveMode(draft, progressive, layer.width, layer.height))}>
               {tr(progressive ? '渐进' : '均匀')}
             </button>
@@ -263,7 +263,7 @@ export function BlurEffectPanel({
             <div className="sketch-blur-stop-actions">
               <button type="button" disabled={ramp.stops.length >= MAX_BLUR_STOPS} onClick={() => addStop(.5)}>{tr('添加模糊停靠点')}</button>
               <button type="button" disabled={ramp.stops.length <= 2} onClick={() => {
-                onChange('删除模糊停靠点', draft => { draft.gradientBlur?.sketch?.stops.splice(activeStop, 1) })
+                onChange('删除模糊停靠点', draft => { removeBlurStop(draft, activeStop) })
                 onSelectBlurStop?.(Math.min(activeStop, ramp.stops.length - 2))
               }}>{tr('删除模糊停靠点')}</button>
             </div>

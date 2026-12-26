@@ -44,8 +44,8 @@ try {
     transfer.items.add(new File(['b'], 'two.sketch'))
     document.querySelector('.app-shell').dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: transfer }))
   })
-  await expect(page.getByRole('alert')).toContainText('请一次导入一个设计文件')
-  checked('home drop of two design files shows an alert')
+  await expect(page.getByRole('alert')).toContainText(/(?:有 2 个文件未能打开：one\.fd、two\.sketch|2 file\(s\) could not be opened: one\.fd、two\.sketch)/)
+  checked('home drop of two invalid design files reports failed file names')
 
   await page.evaluate(() => {
     const transfer = new DataTransfer()

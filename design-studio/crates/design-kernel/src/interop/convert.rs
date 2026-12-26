@@ -27,9 +27,16 @@ mod shared_corners;
 #[path = "sketch_identities.rs"]
 mod sketch_identities;
 use sketch_identities::{SketchIdentities, native_id, original_id};
+#[path = "sketch_import_repair.rs"]
+mod sketch_import_repair;
+pub use sketch_import_repair::{
+    SketchDuplicateIdAmbiguity, SketchDuplicateIdConflictGroup, SketchDuplicateIdRepairSummary,
+    SketchImportCompatibilityInspection, SketchImportOptions, SketchImportRefusal,
+    import_sketch_report_with_options, inspect_sketch_import_compatibility,
+    repair_sketch_archive_copy,
+};
 #[path = "sketch_path_fillet.rs"]
 mod sketch_path_fillet;
-use sketch_path_fillet::apply_sketch_shape_path_corners;
 #[cfg(not(target_arch = "wasm32"))]
 use sketch_path_fillet::import_fig_via_converter;
 #[cfg(all(test, unix))]
@@ -59,6 +66,7 @@ pub enum Error {
     UnsupportedFigPlatform,
     Unsupported(String),
     SketchRefusal(sketch_export_compat::SketchExportRefusal),
+    SketchImportRefusal(sketch_import_repair::SketchImportRefusal),
     Fig2Sketch(String),
     Pdf(String),
     InvalidDocument(String),
@@ -87,6 +95,7 @@ impl std::fmt::Display for Error {
             Error::SketchRefusal(refusal) => {
                 write!(f, "unsupported lossless conversion: {refusal}")
             }
+            Error::SketchImportRefusal(refusal) => write!(f, "sketch import refused: {refusal}"),
         }
     }
 }
@@ -976,7 +985,8 @@ impl<'a> Importer<'a> {
             out.push((
                 part,
                 Stroke {
-                    side_weights, stroke_side: None,
+                    side_weights,
+                    stroke_side: None,
                     start_marker,
                     end_marker,
                     id: String::new(),
@@ -1350,9 +1360,13 @@ impl<'a> Importer<'a> {
                 .insert("sketchLayerFromLibraryObjectID".into(), wire.into());
         }
         // Sections default to unclipped; preserve an authored Sketch clip code.
-        if kind == "section" { node.clip = clipping == Some(1); }
-        node.graphic = kind == "frame" && layer.get("groupBehavior").and_then(Value::as_i64) == Some(2);
-        node.sketch_template = kind == "frame" && class != "symbolMaster" && bool_at(layer, "isTemplate");
+        if kind == "section" {
+            node.clip = clipping == Some(1);
+        }
+        node.graphic =
+            kind == "frame" && layer.get("groupBehavior").and_then(Value::as_i64) == Some(2);
+        node.sketch_template =
+            kind == "frame" && class != "symbolMaster" && bool_at(layer, "isTemplate");
         if kind == "frame" {
             let wire_id = sketch_id(&id);
             node.guides = crate::sketch::rulers::import(
@@ -2130,7 +2144,7 @@ impl<'a> Importer<'a> {
                 }
                 // Native Sketch saves points relative to the layer frame,
                 // including layers that still carry a Futureox ID.
-                if self.native_archive
+                let mut normalized = self.native_archive
                     || layer
                         .get("userInfo")
                         .and_then(|u| u.get("com.futureox.design-kernel"))
@@ -2139,8 +2153,8 @@ impl<'a> Importer<'a> {
                     || layer
                         .pointer("/userInfo/com.futureox.design-kernel/geometryUnits")
                         .and_then(Value::as_str)
-                        == Some("normalized")
-                {
+                        == Some("normalized");
+                if normalized {
                     node.bindings
                         .insert("sketchNormalizedCoordinates".into(), "true".into());
                 }
@@ -2156,6 +2170,7 @@ impl<'a> Importer<'a> {
                             json!({"point": "{1, 1}"}),
                             json!({"point": "{0, 1}"}),
                         ];
+                        normalized = true;
                         node.bindings
                             .insert("sketchNormalizedCoordinates".into(), "true".into());
                         Some(default_triangle_points.as_slice())
@@ -2163,105 +2178,17 @@ impl<'a> Importer<'a> {
                     None => None,
                 };
                 if let Some(points) = points {
-                    let mut network = crate::scene::Network {
-                        filled_faces: None,
-                        curve_modes: None,
-                        vertices: Vec::new(),
-                        edges: Vec::new(),
-                        fill_rule: if style
-                            .get("windingRule")
-                            .or_else(|| layer.get("windingRule"))
-                            .and_then(Value::as_u64)
-                            .unwrap_or(1)
-                            == 0
-                        {
-                            "nonzero"
-                        } else {
-                            "evenodd"
-                        }
-                        .into(),
-                    };
-                    // Explicit handle flags own the rendered geometry, just
-                    // as in sketch::CurveContour. curveMode is an editing
-                    // constraint: real Sketch paths can retain an active
-                    // one-sided curve on a Straight point (e.g. a split circle).
-                    // Do not drop active controls or invent an inactive side.
-                    let mut outgoing: Vec<Option<crate::math::Point>> =
-                        Vec::with_capacity(points.len());
-                    let mut incoming: Vec<Option<crate::math::Point>> =
-                        Vec::with_capacity(points.len());
-                    let mut corner_radii: Vec<f64> = Vec::with_capacity(points.len());
-                    let mut any_corner_radius = false;
-                    // The archived `curveMode` is the author's explicit handle
-                    // constraint, and it survives handle geometry that cannot
-                    // express it (a mirrored pair dragged back onto its
-                    // anchor). Claim every mode the file really wrote instead
-                    // of re-deriving one from the current tangents, otherwise
-                    // the next export rewrites the source value.
-                    let mut curve_modes: std::collections::BTreeMap<
-                        String,
-                        crate::scene::CurveMode,
-                    > = std::collections::BTreeMap::new();
-                    #[allow(clippy::needless_range_loop)]
-                    for i in 0..points.len() {
-                        let pt = &points[i];
-                        let anchor = pt.get("point").unwrap_or(&Value::Null);
-                        let (vx, vy) = point_xy(&anchor);
-                        network.vertices.push(crate::scene::Vertex {
-                            id: format!("v{i}"),
-                            x: vx,
-                            y: vy,
-                        });
-                        if let Some(mode) = sketch_curve_mode(pt.get("curveMode")) {
-                            curve_modes.insert(format!("v{i}"), mode);
-                        }
-                        let has_from = bool_at(pt, "hasCurveFrom");
-                        let has_to = bool_at(pt, "hasCurveTo");
-                        let to = if has_to {
-                            pt.get("curveTo").map(point_to_point)
-                        } else {
-                            None
-                        };
-                        let from = if has_from {
-                            pt.get("curveFrom").map(point_to_point)
-                        } else {
-                            None
-                        };
-                        incoming.push(to);
-                        outgoing.push(from);
-                        let radius = f64_at(pt, "cornerRadius");
-                        any_corner_radius |= radius != 0.;
-                        corner_radii.push(radius);
-                    }
-                    for i in 0..network.vertices.len() {
-                        let n = network.vertices.len();
-                        let next = (i + 1) % n;
-                        let (from, to) = (
-                            network.vertices[i].id.clone(),
-                            network.vertices[next].id.clone(),
-                        );
-                        // edge i→next takes c1 from point[i].curveFrom and c2
-                        // from point[next].curveTo (kernel semantics: c1 sits
-                        // at `from`, c2 at `to`).
-                        network.edges.push(crate::scene::Edge {
-                            id: format!("e{i}"),
-                            from,
-                            to,
-                            c1: outgoing[i],
-                            c2: incoming[next],
-                        });
-                    }
-                    if !curve_modes.is_empty() {
-                        network.curve_modes = Some(Box::new(curve_modes));
-                    }
                     let is_open = sketch_bool(path_field("isClosed")) == Some(false);
-                    apply_sketch_shape_path_corners(
+                    sketch_import_repair::decode_sketch_shape_path(
+                        sketch_import_repair::ShapePathDecodeInput {
+                            layer,
+                            frame,
+                            style,
+                            points,
+                            normalized,
+                            is_open,
+                        },
                         &mut node,
-                        network,
-                        points,
-                        &corner_radii,
-                        any_corner_radius,
-                        is_open,
                         &mut import_lossy,
                     );
                 }
@@ -2524,7 +2451,10 @@ impl<'a> Importer<'a> {
                                     None
                                 }
                             });
-                        let run_italic = font_name.as_deref().is_some_and(crate::fig::style_italic).then_some(true);
+                        let run_italic = font_name
+                            .as_deref()
+                            .is_some_and(crate::fig::style_italic)
+                            .then_some(true);
                         node.text_runs.push(crate::font::TextRun {
                             paragraph,
                             variations: sketch_font_axes(
@@ -3467,8 +3397,11 @@ impl<'a> Importer<'a> {
                 .filter(|v| sketch_overlay_placement(v));
             let close = flow["shouldCloseExistingOverlays"] == true;
             let toggle = flow["interactionAction"] == 2 && flow["interactionTrigger"] == 1;
-            if let Some(encoded) = sketch_styles::flow_overlay_binding_json(&user_ns, settings, close, toggle) {
-                node.bindings.insert(crate::sketch_keys::FLOW_OVERLAY.into(), encoded);
+            if let Some(encoded) =
+                sketch_styles::flow_overlay_binding_json(&user_ns, settings, close, toggle)
+            {
+                node.bindings
+                    .insert(crate::sketch_keys::FLOW_OVERLAY.into(), encoded);
             }
         }
         if node.kind == "frame" {
@@ -4037,10 +3970,16 @@ impl<'a> Importer<'a> {
                 crate::layout::Flow::Horizontal | crate::layout::Flow::Vertical
             )
         });
-        let regular_group = node.kind == "group" && class == "group" && behavior.unwrap_or(0) == 0 && node.boolean_operation.is_none();
+        let regular_group = node.kind == "group"
+            && class == "group"
+            && behavior.unwrap_or(0) == 0
+            && node.boolean_operation.is_none();
         let child_frame = ((node.kind == "frame" || regular_group)
             && !node.graphic
-            && node.layout.as_ref().is_none_or(|l| l.mode == crate::layout::Flow::None))
+            && node
+                .layout
+                .as_ref()
+                .is_none_or(|l| l.mode == crate::layout::Flow::None))
         .then_some(SketchParentFrame {
             size: [node.width, node.height],
             native: self.native_archive && class == "group" && behavior == Some(1),
@@ -4155,7 +4094,8 @@ impl<'a> Importer<'a> {
             node.bindings
                 .insert("sketchDataRaw".into(), binding.to_string());
         }
-        store_sketch_layer_flags(&mut node, layer); sketch_styles::restore_sketch_node_userinfo_fields(&mut node, &user_ns);
+        store_sketch_layer_flags(&mut node, layer);
+        sketch_styles::restore_sketch_node_userinfo_fields(&mut node, &user_ns);
         if node.kind == "slice" {
             if bool_at(layer, "hasBackgroundColor")
                 && let Some(bg) = layer.get("backgroundColor")
@@ -4253,14 +4193,14 @@ use sketch_metadata_and_archive::*;
 pub use sketch_metadata_and_archive::{import_sketch, sketch_page_color};
 #[path = "sketch_symbols.rs"]
 mod sketch_symbols;
+#[cfg(not(target_arch = "wasm32"))]
+pub use crate::interop_resources::needed_sketch_font_archive_paths;
 #[allow(unused_imports)]
 use sketch_symbols::*;
 pub use sketch_symbols::{
     MAX_IMPORT_WARNINGS, SketchImportReport, import_sketch_library_report, import_sketch_report,
     import_sketch_report_with_libraries,
 };
-#[cfg(not(target_arch = "wasm32"))]
-pub use crate::interop_resources::needed_sketch_font_archive_paths;
 #[cfg(not(target_arch = "wasm32"))]
 pub use sketch_symbols::{
     import_sketch_source_bitmap_window, import_sketch_source_parts,
@@ -4293,8 +4233,10 @@ pub use sketch_export::{
     export_fig, export_sketch, export_sketch_baked, export_sketch_baked_report,
     export_sketch_report, export_sketch_report_with_options, export_sketch_with_options,
 };
-pub use sketch_export_compat::{export_sketch_report_attributed, SketchExportAffectedLayer, SketchExportOptions};
 pub(crate) use sketch_export_compat::SketchExportRefusal;
+pub use sketch_export_compat::{
+    SketchExportAffectedLayer, SketchExportOptions, export_sketch_report_attributed,
+};
 #[path = "sketch_image_appearance.rs"]
 mod sketch_image_appearance;
 pub use sketch_image_appearance::{

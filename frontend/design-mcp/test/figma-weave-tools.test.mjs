@@ -51,9 +51,12 @@ function facade({ methods = READ_METHODS, scope = 'read', localSessionId } = {})
 
 const compatibleArgs = {
   weave_get_tool_inputs: { recipeId: 'recipe-1' },
+  weave_upload_asset: { recipeId: 'recipe-1' },
   weave_run_tool: { recipeId: 'recipe-1' },
+  weave_get_tool_run_output: { recipeId: 'recipe-1' },
   weave_cancel_tool_run: { recipeId: 'recipe-1' },
   weave_find_model: { query: 'local model' },
+  weave_run_model: { id: 'model-1', input: { prompt: 'hello' } },
   weave_get_model_run_output: { predictionIds: ['prediction-1'] },
   weave_request_report: { action: 'request', reportType: 'credit_usage' },
 }
@@ -181,12 +184,14 @@ test('weave names return the documented typed error and never call the Design AP
   assert.deepEqual(calls, [])
 })
 
-test('weave arguments other than weave_run_tool are advertised but not interpreted', async () => {
+test('weave arguments other than weave_run_tool validate required fields while allowing extra advertised properties', async () => {
   const { api, calls } = facade()
-  const upload = await api.callTool('weave_upload_asset', {})
-  assert.match(upload.error.message, /svg\.import/)
+  const uploadMissing = await api.callTool('weave_upload_asset', {})
+  assert.equal(uploadMissing.error.code, 'invalid_params')
+  assert.match(uploadMissing.error.message, /recipeId is required/)
   const uploadWithRecipe = await api.callTool('weave_upload_asset', { recipeId: 'recipe-1', fileName: 'ref.png' })
   assert.equal(uploadWithRecipe.error.code, UNSUPPORTED_REMOTE_CAPABILITY)
+  assert.match(uploadWithRecipe.error.message, /svg\.import/)
   assert.equal('result' in uploadWithRecipe, false)
   const runModel = await api.callTool('weave_run_model', { id: 'model-1', input: { prompt: 'hello' } })
   assert.match(runModel.error.message, /use_figma/)
@@ -568,7 +573,8 @@ test('weave_request_report validates the connected credit_usage schema and creat
   assert.match(status.error.message, /No report was looked up/)
   assert.equal(status.error.details.reportCreated, false)
   const statusWithoutId = await api.callTool('weave_request_report', { action: 'status', reportType: 'credit_usage' })
-  assert.equal(statusWithoutId.error.code, UNSUPPORTED_REMOTE_CAPABILITY)
+  assert.equal(statusWithoutId.error.code, 'invalid_params')
+  assert.match(statusWithoutId.error.message, /reportId is required/)
   const requestWithId = await api.callTool('weave_request_report', {
     action: 'request', reportType: 'credit_usage', reportId: '11111111-1111-4111-8111-111111111111',
   })

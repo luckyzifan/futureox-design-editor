@@ -68,12 +68,18 @@ test('in-memory rejects unauthenticated calls, read-only mutations and foreign s
   assert.equal(f.calls.length, 1)
 })
 
-test('plugin.run reaches the editor only for a write grant and does not log the source', async t => {
-  const read = fixture(t)
-  await read.auth()
+test('plugin.run reaches the editor only when declared and for a write grant and does not log the source', async t => {
+  const undeclared = fixture(t, { scope: 'write' })
+  await undeclared.auth()
   const params = { code: 'figma.notify("SECRET_CODE")', description: 'Add', fileKey: 'a'.repeat(32) }
+  assert.equal((await undeclared.send('execute', { method: 'plugin.run', documentId: editor.documentId, session: editor.session, expectedRevision: 7, params })).error.code, 'METHOD_NOT_FOUND')
+  const pluginMethod = { name: 'plugin.run', description: 'Plugin API', inputSchema: {}, mutates: true }
+  const read = fixture(t)
+  read.state.editor.methods = [...methods, pluginMethod]
+  await read.auth()
   assert.equal((await read.send('execute', { method: 'plugin.run', documentId: editor.documentId, session: editor.session, expectedRevision: 7, params })).error.code, 'PERMISSION_DENIED')
   const write = fixture(t, { scope: 'write' })
+  write.state.editor.methods = [...methods, pluginMethod]
   await write.auth()
   const result = await write.send('execute', { method: 'plugin.run', documentId: editor.documentId, session: editor.session, expectedRevision: 7, params })
   assert.equal(result.result.ok, true)
@@ -82,12 +88,18 @@ test('plugin.run reaches the editor only for a write grant and does not log the 
   assert.equal((await write.send('execute', { method: 'shell.execute', documentId: editor.documentId, session: editor.session })).error.code, 'METHOD_NOT_FOUND')
 })
 
-test('sketch.run reaches the editor only for a write grant and never logs the source', async t => {
-  const read = fixture(t)
-  await read.auth()
+test('sketch.run reaches the editor only when declared and for a write grant and never logs the source', async t => {
+  const undeclared = fixture(t, { scope: 'write' })
+  await undeclared.auth()
   const params = { code: "new (require('sketch').ShapePath)({ name: 'SECRET_SKETCH' })" }
+  assert.equal((await undeclared.send('execute', { method: 'sketch.run', documentId: editor.documentId, session: editor.session, expectedRevision: 7, params })).error.code, 'METHOD_NOT_FOUND')
+  const sketchMethod = { name: 'sketch.run', description: 'Sketch Plugin API', inputSchema: {}, mutates: true }
+  const read = fixture(t)
+  read.state.editor.methods = [...methods, sketchMethod]
+  await read.auth()
   assert.equal((await read.send('execute', { method: 'sketch.run', documentId: editor.documentId, session: editor.session, expectedRevision: 7, params })).error.code, 'PERMISSION_DENIED')
   const write = fixture(t, { scope: 'write' })
+  write.state.editor.methods = [...methods, sketchMethod]
   await write.auth()
   const result = await write.send('execute', { method: 'sketch.run', documentId: editor.documentId, session: editor.session, expectedRevision: 7, params })
   assert.equal(result.result.ok, true)

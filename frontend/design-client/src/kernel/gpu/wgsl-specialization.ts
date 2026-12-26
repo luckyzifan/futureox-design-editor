@@ -28,6 +28,7 @@ const wholeWord = (name: string) => new RegExp(`\\b${escape(name)}\\b`)
 // A copy of equal length with line comments blanked, so indices stay valid.
 const blank = (code: string) => code.replace(/\/\/[^\n]*/g, comment => ' '.repeat(comment.length))
 const integerLiteral = (text: string) => (/^-?\d+$/.test(text) ? Number(text) : undefined)
+const valueToken = (value: number) => (value < 0 ? `n${Math.abs(value)}` : String(value))
 
 type WgslFunction = {
   name: string
@@ -42,7 +43,7 @@ type WgslFunction = {
   stage: boolean
 }
 type WgslCall = { callee: string; nameAt: number; open: number; close: number; args: string[]; commas: number[] }
-type Bound = { variable: string; value: number }
+type Bound = { variable: string; value: number; typeAnnotation?: string }
 type Edit = { start: number; end: number; text: string }
 type Clones = { entryPoint: string; clones: string[] }
 
@@ -123,11 +124,37 @@ const skip = (code: string, at: number) => {
 function statement(code: string, at: number): WgslStatement {
   const keyword = (code.slice(at).match(/^([a-z]+)(?![\w])/) || [])[1]
   if (keyword === 'if') {
-    const open = code.indexOf('(', at + 2), close = closeOf(code, open, '(', ')')
-    const then = statement(code, skip(code, close + 1))
+    const condAt = skip(code, at + 2)
+    let condStart = condAt
+    let condEnd = -1
+    let thenAt = -1
+    if (code[condAt] === '(') {
+      const close = closeOf(code, condAt, '(', ')')
+      const afterClose = skip(code, close + 1)
+      if (code[afterClose] === '{' || !/^[&|!=<>+\-*/%^.\[,]/.test(code.slice(afterClose, afterClose + 1))) {
+        condStart = condAt + 1
+        condEnd = close
+        thenAt = afterClose
+      }
+    }
+    if (thenAt < 0) {
+      let depth = 0
+      for (let i = condAt; i < code.length; i++) {
+        const ch = code[i]
+        if (ch === '(' || ch === '[') depth++
+        else if (ch === ')' || ch === ']') {
+          if (--depth < 0) throw Error('Unbalanced WGSL delimiters')
+        } else if (depth === 0) {
+          if (ch === '{') { condEnd = i; thenAt = i; break }
+          if (ch === ';' || ch === '}') throw Error('Unterminated WGSL statement')
+        }
+      }
+    }
+    if (thenAt < 0 || !code.slice(condStart, condEnd).trim()) throw Error('Unterminated WGSL statement')
+    const then = statement(code, thenAt)
     const afterThen = skip(code, then.end)
-    const branch = code.startsWith('else', afterThen) ? statement(code, skip(code, afterThen + 4)) : undefined
-    return { kind: 'if', start: at, condStart: open + 1, condEnd: close, then, else: branch, end: branch ? branch.end : then.end }
+    const branch = /^else(?![\w])/.test(code.slice(afterThen, afterThen + 5)) ? statement(code, skip(code, afterThen + 4)) : undefined
+    return { kind: 'if', start: at, condStart, condEnd, then, else: branch, end: branch ? branch.end : then.end }
   }
   if (keyword === 'for' || keyword === 'while' || keyword === 'loop' || keyword === 'switch') {
     // `switch value {}` and `loop {}` have no header parentheses; no
@@ -177,9 +204,23 @@ const split = (expression: string, operator: string) => {
 // Comparisons of literals, locals, members and reads: every call goes to a
 // function that only returns a read, so deciding never skips a side effect.
 const pure = (condition: string, readers: ReadonlySet<string>) =>
-  /^[\w\s.()[\]!=&|<>]*$/.test(condition) && [...condition.matchAll(/([A-Za-z_]\w*)\s*\(/g)].every(match => readers.has(match[1]!))
+  /^[\w\s.()[\]!=&|<>-]*$/.test(condition) && [...condition.matchAll(/([A-Za-z_]\w*)\s*\(/g)].every(match => readers.has(match[1]))
+const stripOuterParens = (expression: string): string => {
+  let text = expression.trim()
+  while (text.startsWith('(') && text.endsWith(')')) {
+    let depth = 0
+    let wrapsWhole = true
+    for (let i = 0; i < text.length - 1; i++) {
+      if (text[i] === '(') depth++
+      else if (text[i] === ')' && --depth === 0) { wrapsWhole = false; break }
+    }
+    if (!wrapsWhole) break
+    text = text.slice(1, -1).trim()
+  }
+  return text
+}
 const equality = (term: string, variable: string) => {
-  const match = term.trim().match(new RegExp(`^${escape(variable)}\\s*==\\s*(-?\\d+)$`))
+  const match = stripOuterParens(term).match(new RegExp(`^${escape(variable)}\\s*==\\s*(-?\\d+)$`))
   return match ? Number(match[1]) : undefined
 }
 
@@ -290,7 +331,49 @@ function specializer(source: string) {
     }
     return list
   }
-  const localCache = new Map<string, string | Error>()
+  type OverrideBindingInfo = { variable: string; typeAnnotation?: string; guardedNonNegative: boolean }
+  const parseGuardedOverrideSelect = (rhs: string, overrideName: string): boolean => {
+    const match = /^select\s*\(/.exec(rhs)
+    if (!match) return false
+    const open = rhs.indexOf('(')
+    if (open < 0) return false
+    let close: number
+    try { close = closeOf(rhs, open, '(', ')') }
+    catch { return false }
+    if (rhs.slice(close + 1).trim()) return false
+    const args: string[] = []
+    let depth = 0
+    let start = open + 1
+    for (let i = open; i <= close; i++) {
+      if (rhs[i] === '(' || rhs[i] === '[') depth++
+      else if (rhs[i] === ')' || rhs[i] === ']') {
+        if (--depth === 0) args.push(rhs.slice(start, i).trim())
+      } else if (rhs[i] === ',' && depth === 1) {
+        args.push(rhs.slice(start, i).trim())
+        start = i + 1
+      }
+    }
+    if (args.length !== 3) return false
+    const fallback = args[0]
+    const selected = stripOuterParens(args[1])
+    const cond = stripOuterParens(args[2])
+    if (selected !== overrideName) return false
+    if (wholeWord(overrideName).test(fallback)) return false
+    const geZero = new RegExp(`^(?:${escape(overrideName)}\\s*>=\\s*0|0\\s*<=\\s*${escape(overrideName)})$`)
+    if (!geZero.test(cond)) return false
+    return calls(fallback, functions).every(call => readers.has(call.callee))
+  }
+  const parseOverrideLetStatement = (stmtText: string, overrideName: string): OverrideBindingInfo | undefined => {
+    const match = /^let\s+([A-Za-z_]\w*)(?:\s*:\s*([A-Za-z_][\w<>]*))?\s*=\s*([\s\S]+);$/.exec(stmtText.trim())
+    if (!match) return undefined
+    const variable = match[1]
+    const typeAnnotation = match[2]
+    const rhs = stripOuterParens(match[3])
+    if (rhs === overrideName) return { variable, typeAnnotation, guardedNonNegative: false }
+    if (parseGuardedOverrideSelect(rhs, overrideName)) return { variable, typeAnnotation, guardedNonNegative: true }
+    return undefined
+  }
+  const localCache = new Map<string, OverrideBindingInfo | null | Error>()
   const reachCache = new Map<string, Set<string>>()
   const neededCaches = new Map<string, Map<string, boolean>>()
   return (entryPoint: string, specs: readonly WgslSpecialization[]): Clones | undefined => {
@@ -299,38 +382,59 @@ function specializer(source: string) {
     if (!entry) return undefined
     if (!entry.stage) throw Error(`WGSL specialization entry ${entryPoint} is not a stage function`)
     if (!specs.length) throw Error('WGSL specialization needs a binding')
-    const argument = specs.find(spec => spec.kind === 'argument')
-    const override = specs.find(spec => spec.kind === 'override')
+    const argumentSpecs = specs.filter(spec => spec.kind === 'argument')
+    const overrides = specs.filter(spec => spec.kind === 'override')
+    const argument = argumentSpecs[0]
     const argumentFn = argument ? functions.get(argument.fn) : undefined
-    const argumentIndex = argument && argumentFn ? parameters(code, argumentFn).findIndex(part => part.split(':')[0]!.trim() === argument.variable) : -1
+    const argumentIndex = argument && argumentFn ? parameters(code, argumentFn).findIndex(part => part.split(':')[0].trim() === argument.variable) : -1
     if (argument && (!argumentFn || argumentIndex < 0 || !Number.isSafeInteger(argument.value) || argument.fn === entryPoint))
       throw Error(`WGSL specialization parameter ${argument.fn}.${argument.variable} is missing`)
-    if (specs.length > Number(!!argument) + Number(!!override) || (override && !Number.isSafeInteger(override.value)))
+    const uniqueOverrideNames = new Set(overrides.map(spec => spec.name))
+    if (
+      argumentSpecs.length > 1 ||
+      uniqueOverrideNames.size !== overrides.length ||
+      overrides.some(spec => !Number.isSafeInteger(spec.value))
+    ) {
       throw Error('WGSL specialization accepts one override and one argument binding')
-    // The one immutable local a function declares from an override, if any.
-    const overrideLocal = (fn: WgslFunction) => {
-      if (!override) return undefined
+    }
+    // The one immutable local a function declares from one override, if any.
+    const overrideLocal = (fn: WgslFunction, override: Extract<WgslSpecialization, { kind: 'override' }>): OverrideBindingInfo | undefined => {
       const key = fn.name + '\0' + override.name
+      let info: OverrideBindingInfo | null | undefined
       const cached = localCache.get(key)
       if (cached !== undefined) {
         if (cached instanceof Error) throw cached
-        return cached
+        info = cached
+      } else {
+        try {
+          const body = bodyOf(fn), found: OverrideBindingInfo[] = []
+          for (const match of body.matchAll(/\blet\s+([A-Za-z_]\w*)(?:\s*:\s*[A-Za-z_][\w<>]*)?\s*=/g)) {
+            const stmtText = body.slice(match.index, statement(body, match.index).end)
+            if (!wholeWord(override.name).test(stmtText)) continue
+            const parsed = parseOverrideLetStatement(stmtText, override.name)
+            if (!parsed) throw Error(`WGSL specialization cannot bind ${override.name} in ${fn.name}`)
+            found.push(parsed)
+          }
+          // A second declaration, or a mutable one, could change the bound value.
+          if (found.length > 1 || (found[0] !== undefined && [...body.matchAll(new RegExp(`\\b(?:let|var)\\s+${escape(found[0].variable)}\\b`, 'g'))].length !== 1))
+            throw Error(`WGSL specialization cannot bind ${override.name} in ${fn.name}`)
+          // An override that reaches a function any other way would keep its default.
+          if (!found.length && wholeWord(override.name).test(body)) throw Error(`WGSL specialization cannot bind ${override.name} in ${fn.name}`)
+          info = found[0] ?? null
+          localCache.set(key, info)
+        } catch (error) {
+          localCache.set(key, error instanceof Error ? error : Error(String(error)))
+          throw error
+        }
       }
-      try {
-        const body = bodyOf(fn), found: string[] = []
-        for (const match of body.matchAll(/\blet\s+([A-Za-z_]\w*)\s*=/g))
-          if (match[1] && wholeWord(override.name).test(body.slice(match.index, statement(body, match.index).end))) found.push(match[1])
-        // A second declaration, or a mutable one, could change the bound value.
-        if (found.length > 1 || (found[0] !== undefined && [...body.matchAll(new RegExp(`\\b(?:let|var)\\s+${escape(found[0])}\\b`, 'g'))].length !== 1))
-          throw Error(`WGSL specialization cannot bind ${override.name} in ${fn.name}`)
-        // An override that reaches a function any other way would keep its default.
-        if (!found.length && wholeWord(override.name).test(body)) throw Error(`WGSL specialization cannot bind ${override.name} in ${fn.name}`)
-        if (found[0] !== undefined) localCache.set(key, found[0])
-        return found[0]
-      } catch (error) {
-        localCache.set(key, error instanceof Error ? error : Error(String(error)))
-        throw error
+      if (!info) return undefined
+      if (info.guardedNonNegative && override.value < 0) {
+        throw Error(`WGSL specialization cannot bind ${override.name} in ${fn.name}`)
       }
+      if (info.typeAnnotation === 'u32' && override.value < 0) {
+        throw Error(`WGSL specialization cannot bind ${override.name} in ${fn.name}`)
+      }
+      return info
     }
     // The argument's own function is bound only through calls that pass the literal.
     const isArgument = (fn: WgslFunction) => fn.name === argument?.fn
@@ -338,18 +442,33 @@ function specializer(source: string) {
     // inside the bound clone itself would recurse; it stays generic.
     const literalCall = (fn: WgslFunction, call: WgslCall) =>
       !!argument && !!argumentFn && !isArgument(fn) && call.callee === argument.fn && integerLiteral(call.args[argumentIndex] ?? '') === argument.value
-    // The bindings that change a function's own body: the local it declares
-    // from an override, and the parameter the argument removes.
+    // The bindings that change a function's own body: the locals it declares
+    // from overrides, and the parameter the argument removes.
     const bindings = (fn: WgslFunction): Bound[] => {
-      const local = overrideLocal(fn)
-      if (local && isArgument(fn)) throw Error(`WGSL specialization cannot bind ${fn.name} twice`)
-      if (local && override) return [{ variable: local, value: override.value }]
+      const boundList: Bound[] = []
+      const seenVars = new Set<string>()
+      for (const override of overrides) {
+        const local = overrideLocal(fn, override)
+        if (!local) continue
+        if (isArgument(fn) || seenVars.has(local.variable)) {
+          throw Error(`WGSL specialization cannot bind ${fn.name} twice`)
+        }
+        seenVars.add(local.variable)
+        boundList.push({
+          variable: local.variable,
+          value: override.value,
+          ...(local.typeAnnotation ? { typeAnnotation: local.typeAnnotation } : {}),
+        })
+      }
+      if (boundList.length) return boundList
       return isArgument(fn) && argument ? [{ variable: argument.variable, value: argument.value }] : []
     }
-    // The binding names + argument signature decide which functions need a
-    // clone; the bound integer values only decide the clone bodies. Share the
-    // reachability pass across all constants of the same entry/signature.
-    const contextKey = [override?.name ?? '', argument?.fn ?? '', argument?.variable ?? '', argument?.value ?? ''].join('\0')
+    // The binding names + sign polarity + argument signature decide which
+    // functions need a clone; the bound integer values decide the clone bodies.
+    const contextKey = [
+      ...overrides.map(spec => `${spec.name}:${spec.value < 0 ? 'n' : 'p'}`),
+      argument?.fn ?? '', argument?.variable ?? '', argument?.value ?? '',
+    ].join('\0')
     const memo = neededCaches.get(contextKey) ?? new Map<string, boolean>()
     neededCaches.set(contextKey, memo)
     const needed = (fn: WgslFunction): boolean => {
@@ -379,46 +498,64 @@ function specializer(source: string) {
       cloned = next
     }
 
-    const suffix = '_' + specs.map(spec => `${spec.kind === 'override' ? spec.name : spec.variable}${spec.value}`).join('_')
+    const suffix = '_' + specs.map(spec => `${spec.kind === 'override' ? spec.name : spec.variable}${valueToken(spec.value)}`).join('_')
     const clones: string[] = []
     for (const fn of functions.values()) {
       if (!cloned.has(fn.name)) continue
       const name = fn.name + suffix
       if (functions.has(name)) throw Error(`WGSL specialization name ${name} is taken`)
-      const bound = bindings(fn)[0]
+      const fnBindings = bindings(fn)
       const headerEdits: Edit[] = [{ start: fn.nameAt - fn.start, end: fn.nameAt - fn.start + fn.name.length, text: name }]
       let body = bodyOf(fn)
-      if (bound) {
+      if (fnBindings.length) {
         if (isArgument(fn)) {
+          const bound = fnBindings[0]
           // The parameter becomes a local literal.
           headerEdits.push({ start: fn.paramsOpen + 1 - fn.start, end: fn.paramsClose - fn.start,
             text: parameters(code, fn).filter((_, index) => index !== argumentIndex).join(',') })
           body = `let ${bound.variable}=${bound.value};` + body
+          body = pruneRange(body, 0, body.length, { bound, readers }) ?? body
         } else {
-          const at = body.search(new RegExp(`\\blet\\s+${escape(bound.variable)}\\s*=`))
-          if (at < 0) throw Error(`WGSL specialization lost ${bound.variable} in ${fn.name}`)
-          body = apply(body, [{ start: at, end: statement(body, at).end, text: `let ${bound.variable}=${bound.value};` }])
+          for (const bound of fnBindings) {
+            const at = body.search(new RegExp(`\\blet\\s+${escape(bound.variable)}(?:\\s*:\\s*[A-Za-z_][\\w<>]*)?\\s*=`))
+            if (at < 0) throw Error(`WGSL specialization lost ${bound.variable} in ${fn.name}`)
+            const typePart = bound.typeAnnotation ? `:${bound.typeAnnotation}` : ''
+            body = apply(body, [{ start: at, end: statement(body, at).end, text: `let ${bound.variable}${typePart}=${bound.value};` }])
+          }
+          for (let pass = 0; pass < fnBindings.length; pass++) {
+            let changed = false
+            for (const bound of fnBindings) {
+              const next = pruneRange(body, 0, body.length, { bound, readers })
+              if (next !== null) {
+                body = next
+                changed = true
+              }
+            }
+            if (!changed) break
+          }
         }
-        body = pruneRange(body, 0, body.length, { bound, readers }) ?? body
       }
       // A call reaches the clone of a function that has one; only a call that
       // passes the bound literal may leave the generic argument function.
-      body = apply(body, (bound ? calls(body, functions) : callsOf(fn)).flatMap(call => {
-        const callee = functions.get(call.callee)!
+      body = apply(body, (fnBindings.length ? calls(body, functions) : callsOf(fn)).flatMap(call => {
+        const callee = functions.get(call.callee)
+        if (!callee) return []
         const literal = literalCall(fn, call)
         if (!cloned.has(callee.name) || (isArgument(callee) && !literal)) return []
-        // The literal leaves with one neighbouring comma; a trailing literal
-        // also takes the closing parenthesis.
-        const from = argumentIndex ? call.commas[argumentIndex - 1]! : call.open + 1
+        // The literal leaves with one neighbouring comma; when dropping a
+        // trailing or sole argument, stop before `call.close` so `)` stays intact.
+        const from = argumentIndex ? call.commas[argumentIndex - 1] : call.open + 1
         const trailing = argumentIndex === call.args.length - 1
         const drop: Edit = trailing
-          ? { start: from, end: call.close + 1, text: argumentIndex ? ')' : '' }
-          : { start: from, end: call.commas[argumentIndex]! + (argumentIndex ? 0 : 1), text: '' }
+          ? { start: from, end: call.close, text: '' }
+          : { start: from, end: call.commas[argumentIndex] + (argumentIndex ? 0 : 1), text: '' }
         return [{ start: call.nameAt, end: call.open, text: callee.name + suffix }, ...(literal ? [drop] : [])]
       }))
       const clone = apply(source.slice(fn.start, fn.bodyOpen + 1), headerEdits) + body + '}'
       // An override that survives in a clone would fall back to its default.
-      if (override && wholeWord(override.name).test(clone)) throw Error(`WGSL specialization left ${override.name} in ${name}`)
+      for (const override of overrides) {
+        if (wholeWord(override.name).test(clone)) throw Error(`WGSL specialization left ${override.name} in ${name}`)
+      }
       clones.push(clone)
     }
     return { entryPoint: entryPoint + suffix, clones }
@@ -628,11 +765,20 @@ export function compositorSpecialization(code: string, requests: readonly WgslSt
     const key = entryKey(request.entryPoint, request.constants)
     if (seen.has(key)) continue
     seen.add(key)
+    const sortedConstants = Object.entries(request.constants ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
     const specs: WgslSpecialization[] = [
-      ...Object.entries(request.constants ?? {}).map(([name, value]): WgslSpecialization => ({ kind: 'override', name, value })),
+      ...sortedConstants.map(([name, value]): WgslSpecialization => ({ kind: 'override', name, value })),
       normal,
     ]
-    const result = specialize(request.entryPoint, specs)
+    let result: Clones | undefined
+    try {
+      result = specialize(request.entryPoint, specs)
+    } catch (error) {
+      if (error instanceof Error && error.message.startsWith('WGSL specialization cannot bind ')) {
+        continue
+      }
+      throw error
+    }
     if (!result) continue
     if (!result.entryPoint.startsWith(request.entryPoint)) throw Error(`WGSL specialization changed entry ${request.entryPoint}`)
     const suffix = result.entryPoint.slice(request.entryPoint.length)

@@ -4,6 +4,7 @@ import { AppSelect } from './AppSelect'
 import type { Editor } from './engine'
 import { formatListMarker, TEXT_LIST_NUMBER_STYLES, type TextListNumberStyle } from './list-options'
 import { modalKeyDown, useModalOwnership } from './modal-keyboard'
+import { translateProfessional } from './professional-dialog-messages'
 import { usePropertyText } from './property-interface-messages'
 import {
   applySketchListOptions,
@@ -14,8 +15,16 @@ import {
 } from './sketch-list-options'
 import './frame-presets.css'
 
+const LIST_OPTION_ERROR_EN: Readonly<Record<string, string>> = {
+  '当前文档为只读，无法修改列表选项': 'This document is read-only. List options cannot be modified.',
+  '所选图层位于受保护页面或外部组件库中，无法修改列表选项': 'Selected layers are on a protected page or external library. List options cannot be modified.',
+  '所选图层包含已锁定图层，无法修改列表选项': 'Selected layers include a locked layer. List options cannot be modified.',
+  '请先选择需要设置列表选项的文字图层': 'Select a text layer before changing list options.',
+  '无法修改列表选项': 'Could not update list options.',
+}
+
 export function SketchListOptionsDialog({ editor }: { editor: Editor }) {
-  const { tr } = usePropertyText()
+  const { locale, tr } = usePropertyText()
   const [open, setOpen] = useState<{ ids: string[]; session: number; docId: string } | null>(null)
   const [kind, setKind] = useState<SketchListOptionsValue['kind']>('none')
   const [level, setLevel] = useState('0')
@@ -24,6 +33,7 @@ export function SketchListOptionsDialog({ editor }: { editor: Editor }) {
   const [suffix, setSuffix] = useState('')
   const [bullet, setBullet] = useState('')
   const [numberStyle, setNumberStyle] = useState<TextListNumberStyle | ''>('')
+  const [checklistChecked, setChecklistChecked] = useState<boolean | undefined>(undefined)
   const [error, setError] = useState('')
   const dialog = useRef<HTMLElement>(null)
   const firstControl = useRef<HTMLElement>(null)
@@ -42,6 +52,7 @@ export function SketchListOptionsDialog({ editor }: { editor: Editor }) {
     setSuffix(value.suffix)
     setBullet(value.bullet)
     setNumberStyle(value.numberStyle)
+    setChecklistChecked(value.checklistChecked)
     setError('')
     setOpen({ ids, session: editor.sessionGeneration, docId: editor.state.doc.id })
   }), [editor])
@@ -56,6 +67,16 @@ export function SketchListOptionsDialog({ editor }: { editor: Editor }) {
 
   if (!open) return null
 
+  const formatError = (raw: string): string => {
+    if (locale === 'en') {
+      const mapped = LIST_OPTION_ERROR_EN[raw]
+      if (mapped) return mapped
+      const professional = translateProfessional(raw, locale)
+      if (professional !== raw) return professional
+    }
+    return tr(raw)
+  }
+
   const value: SketchListOptionsValue = {
     kind,
     level: Number(level),
@@ -64,8 +85,9 @@ export function SketchListOptionsDialog({ editor }: { editor: Editor }) {
     suffix,
     bullet,
     numberStyle,
+    ...(kind === 'checklist' && checklistChecked !== undefined ? { checklistChecked } : {}),
   }
-  const preview = kind === 'none'
+  const preview = kind === 'none' || kind === 'checklist'
     ? ''
     : formatListMarker(kind, Number.isFinite(value.level) ? value.level : 0, kind === 'ordered' ? (Number.isFinite(value.start) ? value.start : 1) : 1, {
         bullet: bullet || undefined,
@@ -79,17 +101,25 @@ export function SketchListOptionsDialog({ editor }: { editor: Editor }) {
       setError(tr('文档已变化，请关闭后重新打开'))
       return
     }
+    if (editor.readOnly) {
+      setError(formatError(editor.readOnlyMessage || '当前文档为只读，无法修改列表选项'))
+      return
+    }
     const validation = sketchListOptionsError(value)
     if (validation) {
       setError(tr(validation))
       return
     }
     try {
-      applySketchListOptions(editor, open.ids, value)
+      const applied = applySketchListOptions(editor, open.ids, value)
+      if (!applied && (editor.readOnly || editor.lastChangeOutcome === 'rejected')) {
+        setError(formatError(editor.readOnlyMessage || editor.state.message || '无法修改列表选项'))
+        return
+      }
       setOpen(null)
       setError('')
     } catch (cause) {
-      setError(cause instanceof Error ? tr(cause.message) : String(cause))
+      setError(formatError(cause instanceof Error ? cause.message : String(cause)))
     }
   }
 
@@ -135,6 +165,7 @@ export function SketchListOptionsDialog({ editor }: { editor: Editor }) {
                   { value: 'none', label: tr('无') },
                   { value: 'bullet', label: tr('项目符号列表') },
                   { value: 'ordered', label: tr('编号列表') },
+                  { value: 'checklist', label: tr('检查清单') },
                 ]}
                 onChange={next => setKind(next)}
               />
@@ -149,6 +180,18 @@ export function SketchListOptionsDialog({ editor }: { editor: Editor }) {
                 onChange={next => setLevel(next)}
               />
             </label>
+            {kind === 'checklist' && (
+              <label className="check-row">
+                <input
+                  type="checkbox"
+                  aria-label={tr('已勾选')}
+                  data-testid="sketch-list-options-checked"
+                  checked={checklistChecked === true}
+                  onChange={event => setChecklistChecked(event.target.checked)}
+                />
+                <span>{tr('已勾选')}</span>
+              </label>
+            )}
             {kind === 'ordered' && (
               <>
                 <label className="dialog-field">

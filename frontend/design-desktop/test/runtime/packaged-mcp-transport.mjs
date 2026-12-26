@@ -204,7 +204,7 @@ export async function verifyPackagedMcpTransport({ resources, executable, hostSo
   assert.notEqual(await realpath(executable), await realpath(process.execPath), 'The test Node binary is not the packaged Electron executable')
   const target = { documentId: 'packaged-test-document', session: 1, revision: 0 }
   const session = packagedSession(target)
-  const bridge = new LocalAutomationBridge({ dispatch: session.dispatch })
+  const bridge = new LocalAutomationBridge({ dispatch: session.dispatch, allowPluginRun: true })
   const links = await mkdtemp(path.join(tmpdir(), 'fx-mcp-link-'))
   const clients = []
   let http

@@ -124,3 +124,6 @@ mod sketch_text_interop_5905;
 
 #[path = "issues_5839_5844_sketch_styles_proto.rs"]
 mod issues_5839_5844_sketch_styles_proto;
+
+#[path = "issues_7531_7532_sketch_import_compat.rs"]
+mod issues_7531_7532_sketch_import_compat;

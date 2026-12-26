@@ -1,7 +1,8 @@
-import type { DesignDocument } from '../model'
+import type { DesignDocument, Paint } from '../model'
+import { embeddedRasterUri } from '../raster-assets'
 import { assetReference, boundedInteger, type DesignAutomationWarning } from './context'
 import { exportDesignCode, EXPORT_LIMITS } from './export'
-import { APP_LIMITS, validateAppDefinition, type AppDefinition } from './app-export-schema'
+import { APP_LIMITS, isProtectedExportPage, validateAppDefinition, type AppDefinition } from './app-export-schema'
 import { startExportedApp, type AppRuntimeConfig } from './app-export-runtime'
 import { AutomationError, type AutomationExtension } from './types'
 import { utf8ByteLength } from '../shared/encoding'
@@ -53,17 +54,58 @@ export function exportRunnableApp(document: DesignDocument, input: AppExportOpti
   if (!input || input.version !== 1) throw new AutomationError('invalid_params', 'app.export requires version: 1')
   if (Object.keys(input).some(key => !['version', 'pageId', 'maxNodes', 'app'].includes(key))) throw new AutomationError('invalid_params', 'app.export contains unsupported options')
   const pageId = input.pageId ?? document.pages[0]?.id
+  if (!pageId || !document.pages.some(p => p.id === pageId)) throw new AutomationError('invalid_params', 'app.export: page does not exist')
+  if (isProtectedExportPage(document, pageId)) throw new AutomationError('protected_page', 'app.export: cannot export a protected, internal, or read-only library page')
   const app = validateAppDefinition(document, pageId, input.app)
   const maxNodes = boundedInteger(input.maxNodes, 200, 1, EXPORT_LIMITS.nodes, 'maxNodes')
   const source = structuredClone(document)
   const warnings: DesignAutomationWarning[] = [{ code: 'LOCAL_DATA_ONLY', message: 'Executable routes, forms, state and CRUD use browser-local data only. No backend, authentication, cloud database, API integration, or production security model is generated.' }]
   // Offline apps intentionally omit external/local-path images and hyperlinks.
-  // Only the static exporter's already-admitted raster data URLs are retained.
+  // Document-local `fd-raster:` references backed by `designSystem.rasterAssets`
+  // are materialized first so embedded rasters travel offline alongside inline
+  // raster data URLs.
+  const sanitizeOfflinePaint = (paint: Paint | undefined, nodeId?: string) => {
+    if (!paint?.image) return
+    const resolved = embeddedRasterUri(source, paint.image)
+    if (resolved) paint.image = resolved
+    if (assetReference(paint.image, nodeId ?? '', paint.id).source !== 'embedded') {
+      delete paint.image
+      if (nodeId) warnings.push({ code: 'OFFLINE_ASSET_OMITTED', nodeId, message: 'A non-embedded image was omitted. Embed a supported raster image in the authored document for offline use.' })
+    }
+  }
+  const sanitizeOfflinePaintList = (paints: unknown, nodeId?: string) => {
+    if (!Array.isArray(paints)) return
+    for (const item of paints) {
+      if (item && typeof item === 'object') sanitizeOfflinePaint(item as Paint, nodeId)
+    }
+  }
+  const sanitizeOfflineStrokeList = (strokes: unknown, nodeId?: string) => {
+    if (!Array.isArray(strokes)) return
+    for (const item of strokes) {
+      if (item && typeof item === 'object' && 'paint' in item) {
+        sanitizeOfflinePaint((item as { paint?: Paint }).paint, nodeId)
+      }
+    }
+  }
   for (const n of Object.values(source.nodes)) {
-    for (const paint of [...n.fills, ...n.strokes.map(s => s.paint)]) if (paint.image && assetReference(paint.image, n.id, paint.id).source !== 'embedded') {
-      delete paint.image; warnings.push({ code: 'OFFLINE_ASSET_OMITTED', nodeId: n.id, message: 'A non-embedded image was omitted. Embed a supported raster image in the authored document for offline use.' })
+    sanitizeOfflinePaintList(n.fills, n.id)
+    sanitizeOfflineStrokeList(n.strokes, n.id)
+    if (n.instance?.overrides) {
+      for (const fields of Object.values(n.instance.overrides)) {
+        if (!fields || typeof fields !== 'object') continue
+        sanitizeOfflinePaintList((fields as { fills?: unknown }).fills, n.id)
+        sanitizeOfflineStrokeList((fields as { strokes?: unknown }).strokes, n.id)
+      }
     }
     for (const run of n.textRuns ?? []) if (run.link) { delete run.link; warnings.push({ code: 'OFFLINE_LINK_OMITTED', nodeId: n.id, message: 'External text links are omitted from offline apps. Use an explicit local route action.' }) }
+  }
+  if (source.designSystem?.styles) {
+    for (const style of Object.values(source.designSystem.styles)) {
+      if (style.kind === 'paint') {
+        sanitizeOfflinePaintList(style.value)
+        sanitizeOfflineStrokeList(style.strokes)
+      }
+    }
   }
   const nodeIdMap: Record<string, { elementId: string; selector: string }> = Object.create(null)
   const routeParts: { html: string; css: string }[] = [], assets: ReturnType<typeof exportDesignCode>['assets'] = []

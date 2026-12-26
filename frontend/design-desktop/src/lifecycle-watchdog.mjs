@@ -82,10 +82,11 @@ export function parseNativePanicLine(line) {
 }
 
 /** Strictly drains child stderr without buffering arbitrary diagnostics;
- * captures only fixed-token `FUTUREOX_NATIVE_PANIC` markers. */
+ * captures only fixed-token `FUTUREOX_NATIVE_PANIC` markers. Call `.flush()`
+ * on stderr `end`/`close` to inspect any trailing unterminated marker line. */
 export function createNativePanicStderrScanner(onPanic) {
   let carry = ''
-  return chunk => {
+  const scan = chunk => {
     const text = carry + (Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk ?? ''))
     const lines = text.split(/\r?\n/)
     carry = (lines.pop() || '').slice(-256)
@@ -94,6 +95,14 @@ export function createNativePanicStderrScanner(onPanic) {
       if (parsed) onPanic?.(parsed)
     }
   }
+  scan.flush = () => {
+    if (!carry) return
+    const remaining = carry
+    carry = ''
+    const parsed = parseNativePanicLine(remaining)
+    if (parsed) onPanic?.(parsed)
+  }
+  return scan
 }
 
 const SAFE_TOKEN = /^[A-Za-z0-9_.:-]{1,64}$/
@@ -175,7 +184,20 @@ export function createLifecycleLogger({ sink = globalThis.console, now = Date.no
   }
 }
 
+const MAX_TIMER_DELAY_MS = 2_147_483_647
+function normalizeTimeoutMs(value, fallback) {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 && value <= MAX_TIMER_DELAY_MS
+    ? value
+    : fallback
+}
+
+function detachEventListener(emitter, event, listener) {
+  if (typeof emitter?.off === 'function') emitter.off(event, listener)
+  else emitter?.removeListener?.(event, listener)
+}
+
 export async function runBoundedStage(stage, task, { timeoutMs = SHUTDOWN_STAGE_TIMEOUT_MS, log, onTimeout } = {}) {
+  const effectiveTimeoutMs = normalizeTimeoutMs(timeoutMs, SHUTDOWN_STAGE_TIMEOUT_MS)
   let timer
   let settled = false
   try {
@@ -185,14 +207,14 @@ export async function runBoundedStage(stage, task, { timeoutMs = SHUTDOWN_STAGE_
         error => ({ status: 'error', error }),
       ),
       new Promise(resolve => {
-        timer = setTimeout(() => resolve({ status: 'timeout' }), timeoutMs)
+        timer = setTimeout(() => resolve({ status: 'timeout' }), effectiveTimeoutMs)
         timer.unref?.()
       }),
     ])
     settled = true
     if (outcome.status === 'timeout') {
-      log?.('shutdown-stage-timeout', { stage, timeoutMs }, 'error')
-      onTimeout?.(stage, timeoutMs)
+      log?.('shutdown-stage-timeout', { stage, timeoutMs: effectiveTimeoutMs }, 'error')
+      onTimeout?.(stage, effectiveTimeoutMs)
       return { ok: false, timedOut: true }
     }
     if (outcome.status === 'error') {
@@ -291,8 +313,8 @@ export function createChildProcessGoneHandler({
         gpuDisabled: status.gpuDisabled,
       })
       hostDiagnostic.record({ component: 'render', code: 'GPU_CRASHED', severity: 'error' })
+      sendGpuGone(status)
     }
-    sendGpuGone(status)
   }
 }
 
@@ -434,7 +456,9 @@ export function installSignalTerminationHandler(proc, app, {
   onForceExit,
   allowOutsideElectron = false,
 } = {}) {
+  const effectiveGraceMs = normalizeTimeoutMs(graceMs, SIGNAL_GRACE_TIMEOUT_MS)
   let terminating = false
+  let forced = false
   let signalCount = 0
   let graceTimer
   const clearGrace = () => {
@@ -444,7 +468,10 @@ export function installSignalTerminationHandler(proc, app, {
     }
   }
   const forceExit = (signal, fields) => {
+    if (forced) return
+    forced = true
     clearGrace()
+    detachEventListener(app, 'quit', clearGrace)
     lifecycleLog?.('signal-force-exit', { type: signal, ...fields }, 'error')
     try { onForceExit?.(signal) } catch { /* ignore */ }
     if (typeof app?.exit === 'function' && (allowOutsideElectron || process.versions?.electron)) {
@@ -464,7 +491,7 @@ export function installSignalTerminationHandler(proc, app, {
       dirty: !!isDirty(),
       quitRequested: !!isQuitRequested(),
     }, 'warn')
-    graceTimer = setTimeout(() => forceExit(signal, { timeoutMs: graceMs }), graceMs)
+    graceTimer = setTimeout(() => forceExit(signal, { timeoutMs: effectiveGraceMs }), effectiveGraceMs)
     graceTimer.unref?.()
     try { onGracefulQuit?.(signal) } catch { forceExit(signal, { count: signalCount }) }
   }
@@ -477,8 +504,9 @@ export function installSignalTerminationHandler(proc, app, {
     isTerminating: () => terminating,
     dispose() {
       clearGrace()
-      proc?.off?.('SIGTERM', onSigTerm)
-      proc?.off?.('SIGINT', onSigInt)
+      detachEventListener(app, 'quit', clearGrace)
+      detachEventListener(proc, 'SIGTERM', onSigTerm)
+      detachEventListener(proc, 'SIGINT', onSigInt)
     },
   }
 }
@@ -507,11 +535,21 @@ export function configureLocalCrashReporter({ crashReporter, app, env = process.
 export function armForceExitWatchdog(app, { timeoutMs = QUIT_FORCE_EXIT_MS, log, allowOutsideElectron = false } = {}) {
   if (typeof app?.exit !== 'function') return () => {}
   if (!allowOutsideElectron && !process.versions?.electron) return () => {}
-  const cancel = () => clearTimeout(timer)
+  const effectiveTimeoutMs = normalizeTimeoutMs(timeoutMs, QUIT_FORCE_EXIT_MS)
+  let settled = false
+  const cancel = () => {
+    if (settled) return
+    settled = true
+    clearTimeout(timer)
+    detachEventListener(app, 'quit', cancel)
+  }
   const timer = setTimeout(() => {
-    log?.('quit-force-exit', { timeoutMs }, 'error')
+    if (settled) return
+    settled = true
+    detachEventListener(app, 'quit', cancel)
+    log?.('quit-force-exit', { timeoutMs: effectiveTimeoutMs }, 'error')
     try { app.exit(0) } catch { /* ignore */ }
-  }, timeoutMs)
+  }, effectiveTimeoutMs)
   timer.unref?.()
   app?.once?.('quit', cancel)
   return cancel

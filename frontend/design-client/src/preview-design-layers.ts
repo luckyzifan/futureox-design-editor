@@ -26,9 +26,11 @@ import {
   defaultSizing,
   defaultTextStyle,
   effect,
+  INDIVIDUAL_STROKE_SCHEMA,
   node,
   paint,
   stroke,
+  supportsIndividualStrokes,
   uid,
   validateDocument,
   type AutoLayout,
@@ -129,6 +131,119 @@ function parsePx(value: string | undefined): number | null {
   return null
 }
 
+function parseOpacity(value: string | undefined): number | null {
+  if (!value) return null
+  const trimmed = value.trim().toLowerCase()
+  const match = /^(-?(?:\d+|\d*\.\d+))(%?)$/.exec(trimmed)
+  if (!match) return null
+  const numeric = Number(match[1])
+  if (!Number.isFinite(numeric)) return null
+  const scaled = match[2] === '%' ? numeric / 100 : numeric
+  return clampNumber(scaled, 0, 1)
+}
+
+function parseLineHeight(value: string | undefined, fontSize: number): number | null {
+  if (!value) return null
+  const trimmed = value.trim().toLowerCase()
+  if (!trimmed || trimmed === 'normal') return null
+  const pctMatch = /^(-?(?:\d+|\d*\.\d+))%$/.exec(trimmed)
+  if (pctMatch) {
+    const pct = Number(pctMatch[1])
+    if (Number.isFinite(pct) && pct > 0) return clampNumber(pct / 100, 0.1, 10)
+    return null
+  }
+  const unitlessMatch = /^(-?(?:\d+|\d*\.\d+))$/.exec(trimmed)
+  if (unitlessMatch) {
+    const multiplier = Number(unitlessMatch[1])
+    if (Number.isFinite(multiplier) && multiplier > 0) return clampNumber(multiplier, 0.1, 10)
+    return null
+  }
+  const linePx = parsePx(trimmed)
+  if (linePx !== null && linePx > 0) return clampNumber(linePx / fontSize, 0.1, 10)
+  return null
+}
+
+function splitTopLevelArgs(inner: string): string[] | null {
+  const args: string[] = []
+  let depth = 0
+  let start = 0
+  for (let i = 0; i < inner.length; i += 1) {
+    const ch = inner[i]
+    if (ch === '(') depth += 1
+    else if (ch === ')') {
+      depth -= 1
+      if (depth < 0) return null
+    } else if (ch === ',' && depth === 0) {
+      args.push(inner.slice(start, i).trim())
+      start = i + 1
+    }
+  }
+  if (depth !== 0) return null
+  args.push(inner.slice(start).trim())
+  return args
+}
+
+function extractBalancedColorFunction(text: string): string | null {
+  const pattern = /(?<![\w-])(?:color-mix|rgba?|hsla?|color|oklch|oklab)\s*\(/gi
+  for (let match = pattern.exec(text); match; match = pattern.exec(text)) {
+    const open = text.indexOf('(', match.index)
+    if (open < 0) continue
+    let depth = 0
+    for (let i = open; i < text.length; i += 1) {
+      if (text[i] === '(') depth += 1
+      else if (text[i] === ')') {
+        depth -= 1
+        if (depth === 0) return text.slice(match.index, i + 1)
+      }
+    }
+  }
+  return null
+}
+
+function parseColorMixStop(stopText: string): { colorText: string; percent?: number } | null {
+  const trimmed = stopText.trim()
+  if (!trimmed) return null
+  const trailingPct = /^([\s\S]+?)\s+(-?(?:\d+|\d*\.\d+))%$/.exec(trimmed)
+  if (trailingPct) {
+    const pct = Number(trailingPct[2])
+    if (!Number.isFinite(pct)) return null
+    return { colorText: trailingPct[1].trim(), percent: pct }
+  }
+  const leadingPct = /^(-?(?:\d+|\d*\.\d+))%\s+([\s\S]+)$/.exec(trimmed)
+  if (leadingPct) {
+    const pct = Number(leadingPct[1])
+    if (!Number.isFinite(pct)) return null
+    return { colorText: leadingPct[2].trim(), percent: pct }
+  }
+  return { colorText: trimmed }
+}
+
+function parseColorMix(text: string, managed: boolean): { color: string; alpha: number } | null {
+  if (!/^color-mix\s*\(/i.test(text) || !text.endsWith(')')) return null
+  const open = text.indexOf('(')
+  const inner = text.slice(open + 1, -1)
+  const args = splitTopLevelArgs(inner)
+  if (!args || args.length !== 3) return null
+  if (!/^in\s+srgb$/i.test(args[0])) return null
+  const first = parseColorMixStop(args[1])
+  const second = parseColorMixStop(args[2])
+  if (!first || !second) return null
+  const firstTransparent = first.colorText.toLowerCase() === 'transparent'
+  const secondTransparent = second.colorText.toLowerCase() === 'transparent'
+  if (firstTransparent === secondTransparent) return null
+  const colored = firstTransparent ? second : first
+  const transparent = firstTransparent ? first : second
+  const weight = colored.percent !== undefined
+    ? colored.percent / 100
+    : transparent.percent !== undefined
+      ? 1 - transparent.percent / 100
+      : 0.5
+  const innerColor = parseColor(colored.colorText, managed)
+  if (!innerColor) return null
+  const alpha = innerColor.alpha * clampNumber(weight, 0, 1)
+  return alpha > 0 ? { color: innerColor.color, alpha } : null
+}
+
 function parseColor(raw: string | undefined, managed = false): { color: string; alpha: number } | null {
   const text = raw?.trim()
   if (!text) return null
@@ -138,13 +253,8 @@ function parseColor(raw: string | undefined, managed = false): { color: string; 
     /^rgba?\(\s*[^,)]+,\s*[^,)]+,\s*[^,)]+,\s*0+(?:\.0+)?%?\s*\)$/i.test(text) ||
     /^rgba?\([^/)]+\/\s*0+(?:\.0+)?%?\s*\)$/i.test(text)
   ) return null
-  if (/^color-mix\(/i.test(text)) {
-    const mix = /^color-mix\(\s*in srgb\s*,\s*(.+?)\s+([\d.]+)%\s*,\s*transparent\s*\)$/i.exec(text)
-    if (!mix) return null
-    const inner = parseColor(mix[1], managed)
-    if (!inner) return null
-    const alpha = inner.alpha * clampNumber(Number(mix[2]) / 100, 0, 1)
-    return alpha > 0 ? { color: inner.color, alpha } : null
+  if (/^color-mix\s*\(/i.test(text)) {
+    return parseColorMix(text, managed)
   }
   const entry = parseCssColorEntry(text, '', 8)
   if (!entry) return null
@@ -196,8 +306,7 @@ function parseShadowList(raw: string | undefined, managed = false): Effect[] {
   const effects: Effect[] = []
   for (const part of parts.slice(0, 16)) {
     const inset = /\binset\b/i.test(part)
-    const functional = /color-mix\([^)]*\)|rgba?\([^)]*\)|hsla?\([^)]*\)|#[0-9a-f]{3,8}|color\([^)]*\)/i.exec(part)
-    let colorText = functional?.[0]
+    let colorText: string | undefined = extractBalancedColorFunction(part) ?? /#[0-9a-f]{3,8}\b/i.exec(part)?.[0]
     if (!colorText) {
       for (const token of part.split(/\s+/)) {
         if (!/^[a-zA-Z]+$/.test(token) || /^(?:inset|px|pt|rem|em)$/i.test(token)) continue
@@ -335,10 +444,14 @@ function layoutFromStyle(style: PreviewSnapshotStyle): AutoLayout | undefined {
 function parseRadii(style: PreviewSnapshotStyle, width: number, height: number): { radii: [number, number, number, number]; ellipse: boolean } {
   const raw = style['border-radius']?.trim()
   if (!raw) return { radii: [0, 0, 0, 0], ellipse: false }
-  const tokens = raw.split(/[\s/]+/).filter(Boolean)
+  const groups = raw.split('/')
+  if (groups.length > 2) return { radii: [0, 0, 0, 0], ellipse: false }
+  const tokens = groups[0].trim().split(/\s+/).filter(Boolean)
   if (!tokens.length) return { radii: [0, 0, 0, 0], ellipse: false }
+  const verticalTokens = groups.length === 2 ? groups[1].trim().split(/\s+/).filter(Boolean) : null
   const limit = Math.max(0, Math.min(width, height) / 2)
-  const fullPercent = tokens.every((token) => /^50%$|^100%$/.test(token))
+  const fullPercent = tokens.every((token) => /^50%$|^100%$/.test(token)) &&
+    (!verticalTokens || (verticalTokens.length > 0 && verticalTokens.every((token) => /^50%$|^100%$/.test(token))))
   const resolve = (token: string): number => {
     if (token.endsWith('%')) {
       const percent = Number(token.slice(0, -1))
@@ -362,17 +475,33 @@ function parseRadii(style: PreviewSnapshotStyle, width: number, height: number):
   return { radii: [tl, tr, br, bl], ellipse: fullPercent }
 }
 
-function borderStrokeFromStyle(style: PreviewSnapshotStyle, managed = false): Stroke | null {
-  const widths = ['border-top-width', 'border-right-width', 'border-bottom-width', 'border-left-width']
-    .map((key) => parsePx(style[key]))
-    .filter((value): value is number => value !== null && value > 0)
-  const width = widths.length ? Math.max(...widths) : parsePx(style['border-width']) ?? 0
+function borderStrokeFromStyle(style: PreviewSnapshotStyle, managed = false, allowSideWeights = true): Stroke | null {
+  const sideKeys = ['top', 'right', 'bottom', 'left'] as const
+  const fallbackWidth = parsePx(style['border-width']) ?? 0
+  const sideWidths: [number, number, number, number] = sideKeys.map((side) => {
+    const sideStyle = (style[`border-${side}-style`] ?? style['border-style'] ?? '').trim().toLowerCase()
+    if (sideStyle === 'none' || sideStyle === 'hidden') return 0
+    const parsed = parsePx(style[`border-${side}-width`])
+    const width = parsed !== null ? parsed : fallbackWidth
+    return clampNumber(width > 0 ? width : 0, 0, 1000)
+  }) as [number, number, number, number]
+  const width = Math.max(...sideWidths)
   if (!(width > 0)) return null
-  const color = parseColor(style['border-color'] ?? style.border, managed)
+  let color: { color: string; alpha: number } | null = null
+  for (let index = 0; index < sideKeys.length; index += 1) {
+    if (!(sideWidths[index] > 0)) continue
+    color = parseColor(style[`border-${sideKeys[index]}-color`], managed)
+    if (color) break
+  }
+  if (!color) color = parseColor(style['border-color'] ?? style.border, managed)
   if (!color) return null
   const value = stroke(color.color, clampNumber(width, 0, 1000))
   value.paint.opacity = color.alpha
   value.align = 'inside'
+  const nonUniform = sideWidths.some((sideWidth) => Math.abs(sideWidth - sideWidths[0]) > 1e-6)
+  if (nonUniform && allowSideWeights) {
+    value.sideWeights = sideWidths
+  }
   return value
 }
 
@@ -624,12 +753,15 @@ function createVectorNode(
   } catch (error) {
     addWarning(ctx, error instanceof Error ? error.message : PREVIEW_LAYER_TEXT[ctx.locale].vectorFallback)
   }
-  const opacityRaw = parsePx(outerStyle.opacity)
-  if (opacityRaw !== null) n.opacity = clampNumber(opacityRaw, 0, 1)
+  const opacityRaw = parseOpacity(outerStyle.opacity)
+  if (opacityRaw !== null) n.opacity = opacityRaw
   return n
 }
 
 function insertNodeInParent(ctx: InsertContext, parent: DesignNode, n: DesignNode) {
+  if (n.strokes.some((item) => item.sideWeights !== undefined) && ctx.doc.schemaVersion < INDIVIDUAL_STROKE_SCHEMA) {
+    ctx.doc.schemaVersion = INDIVIDUAL_STROKE_SCHEMA
+  }
   ctx.doc.nodes[n.id] = n
   parent.children.push(n.id)
   ctx.report.nodeIds.push(n.id)
@@ -641,7 +773,9 @@ function textOnlyStyle(style: PreviewSnapshotStyle): PreviewSnapshotStyle {
   for (const key of [
     'background-color', 'background', 'box-shadow', 'border-color', 'border-width',
     'border-top-width', 'border-right-width', 'border-bottom-width', 'border-left-width',
-    'border-radius', 'overflow', 'opacity',
+    'border-top-color', 'border-right-color', 'border-bottom-color', 'border-left-color',
+    'border-top-style', 'border-right-style', 'border-bottom-style', 'border-left-style',
+    'border-style', 'border-radius', 'overflow', 'opacity',
   ]) delete next[key]
   return next
 }
@@ -671,16 +805,7 @@ function buildTextNode(
     const parsed = Number(weightRaw)
     if (Number.isFinite(parsed) && parsed >= 1 && parsed <= 1000) weight = Math.round(parsed)
   }
-  const lineHeightRaw = style['line-height']
-  let lineHeight = 1.35
-  if (lineHeightRaw) {
-    const linePx = parsePx(lineHeightRaw)
-    if (linePx !== null && linePx > 0) lineHeight = clampNumber(linePx / fontSize, 0.1, 10)
-    else {
-      const multiplier = Number(lineHeightRaw)
-      if (Number.isFinite(multiplier) && multiplier >= 0.1 && multiplier <= 10) lineHeight = multiplier
-    }
-  }
+  const lineHeight = parseLineHeight(style['line-height'], fontSize) ?? 1.35
   const letterSpacingRaw = parsePx(style['letter-spacing'])
   const letterSpacing = clampNumber(letterSpacingRaw ?? 0, -1000, 1000)
   const alignRaw = (style['text-align'] ?? 'start').trim().toLowerCase()
@@ -702,15 +827,15 @@ function buildTextNode(
   }
   const color = parseColor(style.color, ctx.managed)
   n.fills = color ? [solidPaint(color)] : [paint('#111827')]
-  const strokes = borderStrokeFromStyle(style, ctx.managed)
+  const strokes = borderStrokeFromStyle(style, ctx.managed, false)
   if (strokes) n.strokes = [strokes]
   const effects = parseShadowList(style['box-shadow'], ctx.managed)
   if (effects.length) {
     n.effects = effects
     ctx.report.shadowCount += effects.length
   }
-  const opacity = parsePx(style.opacity)
-  if (opacity !== null) n.opacity = clampNumber(opacity, 0, 1)
+  const opacity = parseOpacity(style.opacity)
+  if (opacity !== null) n.opacity = opacity
   ctx.report.textCount += 1
   return n
 }
@@ -737,7 +862,7 @@ function buildShapeNode(
     const image = imagePaint(snapshotNode.image)
     if (image) n.fills = [image]
   }
-  const border = borderStrokeFromStyle(style, ctx.managed)
+  const border = borderStrokeFromStyle(style, ctx.managed, supportsIndividualStrokes(n))
   n.strokes = border ? [border] : []
   n.radii = kind === 'ellipse' ? [0, 0, 0, 0] : radiiInfo.radii
   const effects = parseShadowList(style['box-shadow'], ctx.managed)
@@ -745,8 +870,8 @@ function buildShapeNode(
     n.effects = effects
     ctx.report.shadowCount += effects.length
   }
-  const opacity = parsePx(style.opacity)
-  if (opacity !== null) n.opacity = clampNumber(opacity, 0, 1)
+  const opacity = parseOpacity(style.opacity)
+  if (opacity !== null) n.opacity = opacity
   return n
 }
 
@@ -771,7 +896,7 @@ function buildFrameNode(
     const image = imagePaint(snapshotNode.image)
     if (image) n.fills = [image]
   }
-  const border = borderStrokeFromStyle(style, ctx.managed)
+  const border = borderStrokeFromStyle(style, ctx.managed, true)
   n.strokes = border ? [border] : []
   const radiiInfo = parseRadii(style, width, height)
   n.radii = radiiInfo.radii
@@ -781,8 +906,8 @@ function buildFrameNode(
     n.effects = effects
     ctx.report.shadowCount += effects.length
   }
-  const opacity = parsePx(style.opacity)
-  if (opacity !== null) n.opacity = clampNumber(opacity, 0, 1)
+  const opacity = parseOpacity(style.opacity)
+  if (opacity !== null) n.opacity = opacity
   const layout = layoutFromStyle(style)
   if (layout) {
     n.layout = layout
@@ -838,8 +963,8 @@ function convertSnapshotNode(
             instance.width = clampNumber(rect.width, 0.01, 1e7)
             instance.height = clampNumber(rect.height, 0.01, 1e7)
           }
-          const opacity = parsePx(style.opacity)
-          if (opacity !== null) instance.opacity = clampNumber(opacity, 0, 1)
+          const opacity = parseOpacity(style.opacity)
+          if (opacity !== null) instance.opacity = opacity
           ctx.report.nodeIds.push(created)
           ctx.report.codeConnectInstances.push(instance.name)
           ctx.report.layerCount += 1
@@ -1067,8 +1192,8 @@ function buildPreviewLayers(
           instance.width = width
           instance.height = height
         }
-        const opacity = parsePx(snapshot.root.style.opacity)
-        if (opacity !== null) instance.opacity = clampNumber(opacity, 0, 1)
+        const opacity = parseOpacity(snapshot.root.style.opacity)
+        if (opacity !== null) instance.opacity = opacity
         report.nodeIds.push(created)
         report.layers.push(created)
         report.codeConnectInstances.push(instance.name)
@@ -1088,9 +1213,19 @@ function buildPreviewLayers(
     const parsed = parseColor(snapshot.background, managed)
     root.fills = parsed ? [solidPaint(parsed)] : []
   } else root.fills = []
-  const rootBorder = borderStrokeFromStyle(rootStyle, managed)
+  const rootBorder = borderStrokeFromStyle(rootStyle, managed, true)
   root.strokes = rootBorder ? [rootBorder] : []
+  if (rootBorder?.sideWeights !== undefined && doc.schemaVersion < INDIVIDUAL_STROKE_SCHEMA) {
+    doc.schemaVersion = INDIVIDUAL_STROKE_SCHEMA
+  }
   root.radii = parseRadii(rootStyle, width, height).radii
+  const rootEffects = parseShadowList(rootStyle['box-shadow'], managed)
+  if (rootEffects.length) {
+    root.effects = rootEffects
+    report.shadowCount += rootEffects.length
+  }
+  const rootOpacity = parseOpacity(rootStyle.opacity)
+  if (rootOpacity !== null) root.opacity = rootOpacity
   const rootLayout = layoutFromStyle(rootStyle)
   if (rootLayout) {
     root.layout = rootLayout

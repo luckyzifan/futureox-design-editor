@@ -1234,8 +1234,8 @@ describe('#6673 Section I.4 — Figma Plugin API prototype-reactions full action
         transition: { type: 'DISSOLVE', duration: 0.3, easing: { type: 'CUSTOM_SPRING', easingFunctionSpring: { mass: 1, stiffness: 0, damping: 10 } } },
       }],
     }])).toThrow()
-    // 3-block else-if chain fails closed
-    expect(() => writeNavigationReactions([{
+    // 3-block else-if chain round-trips cleanly; misplaced unconditional else block fails closed
+    const elseIfWritten = writeNavigationReactions([{
       trigger: click,
       actions: [{
         type: 'CONDITIONAL',
@@ -1243,6 +1243,26 @@ describe('#6673 Section I.4 — Figma Plugin API prototype-reactions full action
           { condition: { type: 'BOOLEAN', value: true }, actions: [{ type: 'BACK' }] },
           { condition: { type: 'BOOLEAN', value: false }, actions: [{ type: 'CLOSE' }] },
           { actions: [{ type: 'BACK' }] },
+        ],
+      }],
+    }])
+    expect(elseIfWritten[0].actions[0].elseIf).toHaveLength(1)
+    expect(readNavigationReactions(elseIfWritten)[0].actions[0]).toMatchObject({
+      type: 'CONDITIONAL',
+      conditionalBlocks: [
+        { condition: { type: 'BOOLEAN', value: true }, actions: [{ type: 'BACK' }] },
+        { condition: { type: 'BOOLEAN', value: false }, actions: [{ type: 'CLOSE' }] },
+        { actions: [{ type: 'BACK' }] },
+      ],
+    })
+    expect(() => writeNavigationReactions([{
+      trigger: click,
+      actions: [{
+        type: 'CONDITIONAL',
+        conditionalBlocks: [
+          { condition: { type: 'BOOLEAN', value: true }, actions: [{ type: 'BACK' }] },
+          { actions: [{ type: 'CLOSE' }] },
+          { condition: { type: 'BOOLEAN', value: false }, actions: [{ type: 'BACK' }] },
         ],
       }],
     }])).toThrow()

@@ -2,6 +2,8 @@ import { desktopBridge } from './desktop'
 import { protectedPageIds } from './fig-document'
 import { allParents, type ParentMap } from './geometry'
 import type { DesignDocument, DesignNode } from './model'
+import { createProtectedNodeScope, protectedNodeReason } from './protected-node'
+import { hasControlCharacters } from './shared/text'
 
 /** Bounded, pure-local Code Connect mappings for the desktop UI.
  *
@@ -85,8 +87,31 @@ export const OPEN_CODE_CONNECT_EVENT = 'futureox-open-code-connect'
 export function requestOpenCodeConnect(options?: { nodeId?: string }) {
   if (typeof window === 'undefined') return
   const raw = options?.nodeId
-  const nodeId = typeof raw === 'string' && raw.length > 0 && raw.length <= CODE_CONNECT_LIMITS.maxNodeId ? raw : undefined
+  const nodeId = typeof raw === 'string' && raw.length > 0 && raw.length <= CODE_CONNECT_LIMITS.maxNodeId && !hasControlCharacters(raw) ? raw : undefined
   window.dispatchEvent(new window.CustomEvent(OPEN_CODE_CONNECT_EVENT, { detail: nodeId ? { nodeId } : {} }))
+}
+
+function hiddenOrProtectedPageIds(document: DesignDocument): Set<string> {
+  const hidden = protectedPageIds(document)
+  const directInternal = (document as { internalPages?: unknown }).internalPages
+  if (Array.isArray(directInternal)) {
+    for (const id of directInternal) {
+      if (typeof id === 'string') hidden.add(id)
+    }
+  }
+  for (const page of document.pages) {
+    if ((page as { internalOnly?: unknown }).internalOnly === true) hidden.add(page.id)
+  }
+  return hidden
+}
+
+function isProtectedCodeConnectNode(
+  document: DesignDocument,
+  nodeId: string,
+  parents: ParentMap,
+): boolean {
+  const scope = createProtectedNodeScope(document, parents)
+  return protectedNodeReason(document, nodeId, { ...scope, protectedPages: hiddenOrProtectedPageIds(document) }) !== null
 }
 
 function identityFor(node: DesignNode | undefined): { componentId: string; role: CodeConnectRole } | null {
@@ -153,6 +178,7 @@ export function codeConnectTargetForNode(document: DesignDocument, nodeId: strin
   const direct = document.nodes[nodeId]
   if (!direct) return null
   const tree = parents ?? allParents(document)
+  if (isProtectedCodeConnectNode(document, nodeId, tree)) return null
   const directTarget = targetFor(document, direct, tree)
   if (directTarget) return directTarget
   let at = tree.get(nodeId)
@@ -231,7 +257,8 @@ export function collectCodeConnectTargets(
   const cap = Math.max(0, Math.min(CODE_CONNECT_LIMITS.maxTargets, Math.floor(Number.isFinite(limit) ? limit : CODE_CONNECT_LIMITS.maxTargets)))
   const targets: CodeConnectTarget[] = []
   const tree = allParents(document)
-  const hiddenPages = protectedPageIds(document)
+  const hiddenPages = hiddenOrProtectedPageIds(document)
+  const protectedScope = createProtectedNodeScope(document, tree)
   const visited = new Set<string>()
   let total = 0
   for (const page of document.pages) {
@@ -244,6 +271,7 @@ export function collectCodeConnectTargets(
       const id = stack.pop()
       if (!id || visited.has(id)) continue
       visited.add(id)
+      if (protectedScope.libraryOwned?.has(id)) continue
       const node = document.nodes[id]
       if (!node) continue
       for (let index = node.children.length - 1; index >= 0; index--) {
@@ -274,6 +302,9 @@ export type CodeConnectReferenceStatus =
 export function codeConnectMappingReferenceStatus(document: DesignDocument, mapping: CodeConnectMapping): CodeConnectReferenceStatus {
   const node = document.nodes[mapping.nodeId]
   if (!node) return { valid: false, reason: 'node_missing' }
+  if (isProtectedCodeConnectNode(document, mapping.nodeId, allParents(document))) {
+    return { valid: false, reason: 'node_missing' }
+  }
   const identity = identityFor(node)
   if (!identity) return { valid: false, reason: 'not_a_component' }
   if (!mapping.componentId || identity.componentId !== mapping.componentId) {
@@ -343,11 +374,11 @@ type ValidCodeConnectDraft = {
 
 function validateCodeConnectDraft(document: DesignDocument, input: CodeConnectDraft): ValidCodeConnectDraft | CodeConnectSaveError {
   const { nodeId, label, componentName, source } = input
-  if (typeof nodeId !== 'string' || !nodeId.trim() || nodeId.length > CODE_CONNECT_LIMITS.maxNodeId) {
+  if (typeof nodeId !== 'string' || !nodeId.trim() || nodeId.length > CODE_CONNECT_LIMITS.maxNodeId || hasControlCharacters(nodeId)) {
     return { ok: false, code: 'invalid_field', field: 'nodeId' }
   }
   const trimmedLabel = typeof label === 'string' ? label.trim() : ''
-  if (typeof label !== 'string' || !trimmedLabel || label.length > CODE_CONNECT_LIMITS.maxLabel) {
+  if (typeof label !== 'string' || !trimmedLabel || label.length > CODE_CONNECT_LIMITS.maxLabel || hasControlCharacters(label)) {
     return { ok: false, code: 'invalid_field', field: 'label' }
   }
   const trimmedComponentName = typeof componentName === 'string' ? componentName.trim() : ''
@@ -368,6 +399,9 @@ function validateCodeConnectDraft(document: DesignDocument, input: CodeConnectDr
   }
   const node = document.nodes[nodeId]
   if (!node) return { ok: false, code: 'not_found', field: 'nodeId' }
+  if (isProtectedCodeConnectNode(document, nodeId, allParents(document))) {
+    return { ok: false, code: 'not_found', field: 'nodeId' }
+  }
   const identity = identityFor(node)
   if (!identity) return { ok: false, code: 'not_a_component', field: 'nodeId' }
   const refError = componentReferenceError(document, identity)
@@ -469,9 +503,9 @@ function hostPayload(response: unknown): Record<string, unknown> | null {
 function hostMapping(value: unknown): CodeConnectMapping | null {
   if (!isRecord(value)) return null
   const { nodeId, label, componentId, componentName, source, documentRevision } = value
-  if (typeof nodeId !== 'string' || !nodeId.trim() || nodeId.length > CODE_CONNECT_LIMITS.maxNodeId) return null
-  if (typeof label !== 'string' || !label.trim() || label.length > CODE_CONNECT_LIMITS.maxLabel) return null
-  if (typeof componentId !== 'string' || !componentId.trim() || componentId.length > CODE_CONNECT_LIMITS.maxNodeId) return null
+  if (typeof nodeId !== 'string' || !nodeId.trim() || nodeId.length > CODE_CONNECT_LIMITS.maxNodeId || hasControlCharacters(nodeId)) return null
+  if (typeof label !== 'string' || !label.trim() || label.length > CODE_CONNECT_LIMITS.maxLabel || hasControlCharacters(label)) return null
+  if (typeof componentId !== 'string' || !componentId.trim() || componentId.length > CODE_CONNECT_LIMITS.maxNodeId || hasControlCharacters(componentId)) return null
   if (typeof componentName !== 'string' || !componentName.trim() || componentName.length > CODE_CONNECT_LIMITS.maxComponentName) return null
   if (typeof source !== 'string' || !source.trim() || source.length > CODE_CONNECT_LIMITS.maxSource) return null
   if (value.snippet !== undefined && (typeof value.snippet !== 'string' || value.snippet.length > CODE_CONNECT_LIMITS.maxSnippet)) return null

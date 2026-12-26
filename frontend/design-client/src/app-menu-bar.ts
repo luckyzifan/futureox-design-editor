@@ -59,7 +59,7 @@ const fileMenu = (sketch: boolean): AppMenu => ({
     cmd('print-document', '打印…', 'Print…', 'print-document'),
     ...(sketch ? [
       sep,
-      cmd('command-search', '命令栏', 'Command Bar', 'command-search'),
+      cmd('file-command-search', '命令栏', 'Command Bar', 'command-search'),
       cmd('sketch-toggle-agents', '显示或隐藏代理', 'Show or Hide Agents', 'sketch-toggle-agents'),
       cmd('sketch-start-agent-session', '开始或恢复会话', 'Start or Resume Session', 'sketch-start-agent-session'),
     ] : []),
@@ -419,14 +419,14 @@ const sketchMenus: AppMenu[] = [
       cmd('outline-stroke', '轮廓化', 'Convert to Outlines', 'outline-stroke'),
       cmd('convert-vector', '转换为矢量', 'Convert to Vector', 'convert-vector'),
       sep,
-      cmd('select-containing-symbol', '选择包含的组件', 'Select Containing Component', 'select-containing-symbol'),
+      cmd('layer-select-containing-symbol', '选择包含的组件', 'Select Containing Component', 'select-containing-symbol'),
     ],
   },
   {
     id: 'text',
     label: { 'zh-CN': '文本', en: 'Text' },
     items: [
-      cmd('set-tool-text', '插入文本', 'Insert Text', 'set-tool-text'),
+      cmd('text-set-tool-text', '插入文本', 'Insert Text', 'set-tool-text'),
       cmd('text-change-typeface', '更改字体…', 'Change Typeface…', 'text-change-typeface'),
       sep,
       cmd('text-bold', '加粗', 'Bold', 'text-bold'),
@@ -474,7 +474,7 @@ const sketchMenus: AppMenu[] = [
       cmd('text-feature-tnum', '等宽数字', 'Tabular Numbers', 'text-feature-tnum'),
       cmd('toggle-text-direction', '反转书写方向', 'Reverse Writing Direction', 'toggle-text-direction'),
       sep,
-      cmd('outline-stroke', '轮廓化', 'Convert to Outlines', 'outline-stroke'),
+      cmd('text-outline-stroke', '轮廓化', 'Convert to Outlines', 'outline-stroke'),
     ],
   },
   {
@@ -669,7 +669,7 @@ const figmaMenus: AppMenu[] = [
       cmd('simplify-vector', '简化矢量', 'Simplify Vector', 'simplify-vector'),
       cmd('offset-vector', '偏移矢量', 'Offset Vector', 'offset-vector'),
       sep,
-      cmd('outline-stroke', '轮廓化描边', 'Outline Stroke', 'outline-stroke'),
+      cmd('vector-outline-stroke', '轮廓化描边', 'Outline Stroke', 'outline-stroke'),
     ],
   },
 ]

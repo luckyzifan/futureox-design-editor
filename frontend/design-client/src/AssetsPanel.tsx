@@ -19,6 +19,7 @@ import {
 } from './sketch-library-registry'
 import { allParents } from './geometry'
 import { isEffectivelyLocked } from './layer-lock'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 import type { DesignDocument, DesignNode } from './model'
 
 type AssetGroup = {
@@ -203,6 +204,12 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
   )
   const doc = editor.state.doc
   const parents = useMemo(() => editor.parentMap(doc), [editor, doc])
+  const protectedScope = useMemo(() => createProtectedNodeScope(doc, parents), [doc, parents])
+  const readOnly = useSyncExternalStore(editor.subscribe, () => editor.readOnly, () => editor.readOnly)
+  const pageProtected = isProtectedPage(doc, editor.state.page)
+  const cannotInsertOnPage = readOnly || pageProtected || editor.state.busy || editor.interactionActive
+  const canCreateFromSelection = !cannotInsertOnPage && editor.state.selection.length > 0 &&
+    editor.state.selection.every(id => !isEffectivelyLocked(doc, id, parents) && protectedNodeReason(doc, id, protectedScope) === null)
   const libraryOwnedIds = useMemo(() => {
     const owned = new Set<string>()
     for (const library of Object.values(doc.designSystem?.libraries ?? {})) {
@@ -335,8 +342,8 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
     setMenu({ id, targetId, trigger, point: { x, y }, document: doc.id, page: editor.state.page, session: editor.sessionGeneration })
   }
   const resolveLibraryComponentId = (group: LibraryAssetGroup, item: LibraryAssetItem): string | undefined => {
-    if (editor.state.busy || editor.interactionActive) return undefined
     const currentDoc = editor.state.doc
+    if (editor.readOnly || isProtectedPage(currentDoc, editor.state.page) || editor.state.busy || editor.interactionActive) return undefined
     if (item.localId && currentDoc.nodes[item.localId]?.component) return item.localId
     const installed = Object.entries(currentDoc.designSystem?.libraries ?? {})
       .find(([id]) => id.toLowerCase() === group.id.toLowerCase())?.[1]
@@ -365,8 +372,11 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
   const place = async () => {
     setMenu(null)
     if (!currentMenu) return
+    if (editor.readOnly || isProtectedPage(editor.state.doc, editor.state.page) || editor.state.busy || editor.interactionActive) return
     await activateTool(editor, 'select')
-    if (editor.sessionGeneration !== currentMenu.session || editor.state.doc.id !== currentMenu.document ||
+    const currentDoc = editor.state.doc
+    if (editor.readOnly || isProtectedPage(currentDoc, editor.state.page) ||
+        editor.sessionGeneration !== currentMenu.session || currentDoc.id !== currentMenu.document ||
         editor.state.page !== currentMenu.page || hasPendingEdits(editor)) return
     if (armComponentPlacement(editor, currentMenu.id)) {
       document.querySelector<HTMLElement>('[data-testid="canvas"]')?.focus({ preventScroll: true })
@@ -385,7 +395,10 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
     const currentDoc = editor.state.doc
     const target = currentDoc.nodes[currentMenu.targetId]
     setMenu(null)
-    if (!target || isEffectivelyLocked(currentDoc, target.id, editor.parentMap(currentDoc)) || editor.readOnly || editor.state.busy || editor.interactionActive) return
+    if (!target || editor.readOnly || isProtectedPage(currentDoc, editor.state.page) ||
+        protectedNodeReason(currentDoc, target.id, createProtectedNodeScope(currentDoc)) !== null ||
+        isEffectivelyLocked(currentDoc, target.id, editor.parentMap(currentDoc)) ||
+        editor.state.busy || editor.interactionActive) return
     cancelRenameMenuBlur()
     renameComposingRef.current = false
     setRenamingId(target.id)
@@ -397,13 +410,17 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
     renameComposingRef.current = false
     const trimmed = (value ?? renameDraftRef.current).trim()
     setRenamingId(null)
-    if (!trimmed || trimmed.length > 200 || hasControlCharacters(trimmed) || editor.readOnly || editor.state.busy || editor.interactionActive) return
     const currentDoc = editor.state.doc
+    if (!trimmed || trimmed.length > 200 || hasControlCharacters(trimmed) || editor.readOnly ||
+        isProtectedPage(currentDoc, editor.state.page) || editor.state.busy || editor.interactionActive) return
     const current = currentDoc.nodes[id]
-    if (!current || isEffectivelyLocked(currentDoc, current.id, editor.parentMap(currentDoc)) || current.name === trimmed) return
+    if (!current || protectedNodeReason(currentDoc, current.id, createProtectedNodeScope(currentDoc)) !== null ||
+        isEffectivelyLocked(currentDoc, current.id, editor.parentMap(currentDoc)) || current.name === trimmed) return
     editor.change('重命名组件', draft => {
       const target = draft.nodes[id]
-      if (target && !isEffectivelyLocked(draft, target.id, allParents(draft))) target.name = trimmed
+      const draftParents = allParents(draft)
+      if (target && !isEffectivelyLocked(draft, target.id, draftParents) &&
+          protectedNodeReason(draft, target.id, createProtectedNodeScope(draft, draftParents)) === null) target.name = trimmed
     })
   }
   const duplicateAsset = () => {
@@ -412,17 +429,21 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
     const currentDoc = editor.state.doc
     const target = currentDoc.nodes[id]
     setMenu(null)
-    if (!target || isEffectivelyLocked(currentDoc, target.id, editor.parentMap(currentDoc)) || editor.state.busy || editor.interactionActive) return
-    const ownerPage = editor.state.doc.pages.find(p => {
+    if (!target || editor.readOnly || isProtectedPage(currentDoc, editor.state.page) ||
+        protectedNodeReason(currentDoc, target.id, createProtectedNodeScope(currentDoc)) !== null ||
+        isEffectivelyLocked(currentDoc, target.id, editor.parentMap(currentDoc)) ||
+        editor.state.busy || editor.interactionActive) return
+    const ownerPage = currentDoc.pages.find(p => {
       const stack = [...p.children]
       while (stack.length) {
         const cur = stack.pop()!
         if (cur === id) return true
-        const n = editor.state.doc.nodes[cur]
+        const n = currentDoc.nodes[cur]
         if (n?.children?.length) stack.push(...n.children)
       }
       return false
     })
+    if (ownerPage && isProtectedPage(currentDoc, ownerPage.id)) return
     if (ownerPage && editor.state.page !== ownerPage.id) editor.switchPage(ownerPage.id)
     editor.select([id])
     editor.duplicate()
@@ -433,7 +454,10 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
     const currentDoc = editor.state.doc
     const target = currentDoc.nodes[id]
     setMenu(null)
-    if (!target || isEffectivelyLocked(currentDoc, target.id, editor.parentMap(currentDoc)) || editor.state.busy || editor.interactionActive) return
+    if (!target || editor.readOnly || isProtectedPage(currentDoc, editor.state.page) ||
+        protectedNodeReason(currentDoc, target.id, createProtectedNodeScope(currentDoc)) !== null ||
+        isEffectivelyLocked(currentDoc, target.id, editor.parentMap(currentDoc)) ||
+        editor.state.busy || editor.interactionActive) return
     editor.removeNodes([id], '删除组件')
   }
   const renderRenameForm = (id: string, item: DesignNode) => (
@@ -491,7 +515,7 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
     return (
     <button
       className="component-asset has-preview"
-      draggable
+      draggable={!cannotInsertOnPage}
       key={n.id}
       aria-label={n.name}
       aria-haspopup="menu"
@@ -508,12 +532,19 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
         openMenu(n.id, event.currentTarget, box.left, box.bottom)
       }}
       onDragStart={(e) => {
+        if (editor.readOnly || isProtectedPage(editor.state.doc, editor.state.page) || editor.state.busy || editor.interactionActive) {
+          e.preventDefault()
+          return
+        }
         beginComponentDrag(editor, n.id)
         e.dataTransfer.setData('application/x-forma-component', n.id)
         e.dataTransfer.effectAllowed = 'copy'
       }}
       onDragEnd={() => endComponentDrag()}
-      onClick={() => editor.insertComponent(n.id)}
+      onClick={() => {
+        if (editor.readOnly || isProtectedPage(editor.state.doc, editor.state.page) || editor.state.busy || editor.interactionActive) return
+        editor.insertComponent(n.id)
+      }}
     >
       <ComponentMiniPreview doc={doc} item={n} />
       <span className="component-asset-meta">
@@ -531,7 +562,7 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
   const renderLibraryCard = (group: LibraryAssetGroup, item: LibraryAssetItem) => (
     <button
       className="component-asset has-preview"
-      draggable
+      draggable={!cannotInsertOnPage}
       key={`${group.id}:${item.id}`}
       aria-label={`${group.name} ${item.sourceNode.name}`}
       data-library-id={group.id}
@@ -580,8 +611,11 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
       </button>}
       <button
         className="text-button"
-        disabled={!editor.state.selection.length}
-        onClick={() => void dispatchEditorCommand(editor, 'create-component')}
+        disabled={!canCreateFromSelection}
+        onClick={() => {
+          if (editor.readOnly || isProtectedPage(editor.state.doc, editor.state.page) || editor.state.busy || editor.interactionActive) return
+          void dispatchEditorCommand(editor, 'create-component')
+        }}
       >
         {tr('◇ 从选择创建组件')}
       </button>
@@ -610,7 +644,7 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
             {renamingId === setId ? renderRenameForm(setId, representative) : <button
               type="button"
               className="component-asset has-preview"
-              draggable
+              draggable={!cannotInsertOnPage}
               aria-label={group.name}
               onContextMenu={event => {
                 event.preventDefault()
@@ -618,12 +652,19 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
                 openMenu(representative.id, event.currentTarget, event.clientX, event.clientY, setId)
               }}
               onDragStart={e => {
+                if (editor.readOnly || isProtectedPage(editor.state.doc, editor.state.page) || editor.state.busy || editor.interactionActive) {
+                  e.preventDefault()
+                  return
+                }
                 beginComponentDrag(editor, representative.id)
                 e.dataTransfer.setData('application/x-forma-component', representative.id)
                 e.dataTransfer.effectAllowed = 'copy'
               }}
               onDragEnd={() => endComponentDrag()}
-              onClick={() => editor.insertComponent(representative.id)}
+              onClick={() => {
+                if (editor.readOnly || isProtectedPage(editor.state.doc, editor.state.page) || editor.state.busy || editor.interactionActive) return
+                editor.insertComponent(representative.id)
+              }}
             >
               <ComponentMiniPreview doc={doc} item={representative} />
               <span className="component-asset-meta">
@@ -666,10 +707,13 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
       </div>
       {currentMenu && (() => {
         const assetNode = doc.nodes[currentMenu.targetId]
-        const assetLocked = !assetNode || isEffectivelyLocked(doc, assetNode.id, parents) || editor.state.busy || editor.interactionActive
+        const insertDisabled = readOnly || pageProtected || editor.state.busy || editor.interactionActive
+        const assetLocked = insertDisabled || !assetNode ||
+          isEffectivelyLocked(doc, assetNode.id, parents) ||
+          protectedNodeReason(doc, assetNode.id, protectedScope) !== null
         return <ActionContextMenu className="asset-context-menu" point={currentMenu.point} returnFocus={currentMenu.trigger}
           label={tr('组件操作')} onClose={() => setMenu(null)}>
-          <button type="button" role="menuitem" data-menu-command="insert-instance" onClick={() => void place()}>{tr('插入实例')}</button>
+          <button type="button" role="menuitem" data-menu-command="insert-instance" disabled={insertDisabled} onClick={() => void place()}>{tr('插入实例')}</button>
           <button type="button" role="menuitem" data-menu-command="go-to-main-component" onClick={reveal}>{tr('查看主组件')}</button>
           <div role="separator" />
           <button type="button" role="menuitem" data-menu-command="rename-component" disabled={assetLocked} onClick={beginRenameAsset}>
@@ -688,8 +732,11 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
         <p className="muted">{tr('暂无匹配的组件')}</p>
         <div className="assets-empty-actions">
           {onOpenLibraries && <button type="button" onClick={onOpenLibraries}>{locale === 'en' ? 'Browse libraries' : '浏览资源库'}</button>}
-          <button type="button" disabled={!editor.state.selection.length}
-            onClick={() => void dispatchEditorCommand(editor, 'create-component')}>
+          <button type="button" disabled={!canCreateFromSelection}
+            onClick={() => {
+              if (editor.readOnly || isProtectedPage(editor.state.doc, editor.state.page) || editor.state.busy || editor.interactionActive) return
+              void dispatchEditorCommand(editor, 'create-component')
+            }}>
             {tr('◇ 从选择创建组件')}
           </button>
         </div>

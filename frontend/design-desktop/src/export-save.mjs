@@ -66,6 +66,62 @@ export const VIDEO_EXPORT_MIME_TYPES = Object.freeze({
   webm: 'video/webm',
 })
 
+const MAX_EBML_HEADER_BYTES = 4096
+
+function readEbmlVintSize(bytes, offset, end) {
+  if (offset >= end) return null
+  const first = bytes[offset]
+  if (first === 0) return null
+  const width = Math.clz32(first) - 24 + 1
+  if (width < 1 || width > 8 || offset + width > end) return null
+  const mask = 0xff >>> width
+  let value = first & mask
+  let allOnes = value === mask
+  for (let i = 1; i < width; i += 1) {
+    const next = bytes[offset + i]
+    if (next !== 0xff) allOnes = false
+    value = value * 256 + next
+    if (!Number.isSafeInteger(value)) return null
+  }
+  if (allOnes) return null
+  return { value, width }
+}
+
+function hasWebmEbmlDocType(bytes) {
+  if (bytes.length < 12 ||
+      bytes[0] !== 0x1a || bytes[1] !== 0x45 || bytes[2] !== 0xdf || bytes[3] !== 0xa3) return false
+  const headerSize = readEbmlVintSize(bytes, 4, bytes.length)
+  if (!headerSize || headerSize.value < 6 || headerSize.value > MAX_EBML_HEADER_BYTES) return false
+  const headerStart = 4 + headerSize.width
+  const headerEnd = headerStart + headerSize.value
+  if (headerEnd > bytes.length) return false
+  let pos = headerStart
+  let sawDocType = false
+  let isWebm = false
+  while (pos < headerEnd) {
+    const idFirst = bytes[pos]
+    if (idFirst === 0) return false
+    const idWidth = Math.clz32(idFirst) - 24 + 1
+    if (idWidth < 1 || idWidth > 4 || pos + idWidth > headerEnd) return false
+    const isDocType = idWidth === 2 && bytes[pos] === 0x42 && bytes[pos + 1] === 0x82
+    pos += idWidth
+    const elemSize = readEbmlVintSize(bytes, pos, headerEnd)
+    if (!elemSize) return false
+    pos += elemSize.width
+    if (pos + elemSize.value > headerEnd) return false
+    if (isDocType) {
+      if (sawDocType) return false
+      sawDocType = true
+      if (elemSize.value !== WEBM_DOCTYPE.length || !bytes.subarray(pos, pos + WEBM_DOCTYPE.length).equals(WEBM_DOCTYPE)) {
+        return false
+      }
+      isWebm = true
+    }
+    pos += elemSize.value
+  }
+  return sawDocType && isWebm
+}
+
 function exportContentMatches(ext, bytes) {
   if (ext === 'mp4') {
     if (bytes.length < 16) return false
@@ -75,11 +131,10 @@ function exportContentMatches(ext, bytes) {
     return MP4_VIDEO_BRANDS.has(bytes.toString('ascii', 8, 12))
   }
   if (ext === 'webm') {
-    if (bytes.length < 5 ||
-        bytes[0] !== 0x1a || bytes[1] !== 0x45 || bytes[2] !== 0xdf || bytes[3] !== 0xa3) return false
-    // EBML alone also identifies Matroska. Require the WebM DocType within the
-    // EBML header window so MKV files cannot masquerade as video/webm.
-    return bytes.subarray(4, Math.min(bytes.length, 64)).includes(WEBM_DOCTYPE)
+    // Parse the EBML Header element-by-element and require an exact DocType
+    // element (0x42 0x82) equal to "webm" so Matroska (.mkv) payloads carrying
+    // "webm" inside comments or void padding cannot masquerade as video/webm.
+    return hasWebmEbmlDocType(bytes)
   }
   return true
 }
@@ -145,6 +200,25 @@ export function sanitizeDefaultExportName(raw) {
   return validateExportFilename(ext ? normalizeExportBasename(trimmed, ext) : trimmed)
 }
 
+function sanitizeDesignCopyStem(raw) {
+  if (typeof raw !== 'string') return ''
+  let name = raw.trim()
+  if (!name) return ''
+  name = name
+    .replace(/[\u0000-\u001f\u007f-\u009f\\/:*?"<>|]/g, ' ')
+    // An existing extension names the source format, not the exported copy.
+    .replace(/\.(?:fd|fig|sketch|jam|deck|pdf|svg|svgz|json)$/i, '')
+    .replace(/\.{2,}/g, '.')
+    .replace(/\s+/g, ' ')
+    .replace(/^[.\s]+/, '')
+    .replace(/[.\s]+$/, '')
+  name = truncateUtf8(name, 120).trim().replace(/[.\s]+$/, '')
+  if (!name || name === '.' || name === '..' || name.includes('..')) return ''
+  const candidate = `${name}-copy.fd`
+  if (WINDOWS_INVALID_FILENAME_RE.test(candidate) || isWindowsReservedFilename(candidate)) return ''
+  return name
+}
+
 /** Default filename shown by File > Export design copy (.fd)… (#3410).
  * A bound portable file keeps its `-copy.fd` sibling. Documents opened from
  * another format (for example an imported .fig file) have no .fd target path, so the
@@ -152,24 +226,16 @@ export function sanitizeDefaultExportName(raw) {
  * misleading English "Untitled.fd" placeholder. Only a document without any
  * usable name falls back to "Untitled.fd". */
 export function designCopyDefaultName({ targetPath, documentName } = {}) {
-  if (typeof targetPath === 'string' && /\.fd$/i.test(targetPath)) {
+  if (typeof targetPath === 'string' && /\.fd$/i.test(targetPath) && !targetPath.includes('\0')) {
     const base = path.basename(targetPath)
-    if (base.length > 4 && utf8ByteLength(base) <= 200 && !base.includes('\0')) {
-      return base.replace(/\.fd$/i, '-copy.fd')
+    if (base.length > 4) {
+      const stem = sanitizeDesignCopyStem(base)
+      if (stem) return `${stem}-copy.fd`
     }
   }
-  let name = typeof documentName === 'string' ? documentName.trim() : ''
-  if (name) {
-    name = name
-      .replace(/[\u0000-\u001f\u007f-\u009f\\/:*?"<>|]/g, ' ')
-      // An existing extension names the source format, not the exported copy.
-      .replace(/\.(?:fd|fig|sketch|jam|deck|pdf|svg|svgz|json)$/i, '')
-      .replace(/\s+/g, ' ')
-      .replace(/^[.\s]+/, '')
-    name = truncateUtf8(name, 120).trim()
-  }
-  if (!name || name === '.' || name === '..') return 'Untitled.fd'
-  return `${name}-copy.fd`
+  const stem = sanitizeDesignCopyStem(documentName)
+  if (!stem) return 'Untitled.fd'
+  return `${stem}-copy.fd`
 }
 
 export function validateExportFilters(filters, defaultExt, fallbackLabel = 'Design Export') {
@@ -210,14 +276,19 @@ export function normalizeSingleExportChoice(filePath, allowedExtensions, default
   }
   let selected = filePath
   let appended = false
+  let pathChanged = false
   const currentExt = fileExtension(selected)
   if (!currentExt || (!allowedExtensions.has(currentExt) && !hasKnownFileExtension(selected))) {
     selected += `.${defaultExt}`
     appended = true
+    pathChanged = true
   } else {
     const directory = path.dirname(selected)
     const basename = normalizeExportBasename(path.basename(selected), defaultExt)
-    if (basename !== path.basename(selected)) selected = path.join(directory, basename)
+    if (basename !== path.basename(selected)) {
+      selected = path.join(directory, basename)
+      pathChanged = true
+    }
   }
   const actualExt = path.extname(selected).slice(1).toLowerCase()
   if (!actualExt || !ALLOWED_SET.has(actualExt) || !allowedExtensions.has(actualExt)) {
@@ -236,7 +307,7 @@ export function normalizeSingleExportChoice(filePath, allowedExtensions, default
   ) {
     reject('name', { actual: `.${actualExt}` })
   }
-  return { directory: path.dirname(selected), basename, appended, ext: actualExt }
+  return { directory: path.dirname(selected), basename, appended, pathChanged, ext: actualExt }
 }
 
 export function validateExportRelativePath(raw) {
@@ -283,7 +354,7 @@ export function validateFolderExportFiles(files) {
       prefix = prefix ? `${prefix}/${key}` : key
       seenDirectories.add(prefix)
     }
-    const bytes = validateExportContent(ext, validateExportBytes(entry.bytes, MAX_EXPORT_FILE_BYTES))
+    const bytes = validateExportContent(ext, validateExportBytes(entry.bytes, exportFileByteLimit(ext)))
     totalBytes += bytes.byteLength
     if (totalBytes > MAX_EXPORT_FOLDER_TOTAL_BYTES) reject('size')
     validated.push({ name, ext, bytes })
@@ -360,7 +431,7 @@ export async function publishSingleExportFile(choice, bytes, { confirmReplace } 
   try { existing = await lstat(target) }
   catch (error) { if (error?.code !== 'ENOENT') throw error }
   if (existing && (existing.isSymbolicLink() || !existing.isFile())) reject('path')
-  if (existing && choice.appended) {
+  if (existing && (choice.appended || choice.pathChanged)) {
     if (typeof confirmReplace !== 'function') reject('exists')
     if (!(await confirmReplace())) reject('cancelled')
     existing = null
@@ -504,7 +575,7 @@ export function validateDragExportFiles(files) {
     const folded = name.normalize('NFC').toLowerCase()
     if (seen.has(folded)) reject('duplicate', { name })
     seen.add(folded)
-    const bytes = validateExportContent(ext, validateExportBytes(entry.bytes, MAX_EXPORT_FILE_BYTES))
+    const bytes = validateExportContent(ext, validateExportBytes(entry.bytes, exportFileByteLimit(ext)))
     totalBytes += bytes.byteLength
     if (totalBytes > MAX_DRAG_EXPORT_TOTAL_BYTES) reject('size')
     validated.push({ name, ext, bytes })

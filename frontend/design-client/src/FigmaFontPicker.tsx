@@ -39,6 +39,10 @@ import type { FontResource } from './font-matching'
 import { withFontResource } from './font-management'
 import { importStep, ImportOwner, type ImportRequest } from './import-ownership'
 import { defaultTextStyle, type DesignDocument } from './model'
+import { allParents } from './geometry'
+import { interfacePreference, useInterfacePreferences, type UiMode } from './interface-preference'
+import { isEffectivelyLocked } from './layer-lock'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 import { applyWholeTextStyle } from './text'
 import { unbindNodeProperties } from './node-bindings'
 import { commitPendingEdits } from './pending-edits'
@@ -202,6 +206,23 @@ function rememberFontPreviewResource(key: string, entry: { fontId: string; resou
   }
 }
 
+function isFontSelectionEditBlocked(editor: Editor, uiMode: UiMode): boolean {
+  if (editor.readOnly) return true
+  const doc = editor.state.doc
+  if (isProtectedPage(doc, editor.state.page)) return true
+  const selection = editor.state.selection
+  if (!selection.length) return false
+  const parents = editor.parentMap()
+  const scope = createProtectedNodeScope(doc, parents)
+  const sketch = uiMode === 'sketch'
+  return selection.some(id => {
+    if (!doc.nodes[id]) return false
+    if (protectedNodeReason(doc, id, scope) !== null) return true
+    if (sketch && isEffectivelyLocked(doc, id, parents)) return true
+    return false
+  })
+}
+
 function applyTransientFontToSelection(
   draft: DesignDocument,
   selection: readonly string[],
@@ -210,10 +231,22 @@ function applyTransientFontToSelection(
   italic: boolean,
   resource?: FontResource,
 ) {
+  const parents = allParents(draft)
+  const scope = createProtectedNodeScope(draft, parents)
+  const sketch = interfacePreference.getSnapshot().uiMode === 'sketch'
+  const editableIds: string[] = []
+  for (const id of selection) {
+    const target = draft.nodes[id]
+    if (!target || target.kind !== 'text') continue
+    if (protectedNodeReason(draft, id, scope) !== null) continue
+    if (sketch && isEffectivelyLocked(draft, id, parents)) continue
+    editableIds.push(id)
+  }
+  if (!editableIds.length) return
   if (resource && fontId && fontId !== 'default') {
     draft.fonts = withFontResource(draft.fonts, fontId, resource)
   }
-  for (const id of selection) {
+  for (const id of editableIds) {
     const target = draft.nodes[id]
     if (!target || target.kind !== 'text') continue
     if (target.styleRefs?.textStyle) {
@@ -248,6 +281,16 @@ function useFontHoverPreview(
     if (enabled) editor.clearTransientPreview()
   }, [editor, enabled])
 
+  useEffect(() => {
+    if (enabled) return
+    tokenRef.current++
+    if (timerRef.current !== undefined) {
+      clearTimeout(timerRef.current)
+      timerRef.current = undefined
+    }
+    editor.clearTransientPreview()
+  }, [editor, enabled])
+
   useEffect(() => () => {
     tokenRef.current++
     if (timerRef.current !== undefined) {
@@ -258,7 +301,14 @@ function useFontHoverPreview(
   }, [editor, enabled])
 
   const previewStyleOption = useCallback((option: UnifiedFontStyleOption | null) => {
-    if (!enabled) return
+    if (!enabled || isFontSelectionEditBlocked(editor, interfacePreference.getSnapshot().uiMode)) {
+      if (timerRef.current !== undefined) {
+        clearTimeout(timerRef.current)
+        timerRef.current = undefined
+      }
+      editor.clearTransientPreview()
+      return
+    }
     tokenRef.current++
     const token = tokenRef.current
     if (timerRef.current !== undefined) {
@@ -272,7 +322,7 @@ function useFontHoverPreview(
     const selection = editor.state.selection
     if (!selection.length) return
     const apply = (fontId: string, resource?: FontResource) => {
-      if (tokenRef.current !== token) return
+      if (tokenRef.current !== token || isFontSelectionEditBlocked(editor, interfacePreference.getSnapshot().uiMode)) return
       editor.setTransientPreview(draft => {
         applyTransientFontToSelection(draft, editor.state.selection, fontId, option.weight, option.italic, resource)
       })
@@ -311,6 +361,7 @@ export function FigmaFontPicker({
   activeWeight,
   activeItalic = false,
   hostFont,
+  disabled = false,
   allowInherit = false,
   isInherited = false,
   mixed = false,
@@ -331,6 +382,7 @@ export function FigmaFontPicker({
   activeWeight: number
   activeItalic?: boolean
   hostFont?: LocalFontItem
+  disabled?: boolean
   allowInherit?: boolean
   isInherited?: boolean
   mixed?: boolean
@@ -345,6 +397,13 @@ export function FigmaFontPicker({
   openSignal?: number
 }) {
   const { locale, tr } = usePropertyText()
+  const { uiMode } = useInterfacePreferences()
+  const selectionBlocked = useSyncExternalStore(
+    editor.subscribe,
+    () => isFontSelectionEditBlocked(editor, uiMode),
+    () => isFontSelectionEditBlocked(editor, uiMode),
+  )
+  const editBlocked = disabled || selectionBlocked
   const native = desktopBridge()?.fonts
   const {
     families,
@@ -409,7 +468,7 @@ export function FigmaFontPicker({
   )
   const { previewStyleOption, clearPreview: clearFontPreview } = useFontHoverPreview(
     editor,
-    variant === 'inspector',
+    variant === 'inspector' && !editBlocked,
     mergedFonts,
   )
   const previewFamily = useCallback((family: UnifiedFontFamily | null) => {
@@ -607,6 +666,7 @@ export function FigmaFontPicker({
   }, [portalContainer, variant])
 
   const openPopover = useCallback(() => {
+    if (disabled || isFontSelectionEditBlocked(editor, interfacePreference.getSnapshot().uiMode)) return
     if (variant === 'inspector' && !commitPendingEdits(editor)) return
     onBeforeOpen?.()
     setQuery('')
@@ -616,7 +676,7 @@ export function FigmaFontPicker({
     if (isElectronFonts && localFonts.length === 0) {
       void loadLocalCatalog(false)
     }
-  }, [editor, isElectronFonts, loadLocalCatalog, localFonts.length, onBeforeOpen, variant])
+  }, [disabled, editor, isElectronFonts, loadLocalCatalog, localFonts.length, onBeforeOpen, variant])
 
   const closePopover = useCallback(
     (restore = true) => {
@@ -639,6 +699,7 @@ export function FigmaFontPicker({
   // the popover never opens Chromium's native Open Files dialog. The hidden
   // input remains the browser/test fallback.
   const pickFontFiles = async () => {
+    if (disabled || isFontSelectionEditBlocked(editor, interfacePreference.getSnapshot().uiMode)) return
     const pick = desktopBridge()?.pickFontFiles
     if (!pick) { fileInputRef.current?.click(); return }
     if (busy || pickingImportFiles.current) return
@@ -667,6 +728,10 @@ export function FigmaFontPicker({
       pickingImportFiles.current = false
     }
   }
+
+  useEffect(() => {
+    if (editBlocked && open) closePopover(false)
+  }, [closePopover, editBlocked, open])
 
   const lastSignal = useRef(openSignal)
   useEffect(() => {
@@ -722,6 +787,10 @@ export function FigmaFontPicker({
 
   const selectFamily = async (family: UnifiedFontFamily) => {
     clearFontPreview()
+    if (disabled || isFontSelectionEditBlocked(editor, interfacePreference.getSnapshot().uiMode)) {
+      closePopover(false)
+      return
+    }
     const chosenStyle = pickBestStyleInFamily(family, activeWeight, activeItalic)
     if (!chosenStyle || busy) return
     cancelCatalog()
@@ -800,7 +869,7 @@ export function FigmaFontPicker({
     event.preventDefault()
     event.stopPropagation()
     setDraggingFiles(false)
-    if (busy) return
+    if (busy || disabled || isFontSelectionEditBlocked(editor, interfacePreference.getSnapshot().uiMode)) return
     cancelCatalog()
     const dropped = Array.from(event.dataTransfer?.files ?? []).filter((f) =>
       /\.(ttf|otf|ttc|otc)$/i.test(f.name),
@@ -829,7 +898,8 @@ export function FigmaFontPicker({
       ? tr('跟随文本样式')
       : activeFamily?.family || DEFAULT_FONT_FAMILY
 
-  const popoverNode = open ? (
+  const popoverOpen = open && !editBlocked
+  const popoverNode = popoverOpen ? (
     <div
       ref={popoverRef}
       role="dialog"
@@ -1073,7 +1143,8 @@ export function FigmaFontPicker({
         data-testid={variant === 'toolbar' ? 'rich-text-font-picker-trigger' : 'figma-font-picker-trigger'}
         aria-label={variant === 'toolbar' ? tr('选择选中文字字体家族') : tr('选择字体家族')}
         aria-haspopup="dialog"
-        aria-expanded={open}
+        aria-expanded={popoverOpen}
+        disabled={editBlocked}
         className={`figma-font-trigger figma-font-trigger-${variant}`}
         onMouseDown={(e) => {
           if (variant === 'toolbar') e.preventDefault()
@@ -1081,7 +1152,11 @@ export function FigmaFontPicker({
         onPointerDown={(e) => {
           if (variant === 'toolbar') e.preventDefault()
         }}
-        onClick={() => (open ? closePopover(true) : openPopover())}
+        onClick={() => {
+          if (editBlocked) return
+          if (popoverOpen) closePopover(true)
+          else openPopover()
+        }}
       >
         <span
           className="figma-font-trigger-label"
@@ -1143,7 +1218,7 @@ export function LinuxFontStyleMenu({
 
   const show = useCallback((direction: 1 | -1 = 1) => {
     const triggerButton = trigger.current
-    if (!triggerButton || !styles.length) return
+    if (disabled || !triggerButton || !styles.length) return
     const rect = triggerButton.getBoundingClientRect()
     const width = Math.max(rect.width, 208)
     const wanted = styles.length * 27 + 8
@@ -1157,7 +1232,7 @@ export function LinuxFontStyleMenu({
     released.current = false
     setPlacement({ left, top, width, maxHeight })
     setActive(direction === 1 ? selectedIndex : styles.length - 1)
-  }, [selectedKey, styles])
+  }, [disabled, selectedKey, styles])
 
   const close = useCallback((restoreFocus = false) => {
     emitHover(null)
@@ -1167,6 +1242,10 @@ export function LinuxFontStyleMenu({
   }, [emitHover])
 
   useEffect(() => () => { emitHover(null) }, [emitHover])
+
+  useEffect(() => {
+    if (disabled && open) close(false)
+  }, [close, disabled, open])
 
   useEffect(() => {
     if (!open) return
@@ -1227,7 +1306,7 @@ export function LinuxFontStyleMenu({
       <span className="figma-font-style-label">{mixed ? tr('混合') : selected?.label ?? ''}</span>
       <span aria-hidden="true" className="figma-font-style-chevron">▾</span>
     </button>
-    {open && createPortal(<div
+    {open && !disabled && createPortal(<div
       ref={menu}
       role="listbox"
       aria-label={label}
@@ -1291,6 +1370,13 @@ export function FigmaFontStyleSelect({
   onSelectResolved: (selection: ResolvedFontSelection) => void | Promise<void>
 }) {
   const { tr } = usePropertyText()
+  const { uiMode } = useInterfacePreferences()
+  const selectionBlocked = useSyncExternalStore(
+    editor.subscribe,
+    () => isFontSelectionEditBlocked(editor, uiMode),
+    () => isFontSelectionEditBlocked(editor, uiMode),
+  )
+  const editBlocked = disabled || selectionBlocked
   const { activeFamily, activeStyle } = useUnifiedFontCatalog({
     docFonts,
     draftFonts,
@@ -1334,20 +1420,21 @@ export function FigmaFontStyleSelect({
   const selectedKey = syntheticItalic?.key ?? activeStyle?.key ?? styles[0]?.key ?? ''
   const { previewStyleOption, clearPreview: clearStylePreview } = useFontHoverPreview(
     editor,
-    variant === 'inspector',
+    variant === 'inspector' && !editBlocked,
     mergedFonts,
   )
   const previewStyleKey = useCallback((nextKey: string | null) => {
-    if (!nextKey) {
+    if (!nextKey || editBlocked || isFontSelectionEditBlocked(editor, interfacePreference.getSnapshot().uiMode)) {
       clearStylePreview()
       return
     }
     const option = styles.find((item) => item.key === nextKey)
     previewStyleOption(option ?? null)
-  }, [clearStylePreview, previewStyleOption, styles])
+  }, [clearStylePreview, editBlocked, editor, previewStyleOption, styles])
 
   const chooseStyle = async (nextKey: string) => {
     clearStylePreview()
+    if (disabled || isFontSelectionEditBlocked(editor, interfacePreference.getSnapshot().uiMode)) return
     const option = styles.find((item) => item.key === nextKey)
     if (!option) return
     if (variant === 'inspector' && !commitPendingEdits(editor)) return
@@ -1365,7 +1452,7 @@ export function FigmaFontStyleSelect({
   const label = variant === 'toolbar' ? tr('选中文字字重样式') : tr('字体样式')
   const testId = variant === 'toolbar' ? 'rich-text-font-style-select' : 'figma-font-style-select'
   return <LinuxFontStyleMenu label={label} styles={styles} selectedKey={selectedKey} mixed={mixed}
-    disabled={disabled || styles.length === 0} testId={testId} variant={variant}
+    disabled={editBlocked || styles.length === 0} testId={testId} variant={variant}
     onOptionHover={previewStyleKey}
     onChoose={(key) => void chooseStyle(key)} />
 }
