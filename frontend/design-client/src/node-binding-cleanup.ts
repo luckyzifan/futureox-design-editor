@@ -145,3 +145,11 @@ export function clearChangedStrokeWeightBindings(
   }
   return clearNodeBindings(node, changed)
 }
+
+const radiusPaths = ['cornerRadius','radii.0','radii.1','radii.2','radii.3'] as const
+
+/** A manual radius owns its channel, but must not unbind adjacent corners. */
+export function prepareRadiusEdit(node: DesignNode, index?: number) {
+  delete node.autoCorners
+  clearNodeBindings(node, index === undefined ? radiusPaths : ['cornerRadius', `radii.${index}`])
+}

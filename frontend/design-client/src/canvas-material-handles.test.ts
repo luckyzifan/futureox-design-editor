@@ -204,3 +204,37 @@ test('#4864 cross drag preserves imported gradient centre and tangent scale', ()
   const handle = gradientCrossHandle(200, 100, 0, 0.25, next)
   expect(gradientCrossRadiusFromLocal(200, 100, 0, handle, next)).toBeCloseTo(0.25, 6)
 })
+
+test('#7598 blur centers track displacement from the gesture origin, including repeated events', async()=>{
+  const {dragBlurEffectParameter,blurAspectRatio}=await import('./canvas-material-handles')
+  const radial=effect('blur')
+  radial.gradientBlur={start:[10,20],end:[110,20],startCount:1,endCount:2,smooth:false,sketch:{shape:'radial',ellipse:1,stops:[]}}
+  const zoom=effect('zoom-blur')
+  zoom.zoomBlur={amount:1,center:[.25,.5]}
+  const original=[radial,zoom], current=structuredClone(original)
+  for(const dx of [4,20,20]) {
+    dragBlurEffectParameter(current,original,0,'blurEndpoint',{blurEndpoint:'start'},{width:200,height:100},{x:10,y:20},dx,10,false)
+    dragBlurEffectParameter(current,original,1,'zoomBlurCenter',{},{width:200,height:100},{x:10,y:20},dx,10,false)
+  }
+  expect(current[0].gradientBlur?.start).toEqual([30,30])
+  expect(current[0].gradientBlur?.end).toEqual([130,30])
+  expect(current[1].zoomBlur?.center).toEqual([.35,.6])
+  expect(blurAspectRatio(radial.gradientBlur,{x:10,y:20})).toBe(1e6)
+  expect(fittedCornerRadii(-1,100,[1,1,1,1])).toEqual([0,0,0,0])
+})
+
+test.each(['angular','diamond'] as const)('#7598 transformed %s angles use screen axes',kind=>{
+  expect(gradientAngleFromLocal(400,100,{x:250,y:100},false,0,kind,true)).toBeCloseTo(45)
+  expect(gradientAngleFromLocal(400,100,{x:250,y:100},false,0,kind,false)).toBeCloseTo(75.9637565)
+})
+
+test('#7605 Max clears only the edited radius binding and automatic sizing',()=>{
+  const rect=node('rectangle')
+  rect.autoCorners=true
+  rect.bindings={cornerRadius:'uniform','radii.3':'left','radii.2':'right',opacity:'alpha'}
+  toggleSketchMaxRadius(rect,3)
+  expect(rect.bindings).toEqual({'radii.2':'right',opacity:'alpha'})
+  expect(rect.autoCorners).toBeUndefined()
+  toggleSketchMaxRadius(rect)
+  expect(rect.bindings).toEqual({opacity:'alpha'})
+})
