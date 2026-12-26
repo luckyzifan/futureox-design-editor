@@ -69,3 +69,41 @@ test('recurrent long frames are detected even when the p95 and count of changed 
   assert.equal(comparison.zoom.candidate.trialsOver50ms, 2)
   assert.deepEqual(comparison.regressions, ['zoom stalls'])
 })
+
+test('native camera comparisons require the same warmup and visible projections with intact chrome', () => {
+  const baseline = capture(), active = capture()
+  active.nativeMotion = {requests:1,cached:1,rejected:0}
+  assert.throws(()=>compare([[baseline,active]]), /missing native movement/)
+  for (const t of active.trials) {
+    t.camera.intervals = [8,8,8,8]
+    t.camera.motion = {visibleSamples:5, changingSamples:4, missingTitles:0}
+  }
+  assert.deepEqual(compare([[baseline,active]]).regressions,[])
+  assert.throws(()=>compare([[baseline,active],[baseline,baseline]]), /mixed presentation/)
+  active.trials[0].camera.motion.missingTitles = 1
+  assert.throws(()=>compare([[baseline,active]]), /hidden title/)
+  active.quietMs = 8000
+  assert.throws(()=>compare([[baseline,active]]), /different pre-gesture/)
+})
+
+test('independent Chromium regression gate detects gaps hidden by a slower capture stream',()=>{
+  const traced = (hz=120) => {
+    const run=capture()
+    for (const t of run.trials) {
+      const signal = {events:hz,times:Array.from({length:hz},(_,i)=>i*1000/hz)}
+      t.presentation = {durationMs:1000,display:signal,link:signal,commit:signal,draw:signal}
+    }
+    return run
+  }
+  const r = compare([[traced(),traced(80)]])
+  assert.equal(r.pan.base.presentation.displayedHz,120)
+  assert.equal(r.pan.base.changingFps,r.pan.candidate.changingFps)
+  assert.ok(r.regressions.includes('zoom Chromium p95'))
+  assert.ok(r.regressions.includes('pan Chromium display feedback'))
+  assert.throws(()=>compare([[traced(),capture()]]), /mixed Chromium/)
+  assert.throws(()=>compare([[capture(),{...capture(),displayClock:true}]]),/mixed window capture clocks/)
+  assert.throws(()=>compare([[capture(),{...capture(),stages:[]}]]),/separately/)
+  const stale=traced()
+  stale.trials[1].presentation.display.times[1]=0
+  assert.throws(()=>compare([[traced(),stale]]),/invalid Chromium/)
+})
