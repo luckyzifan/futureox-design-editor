@@ -64,7 +64,10 @@ export function useNavigationZoom(view: CanvasCamera, identity: string, enabled:
     const tick = () => {
       if (!owns()) return
       const paced = import.meta.env.VITE_DESIGN_CAMERA_CADENCE !== '0'
-      const early = viewportReplay && import.meta.env.VITE_DESIGN_VIEWPORT_SOLIDS === '1' && adaptiveQuiet === true
+      // Unfiltered dense wheels can settle at host cadence without depending
+      // on a particular solid shader. A slow packet or reversal stays guarded.
+      const early = adaptiveQuiet === true && (viewportReplay && import.meta.env.VITE_DESIGN_VIEWPORT_SOLIDS === '1' ||
+        paced && !includeTranslation && current.denseWheelReady())
       const hz = paced || early ? currentTileSchedulePolicy().displayFrequencyHz : undefined
       publish(current.frame(performance.now(), paced ? hz : undefined, early ? hz : undefined))
       if (current.active) handle = requestAnimationFrame(tick)
