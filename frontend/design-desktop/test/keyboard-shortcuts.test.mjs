@@ -259,3 +259,17 @@ test('#4983: custom shortcut overrides defer native interception for both reboun
     assert.equal(copyRoute.consume, true)
   }
 })
+
+test('#7677 inherited input keys never act as commands and explicit unbinding removes accelerators', async()=>{
+  const { nativeAcceleratorFromShortcut, resolveNativeAccelerator, shortcutComboSignature }=await import('../src/keyboard-shortcuts.mjs')
+  for (const key of ['constructor','__proto__']) for(const extra of [{},{shift:true},{alt:true}]) {
+    const route=nativeShortcutRoute({type:'keyDown',key,code:key,meta:true,...extra},'darwin')
+    assert.equal(route.consume,false)
+    assert.equal(route.command,undefined)
+  }
+  for (const value of ['',null]) assert.equal(resolveNativeAccelerator('undo','CmdOrCtrl+Z',{shortcutOverrides:{undo:value}}),undefined)
+  assert.equal(nativeAcceleratorFromShortcut('Mod+Meta+Z','darwin'),undefined)
+  assert.equal(shortcutComboSignature('Mod+Meta+Z','darwin'),undefined)
+  const backquote=nativeShortcutRoute({type:'keyDown',key:'~',code:'Backquote',meta:true},'darwin','figma','us-qwerty',false,{undo:'Mod+`'})
+  assert.equal(backquote.suppressMenu,true)
+})

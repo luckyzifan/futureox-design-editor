@@ -825,6 +825,10 @@ test('#2767: WorkspaceRoots.attachPeer populates rootIdentity and storageIdentit
     const storageDir = path.join(root, '.futureox-workspace')
     await mkdir(path.join(storageDir, 'recovery-v1'), { recursive: true })
     const wr = new WorkspaceRoots({ profileRoot: root, dialog: {} })
+    await assert.rejects(wr.attachPeer(storageDir),{code:'WORKSPACE_ROOT_INVALID'})
+    await writeFile(path.join(storageDir,'workspace-root-v1.json'),JSON.stringify({
+      application:'futureox-workspace',version:1,id:'63165a12-1c43-4043-8ed8-416db2357743',
+    }))
     await wr.attachPeer(storageDir)
     assert.equal(wr.current.kind, 'peer')
     assert.equal(wr.current.rootPath, root)

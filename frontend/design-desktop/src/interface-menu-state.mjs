@@ -193,10 +193,10 @@ export function parseShortcutOverrides(value) {
   if (entries.length > 128) throw new RangeError('Too many shortcut overrides')
   const next = {}
   for (const [command, combo] of entries) {
-    if (!/^[a-z][a-z0-9-]{1,64}$/.test(command) || typeof combo !== 'string' || !isNativeShortcutCombo(combo)) {
+    if (!/^[a-z][a-z0-9-]{1,64}$/.test(command) || (combo !== null && combo !== '' && !isNativeShortcutCombo(combo))) {
       throw new TypeError('Invalid shortcut override entry')
     }
-    next[command] = combo
+    next[command] = combo ?? ''
   }
   return next
 }

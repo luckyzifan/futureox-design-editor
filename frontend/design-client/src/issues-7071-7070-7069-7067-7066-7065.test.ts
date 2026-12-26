@@ -61,13 +61,13 @@ const OPAQUE_PNG = encodePngDataUri(1, 1, new Uint8Array([255, 0, 0, 255]))
 const OPAQUE_JPEG = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA='
 
 function makeWebpDataUri(variant: 'vp8' | 'vp8l-opaque' | 'vp8l-alpha' | 'vp8x-alpha' | 'vp8x-opaque'): string {
-  const bytes = new Uint8Array(30)
+  const bytes = new Uint8Array(variant === 'vp8x-opaque' ? 44 : 30)
   const writeAscii = (at: number, text: string) => {
     for (let i = 0; i < text.length; i++) bytes[at + i] = text.charCodeAt(i)
   }
   const view = new DataView(bytes.buffer)
   writeAscii(0, 'RIFF')
-  view.setUint32(4, 22, true)
+  view.setUint32(4, bytes.length-8, true)
   writeAscii(8, 'WEBP')
   if (variant === 'vp8') {
     writeAscii(12, 'VP8 ')
@@ -87,6 +87,11 @@ function makeWebpDataUri(variant: 'vp8' | 'vp8l-opaque' | 'vp8l-alpha' | 'vp8x-a
     writeAscii(12, 'VP8X')
     view.setUint32(16, 10, true)
     bytes[20] = variant === 'vp8x-alpha' ? 0x10 : 0x00
+    if (variant === 'vp8x-opaque') {
+      writeAscii(30, 'VP8L')
+      view.setUint32(34,6,true)
+      bytes[38] = 0x2f
+    }
   }
   return `data:image/webp;base64,${bytesToBase64(bytes)}`
 }
@@ -560,6 +565,10 @@ describe('#7069 Slice from layer export options/mask chain & Mask Image actions'
     expect(imageLayerIsOpaque(emptyDoc, makeImgNode(makeWebpDataUri('vp8l-opaque')))).toBe(true)
     expect(imageLayerIsOpaque(emptyDoc, makeImgNode(makeWebpDataUri('vp8')))).toBe(true)
     expect(imageLayerIsOpaque(emptyDoc, makeImgNode(makeWebpDataUri('vp8x-opaque')))).toBe(true)
+    // A VP8X container with no image payload is not evidence of opacity.
+    const header = new Uint8Array(30)
+    header.set([82,73,70,70,22,0,0,0,87,69,66,80,86,80,56,88,10,0,0,0])
+    expect(imageLayerIsOpaque(emptyDoc,makeImgNode('data:image/webp;base64,' + bytesToBase64(header)))).toBe(false)
     // Unverified formats (GIF) fail closed.
     expect(imageLayerIsOpaque(emptyDoc, makeImgNode('data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=='))).toBe(false)
 
@@ -1008,4 +1017,25 @@ describe('#7065 Sketch Find & Replace Color (pure fill styles, overridden styles
     })
     expect(exactAlphaPlan.changes.map(c => `${c.id}:${c.path}`)).toEqual([`${gradNode.id}:fills.0.stops.0.color`])
   })
+})
+
+test('#7673 sizing variables follow their fields to the mask group',()=>{
+  interfacePreference.set({ uiMode:'sketch' })
+  const doc=blank('Sizing mask'),img=node('rectangle',0,0,80,60)
+  doc.schemaVersion=42
+  doc.designSystem=emptySystem()
+  doc.designSystem.collections.c={ name:'Layout',modes:['Light'],defaultMode:'Light' }
+  doc.designSystem.variables.min={name:'Minimum',kind:'number',collection:'c',values:{Light:16}}
+  img.fills=[{...paint('#ffffff','image'),image:OPAQUE_JPEG,fit:'cover'}]
+  img.sizing={...defaultSizing(),minWidth:16}
+  img.bindings={'sizing.minWidth':'min'}
+  doc.nodes[img.id]=img
+  doc.pages[0].children=[img.id]
+  const editor=makeEditor(doc)
+  editor.select([img.id])
+  expect(applyMaskImage(editor)).toBe(true)
+  const next=editor.authoredDocument
+  expect(next.nodes[img.id].bindings?.['sizing.minWidth']).toBeUndefined()
+  expect(next.nodes[next.pages[0].children[0]].bindings?.['sizing.minWidth']).toBe('min')
+  validateDocument(next)
 })

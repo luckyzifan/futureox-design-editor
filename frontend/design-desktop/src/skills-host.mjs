@@ -54,6 +54,12 @@ export const BUILTIN_DESIGN_SKILLS = Object.freeze([
     description: '审查当前页面或选中图层的颜色变量、字体层级、圆角与间距规范，定位硬编码样式并给出可执行替换建议。',
     descriptionEn: 'Audit color variables, type hierarchy, corner radii, and spacing on the current page or selection, find hard-coded styles, and suggest actionable replacements.',
     builtin: true,
+    bodyEn: `# Design System Audit
+
+1. Use get_selection or get_metadata to identify the target layers.
+2. Read design_variable_list, design_style_list and design_component_list.
+3. Inspect get_variable_defs or design_node_get for literal colors and font sizes, spacing or radii outside the 4 or 8 px grid, and contrast below 4.5 to 1 for body text or 3 to 1 for large headings.
+4. Group findings by severity with links to layer IDs. Apply changes with design_batch_apply only when the user asks for fixes.`,
     body: `# Design System Audit
 
 1. 先调用 \`get_selection\` 或 \`get_metadata\` 获取目标页面与选中节点结构。
@@ -71,6 +77,12 @@ export const BUILTIN_DESIGN_SKILLS = Object.freeze([
     description: '从零创建结构完整、自动布局规范的现代产品落地页（导航栏、首屏主视觉、核心卖点、数据证明、行动按钮与页脚），并在完成后截图自检。',
     descriptionEn: 'Create a complete, auto-layout modern product landing page from scratch (navigation bar, Hero, key benefits, social proof, CTA, and footer), then check it with a screenshot.',
     builtin: true,
+    bodyEn: `# Landing Page Craft
+
+1. Check get_metadata for existing artboards and choose an empty area.
+2. Use one design_batch_apply transaction for a 1440 px desktop artboard with vertical auto layout, padding and an 8 px spacing scale.
+3. Include navigation, an eyebrow, a 48–64 px heading, supporting text, primary and secondary actions, three feature cards, social proof and a footer. Keep contrast high and corner radii consistent.
+4. Inspect get_screenshot and correct overflow, misalignment and uneven spacing.`,
     body: `# Landing Page Craft
 
 1. 先用 \`get_metadata\` 确认当前页面结构与已有画板位置，避免重叠。
@@ -87,6 +99,12 @@ export const BUILTIN_DESIGN_SKILLS = Object.freeze([
     description: '为选中组件或交互模块生成默认 / 悬停 / 激活 / 禁用状态变体与尺寸规格标注。',
     descriptionEn: 'Generate Default / Hover / Active / Disabled state variants and size spec annotations for the selected component or interactive module.',
     builtin: true,
+    bodyEn: `# Component Spec and Variants
+
+1. Inspect the selection with get_selection and get_design_context.
+2. Review size, padding, radii, fills, strokes and typography.
+3. Use design_batch_apply to place Default, Hover, Pressed and Disabled variants beside the original. Add measurements and annotations.
+4. Prefer the existing semantic tokens returned by design_variable_list.`,
     body: `# Component Spec & Variants
 
 1. 调用 \`get_selection\` 和 \`get_design_context\` 读取当前选中的基础元素。
@@ -101,6 +119,12 @@ export const BUILTIN_DESIGN_SKILLS = Object.freeze([
     description: '检查选中区域或整页的 WCAG AA/AAA 对比度、最小字号、触控点击热区尺寸，并可一键修复。',
     descriptionEn: 'Check WCAG AA/AAA contrast, minimum font size, and touch target sizes on the selection or full page, with one-click fixes.',
     builtin: true,
+    bodyEn: `# Accessibility and Contrast Audit
+
+1. Inspect get_selection or use get_metadata and design_node_find for the page.
+2. Review type size, line height and contrast. Aim for at least 14 px body text, 12 px supporting text and 4.5 to 1 contrast for body copy.
+3. Check touch targets for at least 44 by 44 px on mobile and controls for at least 28 px height on desktop.
+4. Report layer names, IDs and suggested replacement colors.`,
     body: `# Accessibility & Contrast Audit
 
 1. 读取当前选中节点（\`get_selection\`）或目标页图层（\`get_metadata\` + \`design_node_find\`）。
@@ -115,6 +139,11 @@ export const BUILTIN_DESIGN_SKILLS = Object.freeze([
     description: '标准读-改-截图验证闭环：先读取真实画布与变量，再用批量操作原子写入，最后截图复核质量。',
     descriptionEn: 'A standard read-edit-screenshot verification loop: read the real canvas and variables first, write atomically with batch operations, then verify the result with a screenshot.',
     builtin: true,
+    bodyEn: `# Read, Edit and Verify
+
+1. Read the latest IDs and attributes with get_selection, get_metadata or design_node_get. Never guess IDs.
+2. Use one design_batch_apply transaction for related edits so they share one undo step and revision check.
+3. After visual changes, inspect get_screenshot and report the result.`,
     body: `# Read → Edit → Verify MCP Workflow
 
 1. **Read**: 永远先通过 \`get_selection\` / \`get_metadata\` / \`design_node_get\` 读取最新节点 ID 与真实属性，切勿猜测节点 ID。
@@ -163,6 +192,7 @@ function presentBuiltinSkill(skill, locale) {
     ...skill,
     title: skill.titleEn || skill.title,
     description: skill.descriptionEn || skill.description,
+    body: skill.bodyEn ?? skill.body,
   }
 }
 
@@ -188,31 +218,33 @@ export function createDesignSkillsHost({ skillsDir, locale, reportError = report
   async function loadDisabledSet() {
     const file = stateFilePath()
     const key = file || ''
-    if (disabledSet && disabledKey === key) return disabledSet
+    if (!file && disabledSet && disabledKey === key) return disabledSet
     if (!file) {
       disabledSet = new Set()
       disabledKey = key
       return disabledSet
     }
-    const raw = await readFile(file, 'utf8').catch(err => (err?.code === 'ENOENT' || err?.code === 'ENOTDIR' ? '' : Promise.reject(err)))
-    if (!raw.trim()) {
+    const meta = await lstat(file).catch(err => (err?.code === 'ENOENT' || err?.code === 'ENOTDIR' ? null : Promise.reject(err)))
+    if (!meta) {
       disabledSet = new Set()
       disabledKey = key
       return disabledSet
     }
+    if (meta.isSymbolicLink() || !meta.isFile()) {
+      throw Object.assign(new Error('技能状态文件不是普通文件'), { code: 'SKILL_UNSAFE_PATH' })
+    }
+    const raw = await readFile(file,'utf8')
     let parsed
     try {
       parsed = JSON.parse(raw)
     } catch {
       throw Object.assign(new Error('本机技能状态文件已损坏，未覆盖现有配置。'), { code: 'SKILL_STATE_CORRUPT' })
     }
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) ||
+        !Array.isArray(parsed.disabled) || !parsed.disabled.every(name => typeof name === 'string' && SLUG_RE.test(name))) {
       throw Object.assign(new Error('本机技能状态文件格式无效，未覆盖现有配置。'), { code: 'SKILL_STATE_CORRUPT' })
     }
-    const entries = Array.isArray(parsed.disabled)
-      ? parsed.disabled.filter(name => typeof name === 'string' && SLUG_RE.test(name))
-      : []
-    disabledSet = new Set(entries)
+    disabledSet = new Set(parsed.disabled)
     disabledKey = key
     return disabledSet
   }
@@ -298,7 +330,7 @@ export function createDesignSkillsHost({ skillsDir, locale, reportError = report
     async load(value) {
       try {
         const disabled = await loadDisabledSet()
-        const name = String(value?.name || '').trim()
+        const name = String(value?.name || '').trim().toLowerCase()
         const list = await allSkills()
         const found = list.find(s => s.name === name)
         if (!found) return fail(new Error(`未找到技能：${name}`), 'SKILL_NOT_FOUND')
@@ -375,6 +407,17 @@ export function createDesignSkillsHost({ skillsDir, locale, reportError = report
           if (BUILTIN_DESIGN_SKILLS.some(s => s.name === slug)) {
             return fail(new Error('内置设计技能不可删除，可关闭启用开关'), 'SKILL_BUILTIN')
           }
+          if (dir) {
+            const child = path.join(dir,slug)
+            const entry = await lstat(child).catch(err => err?.code === 'ENOENT' ? null : Promise.reject(err))
+            if (entry && (entry.isSymbolicLink() || !entry.isDirectory()))
+              return fail(new Error('技能目录不安全，拒绝删除'), 'SKILL_UNSAFE_PATH')
+            if (entry) {
+              const file = await lstat(path.join(child,'SKILL.md')).catch(err => err?.code === 'ENOENT' ? null : Promise.reject(err))
+              if (!file || file.isSymbolicLink() || !file.isFile())
+                return fail(new Error('技能文件不安全，拒绝删除'), 'SKILL_UNSAFE_PATH')
+            }
+          }
           // Read and update disabled state BEFORE deleting the skill directory:
           // a corrupt state file must fail closed without destroying the skill,
           // and a state write failure must not leave a half-removed skill.
@@ -407,6 +450,8 @@ export function createDesignSkillsHost({ skillsDir, locale, reportError = report
         try {
           const name = String(value?.name || '').trim().toLowerCase()
           if (!SLUG_RE.test(name)) return fail(new Error('技能名称不合法'), 'SKILL_INVALID')
+          if (!(await allSkills()).some(skill => skill.name === name))
+            return fail(new Error('未找到技能'), 'SKILL_NOT_FOUND')
           const enabled = value?.enabled !== false
           const disabled = await loadDisabledSet()
           const nextSet = new Set(disabled)
