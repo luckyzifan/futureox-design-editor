@@ -379,3 +379,35 @@ test('the default workspace display name follows the host-resolved interface loc
     for (const roots of [en, zh, switched]) roots.current = undefined
   }
 })
+
+test('#7677 startup is required, interrupted empty creation recovers but stale markers never grant access',async t=>{
+  const f=await fixture(t)
+  await f.roots.initialize()
+  assert.throws(()=>f.roots.status(),{code:'WORKSPACE_ROOT_UNAVAILABLE'})
+  await assert.rejects(f.roots.stage(true),{code:'WORKSPACE_ROOT_UNAVAILABLE'})
+  await assert.rejects(f.roots.attachPeer(f.first),{code:'WORKSPACE_ROOT_INVALID'})
+  await mkdir(path.join(f.first,WORKSPACE_DIRECTORY))
+  const prepared=await f.roots.prepare(f.first)
+  await f.roots.persist(prepared)
+  const valid=await f.roots.saved()
+  for(const patch of [{rootPath:f.first+'\0x'},{storageIdentity:{}},{rootIdentity:{dev:'x',ino:'y',birth:'z'}}]) {
+    await writeFile(path.join(f.profile,WORKSPACE_SELECTION),JSON.stringify({...valid,...patch}))
+    await assert.rejects(f.roots.saved(),{code:'WORKSPACE_ROOT_INVALID'})
+  }
+  const marker=path.join(prepared.storagePath,'workspace-root-v1.json')
+  await rm(marker)
+  await assert.rejects(f.roots.prepare(f.first,valid),{code:'WORKSPACE_ROOT_INVALID'})
+})
+
+test('#7677 stale same-process lock releases without dropping protected UTF-8 and absolute-path checks',async t=>{
+  const { diagnosticFileAdapter, writeDiagnosticExport }=await import('../src/diagnostic-file.mjs')
+  const {first}=await fixture(t)
+  const adapter=diagnosticFileAdapter(first)
+  await writeFile(path.join(first,'.local-errors-v1.lock'),String(process.pid)+'\n',{mode:0o600})
+  const raw=JSON.stringify({schema:1,dropped:0,records:[]})
+  await adapter.write(raw)
+  assert.deepEqual(JSON.parse(await adapter.read()),JSON.parse(raw))
+  await writeFile(path.join(first,'local-errors-v1.json'),Buffer.from([0xff]))
+  await assert.rejects(adapter.read(),/encoded data|UTF-8|utf-8/)
+  await assert.rejects(writeDiagnosticExport('local.json',raw),/destination/)
+})

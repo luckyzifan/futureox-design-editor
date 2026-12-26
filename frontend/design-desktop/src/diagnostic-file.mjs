@@ -9,7 +9,9 @@ const FILENAME = 'local-errors-v1.json'
 const LOCK_FILENAME = '.local-errors-v1.lock'
 const ASYNC_LOCK_TIMEOUT_MS = 3000
 const SYNC_LOCK_TIMEOUT_MS = 1000
-const STALE_LOCK_MS = 5000
+const STALE_LOCK_MS = 2000
+const heldLocks = new Set()
+const decodeUtf8 = new TextDecoder('utf-8', {fatal:true,ignoreBOM:true})
 const SYNC_STALE_LOCK_MS = 2000
 
 function ownEntry(info) {
@@ -114,24 +116,24 @@ function readBoundedSync(filename) {
     const buffer = Buffer.alloc(DIAGNOSTIC_BYTES + 1)
     const bytesRead = readSync(fd, buffer, 0, buffer.length, 0)
     if (bytesRead > DIAGNOSTIC_BYTES) throw new Error('Oversized diagnostic file')
-    return buffer.subarray(0, bytesRead).toString('utf8')
+    return decodeUtf8.decode(buffer.subarray(0, bytesRead))
   } finally {
     closeSync(fd)
   }
 }
 
-async function readBounded(filename) {
+async function readBounded(filename, limit = DIAGNOSTIC_BYTES) {
   if (!(await checkOwnerFile(filename))) return null
   const flags = constants.O_RDONLY | (constants.O_NOFOLLOW || 0)
   const file = await open(filename, flags)
   try {
     const info = await file.stat()
     if (!info.isFile()) throw new Error('Unsafe diagnostic file')
-    if (info.size > DIAGNOSTIC_BYTES) throw new Error('Oversized diagnostic file')
-    const buffer = Buffer.alloc(DIAGNOSTIC_BYTES + 1)
+    if (info.size > limit) throw new Error('Oversized diagnostic file')
+    const buffer = Buffer.alloc(limit + 1)
     const { bytesRead } = await file.read(buffer, 0, buffer.length, 0)
-    if (bytesRead > DIAGNOSTIC_BYTES) throw new Error('Oversized diagnostic file')
-    return buffer.subarray(0, bytesRead).toString('utf8')
+    if (bytesRead > limit) throw new Error('Oversized diagnostic file')
+    return decodeUtf8.decode(buffer.subarray(0, bytesRead))
   } finally {
     await file.close()
   }
@@ -173,14 +175,35 @@ async function acquireLock(directory) {
     try {
       const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW || 0)
       const file = await open(lockPath, flags, 0o600)
-      try { await file.writeFile(`${process.pid}\n`) } finally { await file.close() }
-      return async () => { try { await rm(lockPath, { force: true }) } catch {} }
+      heldLocks.add(lockPath)
+      try {
+        try { await file.writeFile(`${process.pid}\n`) } finally { await file.close() }
+      } catch (error) {
+        heldLocks.delete(lockPath)
+        throw error
+      }
+      return async () => {
+        try { await rm(lockPath, { force: true }) }
+        finally { heldLocks.delete(lockPath) }
+      }
     } catch (error) {
       if (error?.code !== 'EEXIST') throw error
       try {
         const info = await lstat(lockPath)
         if (info.isSymbolicLink() || !info.isFile()) throw new Error('Unsafe diagnostic lock')
-        if (Date.now() - info.mtimeMs > STALE_LOCK_MS) { await rm(lockPath, { force: true }); continue }
+        if (!heldLocks.has(lockPath) && info.size <= 32) {
+          const owner = await readBounded(lockPath,32)
+          if (!heldLocks.has(lockPath) && owner?.trim() === String(process.pid)) {
+            const current = await lstat(lockPath)
+            if (current.dev === info.dev && current.ino === info.ino && !heldLocks.has(lockPath))
+              await rm(lockPath, { force:true })
+            continue
+          }
+        }
+        if (!heldLocks.has(lockPath) && Date.now() - info.mtimeMs > STALE_LOCK_MS) {
+          await rm(lockPath, { force: true })
+          continue
+        }
       } catch (readError) {
         if (readError?.code === 'ENOENT') continue
         throw readError
@@ -295,6 +318,7 @@ export function diagnosticFileAdapter(directory) {
 
 /** Explicit user-triggered export: preserve exportedAt and sanitize records. */
 export async function writeDiagnosticExport(targetPath, raw) {
+  if (typeof targetPath !== 'string' || !path.isAbsolute(targetPath) || targetPath.includes('\0')) throw new Error('Invalid diagnostic destination')
   const parsed = parseDiagnosticExport(raw)
   await checkExportTarget(targetPath)
   await writeFileAtomic(targetPath, JSON.stringify(parsed, null, 2), { mode: 0o600 })

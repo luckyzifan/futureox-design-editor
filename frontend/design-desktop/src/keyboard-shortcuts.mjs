@@ -52,11 +52,11 @@ function splitShortcutCombo(combo) {
 }
 
 /** Canonical renderer override validation, shared with the IPC boundary. */
-export function isNativeShortcutCombo(value) {
+export function isNativeShortcutCombo(value, platform = process.platform) {
   if (typeof value !== 'string' || value.length > 64) return false
   const { modifiers, key } = splitShortcutCombo(value)
   if (!modifiers.length || modifiers.some(part => !SHORTCUT_MODIFIERS.has(part)) ||
-      new Set(modifiers).size !== modifiers.length) return false
+      actualModifiers(modifiers,platform).size !== modifiers.length) return false
   return SHORTCUT_KEY_PATTERN.test(key)
 }
 
@@ -88,7 +88,7 @@ function signatureFor(actual, key) {
 }
 
 export function shortcutComboSignature(combo, platform = process.platform) {
-  if (!isNativeShortcutCombo(combo)) return undefined
+  if (!isNativeShortcutCombo(combo,platform)) return undefined
   const { modifiers, key } = splitShortcutCombo(combo)
   return signatureFor(actualModifiers(modifiers, platform), normalizeKey(key))
 }
@@ -108,7 +108,7 @@ function electronKey(key) {
 
 /** Convert a renderer override combo (`Mod+Shift+D`) to an Electron accelerator. */
 export function nativeAcceleratorFromShortcut(combo, platform = process.platform) {
-  if (!isNativeShortcutCombo(combo)) return undefined
+  if (!isNativeShortcutCombo(combo,platform)) return undefined
   const { modifiers, key } = splitShortcutCombo(combo)
   const ordered = []
   for (const name of ['Mod', 'Ctrl', 'Alt', 'Shift', 'Meta']) {
@@ -124,6 +124,7 @@ export function resolveNativeAccelerator(command, fallback, { platform = process
   for (const candidate of [command, ...aliases]) {
     if (!Object.prototype.hasOwnProperty.call(shortcutOverrides, candidate)) continue
     const override = shortcutOverrides[candidate]
+    if (override === '' || override === null) return undefined
     if (typeof override !== 'string') continue
     const converted = nativeAcceleratorFromShortcut(override, platform)
     if (converted !== undefined) return converted
@@ -151,6 +152,7 @@ function nativeCommandIdForOverrides(command) {
 }
 
 const CODE_KEYS = Object.freeze({
+  Backquote: '`',
   Slash: '/', Period: '.', Comma: ',', BracketLeft: '[', BracketRight: ']', Backslash: '\\',
   Quote: "'", Semicolon: ';', Minus: '-', Equal: '=', Space: 'Space',
   Enter: 'Enter', Tab: 'Tab', Backspace: 'Backspace', Delete: 'Delete', Escape: 'Escape',
@@ -205,7 +207,7 @@ function shortcutOverridesAffectRoute(shortcutOverrides, command, input, key, pl
   if (!pressed) return false
   for (const [overrideCommand, combo] of Object.entries(shortcutOverrides)) {
     if (typeof combo === 'string' && shortcutComboSignature(combo, platform) === pressed) return true
-    const baseline = DEFAULT_COMMAND_CHORDS[overrideCommand]?.(platform)
+    const baseline = Object.hasOwn(DEFAULT_COMMAND_CHORDS,overrideCommand) ? DEFAULT_COMMAND_CHORDS[overrideCommand](platform) : undefined
     if (baseline && shortcutComboSignature(baseline, platform) === pressed) return true
   }
   return false
@@ -266,11 +268,11 @@ export function nativeShortcutRoute(input, platform, interfaceMode = 'figma', fi
   if (input.type !== 'keyDown') return { suppressMenu, consume: false }
   let command
   if (input.alt) {
-    if (!input.shift) command = { KeyC: 'copy-properties', KeyV: 'paste-properties' }[input.code]
+    if (!input.shift) command = { __proto__: null, KeyC: 'copy-properties', KeyV: 'paste-properties' }[input.code]
   } else if (zoom) command = key === '-' ? 'zoomOut' : 'zoomIn'
-  else if (input.shift) command = { z: 'redo', r: 'paste-to-replace', v: 'paste-over-selection',
+  else if (input.shift) command = { __proto__: null, z: 'redo', r: 'paste-to-replace', v: 'paste-over-selection',
     a: 'select-inverse', g: 'ungroup' }[key]
-  else command = { ',': 'settings', '0': 'zoom100', z: 'undo', c: 'copy', x: 'cut', v: 'paste', a: 'select-all', d: 'duplicate', g: 'group' }[key]
+  else command = { __proto__: null, ',': 'settings', '0': 'zoom100', z: 'undo', c: 'copy', x: 'cut', v: 'paste', a: 'select-all', d: 'duplicate', g: 'group' }[key]
   // Honor user shortcut overrides: if the default command was rebound or
   // another command was rebound onto this chord, defer to the renderer (#4983).
   if (shortcutOverridesAffectRoute(shortcutOverrides, command, input, key, platform)) {
