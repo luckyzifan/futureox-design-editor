@@ -2,7 +2,7 @@ import { usePropertyText } from './property-interface-messages'
 import { AppSuggestionInput } from './AppSuggestionInput'
 import { createInputDiagnostics, InputFamily, InputPhase } from './input-diagnostics'
 import { deferBlurForEditableContextMenu } from './EditableContextMenuHost'
-import { modalOwnsKeyboard } from './modal-keyboard'
+import { isCompositionKey, modalOwnsKeyboard } from './modal-keyboard'
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type InputHTMLAttributes, type MutableRefObject } from 'react'
 import type { Editor } from './engine'
 import { PendingEditContext } from './pending-edit-context'
@@ -78,7 +78,6 @@ export function DraftInput({ value, onCommit, validate = () => true, normalize =
         return true
       }
       input.current?.setCustomValidity(tr('输入无效或属性已变化；输入已保留，请修正或按 Esc 取消'))
-      input.current?.reportValidity()
       return false
     }
     diagnostic.valid(true)
@@ -156,8 +155,9 @@ export function DraftInput({ value, onCommit, validate = () => true, normalize =
       blurCommit.current()
     }}
     onKeyDown={(event) => {
+      if (composing.current || isCompositionKey(event.nativeEvent)) return
       props.onKeyDown?.(event)
-      if (event.defaultPrevented || composing.current || event.nativeEvent.isComposing) return
+      if (event.defaultPrevented) return
       if (forwardHistoryKeys && editor && !dirty() && !event.altKey && event.ctrlKey !== event.metaKey &&
           event.key.toLowerCase() === 'z' && !modalOwnsKeyboard(event.currentTarget) &&
           !editor.interactionActive && !editor.state.busy) {
@@ -167,7 +167,10 @@ export function DraftInput({ value, onCommit, validate = () => true, normalize =
         else editor.undo()
         return
       }
-      if (event.key === 'Enter' && finish(revertOnInvalid)) event.currentTarget.blur()
+      if (event.key === 'Enter') {
+        if (finish(revertOnInvalid)) event.currentTarget.blur()
+        else { event.preventDefault(); event.stopPropagation() }
+      }
       if (event.key === 'Escape') {
         event.preventDefault(); event.stopPropagation(); diagnostic.cancel(); cancelMenuBlur(); revertDraft()
         event.currentTarget.blur()

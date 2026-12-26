@@ -1,7 +1,7 @@
-import { Fragment, useEffect, useRef, useState, type KeyboardEvent, type MouseEventHandler } from 'react'
+import { Fragment, useCallback, useEffect, useRef, useState, type KeyboardEvent, type MouseEventHandler } from 'react'
 import { ChevronDown } from 'lucide-react'
 import { AnchoredMenu } from './anchored-menu'
-import { modalOwnsKeyboard, releaseFocusToCanvas } from './modal-keyboard'
+import { isCompositionKey, modalOwnsKeyboard, releaseFocusToCanvas } from './modal-keyboard'
 
 export type MenuSelectOption<T extends string = string> = {
   value: T
@@ -42,6 +42,7 @@ export function MenuSelect<T extends string>({
   onMenuMouseOut?: MouseEventHandler<HTMLDivElement>
 }) {
   const trigger = useRef<HTMLButtonElement>(null)
+  const activeOption = useRef<HTMLButtonElement>(null)
   const released = useRef(false)
   const openChange = useRef(onOpenChange)
   openChange.current = onOpenChange
@@ -76,42 +77,46 @@ export function MenuSelect<T extends string>({
     setOpen(true)
     openChange.current?.(true)
   }
-  const close = (restoreFocus = false) => {
+  const close = useCallback((restoreFocus = false) => {
     released.current = true
     setOpen(false)
     setAnchor(null)
     openChange.current?.(false)
     if (restoreFocus) trigger.current?.focus({ preventScroll: true })
-  }
+  }, [])
   const choose = (option: MenuSelectOption<T> | undefined) => {
-    if (!option || option.disabled) return
+    if (disabled || !option || option.disabled) return
     close(true)
     if (option.value !== value) onChange(option.value)
   }
 
   useEffect(() => {
     if (!open) return
+    if (disabled) { close(); return }
+    const dismiss = () => close()
     const outside = (event: PointerEvent) => {
       const target = event.target
       if (!(target instanceof Element)) return
-      if (target.closest('.menu-select-menu') || trigger.current?.contains(target)) return
-      released.current = true
-      setOpen(false)
-      setAnchor(null)
-      openChange.current?.(false)
+      if (activeOption.current?.closest('.menu-select-menu')?.contains(target) || trigger.current?.contains(target)) return
+      close()
     }
+    window.addEventListener('blur', dismiss)
     document.addEventListener('pointerdown', outside, true)
-    return () => document.removeEventListener('pointerdown', outside, true)
-  }, [open])
+    return () => {
+      window.removeEventListener('blur', dismiss)
+      document.removeEventListener('pointerdown', outside, true)
+    }
+  }, [open, disabled, close])
 
   useEffect(() => {
-    if (!open) return
-    const option = document.querySelector<HTMLButtonElement>(`.menu-select-menu [data-option-index="${active}"]`)
+    if (!open || disabled) return
+    const option = activeOption.current
     option?.focus({ preventScroll: true })
     option?.scrollIntoView?.({ block: 'nearest' })
-  }, [open, active])
+  }, [open, active, disabled])
 
   const onMenuKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (disabled || event.defaultPrevented || isCompositionKey(event.nativeEvent)) return
     if (event.key === 'Escape') {
       event.preventDefault()
       event.stopPropagation()
@@ -152,6 +157,7 @@ export function MenuSelect<T extends string>({
       }}
       onBlur={() => { released.current = false }}
       onKeyDown={event => {
+        if (disabled || event.defaultPrevented || isCompositionKey(event.nativeEvent)) return
         if (!open && (event.key === 'Enter' || (event.key === ' ' && !released.current))) {
           event.preventDefault()
           event.stopPropagation()
@@ -192,6 +198,7 @@ export function MenuSelect<T extends string>({
         )}
         <button
           type="button"
+          ref={index === active ? activeOption : undefined}
           role="option"
           data-option-index={index}
           data-value={option.value}

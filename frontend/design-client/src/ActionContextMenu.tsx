@@ -94,6 +94,7 @@ export function ActionContextMenu({ point, label, className, returnFocus, onClos
     onContextMenu={event => { event.preventDefault(); event.stopPropagation() }}
     onKeyDown={event => {
       event.stopPropagation()
+      if (event.defaultPrevented || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
       if (event.key === 'Escape') {
         event.preventDefault()
         restore.current = true

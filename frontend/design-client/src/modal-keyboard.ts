@@ -1,5 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react'
 
+/** Chromium can report keyCode 229 even before isComposing flips. */
+export function isCompositionKey(event: Pick<KeyboardEvent, 'isComposing' | 'keyCode'>) {
+  return event.isComposing || event.keyCode === 229
+}
+
 const NON_TEXT_INPUT_TYPES = new Set([
   'button', 'checkbox', 'color', 'file', 'hidden', 'image', 'radio', 'range', 'reset', 'submit',
 ])
