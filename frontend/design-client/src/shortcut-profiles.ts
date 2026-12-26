@@ -17,7 +17,8 @@ export const OPTIONAL_SHORTCUT_COMMANDS: readonly ShortcutAction[] = Object.free
  * shortcuts are never advertised or intercepted in read-only Dev Mode. */
 const FIGMA_DEV_ALLOWED_SHORTCUTS: ReadonlySet<ShortcutAction> = new Set([
   'set-tool-default', 'set-tool-hand', 'set-tool-zoom', 'set-tool-comments', 'set-tool-annotate',
-  'toggle-dev-mode', 'open-shortcut-reference', 'open-command-search',
+  // Switching toolbelts exits Dev Mode. It does not mutate the document.
+  'toggle-dev-mode', 'toggle-figma-draw', 'open-shortcut-reference', 'open-command-search',
   'open-layer-find', 'find-next', 'find-previous', 'open-agent-entry',
   'toggle-ui', 'minimize-ui', 'toggle-left-sidebar',
   'toggle-outlines', 'toggle-pixel-grid', 'toggle-pixel-preview', 'toggle-pixel-snapping',
