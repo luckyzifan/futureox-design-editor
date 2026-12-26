@@ -51,6 +51,8 @@ export function useColorVariableBinding({ editor: editorProp, nodeId, path }: Co
   const variableReadOnly = libraryVariableReadOnly(boundVariableId)
   const documentSpace = doc?.colorManagement?.documentSpace
   const targetBlocked = !!(doc && nodeId && targetNodeBlockedError(doc, nodeId) !== null)
+  const canEditTarget = () => !editor || (!editor.readOnly &&
+    (!nodeId || targetNodeBlockedError(editor.state.doc, nodeId) === null))
 
   const bindVariable = (variableId: string): VariableActionResult => {
     if (!editor || !nodeId || !bindingPath) return { ok: false, error: '无法绑定颜色变量' }
@@ -199,6 +201,7 @@ export function useColorVariableBinding({ editor: editorProp, nodeId, path }: Co
     boundVariableId,
     boundVariable,
     variableReadOnly,
+    canEditTarget,
     canBind: !!(editor && !editor.readOnly && nodeId && bindingPath && !targetBlocked),
     bindVariable,
     detachVariable,

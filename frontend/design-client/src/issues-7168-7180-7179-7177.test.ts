@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { interfacePreference } from './interface-preference'
 import { describe, expect, test } from 'vitest'
 import {
   createClip,
@@ -482,7 +483,9 @@ describe('issue #7177 sketch-data override visibility, video residue cleanup, an
     }
   })
 
-  test('batch populateSketchData onto a styled component instance sets sketchLayerStyleOverridden and validates in WASM', () => {
+  test.each(['sketch','figma'] as const)('#7657 styled instance image overrides follow %s style ownership and validate in WASM', uiMode => {
+    const previous = interfacePreference.getSnapshot().uiMode
+    const sketch = uiMode === 'sketch'
     const doc = blank('Issue 7177 batch styled instance')
     doc.schemaVersion = 25
     doc.designSystem = emptySystem()
@@ -512,22 +515,24 @@ describe('issue #7177 sketch-data override visibility, video residue cleanup, an
     registerGlobalSketchDataset(dataset)
     const editor = new Editor(doc)
     try {
+      interfacePreference.set({uiMode})
       const res = populateSketchData(editor, { datasetId: dataset.id, targetIds: [instId] })
       expect(res.populated).toBe(1)
 
       const authoredInst = editor.authoredDocument.nodes[instId]
       const override = authoredInst.instance!.overrides[avatar.componentKey!]
-      expect(override?.sketchLayerStyleOverridden).toBe(true)
+      expect(override?.sketchLayerStyleOverridden).toBe(sketch ? true : undefined)
       expect(editor.authoredDocument.schemaVersion).toBeGreaterThanOrEqual(26)
       expect(() => validateDocument(editor.authoredDocument)).not.toThrow()
       expect(() => admitDocumentSync(editor.authoredDocument)).not.toThrow()
 
       const resolvedAvatar = originNode(editor.state.doc, instId, avatar.componentKey!)
-      expect(resolvedAvatar.sketchLayerStyleOverridden).toBe(true)
-      expect(resolvedAvatar.styleRefs?.fills).toBe('avatar-fill')
+      expect(resolvedAvatar.sketchLayerStyleOverridden).toBe(sketch ? true : undefined)
+      expect(resolvedAvatar.styleRefs?.fills).toBe(sketch ? 'avatar-fill' : undefined)
       expect(resolvedAvatar.fills.at(-1)?.kind).toBe('image')
       expect(resolvedAvatar.fills.at(-1)?.image).toBe(PNG_B)
     } finally {
+      interfacePreference.set({uiMode:previous})
       removeGlobalSketchDataset(dataset.id)
       editor.dispose()
     }

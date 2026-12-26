@@ -328,4 +328,32 @@ describe('#6041 completion — shared styles', () => {
     expect(inserted).toBeTruthy()
     expect(inserted?.fills[0].color).toBe('#abcdef')
   })
+
+  test.each(['editable', 'read-only', 'protected page'] as const)('#7634 text style picker respects %s and uses the style name', async access => {
+    const doc = blank('Insert text style')
+    doc.schemaVersion = 38
+    const system = doc.designSystem = emptySystem()
+    system.styles.heading = { name: 'Hero Heading', kind: 'text', value: defaultTextStyle() }
+    if (access === 'protected page') {
+      system.sketchContainers = { figDocument: { source: 'figma', internalPages: [doc.pages[0].id] } }
+    }
+    const editor = makeEditor(doc)
+    if (access === 'read-only') editor.setMutationRestriction('Read only')
+    const anchor = { documentId: doc.id, page: doc.pages[0].id, generation: editor.sessionGeneration, point: { x: 10, y: 20 }, kind: 'text' as const }
+    await render(<SketchInsertionDialog editor={editor} anchor={anchor} onClose={() => {}} />)
+    const option = document.querySelector<HTMLButtonElement>('.sketch-asset-picker-list [role="option"]')!
+    const form = option.closest('form')!
+    const submit = form.querySelector<HTMLButtonElement>('button[type="submit"]')!
+    expect(option.textContent).toContain('Hero Heading')
+    expect(submit.disabled).toBe(access !== 'editable')
+    await act(async () => { form.requestSubmit() })
+    const placed = Object.values(editor.authoredDocument.nodes).find(layer => layer.styleRefs?.textStyle === 'heading')
+    if (access === 'editable') {
+      expect(placed?.name).toBe('Hero Heading')
+      expect(placed?.text).toBe('Hero Heading')
+    } else {
+      expect(placed).toBeUndefined()
+      expect(editor.authoredDocument.pages[0].children).toEqual([])
+    }
+  })
 })

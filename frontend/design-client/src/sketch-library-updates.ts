@@ -1,3 +1,4 @@
+import { sketchLibraryDisabledForDocument } from './sketch-library-external'
 import { cloneValue } from './draft'
 import { installLibrary, publishLibrary, variableValue, type DesignSystem, type LibraryPackage } from './design-system'
 import { equalValue } from './document-patch'
@@ -608,7 +609,7 @@ export function applySketchLibraryUpdatePackage(
   pkg: LibraryPackage,
   options?: ApplySketchLibraryUpdateOptions,
 ): boolean {
-  if (editor.authoredDocument !== base || editor.state.busy || editor.interactionActive) return false
+  if (editor.readOnly || editor.authoredDocument !== base || editor.state.busy || editor.interactionActive) return false
   const locale = options?.locale ?? 'zh-CN'
   const en = locale === 'en'
   const result = editor.change(en ? 'Update Library' : '更新组件库', draft => {
@@ -652,7 +653,7 @@ export function availableSketchLibraryUpdates(doc: DesignDocument): SketchLibrar
   const updates: SketchLibraryUpdateCandidate[] = []
   for (const [id, library] of Object.entries(doc.designSystem?.libraries ?? {})) {
     const record = sketchLibraryRecord(id)
-    if (!record || record.digest === library.digest) continue
+    if (!record || sketchLibraryDisabledForDocument(doc,id) || record.digest === library.digest) continue
     const next = sketchLibraryPackage(record.id, record.digest)
     if (!next) continue
     const previous = sketchLibraryPackage(id, library.digest)?.document

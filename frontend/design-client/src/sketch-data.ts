@@ -647,9 +647,15 @@ export function registerLocalSketchDatasets(editor: Editor, datasets: readonly S
 }
 
 export function removeSketchDataset(editor: Editor, id: string): void {
-  removeGlobalSketchDataset(id)
-  if (!Object.hasOwn(editor.state.doc.designSystem?.sketchDatasets ?? {}, id)) return
-  changeDataset(editor, '移除 Sketch Data 数据集', doc => {
+  if (editor.readOnly) throw new Error(sketchDataMessage('readOnlyDocument'))
+  const current = editor.authoredDocument
+  const parents = editor.parentMap(current)
+  const bound = Object.values(current.nodes).filter(node => node.sketchData?.datasetId === id)
+  for (const node of bound) {
+    if (isNodeOnProtectedPage(current, node.id, parents)) throw new Error(sketchDataMessage('protectedPage'))
+    if (isEffectivelyLocked(current, node.id, parents)) throw new Error(sketchDataMessage('lockedSelection'))
+  }
+  if (Object.hasOwn(current.designSystem?.sketchDatasets ?? {}, id)) changeDataset(editor, '移除 Sketch Data 数据集', doc => {
     const library = doc.designSystem!.sketchDatasets!
     delete library[id]
     if (!Object.keys(library).length) delete doc.designSystem!.sketchDatasets
@@ -657,6 +663,7 @@ export function removeSketchDataset(editor: Editor, id: string): void {
       if (node.sketchData?.datasetId === id) delete node.sketchData
     }
   })
+  removeGlobalSketchDataset(id)
 }
 
 export function parseTxtDataset(name: string, content: string): SketchDataset {
@@ -1306,16 +1313,33 @@ function applyDatasetItemToNode(
   target: DesignNode,
   dataset: SketchDataset,
   pickIndex: number,
+  parents: ReadonlyMap<string,string>,
   explicitField?: string,
 ): boolean {
   const record = dataset.records?.[pickIndex % (dataset.records.length || 1)]
-  const rawItem = record && explicitField && record[explicitField] !== undefined
+  if (explicitField && record && (!Object.hasOwn(record,explicitField) || typeof record[explicitField] !== 'string')) return false
+  const rawItem = record && explicitField
     ? record[explicitField]
     : dataset.items[pickIndex % dataset.items.length]
 
   if (target.instance && !target.instanceOrigin) {
     const instance = target.instance
-    const { textLayers, imageLayers } = collectTemplateTargets(doc, instance.componentId, instance)
+    const slots = collectTemplateTargets(doc, instance.componentId, instance)
+    // A materialized child may be locked independently of its master.
+    const members = new Map<string, DesignNode>()
+    const pending = [...target.children]
+    while (pending.length) {
+      const id = pending.pop()
+      const child = id && doc.nodes[id]
+      if (!child || child.instanceOrigin?.owner !== target.id || members.has(child.instanceOrigin.key)) continue
+      members.set(child.instanceOrigin.key, child)
+      for (const nested of child.children) pending.push(nested)
+    }
+    const editable = (slot: TemplateTextTarget | TemplateImageTarget) => {
+      const layer = members.get(slot.key)
+      return !isEffectivelyLocked(doc,slot.sourceNode.id,parents) && (!layer || !isEffectivelyLocked(doc,layer.id,parents))
+    }
+    const textLayers = slots.textLayers.filter(editable), imageLayers = slots.imageLayers.filter(editable)
     const overrides = instance.overrides
     const setText = (layer: TemplateTextTarget, value: string | undefined) => {
       if (value === undefined || isImageDataUri(value) || targetFieldDisabled(doc, layer, 'stringValue')) return false
@@ -1348,9 +1372,7 @@ function applyDatasetItemToNode(
       if (!isImageDataUri(dataUrl) || targetFieldDisabled(doc, layer, 'image')) return false
       const existing = overrides[layer.key]
       const seed = Array.isArray(existing?.fills) ? existing.fills as Paint[] : layer.sourceNode.fills
-      const materialized = Object.values(doc.nodes).find(
-        n => n.instanceOrigin?.owner === target.id && n.instanceOrigin.key === layer.key,
-      )
+      const materialized = members.get(layer.key)
       const overrideStyleRefs = existing && Object.hasOwn(existing, 'styleRefs')
         ? existing.styleRefs as Record<string, string> | null | undefined
         : undefined
@@ -1359,22 +1381,27 @@ function applyDatasetItemToNode(
           ? overrideStyleRefs?.fills
           : (materialized?.styleRefs?.fills ?? layer.sourceNode.styleRefs?.fills)
       )
-      overrides[layer.key] = {
-        ...existing,
-        fills: imageFillStack(seed, dataUrl),
-        ...(hasFillStyleRef ? { sketchLayerStyleOverridden: true } : {}),
+      const fields: Record<string, unknown> = { ...existing, fills: imageFillStack(seed, dataUrl) }
+      if (hasFillStyleRef && interfacePreference.getSnapshot().uiMode === 'figma') {
+        const refs = { ...(overrideStyleRefs ?? materialized?.styleRefs ?? layer.sourceNode.styleRefs) }
+        delete refs.fills
+        fields.styleRefs = refs
+        delete fields.sketchLayerStyleOverridden
+      } else if (hasFillStyleRef) {
+        fields.sketchLayerStyleOverridden = true
+        if (doc.schemaVersion < 26) doc.schemaVersion = 26 as typeof doc.schemaVersion
       }
-      if (hasFillStyleRef && doc.schemaVersion < 26) doc.schemaVersion = 26 as typeof doc.schemaVersion
+      overrides[layer.key] = fields
       return true
     }
     const explicitValue = explicitField ? record?.[explicitField] : rawItem
     if (dataset.kind === 'images' || isImageDataUri(rawItem) || isImageDataUri(explicitValue)) {
       const uri = isImageDataUri(explicitValue) ? explicitValue : rawItem
       const candidates = imageLayers.filter(layer => !targetFieldDisabled(doc, layer, 'image'))
-      const chosen = (explicitField
-        ? candidates.find(layer => fieldMatchesLayer(explicitField, layer.name) || fieldContainsLayer(explicitField, layer.name))
-        : undefined) ?? candidates[0]
-      return chosen ? setImage(chosen, uri) : false
+      const named = explicitField && slots.imageLayers.find(layer =>
+        fieldMatchesLayer(explicitField, layer.name) || fieldContainsLayer(explicitField, layer.name))
+      if (named) return candidates.includes(named) && setImage(named, uri)
+      return candidates[0] ? setImage(candidates[0], uri) : false
     }
     let changed = false
     if (!record) {
@@ -1389,9 +1416,10 @@ function applyDatasetItemToNode(
       const value = record[explicitField]
       if (value !== undefined && !isImageDataUri(value)) {
         const candidates = textLayers.filter(layer => !targetFieldDisabled(doc, layer, 'stringValue'))
-        const primary = candidates.find(layer => fieldMatchesLayer(explicitField, layer.name))
-          ?? candidates.find(layer => fieldContainsLayer(explicitField, layer.name))
-          ?? candidates[0]
+        const named = slots.textLayers.find(layer => fieldMatchesLayer(explicitField, layer.name))
+          ?? slots.textLayers.find(layer => fieldContainsLayer(explicitField, layer.name))
+        if (named) return candidates.includes(named) && setText(named, value)
+        const primary = candidates[0]
         if (primary && setText(primary, value)) {
           assigned.add(primary.key)
           changed = true
@@ -1456,7 +1484,7 @@ function applyDatasetItemToNode(
         return true
       }
       for (const inst of instances) {
-        if (applyDatasetItemToNode(doc, inst, dataset, pickIndex, explicitField)) return true
+        if (applyDatasetItemToNode(doc, inst, dataset, pickIndex, parents, explicitField)) return true
       }
       return false
     }
@@ -1480,11 +1508,25 @@ function applyDatasetItemToNode(
       }
       target.children.forEach(collect)
       const explicitValue = explicitField ? record[explicitField] : undefined
+      if (explicitField && isImageDataUri(explicitValue)) {
+        const named = imageChildren.find(ch => fieldMatchesLayer(explicitField, ch.name))
+          ?? imageChildren.find(ch => fieldContainsLayer(explicitField, ch.name))
+        if (named) {
+          applyImageFillToNode(doc, named, explicitValue)
+          return true
+        }
+      }
       const assigned = new Set<string>()
       if (explicitField && explicitValue !== undefined && !isImageDataUri(explicitValue)) {
-        const primary = textChildren.find(ch => fieldMatchesLayer(explicitField, ch.name))
+        const named = textChildren.find(ch => fieldMatchesLayer(explicitField, ch.name))
           ?? textChildren.find(ch => fieldContainsLayer(explicitField, ch.name))
-          ?? textChildren[0]
+        if (named) {
+          applyTextDataToNode(named, explicitValue)
+          return true
+        }
+        // An unmatched field on a card is the legacy primary label plus
+        // automatic companion fields. Named slots above are isolated.
+        const primary = textChildren[0]
         if (primary) {
           applyTextDataToNode(primary, explicitValue)
           assigned.add(primary.id)
@@ -1509,11 +1551,11 @@ function applyDatasetItemToNode(
         }
       }
       for (const inst of instanceChildren) {
-        if (applyDatasetItemToNode(doc, inst, dataset, pickIndex, explicitField)) {
+        if (applyDatasetItemToNode(doc, inst, dataset, pickIndex, parents, explicitField)) {
           childChanged = true
         } else if (!explicitField) {
           const instField = matchRecordFieldKeyForLayer(record, inst.name)
-          if (instField && applyDatasetItemToNode(doc, inst, dataset, pickIndex, instField)) {
+          if (instField && applyDatasetItemToNode(doc, inst, dataset, pickIndex, parents, instField)) {
             childChanged = true
           }
         }
@@ -1641,7 +1683,7 @@ export function populateSketchData(
       const target = draft.nodes[id]
       if (!target) continue
       const pick = indices[i] ?? 0
-      if (applyDatasetItemToNode(draft, target, dataset, pick, options.field)) {
+      if (applyDatasetItemToNode(draft, target, dataset, pick, parents, options.field)) {
         target.sketchData = {
           datasetId: dataset.id,
           order,
@@ -1715,7 +1757,7 @@ export function insertSketchData(
   const nodesToInsert: DesignNode[] = []
   let root: DesignNode
   if (record && selectedField) {
-    const value = record[selectedField]
+    const value = Object.hasOwn(record, selectedField) ? record[selectedField] : undefined
     if (value === undefined) throw new Error(sketchDataMessage('noJsonFields', options.locale))
     if (isImageDataUri(value)) {
       const size = 160
@@ -1769,7 +1811,7 @@ export function insertSketchData(
     root = group
     nodesToInsert.push(group, ...children)
   } else if (dataset.kind === 'text' || (!isImageDataUri(rawItem) && dataset.kind !== 'images')) {
-    const value = options.field && record ? record[options.field] : rawItem
+    const value = selectedField && record && Object.hasOwn(record, selectedField) ? record[selectedField] : rawItem
     if (value === undefined) throw new Error(sketchDataMessage('noTextItems', options.locale))
     const text = node('text', center.x - 120, center.y - 18, 240, 36)
     text.name = dataset.name
@@ -1852,6 +1894,8 @@ export function populateSketchDataOverride(
   const pick = selectIndices(poolSize, 1, order, Date.now(), 0)[0] ?? 0
   const record = dataset.records?.[pick % (dataset.records.length || 1)]
   const rawItem = dataset.items[pick % dataset.items.length] ?? ''
+  if (record && options.field && !Object.hasOwn(record,options.field))
+    throw new Error(sketchDataMessage('noJsonFields', options.locale))
   if (child.kind === 'text') {
     const value = options.field && record && record[options.field] !== undefined
       ? record[options.field]
@@ -1870,18 +1914,7 @@ export function populateSketchDataOverride(
     : record ? matchRecordFieldForLayer(record, child.name) : rawItem
   if (!isImageDataUri(image)) throw new Error(sketchDataMessage('noImageItems', options.locale))
   const result = editor.updateProperties([childId], (node, draft) => {
-    const fillIndex = findTopmostImageFillIndex(node.fills)
-    const existing = fillIndex >= 0 ? node.fills[fillIndex] : undefined
-    if (existing) {
-      const { video: _video, videoSettings: _videoSettings, transform: _transform, tile: _tile, adjust: _adjust, mesh: _mesh, ...clean } = existing
-      node.fills[fillIndex] = { ...clean, kind: 'image', image, fit: 'cover', visible: true }
-    } else {
-      node.fills = [...node.fills, { ...paint('#ffffff', 'image'), image, fit: 'cover', visible: true }]
-    }
-    if (node.styleRefs?.fills) {
-      node.sketchLayerStyleOverridden = true
-      if (draft.schemaVersion < 26) draft.schemaVersion = 26 as typeof draft.schemaVersion
-    }
+    applyImageFillToNode(draft, node, image)
   }, '覆盖实例图片数据')
   if (result?.status === 'rejected') {
     throw new Error(result.message || sketchDataMessage('overrideNotApplied', options.locale))
@@ -1985,7 +2018,7 @@ export function refreshSketchData(
         const target = draft.nodes[id]
         if (!target) continue
         const pick = indices[i] ?? 0
-        if (applyDatasetItemToNode(draft, target, dataset, pick, firstBinding.field)) refreshed++
+        if (applyDatasetItemToNode(draft, target, dataset, pick, parents, firstBinding.field)) refreshed++
       }
       // Advance past the whole batch, not one item. The next refresh of three
       // cards must begin at record 3, not record 1.
@@ -2040,7 +2073,11 @@ export function prepareSketchDataSupplier(editor: Editor, kind: SketchSupplierKi
       let materialized = values
       if (kind === 'image') {
         if (!resolveImage) throw new Error('Image resource resolver is unavailable')
-        materialized = values.map(value => resolveImage(value))
+        materialized = values.map(value => {
+          const image = resolveImage(value)
+          if (!isImageDataUri(image)) throw new Error(sketchDataMessage('noImageItems'))
+          return image
+        })
       }
       if (!current()) throw new Error('The document or selection changed during the supplier request')
       changeDataset(editor, kind === 'image' ? 'Sketch Data: supply images' : 'Sketch Data: supply text', draft => {

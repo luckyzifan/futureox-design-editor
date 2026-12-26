@@ -17,7 +17,7 @@ function TemplateItem({editor,doc,node,swap}:{editor:Editor;doc:import('./model'
     try { return sketchTemplatePreview(doc,node) } catch { return undefined }
   },[doc,node])
   return <button type="button" data-template-source={node.id} data-template-has-preview={preview?'true':undefined}
-    onClick={()=>placeSketchTemplate(editor,node.id,{swap})}>
+    disabled={editor.readOnly} onClick={()=>{ if (!editor.readOnly) placeSketchTemplate(editor,node.id,{swap}) }}>
     {preview && <span className="sketch-template-preview" data-template-preview={node.id} data-template-preview-frame={preview.frameId}>
       <img src={preview.url} alt="" draggable={false}/>
     </span>}
@@ -77,7 +77,8 @@ export function SketchFrameTemplates({editor}:{editor:Editor}) {
     const matches=presets.filter(p=>p.category===id)
     return matches.length ? [<section key={id} className="sketch-frame-template-list" data-frame-category={id}>
       <h3>{category(label)}</h3>
-      {matches.map(p=><button key={p.id} type="button" onClick={()=>{
+      {matches.map(p=><button key={p.id} type="button" disabled={editor.readOnly} onClick={()=>{
+        if (editor.readOnly) return
         const result=createPresetFrame(editor, swap ? {...p,width:p.height,height:p.width} : p)
         if(result.ok)editor.set({tool:'select'})
         else editor.notify(tr(result.error??'画板未创建'))
@@ -99,8 +100,9 @@ export function SketchFrameTemplates({editor}:{editor:Editor}) {
           {lists}
           {figmaTemplates.length > 0 && <section className="sketch-frame-template-list figma-template-library" data-testid="figma-template-browser" data-frame-category="templates">
             <h3>{figmaLabels.library}</h3>
-            {figmaTemplates.map(item => <button key={item.id} type="button" data-figma-template={item.id}
+            {figmaTemplates.map(item => <button key={item.id} type="button" data-figma-template={item.id} disabled={editor.readOnly}
               onClick={() => {
+                if (editor.readOnly) return
                 try {
                   if (!insertFigmaTemplate(editor, item.id, { locale })) editor.notify(tr('模板未创建'))
                   else editor.set({ tool: 'select' })

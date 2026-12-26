@@ -8,7 +8,7 @@ import { renameSketchSharedStyle, subscribeSketchStyleRename, type SketchStyleRe
 export function SketchStyleRenameDialog({ editor }: { editor: Editor }) {
   const { locale } = useProfessionalDialogText()
   const en = locale === 'en'
-  const [request, setRequest] = useState<SketchStyleRenameRequest>()
+  const [request, setRequest] = useState<SketchStyleRenameRequest & { editor: Editor; session: number }>()
   const [name, setName] = useState('')
   const [error, setError] = useState('')
   const dialog = useRef<HTMLElement>(null)
@@ -22,12 +22,17 @@ export function SketchStyleRenameDialog({ editor }: { editor: Editor }) {
     if (!dialog.current?.contains(active)) {
       opener.current = active instanceof HTMLElement && active !== document.body ? active : null
     }
-    setRequest(next)
+    if (editor.readOnly) return
+    setRequest({ ...next, editor, session: editor.sessionGeneration })
     setName(next.currentName)
     setError('')
-  }), [])
+  }), [editor])
   if (!request) return null
   const submit = () => {
+    if (editor !== request.editor || editor.sessionGeneration !== request.session || editor.readOnly) {
+      close()
+      return
+    }
     if (!renameSketchSharedStyle(editor, request.styleId, name)) {
       setError(en ? 'Could not rename this style.' : '无法重命名此样式。')
       return

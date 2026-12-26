@@ -7,6 +7,7 @@ import { createAtomicJsonStore, createHostErrorFormatter } from './atomic-json-s
 import { tokenizeTextTerms } from './text-tokenize.mjs'
 
 const MAX_DOCS = 80
+const MAX_TITLE_CHARS = 120
 const MAX_DOC_CHARS = 200_000
 const CHUNK_TARGET = 560
 // Search analysis caches tokenized chunks by document object identity. Updates
@@ -30,7 +31,9 @@ function isValidChunk(value) {
 
 function isValidDoc(doc) {
   if (!isPlainRecord(doc)) return false
-  if (typeof doc.id !== 'string' || typeof doc.title !== 'string' || typeof doc.content !== 'string') return false
+  if (typeof doc.id !== 'string' || !doc.id.trim()) return false
+  if (typeof doc.title !== 'string' || doc.title.length > MAX_TITLE_CHARS || !doc.title.trim()) return false
+  if (typeof doc.content !== 'string' || doc.content.length > MAX_DOC_CHARS || !doc.content.trim()) return false
   if (doc.tags !== undefined && (!Array.isArray(doc.tags) || !doc.tags.every(tag => typeof tag === 'string'))) return false
   if (doc.chunks !== undefined && (!Array.isArray(doc.chunks) || !doc.chunks.every(isValidChunk))) return false
   return true
@@ -72,10 +75,8 @@ export function chunkMarkdown(title, content) {
       flush()
       currentHeading = h[1].trim()
     }
-    if (buf.length + para.length + 2 > CHUNK_TARGET && buf.length > 100) {
-      flush()
-    }
     if (para.length > CHUNK_TARGET * 1.5) {
+      flush()
       let start = 0
       while (start < para.length) {
         let end = safeTextEnd(para, start + CHUNK_TARGET)
@@ -84,6 +85,7 @@ export function chunkMarkdown(title, content) {
         start = end
       }
     } else {
+      if (buf.length + para.length + 2 > CHUNK_TARGET && buf.length > 100) flush()
       buf = buf ? `${buf}\n\n${para}` : para
     }
   }
@@ -97,12 +99,17 @@ export function createDesignKnowledgeHost({ storePath } = {}) {
   const { load, persist, enqueue } = createAtomicJsonStore({
     storePath,
     emptyState: () => ({ docs: [] }),
-    normalize: parsed => {
-      const docs = Array.isArray(parsed.docs) ? parsed.docs : []
-      if (!docs.every(isValidDoc)) {
+    normalize: ({ docs }) => {
+      if (!Array.isArray(docs) || docs.length > MAX_DOCS || !docs.every(isValidDoc) ||
+        new Set(docs.map(doc => doc.id)).size !== docs.length) {
         throw Object.assign(new Error(INVALID_MESSAGE), { code: CORRUPT_CODE })
       }
-      return { docs }
+      // Rebuild derived data for legacy stores, including before a rename or an edit.
+      return { docs: docs.map(doc => ({
+        ...doc,
+        chunks: chunkMarkdown(doc.title, doc.content),
+        charCount: doc.content.length,
+      })) }
     },
     corruptCode: CORRUPT_CODE,
     corruptMessage: CORRUPT_MESSAGE,
@@ -246,8 +253,8 @@ export function createDesignKnowledgeHost({ storePath } = {}) {
           if (state.docs.length >= MAX_DOCS) {
             return fail(new Error(`本地知识库最多保存 ${MAX_DOCS} 篇规范文档`), 'KB_LIMIT')
           }
-          const title = truncateText(String(value?.title || '').trim(), 120)
-          const content = String(value?.content || '').trim()
+          const title = typeof value?.title === 'string' ? truncateText(value.title.trim(), MAX_TITLE_CHARS) : ''
+          const content = typeof value?.content === 'string' ? value.content.trim() : ''
           if (!title) return fail(new Error('请填写文档标题'), 'KB_INVALID')
           if (!content || content.length > MAX_DOC_CHARS) {
             return fail(new Error(`文档内容不能为空且不超过 ${MAX_DOC_CHARS} 字符`), 'KB_INVALID')
@@ -284,28 +291,27 @@ export function createDesignKnowledgeHost({ storePath } = {}) {
           const updated = { ...state.docs[idx] }
           const previousTitle = updated.title
           if (value?.title !== undefined) {
-            const title = truncateText(String(value.title).trim(), 120)
-            if (title) updated.title = title
+            const title = typeof value.title === 'string' ? truncateText(value.title.trim(), MAX_TITLE_CHARS) : ''
+            if (!title) return fail(new Error('请填写文档标题'), 'KB_INVALID')
+            updated.title = title
           }
           if (value?.tags !== undefined) updated.tags = parseTags(value.tags)
           if (value?.enabled !== undefined) updated.enabled = Boolean(value.enabled)
           if (value?.content !== undefined) {
-            const content = String(value.content).trim()
+            const content = typeof value.content === 'string' ? value.content.trim() : ''
             if (!content || content.length > MAX_DOC_CHARS) return fail(new Error('文档内容不合法'), 'KB_INVALID')
             updated.content = content
             updated.charCount = content.length
-            updated.chunks = chunkMarkdown(updated.title, content)
-          } else if (updated.title !== previousTitle && Array.isArray(updated.chunks)) {
-            // Chunks before the first Markdown heading inherit the document title.
-            updated.chunks = updated.chunks.map(chunk => (
-              chunk && chunk.heading === previousTitle ? { ...chunk, heading: updated.title } : chunk
-            ))
+          }
+          if (value?.content !== undefined || updated.title !== previousTitle) {
+            updated.chunks = chunkMarkdown(updated.title, updated.content)
           }
           updated.updatedAt = Date.now()
           const nextDocs = state.docs.slice()
           nextDocs[idx] = updated
           const nextState = { ...state, docs: nextDocs }
           await persist(nextState)
+          pruneDocAnalysisCache(nextDocs)
           return { status: 'ok', doc: viewDoc(updated), stats: statsOf(nextState) }
         } catch (err) {
           return fail(err)
@@ -318,8 +324,11 @@ export function createDesignKnowledgeHost({ storePath } = {}) {
         try {
           const state = await load()
           const id = String(value?.id || '')
-          const nextState = { ...state, docs: state.docs.filter(d => d.id !== id) }
+          const docs = state.docs.filter(d => d.id !== id)
+          if (docs.length === state.docs.length) return fail(new Error('未找到该知识库文档'), 'KB_NOT_FOUND')
+          const nextState = { ...state, docs }
           await persist(nextState)
+          pruneDocAnalysisCache(docs)
           return { status: 'ok', stats: statsOf(nextState) }
         } catch (err) {
           return fail(err)
@@ -332,12 +341,13 @@ export function createDesignKnowledgeHost({ storePath } = {}) {
         const state = await load()
         pruneDocAnalysisCache(state.docs)
         const query = String(value?.query || '').trim()
-        const limit = Math.min(12, Math.max(1, Number(value?.limit) || 5))
+        const { limit = 5 } = value ?? {}
+        if (!Number.isFinite(limit)) return fail(new Error('检索结果数量不合法'), 'KB_INVALID')
         const enabledDocs = state.docs.filter(d => d.enabled !== false)
-        if (!query || !enabledDocs.length) return { status: 'ok', hits: [] }
+        if (!query || limit <= 0 || !enabledDocs.length) return { status: 'ok', hits: [] }
+        const boundedLimit = Math.min(12, Math.max(1, limit))
 
         const qTerms = [...new Set(termsOf(query))]
-        if (!qTerms.length) return { status: 'ok', hits: [] }
 
         const shards = []
         let totalChunks = 0
@@ -435,7 +445,7 @@ export function createDesignKnowledgeHost({ storePath } = {}) {
         }
         if (!scored.length) return { status: 'ok', hits: [] }
         scored.sort((a, b2) => b2.score - a.score)
-        const hits = scored.slice(0, limit).map(({ shard, local, score }) => {
+        const hits = scored.slice(0, boundedLimit).map(({ shard, local, score }) => {
           const chunk = shard.doc.chunks[local]
           return {
             docId: shard.doc.id,

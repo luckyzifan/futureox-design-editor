@@ -24,7 +24,7 @@ import {
   resetSketchLibraryRegistry,
   sketchLibraryRecord,
 } from './sketch-library-registry'
-import { sketchDocumentType, setSketchDocumentType } from './sketch-document-settings'
+import { setSketchDocumentLibraryDisabledInDraft, sketchDocumentType, setSketchDocumentType } from './sketch-document-settings'
 import { createSketchTextStyle } from './sketch-text-style'
 import { applyAssetTextStyle, type Typography } from './sketch-shared-style'
 import { documentThumbnailId, toggleSketchThumbnail } from './sketch-thumbnail'
@@ -32,7 +32,7 @@ import { homeArtboardTarget } from './home-artboard-preview'
 import { SketchLibrariesManager } from './SketchLibrariesManager'
 import { SketchLibraryUpdateDialog } from './SketchLibraryUpdateDialog'
 import { SketchLibraryUpdateNotice } from './SketchLibraryUpdateNotice'
-import { buildSketchLibraryUpdatePackage, sketchLibraryChanges } from './sketch-library-updates'
+import { availableSketchLibraryUpdates, buildSketchLibraryUpdatePackage, sketchLibraryChanges } from './sketch-library-updates'
 import { LibraryPreview, SketchLibraryReplacement } from './SketchLibraryReplacement'
 import {
   previewLibraryResources,
@@ -324,6 +324,25 @@ describe('#6041 Text Style defaults, thumbnail, menus, updates, replacement, and
     expect((onlyBadge.document.designSystem!.styles.body.value as { color: string }[])[0].color).toBe('#00aa00')
   })
 
+  test('#7670 busy updates own Escape, and a new package cannot submit stale keys', async () => {
+    const { doc, pkg, cardId } = await makePackage('Locked', 'cdcdcdcd-cdcd-4dcd-8dcd-cdcdcdcdcdcd')
+    doc.nodes[cardId].fills = [paint('#110011')]
+    const changed = await publishLibrary(doc, 2, true)
+    const props = { previous: pkg.document, locale: 'en' as const, onCancel: vi.fn(), onApply: vi.fn() }
+    await render(<SketchLibraryUpdateDialog {...props} next={changed} busy />)
+    const check = () => document.querySelector<HTMLInputElement>('.sketch-library-update-dialog input[type=checkbox]')
+    expect(check()?.disabled).toBe(true)
+    await act(async () => { check()?.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true})) })
+    expect(props.onCancel).not.toHaveBeenCalled()
+    const styles = structuredClone(pkg.document)
+    styles.designSystem!.styles.body.value = [paint('#112233')]
+    const second = await publishLibrary(styles, 3, true)
+    await render(<SketchLibraryUpdateDialog {...props} next={second} />)
+    expect(check()?.checked).toBe(true)
+    await act(async () => check()?.click())
+    expect(document.querySelector<HTMLButtonElement>('.sketch-library-update-dialog button.primary')?.disabled).toBe(true)
+  })
+
   test('toolbar update notice opens the update dialog and updates the installed library', async () => {
     const source = baseLibraryDoc('Notice Kit', 'dddddddd-dddd-4ddd-8ddd-dddddddddddd')
     const oldPkg = await publishLibrary(source.doc, 1, true)
@@ -336,6 +355,13 @@ describe('#6041 Text Style defaults, thumbnail, menus, updates, replacement, and
     const editor = makeEditor(consumer)
     registerSketchLibrary({ id: oldPkg.id, name: oldPkg.name, version: oldPkg.version, digest: oldPkg.digest, package: oldPkg, enabled: true })
     registerSketchLibrary({ id: newPkg.id, name: newPkg.name, version: newPkg.version, digest: newPkg.digest, package: newPkg, enabled: true })
+    const disabled = structuredClone(consumer)
+    setSketchDocumentLibraryDisabledInDraft(disabled, oldPkg.id, true)
+    expect(availableSketchLibraryUpdates(disabled)).toEqual([])
+    editor.setMutationRestriction('read only')
+    await render(<SketchLibraryUpdateNotice editor={editor} enabled />)
+    expect(host?.querySelector('[data-testid="sketch-library-update-notice"]')).toBeNull()
+    editor.setMutationRestriction()
     await render(<SketchLibraryUpdateNotice editor={editor} enabled />)
     const notice = host!.querySelector<HTMLButtonElement>('[data-testid="sketch-library-update-notice"]')!
     expect(notice).not.toBeNull()
@@ -418,9 +444,17 @@ describe('#6041 Text Style defaults, thumbnail, menus, updates, replacement, and
       return doc
     })())
     const selection = [filtered.state.doc.pages[0].children[0]]
-    await render(<LibraryPreview editor={filtered} base={filtered.authoredDocument} selection={selection} scope="selection" close={() => {}} />)
+    const close = vi.fn()
+    filtered.setMutationRestriction('Read only')
+    await render(<LibraryPreview editor={filtered} base={filtered.authoredDocument} selection={selection} scope="selection" close={close} />)
     expect(document.body.querySelector('[data-testid="sketch-library-replacement-dialog"]')).toBeNull()
-    expect(document.body.textContent).toContain('替换组件库文件…')
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
+    const upload = dialog.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]')!
+    expect(upload.textContent).toContain('替换组件库文件…')
+    expect(upload.disabled).toBe(true)
+    expect(dialog.contains(document.activeElement)).toBe(true)
+    await act(async () => { document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+    expect(close).toHaveBeenCalledOnce()
   })
 
   test('Assets View creates new Text/Layer styles and Frame/Graphic templates from the plus action', async () => {

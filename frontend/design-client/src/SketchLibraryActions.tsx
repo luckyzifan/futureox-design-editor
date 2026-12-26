@@ -3,6 +3,8 @@ import { HostFileInput } from './HostFileInput'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { formatShortcutCombo, shortcutPlatform } from './shortcut-profiles'
 import { canDetachSketchSymbols, detachSketchSymbols } from './sketch-detach'
+import { isNodeOnProtectedPage } from './protected-page-guard'
+import { isEffectivelyLocked } from './layer-lock'
 import { instanceHasChanges } from './components'
 import { ActionContextMenu } from './ActionContextMenu'
 import { desktopBridge } from './desktop'
@@ -106,6 +108,12 @@ export function SketchLibraryActions({
   const sizeLabel = en ? 'Preserve dimensions when replacing' : '替换时保留当前尺寸'
   const resetLabel = en ? 'Reset all overrides' : '重置全部覆盖'
   const hasOverrides = !!instance && instanceHasChanges(doc, instance)
+  const canReset = () => {
+    if (!instance || !hasOverrides || editor.readOnly || editor.state.busy || editor.interactionActive ||
+        editor.authoredDocument !== doc) return false
+    const parents = editor.parentMap(doc)
+    return !isEffectivelyLocked(doc,instance,parents) && !isNodeOnProtectedPage(doc,instance,parents)
+  }
   const unlinkLabel = en ? 'Unlink from Library' : '与组件库取消关联'
   const canUnlink = link
     ? linkTargetExists || (missingMaster && !!instance)
@@ -144,9 +152,9 @@ export function SketchLibraryActions({
           data-testid="sketch-instance-reset-overrides"
           aria-label={resetLabel}
           title={resetLabel}
-          disabled={!hasOverrides || editor.state.busy || editor.interactionActive}
+          disabled={!canReset()}
           onClick={() => {
-            if (!hasOverrides || editor.state.busy || editor.interactionActive) return
+            if (!canReset()) return
             setMenu(undefined)
             editor.resetInstance(instance)
           }}
@@ -248,9 +256,9 @@ export function SketchLibraryActions({
           <button
             type="button"
             role="menuitem"
-            disabled={!hasOverrides}
+            disabled={!canReset()}
             onClick={() => {
-              if (!hasOverrides) return
+              if (!canReset()) return
               setMenu(undefined)
               editor.resetInstance(instance)
             }}
