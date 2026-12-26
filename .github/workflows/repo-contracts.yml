@@ -118,8 +118,7 @@ jobs:
         shell: pwsh
         run: cargo build --locked --manifest-path design-studio/Cargo.toml -p futureox-design-agent --bin futureox-design-agent
       - name: Run the desktop host unit suites
-        # Runs every suite that passes on Windows and prints each excluded
-        # suite or case with its measured reason; nothing is a silent pass.
+        # Discover all host suites and report individual test skips.
         working-directory: frontend/design-desktop
         run: npm run test:windows-ci
       - name: Check the native crates for this host

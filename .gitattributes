@@ -50,3 +50,9 @@ frontend/design-client/src/kernel/fixtures/image-cache-before-hydration.txt text
 frontend/design-client/public/licenses/** -text
 frontend/design-desktop/third-party-notices/** -text
 /LICENSE -text
+/vendor/flo_curves/LICENSE -text
+# The source manifest hashes the vendored FFmpeg licenses and build recipes.
+/frontend/design-desktop/vendor/ffmpeg/*/BUILD.txt -text
+/frontend/design-desktop/vendor/ffmpeg/*/COPYING.* -text
+/frontend/design-desktop/vendor/ffmpeg/*/*-COPYING -text
+/frontend/design-desktop/vendor/ffmpeg/*/*-LICENSE -text

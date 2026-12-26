@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { EventEmitter } from 'node:events'
-import { mkdtemp, mkdir, writeFile, chmod, rm } from 'node:fs/promises'
+import { EventEmitter, once } from 'node:events'
+import { spawn } from 'node:child_process'
+import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { registerNativeRender } from '../src/native-render.mjs'
@@ -15,7 +16,9 @@ async function fixture(t, stubborn = false) {
   t.after(() => {
     if (previous !== undefined) process.env.CORE_NATIVE_RENDER_PROTOCOL = previous
   })
-  await writeFile(binary, `#!${process.execPath}
+  const fixtureScript = path.join(root, 'render.mjs')
+  await writeFile(binary, '')
+  await writeFile(fixtureScript, `
 import readline from 'node:readline'
 ${stubborn ? "process.on('SIGTERM',()=>{})" : ''}
 readline.createInterface({ input: process.stdin }).on('line', line => {
@@ -34,22 +37,27 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     reply({ type: 'frame', width: 1, height: 1, encoding: 'rgba8', stats: {} }, Buffer.alloc(4))
 })
 `)
-  await chmod(binary, 0o700)
+  let child
   const handlers = new Map(), sender = Object.assign(new EventEmitter(), {id:7})
   const stop = registerNativeRender({handle:(name,fn)=>handlers.set(name,fn)}, {
+    spawnProcess: (file, args, options) => {
+      assert.equal(file, binary)
+      child = spawn(process.execPath, [fixtureScript, ...args], options)
+      return child
+    },
     resourcesRoot:root, assertSender:event=>assert.equal(event.sender,sender),
   })
   t.after(async()=>{await stop();await rm(root,{recursive:true,force:true})})
   const call=(method,...args)=>handlers.get(`native-render:${method}`)({sender},...args)
   const load=async()=>{assert.equal((await call('load','{"id":"owned"}')).ok,true);return (await call('stats')).stats.pid}
-  return {sender,call,load,stop}
+  return {sender,call,load,stop,closed:()=>once(child,'close')}
 }
 const alive=pid=>{try{process.kill(pid,0);return true}catch{return false}}
 async function exited(pid) {
   for(let i=0;i<100&&alive(pid);i++)await new Promise(r=>setTimeout(r,25))
   assert.equal(alive(pid),false,'window-owned render child must exit')
 }
-test('navigation and owner destruction retire native render children and pending frames',{skip:process.platform==='win32'},async t=>{
+test('navigation and owner destruction retire native render children and pending frames',async t=>{
   const f=await fixture(t), first=await f.load()
   const frame = await f.call('frame', { protocol: 'json', width: 1, height: 1 })
   assert.equal(frame.encoding, 'rgba8')
@@ -65,13 +73,15 @@ test('navigation and owner destruction retire native render children and pending
   await exited(second)
   await f.stop();await f.stop()
 })
-test('shutdown reaps a child which ignores graceful termination',{skip:process.platform==='win32'},async t=>{
+test('shutdown reaps a child which ignores graceful termination',async t=>{
   const f=await fixture(t,true), pid=await f.load()
   await f.stop();await exited(pid)
 })
-test('a failed child can be explicitly reloaded with window ownership preserved',{skip:process.platform==='win32'},async t=>{
+test('a failed child can be explicitly reloaded with window ownership preserved',async t=>{
   const f=await fixture(t), first=await f.load()
-  process.kill(first,'SIGTERM');await exited(first)
+  // Windows may drop the PID before stdout is drained and the bridge sees close.
+  const closed=f.closed()
+  process.kill(first,'SIGTERM');await closed;await exited(first)
   const second=await f.load();assert.notEqual(second,first)
   f.sender.emit('destroyed')
   await exited(second)

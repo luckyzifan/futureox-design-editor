@@ -1,28 +1,13 @@
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { createServer as createNetServer } from 'node:net'
-import { existsSync } from 'node:fs'
+import { builtAgent } from './agent-binary.mjs'
+import { agentScript, spawnScript } from './fixtures/agent-process.mjs'
 import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { createDesignAgentHost, resolveDesignAgentBinary } from '../src/design-agent-host.mjs'
-
-function builtAgent() {
-  const names = [
-    process.env.DESIGN_AGENT_BIN,
-    filePath('../dist/bin/futureox-design-agent'),
-    filePath('../../../design-studio/target/desktop-dev/futureox-design-agent'),
-    filePath('../../../design-studio/target/release/futureox-design-agent'),
-    filePath('../../../design-studio/target/debug/futureox-design-agent'),
-  ].filter(Boolean)
-  return names.find(candidate => existsSync(candidate))
-}
-
-function filePath(relative) {
-  return fileURLToPath(new URL(relative, import.meta.url))
-}
 
 function agentEnv(extra = {}) {
   const env = { ...process.env, ...extra }
@@ -34,13 +19,6 @@ function agentEnv(extra = {}) {
 
 let portCursor = 22000 + (process.pid % 20000)
 const nextPort = () => portCursor++
-
-async function executable(dir, name, body) {
-  const file = path.join(dir, name)
-  await writeFile(file, body)
-  await chmod(file, 0o755)
-  return file
-}
 
 async function expectBounded(run) {
   const crashes = []
@@ -141,12 +119,14 @@ test('a cancelled stream cannot deliver late text or release a replacement strea
 test('desktop host stores an API and a token plan, switches them, and reads CC Switch without echoing secrets', async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'design-agent-'))
   const db = path.join(dir, 'cc-switch.db')
-  const { spawnSync } = await import('node:child_process')
-  const created = spawnSync('sqlite3', [db, `CREATE TABLE providers (id TEXT NOT NULL, app_type TEXT NOT NULL, name TEXT NOT NULL, settings_config TEXT NOT NULL, is_current BOOLEAN NOT NULL DEFAULT 0, PRIMARY KEY (id, app_type));
+  const { DatabaseSync } = await import('node:sqlite')
+  const database = new DatabaseSync(db)
+  try {
+    database.exec(`CREATE TABLE providers (id TEXT NOT NULL, app_type TEXT NOT NULL, name TEXT NOT NULL, settings_config TEXT NOT NULL, is_current BOOLEAN NOT NULL DEFAULT 0, PRIMARY KEY (id, app_type));
 INSERT INTO providers VALUES ('codex-plan','codex','Codex plan','{"api_key":"do-not-leak"}',1);
 CREATE TABLE proxy_config (app_type TEXT PRIMARY KEY, listen_address TEXT, listen_port INTEGER, enabled INTEGER, proxy_enabled INTEGER);
-INSERT INTO proxy_config VALUES ('codex','127.0.0.1',15721,1,1);`])
-  assert.equal(created.status, 0, created.stderr?.toString())
+INSERT INTO proxy_config VALUES ('codex','127.0.0.1',15721,1,1);`)
+  } finally { database.close() }
   const host = createDesignAgentHost({
     bin, port: nextPort(), storePath: path.join(dir, 'providers.json'),
     env: { ...process.env, CCSWITCH_DB: db },
@@ -263,7 +243,9 @@ test('a failed provider store write does not report success or drop the saved co
     assert.equal((await host.upsert(savedProvider('qa-keep'))).status, 'ok')
     assert.equal((await host.activate({ id: 'qa-keep' })).status, 'ok')
     const before = await readFile(file)
-    await chmod(dir, 0o555)
+    // Windows honors the target file's read-only flag during atomic replace.
+    const readOnly = process.platform === 'win32' ? file : dir
+    await chmod(readOnly, 0o555)
     try {
       const failed = await host.remove({ id: 'qa-keep' })
       assert.equal(failed.status, 'error')
@@ -276,7 +258,7 @@ test('a failed provider store write does not report success or drop the saved co
       assert.equal(activeId(status), 'qa-keep')
       assert.equal(status.providers.some(item => item.id === 'qa-keep' && item.has_secret), true)
       assert.equal(JSON.stringify(status).includes('synthetic-qa-keep-key'), false)
-    } finally { await chmod(dir, 0o755) }
+    } finally { await chmod(readOnly, 0o755) }
   } finally { host.dispose() }
   const restoredHost = createDesignAgentHost({ bin, port: nextPort(), storePath: file, env: process.env })
   try {
@@ -372,7 +354,7 @@ test('activating a saved connection sends the next turn to that provider and kee
 })
 
 test('installed agent path replaces the debug cargo default', async () => {
-  assert.equal(resolveDesignAgentBinary({ env: {}, resourcesRoot: '/app/dist', platform: 'linux' }), '/app/dist/bin/futureox-design-agent')
+  assert.equal(resolveDesignAgentBinary({ env: {}, resourcesRoot: '/app/dist', platform: 'linux' }), path.join('/app/dist', 'bin', 'futureox-design-agent'))
   assert.equal(resolveDesignAgentBinary({ env: {}, resourcesRoot: '/Resources', platform: 'win32' }), path.join('/Resources', 'bin', 'futureox-design-agent.exe'))
   assert.equal(resolveDesignAgentBinary({ env: { DESIGN_AGENT_BIN: '/opt/agent' }, resourcesRoot: '/app/dist' }), '/opt/agent')
   const main = await readFile(new URL('../src/main.mjs', import.meta.url), 'utf8')
@@ -407,9 +389,9 @@ test('missing agent, early exit, a taken port, and a failed health check stay bo
     })
     assert.equal(empty.code, 'AGENT_BIN')
 
-    const earlyBin = await executable(dir, 'early-agent', '#!/bin/sh\necho agent-left-early >&2\nexit 9\n')
+    const earlyBin = await agentScript(dir, 'early-agent.mjs', "console.error('agent-left-early'); process.exit(9)")
     const early = await expectBounded(() => {
-      const host = createDesignAgentHost({ bin: earlyBin, port: nextPort(), env: agentEnv(), readyTimeoutMs: 3000, pollMs: 20 })
+      const host = createDesignAgentHost({ bin: earlyBin, spawnProcess: spawnScript, port: nextPort(), env: agentEnv(), readyTimeoutMs: 3000, pollMs: 20 })
       hosts.push(host)
       return host.status()
     })
@@ -417,9 +399,9 @@ test('missing agent, early exit, a taken port, and a failed health check stay bo
     assert.match(early.message, /退出码 9/)
     assert.equal(early.message.includes('agent-left-early'), false)
 
-    const portBin = await executable(dir, 'port-agent', '#!/bin/sh\necho "AGENT_PORT 127.0.0.1:1 Address already in use (os error 98)" >&2\nexit 1\n')
+    const portBin = await agentScript(dir, 'port-agent.mjs', "console.error('AGENT_PORT 127.0.0.1:1 Address already in use (os error 98)'); process.exit(1)")
     const taken = await expectBounded(() => {
-      const host = createDesignAgentHost({ bin: portBin, port: nextPort(), env: agentEnv(), readyTimeoutMs: 3000, pollMs: 20 })
+      const host = createDesignAgentHost({ bin: portBin, spawnProcess: spawnScript, port: nextPort(), env: agentEnv(), readyTimeoutMs: 3000, pollMs: 20 })
       hosts.push(host)
       return host.status()
     })
@@ -427,7 +409,7 @@ test('missing agent, early exit, a taken port, and a failed health check stay bo
     assert.match(taken.message, /已被占用/)
 
     const healthPort = nextPort()
-    const healthBin = await executable(dir, 'health-agent.mjs', `#!${process.execPath}
+    const healthBin = await agentScript(dir, 'health-agent.mjs', `
 import http from 'node:http'
 const bind = process.argv.find((arg, index, all) => all[index - 1] === '--bind')
 const port = Number(String(bind).split(':').pop())
@@ -437,16 +419,16 @@ http.createServer((_req, res) => {
 }).listen(port, '127.0.0.1')
 `)
     const health = await expectBounded(() => {
-      const host = createDesignAgentHost({ bin: healthBin, port: healthPort, env: agentEnv(), readyTimeoutMs: 2500, pollMs: 20 })
+      const host = createDesignAgentHost({ bin: healthBin, spawnProcess: spawnScript, port: healthPort, env: agentEnv(), readyTimeoutMs: 2500, pollMs: 20 })
       hosts.push(host)
       return host.status()
     })
     assert.equal(health.code, 'AGENT_HEALTH')
     assert.match(health.message, /健康检查/)
 
-    const silentBin = await executable(dir, 'silent-agent', '#!/bin/sh\nsleep 30\n')
+    const silentBin = await agentScript(dir, 'silent-agent.mjs', 'setTimeout(() => {}, 30000)')
     const timeout = await expectBounded(() => {
-      const host = createDesignAgentHost({ bin: silentBin, port: nextPort(), env: agentEnv(), readyTimeoutMs: 220, pollMs: 20 })
+      const host = createDesignAgentHost({ bin: silentBin, spawnProcess: spawnScript, port: nextPort(), env: agentEnv(), readyTimeoutMs: 220, pollMs: 20 })
       hosts.push(host)
       return host.status()
     })

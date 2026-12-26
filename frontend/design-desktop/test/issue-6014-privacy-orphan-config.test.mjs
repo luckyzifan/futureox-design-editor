@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
-import { chmod, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { createServer as createNetServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import { spawn } from 'node:child_process'
+import { agentScript, spawnScript } from './fixtures/agent-process.mjs'
 import { createDesignAgentHost } from '../src/design-agent-host.mjs'
 import { createDesignKnowledgeHost } from '../src/knowledge-host.mjs'
 import { createDesignMemoryHost } from '../src/memory-host.mjs'
@@ -18,14 +19,7 @@ async function freePort() {
   return port
 }
 
-async function executable(dir, name, body) {
-  const file = path.join(dir, name)
-  await writeFile(file, body)
-  await chmod(file, 0o755)
-  return file
-}
-
-const AUTH_STUB_BODY = `#!${process.execPath}
+const AUTH_STUB_BODY = `
 import http from 'node:http'
 const bind = process.argv.find((arg, i, all) => all[i - 1] === '--bind')
 const port = Number(String(bind).split(':').pop())
@@ -66,8 +60,8 @@ test('issue #6014: design-agent-host appends allowlist entries without wiping ol
   const dir = await mkdtemp(path.join(tmpdir(), 'agent-allowlist-6014-'))
   const storePath = path.join(dir, 'providers.json')
   const configPath = path.join(dir, 'design-agent-config.json')
-  const bin = await executable(dir, 'agent.mjs', AUTH_STUB_BODY)
-  const host = createDesignAgentHost({ bin, port: await freePort(), storePath, configPath, pollMs: 20 })
+  const bin = await agentScript(dir, 'agent.mjs', AUTH_STUB_BODY)
+  const host = createDesignAgentHost({ spawnProcess: spawnScript, bin, port: await freePort(), storePath, configPath, pollMs: 20 })
   try {
     const first = await host.setConfig({ privacy: { enabled: true, allowlist: ['allow-1'] } })
     assert.equal(first.status, 'ok', JSON.stringify(first))
@@ -88,13 +82,13 @@ test('issue #6014: design-agent-host appends allowlist entries without wiping ol
   }
 })
 
-test('issue #6014: design-agent-host reaps an auth-protected stale orphan recorded with its launch token', { skip: process.platform === 'win32' }, async () => {
+test('issue #6014: design-agent-host reaps an auth-protected stale orphan recorded with its launch token', async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'agent-orphan-auth-6014-'))
   const storePath = path.join(dir, 'providers.json')
   const pidPath = path.join(dir, 'design-agent-pid.json')
   const port = await freePort()
   const orphanToken = 'orphan-auth-token-6014-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
-  const orphanScript = await executable(dir, 'orphan.mjs', `#!${process.execPath}
+  const orphanScript = await agentScript(dir, 'orphan.mjs', `
 import http from 'node:http'
 const port = Number(process.argv[2])
 const token = process.argv[3]
@@ -109,7 +103,7 @@ const server = http.createServer((req, res) => {
 })
 server.listen(port, '127.0.0.1', () => { process.stdout.write('READY\\n') })
 `)
-  const orphan = spawn(process.execPath, [orphanScript, String(port), orphanToken], { stdio: ['ignore', 'pipe', 'pipe'] })
+  const orphan = spawn(process.execPath, [orphanScript, String(port), orphanToken], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
   await new Promise((resolve, reject) => {
     orphan.stdout.once('data', resolve)
     orphan.once('error', reject)
@@ -117,7 +111,7 @@ server.listen(port, '127.0.0.1', () => { process.stdout.write('READY\\n') })
   })
   await writeFile(pidPath, JSON.stringify({ pid: orphan.pid, parentPid: 999999, port, token: orphanToken }))
 
-  const freshBin = await executable(dir, 'fresh.mjs', `#!${process.execPath}
+  const freshBin = await agentScript(dir, 'fresh.mjs', `
 import http from 'node:http'
 const bind = process.argv.find((arg, i, all) => all[i - 1] === '--bind')
 const port = Number(String(bind).split(':').pop())
@@ -161,7 +155,7 @@ server.on('error', error => {
   throw error
 })
 `)
-  const host = createDesignAgentHost({ bin: freshBin, port, storePath, readyTimeoutMs: 5000, pollMs: 25 })
+  const host = createDesignAgentHost({ spawnProcess: spawnScript, bin: freshBin, port, storePath, readyTimeoutMs: 5000, pollMs: 25 })
   try {
     const status = await host.status()
     assert.equal(status.status, 'ok', JSON.stringify(status))
@@ -190,8 +184,8 @@ test('issue #6014: upsert keeps the kernel active connection instead of marking 
     active: 'qa-a',
   }
   await writeFile(storePath, JSON.stringify(saved), 'utf8')
-  const bin = await executable(dir, 'agent.mjs', AUTH_STUB_BODY)
-  const host = createDesignAgentHost({ bin, port: await freePort(), storePath, configPath, pollMs: 20 })
+  const bin = await agentScript(dir, 'agent.mjs', AUTH_STUB_BODY)
+  const host = createDesignAgentHost({ spawnProcess: spawnScript, bin, port: await freePort(), storePath, configPath, pollMs: 20 })
   try {
     const up = await host.upsert({
       id: 'qa-b',
@@ -218,8 +212,8 @@ test('issue #6014: design-agent-host fails closed with a backup alert on startup
   const configPath = path.join(dir, 'design-agent-config.json')
   const corrupt = '{"privacy": {"customSecrets": ["SECRET-KEEP"]'
   await writeFile(configPath, corrupt, 'utf8')
-  const bin = await executable(dir, 'agent.mjs', AUTH_STUB_BODY)
-  const host = createDesignAgentHost({ bin, port: await freePort(), storePath, configPath, pollMs: 20 })
+  const bin = await agentScript(dir, 'agent.mjs', AUTH_STUB_BODY)
+  const host = createDesignAgentHost({ spawnProcess: spawnScript, bin, port: await freePort(), storePath, configPath, pollMs: 20 })
   try {
     const result = await host.status()
     assert.equal(result.status, 'error')

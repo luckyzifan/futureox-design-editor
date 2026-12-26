@@ -1,3 +1,4 @@
+import { spawnScript } from './fixtures/agent-process.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
@@ -171,7 +172,7 @@ test('host forwards FUTUREOX_DX12_COMPILER to the native sidecar only when set',
   }
 })
 
-test('issue #2037: design-agent host keeps stdin pipe open and reaps a provably orphaned stale agent', { skip: process.platform === 'win32' }, async () => {
+test('issue #2037: design-agent host keeps stdin pipe open and reaps a provably orphaned stale agent', async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'design-agent-orphan-'))
   const storePath = path.join(dir, 'providers.json')
   const pidPath = path.join(dir, 'design-agent-pid.json')
@@ -199,7 +200,7 @@ server.listen(port, '127.0.0.1', () => { process.stdout.write('READY\\n') })
   await new Promise(resolve => probe.close(resolve))
 
   const { spawn } = await import('node:child_process')
-  const orphan = spawn(process.execPath, [orphanScript, String(port)], { stdio: ['ignore', 'pipe', 'pipe'] })
+  const orphan = spawn(process.execPath, [orphanScript, String(port)], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
   await new Promise((resolve, reject) => {
     orphan.stdout.once('data', resolve)
     orphan.once('error', reject)
@@ -245,7 +246,7 @@ server.listen(port, '127.0.0.1')
 `)
   await chmod(freshBin, 0o755)
 
-  const host = createDesignAgentHost({ bin: freshBin, port, storePath, readyTimeoutMs: 8000, pollMs: 25 })
+  const host = createDesignAgentHost({ spawnProcess: spawnScript, bin: freshBin, port, storePath, readyTimeoutMs: 8000, pollMs: 25 })
   try {
     const status = await host.status()
     assert.equal(status.status, 'ok', JSON.stringify(status))

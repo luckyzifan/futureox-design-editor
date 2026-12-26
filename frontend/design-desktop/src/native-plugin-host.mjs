@@ -1,4 +1,5 @@
 import { constants, closeSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
 import { spawn } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -601,8 +602,10 @@ function runChild(executable, cwd, env, request, timeoutMs, maxOutputBytes, spaw
     }
     const fail = (code, message) => {
       if (settled) return
-      terminateNativeProcessTree(child)
-      finish(() => reject(nativePluginError(code, message)))
+      finish(() => {
+        const report = () => reject(nativePluginError(code, message))
+        void terminateNativeProcessTree(child).then(report, report)
+      })
     }
     const timer = setTimeout(() => fail('NATIVE_TIMEOUT', 'Native plugin timed out'), timeoutMs)
     timer.unref?.()
@@ -664,8 +667,10 @@ function runChildV2(executable, cwd, env, request, timeoutMs, maxOutputBytes, sp
     }
     const fail = (code, message) => {
       if (settled) return
-      terminateNativeProcessTree(child)
-      finish(() => reject(nativePluginError(code, message)))
+      finish(() => {
+        const report = () => reject(nativePluginError(code, message))
+        void terminateNativeProcessTree(child).then(report, report)
+      })
     }
     const timer = setTimeout(() => fail('NATIVE_TIMEOUT', 'Native plugin timed out'), timeoutMs)
     timer.unref?.()
@@ -850,6 +855,8 @@ export async function runNativePlugin({
     services.assertEnabled?.()
     return validateResponse(response, protocol, grant)
   } finally {
-    rmSync(directory, { recursive: true, force: true })
+    if (process.platform === 'win32') {
+      await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+    } else rmSync(directory, { recursive: true, force: true })
   }
 }

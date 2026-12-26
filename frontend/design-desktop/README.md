@@ -69,15 +69,24 @@ npm run install:runtime
 node scripts/build.mjs --fast
 npm run test:smoke
 npm run start
-# Everything that passes on this runner, with each excluded suite named:
+# All desktop host suites, including packaged MCP and native plugin tests
 npm run test:windows-ci
+# Also exercise the current SQLite backend, native preparation and WASM bindings
+npm run test:windows-integration
 # Hardware acceptance on a Windows x64 desktop with Vulkan and Windows SDK DXC
 npm run test:windows-render
 ```
 
-`test:windows-ci` runs every `test/*.test.mjs` suite that works on Windows and
-prints each excluded suite (or single excluded case) with its measured reason in
-`test/windows-ci-exclusions.mjs`; excluded work is never counted as passing.
+`test:windows-ci` runs every `test/*.test.mjs` file. It requires the locked
+desktop and client dependencies, current WASM bindings, a built design agent,
+and the Windows .NET Framework 4 C# compiler for the native plugin fixtures.
+Tests report individual skips. The packaged MCP test uses the verified Electron
+ZIP from the local cache or downloads it through Electron Packager.
+
+`test:windows-integration` refreshes and checks the desktop build before running
+the same suites with the built agent, SQLite backend, and design-prepare. It also
+compares native preparation against the current WASM bindings. Repository Sketch
+fixtures require materialized Git LFS files.
 
 `test:windows-render` refreshes the desktop build, runs the native checks below,
 checks Windows appearance, then runs both isolated Electron profiles with byte-box

@@ -481,7 +481,9 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
   state.startupStopCalls = state.stopCalls
   state.stopCalls = 0
   state.dispose = async () => {
-    if (!state.window.destroyed) { state.window.destroyed = true; state.window.emit('closed') }
+    for (const window of [...state.windows].reverse()) {
+      if (!window.destroyed) { window.destroyed = true; window.emit('closed') }
+    }
     app.emit('before-quit', { preventDefault() {} })
     const deadline = Date.now() + 2000
     while (!state.quitCalls && Date.now() < deadline) await new Promise(resolve => setImmediate(resolve))
@@ -3789,8 +3791,7 @@ test('#2765 & #2766 & #5938: picked-file IPC blocks profile/hidden/symlink paths
     assert.equal(badStream.status, 'error')
     assert.equal(badStream.code, 'INVALID_REQUEST')
   } finally {
-    await rm(outside, { recursive: true, force: true })
-    await state.dispose()
+    try { await state.dispose() } finally { await rm(outside, { recursive: true, force: true }) }
   }
 })
 
