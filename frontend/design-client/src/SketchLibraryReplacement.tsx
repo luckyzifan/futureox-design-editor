@@ -45,6 +45,7 @@ export function SingleLibraryReplacement({
 }) {
   const { locale, tr } = useProfessionalDialogText()
   const en = locale === 'en'
+  const readOnly = useSyncExternalStore(editor.subscribe, () => editor.readOnlyMessage)
   const picker = useRef<HTMLInputElement>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -54,11 +55,13 @@ export function SingleLibraryReplacement({
   const id = Object.keys(base.designSystem?.libraries ?? {})[0]
   if (!id) return null
   const replace = async (file: File) => {
+    if (editor.readOnly) return
     setBusy(true)
     setError('')
     setNotice('')
     try {
       const prepared = await prepareSketchLibraryFile(editor, file, locale)
+      if (editor.readOnlyMessage) throw new Error(editor.readOnlyMessage)
       if (editor.authoredDocument !== base) throw new Error(libraryMessage(locale, '文档已更改，请重新打开替换', 'The document changed. Reopen the replacement.'))
       if (!replaceSingleLibraryWithPackage(editor, base, id, prepared.package, true, {
         kind,
@@ -76,10 +79,12 @@ export function SingleLibraryReplacement({
   }
   return (
     <span className="sketch-library-single-replace">
-      <button className="dialog-btn" type="button" disabled={busy} aria-haspopup="dialog" onClick={() => picker.current?.click()}>
+      <button className="dialog-btn" type="button" disabled={busy || !!readOnly} aria-haspopup="dialog" onClick={() => {
+        if (!editor.readOnly) picker.current?.click()
+      }}>
         {tr('替换组件库文件…')}
       </button>
-      <HostFileInput ref={picker} hidden accept=".sketch,.fdlib,.fig,.fd" aria-label={tr('选择替换的组件库文件')}
+      <HostFileInput ref={picker} hidden disabled={busy || !!readOnly} accept=".sketch,.fdlib,.fig,.fd" aria-label={tr('选择替换的组件库文件')}
         onFiles={files => { const file = files[0]; if (file) void replace(file) }} />
       {showFilters && (
         <span className="sketch-library-single-filters">
@@ -103,6 +108,7 @@ export function SingleLibraryReplacement({
         </span>
       )}
       {notice && <span role="status">{notice}</span>}
+      {readOnly && <span role="status">{readOnly}</span>}
       {error && <span role="alert">{error}</span>}
     </span>
   )
@@ -111,6 +117,7 @@ export function SingleLibraryReplacement({
 export function SketchLibraryReplacement({ editor }: { editor: Editor }) {
   const { uiMode, locale } = useInterfacePreferences()
   useSyncExternalStore(subscribeSketchLibraryRegistry, sketchLibraryRegistryRevision, () => 0)
+  const readOnly = useSyncExternalStore(editor.subscribe, () => editor.readOnlyMessage)
   const [session, setSession] = useState<LibrarySession>()
   const libraries = Object.keys(editor.authoredDocument.designSystem?.libraries ?? {})
   const records = sketchLibraryRecords()
@@ -121,8 +128,9 @@ export function SketchLibraryReplacement({ editor }: { editor: Editor }) {
       scope={editor.state.selection.length ? 'selection' : 'all'} showFilters />
   return (
     <>
-      <button className="dialog-btn" type="button" aria-haspopup="dialog" onClick={() => {
-        if (commitPendingEdits(editor)) setSession({ base: editor.authoredDocument, selection: [...editor.state.selection], scope: 'all' })
+      <button className="dialog-btn" type="button" aria-haspopup="dialog" disabled={!!readOnly} title={readOnly} onClick={() => {
+        if (!editor.readOnly && commitPendingEdits(editor) && !editor.readOnly)
+          setSession({ base: editor.authoredDocument, selection: [...editor.state.selection], scope: 'all' })
       }}>
         {locale === 'en' ? 'Replace Library Components…' : '替换组件库实例…'}
       </button>
@@ -160,40 +168,44 @@ function replacementCandidates(base: DesignDocument, records: ReturnType<typeof 
   return [...map.values()].sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
 }
 
-export function LibraryPreview(props: LibrarySession & { editor: Editor; close: () => void }) {
-  const { locale } = useInterfacePreferences()
+type LibraryPreviewProps = LibrarySession & { editor: Editor; close: () => void }
+
+export function LibraryPreview(props: LibraryPreviewProps) {
   useSyncExternalStore(subscribeSketchLibraryRegistry, sketchLibraryRegistryRevision, () => 0)
-  const text = (zh: string, english: string) => { if (locale === 'en') return english; return zh }
   const libraryCount = Object.keys(props.base.designSystem?.libraries ?? {}).length
   const candidates = replacementCandidates(props.base, sketchLibraryRecords())
   const hasAlternatives = candidates.some(candidate => !candidate.installed && candidate.pkg) || libraryCount >= 2
   if (libraryCount < 1) return null
-  if (!hasAlternatives) {
-    return createPortal(
-      <div className="modal-backdrop sketch-library-backdrop">
-        <section role="dialog" aria-modal="true" aria-label={text('替换组件库', 'Replace Library')} className="remote-modal sketch-library-preview">
-          <h2>{text('替换组件库', 'Replace Library')}</h2>
-          <SingleLibraryReplacement
-            editor={props.editor}
-            base={props.base}
-            onDone={props.close}
-            scope={props.scope}
-            selection={props.selection}
-            showFilters
-          />
-          <div className="remote-actions"><button type="button" onClick={props.close}>{text('取消', 'Cancel')}</button></div>
-        </section>
-      </div>,
-      document.body,
-    )
-  }
-  return <MultiLibraryPreview {...props} />
+  return hasAlternatives ? <MultiLibraryPreview {...props} /> : <SingleLibraryPreview {...props} />
 }
 
-function MultiLibraryPreview({ editor, base, selection, scope, close }: LibrarySession & { editor: Editor; close: () => void }) {
+function SingleLibraryPreview({ editor, base, selection, scope, close }: LibraryPreviewProps) {
+  const { locale, tr } = useProfessionalDialogText()
+  const title = libraryMessage(locale, '替换组件库', 'Replace Library')
+  const dialog = useRef<HTMLElement>(null), cancel = useRef<HTMLButtonElement>(null)
+  useModalOwnership(dialog, cancel)
+  return createPortal(
+    <div className="modal-backdrop sketch-library-backdrop" onPointerDown={event => {
+      event.stopPropagation()
+      if (event.target === event.currentTarget) close()
+    }}>
+      <section ref={dialog} tabIndex={-1} role="dialog" aria-modal="true" aria-label={title}
+        className="remote-modal sketch-library-preview"
+        onKeyDown={event => modalKeyDown(event, close)}>
+        <h2>{title}</h2>
+        <SingleLibraryReplacement editor={editor} base={base} onDone={close} scope={scope} selection={selection} showFilters />
+        <div className="remote-actions"><button ref={cancel} type="button" onClick={close}>{tr('取消')}</button></div>
+      </section>
+    </div>,
+    document.body,
+  )
+}
+
+function MultiLibraryPreview({ editor, base, selection, scope, close }: LibraryPreviewProps) {
   const en = useInterfacePreferences().locale === 'en'
   const label = (zh: string, english: string) => en ? english : zh
   useSyncExternalStore(subscribeSketchLibraryRegistry, sketchLibraryRegistryRevision, () => 0)
+  const readOnly = useSyncExternalStore(editor.subscribe, () => editor.readOnlyMessage)
   const [kind, setKind] = useState<LibraryKind>(scope ? 'all' : 'symbol')
   const title = scope === 'all' ? label('替换组件库', 'Replace Library')
     : scope === 'selection' ? label('替换所选项目的组件库', 'Replace Library for Selected Items')
@@ -304,9 +316,11 @@ function MultiLibraryPreview({ editor, base, selection, scope, close }: LibraryS
           `Replace ${selected.length} and keep ${rows.length - selected.length}.`)
           : label('此范围内没有来自该库的项目。', 'No items from this library in the selected scope.')}</p>
         {error && <p role="alert">{error}</p>}
+        {readOnly && <p role="status">{readOnly}</p>}
         <div className="remote-actions">
           <button type="button" onClick={close}>{label('取消', 'Cancel')}</button>
-          <button className="primary" type="button" disabled={!selected.length || !target || (!target.installed && !target.pkg)} onClick={() => {
+          <button className="primary" type="button" disabled={!!readOnly || !selected.length || !target || (!target.installed && !target.pkg)} onClick={() => {
+            if (editor.readOnly) return
             if (replaceLibraryInstances(editor, base, from, effectiveTo, selected, only ? selection : undefined, preserve, targetPackage)) close()
             else setError(label('文档已更改或组件无法替换。请重新打开预览。', 'The document changed or the replacement failed. Reopen the preview.'))
           }}>{label('替换', 'Replace')}</button>

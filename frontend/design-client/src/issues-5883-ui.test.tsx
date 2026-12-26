@@ -8,6 +8,8 @@ import { LocalHome } from './LocalHome'
 import { NewFromTemplateDialog } from './NewFromTemplateDialog'
 import { SketchTemplateReplacementDialog } from './SketchTemplateReplacementDialog'
 import { blank, node, paint } from './model'
+import { installLibrary, publishLibrary } from './design-system'
+import { markSketchDocumentLibraryEnabled } from './sketch-library-operations'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -114,4 +116,38 @@ test('#5883 Replace Graphic Template dialog lists matching templates and replace
   const placed = editor.authoredDocument.nodes[editor.state.selection[0]]
   expect(placed).toMatchObject({ graphic: true, width: 96, height: 96, name: 'App Icon Template' })
   expect(placed.transform.slice(4)).toEqual([40, 80])
+})
+
+test('#7669 template replacement hides document-disabled library templates and disables read-only actions', async () => {
+  const library = blank('External kit')
+  library.schemaVersion = 38
+  const remote = node('frame', 0, 0, 64, 64)
+  remote.name = 'External template'
+  remote.sketchTemplate = true
+  library.nodes[remote.id] = remote
+  library.pages[0].children = [remote.id]
+  const pkg = await publishLibrary(library, 1, true)
+
+  const doc = blank('Template replacement')
+  doc.schemaVersion = 38
+  const target = node('frame', 0, 0, 96, 96)
+  const local = node('frame', 120, 0, 64, 64)
+  local.sketchTemplate = true
+  doc.nodes = { [target.id]: target, [local.id]: local }
+  doc.pages[0].children = [target.id, local.id]
+  installLibrary(doc, pkg)
+  const remoteId = doc.designSystem!.libraries[pkg.id].nodeMap[remote.id]
+  expect(remoteId).toBeTruthy()
+  markSketchDocumentLibraryEnabled(doc, pkg.id, false)
+
+  editor = new Editor(doc)
+  editor.select([target.id])
+  editor.setMutationRestriction('Read only')
+  const onClose = vi.fn()
+  await act(async () => root!.render(<SketchTemplateReplacementDialog editor={editor!} targetId={target.id} onClose={onClose} />))
+  const dialog = document.querySelector<HTMLElement>('[role="dialog"][aria-label="Choose Template"]')!
+  expect(dialog.querySelector(`[data-template-source="${remoteId}"]`)).toBeNull()
+  expect(dialog.querySelector<HTMLButtonElement>(`[data-template-source="${local.id}"]`)!.disabled).toBe(true)
+  expect(dialog.querySelector<HTMLButtonElement>('[data-replace-preset-list] button')!.disabled).toBe(true)
+  expect(onClose).not.toHaveBeenCalled()
 })

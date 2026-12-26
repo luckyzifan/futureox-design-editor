@@ -418,9 +418,17 @@ describe('#6041 Text Style defaults, thumbnail, menus, updates, replacement, and
       return doc
     })())
     const selection = [filtered.state.doc.pages[0].children[0]]
-    await render(<LibraryPreview editor={filtered} base={filtered.authoredDocument} selection={selection} scope="selection" close={() => {}} />)
+    const close = vi.fn()
+    filtered.setMutationRestriction('Read only')
+    await render(<LibraryPreview editor={filtered} base={filtered.authoredDocument} selection={selection} scope="selection" close={close} />)
     expect(document.body.querySelector('[data-testid="sketch-library-replacement-dialog"]')).toBeNull()
-    expect(document.body.textContent).toContain('替换组件库文件…')
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
+    const upload = dialog.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]')!
+    expect(upload.textContent).toContain('替换组件库文件…')
+    expect(upload.disabled).toBe(true)
+    expect(dialog.contains(document.activeElement)).toBe(true)
+    await act(async () => { document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+    expect(close).toHaveBeenCalledOnce()
   })
 
   test('Assets View creates new Text/Layer styles and Frame/Graphic templates from the plus action', async () => {
