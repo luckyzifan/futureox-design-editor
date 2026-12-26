@@ -1,3 +1,4 @@
+import { prepareRadiusEdit } from './node-binding-cleanup'
 import { Maximize, Settings, SquareRoundCorner } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { MAX_SKETCH_RADIUS, toggleSketchMaxRadius } from './canvas-material-handles'
@@ -156,7 +157,7 @@ export function SketchCornerControls({ node, update, unitDescription, unitScale,
           unitDescription={unitDescription} unit="length" diagnosticFamily={2}
           placeholder={format(node.radii[0] * unitScale)} formatValue={() => ''}
           onChange={v => update(target => {
-            delete target.autoCorners
+            prepareRadiusEdit(target)
             target.radii = uniformRadii(v)
           }, '圆角')} />}
         {!separate && !node.autoCorners && <MixedNumberField label={tr('圆角')} historyLabel="圆角" caption="⌜"
@@ -165,13 +166,14 @@ export function SketchCornerControls({ node, update, unitDescription, unitScale,
           bases={node.radii.map(r => r * unitScale)}
           value={uniform ? node.radii[0] * unitScale : undefined}
           onExpression={expr => update(target => {
+            prepareRadiusEdit(target)
             target.radii = target.radii.map(r => Math.max(0, Math.min(MAX_SKETCH_RADIUS, propertyExpression(expr, r * unitScale, 'length') / unitScale))) as DesignNode['radii']
           }, '圆角')}
           onList={values => update(target => {
-            delete target.autoCorners
+            prepareRadiusEdit(target)
             target.radii = values.map(v => Math.max(0, Math.min(MAX_SKETCH_RADIUS, v / unitScale))) as DesignNode['radii']
           }, '圆角')}
-          onChange={v => update(target => { target.radii = uniformRadii(v / unitScale) }, '圆角')} />}
+          onChange={v => update(target => { prepareRadiusEdit(target); target.radii = uniformRadii(v / unitScale) }, '圆角')} />}
       </div>
       <input type="range" className="sketch-corner-slider"
         aria-label={en ? 'Corner radius slider' : '圆角滑块'}
@@ -180,6 +182,7 @@ export function SketchCornerControls({ node, update, unitDescription, unitScale,
         onChange={event => {
           const next = Math.max(0, Math.min(MAX_SKETCH_RADIUS, Number(event.currentTarget.value) / unitScale))
           update(target => {
+            prepareRadiusEdit(target)
             const skipZeros = target.radii.some(r => r !== 0)
             target.radii = target.radii.map(r => skipZeros && r === 0 ? 0 : next) as DesignNode['radii']
           }, '圆角滑块')
@@ -189,14 +192,14 @@ export function SketchCornerControls({ node, update, unitDescription, unitScale,
           <div key={i} onFocusCapture={() => focus(i)} onBlurCapture={() => focus()}
             title={canChangePoint ? cornerMenuHint : undefined}
             onContextMenu={event => {
-              if (!canChangePoint || !event.currentTarget.querySelector('input')) return
+              if (!canChangePoint || event.currentTarget.closest('fieldset[disabled]') || !event.currentTarget.querySelector('input:enabled')) return
               event.preventDefault()
               event.stopPropagation()
               setMenu({ index: i, point: { x: event.clientX, y: event.clientY },
                 trigger: event.currentTarget.querySelector('input')!, source: node })
             }}
             onKeyDown={event => {
-              if (!canChangePoint || !(event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10'))) return
+              if (!canChangePoint || event.currentTarget.closest('fieldset[disabled]') || !event.currentTarget.querySelector('input:enabled') || !(event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10'))) return
               event.preventDefault()
               event.stopPropagation()
               const bounds = event.currentTarget.getBoundingClientRect()
@@ -206,7 +209,7 @@ export function SketchCornerControls({ node, update, unitDescription, unitScale,
             <UnitNumberField label={tr(labels[i])} caption={['⌜', '⌝', '⌟', '⌞'][i]} historyLabel={labels[i]}
               unit="length" unitScale={unitScale} min={0} max={MAX_SKETCH_RADIUS} diagnosticFamily={2}
               formatValue={format} unitDescription={unitDescription} value={node.radii[i]}
-              onChange={v => update(target => { target.radii[i] = v }, labels[i])} />
+              onChange={v => update(target => { prepareRadiusEdit(target,i); target.radii[i] = v }, labels[i])} />
           </div>
         ))}
       </div>}
@@ -222,6 +225,8 @@ export function SketchCornerControls({ node, update, unitDescription, unitScale,
           return <button key={key} role="menuitem" aria-label={name} type="button"
             onClick={() => {
               setMenu(undefined)
+              if (!activeMenu.trigger.isConnected || activeMenu.trigger.matches(':disabled') ||
+                  activeMenu.trigger.closest('fieldset[disabled]')) return
               activeMenu.trigger.focus({ preventScroll: true })
               update(target => changeCornerStyle(target, activeMenu.index, key), '更改此角的样式')
             }}>

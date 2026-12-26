@@ -1,3 +1,4 @@
+import { prepareRadiusEdit } from './node-binding-cleanup'
 import { apply, around, inverse, multiply, rotate, translate } from './commands/affine'
 import { convertEncoded, formatUnit } from './color-field'
 import { MAX_GRADIENT_STOPS, type DesignNode, type Effect, type Matrix, type Paint, type Point } from './model'
@@ -17,6 +18,7 @@ export type CornerIndex = 0 | 1 | 2 | 3
 
 /** Radius consumed by each corner before smoothing. Same limit as design-kernel `fitted_radii`. */
 export function fittedCornerRadii(width: number, height: number, radii: readonly number[]): [number, number, number, number] {
+  if (!(width > 0 && height > 0 && Number.isFinite(width) && Number.isFinite(height))) return [0,0,0,0]
   const source = [0, 1, 2, 3].map((i) => {
     const value = radii[i] ?? 0
     return Number.isFinite(value) ? Math.max(0, value) : 0
@@ -107,7 +109,7 @@ export function cornerRadiiAfterDrag(
 export const MAX_SKETCH_RADIUS = 1e7
 
 export function toggleSketchMaxRadius(n: DesignNode, index?: number) {
-  delete n.autoCorners
+  prepareRadiusEdit(n,index)
   if (index === undefined) {
     const next = n.radii.every(r => r === MAX_SKETCH_RADIUS) ? 0 : MAX_SKETCH_RADIUS
     n.radii = [next, next, next, next]
@@ -328,11 +330,10 @@ export function gradientAngleFromLocal(
   const dx = local.x - width / 2
   const dy = local.y - height / 2
   if (!Number.isFinite(dx) || !Number.isFinite(dy) || (dx === 0 && dy === 0)) return fallback
-  // Radial handles are laid out in pixel-metric space by crossBasis; transformed
-  // linear gradients also rotate in pixel space via uvRotation. Untransformed
+  // Radial handles and transformed axes rotate in the pixel metric. Untransformed
   // linear, diamond and angular handles parameterize the normalized object box.
   let angle: number
-  if (kind === 'radial' || (kind === 'linear' && transformed)) {
+  if (kind === 'radial' || (transformed && (kind === 'linear' || kind === 'angular' || kind === 'diamond'))) {
     angle = Math.atan2(dy, dx) * 180 / Math.PI
   } else {
     const safeWidth = Number.isFinite(width) && width > 0 ? width : 1
@@ -374,9 +375,10 @@ export function dragBlurEffectParameter(
   if (parameter === 'blurEndpoint' && values.blurEndpoint && effect?.gradientBlur) {
     const radialStart = effect.gradientBlur.sketch?.shape === 'radial' && values.blurEndpoint === 'start'
     if (radialStart) {
-      const [x, y] = effect.gradientBlur.start
+      const basis = originalEffect?.gradientBlur ?? effect.gradientBlur
+      const [x, y] = basis.start
       effect.gradientBlur.start = [bound(x + dx, 1e7), bound(y + dy, 1e7)]
-      const [endX, endY] = effect.gradientBlur.end
+      const [endX, endY] = basis.end
       effect.gradientBlur.end = [bound(endX + dx, 1e7), bound(endY + dy, 1e7)]
     } else {
       const key = values.blurEndpoint
@@ -406,7 +408,7 @@ export function dragBlurEffectParameter(
     return true
   }
   if (parameter === 'zoomBlurCenter' && effect?.zoomBlur) {
-    const [x, y] = effect.zoomBlur.center
+    const [x, y] = originalEffect?.zoomBlur?.center ?? effect.zoomBlur.center
     const nx = size.width > 1e-6 ? bound(x + dx / size.width, 1e6) : x
     const ny = size.height > 1e-6 ? bound(y + dy / size.height, 1e6) : y
     effect.zoomBlur.center = [Number.isFinite(nx) ? nx : 0.5, Number.isFinite(ny) ? ny : 0.5]
@@ -543,7 +545,7 @@ export function blurAspectRatio(
   const nx = -ay / length, ny = ax / length
   const along = (local.x - gradient.start[0]) * nx + (local.y - gradient.start[1]) * ny
   const distance = Math.abs(along)
-  if (!(distance > 1e-9)) return 1000
+  if (!(distance > 1e-9)) return 1e6
   return Math.max(0.0001, Math.min(1e6, length / distance))
 }
 

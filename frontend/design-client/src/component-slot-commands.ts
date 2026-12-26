@@ -17,7 +17,6 @@ import { allParents, multiply, translate, type ParentMap } from './geometry'
 import { interfacePreference, type InterfaceLocale } from './interface-preference'
 import { isEffectivelyLocked } from './layer-lock'
 import { hasSketchGroupTint } from './layout-guard-helpers'
-import { clearNonLayoutSizing } from './layout-sizing'
 import { container, node, type DesignDocument, type DesignNode } from './model'
 import { unbindNodeBindings } from './node-binding-unbind'
 import { commitPendingEdits } from './pending-edits'
@@ -152,7 +151,7 @@ function hasDescendantInSet(
 
 function slotHasAssignedInstance(doc: DesignDocument, componentId: string, slotId: string): boolean {
   return Object.values(doc.nodes).some(
-    n => n.instance?.componentId === componentId && Object.hasOwn(n.instance.slotContents ?? {}, slotId),
+    n => n.instance?.componentId === componentId && Object.hasOwn(n.instance.slotContents ?? {}, slotId) && !!n.instance.slotContents?.[slotId]?.length,
   )
 }
 
@@ -167,6 +166,7 @@ export function canConvertToSlot(
   if (!target || !container(target) || target.kind === 'section' || target.instance || target.instanceOrigin || target.component || target.componentSet) {
     return { ok: false, reason: 'not-container-in-component' }
   }
+  if (hasSketchGroupTint(target)) return { ok:false, reason:'group-tint' }
   if (target.mask) {
     return { ok: false, reason: 'mask' }
   }
@@ -245,6 +245,8 @@ export function canConvertSlotToFrame(
     return { ok: false, reason: 'locked' }
   }
   const target = doc.nodes[declared.targetId]
+  if (target?.kind === 'group' && target.children.some(id => doc.nodes[id]?.locked))
+    return {ok:false,reason:'locked'}
   if (target?.kind === 'group' && hasSketchGroupTint(target)) {
     return { ok: false, reason: 'group-tint' }
   }
@@ -326,7 +328,7 @@ export function canWrapInNewSlot(
   let componentId: string | undefined
   for (const id of roots) {
     const n = doc.nodes[id]
-    if (!n || n.instanceOrigin || n.component || n.componentSet || n.kind === 'section' || n.kind === 'slice') {
+    if (!n || n.mask || n.instanceOrigin || n.component || n.componentSet || n.kind === 'section' || n.kind === 'slice') {
       return { ok: false, reason: 'invalid-target' }
     }
     const parentId = parents.get(id)
@@ -541,22 +543,10 @@ export function resetSelectionSlot(editor: Editor): boolean {
   const result = editor.change('重置插槽', draft => {
     const touchedInstances = new Set<string>()
     for (const target of check.targets) {
-      const releasedRoots = [...(draft.nodes[target.instanceId]?.instance?.slotContents?.[target.slotId] ?? [])]
       // `assignSlot(..., null)` already rebases released root animations from
       // host-local to page world coordinates; do not rebase a second time.
       assignSlot(draft, target.instanceId, target.slotId, null)
       touchedInstances.add(target.instanceId)
-      for (const rootId of releasedRoots) {
-        const released = draft.nodes[rootId]
-        if (!released) continue
-        if (released.sizing) {
-          const cleaned = clearNonLayoutSizing(released.sizing)
-          if (cleaned) released.sizing = cleaned
-          if (released.sizing.alignSelf !== null) {
-            released.sizing = { ...released.sizing, alignSelf: null }
-          }
-        }
-      }
     }
     for (const instanceId of touchedInstances) {
       const inst = draft.nodes[instanceId]?.instance

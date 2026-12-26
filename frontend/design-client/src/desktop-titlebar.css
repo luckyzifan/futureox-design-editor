@@ -1,0 +1,324 @@
+/* Window Controls Overlay uses viewport units, while the shell can be zoomed.
+   Keep a physical caption area on either side (including left-side Linux buttons). */
+.editor-shell.app-shell[data-app-menu] {
+  --title-scale: var(--workspace-ui-scale, 1);
+  --editor-app-menu-row: max(38px, calc(env(titlebar-area-height, 38px) / var(--title-scale)));
+  --title-start: calc(env(titlebar-area-x, 0px) / var(--title-scale));
+  --title-end: calc((100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, calc(100vw - 150px))) / var(--title-scale));
+  --title-surface: #f5f5f5;
+  --title-home: 58px;
+  --title-menu: 46px;
+}
+:root[data-figma-appearance="dark"] .editor-shell[data-app-menu][data-ui-mode="figma"],
+:root[data-sketch-appearance="dark"] .editor-shell[data-app-menu][data-ui-mode="sketch"] {
+  --title-surface: #383838;
+}
+.desktop-titlebar {
+  position: relative;
+  grid-area: 1 / 1 / 2 / -1;
+  z-index: 95;
+  display: flex;
+  min-width: 0;
+  padding-inline: var(--title-start) var(--title-end);
+  background: var(--title-surface);
+  color: var(--workspace-text);
+  border-bottom: 1px solid var(--workspace-border);
+  -webkit-app-region: drag;
+  user-select: none;
+}
+.desktop-titlebar > button,
+.desktop-titlebar .desktop-menu-launcher {
+  display: grid;
+  place-items: center;
+  flex: none;
+  height: 100%;
+  width: var(--title-menu);
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+}
+.desktop-titlebar > .desktop-home {
+  width: var(--title-home);
+  border-right: 1px solid var(--workspace-border);
+}
+.desktop-titlebar > .desktop-settings { margin-left: auto; }
+.desktop-titlebar > .desktop-home[aria-current] { background: var(--workspace-panel); }
+.desktop-titlebar > button:not(:disabled):hover,
+.desktop-titlebar .desktop-menu-launcher:is(:hover, [aria-expanded="true"]) {
+  background: var(--workspace-hover);
+}
+.desktop-titlebar svg { stroke-width: 1.5; }
+.desktop-window-name {
+  flex: 1;
+  align-self: center;
+  padding: 0 16px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+/* Inline Figma tabs share the first track. Keep the header's original DOM
+   and focus order, with no extra native menu or spacer row above the canvas. */
+.editor-shell.app-shell[data-app-menu][data-ui-mode="figma"]:has(> .editor-header[data-inline-tabs]) {
+  grid-template-rows: var(--editor-app-menu-row) 0 0 minmax(0, 1fr) auto;
+}
+.editor-shell.app-shell[data-app-menu][data-ui-mode="figma"] > .editor-header[data-inline-tabs] {
+  grid-row: 1;
+  padding-inline: calc(var(--title-start) + var(--title-home)) calc(var(--title-end) + var(--title-menu) + 6px);
+  background: var(--title-surface);
+  min-width: 0;
+  gap: 0;
+  -webkit-app-region: drag;
+}
+.editor-shell[data-app-menu]:not(.home-route-active, .chrome-hidden):has(> .editor-header[data-inline-tabs]) > .desktop-titlebar {
+  background: transparent;
+  border-color: transparent;
+  pointer-events: none;
+  -webkit-app-region: none;
+}
+.editor-shell[data-app-menu]:not(.home-route-active, .chrome-hidden):has(> .editor-header[data-inline-tabs]) .desktop-window-name,
+.editor-shell[data-app-menu] > .editor-header[data-inline-tabs] > .header-divider,
+.editor-shell[data-app-menu] > .editor-header[data-inline-tabs] > .document-title:not(:has(.brand)) { display: none; }
+.editor-shell[data-app-menu][data-ui-mode="figma"] > .editor-header[data-inline-tabs] .workspace-tabs,
+.desktop-titlebar > .workspace-tabs {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  margin-right: 40px;
+  border: 0;
+  background: transparent;
+  overflow: hidden;
+  -webkit-app-region: drag;
+}
+.editor-shell[data-app-menu] :is(.desktop-titlebar, .editor-header[data-inline-tabs]) :is(
+  .app-menu-bar, .document-title, .header-right, .workspace-tab, button, input, select, a, summary
+) {
+  pointer-events: auto;
+  -webkit-app-region: no-drag;
+}
+.editor-shell[data-app-menu] :is(.desktop-titlebar, .editor-header[data-inline-tabs]) .workspace-tab {
+  height: 100%;
+  min-width: 94px;
+  max-width: min(216px, 100%);
+  flex: none;
+  border-right: 1px solid var(--workspace-border);
+  border-radius: 0;
+  box-shadow: none;
+}
+.editor-shell[data-app-menu] :is(.desktop-titlebar, .editor-header[data-inline-tabs]) .workspace-tab.active {
+  background: var(--workspace-panel);
+}
+.editor-shell[data-app-menu] :is(.desktop-titlebar, .editor-header[data-inline-tabs]) .workspace-tab > [role="tab"] {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  gap: 8px;
+  padding: 0 4px 0 12px;
+  font-size: 12px;
+  color: var(--workspace-text);
+  box-shadow: none;
+}
+.editor-shell[data-app-menu] .workspace-tabs:not(.sketch-document-list) [data-document-kind] {
+  color: var(--workspace-accent);
+  flex: none;
+}
+.editor-shell[data-app-menu] .workspace-tabs:not(.sketch-document-list) .workspace-tab-close {
+  display: grid;
+  place-items: center;
+  min-width: 22px;
+  width: 22px;
+  height: 22px;
+  margin: 0 6px;
+  padding: 0;
+  border-radius: 5px;
+}
+.editor-shell[data-app-menu] .workspace-tabs:not(.sketch-document-list) .workspace-tab:not(.active, :hover, :focus-within) .workspace-tab-close { opacity: 0; }
+.editor-shell[data-app-menu] .workspace-tabs:not(.sketch-document-list) .workspace-tab-new {
+  width: 38px;
+  font-size: 16px;
+  border-radius: 0;
+}
+
+/* The compact menu opens into the work area, away from the system buttons.
+   The group list is the containing block for all bounded flyouts. */
+.editor-shell[data-app-menu] .desktop-titlebar > .desktop-menu {
+  position: relative;
+  margin-left: auto;
+  padding: 0;
+  height: 100%;
+  flex: none;
+  color: var(--workspace-text);
+  border: 0;
+  border-left: 1px solid var(--workspace-border);
+  background: transparent;
+}
+.desktop-menu-groups:not([hidden]) {
+  --group-width: 166px;
+  --menu-height: calc((100dvh - 20px) / var(--title-scale) - var(--editor-app-menu-row));
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  width: var(--group-width);
+  padding: 5px;
+  overflow: visible;
+  border: 1px solid var(--workspace-border);
+  border-radius: 10px;
+  background: var(--workspace-panel);
+  box-shadow: var(--workspace-shadow);
+}
+.desktop-menu .app-menu-item { position: static; }
+.desktop-menu .app-menu-trigger {
+  flex: 1;
+  gap: 8px;
+  height: clamp(20px, calc((var(--menu-height) - 14px) / 12), 28px);
+}
+.desktop-menu .app-menu-trigger svg { color: var(--workspace-muted); }
+.desktop-menu .app-menu-dropdown {
+  inset: -1px 100% auto auto;
+  min-width: min(232px, 38vw);
+  max-width: min(480px, calc(100vw / var(--title-scale) - var(--title-end) - var(--group-width) - 12px));
+  max-height: var(--menu-height);
+  box-shadow: var(--workspace-shadow);
+}
+.desktop-menu .app-menu-dropdown > * { flex: none; }
+.desktop-menu .app-menu-dropdown button { min-height: 26px; }
+.desktop-menu .app-menu-trigger:is(:hover, :focus-visible, [aria-expanded="true"]),
+.desktop-menu .app-menu-dropdown button:is(:hover, :focus-visible):not(:disabled) {
+  background: var(--workspace-selected);
+  color: var(--workspace-selected-ink);
+}
+.desktop-titlebar button:focus-visible {
+  outline: 2px solid var(--chrome-focus, Highlight);
+  outline-offset: -2px;
+}
+
+/* Keep the document location under its name, and the library reachable. */
+.editor-shell[data-app-menu][data-ui-mode="figma"] .figma-docked-document {
+  display: grid;
+  grid-template: 24px 18px / auto minmax(0, 1fr) auto;
+  align-content: center;
+  gap: 0 5px;
+  min-height: 58px;
+  padding: 6px 10px;
+}
+.editor-shell[data-app-menu] .figma-docked-document > .brand { grid-area: 1 / 1 / 3 / 2; }
+.editor-shell[data-app-menu] .figma-docked-document > input { grid-area: 1 / 2; width: 100%; padding: 0 4px; }
+.editor-shell[data-app-menu] .figma-docked-document > .ui-collapse-toggle { grid-area: 1 / 3; }
+.editor-shell[data-app-menu] .figma-docked-document > .document-location {
+  grid-area: 2 / 2;
+  justify-self: start;
+  min-width: 0;
+  max-width: 100%;
+  padding: 0 4px;
+  font-size: 11px;
+  line-height: 18px;
+  color: var(--workspace-muted);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.editor-shell[data-app-menu] .figma-docked-document > .document-location:hover { color: var(--workspace-text); }
+
+/* Wide layout only. A margin reserves the rail outside the resizable layer
+   panel, keeping its saved width and drag measurements in the same units. */
+.editor-shell[data-ui-mode="figma"] .adaptive-layers-shell:has(> .workspace-rail[data-vertical]) {
+  margin-left: var(--title-home);
+  overflow: visible;
+}
+.editor-shell[data-ui-mode="figma"] .adaptive-layers-shell > .workspace-rail[data-vertical] {
+  position: absolute;
+  inset: 0 auto 0 calc(-1 * var(--title-home));
+  width: var(--title-home);
+  padding: 68px 4px 8px;
+  flex-flow: column nowrap;
+  align-items: stretch;
+  gap: 4px;
+  overflow-y: auto;
+  scrollbar-width: none;
+  border-right: 1px solid var(--workspace-border);
+  border-bottom: 0;
+}
+.editor-shell[data-ui-mode="figma"] .workspace-rail[data-vertical] > button {
+  flex: none;
+  width: 100%;
+  height: 52px;
+  gap: 6px;
+  padding: 4px 0;
+  color: var(--workspace-text);
+}
+.editor-shell[data-ui-mode="figma"] .workspace-rail[data-vertical] > button > span {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.editor-shell[data-ui-mode="figma"] .workspace-rail[data-vertical] svg { width: 16px; height: 16px; }
+.editor-shell[data-ui-mode="figma"] .workspace-rail[data-vertical] > button[aria-pressed="true"] {
+  color: var(--workspace-accent);
+  background: var(--workspace-selected);
+}
+.editor-shell[data-ui-mode="figma"] .adaptive-layers-shell:has(> .workspace-rail[data-vertical]) .figma-docked-document > .brand {
+  position: absolute;
+  z-index: 1;
+  top: 13px;
+  left: calc((32px + var(--title-home)) / -2);
+  height: 32px;
+}
+.editor-shell[data-ui-mode="figma"] .adaptive-layers-shell:has(> .workspace-rail[data-vertical]) .brand svg { display: none; }
+.editor-shell[data-app-menu][data-ui-mode="figma"][data-density="wide"] .figma-workspace-tools.floating-toolbar:not(.figma-vector-edit-toolbar) {
+  min-height: 48px;
+  padding: 7px 8px;
+  border-radius: 13px;
+}
+.editor-shell[data-app-menu][data-ui-mode="figma"][data-density="wide"] .figma-properties-actions { height: 46px; }
+
+.editor-shell[data-app-menu][data-ui-mode="figma"] .local-home {
+  & .local-home-sidebar { padding: 12px; }
+  & .local-home-brand, & .local-home-identity { margin-bottom: 14px; }
+  & .local-home-sidebar nav { gap: 2px; }
+  & .local-home-sidebar button { min-height: 30px; padding: 5px 8px; border-radius: 6px; font-size: 12px; }
+  & .local-home-content { padding-block-start: 16px; }
+  & h1 { font-size: 16px; }
+  & header p { margin-block: 3px; }
+  & .local-home-actions, & .local-home-filter { margin-block: 12px; }
+}
+@media (min-width: 1181px) {
+  .editor-shell[data-app-menu][data-ui-mode="figma"][data-density="wide"] > .local-home { grid-template-columns: 244px minmax(0, 1fr); }
+  .editor-shell[data-app-menu][data-ui-mode="figma"][data-density="wide"] .local-home-files.grid {
+    grid-template-columns: repeat(auto-fill, minmax(270px, 1fr));
+    gap: 28px 32px;
+  }
+}
+
+.editor-shell.app-shell[data-app-menu]:has(> .editor-header[data-compact-title]) {
+  --title-home: 38px;
+  --title-menu: 34px;
+}
+.editor-shell[data-app-menu][data-ui-mode="figma"] > .editor-header[data-compact-title] .document-title {
+  flex: none;
+  gap: 0;
+  padding: 0;
+}
+.editor-header[data-compact-title] .document-title .brand svg { display: none; }
+.editor-shell[data-app-menu] .editor-header[data-compact-title] .document-title .brand-mark { width: 20px; height: 20px; }
+.editor-shell[data-app-menu] .editor-header[data-compact-title] .workspace-tab {
+  min-width: min(94px, 100%);
+}
+.editor-shell[data-app-menu] .editor-header[data-compact-title] .workspace-tab > [role="tab"] {
+  gap: 4px;
+  padding-left: 6px;
+}
+.editor-shell[data-app-menu][data-ui-mode="figma"] > .editor-header[data-compact-title] .workspace-tabs { margin-right: 20px; }
+.editor-shell[data-app-menu] > .editor-header[data-compact-title] .header-right { flex: none; gap: 2px; }
+.editor-header[data-compact-title] .workspace-actions-menu > .document-location { display: flex; }
+.editor-header[data-compact-title] .workspace-actions-menu > :is(input, .ui-mode-switch, .locale-switch) { width: 100%; }
+.editor-header[data-compact-title] .workspace-actions-menu > .locale-switch { display: flex; margin: 4px 0; }
+
+@media (max-width: 1180px) {
+  :root[data-interface-scale] .editor-shell[data-app-menu][data-ui-mode="figma"] .canvas-workspace .kernel-status {
+    bottom: max(calc((var(--floating-toolbar-status-clearance, 68px) + 42px) * var(--title-scale)), var(--figma-kernel-status-bottom, 112px));
+  }
+}

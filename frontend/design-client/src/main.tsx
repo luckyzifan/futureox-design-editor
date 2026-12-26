@@ -14,6 +14,7 @@ import './figma-editor-workspace.css'
 import './sketch-workspace.css'
 import './modal-system.css'
 import './windows-chrome.css'
+import './desktop-titlebar.css'
 
 const desktop = desktopBridge()
 if (desktop?.platform === 'win32') document.documentElement.dataset.desktopPlatform = 'win32'

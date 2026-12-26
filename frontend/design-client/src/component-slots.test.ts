@@ -1,11 +1,12 @@
 import { parseDocumentJson } from './document-compact-json'
 import { expect, test } from 'vitest'
-import { blank, node, type DesignDocument } from './model'
+import { blank, node, defaultSizing, paint, type DesignDocument } from './model'
 import { Editor } from './engine'
 import { emptySystem } from './design-system'
 import { decodeDocumentBinary, encodeDocumentBinary } from './kernel/binfmt'
 import { export_sketch_json } from './generated/design-kernel/design_kernel'
-import { declareSlot, assignSlot } from './component-slots'
+import { canConvertToSlot,canConvertSlotToFrame,canWrapInNewSlot } from './component-slot-commands'
+import { declareSlot, assignSlot, removeSlot } from './component-slots'
 import { captureOverrides, remapInstance } from './components'
 function fixture() {
   const d = blank(), main = node('frame'), host = node('frame'), fallback = node('text'), instance = node('frame'), generated = node('frame'), content = node('frame'), child = node('text')
@@ -108,4 +109,48 @@ test('Sketch cross-family swap preserves FD slot content by matching host and de
     expect(editor.swapInstance(id(8),id(92)).status).not.toBe('committed')
     expect(editor.authoredDocument).toBe(current)
   }finally{ editor.dispose(); interfacePreference.reset() }
+})
+
+test('#7672 an assigned slot cannot be redirected and clearing never strands a root',()=>{
+  const { d,main,instance,content }=fixture()
+  const second=node('frame')
+  d.nodes[second.id]=second
+  main.children.push(second.id)
+  assignSlot(d,instance.id,'body',[content.id])
+  content.sizing={...defaultSizing(),alignSelf:'stretch'}
+  const prior=structuredClone(d)
+  expect(()=>declareSlot(d,second.id,'Replacement','body')).toThrow()
+  expect(d).toEqual(prior)
+  assignSlot(d,instance.id,'body',[])
+  expect(d.pages[0].children).toContain(content.id)
+  expect(Object.hasOwn(content.sizing,'alignSelf')).toBe(false)
+  expect(instance.instance?.slotContents).toEqual({})
+  removeSlot(d,main.id,'body')
+  expect(main.component?.slots).toEqual({})
+})
+
+test('#7672 inherited keys and nested slices reject without moving content',()=>{
+  const {d,main,instance,content,child}=fixture()
+  child.kind='slice'
+  const before=structuredClone(d)
+  for(const id of ['__proto__','constructor','toString']) {
+    expect(()=>assignSlot(d,instance.id,id,null)).toThrow()
+    expect(()=>removeSlot(d,main.id,id)).toThrow()
+  }
+  expect(()=>assignSlot(d,instance.id,'body',[content.id])).toThrow()
+  expect(d).toEqual(before)
+})
+
+test('#7672 prevent one-way conversions for tints, mask roots and locked group children',()=>{
+  const {d,host,main,fallback}=fixture()
+  host.kind='group'
+  host.fills=[]
+  fallback.locked=true
+  expect(canConvertSlotToFrame(d,[host.id])).toMatchObject({ok:false,reason:'locked'})
+  fallback.locked=false
+  removeSlot(d,main.id,'body')
+  host.fills=[paint('#00ff00')]
+  expect(canConvertToSlot(d,[host.id])).toMatchObject({ok:false,reason:'group-tint'})
+  host.mask=true
+  expect(canWrapInNewSlot(d,[host.id]).ok).toBe(false)
 })
