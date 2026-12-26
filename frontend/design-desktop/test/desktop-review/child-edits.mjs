@@ -244,6 +244,10 @@ export async function childEdits(window, fixture, kind, mode) {
   await page.keyboard.press('Shift+1')
   await exactFrame(page, { timeoutMs: 60_000 })
   const observations = []
-  for (const target of targets[kind]) observations.push(await exercise(window, canvas, target))
+  for (const target of targets[kind]) {
+    // Retain every intermediate pose on Mac, not just the terminal undo.
+    const checks = process.platform === 'darwin' ? { ...target, verifyPixels: true } : target
+    observations.push(await exercise(window, canvas, checks))
+  }
   return { observations }
 }
