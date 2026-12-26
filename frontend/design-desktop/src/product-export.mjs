@@ -174,6 +174,56 @@ function assertBundleVectors(html, files) {
 }
 
 
+function stripHtmlComments(raw, reason = 'bundle') {
+  const cleaned = raw.replace(/<!--[\s\S]*?-->/g, '')
+  if (cleaned.includes('<!--')) reject(reason)
+  return cleaned
+}
+
+function decodeMarkupEntities(raw) {
+  let value = raw
+  for (let pass = 0; pass < 2; pass += 1) {
+    const next = value
+      .replace(/&#x([0-9a-fA-F]{1,8});?/gi, (_, hex) => {
+        const cp = parseInt(hex, 16)
+        return cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : ''
+      })
+      .replace(/&#([0-9]{1,8});?/g, (_, dec) => {
+        const cp = parseInt(dec, 10)
+        return cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : ''
+      })
+      .replace(/&(colon|tab|newline|amp|lt|gt|quot|apos);/gi, (_, name) => ({
+        colon: ':', tab: '\t', newline: '\n', amp: '&', lt: '<', gt: '>', quot: '"', apos: "'",
+      }[name.toLowerCase()] ?? ''))
+    if (next === value) break
+    value = next
+  }
+  return value
+}
+
+function unescapeCssForCheck(css) {
+  const stripped = css.replace(/\/\*[\s\S]*?(?:\*\/|$)/g, '')
+  return stripped
+    .replace(/\\([0-9a-fA-F]{1,6})\s?/g, (_, hex) => {
+      const cp = parseInt(hex, 16)
+      return cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : ''
+    })
+    .replace(/\\(.)/g, '$1')
+}
+
+function parseStrictHtmlAttrs(tagText, tagName) {
+  const match = new RegExp(`^<${tagName}((?:\\s+[a-zA-Z][a-zA-Z0-9-]*(?:=(?:"[^"<]*"|'[^'<]*'))?)*)\\s*/?>$`, 'i').exec(tagText)
+  if (!match) return null
+  const rawAttrs = match[1]
+  const attrs = new Map()
+  for (const [, name, dbl, sgl] of rawAttrs.matchAll(/\s+([a-zA-Z][a-zA-Z0-9-]*)(?:=(?:"([^"]*)"|'([^']*)'))?/g)) {
+    const key = name.toLowerCase()
+    if (attrs.has(key)) return null
+    attrs.set(key, dbl ?? sgl ?? '')
+  }
+  return attrs
+}
+
 function assertBundle(files) {
   for (const name of REQUIRED) if (!files.has(name)) reject('bundle')
   const assets = []
@@ -184,9 +234,34 @@ function assertBundle(files) {
   }
   const html = text(files.get('index.html'))
   const css = text(files.get('styles.css'))
-  if (!html.toLowerCase().startsWith('<!doctype html>') || !html.includes(CODE_POLICY) || !/<main class="design-scene"(?: data-export-slice="[^"<>]+")?>/.test(html) || /<(?:script|iframe|object|embed|base|form|math)\b/i.test(html)) reject('bundle')
-  assertBundleVectors(html, files)
-  if (!css.includes('.design-scene{') || /@import/i.test(css)) reject('bundle')
+  const cleanHtml = stripHtmlComments(html, 'bundle')
+  if (!cleanHtml.toLowerCase().startsWith('<!doctype html>') ||
+      !/<main class="design-scene"(?: data-export-slice="[^"<>]+")?>/.test(cleanHtml) ||
+      /<(?:script|iframe|object|embed|base|form|math|style|applet)\b/i.test(cleanHtml) ||
+      /<[^>]*[\s/]on[a-z]+\s*=/i.test(cleanHtml)) reject('bundle')
+  let hasCspMeta = false
+  for (const match of cleanHtml.matchAll(/<meta\b[^>]*>/gi)) {
+    const attrs = parseStrictHtmlAttrs(match[0], 'meta')
+    if (!attrs) reject('bundle')
+    if (attrs.has('http-equiv')) {
+      if (attrs.size !== 2 || attrs.get('http-equiv')?.toLowerCase() !== 'content-security-policy' ||
+          attrs.get('content') !== CODE_POLICY) reject('bundle')
+      hasCspMeta = true
+    }
+  }
+  if (!hasCspMeta) reject('bundle')
+  for (const match of cleanHtml.matchAll(/<link\b[^>]*>/gi)) {
+    const attrs = parseStrictHtmlAttrs(match[0], 'link')
+    if (!attrs || attrs.size !== 2 || attrs.get('rel')?.toLowerCase() !== 'stylesheet' ||
+        attrs.get('href') !== 'styles.css') reject('bundle')
+  }
+  for (const match of cleanHtml.matchAll(/(?:^|[\s/])(?:xlink:)?(?:href|src|action|formaction)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/gi)) {
+    const rawVal = match[1] ?? match[2] ?? match[3] ?? ''
+    const normalized = decodeMarkupEntities(rawVal).replace(/[\u0000-\u0020]+/g, '').toLowerCase()
+    if (/^(?:javascript:|vbscript:|data:text\/html|data:image\/svg\+xml)/.test(normalized)) reject('bundle')
+  }
+  assertBundleVectors(cleanHtml, files)
+  if (!css.includes('.design-scene{') || /@import\b/i.test(unescapeCssForCheck(css))) reject('bundle')
   let manifest
   try { manifest = JSON.parse(text(files.get('design-manifest.json'))) }
   catch { reject('bundle') }
@@ -219,17 +294,17 @@ const TAILWIND_SAFE_CLASS_VALUE = (value, limit = 65536) =>
 const TAILWIND_DATA_IMAGE_CLASS = /url\('data:image\/(?:png|jpeg|jpg|webp|gif|avif);base64,[A-Za-z0-9+/=]+'\)/gi
 
 function parseTailwindTag(tagText) {
-  const match = /^<(\/?)([a-zA-Z][a-zA-Z0-9]*)\b((?: [a-zA-Z][a-zA-Z0-9-]*="[^"<]*")*)\s*(\/?)>$/.exec(tagText)
+  const match = /^<(\/?)([a-zA-Z][a-zA-Z0-9]*)\b((?:\s+[a-zA-Z][a-zA-Z0-9-]*="[^"<]*")*)\s*(\/?)>$/.exec(tagText)
   if (!match) return null
   const rawAttrs = match[3]
   const attrs = []
   const seen = new Set()
-  for (const [, name, value] of rawAttrs.matchAll(/ ([a-zA-Z][a-zA-Z0-9-]*)="([^"]*)"/g)) {
+  for (const [, name, value] of rawAttrs.matchAll(/\s+([a-zA-Z][a-zA-Z0-9-]*)="([^"]*)"/g)) {
     if (seen.has(name)) return null
     seen.add(name)
     attrs.push([name, value])
   }
-  if (rawAttrs.replace(/ [a-zA-Z][a-zA-Z0-9-]*="[^"]*"/g, '') !== '') return null
+  if (rawAttrs.replace(/\s+[a-zA-Z][a-zA-Z0-9-]*="[^"]*"/g, '') !== '') return null
   return { close: Boolean(match[1]), tag: match[2].toLowerCase(), attrs, selfClose: Boolean(match[4]) }
 }
 
@@ -329,22 +404,70 @@ function validTailwindClassValue(value) {
   return remainder.length <= 4096 && !/data:/i.test(remainder)
 }
 
+function assertTailwindWrapperTag(parsed) {
+  const { close, tag, attrs, selfClose } = parsed
+  if (close) {
+    if (tag === 'meta' || attrs.length || selfClose) reject('bundle')
+    return
+  }
+  if (tag === 'meta') {
+    const map = new Map(attrs.map(([k, v]) => [k.toLowerCase(), v]))
+    if (map.size !== attrs.length) reject('bundle')
+    if (attrs.length === 1 && map.get('charset')?.toLowerCase() === 'utf-8') return
+    if (attrs.length === 2 && map.get('name')?.toLowerCase() === 'viewport') {
+      const content = map.get('content')
+      if (typeof content === 'string' && content.length <= 128 && /^[a-zA-Z0-9,=.\s-]+$/.test(content)) return
+    }
+    reject('bundle')
+  }
+  if (selfClose) reject('bundle')
+  if (tag === 'head' || tag === 'title') {
+    if (attrs.length) reject('bundle')
+    return
+  }
+  if (tag === 'html') {
+    for (const [name, value] of attrs) {
+      if (name !== 'lang' || !/^[a-zA-Z]{2,8}(?:-[a-zA-Z0-9]{1,8})*$/.test(value)) reject('bundle')
+    }
+    return
+  }
+  if (tag === 'body') {
+    for (const [name, value] of attrs) {
+      if (name !== 'class' || !TAILWIND_SAFE_CLASS_VALUE(value)) reject('bundle')
+    }
+    return
+  }
+  for (const [name, value] of attrs) {
+    if (name === 'class') {
+      if (!TAILWIND_SAFE_CLASS_VALUE(value) && !validTailwindClassValue(value)) reject('bundle')
+    } else if (name === 'data-name') {
+      if (!TAILWIND_SAFE_CLASS_VALUE(value)) reject('bundle')
+    } else reject('bundle')
+  }
+}
+
 function assertTailwindBundle(files) {
   if (files.size !== TAILWIND_REQUIRED.length) reject('entries')
   for (const name of TAILWIND_REQUIRED) if (!files.has(name)) reject('entries')
   const html = text(files.get('index.html'))
-  if (!html.toLowerCase().startsWith('<!doctype html>') || !/<main class="relative(?: [^"<>]*)?"/.test(html) ||
-      !html.trimEnd().toLowerCase().endsWith('</html>') ||
-      /<[^>]*\son[a-z]+\s*=/i.test(html)) reject('bundle')
+  const cleanHtml = stripHtmlComments(html, 'bundle')
+  if (!cleanHtml.toLowerCase().startsWith('<!doctype html>') || !/<main class="relative(?: [^"<>]*)?"/.test(cleanHtml) ||
+      !cleanHtml.trimEnd().toLowerCase().endsWith('</html>') ||
+      /<[^>]*[\s/]on[a-z]+\s*=/i.test(cleanHtml)) reject('bundle')
+  const afterDoctype = cleanHtml.slice('<!doctype html>'.length)
+  if (/<[!?]/.test(afterDoctype)) reject('bundle')
   const allowedTags = new Set(['html', 'head', 'meta', 'title', 'body', 'main', 'section', 'div', 'h1', 'h2', 'h3', 'p', 'span', 'a', 'svg', 'path', 'rect'])
   const strictTags = new Set(['span', 'a', 'svg', 'path', 'rect'])
   const stack = []
-  for (const match of html.matchAll(/<\/?([a-zA-Z][a-zA-Z0-9]*)\b[^>]*>/g)) {
+  for (const match of afterDoctype.matchAll(/<\/?([a-zA-Z][a-zA-Z0-9]*)\b[^>]*>/g)) {
     const tag = match[1].toLowerCase()
     if (!allowedTags.has(tag)) reject('bundle')
-    if (!strictTags.has(tag)) continue
     const parsed = parseTailwindTag(match[0])
     if (!parsed || parsed.tag !== tag) reject('bundle')
+    if (!strictTags.has(tag)) {
+      assertTailwindWrapperTag(parsed)
+      continue
+    }
     assertTailwindStrictTag(parsed)
     if (parsed.close) {
       if (stack.pop() !== tag) reject('bundle')
@@ -545,8 +668,26 @@ function assertMotionPngZipBundle(files) {
 function validateMotionSvg(bytes) {
   const svg = text(bytes).trim()
   if (!svg || svg.includes('\0')) reject('container')
-  if (!/^(?:<\?xml\b[^>]*>\s*)?<svg\b/i.test(svg) || !/<\/svg>\s*$/i.test(svg)) reject('container')
-  if (/<!(?:DOCTYPE|ENTITY)\b|<script\b|<foreignObject\b|\bjavascript:|\bon[a-z]+\s*=/i.test(svg)) reject('container')
+  if (/<!(?:DOCTYPE|ENTITY)\b|<\?xml-stylesheet\b|<!\[CDATA\[/i.test(svg)) reject('container')
+  const stripped = stripHtmlComments(svg, 'container').trim()
+  if (!/^(?:<\?xml\b[^>]*>\s*)?<svg\b/i.test(stripped) || !/<\/svg>\s*$/i.test(stripped)) reject('container')
+  if (/<(?:script|foreignObject|iframe|object|embed|style|base|form|meta|link|applet|audio|video|handler|listener)\b/i.test(stripped)) reject('container')
+  if (/<[^>]*[\s/]on[a-z]+\s*=/i.test(stripped)) reject('container')
+  if (/<(?:animate|set)\b[^>]*\battributeName\s*=\s*(?:"[^"]*(?:href|on[a-z])[^"]*"|'[^']*(?:href|on[a-z])[^']*'|[^\s>]*?(?:href|on[a-z]))/i.test(stripped)) reject('container')
+  const decoded = decodeMarkupEntities(stripped)
+  if (/(?:javascript|vbscript)\s*:|data\s*:\s*(?:text\/html|image\/svg\+xml|application\/)/i.test(decoded)) reject('container')
+  for (const match of stripped.matchAll(/(?:^|[\s/])(?:xlink:)?(?:href|src|action|from|to|values)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/gi)) {
+    const rawVal = match[1] ?? match[2] ?? match[3] ?? ''
+    const normalized = decodeMarkupEntities(rawVal).replace(/[\u0000-\u0020]+/g, '').toLowerCase()
+    if (/javascript:|vbscript:|data:text\/html|data:image\/svg\+xml|data:application\//.test(normalized)) reject('container')
+  }
+  for (const match of stripped.matchAll(/<(?:use|image|feImage)\b[^>]*>/gi)) {
+    for (const hrefMatch of match[0].matchAll(/(?:^|[\s/])(?:xlink:)?href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/gi)) {
+      const rawVal = hrefMatch[1] ?? hrefMatch[2] ?? hrefMatch[3] ?? ''
+      const normalized = decodeMarkupEntities(rawVal).replace(/[\u0000-\u0020]+/g, '').toLowerCase()
+      if (/^(?:https?:|\/\/|file:)/.test(normalized)) reject('container')
+    }
+  }
   return bytes
 }
 
@@ -583,6 +724,10 @@ export function validateProductExport(kind, value, limit = productLimit(kind)) {
   if (kind === 'motion-css') {
     const css = text(bytes)
     if (css.includes('\0')) reject('container')
+    const unescaped = unescapeCssForCheck(css)
+    if (/@import\b|expression\s*\(|javascript\s*:|behavior\s*:|-moz-binding\s*:|url\s*\(\s*['"]?\s*(?:https?:|\/\/|javascript:|data\s*:\s*text\/html)/i.test(unescaped)) {
+      reject('container')
+    }
     return bytes
   }
   if (kind === 'motion-lottie') {
@@ -590,6 +735,16 @@ export function validateProductExport(kind, value, limit = productLimit(kind)) {
     try { parsed = JSON.parse(text(bytes)) }
     catch { reject('container') }
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) reject('container')
+    if (typeof parsed.v !== 'string' || !parsed.v.trim() ||
+        typeof parsed.fr !== 'number' || !Number.isFinite(parsed.fr) || parsed.fr <= 0 ||
+        typeof parsed.ip !== 'number' || !Number.isFinite(parsed.ip) ||
+        typeof parsed.op !== 'number' || !Number.isFinite(parsed.op) || parsed.op < parsed.ip ||
+        typeof parsed.w !== 'number' || !Number.isFinite(parsed.w) || parsed.w <= 0 ||
+        typeof parsed.h !== 'number' || !Number.isFinite(parsed.h) || parsed.h <= 0 ||
+        !Array.isArray(parsed.layers) ||
+        (parsed.assets !== undefined && !Array.isArray(parsed.assets))) {
+      reject('container')
+    }
     return bytes
   }
   if (kind === 'motion-png-zip') validateZip(bytes, bounded, assertMotionPngZipBundle, 2, MAX_MOTION_PNG_ZIP_ENTRIES)
@@ -795,7 +950,7 @@ async function publishExportFolder(directoryChoice, displayName, temporaryPrefix
 }
 
 export function validateAssetDirectoryEntries(entries, limit = ASSET_ZIP_BYTE_LIMIT) {
-  if (!Array.isArray(entries) || entries.length < 1 || entries.length > MAX_ZIP_ENTRIES - 1) reject('entries')
+  if (!Array.isArray(entries) || entries.length < 1 || entries.length > MAX_ASSET_ZIP_ENTRIES - 1) reject('entries')
   const seen = new Set()
   let totalBytes = 0
   const validated = []

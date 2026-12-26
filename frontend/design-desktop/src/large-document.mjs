@@ -133,12 +133,14 @@ export class LargeDocumentHost {
   }
   #check(value, keys) {
     fields(value, keys); fields(value.owner, ['documentId','sessionEpoch'])
+    this.#clearIfSidecarRestarted()
     const active = this.#active
     if (!active || active.window !== this.window() || active.window.isDestroyed() || value.owner.documentId !== active.status.owner.documentId ||
       value.owner.sessionEpoch !== active.status.owner.sessionEpoch || value.expectedRevision !== active.status.revision) throw Error('Stale or foreign large document request')
     return active
   }
   bitmapGrant(senderId,recoveryDir) {
+    this.#clearIfSidecarRestarted()
     const active=this.#active, owner=active?.status.owner
     if(!owner || active.window!==this.window() || active.window.isDestroyed() ||
        active.window.webContents.id!==senderId || active.status.format!=='sketch')return
@@ -146,6 +148,7 @@ export class LargeDocumentHost {
     return {owner:name,directory:path.join(recoveryDir,'large-documents',name,'bitmaps')}
   }
   bitmapOwner(name) {
+    this.#clearIfSidecarRestarted()
     const active=this.#active, owner=active?.status?.owner
     return !!owner && active.window===this.window() && !active.window.isDestroyed() && active.status.format==='sketch' &&
       name===(active.status.bitmapScope??owner.documentId+'-'+owner.sessionEpoch)
@@ -226,6 +229,7 @@ export class LargeDocumentHost {
   }) }
   async openingView(value) {
     fields(value,['owner','offset','cursor','detailCursor','pageId','material','viewport','viewportDensity','viewportAnchor'])
+    this.#clearIfSidecarRestarted()
     const active=this.#active
     if (!active || active.window!==this.window() || active.window.isDestroyed()) return {status:'cancelled'}
     if (active.status.format!=='sketch' || active.status.revision!==0) return {status:'ok',phase:'unavailable'}
@@ -246,6 +250,7 @@ export class LargeDocumentHost {
       if(active.snapshot?.openingMaterial!==undefined)active.snapshot=undefined
     }
     const result=await this.request('large.openingView',{...value,owner,expectedRevision:0})
+    this.#clearIfSidecarRestarted()
     if (this.#active!==active || active.status.revision!==0 || active.window!==this.window() || active.window.isDestroyed()) return {status:'cancelled'}
     if (result?.phase==='absent') return {status:'ok',phase:active.status.maxExpandedBytes?'unavailable':'pending'}
     if (result?.phase==='pending'||result?.phase==='unavailable') return {status:'ok',phase:result.phase}
@@ -333,13 +338,20 @@ export class LargeDocumentHost {
     }
     const cacheKey=snapshotCacheKey(scope,value.navigationPreview,value.navigationWindow)
     if(active.snapshot?.revision===active.status.revision && active.snapshot.scope===scope && active.snapshot.cacheKey===cacheKey && active.snapshot.openingMaterial===undefined){
-      if(await this.#snapshotIntact(active.snapshot))return {status:'ok',...active.snapshot.public}
+      if(await this.#snapshotIntact(active.snapshot)) {
+        this.#check(value,fields)
+        return {status:'ok',...active.snapshot.public}
+      }
       this.#evictSnapshot(active.snapshot)
       active.snapshot=undefined
     }
     const remembered=this.#recallScene(active.status.revision,scope,cacheKey)
     if(remembered){
-      if(await this.#snapshotIntact(remembered)){active.snapshot=remembered;return {status:'ok',...remembered.public}}
+      if(await this.#snapshotIntact(remembered)){
+        this.#check(value,fields)
+        active.snapshot=remembered
+        return {status:'ok',...remembered.public}
+      }
       this.#evictSnapshot(remembered)
     }
     const result=await this.request('large.canvasSnapshot',value)
@@ -395,8 +407,10 @@ export class LargeDocumentHost {
   }
   /** Host-only capability resolution. A renderer token never supplies a path. */
   resolveCanvasSnapshot(token,senderId) {
+    this.#clearIfSidecarRestarted()
     const active=this.#active,snapshot=active?.snapshot
     const current=()=>{
+      this.#clearIfSidecarRestarted()
       if(!snapshot||typeof token!=='string'||snapshot.token!==token||this.#active!==active||active.snapshot!==snapshot||active.window!==this.window()||
         active.window.isDestroyed()||active.window.webContents?.id!==senderId||active.status.revision!==snapshot.revision)
         throw Error('Stale or foreign source canvas capability')
@@ -407,12 +421,13 @@ export class LargeDocumentHost {
   async children(value) {
     const active=this.#check(value,['owner','expectedRevision','key','offset','limit','query','canvasOnly'])
     if(value.key!==undefined)this.#key(value.key)
-    if(!integer(value.offset??0)||!integer(value.limit??100)||(value.limit??100)>200)throw Error('Invalid JSON listing range')
+    const limit=value.limit??100
+    if(!integer(value.offset??0)||!integer(limit)||limit<1||limit>200)throw Error('Invalid JSON listing range')
     if(value.query!==undefined&&(typeof value.query!=='string'||value.query.length>256))throw Error('Invalid JSON search')
     if(value.canvasOnly!==undefined&&typeof value.canvasOnly!=='boolean')throw Error('Invalid source listing scope')
     const result=await this.request('large.children',value)
     this.#check(value,['owner','expectedRevision','key','offset','limit','query','canvasOnly'])
-    if(!object(result)||!Array.isArray(result.items)||result.items.length>200||!integer(result.total))throw Error('Invalid JSON listing response')
+    if(!object(result)||!Array.isArray(result.items)||result.items.length>limit||!integer(result.total))throw Error('Invalid JSON listing response')
     for(const row of result.items){this.#key(row.key);if(typeof row.name!=='string'||row.name.length>640||typeof row.kind!=='string'||!integer(row.bytes)||row.bytes>active.status.maxExpandedBytes)throw Error('Invalid JSON listing row')}
     return {status:'ok',...result}
   }
@@ -549,14 +564,17 @@ export class LargeDocumentHost {
     await this.request('large.close',value);this.#rememberedScenes.clear();this.#active=undefined;this.onSource(null);return {status:'ok'}
   }) }
   async cancel(value) {
+    this.#clearIfSidecarRestarted()
     if(value!==undefined||!this.#active||this.#active.window!==this.window()||this.#active.window.isDestroyed()||typeof this.cancelWork!=='function')throw Error('No owned large document operation can be cancelled')
     return {status:'ok',...await this.cancelWork()}
   }
   async progress(value) {
     if(value!==undefined)throw Error('Unexpected progress arguments')
+    this.#clearIfSidecarRestarted()
     const active=this.#active
     if(!active||active.window!==this.window()||active.window.isDestroyed())return {status:'cancelled'}
     const result=await this.request('large.progress',{owner:active.status.owner,expectedRevision:active.status.revision})
+    this.#clearIfSidecarRestarted()
     if(this.#active!==active)return {status:'cancelled'}
     if(!object(result)||result.owner?.documentId!==active.status.owner.documentId||result.owner?.sessionEpoch!==active.status.owner.sessionEpoch||
       !['validate','copy','expand','index','export','idle'].includes(result.phase)||!integer(result.processedBytes)||!integer(result.totalBytes))throw Error('Invalid large document progress')

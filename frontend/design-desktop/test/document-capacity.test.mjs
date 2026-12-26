@@ -75,8 +75,10 @@ test('oversized totals, reordered/replayed chunks, interruption and noncanonical
  assert.throws(()=>new DocumentFrameAssembler(bytes.length-1).accept(frames[0]))
  assert.equal(assembler.accept(frames[0]),undefined)
  assert.throws(()=>assembler.accept(frames[0]))
+ assert.equal(assembler.active,undefined)
+ assert.equal(assembler.accept(frames[0]),undefined)
  assert.throws(()=>assembler.accept(Buffer.from('{"id":"interrupted"}')))
- assembler.clear();assert.equal(assembler.active,undefined)
+ assert.equal(assembler.active,undefined)
  assert.throws(()=>assembler.accept(frames[1]))
  const malformed=JSON.parse(frames[0]);malformed.desktopChunk.data='AAAA!'
  assert.throws(()=>new DocumentFrameAssembler(bytes.length).accept(Buffer.from(JSON.stringify(malformed))))
