@@ -451,7 +451,7 @@ function pageNodeIds(doc: DesignDocument, pageId: string): Set<string> {
   return ids
 }
 
-function pruneClipboardTargets(semantics: ClipboardSemantics, droppedTargets: ReadonlySet<string>): ClipboardSemantics {
+export function pruneClipboardTargets(semantics: ClipboardSemantics, droppedTargets: ReadonlySet<string>): ClipboardSemantics {
   if (!droppedTargets.size) return semantics
   const prune = (actions: PrototypeAction[]): PrototypeAction[] => actions.flatMap(action => {
     if (
@@ -551,8 +551,8 @@ export function hasClipboardSemantics(semantics: ClipboardSemantics) {
 export function applyClipboardSemantics(
   target: DesignDocument, source: DesignDocument, roots: string[], ids: Map<string, string>,
   design: DesignDependencyMap, semantics: ClipboardSemantics, pageId: string, offset: number | Point,
-  { internal = false, wrapAnimatedRoots = false, templateKeyPolicy = 'clone' }:
-    { internal?: boolean; wrapAnimatedRoots?: boolean; templateKeyPolicy?: 'clone' | 'source' } = {},
+  { internal = false, wrapAnimatedRoots = false, wrapMotionRoots = false, wrapperLabel = '动画变换', templateKeyPolicy = 'clone' }:
+    { internal?: boolean; wrapAnimatedRoots?: boolean; wrapMotionRoots?: boolean; wrapperLabel?: string; templateKeyPolicy?: 'clone' | 'source' } = {},
 ) {
   for (const id of semantics.retainedTargets) {
     if (!internal) throw new Error('外部剪贴板不能引用未复制的原型目标')
@@ -617,6 +617,10 @@ export function applyClipboardSemantics(
   const page = target.pages.find(page => page.id === pageId)
   if (!page) throw new Error('粘贴动画的目标页面不存在')
   const animated = new Set(semantics.animations.flatMap(clip => clip.tracks.map(track => track.nodeId)))
+  if (wrapMotionRoots) for (const clip of semantics.animations) {
+    for (const track of clip.motion?.pathTrims ?? []) animated.add(track.nodeId)
+    for (const track of clip.motion?.textAnimations ?? []) animated.add(track.nodeId)
+  }
   const parents = allParents(source)
   for (const root of roots) if (animated.has(root)) {
     const parent = parents.get(root)
@@ -625,7 +629,7 @@ export function applyClipboardSemantics(
     if (!wrapAnimatedRoots && transform.every((value, index) => value === [1, 0, 0, 1, 0, 0][index])) continue
     const localId = ids.get(root)!, local = target.nodes[localId]
     const wrapper = node('group', 0, 0, local.width, local.height)
-    wrapper.name = `${local.name} · 动画变换`.slice(0, 200)
+    wrapper.name = `${local.name} · ${wrapperLabel}`.slice(0, 200)
     wrapper.transform = transform; wrapper.children = [localId]
     wrapper.fills = []; wrapper.strokes = []; wrapper.effects = []; wrapper.blend = 'pass-through'
     const at = page.children.indexOf(localId)

@@ -58,3 +58,16 @@ test('seedCargoTarget clones only deps/build/.fingerprint without copying .cargo
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+test('Windows skips an unavailable Cargo clone without creating a partial target', () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'cargo-win-'))
+  try {
+    const source = path.join(root, 'warm')
+    const dest = path.join(root, 'cold')
+    mkdirSync(path.join(source, 'desktop-dev', 'deps'), { recursive: true })
+    const result = seedCargoTarget({ source, dest, profile: 'desktop-dev', platform: 'win32' })
+    assert.equal(result.seeded, false)
+    assert.equal(result.reason, 'cow_unavailable')
+    assert.throws(() => statSync(dest), { code: 'ENOENT' })
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})

@@ -170,8 +170,14 @@ try {
     }
     await page.keyboard.press(mode === 'Sketch' ? 'p' : 'Shift+p')
     const pencil = page.locator('.pencil-controls:visible')
-    await checkSurface(pencil, '.brush-pressure-label', true)
-    await checkSurface(pencil, 'small', true)
+    if (mode === 'Figma') {
+      await checkSurface(page.locator('.properties-workspace [data-pencil-inspector]'), '.number-scrub', true)
+      await checkSurface(pencil, '.number-field input', true)
+      assert.equal(await page.locator('.canvas-workspace .pencil-controls:visible').count(), 0)
+    } else {
+      await checkSurface(pencil, '.brush-pressure-label', true)
+      await checkSurface(pencil, 'small', true)
+    }
     await page.keyboard.press('Escape')
     await pencil.waitFor({ state: 'hidden' })
   }

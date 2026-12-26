@@ -1,3 +1,4 @@
+import { desktopBridge } from './desktop'
 import { defaultSizing, defaultTextStyle, type Constraints, type DesignDocument, type DesignNode, type Matrix } from './model'
 import { rebaseNodeAnimations, rebaseNodeLocalGeometryAnimations } from './animation-rebase'
 import { repeatAfterLocalTransform, transformRepeatPivot, translateRepeatPivot } from './repeat-transforms'
@@ -198,8 +199,9 @@ export function canFitFrameContents(doc: DesignDocument, frame: DesignNode, sket
   if (frame.kind === 'text') return !frame.textPath
   if (frame.kind !== 'frame' && !(sketch && frame.kind === 'section')) return false
   const stack = frame.layout?.mode === 'horizontal' || frame.layout?.mode === 'vertical'
-  // Figma hugs only auto layout containers; a free frame keeps its bounds (except Sketch graphic frames).
-  if (!sketch && !stack && !frame.graphic) return false
+  // Explicit Windows Resize to fit crops a free frame once. Edge double-click
+  // still requires auto layout (see canvas-handle-double-click).
+  if (!sketch && !stack && !frame.graphic && desktopBridge()?.platform !== 'win32') return false
   return frame.children.some(id => {
     const child = doc.nodes[id]
     return child?.visible && (!stack || !child.sizing?.absolute)

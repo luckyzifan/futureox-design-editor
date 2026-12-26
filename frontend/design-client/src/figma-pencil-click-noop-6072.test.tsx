@@ -68,6 +68,18 @@ async function drag(points: readonly [number, number][]) {
   await act(async () => { for (const [id, frame] of [...frames]) { frames.delete(id); frame(performance.now()) } })
 }
 
+test('Windows Figma pencil starts at 2 px and respects manual changes across themes', async () => {
+  Object.defineProperty(window, 'coreDesktop', { configurable: true, value: { version: 1, platform: 'win32' } })
+  await render([])
+  await activate('set-tool-pencil')
+  expect(editor.state.pencil.width).toBe(2)
+  await act(async () => {
+    editor.set({ pencil: { ...editor.state.pencil, width: 7 } })
+    editor.applyPencilLayout('figma', true, 2)
+  })
+  expect(editor.state.pencil.width).toBe(7)
+})
+
 test('#6072 Figma pencil click without movement leaves document, selection, and undo history unchanged', async () => {
   const existing = node('rectangle', 40, 40, 80, 60)
   await render([existing])

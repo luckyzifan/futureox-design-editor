@@ -58,7 +58,8 @@ test('native workspace confirms warm heads and commits exact, idempotent edit de
 // facade, the production stdio Sidecar, and actual SQLite. The editor adapter is
 // deterministic; actual Editor/DesktopSession guards are tested in the client.
 test('MCP tools/list/call reaches root-bound workspace CAS and history in real temporary SQLite', { skip: !process.env.FUTUREOX_BACKEND_TEST_BINARY }, async t => {
-  const directory = await mkdtemp(path.join(await realpath(tmpdir()), 'futureox-workspace-mcp-'))
+  const prefix = process.platform === 'win32' ? 'futureox 工作区 117-' : 'futureox-workspace-mcp-'
+  const directory = await mkdtemp(path.join(await realpath(tmpdir()), prefix))
   const options = { workspaceDb: path.join(directory, 'workspace.sqlite3'), catalogDb: path.join(directory, 'catalog.sqlite3') }
   let sidecar = new Sidecar(process.env.FUTUREOX_BACKEND_TEST_BINARY, path.join(directory, 'recovery'), options)
   t.after(async () => { await sidecar.stop(); await rm(directory, { recursive: true, force: true }) })

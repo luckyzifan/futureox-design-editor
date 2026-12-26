@@ -1,10 +1,11 @@
+import { interfacePreference } from './interface-preference'
 // @ts-expect-error jsdom is a test-only runtime dependency.
 import { JSDOM } from 'jsdom'
 import { afterEach, expect, test, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { activateDocumentFonts, kernelTextLayout, prepareDocumentForEditing } from './kernel/picking'
 import { Editor } from './engine'
-import { blank, node, defaultLayout, defaultTextStyle, validateDocument, type DesignDocument } from './model'
+import { blank, node, stroke, defaultLayout, defaultTextStyle, validateDocument, type DesignDocument } from './model'
 import { readSketchNodeBinding, setSketchNodeBinding, sketchOrdinaryGroupBinding } from './sketch-node-bindings'
 import { allParents, worldMatrix } from './geometry'
 import { parentBounds } from './canvas-view'
@@ -340,4 +341,135 @@ test('paste-over preserves Sketch ordinary-group binding metadata on copied fram
   expect(readSketchNodeBinding(destination.state.doc, copied, sketchOrdinaryGroupBinding)).toBe('true')
   destination.undo()
   expect(destination.state.doc).toEqual(before)
+})
+
+test('#7917 the current copy restores same-page links without publishing them to the external clipboard', async () => {
+  const d = blank(), button = node('rectangle', 0, 0, 30, 40), dest = node('frame', 100, 0, 80, 60)
+  const anchor = node('rectangle', 200, 0, 40, 40)
+  for (const n of [button, dest, anchor]) { d.nodes[n.id] = n; d.pages[0].children.push(n.id) }
+  d.schemaVersion = 40
+  d.prototype = { interactions: { [button.id]: [{ trigger: 'click', actions: [{ kind: 'navigate', target: dest.id }] }] } }
+  const e = editor(d)
+  e.select([button.id])
+  const packet = e.exportClipboard()
+  if (!packet) throw Error('Missing clipboard')
+  expect(packet).not.toContain(dest.id)
+  clipboard(packet)
+  e.select([anchor.id])
+  await dispatchEditorCommand(e, 'paste-over-selection')
+  const pasted = e.state.selection[0]
+  expect(pasted).not.toBe(anchor.id)
+  expect(e.state.doc.prototype?.interactions[pasted]?.[0].actions).toEqual([{ kind: 'navigate', target: dest.id }])
+  const external = planPasteOverSelection(e.state.doc, e.state.page, [anchor.id], packet, 'figma-like')
+  expect(external.document.prototype?.interactions[external.selection[0]]).toBeUndefined()
+  e.undo()
+  expect(e.state.doc.nodes[pasted]).toBeUndefined()
+  expect(e.state.doc.prototype?.interactions[button.id]).toBeDefined()
+})
+
+test('#7917 mixed roots create separate instances and preserve links between copied roots across targets', () => {
+  const f = fixture(), d = blank()
+  const a = node('frame', 20, 30, 100, 80), b = node('frame', 200, 30, 90, 90)
+  const link = node('rectangle', 500, 40, 30, 50)
+  for (const n of [a, b, link]) {
+    d.nodes[n.id] = n
+    d.pages[0].children.push(n.id)
+    if (n !== link) { n.component = { variants: {}, properties: {} }; stampKeys(d, n.id) }
+  }
+  d.schemaVersion = 40
+  d.prototype = { interactions: { [link.id]: [{ trigger: 'click', actions: [{ kind: 'navigate', target: b.id }] }] } }
+  const packet = JSON.stringify({ format: 'forma-nodes', version: 1, roots: [a.id, link.id, b.id], document: d })
+  const { selection, document } = planPasteOverSelection(f.e.state.doc, f.e.state.page, [f.a.id, f.b.id], packet, 'sketch-like')
+  expect(selection).toHaveLength(6)
+  for (const [first, mid, last] of [selection.slice(0, 3), selection.slice(3)]) {
+    expect(document.nodes[first].instance).toBeDefined()
+    expect(document.nodes[last].instance).toBeDefined()
+    expect(document.nodes[mid].kind).toBe('rectangle')
+    expect(document.prototype?.interactions[mid]?.[0].actions[0].target).toBe(last)
+  }
+  expect(Object.values(document.nodes).filter(n => n.component)).toHaveLength(2)
+  validateDocument(document)
+})
+
+test('#7917 nested else-if actions cannot reference a pasted component definition child', () => {
+  const f = fixture(), d = blank(), master = node('frame', 0, 0, 80, 80), child = node('rectangle', 2, 3, 4, 5)
+  master.component = { variants: {}, properties: {} }
+  master.children = [child.id]
+  d.nodes = { [master.id]: master, [child.id]: child }
+  d.pages[0].children = [master.id]
+  stampKeys(d, master.id)
+  d.schemaVersion = 40
+  d.prototype = { interactions: { [master.id]: [{ trigger: 'click', actions: [{
+    kind: 'if', expression: { kind: 'literal', value: false }, thenActions: [{ kind: 'back' }],
+    elseActions: [], elseIf: [{ condition: { kind: 'literal', value: true }, actions: [{ kind: 'navigate', target: child.id }, { kind: 'back' }] }],
+  }] }] } }
+  const packet = JSON.stringify({ format: 'forma-nodes', version: 1, roots: [master.id], document: d })
+  const { document, selection } = planPasteOverSelection(f.e.state.doc, f.e.state.page, [f.a.id], packet, 'figma-like')
+  expect(document.prototype?.interactions[selection[0]][0].actions[0].elseIf?.[0].actions).toEqual([{ kind: 'back' }])
+})
+
+test('#7917 a singular destination rejects the entire batch with a localized message', () => {
+  const f = fixture(), s = source(), d = structuredClone(f.e.state.doc)
+  d.nodes[f.parent.id].transform = [0, 0, 0, 1, 0, 0]
+  const before = structuredClone(d)
+  const old = interfacePreference.getSnapshot()
+  try {
+    interfacePreference.set({ locale: 'en' })
+    expect(() => planPasteOverSelection(d, f.e.state.page, [f.outside.id, f.b.id], s.packet, 'sketch-like')).toThrow(/invert/i)
+    expect(() => planPasteOverSelection(d, f.e.state.page, [], s.packet, 'sketch-like')).toThrow(/select/i)
+    expect(d).toEqual(before)
+  } finally { interfacePreference.set(old) }
+})
+
+test('#7917 trim and text motion alone require placement wrappers with localized names', () => {
+  const f = fixture(), d = blank(), shape = node('line', 0, 0, 40, 20), label = node('text', 50, 0, 100, 20)
+  shape.strokes = [stroke('#123456', 2)]
+  label.text = 'Example'
+  d.nodes = { [shape.id]: shape, [label.id]: label }
+  d.pages[0].children = [shape.id, label.id]
+  d.schemaVersion = 40
+  const clip = createClip(d, d.pages[0].id, d.pages[0].children, false)
+  clip.tracks = []
+  const easing = { kind: 'linear' } as const
+  clip.motion = {
+    pathTrims: [{ nodeId: shape.id, start: [], end: [{ timeMs: 0, value: 0, easing }] }],
+    textAnimations: [{ nodeId: label.id, effects: [{ property: 'opacity', unit: 'word', amount: 1, durationMs: 300, staggerMs: 40, reverse: false, exit: false, easing }] }],
+  }
+  d.animations = [clip]
+  const packet = JSON.stringify({ format: 'forma-nodes', version: 1, roots: d.pages[0].children, document: d })
+  const old = interfacePreference.getSnapshot()
+  try {
+    interfacePreference.set({ locale: 'en' })
+    const { document, selection } = planPasteOverSelection(f.e.state.doc, f.e.state.page, [f.a.id], packet, 'sketch-like')
+    const motion = document.animations?.[0].motion
+    expect(selection.map(id => document.nodes[id].children)).toEqual([[motion?.pathTrims?.[0].nodeId], [motion?.textAnimations?.[0].nodeId]])
+    for (const id of selection) expect(document.nodes[id].name).toMatch(/animation transform/i)
+  } finally { interfacePreference.set(old) }
+})
+
+test('#7917 page switches discard only outbound links and a stale copy cannot restore them', () => {
+  const d = blank()
+  d.schemaVersion = 40
+  const one = node('rectangle', 0, 0, 10, 10), two = node('frame', 50, 0, 30, 30)
+  const outside = node('frame', 120, 0, 40, 40), anchor = node('rectangle', 80, 30, 10, 20)
+  const other = blank().pages[0]
+  d.pages.push(other)
+  for (const n of [one, two, outside, anchor]) d.nodes[n.id] = n
+  d.pages[0].children = [one.id, two.id, outside.id]
+  other.children = [anchor.id]
+  d.prototype = { interactions: {
+    [one.id]: [{ trigger: 'click', actions: [{ kind: 'navigate', target: outside.id }, { kind: 'navigate', target: two.id }] }],
+  } }
+  const e = editor(d)
+  e.select([one.id, two.id])
+  const packet = e.exportClipboard()
+  if (!packet) throw Error('Missing clipboard')
+  e.switchPage(other.id)
+  expect(e.hasMatchingSessionClipboard(packet)).toBe(true)
+  const plan = planPasteOverSelection(e.state.doc, e.state.page, [anchor.id], packet, 'figma-like', e)
+  expect(plan.document.prototype?.interactions[plan.selection[0]][0].actions).toEqual([{ kind: 'navigate', target: plan.selection[1] }])
+  e.load(structuredClone(d))
+  expect(e.hasMatchingSessionClipboard(packet)).toBe(false)
+  const stale = planPasteOverSelection(e.state.doc, e.state.page, [outside.id], packet, 'sketch-like', e)
+  expect(stale.document.prototype?.interactions[stale.selection[0]][0].actions).toEqual([{ kind: 'navigate', target: stale.selection[1] }])
 })
