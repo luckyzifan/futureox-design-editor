@@ -1,3 +1,4 @@
+import { isProtectedPage } from './fig-document'
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { worldToScreen, type CanvasCamera, type CanvasSize } from './canvas-camera'
 import { useEditorPanelSlice } from './editor-selectors'
@@ -25,7 +26,7 @@ export function SketchScrollViewportHandles({ editor, view, size, visible, uiMod
 }) {
   const { tr } = useProfessionalDialogText()
   const panel = useEditorPanelSlice(editor, state => ({
-    doc: state.doc, page: state.page, selection: state.selection, tool: state.tool,
+    doc: state.doc, page: state.page, selection: state.selection, tool: state.tool, readOnly:editor.readOnly,
   }))
   const press = useRef<Press | undefined>(undefined)
   const container = useRef<HTMLDivElement>(null)
@@ -39,7 +40,7 @@ export function SketchScrollViewportHandles({ editor, view, size, visible, uiMod
   const clear = () => { detachGlobal(); press.current = undefined; setDraft(undefined) }
   useEffect(() => {
     const cancel = (event: KeyboardEvent) => {
-      if (!press.current || event.key !== 'Escape') return
+      if (!press.current || event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229) return
       event.preventDefault(); event.stopPropagation()
       clear()
     }
@@ -52,13 +53,13 @@ export function SketchScrollViewportHandles({ editor, view, size, visible, uiMod
       press.current = undefined
     }
   }, [])
-  useEffect(clear, [session, panel.page, panel.doc, panel.selection, panel.tool, view.x, view.y, view.zoom])
+  useEffect(clear, [session, visible, uiMode, panel.readOnly, panel.page, panel.doc, panel.selection, panel.tool, view.x, view.y, view.zoom])
 
   const id = panel.selection.length === 1 ? panel.selection[0] : undefined
   const frame = id ? panel.doc.nodes[id] : undefined
   const custom = frame ? sketchViewport(panel.doc, frame) : undefined
   const scrollSize = frame ? sketchScrollViewportSize(panel.doc, frame) : undefined
-  if (!visible || uiMode !== 'sketch' || panel.tool !== 'select' || !frame || frame.locked || frame.instanceOrigin || !scrollSize) return null
+  if (panel.readOnly || editor.readOnly || isProtectedPage(panel.doc,panel.page) || !visible || uiMode !== 'sketch' || panel.tool !== 'select' || !frame || frame.locked || frame.instanceOrigin || !scrollSize) return null
   const parents = editor.parentMap(panel.doc)
   for (let parent = parents.get(frame.id); parent; parent = parents.get(parent)) {
     if (panel.doc.nodes[parent]?.locked) return null
@@ -72,7 +73,7 @@ export function SketchScrollViewportHandles({ editor, view, size, visible, uiMod
   }
   const shown = draft ?? scrollSize
   const screen = (point: Point) => worldToScreen(view, apply(matrix, point))
-  const available = () => !editor.interactionActive && !editor.propertyPreviewActive && !editor.state.busy &&
+  const available = () => !editor.readOnly && !isProtectedPage(editor.state.doc,editor.state.page) && !editor.interactionActive && !editor.propertyPreviewActive && !editor.state.busy &&
     editor.state.doc === panel.doc && editor.sessionGeneration === session && editor.state.page === panel.page &&
     editor.state.selection.length === 1 && editor.state.selection[0] === frame.id && editor.state.tool === 'select'
   const localDelta = (active: Press, event: ReactPointerEvent): Point => {
@@ -86,7 +87,7 @@ export function SketchScrollViewportHandles({ editor, view, size, visible, uiMod
     ({ ...active.startSize, ...resizeSketchViewport(active.startSize, active.handle, localDelta(active, event)) })
   const start = (event: ReactPointerEvent, handle: SketchScrollViewportHandle) => {
     event.stopPropagation()
-    if (event.button !== 0 || !commitPendingEdits(editor) || !available()) return
+    if (press.current || event.button !== 0 || !commitPendingEdits(editor) || !available()) return
     event.preventDefault()
     press.current = {
       pointer: event.pointerId, session, page: panel.page, revision: editor.state.version, frameId: frame.id,
@@ -143,7 +144,7 @@ export function SketchScrollViewportHandles({ editor, view, size, visible, uiMod
     data-node-id={frame.id} data-custom-viewport={custom ? 'true' : undefined}
     onPointerDown={event => event.stopPropagation()}
     onPointerMove={move} onPointerUp={end} onPointerCancel={cancel}
-    onLostPointerCapture={event => { if (press.current?.pointer === event.pointerId) cancel(event) }}>
+    onLostPointerCaptureCapture={event => { if (press.current?.pointer === event.pointerId) cancel(event) }}>
     <svg width={size.width} height={size.height} aria-hidden="true">
       {draft && <polygon data-testid="sketch-scroll-viewport-preview"
         points={corners.map(point => `${point.x},${point.y}`).join(' ')}
@@ -187,6 +188,19 @@ export function SketchScrollViewportHandles({ editor, view, size, visible, uiMod
         aria-label={label} title={label}
         style={{ left: 0, top: 0, transform: `translate3d(${point.x}px, ${point.y}px, 0) translate(-50%, -50%)`, cursor }}
         onPointerDown={event => start(event, handle)}
+        onKeyDown={event => {
+          if (event.defaultPrevented || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 ||
+              event.metaKey || event.ctrlKey || event.altKey || press.current || !available()) return
+          const step = event.shiftKey ? 10 : 1
+          const x = handle === 'height' ? 0 : step * (Number(event.key === 'ArrowRight') - Number(event.key === 'ArrowLeft'))
+          const y = handle === 'width' ? 0 : step * (Number(event.key === 'ArrowDown') - Number(event.key === 'ArrowUp'))
+          if (!x && !y) return
+          event.preventDefault(); event.stopPropagation()
+          if (!commitPendingEdits(editor) || !available()) return
+          const next = resizeSketchViewport(scrollSize, handle, {x,y})
+          if (next.width !== scrollSize.width || next.height !== scrollSize.height)
+            editor.change('调整滚动视口', d => writeSketchViewport(d, frame.id, {name:tr('自定义'), ...next}))
+        }}
         onDoubleClick={event => event.stopPropagation()} />
     })}
   </div>

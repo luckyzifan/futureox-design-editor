@@ -1,3 +1,4 @@
+import { isProtectedPage } from './fig-document'
 import { utilityAction, runUtilityAction, ActionSource, CanvasAction, ActionReason, type UtilityAction } from './canvas-utility-action'
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { useEditorPanelSlice } from './editor-selectors'
@@ -47,8 +48,8 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
   const gridParent = parentId ? panel.doc.nodes[parentId] : undefined
   const selectedGridChild = !!(id && n && !n.sizing?.absolute && gridParent?.layout?.mode === 'grid' && !gridParent.instanceOrigin && !gridParent.instance)
   const cancel=()=>{const a=active.current;const gd=activeGridDrag.current;const sd=activeGridSpanDrag.current;active.current=null;activeGridDrag.current=null;activeGridSpanDrag.current=null;setFeedback(null);setGridReadout(null);if((a&&a.session===editor.sessionGeneration&&a.page===editor.state.page)||(gd&&gd.session===editor.sessionGeneration&&gd.page===editor.state.page)||(sd&&sd.session===editor.sessionGeneration&&sd.page===editor.state.page))editor.cancel();a?.action.cancel()}
-  useEffect(()=>{cancel();setInput(null);setHoverKey(null);setHoverDividerKey(null);setHoverEmptyCell(null)},[editor.sessionGeneration,panel.page,id,panel.tool,uiMode,devInspect])
-  useEffect(()=>{const key=(e:KeyboardEvent)=>{if(e.key==='Escape'&&(active.current||activeGridDrag.current||activeGridSpanDrag.current||input)){e.preventDefault();e.stopImmediatePropagation();cancel();setInput(null)}};const blur=()=>{cancel();setHoverKey(null);setHoverDividerKey(null);setHoverEmptyCell(null)};window.addEventListener('keydown',key,true);window.addEventListener('blur',blur);return()=>{window.removeEventListener('keydown',key,true);window.removeEventListener('blur',blur)}},[editor,input])
+  useEffect(()=>{cancel();setInput(null);setHoverKey(null);setHoverDividerKey(null);setHoverEmptyCell(null)},[editor.sessionGeneration,panel.page,id,panel.tool,uiMode,devInspect,panel.readOnly])
+  useEffect(()=>{const key=(e:KeyboardEvent)=>{if(!e.defaultPrevented&&!e.isComposing&&e.keyCode!==229&&e.key==='Escape'&&(active.current||activeGridDrag.current||activeGridSpanDrag.current||input)){e.preventDefault();e.stopImmediatePropagation();cancel();setInput(null)}};const blur=()=>{cancel();setHoverKey(null);setHoverDividerKey(null);setHoverEmptyCell(null)};window.addEventListener('keydown',key,true);window.addEventListener('blur',blur);return()=>{window.removeEventListener('keydown',key,true);window.removeEventListener('blur',blur)}},[editor,input])
   useEffect(()=>{
     if(!input)return
     const outside=(e:PointerEvent)=>{
@@ -74,7 +75,7 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
   const sketchPadding = useSketchPaddingState(uiMode === 'sketch' ? editor : undefined, uiMode === 'sketch' ? id ?? undefined : undefined, n?.layout)
   const paddingMode = uiMode !== 'sketch' ? undefined : sketchPadding.link ? 'paired' : sketchPadding.individual ? 'individual' : 'unpaired'
   if (panel.tool !== 'select') return null
-  if (panel.readOnly || editor.readOnly || devInspect) return null
+  if (panel.readOnly || editor.readOnly || isProtectedPage(panel.doc,panel.page) || devInspect) return null
   if (!id || !n) return null
   if (n.locked) return null
   if (parentMap) {
@@ -324,7 +325,7 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
         onPointerMove={e => { moveGridSpanDrag(e) }}
         onPointerUp={e => { endGridSpanDrag(e) }}
         onPointerCancel={cancel}
-        onLostPointerCapture={() => { if (active.current || activeGridDrag.current || activeGridSpanDrag.current) cancel() }}>
+        onLostPointerCaptureCapture={e => { if ((active.current ?? activeGridDrag.current ?? activeGridSpanDrag.current)?.pointer === e.pointerId) cancel() }}>
         <svg width={size.width} height={size.height} style={{ visibility: visible ? 'visible' : 'hidden' }}>
           {renderChildGridEmptyCells()}
           {stackDropMarkup}
@@ -519,7 +520,7 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
     return [band,{x:band.x+band.width,y:band.y},{x:band.x+band.width,y:band.y+band.height},{x:band.x,y:band.y+band.height}]
       .map(corner=>{const p=screen(corner);return `${p.x},${p.y}`}).join(' ')
   }
-  return <div ref={host} className={selectedGridChild ? 'canvas-layout-handles canvas-grid-child-handles' : 'canvas-layout-handles'} data-ui-mode={uiMode} onPointerMove={move} onPointerUp={end} onPointerCancel={cancel} onLostPointerCapture={()=>{if(active.current||activeGridDrag.current||activeGridSpanDrag.current)cancel()}}>
+  return <div ref={host} className={selectedGridChild ? 'canvas-layout-handles canvas-grid-child-handles' : 'canvas-layout-handles'} data-ui-mode={uiMode} onPointerMove={move} onPointerUp={end} onPointerCancel={cancel} onLostPointerCaptureCapture={e=>{if((active.current??activeGridDrag.current??activeGridSpanDrag.current)?.pointer===e.pointerId)cancel()}}>
     <svg width={size.width} height={size.height} style={{visibility:visible?'visible':'hidden'}}>
       <defs><pattern id="layout-band-hatch" width="8" height="8" patternUnits="userSpaceOnUse">
         <rect width="8" height="8" fill={uiMode==='sketch'?'rgba(89,91,255,0.14)':'rgba(242,78,170,0.14)'}/>
