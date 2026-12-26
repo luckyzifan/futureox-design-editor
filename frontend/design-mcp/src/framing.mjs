@@ -83,4 +83,4 @@ export class JsonLineReader {
 }
 
 export const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value)
-export const isRequestId = value => (typeof value === 'string' && value.length <= 256) || (typeof value === 'number' && Number.isSafeInteger(value))
+export const isRequestId = value => (typeof value === 'string' && value.length > 0 && value.length <= 256) || (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0)

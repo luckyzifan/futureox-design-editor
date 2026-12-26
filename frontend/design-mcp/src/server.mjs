@@ -23,6 +23,50 @@ export const DEFAULT_LIMITS = Object.freeze({
   requestTimeoutMs: 60000,
 })
 const CAPABILITIES_URI = 'futureox-design://automation/capabilities'
+const HEAVY_TOOLS = new Set([
+  'design_workspace_importCopy',
+  'design_font_import',
+  'design_document_import',
+  'design_sketch_import',
+  'design_clipboard_paste',
+  'design_clipboard_pasteProperties',
+])
+const HEAVY_BATCH_METHODS = new Set([
+  'font.import',
+  'document.import',
+  'sketch.import',
+  'clipboard.paste',
+  'clipboard.pasteProperties',
+])
+
+function isAllowedHeavyBatch(message, bytes, standardMessageBytes) {
+  const operations = message.params?.arguments?.params?.operations
+  if (!Array.isArray(operations) || !operations.length) return false
+  const heavyOps = []
+  const ordinaryOps = []
+  for (const op of operations) {
+    if (isRecord(op) && HEAVY_BATCH_METHODS.has(op.method)) heavyOps.push(op)
+    else ordinaryOps.push(op)
+  }
+  if (!heavyOps.length) return false
+  const nonHeavyEnvelope = {
+    ...message,
+    params: {
+      ...message.params,
+      arguments: {
+        ...message.params.arguments,
+        params: {
+          ...message.params.arguments.params,
+          operations: ordinaryOps,
+        },
+      },
+    },
+  }
+  const nonHeavyBytes = Buffer.byteLength(JSON.stringify(nonHeavyEnvelope))
+  if (nonHeavyBytes > standardMessageBytes) return false
+  const heavyBytes = Buffer.byteLength(JSON.stringify(heavyOps))
+  return heavyBytes >= bytes - standardMessageBytes
+}
 
 export class ProtocolError extends Error {
   constructor(code, message, data) { super(message); this.code = code; this.data = data }
@@ -196,8 +240,10 @@ export class DesignMcpServer {
     const bytes = Number.isSafeInteger(frameBytes) ? frameBytes : 0
     const heavy = bytes > this.limits.standardMessageBytes
     const tool = message.params?.name
-    const operations = message.params?.arguments?.params?.operations
-    const allowedHeavy = method === 'tools/call' && (['design_workspace_importCopy', 'design_font_import', 'design_document_import', 'design_sketch_import', 'design_clipboard_paste', 'design_clipboard_pasteProperties'].includes(tool) || (tool === 'design_batch_apply' && Array.isArray(operations) && operations.some(op => ['font.import', 'document.import', 'sketch.import', 'clipboard.paste', 'clipboard.pasteProperties'].includes(op?.method))))
+    const allowedHeavy = heavy && method === 'tools/call' && (
+      HEAVY_TOOLS.has(tool) ||
+      (tool === 'design_batch_apply' && isAllowedHeavyBatch(message, bytes, this.limits.standardMessageBytes))
+    )
     if (heavy && !allowedHeavy) { void this.sendError(id, -32000, 'Ordinary requests are limited to 8 MiB; only font/document/Sketch imports, explicit clipboard paste operations and their atomic batches allow larger payloads'); return }
     if (modern && this.requests.has(id)) { void this.sendError(id, -32600, 'Request ID is already outstanding'); return }
     if (!modern && this.seen.has(id)) { void this.sendError(id, -32600, 'Request ID has already been used in this session'); return }

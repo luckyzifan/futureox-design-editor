@@ -1,9 +1,24 @@
 import { cloneValue } from './draft'
 import { componentPropertyBindingPath, COMPONENT_PROPERTY_BINDING_PREFIX } from './component-property-variables'
-import { allParents } from './geometry'
+import { allParents, lockedInHierarchy } from './geometry'
 import type { DesignDocument, DesignNode, Effect, LayoutGrid, Paint, Stroke, TextRun } from './model'
+import { createProtectedNodeScope, protectedNodeReason, protectedPageIds } from './protected-node'
 import { variantMembers } from './sketch-variants'
 import { VARIANT_BINDING_PREFIX } from './variant-binding-paths'
+
+function hiddenOrProtectedPageIds(d: DesignDocument): Set<string> {
+  const hidden = protectedPageIds(d)
+  const directInternal = (d as { internalPages?: unknown }).internalPages
+  if (Array.isArray(directInternal)) {
+    for (const id of directInternal) {
+      if (typeof id === 'string') hidden.add(id)
+    }
+  }
+  for (const page of d.pages) {
+    if ((page as { internalOnly?: unknown }).internalOnly === true) hidden.add(page.id)
+  }
+  return hidden
+}
 
 const BOX_KINDS = new Set<DesignNode['kind']>(['rectangle', 'frame', 'section'])
 const INDEX_RE = /^\d+$/
@@ -103,6 +118,9 @@ export function pruneRemovedComponentPropertyReferences(
   propId: string,
 ): void {
   if (!componentIds.size) return
+  const parents = allParents(d)
+  const baseScope = createProtectedNodeScope(d, parents)
+  const protectedScope = { ...baseScope, protectedPages: hiddenOrProtectedPageIds(d) }
   const bindingPath = componentPropertyBindingPath(propId)
   const descendantByOrigin = new Map<string, DesignNode>()
   for (const candidate of Object.values(d.nodes)) {
@@ -113,6 +131,9 @@ export function pruneRemovedComponentPropertyReferences(
   }
 
   for (const node of Object.values(d.nodes)) {
+    if (protectedNodeReason(d, node.id, protectedScope) !== null || lockedInHierarchy(d, node.id, parents)) {
+      continue
+    }
     let nextNode: DesignNode | undefined
     const ensureNode = (): DesignNode => {
       if (!nextNode) nextNode = { ...node }
@@ -214,6 +235,11 @@ export function pruneRemovedComponentPropertyReferences(
 export function removeComponentProperty(d: DesignDocument, ownerId: string, propId: string): boolean {
   const owner = d.nodes[ownerId]
   if (!owner) return false
+  const parents = allParents(d)
+  const protectedScope = { ...createProtectedNodeScope(d, parents), protectedPages: hiddenOrProtectedPageIds(d) }
+  if (protectedNodeReason(d, ownerId, protectedScope) !== null || lockedInHierarchy(d, ownerId, parents)) {
+    return false
+  }
   const affected = new Set<string>()
   let removed = false
   if (owner.componentSet && owner.componentSetProperties && Object.hasOwn(owner.componentSetProperties, propId)) {
@@ -232,7 +258,6 @@ export function removeComponentProperty(d: DesignDocument, ownerId: string, prop
     delete nextComponent.properties[propId]
     d.nodes[ownerId] = { ...owner, component: nextComponent }
     removed = true
-    const parents = allParents(d)
     const set = owningComponentSet(d, ownerId, parents)
     if (!set?.componentSetProperties?.[propId]) affected.add(ownerId)
   }
