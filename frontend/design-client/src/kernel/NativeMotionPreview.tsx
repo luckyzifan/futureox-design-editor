@@ -4,7 +4,6 @@ import type { DesignDocument } from '../model'
 import type { CanvasCamera } from '../canvas-camera'
 import { serializeDocumentJson } from '../document-compact-json'
 import { currentPreparedDocumentJson } from '../prepared-document'
-import type { CanvasOverlay } from './gpu/canvas-overlay'
 import { NativeMotion } from './native-motion'
 import { bindNativeProjection } from './native-motion-projection'
 import { maintenanceDelayMs } from './power-policy'
@@ -12,14 +11,7 @@ import { currentPowerSnapshot } from './power-source'
 import { currentTileSchedulePolicy } from './tile-schedule-source'
 import './native-motion.css'
 
-/** Only chrome with a matching, mounted SVG representation can be handed
- * back to the stage. Unknown label kinds and live edit overlays stay on GPU. */
-export function motionChromeSupported(commands?: CanvasOverlay) {
-  if (!commands) return true
-  if (commands.selection || commands.guides?.length || commands.measurements?.length ||
-      (commands.transforms && Object.keys(commands.transforms).length)) return false
-  return !commands.labels?.some(label => label.kind !== 'frame-title' && label.kind !== 'section-title')
-}
+export { motionChromeSupported } from './native-motion-projection'
 
 /** A backing can be prepared while settled, but can only become visible
  * during an eligible projection. Never publish a terminal or readback ACK. */
@@ -43,7 +35,7 @@ export function NativeMotionPreview({
     const release = bindNativeProjection(anchor, pose => {
       projected.current = pose
       return owner.project(following.current ? pose : undefined)
-    })
+    }, pose => following.current && owner.covers(pose))
     return () => { release(); session.current = undefined; owner.dispose() }
   }, [doc,pageId,host,revision,epoch,width,height,dpr,rasterProfile])
   useLayoutEffect(() => {

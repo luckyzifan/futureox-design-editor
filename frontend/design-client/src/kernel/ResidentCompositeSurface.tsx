@@ -1,3 +1,4 @@
+import { motionChromeSupported } from './native-motion-projection'
 import { packResidentItems } from './gpu/resident-frame-transport'
 import { residentTileChanges } from './resident-tile-ownership'
 import { useLazyRef } from '../use-lazy-ref'
@@ -349,6 +350,19 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
       }
     } else {
       lastPublishedProjection.current = undefined
+    }
+    // While this exact projected pose owns the visible pixels, compiling
+    // the same preview behind it would only delay the handoff. Never
+    // suppress an edit, release, changed content, or explicit reuse ACK.
+    if (cameraProjection.current?.nativeProjected && projected?.active && projected.allowed &&
+        motionChromeSupported(p.overlay?.commands) && !p.progressiveBlurDragActive &&
+        camera && !moved && (p.panGestureActive || p.zoomInputActive) && !p.interaction?.active &&
+        !p.commandCamera && !p.terminalQuality && !p.presentation?.animation &&
+        camera.source.document === p.sourceDocument && p.presentation?.document === p.sourceDocument &&
+        lastSentFrame.current && lastSentFrame.current.reuseSequence === p.reuseSequence) {
+      deferredPanBacking.current = true
+      cadence?.cancel()
+      return
     }
     const items =
       moved && moving?.mode === 'live-kernel'

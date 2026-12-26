@@ -57,6 +57,13 @@ export class NativeMotion {
   // certified immutable basis; they never serialize, compile or submit.
   private idleOnly = false
   private visible = false
+  private lastX = 0
+  private lastY = 0
+  private lastZoom = 0
+  covers(view: Camera['view']) {
+    return this.visible && this.idleOnly && this.live && !this.busy &&
+      this.lastX === view.x && this.lastY === view.y && this.lastZoom === view.zoom
+  }
   private canvasRoot?: HTMLElement
   private transform?: {x:number; y:number; ratio:number}
   private hide() {
@@ -106,7 +113,12 @@ export class NativeMotion {
     const basis = this.basis
     const dpr = basis?.request.dpr
     if (this.live && this.idleOnly && basis && dpr && view && !this.busy) {
-      if (this.show(basis, basis.request, view)) return true
+      if (this.show(basis, basis.request, view)) {
+        this.lastX = view.x
+        this.lastY = view.y
+        this.lastZoom = view.zoom
+        return true
+      }
     }
     this.hide()
     return false

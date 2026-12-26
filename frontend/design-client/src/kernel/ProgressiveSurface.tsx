@@ -12,6 +12,7 @@ import { NavigationRefinementScheduler, navigationRefinementBudgetMs } from './n
 import { navigationPreviewContinues, navigationPreviewScheduleKey } from './navigation-preview-schedule'
 import { reuseNavigationTiles } from './navigation-reuse'
 import { isOptInFlagEnabled } from './render-flag-policy'
+import { nativeProjectionCovers } from './native-motion-projection'
 import { NativeMotionPreview, motionChromeSupported } from './NativeMotionPreview'
 import { NavigationCost, ZoomDemand } from './navigation-cost'
 import { initializeKernelModule } from './module'
@@ -1440,8 +1441,7 @@ export function ProgressiveSurfaceImpl(
       node.dataset.navigationScheduleRuns = String(navigationScheduleRuns.current)
       node.dataset.navigationScheduleHolds = String(navigationScheduleHolds.current)
     }
-    // A later camera frame of this same sample must not abort the GPU viewport
-    // redraw already queued. Stillness and a new sample still release it.
+    // Repeated frames of one active sample retain its queued GPU viewport.
     const releaseSchedule = () => {
       const owned = navigationScheduleOwned.current
       if (navigationScheduleMounted.current && navigationSchedulePending.current === owned && owned !== null) return
@@ -1461,7 +1461,12 @@ export function ProgressiveSurfaceImpl(
       return () => { releaseSchedule() }
     }
     const scheduleKey = navigationSchedulePending.current
-    if (navigationPreviewContinues(navigationScheduleOwned.current, scheduleKey)) {
+    // Hold only a covered, in-motion preview. Changes in pose, content,
+    // visibility or gesture ownership enter the normal scheduling path.
+    const covered = import.meta.env.VITE_DESIGN_SHARED_MOTION === '1' && !scheduleKey &&
+      (props.panGestureActive || navigationZoom.active) && !preflightSync.current && syncedDoc.current === doc &&
+      displayed?.document === doc && displayed.revision === contract.revision && nativeProjectionCovers(tilesHost.current,requestedView)
+    if (covered || navigationPreviewContinues(navigationScheduleOwned.current, scheduleKey)) {
       const pendingPreflight = preflightSync.current
       if (pendingPreflight && !pendingPreflight.disposed) {
         pendingPreflight.dispose()
@@ -1486,10 +1491,8 @@ export function ProgressiveSurfaceImpl(
       candidatePreflight.renderCamera.zoom === renderCamera.zoom &&
       !navigationZoom.active && !cameraMoving && !zooming && !props.paused && props.visible !== false && !props.interaction?.active
       ? candidatePreflight : null
-    // A stroke selects its new layer before the backing switches to the new
-    // document. The selection-only render still describes the old backing.
-    // Keep the submitted patch and its damage receipt until the document
-    // catches up. Never acknowledge the new revision from this intermediate render.
+    // A stroke may publish its selection before its document. Keep the
+    // pending patch and damage receipt until the new document arrives.
     if (compatiblePreflight?.kind === 'commit' &&
         compatiblePreflight.syncDamageState?.from === doc && syncedDoc.current === doc &&
         compatiblePreflight.doc === props.interaction?.document &&
@@ -2197,11 +2200,8 @@ export function ProgressiveSurfaceImpl(
         setDisplayRetry(value => value + 1)
       }
       const submitChunk = async (chunk: RasterTile[]) => {
-        // A prefetch-only chunk is best-effort cache warming, like the coarse
-        // LOD layer: a failed off-screen raster must not fail the canvas
-        // whose on-screen tiles are the certification path. Cancellation
-        // rejections land here too and are absorbed once the superseding plan
-        // has already cancelled this scheduler.
+        // Only visible tiles certify the canvas. Failed or superseded rim
+        // prefetch must not fail an already complete visible frame.
         const prefetchOnly = chunk.length > 0 && chunk.every((t) => t.prefetch === true)
         const repair = !prefetchOnly && repairCurrent() && !sequentialRepair.current!.owner ? sequentialRepair.current : undefined
         const repairOwner = repair ? {} : undefined
@@ -2313,7 +2313,6 @@ export function ProgressiveSurfaceImpl(
         if (rimMissing.length) await submitChunk(rimMissing)
         return
       }
-      // Never split atomic replacement, uncovered startup, edits or managed output.
       const policy = currentTileSchedulePolicy()
       const paced = import.meta.env.VITE_DESIGN_ADAPTIVE_TILE_BUDGET !== '0' && (policy.displayFrequencyHz ?? 0) > 60 &&
         (cameraMoving || zooming) && residentDisplay && !hdrCompositing && !props.interaction?.active &&
