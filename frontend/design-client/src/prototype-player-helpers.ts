@@ -3,7 +3,7 @@ import { apply, bounds, boxPoints, multiply, scene, type SceneEntry } from './ge
 import { tryInverse } from './commands/affine'
 import type { Bounds, DesignDocument, DesignNode, Matrix, Point } from './model'
 import { nestedPrototypeClip, type nestedPrototypeView } from './prototype-nested-scroll'
-import type { PrototypeState } from './prototype'
+import type { Interaction, PrototypeState } from './prototype'
 import { computeStickyScreenTop, type StickySplit } from './prototype-sticky'
 import { kernelLayoutReady, kernelTextLayout } from './kernel/picking'
 import { indexTextGeometry } from './text-edit-geometry'
@@ -338,20 +338,25 @@ export function prototypeTextLinkTarget(
   return { node: subNode, entry: subEntry, localSize: { width: lb.width, height: lb.height } }
 }
 
+export function interceptsTextLink(interactions: readonly Interaction[]) {
+  return interactions.some(({ trigger }) => trigger === 'click' || trigger === 'touch-down' ||
+    trigger === 'touch-up' || trigger === 'mouse-down' || trigger === 'mouse-up')
+}
+
 export function collectTextLinkHotspots(
   doc: DesignDocument,
   entries: readonly { id: string; bounds: Bounds; matrix?: Matrix }[],
   descendants: ReadonlySet<string>,
   fixedIds: ReadonlySet<string>,
   stickyIds: ReadonlySet<string>,
-  hasInteractions: (id: string) => boolean,
+  interceptsClick: (id: string) => boolean,
   normalizeUrl: (raw: string) => string | null | undefined,
 ): TextLinkHotspot[] {
   const out: TextLinkHotspot[] = []
   for (const e of entries) {
     const n = doc.nodes[e.id]
     if (!n || n.kind !== 'text' || n.visible === false || !descendants.has(e.id) || fixedIds.has(e.id) || stickyIds.has(e.id)) continue
-    if (hasInteractions(e.id)) continue
+    if (interceptsClick(e.id)) continue
     const spans = mergedTextLinkSpans(n, normalizeUrl)
     if (!spans.length) continue
     let layout: ReturnType<typeof kernelTextLayout> | undefined
@@ -533,39 +538,34 @@ export function resolvePrototypeStep(
   steppableFrames: ReadonlyArray<{ id: string }>,
   currentFrameIndex: number,
   delta: -1 | 1,
-  sketch: boolean,
+  _sketch: boolean,
 ): PrototypeStepResolution | undefined {
-  if (!sketch) {
-    if (delta === -1) {
-      const backIdx = lastValidIndex(doc, base.history, base.current)
-      if (backIdx >= 0) {
-        const targetId = base.history[backIdx]
-        return {
-          targetId,
-          history: base.history.slice(0, backIdx),
-          forwardHistory: [...(base.forwardHistory ?? []), base.current].slice(-256),
-          historyTransitions: base.historyTransitions ? base.historyTransitions.slice(0, backIdx) : undefined,
-        }
+  if (delta === -1) {
+    const backIdx = lastValidIndex(doc, base.history, base.current)
+    if (backIdx >= 0) {
+      const targetId = base.history[backIdx]
+      return {
+        targetId,
+        history: base.history.slice(0, backIdx),
+        forwardHistory: [...(base.forwardHistory ?? []), base.current].slice(-256),
+        historyTransitions: base.historyTransitions ? base.historyTransitions.slice(0, backIdx) : undefined,
       }
-      if (steppableFrames.length > 1 && currentFrameIndex > 0) {
-        const target = steppableFrames[currentFrameIndex - 1]
-        if (target && target.id !== base.current) {
-          return {
-            targetId: target.id,
-            history: [],
-            forwardHistory: [...(base.forwardHistory ?? []), base.current].slice(-256),
-            historyTransitions: undefined,
-          }
-        }
-      }
-      return undefined
     }
-    const forward = resolvePrototypeForwardHistory(doc, base)
-    if (forward) return forward
-  } else if (delta === 1) {
-    const forward = resolvePrototypeForwardHistory(doc, base)
-    if (forward) return forward
+    if (steppableFrames.length > 1 && currentFrameIndex > 0) {
+      const target = steppableFrames[currentFrameIndex - 1]
+      if (target && target.id !== base.current) {
+        return {
+          targetId: target.id,
+          history: [],
+          forwardHistory: [...(base.forwardHistory ?? []), base.current].slice(-256),
+          historyTransitions: undefined,
+        }
+      }
+    }
+    return undefined
   }
+  const forward = resolvePrototypeForwardHistory(doc, base)
+  if (forward) return forward
   if (steppableFrames.length <= 1) return undefined
   const nextIndex = currentFrameIndex < 0 ? 0 : Math.max(0, Math.min(steppableFrames.length - 1, currentFrameIndex + delta))
   const target = steppableFrames[nextIndex]
@@ -598,7 +598,9 @@ export function canStepPrototype(
 export function isPrototypeShortcutBlockedTarget(target: EventTarget | null): boolean {
   const el = target as Element | null
   if (!el?.closest) return false
+  const editable = el.closest('[contenteditable]')?.getAttribute('contenteditable')?.toLowerCase()
+  if (editable === '' || editable === 'true' || editable === 'plaintext-only') return true
   return !!el.closest(
-    'input,select,textarea,[contenteditable="true"],[role="combobox"],[role="listbox"],[role="option"],.prototype-options-menu',
+    'input,select,textarea,[role="combobox"],[role="listbox"],[role="option"],.prototype-options-menu',
   )
 }

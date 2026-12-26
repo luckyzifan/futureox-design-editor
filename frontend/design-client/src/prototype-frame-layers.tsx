@@ -1,10 +1,10 @@
-import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DOMAttributes } from 'react'
 import type { AnimationSample } from './animation'
 import type { SceneEntry } from './geometry'
 import { KernelSurface, type PresentedFrame } from './kernel/Surface'
 import type { Bounds, DesignDocument } from './model'
 import { effectivePrototypeInteractions, normalizeSafePrototypeUrl } from './prototype'
-import { collectTextLinkHotspots, prototypeHotspotStyle, prototypeTextLinkTarget } from './prototype-player-helpers'
+import { collectTextLinkHotspots, interceptsTextLink, prototypeHotspotStyle, prototypeTextLinkTarget } from './prototype-player-helpers'
 
 export type PrototypeVisualLayer = {
   key: string
@@ -129,6 +129,7 @@ export function PrototypeTextLinkHotspots({
   stickyNodeId,
   stickyPinned,
   clipForEntry,
+  hotspotEvents,
   onOpenLink,
 }: {
   doc: DesignDocument
@@ -148,6 +149,7 @@ export function PrototypeTextLinkHotspots({
   stickyNodeId?: string
   stickyPinned?: boolean
   clipForEntry?: (entry: SceneEntry, localSize?: { width: number; height: number }) => string | undefined
+  hotspotEvents?: (id: string) => DOMAttributes<HTMLButtonElement>
   onOpenLink: (url: string) => void
 }) {
   const links = collectTextLinkHotspots(
@@ -156,13 +158,14 @@ export function PrototypeTextLinkHotspots({
     descendants,
     excludeFixedIds,
     excludeStickyIds,
-    id => effectivePrototypeInteractions(doc, id).length > 0,
+    id => interceptsTextLink(effectivePrototypeInteractions(doc, id)),
     normalizeSafePrototypeUrl,
   )
   return <>{links.map((link, index) => {
     const entry = entryTable.get(link.id)
     const node = doc.nodes[link.id]
     if (!entry || !node) return null
+    const hover = hotspotEvents?.(link.id)
     const target = prototypeTextLinkTarget(node, entry, link)
     const clipPath = clipForEntry?.(target.entry, target.localSize)
     return <button
@@ -175,6 +178,9 @@ export function PrototypeTextLinkHotspots({
       className="prototype-hotspot prototype-text-link-hotspot"
       data-testid="prototype-text-link-hotspot"
       data-link-url={link.url}
+      data-prototype-owner={link.id}
+      onPointerEnter={hover?.onPointerEnter}
+      onPointerLeave={hover?.onPointerLeave}
       disabled={disabled}
       style={{ ...prototypeHotspotStyle(target.node, target.entry, frame, zoom, { dx, dy, pointerEvents, clipPath }), cursor: 'pointer' }}
       onClick={event => {

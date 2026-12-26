@@ -24,9 +24,21 @@ function hasBinding(bindings: Record<string, string> | undefined, path: string):
 function normalizeColorValue(value: string | undefined): string | undefined {
   return typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value) ? value.toLowerCase() : value
 }
+// Solid paints retain the settings of their previous paint type for later edits.
+// Ignore those dormant channels while preserving extension keys in both writers.
+const dormantSolidFields = new Set([
+  'angle', 'stops', 'spreadMethod', 'colorInterpolation', 'mesh', 'transform', 'image', 'video',
+  'videoSettings', 'fit', 'adjust', 'tile', 'sourceNodeId', 'shader',
+])
 function normalizePaintValue(p: DesignNode['fills'][number], bindings?: Record<string, string>, prefix?: string) {
   const colorBound = !!prefix && hasBinding(bindings, `${prefix}.color`)
   const opacityBound = !!prefix && hasBinding(bindings, `${prefix}.opacity`)
+  if (p.kind === 'solid') {
+    const solid: Record<string, unknown> = Object.fromEntries(Object.entries(p).filter(([key]) => !dormantSolidFields.has(key)))
+    solid.color = colorBound ? undefined : normalizeColorValue(p.color)
+    if (opacityBound) delete solid.opacity
+    return solid
+  }
   return {
     ...p,
     color: colorBound ? undefined : normalizeColorValue(p.color),
@@ -152,6 +164,32 @@ function entryBindings(bindings: Record<string, string> | undefined, prefix: str
     .sort(([a], [b]) => a.localeCompare(b))
   return entries.length ? entries : undefined
 }
+// Properties compare the same visible rows as the individual appearance queries.
+// Reindex bindings once per stack, independent of hidden rows and size variables.
+function appearanceBindings(node: DesignNode) {
+  if (!node.bindings) return undefined
+  const result: Record<string, string> = {}
+  const slots = new Map<string, Map<number, number>>()
+  for (const [path, variable] of Object.entries(node.bindings)) {
+    const match = /^(fills|strokes|effects)\.(\d+)(\..+)?$/.exec(path)
+    if (!match) {
+      if (/^(opacity|cornerRadius|fontSize)$|^(radii|strokeWeights|textStyle|textRuns)\./.test(path)) result[path] = variable
+      continue
+    }
+    const stack = match[1] as 'fills' | 'strokes' | 'effects'
+    let indices = slots.get(stack)
+    if (!indices) {
+      indices = new Map()
+      for (const [i, entry] of node[stack].entries()) {
+        if (entry.visible !== false) indices.set(i, indices.size)
+      }
+      slots.set(stack, indices)
+    }
+    const index = indices.get(Number(match[2]))
+    if (index !== undefined) result[stack + '.' + index + (match[3] ?? '')] = variable
+  }
+  return nonEmptyRecord(result)
+}
 function nonEmptyRecord<T extends Record<string, unknown>>(value: T | undefined): T | undefined {
   return value && Object.keys(value).length ? value : undefined
 }
@@ -184,7 +222,7 @@ function signature(n:DesignNode,kind:SelectionQuery,variantSetId?:string|null){
     }
     case 'text':{
       if(n.kind!=='text')return undefined
-      const runs=n.textRuns?.map(r=>({...r,start:undefined,end:undefined}))
+      const runs=n.textRuns?.map(r=>({...r,color:normalizeColorValue(r.color),start:undefined,end:undefined}))
       return [
         hasBinding(n.bindings,'fontSize')?undefined:n.fontSize,
         normalizeTextStyleForProperties(n),
@@ -209,7 +247,7 @@ function signature(n:DesignNode,kind:SelectionQuery,variantSetId?:string|null){
       return [n.kind,hasBinding(n.bindings,'opacity')?undefined:n.opacity,n.blend,fills,strokes,effects,
         normalizeRadii(n),normalizeCornerRadius(n),normalizeStrokeWeights(n),n.smoothing,
         hasBinding(n.bindings,'fontSize')?undefined:n.fontSize,normalizeTextStyleForProperties(n),
-        nonEmptyRecord(n.bindings),nonEmptyRecord(n.styleRefs)]
+        appearanceBindings(n),nonEmptyRecord(n.styleRefs)]
     }
   }
 }
@@ -299,6 +337,7 @@ function writePaint(p:Record<string,unknown>,out:string[],bindings?:Record<strin
   out.push('{')
   let first=true
   for(const key of sortedKeys(p)){
+    if(p.kind==='solid' && dormantSolidFields.has(key))continue
     let value=p[key]
     if(key==='color')value=prefix&&hasBinding(bindings,`${prefix}.color`)?undefined:normalizeColorValue(value as string|undefined)
     else if(key==='opacity'&&prefix&&hasBinding(bindings,`${prefix}.opacity`))value=undefined
@@ -433,7 +472,7 @@ function writeTextRun(r:Record<string,unknown>,out:string[]):void {
   let first=true
   for(const key of sortedKeys(r)){
     if(key==='start'||key==='end')continue
-    const value=r[key]
+    const value=key==='color'?normalizeColorValue(r.color as string|undefined):r[key]
     if(key==='toJSON'&&typeof value==='function')throw LEGACY_KEY
     if(value===undefined||typeof value==='function'||typeof value==='symbol')continue
     if(!first)out.push(',')
@@ -606,7 +645,7 @@ function fastSelectionKey(n:DesignNode,kind:SelectionQuery,variantSetId?:string|
           n.smoothing,
           hasBinding(n.bindings,'fontSize')?undefined:n.fontSize,
           normalizeTextStyleForProperties(n),
-          nonEmptyRecord(n.bindings),
+          appearanceBindings(n),
           nonEmptyRecord(n.styleRefs),
         ]){
           out.push(',')
