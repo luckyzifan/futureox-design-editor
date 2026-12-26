@@ -13,6 +13,14 @@ export const SKETCH_MANIFEST_INDEX_BYTES = 64 * 1024
 export const SKETCH_MANIFEST_ADMITTED_COMMANDS = 40
 
 const utf8 = new TextEncoder()
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+const JS_IDENT_RE = /^[A-Za-z_$][A-Za-z0-9_$]{0,79}$/
+const ACTION_KEY_RE = /^[A-Za-z_][A-Za-z0-9_.]{0,79}$/
+const SUPPLIER_ACTION_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]{0,79}$/
+
+function isValidJsIdentifier(value) {
+  return typeof value === 'string' && JS_IDENT_RE.test(value) && !FORBIDDEN_KEYS.has(value)
+}
 
 function utf8ByteLength(value) {
   return utf8.encode(String(value)).byteLength
@@ -68,8 +76,12 @@ function parseSketchMenu(raw, depth = 0) {
     const nested = parseSketchMenu(item.items ?? item.menu, depth + 1)
     const nestedTitle = cleanText(item.title ?? item.name, '', 80)
     if (!nested || !nested.items.length) continue
-    if (nestedTitle) items.push({ type: 'submenu', title: nestedTitle, items: nested.items })
-    else items.push(...nested.items)
+    if (nestedTitle) {
+      items.push({ type: 'submenu', title: nestedTitle, items: nested.items })
+    } else {
+      const remaining = 200 - items.length
+      if (remaining > 0) items.push(...nested.items.slice(0, remaining))
+    }
   }
   if (depth === 0 || title) {
     return { ...(title ? { title } : {}), items }
@@ -200,7 +212,7 @@ export function parseSketchManifestValue(raw, options = {}) {
     if (!hasExplicitHandler && !hasRunHandler && selectionActions.length) {
       unsupportedSelectionAction = true
       const finish = actionEntries.find(([key]) => key === 'SelectionChanged.finish')?.[1]
-      if (typeof finish === 'string' && /^[A-Za-z_$][A-Za-z0-9_$]{0,79}$/.test(finish)) {
+      if (isValidJsIdentifier(finish)) {
         const actionIdentifier = cleanText(entry.identifier, 'SelectionChanged.finish', 80)
         selectionHandlers.push({
           identifier: actionIdentifier,
@@ -218,7 +230,16 @@ export function parseSketchManifestValue(raw, options = {}) {
         !actionEntries.some(([key]) => key === 'Startup') &&
         !(actionEntries.length === 1 && actionEntries[0][0] === 'ExportSlices')) continue
     const rawId = cleanText(entry.identifier, `command-${i + 1}`, 80)
-    const identifier = seenIds.has(rawId) ? `${rawId}-${i + 1}` : rawId
+    let identifier = rawId
+    if (seenIds.has(identifier)) {
+      let suffix = i + 1
+      do {
+        const tag = `-${suffix}`
+        const base = rawId.length + tag.length > 80 ? rawId.slice(0, 80 - tag.length).trimEnd() : rawId
+        identifier = `${base}${tag}`
+        suffix += 1
+      } while (seenIds.has(identifier))
+    }
     seenIds.add(identifier)
     const cmdName = cleanText(entry.name, identifier, 80)
     let handler = 'onRun'
@@ -226,29 +247,40 @@ export function parseSketchManifestValue(raw, options = {}) {
     // The explicit handlers.run form wins over a conflicting legacy handler.
     // Keep the legacy fallback for older action declarations without run.
     if (hasRunHandler) {
-      handler = cleanText(handlers?.run, 'onRun', 80)
+      const candidate = handlers.run.trim()
+      if (!isValidJsIdentifier(candidate)) {
+        return fail('invalid_manifest', 'Sketch command handler is invalid')
+      }
+      handler = candidate
       defaultRunHandler = handler === 'onRun'
     } else if (hasExplicitHandler) {
-      handler = cleanText(entry.handler, 'onRun', 80)
+      const candidate = entry.handler.trim()
+      if (!isValidJsIdentifier(candidate)) {
+        return fail('invalid_manifest', 'Sketch command handler is invalid')
+      }
+      handler = candidate
       defaultRunHandler = handler === 'onRun'
     } else if (actionEntries.length) {
       defaultRunHandler = false
       const firstAction = actionEntries[0]?.[1]
       if (typeof firstAction === 'string' && firstAction.trim()) {
-        handler = cleanText(firstAction, 'onRun', 80)
+        const candidate = firstAction.trim()
+        if (!isValidJsIdentifier(candidate)) {
+          return fail('invalid_manifest', 'Sketch command handler is invalid')
+        }
+        handler = candidate
       }
     }
     const actions = handlers?.actions
     const parsedActions = actions && typeof actions === 'object' && !Array.isArray(actions) && Object.keys(actions).length <= 40
       ? Object.fromEntries(Object.entries(actions).filter(([key, value]) =>
-        !['__proto__', 'constructor', 'prototype'].includes(key) && /^[A-Za-z_][A-Za-z0-9_.]{0,79}$/.test(key) &&
-        typeof value === 'string' && /^[A-Za-z_$][A-Za-z0-9_$]{0,79}$/.test(value),
+        !FORBIDDEN_KEYS.has(key) && ACTION_KEY_RE.test(key) && isValidJsIdentifier(value),
       ))
       : undefined
     const supplierActions = obj.suppliesData === true && obj.commands.length === 1 &&
       entry.handler === undefined && handlers?.run === undefined && actions && typeof actions === 'object' && !Array.isArray(actions) && Object.keys(actions).length <= 24
       ? Object.fromEntries(Object.entries(actions).filter(([key, value]) =>
-        !['__proto__', 'constructor', 'prototype'].includes(key) && /^[a-zA-Z_][a-zA-Z0-9_]{0,79}$/.test(key) && typeof value === 'string' && /^[a-zA-Z_$][a-zA-Z0-9_$]{0,79}$/.test(value),
+        !FORBIDDEN_KEYS.has(key) && SUPPLIER_ACTION_KEY_RE.test(key) && isValidJsIdentifier(value),
       ))
       : undefined
     // A supplier action is not a standalone menu command. The local
@@ -265,8 +297,7 @@ export function parseSketchManifestValue(raw, options = {}) {
       for (const key of ['setUp', 'tearDown']) {
         const hook = handlers?.[key]
         if (hook === undefined) continue
-        if (typeof hook !== 'string' || !/^[A-Za-z_$][A-Za-z0-9_$]{0,79}$/.test(hook) ||
-            ['__proto__', 'constructor', 'prototype'].includes(hook)) {
+        if (!isValidJsIdentifier(hook)) {
           return fail('invalid_manifest', 'Sketch command lifecycle handler is invalid')
         }
         lifecycle[key] = hook
@@ -388,14 +419,32 @@ export function buildSketchManifestAdmission(raw, options = {}) {
   if (!full.ok) return full
   const resolveScript = typeof options.resolveScript === 'function' ? options.resolveScript : null
   const resolveOne = spec => {
-    if (!resolveScript) return spec
+    if (!resolveScript) return { ok: true, spec }
     const resolved = resolveScript(spec.script)
-    return typeof resolved === 'string' && resolved && resolved !== spec.script
-      ? { ...spec, script: resolved }
-      : spec
+    if (resolved === undefined || resolved === null || resolved === spec.script) return { ok: true, spec }
+    const normalized = normalizeScriptPath(resolved)
+    if (!normalized.ok) {
+      return {
+        ok: false,
+        code: normalized.code,
+        message: normalized.message,
+        desktopMessage: options.desktopMessages === true ? normalized.desktopMessage : normalized.message,
+      }
+    }
+    return { ok: true, spec: normalized.value !== spec.script ? { ...spec, script: normalized.value } : spec }
   }
-  const specs = full.parsed.commands.map(resolveOne)
-  const selectionSpec = full.parsed.selectionFinished ? resolveOne(full.parsed.selectionFinished) : null
+  const specs = []
+  for (const spec of full.parsed.commands) {
+    const resolved = resolveOne(spec)
+    if (!resolved.ok) return resolved
+    specs.push(resolved.spec)
+  }
+  let selectionSpec = null
+  if (full.parsed.selectionFinished) {
+    const resolved = resolveOne(full.parsed.selectionFinished)
+    if (!resolved.ok) return resolved
+    selectionSpec = resolved.spec
+  }
   const index = {
     total: specs.length,
     commands: specs,
@@ -421,8 +470,9 @@ export function buildSketchManifestAdmission(raw, options = {}) {
   let pageCount = null
   if (options.selection !== undefined) {
     if (!Array.isArray(options.selection) || options.selection.length > pageSize ||
+        (specs.length > 0 && options.selection.length === 0) ||
         options.selection.some(identifier => typeof identifier !== 'string')) {
-      return { ok: false, code: 'invalid_manifest', message: `Sketch command subset must list at most ${pageSize} command identifiers`, desktopMessage: 'Invalid plugin manifest' }
+      return { ok: false, code: 'invalid_manifest', message: `Sketch command subset must list 1–${pageSize} command identifiers`, desktopMessage: 'Invalid plugin manifest' }
     }
     const byIdentifier = new Map(specs.map(spec => [spec.identifier, spec]))
     const chosen = []
@@ -511,7 +561,14 @@ export function validateSketchCommandIndex(value) {
   if (!Array.isArray(value.commands) || value.commands.length > SKETCH_MANIFEST_INDEX_ENTRIES) {
     return fail('Sketch command index is invalid')
   }
+  if (!Number.isSafeInteger(value.originalManifestBytes) ||
+      value.originalManifestBytes < 0 ||
+      value.originalManifestBytes > SKETCH_MANIFEST_SCAN_BYTES ||
+      value.truncated !== false) {
+    return fail('Sketch command index is invalid')
+  }
   const commands = []
+  const seenIds = new Set()
   for (const item of value.commands) {
     if (!item || typeof item !== 'object' || Array.isArray(item)) return fail('Sketch command index is invalid')
     const identifier = cleanText(item.identifier, '', 80)
@@ -519,7 +576,10 @@ export function validateSketchCommandIndex(value) {
     const handler = cleanText(item.handler, '', 80)
     const shortcut = cleanShortcut(item.shortcut)
     const normalized = normalizeScriptPath(item.script)
-    if (!identifier || !name || !handler || !normalized.ok) return fail('Sketch command index is invalid')
+    if (!identifier || seenIds.has(identifier) || !name || !isValidJsIdentifier(handler) || !normalized.ok) {
+      return fail('Sketch command index is invalid')
+    }
+    seenIds.add(identifier)
     let actions
     if (item.actions !== undefined) {
       if (!item.actions || typeof item.actions !== 'object' || Array.isArray(item.actions)) {
@@ -530,19 +590,36 @@ export function validateSketchCommandIndex(value) {
       actions = {}
       for (const key of keys) {
         const target = item.actions[key]
-        if (!/^[A-Za-z_][A-Za-z0-9_.]{0,79}$/.test(key) || typeof target !== 'string' ||
-            !/^[A-Za-z_$][A-Za-z0-9_$]{0,79}$/.test(target)) {
+        if (FORBIDDEN_KEYS.has(key) || !ACTION_KEY_RE.test(key) || !isValidJsIdentifier(target)) {
           return fail('Sketch command index is invalid')
         }
         actions[key] = target
+      }
+    }
+    let supplierActions
+    if (item.supplierActions !== undefined) {
+      if (!item.supplierActions || typeof item.supplierActions !== 'object' || Array.isArray(item.supplierActions)) {
+        return fail('Sketch command index is invalid')
+      }
+      const keys = Object.keys(item.supplierActions)
+      if (keys.length === 0 || keys.length > 24) return fail('Sketch command index is invalid')
+      supplierActions = {}
+      for (const key of keys) {
+        const target = item.supplierActions[key]
+        if (FORBIDDEN_KEYS.has(key) || !SUPPLIER_ACTION_KEY_RE.test(key) || !isValidJsIdentifier(target)) {
+          return fail('Sketch command index is invalid')
+        }
+        supplierActions[key] = target
+      }
+      if (!Object.hasOwn(supplierActions, 'Startup')) {
+        return fail('Sketch command index is invalid')
       }
     }
     const lifecycle = {}
     for (const key of ['setUp', 'tearDown']) {
       const hook = item[key]
       if (hook === undefined) continue
-      if (typeof hook !== 'string' || !/^[A-Za-z_$][A-Za-z0-9_$]{0,79}$/.test(hook) ||
-          ['__proto__', 'constructor', 'prototype'].includes(hook)) return fail('Sketch command index lifecycle handler is invalid')
+      if (!isValidJsIdentifier(hook)) return fail('Sketch command index lifecycle handler is invalid')
       lifecycle[key] = hook
     }
     commands.push({
@@ -554,14 +631,14 @@ export function validateSketchCommandIndex(value) {
       ...(shortcut ? { shortcut } : {}),
       ...(item.defaultRunHandler === true ? { defaultRunHandler: true } : {}),
       ...(actions && Object.keys(actions).length ? { actions } : {}),
+      ...(supplierActions ? { supplierActions } : {}),
     })
   }
   if (value.total !== commands.length) return fail('Sketch command index is invalid')
   const index = {
     total: commands.length,
     commands,
-    originalManifestBytes: Number.isSafeInteger(value.originalManifestBytes) && value.originalManifestBytes >= 0
-      ? value.originalManifestBytes : 0,
+    originalManifestBytes: value.originalManifestBytes,
     truncated: false,
   }
   if (utf8ByteLength(JSON.stringify(index)) > SKETCH_MANIFEST_INDEX_BYTES) {
@@ -575,17 +652,41 @@ export function validateSketchManifestSubset(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
   const integer = (key, min = 0, max = Number.MAX_SAFE_INTEGER) =>
     Number.isSafeInteger(value[key]) && value[key] >= min && value[key] <= max ? value[key] : null
-  const total = integer('total')
-  const admitted = integer('admitted')
-  const omitted = integer('omitted')
-  const originalManifestBytes = integer('originalManifestBytes')
+  const total = integer('total', 0, SKETCH_MANIFEST_INDEX_ENTRIES)
+  const admitted = integer('admitted', 0, SKETCH_MANIFEST_ADMITTED_COMMANDS)
+  const omitted = integer('omitted', 0, SKETCH_MANIFEST_INDEX_ENTRIES)
+  const originalManifestBytes = integer('originalManifestBytes', 0, SKETCH_MANIFEST_SCAN_BYTES)
   const manifestBytes = integer('manifestBytes', 0, 64 * 1024)
   if (total === null || admitted === null || omitted === null || originalManifestBytes === null || manifestBytes === null ||
-      admitted > SKETCH_MANIFEST_ADMITTED_COMMANDS || admitted + omitted !== total) return null
-  const page = value.page === null ? null : integer('page')
+      admitted + omitted !== total || (admitted > 0 && manifestBytes === 0)) return null
+  const page = value.page === null ? null : integer('page', 0, SKETCH_MANIFEST_INDEX_ENTRIES)
   const pageSize = integer('pageSize', 1, SKETCH_MANIFEST_ADMITTED_COMMANDS)
-  const pageCount = value.pageCount === null ? null : integer('pageCount', 1)
-  if (pageSize === null || (page === null) !== (value.page === null) || (pageCount === null) !== (value.pageCount === null)) return null
+  const pageCount = value.pageCount === null ? null : integer('pageCount', 1, SKETCH_MANIFEST_INDEX_ENTRIES)
+  if (pageSize === null || admitted > pageSize ||
+      (page === null) !== (value.page === null) ||
+      (pageCount === null) !== (value.pageCount === null) ||
+      (page === null) !== (pageCount === null)) return null
+  if (page !== null && pageCount !== null) {
+    const expectedPageCount = Math.max(1, Math.ceil(total / pageSize))
+    if (pageCount !== expectedPageCount || page >= pageCount) return null
+  }
+  let admittedIdentifiers
+  if (value.admittedIdentifiers !== undefined) {
+    if (!Array.isArray(value.admittedIdentifiers) || value.admittedIdentifiers.length !== admitted) return null
+    const seen = new Set()
+    admittedIdentifiers = []
+    for (const rawId of value.admittedIdentifiers) {
+      const id = cleanText(rawId, '', 80)
+      if (!id || id !== rawId || seen.has(id)) return null
+      seen.add(id)
+      admittedIdentifiers.push(id)
+    }
+  }
+  let indexBytes
+  if (value.indexBytes !== undefined) {
+    indexBytes = integer('indexBytes', 0, SKETCH_MANIFEST_INDEX_BYTES)
+    if (indexBytes === null) return null
+  }
   return {
     total,
     admitted,
@@ -593,7 +694,9 @@ export function validateSketchManifestSubset(value) {
     page,
     pageSize,
     pageCount,
+    ...(admittedIdentifiers !== undefined ? { admittedIdentifiers } : {}),
     originalManifestBytes,
     manifestBytes,
+    ...(indexBytes !== undefined ? { indexBytes } : {}),
   }
 }

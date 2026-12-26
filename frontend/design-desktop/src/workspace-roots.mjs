@@ -338,17 +338,33 @@ export class WorkspaceRoots {
     return { status: 'ok', ...publicRoot(this.current, this.#locale()), canSwitch: this.canSwitch(), workspaceId: workspaceScopeId(this.current) }
   }
   async stage(useDefault = false) {
+    if (typeof useDefault !== 'boolean') throw failure('WORKSPACE_ROOT_INVALID')
     if (!this.current) throw failure('WORKSPACE_ROOT_UNAVAILABLE')
     this.pending = undefined
     if (!this.canSwitch()) throw failure('WORKSPACE_ROOT_PEERS')
     const selected = useDefault ? undefined : await this.chooseDirectory()
     if (!useDefault && selected === undefined) return { status: 'cancelled' }
+    if (!this.current) throw failure('WORKSPACE_ROOT_UNAVAILABLE')
+    if (!this.canSwitch()) throw failure('WORKSPACE_ROOT_PEERS')
     const root = await this.prepare(selected)
+    if (!this.current) throw failure('WORKSPACE_ROOT_UNAVAILABLE')
+    if (!this.canSwitch()) throw failure('WORKSPACE_ROOT_PEERS')
     // A user-initiated switch still proves the candidate stores open in a
     // short-lived candidate backend before the current root is abandoned and
     // the app relaunches. Startup instead retains its verified backend.
-    if (root.storagePath !== this.current.storagePath) await this.probe(this.config(root))
+    let discard
+    try {
+      if (root.storagePath !== this.current.storagePath) {
+        discard = await this.probe(this.config(root))
+      }
+    } finally {
+      if (typeof discard === 'function') await discard()
+    }
+    if (!this.current) throw failure('WORKSPACE_ROOT_UNAVAILABLE')
+    if (!this.canSwitch()) throw failure('WORKSPACE_ROOT_PEERS')
     await this.verify(root)
+    if (!this.current) throw failure('WORKSPACE_ROOT_UNAVAILABLE')
+    if (!this.canSwitch()) throw failure('WORKSPACE_ROOT_PEERS')
     const selectionId = randomUUID()
     this.pending = { selectionId, root, expires: Date.now() + 10 * 60_000 }
     return { status: 'ok', selectionId, ...publicRoot(root, this.#locale()) }

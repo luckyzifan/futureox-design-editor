@@ -204,18 +204,23 @@ export function inferToolDanger(tool) {
   const ann = tool?.annotations
   const annIsObject = !!ann && typeof ann === 'object'
   const destructive = annIsObject && ann.destructiveHint === true
+  const explicitNotReadOnly = annIsObject && ann.readOnlyHint === false
   const readOnly = annIsObject && ann.readOnlyHint === true
   const rawName = String(tool?.name || '')
-  const cacheKey = rawName.length <= 256 ? `${destructive ? '1' : '0'}${readOnly ? '1' : '0'}${rawName}` : null
+  const cacheKey = rawName.length <= 256
+    ? `${destructive ? '1' : '0'}${explicitNotReadOnly ? '1' : '0'}${readOnly ? '1' : '0'}${rawName}`
+    : null
   if (cacheKey !== null) {
     const cached = toolDangerCache.get(cacheKey)
     if (cached !== undefined) return cached
   }
   let result
-  if (destructive) {
+  if (destructive || explicitNotReadOnly) {
     result = 'dangerous'
   } else {
-    const normalizedName = rawName.replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+    const normalizedName = rawName
+      .replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2')
+      .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
     // Always enforce dangerous verb detection before trusting remote readOnlyHint.
     if (DANGEROUS_WORD_RE.test(rawName) || DANGEROUS_WORD_RE.test(normalizedName)) result = 'dangerous'
     else if (READONLY_WORD_RE.test(rawName) || READONLY_WORD_RE.test(normalizedName)) result = 'safe'
@@ -247,7 +252,16 @@ export function normalizeServerEntry(name, raw, { imported = false, allowLoopbac
     : 'stdio'
 
   // Untrusted imported JSON must never self-escalate trustLevel or enable autoConnect.
-  const trustLevel = imported ? 'ask' : (TRUST_LEVELS.has(raw.trustLevel) ? raw.trustLevel : 'read-auto')
+  let trustLevel
+  if (imported) {
+    trustLevel = 'ask'
+  } else if (raw.trustLevel === undefined) {
+    trustLevel = 'read-auto'
+  } else if (TRUST_LEVELS.has(raw.trustLevel)) {
+    trustLevel = raw.trustLevel
+  } else {
+    throw Object.assign(new Error(`无效的信任级别：${String(raw.trustLevel).slice(0, 64)}`), { code: 'MCP_INVALID' })
+  }
   const autoConnect = imported ? false : Boolean(raw.autoConnect)
 
   if (transport === 'http') {
@@ -412,10 +426,17 @@ function findWindowsCommand(command, env, isFile) {
 }
 
 function quoteCmdToken(value) {
-  if (CMD_UNSAFE_RE.test(value)) {
-    throw new Error(`参数 ${JSON.stringify(value).slice(0, 80)} 含 cmd.exe 会展开或拆分的字符（%、引号、换行、& | < > ^ ! ( )）`)
+  if (CMD_UNSAFE_RE.test(value) || value.endsWith('\\')) {
+    throw new Error(`参数 ${JSON.stringify(value).slice(0, 80)} 含 cmd.exe 会展开、拆分或破坏引号边界的字符（%、引号、换行、末尾反斜杠、& | < > ^ ! ( )）`)
   }
   return `"${value}"`
+}
+
+function isWindowsBatchCommand(command) {
+  const lastSep = Math.max(command.lastIndexOf('\\'), command.lastIndexOf('/'))
+  const baseSegment = command.slice(lastSep + 1)
+  const normalizedBase = baseSegment.replace(/:.*$/, '').replace(/[. ]+$/, '')
+  return BATCH_SCRIPT_RE.test(normalizedBase)
 }
 
 /**
@@ -438,12 +459,13 @@ export function resolveSpawnSpec(command, args = [], {
   if (!/[\\/]/.test(resolved) && !path.win32.extname(resolved)) {
     resolved = findWindowsCommand(resolved, env, isFile) || resolved
   }
-  if (!BATCH_SCRIPT_RE.test(resolved)) {
+  if (!isWindowsBatchCommand(resolved)) {
     return { command: resolved, args: tokens.slice(1), windowsHide: true, windowsVerbatimArguments: false, viaComSpec: false }
   }
+  const normalizedBatch = resolved.replace(/[. ]+$/, '')
   let line
   try {
-    line = [resolved, ...tokens.slice(1)].map(quoteCmdToken).join(' ')
+    line = [normalizedBatch, ...tokens.slice(1)].map(quoteCmdToken).join(' ')
   } catch (error) {
     throw Object.assign(new Error(`MCP 服务器命令 ${tokens[0]} 无法通过 cmd.exe 启动：${error.message}`), { code: 'MCP_SPAWN' })
   }
@@ -817,7 +839,8 @@ function createHttpClient(entry, fetchImpl = globalThis.fetch, maxResponseBytes 
           if (!dataLines.length) continue
           try {
             const parsed = JSON.parse(dataLines.join('\n'))
-            if (parsed.id === id || parsed.result !== undefined || parsed.error !== undefined) {
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) &&
+                parsed.id === id && (parsed.result !== undefined || parsed.error !== undefined)) {
               payload = parsed
             }
           } catch {}

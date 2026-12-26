@@ -27,7 +27,10 @@ function assertPlainHolderValue(holder, key) {
   const original = holder && typeof holder === 'object' ? holder[key] : undefined
   if (original === null || typeof original !== 'object') return
   if (typeof original.toJSON === 'function') throw new TypeError('Invalid plain document JSON')
-  if (Array.isArray(original)) return
+  if (Array.isArray(original)) {
+    if (Object.getPrototypeOf(original) !== Array.prototype) throw new TypeError('Invalid plain document JSON')
+    return
+  }
   const prototype = Object.getPrototypeOf(original)
   if (prototype !== Object.prototype && prototype !== null) throw new TypeError('Invalid plain document JSON')
 }
@@ -315,7 +318,10 @@ function projectChild(holder, key, parentMode, options, ancestors) {
     validateRawSubtree(value, options.validate, ancestors)
     return value
   }
-  if (isDefaultOmission(parentMode, key, value, holder)) return undefined
+  if (isDefaultOmission(parentMode, key, value, holder)) {
+    validateRawSubtree(value, options.validate, ancestors)
+    return undefined
+  }
   const childMode = compactChildMode(parentMode, key, value, holder)
   return projectValue(value, childMode, options, ancestors)
 }
