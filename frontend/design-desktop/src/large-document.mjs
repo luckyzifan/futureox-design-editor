@@ -5,9 +5,33 @@ import { assertIndependentExport } from './independent-export.mjs'
 import { DOCUMENT_BYTE_LIMIT } from './document-capacity.mjs'
 import { isCanonicalBase64 } from './document-transport.mjs'
 import { desktopText } from './native-locale.mjs'
-import { appendMissingExtension } from './save-filename.mjs'
+import { appendMissingExtension, WINDOWS_RESERVED_FILENAME_RE } from './save-filename.mjs'
 
 export { isCanonicalBase64 }
+
+function sanitizeExportName(raw, fallback) {
+  const cleaned = String(raw ?? '')
+    .replace(/[\u0000-\u001f\u007f-\u009f]/g, '_')
+    .replace(/\.{2,}/g, '')
+    .replace(/[\/\\:*?"<>|]/g, '_')
+    .replace(/^[. ]+|[. ]+$/g, '')
+    .slice(0, 120)
+    .replace(/^[. ]+|[. ]+$/g, '')
+  if (!cleaned || /^_+$/.test(cleaned)) return fallback
+  return WINDOWS_RESERVED_FILENAME_RE.test(cleaned)
+    ? cleaned.replace(WINDOWS_RESERVED_FILENAME_RE, '$1_')
+    : cleaned
+}
+
+function snapshotCacheKey(scope, navigationPreview, navigationWindow) {
+  const preview = navigationPreview ? '1' : '0'
+  const win = navigationWindow
+    ? [navigationWindow.x, navigationWindow.y, navigationWindow.width, navigationWindow.height]
+      .map(n => (Object.is(n, -0) ? '0' : String(n)))
+      .join(',')
+    : ''
+  return `${scope ?? ''}\n${preview}\n${win}`
+}
 
 const object = value => value && typeof value === 'object' && !Array.isArray(value)
 const integer = value => Number.isSafeInteger(value) && value >= 0
@@ -69,18 +93,18 @@ export class LargeDocumentHost {
   #text() { return desktopText[this.getLocale?.()] ?? desktopText['zh-CN'] }
   #rememberScene(snapshot) {
     if(!snapshot || snapshot.openingMaterial!==undefined)return
-    const key=`${snapshot.revision}\n${snapshot.scope??''}`
+    const key=`${snapshot.revision}\n${snapshot.cacheKey??''}`
     this.#rememberedScenes.delete(key)
     this.#rememberedScenes.set(key,snapshot)
     while(this.#rememberedScenes.size>4)this.#rememberedScenes.delete(this.#rememberedScenes.keys().next().value)
   }
-  #recallScene(revision,scope) {
-    const snapshot=this.#rememberedScenes.get(`${revision}\n${scope??''}`)
-    return snapshot && snapshot.revision===revision && snapshot.scope===scope ? snapshot : undefined
+  #recallScene(revision,scope,cacheKey) {
+    const snapshot=this.#rememberedScenes.get(`${revision}\n${cacheKey??''}`)
+    return snapshot && snapshot.revision===revision && snapshot.scope===scope && snapshot.cacheKey===cacheKey ? snapshot : undefined
   }
   #evictSnapshot(snapshot) {
     if(!snapshot)return
-    const key=`${snapshot.revision}\n${snapshot.scope??''}`
+    const key=`${snapshot.revision}\n${snapshot.cacheKey??''}`
     if(this.#rememberedScenes.get(key)===snapshot)this.#rememberedScenes.delete(key)
   }
   async #probeSnapshotDisk(snapshot) {
@@ -234,8 +258,8 @@ export class LargeDocumentHost {
         (value.offset===0 && (!Array.isArray(result.pages)||result.pages.some(p=>!Array.isArray(p)||typeof p[0]!=='string'||typeof p[1]!=='string'||!integer(p[2]))))) throw Error('Invalid opening view response')
     const checkImage=(image,side,limit)=>{
       if (!image||!integer(image.index)||image.index>=result.total||typeof image.png!=='string'||image.png.length>limit) throw Error('Invalid material thumbnail')
-      const b=Buffer.from(image.png.slice(0,32),'base64')
-      if (b.length<24||b.readUInt32BE(0)!==0x89504e47||b.readUInt32BE(4)!==0x0d0a1a0a||
+      const b=Buffer.from(image.png,'base64')
+      if (b.length<24||!isCanonicalBase64(image.png,b.length)||b.readUInt32BE(0)!==0x89504e47||b.readUInt32BE(4)!==0x0d0a1a0a||
           b.toString('ascii',12,16)!=='IHDR'||![b.readUInt32BE(16),b.readUInt32BE(20)].every(n=>n>=1&&n<=side)||b.readUInt32BE(16)*b.readUInt32BE(20)>384*384) throw Error('Invalid material PNG')
     }
     for (const image of result.images)checkImage(image,384,192*1024)
@@ -253,9 +277,8 @@ export class LargeDocumentHost {
     const {materialSnapshot,materialDisplay:untrustedDisplay,...view}=result
     if(materialSnapshot && active.opening && this.#active===active && material!==undefined && active.openingSelection===material && active.status.revision===0){
       const keys=['preview-'+value.material], scope=createHash('sha256').update(keys[0]).digest('hex')
-      const source=active.snapshot?.scope===scope ? active.snapshot.public :
-        this.#publishSnapshot(active,{owner,expectedRevision:0},materialSnapshot,keys,scope)
-      active.snapshot.openingMaterial=material
+      const source=active.snapshot?.openingMaterial===material && active.snapshot?.scope===scope ? active.snapshot.public :
+        this.#publishSnapshot(active,{owner,expectedRevision:0},materialSnapshot,keys,scope,undefined,material)
       view.materialDisplay={...source,openingMaterial:material}
     }
     return {status:'ok',...view}
@@ -308,23 +331,24 @@ export class LargeDocumentHost {
          Object.keys(b).length!==4||!(b.width>0&&b.height>0)||![b.x+b.width,b.y+b.height].every(Number.isFinite))
         throw Error('Invalid material navigation window')
     }
-    if(active.snapshot?.revision===active.status.revision && active.snapshot.scope===scope){
+    const cacheKey=snapshotCacheKey(scope,value.navigationPreview,value.navigationWindow)
+    if(active.snapshot?.revision===active.status.revision && active.snapshot.scope===scope && active.snapshot.cacheKey===cacheKey && active.snapshot.openingMaterial===undefined){
       if(await this.#snapshotIntact(active.snapshot))return {status:'ok',...active.snapshot.public}
       this.#evictSnapshot(active.snapshot)
       active.snapshot=undefined
     }
-    const remembered=this.#recallScene(active.status.revision,scope)
+    const remembered=this.#recallScene(active.status.revision,scope,cacheKey)
     if(remembered){
       if(await this.#snapshotIntact(remembered)){active.snapshot=remembered;return {status:'ok',...remembered.public}}
       this.#evictSnapshot(remembered)
     }
     const result=await this.request('large.canvasSnapshot',value)
     this.#check(value,fields)
-    const published=this.#publishSnapshot(active,value,result,keys,scope)
+    const published=this.#publishSnapshot(active,value,result,keys,scope,cacheKey)
     await this.#probeSnapshotDisk(active.snapshot)
     return {status:'ok',...published}
   }) }
-  #publishSnapshot(active,value,result,keys,scope) {
+  #publishSnapshot(active,value,result,keys,scope,cacheKey=snapshotCacheKey(scope,value.navigationPreview,value.navigationWindow),openingMaterial=undefined) {
     const suffix=scope?'-'+scope:''
     const box=result?.bounds
     if(!object(result)||result.owner?.documentId!==value.owner.documentId||result.owner?.sessionEpoch!==value.owner.sessionEpoch||result.revision!==value.expectedRevision||
@@ -340,7 +364,7 @@ export class LargeDocumentHost {
       !Array.isArray(result.warnings)||result.warnings.some(value=>typeof value!=='string'))throw Error('Invalid native canvas snapshot')
     const token=randomUUID(),revision=result.revision
     const descriptor=Object.freeze({path:result.path,store:Object.freeze({...result.store,footerHash:Object.freeze([...result.store.footerHash])}),documentId:value.owner.documentId,pageId:result.pageId,stageId:result.stageId,nodes:result.nodes})
-    const snapshot={token,revision,scope,descriptor,public:{...(keys?{materialKeys:keys}:{}),owner:{...value.owner},revision,token,bytes:result.bytes,nodes:result.nodes,roots:result.roots,
+    const snapshot={token,revision,scope,cacheKey,openingMaterial,descriptor,public:{...(keys?{materialKeys:keys}:{}),owner:{...value.owner},revision,token,bytes:result.bytes,nodes:result.nodes,roots:result.roots,
       pageId:result.pageId,stageId:result.stageId,bounds:{...box},warnings:[...result.warnings],rasterProfile:result.rasterProfile,colorManaged:result.colorManaged}}
     active.snapshot=snapshot
     this.#rememberScene(snapshot)
@@ -364,8 +388,8 @@ export class LargeDocumentHost {
         image.width !== Math.min(side,Math.ceil(bounds.width*image.scale)) ||
         image.height !== Math.min(side,Math.ceil(bounds.height*image.scale)) ||
         typeof image.png !== 'string' || image.png.length > 360000) throw Error('Invalid source preview')
-    const bytes = Buffer.from(image.png.slice(0,32),'base64')
-    if (bytes.length < 24 || bytes.readUInt32BE(0) !== 0x89504e47 || bytes.readUInt32BE(4) !== 0x0d0a1a0a ||
+    const bytes = Buffer.from(image.png,'base64')
+    if (bytes.length < 24 || !isCanonicalBase64(image.png, bytes.length) || bytes.readUInt32BE(0) !== 0x89504e47 || bytes.readUInt32BE(4) !== 0x0d0a1a0a ||
         bytes.toString('ascii',12,16) !== 'IHDR' || bytes.readUInt32BE(16) !== image.width || bytes.readUInt32BE(20) !== image.height) throw Error('Invalid source preview PNG')
     return {status:'ok',phase:'ready',...(scoped?{bounds}:{}),width:image.width,height:image.height,scale:image.scale,png:image.png}
   }
@@ -396,6 +420,8 @@ export class LargeDocumentHost {
     const active=this.#check(value,['owner','expectedRevision','key','json','expectedHash']);this.#key(value.key)
     if(typeof value.json!=='string'||Buffer.byteLength(value.json)>2*1024**2||typeof value.expectedHash!=='string'||!/^[0-9a-f]{64}$/.test(value.expectedHash))throw Error('Invalid JSON fragment edit')
     active.status=admitLargeStatus(await this.request('large.apply',{...value,requestId:randomUUID()}),active.status.owner)
+    this.#rememberedScenes.clear()
+    active.snapshot=undefined
     return {status:'ok',...active.status}
   }) }
   async project(value) {
@@ -422,6 +448,8 @@ export class LargeDocumentHost {
     const limit = active.status.format === 'json' ? DOCUMENT_BYTE_LIMIT : 2*1024**2
     if(typeof value.json!=='string'||Buffer.byteLength(value.json)>limit)throw Error('Canvas working set exceeds the session allowance')
     active.status=admitLargeStatus(await this.request('large.commitCanvas',{...value,requestId:randomUUID()}),active.status.owner)
+    this.#rememberedScenes.clear()
+    active.snapshot=undefined
     return {status:'ok',...active.status}
   }) }
   async scene(value) { return this.#exclusive(async()=>{
@@ -475,27 +503,30 @@ export class LargeDocumentHost {
     const active=this.#check(value,['owner','expectedRevision','key','json']);this.#key(value.key)
     if(typeof value.json!=='string'||Buffer.byteLength(value.json)>2*1024**2)throw Error('Source edit transaction exceeds 2 MiB')
     active.status=admitLargeStatus(await this.request('large.sceneCommit',{...value,requestId:randomUUID()}),active.status.owner)
+    this.#rememberedScenes.clear()
+    active.snapshot=undefined
     return {status:'ok',...active.status}
   }) }
   async history(kind,value) { return this.#exclusive(async()=>{
     if(!['undo','redo'].includes(kind))throw Error('Invalid JSON history action')
     const active=this.#check(value,['owner','expectedRevision'])
     active.status=admitLargeStatus(await this.request('large.'+kind,{...value,requestId:randomUUID()}),active.status.owner)
+    this.#rememberedScenes.clear()
+    active.snapshot=undefined
     return {status:'ok',...active.status}
   }) }
   async export(value) { return this.#exclusive(async()=>{
     const fieldsAllowed=['owner','expectedRevision','selection','selectionName']
     const active=this.#check(value,fieldsAllowed),window=this.window(),target=value.selection
-    let defaultPath=active.status.name.replace(/\.(json|sketch)$/i,`-edited.${active.status.format}`)
+    const baseName=active.status.name.replace(/\.(json|sketch)$/i,'')
+    let defaultPath=`${sanitizeExportName(baseName,'document')}-edited.${active.status.format}`
     if(target!==undefined){
       fields(target,['pageId','nodeIds'])
       const validId=id=>typeof id==='string' && id.length>0 && id.length<=128
       if(active.status.format!=='sketch'||!validId(target.pageId)||!Array.isArray(target.nodeIds)||!target.nodeIds.length||
          target.nodeIds.length>1000||!target.nodeIds.every(validId)||new Set(target.nodeIds).size!==target.nodeIds.length)throw Error('Invalid Sketch selection')
       if(typeof value.selectionName!=='string')throw Error('Missing selection name')
-      const rawName=value.selectionName.replace(/[\x00-\x1f\/\\:*?"<>|]/g,'_').replace(/^[. ]+|[. ]+$/g,'').slice(0,120)
-      const name=/^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i.test(rawName)?rawName.replace(/^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?=\.|$)/i,'$1_'):rawName
-      defaultPath=(name||'Selection')+'.sketch'
+      defaultPath=`${sanitizeExportName(value.selectionName,'Selection')}.sketch`
     }
     const text = this.#text()
     const selected=await this.dialog.showSaveDialog(window,{

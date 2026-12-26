@@ -48,6 +48,7 @@ function fixture() {
       groupBehavior: 1, clippingBehavior: 1, style: { _class: 'style', fills: [] },
       layers: [leaf], exportOptions: preset() },
     { ...leaf, name: 'Other', do_objectID: id(5), frame: rect(80.25, 0, 32, 16), exportOptions: preset(80) },
+    { ...leaf, name: 'Whole', do_objectID: id(8), frame: rect(160, 0, 32, 16), exportOptions: preset(80) },
     { ...leaf, name: 'Color', do_objectID: id(6), frame: rect(0, 80, 48, 48), exportOptions: preset(),
       style: { ...leaf.style, fills: [{ ...leaf.style.fills[0], fillType: 1, gradient }] } },
     { ...leaf, name: 'Fade', do_objectID: id(7), frame: rect(80, 80, 48, 48), exportOptions: preset(),
@@ -145,11 +146,20 @@ try {
   await verify('Logo@50w.png', 50, 38)
   await setSize('50h')
   await verify('Logo@50h.png', 67, 50)
+  // Native Sketch 2026.4.2 (238559) `sketchtool export layers` with preset 80w
+  // (absoluteSize=80, visibleScaleType=1, shouldTrim=false) exports 80x40 on
+  // an integer origin (X=160, Y=0, 32x16, no subpixel warning) and 79x39 on
+  // fractional origin X=80.25 (33px snapped base box, subpixel warning shown).
+  await row(8).click()
+  await expect(trim).not.toBeChecked()
+  await expect(size).toHaveValue('80w')
+  await expect(panel.locator('.sketch-export-warning')).toHaveCount(0)
+  await verify('Whole@80w.png', 80, 40)
   await row(5).click()
   await expect(trim).not.toBeChecked()
   await expect(size).toHaveValue('80w')
   await expect(panel.locator('.sketch-export-warning')).toBeVisible()
-  await verify('Other@80w.png', 80, 40)
+  await verify('Other@80w.png', 79, 39)
   await layout('Figma')
   await expect(trim).toHaveCount(0)
   await expect(panel.locator('.sketch-export-warning')).toHaveCount(0)
