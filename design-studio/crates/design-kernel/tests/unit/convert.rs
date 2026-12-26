@@ -5243,3 +5243,63 @@ fn issue_3882_materials_sketch_roundtrip_preserves_tent_backdrop_blur_and_stripe
     let reopened_png = render(&reopened, &reopened_page.id);
     assert_eq!(source_png, reopened_png);
 }
+
+#[test]
+fn sketch_2026_ordinary_group_preserves_horizontal_sizing_relative_width() {
+    let encoded = gap_test_files(
+        json!([
+            {
+                "_class": "group",
+                "do_objectID": "grp",
+                "name": "Card Group",
+                "groupBehavior": 0,
+                "groupLayout": { "_class": "MSImmutableFreeformGroupLayout" },
+                "frame": { "x": 100, "y": 50, "width": 328, "height": 104 },
+                "layers": [
+                    {
+                        "_class": "text",
+                        "do_objectID": "txt",
+                        "name": "Body",
+                        "frame": { "x": 94, "y": 9, "width": 226, "height": 58 },
+                        "horizontalSizing": 3,
+                        "verticalSizing": 1,
+                        "horizontalPins": 0,
+                        "verticalPins": 0,
+                        "resizingConstraint": 47,
+                        "attributedString": {
+                            "_class": "attributedString",
+                            "string": "Relative width inside ordinary group",
+                            "attributes": []
+                        }
+                    }
+                ]
+            }
+        ]),
+        json!({}),
+    );
+    let doc = import_sketch(&encoded).unwrap();
+    let group = &doc.nodes["grp"];
+    assert_eq!(group.kind, "group");
+    let text = &doc.nodes["txt"];
+    let sizing = text.sizing.as_ref().expect("text sizing preserved");
+    assert_eq!(sizing.width, crate::layout::SizeMode::Relative);
+    assert_eq!(sizing.height, crate::layout::SizeMode::Hug);
+    let ratio = sizing.width_ratio.expect("relative width ratio");
+    assert!(
+        (ratio - (226.0 / 328.0)).abs() < 1e-9,
+        "expected ratio 226/328, got {ratio}"
+    );
+    assert!(
+        !import_lossy_of(text)
+            .iter()
+            .any(|warning| warning.contains("modern-layout-untranslated")),
+        "horizontalSizing: 3 in ordinary group must be modeled without lossy fallback"
+    );
+
+    // Round-trip Sketch export preserves horizontalSizing: 3.
+    let re_bytes = export_sketch(&doc).unwrap();
+    let re_files = read_zip(&re_bytes).unwrap();
+    let page = first_exported_page(&re_files);
+    let exported_text = &page["layers"][0]["layers"][0];
+    assert_eq!(exported_text["horizontalSizing"], json!(3));
+}

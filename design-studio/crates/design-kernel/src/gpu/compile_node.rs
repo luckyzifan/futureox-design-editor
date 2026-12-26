@@ -234,7 +234,7 @@ impl<'a> Compiler<'a> {
                     // An ancestor can change the optical meaning without changing a child's
                     // authored paint. Do not reuse standalone subtree color fragments here.
                     if entry.inherited_outline
-                        || (n.mask && n.mask_type.as_deref() == Some("outline"))
+                        || (n.mask && matches!(n.mask_type.as_deref(), Some("outline" | "shape")))
                     {
                         effective_outline = true;
                     } else if let Some(bounds) = self.try_replay_fragment(entry.id)? {
@@ -336,8 +336,8 @@ impl<'a> Compiler<'a> {
     ) -> Result<EnterOutcome<'a>, String> {
         crate::render_cancellation::checkpoint()?;
         let authored = &self.doc.nodes[id];
-        let geometric =
-            inherited_outline || authored.mask && authored.mask_type.as_deref() == Some("outline");
+        let geometric = inherited_outline
+            || (authored.mask && matches!(authored.mask_type.as_deref(), Some("outline" | "shape")));
         let outline = authored.outline_mask_node(inherited_outline).map(Box::new);
         let n = outline.as_deref().unwrap_or(authored);
         if !n.visible {
