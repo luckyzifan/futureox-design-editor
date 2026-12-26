@@ -1,5 +1,5 @@
 import { changeMotion, motionReadOnly } from './motion-editing'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useEditorPanelSlice } from './editor-selectors'
 import { modalKeyDown } from './modal-keyboard'
 import type { Editor } from './engine'
@@ -18,7 +18,6 @@ import {
   TIMELINE_MAX_ZOOM,
   TIMELINE_MIN_ZOOM,
   accumulateRgbaFrames,
-  clampKeyframeTime,
   clampMotionBlur,
   clampTimelineZoom,
   createClip,
@@ -26,13 +25,9 @@ import {
   easeInOut,
   lastKeyframeAtOrBefore,
   motionBlurSubframeTimes,
-  movePropertyKeyframeTime,
-  moveTrackKeyframeTime,
   PlaybackClock,
   recordKeyframe,
   recordPropertyKeyframe,
-  removePropertyKeyframeAt,
-  removeTrackKeyframeAt,
   sampleTrackNumericGraph,
   sameEasing,
   semanticTrackKeyframes,
@@ -42,7 +37,6 @@ import {
   timelineRatio,
   timelineTickLabel,
   timelineTickStepMs,
-  timelineTimeAt,
   type AnimationClip,
   type AnimationPropertyChannel,
   type AnimationSample,
@@ -88,12 +82,13 @@ import {
   type MotionExportResolutionPreset,
 } from './motion-preview'
 import './animation.css'
-
-export type SelectedKeyframe = {
-  nodeId: string
-  timeMs: number
-  channel?: AnimationPropertyChannel
-}
+import { armAutoKeyframe } from './motion-auto-keyframe'
+import { useMotionDock } from './use-motion-dock'
+import { desktopBridge } from './desktop'
+import { useTimelineGrid } from './use-timeline-grid'
+import { useTimelineKeys } from './use-timeline-keys'
+import { duplicateOffset, editTimelineKeys, trackKeys, wouldDropChannels, type SelectedKeyframe } from './timeline-keys'
+export type { SelectedKeyframe } from './timeline-keys'
 
 const PROPERTY_CHANNEL_LABELS: Record<AnimationPropertyChannel, string> = {
   position: '位置',
@@ -342,6 +337,8 @@ export function Timeline({
   selectedKey: controlledSelectedKey,
   onSelectKey,
   onScrub,
+  design = false,
+  fps = 24,
   zoom: controlledZoom,
   onZoomChange,
 }: {
@@ -354,13 +351,19 @@ export function Timeline({
   selectedKey?: SelectedKeyframe | null
   onSelectKey?: (key: SelectedKeyframe | null) => void
   onScrub?: (ms: number) => void
+  design?: boolean
+  fps?: number
   zoom?: number
   onZoomChange?: (zoom: number) => void
 }) {
-  const { tr } = useProfessionalDialogText()
+  const { tr, locale } = useProfessionalDialogText()
+  const grid = useTimelineGrid(design, clip.durationMs, fps, locale)
   const [internalSelectedKey, setInternalSelectedKey] = useState<SelectedKeyframe | null>(null)
   const [internalZoom, setInternalZoom] = useState(1)
   const [expandedTracks, setExpandedTracks] = useState<Record<string, boolean>>({})
+  const expanded = (track: AnimationClip['tracks'][number]) => expandedTracks[track.nodeId] ??
+    ANIMATION_PROPERTY_CHANNELS.some(ch => !!track.properties?.[ch]?.length)
+  const anyExpanded = design && clip.tracks.some(expanded)
   const [scrubbing, setScrubbingState] = useState<{
     pointerId: number | undefined
     target: HTMLElement
@@ -389,31 +392,11 @@ export function Timeline({
   const [contextMenu, setContextMenu] = useState<TimelineContextMenuState | null>(null)
   const [viewMode, setViewMode] = useState<'dopesheet' | 'value' | 'speed'>('dopesheet')
   const [graphChannel, setGraphChannel] = useState<NumericGraphChannel>('positionX')
-  const [drag, setDragState] = useState<{
-    pointerId: number | undefined
-    target: HTMLElement
-    nodeId: string
-    channel?: AnimationPropertyChannel
-    index: number
-    timeMs: number
-    laneLeft: number
-    laneWidth: number
-  } | null>(null)
-  const dragRef = useRef<{
-    pointerId: number | undefined
-    target: HTMLElement
-    nodeId: string
-    channel?: AnimationPropertyChannel
-    index: number
-    timeMs: number
-    laneLeft: number
-    laneWidth: number
-  } | null>(null)
-  const setDrag = (next: typeof dragRef.current) => {
-    dragRef.current = next
-    setDragState(next)
-  }
-  const dragMoved = useRef(false)
+  // A move, undo or collapsed track can unmount the hovered marker without mouseleave.
+  useEffect(() => {
+    setHoveredKey(null)
+    setContextMenu(null)
+  }, [clip, viewMode, expandedTracks])
   const contextMenuRef = useRef<HTMLDivElement>(null)
   const isPrimaryPointerDown = (e: { button?: number; isPrimary?: boolean }) =>
     (e.button === undefined || e.button === 0) && e.isPrimary !== false
@@ -434,14 +417,22 @@ export function Timeline({
         onScrub?.(activeScrub.initialTime)
       }
     }
-    const activeDrag = dragRef.current
-    if (activeDrag) {
-      releaseCapture(activeDrag.target, activeDrag.pointerId)
-      dragMoved.current = false
-      setDrag(null)
-    }
+    keys.cancel()
   }
-  const gestureActive = Boolean(scrubbing || drag)
+  const selectedKey = controlledSelectedKey !== undefined ? controlledSelectedKey : internalSelectedKey
+  const setSelectedKey = (next: SelectedKeyframe | null) => {
+    setInternalSelectedKey(next)
+    onSelectKey?.(next)
+  }
+  const timelineDoc = editor.snapshot().doc
+  const timelineParents = editor.parentMap(timelineDoc)
+  const docNodes = timelineDoc.nodes
+  const pageLocked = motionReadOnly(editor, clip.pageId, timelineDoc)
+  const isTrackLocked = (nodeId: string) => pageLocked || isEffectivelyLocked(timelineDoc, nodeId, timelineParents)
+  const playheadLocalMs = playheadMs === null ? null : Math.max(0, playheadMs - clip.delayMs)
+  const keys = useTimelineKeys({ editor, clip, design, selected: selectedKey, onSelect: setSelectedKey,
+    onTime, onScrub, timeAt: grid.timeAt, playhead: playheadLocalMs ?? time, locked: isTrackLocked })
+  const gestureActive = Boolean(scrubbing || keys.active)
   useEffect(() => {
     if (!gestureActive || typeof window === 'undefined') return
     const onBlur = () => cancelTimelineGestureRef.current(false)
@@ -500,12 +491,6 @@ export function Timeline({
     }
   }, [contextMenu])
 
-  const selectedKey = controlledSelectedKey !== undefined ? controlledSelectedKey : internalSelectedKey
-  const setSelectedKey = (next: SelectedKeyframe | null) => {
-    setInternalSelectedKey(next)
-    onSelectKey?.(next)
-  }
-
   const activeZoom = clampTimelineZoom(controlledZoom !== undefined ? controlledZoom : internalZoom)
   const updateZoom = (next: number) => {
     const clamped = clampTimelineZoom(next)
@@ -522,31 +507,48 @@ export function Timeline({
     }
   }
 
-  const step = timelineTickStepMs(clip.durationMs, activeZoom)
+  const scroll = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const el = scroll.current
+    if (!design || !el) return
+    const wheel = (event: WheelEvent) => {
+      if (!event.ctrlKey || !event.deltaY) return
+      event.preventDefault()
+      event.stopPropagation()
+      if (gestureActive) return
+      const lane = el.querySelector('.animation-ruler-interactive')
+      if (!lane) return
+      const bounds = lane.getBoundingClientRect()
+      const position = timelineRatio(event.clientX - bounds.left, bounds.width)
+      stepZoom(event.deltaY < 0 ? 1 : -1)
+      requestAnimationFrame(() => {
+        if (!lane.isConnected) return
+        const next = lane.getBoundingClientRect()
+        el.scrollLeft += next.left + position * next.width - event.clientX
+      })
+    }
+    el.addEventListener('wheel', wheel, { passive: false })
+    return () => el.removeEventListener('wheel', wheel)
+  }, [activeZoom, viewMode, design, gestureActive])
+  const tick = timelineTickStepMs(clip.durationMs, activeZoom)
+  const step = design && grid.frames ? Math.max(1, Math.round(tick * fps / 1000)) * 1000 / fps : tick
   const ticks = useMemo(() => {
     const list: number[] = []
-    for (let ms = 0; ms <= clip.durationMs; ms += step) list.push(ms)
+    for (let i = 0; Math.round(i * step) < clip.durationMs; i++) list.push(Math.round(i * step))
     if (list[list.length - 1] !== clip.durationMs) list.push(clip.durationMs)
     return list
   }, [clip.durationMs, step])
 
-  const playheadLocalMs = playheadMs === null ? null : Math.max(0, playheadMs - clip.delayMs)
-  const playhead = playheadLocalMs === null ? null : timelineRatio(playheadLocalMs, clip.durationMs)
+  const playhead = !design && playheadLocalMs === null ? null : timelineRatio(playheadLocalMs ?? time, clip.durationMs)
 
   const applyRulerScrub = (clientX: number, laneLeft: number, laneWidth: number) => {
-    const ms = timelineTimeAt(clientX - laneLeft, laneWidth, clip.durationMs)
+    const ms = grid.timeAt(clientX - laneLeft, laneWidth)
     onTime(ms)
     onScrub?.(ms)
   }
 
   const activeGraphTrack =
     clip.tracks.find((t) => t.nodeId === selectedKey?.nodeId) ?? clip.tracks[0]
-  const timelineDoc = editor.snapshot().doc
-  const timelineParents = editor.parentMap(timelineDoc)
-  const docNodes = timelineDoc.nodes
-  const pageLocked = motionReadOnly(editor, clip.pageId, timelineDoc)
-  const isTrackLocked = (nodeId: string) => pageLocked || isEffectivelyLocked(timelineDoc, nodeId, timelineParents)
-
   return (
     <div className="animation-timeline">
       <div className="animation-timeline-toolbar">
@@ -615,6 +617,15 @@ export function Timeline({
             </button>
           )}
         </div>
+        {design && viewMode === 'dopesheet' && <>
+          {grid.controls}
+          <span className="motion-grid-time" data-testid="motion-current-time">{grid.label(playheadLocalMs ?? time)}</span>
+          <button type="button" data-testid="motion-toggle-tracks" aria-expanded={anyExpanded}
+            disabled={!clip.tracks.length}
+            onClick={() => setExpandedTracks(Object.fromEntries(clip.tracks.map(t => [t.nodeId, !anyExpanded])))}>
+            {anyExpanded ? grid.text.collapse : grid.text.expand}
+          </button>
+        </>}
         {hoveredKey && (
           <span className="animation-keyframe-badge" data-testid="timeline-keyframe-badge" role="status">
             {hoveredKey.nodeName}
@@ -645,7 +656,8 @@ export function Timeline({
           }}
         />
       ) : (
-      <div className="animation-timeline-scroll" data-testid="timeline-scroll">
+      <div ref={scroll} className="animation-timeline-scroll" data-testid="timeline-scroll" {...keys.area}>
+        {keys.box && <div className="motion-selection-box" style={keys.box} aria-hidden="true" />}
         <div
           className="animation-timeline-canvas"
           data-testid="timeline-canvas"
@@ -654,7 +666,7 @@ export function Timeline({
           <div className="animation-track animation-ruler">
             <span className="animation-track-label">{tr('时间轴')}</span>
             <div
-              className="animation-track-lane animation-ruler-interactive"
+              className="animation-track-lane animation-ruler-interactive" style={grid.style}
               data-testid="timeline-ruler-lane"
               role="slider"
               tabIndex={0}
@@ -669,7 +681,7 @@ export function Timeline({
                   return
                 }
                 const currentMs = Math.round(playheadLocalMs ?? time)
-                const delta = e.shiftKey ? Math.max(100, step) : 10
+                const delta = e.shiftKey ? Math.max(100, step) : grid.increment || 10
                 let nextMs: number | null = null
                 if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') nextMs = Math.max(0, currentMs - delta)
                 else if (e.key === 'ArrowRight' || e.key === 'ArrowUp') nextMs = Math.min(clip.durationMs, currentMs + delta)
@@ -680,6 +692,7 @@ export function Timeline({
                 if (nextMs === null) return
                 e.preventDefault()
                 e.stopPropagation()
+                if (design && grid.increment) nextMs = grid.timeAt(nextMs, clip.durationMs)
                 onTime(nextMs)
                 onScrub?.(nextMs)
               }}
@@ -726,7 +739,7 @@ export function Timeline({
                   key={ms}
                   style={{ left: `${timelineRatio(ms, clip.durationMs) * 100}%` }}
                 >
-                  <span>{timelineTickLabel(ms, step)}</span>
+                  <span>{design ? grid.label(ms) : timelineTickLabel(ms, step)}</span>
                 </div>
               ))}
               {playhead !== null && (
@@ -753,11 +766,7 @@ export function Timeline({
             const visibleKeyframes = semanticKeyframes.map((keyframe, index) => ({ keyframe, index }))
             const active = lastKeyframeAtOrBefore(semanticKeyframes, time) || semanticKeyframes[0]
             const kind = active?.easing.kind || 'linear'
-            const hasPropertyChannels = Boolean(
-              track.properties &&
-                ANIMATION_PROPERTY_CHANNELS.some((ch) => (track.properties?.[ch]?.length ?? 0) > 0),
-            )
-            const isExpanded = expandedTracks[track.nodeId] ?? hasPropertyChannels
+            const isExpanded = expanded(track)
             return (
               <div key={track.nodeId}>
                 <div
@@ -780,7 +789,7 @@ export function Timeline({
                       .querySelector('.animation-track-lane')
                       ?.getBoundingClientRect()
                     if (!rect) return
-                    const ms = timelineTimeAt(e.clientX - rect.left, rect.width, clip.durationMs)
+                    const ms = grid.timeAt(e.clientX - rect.left, rect.width)
                     changeMotion(editor, clip.pageId, '记录动画关键帧', (d) => {
                       const c = d.animations?.find((x) => x.id === clip.id)
                       if (c) recordKeyframe(d, c, [track.nodeId], ms, easing, false)
@@ -809,9 +818,11 @@ export function Timeline({
                       {isExpanded ? '▾' : '▸'}
                     </button>
                     <span aria-hidden="true">{easingGlyphs[kind]}</span>
-                    <span className="animation-track-name">{nodeName}</span>
+                    {design ? <button type="button" className="animation-track-name"
+                      onClick={() => keys.select(trackKeys(track))}>{nodeName}</button>
+                      : <span className="animation-track-name">{nodeName}</span>}
                   </span>
-                  <div className="animation-track-lane" data-testid={`lane-${track.nodeId}`}>
+                  <div className="animation-track-lane" style={grid.style} data-testid={`lane-${track.nodeId}`}>
                     {ticks.map((ms) => (
                       <div
                         aria-hidden="true"
@@ -828,13 +839,8 @@ export function Timeline({
                       />
                     )}
                     {visibleKeyframes.map(({ keyframe, index }) => {
-                      const liveTime =
-                        drag &&
-                        !drag.channel &&
-                        drag.nodeId === track.nodeId &&
-                        drag.index === index
-                          ? drag.timeMs
-                          : keyframe.timeMs
+                      const point = { nodeId: track.nodeId, timeMs: keyframe.timeMs }
+                      const liveTime = keys.liveTime(point)
                       return (
                         <button
                           type="button"
@@ -847,12 +853,7 @@ export function Timeline({
                               ? 'true'
                               : undefined
                           }
-                          aria-pressed={
-                            (selectedKey?.nodeId === track.nodeId &&
-                              !selectedKey.channel &&
-                              selectedKey.timeMs === keyframe.timeMs) ||
-                            (!selectedKey?.channel && keyframe.timeMs === time)
-                          }
+                          aria-pressed={keys.byId(point) || (!design && !selectedKey?.channel && keyframe.timeMs === time)}
                           className="animation-keyframe"
                           key={`${index}:${keyframe.timeMs}`}
                           style={{ left: `${timelineRatio(liveTime, clip.durationMs) * 100}%` }}
@@ -868,7 +869,7 @@ export function Timeline({
                           onContextMenu={(e) => {
                             e.preventDefault()
                             e.stopPropagation()
-                            setSelectedKey({ nodeId: track.nodeId, timeMs: keyframe.timeMs })
+                            if (!keys.byId(point)) keys.select([point])
                             setContextMenu({
                               x: e.clientX,
                               y: e.clientY,
@@ -877,112 +878,7 @@ export function Timeline({
                               index,
                             })
                           }}
-                          onClick={() => {
-                            if (dragMoved.current) {
-                              dragMoved.current = false
-                              return
-                            }
-                            setSelectedKey({ nodeId: track.nodeId, timeMs: keyframe.timeMs })
-                            onTime(keyframe.timeMs)
-                          }}
-                          onKeyDown={(e) => {
-                            if (e.key !== 'Delete' && e.key !== 'Backspace') return
-                            e.preventDefault()
-                            e.stopPropagation?.()
-                            if (trackLocked) return
-                            const result = changeMotion(editor, clip.pageId, '删除关键帧', (d) => {
-                              const c = d.animations?.find((x) => x.id === clip.id),
-                                target = c?.tracks.find((t) => t.nodeId === track.nodeId)
-                              if (!c || !target) return
-                              if (!removeTrackKeyframeAt(target, index, c.durationMs, d)) return
-                              // Dropping the last keyframe drops the row as well.
-                              if (!semanticTrackKeyframes(target).length)
-                                c.tracks = c.tracks.filter((t) => t !== target)
-                            })
-                            if (result.status === 'committed' && selectedKey?.nodeId === track.nodeId && !selectedKey.channel) {
-                              setSelectedKey(null)
-                            }
-                          }}
-                          onPointerDown={(e) => {
-                            if (trackLocked || !isPrimaryPointerDown(e)) return
-                            const rect = (e.currentTarget as HTMLElement)
-                              .closest('.animation-track-lane')
-                              ?.getBoundingClientRect()
-                            if (!rect || !(rect.width > 0)) return
-                            e.currentTarget.setPointerCapture?.(e.pointerId)
-                            dragMoved.current = false
-                            setDrag({
-                              pointerId: e.pointerId,
-                              target: e.currentTarget,
-                              nodeId: track.nodeId,
-                              index,
-                              timeMs: keyframe.timeMs,
-                              laneLeft: rect.left,
-                              laneWidth: rect.width,
-                            })
-                          }}
-                          onPointerMove={(e) => {
-                            const activeDrag = dragRef.current
-                            if (
-                              !activeDrag ||
-                              activeDrag.channel ||
-                              activeDrag.nodeId !== track.nodeId ||
-                              activeDrag.index !== index ||
-                              !pointerMatches(activeDrag.pointerId, e.pointerId)
-                            )
-                              return
-                            const ms = clampKeyframeTime(
-                              semanticKeyframes,
-                              index,
-                              timelineTimeAt(
-                                e.clientX - activeDrag.laneLeft,
-                                activeDrag.laneWidth,
-                                clip.durationMs,
-                              ),
-                            )
-                            if (ms !== activeDrag.timeMs) {
-                              dragMoved.current = true
-                              setDrag({ ...activeDrag, timeMs: ms })
-                            }
-                          }}
-                          onPointerUp={(e) => {
-                            const activeDrag = dragRef.current
-                            if (
-                              !activeDrag ||
-                              activeDrag.channel ||
-                              activeDrag.nodeId !== track.nodeId ||
-                              activeDrag.index !== index ||
-                              !pointerMatches(activeDrag.pointerId, e.pointerId)
-                            )
-                              return
-                            const ms = activeDrag.timeMs
-                            releaseCapture(activeDrag.target, activeDrag.pointerId)
-                            setDrag(null)
-                            if (!dragMoved.current || trackLocked) return
-                            const result = changeMotion(editor, clip.pageId, '移动关键帧', (d) => {
-                              const target = d.animations
-                                ?.find((c) => c.id === clip.id)
-                                ?.tracks.find((t) => t.nodeId === track.nodeId)
-                              if (target) moveTrackKeyframeTime(target, index, ms, clip.durationMs, d)
-                            })
-                            if (result.status === 'committed') {
-                              setSelectedKey({ nodeId: track.nodeId, timeMs: ms })
-                              onTime(ms)
-                            }
-                          }}
-                          onPointerCancel={(e) => {
-                            const activeDrag = dragRef.current
-                            if (!activeDrag || !pointerMatches(activeDrag.pointerId, e.pointerId)) return
-                            releaseCapture(activeDrag.target, activeDrag.pointerId)
-                            dragMoved.current = false
-                            setDrag(null)
-                          }}
-                          onLostPointerCapture={(e) => {
-                            const activeDrag = dragRef.current
-                            if (!activeDrag || !pointerMatches(activeDrag.pointerId, e.pointerId)) return
-                            dragMoved.current = false
-                            setDrag(null)
-                          }}
+                          {...keys.handlers(point, semanticKeyframes, index)}
                         />
                       )
                     })}
@@ -1003,7 +899,7 @@ export function Timeline({
                             .querySelector('.animation-track-lane')
                             ?.getBoundingClientRect()
                           if (!rect) return
-                          const ms = timelineTimeAt(e.clientX - rect.left, rect.width, clip.durationMs)
+                          const ms = grid.timeAt(e.clientX - rect.left, rect.width)
                           changeMotion(editor, clip.pageId, '记录属性关键帧', (d) => {
                             const c = d.animations?.find((x) => x.id === clip.id)
                             if (c) recordPropertyKeyframe(d, c, [track.nodeId], channel, ms, easing, false)
@@ -1013,9 +909,9 @@ export function Timeline({
                         }}
                       >
                         <span className="animation-track-label">
-                          <span className="animation-track-name">
-                            {tr(PROPERTY_CHANNEL_LABELS[channel])}
-                          </span>
+                          {design ? <button type="button" className="animation-track-name" disabled={!propKeys.length}
+                            onClick={() => keys.select(trackKeys(track, channel))}>{tr(PROPERTY_CHANNEL_LABELS[channel])}</button>
+                            : <span className="animation-track-name">{tr(PROPERTY_CHANNEL_LABELS[channel])}</span>}
                           <button
                             type="button"
                             className="animation-subtrack-add"
@@ -1035,7 +931,7 @@ export function Timeline({
                           </button>
                         </span>
                         <div
-                          className="animation-track-lane"
+                          className="animation-track-lane" style={grid.style}
                           data-testid={`lane-${track.nodeId}-${channel}`}
                         >
                           {ticks.map((ms) => (
@@ -1054,13 +950,8 @@ export function Timeline({
                             />
                           )}
                           {propKeys.map((pk, idx) => {
-                            const liveTime =
-                              drag &&
-                              drag.channel === channel &&
-                              drag.nodeId === track.nodeId &&
-                              drag.index === idx
-                                ? drag.timeMs
-                                : pk.timeMs
+                            const propertyPoint = { nodeId: track.nodeId, timeMs: pk.timeMs, channel }
+                            const liveTime = keys.liveTime(propertyPoint)
                             return (
                               <button
                                 type="button"
@@ -1073,11 +964,7 @@ export function Timeline({
                                     ? 'true'
                                     : undefined
                                 }
-                                aria-pressed={
-                                  selectedKey?.nodeId === track.nodeId &&
-                                  selectedKey.channel === channel &&
-                                  selectedKey.timeMs === pk.timeMs
-                                }
+                                aria-pressed={keys.byId(propertyPoint)}
                                 className="animation-keyframe"
                                 key={`${channel}:${idx}:${pk.timeMs}`}
                                 style={{ left: `${timelineRatio(liveTime, clip.durationMs) * 100}%` }}
@@ -1094,7 +981,7 @@ export function Timeline({
                                 onContextMenu={(e) => {
                                   e.preventDefault()
                                   e.stopPropagation()
-                                  setSelectedKey({ nodeId: track.nodeId, timeMs: pk.timeMs, channel })
+                                  if (!keys.byId(propertyPoint)) keys.select([propertyPoint])
                                   setContextMenu({
                                     x: e.clientX,
                                     y: e.clientY,
@@ -1104,116 +991,7 @@ export function Timeline({
                                     channel,
                                   })
                                 }}
-                                onClick={() => {
-                                  if (dragMoved.current) {
-                                    dragMoved.current = false
-                                    return
-                                  }
-                                  setSelectedKey({
-                                    nodeId: track.nodeId,
-                                    timeMs: pk.timeMs,
-                                    channel,
-                                  })
-                                  onTime(pk.timeMs)
-                                }}
-                                onKeyDown={(e) => {
-                                  if (e.key !== 'Delete' && e.key !== 'Backspace') return
-                                  e.preventDefault()
-                                  e.stopPropagation?.()
-                                  if (trackLocked) return
-                                  const result = changeMotion(editor, clip.pageId, '删除属性关键帧', (d) => {
-                                    const c = d.animations?.find((x) => x.id === clip.id)
-                                    const target = c?.tracks.find((t) => t.nodeId === track.nodeId)
-                                    if (c && target) removePropertyKeyframeAt(target, channel, idx, c.durationMs, d)
-                                  })
-                                  if (
-                                    result.status === 'committed' &&
-                                    selectedKey?.nodeId === track.nodeId &&
-                                    selectedKey.channel === channel
-                                  ) {
-                                    setSelectedKey(null)
-                                  }
-                                }}
-                                onPointerDown={(e) => {
-                                  if (trackLocked || !isPrimaryPointerDown(e)) return
-                                  const rect = (e.currentTarget as HTMLElement)
-                                    .closest('.animation-track-lane')
-                                    ?.getBoundingClientRect()
-                                  if (!rect || !(rect.width > 0)) return
-                                  e.currentTarget.setPointerCapture?.(e.pointerId)
-                                  dragMoved.current = false
-                                  setDrag({
-                                    pointerId: e.pointerId,
-                                    target: e.currentTarget,
-                                    nodeId: track.nodeId,
-                                    channel,
-                                    index: idx,
-                                    timeMs: pk.timeMs,
-                                    laneLeft: rect.left,
-                                    laneWidth: rect.width,
-                                  })
-                                }}
-                                onPointerMove={(e) => {
-                                  const activeDrag = dragRef.current
-                                  if (
-                                    !activeDrag ||
-                                    activeDrag.channel !== channel ||
-                                    activeDrag.nodeId !== track.nodeId ||
-                                    activeDrag.index !== idx ||
-                                    !pointerMatches(activeDrag.pointerId, e.pointerId)
-                                  )
-                                    return
-                                  const ms = clampKeyframeTime(
-                                    propKeys,
-                                    idx,
-                                    timelineTimeAt(
-                                      e.clientX - activeDrag.laneLeft,
-                                      activeDrag.laneWidth,
-                                      clip.durationMs,
-                                    ),
-                                  )
-                                  if (ms !== activeDrag.timeMs) {
-                                    dragMoved.current = true
-                                    setDrag({ ...activeDrag, timeMs: ms })
-                                  }
-                                }}
-                                onPointerUp={(e) => {
-                                  const activeDrag = dragRef.current
-                                  if (
-                                    !activeDrag ||
-                                    activeDrag.channel !== channel ||
-                                    activeDrag.nodeId !== track.nodeId ||
-                                    activeDrag.index !== idx ||
-                                    !pointerMatches(activeDrag.pointerId, e.pointerId)
-                                  )
-                                    return
-                                  const ms = activeDrag.timeMs
-                                  releaseCapture(activeDrag.target, activeDrag.pointerId)
-                                  setDrag(null)
-                                  if (!dragMoved.current || trackLocked) return
-                                  const result = changeMotion(editor, clip.pageId, '移动属性关键帧', (d) => {
-                                    const c = d.animations?.find((x) => x.id === clip.id)
-                                    const target = c?.tracks.find((t) => t.nodeId === track.nodeId)
-                                    if (c && target) movePropertyKeyframeTime(target, channel, idx, ms, c.durationMs, d)
-                                  })
-                                  if (result.status === 'committed') {
-                                    setSelectedKey({ nodeId: track.nodeId, timeMs: ms, channel })
-                                    onTime(ms)
-                                  }
-                                }}
-                                onPointerCancel={(e) => {
-                                  const activeDrag = dragRef.current
-                                  if (!activeDrag || !pointerMatches(activeDrag.pointerId, e.pointerId)) return
-                                  releaseCapture(activeDrag.target, activeDrag.pointerId)
-                                  dragMoved.current = false
-                                  setDrag(null)
-                                }}
-                                onLostPointerCapture={(e) => {
-                                  const activeDrag = dragRef.current
-                                  if (!activeDrag || !pointerMatches(activeDrag.pointerId, e.pointerId)) return
-                                  dragMoved.current = false
-                                  setDrag(null)
-                                }}
+                                {...keys.handlers(propertyPoint, propKeys, idx)}
                               />
                             )
                           })}
@@ -1232,12 +1010,16 @@ export function Timeline({
         const vh = typeof window !== 'undefined' ? window.innerHeight : 800
         const estHeight = contextMenu.index !== undefined ? CONTEXT_MENU_KEYFRAME_HEIGHT : CONTEXT_MENU_TRACK_HEIGHT
         const menuPos = clampTimelineContextMenuPosition(contextMenu.x, contextMenu.y, CONTEXT_MENU_ESTIMATED_WIDTH, estHeight, vw, vh)
-        const ctxLocked = isTrackLocked(contextMenu.nodeId)
+        const ctxKeys = keys.groupFor(contextMenu)
+        const ctxLocked = ctxKeys.some(k => isTrackLocked(k.nodeId))
+        const copyOffset = ctxKeys.length > 1 ? duplicateOffset(clip, ctxKeys) : null
+        const dropsChannels = wouldDropChannels(clip, ctxKeys)
         return (
         <div
           ref={contextMenuRef}
           className="animation-context-menu"
           data-testid="timeline-context-menu"
+          onClickCapture={() => { if (design) scroll.current?.focus({ preventScroll: true }) }}
           role="menu"
           aria-label={tr('时间轴上下文菜单')}
           style={{ left: menuPos.left, top: menuPos.top }}
@@ -1249,11 +1031,18 @@ export function Timeline({
                 type="button"
                 role="menuitem"
                 data-testid="kf-menu-duplicate"
-                disabled={ctxLocked}
+                disabled={ctxLocked || (ctxKeys.length > 1 && copyOffset === null)}
                 onClick={() => {
                   const ctx = contextMenu
                   setContextMenu(null)
                   if (ctxLocked) return
+                  if (ctxKeys.length > 1) {
+                    if (copyOffset !== null && editTimelineKeys(editor, clip, ctxKeys, { duplicate: copyOffset })) {
+                      keys.select(ctxKeys.map(k => ({ ...k, timeMs: k.timeMs + copyOffset })))
+                      onTime(ctx.timeMs + copyOffset)
+                    }
+                    return
+                  }
                   let newTime: number | null = null
                   const result = changeMotion(editor, clip.pageId, '复制关键帧', (d) => {
                     const c = d.animations?.find((x) => x.id === clip.id)
@@ -1274,23 +1063,12 @@ export function Timeline({
                 type="button"
                 role="menuitem"
                 data-testid="kf-menu-delete"
-                disabled={ctxLocked}
+                disabled={ctxLocked || dropsChannels}
                 onClick={() => {
                   const ctx = contextMenu
                   setContextMenu(null)
                   if (ctxLocked) return
-                  const result = changeMotion(editor, clip.pageId, '删除关键帧', (d) => {
-                    const c = d.animations?.find((x) => x.id === clip.id)
-                    const target = c?.tracks.find((t) => t.nodeId === ctx.nodeId)
-                    if (!c || !target || ctx.index === undefined) return
-                    if (ctx.channel) {
-                      removePropertyKeyframeAt(target, ctx.channel, ctx.index, c.durationMs, d)
-                    } else {
-                      removeTrackKeyframeAt(target, ctx.index, c.durationMs, d)
-                      if (!semanticTrackKeyframes(target).length) c.tracks = c.tracks.filter((t) => t !== target)
-                    }
-                  })
-                  if (result.status === 'committed') setSelectedKey(null)
+                  keys.remove(ctx)
                 }}
               >
                 {tr('删除关键帧')}
@@ -1305,13 +1083,9 @@ export function Timeline({
                   data-testid={`kf-menu-easing-${preset.id}`}
                   disabled={ctxLocked}
                   onClick={() => {
-                    const ctx = contextMenu
                     setContextMenu(null)
                     if (ctxLocked) return
-                    changeMotion(editor, clip.pageId, '修改当前关键帧缓动', (d) => {
-                      const c = d.animations?.find((x) => x.id === clip.id)
-                      if (c) setKeyframeEasing(c, ctx.nodeId, ctx.timeMs, preset.easing, ctx.channel, d)
-                    })
+                    if (editTimelineKeys(editor, clip, ctxKeys, { easing: preset.easing })) keys.select(ctxKeys)
                   }}
                 >
                   {tr(preset.label)}
@@ -2035,6 +1809,8 @@ export function AnimationPanel({
 }) {
   const { tr, locale } = useProfessionalDialogText()
   const { uiMode } = useInterfacePreferences()
+  const dock = useMotionDock(locale)
+  const design = uiMode === 'figma' && desktopBridge()?.platform === 'win32'
   const s = useEditorPanelSlice(
     editor,
     panel => ({ doc: panel.doc, page: panel.page, selection: panel.selection, version: panel.version, readOnly: editor.readOnly }),
@@ -2094,6 +1870,14 @@ export function AnimationPanel({
   const videoStatus = useVideoEncodeStatus()
   const videoReady = videoStatus === 'available'
   const clip = clips.find((c) => c.id === selected) || clips[0]
+  const [recording, setRecording] = useState(false)
+  const session = editor.sessionGeneration
+  useLayoutEffect(() => { setRecording(false) }, [editor, session, clip?.id, design, pageLocked, dock.collapsed])
+  useLayoutEffect(() => {
+    if (!recording || !design || !clip || pageLocked || dock.collapsed || inlinePlaying || preview) return
+    const sample = previewTime === null ? time : Math.max(0, previewTime - clip.delayMs)
+    return armAutoKeyframe(editor, clip.id, sample, easing)
+  }, [recording, design, editor, session, pageLocked, clip?.id, clip?.delayMs, time, easing, dock.collapsed, inlinePlaying, preview, previewTime])
   const handlePreviewTime = useCallback((ms: number) => {
     if (clip) emitPreviewRef.current(clip.id, ms)
   }, [clip])
@@ -2186,12 +1970,13 @@ export function AnimationPanel({
           : semanticTrackKeyframes(track).find((k) => k.timeMs === selectedKey.timeMs)
         if (hit) { syncEasing(hit.easing); return }
       }
+      setSelectedKey(null)
     }
     const track = clip?.tracks.find((t) => t.nodeId === selectedNode) || clip?.tracks[0]
     const keys = track ? semanticTrackKeyframes(track) : []
     const key = lastKeyframeAtOrBefore(keys, time) || keys[0]
     if (key) syncEasing(key.easing)
-  }, [clip?.id, selectedKey, selectedNode, time])
+  }, [clip, selectedKey, selectedNode, time])
 
   const activeKeyframeTarget = useMemo<SelectedKeyframe | null>(() => {
     if (!clip) return null
@@ -2319,7 +2104,10 @@ export function AnimationPanel({
   }
 
   return (
-    <section className="animation-panel" data-ui-mode={uiMode} data-testid="animation-dock" aria-label={tr('动画时间轴')}>
+    <section className="animation-panel" data-ui-mode={uiMode} data-testid="animation-dock" aria-label={tr('动画时间轴')}
+      data-design-motion={design || undefined} data-collapsed={design && dock.collapsed || undefined}
+      style={design && !dock.collapsed ? { height: dock.height } : undefined}>
+      {design && dock.separator}
       <div className="animation-dock-topbar" data-testid="animation-dock-topbar">
         <div className="animation-heading">
           <strong>{tr('动画')}</strong>
@@ -2375,14 +2163,15 @@ export function AnimationPanel({
               {tr(sideOpen ? '隐藏曲线面板' : '显示曲线面板')}
             </button>
           )}
+          {design && dock.toggle}
           <button
-            type="button"
+            type="button" aria-label={design ? dock.close : undefined} title={design ? dock.close : undefined}
             onClick={() => {
               stopPreview()
               onClose()
             }}
           >
-            {tr('收起动画')}
+            {design ? dock.exit : tr('收起动画')}
           </button>
         </div>
         {clip && (
@@ -2452,6 +2241,15 @@ export function AnimationPanel({
                 }
               />
             </label>
+            {design && <button type="button" data-testid="motion-auto-key" aria-pressed={recording}
+              disabled={pageLocked || inlinePlaying} title={dock.autoKeyHint}
+              onClick={() => {
+                if (previewTime !== null) {
+                  setTime(Math.max(0, previewTime - clip.delayMs))
+                  stopPreview()
+                }
+                setRecording(!recording)
+              }}>{dock.autoKey}</button>}
             <button
               type="button"
               data-testid="timeline-inline-play"
@@ -2478,6 +2276,8 @@ export function AnimationPanel({
             <button type="button" onClick={() => setPreview(true)}>
               {tr('预览动画')}
             </button>
+            {design && dock.exportOptions}
+            {(!design || dock.exportsOpen) && <>
             <button
               type="button"
               data-testid="export-animation-css"
@@ -2602,6 +2402,7 @@ export function AnimationPanel({
               options={MOTION_VIDEO_FPS_OPTIONS.map((fps) => ({ value: String(fps), label: `${fps} fps` }))}
               onChange={next => setPanelFps(Number(next))}
             />
+            </>}
             <button
               type="button"
               disabled={pageLocked}
@@ -2708,6 +2509,8 @@ export function AnimationPanel({
               time={time}
               onTime={setTime}
               playheadMs={previewTime}
+              design={design}
+              fps={panelFps}
               selectedKey={selectedKey}
               onSelectKey={setSelectedKey}
               onScrub={(ms) => {

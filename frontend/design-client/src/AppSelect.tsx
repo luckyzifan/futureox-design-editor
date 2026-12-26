@@ -15,7 +15,7 @@ import {
 } from 'react'
 import { createPortal } from 'react-dom'
 import { menuPlacementScale } from './menu-placement-scale'
-import { modalOwnsKeyboard, releaseFocusToCanvas } from './modal-keyboard'
+import { isCompositionKey, modalOwnsKeyboard, releaseFocusToCanvas } from './modal-keyboard'
 import './app-select.css'
 
 export type AppSelectOption<T extends string = string> = {
@@ -230,12 +230,10 @@ export function AppSelect<T extends string>({
   }, [emitHover])
 
   const choose = useCallback((next: T) => {
-    emitHover(null)
-    released.current = true
-    setOpen(false)
-    trigger.current?.focus({ preventScroll: true })
+    if (disabled) return
+    close(true)
     if (next !== value) onChange(next)
-  }, [emitHover, onChange, value])
+  }, [close, disabled, onChange, value])
 
   useLayoutEffect(() => {
     if (!open) return
@@ -246,13 +244,16 @@ export function AppSelect<T extends string>({
       released.current = true
       setOpen(false)
     }
+    const onBlur = () => close()
+    window.addEventListener('blur', onBlur)
     window.addEventListener('resize', onResize)
     window.addEventListener('scroll', onScroll, true)
     return () => {
+      window.removeEventListener('blur', onBlur)
       window.removeEventListener('resize', onResize)
       window.removeEventListener('scroll', onScroll, true)
     }
-  }, [open, place])
+  }, [open, place, close])
 
   useEffect(() => {
     if (!open) emitHover(null)
@@ -326,6 +327,7 @@ export function AppSelect<T extends string>({
       emitHover(opt && !opt.disabled ? opt.value : null)
     } else if ((event.key === 'Enter' || event.key === ' ') && open) {
       event.preventDefault()
+      event.stopPropagation()
       const option = options[active]
       if (option && !option.disabled) choose(option.value)
     } else if (event.key === 'Escape' && open) {
@@ -369,6 +371,7 @@ export function AppSelect<T extends string>({
             ;(triggerProps?.onBlur as ((event: ReactFocusEvent<HTMLButtonElement>) => void) | undefined)?.(event)
           }}
           onKeyDown={event => {
+            if (isCompositionKey(event.nativeEvent)) return
             ;(triggerProps?.onKeyDown as ((event: ReactKeyboardEvent<HTMLButtonElement>) => void) | undefined)?.(event)
             if (!event.defaultPrevented) onTriggerKeyDown?.(event)
             if (!event.defaultPrevented) handleTriggerKeyDown(event)
@@ -393,7 +396,12 @@ export function AppSelect<T extends string>({
           data-testid={menuTestId}
           style={{ left: placement.left, top: placement.top, width: placement.width, maxHeight: placement.maxHeight, ...menuStyle }}
           onMouseDown={event => { if ((event.target as Element | null)?.closest?.('input,textarea,select')) return; event.preventDefault() }}
-          onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(true) } }}
+          onKeyDown={event => {
+            if (event.defaultPrevented || isCompositionKey(event.nativeEvent) || event.key !== 'Escape') return
+            event.preventDefault()
+            event.stopPropagation()
+            close(true)
+          }}
           onMouseLeave={() => emitHover(null)}
         >
           {menuHeader && <div className="app-select-menu-header">{menuHeader}</div>}

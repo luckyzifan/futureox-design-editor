@@ -17,7 +17,9 @@ private func milliseconds(_ ticks: UInt64) -> Double {
 }
 
 private final class Meter: NSObject, SCStreamOutput, @unchecked Sendable {
-    let queue = DispatchQueue(label: "window-frames")
+    let queue = DispatchQueue(label: "window-frames", qos: .userInteractive)
+    private var offsets: [Int] = []
+    private var dimensions = [Int]()
     private var previous: [UInt32] = []
     private var samples: [(Double, Int, Bool)] = []
     private var start: Double?
@@ -38,7 +40,8 @@ private final class Meter: NSObject, SCStreamOutput, @unchecked Sendable {
         // Record weak motion separately. This does not relax the 24-point
         // threshold. It distinguishes a still grid from low-contrast changes.
         let anyChange = frames.filter { $0.2 }.map { $0.0 - t }
-        let result: [String: Any] = ["durationMs": duration, "captured": frames.count,
+        let capturedMs = frames.map { $0.0 - t }
+        let result: [String: Any] = ["durationMs": duration, "captured": frames.count, "capturedMs": capturedMs,
                                    "anyChangeMs": anyChange, "changedMs": changes, "sampleCount": previous.count]
         guard let data = try? JSONSerialization.data(withJSONObject: result) else { exit(5) }
         emit(String(decoding: data, as: UTF8.self))
@@ -62,21 +65,26 @@ private final class Meter: NSObject, SCStreamOutput, @unchecked Sendable {
         // Sample the center of the artwork, excluding side panels, zoom
         // readout, toolbars and title. A single moving cursor is insufficient.
         let columns = 96, rows = 54
-        if previous.isEmpty { previous = Array(repeating: 0, count: columns * rows) }
-        var changed = 0, anyChange = false
-        for y in 0..<rows {
-            let row = base.advanced(by: (h * (rows + y) / (3 * rows)) * stride)
-            for x in 0..<columns {
-                let at = y * columns + x
-                let value = row.load(fromByteOffset: 4 * (w * (columns + x) / (3 * columns)), as: UInt32.self)
-                let prior = previous[at]
-                let distance = abs(Int(value & 255) - Int(prior & 255))
-                    + abs(Int((value >> 8) & 255) - Int((prior >> 8) & 255))
-                    + abs(Int((value >> 16) & 255) - Int((prior >> 16) & 255))
-                if distance > 0 { anyChange = true }
-                if distance >= 9 { changed += 1 }
-                previous[at] = value
+        if dimensions.count != 3 || dimensions[0] != w || dimensions[1] != h || dimensions[2] != stride {
+            dimensions = [w, h, stride]
+            offsets = (0..<(columns * rows)).map { i in
+                let y = h * (rows + i / columns) / (3 * rows)
+                let x = w * (columns + i % columns) / (3 * columns)
+                return y * stride + 4 * x
             }
+            previous = Array(repeating: 0, count: offsets.count)
+        }
+        var changed = 0, anyChange = false
+        for at in offsets.indices {
+            let value = base.load(fromByteOffset: offsets[at], as: UInt32.self)
+            let prior = previous[at]
+            if value == prior { continue }
+            let distance = abs(Int(value & 255) - Int(prior & 255))
+                + abs(Int((value >> 8) & 255) - Int((prior >> 8) & 255))
+                + abs(Int((value >> 16) & 255) - Int((prior >> 16) & 255))
+            if distance > 0 { anyChange = true }
+            if distance >= 9 { changed += 1 }
+            previous[at] = value
         }
         if start != nil && samples.count < 8192 { samples.append((milliseconds(stamp), changed, anyChange)) }
         if !announced { announced = true; emit("ready") }
@@ -100,7 +108,20 @@ private final class Meter: NSObject, SCStreamOutput, @unchecked Sendable {
         config.showsCursor = false
         config.queueDepth = 4
         let meter = Meter()
-        let stream = SCStream(filter: SCContentFilter(desktopIndependentWindow: window),
+        let filter: SCContentFilter
+        if ProcessInfo.processInfo.environment["FUTUREOX_METER_DISPLAY_CLOCK"] == "1" {
+            // The independent-window stream can sample a 120 Hz display at
+            // 60 Hz. Bind only the isolated test window to its display clock.
+            // Never capture a full display or accept an ambiguous crop.
+            let matches = content.displays.filter { $0.frame.contains(window.frame) }
+            guard matches.count == 1, let display = matches.first else { exit(6) }
+            filter = SCContentFilter(display: display, including: [window])
+            config.sourceRect = window.frame.offsetBy(dx: -display.frame.minX, dy: -display.frame.minY)
+            if #available(macOS 14.0, *) { config.ignoreShadowsDisplay = true }
+        } else {
+            filter = SCContentFilter(desktopIndependentWindow: window)
+        }
+        let stream = SCStream(filter: filter,
                               configuration: config, delegate: nil)
         try stream.addStreamOutput(meter, type: .screen, sampleHandlerQueue: meter.queue)
         try await stream.startCapture()

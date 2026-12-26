@@ -89,3 +89,13 @@ test('reading resourceLimits before worker/test bootstrap never prematurely pins
   expect(freshBudget.resourceLimits().memoryBytes).toBe(2 * GiB)
   expect(freshBudget.resourceLimits().maxFillsPerLayer).toBe(64)
 })
+
+test('renderer mirrors exhausted disk and per-document font ceilings', () => {
+  for (const diskAvailableBytes of [0, 1, MiB, 128 * GiB]) {
+    const limits = selectResourceLimits({ memoryBytes: 4 * GiB, diskAvailableBytes, diskTotalBytes: 256 * GiB })
+    expect(limits.maxDocumentFontBytes).toBeLessThanOrEqual(limits.maxDocumentFontTotalBytes)
+    expect(limits.maxExportFileBytes).toBeLessThanOrEqual(diskAvailableBytes)
+    expect(limits.maxArchiveExportFileBytes).toBeLessThanOrEqual(diskAvailableBytes)
+    expect(limits.maxMotionSvgBytes).toBeLessThanOrEqual(diskAvailableBytes)
+  }
+})

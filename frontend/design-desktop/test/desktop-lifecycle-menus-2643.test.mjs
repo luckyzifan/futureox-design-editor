@@ -681,3 +681,22 @@ test('#4862 Window menu detach/merge commands are wired and live merge moves pee
     await state.dispose()
   }
 })
+
+test('over-budget local storage is skipped atomically while regular preferences still seed', t => {
+  const scratch = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'profile-seed-')))
+  t.after(() => rmSync(scratch, { recursive: true, force: true }))
+  const source = path.join(scratch, 'source'), peer = path.join(scratch, 'peer')
+  const part = path.join('Partitions', 'forma-desktop', 'Local Storage')
+  const db = path.join(source, part, 'leveldb')
+  mkdirSync(db, { recursive: true })
+  mkdirSync(peer)
+  writeFileSync(path.join(source, 'interface-locale.txt'), 'en')
+  for (let i = 0; i < 260; i++) writeFileSync(path.join(db, i + '.ldb'), 'data')
+  writeFileSync(path.join(db, 'CURRENT'), 'MANIFEST-000001\n')
+  writeFileSync(path.join(db, 'MANIFEST-000001'), 'manifest')
+  const result = seedLocalWindowProfile(source, peer)
+  assert.equal(result.copied, 1)
+  assert.ok(result.skipped > 0)
+  assert.equal(existsSync(path.join(peer, part)), false)
+  assert.equal(readFileSync(path.join(peer, 'interface-locale.txt'), 'utf8'), 'en')
+})

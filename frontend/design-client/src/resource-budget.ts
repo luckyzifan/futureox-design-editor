@@ -145,7 +145,7 @@ export function selectResourceLimits(input: ResourceBudgetInput): ResourceLimits
   const diskAvailable = input.diskAvailableBytes === undefined
     ? Math.min(1024 * GIB, Math.max(8 * GIB, memoryBytes * 32))
     : input.diskAvailableBytes
-  if (!positiveSafeInteger(diskAvailable)) throw new TypeError('Invalid trusted resource disk availability')
+  if (diskAvailable !== 0 && !positiveSafeInteger(diskAvailable)) throw new TypeError('Invalid trusted resource disk availability')
   const diskTotal = input.diskTotalBytes === undefined ? diskAvailable : input.diskTotalBytes
   if (!positiveSafeInteger(diskTotal) || diskTotal < diskAvailable)
     throw new TypeError('Invalid trusted resource disk capacity')
@@ -156,15 +156,15 @@ export function selectResourceLimits(input: ResourceBudgetInput): ResourceLimits
   const mem = (base: number, divisor: number, cap: number) => clamp(base, M / divisor, cap)
   const disk = (base: number, divisor: number, cap: number) => clamp(base, D / divisor, cap)
   const both = (base: number, memDivisor: number, diskDivisor: number, cap: number) =>
-    clamp(base, Math.min(M / memDivisor, D / diskDivisor), cap)
+    Math.min(D, clamp(base, Math.min(M / memDivisor, D / diskDivisor), cap))
 
-  const maxDocumentFontBytes = mem(20 * MIB, 24, 256 * MIB)
   const maxDocumentFontTotalBytes = mem(24 * MIB, 32, 1024 * MIB)
+  const maxDocumentFontBytes = Math.min(maxDocumentFontTotalBytes, mem(20 * MIB, 24, 256 * MIB))
   const maxHostFontPayloadBytes = mem(64 * MIB, 8, 1024 * MIB)
   const maxHostFontWireBytes = clamp(48 * MIB, maxHostFontPayloadBytes * 2, 2 * GIB)
   const maxPlatformFontPayloadBytes = mem(92 * MIB, 16, 1024 * MIB)
   const maxPlatformFontWireBytes = clamp(128 * MIB, maxPlatformFontPayloadBytes * 2, 2 * GIB)
-  const maxExportPixels = both(64_000_000, 16, 256, 1_000_000_000)
+  const maxExportPixels = clamp(64_000_000, Math.min(M / 16, D / 256), 1_000_000_000)
   const maxExportFileBytes = both(64 * MIB, 4, 64, 4 * GIB)
   const maxArchiveExportFileBytes = both(512 * MIB, 1, 16, 8 * GIB)
   const maxExportFolderTotalBytes = both(128 * MIB, 2, 32, 4 * GIB)
@@ -219,8 +219,8 @@ export function selectResourceLimits(input: ResourceBudgetInput): ResourceLimits
   // rejects after rasterizing its fallback pages.
   const maxPdfBookFrames = 512
   const maxAssetZipEntries = disk(2001, 1 * MIB, 2_000_000)
-  const maxProductHtmlZipBytes = mem(8 * MIB, 64, 512 * MIB)
-  const maxMotionSvgBytes = mem(16 * MIB, 32, 1024 * MIB)
+  const maxProductHtmlZipBytes = Math.min(D, mem(8 * MIB, 64, 512 * MIB))
+  const maxMotionSvgBytes = Math.min(D, mem(16 * MIB, 32, 1024 * MIB))
   const maxPdfImportNodes = mem(40_000, 32 * KIB, 2_000_000)
   const maxPdfImportFonts = mem(31, 64 * MIB, 512)
   const maxPdfImportTotalFontBytes = mem(22 * MIB, 32, 1024 * MIB)

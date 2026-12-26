@@ -20,7 +20,7 @@ export function parseHostDiskArguments(diskAvailable, diskTotal) {
     if (!Number.isSafeInteger(bytes) || bytes <= 0 || bytes > MAX_BYTES) throw new TypeError('Invalid trusted host disk budget')
     return bytes
   }
-  const availableBytes = parse(diskAvailable)
+  const availableBytes = diskAvailable === '0' ? 0 : parse(diskAvailable)
   const totalBytes = parse(diskTotal)
   if (availableBytes > totalBytes) throw new TypeError('Invalid trusted host disk budget')
   return Object.freeze({ availableBytes, totalBytes })
@@ -33,7 +33,7 @@ export function sampleHostDiskBudget(root = homedir()) {
     const available = Number(stats.bavail) * blockSize
     const total = Number(stats.blocks) * blockSize
     if (!Number.isSafeInteger(blockSize) || blockSize <= 0 || !Number.isSafeInteger(available) ||
-        !Number.isSafeInteger(total) || available <= 0 || total < available || total > MAX_BYTES)
+        !Number.isSafeInteger(total) || available < 0 || total <= 0 || total < available || total > MAX_BYTES)
       return undefined
     return Object.freeze({ availableBytes: available, totalBytes: total })
   } catch {
@@ -50,14 +50,15 @@ export function selectHostResourceLimits({ memoryBytes, diskAvailableBytes, disk
     ? Math.min(1024 * GIB, Math.max(8 * GIB, memoryBytes * 32))
     : diskAvailableBytes
   const total = diskTotalBytes === undefined ? available : diskTotalBytes
-  if (!Number.isSafeInteger(available) || available <= 0 || !Number.isSafeInteger(total) || total < available)
+  if (!Number.isSafeInteger(available) || available < 0 || !Number.isSafeInteger(total) || total <= 0 || total < available)
     throw new TypeError('Invalid trusted resource disk capacity')
   const M = memoryBytes
   const D = available
   const mem = (base, divisor, cap) => clamp(base, M / divisor, cap)
   const disk = (base, divisor, cap) => clamp(base, D / divisor, cap)
   const both = (base, memDivisor, diskDivisor, cap) =>
-    clamp(base, Math.min(M / memDivisor, D / diskDivisor), cap)
+    Math.min(D, clamp(base, Math.min(M / memDivisor, D / diskDivisor), cap))
+  const maxDocumentFontTotalBytes = mem(24 * MIB, 32, 1024 * MIB)
   const maxExportFileBytes = both(64 * MIB, 4, 64, 4 * GIB)
   const maxArchiveExportFileBytes = both(512 * MIB, 1, 16, 8 * GIB)
   const maxExportFolderTotalBytes = both(128 * MIB, 2, 32, 4 * GIB)
@@ -72,8 +73,8 @@ export function selectHostResourceLimits({ memoryBytes, diskAvailableBytes, disk
     diskAvailableBytes: D,
     diskTotalBytes: total,
     maxDocumentFonts: mem(32, 32 * MIB, 512),
-    maxDocumentFontBytes: mem(20 * MIB, 24, 256 * MIB),
-    maxDocumentFontTotalBytes: mem(24 * MIB, 32, 1024 * MIB),
+    maxDocumentFontBytes: Math.min(maxDocumentFontTotalBytes, mem(20 * MIB, 24, 256 * MIB)),
+    maxDocumentFontTotalBytes,
     maxClipboardPacketBytes: mem(32 * MIB, 8, 512 * MIB),
     maxExportFileBytes,
     maxArchiveExportFileBytes,
@@ -86,11 +87,11 @@ export function selectHostResourceLimits({ memoryBytes, diskAvailableBytes, disk
     maxPdfBookBytes,
     maxAssetZipEntries: disk(2001, 1 * MIB, 2_000_000),
     maxProductFdBytes: maxArchiveExportFileBytes,
-    maxProductHtmlZipBytes: mem(8 * MIB, 64, 512 * MIB),
+    maxProductHtmlZipBytes: Math.min(D, mem(8 * MIB, 64, 512 * MIB)),
     maxProductAssetZipBytes,
     maxProductPdfBytes: maxPdfBookBytes,
     maxMotionBytes,
-    maxMotionSvgBytes: mem(16 * MIB, 32, 1024 * MIB),
+    maxMotionSvgBytes: Math.min(D, mem(16 * MIB, 32, 1024 * MIB)),
     maxMotionVideoBytes,
     maxPdfSetFiles: 512,
     maxRecentDocuments: disk(10, 4 * GIB, 256),

@@ -145,3 +145,28 @@ test('#5261 desktop clipboard carries plain HTML and RTF rich text without dropp
  const back = await readDesignClipboard({ read: async () => [new ClipboardItem({ 'text/html': html, 'text/rtf': rtf, 'text/plain': 'Bold' })] }, 64 * 1024)
  assert.deepEqual(back, { html, rtf, text: 'Bold' })
 })
+
+test('HTML and SVG coexist and only real Forma attributes can override pasted HTML', async () => {
+  let items
+  const svg = '<svg><rect/></svg>', html = '<p>Keep me</p>'
+  await writeDesignClipboard({ write: value => { items = value } }, ClipboardItem, null, { html, svg }, 512)
+  assert.equal(items[0].values['text/html'], html)
+  await assert.rejects(writeDesignClipboard({}, ClipboardItem, null, null, 512), /Invalid clipboard content/)
+  const read = values => readDesignClipboard({ read: () => [new ClipboardItem(values)] }, 512)
+  for (const markup of ['<p>data-forma-nodes="e30="</p>', '<!-- <div data-forma-nodes="e30="> -->',
+    '<div title=\' data-forma-nodes="e30=" \'></div>', '<!-- data-forma-png="bm90LWEtcG5n" -->',
+    '<div data-forma-png="bm90LWEtcG5n"></div>', '<div><svg/><svg/></div>']) {
+    assert.deepEqual(await read({ 'text/html': markup }), { html: markup })
+  }
+  assert.deepEqual(await read({ 'image/svg+xml': svg, 'text/rtf': 'x'.repeat(513) }), { svg })
+  assert.deepEqual(await read({ 'text/html': svg, 'text/rtf': 'x'.repeat(513) }), { svg })
+})
+
+test('Forma PNG carriers require both a valid header and decoded dimensions', async () => {
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII='
+  const html = '<div data-forma-png="' + png + '"></div>'
+  const clipboard = { read: () => [new ClipboardItem({ 'text/html': html })] }
+  const native = width => ({ createFromBuffer: () => ({ isEmpty: () => false, getSize: () => ({ width, height: 1 }) }) })
+  assert.deepEqual(await readDesignClipboard(clipboard, 1024, native(2)), { html })
+  assert.deepEqual(await readDesignClipboard(clipboard, 1024, native(1)), { image: 'data:image/png;base64,' + png })
+})

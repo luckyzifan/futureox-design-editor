@@ -7,10 +7,12 @@ import { createHash } from 'node:crypto'
 import assert from 'node:assert/strict'
 import { setTimeout as pause } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
-import { resolve } from 'node:path'
+import { isAbsolute, resolve } from 'node:path'
 import { createTestScratch, closeTestElectron } from '../../scripts/lib/test-scratch.mjs'
 import { waitForNativeZoomFrame, assertNativeZoomFrame } from '../../frontend/design-desktop/scripts/lib/high-zoom-contract.mjs'
 
+import { startPresentation } from './presentation.mjs'
+import { checkNativeSamples } from './native-samples.mjs'
 import { collectFrameWindows } from './frame-windows.mjs'
 
 const require = createRequire(new URL('../../frontend/design-client/package.json', import.meta.url))
@@ -34,15 +36,31 @@ if (process.env.FUTUREOX_METER_DEV === '1') {
   await assertCurrentDesktopBuild(desktop, { expectedProfile: 'desktop-dev', expectedPlatform: 'darwin', expectedArch: process.arch })
   launchArgs.unshift(desktop)
 }
+const quietMs = Number(process.env.FUTUREOX_METER_QUIET_MS ?? 0)
+assert.ok(Number.isSafeInteger(quietMs) && quietMs >= 0 && quietMs <= 30000, 'invalid quiet interval')
 const scratch = await createTestScratch('meter-')
 const env = Object.fromEntries(Object.entries(process.env).filter(([k]) =>
   !/^(CORE_|VITE_DESIGN_|ELECTRON_RUN_AS_NODE|NODE_OPTIONS|LD_PRELOAD|DYLD_)/.test(k)))
 let app, child, meter
 const percentile = (series, p) => series.slice().sort((a, b) => a - b)[Math.ceil(series.length * p) - 1]
-const result = { fixtureSha256: sha, trials: [] }
+const result = { fixtureSha256: sha, trials: [], quietMs }
 try {
+  // Development harness only. The isolated host must opt in independently
+  // of both the input document and renderer code.
+  const nativeAddon = process.env.FUTUREOX_METER_NATIVE_ADDON
+  if (nativeAddon) {
+    assert.ok(process.env.FUTUREOX_METER_DEV === '1' && process.platform === 'darwin' &&
+      isAbsolute(nativeAddon) && nativeAddon.endsWith('.node'), 'expected a local macOS development addon')
+    Object.assign(env, { CORE_NATIVE_ADDON:'1', CORE_FRAME_TRANSPORT:'shared-texture',
+      CORE_NATIVE_NAVIGATION:'1', CORE_NATIVE_ADDON_PATH:nativeAddon })
+  }
+  const trace = process.env.FUTUREOX_METER_PRESENTATION === '1'
+  const stages = process.env.FUTUREOX_METER_STAGES === '1'
+  assert.ok(!stages || nativeAddon, 'stage timing requires the experimental native provider')
+  if (process.env.FUTUREOX_METER_DISPLAY_CLOCK === '1') result.displayClock = true
+  if (stages) env.FUTUREOX_GPU_TIMESTAMPS = '1'
   const diagnostics = process.env.FUTUREOX_METER_SUBMITS === '1'
-  if (diagnostics) env.CORE_RENDER_DIAGNOSTICS = 'detail'
+  if (diagnostics || stages) env.CORE_RENDER_DIAGNOSTICS = 'detail'
   app = await _electron.launch({ executablePath: resolve(binary), args: launchArgs,
     env: scratch.environment(env), chromiumSandbox: true, timeout: 45000 })
   child = app.process()
@@ -63,6 +81,19 @@ try {
   })
   await page.locator('.app-shell[data-editor-ready="true"]').waitFor({ timeout: 45000 })
   if (panProbe) await panProbe.installPanDelay(page)
+  if (nativeAddon) await page.evaluate(() => {
+    const counts = { requests:0, cached:0, rejected:0 }
+    const observer = new MutationObserver(records => {
+      for (const {target} of records) {
+        const status = target.dataset.motionState
+        if (status === 'pending') counts.requests++
+        if (status === 'cached') counts.cached++
+        if (status === 'invalid') counts.rejected++
+      }
+    })
+    observer.observe(document, {subtree:true, attributes:true, attributeFilter:['data-motion-state']})
+    window.finishMotionCounters = () => { observer.disconnect(); return counts }
+  })
   const canvas = page.getByTestId('canvas')
   const openStart = performance.now()
   await page.locator('input[type=file][accept*=".fd"]').setInputFiles(fixture)
@@ -91,6 +122,7 @@ try {
   const close = page.getByRole('button', { name: '关闭导入提示', exact: true })
   if (await close.isVisible()) await close.click()
   await pause(450)
+  if (quietMs) await pause(quietMs)
   result.open = await pixels()
   if (expectedFrame) assert.equal(result.open.hash, expectedFrame, 'unexpected opening pixels')
   if (input && !fixture.endsWith("/117.sketch")) assert.ok(result.open.ink > 1500 && result.open.edges > 300, 'missing external artwork')
@@ -156,12 +188,39 @@ try {
       await page.keyboard.down(pan ? 'Space' : 'Control')
       if (pan) await page.mouse.down()
       await pause(150)
-      await page.evaluate(() => {
+      await page.evaluate(motionEnabled => {
         const intervals = []
+        const wide = motionEnabled && document.querySelector('canvas[data-native-motion-staging="1"]')
+        const detail = motionEnabled && document.querySelector('canvas[data-native-motion-staging="2"]')
+        const root = wide && wide.closest('[data-testid="canvas"]')
+        let detailSamples = 0
+        let visibleSamples=0, changingSamples=0, titleChecks=0, missingTitles=0, priorTransform
         let minProjectedX = Infinity, maxProjectedX = -Infinity
         let prior, stop = false, minZoom = Infinity, maxZoom = 0, minX = Infinity, maxX = -Infinity, changes = 0, last
         const sample = t => {
           if (stop) return
+          const stage = detail && !detail.hidden ? detail : wide
+          if (stage && stage.isConnected && !stage.hidden && root?.dataset.nativeMotionActive === '1') {
+            if (stage === detail) {
+              if (!wide.hidden) throw new Error('overlapping native owners')
+              detailSamples++
+            }
+            visibleSamples++
+            const transform = stage.style.transform
+            if (priorTransform && transform !== priorTransform) changingSamples++
+            priorTransform = transform
+            // Read layout only once per trial; the remaining observations are
+            // DOM counters, not extra GPU submissions or screenshot readbacks.
+            if (visibleSamples === 1) {
+              const rect = stage.getBoundingClientRect()
+              if (!rect.width || !rect.height || getComputedStyle(stage).visibility !== 'visible')
+                throw new Error('motion layer is not visible')
+              for (const title of root.querySelectorAll('svg.stage [data-frame-title]')) {
+                titleChecks++
+                if (Number(getComputedStyle(title).opacity) === 0) missingTitles++
+              }
+            }
+          } else priorTransform = undefined
           if (prior) intervals.push(t - prior)
           prior = t
           const p = document.querySelector('.kernel-presentation')?.dataset
@@ -183,8 +242,10 @@ try {
           requestAnimationFrame(sample)
         }
         requestAnimationFrame(sample)
-        window.finishTrial = () => { stop = true; return { intervals, changes, minZoom, maxZoom, minX, maxX, minProjectedX, maxProjectedX } }
-      })
+        window.finishTrial = () => { stop = true; return { intervals, changes, minZoom, maxZoom, minX, maxX, minProjectedX, maxProjectedX,
+          ...(motionEnabled ? {motion:{visibleSamples,detailSamples,changingSamples,titleChecks,missingTitles}} : {}) } }
+      }, !!nativeAddon)
+      const finishTrace = trace ? await startPresentation(cdp) : undefined
       const begin = Date.now() - epoch
       const run = await capture(async () => {
         const start = performance.now()
@@ -202,6 +263,9 @@ try {
         await Promise.all(ops)
         return firstDispatch
       })
+      // End tracing at input release. Attach a rejection handler immediately
+      // so a missing marker cannot interrupt mouse-up or exact restoration.
+      const pendingTrace = finishTrace?.().then(value => ({value}), error => ({error}))
       const release = performance.now()
       if (pan) await page.mouse.up()
       await page.keyboard.up(pan ? 'Space' : 'Control')
@@ -213,8 +277,13 @@ try {
       const trial = { kind, warmup, begin, ...run, fps: 1000 * run.changedMs.length / run.durationMs, p95Ms: percentile(intervals, .95),
         stalls: intervals.filter(t => t > 33.34).length, settleMs, camera, frame,
         finalZoom: Number(settled.cameraZoom), initialZoom: Number(first.cameraZoom) }
+      if (pendingTrace) {
+        const traceResult = await pendingTrace
+        if ('error' in traceResult) throw traceResult.error
+        trial.presentation = traceResult.value
+      }
       result.trials.push(trial)
-      console.log(JSON.stringify({ ...trial, changedMs: run.changedMs.length, camera: { ...camera, intervals: camera.intervals.length } }))
+      console.log(JSON.stringify({ ...trial, presentation: undefined, capturedMs: undefined, changedMs: run.changedMs.length, camera: { ...camera, intervals: camera.intervals.length } }))
       assert.ok(run.changedMs.length > 3 && (pan ? Math.max(camera.maxX - camera.minX, camera.maxProjectedX - camera.minProjectedX) > 30 : camera.maxZoom / camera.minZoom > 1.5))
       assert.equal(pageErrors, 0)
       assert.deepEqual(frame, result.open, 'round trip changed compositor pixels')
@@ -226,8 +295,24 @@ try {
     await pause(900)
     assert.ok(result.windows.length > 0, 'missing worker submission diagnostics')
   }
+  if (nativeAddon) {
+    if (stages) result.stages = await page.evaluate(() =>
+      [...document.querySelectorAll('canvas[data-native-motion-staging]')].slice(0,2).map(el => {
+        const info = JSON.parse(el.dataset.motionTiming ?? '{}')
+        const timing = {}
+        for (const key of ['compile','crops','encode','gpu','present','transfer','reply','arrival','paint']) {
+          if (Number.isFinite(info[key]) && info[key] >= 0) timing[key] = info[key]
+        }
+        const failure = el.dataset.motionFailure
+        return { timing, ...(['transport','gpu-wait','pool','host','superseded','metadata','paint','receipt','lease','extent']
+          .includes(failure) ? {failure} : {}) }
+      }))
+    result.nativeMotion = await page.evaluate(() => window.finishMotionCounters())
+    assert.ok(!await canvas.locator('[data-native-motion-staging]:visible').count(), 'preview remained after release')
+  }
   assert.equal(await digest(), sha)
   await writeFile(filename, JSON.stringify(result, null, 2), { flag: 'wx' })
+  if (nativeAddon && !panProbe) checkNativeSamples(result)
 } finally {
   meter?.stdin.writable && meter.stdin.end('quit\n')
   await closeTestElectron(scratch, app, child)

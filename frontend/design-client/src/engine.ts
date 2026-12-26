@@ -105,6 +105,7 @@ import { keepSketchLayerStyleEdit } from './sketch-layer-style'
 import { keepSketchTextStyleEdit } from './sketch-text-style'
 import { validStroke, validProfiles } from './stroke-profile'
 import { isMotionVariable, MOTION_VARIABLE_SCHEMA, remapDesignDependencies } from './design-system'
+import { withAutoKeyframes } from './motion-auto-keyframe'
 import { assertUnlockedAnimationEdits, pruneAnimations, promoteLayoutSpacingSchema } from './animation'
 import { hasInvalidMotionPathTrim } from './motion-tracks'
 import { prunePrototypeReferences, prototypeNeedsSchema12, prototypeNeedsSchema39 } from './prototype'
@@ -1156,12 +1157,8 @@ export class Editor {
     this.historyCore = createEditingHistory(document)
     return true
   }
-  get canUndo() {
-    return this.propertyPreviewActive || this.undoStack.length > 0
-  }
-  get canRedo() {
-    return this.redoStack.length > 0
-  }
+  get canUndo() { return this.propertyPreviewActive || this.undoStack.length > 0 }
+  get canRedo() { return this.redoStack.length > 0 }
   get undoLabel() { return this.undoStack.at(-1)?.label }
   get redoLabel() { return this.redoStack.at(-1)?.label }
   /** Closed tabs must not retain a graph-history snapshot. */
@@ -1180,7 +1177,9 @@ export class Editor {
       label, ...(exemption ? { exemption } : {}),
     }
   }
-  private push(h: History, after: DesignDocument, source: EditorEditEvent['source'] = 'user', amendLast: boolean | CommittedEditReceipt = false): EditResult | undefined {
+  private push(h: History, after: DesignDocument, source: EditorEditEvent['source'] = 'user', amendLast: boolean | CommittedEditReceipt = false, admitted = false): EditResult | undefined {
+    const keyed = !admitted && source === 'user' && !h.exemption ? withAutoKeyframes(this, h, after) : after
+    if (keyed !== after) after = this.validatePublication(keyed, h.doc)
     if (!this.historyCore) this.historyCore = createEditingHistory(h.doc)
     const latest = this.undoStack.at(-1)
     // A trusted receipt can amend only the editor entry that issued it. A
@@ -1562,7 +1561,7 @@ export class Editor {
       const committedSelection = selection ?? this.state.selection.filter((id) => !!projectedNode(resolved, id))
       const created = committedSelection.filter(id => !projectedNode(before.doc, id) && !!projectedNode(resolved, id))
       if (created.length) before.created = created
-      const committed = this.push(before, resolved, source, amendLast)
+      const committed = this.push(before, resolved, source, amendLast, !!admitResolved)
       if (!committed) { this.lastChangeOutcome = 'unchanged'; finish('unchanged'); return { status: 'unchanged' as const, revision: this.state.version } }
       this.lastChangeOutcome = 'committed'
       const editIdentity = { documentId: committed.document.id, session: this.sessionGeneration, revision: this.state.version + 1 }
