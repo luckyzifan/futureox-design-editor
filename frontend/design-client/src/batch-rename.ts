@@ -1,9 +1,10 @@
 import { allParents } from './geometry'
 import { selectionLocalBounds } from './canvas-view'
+import { isProtectedPage } from './fig-document'
 import { layerTreeRows } from './layer-tree'
 import type { DesignDocument } from './model'
 import { sketchLayerRenameBlocked } from './sketch-variants'
-import { isInstanceSublayer, syncVariantPropertiesFromName } from './variant-names'
+import { isInstanceSublayer, syncVariantPropertiesFromName, validateVariantRenameBatch } from './variant-names'
 import { safeRegex } from './safe-regex'
 
 export { safeRegex }
@@ -63,6 +64,7 @@ function targets(
   selected: readonly string[],
   excludeSketchVariants = false,
 ) {
+  if (isProtectedPage(document, pageId)) throw new Error('只读外部库页、内部隐藏页或辅助页上的图层不能批量重命名')
   if (!selected.length || new Set(selected).size !== selected.length) throw new Error('请选择不重复的图层')
   const requested = new Set(selected)
   const ordered = layerTreeRows(document, pageId, new Set(), '').map(row => row.id).filter(id => requested.has(id))
@@ -85,6 +87,7 @@ export function pageRenameLayerIds(
   pageId: string,
   options?: { excludeSketchVariants?: boolean },
 ) {
+  if (isProtectedPage(document, pageId)) return []
   const parents = allParents(document)
   const excludeSketchVariants = options?.excludeSketchVariants === true
   return layerTreeRows(document, pageId, new Set(), '').map(row => row.id).filter(id => {
@@ -118,8 +121,29 @@ type TokenValues = {
   parent: string
   numbering?: BatchRenameOptions['numbering']
   alphabeticalDirection?: 'asc' | 'desc'
-  onNumberToken?: () => void
-  onAlphabetToken?: () => void
+}
+function scanTemplateSequenceTokens(
+  templates: readonly string[],
+  tokenRegex: RegExp,
+  replaceTemplate: string,
+  replaceTokenRegex: RegExp,
+): { hasNumber: boolean; hasAlphabet: boolean } {
+  let hasNumber = false
+  let hasAlphabet = false
+  const scan = (template: string, regex: RegExp) => {
+    if (!template || (hasNumber && hasAlphabet)) return
+    const re = new RegExp(regex.source, regex.flags)
+    let match: RegExpExecArray | null
+    while ((match = re.exec(template))) {
+      const token = match[0]
+      if (token === '%A' || token === '%a' || token === '%Z' || token === '%z') hasAlphabet = true
+      else if (/^[$%](?:n+|N+)$/.test(token)) hasNumber = true
+      if (hasNumber && hasAlphabet) break
+    }
+  }
+  for (const template of templates) scan(template, tokenRegex)
+  scan(replaceTemplate, replaceTokenRegex)
+  return { hasNumber, hasAlphabet }
 }
 function numberText(value: number) {
   if (!Number.isFinite(value)) return '0'
@@ -172,13 +196,11 @@ function expandRenameToken(token: string, values: TokenValues, matchedText?: str
     return caseText(values.name, mode)
   }
   if (token === '%A' || token === '%a' || token === '%Z' || token === '%z') {
-    values.onAlphabetToken?.()
     const upper = token === '%A' || token === '%Z'
     const descending = token === '%Z' || token === '%z' || ((token === '%A' || token === '%a') && values.alphabeticalDirection === 'desc')
     return alphabeticText(descending ? values.count - 1 - values.index : values.index, upper)
   }
   const marker = token.slice(1)
-  values.onNumberToken?.()
   const numbering = values.numbering
   if (numbering) {
     const stepIndex = marker[0] === 'n' ? values.index : values.count - 1 - values.index
@@ -317,36 +339,40 @@ export function planBatchRename(document: DesignDocument, pageId: string, select
     if (!safeRegex(find)) throw new Error('正则表达式超出安全复杂度，请简化后重试')
   }
   const parents = allParents(document)
+  const templateTokens = scanTemplateSequenceTokens(
+    [renameTo, prefix, suffix],
+    renameTokenBySyntax[syntax],
+    find ? replace : '',
+    pattern ? regexReplaceTokenBySyntax[syntax] : renameTokenBySyntax[syntax],
+  )
   const entries = ordered.map((id, index) => {
     const node = document.nodes[id]
     const from = node.name
     // A group's authored width/height can lag its children after edits.
     const box = node.kind === 'group' ? selectionLocalBounds(document, id) : node
-    let usedNumberToken = false, usedAlphabetToken = false
     const rawValues: TokenValues = {
       name: from, index, count: ordered.length, width: box.width, height: box.height,
       parent: parentName(document, pageId, parents.get(id)),
       numbering, alphabeticalDirection: alphabetical?.direction,
-      onNumberToken: () => { usedNumberToken = true },
-      onAlphabetToken: () => { usedAlphabetToken = true },
     }
     const replaced = !find ? from : pattern ? replaceRegex(from, pattern, replace, rawValues, syntax) : replaceLiteral(from, find, replace, matchCase, rawValues, syntax)
     const values: TokenValues = replaced === from ? rawValues : { ...rawValues, name: replaced }
     const base = renameTo ? expandTokens(renameTo, values, syntax) : replaced
     let to = expandTokens(prefix, values, syntax) + base + expandTokens(suffix, values, syntax)
-    if (numbering && !usedNumberToken) {
+    if (numbering && !templateTokens.hasNumber) {
       const value = numbering.start + index * numbering.step
       if (!Number.isSafeInteger(value) || value < 0) throw new Error('编号超出有效整数范围')
       const serial = String(value).padStart(numbering.padding, '0')
       to = numbering.position === 'prefix' ? serial + numbering.separator + to : to + numbering.separator + serial
     }
-    if (alphabetical && !usedAlphabetToken) {
+    if (alphabetical && !templateTokens.hasAlphabet) {
       const serial = alphabeticText(alphabetical.direction === 'desc' ? ordered.length - 1 - index : index, alphabetical.uppercase)
       to = alphabetical.position === 'prefix' ? serial + alphabetical.separator + to : to + alphabetical.separator + serial
     }
     if (caseMode) to = caseText(to, caseMode)
     return Object.freeze({ id, from, to: name(to) })
   })
+  validateVariantRenameBatch(document, new Map(entries.map(entry => [entry.id, entry.to])), parents)
   return Object.freeze({
     pageId,
     entries: Object.freeze(entries),
@@ -361,6 +387,7 @@ export function applyBatchRename(
   plan: BatchRenamePlan,
   options?: { excludeSketchVariants?: boolean; tokenSyntax?: BatchRenameSyntax },
 ) {
+  if (isProtectedPage(document, plan.pageId)) throw new Error('只读外部库页、内部隐藏页或辅助页上的图层不能批量重命名')
   if (!plan.entries.length) {
     if (!document.pages.some(page => page.id === plan.pageId)) throw new Error('所选图层不属于当前页面或已不存在')
     return
@@ -378,7 +405,9 @@ export function applyBatchRename(
     name(entry.to)
   }
   const parents = allParents(document)
+  validateVariantRenameBatch(document, new Map(plan.entries.map(entry => [entry.id, entry.to])), parents)
   for (const entry of plan.entries) {
+    if (entry.to === entry.from) continue
     document.nodes[entry.id].name = entry.to
     syncVariantPropertiesFromName(document, entry.id, parents)
   }

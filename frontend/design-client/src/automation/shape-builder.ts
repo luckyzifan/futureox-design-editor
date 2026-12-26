@@ -1,9 +1,26 @@
+import { isProtectedPage } from '../fig-document'
+import { allParents } from '../geometry'
+import type { DesignDocument } from '../model'
 import {
   applyShapeBuilder,
   MAX_SHAPE_BUILDER_INPUTS,
   previewShapeBuilder,
 } from '../shape-builder'
-import type { AutomationExtension } from './types'
+import { owningPageIdForNode } from '../slot-content-ancestry'
+import { AutomationError, type AutomationExtension } from './types'
+
+function assertEditableShapeBuilderPages(doc: DesignDocument, targetIds: readonly string[]): void {
+  const parents = allParents(doc)
+  for (const id of targetIds) {
+    const pageId = owningPageIdForNode(doc, id, parents)
+    if (pageId && isProtectedPage(doc, pageId)) {
+      throw new AutomationError(
+        'read_only_page',
+        'Cannot run Shape Builder on a read-only external library, internal, or auxiliary page',
+      )
+    }
+  }
+}
 
 const ids = {
   type: 'array',
@@ -26,7 +43,9 @@ export const shapeBuilderExtensions: AutomationExtension[] = [
       additionalProperties: false,
     },
     execute(doc, params) {
-      const p = previewShapeBuilder(doc, params.ids as string[])
+      const targetIds = params.ids as string[]
+      assertEditableShapeBuilderPages(doc, targetIds)
+      const p = previewShapeBuilder(doc, targetIds)
       return { regions: p.regions, warnings: p.warnings, fingerprint: p.fingerprint }
     },
   },
@@ -47,7 +66,9 @@ export const shapeBuilderExtensions: AutomationExtension[] = [
       additionalProperties: false,
     },
     execute(doc, params, context) {
-      const p = previewShapeBuilder(doc, params.ids as string[])
+      const targetIds = params.ids as string[]
+      assertEditableShapeBuilderPages(doc, targetIds)
+      const p = previewShapeBuilder(doc, targetIds)
       if (p.fingerprint !== params.fingerprint) throw new Error('Shape Builder preview is stale')
       const created = applyShapeBuilder(
         doc,

@@ -379,8 +379,9 @@ describe('#7301 syncVariantPropertiesFromName migrates variant bindings and comp
       draft.nodes[inst2Id].bindings = { 'componentVariants.State': 'var-state' }
     })
     const dropPlan = planBatchRename(ed2.state.doc, ed2.state.page, [v1.id, v2.id], {
-      find: 'State=Default, ',
+      find: 'State=\\w+, ',
       replace: '',
+      useRegex: true,
       tokenSyntax: 'figma',
     })
     // Rename both variants to drop State cleanly in one atomic batch

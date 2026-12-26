@@ -292,7 +292,7 @@ test('Frame template inventory augments only an existing read-only asset catalog
     sketchTemplate: id !== 'plain', graphic: id === 'graphic',
     ...(id === 'instance-child' ? { instanceOrigin: { owner: 'o', key: 'k', source: 's' } } : {}),
   }]))
-  const full = { ...success, result: { ...doc, nodeCount: Object.keys(rows).length, nodes: rows } }
+  const full = { ...success, result: { ...doc, pages: [{ id: 'page', name: 'Page', children: Object.keys(rows) }], nodeCount: Object.keys(rows).length, nodes: rows } }
   for (const [methods, expected] of [
     [[method], []], [[styleRead], []], [[componentRead], []],
     [[method, componentRead], ['symbol', 'frame-template', 'graphic-template', 'color-swatch']],
@@ -329,9 +329,10 @@ test('Frame template inventory keeps fenced and complete result limits', async (
     return new SketchCompatibilityBackend({ connect: async () => backend }).callTool('get_design_assets', { ...args, ...override })
   }
   const frame = id => ({ id, name: id, kind: 'frame', sketchTemplate: true })
-  const withCount = n => ({ ...success, result: { ...doc, nodeCount: n, nodes: Object.fromEntries(
-    Array.from({ length: n }, (_, i) => ['f'+i, frame('f'+i)]),
-  ) } })
+  const withCount = n => {
+    const nodes = Object.fromEntries(Array.from({ length: n }, (_, i) => ['f'+i, frame('f'+i)]))
+    return { ...success, result: { ...doc, pages: [{ id: 'page', name: 'Page', children: Object.keys(nodes) }], nodeCount: n, nodes } }
+  }
   const atLimit = await call(withCount(1024))
   assert.equal(atLimit.ok, true)
   assert.equal(atLimit.result.items.length, 1024)
@@ -360,7 +361,7 @@ test('Graphic templates share the same no-prefix result budget as Frame template
       const id = 'g' + i
       return [id, { id, name: id, kind: 'frame', sketchTemplate: true, graphic: true }]
     }))
-    const { backend } = native({ ...success, result: { ...doc, nodes, nodeCount: count } }, [method, componentRead])
+    const { backend } = native({ ...success, result: { ...doc, pages: [{ id: 'page', name: 'Page', children: Object.keys(nodes) }], nodes, nodeCount: count } }, [method, componentRead])
     const facade = new SketchCompatibilityBackend({ connect: async () => backend })
     const result = await facade.callTool('get_design_assets', {
       kind: 'graphic-template', targetDocumentID: doc.id, expectedSession: 5, expectedRevision: 9,
@@ -525,6 +526,96 @@ test('#7327 get_design_assets includes lowercase UUID & custom local color swatc
   assert.equal(layerStyles.ok, true)
   assert.deepEqual(layerStyles.result.items, [
     { id: 'local-ls-1', name: 'LocalCardStyle' },
+  ])
+})
+
+test('#7405 get_design_assets excludes protected-page templates, template-flagged components, foreign/installed text styles, and external library symbols', async () => {
+  const componentRead = { name: 'component.list', inputSchema: { type: 'object' }, description: 'Components', mutates: false }
+  const styleRead = { name: 'style.list', inputSchema: { type: 'object' }, description: 'Styles', mutates: false }
+  const nodes = {
+    tmpl_local: { id: 'tmpl_local', name: 'LocalTemplate', kind: 'frame', sketchTemplate: true, graphic: false, children: [] },
+    tmpl_graphic_local: { id: 'tmpl_graphic_local', name: 'LocalGraphicTemplate', kind: 'frame', sketchTemplate: true, graphic: true, children: [] },
+    tmpl_ext_lib: { id: 'tmpl_ext_lib', name: 'ExtLibTemplate', kind: 'frame', sketchTemplate: true, graphic: false, children: [] },
+    tmpl_graphic_ext_lib: { id: 'tmpl_graphic_ext_lib', name: 'ExtLibGraphicTemplate', kind: 'frame', sketchTemplate: true, graphic: true, children: [] },
+    tmpl_fig_hidden: { id: 'tmpl_fig_hidden', name: 'HiddenInternalTemplate', kind: 'frame', sketchTemplate: true, graphic: false, children: [] },
+    tmpl_sketch_aux: { id: 'tmpl_sketch_aux', name: 'SketchAuxTemplate', kind: 'frame', sketchTemplate: true, graphic: false, children: [] },
+    tmpl_component: { id: 'tmpl_component', name: 'ComponentWithTemplateFlag', kind: 'frame', sketchTemplate: true, graphic: false, component: { variants: {}, properties: {} }, children: [] },
+    tmpl_component_set: { id: 'tmpl_component_set', name: 'ComponentSetWithTemplateFlag', kind: 'frame', sketchTemplate: true, graphic: false, componentSet: true, children: ['comp_variant_local'] },
+    comp_local: { id: 'comp_local', name: 'LocalSymbol', kind: 'frame', component: { variants: {}, properties: {} }, children: [] },
+    comp_variant_local: { id: 'comp_variant_local', name: 'State=Primary', kind: 'frame', component: { variants: { State: 'Primary' }, properties: {} }, children: [] },
+    comp_ext_lib: { id: 'comp_ext_lib', name: 'ExtLibSymbol', kind: 'frame', component: { variants: {}, properties: {} }, children: [] },
+    comp_ext_nodemap: { id: 'comp_ext_nodemap', name: 'ExtLibNodeMapSymbol', kind: 'frame', component: { variants: {}, properties: {} }, children: [] },
+    comp_fig_hidden: { id: 'comp_fig_hidden', name: 'HiddenInternalSymbol', kind: 'frame', component: { variants: {}, properties: {} }, children: [] },
+    comp_sketch_aux: { id: 'comp_sketch_aux', name: 'SketchAuxSymbol', kind: 'frame', component: { variants: {}, properties: {} }, children: [] },
+  }
+  const packet = {
+    ...success,
+    result: {
+      id: doc.id,
+      name: 'Local ownership fixture',
+      nodeCount: Object.keys(nodes).length,
+      pages: [
+        { id: 'page-local', name: 'Page 1', children: ['tmpl_local', 'tmpl_graphic_local', 'tmpl_component', 'tmpl_component_set', 'comp_local', 'comp_ext_nodemap'] },
+        { id: 'page-ext-lib', name: 'External Library', children: ['tmpl_ext_lib', 'tmpl_graphic_ext_lib', 'comp_ext_lib'] },
+        { id: 'page-fig-hidden', name: 'Internal Only Canvas', children: ['tmpl_fig_hidden', 'comp_fig_hidden'] },
+        { id: 'page-sketch-aux', name: 'Symbols Aux', children: ['tmpl_sketch_aux', 'comp_sketch_aux'] },
+      ],
+      nodes,
+      designSystem: {
+        libraries: {
+          lib_ext: {
+            name: 'External Kit',
+            pageId: 'page-ext-lib',
+            componentIds: ['comp_ext_lib'],
+            nodeMap: { remote_1: 'comp_ext_nodemap' },
+          },
+        },
+        styles: {
+          st_text_local: { kind: 'text', name: 'Heading', value: {} },
+          'lib_ext/st_text_remote': { kind: 'text', name: 'ExternalLibHeading', value: {} },
+          st_text_foreign: { kind: 'text', name: 'ForeignSketchHeading', value: {} },
+          st_text_foreign_mapped: { kind: 'text', name: 'ForeignMappedHeading', value: {} },
+          st_text_installed: { kind: 'text', name: 'InstalledLibHeading', value: {} },
+          st_layer_local: { kind: 'paint', name: 'CardFill', value: [] },
+        },
+        sketchContainers: {
+          figDocument: { source: 'figma', internalPages: ['page-fig-hidden'] },
+          sketchAuxiliaryPages: { 'page-sketch-aux': 'Symbols Aux' },
+          foreignTextStyles: [
+            { localSharedStyle: { do_objectID: 'st_text_foreign' } },
+            { localSharedStyle: { do_objectID: 'wire-text-2' } },
+          ],
+          sharedStyleIds: { 'wire-text-2': 'st_text_foreign_mapped' },
+          sketchInstalledStyles: {
+            'lib_ext/st_text_remote': 'lib_ext',
+            st_text_installed: 'lib_ext',
+          },
+        },
+      },
+    },
+  }
+  const { backend } = native(packet, [method, componentRead, styleRead])
+  const facade = new SketchCompatibilityBackend({ connect: async () => backend })
+  const fence = { targetDocumentID: doc.id, expectedSession: 5, expectedRevision: 9 }
+
+  const frameTemplates = await facade.callTool('get_design_assets', { ...fence, kind: 'frame-template' })
+  assert.equal(frameTemplates.ok, true)
+  assert.deepEqual(frameTemplates.result.items, [{ id: 'tmpl_local', name: 'LocalTemplate' }])
+
+  const graphicTemplates = await facade.callTool('get_design_assets', { ...fence, kind: 'graphic-template' })
+  assert.equal(graphicTemplates.ok, true)
+  assert.deepEqual(graphicTemplates.result.items, [{ id: 'tmpl_graphic_local', name: 'LocalGraphicTemplate' }])
+
+  const textStyles = await facade.callTool('get_design_assets', { ...fence, kind: 'text-style' })
+  assert.equal(textStyles.ok, true)
+  assert.deepEqual(textStyles.result.items, [{ id: 'st_text_local', name: 'Heading' }])
+
+  const symbols = await facade.callTool('get_design_assets', { ...fence, kind: 'symbol' })
+  assert.equal(symbols.ok, true)
+  assert.deepEqual(symbols.result.items, [
+    { id: 'tmpl_component', name: 'ComponentWithTemplateFlag' },
+    { id: 'comp_variant_local', name: 'State=Primary' },
+    { id: 'comp_local', name: 'LocalSymbol' },
   ])
 })
 

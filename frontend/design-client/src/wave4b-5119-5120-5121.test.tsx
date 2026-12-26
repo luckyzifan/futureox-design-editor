@@ -266,7 +266,7 @@ describe('#5120 LayerFindPanel & BatchRenameDialog', () => {
     expect(unicodePlan.entries.map(e => e.to)).toEqual(['Item', 'Item', 'Item'])
   })
 
-  test('BatchRenameDialog in Figma layout inserts $& / $n / $N tokens instead of Sketch %* / %n', async () => {
+  test('BatchRenameDialog in Figma layout inserts $& / $nn / $NN tokens instead of Sketch %* / %n', async () => {
     const editor = makeEditor('FigmaTokens')
     const n1 = node('rectangle', 0, 0, 40, 40); n1.name = 'One'
     const n2 = node('rectangle', 50, 0, 40, 40); n2.name = 'Two'
@@ -283,11 +283,15 @@ describe('#5120 LayerFindPanel & BatchRenameDialog', () => {
       .find(b => b.textContent === '当前名称')!
     const numBtn = [...document.querySelectorAll<HTMLButtonElement>('.batch-rename-tokens button')]
       .find(b => b.textContent === '升序编号 ↑')!
+    const descBtn = [...document.querySelectorAll<HTMLButtonElement>('.batch-rename-tokens button')]
+      .find(b => b.textContent === '降序编号 ↓')!
     await act(async () => { currentBtn.click() })
     await act(async () => { numBtn.click() })
 
     const renameInput = document.querySelector<HTMLInputElement>('.batch-rename-field-wide input')!
-    expect(renameInput.value).toBe('$&$n')
+    expect(renameInput.value).toBe('$&$nn')
+    await act(async () => { descBtn.click() })
+    expect(renameInput.value).toBe('$&$nn$NN')
   })
 })
 

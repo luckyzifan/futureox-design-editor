@@ -3,7 +3,14 @@ import { isRecord } from './framing.mjs'
 const name = 'get_design_assets'
 const localFormat = 'futureox.sketch-local.assets.v1'
 const limits = { nodes: 10000, swatchReceipts: 4096, rows: 1024, outputBytes: 48 * 1024 }
-const sources = Object.freeze({ symbol: 'design_component_list', 'text-style': 'design_style_list', 'frame-template': 'design_document_get', 'graphic-template': 'design_document_get', 'color-swatch': 'design_document_get', 'layer-style': 'design_document_get' })
+const capabilities = Object.freeze({
+  symbol: 'design_component_list',
+  'text-style': 'design_style_list',
+  'frame-template': 'design_document_get',
+  'graphic-template': 'design_document_get',
+  'color-swatch': 'design_document_get',
+  'layer-style': 'design_document_get',
+})
 const id = value => typeof value === 'string' && value.length > 0 && value.length <= 512
 const wireUuid = value => typeof value === 'string' && value.length === 36 && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value)
 const counter = value => Number.isSafeInteger(value) && value >= 0
@@ -11,13 +18,13 @@ const failure = (code, message) => ({ ok: false, method: name, error: { code, me
 
 export const sketchAssets = {
   name,
-  description: 'Read component sources, shared text and document-owned layer styles, explicitly marked Frame or Graphic templates, or admitted document-local Sketch swatch identifiers in the granted Futureox document. This is a partial Futureox-local contract; no rendering or file export.',
+  description: 'Read document-local component sources, shared text and document-owned layer styles, explicitly marked Frame or Graphic templates, or admitted document-local Sketch swatch identifiers in the granted Futureox document. This is a partial Futureox-local contract; no rendering or file export.',
   inputSchema: {
     type: 'object',
     additionalProperties: false,
     required: ['kind'],
     properties: {
-      kind: { type: 'string', enum: Object.keys(sources) },
+      kind: { type: 'string', enum: Object.keys(capabilities) },
       targetDocumentID: { type: 'string', minLength: 1, maxLength: 512 },
       expectedSession: { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
       expectedRevision: { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
@@ -27,12 +34,153 @@ export const sketchAssets = {
 }
 
 export function sketchAssetKinds(nativeNames) {
-  const kinds = ['symbol', 'text-style'].filter(kind => nativeNames.has(sources[kind]))
+  if (!nativeNames.has('design_document_get')) return []
+  const kinds = ['symbol', 'text-style'].filter(kind => nativeNames.has(capabilities[kind]))
   // Keep the overview-only grant unchanged; extend only the existing asset
   // catalog when the same authorized document read exposes typed Frames.
-  if (kinds.length && nativeNames.has(sources['frame-template'])) kinds.push('frame-template', 'graphic-template', 'color-swatch')
-  if (nativeNames.has(sources['text-style']) && nativeNames.has(sources['layer-style'])) kinds.push('layer-style')
+  if (kinds.length) kinds.push('frame-template', 'graphic-template', 'color-swatch')
+  if (nativeNames.has(capabilities['text-style'])) kinds.push('layer-style')
   return kinds
+}
+
+function collectOwnershipExclusions(snapshot, invalid) {
+  const protectedPages = new Set()
+  const foreignNodes = new Set()
+  const system = snapshot.designSystem
+  if (system == null) return { ok: true, protectedPages, foreignNodes }
+  if (!isRecord(system)) return { ok: false, error: invalid() }
+  if (system.libraries !== undefined) {
+    if (!isRecord(system.libraries)) return { ok: false, error: invalid() }
+    for (const library of Object.values(system.libraries)) {
+      if (!isRecord(library)) return { ok: false, error: invalid() }
+      if (library.pageId !== undefined) {
+        if (!id(library.pageId)) return { ok: false, error: invalid() }
+        protectedPages.add(library.pageId)
+      }
+      if (library.componentIds !== undefined) {
+        if (!Array.isArray(library.componentIds)) return { ok: false, error: invalid() }
+        for (const cid of library.componentIds) {
+          if (typeof cid !== 'string') return { ok: false, error: invalid() }
+          if (cid) foreignNodes.add(cid)
+        }
+      }
+      if (library.nodeMap !== undefined) {
+        if (!isRecord(library.nodeMap)) return { ok: false, error: invalid() }
+        for (const nid of Object.values(library.nodeMap)) {
+          if (typeof nid !== 'string') return { ok: false, error: invalid() }
+          if (nid) foreignNodes.add(nid)
+        }
+      }
+    }
+  }
+  if (system.sketchContainers !== undefined) {
+    if (!isRecord(system.sketchContainers)) return { ok: false, error: invalid() }
+    const figDocument = system.sketchContainers.figDocument
+    if (figDocument !== undefined) {
+      if (!isRecord(figDocument)) return { ok: false, error: invalid() }
+      if (figDocument.internalPages !== undefined) {
+        if (!Array.isArray(figDocument.internalPages)) return { ok: false, error: invalid() }
+        for (const pageId of figDocument.internalPages) {
+          if (typeof pageId !== 'string') return { ok: false, error: invalid() }
+          if (pageId) protectedPages.add(pageId)
+        }
+      }
+    }
+    const auxiliaryPages = system.sketchContainers.sketchAuxiliaryPages
+    if (auxiliaryPages !== undefined) {
+      if (!isRecord(auxiliaryPages)) return { ok: false, error: invalid() }
+      for (const pageId of Object.keys(auxiliaryPages)) {
+        if (pageId) protectedPages.add(pageId)
+      }
+    }
+  }
+  return { ok: true, protectedPages, foreignNodes }
+}
+
+function collectEditablePageNodes(snapshot, documentId, protectedPages, overLimit, invalid) {
+  if (!isRecord(snapshot) || snapshot.id !== documentId || !counter(snapshot.nodeCount) ||
+      !isRecord(snapshot.nodes) || !Array.isArray(snapshot.pages)) {
+    return { ok: false, error: invalid() }
+  }
+  if (snapshot.nodeCount > limits.nodes) return { ok: false, error: overLimit() }
+  const entries = Object.entries(snapshot.nodes)
+  if (entries.length > limits.nodes) return { ok: false, error: overLimit() }
+  if (entries.length !== snapshot.nodeCount || entries.some(([key, node]) => !isRecord(node) || key !== node.id)) {
+    return { ok: false, error: invalid() }
+  }
+  const visited = new Set()
+  const localNodes = []
+  for (const page of snapshot.pages) {
+    if (!isRecord(page) || !id(page.id) || !Array.isArray(page.children)) {
+      return { ok: false, error: invalid() }
+    }
+    if (protectedPages.has(page.id)) continue
+    const stack = [...page.children].reverse()
+    while (stack.length) {
+      const nodeId = stack.pop()
+      if (typeof nodeId !== 'string' || visited.has(nodeId)) continue
+      const node = snapshot.nodes[nodeId]
+      if (!node) continue
+      visited.add(nodeId)
+      localNodes.push(node)
+      if (node.children !== undefined) {
+        if (!Array.isArray(node.children)) return { ok: false, error: invalid() }
+        for (let i = node.children.length - 1; i >= 0; i--) stack.push(node.children[i])
+      }
+    }
+  }
+  return { ok: true, nodes: localNodes }
+}
+
+function collectLocalStyles(snapshot, documentId, allowedKinds, overLimit, invalid) {
+  if (!isRecord(snapshot) || snapshot.id !== documentId) return { ok: false, error: invalid() }
+  const system = snapshot.designSystem
+  if (system == null) return { ok: true, rows: [] }
+  if (!isRecord(system) || !isRecord(system.styles) ||
+      (system.sketchContainers !== undefined && !isRecord(system.sketchContainers)) ||
+      (system.libraries !== undefined && !isRecord(system.libraries))) {
+    return { ok: false, error: invalid() }
+  }
+  const entries = Object.entries(system.styles)
+  if (entries.length > limits.nodes) return { ok: false, error: overLimit() }
+  const bag = system.sketchContainers ?? {}
+  const idMap = bag.sharedStyleIds
+  if (idMap !== undefined && !isRecord(idMap)) return { ok: false, error: invalid() }
+  const foreign = new Set()
+  // Match the native export ownership exclusion, without exposing archive
+  // data or opening a linked library.
+  for (const field of ['foreignLayerStyles', 'foreignTextStyles']) {
+    const group = bag[field]
+    if (group === undefined) continue
+    if (!Array.isArray(group)) return { ok: false, error: invalid() }
+    if (group.length > limits.nodes) return { ok: false, error: overLimit() }
+    for (const entry of group) {
+      const wire = entry?.localSharedStyle?.do_objectID
+      if (!id(wire)) return { ok: false, error: invalid() }
+      foreign.add(wire)
+      if (idMap && Object.hasOwn(idMap, wire)) {
+        if (!id(idMap[wire])) return { ok: false, error: invalid() }
+        foreign.add(idMap[wire])
+      }
+    }
+  }
+  const installedStyles = bag.sketchInstalledStyles
+  if (installedStyles !== undefined) {
+    if (!isRecord(installedStyles)) return { ok: false, error: invalid() }
+    const installedEntries = Object.entries(installedStyles)
+    if (installedEntries.length > limits.nodes) return { ok: false, error: overLimit() }
+    for (const [styleKey, libraryId] of installedEntries) {
+      if (!id(styleKey) || !id(libraryId)) return { ok: false, error: invalid() }
+      foreign.add(styleKey)
+    }
+  }
+  if (entries.some(([, style]) => !isRecord(style) || !['paint', 'text', 'effect', 'grid'].includes(style.kind))) {
+    return { ok: false, error: invalid() }
+  }
+  const rows = entries
+    .filter(([key, style]) => allowedKinds.includes(style.kind) && !foreign.has(key) && !key.includes('/'))
+    .map(([styleId, style]) => ({ id: styleId, name: style.name, kind: style.kind }))
+  return { ok: true, rows }
 }
 
 export async function discoverSketchAssets(operation, kinds, args, context, terminalSignal) {
@@ -43,7 +191,7 @@ export async function discoverSketchAssets(operation, kinds, args, context, term
       typeof args.kind !== 'string' || !args.kind) {
     return failure('invalid_params', 'Supply kind with optional exact targetDocumentID, expectedSession and expectedRevision guards.')
   }
-  if (!Object.hasOwn(sources, args.kind)) return failure('unsupported_asset_kind', 'This local catalog reads only component sources, text styles, document-owned layer styles, explicitly marked Frame or Graphic templates, and admitted document-local Sketch swatches.')
+  if (!Object.hasOwn(capabilities, args.kind)) return failure('unsupported_asset_kind', 'This local catalog reads only component sources, text styles, document-owned layer styles, explicitly marked Frame or Graphic templates, and admitted document-local Sketch swatches.')
   if (!kinds.includes(args.kind)) return failure('asset_kind_unavailable', 'This bridge grant does not expose this asset kind.')
   const { documentId, session } = operation.target
   if (args.targetDocumentID !== undefined && args.targetDocumentID !== documentId) return failure('document_mismatch', 'The requested document is not granted.')
@@ -54,9 +202,10 @@ export async function discoverSketchAssets(operation, kinds, args, context, term
   const isTemplate = isGraphic || args.kind === 'frame-template'
   const isSwatch = args.kind === 'color-swatch'
   const isLayerStyle = args.kind === 'layer-style'
-  const params = isSymbol || isSwatch || isLayerStyle ? {} : isTemplate ? { includeNodes: true } : { kind: 'text' }
+  const isTextStyle = args.kind === 'text-style'
+  const params = isTemplate || isSymbol ? { includeNodes: true } : {}
   const expectedRevision = args.expectedRevision
-  const reply = await operation.callTool(sources[args.kind], { params, documentId, session,
+  const reply = await operation.callTool('design_document_get', { params, documentId, session,
     ...(expectedRevision === undefined ? {} : { expectedRevision }) }, context)
   context?.signal?.throwIfAborted()
   terminalSignal?.throwIfAborted()
@@ -68,21 +217,29 @@ export async function discoverSketchAssets(operation, kinds, args, context, term
   const revision = reply.revision
   const overLimit = () => failure('asset_limit', 'The local inventory exceeds the result limit; no partial list was returned.')
   let rows = reply.result
-  if (isTemplate) {
+  if (isTemplate || isSymbol) {
     const snapshot = reply.result
-    if (!isRecord(snapshot) || snapshot.id !== documentId || !counter(snapshot.nodeCount) || !isRecord(snapshot.nodes)) {
-      return failure('invalid_assets_snapshot', 'The native document is not a complete template source.')
+    const invalid = () => failure('invalid_assets_snapshot', isTemplate
+      ? 'The native document is not a complete template source.'
+      : 'The native document is not a complete symbol source.')
+    if (!isRecord(snapshot)) return invalid()
+    const ownership = collectOwnershipExclusions(snapshot, invalid)
+    if (!ownership.ok) return ownership.error
+    const walked = collectEditablePageNodes(snapshot, documentId, ownership.protectedPages, overLimit, invalid)
+    if (!walked.ok) return walked.error
+    if (isTemplate) {
+      // Match the native Sketch Components view's typed template predicate;
+      // traverse only editable user pages and exclude component definitions.
+      rows = walked.nodes.filter(node =>
+        node.kind === 'frame' && node.sketchTemplate === true && (node.graphic === true) === isGraphic &&
+        node.instanceOrigin == null && node.instance == null && !node.component && !node.componentSet &&
+        !ownership.foreignNodes.has(node.id))
+    } else {
+      rows = walked.nodes
+        .filter(node => isRecord(node.component) && !node.componentSet && node.instanceOrigin == null &&
+          !ownership.foreignNodes.has(node.id))
+        .map(node => ({ id: node.id, name: node.name, componentSet: false }))
     }
-    if (snapshot.nodeCount > limits.nodes) return overLimit()
-    const entries = Object.entries(snapshot.nodes)
-    if (entries.length > limits.nodes) return overLimit()
-    if (entries.length !== snapshot.nodeCount || entries.some(([key, node]) => !isRecord(node) || key !== node.id)) {
-      return failure('invalid_assets_snapshot', 'The native document is not a complete template source.')
-    }
-    // Match the native Sketch Components view's typed template predicate;
-    // never infer templates from ordinary Frames or Graphics.
-    rows = entries.map(([, node]) => node).filter(node =>
-      node.kind === 'frame' && node.sketchTemplate === true && (node.graphic === true) === isGraphic && node.instanceOrigin == null)
   }
   if (isSwatch) {
     const snapshot = reply.result
@@ -128,54 +285,19 @@ export async function discoverSketchAssets(operation, kinds, args, context, term
       }
     }
   }
-  if (isLayerStyle) {
-    const snapshot = reply.result
-    const invalid = () => failure('invalid_assets_snapshot', 'The native document metadata is not a complete layer style source.')
-    if (!isRecord(snapshot) || snapshot.id !== documentId) return invalid()
-    const system = snapshot.designSystem
-    if (system == null) rows = []
-    else {
-      if (!isRecord(system) || !isRecord(system.styles) ||
-          (system.sketchContainers !== undefined && !isRecord(system.sketchContainers)) ||
-          (system.libraries !== undefined && !isRecord(system.libraries))) return invalid()
-      const entries = Object.entries(system.styles)
-      if (entries.length > limits.nodes) return overLimit()
-      const bag = system.sketchContainers ?? {}
-      const idMap = bag.sharedStyleIds
-      if (idMap !== undefined && !isRecord(idMap)) return invalid()
-      const foreign = new Set()
-      // Match the native export ownership exclusion, without exposing archive
-      // data or opening a linked library.
-      for (const field of ['foreignLayerStyles', 'foreignTextStyles']) {
-        const group = bag[field]
-        if (group === undefined) continue
-        if (!Array.isArray(group)) return invalid()
-        if (group.length > limits.nodes) return overLimit()
-        for (const entry of group) {
-          const wire = entry?.localSharedStyle?.do_objectID
-          if (!id(wire)) return invalid()
-          foreign.add(wire)
-          if (idMap && Object.hasOwn(idMap, wire)) {
-            if (!id(idMap[wire])) return invalid()
-            foreign.add(idMap[wire])
-          }
-        }
-      }
-      const installedStyles = bag.sketchInstalledStyles
-      if (installedStyles !== undefined) {
-        if (!isRecord(installedStyles)) return invalid()
-        const installedEntries = Object.entries(installedStyles)
-        if (installedEntries.length > limits.nodes) return overLimit()
-        for (const [styleKey, libraryId] of installedEntries) {
-          if (!id(styleKey) || !id(libraryId)) return invalid()
-          foreign.add(styleKey)
-        }
-      }
-      if (entries.some(([, style]) => !isRecord(style) || !['paint', 'text', 'effect', 'grid'].includes(style.kind))) return invalid()
-      rows = entries.filter(([key, style]) =>
-        (style.kind === 'paint' || style.kind === 'effect') && !foreign.has(key) && !key.includes('/'))
-        .map(([styleId, style]) => ({ id: styleId, name: style.name, kind: style.kind }))
-    }
+  if (isLayerStyle || isTextStyle) {
+    const invalid = () => failure('invalid_assets_snapshot', isLayerStyle
+      ? 'The native document metadata is not a complete layer style source.'
+      : 'The native document metadata is not a complete text style source.')
+    const collected = collectLocalStyles(
+      reply.result,
+      documentId,
+      isLayerStyle ? ['paint', 'effect'] : ['text'],
+      overLimit,
+      invalid,
+    )
+    if (!collected.ok) return collected.error
+    rows = collected.rows
   }
   if (!Array.isArray(rows)) return failure('invalid_assets_snapshot', 'The native asset list is not available.')
   if (rows.length > limits.rows) return overLimit()

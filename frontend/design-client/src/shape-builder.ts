@@ -1,14 +1,17 @@
 import { cloneValue } from './draft'
+import { isProtectedPage } from './fig-document'
 import { geometry_json } from './generated/design-kernel/design_kernel'
 import { compiledKernelModule } from './kernel/module'
 import { allParents, apply, bounds, inverse, multiply, worldMatrix } from './geometry'
 import { imageUvTransform } from './image-crop'
 import { interfacePreference } from './interface-preference'
 import { defaultSizing, identity, localizedGeneratedName, node, type DesignDocument, type DesignNode, type Matrix, type Network, type Paint, type Point } from './model'
+import { commitShapeBuilderReplacements } from './shape-builder-cleanup'
 import { registerMainThreadPickCache, shapeBuilderSegmentRegions } from './shape-builder-picking'
 import { resourceLimits } from './resource-budget'
 import { hasOpenSiblingMaskChain } from './shape-creation'
 import { isSketchHotspot } from './sketch-hotspot'
+import { isInheritedInstanceSublayer, owningPageIdForNode } from './slot-content-ancestry'
 
 export const MAX_SHAPE_BUILDER_INPUTS = resourceLimits().maxShapeBuilderSources
 
@@ -79,7 +82,14 @@ function inputs(doc: DesignDocument, ids: string[]) {
   if (!parent || ids.some((id) => !doc.nodes[id] || parents.get(id) !== parent)) {
     fail('形状构建需要同一容器中的图层')
   }
-  const parentId: string = parent!
+  const parentId: string = parent
+  const pageId = owningPageIdForNode(doc, parentId, parents)
+  if (!pageId) {
+    fail('形状构建需要同一容器中的图层')
+  }
+  if (isProtectedPage(doc, pageId)) {
+    fail('只读外部库页、内部隐藏页或辅助页上的图层无法执行形状构建')
+  }
   const siblings: string[] =
     doc.nodes[parentId]?.children || doc.pages.find((p) => p.id === parentId)!.children
   const ordered = [...ids].sort((a, b) => siblings.indexOf(a) - siblings.indexOf(b))
@@ -132,11 +142,14 @@ function inputs(doc: DesignDocument, ids: string[]) {
         ancestor.locked ||
         !ancestor.visible ||
         ancestor.mask ||
-        (at !== id && (ancestor.instance || ancestor.repeat))
+        (at !== id && ancestor.repeat)
       ) {
         fail('锁定、隐藏、蒙版或实例内容无法直接构建')
       }
       at = parents.get(at)
+    }
+    if (isInheritedInstanceSublayer(doc, id, parents)) {
+      fail('锁定、隐藏、蒙版或实例内容无法直接构建')
     }
   }
   const nodes = ordered.map((id) => ({ ...doc.nodes[id], transform: worldMatrix(doc, id, parents) }))
@@ -430,8 +443,17 @@ function buildReplacements(
   const keep = siblings.filter((id) => !current.ids.includes(id))
   keep.splice(current.position, 0, ...replacements.map((n) => n.id))
   siblings.splice(0, siblings.length, ...keep)
-  for (const id of current.ids) delete doc.nodes[id]
-  for (const n of replacements) doc.nodes[n.id] = n
+  commitShapeBuilderReplacements(doc, {
+    parentId: current.parent,
+    parentTransform: current.parentTransform,
+    siblings,
+    sourceIds: current.ids,
+    sourceWorldNodes: current.nodes,
+    replacements,
+    styleNodes: styles.map((item) => item.node),
+    regionSources,
+    ...(mode === 'merge' && replacements.length > 0 ? { mergedIndex: replacements.length - 1 } : {}),
+  })
   return replacements.map((n) => n.id)
 }
 
