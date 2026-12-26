@@ -450,11 +450,82 @@ test('layer style metadata is all-or-nothing at output and scan limits', async (
     [packet({designSystem:{styles:{},sketchContainers:{foreignLayerStyles:{}}}}),'invalid_assets_snapshot'],
     [packet({designSystem:{styles:styles(1),sketchContainers:{foreignLayerStyles:[{}]}}}),'invalid_assets_snapshot'],
     [packet({designSystem:{styles:styles(1),sketchContainers:{sharedStyleIds:[]}}}),'invalid_assets_snapshot'],
+    [packet({designSystem:{styles:styles(1),sketchContainers:{sketchInstalledStyles:[]}}}),'invalid_assets_snapshot'],
+    [packet({designSystem:{styles:styles(1),sketchContainers:{sketchInstalledStyles:{bad:123}}}}),'invalid_assets_snapshot'],
+    [packet({designSystem:{styles:styles(1),libraries:[]}}),'invalid_assets_snapshot'],
     [packet({designSystem:{styles:{}}},{session:6}),'invalid_assets_snapshot'],
     [packet({designSystem:{styles:{}}},{revision:8}),'invalid_assets_snapshot'],
   ]) {
     const r=await ask(reply);assert.equal(r.error.code,code);assert.equal(r.result,undefined)
   }
+})
+
+test('#7327 get_design_assets includes lowercase UUID & custom local color swatches and excludes installed external library layer styles', async () => {
+  const componentRead = { name: 'component.list', inputSchema: { type: 'object' }, description: 'Components', mutates: false }
+  const styleRead = { name: 'style.list', inputSchema: { type: 'object' }, description: 'Styles', mutates: false }
+  const upperUuid = '11111111-2222-4333-8444-555555555555'
+  const lowerUuid = 'a1b2c3d4-2222-4333-8444-555555555555'
+  const customWire = '99999999-2222-4333-8444-555555555555'
+  const foreignWire = '88888888-2222-4333-8444-555555555555'
+  const foreignColWire = '77777777-2222-4333-8444-555555555555'
+  const embeddedForeignWire = '66666666-2222-4333-8444-555555555555'
+  const packet = {
+    ...success,
+    result: {
+      id: doc.id,
+      designSystem: {
+        libraries: { 'lib-ext': { name: 'External Kit', pageId: 'ext-page' } },
+        variables: {
+          [upperUuid]: { kind: 'color', name: 'LocalUpperUuidSwatch', collection: 'SketchColors' },
+          [lowerUuid]: { kind: 'color', name: 'LocalLowerUuidSwatch', collection: 'SketchColors' },
+          'var-custom-id': { kind: 'color', name: 'LocalCustomIdSwatch', collection: 'LocalTokens' },
+          'lib-ext/remote-swatch': { kind: 'color', name: 'ExternalKeySwatch', collection: 'lib-ext/Colors' },
+          'var-foreign-col': { kind: 'color', name: 'ForeignCollectionSwatch', collection: 'lib-ext/Colors' },
+          [embeddedForeignWire]: { kind: 'color', name: 'EmbeddedForeignSwatch', collection: 'SketchColors' },
+        },
+        styles: {
+          'local-ls-1': { kind: 'paint', name: 'LocalCardStyle', value: [] },
+          'lib-ext/remote-ls-1': { kind: 'paint', name: 'ExternalLibCardStyle', value: [] },
+          'installed-flat-ls': { kind: 'effect', name: 'InstalledFlatStyle', value: [] },
+        },
+        sketchContainers: {
+          sketchSwatchVariables: {
+            [upperUuid]: upperUuid,
+            [lowerUuid]: lowerUuid.toUpperCase(),
+            'var-custom-id': customWire,
+            'lib-ext/remote-swatch': foreignWire,
+            'var-foreign-col': foreignColWire,
+            [embeddedForeignWire]: embeddedForeignWire,
+          },
+          foreignSwatches: [
+            { localSwatch: { do_objectID: embeddedForeignWire } },
+          ],
+          sketchInstalledStyles: {
+            'lib-ext/remote-ls-1': 'lib-ext',
+            'installed-flat-ls': 'lib-ext',
+          },
+        },
+      },
+    },
+  }
+  const { backend } = native(packet, [method, componentRead, styleRead])
+  const facade = new SketchCompatibilityBackend({ connect: async () => backend })
+  const swatches = await facade.callTool('get_design_assets', {
+    kind: 'color-swatch', targetDocumentID: doc.id, expectedSession: 5, expectedRevision: 9,
+  })
+  assert.equal(swatches.ok, true)
+  assert.deepEqual(swatches.result.items, [
+    { id: upperUuid, name: 'LocalUpperUuidSwatch' },
+    { id: lowerUuid, name: 'LocalLowerUuidSwatch' },
+    { id: 'var-custom-id', name: 'LocalCustomIdSwatch' },
+  ])
+  const layerStyles = await facade.callTool('get_design_assets', {
+    kind: 'layer-style', targetDocumentID: doc.id, expectedSession: 5, expectedRevision: 9,
+  })
+  assert.equal(layerStyles.ok, true)
+  assert.deepEqual(layerStyles.result.items, [
+    { id: 'local-ls-1', name: 'LocalCardStyle' },
+  ])
 })
 
 

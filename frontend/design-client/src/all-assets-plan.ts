@@ -1,5 +1,6 @@
 import { layerExportTarget, rasterExportBounds, type ExportSceneCache } from './export'
 import { filename, safeAssetRelativePath } from './export-names'
+import { internalPageIds, pageDivider } from './fig-document'
 import { kernelExportPlan } from './kernel/picking'
 import { formatLayerExportPath, layerPresetTarget, readLayerExportOptions, readSketchExportAffixMode, readSketchExportSize, sketchExportScale, type ExportAffixMode, type SketchExportSize } from './export-metadata'
 import { layerExportEncoder } from './layer-export-choices'
@@ -108,6 +109,32 @@ function classify(doc: DesignDocument, pageId: string, node: DesignNode, setting
   }
 }
 
+function exportableDocumentPages(doc: DesignDocument) {
+  const excluded = new Set(internalPageIds(doc))
+  for (const library of Object.values(doc.designSystem?.libraries ?? {})) {
+    if (library.pageId) excluded.add(library.pageId)
+  }
+  const auxiliary = doc.designSystem?.sketchContainers?.sketchAuxiliaryPages
+  if (auxiliary && typeof auxiliary === 'object' && !Array.isArray(auxiliary)) {
+    for (const id of Object.keys(auxiliary)) excluded.add(id)
+  }
+  return doc.pages.filter(page =>
+    !excluded.has(page.id) &&
+    (page as { internalOnly?: unknown }).internalOnly !== true &&
+    !pageDivider(page),
+  )
+}
+
+function hasUserAuthoredExportSettings(doc: DesignDocument, node: DesignNode): boolean {
+  if (!node.exportSettings?.length) return false
+  if (node.instanceOrigin) return false
+  if (!node.instance) return true
+  const rootOverrides = node.instance.overrides?.$root
+  if (rootOverrides && Object.hasOwn(rootOverrides, 'exportSettings')) return true
+  const master = doc.nodes[node.instance.componentId]
+  return !master?.exportSettings?.length
+}
+
 function walkPage(doc: DesignDocument, pageId: string, pageName: string, revision: number, into: AllAssetTask[], figmaMode: boolean, sessionScenes: ExportSceneCache, selected?: ReadonlySet<string>) {
   const page = doc.pages.find(item => item.id === pageId)
   if (!page) return
@@ -115,7 +142,8 @@ function walkPage(doc: DesignDocument, pageId: string, pageName: string, revisio
     const node = doc.nodes[id]
     if (!node) return
     const nextHidden = hidden || node.visible === false
-    if (!selected || selected.has(id)) node.exportSettings?.forEach((setting, index) => {
+    const includeNode = selected ? selected.has(id) : hasUserAuthoredExportSettings(doc, node)
+    if (includeNode) node.exportSettings?.forEach((setting, index) => {
       const size = readSketchExportSize(doc, node, index)
       const absoluteSize = size.unit === 'x' ? undefined : size
       // Figma presets without a suffix still need distinct files for 512w and
@@ -193,7 +221,9 @@ export function planAllAssets(doc: DesignDocument, input: {
   scope: AllAssetScope; pageId: string; revision: number; nodeIds?: readonly string[]; figmaMode?: boolean
 }): AllAssetPlan {
   const tasks: AllAssetTask[] = []
-  const pages = input.scope === 'document' ? doc.pages : doc.pages.filter(page => page.id === input.pageId)
+  const pages = input.scope === 'document'
+    ? exportableDocumentPages(doc)
+    : doc.pages.filter(page => page.id === input.pageId)
   const selected = input.scope === 'selection' ? new Set(input.nodeIds) : undefined
   const figmaMode = input.figmaMode === true
   const sessionScenes: ExportSceneCache = new WeakMap()
