@@ -20,7 +20,10 @@ const GLASS: usize = TEXTURE_NORMAL + 1;
 const POINT_REPLACE: usize = GLASS + 1;
 const GRADIENT: usize = POINT_REPLACE + 1;
 const GRADIENT_MASKED: usize = GRADIENT + 1;
-pub(super) const SLOTS: usize = GRADIENT_MASKED + 1;
+const EXACT_TEXTURE_NORMAL: usize = GRADIENT_MASKED + 1;
+const EXACT_TEXTURE: usize = EXACT_TEXTURE_NORMAL + 1;
+const EXACT_ANALYTIC_GLASS: usize = EXACT_TEXTURE + 1;
+pub(super) const SLOTS: usize = EXACT_ANALYTIC_GLASS + 1;
 #[derive(Clone)]
 pub(super) struct Sources {
     pub float: Cow<'static, str>,
@@ -95,6 +98,9 @@ fn slot(mode: usize, u: &[f32; 256]) -> usize {
         16 if gradient => GRADIENT_MASKED,
         2 if u[28] == 0. => SOLID,
         16 if u[28] == 0. => SOLID_MASKED,
+        34 if u[240] == 1. => EXACT_ANALYTIC_GLASS,
+        8 if u[240] == 1. && u[42] > 0.5 && u[46] == 0. => EXACT_TEXTURE_NORMAL,
+        8 if u[240] == 1. && u[42] > 0.5 => EXACT_TEXTURE,
         8 if u[42] > 0.5 && u[46] == 0. => TEXTURE_NORMAL,
         8 if u[42] > 0.5 => TEXTURE,
         11 if u[43] > 0.5 => GLASS,
@@ -221,6 +227,23 @@ fn dispatch(
     }
 }
 
+// Only float draws with the host's exact sampling flag enter these slots.
+// Keep the coordinate calculation and all four taps, including non-finite
+// neighbours. The alternate path expands sixteen rounded adds/multiplies
+// per sample even though its uniform predicate is already known.
+fn exact_material_sample(source: &mut String) -> Result<(), &'static str> {
+    let function = source.find("fn materialSample(").ok_or(INVALID)?;
+    let first = function + source[function..].find('{').ok_or(INVALID)? + 1;
+    let (body, _) = take_block(&source[first..])?;
+    let (loads, branch) = body.split_once("if(u(60).x>0.5){").ok_or(INVALID)?;
+    let (exact, _) = take_block(branch)?;
+    if !exact.starts_with("return bsBilinear4(") {
+        return Err(INVALID);
+    }
+    source.replace_range(first + loads.len()..first + body.len(), &exact.to_owned());
+    Ok(())
+}
+
 fn specialize(source: &str, mode: usize, slot: usize) -> Result<String, &'static str> {
     let start = source.find("fn shade(").ok_or(INVALID)?;
     let first = start
@@ -231,7 +254,7 @@ fn specialize(source: &str, mode: usize, slot: usize) -> Result<String, &'static
     let (body, after) = take_block(&source[first..])?;
     let mut out = String::from(&source[..first]);
     match slot {
-        TEXTURE_NORMAL | TEXTURE
+        TEXTURE_NORMAL | TEXTURE | EXACT_TEXTURE_NORMAL | EXACT_TEXTURE
             if body.contains("if(mode==8&&u(10).z>0.5){return materialTexture(p);}") =>
         {
             out.push_str("return materialTexture(p);")
@@ -239,7 +262,9 @@ fn specialize(source: &str, mode: usize, slot: usize) -> Result<String, &'static
         GLASS if body.contains("if(mode==11&&u(10).w>0.5){return materialGlass(p);}") => {
             out.push_str("return materialGlass(p);")
         }
-        TEXTURE_NORMAL | TEXTURE | GLASS => return Err(INVALID),
+        TEXTURE_NORMAL | TEXTURE | EXACT_TEXTURE_NORMAL | EXACT_TEXTURE | GLASS => {
+            return Err(INVALID);
+        }
         _ => dispatch(body, mode, slot, &mut out)?,
     }
     if !out[first..].contains("return ") {
@@ -265,7 +290,13 @@ fn specialize(source: &str, mode: usize, slot: usize) -> Result<String, &'static
         let end = start + out[start..].find('}').ok_or(INVALID)? + 1;
         out.replace_range(start..end, "");
     }
-    if slot == TEXTURE_NORMAL {
+    if matches!(
+        slot,
+        EXACT_TEXTURE_NORMAL | EXACT_TEXTURE | EXACT_ANALYTIC_GLASS
+    ) {
+        exact_material_sample(&mut out)?;
+    }
+    if matches!(slot, TEXTURE_NORMAL | EXACT_TEXTURE_NORMAL) {
         let at = out.find("fn textureBlendPixel(").ok_or(INVALID)?;
         let start = at + out[at..].find('{').ok_or(INVALID)? + 1;
         let (block, _) = take_block(&out[start..])?;
