@@ -1,3 +1,4 @@
+import { NumericDraftControl } from './NumericDraftControl'
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import type { Editor } from './engine'
@@ -67,7 +68,6 @@ function RotateCopies({ editor, target, onClose }: { editor: Editor; target: Ske
   const preview = useRotateCopiesPreview(editor)
   const copies = Number(raw)
   const current = rotateCopiesTargetIsCurrent(editor, target)
-  const valid = current && validRotateCopies(copies)
   const lastCenter = useRef({ target, center: target.center })
   if (lastCenter.current.target !== target) lastCenter.current = { target, center: target.center }
   const center = preview && preview.target === target ? preview.center : lastCenter.current.center
@@ -95,9 +95,11 @@ function RotateCopies({ editor, target, onClose }: { editor: Editor; target: Ske
     const trimmed = textValue.trim()
     if (!trimmed || /^[-+]?\.?$/.test(trimmed)) return null
     const parsed = Number(trimmed)
-    return Number.isFinite(parsed) ? parsed : null
+    return Number.isFinite(parsed) && Math.abs(parsed) <= 1e7 ? parsed : null
   }
 
+  const bounded = parseCoordinateDraft(centerXRaw) !== null && parseCoordinateDraft(centerYRaw) !== null
+  const valid = current && bounded && validRotateCopies(copies)
   useEffect(() => {
     if (!current || !validRotateCopies(copies)) {
       clearRotateCopiesPreview(editor)
@@ -110,7 +112,7 @@ function RotateCopies({ editor, target, onClose }: { editor: Editor; target: Ske
 
   useEffect(() => {
     const onEscape = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.repeat) return
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.repeat) return
       if (document.querySelector('[aria-modal="true"]') || menuOverlayOwnsEscape()) return
       event.preventDefault()
       event.stopPropagation()
@@ -121,6 +123,7 @@ function RotateCopies({ editor, target, onClose }: { editor: Editor; target: Ske
   }, [onClose])
 
   const validation = !current ? text('选区已变化，请重新打开旋转副本。', 'The selection changed. Reopen Rotate Copies.')
+    : !bounded ? text('旋转中心必须在 ±10000000 以内。', 'Keep the rotation center within ±10000000.')
     : !valid ? text(`请输入 1–${MAX_ROTATE_COPIES} 之间的副本数量。`, `Enter a copy count from 1 to ${MAX_ROTATE_COPIES}.`)
       : failure
   const centerChanged = Math.hypot(center.x - target.center.x, center.y - target.center.y) > 0.5
@@ -130,7 +133,7 @@ function RotateCopies({ editor, target, onClose }: { editor: Editor; target: Ske
       data-panel-offset-x={panelDrag.offset.x || undefined} data-panel-offset-y={panelDrag.offset.y || undefined}
       style={{ transform: `translate(${panelDrag.offset.x}px, ${panelDrag.offset.y}px)` }}
       onKeyDown={event => {
-        if (event.key !== 'Escape' || event.nativeEvent.isComposing) return
+        if (event.key !== 'Escape' || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
         event.preventDefault()
         event.stopPropagation()
         if (!event.repeat) onClose()
@@ -149,13 +152,13 @@ function RotateCopies({ editor, target, onClose }: { editor: Editor; target: Ske
       }}>
         <p className="dialog-status-note">{text('画布上的虚线是副本预览。拖动蓝色十字，或改下面的中心。', 'Dashed outlines on the canvas are the copies. Drag the blue cross, or edit the center below.')}</p>
         <label>{text('副本数量：', 'Copies:')}
-          <input ref={first} type="number" min={1} max={MAX_ROTATE_COPIES} step={1} aria-label={text('副本数量', 'Copies')}
-            value={raw} disabled={!current} onChange={event => { setRaw(event.target.value); setFailure('') }} />
+          <NumericDraftControl ref={first} min={1} max={MAX_ROTATE_COPIES} step={1} aria-label={text('副本数量', 'Copies')}
+            value={raw} disabled={!current} onValue={value => { setRaw(value); setFailure('') }} />
         </label>
         <div className="rotate-copies-center-row">
           <label>{text('中心 X', 'Center X')}
             <input type="text" inputMode="decimal" aria-label={text('旋转中心 X', 'Rotation center X')}
-              value={centerXRaw} disabled={!current}
+              aria-invalid={parseCoordinateDraft(centerXRaw) === null} value={centerXRaw} disabled={!current}
               onChange={event => {
                 const next = event.target.value
                 setCenterXRaw(next)
@@ -172,7 +175,7 @@ function RotateCopies({ editor, target, onClose }: { editor: Editor; target: Ske
           </label>
           <label>{text('中心 Y', 'Center Y')}
             <input type="text" inputMode="decimal" aria-label={text('旋转中心 Y', 'Rotation center Y')}
-              value={centerYRaw} disabled={!current}
+              aria-invalid={parseCoordinateDraft(centerYRaw) === null} value={centerYRaw} disabled={!current}
               onChange={event => {
                 const next = event.target.value
                 setCenterYRaw(next)

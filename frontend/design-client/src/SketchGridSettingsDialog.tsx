@@ -1,9 +1,11 @@
+import { NumericDraftControl } from './NumericDraftControl'
+import { useEditorReadOnly } from './editor-selectors'
 import { useEffect, useId, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { Editor } from './engine'
 import { useInterfacePreferences } from './interface-preference'
 import { pxToRulerUnit, rulerUnitToPx, useRulerUnit } from './ruler-units'
-import { modalKeyDown, useModalOwnership } from './modal-keyboard'
+import { dismissModalBackdrop, modalKeyDown, useModalOwnership } from './modal-keyboard'
 import { ColorSwatchPicker } from './ColorInput'
 import { opaqueHexColor } from './color-field'
 import type { DesignDocument } from './model'
@@ -110,6 +112,11 @@ function GridSettings({ editor, active, close }: { editor: Editor; active: Owned
   const hasDraftError = Object.values(draftErrors).some(Boolean)
   const valid = (isSquare ? validSquareGrid(square) : validSketchLayout(layout)) && !hasDraftError
   const target = active.target
+  const readOnly = useEditorReadOnly(editor)
+  const pointerDismissed = useRef(false)
+  const blocked = () => editor.readOnly || editor.state.busy || editor.interactionActive ||
+    editor.sessionGeneration !== active.session || editor.state.doc !== active.document ||
+    editor.state.page !== target.pageId || isProtectedPage(editor.state.doc,target.pageId)
   const clearDraftError = (key: GridDraftKey) => {
     setDraftErrors(prev => {
       if (!prev[key]) return prev
@@ -321,7 +328,7 @@ function GridSettings({ editor, active, close }: { editor: Editor; active: Owned
     close()
   }
   const setDefault = () => {
-    if (!valid) return
+    if (!valid || blocked()) return
     const committed = commitPendingDrafts()
     if (!committed) return
     try {
@@ -362,15 +369,7 @@ function GridSettings({ editor, active, close }: { editor: Editor; active: Owned
   const inputDraftProps = (key: GridDraftKey, focus = false) => ({
     ref: focus ? first : undefined,
     value: drafts[key],
-    onChange: (event: { currentTarget: HTMLInputElement }) => {
-      const value = event.currentTarget.value
-      setDrafts(prev => ({ ...prev, [key]: value }))
-      if (key === 'offset') setCenterEachFrame(false)
-      clearDraftError(key)
-      setMessage('')
-    },
-    onInput: (event: { currentTarget: HTMLInputElement }) => {
-      const value = event.currentTarget.value
+    onValue: (value: string) => {
       setDrafts(prev => ({ ...prev, [key]: value }))
       if (key === 'offset') setCenterEachFrame(false)
       clearDraftError(key)
@@ -393,8 +392,8 @@ function GridSettings({ editor, active, close }: { editor: Editor; active: Owned
   const number = (key: GridDraftKey, name: string, label: string, min: number, max: number,
     integer = false, focus = false) =>
     <label className="sketch-grid-field"><span>{label}</span>
-      <input type="number" name={name} {...inputDraftProps(key, focus)}
-        min={min} max={max} step={integer ? '1' : 'any'} />
+      <NumericDraftControl disabled={readOnly} name={name} {...inputDraftProps(key, focus)}
+        min={min} max={max} step={integer ? 1 : 0.01} />
     </label>
   const check = (label: string, checked: boolean, onChange: (value: boolean) => void) =>
     <label className="sketch-grid-check"><input type="checkbox" checked={checked} onChange={event => onChange(event.target.checked)} />{label}</label>
@@ -402,7 +401,7 @@ function GridSettings({ editor, active, close }: { editor: Editor; active: Owned
     label: string, min: number, max: number, integer = false) =>
     number(key, key, label, min, max, integer)
   const palette = isSquare ? square : layout
-  return createPortal(<div className="sketch-grid-backdrop" onPointerDown={event => { if (event.target === event.currentTarget) close() }}>
+  return createPortal(<div className="sketch-grid-backdrop" onPointerDown={event => dismissModalBackdrop(event,close,pointerDismissed)}>
     <div ref={dialog} role="dialog" aria-modal="true" aria-labelledby={id} tabIndex={-1}
       className="sketch-grid-dialog" data-testid={isSquare ? 'sketch-grid-settings' : 'sketch-layout-settings'}
       onKeyDown={event => modalKeyDown(event, close)}>
@@ -461,9 +460,9 @@ function GridSettings({ editor, active, close }: { editor: Editor; active: Owned
       {!valid && <p role="alert">{t('请检查尺寸范围，布局列宽必须大于零。', 'Check the input ranges and keep the column width positive.')}</p>}
       {message && <p role="status">{message}</p>}
       <footer>
-        <button type="button" disabled={!valid} onClick={setDefault}>{t('设为默认设置', 'Make default settings')}</button>
+        <button type="button" disabled={!valid || readOnly} onClick={setDefault}>{t('设为默认设置', 'Make default settings')}</button>
         <button type="button" onClick={close}>{t('取消', 'Cancel')}</button>
-        <button type="button" className="primary" disabled={!valid} onClick={() => {
+        <button type="button" className="primary" disabled={!valid || readOnly} onClick={() => {
           const committed = commitPendingDrafts()
           if (committed) save(committed.square, committed.layout, 'all')
         }}>{t('应用', 'Apply')}</button>

@@ -773,6 +773,8 @@ const phrases: Record<string, string> = {
   "Uniform 缓冲": "Uniform buffer",
   "GPU 设备已丢失": "The GPU device was lost",
 
+  "文件包含暂不支持的预览内容。": "The file contains content that cannot be previewed yet.",
+  "原生预览不可用，请尝试兼容导入。": "Native preview is unavailable. Try compatibility import.",
   "无法载入 Sketch 面板，请重试。": "Could not load the Sketch panel. Try again.",
   "请输入范围内的图层序号。": "Enter a layer number within the available range.",
   "未能保存性能记录。": "Could not save the performance trace.",

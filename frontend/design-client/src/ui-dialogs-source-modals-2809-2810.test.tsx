@@ -123,12 +123,12 @@ test('#2809.2 SketchInspectionDialog retains focus and Escape closes across unav
   await act(async () => root.render(
     <SketchInspectionDialog result={null} onClose={onCloseUnavailable} onChoose={() => {}} />,
   ))
-  const chooseBtn = [...mount.querySelectorAll('button')].find(b => b.textContent?.includes('选择 Sketch 文件'))!
+  const chooseBtn = [...document.body.querySelectorAll('button')].find(b => b.textContent?.includes('选择 Sketch 文件'))!
   chooseBtn.focus()
   await act(async () => root.render(
     <SketchInspectionDialog result={mkInspection('unavailable')} onClose={onCloseUnavailable} />,
   ))
-  expect(mount.querySelector('[role="dialog"]')?.contains(document.activeElement)).toBe(true)
+  expect(document.body.querySelector('[role="dialog"]')?.contains(document.activeElement)).toBe(true)
   await act(async () => {
     document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
   })
@@ -139,9 +139,9 @@ test('#2809.2 SketchInspectionDialog retains focus and Escape closes across unav
   await act(async () => root.render(
     <SketchInspectionDialog result={mkInspection('ready')} onClose={onCloseReady} />,
   ))
-  const confirmBtn = [...mount.querySelectorAll('button')].find(b => b.textContent === '确认打开')!
+  const confirmBtn = [...document.body.querySelectorAll('button')].find(b => b.textContent === '确认打开')!
   await act(async () => { confirmBtn.click() })
-  expect(mount.querySelector('[role="dialog"]')?.contains(document.activeElement)).toBe(true)
+  expect(document.body.querySelector('[role="dialog"]')?.contains(document.activeElement)).toBe(true)
   await act(async () => {
     document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
   })
@@ -221,11 +221,11 @@ test('#2809.6 SketchLibraryLocate Esc/dialog/i18n, SketchEditDialog/SessionPrevi
       onAttach={async () => {}}
     />,
   ))
-  const locateDialog = mount.querySelector<HTMLElement>('.sketch-library-locate')!
+  const locateDialog = document.body.querySelector<HTMLElement>('.sketch-library-locate')!
   expect(locateDialog.getAttribute('role')).toBe('dialog')
   expect(locateDialog.querySelector('[role="alert"]')?.textContent).not.toMatch(/[\u4e00-\u9fff]/)
   await act(async () => {
-    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    locateDialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
   })
   expect(closeLocate).toHaveBeenCalledOnce()
 

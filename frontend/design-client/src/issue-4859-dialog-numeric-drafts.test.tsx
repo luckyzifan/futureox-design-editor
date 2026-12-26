@@ -561,3 +561,28 @@ test('#4859 TiffPagePickerDialog closes when the editor session or page changes 
   })
   await vi.waitFor(() => expect(onClosePage).toHaveBeenCalledTimes(1))
 })
+
+test('#7695 a read-only change disables default and apply actions without closing grid settings',async()=>{
+  const editor=makeEditor(blank('Grid permission'))
+  await act(async()=>root.render(<SketchGridSettingsDialog available editor={editor}/>))
+  await act(async()=>{expect(requestSketchGridDialog(editor,'layout')).toBe(true)})
+  const dialog=document.querySelector<HTMLElement>('[data-testid=sketch-layout-settings]')!
+  expect(dialog.querySelector('input[type=number]')).toBeNull()
+  await act(async()=>{editor.setMutationRestriction('Viewer')})
+  const buttons=dialog.querySelectorAll<HTMLButtonElement>('footer button')
+  expect(buttons[0].disabled).toBe(true)
+  expect(buttons[1].disabled).toBe(false)
+  expect(buttons[2].disabled).toBe(true)
+})
+
+test('#7695 a distribution choice completes exactly one operation',async()=>{
+  const editor=makeEditor(blank('Distribution'))
+  const { SketchDistributionDialog }=await import('./SketchDistributionDialog')
+  const { sketchDistributionPrompt }=await import('./sketch-distribution')
+  await act(async()=>root.render(<SketchDistributionDialog editor={editor}/>))
+  const request={isCurrent:()=>true,apply:vi.fn(),cancel:vi.fn()}
+  await act(async()=>{sketchDistributionPrompt(editor)!(request)})
+  await act(async()=>{document.querySelector<HTMLButtonElement>('[role=dialog] button.primary')!.click()})
+  expect(request.apply).toHaveBeenCalledOnce()
+  expect(request.cancel).not.toHaveBeenCalled()
+})

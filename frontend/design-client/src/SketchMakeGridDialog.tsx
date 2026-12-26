@@ -1,3 +1,4 @@
+import { NumericDraftControl } from './NumericDraftControl'
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import type { Editor } from './engine'
@@ -87,7 +88,7 @@ function GridSettings({ editor, target, onClose }: { editor: Editor; target: Mak
 
   useEffect(() => {
     const onEscape = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.repeat) return
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.repeat) return
       if (document.querySelector('[aria-modal="true"]') || menuOverlayOwnsEscape()) return
       event.preventDefault()
       event.stopPropagation()
@@ -100,7 +101,7 @@ function GridSettings({ editor, target, onClose }: { editor: Editor; target: Mak
   return createPortal(<div className="rotate-copies-floating-layer">
     <section ref={dialog} tabIndex={-1} className="frame-preset-panel sketch-replacement-panel rotate-copies-floating-hud"
       role="dialog" aria-modal="false" aria-label={title} data-testid="make-grid-dialog" onKeyDown={event => {
-        if (event.key !== 'Escape' || event.nativeEvent.isComposing) return
+        if (event.key !== 'Escape' || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
         event.preventDefault()
         event.stopPropagation()
         if (!event.repeat) onClose()
@@ -129,10 +130,10 @@ function GridSettings({ editor, target, onClose }: { editor: Editor; target: Mak
             ['gapX', label('水平间距', 'Horizontal gap'), -1e6, 'any'],
             ['gapY', label('垂直间距', 'Vertical gap'), -1e6, 'any'],
           ] as const).map(([key, name, min, step]) => <label key={key} className="dialog-field"><span>{name}</span>
-            <input ref={key === 'rows' ? first : undefined} type="number" min={min} step={step}
+            <NumericDraftControl ref={key === 'rows' ? first : undefined} min={min}
+              max={step === '1' ? MAX_GRID_CELLS : 1e6} step={step === '1' ? 1 : 0.01}
               style={{ width: '100%', textAlign: 'left' }}
-              value={fields[key]} disabled={!current} onChange={event => {
-                const value = event.target.value
+              value={fields[key]} disabled={!current} onValue={value => {
                 setFields(previous => ({ ...previous, [key]: value }))
                 setFailure('')
               }} />
