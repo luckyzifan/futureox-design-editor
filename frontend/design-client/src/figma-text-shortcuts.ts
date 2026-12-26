@@ -131,18 +131,45 @@ function writeParagraph(node: DesignNode, paragraph: { start: number; end: numbe
 function paragraphOverride(node: DesignNode) {
   return (node.textRuns ?? []).some(run => run.paragraph?.list !== undefined || run.paragraph?.listLevel !== undefined)
 }
+function pruneIncompatibleListOptions(style: TextStyle, targetList: TextListStyle | undefined): boolean {
+  let changed = false
+  const drop = <K extends keyof TextStyle>(key: K) => {
+    if (style[key] !== undefined) {
+      delete style[key]
+      changed = true
+    }
+  }
+  if (targetList === undefined) {
+    drop('list')
+    drop('listLevel')
+    drop('isFirstLineOfList')
+  }
+  if (targetList !== 'ordered') {
+    drop('listStart')
+    drop('listNumberStyle')
+    drop('listStartOffset')
+  }
+  if (targetList !== 'bullet') {
+    drop('listBullet')
+  }
+  if (targetList !== 'bullet' && targetList !== 'ordered') {
+    drop('listPrefix')
+    drop('listSuffix')
+  }
+  if (targetList !== 'checklist') {
+    drop('checklistChecked')
+  }
+  return changed
+}
 function clearNodeList(node: DesignNode) {
   const style = ensureStyle(node)
-  const changed = style.list !== undefined || style.listLevel !== undefined || style.listStartOffset !== undefined ||
-    style.checklistChecked !== undefined ||
-    !!node.textRuns?.some(run => run.paragraph?.list !== undefined || run.paragraph?.listLevel !== undefined ||
-      run.paragraph?.listStartOffset !== undefined || run.paragraph?.isFirstLineOfList !== undefined || run.paragraph?.checklistChecked !== undefined)
-  delete style.list
-  delete style.listLevel
-  delete style.listStartOffset
-  delete style.checklistChecked
-  delete style.isFirstLineOfList
+  let changed = pruneIncompatibleListOptions(style, undefined)
   for (const run of node.textRuns ?? []) if (run.paragraph) {
+    if (run.paragraph.list !== undefined || run.paragraph.listLevel !== undefined ||
+        run.paragraph.listStartOffset !== undefined || run.paragraph.isFirstLineOfList !== undefined ||
+        run.paragraph.checklistChecked !== undefined) {
+      changed = true
+    }
     delete run.paragraph.list
     delete run.paragraph.listLevel
     delete run.paragraph.listStartOffset
@@ -162,12 +189,15 @@ function setNodeList(node: DesignNode, kind: TextListStyle | 'none') {
   // matching Figma/Sketch toggles instead of silently keeping the list.
   if (allSameKind && (style.list === kind || nonEmptySpans.length > 0)) return clearNodeList(node)
   style.list = kind
+  pruneIncompatibleListOptions(style, kind)
   for (const run of node.textRuns ?? []) if (run.paragraph) {
     // Switching between bullet and ordered preserves nested indentation levels.
     if (run.paragraph.list !== undefined) {
       if (run.paragraph.listLevel !== undefined && run.paragraph.listLevel > 0) run.paragraph.list = kind
       else delete run.paragraph.list
     }
+    if (kind !== 'ordered') delete run.paragraph.listStartOffset
+    if (kind !== 'checklist') delete run.paragraph.checklistChecked
   }
   return true
 }
@@ -220,8 +250,7 @@ export function exitListOnEmptyParagraph(node: DesignNode, offset: number): bool
       })
     }
     if (node.textStyle) {
-      delete node.textStyle.list
-      delete node.textStyle.listLevel
+      pruneIncompatibleListOptions(node.textStyle, undefined)
     }
   }
   return true

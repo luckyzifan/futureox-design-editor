@@ -2331,8 +2331,8 @@ const rawFigma = {
     setBoundVariableForLayoutGrid: function (grid, field, variable) {
       if (!grid || typeof grid !== 'object' || Array.isArray(grid))
         throw new Error('unsupported_api: setBoundVariableForLayoutGrid requires a LayoutGrid')
-      if (field !== 'color' && field !== 'sectionSize' && field !== 'gutterSize' && field !== 'offset')
-        throw new Error('unsupported_api: setBoundVariableForLayoutGrid field must be color, sectionSize, gutterSize, or offset')
+      if (field !== 'color' && field !== 'count' && field !== 'sectionSize' && field !== 'gutterSize' && field !== 'offset')
+        throw new Error('unsupported_api: setBoundVariableForLayoutGrid field must be color, count, sectionSize, gutterSize, or offset')
       const next = Object.assign({}, grid)
       const bound = Object.assign({}, grid.boundVariables || {})
       if (variable == null) {
@@ -2350,8 +2350,10 @@ const rawFigma = {
           throw new Error('invalid_value: setBoundVariableForLayoutGrid color requires a color variable')
         next.color = { r: resolved.r, g: resolved.g, b: resolved.b, ...(typeof resolved.a === 'number' ? { a: resolved.a } : {}) }
       } else {
-        if (info.resolvedType !== 'FLOAT' || typeof resolved !== 'number')
+        if (info.resolvedType !== 'FLOAT' || typeof resolved !== 'number' || !Number.isFinite(resolved))
           throw new Error('invalid_value: setBoundVariableForLayoutGrid ' + field + ' requires a number variable')
+        if (field === 'count' && (!Number.isInteger(resolved) || resolved < 0 || resolved > 64))
+          throw new Error('invalid_value: setBoundVariableForLayoutGrid count requires an integer between 0 and 64')
         next[field] = resolved
       }
       bound[field] = { type: 'VARIABLE_ALIAS', id: info.id }

@@ -91,6 +91,8 @@ import { sketch2026Extension } from './sketch-2026-host'
 import { handleSketchOverrideHostOp, sketchInstanceOverrideExtension } from './sketch-instance-overrides'
 import { handleSketchMaskHostOp, sketchMaskExtension, sketchMaskWithShapeActionExtension } from './sketch-masking'
 import { handleSketchStyleFontFamilyHostOp, handleSketchStyleValueHostOp, sketchFontFamilyExtension } from './sketch-style-value'
+import { SKETCH_STYLE_PATCH_EXTENSION, sketchStylePatchExtension } from './sketch-style-bridge'
+import { applyNodeLayoutGridsPatch } from './layout-grid-patch'
 import { handleSketchSessionOp } from './sketch-session-ops'
 import { pluginStyleName } from './plugin-style-name'
 import { handleSketchFillHostOp } from './sketch-fills'
@@ -196,7 +198,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   const api = createEditorDesignAutomation(editor, undefined, [
     pluginDataExtension, figmaPluginGroupExtension, figmaPluginCloneExtension, figmaPluginExportSettingsExtension,
     ...figmaPluginCompatExtensions,
-    ...(options.sketchCompatibility ? [sketchOrdinaryGroupExtension, sketchTextSpacingExtension, sketchSourceOverrideExtension, sketchInstanceOverrideExtension, sketchMaskExtension, sketchMaskWithShapeActionExtension, sketchSymbolCreateExtension, sketchSharedStyleExtension, sketchNativeGeometryExtension, sketch2026Extension, sketchFontFamilyExtension] : []),
+    ...(options.sketchCompatibility ? [sketchOrdinaryGroupExtension, sketchTextSpacingExtension, sketchSourceOverrideExtension, sketchInstanceOverrideExtension, sketchMaskExtension, sketchMaskWithShapeActionExtension, sketchSymbolCreateExtension, sketchSharedStyleExtension, sketchNativeGeometryExtension, sketch2026Extension, sketchFontFamilyExtension, sketchStylePatchExtension] : []),
   ], {
     amendLast: amendLastForMutation,
     onMutationCommitted: noteMutationCommitted,
@@ -2188,48 +2190,17 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
             applyNodeStyleId(id, key, value)
           } else if (key === 'layoutGrids') {
             requireDesignWrite()
-            const doc = stagedView(false).document
-            const node = doc.nodes[id]
-            if (!node || node.kind !== 'frame') throw new PluginApiError('invalid_kind', 'layoutGrids is only available on frames and components')
-            const colorSpace = figmaDocumentColorSpace(doc)
-            const currentBindings = pluginStoreDirty
-              ? (pluginStore.layoutGridBindings?.[id] ?? {})
-              : (readPluginData(doc).layoutGridBindings?.[id] ?? {})
-            const bindingWrites = Array.isArray(value) ? layoutGridBindingWrites(value, currentBindings) : []
-            for (const write of bindingWrites) {
-              if (!write.variableId) continue
-              const variable = doc.designSystem?.variables?.[write.variableId]
-              const expected = write.path.endsWith('.color') ? 'color' : 'number'
-              if (!variable || variable.kind !== expected)
-                throw new PluginApiError('invalid_value', `layoutGrids binding ${write.path} requires a ${expected} variable`)
-            }
-            const grids = figmaLayoutGridsToDocument(validateLayoutGrids(value), colorSpace)
-            const current = nodeView(id)?.layoutGrids ?? []
-            // An identical re-assignment (including copying after gridStyleId)
-            // must not detach the shared grid style.
-            if (JSON.stringify(grids) === JSON.stringify(figmaLayoutGridsToDocument(current, colorSpace)) && !bindingWrites.length) continue
-            const ops: AutomationOp[] = [{ method: 'node.update', params: { ids: [id], patch: { layoutGrid: null, layoutGrids: grids } } }]
-            if (node.styleRefs?.layoutGrids) ops.unshift({ method: 'style.unapply', params: { nodeId: id, field: 'layoutGrids' } })
-            previewDraftOps(ops)
-            batch(ops)
-            loadPluginStore()
-            if (bindingWrites.length) {
-              const nextBindings = { ...currentBindings }
-              for (const write of bindingWrites) {
-                if (write.variableId) nextBindings[write.path] = write.variableId
-                else delete nextBindings[write.path]
-              }
-              const allBindings = { ...(pluginStore.layoutGridBindings ?? {}) }
-              if (Object.keys(nextBindings).length) allBindings[id] = nextBindings
-              else delete allBindings[id]
-              pluginStore.layoutGridBindings = Object.keys(allBindings).length ? allBindings : undefined
-              pluginStoreDirty = true
-            }
-            if (nodeGridStyleGet(pluginStore, id)) {
-              nodeGridStyleSet(pluginStore, id, null)
-              pluginStoreDirty = true
-            }
-            markCommandsDirty()
+            applyNodeLayoutGridsPatch(id, value, {
+              doc: stagedView(false).document,
+              currentViewGrids: nodeView(id)?.layoutGrids ?? [],
+              getPluginStore: () => pluginStore,
+              pluginStoreDirty,
+              loadPluginStore,
+              markPluginStoreDirty: () => { pluginStoreDirty = true },
+              previewDraftOps,
+              batch,
+              markCommandsDirty,
+            })
           } else if (key === 'gridStyleId') {
             assertDataTarget('node', id)
             const styleId = value === null || value === '' ? null : shortText(value, 'gridStyleId', 128)
@@ -2325,6 +2296,21 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       if (sketchFill.handled) return sketchFill.value
       if (op === 'setSketchStyleValue') return handleSketchStyleValueHostOp(body, { sketchCompatibility: options.sketchCompatibility === true, write: (id, key, value) => write(id, key, value) })
       if (op === 'setSketchStyleFontFamily') return handleSketchStyleFontFamilyHostOp(body, { sketchCompatibility: options.sketchCompatibility === true, stagedDocument: () => stagedView(false).document, requireDesignWrite, write: (id, key, value) => write(id, key, value) })
+      if (op === 'patchSketchStyle') {
+        if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
+        requireDesignWrite()
+        syncQueued()
+        const ops: AutomationOp[] = [{ method: SKETCH_STYLE_PATCH_EXTENSION, params: body }]
+        previewDraftOps(ops)
+        const applied = operationResult(batch(ops))
+        const targetId = shortText(body.id, 'id', 80)
+        workingPreview.delete(targetId)
+        if (body.action === 'borderOptions' && applied.prefs && typeof applied.prefs === 'object') {
+          committedStrokePrefs.set(targetId, { ...(committedStrokePrefs.get(targetId) ?? {}), ...(applied.prefs as StrokeStylePrefs) })
+        }
+        markCommandsDirty()
+        return null
+      }
       if (op === 'sketchTheme' || op === 'setSketchPageLayers' || op === 'setSketchUnrotatedFramePosition') return handleSketchSessionOp(op, body, {
         sketchCompatibility: options.sketchCompatibility === true, getTheme: options.getTheme, requireDesignWrite, currentDoc, stagedDocument: () => stagedView().document, syncQueued, compile, commands, previewDraftOps, currentPageId, markCommandsDirty, write })
       const sketchOverride = handleSketchOverrideHostOp(op, body, {

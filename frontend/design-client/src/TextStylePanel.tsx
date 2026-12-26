@@ -1144,14 +1144,22 @@ export function TextStylePanel({
                 { value: 'ordered', label: tr('编号列表') },
                 { value: 'checklist', label: tr('检查清单') },
               ]}
-              onChange={value => update({ list: (value || undefined) as TextStyle['list'],
+              onChange={value => update({
+                list: (value || undefined) as TextStyle['list'],
                 listLevel: value ? style.listLevel : undefined,
-                ...(value === 'ordered' ? {} : { listStartOffset: undefined }),
-                ...(value === 'checklist' ? {} : { checklistChecked: undefined }) })}
+                ...(value ? {} : { isFirstLineOfList: undefined }),
+                ...(value === 'ordered' ? {} : { listStartOffset: undefined, listStart: undefined, listNumberStyle: undefined }),
+                ...(value === 'bullet' ? {} : { listBullet: undefined }),
+                ...(value === 'bullet' || value === 'ordered' ? {} : { listPrefix: undefined, listSuffix: undefined }),
+                ...(value === 'checklist' ? {} : { checklistChecked: undefined }),
+              })}
             /></label>
             {style.list === 'ordered' && <NumberField historyLabel="起始编号" diagnosticFamily={2} unit="number"
-              label={tr('起始编号')} value={style.listStartOffset ?? 1} min={1} max={100000}
-              onChange={value => update({ listStartOffset: Math.round(value) <= 1 ? undefined : Math.round(value) })} />}
+              label={tr('起始编号')} value={style.listStartOffset ?? style.listStart ?? 1} min={1} max={100000}
+              onChange={value => {
+                const start = Math.round(value)
+                update({ listStartOffset: start <= 1 ? undefined : start, listStart: undefined })
+              }} />}
             {style.list === 'checklist' && <label className="check-row">
               <input type="checkbox" aria-label={tr('已勾选')} checked={!!style.checklistChecked}
                 onChange={event => update({ checklistChecked: event.target.checked })} />
@@ -1235,7 +1243,12 @@ export function TextStylePanel({
               onChange={value => {
                 if (!value) updateParagraph({ list: undefined, listLevel: undefined, listStartOffset: undefined, isFirstLineOfList: undefined, checklistChecked: undefined })
                 else if (value === 'none') updateParagraph({ list: 'none', listLevel: undefined, listStartOffset: undefined, isFirstLineOfList: undefined, checklistChecked: undefined })
-                else updateParagraph({ list: value as 'bullet' | 'ordered' | 'checklist', listLevel: paragraph.listLevel })
+                else updateParagraph({
+                  list: value as 'bullet' | 'ordered' | 'checklist',
+                  listLevel: paragraph.listLevel,
+                  ...(value === 'ordered' ? {} : { listStartOffset: undefined }),
+                  ...(value === 'checklist' ? {} : { checklistChecked: undefined }),
+                })
               }}
             /></label>
             {(() => {
@@ -1272,7 +1285,7 @@ export function TextStylePanel({
             })()}
             {paragraph.list === 'ordered' || (paragraph.list === undefined && style.list === 'ordered') ? <>
               <NumberField historyLabel="起始编号" diagnosticFamily={2} unit="number"
-                label={tr('起始编号')} value={paragraph.listStartOffset ?? style.listStartOffset ?? 1} min={1} max={100000}
+                label={tr('起始编号')} value={paragraph.listStartOffset ?? style.listStartOffset ?? style.listStart ?? 1} min={1} max={100000}
                 onChange={value => updateParagraph({ listStartOffset: Math.round(value) <= 1 ? undefined : Math.round(value) })} />
               <label className="check-row">
                 <input type="checkbox" aria-label={tr('从此段重新编号')}

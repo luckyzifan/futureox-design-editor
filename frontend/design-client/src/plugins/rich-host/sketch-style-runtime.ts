@@ -40,13 +40,28 @@ export const SKETCH_STYLE_SOURCE = `
     }
     if (Array.isArray(styleObj.borders)) {
       const fallbackWeight = typeof node.strokeWeight === 'number' ? node.strokeWeight : 1
+      const positions = []
+      let hasPositions = false
       const strokes = styleObj.borders.map(function (b) {
         const fill = sketchFillToFigma(b, size)
         const thickness = b && typeof b.thickness === 'number' ? b.thickness : fallbackWeight
         if (typeof thickness === 'number' && Number.isFinite(thickness) && thickness >= 0) fill.strokeWeight = thickness
+        if (b && typeof b === 'object' && b.position !== undefined) {
+          positions.push(b.position)
+          hasPositions = true
+        } else {
+          positions.push(null)
+        }
         return fill
       })
       node.strokes = strokes
+      if (hasPositions) host('patchSketchStyle', { id: node.id, action: 'borderPositions', positions: positions })
+    }
+    if (styleObj.borderOptions && typeof styleObj.borderOptions === 'object') {
+      host('patchSketchStyle', { id: node.id, action: 'borderOptions', options: styleObj.borderOptions })
+    }
+    if (styleObj.corners && typeof styleObj.corners === 'object') {
+      writeSketchCorners(node, styleObj.corners)
     }
     if (Array.isArray(styleObj.shadows)) {
       const existingEffects = Array.isArray(node.effects) ? node.effects : []
@@ -80,8 +95,8 @@ export const SKETCH_STYLE_SOURCE = `
       if (typeof styleObj.fontFamily === 'string' && styleObj.fontFamily.trim()) {
         host('setSketchStyleFontFamily', { id: node.id, family: styleObj.fontFamily.trim() })
       }
-      if (styleObj.alignment) {
-        const map = { left: 'LEFT', center: 'CENTER', right: 'RIGHT', justify: 'JUSTIFIED', justified: 'JUSTIFIED' }
+      if (styleObj.alignment !== undefined) {
+        const map = { left: 'LEFT', center: 'CENTER', right: 'RIGHT', justify: 'JUSTIFIED', justified: 'JUSTIFIED', '0': 'LEFT', '1': 'RIGHT', '2': 'CENTER', '3': 'JUSTIFIED' }
         const mapped = map[String(styleObj.alignment).toLowerCase()]
         if (mapped) node.textAlignHorizontal = mapped
       }
@@ -91,6 +106,19 @@ export const SKETCH_STYLE_SOURCE = `
         else if (t === 'lowercase') node.textCase = 'LOWER'
         else if (t === 'capitalize' || t === 'title') node.textCase = 'TITLE'
         else if (t === 'none') node.textCase = 'ORIGINAL'
+      }
+      const textPatch = {}
+      if (styleObj.fontWeight !== undefined) textPatch.fontWeight = styleObj.fontWeight
+      if (styleObj.lineHeight !== undefined) {
+        textPatch.lineHeight = styleObj.lineHeight
+        if (styleObj.__sketchLineHeightUnit === 'MULTIPLIER') textPatch.lineHeightUnit = 'MULTIPLIER'
+      }
+      if (styleObj.paragraphSpacing !== undefined) textPatch.paragraphSpacing = styleObj.paragraphSpacing
+      if (styleObj.verticalAlignment !== undefined) textPatch.verticalAlignment = styleObj.verticalAlignment
+      if (styleObj.textUnderline !== undefined) textPatch.textUnderline = styleObj.textUnderline
+      if (styleObj.textStrikethrough !== undefined) textPatch.textStrikethrough = styleObj.textStrikethrough
+      if (Object.keys(textPatch).length) {
+        host('patchSketchStyle', { id: node.id, action: 'textStyle', patch: textPatch })
       }
     }
   }
@@ -217,26 +245,70 @@ export const SKETCH_STYLE_SOURCE = `
     }
   }
   function writeSketchCorners(node, patch) {
-    const props = {}
+    const cornerPatch = {}
     if (patch.radii !== undefined) {
       let radii = patch.radii
       if (typeof radii === 'number') radii = [radii, radii, radii, radii]
       if (!Array.isArray(radii) || !radii.length || radii.length > 4 || !radii.every(function (value) { return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1e7 })) {
         throw new Error('invalid_value: Sketch corners.radii must be a nonnegative number or array of up to four numbers')
       }
-      const next = [0, 1, 2, 3].map(function (index) { return radii[Math.min(index, radii.length - 1)] })
-      props.topLeftRadius = next[0]
-      props.topRightRadius = next[1]
-      props.bottomRightRadius = next[2]
-      props.bottomLeftRadius = next[3]
+      cornerPatch.radii = [0, 1, 2, 3].map(function (index) { return radii[Math.min(index, radii.length - 1)] })
     }
     if (patch.smoothing !== undefined) {
       if (typeof patch.smoothing !== 'number' || !Number.isFinite(patch.smoothing) || patch.smoothing < 0 || patch.smoothing > 1) {
         throw new Error('invalid_value: Sketch corners.smoothing must be a number in [0, 1]')
       }
-      props.cornerSmoothing = patch.smoothing
+      cornerPatch.smoothing = patch.smoothing
     }
-    if (Object.keys(props).length) host('patch', { id: node.id, props: props })
+    if (patch.style !== undefined) {
+      const mapped = String(patch.style)
+      if (!['Auto', 'Rounded', 'Smooth', 'Angled', 'InsideSquare', 'InsideArc'].includes(mapped)) {
+        throw new Error('unsupported_api: Sketch corners.style ' + mapped + ' is not available in this local host')
+      }
+      cornerPatch.style = mapped
+    }
+    if (Object.keys(cornerPatch).length) {
+      host('patchSketchStyle', Object.assign({ id: node.id, action: 'corners' }, cornerPatch))
+    }
+  }
+  function makeSketchBorderOptions(node) {
+    const keys = ['lineCapStyle', 'lineJoinStyle', 'dashPattern', 'startArrowhead', 'endArrowhead']
+    const readOptions = function () {
+      const snap = host('readNode', { id: node.id })
+      return snap && snap.sketchBorderOptions ? snap.sketchBorderOptions : {
+        lineCapStyle: 'Butt',
+        lineJoinStyle: 'Miter',
+        dashPattern: [],
+        startArrowhead: 'None',
+        endArrowhead: 'None',
+      }
+    }
+    return new Proxy({}, {
+      ownKeys: function () { return keys.slice() },
+      getOwnPropertyDescriptor: function (_target, prop) {
+        if (keys.indexOf(String(prop)) < 0) return undefined
+        return { enumerable: true, configurable: true, value: readOptions()[prop] }
+      },
+      get: function (_target, prop) {
+        const opts = readOptions()
+        if (prop === 'lineCapStyle' || prop === 'lineEnd') return opts.lineCapStyle
+        if (prop === 'lineJoinStyle' || prop === 'lineJoin') return opts.lineJoinStyle
+        if (prop === 'dashPattern') return Array.isArray(opts.dashPattern) ? opts.dashPattern.slice() : []
+        if (prop === 'startArrowhead') return opts.startArrowhead
+        if (prop === 'endArrowhead') return opts.endArrowhead
+        return undefined
+      },
+      set: function (_target, prop, value) {
+        const key = String(prop)
+        if (key === 'lineCapStyle' || key === 'lineEnd' || key === 'lineJoinStyle' || key === 'lineJoin' ||
+            key === 'dashPattern' || key === 'startArrowhead' || key === 'endArrowhead') {
+          const patch = {}
+          patch[key] = value
+          host('patchSketchStyle', { id: node.id, action: 'borderOptions', options: patch })
+        }
+        return true
+      },
+    })
   }
   function makeSketchCorners(node) {
     return new Proxy({}, {
@@ -268,10 +340,7 @@ export const SKETCH_STYLE_SOURCE = `
         if (prop === 'smoothing') { writeSketchCorners(node, { smoothing: value }); return true }
         if (prop === 'radii') { writeSketchCorners(node, { radii: value }); return true }
         if (prop === 'style') {
-          const mapped = String(value)
-          if (mapped === 'Smooth') writeSketchCorners(node, { smoothing: makeSketchCornerState(node).smoothing || 0.6 })
-          else if (mapped === 'Auto' || mapped === 'Rounded') writeSketchCorners(node, { smoothing: 0 })
-          else throw new Error('unsupported_api: Sketch corners.style ' + mapped + ' is not available in this local host')
+          writeSketchCorners(node, { style: value })
           return true
         }
         if (prop === 'concentric') {
@@ -295,7 +364,7 @@ export const SKETCH_STYLE_SOURCE = `
               const strokes = Array.isArray(node.strokes) ? node.strokes : []
               return strokes[index] || border
             }
-            return makeSketchStyleItem(node, 'border', index, border, {
+            const item = makeSketchStyleItem(node, 'border', index, border, {
               thickness: function () { return read().strokeWeight ?? node.strokeWeight ?? 1 },
               enabled: function () { return read().visible !== false },
               color: function () {
@@ -304,8 +373,22 @@ export const SKETCH_STYLE_SOURCE = `
                 return rgbaToSketchHex(c, typeof current.opacity === 'number' ? current.opacity : (typeof c.a === 'number' ? c.a : 1))
               },
             })
+            Object.defineProperty(item, 'position', {
+              enumerable: true,
+              configurable: true,
+              get: function () {
+                const snap = host('readNode', { id: node.id })
+                const pos = snap && Array.isArray(snap.sketchBorderPositions) ? snap.sketchBorderPositions[index] : undefined
+                return pos || 'Center'
+              },
+              set: function (value) {
+                host('patchSketchStyle', { id: node.id, action: 'borderPositions', index: index, position: value })
+              },
+            })
+            return item
           })
         }
+        if (prop === 'borderOptions') return makeSketchBorderOptions(node)
         if (prop === 'shadows' || prop === 'innerShadows') return makeSketchShadows(node, prop === 'innerShadows')
         if (prop === 'blurs') return makeSketchBlurs(node)
         if (prop === 'corners') return makeSketchCorners(node)
@@ -316,8 +399,28 @@ export const SKETCH_STYLE_SOURCE = `
           return name && typeof name.family === 'string' ? name.family : undefined
         }
         if (prop === 'fontWeight' && node.type === 'TEXT') {
-          const name = node.fontName
-          return name && typeof name.style === 'string' ? name.style : undefined
+          const snap = host('readNode', { id: node.id })
+          return snap && snap.sketchTextStyle ? snap.sketchTextStyle.fontWeight : 400
+        }
+        if (prop === 'lineHeight' && node.type === 'TEXT') {
+          const snap = host('readNode', { id: node.id })
+          return snap && snap.sketchTextStyle ? snap.sketchTextStyle.lineHeight : null
+        }
+        if (prop === 'paragraphSpacing' && node.type === 'TEXT') {
+          const snap = host('readNode', { id: node.id })
+          return snap && snap.sketchTextStyle ? snap.sketchTextStyle.paragraphSpacing : 0
+        }
+        if (prop === 'verticalAlignment' && node.type === 'TEXT') {
+          const snap = host('readNode', { id: node.id })
+          return snap && snap.sketchTextStyle ? snap.sketchTextStyle.verticalAlignment : 'top'
+        }
+        if (prop === 'textUnderline' && node.type === 'TEXT') {
+          const snap = host('readNode', { id: node.id })
+          return snap && snap.sketchTextStyle ? snap.sketchTextStyle.textUnderline : null
+        }
+        if (prop === 'textStrikethrough' && node.type === 'TEXT') {
+          const snap = host('readNode', { id: node.id })
+          return snap && snap.sketchTextStyle ? snap.sketchTextStyle.textStrikethrough : null
         }
         if (prop === 'alignment' && node.type === 'TEXT') {
           const map = { LEFT: 'left', CENTER: 'center', RIGHT: 'right', JUSTIFIED: 'justify' }
@@ -355,7 +458,20 @@ export const SKETCH_STYLE_SOURCE = `
       if (typeof value.fontId === 'string') view.fontFamily = value.fontId
       if (typeof value.weight === 'number') view.fontWeight = value.weight
       if (typeof value.letterSpacing === 'number') view.kerning = value.letterSpacing
-      if (typeof value.lineHeight === 'number') view.lineHeight = value.lineHeight
+      if (typeof value.lineHeightPixels === 'number') {
+        view.lineHeight = value.lineHeightPixels
+      } else if (value.lineHeightAuto === true) {
+        view.lineHeight = null
+      } else if (typeof value.lineHeight === 'number') {
+        view.lineHeight = value.lineHeight
+        Object.defineProperty(view, '__sketchLineHeightUnit', { value: 'MULTIPLIER', enumerable: false, configurable: true })
+      }
+      if (typeof value.paragraphSpacing === 'number') view.paragraphSpacing = value.paragraphSpacing
+      if (typeof value.verticalAlign === 'string') view.verticalAlignment = value.verticalAlign
+      if (typeof value.textCase === 'string') {
+        const tc = { upper: 'uppercase', lower: 'lowercase', title: 'capitalize', original: 'none' }[value.textCase]
+        if (tc) view.textTransform = tc
+      }
       if (typeof value.color === 'string') view.textColor = value.color
       if (typeof value.align === 'string') {
         view.alignment = value.align === 'center' ? 'center' : value.align === 'end' ? 'right' : value.align === 'justify' ? 'justify' : 'left'

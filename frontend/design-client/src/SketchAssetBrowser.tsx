@@ -862,7 +862,26 @@ export function SketchAssetBrowser({
               else pendingFocus.current = focusId
             }}
           >
-            {!visible.length && <p className="muted">{empty}</p>}
+            {!visible.length && (
+              <div className="sketch-asset-empty" data-testid="sketch-asset-empty">
+                {category === 'symbols' && !needle ? (
+                  <>
+                    <p className="sketch-asset-empty-title">{t('此文档暂无组件', 'This document has no Components')}</p>
+                    <p className="muted sketch-asset-empty-hint">{t('在画布中选择图层即可创建组件。', 'Select layers on the Canvas to create Components.')}</p>
+                    <button
+                      type="button"
+                      className="sketch-asset-empty-action"
+                      data-testid="sketch-assets-go-to-canvas"
+                      onClick={returnToCanvas}
+                    >
+                      {t('转到画布', 'Go to Canvas')}
+                    </button>
+                  </>
+                ) : (
+                  <p className="muted">{empty}</p>
+                )}
+              </div>
+            )}
             {virtualized ? (
               <div className="asset-virtual-rows" style={{ position: 'relative', height: rowOffsets[virtualRows.length] }}>
                 {virtualRows.slice(firstRow, lastRow).map((row, offset) => {
