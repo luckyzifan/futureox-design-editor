@@ -262,7 +262,17 @@ test('#5344/#5345/#5346 hydrates missing Contents/Resources for legacy catalog-s
 
       // 3. First read of legacy Glyph Palette hydrates Contents/Resources atomically, keeps the same grant, and never touches manifest.appcast.
       const glyphGrant = byId.get('studio.workingon.glyph-palette').grant
-      const glyphRead = await handlers.get('plugins-read')({ grant: glyphGrant, paths: ['main.js'] })
+      // Exercise catalog rescans across the folder swap without relying on
+      // the platform watcher's debounce interval to hit the race.
+      const [glyphRead] = await Promise.all([
+        handlers.get('plugins-read')({ grant: glyphGrant, paths: ['main.js'] }),
+        (async () => {
+          for (let i = 0; i < 8; i++) {
+            const snapshot = await handlers.get('plugins-list')(undefined)
+            assert.equal(snapshot.plugins.find(plugin => plugin.id === 'studio.workingon.glyph-palette')?.grant, glyphGrant)
+          }
+        })(),
+      ])
       assert.equal(glyphRead.status, 'ok')
       assert.match(glyphRead.files['main.js'], /v1\.5\.9/)
       assert.deepEqual(glyphRead.sketchResources, ['icon.png', 'ui/dist/index.html'])

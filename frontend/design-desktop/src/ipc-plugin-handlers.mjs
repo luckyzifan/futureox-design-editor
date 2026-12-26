@@ -97,6 +97,7 @@ export function createDesktopPluginHost({
   let folderInstallQueue = Promise.resolve()
   const legacyRepairAttempted = new Set()
   const legacyRepairInFlight = new Map()
+  let legacyCommit = null
   const pluginRuntimeNetwork = createPluginRuntimeNetwork()
   const nativeSessions = new Map()
 
@@ -255,6 +256,9 @@ export function createDesktopPluginHost({
   function loadDeclaredPlugins() {
     if (safeMode) { localPlugins = []; return Promise.resolve() }
     if (pluginWatcherClosed) return Promise.resolve()
+    // Neither a watch event nor an explicit list may publish the temporary
+    // gap between folder renames or rotate the grant before its refresh.
+    if (legacyCommit) return legacyCommit.then(loadDeclaredPlugins)
     if (pluginScan) return pluginScan
     pluginScan = (async () => {
       const profile = getProfileRoot()
@@ -651,6 +655,19 @@ export function createDesktopPluginHost({
         const result = await repair.call(host, {
           id: candidate.catalogId,
           expectedManifestId: candidate.expectedManifestId,
+        }, {
+          async beforeCommit() {
+            // Only serialize the local commit. Discovery and downloads do
+            // not block scans. Honour any revocation by a previous scan.
+            legacyCommit = work
+            await pluginScan
+            assertGrantLayout(grant)
+            const current = pluginDirectoryHost().grantInstallIdentity(grant)
+            if (pluginWatcherClosed || current?.root !== candidate.root ||
+                current?.pluginId !== candidate.expectedManifestId || current?.ecosystem !== source) {
+              throw catalogError('PLUGIN_CATALOG_UNUSABLE')
+            }
+          },
         })
         if (!result?.repaired || !result.plugin) return null
         return result
@@ -664,6 +681,7 @@ export function createDesktopPluginHost({
     try {
       result = await work
     } finally {
+      if (legacyCommit === work) legacyCommit = null
       if (legacyRepairInFlight.get(candidate.catalogId) === work) {
         legacyRepairInFlight.delete(candidate.catalogId)
       }
