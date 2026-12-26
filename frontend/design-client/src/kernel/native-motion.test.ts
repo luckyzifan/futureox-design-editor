@@ -323,3 +323,40 @@ test('a retired projection cannot paint a late idle detail frame',async()=>{
   expect(h.detail.hidden).toBe(true)
  }finally{h.owner.dispose()}
 })
+
+test('a delayed focus lease can land after IPC while the wide layer remains interactive',async()=>{
+ vi.useFakeTimers()
+ const h=paired()
+ try {
+  await h.receive(0)
+  h.replies[1](2)
+  await tick()
+  await vi.advanceTimersByTimeAsync(400)
+  expect(h.owner.project(centered(1.2))).toBe(true)
+  expect(h.detail.hidden).toBe(true)
+  const {width,height}=h.frame.mock.calls[1][0]
+  h.detail.width=width; h.detail.height=height
+  h.deliver(2,width,height)
+  await tick()
+  expect(h.owner.project(centered(2))).toBe(true)
+  expect(h.detail.hidden).toBe(false)
+  expect(h.frame).toHaveBeenCalledTimes(2)
+  expect(vi.getTimerCount()).toBe(0)
+ } finally {h.owner.dispose();vi.useRealTimers()}
+})
+
+test('closing during an acknowledged focus transfer retires the timer and ignores later delivery',async()=>{
+ vi.useFakeTimers()
+ const h=paired()
+ try {
+  await h.receive(0)
+  h.replies[1](2)
+  await tick()
+  h.owner.dispose()
+  await tick()
+  const {width,height}=h.frame.mock.calls[1][0]
+  expect(h.deliver(2,width,height)).not.toHaveBeenCalled()
+  expect(vi.getTimerCount()).toBe(0)
+  expect(h.detail.hidden).toBe(true)
+ } finally {h.owner.dispose();vi.useRealTimers()}
+})

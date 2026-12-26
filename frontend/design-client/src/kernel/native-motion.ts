@@ -2,6 +2,11 @@ import type { NativeRenderBridgeApi, NativeRenderFrameOptions, NativeSharedTextu
 
 let activeMotion: NativeMotion | undefined
 const MAX_MAGNIFICATION = 1.25
+// The IPC response and the imported VideoFrame use independent queues.
+// Only the dormant focus level has a longer grace period. The verified
+// wide image remains interactive and no input or release awaits this timer.
+const FOCUS_DELIVERY_MS = 1000
+const PRIMARY_DELIVERY_MS = 250
 
 type Camera = NativeRenderFrameOptions
 type Goal = { camera: Camera; revision: number; dpr?: number; gesture: number }
@@ -80,6 +85,7 @@ export class NativeMotion {
   private last = 0
   private receiver?: () => void
   private accept?: (frame: NativeSharedTextureFrame) => void
+  private cancelArrival?: () => void
 
   constructor(private api: NativeRenderBridgeApi, private documentJson: () => string,
     private stage: HTMLCanvasElement, private report: (state:'invalid'|'ready'|'pending'|'cached') => void,
@@ -227,6 +233,7 @@ export class NativeMotion {
   update(camera?: Camera, dpr?: number) {
     if (!this.live) return
     if (!camera) this.gesture++
+    if (this.warmingDetail || !camera) this.cancelArrival?.()
     this.current = camera ? {camera,revision:++this.revision,dpr,gesture:this.gesture} : undefined
     if (!this.idleOnly && this.basis && this.show(this.basis)) return
     this.basis = this.detail = undefined
@@ -300,6 +307,7 @@ export class NativeMotion {
       else this.report('pending')
       let drawn = 0, invalid = false, arrivedStale = false, notify: () => void = () => {}
       const arrived = new Promise<void>(resolve => { notify = resolve })
+      this.cancelArrival = () => { arrivedStale = true; notify() }
       this.accept = frame => {
         if (!valid()) { arrivedStale = true; notify(); return }
         if (drawn || invalid || frame.width !== camera.width ||
@@ -311,13 +319,15 @@ export class NativeMotion {
       }
       const result = await this.api.frame(camera,0,'preview','shared-texture')
       if (arrivedStale || !valid()) return false
-      if (!result.ok || result.transport !== 'shared-texture') throw new Error()
+      if (!result.ok || result.transport !== 'shared-texture' || !Number.isSafeInteger(result.frameId) ||
+          result.width !== camera.width || result.height !== camera.height) throw new Error()
       // A negative paint or a mismatched lease is final. Only allow a
       // still-outstanding transport callback to catch up with its IPC reply.
       if (!drawn && !invalid) {
         let timer: ReturnType<typeof setTimeout> | undefined
         try {
-          await Promise.race([arrived,new Promise<void>(resolve => { timer=setTimeout(resolve,250) })])
+          const limit = detail ? FOCUS_DELIVERY_MS : PRIMARY_DELIVERY_MS
+          await Promise.race([arrived,new Promise<void>(resolve => { timer=setTimeout(resolve,limit) })])
         } finally { clearTimeout(timer) }
       }
       this.accept = undefined
@@ -327,12 +337,13 @@ export class NativeMotion {
         throw new Error()
       this.last = drawn
       return true
-    } finally { this.accept = undefined }
+    } finally { this.accept = this.cancelArrival = undefined }
   }
   dispose() {
     if (!this.live) return
     this.hide()
     this.live = false
+    this.cancelArrival?.()
     this.next = this.current = this.basis = this.detail = undefined
     this.accept = undefined
     if (activeMotion === this) {
