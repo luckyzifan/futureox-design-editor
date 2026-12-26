@@ -1,3 +1,4 @@
+import { changeMotion, motionReadOnly } from './motion-editing'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useEditorPanelSlice } from './editor-selectors'
 import { modalKeyDown } from './modal-keyboard'
@@ -543,7 +544,8 @@ export function Timeline({
   const timelineDoc = editor.snapshot().doc
   const timelineParents = editor.parentMap(timelineDoc)
   const docNodes = timelineDoc.nodes
-  const isTrackLocked = (nodeId: string) => isEffectivelyLocked(timelineDoc, nodeId, timelineParents)
+  const pageLocked = motionReadOnly(editor, clip.pageId, timelineDoc)
+  const isTrackLocked = (nodeId: string) => pageLocked || isEffectivelyLocked(timelineDoc, nodeId, timelineParents)
 
   return (
     <div className="animation-timeline">
@@ -636,7 +638,7 @@ export function Timeline({
           }}
           onApplyEasing={(ms, nextEasing) => {
             if (!activeGraphTrack || isTrackLocked(activeGraphTrack.nodeId)) return
-            editor.change('修改关键帧缓动', (d) => {
+            changeMotion(editor, clip.pageId, '修改关键帧缓动', (d) => {
               const c = d.animations?.find((x) => x.id === clip.id)
               if (c) setKeyframeEasing(c, activeGraphTrack.nodeId, ms, nextEasing, undefined, d)
             })
@@ -779,7 +781,7 @@ export function Timeline({
                       ?.getBoundingClientRect()
                     if (!rect) return
                     const ms = timelineTimeAt(e.clientX - rect.left, rect.width, clip.durationMs)
-                    editor.change('记录动画关键帧', (d) => {
+                    changeMotion(editor, clip.pageId, '记录动画关键帧', (d) => {
                       const c = d.animations?.find((x) => x.id === clip.id)
                       if (c) recordKeyframe(d, c, [track.nodeId], ms, easing, false)
                     })
@@ -888,7 +890,7 @@ export function Timeline({
                             e.preventDefault()
                             e.stopPropagation?.()
                             if (trackLocked) return
-                            const result = editor.change('删除关键帧', (d) => {
+                            const result = changeMotion(editor, clip.pageId, '删除关键帧', (d) => {
                               const c = d.animations?.find((x) => x.id === clip.id),
                                 target = c?.tracks.find((t) => t.nodeId === track.nodeId)
                               if (!c || !target) return
@@ -957,7 +959,7 @@ export function Timeline({
                             releaseCapture(activeDrag.target, activeDrag.pointerId)
                             setDrag(null)
                             if (!dragMoved.current || trackLocked) return
-                            const result = editor.change('移动关键帧', (d) => {
+                            const result = changeMotion(editor, clip.pageId, '移动关键帧', (d) => {
                               const target = d.animations
                                 ?.find((c) => c.id === clip.id)
                                 ?.tracks.find((t) => t.nodeId === track.nodeId)
@@ -1002,7 +1004,7 @@ export function Timeline({
                             ?.getBoundingClientRect()
                           if (!rect) return
                           const ms = timelineTimeAt(e.clientX - rect.left, rect.width, clip.durationMs)
-                          editor.change('记录属性关键帧', (d) => {
+                          changeMotion(editor, clip.pageId, '记录属性关键帧', (d) => {
                             const c = d.animations?.find((x) => x.id === clip.id)
                             if (c) recordPropertyKeyframe(d, c, [track.nodeId], channel, ms, easing, false)
                           })
@@ -1022,7 +1024,7 @@ export function Timeline({
                             disabled={trackLocked}
                             onClick={() => {
                               if (trackLocked) return
-                              editor.change('记录属性关键帧', (d) => {
+                              changeMotion(editor, clip.pageId, '记录属性关键帧', (d) => {
                                 const c = d.animations?.find((x) => x.id === clip.id)
                                 if (c) recordPropertyKeyframe(d, c, [track.nodeId], channel, time, easing, false)
                               })
@@ -1119,7 +1121,7 @@ export function Timeline({
                                   e.preventDefault()
                                   e.stopPropagation?.()
                                   if (trackLocked) return
-                                  const result = editor.change('删除属性关键帧', (d) => {
+                                  const result = changeMotion(editor, clip.pageId, '删除属性关键帧', (d) => {
                                     const c = d.animations?.find((x) => x.id === clip.id)
                                     const target = c?.tracks.find((t) => t.nodeId === track.nodeId)
                                     if (c && target) removePropertyKeyframeAt(target, channel, idx, c.durationMs, d)
@@ -1189,7 +1191,7 @@ export function Timeline({
                                   releaseCapture(activeDrag.target, activeDrag.pointerId)
                                   setDrag(null)
                                   if (!dragMoved.current || trackLocked) return
-                                  const result = editor.change('移动属性关键帧', (d) => {
+                                  const result = changeMotion(editor, clip.pageId, '移动属性关键帧', (d) => {
                                     const c = d.animations?.find((x) => x.id === clip.id)
                                     const target = c?.tracks.find((t) => t.nodeId === track.nodeId)
                                     if (c && target) movePropertyKeyframeTime(target, channel, idx, ms, c.durationMs, d)
@@ -1253,7 +1255,7 @@ export function Timeline({
                   setContextMenu(null)
                   if (ctxLocked) return
                   let newTime: number | null = null
-                  const result = editor.change('复制关键帧', (d) => {
+                  const result = changeMotion(editor, clip.pageId, '复制关键帧', (d) => {
                     const c = d.animations?.find((x) => x.id === clip.id)
                     const target = c?.tracks.find((t) => t.nodeId === ctx.nodeId)
                     if (c && target && ctx.index !== undefined) {
@@ -1277,7 +1279,7 @@ export function Timeline({
                   const ctx = contextMenu
                   setContextMenu(null)
                   if (ctxLocked) return
-                  const result = editor.change('删除关键帧', (d) => {
+                  const result = changeMotion(editor, clip.pageId, '删除关键帧', (d) => {
                     const c = d.animations?.find((x) => x.id === clip.id)
                     const target = c?.tracks.find((t) => t.nodeId === ctx.nodeId)
                     if (!c || !target || ctx.index === undefined) return
@@ -1306,7 +1308,7 @@ export function Timeline({
                     const ctx = contextMenu
                     setContextMenu(null)
                     if (ctxLocked) return
-                    editor.change('修改当前关键帧缓动', (d) => {
+                    changeMotion(editor, clip.pageId, '修改当前关键帧缓动', (d) => {
                       const c = d.animations?.find((x) => x.id === clip.id)
                       if (c) setKeyframeEasing(c, ctx.nodeId, ctx.timeMs, preset.easing, ctx.channel, d)
                     })
@@ -1328,7 +1330,7 @@ export function Timeline({
               const atMs = Math.min(clip.durationMs, Math.max(0, Math.round(playheadLocalMs ?? time)))
               setContextMenu(null)
               if (ctxLocked) return
-              const result = editor.change('记录动画关键帧', (d) => {
+              const result = changeMotion(editor, clip.pageId, '记录动画关键帧', (d) => {
                 const c = d.animations?.find((x) => x.id === clip.id)
                 if (!c) return
                 if (ctx.channel) recordPropertyKeyframe(d, c, [ctx.nodeId], ctx.channel, atMs, easing, false)
@@ -1351,7 +1353,7 @@ export function Timeline({
               const ctx = contextMenu
               setContextMenu(null)
               if (ctxLocked) return
-              const result = editor.change('删除动画轨道', (d) => {
+              const result = changeMotion(editor, clip.pageId, '删除动画轨道', (d) => {
                 if (isEffectivelyLocked(d, ctx.nodeId)) throw new Error('动画图层已锁定，请先解锁')
                 const c = d.animations?.find((x) => x.id === clip.id)
                 if (c) c.tracks = c.tracks.filter((t) => t.nodeId !== ctx.nodeId)
@@ -2035,7 +2037,7 @@ export function AnimationPanel({
   const { uiMode } = useInterfacePreferences()
   const s = useEditorPanelSlice(
     editor,
-    panel => ({ doc: panel.doc, page: panel.page, selection: panel.selection, version: panel.version }),
+    panel => ({ doc: panel.doc, page: panel.page, selection: panel.selection, version: panel.version, readOnly: editor.readOnly }),
   ),
     clips = useMemo(() => s.doc.animations?.filter((c) => c.pageId === s.page) || [], [s.doc.animations, s.page])
   const [selected, setSelected] = useState(''),
@@ -2060,7 +2062,8 @@ export function AnimationPanel({
       warnings: string[]
     } | null>(null),
     [copied, setCopied] = useState(false)
-  const selectionLocked = s.selection.some(id => isEffectivelyLocked(s.doc, id, editor.parentMap(s.doc)))
+  const pageLocked = s.readOnly || motionReadOnly(editor, s.page, s.doc)
+  const selectionLocked = pageLocked || s.selection.some(id => isEffectivelyLocked(s.doc, id, editor.parentMap(s.doc)))
   const [initialClock] = useState(() => new PlaybackClock())
   const inlineClock = useRef(initialClock)
   const previewOwner = useRef<AnimationPreviewOwner | null>(null)
@@ -2164,7 +2167,7 @@ export function AnimationPanel({
 
   const update = (label: string, fn: (clip: AnimationClip, doc: DesignDocument) => void) => {
     if (clip)
-      editor.change(label, (d) => {
+      changeMotion(editor, s.page, label, (d) => {
         const target = d.animations?.find((c) => c.id === clip.id)
         if (target) fn(target, d)
       })
@@ -2200,10 +2203,10 @@ export function AnimationPanel({
   }, [clip, selectedKey, selectedNode, time])
 
   const activeTrack = clip?.tracks.find((t) => t.nodeId === (selectedKey?.nodeId || selectedNode)) || clip?.tracks[0]
-  const activeKeyframeLocked = Boolean(
+  const activeKeyframeLocked = pageLocked || Boolean(
     activeKeyframeTarget && isEffectivelyLocked(s.doc, activeKeyframeTarget.nodeId, panelParents),
   )
-  const activeTrackLocked = Boolean(
+  const activeTrackLocked = pageLocked || Boolean(
     activeTrack && isEffectivelyLocked(s.doc, activeTrack.nodeId, panelParents),
   )
   const easingTrackNodeIds = selectedTracks.length
@@ -2211,8 +2214,9 @@ export function AnimationPanel({
     : selectedKey
       ? [selectedKey.nodeId]
       : []
-  const easingTracksLocked = easingTrackNodeIds.some((id) => isEffectivelyLocked(s.doc, id, panelParents))
+  const easingTracksLocked = pageLocked || easingTrackNodeIds.some((id) => isEffectivelyLocked(s.doc, id, panelParents))
   const changeEasing = (next: Easing) => {
+    if (pageLocked) return
     const safe = clampEasing(next)
     if (!activeKeyframeTarget) {
       setEasing(safe)
@@ -2338,9 +2342,10 @@ export function AnimationPanel({
             onClick={() => {
               try {
                 const next = createClip(s.doc, s.page, s.selection, includeDescendants, locale)
-                editor.change('创建动画', (d) => {
+                const result = changeMotion(editor, s.page, '创建动画', (d) => {
                   d.animations = [...(d.animations || []), next]
                 })
+                if (result.status !== 'committed') return
                 setSelected(next.id)
                 setSelectedKey(null)
                 setTime(1000)
@@ -2354,6 +2359,7 @@ export function AnimationPanel({
           <label>
             <input
               type="checkbox"
+              disabled={pageLocked}
               checked={includeDescendants}
               onChange={(e) => setIncludeDescendants(e.target.checked)}
             />
@@ -2384,7 +2390,7 @@ export function AnimationPanel({
             <label>
               {tr('名称')}
               <DraftInput
-                aria-label={tr('动画名称')}
+                disabled={pageLocked} aria-label={tr('动画名称')}
                 value={clip.name}
                 editor={editor}
                 onCommit={(value) => {
@@ -2399,7 +2405,7 @@ export function AnimationPanel({
             <label>
               {tr('时长 ms')}
               <DraftInput
-                aria-label={tr('动画时长')}
+                disabled={pageLocked} aria-label={tr('动画时长')}
                 inputMode="numeric"
                 value={String(clip.durationMs)}
                 editor={editor}
@@ -2417,7 +2423,7 @@ export function AnimationPanel({
             <label>
               {tr('延迟 ms')}
               <DraftInput
-                aria-label={tr('动画延迟')}
+                disabled={pageLocked} aria-label={tr('动画延迟')}
                 inputMode="numeric"
                 value={String(clip.delayMs)}
                 editor={editor}
@@ -2432,7 +2438,7 @@ export function AnimationPanel({
             <label>
               {tr('重复')}
               <AppSelect
-                ariaLabel={tr('动画重复')}
+                disabled={pageLocked} ariaLabel={tr('动画重复')}
                 value={clip.repeat}
                 options={[
                   { value: 'once', label: tr('一次') },
@@ -2598,9 +2604,10 @@ export function AnimationPanel({
             />
             <button
               type="button"
+              disabled={pageLocked}
               onClick={() => {
                 stopPreview()
-                editor.change('删除动画', (d) => {
+                changeMotion(editor, s.page, '删除动画', (d) => {
                   d.animations = d.animations?.filter((c) => c.id !== clip.id)
                 })
               }}
@@ -2646,7 +2653,7 @@ export function AnimationPanel({
                 type="button"
                 disabled={!s.selection.length || selectionLocked}
                 onClick={() =>
-                  editor.change('记录动画关键帧', (d) => {
+                  changeMotion(editor, s.page, '记录动画关键帧', (d) => {
                     const c = d.animations?.find((c) => c.id === clip.id)
                     if (c) recordKeyframe(d, c, s.selection, time, easing, includeDescendants)
                   })
@@ -2765,12 +2772,14 @@ export function AnimationPanel({
           </div>
           {sideOpen && (
             <aside className="animation-dock-side" data-testid="animation-dock-side" aria-label={tr('缓动与动效参数')}>
-              <EasingControls value={easing} onChange={changeEasing} durationMs={clip.durationMs} />
+              <fieldset disabled={pageLocked} inert={pageLocked} style={{ minWidth: 0, padding: 0, margin: 0, border: 0 }}>
+                <EasingControls value={easing} onChange={changeEasing} durationMs={clip.durationMs} />
+              </fieldset>
               <div className="animation-motion-settings" data-testid="motion-blur-controls">
                 <label>
                   <input
                     type="checkbox"
-                    aria-label={tr('启用运动模糊')}
+                    disabled={pageLocked} aria-label={tr('启用运动模糊')}
                     checked={Boolean(clip.motionBlur?.enabled)}
                     onChange={(e) => {
                       const enabled = e.target.checked
@@ -2793,7 +2802,7 @@ export function AnimationPanel({
                         editor={editor}
                         type="text"
                         inputMode="decimal"
-                        aria-label={tr('快门角度')}
+                        disabled={pageLocked} aria-label={tr('快门角度')}
                         value={String(clip.motionBlur.shutterAngle)}
                         normalize={(raw) => {
                           const trimmed = raw.trim()
@@ -2826,7 +2835,7 @@ export function AnimationPanel({
                         editor={editor}
                         type="text"
                         inputMode="numeric"
-                        aria-label={tr('运动模糊采样数')}
+                        disabled={pageLocked} aria-label={tr('运动模糊采样数')}
                         value={String(clip.motionBlur.samples)}
                         normalize={(raw) => {
                           const trimmed = raw.trim()
