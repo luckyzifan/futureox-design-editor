@@ -8,7 +8,12 @@
 import type { Editor } from '../engine'
 import type { DesignNode } from '../model'
 import type { CodeConnectMapping } from '../code-connect'
-import { extractDesignSystemFromCanvas } from './design-system-extract'
+import {
+  listEffectiveVariablesForCollection,
+  resolveCollectionVariableValue,
+  type DesignSystem,
+} from '../design-system'
+import { collectVisibleUserNodes, extractDesignSystemFromCanvas } from './design-system-extract'
 import { scanLocalCodebase, linkLocalComponentsToCodeConnect, type LocalCodeFile, type LocalCodebaseManifest } from './local-codebase'
 import {
   MAKE_KIT_LIMITS,
@@ -46,8 +51,29 @@ function cleanText(value: unknown, max: number): string {
 function formatVariableValue(value: unknown): string {
   if (value === null || value === undefined) return ''
   if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') return String(value)
-  if (typeof value === 'object' && value && 'alias' in value) return `alias:${String((value as { alias?: unknown }).alias ?? '')}`
   try { return JSON.stringify(value) } catch { return '' }
+}
+
+function safeResolveVariable(
+  system: DesignSystem,
+  collectionId: string,
+  variableId: string,
+  activeModes: Record<string, string>,
+): string | number | boolean | undefined {
+  try {
+    return resolveCollectionVariableValue(system, collectionId, variableId, activeModes)
+  } catch {
+    return undefined
+  }
+}
+
+function fallbackLiteralVariableValue(variable: DesignSystem['variables'][string], activeMode: string): unknown {
+  if (!variable.values || typeof variable.values !== 'object') return undefined
+  const raw = Object.prototype.hasOwnProperty.call(variable.values, activeMode)
+    ? variable.values[activeMode]
+    : Object.values(variable.values)[0]
+  if (raw && typeof raw === 'object' && 'alias' in raw) return undefined
+  return raw
 }
 
 function nodeClassName(node: DesignNode): string {
@@ -58,34 +84,65 @@ function nodeClassName(node: DesignNode): string {
 export function extractMakeKitLibrary(editor: Editor): MakeKitLibrarySnapshot {
   const doc = editor.state.doc
   const extracted = extractDesignSystemFromCanvas(editor)
+  const visibleNodes = collectVisibleUserNodes(doc)
   const colors: MakeKitColor[] = extracted.colors.map(color => ({ name: color.hex, value: color.hex, count: color.count }))
   const system = doc.designSystem
   const variables: MakeKitVariable[] = []
   if (system) {
-    for (const [id, variable] of Object.entries(system.variables ?? {}).slice(0, MAKE_KIT_LIMITS.maxVariables)) {
-      if (!variable || typeof variable.name !== 'string') continue
-      const collection = system.collections?.[variable.collection]?.name || variable.collection || ''
-      const activeMode = system.activeModes?.[variable.collection] || system.collections?.[variable.collection]?.defaultMode || ''
-      const value = variable.values && typeof variable.values === 'object'
-        ? (Object.prototype.hasOwnProperty.call(variable.values, activeMode) ? variable.values[activeMode] : Object.values(variable.values)[0])
-        : undefined
+    const activeModes = system.activeModes ?? {}
+    const baseResolvedById = new Map<string, string | number | boolean | undefined>()
+    for (const [id, variable] of Object.entries(system.variables ?? {})) {
+      if (variables.length >= MAKE_KIT_LIMITS.maxVariables) break
+      if (!variable || typeof variable.name !== 'string' || variable.hiddenFromPublishing === true) continue
+      const col = system.collections?.[variable.collection]
+      if (col?.hiddenFromPublishing === true) continue
+      const collection = col?.name || variable.collection || ''
+      const activeMode = activeModes[variable.collection] || col?.defaultMode || ''
+      const resolved = safeResolveVariable(system, variable.collection, id, activeModes)
+      baseResolvedById.set(id, resolved)
+      const effectiveValue = resolved !== undefined ? resolved : fallbackLiteralVariableValue(variable, activeMode)
       variables.push({
         name: truncateText(`${collection ? `${collection}/` : ''}${variable.name}`, 160),
         collection: truncateText(collection, 80),
         kind: String(variable.kind || 'unknown'),
-        value: truncateText(formatVariableValue(value), 180),
+        value: truncateText(formatVariableValue(effectiveValue), 180),
       })
+    }
+    for (const [colId, col] of Object.entries(system.collections ?? {})) {
+      if (variables.length >= MAKE_KIT_LIMITS.maxVariables) break
+      if (!col || !col.extendsCollectionId || col.hiddenFromPublishing === true) continue
+      let effectiveEntries: ReturnType<typeof listEffectiveVariablesForCollection>
+      try {
+        effectiveEntries = listEffectiveVariablesForCollection(system, colId)
+      } catch {
+        continue
+      }
+      const collectionName = col.name || colId
+      for (const entry of effectiveEntries) {
+        if (variables.length >= MAKE_KIT_LIMITS.maxVariables) break
+        if (!entry.inherited || entry.variable.hiddenFromPublishing === true) continue
+        const resolved = safeResolveVariable(system, colId, entry.id, activeModes)
+        const sourceColHidden = system.collections?.[entry.sourceCollectionId]?.hiddenFromPublishing === true
+        const differsFromBase = !baseResolvedById.has(entry.id) || !Object.is(resolved, baseResolvedById.get(entry.id))
+        if (!entry.overridden && !sourceColHidden && !differsFromBase) continue
+        variables.push({
+          name: truncateText(`${collectionName ? `${collectionName}/` : ''}${entry.variable.name}`, 160),
+          collection: truncateText(collectionName, 80),
+          kind: String(entry.variable.kind || 'unknown'),
+          value: truncateText(formatVariableValue(resolved), 180),
+        })
+      }
     }
   }
   const styles = system
     ? Object.values(system.styles ?? {})
+      .filter(style => style && typeof style.name === 'string' && style.hiddenFromPublishing !== true)
       .slice(0, MAKE_KIT_LIMITS.maxStyles)
-      .filter(style => style && typeof style.name === 'string')
       .map(style => ({ name: truncateText(style.name, 160), kind: String(style.kind || 'other') }))
     : []
   const components: MakeKitLibraryComponent[] = []
-  for (const node of Object.values(doc.nodes)) {
-    if (!node) continue
+  for (const node of visibleNodes) {
+    if (!node || node.instanceOrigin) continue
     if (!node.component && !node.componentSet && !node.instance) continue
     if (components.length >= MAKE_KIT_LIMITS.maxLibraryComponents) break
     components.push({

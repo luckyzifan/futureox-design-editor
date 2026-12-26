@@ -472,10 +472,10 @@ describe('Figma plugin compatibility regressions (#4349, #4348, #4345, #4341, #4
       expect(report.hasMarked).toBe(true)
       expect(report.hasPlain).toBe(true)
       expect(report.secondRead).toEqual([
-        { format: 'SVG', suffix: '-icon', contentsOnly: true, useAbsoluteBounds: false },
-        { format: 'PNG', suffix: '@2x', contentsOnly: false, useAbsoluteBounds: false, constraint: { type: 'SCALE', value: 2 } },
-        { format: 'JPG', suffix: '-photo', contentsOnly: true, useAbsoluteBounds: false, constraint: { type: 'SCALE', value: 1.5 } },
-        { format: 'PDF', suffix: '', contentsOnly: true, useAbsoluteBounds: false },
+        { format: 'SVG', suffix: '-icon', contentsOnly: true, useAbsoluteBounds: false, colorProfile: 'DOCUMENT', svgIdAttribute: false, svgOutlineText: true, svgSimplifyStroke: true },
+        { format: 'PNG', suffix: '@2x', contentsOnly: false, useAbsoluteBounds: false, colorProfile: 'DOCUMENT', constraint: { type: 'SCALE', value: 2 } },
+        { format: 'JPG', suffix: '-photo', contentsOnly: true, useAbsoluteBounds: false, colorProfile: 'DOCUMENT', constraint: { type: 'SCALE', value: 1.5 } },
+        { format: 'PDF', suffix: '', contentsOnly: true, useAbsoluteBounds: false, colorProfile: 'DOCUMENT' },
       ])
       expect(report.plainRead).toEqual([])
       expect(report.writeRejected).toContain('unsupported_api')

@@ -251,15 +251,15 @@ describe('Figma plugin API compatibility (#4535, #4544, #4553, #4555, #4600)', (
     expect(closeMessage).toBe('ok')
     expect(messages[0]).toEqual({
       sliceSettings: [
-        { format: 'PNG', suffix: '', contentsOnly: true, useAbsoluteBounds: false, constraint: { type: 'SCALE', value: 1 } },
+        { format: 'PNG', suffix: '', contentsOnly: true, useAbsoluteBounds: false, colorProfile: 'DOCUMENT', constraint: { type: 'SCALE', value: 1 } },
       ],
       cardSettings: [
-        { format: 'PNG', suffix: '', contentsOnly: true, useAbsoluteBounds: false, constraint: { type: 'SCALE', value: 1 } },
-        { format: 'PNG', suffix: '@2x', contentsOnly: false, useAbsoluteBounds: true, constraint: { type: 'SCALE', value: 2 } },
-        { format: 'PNG', suffix: 'drawable-xhdpi/', contentsOnly: true, useAbsoluteBounds: false, constraint: { type: 'WIDTH', value: 96 } },
-        { format: 'JPG', suffix: '_photo', contentsOnly: true, useAbsoluteBounds: false, constraint: { type: 'HEIGHT', value: 64 } },
-        { format: 'SVG', suffix: '_vec', contentsOnly: true, useAbsoluteBounds: false },
-        { format: 'PDF', suffix: '_doc', contentsOnly: true, useAbsoluteBounds: false },
+        { format: 'PNG', suffix: '', contentsOnly: true, useAbsoluteBounds: false, colorProfile: 'DOCUMENT', constraint: { type: 'SCALE', value: 1 } },
+        { format: 'PNG', suffix: '@2x', contentsOnly: false, useAbsoluteBounds: true, colorProfile: 'DOCUMENT', constraint: { type: 'SCALE', value: 2 } },
+        { format: 'PNG', suffix: 'drawable-xhdpi/', contentsOnly: true, useAbsoluteBounds: false, colorProfile: 'DOCUMENT', constraint: { type: 'WIDTH', value: 96 } },
+        { format: 'JPG', suffix: '_photo', contentsOnly: true, useAbsoluteBounds: false, colorProfile: 'DOCUMENT', constraint: { type: 'HEIGHT', value: 64 } },
+        { format: 'SVG', suffix: '_vec', contentsOnly: true, useAbsoluteBounds: false, colorProfile: 'DOCUMENT', svgIdAttribute: true, svgOutlineText: false, svgSimplifyStroke: true },
+        { format: 'PDF', suffix: '_doc', contentsOnly: true, useAbsoluteBounds: false, colorProfile: 'DOCUMENT' },
       ],
     })
 

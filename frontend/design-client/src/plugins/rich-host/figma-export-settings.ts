@@ -10,10 +10,11 @@ import {
 } from '../../model'
 import {
   clearSketchExportFormatFields,
-  readLayerExportRegionFlags,
+  readLayerExportOptions,
   readSketchExportSize,
   setLayerExportOptions,
   setSketchExportSize,
+  type LayerExportColorProfile,
   type LayerExportFormatOptions,
   type SketchExportSize,
 } from '../../export-metadata'
@@ -32,13 +33,25 @@ export type FigmaExportSetting =
     suffix: string
     contentsOnly: boolean
     useAbsoluteBounds: boolean
+    colorProfile: LayerExportColorProfile
     constraint: FigmaExportConstraint
   }
   | {
-    format: 'SVG' | 'PDF'
+    format: 'SVG'
     suffix: string
     contentsOnly: boolean
     useAbsoluteBounds: boolean
+    colorProfile: LayerExportColorProfile
+    svgIdAttribute: boolean
+    svgOutlineText: boolean
+    svgSimplifyStroke: boolean
+  }
+  | {
+    format: 'PDF'
+    suffix: string
+    contentsOnly: boolean
+    useAbsoluteBounds: boolean
+    colorProfile: LayerExportColorProfile
   }
 
 export type ParsedFigmaExportRow = {
@@ -50,6 +63,7 @@ export type ParsedFigmaExportRow = {
   colorProfile?: LayerExportFormatOptions['colorProfile']
   svgIncludeId?: boolean
   svgOutlineText?: boolean
+  svgSimplifyStroke?: boolean
   size?: SketchExportSize
 }
 
@@ -59,11 +73,16 @@ export function toFigmaExportSettings(doc: DesignDocument, node: DesignNode): Fi
   const settings = node.exportSettings
   if (!Array.isArray(settings) || !settings.length) return []
   const out: FigmaExportSetting[] = []
-  const regionFlags = readLayerExportRegionFlags(doc, node)
   for (const [index, item] of settings.entries()) {
     if (!item || typeof item !== 'object') continue
     const suffix = typeof item.suffix === 'string' ? item.suffix : ''
-    const flags = regionFlags[index]
+    const options = readLayerExportOptions(doc, node, index)
+    const common = {
+      suffix,
+      contentsOnly: options.contentsOnly,
+      useAbsoluteBounds: options.useAbsoluteBounds,
+      colorProfile: options.colorProfile,
+    }
     if (item.format === 'png' || item.format === 'jpeg' || item.format === 'jpg') {
       const size = readSketchExportSize(doc, node, index)
       const constraint: FigmaExportConstraint = size.unit === 'w'
@@ -73,14 +92,19 @@ export function toFigmaExportSettings(doc: DesignDocument, node: DesignNode): Fi
           : { type: 'SCALE', value: typeof item.scale === 'number' && Number.isFinite(item.scale) && item.scale > 0 ? item.scale : 1 }
       out.push({
         format: item.format === 'png' ? 'PNG' : 'JPG',
-        suffix,
-        ...flags,
+        ...common,
         constraint,
       })
     } else if (item.format === 'svg') {
-      out.push({ format: 'SVG', suffix, ...flags })
+      out.push({
+        format: 'SVG',
+        ...common,
+        svgIdAttribute: options.svgIncludeId,
+        svgOutlineText: options.svgOutlineText,
+        svgSimplifyStroke: options.svgSimplifyStroke,
+      })
     } else if (item.format === 'pdf' || item.format === 'pdf-vector') {
-      out.push({ format: 'PDF', suffix, ...flags })
+      out.push({ format: 'PDF', ...common })
     }
   }
   return out
@@ -127,6 +151,7 @@ export function parseFigmaExportSettings(value: unknown): ParsedFigmaExportRow[]
 
     let svgIncludeId: boolean | undefined
     let svgOutlineText: boolean | undefined
+    let svgSimplifyStroke: boolean | undefined
     if (format === 'svg') {
       if (item.svgIdAttribute !== undefined) {
         svgIncludeId = boolean(item.svgIdAttribute, `exportSettings[${index}].svgIdAttribute`)
@@ -135,10 +160,7 @@ export function parseFigmaExportSettings(value: unknown): ParsedFigmaExportRow[]
         svgOutlineText = boolean(item.svgOutlineText, `exportSettings[${index}].svgOutlineText`)
       }
       if (item.svgSimplifyStroke !== undefined) {
-        const simplify = boolean(item.svgSimplifyStroke, `exportSettings[${index}].svgSimplifyStroke`)
-        if (!simplify) {
-          throw new PluginApiError('unsupported_api', 'exportSettings svgSimplifyStroke: false is not supported on this plugin host')
-        }
+        svgSimplifyStroke = boolean(item.svgSimplifyStroke, `exportSettings[${index}].svgSimplifyStroke`)
       }
     }
 
@@ -173,6 +195,7 @@ export function parseFigmaExportSettings(value: unknown): ParsedFigmaExportRow[]
       ...(colorProfile !== undefined ? { colorProfile } : {}),
       ...(svgIncludeId !== undefined ? { svgIncludeId } : {}),
       ...(svgOutlineText !== undefined ? { svgOutlineText } : {}),
+      ...(svgSimplifyStroke !== undefined ? { svgSimplifyStroke } : {}),
       ...(size !== undefined ? { size } : {}),
     }
   })
@@ -228,6 +251,7 @@ export const figmaPluginExportSettingsExtension: AutomationExtension = {
         ...(row.colorProfile !== undefined ? { colorProfile: row.colorProfile } : {}),
         ...(row.svgIncludeId !== undefined ? { svgIncludeId: row.svgIncludeId } : {}),
         ...(row.svgOutlineText !== undefined ? { svgOutlineText: row.svgOutlineText } : {}),
+        ...(row.svgSimplifyStroke !== undefined ? { svgSimplifyStroke: row.svgSimplifyStroke } : {}),
       })
     }
     return { id, count: nextSettings.length }
