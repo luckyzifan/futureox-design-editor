@@ -30,6 +30,8 @@ pub mod sha256_hw;
 pub mod spatial_simd;
 pub mod surface_ops_simd;
 pub mod vector_color_simd;
+#[cfg(all(windows, feature = "windows-adapter"))]
+pub mod windows_adapter;
 pub mod zero_copy_surface;
 
 pub use android_font::android_match_system_font_file;

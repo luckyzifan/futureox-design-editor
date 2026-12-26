@@ -613,6 +613,13 @@ test('the Windows cold-start program flag is a bare launch argument outside rend
   ]) assert.throws(() => load(bad), /--core-gpu-cold-start-programs/, bad.join(' '))
 })
 
+test('Windows preload rejects a widened native GPU ceiling', () => {
+  const args = ['--core-gpu-budget-max-mib=8192', '--core-gpu-working-budget-mib=8192']
+  const on = platform => load(args, undefined, undefined, undefined, platform).api.renderPolicy
+  assert.throws(() => on('win32'), /Invalid trusted GPU budget ceiling/)
+  assert.equal(on('linux').gpuWorkingBudgetMiB, 8192)
+})
+
 test('GPU working budget is an optional immutable launch argument, separate from CPU policy', () => {
   assert.deepEqual(Object.keys(load().api.renderPolicy), ['cpuOnly', 'hdrDisplay', 'imageMips', 'imageAtlas'])
   assert.equal(Object.hasOwn(load().api.renderPolicy, 'gpuWorkingBudgetMiB'), false)

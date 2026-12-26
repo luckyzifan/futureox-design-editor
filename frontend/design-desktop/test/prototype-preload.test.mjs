@@ -4,7 +4,7 @@ import test from 'node:test'
 import vm from 'node:vm'
 
 const source = await readFile(new URL('../src/prototype-preload.cjs', import.meta.url), 'utf8')
-function load(argv = []) {
+function load(argv = [], platform) {
   const bridges = new Map()
   const calls = []
   const ipcRenderer = {
@@ -19,7 +19,7 @@ function load(argv = []) {
     },
   }
   const context = vm.createContext({
-    process: { argv },
+    process: { argv, platform },
     require: (name) => {
       assert.equal(name, 'electron', 'Sandboxed prototype preload must load no filesystem/process library')
       return { ipcRenderer, contextBridge }
@@ -28,6 +28,12 @@ function load(argv = []) {
   vm.runInContext(source, context, { filename: 'prototype-preload.cjs', timeout: 1000 })
   return { coreDesktop: bridges.get('coreDesktop'), prototypeWindow: bridges.get('prototypeWindow'), calls }
 }
+
+test('Windows prototype preload rejects a widened native GPU ceiling', () => {
+  const args = ['--core-gpu-budget-max-mib=8192', '--core-gpu-working-budget-mib=8192']
+  assert.throws(() => load(args, 'win32'), /Invalid trusted GPU budget ceiling/)
+  assert.equal(load(args, 'linux').coreDesktop.renderPolicy.gpuWorkingBudgetMiB, 8192)
+})
 
 test('#5886 prototype preload exposes the host render policy for P3/HDR previews', () => {
   const { coreDesktop, prototypeWindow } = load([

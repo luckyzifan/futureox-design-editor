@@ -11,6 +11,26 @@ fn validate(shader: &str) {
 }
 
 #[test]
+fn fxc_area_keeps_exact_operations_and_other_backends_keep_their_source() {
+    let (_, area, _) = sources(true, Some("fxc"), false).unwrap();
+    let (_, dxc, _) = sources(true, Some("dynamic-dxc"), false).unwrap();
+    let (_, vk, _) = sources(false, None, false).unwrap();
+    assert_eq!(dxc, crate::dx12_shader::sources().unwrap().area);
+    assert_eq!(vk, futureox_design_kernel::gpu::area_shader());
+    assert_eq!(area.matches("min(u32(params.values[63].z),").count(), 3);
+    for operation in [
+        "sampleCoverageWithHeader(pixel,index,header)",
+        "return sum*0.25;",
+        "return cvProduct(x,y);",
+        "sum=addRN(sum,cvScaled(width.xy,width.z+3u));",
+    ] {
+        assert!(area.contains(operation));
+    }
+    assert!(compact_area(&mut dxc.replace("row<8u;", "row<9u;")).is_err());
+    validate(&area);
+}
+
+#[test]
 fn cache_separates_command_variants_and_rejects_unsafe_point_sampling() {
     let mut u = [0.; 256];
     assert_eq!(slot(0, &u), 0);

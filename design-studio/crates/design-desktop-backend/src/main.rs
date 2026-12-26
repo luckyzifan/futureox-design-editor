@@ -55,8 +55,16 @@ fn main() {
                     std::process::exit(2);
                 }
             };
-            futureox_design_gpu::bin_entry::main_with_args(args.into_iter())
-                .map_err(|error| -> Box<dyn std::error::Error> { error.into() })
+            use futureox_design_gpu::bin_entry::{self as render, LaunchError};
+            render::launch(args.into_iter()).map_err(|error| -> Box<dyn std::error::Error> {
+                match error {
+                    LaunchError::Usage(message) => {
+                        futureox_design_desktop_backend::bin_entry::LaunchError::Usage(message)
+                            .into()
+                    }
+                    LaunchError::Failed(error) => error.into(),
+                }
+            })
         }
         #[cfg(not(feature = "multi-call"))]
         role => {
