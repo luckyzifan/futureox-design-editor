@@ -11,6 +11,26 @@ export type ShortcutPlatform = 'mac' | 'windows' | 'linux'
 export type ShortcutAction = EditorCommand | 'opacity-digit' | 'toggle-lock' | 'toggle-visibility' | 'open-command-search' | 'open-quick-insert' | 'open-sketch-components' | 'open-layer-find' | 'open-layer-find-replace' | 'toggle-layout-guides' | 'toggle-pixel-grid' | 'toggle-pixel-snapping' | 'select-parent' | 'open-shortcut-reference' | 'keyboard-box-select' | 'decrease-font-size' | 'increase-font-size' | 'decrease-font-weight' | 'increase-font-weight' | 'decrease-letter-spacing' | 'increase-letter-spacing' | 'decrease-line-height' | 'increase-line-height' | 'toggle-text-underline' | 'text-bullet-list' | 'text-numbered-list' | 'sketch-toggle-agents' | 'sketch-start-agent-session' | 'sketch-show-prototyping' | 'open-agent-entry' | 'show-layers-panel' | 'show-assets-panel' | 'show-libraries-panel' | 'show-design-panel' | 'show-prototype-panel' | 'show-inspect-panel' | 'interface-scale-in' | 'interface-scale-out' | 'interface-scale-reset' | 'preview-actual-size' | 'figma-run-last-plugin' | 'sketch-show-comments' | 'sketch-include-resolved' | 'sketch-focus-layers' | 'sketch-collapse-layers' | 'toggle-dev-mode' | 'toggle-figma-draw' | 'save-version-history' | 'sketch-deselect' | 'sketch-run-script' | 'sketch-run-last-plugin'
 /** Commands with no default key chord that remain searchable and bindable via custom shortcut overrides. */
 export const OPTIONAL_SHORTCUT_COMMANDS: readonly ShortcutAction[] = Object.freeze(['zoom-50', 'zoom-200'])
+/** Read-only navigation, view, selection, copy, annotation, and inspect
+ * shortcuts permitted while Figma Dev Mode (`figmaDev: true`) is active.
+ * Aligned with `READ_ONLY_COMMANDS` in `command-search.ts` so mutating
+ * shortcuts are never advertised or intercepted in read-only Dev Mode. */
+const FIGMA_DEV_ALLOWED_SHORTCUTS: ReadonlySet<ShortcutAction> = new Set([
+  'set-tool-default', 'set-tool-hand', 'set-tool-zoom', 'set-tool-comments', 'set-tool-annotate',
+  'toggle-dev-mode', 'open-shortcut-reference', 'open-command-search',
+  'open-layer-find', 'find-next', 'find-previous', 'open-agent-entry',
+  'toggle-ui', 'minimize-ui', 'toggle-left-sidebar',
+  'toggle-outlines', 'toggle-pixel-grid', 'toggle-pixel-preview', 'toggle-pixel-snapping',
+  'toggle-layout-guides', 'toggle-rulers', 'figma-show-comments',
+  'show-layers-panel', 'show-assets-panel', 'show-libraries-panel',
+  'show-design-panel', 'show-prototype-panel', 'show-inspect-panel',
+  'interface-scale-in', 'interface-scale-out', 'interface-scale-reset',
+  'zoom-in', 'zoom-out', 'zoom-50', 'zoom-100', 'zoom-200', 'zoom-fit', 'zoom-selection', 'center-selection',
+  'zoom-next-frame', 'zoom-previous-frame', 'next-page', 'previous-page',
+  'go-to-main-component',
+  'copy', 'copy-properties', 'copy-as-png',
+  'select-all', 'select-inverse', 'select-matching', 'select-parent', 'keyboard-box-select',
+])
 export type ShortcutContext = { profile: ShortcutProfile; platform: ShortcutPlatform; desktop?: boolean; uiMode?: UiMode; keyboardLayout?: FigmaKeyboardLayout; figmaDraw?: boolean; /** Figma Dev Mode read-only inspector: creative tool shortcuts are disabled. */ figmaDev?: boolean; /** Figma vector edit: B paints vector regions instead of inserting code. */ vectorEdit?: boolean; /** FigJam/whiteboard context: S arms Sticky note instead of Slice. */ figjam?: boolean; profileExplicit?: boolean }
 export type ShortcutBinding = { command: ShortcutAction; combo: string; repeat?: boolean; preserveFrameContents?: true; physicalCode?: string }
 export type ShortcutKey = Pick<KeyboardEvent, 'key' | 'code' | 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey' | 'repeat' | 'isComposing' | 'defaultPrevented'> & { keyCode?: number; getModifierState?: (key: string) => boolean }
@@ -944,6 +964,7 @@ export function shortcutBindings(context: ShortcutContext, overridesOverride?: S
   const emittedOverrides = new Set<string>()
   const resolved: ShortcutBinding[] = []
   for (const binding of bindings) {
+    if (figmaDev && !FIGMA_DEV_ALLOWED_SHORTCUTS.has(binding.command)) continue
     if (binding.command !== 'open-command-search' && binding.combo === commandBar) continue
     if (uiMode === 'sketch' && ['set-tool-code-block', 'set-tool-annotate', 'set-tool-vector-lasso', 'set-tool-width'].includes(binding.command)) continue
     if (uiMode === 'figma' && (binding.command.startsWith('sketch-') ||
@@ -974,6 +995,7 @@ export function shortcutBindings(context: ShortcutContext, overridesOverride?: S
     resolved.push(Object.freeze(next))
   }
   for (const command of OPTIONAL_SHORTCUT_COMMANDS) {
+    if (figmaDev && !FIGMA_DEV_ALLOWED_SHORTCUTS.has(command)) continue
     if (emittedOverrides.has(command) || !Object.prototype.hasOwnProperty.call(overrides, command)) continue
     const combo = overrides[command]
     if (!combo || combo === commandBar) continue

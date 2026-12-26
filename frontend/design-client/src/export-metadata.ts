@@ -157,6 +157,18 @@ export function readSketchExportSize(doc: DesignDocument, node: DesignNode, inde
 export function setSketchExportSize(doc: DesignDocument, node: DesignNode, index: number, size: SketchExportSize) {
   const setting = node.exportSettings?.[index]
   if (!setting) return
+  if (size.unit !== 'x' && size.unit !== 'w' && size.unit !== 'h') {
+    throw new Error('不支持的导出尺寸单位')
+  }
+  const maxSide = resourceLimits().maxExportSide
+  if (typeof size.value !== 'number' || !Number.isFinite(size.value) || size.value <= 0) {
+    throw new Error('导出尺寸必须为大于 0 的有限数值')
+  }
+  if (size.unit === 'x') {
+    if (size.value > 128) throw new Error('导出倍率不能超过 128')
+  } else if (!Number.isInteger(size.value) || size.value > maxSide) {
+    throw new Error(`绝对导出尺寸必须为 1–${maxSide} 之间的整数`)
+  }
   if (size.unit === 'x' && setting.scale > 0) {
     setting.scale = size.value
     return
@@ -174,7 +186,19 @@ export function setSketchExportSize(doc: DesignDocument, node: DesignNode, index
 }
 
 export function sketchExportScale(size: SketchExportSize, box: Bounds): number {
-  return size.unit === 'x' ? size.value : size.value / (size.unit === 'w' ? box.width : box.height)
+  if (typeof size.value !== 'number' || !Number.isFinite(size.value) || size.value <= 0) {
+    throw new Error('导出尺寸必须为大于 0 的有限数值')
+  }
+  if (size.unit === 'x') return size.value
+  const extent = size.unit === 'w' ? box.width : box.height
+  if (typeof extent !== 'number' || !Number.isFinite(extent) || extent <= 0) {
+    throw new Error('目标导出边界尺寸无效，无法按宽高计算倍率')
+  }
+  const scale = size.value / extent
+  if (!Number.isFinite(scale) || scale <= 0) {
+    throw new Error('无法计算有效的导出倍率')
+  }
+  return scale
 }
 
 export function fitSketchExport(target: ExportTarget, size: SketchExportSize | undefined, remainingPixels: number): ExportTarget {
@@ -426,6 +450,12 @@ export function formatLayerExportStem(
   return mode === 'prefix' ? `${affix}${name}` : `${name}${affix}`
 }
 
+const SCALE_DIRECTORY_SEGMENT_RE = /(?:^|[-_])(?:ldpi|mdpi|tvdpi|hdpi|xhdpi|xxhdpi|xxxhdpi)(?:$|[-_])|(?:^|[-_@])\d+(?:\.\d+)?[xwh](?:$|[-_])/i
+
+function directoryPrefixEncodesScale(directories: readonly string[]): boolean {
+  return directories.some(segment => SCALE_DIRECTORY_SEGMENT_RE.test(segment))
+}
+
 /** Structured relative export path preserving authored sketch prefix folders
  * and slash-separated layer names. Each leaf stays within the host basename
  * limit and every path stays within the host relative path limit. */
@@ -444,10 +474,15 @@ export function formatLayerExportPath(
   if (mode === 'prefix' && setting.suffix.includes('/')) {
     const lastSlash = setting.suffix.lastIndexOf('/')
     const leafPrefix = setting.suffix.slice(lastSlash + 1)
-    directories = [...assetPathSegments(setting.suffix.slice(0, lastSlash)), ...segments]
-    rawLeafStem = leafPrefix
-      ? formatLayerExportStem(leaf, { scale: setting.scale, suffix: leafPrefix }, 'prefix')
-      : leaf
+    const prefixDirs = assetPathSegments(setting.suffix.slice(0, lastSlash))
+    directories = [...prefixDirs, ...segments]
+    if (leafPrefix) {
+      rawLeafStem = formatLayerExportStem(leaf, { scale: setting.scale, suffix: leafPrefix }, 'prefix')
+    } else if (!directoryPrefixEncodesScale(prefixDirs) && Number.isFinite(setting.scale) && setting.scale > 0 && setting.scale !== 1) {
+      rawLeafStem = formatLayerExportStem(leaf, { scale: setting.scale, suffix: '' }, 'prefix')
+    } else {
+      rawLeafStem = leaf
+    }
   } else {
     rawLeafStem = formatLayerExportStem(leaf, setting, mode)
   }
@@ -616,7 +651,12 @@ export function sketchGroupPngBounds(doc: DesignDocument, target: ExportTarget, 
  * dimensions and include unwanted pixels after rotation. Reflected slices
  * normalize to a positive-determinant frame over the identical region so
  * exported canvas pixels are never mirrored. */
-export function sliceExportTarget(doc: DesignDocument, id: string): Extract<ExportTarget, { kind: 'slice' }> {
+export function sliceExportTarget(
+  doc: DesignDocument,
+  id: string,
+  options: boolean | { figmaMode?: boolean } = false,
+): Extract<ExportTarget, { kind: 'slice' }> {
+  const figmaMode = typeof options === 'boolean' ? options : options?.figmaMode === true
   const n = doc.nodes[id]
   if (!n || n.kind !== 'slice') throw new Error('切片不存在')
   const m = worldMatrix(doc, id, snapshotParents(doc))
@@ -638,6 +678,9 @@ export function sliceExportTarget(doc: DesignDocument, id: string): Extract<Expo
   }
   ux = ux || 0; uy = uy || 0; vx = vx || 0; vy = vy || 0; ox = ox || 0; oy = oy || 0
   const trim = sketchTrimsExport(doc, n) ? { trimTransparentPixels: true } : {}
+  const includePageBackground = figmaSliceIncludesPageBackground(doc, n, figmaMode)
+    ? { includePageBackground: true as const }
+    : {}
   const layerMode = readSliceLayerMode(doc, n)
   const groupNodeId = layerMode === 1 ? sliceParentContainerId(doc, id) : undefined
   const groupOnly = groupNodeId ? { exportGroupContentsOnly: true, groupNodeId } : {}
@@ -647,8 +690,8 @@ export function sliceExportTarget(doc: DesignDocument, id: string): Extract<Expo
   const sliceBg = readSliceBackgroundColor(doc, n)
   const bg = sliceBg ? { backgroundColor: sliceBg } : {}
   if (uy === 0 && vx === 0 && ux > 0 && vy > 0)
-    return { kind: 'slice', ...trim, ...groupOnly, ...includedOnly, ...bg, bounds: { x: ox, y: oy, width, height } }
-  return { kind: 'slice', ...trim, ...groupOnly, ...includedOnly, ...bg, bounds: { x: 0, y: 0, width, height }, transform: [ux, uy, vx, vy, ox, oy] }
+    return { kind: 'slice', ...trim, ...includePageBackground, ...groupOnly, ...includedOnly, ...bg, bounds: { x: ox, y: oy, width, height } }
+  return { kind: 'slice', ...trim, ...includePageBackground, ...groupOnly, ...includedOnly, ...bg, bounds: { x: 0, y: 0, width, height }, transform: [ux, uy, vx, vy, ox, oy] }
 }
 
 /** Build the slice target from the dialog's editable region fields. Canvas
@@ -810,11 +853,7 @@ export function selectionExportTarget(
   doc: DesignDocument, selection: readonly string[], figmaMode = false,
 ): ExportTarget {
   if (selection.length === 1 && doc.nodes[selection[0]]?.kind === 'slice') {
-    const slice = sliceExportTarget(doc, selection[0])
-    if (slice.kind === 'slice' && figmaSliceIncludesPageBackground(doc, doc.nodes[selection[0]], figmaMode)) {
-      return { ...slice, includePageBackground: true }
-    }
-    return slice
+    return sliceExportTarget(doc, selection[0], figmaMode)
   }
   return { kind: 'selection', nodeIds: [...selection] }
 }
@@ -823,11 +862,7 @@ export function layerPresetTarget(
   doc: DesignDocument, node: DesignNode, setting: Pick<ExportSetting, 'includeBoundingBox'>, figmaMode = false,
 ): ExportTarget {
   if (node.kind === 'slice') {
-    const slice = sliceExportTarget(doc, node.id)
-    if (slice.kind === 'slice' && figmaSliceIncludesPageBackground(doc, node, figmaMode)) {
-      return { ...slice, includePageBackground: true }
-    }
-    return slice
+    return sliceExportTarget(doc, node.id, figmaMode)
   }
   const boundsMode = setting.includeBoundingBox ? 'layer-box' : figmaMode && node.kind === 'text' ? 'text-ink' : undefined
   return { kind: 'selection', nodeIds: [node.id], ...(boundsMode ? { boundsMode } : {}) }
