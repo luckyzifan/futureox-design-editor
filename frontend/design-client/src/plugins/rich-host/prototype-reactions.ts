@@ -1,9 +1,13 @@
 import { validColor } from '../../color'
 import { convertEncoded, parsePickerColor } from '../../color-field'
-import type { VariableKind } from '../../design-system'
+import { effectiveVariableModesForNode, variableValue, type VariableKind } from '../../design-system'
 import { cloneValue } from '../../draft'
+import { allParents } from '../../geometry'
 import type { DesignDocument } from '../../model'
+import { createProtectedNodeScope, protectedNodeReason } from '../../protected-node'
 import {
+  effectivePrototypeInteractions,
+  isPrototypeEasing,
   isPrototypeVariableModeAction,
   normalizeSafePrototypeUrl,
   parseBezierEasing,
@@ -17,6 +21,7 @@ import {
   type PrototypeTransitionStyle,
   type SpringParams,
 } from '../../prototype'
+import { PluginApiError } from './errors'
 import { clearAllPrototypeExtendedKeys, hydratePrototypeExtendedKeys, writePrototypeInteractionKey } from '../../prototype-key-bindings'
 import { hasLogic, type Expr } from '../../prototype-logic'
 import { resolvePrototypeMotion } from '../../prototype-motion'
@@ -201,8 +206,41 @@ function exportEasing(easing: PrototypeEasing | undefined, springParams?: Spring
   return undefined
 }
 
-function exportTransition(action: PrototypeAction) {
-  const motion = resolvePrototypeMotion(action, action.durationMs, action.easingCurve)
+function resolveVariableSafely(
+  system: NonNullable<DesignDocument['designSystem']>,
+  variableId: string,
+  modes: Record<string, string>,
+): string | number | boolean | undefined {
+  if (!Object.hasOwn(system.variables, variableId)) return undefined
+  try {
+    return variableValue(system, variableId, modes)
+  } catch {
+    return undefined
+  }
+}
+
+function exportTransition(action: PrototypeAction, ctx?: ReactionReadContext) {
+  let durationMs = action.durationMs
+  let easingCurve = action.easingCurve
+  const system = ctx?.doc?.designSystem
+  if (system && (action.transitionDurationVar || action.transitionEasingVar)) {
+    const modes = ctx?.doc && ctx.nodeId && ctx.doc.nodes[ctx.nodeId]
+      ? effectiveVariableModesForNode(ctx.doc, ctx.nodeId)
+      : system.activeModes
+    if (action.transitionDurationVar) {
+      const resolved = resolveVariableSafely(system, action.transitionDurationVar, modes)
+      if (typeof resolved === 'number' && Number.isFinite(resolved) && resolved >= 0 && resolved <= 10000) {
+        durationMs = resolved
+      }
+    }
+    if (action.transitionEasingVar) {
+      const resolved = resolveVariableSafely(system, action.transitionEasingVar, modes)
+      if (typeof resolved === 'string' && isPrototypeEasing(resolved)) {
+        easingCurve = resolved
+      }
+    }
+  }
+  const motion = resolvePrototypeMotion(action, durationMs, easingCurve)
   if (motion.durationMs <= 0 || action.transitionStyle === 'none') return null
   const easing = exportEasing(motion.easing, action.springParams)
   if (!easing) return undefined
@@ -273,6 +311,7 @@ const FIGMA_TO_UNARY_OP: Record<string, Extract<Expr, { kind: 'unary' }>['op']> 
 type ReactionReadContext = {
   doc?: DesignDocument
   nodeId?: string
+  hydrated?: boolean
 }
 
 const HEX6_RE = /^#([0-9a-f]{6})$/i
@@ -385,7 +424,6 @@ function exportAction(
   ctx?: ReactionReadContext,
 ): Record<string, unknown> | undefined {
   if (depth > MAX_EXPR_DEPTH) return undefined
-  if (action.transitionDurationVar || action.transitionEasingVar) return undefined
   if (action.kind !== 'media' && (action.mediaAction || action.mediaSkipByAmount !== undefined || action.mediaSkipToTime !== undefined)) {
     return undefined
   }
@@ -410,7 +448,7 @@ function exportAction(
     case 'change-to':
     case 'scroll-to': {
       if (!action.target) return undefined
-      const transition = exportTransition(action)
+      const transition = exportTransition(action, ctx)
       if (transition === undefined) return undefined
       const navigation = action.kind === 'navigate' ? 'NAVIGATE'
         : action.kind === 'overlay' ? 'OVERLAY'
@@ -504,7 +542,7 @@ export function readNavigationReactions(
   context?: DesignDocument | ReactionReadContext,
 ) {
   const ctx = normalizeReadContext(context)
-  const hydrated = ctx?.doc && ctx.nodeId
+  const hydrated = ctx?.doc && ctx.nodeId && !ctx.hydrated
     ? hydratePrototypeExtendedKeys(ctx.doc, ctx.nodeId, events)
     : events
   return hydrated.flatMap(event => {
@@ -530,7 +568,7 @@ export function readNavigationReactions(
 }
 
 export function readNodeNavigationReactions(doc: DesignDocument, nodeId: string) {
-  return readNavigationReactions(doc.prototype?.interactions[nodeId] ?? [], { doc, nodeId })
+  return readNavigationReactions(effectivePrototypeInteractions(doc, nodeId), { doc, nodeId, hydrated: true })
 }
 
 function parsePointerDelayMs(trigger: Record<string, unknown>): { ok: true; delayMs?: number } | { ok: false } {
@@ -664,7 +702,12 @@ function parseEasing(raw: unknown): { easing: PrototypeEasing; springPreset?: Pr
 }
 
 function applyTransition(next: PrototypeAction, rawTransition: unknown, allowDirectional: boolean) {
-  if (rawTransition === undefined || rawTransition === null) return
+  if (rawTransition === undefined) return
+  if (rawTransition === null) {
+    next.durationMs = 0
+    next.transitionStyle = 'none'
+    return
+  }
   if (typeof rawTransition !== 'object' || Array.isArray(rawTransition)) {
     fail('Reaction transition must be an object or null', 'invalid_value')
   }
@@ -1032,6 +1075,77 @@ function hasTransitionStyle(list?: readonly PrototypeAction[]): boolean {
   )
 }
 
+const NODE_TARGETED_REACTION_KINDS = new Set([
+  'navigate', 'overlay', 'swap-overlay', 'swap-with', 'change-to', 'scroll-to', 'set-visibility', 'media',
+])
+
+/** Parse plugin reactions payload, converting validation failures to `PluginApiError`. */
+export function parsePluginReactions(raw: unknown): Interaction[] {
+  try {
+    return writeNavigationReactions(raw)
+  } catch (error) {
+    const rawCode = error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined
+    const code = typeof rawCode === 'string' ? rawCode : 'invalid_value'
+    throw new PluginApiError(code, error instanceof Error ? error.message : String(error))
+  }
+}
+
+/** Fail-closed host guard for `setReactions`: enforces host existence, non-volatile
+ * node identity (rejecting `instanceOrigin`), effective/ancestor lock, protected/read-only
+ * library page boundaries on both host and targets, and unified `not_found` target checks
+ * across all node-targeted action kinds (including nested `CONDITIONAL` blocks). */
+export function validateSetReactionsTarget(
+  doc: DesignDocument,
+  nodeId: string,
+  events: readonly Interaction[],
+  allowLockedIds?: ReadonlySet<string>,
+): void {
+  const hostNode = doc.nodes[nodeId]
+  if (!hostNode) throw new PluginApiError('not_found', 'Node does not exist')
+  if (hostNode.instanceOrigin) {
+    throw new PluginApiError('instance_structure', 'Cannot set reactions directly on generated instance internals')
+  }
+  const parents = allParents(doc)
+  let current: string | undefined = nodeId
+  const seen = new Set<string>()
+  while (current && doc.nodes[current]) {
+    if (seen.has(current)) throw new PluginApiError('invalid_structure', 'Cyclic layer ancestry')
+    seen.add(current)
+    if (doc.nodes[current].locked && !allowLockedIds?.has(current)) {
+      throw new PluginApiError('locked_node', `Node ${current} is locked`)
+    }
+    current = parents.get(current)
+  }
+  const protectedScope = createProtectedNodeScope(doc, parents)
+  const hostProtected = protectedNodeReason(doc, nodeId, protectedScope)
+  if (hostProtected === 'library' || hostProtected === 'page') {
+    throw new PluginApiError('protected_page', 'Cannot set reactions on a protected or read-only library layer')
+  }
+  const validateActions = (actions: readonly PrototypeAction[], depth = 0) => {
+    if (depth > MAX_EXPR_DEPTH) return
+    for (const action of actions) {
+      if (action.kind === 'if') {
+        if (action.thenActions) validateActions(action.thenActions, depth + 1)
+        if (action.elseActions) validateActions(action.elseActions, depth + 1)
+        continue
+      }
+      if (NODE_TARGETED_REACTION_KINDS.has(action.kind) && action.target) {
+        if (!doc.nodes[action.target]) {
+          throw new PluginApiError('not_found', 'Reaction destination node does not exist')
+        }
+        const targetProtected = protectedNodeReason(doc, action.target, protectedScope)
+        if (targetProtected === 'library' || targetProtected === 'page') {
+          throw new PluginApiError('protected_page', 'Reaction destination cannot target a protected or read-only library layer')
+        }
+      }
+    }
+  }
+  for (const event of events) {
+    validateActions(event.actions)
+    if (event.endActions) validateActions(event.endActions)
+  }
+}
+
 /** Apply parsed plugin reactions to `draft.prototype.interactions[nodeId]`,
  * persisting extended keyboard shortcuts in `prototypeExtendedKeys` with
  * Rust-valid kernel fallbacks and promoting `draft.schemaVersion` as needed. */
@@ -1041,20 +1155,39 @@ export function applyNodeNavigationReactions(
   events: readonly Interaction[],
 ): void {
   clearAllPrototypeExtendedKeys(draft, nodeId)
+  const hostNode = draft.nodes[nodeId]
+  const hasRootOverride = !!(
+    hostNode?.instance &&
+    !hostNode.instanceOrigin &&
+    hostNode.instance.overrides.$root &&
+    Object.hasOwn(hostNode.instance.overrides.$root, 'prototypeInteractions')
+  )
   if (!events.length) {
     if (draft.prototype) delete draft.prototype.interactions[nodeId]
+    if (hasRootOverride && hostNode?.instance) {
+      const overrides = { ...hostNode.instance.overrides }
+      overrides.$root = { ...overrides.$root, prototypeInteractions: [] }
+      hostNode.instance = { ...hostNode.instance, overrides }
+    }
     return
   }
   const copied = events.map(event => cloneValue(event))
-  draft.prototype ??= { interactions: {} }
-  draft.prototype.interactions[nodeId] = copied
+  if (hasRootOverride && hostNode?.instance) {
+    const overrides = { ...hostNode.instance.overrides }
+    overrides.$root = { ...overrides.$root, prototypeInteractions: copied }
+    hostNode.instance = { ...hostNode.instance, overrides }
+    if (draft.prototype) delete draft.prototype.interactions[nodeId]
+  } else {
+    draft.prototype ??= { interactions: {} }
+    draft.prototype.interactions[nodeId] = copied
+  }
   copied.forEach((event, index) => {
     if (event.trigger === 'key' && event.key) {
       writePrototypeInteractionKey(draft, nodeId, index, event.key, event)
     }
   })
   if (draft.schemaVersion < 4) draft.schemaVersion = 4
-  const probeDoc = { ...draft, prototype: { ...draft.prototype, interactions: { [nodeId]: copied } } }
+  const probeDoc = { ...draft, prototype: { ...(draft.prototype ?? { interactions: {} }), interactions: { [nodeId]: copied } } }
   if (prototypeNeedsSchema12(probeDoc) && draft.schemaVersion < 12) draft.schemaVersion = 12
   if (hasExtendedPrototypeTriggers(probeDoc) && draft.schemaVersion < PROTOTYPE_TRIGGER_SCHEMA) {
     draft.schemaVersion = PROTOTYPE_TRIGGER_SCHEMA

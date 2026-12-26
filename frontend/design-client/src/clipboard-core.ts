@@ -16,6 +16,7 @@ import { utf8ByteLength } from './shared/encoding'
 import { resourceLimits } from './resource-budget'
 import { copyReferencedRasterAssets } from './raster-assets'
 import { filename } from './export-names'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 
 const clipboardLimits=resourceLimits()
 export const MAX_PACKET_BYTES=clipboardLimits.maxClipboardPacketBytes
@@ -243,6 +244,7 @@ export type ClipboardPlan={candidate:DesignDocument;createdRoots:string[];select
 export function planNodePaste(snapshot:DesignDocument,serialized:string,options:PageRootPaste):ClipboardPlan{
   keys(options,['pageId','mode','position']);validateDocument(snapshot)
   if(!snapshot.pages.some(p=>p.id===options.pageId))throw Error('Destination page missing')
+  if(isProtectedPage(snapshot,options.pageId))throw Error('Protected destination page')
   if(options.mode!=='inPlace'&&options.mode!=='here')throw Error('Unsupported paste mode')
   if(options.mode==='inPlace'&&Object.hasOwn(options,'position'))throw Error('inPlace forbids position')
   const content=parsePortablePacket(serialized),candidate=cloneValue(snapshot)
@@ -309,7 +311,22 @@ export function serializePropertyPacket(source:DesignDocument,nodeIds:string[],k
 export function planPropertyPaste(snapshot:DesignDocument,serialized:string,targetIds:string[]){
   validateDocument(snapshot);ids(targetIds);if(targetIds.length>MAX_PROPERTY_TARGETS||new Set(targetIds).size!==targetIds.length)throw Error('Invalid property targets')
   const parents=allParents(snapshot)
-  for(const id of targetIds){if(!snapshot.nodes[id])throw Error('Property target missing');let current:string|undefined=id;while(current&&snapshot.nodes[current]){if(snapshot.nodes[current].locked)throw Error('Locked property target');current=parents.get(current)}}
+  const protectedScope=createProtectedNodeScope(snapshot,parents)
+  for(const id of targetIds){
+    if(!snapshot.nodes[id])throw Error('Property target missing')
+    let current:string|undefined=id
+    const seen=new Set<string>()
+    while(current&&snapshot.nodes[current]){
+      if(seen.has(current))throw Error('Cyclic layer ancestry')
+      seen.add(current)
+      if(snapshot.nodes[current].locked)throw Error('Locked property target')
+      current=parents.get(current)
+    }
+    const protectedReason=protectedNodeReason(snapshot,id,protectedScope)
+    if(protectedReason==='library')throw Error('Read-only library property target')
+    if(protectedReason==='page')throw Error('Protected page property target')
+    if(protectedReason==='cycle')throw Error('Cyclic layer ancestry')
+  }
   const packet=parsePropertyPacket(serialized)
   // Prevent a small packet expanding into an oversized candidate through N targets.
   const styleBytes=encodedBytes(JSON.stringify(packet.node));if(styleBytes*targetIds.length>MAX_PACKET_BYTES)throw Error('Property expansion exceeds budget')

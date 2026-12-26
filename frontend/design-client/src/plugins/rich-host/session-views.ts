@@ -21,7 +21,7 @@ import { toFigmaExportSettings } from './figma-export-settings'
 import { pluginStyleName } from './plugin-style-name'
 import { gridStyleView, legacyGridView } from './grid-style-host'
 import { figmaMaskType } from './figma-masks'
-import { attachFillBindings, attachStrokeBindings, fillBindingWrites, colorVariableAlphas } from './figma-variable-bind'
+import { attachEffectBindings, attachFillBindings, attachStrokeBindings, fillBindingWrites, colorVariableAlphas, resolveConsumerVariableCollection } from './figma-variable-bind'
 import { COMPONENT_PROPERTY_BINDING_PREFIX, componentPropertyBindingVariable } from '../../component-property-variables'
 import { owningComponentSet } from './session-component-ops'
 import type { Editor } from '../../engine'
@@ -103,11 +103,19 @@ export function createSessionViews(context: SessionViewContext) {
   }
   /** Project the current binding values onto the guest snapshot, not the authored
    * fallback. The renderer uses the same color alpha plus independent opacity. */
-  function boundPaintView(doc: DesignDocument, node: DesignNode, paint: Paint, field: string, modes: () => Record<string, string>): Paint {
+  function boundPaintView(
+    doc: DesignDocument,
+    node: DesignNode,
+    paint: Paint,
+    field: string,
+    modes: () => Record<string, string>,
+    parents: ReadonlyMap<string, string>,
+  ): Paint {
     const system = doc.designSystem
     const colorId = node.bindings?.[field + '.color']
     if (!system || paint.kind !== 'solid' || !colorId) return paint
-    const color = resolveVariableValue(system, colorId, modes())
+    const collectionId = resolveConsumerVariableCollection(doc, colorId, node.id, parents)
+    const color = resolveVariableValue(system, colorId, modes(), new Set(), collectionId)
     if (typeof color !== 'string') return paint
     return { ...paint, color }
   }
@@ -253,7 +261,7 @@ export function createSessionViews(context: SessionViewContext) {
       : undefined
     let paintModes: Record<string, string> | undefined
     const modes = () => paintModes ??= consumerModes(doc, id, parents)
-    const projectedFills = fillAliases.length ? node.fills.map((paint, index) => boundPaintView(doc, node, paint, `fills.${index}`, modes)) : node.fills
+    const projectedFills = fillAliases.length ? node.fills.map((paint, index) => boundPaintView(doc, node, paint, `fills.${index}`, modes, parents)) : node.fills
     const fills = attachFillBindings(toFigmaFills(projectedFills, images, imageUrls, id, figmaDocumentColorSpace(doc)), node.bindings)
     return {
       id: node.id, type, name: node.name, x: node.transform[4], y: node.transform[5],
@@ -273,7 +281,7 @@ export function createSessionViews(context: SessionViewContext) {
       fills, ...(supportsBackgrounds(type) ? { backgrounds: fills } : {}),
       strokes: attachStrokeBindings(
         visibleStrokes.map((item, index) => ({
-          ...toFigmaFills([boundPaintView(doc, node, item.paint, `strokes.${index}.paint`, modes)], images, imageUrls, id, figmaDocumentColorSpace(doc))[0],
+          ...toFigmaFills([boundPaintView(doc, node, item.paint, `strokes.${index}.paint`, modes, parents)], images, imageUrls, id, figmaDocumentColorSpace(doc))[0],
           strokeWeight: item.width,
         })),
         node.bindings,
@@ -291,14 +299,7 @@ export function createSessionViews(context: SessionViewContext) {
       strokeBottomWeight: node.strokeWeights?.[2] ?? firstStroke?.width ?? prefs?.weight ?? 0,
       strokeLeftWeight: node.strokeWeights?.[3] ?? firstStroke?.width ?? prefs?.weight ?? 0,
       clipsContent: node.clip,
-      effects: toFigmaEffects(node.effects, figmaDocumentColorSpace(doc)).map((mapped, index) => {
-        const fields: Record<string, unknown> = {}
-        for (const field of ['color', 'radius', 'spread', 'x', 'y']) {
-          const id = node.bindings?.[`effects.${index}.${field}`]
-          if (id) fields[field] = { type: 'VARIABLE_ALIAS', id }
-        }
-        return Object.keys(fields).length ? { ...mapped, boundVariables: fields } : mapped
-      }),
+      effects: attachEffectBindings(toFigmaEffects(node.effects, figmaDocumentColorSpace(doc)), node.bindings),
       exportSettings: toFigmaExportSettings(doc, node),
       constraints: {
         horizontal: align(node.constraints?.horizontal, 'MIN'),
@@ -710,8 +711,10 @@ export function createSessionViews(context: SessionViewContext) {
     if (!Object.hasOwn(doc.nodes, nodeId)) throw new PluginApiError('not_found', 'Consumer node does not exist')
     const variable = system.variables[id]
     if (!exposedVariableKind(variable.kind)) throw new PluginApiError('not_found', 'Variable does not exist')
-    const modes = consumerModes(doc, nodeId, findParentInDoc(doc, nodeId).parents)
-    const resolved = resolveVariableValue(system, id, modes)
+    const parents = findParentInDoc(doc, nodeId).parents
+    const modes = consumerModes(doc, nodeId, parents)
+    const collectionId = resolveConsumerVariableCollection(doc, id, nodeId, parents)
+    const resolved = resolveVariableValue(system, id, modes, new Set(), collectionId)
     return {
       resolvedType: pluginVariableType[variable.kind],
       value: variable.kind === 'color' && typeof resolved === 'string' ? hexToFigmaColor(resolved, figmaDocumentColorSpace(doc)) : resolved,

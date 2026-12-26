@@ -19,6 +19,7 @@ import {
   clearAllPrototypeExtendedKeys,
   collectDetachedExtendedKey,
   hydratePrototypeExtendedKeys,
+  remapInstanceOverrideExtendedKeys,
   remapPrototypeExtendedKeys,
   shiftPrototypeExtendedKeysAfterRemove,
   writePrototypeExtendedKeysMap,
@@ -434,11 +435,14 @@ export function prunePrototypeReferences(before: DesignDocument, after: DesignDo
   // Retain explicit empty overrides rather than resurrecting a template reaction.
   for (const node of Object.values(after.nodes)) {
     if (!node.instance) continue
-    for (const fields of Object.values(node.instance.overrides)) {
+    for (const [overrideKey, fields] of Object.entries(node.instance.overrides)) {
       const events = normalizedOverrideInteractions(fields)
       if (!events?.length) continue
-      const { kept } = retainPrunedEvents(events, prune)
-      if (kept !== events) fields.prototypeInteractions = kept
+      const { kept, keptIndices } = retainPrunedEvents(events, prune)
+      if (kept !== events) {
+        fields.prototypeInteractions = kept
+        if (keptIndices.length !== events.length) remapInstanceOverrideExtendedKeys(after, node.id, overrideKey, keptIndices)
+      }
     }
   }
 }
@@ -470,11 +474,14 @@ export function pruneDemotedFrameTargets(
     if (keptIndices.length !== events.length) remapPrototypeExtendedKeys(doc, id, keptIndices)
   }
   for (const node of Object.values(doc.nodes)) if (node.instance) {
-    for (const fields of Object.values(node.instance.overrides)) {
+    for (const [overrideKey, fields] of Object.entries(node.instance.overrides)) {
       const events = normalizedOverrideInteractions(fields)
       if (!events?.length) continue
-      const { kept } = retainPrunedEvents(events, prune, true)
-      if (kept !== events) fields.prototypeInteractions = kept
+      const { kept, keptIndices } = retainPrunedEvents(events, prune, true)
+      if (kept !== events) {
+        fields.prototypeInteractions = kept
+        if (keptIndices.length !== events.length) remapInstanceOverrideExtendedKeys(doc, node.id, overrideKey, keptIndices)
+      }
     }
   }
 }

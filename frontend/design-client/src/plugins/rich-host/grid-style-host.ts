@@ -1,4 +1,6 @@
+import { allParents } from '../../geometry'
 import type { DesignDocument, LayoutGrid } from '../../model'
+import { createProtectedNodeScope, protectedNodeReason } from '../../protected-node'
 import type { FigmaColorSpace } from './colors'
 import { PluginApiError } from './errors'
 import { documentLayoutGridsToFigma, figmaLayoutGridsToDocument } from './layout-grids'
@@ -54,11 +56,38 @@ export type GridStyleHost = {
   currentStore(): PluginDataStore
   setStoreDirty(): void
   validateLayoutGrids(value: unknown): StoredFigmaLayoutGrid[]
+  allowLockedIds?: () => ReadonlySet<string> | undefined
   colorSpace?: () => FigmaColorSpace
 }
 
 const assertGrid = (style: StyleRecord) => {
   if (style.kind !== 'grid') throw new PluginApiError('invalid_value', 'Style is not a grid style')
+}
+
+function assertGridStyleTargetsMutable(
+  doc: DesignDocument,
+  referencingNodeIds: Iterable<string>,
+  allowLockedIds?: ReadonlySet<string>,
+) {
+  const parents = allParents(doc)
+  const protectedScope = createProtectedNodeScope(doc, parents)
+  for (const nodeId of referencingNodeIds) {
+    if (!doc.nodes[nodeId]) continue
+    let current: string | undefined = nodeId
+    const seen = new Set<string>()
+    while (current && doc.nodes[current]) {
+      if (seen.has(current)) throw new PluginApiError('invalid_structure', 'Cyclic layer ancestry')
+      seen.add(current)
+      if (doc.nodes[current].locked && !allowLockedIds?.has(current)) {
+        throw new PluginApiError('locked_node', `Cannot delete grid style referenced by locked node ${current}`)
+      }
+      current = parents.get(current)
+    }
+    const reason = protectedNodeReason(doc, nodeId, protectedScope)
+    if (reason === 'library' || reason === 'page') {
+      throw new PluginApiError('protected_page', 'Cannot delete grid style referenced by a protected or read-only library layer')
+    }
+  }
 }
 export function handleGridStyleHostOp(op: string, host: GridStyleHost): { handled: boolean; value?: unknown } {
   const { body } = host
@@ -138,10 +167,31 @@ export function handleGridStyleHostOp(op: string, host: GridStyleHost): { handle
     host.requireDesignWrite()
     const id = shortText(body.id, 'id', 128)
     const style = host.styleRecord(id)
+    const doc = host.stagedDocument()
+    const allowLocked = host.allowLockedIds?.()
     if (style) {
       assertGrid(style)
-      for (const node of Object.values(host.stagedDocument().nodes)) {
-        if (node.styleRefs?.layoutGrids === id) host.pushCommand({ type: 'styleApply', nodeId: node.id, field: 'layoutGrids', styleId: null })
+      const directNodes: string[] = []
+      const referencingNodes = new Set<string>()
+      for (const node of Object.values(doc.nodes)) {
+        if (node.styleRefs?.layoutGrids === id) {
+          directNodes.push(node.id)
+          referencingNodes.add(node.id)
+        }
+        if (node.instance) {
+          for (const fields of Object.values(node.instance.overrides)) {
+            const refs = fields.styleRefs as Record<string, unknown> | undefined
+            if (refs?.layoutGrids === id) referencingNodes.add(node.id)
+          }
+        }
+      }
+      const currentStore = host.currentStore()
+      for (const [nodeId, styleId] of Object.entries(currentStore.nodeGridStyles ?? {})) {
+        if (styleId === id) referencingNodes.add(nodeId)
+      }
+      assertGridStyleTargetsMutable(doc, referencingNodes, allowLocked)
+      for (const nodeId of directNodes) {
+        host.pushCommand({ type: 'styleApply', nodeId, field: 'layoutGrids', styleId: null })
       }
       host.pushCommand({ type: 'styleDelete', id })
       const store = host.loadStore()
@@ -154,6 +204,10 @@ export function handleGridStyleHostOp(op: string, host: GridStyleHost): { handle
     }
     const stored = host.currentStore()
     if (!gridStyleGet(stored, id)) throw new PluginApiError('not_found', 'Grid style does not exist')
+    const legacyReferencing = Object.entries(stored.nodeGridStyles ?? {})
+      .filter(([, styleId]) => styleId === id)
+      .map(([nodeId]) => nodeId)
+    assertGridStyleTargetsMutable(doc, legacyReferencing, allowLocked)
     const store = host.loadStore()
     gridStyleDelete(store, id)
     host.setStoreDirty()
