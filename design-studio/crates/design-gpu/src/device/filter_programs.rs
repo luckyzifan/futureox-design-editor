@@ -92,6 +92,27 @@ impl Slides {
 }
 
 impl NativeGpu {
+    pub(super) fn float_filter_pipeline(&self) -> Result<&wgpu::RenderPipeline, String> {
+        use super::{FLOAT_PAINT_OPTIONS, VectorPipelineOptions, vector_pipeline_stages};
+        if let Some(pipeline) = self.float_filter.get() {
+            return Ok(pipeline);
+        }
+        let started = self.begin_lazy_compile()?;
+        let pipeline = vector_pipeline_stages(
+            &self.device,
+            &self.float_filter_module.module(&self.device),
+            self.filter_fragment().as_ref(),
+            &self.float_filter_layout,
+            VectorPipelineOptions {
+                cache: self.pso_handle(),
+                ..FLOAT_PAINT_OPTIONS
+            },
+        );
+        self.finish_lazy_compile("float_filter", started);
+        self.check_errors()?;
+        Ok(self.float_filter.get_or_init(|| pipeline))
+    }
+
     pub(super) fn slide_pipelines(&self) -> Result<&Slides, String> {
         if let Some(pipelines) = self.slides.get() {
             return Ok(pipelines);

@@ -16,13 +16,13 @@ export function useTimelineGrid(design: boolean, duration: number, fps: number, 
     en: { units: 'Time units', milliseconds: 'Milliseconds', frames: 'Frames', grid: 'Timeline grid', off: 'Grid off', prefix: 'Grid ', collapse: 'Collapse all', expand: 'Expand all' },
     'zh-CN': { units: '时间单位', milliseconds: '毫秒', frames: '帧', grid: '时间轴网格', off: '关闭网格', prefix: '网格 ', collapse: '全部折叠', expand: '全部展开' },
   }[locale]
-  const frame = 1000 / fps
-  const increment = frames ? Math.max(1, spacing) * frame : spacing
-  const label = (ms: number) => frames ? Math.round(ms / frame) + 'f' : Math.round(ms) + 'ms'
+  const frame = Number.isFinite(fps) && fps > 0 ? 1000 / fps : 0
+  const increment = frames ? spacing * frame : spacing
+  const label = (ms: number) => frames && frame > 0 ? Math.round(ms / frame) + 'f' : Math.round(ms) + 'ms'
   const timeAt = (x: number, width: number) => design
     ? snapTimelineTime(timelineRatio(x, width) * duration, duration, increment)
     : timelineTimeAt(x, width, duration)
-  const style = design && spacing ? {
+  const style = design && increment > 0 && duration > 0 && Number.isFinite(duration) ? {
     backgroundImage: 'linear-gradient(to right, color-mix(in srgb, var(--workspace-accent) 22%, transparent) 1px, transparent 1px)',
     backgroundSize: `${100 * increment / duration}% 100%`,
   } : undefined

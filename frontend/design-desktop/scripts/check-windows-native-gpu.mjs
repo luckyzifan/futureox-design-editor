@@ -7,6 +7,7 @@ import path from 'node:path'
 import { createTestScratch } from '../../../scripts/lib/test-scratch.mjs'
 import { assertCurrentDesktopBuild } from './build-inputs.mjs'
 import { electronAppDirectory } from './lib/electron-app-path.mjs'
+import { byteGlass } from './lib/windows-byte-glass.mjs'
 import { backends, nativeEnvironment, verifyFrame, verifyProcess } from './lib/windows-native-gpu.mjs'
 
 const desktop = electronAppDirectory(import.meta.url)
@@ -91,25 +92,7 @@ try {
   await check(scratch, dxc, 'gradient', gradient, 129, 99, 60)
   await check(scratch, dxc, 'glass-texture', material, 263, 129, 180)
   if (process.argv.includes('--byte-glass')) {
-    // Analytic materials never exercise the four-plane byte resolve. Keep
-    // the fractional origin, partially covered corners and three color stops.
-    const document = {
-      schemaVersion: 38, id: 'byte-glass', name: 'Byte glass',
-      pages: [{ id: 'p', name: 'p', children: ['bg', 'lens'], background: '#ffffff' }],
-      nodes: {
-        bg: { id: 'bg', kind: 'rectangle', width: 48, height: 48,
-          fills: [{ kind: 'linear', color: '#ffffff', angle: 27, stops: [
-            { offset: 0, color: '#e63946' }, { offset: 0.5, color: '#457b9d' }, { offset: 1, color: '#f4a261' },
-          ] }] },
-        lens: { id: 'lens', kind: 'rectangle', width: 36, height: 30,
-          transform: [1, 0, 0, 1, 6.25, 8.5], radii: [8, 3, 11, 5],
-          effects: [{ kind: 'glass', color: '#000000', radius: 0, glass: {
-            depth: 8, bevelSize: 3, refraction: 0.85, dispersion: 0.8,
-            lightAngle: 37, lightIntensity: 0.7, splay: 0.25,
-          } }] },
-      },
-    }
-    await check(scratch, dxc, 'byte-glass', document, 48, 48, 180, true)
+    await check(scratch, dxc, 'byte-glass', byteGlass, 48, 48, 180, true)
   }
 } finally {
   await scratch.remove()

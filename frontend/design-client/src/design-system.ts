@@ -110,7 +110,7 @@ export function componentLibraryOwners(system: DesignSystem): Map<string, string
   for (const id of Object.keys(system.libraries).sort()) {
     const library = system.libraries[id]
     for (const component of library.componentIds) owners.set(component, id)
-    for (const component of Object.values(library.nodeMap)) owners.set(component, id)
+    for (const component of Object.values(library.nodeMap ?? {})) owners.set(component, id)
   }
   return owners
 }

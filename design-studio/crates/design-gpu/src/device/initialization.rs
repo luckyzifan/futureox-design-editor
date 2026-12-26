@@ -47,12 +47,30 @@ impl NativeGpu {
         };
         #[cfg(not(windows))]
         let shader_compiler: Option<&'static str> = None;
+        let cache_factory = cache_factory.map(super::pso_cache::Factory::Host);
+        #[cfg(windows)]
+        let cache_factory = cache_factory.or_else(|| {
+            (_render_process
+                && std::env::var_os("FUTUREOX_PIPELINE_CACHE_DIR")
+                    .is_some_and(|path| std::path::Path::new(&path).is_absolute()))
+            .then_some(super::pso_cache::Factory::Sidecar)
+        });
         let create = |adapter: wgpu::Adapter| {
-            let compiler = if adapter.get_info().backend == wgpu::Backend::Dx12 {
+            let info = adapter.get_info();
+            let compiler = if info.backend == wgpu::Backend::Dx12 {
                 shader_compiler
             } else {
                 None
             };
+            #[cfg(windows)]
+            let cache_factory = cache_factory.filter(|factory| {
+                // A shorter compile journal did not offset the sidecar's
+                // startup and tail costs on either Windows adapter.
+                !matches!(factory, super::pso_cache::Factory::Sidecar)
+                    || sidecar_cache_enabled(info.backend, || {
+                        std::env::var("FUTUREOX_VULKAN_PIPELINE_CACHE").ok()
+                    })
+            });
             Self::from_adapter(
                 adapter,
                 surface_budget_bytes,
@@ -122,6 +140,15 @@ impl NativeGpu {
             .await
             .map_err(|e| format!("No native GPU adapter: {e}"))?;
         create(adapter).await
+    }
+}
+
+#[cfg(any(windows, test))]
+fn sidecar_cache_enabled(backend: wgpu::Backend, opt_in: impl FnOnce() -> Option<String>) -> bool {
+    match backend {
+        wgpu::Backend::Dx12 => true,
+        wgpu::Backend::Vulkan => opt_in().as_deref() == Some("1"),
+        _ => false,
     }
 }
 
@@ -231,6 +258,17 @@ fn matching_device(
 mod tests {
     use super::*;
     use wgpu::DeviceType;
+
+    #[test]
+    fn only_explicit_host_opt_in_persists_windows_vulkan_pipelines() {
+        use wgpu::Backend::{Dx12, Metal, Vulkan};
+        for value in [None, Some(""), Some("0"), Some("true"), Some("1 ")] {
+            assert!(!sidecar_cache_enabled(Vulkan, || value.map(String::from)));
+        }
+        assert!(sidecar_cache_enabled(Vulkan, || Some("1".into())));
+        assert!(sidecar_cache_enabled(Dx12, || unreachable!()));
+        assert!(!sidecar_cache_enabled(Metal, || Some("1".into())));
+    }
 
     fn gpu() -> Hardware {
         Hardware {

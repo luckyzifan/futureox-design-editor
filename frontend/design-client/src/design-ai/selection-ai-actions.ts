@@ -4,7 +4,8 @@
 import type { Editor } from '../engine'
 import { commitPendingEdits } from '../pending-edits'
 import { lockedSelectionIds } from '../canvas-menu-model'
-import type { InterfaceLocale } from '../interface-preference'
+import { aiWriteBlocked } from './write-access'
+import { interfacePreference, type InterfaceLocale } from '../interface-preference'
 import { openAgentDock } from './design-agent-dock'
 import { requestAgentTarget, type SelectionAiAction } from './target-event'
 
@@ -71,6 +72,7 @@ const LABELS: Readonly<Record<SelectionAiAction, readonly [string, string]>> = {
 }
 
 const CONTEXT_MESSAGES: Readonly<Record<InterfaceLocale, {
+  readOnly: string
   selectLayer: string
   locked: string
   textRequired: string
@@ -80,6 +82,7 @@ const CONTEXT_MESSAGES: Readonly<Record<InterfaceLocale, {
   selectionScope: string
 }>> = {
   'zh-CN': {
+    readOnly: '当前页面或文档处于只读模式',
     selectLayer: '请先选中图层',
     locked: '选区或父级已锁定',
     textRequired: '请选择至少一个含文字的文本图层',
@@ -89,6 +92,7 @@ const CONTEXT_MESSAGES: Readonly<Record<InterfaceLocale, {
     selectionScope: '当前选中图层',
   },
   en: {
+    readOnly: 'This page or document is read-only.',
     selectLayer: 'Select at least one layer',
     locked: 'The selection or an ancestor is locked',
     textRequired: 'Select at least one text layer with content',
@@ -170,6 +174,7 @@ export function autoLayoutContentContext(editor: Editor): AutoLayoutContentConte
  * are handled by the hosts before this runs. */
 export function selectionAiReason(editor: Editor, action: SelectionAiAction, locale: InterfaceLocale): string | undefined {
   const copy = CONTEXT_MESSAGES[locale]
+  if (aiWriteBlocked(editor)) return copy.readOnly
   const nodes = editor.state.selection.map(id => editor.state.doc.nodes[id]).filter(Boolean)
   if (!nodes.length) return copy.selectLayer
   if (lockedSelectionIds(editor).length) return copy.locked
@@ -244,7 +249,8 @@ export function selectionAiPrompt(editor: Editor, action: SelectionAiAction, opt
 /** Prefill-and-send one selection action through the docked assistant. */
 export function requestSelectionAi(editor: Editor, action: SelectionAiAction, options?: SelectionAiOptions): boolean {
   if (editor.state.busy || editor.interactionActive) return false
-  if (!commitPendingEdits(editor)) return false
+  if (aiWriteBlocked(editor) || !commitPendingEdits(editor)) return false
+  if (editor.state.busy || editor.interactionActive || selectionAiReason(editor, action, interfacePreference.getSnapshot().locale)) return false
   requestAgentTarget({
     pageId: editor.state.page,
     prompt: selectionAiPrompt(editor, action, options),
