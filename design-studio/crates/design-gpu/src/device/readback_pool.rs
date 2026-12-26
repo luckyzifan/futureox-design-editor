@@ -16,6 +16,29 @@ use std::sync::{
 /// (covers both serial single-buffer and 2-buffer pipelined readback).
 pub(super) const MAX_POOLED_READBACK_BUFFERS: usize = 2;
 
+// Keep the minimum submission count. Splitting a 33 MiB transfer into
+// two even bands saves close to 16 MiB per lease over a 32 + 1 split.
+pub(super) fn band_height(height: u32, stride: u32, limit: u64) -> u32 {
+    if stride == 0 || height == 0 {
+        return 0;
+    }
+    let max = (limit / u64::from(stride)).min(u64::from(height)) as u32;
+    if cfg!(windows) && max > 0 {
+        height.div_ceil(height.div_ceil(max))
+    } else {
+        max
+    }
+}
+
+pub(super) fn second_band_bytes(height: u32, rows: u32, stride: u32) -> u64 {
+    let second = if cfg!(windows) {
+        height.saturating_sub(rows).min(rows)
+    } else {
+        rows
+    };
+    u64::from(second) * u64::from(stride)
+}
+
 /// Select the smallest pooled staging buffer whose capacity fits `needed`
 /// without exceeding `2 * needed` (avoids pinning a huge buffer for a tiny read).
 pub(super) fn select_pooled_slot(sizes: &[u64], needed: u64) -> Option<usize> {
@@ -33,9 +56,7 @@ pub(super) fn select_pooled_slot(sizes: &[u64], needed: u64) -> Option<usize> {
 
 /// Whether a returned staging buffer fits within the bounded pool limits.
 pub(super) fn can_pool_buffer(count: usize, total_bytes: u64, size: u64, max_bytes: u64) -> bool {
-    size > 0
-        && count < MAX_POOLED_READBACK_BUFFERS
-        && total_bytes.saturating_add(size) <= max_bytes
+    size > 0 && count < MAX_POOLED_READBACK_BUFFERS && total_bytes.saturating_add(size) <= max_bytes
 }
 
 /// Bounded device-owned pool of unmapped `COPY_DST | MAP_READ` staging buffers.
@@ -57,14 +78,41 @@ impl ReadbackStagingPool {
     #[cfg(windows)]
     pub(super) fn set_limit(&mut self, bytes: u64) {
         self.max_bytes = bytes;
-        if self.total_bytes > bytes {
-            self.clear();
+        while self.total_bytes > bytes {
+            self.evict_largest();
         }
     }
 
+    #[cfg(windows)]
+    fn evict_largest(&mut self) {
+        let index = self
+            .buffers
+            .iter()
+            .enumerate()
+            .max_by_key(|(_, slot)| slot.0)
+            .unwrap()
+            .0;
+        self.total_bytes -= self.buffers.swap_remove(index).0;
+    }
+
     pub(super) fn acquire(&mut self, needed: u64) -> Option<(u64, wgpu::Buffer)> {
-        let sizes: Vec<u64> = self.buffers.iter().map(|(size, _)| *size).collect();
-        let index = select_pooled_slot(&sizes, needed)?;
+        let mut sizes = [0; MAX_POOLED_READBACK_BUFFERS];
+        for (dst, (size, _)) in sizes.iter_mut().zip(&self.buffers) {
+            *dst = *size;
+        }
+        let Some(index) = select_pooled_slot(&sizes, needed) else {
+            // An incompatible full pool would otherwise force one new GPU
+            // allocation per frame forever. Discard stale leases before
+            // allocation and leave room for this size on return.
+            #[cfg(windows)]
+            if needed > 0 && needed <= self.max_bytes {
+                while !can_pool_buffer(self.buffers.len(), self.total_bytes, needed, self.max_bytes)
+                {
+                    self.evict_largest();
+                }
+            }
+            return None;
+        };
         let (size, buffer) = self.buffers.swap_remove(index);
         self.total_bytes = self.total_bytes.saturating_sub(size);
         Some((size, buffer))
@@ -324,6 +372,29 @@ impl Drop for ReadbackMapping<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn balanced_windows_staging_keeps_submissions_and_bounds_both_slots() {
+        for stride in [256u32, 1024, 8192, 65536] {
+            for height in [1u32, 2, 3, 513, 1025, 2049, 4097, 16384] {
+                for max in [1, 3, 256, 1024, 8192] {
+                    let rows = band_height(height, stride, u64::from(max) * u64::from(stride));
+                    assert_eq!(height.div_ceil(rows), height.div_ceil(max));
+                    assert!(rows <= max);
+                    let second = second_band_bytes(height, rows, stride);
+                    assert_eq!(second == 0, rows == height);
+                    for offset in (rows..height).step_by(2 * rows as usize) {
+                        assert!(
+                            u64::from((height - offset).min(rows)) * u64::from(stride) <= second
+                        );
+                    }
+                }
+            }
+        }
+        assert_eq!(band_height(11, 256, 255), 0);
+        assert_eq!(band_height(2049, 16384, 32 << 20), 1025);
+    }
 
     #[test]
     fn select_pooled_slot_prefers_smallest_fit_within_2x() {

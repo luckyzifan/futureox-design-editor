@@ -17,6 +17,7 @@ sha2.workspace = true
 unicode-segmentation.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", optional = true, features = ["Win32_Security_Cryptography"] }
 ash = { version = "0.38", default-features = false, optional = true }
 libloading = { version = "0.8.9", optional = true }
 windows = { version = "0.62.2", default-features = false, optional = true, features = [
@@ -31,7 +32,7 @@ cc = { version = "1.11.0", features = ["parallel"] }
 
 [features]
 cuda-preview = []
-windows-adapter = ["dep:ash", "dep:libloading", "dep:windows", "dep:wgpu"]
+windows-adapter = ["dep:ash", "dep:libloading", "dep:windows", "dep:windows-sys", "dep:wgpu"]
 
 [[example]]
 name = "wasm_shadow"

@@ -47,6 +47,14 @@ impl NativeGpu {
         };
         #[cfg(not(windows))]
         let shader_compiler: Option<&'static str> = None;
+        let cache_factory = cache_factory.map(super::pso_cache::Factory::Host);
+        #[cfg(windows)]
+        let cache_factory = cache_factory.or_else(|| {
+            (_render_process
+                && std::env::var_os("FUTUREOX_PIPELINE_CACHE_DIR")
+                    .is_some_and(|path| std::path::Path::new(&path).is_absolute()))
+            .then_some(super::pso_cache::Factory::Sidecar)
+        });
         let create = |adapter: wgpu::Adapter| {
             let compiler = if adapter.get_info().backend == wgpu::Backend::Dx12 {
                 shader_compiler

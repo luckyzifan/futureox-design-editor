@@ -295,6 +295,7 @@ const FLOAT_PAINT_OPTIONS: VectorPipelineOptions<'static> = VectorPipelineOption
 /// deterministic per-compiler cache keying across runs.
 struct PipelineCompileJournal {
     path: PathBuf,
+    dirty: std::cell::Cell<bool>,
     entries: std::cell::RefCell<std::collections::BTreeMap<String, u64>>,
 }
 
@@ -303,6 +304,7 @@ impl PipelineCompileJournal {
         let entries = load_pipeline_journal(&path).unwrap_or_default();
         Self {
             path,
+            dirty: std::cell::Cell::new(false),
             entries: std::cell::RefCell::new(entries),
         }
     }
@@ -311,12 +313,20 @@ impl PipelineCompileJournal {
         let mut entries = self.entries.borrow_mut();
         if entries.len() < 512 || entries.contains_key(label) {
             entries.insert(label.to_owned(), elapsed.as_millis() as u64);
+            self.dirty.set(true);
         }
         drop(entries);
-        self.persist();
+        // NTFS/antivirus can stall a draw for each create/rename. Windows
+        // batches the timing journal once per frame and on device shutdown.
+        if !cfg!(windows) {
+            self.persist();
+        }
     }
 
     fn persist(&self) {
+        if cfg!(windows) && !self.dirty.replace(false) {
+            return;
+        }
         let Ok(data) = serde_json::to_vec(&*self.entries.borrow()) else {
             return;
         };
@@ -665,7 +675,7 @@ impl NativeGpu {
         adapter: wgpu::Adapter,
         surface_budget_bytes: u64,
         compile_budget: Option<Duration>,
-        cache_factory: Option<PipelineCacheFactory>,
+        cache_factory: Option<pso_cache::Factory>,
         shader_compiler: Option<&'static str>,
     ) -> Result<Self, String> {
         let info = adapter.get_info();
@@ -3573,8 +3583,7 @@ impl<'a> Frame<'a> {
         };
         let stride = (width * bpp).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
             * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
-        let band_rows =
-            (self.gpu.staging_band_limit(stride) / u64::from(stride)).min(u64::from(height)) as u32;
+        let band_rows = readback_pool::band_height(height, stride, self.gpu.staging_band_limit(stride));
         if band_rows == 0 {
             return Err("GPU readback row exceeds the staging budget".into());
         }
@@ -3583,7 +3592,7 @@ impl<'a> Frame<'a> {
         let mut rgba = Vec::new();
         rgba.try_reserve_exact(row_bytes * height as usize)
             .map_err(|_| "Cannot allocate GPU readback output".to_owned())?;
-        if self.gpu.pipelined_readback {
+        if self.gpu.pipelined_readback && (!cfg!(windows) || height > band_rows) {
             let readback_started = Instant::now();
             self.read_bands_pipelined(
                 output,
@@ -3715,19 +3724,19 @@ impl<'a> Frame<'a> {
     ) -> Result<(), String> {
         // Both staging allocations are charged; each RAII guard frees its bytes
         // on every return path and recycles unmapped buffers to the pool.
-        let staging = |label: &'static str| {
+        let staging = |label: &'static str, bytes| {
             PooledReadbackBuffer::acquire(
                 &self.gpu.device,
                 &self.gpu.readback_pool,
                 &self.gpu.device_lost,
                 &self.ledger,
-                staging_bytes,
+                bytes,
                 label,
             )
         };
         let buffers = [
-            staging("Pipelined RGBA readback A"),
-            staging("Pipelined RGBA readback B"),
+            staging("Pipelined RGBA readback A", staging_bytes),
+            staging("Pipelined RGBA readback B", readback_pool::second_band_bytes(height, band_rows, stride)),
         ];
         let deadline = Instant::now() + Duration::from_secs(10);
         if let Some(timings) = self.gpu.timings.as_ref() {
@@ -4033,6 +4042,10 @@ impl<'a> Frame<'a> {
 
 impl Drop for Frame<'_> {
     fn drop(&mut self) {
+        #[cfg(windows)]
+        if let Some(journal) = &self.gpu.compile_journal {
+            journal.persist();
+        }
         if let (Some(uniform), Some(instances)) = (self.uniform.take(), self.instances.take()) {
             let mut uniforms = std::mem::take(&mut self.uniforms);
             uniforms.clear();

@@ -8,6 +8,7 @@ use std::borrow::Cow;
 #[cfg(windows)]
 mod byte_glass;
 mod reachable;
+mod dx12_resolve;
 
 const FIRST_EXTRA: usize = MAX_FLOAT_PAINT_MODE + 1;
 const SOLID: usize = FIRST_EXTRA;
@@ -150,6 +151,9 @@ pub(super) fn sources(
     let mut filter = gpu::exact_filter_shader();
     if cfg!(windows) || dx12 {
         compact_samples(sources.float.to_mut())?;
+        if dx12 {
+            dx12_resolve::compact(sources.float.to_mut())?;
+        }
         let fxc = dx12 && compiler == Some("fxc");
         if fxc {
             fxc_samples(sources.float.to_mut())?;

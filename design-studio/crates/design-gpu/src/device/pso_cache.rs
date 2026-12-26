@@ -14,10 +14,21 @@ use std::path::Path;
 pub type PipelineCacheFactory =
     fn(&wgpu::Device, &wgpu::AdapterInfo, Option<&[u8]>) -> Option<wgpu::PipelineCache>;
 
+#[derive(Clone, Copy)]
+pub(super) enum Factory {
+    Host(PipelineCacheFactory),
+    #[cfg(windows)]
+    Sidecar,
+}
+
 pub(crate) struct NativePipelineCache {
     cache: wgpu::PipelineCache,
     disk: PipelineBinaryDiskCache,
     key: String,
+    #[cfg(windows)]
+    sidecar: bool,
+    #[cfg(windows)]
+    original: Option<[u8; 32]>,
 }
 
 impl NativePipelineCache {
@@ -27,16 +38,48 @@ impl NativePipelineCache {
         shader_compiler: Option<&str>,
         shader_sources: &[&str],
         device: &wgpu::Device,
-        factory: PipelineCacheFactory,
+        factory: Factory,
     ) -> Option<Self> {
         if !device.features().contains(wgpu::Features::PIPELINE_CACHE) {
             return None;
         }
         let disk = PipelineBinaryDiskCache::new(dir);
         let key = compute_pso_key(info, shader_compiler, shader_sources);
+        #[cfg(windows)]
+        if matches!(factory, Factory::Sidecar) {
+            if info.backend != wgpu::Backend::Vulkan {
+                return None;
+            }
+            let key = PipelineBinaryDiskCache::compute_key("win-vk-v1", "wgpu30", key.as_bytes());
+            let initial = disk.load(&key).ok().flatten();
+            let (cache, original) = futureox_design_native_accel::windows_pipeline::vulkan_cache(
+                device,
+                &key,
+                initial.as_deref(),
+            )?;
+            return Some(Self {
+                cache,
+                disk,
+                key,
+                sidecar: true,
+                original,
+            });
+        }
         let initial = disk.load(&key).ok().flatten();
-        let cache = factory(device, info, initial.as_deref())?;
-        Some(Self { cache, disk, key })
+        let cache = match factory {
+            Factory::Host(create) => create(device, info, initial.as_deref())?,
+            #[cfg(windows)]
+            Factory::Sidecar => return None,
+        };
+        Some(Self {
+            cache,
+            disk,
+            key,
+            #[cfg(windows)]
+            sidecar: false,
+            #[cfg(windows)]
+            original: None,
+        })
     }
 
     pub(crate) fn handle(&self) -> &wgpu::PipelineCache {
@@ -44,6 +87,17 @@ impl NativePipelineCache {
     }
 
     pub(crate) fn flush(&self) {
+        #[cfg(windows)]
+        if self.sidecar {
+            if let Some(blob) = futureox_design_native_accel::windows_pipeline::changed_vulkan_cache(
+                &self.cache,
+                &self.key,
+                self.original,
+            ) {
+                let _ = self.disk.store(&self.key, &blob);
+            }
+            return;
+        }
         if let Some(blob) = self.cache.get_data()
             && !blob.is_empty()
         {
