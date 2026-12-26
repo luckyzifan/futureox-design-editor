@@ -13,7 +13,9 @@ const root = fileURLToPath(new URL('../../../', import.meta.url))
 const source = fileURLToPath(new URL('../../../testing/fixtures/user-regression-20261109/117.sketch', import.meta.url))
 const mode = process.argv.includes('--figma') ? 'Figma' : 'Sketch'
 const cpuOnly = process.argv.includes('--cpu-only')
+const backdrop = process.argv.includes('--backdrop')
 const full = process.argv.includes('--full')
+assert.ok(!backdrop || (!cpuOnly && !full && mode === 'Figma'), '--backdrop requires --figma and hardware WebGPU')
 assert.ok(!full || !cpuOnly, '--full requires hardware WebGPU')
 const result = await withReviewWindow(await openBuild(root), {
   timeoutMs: full ? 300_000 : 180_000, cpuOnly, closeUnsavedDraft: true, offscreen: true,
@@ -27,22 +29,32 @@ const result = await withReviewWindow(await openBuild(root), {
   const { canvas } = await importLocal(window, source, '117.sketch', mode)
   const first = await firstEditorPicture(page)
   await dismissImportNotice(page)
-  const parent = await expand(page, '117', '组合 36', '组合 18')
-  const leaf = await revealLayer(page, '椭圆 39', { level: 4, after: parent })
+  if (backdrop) await exactFrame(page, { timeoutMs: 120_000 })
+  const parent = backdrop ? await expand(page, '117') : await expand(page, '117', '组合 36', '组合 18')
+  const leaf = await revealLayer(page, backdrop ? '椭圆 7' : '椭圆 39', { level: backdrop ? 2 : 4, after: parent })
   await leaf.click()
   await expect(leaf).toHaveAttribute('aria-selected', 'true')
+  if (backdrop) {
+    await canvas.focus()
+    await page.keyboard.press('Shift+2')
+    const { current } = await exactFrame(page, { timeoutMs: 60_000 })
+    const frame = describeAcceptedZoomFrame(current)
+    assert.equal(frame.presentationBackend, 'gpu')
+  }
   const outline = canvas.getByTestId('canvas-selection-outline').first()
   const box = await outline.boundingBox()
   assert.ok(box?.width > 2 && box?.height > 2)
   const x = box.x + box.width * .42, y = box.y + box.height * .49
-  const position = () => canvas.evaluate(element => {
+  const position = () => canvas.evaluate((element, checkBlur) => {
     let owner = element[Object.keys(element).find(key => key.startsWith('__reactFiber$'))]
     while (owner && !owner.memoizedProps?.editor) owner = owner.return
     const { doc, selection } = owner.memoizedProps.editor.state
     if (selection.length !== 1) throw Error('Single selection required')
     const node = doc.nodes[selection[0]]
+    if (checkBlur && (!node.effects.some(fx => fx.visible && fx.kind === 'background-blur') || owner.memoizedProps.editor.state.view.zoom < 2))
+      throw Error('Magnified backdrop required')
     return [node.width, node.height, ...node.transform]
-  })
+  }, backdrop)
   const original = await position()
   const referenceSelector = '.kernel-surface[data-frame-visible="true"]'
   const exactCpuPixels = async () => {
@@ -58,7 +70,7 @@ const result = await withReviewWindow(await openBuild(root), {
     await page.mouse.move(x, y)
     await page.mouse.down()
     const start = performance.now()
-    let previous
+    let previous = backdrop ? await samplePixels(canvas, '.kernel-compositor', true) : undefined
     try {
       for (const step of [1, 2]) {
         await page.mouse.move(x + step * 38, y + step * 24, { steps: 10 })
@@ -73,7 +85,7 @@ const result = await withReviewWindow(await openBuild(root), {
         const pixels = () => cpu ? samplePixels(canvas, referenceSelector)
           : samplePixels(canvas, '.kernel-compositor', true)
         if (previous) await expect.poll(async () => (await pixels()).hash, { timeout: 3000 }).not.toBe(previous.hash)
-        else previous = await pixels()
+        if (backdrop || !previous) previous = await pixels()
       }
     } finally {
       await page.mouse.up()
@@ -95,7 +107,7 @@ const result = await withReviewWindow(await openBuild(root), {
   }
   if (cpuOnly) assert.equal(first, 'cpu')
   const baseline = cpuOnly ? await exactCpuPixels() : undefined
-  const cpuMs = first === 'cpu' ? await drag(true) : undefined
+  const cpuMs = !backdrop && first === 'cpu' ? await drag(true) : undefined
   if (cpuOnly) {
     assert.deepEqual(await exactCpuPixels(), baseline, 'CPU undo pixels differ')
     return { mode, first, cpuMs }
@@ -104,6 +116,6 @@ const result = await withReviewWindow(await openBuild(root), {
   const before = await certifiedPixels(canvas, page)
   const gpuMs = await drag(false)
   assert.deepEqual(await certifiedPixels(canvas, page), before, 'Undo pixels differ')
-  return { mode, first, cpuMs, gpuMs }
+  return { mode, first, cpuMs, gpuMs, backdrop }
 })
 console.log(full ? 'Windows child zoom, move, rotate and undo' : 'Windows nested drag, held sampling and undo', JSON.stringify(result))

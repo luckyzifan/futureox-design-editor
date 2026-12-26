@@ -620,6 +620,17 @@ function managedSamplerBodies(code: string): string {
 // color and luminosity (12..15), only luminosity uses the source luma.
 // Match the complete original cases so a change in their inputs opts out.
 function compactManagedMath(code: string): string {
+  // DXC inlines nine signed products per sampling site. Keep the common
+  // four-weight fast path. Fine fractions can go directly to the same
+  // exact 19-limb fallback. Only fold the recognized terminal branch.
+  code = code.replace(
+    `  let win=bsWindowed(p,u,v);
+  if(win.y==1u){return bitcast<f32>(win.x);}
+ }
+ return bsBilinearWide(p,u,v,wordLimit,termCount);`,
+    ` }
+ return bsBilinearWide(p,u,v,wordLimit,termCount);`,
+  )
   // Hosted byte decoding already happens inside linearImageTexel. When the
   // wrapper is a pure alias, keep a single call to the same exact sampler.
   // Otherwise preserve both arms, including any future decoder differences.
