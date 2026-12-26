@@ -14,6 +14,9 @@ const electron = createRequire(import.meta.url)('electron')
 const { _electron } = createRequire(path.resolve(desktop, '../design-client/package.json'))('@playwright/test')
 const interaction = process.argv.includes('--windows-interaction')
 if (interaction && process.platform !== 'win32') throw Error('Windows desktop required')
+const preference = interaction ? process.env.FUTUREOX_TEST_GPU_PREFERENCE : undefined
+if (preference !== undefined && !['discrete', 'integrated'].includes(preference))
+  throw Error('Windows test requires a discrete or integrated GPU preference')
 const fixture = path.resolve(desktop, interaction
   ? '../../testing/fixtures/user-regression-20261109/117.sketch'
   : '../../testing/fixtures/design/fig-interop-v106.fig')
@@ -29,7 +32,8 @@ async function check(backend) {
     if (cpu) flags.push('--core-cpu-only')
     app = await _electron.launch({
       executablePath: electron, args: electronLaunchArgs(desktop, flags), cwd: desktop,
-      env: scratch.environment({ ...env, CORE_RENDER_DIAGNOSTICS: '1' }), chromiumSandbox: true, timeout: 45000,
+      env: scratch.environment({ ...env, CORE_RENDER_DIAGNOSTICS: '1',
+        ...(preference && { CORE_GPU_PREFERENCE: preference }) }), chromiumSandbox: true, timeout: 45000,
     })
     child = app.process()
     const page = await app.firstWindow({ timeout: 45000 })
@@ -73,13 +77,23 @@ async function check(backend) {
       })
       assert.ok(nonempty, 'The CPU bitmap was empty')
     } else {
-      adapter = await page.evaluate(async () => {
-        const device = await navigator.gpu?.requestAdapter()
+      adapter = await page.evaluate(async preference => {
+        const device = await navigator.gpu?.requestAdapter(preference
+          ? { powerPreference: preference === 'integrated' ? 'low-power' : 'high-performance' } : undefined)
         if (!device) return null
         const { vendor, architecture, isFallbackAdapter } = device.info
         return { vendor, architecture, isFallbackAdapter }
-      })
+      }, preference)
       assert.equal(adapter?.isFallbackAdapter, false, 'Hardware WebGPU is required')
+      if (preference) {
+        // A second requestAdapter alone does not prove which GPU drew the frame.
+        const active = await page.locator('[data-testid="canvas"] .kernel-presentation[data-presentation-backend="gpu"] [data-gpu-adapter]')
+          .first().getAttribute('data-gpu-adapter', { timeout: 5000 })
+        assert.ok(adapter.vendor && active?.toLowerCase().includes(adapter.vendor.toLowerCase()), 'Unexpected canvas GPU vendor')
+        const expected = process.env.FUTUREOX_TEST_GPU_VENDOR
+        if (expected) assert.equal(adapter.vendor.toLowerCase(), expected.toLowerCase(), 'Unexpected test GPU')
+        console.log('Windows canvas GPU', { preference, active })
+      }
       if (timing) console.log('Windows interaction', { first, firstPictureMs, readyMs, ...await timing.measureWindowsPan(page) })
       if (process.argv.includes('--check-windows-samplers')) {
         const { checkWindowsSamplers } = await import('./lib/check-windows-samplers.mjs')
