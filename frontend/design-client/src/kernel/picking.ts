@@ -1,7 +1,7 @@
 import { userPages } from '../fig-document'
 import { CpuStage, measureCpuStage } from '../cpu-stage-diagnostics'
 import { isKernelErrorCode, KERNEL_ERROR_CODES } from './error-codes'
-import { documentPatch, documentPosePatch, documentTransition, documentTransitionNodeIds, equalValue, peekChangedNodes, rememberDocumentBulkTransition, rememberDocumentTransition } from '../document-patch'
+import { documentPatch, inspectPoseEdit, documentTransition, documentTransitionNodeIds, equalValue, peekChangedNodes, rememberDocumentBulkTransition, rememberDocumentTransition } from '../document-patch'
 import * as designKernel from '../generated/design-kernel/design_kernel'
 import {
   noise_fill_preset_json,
@@ -34,9 +34,10 @@ import { InitializationGate, readKernelAsset } from './initialization'
 import { loadKernelResourcePair, rememberInjectedKernelFont } from './kernel-resources'
 import type { DesignNode, Point, DesignDocument, Bounds, Matrix, VectorGeometry } from '../model'
 import { defaultLayout, defaultSizing, validNodeTransform, validateVariableModes, validateDocument } from '../model'
-import { connectorIntoSubtree, hasAutoCorners, hasSketchSmartLayout, pageEditScope, snapshotParent, type PageEditScope } from '../page-edit-scope'
+import { connectorIntoSubtree, hasAutoCorners, hasSketchSmartLayout, independentPageRemoval, pageEditScope, snapshotParent, type PageEditScope } from '../page-edit-scope'
 import { translationOnlyChanges } from './translation-preview'
 import { documentNodeValues, hasSharedRoster, immutableDocument, pagedDocument, projectedChanges, projectedIds, projectedNode, tableIdentity, patchProjectedRows, createProjectedSubsetDocument } from '../immutable-document'
+import { committedPageGrowth } from './page-leaf-commit'
 import { hydrateNodePatches, parseDocumentJson, serializeDocumentJson } from '../document-compact-json'
 import { serializeLayoutDocument } from '../../../design-desktop/src/document-compact-json.mjs'
 import { poseOrigin } from './interaction-document-source'
@@ -249,6 +250,18 @@ export function kernelSpatialDocument(doc: DesignDocument): DesignDocument {
       ? spatialViews.get(transition.before)
       : undefined
     const baseBytes = baseView?.flatPoseBytes
+    if (transition && baseBytes !== undefined && !baseView?.hasRepeats && transition.structural) {
+      // Reuse an empty projection only for a standalone flat shape. An
+      // insertion additionally needs the native history commit and byte
+      // headroom. Deletions conservatively return no credit.
+      const growth = committedPageGrowth(transition.before, doc)
+      const removed = growth === undefined && independentPageRemoval(transition.before, doc)
+      const inserted = growth !== undefined && growth <= baseBytes && independentPageRemoval(doc, transition.before)
+      if (removed || inserted) {
+        spatialViews.set(doc, { view: doc, flatPoseBytes: baseBytes - (growth ?? 0), hasRepeats: false })
+        return doc
+      }
+    }
     if (transition && baseBytes !== undefined && !transition.references) {
       const ids = documentTransitionNodeIds(transition.before, doc)
       if (ids && ids.size <= 262144 && (!baseView?.hasRepeats || (repeatDisjoint(transition.before, ids) && repeatDisjoint(doc, ids)))) {
@@ -1080,7 +1093,8 @@ export function warmPreparedComponents(input: DesignDocument, currentJson: () =>
     }
   }
 }
-function frameResizeNeedsNoChildLayout(previous: DesignDocument, next: DesignDocument): readonly string[] | undefined {
+function frameResizeNeedsNoChildLayout(previous: DesignDocument, next: DesignDocument,
+  poseDiff?: ReturnType<typeof peekChangedNodes>): readonly string[] | undefined {
   if (previous.id !== next.id || previous.animations?.length || next.animations?.length) return
   if (previous.designSystem !== next.designSystem || previous.prototype !== next.prototype ||
       previous.fonts !== next.fonts) return
@@ -1099,10 +1113,29 @@ function frameResizeNeedsNoChildLayout(previous: DesignDocument, next: DesignDoc
           left.children.some((child, idx) => child !== right.children[idx])) return
     }
   }
-  const changed = peekChangedNodes(previous, next)
+  const changed = poseDiff ?? peekChangedNodes(previous, next)
   const ids = Object.keys(changed)
   if (!ids.length || ids.length > 16) return
-  if (connectorIntoSubtree(previous, ids)) return
+  // A mutable frame preview cannot reuse editIndex across calls. For a
+  // page root, check parent uniqueness and the absence of connectors in
+  // one scan instead of rebuilding that index for each lookup.
+  let pageParent: string | undefined
+  if (ids.length === 1 && !immutableDocument(previous) && !pagedDocument(previous)) {
+    const id = ids[0]
+    const roots = previous.pages.filter(p => p.children.includes(id))
+    if (roots.length === 1) {
+      pageParent = roots[0].id
+      const rows = previous.nodes
+      for (const key of Object.keys(rows)) {
+        const node = rows[key]
+        if (Object.hasOwn(node, 'connector') && node.connector || node.children.length && node.children.includes(id)) {
+          pageParent = undefined
+          break
+        }
+      }
+    }
+  }
+  if (!pageParent && connectorIntoSubtree(previous, ids)) return
   const pageIds = new Set(previous.pages.map(page => page.id))
   let targetPageId: string | undefined
   for (const id of ids) {
@@ -1132,7 +1165,7 @@ function frameResizeNeedsNoChildLayout(previous: DesignDocument, next: DesignDoc
       const minH = after.sizing.minHeight ?? 0, maxH = after.sizing.maxHeight ?? Infinity
       if (!(after.width >= minW && after.width <= maxW && after.height >= minH && after.height <= maxH)) return
     }
-    const directParent = snapshotParent(previous, id)
+    const directParent = pageParent ?? snapshotParent(previous, id)
     if (!directParent) return
     if (!pageIds.has(directParent) && after.constraints) return
     let cursor: string | undefined = directParent
@@ -1735,6 +1768,7 @@ export function kernelLayout(input: DesignDocument, previous?: DesignDocument, r
     ? input.pages.find(page => page.id === activePage)?.id ?? userPages(input)[0]?.id
     : undefined
   if (paused || autoCorners) previous = undefined
+  let poseDiff: ReturnType<typeof peekChangedNodes> | undefined
   if(import.meta.env.VITE_DESIGN_COMPONENT_POSE!=='0'&&previous&&ready&&layoutEngine&&componentBase?.engine===layoutEngine&&
       componentBase.pageScope===pageScope&&
       (componentBase.document===previous||componentBase.head===previous||residentDiff&&componentBase.document.id===input.id)){
@@ -1743,7 +1777,9 @@ export function kernelLayout(input: DesignDocument, previous?: DesignDocument, r
       // The native receipt owns the complete validated model. Its exact pose
       // proof can accept a mask without granting any pixel-cache shortcut.
       // A decline still runs all existing normalization/derivation below.
-      const patch = documentPosePatch(base.document, input)
+      const checked = inspectPoseEdit(base.document, input)
+      const patch = checked?.patch
+      if (base.document === previous) poseDiff = checked?.nodes
       if (patch) {
         activateDocumentFonts(input)
         try{
@@ -1772,7 +1808,7 @@ export function kernelLayout(input: DesignDocument, previous?: DesignDocument, r
       const island = layoutPageIsland(previous, normalizeIds(input, scope.ids), scope)
       if (island) return island
     }
-    const plainFrameIds = frameResizeNeedsNoChildLayout(previous, input)
+    const plainFrameIds = frameResizeNeedsNoChildLayout(previous, input, poseDiff)
     if (plainFrameIds) {
       activateDocumentFonts(input)
       const document = normalizeIds(input, plainFrameIds)

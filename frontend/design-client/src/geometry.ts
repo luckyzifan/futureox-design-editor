@@ -1,9 +1,9 @@
-import { projectedIds, projectedNode } from './immutable-document'
+import { projectedNode } from './immutable-document'
 import { pathNetwork } from './path-network'
 import { multiply, apply, boxPoints, bounds, unionBounds } from './commands/affine'
 import { maximumStrokeWidth } from './stroke-profile'
 import { kernelBounds, kernelGeometryNetwork, kernelHit, kernelSpatialDocument, kernelSvgPaths } from './kernel/picking'
-import { documentTransition } from './document-patch'
+import { documentTransition, inspectNodeRows } from './document-patch'
 import { hasSketchSmartLayout } from './page-edit-scope'
 import { isActiveSiblingMask } from './mask-crop'
 import {
@@ -763,10 +763,9 @@ const parentMaps = new WeakMap<DesignDocument, Map<string, string>>()
 function buildParents(d: DesignDocument): Map<string, string> {
   const map = new Map<string, string>()
   for (const page of d.pages) for (const child of page.children) map.set(child, page.id)
-  for (const id of projectedIds(d)) {
-    const node = projectedNode(d, id)
+  inspectNodeRows(d, node => {
     for (const child of node.children) map.set(child, node.id)
-  }
+  })
   return map
 }
 function parentRoot(d: DesignDocument): DesignDocument {

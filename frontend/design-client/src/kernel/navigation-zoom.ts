@@ -171,6 +171,20 @@ export class NavigationZoom {
         : NAVIGATION_ZOOM_DENSE_QUIET_MS
       quiet = Math.min(NAVIGATION_ZOOM_QUIET_MS,
         Math.max(floor, outwardPan ? slowest * 2 + 8 : slowest * CADENCE_QUIET_MULTIPLIER))
+      // A single missed callback in an otherwise sustained wheel run used
+      // to hold the final camera for three times that gap. Require a full
+      // same-direction window and two regular final packets. Leave slow
+      // wheels, high-magnification filters, pans and short resumes guarded.
+      if (zoom && !this.panning && !this.resumedBeforeQuiet && displayHz !== undefined &&
+          displayHz >= 60 && displayHz <= 1000 && slowest <= 72) {
+        const ordered = [...this.intervals].sort((a, b) => a - b)
+        const cadence = ordered[CADENCE_INTERVALS - 2]
+        if (cadence <= 40 && this.intervals.slice(-2).every(dt => dt <= cadence * 1.25)) {
+          const displayFrame = 1000 / displayHz
+          const missed = 2 * cadence + displayFrame
+          quiet = Math.min(quiet, Math.max(floor, missed, slowest + displayFrame))
+        }
+      }
       // Account for the actual wheel cadence as well as the display.
       // Starting a speculative native capture between two slower events
       // would force the rest of this burst back to the 160 ms resume guard.
