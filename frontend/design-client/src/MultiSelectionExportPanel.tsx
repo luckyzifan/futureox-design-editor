@@ -4,8 +4,10 @@ import { DraftInput } from './DraftInput'
 import { usePropertyText } from './property-interface-messages'
 import type { Editor } from './engine'
 import { exportSuffixHasForbiddenCharacters, type DesignNode, type ExportSetting } from './model'
+import { figmaDevMode, useFigmaDevMode } from './figma-dev-mode'
 import { commitPendingEdits } from './pending-edits'
 import { isEffectivelyLocked } from './layer-lock'
+import { createProtectedNodeScope, protectedNodeReason } from './protected-node'
 import { ExportOwner, commitExportEdits } from './export-ownership'
 import { saveMultipleExports, saveSingleExport } from './export-delivery'
 import { exportLeafName } from './export-names'
@@ -88,16 +90,38 @@ export function MultiSelectionExportPanel({ editor, nodes, sketch, removeStacks 
     const suffixMixed = suffixes.length > 1
     return { index, entries, format, formatMixed, scaleText, suffix, suffixMixed }
   })
+  const devMode = useFigmaDevMode()
+  const readOnly = editor.readOnly || (!sketch && devMode)
   const anySettings = currentNodes.some(node => (node.exportSettings?.length ?? 0) > 0)
   const missingSettings = currentNodes.some(node => !node.exportSettings?.length)
   const lockParents = useMemo(() => editor.parentMap(doc), [editor, doc])
+  const protectedScope = useMemo(() => createProtectedNodeScope(doc, lockParents), [doc, lockParents])
+  const protectedSelection = currentNodes.some(node => protectedNodeReason(doc, node.id, protectedScope) !== null)
   const locked = currentNodes.some(node => isEffectivelyLocked(doc, node.id, lockParents))
-  // Never route export-setting writes to a locked layer (or a layer with a
-  // locked ancestor) when the selection mixes locked and unlocked nodes.
-  const editableIds = currentNodes
-    .filter(node => !isEffectivelyLocked(doc, node.id, lockParents))
-    .map(node => node.id)
-  const canEdit = !locked && editableIds.length > 0
+  // Never route export-setting writes to a read-only document, a protected
+  // external-library/system-page layer, or a locked layer (directly or via an ancestor).
+  const editableIds = readOnly || protectedSelection
+    ? []
+    : currentNodes
+        .filter(node =>
+          !isEffectivelyLocked(doc, node.id, lockParents) &&
+          protectedNodeReason(doc, node.id, protectedScope) === null)
+        .map(node => node.id)
+  const canEdit = !readOnly && !locked && !protectedSelection && editableIds.length > 0
+  const editDisabled = busy || !canEdit
+  const liveEditableIds = (): string[] | null => {
+    if (!canEdit || editor.readOnly || (!sketch && figmaDevMode())) return null
+    const liveDoc = editor.state.doc
+    const liveParents = editor.parentMap(liveDoc)
+    const liveScope = createProtectedNodeScope(liveDoc, liveParents)
+    const liveIds = ids.filter(id => liveDoc.nodes[id])
+    if (!liveIds.length) return null
+    if (liveIds.some(id =>
+      isEffectivelyLocked(liveDoc, id, liveParents) ||
+      protectedNodeReason(liveDoc, id, liveScope) !== null
+    )) return null
+    return liveIds
+  }
   const unsupported = currentNodes.some(node => (node.exportSettings ?? []).some((setting, index) =>
     !EXECUTABLE_FORMATS.has(setting.format) || readSketchExportSize(doc, node, index).value === 0))
   const blockedEmpty = !anySettings
@@ -109,8 +133,9 @@ export function MultiSelectionExportPanel({ editor, nodes, sketch, removeStacks 
   const trimMixed = trimStates.some(Boolean) && !trimChecked
 
   const applyFormat = (index: number, nextFormat: ExportSetting['format']) => {
-    if (!canEdit || !commitPendingEdits(editor)) return
-    editor.updateProperties(editableIds, (node, document) => {
+    const targetIds = liveEditableIds()
+    if (!targetIds || !commitPendingEdits(editor)) return
+    editor.updateProperties(targetIds, (node, document) => {
       const setting = node.exportSettings?.[index]
       if (!setting) return
       const previousSize = readSketchExportSize(document, node, index)
@@ -123,16 +148,18 @@ export function MultiSelectionExportPanel({ editor, nodes, sketch, removeStacks 
     }, '修改图层导出格式')
   }
   const applySuffix = (index: number, nextSuffix: string) => {
-    if (!canEdit) return
-    editor.updateProperties(editableIds, node => {
+    const targetIds = liveEditableIds()
+    if (!targetIds) return
+    editor.updateProperties(targetIds, node => {
       const setting = node.exportSettings?.[index]
       if (!setting) return
       setting.suffix = nextSuffix
     }, '修改图层导出后缀')
   }
   const removeSetting = (index: number) => {
-    if (!canEdit || !commitPendingEdits(editor)) return
-    editor.updateProperties(editableIds, (node, document) => {
+    const targetIds = liveEditableIds()
+    if (!targetIds || !commitPendingEdits(editor)) return
+    editor.updateProperties(targetIds, (node, document) => {
       if (!node.exportSettings?.[index]) return
       node.exportSettings.splice(index, 1)
       removeSketchExportFormatIndex(document, node, index)
@@ -201,7 +228,7 @@ export function MultiSelectionExportPanel({ editor, nodes, sketch, removeStacks 
       <AppSelect
         ariaLabel={en ? 'Export presets for selection' : '所选图层导出预设'}
         value=""
-        disabled={busy || locked}
+        disabled={editDisabled}
         minMenuWidth={200}
         triggerTestId="multi-export-presets"
         menuTestId="multi-export-presets-menu"
@@ -211,19 +238,20 @@ export function MultiSelectionExportPanel({ editor, nodes, sketch, removeStacks 
         ]}
         onChange={next => {
           const presetId = next
-          if (!canEdit || !presetId || !commitPendingEdits(editor)) return
+          const targetIds = liveEditableIds()
+          if (!targetIds || !presetId || !commitPendingEdits(editor)) return
           const chosen = exportPresets.find(item => item.id === presetId)
           if (chosen) {
-            editor.updateProperties(editableIds, (node, doc) => applyExportPresetToNode(doc, node, chosen), '应用导出预设')
+            editor.updateProperties(targetIds, (node, doc) => applyExportPresetToNode(doc, node, chosen), '应用导出预设')
           } else {
-            editor.updateProperties(editableIds, (node, doc) => applySketchExportPreset(doc, node, presetId as SketchExportPresetId), '应用导出预设')
+            editor.updateProperties(targetIds, (node, doc) => applySketchExportPreset(doc, node, presetId as SketchExportPresetId), '应用导出预设')
           }
         }}
       />
       <AppSelect
         ariaLabel={en ? 'Export scale for selection' : '所选图层导出倍率'}
         value=""
-        disabled={busy || locked}
+        disabled={editDisabled}
         minMenuWidth={120}
         triggerTestId="multi-export-scale"
         menuTestId="multi-export-scale-menu"
@@ -236,8 +264,9 @@ export function MultiSelectionExportPanel({ editor, nodes, sketch, removeStacks 
         ]}
         onChange={next => {
           const preset = FIGMA_EXPORT_SCALE_PRESETS.find(item => exportScalePresetId(item) === next)
-          if (!canEdit || !preset || !commitPendingEdits(editor)) return
-          editor.updateProperties(editableIds, (node, doc) => {
+          const targetIds = liveEditableIds()
+          if (!targetIds || !preset || !commitPendingEdits(editor)) return
+          editor.updateProperties(targetIds, (node, doc) => {
             node.exportSettings ??= []
             if (!node.exportSettings.length) node.exportSettings.push(defaultLayerExportSetting())
             node.exportSettings.forEach((item, index) => {
@@ -253,13 +282,15 @@ export function MultiSelectionExportPanel({ editor, nodes, sketch, removeStacks 
         type="button"
         aria-label={removeStacks ? (en ? 'Remove all export settings from selection' : '移除所选图层的全部导出设置')
           : (en ? 'Add export setting to selection' : '为所选图层添加导出设置')}
-        disabled={busy || locked || (removeStacks ? !currentNodes.some(node => node.exportSettings?.length)
+        disabled={editDisabled || (removeStacks ? !currentNodes.some(node => node.exportSettings?.length)
           : !currentNodes.some(node => (node.exportSettings?.length ?? 0) < resourceLimits().maxNodeExportSettings))}
         onClick={() => {
-          if (!canEdit || !commitPendingEdits(editor)) return
+          const liveIds = liveEditableIds()
+          if (!liveIds || !commitPendingEdits(editor)) return
           const targetIds = !removeStacks && missingSettings
-            ? editableIds.filter(id => !(doc.nodes[id]?.exportSettings?.length))
-            : editableIds
+            ? liveIds.filter(id => !(editor.state.doc.nodes[id]?.exportSettings?.length))
+            : liveIds
+          if (!targetIds.length) return
           editor.updateProperties(targetIds, (node, document) => {
             if (removeStacks) { clearSketchExportFormats(document, node); return }
             node.exportSettings ??= []
@@ -286,14 +317,14 @@ export function MultiSelectionExportPanel({ editor, nodes, sketch, removeStacks 
             data-testid={`multi-export-suffix-${row.index}`}
             placeholder={row.suffixMixed ? tr('混合') : tr('后缀')}
             value={row.suffix}
-            disabled={busy || locked}
+            disabled={editDisabled}
             validate={v => v.length <= 80 && !exportSuffixHasForbiddenCharacters(v)}
             onCommit={next => applySuffix(row.index, next)}
           />
           <AppSelect
             ariaLabel={indexed('导出格式', 'Export format', row.index)}
             value={value}
-            disabled={busy || locked}
+            disabled={editDisabled}
             minMenuWidth={96}
             triggerTestId={`multi-export-format-${row.index}`}
             menuTestId={`multi-export-format-menu-${row.index}`}
@@ -308,7 +339,7 @@ export function MultiSelectionExportPanel({ editor, nodes, sketch, removeStacks 
           <span className="multi-export-meta">{row.scaleText ?? tr('混合')}{row.entries.length < currentNodes.length ? ` · ${row.entries.length}/${currentNodes.length}` : ''}</span>
           <button type="button" aria-label={indexed('删除导出设置', 'Remove export setting', row.index)}
             title={indexed('删除导出设置', 'Remove export setting', row.index)}
-            disabled={busy || locked}
+            disabled={editDisabled}
             onClick={() => removeSetting(row.index)}>−</button>
         </div>
       })}
@@ -321,11 +352,12 @@ export function MultiSelectionExportPanel({ editor, nodes, sketch, removeStacks 
         aria-checked={trimMixed ? 'mixed' : trimChecked}
         ref={input => { if (input) input.indeterminate = trimMixed }}
         checked={trimChecked}
-        disabled={busy || !canEdit}
+        disabled={editDisabled}
         onChange={event => {
           const trim = event.currentTarget.checked
-          if (!canEdit || !commitPendingEdits(editor)) return
-          editor.updateProperties(editableIds, (target, document) => {
+          const targetIds = liveEditableIds()
+          if (!targetIds || !commitPendingEdits(editor)) return
+          editor.updateProperties(targetIds, (target, document) => {
             setSketchExportTrim(document, target, trim)
           }, '修剪透明像素')
         }}

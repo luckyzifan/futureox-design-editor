@@ -1,11 +1,13 @@
 import { ArrowLeftRight, ChevronDown, ChevronRight, Minus, Plus, RotateCw, Trash2, X } from 'lucide-react'
-import { useRef, useLayoutEffect, useState } from 'react'
+import { useEffect, useRef, useLayoutEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { Editor } from './engine'
 import { insertFadeStop } from './sketch-fade-geometry'
+import { isEffectivelyLocked } from './layer-lock'
 import { commitPendingEdits } from './pending-edits'
 import { NumberField } from './fields'
 import type { DesignDocument, DesignNode, SketchFade } from './model'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 import { deleteSketchNodeBinding, readSketchNodeBinding } from './sketch-node-bindings'
 import { usePropertyText } from './property-interface-messages'
 import { useInterfacePreferences } from './interface-preference'
@@ -25,20 +27,39 @@ export function SketchFadeSection({ editor, node, doc, update }: { editor: Edito
   const trigger = useRef<HTMLButtonElement>(null), popup = useRef<HTMLDivElement>(null)
   const [sectionOpen, setSectionOpen] = useState(true)
   const panelDrag = useFloatingPanelOffset('futureox.sketch.floating.fade-panel')
+  const liveDoc = editor.state.doc
+  const parents = editor.parentMap(liveDoc)
+  const protectedScope = createProtectedNodeScope(liveDoc, parents)
+  const isNodeEditBlocked = (target: DesignNode | undefined): boolean => {
+    if (!target) return true
+    if (editor.readOnly || editor.state.busy) return true
+    if (protectedNodeReason(liveDoc, target.id, protectedScope) !== null) return true
+    if (liveDoc.nodes[target.id] && isProtectedPage(liveDoc, editor.state.page)) return true
+    if (uiMode === 'sketch' && (target.locked || isEffectivelyLocked(liveDoc, target.id, parents))) return true
+    return false
+  }
   const active = editor.state.sketchFadeEdit
   const fade = node.sketchFade
   const supported = canUseSketchFade(node)
-  const activeNode = active ? editor.state.doc.nodes[active.id] ?? doc.nodes[active.id] : undefined
+  const activeNode = active ? liveDoc.nodes[active.id] ?? doc.nodes[active.id] : undefined
   const activeFade = activeNode?.sketchFade
   const activeSupported = !!activeNode && canUseSketchFade(activeNode)
+  const nodeEditBlocked = isNodeEditBlocked(node)
+  const panelTargetNode = uiMode === 'sketch' ? activeNode : (active?.id === node.id ? node : undefined)
+  const panelEditBlocked = isNodeEditBlocked(panelTargetNode)
   const ownOpen = active?.id === node.id && !!fade && supported
   // Sketch keeps the floating editor available after selecting another layer;
   // Figma retains its per-selection inspector popover.
-  const open = uiMode === 'sketch'
+  const open = (uiMode === 'sketch'
     ? !!active && !!activeNode && !!activeFade && activeSupported
-    : ownOpen
+    : ownOpen) && !panelEditBlocked
   const panelTargetId = open && activeNode ? activeNode.id : node.id
   const panelFade = open && activeNode ? activeNode.sketchFade : undefined
+  useEffect(() => {
+    if (active && panelTargetNode && panelEditBlocked) {
+      editor.set({ sketchFadeEdit: undefined })
+    }
+  }, [active, panelTargetNode, panelEditBlocked, editor])
   const close = () => {
     if (!commitPendingEdits(editor)) return
     editor.set({ sketchFadeEdit: undefined })
@@ -94,6 +115,7 @@ export function SketchFadeSection({ editor, node, doc, update }: { editor: Edito
   }, [open, active?.id, editor, panelDrag.offset.x, panelDrag.offset.y])
   const title = text('渐隐', 'Fade')
   const addFade = () => {
+    if (nodeEditBlocked) return
     setSectionOpen(true)
     update((target, document) => {
       target.sketchFade = defaultSketchFade()
@@ -102,42 +124,55 @@ export function SketchFadeSection({ editor, node, doc, update }: { editor: Edito
     editor.set({ sketchFadeEdit: { id: node.id, stop: 0 } })
   }
   const removeFade = () => {
+    if (nodeEditBlocked) return
     if (editor.state.sketchFadeEdit?.id === node.id) editor.set({ sketchFadeEdit: undefined })
     update((target, document) => {
       delete target.sketchFade
       deleteSketchNodeBinding(document, target, 'sketchSourceFade')
     }, '移除渐隐')
   }
-  const edit = (fn: (fade: SketchFade) => void) => update((target, document) => {
-    if (target.sketchFade) {
-      fn(target.sketchFade)
-      if (document.schemaVersion < 38) document.schemaVersion = 38
-    }
-  }, '修改渐隐')
-  const select = (stop: number) => editor.set({ sketchFadeEdit: { id: node.id, stop } })
+  const edit = (fn: (fade: SketchFade) => void) => {
+    if (nodeEditBlocked) return
+    update((target, document) => {
+      if (target.sketchFade) {
+        fn(target.sketchFade)
+        if (document.schemaVersion < 38) document.schemaVersion = 38
+      }
+    }, '修改渐隐')
+  }
+  const select = (stop: number) => {
+    if (nodeEditBlocked) return
+    editor.set({ sketchFadeEdit: { id: node.id, stop } })
+  }
   const updateFor = (targetId: string, fn: (node: DesignNode, document: DesignDocument) => void, label?: string) =>
     targetId === node.id ? update(fn, label) : editor.updateProperties([targetId], fn, label)
-  const editPanel = (fn: (fade: SketchFade) => void) => updateFor(panelTargetId, (target, document) => {
-    if (target.sketchFade) {
-      fn(target.sketchFade)
-      if (document.schemaVersion < 38) document.schemaVersion = 38
-    }
-  }, '修改渐隐')
-  const selectPanel = (stop: number) => editor.set({ sketchFadeEdit: { id: panelTargetId, stop } })
+  const editPanel = (fn: (fade: SketchFade) => void) => {
+    if (panelEditBlocked) return
+    updateFor(panelTargetId, (target, document) => {
+      if (target.sketchFade) {
+        fn(target.sketchFade)
+        if (document.schemaVersion < 38) document.schemaVersion = 38
+      }
+    }, '修改渐隐')
+  }
+  const selectPanel = (stop: number) => {
+    if (panelEditBlocked) return
+    editor.set({ sketchFadeEdit: { id: panelTargetId, stop } })
+  }
   const button = (label: string, icon: React.ReactNode, click: () => void, disabled = false) =>
     <button type="button" title={label} aria-label={label} disabled={disabled} onClick={click}>{icon}</button>
   const color = (a: number) => `rgba(89,91,255,${a})`
   const barFor = (value: SketchFade) => 'linear-gradient(90deg,' + value.stops.map(s => color(s.alpha) + ' ' + 100 * s.position + '%').join(',') + ')'
   const portalAt = panelFade ? Math.min(active?.stop ?? 0, panelFade.stops.length - 1) : 0
   const addPanel = (position: number) => {
-    if (!panelFade) return
+    if (!panelFade || panelEditBlocked) return
     const value = structuredClone(panelFade), index = insertFadeStop(value, position)
     if (index < 0) return
     if (value.stops.length !== panelFade.stops.length) editPanel(f => { f.stops = value.stops })
     selectPanel(index)
   }
   const removePanel = () => {
-    if (!panelFade || panelFade.stops.length <= 2) return
+    if (!panelFade || panelEditBlocked || panelFade.stops.length <= 2) return
     editPanel(v => { v.stops.splice(portalAt, 1) })
     selectPanel(Math.min(portalAt, panelFade.stops.length - 2))
   }
@@ -148,77 +183,88 @@ export function SketchFadeSection({ editor, node, doc, update }: { editor: Edito
     onKeyDown={event => {
       if (event.defaultPrevented || event.repeat || event.nativeEvent.isComposing) return
       if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close() }
-      else if ((event.key === 'Backspace' || event.key === 'Delete') && event.target instanceof HTMLButtonElement && event.target.classList.contains('gradient-stop-thumb')) {
+      else if (!panelEditBlocked && (event.key === 'Backspace' || event.key === 'Delete') && event.target instanceof HTMLButtonElement && event.target.classList.contains('gradient-stop-thumb')) {
         event.preventDefault(); event.stopPropagation(); removePanel()
       }
     }}>
     <header {...panelDrag.dragHandleProps}><strong>{title}</strong>{button(text('关闭', 'Close'), <X size={13} />, close)}</header>
-    <div className="sketch-fade-mode" aria-label={text('渐隐类型', 'Fade type')} role="group">
-      {[false, true].map(radial => <button type="button" key={String(radial)} aria-pressed={panelFade.radial === radial}
-        onClick={() => panelFade.radial !== radial && editPanel(v => {
-          v.radial = radial; v.from = [radial ? .5 : 0, .5]; v.to = [1, .5]; v.ellipse = radial ? 1 : 0
-        })}>{radial ? text('径向', 'Radial') : text('线性', 'Linear')}</button>)}
-    </div>
-    <div className="sketch-fade-strip">
-      {button(text('反转渐隐', 'Invert fade'), <ArrowLeftRight size={14} />, () => {
-        editPanel(v => { v.stops = v.stops.map(s => ({ ...s, position: 1 - s.position })).reverse() })
-        selectPanel(panelFade.stops.length - 1 - portalAt)
-      })}
-      <div className="sketch-fade-track" role="group" aria-label={text('渐隐色标', 'Fade stops')}
-        style={{ backgroundImage: portalBar + ',repeating-conic-gradient(#ddd 0 25%, white 0 50%)' }}
-        onClick={event => {
-          if (event.target !== event.currentTarget) return
-          const rect = event.currentTarget.getBoundingClientRect()
-          addPanel((event.clientX - rect.left) / rect.width)
-        }}>
-        {panelFade.stops.map((stop, index) => <button key={index} type="button" className="gradient-stop-thumb"
-          aria-label={text('渐隐色标 ', 'Fade stop ') + (index + 1)} aria-pressed={portalAt === index}
-          style={{ left: stop.position * 100 + '%', background: color(stop.alpha) }}
-          onClick={() => selectPanel(index)}
-          onPointerDown={event => {
-            if (event.button !== 0 || !commitPendingEdits(editor)) return
-            selectPanel(index)
-            event.currentTarget.setPointerCapture(event.pointerId)
-          }}
-          onPointerMove={event => {
-            if (!event.currentTarget.hasPointerCapture(event.pointerId)) return
-            const rect = event.currentTarget.parentElement!.getBoundingClientRect()
-            const next = Math.min(panelFade.stops[index + 1]?.position ?? 1,
-              Math.max(panelFade.stops[index - 1]?.position ?? 0, (event.clientX - rect.left) / rect.width))
-            event.currentTarget.style.left = next * 100 + '%'
-          }}
-          onPointerUp={event => {
-            if (!event.currentTarget.hasPointerCapture(event.pointerId)) return
-            const position = parseFloat(event.currentTarget.style.left) / 100
-            if (Math.abs(position - stop.position) > 1e-7) editPanel(v => { v.stops[index].position = position })
-          }}
-          onPointerCancel={event => { event.currentTarget.style.left = stop.position * 100 + '%' }} />)}
+    <fieldset className="sketch-locked-fieldset" disabled={panelEditBlocked} style={{ display: 'grid', gap: '9px' }}>
+      <div className="sketch-fade-mode" aria-label={text('渐隐类型', 'Fade type')} role="group">
+        {[false, true].map(radial => <button type="button" key={String(radial)} aria-pressed={panelFade.radial === radial}
+          disabled={panelEditBlocked}
+          onClick={() => !panelEditBlocked && panelFade.radial !== radial && editPanel(v => {
+            v.radial = radial; v.from = [radial ? .5 : 0, .5]; v.to = [1, .5]; v.ellipse = radial ? 1 : 0
+          })}>{radial ? text('径向', 'Radial') : text('线性', 'Linear')}</button>)}
       </div>
-      {button(text('旋转渐隐', 'Rotate fade'), <RotateCw size={14} />, () => editPanel(v => {
-        for (const key of ['from', 'to'] as const) v[key] = [1 - v[key][1], v[key][0]]
-      }))}
-    </div>
-    <NumberField label={text('色标不透明度', 'Stop opacity')} caption="◐" sliderLabel={text('不透明度', 'Opacity')} sliderResetValue={100}
-      unit="percent" min={0} max={100} value={100 * panelFade.stops[portalAt].alpha}
-      onChange={value => editPanel(v => { v.stops[portalAt].alpha = value / 100 })} />
-    <details><summary>{text('位置', 'Position')}</summary>
       <div className="sketch-fade-strip">
-        <NumberField label={text('色标位置', 'Stop position')} unit="percent" value={100 * panelFade.stops[portalAt].position}
-          min={(panelFade.stops[portalAt - 1]?.position ?? 0) * 100} max={(panelFade.stops[portalAt + 1]?.position ?? 1) * 100}
-          onChange={value => editPanel(v => { v.stops[portalAt].position = value / 100 })} />
-        {button(text('添加渐隐色标', 'Add Fade stop'), <Plus size={14} />,
-          () => addPanel((panelFade.stops[midpoint].position + panelFade.stops[midpoint + 1].position) / 2), panelFade.stops.length >= 64)}
-        {button(text('移除渐隐色标', 'Remove Fade stop'), <Trash2 size={14} />, removePanel, panelFade.stops.length <= 2)}
+        {button(text('反转渐隐', 'Invert fade'), <ArrowLeftRight size={14} />, () => {
+          if (panelEditBlocked) return
+          editPanel(v => { v.stops = v.stops.map(s => ({ ...s, position: 1 - s.position })).reverse() })
+          selectPanel(panelFade.stops.length - 1 - portalAt)
+        }, panelEditBlocked)}
+        <div className="sketch-fade-track" role="group" aria-label={text('渐隐色标', 'Fade stops')}
+          style={{ backgroundImage: portalBar + ',repeating-conic-gradient(#ddd 0 25%, white 0 50%)' }}
+          onClick={event => {
+            if (panelEditBlocked || event.target !== event.currentTarget) return
+            const rect = event.currentTarget.getBoundingClientRect()
+            if (rect.width <= 0) return
+            addPanel((event.clientX - rect.left) / rect.width)
+          }}>
+          {panelFade.stops.map((stop, index) => <button key={index} type="button" className="gradient-stop-thumb"
+            disabled={panelEditBlocked}
+            aria-label={text('渐隐色标 ', 'Fade stop ') + (index + 1)} aria-pressed={portalAt === index}
+            style={{ left: stop.position * 100 + '%', background: color(stop.alpha) }}
+            onClick={() => selectPanel(index)}
+            onPointerDown={event => {
+              if (panelEditBlocked || event.button !== 0 || !commitPendingEdits(editor)) return
+              selectPanel(index)
+              event.currentTarget.setPointerCapture(event.pointerId)
+            }}
+            onPointerMove={event => {
+              if (panelEditBlocked || !event.currentTarget.hasPointerCapture(event.pointerId)) return
+              const rect = event.currentTarget.parentElement!.getBoundingClientRect()
+              if (rect.width <= 0) return
+              const next = Math.min(panelFade.stops[index + 1]?.position ?? 1,
+                Math.max(panelFade.stops[index - 1]?.position ?? 0, (event.clientX - rect.left) / rect.width))
+              event.currentTarget.style.left = next * 100 + '%'
+            }}
+            onPointerUp={event => {
+              if (panelEditBlocked || !event.currentTarget.hasPointerCapture(event.pointerId)) return
+              const position = parseFloat(event.currentTarget.style.left) / 100
+              if (Math.abs(position - stop.position) > 1e-7) editPanel(v => { v.stops[index].position = position })
+            }}
+            onPointerCancel={event => { event.currentTarget.style.left = stop.position * 100 + '%' }} />)}
+        </div>
+        {button(text('旋转渐隐', 'Rotate fade'), <RotateCw size={14} />, () => !panelEditBlocked && editPanel(v => {
+          for (const key of ['from', 'to'] as const) v[key] = [1 - v[key][1], v[key][0]]
+        }), panelEditBlocked)}
       </div>
-      <div className="field-grid">
-        {(['from', 'to'] as const).flatMap(key => (['X', 'Y'] as const).map((axis, index) =>
-          <NumberField key={key + axis} label={(key === 'from' ? text('起点', 'Start') : text('终点', 'End')) + ' ' + axis}
-            unit="percent" min={-100000} max={100000} value={panelFade[key][index] * 100}
-            onChange={value => editPanel(v => { v[key][index] = value / 100 })} />))}
-        {panelFade.radial && <NumberField label={text('轴比', 'Aspect ratio')} value={panelFade.ellipse || 1}
-          min={.0001} max={10000} step={.1} onChange={value => editPanel(v => { v.ellipse = value })} />}
-      </div>
-    </details>
+      <NumberField label={text('色标不透明度', 'Stop opacity')} caption="◐" sliderLabel={text('不透明度', 'Opacity')} sliderResetValue={100}
+        disabled={panelEditBlocked}
+        unit="percent" min={0} max={100} value={100 * panelFade.stops[portalAt].alpha}
+        onChange={value => editPanel(v => { v.stops[portalAt].alpha = value / 100 })} />
+      <details><summary>{text('位置', 'Position')}</summary>
+        <div className="sketch-fade-strip">
+          <NumberField label={text('色标位置', 'Stop position')} unit="percent" value={100 * panelFade.stops[portalAt].position}
+            disabled={panelEditBlocked}
+            min={(panelFade.stops[portalAt - 1]?.position ?? 0) * 100} max={(panelFade.stops[portalAt + 1]?.position ?? 1) * 100}
+            onChange={value => editPanel(v => { v.stops[portalAt].position = value / 100 })} />
+          {button(text('添加渐隐色标', 'Add Fade stop'), <Plus size={14} />,
+            () => addPanel((panelFade.stops[midpoint].position + panelFade.stops[midpoint + 1].position) / 2), panelEditBlocked || panelFade.stops.length >= 64)}
+          {button(text('移除渐隐色标', 'Remove Fade stop'), <Trash2 size={14} />, removePanel, panelEditBlocked || panelFade.stops.length <= 2)}
+        </div>
+        <div className="field-grid">
+          {(['from', 'to'] as const).flatMap(key => (['X', 'Y'] as const).map((axis, index) =>
+            <NumberField key={key + axis} label={(key === 'from' ? text('起点', 'Start') : text('终点', 'End')) + ' ' + axis}
+              disabled={panelEditBlocked}
+              unit="percent" min={-100000} max={100000} value={panelFade[key][index] * 100}
+              onChange={value => editPanel(v => { v[key][index] = value / 100 })} />))}
+          {panelFade.radial && <NumberField label={text('轴比', 'Aspect ratio')} value={panelFade.ellipse || 1}
+            disabled={panelEditBlocked}
+            min={.0001} max={10000} step={.1} onChange={value => editPanel(v => { v.ellipse = value })} />}
+        </div>
+      </details>
+    </fieldset>
   </div>, document.body)
   if (!supported) {
     if (!fade && !readSketchNodeBinding(doc, node, 'sketchSourceFade')) return <>{portal}</>
@@ -239,7 +285,9 @@ export function SketchFadeSection({ editor, node, doc, update }: { editor: Edito
         className="sketch-style-check"
         aria-label={text('启用渐隐', 'Enable Fade')}
         checked={!!fade?.enabled}
+        disabled={nodeEditBlocked}
         onChange={event => {
+          if (nodeEditBlocked) return
           const enabled = event.currentTarget.checked
           if (!fade) {
             if (enabled) addFade()
@@ -254,8 +302,8 @@ export function SketchFadeSection({ editor, node, doc, update }: { editor: Edito
       </button>
       <span className="sketch-style-section-actions">
         {fade
-          ? button(text('移除渐隐', 'Remove Fade'), <Minus size={15} />, removeFade)
-          : button(text('添加渐隐', 'Add Fade'), <Plus size={15} />, addFade)}
+          ? button(text('移除渐隐', 'Remove Fade'), <Minus size={15} />, removeFade, nodeEditBlocked)
+          : button(text('添加渐隐', 'Add Fade'), <Plus size={15} />, addFade, nodeEditBlocked)}
       </span>
     </h3>
   )
@@ -266,24 +314,17 @@ export function SketchFadeSection({ editor, node, doc, update }: { editor: Edito
       {portal}
     </section>
   }
-  const at = Math.min(active?.stop ?? 0, fade.stops.length - 1)
-  const add = (position: number) => {
-    const value = structuredClone(fade), index = insertFadeStop(value, position)
-    if (index < 0) return
-    if (value.stops.length !== fade.stops.length) edit(f => { f.stops = value.stops })
-    select(index)
-  }
-  const remove = () => {
-    if (fade.stops.length <= 2) return
-    edit(v => { v.stops.splice(at, 1) })
-    select(Math.min(at, fade.stops.length - 2))
-  }
   const bar = barFor(fade)
   return <section data-property-section="fade" aria-label={title}>
     {header}
     {sectionOpen && <div className="sketch-fade-row">
-      <button type="button" ref={trigger} aria-expanded={!!ownOpen} aria-label={text('编辑渐隐', 'Edit Fade')}
-        onClick={() => ownOpen ? close() : select(0)}><i style={{ background: bar }} />{fade.radial ? text('径向渐隐', 'Radial Fade') : text('线性渐隐', 'Linear Fade')}</button>
+      <button type="button" ref={trigger} aria-expanded={!!(ownOpen && !panelEditBlocked)} aria-label={text('编辑渐隐', 'Edit Fade')}
+        disabled={nodeEditBlocked}
+        onClick={() => {
+          if (nodeEditBlocked) return
+          if (ownOpen) close()
+          else select(0)
+        }}><i style={{ background: bar }} />{fade.radial ? text('径向渐隐', 'Radial Fade') : text('线性渐隐', 'Linear Fade')}</button>
     </div>}
     {portal}
   </section>

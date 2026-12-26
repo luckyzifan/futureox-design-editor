@@ -16,6 +16,7 @@ import { recentColorsStore } from './recent-colors'
 import { isEffectivelyLocked } from './layer-lock'
 import { allParents, type ParentMap } from './geometry'
 import { disabledOverrideFields } from './disabled-override-fields'
+import { createProtectedNodeScope, protectedNodeReason } from './protected-node'
 import { displaySurfaceSpaceCode } from './kernel/display-presentation-plan'
 import { applySampledVariableToNode, sampleColorVariableAt, type SampledVariable } from './eyedropper-variables'
 import { isSketchInstanceTintPaint } from './sketch-tint-fills'
@@ -86,9 +87,12 @@ export async function requestScreenColor(signal?: AbortSignal): Promise<SampledC
   }
   const result = await pick()
   if (signal?.aborted) throw new DOMException('Cancelled', 'AbortError')
-  if (result?.status !== 'ok' || typeof result.sRGBHex !== 'string' || !isValidSampledColor(result.sRGBHex)) {
-    if (result?.status === 'cancelled' || result?.status === 'ok') throw new DOMException('Cancelled', 'AbortError')
+  if (result?.status === 'cancelled') throw new DOMException('Cancelled', 'AbortError')
+  if (result?.status !== 'ok') {
     throw new Error(result?.message || pickerText('屏幕取色不可用', 'Screen sampling is unavailable'))
+  }
+  if (typeof result.sRGBHex !== 'string' || !isValidSampledColor(result.sRGBHex)) {
+    throw new Error(pickerText('屏幕取色返回的颜色无效', 'Screen sampling returned an invalid color'))
   }
   const normalized = toSampleResult(result.sRGBHex)
   recentColorsStore.record(sampledColorValue(normalized))
@@ -215,15 +219,26 @@ function preservesSketchLayerStyle(node: DesignNode, doc?: DesignDocument): bool
   return linkedSketchLayerStyle(node, doc) !== undefined
 }
 
-/** Apply a sampled color to a node, respecting active stroke channel and gradient stop context. */
+/** Apply a sampled color to a node, respecting active stroke channel, gradient
+ * stop context, effective locks, protected scopes, disabled overrides, and
+ * per-layer fill/stroke resource limits. Returns true if the node changed. */
 export function applySampledColorToNode(
   n: DesignNode,
   sampledColor: string,
   channel: PaintChannel,
   stopContext: GradientStopContext | null,
   doc?: DesignDocument,
-) {
-  if (n.kind === 'slice' || n.locked) return
+  parents?: ParentMap,
+): boolean {
+  if (n.kind === 'slice' || n.locked) return false
+  const strokeOnly = n.kind === 'line'
+  const useStroke = channel === 'stroke' || strokeOnly
+  if (doc) {
+    const resolvedParents = parents ?? allParents(doc)
+    if (isEffectivelyLocked(doc, n.id, resolvedParents)) return false
+    if (protectedNodeReason(doc, n.id, createProtectedNodeScope(doc, resolvedParents)) !== null) return false
+    if (isColorOverrideDisabled(doc, n.id, resolvedParents, useStroke, false)) return false
+  }
   const keepSketchLayerStyle = preservesSketchLayerStyle(n, doc)
   const sketchStyle = keepSketchLayerStyle ? linkedSketchLayerStyle(n, doc) : undefined
   if (sketchStyle && !n.sketchLayerStyleOverridden) {
@@ -274,32 +289,33 @@ export function applySampledColorToNode(
       if (!Object.keys(n.styleRefs).length) delete n.styleRefs
     }
   }
-  const strokeOnly = n.kind === 'line'
-  // Lines paint strokes only: a default fill-channel sample must update the
-  // visible stroke instead of appending an invisible fill.
-  if (channel === 'stroke' || strokeOnly) {
-    const strokeAt = n.strokes.map((s, index) => s.visible && s.paint.visible ? index : -1)
+  const maxPerLayer = resourceLimits().maxFillsPerLayer
+  // Explicit stroke channel and stroke-only lines never fall through to fills.
+  if (useStroke) {
+    const visibleStrokeAt = n.strokes.map((s, index) => s.visible && s.paint.visible ? index : -1)
       .filter(index => index >= 0).at(-1) ?? -1
+    const strokeAt = visibleStrokeAt >= 0 ? visibleStrokeAt : (n.strokes.length > 0 ? 0 : -1)
     if (strokeAt >= 0) {
       const target = n.strokes[strokeAt].paint
       const matchingStop = !!stopContext && stopContext.channel === 'stroke'
       const updated = updatePaint(target, matchingStop)
       n.strokes[strokeAt].paint = updated.paint
       detach(`strokes.${strokeAt}.paint`, 'strokes', updated.stopIndex)
-      return
+      return true
     }
-    if (strokeOnly) {
-      n.strokes.push(stroke(sampledColor))
-      detach(`strokes.${n.strokes.length - 1}.paint`, 'strokes', null)
-      return
-    }
+    if (n.strokes.length >= maxPerLayer) return false
+    n.strokes.push(stroke(sampledColor))
+    detach(`strokes.${n.strokes.length - 1}.paint`, 'strokes', null)
+    return true
   }
   // Paint order runs bottom to top; the visible colour is the last fill.
   // Skip Sketch's container tint placeholder so eyedropper edits real fills.
   const at = n.fills.map((p, index) => p.visible && !isSketchInstanceTintPaint(p) ? index : -1).filter(index => index >= 0).at(-1) ?? -1
   let stopIndex: number | null = null
-  if (at < 0) n.fills.push(paint(sampledColor))
-  else {
+  if (at < 0) {
+    if (n.fills.length >= maxPerLayer) return false
+    n.fills.push(paint(sampledColor))
+  } else {
     const matchingStop = !!stopContext && stopContext.channel === 'fill'
     const updated = updatePaint(n.fills[at], matchingStop)
     n.fills[at] = updated.paint
@@ -308,6 +324,7 @@ export function applySampledColorToNode(
   const fillIndex = at < 0 ? n.fills.length - 1 : at
   detach(`fills.${fillIndex}`, 'fills', stopIndex)
   clearWholeTextRunColor(n)
+  return true
 }
 
 export type FigmaColorReference = {
@@ -463,9 +480,10 @@ export function bindFigmaColorReference(editor: Editor, ids: readonly string[], 
   let applied = 0
   editor.change('吸管绑定颜色', draft => {
     const parents = allParents(draft)
+    const protectedScope = createProtectedNodeScope(draft, parents)
     for (const id of ids) {
       const node = draft.nodes[id]
-      if (!node || node.kind === 'slice' || isEffectivelyLocked(draft, id, parents)) continue
+      if (!node || node.kind === 'slice' || isEffectivelyLocked(draft, id, parents) || protectedNodeReason(draft, id, protectedScope) !== null) continue
       const strokeOnly = node.kind === 'line'
       const useStroke = reference.channel === 'stroke' || strokeOnly
       if (reference.variableId) {
@@ -547,7 +565,7 @@ export function bindFigmaColorReference(editor: Editor, ids: readonly string[], 
   return applied
 }
 
-function previewSampledColorOnSelection(
+export function previewSampledColorOnSelection(
   editor: Editor,
   ids: readonly string[],
   color: string,
@@ -555,12 +573,16 @@ function previewSampledColorOnSelection(
   stopContext: GradientStopContext | null,
 ) {
   const patches: Record<string, Partial<DesignNode>> = {}
+  const doc = editor.state.doc
   const parents = editor.parentMap()
+  const protectedScope = createProtectedNodeScope(doc, parents)
   for (const id of ids) {
-    const existing = editor.state.doc.nodes[id]
-    if (!existing || existing.kind === 'slice' || isEffectivelyLocked(editor.state.doc, id, parents)) continue
+    const existing = doc.nodes[id]
+    if (!existing || existing.kind === 'slice' || isEffectivelyLocked(doc, id, parents) || protectedNodeReason(doc, id, protectedScope) !== null) continue
+    const useStroke = channel === 'stroke' || existing.kind === 'line'
+    if (isColorOverrideDisabled(doc, id, parents, useStroke, false)) continue
     const clone = structuredClone(existing)
-    applySampledColorToNode(clone, color, channel, stopContext, editor.state.doc)
+    if (!applySampledColorToNode(clone, color, channel, stopContext, doc, parents)) continue
     patches[id] = {
       fills: clone.fills,
       strokes: clone.strokes,
@@ -588,11 +610,12 @@ export function samplePaintTargetIds(editor: Editor, ids: readonly string[] = ed
   const seen = new Set<string>()
   const doc = editor.state.doc
   const parents = editor.parentMap()
+  const protectedScope = createProtectedNodeScope(doc, parents)
   const collect = (id: string) => {
     if (seen.has(id)) return
     seen.add(id)
     const node = doc.nodes[id]
-    if (!node || node.kind === 'slice' || isEffectivelyLocked(doc, id, parents)) return
+    if (!node || node.kind === 'slice' || isEffectivelyLocked(doc, id, parents) || protectedNodeReason(doc, id, protectedScope) !== null) return
     if (node.kind === 'group' && node.children.length) {
       for (const child of node.children) collect(child)
       return
@@ -606,11 +629,12 @@ export function samplePaintTargetIds(editor: Editor, ids: readonly string[] = ed
 function sampledColorBlockReason(editor: Editor, ids: readonly string[]): 'locked' | 'unsupported' {
   const doc = editor.state.doc
   const parents = editor.parentMap()
+  const protectedScope = createProtectedNodeScope(doc, parents)
   let unsupported = false
   const blockedBy = (id: string): 'locked' | null => {
     const node = doc.nodes[id]
     if (!node) return null
-    if (isEffectivelyLocked(doc, id, parents)) return 'locked'
+    if (isEffectivelyLocked(doc, id, parents) || protectedNodeReason(doc, id, protectedScope) !== null) return 'locked'
     if (node.kind === 'slice') {
       unsupported = true
       return null
@@ -677,9 +701,28 @@ export async function pickSelectionColor(editor: Editor, signal?: AbortSignal, o
       editor.notify(pickerText('所选图层不支持吸管取色', 'The selected layer cannot receive an eyedropper color'), { key: 'eyedropperUnsupportedTarget' })
     return
   }
-  editor.updateProperties(paintTargets, (n, document) => {
-    applySampledColorToNode(n, picked, channel, stopContext, document)
+  const doc = editor.state.doc
+  const parents = editor.parentMap()
+  const eligibleTargets = paintTargets.filter(id => {
+    const targetNode = doc.nodes[id]
+    if (!targetNode) return false
+    const useStroke = channel === 'stroke' || targetNode.kind === 'line'
+    return !isColorOverrideDisabled(doc, id, parents, useStroke, false)
+  })
+  if (!eligibleTargets.length) {
+    editor.notify(pickerText('所选实例子层已禁用颜色覆盖', 'Color overrides are disabled on the selected instance layer'), { key: 'eyedropperUnsupportedTarget' })
+    return
+  }
+  let appliedCount = 0
+  let draftParents: ParentMap | undefined
+  editor.updateProperties(eligibleTargets, (n, document) => {
+    draftParents ??= allParents(document)
+    if (applySampledColorToNode(n, picked, channel, stopContext, document, draftParents)) appliedCount += 1
   }, '画布取色')
+  if (appliedCount === 0) {
+    editor.notify(pickerText('所选图层已达到填充或描边上限，无法继续添加', 'Selected layer reached the fill or stroke limit'), { key: 'eyedropperUnsupportedTarget' })
+    return
+  }
   recentColorsStore.record(picked)
   const displayPicked = HEX6.test(picked) ? picked.toUpperCase() : picked
   editor.notify(pickerText(`已取样 ${displayPicked}`, `Sampled ${displayPicked}`))

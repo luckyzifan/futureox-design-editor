@@ -53,11 +53,22 @@ const SHARED_PUBLIC_SUFFIXES = new Set([
 ])
 
 const BLOCKED_HOSTNAMES = new Set([
-  'localhost', 'metadata.google.internal', 'metadata.internal', 'instance-data',
+  'localhost', 'metadata.google.internal', 'metadata.goog', 'metadata.internal', 'instance-data',
 ])
 
+function normalizeHostname(rawHostname) {
+  return String(rawHostname || '').toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '')
+}
+
+function checkedUrlHostname(url) {
+  const raw = String(url?.hostname || '').toLowerCase()
+  if (!raw || raw.includes('*') || raw.endsWith('.')) return null
+  const bare = normalizeHostname(raw)
+  return bare || null
+}
+
 export function isPublicSuffixHost(host) {
-  const normalized = host.toLowerCase().replace(/\.$/, '')
+  const normalized = normalizeHostname(host)
   const labels = normalized.split('.').filter(Boolean)
   if (labels.length < 2) return true
   if (SHARED_PUBLIC_SUFFIXES.has(normalized)) return true
@@ -153,8 +164,8 @@ function parseNavigationRule(domain) {
   try { url = new URL(normalized) } catch { return null }
   if (url.username || url.password || url.search || url.hash) return null
   if (url.protocol !== 'https:' && url.protocol !== 'http:') return null
-  const host = url.hostname.toLowerCase()
-  if (!host || host.includes('*')) return null
+  const host = checkedUrlHostname(url)
+  if (!host) return null
   const loopback = host === 'localhost' || host === '127.0.0.1'
   const port = url.port || (url.protocol === 'https:' ? '443' : '80')
   if (!loopback) {
@@ -193,8 +204,8 @@ export function createPluginUiNavigationPolicy(domains) {
     try { url = input instanceof URL ? new URL(input.href) : new URL(String(input)) } catch { return null }
     if (url.username || url.password) return null
     if (url.protocol !== 'http:' && url.protocol !== 'https:') return null
-    const host = url.hostname.toLowerCase()
-    if (!host || host.includes('*')) return null
+    const host = checkedUrlHostname(url)
+    if (!host) return null
     const loopback = host === 'localhost' || host === '127.0.0.1'
     if (!loopback) {
       if (url.protocol !== 'https:' || url.port) return null
@@ -233,8 +244,8 @@ export function isPublicHttpsUrl(value) {
   else if (typeof value === 'string') {
     try { url = new URL(value) } catch { return false }
   } else return false
-  const bare = url.hostname.toLowerCase().replace(/^\[|\]$/g, '')
-  if (url.protocol !== 'https:' || url.username || url.password || url.port ||
+  const bare = checkedUrlHostname(url)
+  if (!bare || url.protocol !== 'https:' || url.username || url.password || url.port ||
       isIP(bare) || BLOCKED_HOSTNAMES.has(bare) || bare.endsWith('.localhost')) return false
   let decodedPath
   try { decodedPath = decodeURIComponent(url.pathname) } catch { return false }
@@ -244,7 +255,8 @@ export function isPublicHttpsUrl(value) {
 
 function matchesPatterns(url, patterns) {
   if (!isPublicHttpsUrl(url)) return false
-  const bare = url.hostname.toLowerCase().replace(/^\[|\]$/g, '')
+  const bare = checkedUrlHostname(url)
+  if (!bare) return false
   return patterns.some(({ host, subdomains, pathPrefix }) => {
     const hostOk = subdomains ? (bare !== host && bare.endsWith('.' + host)) : bare === host
     if (!hostOk) return false
@@ -409,10 +421,10 @@ export function createPluginUiNetwork(domains, { allowWrites = false, lookup = s
     close() { owner.abort() },
     async fetch(input) {
       if (owner.signal.aborted || pending >= 4 || used >= 32) throw denial()
-      used += 1
       const initial = checkedUiRequest(input, patterns, MAX_BODY_BYTES, { hasWildcard })
       // A UI manifest can restrict origins. Only the desktop host can enable writes.
       if (allowWrites !== true && initial.method !== 'GET' && initial.method !== 'HEAD') throw denial()
+      used += 1
       pending += 1
       try {
         const signal = AbortSignal.any([owner.signal, AbortSignal.timeout(5000)])

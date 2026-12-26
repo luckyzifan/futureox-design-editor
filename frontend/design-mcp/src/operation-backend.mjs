@@ -49,7 +49,19 @@ export class OperationBackend {
     this.closeBackend = close
     this.capabilities = capabilities
     this.scope = scope
-    this.target = target
+    if (target !== undefined) {
+      if (!isRecord(target) ||
+        (target.documentId !== undefined && (typeof target.documentId !== 'string' || !target.documentId)) ||
+        (target.session !== undefined && (!Number.isSafeInteger(target.session) || target.session < 0))) {
+        throw new TypeError('Invalid operation target')
+      }
+      this.target = Object.freeze({
+        ...(target.documentId !== undefined ? { documentId: target.documentId } : {}),
+        ...(target.session !== undefined ? { session: target.session } : {}),
+      })
+    } else {
+      this.target = undefined
+    }
     this.methods = new Map()
     this.acceptsEmpty = new Set()
     this.tools = []
@@ -112,13 +124,24 @@ export class OperationBackend {
     if (requiresFence(method) && ['documentId', 'session', 'expectedRevision'].some(key => args[key] === undefined)) {
       return invalid('This tool requires documentId, session and expectedRevision from a current read')
     }
+    if (this.target) {
+      if (args.documentId !== undefined && this.target.documentId !== undefined && args.documentId !== this.target.documentId) {
+        return { ok: false, method: method.name, error: { code: 'target_mismatch', message: 'documentId does not match the pinned session target' } }
+      }
+      if (args.session !== undefined && this.target.session !== undefined && args.session !== this.target.session) {
+        return { ok: false, method: method.name, error: { code: 'target_mismatch', message: 'session does not match the pinned session target' } }
+      }
+    }
     if (context.signal?.aborted) throw context.signal.reason
     const pending = this.execute({
       ...(context.requestId === undefined ? {} : { id: context.requestId }),
       method: method.name,
       params: args.params ?? {},
-      ...(this.target ? { documentId: this.target.documentId, session: this.target.session } : {}),
       ...Object.fromEntries(['documentId', 'session', 'expectedRevision'].filter(key => args[key] !== undefined).map(key => [key, args[key]])),
+      ...(this.target ? {
+        ...(this.target.documentId !== undefined ? { documentId: this.target.documentId } : {}),
+        ...(this.target.session !== undefined ? { session: this.target.session } : {}),
+      } : {}),
     }, context)
     if (method.name !== 'document.exportFiles') return pending
     const response = await pending

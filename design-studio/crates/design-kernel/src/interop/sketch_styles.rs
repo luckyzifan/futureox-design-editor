@@ -1,10 +1,5 @@
 use super::*;
 
-pub(super) fn point_to_point(v: &Value) -> crate::math::Point {
-    let (x, y) = point_xy(v);
-    crate::math::Point::new(x, y)
-}
-
 /// Native Sketch detach oracle (100→200): bit 4 flexes leading margin,
 /// bit 2 flexes size, bit 1 flexes trailing margin. Bits 3 and 6 pin one edge
 /// (start or end) while scaling size with the parent; `sketchLegacyConstraints`
@@ -228,7 +223,10 @@ pub(super) fn sketch_corner_code(node: &Node, point: bool) -> u8 {
             return None;
         }
         let first = s[0].unwrap_or(Rounded);
-        s[1..].iter().all(|c| c.unwrap_or(Rounded) == first).then_some(first)
+        s[1..]
+            .iter()
+            .all(|c| c.unwrap_or(Rounded) == first)
+            .then_some(first)
     });
     match node.corner_style.or(uniform_per_corner) {
         Some(Angled) => 2,
@@ -256,10 +254,9 @@ pub(crate) fn restore_container_corner_styles(node: &mut Node, user_ns: &Value) 
     if radii != node.radii {
         return;
     }
-    if let Some(styles) = saved
-        .get("styles")
-        .and_then(|v| serde_json::from_value::<[Option<crate::scene::CornerStyle>; 4]>(v.clone()).ok())
-    {
+    if let Some(styles) = saved.get("styles").and_then(|v| {
+        serde_json::from_value::<[Option<crate::scene::CornerStyle>; 4]>(v.clone()).ok()
+    }) {
         node.corner_styles = Some(Box::new(styles));
     }
 }

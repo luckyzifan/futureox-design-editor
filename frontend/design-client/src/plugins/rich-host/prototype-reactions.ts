@@ -23,7 +23,7 @@ import {
 } from '../../prototype'
 import { PluginApiError } from './errors'
 import { clearAllPrototypeExtendedKeys, hydratePrototypeExtendedKeys, writePrototypeInteractionKey } from '../../prototype-key-bindings'
-import { hasLogic, type Expr } from '../../prototype-logic'
+import { expressionVariables, hasLogic, type ConditionalBranch, type Expr } from '../../prototype-logic'
 import { resolvePrototypeMotion } from '../../prototype-motion'
 import {
   composePrototypeKey,
@@ -433,6 +433,9 @@ function exportAction(
     case 'close-overlay':
       return { type: 'CLOSE' }
     case 'open-link': {
+      // Dynamic linkParam expressions have no Figma Plugin API URL representation;
+      // fail closed (omit) instead of silently dropping linkParam on read-modify-write.
+      if (action.linkParam !== undefined) return undefined
       const safeUrl = normalizeSafePrototypeUrl(action.url)
       if (!safeUrl) return undefined
       return {
@@ -480,7 +483,9 @@ function exportAction(
     }
     case 'set-variable': {
       if (isPrototypeVariableModeAction(action)) {
-        if (!action.targetVariableSetId || !action.targetVariableModeId) return undefined
+        // Container-scoped targetNodeId has no Figma Plugin API SET_VARIABLE_MODE
+        // representation; fail closed instead of widening scope to global mode.
+        if (!action.targetVariableSetId || !action.targetVariableModeId || action.targetNodeId !== undefined) return undefined
         return {
           type: 'SET_VARIABLE_MODE',
           variableCollectionId: action.targetVariableSetId,
@@ -505,6 +510,15 @@ function exportAction(
       const thenMapped = action.thenActions.map(child => exportAction(child, depth + 1, ctx))
       if (!thenMapped.every(item => item !== undefined)) return undefined
       const blocks: Array<Record<string, unknown>> = [{ condition, actions: thenMapped }]
+      if (action.elseIf?.length) {
+        for (const branch of action.elseIf) {
+          const branchCond = exportExpr(branch.condition, depth + 1)
+          if (!branchCond || !Array.isArray(branch.actions)) return undefined
+          const branchActions = branch.actions.map(child => exportAction(child, depth + 1, ctx))
+          if (!branchActions.every(item => item !== undefined)) return undefined
+          blocks.push({ condition: branchCond, actions: branchActions })
+        }
+      }
       if (action.elseActions?.length) {
         const elseMapped = action.elseActions.map(child => exportAction(child, depth + 1, ctx))
         if (!elseMapped.every(item => item !== undefined)) return undefined
@@ -968,8 +982,8 @@ function parseAction(item: unknown, depth: number, exprBudget: { nodes: number }
       if (!Array.isArray(blocks) || blocks.length < 1) {
         fail('CONDITIONAL requires at least one conditional block', 'invalid_value')
       }
-      if (blocks.length > 2) {
-        fail('CONDITIONAL with more than 2 blocks (else if chains) is not supported', 'unsupported_api')
+      if (blocks.length > 34) {
+        fail('CONDITIONAL blocks exceed limit', 'plugin_limit')
       }
       const first = blocks[0]
       if (!first || typeof first !== 'object' || Array.isArray(first)) {
@@ -984,22 +998,40 @@ function parseAction(item: unknown, depth: number, exprBudget: { nodes: number }
       }
       const expression = parseExprOrValue(firstBlock.condition, depth + 1, exprBudget)
       const thenActions = firstBlock.actions.map(child => parseAction(child, depth + 1, exprBudget))
+      const elseIf: ConditionalBranch[] = []
       let elseActions: PrototypeAction[] = []
-      if (blocks.length === 2) {
-        const second = blocks[1]
-        if (!second || typeof second !== 'object' || Array.isArray(second)) {
-          fail('Else conditional block must be an object', 'invalid_value')
+      for (let index = 1; index < blocks.length; index++) {
+        const rawBlock = blocks[index]
+        if (!rawBlock || typeof rawBlock !== 'object' || Array.isArray(rawBlock)) {
+          fail('Conditional block must be an object', 'invalid_value')
         }
-        const secondBlock = second as Record<string, unknown>
-        if (secondBlock.condition !== undefined && secondBlock.condition !== null) {
-          fail('Else-if conditional blocks are not supported', 'unsupported_api')
+        const block = rawBlock as Record<string, unknown>
+        if (!Array.isArray(block.actions) || block.actions.length > MAX_ACTIONS) {
+          fail('Conditional block actions are invalid', 'invalid_value')
         }
-        if (!Array.isArray(secondBlock.actions) || secondBlock.actions.length > MAX_ACTIONS) {
-          fail('Else conditional block actions are invalid', 'invalid_value')
+        const mappedActions = block.actions.map(child => parseAction(child, depth + 1, exprBudget))
+        if (block.condition === undefined || block.condition === null) {
+          if (index !== blocks.length - 1) {
+            fail('Unconditional else block must be the last conditional block', 'invalid_value')
+          }
+          elseActions = mappedActions
+        } else {
+          if (elseIf.length >= 32) {
+            fail('CONDITIONAL else-if branches exceed limit', 'plugin_limit')
+          }
+          elseIf.push({
+            condition: parseExprOrValue(block.condition, depth + 1, exprBudget),
+            actions: mappedActions,
+          })
         }
-        elseActions = secondBlock.actions.map(child => parseAction(child, depth + 1, exprBudget))
       }
-      return { kind: 'if', expression, thenActions, elseActions }
+      return {
+        kind: 'if',
+        expression,
+        thenActions,
+        ...(elseIf.length ? { elseIf } : {}),
+        elseActions,
+      }
     }
     case 'UPDATE_MEDIA_RUNTIME': {
       const mediaKey = String(action.mediaAction ?? '')
@@ -1071,12 +1103,16 @@ function hasTransitionStyle(list?: readonly PrototypeAction[]): boolean {
   return !!list?.some(action =>
     action.transitionStyle !== undefined ||
     hasTransitionStyle(action.thenActions) ||
+    action.elseIf?.some(branch => hasTransitionStyle(branch.actions)) ||
     hasTransitionStyle(action.elseActions),
   )
 }
 
 const NODE_TARGETED_REACTION_KINDS = new Set([
   'navigate', 'overlay', 'swap-overlay', 'swap-with', 'change-to', 'scroll-to', 'set-visibility', 'media',
+])
+const SAME_PAGE_TARGET_KINDS = new Set([
+  'navigate', 'overlay', 'swap-overlay', 'swap-with', 'scroll-to', 'set-visibility', 'media',
 ])
 
 /** Parse plugin reactions payload, converting validation failures to `PluginApiError`. */
@@ -1121,26 +1157,105 @@ export function validateSetReactionsTarget(
   if (hostProtected === 'library' || hostProtected === 'page') {
     throw new PluginApiError('protected_page', 'Cannot set reactions on a protected or read-only library layer')
   }
+  const pageIds = new Set(doc.pages.map(page => page.id))
+  const pageIdForNode = (id: string): string | undefined => {
+    let cur: string | undefined = id
+    const visited = new Set<string>()
+    while (cur && doc.nodes[cur]) {
+      if (visited.has(cur)) throw new PluginApiError('invalid_structure', 'Cyclic layer ancestry')
+      visited.add(cur)
+      cur = parents.get(cur)
+    }
+    return cur && pageIds.has(cur) ? cur : undefined
+  }
+  const hostPageId = pageIdForNode(nodeId)
+  const variables = doc.designSystem?.variables
+  const collections = doc.designSystem?.collections
+  const validateVariableExists = (variableId: string | undefined, label: string) => {
+    if (!variableId || !variables || !Object.hasOwn(variables, variableId)) {
+      throw new PluginApiError('not_found', `${label} does not exist`)
+    }
+  }
+  const validateExprVariables = (expr: Expr | undefined) => {
+    if (!expr) return
+    for (const ref of expressionVariables(expr)) {
+      validateVariableExists(ref.id, 'Reaction expression variable')
+    }
+  }
+  const validateTargetNode = (targetId: string, requireSamePage: boolean) => {
+    const targetNode = doc.nodes[targetId]
+    if (!targetNode) {
+      throw new PluginApiError('not_found', 'Reaction destination node does not exist')
+    }
+    const targetProtected = protectedNodeReason(doc, targetId, protectedScope)
+    if (targetProtected === 'library' || targetProtected === 'page') {
+      throw new PluginApiError('protected_page', 'Reaction destination cannot target a protected or read-only library layer')
+    }
+    if (targetNode.instanceOrigin) {
+      throw new PluginApiError('instance_structure', 'Reaction destination cannot target generated instance internals')
+    }
+    if (requireSamePage) {
+      const targetPageId = pageIdForNode(targetId)
+      if (!hostPageId || targetPageId !== hostPageId) {
+        throw new PluginApiError('invalid_value', 'Reaction destination must be on the same page as the host node')
+      }
+    }
+  }
   const validateActions = (actions: readonly PrototypeAction[], depth = 0) => {
     if (depth > MAX_EXPR_DEPTH) return
     for (const action of actions) {
+      if (action.transitionDurationVar) {
+        validateVariableExists(action.transitionDurationVar, 'Reaction transition duration variable')
+      }
+      if (action.transitionEasingVar) {
+        validateVariableExists(action.transitionEasingVar, 'Reaction transition easing variable')
+      }
       if (action.kind === 'if') {
+        validateExprVariables(action.expression)
         if (action.thenActions) validateActions(action.thenActions, depth + 1)
+        if (action.elseIf) {
+          for (const branch of action.elseIf) {
+            validateExprVariables(branch.condition)
+            validateActions(branch.actions, depth + 1)
+          }
+        }
         if (action.elseActions) validateActions(action.elseActions, depth + 1)
         continue
       }
+      if (action.kind === 'open-link') {
+        validateExprVariables(action.linkParam)
+        continue
+      }
+      if (action.kind === 'set-variable') {
+        if (isPrototypeVariableModeAction(action)) {
+          const collectionId = action.targetVariableSetId
+          const modeId = action.targetVariableModeId
+          const collection = collectionId && collections && Object.hasOwn(collections, collectionId)
+            ? collections[collectionId]
+            : undefined
+          if (!collection) {
+            throw new PluginApiError('not_found', 'Reaction variable collection does not exist')
+          }
+          if (!modeId || !collection.modes.includes(modeId)) {
+            throw new PluginApiError('not_found', 'Reaction variable mode does not exist in collection')
+          }
+          if (action.targetNodeId) validateTargetNode(action.targetNodeId, true)
+          continue
+        }
+        const variableId = prototypeActionVariableTarget(action)
+        validateVariableExists(variableId, 'Reaction variable')
+        validateExprVariables(action.expression)
+        continue
+      }
       if (NODE_TARGETED_REACTION_KINDS.has(action.kind) && action.target) {
-        if (!doc.nodes[action.target]) {
-          throw new PluginApiError('not_found', 'Reaction destination node does not exist')
-        }
-        const targetProtected = protectedNodeReason(doc, action.target, protectedScope)
-        if (targetProtected === 'library' || targetProtected === 'page') {
-          throw new PluginApiError('protected_page', 'Reaction destination cannot target a protected or read-only library layer')
-        }
+        validateTargetNode(action.target, SAME_PAGE_TARGET_KINDS.has(action.kind))
       }
     }
   }
   for (const event of events) {
+    if (event.condition?.variable) {
+      validateVariableExists(event.condition.variable, 'Reaction condition variable')
+    }
     validateActions(event.actions)
     if (event.endActions) validateActions(event.endActions)
   }

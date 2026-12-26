@@ -65,6 +65,8 @@ async function chooseInspectorFontStyle(page, name) {
 
 const scratch = await createTestScratch('fonts-ui-e2e-')
 let app
+let child
+let failure
 const pageErrors = []
 const consoleErrors = []
 const fontResponses = []
@@ -85,6 +87,7 @@ try {
     env: scratch.environment(),
     timeout: 60_000,
   })
+  child = app.process()
   const page = await app.firstWindow({ timeout: 45_000 })
   page.setDefaultTimeout(15_000)
   page.on('pageerror', (err) => pageErrors.push(String(err)))
@@ -332,8 +335,24 @@ try {
   const figOut = path.join(exportsDir, 'fonts-e2e.fig')
   await armFontSave(app, '.fig', figOut)
   await page.locator('button[aria-label="文件菜单"], button[aria-label="更多工作区操作"]').first().click()
-  await page.getByRole('menuitem', { name: /^(导出 Figma（原生 \.fig）|Export Figma \(native \.fig\))$/i }).click()
-  await expect.poll(() => existsSync(figOut) && statSync(figOut).size > 1000, { timeout: 45_000 }).toBe(true)
+  const figFileMenu = page.locator('.file-menu')
+  await expect(figFileMenu).toBeVisible()
+  const figFileGroup = figFileMenu.locator('details[data-figma-menu-section="file"]')
+  if (await figFileGroup.count()) {
+    if ((await figFileGroup.getAttribute('open')) === null) {
+      await figFileGroup.locator('summary').first().click()
+      await expect(figFileGroup).toHaveAttribute('open', '')
+    }
+  }
+  await figFileMenu.getByRole('menuitem', { name: /^(导出 Figma（原生 \.fig）|Export Figma \(native \.fig\))$/i }).click()
+  const figDiffDialog = page.getByRole('dialog', { name: /^(检查 FIG 导出差异|Review FIG export changes)$/i })
+  await expect.poll(async () => {
+    if (await figDiffDialog.isVisible().catch(() => false)) {
+      await figDiffDialog.getByRole('button', { name: /^(继续导出|Export anyway)$/i }).click()
+      await expect(figDiffDialog).toBeHidden()
+    }
+    return existsSync(figOut) && statSync(figOut).size > 1000
+  }, { timeout: 45_000 }).toBe(true)
 
   console.log('Saved FIG font fixture')
   const figTextNodes = decodeFigTextNodes(await readFile(figOut))
@@ -382,8 +401,8 @@ try {
     ),
   )
 } catch (error) {
+  failure = error
   console.error('Font acceptance stopped', error.name, error.message?.slice(0, 240))
-  throw error
 } finally {
-  await closeTestElectron(scratch, app)
+  await closeTestElectron(scratch, app, child, { priorError: failure })
 }

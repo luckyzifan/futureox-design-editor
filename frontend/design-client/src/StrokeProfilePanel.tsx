@@ -11,6 +11,9 @@ import { usePropertyText } from './property-interface-messages'
 import { individualStrokeWeights, profilePreset, profilePresetName, profileTopology, syncProfileSeamAt, type StrokeWeightSide } from './stroke-profile'
 import type { Editor } from './engine'
 import { useProfessionalDialogText } from './professional-dialog-messages'
+import { isEffectivelyLocked } from './layer-lock'
+import { unbindNodeProperties } from './node-bindings'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 
 export type IndividualStrokeSide = 'all' | 'top' | 'bottom' | 'left' | 'right' | 'custom'
 
@@ -165,10 +168,16 @@ export function StrokeProfilePanel({
   // where value inference alone would expand the four-side grid.
   useEffect(() => { setSideSelection(null); setCustomExpandedId(null) }, [n.id])
   useEffect(() => { setSideSelection(null) }, [effectiveWeights === undefined])
-  const units = canUseIndividual ? propertyUnits(editor.state.doc, n.id, editor.parentMap()) : undefined
+  const parents = editor.parentMap()
+  const editBlocked = editor.readOnly
+    || isProtectedPage(editor.state.doc, editor.state.page)
+    || protectedNodeReason(editor.state.doc, n.id, createProtectedNodeScope(editor.state.doc, parents)) !== null
+    || (uiMode === 'sketch' && isEffectivelyLocked(editor.state.doc, n.id, parents))
+  const units = canUseIndividual ? propertyUnits(editor.state.doc, n.id, parents) : undefined
   const unitScale = units?.style ?? 1
-  const unitDescription = canUseIndividual ? styleUnitDescription(editor.state.doc, [n.id], editor.parentMap()) : undefined
+  const unitDescription = canUseIndividual ? styleUnitDescription(editor.state.doc, [n.id], parents) : undefined
   const selectSide = (nextSide: IndividualStrokeSide) => {
+    if (editBlocked) return
     setSideSelection(nextSide)
     if (nextSide === 'custom') setCustomExpandedId(n.id)
     else setCustomExpandedId(null)
@@ -198,6 +207,7 @@ export function StrokeProfilePanel({
     }, '修改四边描边')
   }
   const changeSideWeight = (sideIdx: 0 | 1 | 2 | 3, value: number) => {
+    if (editBlocked) return
     update((target) => {
       if (!supportsIndividualStrokes(target)) return
       const stroke = target.strokes[index]
@@ -211,27 +221,32 @@ export function StrokeProfilePanel({
       if (stroke.sideWeights !== undefined) stroke.sideWeights = next
       else target.strokeWeights = next
       syncExplicitStrokeSideFromWeights(stroke, next)
+      unbindNodeProperties(target, [`strokeWeights.${sideIdx}`])
     }, INDIVIDUAL_STROKE_SIDE_LABELS[sideIdx])
   }
-  const replace = (points?: WidthPoint[]) =>
+  const replace = (points?: WidthPoint[]) => {
+    if (editBlocked) return
     update((target) => {
       if (!target.strokes[index]) return
       const { closed, branched } = profileTopology(target)
       if (points?.length && (branched || target.kind === 'text'))
         throw new Error('请先将分叉路径拆分，文字转为矢量轮廓后再设置宽度')
       const copy = structuredClone(points)
-      if (closed && copy?.length && copy[0].position === 0 && copy.at(-1)!.position === 1) {
+      if (closed && copy?.length && copy[0].position === 0 && copy.at(-1)?.position === 1) {
         copy[copy.length - 1] = { ...copy[0], position: 1 }
       }
       target.strokes[index].widthProfile = copy
     }, '调整描边宽度轮廓')
+  }
   const change = (i: number, patch: Partial<WidthPoint>) => {
+    if (editBlocked) return
     const next = structuredClone(ps)
     next[i] = { ...next[i], ...patch }
     if (topology.closed) syncProfileSeamAt(next, i)
     replace(next)
   }
   const add = () => {
+    if (editBlocked) return
     const next = structuredClone(ps),
       gaps = [0, ...ps.map((p) => p.position), 1]
     let a = 0,
@@ -257,6 +272,7 @@ export function StrokeProfilePanel({
             <SketchSelect
               aria-label={trProp('四边描边')}
               value={activeSide}
+              disabled={editBlocked}
               onChange={(e) => selectSide(e.target.value as IndividualStrokeSide)}
             >
               <option value="all">{trProp('全部')}</option>
@@ -284,6 +300,7 @@ export function StrokeProfilePanel({
                     value={effectiveWeights[sideIdx]}
                     min={0}
                     max={10000}
+                    disabled={editBlocked}
                     onChange={(v) => changeSideWeight(sideIdx, v)}
                   />
                 )
@@ -316,7 +333,7 @@ export function StrokeProfilePanel({
         <AppSelect<string>
           ariaLabel={tr('宽度轮廓')}
           value={profilePresetName(ps, topology.closed)}
-          disabled={topology.branched || n.kind === 'text'}
+          disabled={editBlocked || topology.branched || n.kind === 'text'}
           options={[
             { value: 'uniform', label: tr('等宽') },
             { value: 'spindle', label: tr('两端收尖') },
@@ -335,21 +352,24 @@ export function StrokeProfilePanel({
       {!['text', 'slice'].includes(n.kind) && !n.booleanOperation && <details className="dynamic-stroke" data-testid="dynamic-stroke">
         <summary>{trProp('动态描边')}</summary>
         <label className="check-row">
-          <input type="checkbox" aria-label={trProp('启用动态描边')} checked={!!n.dynamicStroke}
-            onChange={event => update(target => {
-              if (['text', 'slice'].includes(target.kind) || target.booleanOperation) return
-              if (event.target.checked) target.dynamicStroke = { frequency: 4, wiggle: 2, smoothen: 0.5 }
-              else delete target.dynamicStroke
-            }, '动态描边')} />
+          <input type="checkbox" aria-label={trProp('启用动态描边')} checked={!!n.dynamicStroke} disabled={editBlocked}
+            onChange={event => {
+              if (editBlocked) return
+              update(target => {
+                if (['text', 'slice'].includes(target.kind) || target.booleanOperation) return
+                if (event.target.checked) target.dynamicStroke = { frequency: 4, wiggle: 2, smoothen: 0.5 }
+                else delete target.dynamicStroke
+              }, '动态描边')
+            }} />
           {trProp('启用动态描边')}
         </label>
         {n.dynamicStroke && <div className="field-grid">
-          <NumberField label={trProp('频率')} value={n.dynamicStroke.frequency} min={0} max={100} step={1}
-            onChange={value => update(target => { if (target.dynamicStroke) target.dynamicStroke.frequency = value }, '动态描边频率')} />
-          <NumberField label={trProp('波动')} value={n.dynamicStroke.wiggle} min={0} max={100} step={1}
-            onChange={value => update(target => { if (target.dynamicStroke) target.dynamicStroke.wiggle = value }, '动态描边波动')} />
-          <NumberField label={trProp('平滑')} value={n.dynamicStroke.smoothen} min={0} max={1} step={0.05}
-            onChange={value => update(target => { if (target.dynamicStroke) target.dynamicStroke.smoothen = value }, '动态描边平滑')} />
+          <NumberField label={trProp('频率')} value={n.dynamicStroke.frequency} min={0} max={100} step={1} disabled={editBlocked}
+            onChange={value => { if (!editBlocked) update(target => { if (target.dynamicStroke) target.dynamicStroke.frequency = value }, '动态描边频率') }} />
+          <NumberField label={trProp('波动')} value={n.dynamicStroke.wiggle} min={0} max={100} step={1} disabled={editBlocked}
+            onChange={value => { if (!editBlocked) update(target => { if (target.dynamicStroke) target.dynamicStroke.wiggle = value }, '动态描边波动') }} />
+          <NumberField label={trProp('平滑')} value={n.dynamicStroke.smoothen} min={0} max={1} step={0.05} disabled={editBlocked}
+            onChange={value => { if (!editBlocked) update(target => { if (target.dynamicStroke) target.dynamicStroke.smoothen = value }, '动态描边平滑') }} />
         </div>}
       </details>}
       {!!ps.length && (
@@ -358,7 +378,7 @@ export function StrokeProfilePanel({
             {tr('位置沿路径长度计算；两侧宽度为基础粗细的一半 × 倍率。')}
             {topology.closed ? tr('闭合接缝两端联动。') : ''}
           </small>
-          <button onClick={() => editor.set({ tool: 'width', widthStroke: index })}>
+          <button type="button" disabled={editBlocked} onClick={() => { if (!editBlocked) editor.set({ tool: 'width', widthStroke: index }) }}>
             {tr('在画布调整宽度')}
           </button>
           {ps.map((p, i) => (
@@ -372,6 +392,7 @@ export function StrokeProfilePanel({
                   min={i ? ps[i - 1].position * 100 + 0.001 : 0}
                   max={i + 1 < ps.length ? ps[i + 1].position * 100 - 0.001 : 100}
                   step={0.1}
+                  disabled={editBlocked}
                   onChange={(v) => change(i, { position: v / 100 })}
                 />
                 <NumberField
@@ -381,6 +402,7 @@ export function StrokeProfilePanel({
                   min={0}
                   max={4}
                   step={0.1}
+                  disabled={editBlocked}
                   onChange={(v) => change(i, { left: v })}
                 />
                 <NumberField
@@ -390,9 +412,12 @@ export function StrokeProfilePanel({
                   min={0}
                   max={4}
                   step={0.1}
+                  disabled={editBlocked}
                   onChange={(v) => change(i, { right: v })}
                 />
                 <button
+                  type="button"
+                  disabled={editBlocked}
                   aria-label={tr(`删除宽度点 ${i + 1}`)}
                   onClick={() => replace(ps.filter((_, at) => at !== i))}
                 >
@@ -401,7 +426,7 @@ export function StrokeProfilePanel({
               </div>
             </div>
           ))}
-          <button disabled={ps.length >= 512} onClick={add}>
+          <button type="button" disabled={editBlocked || ps.length >= 512} onClick={add}>
             {tr('＋ 添加宽度点')}
           </button>
         </>
