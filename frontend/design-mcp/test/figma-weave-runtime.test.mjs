@@ -686,3 +686,51 @@ test('concurrent local model runs keep the bounded prediction cache at its cap',
   assert.equal(runtime.predictions.size, 2)
   runtime.close()
 })
+
+test('#7705 PNG crop and decoding reject invalid dimensions, layout and incomplete image streams',async()=>{
+  const codec=await import('../src/figma-png-codec.mjs')
+  const source={width:2,height:1,rgba:Uint8Array.from([10,20,30,255,40,50,60,255])}
+  assert.deepEqual([...codec.cropRgba(source,1,0,1,1)],[40,50,60,255])
+  for(const n of [NaN,Infinity,.25,-1]) assert.throws(()=>codec.cropRgba(source,n,0,1,1),RangeError)
+  assert.throws(()=>codec.cropRgba({...source,rgba:Buffer.alloc(2)},0,0,1,1),RangeError)
+  const png=codec.encodeRgbaPng(2,1,Buffer.from(source.rgba))
+  assert.throws(()=>codec.decodeRgbaPng(png.subarray(0,png.length-12)),/Incomplete/)
+  const duplicate=Buffer.concat([png.subarray(0,33),png.subarray(8)])
+  assert.throws(()=>codec.decodeRgbaPng(duplicate),/IHDR/)
+  assert.deepEqual([...codec.decodeRgbaPng(png).rgba],[...source.rgba])
+})
+
+test('#7705 image size inspection accepts VP8L and SVG physical lengths and scales percentages to viewBox',async()=>{
+  const {inspectMediaDimensions}=await import('../src/figma-shared.mjs')
+  const webp=Buffer.alloc(25)
+  webp.write('RIFF');webp.write('WEBPVP8L',8);webp[20]=47
+  webp.writeUInt32LE(9 | (19<<14),21)
+  assert.deepEqual(inspectMediaDimensions(webp,'image/webp'),{width:10,height:20})
+  webp.write('VP8X',12)
+  assert.deepEqual(inspectMediaDimensions(webp,'image/webp'),{width:null,height:null})
+  const svg=Buffer.from('<!--'+' '.repeat(8192)+'--><svg width="72pt" height="25%" viewBox="0 0 180 80"/>')
+  assert.deepEqual(inspectMediaDimensions(svg,'image/svg+xml',{allowSvg:true}),{width:96,height:20})
+})
+
+test('#7705 local aliases enforce admission before invoking the runtime, and a failed session cannot leak state',async()=>{
+  const {callCompatibilityTool}=await import('../src/figma-weave-tools.mjs')
+  const controller=new AbortController()
+  const facade={scope:'write',terminalSignal:controller.signal}
+  const ctx={facade,localWeave:true,weaveRuntime:{},call:async()=>({ok:true,documentId:'current',revision:2,session:1})}
+  for(const [name,args] of [
+    ['weave_get_tool_inputs',{toolId:'local:png-crop',version:.5}],
+    ['weave_run_tool',{toolId:'local:png-crop',inputs:{},async:'yes'}],
+    ['weave_run_tool',{toolId:'local:png-crop',inputs:{},deferMs:-1}],
+    ['weave_get_model_run_output',{runId:'run',unknown:true}],
+    ['weave_get_tool_run_output',{runId:'run',sessionId:false}],
+    ['weave_run_model',{modelId:'model',input:1}],
+    ['weave_cancel_tool_run',{toolId:'local:png-crop',runId:42}],
+    ['weave_upload_asset',{toolId:'local:png-crop',fileName:17}],
+  ]) assert.equal((await callCompatibilityTool({...ctx,name,args})).error.code,'invalid_params',name)
+  const create={name:'create_session',args:{fileKey:fileKeyForDocument('other'),description:'Local check'}}
+  assert.equal((await callCompatibilityTool({...ctx,...create})).error.code,'file_key_mismatch')
+  assert.equal(facade.issuedSessionId,undefined)
+  controller.abort()
+  assert.equal((await callCompatibilityTool({...ctx,...create})).error.code,'backend_session_ended')
+  assert.equal(facade.issuedSessionId,undefined)
+})
