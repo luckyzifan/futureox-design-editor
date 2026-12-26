@@ -6,7 +6,7 @@ import { overlayMotionFrames } from './prototype-overlay-motion'
 import { shouldUseTransparentOverlay } from './prototype-preview-layout'
 import { rasterUri } from './raster-assets'
 import { effectivePrototypeInteractions, normalizeSafePrototypeUrl, prototypeEase, prototypeFrameView, type Interaction, type PrototypeEasing, type PrototypeMediaRuntime, type SketchOverlayMotion, type SpringParams } from './prototype'
-import { collectTextLinkHotspots, isAxisAlignedHotspotMatrix, nestedPrototypeLocalClip, planNestedScrollTo, prototypeHotspotStyle, prototypeTextLinkTarget } from './prototype-player-helpers'
+import { collectTextLinkHotspots, interceptsTextLink, isAxisAlignedHotspotMatrix, nestedPrototypeLocalClip, planNestedScrollTo, prototypeHotspotStyle, prototypeTextLinkTarget } from './prototype-player-helpers'
 import { reducedMotionRequested, startTransitionClock } from './prototype-motion'
 import { animatePrototypeScroll } from './prototype-scroll'
 import { useProfessionalDialogText } from './professional-dialog-messages'
@@ -420,10 +420,11 @@ export function Overlay({
             nestedRanges={view.ranges}
           />
         ))}
-      {collectTextLinkHotspots(viewDoc, viewEntries, children, new Set(), new Set(), id => effectivePrototypeInteractions(viewDoc, id).length > 0, normalizeSafePrototypeUrl).map((link, index) => {
+      {collectTextLinkHotspots(viewDoc, viewEntries, children, new Set(), new Set(), id => interceptsTextLink(effectivePrototypeInteractions(viewDoc, id)), normalizeSafePrototypeUrl).map((link, index) => {
         const entry = overlayEntryTable.get(link.id)
         if (!entry) return null
         const node = viewDoc.nodes[link.id]
+        const hover = hotspotEvents(link.id)
         const target = prototypeTextLinkTarget(node, entry, link)
         const clipPath = isAxisAlignedHotspotMatrix(target.entry.matrix)
           ? nestedPrototypeClip(view, overlayEntryTable, target.entry, zoom)
@@ -435,6 +436,9 @@ export function Overlay({
             className="prototype-hotspot prototype-text-link-hotspot"
             data-testid="prototype-text-link-hotspot"
             data-link-url={link.url}
+            data-prototype-owner={link.id}
+            onPointerEnter={hover.onPointerEnter}
+            onPointerLeave={hover.onPointerLeave}
             aria-label={`${link.name || tr('文字链接')}: ${link.url}`}
             title={link.url}
             disabled={blocked(link.id)}

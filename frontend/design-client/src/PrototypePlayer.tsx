@@ -2357,7 +2357,7 @@ export function PrototypePlayer({
                     />
                   )
                 })}
-              <PrototypeTextLinkHotspots doc={doc} entries={entries} entryTable={entryTable} descendants={descendants}
+              <PrototypeTextLinkHotspots hotspotEvents={hotspotEvents} doc={doc} entries={entries} entryTable={entryTable} descendants={descendants}
                 excludeFixedIds={fixedIds} excludeStickyIds={stickyIds} frame={frame} zoom={zoom}
                 disabled={blocked || (!!viewState.transitionFrom && progress < 1)} fallbackLabel={tr('文字链接')} keyPrefix="text-link"
                 clipForEntry={nestedEntries ? (e, localSize) => (isAxisAlignedHotspotMatrix(e.matrix) ? nestedPrototypeClip(nested, nestedEntries, e, zoom) : nestedPrototypeLocalClip(nested.ranges, doc, nestedEntries, e, localSize)) : undefined}
@@ -2401,7 +2401,7 @@ export function PrototypePlayer({
                     {...hotspotEvents(entry.id)}
                   />
                 ))
-              const stickyTextLinks = <PrototypeTextLinkHotspots key={`sticky-text-links-${layer.id}`}
+              const stickyTextLinks = <PrototypeTextLinkHotspots hotspotEvents={hotspotEvents} key={`sticky-text-links-${layer.id}`}
                 doc={doc} entries={entries} entryTable={entryTable} descendants={layer.descendantIds}
                 excludeFixedIds={fixedIds} frame={frame} zoom={zoom} dx={dx} dy={dy} pointerEvents="auto"
                 stickyNodeId={layer.id} stickyPinned={stuck}
@@ -2447,7 +2447,7 @@ export function PrototypePlayer({
                   {...hotspotEvents(e.id)}
                 />
               ))}
-            <PrototypeTextLinkHotspots doc={doc} entries={fixedEntries ?? []} entryTable={fixedEntryTable ?? entryTable}
+            <PrototypeTextLinkHotspots hotspotEvents={hotspotEvents} doc={doc} entries={fixedEntries ?? []} entryTable={fixedEntryTable ?? entryTable}
               descendants={fixedIds} frame={frame} zoom={zoom} pointerEvents="auto"
               disabled={blocked || (!!viewState.transitionFrom && progress < 1)} fallbackLabel={tr('文字链接')} keyPrefix="fixed-text-link"
               onOpenLink={url => setState(currentState => ({ ...currentState, pendingLink: { url, openInNewTab: true, serial: (currentState.pendingLink?.serial ?? 0) + 1 } }))} />

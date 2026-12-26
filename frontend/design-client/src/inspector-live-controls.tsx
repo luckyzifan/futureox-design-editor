@@ -160,11 +160,11 @@ export function LiveDimensionField({
   const variables = sketchGeometryVariables(live.geometryDocument, node.id, live.liveNode, live.units, positionOffset)
   if (field === 'height' && node.board?.kind === 'code-block') return <CalculatedDimension label={label} value={value} />
   if (node.sizing?.[field] === 'relative' && !node.sizing.absolute &&
-      (constraintParent?.layout?.mode === 'horizontal' || constraintParent?.layout?.mode === 'vertical'))
+      (constraintParent?.layout?.mode === 'horizontal' || constraintParent?.layout?.mode === 'vertical' || constraintParent?.layout?.mode === 'grid'))
     return <CalculatedDimension label={label} value={value} />
   const scale = field === 'width' ? live.units.parentX : live.units.parentY
   const parentNode = constraintParent ? live.geometryDocument.nodes[constraintParent.id] ?? constraintParent : undefined
-  const parentSize = parentNode && !constraintFlow && (parentNode.kind === 'frame' || parentNode.kind === 'group')
+  const parentSize = parentNode && (!constraintFlow || node.sizing?.absolute) && (parentNode.kind === 'frame' || parentNode.kind === 'group')
     ? Math.max(parentNode[field], parentNode.kind === 'group' ? selectionLocalBounds(live.geometryDocument, parentNode.id)[field] : 0) * scale : undefined
   return <NumberField historyLabel={label} diagnosticFamily={field === 'width' ? 3 : 4} unit="length" label={label}
     value={value} min={0.01} liveDimensionSteps={uiMode === 'sketch'} variables={uiMode === 'sketch' ? variables : undefined}

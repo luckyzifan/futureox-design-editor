@@ -1,6 +1,28 @@
 import { expect, test } from 'vitest'
-import { blank, node } from '../model'
-import { pageShapeHistoryCandidate } from './resident-frame-history'
+import { blank, effect, node } from '../model'
+import { pageShapeHistoryCandidate, resizingBoard } from './resident-frame-history'
+
+test('only a complex clipped page root changing dimensions asks for an early exact viewport', () => {
+  const d = blank(), board = node('frame'), page = d.pages[0]
+  page.children.push(board.id)
+  d.nodes[board.id] = board
+  for (let i = 0; i < 20; i++) {
+    const child = node('rectangle')
+    board.children.push(child.id)
+    d.nodes[child.id] = child
+  }
+  const next = { ...d, nodes: { ...d.nodes, [board.id]: { ...board, width: board.width + 1 } } }
+  expect(resizingBoard(d, next, page.id, board)).toBe(true)
+  expect(resizingBoard(d, next, page.id, { ...board })).toBe(false)
+  expect(resizingBoard(d, next, 'missing', board)).toBe(false)
+  expect(resizingBoard(d, { ...next, pages: [...d.pages] }, page.id, board)).toBe(false)
+  next.nodes[board.id].effects = [{ ...effect('background-blur'), sketchBackdrop: true, visible: true }]
+  expect(resizingBoard(d, next, page.id, board)).toBe(false)
+  next.nodes[board.id].effects = []
+  next.nodes[board.id].width = board.width
+  next.nodes[board.id].transform = [0, 1, -1, 0, 0, 5]
+  expect(resizingBoard(d, next, page.id, board)).toBe(false)
+})
 
 test.each(['rectangle', 'ellipse'] as const)('a final %s keeps the previous frame eligible after deselection', kind => {
   const from = blank(), root = node('frame', 0, 0, 240, 240)

@@ -3304,8 +3304,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       e.preventDefault()
       hoverPoint.current = { x: e.clientX, y: e.clientY }
       suspendNavigationHover()
-      // Coalesced base: wheel deltas are incremental, so accumulate against
-      // the pending write instead of the last committed editor view.
+      // Wheel deltas accumulate against the pending camera.
       const v = pendingBase()
       // A native Chromium pinch synthesizes ctrlKey without a physical Ctrl
       // keydown. Track keyboard modifiers separately so Ctrl/⌘+wheel keeps
@@ -3342,6 +3341,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         }, quietMs)
       }
       if (nativeSource && next.zoom !== v.zoom) sourceWheel.current = {token:nativeSource.token, view:next}
+      wheelModifiers.acceptZoom(e, next, !pinch && !drag.current && next.zoom !== v.zoom)
       recordNavigationInput(editor, e, wheelSize, next, pinch)
       scheduleView(next)
     }

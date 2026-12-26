@@ -99,7 +99,7 @@ import { captureViewportPreview, reusableViewportPreview, viewportPreviewDeviceK
 let nextTerminalQualitySequence = 0
 const NATIVE_HISTORY_MIN_SETTLE_MS = 1000
 
-import { historyViewportMatches, nativeHistoryFrame, pageShapeHistoryCandidate, selectionSubtreeExceeds, tileWorldRect, type DisplayFrame, type PaintedTile } from './resident-frame-history'
+import { historyViewportMatches, nativeHistoryFrame, pageShapeHistoryCandidate, resizingBoard, selectionSubtreeExceeds, tileWorldRect, type DisplayFrame, type PaintedTile } from './resident-frame-history'
 export { tileWorldRect }
 
 
@@ -1349,7 +1349,8 @@ export function ProgressiveSurfaceImpl(
       const canonical = import.meta.env.VITE_DESIGN_WHOLE_VIEWPORT_REFINE !== '0' && ctx.residentDisplay &&
         ctx.backend === 'webgpu' && !ctx.hdrCompositing && !ctx.grid && !ctx.checkerboard && !ctx.pixelPreview &&
         Math.ceil(ctx.width * ctx.dpr) * Math.ceil(ctx.height * ctx.dpr) <= 4_194_304 &&
-        needsEffectViewport(ctx.filteredContent, ctx.sketchBackdropContent, ctx.historyLeaf, event.kind !== 'edit')
+        needsEffectViewport(ctx.filteredContent, ctx.sketchBackdropContent, ctx.historyLeaf, event.kind !== 'edit' ||
+          ctx.rasterProfile === 'analytic' && resizingBoard(ctx.doc, nextDoc, ctx.pageId, ctx.historyLeaf))
       const repairTiles = !canonical && ctx.residentDisplay && ctx.backend === 'webgpu' && ctx.rasterProfile === 'analytic' &&
         !ctx.grid && !ctx.checkerboard && !ctx.pixelPreview && ctx.renderScale <= 64 &&
         savedPlan && savedPlan.pageId === ctx.pageId && savedPlan.width === ctx.width &&
@@ -2593,9 +2594,7 @@ export function ProgressiveSurfaceImpl(
     if (movingDetailAvailable && (filteredContent || detailInsteadOfPreview || coalescedInwardRefinement) && navigationZoom.sample) {
       const refinementScope = JSON.stringify([contract.revision, width, height, dpr, generation,
         previewDevice.current.client === c ? previewDevice.current.key : undefined])
-      // Coalesce inward zoom focal checkpoints to ~1.41× half-octave steps so
-      // continuous 120Hz wheel ticks promote crisp cursor-focal patches (#59)
-      // without flooding the worker with 20+ immediately-superseded densities (#1507).
+      // Group moving focal requests by half-octave and pan cell.
       const zoomBand = Math.floor(Math.log2(Math.max(requestedView.zoom, 1e-4)) * 2)
       const panCellX = Math.round(-requestedView.x / Math.max(1e-4, requestedView.zoom * 192))
       const panCellY = Math.round(-requestedView.y / Math.max(1e-4, requestedView.zoom * 192))
@@ -2605,6 +2604,7 @@ export function ProgressiveSurfaceImpl(
       navigationCost.reset(refinementScope)
       // Read per demand so a cross-display move updates the refinement window.
       navigationRefinement.update({ continuous: !coalescedInwardRefinement || zoomOutCoverage,
+        coveredOverviewZoom: coalescedInwardRefinement && subUnitCoveredZoomIn && !zoomOutCoverage ? requestedView.zoom : undefined,
         budgetMs: navigationRefinementBudgetMs(currentTileSchedulePolicy().displayFrequencyHz), scope: refinementScope, sequence: refinementSequence,
         current: () => current() && latestNavigationZoom.current.active && !latestNavigationZoom.current.suspended &&
           latestContext.current.visible !== false && coverageGeneration.current === generation,
@@ -2691,14 +2691,14 @@ export function ProgressiveSurfaceImpl(
           let delivered = false
           const gutter = primary.gutter ?? 1
           const tileBounds = primary.zoom > 0 ? {
-            density: primary.zoom,
+            density: primary.zoom, inward: focalPatch.length > 0 || navigationZoom.zoomingIn === true && !zoomOutCoverage,
             x: (primary.x + gutter - (primary.phaseX ?? 0)) / primary.zoom,
             y: (primary.y + gutter - (primary.phaseY ?? 0)) / primary.zoom,
             width: (primary.width - 2 * gutter) / primary.zoom,
             height: (primary.height - 2 * gutter) / primary.zoom,
           } : undefined
           if (tileBounds && [tileBounds.x, tileBounds.y, tileBounds.width, tileBounds.height].every(Number.isFinite) &&
-              tileBounds.width > 0 && tileBounds.height > 0) refinementTile.current = { ...tileBounds, inward: focalPatch.length > 0 || navigationZoom.zoomingIn === true && !zoomOutCoverage }
+              tileBounds.width > 0 && tileBounds.height > 0) refinementTile.current = tileBounds
           const receiveRefinement = (result: TileResult) => {
             if (sameContent() && coverageGeneration.current === generation &&
                 (!deviceAtStart || previewDevice.current.client === c && previewDevice.current.key === deviceAtStart)) {

@@ -1,6 +1,45 @@
 use super::*;
 use crate::facet::sample_node;
 
+#[test]
+fn page_leaf_delete_stages_metadata_and_store_before_commit() {
+    let mut api = GraphApi::new(&document_json()).unwrap();
+    let original = api.document_json();
+    let frame = api.store.arc_ptr("f1");
+    let scope = EditScope { source: EditSource::User, ..Default::default() };
+    let json = serde_json::to_string(&sample_node("remove-me", "rectangle")).unwrap();
+    api.append_page_leaf_scoped("p1", 1, &json, scope).unwrap();
+    let appended = api.document_json();
+    let handle = api.node_handle("remove-me");
+    let revision = api.revision;
+    for (page, index, id) in [("p1", 0, "remove-me"), ("p1", 1, "f1"), ("p2", 1, "remove-me")] {
+        assert!(api.remove_page_leaf_scoped(page, index, id, scope).is_err());
+    }
+    api.set_document_readonly(true);
+    assert!(matches!(api.remove_page_leaf_scoped("p1", 1, "remove-me", scope), Err(Error::ReadOnly)));
+    api.set_document_readonly(false);
+    assert_eq!(api.revision, revision);
+    assert_eq!(api.undo_depth(), 1);
+    assert_eq!(api.document_json(), appended);
+    assert!(api.node_exists(handle));
+    api.remove_page_leaf_scoped("p1", 1, "remove-me", scope).unwrap();
+    assert!(!api.node_exists(handle));
+    assert_eq!(api.document_json(), original);
+    assert_eq!(api.store.arc_ptr("f1"), frame);
+    assert!(api.undo().unwrap());
+    assert_eq!(api.document_json(), appended);
+    assert!(!api.node_exists(handle));
+    assert!(api.derived.get().is_none());
+    let fresh = api.node_handle("remove-me");
+    let sibling = api.node_handle("f1");
+    assert!(api.node_exists(fresh));
+    assert!(api.redo().unwrap());
+    assert!(!api.node_exists(fresh));
+    assert!(api.node_exists(sibling));
+    assert!(api.derived.get().is_none());
+    assert_eq!(api.document_json(), original);
+}
+
 // Graph projections include explicit defaults. A compact replacement must
 // recover the exact input bytes, including signed zero, after a graph read.
 // Check both projections so extra, missing or reordered graph fields also fail.

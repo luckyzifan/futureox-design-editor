@@ -2,7 +2,7 @@ import { identity, type Bounds, type DesignDocument, type DesignNode, type Matri
 import type { CommittedEditReceipt, Editor } from './engine'
 import { allParents, apply, around, bounds, boxPoints, inverse, multiply, scene, subtreeWorldBox, translate, tryInverse, unionBounds, worldMatrix } from './geometry'
 import { repeatAfterLocalTransform } from './repeat-transforms'
-import { hasFlippedFrameChanges, mirrorFlippedFrameNode } from './figma-flip'
+import { hasFlippedFrameChanges, hasLockedFlippedLayoutChild, mirrorFlippedFrameNode } from './figma-flip'
 import type { AlignCommand } from './align-engine'
 import { uprightTransformPatches, type WorldTransformTarget } from './text-transform'
 import { isEffectivelyLocked } from './layer-lock'
@@ -271,6 +271,8 @@ export function multiFrameLocalTransform(
   if (!targets.length) return false
   const patches = uprightTransformPatches(doc, targets, parents, { keepFramesUpright, frameFlips: flips })
   const targetIds = Object.keys(patches)
+  if (hasLockedFlippedLayoutChild(doc, flips, parents) ||
+      (flips.size && targetIds.some(id => isEffectivelyLocked(doc, id, parents)))) return false
   if (!targetIds.length && !hasFlippedFrameChanges(doc, flips)) return true
   const result = editor.change(label, (draft) => {
     for (const id of targetIds) {

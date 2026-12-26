@@ -1318,7 +1318,7 @@ const fullNativeViewport = session.native === true && coversDisplay && ownsSelec
         const fullNativePose = fullNativeViewport
         const fullNativeAffine = fullNativeViewport && session.affine === true
         const clippedTranslation = fullNativeViewport && session.clippedBoard === true && !session.affine
-const terminalTransport = session.native && !session.affine && ownsSelection && !session.scene.interactionLocalFootprint
+        const terminalTransport = session.native && (!session.affine || fullNativeAffine) && ownsSelection && !session.scene.interactionLocalFootprint
           ? 'confirmed-curves' : 'inline-lz4'
         const terminalOptions = clippedTranslation ? session.terminalOptions : undefined
         const boundedTextPatch = session.boundedLeaf && !session.affine && ids.length === 1 &&
@@ -3438,8 +3438,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                     if (pose) output=repair.finish(pose.id,pose)
                     if (!output) {
                       const at=performance.now()
-                      // The native compiler checks that stroke-only Gaussian
-                      // inputs cannot reach this exact translated damage.
+                      // The compiler verifies the Gaussian halo for translated damage.
                       const cullEmptyGaussian = import.meta.env.VITE_DESIGN_CULL_RELEASE_GAUSSIAN !== '0' &&
                         repairDamage.translationOnly === true && renderOptions.rasterProfile === 'analytic' &&
                         renderOptions.gpuAnalyticRegions && executionPolicy.desktopFullMath &&
@@ -3453,7 +3452,8 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                       let scene: GpuScene
                       if (basis) scene = basis.scene
                       else {
-                        const packet = await compilePacket(kernel,options,repairWait.controller.signal)
+                        const reuse = kernel.canPrepareConcurrently && !request.referenceGpu && !request.debug && !progressiveBlurCommit
+                        const packet = await compilePacket(kernel,options,repairWait.controller.signal, reuse && repairDamage.translationOnly && region.w * region.h >= 262144 ? 'confirmed-curves' : 'exact')
                         scene = decodeScenePacket(packet)
                         if (progressiveRepairNode) basis=progressiveBasis(kernel,packet,driver,owner,options,contract,progressiveRepairNode)
                         if (basis) {
@@ -3553,7 +3553,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                     captureViewport: { x: region.x, y: region.y, w: region.width, h: region.height },
                     ...(focusCapture && { prepareViewport: { x: crop.x, y: crop.y, w: width, h: height } }),
                     gpuAnalyticRegions: (focusCapture || wholeViewportCapture) && renderOptions.gpuAnalyticRegions,
-                  }), packetWait?.controller.signal)
+                  }), packetWait?.controller.signal, wholeViewportCapture && kernel.canPrepareConcurrently && !request.referenceGpu ? 'confirmed-curves' : 'exact')
                   return { packet, compileMs: performance.now() - at }
                 }
                 let compileMs = 0, graphMs = 0, finishMs = 0, checkpointMs = 0, drawCalls = 0, peakTextureBytes = 0

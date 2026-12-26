@@ -56,7 +56,7 @@ const PREVIEW_SHAPES = 32
 const PREVIEW_DEPTH = 8
 const PREVIEW_TEXT_LENGTH = 64
 
-function curveCommandsPath(commands: readonly CurveCommand[]): string {
+export function curveCommandsPath(commands: readonly CurveCommand[]): string {
   const parts: string[] = []
   for (const command of commands) {
     if (command === 'close') {
