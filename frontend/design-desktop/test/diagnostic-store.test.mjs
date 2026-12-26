@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import {chmod, mkdir, mkdtemp, readdir, readFile, stat, symlink, writeFile, rm} from 'node:fs/promises'
+import {chmod, mkdir, mkdtemp, realpath, readdir, readFile, stat, symlink, writeFile, rm} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import path from 'node:path'
 import {createDiagnosticStore, browserDiagnosticAdapter, installDiagnosticHooks, isCancelledDiagnostic, DIAGNOSTIC_LIMIT, DIAGNOSTIC_BYTES, classifyDiagnostic, parseDiagnostics, parseDiagnosticExport, sanitizeDiagnostic, normalizeDiagnosticSeverity} from '../src/diagnostic-store.mjs'
@@ -157,7 +157,7 @@ test('CPU: diagnostic file adapter enforces owner-only modes, rejects symlinks a
 })
 
 test('CPU: diagnostic exports preserve exportedAt, normalize warn severity and reject symlink targets (#5984)', { skip: process.platform === 'win32' }, async t => {
- const dir = await mkdtemp(path.join(tmpdir(), 'design-diagnostics-export-'))
+ const dir = await mkdtemp(path.join(await realpath(tmpdir()), 'design-diagnostics-export-'))
  t.after(() => rm(dir, { recursive: true, force: true }))
  const now = Date.now()
  const raw = JSON.stringify({ schema: 1, exportedAt: 1700000000000, dropped: 3, records: [{ time: 1, severity: 'warn', component: 'desktop', code: 'HOST_ERROR', operation: 'window-state-save', message: 'secret', path: '/private' }] })

@@ -100,6 +100,17 @@ This test setting is stripped from the renderer environment. Each fresh process
 has a 1536 MiB working-set limit and a 60 s wall-clock limit (180 s for glass
 with texture). The OS graphics driver may reuse its shader cache.
 
+For Windows byte-renderer changes, run
+`node scripts/check-windows-native-gpu.mjs --byte-glass` from this directory.
+It adds a 48 × 48 fractional glass lens over a three-stop gradient to all five
+backends. The four-plane byte resolve has its own 180 s process deadline and
+must match both CPU outputs byte for byte. Run separately with
+`FUTUREOX_TEST_GPU_PREFERENCE=discrete` and `integrated` on dual-GPU hosts.
+The same preference works with `node scripts/check-render-backends.mjs --windows-interaction`.
+On a mixed-vendor machine set `FUTUREOX_TEST_GPU_VENDOR` to the expected WebGPU
+vendor for that run. The test checks the active canvas label and the adapter.
+A vendor alone cannot distinguish two GPUs from the same manufacturer.
+
 The Windows Electron pass also runs `--check-windows-samplers`. It builds
 the managed material, point and index samplers in both orders on separate
 hardware devices and compares all RGBA32F words for integer and fractional

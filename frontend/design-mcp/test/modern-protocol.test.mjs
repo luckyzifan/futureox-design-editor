@@ -312,3 +312,16 @@ test('claimed modern client identity and capabilities cannot expand a read-only 
   f.send(request(2, 'tools/call', { name: 'design_document_change', arguments: { documentId: 'x', session: 1, expectedRevision: 1 } }, forged))
   assert.equal((await f.wait(2)).error.code, -32602); assert.equal(mutations, 0)
 })
+
+test('legacy ping pins the transport and a rejected modern request consumes no session budget', async t => {
+  const legacy = fixture(t)
+  legacy.send({ jsonrpc: '2.0', id: 1, method: 'ping' })
+  assert.deepEqual((await legacy.wait(1)).result, {})
+  legacy.send(request(2, 'tools/list'))
+  assert.equal((await legacy.wait(2)).error?.code, -32602)
+  const modern = fixture(t, {}, { pendingInputBytes: 1024, sessionRequests: 1 })
+  modern.send(request(1, 'tools/list', { padding: 'x'.repeat(1024) }))
+  assert.match((await modern.wait(1)).error.message, /Pending input/)
+  modern.send(request(1, 'tools/list'))
+  assert.equal((await modern.wait(2)).result?.tools[0].name, descriptor.name)
+})

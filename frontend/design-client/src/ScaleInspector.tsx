@@ -5,7 +5,7 @@ import { DraftInput } from './DraftInput'
 import { AppSelect } from './AppSelect'
 import { scaleInputFactor, selectionScaleFrame } from './selection-scale'
 import { interfacePreference } from './interface-preference'
-import { scaleSelectedVectorVertices, selectedVectorScaleFrame } from './vector-vertex-scale'
+import { hasVertexScaleSelection, scaleSelectedVectorVertices, selectedVectorScaleFrame } from './vector-vertex-scale'
 import { lockedSelectionIds } from './canvas-menu-model'
 
 const anchors = ['左上', '上中', '右上', '左中', '中心', '右中', '左下', '下中', '右下']
@@ -44,7 +44,7 @@ export function ScaleInspector({ editor, embedded = false }: { editor: Editor; e
   const width = liveFactor !== undefined ? frame.width * liveFactor : (vertexFrame ? frame.width : livePatch?.width ?? frame.width)
   const height = liveFactor !== undefined ? frame.height * liveFactor : (vertexFrame ? frame.height : livePatch?.height ?? frame.height)
   const multiplier = liveFactor ?? (frame.width > 0 ? width / frame.width : 1)
-  const disabled = s.busy || !!lockedSelectionIds(editor).length || !ids.length
+  const disabled = (hasVertexScaleSelection(s) && !vertexFrame) || s.busy || !!lockedSelectionIds(editor).length || !ids.length
   const exit = () => {
     editor.set({ tool: vertexFrame ? 'vector' : 'select' })
     document.querySelector<HTMLElement>('[data-testid="canvas"]')?.focus({ preventScroll: true })

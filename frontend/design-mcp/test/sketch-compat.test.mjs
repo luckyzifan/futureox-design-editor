@@ -231,7 +231,12 @@ test('local comments read, reply, create, edit and delete only through present r
       assert.equal((await facade.callTool('edit_comment', { ...fence, text: 'Edited', annotationID: 'thread-1', messageID: 'm2' })).result.message.text, 'Edited')
       assert.equal((await facade.callTool('delete_comment', { ...fence, annotationID: 'thread-1', messageID: 'm2' })).result.messageId, 'm2')
       assert.equal((await facade.callTool('delete_comment', { ...fence, annotationID: 'thread-1' })).result.id, 'thread-1')
-      assert.deepEqual(requests.slice(-6).map(request => request.method), ['review.reply', 'document.get', 'review.create', 'review.edit', 'review.deleteMessage', 'review.delete'])
+      assert.deepEqual(requests.slice(-14).map(request => request.method), [
+        'document.get', 'review.list', 'review.reply', 'document.get', 'review.create',
+        'document.get', 'review.list', 'review.edit', 'document.get', 'review.list', 'review.deleteMessage',
+        'document.get', 'review.list', 'review.delete',
+      ])
+      assert.ok(requests.slice(-14).every(request => request.expectedRevision === fence.expectedRevision))
       assert.equal((await facade.callTool('save_comment', { ...fence, expectedRevision: 8, text: 'Stale', annotationID: 'thread-1' })).error.code, 'revision_mismatch')
       assert.equal((await facade.callTool('save_comment', { text: 'Missing guard', annotationID: 'thread-1' })).error.code, 'invalid_params')
       assert.equal((await facade.callTool('save_comment', { ...fence, targetDocumentID: 'other', text: 'Wrong doc', annotationID: 'thread-1' })).error.code, 'document_mismatch')
@@ -1534,6 +1539,17 @@ test('#7474 get_symbol_overrides blocks protected pages, honors nested group & c
   }
 
   // Visible-page instance instantiating a master stored on a library page still works.
+  for (const depth of [1, 65]) {
+    const extraNodes = new Map()
+    for (let i = 1; i <= depth; i++) {
+      extraNodes.set('n' + i, { parentId: i === 1 ? 'missing' : 'n' + (i - 1), node: { id: 'n' + i, kind: 'group', children: [] } })
+    }
+    const deep = makeFixture({ extraNodes, instanceMeta: { inst_main: { pageId: undefined, parentId: 'n' + depth } } })
+    const blocked = await deep.callTool('get_symbol_overrides', {
+      targetDocumentID: doc.id, instanceID: 'inst_main', expectedSession: 9, expectedRevision: 15,
+    })
+    assert.equal(blocked.error?.code, 'not_found')
+  }
   const visibleOfLib = await facade.callTool('get_symbol_overrides', {
     targetDocumentID: doc.id, instanceID: 'inst_using_lib_comp', expectedSession: 9, expectedRevision: 15,
   })
@@ -1596,4 +1612,91 @@ test('#7645 internal pages, bounded string versions and grid maximums',async()=>
     fixture.nodes.frame.kind=kind
     assert.equal((await load().callTool('get_layer_tree_summary',{})).ok,false)
   }
+})
+
+test('library inventory covers both native catalogues and rejects incomplete or conflicting snapshots', async () => {
+  const read = patch => new SketchCompatibilityBackend({
+    connect: async () => native({ ...success, result: { ...doc, ...patch } }).backend,
+  }).callTool('get_libraries', {})
+  const libraries = { first: { name: 'First', pageId: 'lib' } }
+  const result = await read({ libraries, designSystem: { libraries: { ...libraries, second: { name: 'Second' } } } })
+  assert.deepEqual(result.result.libraries.map(row => row.id), ['first', 'second'])
+  for (const patch of [{ libraries, name: undefined }, { libraries: [] },
+    { libraries, designSystem: { libraries: { first: { name: 'Conflicting' } } } }]) {
+    assert.equal((await read(patch)).error?.code, 'invalid_document_snapshot')
+  }
+})
+
+async function readLocalAssets(kind, snapshot) {
+  const reads = ['component.list', 'style.list'].map(name => ({ ...method, name }))
+  const { backend } = native({ ...success, result: { id: doc.id, ...snapshot } }, [method, ...reads])
+  return new SketchCompatibilityBackend({ connect: async () => backend }).callTool('get_design_assets', { kind })
+}
+
+test('local assets exclude internal pages, external component descendants and inherited node keys', async () => {
+  const symbol = id => ({ id, name: id, kind: 'frame', component: {} })
+  const template = id => ({ id, name: id, kind: 'frame', sketchTemplate: true })
+  const nodes = { local: symbol('local'), hidden: symbol('hidden'), template: template('template'),
+    set: { id: 'set', componentSet: true, children: ['variant'] }, variant: symbol('variant') }
+  const snapshot = {
+    nodes, nodeCount: Object.keys(nodes).length,
+    designSystem: { libraries: { kit: { componentIds: ['set'] } } },
+    pages: [{ id: 'page', children: ['set', 'local', 'variant'] },
+      { id: 'internal', internalOnly: true, children: ['hidden', 'template'] }],
+  }
+  assert.deepEqual((await readLocalAssets('symbol', snapshot)).result.items, [{ id: 'local', name: 'local' }])
+  assert.deepEqual((await readLocalAssets('frame-template', snapshot)).result.items, [])
+  assert.deepEqual((await readLocalAssets('frame-template', { ...snapshot, designSystem: undefined })).result.items, [])
+  const bad = await readLocalAssets('symbol', { ...snapshot, pages: [{ id: 'p', children: ['toString'] }] })
+  assert.equal(bad.error?.code, 'invalid_assets_snapshot')
+})
+
+test('missing style collections are empty, foreign UUIDs ignore case and corrupt swatch receipts fail closed', async () => {
+  const absent = await readLocalAssets('layer-style', { designSystem: { collections: {}, variables: {} } })
+  assert.deepEqual(absent.result?.items, [])
+  const a = 'aabbccdd-1111-2222-3333-444455556666'
+  const b = '11223344-aaaa-bbbb-cccc-ddddeeeeffff'
+  const styles = Object.fromEntries([a, b, 'alias', 'local'].map(name => [name, { name, kind: 'paint' }]))
+  const sketchContainers = {
+    foreignLayerStyles: [{ localSharedStyle: { do_objectID: a.toUpperCase() } }],
+    sharedStyleIds: { [a]: 'alias' }, sketchInstalledStyles: { [b.toUpperCase()]: 'library' },
+  }
+  const result = await readLocalAssets('layer-style', { designSystem: { styles, sketchContainers } })
+  assert.deepEqual(result.result.items, [{ id: 'local', name: 'local' }])
+  for (const entry of [null, 'broken', { localSwatch: { do_objectID: 123 } }]) {
+    const reply = await readLocalAssets('color-swatch', { designSystem: { variables: {},
+      sketchContainers: { sketchSwatchVariables: {}, foreignSwatches: [entry] } } })
+    assert.equal(reply.error?.code, 'invalid_assets_snapshot')
+  }
+})
+
+test('overview reconciles unmounted trees without disclosing archived layers or accepting incomplete snapshots', async () => {
+  const read = async nodes => {
+    const result = { ...doc, nodeCount: 1 + Object.keys(nodes).length, nodes: { ...doc.nodes, ...nodes } }
+    const { backend } = native({ ...success, result })
+    return new SketchCompatibilityBackend({ connect: async () => backend }).callTool('get_document_info', {})
+  }
+  const hidden = { ...doc.nodes.frame, id: 'hidden', name: 'Archived', component: {}, children: ['c'] }
+  const child = { ...doc.nodes.frame, id: 'c' }
+  const answer = await read({ hidden, c: child })
+  assert.equal(answer.ok, true)
+  assert.equal(answer.result.pages[0].layerCount, 1)
+  assert.doesNotMatch(JSON.stringify(answer), /Archived/)
+  for (const nodes of [{ hidden }, { hidden, c: { ...child, children: ['hidden'] } }, { wrong: child }]) {
+    assert.equal((await read(nodes)).error?.code, 'invalid_document_snapshot')
+  }
+})
+
+test('run_code checks an optional revision before dispatch and pins the verified revision on execution', async () => {
+  const { backend, requests } = native(success, [method], { documentId: doc.id, session: 5 }, 'write')
+  const facade = new SketchCompatibilityBackend({ connect: async () => backend })
+  assert.ok((await facade.listTools()).find(t => t.name === 'run_code').inputSchema.properties.expectedRevision)
+  const run = expectedRevision => facade.callTool('run_code', { code: 'return 1', expectedRevision })
+  for (const invalid of [-1, null, 0.5]) assert.equal((await run(invalid)).error.code, 'invalid_params')
+  assert.equal(requests.length, 0)
+  assert.equal((await run(8)).error.code, 'revision_mismatch')
+  assert.equal(requests.some(r => r.method === 'sketch.run'), false)
+  assert.equal((await run(9)).ok, true)
+  assert.equal(requests.at(-1).method, 'sketch.run')
+  assert.equal(requests.at(-1).expectedRevision, 9)
 })

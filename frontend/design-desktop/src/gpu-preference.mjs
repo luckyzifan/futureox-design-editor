@@ -170,8 +170,8 @@ export function parseGpuColdStartReference(value) {
  * strictly disabled on non-win32 platforms and cpuOnly launches, and disabled
  * on Windows with `off`. */
 export function selectGpuColdStartReference(value, { platform = process.platform, cpuOnly = false } = {}) {
-  if (platform !== 'win32' || cpuOnly) return false
   const setting = parseGpuColdStartReference(value)
+  if (platform !== 'win32' || cpuOnly) return false
   return setting === 'on' || setting === 'auto'
 }
 
@@ -195,8 +195,8 @@ export function parseGpuColdStartPrograms(value) {
  * (`auto`) on Windows GPU launches; strictly disabled on non-win32 platforms and
  * cpuOnly launches, and disabled on Windows with `off`. */
 export function selectGpuColdStartPrograms(value, { platform = process.platform, cpuOnly = false } = {}) {
-  if (platform !== 'win32' || cpuOnly) return false
   const setting = parseGpuColdStartPrograms(value)
+  if (platform !== 'win32' || cpuOnly) return false
   return setting === 'on' || setting === 'auto'
 }
 
@@ -225,7 +225,6 @@ export function parseNativeRenderTimeoutMs(value) {
  * both select the host default; an invalid value fails closed instead of
  * silently falling back. */
 export function selectNativeRenderTimeoutMs(value, { platform = process.platform } = {}) {
-  if (platform !== 'win32') return DEFAULT_NATIVE_RENDER_TIMEOUT_MS
-  if (value === undefined || value === 'auto') return WINDOWS_NATIVE_RENDER_TIMEOUT_MS
-  return parseNativeRenderTimeoutMs(value)
+  const timeout = value === undefined || value === 'auto' ? WINDOWS_NATIVE_RENDER_TIMEOUT_MS : parseNativeRenderTimeoutMs(value)
+  return platform === 'win32' ? timeout : DEFAULT_NATIVE_RENDER_TIMEOUT_MS
 }

@@ -5,7 +5,9 @@ import { allParents, apply, bounds, multiply, translate, worldMatrix, type Paren
 import { unionBounds } from './commands/affine'
 import { interfacePreference } from './interface-preference'
 import { kernelBounds } from './kernel/picking'
-import { isEffectivelyLocked } from './layer-lock'
+import { isEffectivelyHidden, isEffectivelyLocked } from './layer-lock'
+import { canEnterOutlineEdit } from './figma-basic-ops'
+import { commitPendingEdits } from './pending-edits'
 import { node as createNode, type Bounds, type DesignDocument, type DesignNode, type Matrix, type Network, type Point } from './model'
 import { unbindBindingsPatch } from './node-binding-unbind'
 import { unbindNodeProperties } from './node-bindings'
@@ -16,6 +18,22 @@ import { safeInverseMatrix } from './canvas-sketch-pen-resume'
 import { isVectorEditableNode } from './vector-editing-depth'
 import { pointNetworkPatch } from './vector-point-corners'
 import { selectedVectorVertexEntries, vertexIdsForNode } from './vector-vertex-key'
+
+const scaleMessages = {
+  en: {
+    scale: 'Scale vector vertices', factor: 'Scale must be between 0.01 and 10000.',
+    anchor: 'Invalid scale anchor.', extent: 'The scaled vector exceeds the document size limit.',
+  },
+  'zh-CN': {
+    scale: '等比缩放矢量顶点', factor: '缩放倍率应在 0.01 到 10000 之间',
+    anchor: '缩放锚点无效', extent: '缩放后矢量尺寸超出文档允许范围',
+  },
+}
+const messages = () => scaleMessages[interfacePreference.getSnapshot().locale]
+
+export function hasVertexScaleSelection(state: Editor['state']) {
+  return !!state.vectorEditLatched && !!(state.editingVertices?.length || state.editingVertex)
+}
 
 export type VectorVertexScaleFrame = {
   box: Bounds
@@ -76,8 +94,8 @@ export function selectedVectorScaleFrame(
   const protectedScope = createProtectedNodeScope(doc, parentMap)
   // Atomic lock & protected-page rejection: never silently skip locked or
   // protected layers and partially scale unlocked siblings in a mixed selection (#7393).
-  if (selection.some(id => doc.nodes[id] && (
-    isEffectivelyLocked(doc, id, parentMap) ||
+  if (selection.some(id => !canEnterOutlineEdit(doc.nodes[id], doc) || (
+    isEffectivelyHidden(doc, id, parentMap) || isEffectivelyLocked(doc, id, parentMap) ||
     protectedNodeReason(doc, id, protectedScope) !== null
   ))) return null
   let minX = Infinity
@@ -90,7 +108,7 @@ export function selectedVectorScaleFrame(
 
   for (const id of selection) {
     const node = doc.nodes[id]
-    if (!node || node.children.length || node.instanceOrigin || !isVectorEditableNode(node)) continue
+    if (!isVectorEditableNode(node) || node.children.length) return null
     const targetIds = vertexIdsForNode(entries, id)
     if (!targetIds.length) continue
     let network: Network
@@ -98,22 +116,35 @@ export function selectedVectorScaleFrame(
       network = editablePointNetwork(node, sketch)
     } catch (error) {
       void error
-      continue
+      return null
     }
     const matrix = worldMatrix(doc, id, parentMap)
-    if (!matrix.every(Number.isFinite)) continue
+    if (!matrix.every(Number.isFinite) || !safeInverseMatrix(matrix)) return null
     const targetSet = new Set(targetIds)
     const matched = new Set<string>()
     for (const vertex of network.vertices) {
       if (!targetSet.has(vertex.id)) continue
       matched.add(vertex.id)
       const world = apply(matrix, vertex)
-      if (!Number.isFinite(world.x) || !Number.isFinite(world.y)) continue
+      if (!Number.isFinite(world.x) || !Number.isFinite(world.y)) return null
       if (world.x < minX) minX = world.x
       if (world.y < minY) minY = world.y
       if (world.x > maxX) maxX = world.x
       if (world.y > maxY) maxY = world.y
       vertexCount++
+    }
+    // Only a fully selected segment scales as one curve. Measure its actual
+    // extrema in world space, excluding handles on incident unselected edges.
+    const edges = network.edges.filter(edge => (edge.c1 || edge.c2) && matched.has(edge.from) && matched.has(edge.to))
+    if (edges.length) {
+      const probe = createNode('vector')
+      probe.network = { vertices: network.vertices.filter(v => matched.has(v.id)), edges, fillRule: network.fillRule }
+      const box = kernelBounds(probe, matrix)
+      if (!box) return null
+      minX = Math.min(minX, box.x)
+      minY = Math.min(minY, box.y)
+      maxX = Math.max(maxX, box.x + box.width)
+      maxY = Math.max(maxY, box.y + box.height)
     }
     if (matched.size > 0) {
       layerIds.push(id)
@@ -162,10 +193,10 @@ export function scaleNetworkVertices(
   localPivot: Point,
 ): Network {
   if (!Number.isFinite(factor) || factor < 0.01 || factor > 1e4) {
-    throw new Error('缩放倍率应在 0.01 到 10000 之间')
+    throw new Error(messages().factor)
   }
   if (!Number.isFinite(localPivot.x) || !Number.isFinite(localPivot.y)) {
-    throw new Error('缩放锚点无效')
+    throw new Error(messages().anchor)
   }
   const scalePoint = (point: Point): Point => ({
     x: clamp(localPivot.x + (point.x - localPivot.x) * factor, -1e7, 1e7),
@@ -224,7 +255,7 @@ function normalizeScaledNetwork(
     return null
   }
   if (box.width > 1e7 || box.height > 1e7) {
-    throw new Error('缩放后矢量尺寸超出文档允许范围')
+    throw new Error(messages().extent)
   }
   const normalized = shiftNetworkToOrigin(scaled, box.x, box.y)
   const nextTransform = multiply(target.transform, translate(box.x, box.y))
@@ -274,10 +305,10 @@ export function scaleSelectedVectorVerticesPatches(
   parents?: ParentMap,
 ): Record<string, Partial<DesignNode>> {
   if (!Number.isFinite(factor) || factor < 0.01 || factor > 1e4) {
-    throw new Error('缩放倍率应在 0.01 到 10000 之间')
+    throw new Error(messages().factor)
   }
   if (!Number.isFinite(worldPivot.x) || !Number.isFinite(worldPivot.y)) {
-    throw new Error('缩放锚点无效')
+    throw new Error(messages().anchor)
   }
   const parentMap = parents ?? allParents(doc)
   const frame = selectedVectorScaleFrame(doc, selection, editingVertices, editingVertex, sketch, parentMap)
@@ -285,20 +316,20 @@ export function scaleSelectedVectorVerticesPatches(
   const patches: Record<string, Partial<DesignNode>> = {}
   for (const [nodeId, vertexSet] of frame.verticesByNode) {
     const node = doc.nodes[nodeId]
-    if (!node) continue
+    if (!node) return {}
     const inv = safeInverseMatrix(worldMatrix(doc, nodeId, parentMap))
-    if (!inv) continue
+    if (!inv) return {}
     const localPivot = apply(inv, worldPivot)
     let sourceNetwork: Network
     try {
       sourceNetwork = node.network ?? editablePointNetwork(node, sketch)
     } catch (error) {
       void error
-      continue
+      return {}
     }
     const scaled = scaleNetworkVertices(sourceNetwork, vertexSet, factor, localPivot)
     const normalized = normalizeScaledNetwork(node, scaled)
-    if (!normalized) continue
+    if (!normalized) return {}
     const geometryPatch = node.network
       ? { network: normalized.network }
       : pointNetworkPatch(withScaledCornerRadii(node, vertexSet, factor), normalized.network)
@@ -326,14 +357,16 @@ export function scaleSelectedVectorVertices(
   sketch = interfacePreference.getSnapshot().uiMode === 'sketch',
 ): boolean {
   if (editor.readOnly || editor.state.busy || editor.interactionActive) return false
-  if (editor.selectionSplitsLocked()) return false
-  const { doc, selection, editingVertices, editingVertex } = editor.state
+  const session = editor.sessionGeneration
+  const before = editor.state
+  if (!commitPendingEdits(editor) || session !== editor.sessionGeneration || editor.readOnly ||
+      editor.state.busy || editor.interactionActive || editor.selectionSplitsLocked()) return false
+  const { doc, page, selection, editingVertices, editingVertex } = editor.state
+  if (doc.id !== before.doc.id || page !== before.page ||
+      selection.length !== before.selection.length || selection.some((id, index) => id !== before.selection[index]) ||
+      editingVertex !== before.editingVertex || editingVertices?.length !== before.editingVertices?.length ||
+      editingVertices?.some((id, index) => id !== before.editingVertices?.[index])) return false
   const parents = editor.parentMap(doc)
-  const protectedScope = createProtectedNodeScope(doc, parents)
-  if (selection.some(id => doc.nodes[id] && (
-    isEffectivelyLocked(doc, id, parents) ||
-    protectedNodeReason(doc, id, protectedScope) !== null
-  ))) return false
   const frame = selectedVectorScaleFrame(doc, selection, editingVertices, editingVertex, sketch, parents)
   if (!frame) return false
   const pivot = typeof anchorOrPivot === 'number' ? vectorScaleAnchorPoint(frame, anchorOrPivot) : anchorOrPivot
@@ -351,7 +384,7 @@ export function scaleSelectedVectorVertices(
     )
     const ids = Object.keys(patches)
     if (!ids.length) return false
-    const result = editor.change('等比缩放矢量顶点', draft => {
+    const result = editor.change(messages().scale, draft => {
       for (const id of ids) {
         const previous = doc.nodes[id]
         const target = draft.nodes[id]

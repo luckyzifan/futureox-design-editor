@@ -9,11 +9,13 @@ const reportSketchMcpHostError = createHostErrorReporter()
 export function attachSketchMcp(bridge, start) {
   const hosts = new Map()
   let published = null
+  let generation = 0
   let closingHosts = Promise.resolve()
   const rawClose = bridge.close.bind(bridge)
   const rawStatus = bridge.status.bind(bridge)
   const rawConnection = bridge.connection.bind(bridge)
   bridge.close = () => {
+    generation++
     const activeHosts = [...hosts.values()]
     hosts.clear()
     published = null
@@ -38,12 +40,29 @@ export function attachSketchMcp(bridge, start) {
   const changed = () => { if (typeof bridge.onChange === 'function') bridge.onChange() }
   return {
     async afterEnable(config) {
+      const stale = () => ({ ...config, sketchMcp: { available: false, reason: 'session-changed' } })
+      if (bridge.active?.sessionId !== config.sessionId) return stale()
+      const request = ++generation
+      const current = () => request === generation && bridge.active?.sessionId === config.sessionId
       let host
       try {
+        const previous = hosts.get(config.sessionId)
+        if (previous) {
+          hosts.delete(config.sessionId)
+          published = null
+          const closing = closingHosts.then(() => previous.close?.())
+          closingHosts = closing.catch(() => undefined)
+          await closing
+        } else {
+          await closingHosts
+        }
+        if (!current()) return stale()
         host = await start(config)
-        if (bridge.active?.sessionId !== config.sessionId) {
-          await host?.close?.()
-          return { ...config, sketchMcp: { available: false, reason: 'session-changed' } }
+        if (!current()) {
+          const discarded = host
+          host = undefined
+          await discarded?.close?.()
+          return stale()
         }
         if (host?.url) hosts.set(config.sessionId, host)
         const info = host?.url ? { url: host.url, transport: 'http' } : { available: false, reason: host?.reason || 'unavailable' }
@@ -51,7 +70,9 @@ export function attachSketchMcp(bridge, start) {
         changed()
         return { ...config, sketchMcp: host?.url ? { ...info, protocol: '2025-11-25' } : info }
       } catch (error) {
-        await host?.close?.()
+        if (host && hosts.get(config.sessionId) === host) hosts.delete(config.sessionId)
+        try { await host?.close?.() } catch { reportSketchMcpHostError('sketch-mcp-close') }
+        if (!current()) return stale()
         reportSketchMcpHostError('sketch-mcp-start')
         const reason = safeMcpFailureReason(error, config.token)
         const info = { available: false, reason }

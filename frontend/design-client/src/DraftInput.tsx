@@ -49,6 +49,7 @@ export function DraftInput({ value, onCommit, validate = () => true, normalize =
   }, [tr])
   const composing = useRef(false), session = useRef(editor?.sessionGeneration)
   const renderedSession = editor?.sessionGeneration
+  const committing = useRef(false)
   const dirty = useCallback(() => composing.current || latest.current !== original.current, [])
   const startDraft = () => {
     if (!dirty()) session.current = renderedSession
@@ -85,7 +86,10 @@ export function DraftInput({ value, onCommit, validate = () => true, normalize =
     if (changedValue) {
       const before = editor?.state.doc
       if (editor) editor.lastChangeOutcome = 'idle'
-      onCommit(next)
+      // Commands may flush other drafts. Never re-enter the field whose
+      // validated value is already being applied.
+      committing.current = true
+      try { onCommit(next) } finally { committing.current = false }
       if (editor && before === editor.state.doc) {
         if (editor.lastChangeOutcome === 'unchanged') {
           diagnostic.finish(false, true)
@@ -127,7 +131,7 @@ export function DraftInput({ value, onCommit, validate = () => true, normalize =
   // events, while typed text still reaches the field.
   useLayoutEffect(() => { if (selectOnMount) input.current?.select() }, [selectOnMount])
   useEffect(() => editor ? registerPendingEdit(editor, {
-    dirty,
+    dirty: () => !committing.current && dirty(),
     ownsTarget: (target) => target === input.current,
     revertOnBlur: settlesOnBlur || undefined,
     commit: () => commit.current(),

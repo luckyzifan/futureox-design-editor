@@ -6,28 +6,13 @@ import { FigmaFacade, LocalWeaveRuntime, fileKeyForDocument } from '../src/figma
 import { decodeRgbaPng, resizeRgba } from '../src/figma-png-codec.mjs'
 import { decodeRgbaPng as decodeWeavePng, encodeRgbaPng } from '../src/figma-weave.mjs'
 import { startLoopbackFigmaMcp } from '../src/figma-http.mjs'
+import { crc32, pngChunk as chunk } from './png-fixture.mjs'
 
 const { crc32: zlibCrc32, deflateSync } = zlib
 const DOC_ID = 'doc-weave-local'
 const FILE_KEY = fileKeyForDocument(DOC_ID)
 
 function makeFilteredPng(width, height, rgba, filterType, channels = 4) {
-  const crc32 = buf => {
-    let c = 0xffffffff
-    for (const b of buf) {
-      c ^= b
-      for (let i = 0; i < 8; i += 1) c = (c >>> 1) ^ (0xedb88320 & -(c & 1))
-    }
-    return (c ^ 0xffffffff) >>> 0
-  }
-  const chunk = (type, data) => {
-    const len = Buffer.alloc(4)
-    len.writeUInt32BE(data.length, 0)
-    const tag = Buffer.from(type, 'ascii')
-    const crc = Buffer.alloc(4)
-    crc.writeUInt32BE(crc32(Buffer.concat([tag, data])), 0)
-    return Buffer.concat([len, tag, data, crc])
-  }
   const ihdr = Buffer.alloc(13)
   ihdr.writeUInt32BE(width, 0)
   ihdr.writeUInt32BE(height, 4)
@@ -146,14 +131,6 @@ test('PNG codec roundtrips all five PNG scanline filter types (None, Sub, Up, Av
 })
 
 test('PNG encoder writes exact chunk CRCs and nearest-neighbor resize preserves selected pixels', () => {
-  const crc32 = buf => {
-    let c = 0xffffffff
-    for (const b of buf) {
-      c ^= b
-      for (let i = 0; i < 8; i += 1) c = (c >>> 1) ^ (0xedb88320 & -(c & 1))
-    }
-    return (c ^ 0xffffffff) >>> 0
-  }
   const rgba = Buffer.from([
     255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255,
     10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120,
@@ -733,4 +710,98 @@ test('#7705 local aliases enforce admission before invoking the runtime, and a f
   controller.abort()
   assert.equal((await callCompatibilityTool({...ctx,...create})).error.code,'backend_session_ended')
   assert.equal(facade.issuedSessionId,undefined)
+})
+
+test('local report, cancellation, model and session checks run before a backend action', async () => {
+  const { callCompatibilityTool } = await import('../src/figma-weave-tools.mjs')
+  const calls = []
+  const record = args => { calls.push(args); return { ok: true } }
+  const ctx = { facade: { scope: 'write' }, localWeave: true, weaveRuntime: { requestReport: record, cancelToolRun: record, runModel: record } }
+  const check = (name, args) => callCompatibilityTool({ ...ctx, name, args })
+  for (const [name, args] of [
+    ['weave_request_report', {}], ['weave_request_report', { action: 'request', reportType: 'invalid' }],
+    ['weave_request_report', { action: 'request', reportType: 'local_diagnostics', reportId: 'existing' }],
+    ['weave_cancel_tool_run', { runId: 'one' }], ['weave_cancel_tool_run', { recipeId: ' ' }],
+    ['weave_run_model', { id: 'm', input: 'wrong' }], ['weave_run_model', { modelId: 'm', input: {}, acknowledgedCost: NaN }],
+    ['weave_run_model', { modelId: 'm', input: {}, parameters: 'bad' }],
+  ]) assert.equal((await check(name, args)).error?.code, 'invalid_params', name)
+  const readOnly = await callCompatibilityTool({ ...ctx, facade: { scope: 'read' }, name: 'weave_run_model', args: { id: 'm', input: {} } })
+  assert.equal(readOnly.error.code, 'read_only')
+  assert.deepEqual(calls, [])
+  assert.ok((await check('weave_request_report', { action: 'request', reportType: 'credit_usage', sendEmail: true })).ok)
+  assert.ok((await check('weave_cancel_tool_run', { toolId: 'tool', runId: 'one' })).ok)
+  assert.ok((await check('weave_run_model', { modelId: 'm', input: {}, acknowledgedCost: -1, parameters: {} })).ok)
+  assert.equal(calls.length, 3)
+  for (const documentId of [undefined, '', ' ']) {
+    const reply = await callCompatibilityTool({ ...ctx, name: 'create_session', args: { fileKey: fileKeyForDocument(documentId), description: 'Sample' },
+      call: async () => ({ ok: true, documentId, session: 1, revision: 0 }) })
+    assert.equal(reply.error?.code, 'invalid_backend')
+    assert.equal(ctx.facade.issuedSessionId, undefined)
+  }
+})
+
+test('PNG codec respects typed-array ranges, consecutive IDAT and RGB transparency', async () => {
+  const { inspectMediaDimensions } = await import('../src/figma-shared.mjs')
+  const pixels = Uint8Array.of(10, 12, 13, 14, 15, 16).subarray(1, 5)
+  const png = encodeRgbaPng(1, 1, pixels)
+  assert.deepEqual(png, encodeRgbaPng(1, 1, Buffer.from(pixels)))
+  assert.deepEqual(inspectMediaDimensions(png, 'image/png'), { width: 1, height: 1 })
+  const indexed = Buffer.from(png.subarray(0, 33))
+  indexed.set([4, 3, 0, 0, 1], 24)
+  indexed.writeUInt32BE(crc32(indexed.subarray(12, 29)), 29)
+  assert.deepEqual(inspectMediaDimensions(indexed, 'image/png'), { width: 1, height: 1 })
+  indexed[24] = 16
+  indexed.writeUInt32BE(crc32(indexed.subarray(12, 29)), 29)
+  assert.deepEqual(inspectMediaDimensions(indexed, 'image/png'), { width: null, height: null })
+  for (const pos of [24, 25, 26, 27, 28, 32]) {
+    const bad = Buffer.from(png)
+    bad[pos] = pos === 32 ? bad[pos] ^ 1 : 99
+    if (pos < 29) bad.writeUInt32BE(crc32(bad.subarray(12, 29)), 29)
+    assert.deepEqual(inspectMediaDimensions(bad, 'image/png'), { width: null, height: null })
+  }
+  const rgb = makeFilteredPng(1, 1, Buffer.of(0, 0, 0), 0, 3)
+  const header = rgb.subarray(0, 33), iend = rgb.subarray(-12), compressed = rgb.subarray(41, -16)
+  const first = chunk('IDAT', compressed.subarray(0, 4)), last = chunk('IDAT', compressed.subarray(4))
+  assert.deepEqual(decodeRgbaPng(Buffer.concat([header, first, last, iend])), decodeRgbaPng(rgb))
+  assert.throws(() => decodeRgbaPng(Buffer.concat([header, first, chunk('tEXt', Buffer.of(97, 0)), last, iend])), /IDAT/)
+  assert.throws(() => decodeRgbaPng(Buffer.concat([header, chunk('tRNS', Buffer.alloc(6)), first, last, iend])), /tRNS/)
+})
+
+test('local runtime enforces storage quotas and preserves reports on invalid requests', () => {
+  for (const key of ['maxAssetBytes', 'maxSingleAssetBytes', 'maxUploadedAssets', 'maxRuns', 'maxReports', 'maxBranches', 'maxPredictions']) {
+    for (const value of [NaN, Infinity, -1, 0, 1.5]) assert.throws(() => new LocalWeaveRuntime({ [key]: value }), RangeError)
+  }
+  const runtime = new LocalWeaveRuntime({ maxReports: 1 })
+  const first = runtime.requestReport({ action: 'request', reportType: 'credit_usage' })
+  const reportId = first.result.reportId
+  for (const args of [{ reportId }, { reportType: {} }, { reportType: null }, { reportType: 'other' }]) {
+    assert.equal(runtime.requestReport(args).error?.code, 'invalid_params')
+  }
+  assert.deepEqual(runtime.requestReport({ action: 'status', reportType: 'credit_usage', reportId }).result, first.result)
+})
+
+test('local uploads reject active SVG before caching or publishing and keep passive artwork', () => {
+  const runtime = new LocalWeaveRuntime()
+  const upload = content => runtime.uploadAsset({ content }, { publishAsset: () => assert.fail('published rejected SVG') })
+  for (const svg of ['<svg onload="alert(1)"/>', '<svg><script/></svg>', '<svg><x:foreignObject/></svg>',
+    '<svg><a href="javascript:void(0)"/></svg>', '<svg><a href="jav&#x61;script:void(0)"/></svg>',
+    '<svg><animate attributeName="href" /></svg>']) {
+    assert.equal(upload(svg).error?.code, 'invalid_params')
+  }
+  assert.equal(runtime.uploadedBytes, 0)
+  assert.equal(runtime.uploadedAssets.size, 0)
+  const artwork = '<?xml version="1.0"?><!-- icon --><svg width="2" height="3"><defs><path id="p" d="M0,0"/></defs><use href="#p"/></svg>'
+  assert.equal(runtime.uploadAsset({ content: artwork }).ok, true)
+})
+
+test('PNG processors reject coercion and apply the upload budget to inline data', async () => {
+  const bytes = encodeRgbaPng(1, 1, Buffer.of(0, 1, 2, 3))
+  const dataUrl = 'data:image/png;base64,' + bytes.toString('base64')
+  for (const toolId of ['local:png-resize', 'local:png-crop']) {
+    const runtime = new LocalWeaveRuntime({ maxSingleAssetBytes: bytes.length })
+    const run = async (store, width) => (await store.runTool({ toolId, inputs: { dataUrl, width, height: 1 } })).result.runs[0]
+    for (const width of [true, '1', [1]]) assert.equal((await run(runtime, width)).status, 'failed')
+    assert.equal((await run(new LocalWeaveRuntime({ maxSingleAssetBytes: bytes.length - 1 }), 1)).status, 'failed')
+    assert.equal((await run(runtime, 1)).status, 'completed')
+  }
 })

@@ -144,3 +144,10 @@ test('file delivery rejects partial, reordered and mismatched snapshot results',
     assert.equal(output.error.code, 'artifact_unavailable')
   }
 })
+
+test('invalid scope and null context cannot reach the executor', async () => {
+  for (const scope of ['admin', '', null]) assert.throws(() => fixture({ scope }), TypeError)
+  const { backend, calls } = fixture()
+  assert.equal((await backend.callTool('design_document_inspect', {}, null)).error?.code, 'invalid_params')
+  assert.equal(calls.length, 0)
+})

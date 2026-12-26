@@ -102,7 +102,7 @@ export function useFileBackedSource(extension, size, allowance = DOCUMENT_BYTE_L
 export const DOCUMENT_TRANSFER_BYTES = DOCUMENT_BYTE_LIMIT * 2 + 64 * 1024
 // Strip dynamic-loader, Node runtime injection, and Electron host variables
 // before spawning native child processes.
-const DANGEROUS_CHILD_ENV_RE = /^(?:ELECTRON_.*|NODE_OPTIONS|NODE_EXTRA_CA_CERTS|OPENSSL_CONF|LD_AUDIT|LD_PRELOAD|LD_LIBRARY_PATH|DYLD_.*)$/i
+const DANGEROUS_CHILD_ENV_RE = /^(?:ELECTRON_.*|NODE_OPTIONS|NODE_EXTRA_CA_CERTS|OPENSSL_(?:CONF|MODULES|ENGINES)|LD_AUDIT|LD_PRELOAD|LD_LIBRARY_PATH|DYLD_.*)$/i
 export const sanitizeChildEnvironment = env => Object.fromEntries(
   Object.entries(env || {}).filter(([key]) => !DANGEROUS_CHILD_ENV_RE.test(key)),
 )

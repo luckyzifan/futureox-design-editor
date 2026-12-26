@@ -13,7 +13,18 @@ export class DirectoryGrants {
     this.limit = limit
     this.entries = new Map()
   }
-  async create(selected, protectedHandle) {
+  // Serialize admission through descriptor close. A second request must
+  // not claim the slot between eviction and inserting its replacement.
+  #pending = Promise.resolve()
+  #enqueue(task) {
+    const result = this.#pending.then(task)
+    this.#pending = result.then(() => undefined, () => undefined)
+    return result
+  }
+  create(selected, protectedHandle) {
+    return this.#enqueue(() => this.#admit(selected, protectedHandle))
+  }
+  async #admit(selected, protectedHandle) {
     if (!path.isAbsolute(selected)) throw invalid()
     const canonical = await realpath(selected)
     const before = await lstat(canonical, { bigint: true })
@@ -45,8 +56,11 @@ export class DirectoryGrants {
   async lookup(handle) {
     const entry = this.entries.get(handle)
     if (!entry) throw invalid()
-    try { return await this.verify(entry) }
-    catch (error) { await this.revoke(handle); throw error }
+    try {
+      await this.verify(entry)
+      if (this.entries.get(handle) !== entry) throw invalid()
+      return entry
+    } catch (error) { await this.revoke(handle); throw error }
   }
   async file(handle, fileId) {
     const entry = await this.lookup(handle)
@@ -54,14 +68,21 @@ export class DirectoryGrants {
     if (typeof name !== 'string' || !name || name === '.' || name === '..' ||
         /[/\\\0:]/.test(name) || path.extname(name).toLowerCase() !== '.fd') throw invalid()
     const filename = path.join(entry.path, name)
-    const stat = await lstat(filename)
-    if (!stat.isFile() || stat.isSymbolicLink() || await realpath(filename) !== filename) throw invalid()
-    return { entry, path: filename }
+    try {
+      const stat = await lstat(filename)
+      if (!stat.isFile() || stat.isSymbolicLink() || await realpath(filename) !== filename ||
+          this.entries.get(handle) !== entry || entry.files.get(fileId) !== name) throw invalid()
+      return { entry, path: filename }
+    } catch { throw invalid() }
   }
   async revoke(handle) {
     const entry = this.entries.get(handle)
     this.entries.delete(handle)
     if (entry) await entry.fd.close()
   }
-  async clear() { await Promise.all([...this.entries.keys()].map((handle) => this.revoke(handle))) }
+  clear() {
+    return this.#enqueue(async () => {
+      await Promise.all([...this.entries.keys()].map(handle => this.revoke(handle)))
+    })
+  }
 }

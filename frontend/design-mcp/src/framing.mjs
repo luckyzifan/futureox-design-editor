@@ -82,5 +82,7 @@ export class JsonLineReader {
   }
 }
 
-export const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value)
-export const isRequestId = value => (typeof value === 'string' && value.length > 0 && value.length <= 256) || (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0)
+export const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value) &&
+  (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null)
+export const isRequestId = value => (typeof value === 'string' && value.length > 0 && value.length <= 256 &&
+  !/[\p{Cc}\p{Bidi_Control}\u2028\u2029]/u.test(value)) || (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0)

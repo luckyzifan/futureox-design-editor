@@ -96,10 +96,10 @@ export function selectHostResourceLimits({ memoryBytes, diskAvailableBytes, disk
     maxPdfSetFiles: 512,
     maxRecentDocuments: disk(10, 4 * GIB, 256),
     maxSketchHistoryEntries: mem(32, 64 * MIB, 512),
-    maxSketchHistoryBytes: mem(64 * MIB, 8, 1024 * MIB),
+    maxSketchHistoryBytes: Math.min(D, mem(64 * MIB, 8, 1024 * MIB)),
     // Keep the single-asset motion audio budget aligned with the 8 MiB base64
     // limit in Rust `animation_audio.rs` (6 MiB raw) and the renderer selector.
-    maxMotionAudioBytes: 6 * MIB,
+    maxMotionAudioBytes: Math.min(D, 6 * MIB),
     maxDecodedAudioBytes: mem(256 * MIB, 2, 2 * GIB),
     maxFfmpegFrames: mem(300, 8 * MIB, 20_000),
     maxFfmpegFrameBytes: mem(8 * MIB, 32, 512 * MIB),
@@ -110,6 +110,7 @@ export function selectHostResourceLimits({ memoryBytes, diskAvailableBytes, disk
 }
 
 export function hostResourceLimits() {
+  const hostDiskSample = sampleHostDiskBudget()
   return selectHostResourceLimits({
     memoryBytes: DOCUMENT_MEMORY_BYTES,
     ...(hostDiskSample === undefined ? {} : {
@@ -118,5 +119,3 @@ export function hostResourceLimits() {
     }),
   })
 }
-
-const hostDiskSample = sampleHostDiskBudget()

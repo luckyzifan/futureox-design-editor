@@ -1,5 +1,5 @@
 import { isDirectInvocation, parseOptions, redactBridgeToken } from './cli.mjs'
-import { startLoopbackFigmaMcp } from './figma-http.mjs'
+import { startLoopbackFigmaMcp, extractLoopbackFlags } from './figma-http.mjs'
 import { SketchCompatibilityBackend } from './sketch-compat.mjs'
 import { SocketDesignBackend } from './socket-backend.mjs'
 
@@ -51,26 +51,8 @@ export async function startLoopbackSketchMcp({
   }
 }
 
-function extractHttpFlags(argv, env = process.env) {
-  const forward = []
-  let port = env.FUTUREOX_SKETCH_MCP_PORT !== undefined ? Number(env.FUTUREOX_SKETCH_MCP_PORT) : undefined
-  let allowUnauthenticatedLoopback = env.FUTUREOX_SKETCH_UNAUTHENTICATED_LOOPBACK === '1' || env.FUTUREOX_SKETCH_UNAUTHENTICATED_LOOPBACK === 'true'
-    ? true
-    : undefined
-  for (let i = 0; i < argv.length; i++) {
-    const flag = argv[i]
-    if (flag === '--allow-unauthenticated-loopback') {
-      allowUnauthenticatedLoopback = true
-      continue
-    }
-    if (flag === '--port') {
-      if (!argv[i + 1]) throw new Error('--port requires an integer between 0 and 65535')
-      port = Number(argv[++i])
-      continue
-    }
-    forward.push(flag)
-  }
-  return { forward, port, allowUnauthenticatedLoopback }
+export function extractHttpFlags(argv, env = process.env) {
+  return extractLoopbackFlags(argv, env.FUTUREOX_SKETCH_MCP_PORT, env.FUTUREOX_SKETCH_UNAUTHENTICATED_LOOPBACK)
 }
 
 async function main(argv = process.argv.slice(2)) {

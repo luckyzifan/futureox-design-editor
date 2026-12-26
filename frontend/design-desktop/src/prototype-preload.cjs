@@ -41,6 +41,9 @@ if (gpuAdapterArguments.length) {
     throw new TypeError('--core-gpu-adapter-preference must occur once with auto, integrated or discrete')
   if (raw !== 'auto') gpuAdapterPreference = raw
 }
+const cpuOnlyArguments = process.argv.filter(value => value === '--core-cpu-only' || value.startsWith('--core-cpu-only='))
+if (cpuOnlyArguments.length > 1 || (cpuOnlyArguments.length === 1 && cpuOnlyArguments[0] !== '--core-cpu-only'))
+  throw new TypeError('--core-cpu-only must occur at most once without a value')
 const hdrDisplayArguments = process.argv.filter(value => value === '--desktop-hdr-display' || value.startsWith('--desktop-hdr-display='))
 if (hdrDisplayArguments.length > 1 || (hdrDisplayArguments.length === 1 && hdrDisplayArguments[0] !== '--desktop-hdr-display'))
   throw new TypeError('--desktop-hdr-display must occur at most once without a value')
@@ -74,10 +77,13 @@ const rustKernelFlags = rustKernelEnabled.size
   : undefined
 const displayArguments = prefix => process.argv.filter(value => value.startsWith(prefix))
 const displayColorSpace = (() => {
-  const values = displayArguments('--desktop-display-color-space=')
-  if (values.length !== 1) return undefined
-  const raw = values[0].slice('--desktop-display-color-space='.length)
-  return raw === 'srgb' || raw === 'display-p3' ? raw : undefined
+  const prefix = '--desktop-display-color-space='
+  const values = displayArguments(prefix)
+  const raw = values[0]?.slice(prefix.length)
+  if (process.argv.includes('--desktop-display-color-space') || values.length > 1 ||
+      (values.length === 1 && raw !== 'srgb' && raw !== 'display-p3'))
+    throw new TypeError('--desktop-display-color-space must occur at most once with srgb or display-p3')
+  return raw
 })()
 const displayBitDepth = prefix => {
   const values = displayArguments(prefix)
@@ -128,7 +134,7 @@ const displayCapability = Object.freeze({
 contextBridge.exposeInMainWorld('coreDesktop', Object.freeze({
   version: 1,
   renderPolicy: Object.freeze({
-    cpuOnly: process.argv.includes('--core-cpu-only'),
+    cpuOnly: cpuOnlyArguments.length === 1,
     hdrDisplay,
     imageMips,
     imageAtlas,

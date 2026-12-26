@@ -148,3 +148,15 @@ test('editable delivery validates snapshot and sibling metadata before atomicall
   assert.ok(!JSON.stringify(value).includes('QUJD'))
   for (const link of links) assert.equal(cache.read(link.uri).contents[0].blob, 'QUJD')
 })
+
+test('cache limits and binary exports fail closed before resource admission', () => {
+  for (const key of ['maxArtifacts', 'maxBytes', 'maxArtifactBytes', 'maxResponseBytes']) {
+    for (const value of [0, NaN, -1, 1.5, Infinity]) assert.throws(() => new ArtifactResources({ [key]: value }), RangeError)
+  }
+  const store = new ArtifactResources()
+  const project = base64 => store.project({ ok: true, result: { format: 'futureox.design-document.v1',
+    nativeFormat: 'fd', encoding: 'base64', mimeType: 'application/vnd.futureox-desgin', base64 } })
+  for (const data of ['', '====', 'AB==', 'AAB=', 'A=AA']) assert.throws(() => project(data), { code: 'artifact_unavailable' })
+  assert.equal(store.bytes, 0)
+  for (const data of ['AA==', 'AAA=', 'AAAA']) assert.equal(store.read(project(data).links[0].uri).contents[0].blob, data)
+})

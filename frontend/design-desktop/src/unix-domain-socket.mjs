@@ -8,6 +8,11 @@ import path from 'node:path'
 export const AF_UNIX_UNAVAILABLE_CODES = Object.freeze(['EPERM', 'EACCES', 'ENOSYS', 'EAFNOSUPPORT', 'EPROTONOSUPPORT'])
 const PROBE_TIMEOUT_MS = 2_000
 
+function probeFailure(error) {
+  const code = error?.code
+  return AF_UNIX_UNAVAILABLE_CODES.includes(code) ? { available: false, code } : { available: true }
+}
+
 /** Probe whether this host can bind a Unix-domain socket. Result carries only a boolean and an allowlisted errno. */
 export async function probeUnixDomainSocket({
   platform = process.platform,
@@ -27,14 +32,11 @@ export async function probeUnixDomainSocket({
     return await new Promise(resolve => {
       timer = setTimeout(() => resolve({ available: true }), timeoutMs)
       timer.unref?.()
-      server.once('error', error => {
-        const code = typeof error?.code === 'string' ? error.code : undefined
-        resolve(AF_UNIX_UNAVAILABLE_CODES.includes(code) ? { available: false, code } : { available: true })
-      })
+      server.once('error', error => resolve(probeFailure(error)))
       server.listen(endpoint, () => resolve({ available: true }))
     })
-  } catch {
-    return { available: true }
+  } catch (error) {
+    return probeFailure(error)
   } finally {
     clearTimeout(timer)
     if (server) await new Promise(resolve => { try { server.close(() => resolve()) } catch { resolve() } })

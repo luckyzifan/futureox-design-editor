@@ -105,7 +105,8 @@ export function createNativeImportReader({ app, workspaceRoots, largeDocuments, 
           : DOCUMENT_BYTE_LIMIT
     if (fileSize > limit) {
       if (isImage) {
-        throw Object.assign(new Error('Selected image exceeds the 8 MB import limit'), { code: 'IMAGE_TOO_LARGE' })
+        const size = limit % (1024 * 1024) === 0 ? `${limit / (1024 * 1024)} MB` : `${limit} bytes`
+        throw Object.assign(new Error(`Selected image exceeds the ${size} import limit`), { code: 'IMAGE_TOO_LARGE' })
       }
       throw Object.assign(new Error('Selected file exceeds the current working-memory allowance'), { code: 'DOCUMENT_TOO_LARGE' })
     }

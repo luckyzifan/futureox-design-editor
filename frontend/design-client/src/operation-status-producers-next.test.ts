@@ -53,7 +53,7 @@ const sources: Record<OperationStatus['key'], string> = {
  finishOrCancelDrag: commands, propertiesCopied: commands, toolUnavailable: commands, unknownToolCommand: commands, sketchFitRequiresLayout: commands, sketchDataApplied: commands, sketchDataFailed: commands, sharedFontStyleNeedsLocalOverride: fonts,
  emptyClipboard: readFileSync(new URL('./engine.ts', import.meta.url), 'utf8'),
  codeCopied: clipboardExport,
- animatedSvgUnavailable: clipboardExport,
+ animatedSvgUnavailable: clipboardExport, animatedSvgUnsupportedMotion: clipboardExport, cssNoVisibleLayers: clipboardExport,
  figmaPreferenceToggled: figmaPreferences,
  outlineHiddenLayers: figmaMenuCommands,
  outlineObjectBounds: figmaMenuCommands,

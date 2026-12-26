@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import { protectedPageIds, validArchivedComponents } from './protected-pages.mjs'
 import { isRecord } from './framing.mjs'
 
@@ -301,9 +302,10 @@ export async function readSketchLibraries(operation, args, context, terminalSign
   if (system !== undefined && !isRecord(system)) {
     return failure(librariesName, 'invalid_document_snapshot', 'The native document library metadata is invalid.')
   }
-  const libraries = system?.libraries
-  let rows = []
-  if (libraries !== undefined) {
+  if (!validName(doc.name)) return failure(librariesName, 'invalid_document_snapshot', 'The native document name is invalid.')
+  const rows = [], byId = new Map()
+  for (const libraries of [doc.libraries, system?.libraries]) {
+    if (libraries === undefined) continue
     if (!isRecord(libraries)) return failure(librariesName, 'invalid_document_snapshot', 'The native document library list is invalid.')
     const entries = Object.entries(libraries)
     if (entries.length > limits.libraries) return failure(librariesName, 'library_limit', 'The local library list exceeds the bounded result limit.')
@@ -313,6 +315,12 @@ export async function readSketchLibraries(operation, args, context, terminalSign
           (library.componentIds !== undefined && (!Array.isArray(library.componentIds) || library.componentIds.some(componentId => !validId(componentId))))) {
         return failure(librariesName, 'invalid_document_snapshot', 'A linked library record is incomplete or malformed.')
       }
+      if (byId.has(id)) {
+        if (!isDeepStrictEqual(byId.get(id), library)) return failure(librariesName, 'invalid_document_snapshot', 'Conflicting linked library records.')
+        continue
+      }
+      if (rows.length >= limits.libraries) return failure(librariesName, 'library_limit', 'The local library list exceeds the bounded result limit.')
+      byId.set(id, library)
       rows.push({ id, name: library.name, ...(library.version === undefined ? {} : { version: library.version }), componentCount: Array.isArray(library.componentIds) ? library.componentIds.length : 0 })
     }
   }

@@ -71,7 +71,7 @@ test('unexpected probe errors and timeouts keep the existing single-instance beh
   })
   assert.deepEqual(unexpected, { available: true })
   const missingDirectory = await probeUnixDomainSocket({ platform: 'linux', makeDirectory: async () => { throw Object.assign(new Error('denied'), { code: 'EACCES' }) } })
-  assert.deepEqual(missingDirectory, { available: true })
+  assert.deepEqual(missingDirectory, { available: false, code: 'EACCES' })
   let server
   const timedOut = await probeUnixDomainSocket({
     platform: 'linux',

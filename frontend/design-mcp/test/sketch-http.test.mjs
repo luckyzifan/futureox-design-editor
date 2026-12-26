@@ -106,3 +106,17 @@ test('Sketch HTTP refuses public bind and accepts explicit loopback port', async
   t.after(() => server.close())
   assert.match(server.url, /^http:\/\/\[::1\]:\d+\/mcp$/)
 })
+
+test('Sketch HTTP distinguishes explicit port zero from a blank environment and rejects malformed flags', async () => {
+  const { extractHttpFlags } = await import('../src/sketch-http.mjs')
+  const env = { FUTUREOX_SKETCH_MCP_PORT: ' ' }
+  assert.equal(extractHttpFlags([], env).port, undefined)
+  assert.equal(extractHttpFlags([], { FUTUREOX_SKETCH_MCP_PORT: '0' }).port, 0)
+  assert.throws(() => extractHttpFlags([], { FUTUREOX_SKETCH_MCP_PORT: 'abc' }), /port/)
+  assert.equal(extractHttpFlags(['--port=65535'], { FUTUREOX_SKETCH_MCP_PORT: '42' }).port, 65535)
+  assert.equal(extractHttpFlags(['--port=0'], env).port, 0)
+  assert.equal(extractHttpFlags(['--port', '31126'], env).port, 31126)
+  for (const flags of [['--port='], ['--port', '--help'], ['--port=65536'], ['--port=1.5'], ['--port=0xF'], ['--port=-1']]) {
+    assert.throws(() => extractHttpFlags(flags, env), /port/)
+  }
+})

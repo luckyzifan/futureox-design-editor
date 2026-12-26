@@ -1967,3 +1967,99 @@ test('get_design_context filters non-variable metadata bindings, avoids text box
   assert.ok(result.unmapped.some(u => u.nodeId === 'grid_bad' && u.field === 'layout.gridColumns'))
   assert.ok(result.unmapped.some(u => u.nodeId === 'grid_bad' && u.field === 'layout.gridRows'))
 })
+
+test('metadata XML rejects duplicate and cyclic ids and serializes deep trees without recursion', () => {
+  for (const nodes of [
+    [{ id: 'a' }, { id: 'a', parentId: 'a' }],
+    [{ id: 'a', parentId: 'b' }, { id: 'b', parentId: 'a' }],
+    [{ id: 'root' }, { id: 'a', parentId: 'a' }],
+  ]) assert.throws(() => metadataXml(nodes), { code: 'invalid_document_snapshot' })
+  const chain = Array.from({ length: 6000 }, (_, i) => ({ id: String(i), parentId: String(i - 1), kind: 'frame' }))
+  const xml = metadataXml(chain)
+  assert.equal(xml.match(/<frame /g).length, chain.length)
+  assert.equal(xml.match(/<\/frame>/g).length, chain.length - 1)
+})
+
+test('context rejects parent cycles and selects only the outermost requested roots', () => {
+  const nodes = [{ id: 'a', parentId: 'b' }, { id: 'b', parentId: 'a' }]
+  for (const rootIds of [undefined, ['a'], ['outside']]) {
+    assert.throws(() => buildLocalDesignContext({ context: { nodes: [...nodes, { id: 'outside' }], rootIds } }),
+      { code: 'invalid_document_snapshot' })
+  }
+  const chain = Array.from({ length: 500 }, (_, i) => ({ id: String(i), parentId: String(i - 1), kind: 'frame' }))
+  const result = buildLocalDesignContext({ context: { nodes: chain, rootIds: ['499', '0', '2', '2'] } })
+  assert.deepEqual(result.tree.roots.map(n => n.id), ['0'])
+  assert.equal(result.code.match(/data-node-id=/g).length, 501)
+  assert.equal(result.tree.roots[0].children[0].children[0].classes.filter(c => c.startsWith('w-[')).length, 1)
+})
+
+test('context protects JSX attributes and asset declarations while retaining valid display-p3 and names', () => {
+  const nodes = [
+    { id: 'a', kind: 'rectangle', fills: [{ kind: 'solid', color: 'color(srgb 1 0 ]" data-invalid="1" x="[ 0)' }] },
+    { id: 'b', kind: 'rectangle', fills: [{ kind: 'image', assetId: 'img' }] },
+    { id: 'c', kind: 'rectangle', fills: [{ kind: 'solid', color: 'color(display-p3 1 0.5 0 / 0.25)' }] },
+  ]
+  const render = constName => buildLocalDesignContext({ context: { nodes },
+    options: { assetUrls: { img: { constName, url: 'http://127.0.0.1/example.png' } } } })
+  for (const name of ['img1 = 1; invalid(); //', '1abc', 'const', 'Design']) {
+    const result = render(name)
+    assert.doesNotMatch(result.code, /data-invalid|const |<img /)
+    assert.ok(result.unmapped.some(entry => entry.nodeId === 'b' && entry.field === 'fills[0]'))
+    assert.match(result.code, /color\(display-p3_1_0.5_0_\/_0.25\)/)
+  }
+  assert.match(render('img1').code, /const img1 = /)
+})
+
+test('context records unsupported spacing and clamps dimensions and opacity without collapsing lines', () => {
+  const result = buildLocalDesignContext({ context: { nodes: [
+    { id: 'frame', kind: 'frame', layout: { mode: 'horizontal', gap: -12, lineGap: -3 }, width: -1, height: -2, opacity: -0.5 },
+    { id: 't', parentId: 'frame', kind: 'text', text: { content: 'One\nTwo' } },
+    { id: 'u', parentId: 'frame', kind: 'text', text: { content: 'A\r\nB', style: { wrap: false } } },
+  ] } })
+  assert.doesNotMatch(result.code, /(?:w|h|opacity)-\[-/)
+  assert.match(result.code, /whitespace-pre-wrap/)
+  assert.ok(result.tree.roots[0].children[1].classes.includes('whitespace-pre'))
+  for (const field of ['layout.gap', 'layout.lineGap', 'geometry.width', 'geometry.height', 'opacity']) {
+    assert.ok(result.unmapped.some(entry => entry.field === field), field)
+  }
+})
+
+test('context reports caps and resolves bindings beyond the first 256 catalog entries', () => {
+  const nodes = Array.from({ length: 505 }, (_, i) => ({ id: String(i), kind: 'frame' }))
+  nodes[0].tokens = { bindings: { opacity: 'v259' }, styleRefs: { fill: 'v258' } }
+  const catalog = Array.from({ length: 260 }, (_, i) => ({ id: 'v' + i }))
+  const result = buildLocalDesignContext({ context: { nodes }, variables: catalog, styles: { styles: catalog } })
+  assert.equal(result.truncated, true)
+  assert.equal(result.nodeCount, 500)
+  assert.ok(result.warnings.some(w => w.code === 'NODES_TRUNCATED'))
+  assert.ok(result.warnings.some(w => w.code === 'CATALOG_TRUNCATED'))
+  assert.equal(result.unmapped.some(entry => entry.field.startsWith('tokens.')), false)
+  assert.ok(result.variables.length === 256 && result.variables.some(entry => entry.id === 'v259'))
+  assert.ok(result.styles.length === 256 && result.styles.some(entry => entry.id === 'v258'))
+})
+
+test('facade guards library ownership, node ids, preview bytes and finite operation fields', async () => {
+  const { libraryFor, bytesFromPreview, downloadNodeIds } = await import('../src/figma-facade-helpers.mjs')
+  assert.equal(libraryFor('__proto__/btn', {}), null)
+  assert.equal(libraryFor({ libraryKey: '__proto__' }, {}), null)
+  assert.equal(libraryFor('kit/btn', { kit: { name: 'Kit' } }).name, 'Kit')
+  for (const id of ['.', '..', '---']) assert.ok(downloadNodeIds(undefined, [id]).error)
+  assert.deepEqual(downloadNodeIds('1-2,logo.v2').ids, ['1:2', 'logo.v2'])
+  const preview = data => bytesFromPreview({ dataUrl: 'data:image/png;base64,' + data }, 'image/png')
+  for (const data of ['', 'AB==', 'a??=']) assert.equal(preview(data), null)
+  assert.deepEqual(preview('AQ=='), Buffer.of(1))
+  for (const patch of [{ width: -2 }, { height: NaN }, { opacity: 2 }, { opacity: -1 }, { x: '2' }]) {
+    assert.ok(validateFigmaOperation({ op: 'create', kind: 'rectangle', ...patch }))
+    assert.ok(validateFigmaOperation({ op: 'update', nodeId: 'a', ...patch }))
+  }
+  for (const bad of [NaN, null, '1', Infinity]) {
+    assert.ok(validateFigmaOperation({ op: 'update', nodeId: 'a', transform: [1, 0, 0, 1, bad, 0] }))
+  }
+  for (const op of ['delete', 'move', 'select']) {
+    const args = op === 'move' ? { op, parentId: 'frame' } : { op }
+    for (const nodeIds of [[123, null], [' '], Array(1)]) assert.ok(validateFigmaOperation({ ...args, nodeIds }))
+    assert.equal(validateFigmaOperation({ ...args, nodeIds: ['a'] }), null)
+    if (op !== 'select') assert.ok(validateFigmaOperation({ ...args, nodeIds: [] }))
+  }
+  assert.equal(validateFigmaOperation({ op: 'update', nodeId: 'a', transform: [1, 0, 0, 1, -1, 0], opacity: 0 }), null)
+})

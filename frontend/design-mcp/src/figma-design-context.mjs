@@ -12,6 +12,8 @@ import { isRecord } from './framing.mjs'
 
 export const DESIGN_CONTEXT_FORMAT = 'react-tailwind'
 export const DESIGN_CONTEXT_NODE_LIMIT = 40
+const MAX_CONTEXT_NODES = 500
+const MAX_CATALOG = 256
 const MAX_UNMAPPED = 200
 const MAX_VALUE_CHARS = 200
 const MAX_CODE_BYTES = 60 * 1024
@@ -37,7 +39,13 @@ const HEX6_COLOR_RE = /^#[0-9a-f]{6}$/i
 const FN_COLOR_RE = /^(rgba?|hsla?|color)\(([^()]*)\)$/i
 const FN_ARGS_SPLIT_RE = /[\s,/]+/
 const COLOR_SPACE_RE = /^[a-z0-9-]+$/i
-const NUMERIC_ARG_RE = /^-?[\d.]+%?$/
+const NUMERIC_ARG_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?%?$/i
+const RESERVED_NAMES = new Set((
+  'Design arguments eval await break case catch class const continue debugger default delete do else enum export ' +
+  'extends false finally for function if implements import in instanceof interface let new null package private ' +
+  'protected public return static super switch this throw true try typeof var void while with yield'
+).split(' '))
+const safeAssetName = name => typeof name === 'string' && /^[A-Za-z_$][\w$]*$/.test(name) && !RESERVED_NAMES.has(name)
 const NAMED_COLOR_RE = /^[a-z]{3,24}$/i
 const FRAMEWORK_REACT_RE = /react|javascript|typescript|unknown/i
 const STANDARD_TYPES = new Set(['frame', 'group', 'section', 'rectangle', 'ellipse', 'text'])
@@ -151,7 +159,8 @@ function cssColor(value) {
   if (fnMatch) {
     const name = fnMatch[1].toLowerCase()
     const args = fnMatch[2].split(FN_ARGS_SPLIT_RE).filter(Boolean)
-    if (name === 'color' && args.length >= 4 && COLOR_SPACE_RE.test(args[0])) return arbitrary(text)
+    if (name === 'color' && (args.length === 4 || args.length === 5) && COLOR_SPACE_RE.test(args[0]) &&
+        args.slice(1).every(arg => NUMERIC_ARG_RE.test(arg))) return arbitrary(text)
     if (name !== 'color' && args.length >= 3 && args.length <= 4 && args.every(arg => NUMERIC_ARG_RE.test(arg))) return arbitrary(text)
     return null
   }
@@ -523,7 +532,7 @@ export function buildLocalDesignContext({ context, variables, styles, options = 
   const assetUrls = isRecord(options.assetUrls) ? options.assetUrls : {}
   const entries = new Map()
   const order = []
-  for (const raw of context.nodes.slice(0, 500)) {
+  for (const raw of context.nodes.slice(0, MAX_CONTEXT_NODES)) {
     if (!isRecord(raw) || typeof raw.id !== 'string' || !raw.id) continue
     const spoken = speak(raw.id)
     if (entries.has(spoken)) continue
@@ -548,13 +557,24 @@ export function buildLocalDesignContext({ context, variables, styles, options = 
       childrenOf.get(node.parentId).push(id)
     } else roots.push(id)
   }
-  const requestedRoots = list(context.rootIds).map(id => speak(id)).filter(id => entries.has(id))
-  const rootIds = [...new Set(requestedRoots.length ? requestedRoots : roots)]
+  const requested = new Set(list(context.rootIds).map(id => speak(id)).filter(id => entries.has(id)))
+  // Each node has one parent. Validate the whole bounded forest before recursion,
+  // including disconnected cycles, and let each selected ancestor own its subtree.
+  const reachable = roots.slice()
+  const covered = new Set()
+  for (const id of reachable) {
+    for (const child of childrenOf.get(id) ?? []) {
+      reachable.push(child)
+      if (requested.has(id) || covered.has(id)) covered.add(child)
+    }
+  }
+  if (reachable.length !== entries.size) {
+    throw Object.assign(new Error('Cyclic parent hierarchy in design context'), { code: 'invalid_document_snapshot' })
+  }
+  const rootIds = requested.size ? [...requested].filter(id => !covered.has(id)) : roots
 
-  const variablesList = catalog(variables, 'variables')
-  const stylesList = catalog(styles, 'styles')
-  const variableById = new Map(variablesList.map(entry => [entry.id, entry]))
-  const styleById = new Map(stylesList.map(entry => [entry.id, entry]))
+  const variableCatalog = catalog(variables, 'variables', entries, 'bindings')
+  const styleCatalog = catalog(styles, 'styles', entries, 'styleRefs')
   const usedVariables = new Set()
   const usedStyles = new Set()
 
@@ -565,6 +585,16 @@ export function buildLocalDesignContext({ context, variables, styles, options = 
     const nodeId = node.id
 
     if (!node.visible) node.classes.push('hidden')
+    if (node.opacity < 0 || node.opacity > 1) {
+      mark(nodeId, 'opacity', 'opacity was clamped to the CSS range', node.opacity)
+      node.opacity = clamp01(node.opacity)
+    }
+    for (const dimension of ['width', 'height']) {
+      if (node.rect[dimension] < 0) {
+        mark(nodeId, 'geometry.' + dimension, 'negative CSS size was clamped to zero', node.rect[dimension])
+        node.rect[dimension] = 0
+      }
+    }
     if (node.opacity < 1) node.classes.push(`opacity-[${round(node.opacity)}]`)
     if (node.blend === 'pass-through') mark(nodeId, 'blend', 'pass-through group blending has no single CSS equivalent', node.blend)
     else if (node.blend !== 'normal') {
@@ -592,6 +622,9 @@ export function buildLocalDesignContext({ context, variables, styles, options = 
       }
     }
     if (mode !== 'none') {
+      for (const field of ['gap', 'lineGap']) {
+        if (node.layout[field] < 0) mark(nodeId, 'layout.' + field, 'negative spacing cannot be represented by CSS gap', node.layout[field])
+      }
       node.classes.push(...gapClasses(mode, node.layout.gap, node.layout.lineGap))
       if (node.layout.wrap) node.classes.push('flex-wrap')
       const rawAlignContent = node.layout.alignContent ?? node.layout.sketchWrapAlignment
@@ -661,7 +694,8 @@ export function buildLocalDesignContext({ context, variables, styles, options = 
       if (text.style.paragraphSpacing !== undefined) {
         mark(nodeId, 'text.style.paragraphSpacing', 'paragraph spacing has no single Tailwind text utility', text.style.paragraphSpacing)
       }
-      if (text.style.wrap === false) node.classes.push('whitespace-nowrap')
+      if (/[\r\n]/.test(text.content)) node.classes.push(text.style.wrap === false ? 'whitespace-pre' : 'whitespace-pre-wrap')
+      else if (text.style.wrap === false) node.classes.push('whitespace-nowrap')
       if (text.truncated) mark(nodeId, 'text.content', 'context truncated the text content; the JSX contains only the returned prefix', text.characters)
       if (text.runs > 1) mark(nodeId, 'text.runs', 'per-run rich text is not represented in plain JSX text', text.runs)
       if (text.style.fontId) mark(nodeId, 'text.style.fontId', 'the context carries a local fontId, not a CSS font family name', text.style.fontId)
@@ -690,13 +724,13 @@ export function buildLocalDesignContext({ context, variables, styles, options = 
       const visible = node.fills.filter(fill => fill.visible)
       const visibleTopDown = [...visible].reverse()
       const imageFill = visibleTopDown.find(fill => fill.kind === 'image')
-      const published = imageFill?.assetId ? assetUrls[imageFill.assetId] : undefined
+      const published = imageFill?.assetId && Object.hasOwn(assetUrls, imageFill.assetId) ? assetUrls[imageFill.assetId] : undefined
       if (imageFill) {
-        if (published && typeof published.url === 'string' && typeof published.constName === 'string') {
+        if (published && typeof published.url === 'string' && safeAssetName(published.constName)) {
           node.image = published
           if (!node.classes.some(name => name === 'relative' || name === 'absolute' || name === 'fixed' || name === 'sticky')) node.classes.push('relative')
           mark(nodeId, 'fills.image', 'the JSX places the image in the node box; crop, tile, and color adjustments are not represented', imageFill.assetId)
-        } else mark(nodeId, 'fills[0]', 'image fill has no local download URL', imageFill.assetId ?? imageFill.kind)
+        } else mark(nodeId, 'fills[0]', 'image fill has no usable local download URL or identifier', imageFill.assetId ?? imageFill.kind)
       }
       const first = visibleTopDown.find(fill => fill !== imageFill && fill.kind !== 'image')
       if (first) {
@@ -823,12 +857,12 @@ export function buildLocalDesignContext({ context, variables, styles, options = 
       if (typeof variableId !== 'string') continue
       if (isNonVariableBindingKey(field)) continue
       usedVariables.add(variableId)
-      if (!variableById.has(variableId)) mark(nodeId, `tokens.bindings.${field}`, 'variable binding has no definition in the local catalog', variableId)
+      if (!variableCatalog.defined.has(variableId)) mark(nodeId, `tokens.bindings.${field}`, 'variable binding has no definition in the local catalog', variableId)
     }
     for (const [field, styleId] of Object.entries(styleRefs)) {
       if (typeof styleId !== 'string') continue
       usedStyles.add(styleId)
-      if (!styleById.has(styleId)) mark(nodeId, `tokens.styleRefs.${field}`, 'shared style reference has no definition in the local catalog', styleId)
+      if (!styleCatalog.defined.has(styleId)) mark(nodeId, `tokens.styleRefs.${field}`, 'shared style reference has no definition in the local catalog', styleId)
     }
     const rawVariableModes = record(node.tokens.variableModes)
     const variableModes = {}
@@ -859,7 +893,11 @@ export function buildLocalDesignContext({ context, variables, styles, options = 
     offset: context.pagination.offset, returned: context.pagination.returned, total: context.pagination.total,
     limit: context.pagination.limit, nextCursor: context.pagination.nextCursor ?? null,
   } : null
+  const nodesTruncated = context.nodes.length > MAX_CONTEXT_NODES
+  const catalogTruncated = variableCatalog.truncated || styleCatalog.truncated
   const warnings = []
+  if (nodesTruncated) warnings.push({ code: 'NODES_TRUNCATED', message: 'The context exceeds the local node limit. Narrow the selection.' })
+  if (catalogTruncated) warnings.push({ code: 'CATALOG_TRUNCATED', message: 'The variable or style catalog exceeds the output limit. Referenced definitions take priority.' })
   if (list(context.warnings).length) warnings.push(...context.warnings)
   if (unmappedCount > unmapped.length) warnings.push({ code: 'UNMAPPED_TRUNCATED', message: `unmapped lists the first ${unmapped.length} of ${unmappedCount} unmapped fields.` })
   const frameworks = list(options.clientFrameworks).filter(value => typeof value === 'string')
@@ -882,16 +920,16 @@ export function buildLocalDesignContext({ context, variables, styles, options = 
     ...(skillNames.length ? { skillNames } : {}),
     forceCode: options.forceCode === true,
     tree: { page, roots: tree },
-    variables: variablesList.slice(0, 256),
-    styles: stylesList.slice(0, 256),
-    usedVariables: [...usedVariables].slice(0, 256),
-    usedStyles: [...usedStyles].slice(0, 256),
+    variables: variableCatalog.items,
+    styles: styleCatalog.items,
+    usedVariables: [...usedVariables].slice(0, MAX_CATALOG),
+    usedStyles: [...usedStyles].slice(0, MAX_CATALOG),
     ...(sparse ? {} : { code }),
     tailwind: { version: 3, classes: classNames, arbitraryValues: true },
     unmapped,
     warnings: warnings.slice(0, 64),
     nodeCount: entries.size,
-    truncated: Boolean(pagination?.nextCursor),
+    truncated: nodesTruncated || catalogTruncated || Boolean(pagination?.nextCursor),
     sparse,
     modelText: sparse
       ? `Selection is larger than one context page (${pagination.returned ?? entries.size} of ${pagination.total ?? entries.size} nodes). Pass forceCode for React and Tailwind on this page, or call get_metadata and get_design_context on a smaller node.`
@@ -900,9 +938,31 @@ export function buildLocalDesignContext({ context, variables, styles, options = 
   return result
 }
 
-function catalog(value, field) {
+function catalog(value, field, nodes, bindingKey) {
   const entries = Array.isArray(value) ? value : Array.isArray(value?.[field]) ? value[field] : Array.isArray(value?.items) ? value.items : []
-  return entries.filter(isRecord).map(entry => ({ ...entry })).slice(0, 256)
+  const referenced = new Set()
+  for (const node of nodes.values()) {
+    for (const [key, ref] of Object.entries(record(node.tokens[bindingKey]))) {
+      if (typeof ref === 'string' && (bindingKey !== 'bindings' || !isNonVariableBindingKey(key))) referenced.add(ref)
+    }
+  }
+  // Resolve references against every definition but keep only bounded output.
+  const defined = new Set()
+  const first = []
+  const used = []
+  let count = 0
+  for (const entry of entries) {
+    if (!isRecord(entry)) continue
+    count++
+    if (first.length < MAX_CATALOG) first.push(entry)
+    if (referenced.has(entry.id) && !defined.has(entry.id)) {
+      defined.add(entry.id)
+      if (used.length < MAX_CATALOG) used.push(entry)
+    }
+  }
+  const truncated = count > MAX_CATALOG
+  const selected = truncated ? [...used, ...first.filter(item => !defined.has(item.id))].slice(0, MAX_CATALOG) : first
+  return { items: selected.map(entry => ({ ...entry })), defined, truncated }
 }
 
 function collectClassesInto(node, target, limit) {

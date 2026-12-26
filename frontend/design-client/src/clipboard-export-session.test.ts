@@ -21,6 +21,8 @@ test.each([false, true])('clipboard shares the snapshot across representations a
   delete doc.colorManagement
   const result = await renderSketchClipboardRepresentations(doc, doc.pages[0].id, [box.id])
   expect(result.svg).toBe(rejectSvg ? undefined : '<svg/>')
+  expect(run).toHaveBeenNthCalledWith(1, doc.pages[0].id, 'svg', 1, undefined,
+    { kind: 'selection', nodeIds: [box.id] }, { svgIncludeId: true })
   expect(result.image).toBe('data:image/png;base64,cG5n')
   expect(session).toHaveBeenCalledExactlyOnceWith(doc)
   expect(run).toHaveBeenCalledTimes(2)

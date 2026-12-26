@@ -32,7 +32,10 @@ const guide = {
 }
 const runCodeTool = {
   name: 'run_code', description: 'Run bounded Sketch Plugin API JavaScript in the existing isolated local QuickJS plugin host for one write-authorized document revision. No host filesystem, process, or network capability is added.',
-  inputSchema: { type: 'object', additionalProperties: false, required: ['code'], properties: { code: { type: 'string', minLength: 1, maxLength: 50000 } } },
+  inputSchema: { type: 'object', additionalProperties: false, required: ['code'], properties: {
+    code: { type: 'string', minLength: 1, maxLength: 50000 },
+    expectedRevision: { type: 'integer', minimum: 0, description: 'Run only if the granted document still has this revision.' },
+  } },
   annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
 }
 const info = {
@@ -156,13 +159,36 @@ function documentOverview(reply, target, assetKinds, names, scope = 'read') {
     }
     if (!excludedPage) pages.push({ id: page.id, name: page.name, layerCount, frames, sections })
   }
-  if (all.size !== doc.nodeCount) {
-    return error(info.name, 'invalid_document_snapshot', 'The native snapshot does not contain the complete page layer trees.')
+  if (!completeNodeInventory(doc, all)) {
+    return error(info.name, 'invalid_document_snapshot', 'The native snapshot has an inconsistent node inventory.')
   }
   const result = { format, compatibility: 'partial-local', documentID: doc.id, fileName: doc.name, fileNameSource: 'authored-document-name', pages,
     frameScope: 'page-sections-variants-and-frames', assetKinds, unsupported: unavailableFor(assetKinds, names, scope) }
   if (Buffer.byteLength(JSON.stringify(result)) > limits.outputBytes) return tooLarge()
   return { ok: true, method: info.name, documentId: reply.documentId, session: reply.session, revision: reply.revision, result }
+}
+
+// Archived components can be detached from every page. Validate them as a
+// separate forest without including their names or geometry in the overview.
+function completeNodeInventory(doc, mounted) {
+  const keys = Object.keys(doc.nodes)
+  if (keys.length !== doc.nodeCount) return false
+  if (mounted.size === keys.length) return true
+  const detached = keys.filter(key => !mounted.has(key))
+  const children = new Set()
+  for (const key of detached) {
+    const node = doc.nodes[key]
+    if (!validId(key) || !isRecord(node) || node.id !== key || !Array.isArray(node.children)) return false
+    for (const child of node.children) {
+      if (!validId(child) || !Object.hasOwn(doc.nodes, child) || mounted.has(child) || children.has(child)) return false
+      children.add(child)
+    }
+  }
+  const reachable = detached.filter(key => !children.has(key))
+  for (const key of reachable) {
+    for (const child of doc.nodes[key].children) reachable.push(child)
+  }
+  return reachable.length === detached.length
 }
 
 /** The connector is supplied by the host, never by an MCP request. */
@@ -231,7 +257,10 @@ export class SketchCompatibilityBackend {
       if (operation.scope !== 'write') {
         return error(name, 'unsupported_method', 'run_code requires a write-authorized desktop grant.')
       }
-      if (!isRecord(args) || Object.keys(args).some(key => key !== 'code') ||
+      if (args?.expectedRevision !== undefined && !validCounter(args.expectedRevision)) {
+        return error(name, 'invalid_params', 'expectedRevision must be a nonnegative safe integer.')
+      }
+      if (!isRecord(args) || Object.keys(args).some(key => key !== 'code' && key !== 'expectedRevision') ||
           typeof args.code !== 'string' || !args.code.trim() || args.code.length > 50000) {
         return error(name, 'invalid_params', 'Supply bounded Sketch Plugin API code of at most 50000 characters.')
       }
@@ -244,6 +273,9 @@ export class SketchCompatibilityBackend {
       this.terminalSignal?.throwIfAborted()
       if (read?.ok !== true || read.documentId !== target.documentId || read.session !== target.session || !validCounter(read.revision)) {
         return error(name, 'run_code_unavailable', 'The current document revision could not be read for run_code.')
+      }
+      if (args.expectedRevision !== undefined && args.expectedRevision !== read.revision) {
+        return error(name, 'revision_mismatch', 'The document changed before run_code. Read the current revision before retrying.')
       }
       const reply = await operation.execute({
         method: 'sketch.run', params: { code: args.code }, documentId: target.documentId, session: target.session,

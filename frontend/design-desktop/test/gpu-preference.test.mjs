@@ -105,9 +105,10 @@ test('Windows cold-start reference and program policies default on for Windows G
   }
   for (const select of [selectGpuColdStartReference, selectGpuColdStartPrograms]) {
     // Non-Windows platforms (macOS Metal, Linux Vulkan) and strict CPU launches
-    // stay strictly disabled even if stale values are present in the environment.
+    // stay disabled for every valid setting. Malformed values fail validation on all hosts.
     for (const options of [{ platform: 'darwin' }, { platform: 'linux' }, { platform: 'win32', cpuOnly: true }]) {
-      for (const value of [undefined, 'auto', 'off', 'on', '1', 'misconfigured']) {
+      for (const value of ['1', 'misconfigured']) assert.throws(() => select(value, options), /must be auto, on or off/)
+      for (const value of [undefined, 'auto', 'off', 'on']) {
         assert.equal(select(value, options), false)
       }
     }
@@ -162,7 +163,8 @@ test('Windows defaults to four minutes and the other platforms retain two minute
   assert.equal(selectNativeRenderTimeoutMs('auto', windows), 240_000)
   assert.equal(selectNativeRenderTimeoutMs('300000', windows), 300_000)
   for (const platform of ['darwin', 'linux']) {
-    for (const value of [undefined, 'auto', '300000', 'invalid']) {
+    assert.throws(() => selectNativeRenderTimeoutMs('invalid', { platform }), /CORE_NATIVE_RENDER_TIMEOUT_MS/)
+    for (const value of [undefined, 'auto', '300000']) {
       assert.equal(selectNativeRenderTimeoutMs(value, { platform }), 120_000)
     }
   }

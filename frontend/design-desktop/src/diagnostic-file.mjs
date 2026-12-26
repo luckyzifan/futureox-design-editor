@@ -98,11 +98,29 @@ async function checkOwnerFile(filename) {
 }
 
 async function checkExportTarget(targetPath) {
+  // Reject traversal before dirname can collapse a component across a link.
+  const components = targetPath.split(path.sep === '\\' ? /[\\/]/ : '/')
+  if (components.includes('..')) {
+    throw new Error('Unsafe diagnostic export path')
+  }
+  for (let parent = path.dirname(targetPath); parent !== path.dirname(parent); parent = path.dirname(parent)) {
+    const info = await lstat(parent)
+    if (info.isSymbolicLink() || !info.isDirectory()) throw new Error('Unsafe diagnostic export path')
+  }
   try {
     const info = await lstat(targetPath)
     if (info.isSymbolicLink() || !info.isFile()) throw new Error('Unsafe diagnostic export path')
   } catch (error) {
     if (error?.code !== 'ENOENT') throw error
+  }
+}
+
+function decodeFile(filename, bytes) {
+  try { return decodeUtf8.decode(bytes) } catch (error) {
+    // A crash can interrupt a multibyte write. Treat a truncated journal
+    // like invalid JSON, without masking file permission or size failures.
+    if (path.basename(filename) === PENDING_FILENAME) return ''
+    throw error
   }
 }
 
@@ -117,7 +135,7 @@ function readBoundedSync(filename) {
     const buffer = Buffer.alloc(DIAGNOSTIC_BYTES + 1)
     const bytesRead = readSync(fd, buffer, 0, buffer.length, 0)
     if (bytesRead > DIAGNOSTIC_BYTES) throw new Error('Oversized diagnostic file')
-    return decodeUtf8.decode(buffer.subarray(0, bytesRead))
+    return decodeFile(filename, buffer.subarray(0, bytesRead))
   } finally {
     closeSync(fd)
   }
@@ -134,7 +152,7 @@ async function readBounded(filename, limit = DIAGNOSTIC_BYTES) {
     const buffer = Buffer.alloc(limit + 1)
     const { bytesRead } = await file.read(buffer, 0, buffer.length, 0)
     if (bytesRead > limit) throw new Error('Oversized diagnostic file')
-    return decodeUtf8.decode(buffer.subarray(0, bytesRead))
+    return decodeFile(filename, buffer.subarray(0, bytesRead))
   } finally {
     await file.close()
   }
@@ -241,10 +259,14 @@ function writeReplaceSync(directory, filename, data) {
 }
 
 function mergePendingCrash(raw, pending) {
-  const journal = parseDiagnostics(pending)
   let current = null
   if (raw != null) {
     try { current = parseDiagnostics(raw) } catch { /* Recover the bounded crash records. */ }
+  }
+  let journal
+  try { journal = parseDiagnostics(pending) } catch {
+    // Only the lock holder removes the journal, after writing this state.
+    journal = { schema: 1, records: [], dropped: (current?.dropped ?? 0) + 1 }
   }
   return JSON.stringify(mergeDiagnosticStates(current, journal))
 }

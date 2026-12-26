@@ -99,7 +99,11 @@ export class DesignMcpServer {
     for (const [name, value] of Object.entries(this.limits)) {
       if (!Number.isSafeInteger(value) || value < 1) throw new TypeError(`Invalid limit: ${name}`)
     }
-    this.artifacts = artifactStore ?? new ArtifactResources({ maxArtifacts: artifactCount, maxResponseBytes: this.limits.messageBytes })
+    if (artifactCount !== undefined && (!Number.isSafeInteger(artifactCount) || artifactCount < 1)) throw new TypeError('Invalid artifact count')
+    const maxArtifacts = artifactCount !== undefined && this.limits.maxArtifacts !== undefined
+      ? Math.min(artifactCount, this.limits.maxArtifacts)
+      : artifactCount ?? this.limits.maxArtifacts
+    this.artifacts = artifactStore ?? new ArtifactResources({ maxArtifacts, maxResponseBytes: this.limits.messageBytes })
     this.ownsArtifacts = artifactStore === undefined
     this.phase = 'new'
     this.era = 'undecided'
@@ -234,7 +238,6 @@ export class DesignMcpServer {
       if (modern) {
         if (this.era === 'legacy') throw invalid('Modern requests cannot be mixed into a legacy stdio connection')
         requestMetadata = admitModern(message.params, ProtocolError)
-        this.era = 'modern'
       }
     } catch (error) { void this.sendError(id, error.code, error.message, error.data); return }
     const bytes = Number.isSafeInteger(frameBytes) ? frameBytes : 0
@@ -251,14 +254,16 @@ export class DesignMcpServer {
       void this.sendError(id, -32000, 'Session request limit reached; reconnect')
       return
     }
-    if (modern) this.modernRequestCount++
-    else this.seen.add(id)
     if (this.activeWork.size >= this.limits.concurrentRequests) {
       void this.sendError(id, -32000, 'Too many concurrent requests'); return
     }
     if (this.pendingBytes + bytes > this.limits.pendingInputBytes || (heavy && this.heavyRequests >= this.limits.concurrentHeavyRequests)) {
       void this.sendError(id, -32000, 'Pending input budget reached; wait for the current operation'); return
     }
+    if (modern) {
+      this.era = 'modern'
+      this.modernRequestCount++
+    } else this.seen.add(id)
     const state = { controller: new AbortController(), cancelled: false, method, bytes, heavy, modern, id, timer: undefined }
     this.pendingBytes += bytes
     if (heavy) this.heavyRequests++
@@ -323,6 +328,7 @@ export class DesignMcpServer {
     if (context.modern && method === 'initialize') throw new ProtocolError(-32601, 'Modern stdio does not use initialize')
     if (method === 'ping') {
       if (context.modern) throw new ProtocolError(-32601, 'ping is not part of the modern protocol')
+      this.era = 'legacy'
       return {}
     }
     if (method === 'initialize') {
@@ -421,11 +427,14 @@ export class DesignMcpServer {
       if (!isRecord(value) || typeof value.ok !== 'boolean' || (value.ok && !('result' in value)) || (!value.ok && (!isRecord(value.error) || typeof value.error.message !== 'string'))) throw new Error('Backend returned an invalid operation response')
       const isError = value.ok === false
       const unprojected = value
-      const projected = this.artifacts.project(value)
+      const projected = this.artifacts.prepare(value)
       value = projected.value
       const artifacts = projected.links
       const modelText = value.ok && isRecord(value.result) && typeof value.result.modelText === 'string' ? value.result.modelText : undefined
-      if (modelText !== undefined) delete value.result.modelText
+      if (modelText !== undefined) {
+        value = { ...value, result: { ...value.result } }
+        delete value.result.modelText
+      }
       // The payload is serialized exactly once. The response object below is
       // delivered to the transport, which serializes it again on the wire, so
       // its JSON byte length is reconstructed here from the same members in the
@@ -451,6 +460,7 @@ export class DesignMcpServer {
         responseBytes += 1 + Buffer.byteLength(JSON.stringify(preview))
       }
       if (responseBytes > this.limits.toolResponseBytes - 2048) throw Object.assign(new Error('Tool result exceeds the 256 KiB model-context budget; narrow the selection or page the query. Large export bytes must be retrieved through resources/read. The operation may already have completed; inspect the revision before retrying a write.'), { code: 'result_too_large' })
+      projected.commit?.()
       return response
     } catch (error) {
       if (this.closed || context.signal.aborted) throw error

@@ -2,6 +2,7 @@
 // any file. The Electron main process never loops over the sampled pixels.
 import {openSync,closeSync,readSync,fstatSync} from 'node:fs'
 import {parentPort} from 'node:worker_threads'
+class InvalidSample extends Error {}
 const SPAN_BYTES=64*1024*1024
 // One reusable scanline window for the sequential row reads below. A request
 // reads at most iw*4 bytes through it, so it never grows past the 1 MiB row
@@ -24,9 +25,9 @@ function readExact(fd,target,offset,length,at){
 /** One axis-aligned source rectangle, each row read once. The caller scatters
  * bilinear taps. This is not retained after the reply is transferred. */
 function readSpanSamples(file,iw,ih,src){
- if(src.length!==16)throw Error('Invalid sample indices')
+ if(src.length!==16)throw new InvalidSample('Invalid sample indices')
  const x=src.readUInt32LE(0),y=src.readUInt32LE(4),w=src.readUInt32LE(8),h=src.readUInt32LE(12)
- if(!w||!h||x>iw||y>ih||w>iw-x||h>ih-y||!Number.isSafeInteger(iw*ih*4)||!Number.isSafeInteger(w*h*4)||w*h*4>SPAN_BYTES)throw Error('Invalid sample extent')
+ if(!w||!h||x>iw||y>ih||w>iw-x||h>ih-y||!Number.isSafeInteger(iw*ih*4)||!Number.isSafeInteger(w*h*4)||w*h*4>SPAN_BYTES)throw new InvalidSample('Invalid sample extent')
  // Exact unpooled allocation: readExact overwrites every byte or throws.
  const totalBytes=w*h*4
  const data=new Uint8Array(Buffer.allocUnsafeSlow(totalBytes).buffer,0,totalBytes)
@@ -44,10 +45,10 @@ export function readBitmapSamples(file,iw,ih,body,pairs=false,span=false){
   ? Buffer.from(body.buffer,body.byteOffset,body.byteLength)
   : Buffer.from(body)
  if(span)return readSpanSamples(file,iw,ih,src)
- if(src.length<16||src.length%4||src.length>65544)throw Error('Invalid sample indices')
+ if(src.length<16||src.length%4||src.length>65544)throw new InvalidSample('Invalid sample indices')
  const w=src.readUInt32LE(0),h=src.readUInt32LE(4)
- if(!w||!h||w*h>524288||src.length!==(2+(pairs?2*w*h:w+h))*4||!Number.isSafeInteger(iw*ih*4)||iw*4>1024*1024)throw Error('Invalid sample extent')
- const read=(i,max)=>{const v=src.readUInt32LE(8+i*4);if(v>=max)throw Error('Invalid source coordinate');return v}
+ if(!w||!h||w*h>524288||src.length!==(2+(pairs?2*w*h:w+h))*4||!Number.isSafeInteger(iw*ih*4)||iw*4>1024*1024)throw new InvalidSample('Invalid sample extent')
+ const read=(i,max)=>{const v=src.readUInt32LE(8+i*4);if(v>=max)throw new InvalidSample('Invalid source coordinate');return v}
  const fd=openSync(file,'r')
  try{
   if(fstatSync(fd).size!==iw*ih*4)throw Error('Incomplete source image')
@@ -95,5 +96,5 @@ export function readBitmapSamples(file,iw,ih,body,pairs=false,span=false){
 }
 parentPort?.on('message',({id,file,iw,ih,body,pairs,span})=>{
  try{const bytes=readBitmapSamples(file,iw,ih,body,pairs,span===true);parentPort.postMessage({id,buffer:bytes.buffer},[bytes.buffer])}
- catch{parentPort.postMessage({id,error:true})}
+ catch(error){parentPort.postMessage({id,error:error instanceof InvalidSample?'invalid':'unavailable'})}
 })

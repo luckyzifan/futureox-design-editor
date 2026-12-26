@@ -48,3 +48,41 @@ test('failed Sketch loopback start is redacted and never blocks the existing soc
   assert.equal(JSON.stringify(bridge.status()).includes('/Users/private'), false)
   await bridge.close()
 })
+
+test('enabling the same session twice releases the previous Sketch host and closes each once', async () => {
+  const config = { sessionId: 'one' }
+  const bridge = { active: config, close() { this.active = null }, connection: () => config, status: () => config }
+  const closed = []
+  let starts = 0
+  const sketch = attachSketchMcp(bridge, async () => {
+    const id = ++starts
+    return { url: 'http://localhost:' + (31000 + id) + '/mcp', close: () => closed.push(id) }
+  })
+  await sketch.afterEnable(config)
+  const current = await sketch.afterEnable(config)
+  assert.deepEqual(closed, [1])
+  assert.equal(bridge.connection().sketchMcp.url, current.sketchMcp.url)
+  await bridge.close()
+  assert.deepEqual(closed, [1, 2])
+})
+
+test('a late Sketch MCP start cannot replace the newest host or reappear after shutdown', async () => {
+  const config = { sessionId: 'same' }
+  const bridge = { active: config, close() { this.active = null }, connection: () => config, status: () => config }
+  const closed = []
+  const slow = Promise.withResolvers(), started = Promise.withResolvers()
+  const sketch = attachSketchMcp(bridge, async ({ name }) => {
+    if (name === 'first') { started.resolve(); await slow.promise }
+    return { url: 'http://localhost:31000/' + name, close: () => closed.push(name) }
+  })
+  const old = sketch.afterEnable({ ...config, name: 'first' })
+  await started.promise
+  const latest = await sketch.afterEnable({ ...config, name: 'second' })
+  slow.resolve()
+  assert.equal((await old).sketchMcp.reason, 'session-changed')
+  assert.equal(bridge.connection().sketchMcp.url, latest.sketchMcp.url)
+  assert.deepEqual(closed, ['first'])
+  await bridge.close()
+  assert.deepEqual(closed, ['first', 'second'])
+  assert.equal((await sketch.afterEnable(config)).sketchMcp.reason, 'session-changed')
+})

@@ -237,7 +237,7 @@ export function requestPeerChildrenQuit(children, { requestId = randomUUID(), ti
  * tabs, then only after every peer is ready send merge-commit. Any error,
  * cancellation, disconnect or timeout sends merge-abort so no window closes
  * or tab moves partially. */
-export function mergePeerWindows(children, { requestId = randomUUID(), timeoutMs = 15_000 } = {}) {
+export function mergePeerWindows(children, { requestId = randomUUID(), timeoutMs = 15_000, prepareDocuments } = {}) {
   const live = [...children].filter(child => isRunningChild(child) && child.connected && typeof child.send === 'function')
   if (!live.length) return Promise.resolve({ ok: true, cancelled: false, documents: [], asked: 0 })
 
@@ -294,13 +294,23 @@ export function mergePeerWindows(children, { requestId = randomUUID(), timeoutMs
             abort({ ok: false, cancelled: true })
             return
           }
+          // The parent must be able to retain all source bindings before
+          // asking the peers to close their tabs.
+          let prepared
+          try {
+            prepared = prepareDocuments ? prepareDocuments(documents) : documents
+            if (!Array.isArray(prepared) || prepared.length !== documents.length) throw new Error('Incomplete merge')
+          } catch {
+            abort({ ok: false, cancelled: false })
+            return
+          }
           for (const peer of live) {
             if (!sendPeerLifecycleMessage(peer, 'merge-commit', requestId)) {
               abort({ ok: false, cancelled: true })
               return
             }
           }
-          finish({ ok: true, cancelled: false, documents })
+          finish({ ok: true, cancelled: false, documents: prepared })
         }
       }
       const onExit = () => failPending()

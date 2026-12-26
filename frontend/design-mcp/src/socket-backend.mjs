@@ -39,11 +39,11 @@ export class SocketDesignBackend {
     if (typeof maxBytes !== 'number' || !Number.isFinite(maxBytes) || !Number.isSafeInteger(maxBytes) || maxBytes < 256) {
       throw new RangeError('maxBytes must be a finite integer of at least 256')
     }
-    if (typeof timeoutMs !== 'number' || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
-      throw new RangeError('timeoutMs must be a finite positive number')
+    if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 0x7fffffff) {
+      throw new RangeError('timeoutMs must be an integer between 1 and 2147483647')
     }
-    if (typeof connectTimeoutMs !== 'number' || !Number.isFinite(connectTimeoutMs) || connectTimeoutMs <= 0) {
-      throw new RangeError('connectTimeoutMs must be a finite positive number')
+    if (!Number.isSafeInteger(connectTimeoutMs) || connectTimeoutMs < 1 || connectTimeoutMs > 0x7fffffff) {
+      throw new RangeError('connectTimeoutMs must be an integer between 1 and 2147483647')
     }
     this.transport = transport
     this.endpoint = endpoint
@@ -94,7 +94,9 @@ export class SocketDesignBackend {
     try {
       handshake = await this.request('capabilities', { protocolVersion: BRIDGE_PROTOCOL_VERSION, sessionId: this.sessionId, token: this.token })
     } finally { this.token = undefined }
-    if (!isRecord(handshake) || handshake.protocolVersion !== BRIDGE_PROTOCOL_VERSION || handshake.sessionId !== this.sessionId || !['read', 'write'].includes(handshake.scope)) {
+    if (!isRecord(handshake) || handshake.protocolVersion !== BRIDGE_PROTOCOL_VERSION || handshake.sessionId !== this.sessionId ||
+        !['read', 'write'].includes(handshake.scope) || typeof handshake.documentId !== 'string' || !handshake.documentId.trim() ||
+        !Number.isSafeInteger(handshake.session) || handshake.session < 0) {
       this.fail(bridgeError('Unexpected desktop bridge handshake', 'bridge_protocol_error'))
       throw bridgeError('Unexpected desktop bridge handshake', 'bridge_protocol_error')
     }
@@ -102,7 +104,7 @@ export class SocketDesignBackend {
       capabilities: handshake.capabilities,
       scope: handshake.scope,
       grants: handshake.grants ?? {},
-      target: typeof handshake.documentId === 'string' && Number.isSafeInteger(handshake.session) ? { documentId: handshake.documentId, session: handshake.session } : undefined,
+      target: { documentId: handshake.documentId, session: handshake.session },
       execute: (request, context) => this.request('execute', request, context),
     })
     return this.operation
@@ -137,7 +139,10 @@ export class SocketDesignBackend {
     const line = Buffer.from(serialized + '\n', 'utf8')
     const lineBytes = line.length
     if (lineBytes > this.maxBytes) return Promise.reject(bridgeError('Operation exceeds bridge message limit', 'request_too_large'))
-    if (this.socket.writableLength + lineBytes > 40 * 1024 * 1024) return Promise.reject(bridgeError('Desktop bridge output queue is full', 'bridge_busy'))
+    const queued = this.socket.writableLength
+    if (!Number.isSafeInteger(queued) || queued < 0 || queued + lineBytes > 40 * 1024 * 1024) {
+      return Promise.reject(bridgeError('Desktop bridge output queue is full or unavailable', 'bridge_busy'))
+    }
     return new Promise((resolve, reject) => {
       const cancel = reason => {
         if (!this.pending.has(id)) return

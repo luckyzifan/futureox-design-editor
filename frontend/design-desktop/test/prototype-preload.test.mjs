@@ -86,6 +86,12 @@ test('#5886 prototype preload defaults off and forwards a strict CPU policy', ()
 
 test('#5886 prototype preload fails closed on malformed launch arguments', () => {
   for (const argv of [
+    ['--core-cpu-only=0'],
+    ['--core-cpu-only', '--core-cpu-only'],
+    ['--desktop-display-color-space'],
+    ['--desktop-display-color-space=INVALID'],
+    ['--desktop-display-color-space=srgb', '--desktop-display-color-space=display-p3'],
+    ['--desktop-display-color-space=rec2020'],
     ['--desktop-hdr-display=1'],
     ['--desktop-hdr-display', '--desktop-hdr-display'],
     ['--desktop-image-mips', '--desktop-image-mips'],
@@ -96,5 +102,4 @@ test('#5886 prototype preload fails closed on malformed launch arguments', () =>
     ['--desktop-rust-kernel-flag'],
     ['--desktop-rust-kernel-flag=UNKNOWN'],
   ]) assert.throws(() => load(argv), argv.join(' '))
-  assert.equal(Object.hasOwn(load(['--desktop-display-color-space=rec2020']).coreDesktop.renderPolicy, 'display'), false)
 })

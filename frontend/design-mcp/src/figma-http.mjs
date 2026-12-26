@@ -173,10 +173,26 @@ function modernHeaderProblem(headers, message, metadata) {
   return null
 }
 
-function prefersSseOnly(accept) {
-  if (typeof accept !== 'string' || !accept) return false
-  const parts = accept.split(',').map(item => item.split(';')[0].trim().toLowerCase()).filter(Boolean)
-  return parts.includes('text/event-stream') && !parts.includes('application/json') && !parts.includes('*/*')
+// An explicit range takes priority over a wildcard, even when its weight is zero.
+function acceptedMedia(accept) {
+  const weights = new Map()
+  for (const item of (accept ?? '*/*').split(',')) {
+    const [type, ...params] = item.trim().toLowerCase().split(';')
+    const range = type.trim()
+    let weight = 1
+    for (const param of params) {
+      if (!/^\s*q\s*=/.test(param)) continue
+      const value = param.slice(param.indexOf('=') + 1).trim()
+      weight = /^(?:0(?:\.\d{0,3})?|1(?:\.0{0,3})?)$/.test(value) ? Number(value) : 0
+      break
+    }
+    weights.set(range, Math.max(weights.get(range) ?? 0, weight))
+  }
+  const any = weights.get('*/*') ?? 0
+  return {
+    json: weights.get('application/json') ?? weights.get('application/*') ?? any,
+    sse: weights.get('text/event-stream') ?? weights.get('text/*') ?? any,
+  }
 }
 
 function respond(response, status, body, headers = {}, { sse = false, raw } = {}) {
@@ -346,6 +362,21 @@ export async function startLoopbackFigmaMcp({
       return
     }
     if (!Object.hasOwn(message, 'id')) {
+      if (message.method === 'notifications/cancelled' && isRequestId(message.params?.requestId)) {
+        // Stateless requests already passed the listener's grant checks. Client
+        // metadata only disambiguates IDs within that grant, never authorizes.
+        let match
+        for (const session of modernRequests) {
+          if (!session.pending.has(message.params.requestId) ||
+              session.clientName !== metadata.clientInfo?.name || session.clientVersion !== metadata.clientInfo?.version) continue
+          if (match) {
+            respond(response, 409, rpcError(-32600, 'Ambiguous cancellation target'))
+            return
+          }
+          match = session
+        }
+        match?.dispatch(message, frameBytes)
+      }
       if (!response.writableEnded && !response.destroyed) respond(response, 202)
       return
     }
@@ -354,6 +385,8 @@ export async function startLoopbackFigmaMcp({
       return
     }
     const requestSession = new HttpMcpSession(sharedBackend, modernClientId, { artifactStore: modernArtifacts, instructions, artifactCount })
+    requestSession.clientName = metadata.clientInfo?.name
+    requestSession.clientVersion = metadata.clientInfo?.version
     modernPending += 1
     modernRequests.add(requestSession)
     let result
@@ -415,6 +448,7 @@ export async function startLoopbackFigmaMcp({
       }
       response.writeHead(200, {
         'content-type': entry.mimeType,
+        'x-content-type-options': 'nosniff',
         'content-length': entry.bytes.length,
         'cache-control': 'private, no-store',
         'content-disposition': `attachment; filename="${String(entry.filename).replace(/["\r\n]/g, '')}"`,
@@ -453,8 +487,7 @@ export async function startLoopbackFigmaMcp({
         respond(response, 400, rpcError(-32600, 'MCP-Session-Id is required'))
         return
       }
-      const accept = request.headers.accept ?? ''
-      if (!/(?:^|,)\s*(?:text\/event-stream|\*\/\*)/i.test(accept)) {
+      if (!acceptedMedia(request.headers.accept ?? '').sse) {
         respond(response, 406, rpcError(-32600, 'GET requires Accept: text/event-stream'), { allow: 'GET, POST, DELETE' })
         return
       }
@@ -472,7 +505,16 @@ export async function startLoopbackFigmaMcp({
       else void retire(id, existing).then(() => respond(response, 204))
       return
     }
-    const ssePost = prefersSseOnly(request.headers.accept)
+    if (request.headers['content-type']?.split(';', 1)[0].trim().toLowerCase() !== 'application/json') {
+      respond(response, 415, rpcError(-32600, 'POST requires Content-Type: application/json'))
+      return
+    }
+    const accepted = acceptedMedia(request.headers.accept)
+    if (!accepted.json && !accepted.sse) {
+      respond(response, 406, rpcError(-32600, 'POST requires an acceptable JSON or event stream response'))
+      return
+    }
+    const ssePost = accepted.sse > accepted.json
     const chunks = []
     let bytes = 0
     let failed = false
@@ -608,25 +650,35 @@ export async function startLoopbackFigmaMcp({
   }
 }
 
-function extractHttpFlags(argv, env = process.env) {
+function parsePort(value) {
+  if (typeof value !== 'string' || !/^[0-9]{1,5}$/.test(value) || Number(value) > 65535) {
+    throw new Error('--port requires an integer between 0 and 65535')
+  }
+  return Number(value)
+}
+
+export function extractHttpFlags(argv, env = process.env) {
+  return extractLoopbackFlags(argv, env.FUTUREOX_FIGMA_MCP_PORT, env.FUTUREOX_FIGMA_UNAUTHENTICATED_LOOPBACK)
+}
+
+export function extractLoopbackFlags(argv, portSetting, unauthenticatedSetting) {
   const forward = []
-  let port = env.FUTUREOX_FIGMA_MCP_PORT !== undefined ? Number(env.FUTUREOX_FIGMA_MCP_PORT) : undefined
-  let allowUnauthenticatedLoopback = env.FUTUREOX_FIGMA_UNAUTHENTICATED_LOOPBACK === '1' || env.FUTUREOX_FIGMA_UNAUTHENTICATED_LOOPBACK === 'true'
-    ? true
-    : undefined
+  const envPort = portSetting?.trim()
+  let port
+  let allowUnauthenticatedLoopback = unauthenticatedSetting === '1' || unauthenticatedSetting === 'true' ? true : undefined
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i]
     if (flag === '--allow-unauthenticated-loopback') {
       allowUnauthenticatedLoopback = true
       continue
     }
-    if (flag === '--port') {
-      if (!argv[i + 1]) throw new Error('--port requires an integer between 0 and 65535')
-      port = Number(argv[++i])
+    if (flag === '--port' || flag.startsWith('--port=')) {
+      port = parsePort(flag === '--port' ? argv[++i] : flag.slice(7))
       continue
     }
     forward.push(flag)
   }
+  if (port === undefined && envPort) port = parsePort(envPort)
   return { forward, port, allowUnauthenticatedLoopback }
 }
 
