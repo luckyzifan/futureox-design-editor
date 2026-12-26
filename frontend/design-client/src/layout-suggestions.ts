@@ -1,13 +1,16 @@
 /** Deterministic, conservative geometry inference. A preview is data, never an edit.
  * Work is bounded to 1,000 inspected nodes; each sibling list is sorted once per
  * candidate axis. Existing hierarchy is retained instead of guessing semantics. */
-import { rebaseNodeAnimations } from './animation-rebase'
+import { rebaseNodeAnimations, rebaseNodeLocalGeometryAnimations } from './animation-rebase'
 import { referenceHash } from './automation/context'
 import { SelectionCommandError } from './commands/selection-command'
+import { cloneValue } from './draft'
 import { allParents, multiply, translate } from './geometry'
 import { hasDirectMaskChild, hasSketchGroupTint } from './layout-guard-helpers'
 import { container, defaultLayout, type AutoLayout, type DesignDocument, type DesignNode } from './model'
 import { unbindNodeProperties } from './node-bindings'
+import { slotRootAssignment } from './node-edit-guards'
+import { createProtectedNodeScope, protectedNodeReason } from './protected-node'
 import { frameCropPatches } from './selection-properties'
 import { utf8ByteLength } from './shared/encoding'
 
@@ -25,6 +28,18 @@ const near = (a: number, b: number) => Math.abs(a - b) <= EPS
 const uniform = (values: number[]) => values.length === 0 || values.every(v => near(v, values[0]))
 const fixed = (n: DesignNode) => (!n.sizing || (n.sizing.width === 'fixed' && n.sizing.height === 'fixed'))
 const axisAligned = (n: DesignNode) => n.transform.slice(0, 4).every((v, i) => v === (i === 0 || i === 3 ? 1 : 0))
+const NON_GEOMETRY_BINDING_EXACT = new Set([
+  'opacity', 'visible', 'text', 'fontSize', 'cornerRadius', 'layout', 'layoutGrid',
+])
+const NON_GEOMETRY_BINDING_PREFIX =
+  /^(?:fills|strokes|strokeWeights|effects|radii|textStyle|textRuns|layout|layoutGrid|layoutGrids|componentOverrides|componentVariants)\./
+const hasBoundLayoutGeometry = (n: DesignNode) =>
+  Object.keys(n.bindings || {}).some(path =>
+    !NON_GEOMETRY_BINDING_EXACT.has(path) &&
+    !NON_GEOMETRY_BINDING_PREFIX.test(path) &&
+    !path.startsWith('fig') &&
+    !path.startsWith('sketch'),
+  )
 const hasSpecialChildSizing = (n: DesignNode) =>
   !!n.sizing && (
     n.sizing.alignSelf != null ||
@@ -109,6 +124,15 @@ function inspect(doc: DesignDocument, frameId: string): DesignNode[] {
     if (seen.size + pending.length + n.children.length > LAYOUT_SUGGESTION_LIMIT) throw new Error(`Layout suggestion is limited to ${LAYOUT_SUGGESTION_LIMIT} nodes`)
     pending.push(...n.children)
   }
+  const protectedReason = protectedNodeReason(doc, frameId, createProtectedNodeScope(doc))
+  if (protectedReason === 'library' || protectedReason === 'page') {
+    throw new SelectionCommandError(
+      'protected_page',
+      protectedReason === 'library'
+        ? 'External library components cannot be modified by layout suggestions'
+        : 'Protected pages cannot be modified by layout suggestions',
+    )
+  }
   return result
 }
 export function previewLayoutSuggestion(doc: DesignDocument, frameId: string): LayoutSuggestionPreview {
@@ -119,12 +143,32 @@ export function previewLayoutSuggestion(doc: DesignDocument, frameId: string): L
   if (snapshot.length > 8 * 1024 * 1024 || utf8ByteLength(snapshot) > 8 * 1024 * 1024) throw new Error('Layout preview exceeds the 8 MiB fingerprint budget')
   const fingerprint = referenceHash(snapshot)
   const parents = allParents(doc), ancestors = new Set<string>()
-  for (let id = parents.get(frameId); id && doc.nodes[id]; id = parents.get(id)) {
+  let currentId = frameId
+  for (let id = parents.get(currentId); id && doc.nodes[id]; id = parents.get(currentId)) {
     if (ancestors.has(id)) throw new Error('Cyclic layout ancestry')
     ancestors.add(id)
+    const slotOwner = slotRootAssignment(doc, currentId, id)
+    if (slotOwner) {
+      let bridge: string | undefined = id
+      while (bridge && doc.nodes[bridge]) {
+        const bridgeNode: DesignNode = doc.nodes[bridge]
+        if (bridgeNode.locked || !bridgeNode.visible) {
+          return { frameId, fingerprint, inspectedNodes: nodes.length, suggestions: [], warnings: ['Locked, hidden or component ancestor: subtree left unchanged'], warningDisplay: [{ key: 'ancestor-excluded' }] }
+        }
+        if (bridge === slotOwner.ownerId) break
+        bridge = parents.get(bridge)
+        if (bridge) {
+          if (ancestors.has(bridge)) throw new Error('Cyclic layout ancestry')
+          ancestors.add(bridge)
+        }
+      }
+      currentId = slotOwner.ownerId
+      continue
+    }
     const ancestor = doc.nodes[id]
     if (ancestor.locked || !ancestor.visible || ancestor.instance || ancestor.component || ancestor.componentSet || ancestor.instanceOrigin)
       return { frameId, fingerprint, inspectedNodes: nodes.length, suggestions: [], warnings: ['Locked, hidden or component ancestor: subtree left unchanged'], warningDisplay: [{ key: 'ancestor-excluded' }] }
+    currentId = id
   }
   const excluded = new Set<string>()
   const warningById = new Map<string, { text: string; display: LayoutSuggestionText }>()
@@ -152,15 +196,18 @@ export function previewLayoutSuggestion(doc: DesignDocument, frameId: string): L
     if (frame.kind === 'section') {
       warningById.set(frame.id, { text: `${frame.name}: sections do not support Auto Layout`, display: { key: 'explicit-edit-required', frameName: frame.name } }); continue
     }
-    if (hasDirectMaskChild(doc, frame) || hasSketchGroupTint(frame)) {
+    if (frame.mask || frame.booleanOperation || hasDirectMaskChild(doc, frame) || hasSketchGroupTint(frame)) {
       warningById.set(frame.id, { text: `${frame.name}: masked children or group tint require explicit layout editing`, display: { key: 'explicit-edit-required', frameName: frame.name } }); continue
+    }
+    if (hasBoundLayoutGeometry(frame) || frame.board || frame.connector || frame.textPath) {
+      warningById.set(frame.id, { text: `${frame.name}: bound or dependent layout geometry requires explicit layout editing`, display: { key: 'explicit-edit-required', frameName: frame.name } }); continue
     }
     if (frame.layout && frame.layout.mode !== 'none') continue
     const children = frame.children
       .map(id => doc.nodes[id])
       .filter(n => n.visible && !n.sizing?.absolute && n.kind !== 'slice')
     if (children.length < 2) continue
-    if (!fixed(frame) || children.some(n => n.locked || !fixed(n) || !axisAligned(n) || hasSpecialChildSizing(n))) {
+    if (!fixed(frame) || children.some(n => n.locked || !fixed(n) || !axisAligned(n) || hasSpecialChildSizing(n) || hasBoundLayoutGeometry(n) || n.board || n.connector || n.textPath)) {
       warningById.set(frame.id, { text: `${frame.name}: locked, transformed or responsive children require explicit layout editing`, display: { key: 'explicit-edit-required', frameName: frame.name } }); continue
     }
     const candidate = stack(frame, children, 0, boxOf) ?? stack(frame, children, 1, boxOf) ?? grid(frame, children, boxOf)
@@ -211,8 +258,13 @@ export function applyLayoutSuggestion(doc: DesignDocument, frameId: string, fing
     const change = selected.changes[i]
     const frame = doc.nodes[change.frameId], flow = new Set(change.order)
     if (frame.kind === 'section') throw new SelectionCommandError('invalid_parent', 'Sections do not support Auto Layout')
+    if (frame.mask || frame.booleanOperation) throw new SelectionCommandError('unsupported_layout_topology', 'Boolean and mask containers cannot be converted to Auto Layout')
     if (hasDirectMaskChild(doc, frame)) throw new SelectionCommandError('unsupported_layout_topology', 'Containers with masked children cannot be flattened into Auto Layout')
     if (hasSketchGroupTint(frame)) throw new SelectionCommandError('unsupported_layout_topology', 'Remove the group tints before converting this group to a frame.')
+    if (hasBoundLayoutGeometry(frame) || frame.board || frame.connector || frame.textPath) {
+      throw new SelectionCommandError('unsupported_layout_topology', 'Bound or dependent layout geometry is not supported by this command')
+    }
+    const beforeGroup = frame.kind === 'group' ? cloneValue(frame) : undefined
     if (frame.kind === 'group') {
       const flowNodes = change.order.map(id => doc.nodes[id]).filter((n): n is DesignNode => !!n)
       if (flowNodes.length) {
@@ -236,6 +288,16 @@ export function applyLayoutSuggestion(doc: DesignDocument, frameId: string, fing
     }
     frame.kind = 'frame'
     frame.layout = change.layout
+    if (beforeGroup) {
+      rebaseNodeLocalGeometryAnimations(doc, beforeGroup, frame, { syncNetwork: false })
+      for (const clip of doc.animations ?? []) {
+        for (const track of clip.tracks) {
+          if (track.nodeId !== frame.id) continue
+          for (const kf of track.keyframes) kf.value.kind = 'frame'
+          for (const kf of track.authoredKeyframes ?? []) kf.value.kind = 'frame'
+        }
+      }
+    }
     let at = 0
     frame.children = frame.children.map(id => flow.has(id) ? change.order[at++] : id)
   }

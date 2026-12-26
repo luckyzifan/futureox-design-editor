@@ -2,7 +2,10 @@ import type { Editor } from './engine'
 import { equalValue } from './document-patch'
 import { cloneValue } from './draft'
 import { interfacePreference } from './interface-preference'
+import { isEffectivelyLocked } from './layer-lock'
 import { paint, stroke, uid, type DesignDocument, type DesignNode, type Paint, type Stroke } from './model'
+import { isPaintOverrideDisabled } from './node-edit-guards'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 import { linkedLayerStyle } from './sketch-layer-style'
 import { linkedTextStyle } from './sketch-shared-style'
 import { isPlainSketchGroupTintHost, SKETCH_INSTANCE_TINT_ID } from './sketch-tint-fills'
@@ -71,13 +74,23 @@ function supportsPaintSwap(node: DesignNode) {
 }
 
 export function selectedPaintSwap(editor: Editor) {
+  if (editor.readOnly || editor.state.busy || editor.interactionActive) return null
+  const { doc, page } = editor.state
   const ids = editor.topSelection(true)
-  const { doc } = editor.state
+  if (!ids.length) return []
+  if (editor.selectionSplitsLocked() || ids.length !== editor.topSelection().length) return null
+  const parents = editor.parentMap(doc)
+  if (ids.some(id => isEffectivelyLocked(doc, id, parents))) return null
+  if (isProtectedPage(doc, page)) return null
+  const protectedScope = createProtectedNodeScope(doc, parents)
+  if (ids.some(id => protectedNodeReason(doc, id, protectedScope) !== null)) return null
   const targets = ids.map(id => doc.nodes[id]).filter(node => {
+    if (!node) return false
     const runPaint = uniformTextRunPaint(node)
     return node.fills.some(item => !isTint(item)) || node.strokes.length > 0 || (runPaint !== undefined && runPaint !== 'mixed')
   })
-  return ids.length === editor.topSelection().length && targets.every(supportsPaintSwap) ? targets : null
+  if (targets.some(node => isPaintOverrideDisabled(doc, node.id, parents, 'both'))) return null
+  return targets.every(supportsPaintSwap) ? targets : null
 }
 
 type DroppedTarget = { kind: 'dropped' }
@@ -386,7 +399,16 @@ const hiddenPaint = new WeakMap<Editor, {
 
 /** Each row keeps its own enabled state when the selected stack is restored. */
 export function toggleSketchPaintVisibility(editor: Editor, stack: PaintStack) {
-  const { doc, version } = editor.state
+  if (editor.readOnly || editor.state.busy || editor.interactionActive) return
+  const { doc, version, page } = editor.state
+  const parents = editor.parentMap(doc)
+  if (editor.selectionSplitsLocked() || editor.state.selection.some(id => doc.nodes[id] && isEffectivelyLocked(doc, id, parents))) {
+    return
+  }
+  if (isProtectedPage(doc, page)) return
+  const protectedScope = createProtectedNodeScope(doc, parents)
+  const topIds = editor.topSelection()
+  if (!topIds.length || topIds.some(id => protectedNodeReason(doc, id, protectedScope) !== null)) return
   const session = editor.sessionGeneration
   let remembered = hiddenPaint.get(editor)
   if (remembered?.session !== session) {
@@ -400,11 +422,12 @@ export function toggleSketchPaintVisibility(editor: Editor, stack: PaintStack) {
     }
     return node.strokes
   }
-  const targets = editor.topSelection().map(id => doc.nodes[id])
+  const targets = topIds.map(id => doc.nodes[id])
     // A shared-style link never blocks the F shortcut: toggling paint
     // visibility is a local override, so the fill stack always admits it and
     // only a linked Figma stroke-style ref still excludes the border stack.
-    .filter(node => editableRows(node).length && (stack === 'fills' || !node.styleRefs?.[stack]))
+    .filter((node): node is DesignNode => !!node && editableRows(node).length > 0 && (stack === 'fills' || !node.styleRefs?.[stack]))
+  if (!targets.length || targets.some(node => isPaintOverrideDisabled(doc, node.id, parents, stack))) return
   const hide = targets.some(node => editableRows(node).some(row => row.visible))
   const changes = new Map<string, VisibilityRow[]>()
   const saved = new Map<string, VisibilityRow[]>()

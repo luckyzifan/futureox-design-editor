@@ -1,4 +1,5 @@
 import { clearSketchStyleBindings, clearSketchStyleCornerBindings, clearSketchTextRunStyleBindings } from './sketch-style-variable-bindings'
+import { equalValue } from './document-patch'
 import { cloneValue } from './draft'
 import { validColor } from './color'
 import type { Editor } from './engine'
@@ -62,7 +63,7 @@ export function linkedTextStyle(doc: DesignDocument, node: DesignNode) {
   return undefined
 }
 
-export function isSketchTextStyleOverridden(doc: DesignDocument, node: DesignNode): boolean {
+function hasLayerLevelTextStyleOverride(doc: DesignDocument, node: DesignNode): boolean {
   const linked = linkedTextStyle(doc, node)
   if (!linked) return false
   const shared = linked.style.value as Typography
@@ -85,14 +86,74 @@ export function isSketchTextStyleOverridden(doc: DesignDocument, node: DesignNod
   if (shared.includeAlignment !== false && shared.verticalAlign !== undefined &&
       (current.verticalAlign ?? 'top') !== shared.verticalAlign) return true
   if (shared.includeColor !== false && shared.color !== undefined) {
-    const primaryColor = node.fills[0]?.kind === 'solid' ? node.fills[0].color : undefined
-    if (primaryColor?.toLowerCase() !== shared.color.toLowerCase()) return true
+    const primary = node.fills[0]
+    if (
+      !primary ||
+      primary.kind !== 'solid' ||
+      primary.visible === false ||
+      Math.abs((primary.opacity ?? 1) - 1) > 1e-6 ||
+      primary.color.toLowerCase() !== shared.color.toLowerCase()
+    ) {
+      return true
+    }
+    if (node.fills.slice(1).some(fill => fill.visible)) return true
   }
   if (node.text.length > 0) {
     const whole = (field: 'underline' | 'strikethrough') =>
       wholeTextRunValues(node, run => !!run?.[field]).every(Boolean)
     if (!!shared.underline !== whole('underline')) return true
     if (!!shared.strikethrough !== whole('strikethrough')) return true
+  }
+  return false
+}
+
+export function isSketchTextStyleOverridden(doc: DesignDocument, node: DesignNode): boolean {
+  const linked = linkedTextStyle(doc, node)
+  if (!linked) return false
+  if (hasLayerLevelTextStyleOverride(doc, node)) return true
+  const shared = linked.style.value as Typography
+  const current = { ...defaultTextStyle(), ...node.textStyle }
+  if (node.text.length > 0) {
+    const expectedFontId = shared.fontId ?? current.fontId
+    const expectedFontSize = shared.fontSize ?? node.fontSize
+    const expectedWeight = shared.weight ?? current.weight
+    const expectedItalic = shared.italic ?? current.italic ?? false
+    const expectedTextCase = shared.textCase ?? current.textCase ?? 'original'
+    const expectedLetterSpacing = shared.letterSpacing ?? current.letterSpacing
+    for (const run of node.textRuns ?? []) {
+      if (run.end <= run.start || run.start >= node.text.length) continue
+      if (run.fontId !== undefined && run.fontId !== expectedFontId) return true
+      if (run.fontSize !== undefined && Math.abs(run.fontSize - expectedFontSize) > 1e-6) return true
+      if (run.weight !== undefined && run.weight !== expectedWeight) return true
+      if (run.italic !== undefined && run.italic !== expectedItalic) return true
+      if (run.textCase !== undefined && run.textCase !== expectedTextCase) return true
+      if (run.letterSpacing !== undefined && Math.abs(run.letterSpacing - expectedLetterSpacing) > 1e-6) return true
+      if (run.lineHeight !== undefined) {
+        const expectedLineHeight = shared.lineHeightPixels !== undefined
+          ? shared.lineHeightPixels / Math.max(0.01, run.fontSize ?? expectedFontSize)
+          : (shared.lineHeight ?? current.lineHeight)
+        if (Math.abs(run.lineHeight - expectedLineHeight) > 1e-6) return true
+      }
+      if (
+        shared.includeColor !== false &&
+        shared.color !== undefined &&
+        run.color !== undefined &&
+        run.color.toLowerCase() !== shared.color.toLowerCase()
+      ) {
+        return true
+      }
+      if (run.underline !== undefined && !!run.underline !== !!shared.underline) return true
+      if (run.strikethrough !== undefined && !!run.strikethrough !== !!shared.strikethrough) return true
+      if (run.features !== undefined && !equalValue(run.features, shared.features ?? current.features)) return true
+      if (run.variations !== undefined && !equalValue(run.variations, shared.variations ?? current.variations)) return true
+      if (run.paragraph) {
+        if (shared.includeAlignment !== false && shared.align !== undefined && run.paragraph.align !== shared.align) {
+          return true
+        }
+        if (shared.paragraphSpacing !== undefined && run.paragraph.spacing !== shared.paragraphSpacing) return true
+        if (shared.paragraphIndent !== undefined && run.paragraph.indent !== shared.paragraphIndent) return true
+      }
+    }
   }
   return false
 }
@@ -210,8 +271,15 @@ export function editAssetStyles(
     for (const n of Object.values(draft.nodes)) {
       if (!n.styleRefs || n.instanceOrigin) continue
       const ref = n.styleRefs
-      if (kind === 'text' && selected.has(ref.textStyle) && !n.sketchTextStyleOverridden)
-        inheritSketchTypography(n, system.styles[ref.textStyle].value as Typography, styles[ref.textStyle].value as Typography)
+      if (kind === 'text' && selected.has(ref.textStyle) && !n.sketchTextStyleOverridden) {
+        const beforeNode = snapshot.nodes[n.id]
+        if (beforeNode && hasLayerLevelTextStyleOverride(snapshot, beforeNode)) {
+          n.sketchTextStyleOverridden = true
+          if (draft.schemaVersion < 26) draft.schemaVersion = 26
+        } else {
+          inheritSketchTypography(n, system.styles[ref.textStyle].value as Typography, styles[ref.textStyle].value as Typography)
+        }
+      }
       if (kind === 'paint' && selected.has(ref.fills) && !n.sketchLayerStyleOverridden) {
         const style = styles[ref.fills]
         clearSketchStyleCornerBindings(n, style.sketchCorners)
@@ -219,8 +287,9 @@ export function editAssetStyles(
         applySharedCorners(n, style.sketchCorners)
         n.fills = cloneValue(style.value as Paint[])
         if (!ref.strokes && (style.strokes?.length || system.styles[ref.fills].strokes?.length)) {
-          clearSketchStyleBindings(n, ['strokes'])
+          clearSketchStyleBindings(n, ['strokes', 'strokeWeights'])
           n.strokes = cloneValue(style.strokes ?? [])
+          if (!n.strokes.length) delete n.strokeWeights
         }
         if (!ref.effects && (style.effects?.length || system.styles[ref.fills].effects?.length)) {
           clearSketchStyleBindings(n, ['effects'])

@@ -1,7 +1,9 @@
+import { isSlotHost } from '../component-slots'
 import { cloneValue } from '../draft'
 import { editableNetwork } from '../editable-network'
 import { allParents, bounds, contoursToNetwork, inverse, multiply, worldMatrix, type ParentMap } from '../geometry'
 import { kernelSvgPaths } from '../kernel/picking'
+import { isEffectivelyLocked } from '../layer-lock'
 import {
   container,
   defaultSizing,
@@ -17,8 +19,12 @@ import {
   type Point,
   type Stroke,
 } from '../model'
+import { replaceSlotRoots } from '../node-edit-guards'
 import { pathNetwork } from '../path-network'
+import { cleanupDeletedNodeMetadata } from '../pattern-source-cleanup'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from '../protected-node'
 import { applyTextOutlines, planTextOutlines, type OutlinePlan as TextOutlinePlan } from '../sketch-flatten-bitmap'
+import { pruneDeletedSliceIncludedLayerIds } from '../slice-ref-maintenance'
 import { strokeHasInk } from '../stroke-ink'
 import { interfacePreference } from '../interface-preference'
 import { clearPrimitiveVectorProperties } from '../vector-geometry-bindings'
@@ -161,6 +167,11 @@ function copyOutlineMetadata(target: DesignNode, source: DesignNode): void {
   if (source.variableModes !== undefined) {
     target.variableModes = cloneValue(source.variableModes)
   }
+  if (source.exportSettings?.length) {
+    target.exportSettings = cloneValue(source.exportSettings)
+  }
+  if (source.fixedToViewport) target.fixedToViewport = true
+  if (source.stickyScroll) target.stickyScroll = true
 }
 
 async function resolvedBooleanPayload(
@@ -395,8 +406,10 @@ export function applyOutlinePlan(draft: DesignDocument, plan: OutlineBuildPlan):
   }
   for (const addition of plan.additions) draft.nodes[addition.id] = addition
   const nodeParents = allParents(draft)
+  const removedIds = new Set<string>()
   const removeTree = (id: string) => {
     for (const child of [...(draft.nodes[id]?.children ?? [])]) removeTree(child)
+    removedIds.add(id)
     delete draft.nodes[id]
   }
   for (const mutation of plan.mutations) {
@@ -408,12 +421,19 @@ export function applyOutlinePlan(draft: DesignDocument, plan: OutlineBuildPlan):
     if (!list) continue
     if (mutation.kind === 'replace') {
       const at = list.indexOf(mutation.sourceId)
-      if (at >= 0) list.splice(at, 1, ...mutation.roots.map(root => root.id))
+      const rootIds = mutation.roots.map(root => root.id)
+      if (at >= 0) list.splice(at, 1, ...rootIds)
+      if (isSlotHost(draft, nodeParent)) {
+        replaceSlotRoots(draft, nodeParent, [mutation.sourceId], rootIds)
+      }
       if (mutation.roots.length === 1) {
         remapReplacedNodeReferences(draft, mutation.sourceId, mutation.roots[0].id, {
-          remapAnimations: false,
+          remapAnimations: true,
           sourceNode: source,
+          outlineReplacement: true,
         })
+      } else {
+        pruneDeletedSliceIncludedLayerIds(draft, new Set([mutation.sourceId]), draft)
       }
       removeTree(mutation.sourceId)
     } else {
@@ -433,6 +453,9 @@ export function applyOutlinePlan(draft: DesignDocument, plan: OutlineBuildPlan):
       list.splice(at < 0 ? list.length : at + 1, 0, ...mutation.outlines.map(outline => outline.id))
     }
   }
+  if (removedIds.size) {
+    cleanupDeletedNodeMetadata(draft, removedIds)
+  }
 }
 
 export async function runOutlineCommand(
@@ -445,6 +468,15 @@ export async function runOutlineCommand(
   if (!allIds.length) return
   const parents = allParents(doc)
   if (allIds.some(id => !doc.nodes[id] || !parents.get(id))) return
+  const protectedScope = createProtectedNodeScope(doc, parents)
+  if (isProtectedPage(doc, host.page()) || allIds.some(id => protectedNodeReason(doc, id, protectedScope) !== null)) {
+    host.notify('受保护页面或外部组件库图层不能修改')
+    return
+  }
+  if (allIds.some(id => isEffectivelyLocked(doc, id, parents))) {
+    host.notify('所选图层已锁定')
+    return
+  }
   const order = new Map<string, number>()
   const page = doc.pages.find(item => item.id === host.page())
   const stack = [...(page?.children ?? [])].reverse()

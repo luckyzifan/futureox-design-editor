@@ -1,22 +1,30 @@
+import { rebaseNodeLocalGeometryAnimations } from './animation-rebase'
 import type { Drag } from './canvas-types'
 import { safeInverseMatrix } from './canvas-sketch-pen-resume'
+import { rebasePaintGeometry } from './commands/paint-bake'
+import { releaseSlotRoot } from './component-slots'
+import { cloneValue } from './draft'
 import { editablePointNetwork } from './editable-network'
 import { pruneEmptyGroups } from './empty-group-cleanup'
 import type { Editor } from './engine'
 import { canEnterOutlineEdit } from './figma-basic-ops'
 import { selectAllVectorAnchors } from './figma-vector-edit'
-import { allParents, apply, clampConnectorPoint, vertexIndex, worldMatrix, type ParentMap } from './geometry'
+import { allParents, apply, clampConnectorPoint, multiply, translate, vertexIndex, worldMatrix, type ParentMap } from './geometry'
 import { pruneAnimations } from './animation'
 import { pruneDevMeasures } from './dev-measures'
 import { cleanupDeletedNodeMetadata, cleanupDeletedPatternSources } from './pattern-source-cleanup'
 import { prunePrototypeReferences } from './prototype'
 import { interfacePreference } from './interface-preference'
 import { isEffectivelyLocked } from './layer-lock'
-import type { CurveMode, DesignDocument, DesignNode, Network, Point } from './model'
+import type { CurveMode, DesignDocument, DesignNode, Matrix, Network, Point } from './model'
+import { unbindNodeBindings } from './node-binding-unbind'
 import { commitPendingEdits } from './pending-edits'
 import { changeCurveModes, pruneCurveModes } from './pen-geometry'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason, type ProtectedNodeScope } from './protected-node'
+import { setNodeTransformWithRepeat } from './repeat-transforms'
 import { editableInstancePath } from './sketch-instance-path'
 import { commitSketchEdgeInsert, deleteSketchInteriorAnchor, sketchDeletionLeavesNoEdge } from './sketch-path-commands'
+import { pruneDeletedSliceIncludedLayerIds } from './slice-ref-maintenance'
 import { translateVertices } from './utility-tools'
 import { isVectorEditableNode, vectorVertexDegrees } from './vector-editing-depth'
 import { pointNetworkPatch } from './vector-point-corners'
@@ -42,6 +50,165 @@ export type VectorOverlayEntry = {
   degrees?: ReadonlyMap<string, number>
 }
 
+function canMutateVectorNode(
+  doc: DesignDocument,
+  node: DesignNode | undefined,
+  parents: ParentMap,
+  protectedScope: ProtectedNodeScope,
+  sketch: boolean,
+): node is DesignNode {
+  if (!node || !isVectorEditableNode(node) || node.children.length) return false
+  if (isEffectivelyLocked(doc, node.id, parents)) return false
+  if (protectedNodeReason(doc, node.id, protectedScope) !== null) return false
+  return canEnterOutlineEdit(node, doc) || (sketch && editableInstancePath(doc, node))
+}
+
+function cubicAxisExtrema(p0: number, p1: number, p2: number, p3: number): [number, number] {
+  let min = Math.min(p0, p3)
+  let max = Math.max(p0, p3)
+  const a = -p0 + 3 * p1 - 3 * p2 + p3
+  const b = p0 - 2 * p1 + p2
+  const c = p1 - p0
+  const sample = (t: number) => {
+    if (!(t > 0 && t < 1)) return
+    const s = 1 - t
+    const value = s * s * s * p0 + 3 * s * s * t * p1 + 3 * s * t * t * p2 + t * t * t * p3
+    if (value < min) min = value
+    if (value > max) max = value
+  }
+  if (Math.abs(a) <= 1e-12) {
+    if (Math.abs(b) > 1e-12) sample(-c / (2 * b))
+  } else {
+    const disc = b * b - a * c
+    if (disc >= 0) {
+      const root = Math.sqrt(disc)
+      sample((-b + root) / a)
+      sample((-b - root) / a)
+    }
+  }
+  return [min, max]
+}
+
+function networkTightBounds(network: Network): { x: number; y: number; width: number; height: number } | null {
+  if (!network.vertices.length) return null
+  let minX = Infinity
+  let minY = Infinity
+  let maxX = -Infinity
+  let maxY = -Infinity
+  const include = (x: number, y: number) => {
+    if (x < minX) minX = x
+    if (y < minY) minY = y
+    if (x > maxX) maxX = x
+    if (y > maxY) maxY = y
+  }
+  const byId = new Map<string, Point>()
+  for (const v of network.vertices) {
+    byId.set(v.id, v)
+    include(v.x, v.y)
+  }
+  for (const edge of network.edges) {
+    if (!edge.c1 && !edge.c2) continue
+    const a = byId.get(edge.from)
+    const d = byId.get(edge.to)
+    if (!a || !d) continue
+    const c1 = edge.c1 ?? a
+    const c2 = edge.c2 ?? d
+    const [x0, x1] = cubicAxisExtrema(a.x, c1.x, c2.x, d.x)
+    const [y0, y1] = cubicAxisExtrema(a.y, c1.y, c2.y, d.y)
+    include(x0, y0)
+    include(x1, y1)
+  }
+  if (![minX, minY, maxX, maxY].every(Number.isFinite)) return null
+  return { x: minX, y: minY, width: maxX - minX, height: maxY - minY }
+}
+
+function shiftNetworkOrigin(network: Network, dx: number, dy: number): Network {
+  if (Math.abs(dx) <= 1e-9 && Math.abs(dy) <= 1e-9) return network
+  return {
+    ...network,
+    vertices: network.vertices.map(vertex => ({ ...vertex, x: vertex.x - dx, y: vertex.y - dy })),
+    edges: network.edges.map(edge => ({
+      ...edge,
+      ...(edge.c1 ? { c1: { x: edge.c1.x - dx, y: edge.c1.y - dy } } : {}),
+      ...(edge.c2 ? { c2: { x: edge.c2.x - dx, y: edge.c2.y - dy } } : {}),
+    })),
+  }
+}
+
+/** Normalize an edited point network back onto a tight local `[0, w]×[0, h]`
+ * box while preserving world vertex positions, paints, cornerSource radii,
+ * repeat pivots, variable bindings, and animation tracks. */
+function applyNormalizedVectorNetwork(
+  draft: DesignDocument,
+  target: DesignNode,
+  editedNetwork: Network,
+  parentNode?: DesignNode,
+): void {
+  const before = cloneValue(target)
+  const box = networkTightBounds(editedNetwork)
+  if (!box) {
+    if (target.network) target.network = editedNetwork
+    else Object.assign(target, pointNetworkPatch(target, editedNetwork))
+    return
+  }
+  const normalized = shiftNetworkOrigin(editedNetwork, box.x, box.y)
+  const nextWidth = Math.max(0.01, box.width)
+  const nextHeight = Math.max(0.01, box.height)
+  const oldWidth = target.width
+  const oldHeight = target.height
+  const originMoved = Math.abs(box.x) > 1e-9 || Math.abs(box.y) > 1e-9
+  const widthChanged = Math.abs(nextWidth - oldWidth) > 1e-9
+  const heightChanged = Math.abs(nextHeight - oldHeight) > 1e-9
+
+  if (target.network) target.network = normalized
+  else Object.assign(target, pointNetworkPatch(target, normalized))
+
+  if (originMoved) {
+    const nextTransform = multiply(target.transform, translate(box.x, box.y))
+    if (nextTransform.every(Number.isFinite)) {
+      setNodeTransformWithRepeat(target, nextTransform)
+    }
+  }
+  if (originMoved || widthChanged || heightChanged) {
+    const targetToSource: Matrix = [1, 0, 0, 1, box.x, box.y]
+    const sourceSize = { width: oldWidth, height: oldHeight }
+    const targetSize = { width: nextWidth, height: nextHeight }
+    target.fills = target.fills.map(fill => rebasePaintGeometry(fill, sourceSize, targetSize, targetToSource))
+    target.strokes = target.strokes.map(strokeItem => ({
+      ...strokeItem,
+      paint: rebasePaintGeometry(strokeItem.paint, sourceSize, targetSize, targetToSource),
+    }))
+    if (
+      draft.schemaVersion < 4 &&
+      (target.fills.some(fill => fill.transform != null) ||
+        target.strokes.some(strokeItem => strokeItem.paint.transform != null))
+    ) {
+      draft.schemaVersion = 4
+    }
+  }
+  const changedAxes: ('width' | 'height')[] = []
+  if (Math.abs(nextWidth - oldWidth) > 1e-6) changedAxes.push('width')
+  if (Math.abs(nextHeight - oldHeight) > 1e-6) changedAxes.push('height')
+  if (changedAxes.length) {
+    unbindNodeBindings(target, changedAxes)
+    if (target.sizing && !target.sizing.absolute) {
+      const parentMode = parentNode?.layout?.mode
+      const inLayout = !!parentMode && parentMode !== 'none'
+      for (const axis of changedAxes) {
+        const mode = target.sizing[axis]
+        if ((mode === 'fill' && inLayout) || mode === 'relative') {
+          target.sizing[axis] = 'fixed'
+          if (axis === 'width') delete target.sizing.widthRatio
+          else delete target.sizing.heightRatio
+        }
+      }
+    }
+  }
+  target.width = nextWidth
+  target.height = nextHeight
+  rebaseNodeLocalGeometryAnimations(draft, before, target)
+}
+
 /** All editable selected shapes in one vector-edit session, in selection order. */
 export function vectorOverlayEntries(
   doc: DesignDocument,
@@ -50,9 +217,12 @@ export function vectorOverlayEntries(
   sketch: boolean,
 ): VectorOverlayEntry[] {
   const entries: VectorOverlayEntry[] = []
+  const parents = allParents(doc)
+  const protectedScope = createProtectedNodeScope(doc, parents)
   for (const id of selection) {
     const node = doc.nodes[id]
     if (!node || !topIds.has(id) || node.children.length || !isVectorEditableNode(node)) continue
+    if (protectedNodeReason(doc, id, protectedScope) !== null) continue
     if (!canEnterOutlineEdit(node, doc) && !(sketch && editableInstancePath(doc, node))) continue
     try {
       const network = editablePointNetwork(node, sketch)
@@ -77,10 +247,12 @@ export function collectVectorEditTargets(
 ): string[] {
   const result: string[] = []
   const seen = new Set<string>()
+  const protectedScope = createProtectedNodeScope(doc, parents)
   const visit = (id: string) => {
     if (seen.has(id)) return
     const node = doc.nodes[id]
     if (!node || !node.visible || isEffectivelyLocked(doc, id, parents)) return
+    if (protectedNodeReason(doc, id, protectedScope) !== null) return
     if (isVectorEditableNode(node) && !node.children.length && canEnterOutlineEdit(node, doc)) {
       seen.add(id)
       result.push(id)
@@ -244,7 +416,8 @@ export function vectorMarqueeSelection(
 }
 
 export function enterVectorEditForSelection(editor: Editor): boolean {
-  if (editor.state.selection.length <= 1) return false
+  if (editor.readOnly || editor.state.selection.length <= 1) return false
+  if (isProtectedPage(editor.state.doc, editor.state.page)) return false
   const targets = collectVectorEditTargets(editor.state.doc, editor.state.selection, editor.parentMap())
   if (targets.length <= 1) return false
   editor.select(targets)
@@ -342,20 +515,24 @@ export function applySketchAnchorMode(
   expectedLayer: string | undefined,
   blocked: boolean,
 ) {
-  if (!vertices.length || blocked) return
+  if (!vertices.length || blocked || editor.readOnly) return
   const { page, selection } = editor.state
   const session = editor.sessionGeneration
   if (!commitPendingEdits(editor) || editor.sessionGeneration !== session || editor.state.page !== page ||
       interfacePreference.getSnapshot().uiMode !== 'sketch' || editor.state.tool !== 'vector' ||
       editor.state.busy || editor.interactionActive) return
   if (selectionHasLockedNode(editor)) return
+  const doc = editor.state.doc
+  if (isProtectedPage(doc, page)) return
+  const parents = editor.parentMap(doc)
+  const protectedScope = createProtectedNodeScope(doc, parents)
   try {
     const top = new Set(editor.topSelection())
     if (expectedLayer === undefined && selection.length > 1) {
       const updates: { id: string; network: Network }[] = []
       for (const id of selection) {
-        const node = editor.state.doc.nodes[id]
-        if (!node || !top.has(id)) continue
+        const node = doc.nodes[id]
+        if (!node || !top.has(id) || !canMutateVectorNode(doc, node, parents, protectedScope, true)) continue
         const targetIds = vertexIdsForNode(vertices, id)
         if (!targetIds.length) continue
         const network = editablePointNetwork(node, true)
@@ -373,9 +550,11 @@ export function applySketchAnchorMode(
     const id = expectedLayer ?? selection[0]
     if (!id || !selection.includes(id) || !top.has(id) ||
         !editor.state.selection.includes(id)) return
+    const layer = doc.nodes[id]
+    if (!canMutateVectorNode(doc, layer, parents, protectedScope, true)) return
     const targetIds = vertexIdsForNode(vertices, id)
     if (!targetIds.length) return
-    const network = editablePointNetwork(editor.state.doc.nodes[id], true)
+    const network = editablePointNetwork(layer, true)
     if (changeCurveModes(network, targetIds, mode))
       editor.update([id], node => Object.assign(node, pointNetworkPatch(node, network)), '修改矢量锚点类型')
   } catch (error) {
@@ -425,6 +604,7 @@ function cleanupVectorDeletionReferences(beforeDoc: DesignDocument, draft: Desig
   cleanupDeletedNodeMetadata(draft, removed)
   pruneDevMeasures(draft)
   prunePrototypeReferences(beforeDoc, draft)
+  pruneDeletedSliceIncludedLayerIds(draft, removed, beforeDoc)
 }
 
 function removeDeletedVerticesFromNetwork(network: Network, vertices: ReadonlySet<string>) {
@@ -446,32 +626,40 @@ export function deleteSelectedVectorVertices(
   mode: 'figma' | 'sketch',
   dispatchDelete: () => void,
 ): void {
-  if (selectionHasLockedNode(editor)) return
-  if (mode === 'sketch' && deleteSketchInteriorAnchor(editor)) return
+  if (editor.readOnly || selectionHasLockedNode(editor)) return
+  const doc = editor.state.doc
+  if (isProtectedPage(doc, editor.state.page)) return
+  const parents = editor.parentMap(doc)
+  const protectedScope = createProtectedNodeScope(doc, parents)
+  const top = editor.topSelection()
+  const sketch = mode === 'sketch'
+  if (!top.length || top.some(id => !canMutateVectorNode(doc, doc.nodes[id], parents, protectedScope, sketch))) return
+  if (sketch && deleteSketchInteriorAnchor(editor)) return
   const entries = selectedVectorVertexEntries(editor.state.editingVertices, editor.state.editingVertex)
   if (!entries.length) return
-  const doc = editor.state.doc
-  const parents = editor.parentMap(doc)
-  const top = editor.topSelection()
   const toRemove: string[] = []
   const toUpdate: { id: string; vertices: Set<string> }[] = []
   for (const id of top) {
     const node = doc.nodes[id]
-    if (!node || isEffectivelyLocked(doc, id, parents)) continue
+    if (!canMutateVectorNode(doc, node, parents, protectedScope, sketch)) continue
     const targetIds = vertexIdsForNode(entries, id)
     if (!targetIds.length) continue
     let network: Network
-    try { network = editablePointNetwork(node, mode === 'sketch') }
+    try { network = editablePointNetwork(node, sketch) }
     catch (error) { void error; continue }
     const targetSet = new Set(targetIds)
     if (!network.vertices.some(vertex => targetSet.has(vertex.id))) continue
-    const anchors = selectAllVectorAnchors(node, mode === 'sketch')
+    const anchors = selectAllVectorAnchors(node, sketch)
     const removesEveryVertex =
       (!!anchors && anchors.length > 0 && anchors.every(vertex => targetSet.has(vertex))) ||
       network.vertices.every(vertex => targetSet.has(vertex.id)) ||
-      (mode === 'sketch' && sketchDeletionLeavesNoEdge(node, targetSet))
-    if (removesEveryVertex) toRemove.push(id)
-    else toUpdate.push({ id, vertices: targetSet })
+      (sketch && sketchDeletionLeavesNoEdge(node, targetSet))
+    if (removesEveryVertex) {
+      if (node.instanceOrigin) continue
+      toRemove.push(id)
+    } else {
+      toUpdate.push({ id, vertices: targetSet })
+    }
   }
   if (!toRemove.length && !toUpdate.length) {
     editor.set({ editingVertex: null, editingVertices: [], editingHandle: null })
@@ -489,14 +677,15 @@ export function deleteSelectedVectorVertices(
     const removedSet = new Set(toRemove)
     const remainingSelection = editor.state.selection.filter(id => !removedSet.has(id))
     const result = editor.change('删除矢量节点', draft => {
+      const draftParents = allParents(draft)
       for (const entry of toUpdate) {
         const target = draft.nodes[entry.id]
         if (!target) continue
-        const network = target.network ?? editablePointNetwork(target, mode === 'sketch')
+        const network = cloneValue(target.network ?? editablePointNetwork(target, sketch))
         removeDeletedVerticesFromNetwork(network, entry.vertices)
-        if (!target.network) Object.assign(target, pointNetworkPatch(target, network))
+        const parentId = draftParents.get(entry.id)
+        applyNormalizedVectorNetwork(draft, target, network, parentId ? draft.nodes[parentId] : undefined)
       }
-      const draftParents = allParents(draft)
       const rawMetadata = draft.designSystem?.sketchContainers?.nodeMetadata
       const nodeMetadata = rawMetadata && typeof rawMetadata === 'object' && !Array.isArray(rawMetadata)
         ? (rawMetadata as Record<string, unknown>) : undefined
@@ -508,6 +697,7 @@ export function deleteSelectedVectorVertices(
       const byParent = new Map<string, { list: string[]; drop: Set<string> }>()
       for (const id of toRemove) {
         if (!draft.nodes[id] || isEffectivelyLocked(draft, id, draftParents)) continue
+        releaseSlotRoot(draft, id)
         const parentId = draftParents.get(id)
         const list = draft.nodes[parentId || '']?.children || draft.pages.find(page => page.id === parentId)?.children
         if (list && parentId) {
@@ -534,12 +724,13 @@ export function deleteSelectedVectorVertices(
   const byNode = new Map(toUpdate.map(entry => [entry.id, entry.vertices]))
   const result = editor.update(
     toUpdate.map(entry => entry.id),
-    n => {
+    (n, draft) => {
       const targetSet = byNode.get(n.id)
       if (!targetSet) return
-      const network = n.network ?? editablePointNetwork(n, mode === 'sketch')
+      const network = cloneValue(n.network ?? editablePointNetwork(n, sketch))
       removeDeletedVerticesFromNetwork(network, targetSet)
-      if (!n.network) Object.assign(n, pointNetworkPatch(n, network))
+      const parentId = parents.get(n.id)
+      applyNormalizedVectorNetwork(draft, n, network, parentId ? draft.nodes[parentId] : undefined)
     },
     '删除矢量节点',
   )
@@ -549,39 +740,50 @@ export function deleteSelectedVectorVertices(
 /** Nudge only the layers and vertex IDs actually addressed by the current
  * layer-scoped selection (#6545). */
 export function nudgeSelectedVectorVertices(editor: Editor, dx: number, dy: number, sketch: boolean): void {
-  if (selectionHasLockedNode(editor)) return
+  if (editor.readOnly || selectionHasLockedNode(editor)) return
+  const doc = editor.state.doc
+  if (isProtectedPage(doc, editor.state.page)) return
   const entries = selectedVectorVertexEntries(editor.state.editingVertices, editor.state.editingVertex)
   if (!entries.length) return
+  const parents = editor.parentMap(doc)
+  const protectedScope = createProtectedNodeScope(doc, parents)
   const targets = new Map<string, string[]>()
   for (const id of editor.topSelection()) {
+    const node = doc.nodes[id]
+    if (!canMutateVectorNode(doc, node, parents, protectedScope, sketch)) continue
     const ids = vertexIdsForNode(entries, id)
     if (ids.length) targets.set(id, ids)
   }
   if (!targets.size) return
-  editor.update([...targets.keys()], n => {
-    const inv = safeInverseMatrix(worldMatrix(editor.state.doc, n.id))
+  editor.update([...targets.keys()], (n, draft) => {
+    const inv = safeInverseMatrix(worldMatrix(doc, n.id, parents))
     const ids = targets.get(n.id)
     if (!inv || !ids?.length) return
     const delta = { x: inv[0] * dx + inv[2] * dy, y: inv[1] * dx + inv[3] * dy }
-    if (n.network) n.network = translateVertices(n.network, ids, delta)
-    else {
-      const network = translateVertices(editablePointNetwork(n, sketch), ids, delta)
-      Object.assign(n, pointNetworkPatch(n, network))
-    }
+    const base = n.network ?? editablePointNetwork(n, sketch)
+    const moved = translateVertices(base, ids, delta)
+    const parentId = parents.get(n.id)
+    applyNormalizedVectorNetwork(draft, n, moved, parentId ? draft.nodes[parentId] : undefined)
   }, '微移矢量节点')
 }
 
 export function retractSelectedVectorHandle(editor: Editor): boolean {
   const handle = editor.state.editingHandle
-  if (!handle || editor.state.busy || editor.interactionActive || editor.state.tool !== 'vector') return false
+  if (!handle || editor.readOnly || editor.state.busy || editor.interactionActive || editor.state.tool !== 'vector') return false
   if (selectionHasLockedNode(editor)) return false
-  const layer = editor.state.doc.nodes[handle.nodeId]
+  const doc = editor.state.doc
+  if (isProtectedPage(doc, editor.state.page)) return false
+  const parents = editor.parentMap(doc)
+  const protectedScope = createProtectedNodeScope(doc, parents)
+  const sketch = interfacePreference.getSnapshot().uiMode === 'sketch'
+  const layer = doc.nodes[handle.nodeId]
   if (!layer || !editor.state.selection.includes(handle.nodeId)) return false
+  if (!canMutateVectorNode(doc, layer, parents, protectedScope, sketch)) return false
   let network: Network
   try {
     network = layer.network
       ? structuredClone(layer.network)
-      : editablePointNetwork(layer, interfacePreference.getSnapshot().uiMode === 'sketch')
+      : editablePointNetwork(layer, sketch)
   } catch (error) {
     void error
     return false

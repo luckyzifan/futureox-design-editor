@@ -239,6 +239,7 @@ export function copyFlattenStyleMetadata(
   if (source.constraints !== undefined) target.constraints = cloneValue(source.constraints)
   if (source.fixedToViewport) target.fixedToViewport = true
   if (source.stickyScroll) target.stickyScroll = true
+  if (source.exportSettings?.length) target.exportSettings = cloneValue(source.exportSettings)
   // Flatten keeps the flattened layer's own mask scope (#5834, matching
   // desktop Sketch); lower layers' mask flags are ignored, so only `source`
   // — the top-most named layer — may donate mask metadata.

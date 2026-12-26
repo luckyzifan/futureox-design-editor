@@ -1,5 +1,8 @@
+import { sampleTrackPose } from './animation'
 import { pageOfNode } from './canvas-navigation'
 import { remapPasteReplacePrototypeTarget } from './clipboard-semantics'
+import { tryInverse } from './commands/affine'
+import { isSlotHost } from './component-slots'
 import { cloneValue } from './draft'
 import { editableNetwork } from './editable-network'
 import type { Editor } from './engine'
@@ -8,11 +11,14 @@ import { rotatedFrameViewport, sketchTrimsExport } from './export-metadata'
 import { interfacePreference } from './interface-preference'
 import { activateDocumentFonts, kernelTextLayout } from './kernel/picking'
 import { container, node, paint, type DesignDocument, type DesignNode, type Matrix, type Network, type Point } from './model'
+import { copyPreservedSketchReplacementMetadata, replaceSlotRoots, slotRootAssignment } from './node-edit-guards'
 import { pathNetwork } from './path-network'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 import { repeatAfterLocalTransform } from './repeat-transforms'
 import { sketchLayerPreference } from './sketch-layer-preference'
 import { isSketchHotspot } from './sketch-hotspot'
 import { setSketchNodeBinding } from './sketch-node-bindings'
+import { pruneDeletedSliceIncludedLayerIds, remapSliceIncludedLayerIds } from './slice-ref-maintenance'
 import { bytesToDataUrl, readBlobBytes } from './shared/encoding'
 import { strokeHasInk } from './stroke-ink'
 import { deleteStyleRefFields, unbindNodePropertiesWhere } from './node-bindings'
@@ -97,11 +103,21 @@ export function canFlattenSelectionToBitmap(editor: Editor): boolean {
   const ids = editor.topSelection()
   if (!ids.length || ids.length > 64) return false
   const { doc, page } = editor.state
+  if (isProtectedPage(doc, page)) return false
   const parents = editor.parentMap(doc)
+  const protectedScope = createProtectedNodeScope(doc, parents)
   const parentId = parents.get(ids[0])
   if (!parentId || ids.some(id => parents.get(id) !== parentId)) return false
   const parent = doc.nodes[parentId]
-  if (parent && (parent.locked || parent.booleanOperation || parent.component || parent.componentSet || parent.instance || parent.instanceOrigin)) return false
+  const allSlotRoots = !!parent?.instanceOrigin && isSlotHost(doc, parentId) &&
+    ids.every(id => slotRootAssignment(doc, id, parentId) !== null)
+  if (
+    parent &&
+    (parent.locked || parent.booleanOperation || parent.component || parent.componentSet ||
+      parent.instance || (parent.instanceOrigin && !allSlotRoots))
+  ) {
+    return false
+  }
   const siblings = doc.nodes[parentId]?.children ?? doc.pages.find(item => item.id === page)?.children
   if (!siblings) return false
   const ordered = [...ids].sort((a, b) => siblings.indexOf(a) - siblings.indexOf(b))
@@ -110,6 +126,7 @@ export function canFlattenSelectionToBitmap(editor: Editor): boolean {
     const layer = doc.nodes[id]
     return !!layer && layer.visible && layer.kind !== 'slice' &&
       !layer.component && !layer.componentSet && !layer.instanceOrigin &&
+      protectedNodeReason(doc, id, protectedScope) === null &&
       !isSketchHotspot(doc, layer) &&
       !subtreeHasProtectedLayer(doc, id) &&
       pageOfNode(doc, id, parents) === page
@@ -195,6 +212,7 @@ function adaptFlattenedKeyframe(
   kf: NonNullable<DesignDocument['animations']>[number]['tracks'][number]['keyframes'][number],
   single: DesignNode,
   bitmap: DesignNode,
+  basisChange: Matrix,
 ) {
   kf.value.kind = 'rectangle'
   delete kf.value.arc
@@ -207,11 +225,18 @@ function adaptFlattenedKeyframe(
   kf.value.effects = []
   kf.value.radii = [0, 0, 0, 0]
   kf.value.smoothing = 0
+  const nextTransform = multiply(kf.value.transform, basisChange)
+  if (
+    nextTransform.every(v => Number.isFinite(v) && Math.abs(v) <= 1e7) &&
+    Math.abs(nextTransform[0] * nextTransform[3] - nextTransform[1] * nextTransform[2]) >= 1e-12
+  ) {
+    kf.value.transform = nextTransform
+  }
   if (single.width > 0 && bitmap.width !== single.width) {
-    kf.value.width = Math.max(0.01, kf.value.width * (bitmap.width / single.width))
+    kf.value.width = Math.max(0.01, Math.min(1e7, kf.value.width * (bitmap.width / single.width)))
   }
   if (single.height > 0 && bitmap.height !== single.height) {
-    kf.value.height = Math.max(0.01, kf.value.height * (bitmap.height / single.height))
+    kf.value.height = Math.max(0.01, Math.min(1e7, kf.value.height * (bitmap.height / single.height)))
   }
 }
 
@@ -230,19 +255,83 @@ function migrateSingleFlattenedNodeReferences(
     delete draft.prototype.interactions[oldId]
   }
   remapPasteReplacePrototypeTarget(draft, oldId, newId)
+  const invSingle = tryInverse(single.transform)
+  const basisChange: Matrix = invSingle
+    ? multiply(invSingle, bitmap.transform)
+    : [1, 0, 0, 1, bitmap.transform[4] - single.transform[4], bitmap.transform[5] - single.transform[5]]
+  const basisDet = basisChange[0] * basisChange[3] - basisChange[1] * basisChange[2]
+  const bakedRotDelta = (Math.atan2(basisChange[1], basisChange[0]) * 180) / Math.PI
+  const parentDx = bitmap.transform[4] - single.transform[4]
+  const parentDy = bitmap.transform[5] - single.transform[5]
+  const hasShift = Math.abs(parentDx) > 1e-12 || Math.abs(parentDy) > 1e-12
+  const shiftCoord = (value: number, delta: number) => {
+    const next = value + delta
+    return Number.isFinite(next) && Math.abs(next) <= 1e7 ? next : value
+  }
   for (const clip of draft.animations ?? []) {
     if (clip.tracks.some(track => track.nodeId === newId)) continue
     for (const track of clip.tracks) {
       if (track.nodeId !== oldId) continue
+      const nextPositions = track.properties?.position?.length
+        ? track.properties.position.map(pkf => {
+            const poseAt = sampleTrackPose(track, pkf.timeMs)
+            const mapped = multiply(poseAt.transform, basisChange)
+            return Number.isFinite(mapped[4]) && Number.isFinite(mapped[5]) &&
+              Math.abs(mapped[4]) <= 1e7 && Math.abs(mapped[5]) <= 1e7
+              ? { x: mapped[4], y: mapped[5] }
+              : pkf.value
+          })
+        : undefined
       track.nodeId = newId
-      for (const kf of track.keyframes) adaptFlattenedKeyframe(kf, single, bitmap)
-      for (const kf of track.authoredKeyframes ?? []) adaptFlattenedKeyframe(kf, single, bitmap)
+      for (const kf of track.keyframes) adaptFlattenedKeyframe(kf, single, bitmap, basisChange)
+      for (const kf of track.authoredKeyframes ?? []) adaptFlattenedKeyframe(kf, single, bitmap, basisChange)
       if (track.properties) {
         delete track.properties.fills
         delete track.properties.strokes
         delete track.properties.effects
         delete track.properties.radii
+        if (nextPositions && track.properties.position) {
+          track.properties.position.forEach((pkf, index) => {
+            pkf.value = nextPositions[index]
+          })
+        }
+        if (track.properties.rotation?.length && Number.isFinite(bakedRotDelta) && Math.abs(bakedRotDelta) > 1e-9) {
+          const sign = basisDet < 0 ? -1 : 1
+          for (const rkf of track.properties.rotation) {
+            if (!Number.isFinite(rkf.value)) continue
+            const nextDeg = sign * rkf.value + bakedRotDelta
+            if (Number.isFinite(nextDeg) && Math.abs(nextDeg) <= 1e7) {
+              rkf.value = Math.abs(nextDeg) <= 1e-9 ? 0 : nextDeg
+            }
+          }
+          if (basisDet < 0 && track.rotationTurns) track.rotationTurns = -track.rotationTurns
+        }
+        if (track.properties.size?.length && single.width > 0 && single.height > 0 &&
+            (bitmap.width !== single.width || bitmap.height !== single.height)) {
+          const rx = bitmap.width / single.width
+          const ry = bitmap.height / single.height
+          for (const skf of track.properties.size) {
+            skf.value = {
+              width: Math.max(0.01, Math.min(1e7, skf.value.width * rx)),
+              height: Math.max(0.01, Math.min(1e7, skf.value.height * ry)),
+            }
+          }
+        }
         if (!Object.keys(track.properties).length) delete track.properties
+      }
+      if (hasShift && track.motionPath) {
+        track.motionPath = {
+          ...track.motionPath,
+          points: track.motionPath.points.map(pt => ({
+            ...pt,
+            x: shiftCoord(pt.x, parentDx),
+            y: shiftCoord(pt.y, parentDy),
+            ...(pt.inX !== undefined ? { inX: shiftCoord(pt.inX, parentDx) } : {}),
+            ...(pt.inY !== undefined ? { inY: shiftCoord(pt.inY, parentDy) } : {}),
+            ...(pt.outX !== undefined ? { outX: shiftCoord(pt.outX, parentDx) } : {}),
+            ...(pt.outY !== undefined ? { outY: shiftCoord(pt.outY, parentDy) } : {}),
+          })),
+        }
       }
     }
   }
@@ -271,6 +360,7 @@ function migrateSingleFlattenedNodeReferences(
       }
     }
   }
+  remapSliceIncludedLayerIds(draft, oldId, newId, before)
 }
 
 export async function flattenSelectionToBitmap(editor: Editor): Promise<boolean> {
@@ -335,6 +425,9 @@ export async function flattenSelectionToBitmap(editor: Editor): Promise<boolean>
     if (single.constraints) bitmap.constraints = cloneValue(single.constraints)
     if (single.blend && single.blend !== 'pass-through') bitmap.blend = single.blend
     if (single.exportSettings?.length) bitmap.exportSettings = cloneValue(single.exportSettings)
+    if (single.fixedToViewport) bitmap.fixedToViewport = true
+    if (single.stickyScroll) bitmap.stickyScroll = true
+    if (single.sketchFade !== undefined) bitmap.sketchFade = cloneValue(single.sketchFade)
   }
   const parentMatrix: Matrix = parentId === page
     ? [1, 0, 0, 1, 0, 0]
@@ -356,11 +449,18 @@ export async function flattenSelectionToBitmap(editor: Editor): Promise<boolean>
       for (const child of targetNode.children) collectSubtree(child)
       removedIds.push(id)
     }
+    if (bitmap.sketchFade !== undefined && draft.schemaVersion < 38) draft.schemaVersion = 38
     draft.nodes[bitmap.id] = bitmap
+    if (single) {
+      copyPreservedSketchReplacementMetadata(before, single, draft, draft.nodes[bitmap.id])
+    }
     if (uiMode === 'sketch') setSketchNodeBinding(draft, draft.nodes[bitmap.id], 'sketchSourceBitmap', 'true')
     if (maskPlan.breakChain) draft.nodes[bitmap.id].maskChain = 'break'
     const safeSlot = Number.isFinite(slot) ? slot : list.length
     list.splice(safeSlot, 0, bitmap.id)
+    if (parentId && isSlotHost(draft, parentId)) {
+      replaceSlotRoots(draft, parentId, ordered, [bitmap.id])
+    }
     if (single) {
       migrateSingleFlattenedNodeReferences(draft, before, single, draft.nodes[bitmap.id], worldPlacement, parents)
     }
@@ -368,6 +468,9 @@ export async function flattenSelectionToBitmap(editor: Editor): Promise<boolean>
       const at = list.indexOf(id)
       if (at >= 0) list.splice(at, 1)
       collectSubtree(id)
+    }
+    if (!single) {
+      pruneDeletedSliceIncludedLayerIds(draft, new Set(removedIds), before)
     }
     for (const id of removedIds) {
       delete draft.nodes[id]
@@ -421,9 +524,11 @@ export function canSketchConvertToOutlines(editor: Editor): boolean {
   if (editor.readOnly || editor.state.busy || editor.interactionActive || hasLockedAncestorOrSelf(editor)) return false
   const ids = editor.topSelection()
   if (!ids.length) return false
-  const { doc } = editor.state
+  const { doc, page } = editor.state
+  if (isProtectedPage(doc, page)) return false
   const parents = editor.parentMap(doc)
-  if (ids.some(id => !parents.get(id))) return false
+  const protectedScope = createProtectedNodeScope(doc, parents)
+  if (ids.some(id => !parents.get(id) || protectedNodeReason(doc, id, protectedScope) !== null)) return false
   const layers = ids.map(id => doc.nodes[id])
   if (layers.some(layer => layer.kind === 'text') && layers.some(container)) return false
   return layers.every(layer => canOutlineSingleInSketch(doc, layer))
