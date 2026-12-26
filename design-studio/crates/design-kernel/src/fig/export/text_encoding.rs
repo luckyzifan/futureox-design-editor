@@ -3,7 +3,6 @@ use super::{
     unresolved_single_face_sketch_style,
 };
 use crate::layout::SizeMode;
-use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use futureox_design_formats::fig::OPEN_TYPE_FEATURES;
 use serde_json::json;
 
@@ -328,26 +327,13 @@ impl FigExporter<'_> {
     }
 
     pub(super) fn font_has_wght(&mut self, id: &str) -> bool {
-        if let Some(&cached) = self.font_has_wght.get(id) {
-            return cached;
+        if let Some(cached) = self.weight_names.get(id) {
+            return cached.variable;
         }
-        let has_wght = self
-            .doc
-            .fonts
-            .get(id)
-            .and_then(|resource| {
-                let b64 = resource.data.rsplit(',').next()?;
-                let bytes = BASE64.decode(b64).ok()?;
-                let face = ttf_parser::Face::parse(&bytes, resource.index).ok()?;
-                Some(
-                    face.variation_axes()
-                        .into_iter()
-                        .any(|axis| axis.tag == ttf_parser::Tag::from_bytes(b"wght")),
-                )
-            })
-            .unwrap_or(false);
-        self.font_has_wght.insert(id.to_owned(), has_wght);
-        has_wght
+        let weights = crate::font::weight_names::WeightNames::read(self.doc.fonts.get(id));
+        let variable = weights.variable;
+        self.weight_names.insert(id.to_owned(), weights);
+        variable
     }
 
     pub(super) fn selected_face(
@@ -370,8 +356,13 @@ impl FigExporter<'_> {
                 // A named instance and the variable font's default instance
                 // can share a PostScript name. Keep the attested source
                 // style only for the same family and physical face.
+                let named = self
+                    .weight_names
+                    .get(id)
+                    .and_then(|names| names.postscript(weight));
                 if let Some(original) = source.filter(|n| {
                     n.family == face.family
+                        && named.is_none_or(|name| n.postscript == name)
                         && ((!n.postscript.is_empty() && n.postscript == face.postscript)
                             || (n.postscript.is_empty() && n.style == face.style))
                 }) {
@@ -381,6 +372,9 @@ impl FigExporter<'_> {
                 if has_wght {
                     let is_italic = italic || super::super::style_italic(&resolved.style);
                     resolved.style = fig_style_name(weight, is_italic).into();
+                    if let Some(name) = named {
+                        resolved.postscript = name.to_owned();
+                    }
                 }
                 return resolved;
             }

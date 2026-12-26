@@ -34,8 +34,9 @@ function transformPatchOnly(patch: object | undefined) {
 }
 function validTranslationTransform(after: readonly number[], before: readonly number[]) {
   if (after.length !== 6) return false
-  for (let i = 0; i < 6; i++) if (i in after && !Number.isFinite(after[i])) return false
-  for (let i = 0; i < 4; i++) if (i in after && after[i] !== before[i]) return false
+  for (let i = 0; i < 6; i++) {
+    if (!Object.hasOwn(after, i) || !Number.isFinite(after[i]) || (i < 4 && after[i] !== before[i])) return false
+  }
   return true
 }
 
@@ -740,14 +741,15 @@ function opaqueBoardProof(document: DesignDocument, roots: string[], id: string,
   if (!roots.includes(id)) return
   const boxes = roots.map(key => {
     const n = projectedNode(document, key), m = n.transform
-    if (n.kind !== 'frame' || !n.clip || n.blend !== 'normal' || n.mask || (allowSrgb && n.spatial) ||
+    if (n.kind !== 'frame' || !n.clip || n.blend !== 'normal' || n.mask || n.spatial ||
       m[0] !== 1 || m[1] !== 0 || m[2] !== 0 || m[3] !== 1 ||
-      n.effects.some(e => e.visible) || n.strokes.some(s => s.visible && s.width > 0)) return undefined
+      n.effects.some(e => e.visible) || n.strokes.some(s => s.visible &&
+        (s.width !== 0 || s.sideWeights?.some(w => w !== 0) || n.strokeWeights?.some(w => w !== 0)))) return undefined
     return { x: m[4], y: m[5], width: n.width, height: n.height }
   })
   if (boxes.some(box => !box)) return
   const n = projectedNode(document, id), box = boxes[roots.indexOf(id)]!
-  if (n.opacity !== 1 || n.radii.some(r => r !== 0)) return
+  if (n.opacity !== 1 || n.cornerRadius || n.smoothing || n.radii.some(r => r !== 0)) return
   const solids = n.fills.filter(p => p.kind === 'solid').filter(p => p.visible && p.opacity === 1 && p.blend === 'normal')
   const hex = solids.some(p => /^#[\da-f]{6}$/i.test(p.color))
   const srgb = !hex && allowSrgb && solids.some(p => {

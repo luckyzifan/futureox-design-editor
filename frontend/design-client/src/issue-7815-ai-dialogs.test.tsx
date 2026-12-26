@@ -47,7 +47,9 @@ afterEach(() => {
 test('draft listings tolerate legacy libraries without a node map, and protected pages reject insertion', () => {
   const draft = structuredClone(e.state.doc)
   if (!draft.designSystem) throw Error('Missing system')
-  draft.designSystem.libraries = { old: { componentIds: [draft.pages[0].children[0]], name: 'Legacy' } } as typeof draft.designSystem.libraries
+  // Reproduce an older serialized document that predates the required nodeMap.
+  const legacy: unknown = { old: { componentIds: [draft.pages[0].children[0]], name: 'Legacy' } }
+  draft.designSystem.libraries = legacy as typeof draft.designSystem.libraries
   expect(firstDraftLibraries({ state: { doc: draft } } as Editor, 'en').at(-1)?.componentCount).toBe(1)
   e.set({ page })
   const before = e.state.doc

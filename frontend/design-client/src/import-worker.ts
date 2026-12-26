@@ -137,7 +137,13 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number; co
         ? kernel.export_sketch_baked_report_json(source, options)
         : ([...kernel.export_sketch_baked_json(source), []] as unknown as [Uint8Array, number, string[]])
       const [archive, baked, notices] = report
-      const bytes = archive.buffer
+      // Only an explicit compatibility bake pays the cold-read check. Do not
+      // publish a success or transferable bytes for a broken replacement.
+      if (baked > 0) {
+        const { verifyBakedSketch } = await import('./sketch-bake-readback')
+        verifyBakedSketch(archive, kernel.import_sketch_document)
+      }
+      const bytes = ownedArrayBuffer(archive)
       self.postMessage({ bytes, baked, notices }, { transfer: [bytes] })
       return
     }

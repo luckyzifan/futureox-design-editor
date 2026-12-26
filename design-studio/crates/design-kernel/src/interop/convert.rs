@@ -1985,14 +1985,14 @@ impl<'a> Importer<'a> {
                     // A subsequent native edit to either field takes
                     // precedence over an archived shared alignment.
                     if layout.wrap
-                        && saved.get("linkedLines").and_then(Value::as_bool) == Some(true)
+                        && sketch_bool(saved.get("linkedLines")) == Some(true)
                         && group_layout.get("alignContent").and_then(Value::as_f64)
                             == Some(align_code)
                     {
                         layout.sketch_wrap_alignment = None;
                     }
                 }
-                if saved.get("figmaStack").and_then(Value::as_bool) == Some(true) {
+                if sketch_bool(saved.get("figmaStack")) == Some(true) {
                     is_figma_stack = true;
                 }
             }
@@ -2248,7 +2248,7 @@ impl<'a> Importer<'a> {
                     if own.get("textBehaviour").and_then(Value::as_i64) == Some(behaviour)
                         && own.get("text").and_then(Value::as_str) == Some(node.text.as_str())
                     {
-                        if let Some(wrap) = own.get("wrap").and_then(Value::as_bool) {
+                        if let Some(wrap) = sketch_bool(own.get("wrap")) {
                             style.wrap = wrap;
                         }
                     }
@@ -2867,15 +2867,6 @@ impl<'a> Importer<'a> {
                     if weights.is_some() {
                         // Sketch also writes userInfo booleans as NSNumber
                         // 0/1. Decode only the boolean fields of this model.
-                        let booleans = |entry: &mut Value, keys: &[&str]| {
-                            for key in keys {
-                                if let Some(v) = entry.get_mut(*key)
-                                    && let Some(n @ 0..=1) = v.as_u64()
-                                {
-                                    *v = Value::Bool(n == 1);
-                                }
-                            }
-                        };
                         booleans(&mut saved_style, &["wrap", "lineHeightAuto"]);
                         if let Some(items) = saved_runs.as_array_mut() {
                             for item in items {
@@ -3075,7 +3066,7 @@ impl<'a> Importer<'a> {
                         })
                     }) && (self.native_archive
                         || self.futureox_archive
-                            && (user_ns.get("responsiveSymbolInstance").and_then(Value::as_bool) == Some(true)
+                            && (sketch_bool(user_ns.get("responsiveSymbolInstance")) == Some(true)
                             // An added native placement may coexist with
                             // kernel-authored layers in a Ghent archive.
                             || self.ghent_symbols && user_ns.get("instance").is_none()))
@@ -3348,17 +3339,14 @@ impl<'a> Importer<'a> {
         if let Some(instance) = user_ns.get("instance") {
             let mut instance_val = instance.clone();
             self.rehydrate_userinfo_archive_images(&mut instance_val);
+            restore_instance_booleans(&mut instance_val);
             if let Ok(instance) =
                 serde_json::from_value::<crate::components::Instance>(instance_val)
             {
                 node.instance = Some((instance).into());
             }
         }
-        if user_ns
-            .get("materializedInstanceGeometry")
-            .and_then(Value::as_bool)
-            == Some(true)
-        {
+        if sketch_bool(user_ns.get("materializedInstanceGeometry")) == Some(true) {
             node.bindings
                 .insert(SKETCH_MATERIALIZED_INSTANCE_GEOMETRY.into(), "true".into());
         }
@@ -3366,13 +3354,14 @@ impl<'a> Importer<'a> {
             let mut stale_rehydrated = stale_val.clone();
             self.rehydrate_userinfo_archive_images(&mut stale_rehydrated);
             if let Ok(encoded) = serde_json::to_string(&stale_rehydrated) {
-                node.bindings.insert("sketchStaleOverrides".into(), encoded);
+                node.bindings
+                    .insert(crate::sketch_keys::STALE_OVERRIDES.into(), encoded);
             }
         }
         if let Some(key) = user_ns.get("componentKey").and_then(Value::as_str) {
             node.component_key = Some(key.to_owned());
         }
-        if user_ns.get("componentSet").and_then(Value::as_bool) == Some(true) {
+        if sketch_bool(user_ns.get("componentSet")) == Some(true) {
             node.component_set = true;
         }
         // Kernel-authored layout grid payload (color/opacity have no
@@ -3510,20 +3499,23 @@ impl<'a> Importer<'a> {
                 node.mask_type = Some("outline".into());
                 if let Some(vis) = saved.get("fills").and_then(Value::as_array) {
                     for (paint, flag) in node.fills.iter_mut().zip(vis) {
-                        if let Some(v) = flag.as_bool() {
+                        if let Some(v) = sketch_bool(Some(flag)) {
                             paint.visible = v;
                         }
                     }
                 }
                 if let Some(vis) = saved.get("strokes").and_then(Value::as_array) {
                     for (stroke, flag) in node.strokes.iter_mut().zip(vis) {
-                        if let Some(v) = flag.as_bool() {
+                        if let Some(v) = sketch_bool(Some(flag)) {
                             stroke.visible = v;
                         }
                     }
                 }
             } else {
                 node.mask_type = Some(if alpha { "alpha" } else { "shape" }.into());
+            }
+            if !alpha && node.mask_type.as_deref() == Some("shape") {
+                import_mask_fade_slider(&mut node, self.futureox_archive, &user_ns);
             }
             if alpha && node.mask_chain.is_none() {
                 node.mask_chain = Some(crate::scene::MaskChain::Start);
@@ -4095,7 +4087,7 @@ impl<'a> Importer<'a> {
                 .insert("sketchDataRaw".into(), binding.to_string());
         }
         store_sketch_layer_flags(&mut node, layer);
-        sketch_styles::restore_sketch_node_userinfo_fields(&mut node, &user_ns);
+        sketch_styles::restore_sketch_node_userinfo_fields(&mut node, &user_ns, layer);
         if node.kind == "slice" {
             if bool_at(layer, "hasBackgroundColor")
                 && let Some(bg) = layer.get("backgroundColor")

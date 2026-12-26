@@ -212,3 +212,14 @@ test('source board navigation waits for the directory, active page and material 
     await assert.rejects(enterImageBoard(page, 'Frame'), /SOURCE_DIRECTORY_NOT_READY/)
   }
 })
+
+test('first motion requires real paired receipts and reports missing samples separately', () => {
+  const motion = samples => ({ ...run([10], [1]), metrics: { 'vector-first-motion': { kind: 'latency', samples } } })
+  const absent = compareRuns([motion([null])], [motion([null])])
+  assert.deepEqual(absent.numbers, [])
+  assert.equal(absent.incomplete[0].paired, 0)
+  const mixed = compareRuns([motion([18, null, 16])], [motion([19, 10, null])])
+  assert.deepEqual(mixed.failures, [{ code: 'MOTION_RECEIPT_LOST', name: 'vector-first-motion', sample: 2 }])
+  assert.deepEqual(mixed.numbers[0].before.samples, [18])
+  assert.deepEqual(mixed.numbers[0].after.samples, [19])
+})

@@ -14,7 +14,7 @@ use crate::interop::convert::{
     sketch_metadata_and_archive::apply_sketch_layer_flags,
     sketch_styles::{
         SKETCH_FRAME_BACKGROUND_MIRROR, adaptable_apply_layer,
-        export_sketch_node_userinfo_fields, native_effect_projection,
+        export_sketch_node_userinfo_fields, native_effect_projection, save_appearance_receipts,
         sketch_first_enabled_artboard_background, stroke_model_receipt, stroke_needs_model_receipt,
     },
     swatches,
@@ -354,6 +354,9 @@ pub(super) fn finalize_layer_tail(
         let mut user_info = Map::new();
         export_sketch_node_userinfo_fields(n, &mut user_info, &mut lossy);
         user_info.insert("originalId".into(), json!(id));
+        if let Some(style) = layer.get("style") {
+            save_appearance_receipts(n, style, &mut user_info);
+        }
         if let Some(saved) = outline_mask_info {
             user_info.insert("outlineMask".into(), saved);
         }
@@ -486,7 +489,7 @@ pub(super) fn finalize_layer_tail(
                 user_info.insert("materializedInstanceGeometry".into(), json!(true));
             }
             user_info.insert("instance".into(), instance_val);
-            if let Some(raw_stale) = n.bindings.get("sketchStaleOverrides")
+            if let Some(raw_stale) = n.bindings.get(crate::sketch_keys::STALE_OVERRIDES)
                 && let Ok(mut stale_val) = serde_json::from_str::<Value>(raw_stale)
             {
                 externalize_userinfo_data_images(&mut stale_val, images);

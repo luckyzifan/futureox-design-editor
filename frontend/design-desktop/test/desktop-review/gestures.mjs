@@ -254,7 +254,10 @@ function addMetrics(out, label, samples, quickUndo = false) {
   if (quickUndo) out.metrics[label + '-outline'] = { kind: 'latency', samples: samples.map(x => x.outlineUndo) }
   out.metrics[label + '-undo'] = { kind: 'latency', samples: samples.map(x => x.undo) }
   out.metrics[label + '-motion'] = { kind: 'frames', samples: samples.map(x => x.movingFrames) }
-  out.metrics[label + '-first-motion'] = { kind: 'latency', samples: samples.map(x => x.firstMove ?? x.heldMs) }
+  // A missing pose receipt has no measurable onset. Keep the raw gesture
+  // duration independent so a long hold cannot look like an accepted pose.
+  out.metrics[label + '-first-motion'] = { kind: 'latency', samples: samples.map(x => x.firstMove) }
+  out.metrics[label + '-held'] = { kind: 'latency', samples: samples.map(x => x.heldMs) }
   out.observations[label] = samples
 }
 

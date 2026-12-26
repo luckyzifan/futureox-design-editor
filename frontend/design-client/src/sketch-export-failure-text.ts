@@ -585,6 +585,15 @@ export function sketchExportFailureText(
   locale: InterfaceLocale,
   resolveLayer?: (id: string) => string | undefined,
 ): string | undefined {
+  const message = errorText(error)
+  if (message.includes('Sketch baked copy has conflicting vector representations')) {
+    return bilingual(locale, '烘焙后的矢量数据存在冲突，未写出文件。请保留 FD 原稿或单独导出受影响图层。',
+      'The baked vectors conflict on reopen. No file was written. Keep the FD original or export affected layers separately.')
+  }
+  if (message.includes('Sketch baked copy failed readback validation')) {
+    return bilingual(locale, '烘焙副本未通过重新导入检查，未写出文件。请保留 FD 原稿。',
+      'The baked copy failed reimport validation. No file was written. Keep the FD original.')
+  }
   const name = sketchFontConflict(error)
   if (name) {
     return bilingual(

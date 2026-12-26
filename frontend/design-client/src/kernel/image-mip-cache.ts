@@ -123,6 +123,34 @@ export async function imageCacheKey(
   return `${build.wasmSha256.slice(0, 16)}/${asset}/${variant}/${settings.slice(0, 16)}`
 }
 
+// A memory hit on this bounded metadata map only suppresses a redundant
+// touch transaction. Pixels must still come from the matching IndexedDB row.
+const recentTouches = new Map<string, number>()
+const TOUCH_MS = 60_000
+
+function touchImage(key: string, lastUsed: number) {
+  const now = Date.now()
+  const recent = recentTouches.get(key) ?? lastUsed
+  if (now >= recent && now - recent < TOUCH_MS) return
+  // Only cache the short, build-qualified keys produced by imageCacheKey.
+  if (key.length <= 256) {
+    if (recentTouches.size >= 256) {
+      const first = recentTouches.keys().next()
+      if (!first.done) recentTouches.delete(first.value)
+    }
+    recentTouches.set(key, now)
+  }
+  void modifyCache((_, metadata) => {
+    const get = metadata.get(key)
+    get.onsuccess = () => {
+      const entry = get.result
+      if (entry && now - entry.lastUsed >= TOUCH_MS) metadata.put({ ...entry, lastUsed: now })
+    }
+  }).catch(() => {
+    if (recentTouches.get(key) === now) recentTouches.delete(key)
+  })
+}
+
 /** Best-effort read; any failure is a miss and the deterministic kernel path
  * re-decodes. */
 export async function readCachedImage(key: string): Promise<CachedImage | undefined> {
@@ -134,16 +162,7 @@ export async function readCachedImage(key: string): Promise<CachedImage | undefi
       request.onerror = () => reject(request.error ?? new Error('image cache read failed'))
     })
     if (!validDecodedImage(record) || record.data.buffer.byteLength > MAX_STORE_BYTES) return undefined
-    // Refresh only metadata, at most once a minute per record. Do not
-    // reinsert an entry deleted while this read was in flight.
-    void modifyCache((_, metadata) => {
-      const get = metadata.get(key)
-      get.onsuccess = () => {
-        const entry = get.result
-        const now = Date.now()
-        if (entry && now - entry.lastUsed >= 60_000) metadata.put({ ...entry, lastUsed: now })
-      }
-    }).catch(() => undefined)
+    touchImage(key, record.lastUsed)
     return record
   } catch {
     return undefined

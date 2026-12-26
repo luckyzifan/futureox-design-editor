@@ -523,3 +523,9 @@ describe('#7617 cross-tile paint dependencies', () => {
     else expect(result).not.toBeNull()
   })
 })
+
+test.each(['radius', 'spread', 'x', 'y'] as const)('invalid blur %s cannot certify reuse outside an underestimated damage region', field => {
+  const { doc, pageId, ids } = makeSceneWithGrid()
+  const next = updateNode(doc, ids[0], { effects: [{ ...makeEffect('blur'), [field]: NaN }] })
+  expect(computeLocalizedDocumentDamage(doc, next, pageId)).toBeNull()
+})

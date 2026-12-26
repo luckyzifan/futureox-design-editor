@@ -16,11 +16,11 @@ function storage(initial: Map<string, CachedImage>) {
   const metadata = new Map(Array.from(initial, ([key, record]) => [key, {
     key, bytes: validDecodedImage(record) ? record.data.buffer.byteLength : NaN, lastUsed: record.lastUsed,
   }]))
-  let scans = 0, activeScans = 0, maxActiveScans = 0
+  let scans = 0, activeScans = 0, maxActiveScans = 0, writes = 0
   const db = {
     transaction(names: string | string[], mode: IDBTransactionMode) {
       const images = 'design-image-mip-cache', index = 'image-metadata'
-      if (mode === 'readwrite') expect(names).toEqual([images, index])
+      if (mode === 'readwrite') { writes++; expect(names).toEqual([images, index]) }
       const tx: any = { objectStore: (name: string) => name === images ? imageStore : metadataStore }
       let pending = 0
       function operation(action: () => unknown) {
@@ -40,6 +40,7 @@ function storage(initial: Map<string, CachedImage>) {
         openCursor() { throw Error('Do not scan pixel payloads during normal writes') },
       }
       const metadataStore = {
+        get(key: string) { return operation(() => structuredClone(metadata.get(key))) },
         put(entry: { key: string; bytes: number; lastUsed: number }) {
           return operation(() => { metadata.set(entry.key, structuredClone(entry)); return entry.key })
         },
@@ -63,7 +64,7 @@ function storage(initial: Map<string, CachedImage>) {
       return request
     },
   })
-  return { records, metadata, deleted, get scans() { return scans }, get maxActiveScans() { return maxActiveScans } }
+  return { records, metadata, deleted, get writes() { return writes }, get scans() { return scans }, get maxActiveScans() { return maxActiveScans } }
 }
 
 const pixels = { width: 2, height: 2, data: new Uint8Array(16) }
@@ -100,4 +101,20 @@ test('persistent byte accounting includes the backing allocation of a short view
   await vi.waitFor(() => expect(db.deleted).toEqual(['short-view']))
   expect(db.records.size).toBe(0)
   expect(db.metadata.size).toBe(0)
+})
+
+test('hot mip reads refresh once per minute without keeping deleted pixels alive', async () => {
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(150_000)
+  try {
+    const db = storage(new Map([['plane', { ...pixels, lastUsed: 1 }]]))
+    const { readCachedImage } = await import('./image-mip-cache')
+    await Promise.all(Array.from({ length: 12 }, () => readCachedImage('plane')))
+    await vi.waitFor(() => expect(db.metadata.get('plane')?.lastUsed).toBe(150_000))
+    expect(db.writes).toBe(1)
+    clock.mockReturnValue(210_000)
+    await readCachedImage('plane')
+    await vi.waitFor(() => expect(db.writes).toBe(2))
+    db.records.delete('plane')
+    expect(await readCachedImage('plane')).toBeUndefined()
+  } finally { clock.mockRestore() }
 })

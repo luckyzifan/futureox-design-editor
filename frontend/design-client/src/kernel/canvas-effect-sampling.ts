@@ -62,7 +62,12 @@ export function pageHasSketchBackdrop(
 export function needsEffectViewport(
   filtered: boolean, sketchBackdrop: boolean, leaf: DesignNode | undefined, history: boolean,
 ): boolean {
-  return !sketchBackdrop && (history && filtered ||
+  // A shadow or a multi-path vector on a filtered page can round one
+  // channel differently in a local crop. Use the same camera for the
+  // authored pose and its history entry. Keep ordinary leaf edits local.
+  const compositeVector = leaf?.kind === 'vector' &&
+    (leaf.children.length > 0 || leaf.effects.some(fx => fx.visible && fx.kind === 'shadow'))
+  return !sketchBackdrop && (filtered && (history || compositeVector) ||
     !!leaf?.effects.some(fx => fx.visible && fx.kind === 'texture' && fx.texture?.clipToShape))
 }
 

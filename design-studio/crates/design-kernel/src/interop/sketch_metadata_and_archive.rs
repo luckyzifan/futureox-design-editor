@@ -131,6 +131,92 @@ pub(super) fn sketch_bool(value: Option<&Value>) -> Option<bool> {
     }
 }
 
+/// In a Cocoa property list the same NSNumber can become a JSON integer
+/// when Sketch re-saves the document. Only restore fields with a known
+/// boolean schema. Numeric overrides, IDs and arbitrary metadata stay opaque.
+pub(super) fn booleans(entry: &mut Value, keys: &[&str]) {
+    for key in keys {
+        if let Some(value) = entry.get_mut(*key)
+            && let Some(n @ 0..=1) = value.as_u64()
+        {
+            *value = Value::Bool(n == 1);
+        }
+    }
+}
+
+pub(super) fn restore_instance_booleans(instance: &mut Value) {
+    let Some(overrides) = instance.get_mut("overrides").and_then(Value::as_object_mut) else {
+        return;
+    };
+    for fields in overrides.values_mut() {
+        booleans(
+            fields,
+            &[
+                "visible",
+                "locked",
+                "autoCorners",
+                "constrainProportions",
+                "fixedToViewport",
+                "stickyScroll",
+                crate::components::SKETCH_LAYER_STYLE_OVERRIDDEN_OVERRIDE_KEY,
+            ],
+        );
+        for (name, keys) in [
+            (
+                "textStyle",
+                &[
+                    "italic",
+                    "lineHeightAuto",
+                    "wrap",
+                    "isFirstLineOfList",
+                    "checklistChecked",
+                    "hangingPunctuation",
+                    "hangingList",
+                ][..],
+            ),
+            (
+                "layout",
+                &["wrap", "reverseFlow", "bordersAffectLayout", "fillRows"],
+            ),
+            ("sizing", &["absolute"]),
+            ("constraints", &["frameScoped"]),
+            ("layoutGrid", &["visible"]),
+        ] {
+            if let Some(entry) = fields.get_mut(name) {
+                booleans(entry, keys);
+            }
+        }
+        for (name, keys) in [
+            ("textRuns", &["underline", "italic", "strikethrough"][..]),
+            ("fills", &["visible"]),
+            ("strokes", &["visible", "centerDashes"]),
+            (
+                "effects",
+                &[
+                    "visible",
+                    "shadowKnockout",
+                    crate::sketch_keys::SHADOW_OFFSET,
+                    crate::sketch_keys::BACKDROP,
+                    "showShadowBehindNode",
+                ],
+            ),
+            ("layoutGrids", &["visible"]),
+            ("exportSettings", &["includeBoundingBox"]),
+        ] {
+            if let Some(entries) = fields.get_mut(name).and_then(Value::as_array_mut) {
+                for entry in entries {
+                    booleans(entry, keys);
+                    if name == "strokes"
+                        && let Some(paint) = entry.get_mut("paint")
+                    {
+                        booleans(paint, &["visible"]);
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub(super) fn sketch_archived_field(
     layer: &Value,
     key: &str,

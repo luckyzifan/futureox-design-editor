@@ -7,8 +7,7 @@ const limits = {
   frames: { direction: 'higher', slack: 1 },
 }
 
-function measurements(results, metric) {
-  const samples = results.flatMap(result => result.metrics[metric]?.samples ?? [])
+function measurements(samples, metric) {
   if (samples.length === 0 || samples.some(value => !Number.isFinite(value) || value < 0)) {
     throw Error(`INVALID_METRIC ${metric}`)
   }
@@ -23,6 +22,7 @@ export function compareRuns(baseline, candidate, { calibration = false } = {}) {
     throw Error('UNPAIRED_RUNS')
   const failures = []
   const numbers = []
+  const incomplete = []
   const timingVariance = []
   const keys = o => Object.keys(o).sort()
   const first = baseline[0]
@@ -54,8 +54,22 @@ export function compareRuns(baseline, candidate, { calibration = false } = {}) {
       failures.push({ code: 'UNPAIRED_METRIC_SAMPLES', name })
       continue
     }
-    const before = measurements(baseline, name)
-    const after = measurements(candidate, name)
+    let left = baseline.flatMap(run => run.metrics[name].samples)
+    let right = candidate.flatMap(run => run.metrics[name].samples)
+    if (name.endsWith('-first-motion') && (left.includes(null) || right.includes(null))) {
+      const paired = []
+      for (let i = 0; i < left.length; i++) {
+        if (left[i] !== null && right[i] !== null) paired.push(i)
+        if (left[i] !== null && right[i] === null) failures.push({ code: 'MOTION_RECEIPT_LOST', name, sample: i })
+      }
+      incomplete.push({ name, total: left.length, paired: paired.length,
+        baselineMissing: left.filter(v => v === null).length, candidateMissing: right.filter(v => v === null).length })
+      if (!paired.length) continue
+      left = paired.map(i => left[i])
+      right = paired.map(i => right[i])
+    }
+    const before = measurements(left, name)
+    const after = measurements(right, name)
     numbers.push({ name, kind: metric.kind, before, after })
     const regressed = policy.direction === 'higher'
       ? after.median < before.median - policy.slack || (before.low > 0 && after.low === 0)
@@ -66,5 +80,5 @@ export function compareRuns(baseline, candidate, { calibration = false } = {}) {
       else failures.push({ code: 'PERFORMANCE_REGRESSION', name })
     }
   }
-  return { failures, numbers, ...(calibration ? { timingVariance } : {}) }
+  return { failures, numbers, ...(incomplete.length ? { incomplete } : {}), ...(calibration ? { timingVariance } : {}) }
 }

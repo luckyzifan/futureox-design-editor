@@ -89,6 +89,8 @@ export function isDecodedImageBudgetFailure(error: unknown): boolean {
 const KERNEL_BUDGET_FAILURES: ReadonlyArray<readonly [RegExp, string, string]> = [
   [DECODED_IMAGE_BUDGET_FAILURE,
     '图片解码超出像素预算，当前画面已保留', 'Decoded image budget exceeded. The current picture is retained.'],
+  [/^Scene path budget exceeded$/,
+    '当前画面路径过多，未完成绘制。请缩放到较小区域或改用大型文档模式。', 'Too many paths to render this view. Focus on a smaller area or use large document mode.'],
   [/^Compositing memory budget exceeded$/,
     '合成内存预算超限，当前画面已保留', 'Compositing memory budget exceeded. The current picture is retained.'],
 ]
@@ -165,6 +167,7 @@ export function presentKernelStatus(
     .replaceAll('正在绘制画布…', 'Drawing the canvas…')
     .replace(/(\d+) 图层/g, (_, count: string) => `${count} ${count === '1' ? 'layer' : 'layers'}`)
     .replaceAll(' · 已降级', ' · degraded')
+    .replaceAll(' · 受限预览', ' · reduced preview')
     .replaceAll(' · 浮点 · ', ' · float · ')
     .replaceAll('sRGB SDR 预览（HDR/浮点文档数据保留）', 'sRGB SDR preview (HDR and float document data kept)')
 }

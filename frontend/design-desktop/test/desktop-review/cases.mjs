@@ -1,3 +1,4 @@
+import { fdReopen } from './fd-reopen.mjs'
 import { childEdits } from './child-edits.mjs'
 import { cold111, deep117 } from './gestures.mjs'
 import { nativeFigAssets, nativeFrameRecovery } from './native.mjs'
@@ -25,6 +26,14 @@ const script = (id, file, options = {}) => ({
 export const reviewCases = [
   { id: 'siblings-figma', timeoutMs: 35_000, run: window => siblings(window, 'Figma') },
   { id: 'siblings-sketch', timeoutMs: 35_000, run: window => siblings(window, 'Sketch') },
+  ...[['sketch117', 'Sketch'], ['fig', 'Figma'], ['glass', 'Figma']].map(([fixture, mode]) => ({
+    id: 'fd-reopen-' + fixture.toLowerCase(), fixture, explicitOnly: true, timeoutMs: 360_000,
+    run: (window, input) => fdReopen(window, input, mode),
+  })),
+  ...[['sketch117', 'Sketch', 1], ['fig', 'Figma', 0], ['glass', 'Figma', 0]].map(([fixture, mode, resizeIndex]) => ({
+    id: 'child-resize-' + fixture.toLowerCase(), fixture, explicitOnly: true, timeoutMs: 300_000,
+    run: (window, input) => childEdits(window, input, fixture, mode, { resizeIndex }),
+  })),
   { id: 'drag-117', fixture: 'sketch117', benchmark: true, timeoutMs: 50_000, run: deep117 },
   { id: 'quick-undo-117', fixture: 'sketch117', benchmark: true, timeoutMs: 45_000,
     run: (window, fixture, repeats) => deep117(window, fixture, repeats, true) },

@@ -653,7 +653,11 @@ export function ReferenceSurface(
           renderer: result.backend,
           renderScale: request.camera.zoom ? request.options.view.zoom / request.camera.zoom : 0,
           managed: colorDisplay,
-          request,
+          // Native pressure can simplify filters even at full DPR. Preserve
+          // the real dimensions but keep these pixels out of exact history.
+          request: result.degradedDisplay && !request.preview
+            ? { ...request, preview: { maxPixels: request.options.width * request.options.height } }
+            : request,
         }
         // Both asynchronous HDR presentation and canvas resize happen offscreen.
         // Commit pixels, dimensions, camera transform and visibility together;
@@ -677,7 +681,7 @@ export function ReferenceSurface(
           // `stats.nodes` counts only nodes newly painted by this frame, so a
           // cache hit legitimately reports zero while the page still has
           // layers (#2995). Report the active page's document layer count.
-          status: `${result.backend === 'webgpu' ? 'WebGPU' : result.backend === 'webgl2' ? 'WebGL 2' : 'CPU'} · ${result.milliseconds.toFixed(0)} ms · ${documentLayerCount(request.document, request.options.pageId)} 图层${result.reason ? ' · 已降级' : ''}${request.document.colorManagement ? ` · 浮点 · ${colorDisplay ? `${presenters.current[slot]?.space}${presenters.current[slot]?.hdr ? ' HDR' : ' SDR'}` : 'sRGB SDR 预览（HDR/浮点文档数据保留）'}` : ''}`,
+          status: `${result.backend === 'webgpu' ? 'WebGPU' : result.backend === 'webgl2' ? 'WebGL 2' : 'CPU'} · ${result.milliseconds.toFixed(0)} ms · ${documentLayerCount(request.document, request.options.pageId)} 图层${result.degradedDisplay ? ' · 受限预览' : result.reason ? ' · 已降级' : ''}${request.document.colorManagement ? ` · 浮点 · ${colorDisplay ? `${presenters.current[slot]?.space}${presenters.current[slot]?.hdr ? ' HDR' : ' SDR'}` : 'sRGB SDR 预览（HDR/浮点文档数据保留）'}` : ''}`,
         })
       } catch (e) {
         if (current()) {

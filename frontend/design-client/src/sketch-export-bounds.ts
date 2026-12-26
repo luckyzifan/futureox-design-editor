@@ -68,15 +68,82 @@ function hasVisibleEffect(node: DesignNode): boolean {
   return node.effects.some(e => e.visible)
 }
 
-function isSimpleFilledBoxLeaf(node: DesignNode): boolean {
-  return (
-    node.children.length === 0 &&
-    node.kind === 'rectangle' &&
-    !node.network &&
-    !node.vectorGeometry &&
-    !hasVisibleStroke(node) &&
-    !hasVisibleEffect(node)
-  )
+type RootInk = (doc: DesignDocument, entry: SceneEntry, cache?: Map<string, Bounds>,
+  byId?: ReadonlyMap<string, SceneEntry>) => Bounds
+
+function outwardBox(box: Bounds, scale: number): Bounds {
+  const x = outwardDocumentEdge(box.x * scale, 'floor')
+  const y = outwardDocumentEdge(box.y * scale, 'floor')
+  const w = outwardDocumentEdge((box.x + box.width) * scale, 'ceil') - x
+  const h = outwardDocumentEdge((box.y + box.height) * scale, 'ceil') - y
+  return w > 0 && h > 0 && Number.isFinite(w) && Number.isFinite(h)
+    ? { x: x / scale, y: y / scale, width: w / scale, height: h / scale } : box
+}
+
+function localLeafHull(node: DesignNode): Bounds | undefined {
+  if (node.children.length || node.network || node.vectorGeometry || node.vectorBrush ||
+      node.dynamicStroke || node.arc || node.spatial || node.repeat || node.pathOffset ||
+      (node.kind !== 'rectangle' && node.kind !== 'ellipse') || hasVisibleEffect(node)) return
+  let left = 0, top = 0, right = node.width, bottom = node.height
+  if (hasVisibleStroke(node)) {
+    const contours = kernelStrokeContours(node)
+    for (const [index, stroke] of node.strokes.entries()) {
+      if (!stroke.visible || !stroke.paint.visible) continue
+      const paths = contours[index]
+      if (!paths?.length) return
+      for (const path of paths) for (const point of path) {
+        left = Math.min(left, point.x); right = Math.max(right, point.x)
+        top = Math.min(top, point.y); bottom = Math.max(bottom, point.y)
+      }
+    }
+  }
+  return { x: left, y: top, width: right - left, height: bottom - top }
+}
+
+// For a plain ellipse clipped by convex frame boxes, extrema occur at a
+// surviving axis extremum, a clip corner, or a clip edge/circle crossing.
+// Work on the unit circle to handle skew, rotation, and negative determinants.
+function ellipseIntersection(node: DesignNode, matrix: Matrix, poly: Point[]): Point[] {
+  const inv = tryInverse(matrix)
+  const rx = node.width / 2, ry = node.height / 2
+  if (!inv || !(rx > 0 && ry > 0)) return poly
+  const clip = poly.map(point => {
+    const p = apply(inv, point)
+    return { x: p.x / rx - 1, y: p.y / ry - 1 }
+  })
+  const hits: Point[] = []
+  const add = (x: number, y: number) => hits.push(apply(matrix, { x: (x + 1) * rx, y: (y + 1) * ry }))
+  const extrema: Point[] = []
+  for (const axis of [0, 1]) {
+    const u = matrix[axis] * rx, v = matrix[axis + 2] * ry
+    const length = Math.hypot(u, v)
+    if (!(length > 0)) return poly
+    extrema.push({ x: u / length, y: v / length }, { x: -u / length, y: -v / length })
+  }
+  for (let i = 0; i < clip.length; i++) {
+    const a = clip[i], b = clip[(i + 1) % clip.length]
+    const dx = b.x - a.x, dy = b.y - a.y, len2 = dx * dx + dy * dy
+    if (a.x * a.x + a.y * a.y <= 1 + 1e-12) add(a.x, a.y)
+    if (len2 === 0) continue
+    const dot = a.x * dx + a.y * dy, cross = a.x * dy - a.y * dx
+    const disc = len2 - cross * cross
+    if (disc < -1e-12 * len2) continue
+    const root = Math.sqrt(Math.max(0, disc))
+    for (const t of [(-dot - root) / len2, (-dot + root) / len2]) {
+      if (t >= 0 && t <= 1) add(a.x + t * dx, a.y + t * dy)
+    }
+  }
+  for (const point of extrema) {
+    let positive = false, negative = false
+    for (let i = 0; i < clip.length; i++) {
+      const a = clip[i], b = clip[(i + 1) % clip.length]
+      const cross = (b.x - a.x) * (point.y - a.y) - (b.y - a.y) * (point.x - a.x)
+      positive ||= cross > 1e-10
+      negative ||= cross < -1e-10
+    }
+    if (!positive || !negative) add(point.x, point.y)
+  }
+  return hits
 }
 
 function clipPolygonHalfPlane(
@@ -167,6 +234,7 @@ export function sketchClippedSelectionBounds(
   target: ExportTarget,
   rawBounds: Bounds,
   byIdInput?: ReadonlyMap<string, SceneEntry>,
+  rootInk?: RootInk,
 ): { bounds: Bounds; clipped: boolean } {
   if (!shouldClipSketchAncestors(doc, target) || target.kind !== 'selection' || target.bounds) {
     return { bounds: rawBounds, clipped: false }
@@ -188,7 +256,7 @@ export function sketchClippedSelectionBounds(
       .map(aid => ({ node: doc.nodes[aid], entry: byId.get(aid) }))
       .filter((item): item is { node: DesignNode; entry: SceneEntry } =>
         isClippingAncestorNode(item.node) && !!item.entry)
-    const rootBounds = roots.length === 1 ? rawBounds : entry.bounds
+    const rootBounds = roots.length === 1 ? rawBounds : rootInk?.(doc, entry, undefined, byId) ?? entry.bounds
     if (!clipAncestors.length) {
       parts.push(rootBounds)
       continue
@@ -197,8 +265,9 @@ export function sketchClippedSelectionBounds(
     const node = doc.nodes[entry.id]
     let clipped: Bounds | null = null
     let polygonEvaluated = false
-    if (node && isSimpleFilledBoxLeaf(node)) {
-      let poly = boxPoints({ x: 0, y: 0, width: node.width, height: node.height }).map(p => apply(entry.matrix, p))
+    const hull = node && localLeafHull(node)
+    if (node && hull) {
+      let poly = boxPoints(hull).map(p => apply(entry.matrix, p))
       let polygonOk = true
       for (const anc of clipAncestors) {
         const inv = tryInverse(anc.entry.matrix)
@@ -213,8 +282,12 @@ export function sketchClippedSelectionBounds(
       if (polygonOk) {
         polygonEvaluated = true
         if (poly.length >= 3 && polygonArea(poly) > 1e-9) {
-          const box = pointBounds(poly)
-          if (box.width > 0 && box.height > 0) clipped = box
+          const points = node.kind === 'ellipse' && !hasVisibleStroke(node)
+            ? ellipseIntersection(node, entry.matrix, poly) : poly
+          if (points.length) {
+            const box = pointBounds(points)
+            if (box.width > 0 && box.height > 0) clipped = box
+          }
         }
       }
     }
@@ -297,6 +370,7 @@ export function isolateSelectionWithAncestorClips(
       if (!child) continue
       if (child.maskChain === 'break') maskOpenOriginal = false
       if (retainedMasks.has(i)) {
+        hasClipShells = true
         nextNodes[child.id] = { ...child, transform: [...multiply(parentMatrix, child.transform)] }
         out.push(child.id)
         maskOpenOriginal = true
@@ -440,6 +514,7 @@ export function sketchScaledRasterBounds(
   rawBounds: Bounds,
   scale = 1,
   byIdInput?: ReadonlyMap<string, SceneEntry>,
+  rootInk?: RootInk,
 ): Bounds {
   if (
     !allowsSketchExportProfile(doc) ||
@@ -449,14 +524,16 @@ export function sketchScaledRasterBounds(
     return rawBounds
   }
 
-  let box = sketchClippedSelectionBounds(doc, pageId, target, rawBounds, byIdInput).bounds
+  let box = sketchClippedSelectionBounds(doc, pageId, target, rawBounds, byIdInput, rootInk).bounds
   const sibClip = sketchSiblingClip(doc, target)
   if (sibClip && sibClip !== 'complex') {
     const cropped = clippedSiblingBounds(box, sibClip)
     if (cropped.width > 0 && cropped.height > 0) box = cropped
   }
 
-  if (target.nodeIds.length !== 1) return box
+  if (target.nodeIds.length !== 1) {
+    return isSketchExportDocument(doc) && Number.isFinite(scale) && scale >= 1 ? outwardBox(box, scale) : box
+  }
   const id = target.nodeIds[0]
   const node = doc.nodes[id]
   if (!node) return box
@@ -535,11 +612,11 @@ export function sketchSvgSelectionBounds(
   if (
     !isSketchExportDocument(doc) ||
     target.kind !== 'selection' ||
-    target.nodeIds.length !== 1 ||
     target.bounds
   ) {
     return box
   }
+  if (target.nodeIds.length !== 1) return outwardBox(box, 1)
   const id = target.nodeIds[0]
   const node = doc.nodes[id]
   if (!node) return box
@@ -547,12 +624,5 @@ export function sketchSvgSelectionBounds(
   const rotated = Math.abs(matrix[1]) > 1e-9 || Math.abs(matrix[2]) > 1e-9
   const stroked = hasVisibleStroke(node)
   if (!hasClipAncestors && !rotated && !stroked) return box
-  const x = outwardDocumentEdge(box.x, 'floor')
-  const y = outwardDocumentEdge(box.y, 'floor')
-  const width = outwardDocumentEdge(box.x + box.width, 'ceil') - x
-  const height = outwardDocumentEdge(box.y + box.height, 'ceil') - y
-  if (!(width > 0) || !(height > 0) || !Number.isFinite(width) || !Number.isFinite(height)) {
-    return box
-  }
-  return { x, y, width, height }
+  return outwardBox(box, 1)
 }

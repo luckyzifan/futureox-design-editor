@@ -58,7 +58,7 @@ pub(super) struct ExportedImages {
     source_links: Option<SketchImageLinks>,
     pub(super) archive_version: u32,
     pub(super) flow_homes: BTreeSet<String>,
-    pub(super) font_weight_axes: BTreeMap<String, bool>,
+    pub(super) font_weight_axes: BTreeMap<String, crate::font::weight_names::WeightNames>,
     pub(super) color_settings: Option<ColorSettings>,
     pub(super) mesh_raster_size: u32,
     pub(super) entries: Vec<(String, Vec<u8>)>,
@@ -1800,29 +1800,22 @@ pub(super) fn sketch_font_axes(
 
 pub(super) fn sketch_font_descriptor(
     doc: &Document,
-    axes: &mut BTreeMap<String, bool>,
+    axes: &mut BTreeMap<String, crate::font::weight_names::WeightNames>,
     font_id: &str,
     size: f64,
     weight: f32,
     source_name: Option<&str>,
 ) -> Value {
+    let weights = axes
+        .entry(font_id.into())
+        .or_insert_with(|| crate::font::weight_names::WeightNames::read(doc.fonts.get(font_id)));
+    let name = weights
+        .postscript(weight)
+        .map(str::to_owned)
+        .unwrap_or_else(|| sketch_font_name(doc, font_id, source_name));
     let mut descriptor = json!({"_class":"fontDescriptor", "attributes":{
-        "name":sketch_font_name(doc, font_id, source_name), "size":size}});
-    let has_weight = *axes.entry(font_id.into()).or_insert_with(|| {
-        let Some(resource) = doc.fonts.get(font_id) else {
-            return false;
-        };
-        let Ok(bytes) = crate::data_uri::decode_base64_exact(&resource.data) else {
-            return false;
-        };
-        let Ok(face) = ttf_parser::Face::parse(&bytes, resource.index) else {
-            return false;
-        };
-        face.variation_axes()
-            .into_iter()
-            .any(|axis| axis.tag == ttf_parser::Tag::from_bytes(b"wght"))
-    });
-    if has_weight {
+        "name":name, "size":size}});
+    if weights.variable {
         descriptor["attributes"]["variation"] = json!({"2003265652":weight});
     }
     descriptor
@@ -3298,7 +3291,11 @@ fn prepare_prepared_layer_head(
             .get(SKETCH_FADE)
             .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
         {
-            restore_fade(style.get_mut("contextSettings").unwrap(), &fade);
+            let context = style.get_mut("contextSettings").unwrap();
+            restore_fade(context, &fade);
+            if let Some(slider) = super::sketch_styles::inactive_fade_slider(n, &fade) {
+                context["opacity"] = json!(slider);
+            }
         }
         if let Some(fade) = &n.sketch_fade {
             fade.write(style.get_mut("contextSettings").unwrap());
@@ -3881,7 +3878,7 @@ fn prepare_prepared_layer_head(
                             "value": text,
                         }));
                     }
-                    if let Some(raw_stale) = n.bindings.get("sketchStaleOverrides")
+                    if let Some(raw_stale) = n.bindings.get(crate::sketch_keys::STALE_OVERRIDES)
                         && let Ok(stale_entries) = serde_json::from_str::<Vec<Value>>(raw_stale)
                     {
                         let mut emitted_names: BTreeSet<String> = values
@@ -4147,7 +4144,10 @@ fn prepare_prepared_layer_head(
                     // table. A named source with an authored weight still
                     // needs its coordinate in the native descriptor.
                     let embedded_static = doc.fonts.contains_key(font)
-                        && !images.font_weight_axes.get(font).copied().unwrap_or(false);
+                        && !images
+                            .font_weight_axes
+                            .get(font)
+                            .is_some_and(|axis| axis.variable);
                     // A static run can inherit the resolved weight without
                     // owning a variation axis. Only gaps use the layer slot.
                     let explicit = match run {

@@ -1,6 +1,5 @@
 //! Shared glyph shaping, Unicode wrapping and portable font resources.
-//! UAX #9 visual runs, UAX #14 break opportunities and UAX #29 graphemes
-//! delimit shaping; line breaks never split a shaped cluster.
+//! UAX #9 runs, #14 break opportunities and #29 graphemes delimit cluster-safe shaping.
 use crate::{
     math::Point,
     path::{Command, Path},
@@ -21,12 +20,13 @@ use unicode_segmentation::UnicodeSegmentation;
 mod builtin_fallback;
 mod fallback;
 mod list_decorations;
-pub(crate) use crate::text_model::{validate_node_for_layout, validate_node_with_color};
+pub(crate) mod weight_names;
 pub use crate::text_model::{
     FontResource, SKETCH_UI_DISPLAY_ID, SKETCH_UI_TEXT_ID, SketchSourceNames, TextCase,
     TextParagraph, TextRun, TextStyle, TextVariation, valid_run_variations, validate_node,
 };
 use crate::text_model::{TextMetrics, TextSize, sketch_source_names_by_node, valid_font_id};
+pub(crate) use crate::text_model::{validate_node_for_layout, validate_node_with_color};
 pub use futureox_design_text::sfnt;
 pub(crate) use futureox_design_text::sfnt::compact_font_name;
 use futureox_design_text::sfnt::face_name_key_set;
@@ -1193,7 +1193,9 @@ pub fn expand_rich_text(doc: &mut crate::scene::Document, fonts: &Fonts) -> Resu
             && let Some(raw) =
                 crate::interop::sketch_binding(doc, &original, "sketchUnderlineStyles")
         {
-            original.bindings.insert("sketchUnderlineStyles".into(), raw.to_owned());
+            original
+                .bindings
+                .insert("sketchUnderlineStyles".into(), raw.to_owned());
         }
         if let Some(crate::animation::MotionNodeSample::Text(sample)) =
             original.motion_sample.as_deref()
@@ -2474,10 +2476,7 @@ impl Fonts {
             .insert(key, path);
         Ok(path)
     }
-    fn node_rich_text_spans_shared(
-        &self,
-        node: &Node,
-    ) -> Result<Arc<Vec<CachedTextSpan>>, String> {
+    fn node_rich_text_spans_shared(&self, node: &Node) -> Result<Arc<Vec<CachedTextSpan>>, String> {
         validate_node_for_layout(node)?;
         let host_faces = self.host_outline_token(node);
         let overflow_unbroken = self.uses_fallback_font_metrics(node);
@@ -4669,7 +4668,8 @@ impl Fonts {
                     raster.transform = scale_matrix.concat(raster.transform);
                 }
             }
-            if !glyph.skip_ink && run.and_then(|r| r.italic).unwrap_or(style.italic) && !italic_face {
+            if !glyph.skip_ink && run.and_then(|r| r.italic).unwrap_or(style.italic) && !italic_face
+            {
                 // Shear the ink about the shaped baseline. Layout advances
                 // and decorations still follow the original line.
                 let shear = 0.2;
