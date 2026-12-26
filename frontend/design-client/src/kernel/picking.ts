@@ -845,6 +845,14 @@ export function kernelTranscodeExportPngWithQuality(
   }
   return transcode_export_png_with_quality(png, format, scale, normalized) as Uint8Array<ArrayBuffer>
 }
+function exportMatte(value: readonly [number, number, number]) {
+  if (!Array.isArray(value) || value.length !== 3 ||
+      !Number.isFinite(value[0]) || !Number.isFinite(value[1]) || !Number.isFinite(value[2])) {
+    throw Object.assign(new RangeError('Expected three finite export matte channels'), { code: 'INVALID_EXPORT_MATTE' })
+  }
+  const channel = (n: number) => Math.max(0, Math.min(255, Math.round(n)))
+  return [channel(value[0]),channel(value[1]),channel(value[2])] as const
+}
 export function kernelTranscodeExportPngWithOptions(
   png: Uint8Array,
   format: string,
@@ -857,7 +865,7 @@ export function kernelTranscodeExportPngWithOptions(
   if (!Number.isFinite(quality) || normalized < 1 || normalized > 100) {
     throw new Error('Export quality must be between 1 and 100')
   }
-  const [r, g, b] = matte.map(channel => Math.max(0, Math.min(255, Math.round(channel))))
+  const [r, g, b] = exportMatte(matte)
   return transcode_export_png_with_options(png, format, scale, normalized, r, g, b) as Uint8Array<ArrayBuffer>
 }
 export type FullTranscodeOptions = {
@@ -887,7 +895,7 @@ export function kernelTranscodeExportPngFull(
     payload.quality = normalized
   }
   if (options.matte !== undefined) {
-    payload.matte = options.matte.map(channel => Math.max(0, Math.min(255, Math.round(channel))))
+    payload.matte = exportMatte(options.matte)
   }
   return transcode_export_png_full(png, format, scale, JSON.stringify(payload)) as Uint8Array<ArrayBuffer>
 }
@@ -2357,12 +2365,13 @@ export function kernelBounds(n: DesignNode, matrix: Matrix = [1, 0, 0, 1, 0, 0])
   const positioned = (value: Bounds | null) => value && reusable
     ? { ...value, x: value.x + matrix[4], y: value.y + matrix[5] } : value
   if (n.textPath && layoutEngine) return positioned(textGeometryBounds(layoutEngine, n, basis, key))
-  const cached = boundsCache.get(n)
+  const cacheable = immutableDocument(n)
+  const cached = cacheable ? boundsCache.get(n) : undefined
   if (cached?.key === key) return positioned(cached.value)
-  const geomJson = geometryInput(n)
+  const geomJson = geometryInput(n, cacheable)
   if (geomJson.length + key.length + 1 > MAX_GEOMETRY_KEY_UNITS) {
     const value = callGeometryBounds(geomJson, basis)
-    boundsCache.set(n, { key, value })
+    if (cacheable) boundsCache.set(n, { key, value })
     return positioned(value)
   }
   const lruKey = `${key}\0${geomJson}`
@@ -2370,11 +2379,11 @@ export function kernelBounds(n: DesignNode, matrix: Matrix = [1, 0, 0, 1, 0, 0])
     const value = geometryBoundsLru.get(lruKey)!
     geometryBoundsLru.delete(lruKey)
     geometryBoundsLru.set(lruKey, value)
-    boundsCache.set(n, { key, value })
+    if (cacheable) boundsCache.set(n, { key, value })
     return positioned(value)
   }
   const value = callGeometryBounds(geomJson, basis)
-  boundsCache.set(n, { key, value })
+  if (cacheable) boundsCache.set(n, { key, value })
   geometryBoundsLru.set(lruKey, value)
   if (geometryBoundsLru.size > MAX_GEOMETRY_BOUNDS_LRU) {
     geometryBoundsLru.delete(geometryBoundsLru.keys().next().value!)
@@ -2389,8 +2398,8 @@ export function stretchPreparationInput(n: DesignNode) {
   return geometryInput(n)
 }
 
-function geometryInput(n: DesignNode): string {
-  let json = geometryCache.get(n)
+function geometryInput(n: DesignNode, cacheable = immutableDocument(n)): string {
+  let json = cacheable ? geometryCache.get(n) : undefined
   if (!json) {
     json = JSON.stringify({
       id: n.id,
@@ -2416,7 +2425,7 @@ function geometryInput(n: DesignNode): string {
       points: n.points,
       innerRadius: n.innerRadius,
     })
-    geometryCache.set(n, json)
+    if (cacheable) geometryCache.set(n, json)
   }
   return json
 }
