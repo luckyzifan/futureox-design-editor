@@ -78,6 +78,13 @@ export type Drag = {
   movePlacementPoint?: Point
   /** null means a frame whose contents cannot be preserved independently. */
   commandCropFrame?: string | null
+  /** Multi-selected editable frames/sections eligible for Cmd/Ctrl ignore-constraints resize. */
+  commandCropFrames?: string[]
+  /** Sketch Scrubby Zoom (`Z` + horizontal drag) active state and live camera. */
+  scrubbyZoomActive?: boolean
+  scrubbyZoomView?: CanvasCamera
+  /** Vector edit mode `K` scale dragging selected vertices/subpaths instead of full layers. */
+  vectorScaleVertices?: boolean
   kind: 'pan' | 'zoom' | 'move' | 'scale' | 'resize' | 'rotate' | 'pivot' | 'marquee' | 'create' | 'vertex' | 'handle' | 'insert' | 'bend' | 'width' | 'parameter' | 'crop'
   restoreToolAfterZoom?: Tool
   start: Point

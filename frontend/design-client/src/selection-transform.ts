@@ -1,3 +1,4 @@
+import { resizeGestureKeepAspect } from './canvas-gesture-resize'
 import type { Drag } from './canvas-types'
 import { inverse, multiply } from './commands/affine'
 import { worldMatrix, type ParentMap } from './geometry'
@@ -6,7 +7,7 @@ import { repeatAfterLocalTransform } from './repeat-transforms'
 import { resizedNode, resizeGestureAxes } from './selection-properties'
 
 type Capture = Pick<Drag, 'kind' | 'ids' | 'matrices' | 'parentMatrices' | 'sourceDocument' |
-  'sourceParents' | 'handle' | 'basis' | 'transformBatch'>
+  'sourceParents' | 'handle' | 'basis' | 'transformBatch' | 'commandCropFrame' | 'commandCropFrames'>
 type Patches = Record<string, Partial<DesignNode>>
 
 /** Six contiguous binary64 lanes per source. Gesture-owned, never shared
@@ -98,7 +99,7 @@ function gestureFlipAxis(transform: Matrix, basis?: Matrix): 'x' | 'y' | undefin
   return undefined
 }
 export function selectionGesturePatches(drag: Capture, transform: Matrix, document: DesignDocument,
-  parents: ParentMap, modifiers: { ctrlKey: boolean; shiftKey: boolean }): Patches {
+  parents: ParentMap, modifiers: { ctrlKey: boolean; shiftKey: boolean; metaKey?: boolean }): Patches {
   const batch = capturedBatch(drag)
   const patches: Patches = {}
   const flipAxis = drag.kind === 'resize' ? gestureFlipAxis(transform, drag.basis) : undefined
@@ -120,8 +121,11 @@ export function selectionGesturePatches(drag: Capture, transform: Matrix, docume
     }
     const original = drag.kind === 'resize' && drag.sourceDocument?.nodes[id]
     if (original) {
-      const proportional = !modifiers.ctrlKey &&
-        (modifiers.shiftKey || (drag.ids.length === 1 && !!drag.basis && !!original.constrainProportions))
+      const proportional = resizeGestureKeepAspect(
+        drag,
+        modifiers,
+        drag.ids.length === 1 && !!drag.basis && !!original.constrainProportions,
+      )
       const axes = resizeGestureAxes(drag.handle ?? 0, proportional, drag.basis ? undefined : drag.matrices[id])
       patches[id] = resizedNode(original, local, axes, false, flipAxis)
     } else {

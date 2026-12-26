@@ -467,7 +467,9 @@ const catalog: readonly Spec[] = [
   { command: 'select-all-top-level', layout: 'sketch', zh: '全选顶层画框与图形', en: 'Select all top-level frames and graphics', group: 'selection' },
   { command: 'zoom-in', zh: '放大', en: 'Zoom in', group: 'view' },
   { command: 'zoom-out', zh: '缩小', en: 'Zoom out', group: 'view' },
+  { command: 'zoom-50', zh: '缩放至 50%', en: 'Zoom to 50%', group: 'view', aliases: ['50%', '缩放到 50%'] },
   { command: 'zoom-100', zh: '缩放至 100%', en: 'Zoom to 100%', group: 'view', aliases: ['100%'] },
+  { command: 'zoom-200', zh: '缩放至 200%', en: 'Zoom to 200%', group: 'view', aliases: ['200%', '缩放到 200%'] },
   { command: 'zoom-fit', zh: '缩放至全部内容', en: 'Zoom to all content', group: 'view' },
   { command: 'zoom-selection', zh: '缩放至选区', en: 'Zoom to selection', group: 'view' },
   { command: 'center-selection', zh: '居中选区（保留缩放）', en: 'Center selection', group: 'view' },
@@ -548,7 +550,7 @@ const READ_ONLY_COMMANDS: ReadonlySet<string> = new Set([
   'select-all-force', 'select-all-top-level',
   'go-to-main-component', 'check-designs', 'sketch-style-select-layers', 'sketch-style-open-assets',
   'toggle-rotation-origin',
-  'zoom-in', 'zoom-out', 'zoom-100', 'zoom-fit', 'zoom-selection', 'center-selection',
+  'zoom-in', 'zoom-out', 'zoom-50', 'zoom-100', 'zoom-200', 'zoom-fit', 'zoom-selection', 'center-selection',
   'zoom-next-frame', 'zoom-previous-frame', 'next-page', 'previous-page',
   'toggle-rulers', 'sketch-hide-grids', 'toggle-lock-guides', 'reset-ruler-origin', 'page-setup', 'print-document',
   'toggle-layout-grids', 'toggle-grid', 'toggle-outlines', 'toggle-pixel-grid', 'toggle-pixel-snapping',
@@ -865,7 +867,7 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
   if (command.startsWith('set-tool-')) return unavailableReason(command, locale) ?? undefined
   if (command === 'undo') return editor.canUndo ? undefined : phrase(locale, '没有可撤销的操作', 'Nothing to undo')
   if (command === 'redo') return editor.canRedo ? undefined : phrase(locale, '没有可重做的操作', 'Nothing to redo')
-  if (command === 'zoom-in' || command === 'zoom-out' || command === 'zoom-100' || command === 'paste' || command === 'paste-in-place' || command === 'paste-as-rich-text' || command === 'new-page' || command === 'eraser-or-prototype' || command === 'toggle-pixel-grid' || command === 'toggle-pixel-preview' || command === 'toggle-rulers' || command === 'toggle-lock-guides' || command === 'reset-ruler-origin' || command === 'page-setup' || command === 'print-document' || command === 'toggle-layout-grids' || command === 'toggle-outlines' || command === 'toggle-pixel-snapping' || command === 'toggle-left-sidebar' || command === 'toggle-right-inspector') return undefined
+  if (command === 'zoom-in' || command === 'zoom-out' || command === 'zoom-50' || command === 'zoom-100' || command === 'zoom-200' || command === 'paste' || command === 'paste-in-place' || command === 'paste-as-rich-text' || command === 'new-page' || command === 'eraser-or-prototype' || command === 'toggle-pixel-grid' || command === 'toggle-pixel-preview' || command === 'toggle-rulers' || command === 'toggle-lock-guides' || command === 'reset-ruler-origin' || command === 'page-setup' || command === 'print-document' || command === 'toggle-layout-grids' || command === 'toggle-outlines' || command === 'toggle-pixel-snapping' || command === 'toggle-left-sidebar' || command === 'toggle-right-inspector') return undefined
   if (command === 'select-all' || command === 'zoom-fit') return page?.children.length ? undefined : phrase(locale, '当前页面没有图层', 'This page has no layers')
   if (command === 'select-all-force') return page?.children.length ? undefined : phrase(locale, '当前页面没有图层', 'This page has no layers')
   if (command === 'select-all-top-level') return selectTopLevelCanvasIds(doc, editor.state.page).length ? undefined

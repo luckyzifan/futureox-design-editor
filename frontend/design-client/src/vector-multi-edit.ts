@@ -144,6 +144,45 @@ export function selectAllVectorAnchorIds(
   return ids
 }
 
+/** Step Tab / Shift+Tab across every active editable vector layer in vector
+ * edit mode, wrapping cleanly from the last anchor of layer i to the first
+ * anchor of layer i+1 (and backwards with Shift+Tab). */
+export function stepVectorEditAnchor(
+  doc: DesignDocument,
+  selection: readonly string[],
+  topIds: ReadonlySet<string>,
+  currentVertex: string | null | undefined,
+  editingVertices: readonly string[] | undefined,
+  step: 1 | -1,
+  sketch: boolean,
+): string | null {
+  const overlays = vectorOverlayEntries(doc, selection, topIds, sketch)
+  const scoped = selection.length > 1
+  const pointIds: string[] = []
+  const seen = new Set<string>()
+  for (const entry of overlays) {
+    for (const vertex of entry.node.network.vertices) {
+      const key = scoped ? vectorVertexKey(entry.node.id, vertex.id) : vertex.id
+      if (seen.has(key)) continue
+      seen.add(key)
+      pointIds.push(key)
+    }
+  }
+  if (!pointIds.length) return null
+  const activeKey = currentVertex ?? editingVertices?.[0] ?? ''
+  let index = pointIds.indexOf(activeKey)
+  if (index < 0 && activeKey) {
+    const parsed = parseVectorVertexKey(activeKey)
+    if (parsed.nodeId === undefined) {
+      index = pointIds.findIndex(entry => parseVectorVertexKey(entry).vertexId === parsed.vertexId)
+    }
+  }
+  const next = index < 0
+    ? (step < 0 ? pointIds.length - 1 : 0)
+    : (index + step + pointIds.length) % pointIds.length
+  return pointIds[next] ?? null
+}
+
 export function vectorMarqueeSelection(
   doc: DesignDocument,
   selection: readonly string[],

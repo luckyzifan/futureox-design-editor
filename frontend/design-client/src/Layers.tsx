@@ -16,6 +16,7 @@ import { isImageLayer, layerExpanded, LayerRowsCache, loweredLayerName, relatedL
 import { maskCropBySibling } from './mask-crop'
 import { CanvasContextMenu } from './CanvasContextMenu'
 import { ActionContextMenu } from './ActionContextMenu'
+import { createNewSketchFrameFromLayers, sketchContextLabel } from './sketch-context-menu-items'
 import { deferBlurForEditableContextMenu } from './EditableContextMenuHost'
 import { menuOverlayOwnsEscape, modalOwnsKeyboard } from './modal-keyboard'
 import { PageList, type PageLinkResolver } from './PageList'
@@ -2326,6 +2327,14 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
         onCollapseOtherLayers={() => collapseOtherLayers(context.id)} />}
       {emptyContext && <ActionContextMenu className="layers-empty-menu" point={emptyContext}
         label={locale === 'en' ? 'Layers panel' : '图层面板'} onClose={() => setEmptyContext(null)}>
+        {uiMode === 'sketch' && <>
+          <button type="button" role="menuitem" data-menu-command="new-frame"
+            disabled={s.busy || editor.interactionActive || editor.readOnly}
+            onClick={() => { setEmptyContext(null); createNewSketchFrameFromLayers(editor, locale) }}>
+            {sketchContextLabel('new-frame', locale)}
+          </button>
+          <div role="separator" />
+        </>}
         <button type="button" role="menuitem" data-menu-command="paste" disabled={s.busy || editor.interactionActive}
           onClick={() => { setEmptyContext(null); void dispatchEditorCommand(editor, 'paste') }}>
           {locale === 'en' ? 'Paste' : '粘贴'}

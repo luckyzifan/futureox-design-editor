@@ -3,7 +3,7 @@ import { platformModifierText } from './interface-messages'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { AppSelect } from './AppSelect'
 import { desktopBridge } from './desktop'
-import { effectiveShortcutOverrides, formatShortcutCombo, recordSketchCommandBar, shortcutBindings, shortcutLabel, shortcutPlatform, toolShortcutLabel, type ShortcutAction } from './shortcut-profiles'
+import { effectiveShortcutOverrides, formatShortcutCombo, OPTIONAL_SHORTCUT_COMMANDS, recordSketchCommandBar, shortcutBindings, shortcutLabel, shortcutPlatform, toolShortcutLabel, type ShortcutAction } from './shortcut-profiles'
 import { shortcutPreference, useShortcutProfile, useShortcutProfileMode, type ShortcutProfileMode } from './shortcut-preference'
 import { shortcutOverridesForScheme, shortcutSchemeForProfile, withShortcutOverrides } from './shortcut-overrides'
 import { applyShortcutOverride, recordShortcutComboDetailed, reservedShortcutLabel, resetAllShortcutOverrides, resetShortcutOverride, shortcutConflictCommand } from './shortcut-customization'
@@ -128,6 +128,14 @@ export function KeyboardProfileSettings() {
         map.set(binding.command, {
           label: shortcutReferenceTitle(binding.command as ShortcutAction, locale, tools, uiMode),
           keys: [formatted],
+        })
+      }
+    }
+    for (const command of OPTIONAL_SHORTCUT_COMMANDS) {
+      if (!map.has(command)) {
+        map.set(command, {
+          label: shortcutReferenceTitle(command, locale, tools, uiMode),
+          keys: [],
         })
       }
     }

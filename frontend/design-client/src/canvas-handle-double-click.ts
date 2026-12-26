@@ -6,7 +6,7 @@ import { dispatchEditorCommand } from './editor-commands'
 import type { Editor } from './engine'
 import type { UiMode } from './interface-preference'
 import { isEffectivelyLocked } from './layer-lock'
-import { fillFlowAxis } from './layout-sizing'
+import { fillFlowAxes } from './layout-sizing'
 import type { Point } from './model'
 import { commitPendingEdits } from './pending-edits'
 import { toggleAnchorSmoothing } from './pen-geometry'
@@ -162,7 +162,7 @@ export function handleCanvasHandleDoubleClick({
     !!tap.mod !== mod ||
     (tap.kind !== 'rectangleCorner' && mod) ||
     (tap.kind !== 'resize' && e.altKey) ||
-    (tap.kind === 'resize' && e.altKey && !(typeof tap.handle === 'number' && tap.handle >= 4)) ||
+    (tap.kind === 'resize' && e.altKey && !(typeof tap.handle === 'number' && tap.handle >= 0 && tap.handle <= 7)) ||
     !host?.contains(e.target as Node)
   ) {
     return false
@@ -236,10 +236,11 @@ export function handleCanvasHandleDoubleClick({
     void dispatchEditorCommand(editor, 'fit-frame-content', { fitAxes: axes })
     return true
   }
-  const [axis] = axes
   const parent = live.doc.nodes[editor.parentMap().get(tap.id) ?? '']
-  if (!parent?.layout || !['horizontal', 'vertical'].includes(parent.layout.mode) ||
-      child.sizing?.absolute || child.sizing?.[axis] === 'fill') return true
-  if (commitPendingEdits(editor) && matchesResize()) fillFlowAxis(editor, tap.id, parent.id, axis, uiMode === 'figma')
+  if (!parent?.layout || !['horizontal', 'vertical', 'grid'].includes(parent.layout.mode) ||
+      child.sizing?.absolute) return true
+  const neededAxes = axes.filter(axis => child.sizing?.[axis] !== 'fill')
+  if (!neededAxes.length) return true
+  if (commitPendingEdits(editor) && matchesResize()) fillFlowAxes(editor, tap.id, parent.id, neededAxes, uiMode === 'figma')
   return true
 }

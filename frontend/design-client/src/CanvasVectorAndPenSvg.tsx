@@ -268,7 +268,7 @@ export const CanvasVectorAndPenSvg = memo(function CanvasVectorAndPenSvg({
         const vertices = entry.vertices ?? vectorVertices
         const nodeSelectedSet = hasSelectedVertices ? new Set(vertexIdsForNode(selectedVertexEntries, node.id)) : null
         return (
-        <g key={node.id} transform={matrixString(displayMatrix)} pointerEvents={state.tool === 'pen' ? 'none' : undefined}>
+        <g key={node.id} transform={matrixString(displayMatrix)} pointerEvents={state.tool === 'pen' || state.tool === 'scale' ? 'none' : undefined}>
           {network.edges.map((edge) => {
             const edgeKey = `${node.id}:${edge.id}`
             const edgePath = edgeD(network, edge, false, true, vertices)

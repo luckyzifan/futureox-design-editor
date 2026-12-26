@@ -1,0 +1,261 @@
+import { editablePointNetwork } from './editable-network'
+import type { Editor } from './engine'
+import { allParents, apply, worldMatrix, type ParentMap } from './geometry'
+import { interfacePreference } from './interface-preference'
+import { isEffectivelyLocked } from './layer-lock'
+import type { Bounds, DesignDocument, DesignNode, Matrix, Network, Point } from './model'
+import { clamp } from './shared/format-helpers'
+import { safeInverseMatrix } from './canvas-sketch-pen-resume'
+import { isVectorEditableNode } from './vector-editing-depth'
+import { pointNetworkPatch } from './vector-point-corners'
+import { selectedVectorVertexEntries, vertexIdsForNode } from './vector-vertex-key'
+
+export type VectorVertexScaleFrame = {
+  box: Bounds
+  basis: Matrix
+  width: number
+  height: number
+  center: Point
+  vertexCount: number
+  layerIds: string[]
+  verticesByNode: Map<string, Set<string>>
+}
+
+/** Collect every vertex connected by edges to the seed vertex IDs (subpath closure). */
+export function subpathVertexIds(network: Network, seedIds: Iterable<string>): Set<string> {
+  const adjacency = new Map<string, string[]>()
+  for (const edge of network.edges) {
+    const fromList = adjacency.get(edge.from)
+    if (fromList) fromList.push(edge.to)
+    else adjacency.set(edge.from, [edge.to])
+    const toList = adjacency.get(edge.to)
+    if (toList) toList.push(edge.from)
+    else adjacency.set(edge.to, [edge.from])
+  }
+  const valid = new Set(network.vertices.map(vertex => vertex.id))
+  const visited = new Set<string>()
+  const queue: string[] = []
+  for (const seed of seedIds) {
+    if (valid.has(seed) && !visited.has(seed)) {
+      visited.add(seed)
+      queue.push(seed)
+    }
+  }
+  while (queue.length > 0) {
+    const current = queue.pop()
+    if (!current) continue
+    for (const neighbor of adjacency.get(current) ?? []) {
+      if (!visited.has(neighbor) && valid.has(neighbor)) {
+        visited.add(neighbor)
+        queue.push(neighbor)
+      }
+    }
+  }
+  return visited
+}
+
+/** Resolve world bounding box and pivot frame for selected vector vertices/subpaths. */
+export function selectedVectorScaleFrame(
+  doc: DesignDocument,
+  selection: readonly string[],
+  editingVertices: readonly string[] | undefined,
+  editingVertex: string | null | undefined,
+  sketch = false,
+  parents?: ParentMap,
+): VectorVertexScaleFrame | null {
+  const entries = selectedVectorVertexEntries(editingVertices, editingVertex)
+  if (!entries.length || !selection.length) return null
+  const parentMap = parents ?? allParents(doc)
+  let minX = Infinity
+  let minY = Infinity
+  let maxX = -Infinity
+  let maxY = -Infinity
+  let vertexCount = 0
+  const layerIds: string[] = []
+  const verticesByNode = new Map<string, Set<string>>()
+
+  for (const id of selection) {
+    const node = doc.nodes[id]
+    if (!node || node.children.length || !isVectorEditableNode(node)) continue
+    if (isEffectivelyLocked(doc, id, parentMap)) continue
+    const targetIds = vertexIdsForNode(entries, id)
+    if (!targetIds.length) continue
+    let network: Network
+    try {
+      network = editablePointNetwork(node, sketch)
+    } catch (error) {
+      void error
+      continue
+    }
+    const matrix = worldMatrix(doc, id, parentMap)
+    if (!matrix.every(Number.isFinite)) continue
+    const targetSet = new Set(targetIds)
+    const matched = new Set<string>()
+    for (const vertex of network.vertices) {
+      if (!targetSet.has(vertex.id)) continue
+      matched.add(vertex.id)
+      const world = apply(matrix, vertex)
+      if (!Number.isFinite(world.x) || !Number.isFinite(world.y)) continue
+      if (world.x < minX) minX = world.x
+      if (world.y < minY) minY = world.y
+      if (world.x > maxX) maxX = world.x
+      if (world.y > maxY) maxY = world.y
+      vertexCount++
+    }
+    if (matched.size > 0) {
+      layerIds.push(id)
+      verticesByNode.set(id, matched)
+    }
+  }
+
+  if (vertexCount === 0 || !Number.isFinite(minX) || !Number.isFinite(minY)) return null
+  const width = Math.max(0, maxX - minX)
+  const height = Math.max(0, maxY - minY)
+  const box: Bounds = { x: minX, y: minY, width, height }
+  return {
+    box,
+    basis: [1, 0, 0, 1, 0, 0],
+    width,
+    height,
+    center: { x: minX + width / 2, y: minY + height / 2 },
+    vertexCount,
+    layerIds,
+    verticesByNode,
+  }
+}
+
+/** True when the Scale tool (`K`) is latched inside vector edit with selected vertices. */
+export function isVectorVertexScaleActive(editor: Editor, sketch = interfacePreference.getSnapshot().uiMode === 'sketch'): boolean {
+  const { tool, vectorEditLatched, selection, editingVertices, editingVertex, doc } = editor.state
+  if (tool !== 'scale' || !vectorEditLatched || !selection.length) return false
+  return selectedVectorScaleFrame(doc, selection, editingVertices, editingVertex, sketch, editor.parentMap(doc)) !== null
+}
+
+/** Resolve a 3x3 anchor index (0..8, default 4 = centroid) on a vertex scale frame. */
+export function vectorScaleAnchorPoint(frame: Pick<VectorVertexScaleFrame, 'box'>, anchor = 4): Point {
+  const clamped = Number.isInteger(anchor) && anchor >= 0 && anchor <= 8 ? anchor : 4
+  return {
+    x: frame.box.x + (frame.box.width * (clamped % 3)) / 2,
+    y: frame.box.y + (frame.box.height * Math.floor(clamped / 3)) / 2,
+  }
+}
+
+/** Proportionally scale selected vertices (and their incident Bézier handles & corner
+ * radii) around `localPivot`, leaving all unselected vertices and subpaths intact. */
+export function scaleNetworkVertices(
+  network: Network,
+  vertexIds: ReadonlySet<string>,
+  factor: number,
+  localPivot: Point,
+): Network {
+  if (!Number.isFinite(factor) || factor < 0.01 || factor > 1e4) {
+    throw new Error('缩放倍率应在 0.01 到 10000 之间')
+  }
+  if (!Number.isFinite(localPivot.x) || !Number.isFinite(localPivot.y)) {
+    throw new Error('缩放锚点无效')
+  }
+  const scalePoint = (point: Point): Point => ({
+    x: clamp(localPivot.x + (point.x - localPivot.x) * factor, -1e7, 1e7),
+    y: clamp(localPivot.y + (point.y - localPivot.y) * factor, -1e7, 1e7),
+  })
+  return {
+    ...network,
+    vertices: network.vertices.map(vertex => {
+      if (!vertexIds.has(vertex.id)) return { ...vertex }
+      const moved = scalePoint(vertex)
+      return { ...vertex, x: moved.x, y: moved.y }
+    }),
+    edges: network.edges.map(edge => {
+      const scaleFrom = vertexIds.has(edge.from)
+      const scaleTo = vertexIds.has(edge.to)
+      if (!scaleFrom && !scaleTo) return { ...edge }
+      return {
+        ...edge,
+        ...(edge.c1 ? { c1: scaleFrom ? scalePoint(edge.c1) : { ...edge.c1 } } : {}),
+        ...(edge.c2 ? { c2: scaleTo ? scalePoint(edge.c2) : { ...edge.c2 } } : {}),
+      }
+    }),
+  }
+}
+
+/** Build node patches that proportionally scale only the selected vertices/subpaths. */
+export function scaleSelectedVectorVerticesPatches(
+  doc: DesignDocument,
+  selection: readonly string[],
+  editingVertices: readonly string[] | undefined,
+  editingVertex: string | null | undefined,
+  factor: number,
+  worldPivot: Point,
+  sketch = false,
+  parents?: ParentMap,
+): Record<string, Partial<DesignNode>> {
+  if (!Number.isFinite(factor) || factor < 0.01 || factor > 1e4) {
+    throw new Error('缩放倍率应在 0.01 到 10000 之间')
+  }
+  if (!Number.isFinite(worldPivot.x) || !Number.isFinite(worldPivot.y)) {
+    throw new Error('缩放锚点无效')
+  }
+  const parentMap = parents ?? allParents(doc)
+  const frame = selectedVectorScaleFrame(doc, selection, editingVertices, editingVertex, sketch, parentMap)
+  if (!frame) return {}
+  const patches: Record<string, Partial<DesignNode>> = {}
+  for (const [nodeId, vertexSet] of frame.verticesByNode) {
+    const node = doc.nodes[nodeId]
+    if (!node) continue
+    const inv = safeInverseMatrix(worldMatrix(doc, nodeId, parentMap))
+    if (!inv) continue
+    const localPivot = apply(inv, worldPivot)
+    let sourceNetwork: Network
+    try {
+      sourceNetwork = node.network ?? editablePointNetwork(node, sketch)
+    } catch (error) {
+      void error
+      continue
+    }
+    const scaled = scaleNetworkVertices(sourceNetwork, vertexSet, factor, localPivot)
+    patches[nodeId] = node.network ? { network: scaled } : pointNetworkPatch(node, scaled)
+  }
+  return patches
+}
+
+/** Commit proportional scaling of selected vector vertices/subpaths as one undoable edit. */
+export function scaleSelectedVectorVertices(
+  editor: Editor,
+  factor: number,
+  anchorOrPivot: number | Point = 4,
+  sketch = interfacePreference.getSnapshot().uiMode === 'sketch',
+): boolean {
+  if (editor.state.busy || editor.interactionActive) return false
+  const { doc, selection, editingVertices, editingVertex } = editor.state
+  const parents = editor.parentMap(doc)
+  const frame = selectedVectorScaleFrame(doc, selection, editingVertices, editingVertex, sketch, parents)
+  if (!frame) return false
+  const pivot = typeof anchorOrPivot === 'number' ? vectorScaleAnchorPoint(frame, anchorOrPivot) : anchorOrPivot
+  try {
+    if (factor === 1) return true
+    const patches = scaleSelectedVectorVerticesPatches(
+      doc,
+      selection,
+      editingVertices,
+      editingVertex,
+      factor,
+      pivot,
+      sketch,
+      parents,
+    )
+    const ids = Object.keys(patches)
+    if (!ids.length) return false
+    const result = editor.change('等比缩放矢量顶点', draft => {
+      for (const id of ids) {
+        const target = draft.nodes[id]
+        const patch = patches[id]
+        if (target && patch) Object.assign(target, patch)
+      }
+    })
+    return result.status === 'committed'
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    editor.notify(message, { key: 'operationFailedCanvasRetained', error: message })
+    return false
+  }
+}
