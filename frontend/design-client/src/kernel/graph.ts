@@ -96,6 +96,10 @@ export class Graph {
     this.api.remove_page_leaf_scoped(pageId, index, id, JSON.stringify(scope))
   }
 
+  removeSubtree(parent: string, index: number, idsJson: string, scope: EditScope): void {
+    this.api.remove_subtree_scoped(parent, index, idsJson, JSON.stringify(scope))
+  }
+
   historyTransforms(ids: readonly string[], redo: boolean): Float64Array {
     return this.api.history_transforms(this.api.transform_base_revision(), redo, JSON.stringify(ids))
   }

@@ -82,6 +82,7 @@ import { recoverPreviewBudget, isRecoverablePreviewBudget } from './preview-budg
 import { MAX_PREVIEW_TILE_SIDE, PreviewAdmission, isCompilerSpatialBudget, isSamplingFieldBudget, prepareWindowRetriable } from './preview-tiles'
 import { isDisplayBudgetError, isFloatImageBudgetError } from './gpu/display-budget'
 import { equalValue, applyDocumentPatch, documentPatch, type DocumentPatch } from '../document-patch'
+import { stageCanvasSource, takeCanvasSource } from './import-canvas-stage'
 import { documentNodeCount, createSceneNodeTally } from '../document-node-count'
 import { sceneNodeCount } from './gpu/scene-node-count'
 import type { DesignDocument, Matrix } from '../model'
@@ -2441,34 +2442,33 @@ self.onmessage = (e) => {
         self.postMessage({ id: request.id })
         return
       }
-      if (request.command === 'warm-canvas-preparation') {
-        const canvas = lanes.get('canvas')
-        if (preparation && backend === 'webgpu' && allowsResidentSdr(executionPolicy)) {
-          try { await engine(canvas) }
-          catch (error) {
-            // Optional warmup may fail. The first regular render can retry
-            // initialization under its normal recovery/ownership contract.
-            canvas.enginePromise = undefined
-            throw error
-          }
-        }
-        self.postMessage({ id: request.id })
+      if (request.command === 'stage-canvas-document') {
+        const lane = lanes.get('canvas'), at = performance.now()
+        if (channel === 'canvas' && preparation && lane.loadedRevision < 0 && backend === 'webgpu' &&
+            allowsResidentSdr(executionPolicy) && executionPolicy.desktopFullMath && executionPolicy.desktopDisplay)
+          await stageCanvasSource(await engine(lane), request.document, request.pageId)
+        self.postMessage({ id: request.id, backend, milliseconds: performance.now() - at })
         return
       }
-      if(request.command==='prepare-source-display'){
-        if(!gpu&&preparation&&backend==='webgpu'&&!executionPolicy.cpuOnly&&!executionPolicy.hdrCompositing){
+      if (request.command === 'warm-canvas-preparation' || request.command === 'prepare-source-display') {
+        const canvas = request.command === 'warm-canvas-preparation'
+        // Reserve only the ordinary SDR pipeline family under the same host
+        // permit. The first scene still verifies color key, math and format.
+        if (!gpu && preparation && backend === 'webgpu' && allowsResidentSdr(executionPolicy)) {
           const {createGpu}=await import('./gpu/factory')
-          const defaultSrgbColor = {documentSpace:'srgb' as const,referenceWhiteNits:203,peakLuminanceNits:1000}
-          const [renderer,kernelReady]=await Promise.allSettled([createGpu('webgpu',true,false,defaultSrgbColor,
-            managedImageLoader,false,true,!!executionPolicy.imageMips,!!executionPolicy.imageAtlas,false,executionPolicy.gpuWorkingBudgetMiB,false,executionPolicy.gpuAdapterPreference),engine()])
+          const color = canvas ? undefined : {documentSpace:'srgb' as const,referenceWhiteNits:203,peakLuminanceNits:1000}
+          const [renderer,kernelReady]=await Promise.allSettled([createGpu('webgpu',true,canvas,color,
+            managedImageLoader,false,true,!!executionPolicy.imageMips,!!executionPolicy.imageAtlas,false,
+            executionPolicy.gpuWorkingBudgetMiB,false,executionPolicy.gpuAdapterPreference),engine(canvas ? lanes.get('canvas') : laneState)])
           if(renderer.status==='rejected')throw renderer.reason
           if(kernelReady.status==='rejected'){renderer.value.dispose();throw kernelReady.reason}
-          gpu=renderer.value
-          colorKey = '{"documentSpace":"srgb","referenceWhiteNits":203.0,"peakLuminanceNits":1000.0}'
+          try { await renderer.value.driver.prepareSourceDisplay?.() }
+          catch (error) { renderer.value.dispose(); throw error }
+          gpu = renderer.value
+          colorKey = canvas ? 'null' : '{"documentSpace":"srgb","referenceWhiteNits":203.0,"peakLuminanceNits":1000.0}'
           preference = backend
           referenceGpu = false
           solidBatchGpu = true
-          await gpu.driver.prepareSourceDisplay?.()
         }
         self.postMessage({id:request.id});return
       }
@@ -2802,10 +2802,11 @@ tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillP
         laneState.documentGeneration++
         laneState.decodedImageOwner = createDecodedImageOwner()
         invalidateOwnerTileCache()
+        const staged = channel === 'canvas' && laneState.loadedRevision < 0 ? takeCanvasSource(kernel, request.document, request.localFonts) : undefined
         laneState.authoredSnapshot = undefined
         const snapshotAt = performance.now()
         laneState.interactionDocument = derivedSource?.document ?? failureAttempt(2, () => readAuthoredSnapshot(request.document,
-          channel === 'interaction' ? lanes.get('canvas')?.authoredSnapshot : undefined))
+          channel === 'interaction' ? lanes.get('canvas')?.authoredSnapshot : staged))
         loadStage(2, snapshotAt, terminalDiagnostics.detail
           ? snapshotResourceFields(derivedSource ? 0 : request.document.length, laneState.interactionDocument.fonts) : {})
         const replacedDocumentId = laneState.loadedDocumentId !== '' && laneState.loadedDocumentId !== laneState.interactionDocument.id
@@ -2816,7 +2817,7 @@ tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillP
 
         if (derived || request.document !== laneState.loadedDocument || request.documentRevision !== laneState.loadedRevision) {
           const loadAt = performance.now(), forks = kernel.documentForks
-          if (!derived) {
+          if (!derived && !staged) {
             if (replacedDocumentId !== undefined) {
               // The new document is already parsed. Drop the outgoing lane's
               // JS mirrors before the asynchronous native load so both full
@@ -2836,11 +2837,8 @@ tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillP
         }
         laneState.loadedRevision = request.documentRevision
         const canvasSource = channel === 'interaction' ? lanes.get('canvas') : undefined
-        // Identity comes from complete JSON equality, acknowledged derivation,
-        // or this load's native canvas-to-interaction full-snapshot fork. IDs/revisions alone never
-        // authorize this reuse, including a same-ID reopen. Pure pose patches
-        // keep the token: changed assets have different full URI entry keys and
-        // changed working settings have a different residency scope.
+        // Reuse requires complete JSON equality or confirmed native derivation.
+        // Image entries retain their full URI and working-color scope.
         if (canvasSource && !canvasSource.deferredInteractionDocument &&
             (nativeImageDecoderFork || canvasSource.interactionDocument === laneState.interactionDocument &&
             canvasSource.synchronizedInteractionDocument === laneState.interactionDocument))

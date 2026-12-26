@@ -11,6 +11,7 @@ import { writeFigConversion } from './fig-conversion-cache'
 const owned = new WeakMap<object, { document?: DesignDocument; validatedJson?: string }>()
 const currentEncodings = new WeakMap<DesignDocument, { json: string; current: () => boolean }>()
 const validPublications=new WeakSet<DesignDocument>()
+const importedPublications = new WeakSet<DesignDocument>()
 export function validatedPreparedPublication(document:DesignDocument){return validPublications.has(document)&&immutableDocument(document)}
 export type PreparedDocument = Readonly<{ id: string; snapshot(): DesignDocument }>
 
@@ -59,10 +60,12 @@ export function importPreparationRuntime() {
 
 /** Adopt only the result of the owned, resource-matched import worker. */
 export async function prepareDesignInWorker(file: File, format: PreparedImportFormat, runtime: DocumentPreparationRuntime,
-  signal: AbortSignal, isCurrent: () => boolean, diagnostic?: ImportDiagnostic) {
+  signal: AbortSignal, isCurrent: () => boolean, diagnostic?: ImportDiagnostic,
+  stageCanvas?: (wire: string, pageId: string) => void) {
   const current = () => !signal.aborted && isCurrent() && sameDocumentPreparationRuntime(runtime, importPreparationRuntime())
   if (!current()) throw new DOMException('文档准备已过期', 'AbortError')
-  const result = await importPreparedDesignInWorker(file, format, runtime, signal, diagnostic)
+  const result = await importPreparedDesignInWorker(file, format, runtime, signal, diagnostic,
+    stageCanvas && ((wire, pageId) => { if (current()) stageCanvas(wire, pageId) }))
   if (!current()) throw new DOMException('文档准备已过期', 'AbortError')
   await freezeTrustedJsonDocumentInTasks(result.document, current)
   if (!current()) throw new DOMException('文档准备已过期', 'AbortError')
@@ -77,6 +80,7 @@ export async function prepareDesignInWorker(file: File, format: PreparedImportFo
     if (typeof requestIdleCallback === 'function') requestIdleCallback(write, { timeout: 3000 })
     else setTimeout(write, 500)
   } : undefined
+  importedPublications.add(result.document)
   return { prepared: ownDocument(result.document, result.validatedJson), warnings: result.warnings,
     ...(result.droppedOccurrences !== undefined ? { droppedOccurrences: result.droppedOccurrences } : {}), saveConversion }
 }
@@ -183,7 +187,7 @@ export function preparedDocumentEncoding(value: unknown) {
       if (adopted(candidate) && current()) {
         currentEncodings.set(candidate, { json, current })
         if (validatedPreparedPublication(candidate))
-          warmPreparedComponents(candidate, () => currentPreparedDocumentJson(candidate))
+          warmPreparedComponents(candidate, () => currentPreparedDocumentJson(candidate), importedPublications.has(candidate))
       }
     } }
 }

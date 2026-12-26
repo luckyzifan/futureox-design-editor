@@ -745,7 +745,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         let opened = false
         try {
           const { prepared, warnings, droppedOccurrences, saveConversion } = await importStep(request, () =>
-            prepareDesignInWorker(f, format, runtime, request.signal, request.isCurrent, diagnostic))
+            prepareDesignInWorker(f, format, runtime, request.signal, request.isCurrent, diagnostic, warm?.stage))
           warm?.bind(prepared.id)
           opened = await open(prepared, warnings, droppedOccurrences)
           if (opened && request.isLatest()) saveConversion?.()

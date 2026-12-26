@@ -1,21 +1,23 @@
 import { reconcileBooleanContainerOperands } from './boolean-subpath-ops'
 import { pruneEmptyGroups } from './empty-group-cleanup'
 import { allParents } from './geometry'
+import { immutableDocument } from './immutable-document'
+import { snapshotParents } from './page-edit-scope'
+import { cleanupDeletedNodeMetadata } from './pattern-source-cleanup'
 import type { DesignDocument } from './model'
 
-export function removeLayers(d: DesignDocument, ids: readonly string[], pruneEmpty: boolean) {
+export function removeLayers(d: DesignDocument, ids: readonly string[], pruneEmpty: boolean, source?: DesignDocument) {
   // A page root has no lockable ancestors. Avoid materializing an entire
   // Immer node table for a single root. Nested and multi-selection edits
   // still need the complete parent map for lock checks and pruning.
   const root = ids.length === 1 ? d.pages.find(p => p.children.at(-1) === ids[0]) : undefined
-  const parents = root && !d.nodes[root.id] ? new Map([[ids[0], root.id]]) : allParents(d)
-  const rawMetadata = d.designSystem?.sketchContainers?.nodeMetadata
-  const nodeMetadata = rawMetadata && typeof rawMetadata === 'object' && !Array.isArray(rawMetadata)
-    ? (rawMetadata as Record<string, unknown>) : undefined
+  const parents = root && !d.nodes[root.id] ? new Map([[ids[0], root.id]])
+    : source && immutableDocument(source) ? snapshotParents(source) : allParents(d)
+  const removed = new Set<string>()
   const del = (id: string) => {
     d.nodes[id]?.children.forEach(del)
     delete d.nodes[id]
-    if (nodeMetadata && id in nodeMetadata) delete nodeMetadata[id]
+    removed.add(id)
   }
   const byParent = new Map<string, { list: string[]; drop: Set<string> }>()
   for (const id of ids) {
@@ -37,5 +39,6 @@ export function removeLayers(d: DesignDocument, ids: readonly string[], pruneEmp
     del(id)
   }
   for (const [p, { list, drop }] of byParent) { list.splice(0, list.length, ...list.filter((id) => !drop.has(id))); reconcileBooleanContainerOperands(d, p) }
+  cleanupDeletedNodeMetadata(d, removed)
   if (pruneEmpty) pruneEmptyGroups(d, parents, byParent.keys())
 }
