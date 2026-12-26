@@ -8,7 +8,9 @@ import { MenuSelect } from './MenuSelect'
 import { AngleDial } from './AngleDial'
 import { DraftInput } from './DraftInput'
 import { Editor } from './engine'
-import { blank } from './model'
+import { blank, node } from './model'
+import { PendingEditContext } from './pending-edit-context'
+import { ScaleInspector } from './ScaleInspector'
 import { registerPendingEdit } from './pending-edits'
 import { EditableContextMenuHost, deferBlurForEditableContextMenu } from './EditableContextMenuHost'
 
@@ -156,4 +158,35 @@ test('#7773 dismissing with Escape returns to the field without committing', asy
   await Promise.resolve()
   expect(document.activeElement).toBe(field)
   expect(abandon).not.toHaveBeenCalled()
+})
+
+
+test('#7919 committing the scale field flushes other drafts without re-entering itself', () => {
+  const doc = blank()
+  const path = node('vector', 0, 0, 50, 20)
+  path.network = {
+    vertices: [{ id: 'a', x: 0, y: 0 }, { id: 'b', x: 50, y: 20 }],
+    edges: [{ id: 'e', from: 'a', to: 'b' }], fillRule: 'nonzero',
+  }
+  doc.nodes[path.id] = path
+  doc.pages[0].children = [path.id]
+  editor.load(doc)
+  editor.select([path.id])
+  editor.set({ tool: 'vector', editingVertex: 'a', editingVertices: ['a', 'b'] })
+  editor.set({ tool: 'scale' })
+  act(() => root.render(<PendingEditContext.Provider value={editor}><ScaleInspector editor={editor} /></PendingEditContext.Provider>))
+  const input = host.querySelector('input')
+  if (!input) throw Error('Missing width field')
+  const commit = vi.fn(() => true)
+  const unregister = registerPendingEdit(editor, { dirty: () => true, commit })
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, '100')
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  key(input, 'Enter')
+  unregister()
+  expect(commit).toHaveBeenCalledOnce()
+  expect(editor.state.doc.nodes[path.id].width).toBe(100)
+  editor.undo()
+  expect(editor.state.doc.nodes[path.id].width).toBe(50)
 })

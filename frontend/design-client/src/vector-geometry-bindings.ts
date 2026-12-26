@@ -43,6 +43,7 @@ export function primitiveVectorCleanupPatch(node: DesignNode): Partial<DesignNod
   const patch: Partial<DesignNode> = {
     kind: 'vector',
     arc: undefined,
+    pathOffset: undefined,
     cornerRadius: undefined,
     strokeWeights: undefined,
     cornerStyle: undefined,

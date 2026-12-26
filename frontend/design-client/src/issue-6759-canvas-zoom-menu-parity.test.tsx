@@ -562,7 +562,9 @@ describe('Issue #6759 Section I — Figma Canvas Operations, Zoom, Vector Scale 
 
     const frame = selectedVectorScaleFrame(editor.state.doc, [vec.id], editor.state.editingVertices, editor.state.editingVertex, false)
     expect(frame?.width).toBeCloseTo(40, 4)
-    expect(frame?.height).toBeCloseTo(40, 4)
+    // The cubic with both handles at y = -10 peaks at y = -7.5.
+    expect(frame?.height).toBeCloseTo(47.5, 4)
+    expect(frame?.center).toEqual({ x: 120, y: 116.25 })
 
     // ScaleInspector commits proportional vertex scaling around centroid (anchor 4) and supports single Undo.
     expect(scaleSelectedVectorVertices(editor, 2, 4, false)).toBe(true)
@@ -575,8 +577,8 @@ describe('Issue #6759 Section I — Figma Canvas Operations, Zoom, Vector Scale 
         expect(pt).toBeDefined()
         return pt ? apply(afterNode.transform, pt) : { x: NaN, y: NaN }
       }
-      expect(worldOf('v0')).toEqual({ x: 80, y: 80 })
-      expect(worldOf('v2')).toEqual({ x: 160, y: 160 })
+      expect(worldOf('v0')).toEqual({ x: 80, y: 83.75 })
+      expect(worldOf('v2')).toEqual({ x: 160, y: 163.75 })
       expect(worldOf('v4')).toEqual({ x: 160, y: 160 })
       // Local vertices remain normalized inside [0..width, 0..height] (#7382).
       for (const v of afterNet.vertices) {
@@ -609,10 +611,10 @@ describe('Issue #6759 Section I — Figma Canvas Operations, Zoom, Vector Scale 
     expect(seHandle).not.toBeNull()
     await act(async () => {
       if (!seHandle) return
-      // Box is [100,100]..[140,140]; dragging SE corner from (140,140) to (180,180) scales 2x around NW (100,100).
+      // The true top of the cubic puts the NW anchor at (100, 92.5).
       pointerEvent('pointerdown', 140, 140, {}, seHandle)
-      pointerEvent('pointermove', 180, 180, {}, canvasHost)
-      pointerEvent('pointerup', 180, 180, {}, canvasHost)
+      pointerEvent('pointermove', 180, 187.5, {}, canvasHost)
+      pointerEvent('pointerup', 180, 187.5, {}, canvasHost)
     })
     const draggedNode = editor.state.doc.nodes[vec.id]
     const draggedNet = draggedNode.network
@@ -624,9 +626,9 @@ describe('Issue #6759 Section I — Figma Canvas Operations, Zoom, Vector Scale 
         return pt ? apply(draggedNode.transform, pt) : { x: NaN, y: NaN }
       }
       expect(worldOf('v0').x).toBeCloseTo(100, 1)
-      expect(worldOf('v0').y).toBeCloseTo(100, 1)
+      expect(worldOf('v0').y).toBeCloseTo(107.5, 1)
       expect(worldOf('v2').x).toBeCloseTo(180, 1)
-      expect(worldOf('v2').y).toBeCloseTo(180, 1)
+      expect(worldOf('v2').y).toBeCloseTo(187.5, 1)
       // Unselected subpath stays untouched in world space!
       expect(worldOf('v4').x).toBeCloseTo(160, 1)
       expect(worldOf('v4').y).toBeCloseTo(160, 1)
