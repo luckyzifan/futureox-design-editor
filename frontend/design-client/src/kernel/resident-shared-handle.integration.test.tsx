@@ -152,7 +152,10 @@ test.each(['0', '1'])('the resident surface chooses exactly one canvas owner (%s
   try {
     const h = harness()
     await h.render([item(1, 77)])
-    expect(h.client.attachPresentation).toHaveBeenCalledExactlyOnceWith(expect.anything(), flag !== '1')
+    const element = document.querySelector<HTMLCanvasElement>('canvas.kernel-compositor')
+    expect(element).toBeInstanceOf(HTMLCanvasElement)
+    expect(h.client.attachPresentation).toHaveBeenCalledExactlyOnceWith(expect.anything(), flag !== '1', element)
+    expect(h.client.attachPresentation.mock.calls[0][2]).toBe(element)
     expect(HTMLCanvasElement.prototype.transferControlToOffscreen).toHaveBeenCalledTimes(Number(flag === '1'))
     expect(bitmap).toHaveBeenCalledTimes(Number(flag === '0'))
     expect(h.props.onFailure).not.toHaveBeenCalled()
