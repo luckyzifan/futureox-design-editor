@@ -525,7 +525,7 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
     else if (nativePan) deferredPanBacking.current = true
     else if (!holdRepairBacking && !holdCommitTransition) {
       if (paced && cadence?.defer(currentHistoryScope.current, currentTileSchedulePolicy().displayFrequencyHz,
-          performance.now(), () => repaint.current(), sharedZoom && fullyProjected)) return
+          performance.now(), () => repaint.current())) return
       if (deferredZoomSubmission.current || deferredPanBacking.current) {
         const clearSignature = deferredPanBacking.current || !cameraMatchesTarget
         deferredZoomSubmission.current = false

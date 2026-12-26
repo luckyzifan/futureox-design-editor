@@ -13,7 +13,7 @@ export function nativeProjectionCovers(host: HTMLElement | null, view: CanvasCam
   return !!host && owners.get(host)?.covers(view, zoomingOut) === true
 }
 
-// A live owner may pace *redundant* previews even beyond the overscan.
+// A live owner may coalesce interruptible previews beyond the overscan.
 // This is never coverage proof and must not be used for an exact ACK.
 export function nativeZoomReady(canvas: HTMLCanvasElement | null) {
   const host = canvas?.closest<HTMLElement>('.kernel-tiles')

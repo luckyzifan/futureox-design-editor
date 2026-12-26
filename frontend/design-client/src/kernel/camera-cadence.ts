@@ -21,7 +21,7 @@ export class CameraCadence {
     this.latency = 0
   }
 
-  defer(owner: object, hz: number | undefined, now: number, wake: () => void, redundantZoom = false) {
+  defer(owner: object, hz: number | undefined, now: number, wake: () => void) {
     if (this.owner !== owner || !validDisplayFrequencyHz(hz) || hz <= 60) this.cancel()
     if (!validDisplayFrequencyHz(hz) || hz <= 60) return false
     this.owner = owner
@@ -29,11 +29,9 @@ export class CameraCadence {
     // Keep one camera in the worker. A lost or obsolete response must not
     // prevent a new frame forever. Only the latest props are re-evaluated.
     const timeout = Math.min(4 * step, Math.max(2 * step, this.latency * 1.5))
-    // A projected, fully covered wheel burst already moves on every UI
-    // tick. Leave one display interval for the previous GPU copy to retire
-    // before refreshing that same content. Do not delay newly visible tiles.
-    const interval = redundantZoom ? Math.min(step * 1.875, 1000 / 60) : step * .875
-    const wait = now - this.submitted < interval ||
+    // NativeMotion already suppresses fully covered samples. On a miss,
+    // the resident compositor owns visible pixels again on the next tick.
+    const wait = now - this.submitted < step * .875 ||
       (this.outstanding && now - this.outstanding.at < timeout)
     if (wait && this.raf === undefined) {
       this.raf = requestAnimationFrame(() => {
