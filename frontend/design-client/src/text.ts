@@ -60,8 +60,31 @@ export function applyWholeTextStyle(node: DesignNode, patch: Partial<TextStyle>)
   if ('wrapStyle' in patch && patch.wrapStyle === undefined) delete node.textStyle.wrapStyle
   if ('truncation' in patch && patch.truncation === undefined) delete node.textStyle.truncation
   if ('maxLines' in patch && patch.maxLines === undefined) delete node.textStyle.maxLines
-  for (const key of ['listStart', 'listPrefix', 'listSuffix', 'listBullet', 'listNumberStyle'] as const) {
+  for (const key of ['list', 'listLevel', 'listStartOffset', 'isFirstLineOfList', 'checklistChecked', 'listStart', 'listPrefix', 'listSuffix', 'listBullet', 'listNumberStyle'] as const) {
     if (Object.hasOwn(patch, key) && patch[key] === undefined) delete node.textStyle[key]
+  }
+  if (Object.hasOwn(patch, 'list')) {
+    const nextList = patch.list
+    if (nextList === undefined) {
+      delete node.textStyle.list
+      delete node.textStyle.listLevel
+      delete node.textStyle.isFirstLineOfList
+    }
+    if (nextList !== 'ordered') {
+      delete node.textStyle.listStart
+      delete node.textStyle.listNumberStyle
+      delete node.textStyle.listStartOffset
+    }
+    if (nextList !== 'bullet') {
+      delete node.textStyle.listBullet
+    }
+    if (nextList !== 'bullet' && nextList !== 'ordered') {
+      delete node.textStyle.listPrefix
+      delete node.textStyle.listSuffix
+    }
+    if (nextList !== 'checklist') {
+      delete node.textStyle.checklistChecked
+    }
   }
   if (patch.lineHeight !== undefined && patch.lineHeightAuto === undefined) node.textStyle.lineHeightAuto = false
   if (patch.lineHeightAuto || (patch.lineHeight !== undefined && !Object.hasOwn(patch, 'lineHeightPixels'))) {

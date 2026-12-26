@@ -50,6 +50,17 @@ import { hasLogic, validateLogicActions } from './prototype-logic'
 import { isSafePrototypeUrl, prototypeNeedsSchema12, type PrototypeAction } from './prototype'
 type PrototypeEvent = NonNullable<DesignDocument['prototype']>['interactions'][string][number]
 import { readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
+import { protectedPageIds } from './fig-document'
+import { isEffectivelyLocked } from './layer-lock'
+import {
+  clearSketchExportFormatFields,
+  readLayerExportOptions,
+  readSketchExportAffixMode,
+  readSketchExportSize,
+  setLayerExportOptions,
+  setSketchExportAffixMode,
+  setSketchExportSize,
+} from './export-metadata'
 import { absoluteSizing, clearGridPlacement, clearNonLayoutSizing } from './layout-sizing'
 import { isSketchInstanceTintPaint } from './sketch-tint-fills'
 import { readSharedStyleFade } from './sketch-shared-fade'
@@ -680,6 +691,15 @@ export function copyProperties(source: DesignDocument, id: string, kind: Propert
   document.nodes[carrier.id] = carrier
   for (const cloned of patternClones) document.nodes[cloned.id] = cloned
   document.pages[0].children = [carrier.id, ...patternBundle.rootIds.filter(rid => rid !== carrier.id && !!document.nodes[rid])]
+  if (allowed.includes('exportSettings') && original.exportSettings?.length) {
+    for (let index = 0; index < original.exportSettings.length; index++) {
+      setLayerExportOptions(document, carrier, index, readLayerExportOptions(source, original, index))
+      const affixMode = readSketchExportAffixMode(source, original, index)
+      if (affixMode === 'prefix') setSketchExportAffixMode(document, carrier, index, affixMode)
+      const exportSize = readSketchExportSize(source, original, index)
+      if (exportSize.unit !== 'x') setSketchExportSize(document, carrier, index, exportSize)
+    }
+  }
   validateDocument(document)
   const selective = kind === 'all' ? captureSelectiveMeta(source, original) : undefined
   return PROPERTY_PREFIX + JSON.stringify({
@@ -1113,6 +1133,29 @@ function sanitizePastedStrokeProfiles(n: DesignNode) {
   }
 }
 
+function owningPageIdForPaste(doc: DesignDocument, nodeId: string, parents: ReadonlyMap<string, string>): string | undefined {
+  let at: string | undefined = nodeId
+  const seen = new Set<string>()
+  while (at && !seen.has(at)) {
+    seen.add(at)
+    if (doc.pages.some(page => page.id === at)) return at
+    at = parents.get(at)
+  }
+  return doc.pages.find(page => page.children.includes(nodeId))?.id
+}
+
+function assertPasteTargetsEditable(target: DesignDocument, ids: readonly string[]) {
+  const parents = allParents(target)
+  const hiddenPages = protectedPageIds(target)
+  for (const id of ids) {
+    const n = target.nodes[id]
+    if (!n) throw Error('粘贴目标已移除')
+    if (isEffectivelyLocked(target, id, parents)) throw Error('锁定图层不支持粘贴属性')
+    const pageId = owningPageIdForPaste(target, id, parents)
+    if (pageId && hiddenPages.has(pageId)) throw Error('只读页面不支持粘贴属性')
+  }
+}
+
 /** Called inside Editor.change so dependencies, overrides and all targets share
  * a single validated undo entry. Geometry and textual content remain authored. */
 export function pasteProperties(
@@ -1121,6 +1164,7 @@ export function pasteProperties(
   packet: PropertyClipboardPacket,
   options: { includeCorners?: boolean } = {},
 ) {
+  assertPasteTargetsEditable(target, ids)
   const source = cloneValue(packet.node)
   const managed = !!target.colorManagement
   if (!managed) sanitizeNodeForUnmanaged(source, false)
@@ -1166,6 +1210,18 @@ export function pasteProperties(
     for (const key of keys) {
       if ((source as any)[key] === undefined) delete (n as any)[key]
       else (n as any)[key] = cloneValue((source as any)[key])
+    }
+    if (keys.includes('exportSettings')) {
+      clearSketchExportFormatFields(target, n)
+      if (n.exportSettings?.length) {
+        for (let index = 0; index < n.exportSettings.length; index++) {
+          setLayerExportOptions(target, n, index, readLayerExportOptions(packet.document, packet.node, index))
+          const affixMode = readSketchExportAffixMode(packet.document, packet.node, index)
+          if (affixMode === 'prefix') setSketchExportAffixMode(target, n, index, affixMode)
+          const exportSize = readSketchExportSize(packet.document, packet.node, index)
+          if (exportSize.unit !== 'x') setSketchExportSize(target, n, index, exportSize)
+        }
+      }
     }
     if (keys.includes('layoutGrids') && n.layoutGrids?.length) delete n.layoutGrid
     if (keys.includes('strokes')) {
@@ -1266,6 +1322,7 @@ export function pasteImageAsFill(
   imageUri: string,
   template?: Partial<Paint>,
 ) {
+  assertPasteTargetsEditable(target, ids)
   if (!isRasterReference(imageUri) && !isEmbeddedRasterUri(imageUri)) throw Error('剪贴板图片格式不支持')
   for (const id of ids) {
     const n = target.nodes[id]
@@ -1302,6 +1359,7 @@ export function pasteSelectiveProperties(
   mode: SelectivePasteKind,
 ) {
   if (!ids.length) throw Error('请选择未锁定的粘贴目标')
+  assertPasteTargetsEditable(target, ids)
   const source = cloneValue(packet.node)
   const managed = !!target.colorManagement
   if (!managed) sanitizeNodeForUnmanaged(source, false)
@@ -1312,9 +1370,14 @@ export function pasteSelectiveProperties(
     if (!pos) throw Error('剪贴板中没有位置信息；请先复制图层或拷贝属性')
     if (!boundedNumber(pos.x, -COORDINATE_LIMIT, COORDINATE_LIMIT) ||
         !boundedNumber(pos.y, -COORDINATE_LIMIT, COORDINATE_LIMIT)) throw Error('剪贴板中的位置信息无效')
+    const parents = allParents(target)
+    let applied = 0
     for (const id of ids) {
       const n = target.nodes[id]
       if (!n) throw Error('粘贴目标已移除')
+      const parentId = parents.get(id)
+      const parent = parentId ? target.nodes[parentId] : undefined
+      if (parent?.layout && parent.layout.mode !== 'none' && !n.sizing?.absolute) continue
       const dx = pos.x - n.transform[4]
       const dy = pos.y - n.transform[5]
       n.transform = [n.transform[0], n.transform[1], n.transform[2], n.transform[3], pos.x, pos.y]
@@ -1322,7 +1385,9 @@ export function pasteSelectiveProperties(
       if ((dx !== 0 || dy !== 0) && target.animations?.length) {
         rebaseNodeAnimations(target, [id], [1, 0, 0, 1, dx, dy])
       }
+      applied++
     }
+    if (!applied) throw Error('自动布局流式子图层不支持粘贴位置')
     return
   }
 
@@ -1403,8 +1468,9 @@ export function pasteSelectiveProperties(
     for (const id of ids) {
       const n = target.nodes[id]
       if (!n) throw Error('粘贴目标已移除')
+      if (layoutInfo.layout && (n.componentSet || n.instanceOrigin)) continue
       let touched = false
-      if (layoutInfo.layout && n.kind === 'frame' && !n.graphic) {
+      if (layoutInfo.layout && n.kind === 'frame' && !n.graphic && !n.componentSet && !n.instanceOrigin) {
         n.layout = cloneValue(layoutInfo.layout)
         promoteSchemaForLayout(target, n.layout)
         if (!layoutInfo.sizing && n.layout.mode === 'none' && n.sizing &&
@@ -1480,7 +1546,7 @@ export function pasteSelectiveProperties(
         n.constraints = cloneValue(layoutInfo.constraints)
         touched = true
       }
-      if (layoutInfo.smartLayout && n.kind !== 'section' && !n.graphic && container(n)) {
+      if (layoutInfo.smartLayout && n.kind !== 'section' && !n.graphic && !n.componentSet && !n.instanceOrigin && container(n)) {
         setSketchNodeBinding(target, n, 'sketchInferredGroupLayout', layoutInfo.smartLayout)
         touched = true
       }

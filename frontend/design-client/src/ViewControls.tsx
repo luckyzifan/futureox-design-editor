@@ -148,6 +148,7 @@ export function ViewControls({
   const viewState = useEditorPanelSlice(
     editor,
     panel => ({
+      tool: panel.tool,
       hasSelection: panel.selection.length > 0,
       grid: panel.grid,
       checkerboard: panel.checkerboard,
@@ -184,14 +185,23 @@ export function ViewControls({
   const zoom50Key = shortcutLabel('zoom-50', shortcut)
   const zoom100Key = shortcutLabel('zoom-100', shortcut)
   const zoom200Key = shortcutLabel('zoom-200', shortcut)
+  const zoomToolKey = shortcutLabel('set-tool-zoom', shortcut)
+  const zoomInKey = shortcutLabel('zoom-in', shortcut)
+  const zoomOutKey = shortcutLabel('zoom-out', shortcut)
+  const outlinesKey = shortcutLabel('toggle-outlines', shortcut)
+  const sketchToolbarZoom = sketch && compact
   const guidesLocked = useGuidesLocked()
   const rulerOrigin = useRulerOrigin(editor)
   const menu = useRef<HTMLDetailsElement>(null)
   const pixelId = useId()
   const pixelTrigger = useRef<HTMLButtonElement>(null)
   const pixelList = useRef<HTMLDivElement>(null)
+  const outlineId = useId()
+  const outlineTrigger = useRef<HTMLButtonElement>(null)
+  const outlineList = useRef<HTMLDivElement>(null)
   const [menuOpen, setMenuOpen] = useState(false)
   const [pixelOpen, setPixelOpen] = useState(false)
+  const [outlineOpen, setOutlineOpen] = useState(false)
   const menuBody = useRef<HTMLDivElement>(null)
   const [menuScroll, setMenuScroll] = useState({ top: false, bottom: false })
   const updateMenuScroll = () => {
@@ -205,6 +215,7 @@ export function ViewControls({
     if (menu.current) menu.current.open = false
     setMenuOpen(false)
     setPixelOpen(false)
+    setOutlineOpen(false)
     setMenuScroll({ top: false, bottom: false })
     if (restoreFocus) menu.current?.querySelector('summary')?.focus({ preventScroll: true })
   }
@@ -292,16 +303,17 @@ export function ViewControls({
     }
   }, [sketch])
   useLayoutEffect(() => {
-    if (!pixelOpen) return
+    if (!pixelOpen && !outlineOpen) return
     // A canvas right-click must dismiss both levels of this menu and still
     // reach the canvas context-menu handler. Do not prevent the event.
     const dismiss = () => {
       setPixelOpen(false)
+      setOutlineOpen(false)
       if (menu.current?.open) menu.current.open = false
     }
     document.addEventListener('contextmenu', dismiss, true)
     return () => document.removeEventListener('contextmenu', dismiss, true)
-  }, [pixelOpen])
+  }, [pixelOpen, outlineOpen])
   useLayoutEffect(() => {
     const panel = pixelList.current, trigger = pixelTrigger.current
     const body = menu.current?.querySelector('.view-menu-body')
@@ -319,6 +331,26 @@ export function ViewControls({
     body.addEventListener('scroll', place)
     return () => { window.removeEventListener('resize', place); body.removeEventListener('scroll', place) }
   }, [pixelOpen])
+  useLayoutEffect(() => {
+    const panel = outlineList.current, trigger = outlineTrigger.current
+    const body = menu.current?.querySelector('.view-menu-body')
+    if (!outlineOpen || !panel || !trigger || !body) return
+    panel.showPopover?.()
+    const place = () => {
+      const anchor = trigger.getBoundingClientRect(), parent = body.getBoundingClientRect()
+      const width = panel.offsetWidth || 216
+      const height = panel.offsetHeight || 104
+      const left = parent.left - width - 4
+      panel.style.left = `${Math.max(8, Math.min(window.innerWidth - width - 8, left >= 8 ? left : parent.right + 4))}px`
+      panel.style.top = `${Math.max(8, Math.min(window.innerHeight - height - 8, anchor.top))}px`
+    }
+    place()
+    const first = panel.querySelector<HTMLButtonElement>('button:not(:disabled)')
+    first?.focus({ preventScroll: true })
+    window.addEventListener('resize', place)
+    body.addEventListener('scroll', place)
+    return () => { window.removeEventListener('resize', place); body.removeEventListener('scroll', place) }
+  }, [outlineOpen])
   const zoom = (value: number) => {
     // Parked wheel cameras must land before button math: otherwise the next
     // rAF commit rolls the button's zoom back to the pre-click camera.
@@ -363,14 +395,14 @@ export function ViewControls({
         if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Home' && e.key !== 'End') return
         const target = e.target as HTMLElement | null
         if (!target) return
-        // Leave nested pixel-preview submenu, app-owned selects, and numeric spinbutton/text inputs alone.
-        if (target.closest('.pixel-preview-submenu [role="menu"], .app-select, .app-select-menu') || target.tagName === 'SELECT') return
+        // Leave nested submenus, app-owned selects, and numeric spinbutton/text inputs alone.
+        if (target.closest('.pixel-preview-submenu [role="menu"], .view-outline-submenu [role="menu"], .app-select, .app-select-menu') || target.tagName === 'SELECT') return
         if (target.tagName === 'TEXTAREA' || target.getAttribute('role') === 'spinbutton' ||
             (target.tagName === 'INPUT' && (target as HTMLInputElement).type !== 'checkbox')) return
         const body = menu.current.querySelector<HTMLElement>('.view-menu-body')
         if (!body) return
         const items = [...body.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled)')]
-          .filter(el => !el.closest('.pixel-preview-submenu [role="menu"], .app-select-menu'))
+          .filter(el => !el.closest('.pixel-preview-submenu [role="menu"], .view-outline-submenu [role="menu"], .app-select-menu'))
         if (!items.length) return
         e.preventDefault()
         e.stopPropagation()
@@ -405,6 +437,7 @@ export function ViewControls({
         setMenuOpen(event.currentTarget.open)
         if (!event.currentTarget.open) {
           setPixelOpen(false)
+          setOutlineOpen(false)
           setMenuScroll({ top: false, bottom: false })
         } else {
           document.dispatchEvent(new Event('shared-tooltip-dismiss'))
@@ -413,8 +446,51 @@ export function ViewControls({
         }
       }}>
         <ViewZoomSummary editor={editor} sketch={sketch} label={text.zoomView} />
-        <div ref={menuBody} className="view-menu-body" data-testid="view-menu-body" onScroll={updateMenuScroll} role={menuOpen ? 'dialog' : undefined} aria-label={menuOpen ? label('视图菜单', 'View menu') : undefined}>
+        <div ref={menuBody} className="view-menu-body" data-testid="view-menu-body" data-sketch-zoom-menu={sketchToolbarZoom || undefined} onScroll={updateMenuScroll} role={menuOpen ? 'dialog' : undefined} aria-label={menuOpen ? label('视图菜单', 'View menu') : undefined}>
           <div className="menu-scroll-hint" data-direction="top" data-testid="view-menu-scroll-top" data-visible={menuScroll.top || undefined} aria-hidden="true" />
+          {sketchToolbarZoom ? <>
+            <button type="button" data-testid="sketch-zoom-tool" aria-pressed={viewState.tool === 'zoom'}
+              onClick={() => { editor.set({ tool: 'zoom' }); closeMenu() }}>
+              <span className="view-submenu-check" aria-hidden="true">{viewState.tool === 'zoom' && <Check size={13} />}</span>
+              {label('缩放', 'Zoom')}{zoomToolKey && <kbd>{zoomToolKey}</kbd>}
+            </button>
+            <hr className="view-menu-divider" />
+            <button type="button" data-testid="sketch-zoom-in" title={text.zoomIn}
+              onClick={() => { stepZoom(1); closeMenu(true) }}>
+              {label('放大', 'Zoom In')}{zoomInKey && <kbd>{zoomInKey}</kbd>}
+            </button>
+            <button type="button" data-testid="sketch-zoom-out" title={text.zoomOut}
+              onClick={() => { stepZoom(-1); closeMenu(true) }}>
+              {label('缩小', 'Zoom Out')}{zoomOutKey && <kbd>{zoomOutKey}</kbd>}
+            </button>
+            <button type="button" data-testid="sketch-zoom-actual"
+              onClick={() => { zoom(1); closeMenu(true) }}>
+              {label('实际尺寸', 'Actual Size')}{zoom100Key && <kbd>{zoom100Key}</kbd>}
+            </button>
+            <hr className="view-menu-divider" />
+            <button type="button" data-testid="sketch-zoom-canvas"
+              onClick={() => { fit(); closeMenu(true) }}>
+              {label('适应画布', 'Canvas')}{fitAllKey && <kbd>{fitAllKey}</kbd>}
+            </button>
+            <button type="button" data-testid="sketch-zoom-selection" disabled={!viewState.hasSelection}
+              onClick={() => { fit(true); closeMenu(true) }}>
+              {label('选中项', 'Selection')}{fitSelectionKey && <kbd>{fitSelectionKey}</kbd>}
+            </button>
+            <button type="button" data-testid="sketch-zoom-frame" disabled={!viewState.hasSelection}
+              onClick={() => {
+                closeMenu(true)
+                void dispatchEditorCommand(editor, 'zoom-top-level-frame')
+              }}>
+              {label('画框', 'Frame')}{topFrameKey && <kbd>{topFrameKey}</kbd>}
+            </button>
+            <button type="button" data-testid="sketch-zoom-center" disabled={!viewState.hasSelection}
+              onClick={() => {
+                closeMenu(true)
+                void dispatchEditorCommand(editor, 'center-selection')
+              }}>
+              {label('居中选中项', 'Center Selection')}{centerKey && <kbd>{centerKey}</kbd>}
+            </button>
+          </> : <>
           {sketch && zoomSteps}
           <ViewZoomNumberField editor={editor} sketch={sketch} active={menuOpen} label={text.zoomRatio} onZoom={zoom} onCloseMenu={closeMenu} />
           {!sketch && zoomSteps}
@@ -477,10 +553,11 @@ export function ViewControls({
             if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setPixelOpen(false)
           }}>
             <button type="button" ref={pixelTrigger} aria-haspopup="menu" aria-expanded={pixelOpen}
-              aria-controls={pixelOpen ? pixelId : undefined} onClick={() => setPixelOpen(!pixelOpen)}
+              aria-controls={pixelOpen ? pixelId : undefined} onClick={() => { setOutlineOpen(false); setPixelOpen(!pixelOpen) }}
               onKeyDown={event => {
                 if (event.key !== 'ArrowRight' && event.key !== 'ArrowDown') return
                 event.preventDefault()
+                setOutlineOpen(false)
                 setPixelOpen(true)
               }}>{text.pixelPreview}{viewState.pixelPreview > 0 && <small className="pixel-preview-badge">{viewState.pixelPreview}×</small>}{pixelPreviewKey && <kbd>{pixelPreviewKey}</kbd>}<ChevronRight size={14} aria-hidden="true" /></button>
             {pixelOpen && <div ref={pixelList} id={pixelId} popover="manual" role="menu" aria-label={text.pixelPreview}
@@ -588,21 +665,83 @@ export function ViewControls({
               {label('重设标尺原点', 'Reset ruler origin')}
             </button>
           )}
-          {outlineAvailable && <details className="view-outline-options" data-testid="view-outline-options">
-            <summary>{label('轮廓', 'Outlines')}</summary>
-            <label><input type="checkbox" checked={viewState.outlines} disabled={viewState.interactionActive}
-              onChange={e => editor.set({ outlines: e.target.checked })} />
-              {label('显示轮廓', 'Show outlines')} <kbd>{shortcutLabel('toggle-outlines', shortcut)}</kbd>
-            </label>
-            <label><input type="checkbox" checked={viewState.outlineHiddenLayers}
-              onChange={e => editor.set({ outlineHiddenLayers: e.target.checked })} />
-              {label('包含隐藏图层', 'Include hidden layers')}
-            </label>
-            <label><input type="checkbox" checked={viewState.outlineObjectBounds}
-              onChange={e => editor.set({ outlineObjectBounds: e.target.checked })} />
-              {label('包含对象边界', 'Include object bounds')}
-            </label>
-          </details>}
+          {outlineAvailable && (!sketch ? (
+            <div className="view-outline-submenu" data-testid="view-outline-options" onBlur={event => {
+              if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setOutlineOpen(false)
+            }}>
+              <button type="button" ref={outlineTrigger} data-testid="view-outline-trigger" aria-haspopup="menu" aria-expanded={outlineOpen}
+                aria-controls={outlineOpen ? outlineId : undefined}
+                onClick={() => { setPixelOpen(false); setOutlineOpen(!outlineOpen) }}
+                onKeyDown={event => {
+                  if (event.key === 'ArrowRight') {
+                    event.preventDefault(); event.stopPropagation()
+                    setPixelOpen(false)
+                    setOutlineOpen(true)
+                  } else if (event.key === 'ArrowLeft' && outlineOpen) {
+                    event.preventDefault(); event.stopPropagation()
+                    setOutlineOpen(false)
+                  }
+                }}>
+                <span>{label('轮廓', 'Outlines')}</span>
+                <ChevronRight size={14} aria-hidden="true" />
+              </button>
+              {outlineOpen && <div ref={outlineList} id={outlineId} popover="manual" role="menu"
+                data-testid="view-outline-submenu" aria-label={label('轮廓', 'Outlines')}
+                onKeyDown={event => {
+                  if (event.key === 'Escape' || event.key === 'ArrowLeft') {
+                    event.preventDefault(); event.stopPropagation()
+                    outlineTrigger.current?.focus({ preventScroll: true })
+                    setOutlineOpen(false)
+                    return
+                  }
+                  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
+                  event.preventDefault(); event.stopPropagation()
+                  const choices = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'))
+                  if (!choices.length) return
+                  const index = choices.findIndex(choice => choice === event.target)
+                  const next = event.key === 'Home' ? 0 : event.key === 'End' ? choices.length - 1 :
+                    (index + (event.key === 'ArrowDown' ? 1 : -1) + choices.length) % choices.length
+                  choices[next]?.focus({ preventScroll: true })
+                }}>
+                <button type="button" role="menuitemcheckbox" tabIndex={-1} data-testid="view-outline-show"
+                  aria-checked={viewState.outlines} disabled={viewState.interactionActive}
+                  onClick={() => editor.set({ outlines: !viewState.outlines })}>
+                  <span className="view-submenu-check" aria-hidden="true">{viewState.outlines && <Check size={13} />}</span>
+                  <span>{label('显示轮廓', 'Show outlines')}</span>
+                  {outlinesKey && <kbd>{outlinesKey}</kbd>}
+                </button>
+                <button type="button" role="menuitemcheckbox" tabIndex={-1} data-testid="view-outline-hidden"
+                  aria-checked={viewState.outlineHiddenLayers}
+                  onClick={() => editor.set({ outlineHiddenLayers: !viewState.outlineHiddenLayers })}>
+                  <span className="view-submenu-check" aria-hidden="true">{viewState.outlineHiddenLayers && <Check size={13} />}</span>
+                  <span>{label('包含隐藏图层', 'Include hidden layers')}</span>
+                </button>
+                <button type="button" role="menuitemcheckbox" tabIndex={-1} data-testid="view-outline-bounds"
+                  aria-checked={viewState.outlineObjectBounds}
+                  onClick={() => editor.set({ outlineObjectBounds: !viewState.outlineObjectBounds })}>
+                  <span className="view-submenu-check" aria-hidden="true">{viewState.outlineObjectBounds && <Check size={13} />}</span>
+                  <span>{label('包含对象边界', 'Include object bounds')}</span>
+                </button>
+              </div>}
+            </div>
+          ) : (
+            <details className="view-outline-options" data-testid="view-outline-options">
+              <summary>{label('轮廓', 'Outlines')}</summary>
+              <label><input type="checkbox" checked={viewState.outlines} disabled={viewState.interactionActive}
+                onChange={e => editor.set({ outlines: e.target.checked })} />
+                {label('显示轮廓', 'Show outlines')} <kbd>{outlinesKey}</kbd>
+              </label>
+              <label><input type="checkbox" checked={viewState.outlineHiddenLayers}
+                onChange={e => editor.set({ outlineHiddenLayers: e.target.checked })} />
+                {label('包含隐藏图层', 'Include hidden layers')}
+              </label>
+              <label><input type="checkbox" checked={viewState.outlineObjectBounds}
+                onChange={e => editor.set({ outlineObjectBounds: e.target.checked })} />
+                {label('包含对象边界', 'Include object bounds')}
+              </label>
+            </details>
+          ))}
+          </>}
           <div className="menu-scroll-hint" data-direction="bottom" data-testid="view-menu-scroll-bottom" data-visible={menuScroll.bottom || undefined} aria-hidden="true" />
         </div>
       </details>
