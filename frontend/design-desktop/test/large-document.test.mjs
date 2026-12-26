@@ -45,6 +45,8 @@ test('only native-picked paths enter open/export; renderer paths and stale edit 
   await f.host.export(request)
   assert.equal(f.calls.at(-1).params.path,'/approved/exported.json')
   assert.equal(f.calls.at(-1).method,'large.export')
+  f.host.request=async()=>null
+  await assert.rejects(f.host.export(request),/export was not confirmed/)
 })
 test('choosing the imported source as the export destination never dispatches a write',async()=>{
   const calls=[],window={isDestroyed:()=>false};let live
@@ -130,6 +132,8 @@ test('page DTO chunks retain exact hash, revision and window ownership',async()=
   bad=true
   await assert.rejects(()=>host.scene(request),/chunk|hash/)
   await assert.rejects(()=>host.scene({...request,expectedRevision:1}),/Stale/)
+  host.request=async()=>({bytes:0,hash:createHash('sha256').digest('hex'),warnings:[],nodes:0})
+  await assert.rejects(host.scene(request),/Invalid source scene response/)
 })
 
 test('page range receipts must match the requested offset and advance within the source',async()=>{
@@ -288,6 +292,10 @@ test('multi-material detail images are bounded and must match the opening catalo
  },dialog,()=>win)
  const owner=(await host.open()).owner,arg={owner,offset:1,cursor:1,detailCursor:0}
  assert.equal((await host.openingView(arg)).detail.index,0)
+ for(const side of [512,768]) {
+   h.writeUInt32BE(side,16);h.writeUInt32BE(side,20)
+   assert.equal((await host.openingView(arg)).detail.index,0)
+ }
  detailIndex=1;await assert.rejects(()=>host.openingView(arg),/Invalid material thumbnail/)
  detailIndex=0;h.writeUInt32BE(769,16);await assert.rejects(()=>host.openingView(arg),/Invalid material PNG/)
 })
@@ -400,6 +408,7 @@ test('JSON projection uses the native node count and rejects mismatched working-
   const original = JSON.parse
   try {
     JSON.parse = () => { throw Error('The host must not parse projected document bytes') }
+    assert.equal((await host.scene({...request,offset:0,limit:undefined})).json, receipt.json)
     assert.deepEqual(await host.scene(request), {status:'ok', ...receipt, bytes:Buffer.byteLength(receipt.json), workingDocumentId})
   } finally { JSON.parse = original }
   for (const bad of [{nodes:-1}, {nodes:1.5}, {nodes:undefined}, {key:'0:4'}, {revision:1},

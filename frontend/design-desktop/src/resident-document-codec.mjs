@@ -25,7 +25,7 @@ function validUniqueOrder(value, maxLen) {
   const seen = new Set()
   for (let i = 0; i < value.length; i++) {
     const key = value[i]
-    if (typeof key !== 'string') return null
+    if (typeof key !== 'string' || key === '__proto__') return null
     seen.add(key)
   }
   return seen.size === value.length ? seen : null
@@ -60,6 +60,8 @@ function buildAllNodeChunks(entries) {
 // One owner is retained per existing renderer-owned codec worker.
 export class ResidentDocumentCodec {
   constructor(limit = DOCUMENT_BYTE_LIMIT) {
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > DOCUMENT_BYTE_LIMIT)
+      throw new RangeError('Invalid resident codec limit')
     this.limit = limit
     this.state = undefined
   }
@@ -73,6 +75,9 @@ export class ResidentDocumentCodec {
     if (!state) return 0
     let bytes = 0
     if (state.nodeEntries) for (const entry of state.nodeEntries) bytes += entry.utf8?.byteLength || 0
+    // Compressed output keeps copied UTF-8 chunks in addition to the
+    // per-node buffers. Replacement chunks supersede their old storage.
+    if (state.nodeChunks) for (const chunk of state.nodeChunks) bytes += chunk.byteLength
     if (state.fields) for (const field of state.fields.values()) bytes += field.utf8?.byteLength || 0
     return bytes
   }
