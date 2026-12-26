@@ -49,7 +49,7 @@ pub(super) fn sources(
         )
     };
     #[cfg(any(windows, test))]
-    let (mut sources, area) = if dx12 {
+    let (mut sources, mut area) = if dx12 {
         let d = crate::dx12_shader::sources()?;
         (
             Sources {
@@ -62,7 +62,7 @@ pub(super) fn sources(
         shared()
     };
     #[cfg(not(any(windows, test)))]
-    let (mut sources, area) = shared();
+    let (mut sources, mut area) = shared();
     if zero_phase {
         sources.byte = sources
             .byte
@@ -79,10 +79,61 @@ pub(super) fn sources(
         let fxc = dx12 && compiler == Some("fxc");
         if fxc {
             fxc_samples(sources.float.to_mut())?;
+            compact_area(&mut area)?;
         }
         compact_filter(&mut filter, fxc)?;
     }
     Ok((sources, area, filter))
+}
+
+// Both native area entry points upload params.values[63].z = 9. Keep
+// the trip counts dynamic so FXC cannot inline four sample classifiers,
+// duplicate the 128-bit endpoint calculation or unroll the eight rows.
+// Reuse the original scalar tests, cvProduct and ordered interval sum.
+fn compact_area(source: &mut String) -> Result<(), &'static str> {
+    let start = source.find("fn areaCoverage(").ok_or(INVALID)?;
+    let body = &source[start..];
+    let samples = body
+        .find("let selected:i32=cvSampleIndex();")
+        .ok_or(INVALID)?;
+    let end = body.find("return sum*0.25;").ok_or(INVALID)?;
+    let axes = body
+        .find("let x:vec3<u32>=cvAxis(pixel.x,xr,3u);")
+        .ok_or(INVALID)?;
+    let product = body.find("return cvProduct(x,y);").ok_or(INVALID)?;
+    let rows = body.find("row<8u;").ok_or(INVALID)?;
+    if !(samples < end && end < axes && axes < product && product < rows)
+        || !body[axes..product].contains("let y:vec3<u32>=cvAxis(pixel.y,yr,5u);")
+        || !body[samples..end].contains("sampleCoverage4WithHeader(pixel,header)")
+    {
+        return Err(INVALID);
+    }
+    source.replace_range(
+        start + rows..start + rows + "row<8u;".len(),
+        "row<min(u32(params.values[63].z),8u);",
+    );
+    source.replace_range(
+        start + axes..start + product,
+        "var x=vec3<u32>(0);var y=vec3<u32>(0);
+  for(var axis=0u;axis<min(u32(params.values[63].z),2u);axis++){
+   let width=cvAxis(pixel[axis],select(xr,yr,axis==1u),3u+2u*axis);
+   if(axis==0u){x=width;}else{y=width;}
+  }
+  ",
+    );
+    source.replace_range(
+        start + samples..start + end,
+        "let selected:i32=cvSampleIndex();
+  var sum:f32=0.;
+  for(var i=0u;i<min(u32(params.values[63].z),4u);i++){
+   let index=select(i,u32(max(0,selected-1)),selected>0);
+   let sample=sampleCoverageWithHeader(pixel,index,header);
+   if(selected>0){return sample;}
+   sum=sum+sample;
+  }
+  ",
+    );
+    Ok(())
 }
 
 fn slot(mode: usize, u: &[f32; 256]) -> usize {
@@ -268,6 +319,18 @@ fn specialize(source: &str, mode: usize, slot: usize) -> Result<String, &'static
         }
         TEXTURE_NORMAL | TEXTURE | EXACT_TEXTURE_NORMAL | EXACT_TEXTURE | GLASS => {
             return Err(INVALID);
+        }
+        // Mode 31 normally uses the independent analytic area pipeline.
+        // Only a proven FXC rectangle enters this slot. Its edge fractions
+        // have at most 12 bits, so the product fits binary32 exactly.
+        31 if mode == 31 => {
+            out.push_str(
+                "let cell=floor(p-u(0).xy);
+                 let lo=clamp(u(9).xy-cell,vec2<f32>(0.),vec2<f32>(1.));
+                 let hi=clamp(u(9).zw-cell,vec2<f32>(0.),vec2<f32>(1.));
+                 let extent=hi-lo;
+                 return vec4<f32>(extent.x*extent.y);",
+            );
         }
         DEVICE_RESOLVE => {
             // Byte device resolve has neither managed samples nor the

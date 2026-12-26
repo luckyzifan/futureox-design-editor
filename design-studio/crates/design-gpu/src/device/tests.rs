@@ -417,6 +417,11 @@ fn issue_2028_adapter_preference_limits_and_surface_budget_align_with_renderer()
     assert_eq!(native_surface_budget_bytes(Some("2048")), Ok((2048 * 1024 * 1024).min(ceiling)));
     assert!(native_surface_budget_bytes(Some("128")).is_err());
     assert!(native_surface_budget_bytes(Some("0512")).is_err());
+    assert_eq!(native_surface_budget_bytes(Some("256")), Ok(256 * MIB));
+    assert_eq!(native_surface_budget_bytes(Some("4096")), Ok(ceiling));
+    for value in ["255", "4097", "8192", "+512", "512 ", ""] {
+        assert!(native_surface_budget_bytes(Some(value)).is_err());
+    }
 }
 
 #[test]

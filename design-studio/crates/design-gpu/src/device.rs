@@ -637,30 +637,16 @@ fn native_required_limits(adapter_limits: &wgpu::Limits) -> wgpu::Limits {
 /// Host-owned native surface budget derived from `CORE_GPU_WORKING_BUDGET_MIB`
 /// and the pinned host memory allowance. Defaults scale with trusted memory and
 /// explicit values clamp to the memory-derived native surface ceiling.
-fn native_surface_budget_bytes(raw: Option<&str>) -> Result<u64, String> {
+pub(crate) fn native_surface_budget_bytes(raw: Option<&str>) -> Result<u64, &'static str> {
     let ceiling = native_surface_ceiling_bytes();
     match raw {
         None | Some("auto") => Ok(default_native_surface_bytes().min(ceiling)),
         Some(value) => {
-            let ceiling_mib = (ceiling / MIB).max(4096);
-            if value.is_empty()
-                || value.starts_with('0')
-                || !value.bytes().all(|b| b.is_ascii_digit())
-            {
-                return Err(format!(
-                    "CORE_GPU_WORKING_BUDGET_MIB must be auto or an integer from 256 to {ceiling_mib}"
-                ));
-            }
-            let mib: u64 = value.parse().map_err(
-                |_| format!(
-                    "CORE_GPU_WORKING_BUDGET_MIB must be auto or an integer from 256 to {ceiling_mib}"
-                ),
-            )?;
-            if !(256..=ceiling_mib).contains(&mib) {
-                return Err(format!(
-                    "CORE_GPU_WORKING_BUDGET_MIB must be auto or an integer from 256 to {ceiling_mib}"
-                ));
-            }
+            let mib = value
+                .parse::<u64>()
+                .ok()
+                .filter(|n| (256..=4096).contains(n) && n.to_string() == value)
+                .ok_or("CORE_GPU_WORKING_BUDGET_MIB must be auto or an integer from 256 to 4096")?;
             Ok((mib * MIB).min(ceiling))
         }
     }
@@ -2911,7 +2897,7 @@ impl<'a> Frame<'a> {
         if self.commands > self.command_limit {
             return Err("GPU command work budget exceeded".into());
         }
-        let pipeline = if u[16] == 31. {
+        let pipeline = if u[16] == 31. && u[40] == 0. {
             self.gpu.area_pipeline(self.floating)?
         } else if self.floating && u[16] == 22. {
             self.gpu.float_filter_pipeline()?

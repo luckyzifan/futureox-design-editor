@@ -13,6 +13,7 @@ use futureox_design_kernel::{
     sketch_layer_gaussian::SketchLayerGaussian,
     texture_replay::{SourcePlan, TileOutcome, TilePlan as TextureTilePlan},
 };
+mod area_mask;
 mod draw_list;
 mod draw_scalar;
 mod images;
@@ -913,10 +914,7 @@ impl<'c> Compositor<'_, '_, 'c> {
             let out = if p.count == 0 {
                 self.frame.empty(p.rect)?
             } else {
-                self.frame.run(31., p.rect, &[], |u| {
-                    u[36] = area.first as f32;
-                    u[38] = if sample < 4 { sample as f32 + 1. } else { 0. };
-                })?
+                self.area_mask(p.rect, area, sample)?
             };
             self.masks.insert(key, out);
             return Ok(out);
@@ -957,10 +955,7 @@ impl<'c> Compositor<'_, '_, 'c> {
             return self.frame.empty(target_rect);
         }
         let raw = if let Some(area) = &p.area {
-            self.frame.run(31., p.rect, &[], |u| {
-                u[36] = area.first as f32;
-                u[38] = if sample < 4 { sample as f32 + 1. } else { 0. };
-            })?
+            self.area_mask(p.rect, area, sample)?
         } else {
             let a = p
                 .analytic

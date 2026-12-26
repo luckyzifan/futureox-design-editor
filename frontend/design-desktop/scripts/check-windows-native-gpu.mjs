@@ -14,6 +14,23 @@ const renderer = path.join(desktop, 'dist/bin/design-render.exe')
 const runner = path.join(desktop, 'scripts/lib/windows-render-process.ps1')
 const sdk = path.join(process.env['ProgramFiles(x86)'] || 'C:/Program Files (x86)', 'Windows Kits/10/bin')
 const mib = 1536
+const preference = process.env.FUTUREOX_TEST_GPU_PREFERENCE
+if (preference !== undefined && !['integrated', 'discrete'].includes(preference)) {
+  throw new Error('FUTUREOX_TEST_GPU_PREFERENCE must be integrated or discrete')
+}
+
+function checkBudgetRejection(scratch) {
+  for (const value of ['255', '4097', '8192']) {
+    const env = scratch.environment(nativeEnvironment(process.env))
+    env.CORE_GPU_WORKING_BUDGET_MIB = value
+    const result = spawnSync(renderer, ['--serve', '--backend', 'auto', '--serve-protocol', 'frb1'],
+      { cwd: scratch.root, env, input: '', encoding: 'utf8', windowsHide: true, timeout: 30000 })
+    if (result.status !== 1 ||
+        result.stderr.trim() !== 'CORE_GPU_WORKING_BUDGET_MIB must be auto or an integer from 256 to 4096') {
+      throw new Error('Invalid Windows budget must fail before automatic CPU recovery')
+    }
+  }
+}
 
 async function findDxc() {
   const versions = (await readdir(sdk).catch(() => []))
@@ -34,6 +51,7 @@ async function check(scratch, dxc, name, document, width, height, seconds) {
     await mkdir(cwd)
     await writeFile(path.join(cwd, 'request.json'), JSON.stringify({ document, options }))
     const env = scratch.environment(nativeEnvironment(process.env))
+    if (preference && target.api !== 'cpu') env.CORE_GPU_PREFERENCE = preference
     if (target.label === 'dxc') env.FUTUREOX_DX12_COMPILER = 'dxc:' + dxc
     const result = spawnSync(path.join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe'),
       ['-NoProfile', '-NonInteractive', '-File', runner, '-Renderer', renderer, '-Backend', target.api,
@@ -45,8 +63,12 @@ async function check(scratch, dxc, name, document, width, height, seconds) {
     verifyProcess(stats, seconds, mib)
     const report = JSON.parse(await readFile(path.join(cwd, 'report.json'), 'utf8'))
     const frame = { rgba: await readFile(path.join(cwd, 'frame.rgba')), png: await readFile(path.join(cwd, 'frame.png')) }
-    console.log(JSON.stringify({ name, backend: target.label, selected: report.backend?.backend ?? 'cpu', ...stats }))
+    console.log(JSON.stringify({ name, backend: target.label, selected: report.backend?.backend ?? 'cpu',
+      device: report.backend?.device_type, ...stats }))
     verifyFrame(target, stats, report, frame, reference, options, auto)
+    if (preference && target.api !== 'cpu' && report.backend.device_type.toLowerCase() !== preference + 'gpu') {
+      throw new Error('Windows GPU acceptance did not use the requested hardware class')
+    }
     if (target.label === 'fxc') auto.deviceType = report.backend.device_type
     if (target.api === 'cpu') reference = frame
   }
@@ -63,6 +85,7 @@ const gradient = structuredClone(plain)
 Object.values(gradient.nodes)[0].fills[0].kind = 'linear'
 const scratch = await createTestScratch('windows-native-gpu-')
 try {
+  checkBudgetRejection(scratch)
   await check(scratch, dxc, 'plain', plain, 129, 99, 60)
   await check(scratch, dxc, 'gradient', gradient, 129, 99, 60)
   await check(scratch, dxc, 'glass-texture', material, 263, 129, 180)

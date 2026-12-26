@@ -7,7 +7,7 @@ import { gaussianPrefixDemand } from './gaussian-selection'
 import { backdropEffect } from '../render-dependency'
 import { containsRect } from './renderer-surface-math'
 import { sceneScale } from './scene-index'
-import { sceneEffectScan } from './scene-effect-scan'
+import { deferTileBoxPrefix, sceneEffectScan } from './scene-effect-scan'
 import { decodeScenePacket } from './scene-packet'
 
 afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.restoreAllMocks() })
@@ -24,6 +24,19 @@ const node = (over: Partial<GpuNode> = {}): GpuNode => ({
 const scene = (nodes: Record<string, GpuNode>, over: Record<string, unknown> = {}): GpuScene =>
   ({ nodes, version: 8, width: 100, height: 100, view: { x: 0, y: 0, zoom: 1 }, roots: Object.keys(nodes),
     extent: { x: 0, y: 0, w: 100, h: 100 }, canvasBlurApproximation: true, integratedBlur: false, ...over } as unknown as GpuScene)
+
+test('only cold small display tiles with oversized nonregional blur defer the optional box prefix', () => {
+  const output = { x: 0, y: 0, w: 514, h: 514 }
+  const tile = scene({ a: node({ effects: [effect({ kind: 'background-blur', radius: 985 })] }) }, { output })
+  const scan = sceneEffectScan(tile, false)
+  expect(deferTileBoxPrefix(true, tile, scan)).toBe(true)
+  expect(deferTileBoxPrefix(false, tile, scan)).toBe(false)
+  for (const change of [{ integratedBlur: true }, { interactionRetained: true }, { output: undefined },
+    { output: { ...output, w: 515 } }])
+    expect(deferTileBoxPrefix(true, { ...tile, ...change }, scan)).toBe(false)
+  for (const change of [{ hasAnalyticRegion: true }, { maxShadowScaledRadius: 64 }, { maxBoxEffectScaledRadius: 511 }])
+    expect(deferTileBoxPrefix(true, tile, { ...scan, ...change })).toBe(false)
+})
 
 type Device = { managed: boolean; gaussianAutoEnabled: boolean; canvasBlurRequested: boolean; hdr: boolean; displayMath: boolean; canWarmSmallBox: boolean }
 const devices: Device[] = [

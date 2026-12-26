@@ -40,6 +40,7 @@ wgpu = { workspace = true, features = ["vulkan"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 wgpu = { workspace = true, features = ["dx12", "vulkan"] }
+futureox-design-native-accel = { path = "../design-native-accel", features = ["windows-adapter"] }
 
 [target.'cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))'.dependencies]
 wgpu = { workspace = true, features = ["vulkan"] }

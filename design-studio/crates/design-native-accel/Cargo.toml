@@ -16,6 +16,10 @@ sha2.workspace = true
 # Grapheme-safe clamping of Android AFontMatcher UTF-16 sample prefixes.
 unicode-segmentation.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+ash = { version = "0.38", default-features = false, optional = true }
+wgpu = { workspace = true, features = ["dx12", "vulkan"], optional = true }
+
 [build-dependencies]
 # Compile independent C and C++ translation units concurrently using Cargo's
 # jobserver tokens instead of one compiler process at a time.
@@ -23,6 +27,7 @@ cc = { version = "1.11.0", features = ["parallel"] }
 
 [features]
 cuda-preview = []
+windows-adapter = ["dep:ash", "dep:wgpu"]
 
 [[example]]
 name = "wasm_shadow"

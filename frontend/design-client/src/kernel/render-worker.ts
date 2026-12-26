@@ -17,7 +17,7 @@ import { prepareStretchOutline } from './prepare-stretch-outline'
 import { KERNEL_MODULE_SHARE_COMMAND } from './module-sharing'
 import { createTileCostDiagnostics } from './tile-cost-diagnostics'
 import { setDeviceDiagnosticRequestContext, beginDeviceRecovery, deviceDiagnosticFields, deviceLifecyclePhase, type DeviceDiagnosticFields } from './gpu/device-lifecycle-diagnostics'
-import { enableColdStartHold, enableColdStartPrograms, programBuildsSettled } from './gpu/program-builds'
+import { coldStartProgramsEnabled, enableColdStartHold, enableColdStartPrograms, programBuildsSettled } from './gpu/program-builds'
 import { GridMeasurements } from './grid-measurements'
 import { RenderFailureAttempts, renderFailureFields, withRenderFailureStage } from './render-failure-telemetry'
 import { boundedPatchWire, supportsAcknowledgedPropertyPatch } from './authored-patch-transition'
@@ -2969,17 +2969,17 @@ tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillP
           const edited = Object.values(patch.nodes)
           filteredEdit = edited.some(node => node?.effects.some(fx => fx.visible))
           if (import.meta.env.VITE_DESIGN_CANONICAL_OPTICAL_DAMAGE !== '0' &&
-            renderOptions.rasterProfile === 'analytic' && damage.translationOnly === true &&
+            renderOptions.rasterProfile === 'analytic' && (damage.translationOnly === true ||
+              coldStartProgramsEnabled() && Array.isArray(damage.analyticDisplayDamage?.repairBlockers)) &&
             !damage.full && (damage.rects?.length ?? 0) > 2 && edited.length === 1 &&
             edited[0]?.kind === 'vector' && !edited[0].children.length &&
             edited[0].effects.every(effect => !effect.visible))
             canonicalOpticalDamage = true
           const offset=actualBefore&&laneState.interactionDocument&&pageTranslationCommit(actualBefore,laneState.interactionDocument,renderOptions.pageId,patch,paintDamage)
-          // This is private display reuse after an accepted native mutation,
-          // not renewal of an authored-document derivation receipt. Optional
-          // wire projection differences may withhold that public receipt even
-          // though these exact synchronized pixels and native translation proof
-          // remain valid. A deferred/unsynchronized source cannot qualify.
+          // Wire projection can withhold the public derivation receipt even
+          // when synchronized pixels and a native pose proof permit display
+          // reuse. An affine edit also needs both expanded stroke outlines.
+          // A deferred or unsynchronized source cannot qualify.
           const synchronizedPixels=!wasDeferred&&!!actualBefore&&actualBefore===priorAuthoredDocument
           const nativeDamage = damage.analyticDisplayDamage
           if (canonicalOpticalDamage && requestAnalyticDamage && synchronizedPixels &&
@@ -2989,7 +2989,7 @@ tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillP
             canonicalTileRepair = import.meta.env.VITE_DESIGN_CANONICAL_TILE_SCISSOR !== '0' && scoped &&
               disjointNativeRepair(scoped, nativeDamage.repairBlockers)
               ? { before:priorPixelOwner, after:kernel.contentIdentity, pageId:renderOptions.pageId, node:edited[0]!.id, damage:scoped } : undefined
-            if (import.meta.env.VITE_DESIGN_CANONICAL_TILE_HISTORY !== '0' && canonicalTileRepair &&
+            if (damage.translationOnly && import.meta.env.VITE_DESIGN_CANONICAL_TILE_HISTORY !== '0' && canonicalTileRepair &&
                 actualBefore && tileOwner?.documentId === actualBefore.id &&
                 Number.isSafeInteger(tileOwner.sessionEpoch) && gpu?.driver.restoreExactRasterOwner) {
               const prior = canonicalTileHistory

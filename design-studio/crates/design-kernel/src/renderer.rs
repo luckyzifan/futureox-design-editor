@@ -1601,8 +1601,7 @@ impl Engine {
                 &transforms,
                 &self.fonts,
             ) {
-                let computed_display = if translation
-                    && !damage.full
+                let computed_display = if !damage.full
                     && let Some((native_zoom, _)) = &display_damage
                     && damage.rects.as_ref().is_some_and(|rects| rects.len() > 2)
                     && patch.nodes.len() == 1
@@ -1862,7 +1861,7 @@ impl Engine {
                 damage.rects = None;
             }
         }
-        if translation
+        if pose.is_some()
             && !in_sketch_mask_chain
             && !damage.full
             && let Some((native_zoom, display_damage)) = display_damage
@@ -1876,7 +1875,7 @@ impl Engine {
                 .get(id)
                 .zip(resolved.nodes.get(id))
                 .and_then(|(old, derived)| {
-                    Self::resolved_pose_transform(old, moved, derived, false)
+                    Self::resolved_pose_transform(old, moved, derived, !translation)
                 })
                 .unwrap_or(moved.transform);
             *display_damage = crate::dirty_region::analytic_display_damage(

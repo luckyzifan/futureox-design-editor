@@ -9,7 +9,8 @@ let gpuBudgetMaxMiB = 4096
 if (gpuBudgetMaxArguments.length) {
   const rawMax = gpuBudgetMaxArguments.length === 1 ? gpuBudgetMaxArguments[0].slice(gpuBudgetMaxPrefix.length) : ''
   gpuBudgetMaxMiB = Number(rawMax)
-  if (gpuBudgetMaxArguments.length !== 1 || !/^[1-9][0-9]*$/.test(rawMax) || !Number.isSafeInteger(gpuBudgetMaxMiB) || gpuBudgetMaxMiB < 256 || gpuBudgetMaxMiB > 65536) throw new TypeError('Invalid trusted GPU budget ceiling')
+  const limit = process.platform === 'win32' ? 4096 : 65536
+  if (gpuBudgetMaxArguments.length !== 1 || !/^[1-9][0-9]*$/.test(rawMax) || !Number.isSafeInteger(gpuBudgetMaxMiB) || gpuBudgetMaxMiB < 256 || gpuBudgetMaxMiB > limit) throw new TypeError('Invalid trusted GPU budget ceiling')
 }
 const gpuBudgetPrefix = '--core-gpu-working-budget-mib='
 const gpuBudgetArguments = process.argv.filter(value => value === '--core-gpu-working-budget-mib' || value.startsWith(gpuBudgetPrefix))
