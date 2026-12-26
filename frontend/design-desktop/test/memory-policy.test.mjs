@@ -204,3 +204,13 @@ test('aggregate pressure deduplicates owned processes, preserves renderer-only p
   assert.deepEqual(signals, ['elevated', 'over', 'over'].map(level => ['design-desktop:memory-pressure', { level }]))
   assert.equal(trims, 3)
 })
+
+test('a constrained process never budgets more for the renderer than for all processes', () => {
+  const input = { documentMemoryBytes: 2 * GiB, total: 32 * GiB, available: 4 * GiB, constrained: GiB }
+  const policy = selectMemoryGovernorPolicy(input)
+  assert.equal(policy.groupBudgetBytes, 768 * MiB)
+  assert.equal(policy.rendererBudgetBytes, policy.groupBudgetBytes)
+  assert.throws(() => selectMemoryGovernorPolicy({ ...input, configured: '1024' }), TypeError)
+  const tiny = selectMemoryGovernorPolicy({ ...input, constrained: 384 * MiB })
+  assert.ok(tiny.rendererBudgetBytes <= tiny.groupBudgetBytes && tiny.groupBudgetBytes <= 384 * MiB)
+})

@@ -6,6 +6,7 @@ import { renameWithRetrySync, writeFileAtomic } from './atomic-replace.mjs'
 import { DIAGNOSTIC_BYTES, mergeDiagnosticStates, parseDiagnosticExport, parseDiagnostics } from './diagnostic-store.mjs'
 
 const FILENAME = 'local-errors-v1.json'
+const PENDING_FILENAME = '.local-errors-v1.pending.json'
 const LOCK_FILENAME = '.local-errors-v1.lock'
 const ASYNC_LOCK_TIMEOUT_MS = 3000
 const SYNC_LOCK_TIMEOUT_MS = 1000
@@ -140,7 +141,8 @@ async function readBounded(filename, limit = DIAGNOSTIC_BYTES) {
 }
 
 function acquireLockSync(directory) {
-  const lockPath = path.join(directory, LOCK_FILENAME)
+  const lockPath = path.resolve(directory, LOCK_FILENAME)
+  if (heldLocks.has(lockPath)) throw Object.assign(new Error('Diagnostic storage busy'), { code: 'BUSY' })
   const deadline = Date.now() + SYNC_LOCK_TIMEOUT_MS
   for (;;) {
     try {
@@ -169,7 +171,7 @@ function acquireLockSync(directory) {
 }
 
 async function acquireLock(directory) {
-  const lockPath = path.join(directory, LOCK_FILENAME)
+  const lockPath = path.resolve(directory, LOCK_FILENAME)
   const deadline = Date.now() + ASYNC_LOCK_TIMEOUT_MS
   for (;;) {
     try {
@@ -178,13 +180,18 @@ async function acquireLock(directory) {
       heldLocks.add(lockPath)
       try {
         try { await file.writeFile(`${process.pid}\n`) } finally { await file.close() }
+        foldPendingCrash(directory)
       } catch (error) {
-        heldLocks.delete(lockPath)
+        try { unlinkSync(lockPath) } finally { heldLocks.delete(lockPath) }
         throw error
       }
-      return async () => {
-        try { await rm(lockPath, { force: true }) }
-        finally { heldLocks.delete(lockPath) }
+      return () => {
+        // Do not yield between draining this process's crash journal and
+        // releasing ownership, including when a mutator or disk write failed.
+        try { foldPendingCrash(directory) }
+        finally {
+          try { unlinkSync(lockPath) } finally { heldLocks.delete(lockPath) }
+        }
       }
     } catch (error) {
       if (error?.code !== 'EEXIST') throw error
@@ -233,13 +240,36 @@ function writeReplaceSync(directory, filename, data) {
   }
 }
 
+function mergePendingCrash(raw, pending) {
+  const journal = parseDiagnostics(pending)
+  let current = null
+  if (raw != null) {
+    try { current = parseDiagnostics(raw) } catch { /* Recover the bounded crash records. */ }
+  }
+  return JSON.stringify(mergeDiagnosticStates(current, journal))
+}
+
+// A fatal callback cannot wait for an async mutator on its own event loop.
+// Journal under the already-held lock. If the process exits before release,
+// the next reader sees the crash and the next lock holder folds it in.
+function foldPendingCrash(directory) {
+  const journal = path.join(directory, PENDING_FILENAME)
+  const pending = readBoundedSync(journal)
+  if (pending === null) return
+  const filename = path.join(directory, FILENAME)
+  writeReplaceSync(directory, filename, mergePendingCrash(readBoundedSync(filename), pending))
+  unlinkSync(journal)
+}
+
 /** Synchronous atomic merge for fatal host crashes (Node exits immediately
  * after uncaughtExceptionMonitor returns; Promise I/O never completes). */
 export function appendDiagnosticSync(directory, row) {
-  const filename = path.join(directory, FILENAME)
   ensureOwnerDirectorySync(directory)
-  const release = acquireLockSync(directory)
+  const nested = heldLocks.has(path.resolve(directory, LOCK_FILENAME))
+  const filename = path.join(directory, nested ? PENDING_FILENAME : FILENAME)
+  const release = nested ? null : acquireLockSync(directory)
   try {
+    if (!nested) foldPendingCrash(directory)
     checkOwnerFileSync(filename)
     const raw = readBoundedSync(filename)
     let state = { schema: 1, dropped: 0, records: [] }
@@ -251,7 +281,7 @@ export function appendDiagnosticSync(directory, row) {
     writeReplaceSync(directory, filename, safe)
     return parseDiagnostics(safe)
   } finally {
-    release()
+    release?.()
   }
 }
 
@@ -266,7 +296,9 @@ export function diagnosticFileAdapter(directory) {
       await tail
       try {
         await checkOwnerDirectory(directory)
-        return await readBounded(filename)
+        const pending = await readBounded(path.join(directory, PENDING_FILENAME))
+        const raw = await readBounded(filename)
+        return pending === null ? raw : mergePendingCrash(raw, pending)
       } catch (error) {
         if (error?.code === 'ENOENT') return null
         throw error

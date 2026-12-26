@@ -1957,7 +1957,7 @@ register('text-command', async (value) => {
 }, false)
 register('clipboard-read', async (value) => {
   if (value !== undefined) throw new Error('Unexpected arguments')
-  return {status:'ok',...await readDesignClipboard(clipboard,hostResourceLimits().maxClipboardPacketBytes)}
+  return {status:'ok',...await readDesignClipboard(clipboard,hostResourceLimits().maxClipboardPacketBytes,nativeImage)}
 }, false)
 register('clipboard-write', async (value) => {
   const r=record(value,['forma','text','svg','image'])

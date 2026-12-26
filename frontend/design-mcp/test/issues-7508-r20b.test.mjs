@@ -305,3 +305,20 @@ test('#7508 selectSvgAssetNodes selects nested Frame>Group>Vector as outer icon 
   assert.equal(collected.has('var-hidden-stroke'), false)
   assert.equal(collected.has('var-hidden-effect'), false)
 })
+
+test('protected pages survive malformed siblings and archived roots must be genuine components', async () => {
+  const { protectedPageIds, validArchivedComponents } = await import('../src/protected-pages.mjs')
+  const doc = { designSystem: { libraries: [], sketchContainers: {
+    figDocument: { internalPages: ['secret', ''] }, sketchAuxiliaryPages: { aux: true, '': true },
+  } } }
+  assert.deepEqual(protectedPageIds(doc, { strict: false }).hidden, new Set(['secret', 'aux']))
+  for (const bad of [{ pages: 'bad' }, { pages: [{ id: 'page', internalOnly: 'true' }] },
+    { designSystem: { sketchContainers: { sketchAuxiliaryPages: { '': true } } } }]) {
+    assert.ok(protectedPageIds(bad).error)
+  }
+  assert.equal(validArchivedComponents({ nodes: null }, new Set()), false)
+  const root = { id: 'master', kind: 'frame', children: [], component: {} }
+  for (const invalid of [{ component: 'bad' }, { instanceOrigin: {} }, { component: null, componentSet: true }]) {
+    assert.equal(validArchivedComponents({ nodeCount: 1, nodes: { master: { ...root, ...invalid } } }, new Set()), false)
+  }
+})
