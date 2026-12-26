@@ -1,0 +1,84 @@
+// Only immutable, built-in WGSL enters these caches. No scene, uniforms,
+// bindings, labels derived from documents or persistent driver blobs.
+import { compositorSpecialization, type WgslStageEntry } from './wgsl-specialization'
+
+const maxPrograms = 4
+const maxChars = 2 * 1024 * 1024
+
+type Recipe = {
+  source: string
+  signature: string
+  program: ReturnType<typeof compositorSpecialization>
+  chars: number
+}
+
+const recipes: Recipe[] = []
+
+/** A fresh device in the same worker can reuse the CPU transformation.
+ * Compare the entire assembled source and ordered entry/constant list.
+ * The driver may bind different formats to the same entry, but those
+ * pipelines and layouts remain with its device-owned pipeline registry. */
+export function windowsCompositor(source: string, requests: readonly WgslStageEntry[]) {
+  const signature = JSON.stringify(requests.map(({ entryPoint, constants }) =>
+    [entryPoint, Object.entries(constants ?? {})]))
+  const index = recipes.findIndex(value => value.source === source && value.signature === signature)
+  if (index >= 0) {
+    const hit = recipes.splice(index, 1)[0]
+    if (hit) {
+      recipes.push(hit)
+      return hit.program
+    }
+  }
+  const program = Object.freeze(compositorSpecialization(source, requests))
+  const chars = source.length + signature.length + program.code.length
+  if (chars <= maxChars) {
+    let used = recipes.reduce((n, entry) => n + entry.chars, 0)
+    while (recipes.length >= maxPrograms || used + chars > maxChars) {
+      const oldest = recipes.shift()
+      if (!oldest) break
+      used -= oldest.chars
+    }
+    recipes.push({ source, signature, program, chars })
+  }
+  return program
+}
+
+type Checked = { module: GPUShaderModule; errors: GPUCompilationMessage[] }
+type Modules = Map<string, Promise<Checked>>
+const devices = new WeakMap<GPUDevice, Modules>()
+
+async function check(device: GPUDevice, code: string, label: string): Promise<Checked> {
+  const module = device.createShaderModule(label ? { code, label } : { code })
+  const info = await module.getCompilationInfo()
+  return { module, errors: info.messages.filter(message => message.type === 'error') }
+}
+
+/** Deduplicate validation and shader creation per live device. A rejected
+ * validation can be retried, and cannot evict a newer request for the code. */
+export function checkedShader(device: GPUDevice, code: string, label: string, cache: boolean) {
+  if (!cache || code.length > maxChars / maxPrograms) return check(device, code, label)
+  let entries = devices.get(device)
+  if (!entries) {
+    entries = new Map()
+    devices.set(device, entries)
+    void device.lost.then(() => devices.delete(device))
+  }
+  const modules = entries
+  const hit = modules.get(code)
+  if (hit) {
+    modules.delete(code)
+    modules.set(code, hit)
+    return hit
+  }
+  if (modules.size >= maxPrograms) {
+    const oldest = modules.keys().next()
+    if (!oldest.done) modules.delete(oldest.value)
+  }
+  const pending = check(device, code, label)
+  modules.set(code, pending)
+  function forget() {
+    if (modules.get(code) === pending) modules.delete(code)
+  }
+  void pending.then(({ errors }) => { if (errors.length) forget() }, forget)
+  return pending
+}

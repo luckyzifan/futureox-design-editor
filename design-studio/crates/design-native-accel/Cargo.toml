@@ -23,3 +23,7 @@ cc = { version = "1.11.0", features = ["parallel"] }
 
 [features]
 cuda-preview = []
+
+[[example]]
+name = "wasm_shadow"
+crate-type = ["cdylib"]

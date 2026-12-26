@@ -2,8 +2,8 @@
 //! shadow-alpha tint, JPEG RGB24 flat-block, and exact binary64 8x8 DCT-II
 //! quantization kernels (`csrc/surface_ops_simd.c`).
 //!
-//! All native targets route through the C11 SIMD kernels; `wasm32` builds use
-//! the bit-identical pure-Rust scalar reference implementations below.
+//! Native targets use C11 kernels. Wasm SIMD accelerates alpha scanning and
+//! tinting with a portable scalar fallback for modules without simd128.
 
 use futureox_design_foundation::pixel::Pixel;
 
@@ -61,6 +61,40 @@ unsafe extern "C" {
     );
 }
 
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+mod wasm_shadow {
+    use super::{Pixel, scalar_surface_alpha_all_finite};
+    use core::arch::wasm32::*;
+
+    #[inline]
+    pub(super) fn finite(pixels: &[Pixel]) -> bool {
+        let mut groups = pixels.chunks_exact(4);
+        let inf = f32x4_splat(f32::INFINITY);
+        for group in &mut groups {
+            let alpha = f32x4(group[0].0[3], group[1].0[3], group[2].0[3], group[3].0[3]);
+            if !i32x4_all_true(f32x4_lt(f32x4_abs(alpha), inf)) {
+                return false;
+            }
+        }
+        scalar_surface_alpha_all_finite(groups.remainder())
+    }
+
+    #[inline]
+    pub(super) fn tint(src: &[Pixel], dst: &mut [Pixel], paint: Pixel) {
+        let [r, g, b, a] = paint.0;
+        let rgba = f32x4(r, g, b, a);
+        for (sample, output) in src.iter().zip(dst) {
+            let alpha = sample.0[3];
+            // Clear only the sign of zero before multiplying, including
+            // negative HDR colors. Do not clamp, reassociate or use FMA.
+            let scale = f32x4_splat(if alpha == 0. { 0. } else { alpha });
+            // SAFETY: one unaligned 16-byte store fills exactly this mutable
+            // Pixel. Its four adjacent f32 values have no padding.
+            unsafe { v128_store(output.0.as_mut_ptr().cast(), f32x4_mul(rgba, scale)) }
+        }
+    }
+}
+
 /// Scalar reference for [`surface_alpha_all_finite`].
 #[inline]
 pub fn scalar_surface_alpha_all_finite(pixels: &[Pixel]) -> bool {
@@ -85,7 +119,11 @@ pub fn surface_alpha_all_finite(pixels: &[Pixel]) -> bool {
             ) != 0
         }
     }
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        wasm_shadow::finite(pixels)
+    }
+    #[cfg(all(target_arch = "wasm32", not(target_feature = "simd128")))]
     {
         scalar_surface_alpha_all_finite(pixels)
     }
@@ -124,10 +162,10 @@ pub fn shadow_alpha_tint_row(src: &[Pixel], dst: &mut [Pixel], paint: Pixel) {
             );
         }
     }
-    #[cfg(target_arch = "wasm32")]
-    {
-        scalar_shadow_alpha_tint_row(src, dst, paint);
-    }
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    wasm_shadow::tint(src, dst, paint);
+    #[cfg(all(target_arch = "wasm32", not(target_feature = "simd128")))]
+    scalar_shadow_alpha_tint_row(src, dst, paint);
 }
 
 /// Tint `row_count` strided scanlines behind one native FFI call. Each row
@@ -188,7 +226,7 @@ pub fn shadow_alpha_tint_rows(
         for row in 0..row_count {
             let s = row * src_stride;
             let d = row * dst_stride;
-            scalar_shadow_alpha_tint_row(
+            shadow_alpha_tint_row(
                 &src[s..s + pixel_count],
                 &mut dst[d..d + pixel_count],
                 paint,

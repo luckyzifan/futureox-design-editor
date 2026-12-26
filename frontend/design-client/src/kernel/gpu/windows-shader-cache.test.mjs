@@ -1,0 +1,117 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import test from 'node:test'
+import { constantCompositorModes } from './compositor-modes.ts'
+import { scalarCoverageSource } from './scalar-coverage.ts'
+import { compositorSpecialization, translatorSamplingSource } from './wgsl-specialization.ts'
+import { checkedShader, windowsCompositor } from './windows-shader-cache.ts'
+
+const request = mode => ({ entryPoint: 'fragment', constants: { COMPOSITOR_MODE: mode } })
+const root = new URL('../../../../../design-studio/crates/design-gpu-packet/shaders/', import.meta.url)
+const read = name => readFileSync(new URL(name, root), 'utf8')
+const source = translatorSamplingSource(scalarCoverageSource([
+  'const BYTE_SURFACE:bool=false;',
+  read('sampling.wgsl'),
+  'fn rationalBlur(point:vec2<f32>,axis:vec2<f32>)->vec4<f32>{return vec4<f32>(0);}',
+  read('vector.wgsl'),
+].join('\n')), true)
+
+test('Windows recipes reuse the exact managed source, bindings and entry order', t => {
+  const entries = constantCompositorModes.map(request)
+  const direct = compositorSpecialization(source, entries)
+  const recipe = windowsCompositor(source, entries)
+  assert.ok(Object.isFrozen(recipe))
+  assert.equal(recipe.code, direct.code)
+  assert.equal(recipe.entries, direct.entries)
+  for (const { entryPoint, constants } of entries) {
+    assert.deepEqual(recipe.entry(entryPoint, constants), direct.entry(entryPoint, constants))
+  }
+  const copy = structuredClone(entries)
+  assert.equal(windowsCompositor(source, copy), recipe)
+  if (process.env.FUTUREOX_TEST_SHADER_TIMINGS === '1') {
+    // Informational CPU measurements only. Never gate on wall-clock time.
+    const build = [], hit = []
+    for (let i = 0; i < 11; i++) {
+      const text = [' ', source].join('').slice(1)
+      const start = performance.now()
+      const control = compositorSpecialization(text, copy)
+      const middle = performance.now()
+      const cached = windowsCompositor(text, copy)
+      const end = performance.now()
+      assert.equal(cached, recipe)
+      assert.equal(control.code, cached.code)
+      build.push(middle - start)
+      hit.push(end - middle)
+    }
+    const median = times => times.sort((a, b) => a - b)[5].toFixed(3)
+    t.diagnostic(`WGSL CPU median ms for ${recipe.entries} entries, build ${median(build)}, hit ${median(hit)}`)
+  }
+  const modes = windowsCompositor(source, [request(2), request(3)])
+  assert.notEqual(windowsCompositor(source, [request(3), request(2)]), modes)
+  assert.notEqual(windowsCompositor(source, [request(2), request(8)]), modes)
+  assert.notEqual(windowsCompositor(source + '\n', [request(2), request(3)]), modes)
+  assert.throws(() => windowsCompositor(source, [request(NaN)]))
+})
+
+test('Windows recipes evict the least recently used source and bypass oversized programs', () => {
+  const get = id => windowsCompositor('const v = ' + id + ';', [])
+  const a = get(1), b = get(2)
+  get(3)
+  get(4)
+  assert.equal(get(1), a)
+  get(5)
+  assert.equal(get(1), a)
+  assert.notEqual(get(2), b)
+  const huge = '//'.padEnd(1024 * 1024 + 1, ' ')
+  assert.notEqual(windowsCompositor(huge, []), windowsCompositor(huge, []))
+})
+
+function mockDevice() {
+  const { promise: lost, resolve: lose } = Promise.withResolvers()
+  return {
+    lost, lose, created: 0,
+    createShaderModule() {
+      this.created++
+      return { getCompilationInfo: async () => ({ messages: [] }) }
+    },
+  }
+}
+
+test('shader validation shares pending work only on one live device with caching enabled', async () => {
+  const gpu = mockDevice()
+  const check = (code, enabled = true) => checkedShader(gpu, code, '', enabled)
+  const first = check('A')
+  assert.equal(check('A'), first)
+  assert.notEqual(await checkedShader(mockDevice(), 'A', '', true), await first)
+  assert.notEqual(await check('A', false), await first)
+  assert.equal(gpu.created, 2)
+  const second = check('B')
+  await Promise.all([check('C'), check('D')])
+  assert.equal(check('A'), first)
+  await check('E')
+  assert.notEqual(check('B'), second)
+  assert.equal(check('A'), first)
+  gpu.lose()
+  await gpu.lost
+  assert.notEqual(check('A'), first)
+  const large = 'X'.repeat(524289)
+  assert.notEqual(check(large), check(large))
+})
+
+test('failed validation can retry and a late rejection cannot evict a newer shader', async () => {
+  const gpu = mockDevice()
+  const check = code => checkedShader(gpu, code, '', true)
+  const create = gpu.createShaderModule
+  gpu.createShaderModule = () => ({ getCompilationInfo: async () => ({ messages: [{ type: 'error' }] }) })
+  assert.equal((await check('A')).errors.length, 1)
+  const deferred = Promise.withResolvers()
+  gpu.createShaderModule = () => ({ getCompilationInfo: () => deferred.promise })
+  const pending = check('A')
+  gpu.createShaderModule = create
+  await Promise.all(['B', 'C', 'D', 'E'].map(check))
+  const next = check('A')
+  deferred.reject(Error('device lost'))
+  await assert.rejects(pending, /device lost/)
+  assert.equal(check('A'), next)
+  assert.deepEqual((await next).errors, [])
+})

@@ -66,7 +66,11 @@ fn dispatch_is_bounded_and_keeps_the_selected_body() {
         take_block(body).unwrap().0.to_owned()
     };
     for mode in 0..=MAX_FLOAT_PAINT_MODE {
-        let selected = shade(&specialize(shader, mode, mode).unwrap());
+        let original = specialize(shader, mode, mode).unwrap();
+        let compact = reachable::paint_source(&original).unwrap();
+        validate(&compact);
+        let selected = shade(&original);
+        assert_eq!(shade(&compact), selected);
         assert!(!selected.contains("return materialTexture(p);"));
         assert_eq!(selected.contains("return analyticGlass(p);"), mode == 34);
         assert_eq!(
@@ -128,9 +132,81 @@ fn float_material_slots_preserve_the_original_exact_taps_and_reject_drift() {
 }
 
 #[test]
+fn reachable_programs_keep_all_three_entries_and_only_relevant_helpers() {
+    let shader = futureox_design_kernel::gpu::VECTOR_SHADER;
+    let simple = specialize(shader, 2, SOLID).unwrap();
+    let compact = reachable::paint_source(&simple).unwrap();
+    assert!(compact.len() < simple.len() / 2);
+    for entry in ["fn quad(", "fn fragment(", "fn fragmentPlanes("] {
+        assert!(compact.contains(entry));
+    }
+    for unused in [
+        "fn fragmentPlanesCopy(",
+        "fn analyticGlass(",
+        "fn materialTexture(",
+    ] {
+        assert!(!compact.contains(unused));
+    }
+    assert!(reachable::paint_source(&simple.replace("@vertex fn", "@vertex\nfn")).is_none());
+    assert!(reachable::paint_source("fn shader(){}").is_none());
+    assert!(reachable::paint_source(&format!("{simple}\nfn a(){{}} fn b(){{}}")).is_none());
+    for (mode, key) in [(34, EXACT_ANALYTIC_GLASS), (8, EXACT_TEXTURE)] {
+        let original = specialize(shader, mode, key).unwrap();
+        let small = reachable::paint_source(&original).unwrap();
+        assert!(small.contains("fn materialSample("));
+        validate(&small);
+    }
+}
+
+#[test]
+fn device_resolve_keeps_the_four_original_device_samples() {
+    let mut u = [0.; 256];
+    assert_eq!(slot(24, &u), DEVICE_RESOLVE);
+    for i in [240, 253] {
+        for flag in [1., 0.5, f32::NAN] {
+            u[i] = flag;
+            assert_eq!(slot(24, &u), 24);
+        }
+        u[i] = 0.;
+    }
+    let shader = futureox_design_kernel::gpu::BYTE_VECTOR_SHADER;
+    let source = specialize(shader, 24, DEVICE_RESOLVE).unwrap();
+    let compact = reachable::paint_source(&source).unwrap();
+    assert!(!compact.contains("softwareSpatialTaps("));
+    assert!(!compact.contains("resolveFour("));
+    assert_eq!(compact.matches("figmaDevicePair(source").count(), 4);
+    assert!(
+        specialize(
+            &shader.replace("if(softwareRasterByte()){", "if(true){"),
+            24,
+            DEVICE_RESOLVE
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn ray_pair_requires_both_original_exact_calls() {
+    let original = futureox_design_kernel::gpu::VECTOR_SHADER;
+    let mut source = original.to_owned();
+    compact_ray_pair(&mut source).unwrap();
+    // Nested dynamic vector stores can fail during DX12 pipeline creation.
+    assert!(source.contains("pair=select(pair,vec2<f32>(value),vec2<bool>(i==0u,i==1u));"));
+    validate(&source);
+    let mut drift = original.replace("vec4<f32>(a.w,b.w,c.w,d.w)", "vec4<f32>(a.x,b.w,c.w,d.w)");
+    assert!(compact_ray_pair(&mut drift).is_err());
+}
+
+#[test]
 fn windows_shaders_validate_for_both_compilers_and_byte_and_float_surfaces() {
     for compiler in ["fxc", "dynamic-dxc"] {
         let (programs, area, filter) = sources(true, Some(compiler), false).unwrap();
+        assert_eq!(
+            programs
+                .float
+                .contains("let lane=select(channel,3u,i==1u);"),
+            compiler == "fxc",
+        );
         validate(&area);
         validate(&filter);
         let float = programs.float.replace("\r\n", "\n").replace('\n', "\r\n");
@@ -149,17 +225,22 @@ fn windows_shaders_validate_for_both_compilers_and_byte_and_float_surfaces() {
             (25, POINT_REPLACE),
             (34, 34),
         ] {
-            validate(&specialize(&float, mode, key).unwrap());
+            let full = specialize(&float, mode, key).unwrap();
+            validate(&full);
+            validate(&reachable::paint_source(&full).unwrap());
         }
         for (mode, key) in [
             (2, 2),
             (16, SOLID_MASKED),
+            (24, DEVICE_RESOLVE),
             (3, NORMAL),
             (8, 8),
             (11, 11),
             (35, 35),
         ] {
-            validate(&specialize(&programs.byte, mode, key).unwrap());
+            let full = specialize(&programs.byte, mode, key).unwrap();
+            validate(&full);
+            validate(&reachable::paint_source(&full).unwrap());
         }
     }
 }
