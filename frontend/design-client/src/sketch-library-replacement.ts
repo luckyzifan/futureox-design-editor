@@ -4,7 +4,7 @@ import { bumpStyleEffectsSchema, type LayerStyle } from './sketch-layer-style'
 import { applySharedCorners } from './sketch-shared-corners'
 import { applySharedFade, readSharedStyleFade } from './sketch-shared-fade'
 import { clearSketchStyleBindings, clearSketchStyleCornerBindings } from './sketch-style-variable-bindings'
-import { remapInstance, swapInstance } from './components'
+import { effectiveComponentProperties, remapInstance, swapInstance } from './components'
 import { equalValue } from './document-patch'
 import { installLibrary, isSketchLayoutReceiptBinding, uninstallLibrary, type LibraryPackage } from './design-system'
 import type { Editor } from './engine'
@@ -47,6 +47,72 @@ function catalog(doc:DesignDocument,library:Library,parents:ParentMap) {
     byPath.set(key,[...byPath.get(key)??[],id])
   }
   return {byId,byPath,owned}
+}
+
+function asPlainRecord(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : undefined
+}
+
+function resolveOverrideComponentId(
+  doc: DesignDocument,
+  owner: DesignNode,
+  overrideKey: string,
+  ov: Record<string, unknown>,
+): string | undefined {
+  const instance = owner.instance
+  if (!instance) return undefined
+  if (overrideKey === '$root') return instance.componentId
+  if (typeof ov.swapComponent === 'string' && doc.nodes[ov.swapComponent]?.component) return ov.swapComponent
+  const segments = overrideKey.split('/')
+  let currentCompId: string | undefined = instance.componentId
+  let currentPropValues: Record<string, unknown> = {
+    ...(instance.propertyValues ?? {}),
+    ...(asPlainRecord(instance.overrides.$root?.propertyValues) ?? {}),
+  }
+  for (let i = 0; i < segments.length; i++) {
+    const comp = currentCompId ? doc.nodes[currentCompId] : undefined
+    if (!comp?.component) { currentCompId = undefined; break }
+    const seg = segments[i]
+    const stack = [...comp.children]
+    let matched: DesignNode | undefined
+    while (stack.length) {
+      const childId = stack.pop()
+      const child = childId ? doc.nodes[childId] : undefined
+      if (!child || child.instanceOrigin) continue
+      if ((child.componentKey || child.id) === seg) { matched = child; break }
+      if (!child.instance) {
+        for (const grandchild of child.children) stack.push(grandchild)
+      }
+    }
+    if (!matched) { currentCompId = undefined; break }
+    let nextCompId = matched.instance?.componentId
+    const props = effectiveComponentProperties(doc, comp.id)
+    for (const [propId, prop] of Object.entries(props)) {
+      if (prop.kind !== 'instance-swap' || prop.unbound) continue
+      const targets = [prop.targetKey, ...(prop.alsoTargets ?? []), ...(prop.variantTargets?.[comp.id] ?? [])]
+      if (!targets.includes(seg) && !targets.includes(matched.id)) continue
+      const candidate = typeof currentPropValues[propId] === 'string' ? currentPropValues[propId] : prop.defaultValue
+      if (typeof candidate === 'string' && doc.nodes[candidate]?.component) nextCompId = candidate
+    }
+    const prefix = segments.slice(0, i + 1).join('/')
+    const swapped = instance.overrides[prefix]?.swapComponent
+    if (typeof swapped === 'string' && doc.nodes[swapped]?.component) nextCompId = swapped
+    if (i === segments.length - 1) return nextCompId
+    const sameMaster = nextCompId === matched.instance?.componentId
+    currentCompId = nextCompId
+    currentPropValues = {
+      ...(sameMaster ? (matched.instance?.propertyValues ?? {}) : {}),
+      ...(asPlainRecord(instance.overrides[prefix]?.propertyValues) ?? {}),
+    }
+  }
+  for (const candidate of Object.values(doc.nodes)) {
+    if (candidate.instanceOrigin?.owner === owner.id && candidate.instanceOrigin.key === overrideKey) {
+      return candidate.instance?.componentId
+    }
+  }
+  return undefined
 }
 
 /** Explicit replacement between two already-installed, complete libraries.
@@ -105,9 +171,13 @@ export function previewLibrarySwaps(doc:DesignDocument,from:string,to:string,sel
     }
     try {
       if (!opts) remapInstance(doc,placement.instance!,target,'en')
-      else if (opts.overrideKey !== undefined) {
+      else if (opts.overrideKey !== undefined && opts.propertyKey === undefined) {
         const sub=subOverridesFor(placement.instance!,opts.overrideKey)
-        if (Object.keys(sub).length) remapInstance(doc,{componentId:source,overrides:sub,propertyValues:{}},target,'en')
+        const ovPropValues = asPlainRecord(placement.instance?.overrides[opts.overrideKey]?.propertyValues)
+        const propertyValues = (ovPropValues ?? {}) as ComponentInstance['propertyValues']
+        if (Object.keys(sub).length || Object.keys(propertyValues).length) {
+          remapInstance(doc,{componentId:source,overrides:sub,propertyValues},target,'en')
+        }
       }
       row.to=target
     } catch { row.problem='incompatible' }
@@ -121,28 +191,50 @@ export function previewLibrarySwaps(doc:DesignDocument,from:string,to:string,sel
     }
     return keys
   }
+  const considerNestedPropertyValues = (placement: DesignNode, pageId: string, overrideKey: string, ov: Record<string, unknown>) => {
+    const propValues = asPlainRecord(ov.propertyValues)
+    if (!propValues) return
+    const targetCompId = resolveOverrideComponentId(doc, placement, overrideKey, ov)
+    if (!targetCompId) return
+    const nestedProps = effectiveComponentProperties(doc, targetCompId)
+    for (const [propertyKey, value] of Object.entries(propValues)) {
+      if (nestedProps[propertyKey]?.kind === 'instance-swap' && typeof value === 'string') {
+        consider(placement, pageId, value, { overrideKey, propertyKey })
+      }
+    }
+  }
+  const visited = new Set<string>()
   for (const page of doc.pages) {
     if (libraryPages.has(page.id)) continue
     const visit=(id:string,included:boolean)=>{
+      if (visited.has(id)) return
       const node=doc.nodes[id]
       if (!node || libraryNodes.has(id) || node.instanceOrigin) return
+      visited.add(id)
       const active=included || !!selected?.has(id)
       if (node.instance) {
         if (active) {
           consider(node,page.id,node.instance.componentId)
-          for (const [overrideKey,ov] of Object.entries(node.instance.overrides))
+          for (const [overrideKey,ov] of Object.entries(node.instance.overrides)) {
             if (typeof ov.swapComponent==='string') consider(node,page.id,ov.swapComponent,{overrideKey})
-          const props=doc.nodes[node.instance.componentId]?.component?.properties
-          if (props) for (const [propertyKey,value] of Object.entries(node.instance.propertyValues ?? {}))
+            considerNestedPropertyValues(node,page.id,overrideKey,ov)
+          }
+          const props=effectiveComponentProperties(doc,node.instance.componentId)
+          for (const [propertyKey,value] of Object.entries(node.instance.propertyValues ?? {}))
             if (props[propertyKey]?.kind==='instance-swap' && typeof value==='string')
               consider(node,page.id,value,{propertyKey})
         } else {
           const derived=selectedDerivedKeys(node.id)
-          if (derived?.size) for (const [overrideKey,ov] of Object.entries(node.instance.overrides))
-            if (derived.has(overrideKey) && typeof ov.swapComponent==='string')
-              consider(node,page.id,ov.swapComponent,{overrideKey})
+          if (derived?.size) for (const [overrideKey,ov] of Object.entries(node.instance.overrides)) {
+            if (!derived.has(overrideKey)) continue
+            if (typeof ov.swapComponent==='string') consider(node,page.id,ov.swapComponent,{overrideKey})
+            considerNestedPropertyValues(node,page.id,overrideKey,ov)
+          }
         }
         node.children.forEach(child=>visit(child,active))
+        for (const slotRoots of Object.values(node.instance.slotContents ?? {})) {
+          for (const slotRootId of slotRoots) visit(slotRootId, active)
+        }
         return
       }
       node.children.forEach(child=>visit(child,active))
@@ -249,11 +341,14 @@ export function previewLibraryResources(doc:DesignDocument, from:string, to:stri
     }
     return keys
   }
+  const visited = new Set<string>()
   for (const page of working.pages) {
     if(pages.has(page.id)) continue
     const visit=(id:string,within:boolean)=>{
+      if (visited.has(id)) return
       const n=working.nodes[id]
       if (!n || n.instanceOrigin || libraryNodes.has(id)) return
+      visited.add(id)
       const included=within||!!roots?.has(id)
       const check=(type:ResourceKind, field:string, source:string,
         targetRecord:{
@@ -342,6 +437,11 @@ export function previewLibraryResources(doc:DesignDocument, from:string, to:stri
         }
       }
       n.children.forEach(child=>visit(child,included))
+      if (n.instance?.slotContents) {
+        for (const slotRoots of Object.values(n.instance.slotContents)) {
+          for (const slotRootId of slotRoots) visit(slotRootId, included)
+        }
+      }
     }
     page.children.forEach(id=>visit(id,!roots))
   }
@@ -351,6 +451,7 @@ export function previewLibraryResources(doc:DesignDocument, from:string, to:stri
 function orderReplacementRows(rows: readonly AssetRow[]): AssetRow[] {
   const group = (row: AssetRow) => {
     if (row.kind !== undefined) return row.overrideKey !== undefined ? 0 : 2
+    if (row.overrideKey !== undefined && row.propertyKey !== undefined) return 0
     if (row.overrideKey !== undefined) return 1
     if (row.propertyKey !== undefined) return 3
     return 4
@@ -371,7 +472,13 @@ function applyReplacementRows(doc: DesignDocument, ordered: readonly AssetRow[],
     if (!n || !to) continue
     if (propertyKey!==undefined) {
       if (!n.instance) continue
-      n.instance.propertyValues[propertyKey]=to
+      if (overrideKey!==undefined) {
+        const ov=n.instance.overrides[overrideKey]
+        const values=asPlainRecord(ov?.propertyValues)
+        if (values) values[propertyKey]=to
+      } else {
+        n.instance.propertyValues[propertyKey]=to
+      }
       continue
     }
     if (overrideKey!==undefined) {
@@ -416,10 +523,14 @@ function applyReplacementRows(doc: DesignDocument, ordered: readonly AssetRow[],
       const sub:ComponentInstance['overrides']={}
       for(const [k,v] of Object.entries(n.instance.overrides))
         if(k.startsWith(head)) sub[k.slice(head.length)]=cloneValue(v)
-      if(Object.keys(sub).length && typeof ov.swapComponent==='string') {
-        const remapped=remapInstance(doc,{componentId:ov.swapComponent,overrides:sub,propertyValues:{}},to,locale)
+      const rawPropValues = asPlainRecord(ov.propertyValues)
+      const propValues = (rawPropValues ? cloneValue(rawPropValues) : {}) as ComponentInstance['propertyValues']
+      if((Object.keys(sub).length || Object.keys(propValues).length) && typeof ov.swapComponent==='string') {
+        const remapped=remapInstance(doc,{componentId:ov.swapComponent,overrides:sub,propertyValues:propValues},to,locale)
         for(const k of Object.keys(n.instance.overrides)) if(k.startsWith(head)) delete n.instance.overrides[k]
         for(const [k,v] of Object.entries(remapped.overrides)) n.instance.overrides[head+k]=v
+        if (Object.keys(remapped.propertyValues).length) ov.propertyValues=remapped.propertyValues
+        else delete ov.propertyValues
       }
       ov.swapComponent=to
       continue
@@ -539,6 +650,67 @@ export function replaceLibraryInstances(editor:Editor,base:DesignDocument,from:s
   }
 }
 
+/** Clear pre-materialization references to `from` on generated `instanceOrigin`
+ * nodes before `uninstallLibrary` runs inside the same transaction. Authored
+ * nodes are untouched, so `uninstallLibrary` still fails closed on any real
+ * remaining reference, and the kernel rematerializes every instance on commit. */
+function clearStaleMaterializedLibraryRefs(doc: DesignDocument, from: string) {
+  const system = doc.designSystem
+  const library = system?.libraries[from]
+  if (!system || !library) return
+  const prefix = `${from}/`
+  const libraryNodes = new Set([...Object.values(library.nodeMap), ...library.componentIds])
+  const sharedNodes = new Set<string>()
+  for (const [otherId, other] of Object.entries(system.libraries)) {
+    if (otherId === from) continue
+    for (const nodeId of [...Object.values(other.nodeMap), ...other.componentIds]) {
+      if (libraryNodes.has(nodeId)) sharedNodes.add(nodeId)
+    }
+  }
+  const removedNodes = new Set([...libraryNodes].filter(nodeId => !sharedNodes.has(nodeId)))
+  const foreign = (value: unknown) => typeof value === 'string' && (removedNodes.has(value) || value.startsWith(prefix))
+  const stripMap = (record: Record<string, unknown>) => {
+    for (const field of ['bindings', 'styleRefs'] as const) {
+      const map = asPlainRecord(record[field])
+      if (!map) continue
+      for (const [k, v] of Object.entries(map)) {
+        if (foreign(v)) delete map[k]
+      }
+      if (!Object.keys(map).length) delete record[field]
+    }
+    const modes = asPlainRecord(record.variableModes)
+    if (modes) {
+      for (const k of Object.keys(modes)) {
+        if (foreign(k)) delete modes[k]
+      }
+      if (!Object.keys(modes).length) delete record.variableModes
+    }
+  }
+  for (const node of Object.values(doc.nodes)) {
+    if (!node.instanceOrigin || removedNodes.has(node.id) || sharedNodes.has(node.id)) continue
+    stripMap(node as unknown as Record<string, unknown>)
+    if (!node.instance) continue
+    if (foreign(node.instance.componentId)) {
+      delete node.instance
+      continue
+    }
+    for (const [propKey, value] of Object.entries(node.instance.propertyValues ?? {})) {
+      if (foreign(value)) delete node.instance.propertyValues[propKey]
+    }
+    for (const ov of Object.values(node.instance.overrides ?? {})) {
+      if (foreign(ov.swapComponent)) delete ov.swapComponent
+      const propValues = asPlainRecord(ov.propertyValues)
+      if (propValues) {
+        for (const [propKey, value] of Object.entries(propValues)) {
+          if (foreign(value)) delete propValues[propKey]
+        }
+        if (!Object.keys(propValues).length) delete ov.propertyValues
+      }
+      stripMap(ov)
+    }
+  }
+}
+
 /** Replace the only installed external library with a newly prepared local
  * library file in one transaction. Same-ID files update in place; a different
  * library ID remaps every matching resource. A scoped selection or resource
@@ -569,7 +741,10 @@ export function replaceSingleLibraryWithPackage(editor: Editor, base: DesignDocu
       }
       const ordered = orderReplacementRows(rows)
       applyReplacementRows(draft, ordered, locale, keepSize)
-      if (!partial) uninstallLibrary(draft, from)
+      if (!partial) {
+        clearStaleMaterializedLibraryRefs(draft, from)
+        uninstallLibrary(draft, from)
+      }
     })
     return result.status === 'committed'
   } catch {
