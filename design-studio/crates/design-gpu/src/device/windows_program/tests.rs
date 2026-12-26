@@ -223,6 +223,7 @@ fn windows_shaders_validate_for_both_compilers_and_byte_and_float_surfaces() {
             (11, GLASS),
             (12, 12),
             (25, POINT_REPLACE),
+            (31, 31),
             (34, 34),
         ] {
             let full = specialize(&float, mode, key).unwrap();

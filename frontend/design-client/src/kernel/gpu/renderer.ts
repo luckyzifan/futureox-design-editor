@@ -75,7 +75,8 @@ import { inverse } from '../../geometry'
 import { EncodeYield } from './encode-yield'
 import { BYTE_RASTER_SLICE_PIXELS, OVERVIEW_SLICE_DRAWS, RASTER_SLICE_COMMANDS, MIN_ADAPTIVE_SLICE_COMMANDS } from './raster-queue-pacer'
 import { sceneIndex, selectionHas, opaqueSolidGroup, opaqueSolidRuns, boundedPaintGroup, hasOpaqueSolidGroups, sceneScale as scale, type SceneIndex } from './scene-index'
-import { sceneEffectScan } from './scene-effect-scan'
+import { deferTileBoxPrefix, sceneEffectScan } from './scene-effect-scan'
+import { coldStartProgramsEnabled } from './program-builds'
 import type { Driver, GpuAdmissionDiagnostic, Texture, Rect, GpuNode, GpuScene, PathMesh, GpuPaint, TextureReplayPlan, TextureSourcePlan } from './types'
 import { parameters, shaderBlendIndex, rect, intersect } from './types'
 import { opaquePainterStart, sourcePainterOrder } from './opaque-painter-prefix'
@@ -8272,9 +8273,8 @@ export class GpuRenderer {
     // Scene policy is installed synchronously before its async pipeline work.
     // Filter programs and image uploads can then prepare independently.
     const preparation = [this.prepareWithFailureOrigin(1, () => this.driver.prepareScene?.(scene, !readback && present, this.gradientFusionActive))]
-// The exact prefix can sum the same Gaussian boxes for colour and alpha
-    // at high density. The low-zoom admission defaults on at 800% and stays
-    // alpha-only; proof or scratch rejection still uses the rational box shader.
+    // High density admits colour and alpha. At 800% only shadows qualify.
+    // Proof or scratch rejection still uses the rational box shader.
     const zoom = scene.view?.zoom ?? 0
     const highZoom = zoom >= 32
     const shadowBoxLowZoom = import.meta.env.VITE_DESIGN_EXACT_SHADOW_BOX_LOW_ZOOM !== '0' && zoom >= 8
@@ -8284,8 +8284,7 @@ export class GpuRenderer {
       (highZoom ? effectScan.maxBoxEffectScaledRadius : effectScan.maxShadowScaledRadius) >= 2 * PREFIX_MIN_RADIUS
     this.analyticDisplayColorBoxes = analyticBoxes && highZoom
     this.analyticDisplayShadowBoxes = analyticBoxes && !highZoom
-    // Backdrop, layer blur and shadows that stay on marker 1 still emit the
-    // same uniform boxes. Prepare the integer prefix for those passes too.
+    // Marker 1 backdrop, layer blur and shadow passes also emit uniform boxes.
     // Gaussian marker 2 is unchanged and keeps its float selector.
     const exactPolicyOneBoxes = index.hasFilters && managedDisplay && this.optimized && !!scene.output &&
       scene.coherentSamples === false && !scene.colorManagement && !scene.integratedBlur &&
@@ -8293,8 +8292,9 @@ export class GpuRenderer {
       effectScan.maxBoxEffectScaledRadius >= 2 * POLICY1_BOX_PREFIX_MIN_RADIUS
     if (index.hasFilters) {
       const regionalBoxes = highZoom && effectScan.hasAnalyticRegion
+      const deferBoxes = highZoom && deferTileBoxPrefix(coldStartProgramsEnabled(), scene, effectScan)
       preparation.push(this.prepareWithFailureOrigin(2, () => this.driver.prepareFilters?.(Boolean(this.prefixAllowed && this.optimized &&
-        this.driver.managed && (scene.integratedBlur && index.hasPrefixFilter || regionalBoxes || analyticBoxes || exactPolicyOneBoxes)))))
+        this.driver.managed && (scene.integratedBlur && index.hasPrefixFilter || regionalBoxes || !deferBoxes && (analyticBoxes || exactPolicyOneBoxes))))))
     }
     preparation.push(this.loadImages(scene))
     const prepared = await Promise.allSettled(preparation)
