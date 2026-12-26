@@ -2,7 +2,7 @@ import type { DesignDocument } from './model'
 import { freezeTrustedJsonDocumentInTasks } from './immutable-document'
 
 const maxRows = 1024
-const targetBytes = 512 * 1024
+const targetBytes = 320 * 1024
 type Prepared = { document: DesignDocument; validatedJson: string }
 type Stream = { nodeCount: number; port: MessagePort }
 
@@ -55,29 +55,54 @@ export function receivePrepared(
     port.onmessage = port.onmessageerror = null
     port.close()
   }
-  port.onmessageerror = () => reject(invalid())
-  port.onmessage = async ({ data }) => {
+  // Permit one block in transit during the bounded freeze. The producer
+  // must spend its credit before another is issued. Only the final, frozen
+  // table may replace the private empty header.
+  let queued: { block: DesignDocument['nodes'] } | undefined
+  const fail = (error: Error) => {
+    if (closed) return
+    close()
+    queued = undefined
+    reject(error)
+  }
+  const consume = async (block: DesignDocument['nodes']) => {
+    reading = true
+    try {
+      for (;;) {
+        if (offset < nodeCount) port.postMessage(offset)
+        if (!await freezeTrustedJsonDocumentInTasks(block, () => !closed)) throw invalid()
+        if (closed) return
+        if (queued) {
+          block = queued.block
+          queued = undefined
+          continue
+        }
+        reading = false
+        if (offset === nodeCount) {
+          close()
+          document.nodes = Object.setPrototypeOf(nodes, Object.prototype)
+          complete()
+        }
+        return
+      }
+    } catch (error) { fail(error instanceof Error ? error : invalid()) }
+  }
+  port.onmessageerror = () => fail(invalid())
+  port.onmessage = ({ data }) => {
     if (closed) return
     try {
-      if (reading || data?.offset !== offset || !data.block || typeof data.block !== 'object' || Array.isArray(data.block)) throw invalid()
-      reading = true
+      if (queued || data?.offset !== offset || !data.block || typeof data.block !== 'object' || Array.isArray(data.block)) throw invalid()
       const keys = Object.keys(data.block)
       if (!keys.length || keys.length > maxRows || offset + keys.length > nodeCount) throw invalid()
       for (const id of keys) {
         if (Object.hasOwn(nodes, id) || data.block[id]?.id !== id) throw invalid()
         nodes[id] = data.block[id]
       }
-      if (!await freezeTrustedJsonDocumentInTasks(data.block, () => !closed)) throw invalid()
-      if (closed) return
       offset += keys.length
-      reading = false
-      if (offset === nodeCount) {
-        close()
-        document.nodes = Object.setPrototypeOf(nodes, Object.prototype)
-        complete()
-      } else port.postMessage(offset)
+      if (reading) queued = { block: data.block }
+      else void consume(data.block)
     } catch (error) {
-      if (!closed) reject(error instanceof Error ? error : invalid())
+      fail(error instanceof Error ? error : invalid())
     }
   }
   port.postMessage(0)

@@ -31,7 +31,7 @@ import {
 } from '../generated/design-kernel/design_kernel'
 import { initializeKernelModule, validateKernelDocument, kernelModuleResourceIdentity, kernelResourceSha256 } from './module'
 import { documentStage, DocumentStage } from '../document-lifecycle-diagnostics'
-import { admitDocumentSync, admitDocumentJsonSync, admittedDocumentJson } from '../document-admission'
+import { admitDocumentSync, admitDocumentJsonSync, admittedDocumentJson, admitImportedFig } from '../document-admission'
 import { InitializationGate, readKernelAsset } from './initialization'
 import { loadKernelResourcePair, rememberInjectedKernelFont } from './kernel-resources'
 import type { DesignNode, Point, DesignDocument, Bounds, Matrix, VectorGeometry } from '../model'
@@ -1001,6 +1001,9 @@ export function prepareDocumentForEditing(value: unknown, captureValidatedJson?:
 /** Primitive source ownership avoids only the redundant JSON graph clone. */
 export function prepareDocumentJsonForEditing(source: string, captureValidatedJson?: (json: string) => void, syntaxFailureAttempt?: object): DesignDocument {
   return prepareAdmittedDocument(admitDocumentJsonSync(source, syntaxFailureAttempt), captureValidatedJson)
+}
+export async function prepareFigForEditing(value: unknown, capture: (json: string) => void) {
+  return prepareAdmittedDocument(await admitImportedFig(value), capture)
 }
 function prepareAdmittedDocument(original: DesignDocument, captureValidatedJson?: (json: string) => void): DesignDocument {
   let designSystem = original.designSystem

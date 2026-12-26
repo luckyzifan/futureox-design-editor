@@ -98,7 +98,7 @@ import { captureViewportPreview, reusableViewportPreview, viewportPreviewDeviceK
 let nextTerminalQualitySequence = 0
 const NATIVE_HISTORY_MIN_SETTLE_MS = 1000
 
-import { historyViewportMatches, nativeHistoryFrame, pageShapeHistoryCandidate, resizingBoard, selectionSubtreeExceeds, tileWorldRect, type DisplayFrame, type PaintedTile } from './resident-frame-history'
+import { filteredSubtreeCut, historyViewportMatches, nativeHistoryFrame, pageShapeHistoryCandidate, resizingBoard, selectionSubtreeExceeds, tileWorldRect, type DisplayFrame, type PaintedTile } from './resident-frame-history'
 export { tileWorldRect }
 
 
@@ -1347,7 +1347,7 @@ export function ProgressiveSurfaceImpl(
         ctx.backend === 'webgpu' && !ctx.hdrCompositing && !ctx.grid && !ctx.checkerboard && !ctx.pixelPreview &&
         Math.ceil(ctx.width * ctx.dpr) * Math.ceil(ctx.height * ctx.dpr) <= 4_194_304 &&
         needsEffectViewport(ctx.filteredContent, ctx.sketchBackdropContent, ctx.historyLeaf, event.kind !== 'edit' ||
-          ctx.rasterProfile === 'analytic' && resizingBoard(ctx.doc, nextDoc, ctx.pageId, ctx.historyLeaf))
+          ctx.rasterProfile === 'analytic' && (filteredSubtreeCut(ctx.doc, nextDoc) || resizingBoard(ctx.doc, nextDoc, ctx.pageId, ctx.historyLeaf)))
       const repairTiles = !canonical && ctx.residentDisplay && ctx.backend === 'webgpu' && ctx.rasterProfile === 'analytic' &&
         !ctx.grid && !ctx.checkerboard && !ctx.pixelPreview && ctx.renderScale <= 64 &&
         savedPlan && savedPlan.pageId === ctx.pageId && savedPlan.width === ctx.width &&

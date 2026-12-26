@@ -9,15 +9,33 @@ export function admittedDocumentJson(document: DesignDocument): string | undefin
   return admittedJsonByDocument.get(document)
 }
 
-function captureDocument(value: unknown) {
+function snapshotWire(value: unknown) {
   validateDocument(value)
   const json = serializeDocumentJson(value)
   assertDocumentJson(json)
+  return json
+}
+function captureDocument(value: unknown) {
+  const json = snapshotWire(value)
   // Use the exact serialized snapshot validated by Rust, never a caller-owned
   // object which can change while module initialization or storage is awaited.
   const document = validateDocument(parseDocumentJson(json))
   admittedJsonByDocument.set(document, json)
   return { json, document }
+}
+
+/** Overlap native source admission with hydration and editor validation of
+ * the very same bytes. Layout cannot start until both have succeeded. */
+export async function admitImportedFig(value: unknown): Promise<DesignDocument> {
+  const json = snapshotWire(value)
+  const { checkFigWire } = await import('./fig-admission')
+  const ticket = checkFigWire(json)
+  try {
+    const document = validateDocument(parseDocumentJson(json))
+    if (!ticket || !await ticket.ready) validateKernelDocument(json)
+    admittedJsonByDocument.set(document, json)
+    return document
+  } finally { ticket?.close() }
 }
 
 export async function admitDocument(value: unknown): Promise<DesignDocument> {

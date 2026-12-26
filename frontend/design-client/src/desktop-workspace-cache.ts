@@ -1,6 +1,6 @@
 import type { WorkspaceDocument } from './desktop'
 import { utf8Bytes } from './document-capacity'
-import { immutableDocument } from './immutable-document'
+import { immutableDocument, documentNodeValues, projectedNodeCount } from './immutable-document'
 import type { DesignDocument } from './model'
 import { retainImmutableDocument, type retainPreparedDocument } from './prepared-document'
 import { hasMaterializedDocumentJson, retainDocumentText, type DocumentText } from './resident-document-encoder'
@@ -21,7 +21,7 @@ export function readOnlyWorkspaceBlob(blob: Blob, swapSource?: WorkspacePageText
 }
 
 export function immutableDocumentMemoryBytes(document: DesignDocument, utf8Limit?: number): number {
-  let bytes = Math.max(1024, Object.keys(document.nodes).length * 512)
+  let bytes = Math.max(1024, projectedNodeCount(document) * 512)
   if (document.fonts) {
     for (const font of Object.values(document.fonts)) {
       if (typeof font?.data === 'string') bytes += font.data.length
@@ -33,7 +33,7 @@ export function immutableDocumentMemoryBytes(document: DesignDocument, utf8Limit
       if (typeof paint?.image === 'string') bytes += paint.image.length
     }
   }
-  for (const node of Object.values(document.nodes)) {
+  for (const node of documentNodeValues(document)) {
     addPaints((node as { fills?: readonly { image?: unknown }[] }).fills)
     const strokes = (node as { strokes?: readonly { paint?: { image?: unknown } }[] }).strokes
     if (Array.isArray(strokes)) {
@@ -74,12 +74,15 @@ export function buildWorkspacePageEntry(
     : undefined
   if (prepared && immutableDocument(prepared.document)) {
     const jsonText = prepared.validatedJson ?? (hasMaterializedDocumentJson(encoding) ? (encoding.json || undefined) : undefined)
-    const utf8Size = jsonText ? utf8Bytes(jsonText) : undefined
     const smallTextBudget = WORKSPACE_CACHE_BYTES / WORKSPACE_CACHE_ENTRIES
     const keptJson = prepared.validatedJson && prepared.validatedJson.length * 2 <= smallTextBudget
       ? prepared.validatedJson
       : undefined
-    const modelBytes = immutableDocumentMemoryBytes(prepared.document, utf8Size)
+    // UTF-8 consumes at least one byte per UTF-16 code unit, including
+    // unpaired surrogates. If the model is already the smaller operand the
+    // exact minimum is known without encoding the saved document again.
+    const estimate = immutableDocumentMemoryBytes(prepared.document)
+    const modelBytes = jsonText && jsonText.length < estimate ? Math.min(estimate, utf8Bytes(jsonText)) : estimate
     const effectivePrepared = keptJson !== undefined
       ? prepared
       : retainImmutableDocument(prepared.document, undefined, modelBytes)

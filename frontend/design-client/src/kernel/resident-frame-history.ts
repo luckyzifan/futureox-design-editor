@@ -9,6 +9,15 @@ import type { PresentationOwnership } from './presentation-ownership'
 import { tileHasNativePhase } from './tile-preview'
 import { pageHasSketchBackdrop } from './canvas-effect-sampling'
 import { documentTransitionNodeIds } from '../document-patch'
+import { committedFlatEdit } from '../component-edit-scope'
+
+/** On a proved removal keep trying the worker's certified viewport repair
+ * first. When there is no bounded region, let it compile the filtered view
+ * in this same request. Never change the sampling domain of a Sketch blur. */
+export function filteredSubtreeCut(before: SurfaceProps['document'], after: SurfaceProps['document']) {
+  const cut = committedFlatEdit(after)
+  return cut?.before === before && cut.charge === 0
+}
 
 /** A filtered board resize invalidates the child layout and cannot use the
  * translation lease. Start the same exact viewport the settled path uses

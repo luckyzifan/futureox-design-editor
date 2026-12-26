@@ -1040,15 +1040,14 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         if (visual) placeGroupDrag(active, visual.matrix, screen)
       } catch { /* Follow is a preview. The gesture itself still runs below. */ }
     }
-    // Start the first native capture as soon as this move passes the drag
-    // threshold. It can run while the browser waits to paint the next frame.
-    // Later inputs still share the bounded frame queue.
+    // Begin a first capture at the drag threshold. Later samples coalesce.
     if (active?.kind === 'move' && !active.moved && !event.altKey && active.ids.length === 1 &&
         residentWebgpuEditSync && !presented.preview && state.doc.rasterProfile === 'analytic') {
       const selected = editor.state.doc.nodes[active.ids[0]]
       const overviewVector = active.view.zoom < 1 && selected?.kind === 'vector' &&
         !selected.mask && !selected.children.length && !selected.effects.some(effect => effect.visible)
-      if ((overviewVector || active.view.zoom >= 2 && isInnerShadowFill(selected)) &&
+      const board = pageRootFollow && selected?.kind === 'frame' && selected.clip && selected.children.length > 0
+      if ((board || overviewVector || active.view.zoom >= 2 && isInnerShadowFill(selected)) &&
           dragThresholdPassed(active.screen, screenPoint(event), false)) {
         cancelQueuedMove()
         moveCallback.current(event)
@@ -1555,21 +1554,19 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       if (!pendingBoardMove.current || !gesture || !['move', 'rotate', 'scale'].includes(gesture.kind) ||
           pose.epoch !== editor.sessionGeneration || authoredPageDocument(pose.document) !== editor.state.doc ||
           pose.control && pose.control !== gpuMove.current) return
+      const guides = guidePoses.current.get(pose.sequence)
+      if (guides && (guides.drag !== gesture || guides.document !== editor.state.doc)) return
+      if (gesture.kind === 'rotate' && pose.sequence < (gpuMove.current?.inputSequence?.() || 0)) return
       if (!gestureFollow.current && host.current) {
         const shownDoc = shownPixelDocumentRef.current
-        // Live rotation feedback already tracks the latest pointer angle on
-        // move; ignore stale older in-flight sequences so chrome never jitters back.
-        const staleRotationPose = gesture.kind === 'rotate' &&
-          pose.sequence < (gpuMove.current?.inputSequence?.() || 0)
-        if (!staleRotationPose && (!shownDoc || shownDoc === editor.state.doc)) {
+        if (!shownDoc || shownDoc === editor.state.doc) {
           gpuMovedBaseDoc.current = editor.state.doc
           moveCanvasFeedback(host.current, gesture.ids, pose.offset, gpuMovedOverlays.current)
         } else if (!heldGpuRelease.current && gpuMovedOverlays.current.size > 0 && shownDoc && shownDoc !== editor.state.doc) {
           restoreGpuOverlays()
         }
       }
-      const guides = guidePoses.current.get(pose.sequence)
-      showMoveGuides(guides?.drag === gesture && guides.document === editor.state.doc && guides.control === gpuMove.current ? guides.guides : {})
+      showMoveGuides(guides && guides.control === gpuMove.current ? guides.guides : {})
       for (const sequence of guidePoses.current.keys()) if (sequence <= pose.sequence) guidePoses.current.delete(sequence)
       if (gesture.actionToken) actionTrace.sample(gesture.actionToken, { posePresentedSequence: pose.sequence, poseLatencyMs: Math.round(pose.latencyMs) })
     },
@@ -5280,11 +5277,10 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     const release = d.ownerButtonReleased ? (d.lastScreen || d.screen) : screenPoint(e), last = d.lastScreen || d.screen, modifiers = d.lastModifiers
     const suppressReleaseRepaint = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' && d.kind === 'move' && !!d.moved
     if (suppressReleaseRepaint) gpuMove.current?.setReleasingForCommit?.(true)
-    let committedPointerEdit = false
+    let committedPointerEdit = false, releaseOwner: GpuMoveControl | null = null
     try {
     measureCpuStage(CpuStage.releaseFlush, () => {
-      // Every gesture must consume the release position when a final move was
-      // coalesced or absent. A no-motion handle click must remain a no-op.
+      // Flush coalesced input before settling and committing the same pose.
       const changedModifiers = !d.ownerButtonReleased && ((modifiers && (modifiers.shift !== e.shiftKey || modifiers.alt !== e.altKey ||
         modifiers.ctrl !== e.ctrlKey || modifiers.meta !== e.metaKey)) || d.kind === 'move' && (!!d.lastSpace) !== space.current)
       const skipUnchangedMove = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' &&
@@ -5295,6 +5291,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         gpuMove.current?.prioritizeClippedRelease?.()
       const pending = pendingBoardMove.current
       if (pending) {
+        if (suppressReleaseRepaint && gpuMove.current?.feedbackPending?.()) {
+          releaseOwner = gpuMove.current; releaseOwner.releaseInput?.('move')
+        }
         const holdPoseUntilTarget = gpuMovedOverlays.current.size > 0
         pendingBoardMove.current = null; retainedMove.current?.restore()
         editor.preview(pending[0], pending[1], uiMode === 'figma' && d.kind === 'move')
@@ -5516,8 +5515,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     } else if (d.kind === 'insert' && d.node) {
       committedPointerEdit = finishVectorInsertDrag(editor, d)
     } else {
-      // Keep the pointer preview up across the commit notification. Exact
-      // pixels of this document replace it; cancel paths are not holding.
+      // Keep the latest pointer preview until exact commit pixels arrive.
       gestureFollow.current?.holdForCommit()
       if (gpuMovedOverlays.current.size > 0 && !heldGpuRelease.current) {
         heldGpuRelease.current = {
@@ -5527,7 +5525,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           target: editor.state.doc,
         }
       }
-      if(d.kind==='move'||d.kind==='rotate')gpuMove.current?.releaseInput?.(d.kind)
+      if ((d.kind === 'move' || d.kind === 'rotate') && releaseOwner !== gpuMove.current) gpuMove.current?.releaseInput?.(d.kind)
       const releaseWorld = screenToWorld(d.view, release)
       const deepSelect = !d.moveFromAnywhere && deepSelectChord(e, shortcutPlatform())
       const notice = d.kind === 'move' ? editor.finishCanvasMove(d.movePlacementPoint ?? releaseWorld,

@@ -66,6 +66,18 @@ test('native stroke damage keeps an empty arc interior and clips each pose to th
   expect(tileRepairRects(coarse, camera, 514, 514)).toBe(coarse.rects)
 })
 
+test('disjoint offscreen poses cannot inflate a localized repair or hide a sampling neighbour', () => {
+  const view = { x: 0, y: 0, zoom: 1 }
+  const actual: PaintRect = [30, 26, 6, 4]
+  const outside: PaintRect[] = [[-40, 85, 3, 2], [85, -20, 4, 6], [103, 70, 3, 3], [23, 102, 7, 1]]
+  expect(viewportDamage({full: false, rects: [...outside, actual]}, view, 100, 100))
+    .toEqual({ x: 28, y: 24, w: 10, h: 8 })
+  expect(viewportDamage({full: false, rects: outside}, view, 100, 100)).toBeUndefined()
+  expect(viewportDamage({full: false, rects: [actual, [101,26,1,1]]}, view, 100, 100))
+    .toEqual({ x: 28, y: 24, w: 72, h: 8 })
+  expect(viewportDamage({full: false, rects: [actual, [105,0,-1,1]]}, view, 100, 100)).toBeUndefined()
+})
+
 test('each two-pixel sampling neighbour survives fractional tile crossings', () => {
   const camera = { x:-40.5, y:-40.5, zoom:40 }
   const coarse = analyticDisplayDamage([[0,0,20,20],[0,0,20,20]],[],camera)!

@@ -291,7 +291,7 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number; co
       result = await importDesignBytes(bytes, format, name, 'file' in event.data ? event.data.file.type : '')
     } else throw new Error('不支持的导入格式')
     if (prepareRuntime) {
-      const prepared = await prepareResult(result, prepareRuntime)
+      const prepared = await prepareResult(result, prepareRuntime, false, format === 'fig')
       postPrepared({ ...prepared, ...(cacheKey ? { figCacheKey: cacheKey, figCacheHit: false } : {}) } satisfies PreparedImportResult, value => ({ prepared: value }))
     } else self.postMessage({ result })
   } catch (error) {
@@ -299,11 +299,11 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number; co
   }
 }
 
-async function prepareResult(result: ImportedDesign, requested: DocumentPreparationRuntime, discArtifact = false): Promise<PreparedImportResult> {
+async function prepareResult(result: ImportedDesign, requested: DocumentPreparationRuntime, discArtifact = false, coldFig = false): Promise<PreparedImportResult> {
   const { documentPreparationBuild, documentPreparationRuntime, sameDocumentPreparationBuild,
     sameDocumentPreparationRuntime } = await import('./document-preparation-identity')
   if (!sameDocumentPreparationBuild(documentPreparationBuild(), requested.build)) throw new Error('文档准备构建身份不匹配')
-  const { ensureKernelLayoutEngine, prepareDocumentForEditing } = await import('./kernel/picking')
+  const { ensureKernelLayoutEngine, prepareDocumentForEditing, prepareFigForEditing } = await import('./kernel/picking')
   await ensureKernelLayoutEngine()
   const runtime = documentPreparationRuntime()
   if (!runtime || !sameDocumentPreparationRuntime(runtime, requested)) throw new Error('文档准备内核资源身份不匹配')
@@ -318,7 +318,8 @@ async function prepareResult(result: ImportedDesign, requested: DocumentPreparat
     return { ...result, document: copy, validatedJson, runtime }
   }
   let validatedJson: string | undefined
-  const document = prepareDocumentForEditing(copy, json => { validatedJson = json })
+  const capture = (json: string) => { validatedJson = json }
+  const document = coldFig ? await prepareFigForEditing(copy, capture) : prepareDocumentForEditing(copy, capture)
   if (validatedJson === undefined) throw new Error('文档准备缺少校验证书')
   return { ...result, document, validatedJson, runtime }
 }
