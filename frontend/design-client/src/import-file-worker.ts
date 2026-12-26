@@ -95,7 +95,7 @@ export function importFileInWorker(
 /** The same owned worker imports and prepares the complete design. Only the
  * final graph and its canonical validated JSON cross into the UI realm. */
 export function importPreparedDesignInWorker(file: File, format: PreparedImportFormat, runtime: DocumentPreparationRuntime, signal: AbortSignal,
-  diagnostic?: ImportDiagnostic): Promise<PreparedImportResult> {
+  diagnostic?: ImportDiagnostic, stageCanvas?: (wire: string, pageId: string) => void): Promise<PreparedImportResult> {
   diagnostic?.stage(ImportStage.admission)
   assertImportInputBytes(file.size)
   if (format === 'fd' || format === 'json') assertDocumentBytes(file.size)
@@ -108,6 +108,10 @@ export function importPreparedDesignInWorker(file: File, format: PreparedImportF
           (result.figCacheKey !== undefined && (format !== 'fig' || !/^[0-9a-f]{64}$/.test(result.figCacheKey))))
         throw new Error(`${format.toUpperCase()} 文档准备响应无效`)
       checkImportWarnings(result, format === 'fig')
+      const page = result.document.pages?.[0]
+      if (stageCanvas && !signal.aborted && result.document.rasterProfile === 'analytic' &&
+          !result.document.colorManagement && typeof page?.id === 'string' && page.id)
+        stageCanvas(result.validatedJson, page.id)
       return result
     }, signal, diagnostic, importWorkerBudgetMs(format, file.size))
 }

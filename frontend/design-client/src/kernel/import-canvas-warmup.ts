@@ -32,7 +32,16 @@ export function warmImportCanvas(owner: object, request: ImportRequest) {
   pending.set(owner, warm)
   request.signal.addEventListener('abort', retire, { once: true })
   void client.warmCanvasPreparation().catch(retire)
+  let staged = false
   return {
+    stage(wire: string, pageId: string) {
+      if (staged || warm.documentId !== undefined || pending.get(owner) !== warm ||
+          !request.isCurrent() || request.signal.aborted) return
+      staged = true
+      // The worker header has passed the build/runtime checks. Overlap
+      // native validation with row delivery. Never expose the partial graph.
+      void client.stageCanvasDocument(wire, pageId).catch(retire)
+    },
     bind(documentId: string) {
       if (pending.get(owner) !== warm || !request.isCurrent()) return
       warm.documentId = documentId

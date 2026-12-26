@@ -27,9 +27,14 @@ test('a native compact resize restores authored defaults and preserves deletions
   doc.pages[0].children = [board.id]
   const next = { ...board, width: 112 }
   const patch = { nodes: { [board.id]: next, [removed.id]: null }, fields: {} }
-  const compact = serializeDocumentJson(patch)
+  // The editor patch codec preserves explicit resets. The native compact
+  // row codec can omit defaults. Both forms must restore the identical node.
+  const resets = serializeDocumentJson(patch)
+  expect(JSON.parse(resets).nodes[board.id].children).toEqual([])
+  const compact = JSON.stringify({ ...patch, nodes: { ...patch.nodes, [board.id]: JSON.parse(serializeDocumentJson(next)) } })
   expect(JSON.parse(compact).nodes[board.id]).not.toHaveProperty('children')
   const full = applyDocumentPatch(doc, patch)
+  expect(applyDocumentPatch(doc, readAuthoredPatch(resets))).toEqual(full)
   const restored = applyDocumentPatch(doc, readAuthoredPatch(compact))
   expect(restored).toEqual(full)
   expect(restored.nodes[board.id].children).toHaveLength(0)

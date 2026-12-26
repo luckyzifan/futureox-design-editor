@@ -1,4 +1,4 @@
-import { hasProjectedNode, projectedNode } from '../immutable-document'
+import { hasProjectedNode, immutableDocument, projectedNode } from '../immutable-document'
 import type { CanvasCamera } from '../canvas-camera'
 import type { SurfaceProps } from './Surface'
 import type { TileResult, KernelClient } from './client'
@@ -8,6 +8,7 @@ import type { ViewportPreviewCacheEntry } from './viewport-preview-cache'
 import type { PresentationOwnership } from './presentation-ownership'
 import { tileHasNativePhase } from './tile-preview'
 import { pageHasSketchBackdrop } from './canvas-effect-sampling'
+import { documentTransitionNodeIds } from '../document-patch'
 
 /** A filtered board resize invalidates the child layout and cannot use the
  * translation lease. Start the same exact viewport the settled path uses
@@ -32,7 +33,26 @@ export function pageShapeHistoryCandidate(
   next: SurfaceProps['document'],
   pageId: string,
 ): boolean {
-  if (!previous || previous === next || previous.id !== next.id || previous.pages === next.pages) return false
+  if (!previous || previous === next || previous.id !== next.id) return false
+  if (previous.pages === next.pages) {
+    // Removing an expanded instance clears selection. Keep the exact last
+    // viewport eligible across that edge in either direction. This never
+    // substitutes for the device, camera, budget or publication checks.
+    if (!immutableDocument(previous) || !immutableDocument(next)) return false
+    const changed = documentTransitionNodeIds(previous, next)
+    if (!changed || changed.size > 4096) return false
+    for (const id of changed) {
+      const old = projectedNode(previous, id), row = projectedNode(next, id)
+      if (old && row) {
+        if (old.opacity !== row.opacity && (old.instance || row.instance)) return true
+        if (old.kind === 'frame' && old.clip && row.kind === 'frame' && row.clip &&
+            (old.width !== row.width || old.height !== row.height || old.transform !== row.transform) &&
+            previous.pages.some(page => page.id === pageId && page.children.includes(id)) &&
+            selectionSubtreeExceeds(previous, [id], 16)) return true
+      } else if ((old ?? row)?.children.length && ((old ?? row).instance || changed.size > 16)) return true
+    }
+    return false
+  }
   const a = previous.pages.find(p => p.id === pageId)?.children
   const b = next.pages.find(p => p.id === pageId)?.children
   if (!a || !b || Math.abs(a.length - b.length) !== 1) return false
