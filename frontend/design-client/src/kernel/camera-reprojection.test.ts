@@ -580,7 +580,7 @@ test('cold outward zoom can follow a fully sampled native pose only on the match
  const target = {x:5,y:4,zoom:.9}
  const bounds = {x:0,y:0,width:400,height:400}
  let available = false
- const remove = bindNativeProjection(tiles, pose => !!pose && available, () => false, undefined,
+ const remove = bindNativeProjection(tiles, pose => !!pose && available, () => false,
    (pose,w,h,dpr) => available && pose.zoom === .9 && w === 100 && h === 80 && dpr === 2)
  vi.stubEnv('VITE_DESIGN_SHARED_MOTION','1')
  try {

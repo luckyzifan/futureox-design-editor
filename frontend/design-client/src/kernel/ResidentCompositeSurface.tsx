@@ -1,4 +1,4 @@
-import { motionChromeSupported, nativeZoomReady, nativeZoomSupplies } from './native-motion-projection'
+import { motionChromeSupported, nativeZoomSupplies } from './native-motion-projection'
 import { packResidentItems } from './gpu/resident-frame-transport'
 import { residentTileChanges } from './resident-tile-ownership'
 import { useLazyRef } from '../use-lazy-ref'
@@ -517,10 +517,6 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
       previewCameraScaleWithinLimit(camera.actual.view.zoom,p.view.zoom) &&
       tilesCoverBounds(activeCompositeItems.map(t=>t.tile), {
         x:-p.view.x/p.view.zoom, y:-p.view.y/p.view.zoom, width:p.width/p.view.zoom, height:p.height/p.view.zoom })
-    const sharedZoom = import.meta.env.VITE_DESIGN_SHARED_MOTION === '1' && !!paced && !!denseZoom &&
-      !ownership && !p.progressiveBlurDragActive && !p.panGestureActive && p.presentation?.preview === true &&
-      !!lastSentFrame.current && lastSentFrame.current.reuseSequence === p.reuseSequence &&
-      motionChromeSupported(overlay) && nativeZoomReady(canvas.current)
     if (deferNarrowFrame || deferZoomComposite && !gpuZoom || deferDiscardedPreviewComposite) deferredZoomSubmission.current = true
     else if (nativePan) deferredPanBacking.current = true
     else if (!holdRepairBacking && !holdCommitTransition) {
@@ -621,10 +617,10 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
         lastSentFrame.current = { frame: candidateFrame, reuseSequence: p.reuseSequence }
         lastFrameSignature.current = ''
         if (paced) cadence?.sent(currentHistoryScope.current, presentationId, p.view, performance.now())
-        // Keep the preview marker on the wire as well as the comparison
-        // key. Only interruptible camera samples can enter the worker's
-        // coalescing path. Release, edits and quality requests stay ordered.
-        p.client.present(sharedZoom && activeSample ? candidateFrame : frame)
+        // The comparison key is not evidence of coverage. When a new
+        // texture or exposed edge is needed, preserve the delivery contract
+        // selected by the resident compositor even if a native basis exists.
+        p.client.present(frame)
         p.onCompositeItems?.(items)
       }
     }

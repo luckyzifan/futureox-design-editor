@@ -155,17 +155,19 @@ test('frame and section titles have live SVG owners, other labels remain exclusi
 })
 
 test('only the current tile owner may defer work at its actual projected camera',async()=>{
- const { bindNativeProjection, nativeProjectionCovers, followNativeProjection, nativeZoomReady } = await import('./native-motion-projection')
+ const { bindNativeProjection, nativeProjectionCovers, followNativeProjection, nativeZoomSupplies } = await import('./native-motion-projection')
  const element = {} as HTMLElement
  const canvas = {closest:()=>element} as unknown as HTMLCanvasElement
  const first = vi.fn(()=>false), second = vi.fn((pose:unknown)=>!!pose)
  const original = bindNativeProjection(element, first, () => false)
- expect(nativeZoomReady(canvas)).toBe(false)
+ const supplies = () => nativeZoomSupplies(canvas,camera.view,100,80,2)
+ expect(supplies()).toBe(false)
  let live = true
- const remove = bindNativeProjection(element, second, pose=>pose.x===0 && pose.zoom===1, () => live)
- expect(nativeZoomReady(canvas)).toBe(true)
+ const remove = bindNativeProjection(element, second, pose=>live && pose.x===0 && pose.zoom===1, () => live)
+ expect(supplies()).toBe(true)
  live = false
- expect(nativeZoomReady(canvas)).toBe(false)
+ expect(nativeProjectionCovers(element,camera.view)).toBe(false)
+ expect(supplies()).toBe(false)
  live = true
  original()
  expect(followNativeProjection(canvas,camera.view)).toBe(true)
@@ -173,7 +175,7 @@ test('only the current tile owner may defer work at its actual projected camera'
  expect(nativeProjectionCovers(element,{...camera.view,x:1})).toBe(false)
  expect(nativeProjectionCovers(null,camera.view)).toBe(false)
  remove()
- expect(nativeZoomReady(canvas)).toBe(false)
+ expect(supplies()).toBe(false)
  expect(nativeProjectionCovers(element,camera.view)).toBe(false)
  expect(followNativeProjection(canvas,camera.view)).toBe(false)
 })
