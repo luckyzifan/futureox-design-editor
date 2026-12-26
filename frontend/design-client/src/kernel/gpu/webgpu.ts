@@ -44,7 +44,7 @@ import { managedBackgroundEntryPoint, managedBackgroundWgsl } from './managed-ba
 import { translatorSamplingSource, type WgslStageEntry } from './wgsl-specialization'
 import { checkedShader, windowsCompositor } from './windows-shader-cache'
 import { RenderBundleCache, decodeFloat16ToFloat32, formatBytesPerPixel, type ManagedLayerFormat, selectManagedLayerFormat } from './render-bundle-cache'
-import { baseCompositorModes, compositorModes, constantCompositorModes, SOLID_BIN_DRAW_MODE } from './compositor-modes'
+import { baseCompositorModes, compositorModes, constantCompositorModes, SOLID_BIN_DRAW_MODE, windowsConditionalModes, windowsWarmModes } from './compositor-modes'
 import { coldStartProgramsEnabled, trackProgramBuilds } from './program-builds'
 import { gaussianReductionWgsl } from './gaussian-reduction'
 import type { ImageAdjust } from '../../model'
@@ -1715,9 +1715,9 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     if (!this.managed) for (const path of paths)
       if (path.count && !path.area && !path.analytic) required.add(`mask:${path.rule}`)
     if (displayOnly && deferDisplayUpgrades && scene.roots?.length) this.displayUpgradesWanted = true
-    // Every remaining demand input is a pure synchronous scene/flag read, so
-    // the compositor mode set is finalized before any compilation starts.
-    const modes = this.managed ? compositorModes(scene) : new Set([...compositorModes(scene)].filter(mode => mode === 61 || mode === 62))
+    const windowsDisplay = deferDisplayUpgrades && displayOnly && !this.hdr
+    const modes = this.managed ? compositorModes(scene, windowsDisplay)
+      : new Set([...compositorModes(scene)].filter(mode => mode === 61 || mode === 62))
     // Filter preparation runs concurrently. Its prefix may become ready only
     // after this method finishes, so pipeline demand must use requested policy
     // rather than the other task's transient readiness.
@@ -1739,14 +1739,11 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     if(this.exactGradientPaintOver&&(gradientFusion??gradientFusionWorthwhile(scene)))modes.add(GRADIENT_PAINT_OVER_MODE)
     this.zoomFocusMaskRequested = !!scene.zoomFocusNode && this.canvasBlurRequested && modes.has(62)
     this.focusCaptureRequested = !!(scene.zoomFocusNode || scene.progressiveBlurRepair) && displayOnly && !this.presentationDevice
-    // Mutually read/write-independent compilation groups run concurrently
-    // through the same device-owned registry, which dedups repeated and
-    // in-flight keys. Every optional group publishes atomically or records
-    // its own sticky failure, so the published-or-failed end state matches
-    // the sequential order; only the scene demand can reject in this wave,
-    // so rejection identity is unchanged. Validation scopes are pushed and
-    // popped synchronously inside each optional candidate, so concurrent
-    // groups cannot interleave device error scopes.
+    // A cold backdrop must not block coverage or the scene's other modes.
+    // Observe rejection immediately but report it at the ordinary mode barrier
+    // so scene and display-upgrade failures keep their original priority.
+    const early = windowsDisplay && windowsConditionalModes.some(m => modes.has(m) && !this.modePipelines.has(m))
+      ? Promise.allSettled([this.prepareModes(modes)]) : undefined
     await Promise.all([
       this.pipelines.prepare(required),
       this.interactiveShaders.needsByteBoxPrepare() ? this.interactiveShaders.prepareByteBoxScan(this.device, (d) => this.assertPipelinePublicationOwner(d), () => !this.lost && !this.disposed) : undefined,
@@ -1775,7 +1772,9 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     // set synchronously, exactly as the previous sequential order did). The
     // mode demand is the only rejection source in this wave.
     this.selectBytePrograms(this.interactiveShaders.byteBoxRequested && !!scene.integratedBlur)
-    const modesPrepared = this.prepareModes(modes)
+    const modesPrepared = early ? early.then(([result]) => {
+      if (result.status === 'rejected') throw result.reason
+    }) : this.prepareModes(modes)
     const blurTail = this.canvasBlurRequested ? (async () => {
       if (this.zoomFocusMaskRequested) {
         modes.add(ZOOM_MASK_SUMMARY_MODE)
@@ -1856,7 +1855,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       // layers, filters and dense programs on demand before its first frame.
       await Promise.all([
         this.pipelines.prepare(['compose']),
-        this.prepareModes(new Set(baseCompositorModes)),
+        this.prepareModes(new Set(windowsWarmModes)),
       ])
       return
     }
@@ -1867,9 +1866,8 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       ...(import.meta.env.VITE_DESIGN_DENSE_PAINT!=='0'?[this.prepareDensePaint()]:[])
     ])
   }
-  /** Strict opt-in idle warmup (`VITE_DESIGN_PIPELINE_IDLE_WARMUP === '1'`):
-   * after the first presented frame, compile the fixed base compositor mode
-   * set and the two canvas spatial blur programs while the device is idle.
+  /** After first presentation, warm the host's fixed base modes and blur programs.
+   * Windows leaves conditional modes to the first scene that requires them.
    * The warmup set is a code constant, never inferred from document content,
    * and every entry goes through the ordinary preparation admission (registry
    * dedup, sticky failure, publication owner checks) with the same descriptors
@@ -1918,7 +1916,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
   private async runPipelineWarmup() {
     const start = performance.now()
     try {
-      await this.prepareModes(new Set(baseCompositorModes))
+      await this.prepareModes(new Set(this.coldStartPrograms && this.managed && !this.hdr ? windowsWarmModes : baseCompositorModes))
       if (performance.now() - start >= WebGpuDriver.warmupTimeBudgetMs) return
       if (this.disposed || this.lost || this.parkedForReuse || this.frameScopeOpen || this.activeOver) return
       if (this.displayImageBaseSource) await this.prepareCanvasSpatialBlur(new Set(WebGpuDriver.warmupBlurModes))

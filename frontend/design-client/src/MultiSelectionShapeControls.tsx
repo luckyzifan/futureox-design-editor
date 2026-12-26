@@ -6,14 +6,21 @@ import { propertyExpression } from './numeric-expression'
 import { MAX_SHAPE_POINTS, type DesignNode } from './model'
 import type { PropertyUnitReader } from './property-units'
 import { commonValue } from './selection-properties'
-import { clearNodeBindings } from './node-binding-cleanup'
-
-const CORNER_BINDING_PATHS = ['cornerRadius', 'radii.0', 'radii.1', 'radii.2', 'radii.3'] as const
+import { prepareRadiusEdit, clearNodeBindings } from './node-binding-cleanup'
 
 const CORNER_LABELS = ['左上', '右上', '右下', '左下'] as const
 const CORNER_CAPTIONS = ['⌜', '⌝', '⌟', '⌞'] as const
 
 type MultiUpdate = (label: string, change: (node: DesignNode, units: PropertyUnitReader) => void) => void
+
+function setSmoothing(node: DesignNode, value: number, sketch: boolean) {
+  if (sketch) {
+    delete node.autoCorners
+    delete node.cornerStyle
+    delete node.cornerStyles
+  }
+  node.smoothing = Math.max(0, Math.min(1, value / 100))
+}
 
 export function MultiSelectionCornerControls({
   nodes,
@@ -39,7 +46,7 @@ export function MultiSelectionCornerControls({
   const independent = toggleState?.key === selectionKey ? toggleState.open : anyNonUniform
   const smoothings = nodes.map(node => (node.smoothing ?? 0) * 100)
   const sharedSmoothing = commonValue(smoothings)
-  const cornerOrder = sketch ? ([0, 1, 2, 3] as const) : ([0, 1, 3, 2] as const)
+  const cornerOrder = [0, 1, 3, 2] as const
   const styleOf = (node: DesignNode) => node.autoCorners ? 'auto'
     : node.cornerStyles ? 'mixed'
       : node.cornerStyle ?? (node.smoothing > 0 ? 'smooth' : 'rounded')
@@ -59,10 +66,10 @@ export function MultiSelectionCornerControls({
     max={100}
     onExpression={expr => update('修改所选图层圆角平滑', node => {
       const next = Math.max(0, Math.min(100, propertyExpression(expr, (node.smoothing ?? 0) * 100, 'percent')))
-      node.smoothing = next / 100
+      setSmoothing(node,next,sketch)
     })}
     onChange={value => update('修改所选图层圆角平滑', node => {
-      node.smoothing = Math.max(0, Math.min(1, value / 100))
+      setSmoothing(node,value,sketch)
     })}
   />
 
@@ -80,12 +87,12 @@ export function MultiSelectionCornerControls({
           bases={cornerRadii.flat()}
           min={0}
           onExpression={expr => update('修改所选图层圆角', (node, units) => {
-            clearNodeBindings(node, CORNER_BINDING_PATHS)
+            prepareRadiusEdit(node)
             const scale = units(node.id).style
             node.radii = node.radii.map(radius => Math.max(0, propertyExpression(expr, radius * scale, 'length') / scale)) as DesignNode['radii']
           })}
           onChange={radius => update('修改所选图层圆角', (node, units) => {
-            clearNodeBindings(node, CORNER_BINDING_PATHS)
+            prepareRadiusEdit(node)
             const value = Math.max(0, radius / units(node.id).style)
             node.radii = [value, value, value, value]
           })}
@@ -147,13 +154,13 @@ export function MultiSelectionCornerControls({
                 bases={values}
                 min={0}
                 onExpression={expr => update('修改所选图层圆角', (node, units) => {
-                  clearNodeBindings(node, ['cornerRadius', `radii.${index}`])
+                  prepareRadiusEdit(node,index)
                   const scale = units(node.id).style
                   const current = (node.radii[index] ?? 0) * scale
                   node.radii[index] = Math.max(0, propertyExpression(expr, current, 'length') / scale)
                 })}
                 onChange={radius => update('修改所选图层圆角', (node, units) => {
-                  clearNodeBindings(node, ['cornerRadius', `radii.${index}`])
+                  prepareRadiusEdit(node,index)
                   node.radii[index] = Math.max(0, radius / units(node.id).style)
                 })}
               />
@@ -266,10 +273,10 @@ export function MultiSelectionPrimitiveFields({
           max={100}
           onExpression={expr => update('修改所选图层圆角平滑', node => {
             const next = Math.max(0, Math.min(100, propertyExpression(expr, (node.smoothing ?? 0) * 100, 'percent')))
-            node.smoothing = next / 100
+            setSmoothing(node,next,sketch)
           })}
           onChange={value => update('修改所选图层圆角平滑', node => {
-            node.smoothing = Math.max(0, Math.min(1, value / 100))
+            setSmoothing(node,value,sketch)
           })}
         />
         return sketch ? <div className="geometry-primitive-smoothing">{field}</div>

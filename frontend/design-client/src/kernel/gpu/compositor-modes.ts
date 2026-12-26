@@ -4,6 +4,11 @@ import { isImmutablePacketNodeTable } from './scene-packet'
 
 /** Shader specialization removes unreachable dispatch branches; it never changes the numeric program. */
 export const baseCompositorModes=[1,2,12,15,19,21,23,24,25,26,27,28,29,30]
+// These five programs have explicit gates at every renderer call site. Avoid
+// expanding the dynamic backdrop blend tree in DXC for plain Windows frames.
+// Source and idle warmup use the same subset until a scene actually needs them.
+export const windowsConditionalModes = [25, 26, 27, 28, 30]
+export const windowsWarmModes = baseCompositorModes.filter(mode => !windowsConditionalModes.includes(mode))
 export const SOLID_BIN_DRAW_MODE = 79
 export const SKETCH_LAYER_GAUSSIAN_MODE = 98
 /** Every mode a pipeline binds to the compositor `fragment` entry through a
@@ -14,9 +19,10 @@ export const constantCompositorModes = [...new Set([
   ...baseCompositorModes, 0, 3, 5, 6, 7, 8, 9, 10, 11, 17, 18, 20, 33, 34, 46, 60, 61, 62, 63, 64, 65, 66, 67, SKETCH_LAYER_GAUSSIAN_MODE,
 ])].sort((a, b) => a - b)
 const immutableModeCache = new WeakMap<GpuScene['nodes'], Map<string, Set<number>>>()
-export function compositorModes(scene: GpuScene) {
-  if (!isImmutablePacketNodeTable(scene.nodes)) return modesForNodes(scene, Object.values(scene.nodes))
+export function compositorModes(scene: GpuScene, windowsDisplay = false) {
+  if (!isImmutablePacketNodeTable(scene.nodes)) return modesForNodes(scene, Object.values(scene.nodes), false, windowsDisplay)
   const key = [
+    windowsDisplay ? 1 : 0,
     scene.coherentSamples ? 1 : 0, scene.resolve ? 1 : 0, scene.presentation ? 1 : 0,
     scene.shadowSpreadPaths && Object.keys(scene.shadowSpreadPaths).length > 0 ? 1 : 0,
     scene.floatCompositing ? 1 : 0,
@@ -27,7 +33,7 @@ export function compositorModes(scene: GpuScene) {
   if (!modesByKey) immutableModeCache.set(scene.nodes, modesByKey = new Map())
   let modes = modesByKey.get(key)
   if (!modes) {
-    modes = modesForNodes(scene, Object.values(scene.nodes))
+    modes = modesForNodes(scene, Object.values(scene.nodes), false, windowsDisplay)
     modesByKey.set(key, modes)
     if (modesByKey.size > 64) modesByKey.delete(modesByKey.keys().next().value!)
   }
@@ -43,8 +49,9 @@ export function webglCompositorModes(scene: GpuScene, managed: boolean) {
   return modes
 }
 
-function modesForNodes(scene: GpuScene, nodes: GpuScene['nodes'][string][], filtersOnly = false) {
-  const modes = filtersOnly ? new Set<number>() : new Set(nodes.length ? baseCompositorModes : [12])
+function modesForNodes(scene: GpuScene, nodes: GpuScene['nodes'][string][], filtersOnly = false, windowsDisplay = false) {
+  const base = windowsDisplay ? windowsWarmModes : baseCompositorModes
+  const modes = filtersOnly ? new Set<number>() : new Set(nodes.length ? base : [12])
   if (!filtersOnly) {
     if (scene.coherentSamples) modes.add(scene.resolve ? 24 : 23)
     else if (scene.resolve) modes.add(21)
@@ -52,6 +59,12 @@ function modesForNodes(scene: GpuScene, nodes: GpuScene['nodes'][string][], filt
     if (scene.shadowSpreadPaths && Object.keys(scene.shadowSpreadPaths).length > 0) modes.add(0)
   }
   for (const n of nodes) {
+    if (windowsDisplay) {
+      // Rotated capture can replace a backdrop without an active effect.
+      if (n.rotatedBackdropBounds) modes.add(25).add(26).add(27)
+      if (n.passthrough) modes.add(28)
+      if (n.maskType === 'luminance') modes.add(30)
+    }
     if (!filtersOnly) {
       if (n.sketchLayerGaussian) modes.add(SKETCH_LAYER_GAUSSIAN_MODE)
       if (n.tint || n.tints?.length) modes.add(67)
@@ -59,6 +72,10 @@ function modesForNodes(scene: GpuScene, nodes: GpuScene['nodes'][string][], filt
     }
     for (const effect of n.effects) {
       if (!effect.visible) continue
+      // Conservatively cover both analytic and coherent backdrop renderers,
+      // including zero-radius color adjustments and the legacy glass path.
+      if (windowsDisplay && (effect.kind === 'background-blur' || effect.kind === 'glass'))
+        modes.add(25).add(26).add(27)
       if (effect.kind === 'motion-blur') modes.add(61)
       if (effect.kind === 'zoom-blur') modes.add(62)
       const gradient = (effect.kind === 'background-blur' || effect.kind === 'blur') && effect.gradientBlur

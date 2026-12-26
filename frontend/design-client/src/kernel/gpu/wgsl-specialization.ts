@@ -620,6 +620,13 @@ function managedSamplerBodies(code: string): string {
 // color and luminosity (12..15), only luminosity uses the source luma.
 // Match the complete original cases so a change in their inputs opts out.
 function compactManagedMath(code: string): string {
+  // Hosted byte decoding already happens inside linearImageTexel. When the
+  // wrapper is a pure alias, keep a single call to the same exact sampler.
+  // Otherwise preserve both arms, including any future decoder differences.
+  const hosted = 'else if(u(60).x>0.5&&u(51).w>0.5){paint=mulRN4(hostedStraightByteImage(p),vec4<f32>(opacity));}'
+  const linear = 'else {paint=mulRN4(linearImage(p),vec4<f32>(opacity));}'
+  if (code.includes('fn hostedStraightByteImage(p:vec2<f32>)->vec4<f32>{return linearImage(p);}'))
+    code = code.replace(hosted + '\n   ' + linear, linear)
   for (const op of ['addRN', 'mulRN']) {
     const signature = `fn ${op}4(a:vec4<f32>,b:vec4<f32>)->vec4<f32>{`
     const lanes = ['x', 'y', 'z', 'w'].map(c => `${op}(a.${c},b.${c})`)

@@ -531,10 +531,39 @@ describe('issue #7177 sketch-data override visibility, video residue cleanup, an
       expect(resolvedAvatar.styleRefs?.fills).toBe(sketch ? 'avatar-fill' : undefined)
       expect(resolvedAvatar.fills.at(-1)?.kind).toBe('image')
       expect(resolvedAvatar.fills.at(-1)?.image).toBe(PNG_B)
+      editor.undo()
+      const fresh = originNode(editor.state.doc, instId, avatar.componentKey!)
+      populateSketchDataOverride(editor, fresh.id, { datasetId: dataset.id })
+      const one = originNode(editor.state.doc, instId, avatar.componentKey!)
+      expect(one.styleRefs?.fills).toBe(sketch ? 'avatar-fill' : undefined)
+      expect(one.sketchLayerStyleOverridden).toBe(sketch ? true : undefined)
+      expect(one.fills.at(-1)?.image).toBe(PNG_B)
+      expect(() => admitDocumentSync(editor.authoredDocument)).not.toThrow()
     } finally {
       interfacePreference.set({uiMode:previous})
       removeGlobalSketchDataset(dataset.id)
       editor.dispose()
     }
   })
+})
+
+test('#7657 filling a named field never overrides a locked master or an unrelated sibling',()=>{
+  const doc=blank()
+  doc.schemaVersion=38
+  const main=node('frame',0,0,200,120), name=node('text',0,0,100,40), role=node('text',0,45,100,40)
+  main.component={variants:{},properties:{}}
+  name.name='Name';name.text='Keep'
+  role.name='Role';role.text='Locked';role.locked=true
+  main.children=[name.id,role.id]
+  doc.nodes={[main.id]:main,[name.id]:name,[role.id]:role}
+  doc.pages[0].children=[main.id]
+  stampKeys(doc,main.id)
+  const instance=insertInstance(doc,main.id,doc.pages[0].id,{x:300,y:0})
+  const editor=new Editor(doc)
+  try {
+    const before=editor.authoredDocument
+    expect(()=>populateSketchData(editor,{datasetId:'builtin-team-json',field:'role',targetIds:[instance]})).toThrow()
+    expect(editor.authoredDocument).toBe(before)
+    expect(editor.canUndo).toBe(false)
+  } finally { editor.dispose() }
 })

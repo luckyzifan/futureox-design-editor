@@ -60,6 +60,16 @@ test('default (unset) warms the fixed base compositor modes and the two blur pro
   expect(f.raw.pipelineWarmups).toBe(1)
 })
 
+test('Windows idle preparation does not reintroduce deferred scene programs', async () => {
+  vi.unstubAllEnvs()
+  vi.useFakeTimers()
+  const f = warmFixture()
+  f.raw.coldStartPrograms = true
+  await presentAndIdle(f)
+  const modes = f.descriptors.map(d => d.fragment.constants?.COMPOSITOR_MODE).filter(Number.isInteger)
+  expect(modes.sort((a: number, b: number) => a - b)).toEqual([1, 2, 15, 19, 21, 23, 24, 29])
+})
+
 test("opt-in '1' warms the fixed base compositor modes and the two blur programs once", async () => {
   vi.stubEnv('VITE_DESIGN_PIPELINE_IDLE_WARMUP', '1')
   vi.useFakeTimers()
