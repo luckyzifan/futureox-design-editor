@@ -8,7 +8,7 @@ import type { Editor } from './engine'
 import { useInterfacePreferences } from './interface-preference'
 import { modalKeyDown, useModalOwnership } from './modal-keyboard'
 import type { DesignDocument } from './model'
-import { colorPlan, documentColorChoices, replaceDocumentColors, type ColorChoice } from './sketch-find-color'
+import { availableSketchColor, colorPlan, documentColorChoices, replaceDocumentColors, type ColorChoice } from './sketch-find-color'
 import { selectionColors, type SelectionColor } from './selection-colors'
 import './sketch-variants.css'
 
@@ -35,14 +35,14 @@ export function SketchFindColor({editor,doc,close}: {editor:Editor;doc:DesignDoc
   useModalOwnership(dialog,input)
   const [find,setFind]=useState<Draft>(()=>{
     const color=selectionColors(doc,editor.state.selection,true)[0]
-    return {value:color?.color??'#000000',percent:initialColorPercent(doc,color),variable:color?.variable??''}
+    return {value:color?.color??'#000000',percent:initialColorPercent(doc,color),variable:color?.variable && doc.designSystem && availableSketchColor(doc.designSystem,color.variable) ? color.variable : ''}
   })
   const [replace,setReplace]=useState(find)
   const [create,setCreate]=useState<string>()
   const [all,setAll]=useState(false),[preserve,setPreserve]=useState(false)
   const [error,setError]=useState(false)
   const system=doc.designSystem
-  const vars=useMemo(()=>Object.entries(system?.variables??{}).filter(([,v])=>v.kind==='color'),[system])
+  const vars=useMemo(()=>Object.entries(system?.variables??{}).filter(([id])=>!!system && availableSketchColor(system,id)),[system])
   const palette=useMemo(()=>documentColorChoices(doc),[doc])
   const options=useMemo(()=>{
     function choice({value,percent,variable}:Draft):ColorChoice {
@@ -58,7 +58,7 @@ export function SketchFindColor({editor,doc,close}: {editor:Editor;doc:DesignDoc
   const findPercentValid=percentValid(find.percent),replacePercentValid=percentValid(replace.percent)
   const percentInvalid=!findPercentValid||!replacePercentValid
   const apply=()=>{
-    if(!changes.length) return
+    if(editor.readOnly || !changes.length) return
     if(replaceDocumentColors(editor,doc,options)) close()
     else setError(true)
   }
@@ -148,7 +148,7 @@ export function SketchFindColor({editor,doc,close}: {editor:Editor;doc:DesignDoc
       {error && <p role="alert">{label('文档已变化或无法应用替换，请重试。','The document changed or could not be updated. Try again.')}</p>}
       <div className="remote-actions">
         <button type="button" onClick={close}>{label('取消','Cancel')}</button>
-        <button type="button" className="primary" disabled={!changes.length} onClick={apply}>{label('替换','Replace')}</button>
+        <button type="button" className="primary" disabled={editor.readOnly || !changes.length} onClick={apply}>{label('替换','Replace')}</button>
       </div>
     </section>
   </div>,document.body)

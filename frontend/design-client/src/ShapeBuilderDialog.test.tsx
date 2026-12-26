@@ -71,3 +71,14 @@ test('drag entirely through a hole does not select its surrounding region',async
   expect(document.querySelectorAll('[aria-pressed=true]')).toHaveLength(0)
   expect(button('应用').disabled).toBe(true)
 })
+
+test('#7666 read-only documents keep the close action without offering shape edits',async()=>{
+  editor.setMutationRestriction('Read only')
+  const before=editor.authoredDocument
+  await act(async()=>root.render(<ShapeBuilderDialog editor={editor} onClose={()=>{}}/>))
+  expect(document.querySelector('[role=alert]')?.textContent).toContain('只读')
+  expect(document.querySelector('[data-region-id]')).toBeNull()
+  expect(button('应用').disabled).toBe(true)
+  expect(button('取消').disabled).toBe(false)
+  expect(editor.authoredDocument).toBe(before)
+})

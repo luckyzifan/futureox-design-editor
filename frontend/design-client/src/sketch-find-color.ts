@@ -34,6 +34,12 @@ export function documentColorLabel(color: string): string {
 
 /** Colors a person can pick in Find & Replace: color variables, then colors
  * already used on non-library pages. Hidden and locked layers stay included. */
+export function availableSketchColor(system: DesignSystem, id: string) {
+  const v = Object.hasOwn(system.variables,id) ? system.variables[id] : undefined
+  return v?.kind === 'color' && Object.hasOwn(system.collections,v.collection) &&
+    !!system.collections[v.collection] && (v.scopes === undefined || v.scopes.length > 0)
+}
+
 export function documentColorChoices(doc: DesignDocument): DocumentColorChoice[] {
   const system = doc.designSystem
   const choices: DocumentColorChoice[] = []
@@ -58,7 +64,7 @@ export function documentColorChoices(doc: DesignDocument): DocumentColorChoice[]
   const normalizeColor = (color: string) => (/^#[0-9a-f]{6}$/i.test(color) ? color.toLowerCase() : color)
   if (system) {
     for (const [id, variable] of Object.entries(system.variables)) {
-      if (variable.kind !== 'color') continue
+      if (!availableSketchColor(system,id)) continue
       let color = ''
       try { color = String(variableValue(system, id)) } catch (error) { void error; continue }
       if (!color) continue
@@ -74,7 +80,7 @@ export function documentColorChoices(doc: DesignDocument): DocumentColorChoice[]
       const activeMode = Object.hasOwn(system.activeModes, colId) ? system.activeModes[colId] : col.defaultMode
       for (const [varId, modeMap] of Object.entries(col.overrides)) {
         const variable = system.variables[varId]
-        if (!variable || variable.kind !== 'color' || !modeMap) continue
+        if (!availableSketchColor(system,varId) || !modeMap) continue
         const modesToInspect = [
           ...(Object.hasOwn(modeMap, activeMode) ? [activeMode] : []),
           ...col.modes.filter(mode => mode !== activeMode && Object.hasOwn(modeMap, mode)),
@@ -148,7 +154,7 @@ function excludedPageIds(doc: DesignDocument): Set<string> {
 
 function variableAcceptsColor(system: DesignSystem, variableId: string, color: string): boolean {
   const variable = system.variables[variableId]
-  if (!variable || variable.kind !== 'color') return false
+  if (!availableSketchColor(system,variableId)) return false
   const normalize = (value: string) => (/^#[0-9a-f]{6}$/i.test(value) ? value.toLowerCase() : value)
   const expected = normalize(color)
   try {

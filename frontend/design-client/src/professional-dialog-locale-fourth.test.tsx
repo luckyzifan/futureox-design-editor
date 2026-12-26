@@ -37,10 +37,10 @@ async function selectRegion(){const p=document.querySelector<SVGElement>('[data-
 
 test('shape locale switch preserves selected region DOM, focus, geometry and mode then one undo',async()=>{
   shapes();const before=editor.state.doc;await act(async()=>root.render(<ShapeBuilderDialog editor={editor} onClose={close}/>));
-  const p=await selectRegion(), d=p.getAttribute('d'), id=p.getAttribute('data-region-id'), select=document.querySelector('select')!;
+  const p=await selectRegion(), d=p.getAttribute('d'), id=p.getAttribute('data-region-id'), select=document.querySelector<HTMLElement>('.shape-builder-dialog [role="combobox"]')!;
   expect(document.getElementById('shape-builder-title')!.textContent).toBe('形状构建器');
   await locale('en');expect(document.getElementById('shape-builder-title')!.textContent).toBe('Shape builder');
-  expect(document.querySelector('[data-region-id]')).toBe(p);expect(document.activeElement).toBe(p);expect(p.getAttribute('aria-label')).toBe(`Region ${id}`);expect(p.getAttribute('aria-pressed')).toBe('true');expect(p.getAttribute('d')).toBe(d);expect(select.value).toBe('merge');expect(editor.state.doc).toBe(before);
+  expect(document.querySelector('[data-region-id]')).toBe(p);expect(document.activeElement).toBe(p);expect(p.getAttribute('aria-label')).toBe(`Region ${id}`);expect(p.getAttribute('aria-pressed')).toBe('true');expect(p.getAttribute('d')).toBe(d);expect(select.dataset.value).toBe('merge');expect(editor.state.doc).toBe(before);
   const apply=[...document.querySelectorAll('button')].find(b=>b.textContent==='Apply')!;expect(apply).toBeDefined();await click(apply);expect(close).toHaveBeenCalledTimes(1);expect(editor.canUndo).toBe(true);await act(async()=>editor.undo());expect(editor.state.doc).toBe(before);expect(editor.canUndo).toBe(false);
 })
 
