@@ -5,8 +5,6 @@
 use super::{MAX_FLOAT_PAINT_MODE, NativeGpu};
 use std::borrow::Cow;
 
-#[cfg(all(windows, test))]
-mod exact_round_tests;
 mod reachable;
 
 const FIRST_EXTRA: usize = MAX_FLOAT_PAINT_MODE + 1;
@@ -489,6 +487,8 @@ fn specialize(source: &str, mode: usize, slot: usize) -> Result<String, &'static
 
 #[cfg(test)]
 mod tests;
+#[cfg(all(windows, test))]
+mod exact_round_tests;
 
 // The host always uploads termCount=9 (u(63).z). Keep the channel bound
 // dynamic to prevent compilers from cloning the exact scalar accumulators
