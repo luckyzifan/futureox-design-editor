@@ -23,6 +23,7 @@ import { CODE_PREVIEW_CHANNEL, codePreviewSourceFromDesignCode } from './code-pr
 import { exportDesignCode } from './automation/export'
 import { ShaderControls } from './ShaderControls'
 import { defaultShaderDefinition, type ShaderDefinition } from './shader-model'
+import { commitPendingEdits, hasPendingEdits } from './pending-edits'
 import { CodeLayerPanel, CodeLayerSection, DEFAULT_CODE_LAYER_SOURCE } from './CodeLayerPanel'
 import * as codeLayerSandbox from './code-layer-sandbox'
 import { CheckDesignsPanel } from './CheckDesignsPanel'
@@ -370,16 +371,33 @@ describe('#6519 Defect 2: ShaderControls drafts/ColorInput and CodeLayerPanel de
     const add = host.querySelector<HTMLButtonElement>('[data-testid="code-layer-add"] button')!
     const draft = DEFAULT_CODE_LAYER_SOURCE + '\n// 草稿'
     await act(async () => { setFieldValue(source, draft) })
-    for (const options of [{ isComposing: true }, { keyCode: 229 }]) {
+    for (const options of [{ isComposing: true }, { keyCode: 229 }, { metaKey: true }, { shiftKey: true }]) {
       await act(async () => { source.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, ...options })) })
       expect(source.value).toBe(draft)
     }
     await act(async () => editor.setMutationRestriction('Read only'))
     expect(source.disabled && add.disabled).toBe(true)
-    expect(editor.canUndo).toBe(false)
-    await act(async () => editor.setMutationRestriction(undefined))
-    expect(source.disabled || add.disabled).toBe(false)
     expect(source.value).toBe(draft)
+    expect(hasPendingEdits(editor)).toBe(true)
+    expect(host.querySelector<HTMLButtonElement>('.code-layer-actions button')?.disabled).toBe(true)
+    await act(async () => { expect(commitPendingEdits(editor)).toBe(true) })
+    expect(source.value).toBe(DEFAULT_CODE_LAYER_SOURCE)
+    expect(hasPendingEdits(editor)).toBe(false)
+    expect(editor.state.doc.nodes[frame.id].codeLayer?.source).toBe(DEFAULT_CODE_LAYER_SOURCE)
+    expect(editor.canUndo).toBe(false)
+    await render(null)
+    await act(async () => editor.setMutationRestriction(undefined))
+    await render()
+    expect(host.querySelector('textarea')?.disabled).toBe(false)
+    expect(host.querySelector('textarea')?.value).toBe(draft)
+    expect(hasPendingEdits(editor)).toBe(true)
+    await act(async () => { editor.updateProperties([frame.id], item => { item.width = 342; item.height = 234 }, 'Resize') })
+    expect(host.querySelector('textarea')?.value).toBe(draft)
+    await act(async () => { expect(commitPendingEdits(editor)).toBe(true) })
+    expect(editor.state.doc.nodes[frame.id].codeLayer?.source).toBe(draft)
+    expect(hasPendingEdits(editor)).toBe(false)
+    expect(host.querySelector('canvas')?.width).toBe(342)
+    expect(host.querySelector('canvas')?.height).toBe(234)
   })
 
   it('CodeLayerPanel does not flash error on first render, avoids per-keystroke undo/QuickJS restart, and respects lock state', async () => {

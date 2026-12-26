@@ -312,6 +312,32 @@ test('Sketch desktop preview accepts cross-page start flags from the preview win
   expect(editor.authoredDocument.prototype?.flows).toBeUndefined()
 })
 
+test('#7927 overlay opacity rejects an isolated percent sign without editing the document', async () => {
+  const doc = blank('Overlay percent')
+  doc.schemaVersion = 39
+  const frame = node('frame', 0, 0, 160, 100)
+  doc.nodes[frame.id] = frame
+  doc.pages[0].children = [frame.id]
+  setSketchOverlay(doc, frame.id, 1)
+  const editor = editorFor(doc)
+  editor.select([frame.id])
+  await render(<PendingEditContext.Provider value={editor}><SketchOverlayOptions editor={editor} frame={editor.state.doc.nodes[frame.id]} english /></PendingEditContext.Provider>)
+  const field = mount.querySelector<HTMLInputElement>('input[aria-label="Opacity"]')!
+  const before = editor.state.doc
+  const type = async (value: string) => {
+    await act(async () => {
+      field.focus()
+      Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!.call(field, value)
+      field.dispatchEvent(new dom.window.Event('input',{bubbles:true}))
+    })
+    await act(async () => { field.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true})) })
+  }
+  await type('%')
+  expect(editor.state.doc).toBe(before)
+  await type('57%')
+  expect(editor.state.doc).not.toBe(before)
+})
+
 test('Sketch overlay options reset offset when switching alignment and batch-bind a color variable', async () => {
   const doc = blank('Overlay options')
   doc.schemaVersion = 39

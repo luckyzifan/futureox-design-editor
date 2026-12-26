@@ -8,6 +8,7 @@ import type { AnimationClip } from './animation'
 import { interfacePreference } from './interface-preference'
 import { hasSupportedAudioHeader, importMotionAudio, MAX_MOTION_AUDIO_BYTES } from './motion-audio'
 import { MotionAudioControls } from './MotionAudioControls'
+import { emptySystem } from './design-system'
 import { MotionTextControls } from './MotionTextControls'
 import { setTextAnimation } from './motion-tracks'
 
@@ -211,6 +212,11 @@ describe('#5981 motion audio headers, budgets and text animation numeric drafts'
     expect(amount().value).toBe('')
     typeText(amount(), '-')
     expect(amount().value).toBe('-')
+    for (const key of ['Enter','Escape']) {
+      act(() => { amount().dispatchEvent(new KeyboardEvent('keydown', { key, ctrlKey:true, bubbles:true, cancelable:true })) })
+      expect(amount().value).toBe('-')
+      expect(document.activeElement).toBe(amount())
+    }
     typeText(amount(), '-1')
     typeText(amount(), '-100')
     expect(amount().value).toBe('-100')
@@ -254,6 +260,9 @@ describe('#5981 motion audio headers, budgets and text animation numeric drafts'
     setTextAnimation(doc, clip, textId, [
       { property: 'x', unit: 'character', amount: 20, durationMs: 300, staggerMs: 40, reverse: false, exit: false, easing },
     ])
+    doc.designSystem = { ...emptySystem(), motionTextStyles: {
+      move: { name: 'Move', effects: clip.motion!.textAnimations![0].effects },
+    } }
     const ed = new Editor(doc)
     editor = ed
     const host = document.createElement('div')
@@ -268,6 +277,7 @@ describe('#5981 motion audio headers, budgets and text animation numeric drafts'
     expect(effect).toMatchObject({ easing, reverse: true })
     act(() => ed.setMutationRestriction('Read only'))
     expect(field.disabled).toBe(true)
+    expect(field.querySelector<HTMLButtonElement>('button[name="motion-text-styles"]')?.disabled).toBe(true)
     act(() => ed.setMutationRestriction(undefined))
     expect(field.disabled).toBe(false)
   })

@@ -135,7 +135,7 @@ function __installSketchLegacyCommandCompat(options) {
     const bucket = readBucket(scope, id)
     const keys = Object.keys(bucket)
     if (!keys.length) return null
-    const pluginDictionary = {}
+    const pluginDictionary = Object.create(null)
     for (let i = 0; i < keys.length; i++) pluginDictionary[keys[i]] = bucket[keys[i]]
     const userInfo = {
       __sketchClass: 'NSDictionary',
@@ -489,7 +489,10 @@ function __installSketchLegacyCommandCompat(options) {
     if (typeof obj.setIsLocked !== 'function') {
       obj.setIsLocked = function (value) {
         if (node.type === 'PAGE' || node.type === 'DOCUMENT') fail('invalid_kind', 'Page and document layers cannot be locked')
-        const requested = Boolean(typeof value === 'string' ? Number(value) : value)
+        const flag = typeof value === 'string' ? value.trim().toLowerCase() : value
+        const requested = flag === true || flag === 1 || flag === '1' || flag === 'true'
+        if (!requested && flag !== false && flag !== 0 && flag !== '0' && flag !== 'false')
+          fail('invalid_value', 'setIsLocked requires a boolean or 0/1')
         if (!requested) {
           legacyLockState[node.id] = false
           if (node.locked) node.locked = false

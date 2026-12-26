@@ -780,6 +780,7 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "当前颜色无法应用，输入已保留": "This color could not be applied. Your draft is retained.",
   "请先完成有效颜色输入": "Finish entering a valid color first",
   "颜色提交失败，输入已保留": "The color could not be committed. Your draft is retained.",
+  "屏幕取色失败，请重试": "Screen sampling failed. Try again.",
   "画布取色失败，请重试": "Canvas sampling failed. Try again.",
   "输入无效或属性已变化；输入已保留，请修正或按 Esc 取消": "The input is invalid or the property changed. Your draft is retained; correct it or press Esc to cancel.",
   "每层最多支持 16 项样式": "Each layer supports at most 16 styles",

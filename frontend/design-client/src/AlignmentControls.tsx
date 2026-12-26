@@ -1,3 +1,4 @@
+import { isPlainKey } from './modal-keyboard'
 import { useEditorReadOnly } from './editor-selectors'
 import { usePropertyText } from './property-interface-messages'
 import { useEffect, useRef, useState } from 'react'
@@ -115,7 +116,8 @@ export function AlignmentControls({ editor, compact = false }: { editor: Editor;
   useEffect(() => {
     if (!sketch) { setOptionHeld(false); return }
     const modifiers = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') hovered.current = null
+      if (event.key === 'Escape' && event.type === 'keydown' && hovered.current && !event.defaultPrevented &&
+          !event.isComposing && event.keyCode !== 229 && !event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey) clear()
       if (event.key !== 'Alt') return
       setOptionHeld(event.altKey)
       const control = hovered.current
@@ -164,14 +166,15 @@ export function AlignmentControls({ editor, compact = false }: { editor: Editor;
     onClick={event => {
       hovered.current = null
       if (mode === 'distribute' ? !availability.distribute : !availability.align && !canAttemptFrame) return
-      alignSelection(editor, axis, mode, sketch && event.altKey && mode !== 'distribute')
+      alignSelection(editor, axis, mode, sketch && (event.altKey || optionHeld) && mode !== 'distribute')
       event.currentTarget.closest('details')?.removeAttribute('open')
     }}><Icon size={16}/>
       {showLabels && <span className="property-control-caption" aria-hidden="true">{tr(title)}</span>}</button>)
   return <div className={`alignment-controls${compact ? ' compact-alignment' : ''}`} role="group" data-property-labels={showLabels || undefined} aria-label={tr(compact ? "对齐" : "对齐与翻转")}>
     {buttons(compact && !sketch ? positions.slice(0, 6) : positions)}
     {compact && !sketch && <details ref={moreRef} className="alignment-more" onKeyDown={event => {
-      if (event.key !== 'Escape' || !event.currentTarget.open) return
+      if (event.key !== 'Escape' || !event.currentTarget.open || !isPlainKey(event)) return
+      event.preventDefault()
       clearPreview?.()
       event.stopPropagation(); event.currentTarget.open = false; event.currentTarget.querySelector('summary')?.focus()
     }}>

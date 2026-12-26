@@ -6,6 +6,7 @@ import { installTestGlobals } from './test-dom'
 import { blank, node, type DesignNode } from './model'
 import { Editor } from './engine'
 import { interfacePreference } from './interface-preference'
+import { MAX_SKETCH_RADIUS as maxRadius } from './canvas-material-handles'
 import { CornerRadiusFields } from './corner-radius-fields'
 import { VectorCornerFields } from './VectorCornerFields'
 import { editVectorCornerRadii } from './vector-point-corners'
@@ -48,6 +49,26 @@ test('#7801 independent radii follow visual quadrants and disable together with 
     expect(host.querySelector<HTMLButtonElement>('.figma-auto-corners-note button')!.disabled).toBe(true)
   } finally { editor.dispose() }
 })
+test('#7928 mixed corner scrubbing clamps each radius in document units', () => {
+  const rect = node('rectangle')
+  rect.radii = [maxRadius - 40, maxRadius - 5, maxRadius - 1, maxRadius]
+  act(() => root.render(<CornerRadiusFields nodeId={rect.id} radii={rect.radii} leadingField={<span/>}
+    tr={v=>v} unitScale={2} update={mutate => mutate(rect)}/>))
+  const scrub = host.querySelector<HTMLElement>('.mixed-field .number-scrub')!
+  scrub.setPointerCapture = () => {}
+  scrub.hasPointerCapture = () => false
+  scrub.releasePointerCapture = () => {}
+  function fire(type: string, clientX: number) {
+    const event = new MouseEvent(type, {bubbles:true,button:0,clientX})
+    Object.defineProperties(event,{pointerId:{value:1},isPrimary:{value:true}})
+    act(() => { scrub.dispatchEvent(event) })
+  }
+  fire('pointerdown', 30)
+  fire('pointermove', 80)
+  fire('pointerup', 80)
+  expect(rect.radii).toEqual([maxRadius - 15, maxRadius, maxRadius, maxRadius])
+})
+
 function vector(count: number) {
   const v = node('vector',0,0,100,100)
   const vertices = Array.from({length:count},(_,i) => ({

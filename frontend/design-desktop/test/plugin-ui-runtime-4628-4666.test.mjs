@@ -918,6 +918,16 @@ test('#5847: plugin-ui-preload blocks file/directory pickers and file input clic
     assert.equal(prevented, 1)
     assert.ok(stopped >= 1)
 
+    for (const type of ['file', 'color', 'text']) {
+      let preventedInShadow = 0
+      const target = { tagName: 'DIV' }
+      env.mockDocument.dispatchEvent('click', {
+        target, composedPath: () => [{ tagName: 'INPUT', type }, {}, target],
+        preventDefault() { preventedInShadow++ },
+      })
+      assert.equal(preventedInShadow, type === 'text' ? 0 : 1)
+    }
+
     let labelPrevented = 0
     env.mockDocument.dispatchEvent('click', {
       target: { tagName: 'LABEL', control: { tagName: 'INPUT', type: 'file' } },

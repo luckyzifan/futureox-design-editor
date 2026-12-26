@@ -38,10 +38,11 @@ export function CanvasQuadTransform({ editor, view, paused = false }: { editor: 
       if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return
       if (typeof document !== 'undefined' && document.querySelector('.local-home')) return
       if (event.target instanceof Element && event.target.closest('input,textarea,select,[contenteditable="true"],[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"]')) return
+      if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return
       if (event.key === 'Escape') {
         event.preventDefault(); event.stopImmediatePropagation()
         cancelQuadTransform(editor)
-      } else if (event.key === 'Enter' && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && !event.repeat) {
+      } else if (event.key === 'Enter' && !event.repeat) {
         event.preventDefault(); event.stopImmediatePropagation()
         endQuadTransform(editor)
       }

@@ -384,6 +384,7 @@ export function normalizeMakeKit(raw: unknown): MakeKit | null {
   if (raw.codebase !== null && raw.codebase !== undefined) {
     if (!isPlainRecord(raw.codebase) || !Array.isArray(raw.codebase.components) ||
         raw.codebase.components.length > MAKE_KIT_LIMITS.maxCodeComponents ||
+        !raw.codebase.components.every(isPlainRecord) ||
         !Array.isArray(raw.codebase.dependencies) || !Array.isArray(raw.codebase.devDependencies) ||
         !Array.isArray(raw.codebase.scripts) || !Array.isArray(raw.codebase.tokens) ||
         !Array.isArray(raw.codebase.codeConnect)) return null
@@ -466,7 +467,7 @@ function contextSafe(value: string, max: number): string {
     String(value ?? '')
       .replace(/\r\n?/g, '\n')
       .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, ' ')
-      .replace(/<\/make_kits>/gi, '<\\/make_kits>')
+      .replace(/<\/make_kits\s*>/gi, '<\\/make_kits>')
       .trim(),
     max,
   )
@@ -547,8 +548,9 @@ export function renderMakeKitContext(kit: MakeKit, maxChars: number = 6000): str
       }
     }
   }
-  const rendered = lines.join('\n').trim()
-  return rendered.length > maxChars ? truncateText(rendered, maxChars) : rendered
+  // Escape the complete block after assembling all fields, including lists,
+  // labels and source snippets, before adding the outer trusted delimiters.
+  return contextSafe(lines.join('\n'), maxChars)
 }
 
 /** Build one bounded prompt context block from attached Make Kits. */
@@ -579,7 +581,7 @@ export function updateMakeKit(
     codebase?: MakeKitCodebaseSnapshot | null
   },
 ): MakeKit {
-  return createMakeKit({
+  const next = createMakeKit({
     id: kit.id,
     name: patch.name ?? kit.name,
     description: patch.description ?? kit.description,
@@ -589,6 +591,7 @@ export function updateMakeKit(
     codebase: patch.codebase === undefined ? kit.codebase : patch.codebase,
     now: Date.now(),
   })
+  return { ...next, createdAt: kit.createdAt }
 }
 
 // Re-export helpers that UI modules expect from one place.
