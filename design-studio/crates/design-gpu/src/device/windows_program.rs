@@ -870,26 +870,25 @@ fn compact_filter(source: &mut String, fxc: bool) -> Result<(), &'static str> {
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum PaintTarget {
+    Float,
+    Byte,
+    Planes,
+}
+
 impl NativeGpu {
     pub(super) fn paint_slot(&self, mode: usize, u: &[f32; 256]) -> usize {
         if cfg!(windows) { slot(mode, u) } else { mode }
     }
 
-    pub(super) fn paint_module(
-        &self,
-        byte: bool,
-        mode: usize,
-        slot: usize,
-    ) -> Result<wgpu::ShaderModule, String> {
-        self.paint_stages(byte, mode, slot).map(|(module, _)| module)
-    }
-
     pub(super) fn paint_stages(
         &self,
-        byte: bool,
+        target: PaintTarget,
         mode: usize,
         slot: usize,
     ) -> Result<(wgpu::ShaderModule, Option<wgpu::ShaderModule>), String> {
+        let byte = !matches!(target, PaintTarget::Float);
         if !cfg!(windows) {
             return Ok((self.programs.full(&self.device, byte).clone(), None));
         }
@@ -898,7 +897,8 @@ impl NativeGpu {
         let shader = specialize(source, mode, slot)?;
         let shader = reachable::paint_source(&shader).unwrap_or(shader);
         #[cfg(windows)]
-        let pixel = self.dx12_artifacts.as_ref().filter(|_| !byte)
+        // The four-target fragmentPlanes entry must stay on the wgpu path.
+        let pixel = self.dx12_artifacts.as_ref().filter(|_| !matches!(target, PaintTarget::Planes))
             .and_then(|cache| cache.fragment(&self.device, &shader, mode));
         #[cfg(not(windows))]
         let pixel = None;

@@ -1,4 +1,4 @@
-//! Persistent compiled pixel shaders for the managed Windows DX12 compositor.
+//! Persistent compiled pixel shaders for the single-target Windows DX12 compositor.
 //! wgpu 30 exposes PIPELINE_CACHE on Vulkan, not on DX12. Only the fixed
 //! Vector inputs layout below can use this path. All other pipelines use
 //! wgpu's compiler and its normal driver-managed PSO cache.
@@ -89,7 +89,8 @@ impl Dx12Fragments {
         }
         let (name, mode) = match stage {
             Fragment::Paint(mode)
-                if source.contains("const BYTE_SURFACE:bool=false;")
+                if (source.contains("const BYTE_SURFACE:bool=false;")
+                    || source.contains("const BYTE_SURFACE:bool=true;"))
                     && source.contains("override COMPOSITOR_MODE:i32=-1;") =>
             {
                 ("fragment", Some(mode))

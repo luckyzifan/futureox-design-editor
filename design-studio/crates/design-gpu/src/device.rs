@@ -1134,7 +1134,7 @@ impl NativeGpu {
                     return Ok(pipeline);
                 }
                 let started = self.begin_lazy_compile()?;
-                let (module, pixel) = self.paint_stages(false, mode, key)?;
+                let (module, pixel) = self.paint_stages(windows_program::PaintTarget::Float, mode, key)?;
                 let pipeline = vector_pipeline_stages(
                     &self.device,
                     &module,
@@ -1180,9 +1180,9 @@ impl NativeGpu {
                     return Ok(pipeline);
                 }
                 let started = self.begin_lazy_compile()?;
-                let module = &self.paint_module(true, mode, key)?;
-                let pipeline = create_vector_pipeline(
-                    &self.device, module, layout,
+                let (module, pixel) = self.paint_stages(windows_program::PaintTarget::Byte, mode, key)?;
+                let pipeline = vector_pipeline_stages(
+                    &self.device, &module, pixel.as_ref(), layout,
                     VectorPipelineOptions { solid: false, over, format: wgpu::TextureFormat::Rgba8Unorm, area: false, exact_mode: Some(mode as f64), cache: self.pso_handle() },
                 );
                 self.finish_lazy_compile(
@@ -1209,9 +1209,9 @@ impl NativeGpu {
                     return Ok(pipeline);
                 }
                 let started = self.begin_lazy_compile()?;
-                let module = &self.paint_module(true, mode, key)?;
+                let (module, _) = self.paint_stages(windows_program::PaintTarget::Planes, mode, key)?;
                 let pipeline = create_planes_pipeline(
-                    &self.device, module, layout, false, Some(mode as f64), self.pso_handle(),
+                    &self.device, &module, layout, false, Some(mode as f64), self.pso_handle(),
                 );
                 self.finish_lazy_compile(&format!("byte_planes_{mode}"), started);
                 self.check_errors()?;
@@ -1233,7 +1233,7 @@ impl NativeGpu {
             .as_ref()
             .ok_or("Byte exact program is not staged for lazy compilation")?;
         let started = self.begin_lazy_compile()?;
-        let (module, pixel) = self.paint_stages(false, mode as usize, mode as usize)?;
+        let (module, pixel) = self.paint_stages(windows_program::PaintTarget::Float, mode as usize, mode as usize)?;
         let pipeline = vector_pipeline_stages(
             &self.device, &module, pixel.as_ref(), layout,
             VectorPipelineOptions { solid: false, over: false, format: wgpu::TextureFormat::Rgba8Unorm, area: false, exact_mode: Some(mode as f64), cache: self.pso_handle() },

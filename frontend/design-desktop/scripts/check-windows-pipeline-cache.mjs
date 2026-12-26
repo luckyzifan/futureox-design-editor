@@ -8,6 +8,7 @@ import path from 'node:path'
 import { createTestScratch } from '../../../scripts/lib/test-scratch.mjs'
 import { assertCurrentDesktopBuild } from './build-inputs.mjs'
 import { electronAppDirectory } from './lib/electron-app-path.mjs'
+import { byteGlass } from './lib/windows-byte-glass.mjs'
 import { backends, nativeEnvironment, verifyFrame, verifyProcess } from './lib/windows-native-gpu.mjs'
 
 const desktop = electronAppDirectory(import.meta.url)
@@ -20,12 +21,17 @@ const dll = (await readdir(kits)).filter(v => /^10\.0\.\d+\.\d+$/.test(v))
   .sort((a, b) => b.localeCompare(a, 'en', { numeric: true }))
   .map(v => path.join(kits, v, 'x64/dxcompiler.dll')).find(file => existsSync(file))
 assert.ok(dll, 'An x64 Windows SDK with DXC is required')
-const document = JSON.parse(await readFile(path.resolve(desktop, '../../testing/fixtures/design/material-api-document.json')))
-document.schemaVersion = 5
-document.rasterProfile = 'figma'
-document.colorManagement = { documentSpace: 'srgb', referenceWhiteNits: 203, peakLuminanceNits: 1000 }
-const options = { pageId: document.pages[0].id, width: 263, height: 129, rasterProfile: 'figma',
-  view: { x: 13.5, y: 12.25, zoom: 2.75 } }
+const byte = process.argv.includes('--byte-glass')
+const document = byte ? byteGlass :
+  JSON.parse(await readFile(path.resolve(desktop, '../../testing/fixtures/design/material-api-document.json')))
+if (!byte) {
+  document.schemaVersion = 5
+  document.rasterProfile = 'figma'
+  document.colorManagement = { documentSpace: 'srgb', referenceWhiteNits: 203, peakLuminanceNits: 1000 }
+}
+const options = { pageId: document.pages[0].id, rasterProfile: 'figma', ...(byte
+  ? { width: 48, height: 48, transparent: true, view: { x: 0, y: 0, zoom: 1 } }
+  : { width: 263, height: 129, view: { x: 13.5, y: 12.25, zoom: 2.75 } }) }
 const scratch = await createTestScratch('win-pipeline-cache-')
 
 async function render(target, phase, reference, cache) {
@@ -42,28 +48,29 @@ async function render(target, phase, reference, cache) {
   const result = spawnSync(path.join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe'),
     ['-NoProfile', '-NonInteractive', '-File', path.join(desktop, 'scripts/lib/windows-render-process.ps1'),
       '-Renderer', path.join(desktop, 'dist/bin/design-render.exe'), '-Backend', target.api,
-      '-LimitSeconds', '210', '-LimitMiB', '1536', '-Linear'],
+      '-LimitSeconds', '210', '-LimitMiB', '1536', ...(byte ? [] : ['-Linear'])],
     { cwd, env, encoding: 'utf8', windowsHide: true, timeout: 220000 })
   assert.equal(result.status, 0, 'Monitor failed')
   const stats = JSON.parse(result.stdout)
   verifyProcess(stats, 210, 1536)
   const report = JSON.parse(await readFile(path.join(cwd, 'report.json')))
   const frame = { rgba: await readFile(path.join(cwd, 'frame.rgba')), png: await readFile(path.join(cwd, 'frame.png')),
-    linear: await readFile(path.join(cwd, 'frame.f32')) }
+    linear: byte ? undefined : await readFile(path.join(cwd, 'frame.f32')) }
   verifyFrame(target, stats, report, frame, reference || frame, options)
-  assert.equal(frame.linear.length, options.width * options.height * 16)
+  if (!byte) assert.equal(frame.linear.length, options.width * options.height * 16)
   if (reference) {
     assert.equal(report.backend.device_type.toLowerCase(), preference + 'gpu')
     assert.equal(report.tileCache.fallbacks, 0)
-    assert.ok(frame.linear.equals(reference.linear), 'Linear channels differ from CPU')
+    if (!byte) assert.ok(frame.linear.equals(reference.linear), 'Linear channels differ from CPU')
   }
-  console.log(JSON.stringify({ adapter: preference, api: target.label, phase, ...stats }))
+  console.log(JSON.stringify({ adapter: preference, api: target.label, byte, phase, ...stats }))
   return frame
 }
 
 try {
   const reference = await render(backends.find(b => b.api === 'cpu'), 'reference')
-  for (const target of backends.filter(b => ['vulkan', 'dxc', 'fxc'].includes(b.label))) {
+  const labels = byte ? ['fxc', 'dxc'] : ['vulkan', 'dxc', 'fxc']
+  for (const target of backends.filter(b => labels.includes(b.label))) {
     const dir = path.join(scratch.root, 'cache-' + target.label)
     await mkdir(dir)
     if (target.api === 'vulkan') {
@@ -73,6 +80,15 @@ try {
     await render(target, 'cold', reference, dir)
     const files = (await readdir(dir)).filter(file => /^[a-f0-9]{64}\.pso$/.test(file))
     assert.ok(files.length > 0 && files.length <= 128, 'Expected bounded binary artifacts')
+    if (byte) {
+      const logs = (await readdir(dir)).filter(name => /^pipeline-cache-[a-f0-9]+\.json$/.test(name))
+      assert.equal(logs.length, 1)
+      const journal = JSON.parse(await readFile(path.join(dir, logs[0])))
+      const modes = Object.keys(journal).filter(name => /^byte_(paint|over)_\d+$/.test(name))
+      // A float filter or area artifact alone cannot prove byte coverage.
+      const unique = new Set(modes.map(name => name.split('_').at(-1)))
+      assert.ok(unique.size >= 2 && files.length >= unique.size, 'Missing single-target byte programs')
+    }
     const entries = await Promise.all(files.map(file => readFile(path.join(dir, file))))
     await render(target, 'warm', reference, dir)
     for (const [i, file] of files.entries()) {
