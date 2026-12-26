@@ -255,3 +255,45 @@ test('registerNativeRender keeps default-off subprocess fallback and enforces ho
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('stop during a native frame retires its handle without importing a stale pointer', async () => {
+  const addon = createFakeAddon()
+  const render = addon.renderSharedTexture
+  let started, resume
+  const working = new Promise(resolve => { started = resolve })
+  const gate = new Promise(resolve => { resume = resolve })
+  addon.renderSharedTexture = async (...args) => { started(); await gate; return render(...args) }
+  const api = {
+    importSharedTexture() { assert.fail('retired handles must not reach the compositor') },
+    sendSharedTexture() { assert.fail('retired frames must not be sent') },
+  }
+  const bridge = new NativeAddonRenderBridge(addon, {sharedTextureApi:api})
+  await bridge.load('{}')
+  const frame = bridge.frameSharedTexture({width:4,height:4},0,'preview',{})
+  await working
+  const stop = bridge.stop()
+  assert.deepEqual(addon.destroyedSessions, [])
+  resume()
+  await assert.rejects(frame, {code:'SUPERSEDED'})
+  await stop
+  assert.deepEqual(addon.releasedHandles, [[1,10]])
+  assert.deepEqual(addon.destroyedSessions, [1])
+})
+
+test('renderer references keep the native pool alive after the IPC reply', async () => {
+  const addon = createFakeAddon()
+  let done
+  const api = {
+    importSharedTexture({allReferencesReleased}) { done = allReferencesReleased; return {release() {}} },
+    async sendSharedTexture() {},
+  }
+  const bridge = new NativeAddonRenderBridge(addon, {sharedTextureApi:api})
+  await bridge.load('{}')
+  await bridge.frameSharedTexture({width:4,height:4},0,'preview',{})
+  const stop = bridge.stop()
+  assert.deepEqual(addon.destroyedSessions, [])
+  done();done()
+  await stop
+  assert.deepEqual(addon.releasedHandles, [[1,10]])
+  assert.deepEqual(addon.destroyedSessions, [1])
+})

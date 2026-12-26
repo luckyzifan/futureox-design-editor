@@ -123,6 +123,7 @@ export class NativeAddonRenderBridge {
     this.pending = undefined
     this.queue = []
     this.nextFrameId = 0
+    this.surfaceLeases = new Set()
     this.closed = false
     this.stopping = undefined
   }
@@ -339,7 +340,21 @@ export class NativeAddonRenderBridge {
     return this.enqueue(
       async () => {
         const id = await this.ensureSession()
-        const rendered = await this.addon.renderSharedTexture(id, optionsJson, panStep)
+        // Keep the producing session alive from dispatch through Chromium's
+        // final reference. A returned IOSurface pointer becomes invalid once
+        // destroySession clears the slot pool, even before the import begins.
+        if (this.closed || id !== this.sessionId) throw admissionError('SUPERSEDED', 'Native session retired')
+        let settle
+        const lease = new Promise(resolve => { settle = resolve })
+        this.surfaceLeases.add(lease)
+        const retire = () => { this.surfaceLeases.delete(lease); settle() }
+        let rendered
+        try {
+          rendered = await this.addon.renderSharedTexture(id, optionsJson, panStep)
+        } catch (error) {
+          retire()
+          throw error
+        }
         let released = false
         const releaseHandle = () => {
           if (released) return
@@ -347,11 +362,15 @@ export class NativeAddonRenderBridge {
           try {
             this.addon.releaseSharedTexture(id, rendered.handleId)
           } catch {
-            // Session may already have been destroyed cleanly.
+            // The native session also owns any unreleased slot at teardown.
+          } finally {
+            retire()
           }
         }
         let imported
         try {
+          if (this.closed || this.sessionId !== id || senderFrame.detached || senderFrame.isDestroyed?.())
+            throw admissionError('SUPERSEDED', 'Native surface owner retired')
           imported = this.sharedTextureApi.importSharedTexture({
             textureInfo: {
               pixelFormat: rendered.pixelFormat,
@@ -424,6 +443,7 @@ export class NativeAddonRenderBridge {
           resolvedId = undefined
         }
       }
+      if (this.surfaceLeases.size) await Promise.all(this.surfaceLeases)
       if (resolvedId !== undefined) {
         try {
           await this.addon.destroySession(resolvedId)
