@@ -656,6 +656,14 @@ fn acquire_gpu(backends: Backends, fallback: bool) -> Result<Option<NativeGpu>, 
     if backends.is_empty() {
         return Ok(None);
     }
+    // Invalid host settings are startup errors. Only a device failure or
+    // timeout should trigger the Windows automatic CPU recovery path.
+    #[cfg(windows)]
+    if fallback {
+        crate::device::native_surface_budget_bytes(
+            std::env::var("CORE_GPU_WORKING_BUDGET_MIB").ok().as_deref(),
+        )?;
+    }
     let (tx, rx) = std::sync::mpsc::channel();
     // A blocked driver call cannot be cancelled; the thread is left to the
     // process exit rather than wedging startup.

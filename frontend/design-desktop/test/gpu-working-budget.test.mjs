@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { MIN_GPU_WORKING_BUDGET_MIB, MAX_GPU_WORKING_BUDGET_MIB, parseGpuWorkingBudgetMiB, selectGpuWorkingBudgetMiB } from '../src/gpu-working-budget.mjs'
+import { MIN_GPU_WORKING_BUDGET_MIB, MAX_GPU_WORKING_BUDGET_MIB, maxGpuWorkingBudgetMiB, parseGpuWorkingBudgetMiB, selectGpuWorkingBudgetMiB } from '../src/gpu-working-budget.mjs'
 
 test('unconfigured and explicit auto retain the existing admission default', () => {
   assert.equal(parseGpuWorkingBudgetMiB(undefined), undefined)
@@ -133,7 +133,25 @@ test('Linux auto derives launch MiB from physical pixels, cgroup limits, host me
   assert.equal(selectGpuWorkingBudgetMiB('auto', { ...host, arch: 'unsupported' }), undefined)
 })
 
-test('large workstation memory widens the explicit and automatic GPU budget ceiling', () => {
+test('Windows launch, override and battery caps stay inside the native surface limit', () => {
+  const GiB = 1024 ** 3
+  const big = { platform: 'win32', total: 128 * GiB, available: 64 * GiB,
+    viewport: { width: 7680, height: 4320 }, scaleFactor: 2 }
+  assert.equal(maxGpuWorkingBudgetMiB(big), 4096)
+  assert.equal(maxGpuWorkingBudgetMiB({ ...big, available: 2 * GiB }), 1024)
+  for (const arch of ['x64', 'arm64']) {
+    const host = { ...big, arch }
+    for (const value of [256, 4096]) assert.equal(selectGpuWorkingBudgetMiB(String(value), host), value)
+    for (const value of ['255', '4097', '8192']) {
+      assert.throws(() => selectGpuWorkingBudgetMiB(value, host), /CORE_GPU_WORKING_BUDGET_MIB.*4096/)
+    }
+    assert.equal(selectGpuWorkingBudgetMiB('auto', host), 4096)
+    assert.equal(selectGpuWorkingBudgetMiB('auto', { ...host, powerSnapshot: { state: 'battery', adaptive: true } }), 2048)
+    assert.equal(selectGpuWorkingBudgetMiB('auto', { ...host, constrained: 4 * GiB }), 1024)
+  }
+})
+
+test('large Linux workstation memory widens the explicit and automatic GPU budget ceiling', () => {
   const GiB = 1024 ** 3
   const big = { platform: 'linux', arch: 'x64', total: 128 * GiB, available: 64 * GiB,
     viewport: { width: 1920, height: 1080 }, scaleFactor: 4 }

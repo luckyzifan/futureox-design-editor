@@ -132,6 +132,7 @@ struct Hardware {
     device: u32,
     kind: wgpu::DeviceType,
     bus: String,
+    luid: Option<std::num::NonZeroU64>,
 }
 
 #[cfg(windows)]
@@ -143,6 +144,7 @@ impl From<&wgpu::Adapter> for Hardware {
             device: info.device,
             kind: info.device_type,
             bus: info.device_pci_bus_id,
+            luid: futureox_design_native_accel::windows_adapter::luid(adapter),
         }
     }
 }
@@ -152,16 +154,29 @@ impl Hardware {
     fn eligible(&self) -> bool {
         self.vendor != 0
             && self.device != 0
-            && !self.bus.is_empty()
+            && (!self.bus.is_empty() || self.luid.is_some())
             && matches!(
                 self.kind,
                 wgpu::DeviceType::DiscreteGpu | wgpu::DeviceType::IntegratedGpu
             )
     }
+
+    fn same_device(&self, other: &Self) -> bool {
+        if self.vendor != other.vendor || self.device != other.device || self.kind != other.kind {
+            return false;
+        }
+        // Intel Vulkan drivers can omit PCI addresses. Require at least one
+        // common identifier and reject disagreements even on identical models.
+        let pci = !self.bus.is_empty() && !other.bus.is_empty();
+        let luid = self.luid.zip(other.luid);
+        (pci || luid.is_some())
+            && (!pci || self.bus == other.bus)
+            && luid.is_none_or(|(a, b)| a == b)
+    }
 }
 
-// DXGI can enumerate the same PCI function more than once. Match the
-// already-ranked device to exactly one Vulkan adapter at that address.
+// DXGI can enumerate the same function more than once. Only consider the
+// already-ranked device, and require a unique Vulkan counterpart.
 #[cfg(any(windows, test))]
 fn matching_device(
     preferred: &Hardware,
@@ -169,7 +184,7 @@ fn matching_device(
 ) -> Option<usize> {
     let mut matches = candidates
         .enumerate()
-        .filter(|(_, other)| other == preferred);
+        .filter(|(_, other)| preferred.same_device(other));
     let (index, _) = matches.next()?;
     matches.next().is_none().then_some(index)
 }
@@ -185,6 +200,7 @@ mod tests {
             device: 2,
             kind: DeviceType::DiscreteGpu,
             bus: "0000:01:00.0".into(),
+            luid: None,
         }
     }
 
@@ -199,7 +215,7 @@ mod tests {
     }
 
     #[test]
-    fn require_physical_adapter_with_known_pci_identity() {
+    fn require_physical_adapter_with_known_identity() {
         assert!(gpu().eligible());
         assert!(
             Hardware {
@@ -230,6 +246,56 @@ mod tests {
         ] {
             assert!(!adapter.eligible());
         }
+    }
+
+    #[test]
+    fn integrated_vulkan_without_pci_needs_unique_consistent_luid() {
+        let dx = Hardware {
+            kind: DeviceType::IntegratedGpu,
+            luid: std::num::NonZeroU64::new(0x1_0000_0001),
+            ..gpu()
+        };
+        let vk = Hardware {
+            bus: String::new(),
+            ..dx.clone()
+        };
+        let wrong = std::num::NonZeroU64::new(1);
+        assert!(vk.eligible());
+        assert_eq!(matching_device(&dx, [vk.clone()].into_iter()), Some(0));
+        assert_eq!(matching_device(&vk, [dx.clone()].into_iter()), Some(0));
+        for other in [
+            Hardware {
+                luid: None,
+                ..vk.clone()
+            },
+            Hardware {
+                luid: wrong,
+                ..vk.clone()
+            },
+            Hardware {
+                luid: wrong,
+                ..dx.clone()
+            },
+            Hardware {
+                bus: "0000:02:00.0".into(),
+                ..vk.clone()
+            },
+            Hardware {
+                kind: DeviceType::DiscreteGpu,
+                ..vk.clone()
+            },
+            Hardware {
+                vendor: 3,
+                ..vk.clone()
+            },
+            Hardware {
+                device: 4,
+                ..vk.clone()
+            },
+        ] {
+            assert!(!dx.same_device(&other));
+        }
+        assert_eq!(matching_device(&dx, [vk.clone(), vk].into_iter()), None);
     }
 
     #[test]

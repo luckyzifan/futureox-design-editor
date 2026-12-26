@@ -849,12 +849,14 @@ dependencies = [
 name = "futureox-design-native-accel"
 version = "0.1.0"
 dependencies = [
+ "ash",
  "cc",
  "futureox-design-foundation",
  "half",
  "sha1",
  "sha2",
  "unicode-segmentation",
+ "wgpu",
 ]
 
 [[package]]
