@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { encodeRgbaPng } from '../src/figma-png-codec.mjs'
 import { SketchCompatibilityBackend } from '../src/sketch-compat.mjs'
 
-const names = [{ name: 'design_node_get' }, { name: 'design_preview_capture' }]
+const names = [{ name: 'design_node_get' }, { name: 'design_preview_capture' }, { name: 'design_document_get' }]
 const target = { documentId: 'authorized', session: 7 }
 const args = { targetDocumentID: target.documentId, layerID: 'exact' }
 const base = { ok: true, ...target, revision: 2 }
@@ -17,13 +17,14 @@ function setup(read = native, capture = preview, tools = names, signal) {
   const calls = []
   const operation = { target, listTools: () => tools, callTool: async (name, params) => {
     calls.push([name, params])
+    if(name === 'design_document_get') return {...base,result:{id:target.documentId,pages:[{id:'second-page'}]}}
     return name === names[0].name ? read : (typeof capture === 'function' ? capture() : capture)
   } }
   const facade = new SketchCompatibilityBackend({ connect: async () => operation, terminalSignal: signal })
   return { calls, facade }
 }
-test('screenshot tool requires both original capabilities and uses ID and observed revision rather than active page', async () => {
-  for (const available of [[], [names[0]], [names[1]]]) {
+test('screenshot tool requires document metadata and both preview capabilities and uses ID and observed revision rather than active page', async () => {
+  for (const available of [[], [names[0]], [names[1]], names.slice(0,2)]) {
     const { facade, calls } = setup(native, preview, available)
     assert.equal((await facade.listTools()).some(x => x.name === 'get_screenshot'), false)
     assert.equal((await facade.callTool('get_screenshot', args)).error.code, 'unsupported_method')
@@ -36,6 +37,7 @@ test('screenshot tool requires both original capabilities and uses ID and observ
   assert.equal(value.result.screenshot, false)
   assert.deepEqual(calls, [
     ['design_node_get', { params: { id: 'exact' }, expectedRevision: 2 }],
+    ['design_document_get', {params:{},expectedRevision:2}],
     ['design_preview_capture', { params: { pageId: 'second-page', nodeIds: ['exact'], format: 'png', contentsOnly: true, scale: 1, maxDimension: 1024 }, expectedRevision: 2 }],
   ])
 })
@@ -86,12 +88,14 @@ test('screenshot without layerID captures the active page and targetDocumentID d
   assert.equal(value.result.source, 'futureox-cpu-page-preview')
   assert.deepEqual(value.result.nodeIds, ['root-a', 'root-b'])
   assert.deepEqual(calls, [
-    ['design_preview_capture', { params: { format: 'png', contentsOnly: true, scale: 1, maxDimension: 1024 } }],
+    ['design_document_get', {params:{}}],
+    ['design_preview_capture', { params: { format: 'png', contentsOnly: true, scale: 1, maxDimension: 1024 }, expectedRevision:2 }],
   ])
   const fenced = await setup(native, pagePreview)
   const withRevision = await fenced.facade.callTool('get_screenshot', { targetDocumentID: 'authorized', expectedRevision: 2, expectedSession: 7 })
   assert.equal(withRevision.ok, true)
   assert.deepEqual(fenced.calls, [
+    ['design_document_get', {params:{},expectedRevision:2}],
     ['design_preview_capture', { params: { format: 'png', contentsOnly: true, scale: 1, maxDimension: 1024 }, expectedRevision: 2 }],
   ])
   const stale = await setup(native, pagePreview).facade.callTool('get_screenshot', { expectedRevision: 1 })
@@ -119,6 +123,7 @@ test('layer screenshot still accepts an omitted targetDocumentID and rejects inv
   assert.equal(value.ok, true)
   assert.deepEqual(calls, [
     ['design_node_get', { params: { id: 'exact' } }],
+    ['design_document_get', {params:{},expectedRevision:2}],
     ['design_preview_capture', { params: { pageId: 'second-page', nodeIds: ['exact'], format: 'png', contentsOnly: true, scale: 1, maxDimension: 1024 }, expectedRevision: 2 }],
   ])
 })

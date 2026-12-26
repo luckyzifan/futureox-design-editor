@@ -84,6 +84,7 @@ export function decodeRgbaPng(bytes) {
   let bitDepth = 0
   let colorType = 0
   let interlace = 0
+  let ended = false
   const idat = []
   while (offset + 8 <= bytes.length) {
     const length = bytes.readUInt32BE(offset)
@@ -95,20 +96,25 @@ export function decodeRgbaPng(bytes) {
     if (actualCrc !== expectedCrc) {
       throw new Error(`Invalid PNG chunk CRC32 for ${type}`)
     }
+    if ((offset === 8) !== (type === 'IHDR')) throw new Error('PNG must start with a single IHDR')
     if (type === 'IHDR') {
       if (length !== 13) throw new Error('Invalid PNG IHDR chunk length')
       width = data.readUInt32BE(0)
       height = data.readUInt32BE(4)
       bitDepth = data[8]
       colorType = data[9]
+      if (data[10] !== 0 || data[11] !== 0) throw new Error('Unsupported PNG compression or filter method')
       interlace = data[12]
     } else if (type === 'IDAT') {
       idat.push(data)
     } else if (type === 'IEND') {
+      if (length !== 0 || offset + 12 !== bytes.length) throw new Error('Invalid PNG end chunk')
+      ended = true
       break
     }
     offset += 12 + length
   }
+  if (!ended || !idat.length) throw new Error('Incomplete PNG image data')
   if (!width || !height || width > MAX_DIMENSION || height > MAX_DIMENSION) {
     throw new Error('PNG dimensions are missing or exceed local 4096 px limit')
   }
@@ -190,19 +196,7 @@ export function resizeRgba(source, targetWidth, targetHeight) {
   ) {
     throw new RangeError(`Resize target dimensions must be integers from 1 to ${MAX_DIMENSION}`)
   }
-  if (
-    !source ||
-    !Number.isSafeInteger(source.width) ||
-    !Number.isSafeInteger(source.height) ||
-    source.width < 1 ||
-    source.height < 1 ||
-    source.width > MAX_DIMENSION ||
-    source.height > MAX_DIMENSION ||
-    !(source.rgba instanceof Uint8Array) ||
-    source.rgba.length !== source.width * source.height * 4
-  ) {
-    throw new RangeError('Invalid source RGBA image buffer')
-  }
+  validateRgba(source)
   const out = Buffer.allocUnsafe(targetWidth * targetHeight * 4)
   const columns = new Uint32Array(targetWidth)
   for (let x = 0; x < targetWidth; x += 1) {
@@ -225,14 +219,32 @@ export function resizeRgba(source, targetWidth, targetHeight) {
   return out
 }
 
+function validateRgba(source) {
+  if (
+    !source ||
+    !Number.isSafeInteger(source.width) ||
+    !Number.isSafeInteger(source.height) ||
+    source.width < 1 ||
+    source.height < 1 ||
+    source.width > MAX_DIMENSION ||
+    source.height > MAX_DIMENSION ||
+    !(source.rgba instanceof Uint8Array) ||
+    source.rgba.length !== source.width * source.height * 4
+  ) {
+    throw new RangeError('Invalid source RGBA image buffer')
+  }
+}
+
 export function cropRgba(source, x, y, width, height) {
+  validateRgba(source)
+  if (![x, y, width, height].every(Number.isSafeInteger)) throw new RangeError('Crop coordinates and dimensions must be safe integers')
   if (x < 0 || y < 0 || width < 1 || height < 1 || x + width > source.width || y + height > source.height) {
     throw new RangeError(`Crop box (${x},${y},${width},${height}) exceeds image (${source.width}x${source.height})`)
   }
-  const out = Buffer.allocUnsafe(width * height * 4)
+  const out = Buffer.alloc(width * height * 4)
   for (let row = 0; row < height; row += 1) {
     const start = ((y + row) * source.width + x) * 4
-    source.rgba.copy(out, row * width * 4, start, start + width * 4)
+    out.set(source.rgba.subarray(start, start + width * 4), row * width * 4)
   }
   return out
 }
