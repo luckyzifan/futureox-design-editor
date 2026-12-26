@@ -3,6 +3,7 @@ import type { DesignNode } from './model'
 import { NumberField } from './fields'
 import { isEffectivelyLocked } from './layer-lock'
 import { usePropertyText } from './property-interface-messages'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 import { defaultRepeat, type RepeatTransform } from './repeat-transforms'
 
 /** Shared Web/Electron inspector. Each committed edit is one Editor undo entry. */
@@ -11,12 +12,21 @@ export function RepeatPanel({editor,node}:{editor:Editor;node:DesignNode}) {
  const r=node.repeat
  if ((node.mask || node.kind === 'slice') && !r) return null
  const isInstanceChild = Boolean(node.instanceOrigin)
- const locked = isEffectivelyLocked(editor.state.doc, node.id, editor.parentMap()) || isInstanceChild || editor.state.busy || editor.interactionActive
+ const parents = editor.parentMap()
+ const protectedTarget = isProtectedPage(editor.state.doc, editor.state.page)
+  || protectedNodeReason(editor.state.doc, node.id, createProtectedNodeScope(editor.state.doc, parents)) !== null
+ const locked = editor.readOnly
+  || protectedTarget
+  || isEffectivelyLocked(editor.state.doc, node.id, parents)
+  || isInstanceChild
+  || editor.state.busy
+  || editor.interactionActive
  // The history label stays the operation identifier. Only the visible copy follows the locale.
  const replace=(next?:RepeatTransform)=>{
   if (locked) return
   editor.change('重复变换',d=>{
-   const n=d.nodes[node.id];if(!n || n.instanceOrigin)return
+   if (isProtectedPage(d, editor.state.page) || protectedNodeReason(d, node.id, createProtectedNodeScope(d)) !== null) return
+   const n=d.nodes[node.id];if(!n || n.instanceOrigin || isEffectivelyLocked(d, node.id))return
    if(next){
     if(n.mask || n.kind === 'slice') return
     const count = Math.max(1, Math.min(256, Math.round(next.count)))
