@@ -8,7 +8,8 @@ import { applyShapeBuilder, previewShapeBuilder, type ShapeBuilderMode } from '.
 import { shapeBuilderSegmentRegions } from './shape-builder-picking'
 import type { Point } from './model'
 import { hasPendingEdits } from './pending-edits'
-import { modalKeyDown, modalPopoverOwnsNode } from './modal-keyboard'
+import { useEditorReadOnly } from './editor-selectors'
+import { isPlainKey, primaryBackdropPress, modalKeyDown, modalPopoverOwnsNode } from './modal-keyboard'
 import './shape-builder.css'
 
 /** Shared Web/Electron dialog host retained alongside the main-canvas tool.
@@ -16,7 +17,7 @@ import './shape-builder.css'
 export function ShapeBuilderDialog({ editor, onClose }: { editor: Editor; onClose: () => void }) {
   const { tr, locale } = useProfessionalDialogText()
   const snapshot = useRef({ doc: editor.state.doc, page: editor.state.page, session: editor.sessionGeneration })
-  const readOnly = editor.readOnly
+  const readOnly = useEditorReadOnly(editor)
   const preview = useMemo(() => {
     if (readOnly) return { value:null, error:'只读文档无法使用形状构建器' }
     try {
@@ -29,7 +30,7 @@ export function ShapeBuilderDialog({ editor, onClose }: { editor: Editor; onClos
   const [hover, setHover] = useState<string | null>(null)
   const [error, setError] = useState('')
   const [mode, setMode] = useState<ShapeBuilderMode>('merge')
-  const dragging = useRef(false)
+  const dragging = useRef<number | null>(null)
   const dialog = useRef<HTMLElement>(null)
   const svg = useRef<SVGSVGElement>(null)
   const lastPointer = useRef<Point | null>(null)
@@ -70,11 +71,12 @@ export function ShapeBuilderDialog({ editor, onClose }: { editor: Editor; onClos
   const pointerPoint = (e: { clientX: number; clientY: number }): Point | null => {
     const matrix = svg.current?.getScreenCTM?.()
     if (matrix) {
-      const inv = matrix.inverse()
-      return {
-        x: inv.a * e.clientX + inv.c * e.clientY + inv.e,
-        y: inv.b * e.clientX + inv.d * e.clientY + inv.f,
-      }
+      try {
+        const inv = matrix.inverse()
+        const x = inv.a * e.clientX + inv.c * e.clientY + inv.e
+        const y = inv.b * e.clientX + inv.d * e.clientY + inv.f
+        return Number.isFinite(x) && Number.isFinite(y) ? { x, y } : null
+      } catch { return null }
     }
     const box = svg.current?.getBoundingClientRect()
     if (!box || box.width <= 0 || box.height <= 0) return null
@@ -89,7 +91,8 @@ export function ShapeBuilderDialog({ editor, onClose }: { editor: Editor; onClos
 
   const sweep = (e: { clientX: number; clientY: number }) => {
     const point = pointerPoint(e)
-    if (editor.readOnly || !point || !preview.value) return
+    if (!point) { finish(); return }
+    if (editor.readOnly || !preview.value) return
     try {
       const hit = shapeBuilderSegmentRegions(
         preview.value.regions,
@@ -100,16 +103,20 @@ export function ShapeBuilderDialog({ editor, onClose }: { editor: Editor; onClos
       setSelected((ids) => [...new Set([...ids, ...hit])])
       lastPointer.current = point
     } catch (e) {
-      dragging.current = false
+      dragging.current = null
       lastPointer.current = null
       setError(e instanceof Error ? e.message : String(e))
     }
   }
 
   const finish = () => {
-    dragging.current = false
+    dragging.current = null
     lastPointer.current = null
   }
+
+  useLayoutEffect(() => {
+    if (readOnly) finish()
+  }, [readOnly])
 
   const commit = () => {
     if (editor.readOnly || !preview.value) return
@@ -140,11 +147,8 @@ export function ShapeBuilderDialog({ editor, onClose }: { editor: Editor; onClos
   return createPortal(
     <div
       className="shape-builder-backdrop"
-      onPointerDown={(e) => {
-        e.stopPropagation()
-        if (e.target === e.currentTarget) onClose()
-      }}
-      onPointerUp={finish}
+      onPointerDown={event => primaryBackdropPress(event, onClose)}
+      onPointerUp={event => { if (dragging.current === event.pointerId) finish() }}
     >
       <section
         ref={dialog}
@@ -176,30 +180,31 @@ export function ShapeBuilderDialog({ editor, onClose }: { editor: Editor; onClos
             aria-label={tr('可选择的形状区域')}
             viewBox={`${regionBounds.x - padding} ${regionBounds.y - padding} ${regionBounds.width + 2 * padding} ${regionBounds.height + 2 * padding}`}
             onPointerDown={(e) => {
-              if (editor.readOnly || e.button !== 0) return
+              if (editor.readOnly || e.button !== 0 || e.isPrimary === false || dragging.current !== null) return
               e.preventDefault()
-              dragging.current = true
+              dragging.current = e.pointerId
               lastPointer.current = null
               if (e.altKey) setMode('erase')
               svg.current?.setPointerCapture?.(e.pointerId)
               sweep(e)
             }}
             onPointerMove={(e) => {
-              if (dragging.current) {
+              if (dragging.current === e.pointerId && e.isPrimary !== false) {
                 const samples = e.nativeEvent.getCoalescedEvents?.() || []
                 for (const sample of samples) sweep(sample)
-                if (dragging.current) sweep(e)
+                if (dragging.current === e.pointerId) sweep(e)
               }
             }}
             onPointerUp={(e) => {
-              if (dragging.current) sweep(e)
+              if (dragging.current !== e.pointerId) return
+              if (e.isPrimary !== false) sweep(e)
               finish()
               if (svg.current?.hasPointerCapture?.(e.pointerId)) {
                 svg.current.releasePointerCapture(e.pointerId)
               }
             }}
-            onPointerCancel={finish}
-            onLostPointerCapture={finish}
+            onPointerCancel={e => { if (dragging.current === e.pointerId) finish() }}
+            onLostPointerCapture={e => { if (dragging.current === e.pointerId) finish() }}
             onPointerLeave={() => setHover(null)}
           >
             {preview.value?.regions.map((r) => (
@@ -227,7 +232,7 @@ export function ShapeBuilderDialog({ editor, onClose }: { editor: Editor; onClos
                 onPointerEnter={() => setHover(r.id)}
                 onFocus={() => setHover(r.id)}
                 onKeyDown={(e) => {
-                  if (!editor.readOnly && (e.key === ' ' || e.key === 'Enter')) {
+                  if (!editor.readOnly && isPlainKey(e) && (e.key === ' ' || e.key === 'Enter')) {
                     e.preventDefault()
                     e.stopPropagation()
                     setSelected((ids) =>

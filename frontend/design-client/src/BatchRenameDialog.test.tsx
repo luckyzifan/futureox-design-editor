@@ -143,3 +143,14 @@ test('#7710 Sketch sequence tokens use the inline start and a host lock blocks a
   expect(submit.disabled).toBe(true)
   expect(editor.readOnlyMessage).toBe('Read-only file')
 })
+
+test('#7858 only primary pointer dismisses the rename backdrop', async () => {
+  await open()
+  const backdrop = dialog().parentElement!
+  for (const [button, isPrimary] of [[2, true], [0, false], [0, true]] as const) {
+    const event = new dom.window.MouseEvent('pointerdown', { bubbles: true, cancelable: true, button })
+    Object.defineProperty(event, 'isPrimary', { value: isPrimary })
+    await act(async () => { backdrop.dispatchEvent(event) })
+    expect(!!dialog()).toBe(button !== 0 || !isPrimary)
+  }
+})

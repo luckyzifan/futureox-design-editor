@@ -6,7 +6,7 @@ import { useInterfacePreferences, type InterfaceLocale } from './interface-prefe
 import { useRenderMemoryTier } from './page-memory-preference'
 import { requestSettingsSection } from './settings-section'
 import { desktopBridge } from './desktop'
-import { modalKeyDown, useModalOwnership } from './modal-keyboard'
+import { primaryBackdropPress, modalKeyDown, useModalOwnership } from './modal-keyboard'
 import { RASTER_REF } from './raster-assets'
 import { notifyMemoryReclaim } from './kernel/memory-reclaim-bus'
 import type { DesignDocument } from './model'
@@ -228,10 +228,7 @@ export function MemoryUsageDialog({
       }}
       className="settings-backdrop"
       data-testid="memory-usage-backdrop"
-      onPointerDown={event => {
-        event.stopPropagation()
-        if (event.target === event.currentTarget) onClose()
-      }}
+      onPointerDown={event => primaryBackdropPress(event, onClose)}
     >
       <section
         className="settings-dialog"

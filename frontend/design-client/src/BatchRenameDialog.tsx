@@ -6,7 +6,7 @@ import type { Editor } from './engine'
 import { AppSelect } from './AppSelect'
 import { renameUsesNumbers, applyBatchRename, planBatchRename, type BatchRenameCase, type BatchRenameOptions } from './batch-rename'
 import { batchRenameIsCurrent, batchRenameSnapshot, closeBatchRename, recordBatchRenameFormat, subscribeBatchRename, type BatchRenameSession } from './batch-rename-session'
-import { modalKeyDown, modalPopoverOwnsNode } from './modal-keyboard'
+import { primaryBackdropPress, modalKeyDown, modalPopoverOwnsNode } from './modal-keyboard'
 import { useInterfacePreferences } from './interface-preference'
 import { batchRenameHelp, batchRenameOverflow, batchRenameStatus, useProfessionalDialogText } from './professional-dialog-messages'
 import './batch-rename-dialog.css'
@@ -162,7 +162,7 @@ function RenamePreview({ editor, session }: { editor: Editor; session: BatchRena
       ['$&', locale === 'en' ? 'Current name' : '当前名称'], ['$nn', locale === 'en' ? 'Number ↑' : '升序编号 ↑'], ['$NN', locale === 'en' ? 'Number ↓' : '降序编号 ↓'],
       ['$W', locale === 'en' ? 'Width' : '宽度'], ['$H', locale === 'en' ? 'Height' : '高度'],
     ] as const
-  return createPortal(<div ref={backdrop} className="batch-rename-backdrop" onPointerDown={event => { event.stopPropagation(); if (event.target === event.currentTarget) close() }}
+  return createPortal(<div ref={backdrop} className="batch-rename-backdrop" onPointerDown={event => primaryBackdropPress(event, close)}
     onPointerUp={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()} onWheel={event => event.stopPropagation()}>
     <section ref={dialog} className="batch-rename-dialog" role="dialog" aria-modal="true" aria-labelledby={`${id}-title`} aria-describedby={`${id}-help`} tabIndex={-1}
       onKeyDown={event => { if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) { event.stopPropagation(); return }; modalKeyDown(event, close) }}>
