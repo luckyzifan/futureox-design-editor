@@ -46,6 +46,10 @@ export class CameraCadence {
 
   sent(owner: object, id: string | undefined, camera: CanvasCamera, at: number) {
     if (!id || this.owner !== owner) return
+    // Input can deliver a newer frame before the queued retry runs. The
+    // retry carries no work of its own and would re-enter the same paint.
+    if (this.raf !== undefined) cancelAnimationFrame(this.raf)
+    this.raf = undefined
     this.outstanding = { id, at, camera: { ...camera } }
     this.submitted = at
   }

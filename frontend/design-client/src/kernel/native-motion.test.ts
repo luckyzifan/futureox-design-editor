@@ -116,6 +116,13 @@ test('idle native preparation serves 120 moving cameras with one dispatch and re
  h.replies[0](1);await tick()
  expect(h.canvas.hidden).toBe(true)
  expect(h.report).toHaveBeenLastCalledWith('cached')
+ const sample = {x:0,y:0,zoom:.55}
+ expect(h.owner.canSupply(sample,600,360,2)).toBe(true)
+ expect(h.owner.canSupply(sample,601,360,2)).toBe(false)
+ expect(h.owner.canSupply(sample,600,360,1)).toBe(false)
+ expect(h.owner.canSupply({...sample,x:400},600,360,2)).toBe(false)
+ expect(h.owner.canSupply({...sample,zoom:.7},600,360,2)).toBe(false)
+ expect(h.canvas.hidden).toBe(true)
  for(let i=0;i<120;i++) expect(h.owner.project({x:i/4,y:0,zoom:.5})).toBe(true)
  expect(h.frame).toHaveBeenCalledOnce()
  expect(h.encode).toHaveBeenCalledOnce()
@@ -201,7 +208,7 @@ test('a returning zoom keeps resident detail through release without churning th
 })
 
 
-test.each([[1598,1564,4/3],[2000,1900,9/8],[2800,2400,1]])(
+test.each([[1598,1564,11/8],[2000,1900,9/8],[2800,2400,1]])(
  'idle capture at %i by %i keeps pan margins, measured zoom headroom and the pixel cap',
  async (width,height,density)=>{
   const h=harness()

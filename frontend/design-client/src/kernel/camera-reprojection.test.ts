@@ -569,3 +569,27 @@ test('native occlusion defers hidden pan strips and reveals only the latest pose
    expect(show).toHaveBeenCalledTimes(1)
  } finally {remove();vi.unstubAllEnvs()}
 })
+
+test('cold outward zoom can follow a fully sampled native pose only on the matching tile host', async () => {
+ const { bindNativeProjection } = await import('./native-motion-projection')
+ const { host, projection, backing } = fixture()
+ const tiles = document.createElement('div')
+ tiles.className = 'kernel-tiles'
+ tiles.append(host)
+ const source = { ...backing, view:{x:0,y:0,zoom:1} }
+ const target = {x:5,y:4,zoom:.9}
+ const bounds = {x:0,y:0,width:400,height:400}
+ let available = false
+ const remove = bindNativeProjection(tiles, pose => !!pose && available, () => false, undefined,
+   (pose,w,h,dpr) => available && pose.zoom === .9 && w === 100 && h === 80 && dpr === 2)
+ vi.stubEnv('VITE_DESIGN_SHARED_MOTION','1')
+ try {
+   projection.update(source, source.view,100,80,true,bounds)
+   expect(projection.update(source,target,100,80,true,bounds).view).toEqual(source.view)
+   available = true
+   expect(projection.update(source,target,100,80,true,bounds).view).toEqual(target)
+   expect(projection.nativeProjected).toBe(true)
+   remove()
+   expect(projection.update(source,{...target,zoom:.8},100,80,true,bounds).view).toEqual(target)
+ } finally { projection.dispose();vi.unstubAllEnvs() }
+})

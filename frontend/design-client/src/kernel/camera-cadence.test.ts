@@ -65,3 +65,21 @@ test('covered dense zoom keeps a single wake and never throttles a newly visible
     expect(gate.defer(owner,120,16,wake,true)).toBe(false)
   } finally { vi.useRealTimers() }
 })
+
+test('a newly dispatched camera retires the superseded deferred repaint', () => {
+  vi.useFakeTimers()
+  try {
+    const cadence = new CameraCadence(), owner = {}, wake = vi.fn()
+    cadence.defer(owner,120,0,wake,true)
+    cadence.sent(owner,'one',camera,0)
+    cadence.accept(owner,'one',camera,5)
+    expect(cadence.defer(owner,120,9,wake,true)).toBe(true)
+    expect(cadence.defer(owner,120,12,wake,false)).toBe(false)
+    cadence.sent(owner,'two',camera,12)
+    vi.advanceTimersByTime(20)
+    expect(wake).not.toHaveBeenCalled()
+    expect(cadence.defer(owner,120,22,wake,false)).toBe(true)
+    vi.advanceTimersByTime(20)
+    expect(wake).toHaveBeenCalledOnce()
+  } finally { vi.useRealTimers() }
+})

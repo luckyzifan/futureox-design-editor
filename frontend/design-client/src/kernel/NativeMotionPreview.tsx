@@ -35,7 +35,8 @@ export function NativeMotionPreview({
     const release = bindNativeProjection(anchor, (pose, reveal) => {
       projected.current = pose
       return owner.project(following.current ? pose : undefined, reveal)
-    }, pose => following.current && owner.covers(pose), () => following.current && owner.prepared)
+    }, pose => following.current && owner.covers(pose), () => following.current && owner.prepared,
+    (pose,w,h,ratio) => following.current && owner.canSupply(pose,w,h,ratio))
     return () => { release(); session.current = undefined; owner.dispose() }
   }, [doc,pageId,host,revision,epoch,width,height,dpr,rasterProfile])
   useLayoutEffect(() => {

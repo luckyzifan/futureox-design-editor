@@ -20,7 +20,7 @@ function reserve(request: Goal, atRest: boolean): Camera {
   // Only the idle producer can pay the extra raster cost.
   const w = width + 2*margin, h = height + 2*margin
   const density = atRest
-    ? [4/3, 5/4, 9/8].find(scale => Math.ceil(w*scale)*Math.ceil(h*scale) <= 8_388_608) ?? 1
+    ? [11/8, 4/3, 5/4, 9/8].find(scale => Math.ceil(w*scale)*Math.ceil(h*scale) <= 8_388_608) ?? 1
     : 1
   return {...camera,width:Math.ceil(w*density),height:Math.ceil(h*density),
     view:{x:(view.x+margin)*density,y:(view.y+margin)*density,zoom:view.zoom*density}}
@@ -75,6 +75,16 @@ export class NativeMotion {
   covers(view: Camera['view']) {
     return this.visible && this.prepared &&
       this.lastX === view.x && this.lastY === view.y && this.lastZoom === view.zoom
+  }
+  // The resident atlas can be cold during a reversal. Its geometry may
+  // only be bypassed with a fully sampled source for the entire new pose.
+  // This query must not transfer ownership, advance the gesture or issue IPC.
+  canSupply(view: Camera['view'], width: number, height: number, dpr: number) {
+    const b = this.basis
+    return !!b && this.prepared && b.request.dpr === dpr &&
+      b.request.camera.width === Math.ceil(width*dpr) && b.request.camera.height === Math.ceil(height*dpr) &&
+      b.source.view.zoom > b.request.camera.view.zoom && view.zoom*dpr <= b.source.view.zoom &&
+      !!placement(b,b.request,view)
   }
   private canvasRoot?: HTMLElement
   private transform?: {x:number; y:number; ratio:number}

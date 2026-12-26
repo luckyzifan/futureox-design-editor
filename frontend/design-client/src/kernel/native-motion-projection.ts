@@ -4,7 +4,8 @@ import type { CanvasCamera } from '../canvas-camera'
 // The same projection that moves the editor SVG owns the optional native
 // layer. The native producer must never invent a second animation clock.
 type Sink = (camera: CanvasCamera | undefined, reveal?: () => void) => boolean
-type Owner = { sink: Sink; ready?: () => boolean; covers: (view: CanvasCamera) => boolean }
+type Supply = (view: CanvasCamera, width: number, height: number, dpr: number) => boolean
+type Owner = { sink: Sink; supply?: Supply; ready?: () => boolean; covers: (view: CanvasCamera) => boolean }
 const owners = new WeakMap<HTMLElement, Owner>()
 
 /** A compositor hint only. Never read DOM attributes as a coverage proof. */
@@ -19,8 +20,13 @@ export function nativeZoomReady(canvas: HTMLCanvasElement | null) {
   return !!host && owners.get(host)?.ready?.() === true
 }
 
-export function bindNativeProjection(host: HTMLElement, sink: Sink, covers: Owner['covers'], ready?: Owner['ready']) {
-  const owner = {sink, covers, ready}
+export function nativeZoomSupplies(host: HTMLElement, view: CanvasCamera, width: number, height: number, dpr: number) {
+  const tiles = host.closest<HTMLElement>('.kernel-tiles')
+  return !!tiles && owners.get(tiles)?.supply?.(view,width,height,dpr) === true
+}
+
+export function bindNativeProjection(host: HTMLElement, sink: Sink, covers: Owner['covers'], ready?: Owner['ready'], supply?: Supply) {
+  const owner = {sink, covers, ready, supply}
   owners.set(host, owner)
   return () => {
     if (owners.get(host) === owner) owners.delete(host)

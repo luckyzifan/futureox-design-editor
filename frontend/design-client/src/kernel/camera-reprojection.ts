@@ -1,4 +1,4 @@
-import { followNativeProjection } from './native-motion-projection'
+import { followNativeProjection, nativeZoomSupplies } from './native-motion-projection'
 import { validColor } from '../color'
 import type { CanvasCamera } from '../canvas-camera'
 import { frameTransform, rasterCanvasCssSize } from './presentation'
@@ -161,6 +161,8 @@ export class CameraReprojection {
       const withinStageScaleLimit = view.zoom > 0 && heldZoom <= view.zoom * 16
       const coldOutward = view.zoom < backing.view.zoom && withinStageScaleLimit &&
         (previewCameraScaleWithinLimit(backing.view.zoom, view.zoom) || this.heldOutward) &&
+        !(!commandCamera && import.meta.env.VITE_DESIGN_SHARED_MOTION === '1' &&
+          nativeZoomSupplies(this.host,view,width,height,backing.dpr)) &&
         !this.history.canProject(backing,{view,width,height},bounds)
       const coldCommandJump = withinStageScaleLimit && (commandCamera ||
         (this.heldCommandJump && this.displayedBacking === backing && sameSize &&

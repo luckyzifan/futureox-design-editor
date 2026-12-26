@@ -1,4 +1,4 @@
-import { motionChromeSupported, nativeZoomReady } from './native-motion-projection'
+import { motionChromeSupported, nativeZoomReady, nativeZoomSupplies } from './native-motion-projection'
 import { packResidentItems } from './gpu/resident-frame-transport'
 import { residentTileChanges } from './resident-tile-ownership'
 import { useLazyRef } from '../use-lazy-ref'
@@ -164,7 +164,11 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
     projection.history.bind(currentHistoryScope.current)
     if (!sameZoom && (!sameDoc || !canProjectCoalescedZoom(
       backing.actual, live, committed, p.width, p.height,
-      live.zoom < backing.actual.view.zoom && !!p.overview && projection.history.canProject(backing.actual, { view: live, width: p.width, height: p.height }, p.overview),
+      live.zoom < backing.actual.view.zoom && !!p.overview &&
+        ((import.meta.env.VITE_DESIGN_SHARED_MOTION === '1' && !!canvas.current?.parentElement &&
+          !p.commandCamera && !panOwner?.isCommandView?.(live) &&
+          nativeZoomSupplies(canvas.current.parentElement,live,p.width,p.height,p.dpr)) ||
+         projection.history.canProject(backing.actual, { view: live, width: p.width, height: p.height }, p.overview)),
     ))) return
     // DOM only. A GPU submit still belongs to the committed frame, so the
     // present queue is not filled with samples the browser will coalesce.
