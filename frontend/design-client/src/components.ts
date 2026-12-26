@@ -1000,7 +1000,7 @@ export function detach(d: DesignDocument, id: string, previous = d) {
   const overrides = root.instance.overrides || {}
   // Snapshot before instanceOrigin and override ownership are removed.
   const authored = (n: DesignNode) => (previous.nodes[n.id] ? previous : d)
-  const detachedReactions = new Map<string, Interaction[]>([[id, prototypeInteractionsForDetach(authored(root), id)]])
+  const detachedReactions = new Map<string, Interaction[]>([[id, prototypeInteractionsForDetach(authored(root), id, d)]])
   const descendants = Object.values(d.nodes).filter(n => n.instanceOrigin?.owner === id)
   const survivingNested = new Set(descendants.filter(n => n.instance && d.nodes[n.instance.componentId]?.component).map(n => n.id))
   remapDetachedSubtreeReferences(d, id, root.instance.componentId, descendants, survivingNested, parents)
@@ -1008,7 +1008,7 @@ export function detach(d: DesignDocument, id: string, previous = d) {
     if (survivingNested.has(n.id)) continue
     let nested = false
     for (let at = parents.get(n.id); at && at !== id; at = parents.get(at)) if (survivingNested.has(at)) { nested = true; break }
-    if (!nested) detachedReactions.set(n.id, prototypeInteractionsForDetach(authored(n), n.id))
+    if (!nested) detachedReactions.set(n.id, prototypeInteractionsForDetach(authored(n), n.id, d))
   }
   for (const n of descendants) {
     const originKey = n.instanceOrigin!.key

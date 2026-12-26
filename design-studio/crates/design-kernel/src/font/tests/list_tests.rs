@@ -512,7 +512,77 @@ fn list_options_apply_start_number_prefix_suffix_number_style_and_custom_bullet(
         .iter()
         .map(|m| m.text.as_str())
         .collect();
-    assert_eq!(ordered_markers, ["[C.]", "[D.]"]);
+    assert_eq!(ordered_markers, ["[C]", "[D]"]);
+
+    let paren_suffix = fonts
+        .node_layout(
+            &node(
+                "First\nSecond",
+                serde_json::json!({
+                    "list": "ordered",
+                    "listSuffix": ")",
+                    "listNumberStyle": "decimal",
+                }),
+                400.,
+            ),
+            None,
+        )
+        .unwrap();
+    assert_eq!(
+        paren_suffix
+            .list_markers
+            .iter()
+            .map(|m| m.text.as_str())
+            .collect::<Vec<_>>(),
+        ["1)", "2)"]
+    );
+
+    let wrapped_parens = fonts
+        .node_layout(
+            &node(
+                "Alpha\nBeta\nGamma",
+                serde_json::json!({
+                    "list": "ordered",
+                    "listPrefix": "(",
+                    "listSuffix": ")",
+                    "listNumberStyle": "decimal",
+                }),
+                400.,
+            ),
+            None,
+        )
+        .unwrap();
+    assert_eq!(
+        wrapped_parens
+            .list_markers
+            .iter()
+            .map(|m| m.text.as_str())
+            .collect::<Vec<_>>(),
+        ["(1)", "(2)", "(3)"]
+    );
+
+    let level_bullets: Vec<String> = (0..5)
+        .map(|level| {
+            let layout = fonts
+                .node_layout(
+                    &node(
+                        "Item",
+                        serde_json::json!({
+                            "list": "bullet",
+                            "listLevel": level,
+                        }),
+                        400.,
+                    ),
+                    None,
+                )
+                .unwrap();
+            layout.list_markers[0].text.clone()
+        })
+        .collect();
+    assert_eq!(
+        level_bullets,
+        ["\u{2022}", "\u{25E6}", "\u{25AA}", "\u{25B8}", "\u{2013}"]
+    );
 
     let bullet = fonts
         .node_layout(

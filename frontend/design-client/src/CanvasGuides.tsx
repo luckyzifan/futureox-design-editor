@@ -74,7 +74,7 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
   const rulerPalette = useRef<{ key: string; palette: RulerPalette } | null>(null)
   const originDrag=useRef<{pointer:number;start:Point;started:boolean;session:number}|null>(null)
   const [hoverGuide,setHoverGuide]=useState<(GuideRef & { screen: Point })|null>(null)
-  const active=useRef<{action:UtilityAction;pointer:number;session:number;page:string;owner:string;id:string;axis:'x'|'y';view:CanvasCamera;created:boolean;canReparent:boolean;start:{x:number;y:number};moved:boolean}|null>(null)
+  const active=useRef<{action:UtilityAction;pointer:number;session:number;page:string;owner:string;id:string;axis:'x'|'y';view:CanvasCamera;created:boolean;canReparent:boolean;start:{x:number;y:number};moved:boolean;duplicateSource?:{owner:string;id:string;position:number}}|null>(null)
   const selectGuide=(ref:GuideRef|null)=>{setSelected(ref);if(ref&&editor.state.selection.length)editor.select([])}
   // Ruler visibility is host UI state that must update live during ruler-origin
   // drags (panel snapshots hold authored fields while a transaction is active).
@@ -236,12 +236,14 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
     const action=utilityAction(editor,CanvasAction.guide)
     if(editingBlocked||e.button!==0||editor.state.busy||editor.interactionActive){action.block(ActionReason.busy);return}
     e.preventDefault();e.currentTarget.setPointerCapture(e.pointerId);host.current?.focus({preventScroll:true})
-    const id=existing&&!e.altKey?existing.id:uid()
+    const duplicateOnDrag = !!existing && e.altKey
+    const id = existing ? existing.id : uid()
     if(editor.state.selection.length)editor.select([])
     editor.begin(existing?(e.altKey?'复制参考线':'移动参考线'):'添加参考线')
-    if(!existing||e.altKey)editor.change('添加参考线',d=>{const target=guideOwner(d,owner);if(!target)throw Error('参考线容器已移除');(target.guides??=[]).push({id,axis,position:existing?.position??guidePosition(d,owner,axis,location(e))})})
-    const created=!existing||e.altKey
-    active.current={action,pointer:e.pointerId,session:editor.sessionGeneration,page:editor.state.page,owner,id,axis,view:{...view},created,canReparent:created||owner!==page,start:{x:e.clientX,y:e.clientY},moved:false};setSelected({owner,id})
+    if(!existing)editor.change('添加参考线',d=>{const target=guideOwner(d,owner);if(!target)throw Error('参考线容器已移除');(target.guides??=[]).push({id,axis,position:guidePosition(d,owner,axis,location(e))})})
+    const created=!existing
+    active.current={action,pointer:e.pointerId,session:editor.sessionGeneration,page:editor.state.page,owner,id,axis,view:{...view},created,canReparent:created||owner!==page,start:{x:e.clientX,y:e.clientY},moved:false,
+      ...(duplicateOnDrag?{duplicateSource:{owner,id:existing.id,position:existing.position}}:{})};setSelected({owner,id})
   }
   const move=(e:React.PointerEvent)=>{
     e.stopPropagation()
@@ -268,6 +270,17 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
     a.action.sample({snapEnabled:!e.ctrlKey})
     a.moved ||= e.clientX!==a.start.x||e.clientY!==a.start.y
     if(!a.moved)return
+    if(a.duplicateSource){
+      // Defer Option-drag duplication until real pointer displacement begins,
+      // so an Option-click without movement only selects the existing guide (#7322).
+      const dupId=uid(), source=a.duplicateSource
+      a.duplicateSource=undefined
+      editor.change('复制参考线',d=>{const target=guideOwner(d,source.owner);if(!target)throw Error('参考线容器已移除');(target.guides??=[]).push({id:dupId,axis:a.axis,position:source.position})})
+      a.id=dupId
+      a.created=true
+      a.canReparent=true
+      setSelected({owner:a.owner,id:dupId})
+    }
     const world=location(e,a.view)
     if(a.canReparent){
       let targetOwner=a.owner
@@ -332,6 +345,12 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
       return
     }
     const a=active.current;if(!a||a.pointer!==e.pointerId)return;move(e);active.current=null
+    if(a.duplicateSource){
+      editor.cancel()
+      a.action.finish(false,{motionObserved:false,resolvedCommittedComparison:1})
+      setSelected({owner:a.owner,id:a.id})
+      return
+    }
     const b=host.current!.getBoundingClientRect()
     // Sketch pushes its horizontal ruler below the scaled window toolbar and
     // optional source status card. Dropping a guide anywhere above the ruler's

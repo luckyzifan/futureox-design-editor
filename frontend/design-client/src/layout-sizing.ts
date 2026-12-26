@@ -175,14 +175,29 @@ export function notifySizingFixed(editor: Editor, notice: SizingNotice | undefin
   })
 }
 
-/** Canvas Alt/Option+double-click edge Fill for an in-flow child. */
-export function fillFlowAxis(editor: Editor, id: string, parentId: string, axis: SizingAxis, figma: boolean) {
+/** Canvas Alt/Option+double-click edge/corner Fill for an in-flow child.
+ * Setting both width and height from a corner handle commits atomically. */
+export function fillFlowAxes(
+  editor: Editor,
+  id: string,
+  parentId: string,
+  axes: readonly SizingAxis[],
+  figma: boolean,
+) {
+  if (!axes.length) return
+  const patch: Partial<Sizing> = {}
+  for (const axis of axes) patch[axis] = 'fill'
   const notices: SizingNotice[] = []
   editor.updateProperties([id], (node, doc) => {
-    const notice = applyNodeSizing(doc, node, { [axis]: 'fill' }, { figma, parentId })
+    const notice = applyNodeSizing(doc, node, patch, { figma, parentId })
     if (notice) notices.push(notice)
   }, '修改响应式尺寸')
   notifySizingFixed(editor, notices[0])
+}
+
+/** Canvas Alt/Option+double-click edge Fill for an in-flow child. */
+export function fillFlowAxis(editor: Editor, id: string, parentId: string, axis: SizingAxis, figma: boolean) {
+  fillFlowAxes(editor, id, parentId, [axis], figma)
 }
 
 function fixedSizing(sizing: DesignNode['sizing']): Sizing {

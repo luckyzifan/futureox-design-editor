@@ -73,7 +73,7 @@ function hexAlphaByte(input: string): number | undefined {
  * (not an 8-bit hex rounding) so close wide-gamut/sRGB floats never collapse into
  * one Selection Colors row. Equivalent notations (`#ff0000` and
  * `color(srgb 1 0 0)`) share the same key. */
-function canonicalSelectionColor(color: string): string {
+export function canonicalSelectionColor(color: string): string {
   const picker = parsePickerColor(color)
   if (picker) {
     const alpha = picker.alpha ?? 1

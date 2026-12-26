@@ -54,13 +54,19 @@ export function artboardBatchFormatLabel(format: string, svgCompression: 'none' 
   }
 }
 
+const COLOR_SPACE_TAG_SUFFIX =
+  '(?:-(?:p3|srgb-linear|srgb|display-p3-linear|display-p3|rec2020|rec2100-linear|rec2100-pq|rec2100-hlg|a98-rgb|prophoto-rgb|xyz-d50|xyz-d65))'
+const TRAILING_SCALE_WITH_COLOR_SPACE = new RegExp(`@[0-9.eE+-]+x(${COLOR_SPACE_TAG_SUFFIX}?)$`, 'i')
+
 /** Replace the trailing `@<scale>x` suffix emitted by `exportRasterBatch` with
  * the semantic `@100w` / `@200h` dimension token while preserving any color-space tag. */
 export function renameDimensionScaleAsset(name: string, dim: ExportDimensionScale): string {
+  const slash = name.lastIndexOf('/')
   const dot = name.lastIndexOf('.')
-  const stem = dot > 0 ? name.slice(0, dot) : name
-  const ext = dot > 0 ? name.slice(dot) : ''
-  const replaced = stem.replace(/@[0-9.eE+-]+x$/, `@${dim.value}${dim.unit}`)
+  const hasExt = dot > slash + 1
+  const stem = hasExt ? name.slice(0, dot) : name
+  const ext = hasExt ? name.slice(dot) : ''
+  const replaced = stem.replace(TRAILING_SCALE_WITH_COLOR_SPACE, `@${dim.value}${dim.unit}$1`)
   if (replaced !== stem) return `${replaced}${ext}`
   return `${stem}@${dim.value}${dim.unit}${ext}`
 }

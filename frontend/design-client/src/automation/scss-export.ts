@@ -1,4 +1,4 @@
-import { variableValue, type DesignSystem, type VariableValue } from '../design-system'
+import { activeVariableCollection, collectionInheritanceChain, variableValue, type DesignSystem, type VariableValue } from '../design-system'
 import type { DesignDocument, DesignNode } from '../model'
 import { AutomationError } from './types'
 import type { DesignAutomationWarning } from './context'
@@ -6,6 +6,7 @@ import type { DesignAutomationWarning } from './context'
 type TokenKind = 'color' | 'number' | 'boolean'
 type TokenUse = {
   id: string
+  collectionId: string
   mode: string
   kind: TokenKind
   literal: string
@@ -77,26 +78,80 @@ export function createScssColorSession(
     return modes
   }
 
-  const ensure = (id: string, modes: Record<string, string>, kind: TokenKind, seen = new Set<string>()): string | undefined => {
+  const resolveTokenLiteral = (key: string): string | undefined => {
+    const visited = new Set<string>()
+    let current: string | undefined = key
+    while (current && !visited.has(current)) {
+      visited.add(current)
+      const use = uses.get(current)
+      if (!use) return undefined
+      if (!use.aliasTargetKey) return use.literal
+      current = use.aliasTargetKey
+    }
+    return undefined
+  }
+
+  const ensure = (
+    id: string,
+    modes: Record<string, string>,
+    kind: TokenKind,
+    seen = new Set<string>(),
+    collectionHint?: string,
+  ): string | undefined => {
     if (!system || seen.has(id) || seen.size >= 64) return
     const variable = system.variables[id]
-    const collection = variable && system.collections[variable.collection]
-    if (!variable || variable.kind !== kind || !collection) return
-    const mode = modes[variable.collection] ?? collection.defaultMode
-    const key = `${encodeURIComponent(id)}/${encodeURIComponent(mode)}`
+    const baseCollection = variable && system.collections[variable.collection]
+    if (!variable || variable.kind !== kind || !baseCollection) return
+    let resolveCol = variable.collection
+    let chain: string[]
+    try {
+      if (collectionHint !== undefined && Object.hasOwn(system.collections, collectionHint)) {
+        const hintChain = collectionInheritanceChain(system, collectionHint)
+        if (hintChain.includes(variable.collection)) resolveCol = collectionHint
+        else resolveCol = activeVariableCollection(system, id, modes)
+      } else {
+        resolveCol = activeVariableCollection(system, id, modes)
+      }
+      chain = collectionInheritanceChain(system, resolveCol)
+    } catch (error) {
+      void error
+      return
+    }
+    const startCol = system.collections[resolveCol]
+    if (!startCol) return
+    const mode = Object.hasOwn(modes, resolveCol) ? modes[resolveCol] : startCol.defaultMode
+    const key = resolveCol === variable.collection
+      ? `${encodeURIComponent(id)}/${encodeURIComponent(mode)}`
+      : `${encodeURIComponent(id)}/${encodeURIComponent(resolveCol)}/${encodeURIComponent(mode)}`
     if (uses.has(key)) return key
     seen.add(id)
-    const raw = variable.values[mode]
+    let raw: VariableValue | undefined
+    for (let step = 0; step < chain.length; step++) {
+      const cid = chain[step]
+      const col = system.collections[cid]
+      const lookupMode = step === 0
+        ? mode
+        : col.modes.includes(mode) ? mode : col.defaultMode
+      const overrideVal = col.overrides?.[id]?.[lookupMode]
+      if (overrideVal !== undefined) {
+        raw = overrideVal
+        break
+      }
+      if (variable.collection === cid) {
+        raw = variable.values[lookupMode]
+        break
+      }
+    }
     const stored = { ...modes }
     if (raw && typeof raw === 'object' && typeof (raw as { alias?: unknown }).alias === 'string') {
-      const target = ensure((raw as { alias: string }).alias, modes, kind, seen)
+      const target = ensure((raw as { alias: string }).alias, modes, kind, seen, resolveCol)
       if (!target) return
-      uses.set(key, { id, mode, kind, literal: '', aliasTargetKey: target, modes: stored })
+      uses.set(key, { id, collectionId: resolveCol, mode, kind, literal: '', aliasTargetKey: target, modes: stored })
       return key
     }
     const literal = literalOf(kind, raw, normalizeColor, formatNumber)
     if (literal === undefined) return
-    uses.set(key, { id, mode, kind, literal, modes: stored })
+    uses.set(key, { id, collectionId: resolveCol, mode, kind, literal, modes: stored })
     return key
   }
 
@@ -130,14 +185,18 @@ export function createScssColorSession(
     color(node: DesignNode | undefined, path: string, literal: string): string {
       const id = node?.bindings?.[path]
       if (!system || !node || !id || system.variables[id]?.kind !== 'color') return literal
+      const modes = modesFor(node.id)
       let resolved: string | undefined
-      try { resolved = normalizeColor(String(variableValue(system, id, modesFor(node.id)))) } catch { resolved = undefined }
+      try { resolved = normalizeColor(String(variableValue(system, id, modes))) } catch (error) { void error; resolved = undefined }
       if (resolved !== literal) {
         report.colorMismatch()
         return literal
       }
-      const key = ensure(id, modesFor(node.id), 'color')
-      if (!key) return literal
+      const key = ensure(id, modes, 'color')
+      if (!key || resolveTokenLiteral(key) !== literal) {
+        report.colorMismatch()
+        return literal
+      }
       markReferenced(key)
       return `${MARKER}c:${key}${MARKER}`
     },
@@ -146,7 +205,7 @@ export function createScssColorSession(
       if (!system || !id || system.variables[id]?.kind !== 'number') return cssLiteral
       const modes = modesFor(node.id)
       let resolved: unknown
-      try { resolved = variableValue(system, id, modes) } catch { resolved = undefined }
+      try { resolved = variableValue(system, id, modes) } catch (error) { void error; resolved = undefined }
       // Generic document opacity is canonical 0–1; FIG percent values are
       // normalized during import. Never reinterpret the active token based on
       // the magnitude of another mode or an alias target.
@@ -159,7 +218,10 @@ export function createScssColorSession(
         return cssLiteral
       }
       const key = ensure(id, modes, 'number')
-      if (!key) return cssLiteral
+      if (!key || resolveTokenLiteral(key) !== formatted) {
+        report.numberMismatch()
+        return cssLiteral
+      }
       markReferenced(key)
       const prefix = { px: 'p', none: 'u', percent: 'r', 'inverse-percent': 'i' }[unit]
       return `${MARKER}${prefix}:${key}${MARKER}`
@@ -167,14 +229,15 @@ export function createScssColorSession(
     boolean(node: DesignNode, path: string) {
       const id = node.bindings?.[path]
       if (!system || !id || system.variables[id]?.kind !== 'boolean') return
+      const modes = modesFor(node.id)
       let resolved: unknown
-      try { resolved = variableValue(system, id, modesFor(node.id)) } catch { resolved = undefined }
+      try { resolved = variableValue(system, id, modes) } catch (error) { void error; resolved = undefined }
       if (typeof resolved !== 'boolean' || resolved !== node.visible) {
         booleanMismatch = true
         return
       }
-      const key = ensure(id, modesFor(node.id), 'boolean')
-      if (!key) {
+      const key = ensure(id, modes, 'boolean')
+      if (!key || resolveTokenLiteral(key) !== (node.visible ? 'true' : 'false')) {
         booleanMismatch = true
         return
       }
@@ -289,7 +352,7 @@ function addInactiveModes(
   system: DesignSystem | undefined,
   uses: Map<string, TokenUse>,
   referenced: Set<string>,
-  ensure: (id: string, modes: Record<string, string>, kind: TokenKind) => string | undefined,
+  ensure: (id: string, modes: Record<string, string>, kind: TokenKind, seen?: Set<string>, collectionHint?: string) => string | undefined,
   onSkip: () => void,
 ) {
   if (!system) return
@@ -297,26 +360,29 @@ function addInactiveModes(
   for (const ref of referenced) {
     const use = uses.get(ref)
     if (!use) continue
-    let modes = usedModes.get(use.id)
+    const scopeKey = `${use.id}\0${use.collectionId}`
+    let modes = usedModes.get(scopeKey)
     if (!modes) {
       modes = new Set()
-      usedModes.set(use.id, modes)
+      usedModes.set(scopeKey, modes)
     }
     modes.add(use.mode)
   }
   const seen = new Set<string>()
   for (const key of [...referenced]) {
     const use = uses.get(key)
-    if (!use || seen.has(use.id)) continue
-    seen.add(use.id)
+    if (!use) continue
+    const scopeKey = `${use.id}\0${use.collectionId}`
+    if (seen.has(scopeKey)) continue
+    seen.add(scopeKey)
     const variable = system.variables[use.id]
-    const collection = variable && system.collections[variable.collection]
+    const collection = variable && system.collections[use.collectionId]
     if (!collection) continue
-    const used = usedModes.get(use.id) ?? new Set<string>()
+    const used = usedModes.get(scopeKey) ?? new Set<string>()
     for (const mode of collection.modes) {
       if (used.has(mode)) continue
-      const modes = { ...use.modes, [variable.collection]: mode }
-      if (!ensure(use.id, modes, use.kind)) onSkip()
+      const modes = { ...use.modes, [use.collectionId]: mode }
+      if (!ensure(use.id, modes, use.kind, new Set<string>(), use.collectionId)) onSkip()
     }
   }
 }
@@ -393,20 +459,34 @@ function hashId(id: string): string {
 }
 
 function assignIdents(system: DesignSystem | undefined, uses: Map<string, TokenUse>, referenced: Set<string>): Map<string, string> {
-  const modesById = new Map<string, Set<string>>()
+  const refKeysById = new Map<string, Set<string>>()
   for (const key of referenced) {
     const use = uses.get(key)
     if (!use) continue
-    const modes = modesById.get(use.id) ?? new Set<string>()
-    modes.add(use.mode)
-    modesById.set(use.id, modes)
+    const keys = refKeysById.get(use.id) ?? new Set<string>()
+    keys.add(key)
+    refKeysById.set(use.id, keys)
+  }
+  const colsById = new Map<string, Set<string>>()
+  for (const use of uses.values()) {
+    const cols = colsById.get(use.id) ?? new Set<string>()
+    cols.add(use.collectionId)
+    colsById.set(use.id, cols)
   }
   const bases = new Map<string, string>()
   for (const [key, use] of uses) {
-    const name = system?.variables[use.id]?.name ?? use.kind
+    const variable = system?.variables[use.id]
+    const name = variable?.name ?? use.kind
     const fallback = use.kind === 'color' ? 'color' : use.kind === 'number' ? 'number' : 'flag'
     let base = sanitizeIdent(name) || `${fallback}-${hashId(use.id)}`
-    if (!referenced.has(key) || (modesById.get(use.id)?.size ?? 0) > 1) base = `${base}-${sanitizeIdent(use.mode) || 'mode'}`.slice(0, 100)
+    const multiCol = (colsById.get(use.id)?.size ?? 0) > 1
+    if (multiCol && variable && use.collectionId !== variable.collection) {
+      const colLabel = sanitizeIdent(system?.collections[use.collectionId]?.name ?? '') || hashId(use.collectionId)
+      base = `${base}-${colLabel}`.slice(0, 95)
+    }
+    if (!referenced.has(key) || (refKeysById.get(use.id)?.size ?? 0) > 1) {
+      base = `${base}-${sanitizeIdent(use.mode) || 'mode'}`.slice(0, 100)
+    }
     bases.set(key, base)
   }
   const taken = new Set<string>()

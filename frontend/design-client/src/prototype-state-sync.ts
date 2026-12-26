@@ -81,51 +81,65 @@ export function propagateCrossFrameInstanceStates(
   fromFrameId: string,
   toFrameId: string,
 ): void {
-  if (fromFrameId === toFrameId || !state.instanceStates || !Object.keys(state.instanceStates).length) return
+  const instanceStates = state.instanceStates
+  if (fromFrameId === toFrameId || !instanceStates || !Object.keys(instanceStates).length) return
   if (!doc.nodes[fromFrameId] || !doc.nodes[toFrameId]) return
   const parents = parentMap(liveDepartingDoc)
   const fromInstances = collectFrameInstances(liveDepartingDoc, fromFrameId, parents)
-    .filter(item => Object.hasOwn(state.instanceStates ?? {}, item.stateKey))
-  if (!fromInstances.length) return
+  if (!fromInstances.some(item => Object.hasOwn(instanceStates, item.stateKey))) return
   const toInstances = collectFrameInstances(doc, toFrameId, parents)
   if (!toInstances.length) return
 
   const byPath = new Map<string, InstanceEntry[]>()
-  const byName = new Map<string, InstanceEntry[]>()
   for (const item of fromInstances) {
     const pathKey = `${item.componentSetId}\0${item.semanticPath}`
     const pathList = byPath.get(pathKey)
     if (pathList) pathList.push(item)
     else byPath.set(pathKey, [item])
-    if (item.layerName) {
-      const nameKey = `${item.componentSetId}\0${item.layerName}`
-      const nameList = byName.get(nameKey)
-      if (nameList) nameList.push(item)
-      else byName.set(nameKey, [item])
-    }
   }
 
   const pathCursor = new Map<string, number>()
-  const nameCursor = new Map<string, number>()
+  const consumedSources = new Set<InstanceEntry>()
+  const unmatchedTargets: InstanceEntry[] = []
   for (const target of toInstances) {
     const pathKey = `${target.componentSetId}\0${target.semanticPath}`
     const pathMatches = byPath.get(pathKey)
-    let matched: InstanceEntry | undefined
     if (pathMatches?.length) {
       const idx = pathCursor.get(pathKey) ?? 0
-      matched = pathMatches[Math.min(idx, pathMatches.length - 1)]
       pathCursor.set(pathKey, idx + 1)
-    } else if (target.layerName) {
-      const nameKey = `${target.componentSetId}\0${target.layerName}`
-      const nameMatches = byName.get(nameKey)
-      if (nameMatches?.length) {
-        const idx = nameCursor.get(nameKey) ?? 0
-        matched = nameMatches[Math.min(idx, nameMatches.length - 1)]
-        nameCursor.set(nameKey, idx + 1)
+      const matched = pathMatches[idx]
+      if (!matched) continue
+      consumedSources.add(matched)
+      if (Object.hasOwn(instanceStates, matched.stateKey)) {
+        instanceStates[target.stateKey] = matched.variantId
       }
+      continue
     }
-    if (!matched) continue
-    state.instanceStates[target.stateKey] = matched.variantId
+    unmatchedTargets.push(target)
+  }
+
+  if (!unmatchedTargets.length) return
+
+  const byName = new Map<string, InstanceEntry[]>()
+  for (const item of fromInstances) {
+    if (!item.layerName || consumedSources.has(item)) continue
+    const nameKey = `${item.componentSetId}\0${item.layerName}`
+    const nameList = byName.get(nameKey)
+    if (nameList) nameList.push(item)
+    else byName.set(nameKey, [item])
+  }
+
+  const nameCursor = new Map<string, number>()
+  for (const target of unmatchedTargets) {
+    if (!target.layerName) continue
+    const nameKey = `${target.componentSetId}\0${target.layerName}`
+    const nameMatches = byName.get(nameKey)
+    if (!nameMatches?.length) continue
+    const idx = nameCursor.get(nameKey) ?? 0
+    nameCursor.set(nameKey, idx + 1)
+    const matched = nameMatches[idx]
+    if (!matched || !Object.hasOwn(instanceStates, matched.stateKey)) continue
+    instanceStates[target.stateKey] = matched.variantId
   }
 }
 
@@ -248,9 +262,58 @@ export function applyRuntimeVariantVariableBindings(
   return out
 }
 
+function collectionAncestorsSafe(system: DesignSystem, collectionId: string): Set<string> {
+  const ancestors = new Set<string>()
+  let current: string | undefined = collectionId
+  let depth = 0
+  while (current && depth <= 16 && !ancestors.has(current)) {
+    ancestors.add(current)
+    const col: DesignSystem['collections'][string] | undefined = system.collections[current]
+    current = col?.extendsCollectionId
+    depth += 1
+  }
+  return ancestors
+}
+
+function variableDependsOnChange(
+  system: DesignSystem,
+  varId: string,
+  changedVariableId: string | undefined,
+  changedCollections: ReadonlySet<string>,
+): boolean {
+  const visited = new Set<string>()
+  const stack: string[] = [varId]
+  while (stack.length && visited.size < 128) {
+    const currentId = stack.pop()
+    if (!currentId || visited.has(currentId)) continue
+    visited.add(currentId)
+    if (changedVariableId && currentId === changedVariableId) return true
+    const variable = system.variables[currentId]
+    if (!variable) continue
+    if (changedCollections.has(variable.collection)) return true
+    for (const val of Object.values(variable.values)) {
+      if (val && typeof val === 'object' && typeof val.alias === 'string' && !visited.has(val.alias)) {
+        stack.push(val.alias)
+      }
+    }
+    for (const [colId, col] of Object.entries(system.collections)) {
+      const overrides = col.overrides?.[currentId]
+      if (!overrides) continue
+      if (!collectionAncestorsSafe(system, colId).has(variable.collection)) continue
+      for (const val of Object.values(overrides)) {
+        if (val && typeof val === 'object' && typeof val.alias === 'string' && !visited.has(val.alias)) {
+          stack.push(val.alias)
+        }
+      }
+    }
+  }
+  return false
+}
+
 /** Clear cached `instanceStates` entries on instances bound to a variable (or
- * collection) that was just updated by `set-variable` / `set-variable-mode`,
- * so the newly written variable value immediately drives the rendered variant. */
+ * collection, including alias chains and extended collections) that was just
+ * updated by `set-variable` / `set-variable-mode`, so the newly written
+ * variable value immediately drives the rendered variant. */
 export function clearVariantBoundInstanceStates(
   doc: DesignDocument,
   state: PrototypeState,
@@ -258,6 +321,10 @@ export function clearVariantBoundInstanceStates(
   changedCollectionId?: string,
 ): void {
   if (!state.instanceStates || !doc.designSystem) return
+  const system = doc.designSystem
+  const changedCollections = changedCollectionId
+    ? collectionAncestorsSafe(system, changedCollectionId)
+    : new Set<string>()
   for (const node of Object.values(doc.nodes)) {
     if (!node.instance) continue
     const stateKey = node.instanceOrigin
@@ -267,11 +334,7 @@ export function clearVariantBoundInstanceStates(
     const bindings = effectiveVariantBindingMap(doc, node)
     for (const [path, varId] of Object.entries(bindings)) {
       if (!variantBindingAxis(path)) continue
-      const variable = doc.designSystem.variables[varId]
-      if (
-        (changedVariableId && varId === changedVariableId) ||
-        (changedCollectionId && variable?.collection === changedCollectionId)
-      ) {
+      if (variableDependsOnChange(system, varId, changedVariableId, changedCollections)) {
         delete state.instanceStates[stateKey]
         break
       }

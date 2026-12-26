@@ -4,6 +4,8 @@ import type { Editor } from './engine'
 import { DraftInput } from './DraftInput'
 import { AppSelect } from './AppSelect'
 import { scaleInputFactor, selectionScaleFrame } from './selection-scale'
+import { interfacePreference } from './interface-preference'
+import { scaleSelectedVectorVertices, selectedVectorScaleFrame } from './vector-vertex-scale'
 import { lockedSelectionIds } from './canvas-menu-model'
 
 const anchors = ['左上', '上中', '右上', '左中', '中心', '右中', '左下', '下中', '右下']
@@ -28,24 +30,33 @@ export function ScaleInspector({ editor, embedded = false }: { editor: Editor; e
   const [anchor, setAnchor] = useState(4), [revision, setRevision] = useState(0), s = editor.state, ids = editor.topSelection()
   const live = useSyncExternalStore(editor.subscribeLiveGeometry, () => editor.liveGeometry)
   const accepted = useRef(true)
-  const frame = selectionScaleFrame(s.doc, s.page, ids)
+  const sketch = interfacePreference.getSnapshot().uiMode === 'sketch'
+  const vertexFrame = s.tool === 'scale' && s.vectorEditLatched
+    ? selectedVectorScaleFrame(s.doc, s.selection, s.editingVertices, s.editingVertex, sketch, editor.parentMap(s.doc))
+    : null
+  const frame = vertexFrame ?? selectionScaleFrame(s.doc, s.page, ids)
   // During a K drag the canvas previews through a matrix; read the sampled
   // factor-scaled box so width/height/multiplier stay live.
   const livePatch = live && editor.interactionActive && live.session === editor.sessionGeneration &&
     live.page === s.page && live.documentId === s.doc.id && ids.length === 1 ? live.patches[ids[0]] : undefined
   const liveFactor = live && editor.interactionActive && live.session === editor.sessionGeneration &&
     live.page === s.page && live.documentId === s.doc.id && live.factor !== undefined ? live.factor : undefined
-  const width = liveFactor !== undefined ? frame.width * liveFactor : livePatch?.width ?? frame.width
-  const height = liveFactor !== undefined ? frame.height * liveFactor : livePatch?.height ?? frame.height
+  const width = liveFactor !== undefined ? frame.width * liveFactor : (vertexFrame ? frame.width : livePatch?.width ?? frame.width)
+  const height = liveFactor !== undefined ? frame.height * liveFactor : (vertexFrame ? frame.height : livePatch?.height ?? frame.height)
   const multiplier = liveFactor ?? (frame.width > 0 ? width / frame.width : 1)
   const disabled = s.busy || !!lockedSelectionIds(editor).length || !ids.length
-  const exit = () => { editor.set({ tool: 'select' }); document.querySelector<HTMLElement>('[data-testid="canvas"]')?.focus({ preventScroll: true }) }
+  const exit = () => {
+    editor.set({ tool: vertexFrame ? 'vector' : 'select' })
+    document.querySelector<HTMLElement>('[data-testid="canvas"]')?.focus({ preventScroll: true })
+  }
   const valid = (value: string, original?: number) => {
     try { scaleInputFactor(value, original); return true } catch { return false }
   }
   const commit = (q: number) => {
     if (disabled) return false
-    accepted.current = editor.scaleSelection(q, anchor)
+    accepted.current = vertexFrame
+      ? scaleSelectedVectorVertices(editor, q, anchor, sketch)
+      : editor.scaleSelection(q, anchor)
     // A rejected command leaves no authored edit; remount the draft so the
     // stale dirty input cannot block later canvas edits.
     if (!accepted.current) setRevision(value => value + 1)

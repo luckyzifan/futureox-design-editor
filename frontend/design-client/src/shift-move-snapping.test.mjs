@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 import { stripTypeScriptTypes } from 'node:module'
 import vm from 'node:vm'
 import { dragThresholdPassed } from './canvas-pointer-intent.ts'
+import { resolveConstrainedMoveSnap } from './canvas-drag-constrain.ts'
 import { layoutGridSnapTargets, placedSmartGuides, smartGuideTargets } from './canvas-smart-guides.ts'
 import { isObjectSnapEnabled } from './figma-preferences.ts'
 
@@ -113,7 +114,7 @@ function drag({ delta = { x: 10, y: 2 }, shift = true, alt = false, ctrl = false
     worldGuides: () => [],
     editor: { state: { snap, snapPixels: pixels, doc: { nodes: { selected: { kind } } } },
       stackDropPreview: () => undefined, previewLayoutOrder: () => reorder, previewFreeMove: () => {} },
-    dragThresholdPassed, screenPoint: () => ({ x: 30 + delta.x, y: 40 + delta.y }),
+    dragThresholdPassed, resolveConstrainedMoveSnap, screenPoint: () => ({ x: 30 + delta.x, y: 40 + delta.y }),
     insideParentFrame: () => true,
     setStackDrop: update => { assert.equal(update(null), null) }, sameStackDrop: Object.is,
     setGuides: value => { guides = { ...value } },
@@ -154,15 +155,16 @@ test('vertical Shift rejects horizontal correction and guide while accepting ver
 })
 
 for (const [label, delta, candidate, expected] of [
-  ['positive tie', { x: 4, y: 4 }, target(101, 205), { x: 0, y: 5 }],
-  ['signed tie', { x: 4, y: -4 }, target(101, 197), { x: 0, y: -3 }],
+  ['positive 45° diagonal', { x: 4, y: 4 }, target(101, 205), { x: 5, y: 5 }],
+  ['signed 45° diagonal', { x: 4, y: -4 }, target(101, 197), { x: 3, y: -3 }],
   ['zero movement', { x: 0, y: 0 }, target(101, 201), { x: 0, y: 1 }],
   ['negative horizontal', { x: -10, y: -2 }, target(89, 202), { x: -11, y: 0 }],
 ]) {
-  test(`Shift retains existing dominant-axis selection for ${label}`, () => {
+  test(`Shift 8-way 0°/45°/90° octant constraint for ${label}`, () => {
     const result = drag({ delta, entries: [candidate] })
     assert.deepEqual(result.delta, expected)
-    assert.equal(result.guides[expected.x === 0 ? 'x' : 'y'], undefined)
+    if (expected.x === 0) assert.equal(result.guides.x, undefined)
+    if (expected.y === 0) assert.equal(result.guides.y, undefined)
   })
 }
 
@@ -181,7 +183,7 @@ test('disabled snap keeps the axis lock without guides; Alt still snaps the unlo
   const ctrl = drag({ ctrl: true, pixels: true, entries: [target(111, 202)] })
   assert.deepEqual(ctrl.delta, { x: 10, y: 0 })
   assert.equal(ctrl.guides.x, undefined)
-  assert.equal(ctrl.pixelCalls, 1)
+  assert.equal(ctrl.pixelCalls, 0)
   const alt = drag({ alt: true, entries: [target(111, 202)] })
   assert.deepEqual(alt.delta, { x: 11, y: 0 })
   assertGuide(alt.guides.x, 'x', 111)

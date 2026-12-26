@@ -892,16 +892,136 @@ pub(crate) fn networks_compatible(
                     .iter()
                     .zip(&b.vertices)
                     .all(|(a, b)| a.id == b.id)
-                && a.edges.iter().zip(&b.edges).all(|(a, b)| {
-                    a.id == b.id
-                        && a.from == b.from
-                        && a.to == b.to
-                        && a.c1.is_some() == b.c1.is_some()
-                        && a.c2.is_some() == b.c2.is_some()
-                })
+                && a.edges
+                    .iter()
+                    .zip(&b.edges)
+                    .all(|(a, b)| a.id == b.id && a.from == b.from && a.to == b.to)
         }
         _ => false,
     }
+}
+fn curves_compatible(
+    a: &[crate::vector_geometry::Curve],
+    b: &[crate::vector_geometry::Curve],
+) -> bool {
+    use crate::vector_geometry::Curve;
+    a.len() == b.len()
+        && a.iter().zip(b).all(|pair| {
+            matches!(
+                pair,
+                (Curve::Move(_), Curve::Move(_))
+                    | (Curve::Close, Curve::Close)
+                    | (
+                        Curve::Line(_) | Curve::Quad(_) | Curve::Cubic(_),
+                        Curve::Line(_) | Curve::Quad(_) | Curve::Cubic(_),
+                    )
+            )
+        })
+}
+pub(crate) fn vector_geometries_compatible(
+    a: Option<&crate::vector_geometry::VectorGeometry>,
+    b: Option<&crate::vector_geometry::VectorGeometry>,
+) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => {
+            a.fill_rule == b.fill_rule
+                && curves_compatible(&a.fill, &b.fill)
+                && match (&a.stroke, &b.stroke) {
+                    (None, None) => true,
+                    (Some(sa), Some(sb)) => curves_compatible(sa, sb),
+                    (None, Some(sb)) => curves_compatible(&a.fill, sb),
+                    (Some(sa), None) => curves_compatible(sa, &b.fill),
+                }
+        }
+        _ => false,
+    }
+}
+fn elevate_curve_to_cubic(
+    cur: crate::math::Point,
+    curve: &crate::vector_geometry::Curve,
+) -> (crate::math::Point, crate::math::Point, crate::math::Point) {
+    use crate::math::Point;
+    use crate::vector_geometry::Curve;
+    match *curve {
+        Curve::Line([x, y]) => {
+            let end = Point::new(x, y);
+            (cur.lerp(end, 1. / 3.), cur.lerp(end, 2. / 3.), end)
+        }
+        Curve::Quad([qx, qy, x, y]) => {
+            let q = Point::new(qx, qy);
+            let end = Point::new(x, y);
+            (cur.lerp(q, 2. / 3.), end.lerp(q, 2. / 3.), end)
+        }
+        Curve::Cubic([x1, y1, x2, y2, x, y]) => {
+            (Point::new(x1, y1), Point::new(x2, y2), Point::new(x, y))
+        }
+        Curve::Move([x, y]) => {
+            let p = Point::new(x, y);
+            (p, p, p)
+        }
+        Curve::Close => (cur, cur, cur),
+    }
+}
+fn interpolate_curves(
+    a: &[crate::vector_geometry::Curve],
+    b: &[crate::vector_geometry::Curve],
+    t: f64,
+) -> Vec<crate::vector_geometry::Curve> {
+    use crate::math::Point;
+    use crate::vector_geometry::Curve;
+    let mix_c = |u: f64, v: f64| clamp_finite(mix(u, v, t), -1e7, 1e7);
+    let mut cur_a = Point::default();
+    let mut start_a = Point::default();
+    let mut cur_b = Point::default();
+    let mut start_b = Point::default();
+    let mut out = Vec::with_capacity(a.len());
+    for (ca, cb) in a.iter().zip(b) {
+        match (ca, cb) {
+            (Curve::Move(pa), Curve::Move(pb)) => {
+                cur_a = Point::new(pa[0], pa[1]);
+                start_a = cur_a;
+                cur_b = Point::new(pb[0], pb[1]);
+                start_b = cur_b;
+                out.push(Curve::Move([mix_c(pa[0], pb[0]), mix_c(pa[1], pb[1])]));
+            }
+            (Curve::Close, Curve::Close) => {
+                cur_a = start_a;
+                cur_b = start_b;
+                out.push(Curve::Close);
+            }
+            (Curve::Line(pa), Curve::Line(pb)) => {
+                cur_a = Point::new(pa[0], pa[1]);
+                cur_b = Point::new(pb[0], pb[1]);
+                out.push(Curve::Line([mix_c(pa[0], pb[0]), mix_c(pa[1], pb[1])]));
+            }
+            (Curve::Quad(qa), Curve::Quad(qb)) => {
+                cur_a = Point::new(qa[2], qa[3]);
+                cur_b = Point::new(qb[2], qb[3]);
+                out.push(Curve::Quad([
+                    mix_c(qa[0], qb[0]),
+                    mix_c(qa[1], qb[1]),
+                    mix_c(qa[2], qb[2]),
+                    mix_c(qa[3], qb[3]),
+                ]));
+            }
+            _ => {
+                let (ac1, ac2, ae) = elevate_curve_to_cubic(cur_a, ca);
+                let (bc1, bc2, be) = elevate_curve_to_cubic(cur_b, cb);
+                cur_a = ae;
+                cur_b = be;
+                out.push(Curve::Cubic([
+                    mix_c(ac1.x, bc1.x),
+                    mix_c(ac1.y, bc1.y),
+                    mix_c(ac2.x, bc2.x),
+                    mix_c(ac2.y, bc2.y),
+                    mix_c(ae.x, be.x),
+                    mix_c(ae.y, be.y),
+                ]));
+            }
+        }
+    }
+    out
 }
 pub(crate) fn compatible(a: &Pose, b: &Pose) -> bool {
     // A reflection keyframe is a continuous flip through a collapsed axis, so
@@ -911,7 +1031,7 @@ pub(crate) fn compatible(a: &Pose, b: &Pose) -> bool {
         && strokes_compatible(&a.strokes, &b.strokes)
         && effects_compatible(&a.effects, &b.effects)
         && networks_compatible(a.network.as_deref(), b.network.as_deref())
-        && a.vector_geometry == b.vector_geometry
+        && vector_geometries_compatible(a.vector_geometry.as_deref(), b.vector_geometry.as_deref())
 }
 pub fn validate(doc: &Document) -> Result<(), String> {
     if let Some(system) = &doc.design_system {
@@ -1603,16 +1723,93 @@ pub(crate) fn interpolate(
             v.x = clamp_finite(mix(a.x, b.x, t), -1e7, 1e7);
             v.y = clamp_finite(mix(a.y, b.y, t), -1e7, 1e7);
         }
-        for ((e, a), b) in out.edges.iter_mut().zip(&a.edges).zip(&b.edges) {
-            e.c1 = a.c1.zip(b.c1).map(|(a, b)| {
-                let p = a.lerp(b, t);
-                crate::math::Point::new(clamp_finite(p.x, -1e7, 1e7), clamp_finite(p.y, -1e7, 1e7))
-            });
-            e.c2 = a.c2.zip(b.c2).map(|(a, b)| {
-                let p = a.lerp(b, t);
-                crate::math::Point::new(clamp_finite(p.x, -1e7, 1e7), clamp_finite(p.y, -1e7, 1e7))
-            });
+        let has_mixed_handles = a.edges.iter().zip(&b.edges).any(|(ea, eb)| {
+            ea.c1.is_some() != eb.c1.is_some()
+                || ea.c2.is_some() != eb.c2.is_some()
+                || (ea.c1.is_some() != ea.c2.is_some())
+        });
+        let a_pts: Option<std::collections::HashMap<&str, crate::math::Point>> = has_mixed_handles
+            .then(|| a.vertices.iter().map(|v| (v.id.as_str(), v.point())).collect());
+        let b_pts: Option<std::collections::HashMap<&str, crate::math::Point>> = has_mixed_handles
+            .then(|| b.vertices.iter().map(|v| (v.id.as_str(), v.point())).collect());
+        for ((e, ea), eb) in out.edges.iter_mut().zip(&a.edges).zip(&b.edges) {
+            if ea.c1.is_none() && ea.c2.is_none() && eb.c1.is_none() && eb.c2.is_none() {
+                e.c1 = None;
+                e.c2 = None;
+            } else if let (Some(ac1), Some(ac2), Some(bc1), Some(bc2)) =
+                (ea.c1, ea.c2, eb.c1, eb.c2)
+            {
+                let p1 = ac1.lerp(bc1, t);
+                let p2 = ac2.lerp(bc2, t);
+                e.c1 = Some(crate::math::Point::new(
+                    clamp_finite(p1.x, -1e7, 1e7),
+                    clamp_finite(p1.y, -1e7, 1e7),
+                ));
+                e.c2 = Some(crate::math::Point::new(
+                    clamp_finite(p2.x, -1e7, 1e7),
+                    clamp_finite(p2.y, -1e7, 1e7),
+                ));
+            } else if let (Some(amap), Some(bmap)) = (&a_pts, &b_pts)
+                && let (Some(&af), Some(&at), Some(&bf), Some(&bt)) = (
+                    amap.get(ea.from.as_str()),
+                    amap.get(ea.to.as_str()),
+                    bmap.get(eb.from.as_str()),
+                    bmap.get(eb.to.as_str()),
+                )
+            {
+                let (ac1, ac2) =
+                    crate::vector_geometry::edge_cubic_controls(af, at, ea.c1, ea.c2)
+                        .unwrap_or_else(|| (af.lerp(at, 1. / 3.), af.lerp(at, 2. / 3.)));
+                let (bc1, bc2) =
+                    crate::vector_geometry::edge_cubic_controls(bf, bt, eb.c1, eb.c2)
+                        .unwrap_or_else(|| (bf.lerp(bt, 1. / 3.), bf.lerp(bt, 2. / 3.)));
+                let p1 = ac1.lerp(bc1, t);
+                let p2 = ac2.lerp(bc2, t);
+                e.c1 = Some(crate::math::Point::new(
+                    clamp_finite(p1.x, -1e7, 1e7),
+                    clamp_finite(p1.y, -1e7, 1e7),
+                ));
+                e.c2 = Some(crate::math::Point::new(
+                    clamp_finite(p2.x, -1e7, 1e7),
+                    clamp_finite(p2.y, -1e7, 1e7),
+                ));
+            } else {
+                e.c1 = ea.c1.zip(eb.c1).map(|(a, b)| {
+                    let p = a.lerp(b, t);
+                    crate::math::Point::new(
+                        clamp_finite(p.x, -1e7, 1e7),
+                        clamp_finite(p.y, -1e7, 1e7),
+                    )
+                });
+                e.c2 = ea.c2.zip(eb.c2).map(|(a, b)| {
+                    let p = a.lerp(b, t);
+                    crate::math::Point::new(
+                        clamp_finite(p.x, -1e7, 1e7),
+                        clamp_finite(p.y, -1e7, 1e7),
+                    )
+                });
+            }
         }
+    }
+    if let (Some(a_vg), Some(b_vg)) = (&a.vector_geometry, &b.vector_geometry)
+        && a_vg != b_vg
+        && vector_geometries_compatible(Some(a_vg), Some(b_vg))
+    {
+        let fill = interpolate_curves(&a_vg.fill, &b_vg.fill, t);
+        let stroke = match (&a_vg.stroke, &b_vg.stroke) {
+            (None, None) => None,
+            (Some(sa), Some(sb)) => Some(interpolate_curves(sa, sb, t)),
+            (None, Some(sb)) => Some(interpolate_curves(&a_vg.fill, sb, t)),
+            (Some(sa), None) => Some(interpolate_curves(sa, &b_vg.fill, t)),
+        };
+        out.vector_geometry = Some(std::sync::Arc::new(
+            crate::vector_geometry::VectorGeometry {
+                fill_rule: a_vg.fill_rule.clone(),
+                fill,
+                stroke,
+                corner_source: None,
+            },
+        ));
     }
     out
 }
@@ -2075,5 +2272,115 @@ mod ae_motion_tests {
             samples: 4,
         });
         assert!(validate(&doc).is_err());
+    }
+
+    #[test]
+    fn line_to_cubic_network_and_vector_geometry_morph_smoothly() {
+        use crate::math::Point;
+        use crate::scene::{Edge, Network, Vertex};
+        use crate::vector_geometry::{Curve, VectorGeometry};
+
+        let straight = Network {
+            filled_faces: None,
+            curve_modes: None,
+            fill_rule: "nonzero".into(),
+            vertices: vec![
+                Vertex { id: "v0".into(), x: 0.0, y: 0.0 },
+                Vertex { id: "v1".into(), x: 90.0, y: 0.0 },
+                Vertex { id: "v2".into(), x: 90.0, y: 90.0 },
+            ],
+            edges: vec![
+                Edge { id: "e0".into(), from: "v0".into(), to: "v1".into(), c1: None, c2: None },
+                Edge { id: "e1".into(), from: "v1".into(), to: "v2".into(), c1: None, c2: None },
+                Edge { id: "e2".into(), from: "v2".into(), to: "v0".into(), c1: None, c2: None },
+            ],
+        };
+        let mut curved = straight.clone();
+        curved.edges[0].c1 = Some(Point::new(30.0, 60.0));
+        curved.edges[0].c2 = Some(Point::new(60.0, 60.0));
+        // Single-handle quadratic edge on e1 should also elevate cleanly.
+        curved.edges[1].c1 = Some(Point::new(120.0, 45.0));
+        assert!(networks_compatible(Some(&straight), Some(&curved)));
+
+        let vg_line = VectorGeometry {
+            fill_rule: "nonzero".into(),
+            fill: vec![
+                Curve::Move([0.0, 0.0]),
+                Curve::Line([90.0, 0.0]),
+                Curve::Line([90.0, 90.0]),
+                Curve::Close,
+            ],
+            stroke: None,
+            corner_source: None,
+        };
+        let vg_curve = VectorGeometry {
+            fill_rule: "nonzero".into(),
+            fill: vec![
+                Curve::Move([0.0, 0.0]),
+                Curve::Cubic([30.0, 60.0, 60.0, 60.0, 90.0, 0.0]),
+                Curve::Quad([120.0, 45.0, 90.0, 90.0]),
+                Curve::Close,
+            ],
+            stroke: None,
+            corner_source: None,
+        };
+        let vg_mismatch = VectorGeometry {
+            fill_rule: "nonzero".into(),
+            fill: vec![
+                Curve::Move([0.0, 0.0]),
+                Curve::Line([90.0, 0.0]),
+                Curve::Close,
+            ],
+            stroke: None,
+            corner_source: None,
+        };
+        assert!(vector_geometries_compatible(Some(&vg_line), Some(&vg_curve)));
+        assert!(!vector_geometries_compatible(
+            Some(&vg_line),
+            Some(&vg_mismatch)
+        ));
+
+        let mut base = base_doc();
+        base.schema_version = 40;
+        let n1 = base.nodes.get_mut("n1").unwrap();
+        n1.kind = "vector".into();
+        n1.network = Some(std::sync::Arc::new(straight.clone()));
+        n1.vector_geometry = Some(std::sync::Arc::new(vg_line.clone()));
+
+        let start = Pose::from(&base.nodes["n1"]);
+        let mut end = start.clone();
+        end.network = Some(std::sync::Arc::new(curved.clone()));
+        end.vector_geometry = Some(std::sync::Arc::new(vg_curve.clone()));
+        assert!(compatible(&start, &end));
+
+        let mid = interpolate(&start, &end, 0.5, 0.0, None);
+        let mid_net = mid.network.as_ref().expect("interpolated network");
+        // Straight line (0,0)->(90,0) elevates to handles (30,0) and (60,0); halfway to (30,60)/(60,60) is (30,30)/(60,30).
+        let e0_c1 = mid_net.edges[0].c1.expect("elevated c1");
+        let e0_c2 = mid_net.edges[0].c2.expect("elevated c2");
+        assert!((e0_c1.x - 30.0).abs() < 1e-6 && (e0_c1.y - 30.0).abs() < 1e-6);
+        assert!((e0_c2.x - 60.0).abs() < 1e-6 && (e0_c2.y - 30.0).abs() < 1e-6);
+        // Pure straight-to-straight edge e2 stays straight (no spurious handles).
+        assert!(mid_net.edges[2].c1.is_none() && mid_net.edges[2].c2.is_none());
+
+        let mid_vg = mid.vector_geometry.as_ref().expect("interpolated vg");
+        mid_vg.validate().expect("morphed vector geometry must stay valid");
+        match mid_vg.fill[1] {
+            Curve::Cubic([x1, y1, x2, y2, ex, ey]) => {
+                assert!((x1 - 30.0).abs() < 1e-6 && (y1 - 30.0).abs() < 1e-6);
+                assert!((x2 - 60.0).abs() < 1e-6 && (y2 - 30.0).abs() < 1e-6);
+                assert!((ex - 90.0).abs() < 1e-6 && ey.abs() < 1e-6);
+            }
+            ref other => panic!("expected elevated Cubic segment, got {other:?}"),
+        }
+        // Line->Quad on fill[2] elevates to Cubic midway between collinear (90,30)/(90,60) and quad-elevated (110,30)/(110,60).
+        match mid_vg.fill[2] {
+            Curve::Cubic([x1, y1, x2, y2, ex, ey]) => {
+                assert!((x1 - 100.0).abs() < 1e-6 && (y1 - 30.0).abs() < 1e-6);
+                assert!((x2 - 100.0).abs() < 1e-6 && (y2 - 60.0).abs() < 1e-6);
+                assert!((ex - 90.0).abs() < 1e-6 && (ey - 90.0).abs() < 1e-6);
+            }
+            ref other => panic!("expected elevated Cubic for line->quad, got {other:?}"),
+        }
     }
 }

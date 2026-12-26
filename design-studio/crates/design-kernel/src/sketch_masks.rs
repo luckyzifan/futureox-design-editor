@@ -982,4 +982,123 @@ mod r5_mask_interval_tests {
             );
         }
     }
+
+    #[test]
+    fn rotated_group_mask_clips_outside_and_preserves_inside_across_profiles_and_mask_types() {
+        // Issue #7187: rotated/flipped 86x91 Group 47 mask at the bottom of a Mask group
+        // must clip sibling Groups above it everywhere outside Group 47's actual child geometry,
+        // while keeping pixels inside Group 47's rotated child geometry visible, across
+        // shape / outline / alpha mask types and both Analytic and Figma 4-sample CPU profiles.
+        for mask_type in ["shape", "outline", "alpha"] {
+            for profile in ["analytic", "figma"] {
+                let doc = serde_json::json!({
+                    "schemaVersion": 4,
+                    "id": "group-mask-7187-full",
+                    "name": "Group Mask 7187",
+                    "pages": [{ "id": "p", "name": "P", "background": "#000000", "children": ["board"] }],
+                    "nodes": {
+                        "board": {
+                            "id": "board", "kind": "frame", "name": "Board", "clip": true,
+                            "width": 320.0, "height": 220.0,
+                            "fills": [{ "kind": "solid", "color": "#102030" }],
+                            "children": ["mg"]
+                        },
+                        "mg": {
+                            "id": "mg", "kind": "group", "name": "Mask group", "blend": "pass-through",
+                            "transform": [1.0, 0.0, 0.0, 1.0, 10.0, 10.0],
+                            "width": 300.0, "height": 200.0,
+                            "children": ["g47", "g48", "g49"]
+                        },
+                        "g47": {
+                            "id": "g47", "kind": "group", "name": "Group 47", "blend": "pass-through",
+                            // Rotated 270deg + flipped horizontally (det = -1), 86x91 local box
+                            // placed at (100, 90) inside mg -> world x in [110, 201], y in [100, 186].
+                            "transform": [0.0, 1.0, 1.0, 0.0, 100.0, 90.0],
+                            "width": 86.0, "height": 91.0,
+                            "mask": true,
+                            "maskType": mask_type,
+                            "children": ["dot_a", "dot_b"]
+                        },
+                        "dot_a": {
+                            "id": "dot_a", "kind": "rectangle", "name": "Dot A",
+                            "transform": [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+                            "width": 24.0, "height": 24.0,
+                            "fills": [{ "kind": "solid", "color": "#ffffff" }]
+                        },
+                        "dot_b": {
+                            "id": "dot_b", "kind": "rectangle", "name": "Dot B",
+                            "transform": [1.0, 0.0, 0.0, 1.0, 62.0, 67.0],
+                            "width": 24.0, "height": 24.0,
+                            "fills": [{ "kind": "solid", "color": "#ffffff" }]
+                        },
+                        "g48": {
+                            "id": "g48", "kind": "group", "name": "Group 48",
+                            "transform": [1.0, 0.0, 0.0, 1.0, 210.0, 10.0],
+                            "width": 70.0, "height": 40.0,
+                            "children": ["r48"]
+                        },
+                        "r48": {
+                            "id": "r48", "kind": "rectangle", "name": "R48",
+                            "width": 70.0, "height": 40.0,
+                            "fills": [{ "kind": "solid", "color": "#ff0000" }]
+                        },
+                        "g49": {
+                            "id": "g49", "kind": "group", "name": "Group 49",
+                            "transform": [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+                            "width": 300.0, "height": 200.0,
+                            "children": ["r49"]
+                        },
+                        "r49": {
+                            "id": "r49", "kind": "rectangle", "name": "R49",
+                            "width": 300.0, "height": 200.0,
+                            "fills": [{ "kind": "solid", "color": "#00ff00" }]
+                        }
+                    }
+                });
+                let opts: crate::renderer::RenderOptions = serde_json::from_value(serde_json::json!({
+                    "pageId": "p", "width": 320, "height": 220,
+                    "view": { "x": 0.0, "y": 0.0, "zoom": 1.0 },
+                    "rasterProfile": profile
+                }))
+                .unwrap();
+                let mut engine = crate::renderer::Engine::new();
+                engine.load_document(&doc.to_string()).unwrap();
+                let buf = engine.render(&opts).unwrap();
+                let px = |x: usize, y: usize| -> [u8; 4] {
+                    let i = (y * 320 + x) * 4;
+                    [buf[i], buf[i + 1], buf[i + 2], buf[i + 3]]
+                };
+                // Outside g47 (over g48 and g49): must show board background (#102030), 0 leaked red/green.
+                assert_eq!(
+                    px(240, 30),
+                    [0x10, 0x20, 0x30, 255],
+                    "{mask_type}/{profile}: upper Group 48 outside mask must be clipped"
+                );
+                assert_eq!(
+                    px(40, 40),
+                    [0x10, 0x20, 0x30, 255],
+                    "{mask_type}/{profile}: upper Group 49 outside mask must be clipped"
+                );
+                // Inside g47's bounding box (110..201, 100..186) but in the empty gap between dot_a and dot_b:
+                // dot_a maps to world [110..134, 100..124], dot_b maps to world [177..201, 162..186].
+                // Center gap (155, 145) must ALSO be clipped to board background!
+                assert_eq!(
+                    px(155, 145),
+                    [0x10, 0x20, 0x30, 255],
+                    "{mask_type}/{profile}: gap inside rotated Group mask bbox must be clipped"
+                );
+                // Inside rotated dot_a (122, 112) and dot_b (189, 174): Group 49's green must remain visible!
+                assert_eq!(
+                    px(122, 112),
+                    [0x00, 0xff, 0x00, 255],
+                    "{mask_type}/{profile}: pixels inside rotated dot_a must stay visible"
+                );
+                assert_eq!(
+                    px(189, 174),
+                    [0x00, 0xff, 0x00, 255],
+                    "{mask_type}/{profile}: pixels inside rotated dot_b must stay visible"
+                );
+            }
+        }
+    }
 }

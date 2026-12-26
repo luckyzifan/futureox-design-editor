@@ -40,9 +40,47 @@ function writeExtendedKeyMap(doc: DesignDocument, nodeId: string, map: Record<st
   const node = doc.nodes[nodeId]
   if (!node) return
   if (Object.keys(map).length) {
-    setSketchNodeBinding(doc, node, PROTOTYPE_EXTENDED_KEYS_BINDING, JSON.stringify(map))
+    const serialized = JSON.stringify(map)
+    if (readSketchNodeBinding(doc, node, PROTOTYPE_EXTENDED_KEYS_BINDING) === serialized) return
+    setSketchNodeBinding(doc, node, PROTOTYPE_EXTENDED_KEYS_BINDING, serialized)
   } else {
     deleteSketchNodeBinding(doc, node, PROTOTYPE_EXTENDED_KEYS_BINDING)
+  }
+}
+
+export function writePrototypeExtendedKeysMap(
+  doc: DesignDocument,
+  nodeId: string,
+  entries: Readonly<Record<string, string>>,
+) {
+  const sanitized: Record<string, string> = {}
+  for (const [indexKey, value] of Object.entries(entries)) {
+    if (!/^\d+$/.test(indexKey)) continue
+    const normalized = normalizePrototypeKey(value)
+    if (normalized && !isKernelPrototypeKey(normalized)) sanitized[indexKey] = normalized
+  }
+  writeExtendedKeyMap(doc, nodeId, sanitized)
+}
+
+export function collectDetachedExtendedKey(
+  doc: DesignDocument,
+  sourceId: string,
+  sourceIndex: number,
+  event: Interaction,
+  outIndex: number,
+  outMap: Record<string, string>,
+) {
+  if (event.trigger !== 'key') return
+  const ext = readPrototypeExtendedKey(doc, sourceId, sourceIndex)
+  if (ext) {
+    outMap[String(outIndex)] = ext
+    return
+  }
+  const canonical = normalizePrototypeKey(event.key)
+  if (canonical && !isKernelPrototypeKey(canonical)) {
+    const split = splitPrototypeKey(canonical)
+    event.key = split && isKernelPrototypeKey(split.baseKey) ? split.baseKey : 'Enter'
+    outMap[String(outIndex)] = canonical
   }
 }
 
@@ -85,6 +123,19 @@ export function hydratePrototypeExtendedKeys(
   })
 }
 
+function ownedPrototypeInteractionList(doc: DesignDocument, nodeId: string): Interaction[] | undefined {
+  const node = doc.nodes[nodeId]
+  if (node) {
+    const origin = node.instanceOrigin
+    const fields = origin
+      ? (doc.nodes[origin.owner]?.instance?.overrides?.[origin.key] ?? doc.nodes[origin.owner]?.instance?.overrides?.[origin.source])
+      : node.instance?.overrides?.['$root']
+    const raw = fields && Object.hasOwn(fields, 'prototypeInteractions') ? fields.prototypeInteractions : undefined
+    if (Array.isArray(raw) && (origin || raw.length)) return raw as Interaction[]
+  }
+  return doc.prototype?.interactions[nodeId]
+}
+
 /** Write a canonical key (base, gamepad, function/punctuation, or modifier combo)
  * onto `doc.prototype.interactions[nodeId][index]` while guaranteeing that
  * `event.key` always satisfies Rust `validate_document_json`. */
@@ -98,20 +149,21 @@ export function writePrototypeInteractionKey(
   const canonical = normalizePrototypeKey(rawKey)
   if (!canonical) return false
   const node = doc.nodes[nodeId]
-  const list = doc.prototype?.interactions[nodeId]
+  const list = ownedPrototypeInteractionList(doc, nodeId)
   const event = explicitEvent ?? list?.[index]
   if (!node || !event || event.trigger !== 'key') return false
-  const resolvedIndex = list ? list.indexOf(event) : index
+  const listIndex = list ? list.indexOf(event) : -1
+  const resolvedIndex = listIndex >= 0 ? listIndex : index
   const map = parseExtendedKeyMap(readSketchNodeBinding(doc, node, PROTOTYPE_EXTENDED_KEYS_BINDING))
   if (isKernelPrototypeKey(canonical)) {
     event.key = canonical
-    if (resolvedIndex >= 0) delete map[String(resolvedIndex)]
+    if (Number.isInteger(resolvedIndex) && resolvedIndex >= 0) delete map[String(resolvedIndex)]
     writeExtendedKeyMap(doc, nodeId, map)
     return true
   }
   const split = splitPrototypeKey(canonical)
   event.key = split && isKernelPrototypeKey(split.baseKey) ? split.baseKey : 'Enter'
-  if (resolvedIndex >= 0) {
+  if (Number.isInteger(resolvedIndex) && resolvedIndex >= 0) {
     map[String(resolvedIndex)] = canonical
     writeExtendedKeyMap(doc, nodeId, map)
   }
@@ -127,6 +179,30 @@ export function clearPrototypeExtendedKeyAt(doc: DesignDocument, nodeId: string,
   if (!Object.hasOwn(map, String(index))) return
   delete map[String(index)]
   writeExtendedKeyMap(doc, nodeId, map)
+}
+
+export function clearAllPrototypeExtendedKeys(doc: DesignDocument, nodeId: string) {
+  const node = doc.nodes[nodeId]
+  if (!node) return
+  deleteSketchNodeBinding(doc, node, PROTOTYPE_EXTENDED_KEYS_BINDING)
+}
+
+export function remapPrototypeExtendedKeys(
+  doc: DesignDocument,
+  nodeId: string,
+  keptOriginalIndices: readonly number[],
+) {
+  const node = doc.nodes[nodeId]
+  if (!node) return
+  const raw = readSketchNodeBinding(doc, node, PROTOTYPE_EXTENDED_KEYS_BINDING)
+  if (!raw) return
+  const map = parseExtendedKeyMap(raw)
+  const next: Record<string, string> = {}
+  keptOriginalIndices.forEach((oldIndex, newIndex) => {
+    const value = map[String(oldIndex)]
+    if (value !== undefined) next[String(newIndex)] = value
+  })
+  writeExtendedKeyMap(doc, nodeId, next)
 }
 
 export function shiftPrototypeExtendedKeysAfterRemove(doc: DesignDocument, nodeId: string, removedIndex: number) {

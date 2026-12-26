@@ -629,8 +629,12 @@ function visible(element: HTMLElement) {
   for(let n:HTMLElement|null=element;n;n=n.parentElement){const s=getComputedStyle(n);if(s.display==='none'||s.visibility==='hidden'||Number(s.opacity)===0)return false}
   return true
 }
-const gpuReadback = new WeakMap<HTMLCanvasElement, CanvasRenderingContext2D>()
-const gridReadback = new WeakMap<HTMLCanvasElement, CanvasRenderingContext2D>()
+type ReadbackSpace = 'srgb' | 'display-p3'
+type ReadbackSlot = { context: CanvasRenderingContext2D; colorSpace: ReadbackSpace }
+const gpuReadback = new WeakMap<HTMLCanvasElement, ReadbackSlot>()
+const gpuReadbackP3 = new WeakMap<HTMLCanvasElement, ReadbackSlot>()
+const gridReadback = new WeakMap<HTMLCanvasElement, ReadbackSlot>()
+const gridReadbackP3 = new WeakMap<HTMLCanvasElement, ReadbackSlot>()
 type Backdrop = { rgb: [number, number, number]; a: number }
 function backdropLayers(canvas: HTMLCanvasElement): Backdrop[] {
   const layers: Backdrop[] = []
@@ -642,8 +646,11 @@ function backdropLayers(canvas: HTMLCanvasElement): Backdrop[] {
   return layers
 }
 function compositeRgb(pixel: ArrayLike<number>, layers: readonly Backdrop[], offset = 0): [number, number, number] {
-  let alpha = pixel[offset + 3]! / 255
-  let r = pixel[offset]! * alpha, g = pixel[offset + 1]! * alpha, b = pixel[offset + 2]! * alpha
+  const alphaByte = pixel[offset + 3] ?? 255
+  let alpha = alphaByte / 255
+  let r = (pixel[offset] ?? 0) * alpha
+  let g = (pixel[offset + 1] ?? 0) * alpha
+  let b = (pixel[offset + 2] ?? 0) * alpha
   for (const layer of layers) {
     if (alpha >= 1) break
     const weight = (1 - alpha) * layer.a
@@ -659,24 +666,145 @@ function compositeRgb(pixel: ArrayLike<number>, layers: readonly Backdrop[], off
     Math.max(0, Math.min(255, b + backdrop)),
   ]
 }
+function compositeDisplayP3(pixel: ArrayLike<number>, layers: readonly Backdrop[], offset = 0): [number, number, number] {
+  const alphaByte = pixel[offset + 3] ?? 255
+  let alpha = alphaByte / 255
+  let r = ((pixel[offset] ?? 0) / 255) * alpha
+  let g = ((pixel[offset + 1] ?? 0) / 255) * alpha
+  let b = ((pixel[offset + 2] ?? 0) / 255) * alpha
+  for (const layer of layers) {
+    if (alpha >= 1) break
+    const weight = (1 - alpha) * layer.a
+    const p3Layer = convertEncoded([layer.rgb[0] / 255, layer.rgb[1] / 255, layer.rgb[2] / 255], 'srgb', 'display-p3')
+    r += p3Layer[0] * weight
+    g += p3Layer[1] * weight
+    b += p3Layer[2] * weight
+    alpha += weight
+  }
+  const backdrop = 1 - alpha
+  return [
+    Math.max(0, Math.min(1, r + backdrop)),
+    Math.max(0, Math.min(1, g + backdrop)),
+    Math.max(0, Math.min(1, b + backdrop)),
+  ]
+}
 const HEX_BYTE = Array.from({ length: 256 }, (_, value) => value.toString(16).padStart(2, '0'))
 const hexByte = (value: number) => {
   const rounded = Math.round(value)
-  return rounded >= 0 && rounded <= 255 ? HEX_BYTE[rounded]! : rounded.toString(16).padStart(2, '0')
+  return rounded >= 0 && rounded <= 255 ? (HEX_BYTE[rounded] ?? '00') : rounded.toString(16).padStart(2, '0')
 }
 function compositeHex(pixel: ArrayLike<number>, layers: readonly Backdrop[], offset = 0) {
   const rgb = compositeRgb(pixel, layers, offset)
   return '#' + hexByte(rgb[0]) + hexByte(rgb[1]) + hexByte(rgb[2])
 }
-function pixelColor(pixel: ArrayLike<number>, canvas: HTMLCanvasElement, documentSpace?: string) {
+function detectColorSpace(
+  canvas: HTMLCanvasElement,
+  context?: CanvasRenderingContext2D | null,
+  imageData?: { colorSpace?: string } | null,
+): ReadbackSpace {
+  if (imageData?.colorSpace === 'display-p3') return 'display-p3'
+  const attrs = typeof context?.getContextAttributes === 'function' ? context.getContextAttributes() : undefined
+  if (attrs?.colorSpace === 'display-p3') return 'display-p3'
+  if (canvas.dataset.colorSpace === 'display-p3') return 'display-p3'
+  return 'srgb'
+}
+function getImageDataInSpace(
+  context: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  preferredSpace: ReadbackSpace,
+): { data: Uint8ClampedArray; colorSpace?: string } {
+  if (preferredSpace === 'display-p3') {
+    try {
+      return (context.getImageData as (
+        sx: number,
+        sy: number,
+        sw: number,
+        sh: number,
+        settings?: { colorSpace?: ReadbackSpace },
+      ) => ImageData)(x, y, width, height, { colorSpace: 'display-p3' })
+    } catch (error) {
+      void error
+    }
+  }
+  return context.getImageData(x, y, width, height)
+}
+function createReadbackContext(
+  width: number,
+  height: number,
+  preferredSpace: ReadbackSpace,
+): ReadbackSlot | null {
+  const copy = document.createElement('canvas')
+  copy.width = width
+  copy.height = height
+  if (preferredSpace === 'display-p3') {
+    let p3Context: CanvasRenderingContext2D | null = null
+    try {
+      p3Context = copy.getContext('2d', { willReadFrequently: true, colorSpace: 'display-p3' })
+    } catch (error) {
+      void error
+      p3Context = null
+    }
+    if (p3Context) {
+      const attrs = typeof p3Context.getContextAttributes === 'function' ? p3Context.getContextAttributes() : undefined
+      const honored: ReadbackSpace = attrs?.colorSpace === 'display-p3' ? 'display-p3' : 'srgb'
+      return { context: p3Context, colorSpace: honored }
+    }
+  }
+  const srgbContext = copy.getContext('2d', { willReadFrequently: true })
+  return srgbContext ? { context: srgbContext, colorSpace: 'srgb' } : null
+}
+function acquireReadbackSlot(
+  cache: WeakMap<HTMLCanvasElement, ReadbackSlot>,
+  canvas: HTMLCanvasElement,
+  width: number,
+  height: number,
+  preferredSpace: ReadbackSpace,
+): ReadbackSlot | null {
+  let slot = cache.get(canvas) ?? null
+  if (!slot || slot.context.canvas.width < width || slot.context.canvas.height < height) {
+    slot = createReadbackContext(width, height, preferredSpace)
+    if (slot) cache.set(canvas, slot)
+  }
+  return slot
+}
+function pixelColorFromLayers(
+  pixel: ArrayLike<number>,
+  layers: readonly Backdrop[],
+  documentSpace: string | undefined,
+  pixelSpace: ReadbackSpace,
+  offset = 0,
+): string {
   if (documentSpace === 'display-p3') {
-    const rgb = compositeRgb(pixel, backdropLayers(canvas))
-    // 2D presentation and readback buffers hold sRGB-encoded bytes; convert to
-    // Display P3 primaries instead of mislabeling sRGB bytes as P3 (#6757).
+    if (pixelSpace === 'display-p3') {
+      const p3 = compositeDisplayP3(pixel, layers, offset)
+      return formatPickerColor('display-p3', p3, 'full', undefined, 'display-p3')
+    }
+    const rgb = compositeRgb(pixel, layers, offset)
+    // sRGB-encoded 2D readback buffers convert to Display P3 primaries instead
+    // of mislabeling sRGB bytes as wide-gamut P3 (#6757).
     const p3 = convertEncoded([rgb[0] / 255, rgb[1] / 255, rgb[2] / 255], 'srgb', 'display-p3')
     return formatPickerColor('display-p3', p3, 'full', undefined, 'display-p3')
   }
-  return compositeHex(pixel, backdropLayers(canvas))
+  if (pixelSpace === 'display-p3') {
+    const p3 = compositeDisplayP3(pixel, layers, offset)
+    const srgb = convertEncoded(p3, 'display-p3', 'srgb')
+    return '#' +
+      hexByte(Math.max(0, Math.min(255, srgb[0] * 255))) +
+      hexByte(Math.max(0, Math.min(255, srgb[1] * 255))) +
+      hexByte(Math.max(0, Math.min(255, srgb[2] * 255)))
+  }
+  return compositeHex(pixel, layers, offset)
+}
+function pixelColor(
+  pixel: ArrayLike<number>,
+  canvas: HTMLCanvasElement,
+  documentSpace?: string,
+  pixelSpace: ReadbackSpace = 'srgb',
+) {
+  return pixelColorFromLayers(pixel, backdropLayers(canvas), documentSpace, pixelSpace, 0)
 }
 export const LOUPE_SPAN = 9
 export const LOUPE_SPAN_STORAGE_KEY = 'forma.eyedropper.loupe-span.v1'
@@ -715,70 +843,116 @@ function locatePublished(host: HTMLElement, x: number, y: number) {
   }
   return undefined
 }
-function readDeviceBlock(canvas: HTMLCanvasElement, x: number, y: number, width: number, height: number) {
+function readDeviceBlock(
+  canvas: HTMLCanvasElement,
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  documentSpace?: string,
+): { data: Uint8ClampedArray; colorSpace: ReadbackSpace } {
   const out = new Uint8ClampedArray(width * height * 4)
   const x0 = Math.max(0, x), y0 = Math.max(0, y)
   const x1 = Math.min(canvas.width, x + width), y1 = Math.min(canvas.height, y + height)
-  if (x1 <= x0 || y1 <= y0) return out
+  if (x1 <= x0 || y1 <= y0) return { data: out, colorSpace: 'srgb' }
   const sw = x1 - x0, sh = y1 - y0, dx = x0 - x, dy = y0 - y
+  const preferP3 = documentSpace === 'display-p3' || canvas.dataset.colorSpace === 'display-p3'
   const context2d = canvas.dataset.compositor ? null : canvas.getContext('2d')
   if (context2d) {
-    const slice = context2d.getImageData(x0, y0, sw, sh).data
+    const readSpace: ReadbackSpace = preferP3 && detectColorSpace(canvas, context2d) === 'display-p3' ? 'display-p3' : 'srgb'
+    const imageData = getImageDataInSpace(context2d, x0, y0, sw, sh, readSpace)
+    const slice = imageData.data
     for (let row = 0; row < sh; row++) out.set(slice.subarray(row * sw * 4, (row + 1) * sw * 4), ((dy + row) * width + dx) * 4)
-    return out
+    return { data: out, colorSpace: detectColorSpace(canvas, context2d, imageData) }
   }
-  let context = gridReadback.get(canvas) || null
-  if (!context || context.canvas.width < width || context.canvas.height < height) {
-    const copy = document.createElement('canvas')
-    copy.width = width; copy.height = height
-    context = copy.getContext('2d', { willReadFrequently: true })
-    if (context) gridReadback.set(canvas, context)
-  }
-  if (!context) return out
-  context.clearRect(0, 0, context.canvas.width, context.canvas.height)
-  context.drawImage(canvas, x0, y0, sw, sh, dx, dy, sw, sh)
-  return context.getImageData(0, 0, width, height).data
+  const slot = acquireReadbackSlot(
+    preferP3 ? gridReadbackP3 : gridReadback,
+    canvas,
+    width,
+    height,
+    preferP3 ? 'display-p3' : 'srgb',
+  )
+  if (!slot) return { data: out, colorSpace: 'srgb' }
+  slot.context.clearRect(0, 0, slot.context.canvas.width, slot.context.canvas.height)
+  slot.context.drawImage(canvas, x0, y0, sw, sh, dx, dy, sw, sh)
+  const imageData = getImageDataInSpace(slot.context, 0, 0, width, height, slot.colorSpace)
+  const effectiveSpace: ReadbackSpace =
+    imageData.colorSpace === 'display-p3' || (slot.colorSpace === 'display-p3' && canvas.dataset.colorSpace === 'display-p3')
+      ? 'display-p3'
+      : 'srgb'
+  return { data: imageData.data, colorSpace: effectiveSpace }
 }
-function publishedGridFromHit(hit: NonNullable<ReturnType<typeof locatePublished>>, span: number): string[] {
+function publishedGridFromHit(
+  hit: NonNullable<ReturnType<typeof locatePublished>>,
+  span: number,
+  documentSpace?: string,
+): string[] {
   const radius = (span - 1) >> 1
-  const pixels = readDeviceBlock(hit.canvas, hit.ix - radius, hit.iy - radius, span, span)
+  const block = readDeviceBlock(hit.canvas, hit.ix - radius, hit.iy - radius, span, span, documentSpace)
   const layers = backdropLayers(hit.canvas)
-  return Array.from({ length: span * span }, (_, index) => compositeHex(pixels, layers, index * 4))
+  return Array.from({ length: span * span }, (_, index) =>
+    pixelColorFromLayers(block.data, layers, documentSpace, block.colorSpace, index * 4),
+  )
 }
 
-async function contentPlaneCaptureGrid(hit: NonNullable<ReturnType<typeof locatePublished>>, reader: NonNullable<ReturnType<typeof contentPlane>>, x: number, y: number, span: number): Promise<string[] | null> {
+async function contentPlaneCaptureGrid(
+  hit: NonNullable<ReturnType<typeof locatePublished>>,
+  reader: NonNullable<ReturnType<typeof contentPlane>>,
+  x: number,
+  y: number,
+  span: number,
+  documentSpace?: string,
+): Promise<string[] | null> {
   const radius = (span - 1) >> 1
   const pixels = new Uint8ClampedArray(span * span * 4)
   let capture: Awaited<ReturnType<typeof reader.capture>> | undefined
+  let readSpace: ReadbackSpace = 'srgb'
   try {
     capture = await reader.capture()
     const bitmap = capture.bitmap
     if (!bitmap?.width || !bitmap?.height) throw new Error('Content capture has no pixels')
-    const probe = document.createElement('canvas')
-    probe.width = span
-    probe.height = span
-    const context = probe.getContext('2d', { willReadFrequently: true })
-    if (!context) throw new Error('Content capture probe unavailable')
+    const preferP3 =
+      documentSpace === 'display-p3' ||
+      reader.colorSpace === 'display-p3' ||
+      hit.canvas.dataset.colorSpace === 'display-p3'
+    const slot = createReadbackContext(span, span, preferP3 ? 'display-p3' : 'srgb')
+    if (!slot) throw new Error('Content capture probe unavailable')
     const u = Math.min(1, Math.max(0, (x - hit.rect.left) / hit.rect.width))
     const v = Math.min(1, Math.max(0, (y - hit.rect.top) / hit.rect.height))
     const cx = Math.min(bitmap.width - 1, Math.max(0, Math.floor(u * bitmap.width)))
     const cy = Math.min(bitmap.height - 1, Math.max(0, Math.floor(v * bitmap.height)))
-    context.clearRect(0, 0, span, span)
-    context.drawImage(bitmap, -(cx - radius), -(cy - radius))
-    pixels.set(context.getImageData(0, 0, span, span).data)
-  } catch {
+    slot.context.clearRect(0, 0, span, span)
+    slot.context.drawImage(bitmap, -(cx - radius), -(cy - radius))
+    const imageData = getImageDataInSpace(slot.context, 0, 0, span, span, slot.colorSpace)
+    pixels.set(imageData.data)
+    readSpace =
+      imageData.colorSpace === 'display-p3' ||
+      (slot.colorSpace === 'display-p3' && (reader.colorSpace === 'display-p3' || hit.canvas.dataset.colorSpace === 'display-p3'))
+        ? 'display-p3'
+        : 'srgb'
+  } catch (error) {
+    void error
     return null
   } finally {
     if (capture?.bitmap && typeof capture.bitmap.close === 'function') capture.bitmap.close()
   }
   const layers = backdropLayers(hit.canvas)
-  return Array.from({ length: span * span }, (_, index) => compositeHex(pixels, layers, index * 4))
+  return Array.from({ length: span * span }, (_, index) =>
+    pixelColorFromLayers(pixels, layers, documentSpace, readSpace, index * 4),
+  )
 }
 
-async function contentPlanePixelGrid(hit: NonNullable<ReturnType<typeof locatePublished>>, reader: NonNullable<ReturnType<typeof contentPlane>>, span: number): Promise<string[]> {
+async function contentPlanePixelGrid(
+  hit: NonNullable<ReturnType<typeof locatePublished>>,
+  reader: NonNullable<ReturnType<typeof contentPlane>>,
+  span: number,
+  documentSpace?: string,
+): Promise<string[]> {
   const radius = (span - 1) >> 1
   const pixels = new Uint8ClampedArray(span * span * 4)
   const { canvas, ix, iy } = hit
+  const sampleSpace: ReadbackSpace =
+    reader.colorSpace === 'display-p3' || canvas.dataset.colorSpace === 'display-p3' ? 'display-p3' : 'srgb'
   for (let row = 0; row < span; row++) {
     const sy = iy - radius + row
     if (sy < 0 || sy >= canvas.height) continue
@@ -795,33 +969,35 @@ async function contentPlanePixelGrid(hit: NonNullable<ReturnType<typeof locatePu
     }
   }
   const layers = backdropLayers(hit.canvas)
-  return Array.from({ length: span * span }, (_, index) => compositeHex(pixels, layers, index * 4))
+  return Array.from({ length: span * span }, (_, index) =>
+    pixelColorFromLayers(pixels, layers, documentSpace, sampleSpace, index * 4),
+  )
 }
 
 /** Magnified published pixels around the pointer. The center cell is the sampled pixel. */
-export function canvasPixelGrid(host: HTMLElement, x: number, y: number, span = LOUPE_SPAN): string[] {
+export function canvasPixelGrid(host: HTMLElement, x: number, y: number, span = LOUPE_SPAN, documentSpace?: string): string[] {
   const hit = locatePublished(host, x, y)
   if (hit === null) throw new Error(pickerText('请在画布内取色', 'Sample a color inside the canvas'))
   if (!hit) throw new Error(pickerText('当前画面尚无可读取的 sRGB 像素；请等待绘制完成', 'No readable sRGB pixels yet; wait for the canvas to finish rendering'))
-  return publishedGridFromHit(hit, span)
+  return publishedGridFromHit(hit, span, documentSpace)
 }
 
 /** Async magnifier readback for resident/offscreen canvases that publish through
  * a content-plane reader instead of a directly copyable 2D backing store. */
-export async function canvasContentPixelGrid(host: HTMLElement, x: number, y: number, span = LOUPE_SPAN): Promise<string[]> {
+export async function canvasContentPixelGrid(host: HTMLElement, x: number, y: number, span = LOUPE_SPAN, documentSpace?: string): Promise<string[]> {
   const hit = locatePublished(host, x, y)
   if (hit === null) throw new Error(pickerText('请在画布内取色', 'Sample a color inside the canvas'))
   if (!hit) throw new Error(pickerText('当前画面尚无可读取的 sRGB 像素；请等待绘制完成', 'No readable sRGB pixels yet; wait for the canvas to finish rendering'))
   const reader = contentPlane(hit.canvas)
-  if (!reader) return publishedGridFromHit(hit, span)
-  const captured = await contentPlaneCaptureGrid(hit, reader, x, y, span)
+  if (!reader) return publishedGridFromHit(hit, span, documentSpace)
+  const captured = await contentPlaneCaptureGrid(hit, reader, x, y, span, documentSpace)
   if (captured) return captured
   if (!hit.canvas.dataset.compositor) {
     let copyable = false
-    try { copyable = !!hit.canvas.getContext('2d') } catch { copyable = false }
-    if (copyable) return publishedGridFromHit(hit, span)
+    try { copyable = !!hit.canvas.getContext('2d') } catch (error) { void error; copyable = false }
+    if (copyable) return publishedGridFromHit(hit, span, documentSpace)
   }
-  return contentPlanePixelGrid(hit, reader, span)
+  return contentPlanePixelGrid(hit, reader, span, documentSpace)
 }
 export async function canvasContentPixelAt(host: HTMLElement, x: number, y: number, documentSpace?: string): Promise<string> {
   const viewport = host.getBoundingClientRect()
@@ -832,7 +1008,9 @@ export async function canvasContentPixelAt(host: HTMLElement, x: number, y: numb
     const reader = contentPlane(canvas)
     if (reader) {
       const sample = await reader.pixel((x - r.left) / r.width, (y - r.top) / r.height)
-      return pixelColor(sample, canvas, documentSpace)
+      const pixelSpace: ReadbackSpace =
+        reader.colorSpace === 'display-p3' || canvas.dataset.colorSpace === 'display-p3' ? 'display-p3' : 'srgb'
+      return pixelColor(sample, canvas, documentSpace, pixelSpace)
     }
     break
   }
@@ -847,23 +1025,41 @@ export function canvasPixelAt(host: HTMLElement, x: number, y: number, documentS
     if (!canvas.width || !canvas.height || !r.width || !r.height || x < r.left || y < r.top || x >= r.right || y >= r.bottom || !visible(canvas)) continue
     const ix = Math.min(canvas.width - 1, Math.max(0, Math.floor((x - r.left) * canvas.width / r.width)))
     const iy = Math.min(canvas.height - 1, Math.max(0, Math.floor((y - r.top) * canvas.height / r.height)))
-    let context = canvas.dataset.compositor ? null : canvas.getContext('2d')
+    const preferP3 = documentSpace === 'display-p3' || canvas.dataset.colorSpace === 'display-p3'
+    const context = canvas.dataset.compositor ? null : canvas.getContext('2d')
     let pixel: Uint8ClampedArray
-    if (context) pixel = context.getImageData(ix, iy, 1, 1).data
-    else {
+    let pixelSpace: ReadbackSpace = 'srgb'
+    if (context) {
+      const readSpace: ReadbackSpace = preferP3 && detectColorSpace(canvas, context) === 'display-p3' ? 'display-p3' : 'srgb'
+      const imageData = getImageDataInSpace(context, ix, iy, 1, 1, readSpace)
+      pixel = imageData.data
+      pixelSpace = detectColorSpace(canvas, context, imageData)
+    } else {
       // GPU canvases cannot acquire a second 2D context. Copy only the requested
-      // published pixel; this readback is an eyedropper operation, never a frame.
-      context = gpuReadback.get(canvas) || null
-      if (!context) { const copy = document.createElement('canvas'); copy.width = copy.height = 1; context = copy.getContext('2d', { willReadFrequently: true }); if (context) gpuReadback.set(canvas, context) }
-      if (!context) continue
-      context.clearRect(0, 0, 1, 1); context.drawImage(canvas, ix, iy, 1, 1, 0, 0, 1, 1)
-      pixel = context.getImageData(0, 0, 1, 1).data
+      // published pixel; when sampling a Display P3 surface, acquire a display-p3
+      // scratch readback context so wide-gamut colors are not clamped through sRGB.
+      const slot = acquireReadbackSlot(
+        preferP3 ? gpuReadbackP3 : gpuReadback,
+        canvas,
+        1,
+        1,
+        preferP3 ? 'display-p3' : 'srgb',
+      )
+      if (!slot) continue
+      slot.context.clearRect(0, 0, 1, 1)
+      slot.context.drawImage(canvas, ix, iy, 1, 1, 0, 0, 1, 1)
+      const imageData = getImageDataInSpace(slot.context, 0, 0, 1, 1, slot.colorSpace)
+      pixel = imageData.data
+      pixelSpace =
+        imageData.colorSpace === 'display-p3' || (slot.colorSpace === 'display-p3' && canvas.dataset.colorSpace === 'display-p3')
+          ? 'display-p3'
+          : 'srgb'
       // WebGPU swapchains may not preserve the drawing buffer; fail closed rather than silently reading blank white.
       if (canvas.dataset.compositor === 'webgpu' && pixel[0] === 0 && pixel[1] === 0 && pixel[2] === 0 && pixel[3] === 0) {
         throw new Error('当前 WebGPU 画面未保留可读像素缓冲；请等待保留帧就绪或使用屏幕取色')
       }
     }
-    return pixelColor(pixel, canvas, documentSpace)
+    return pixelColor(pixel, canvas, documentSpace, pixelSpace)
   }
   throw new Error(pickerText('当前画面尚无可读取的 sRGB 像素；请等待绘制完成', 'No readable sRGB pixels yet; wait for the canvas to finish rendering'))
 }
@@ -941,14 +1137,15 @@ export function useCanvasColorPicker(editor: Editor, host: RefObject<HTMLElement
     const updateLoupe = async (x: number, y: number, expectedRequest?: Request | null): Promise<string | null> => {
       const target = host.current
       if (!target) return null
-      const color = await canvasContentPixelAt(target, x, y, documentSpace())
+      const docSpace = documentSpace()
+      const color = await canvasContentPixelAt(target, x, y, docSpace)
       if (!alive || editor.state.tool !== 'eyedropper') return null
       if (expectedRequest !== undefined && currentRequest() !== expectedRequest) return null
-      const centerHex = displayCell(color)
+      const centerColor = docSpace === 'display-p3' ? color : displayCell(color)
       const loupeSpan = spanRef.current
       let cells: string[]
-      try { cells = await canvasContentPixelGrid(target, x, y, loupeSpan) } catch { cells = Array(loupeSpan * loupeSpan).fill(centerHex) }
-      cells[(loupeSpan * loupeSpan - 1) / 2] = centerHex
+      try { cells = await canvasContentPixelGrid(target, x, y, loupeSpan, docSpace) } catch (error) { void error; cells = Array(loupeSpan * loupeSpan).fill(centerColor) }
+      cells[(loupeSpan * loupeSpan - 1) / 2] = centerColor
       let variable: SampledVariable | undefined
       if (interfacePreference.getSnapshot().uiMode === 'sketch') {
         try { variable = sampleColorVariableAt(editor, target, x, y) } catch { variable = undefined }

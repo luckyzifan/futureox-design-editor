@@ -1,8 +1,14 @@
+import { validColor } from '../../color'
+import { convertEncoded, parsePickerColor } from '../../color-field'
+import type { VariableKind } from '../../design-system'
+import { cloneValue } from '../../draft'
+import type { DesignDocument } from '../../model'
 import {
   isPrototypeVariableModeAction,
   normalizeSafePrototypeUrl,
   parseBezierEasing,
   prototypeActionVariableTarget,
+  prototypeNeedsSchema12,
   SPRING_PRESETS,
   type Interaction,
   type PrototypeAction,
@@ -11,8 +17,17 @@ import {
   type PrototypeTransitionStyle,
   type SpringParams,
 } from '../../prototype'
-import type { Expr } from '../../prototype-logic'
+import { clearAllPrototypeExtendedKeys, hydratePrototypeExtendedKeys, writePrototypeInteractionKey } from '../../prototype-key-bindings'
+import { hasLogic, type Expr } from '../../prototype-logic'
 import { resolvePrototypeMotion } from '../../prototype-motion'
+import {
+  composePrototypeKey,
+  hasExtendedPrototypeTriggers,
+  PROTOTYPE_TRIGGER_SCHEMA,
+  splitPrototypeKey,
+  type PrototypeKeyModifier,
+} from '../../prototype-triggers'
+import { prototypeInteractionNeedsSchema38 } from '../../schema-features'
 
 type PluginErrorCode = 'invalid_value' | 'unsupported_api' | 'plugin_limit'
 function fail(message: string, code: PluginErrorCode): never {
@@ -92,24 +107,50 @@ const FIGMA_TO_MEDIA: Record<string, PrototypeMediaAction> = {
 
 const NAMED_KEY_TO_CODE: Record<string, number> = {
   Backspace: 8, Tab: 9, Enter: 13, Escape: 27, Space: 32,
+  PageUp: 33, PageDown: 34, End: 35, Home: 36,
   ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40,
+  Delete: 46,
+  F1: 112, F2: 113, F3: 114, F4: 115, F5: 116, F6: 117,
+  F7: 118, F8: 119, F9: 120, F10: 121, F11: 122, F12: 123,
+  '=': 187, '-': 189, '/': 191,
 }
-const CODE_TO_NAMED_KEY: Record<number, string> = {
-  8: 'Backspace', 9: 'Tab', 13: 'Enter', 27: 'Escape', 32: 'Space',
-  37: 'ArrowLeft', 38: 'ArrowUp', 39: 'ArrowRight', 40: 'ArrowDown',
+const CODE_TO_NAMED_KEY: Record<number, string> = Object.fromEntries(
+  Object.entries(NAMED_KEY_TO_CODE).map(([key, code]) => [code, key]),
+)
+const MODIFIER_TO_CODE: Record<PrototypeKeyModifier, number> = {
+  Cmd: 91,
+  Ctrl: 17,
+  Alt: 18,
+  Shift: 16,
+}
+const CODE_TO_MODIFIER: Record<number, PrototypeKeyModifier> = {
+  16: 'Shift',
+  17: 'Ctrl',
+  18: 'Alt',
+  91: 'Cmd',
+  93: 'Cmd',
+}
+
+function baseKeyToCode(baseKey: string): number | undefined {
+  if (Object.hasOwn(NAMED_KEY_TO_CODE, baseKey)) return NAMED_KEY_TO_CODE[baseKey]
+  if (baseKey.length === 1 && /^[a-z0-9]$/i.test(baseKey)) return baseKey.toUpperCase().charCodeAt(0)
+  return undefined
 }
 
 function keyTriggerOf(key: string | undefined) {
   if (!key) return undefined
-  if (Object.hasOwn(NAMED_KEY_TO_CODE, key)) return { type: 'ON_KEY_DOWN', keyCodes: [NAMED_KEY_TO_CODE[key]] }
-  if (key.length === 1 && /^[a-z0-9]$/i.test(key)) return { type: 'ON_KEY_DOWN', keyCodes: [key.toUpperCase().charCodeAt(0)] }
   const pad = /^Gamepad:(\d{1,2})$/.exec(key)
   if (pad) {
     const button = Number(pad[1])
     if (Number.isInteger(button) && button >= 0 && button <= 16)
       return { type: 'ON_KEY_DOWN', device: 'UNKNOWN_CONTROLLER', keyCodes: [button] }
   }
-  return undefined
+  const split = splitPrototypeKey(key)
+  if (!split) return undefined
+  const baseCode = baseKeyToCode(split.baseKey)
+  if (baseCode === undefined) return undefined
+  const keyCodes = [...split.modifiers.map(mod => MODIFIER_TO_CODE[mod]), baseCode]
+  return { type: 'ON_KEY_DOWN', keyCodes }
 }
 
 function parseKeyCode(code: unknown): string | undefined {
@@ -119,16 +160,22 @@ function parseKeyCode(code: unknown): string | undefined {
   return undefined
 }
 
+function pointerDelay(event: Interaction): number {
+  return typeof event.delayMs === 'number' && Number.isFinite(event.delayMs) && event.delayMs > 0
+    ? event.delayMs / 1000
+    : 0
+}
+
 function triggerOf(event: Interaction) {
   switch (event.trigger) {
     case 'click': return { type: 'ON_CLICK' }
-    case 'hover': return { type: 'MOUSE_ENTER', delay: 0, deprecatedVersion: false }
-    case 'leave': return { type: 'MOUSE_LEAVE', delay: 0, deprecatedVersion: false }
+    case 'hover': return { type: 'MOUSE_ENTER', delay: pointerDelay(event), deprecatedVersion: false }
+    case 'leave': return { type: 'MOUSE_LEAVE', delay: pointerDelay(event), deprecatedVersion: false }
     case 'drag': return { type: 'ON_DRAG' }
-    case 'mouse-down': return { type: 'MOUSE_DOWN', delay: 0, deprecatedVersion: false }
-    case 'mouse-up': return { type: 'MOUSE_UP', delay: 0, deprecatedVersion: false }
-    case 'while-hovering': return { type: 'ON_HOVER', delay: 0, deprecatedVersion: false }
-    case 'while-pressing': return { type: 'ON_PRESS', delay: 0, deprecatedVersion: false }
+    case 'mouse-down': return { type: 'MOUSE_DOWN', delay: pointerDelay(event), deprecatedVersion: false }
+    case 'mouse-up': return { type: 'MOUSE_UP', delay: pointerDelay(event), deprecatedVersion: false }
+    case 'while-hovering': return { type: 'ON_HOVER', delay: pointerDelay(event), deprecatedVersion: false }
+    case 'while-pressing': return { type: 'ON_PRESS', delay: pointerDelay(event), deprecatedVersion: false }
     case 'key': return keyTriggerOf(event.key)
     case 'after-delay': return { type: 'AFTER_TIMEOUT', timeout: (event.delayMs ?? 0) / 1000 }
     case 'on-media-hit': return { type: 'ON_MEDIA_HIT', mediaHitTime: (event.mediaHitTimeMs ?? event.delayMs ?? 0) / 1000 }
@@ -223,17 +270,91 @@ const FIGMA_TO_UNARY_OP: Record<string, Extract<Expr, { kind: 'unary' }>['op']> 
   STRINGIFY: 'stringify',
 }
 
-function exportScalarVariableData(value: string | number | boolean): Record<string, unknown> {
+type ReactionReadContext = {
+  doc?: DesignDocument
+  nodeId?: string
+}
+
+const HEX6_RE = /^#([0-9a-f]{6})$/i
+const HEX8_RE = /^#([0-9a-f]{8})$/i
+const HEX4_RE = /^#([0-9a-f]{4})$/i
+const SRGB_COLOR_RE = /^color\(\s*srgb\s+([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)\s+([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)\s+([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)(?:\s*\/\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?))?\s*\)$/i
+
+function clampUnit(value: number): number {
+  return Math.max(0, Math.min(1, value))
+}
+
+function parseColorToRgba(raw: string): { r: number; g: number; b: number; a: number } | undefined {
+  const trimmed = raw.trim()
+  const hex6 = HEX6_RE.exec(trimmed)
+  if (hex6) {
+    const digits = hex6[1]
+    return {
+      r: Number.parseInt(digits.slice(0, 2), 16) / 255,
+      g: Number.parseInt(digits.slice(2, 4), 16) / 255,
+      b: Number.parseInt(digits.slice(4, 6), 16) / 255,
+      a: 1,
+    }
+  }
+  const hex8 = HEX8_RE.exec(trimmed)
+  if (hex8) {
+    const digits = hex8[1]
+    return {
+      r: Number.parseInt(digits.slice(0, 2), 16) / 255,
+      g: Number.parseInt(digits.slice(2, 4), 16) / 255,
+      b: Number.parseInt(digits.slice(4, 6), 16) / 255,
+      a: Number.parseInt(digits.slice(6, 8), 16) / 255,
+    }
+  }
+  const srgb = SRGB_COLOR_RE.exec(trimmed)
+  if (srgb) {
+    const r = Number(srgb[1])
+    const g = Number(srgb[2])
+    const b = Number(srgb[3])
+    const a = srgb[4] === undefined ? 1 : Number(srgb[4])
+    if ([r, g, b, a].every(Number.isFinite)) {
+      return { r: clampUnit(r), g: clampUnit(g), b: clampUnit(b), a: clampUnit(a) }
+    }
+  }
+  const parsed = parsePickerColor(trimmed)
+  if (parsed) {
+    const rgb = parsed.space === 'srgb' ? parsed.rgb : convertEncoded(parsed.rgb, 'display-p3', 'srgb')
+    const alpha = parsed.alpha ?? 1
+    if (rgb.every(Number.isFinite) && Number.isFinite(alpha)) {
+      return { r: clampUnit(rgb[0]), g: clampUnit(rgb[1]), b: clampUnit(rgb[2]), a: clampUnit(alpha) }
+    }
+  }
+  return undefined
+}
+
+function isDirectColorLiteral(raw: string): boolean {
+  const trimmed = raw.trim()
+  return HEX6_RE.test(trimmed) || HEX8_RE.test(trimmed) || SRGB_COLOR_RE.test(trimmed)
+}
+
+function exportScalarVariableData(
+  value: string | number | boolean,
+  expectedKind?: VariableKind,
+): Record<string, unknown> | undefined {
   if (typeof value === 'boolean') return { type: 'BOOLEAN', resolvedType: 'BOOLEAN', value }
   if (typeof value === 'number') return { type: 'FLOAT', resolvedType: 'FLOAT', value }
+  if (expectedKind === 'color' || (expectedKind === undefined && isDirectColorLiteral(value))) {
+    const rgba = parseColorToRgba(value)
+    if (rgba) return { type: 'COLOR', resolvedType: 'COLOR', value: rgba }
+    if (expectedKind === 'color') return undefined
+  }
   return { type: 'STRING', resolvedType: 'STRING', value }
 }
 
-function exportExpr(expr: Expr, depth = 0): Record<string, unknown> | undefined {
+function exportExpr(
+  expr: Expr,
+  depth = 0,
+  expectedKind?: VariableKind,
+): Record<string, unknown> | undefined {
   if (depth > MAX_EXPR_DEPTH) return undefined
   switch (expr.kind) {
     case 'literal':
-      return exportScalarVariableData(expr.value)
+      return exportScalarVariableData(expr.value, expectedKind)
     case 'variable':
       return { type: 'VARIABLE_ALIAS', value: { type: 'VARIABLE_ALIAS', id: expr.id } }
     case 'unary': {
@@ -249,8 +370,8 @@ function exportExpr(expr: Expr, depth = 0): Record<string, unknown> | undefined 
     }
     case 'ternary': {
       const cond = exportExpr(expr.cond, depth + 1)
-      const thenExpr = exportExpr(expr.thenExpr, depth + 1)
-      const elseExpr = exportExpr(expr.elseExpr, depth + 1)
+      const thenExpr = exportExpr(expr.thenExpr, depth + 1, expectedKind)
+      const elseExpr = exportExpr(expr.elseExpr, depth + 1, expectedKind)
       return cond && thenExpr && elseExpr
         ? { type: 'EXPRESSION', value: { expressionFunction: 'TERNARY', expressionArguments: [cond, thenExpr, elseExpr] } }
         : undefined
@@ -258,7 +379,11 @@ function exportExpr(expr: Expr, depth = 0): Record<string, unknown> | undefined 
   }
 }
 
-function exportAction(action: PrototypeAction, depth = 0): Record<string, unknown> | undefined {
+function exportAction(
+  action: PrototypeAction,
+  depth = 0,
+  ctx?: ReactionReadContext,
+): Record<string, unknown> | undefined {
   if (depth > MAX_EXPR_DEPTH) return undefined
   if (action.transitionDurationVar || action.transitionEasingVar) return undefined
   if (action.kind !== 'media' && (action.mediaAction || action.mediaSkipByAmount !== undefined || action.mediaSkipToTime !== undefined)) {
@@ -289,6 +414,7 @@ function exportAction(action: PrototypeAction, depth = 0): Record<string, unknow
       if (transition === undefined) return undefined
       const navigation = action.kind === 'navigate' ? 'NAVIGATE'
         : action.kind === 'overlay' ? 'OVERLAY'
+        : action.kind === 'swap-with' ? 'SWAP_WITH'
         : action.kind === 'change-to' ? 'SWAP_STATE'
         : action.kind === 'scroll-to' ? 'SCROLL_TO'
         : 'SWAP'
@@ -325,10 +451,11 @@ function exportAction(action: PrototypeAction, depth = 0): Record<string, unknow
       }
       const variableId = prototypeActionVariableTarget(action)
       if (!variableId) return undefined
+      const expectedKind = ctx?.doc?.designSystem?.variables?.[variableId]?.kind
       const variableValue = action.expression
-        ? exportExpr(action.expression, depth + 1)
+        ? exportExpr(action.expression, depth + 1, expectedKind)
         : action.value !== undefined
-          ? exportScalarVariableData(action.value)
+          ? exportScalarVariableData(action.value, expectedKind)
           : undefined
       if (!variableValue) return undefined
       return { type: 'SET_VARIABLE', variableId, variableValue }
@@ -337,11 +464,11 @@ function exportAction(action: PrototypeAction, depth = 0): Record<string, unknow
       if (!action.expression || !Array.isArray(action.thenActions)) return undefined
       const condition = exportExpr(action.expression, depth + 1)
       if (!condition) return undefined
-      const thenMapped = action.thenActions.map(child => exportAction(child, depth + 1))
+      const thenMapped = action.thenActions.map(child => exportAction(child, depth + 1, ctx))
       if (!thenMapped.every(item => item !== undefined)) return undefined
       const blocks: Array<Record<string, unknown>> = [{ condition, actions: thenMapped }]
       if (action.elseActions?.length) {
-        const elseMapped = action.elseActions.map(child => exportAction(child, depth + 1))
+        const elseMapped = action.elseActions.map(child => exportAction(child, depth + 1, ctx))
         if (!elseMapped.every(item => item !== undefined)) return undefined
         blocks.push({ actions: elseMapped })
       }
@@ -363,16 +490,55 @@ function exportAction(action: PrototypeAction, depth = 0): Record<string, unknow
   }
 }
 
+function normalizeReadContext(
+  context?: DesignDocument | ReactionReadContext,
+): ReactionReadContext | undefined {
+  if (!context) return undefined
+  if ('nodes' in context && 'pages' in context) return { doc: context }
+  return context
+}
+
 /** Export whole representable interactions: changing the action list changes the reaction. */
-export function readNavigationReactions(events: readonly Interaction[]) {
-  return events.flatMap(event => {
-    if (event.condition || !event.actions.length) return []
+export function readNavigationReactions(
+  events: readonly Interaction[],
+  context?: DesignDocument | ReactionReadContext,
+) {
+  const ctx = normalizeReadContext(context)
+  const hydrated = ctx?.doc && ctx.nodeId
+    ? hydratePrototypeExtendedKeys(ctx.doc, ctx.nodeId, events)
+    : events
+  return hydrated.flatMap(event => {
+    if (event.condition || (!event.actions.length && !event.endActions?.length)) return []
     const trigger = triggerOf(event)
     if (!trigger) return []
-    const actions = event.actions.map(action => exportAction(action))
+    const actions = event.actions.map(action => exportAction(action, 0, ctx))
     if (!actions.every(action => action !== undefined)) return []
-    return [{ trigger, actions, action: actions[0] }]
+    let endActions: Array<Record<string, unknown>> | undefined
+    if (event.endActions?.length) {
+      if (event.trigger !== 'while-hovering' && event.trigger !== 'while-pressing') return []
+      const mappedEnd = event.endActions.map(action => exportAction(action, 0, ctx))
+      if (!mappedEnd.every(action => action !== undefined)) return []
+      endActions = mappedEnd as Array<Record<string, unknown>>
+    }
+    return [{
+      trigger,
+      actions,
+      ...(actions.length ? { action: actions[0] } : {}),
+      ...(endActions?.length ? { endActions } : {}),
+    }]
   })
+}
+
+export function readNodeNavigationReactions(doc: DesignDocument, nodeId: string) {
+  return readNavigationReactions(doc.prototype?.interactions[nodeId] ?? [], { doc, nodeId })
+}
+
+function parsePointerDelayMs(trigger: Record<string, unknown>): { ok: true; delayMs?: number } | { ok: false } {
+  if (trigger.delay === undefined) return { ok: true }
+  if (typeof trigger.delay !== 'number' || !Number.isFinite(trigger.delay) || trigger.delay < 0 || trigger.delay > 1000) {
+    return { ok: false }
+  }
+  return { ok: true, ...(trigger.delay > 0 ? { delayMs: Math.round(trigger.delay * 1000) } : {}) }
 }
 
 function parseTrigger(value: unknown): { trigger: Interaction['trigger']; delayMs?: number; mediaHitTimeMs?: number; key?: string } | null {
@@ -380,25 +546,55 @@ function parseTrigger(value: unknown): { trigger: Interaction['trigger']; delayM
   const trigger = value as Record<string, unknown>
   switch (trigger.type) {
     case 'ON_CLICK': return { trigger: 'click' }
-    case 'MOUSE_ENTER': return { trigger: 'hover' }
-    case 'MOUSE_LEAVE': return { trigger: 'leave' }
+    case 'MOUSE_ENTER':
+    case 'MOUSE_LEAVE':
+    case 'MOUSE_DOWN':
+    case 'MOUSE_UP':
+    case 'ON_HOVER':
+    case 'ON_PRESS': {
+      const parsedDelay = parsePointerDelayMs(trigger)
+      if (!parsedDelay.ok) return null
+      const kind: Interaction['trigger'] =
+        trigger.type === 'MOUSE_ENTER' ? 'hover'
+        : trigger.type === 'MOUSE_LEAVE' ? 'leave'
+        : trigger.type === 'MOUSE_DOWN' ? 'mouse-down'
+        : trigger.type === 'MOUSE_UP' ? 'mouse-up'
+        : trigger.type === 'ON_HOVER' ? 'while-hovering'
+        : 'while-pressing'
+      return parsedDelay.delayMs !== undefined
+        ? { trigger: kind, delayMs: parsedDelay.delayMs }
+        : { trigger: kind }
+    }
     case 'ON_DRAG': return { trigger: 'drag' }
-    case 'MOUSE_DOWN': return { trigger: 'mouse-down' }
-    case 'MOUSE_UP': return { trigger: 'mouse-up' }
-    case 'ON_HOVER': return { trigger: 'while-hovering' }
-    case 'ON_PRESS': return { trigger: 'while-pressing' }
     case 'ON_KEY_DOWN': {
       const codes = trigger.keyCodes
-      if (!Array.isArray(codes) || codes.length !== 1) return null
+      if (!Array.isArray(codes) || codes.length < 1 || codes.length > 5) return null
       const device = trigger.device
       if (device !== undefined && device !== 'KEYBOARD') {
-        if (typeof device !== 'string') return null
+        if (typeof device !== 'string' || codes.length !== 1) return null
         const button = codes[0]
         if (typeof button !== 'number' || !Number.isInteger(button) || button < 0 || button > 16) return null
         return { trigger: 'key', key: `Gamepad:${button}` }
       }
-      const key = parseKeyCode(codes[0])
-      return key ? { trigger: 'key', key } : null
+      const modifiers: PrototypeKeyModifier[] = []
+      const seenMods = new Set<PrototypeKeyModifier>()
+      let baseKey: string | undefined
+      for (const code of codes) {
+        if (typeof code !== 'number' || !Number.isInteger(code)) return null
+        if (Object.hasOwn(CODE_TO_MODIFIER, code)) {
+          const mod = CODE_TO_MODIFIER[code]
+          if (seenMods.has(mod)) return null
+          seenMods.add(mod)
+          modifiers.push(mod)
+          continue
+        }
+        const parsedBase = parseKeyCode(code)
+        if (!parsedBase || baseKey !== undefined) return null
+        baseKey = parsedBase
+      }
+      if (!baseKey) return null
+      const composed = composePrototypeKey(modifiers, baseKey)
+      return composed ? { trigger: 'key', key: composed } : null
     }
     case 'AFTER_TIMEOUT': {
       const timeout = typeof trigger.timeout === 'number' && Number.isFinite(trigger.timeout) && trigger.timeout >= 0 && trigger.timeout <= 1000
@@ -515,7 +711,12 @@ function applyTransition(next: PrototypeAction, rawTransition: unknown, allowDir
   }
 }
 
-function rgbaToHex(value: Record<string, unknown>): string {
+function formatColorChannel(channel: number): string {
+  const rounded = Math.round(channel * 1e6) / 1e6
+  return Object.is(rounded, -0) ? '0' : String(rounded)
+}
+
+function rgbaToColor(value: Record<string, unknown>): string {
   const r = value.r, g = value.g, b = value.b
   const a = value.a === undefined ? 1 : value.a
   if (
@@ -527,7 +728,35 @@ function rgbaToHex(value: Record<string, unknown>): string {
     fail('Color variable value must have finite r/g/b/a channels in 0..1', 'invalid_value')
   }
   const hex = (channel: number) => Math.round(channel * 255).toString(16).padStart(2, '0')
-  return a >= 0.999 ? `#${hex(r)}${hex(g)}${hex(b)}` : `#${hex(r)}${hex(g)}${hex(b)}${hex(a)}`
+  return a >= 0.9999
+    ? `#${hex(r)}${hex(g)}${hex(b)}`
+    : `color(srgb ${formatColorChannel(r)} ${formatColorChannel(g)} ${formatColorChannel(b)} / ${formatColorChannel(a)})`
+}
+
+function normalizeColorString(raw: string): string {
+  const trimmed = raw.trim()
+  const hex8 = HEX8_RE.exec(trimmed)
+  if (hex8) {
+    const digits = hex8[1]
+    return rgbaToColor({
+      r: Number.parseInt(digits.slice(0, 2), 16) / 255,
+      g: Number.parseInt(digits.slice(2, 4), 16) / 255,
+      b: Number.parseInt(digits.slice(4, 6), 16) / 255,
+      a: Number.parseInt(digits.slice(6, 8), 16) / 255,
+    })
+  }
+  const hex4 = HEX4_RE.exec(trimmed)
+  if (hex4) {
+    const digits = hex4[1]
+    return rgbaToColor({
+      r: Number.parseInt(digits[0] + digits[0], 16) / 255,
+      g: Number.parseInt(digits[1] + digits[1], 16) / 255,
+      b: Number.parseInt(digits[2] + digits[2], 16) / 255,
+      a: Number.parseInt(digits[3] + digits[3], 16) / 255,
+    })
+  }
+  if (!validColor(trimmed, true)) fail('COLOR variableData string is invalid', 'invalid_value')
+  return trimmed
 }
 
 function parseExprOrValue(raw: unknown, depth: number, budget: { nodes: number }): Expr {
@@ -556,9 +785,9 @@ function parseExprOrValue(raw: unknown, depth: number, budget: { nodes: number }
       if (typeof obj.value !== 'string') fail('STRING variableData requires string value', 'invalid_value')
       return { kind: 'literal', value: obj.value }
     case 'COLOR':
-      if (typeof obj.value === 'string') return { kind: 'literal', value: obj.value }
+      if (typeof obj.value === 'string') return { kind: 'literal', value: normalizeColorString(obj.value) }
       if (obj.value && typeof obj.value === 'object' && !Array.isArray(obj.value)) {
-        return { kind: 'literal', value: rgbaToHex(obj.value as Record<string, unknown>) }
+        return { kind: 'literal', value: rgbaToColor(obj.value as Record<string, unknown>) }
       }
       fail('COLOR variableData value is invalid', 'invalid_value')
     case 'VARIABLE_ALIAS': {
@@ -771,15 +1000,74 @@ export function writeNavigationReactions(value: unknown): Interaction[] {
     const parsed = parseTrigger(reaction.trigger)
     if (!parsed) fail('Reaction trigger is not supported', 'unsupported_api')
     const rawActions = Array.isArray(reaction.actions) ? reaction.actions : reaction.action ? [reaction.action] : []
-    if (!rawActions.length) fail('Reaction needs at least one action', 'invalid_value')
     if (rawActions.length > MAX_ACTIONS) fail('Reaction actions are limited to 16 entries', 'plugin_limit')
     const exprBudget = { nodes: 0 }
     const actions = rawActions.map(item => parseAction(item, 0, exprBudget))
+    let endActions: PrototypeAction[] | undefined
+    if (reaction.endActions !== undefined) {
+      if (parsed.trigger !== 'while-hovering' && parsed.trigger !== 'while-pressing') {
+        fail('Reaction endActions are only supported on ON_HOVER and ON_PRESS triggers', 'invalid_value')
+      }
+      if (!Array.isArray(reaction.endActions) || reaction.endActions.length > MAX_ACTIONS) {
+        fail('Reaction endActions are invalid', 'invalid_value')
+      }
+      endActions = reaction.endActions.map(item => parseAction(item, 0, exprBudget))
+    }
+    if (!actions.length && !endActions?.length) fail('Reaction needs at least one action', 'invalid_value')
     const event: Interaction = { trigger: parsed.trigger, actions }
+    if (endActions?.length) event.endActions = endActions
     if (parsed.delayMs !== undefined) event.delayMs = parsed.delayMs
     if (parsed.mediaHitTimeMs !== undefined) event.mediaHitTimeMs = parsed.mediaHitTimeMs
     if (parsed.key !== undefined) event.key = parsed.key
     events.push(event)
   }
   return events
+}
+
+function hasTransitionStyle(list?: readonly PrototypeAction[]): boolean {
+  return !!list?.some(action =>
+    action.transitionStyle !== undefined ||
+    hasTransitionStyle(action.thenActions) ||
+    hasTransitionStyle(action.elseActions),
+  )
+}
+
+/** Apply parsed plugin reactions to `draft.prototype.interactions[nodeId]`,
+ * persisting extended keyboard shortcuts in `prototypeExtendedKeys` with
+ * Rust-valid kernel fallbacks and promoting `draft.schemaVersion` as needed. */
+export function applyNodeNavigationReactions(
+  draft: DesignDocument,
+  nodeId: string,
+  events: readonly Interaction[],
+): void {
+  clearAllPrototypeExtendedKeys(draft, nodeId)
+  if (!events.length) {
+    if (draft.prototype) delete draft.prototype.interactions[nodeId]
+    return
+  }
+  const copied = events.map(event => cloneValue(event))
+  draft.prototype ??= { interactions: {} }
+  draft.prototype.interactions[nodeId] = copied
+  copied.forEach((event, index) => {
+    if (event.trigger === 'key' && event.key) {
+      writePrototypeInteractionKey(draft, nodeId, index, event.key, event)
+    }
+  })
+  if (draft.schemaVersion < 4) draft.schemaVersion = 4
+  const probeDoc = { ...draft, prototype: { ...draft.prototype, interactions: { [nodeId]: copied } } }
+  if (prototypeNeedsSchema12(probeDoc) && draft.schemaVersion < 12) draft.schemaVersion = 12
+  if (hasExtendedPrototypeTriggers(probeDoc) && draft.schemaVersion < PROTOTYPE_TRIGGER_SCHEMA) {
+    draft.schemaVersion = PROTOTYPE_TRIGGER_SCHEMA
+  }
+  for (const event of copied) {
+    if ((hasLogic(event.actions) || (event.endActions && hasLogic(event.endActions))) && draft.schemaVersion < 15) {
+      draft.schemaVersion = 15
+    }
+    if ((hasTransitionStyle(event.actions) || hasTransitionStyle(event.endActions)) && draft.schemaVersion < 20) {
+      draft.schemaVersion = 20
+    }
+    if (prototypeInteractionNeedsSchema38(event) && draft.schemaVersion < 38) {
+      draft.schemaVersion = 38
+    }
+  }
 }
