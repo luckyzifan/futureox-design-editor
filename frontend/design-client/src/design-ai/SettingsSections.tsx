@@ -1439,7 +1439,7 @@ export function SkillsSection({
   const openPreview = async (skill: SkillView) => {
     if (!desktop?.designSkills) return
     const res = await desktop.designSkills.load({ name: skill.name })
-    if (res.status === 'ok') {
+    if (res.status === 'ok' && res.skill.enabled) {
       setPreviewSkill({ name: res.skill.name, title: res.skill.title, body: res.skill.body })
     }
   }
@@ -1531,7 +1531,7 @@ export function SkillsSection({
                   <div className="nomi-muted-small">{skill.description}</div>
                 </span>
                 <span className="agent-saved-actions">
-                  <button type="button" className="agent-connection-action" onClick={() => void openPreview(skill)}>
+                  <button type="button" className="agent-connection-action" disabled={!skill.enabled} onClick={() => void openPreview(skill)}>
                     <Eye size={12} /> {en ? 'Preview' : '预览'}
                   </button>
                   <button type="button" className="agent-connection-action" onClick={() => void toggleSkill(skill)}>
@@ -1549,7 +1549,7 @@ export function SkillsSection({
         )}
       </div>
 
-      {previewSkill && (
+      {previewSkill && skills.some(skill => skill.name === previewSkill.name && skill.enabled) && (
         <div className="settings-card nomi-card">
           <div className="nomi-card-title" style={{ justifyContent: 'space-between' }}>
             <span>{en ? `SKILL.md preview: ${previewSkill.title}` : `SKILL.md 预览：${previewSkill.title}`} (<code>{previewSkill.name}</code>)</span>
