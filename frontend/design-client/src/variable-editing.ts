@@ -102,15 +102,7 @@ export function bindingScopeNames(path: string, nodeKind?: DesignNode['kind']): 
   if (path === 'cornerRadius' || /^radii\.[0-3]$/.test(path)) return ['CORNER_RADIUS']
 }
 export function bindingAccepts(path: string, kind: string) {
-  if (path.startsWith(VARIANT_BINDING_PREFIX))
-    return variantBindingAxis(path) !== undefined && (kind === 'string' || kind === 'number' || kind === 'boolean')
-  if (path === 'text') return kind === 'string' || kind === 'number'
-  if (path === 'textStyle.fontId') return kind === 'string'
-  if (COMPONENT_OVERRIDE_RE.test(path)) return kind === 'string' || kind === 'boolean' || kind === 'number'
-  if (path === 'visible') return kind === 'boolean'
-  if (isFillColorPath(path) || isFillStopColorPath(path) || TEXT_RUN_COLOR_RE.test(path) || isStrokeColorPath(path) || isStrokeStopColorPath(path) || isEffectColorPath(path) || isEffectGlassTintPath(path) || isLayoutGridColorPath(path)) return kind === 'color'
-  if (bindingScopeNames(path) || /^(width|height|opacity|fontSize|cornerRadius|layout\.|textStyle\.|sizing\.|fills\.|strokes\.|effects\.|radii\.|strokeWeights\.|layoutGrids\.)/.test(path)) return kind === 'number'
-  return false
+  return supportedBindingKinds(path)?.some(candidate => candidate === kind) ?? false
 }
 /** The fill scope a concrete layer can actually consume. Frames and sections
  * use Frame fill; text uses Text fill; every shape uses Shape fill. */
@@ -256,7 +248,8 @@ export function variableReferences(doc: DesignDocument, id: string, locale: 'zh-
   for (const { action: a, label } of actions(doc, locale)) {
     const fields = [a.targetVariable, a.targetVariableData?.id, a.transitionDurationVar, a.transitionEasingVar,
       a.kind === 'set-variable' ? a.target : undefined]
-    if (fields.includes(id) || expressionVariables(a.expression).some(v => v.id === id)) result.push(label)
+    if (fields.includes(id) || actionUsesVariable(a,id) ||
+        a.elseIf?.some(branch => expressionVariables(branch.condition).some(ref => ref.id === id))) result.push(label)
   }
   return result
 }
@@ -500,7 +493,10 @@ export function modeReferences(doc: DesignDocument, id: string, mode: string, lo
 /** Includes both imported metadata references and the player's independently resolved target/mode. */
 export function prototypeVariableModeReferences(doc: DesignDocument, id: string, mode: string, locale: 'zh-CN' | 'en' = 'zh-CN'): string[] {
   const result: string[] = []
-  const belongs = (target: string | undefined) => !!target && doc.designSystem!.variables[target]?.collection === id
+  const inherited = new Set<string>()
+  for (let at: string | undefined = id; at && !inherited.has(at); at = doc.designSystem?.collections[at]?.extendsCollectionId)
+    inherited.add(at)
+  const belongs = (target: string | undefined) => !!target && inherited.has(doc.designSystem?.variables[target]?.collection ?? '')
   for (const { action: a, label } of actions(doc, locale))
     if ((a.targetVariableModeId === mode && (belongs(actionVariable(a)) || a.targetVariableSetId === id || a.targetVariableSetKey === id)) ||
       (a.targetVariableData?.modeId === mode && belongs(actionDataVariable(a))) ||
@@ -767,14 +763,23 @@ function prunePrototypeActions(
   doc: DesignDocument,
   removeAction: (action: PrototypeAction) => boolean,
   removeEvent: (event: Interaction) => boolean = () => false,
+  removedVariable?: string,
 ) {
   const prune = (items: PrototypeAction[]): PrototypeAction[] => items.flatMap(action => {
     if (action.kind === 'if') {
       if (removeAction(action)) return []
       const thenActions = prune(action.thenActions || [])
       const elseActions = prune(action.elseActions || [])
-      if (!thenActions.length && !elseActions.length) return []
-      return [{ ...action, thenActions, elseActions }]
+      const elseIf = action.elseIf?.flatMap(branch => {
+        if (removedVariable && expressionVariables(branch.condition).some(ref => ref.id === removedVariable)) return []
+        const actions = prune(branch.actions)
+        return actions.length ? [{ ...branch, actions }] : []
+      })
+      if (!thenActions.length && !elseActions.length && !elseIf?.length) return []
+      const next = { ...action, thenActions, elseActions }
+      if (elseIf?.length) next.elseIf = elseIf
+      else delete next.elseIf
+      return [next]
     }
     return removeAction(action) ? [] : [action]
   })
@@ -812,6 +817,7 @@ function actionUsesVariable(action: PrototypeAction, id: string) {
   return action.targetVariable === id ||
     action.targetVariableData?.id === id ||
     (action.kind === 'set-variable' && action.target === id) ||
+    expressionVariables(action.linkParam).some(ref => ref.id === id) ||
     expressionVariables(action.expression).some(ref => ref.id === id)
 }
 function remapDeletedPrototypeMode(doc: DesignDocument, id: string, mode: string, fallback: string) {
@@ -1225,6 +1231,10 @@ function materializeStyleBoundPath(
   }
   if (style.kind === 'text' && style.value && typeof style.value === 'object' && !Array.isArray(style.value)) {
     const textObj = style.value as Record<string, unknown>
+    if (path === 'fills.0.color' && typeof value === 'string') {
+      textObj.color = value
+      return
+    }
     if (path === 'fontSize') {
       if (typeof value === 'number' && Number.isFinite(value)) {
         const clampedFs = clampFinite(value, 1, 4096)
@@ -1504,7 +1514,7 @@ export function forceDeleteVariable(doc: DesignDocument, id: string) {
     if (action.transitionDurationVar === id) delete action.transitionDurationVar
     if (action.transitionEasingVar === id) delete action.transitionEasingVar
   }
-  prunePrototypeActions(doc, action => actionUsesVariable(action, id), event => event.condition?.variable === id)
+  prunePrototypeActions(doc, action => actionUsesVariable(action, id), event => event.condition?.variable === id, id)
   delete sys.variables[id]
   deleteDtcgVariableMetadata(sys, id)
   syncSketchSwatchTables(doc)
@@ -1650,8 +1660,12 @@ export function setVariableCell(doc: DesignDocument, id: string, mode: string, v
   const v = variable(doc, id), c = collection(doc, v.collection)
   if (!c.modes.includes(mode)) throw new Error('变量模式不存在')
   if (typeof value === 'object') {
+    if (!value || Array.isArray(value) || !Object.hasOwn(value,'alias') || typeof value.alias !== 'string')
+      throw new Error('无效的变量别名')
     const target = variable(doc, value.alias)
     if (target.kind !== v.kind || value.alias === id) throw new Error('别名必须引用其他同类型变量')
+    const system = doc.designSystem!
+    variableValue(system, value.alias, { ...system.activeModes, [v.collection]:mode }, new Set([id]))
     v.values[mode] = { alias: value.alias }
   } else v.values[mode] = parseVariableLiteral(v.kind, String(value), !!doc.colorManagement)
   if (doc.designSystem) pruneStaleDtcgCellMetadata(doc.designSystem, id, mode, v.values[mode])
@@ -1676,9 +1690,9 @@ export function variableIndex(system: DesignSystem, inOrder = false) {
 export function variableGroup(value: string) { const at = value.lastIndexOf('/'); return at < 0 ? '未分组' : value.slice(0, at) || '未分组' }
 export const NUMBER_BINDING_PATHS = ['width', 'height', 'opacity', 'fontSize', 'cornerRadius', 'layout.gap', 'layout.lineGap', 'textStyle.weight', 'textStyle.lineHeight', 'textStyle.letterSpacing', 'textStyle.paragraphSpacing', 'textStyle.paragraphIndent', 'sizing.minWidth', 'sizing.maxWidth', 'sizing.minHeight', 'sizing.maxHeight'] as const
 /** Kinds a property can bind. Text content accepts string and number variables. */
-export function bindingKindsForProperty(path: string): VariableKind[] {
+function supportedBindingKinds(path: string): VariableKind[] | undefined {
   if (path.startsWith(VARIANT_BINDING_PREFIX)) {
-    if (variantBindingAxis(path) === undefined) throw new Error(`Unsupported variable binding path: ${path}`)
+    if (variantBindingAxis(path) === undefined) return
     return ['string', 'number', 'boolean']
   }
   if (isFillColorPath(path) || isFillStopColorPath(path) || TEXT_RUN_COLOR_RE.test(path) || isStrokeColorPath(path) || isStrokeStopColorPath(path) || isEffectColorPath(path) || isEffectGlassTintPath(path) || isLayoutGridColorPath(path)) return ['color']
@@ -1687,6 +1701,10 @@ export function bindingKindsForProperty(path: string): VariableKind[] {
   if (COMPONENT_OVERRIDE_RE.test(path)) return ['string', 'boolean', 'number']
   if (path === 'visible') return ['boolean']
   if (NUMBER_BINDING_PATHS.some(candidate => candidate === path) || isFillOpacityPath(path) || isStrokeOpacityPath(path) || numericEffectPath(path) || isLayoutGridFloatPath(path) || isStrokeWidthPath(path) || /^strokeWeights\.[0-3]$/.test(path) || /^radii\.[0-3]$/.test(path) || /^layout\.padding\.[0-3]$/.test(path)) return ['number']
+}
+export function bindingKindsForProperty(path: string): VariableKind[] {
+  const kinds = supportedBindingKinds(path)
+  if (kinds) return kinds
   throw new Error(`Unsupported variable binding path: ${path}`)
 }
 export function validVariableDescription(value: string) {
