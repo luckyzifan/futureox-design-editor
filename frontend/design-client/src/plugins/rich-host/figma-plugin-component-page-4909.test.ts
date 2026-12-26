@@ -218,10 +218,11 @@ describe('Figma Component Page collect on large documents (#4909)', () => {
     const beforeBytes = encodeDocumentBinary(editor.authoredDocument)
     const beforePages = editor.authoredDocument.pages.map(page => page.name)
     const beforeVersion = editor.state.version
-    const code = readFileSync(join(fixtureRoot, 'component-to-page', 'code.js'), 'utf8').replace(
+    const code = readFileSync(join(fixtureRoot, 'component-to-page', 'code.js'), 'utf8').replace(/\r\n/g, '\n').replace(
       'componentNodes.forEach(node => {\n            replaceWithInstanceAndMove(node);\n            componentCount++;\n        });',
       "componentNodes.forEach(node => {\n            replaceWithInstanceAndMove(node);\n            componentCount++;\n            figma.notify('progress ' + componentCount);\n        });",
     )
+    expect(code).toContain("figma.notify('progress ' + componentCount)")
     const abort = new AbortController()
     let notifications = 0
     const failure = await openPlugin(editor, {

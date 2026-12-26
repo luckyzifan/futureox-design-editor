@@ -389,8 +389,8 @@ export function buildApplicationMenuTemplate({
         { label: 'Edit Bitmap', click: () => sendCommand('edit-bitmap') },
         { label: 'Rasterize Selection', click: () => sendCommand('flatten-to-bitmap') },
         { type: 'separator' },
-        { label: 'Flatten', click: () => sendCommand('flatten') },
-        { label: 'Outline Stroke', accelerator: crossPlatformAccelerator('Shift+Command+O', 'CmdOrCtrl+Shift+O', platform), registerAccelerator: false, click: () => sendCommand('outline-stroke') },
+        { label: 'Flatten', ...(platform === 'win32' ? { accelerator: 'Alt+Shift+F', registerAccelerator: false } : {}), click: () => sendCommand('flatten') },
+        { label: 'Outline Stroke', accelerator: platform === 'win32' ? 'CmdOrCtrl+Alt+O' : crossPlatformAccelerator('Shift+Command+O', 'CmdOrCtrl+Shift+O', platform), registerAccelerator: false, click: () => sendCommand('outline-stroke') },
         {
           label: 'Boolean Groups',
           submenu: [
@@ -401,7 +401,8 @@ export function buildApplicationMenuTemplate({
           ],
         },
         { type: 'separator' },
-        { label: 'Remove Fill', accelerator: crossPlatformAccelerator('Alt+/', 'Alt+,', platform), registerAccelerator: false, click: () => sendCommand('remove-fill') },
+        { label: 'Remove Fill', accelerator: platform === 'win32' && (!figmaKeyboardLayout || ['us-qwerty', 'zh-pinyin'].includes(figmaKeyboardLayout))
+            ? 'Alt+/' : crossPlatformAccelerator('Alt+/', 'Alt+,', platform), registerAccelerator: false, click: () => sendCommand('remove-fill') },
         { label: 'Remove Stroke', accelerator: 'Shift+/', registerAccelerator: false, click: () => sendCommand('remove-stroke') },
         { label: 'Swap Fill and Stroke', accelerator: 'Shift+X', registerAccelerator: false, click: () => sendCommand('swap-fills-and-strokes') },
         { type: 'separator' },

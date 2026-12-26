@@ -45,11 +45,13 @@ test('Figma layout binds official Remove fill keys and leaves Shift+/ as remove 
   expect(resolveShortcut(key('≤', { code: 'Comma', altKey: true }), figma())?.command).toBe('decrease-letter-spacing')
   expect(resolveShortcut(key(',', { code: 'Comma', altKey: true }), figma())?.command).toBe('decrease-letter-spacing')
   for (const platform of ['windows', 'linux'] as const) {
-    expect(shortcutBindings(figma(platform)).filter(binding => binding.command === 'remove-fill').map(binding => binding.combo)).toEqual(['Alt+,'])
-    expect(resolveShortcut(altComma(), figma(platform))?.command).toBe('remove-fill')
-    expect(resolveShortcut(key('≤', { code: 'Comma', altKey: true }), figma(platform))?.command).toBe('remove-fill')
-    expect(resolveShortcut(key('/', { code: 'Slash', altKey: true }), figma(platform))).toBeNull()
-    expect(resolveShortcut(optionSlash(), figma(platform))).toBeNull()
+    const windows = platform === 'windows'
+    expect(shortcutBindings(figma(platform)).filter(binding => binding.command === 'remove-fill').map(binding => binding.combo)).toEqual([windows ? 'Alt+/' : 'Alt+,'])
+    const comma = windows ? 'decrease-letter-spacing' : 'remove-fill'
+    expect(resolveShortcut(altComma(), figma(platform))?.command).toBe(comma)
+    expect(resolveShortcut(key('≤', { code: 'Comma', altKey: true }), figma(platform))?.command).toBe(comma)
+    expect(resolveShortcut(key('/', { code: 'Slash', altKey: true }), figma(platform))?.command).toBe(windows ? 'remove-fill' : undefined)
+    expect(resolveShortcut(optionSlash(), figma(platform))?.command).toBe(windows ? 'remove-fill' : undefined)
     // Shift or Ctrl turns Alt+, into an official text chord, not Remove fill.
     expect(resolveShortcut(altComma({ shiftKey: true }), figma(platform))?.command).toBe('decrease-line-height')
     expect(resolveShortcut(altComma({ ctrlKey: true }), figma(platform))?.command).toBe('decrease-font-weight')
@@ -62,7 +64,7 @@ test('Figma layout binds official Remove fill keys and leaves Shift+/ as remove 
   expect(resolveShortcut(shiftSlash(), german)?.command).not.toBe('remove-stroke')
   expect(resolveShortcut(key(',', { code: 'Comma', shiftKey: true }), german)?.command).toBe('remove-stroke')
   expect(shortcutLabel('remove-fill', figma('mac'))).toBe('⌥/')
-  expect(shortcutLabel('remove-fill', figma('windows'))).toBe('Alt+,')
+  expect(shortcutLabel('remove-fill', figma('windows'))).toBe('Alt+/')
   expect(shortcutLabel('remove-fill', figma('linux'))).toBe('Alt+,')
   expect(shortcutLabel('remove-fill', german)).toBe('⌥,')
   expect(shortcutLabel('remove-fill', sketch)).toBeUndefined()
@@ -105,7 +107,7 @@ test('Option+/ clears every fill on the same target and one undo restores it', a
   expect(editor.state.doc.nodes[target]).toEqual(before.nodes[target])
 })
 
-test('Windows and Linux Alt+, remove the same target fill and Alt+/ does not', async () => {
+test('Windows Alt+/ and Linux Alt+, remove only the target fill', async () => {
   for (const platform of ['windows', 'linux'] as const) {
     const shape = node('rectangle', 0, 0, 24, 24)
     shape.fills = [paint('#445566'), paint('#778899')]
@@ -114,11 +116,12 @@ test('Windows and Linux Alt+, remove the same target fill and Alt+/ does not', a
     const target = shape.id
     const before = editor.state.doc
     const slash = key('/', { code: 'Slash', altKey: true })
-    expect(await dispatchEditorShortcut(editor, slash, figma(platform))).toBe(false)
-    expect(slash.preventDefault).not.toHaveBeenCalled()
+    const [remove, other] = platform === 'windows' ? [slash, altComma()] : [altComma(), slash]
+    expect(await dispatchEditorShortcut(editor, other, figma(platform))).toBe(false)
+    expect(other.preventDefault).not.toHaveBeenCalled()
     expect(editor.state.doc).toBe(before)
     expect(editor.canUndo).toBe(false)
-    await dispatchEditorShortcut(editor, altComma(), figma(platform))
+    await dispatchEditorShortcut(editor, remove, figma(platform))
     expect(editor.state.selection).toEqual([target])
     expect(editor.state.doc.nodes[target].fills).toEqual([])
     expect(editor.state.doc.nodes[target].strokes).toEqual(before.nodes[target].strokes)

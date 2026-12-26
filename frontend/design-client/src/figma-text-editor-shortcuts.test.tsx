@@ -62,6 +62,26 @@ async function press(input: HTMLTextAreaElement, value: string, code: string, mo
   })
 }
 
+test('Windows Figma aligns the edited text without closing it or touching adjacent layers', async () => {
+  Object.defineProperty(navigator, 'platform', { configurable: true, value: 'Win32' })
+  const layer = open('Hello', true)
+  const input = await render()
+  const before = editor.state.doc
+  const sibling = before.pages[0].children[1]
+  input.setSelectionRange(0, layer.text.length)
+  await press(input, 't', 'KeyT', { ctrlKey: true, altKey: true })
+  expect(editor.state.doc.nodes[layer.id].textStyle?.align).toBe('center')
+  expect(editor.state.doc.nodes[sibling]).toEqual(before.nodes[sibling])
+  expect(document.activeElement).toBe(input)
+  await press(input, 'z', 'KeyZ', { ctrlKey: true })
+  expect(editor.state.doc.nodes[layer.id]).toEqual(before.nodes[layer.id])
+  expect(editor.canUndo).toBe(false)
+
+  interfacePreference.set({ figmaIgnoreTextShortcuts: true })
+  await press(input, 'r', 'KeyR', { ctrlKey: true, altKey: true })
+  expect(editor.state.doc.nodes[layer.id]).toEqual(before.nodes[layer.id])
+})
+
 test('editing text applies the Figma chords and Cmd+Z restores that step', async () => {
   const layer = open()
   const input = await render()
