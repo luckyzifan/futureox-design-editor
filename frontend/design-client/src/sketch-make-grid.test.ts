@@ -97,3 +97,22 @@ test('Make Grid accepts unequal-width columns whose pitch is below the widest la
     [0, 0], [80, 0], [0, 30], [80, 30],
   ])
 })
+
+test('#7673 invalid spacing and negative section growth cannot move locked siblings',()=>{
+  interfacePreference.set({uiMode:'sketch'})
+  const doc=blank('Section guard')
+  doc.schemaVersion=42
+  const section=node('section',0,0,300,300),start=node('rectangle',20,20,40,40),locked=node('rectangle',140,80,20,20)
+  locked.locked=true
+  section.children=[start.id,locked.id]
+  doc.nodes={[start.id]:start,[section.id]:section,[locked.id]:locked}
+  doc.pages[0].children=[section.id]
+  const editor=new Editor(doc); editors.push(editor)
+  editor.select([start.id])
+  const target=openGrid(editor),before=editor.authoredDocument
+  const options={columns:2,rows:1,gapX:-120,gapY:0}
+  expect(validMakeGridOptions(target,{...options,gapX:1e9})).toBe(false)
+  expect(applySketchGrid(editor,target,options)?.status).toBe('rejected')
+  expect(editor.authoredDocument).toBe(before)
+  expect(editor.canUndo).toBe(false)
+})

@@ -31,19 +31,23 @@ function webpBytesAreOpaque(bytes: Uint8Array): boolean {
     const flags = bytes[20]
     if ((flags & 0x10) !== 0 || (flags & 0x02) !== 0) return false
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
-    let offset = 12
+    if (view.getUint32(4,true) !== bytes.length-8 || view.getUint32(16,true) !== 10) return false
+    let offset = 30, hasImage = false
     while (offset + 8 <= bytes.length) {
       const id = String.fromCharCode(bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3])
       const size = view.getUint32(offset + 4, true)
-      const dataStart = offset + 8
-      if (dataStart + size > bytes.length) return false
-      if (id === 'ALPH') return false
-      if (id === 'VP8L' && size >= 5 && bytes[dataStart] === 0x2f && (bytes[dataStart + 4] & 0x10) !== 0) {
-        return false
+      const start = offset + 8
+      if (start + size > bytes.length || id === 'ALPH' || id === 'ANIM' || id === 'ANMF' || id === 'VP8X') return false
+      if (id === 'VP8L' || id === 'VP8 ') {
+        if (hasImage) return false
+        if (id === 'VP8L') {
+          if (size <= 5 || bytes[start] !== 0x2f || (bytes[start+4] & 0xf0) !== 0) return false
+        } else if (size <= 10 || bytes[start+3] !== 0x9d || bytes[start+4] !== 1 || bytes[start+5] !== 0x2a) return false
+        hasImage = true
       }
-      offset = dataStart + size + (size & 1)
+      offset = start + size + (size & 1)
     }
-    return true
+    return hasImage && offset === bytes.length
   }
   return false
 }
@@ -204,8 +208,11 @@ export function applyMaskImage(editor: Editor): boolean {
   if (layer.constraints) group.constraints = cloneValue(layer.constraints)
   if (layer.maskChain === 'break') group.maskChain = 'break'
   if (layer.repeat) group.repeat = cloneValue(layer.repeat)
-  const fixedUnpinnedAxes = layer.bindings?.sketchFixedUnpinnedAxes
-  if (fixedUnpinnedAxes !== undefined) group.bindings = { sketchFixedUnpinnedAxes: fixedUnpinnedAxes }
+  // Transfer only layout-owned bindings with the fields that moved.
+  const transferred = Object.entries(layer.bindings ?? {}).filter(([path]) =>
+    path === 'sketchFixedUnpinnedAxes' || (layer.sizing && path.startsWith('sizing.')) ||
+    (layer.constraints && path.startsWith('constraints.')))
+  if (transferred.length) group.bindings = Object.fromEntries(transferred)
   group.children = [mask.id, layer.id]
   const result = editor.change(en ? 'Mask Image' : '蒙版图像', draft => {
     const image = draft.nodes[id]
@@ -237,8 +244,8 @@ export function applyMaskImage(editor: Editor): boolean {
     delete image.constraints
     delete image.sizing
     delete image.repeat
-    if (image.bindings && Object.hasOwn(image.bindings, 'sketchFixedUnpinnedAxes')) {
-      delete image.bindings.sketchFixedUnpinnedAxes
+    if (image.bindings && transferred.length) {
+      for (const [path] of transferred) delete image.bindings[path]
       if (!Object.keys(image.bindings).length) delete image.bindings
     }
     image.mask = false
