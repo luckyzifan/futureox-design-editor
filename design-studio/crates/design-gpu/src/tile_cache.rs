@@ -1072,7 +1072,6 @@ fn required_partition_crop(output: Rect, frame: Rect, reads: &[BackdropRead]) ->
     demand.intersect(frame)
 }
 
-/// Reuse the exact readback lane's support proof for native SDR presentation.
 // The kernel expands the crop by the finite foreground read halo and
 // preserves global camera coordinates. Admit only local effects here. A
 // backdrop, replay or a different compositing domain needs its own proof.
@@ -1103,8 +1102,16 @@ fn bounded_noise_surface(scene: &GpuScene) -> bool {
         }
         for effect in n.effects.iter().filter(|e| e.visible) {
             if !matches!(effect.kind.as_str(), "noise" | "texture" | "blur")
-                || effect.gradient_blur.is_some()
                 || effect.color_controls.is_some()
+                || effect.sketch_backdrop
+                || effect.gradient_blur.as_ref().is_some_and(|gradient| {
+                    // A local gradient blur uses the endpoint maximum in
+                    // effect_outset. Reject the Sketch ramp and any extent
+                    // beyond the kernel's 2048-pixel maximum read halo.
+                    effect.kind != "blur"
+                        || gradient.sketch.is_some()
+                        || !(0.0..=1024.0).contains(&(effect.blur_radius() * n.matrix.max_scale()))
+                })
             {
                 return false;
             }

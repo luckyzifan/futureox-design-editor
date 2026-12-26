@@ -1081,6 +1081,28 @@ fn noise_surface_requires_local_effects_and_bounded_global_phase() {
     assert!(!bounded_noise_surface(&s));
     s.nodes.get_mut("a").unwrap().effects.push(noise);
     assert!(bounded_noise_surface(&s));
+    let progressive = serde_json::from_value(json!({
+        "kind":"blur","visible":true,"radius":2,"color":"#000000",
+        "gradientBlur":{"start":[0,0],"end":[37.5,31.75],"startCount":0,"endCount":3,"smooth":true}
+    }))
+    .unwrap();
+    s.nodes.get_mut("b").unwrap().effects.push(progressive);
+    assert!(bounded_noise_surface(&s));
+    s.nodes
+        .get_mut("b")
+        .unwrap()
+        .effects
+        .last_mut()
+        .unwrap()
+        .radius = 1024.;
+    assert!(!bounded_noise_surface(&s));
+    s.nodes
+        .get_mut("b")
+        .unwrap()
+        .effects
+        .last_mut()
+        .unwrap()
+        .radius = 2.;
     s.extent.x = 1_048_576;
     assert!(!bounded_noise_surface(&s));
     s.extent.x = 0;
