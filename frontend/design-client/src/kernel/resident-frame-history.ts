@@ -1,4 +1,4 @@
-import { projectedNode } from '../immutable-document'
+import { hasProjectedNode, projectedNode } from '../immutable-document'
 import type { CanvasCamera } from '../canvas-camera'
 import type { SurfaceProps } from './Surface'
 import type { TileResult, KernelClient } from './client'
@@ -7,6 +7,29 @@ import type { RasterTile } from './tile-cache'
 import type { ViewportPreviewCacheEntry } from './viewport-preview-cache'
 import type { PresentationOwnership } from './presentation-ownership'
 import { tileHasNativePhase } from './tile-preview'
+
+/** A bounded root repair can cross below the slow-frame threshold. Keep
+ * history eligible in both directions, including deletion with no selection.
+ * This is a retention hint only. Restoration still requires the exact
+ * document witness, native pixels, camera, epoch, and live device ownership. */
+export function pageShapeHistoryCandidate(
+  previous: SurfaceProps['document'] | undefined,
+  next: SurfaceProps['document'],
+  pageId: string,
+): boolean {
+  if (!previous || previous === next || previous.id !== next.id || previous.pages === next.pages) return false
+  const a = previous.pages.find(p => p.id === pageId)?.children
+  const b = next.pages.find(p => p.id === pageId)?.children
+  if (!a || !b || Math.abs(a.length - b.length) !== 1) return false
+  const adding = a.length < b.length
+  const short = adding ? a : b, long = adding ? b : a
+  const id = long[long.length - 1]
+  if (!id || hasProjectedNode(adding ? previous : next, id)) return false
+  const leaf = projectedNode(adding ? next : previous, id)
+  return !!leaf && (leaf.kind === 'rectangle' || leaf.kind === 'ellipse') &&
+    !leaf.mask && !leaf.children.length && !leaf.effects.length &&
+    short.every((child, i) => child === long[i])
+}
 
 /** Inspect at most `limit + 1` nodes for a selected container over budget.
  * Single or <=16 leaf selections stay false so localized leaf edits preserve

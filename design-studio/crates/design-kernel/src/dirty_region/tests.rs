@@ -6,6 +6,46 @@ fn patch(before: &Document, after: &Document) -> crate::editing::DocumentPatch {
 }
 
 #[test]
+fn page_shape_uses_exact_bytes_and_bounded_damage_in_both_directions() {
+    for kind in ["rectangle", "ellipse"] {
+        let mut before = document(json!(["a","b"]));
+        let mut after = before.clone();
+        let id = "新增\"形状".to_string();
+        let mut leaf = before.nodes["b"].clone();
+        leaf.id = id.clone();
+        leaf.kind = kind.into();
+        leaf.transform = Transform([1.,0.,0.,1.,23.25,19.5]);
+        after.nodes.insert(id.clone(), leaf);
+        after.pages[0].children.push(id.clone());
+        before.nodes.share();
+        after.nodes.share();
+        for (old, new) in [(&before, &after), (&after, &before)] {
+            let delta = patch(old, new);
+            let damage = patch_damage(old, new, &delta);
+            assert!(!damage.full, "{damage:?}");
+            let [x,y,w,h] = damage.bounds.unwrap();
+            assert!(x <= 23.25 && y <= 19.5 && x + w >= 63.25 && y + h >= 59.5);
+            assert!(w < 100. && h < 100.);
+            let bytes = serde_json::to_vec(old).unwrap().len();
+            let applied = delta.apply_local_with_size(old, bytes).unwrap().unwrap();
+            let (actual, size) = applied.into_parts();
+            assert_eq!(size, serde_json::to_vec(new).unwrap().len());
+            assert_eq!(actual, *new);
+            assert!(actual.nodes.ptr_eq_node(&old.nodes, "a"));
+        }
+        after.pages[0].children.reverse();
+        let mixed = patch(&before, &after);
+        assert!(patch_damage(&before, &after, &mixed).full);
+        assert!(mixed.apply_local_with_size(&before, 0).unwrap().is_none());
+        after.pages[0].children.reverse();
+        after.nodes.get_mut(&id).unwrap().mask = true;
+        let masked = patch(&before, &after);
+        assert!(patch_damage(&before, &after, &masked).full);
+        assert!(masked.apply_local_with_size(&before, 0).unwrap().is_none());
+    }
+}
+
+#[test]
 fn sketch_backdrop_endpoint_motion_dirties_output_but_keeps_downstream_reads() {
     let mut before = document(json!(["a", "b"]));
     before.nodes.get_mut("a").unwrap().effects = vec![serde_json::from_value(json!({

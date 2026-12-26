@@ -2,14 +2,21 @@ use super::{Document, Flow, SizeMode, resize};
 
 /// Descendants of a Graphic scale with the container, so their measured Hug
 /// boxes and retained source text layouts must re-solve after a resize.
-pub(super) fn graphic_member_ids(doc: &Document) -> rustc_hash::FxHashSet<String> {
+pub(super) fn graphic_member_ids(doc: &Document, scope: Option<&[String]>) -> rustc_hash::FxHashSet<String> {
     let mut members = rustc_hash::FxHashSet::default();
-    let mut stack: Vec<String> = doc
-        .nodes
-        .values()
-        .filter(|node| node.graphic)
-        .flat_map(|node| node.children.iter().cloned())
-        .collect();
+    let mut stack = Vec::new();
+    let mut collect = |node: &crate::scene::Node| {
+        if node.graphic {
+            stack.extend(node.children.iter().cloned());
+        }
+    };
+    if let Some(ids) = scope {
+        for id in ids {
+            collect(&doc.nodes[id]);
+        }
+    } else {
+        doc.nodes.values().for_each(collect);
+    }
     while let Some(id) = stack.pop() {
         if members.insert(id.clone()) {
             if let Some(node) = doc.nodes.get(&id) {

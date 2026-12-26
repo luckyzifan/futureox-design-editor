@@ -2074,7 +2074,10 @@ fn retained_paint_then_generic_root_move_preserves_backdrop_damage() {
 #[test]
 #[ignore = "isolated process only: pins exact document capacity"]
 fn receipt_interaction_budget_rejection_preserves_state_and_can_retry() {
-    let original = source();
+    let mut original = source();
+    // The pinned budget must admit both nodes before testing the one-byte
+    // overflow. Unchanged page metadata keeps the geometry and byte delta intact.
+    original.pages[0].name = "页".repeat(180);
     let mut painted = original.clone();
     painted.nodes.get_mut("child").unwrap().opacity = 0.625;
     let mut over = painted.clone();
@@ -2083,6 +2086,7 @@ fn receipt_interaction_budget_rejection_preserves_state_and_can_retry() {
     let limit = exact - 1;
     assert!(serde_json::to_vec(&painted).unwrap().len() <= limit);
     crate::capacity::configure(limit as u64 * crate::capacity::REPRESENTATION_RESERVE).unwrap();
+    crate::capacity::check_document_counts(original.nodes.len(), original.pages.len()).unwrap();
     let mut engine = retained_painted_engine(original);
     let before = serde_json::to_vec(engine.source_doc.as_ref().unwrap()).unwrap();
     let derived = serde_json::to_vec(engine.doc.as_ref().unwrap()).unwrap();

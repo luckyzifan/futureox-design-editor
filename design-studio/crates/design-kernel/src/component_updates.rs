@@ -5,7 +5,7 @@ use crate::{
     editing::DocumentPatch,
     font::Fonts,
     layout,
-    scene::{Document, Node},
+    scene::{Document, DocumentNodes, Node},
 };
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -392,13 +392,19 @@ fn resolve_scoped_model(
     }
     Ok(())
 }
-fn resolve_full(doc: &mut Document, fonts: &Fonts) -> Result<(), String> {
+fn resolve_full(doc: &mut Document, fonts: &Fonts) -> Result<Option<byte_ledger::Ledger>, String> {
     design_system::resolve_authored(doc)?;
     components::resolve(doc)?;
     layout::resolve(doc, fonts)?;
     curve_boolean::resolve_with_fonts(doc, fonts)?;
-    components::check_budget(doc)?;
-    doc.validate()
+    // Reuse the exact count we need for future edits. Oversize documents
+    // go through the original check for its component-specific error.
+    let ledger = byte_ledger::Ledger::new(doc)?;
+    if ledger.as_ref().is_none_or(|l| l.bytes() > crate::capacity::document_byte_limit()) {
+        components::check_budget(doc)?;
+    }
+    doc.validate()?;
+    Ok(ledger)
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -411,8 +417,8 @@ struct Stats {
     pose: bool,
 }
 #[derive(Serialize)]
-struct Reply {
-    nodes: BTreeMap<String, Node>,
+struct Reply<'a> {
+    nodes: BTreeMap<&'a str, &'a Node>,
     removed: Vec<String>,
     receipt: u32,
     stats: Stats,
@@ -437,9 +443,10 @@ impl State {
     }
     fn finish(
         &mut self,
-        before: &Document,
+        before: &DocumentNodes,
         doc: Document,
         scope: Option<&Plan>,
+        ledger: Option<byte_ledger::Ledger>,
     ) -> Result<String, String> {
         let receipt = self
             .receipt
@@ -449,12 +456,10 @@ impl State {
             nodes: doc
                 .nodes
                 .iter()
-                .filter(|(id, n)| before.nodes.get(*id) != Some(*n))
-                .map(|(id, n)| (id.clone(), n.clone()))
+                .filter(|(id, n)| !doc.nodes.ptr_eq_node(before, id) && before.get(*id) != Some(*n))
+                .map(|(id, n)| (id.as_str(), n))
                 .collect(),
-            removed: before
-                .nodes
-                .keys()
+            removed: before.keys()
                 .filter(|id| !doc.nodes.contains_key(*id))
                 .cloned()
                 .collect(),
@@ -470,7 +475,6 @@ impl State {
             },
         };
         let encoded = serde_json::to_string(&reply).map_err(|e| e.to_string())?;
-        let ledger = byte_ledger::Ledger::new(&doc)?;
         let topology = TopologyIndex::new(&doc);
         self.document = Some(doc);
         self.receipt = receipt;
@@ -491,14 +495,16 @@ impl State {
         let mut doc: Document = serde_json::from_str(json).map_err(|e| e.to_string())?;
         doc.validate()?;
         let stamp = fonts.source_stamp();
-        let before = doc.clone();
+        doc.nodes.share();
+        let before = doc.nodes.clone();
         let fonts = fonts.with_resources(&doc.fonts)?;
-        if let Some(scope) = page.and_then(|p| crate::page_scope::for_shared_document(&doc, p)) {
+        let ledger = if let Some(scope) = page.and_then(|p| crate::page_scope::for_shared_document(&doc, p)) {
             crate::page_scope::prepare(&mut doc, &fonts, &scope)?;
+            byte_ledger::Ledger::new(&doc)?
         } else {
-            resolve_full(&mut doc, &fonts)?;
-        }
-        let result = self.finish(&before, doc, None);
+            resolve_full(&mut doc, &fonts)?
+        };
+        let result = self.finish(&before, doc, None, ledger);
         if result.is_ok() {
             self.font_stamp = Some(stamp)
         }
@@ -580,14 +586,16 @@ impl State {
         }
         let mut doc = patch.apply(previous).map_err(|e| e.to_string())?;
         let scope = plan(previous, &doc)?;
-        let before = doc.clone();
+        doc.nodes.share();
+        let before = doc.nodes.clone();
         let fonts = fonts.with_resources(&doc.fonts)?;
-        if let Some(scope) = &scope {
-            resolve_plan(&mut doc, &fonts, scope)?
+        let ledger = if let Some(scope) = &scope {
+            resolve_plan(&mut doc, &fonts, scope)?;
+            byte_ledger::Ledger::new(&doc)?
         } else {
             resolve_full(&mut doc, &fonts)?
-        }
-        self.finish(&before, doc, scope.as_ref())
+        };
+        self.finish(&before, doc, scope.as_ref(), ledger)
     }
     fn patch_scoped(
         &mut self,
@@ -674,7 +682,7 @@ impl State {
                         doc.nodes
                             .get(id)
                             .filter(|n| candidate(id) != Some(*n))
-                            .map(|n| (id.clone(), n.clone()))
+                            .map(|n| (id.as_str(), n))
                     })
                     .collect(),
                 removed: ids

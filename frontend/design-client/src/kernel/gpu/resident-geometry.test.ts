@@ -45,7 +45,9 @@ test('sparse uploads preserve every word, bound writes and invalidate a partial 
   bits[bits.length - 1]++
   expect(submit(false)).toEqual([values.byteLength])
   for (let i = 0; i < 9; i++) bits[i * 2048]++
-  expect(submit()).toHaveLength(1)
+  const fragmented = submit()
+  expect(fragmented).toHaveLength(8)
+  expect(fragmented.reduce((sum, n) => sum + n, 0)).toBe((2049 + 7) * 4)
   values.fill(0.25)
   expect(submit()).toEqual([values.byteLength])
   expect(submit(true, values.subarray(0, 16))).toEqual([])
