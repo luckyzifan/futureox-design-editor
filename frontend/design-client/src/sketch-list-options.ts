@@ -1,4 +1,5 @@
 import type { Editor } from './engine'
+import { isEffectivelyLocked } from './layer-lock'
 import {
   MAX_LIST_AFFIX,
   MAX_LIST_START,
@@ -9,22 +10,24 @@ import {
   type TextListNumberStyle,
 } from './list-options'
 import { commitPendingEdits } from './pending-edits'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 import { applyWholeTextStyle } from './text'
 
 export type SketchListOptionsValue = {
-  kind: 'none' | 'bullet' | 'ordered'
+  kind: 'none' | 'bullet' | 'ordered' | 'checklist'
   level: number
   start: number
   prefix: string
   suffix: string
   bullet: string
   numberStyle: TextListNumberStyle | ''
+  checklistChecked?: boolean
 }
 
 export function sketchListOptionsError(value: SketchListOptionsValue): string {
-  if (!['none', 'bullet', 'ordered'].includes(value.kind)) return '列表类型无效'
+  if (!['none', 'bullet', 'ordered', 'checklist'].includes(value.kind)) return '列表类型无效'
   if (!Number.isInteger(value.level) || value.level < 0 || value.level > 4) return '嵌套层级需为 0–4'
-  if (value.kind === 'none') return ''
+  if (value.kind === 'none' || value.kind === 'checklist') return ''
   if (!validListAffix(value.prefix) || !validListAffix(value.suffix)) {
     return `列表前缀和后缀不能包含控制字符，且最多 ${MAX_LIST_AFFIX} 个字符`
   }
@@ -42,28 +45,63 @@ export function applySketchListOptions(
   targetIds: readonly string[],
   value: SketchListOptionsValue,
 ): boolean {
+  if (editor.readOnly) {
+    throw new Error(editor.readOnlyMessage || '当前文档为只读，无法修改列表选项')
+  }
   const error = sketchListOptionsError(value)
   if (error) throw new Error(error)
   const doc = editor.state.doc
   const ids = targetIds.filter(id => doc.nodes[id]?.kind === 'text')
   if (!ids.length) throw new Error('请先选择需要设置列表选项的文字图层')
   const parents = editor.parentMap(doc)
-  const isLockedInHierarchy = (id: string): boolean => {
-    for (let current: string | undefined = id; current && doc.nodes[current]; current = parents.get(current)) {
-      if (doc.nodes[current].locked) return true
-    }
-    return false
+  const scope = createProtectedNodeScope(doc, parents)
+  if (targetIds.some(id => doc.nodes[id] && protectedNodeReason(doc, id, scope) !== null)) {
+    throw new Error('所选图层位于受保护页面或外部组件库中，无法修改列表选项')
   }
-  if (targetIds.some(id => doc.nodes[id] && isLockedInHierarchy(id))) {
+  if (targetIds.some(id => doc.nodes[id] && isEffectivelyLocked(doc, id, parents))) {
     throw new Error('所选图层包含已锁定图层，无法修改列表选项')
   }
   const version = editor.state.version
+  editor.lastChangeOutcome = 'idle'
   editor.updateProperties(ids, node => {
     if (value.kind === 'none') {
       applyWholeTextStyle(node, {
         list: undefined,
         listLevel: undefined,
         listStart: undefined, listStartOffset: undefined, checklistChecked: undefined, isFirstLineOfList: undefined,
+        listPrefix: undefined,
+        listSuffix: undefined,
+        listBullet: undefined,
+        listNumberStyle: undefined,
+      })
+      return
+    }
+    if (value.kind === 'checklist') {
+      const checked = value.checklistChecked !== undefined
+        ? value.checklistChecked
+        : node.textStyle?.checklistChecked
+      const currentStyle = node.textStyle
+      const nextLevel = value.level > 0 ? value.level : undefined
+      if (
+        currentStyle?.list === 'checklist' &&
+        currentStyle.listLevel === nextLevel &&
+        currentStyle.checklistChecked === checked &&
+        currentStyle.listStart === undefined &&
+        currentStyle.listStartOffset === undefined &&
+        currentStyle.listPrefix === undefined &&
+        currentStyle.listSuffix === undefined &&
+        currentStyle.listBullet === undefined &&
+        currentStyle.listNumberStyle === undefined
+      ) {
+        return
+      }
+      applyWholeTextStyle(node, {
+        list: 'checklist',
+        listLevel: nextLevel,
+        listStart: undefined,
+        listStartOffset: undefined,
+        isFirstLineOfList: undefined,
+        checklistChecked: checked,
         listPrefix: undefined,
         listSuffix: undefined,
         listBullet: undefined,
@@ -82,6 +120,10 @@ export function applySketchListOptions(
       listNumberStyle: value.kind === 'ordered' && value.numberStyle ? value.numberStyle : undefined,
     })
   }, '修改列表选项')
+  const outcome = editor.lastChangeOutcome as Editor['lastChangeOutcome']
+  if (outcome === 'rejected') {
+    throw new Error(editor.readOnlyMessage || editor.state.message || '无法修改列表选项')
+  }
   return editor.state.version !== version
 }
 
@@ -95,9 +137,16 @@ export function subscribeSketchListOptionsDialog(listener: (request: ListOptions
 }
 
 export function requestSketchListOptionsDialog(editor: Editor): boolean {
-  if (editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return false
-  const ids = editor.topSelection().filter(id => editor.state.doc.nodes[id]?.kind === 'text')
+  if (editor.readOnly || editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return false
+  const doc = editor.state.doc
+  if (isProtectedPage(doc, editor.state.page)) return false
+  const ids = editor.topSelection().filter(id => doc.nodes[id]?.kind === 'text')
   if (!ids.length) return false
+  const parents = editor.parentMap(doc)
+  const scope = createProtectedNodeScope(doc, parents)
+  if (ids.some(id => protectedNodeReason(doc, id, scope) !== null || isEffectivelyLocked(doc, id, parents))) {
+    return false
+  }
   const request = { editor, id: nextRequestId++ }
   for (const listener of [...listeners]) listener(request)
   return listeners.size > 0
@@ -112,14 +161,18 @@ export function sketchListOptionsValueFromStyle(style: {
   listSuffix?: string
   listBullet?: string
   listNumberStyle?: TextListNumberStyle
+  checklistChecked?: boolean
 } | undefined): SketchListOptionsValue {
   return {
-    kind: style?.list === 'checklist' ? 'bullet' : style?.list ?? 'none',
+    kind: style?.list ?? 'none',
     level: style?.listLevel ?? 0,
     start: style?.listStartOffset ?? style?.listStart ?? 1,
     prefix: style?.listPrefix ?? '',
     suffix: style?.listSuffix ?? '',
     bullet: style?.listBullet ?? '',
     numberStyle: style?.listNumberStyle ?? '',
+    ...(style?.list === 'checklist' && style.checklistChecked !== undefined
+      ? { checklistChecked: style.checklistChecked }
+      : {}),
   }
 }

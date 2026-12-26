@@ -30,7 +30,8 @@ import { FramePresetsManager } from './FramePresetsManager'
 import { exportPresetsPreference } from './export-presets'
 import { SketchLibrariesManager } from './SketchLibrariesManager'
 import { PluginsSettingsPanel } from './PluginsSettingsPanel'
-import { acceptedDeclaredPluginsForHost } from './plugins/catalog'
+import { acceptedDeclaredPluginsForHost, pluginMatchesLayout } from './plugins/catalog'
+import { translateProfessional } from './professional-dialog-messages'
 import { SketchGeneralSettings } from './SketchGeneralSettings'
 import { FigmaCanvasPreferencesCard, FigmaEditingPreferencesCard, FigmaNavigationPreferences } from './FigmaPreferencesSettings'
 import { ColorInput } from './ColorInput'
@@ -43,7 +44,6 @@ import {
   mountLocalImageFiles,
   registerGlobalSketchDataset,
   registerGlobalSketchDatasets,
-  removeGlobalSketchDataset,
   removeSketchDataset,
   forgetSketchDatasetRevealToken,
   rememberSketchDatasetRevealToken,
@@ -114,6 +114,7 @@ const SKETCH_SETTINGS_COPY = {
     enable: 'Enable',
     remove: 'Remove',
     removedDataset: (name: string) => `Removed "${name}".`,
+    readOnlyDatasetRemove: 'This document is read-only. Document datasets cannot be removed.',
     hdrTitle: 'HDR / float display compositing',
     hdrHelp: 'Opt into float display output on next reload. Exact PNG/export/readback output is unchanged.',
     hdrLockedHost: 'Locked by desktop host launch policy',
@@ -156,6 +157,7 @@ const SKETCH_SETTINGS_COPY = {
     enable: '启用',
     remove: '移除',
     removedDataset: (name: string) => `已移除「${name}」。`,
+    readOnlyDatasetRemove: '当前文档为只读，无法移除文档数据集。',
     hdrTitle: 'HDR / 浮点显示合成',
     hdrHelp: '在下一次重载时尝试启用浮点显示输出；不影响 PNG/精确导出与回读结果。',
     hdrLockedHost: '由桌面宿主启动策略锁定',
@@ -301,8 +303,12 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
     const load = () => {
       void list().then(result => {
         if (!alive) return
-        if (result.status !== 'ok') { setDataPlugins([]); return }
-        setDataPlugins(acceptedDeclaredPluginsForHost(result.plugins, 'figma').map(plugin => ({ id: plugin.id, name: plugin.name })))
+        if (result.status !== 'ok' || result.safeMode === true) { setDataPlugins([]); return }
+        setDataPlugins(
+          acceptedDeclaredPluginsForHost(result.plugins, 'figma')
+            .filter(plugin => !plugin.disabled && pluginMatchesLayout(plugin, 'sketch'))
+            .map(plugin => ({ id: plugin.id, name: plugin.name })),
+        )
       }).catch(() => { if (alive) setDataPlugins([]) })
     }
     load()
@@ -964,6 +970,8 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
               <ul className="sketch-data-settings-list">
                 {state.doc && listSketchDatasets(state.doc, locale, { includeDisabled: true }).map(dataset => {
                   const enabled = isSketchDatasetEnabled(dataset.id)
+                  const inDocument = Object.hasOwn(state.doc?.designSystem?.sketchDatasets ?? {}, dataset.id)
+                  const removeDisabled = inDocument && editor.readOnly
                   return <li key={dataset.id} data-dataset-id={dataset.id} className="sketch-data-settings-row">
                     <label className="settings-toggle">
                       <input
@@ -995,12 +1003,24 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
                           type="button"
                           data-testid={`sketch-data-remove-${dataset.id}`}
                           aria-label={`${sketchCopy.remove} ${dataset.name}`}
+                          disabled={removeDisabled}
                           onClick={() => {
                             setDataError('')
-                            forgetSketchDatasetRevealToken(dataset.id)
-                            removeGlobalSketchDataset(dataset.id)
-                            removeSketchDataset(editor, dataset.id)
-                            setDataStatus(sketchCopy.removedDataset(dataset.name))
+                            setDataStatus('')
+                            if (inDocument && editor.readOnly) {
+                              setDataError(editor.readOnlyMessage
+                                ? translateProfessional(editor.readOnlyMessage, locale)
+                                : sketchCopy.readOnlyDatasetRemove)
+                              return
+                            }
+                            try {
+                              removeSketchDataset(editor, dataset.id)
+                              forgetSketchDatasetRevealToken(dataset.id)
+                              setDataStatus(sketchCopy.removedDataset(dataset.name))
+                            } catch (cause) {
+                              const raw = cause instanceof Error ? cause.message : String(cause)
+                              setDataError(translateProfessional(raw, locale) || sketchCopy.readOnlyDatasetRemove)
+                            }
                           }}
                         >
                           {sketchCopy.remove}
