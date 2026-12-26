@@ -345,3 +345,16 @@ test('coalesces identical bounds only, rematching after wake, reload and failed 
   assert.equal(window.listenerCount('move'), 0)
   assert.equal(window.listenerCount('resize'), 0)
 })
+
+test('no unknown initial refresh is published and closed windows relinquish display listeners', () => {
+  const webContents = Object.assign(new EventEmitter(), { send: () => assert.fail('no display available') })
+  const win = Object.assign(new EventEmitter(), { webContents, isDestroyed: () => false })
+  const screen = new EventEmitter(), power = new EventEmitter()
+  const { detach } = watchWindowDisplayFrequency(win, screen, power)
+  webContents.emit('did-finish-load')
+  win.emit('closed')
+  assert.equal(screen.listenerCount('display-metrics-changed'), 0)
+  assert.equal(power.listenerCount('resume'), 0)
+  assert.equal(webContents.listenerCount('did-finish-load'), 0)
+  detach()
+})

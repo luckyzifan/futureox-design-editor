@@ -40,18 +40,27 @@ const PRINT_MARGIN_KEYS = new Set(['top', 'bottom', 'left', 'right'])
 const FORBIDDEN_PRINT_TAG_RE = /<\s*(?:script|iframe|object|embed|applet|base|link)\b|<\s*meta\b[^>]*http-equiv\s*=\s*['"]?\s*refresh\b/i
 const FORBIDDEN_PRINT_SCHEME_RE = /(?:javascript|vbscript)\s*:/i
 const FORBIDDEN_PRINT_ATTR_URL_RE = /\b(?:src|href|action|formaction|poster|data|srcset|xlink:href|cite|background|codebase)\s*=\s*(?:["']\s*(?:https?:|file:|ftp:|\/\/)|(?:https?:|file:|ftp:|\/\/))/i
+const PRINT_RESOURCE_ATTRIBUTE = /^(?:src|href|action|formaction|poster|data|srcset|xlink:href|cite|background|codebase|style)$/
 const FORBIDDEN_PRINT_CSS_URL_RE = /url\(\s*['"]?\s*(?:https?:|file:|ftp:|\/\/)/i
 
 /** Event handler attributes are only active inside a parsed tag and outside
  * quoted values. Scanning the tag attributes avoids whole-document false
  * positives from titles/text such as "Online=1" or base64 payloads. */
-function hasForbiddenPrintEventAttribute(html) {
+function hasForbiddenPrintMarkup(html) {
   for (let index = 0; index < html.length; index++) {
     if (html[index] !== '<') continue
+    if (html.startsWith('<!--', index)) {
+      const end = html.indexOf('-->', index + 4)
+      if (end < 0) return true
+      index = end + 2
+      continue
+    }
     let cursor = index + 1
     if (html[cursor] === '/') cursor++
     if (!/[a-z]/i.test(html[cursor] ?? '')) continue
+    const tagStart = cursor
     while (cursor < html.length && !/[\s/>]/.test(html[cursor])) cursor++
+    const styleBlock = html.slice(tagStart, cursor).toLowerCase() === 'style' && html[index + 1] !== '/'
     while (cursor < html.length) {
       while (cursor < html.length && /[\s/]/.test(html[cursor])) cursor++
       if (cursor >= html.length || html[cursor] === '>') break
@@ -65,6 +74,7 @@ function hasForbiddenPrintEventAttribute(html) {
         hasValue = true
         cursor++
         while (cursor < html.length && /\s/.test(html[cursor])) cursor++
+        const valueStart = cursor
         if (html[cursor] === '"' || html[cursor] === "'") {
           const quote = html[cursor++]
           const endQuote = html.indexOf(quote, cursor)
@@ -73,8 +83,18 @@ function hasForbiddenPrintEventAttribute(html) {
         } else {
           while (cursor < html.length && !/[\s>]/.test(html[cursor])) cursor++
         }
+        // Raster print resources are self-contained. Encoded attribute values
+        // are unnecessary here, but remain valid in titles and alt text.
+        if (PRINT_RESOURCE_ATTRIBUTE.test(name) && html.slice(valueStart, cursor).includes('&')) return true
       }
       if (hasValue && name.length > 2 && name.startsWith('on')) return true
+    }
+    if (styleBlock) {
+      const closeStyle = /<\/style\b/ig
+      closeStyle.lastIndex = cursor
+      const close = closeStyle.exec(html)
+      if (!close || /@import\b/i.test(html.slice(cursor, close.index))) return true
+      cursor = close.index - 1
     }
     index = cursor
   }
@@ -85,7 +105,7 @@ function hasForbiddenPrintHtml(html) {
   return (
     FORBIDDEN_PRINT_TAG_RE.test(html) ||
     FORBIDDEN_PRINT_SCHEME_RE.test(html) ||
-    hasForbiddenPrintEventAttribute(html) ||
+    hasForbiddenPrintMarkup(html) ||
     FORBIDDEN_PRINT_ATTR_URL_RE.test(html) ||
     FORBIDDEN_PRINT_CSS_URL_RE.test(html)
   )
@@ -179,7 +199,7 @@ export function sanitizePrintPdfName(raw) {
     .replace(/[. ]+$/g, '')
     .slice(0, 120)
   const stem = cleaned.replace(/\.pdf$/i, '') || 'Untitled'
-  return `${stem}.pdf`
+  return isWindowsReservedFilename(stem) ? 'Untitled.pdf' : stem + '.pdf'
 }
 
 /** Validate host-bounded print / printToPDF request from the renderer. */
@@ -325,7 +345,11 @@ export async function stagePrintableHtml(html, writeFile) {
   const directory = await mkdtemp(path.join(tmpdir(), 'forma-print-'))
   const file = path.join(directory, 'print.html')
   try {
-    await writeFile(file, html, 'utf8')
+    // Enforce host policy before any caller markup is parsed, even for CSS
+    // syntax the admission scanner doesn't recognize. Preserve standards mode.
+    const policy = '<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data: blob:; style-src \'unsafe-inline\'; base-uri \'none\'; form-action \'none\'">'
+    const staged = '<!doctype html>' + policy + html.replace(/^\s*<!doctype\s+html\s*>/i, '')
+    await writeFile(file, staged, 'utf8')
   } catch (error) {
     await rm(directory, { recursive: true, force: true }).catch(() => {})
     throw error
@@ -377,10 +401,13 @@ export async function runHostPrint({
   }
   let tempWindow = null
   let stagedHtml = null
+  if (options.requestId && activeHostPrints.has(options.requestId)) {
+    return { status: 'error', code: 'BUSY', message: text.printFailed }
+  }
   const active = options.requestId ? { cancelled: false, window: null, cancel: null } : undefined
   if (options.requestId) activeHostPrints.set(options.requestId, active)
-  applyWindowProgress(parentWindow, 0.15)
   try {
+    applyWindowProgress(parentWindow, 0.15)
     // Choose the destination before doing any expensive PDF work. The dialog
     // stays responsive and a cancelled save performs no rasterization.
     let pdfPath
@@ -468,6 +495,8 @@ export async function runHostPrint({
           allowRunningInsecureContent: false,
           webviewTag: false,
           javascript: false,
+          navigateOnDragDrop: false,
+          devTools: false,
           // Linux can throttle a hidden renderer enough that printToPDF never
           // reaches a printable frame.
           backgroundThrottling: false,
@@ -477,6 +506,7 @@ export async function runHostPrint({
       if (active) active.window = tempWindow
       tempWindow.webContents.setWindowOpenHandler?.(() => ({ action: 'deny' }))
       tempWindow.webContents.on?.('will-navigate', event => event.preventDefault())
+      tempWindow.webContents.on?.('will-frame-navigate', event => event.preventDefault())
       tempWindow.webContents.on?.('will-redirect', event => event.preventDefault())
       tempWindow.webContents.on?.('will-attach-webview', event => event.preventDefault())
       stagedHtml = await stagePrintableHtml(options.html, writeFile)

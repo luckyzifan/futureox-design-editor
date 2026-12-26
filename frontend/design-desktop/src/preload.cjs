@@ -129,8 +129,8 @@ if (diskAvailableArguments.length || diskTotalArguments.length) {
   const total = Number(diskTotalArguments[0].slice(diskTotalPrefix.length))
   const rawAvailable = diskAvailableArguments[0].slice(diskAvailablePrefix.length)
   const rawTotal = diskTotalArguments[0].slice(diskTotalPrefix.length)
-  if (!/^[1-9][0-9]*$/.test(rawAvailable) || !/^[1-9][0-9]*$/.test(rawTotal) ||
-      !Number.isSafeInteger(available) || !Number.isSafeInteger(total) || available <= 0 || total < available)
+  if (!/^(?:0|[1-9][0-9]*)$/.test(rawAvailable) || !/^[1-9][0-9]*$/.test(rawTotal) ||
+      !Number.isSafeInteger(available) || !Number.isSafeInteger(total) || available < 0 || total < available)
     throw new TypeError('Invalid trusted host disk budget')
   hostDiskBudget = Object.freeze({ availableBytes: available, totalBytes: total })
 }

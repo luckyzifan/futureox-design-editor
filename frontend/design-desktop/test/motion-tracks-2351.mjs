@@ -1,7 +1,7 @@
 // Run with the current desktop build and FFmpeg on PATH.
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -52,22 +52,26 @@ const editorState = canvas => canvas.evaluate(element => {
 const firstClip = async canvas => (await editorState(canvas)).animations[0]
 const action = (container, name) => container.getByRole('button', { name })
 
-async function exportVideo(app, modal, format) {
-  const destination = path.join(files, `motion-with-audio.${format}`)
-  await app.evaluate(({ BrowserWindow }, destination) => {
-    const session = BrowserWindow.getAllWindows()[0].webContents.session
-    globalThis.motionDownload = null
-    session.once('will-download', (_event, item) => {
-      item.setSavePath(destination)
-      item.once('done', (_event, state) => { globalThis.motionDownload = state })
-    })
+async function choose(page, trigger, value) {
+  await trigger.click()
+  await page.locator(`[role="option"][data-value="${value}"]`).click()
+}
+
+async function saveTo(app, destination) {
+  await app.evaluate(({ dialog }, filePath) => {
+    const original = dialog.showSaveDialog
+    dialog.showSaveDialog = async () => {
+      dialog.showSaveDialog = original
+      return { canceled: false, filePath }
+    }
   }, destination)
+}
+
+async function exportVideo({ app, expect }, modal, format) {
+  const destination = path.join(files, `motion-with-audio.${format}`)
+  await saveTo(app, destination)
   await action(modal, format === 'mp4' ? /Export MP4|导出 MP4/i : /Export WebM|导出 WebM/i).click({ timeout: 25000 })
-  await modal.locator(`a[download$=".${format}"]`).click({ timeout: 65000 })
-  const started = Date.now()
-  while (await app.evaluate(() => globalThis.motionDownload) === null && Date.now() - started < 15000)
-    await new Promise(resolve => setTimeout(resolve, 50))
-  assert.equal(await app.evaluate(() => globalThis.motionDownload), 'completed')
+  await expect.poll(() => stat(destination).then(file => file.size, () => 0), { timeout: 90000 }).toBeGreaterThan(0)
   const probe = await run('ffprobe', ['-v', 'error', '-show_entries', 'stream=codec_type,codec_name', '-of', 'json', destination])
   const streams = JSON.parse(probe.stdout).streams
   assert.equal(streams.filter(stream => stream.codec_type === 'video').length, 1)
@@ -92,7 +96,7 @@ try {
       '-t', '0.85', '-c:a', codec, '-f', muxer, destination])
     return destination
   }))
-  const evidence = await withReviewWindow(build, { timeoutMs: 225_000 }, async window => {
+  const evidence = await withReviewWindow(build, { timeoutMs: 225_000, closeUnsavedDraft: true }, async window => {
     const { page, app, expect } = window
     const { canvas } = await importLocal(window, fixture, 'Motion review.fd')
     await certifiedPixels(canvas, page)
@@ -125,8 +129,8 @@ try {
     await pick(text)
     const textTools = page.getByTestId('motion-text-animation')
     for (const [unit, property] of [['character', 'opacity'], ['word', 'x'], ['line', 'y'], ['paragraph', 'x']]) {
-      await textTools.locator('[name="motion-text-unit"]').selectOption(unit)
-      await textTools.locator('[name="motion-text-property"]').selectOption(property)
+      await choose(page, textTools.locator('[name="motion-text-unit"]'), unit)
+      await choose(page, textTools.locator('[name="motion-text-property"]'), property)
       await page.getByTestId('motion-text-add-effect').click()
     }
     await textTools.getByRole('textbox', { name: /^(Text animation style name|文字动画样式名称)$/ }).fill('Composite entrance')
@@ -134,7 +138,7 @@ try {
     const textStyle = Object.entries((await editorState(canvas)).designSystem.motionTextStyles)[0]
     assert.deepEqual(textStyle[1].effects.map(effect => effect.unit), ['character', 'word', 'line', 'paragraph'])
     await pick(reuse)
-    await textTools.locator('[name="motion-text-styles"]').selectOption(textStyle[0])
+    await choose(page, textTools.locator('[name="motion-text-styles"]'), textStyle[0])
     assert.equal((await firstClip(canvas)).motion.textAnimations.find(track => track.nodeId === reuse.id).effects.length, 4)
 
     const audioTools = page.getByTestId('motion-audio')
@@ -160,7 +164,7 @@ try {
     assert.deepEqual(parts.map(track => [track.startMs, track.offsetMs, track.volume]), [[0, 0, .45], [400, 400, .45]])
     assert.equal(Object.keys(clip.motion.audioAssets).length, 4)
     await audioTools.locator(`[data-motion-audio-track="${parts[1].id}"]`).click({ button: 'right' })
-    await audioTools.getByRole('menuitem', { name: /Mute audio|静音/i }).click()
+    await page.getByRole('menuitem', { name: /^(Mute audio|静音)$/i }).click()
     assert.equal((await firstClip(canvas)).motion.audio.find(track => track.id === parts[1].id).muted, true)
     await page.getByTestId('motion-audio-mute').click()
     assert.equal((await firstClip(canvas)).motion.audio.find(track => track.id === parts[1].id).muted, false)
@@ -184,13 +188,13 @@ try {
     assert.equal(new Set([start, middle, end]).size, 3)
     assert.equal(await sample(500), middle)
     await sample(0)
-    await modal.locator('.animation-transport select').selectOption('0.25')
+    await choose(page, modal.locator('.animation-transport [role=combobox]').first(), '0.25')
     await action(modal, /^(Play|播放)$/i).click()
     await expect(action(modal, /^(Pause|暂停)$/i)).toBeVisible()
     await expect(action(modal, /^(Play|播放)$/i)).toBeVisible({ timeout: 15000 })
     await expect(modal.getByRole('alert')).toHaveCount(0)
-    const mp4Rms = await exportVideo(app, modal, 'mp4')
-    const webmRms = await exportVideo(app, modal, 'webm')
+    const mp4Rms = await exportVideo(window, modal, 'mp4')
+    const webmRms = await exportVideo(window, modal, 'webm')
     await action(modal, /^(Close preview|关闭预览)$/i).click()
     await expect.poll(async () => {
       try { return await certifiedPixels(canvas, page) }
@@ -201,18 +205,25 @@ try {
     }, { timeout: 25000 }).toEqual(initialCanvas)
     const finish = await editorState(canvas)
     const saved = path.join(files, 'saved-motion-review.fd')
-    await app.evaluate(({ dialog }, filePath) => {
-      const original = dialog.showSaveDialog
-      dialog.showSaveDialog = async () => {
-        dialog.showSaveDialog = original
-        return { canceled: false, filePath }
-      }
-    }, saved)
+    await saveTo(app, saved)
     await canvas.focus()
-    await page.keyboard.press('Meta+Shift+s')
-    await expect.poll(async () => (await readFile(saved).catch(() => Buffer.alloc(0))).length).toBeGreaterThan(0)
+    // Figma mode reserves Ctrl+Shift+S for component slots. Use the File menu.
+    await app.evaluate(({ Menu }) => {
+      const walk = menu => {
+        for (const item of menu?.items ?? []) {
+          if (['Export design copy (.fd)…', '导出设计副本 (.fd)…'].includes(item.label)) return item
+          const sub = item.submenu ? walk(item.submenu) : null
+          if (sub) return sub
+        }
+        return null
+      }
+      const item = walk(Menu.getApplicationMenu())
+      if (!item) throw new Error('Save Copy menu item missing')
+      item.click()
+    })
+    await expect.poll(() => stat(saved).then(file => file.size, () => 0), { timeout: 20000 }).toBeGreaterThan(0)
     const roundTrip = JSON.parse(forma_decode_json(await readFile(saved)))
-    assert.equal(roundTrip.schemaVersion, 40)
+    assert.equal(roundTrip.schemaVersion, finish.schemaVersion)
     assert.deepEqual(roundTrip.animations[0].motion, finish.animations[0].motion)
     assert.deepEqual(roundTrip.designSystem.motionTextStyles, finish.designSystem.motionTextStyles)
     return { pathPreset: true, independentClosedPathBounds: true, authoredGeometryExact: true, deterministicPreview: true,

@@ -134,3 +134,13 @@ test('Sketch routes increasing input sizes to disk instead of refusing the file 
   assert.equal(useFileBackedSource('.json', 513 * mib, 512 * mib), true)
   assert.equal(useFileBackedSource('.fd', 513 * mib, 512 * mib), false)
 })
+
+test('file-backed routing and serialization limits are invariant under case and reject malformed budgets', async () => {
+  const { sanitizeChildEnvironment, assertDocumentSerialization, jsonStringBytes } = await import('../src/document-capacity.mjs')
+  for (const ext of ['.SKETCH', '.JsOn']) assert.equal(useFileBackedSource(ext, 2048, 1024), true)
+  for (const limit of [NaN, Infinity, -1, 1.2, '1024', null]) {
+    assert.throws(() => jsonStringBytes('x', limit))
+    assert.throws(() => assertDocumentSerialization({ a: 'x' }, limit))
+  }
+  assert.deepEqual(sanitizeChildEnvironment({ LD_AUDIT: 'x', OpenSSL_Conf: 'y', NODE_EXTRA_CA_CERTS: 'z', LANG: 'en' }), { LANG: 'en' })
+})

@@ -1220,3 +1220,11 @@ test('malformed or duplicate GPU cold-start build hold arguments reject before e
     ['--core-gpu-cold-start-hold-ms=120000', '--core-gpu-cold-start-hold-ms=9000'],
   ]) assert.throws(() => load(argv), /--core-gpu-cold-start-hold-ms/, argv.join(' '))
 })
+
+test('preload preserves a full volume as zero bytes without accepting malformed disk samples', () => {
+  const args = available => ['--core-host-disk-available-bytes=' + available, '--core-host-disk-total-bytes=4096']
+  const budget = load(args('0')).api.resourceBudget
+  assert.equal(budget.diskAvailableBytes, 0)
+  assert.equal(Object.isFrozen(budget), true)
+  for (const invalid of ['00', '-1', '', '4097']) assert.throws(() => load(args(invalid)), /disk budget/)
+})

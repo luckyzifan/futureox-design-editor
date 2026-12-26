@@ -85,3 +85,56 @@ test('explicit clear empty snapshot resets the persisted log; disabled hosts cre
   assert.equal(off.recordFatalSync({ component: 'runtime', code: 'UNCAUGHT_ERROR' }), false)
   await assert.rejects(stat(offDir), { code: 'ENOENT' })
 })
+
+test('invalid directories stay inactive and sustained failures are sampled at fixed intervals', async t => {
+  const { directory } = await fixture(t)
+  assert.equal(createHostDiagnosticLog({ directory: directory + '\0bad', enabled: true }).active, false)
+  let time = 1000
+  const seen = []
+  const log = createHostDiagnosticLog({ enabled: true, directory, now: () => time,
+    dedupeWindowMs: 1000, canPush: () => true, push: row => seen.push(row.time) })
+  for (let i = 0; i <= 10; i++, time += 600) {
+    log.record({ component: 'runtime', code: 'UNCAUGHT_ERROR', severity: 'error' })
+  }
+  assert.deepEqual(seen, [1000, 2200, 3400, 4600, 5800, 7000])
+})
+
+test('fatal append during an async diagnostic update preserves the lock and both records', async t => {
+  const { diagnosticFileAdapter } = await import('../src/diagnostic-file.mjs')
+  const f = await fixture(t)
+  const adapter = diagnosticFileAdapter(f.directory)
+  const lockPath = path.join(f.directory, '.local-errors-v1.lock')
+  await adapter.update(async () => {
+    const before = await stat(lockPath)
+    appendDiagnosticSync(f.directory, row('diag-aaaaaaaaaaaaaaaa-1', 'TIMEOUT'))
+    assert.equal((await stat(lockPath)).ino, before.ino)
+    return JSON.parse(snapshot([row('diag-bbbbbbbbbbbbbbbb-2')]))
+  })
+  assert.deepEqual(JSON.parse(await readFile(f.file, 'utf8')).records.map(item => item.code).sort(), ['STORAGE_ERROR', 'TIMEOUT'])
+  assert.deepEqual(await readdir(f.directory), ['local-errors-v1.json'])
+})
+
+test('an interrupted update leaves a bounded sanitized journal for the next process', async t => {
+  const { spawnSync } = await import('node:child_process')
+  const { diagnosticFileAdapter } = await import('../src/diagnostic-file.mjs')
+  const f = await fixture(t)
+  const source = new URL('../src/diagnostic-file.mjs', import.meta.url).href
+  const script = [
+    'const { diagnosticFileAdapter, appendDiagnosticSync } = await import(process.argv[1])',
+    'await diagnosticFileAdapter(process.argv[2]).update(() => {',
+    '  appendDiagnosticSync(process.argv[2], { component: "runtime", code: "TIMEOUT", severity: "error", message: "discard me" })',
+    '  process.exit(73)',
+    '})',
+  ].join('\n')
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', script, source, f.directory], { timeout: 10000 })
+  assert.equal(result.status, 73)
+  const adapter = diagnosticFileAdapter(f.directory)
+  const raw = await adapter.read()
+  assert.ok(!raw.includes('discard me'))
+  assert.equal(JSON.parse(raw).records[0].code, 'TIMEOUT')
+  const { utimes } = await import('node:fs/promises')
+  await utimes(path.join(f.directory, '.local-errors-v1.lock'), new Date(0), new Date(0))
+  await adapter.update(current => current)
+  assert.deepEqual(await readdir(f.directory), ['local-errors-v1.json'])
+  assert.equal(JSON.parse(await adapter.read()).records.length, 1)
+})

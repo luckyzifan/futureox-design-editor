@@ -6,7 +6,7 @@ import test from 'node:test'
 import vm from 'node:vm'
 import { buildApplicationMenuTemplate } from '../src/app-menu-template.mjs'
 import { buildViewMenu } from '../src/application-menu.mjs'
-import { parseInterfaceModeUpdate, parseShortcutOverrides, parseShortcutProfile } from '../src/interface-menu-state.mjs'
+import { parseSketchViewOptions, parseEditHistory, parseInterfaceModeUpdate, parseShortcutOverrides, parseShortcutProfile } from '../src/interface-menu-state.mjs'
 import { hostRustKernelFlagArguments, selectHostRustKernelFlags } from '../src/render-host-flags.mjs'
 
 const sketchView = {
@@ -193,4 +193,24 @@ test('#6104 interface mode updates validate and apply layout shortcutOverrides a
   assert.throws(() => parseInterfaceModeUpdate({ mode: 'sketch', extra: true }, current), /Unsupported interface mode/)
   const main = await readFile(new URL('../src/main.mjs', import.meta.url), 'utf8')
   assert.match(main, /shortcutOverrides = update\.shortcutOverrides !== undefined \? update\.shortcutOverrides : modeChanged \? \{\} : shortcutOverrides/)
+})
+
+test('Sketch menu input is detached and restricted to declared fields', () => {
+  const current = { sketchView }
+  const stack = { active: true, wrap: false, direction: 'horizontal', justify: 'space-around' }
+  const sharedStyle = { kind: 'text', linked: true, includeColor: false }
+  const { state } = parseSketchViewOptions({ ...sketchView, stack, sharedStyle }, current)
+  stack.wrap = true
+  sharedStyle.linked = false
+  assert.equal(state.sketchStackState.wrap, false)
+  assert.equal(state.sketchSharedStyleState.linked, true)
+  for (const extra of [{ bogus: true }, { stack: Object.assign([], { active: true }) },
+    { stack: { active: true, direction: 1n } }, { stack: { active: true, nested: 1n } },
+    { sharedStyle: { kind: 'text', includeColor: 'false' } }, { sharedStyle: { kind: 'text', other: true } }]) {
+    assert.throws(() => parseSketchViewOptions({ ...sketchView, ...extra }, current), /Unsupported Sketch/)
+  }
+  const history = { canUndo: true, canRedo: false, undoLabel: 'Move \u202e\u0007layer' }
+  assert.throws(() => parseEditHistory(Object.assign([], history)))
+  assert.equal(parseEditHistory(history).undoLabel, 'Move layer')
+  assert.throws(() => parseShortcutOverrides({ constructor: 'Mod+K' }), /Invalid shortcut/)
 })

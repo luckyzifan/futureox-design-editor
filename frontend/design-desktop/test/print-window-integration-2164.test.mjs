@@ -182,6 +182,9 @@ test('runHostPrint prints via isolated sandboxed window and always cleans up win
     assert.equal(created[0].options.webPreferences.sandbox, true)
     assert.equal(created[0].options.webPreferences.nodeIntegration, false)
     assert.equal(created[0].options.webPreferences.javascript, false)
+    assert.equal(created[0].options.webPreferences.navigateOnDragDrop, false)
+    assert.equal(created[0].options.webPreferences.devTools, false)
+    assert.equal(created[0].webContents.listenerCount('will-frame-navigate'), 1)
     assert.equal(created[0].lastPrintOpts.landscape, true)
     assert.equal(created[0].lastPrintOpts.pageSize, 'Letter')
     assert.equal(created[0].lastPrintOpts.scaleFactor, 90)
@@ -674,5 +677,36 @@ test('main.mjs integrates macOS tabbingIdentifier, setRepresentedFilename, setPr
     }
   } finally {
     await state.dispose()
+  }
+})
+
+test('print excludes external styles, encoded resource URLs, hidden handlers and device names', () => {
+  for (const html of [
+    '<style>@import "https://example.invalid/a.css";</style>',
+    '<img src="&#104;ttps://example.invalid/x">',
+    '<img src="ht&#x74;ps://example.invalid/x">',
+    '<!-- <a title=" --><img src=x onerror=bad> "',
+  ]) assert.throws(() => validatePrintRequest({ html }), TypeError)
+  const visible = '<p>Document titled @import</p><img alt="A &amp; B" src="data:image/png;base64,AA==">'
+  assert.equal(validatePrintRequest({ html: visible }).html, visible)
+  assert.equal(sanitizePrintPdfName('CON.pdf'), 'Untitled.pdf')
+  assert.equal(sanitizePrintPdfName('content.pdf'), 'content.pdf')
+})
+
+test('duplicate ids cannot replace the cancellation handle of an outstanding print', async () => {
+  const dialog = Promise.withResolvers()
+  const requestId = 'only-one-print'
+  const args = {
+    parentWindow: { isDestroyed: () => false }, text: desktopText.en, value: { mode: 'pdf', requestId },
+    dialog: { showSaveDialog: () => dialog.promise },
+  }
+  const pending = runHostPrint(args)
+  try {
+    const other = await runHostPrint({ ...args, dialog: { showSaveDialog: async () => ({ canceled: true }) } })
+    assert.equal(other.code, 'BUSY')
+    assert.equal(cancelHostPrint(requestId).status, 'cancelled')
+  } finally {
+    dialog.resolve({ canceled: true })
+    assert.equal((await pending).status, 'cancelled')
   }
 })

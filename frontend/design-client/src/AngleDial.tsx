@@ -1,4 +1,8 @@
-import { useContext, useEffect, useRef } from 'react'
+import { useContext, useEffect, useRef, useSyncExternalStore } from 'react'
+import { useEditorReadOnly } from './editor-selectors'
+import { isProtectedPage } from './fig-document'
+import { isCompositionKey } from './modal-keyboard'
+import { commitPendingEdits } from './pending-edits'
 import type { Editor } from './engine'
 import { PendingEditContext } from './pending-edit-context'
 
@@ -10,15 +14,19 @@ type DialDrag = {
   changed: boolean
   editor: Editor | null
   session?: number
-  delegated: boolean
   cleanup: () => void
+}
+
+const noSubscription = () => () => {}
+function editBlocked(editor: Editor | null | undefined) {
+  return !!editor && (editor.readOnly || !!editor.state.busy || isProtectedPage(editor.state.doc, editor.state.page))
 }
 
 const normalizeAngle = (angle: number) => ((Math.round(angle) % 360) + 360) % 360
 
 /** Compact circular angle dial for gradient, motion-blur, and glass light angles.
  * `angle = 0` points along `+X` (3 o'clock) unless `zeroOffsetDeg` is set (e.g. `90` for glass light pointing down). */
-export function AngleDial({ value, onChange, label, zeroOffsetDeg = 0, size = 24, editor: editorProp, historyLabel, onGestureStart, onGestureEnd }: {
+export function AngleDial({ value, onChange, label, zeroOffsetDeg = 0, size = 24, editor: editorProp, historyLabel, disabled = false }: {
   value: number
   onChange: (angle: number) => void
   label: string
@@ -27,16 +35,26 @@ export function AngleDial({ value, onChange, label, zeroOffsetDeg = 0, size = 24
   size?: number
   editor?: Editor | null
   historyLabel?: string
-  onGestureStart?: () => boolean | void
-  onGestureEnd?: (outcome: 'commit' | 'cancel') => void
+  disabled?: boolean
 }) {
   const contextEditor = useContext(PendingEditContext)
   const editor = editorProp ?? contextEditor
   const drag = useRef<DialDrag | null>(null)
   const onChangeRef = useRef(onChange)
   onChangeRef.current = onChange
-  const onGestureEndRef = useRef(onGestureEnd)
-  onGestureEndRef.current = onGestureEnd
+  const readOnly = useEditorReadOnly(editor)
+  const blocked = useSyncExternalStore(editor?.subscribe ?? noSubscription, () => editBlocked(editor))
+  const inUse = useSyncExternalStore(editor?.subscribe ?? noSubscription, () => !!editor?.interactionActive)
+  const unavailable = disabled || readOnly || blocked
+  const inactive = unavailable || (inUse && !drag.current)
+  const begin = () => {
+    if (disabled || drag.current || editBlocked(editor) || editor?.interactionActive) return false
+    if (!editor) return true
+    const session = editor.sessionGeneration, page = editor.state.page
+    if (!commitPendingEdits(editor) || session !== editor.sessionGeneration || page !== editor.state.page ||
+        editBlocked(editor) || editor.interactionActive) return false
+    return editor.begin(historyLabel ? '调整 ' + historyLabel : '调整 ' + label)
+  }
 
   const finish = (outcome: 'commit' | 'cancel', restoreStandalone = true) => {
     const active = drag.current
@@ -48,9 +66,7 @@ export function AngleDial({ value, onChange, label, zeroOffsetDeg = 0, size = 24
         active.target.releasePointerCapture(active.pointerId)
       }
     } catch (error) { void error }
-    if (active.delegated) {
-      onGestureEndRef.current?.(outcome)
-    } else if (active.editor) {
+    if (active.editor) {
       if (active.editor.sessionGeneration === active.session && active.editor.interactionActive) {
         if (outcome === 'cancel') active.editor.cancel()
         else active.editor.commit()
@@ -63,6 +79,10 @@ export function AngleDial({ value, onChange, label, zeroOffsetDeg = 0, size = 24
   finishRef.current = finish
   useEffect(() => () => finishRef.current('cancel', false), [editor])
 
+  useEffect(() => {
+    if (unavailable) finishRef.current('cancel', false)
+  }, [unavailable])
+
   const rad = ((value + zeroOffsetDeg) * Math.PI) / 180
   const half = size / 2
   const r = half - 2
@@ -71,7 +91,7 @@ export function AngleDial({ value, onChange, label, zeroOffsetDeg = 0, size = 24
 
   const updateFromPointer = (event: React.PointerEvent<SVGSVGElement>) => {
     const active = drag.current
-    if (active?.editor && (active.editor.sessionGeneration !== active.session || !active.editor.interactionActive)) {
+    if (disabled || editBlocked(editor) || (active?.editor && (active.editor.sessionGeneration !== active.session || !active.editor.interactionActive))) {
       finish('cancel', false)
       return
     }
@@ -100,7 +120,8 @@ export function AngleDial({ value, onChange, label, zeroOffsetDeg = 0, size = 24
       height={size}
       viewBox={`0 0 ${size} ${size}`}
       role="slider"
-      tabIndex={0}
+      tabIndex={inactive ? -1 : 0}
+      aria-disabled={inactive}
       aria-label={label}
       aria-valuemin={0}
       aria-valuemax={360}
@@ -109,29 +130,10 @@ export function AngleDial({ value, onChange, label, zeroOffsetDeg = 0, size = 24
         if (event.button !== 0 || !event.isPrimary || drag.current) return
         event.preventDefault()
         event.stopPropagation()
-        const delegated = Boolean(onGestureStart || onGestureEnd)
-        let ownedEditor: Editor | null = null
-        let session: number | undefined
-        if (delegated) {
-          if (onGestureStart?.() === false) return
-          if (editor) {
-            ownedEditor = editor
-            session = editor.sessionGeneration
-          }
-        } else if (editor) {
-          if (editor.interactionActive || editor.state.busy) return
-          editor.begin(historyLabel ? `调整 ${historyLabel}` : `调整 ${label}`)
-          if (!editor.interactionActive) return
-          ownedEditor = editor
-          session = editor.sessionGeneration
-        }
+        if (!begin()) return
+        event.currentTarget.focus({ preventScroll: true })
         const onEscape = (key: KeyboardEvent) => {
           if (key.key !== 'Escape' || key.isComposing || key.keyCode === 229) return
-          const current = drag.current
-          if (current?.delegated && current.editor && (current.editor.sessionGeneration !== current.session || !current.editor.interactionActive)) {
-            finishRef.current('cancel', false)
-            return
-          }
           key.preventDefault()
           key.stopPropagation()
           key.stopImmediatePropagation?.()
@@ -148,9 +150,8 @@ export function AngleDial({ value, onChange, label, zeroOffsetDeg = 0, size = 24
           startValue: value,
           lastAngle: normalizeAngle(value),
           changed: false,
-          editor: ownedEditor,
-          session,
-          delegated,
+          editor: editor ?? null,
+          session: editor?.sessionGeneration,
           cleanup,
         }
         window.addEventListener('keydown', onEscape, true)
@@ -166,7 +167,7 @@ export function AngleDial({ value, onChange, label, zeroOffsetDeg = 0, size = 24
       onPointerUp={event => {
         if (drag.current?.pointerId !== event.pointerId) return
         event.stopPropagation()
-        finish('commit')
+        finish(disabled || editBlocked(editor) ? 'cancel' : 'commit')
       }}
       onPointerCancel={event => {
         if (drag.current?.pointerId !== event.pointerId) return
@@ -179,12 +180,24 @@ export function AngleDial({ value, onChange, label, zeroOffsetDeg = 0, size = 24
         finish('cancel')
       }}
       onKeyDown={event => {
+        if (event.defaultPrevented || isCompositionKey(event.nativeEvent) || event.altKey || event.metaKey || event.ctrlKey) return
         if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown' && event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
         event.preventDefault()
         event.stopPropagation()
         const step = event.shiftKey ? 15 : 1
         const dir = event.key === 'ArrowUp' || event.key === 'ArrowRight' ? 1 : -1
-        onChange((((value + dir * step) % 360) + 360) % 360)
+        if (!begin()) return
+        const session = editor?.sessionGeneration
+        let success = false
+        try {
+          onChange((((value + dir * step) % 360) + 360) % 360)
+          success = true
+        } finally {
+          if (editor && editor.sessionGeneration === session && editor.interactionActive) {
+            if (success && !editBlocked(editor)) editor.commit()
+            else editor.cancel()
+          }
+        }
       }}
     >
       <title>{label}</title>

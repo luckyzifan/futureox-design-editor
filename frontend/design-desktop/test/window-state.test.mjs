@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm, readFile, writeFile, readdir } from 'node:fs/promises'
+import { mkdtemp, rm, readFile, writeFile, readdir, symlink } from 'node:fs/promises'
 import path from 'node:path'
 import os from 'node:os'
 import { fitWindowState, readWindowState, writeWindowState, writeWindowStateSync } from '../src/window-state.mjs'
@@ -129,4 +129,24 @@ test('a synchronous write leaves the same durable window state and no temp file'
   } finally {
     await rm(directory, { recursive: true, force: true })
   }
+})
+
+test('subpixel areas remain usable and disk state cannot inject options or redirect reads', async t => {
+  const workArea = { x: 0, y: 0, width: 0.5, height: 0.9 }
+  const { bounds } = fitWindowState(null, [{ workArea }], { workArea })
+  assert.equal(bounds.width, 1)
+  assert.equal(bounds.height, 1)
+  const root = await mkdtemp(path.join(os.tmpdir(), 'fx-window-state-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const file = path.join(root, 'state.json')
+  await writeFile(file, JSON.stringify({ version: 1, bounds: { ...bounds, extra: true }, extra: 1, fullscreen: true }))
+  const state = await readWindowState(file)
+  assert.equal(state.extra, undefined)
+  assert.deepEqual(state.bounds, bounds)
+  assert.equal(state.fullscreen, true)
+  await writeFile(file, JSON.stringify({ version: 1, bounds, maximized: 'yes' }))
+  await assert.rejects(readWindowState(file))
+  await writeWindowState(file, { version: 1, bounds })
+  await symlink(file, file + '.link')
+  await assert.rejects(readWindowState(file + '.link'))
 })

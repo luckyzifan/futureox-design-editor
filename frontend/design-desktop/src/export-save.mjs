@@ -68,7 +68,7 @@ export const VIDEO_EXPORT_MIME_TYPES = Object.freeze({
 
 const MAX_EBML_HEADER_BYTES = 4096
 
-function readEbmlVintSize(bytes, offset, end) {
+function readEbmlVintSize(bytes, offset, end, allowUnknown = false) {
   if (offset >= end) return null
   const first = bytes[offset]
   if (first === 0) return null
@@ -81,9 +81,9 @@ function readEbmlVintSize(bytes, offset, end) {
     const next = bytes[offset + i]
     if (next !== 0xff) allOnes = false
     value = value * 256 + next
-    if (!Number.isSafeInteger(value)) return null
   }
-  if (allOnes) return null
+  if (allOnes) return allowUnknown ? { width, value: null } : null
+  if (!Number.isSafeInteger(value)) return null
   return { value, width }
 }
 
@@ -119,7 +119,19 @@ function hasWebmEbmlDocType(bytes) {
     }
     pos += elemSize.value
   }
-  return sawDocType && isWebm
+  if (!sawDocType || !isWebm) return false
+  // Permit top-level Void padding, then require a nonempty Segment. Streaming
+  // encoders may use an unknown length (including the eight-byte VINT).
+  while (bytes[pos] === 0xec) {
+    const padding = readEbmlVintSize(bytes, pos + 1, bytes.length)
+    if (!padding || padding.value > bytes.length - pos - 1 - padding.width) return false
+    pos += 1 + padding.width + padding.value
+  }
+  if (pos + 4 >= bytes.length || bytes.readUInt32BE(pos) !== 0x18538067) return false
+  const segment = readEbmlVintSize(bytes, pos + 4, bytes.length, true)
+  if (!segment) return false
+  const available = bytes.length - pos - 4 - segment.width
+  return available > 0 && (segment.value === null || (segment.value > 0 && segment.value <= available))
 }
 
 function exportContentMatches(ext, bytes) {
@@ -227,7 +239,7 @@ function sanitizeDesignCopyStem(raw) {
  * usable name falls back to "Untitled.fd". */
 export function designCopyDefaultName({ targetPath, documentName } = {}) {
   if (typeof targetPath === 'string' && /\.fd$/i.test(targetPath) && !targetPath.includes('\0')) {
-    const base = path.basename(targetPath)
+    const base = path.win32.basename(targetPath)
     if (base.length > 4) {
       const stem = sanitizeDesignCopyStem(base)
       if (stem) return `${stem}-copy.fd`
@@ -421,7 +433,8 @@ export async function publishSingleExportFile(choice, bytes, { confirmReplace } 
   ) {
     reject('name')
   }
-  validateExportContent(choice.ext, bytes)
+  if (typeof choice.directory !== 'string' || !path.isAbsolute(choice.directory)) reject('path')
+  validateExportContent(choice.ext, validateExportBytes(bytes, exportFileByteLimit(choice.ext)))
   const directory = await realpath(choice.directory)
   const directoryInfo = await lstat(directory)
   if (!directoryInfo.isDirectory()) reject('path')
@@ -517,6 +530,7 @@ async function prepareFolderExportTarget(directory, item, createdDirectories) {
 }
 
 export async function commitFolderExport(inspection) {
+  if (!Array.isArray(inspection?.plan) || !inspection.plan.length || inspection.plan.length > MAX_EXPORT_FOLDER_FILES) reject('files')
   for (const item of inspection.plan) validateExportRelativePath(item.name)
   const writtenNames = []
   const targets = []

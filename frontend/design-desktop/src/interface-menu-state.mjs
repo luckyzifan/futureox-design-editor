@@ -55,10 +55,44 @@ function parseSketchDataSources(value) {
   })
 }
 
+function menuRecord(value, fields) {
+  if (!value || typeof value !== 'object' || Array.isArray(value) ||
+      ![null, Object.prototype].includes(Object.getPrototypeOf(value))) return false
+  return Reflect.ownKeys(value).every(key => {
+    const descriptor = Object.getOwnPropertyDescriptor(value, key)
+    return typeof key === 'string' && (!fields || fields.includes(key)) && descriptor.enumerable && 'value' in descriptor
+  })
+}
+
+function parseStack(value) {
+  if (value === null) return null
+  const flags = ['wrap', 'includeBorders']
+  const alignments = ['align', 'justify', 'wrapAlignment']
+  if (!menuRecord(value, ['active', 'direction', 'layering', ...flags, ...alignments]) ||
+      typeof value.active !== 'boolean' ||
+      ![undefined, 'horizontal', 'vertical'].includes(value.direction) ||
+      ![undefined, 'first-on-top', 'last-on-top'].includes(value.layering) ||
+      flags.some(key => value[key] !== undefined && typeof value[key] !== 'boolean') ||
+      alignments.some(key => value[key] !== undefined && !cleanMenuText(value[key], 32)))
+    throw new TypeError('Unsupported Sketch stack state')
+  return { ...value }
+}
+
+function parseSharedStyle(value) {
+  if (value === null) return null
+  const flags = ['linked', 'library', 'overridden', 'includeCorners', 'includeColor', 'includeAlignment']
+  if (!menuRecord(value, ['kind', ...flags]) || !['none', 'layer', 'text'].includes(value.kind) ||
+      flags.some(key => value[key] !== undefined && typeof value[key] !== 'boolean'))
+    throw new TypeError('Unsupported Sketch shared style state')
+  return { ...value }
+}
+
 export function parseSketchViewOptions(value, current) {
   const requiredBooleans = ['selection', 'highlight', 'guides', 'comments', 'resolved']
   const optionalBooleans = ['prototyping', 'renameFormat', 'grid', 'rulers', 'layout', 'minimap', 'pixelPreview']
-  if (!value || typeof value !== 'object' || typeof value.commandBar !== 'string' ||
+  if (!menuRecord(value, [...requiredBooleans, ...optionalBooleans, 'commandBar', 'pixelFitting', 'thumbnail',
+        'stack', 'sharedStyle', 'librarySwap', 'libraryEdit', 'frameOrder', 'textFeatures', 'dataSources']) ||
+      typeof value.commandBar !== 'string' ||
       !isSketchCommandBarShortcut(value.commandBar) ||
       !requiredBooleans.every(key => typeof value[key] === 'boolean') ||
       !optionalBooleans.every(key => value[key] === undefined || typeof value[key] === 'boolean'))
@@ -67,11 +101,6 @@ export function parseSketchViewOptions(value, current) {
     throw new TypeError('Unsupported Sketch pixel fitting state')
   if (value.thumbnail !== undefined && typeof value.thumbnail !== 'boolean')
     throw new TypeError('Unsupported Sketch thumbnail state')
-  if (value.stack !== undefined && value.stack !== null && (typeof value.stack !== 'object' || typeof value.stack.active !== 'boolean'))
-    throw new TypeError('Unsupported Sketch stack state')
-  if (value.sharedStyle !== undefined && value.sharedStyle !== null &&
-      (typeof value.sharedStyle !== 'object' || !['none', 'layer', 'text'].includes(value.sharedStyle.kind)))
-    throw new TypeError('Unsupported Sketch shared style state')
   const librarySwap = value.librarySwap ?? 'none'
   if (!['none', 'all', 'selection'].includes(librarySwap)) throw new TypeError('Unsupported library scope')
   const libraryEdit = value.libraryEdit ?? 'none'
@@ -81,8 +110,8 @@ export function parseSketchViewOptions(value, current) {
   const previous = current.sketchView
   const prototyping = value.prototyping ?? previous.prototyping
   const sketchThumbnailChecked = value.thumbnail === undefined ? current.sketchThumbnailChecked : value.thumbnail
-  const sketchStackState = value.stack === undefined ? current.sketchStackState : value.stack
-  const sketchSharedStyleState = value.sharedStyle === undefined ? current.sketchSharedStyleState : value.sharedStyle
+  const sketchStackState = value.stack === undefined ? current.sketchStackState : parseStack(value.stack)
+  const sketchSharedStyleState = value.sharedStyle === undefined ? current.sketchSharedStyleState : parseSharedStyle(value.sharedStyle)
   const textFeatures = value.textFeatures === undefined ? previous.textFeatures : parseSketchTextFeatures(value.textFeatures)
   const dataSources = value.dataSources === undefined ? previous.dataSources : parseSketchDataSources(value.dataSources)
   const sketchView = {
@@ -165,15 +194,17 @@ export function parseSmartLayoutPause(value) {
 }
 
 export function parseEditHistory(value) {
-  if (!value || typeof value.canUndo !== 'boolean' || typeof value.canRedo !== 'boolean' ||
+  if (!menuRecord(value, ['canUndo', 'canRedo', 'undoLabel', 'redoLabel']) ||
+      typeof value.canUndo !== 'boolean' || typeof value.canRedo !== 'boolean' ||
       (value.undoLabel !== undefined && (typeof value.undoLabel !== 'string' || value.undoLabel.length > 200)) ||
       (value.redoLabel !== undefined && (typeof value.redoLabel !== 'string' || value.redoLabel.length > 200)))
     throw new TypeError('Unsupported edit history state')
+  const label = text => text?.replace(/[\p{Cc}\p{Bidi_Control}\u2028\u2029]/gu, '') || undefined
   return {
     canUndo: value.canUndo,
     canRedo: value.canRedo,
-    undoLabel: value.undoLabel || undefined,
-    redoLabel: value.redoLabel || undefined,
+    undoLabel: label(value.undoLabel),
+    redoLabel: label(value.redoLabel),
   }
 }
 
@@ -188,12 +219,13 @@ export function parseShortcutProfile(value) {
 }
 
 export function parseShortcutOverrides(value) {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new TypeError('Unsupported shortcut overrides')
+  if (!menuRecord(value)) throw new TypeError('Unsupported shortcut overrides')
   const entries = Object.entries(value)
   if (entries.length > 128) throw new RangeError('Too many shortcut overrides')
   const next = {}
   for (const [command, combo] of entries) {
-    if (!/^[a-z][a-z0-9-]{1,64}$/.test(command) || (combo !== null && combo !== '' && !isNativeShortcutCombo(combo))) {
+    if (Object.hasOwn(Object.prototype, command) || command === 'prototype' ||
+        !/^[a-z][a-z0-9-]{1,64}$/.test(command) || (combo !== null && combo !== '' && !isNativeShortcutCombo(combo))) {
       throw new TypeError('Invalid shortcut override entry')
     }
     next[command] = combo ?? ''

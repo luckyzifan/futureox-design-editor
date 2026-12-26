@@ -35,7 +35,7 @@ const dataEntries = value => {
 // importCopy strings through structuredClone; exotic values keep the exact
 // structuredClone failure and detach semantics.
 function snapshotParams(value) {
-  if (value === undefined || value === null) return {}
+  if (value === undefined) return {}
   const entries = dataEntries(value)
   if (!entries) return structuredClone(value)
   const copied = []
@@ -180,8 +180,12 @@ export class WorkspaceAutomationHost {
         return receipt.promise
       }
     }
+    let dispatched = false
     const work = async () => {
-      const call = (name, value = {}) => this.dispatch({ ...payload, kind: 'host', hostOperation: { method: name, params: value } }, signal)
+      const call = (name, value = {}) => {
+        if (name !== 'inspect') dispatched = true
+        return this.dispatch({ ...payload, kind: 'host', hostOperation: { method: name, params: value } }, signal)
+      }
       const inspect = async () => {
         await checkGrant()
         const state = await call('inspect')
@@ -249,6 +253,7 @@ export class WorkspaceAutomationHost {
           : `打开“${grant.names.get(id) || '所选已保存设计'}”？当前文档的自动化访问将结束。`, documentHandle: params.documentHandle })
         const opened = await call('workspace.open', { id })
         const context = navigationContext(opened)
+        if (context.documentId !== id) throw fail('INVALID_RESPONSE', 'The opened document does not match the granted handle')
         return envelope({ opened: true, documentHandle: params.documentHandle, ...(integer(opened?.revision, 1) ? { storageRevision: opened.revision } : {}), requiresFreshApproval: true }, context)
       }
       if (method.name === 'workspace.importCopy') {
@@ -337,6 +342,9 @@ export class WorkspaceAutomationHost {
         if (state.storageRevision !== params.expectedStorageRevision) throw fail('STORAGE_REVISION_CONFLICT', 'The current saved revision changed')
         const value = await call('workspace.save', { expectedStorageRevision: params.expectedStorageRevision, mutationId: params.mutationId })
         await checkGrant()
+        if (!plain(value) || typeof value.id !== 'string' || !value.id || value.id.length > 256 ||
+            value.id !== state.documentId || !integer(value.revision, 1))
+          throw fail('INVALID_RESPONSE', 'Invalid saved document metadata')
         return envelope(metadata(value, this.issue(grant, 'document', value.id, value.id)))
       }
       if (method.name === 'workspace.restore') {
@@ -353,10 +361,11 @@ export class WorkspaceAutomationHost {
           ? (params.useDefault ? 'Prepare the original default workspace for a later confirmed restart?' : 'Choose a local workspace using the native picker?')
           : (params.useDefault ? '准备稍后确认重启时使用的原默认工作区？' : '使用系统对话框选择本地工作区？') })
         let value
+        dispatched = true
         try { value = await this.select(!!params.useDefault) } catch (error) { throw fail(error?.code === 'WORKSPACE_ROOT_PEERS' ? error.code : 'WORKSPACE_ROOT_INVALID', 'The selected workspace could not be prepared; the active workspace is unchanged') }
         await checkGrant()
-        if (value.status === 'cancelled') throw fail('CANCELLED', 'No workspace was selected')
-        if (value.status !== 'ok' || !boundedId(value.selectionId)) throw fail('WORKSPACE_ROOT_INVALID', 'The selected workspace was not accepted')
+        if (value?.status === 'cancelled') throw fail('CANCELLED', 'No workspace was selected')
+        if (!plain(value) || value.status !== 'ok' || !boundedId(value.selectionId)) throw fail('WORKSPACE_ROOT_INVALID', 'The selected workspace was not accepted')
         return envelope({ rootHandle: grant.rootHandle, selectionHandle: this.issue(grant, 'selection', value.selectionId), displayName: value.displayName, isDefault: !!value.isDefault })
       }
       if (method.name === 'workspace.root.activate') {
@@ -365,9 +374,13 @@ export class WorkspaceAutomationHost {
           ? 'Restart into the selected workspace? The normal close checks still apply and automation must be approved again.'
           : '重启并进入所选工作区？常规关闭检查仍然生效，自动化需要重新批准。' })
         let value
+        grant.handles.delete(params.selectionHandle)
+        dispatched = true
         try { value = await this.activate(selectionId) } catch (error) { throw fail(error?.code === 'WORKSPACE_ROOT_PEERS' ? error.code : 'WORKSPACE_ROOT_INVALID', 'The workspace restart was not accepted') }
-        if (value?.status && value.status !== 'ok') throw fail('WORKSPACE_ROOT_INVALID', 'The workspace restart was not accepted')
-        return envelope({ restarting: !!value.restarting, requiresFreshApproval: true })
+        await checkGrant()
+        if (!plain(value) || (value.status !== undefined && value.status !== 'ok') || typeof value.restarting !== 'boolean')
+          throw fail('WORKSPACE_ROOT_INVALID', 'The workspace restart was not accepted')
+        return envelope({ restarting: value.restarting, requiresFreshApproval: true })
       }
       if (method.name === 'settings.get') {
         const result = await call('settings.get'); await checkGrant()
@@ -386,7 +399,12 @@ export class WorkspaceAutomationHost {
     const receipt = { fingerprint, promise: null }
     grant.receipts.set(params.mutationId, receipt)
     grant.mutationActive = params.mutationId
-    receipt.promise = work().finally(() => { if (grant.mutationActive === params.mutationId) grant.mutationActive = undefined })
+    receipt.promise = work().catch(error => {
+      // Inspection, validation and approval cannot commit a write. After dispatch
+      // even a timeout may hide a successful commit, so preserve its receipt.
+      if (!dispatched && grant.receipts.get(params.mutationId) === receipt) grant.receipts.delete(params.mutationId)
+      throw error
+    }).finally(() => { if (grant.mutationActive === params.mutationId) grant.mutationActive = undefined })
     return receipt.promise
   }
 }

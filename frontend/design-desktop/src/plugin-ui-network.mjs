@@ -27,7 +27,8 @@ const restrictedV6 = new BlockList()
 for (const [address, prefix] of [
   ['::', 128], ['::1', 128], ['::', 96], ['::ffff:0:0', 96], ['::ffff:0:0:0', 96],
   ['64:ff9b::', 96], ['64:ff9b:1::', 48], ['100::', 64],
-  ['2001::', 32], ['2001:db8::', 32], ['2002::', 16],
+  ['2001::', 32], ['2001:2::', 48], ['2001:20::', 28], // benchmarking and ORCHIDv2
+  ['2001:db8::', 32], ['2002::', 16], ['3fff::', 20],
   ['fc00::', 7], ['fe80::', 10], ['fec0::', 10], ['ff00::', 8],
 ]) restrictedV6.addSubnet(address, prefix, 'ipv6')
 
@@ -108,11 +109,15 @@ export function hasWildcardAllowedDomain(domains) {
     domains.some(domain => typeof domain === 'string' && domain.trim() === '*')
 }
 
+function safeUrlPath(pathname) {
+  let decoded
+  try { decoded = decodeURIComponent(pathname) } catch { return false }
+  return !/[\\\p{Cc}]/u.test(decoded) && !decoded.split('/').some(part => part === '..' || part === '.')
+}
+
 function normalizePathPrefix(pathname) {
   if (!pathname || pathname === '/') return null
-  if (pathname.includes('\\') || pathname.includes('\0')) return undefined
-  const parts = pathname.split('/')
-  if (parts.some(part => part === '..' || part === '.')) return undefined
+  if (!safeUrlPath(pathname)) return undefined
   const stripped = pathname.endsWith('/') ? pathname.slice(0, -1) : pathname
   return stripped || null
 }
@@ -144,6 +149,21 @@ export function allowedPatterns(domains) {
   })
 }
 
+// Validate declarations before storing them. The compatibility '*' marker is
+// not itself a network grant. Fetch and navigation still apply separate rules.
+export function validManifestDomain(value) {
+  if (typeof value !== 'string' || !value || value.length > 200 || /[\s\p{Cc}\p{Bidi_Control}\\?#]/u.test(value)) return false
+  if (value === 'none' || value === '*') return true
+  if (/^https?:\/\/(?:localhost|127\.0\.0\.1)(?::[0-9]{1,5})?(?:\/.*)?$/i.test(value)) {
+    const rule = parseNavigationRule(value)
+    const path = value.slice(value.indexOf('://') + 3).replace(/^[^/]*/, '')
+    return Boolean(rule?.loopback && rule.port !== '0' && normalizePathPrefix(path) !== undefined)
+  }
+  const rule = parseAllowedPattern(value)
+  if (!rule || rule.host.length > 253 || rule.host.split('.').some(part => part.length > 63 || part.startsWith('-') || part.endsWith('-'))) return false
+  try { return new URL('https://' + rule.host).hostname === rule.host } catch { return false }
+}
+
 function parseNavigationRule(domain) {
   const trimmed = domain.trim()
   if (!trimmed || trimmed === 'none' || trimmed === '*') return null
@@ -162,7 +182,7 @@ function parseNavigationRule(domain) {
   }
   let url
   try { url = new URL(normalized) } catch { return null }
-  if (url.username || url.password || url.search || url.hash) return null
+  if (url.username || url.password || url.search || url.hash || url.port === '0') return null
   if (url.protocol !== 'https:' && url.protocol !== 'http:') return null
   const host = checkedUrlHostname(url)
   if (!host) return null
@@ -202,7 +222,7 @@ export function createPluginUiNavigationPolicy(domains) {
   function parseUrl(input) {
     let url
     try { url = input instanceof URL ? new URL(input.href) : new URL(String(input)) } catch { return null }
-    if (url.username || url.password) return null
+    if (url.username || url.password || url.port === '0' || !safeUrlPath(url.pathname)) return null
     if (url.protocol !== 'http:' && url.protocol !== 'https:') return null
     const host = checkedUrlHostname(url)
     if (!host) return null
@@ -247,10 +267,7 @@ export function isPublicHttpsUrl(value) {
   const bare = checkedUrlHostname(url)
   if (!bare || url.protocol !== 'https:' || url.username || url.password || url.port ||
       isIP(bare) || BLOCKED_HOSTNAMES.has(bare) || bare.endsWith('.localhost')) return false
-  let decodedPath
-  try { decodedPath = decodeURIComponent(url.pathname) } catch { return false }
-  if (decodedPath.includes('\\') || decodedPath.includes('\0') || decodedPath.split('/').includes('..')) return false
-  return true
+  return safeUrlPath(url.pathname)
 }
 
 function matchesPatterns(url, patterns) {
@@ -269,13 +286,14 @@ const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/
 const FORBIDDEN_UI_HEADERS = new Set([...FORBIDDEN_REQ_HEADERS, 'origin', 'referer'])
 
 function checkedRequestHeaders(rawHeaders, accept) {
-  const headers = {}
+  const headers = Object.create(null)
   if (rawHeaders !== undefined && rawHeaders !== null) {
     if (typeof rawHeaders !== 'object' || Array.isArray(rawHeaders)) throw denial()
     for (const [rawKey, rawValue] of Object.entries(rawHeaders)) {
       if (Object.keys(headers).length >= 20) throw denial()
       const key = rawKey.toLowerCase()
-      if (!HEADER_NAME.test(rawKey) || FORBIDDEN_UI_HEADERS.has(key)) continue
+      if (!HEADER_NAME.test(rawKey) || FORBIDDEN_UI_HEADERS.has(key) || Object.hasOwn(headers, key) ||
+          ['__proto__', 'constructor', 'prototype'].includes(key)) throw denial()
       if (typeof rawValue !== 'string' || rawValue.length > 4000 || /[\u0000-\u001f\u007f]/.test(rawValue)) throw denial()
       headers[key] = rawValue
     }
@@ -351,6 +369,8 @@ function fetchPublicHttps(request, address, family, signal, open, { requireCors 
     if (request.body != null) {
       outgoingHeaders['content-length'] = String(Buffer.byteLength(request.body, 'utf8'))
     }
+    // Enforce the limit on the actual options after host-controlled fields.
+    if (Object.keys(outgoingHeaders).length > 20) throw denial()
     const outgoing = open(request.url, {
       method: request.method, agent: false, signal,
       servername: request.url.hostname,
@@ -412,6 +432,8 @@ function fetchPublicHttps(request, address, family, signal, open, { requireCors 
 }
 
 export function createPluginUiNetwork(domains, { allowWrites = false, lookup = systemLookup, request = httpsRequest, maxRedirects = 3 } = {}) {
+  if (!Number.isInteger(maxRedirects) || maxRedirects < 0 || maxRedirects > MAX_REDIRECTS)
+    throw new TypeError('Invalid plugin network policy')
   const patterns = allowedPatterns(domains)
   const hasWildcard = hasWildcardAllowedDomain(domains)
   const owner = new AbortController()
@@ -442,11 +464,15 @@ export function createPluginUiNetwork(domains, { allowWrites = false, lookup = s
           }
           if (current.redirect === 'error') throw denial()
           if (current.redirect === 'manual') {
-            return {
-              status: result.status,
-              headers: result.location ? { ...result.headers, location: result.location } : result.headers,
-              url: current.url.href, base64: '',
+            const headers = {}
+            if (result.location) {
+              if (result.location.length > 2000 || /\p{Cc}/u.test(result.location)) throw denial()
+              let target
+              try { target = new URL(result.location, current.url) } catch { throw denial() }
+              if (!matchesPatterns(target, patterns)) throw denial()
+              headers.location = result.location
             }
+            return { status: result.status, headers, url: current.url.href, base64: '' }
           }
           if (hop === maxRedirects || !result.location) throw denial()
           redirected = true
@@ -462,7 +488,7 @@ export function createPluginUiNetwork(domains, { allowWrites = false, lookup = s
             delete nextHeaders['proxy-authorization']
             delete nextHeaders.cookie
           }
-          const dropBody = result.status === 303 || ((result.status === 301 || result.status === 302) && current.method === 'POST')
+          const dropBody = (result.status === 303 && current.method !== 'HEAD') || ((result.status === 301 || result.status === 302) && current.method === 'POST')
           if (dropBody) delete nextHeaders['content-type']
           current = {
             url: nextUrl,
@@ -529,7 +555,7 @@ export function createPluginRuntimeNetwork({
             delete nextHeaders.authorization
             delete nextHeaders['proxy-authorization']
           }
-          const dropBody = result.status === 303 || ((result.status === 301 || result.status === 302) && current.method === 'POST')
+          const dropBody = (result.status === 303 && current.method !== 'HEAD') || ((result.status === 301 || result.status === 302) && current.method === 'POST')
           if (dropBody) delete nextHeaders['content-type']
           current = {
             url: nextUrl,

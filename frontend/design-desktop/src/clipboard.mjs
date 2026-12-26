@@ -1,5 +1,7 @@
 // Electron 44 uses asynchronous ClipboardItem representations. MIME keys are
 // authored here; renderer payloads cannot select file/OS clipboard formats.
+import { canonicalBase64DecodedLength } from './canonical-base64.mjs'
+
 const FORMA = 'web application/x-forma-nodes-v1'
 // The editor's Copy as PNG command writes this representation at 2×.
 const PNG = 'web application/x-forma-png-v1'
@@ -30,6 +32,50 @@ function extractFigmaClipboard(html) {
   return figmaMeta && figmaMeta.length % 4 !== 1 && BASE64_RE.test(figmaMeta)
     ? { figma, figmaMeta }
     : { figma }
+}
+
+// Read quoted attributes of actual start tags only. Plain text, comments,
+// raw-text elements and quoted examples inside another attribute are inert.
+function formaAttributes(html) {
+  const result = {}
+  if (!/data-forma-(?:nodes|png)/i.test(html)) return result
+  const tags = /<!--|<([a-z][a-z0-9:-]*)(?=[\s/>])/gi
+  const attribute = /\s+([^\s"'=<>/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|[^\s"'=<>]+))?/y
+  for (let match; (match = tags.exec(html));) {
+    if (!match[1]) {
+      const end = html.indexOf('-->', tags.lastIndex)
+      if (end === -1) break
+      tags.lastIndex = end + 3
+      continue
+    }
+    let pos = tags.lastIndex
+    const found = {}
+    for (;;) {
+      attribute.lastIndex = pos
+      const pair = attribute.exec(html)
+      if (!pair) break
+      pos = attribute.lastIndex
+      const name = pair[1].toLowerCase()
+      if (name !== 'data-forma-nodes' && name !== 'data-forma-png') continue
+      const value = pair[2] ?? pair[3]
+      if (canonicalBase64DecodedLength(value) > 0) found[name] = value
+    }
+    while (pos < html.length && /\s/.test(html[pos])) pos++
+    if (html[pos] === '/') pos++
+    if (html[pos] !== '>') break
+    tags.lastIndex = pos + 1
+    if (/^(?:script|style|textarea|title)$/i.test(match[1])) {
+      const closing = new RegExp('</' + match[1] + '\\s*>', 'ig')
+      closing.lastIndex = tags.lastIndex
+      if (!closing.exec(html)) break
+      tags.lastIndex = closing.lastIndex
+    } else {
+      result.graph ??= found['data-forma-nodes']
+      result.png ??= found['data-forma-png']
+      if (result.graph) break
+    }
+  }
+  return result
 }
 
 function extractInlineSvg(html) {
@@ -64,7 +110,7 @@ function extractInlineSvg(html) {
         .replace(/<(?:head|style|script)\b[^>]*>[\s\S]*?<\/(?:head|style|script)>/gi, '')
         .replace(/<(?:meta|link)\b[^>]*>/gi, '')
       // Do not let a decorative inline <svg> icon inside copied webpage prose/images hijack paste.
-      if (/<(?:img|p|h[1-6]|article|section|main|nav|header|footer|ul|ol|li|table|tr|td|th|blockquote|pre|code|form)\b/i.test(rest)) {
+      if (/<(?:svg|img|p|h[1-6]|article|section|main|nav|header|footer|ul|ol|li|table|tr|td|th|blockquote|pre|code|form)\b/i.test(rest)) {
         return null
       }
       const outsideText = rest.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim()
@@ -76,6 +122,7 @@ function extractInlineSvg(html) {
 }
 
 export async function writeDesignClipboard(clipboard, ClipboardItem, nativeImage, value, maxBytes) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid clipboard content')
   const entries = Object.values(value)
   if (!entries.length || entries.some(v => typeof v !== 'string')) throw new Error('Invalid clipboard content')
   if (entries.reduce((n, v) => n + Buffer.byteLength(v), 0) > maxBytes) throw fail()
@@ -84,7 +131,7 @@ export async function writeDesignClipboard(clipboard, ClipboardItem, nativeImage
   if (value.html !== undefined) types['text/html'] = value.html
   if (value.rtf !== undefined) types['text/rtf'] = value.rtf
   if (value.forma) types[FORMA] = value.forma
-  if (value.svg) { types['image/svg+xml'] = value.svg; types['text/html'] = value.svg }
+  if (value.svg) { types['image/svg+xml'] = value.svg; types['text/html'] ??= value.svg }
   if (value.image) {
     const bytes = pngBytes(value.image, nativeImage)
     const blob = new Blob([bytes], { type: 'image/png' })
@@ -94,7 +141,7 @@ export async function writeDesignClipboard(clipboard, ClipboardItem, nativeImage
   if (!Object.keys(types).length) throw new Error('Invalid clipboard content')
   await clipboard.write([new ClipboardItem(types)])
 }
-export async function readDesignClipboard(clipboard,maxBytes) {
+export async function readDesignClipboard(clipboard,maxBytes,nativeImage) {
   const items=await clipboard.read()
   if(!Array.isArray(items)||items.length>16)throw fail()
   for(const item of items) {
@@ -124,15 +171,14 @@ export async function readDesignClipboard(clipboard,maxBytes) {
     let rtf
     if(item.types.includes('text/html')){
       const html=await text('text/html')
-      const graph=/data-forma-nodes=["']([A-Za-z0-9+/=]+)["']/.exec(html)?.[1]
+      const { graph, png } = formaAttributes(html)
       if(graph)return{forma:Buffer.from(graph,'base64').toString('utf8')}
       const figma=extractFigmaClipboard(html)
       if(figma)return figma
       inlineSvg=extractInlineSvg(html)
-      htmlPng=/data-forma-png=["']([A-Za-z0-9+/=]+)["']/.exec(html)?.[1]
+      htmlPng=png
       plainHtml=html
     }
-    if(item.types.includes('text/rtf'))rtf=await text('text/rtf')
     if(item.types.includes('image/svg+xml'))return{svg:await text('image/svg+xml')}
     if(inlineSvg)return{svg:inlineSvg}
     for(const mime of RASTER_MIMES){
@@ -142,7 +188,11 @@ export async function readDesignClipboard(clipboard,maxBytes) {
         return {image:`data:${mime};base64,`+bytes.toString('base64')}
       }
     }
-    if(htmlPng)return{image:'data:image/png;base64,'+htmlPng}
+    if(htmlPng && nativeImage && canonicalBase64DecodedLength(htmlPng)<=24*1024*1024){
+      const image='data:image/png;base64,'+htmlPng
+      try { pngBytes(image,nativeImage); return { image } } catch { /* Keep the original HTML carrier. */ }
+    }
+    if(item.types.includes('text/rtf'))rtf=await text('text/rtf')
     if(plainHtml!==undefined||rtf!==undefined){
       return {
         ...(plainHtml!==undefined?{html:plainHtml}:{}),

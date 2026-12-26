@@ -92,6 +92,8 @@ export const DOCUMENT_BYTE_LIMIT = Math.floor(DOCUMENT_MEMORY_BYTES / DOCUMENT_R
 // document and the editing snapshot. Use the disk-backed source route before
 // a single JS string becomes the bottleneck. No document can raise the budget.
 export function useFileBackedSource(extension, size, allowance = DOCUMENT_BYTE_LIMIT) {
+  if (typeof extension !== 'string') return false
+  extension = extension.toLowerCase()
   if (extension === '.json') return size > allowance
   if (extension !== '.sketch') return false
   return size * 2 + Math.ceil(size / 3) * 8 > allowance
@@ -100,7 +102,7 @@ export function useFileBackedSource(extension, size, allowance = DOCUMENT_BYTE_L
 export const DOCUMENT_TRANSFER_BYTES = DOCUMENT_BYTE_LIMIT * 2 + 64 * 1024
 // Strip dynamic-loader, Node runtime injection, and Electron host variables
 // before spawning native child processes.
-const DANGEROUS_CHILD_ENV_RE = /^(?:ELECTRON_.*|NODE_OPTIONS|LD_PRELOAD|LD_LIBRARY_PATH|DYLD_.*)$/i
+const DANGEROUS_CHILD_ENV_RE = /^(?:ELECTRON_.*|NODE_OPTIONS|NODE_EXTRA_CA_CERTS|OPENSSL_CONF|LD_AUDIT|LD_PRELOAD|LD_LIBRARY_PATH|DYLD_.*)$/i
 export const sanitizeChildEnvironment = env => Object.fromEntries(
   Object.entries(env || {}).filter(([key]) => !DANGEROUS_CHILD_ENV_RE.test(key)),
 )
@@ -144,6 +146,7 @@ const ucs2Units = new Uint16Array(ucs2Scratch.buffer, 0, STRING_SCAN_BLOCK)
 const PLAIN_JSON_ASCII = /^[\x20-\x21\x23-\x5b\x5d-\x7e]*$/
 
 export function jsonStringBytes(value, limit = DOCUMENT_BYTE_LIMIT) {
+  if (!Number.isSafeInteger(limit) || limit < 0) throw new TypeError('Invalid document working-memory allowance')
   const len = value.length
   if (len + 2 > limit) throw Error('Document exceeds the available working-memory allowance')
   let count = 2
@@ -209,6 +212,7 @@ export function jsonStringBytes(value, limit = DOCUMENT_BYTE_LIMIT) {
 }
 
 export function assertDocumentSerialization(value, limit = DOCUMENT_BYTE_LIMIT) {
+  if (!Number.isSafeInteger(limit) || limit < 0) throw new TypeError('Invalid document working-memory allowance')
   let bytes = 0
   const ancestors = new Set()
   // Parallel value/flag stacks avoid allocating an object per visited node.

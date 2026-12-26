@@ -1,5 +1,22 @@
 import { useEffect, useLayoutEffect, useRef, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react'
 
+/** Chromium can report keyCode 229 even before isComposing flips. */
+export function isCompositionKey(event: Pick<KeyboardEvent, 'isComposing' | 'keyCode'>) {
+  return event.isComposing || event.keyCode === 229
+}
+
+export function isPlainKey(event: ReactKeyboardEvent) {
+  return !event.defaultPrevented && !isCompositionKey(event.nativeEvent) &&
+    !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey
+}
+
+export function primaryBackdropPress(event: React.PointerEvent, close: () => void) {
+  event.stopPropagation()
+  if (event.target !== event.currentTarget) return
+  event.preventDefault()
+  if (event.button === 0 && event.isPrimary !== false) close()
+}
+
 const NON_TEXT_INPUT_TYPES = new Set([
   'button', 'checkbox', 'color', 'file', 'hidden', 'image', 'radio', 'range', 'reset', 'submit',
 ])

@@ -666,3 +666,47 @@ test('SQLite framing transfers a prepaid reservation through pressure without do
     client, 'bad', 'save', {}, input), { code: 'TOO_LARGE' })
   assert.equal(budget.bytes, 0)
 })
+
+test('startup expiry releases admission after writes, preserves late correlation and blocks id reuse', async t => {
+  const fixture = fake({ respond: false })
+  let bytes = 0
+  const transferBudget = { reserve(n) { bytes += n; return () => { bytes -= n } } }
+  const client = new Sidecar('backend', 'recovery', { ...fixture, timeoutMs: 10, startupTimeoutMs: 10, transferBudget })
+  t.after(() => client.stop())
+  await assert.rejects(client.requestFrame('workspace.list', 'bad', 'not a buffer', 12), { code: 'INVALID_REQUEST' })
+  const ids = []
+  for (let i = 0; i < 9; i++) {
+    const wait = client.request('workspace.list')
+    ids.push([...client.pending.keys()].at(-1))
+    await assert.rejects(wait, { code: 'BACKEND_TIMEOUT', recoverable: true })
+    assert.equal(client.admittedCount, 0)
+    assert.equal(client.pendingBytes, 0)
+    assert.equal(bytes, 0)
+  }
+  await assert.rejects(client.requestFrame('health', ids[0], Buffer.from('{}'), 2), { code: 'INVALID_REQUEST' })
+  const retry = client.request('health')
+  const id = [...client.pending.keys()].at(-1)
+  for (const expired of ids) {
+    client.applyResponse({ desktopScheduling: { id: expired, phase: 'queued' } })
+    client.applyResponse({ id: expired, result: {} })
+  }
+  assert.equal(client.admittedCount, 1)
+  client.applyResponse({ id, result: true })
+  assert.equal(await retry, true)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(client.admittedCount, 0)
+  assert.equal(bytes, 0)
+})
+
+test('unterminated panic lines survive child close on the unavailable event and pending request', async () => {
+  const fixture = fake({ respond: false })
+  const client = new Sidecar('backend', 'recovery', fixture)
+  const request = client.request('health')
+  let failure
+  client.on('unavailable', error => { failure = error })
+  fixture.process.stderr.write('FUTUREOX_NATIVE_PANIC role=sidecar code=NO_NEWLINE_PANIC')
+  fixture.process.emit('exit', 1, null)
+  fixture.process.emit('close', 1, null)
+  await assert.rejects(request, { code: 'BACKEND_UNAVAILABLE', panicCode: 'NO_NEWLINE_PANIC' })
+  assert.equal(failure.panicCode, 'NO_NEWLINE_PANIC')
+})

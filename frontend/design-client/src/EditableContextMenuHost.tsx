@@ -66,35 +66,9 @@ export function deferBlurForEditableContextMenu(
   eventOrInput: { target: EventTarget | null; relatedTarget: EventTarget | null; currentTarget: EventTarget | null } | HTMLElement | null,
   onAbandon: () => void,
 ): (() => void) | null {
-  if (eventOrInput === null || eventOrInput instanceof HTMLElement) {
-    const input = eventOrInput
-    const doc = input?.ownerDocument ?? (typeof document === 'undefined' ? null : document)
-    if (!doc) return () => {}
-    let settled = false
-    const cleanup = () => {
-      if (settled) return
-      settled = true
-      doc.removeEventListener('pointerdown', onPointerDown, true)
-      doc.removeEventListener('focusin', onFocusIn, true)
-    }
-    const finish = (target: EventTarget | null) => {
-      cleanup()
-      if (target !== input) onAbandon()
-    }
-    const onPointerDown = (event: PointerEvent) => {
-      if ((event.target as Element | null)?.closest?.('.editable-context-menu')) return
-      finish(event.target)
-    }
-    const onFocusIn = (event: FocusEvent) => {
-      if ((event.target as Element | null)?.closest?.('.editable-context-menu')) return
-      finish(event.target)
-    }
-    doc.addEventListener('pointerdown', onPointerDown, true)
-    doc.addEventListener('focusin', onFocusIn, true)
-    return cleanup
-  }
-  if (!isEditableContextMenuBlur(eventOrInput)) return null
-  const container = eventOrInput.currentTarget as Element | null
+  const direct = eventOrInput === null || eventOrInput instanceof HTMLElement
+  if (!direct && !isEditableContextMenuBlur(eventOrInput)) return null
+  const container = direct ? eventOrInput : eventOrInput.currentTarget as Element | null
   const doc = container?.ownerDocument ?? (typeof document === 'undefined' ? null : document)
   if (!doc) return () => {}
   let settled = false
@@ -131,7 +105,8 @@ export function deferBlurForEditableContextMenu(
     settle(false)
   }
   const onMenuClose = () => {
-    queueMicrotask(() => settle(true))
+    if (direct) settle(true)
+    else queueMicrotask(() => settle(true))
   }
   doc.addEventListener('focusin', onFocusIn, true)
   doc.addEventListener('pointerdown', onPointerDown, true)
@@ -145,12 +120,16 @@ function editableTarget(target: EventTarget | null): EditableTarget | null {
   const element = target.closest('input, textarea, [contenteditable=""], [contenteditable="true"]')
   if (!element) return null
   if (element instanceof HTMLInputElement) {
-    return TEXT_INPUT_TYPES.has((element.type || 'text').toLowerCase()) && !element.disabled && !element.readOnly ? element : null
+    return TEXT_INPUT_TYPES.has((element.type || 'text').toLowerCase()) && !element.disabled ? element : null
   }
-  if (element instanceof HTMLTextAreaElement) return element.disabled || element.readOnly ? null : element
+  if (element instanceof HTMLTextAreaElement) return element.disabled ? null : element
   if (element instanceof HTMLElement && (element.isContentEditable ||
       element.getAttribute('contenteditable') === '' || element.getAttribute('contenteditable') === 'true')) return element
   return null
+}
+
+function isReadOnly(target: EditableTarget) {
+  return (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) && target.readOnly
 }
 
 function selectionFor(target: EditableTarget): { start: number; end: number } | null {
@@ -234,13 +213,14 @@ export function EditableContextMenuHost() {
       const nativeTextCommand = typeof desktopBridge()?.performTextCommand === 'function'
       // Evaluate every command flag once for this menu, after the target owns
       // focus. Rendering never queries document state again.
+      const writable = !isReadOnly(target)
       const flags = {
-        canUndo: commandEnabled('undo'),
-        canRedo: commandEnabled('redo'),
-        canCut: hasSelection,
+        canUndo: writable && commandEnabled('undo'),
+        canRedo: writable && commandEnabled('redo'),
+        canCut: writable && hasSelection,
         canCopy: hasSelection && (!rangeSupported || nativeTextCommand || commandEnabled('copy')),
-        canPaste: nativeTextCommand || commandEnabled('paste'),
-        canDelete: hasSelection,
+        canPaste: writable && (nativeTextCommand || commandEnabled('paste')),
+        canDelete: writable && hasSelection,
         canSelectAll: commandEnabled('selectAll'),
       }
       activeEditableMenuTarget = target
@@ -270,7 +250,8 @@ export function EditableContextMenuHost() {
       try {
         if (!state.target.isConnected) return
         try { state.target.focus({ preventScroll: true }) } catch { return }
-        if (document.activeElement !== state.target) return
+        if (document.activeElement !== state.target || state.target.matches(':disabled')) return
+        if (command !== 'copy' && command !== 'selectAll' && isReadOnly(state.target)) return
         try {
           if (state.target instanceof HTMLInputElement || state.target instanceof HTMLTextAreaElement) {
             if (state.selection && command !== 'undo' && command !== 'redo' && command !== 'selectAll') {

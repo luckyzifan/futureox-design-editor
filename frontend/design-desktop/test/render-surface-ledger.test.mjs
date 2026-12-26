@@ -70,3 +70,13 @@ test('aggregate saturation is explicit and uncategorized resource aliases still 
  const c=texture(128,8,4,a.resource),out=snapshot([{mask:0,items:[a,c]}])
  assert.equal(out.failureSurfaceMetadataConflictCount,1)
 })
+
+test('valid and invalid aliases conflict in both observation orders without counting negative bytes', () => {
+ const valid = texture(1024), invalid = texture(-10, 4, 4, valid.resource)
+ for (const items of [[invalid, valid], [valid, invalid]]) {
+  const out = snapshot([{ mask: 1, items }])
+  assert.equal(out.failureSurfaceInvalidCount, 1)
+  assert.equal(out.failureSurfaceMetadataConflictCount, 1)
+  assert.equal(out.failureSurfaceUniqueBytes, 1024)
+ }
+})

@@ -83,6 +83,8 @@ export class Sidecar extends EventEmitter {
     this.closing = false
     this.inputEnded = false
     this.pending = new Map()
+    // Correlate late startup receipts without retaining expired request payloads.
+    this.expiredStartupIds = new Set()
     this.parts = []
     this.assembler = new DocumentFrameAssembler(DOCUMENT_TRANSFER_BYTES)
     this.bufferBytes = 0
@@ -115,9 +117,10 @@ export class Sidecar extends EventEmitter {
     // stdout already delivers a Buffer; reuse it instead of copying every chunk
     // (a large document response would otherwise be copied once more here).
     this.child.stdout.on('data', (chunk) => this.consume(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)))
-    this.child.stderr.on('data', createNativePanicStderrScanner(({ code }) => {
-      this.panicCode = code
-    }))
+    const scanPanic = createNativePanicStderrScanner(({ code }) => { this.panicCode = code })
+    this.child.stderr.on('data', scanPanic)
+    this.child.stderr.once('end', scanPanic.flush)
+    this.child.stderr.once('close', scanPanic.flush)
     this.child.stderr.on('error', () => {})
     this.child.stdin.on('drain', () => { this.writeBlocked = false; this.flushWrites() })
     this.child.stdin.on('error', () =>
@@ -134,6 +137,7 @@ export class Sidecar extends EventEmitter {
       // Wait for close: stdout can still contain the accurate commit response after exit.
     })
     this.child.on('close', () => {
+      scanPanic.flush()
       this.closed = true
       this.exited = true
       // A complete reply can still be on the codec worker when EOF arrives.
@@ -224,10 +228,11 @@ export class Sidecar extends EventEmitter {
     this.startupPending = false
     if (Object.hasOwn(response, 'desktopScheduling')) {
       const event=response.desktopScheduling, pending=this.pending.get(event?.id)
-      if(Object.keys(response).length!==1 || !event || Object.keys(event).length!==2 || !pending ||
+      if(Object.keys(response).length!==1 || !event || Object.keys(event).length!==2 ||
+        (!pending && !this.expiredStartupIds.has(event.id)) ||
         !['queued','running'].includes(event.phase)) throw Error('Invalid scheduling receipt')
       // A read we already timed out and cancelled may still report progress.
-      if (pending.expired) return
+      if (!pending || pending.expired) return
       if(event.phase==='queued' && pending.phase!=='submitted' ||
         event.phase==='running' && pending.phase!=='queued') throw Error('Invalid scheduling receipt')
       clearTimeout(pending.timer);pending.phase=event.phase
@@ -241,9 +246,10 @@ export class Sidecar extends EventEmitter {
       }, event.phase==='queued'?this.queueTimeoutMs:this.executionTimeout(pending.method))
       return
     }
+    if (!!response.error === Object.hasOwn(response, 'result')) throw new Error('Invalid response')
+    if (this.expiredStartupIds.delete(response.id)) return
     const pending = this.pending.get(response.id)
-    if (!pending || !!response.error === Object.hasOwn(response, 'result'))
-      throw new Error('Invalid response')
+    if (!pending) throw new Error('Invalid response')
     clearTimeout(pending.timer)
     if (pending.expired) {
       // The caller already received a structured timeout. Consume the late
@@ -366,9 +372,10 @@ export class Sidecar extends EventEmitter {
   requestFrame(method, id, frame, wireBytes) {
     if (this.stopped || this.closing) return Promise.reject(failure('BACKEND_UNAVAILABLE', 'Backend unavailable'))
     if (this.admittedCount >= 8) return Promise.reject(failure('BUSY', 'Backend queue full'))
-    if (typeof method !== 'string' || typeof id !== 'string' || id.length < 1 || id.length > 128 || this.pending.has(id))
+    if (typeof method !== 'string' || typeof id !== 'string' || id.length < 1 || id.length > 128 || this.pending.has(id) ||
+        this.expiredStartupIds.has(id) || !Buffer.isBuffer(frame))
       return Promise.reject(failure('INVALID_REQUEST', 'Invalid prepared SQLite frame'))
-    if (!Buffer.isBuffer(frame) || !Number.isSafeInteger(wireBytes) || wireBytes < 2 || frame.length > DOCUMENT_TRANSFER_BYTES || wireBytes > DOCUMENT_TRANSFER_BYTES)
+    if (!Number.isSafeInteger(wireBytes) || wireBytes < 2 || frame.length > DOCUMENT_TRANSFER_BYTES || wireBytes > DOCUMENT_TRANSFER_BYTES)
       return Promise.reject(failure('TOO_LARGE', 'Document exceeds the available working-memory allowance'))
     const bytes = Math.max(frame.length, wireBytes, responseReservation(method))
     if (this.pendingBytes + bytes > this.maxPendingBytes) return Promise.reject(failure('BUSY', 'Backend aggregate byte budget full'))
@@ -379,6 +386,11 @@ export class Sidecar extends EventEmitter {
   }
 
   enqueue(method, id, frame, bytes, { bestEffort = false, release } = {}) {
+    // Bound late-reply correlation even if the child never finishes opening.
+    if (this.expiredStartupIds.size + this.pending.size >= 64) {
+      release?.()
+      return Promise.reject(failure('BUSY', 'Backend startup backlog full'))
+    }
     if (release) this.transferLeases.add(release)
     return new Promise((resolve, reject) => {
       const startupGrace = this.startupPending ? this.startupTimeoutMs : 0
@@ -402,11 +414,21 @@ export class Sidecar extends EventEmitter {
   // The SQLite backend opens its workspace before it can read requests. A
   // slow recovery must not be killed mid-way and restarted from zero on the
   // next retry, so the waiting request gets a recoverable timeout while the
-  // process stays alive; its late scheduling/reply retires the expired entry.
+  // process stays alive. Retire the reservation once stdin releases its buffers;
+  // only a transmitted id needs to survive until the late reply.
   expireStartup(pending) {
     pending.expired = true
     clearTimeout(pending.timer)
     this.startupDeadline = 0
+    this.pending.delete(pending.id)
+    if (pending.sent) {
+      this.expiredStartupIds.add(pending.id)
+    } else {
+      this.writeQueue = this.writeQueue.filter(item => item.pending !== pending)
+      pending.written = true
+    }
+    pending.completed = true
+    this.releaseBytes(pending)
     const outcomeUnknown = pending.sent && writeMethods.has(pending.method)
     pending.reject(Object.assign(
       failure('BACKEND_TIMEOUT', 'Backend startup did not finish within the startup window'),
@@ -468,11 +490,14 @@ export class Sidecar extends EventEmitter {
     for (const pending of this.pending.values()) {
       clearTimeout(pending.timer)
       const outcomeUnknown = pending.sent && writeMethods.has(pending.method)
-      pending.reject(Object.assign(failure(error.code, error.message), { outcomeUnknown }))
+      pending.reject(Object.assign(failure(error.code, error.message), {
+        outcomeUnknown, ...(error.panicCode ? { panicCode: error.panicCode } : {}),
+      }))
       // Prevent late writable callbacks from releasing the cleared ledger twice.
       pending.released = true
     }
     this.pending.clear()
+    this.expiredStartupIds.clear()
     this.assembler.clear()
     this.writeQueue = []
     this.pendingBytes = 0

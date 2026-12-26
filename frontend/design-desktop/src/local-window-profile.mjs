@@ -3,7 +3,9 @@
 // Every deletion fails closed on strict realpath containment and non-symlink checks.
 import path from 'node:path'
 import {
+  constants,
   copyFileSync,
+  renameSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -134,25 +136,28 @@ export function seedLocalWindowProfile(primaryProfile, peerProfile) {
 
   const copyRegularFile = (sourceFile, targetFile) => {
     let info
-    try { info = lstatSync(sourceFile) } catch { return }
-    if (info.isSymbolicLink() || !info.isFile()) { budget.skipped++; return }
+    try { info = lstatSync(sourceFile) } catch { return false }
+    if (info.isSymbolicLink() || !info.isFile()) { budget.skipped++; return false }
     if (budget.files + 1 > SEED_MAX_FILES || budget.bytes + info.size > SEED_MAX_BYTES) {
       budget.skipped++
-      return
+      return false
     }
     try {
       mkdirSync(path.dirname(targetFile), { recursive: true, mode: 0o700 })
-      copyFileSync(sourceFile, targetFile)
+      copyFileSync(sourceFile, targetFile, constants.COPYFILE_EXCL)
+      if (lstatSync(targetFile).size !== info.size) throw new Error('Storage changed during seed')
       budget.files++
       budget.bytes += info.size
       budget.copied++
+      return true
     } catch {
       budget.skipped++
+      return false
     }
   }
 
   const copyTree = (sourceDir, targetDir, depth = 0) => {
-    if (depth > 4) return
+    if (depth > 4) return false
     let info
     try { info = lstatSync(sourceDir) } catch { return }
     if (info.isSymbolicLink() || !info.isDirectory()) { budget.skipped++; return }
@@ -163,16 +168,43 @@ export function seedLocalWindowProfile(primaryProfile, peerProfile) {
       if (entry.isSymbolicLink()) { budget.skipped++; continue }
       const from = path.join(sourceDir, entry.name)
       const to = path.join(targetDir, entry.name)
-      if (entry.isDirectory()) copyTree(from, to, depth + 1)
-      else if (entry.isFile()) copyRegularFile(from, to)
+      if (entry.isDirectory()) {
+        if (!copyTree(from, to, depth + 1)) return false
+      } else if (!entry.isFile() || !copyRegularFile(from, to)) return false
     }
+    return true
   }
 
   for (const filename of SEED_SINGLE_FILES) {
     copyRegularFile(path.join(sourceRoot, filename), path.join(targetRoot, filename))
   }
   for (const segments of SEED_PARTITION_DIRS) {
-    copyTree(path.join(sourceRoot, ...segments), path.join(targetRoot, ...segments))
+    // CURRENT, the manifest and all tables are one unit. Publish the
+    // partition only after every ordinary file has fit and copied safely.
+    const previous = { ...budget }
+    let staging
+    try {
+      let source = sourceRoot
+      for (const part of segments) {
+        source = path.join(source, part)
+        if (!lstatSync(source).isDirectory()) throw new Error('Unsafe storage directory')
+      }
+      staging = mkdtempSync(path.join(targetRoot, '.seed-'))
+      if (!copyTree(source, staging)) throw new Error('Incomplete local storage')
+      let parent = targetRoot
+      for (const part of segments.slice(0, -1)) {
+        parent = path.join(parent, part)
+        try { mkdirSync(parent, { mode: 0o700 }) } catch (error) { if (error.code !== 'EEXIST') throw error }
+        if (!lstatSync(parent).isDirectory()) throw new Error('Unsafe storage directory')
+      }
+      renameSync(staging, path.join(parent, segments.at(-1)))
+      staging = undefined
+    } catch (error) {
+      const skipped = budget.skipped + budget.copied - previous.copied
+      Object.assign(budget, previous, { skipped: Math.max(skipped, previous.skipped + (error.code === 'ENOENT' ? 0 : 1)) })
+    } finally {
+      if (staging) rmSync(staging, { recursive: true, force: true })
+    }
   }
   return { copied: budget.copied, skipped: budget.skipped }
 }

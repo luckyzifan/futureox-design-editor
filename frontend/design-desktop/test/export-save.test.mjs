@@ -490,7 +490,7 @@ const WEBM_VIDEO_HEADER = Buffer.from([
   0x42, 0x85, 0x81, 0x02,
 ])
 const MP4_VIDEO_BYTES = Buffer.concat([MP4_VIDEO_HEADER, Buffer.from([0x00, 0x00, 0x00, 0x08, 0x6d, 0x6f, 0x6f, 0x76])])
-const WEBM_VIDEO_BYTES = Buffer.concat([WEBM_VIDEO_HEADER, Buffer.from('webm-segment-payload')])
+const WEBM_VIDEO_BYTES = Buffer.concat([WEBM_VIDEO_HEADER, Buffer.from('18538067ff1549a96680', 'hex')])
 
 function mp4HeaderWithBrand(brand) {
   const bytes = Buffer.from(MP4_VIDEO_HEADER)

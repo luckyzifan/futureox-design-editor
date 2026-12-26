@@ -5,12 +5,12 @@
 export const DEEP_LINK_SCHEME = 'futureox-design'
 const MAX_DEEP_LINK_LENGTH = 512
 const DOCUMENT_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-const SAFE_NODE_ID = /^[A-Za-z0-9._:-]{1,128}$/
+const SAFE_NODE_ID = /^(?!\.{1,2}$)[A-Za-z0-9._:-]{1,128}$/
 
 export function parseDeepLinkUrl(rawUrl) {
-  if (typeof rawUrl !== 'string') return null
+  if (typeof rawUrl !== 'string' || rawUrl.length > MAX_DEEP_LINK_LENGTH || /\p{Cc}/u.test(rawUrl)) return null
   const trimmed = rawUrl.trim()
-  if (!trimmed || trimmed.length > MAX_DEEP_LINK_LENGTH || /[\u0000-\u001f\u007f]/.test(trimmed)) return null
+  if (!trimmed) return null
   const prefix = `${DEEP_LINK_SCHEME}:`
   if (!trimmed.toLowerCase().startsWith(prefix)) return null
 
@@ -25,7 +25,6 @@ export function parseDeepLinkUrl(rawUrl) {
 
   let documentId
   try { documentId = decodeURIComponent(rawDocumentId) } catch { return null }
-  if (!DOCUMENT_UUID.test(documentId)) return null
 
   let nodeId
   let pageId
@@ -38,17 +37,27 @@ export function parseDeepLinkUrl(rawUrl) {
     const nodeValues = params.getAll('node-id')
     if (nodeValues.length > 1) return null
     if (nodeValues.length === 1) {
-      if (!SAFE_NODE_ID.test(nodeValues[0])) return null
       nodeId = nodeValues[0]
     }
     const pageValues = params.getAll('page-id')
     if (pageValues.length > 1) return null
     if (pageValues.length === 1) {
-      if (!SAFE_NODE_ID.test(pageValues[0])) return null
       pageId = pageValues[0]
     }
   }
 
+  return checkedLink({ documentId, pageId, nodeId })
+}
+
+function checkedLink(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value) ||
+      Object.getPrototypeOf(value) !== Object.prototype ||
+      Object.keys(value).some(key => !['documentId', 'pageId', 'nodeId'].includes(key))) return null
+  const { documentId, pageId, nodeId } = value
+  if (typeof documentId !== 'string' || !DOCUMENT_UUID.test(documentId)) return null
+  for (const id of [pageId, nodeId]) {
+    if (id !== undefined && (typeof id !== 'string' || !SAFE_NODE_ID.test(id))) return null
+  }
   return Object.freeze({
     documentId,
     ...(pageId !== undefined ? { pageId } : {}),
@@ -61,14 +70,26 @@ export function parseDeepLinkUrl(rawUrl) {
  * shutdown is pending until the host explicitly flushes them again. */
 export function createDeepLinkQueue({ canSchedule, isClosing, canDeliver, hasReadyWindow, focusWindow, openWindow, deliver, reportError }) {
   const pending = []
+  let opening = false, flushing = false
   const same = (a, b) => a.documentId === b.documentId && a.pageId === b.pageId && a.nodeId === b.nodeId
   const flush = () => {
-    if (!pending.length || !canDeliver() || isClosing()) return false
-    for (const link of pending.splice(0)) deliver(link)
-    return true
+    if (flushing || !pending.length) return false
+    flushing = true
+    try {
+      while (pending.length && canDeliver() && !isClosing()) {
+        deliver(pending[0])
+        pending.shift()
+      }
+      return pending.length === 0
+    } catch (error) {
+      reportError?.(error)
+      return false
+    } finally {
+      flushing = false
+    }
   }
   const enqueue = rawUrl => {
-    const link = typeof rawUrl === 'string' ? parseDeepLinkUrl(rawUrl) : rawUrl
+    const link = typeof rawUrl === 'string' ? parseDeepLinkUrl(rawUrl) : checkedLink(rawUrl)
     if (!link) return false
     if (!pending.some(item => same(item, link))) {
       if (pending.length >= 16) return false
@@ -78,8 +99,13 @@ export function createDeepLinkQueue({ canSchedule, isClosing, canDeliver, hasRea
       if (hasReadyWindow()) {
         focusWindow()
         flush()
-      } else {
-        void openWindow().then(() => flush()).catch(reportError)
+      } else if (!opening) {
+        opening = true
+        void (async () => {
+          try { await openWindow() } catch (error) { reportError?.(error); return }
+          finally { opening = false }
+          flush()
+        })()
       }
     }
     return true

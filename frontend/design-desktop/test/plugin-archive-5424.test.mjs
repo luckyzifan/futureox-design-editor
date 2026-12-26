@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import { crc32 } from 'node:zlib'
+import { createPluginDirectoryHost, extractPluginArchiveBytes, materializePluginSourceFallback, parseDeclaredPluginManifest } from '../src/plugin-package.mjs'
 import { createDesktopPluginHost } from '../src/ipc-plugin-handlers.mjs'
 
 function buildZip(entries) {
@@ -261,4 +262,52 @@ test('#5424 invalid plugin archives fail closed without touching existing plugin
     await disposeHost(state)
     await removeRoot(root)
   }
+})
+
+const sampleManifest = { name: 'Example', id: 'sample.example', api: '1.0.0', main: 'dist/code.js' }
+
+test('manifest rejects malformed domains and prototype names without granting development origins', () => {
+  const parse = patch => parseDeclaredPluginManifest(JSON.stringify({ ...sampleManifest, ...patch }))
+  for (const key of ['allowedDomains', 'devAllowedDomains']) {
+    for (const bad of ['', ' ', 'file:///bad', 'javascript:void(0)', 'https://ok.example\r\nX: 1',
+      'http://public.example', 'https://example.org:0', 'https://example.org@elsewhere.net', 'https://-bad.test', 'https://example.org/a/../b']) {
+      assert.throws(() => parse({ networkAccess: { [key]: ['api.example.org', bad] } }), /Invalid plugin manifest/, bad)
+    }
+  }
+  for (const name of ['__proto__', 'constructor', 'prototype']) {
+    assert.throws(() => parse({ ui: { main: 'ui.html', [name]: 'ui.html' } }), /Invalid plugin UI name/)
+  }
+  const parsed = parse({ networkAccess: { allowedDomains: ['https://api.example.org/v1'], devAllowedDomains: ['http://localhost:3000'] } })
+  assert.deepEqual(parsed.allowedDomains, ['https://api.example.org/v1'])
+  assert.equal(Object.hasOwn(parsed, 'devAllowedDomains'), false)
+})
+
+test('classic JavaScript fallback still builds each missing UI from local source', async () => {
+  const parsed = parseDeclaredPluginManifest(JSON.stringify({ ...sampleManifest, ui: { main: 'dist/ui.html', other: 'dist/options.html' } }))
+  const files = new Map([['src/code.js', 'figma.closePlugin()'], ['src/ui.html', '<script src="./app.js"></script>'],
+    ['src/app.js', 'console.log("local UI")'], ['src/options.html', '<p>Options</p>']])
+  await materializePluginSourceFallback(parsed, files)
+  assert.equal(files.has(parsed.main), false)
+  assert.match(files.get('dist/ui.html').toString(), /local UI/)
+  assert.doesNotMatch(files.get('dist/ui.html').toString(), /src=/)
+  assert.equal(files.get('dist/options.html').toString(), '<p>Options</p>')
+})
+
+test('archive rejects reserved identity claims and unsafe nested paths before installation', async t => {
+  for (const name of ['dir/__proto__/test.js', 'dir/test\u001f.js', 'nested/\u202efile.js']) {
+    assert.throws(() => extractPluginArchiveBytes(buildZip([[name, 'x']])), /unsafe/)
+  }
+  const dir = await mkdtemp(path.join(tmpdir(), 'plugin-identity-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const archive = path.join(dir, 'plugin.zip')
+  const host = createPluginDirectoryHost()
+  const writePlugin = id => writeFile(archive, buildZip([['manifest.json', JSON.stringify({ ...sampleManifest, id })],
+    ['dist/code.js', 'figma.closePlugin()']]))
+  for (const prefix of ['local-folder:', 'futureox.local.folder:']) {
+    await writePlugin(prefix + 'a'.repeat(64))
+    await assert.rejects(host.takeArchive(archive), /Reserved local plugin id/)
+  }
+  await writePlugin(undefined)
+  const installed = await host.takeArchive(archive)
+  assert.match(JSON.parse(installed.manifestText).id, /^futureox\.local\.folder:/)
 })

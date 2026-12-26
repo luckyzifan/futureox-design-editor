@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { Readable } from 'node:stream'
 import test from 'node:test'
-import { createPluginRuntimeNetwork, createPluginUiNetwork, isPublicSuffixHost, isRestrictedIp, isTransparentProxyFakeIp } from '../src/plugin-ui-network.mjs'
+import { createPluginRuntimeNetwork, createPluginUiNavigationPolicy, createPluginUiNetwork, isPublicSuffixHost, isRestrictedIp, isTransparentProxyFakeIp } from '../src/plugin-ui-network.mjs'
 import { createPluginUiHost } from '../src/plugin-ui.mjs'
 
 const url = 'https://cdn.example.test/icon'
@@ -269,4 +269,67 @@ test('#4938 transparent proxy fake-IP (198.18.0.0/15) is admitted for allowliste
   const uiRes = await uiNet.fetch({ url: 'https://api.sampleapis.com/countries/countries', method: 'GET', accept: 'application/json' })
   assert.equal(uiRes.status, 200)
   assert.equal(Buffer.from(uiRes.base64, 'base64').toString('utf8'), '[{"name":"France"}]')
+})
+
+test('plugin navigation checks decoded paths, named loopback ports and redirect bounds', () => {
+  const policy = createPluginUiNavigationPolicy(['https://cdn.example.test/v1', '*'])
+  assert.equal(policy.allows('https://cdn.example.test/v1/icon%20one'), true)
+  for (const path of ['..%2Fprivate', 'a%5c..%5cprivate', '%00', '%ff']) {
+    assert.equal(policy.allows('https://cdn.example.test/v1/' + path), false)
+    assert.equal(policy.allows('http://localhost:4004/' + path), false)
+  }
+  assert.equal(policy.allows('http://localhost:0/'), false)
+  assert.equal(createPluginUiNavigationPolicy(['http://localhost:0']).allows('http://localhost:0/'), false)
+  for (const maxRedirects of [Infinity, -1, 1.5, 6]) {
+    assert.throws(() => createPluginUiNetwork(pattern, { maxRedirects }), /Invalid plugin network policy/)
+  }
+  for (const ip of ['2001:2::1', '2001:20::1', '2001:2f::1', '3fff::1']) assert.equal(isRestrictedIp(ip), true)
+})
+
+function localTransport(replies) {
+  const calls = []
+  return {
+    calls,
+    lookup: async () => [{ address: publicAddress, family: 4 }],
+    request(address, options, callback) {
+      calls.push(options)
+      const reply = replies.shift() ?? {}
+      const headers = { 'access-control-allow-origin': '*', ...reply.headers }
+      return Object.assign(new EventEmitter(), { end: () => callback(incoming({ ...reply, headers })) })
+    },
+  }
+}
+
+test('manual redirects always return headers and never disclose a disallowed target', async () => {
+  const transport = localTransport([{ status: 302 }, { status: 302, headers: { location: '/public' } },
+    { status: 302, headers: { location: 'http://127.0.0.1/' } }])
+  const ui = createPluginUiNetwork(pattern, transport)
+  const manual = { ...query, redirect: 'manual' }
+  assert.deepEqual((await ui.fetch(manual)).headers, {})
+  assert.deepEqual((await ui.fetch(manual)).headers, { location: '/public' })
+  await assert.rejects(ui.fetch(manual), { code: 'PLUGIN_NETWORK_DENIED' })
+  assert.equal(transport.calls.length, 3)
+})
+
+test('both plugin fetch paths preserve HEAD across 303 and never deliver a body', async () => {
+  for (const ui of [true, false]) {
+    const transport = localTransport([{ status: 303, headers: { location: '/next' } }])
+    const broker = ui ? createPluginUiNetwork(pattern, transport) : createPluginRuntimeNetwork(transport)
+    const response = await broker.fetch({ url, method: 'HEAD' }, pattern)
+    assert.deepEqual(transport.calls.map(call => call.method), ['HEAD', 'HEAD'])
+    assert.equal(response.base64, '')
+  }
+})
+
+test('invalid request headers fail before transport and the outgoing header limit includes host headers', async () => {
+  const transport = localTransport([])
+  const broker = createPluginUiNetwork(pattern, transport)
+  const headersOf = count => Object.fromEntries(Array.from({ length: count }, (_, i) => ['x-test-' + i, 'a']))
+  for (const headers of [{ Cookie: 'value' }, { Host: 'host' }, { 'Bad\r\nKey': 'x' }, { X: 'a', x: 'b' },
+    { ['__proto__']: 'reserved' }, headersOf(18), headersOf(20)]) {
+    await assert.rejects(broker.fetch({ url, headers }), { code: 'PLUGIN_NETWORK_DENIED' })
+  }
+  assert.equal(transport.calls.length, 0)
+  await broker.fetch({ url, headers: headersOf(17) })
+  assert.equal(Object.keys(transport.calls[0].headers).length, 20)
 })

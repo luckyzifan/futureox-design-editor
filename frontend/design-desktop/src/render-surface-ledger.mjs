@@ -57,7 +57,11 @@ export function snapshotSurfaceLedger(input) {
    entry={texture,mask:0,bytes:0,width:0,height:0,invalid:false,conflict:false,observed:false,tag:surfaceAllocationTag(),alias:false,pinned:false,material:false,coverage:false};unique.set(identity,entry)
   }
   const bytes=own(texture,'bytes'),width=own(texture,'width'),height=own(texture,'height')
-  if(!integer(bytes,MAX_BYTES)||!integer(width,1e9)||!integer(height,1e9)){entry.invalid=true;return}
+  if(!integer(bytes,MAX_BYTES)||!integer(width,1e9)||!integer(height,1e9)){
+   if(entry.observed)entry.conflict=true
+   entry.invalid=true;return
+  }
+  if(entry.invalid)entry.conflict=true
   if(entry.observed&&(entry.bytes!==bytes||entry.width!==width||entry.height!==height))entry.conflict=true
   if(bytes>=entry.bytes){entry.bytes=bytes;entry.width=width;entry.height=height}
   entry.observed=true;entry.mask|=mask;entry.alias ||= input.aliases(texture)>1;entry.pinned ||= !!input.pinned(texture)
