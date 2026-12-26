@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react'
+import { isPlainKey } from './modal-keyboard'
 import type { FocusEvent, KeyboardEvent, PointerEvent } from 'react'
 
 // Delay playback until release so holding Space can pan without playing a frame.
@@ -25,8 +26,9 @@ export function useTimelinePan() {
 
   return {
     onKeyDownCapture(event: KeyboardEvent<HTMLDivElement>) {
-      if (event.nativeEvent.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
-          (event.target as Element).closest('input,select,textarea,[contenteditable=true],.animation-track-expand,.animation-subtrack-add')) return
+      const target = event.target as HTMLElement
+      if (!isPlainKey(event) || target.isContentEditable ||
+          target.closest('input,select,textarea,button,a,[role=button],[role=slider],[role=menuitem],[contenteditable]:not([contenteditable=false]),.animation-track-expand,.animation-subtrack-add')) return
       const el = event.currentTarget
       if (event.key === 'Escape' && held.current) {
         reset()
@@ -36,7 +38,7 @@ export function useTimelinePan() {
           dragged.current = false
           el.dataset.panning = 'ready'
         }
-      } else if (event.key.startsWith('Arrow') && !(event.target as Element).closest('[role=slider]')) {
+      } else if (event.key.startsWith('Arrow')) {
         if (event.key === 'ArrowLeft') el.scrollLeft -= 40
         if (event.key === 'ArrowRight') el.scrollLeft += 40
         if (event.key === 'ArrowUp') el.scrollTop -= 40
@@ -75,9 +77,10 @@ export function useTimelinePan() {
       event.currentTarget.scrollTop = start.top + start.y - event.clientY
     },
     onPointerUpCapture(event: PointerEvent<HTMLDivElement>) {
-      if (pan.current?.id !== event.pointerId) return
+      if (!pan.current || pan.current.id !== event.pointerId) return
       event.stopPropagation()
       pan.current = null
+      if (event.currentTarget.hasPointerCapture?.(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId)
       event.currentTarget.dataset.panning = 'ready'
     },
     onPointerCancelCapture() { if (pan.current) reset() },
