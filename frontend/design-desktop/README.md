@@ -100,6 +100,13 @@ This test setting is stripped from the renderer environment. Each fresh process
 has a 1536 MiB working-set limit and a 60 s wall-clock limit (180 s for glass
 with texture). The OS graphics driver may reuse its shader cache.
 
+The Windows Electron pass also runs `--check-windows-samplers`. It builds
+the managed material, point and index samplers in both orders on separate
+hardware devices and compares all RGBA32F words for integer and fractional
+coordinates, including taps outside the image. An integer sample must agree
+with the input texture. The reported build times cover three probe pipelines
+and include driver cache effects. Measure application startup separately.
+
 Run the same FIG fixture in two isolated Electron profiles from this directory.
 The first launch uses `--core-cpu-only` and requires a nonempty CPU bitmap.
 The second requires native-density GPU presentation and a hardware WebGPU
@@ -267,6 +274,23 @@ displayed frame run ahead of `exactShadowOver` and `analyticSolidFragment`:
 CORE_GPU_COLD_START_PROGRAMS=off npm start   # generic entries and eager first-frame batching on Windows
 CORE_GPU_COLD_START_PROGRAMS=on npm start    # explicit enable on Windows GPU launches
 ```
+
+Both Windows paths specialize the material sampler when the draw uses exact
+floating-point sampling. The native renderer keeps distinct pipeline slots for
+the general and exact texture and analytic glass cases. The WebGPU compositor
+uses the managed flag pinned by `PaintBindings` to fold the same branch and the
+point and index variants, including scalar coverage. Each variant retains the
+four taps, coordinate computation and exact reduction. Byte draws keep their
+original selection. This limits expansion of unused code during translation
+to HLSL. See Microsoft's [HLSL optimization guidance](https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/dx-graphics-hlsl-optimize)
+and [pipeline state overview](https://learn.microsoft.com/en-us/windows/win32/direct3d12/managing-graphics-pipeline-state-in-direct3d-12).
+
+The desktop kernel loader reads each response once. For known lengths it
+fills one contiguous buffer while passing admitted views to
+[`WebAssembly.compileStreaming`](https://developer.mozilla.org/en-US/docs/WebAssembly/Reference/JavaScript_interface/compileStreaming_static).
+The same bytes support identity checks and buffered compilation if the streaming
+compiler stops early. The 64 MiB Wasm ceiling applies to actual bytes even when
+a header is absent or inaccurate. An aborted fetch cannot publish a module.
 
 For every pipeline constant the driver binds (a compositor mode) and every
 literal argument it passes, the module keeps a clone of the entry with the

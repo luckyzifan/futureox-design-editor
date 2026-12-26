@@ -298,17 +298,60 @@ test('an incompatible dynamic uniform alignment fails explicitly before any comm
   driver.dispose(); expect(boundary.live.size).toBe(0)
 })
 
+test.each(['complete', 'lost', 'reject'])('a background periodic fence retires only the covered live epoch (%s)', async outcome => {
+  const { boundary, driver } = await createDriver(true)
+  await driver.prepareScene(empty)
+  const target = driver.create(8, 8)
+  const submit = async () => {
+    driver.begin(new Float32Array(0))
+    driver.clear(target)
+    await driver.finish(target, empty.extent, 8, 8, false, undefined, false)
+  }
+  try {
+    if (outcome === 'reject') boundary.rejectWait(true)
+    else boundary.holdWait()
+    for (let i = 0; i < 4; i++) await submit()
+    const fence = (driver as any).periodicFence
+    expect(fence.epoch).toBe(4)
+    expect(driver.completedResourceEpoch).toBe(0)
+    boundary.rejectWait(false)
+    await submit()
+    expect(driver.resourceEpoch).toBe(5)
+    expect(driver.completedResourceEpoch).toBe(0)
+    if (outcome === 'lost') {
+      boundary.device.destroy()
+      await Promise.resolve()
+    }
+    boundary.releaseWait()
+    const failure = await fence.completion
+    expect(driver.completedResourceEpoch).toBe(outcome === 'complete' ? 4 : 0)
+    if (outcome === 'reject') {
+      expect(failure.error).toBeDefined()
+      await submit()
+      await submit()
+      await expect(submit()).rejects.toThrow('completion rejection')
+      expect(driver.completedResourceEpoch).toBe(0)
+    } else expect(failure).toBeUndefined()
+  } finally {
+    boundary.releaseWait()
+    boundary.rejectWait(false)
+    driver.dispose()
+  }
+})
+
 test('completed epochs distinguish async finish, fences, rejected waits, abort and device loss', async () => {
   const { boundary, driver } = await createDriver(true)
   await driver.prepareScene(empty)
   const target = driver.create(8, 8)
+  const before = boundary.counts().waits
   for (let i = 1; i <= 4; i++) {
     driver.begin(new Float32Array(0)); driver.clear(target)
     await driver.finish(target, empty.extent, 8, 8, false, undefined, false)
     expect(driver.resourceEpoch).toBe(i)
     expect(driver.completedResourceEpoch).toBe(i === 4 ? 4 : 0)
   }
-  expect(driver.stats().queueWaits.reasons.periodic.completed).toBe(1)
+  expect(boundary.counts().waits - before).toBe(1)
+  expect(driver.stats().queueWaits.reasons.periodic.started).toBe(0)
   expect(driver.stats().queueWaits.pendingResourceEpochs).toBe(0)
   driver.begin(new Float32Array(0)); driver.clear(target)
   boundary.rejectWait(true)
@@ -578,6 +621,7 @@ test.each([true, false])('a same-device native pose keeps pending textures until
   f.prefix.scratchBytes = 0
   try {
     await f.driver.prepareScene({ ...empty, interactionRetained: true, nativeInteraction: true, interactionFixedMask: fixedMask })
+    const before = f.boundary.counts().waits
     for (let i = 1; i <= 3; i++) {
       const result = await f.finish()
       expect(result.gpuTile).toBeDefined()
@@ -587,7 +631,8 @@ test.each([true, false])('a same-device native pose keeps pending textures until
     }
     await f.finish()
     expect(f.driver.completedResourceEpoch).toBe(4)
-    expect(f.driver.stats().queueWaits.reasons.periodic.completed).toBe(1)
+    expect(f.boundary.counts().waits - before).toBe(1)
+    expect(f.driver.stats().queueWaits.reasons.periodic.started).toBe(0)
     expect(f.driver.stats().queueWaits.reasons.interaction.started).toBe(0)
     await f.finish(false)
     expect(f.driver.stats().queueWaits.reasons.interaction.completed).toBe(1)

@@ -446,11 +446,38 @@ const STRAIGHT_SHADOW_CORNERS =
 const LOOP_SHADOW_CORNERS =
   'var corners:array<vec4<f32>,4>;\n for(var corner:u32=0u;corner<4u;corner=corner+1u){corners[corner]=exactShadowValue(p+vec2<f32>(f32(corner&1u),f32(corner>>1u)));}\n let shadow=bsCorner4(corners[0],corners[1],corners[2],corners[3]);'
 
+// PaintBindings pins u(60).x to one for every managed draw. Fold only the
+// known terminal sample branches before Dawn inlines the unused arithmetic.
+// Keep the literal arguments from the assembled shader (including coverage
+// routing), and leave changed or unfamiliar function shapes untouched.
+function managedSamplerBodies(code: string): string {
+  const edits: Edit[] = []
+  const guard = 'if(u(60).x>0.5){'
+  const samplers = /^fn (materialSample|smp(?:Index)?|coverage_smp(?:Index)?_[ABCD])\(/gm
+  for (const match of code.matchAll(samplers)) {
+    const open = code.indexOf('{', match.index)
+    if (open < 0) continue
+    const end = closeOf(code, open, '{', '}')
+    const body = code.slice(open + 1, end)
+    const branch = body.indexOf(guard)
+    if (branch < 0 || branch !== body.lastIndexOf(guard)) continue
+    const first = branch + guard.length
+    const last = body.indexOf('}', first)
+    const exact = body.slice(first, last)
+    const rest = body.slice(last + 1).trim()
+    if (!/^return bsBilinear4\([^;{}]+\);$/.test(exact)) continue
+    if (match[1] === 'materialSample' ? !rest.startsWith('let x:f32=addRN(') : !rest.startsWith('return mix(')) continue
+    edits.push({ start: open + 1 + branch, end, text: exact })
+  }
+  return apply(code, edits)
+}
+
 /** Folds the four straight-line channel/corner calls of `bsBilinear4` and
  * `exactShadowOver` into single-call loops for the Windows HLSL/DXC translator,
  * while keeping the shared WGSL sources unrolled on Metal/Vulkan/Web. */
-export function translatorSamplingSource(code: string): string {
-  return code
+export function translatorSamplingSource(code: string, managed = false): string {
+  const source = code.replaceAll('\r\n', '\n')
+  return (managed ? managedSamplerBodies(source) : source)
     .replace(STRAIGHT_BS_BILINEAR4, LOOP_BS_BILINEAR4)
     .replace(STRAIGHT_SHADOW_CORNERS, LOOP_SHADOW_CORNERS)
 }
