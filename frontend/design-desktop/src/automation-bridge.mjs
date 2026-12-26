@@ -53,12 +53,43 @@ const fail = (code, message) => Object.assign(new Error(message), { code })
 const wireError = error => ({ code: typeof error?.code === 'string' ? error.code : 'BRIDGE_ERROR', message: error?.message || 'Local automation failed' })
 const validId = value => typeof value === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(value)
 const validMethod = value => typeof value === 'string' && /^[a-z][a-zA-Z0-9]*(?:\.[a-z][a-zA-Z0-9]*)+$/.test(value) && value.length <= 100
-function allowsLargeInput(request) {
+function isBatchLargeInputOperation(operation) {
+  return operation.method !== 'workspace.importCopy' && LARGE_INPUT_METHODS.has(operation.method)
+}
+function allowsLargeInput(message, standardBytes) {
+  const request = message?.params
   if (LARGE_INPUT_METHODS.has(request?.method)) return true
   const operations = request?.params?.operations
-  return request?.method === 'batch.apply' && Array.isArray(operations) && operations.length > 0 && operations.length <= 500 &&
-    operations.every(operation => ownKeys(operation, ['method', 'params']) && operation.method !== 'batch.apply') &&
-    operations.some(operation => operation.method !== 'workspace.importCopy' && LARGE_INPUT_METHODS.has(operation.method))
+  if (
+    request?.method !== 'batch.apply' ||
+    !Array.isArray(operations) ||
+    operations.length === 0 ||
+    operations.length > 500 ||
+    !operations.every(operation => ownKeys(operation, ['method', 'params']) && operation.method !== 'batch.apply')
+  ) return false
+  let hasLargeOperation = false
+  const strippedOperations = operations.map(operation => {
+    if (isBatchLargeInputOperation(operation)) {
+      hasLargeOperation = true
+      return { method: operation.method, params: {} }
+    }
+    return operation
+  })
+  if (!hasLargeOperation) return false
+  // Enforce the standard 8 MiB budget across the outer envelope and all
+  // non-heavy operations so a dummy large-input op cannot smuggle oversized
+  // ordinary mutations past STANDARD_AUTOMATION_FRAME_BYTES.
+  const strippedMessage = {
+    ...message,
+    params: {
+      ...request,
+      params: {
+        ...request.params,
+        operations: strippedOperations,
+      },
+    },
+  }
+  return Buffer.byteLength(JSON.stringify(strippedMessage)) <= standardBytes
 }
 function usesCaptureExportTimeout(kind, request) {
   if (kind !== 'execute') return false
@@ -91,9 +122,23 @@ function validateEditor(value) {
   return cloned
 }
 
+function validatePositiveFiniteOption(name, value) {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+    throw new RangeError(`${name} must be a positive finite number`)
+  }
+  return value
+}
+
 /** Ephemeral, explicitly enabled local endpoint. No TCP, discovery file, or durable credential. */
 export class LocalAutomationBridge {
-  constructor({ dispatch, workspaceHost, codeConnectHost, codeConnect, onChange = () => {}, onAudit = () => {}, timeoutMs, captureTimeoutMs, frameBytes = MAX_AUTOMATION_FRAME_BYTES, temporaryRoot = tmpdir(), removeDirectory = (dir) => rm(dir, { recursive: true, force: true }), probeUnixSockets = probeUnixDomainSocket }) {
+  constructor({ dispatch, workspaceHost, codeConnectHost, codeConnect, onChange = () => {}, onAudit = () => {}, timeoutMs, captureTimeoutMs, frameBytes = MAX_AUTOMATION_FRAME_BYTES, allowPluginRun = false, allowSketchRun = false, temporaryRoot = tmpdir(), removeDirectory = (dir) => rm(dir, { recursive: true, force: true }), probeUnixSockets = probeUnixDomainSocket }) {
+    const resolvedTimeoutMs = timeoutMs === undefined ? REQUEST_TIMEOUT_MS : validatePositiveFiniteOption('timeoutMs', timeoutMs)
+    const resolvedCaptureTimeoutMs = captureTimeoutMs === undefined
+      ? (timeoutMs === undefined ? CAPTURE_EXPORT_TIMEOUT_MS : resolvedTimeoutMs)
+      : validatePositiveFiniteOption('captureTimeoutMs', captureTimeoutMs)
+    if (typeof frameBytes !== 'number' || !Number.isSafeInteger(frameBytes) || frameBytes <= 0 || frameBytes > MAX_AUTOMATION_FRAME_BYTES) {
+      throw new RangeError(`frameBytes must be a positive integer <= ${MAX_AUTOMATION_FRAME_BYTES}`)
+    }
     this.dispatch = dispatch
     this.probeUnixSockets = probeUnixSockets
     this.workspaceHost = workspaceHost
@@ -102,9 +147,11 @@ export class LocalAutomationBridge {
     this.onChange = onChange
     this.onAudit = onAudit
     this.journal = []
-    this.timeoutMs = timeoutMs ?? REQUEST_TIMEOUT_MS
-    this.captureTimeoutMs = captureTimeoutMs ?? (timeoutMs === undefined ? CAPTURE_EXPORT_TIMEOUT_MS : this.timeoutMs)
+    this.timeoutMs = resolvedTimeoutMs
+    this.captureTimeoutMs = resolvedCaptureTimeoutMs
     this.frameBytes = frameBytes
+    this.allowPluginRun = allowPluginRun === true
+    this.allowSketchRun = allowSketchRun === true
     this.temporaryRoot = temporaryRoot
     this.removeDirectory = removeDirectory
     this.editor = null
@@ -336,7 +383,7 @@ export class LocalAutomationBridge {
       const started = Date.now()
       let audited = false
       try {
-        if (frameBytes > standardBytes && (message?.method !== 'execute' || !allowsLargeInput(message.params))) throw fail('FRAME_TOO_LARGE', 'Only native document/bundled font imports and explicit clipboard pastes may exceed the ordinary request limit')
+        if (frameBytes > standardBytes && (message?.method !== 'execute' || !allowsLargeInput(message, standardBytes))) throw fail('FRAME_TOO_LARGE', 'Only native document/bundled font imports and explicit clipboard pastes may exceed the ordinary request limit')
         if (!ownKeys(message, ['id', 'method', 'params'])) throw fail('INVALID_REQUEST', 'Invalid bridge request')
         if (message.method === 'cancel') {
           if (!authenticated || !ownKeys(message.params, ['requestId']) || !validId(message.params.requestId) || id !== undefined) throw fail('INVALID_REQUEST', 'Invalid cancellation')
@@ -366,7 +413,19 @@ export class LocalAutomationBridge {
         if (message.method !== 'execute') throw fail('METHOD_NOT_FOUND', 'Unknown bridge method')
         const request = message.params
         if (!ownKeys(request, ['id', 'method', 'params', 'expectedRevision', 'documentId', 'session']) || !validMethod(request.method)) throw fail('INVALID_REQUEST', 'Invalid automation request')
+        const editorMethodList = state.editor.methods
+        if (!state.editorMethods || state.editorMethodsSource !== editorMethodList || state.editorMethodsLength !== editorMethodList.length) {
+          const map = new Map()
+          for (let i = 0; i < editorMethodList.length; i++) {
+            const entry = editorMethodList[i]
+            if (!isWorkspaceAutomationMethod(entry.name) && !isCodeConnectAutomationMethod(entry.name)) map.set(entry.name, entry)
+          }
+          state.editorMethods = map
+          state.editorMethodsSource = editorMethodList
+          state.editorMethodsLength = editorMethodList.length
+        }
         if (request.method === 'plugin.run') {
+          if (!this.allowPluginRun && !state.editorMethods.has('plugin.run')) throw fail('METHOD_NOT_FOUND', 'Unknown design automation method')
           if (state.scope !== 'write') throw fail('PERMISSION_DENIED', 'This connection only permits reading')
           if (request.documentId !== state.editor.documentId || request.session !== state.editor.session) throw fail('STALE_SESSION', 'Every request must target the explicitly selected document and session')
           if (!Number.isSafeInteger(request.expectedRevision) || request.expectedRevision < 0) throw fail('REVISION_REQUIRED', 'Writes require the observed expectedRevision')
@@ -380,6 +439,7 @@ export class LocalAutomationBridge {
           return
         }
         if (request.method === 'sketch.run') {
+          if (!this.allowSketchRun && !state.editorMethods.has('sketch.run')) throw fail('METHOD_NOT_FOUND', 'Unknown design automation method')
           if (state.scope !== 'write') throw fail('PERMISSION_DENIED', 'This connection only permits reading')
           if (request.documentId !== state.editor.documentId || request.session !== state.editor.session) throw fail('STALE_SESSION', 'Every request must target the explicitly selected document and session')
           if (!Number.isSafeInteger(request.expectedRevision) || request.expectedRevision < 0) throw fail('REVISION_REQUIRED', 'Writes require the observed expectedRevision')
@@ -391,17 +451,6 @@ export class LocalAutomationBridge {
           audited = true
           send({ id, result })
           return
-        }
-        const editorMethodList = state.editor.methods
-        if (!state.editorMethods || state.editorMethodsSource !== editorMethodList || state.editorMethodsLength !== editorMethodList.length) {
-          const map = new Map()
-          for (let i = 0; i < editorMethodList.length; i++) {
-            const entry = editorMethodList[i]
-            if (!isWorkspaceAutomationMethod(entry.name) && !isCodeConnectAutomationMethod(entry.name)) map.set(entry.name, entry)
-          }
-          state.editorMethods = map
-          state.editorMethodsSource = editorMethodList
-          state.editorMethodsLength = editorMethodList.length
         }
         const method = state.editorMethods.get(request.method) ?? this.workspaceHost?.methods(state.sessionId)?.find(entry => entry.name === request.method) ?? this.codeConnectHost?.methods('write')?.find(entry => entry.name === request.method)
         if (!method) throw fail('METHOD_NOT_FOUND', 'Unknown design automation method')
@@ -528,7 +577,15 @@ export function registerAutomationBridge({ ipcMain, getWindow, assertSender, dia
     assertSender(event, getWindow())
     return codeConnectResult(() => action(value))
   })
-  const bridge = new LocalAutomationBridge({ dispatch: dispatchRenderer, workspaceHost, codeConnectHost, onChange: changed, onAudit: enqueueAudit })
+  const bridge = new LocalAutomationBridge({
+    dispatch: dispatchRenderer,
+    workspaceHost,
+    codeConnectHost,
+    allowPluginRun: typeof figmaMcp === 'function',
+    allowSketchRun: typeof sketchMcp === 'function',
+    onChange: changed,
+    onAudit: enqueueAudit,
+  })
   const figma = typeof figmaMcp === 'function' ? attachFigmaMcp(bridge, figmaMcp) : null
   const sketch = typeof sketchMcp === 'function' ? attachSketchMcp(bridge, sketchMcp) : null
   let editIdentity = '', editRevision = 0

@@ -13,7 +13,7 @@
  * MIT License, Copyright (c) 2026 Cookieboty and contributors): tools only ever
  * unlock forward within a session so the LLM prompt KV cache prefix stays intact.
  */
-import { userPages } from '../fig-document'
+import { protectedPageIds, userPages } from '../fig-document'
 import type { Editor } from '../engine'
 import { relativeLuminance as wcagRelativeLuminance } from './design-linter'
 import type { DesktopBridge, DesignKnowledgeHit, DesignMemoryCategory, DesignMemoryItem } from '../desktop'
@@ -24,7 +24,7 @@ import {
   isUnsupportedBranchingMergeMethod,
 } from '../automation/collaboration-scope'
 import { OperationBackend } from '../../../design-mcp/src/operation-backend.mjs'
-import { agentFence, explainApplyFailure } from './apply-operations'
+import { agentFence, explainApplyFailure, type AgentFence } from './apply-operations'
 import {
   captureDesignAiOwner,
   designAiAnchor,
@@ -110,6 +110,12 @@ export interface ToolExecutionContext {
   signal?: AbortSignal
   /** Per-prompt visible selection override; never mutates editor selection. */
   selection?: readonly string[]
+  /** Fail-closed read-only policy override (e.g. Plan Mode or host read-only enforcement). */
+  readOnly?: boolean
+  /** Observed concurrency fence captured before awaiting model or user approval. */
+  fence?: AgentFence
+  /** Require caller-supplied concurrency fence on mutating Design API tools instead of auto-filling. */
+  requireFence?: boolean
 }
 
 const DOMAIN_TRIGGERS: ReadonlyArray<{ group: ToolDomainGroup; pattern: RegExp }> = [
@@ -146,6 +152,16 @@ export class DesignToolGate {
     this.unlockedTools.add(name)
   }
 
+  isUnlocked(toolOrName: string | Pick<AgentToolSpec, 'name' | 'group'>, group?: ToolDomainGroup): boolean {
+    if (typeof toolOrName === 'string') {
+      return (group !== undefined && (group === 'external_mcp' || this.unlockedGroups.has(group))) ||
+        this.unlockedTools.has(toolOrName)
+    }
+    return toolOrName.group === 'external_mcp' ||
+      this.unlockedGroups.has(toolOrName.group) ||
+      this.unlockedTools.has(toolOrName.name)
+  }
+
   reset(): void {
     this.unlockedGroups.clear()
     this.unlockedGroups.add('core')
@@ -153,8 +169,24 @@ export class DesignToolGate {
   }
 }
 
+function isGateToolUnlocked(gate: DesignToolGate | null | undefined, spec: Pick<AgentToolSpec, 'name' | 'group'>): boolean {
+  if (spec.group === 'external_mcp') return true
+  if (!gate || typeof gate !== 'object') return false
+  if (typeof gate.isUnlocked === 'function') return gate.isUnlocked(spec)
+  return Boolean(gate.unlockedGroups?.has?.(spec.group)) || Boolean(gate.unlockedTools?.has?.(spec.name))
+}
+
+function isProtectedTarget(editor: Editor, id: string): boolean {
+  const doc = editor.state.doc
+  const hidden = protectedPageIds(doc)
+  if (!hidden.size) return false
+  if (hidden.has(id)) return true
+  const pageId = findNodePageId(editor, id)
+  return Boolean(pageId && hidden.has(pageId))
+}
+
 function classifyDesignApiGroup(toolName: string): ToolDomainGroup {
-  if (toolName === 'design_node_find' || toolName === 'design_node_get' || toolName === 'design_batch_apply' || toolName === 'design_history_undo') {
+  if (toolName === 'design_node_find' || toolName === 'design_node_get' || toolName === 'design_batch_preflight' || toolName === 'design_batch_apply' || toolName === 'design_history_undo') {
     return 'core'
   }
   if (/^design_(layout|node_(move|resize|align|distribute|reparent|reorder|order))/.test(toolName)) return 'layout'
@@ -172,6 +204,7 @@ function escapeXml(value: string): string {
 
 function buildMetadataXml(editor: Editor, nodeId?: string, maxNodes = 260): string {
   const doc = editor.state.doc
+  const hidden = protectedPageIds(doc)
   let count = 0
   let truncated = false
   const renderNode = (id: string, indent: string): string => {
@@ -197,16 +230,19 @@ function buildMetadataXml(editor: Editor, nodeId?: string, maxNodes = 260): stri
     return `${indent}<${n.kind} ${attrs.join(' ')}>\n${inner}${indent}</${n.kind}>\n`
   }
 
+  if (nodeId && (hidden.has(nodeId) || (doc.nodes[nodeId] && isProtectedTarget(editor, nodeId)))) {
+    return ''
+  }
   if (nodeId && doc.nodes[nodeId]) {
     const xml = renderNode(nodeId, '')
     return truncated ? `${xml}<!-- truncated at ${maxNodes} nodes -->` : xml
   }
-  const pageTarget = nodeId ? doc.pages.find(p => p.id === nodeId) : undefined
+  const pageTarget = nodeId ? doc.pages.find(p => p.id === nodeId && !hidden.has(p.id)) : undefined
   if (pageTarget) {
     const inner = pageTarget.children.map(cid => renderNode(cid, '  ')).join('')
     return `<canvas id="${escapeXml(pageTarget.id)}" name="${escapeXml(pageTarget.name)}">\n${inner}</canvas>${truncated ? `\n<!-- truncated at ${maxNodes} nodes -->` : ''}`
   }
-  const lines = userPages(doc).map(page => {
+  const lines = userPages(doc).filter(page => !hidden.has(page.id)).map(page => {
     const isCurrent = page.id === editor.state.page
     if (!isCurrent) {
       return `<canvas id="${escapeXml(page.id)}" name="${escapeXml(page.name)}" children="${page.children.length}" />`
@@ -710,11 +746,7 @@ export class DesignMcpBridge {
     const picked: AgentToolSpec[] = []
     const seen = new Set<string>()
     for (const tool of all) {
-      const enabled =
-        gate.unlockedGroups.has(tool.group) ||
-        gate.unlockedTools.has(tool.name) ||
-        tool.group === 'external_mcp'
-      if (enabled && !seen.has(tool.name)) {
+      if (isGateToolUnlocked(gate, tool) && !seen.has(tool.name)) {
         seen.add(tool.name)
         picked.push(tool)
       }
@@ -815,14 +847,27 @@ export class DesignMcpBridge {
     if (!spec) {
       return { ok: false, output: JSON.stringify({ ok: false, error: `Unknown tool: ${name}. Try design_tool_search.` }), error: `Unknown tool: ${name}` }
     }
+    if (!isGateToolUnlocked(gate, spec)) {
+      const msg = `工具 ${name} 尚未在当前会话门禁中解锁，请先调用 design_tool_search 按需解锁。`
+      const payload = { ok: false, code: 'TOOL_LOCKED', tool: name, group: spec.group, error: msg }
+      return { ok: false, data: payload, output: JSON.stringify(payload), error: msg }
+    }
+    if (!spec.readOnly && (options.readOnly === true || (this.editor.readOnly && (spec.source === 'design-api' || spec.source === 'image-ai')))) {
+      const msg = this.editor.readOnly && this.editor.readOnlyMessage
+        ? this.editor.readOnlyMessage
+        : '当前文档或会话处于只读模式，已拒绝写入操作。'
+      const payload = { ok: false, code: 'READ_ONLY', tool: name, error: msg }
+      return { ok: false, data: payload, output: JSON.stringify(payload), error: msg }
+    }
 
     try {
       // 1. High-level Facade & Meta Tools
       if (name === 'get_selection') {
         const fence = agentFence(this.editor)
         const doc = this.editor.state.doc
-        const page = doc.pages.find(p => p.id === this.editor.state.page)
-        const selection = options.selection ?? this.editor.state.selection
+        const hidden = protectedPageIds(doc)
+        const page = doc.pages.find(p => p.id === this.editor.state.page && !hidden.has(p.id))
+        const selection = (options.selection ?? this.editor.state.selection).filter(id => !isProtectedTarget(this.editor, id))
         const nodes = selection
           .map(id => doc.nodes[id])
           .filter((n): n is DesignNode => Boolean(n))
@@ -841,6 +886,11 @@ export class DesignMcpBridge {
 
       if (name === 'get_metadata') {
         const nodeId = typeof args.nodeId === 'string' && args.nodeId.trim() ? args.nodeId.trim() : undefined
+        if (nodeId && isProtectedTarget(this.editor, nodeId)) {
+          const msg = `目标 ${nodeId} 属于受保护的内部/外部库页面，不可读取。`
+          const payload = { ok: false, code: 'PROTECTED_PAGE', error: msg }
+          return { ok: false, data: payload, output: JSON.stringify(payload), error: msg }
+        }
         const xml = buildMetadataXml(this.editor, nodeId)
         const fence = agentFence(this.editor)
         return {
@@ -851,12 +901,24 @@ export class DesignMcpBridge {
       }
 
       if (name === 'get_design_context') {
+        const explicitId = typeof args.nodeId === 'string' && args.nodeId.trim() ? args.nodeId.trim() : undefined
+        if (explicitId && isProtectedTarget(this.editor, explicitId)) {
+          const msg = `目标 ${explicitId} 属于受保护的内部/外部库页面，不可读取。`
+          const payload = { ok: false, code: 'PROTECTED_PAGE', error: msg }
+          return { ok: false, data: payload, output: JSON.stringify(payload), error: msg }
+        }
+        const hidden = protectedPageIds(this.editor.state.doc)
         const targetId =
-          (typeof args.nodeId === 'string' && args.nodeId.trim()) ||
-          (options.selection ?? this.editor.state.selection)[0] ||
-          this.editor.state.doc.pages.find(p => p.id === this.editor.state.page)?.children[0]
+          explicitId ||
+          (options.selection ?? this.editor.state.selection).find(id => !isProtectedTarget(this.editor, id)) ||
+          this.editor.state.doc.pages.find(p => p.id === this.editor.state.page && !hidden.has(p.id))?.children[0]
         if (!targetId) {
           return { ok: true, output: JSON.stringify({ empty: true, message: '当前页面或选区没有图层' }) }
+        }
+        if (isProtectedTarget(this.editor, targetId)) {
+          const msg = `目标 ${targetId} 属于受保护的内部/外部库页面，不可读取。`
+          const payload = { ok: false, code: 'PROTECTED_PAGE', error: msg }
+          return { ok: false, data: payload, output: JSON.stringify(payload), error: msg }
         }
         const node = this.editor.state.doc.nodes[targetId]
         if (!node) {
@@ -876,9 +938,19 @@ export class DesignMcpBridge {
       if (name === 'get_screenshot') {
         const nodeId = typeof args.nodeId === 'string' && args.nodeId.trim()
           ? args.nodeId.trim()
-          : (options.selection ?? this.editor.state.selection)[0]
+          : (options.selection ?? this.editor.state.selection).find(id => !isProtectedTarget(this.editor, id))
+        if (nodeId && isProtectedTarget(this.editor, nodeId)) {
+          const msg = `目标 ${nodeId} 属于受保护的内部/外部库页面，不可截图。`
+          const payload = { ok: false, code: 'PROTECTED_PAGE', error: msg }
+          return { ok: false, data: payload, output: JSON.stringify(payload), error: msg }
+        }
         const scale = typeof args.scale === 'number' && args.scale > 0 && args.scale <= 2 ? args.scale : 1
         const pageId = nodeId ? findNodePageId(this.editor, nodeId) ?? this.editor.state.page : this.editor.state.page
+        if (pageId && isProtectedTarget(this.editor, pageId)) {
+          const msg = `页面 ${pageId} 属于受保护的内部/外部库页面，不可截图。`
+          const payload = { ok: false, code: 'PROTECTED_PAGE', error: msg }
+          return { ok: false, data: payload, output: JSON.stringify(payload), error: msg }
+        }
         try {
           // Capture through the shared product CPU exporter. `design_preview_capture`
           // is only registered on the desktop automation bridge, not on the
@@ -909,10 +981,19 @@ export class DesignMcpBridge {
 
       if (name === 'get_variable_defs') {
         const nodeId = typeof args.nodeId === 'string' && args.nodeId.trim() ? args.nodeId.trim() : undefined
+        if (nodeId && isProtectedTarget(this.editor, nodeId)) {
+          const msg = `目标 ${nodeId} 属于受保护的内部/外部库页面，不可读取变量与样式。`
+          const payload = { ok: false, code: 'PROTECTED_PAGE', error: msg }
+          return { ok: false, data: payload, output: JSON.stringify(payload), error: msg }
+        }
+        if (nodeId && !this.editor.state.doc.nodes[nodeId]) {
+          const msg = `节点 ${nodeId} 不存在`
+          return { ok: false, output: JSON.stringify({ ok: false, error: msg }), error: msg }
+        }
         const [varsRes, stylesRes, nodeRes] = await Promise.all([
           this.backend.callTool('design_variable_list', { params: {} }).catch(() => null),
           this.backend.callTool('design_style_list', { params: {} }).catch(() => null),
-          nodeId ? this.backend.callTool('design_node_get', { params: { nodeId } }).catch(() => null) : Promise.resolve(null),
+          nodeId ? this.backend.callTool('design_node_get', { params: { id: nodeId } }).catch(() => null) : Promise.resolve(null),
         ])
         const listOf = (value: unknown) => Array.isArray(value) ? value : Array.isArray((value as { items?: unknown[] })?.items) ? (value as { items: unknown[] }).items : []
         const rawNode = (nodeRes as { result?: unknown } | null)?.result
@@ -954,8 +1035,8 @@ export class DesignMcpBridge {
         }
         const data = {
           ...(nodeId ? { nodeId } : {}),
-          variables: nodeId && boundIds.size ? variables.filter(item => item && typeof item === 'object' && boundIds.has(String((item as { id?: unknown }).id))) : variables,
-          styles: nodeId && boundIds.size ? styles.filter(item => item && typeof item === 'object' && boundIds.has(String((item as { id?: unknown }).id))) : styles,
+          variables: nodeId ? variables.filter(item => item && typeof item === 'object' && boundIds.has(String((item as { id?: unknown }).id))) : variables,
+          styles: nodeId ? styles.filter(item => item && typeof item === 'object' && boundIds.has(String((item as { id?: unknown }).id))) : styles,
           ...(nodeId ? { bindings: bindings ?? {}, styleRefs: styleRefs ?? {} } : {}),
         }
         return { ok: true, data, output: boundedJson(data) }
@@ -989,10 +1070,19 @@ export class DesignMcpBridge {
       }
 
       if (name === 'design_tool_search') {
-        const query = String(args.query || '').trim().toLowerCase()
-        const limit = Math.min(24, Math.max(1, Number(args.limit) || 12))
+        const query = typeof args.query === 'string' ? args.query.trim().toLowerCase() : ''
         const tokens = query.split(/[\s,._-]+/).filter(Boolean)
         const all = this.allTools()
+        if (!query || !tokens.length) {
+          const msg = '请提供非空的工具搜索关键词（query）。'
+          return {
+            ok: false,
+            data: { unlocked: [], totalCatalog: all.length, code: 'INVALID_QUERY' },
+            output: JSON.stringify({ ok: false, code: 'INVALID_QUERY', error: msg, tools: [] }),
+            error: msg,
+          }
+        }
+        const limit = Math.min(24, Math.max(1, Number(args.limit) || 12))
         const scored = all
           .map(tool => {
             const meta = toolSearchMeta(tool)
@@ -1004,7 +1094,7 @@ export class DesignMcpBridge {
             }
             return { tool, score }
           })
-          .filter(x => x.score > 0 || !query)
+          .filter(x => x.score > 0)
           .sort((a, b) => b.score - a.score)
           .slice(0, limit)
         for (const item of scored) {
@@ -1126,6 +1216,11 @@ export class DesignMcpBridge {
 
       if (name === 'design_parallel_audit') {
         const targetId = typeof args.nodeId === 'string' && args.nodeId.trim() ? args.nodeId.trim() : undefined
+        if (targetId && isProtectedTarget(this.editor, targetId)) {
+          const msg = `目标 ${targetId} 属于受保护的内部/外部库页面，不可审计。`
+          const payload = { ok: false, code: 'PROTECTED_PAGE', error: msg }
+          return { ok: false, data: payload, output: JSON.stringify(payload), error: msg }
+        }
         const report = await runParallelDesignAudit(this.editor, targetId)
         return {
           ok: true,
@@ -1206,7 +1301,7 @@ export class DesignMcpBridge {
       }
 
       // 4. Native 147 Design API Operations via OperationBackend
-      const fence = agentFence(this.editor)
+      const fence = options.fence ?? agentFence(this.editor)
       // Accept the flat form the system prompt advertises (`kind`, `x`, … plus
       // optional documentId/session/expectedRevision) by moving every non-guard
       // field into `params`; an explicit params envelope is forwarded verbatim.
@@ -1220,9 +1315,23 @@ export class DesignMcpBridge {
         callArgs = Object.keys(top).length ? { ...top, params } : { params }
       }
       if (!spec.readOnly) {
-        if (callArgs.documentId === undefined) callArgs.documentId = fence.documentId
-        if (callArgs.session === undefined) callArgs.session = fence.session
-        if (callArgs.expectedRevision === undefined) callArgs.expectedRevision = fence.revision
+        if (options.requireFence === true) {
+          if (
+            typeof callArgs.documentId !== 'string' ||
+            !callArgs.documentId ||
+            !Number.isSafeInteger(callArgs.session) ||
+            !Number.isSafeInteger(callArgs.expectedRevision) ||
+            (callArgs.expectedRevision as number) < 0
+          ) {
+            const msg = '写操作缺少显式并发围栏（documentId / session / expectedRevision）。'
+            const payload = { ok: false, code: 'REVISION_REQUIRED', error: { code: 'REVISION_REQUIRED', message: msg } }
+            return { ok: false, data: payload, output: JSON.stringify(payload), error: msg }
+          }
+        } else {
+          if (callArgs.documentId === undefined) callArgs.documentId = fence.documentId
+          if (callArgs.session === undefined) callArgs.session = fence.session
+          if (callArgs.expectedRevision === undefined) callArgs.expectedRevision = fence.revision
+        }
       }
       const raw = await this.backend.callTool(name, callArgs) as {
         ok?: boolean
