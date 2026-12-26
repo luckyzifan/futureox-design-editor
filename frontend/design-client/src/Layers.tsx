@@ -1100,6 +1100,9 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
   // A session owns one cache; unmount/editor replacement releases it.
   const rowCache = useMemo(() => new LayerRowsCache(), [editor, renderSession])
   const activeTypeFilters = typeFilters.size > 0
+  useEffect(() => {
+    if (!activeTypeFilters && !layerQuery) return rowCache.warmSearch(s.doc, s.page, visualFlow)
+  }, [activeTypeFilters, layerQuery, rowCache, s.doc, s.page, visualFlow])
   // Rows can disappear through search/filter/virtualization without a
   // pointerleave; never leave the canvas painting a ghost layer hover.
   useEffect(() => {

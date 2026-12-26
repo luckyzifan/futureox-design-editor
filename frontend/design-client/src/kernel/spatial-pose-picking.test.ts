@@ -1,5 +1,7 @@
 import { expect, test, vi } from 'vitest'
-import { freezeOwnedDocument } from '../immutable-document'
+import { freezeOwnedDocument, indexPreparedRows } from '../immutable-document'
+import { produceDocumentDraft } from '../document-patch'
+import { createGraphHistory } from './graph-history'
 import { blank, node, type DesignDocument, type Matrix } from '../model'
 import { poseDocumentSource, producePoseDocument } from '../pose-document'
 import { Editor } from '../engine'
@@ -28,6 +30,33 @@ function fullHandoffs(doc: DesignDocument) {
     return spy.mock.calls.length
   } finally { spy.mockRestore() }
 }
+
+test('a flat append requires native admission before it can reuse the projection', () => {
+  const doc = blank()
+  doc.schemaVersion = 38
+  for (let i = 0; i < 520; i++) {
+    const shape = node('rectangle', i, 0, 5, 5)
+    doc.pages[0].children.push(shape.id)
+    doc.nodes[shape.id] = shape
+  }
+  expect(freezeOwnedDocument(doc)).toBe(true)
+  indexPreparedRows(doc)
+  expect(fullHandoffs(doc)).toBe(1)
+  const leaf = node('rectangle')
+  const append = () => produceDocumentDraft(doc, draft => {
+    draft.nodes[leaf.id] = leaf
+    draft.pages[0].children.push(leaf.id)
+  })
+  expect(fullHandoffs(append())).toBe(1)
+  const history = createGraphHistory(doc)
+  try {
+    const committed = history.apply(0, append()).document
+    expect(fullHandoffs(committed)).toBe(0)
+    expect(spatial_projections_json(JSON.stringify(committed))).toBe('{}')
+    expect(history.undo().document).toBe(doc)
+    expect(history.redo().document).toBe(committed)
+  } finally { history.free() }
+})
 
 test('validated flat Editor and display poses avoid a second full WASM handoff', () => {
   const { doc, frame, shape } = fixture()

@@ -1,7 +1,7 @@
 {
   "version": 2,
   "source": "frontend/design-client/src/kernel/render-failure-telemetry.ts",
-  "sourceSha256": "af344c6cc1accb0cc76f2dc9392e9b2c0df061ba9ac4dbddac39ad337362af99",
+  "sourceSha256": "0473c18e510b55028b25dcd39a85ac76b146fdb7efe5f1e27f575387cf1b9145",
   "categories": {
     "0": "unknown",
     "1": "cancellation",
@@ -627,6 +627,11 @@
       "code": 147,
       "category": 3,
       "exactMessage": "Preparation response exceeds 128 MiB"
+    },
+    {
+      "code": 148,
+      "category": 3,
+      "exactMessage": "Sample interval program budget exceeded"
     }
   ],
   "otherCodes": {

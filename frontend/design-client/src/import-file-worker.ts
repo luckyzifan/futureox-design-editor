@@ -1,4 +1,5 @@
 import { assertImportInputBytes } from './import-input-policy'
+import { receivePrepared } from './prepared-node-transfer'
 import { ImportStage, type ImportDiagnostic } from './import-diagnostics'
 import { assertDocumentBytes, documentCapacity, exportDocumentBytes } from './document-capacity'
 import { FIG_WARNING_LIMITS, FIG_WARNINGS_TRUNCATED } from './import-warnings'
@@ -323,6 +324,7 @@ function runFileWorker<T>(
     const cancellation = typeof SharedArrayBuffer !== 'undefined' && rawCancellation instanceof SharedArrayBuffer &&
       rawCancellation.byteLength === 4 ? new Int32Array(rawCancellation) : undefined
     let settled = false
+    let stopRows: (() => void) | undefined
     let timeout: ReturnType<typeof setTimeout> | undefined
     const startedAt = Date.now()
     const maximumDeadline = startedAt + Math.max(timeoutMs, IMPORT_WORKER_MAX_BUDGET_MS)
@@ -338,6 +340,7 @@ function runFileWorker<T>(
     const finish = (error?: unknown, result?: T) => {
       if (settled) return
       settled = true
+      stopRows?.()
       if (error) signalCancellation()
       clearTimeout(timeout)
       signal?.removeEventListener('abort', abort)
@@ -382,7 +385,14 @@ function runFileWorker<T>(
           if ([ImportStage.read, ImportStage.initialize, ImportStage.decode].includes(event.data.importStage)) diagnostic?.stage(event.data.importStage)
           throw new Error(event.data.error || '文件导入失败')
         }
-        finish(undefined, decode(event.data))
+        if (event.data?.kind === 'prepared-rows') {
+          if (!payload || typeof payload !== 'object' || !('prepareRuntime' in payload) || !payload.prepareRuntime)
+            throw new Error('文件导入响应无效')
+          const result = decode(event.data.header)
+          worker.onmessage = null
+          stopRows = receivePrepared(event.data.stream, event.data.header.prepared.document,
+            () => finish(undefined, result), error => finish(error))
+        } else finish(undefined, decode(event.data))
       } catch (error) { finish(error) }
     }
     if (signal?.aborted) { abort(); return }

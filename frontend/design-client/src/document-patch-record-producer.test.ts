@@ -227,7 +227,16 @@ test('a structural edit on a paged document gives what the whole draft gives', (
   const expected = wholeDraft(before, recipe)
   const after = produceDocumentDraft(before, recipe)
   expect(JSON.stringify(after)).toBe(JSON.stringify(expected))
-  // The table changes shape, so the result is a plain frozen table for the engine to capture, as before.
-  expect(pagedDocument(after)).toBe(false)
+  expect(pagedDocument(after)).toBe(true)
+  expect(immutableDocument(after)).toBe(true)
   expect(documentTransitionNodeIds(before, after)).toEqual(new Set(['structural-add', id]))
+})
+
+test('assigning a new key twice preserves its first insertion position', () => {
+  const before = paged()
+  const after = produceDocumentDraft(before, draft => {
+    for (const id of ['first', 'second', 'first']) draft.nodes[id] = { ...node('rectangle'), id }
+  })
+  expect(projectedIds(after).slice(-2)).toEqual(['first','second'])
+  expect(Object.keys(after.nodes)).toEqual(projectedIds(after))
 })
