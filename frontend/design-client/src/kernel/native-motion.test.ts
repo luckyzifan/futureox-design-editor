@@ -69,3 +69,12 @@ test('another preview cannot replace the current surface or shut down its sessio
  expect(a.stop).toHaveBeenCalledOnce()
  expect(a.canvas.hidden).toBe(true)
 })
+
+test('an empty owner map has no chrome, but real overlays must never be covered by a native preview', async()=>{
+ const {motionOverlayEmpty}=await import('./NativeMotionPreview')
+ expect(motionOverlayEmpty({pixelGrid:false,labels:[],transforms:{}})).toBe(true)
+ expect(motionOverlayEmpty({pixelGrid:false,transforms:{a:[1,0,0,1,0,0]}})).toBe(false)
+ expect(motionOverlayEmpty({pixelGrid:true})).toBe(false)
+ expect(motionOverlayEmpty({pixelGrid:false,measurements:[{from:{x:0,y:0},to:{x:1,y:1}}]})).toBe(false)
+ expect(motionOverlayEmpty({pixelGrid:false,selection:{corners:[],handles:false}})).toBe(false)
+})

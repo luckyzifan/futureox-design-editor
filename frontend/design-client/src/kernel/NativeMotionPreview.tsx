@@ -3,12 +3,14 @@ import { desktopBridge } from '../desktop'
 import type { DesignDocument } from '../model'
 import type { CanvasCamera } from '../canvas-camera'
 import { serializeDocumentJson } from '../document-compact-json'
+import { currentPreparedDocumentJson } from '../prepared-document'
 import type { CanvasOverlay } from './gpu/canvas-overlay'
 import { NativeMotion } from './native-motion'
 
 export function motionOverlayEmpty(commands?: CanvasOverlay) {
   return !commands || !(commands.selection || commands.pixelGrid || commands.guides?.length ||
-    commands.labels?.length || commands.measurements?.length || commands.transforms)
+    commands.labels?.length || commands.measurements?.length ||
+    (commands.transforms && Object.keys(commands.transforms).length))
 }
 
 /** Interactive SDR only. This auxiliary layer never owns the display ACK,
@@ -22,7 +24,7 @@ export function NativeMotionPreview({ doc, pageId, view, width, height, dpr, act
   useLayoutEffect(() => {
     const api = desktopBridge()?.nativeRender, canvas = target.current
     if (!api?.motionAvailable || !canvas) return
-    const owner = new NativeMotion(api, () => serializeDocumentJson(doc),canvas,
+    const owner = new NativeMotion(api, () => currentPreparedDocumentJson(doc) ?? serializeDocumentJson(doc), canvas,
       state => { canvas.dataset.motionState = state })
     session.current = owner
     return () => { session.current = undefined; owner.dispose() }
