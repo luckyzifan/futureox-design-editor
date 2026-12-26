@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 pub(crate) mod axis;
 mod graphic_resize;
 mod group_bounds;
+mod worklist;
 mod patch;
 pub use patch::Patch;
 mod grid_solver;
@@ -2843,38 +2844,9 @@ pub(crate) fn resolve_with_smart_layout<F: TextMetrics>(
     if roots.is_none() {
         crate::code_blocks::resolve(doc)?;
     }
-    // Iterative post-order walk: deeply nested imported trees must not
-    // exhaust the native call stack while ordering layout nodes.
-    fn order_roots(
-        doc: &Document,
-        roots: Option<&std::collections::BTreeSet<String>>,
-        out: &mut Vec<String>,
-    ) {
-        let mut stack: Vec<(String, bool)> = Vec::new();
-        for p in &doc.pages {
-            for id in &p.children {
-                if roots.is_some_and(|roots| !roots.contains(id)) {
-                    continue;
-                }
-                stack.push((id.clone(), false));
-                while let Some((current, expanded)) = stack.pop() {
-                    if expanded {
-                        out.push(current);
-                        continue;
-                    }
-                    stack.push((current.clone(), true));
-                    if let Some(node) = doc.nodes.get(&current) {
-                        for child in node.children.iter().rev() {
-                            stack.push((child.clone(), false));
-                        }
-                    }
-                }
-            }
-        }
-    }
     let (ordered, smart_layout, needs_layout) = if roots.is_some() {
         let mut ordered = Vec::new();
-        order_roots(doc, roots, &mut ordered);
+        worklist::order_roots(doc, roots, &mut ordered);
         let smart_layout = crate::sketch_smart_layout::SmartLayoutCache::build(doc, Some(&ordered));
         let needs_layout = ordered.iter().any(|id| {
             let n = &doc.nodes[id];
@@ -2897,7 +2869,7 @@ pub(crate) fn resolve_with_smart_layout<F: TextMetrics>(
         let mut ordered = Vec::new();
         if needs_layout {
             ordered.reserve(doc.nodes.len());
-            order_roots(doc, None, &mut ordered);
+            worklist::order_roots(doc, None, &mut ordered);
         }
         (ordered, smart_layout, needs_layout)
     };
@@ -2924,7 +2896,7 @@ pub(crate) fn resolve_with_smart_layout<F: TextMetrics>(
     };
     // FIG carries the measured text boxes. Use that measurement until an edit
     // changes the layout inputs or a parent supplies different dimensions.
-    let graphic_members = graphic_member_ids(doc);
+    let graphic_members = graphic_member_ids(doc, roots.map(|_| ordered.as_slice()));
     let mut source_text_boxes = BTreeMap::new();
     if let Some(layouts) = doc
         .design_system
@@ -2996,12 +2968,11 @@ pub(crate) fn resolve_with_smart_layout<F: TextMetrics>(
     if roots.is_some() {
         // Mutable iteration detaches a shared payload. Select the island
         // before getting mutable nodes, in the same key order as the full map.
-        for id in ordered
-            .iter()
-            .cloned()
-            .collect::<std::collections::BTreeSet<_>>()
-        {
-            initial_size(&id, doc)?;
+        let mut ids: Vec<_> = ordered.iter().collect();
+        ids.sort_unstable();
+        ids.dedup();
+        for id in ids {
+            initial_size(id, doc)?;
         }
     } else {
         let all_ids: Vec<String> = doc.nodes.keys().cloned().collect();
@@ -3015,8 +2986,9 @@ pub(crate) fn resolve_with_smart_layout<F: TextMetrics>(
         state(doc)
     };
     let mut smart_reflowed = std::collections::HashSet::<String>::new();
+    let work = worklist::LayoutWork::new(doc, &ordered, &smart_layout, reflow_smart);
     for _ in 0..68 {
-        for id in ordered.iter().rev() {
+        for &id in work.parents.iter().rev() {
             constrain(
                 doc,
                 id,
@@ -3025,7 +2997,7 @@ pub(crate) fn resolve_with_smart_layout<F: TextMetrics>(
                 &mut source_text_boxes,
             )
         }
-        for id in &ordered {
+        for &id in &work.bottom_up {
             if let Some(&(width, height)) = constrained_text_sizes.get(id) {
                 // Replay resizing, since parent constraints/stretch can change
                 // the current dimensions between bottom-up layout passes.

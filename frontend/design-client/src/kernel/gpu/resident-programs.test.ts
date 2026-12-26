@@ -31,6 +31,44 @@ test('capacity rollover fully replaces aliases and unsupported packets fall back
   expect(arena.plan(new Float32Array(20),[area(0,5,2)])).toBeUndefined()
 })
 
+test('duplicate curve misses do not force a reset at the history limit', () => {
+  const arena = new ResidentPrograms(16, 4)
+  const warm = new Float32Array([1,2,3,4,5,6,7,8,9,10,11,12])
+  const paths = [area(0,1,1), area(1,1,2), area(2,1,3)]
+  const first = arena.plan(warm,paths)!
+  const mixed = new Float32Array([1,2,3,4,9,8,7,-0,9,8,7,-0])
+  const next = arena.plan(mixed,[area(0,1,1),area(1,1,4),area(2,1,4)],16)!
+  expect(next.words.buffer).toBe(first.words.buffer)
+  expect(next.upload?.data.byteLength).toBe(16)
+  expect(next.offsets.get(1)).toBe(next.offsets.get(2))
+  expect(arena.exactPlan(warm,paths)?.hits).toBe(3)
+  mixed[11] = 0
+  const changed = arena.plan(mixed,[area(0,1,1),area(1,1,4),area(2,1,4)],16)!
+  expect(changed.offsets.get(1)).not.toBe(changed.offsets.get(2))
+})
+
+test('resident scene replays revalidate words, own their offsets and discard recycled layouts', () => {
+  const arena = new ResidentPrograms(16, 4)
+  const paths = [area(0,1,7),area(1,1,7)]
+  const a = new Float32Array([1,2,3,4, 5,6,7,8])
+  const b = new Float32Array([9,10,11,12, 13,14,15,16])
+  const plan = arena.plan(a, paths)!
+  plan.offsets.clear()
+  arena.plan(b, paths)
+  expect([...arena.exactPlan(a, paths)!.offsets]).toEqual([[0,0],[1,1]])
+  const mixed = new Float32Array([...a.slice(0,4), 7,6,5,4])
+  const update = arena.plan(mixed, paths, 16, 4, true)!
+  expect(update.uploads?.[0].data.byteLength).toBe(16)
+  expect(arena.exactPlan(a, paths)).toBeUndefined()
+  expect(arena.exactPlan(mixed, paths)?.hits).toBe(2)
+  expect(arena.plan(mixed, paths, 16, 4, false, 4)).toBeUndefined()
+  expect(arena.plan(mixed, paths)?.uploads).toEqual([])
+  expect(arena.sceneIndexBytes).toBeGreaterThan(0)
+  arena.reset()
+  expect(arena.sceneIndexBytes).toBe(0)
+  expect(arena.exactPlan(mixed, paths)).toBeUndefined()
+})
+
 test('exact hit inspection is read-only and preserves word-exact packed offsets',()=>{
   const arena=new ResidentPrograms(16,3), a=[0x80000000,0x7fc00001,3,4], b=[5,6,7,8]
   const source=new Uint32Array([...a,...b]), initial=arena.plan(new Float32Array(source.buffer),[area(0,1,7),area(1,1,7)])!

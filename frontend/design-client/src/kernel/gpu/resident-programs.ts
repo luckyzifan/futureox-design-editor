@@ -2,6 +2,12 @@ import type {PathMesh} from './types'
 import {CURVE_PAGE_WORDS,diffWordPages} from './resident-geometry'
 type Program=NonNullable<PathMesh['area']>
 type Entry={offset:number;length:number}
+// Store only primitive descriptors, never a packet or device object. Eight
+// plans of at most 1024 paths cost at most 320 KiB in the CPU mirror.
+const MAX_SCENES = 8
+const MAX_SCENE_PATHS = 1024
+const STRIDE = 5
+type ScenePlan = { paths: Float64Array; hits: number; bytes: number }
 
 /** Reserve at most one eighth of the host display allowance for historic
  * curves. Current geometry that cannot fit still takes the exact upload path. */
@@ -27,10 +33,57 @@ export class ResidentPrograms {
   private words=new Uint32Array(0)
   private length=0
   private entries=new Map<string,Entry[]>()
+  private readonly scenes: ScenePlan[] = []
   private count=0
   constructor(private readonly maxWords=16*1024*1024,private readonly maxEntries=65536){}
   get bytes(){return this.words.byteLength}
-  reset(){this.entries.clear();this.count=0;this.length=0;this.words=new Uint32Array(0)}
+  get sceneIndexBytes() { return this.scenes.reduce((total, s) => total + s.paths.byteLength, 0) }
+  reset(){this.scenes.length=0;this.entries.clear();this.count=0;this.length=0;this.words=new Uint32Array(0)}
+  private remember(paths: Program[], offsets: Map<number, number>, entries: number, words: number) {
+    if (paths.length < 2 || paths.length > MAX_SCENE_PATHS) return
+    const layout = new Float64Array(paths.length * STRIDE)
+    for (let i = 0; i < paths.length; i++) {
+      const p = paths[i], at = i * STRIDE
+      const offset = offsets.get(p.first)
+      if (!p.fingerprint || offset === undefined) return
+      layout[at] = p.first
+      layout[at + 1] = p.count
+      layout[at + 2] = p.fingerprint[0]
+      layout[at + 3] = p.fingerprint[1]
+      layout[at + 4] = offset
+    }
+    if (this.scenes.length === MAX_SCENES) this.scenes.shift()
+    this.scenes.push({ paths: layout, hits: entries, bytes: words * 4 })
+  }
+
+  /** Camera revisits can skip fingerprint buckets and per-path allocations.
+   * Always recheck both the complete layout and every referenced IEEE word.
+   * Returned maps are independent so a consumer cannot corrupt a later hit. */
+  private replay(values: Float32Array, paths: Program[], limit: number): ProgramPlan | undefined {
+    if (!this.scenes.length || this.words.length > limit) return
+    const source = new Uint32Array(values.buffer, values.byteOffset, values.length)
+    scene: for (let j = this.scenes.length - 1; j >= 0; j--) {
+      const saved = this.scenes[j], layout = saved.paths
+      if (layout.length !== paths.length * STRIDE || saved.bytes > limit * 4) continue
+      for (let i = 0; i < paths.length; i++) {
+        const p = paths[i], at = i * STRIDE
+        if (p.first !== layout[at] || p.count !== layout[at + 1] ||
+            p.fingerprint?.length !== 2 || p.fingerprint[0] !== layout[at + 2] ||
+            p.fingerprint[1] !== layout[at + 3] || (p.first + p.count) * 4 > source.length) continue scene
+      }
+      const offsets = new Map<number, number>()
+      for (let at = 0; at < layout.length; at += STRIDE) {
+        const first = layout[at], count = layout[at + 1], offset = layout[at + 4]
+        if (offsets.has(first)) continue
+        const start = first * 4, base = offset * 4
+        for (let i = 0; i < count * 4; i++) {
+          if (this.words[base + i] !== source[start + i]) continue scene
+        }
+        offsets.set(first, offset)
+      }
+      return { offsets, words: this.words.subarray(0, this.length), uploads: [], hits: saved.hits, hitBytes: saved.bytes }
+    }
+  }
   private lookup(values:Float32Array,paths:Program[]) {
     const source=new Uint32Array(values.buffer,values.byteOffset,values.length)
     const unique=new Map<number,Program>()
@@ -57,6 +110,8 @@ export class ResidentPrograms {
   /** Read-only exact hit proof. No arena reset, append, capacity growth or
    * upload is possible; hashes remain bucket selectors, never equality. */
   exactPlan(values:Float32Array,paths:Program[]):ProgramPlan|undefined {
+    const hit = this.replay(values, paths, this.maxWords)
+    if (hit) return hit
     const found=this.lookup(values,paths)
     if(!found||found.matches.some(entry=>!entry))return undefined
     const offsets=new Map<number,number>()
@@ -102,6 +157,7 @@ export class ResidentPrograms {
       }
     }
     if (plan.length !== missing) return
+    this.scenes.length = 0
     plan.sort((a,b) => a.slot.offset - b.slot.offset)
     const uploads: ProgramUpload[] = []
     for (const { slot, oldKey, next } of plan) {
@@ -122,21 +178,58 @@ export class ResidentPrograms {
     return {offsets, words: this.words.subarray(0, this.length), uploads, hits, hitBytes}
   }
 
+  /** Before dropping a whole resident scene, count identical misses only
+   * once. Fingerprints locate candidates, never authorize a word match. */
+  private uniqueMissCost(found: NonNullable<ReturnType<ResidentPrograms['lookup']>>) {
+    const buckets = new Map<string, Program[]>()
+    const { source, requests, matches, key } = found
+    let words = 0, entries = 0
+    for (let i = 0; i < requests.length; i++) {
+      if (matches[i]) continue
+      const request = requests[i], tag = key(request)
+      const bucket = buckets.get(tag)
+      if (bucket?.some(other => {
+        for (let j = 0; j < request.count * 4; j++) {
+          if (source[other.first * 4 + j] !== source[request.first * 4 + j]) return false
+        }
+        return true
+      })) continue
+      if (bucket) bucket.push(request)
+      else buckets.set(tag, [request])
+      words += request.count * 4
+      entries++
+    }
+    return { words, entries }
+  }
+
   plan(values:Float32Array,paths:Program[],gpuValidWords=0,pageWords=CURVE_PAGE_WORDS,recycle=false,historyWords=this.maxWords):ProgramPlan|undefined {
+    const limit = Number.isSafeInteger(historyWords) ? Math.min(this.maxWords, historyWords) : 0
+    const hit = this.replay(values, paths, limit)
+    if (hit) return hit
     const found=this.lookup(values,paths)
     if(!found)return undefined
     const {source,requests,total,key,equal}=found
-    const limit = Number.isSafeInteger(historyWords) ? Math.min(this.maxWords, historyWords) : 0
     if (total > limit) return
     let {matches}=found
-    let newWords=requests.reduce((sum,p,i)=>sum+(matches[i]?0:p.count*4),0)
-    const newEntries=matches.filter(e=>!e).length
+    let newWords = 0, missing = 0
+    for (let i = 0; i < requests.length; i++) {
+      if (matches[i]) continue
+      missing++
+      newWords += requests[i].count * 4
+    }
+    let newEntries = missing
+    if (missing > 1 && this.words.length <= limit && source.buffer !== this.words.buffer &&
+        (this.length + newWords > limit || this.count + missing > this.maxEntries)) {
+      const exact = this.uniqueMissCost(found)
+      newWords = exact.words
+      newEntries = exact.entries
+    }
     let previousGpuWords:Uint32Array|undefined
     let previousGpuLen=0
     let didReset=false
     if(this.words.length>limit||this.length+newWords>limit||this.count+newEntries>this.maxEntries){
       if (recycle && this.words.length <= limit && gpuValidWords >= this.length && source.buffer !== this.words.buffer) {
-        const replacement = this.recycle(found, newEntries)
+        const replacement = this.recycle(found, missing)
         if (replacement) return replacement
       }
       didReset=true
@@ -145,6 +238,7 @@ export class ResidentPrograms {
         previousGpuLen=Math.min(this.length,gpuValidWords)
       }
       const capacity=Math.min(limit,Math.max(4096,2**Math.ceil(Math.log2(Math.max(1,total*2)))))
+      this.scenes.length = 0
       this.entries.clear();this.count=0;this.length=0
       this.words=new Uint32Array(capacity);matches=requests.map(()=>undefined);newWords=total
     } else if(this.length+newWords>this.words.length){
@@ -179,6 +273,7 @@ export class ResidentPrograms {
       ?diffWordPages(previousGpuWords,previousGpuLen,activeWords,0,pageWords)
         .map(([start,end])=>({offset:start*4,data:this.words.subarray(start,end)}))
       :upload?[upload]:[]
+    this.remember(paths, offsets, requests.length, total)
     return {offsets,words:activeWords,upload,uploads,hits,hitBytes}
   }
 }

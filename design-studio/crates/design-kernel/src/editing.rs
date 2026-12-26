@@ -9,6 +9,8 @@ pub fn snap_pixel(p: Point) -> Result<Point, String> {
 use crate::scene::{Document, Node};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+mod page_shape;
+pub(crate) use page_shape::independent_shape;
 
 /// A versioned, serializable atomic edit. Graph edits include all affected
 /// parent lists; validation rejects partial reparent/delete operations.
@@ -441,6 +443,9 @@ impl DocumentPatch {
         before: &Document,
         baseline_bytes: usize,
     ) -> Result<Option<AppliedDocument>, EditError> {
+        if let Some(applied) = self.apply_page_shape(before, baseline_bytes)? {
+            return Ok(Some(applied));
+        }
         if let Some(reordered) = self.apply_local_reorder_with_size(before, baseline_bytes)? {
             return Ok(Some(reordered));
         }

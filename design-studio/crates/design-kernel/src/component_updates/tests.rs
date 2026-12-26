@@ -1,5 +1,25 @@
 use super::*;
 use serde_json::json;
+
+#[test]
+fn shared_component_reply_matches_stateless_expansion_and_wire_budget() {
+    let fonts = Fonts::new();
+    let mut document = fixture();
+    document.name = "引用 \"escaped\" 😀".to_owned();
+    document.pages[0].name = "A\nB".to_owned();
+    let mut resident = State::default();
+    for _ in 0..2 {
+        let input = serde_json::to_string(&document).unwrap();
+        let expected: serde_json::Value =
+            serde_json::from_str(&components::changes(&input, &fonts).unwrap()).unwrap();
+        let reply: serde_json::Value =
+            serde_json::from_str(&resident.full(&input, &fonts).unwrap()).unwrap();
+        assert_eq!(reply["nodes"], expected["nodes"]);
+        assert_eq!(reply["removed"], expected["removed"]);
+        document = resident.document.clone().unwrap();
+        assert_eq!(resident.ledger.as_ref().unwrap().bytes(), serde_json::to_vec(&document).unwrap().len());
+    }
+}
 fn fixture() -> Document {
     serde_json::from_value(json!({"schemaVersion":16,"id":"d","name":"incremental components","pages":[{"id":"p","name":"p","background":"#ffffff","children":["a","b","ia","ib"]}],"nodes":{
   "a":{"id":"a","kind":"frame","width":100,"height":40,"component":{},"children":["a-child"]},

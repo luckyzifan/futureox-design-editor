@@ -31,12 +31,18 @@ fn storage_estimate(doc: &Document, budget: usize) -> Option<usize> {
 impl Ledger {
     pub(super) fn new(doc: &Document) -> Result<Option<Self>, String> {
         let Some(storage)=storage_estimate(doc,MAX_LEDGER_BYTES) else { return Ok(None) };
-        let bytes=editing::serialized_size(doc).map_err(|e|e.to_string())?;
+        // The document serializer includes the empty map's braces. Measure
+        // its contents once, with exactly the same escaping as patch updates.
+        let mut bytes = crate::components::header_size(doc)?
+            .checked_add(commas(doc.nodes.len())).ok_or_else(overflow)?;
         let pages_bytes=editing::serialized_size(&doc.pages).map_err(|e|e.to_string())?;
         let mut entries=BTreeMap::new();
         for (id,node) in &doc.nodes {
-            entries.insert(id.clone(),Entry { key:editing::serialized_size(id).map_err(|e|e.to_string())?.checked_add(1).ok_or_else(overflow)?,
-                value:editing::serialized_size(node).map_err(|e|e.to_string())? });
+            let key = editing::serialized_size(id).map_err(|e| e.to_string())?
+                .checked_add(1).ok_or_else(overflow)?;
+            let value = editing::serialized_size(node).map_err(|e| e.to_string())?;
+            bytes = bytes.checked_add(key).and_then(|n| n.checked_add(value)).ok_or_else(overflow)?;
+            entries.insert(id.clone(), Entry { key, value });
         }
         Ok(Some(Self { entries, bytes, pages_bytes, storage }))
     }
@@ -80,7 +86,7 @@ impl Ledger {
         for (id,entry) in update.entries {if let Some(entry)=entry {self.entries.insert(id,entry);}else{self.entries.remove(&id);}}
         self.bytes=update.bytes;self.pages_bytes=update.pages_bytes;self.storage=update.storage;true
     }
-    #[cfg(test)] pub(super) fn bytes(&self)->usize {self.bytes}
+    pub(super) fn bytes(&self) -> usize { self.bytes }
 }
 
 #[cfg(test)]

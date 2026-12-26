@@ -4710,7 +4710,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       rasterReadbackBytes:this.rasterReadbackBytes,
       crossDeviceBitmaps:this.crossDeviceBitmaps,residentCaptures:this.residentCaptures,
       separatePresentationDevice:Number(!!this.presentationDevice),
-      geometryMirrorBytes: this.curveMirror.bytes + this.vertexMirror.bytes,
+      geometryMirrorBytes: this.curveMirror.bytes + this.vertexMirror.bytes + this.programArena.sceneIndexBytes,
       residentProgramBytes:this.programArena.bytes,
       residentProgramHits:this.programHits,residentProgramHitBytes:this.programHitBytes,
       solidBufferBytes: this.solidBuffer?.size ?? 0,

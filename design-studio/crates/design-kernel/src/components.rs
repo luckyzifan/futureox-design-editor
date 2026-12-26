@@ -95,6 +95,10 @@ struct ResolvedDocument<'a, 'node> {
     document: &'a Document,
     nodes: &'a BTreeMap<String, Cow<'node, Node>>,
 }
+pub(crate) fn header_size(doc: &Document) -> Result<usize, String> {
+    let header = ResolvedDocument { document: doc, nodes: &BTreeMap::new() };
+    crate::editing::serialized_size(&header).map_err(|e| e.to_string())
+}
 impl Serialize for ResolvedDocument<'_, '_> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         self.document.serialize(NodeMapSerializer {
