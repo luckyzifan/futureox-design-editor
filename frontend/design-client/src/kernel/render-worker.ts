@@ -2016,7 +2016,7 @@ self.onmessage = (e) => {
       }
       executionPolicy=pinRenderPolicy(executionPolicy,request.executionPolicy)
       if(!allowsResidentSdr(executionPolicy))throw Error('Resident SDR display is not allowed by this host policy')
-      workerCamera = !request.atomic && workerOffscreenPresentEnabled(import.meta.env ?? {}) &&
+      workerCamera = (request.atomic ? import.meta.env.VITE_DESIGN_CANVAS_CAMERA_FREE === '1' && import.meta.env.VITE_DESIGN_CAMERA_CADENCE !== '0' : workerOffscreenPresentEnabled(import.meta.env ?? {})) &&
         typeof SharedArrayBuffer !== 'undefined' && request.cameraBuffer instanceof SharedArrayBuffer
         ? new CameraSeqlockMailbox(request.cameraBuffer) : undefined
       displayCanvas=request.canvas;atomicDisplay=request.atomic===true;reportedResidentAttachment='';displayZoomDirection=undefined;prepareDisplay()

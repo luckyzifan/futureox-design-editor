@@ -59,7 +59,7 @@ export class NavigationRefinementScheduler {
     this.busy = true
     const owns = () => this.goal?.scope === requested.scope && this.goal.current()
     try {
-      let more = false, spent = 0, turns = 0
+      let more = false, spent = 0, reserve = 0, turns = 0
       do {
       more = false
       await this.mailbox.run(owns, async () => {
@@ -72,13 +72,18 @@ export class NavigationRefinementScheduler {
           this.credit = { scope: goal.scope, sequence: goal.sequence }
           const started = performance.now()
           more = await goal.run() === true && goal.continuous === true
-          spent += performance.now() - started
+          const cost = Math.max(0, performance.now() - started)
+          spent += cost
+          // A high-refresh burst cannot interrupt a tile in progress. Only
+          // admit another optional repair if the last one would fit again.
+          // Do not borrow the next input's credit or queue a private retry.
+          reserve = goal.budgetMs !== undefined && goal.budgetMs < NAVIGATION_REFINEMENT_BUDGET_MS ? cost : 0
         }
       })
       turns++
       // Release queue ownership after every tile. Actual measured work bounds
       // a burst; a slow tile cannot imply a millisecond preemption guarantee.
-      } while (more && owns() && turns < 4 && spent < (this.goal?.budgetMs ?? Infinity))
+      } while (more && owns() && turns < 4 && spent + reserve < (this.goal?.budgetMs ?? Infinity))
       return true
     } catch (error) {
       if (!String(error).includes(KERNEL_ERROR_CODES.PREVIEW_CANCELLED) && owns()) this.goal!.failed(error)

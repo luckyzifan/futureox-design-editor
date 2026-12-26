@@ -328,8 +328,7 @@ export class WebGpuDriver implements Driver {
       this.presentationDevice ? undefined : completion=>this.observeResidentRasterCompletion(completion), this.displayBudgetBytes)
   }
   private observeResidentRasterCompletion(completion: Promise<void>) {
-    // Snapshot the last fully validated raster before awaiting the compositor
-    // fence. A later encoder may still be open when this promise resolves.
+    // Snapshot validated raster ownership before awaiting the compositor fence.
     const focus = this.focusRasterSubmitted, clipped = this.clippedRasterSubmitted, device = this.device
     const observeFocus = focus > this.focusRasterCompleted
     const observeClipped = clipped && clipped.epoch > Math.max(this.completedResourceEpoch, this.clippedRasterObserved)
@@ -352,9 +351,7 @@ export class WebGpuDriver implements Driver {
   waitForQueuedFrame(frame:ResidentFrame, signal?:AbortSignal) { return this.presenter?.waitForQueuedFrame(frame, signal) }
   presentFrame(frame: ResidentFrame) {
     this.presenter?.draw(frame)
-    // The first presented frame of a scene that draws something asks for the
-    // two programs later frames may adopt: none of them competed with the
-    // programs a first frame waited for, and a blank canvas never needs them.
+    // Start optional upgrades after a nonblank first frame.
     if (this.displayUpgradesWanted && !this.displayUpgrades) void this.requestDisplayUpgrades().catch(() => {})
     this.schedulePipelineWarmup()
   }
@@ -449,7 +446,9 @@ export class WebGpuDriver implements Driver {
     const pacing = this.rasterPacer
     if (!pacing || pacing.device !== this.device || this.submissionSequence <= this.completedSubmissionSequence)
       return RASTER_SLICE_COMMANDS
-    return pacing.pacer.recommendedSliceCommands(frameMs)
+    // Reserve headroom only on a shared, backlogged queue. Normal overlap is not a stall.
+    const busy = !this.presentationDevice && this.presenter?.navigationAwaitingPixels
+    return pacing.pacer.recommendedSliceCommands(busy ? frameMs * .75 : frameMs)
   }
   get rasterUniformSliceReady() {
     // Yield a full uniform arena even if draw calls are below the slice limit.
@@ -759,7 +758,7 @@ private queuedNativeInteractionPresentation = false
   private solidBinPlans = new WeakMap<GpuScene, SolidBinScene | null>()
   // Only explicitly initialized planes are valid for skipping the
   // intermediate integer-centre sampling of newly painted finite pixels.
-  private solidBinBases = import.meta.env.VITE_DESIGN_SOLID_BINS === '1' || import.meta.env.VITE_DESIGN_GPU_DRIVEN_BINS !== '0'
+  private solidBinBases = import.meta.env.VITE_DESIGN_SOLID_BINS === '1' || import.meta.env.VITE_DESIGN_GPU_DRIVEN_BINS === '1'
     ? new WeakMap<Texture, boolean>() : undefined
   solidBinDispatches = 0
   solidBinNodes = 0

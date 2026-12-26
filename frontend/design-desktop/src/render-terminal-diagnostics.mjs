@@ -52,6 +52,11 @@ const frameStatsLimits = {
   uiRafHz: 1e9, uiIntervalCount: 1e9, inputToSubmitCount: 1e9, inputToSubmitP95Ms: 120000,
   inputToSubmitMaxMs: 120000, inputToSubmitCapped: 1,
 }
+for (const stage of ['inputToRequest','requestToSubmit','submitToQueueDone','queueDoneToCanvas','inputToCanvas']) {
+  frameStatsLimits[stage+'Count'] = 1e9
+  frameStatsLimits[stage+'P95Ms'] = 120000
+  frameStatsLimits[stage+'MaxMs'] = 120000
+}
 Object.assign(scalarLimits, frameStatsLimits)
 for (const key of Object.keys(frameStatsLimits)) fields.add(key)
 tileCostLimits.wideTentPasses=1e9

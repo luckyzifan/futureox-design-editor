@@ -135,3 +135,19 @@ test('a queued turn cancelled before execution does not burn that sequence credi
   expect(await scheduler.request()).toBe(true)
   expect(first.run).toHaveBeenCalledOnce()
 })
+
+test('only start another high-refresh refinement if the observed tile would fit again', async()=>{
+ const now = vi.spyOn(performance,'now')
+ try {
+  for (const [ms,expected] of [[5,1],[3,2],[.5,4]] as const) {
+   let t = 0
+   now.mockImplementation(()=>t)
+   const scheduler=new NavigationRefinementScheduler(new RenderMailbox())
+   const job={...goal(),continuous:true,budgetMs:1000/120,run:vi.fn(async()=>{t+=ms;return true})}
+   scheduler.update(job)
+   expect(await scheduler.request()).toBe(true)
+   expect(job.run).toHaveBeenCalledTimes(expected)
+   expect(await scheduler.request()).toBe(false)
+  }
+ } finally { now.mockRestore() }
+})

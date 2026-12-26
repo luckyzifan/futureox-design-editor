@@ -13,7 +13,7 @@ import {
   pannedGroupTransform,
   panSample,
 } from './canvas-camera-free.ts'
-import { EXPERIMENTAL_OPT_IN_FLAGS, PROMOTED_DEFAULT_ON_FLAGS, isDefaultOnFlagEnabled } from './kernel/render-flag-policy.ts'
+import { EXPERIMENTAL_OPT_IN_FLAGS, PROMOTED_DEFAULT_ON_FLAGS, isOptInFlagEnabled } from './kernel/render-flag-policy.ts'
 
 const camera = (x, y, zoom = 4) => ({ x, y, zoom })
 const frame = (overrides = {}) => ({
@@ -118,12 +118,12 @@ test('world groups keep their rendered camera plus the pan; screen groups only t
   assert.equal(pannedGroupTransform('screen', camera(20, -5, 4), 0, 0), 'translate(0 0)')
 })
 
-test('the camera-free shell is promoted default-ON with explicit "0" kill switch', () => {
-  assert.ok(PROMOTED_DEFAULT_ON_FLAGS.includes('VITE_DESIGN_CANVAS_CAMERA_FREE'))
-  assert.equal(EXPERIMENTAL_OPT_IN_FLAGS.includes('VITE_DESIGN_CANVAS_CAMERA_FREE'), false)
+test('the camera-free shell and standard desktop bundles require an explicit opt-in', () => {
+  assert.ok(EXPERIMENTAL_OPT_IN_FLAGS.includes('VITE_DESIGN_CANVAS_CAMERA_FREE'))
+  assert.equal(PROMOTED_DEFAULT_ON_FLAGS.includes('VITE_DESIGN_CANVAS_CAMERA_FREE'), false)
   for (const on of [undefined, '', '1', 'true', 'yes', 1, true])
-    assert.equal(isDefaultOnFlagEnabled({ VITE_DESIGN_CANVAS_CAMERA_FREE: on }, 'VITE_DESIGN_CANVAS_CAMERA_FREE'), true)
-  assert.equal(isDefaultOnFlagEnabled({ VITE_DESIGN_CANVAS_CAMERA_FREE: '0' }, 'VITE_DESIGN_CANVAS_CAMERA_FREE'), false)
+    assert.equal(isOptInFlagEnabled({ VITE_DESIGN_CANVAS_CAMERA_FREE: on }, 'VITE_DESIGN_CANVAS_CAMERA_FREE'), on === '1')
+  assert.equal(isOptInFlagEnabled({ VITE_DESIGN_CANVAS_CAMERA_FREE: '0' }, 'VITE_DESIGN_CANVAS_CAMERA_FREE'), false)
 })
 
 test('continuous wheel-zoom ticks inside ratio budget apply imperatively; discrete jumps render immediately', () => {

@@ -102,6 +102,25 @@ export class CameraReprojection {
   readonly history: NavigationBacking
   constructor(private canvas: HTMLCanvasElement, private host: HTMLElement,private zoomSettled?:()=>void) { this.history = new NavigationBacking(host) }
 
+  /** Only release a completed, current, immutable replacement. Preserve the
+   * wide basis while wheel input, a cold outward jump or an edit still owns it. */
+  settleExact(next: ResidentAcknowledgement, target: {view:CanvasCamera; width:number; height:number; dpr:number;
+    zoomInputActive?:boolean; panGestureActive?:boolean; interaction?:{active?:boolean}}) {
+    if (!this.zooming || this.heldCommandJump || this.heldOutward || target.zoomInputActive ||
+        target.panGestureActive || target.interaction?.active || next.interaction || next.preview ||
+        next.previewGaps?.length || next.zoomUnderlay || next.dpr !== target.dpr ||
+        next.width !== target.width || next.height !== target.height || next.view.x !== target.view.x ||
+        next.view.y !== target.view.y || next.view.zoom !== target.view.zoom) return false
+    this.cancelZoomJumpTask?.()
+    this.cancelZoomJumpTask = undefined
+    clearTimeout(this.zoomTimer)
+    clearTimeout(this.zoomHold)
+    this.zoomTimer = this.zoomHold = undefined
+    this.zooming = false
+    this.zoom = target.view.zoom
+    return true
+  }
+
   update(backing: ResidentAcknowledgement | undefined, view: CanvasCamera, width: number, height: number, allowed: boolean, bounds?: ScreenRect, hasUnderlay=false, commandCamera=false, gapBackground?: string, fallbackDpr?: number) {
     const sameSize = width === this.width && height === this.height
     if(!allowed||!backing||!sameSize){this.cancelZoomJumpTask?.();this.cancelZoomJumpTask=undefined;clearTimeout(this.zoomTimer);clearTimeout(this.zoomHold);this.zoomTimer=this.zoomHold=undefined;this.zooming=false;this.zoom=undefined}

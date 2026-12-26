@@ -2,7 +2,9 @@
 // into the benchmark. Never archive raw console output or per-frame IDs.
 const keys = ['softwareSubmits', 'changedCameraSubmits', 'sameCameraSubmits', 'staleCameraSubmits',
   'transformMismatch', 'uncorrelatedSubmits', 'inputToSubmitCount', 'inputToSubmitP95Ms',
-  'windowMs', 'windowResetReason']
+  'windowMs', 'windowResetReason',
+  ...['inputToRequest','requestToSubmit','submitToQueueDone','queueDoneToCanvas','inputToCanvas']
+    .flatMap(name => [name+'Count',name+'P95Ms',name+'MaxMs'])]
 export function collectFrameWindows(page, epoch) {
   const rows = []
   page.on('console', message => {

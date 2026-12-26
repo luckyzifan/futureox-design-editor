@@ -273,6 +273,9 @@ export type TileFillSchedulerConfig = {
   /** Sample at dispatch, including when a stroke starts during a visible batch.
    * Only optional rim jobs are eligible. Required offscreen tiles still render. */
   suppressPrefetch?: () => boolean
+  /** Interactive navigation only. Order the entire visible queue before
+   * cutting it so a covered central tile cannot displace an exposed edge. */
+  rankInteractive?: (tiles: RasterTile[]) => RasterTile[]
   /** Interruption-reason accounting hook (stats/telemetry surface). */
   onCutoff?: (reason: TileBudgetCutoffReason, counters: TileFillCounters) => void
 }
@@ -290,6 +293,7 @@ export class TileFillScheduler {
   private readonly budget: TileFrameBudget
   private onScreen: RasterTile[] = []
   private offScreen: RasterTile[] = []
+  private visibleIndex = 0
   private offScreenIndex = 0
   private cancelled = false
   private cancelFrame: (() => void) | undefined
@@ -304,7 +308,9 @@ export class TileFillScheduler {
   fill(tiles: RasterTile[]): Promise<void> {
     if (this.cancelled) return Promise.resolve()
     const prioritized = prioritizeTileFill(tiles, this.config.viewport, this.config.focus)
-    this.onScreen = prioritized.onScreen
+    this.visibleIndex = 0
+    this.onScreen = this.config.rankInteractive && prioritized.onScreen.length > 1
+      ? this.config.rankInteractive(prioritized.onScreen) : prioritized.onScreen
     if (import.meta.env?.VITE_DESIGN_ADAPTIVE_TILE_BUDGET !== '0' && prioritized.offScreen.length > 1) {
       // O(N) stable partition: required work before speculative rim tiles,
       // preserving viewport distance and deterministic ties in each group.
@@ -364,19 +370,30 @@ export class TileFillScheduler {
     this.budget.beginFrame()
     this.counters.frames++
     try {
-      // Always submit visible work. Only the off-screen loop checks the balance.
-      if (this.onScreen.length) {
-        const chunk = this.onScreen
-        this.onScreen = []
+      // Exact, atomic and startup plans retain a single visible admission.
+      // For covered motion, start with one tile, then use the measured cost
+      // and remaining time. Always make progress after a slow first tile.
+      const paced = !!this.config.rankInteractive
+      while (this.visibleIndex < this.onScreen.length) {
+        const start = this.visibleIndex
+        const cost = this.budget.predictedTileCostMs()
+        const available = -this.budget.pastTimeBudgetMs()
+        const fit = cost > 0 ? Math.floor(available / cost) : 1
+        const count = paced ? Math.max(1, Math.min(this.budget.tileRendersRemainingInFrame(), fit)) : this.onScreen.length
+        const chunk = start === 0 && count >= this.onScreen.length ? this.onScreen : this.onScreen.slice(start, start + count)
+        this.visibleIndex += chunk.length
         this.budget.recordBatch(chunk)
         this.counters.onScreenSubmitted += chunk.length
         await this.config.submit(chunk)
         this.budget.finishBatch()
-        if (this.cancelled) {
-          this.settle?.()
+        if (this.cancelled) { this.settle?.(); return }
+        if (this.visibleIndex < this.onScreen.length && !this.budget.permitsMoreWork(this.onScreen[this.visibleIndex])) {
+          this.counters.deferredTiles += this.onScreen.length - this.visibleIndex + this.offScreen.length - this.offScreenIndex
+          this.scheduleNextFrame()
           return
         }
       }
+      this.onScreen = []
       while (!this.cancelled && this.offScreenIndex < this.offScreen.length &&
           this.budget.permitsMoreWork(this.offScreen[this.offScreenIndex])) {
         const next = this.offScreen[this.offScreenIndex++]
