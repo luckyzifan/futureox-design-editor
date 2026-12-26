@@ -5,7 +5,7 @@ import { allParents } from './geometry'
 import { isEffectivelyLocked } from './layer-lock'
 import { isNodeOnProtectedPage } from './protected-page-guard'
 import { deleteSketchNodeBinding, readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
-import { SKETCH_INACTIVE_SPECS, SKETCH_VARIANT_PROPERTIES, setVariantAxisOrder, toggleVariantValues, variantAxisOrder, variantMembers } from './sketch-variants'
+import { newSketchVariantValue, SKETCH_INACTIVE_SPECS, SKETCH_VARIANT_PROPERTIES, setVariantAxisOrder, toggleVariantValues, variantAxisOrder, variantMembers } from './sketch-variants'
 import { removeVariantAxisBindingPaths, renameVariantAxisBindingPaths } from './variant-binding-paths'
 import { validVariantAxisName, validVariantValue } from './variant-names'
 
@@ -22,9 +22,7 @@ const axis = (name: string) => validVariantAxisName(name)
 export const newProperty = (name: string): Property => ({
   _class: 'variantProperty', do_objectID: uid().toUpperCase(), name, values: [],
 })
-export const newValue = (name: string): NamedId => ({
-  _class: 'variantPropertyValue', do_objectID: uid().toUpperCase(), name,
-})
+export const newValue: (name: string) => NamedId = newSketchVariantValue
 const addValue = (property: Property, name: string) => {
   if (!property.values.some(value => value.name === name)) property.values.push(newValue(name))
 }
