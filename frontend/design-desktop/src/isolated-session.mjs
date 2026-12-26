@@ -4,32 +4,12 @@ import { createReadStream, mkdirSync } from 'node:fs'
 import { lstat, readFile, rename, rm, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { Readable } from 'node:stream'
+import { STREAM_THRESHOLD_BYTES } from './renderer-resources.mjs'
 import { copyFileAtomic } from './atomic-replace.mjs'
 import { resolveAuthenticatedOfflineFont } from './offline-font-pack.mjs'
 import { createHostMessageBox } from './dialog-box.mjs'
 
-export const APP_MIME_TYPES = {
-  '.html': 'text/html; charset=utf-8',
-  '.js': 'text/javascript; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.json': 'application/json',
-  '.webmanifest': 'application/manifest+json; charset=utf-8',
-  '.txt': 'text/plain; charset=utf-8',
-  '.wasm': 'application/wasm',
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.gif': 'image/gif',
-  '.svg': 'image/svg+xml',
-  '.tif': 'image/tiff',
-  '.tiff': 'image/tiff',
-  '.webp': 'image/webp',
-  '.ttf': 'font/ttf',
-  '.otf': 'font/otf',
-  '.woff2': 'font/woff2',
-  '.woff': 'font/woff',
-  '.ico': 'image/x-icon',
-}
+export { APP_MIME_TYPES } from './renderer-resources.mjs'
 
 const ALLOWED_DOWNLOAD_EXTENSIONS = new Set([
   '.png', '.gif', '.svg', '.svgz', '.jpg', '.jpeg', '.webp', '.tiff', '.tif', '.heic', '.pdf', '.json', '.fdlib', '.sketch', '.fig', '.jam', '.deck', '.md',
@@ -41,10 +21,6 @@ const MAX_ARCHIVE_DOWNLOAD_BYTES = 512 * 1024 * 1024
 const IMMUTABLE_ASSET_RE = /^\/assets\/[A-Za-z0-9_.-]+-[A-Za-z0-9_-]{8,}\.(?:js|css|wasm|woff2?|ttf)$/
 const HASHED_FONT_OR_KERNEL_RE = /^\/fonts\/[A-Za-z0-9_./-]+\.ttf$/
 const SHA256_RE = /^[0-9a-f]{64}$/
-// Assets at or above this size are streamed from disk rather than buffered whole
-// in the main-process heap (the WASM kernel and CJK fonts are tens of MiB).
-const STREAM_THRESHOLD_BYTES = 1024 * 1024
-
 /** Publish a completed staged download at the host-selected destination.
  * Same-volume renames replace atomically; cross-volume EXDEV falls back to a
  * target-directory temp copy with fsync then rename, never an in-place copy. */

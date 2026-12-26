@@ -1,5 +1,6 @@
 import { existsSync, lstatSync, readdirSync } from 'node:fs'
 import path from 'node:path'
+import { APP_MIME_TYPES, STREAM_THRESHOLD_BYTES } from '../src/renderer-resources.mjs'
 import { isExtensionFontPath } from '../src/offline-font-pack.mjs'
 
 // These paths belong to the removed sprite backend. Keep the current host and
@@ -67,6 +68,24 @@ function walkRegularRelative(directory, prefix = '') {
     else throw new Error(`Unexpected non-regular staged app input: ${relative}`)
   }
   return result
+}
+
+// fs.createReadStream opens a real file descriptor. For a packed ASAR member
+// Electron extracts a temporary copy on every launch. Store only streamable
+// renderer files alongside the archive, keeping their virtual paths and hashes.
+export function rendererAsarOptions(appRoot) {
+  const root = path.join(appRoot, 'renderer')
+  const paths = walkRegularRelative(root).filter(relative =>
+    Object.hasOwn(APP_MIME_TYPES, path.extname(relative)) &&
+    lstatSync(path.join(root, relative)).size >= STREAM_THRESHOLD_BYTES)
+  if (!paths.length) return {}
+  // @electron/asar interprets unpack as a minimatch pattern against absolute
+  // file names. Literal staged names must never widen the unpack pattern.
+  if (paths.some(relative => !/^[A-Za-z0-9_./ -]+$/.test(relative))) {
+    throw new Error('Unsupported filename for streamed renderer resource')
+  }
+  const members = paths.length === 1 ? paths[0] : '{' + paths.join(',') + '}'
+  return { unpack: '**/renderer/' + members }
 }
 
 export function assertCleanRendererStaging(appRoot, { requireIndexHtml = true } = {}) {
