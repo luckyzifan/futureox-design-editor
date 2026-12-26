@@ -115,14 +115,32 @@ export function sketchFrameMovePlan(editor: Editor, ordered = false) {
 }
 
 export function moveSketchLayersToFrame(editor: Editor) {
-  if (editor.interactionActive || editor.state.busy) return
+  if (editor.readOnly || editor.interactionActive || editor.state.busy) return
+  if (isProtectedPage(editor.state.doc, editor.state.page)) return
   const plan = sketchFrameMovePlan(editor, true)
   if (!plan) return
   editor.begin('移到画框')
   if (!editor.interactionActive) return
   try {
+    const liveDoc = editor.state.doc
+    if (editor.readOnly || isProtectedPage(liveDoc, editor.state.page)) {
+      editor.cancel()
+      return
+    }
+    const protectedScope = createProtectedNodeScope(liveDoc, editor.parentMap(liveDoc))
+    for (const [frame, ids] of plan.destinations) {
+      if (!liveDoc.nodes[frame] || protectedNodeReason(liveDoc, frame, protectedScope) !== null ||
+          ids.some(id => protectedNodeReason(liveDoc, id, protectedScope) !== null)) {
+        editor.cancel()
+        return
+      }
+    }
     for (const [frame, ids] of plan.destinations) {
       const target = editor.state.doc.nodes[frame]
+      if (!target) {
+        editor.cancel()
+        return
+      }
       const stack = target.layout && (target.layout.mode === 'horizontal' || target.layout.mode === 'vertical')
       const first = stack && stackOrder(target.layout!) === 'last-on-top' ? target.children[0] : undefined
       if (editor.reparentMany(ids, frame, first)?.status !== 'preview') {
