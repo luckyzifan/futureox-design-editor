@@ -37,7 +37,12 @@ test('#5840 Make Grid dialog subscribes to canvas preview values before submitti
   await act(async () => { requestMakeGrid(editor) })
   const dialog = document.querySelector('[data-testid="make-grid-dialog"]')!
   expect(dialog).not.toBeNull()
-  const inputs = () => [...dialog.querySelectorAll<HTMLInputElement>('input[type="number"]')]
+  expect(dialog.querySelector('input[type="number"]')).toBeNull()
+  const inputs = () => [...dialog.querySelectorAll<HTMLInputElement>('input[role="spinbutton"]')]
+  const ime = new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true})
+  Object.defineProperty(ime,'keyCode',{value:229})
+  await act(async()=>{inputs()[0].dispatchEvent(ime)})
+  expect(dialog.isConnected).toBe(true)
   expect(inputs().map(input => input.value)).toEqual(['2', '2', '16', '16'])
 
   await act(async () => {

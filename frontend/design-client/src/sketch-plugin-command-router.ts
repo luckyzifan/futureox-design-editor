@@ -98,7 +98,7 @@ export function handleSketchPluginCommand(name: DesktopCommand | 'figma-code-con
   if (options.uiMode !== 'sketch') return true
   if (name === 'sketch-run-script') {
     options.setMenu(false)
-    requestSketchRunScript()
+    requestSketchRunScript(options.editor)
   } else if (name === 'sketch-run-last-plugin') {
     launchLastPlugin(options)
   } else if (name === 'sketch-show-plugins-folder') {

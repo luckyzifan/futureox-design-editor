@@ -446,7 +446,7 @@ describe('Issue #1264 Sketch 2025.1.3 UI, Inspector Interaction, Command Bar, Pa
     expect(editor.canUndo).toBe(false)
 
     await act(async () => { await dispatchEditorCommand(editor, 'rotate-copies') })
-    const countInput = copiesDialog()!.querySelector<HTMLInputElement>('input[type="number"]')!
+    const countInput = copiesDialog()!.querySelector<HTMLInputElement>('input[role="spinbutton"]')!
     await act(async () => {
       Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!.call(countInput, '3')
       countInput.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
