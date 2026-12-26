@@ -360,10 +360,11 @@ export function DesignToolbar({ children, disabled = false, className = '', cont
 }
 
 export type WorkspaceSection = 'layers' | 'assets'
-export function WorkspaceRail({ section, onSection, onFiles, onTools, onVariables, toolsOpen, variablesOpen, variablesTrigger, toolsTrigger, agents, dockedSections = false }: {
+export function WorkspaceRail({ section, onSection, onFiles, onTools, onVariables, toolsOpen, variablesOpen, variablesTrigger, toolsTrigger, agents, dockedSections = false, vertical = false }: {
   section: WorkspaceSection
   onSection: (section: WorkspaceSection) => void
   dockedSections?: boolean
+  vertical?: boolean
   /** Omitted when this control would repeat the header library entry. */
   onFiles?: () => void
   onTools: () => void
@@ -375,23 +376,36 @@ export function WorkspaceRail({ section, onSection, onFiles, onTools, onVariable
   variablesTrigger?: Ref<HTMLButtonElement>
 }) {
   const { locale, figmaPropertyLabels } = useInterfacePreferences(), text = canvasText[locale]
-  return <nav className="workspace-rail" data-property-labels={figmaPropertyLabels ? 'true' : undefined} aria-label={text.workspaceNavigation} onKeyDown={event => event.stopPropagation()}>
+  const labels = vertical || figmaPropertyLabels
+  const layersLabel = vertical ? ({ en: 'File', 'zh-CN': '文件' }[locale]) : text.layers
+  return <nav className="workspace-rail" data-vertical={vertical || undefined} data-property-labels={labels ? 'true' : undefined} aria-label={text.workspaceNavigation} onKeyDown={event => {
+    event.stopPropagation()
+    if (!vertical || !['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return
+    const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')]
+    const index = buttons.indexOf(event.target as HTMLButtonElement)
+    if (index < 0) return
+    event.preventDefault()
+    const next = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1
+      : (index + (event.key === 'ArrowUp' ? -1 : 1) + buttons.length) % buttons.length
+    buttons[next]?.focus()
+  }}>
     {onFiles && <>
-      <button type="button" onClick={onFiles} title={text.localDesignFiles} aria-label={text.files}><FolderOpen size={20} aria-hidden="true" />{figmaPropertyLabels && <span>{text.files}</span>}</button>
+      <button type="button" onClick={onFiles} title={text.localDesignFiles} aria-label={text.files}><FolderOpen size={20} aria-hidden="true" />{labels && <span>{text.files}</span>}</button>
       <div className="workspace-rail-divider" role="separator" />
     </>}
     {!dockedSections && <>
-    <button type="button" title={text.pagesAndLayers} aria-label={text.layers} aria-pressed={!variablesOpen && !toolsOpen && section === 'layers'} onClick={() => onSection('layers')}><Layers size={20} aria-hidden="true" />{figmaPropertyLabels && <span>{text.layers}</span>}</button>
-    <button type="button" title={text.componentsAndAssets} aria-label={text.assets} aria-pressed={!variablesOpen && !toolsOpen && section === 'assets'} onClick={() => onSection('assets')}><Shapes size={20} aria-hidden="true" />{figmaPropertyLabels && <span>{text.assets}</span>}</button>
+    <button type="button" title={text.pagesAndLayers} aria-label={layersLabel} aria-pressed={!variablesOpen && !toolsOpen && section === 'layers'} onClick={() => onSection('layers')}><Layers size={20} aria-hidden="true" />{labels && <span>{layersLabel}</span>}</button>
+    {vertical && agents}
+    <button type="button" title={text.componentsAndAssets} aria-label={text.assets} aria-pressed={!variablesOpen && !toolsOpen && section === 'assets'} onClick={() => onSection('assets')}><Shapes size={20} aria-hidden="true" />{labels && <span>{text.assets}</span>}</button>
     </>}
     {dockedSections && <>
     <button type="button" className="rail-slot-hidden" tabIndex={-1} aria-hidden="true"><Layers size={20} aria-hidden="true" /></button>
     <button type="button" className="rail-slot-hidden" tabIndex={-1} aria-hidden="true"><Shapes size={20} aria-hidden="true" /></button>
     </>}
-    <button type="button" ref={toolsTrigger} title={text.designTools} aria-label={text.tools} aria-pressed={toolsOpen} onClick={onTools}><SlidersHorizontal size={20} aria-hidden="true" />{figmaPropertyLabels && <span>{text.tools}</span>}</button>
+    <button type="button" ref={toolsTrigger} title={text.designTools} aria-label={text.tools} aria-pressed={toolsOpen} onClick={onTools}><SlidersHorizontal size={20} aria-hidden="true" />{labels && <span>{text.tools}</span>}</button>
     <button type="button" ref={variablesTrigger} title={text.localDesignVariables} aria-label={text.variables} aria-pressed={!!variablesOpen}
-      aria-controls={variablesOpen ? 'variables-workspace' : undefined} onClick={onVariables}><Variable size={20} aria-hidden="true" />{figmaPropertyLabels && <span>{text.variables}</span>}</button>
-    {agents}
+      aria-controls={variablesOpen ? 'variables-workspace' : undefined} onClick={onVariables}><Variable size={20} aria-hidden="true" />{labels && <span>{text.variables}</span>}</button>
+    {!vertical && agents}
   </nav>
 }
 

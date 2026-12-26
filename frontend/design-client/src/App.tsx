@@ -7,8 +7,7 @@ import { pageDivider } from './fig-document'
 import { isDocumentCapacityError } from './kernel/error-codes'
 import { importInputStatus, assertImportInputBytes } from './import-input-policy'
 import { applyNativeSystemAppearance } from './sketch-appearance'
-import { DraftInput } from './DraftInput'
-import { InputFamily } from './input-diagnostics'
+import { DocumentNameField } from './DocumentNameField'
 import { importFailureText } from './import-failure-text'
 import { documentCapacity, useFileBackedSource } from './document-capacity'
 import { bindImportWarnings } from './import-warnings-bus'
@@ -127,7 +126,7 @@ import { sketchPreviewStart } from './sketch-prototype-actions'
 import { bindExportSelectedRequest } from './export-request'
 import { bindCheckDesignsRequest, type DesignCheckScope, type DesignCheckVisual } from './check-designs-request'
 import { WorkspaceRail, ToolPopover, type WorkspaceSection } from './EditorChrome'
-import { AppMenuBar } from './AppMenuBar'
+import { DesktopTitleBar } from './DesktopTitleBar'
 import { EditableContextMenuHost } from './EditableContextMenuHost'
 import { savingPreference, useSavingPreferences } from './saving-preferences'; import { SketchToolbarNotices } from './SketchToolbarNotices'; import { applyDefaultExportPreset } from './export-presets'
 import { WorkspaceTools, type WorkspaceToolGroup } from './WorkspaceTools'
@@ -2734,6 +2733,11 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     return true
   }
   function openFigmaNewTab() {
+    if (showHome && enteredCanvas.current && appMenuBarVisible && uiMode === 'figma' &&
+        ready && !switching && !desktopStatus.busy && !desktopStatus.transitioning && !modalOwnsKeyboard(document.activeElement)) {
+      setNewDocumentTab('selected')
+      return
+    }
     if (uiMode !== 'figma' || showHome || source || largeDocument || desktopStatus.transitioning ||
         (modalOwnsKeyboard(document.activeElement) && !ownedPropertyPreviewTarget(editor, document.activeElement))) return
     if (enterHome()) setNewDocumentTab('selected')
@@ -3122,16 +3126,13 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       if(!allow||!response.accepted)desktopSession?.cancelClose()
     }}/></Suspense></ErrorBoundary>{hostFileDialogBackdrop}{openingOverlay}{leaveDialog}</>
   const checkVisual = showDesignCheck && designCheckVisual?.base === s.doc ? designCheckVisual : undefined
-  const agentLauncher = <DesignAgentLauncher editor={editor} desktop={desktop} disabled={!ready || switching || s.busy}
+  const agentLauncher = <DesignAgentLauncher editor={editor} desktop={desktop} showLabel={appMenuBarVisible && adaptivePanels.density === 'wide'} disabled={!ready || switching || s.busy}
     onImport={(file, mode) => void importDesignFile(file, mode)} />
   const inlineFigmaTabs = uiMode === 'figma' && !source && !!desktopSession?.supportsWorkspace
   const figmaTabs = inlineFigmaTabs && desktopSession && <WorkspaceTabs session={desktopSession} activeId={s.doc.id}
-    editor={source ? undefined : editor}
-    onOpenNewTab={openFigmaNewTab}
-    newDocumentTab={newDocumentTab ? { selected: documentChooserActive, select: openFigmaNewTab, close: () => {
-      if (documentChooserActive) resumeEditor()
-      setNewDocumentTab(null)
-    } } : undefined}
+    editor={source ? undefined : editor} onOpenNewTab={openFigmaNewTab} titleBar={appMenuBarVisible} homeSelected={showHome && !documentChooserActive}
+    newDocumentTab={newDocumentTab ? { selected: documentChooserActive, select: openFigmaNewTab,
+      close: () => { if (documentChooserActive) resumeEditor(); setNewDocumentTab(null) } } : undefined}
     onActivateDocument={showHome ? () => {
       setNewDocumentTab(value => value === 'selected' ? 'parked' : value)
       resumeEditor()
@@ -3139,6 +3140,10 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const figmaChromeHidden = uiMode === 'figma' && uiHidden
   const selectionShowsInspector = uiMinimized ? uiMode === 'figma' && s.selection.length > 0 : showInspector
   const figmaNameInSidebar = uiMode === 'figma' && !sourceBrowsing && showLayers && !uiMinimized && !uiHidden && !showHome
+  const verticalRail = appMenuBarVisible && figmaNameInSidebar && adaptivePanels.density === 'wide' &&
+    !source && !adaptivePanels.preferences.figmaMinimizeLeftNav
+  const documentLocation = <button type="button" className="document-location" title={desktopSession?.supportsWorkspace ? menuText.openLibrary : undefined}
+            aria-haspopup={desktopSession?.supportsWorkspace ? 'dialog' : undefined} onClick={openPersistentLibrary}>{desktopSession ? menuText.localDesign : menuText.myDesigns}</button>
   function figmaFileButton(docked: boolean) {
     return <button ref={fileMenuTrigger} className="brand" aria-label={panelText.fileMenu} aria-haspopup="menu" aria-expanded={menu} onKeyDown={fileMenuKeyDown} onClick={toggleFileMenu}>
             <img className="brand-mark" src={webPath('/branding/futureox-desgin.svg')} width="28" height="28" alt="" aria-hidden="true" />
@@ -3152,25 +3157,9 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const figmaViewsFloat = uiMode === 'figma' && !uiMinimized && !figmaVectorEdit
   const figmaZoomDocked = figmaInspectorDocked
   const figmaPreviewDocked = figmaInspectorDocked
-  const documentNameField = <DraftInput
-            aria-label={menuText.documentName}
-            value={source?.name === '正在打开文件' ? translateProfessional(source.name, locale) : (source?.name || s.doc.name)}
-            readOnly={!!source || figmaDev}
-            editor={editor}
-            diagnosticFamily={InputFamily.generic}
-            revertOnInvalid
-            validate={value => {
-              const name = value.trim()
-              return name.length > 0 && Array.from(name).length <= 200 && !/[\u0000-\u001f\u007f]/.test(name)
-            }}
-            normalize={value => value.trim().replace(/[\u0000-\u001f\u007f]/g, '')}
-            maxLength={200}
-            onCommit={(name) => {
-              if (name === s.doc.name) return
-              const result = editor.change('重命名文档', (d) => { d.name = name })
-              if (result?.status === 'rejected') editor.notify(result.message)
-            }}
-          />
+  const documentNameField = <DocumentNameField editor={editor} label={menuText.documentName}
+    value={source?.name === '正在打开文件' ? translateProfessional(source.name, locale) : (source?.name || s.doc.name)}
+    readOnly={!!source || figmaDev} />
   const figmaHideLabel = shortcutLabel('toggle-ui', shortcutContext)
   const chromeUsesHidden = uiMode === 'figma'
   const chromeCollapsed = chromeUsesHidden ? uiHidden : uiMinimized
@@ -3334,21 +3323,15 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const hideRightChrome = figmaChromeHidden || (!agentDockDocked && !selectionShowsInspector)
   const workspaceStatus = <>
     {missingFontCount > 0 && uiMode === 'figma' && (
-      <button
-        type="button"
-        className="header-missing-fonts-badge"
-        data-testid="header-missing-fonts-badge"
+      <button type="button" className="header-missing-fonts-badge" data-testid="header-missing-fonts-badge"
         title={({ en: `${missingFontCount} missing font(s) — click to replace`, 'zh-CN': `${missingFontCount} 个缺失字体 — 点击替换` } as const)[locale]}
         onClick={handleOpenDocumentFonts}
       >
         {({ en: `Missing fonts (${missingFontCount})`, 'zh-CN': `缺失字体 (${missingFontCount})` } as const)[locale]}
       </button>
     )}
-    <span
-      className={`save-status ${saveStatusDetail ? 'error' : ''}`}
-      title={saveStatusTitle}
-      role="status"
-    >
+    <span className={`save-status ${saveStatusDetail ? 'error' : ''}`}
+      title={saveStatusTitle} role="status">
       {saveStatusDirty || saveStatusError ? <span aria-hidden="true">●</span> : saveStatusPristine ? null : <Check size={14} />}
       <span className="save-status-label" title={saveStatusTitle}>{saveStatusText}</span>
     </span>
@@ -3356,6 +3339,26 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     {!source&&!desktopSession&&<button type="button" disabled={!ready} onClick={() => void openLocalFiles()}>
       <FolderOpen size={16} />{panelText.localFiles}
     </button>}
+  </>
+  const compactTitle = appMenuBarVisible && inlineFigmaTabs && (adaptivePanels.density === 'narrow' ||
+    (adaptivePanels.density === 'desk' && (!figmaNameInSidebar || !figmaInspectorDocked)))
+  const titlePreferences = <>
+    {uiMode === 'figma' && <>
+      {workspaceStatus}
+      <UiModeSwitch disabled={(editor.interactionActive && !editor.propertyPreviewActive) || s.busy} />
+    </>}
+    <span className="locale-switch" data-locale-switch>
+      <MenuSelect
+        label={panelText.language}
+        testId="locale-switch"
+        value={locale === 'en' ? 'en' : 'zh-CN'}
+        options={[
+          { value: 'zh-CN', label: '中文' },
+          { value: 'en', label: 'English' },
+        ]}
+        onChange={value => interfacePreference.set({ locale: value === 'en' ? 'en' : 'zh-CN' })}
+      />
+    </span>
   </>
   return (<>
     <HostFileInput ref={placeVideoInput} hidden multiple data-testid="place-video-input"
@@ -3483,7 +3486,11 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         }
       }}
     >
-      {appMenuBarVisible && <AppMenuBar uiMode={uiMode} locale={locale} desktop={desktop} onCommand={handleAppMenuCommand} />}
+      {appMenuBarVisible && <DesktopTitleBar uiMode={uiMode} locale={locale} desktop={desktop} onCommand={handleAppMenuCommand}
+        home={showHome} chooser={documentChooserActive} name={activeDocumentTitle} disabled={!ready || switching || desktopStatus.transitioning}
+        onHome={() => { if (!showHome) enterHome(); else if (documentChooserActive) setNewDocumentTab('parked') }}>
+        {showHome && (documentChooserActive || enteredCanvas.current) && figmaTabs}
+      </DesktopTitleBar>}
       {showFileActivity && <ActivityBanner activity={fileActivity} label={(!ready && startupError) || activityLabel(fileActivity, locale, source ? 'source' : desktopSession ? 'desktop' : 'web', source?.notice ? translateProfessional(source.notice, locale) : undefined)}>
         {source?.busy&&<button type="button" data-desktop-dialog onClick={source.cancel}>{menuText.stopOperation}</button>}
       </ActivityBanner>}
@@ -3526,6 +3533,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       {showHome && homeSource && <LocalHome source={homeSource} ready={ready} startupError={startupError} importError={homeImportError} busy={switching || desktopStatus.busy}
         workspaceId={workspaceStorageId}
         currentName={s.doc.name} onResume={resumeEditor}
+        onNewTab={appMenuBarVisible && inlineFigmaTabs && enteredCanvas.current ? openFigmaNewTab : undefined}
         onContinue={desktopSession?.canResumeLatestWorkspace ? id => desktopSession.resumeLatestWorkspace(id) : undefined}
         onNew={async folderId => { const doc = newBlankDocument(); const opened = await openWebDesign(() => createNewDocument(doc)); return opened && folderId ? doc.id : opened }}
         onNewSpecification={uiMode === 'figma' && !source && !largeDocument ? openNewSpecification : undefined}
@@ -3556,7 +3564,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           homeSettingsFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
           openSettings()
         }} />}
-      <header className={`editor-header${uiMode === 'sketch' ? ' sketch-window-toolbar' : ''}`} data-inline-tabs={inlineFigmaTabs || undefined}>
+      <header className={`editor-header${uiMode === 'sketch' ? ' sketch-window-toolbar' : ''}`} data-inline-tabs={inlineFigmaTabs || undefined} data-compact-title={compactTitle || undefined}>
         <span className="header-divider" />
         {uiMode === 'sketch' && <div className="sketch-workspace-switch" role="group" aria-label={panelText.sidebarContent}>
           <button ref={fileMenuTrigger} className="brand" aria-label={panelText.fileMenu} aria-haspopup="menu" aria-expanded={menu}
@@ -3575,14 +3583,13 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         </div>}
         {uiMode === 'figma' && <div className="document-title">
           {!figmaNameInSidebar && figmaFileButton(false)}
-          <button type="button" className="document-location" title={desktopSession?.supportsWorkspace ? menuText.openLibrary : undefined}
-            aria-haspopup={desktopSession?.supportsWorkspace ? 'dialog' : undefined} onClick={openPersistentLibrary}>{desktopSession ? menuText.localDesign : menuText.myDesigns}</button>
+          {!compactTitle && (!appMenuBarVisible || !figmaNameInSidebar) && documentLocation}
           <b>/</b>
-          {!figmaNameInSidebar && documentNameField}
+          {!compactTitle && !figmaNameInSidebar && documentNameField}
           <span className="draft-badge">{panelText.localBadge}</span>
           {!figmaNameInSidebar && uiCollapseButton}
         </div>}
-        {!documentChooserActive && figmaTabs}
+        {!documentChooserActive && !(appMenuBarVisible && showHome) && figmaTabs}
         {uiMode === 'sketch' && !sketchComponentsVisible && <Suspense fallback={null}><SketchWindowTools editor={editor} disabled={toolbarDisabled}
           onEditText={id => editText.current?.(id)}
           onSection={section => switchSketchWorkspace(section === 'assets')} onImages={files => void importImageFiles(files)}
@@ -3649,8 +3656,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             <summary data-save-error={saveStatusError || undefined} ref={panelActionsSummary} aria-label={menuText.moreActions} aria-haspopup="menu" title={menuText.moreActions}><SlidersHorizontal size={16} /></summary>
             <div className="workspace-actions-menu" role="menu" aria-label={menuText.moreActions} onClick={event => {
               const target = event.target as Element
-              // Clicking LocalWindowControl opens an anchored popover and must not collapse its host menu.
-              if (target.closest('.local-window-control')) return
+              // Keep the menu open while using its nested popovers.
+              if (target.closest('.local-window-control, .locale-switch')) return
               if (target.closest('button')) {
                 const menu = event.currentTarget.closest('details')
                 menu?.removeAttribute('open')
@@ -3661,6 +3668,10 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             {documentNameField}
             {uiCollapseButton}
             {workspaceStatus}
+          </>}
+          {compactTitle && <>
+            {!figmaNameInSidebar && <>{documentNameField}{documentLocation}</>}
+            {titlePreferences}
           </>}
           <button type="button" role="menuitem" aria-pressed={showColor} disabled={!!source || figmaDev || editor.readOnly} onClick={() => { if (source || figmaDev || editor.readOnly) return; setColorPanelTab('color'); setShowColor((v) => !v) }}>
             {menuText.colorHdr}
@@ -3686,22 +3697,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           </button>
             </div>
           </details>
-          {uiMode === 'figma' && <>
-            {workspaceStatus}
-          <UiModeSwitch disabled={(editor.interactionActive && !editor.propertyPreviewActive) || s.busy} />
-          </>}
-          <span className="locale-switch" data-locale-switch>
-            <MenuSelect
-              label={panelText.language}
-              testId="locale-switch"
-              value={locale === 'en' ? 'en' : 'zh-CN'}
-              options={[
-                { value: 'zh-CN', label: '中文' },
-                { value: 'en', label: 'English' },
-              ]}
-              onChange={value => interfacePreference.set({ locale: value === 'en' ? 'en' : 'zh-CN' })}
-            />
-          </span>
+          {!compactTitle && titlePreferences}
           {uiMode === 'figma' && uiMinimized && agentLauncher}
           {uiMode === 'figma' && !figmaZoomDocked && !showHome && !figmaChromeHidden && figmaZoom}
           {!figmaPreviewDocked && previewPrototype}
@@ -3718,7 +3714,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           {!figmaInspectorDocked && <span className="avatar">{translateProfessional('我', locale)}</span>}
         </div>
       </header>
-      {documentChooserActive && figmaTabs}
+      {!appMenuBarVisible && documentChooserActive && figmaTabs}
       {uiMode === 'figma' && desktopSession?.supportsWorkspace && !inlineFigmaTabs && <WorkspaceTabs session={desktopSession} activeId={s.doc.id}
         onOpenNewTab={source ? undefined : openFigmaNewTab} />}
       {menu && <WorkspaceFileMenu anchor={fileMenuTrigger.current} close={() => setMenu(false)}>
@@ -3960,8 +3956,9 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           onInsert={id => { if (switchSketchWorkspace(false)) editor.insertComponent(id) }}
           onInsertMany={ids => { if (switchSketchWorkspace(false)) insertSketchComponents(editor, ids) }} /></Suspense>}
         <WorkspaceLayers panelRef={leftPanel} inactive={variablesExpanded}
-          heading={figmaNameInSidebar && <div className="layers-document-title figma-docked-document">{figmaFileButton(true)}{documentNameField}{uiCollapseButton}</div>}
-          rail={<WorkspaceRail section={workspaceSection} onSection={switchWorkspaceSection} dockedSections={figmaNameInSidebar && !showToolPanel}
+          heading={figmaNameInSidebar && <div className="layers-document-title figma-docked-document">{figmaFileButton(true)}{documentNameField}{uiCollapseButton}{appMenuBarVisible && documentLocation}</div>}
+          rail={<WorkspaceRail section={workspaceSection} onSection={switchWorkspaceSection} vertical={verticalRail}
+            dockedSections={figmaNameInSidebar && !showToolPanel && !verticalRail}
             onFiles={libraryRailVisible(uiMode, libraryHostKind(desktopSession)) ? openPersistentLibrary : undefined}
             agents={agentLauncher} toolsTrigger={toolsRailTrigger} onTools={() => {
               if (editor.interactionActive || editor.state.busy || !commitPendingEdits(editor)) return
@@ -3982,7 +3979,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
               toolsRailTrigger.current?.focus({ preventScroll: true })
             }} /> : (!source || source.showLayers) && <Suspense fallback={null}><MemoizedLayers editor={editor} checkHighlight={checkVisual?.ids} section={workspaceSection} onSection={uiMode === 'figma' ? switchWorkspaceSection : setWorkspaceSection} showPages={!source}
             sketchLayersAction={sketchLayersAction} rememberDisclosures={layerDisclosures} documents={sketchDocuments} openSketchSidebar={openSketchSidebar} drawThumbnails={uiMode === 'figma' && figmaDraw}
-            railNavigation={uiMode === 'figma' && !sourceBrowsing && !figmaNameInSidebar}
+            railNavigation={verticalRail || (uiMode === 'figma' && !sourceBrowsing && !figmaNameInSidebar)}
             expandPages={uiMode === 'figma' && !sourceBrowsing}
             showDocumentTitle={!figmaNameInSidebar}
             pageLink={layerPageLink}

@@ -91,6 +91,20 @@ function hasForbiddenPrintHtml(html) {
   )
 }
 
+// Native caption buttons retain system hit testing, snapping and window state.
+// Their transparent background lets the renderer paint the whole tab strip.
+export function desktopTitleBarOptions(platform, nativeTheme) {
+  if (platform !== 'win32' && platform !== 'linux') return {}
+  return {
+    titleBarStyle: 'hidden',
+    titleBarOverlay: {
+      height: 38,
+      color: '#00000000',
+      symbolColor: nativeTheme?.shouldUseDarkColors ? '#ffffff' : '#282828',
+    },
+  }
+}
+
 /** macOS-specific BrowserWindow presentation and native tab grouping options. */
 export function macWindowOptions(platform) {
   if (platform !== 'darwin') return {}
