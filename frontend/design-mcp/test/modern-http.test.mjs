@@ -359,3 +359,52 @@ test('modern HTTP bounds concurrent stateless requests with 429 without creating
   assert.ok(responses.every(response => response.status === 200))
   assert.equal(pending, 0)
 })
+
+test('modern HTTP honors explicit zero quality and routes cancellation only to a matching live request', async t => {
+  const signals = []
+  const waits = []
+  const f = fixture()
+  f.backend.callTool = async (_name, _args, { signal }) => {
+    signals.push(signal)
+    await new Promise(resolve => {
+      waits.push(resolve)
+      signal.addEventListener('abort', resolve, { once: true })
+    })
+    return { ok: true, result: {} }
+  }
+  const server = await startLoopbackFigmaMcp({ backend: f.backend, token, port: 0 })
+  t.after(async () => { for (const done of waits) done(); await server.close() })
+  const discover = accept => postModern(server.url, modernRequest(1, 'server/discover'), { headers: { accept } })
+  assert.equal((await discover('text/event-stream;q=0')).status, 406)
+  assert.match((await discover('text/event-stream, application/json;q=0')).headers.get('content-type'), /^text\/event-stream/)
+  assert.match((await discover('text/event-stream;q=0, application/json')).headers.get('content-type'), /^application\/json/)
+  const client = name => meta({ [K.clientInfo]: { name, version: '1' } })
+  const start = async name => {
+    const count = signals.length
+    const response = postModern(server.url, modernRequest('same', 'tools/call', { name: descriptor.name }, client(name)))
+    const deadline = Date.now() + 2000
+    while (signals.length <= count && Date.now() < deadline) await delay(2)
+    assert.equal(signals.length, count + 1)
+    return { response }
+  }
+  const first = await start('left')
+  const second = await start('right')
+  const cancel = name => postModern(server.url, { jsonrpc: '2.0', method: 'notifications/cancelled', params: { _meta: client(name), requestId: 'same' } })
+  assert.equal((await cancel('unknown')).status, 202)
+  assert.equal(signals.some(s => s.aborted), false)
+  assert.equal((await cancel('left')).status, 202)
+  assert.equal(signals[0].aborted, true)
+  assert.equal(signals[1].aborted, false)
+  assert.equal((await first.response).status, 202)
+  waits[1]()
+  assert.equal((await second.response).status, 200)
+
+  const sameA = await start('ambiguous')
+  const sameB = await start('ambiguous')
+  assert.equal((await cancel('ambiguous')).status, 409)
+  assert.equal(signals[2].aborted || signals[3].aborted, false)
+  waits[2]()
+  waits[3]()
+  assert.equal((await sameA.response).status, 200)
+  assert.equal((await sameB.response).status, 200)
+})
