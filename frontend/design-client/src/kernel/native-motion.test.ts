@@ -394,3 +394,27 @@ test('reversals keep the wide level inside the overlap after a crop exit and res
   expect(h.detail.dataset.motionTiming).toBeUndefined()
  }finally{h.owner.dispose()}
 })
+
+test('coalesced high zoom uses a verified native crop without certifying magnified pixels as exact detail', async()=>{
+ const h=paired()
+ try {
+  await h.receive(0)
+  const fits=(z:number)=>h.owner.canPreviewDetail(centered(z),799,782,2)
+  expect(fits(2.9)).toBe(false)
+  await h.receive(1)
+  for(const z of [2.38,2.4,2.45,2.91,2.945,2.91,2.4]) {
+   expect(fits(z)).toBe(true)
+   expect(h.owner.canSupply(centered(z),799,782,2)).toBe(z<=2.4)
+   expect(h.owner.project(centered(z))).toBe(true)
+  }
+  expect(h.owner.canPreviewDetail(centered(2.91),800,782,2)).toBe(false)
+  expect(h.owner.canPreviewDetail(centered(2.91),799,782,1)).toBe(false)
+  expect(h.owner.canPreviewDetail({...centered(2.91),x:9999},799,782,2)).toBe(false)
+  expect(fits(3.1)).toBe(false)
+  expect(h.owner.project(centered(3.1))).toBe(false)
+  expect(fits(2.91)).toBe(false)
+  expect(h.owner.project(centered(2.91))).toBe(false)
+  expect(h.frame).toHaveBeenCalledTimes(2)
+ } finally {h.owner.dispose()}
+ expect(h.owner.canPreviewDetail(centered(2.91),799,782,2)).toBe(false)
+})

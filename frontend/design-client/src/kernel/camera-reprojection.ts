@@ -88,6 +88,10 @@ export class CameraReprojection {
   private heldOutward = false
   private heldCommandJump = false
   nativeProjected = false
+  hasNativePose(view: CanvasCamera) {
+    return this.nativeProjected && this.pose?.active === true && this.pose.x === view.x &&
+      this.pose.y === view.y && this.pose.zoom === view.zoom
+  }
   get holdingCommandJump() { return this.heldCommandJump }
   private gaps: (HTMLDivElement | undefined)[] = []
   private gapBoxes: ([number, number, number, number] | undefined)[] = []

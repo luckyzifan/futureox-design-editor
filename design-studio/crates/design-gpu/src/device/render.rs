@@ -98,6 +98,10 @@ impl NativeGpu {
             scene.software_raster,
         );
         frame.bytes += reserved_bytes;
+        // Only the host-owned IOSurface assembly path reserves an output
+        // canvas. Exact readback, software rendering and exports stay serial.
+        frame.motion_crop = cfg!(target_os = "macos") && reserved_bytes > 0
+            && std::env::var("CORE_NATIVE_NAVIGATION").as_deref() == Ok("1");
         frame.command_limit =
             command_limit.min(futureox_design_kernel::capacity::gpu_commands_limit());
         frame.software_straight_resolved =

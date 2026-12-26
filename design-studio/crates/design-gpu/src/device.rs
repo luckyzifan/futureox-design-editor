@@ -83,6 +83,7 @@ mod pso_cache;
 mod render;
 mod solid_batch;
 mod surface_tiles;
+mod texture_bands;
 mod windows_program;
 pub use pso_cache::PipelineCacheFactory;
 pub struct NativeGpu {
@@ -1773,6 +1774,7 @@ pub(crate) struct Frame<'a> {
     pending_planes: PendingPlaneBatch<'a>,
     commands: usize,
     command_limit: usize,
+    motion_crop: bool,
     draw_calls: usize,
     submissions: usize,
     passes: usize,
@@ -1980,6 +1982,7 @@ impl<'a> Frame<'a> {
             pending_planes: PendingPlaneBatch::new(gpu.commands_per_submission),
             commands: 0,
             command_limit: futureox_design_kernel::capacity::gpu_commands_limit(),
+            motion_crop: false,
             draw_calls: 0,
             submissions: 0,
             passes: 0,

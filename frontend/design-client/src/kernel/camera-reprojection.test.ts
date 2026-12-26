@@ -551,6 +551,8 @@ test('native occlusion defers hidden pan strips and reveals only the latest pose
      projection.update(backing,live,100,80,true)
    }
    live.x=1000
+   expect(projection.hasNativePose(live)).toBe(false)
+   expect(projection.hasNativePose({x:41.75,y:24,zoom:1})).toBe(true)
    expect(projection.nativeProjected).toBe(true)
    expect(show).not.toHaveBeenCalled()
    expect(host.querySelectorAll('div')).toHaveLength(0)
@@ -559,6 +561,7 @@ test('native occlusion defers hidden pan strips and reveals only the latest pose
    reveal()
    expect(show).toHaveBeenCalledExactlyOnceWith(backing,{view:{x:41.75,y:24,zoom:1},width:100,height:80})
    expect(projection.nativeProjected).toBe(false)
+   expect(projection.hasNativePose({x:41.75,y:24,zoom:1})).toBe(false)
    expect(host.querySelector('div')?.style.width).toBe('31.75px')
    expect(canvas.style.transform).toBe('translate(31.75px, 4px) scale(1)')
    projection.update(backing,{x:14,y:25,zoom:1},100,80,true)

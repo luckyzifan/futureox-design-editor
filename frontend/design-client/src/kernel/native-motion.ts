@@ -126,6 +126,16 @@ export class NativeMotion {
       b.source.view.zoom > b.request.camera.view.zoom && view.zoom*dpr <= b.source.view.zoom &&
       !!placement(b,b.request,view)
   }
+  // The pending input can outrun the resident atlas's 2x scale bound.
+  // Only a separately sampled detail camera may cover that interval. This
+  // is a preview proof, never an exact-resolution or cold-outward receipt.
+  canPreviewDetail(view: Camera['view'], width: number, height: number, dpr: number) {
+    const detail = this.detail
+    if (!detail || !this.prepared || this.select(view) !== detail || this.returningFrom !== undefined) return false
+    const {request} = detail
+    return request.dpr === dpr && request.camera.width === Math.ceil(width*dpr) &&
+      request.camera.height === Math.ceil(height*dpr)
+  }
   // Once a crop loses an edge, wait for a small overlap before re-entering
   // it. Never defer an exit: every visible pose needs full coverage.
   private leftDetail = false

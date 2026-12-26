@@ -1,4 +1,4 @@
-import { motionChromeSupported, nativeZoomSupplies } from './native-motion-projection'
+import { motionChromeSupported, nativeZoomSupplies, previewDetailCovers } from './native-motion-projection'
 import { packResidentItems } from './gpu/resident-frame-transport'
 import { residentTileChanges } from './resident-tile-ownership'
 import { useLazyRef } from '../use-lazy-ref'
@@ -162,7 +162,14 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
     if (!visualAllowed || !projection || !backing) return
     const sameDoc = backing.source.document === p.sourceDocument
     projection.history.bind(currentHistoryScope.current)
-    if (!sameZoom && (!sameDoc || !canProjectCoalescedZoom(
+    // Project directly from a verified native crop above the resident
+    // backing's preview limit. Do not wait for a React commit on reversal.
+    const detail = !sameZoom && import.meta.env.VITE_DESIGN_SHARED_MOTION === '1' &&
+      sameDoc && !!p.zoomInputActive && !p.terminalQuality && !p.commandCamera &&
+      !panOwner?.isCommandView?.(live) && !!canvas.current?.parentElement &&
+      live.zoom > backing.actual.view.zoom && canProject(p,backing) &&
+      previewDetailCovers(canvas.current.parentElement, live, p.width, p.height, p.dpr)
+    if (!sameZoom && !detail && (!sameDoc || !canProjectCoalescedZoom(
       backing.actual, live, committed, p.width, p.height,
       live.zoom < backing.actual.view.zoom && !!p.overview &&
         ((import.meta.env.VITE_DESIGN_SHARED_MOTION === '1' && !!canvas.current?.parentElement &&
@@ -255,7 +262,14 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
     }
     const commandJump = allowed && !!p.commandCamera && !p.panGestureActive
     const gapColor = pageGapColor(p)
-    const projected = projection?.update(backing?.actual,view,p.width,p.height,visualAllowed,allowed ? p.overview : undefined,false,commandJump,gapColor,p.dpr)
+    const followed = !p.livePanCamera ? panOwner?.effectiveView?.() : undefined
+    // A committed pose can trail the camera already projected by input. In
+    // that case never switch the layer back to the older pose for one task.
+    const currentPose = followed && !newBacking && allowed && projection?.nativeProjected &&
+      import.meta.env.VITE_DESIGN_SHARED_MOTION === '1' && !p.commandCamera && !p.terminalQuality &&
+      (p.panGestureActive || p.zoomInputActive) && !panOwner?.isCommandView?.(followed) &&
+      projection.hasNativePose(followed) ? followed : view
+    const projected = projection?.update(backing?.actual,currentPose,p.width,p.height,visualAllowed,allowed ? p.overview : undefined,false,commandJump,gapColor,p.dpr)
     const shown = projected?.view ?? view
     if (p.overviewPresentation && allowed && projected?.active && p.overview && allowsReducedSampling(shown.zoom) &&
         projection?.history.canProject(backing!.actual, p, p.overview)) {
@@ -264,8 +278,7 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
     }
     // A render of the committed camera must not pull the picture back over a
     // newer same-zoom sample that has not reached this snapshot yet.
-    const followed = !p.livePanCamera ? panOwner?.effectiveView?.() : undefined
-    if (followed && projection && backing && visualAllowed &&
+    if (followed && followed !== currentPose && projection && backing && visualAllowed &&
         (coalescedSameZoomPan(followed, p.view) ||
           (allowed && canProjectCoalescedZoom(backing.actual, followed, p.view, p.width, p.height,
             followed.zoom !== p.view.zoom && followed.zoom < backing.actual.view.zoom && !!p.overview &&

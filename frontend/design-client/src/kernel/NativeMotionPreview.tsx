@@ -38,7 +38,8 @@ export function NativeMotionPreview({
       projected.current = pose
       return owner.project(following.current ? pose : undefined, reveal)
     }, (pose, zoomingOut) => following.current && owner.canHoldTiles(pose,zoomingOut),
-    (pose,w,h,ratio) => following.current && owner.canSupply(pose,w,h,ratio))
+    (pose,w,h,ratio) => following.current && owner.canSupply(pose,w,h,ratio),
+    (pose,w,h,ratio) => following.current && owner.canPreviewDetail(pose,w,h,ratio))
     return () => { release(); session.current = undefined; owner.dispose() }
   }, [doc,pageId,host,revision,epoch,width,height,dpr,rasterProfile])
   useLayoutEffect(() => {

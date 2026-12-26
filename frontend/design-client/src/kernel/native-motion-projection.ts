@@ -5,7 +5,7 @@ import type { CanvasCamera } from '../canvas-camera'
 // layer. The native producer must never invent a second animation clock.
 type Sink = (camera: CanvasCamera | undefined, reveal?: () => void) => boolean
 type Supply = (view: CanvasCamera, width: number, height: number, dpr: number) => boolean
-type Owner = { sink: Sink; supply?: Supply; covers: (view: CanvasCamera, zoomingOut: boolean) => boolean }
+type Owner = { sink: Sink; detail?: Supply; supply?: Supply; covers: (view: CanvasCamera, zoomingOut: boolean) => boolean }
 const owners = new WeakMap<HTMLElement, Owner>()
 
 /** A compositor hint only. Never read DOM attributes as a coverage proof. */
@@ -18,8 +18,13 @@ export function nativeZoomSupplies(host: HTMLElement, view: CanvasCamera, width:
   return !!tiles && owners.get(tiles)?.supply?.(view,width,height,dpr) === true
 }
 
-export function bindNativeProjection(host: HTMLElement, sink: Sink, covers: Owner['covers'], supply?: Supply) {
-  const owner = {sink, covers, supply}
+export function previewDetailCovers(host: HTMLElement, view: CanvasCamera, width: number, height: number, dpr: number) {
+  const tiles = host.closest<HTMLElement>('.kernel-tiles')
+  return !!tiles && owners.get(tiles)?.detail?.(view,width,height,dpr) === true
+}
+
+export function bindNativeProjection(host: HTMLElement, sink: Sink, covers: Owner['covers'], supply?: Supply, detail?: Supply) {
+  const owner = {sink, covers, supply, detail}
   owners.set(host, owner)
   return () => {
     if (owners.get(host) === owner) owners.delete(host)
