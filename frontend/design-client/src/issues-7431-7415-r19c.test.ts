@@ -1,12 +1,17 @@
-import { afterEach, describe, expect, test } from 'vitest'
+import { afterEach, describe, expect, test, vi } from 'vitest'
 import { ALL_ASSETS_CONFLICT_REASON, planAllAssets } from './all-assets-plan'
-import { runAllAssets } from './all-assets-run'
+import { encodeAllAssetTask, runAllAssets } from './all-assets-run'
 import { createEditorDesignAutomation } from './automation/index'
 import { collectDocumentShaders } from './automation/shaders'
 import { assignSlot, declareSlot } from './component-slots'
+import { insertInstance, stampKeys } from './components'
 import { emptySystem } from './design-system'
 import { Editor } from './engine'
-import { blank, effect, node, paint, uid, validateDocument } from './model'
+import type { ExportSession } from './export'
+import { setLayerExportOptions } from './export-metadata'
+import { apply, bounds, boxPoints, worldMatrix } from './geometry'
+import { blank, defaultLayout, effect, node, paint, uid, validateDocument } from './model'
+import { encodePngDataUri } from './png-rgba'
 import { defaultShaderDefinition } from './shader-model'
 import { createSliceFromLayer, slicePlacementBlocked } from './slice-from-layer'
 
@@ -379,5 +384,337 @@ describe('Issue #7415: createSliceFromLayer guards/slots and planAllAssets same-
     for (const item of run.items.filter(entry => entry.task.pageId !== doc.pages[0].id)) {
       expect(item.status).toBe('delivered')
     }
+  })
+})
+
+describe('Issue #7482: component instance presets, batch JPEG 100%/lossless WebP precedence, and ancestor slice insertion', () => {
+  test('planAllAssets includes local component instances inheriting master presets and explicitly overridden instance sublayers while excluding unoverridden internal sublayers', () => {
+    const doc = blank('Instance Assets 7482')
+    doc.schemaVersion = 38
+    doc.designSystem = emptySystem()
+    const componentsPageId = doc.pages[0].id
+    doc.pages[0].name = 'Components'
+    const screensPageId = uid()
+
+    const master = node('frame', 0, 0, 24, 24)
+    master.name = 'Icon/Home'
+    master.fills = [paint('#0f172a')]
+    master.exportSettings = [{ id: 'home-2x', format: 'png', scale: 2, suffix: '@2x' }]
+
+    const glyph = node('rectangle', 4, 4, 16, 16)
+    glyph.name = 'Glyph'
+    glyph.fills = [paint('#ffffff')]
+
+    const badge = node('ellipse', 14, 2, 8, 8)
+    badge.name = 'InternalBadge'
+    badge.fills = [paint('#ef4444')]
+    // Master internal child has a preset; un-overridden instances must NOT auto-explode internal sublayers.
+    badge.exportSettings = [{ id: 'badge-internal', format: 'png', scale: 1, suffix: '' }]
+
+    master.children = [glyph.id, badge.id]
+    doc.nodes = { [master.id]: master, [glyph.id]: glyph, [badge.id]: badge }
+    doc.pages[0].children = [master.id]
+    doc.pages.push({ id: screensPageId, name: 'Screens', children: [], background: '#ffffff' })
+    validateDocument(doc)
+
+    const editor = new Editor(doc)
+    disposers.push(() => editor.dispose())
+
+    editor.select([master.id])
+    const masterId = editor.createComponent()
+    expect(masterId).toBeTruthy()
+    expect(editor.switchPage(screensPageId)).toBe(true)
+    const instId = editor.insertComponent(masterId!, { x: 40, y: 40 })
+    expect(instId).toBeTruthy()
+
+    const instNode = editor.state.doc.nodes[instId!]
+    expect(instNode.exportSettings).toHaveLength(1)
+    expect(instNode.instance?.overrides?.$root?.exportSettings).toBeUndefined()
+
+    // Add an explicit export preset override on the materialized Glyph sublayer via real Editor mutation.
+    const glyphSub = Object.values(editor.state.doc.nodes).find(
+      n => n.instanceOrigin?.owner === instId && n.name === 'Glyph',
+    )
+    const badgeSub = Object.values(editor.state.doc.nodes).find(
+      n => n.instanceOrigin?.owner === instId && n.name === 'InternalBadge',
+    )
+    expect(glyphSub).toBeDefined()
+    expect(badgeSub).toBeDefined()
+
+    editor.updateProperties([glyphSub!.id], target => {
+      target.exportSettings = [{ id: 'glyph-override-svg', format: 'svg', scale: 1, suffix: '' }]
+    }, '添加实例子层导出预设')
+    validateDocument(editor.state.doc)
+
+    // Page scope on Screens must list the inherited instance preset AND the overridden sublayer preset,
+    // while keeping the un-overridden internal badge sublayer excluded.
+    const screensPlan = planAllAssets(editor.state.doc, { scope: 'page', pageId: screensPageId, revision: 1 })
+    expect(screensPlan.tasks.map(t => ({ nodeId: t.nodeId, path: t.path, format: t.format, scale: t.scale, executable: t.executable }))).toEqual([
+      { nodeId: instId, path: 'Icon/Home@2x.png', format: 'png', scale: 2, executable: true },
+      { nodeId: glyphSub!.id, path: 'Glyph.svg', format: 'svg', scale: 1, executable: true },
+    ])
+    expect(screensPlan.tasks.some(t => t.nodeId === badgeSub!.id)).toBe(false)
+
+    // Document scope includes master on Components page and instance on Screens page, cleanly disambiguated.
+    const docPlan = planAllAssets(editor.state.doc, { scope: 'document', pageId: screensPageId, revision: 1 })
+    expect(docPlan.tasks.map(t => ({ pageId: t.pageId, nodeId: t.nodeId, path: t.path }))).toEqual([
+      { pageId: componentsPageId, nodeId: masterId, path: 'Components/Icon/Home@2x.png' },
+      { pageId: componentsPageId, nodeId: badge.id, path: 'InternalBadge.png' },
+      { pageId: screensPageId, nodeId: instId, path: 'Screens/Icon/Home@2x.png' },
+      { pageId: screensPageId, nodeId: glyphSub!.id, path: 'Glyph.svg' },
+    ])
+
+    // Clearing the sublayer override removes it from the plan immediately.
+    editor.updateProperties([glyphSub!.id], target => {
+      target.exportSettings = []
+    }, '移除实例子层导出预设')
+    const afterClear = planAllAssets(editor.state.doc, { scope: 'page', pageId: screensPageId, revision: 2 })
+    expect(afterClear.tasks.map(t => t.nodeId)).toEqual([instId])
+
+    // Placing a second instance with the same name on Screens preserves #7415 same-page collision contract.
+    const secondInstId = editor.insertComponent(masterId!, { x: 120, y: 40 })
+    expect(secondInstId).toBeTruthy()
+    const collisionPlan = planAllAssets(editor.state.doc, { scope: 'document', pageId: screensPageId, revision: 3 })
+    const screensPaths = collisionPlan.tasks.filter(t => t.pageId === screensPageId).map(t => t.path)
+    expect(screensPaths).toEqual(['Screens/Icon/Home@2x.png', 'Screens/Icon/Home@2x.png'])
+  })
+
+  test('planAllAssets still excludes un-overridden external library instances while including overridden sublayers', () => {
+    const doc = blank('External Lib 7482')
+    doc.schemaVersion = 38
+    doc.designSystem = emptySystem()
+    const userPageId = doc.pages[0].id
+    const extPageId = uid()
+
+    const extMaster = node('frame', 0, 0, 32, 32)
+    extMaster.name = 'LibIcon'
+    extMaster.component = { variants: {}, properties: {} }
+    extMaster.exportSettings = [{ id: 'ext-png', format: 'png', scale: 1, suffix: '' }]
+    const extChild = node('rectangle', 4, 4, 24, 24)
+    extChild.name = 'LibShape'
+    extChild.componentKey = 'lib_shape'
+    extMaster.children = [extChild.id]
+
+    doc.nodes = { [extMaster.id]: extMaster, [extChild.id]: extChild }
+    doc.pages.push({ id: extPageId, name: 'External Kit', children: [extMaster.id], background: '#ffffff' })
+    doc.designSystem.libraries = {
+      'ext-kit': {
+        name: 'External Kit',
+        version: 1,
+        digest: 'd-ext',
+        pageId: extPageId,
+        componentIds: [extMaster.id],
+        nodeMap: { [extMaster.id]: extMaster.id },
+      },
+    }
+    stampKeys(doc, extMaster.id)
+    const instId = insertInstance(doc, extMaster.id, userPageId, { x: 0, y: 0 })
+    validateDocument(doc)
+
+    const editor = new Editor(doc)
+    disposers.push(() => editor.dispose())
+    const subNode = Object.values(editor.state.doc.nodes).find(
+      n => n.instanceOrigin?.owner === instId && n.instanceOrigin.key === 'lib_shape',
+    )
+    expect(subNode).toBeDefined()
+
+    // Un-overridden external library instance root stays excluded (#7314).
+    expect(planAllAssets(editor.state.doc, { scope: 'page', pageId: userPageId, revision: 1 }).tasks).toHaveLength(0)
+
+    // Explicitly overriding an instance sublayer's exportSettings includes that sublayer.
+    editor.updateProperties([subNode!.id], target => {
+      target.exportSettings = [{ id: 'sub-svg', format: 'svg', scale: 1, suffix: '' }]
+    })
+    const plan = planAllAssets(editor.state.doc, { scope: 'page', pageId: userPageId, revision: 2 })
+    expect(plan.tasks.map(t => ({ nodeId: t.nodeId, path: t.path }))).toEqual([
+      { nodeId: subNode!.id, path: 'LibShape.svg' },
+    ])
+  })
+
+  test('encodeAllAssetTask honors batch JPEG 100% and lossless WebP over per-row 50%/55% options while falling back when rasterOptions is omitted', async () => {
+    const doc = blank('Batch Options 7482')
+    doc.schemaVersion = 10
+    const card = node('rectangle', 0, 0, 80, 60)
+    card.name = 'Photo'
+    card.fills = [paint('#3b82f6')]
+    card.exportSettings = [
+      { id: 'row-jpg', format: 'jpeg', scale: 1, suffix: '' },
+      { id: 'row-webp', format: 'webp', scale: 1, suffix: '-w' },
+    ]
+    doc.nodes = { [card.id]: card }
+    doc.pages[0].children = [card.id]
+    setLayerExportOptions(doc, card, 0, { jpegQuality: 50 })
+    setLayerExportOptions(doc, card, 1, { webpLossless: false, webpQuality: 55 })
+    validateDocument(doc)
+
+    const plan = planAllAssets(doc, { scope: 'page', pageId: doc.pages[0].id, revision: 1 })
+    const jpgTask = plan.tasks.find(t => t.settingId === 'row-jpg')!
+    const webpTask = plan.tasks.find(t => t.settingId === 'row-webp')!
+
+    const tinyPngDataUri = encodePngDataUri(2, 2, new Uint8Array([
+      255, 0, 0, 255, 0, 255, 0, 255,
+      0, 0, 255, 255, 255, 255, 255, 255,
+    ]))
+    const tinyPngBytes = Uint8Array.from(atob(tinyPngDataUri.slice('data:image/png;base64,'.length)), ch => ch.charCodeAt(0))
+
+    const recorded: Array<{ format: string; jpegQuality: number | undefined }> = []
+    const session: ExportSession = {
+      exportImage: vi.fn(async (_pageId, format, _scale, _colorOutput, _target, runOptions) => {
+        const opts = typeof runOptions === 'object' ? runOptions : undefined
+        recorded.push({ format, jpegQuality: opts?.jpegQuality })
+        const bytes = format === 'png' ? tinyPngBytes : new Uint8Array([1, 2, 3, 4])
+        const mime = format === 'png' ? 'image/png' : format === 'jpeg' ? 'image/jpeg' : 'image/webp'
+        return { name: `out.${format}`, blob: new Blob([bytes], { type: mime }), width: 2, height: 2, scale: 1 }
+      }),
+      exportPdfVector: vi.fn() as unknown as ExportSession['exportPdfVector'],
+      exportRasterBatch: vi.fn() as unknown as ExportSession['exportRasterBatch'],
+      dispose: vi.fn(),
+    }
+
+    // 1. Batch panel default / restored values (JPEG 100%, lossless WebP checked) MUST override per-row 50% / 55%.
+    const batchDefault = { jpegQuality: 100, jpegMatteColor: '#ffffff', webpLossless: true, webpQuality: 90 }
+    await encodeAllAssetTask(jpgTask, doc, new AbortController().signal, 'srgb', session, undefined, batchDefault)
+    await encodeAllAssetTask(webpTask, doc, new AbortController().signal, 'srgb', session, undefined, batchDefault)
+    expect(recorded).toEqual([
+      { format: 'jpeg', jpegQuality: 100 },
+      { format: 'webp', jpegQuality: undefined },
+    ])
+
+    // 2. Batch panel lossy values (JPEG 78%, lossy WebP 72%) route through PNG transcode with batch values.
+    recorded.length = 0
+    const batchLossy = { jpegQuality: 78, jpegMatteColor: '#ffffff', webpLossless: false, webpQuality: 72 }
+    await encodeAllAssetTask(jpgTask, doc, new AbortController().signal, 'srgb', session, undefined, batchLossy)
+    await encodeAllAssetTask(webpTask, doc, new AbortController().signal, 'srgb', session, undefined, batchLossy)
+    expect(recorded).toEqual([
+      { format: 'png', jpegQuality: 78 },
+      { format: 'png', jpegQuality: undefined },
+    ])
+
+    // 3. Programmatic call omitting rasterOptions still respects per-row 50% JPEG and 55% lossy WebP.
+    recorded.length = 0
+    await encodeAllAssetTask(jpgTask, doc, new AbortController().signal, 'srgb', session)
+    await encodeAllAssetTask(webpTask, doc, new AbortController().signal, 'srgb', session)
+    expect(recorded).toEqual([
+      { format: 'png', jpegQuality: 50 },
+      { format: 'png', jpegQuality: undefined },
+    ])
+  })
+
+  test('createSliceFromLayer inserts slices inside the nearest non-Auto-Layout non-boolean ancestor artboard and rejects slice-on-slice', () => {
+    const doc = blank('Slice Ancestor 7482')
+    doc.schemaVersion = 38
+    const pageId = doc.pages[0].id
+
+    const artboard = node('frame', 100, 200, 500, 400)
+    artboard.name = 'Screen Artboard'
+
+    const autoStack = node('frame', 24, 32, 300, 120)
+    autoStack.name = 'Horizontal Stack'
+    autoStack.layout = { ...defaultLayout(), mode: 'horizontal', gap: 12, padding: [10, 10, 10, 10] }
+    const itemA = node('rectangle', 0, 0, 60, 40)
+    itemA.name = 'Chip A'
+    const itemB = node('rectangle', 0, 0, 80, 40)
+    itemB.name = 'Chip B'
+    itemB.exportSettings = [{ id: 'chip-b', format: 'png', scale: 2, suffix: '@2x' }]
+    autoStack.children = [itemA.id, itemB.id]
+
+    const boolVec = node('vector', 20, 180, 120, 80)
+    boolVec.name = 'Boolean Vector'
+    boolVec.booleanOperation = 'union'
+    const opRect = node('rectangle', 10, 15, 50, 40)
+    opRect.name = 'Bool Operand'
+    const opCircle = node('ellipse', 35, 20, 40, 40)
+    opCircle.name = 'Bool Second Operand'
+    boolVec.children = [opRect.id, opCircle.id]
+
+    const outerStack = node('frame', 200, 180, 180, 120)
+    outerStack.name = 'Outer Vertical Stack'
+    outerStack.layout = { ...defaultLayout(), mode: 'vertical', gap: 8, padding: [12, 12, 12, 12] }
+    const nestedBool = node('vector', 0, 0, 90, 50)
+    nestedBool.name = 'Nested Boolean'
+    nestedBool.booleanOperation = 'subtract'
+    const nestedOp = node('rectangle', 8, 6, 40, 30)
+    nestedOp.name = 'Nested Bool Operand'
+    nestedBool.children = [nestedOp.id]
+    outerStack.children = [nestedBool.id]
+
+    artboard.children = [autoStack.id, boolVec.id, outerStack.id]
+
+    // Root-level Auto Layout stack with no enclosing artboard must still fall back to page root.
+    const rootStack = node('frame', 700, 50, 200, 100)
+    rootStack.name = 'Root Stack'
+    rootStack.layout = { ...defaultLayout(), mode: 'horizontal', gap: 8, padding: [8, 8, 8, 8] }
+    const rootStackChild = node('rectangle', 0, 0, 44, 32)
+    rootStackChild.name = 'Root Stack Child'
+    rootStack.children = [rootStackChild.id]
+
+    for (const n of [artboard, autoStack, itemA, itemB, boolVec, opRect, opCircle, outerStack, nestedBool, nestedOp, rootStack, rootStackChild]) {
+      doc.nodes[n.id] = n
+    }
+    doc.pages[0].children = [artboard.id, rootStack.id]
+    validateDocument(doc)
+
+    const editor = new Editor(doc)
+    disposers.push(() => editor.dispose())
+
+    const worldBox = (id: string) => {
+      const currentDoc = editor.state.doc
+      const currentNode = currentDoc.nodes[id]
+      const m = worldMatrix(currentDoc, id, editor.parentMap(currentDoc))
+      return bounds(boxPoints({ x: 0, y: 0, width: currentNode.width, height: currentNode.height }).map(p => apply(m, p)))
+    }
+
+    // 1. Auto Layout child inside Artboard -> slice is placed inside Artboard right after autoStack, matching world bounds.
+    const expectedItemB = worldBox(itemB.id)
+    const stackSliceId = createSliceFromLayer(editor, itemB.id)
+    expect(stackSliceId).toBeTruthy()
+    expect(editor.state.doc.nodes[artboard.id].children).toContain(stackSliceId)
+    expect(editor.state.doc.nodes[autoStack.id].children).not.toContain(stackSliceId)
+    expect(editor.state.doc.pages.find(p => p.id === pageId)!.children).not.toContain(stackSliceId)
+    expect(worldBox(stackSliceId!)).toEqual(expectedItemB)
+
+    // Moving the Artboard moves both the layer and its slice together in lockstep.
+    editor.updateProperties([artboard.id], target => {
+      target.transform[4] += 50
+      target.transform[5] += 30
+    })
+    expect(worldBox(stackSliceId!)).toEqual(worldBox(itemB.id))
+
+    // 2. Boolean vector operand inside Artboard -> slice is placed inside Artboard, not page root or boolean operands.
+    const expectedOpRect = worldBox(opRect.id)
+    const boolVecSliceId = createSliceFromLayer(editor, opRect.id)
+    expect(boolVecSliceId).toBeTruthy()
+    expect(editor.state.doc.nodes[artboard.id].children).toContain(boolVecSliceId)
+    expect(editor.state.doc.nodes[boolVec.id].children).not.toContain(boolVecSliceId)
+    expect(editor.state.doc.pages.find(p => p.id === pageId)!.children).not.toContain(boolVecSliceId)
+    expect(worldBox(boolVecSliceId!)).toEqual(expectedOpRect)
+
+    // 3. Multi-level (Boolean inside Auto Layout inside Artboard) walks up to nearest non-Auto-Layout Artboard.
+    const expectedNestedOp = worldBox(nestedOp.id)
+    const nestedSliceId = createSliceFromLayer(editor, nestedOp.id)
+    expect(nestedSliceId).toBeTruthy()
+    expect(editor.state.doc.nodes[artboard.id].children).toContain(nestedSliceId)
+    expect(editor.state.doc.nodes[outerStack.id].children).not.toContain(nestedSliceId)
+    expect(editor.state.doc.nodes[nestedBool.id].children).not.toContain(nestedSliceId)
+    expect(editor.state.doc.pages.find(p => p.id === pageId)!.children).not.toContain(nestedSliceId)
+    expect(worldBox(nestedSliceId!)).toEqual(expectedNestedOp)
+
+    // 4. Root-level Auto Layout child with no enclosing artboard falls back cleanly to page root.
+    const expectedRootChild = worldBox(rootStackChild.id)
+    const rootSliceId = createSliceFromLayer(editor, rootStackChild.id)
+    expect(rootSliceId).toBeTruthy()
+    expect(editor.state.doc.pages.find(p => p.id === pageId)!.children).toContain(rootSliceId)
+    expect(editor.state.doc.nodes[rootStack.id].children).not.toContain(rootSliceId)
+    expect(worldBox(rootSliceId!)).toEqual(expectedRootChild)
+
+    // 5. Creating a slice from an existing slice is rejected cleanly with zero mutations.
+    const versionBefore = editor.state.version
+    const nodeCountBefore = Object.keys(editor.state.doc.nodes).length
+    expect(slicePlacementBlocked(editor.state.doc, stackSliceId!)).toBe(true)
+    expect(createSliceFromLayer(editor, stackSliceId!)).toBeUndefined()
+    expect(editor.state.version).toBe(versionBefore)
+    expect(Object.keys(editor.state.doc.nodes)).toHaveLength(nodeCountBefore)
+
+    validateDocument(editor.state.doc)
   })
 })
