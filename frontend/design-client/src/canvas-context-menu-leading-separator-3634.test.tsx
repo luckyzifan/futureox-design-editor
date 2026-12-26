@@ -11,6 +11,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import CanvasContextMenu from './CanvasContextMenu'
 import { Editor } from './engine'
+import { installTestGlobals } from './test-dom'
 import { blank, node } from './model'
 import { interfacePreference } from './interface-preference'
 import { resetAgentDockForTests } from './design-ai/design-agent-dock'
@@ -70,6 +71,7 @@ afterEach(async () => {
   editor = undefined
   resetAgentDockForTests()
   interfacePreference.reset()
+  vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
 
@@ -103,4 +105,43 @@ test('#3634 the Sketch layer menu still opens on its first row', async () => {
   fixture('sketch')
   const menu = await openMenu()
   expect(isSeparator(rowElements(menu)[0])).toBe(false)
+})
+
+function windowsDesktop() {
+  installTestGlobals({ coreDesktop: { version: 1, platform: 'win32' } })
+  vi.spyOn(navigator, 'platform', 'get').mockReturnValue('Win32')
+  return fixture('figma')
+}
+
+test('Windows canvas keeps the layer list menu separate and moves secondary commands into flyouts', async () => {
+  windowsDesktop()
+  expect((await openMenu()).dataset.windowsCanvas).toBeUndefined()
+  const menu = await openMenu({ origin: 'canvas' })
+  expect(menu.dataset.windowsCanvas).toBe('true')
+  const rows = rowElements(menu)
+  expect(rows.slice(0, 3).map(row => row.dataset.menuCommand)).toEqual(['copy', 'paste-here', 'paste-to-replace'])
+  expect(rows.at(-1)?.dataset.menuCommand).toBe('flip-vertical')
+  expect(rows.some((row, i) => isSeparator(row) && isSeparator(rows[i + 1]))).toBe(false)
+  expect(aiIndex(rows)).toBe(-1)
+  const open = async (group: string) => {
+    await act(async () => menu.querySelector<HTMLButtonElement>(`[data-menu-group="${group}"]`)!.click())
+    return document.querySelector<HTMLElement>('.canvas-context-submenu')!
+  }
+  const copy = await open('copy-as')
+  expect(copy.firstElementChild?.getAttribute('data-menu-command')).toBe('copy-link')
+  expect(copy.querySelector('kbd')?.textContent).toBe('Ctrl+L')
+  expect(copy.querySelector('[data-menu-command="paste-properties"]')).not.toBeNull()
+  const more = await open('more')
+  expect(more.querySelector('[data-menu-command="cut"]')).not.toBeNull()
+  expect(aiIndex(rowElements(more))).toBeGreaterThan(0)
+})
+
+test('Windows empty canvas puts view actions first and keeps secondary view commands accessible', async () => {
+  windowsDesktop().select([])
+  const menu = await openMenu({ origin: 'empty-canvas', onToggleUi: () => {} })
+  expect(rowElements(menu).flatMap(row => row.dataset.menuCommand ?? [])).toEqual([
+    'paste-here', 'toggle-ui', 'figma-show-comments', 'open-command-search',
+  ])
+  await act(async () => menu.querySelector<HTMLButtonElement>('[data-menu-group="more"]')!.click())
+  expect(document.querySelector('.canvas-context-submenu [data-menu-command="toggle-rulers"]')).not.toBeNull()
 })
