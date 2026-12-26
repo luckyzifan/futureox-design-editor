@@ -1,3 +1,5 @@
+#[path = "boolean_worksets.rs"]
+mod boolean_worksets;
 use super::*;
 use crate::design_system::MAX_DOCUMENT_VARIABLE_MODES;
 
@@ -1336,51 +1338,25 @@ fn document_from_canvas_inner(
                 .push(format!("booleanOperation={op:?}(empty)"));
             node.boolean_operation = None;
         }
-        if let Some(op) = node.boolean_operation
-            && node.children.len() > 64
+        nodes.insert(id.clone(), node);
+    }
+    boolean_worksets::bound_over64_booleans(
+        &importer,
+        &doc.pages,
+        &records,
+        &mut nodes,
+        &mut untranslated_by_id,
+    );
+    for (id, record) in &records {
+        if nodes
+            .get(id)
+            .is_none_or(|node| node.boolean_operation.is_none())
         {
-            let field = if node
-                .bindings
-                .get("figBooleanStrokeOperands")
-                .map(String::as_str)
-                == Some("true")
-            {
-                "strokeGeometry"
-            } else {
-                "fillGeometry"
-            };
-            if let Some(items) = record.get(field).and_then(Value::as_array).filter(|items| {
-                !items.is_empty()
-                    && items
-                        .iter()
-                        .all(|item| item.get("styleID").and_then(Value::as_u64).unwrap_or(0) == 0)
-            }) && let Ok((fill, rule)) = importer.baked_geometry(items)
-                && let Ok(geometry) =
-                    crate::vector_geometry::VectorGeometry::from_paths(&fill, &fill, rule)
-            {
-                for cid in &node.children {
-                    if let Some(cnode) = nodes.get_mut(cid) {
-                        cnode.visible = false;
-                    }
-                }
-                let baked_id = format!("{id}:baked-boolean");
-                let mut baked = crate::facet::sample_node(&baked_id, "vector");
-                baked.name = "Baked boolean outline".into();
-                baked.width = node.width;
-                baked.height = node.height;
-                baked.fills = std::mem::take(&mut node.fills);
-                baked.strokes = std::mem::take(&mut node.strokes);
-                baked.vector_geometry = Some(geometry.into());
-                nodes.insert(baked_id.clone(), baked);
-                node.children.push(baked_id);
-                node.kind = "group".into();
-                node.boolean_operation = None;
-                untranslated_by_id
-                    .entry(id.clone())
-                    .or_default()
-                    .push(format!("booleanOperation={op:?}(>64 operands baked)"));
-            }
+            continue;
         }
+        let Some(mut node) = nodes.remove(id) else {
+            continue;
+        };
         if node.boolean_operation.is_some()
             && (node.strokes.is_empty() || node.strokes.iter().all(|s| !s.paint.visible))
         {

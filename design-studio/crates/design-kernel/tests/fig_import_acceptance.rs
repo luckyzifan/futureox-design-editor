@@ -1722,17 +1722,206 @@ fn fig_code_library_f32_dash_wrapped_space_between_and_over64_baked_booleans_imp
     doc.validate().unwrap();
     assert_eq!(doc.nodes["fig-1-4"].transform.0[5], 0.);
     assert_eq!(doc.nodes["fig-1-5"].transform.0[5], 170.);
-    assert_eq!(doc.nodes["fig-1-6"].kind, "group");
-    assert!(doc.nodes["fig-1-6"].boolean_operation.is_none());
-    assert_eq!(doc.nodes["fig-1-6"].children.len(), 66);
-    assert!(doc.nodes["fig-1-6:baked-boolean"].vector_geometry.is_some());
+    assert_eq!(doc.nodes["fig-1-6"].kind, "vector");
+    assert_eq!(
+        doc.nodes["fig-1-6"].boolean_operation,
+        Some(futureox_design_kernel::boolean::Operation::Exclude)
+    );
+    assert_eq!(doc.nodes["fig-1-6"].children.len(), 2);
+    fn collect_bool_leaves(doc: &Document, id: &str, out: &mut Vec<String>) {
+        let n = &doc.nodes[id];
+        if n.boolean_operation.is_some() && !n.children.is_empty() {
+            assert!(n.children.len() <= 64);
+            for cid in &n.children {
+                collect_bool_leaves(doc, cid, out);
+            }
+        } else {
+            out.push(n.name.clone());
+        }
+    }
+    let mut leaves = Vec::new();
+    collect_bool_leaves(&doc, "fig-1-6", &mut leaves);
+    assert_eq!(
+        leaves,
+        (0..65).map(|i| format!("Op {i}")).collect::<Vec<_>>()
+    );
 
     let reopened = binfmt::decode(&binfmt::encode(&doc)).unwrap();
     reopened.validate().unwrap();
+    let fig_bytes = fig::export_fig(&reopened).unwrap();
+    let fig_reopened = fig::import_fig_native(&fig_bytes).unwrap();
+    fig_reopened.validate().unwrap();
     let sketch_bytes = futureox_design_kernel::interop::export_sketch(&reopened).unwrap();
     let sketch_reopened =
         futureox_design_kernel::interop::import_sketch_report(&sketch_bytes).unwrap();
     sketch_reopened.document.validate().unwrap();
+}
+
+#[test]
+fn issues_7542_and_7543_mixed_regions_and_over64_booleans_native_parity() {
+    let guid = |s: u32, l: u32| json!({"sessionID": s, "localID": l});
+    let push_u32 = |buf: &mut Vec<u8>, v: u32| buf.extend_from_slice(&v.to_le_bytes());
+    let push_f32 = |buf: &mut Vec<u8>, v: f32| buf.extend_from_slice(&v.to_le_bytes());
+    let rect_cmd = |x0: f32, y0: f32, x1: f32, y1: f32| {
+        let mut buf = Vec::new();
+        buf.push(1);
+        push_f32(&mut buf, x0);
+        push_f32(&mut buf, y0);
+        for (x, y) in [(x1, y0), (x1, y1), (x0, y1)] {
+            buf.push(2);
+            push_f32(&mut buf, x);
+            push_f32(&mut buf, y);
+        }
+        buf.push(0);
+        buf
+    };
+    let two_region_network = |s0: u32, w0: u32, s1: u32, w1: u32| {
+        let mut buf = Vec::new();
+        for w in [8u32, 8, 2] {
+            push_u32(&mut buf, w);
+        }
+        for &(x, y) in &[
+            (0f32, 0f32),
+            (20., 0.),
+            (20., 20.),
+            (0., 20.),
+            (30., 0.),
+            (50., 0.),
+            (50., 20.),
+            (30., 20.),
+        ] {
+            push_u32(&mut buf, 0);
+            push_f32(&mut buf, x);
+            push_f32(&mut buf, y);
+        }
+        for (a, b) in [
+            (0, 1),
+            (1, 2),
+            (2, 3),
+            (3, 0),
+            (4, 5),
+            (5, 6),
+            (6, 7),
+            (7, 4),
+        ] {
+            push_u32(&mut buf, 0);
+            push_u32(&mut buf, a);
+            push_f32(&mut buf, 0.);
+            push_f32(&mut buf, 0.);
+            push_u32(&mut buf, b);
+            push_f32(&mut buf, 0.);
+            push_f32(&mut buf, 0.);
+        }
+        for (word, base) in [((s0 << 1) | w0, 0u32), ((s1 << 1) | w1, 4u32)] {
+            push_u32(&mut buf, word);
+            push_u32(&mut buf, 1);
+            push_u32(&mut buf, 4);
+            for e in base..base + 4 {
+                push_u32(&mut buf, e);
+            }
+        }
+        buf
+    };
+
+    // #7542: baked [0,0] vs network [1,1] with [NONZERO, ODD] recovers cleanly when un-overridden.
+    let net_eq = two_region_network(1, 1, 1, 0);
+    let r0 = rect_cmd(0., 0., 20., 20.);
+    let r1 = rect_cmd(30., 0., 50., 20.);
+    let mixed_ok = json!({"nodeChanges":[
+        {"guid": guid(1, 1), "type": "DOCUMENT", "name": "Doc"},
+        {"guid": guid(1, 2), "type": "CANVAS", "name": "Page", "parentIndex": {"guid": guid(1, 1), "position": "a"}},
+        {
+            "guid": guid(1, 3), "type": "VECTOR", "name": "MixedEq",
+            "parentIndex": {"guid": guid(1, 2), "position": "a"},
+            "size": {"x": 50., "y": 20.},
+            "fillPaints": [{"type": "SOLID", "color": {"r": 1., "g": 0., "b": 0., "a": 1.}, "visible": true}],
+            "fillGeometry": [
+                {"windingRule": "NONZERO", "commandsBlob": 1},
+                {"windingRule": "ODD", "commandsBlob": 2}
+            ],
+            "vectorData": {"vectorNetworkBlob": 0, "normalizedSize": {"x": 50., "y": 20.}}
+        }
+    ]});
+    let doc_eq = fig::document_from_canvas(&mixed_ok, BTreeMap::new(), vec![net_eq.clone(), r0.clone(), r1.clone()]).unwrap();
+    doc_eq.validate().unwrap();
+    assert_eq!(doc_eq.nodes["fig-1-3"].kind, "group");
+    assert_eq!(doc_eq.nodes["fig-1-3"].children.len(), 2);
+    assert_eq!(
+        doc_eq.nodes["fig-1-3:region:0"].vector_geometry.as_ref().unwrap().fill_rule,
+        "nonzero"
+    );
+    assert_eq!(
+        doc_eq.nodes["fig-1-3:region:1"].vector_geometry.as_ref().unwrap().fill_rule,
+        "evenodd"
+    );
+
+    // #7542: genuine winding conflict stays rejected.
+    let net_conflict = two_region_network(0, 0, 0, 1);
+    let err = fig::document_from_canvas(&mixed_ok, BTreeMap::new(), vec![net_conflict, r0.clone(), r1.clone()]).unwrap_err();
+    assert!(err.to_string().contains("does not match its source region"), "{err}");
+
+    // #7543: 77-operand SUBTRACT without fillGeometry structures left-associatively and exports cleanly.
+    let mut sub_changes = vec![
+        json!({"guid": guid(1, 1), "type": "DOCUMENT", "name": "Sub77"}),
+        json!({"guid": guid(1, 2), "type": "CANVAS", "name": "Page", "parentIndex": {"guid": guid(1, 1), "position": "a"}}),
+        json!({
+            "guid": guid(1, 3), "type": "BOOLEAN_OPERATION", "name": "Sub77",
+            "parentIndex": {"guid": guid(1, 2), "position": "a"},
+            "booleanOperation": "SUBTRACT",
+            "size": {"x": 200., "y": 160.},
+            "fillPaints": [{"type": "SOLID", "color": {"r": 0.1, "g": 0.4, "b": 0.85, "a": 1.}, "visible": true}]
+        }),
+    ];
+    for idx in 0..77u32 {
+        sub_changes.push(json!({
+            "guid": guid(2, idx + 1), "type": "RECTANGLE", "name": format!("Op {idx}"),
+            "parentIndex": {"guid": guid(1, 3), "position": format!("p{idx:04}")},
+            "size": {"x": if idx == 0 { 200. } else { 8. }, "y": if idx == 0 { 160. } else { 8. }}
+        }));
+    }
+    let sub_doc = fig::document_from_canvas(&json!({"nodeChanges": sub_changes}), BTreeMap::new(), Vec::new()).unwrap();
+    sub_doc.validate().unwrap();
+    assert_eq!(sub_doc.nodes["fig-1-3"].children.len(), 14);
+    let sub_exported = fig::export_fig(&sub_doc).unwrap();
+    let sub_reopened = fig::import_fig_native(&sub_exported).unwrap();
+    sub_reopened.validate().unwrap();
+
+    // #7543: over-depth 65-operand boolean with baked outline degrades cleanly with receipt instead of exceeding depth 64.
+    let mut deep_changes = vec![
+        json!({"guid": guid(1, 1), "type": "DOCUMENT", "name": "Deep65"}),
+        json!({"guid": guid(1, 2), "type": "CANVAS", "name": "Page", "parentIndex": {"guid": guid(1, 1), "position": "a"}}),
+    ];
+    let mut parent_id = 2u32;
+    for level in 1..=62u32 {
+        let next_id = 10 + level;
+        deep_changes.push(json!({
+            "guid": guid(1, next_id), "type": "FRAME", "name": format!("F{level}"),
+            "parentIndex": {"guid": guid(1, parent_id), "position": "a"},
+            "size": {"x": 40., "y": 40.}
+        }));
+        parent_id = next_id;
+    }
+    deep_changes.push(json!({
+        "guid": guid(1, 200), "type": "BOOLEAN_OPERATION", "name": "DeepBool65",
+        "parentIndex": {"guid": guid(1, parent_id), "position": "a"},
+        "booleanOperation": "UNION",
+        "size": {"x": 20., "y": 20.},
+        "fillPaints": [{"type": "SOLID", "color": {"r": 1., "g": 0., "b": 0., "a": 1.}, "visible": true}],
+        "fillGeometry": [{"windingRule": "NONZERO", "commandsBlob": 0, "styleID": 0}]
+    }));
+    for idx in 0..65u32 {
+        deep_changes.push(json!({
+            "guid": guid(3, idx + 1), "type": "RECTANGLE", "name": format!("Op {idx}"),
+            "parentIndex": {"guid": guid(1, 200), "position": format!("p{idx:04}")},
+            "size": {"x": 4., "y": 4.}
+        }));
+    }
+    let deep_doc = fig::document_from_canvas(&json!({"nodeChanges": deep_changes}), BTreeMap::new(), vec![r0]).unwrap();
+    deep_doc.validate().unwrap();
+    assert_eq!(deep_doc.nodes["fig-1-200"].kind, "group");
+    assert!(deep_doc.nodes["fig-1-200"].boolean_operation.is_none());
+    assert_eq!(deep_doc.nodes["fig-1-200"].children.len(), 66);
+    assert!(deep_doc.nodes["fig-1-200:baked-boolean"].vector_geometry.is_some());
 }
 
 #[test]

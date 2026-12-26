@@ -66,6 +66,7 @@ import { figArcData, figBlendMode, figExportSettings, figLayoutGrids, figPrototy
 import { figStrokeCap, figStrokeJoin, parseFigDash, parseFigDashOffset } from './import-fig-stroke'
 export { figStrokeCap } from './import-fig-stroke'
 import { figBakedGeometry, figMixedVectorRegions } from './import-fig-mixed-regions'
+import { boundFigOver64BooleanOperations } from './import-fig-boolean-worksets'
 import { applyFigDocumentSemantics, figGuides, importFigVariableNodes, includeFigRecord, storeFigVariables, type FigPaintSlots } from './import-fig-document'
 import { inverse } from './commands/affine'
 import type { RepeatTransform } from './repeat-transforms'
@@ -2189,42 +2190,18 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
     warnings.add(`FIG 跳过了 ${skippedOrphans} 个归属已删除或内部父节点的孤立图层`)
   }
   for (const [key, record] of records) {
-    const layer = doc.nodes[ids.get(key)!]
+    const nodeId = ids.get(key)
+    const layer = nodeId ? doc.nodes[nodeId] : undefined
     if (layer?.booleanOperation && !layer.children.length && (Number.isNaN(record.size?.x) || Number.isNaN(record.transform?.m00))) {
       figNote(receipts, layer.id, `booleanOperation=${layer.booleanOperation}(empty)`)
       delete layer.booleanOperation
       continue
     }
-    if (layer?.booleanOperation && layer.children.length > 64) {
-      const source = receipts.get(layer.id) ?? {}
-      const entries = source.figBooleanStrokeOperands === 'true' ? record.strokeGeometry : record.fillGeometry
-      if (Array.isArray(entries) && entries.length && !entries.some(item => (item.styleID ?? 0) !== 0)) {
-        try {
-          const geometry = figBakedGeometry(entries, readCommands)
-          for (const cid of layer.children) {
-            if (doc.nodes[cid]) doc.nodes[cid].visible = false
-          }
-          const baked = node('vector', 0, 0, layer.width, layer.height)
-          baked.name = 'Baked boolean outline'
-          baked.vectorGeometry = geometry
-          baked.fills = layer.fills
-          baked.strokes = layer.strokes
-          doc.nodes[baked.id] = baked
-          layer.children.push(baked.id)
-          const opName = layer.booleanOperation
-          layer.kind = 'group'
-          layer.fills = []
-          layer.strokes = []
-          delete layer.booleanOperation
-          delete layer.network
-          figNote(receipts, layer.id, `booleanOperation=${opName}(>64 operands baked)`)
-          warnings.add('FIG 布尔组超过 64 个操作数，已保留原操作数并使用预烘焙轮廓显示')
-          continue
-        } catch {
-          warnings.add('部分 FIG 布尔轮廓无法读取，已保留可编辑的组合图层')
-        }
-      }
-    }
+  }
+  boundFigOver64BooleanOperations(doc, records, ids, receipts, warnings, readCommands)
+  for (const [key, record] of records) {
+    const nodeId = ids.get(key)
+    const layer = nodeId ? doc.nodes[nodeId] : undefined
     if (!layer?.booleanOperation || layer.strokes.some(s => s.paint.visible) || !layer.children.length || layer.children.length > 64) continue
     const source = receipts.get(layer.id) ?? {}
     const entries = source.figBooleanStrokeOperands === 'true' ? record.strokeGeometry : record.fillGeometry
