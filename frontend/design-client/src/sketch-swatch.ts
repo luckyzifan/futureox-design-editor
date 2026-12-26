@@ -281,40 +281,14 @@ function cleanupRemovedCollectionModes(
   }
 }
 
-/** Change a local color collection's modes while initializing every sketch
- * swatch for the new columns. Existing values survive matching modes. */
-export function setSketchColorModes(
-  doc: DesignDocument,
-  modes: string[],
-  defaultMode?: string,
-  collectionId: string = SKETCH_COLORS_COLLECTION,
+function syncCollectionVariablesForModes(
+  system: DesignSystem,
+  collectionId: string,
+  oldModes: readonly string[],
+  oldDefault: string,
+  cleaned: readonly string[],
+  managed: boolean,
 ) {
-  const cleaned = modes.map(mode => mode.trim()).filter(Boolean)
-  if (!cleaned.length || cleaned.length > resourceLimits().maxVariableModes || new Set(cleaned).size !== cleaned.length) {
-    throw new Error('颜色模式无效')
-  }
-  if (cleaned.some(mode => !validSketchModeName(mode))) throw new Error('颜色模式无效')
-  if (!collectionId || collectionId.includes('/')) throw new Error('颜色模式无效')
-  const system = (doc.designSystem ??= emptySystem())
-  const existing = system.collections[collectionId]
-  const chosenDefault = defaultMode && cleaned.includes(defaultMode)
-    ? defaultMode
-    : existing && cleaned.includes(existing.defaultMode)
-      ? existing.defaultMode
-      : cleaned[0]
-  const oldModes = existing?.modes ?? [DEFAULT_MODE]
-  const oldDefault = existing?.defaultMode ?? DEFAULT_MODE
-  const removedModes = new Set(oldModes.filter(mode => !cleaned.includes(mode)))
-  system.collections[collectionId] = {
-    ...(existing ?? {}),
-    name: existing?.name ?? 'Colors',
-    modes: cleaned,
-    defaultMode: chosenDefault,
-  }
-  if (!system.activeModes[collectionId] || !cleaned.includes(system.activeModes[collectionId])) {
-    system.activeModes[collectionId] = chosenDefault
-  }
-  const managed = !!doc.colorManagement
   const validColorCell = (value: unknown): value is string | { alias: string } =>
     (typeof value === 'string' && validColor(value, managed)) || isColorAliasCell(value)
   for (const variable of Object.values(system.variables)) {
@@ -343,7 +317,125 @@ export function setSketchColorModes(
     }
     variable.values = nextValues
   }
+}
+
+function syncCollectionOverridesForModes(
+  collection: DesignSystem['collections'][string],
+  oldModes: readonly string[],
+  oldDefault: string,
+  cleaned: readonly string[],
+  removedModes: ReadonlySet<string>,
+) {
+  if (!collection.overrides) return
+  const oldModeSet = new Set(oldModes)
+  const sourceMode = oldModes.includes(oldDefault) ? oldDefault : oldModes[0]
+  for (const [varId, modeMap] of Object.entries(collection.overrides)) {
+    if (!modeMap || typeof modeMap !== 'object') {
+      delete collection.overrides[varId]
+      continue
+    }
+    const nextModes: Record<string, DesignSystem['variables'][string]['values'][string]> = {}
+    for (const mode of cleaned) {
+      if (Object.hasOwn(modeMap, mode)) {
+        nextModes[mode] = cloneVariableCell(modeMap[mode])
+      } else if (!oldModeSet.has(mode)) {
+        if ((mode === SKETCH_LIGHT_MODE || mode === SKETCH_DARK_MODE) && Object.hasOwn(modeMap, DEFAULT_MODE)) {
+          nextModes[mode] = cloneVariableCell(modeMap[DEFAULT_MODE])
+        } else if (sourceMode && Object.hasOwn(modeMap, sourceMode)) {
+          nextModes[mode] = cloneVariableCell(modeMap[sourceMode])
+        } else if (removedModes.size > 0) {
+          const fallbackMode = oldModes.find(m => removedModes.has(m) && Object.hasOwn(modeMap, m))
+          if (fallbackMode) nextModes[mode] = cloneVariableCell(modeMap[fallbackMode])
+        }
+      }
+    }
+    if (Object.keys(nextModes).length) collection.overrides[varId] = nextModes
+    else delete collection.overrides[varId]
+  }
+  if (!Object.keys(collection.overrides).length) delete collection.overrides
+}
+
+function extendingDescendantCollectionIds(system: DesignSystem, rootCollectionId: string): string[] {
+  const descendants: string[] = []
+  const visited = new Set<string>([rootCollectionId])
+  const queue = [rootCollectionId]
+  for (let index = 0; index < queue.length; index++) {
+    const parentId = queue[index]
+    for (const [childId, col] of Object.entries(system.collections)) {
+      if (col.extendsCollectionId === parentId && !visited.has(childId)) {
+        visited.add(childId)
+        descendants.push(childId)
+        queue.push(childId)
+      }
+    }
+  }
+  return descendants
+}
+
+/** Change a local color collection's modes while initializing every sketch
+ * swatch for the new columns. Existing values survive matching modes. */
+export function setSketchColorModes(
+  doc: DesignDocument,
+  modes: string[],
+  defaultMode?: string,
+  collectionId: string = SKETCH_COLORS_COLLECTION,
+) {
+  const cleaned = modes.map(mode => mode.trim()).filter(Boolean)
+  if (!cleaned.length || cleaned.length > resourceLimits().maxVariableModes || new Set(cleaned).size !== cleaned.length) {
+    throw new Error('颜色模式无效')
+  }
+  if (cleaned.some(mode => !validSketchModeName(mode))) throw new Error('颜色模式无效')
+  if (!collectionId || collectionId.includes('/')) throw new Error('颜色模式无效')
+  const system = (doc.designSystem ??= emptySystem())
+  const existing = system.collections[collectionId]
+  const chosenDefault = defaultMode && cleaned.includes(defaultMode)
+    ? defaultMode
+    : existing && cleaned.includes(existing.defaultMode)
+      ? existing.defaultMode
+      : cleaned[0]
+  const oldModes = existing?.modes ?? [DEFAULT_MODE]
+  const oldDefault = existing?.defaultMode ?? DEFAULT_MODE
+  const removedModes = new Set(oldModes.filter(mode => !cleaned.includes(mode)))
+  const baseCollection = {
+    ...(existing ?? {}),
+    name: existing?.name ?? 'Colors',
+    modes: [...cleaned],
+    defaultMode: chosenDefault,
+  }
+  system.collections[collectionId] = baseCollection
+  if (!system.activeModes[collectionId] || !cleaned.includes(system.activeModes[collectionId])) {
+    system.activeModes[collectionId] = chosenDefault
+  }
+  const managed = !!doc.colorManagement
+  syncCollectionVariablesForModes(system, collectionId, oldModes, oldDefault, cleaned, managed)
+  syncCollectionOverridesForModes(baseCollection, oldModes, oldDefault, cleaned, removedModes)
   cleanupRemovedCollectionModes(doc, collectionId, removedModes, chosenDefault)
+
+  for (const extId of extendingDescendantCollectionIds(system, collectionId)) {
+    const ext = system.collections[extId]
+    if (!ext) continue
+    const extOldModes = ext.modes.length ? ext.modes : [DEFAULT_MODE]
+    const extOldDefault = ext.defaultMode || extOldModes[0]
+    const extRemovedModes = new Set(extOldModes.filter(mode => !cleaned.includes(mode)))
+    const extChosenDefault = defaultMode && cleaned.includes(defaultMode)
+      ? defaultMode
+      : cleaned.includes(extOldDefault)
+        ? extOldDefault
+        : chosenDefault
+    const nextExt = {
+      ...ext,
+      modes: [...cleaned],
+      defaultMode: extChosenDefault,
+    }
+    system.collections[extId] = nextExt
+    if (!system.activeModes[extId] || !cleaned.includes(system.activeModes[extId])) {
+      system.activeModes[extId] = extChosenDefault
+    }
+    syncCollectionVariablesForModes(system, extId, extOldModes, extOldDefault, cleaned, managed)
+    syncCollectionOverridesForModes(nextExt, extOldModes, extOldDefault, cleaned, extRemovedModes)
+    cleanupRemovedCollectionModes(doc, extId, extRemovedModes, extChosenDefault)
+  }
+
   syncSketchSwatchTables(doc)
   return system.collections[collectionId]
 }

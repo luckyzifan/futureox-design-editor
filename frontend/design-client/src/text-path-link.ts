@@ -1,7 +1,8 @@
+import { current, isDraft } from 'immer'
 import { produceDocumentDraft } from './document-patch'
 import { editableNetwork } from './editable-network'
 import { allParents, apply, multiply, strokeWalks, tryInverse, worldMatrix } from './geometry'
-import { kernelSvgPaths } from './kernel/picking'
+import { kernelExportLayout, kernelLayoutReady, kernelSvgPaths } from './kernel/picking'
 import { validNodeTransform, type DesignDocument, type DesignNode, type Matrix, type Network } from './model'
 import { unbindNodeProperties } from './node-bindings'
 import { pathNetwork } from './path-network'
@@ -197,24 +198,82 @@ export function resolveLinkedTextPath(
   return { network, transform, width: source.width, height: Math.max(source.height, 40) }
 }
 
-function sourceChanged(before: DesignDocument, draft: DesignDocument, sourceId: string, beforeParents: Map<string, string>, draftParents: Map<string, string>): boolean {
-  const old = before.nodes[sourceId], next = draft.nodes[sourceId]
-  if (!old || !next) return !!old !== !!next
+function nodeGeometryDiffers(old: DesignNode, next: DesignNode): boolean {
   if (old.kind !== next.kind || old.width !== next.width || old.height !== next.height ||
       old.cornerRadius !== next.cornerRadius || old.points !== next.points ||
       old.innerRadius !== next.innerRadius || old.booleanOperation !== next.booleanOperation ||
       old.smoothing !== next.smoothing || old.pathOffset !== next.pathOffset ||
       old.cornerStyle !== next.cornerStyle || old.autoCorners !== next.autoCorners) return true
+  if (old.kind === 'text' && (
+    old.text !== next.text || old.fontSize !== next.fontSize ||
+    JSON.stringify(old.textStyle) !== JSON.stringify(next.textStyle) ||
+    JSON.stringify(old.textRuns) !== JSON.stringify(next.textRuns)
+  )) return true
   if (JSON.stringify(old.network) !== JSON.stringify(next.network)) return true
   if (JSON.stringify(old.vectorGeometry) !== JSON.stringify(next.vectorGeometry)) return true
   if (JSON.stringify(old.arc) !== JSON.stringify(next.arc)) return true
   if (JSON.stringify(old.radii) !== JSON.stringify(next.radii)) return true
   if (JSON.stringify(old.cornerStyles) !== JSON.stringify(next.cornerStyles)) return true
   if (JSON.stringify(old.children) !== JSON.stringify(next.children)) return true
-  if (matrixDiffers(old.transform, next.transform)) return true
+  return matrixDiffers(old.transform, next.transform)
+}
+
+function booleanDescendantChanged(
+  before: DesignDocument,
+  draft: DesignDocument,
+  nodeId: string,
+  seen: Set<string>,
+  depth: number,
+): boolean {
+  if (depth > 64 || seen.has(nodeId)) return false
+  seen.add(nodeId)
+  const old = before.nodes[nodeId]
+  const next = draft.nodes[nodeId]
+  if (!old || !next) return !!old !== !!next
+  if (old.visible !== next.visible || nodeGeometryDiffers(old, next)) return true
+  for (const childId of next.children) {
+    if (booleanDescendantChanged(before, draft, childId, seen, depth + 1)) return true
+  }
+  return false
+}
+
+function sourceChanged(before: DesignDocument, draft: DesignDocument, sourceId: string, beforeParents: Map<string, string>, draftParents: Map<string, string>): boolean {
+  const old = before.nodes[sourceId], next = draft.nodes[sourceId]
+  if (!old || !next) return !!old !== !!next
+  if (nodeGeometryDiffers(old, next)) return true
   const oldWorld = worldMatrix(before, sourceId, beforeParents)
   const nextWorld = worldMatrix(draft, sourceId, draftParents)
-  return matrixDiffers(oldWorld, nextWorld)
+  if (matrixDiffers(oldWorld, nextWorld)) return true
+  if (next.booleanOperation && next.children.length > 0) {
+    const seen = new Set<string>([sourceId])
+    for (const childId of next.children) {
+      if (booleanDescendantChanged(before, draft, childId, seen, 0)) return true
+    }
+  }
+  return false
+}
+
+function resolveBooleanDraftSnapshot(
+  draft: DesignDocument,
+  pageId: string,
+  cache: Map<string, { doc: DesignDocument; parents: Map<string, string> } | null>,
+): { doc: DesignDocument; parents: Map<string, string> } | undefined {
+  if (!kernelLayoutReady()) return undefined
+  if (cache.has(pageId)) return cache.get(pageId) ?? undefined
+  try {
+    const plain = isDraft(draft) ? current(draft) : draft
+    const probe: DesignDocument = plain.schemaVersion < 4
+      ? { ...plain, schemaVersion: 4 }
+      : plain
+    const resolved = kernelExportLayout(probe, pageId)
+    const entry = { doc: resolved, parents: allParents(resolved) }
+    cache.set(pageId, entry)
+    return entry
+  } catch (error) {
+    void error
+    cache.set(pageId, null)
+    return undefined
+  }
 }
 
 function nodePageId(doc: DesignDocument, id: string, parents: Map<string, string>): string | undefined {
@@ -307,6 +366,7 @@ export function syncLinkedTextPaths(
   if (!texts.length) return
   const beforeParents = allParents(before)
   const draftParents = allParents(draft)
+  const resolvedBooleanCache = new Map<string, { doc: DesignDocument; parents: Map<string, string> } | null>()
   for (const { node, sourceId } of texts) {
     if (!node.textPath || isProtectedLinkedTarget(draft, node, draftParents)) continue
     const source = draft.nodes[sourceId]
@@ -323,7 +383,19 @@ export function syncLinkedTextPaths(
     const textParentMoved = checkTextParentShift && !!textParent && !!before.nodes[textParent] &&
       matrixDiffers(worldMatrix(before, textParent, beforeParents), worldMatrix(draft, textParent, draftParents))
     if (!textParentMoved && !sourceChanged(before, draft, sourceId, beforeParents, draftParents)) continue
-    const resolved = resolveLinkedTextPath(draft, source, draftParents, textParent)
+    let resolveDoc = draft
+    let resolveSource = source
+    let resolveParents = draftParents
+    if (source.booleanOperation && source.children.length > 0) {
+      const snapshot = resolveBooleanDraftSnapshot(draft, sourcePage, resolvedBooleanCache)
+      const freshSource = snapshot?.doc.nodes[sourceId]
+      if (snapshot && freshSource) {
+        resolveDoc = snapshot.doc
+        resolveSource = freshSource
+        resolveParents = snapshot.parents
+      }
+    }
+    const resolved = resolveLinkedTextPath(resolveDoc, resolveSource, resolveParents, textParent)
     if (!resolved) continue
     if (applyResolvedTextPath(node, resolved)) syncedIds?.push(node.id)
   }

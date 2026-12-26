@@ -173,6 +173,57 @@ function composeColor(color: SolidRgba, opacity = 1) {
   return `Color(0x${argb.toString(16).toUpperCase().padStart(8, '0')})`
 }
 
+function swiftLinearPoints(angleDeg: number): [string, string] {
+  const norm = ((angleDeg % 360) + 360) % 360
+  if (Math.abs(norm) < 1e-4 || Math.abs(norm - 360) < 1e-4) return ['.leading', '.trailing']
+  if (Math.abs(norm - 90) < 1e-4) return ['.top', '.bottom']
+  if (Math.abs(norm - 180) < 1e-4) return ['.trailing', '.leading']
+  if (Math.abs(norm - 270) < 1e-4) return ['.bottom', '.top']
+  if (Math.abs(norm - 45) < 1e-4) return ['.topLeading', '.bottomTrailing']
+  if (Math.abs(norm - 135) < 1e-4) return ['.topTrailing', '.bottomLeading']
+  if (Math.abs(norm - 225) < 1e-4) return ['.bottomTrailing', '.topLeading']
+  if (Math.abs(norm - 315) < 1e-4) return ['.bottomLeading', '.topTrailing']
+  const rad = (norm * Math.PI) / 180
+  const dx = Math.cos(rad)
+  const dy = Math.sin(rad)
+  const sx = num(0.5 - dx * 0.5)
+  const sy = num(0.5 - dy * 0.5)
+  const ex = num(0.5 + dx * 0.5)
+  const ey = num(0.5 + dy * 0.5)
+  return [`UnitPoint(x: ${sx}, y: ${sy})`, `UnitPoint(x: ${ex}, y: ${ey})`]
+}
+
+function composeLinearOffsets(angleDeg: number, width: number, height: number): [string, string] {
+  const norm = ((angleDeg % 360) + 360) % 360
+  if (Math.abs(norm) < 1e-4 || Math.abs(norm - 360) < 1e-4) {
+    return ['Offset(0f, 0f)', 'Offset(Float.POSITIVE_INFINITY, 0f)']
+  }
+  if (Math.abs(norm - 90) < 1e-4) {
+    return ['Offset(0f, 0f)', 'Offset(0f, Float.POSITIVE_INFINITY)']
+  }
+  if (Math.abs(norm - 180) < 1e-4) {
+    return ['Offset(Float.POSITIVE_INFINITY, 0f)', 'Offset(0f, 0f)']
+  }
+  if (Math.abs(norm - 270) < 1e-4) {
+    return ['Offset(0f, Float.POSITIVE_INFINITY)', 'Offset(0f, 0f)']
+  }
+  const rad = (norm * Math.PI) / 180
+  const dx = Math.cos(rad)
+  const dy = Math.sin(rad)
+  const w = Math.max(1, width)
+  const h = Math.max(1, height)
+  const sx = num((0.5 - dx * 0.5) * w)
+  const sy = num((0.5 - dy * 0.5) * h)
+  const ex = num((0.5 + dx * 0.5) * w)
+  const ey = num((0.5 + dy * 0.5) * h)
+  return [`Offset(${sx}f, ${sy}f)`, `Offset(${ex}f, ${ey}f)`]
+}
+
+function gradientStopOpacity(stop: DesignNode['fills'][number]['stops'][number]): number {
+  const raw = (stop as { opacity?: unknown }).opacity
+  return typeof raw === 'number' && Number.isFinite(raw) ? Math.max(0, Math.min(1, raw)) : 1
+}
+
 function paintFill(
   document: DesignDocument,
   node: DesignNode,
@@ -189,29 +240,80 @@ function paintFill(
   const color = paint.kind === 'solid' ? parseSolid(paint.color) : undefined
   if (color) return syntax === 'swiftui' ? swiftColor(color, paint.opacity) : composeColor(color, paint.opacity)
   if (['linear', 'radial', 'angular', 'diamond'].includes(paint.kind) && paint.stops.length >= 2) {
-    const stops = paint.stops.map(stop => {
+    const sorted = [...paint.stops]
+      .map((stop, index) => ({ stop, index }))
+      .sort((a, b) => (a.stop.offset - b.stop.offset) || (a.index - b.index))
+      .map(entry => entry.stop)
+    const parsedStops = sorted.map(stop => {
       const rgba = parseSolid(stop.color)
       if (!rgba) return undefined
-      return syntax === 'swiftui' ? swiftColor(rgba, paint.opacity) : composeColor(rgba, paint.opacity)
+      const location = Math.max(0, Math.min(1, Number.isFinite(stop.offset) ? stop.offset : 0))
+      const effectiveOpacity = paint.opacity * gradientStopOpacity(stop)
+      const formattedColor = syntax === 'swiftui'
+        ? swiftColor(rgba, effectiveOpacity)
+        : composeColor(rgba, effectiveOpacity)
+      return { location, formattedColor }
     })
-    if (stops.every((stop): stop is string => !!stop)) {
+    if (parsedStops.every((entry): entry is { location: number; formattedColor: string } => !!entry)) {
       if (syntax === 'compose') {
-        const fn = paint.kind === 'radial' || paint.kind === 'diamond'
-          ? 'radialGradient'
-          : paint.kind === 'angular' ? 'sweepGradient' : 'linearGradient'
-        return `Brush.${fn}(listOf(${stops.join(', ')}))`
+        const stopPairs = parsedStops.map(entry => `${num(entry.location)}f to ${entry.formattedColor}`).join(', ')
+        if (paint.kind === 'linear') {
+          const [start, end] = composeLinearOffsets(
+            Number.isFinite(paint.angle) ? paint.angle : 0,
+            convertDevLength(box.width, unit),
+            convertDevLength(box.height, unit),
+          )
+          return `Brush.linearGradient(colorStops = arrayOf(${stopPairs}), start = ${start}, end = ${end})`
+        }
+        const fn = paint.kind === 'radial' || paint.kind === 'diamond' ? 'radialGradient' : 'sweepGradient'
+        return `Brush.${fn}(colorStops = arrayOf(${stopPairs}))`
       }
+      const swiftStops = parsedStops
+        .map(entry => `Gradient.Stop(color: ${entry.formattedColor}, location: ${num(entry.location)})`)
+        .join(', ')
       if (paint.kind === 'radial' || paint.kind === 'diamond') {
         const endRadius = num(convertDevLength(Math.max(box.width, box.height) / 2, unit))
-        return `RadialGradient(colors: [${stops.join(', ')}], center: .center, startRadius: 0, endRadius: ${endRadius})`
+        return `RadialGradient(stops: [${swiftStops}], center: .center, startRadius: 0, endRadius: ${endRadius})`
       }
       if (paint.kind === 'angular') {
-        return `AngularGradient(colors: [${stops.join(', ')}], center: .center)`
+        return `AngularGradient(stops: [${swiftStops}], center: .center)`
       }
-      return `LinearGradient(colors: [${stops.join(', ')}], startPoint: .leading, endPoint: .trailing)`
+      const [startPoint, endPoint] = swiftLinearPoints(Number.isFinite(paint.angle) ? paint.angle : 0)
+      return `LinearGradient(stops: [${swiftStops}], startPoint: ${startPoint}, endPoint: ${endPoint})`
     }
   }
   return undefined
+}
+
+function topVisibleStroke(node: DesignNode): DesignNode['strokes'][number] | undefined {
+  for (let index = node.strokes.length - 1; index >= 0; index--) {
+    const item = node.strokes[index]
+    if (item.visible && item.paint.visible && item.paint.opacity > 0 && effectiveStrokeWidth(node, item) > 0) {
+      return item
+    }
+  }
+  return undefined
+}
+
+function nonUniformSideWeights(
+  node: DesignNode,
+  stroke: DesignNode['strokes'][number],
+): [number, number, number, number] | undefined {
+  const weights = stroke.sideWeights ?? node.strokeWeights
+  if (!weights || !weights.some(w => w > 0)) return undefined
+  if (weights.every(w => Math.abs(w - weights[0]) <= 1e-6)) return undefined
+  return weights
+}
+
+function formatGridTrackSummary(
+  tracks: NonNullable<NonNullable<DesignNode['layout']>['gridColumns']>,
+  unit: DevUnit,
+): string {
+  return tracks.map(track => {
+    if (track.mode === 'fixed') return `${num(convertDevLength(track.value, unit))}${unit}`
+    if (track.mode === 'flex') return `${num(track.value)}fr`
+    return 'auto'
+  }).join(' ')
 }
 
 function cornerRadii(node: DesignNode, units: { style: number }): [number, number, number, number] {
@@ -279,16 +381,75 @@ function tokenComments(document: DesignDocument, node: DesignNode, syntax: 'swif
 function swiftChildren(document: DesignDocument, node: DesignNode, unit: DevUnit, parents?: ParentMap, depth = 0, unitsFor?: PropertyUnitReader): string[] {
   const children = node.children.flatMap(id => document.nodes[id] && document.nodes[id].visible ? [document.nodes[id]] : [])
   if (!children.length) return []
-  const flow = node.layout && (node.layout.mode === 'horizontal' || node.layout.mode === 'vertical')
-  const gap = node.layout && flow ? convertDevLength(node.layout.gap, unit) : 0
+  const layout = node.layout
+  const flow = layout && (layout.mode === 'horizontal' || layout.mode === 'vertical')
+  const gap = layout && flow ? convertDevLength(layout.gap, unit) : 0
   const lines: string[] = []
-  if (flow) {
-    const horizontal = node.layout!.mode === 'horizontal'
+  if (layout?.mode === 'grid') {
+    const colGap = convertDevLength(layout.gap, unit)
+    const rowGap = convertDevLength(layout.lineGap ?? layout.gap, unit)
+    const cols = Math.max(1, layout.gridColumns?.length || layout.columns || 1)
+    const hasSpans = children.some(child => (child.sizing?.columnSpan ?? 1) > 1 || (child.sizing?.rowSpan ?? 1) > 1)
+    if (layout.gridRows?.length) {
+      lines.push(`// Grid rows: ${formatGridTrackSummary(layout.gridRows, unit)}`)
+    }
+    if (hasSpans) {
+      if (layout.gridColumns?.length) {
+        lines.push(`// Grid columns: ${formatGridTrackSummary(layout.gridColumns, unit)}`)
+      }
+      lines.push(`Grid(horizontalSpacing: ${num(colGap)}, verticalSpacing: ${num(rowGap)}) {`)
+      let rowBuf: DesignNode[] = []
+      let colAcc = 0
+      const flushRow = () => {
+        if (!rowBuf.length) return
+        lines.push('    GridRow {')
+        for (const child of rowBuf) {
+          const nested = swiftSnippet(document, child, unit, parents, depth + 1, unitsFor).split('\n')
+          const span = Math.max(1, Math.round(child.sizing?.columnSpan ?? 1))
+          if (span > 1) nested.push(`    .gridCellColumns(${span})`)
+          lines.push(...nested.map(line => '        ' + line))
+        }
+        lines.push('    }')
+        rowBuf = []
+        colAcc = 0
+      }
+      for (const child of children) {
+        const span = Math.max(1, Math.round(child.sizing?.columnSpan ?? 1))
+        if (colAcc > 0 && colAcc + span > cols) flushRow()
+        rowBuf.push(child)
+        colAcc += span
+        if (colAcc >= cols) flushRow()
+      }
+      flushRow()
+      lines.push('}')
+    } else {
+      const colSpecs = layout.gridColumns?.length
+        ? layout.gridColumns.map(track => {
+            if (track.mode === 'fixed') {
+              return `GridItem(.fixed(${num(convertDevLength(track.value, unit))}), spacing: ${num(colGap)})`
+            }
+            if (track.mode === 'flex' && (track.min !== undefined || track.max !== undefined)) {
+              const args: string[] = []
+              if (track.min !== undefined) args.push(`minimum: ${num(convertDevLength(track.min, unit))}`)
+              if (track.max !== undefined) args.push(`maximum: ${num(convertDevLength(track.max, unit))}`)
+              return `GridItem(.flexible(${args.join(', ')}), spacing: ${num(colGap)})`
+            }
+            return `GridItem(.flexible(), spacing: ${num(colGap)})`
+          })
+        : Array.from({ length: cols }, () => `GridItem(.flexible(), spacing: ${num(colGap)})`)
+      lines.push(`LazyVGrid(columns: [${colSpecs.join(', ')}], spacing: ${num(rowGap)}) {`)
+      for (const child of children) {
+        lines.push(...swiftSnippet(document, child, unit, parents, depth + 1, unitsFor).split('\n').map(line => '    ' + line))
+      }
+      lines.push('}')
+    }
+  } else if (flow && layout) {
+    const horizontal = layout.mode === 'horizontal'
     const stack = horizontal ? 'HStack' : 'VStack'
-    const align = node.layout!.align === 'center' ? '.center'
-      : node.layout!.align === 'end' ? (horizontal ? '.bottom' : '.trailing')
+    const align = layout.align === 'center' ? '.center'
+      : layout.align === 'end' ? (horizontal ? '.bottom' : '.trailing')
         : (horizontal ? '.top' : '.leading')
-    if (node.layout!.wrap) lines.push('// Wrap requires a custom SwiftUI Layout; this stack is a non-wrapping approximation.')
+    if (layout.wrap) lines.push('// Wrap requires a custom SwiftUI Layout; this stack is a non-wrapping approximation.')
     lines.push(`${stack}(alignment: ${align}, spacing: ${num(gap)}) {`)
     for (const child of children) lines.push(...swiftSnippet(document, child, unit, parents, depth + 1, unitsFor).split('\n').map(line => '    ' + line))
     lines.push('}')
@@ -345,10 +506,32 @@ function swiftSnippet(document: DesignDocument, node: DesignNode, unit: DevUnit 
     if (paddingLine) lines.push(paddingLine)
     lines.push(frameLine)
   }
-  const stroke = node.strokes.find(item => item.visible && item.paint.visible && effectiveStrokeWidth(node, item) > 0)
+  const stroke = topVisibleStroke(node)
   if (stroke) {
     const rgba = parseSolid(stroke.paint.color)
-    if (rgba) lines.push(`    .overlay(${shape}.stroke(${swiftColor(rgba, stroke.paint.opacity)}, lineWidth: ${num(convert(effectiveStrokeWidth(node, stroke) * units.style))}))`)
+    if (rgba) {
+      const strokeColor = swiftColor(rgba, stroke.paint.opacity)
+      const sideWeights = nonUniformSideWeights(node, stroke)
+      if (sideWeights) {
+        const edges: [string, number, 'height' | 'width'][] = [
+          ['.top', sideWeights[0], 'height'],
+          ['.trailing', sideWeights[1], 'width'],
+          ['.bottom', sideWeights[2], 'height'],
+          ['.leading', sideWeights[3], 'width'],
+        ]
+        for (const [alignment, weight, axis] of edges) {
+          if (!(weight > 0)) continue
+          const thickness = num(convert(weight * units.style))
+          lines.push(
+            `    .overlay(alignment: ${alignment}) {`,
+            `        Rectangle().fill(${strokeColor}).frame(${axis}: ${thickness})`,
+            '    }',
+          )
+        }
+      } else {
+        lines.push(`    .overlay(${shape}.stroke(${strokeColor}, lineWidth: ${num(convert(effectiveStrokeWidth(node, stroke) * units.style))}))`)
+      }
+    }
   }
   const shadow = node.effects.find(effect => effect.visible && effect.kind === 'shadow')
   if (shadow) {
@@ -383,11 +566,34 @@ function composeWrapArrangement(alignment: string, gap: number, horizontal: bool
 function composeChildren(document: DesignDocument, node: DesignNode, unit: DevUnit, parents?: ParentMap, depth = 0, unitsFor?: PropertyUnitReader): string[] {
   const children = node.children.flatMap(id => document.nodes[id] && document.nodes[id].visible ? [document.nodes[id]] : [])
   if (!children.length) return []
-  const flow = node.layout && (node.layout.mode === 'horizontal' || node.layout.mode === 'vertical')
-  const gap = node.layout && flow ? convertDevLength(node.layout.gap, unit) : 0
+  const layout = node.layout
+  const flow = layout && (layout.mode === 'horizontal' || layout.mode === 'vertical')
+  const gap = layout && flow ? convertDevLength(layout.gap, unit) : 0
   const lines: string[] = []
-  if (flow) {
-    const layout = node.layout!
+  if (layout?.mode === 'grid') {
+    const cols = Math.max(1, layout.gridColumns?.length || layout.columns || 1)
+    const hGap = convertDevLength(layout.gap, unit)
+    const vGap = convertDevLength(layout.lineGap ?? layout.gap, unit)
+    const trackNotes: string[] = []
+    if (layout.gridColumns?.length) trackNotes.push(`cols: ${formatGridTrackSummary(layout.gridColumns, unit)}`)
+    if (layout.gridRows?.length) trackNotes.push(`rows: ${formatGridTrackSummary(layout.gridRows, unit)}`)
+    lines.push(`// Grid layout (${cols} columns${trackNotes.length ? `; ${trackNotes.join(', ')}` : ''})`)
+    lines.push(
+      'LazyVerticalGrid(',
+      `    columns = GridCells.Fixed(${cols}),`,
+      `    horizontalArrangement = Arrangement.spacedBy(${num(hGap)}.dp),`,
+      `    verticalArrangement = Arrangement.spacedBy(${num(vGap)}.dp),`,
+      ') {',
+    )
+    for (const child of children) {
+      const span = Math.max(1, Math.round(child.sizing?.columnSpan ?? 1))
+      lines.push(span > 1 ? `    item(span = { GridItemSpan(${span}) }) {` : '    item {')
+      const nested = composeSnippet(document, child, unit, parents, depth + 1, unitsFor).split('\n')
+      lines.push(...nested.map(line => '        ' + line))
+      lines.push('    }')
+    }
+    lines.push('}')
+  } else if (flow && layout) {
     const horizontal = layout.mode === 'horizontal'
     if (layout.wrap) {
       const linesAlign = layout.alignContent ?? layout.sketchWrapAlignment ?? layout.align
@@ -459,10 +665,27 @@ function composeSnippet(document: DesignDocument, node: DesignNode, unit: DevUni
     const background = fill.startsWith('Brush.') ? `background(${fill}, ${shape})` : `background(${fill}${shape === 'RectangleShape' ? '' : `, ${shape}`})`
     modifiers.push(background)
   }
-  const stroke = node.strokes.find(item => item.visible && item.paint.visible && effectiveStrokeWidth(node, item) > 0)
+  const stroke = topVisibleStroke(node)
   const strokeRgba = stroke && parseSolid(stroke.paint.color)
-  if (stroke && strokeRgba)
-    modifiers.push(`border(${num(convert(effectiveStrokeWidth(node, stroke) * units.style))}.dp, ${composeColor(strokeRgba, stroke.paint.opacity)}, ${shape})`)
+  if (stroke && strokeRgba) {
+    const strokeExpr = composeColor(strokeRgba, stroke.paint.opacity)
+    const sideWeights = nonUniformSideWeights(node, stroke)
+    if (sideWeights) {
+      const edges: [number, string, string][] = [
+        [sideWeights[0], 'Offset(0f, 0f)', 'Offset(size.width, 0f)'],
+        [sideWeights[1], 'Offset(size.width, 0f)', 'Offset(size.width, size.height)'],
+        [sideWeights[2], 'Offset(0f, size.height)', 'Offset(size.width, size.height)'],
+        [sideWeights[3], 'Offset(0f, 0f)', 'Offset(0f, size.height)'],
+      ]
+      const drawLines = edges
+        .filter(([weight]) => weight > 0)
+        .map(([weight, start, end]) =>
+          `            drawLine(color = ${strokeExpr}, start = ${start}, end = ${end}, strokeWidth = ${num(convert(weight * units.style))}.dp.toPx())`)
+      if (drawLines.length) modifiers.push(`drawBehind {\n${drawLines.join('\n')}\n        }`)
+    } else {
+      modifiers.push(`border(${num(convert(effectiveStrokeWidth(node, stroke) * units.style))}.dp, ${strokeExpr}, ${shape})`)
+    }
+  }
   const shadow = node.effects.find(effect => effect.visible && effect.kind === 'shadow')
   if (shadow && parseSolid(shadow.color))
     modifiers.push(`shadow(elevation = ${num(convert(shadow.radius * units.style))}.dp, shape = ${shape})`)
@@ -524,8 +747,15 @@ function scaleNodeForStandaloneCss(node: DesignNode, scaleX: number, scaleY: num
     next.strokeWeights = node.strokeWeights.map(w => w * scaleStyle) as DesignNode['strokeWeights']
   }
   if (node.layout) {
-    const primaryScale = node.layout.mode === 'horizontal' ? scaleX : scaleY
-    const crossScale = node.layout.mode === 'horizontal' ? scaleY : scaleX
+    const primaryScale = node.layout.mode === 'vertical' ? scaleY : scaleX
+    const crossScale = node.layout.mode === 'vertical' ? scaleX : scaleY
+    const clampTrack = (value: number, factor: number) => Math.max(0, Math.min(1e5, value * factor))
+    const scaleTracks = (tracks: typeof node.layout.gridColumns, factor: number) => tracks?.map(track => ({
+      ...track,
+      ...(track.mode === 'fixed' ? { value: clampTrack(track.value, factor) } : {}),
+      ...(track.min !== undefined ? { min: clampTrack(track.min, factor) } : {}),
+      ...(track.max !== undefined ? { max: clampTrack(track.max, factor) } : {}),
+    }))
     next.layout = {
       ...node.layout,
       gap: node.layout.gap * primaryScale,
@@ -536,6 +766,8 @@ function scaleNodeForStandaloneCss(node: DesignNode, scaleX: number, scaleY: num
         node.layout.padding[2] * scaleY,
         node.layout.padding[3] * scaleX,
       ],
+      ...(node.layout.gridColumns ? { gridColumns: scaleTracks(node.layout.gridColumns, scaleX) } : {}),
+      ...(node.layout.gridRows ? { gridRows: scaleTracks(node.layout.gridRows, scaleY) } : {}),
     }
   }
   if (node.textStyle) {

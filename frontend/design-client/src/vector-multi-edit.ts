@@ -290,6 +290,12 @@ export function setVectorStartSelection(
   else if (kind !== 'handle' && editor.state.editingHandle) editor.set({ editingHandle: null })
 }
 
+function selectionHasLockedNode(editor: Editor): boolean {
+  const doc = editor.state.doc
+  const parents = editor.parentMap(doc)
+  return editor.selectionSplitsLocked() || editor.state.selection.some(id => isEffectivelyLocked(doc, id, parents))
+}
+
 export function applySketchAnchorMode(
   editor: Editor,
   vertices: readonly string[],
@@ -303,6 +309,7 @@ export function applySketchAnchorMode(
   if (!commitPendingEdits(editor) || editor.sessionGeneration !== session || editor.state.page !== page ||
       interfacePreference.getSnapshot().uiMode !== 'sketch' || editor.state.tool !== 'vector' ||
       editor.state.busy || editor.interactionActive) return
+  if (selectionHasLockedNode(editor)) return
   try {
     const top = new Set(editor.topSelection())
     if (expectedLayer === undefined && selection.length > 1) {
@@ -400,6 +407,7 @@ export function deleteSelectedVectorVertices(
   mode: 'figma' | 'sketch',
   dispatchDelete: () => void,
 ): void {
+  if (selectionHasLockedNode(editor)) return
   if (mode === 'sketch' && deleteSketchInteriorAnchor(editor)) return
   const entries = selectedVectorVertexEntries(editor.state.editingVertices, editor.state.editingVertex)
   if (!entries.length) return
@@ -502,6 +510,7 @@ export function deleteSelectedVectorVertices(
 /** Nudge only the layers and vertex IDs actually addressed by the current
  * layer-scoped selection (#6545). */
 export function nudgeSelectedVectorVertices(editor: Editor, dx: number, dy: number, sketch: boolean): void {
+  if (selectionHasLockedNode(editor)) return
   const entries = selectedVectorVertexEntries(editor.state.editingVertices, editor.state.editingVertex)
   if (!entries.length) return
   const targets = new Map<string, string[]>()
@@ -526,6 +535,7 @@ export function nudgeSelectedVectorVertices(editor: Editor, dx: number, dy: numb
 export function retractSelectedVectorHandle(editor: Editor): boolean {
   const handle = editor.state.editingHandle
   if (!handle || editor.state.busy || editor.interactionActive || editor.state.tool !== 'vector') return false
+  if (selectionHasLockedNode(editor)) return false
   const layer = editor.state.doc.nodes[handle.nodeId]
   if (!layer || !editor.state.selection.includes(handle.nodeId)) return false
   let network: Network

@@ -102,14 +102,28 @@ export async function discoverSketchAssets(operation, kinds, args, context, term
       }
       const entries = Object.entries(receipt)
       if (entries.length > limits.swatchReceipts) return overLimit()
+      const foreignSwatchWires = new Set()
+      const foreignSwatches = system.sketchContainers?.foreignSwatches
+      if (foreignSwatches !== undefined) {
+        if (!Array.isArray(foreignSwatches)) {
+          return failure('invalid_assets_snapshot', 'The native swatch metadata is invalid.')
+        }
+        if (foreignSwatches.length > limits.nodes) return overLimit()
+        for (const entry of foreignSwatches) {
+          const localWire = entry?.localSwatch?.do_objectID
+          if (typeof localWire === 'string' && localWire) foreignSwatchWires.add(localWire.toUpperCase())
+        }
+      }
       rows = []
-      // Local admitted keys are exactly their Sketch UUIDs. Foreign swatches
-      // have library-qualified keys; live color variables with no receipt
-      // (including FIG tokens and plain paints) are not Sketch swatches.
+      // Local admitted swatches match the client's local ownership predicate:
+      // non-namespaced local color variables mapped to a valid Sketch wire UUID
+      // (which syncSketchSwatchTables uppercases or assigns for non-UUID local keys).
       for (const [key, wire] of entries) {
-        if (key !== wire || !wireUuid(wire) || !Object.hasOwn(system.variables, key)) continue
+        if (!id(key) || key.includes('/') || !wireUuid(wire) || !Object.hasOwn(system.variables, key)) continue
+        if (foreignSwatchWires.has(key.toUpperCase()) || foreignSwatchWires.has(wire.toUpperCase())) continue
         const variable = system.variables[key]
         if (!isRecord(variable) || variable.kind !== 'color') continue
+        if (variable.collection !== undefined && (typeof variable.collection !== 'string' || variable.collection.includes('/'))) continue
         rows.push({ id: key, name: variable.name })
       }
     }
@@ -122,7 +136,8 @@ export async function discoverSketchAssets(operation, kinds, args, context, term
     if (system == null) rows = []
     else {
       if (!isRecord(system) || !isRecord(system.styles) ||
-          (system.sketchContainers !== undefined && !isRecord(system.sketchContainers))) return invalid()
+          (system.sketchContainers !== undefined && !isRecord(system.sketchContainers)) ||
+          (system.libraries !== undefined && !isRecord(system.libraries))) return invalid()
       const entries = Object.entries(system.styles)
       if (entries.length > limits.nodes) return overLimit()
       const bag = system.sketchContainers ?? {}
@@ -146,9 +161,20 @@ export async function discoverSketchAssets(operation, kinds, args, context, term
           }
         }
       }
+      const installedStyles = bag.sketchInstalledStyles
+      if (installedStyles !== undefined) {
+        if (!isRecord(installedStyles)) return invalid()
+        const installedEntries = Object.entries(installedStyles)
+        if (installedEntries.length > limits.nodes) return overLimit()
+        for (const [styleKey, libraryId] of installedEntries) {
+          if (!id(styleKey) || !id(libraryId)) return invalid()
+          foreign.add(styleKey)
+        }
+      }
       if (entries.some(([, style]) => !isRecord(style) || !['paint', 'text', 'effect', 'grid'].includes(style.kind))) return invalid()
-      rows = entries.filter(([key, style]) => (style.kind === 'paint' || style.kind === 'effect') && !foreign.has(key))
-        .map(([id, style]) => ({id, name: style.name, kind: style.kind}))
+      rows = entries.filter(([key, style]) =>
+        (style.kind === 'paint' || style.kind === 'effect') && !foreign.has(key) && !key.includes('/'))
+        .map(([styleId, style]) => ({ id: styleId, name: style.name, kind: style.kind }))
     }
   }
   if (!Array.isArray(rows)) return failure('invalid_assets_snapshot', 'The native asset list is not available.')
