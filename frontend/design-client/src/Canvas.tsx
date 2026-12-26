@@ -70,7 +70,7 @@ import { createKeyboardNudgeGesture, keyboardNudgeActive } from './keyboard-nudg
 import { deleteSketchInteriorAnchor, sketchDeletionLeavesNoEdge } from './sketch-path-commands'
 import { canResizeKeepingContents, isDimensionNudgeCommand, isSketchMoveFromAnywhereChord, nudgeSelectionDimensions, rotateSelectionShortcutEvent, rulersToggleEvent } from './canvas-workflow-shortcuts'
 import { canvasMarqueeSelection, marqueeReleasePlan, marqueeUsesMatchingSelection, sketchMarqueeClick } from './canvas-selection-workflows'
-import { canEnterOutlineEdit, deepSelectChord, doubleClickFollowUp, enterKeyEditsOutline, enterKeyEditsText } from './figma-basic-ops'
+import { canEnterOutlineEdit, deepSelectChord, doubleClickFollowUp, enterKeyEditsOutline, enterKeyEditsText, ignoreAutoLayoutDragChord } from './figma-basic-ops'
 import { selectionHasMatchingLayers, shiftMatchingClickTarget } from './selection-queries'
 import { CanvasSceneSnapshots, sourceScene } from './canvas-scene-snapshots'
 import { subscribeMemoryReclaim } from './kernel/memory-reclaim-bus'
@@ -4975,13 +4975,13 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         x: d.layoutPointerOrigin.x + p.x - d.start.x,
         y: d.layoutPointerOrigin.y + p.y - d.start.y,
       } : placementPoint
-      const free = !insideParentFrame(d.sourceDocument || editor.state.doc, d.ids, placementPoint, d.sourceParents)
+      const free = !insideParentFrame(d.sourceDocument || editor.state.doc, d.ids, placementPoint, d.sourceParents, { page: d.page, uiMode, event: e, moveFromAnywhere: !!d.moveFromAnywhere, duplicating: !!d.duplicating, preserveParent: space.current })
       if (!d.duplicating) editor.previewFreeMove(d.ids, free, uiMode === 'figma')
       const stackPreview = !space.current && !free && !d.duplicating && d.ids.length === 1 ? editor.stackDropPreview(d.ids, layoutPointer) ?? null : null
       setStackDrop(previous => sameStackDrop(previous, stackPreview) ? previous : stackPreview)
       if (!space.current && !free && !d.duplicating && d.ids.length === 1 && editor.previewLayoutOrder(d.ids[0], layoutPointer)) {
         d.autoLayoutDrop = uiMode === 'figma' ? autoLayoutDropPreview(editor.state.doc, d.ids[0], layoutPointer) : null
-        dropGestureFollow(); clearMoveGuides(); return
+        pendingBoardMove.current = null; retainedMove.current?.restore(); restoreGpuOverlays(); dropGestureFollow(); clearMoveGuides(); return
       }
       const visual = remoteVisual ?? gestureVisualMatrix(d, e, p, pointerScreen)
       if (!visual) return
@@ -5026,7 +5026,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     const patches = d.sourceDocument ? resolveFrameResizePatches(d.sourceDocument, d, basePatches, uiMode, e) : basePatches
     const placement = d.kind==='move'&&!d.cropFrame?{ids:d.ids,point:d.movePlacementPoint ?? p,
       force:!d.moveFromAnywhere&&deepSelectChord(e,shortcutPlatform()),preserveParent:space.current,
-      allowOversize:uiMode==='figma',startPoint:d.moveFromAnywhere?undefined:d.start}:undefined
+      allowOversize:uiMode==='figma',startPoint:d.moveFromAnywhere?undefined:d.start,ignoreAutoLayout:!d.moveFromAnywhere&&ignoreAutoLayoutDragChord(e,shortcutPlatform(),uiMode)}:undefined
     const movePreview=placement?editor.canvasMovePreview(patches,placement,uiMode==='figma'):undefined
     if (d.kind === 'move' || d.kind === 'resize' || d.kind === 'scale' || d.kind === 'rotate') {
       // K scale previews through the matrix on the canvas, but panels read the
@@ -5095,7 +5095,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         }
         if (d.actionToken) actionTrace.sample(d.actionToken, { renderRouteCode: 1, poseSubmittedSequence: gpuMove.current?.inputSequence?.() || 0 })
         pendingBoardMove.current = [patches, placement]
-        if (d.kind === 'move' && uiMode === 'figma' && !d.duplicating && !space.current && d.ids.length === 1 && placement && movePreview?.moveTarget) d.autoLayoutDrop = autoLayoutDropPreview(editor.state.doc, d.ids[0], placement.point, movePreview.moveTarget.target)
+        if (d.kind === 'move' && uiMode === 'figma' && !d.duplicating && !space.current && d.ids.length === 1 && placement && !placement.ignoreAutoLayout && movePreview?.moveTarget) d.autoLayoutDrop = autoLayoutDropPreview(editor.state.doc, d.ids[0], placement.point, movePreview.moveTarget.target)
         // The compositor may follow later. The angle field and blue border read
         // the document, so a rotate sample has to publish before the next paint.
         return
@@ -5132,7 +5132,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     if (gestureFollow.current?.holding) dropGestureFollow()
     if (pendingBoardMove.current) { pendingBoardMove.current = null; retainedMove.current?.restore() }
     editor.preview(patches,placement)
-    if (d.kind === 'move' && placement && uiMode === 'figma' && !space.current && !d.duplicating && d.ids.length === 1) d.autoLayoutDrop = autoLayoutDropPreview(editor.state.doc, d.ids[0], placement.point); guidePoses.current.clear()
+    if (d.kind === 'move' && placement && !placement.ignoreAutoLayout && uiMode === 'figma' && !space.current && !d.duplicating && d.ids.length === 1) d.autoLayoutDrop = autoLayoutDropPreview(editor.state.doc, d.ids[0], placement.point); guidePoses.current.clear()
     guideDocuments.current.set(editor.state.doc, { drag:d, guides:moveGuides })
     if (d.kind === 'resize' || d.kind === 'scale' || (geometryReady && !gpuPreviewAvailable && vectorPreviewSupported)) showMoveGuides(moveGuides)
     restoreGpuOverlays()
@@ -5532,7 +5532,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       const releaseWorld = screenToWorld(d.view, release)
       const deepSelect = !d.moveFromAnywhere && deepSelectChord(e, shortcutPlatform())
       const notice = d.kind === 'move' ? editor.finishCanvasMove(d.movePlacementPoint ?? releaseWorld,
-        deepSelect, deepSelect, space.current,
+        deepSelect, !d.moveFromAnywhere && ignoreAutoLayoutDragChord(e, shortcutPlatform(), uiMode), space.current,
         uiMode === 'figma', d.moveFromAnywhere ? undefined : d.start) : undefined
       const commitResult = editor.commit()
       committedPointerEdit = commitResult?.status === 'committed'

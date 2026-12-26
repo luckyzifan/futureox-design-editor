@@ -64,3 +64,13 @@ export function deepSelectChord(
 ): boolean {
   return platform === 'mac' ? event.metaKey : event.ctrlKey
 }
+
+/** Figma's "Ignore auto layout" drag modifier: macOS holds Control (⌃),
+ * independent of Command (⌘) deep-nesting/reparenting (#7389). */
+export function ignoreAutoLayoutDragChord(
+  event: { metaKey?: boolean; ctrlKey?: boolean },
+  platform: 'mac' | 'windows' | 'linux',
+  uiMode: 'figma' | 'sketch' = 'figma',
+): boolean {
+  return uiMode === 'figma' && platform === 'mac' && !!event.ctrlKey
+}

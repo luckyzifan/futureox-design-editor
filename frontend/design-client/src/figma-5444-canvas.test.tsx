@@ -166,16 +166,40 @@ test('layout switch during a canvas drag cancels the gesture and leaves authored
   expect(editor.state.doc).toEqual(before)
 })
 
-test('holding Control during a macOS drag only disables snapping and does not force an absolute auto-layout drop', async () => {
+test('macOS drag modifiers: Figma Control enables Ignore auto layout across preview and commit, Figma Command inserts into flow, and Sketch Control stays in flow', async () => {
   const target = node('frame', 400, 100, 220, 200)
   target.layout = { ...defaultLayout(), mode: 'horizontal', padding: [10, 10, 10, 10], gap: 8 }
   const moving = node('rectangle', 100, 100, 60, 40)
   await render([target, moving], [target.id, moving.id])
   await act(async () => editor.select([moving.id]))
+  // Figma macOS: Control (⌃) is the dedicated Ignore auto layout modifier (#7389).
+  await act(async () => pointer('pointerdown', 130, 120))
+  await act(async () => {
+    pointer('pointermove', 450, 150, { buttons: 1, ctrlKey: true })
+    const batch = [...frames.values()]; frames.clear()
+    for (const fn of batch) fn(performance.now())
+  })
+  expect(editor.state.doc.nodes[moving.id].sizing?.absolute).toBe(true)
+  await act(async () => pointer('pointerup', 450, 150, { ctrlKey: true }))
+  expect(allParents(editor.state.doc).get(moving.id)).toBe(target.id)
+  expect(editor.state.doc.nodes[moving.id].sizing?.absolute).toBe(true)
+
+  // Figma macOS: Command (⌘) deep-nests into normal auto-layout flow (#7389).
+  await act(async () => editor.undo())
+  await act(async () => pointer('pointerdown', 130, 120))
+  await act(async () => pointer('pointermove', 450, 150, { buttons: 1, metaKey: true }))
+  await act(async () => pointer('pointerup', 450, 150, { metaKey: true }))
+  expect(allParents(editor.state.doc).get(moving.id)).toBe(target.id)
+  expect(editor.state.doc.nodes[moving.id].sizing?.absolute).not.toBe(true)
+
+  // Sketch macOS: Control only disables snapping and never forces an absolute stack drop.
+  await act(async () => {
+    interfacePreference.set({ uiMode: 'sketch', locale: 'zh-CN' })
+    editor.undo()
+  })
   await act(async () => pointer('pointerdown', 130, 120))
   await act(async () => pointer('pointermove', 450, 150, { buttons: 1, ctrlKey: true }))
   await act(async () => pointer('pointerup', 450, 150, { ctrlKey: true }))
-  const after = editor.state.doc
-  expect(allParents(after).get(moving.id)).toBe(target.id)
-  expect(after.nodes[moving.id].sizing?.absolute).not.toBe(true)
+  expect(allParents(editor.state.doc).get(moving.id)).toBe(target.id)
+  expect(editor.state.doc.nodes[moving.id].sizing?.absolute).not.toBe(true)
 })
