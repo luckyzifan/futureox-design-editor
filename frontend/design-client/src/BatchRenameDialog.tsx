@@ -156,7 +156,7 @@ function RenamePreview({ editor, session }: { editor: Editor; session: BatchRena
       ['%w', locale === 'en' ? 'Width' : '宽度'], ['%h', locale === 'en' ? 'Height' : '高度'], ['%p', locale === 'en' ? 'Parent name' : '父级名称'],
     ] as const
     : [
-      ['$&', locale === 'en' ? 'Current name' : '当前名称'], ['$n', locale === 'en' ? 'Number ↑' : '升序编号 ↑'], ['$N', locale === 'en' ? 'Number ↓' : '降序编号 ↓'],
+      ['$&', locale === 'en' ? 'Current name' : '当前名称'], ['$nn', locale === 'en' ? 'Number ↑' : '升序编号 ↑'], ['$NN', locale === 'en' ? 'Number ↓' : '降序编号 ↓'],
       ['$W', locale === 'en' ? 'Width' : '宽度'], ['$H', locale === 'en' ? 'Height' : '高度'],
     ] as const
   return createPortal(<div ref={backdrop} className="batch-rename-backdrop" onPointerDown={event => { event.stopPropagation(); if (event.target === event.currentTarget) close() }}
@@ -165,9 +165,11 @@ function RenamePreview({ editor, session }: { editor: Editor; session: BatchRena
       onKeyDown={event => { if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) { event.stopPropagation(); return }; modalKeyDown(event, close) }}>
       <form onSubmit={event => {
         event.preventDefault()
-        if (closing.current || !preview.plan || !preview.changed) return
+        const plan = preview.plan
+        if (closing.current || !plan || !preview.changed) return
         if (!batchRenameIsCurrent(editor, session)) { setFailure('重命名预览已过期，请重新打开'); return }
-        const result = editor.change('批量重命名', draft => applyBatchRename(draft, preview.plan!), undefined, preview.plan.entries.map(entry => entry.id))
+        const changedIds = plan.entries.filter(entry => entry.from !== entry.to).map(entry => entry.id)
+        const result = editor.change('批量重命名', draft => applyBatchRename(draft, plan), undefined, changedIds)
         if (result.status === 'committed' || result.status === 'unchanged') { recordBatchRenameFormat(editor, options); close() }
         else setFailure(result.status === 'rejected' ? result.message : '请先结束当前编辑再重命名')
       }}>
