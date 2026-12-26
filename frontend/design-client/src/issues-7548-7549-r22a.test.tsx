@@ -796,14 +796,20 @@ describe('#7549 BlurEffectPanel, blur-settings, Inspector, SketchStyleSections, 
     const swatch = document.querySelector<HTMLButtonElement>('[data-testid="sketch-glass-tint"] button.color-swatch-trigger')
     expect(swatch?.matches(':disabled')).toBe(true)
 
-    // Unlock to open color dialog, re-lock while open, then commit #ff0000: must still be blocked cleanly.
+    // A lock acquired during an open edit immediately dismisses the picker
+    // and prevents a stale Apply action from committing the draft.
     await act(async () => { editor.update([lockedCard.id], { locked: false }, '切换锁定') })
     await act(async () => { document.querySelector<HTMLButtonElement>('[data-testid="sketch-glass-tint"] button.color-swatch-trigger')?.click() })
-    await act(async () => { editor.update([lockedCard.id], { locked: true }, '切换锁定') })
     const lockedHex = document.querySelector<HTMLInputElement>('[role="dialog"] input[aria-label="填充颜色值"]')
     expect(lockedHex).not.toBeNull()
     await act(async () => { setInputValue(lockedHex as HTMLInputElement, '#ff0000') })
-    await act(async () => { buttonByText(document, '应用')?.click() })
+    const apply = buttonByText(document, '应用')
+    expect(apply?.isConnected).toBe(true)
+    await act(async () => { editor.update([lockedCard.id], { locked: true }, '切换锁定') })
+    expect(lockedHex?.isConnected).toBe(false)
+    expect(apply?.isConnected).toBe(false)
+    expect(document.querySelector('[data-testid="sketch-glass-tint"] button.color-swatch-trigger')?.matches(':disabled')).toBe(true)
+    await act(async () => { apply?.click() })
     expect(editor.authoredDocument.nodes[lockedCard.id].bindings?.['effects.0.glass.tintColor']).toBe('tintBlue50')
     expect(editor.state.doc.nodes[lockedCard.id].effects[0].glass?.tintColor).toBe(tintValue)
 
