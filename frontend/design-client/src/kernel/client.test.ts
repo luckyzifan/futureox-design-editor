@@ -647,3 +647,31 @@ test.each([0, 1])('cancelling request %i leaves the other GPU request from that 
     expect(acquire(clients[2])).toBeUndefined()
   } finally { clients.forEach(client => client.dispose()) }
 })
+
+test('#7755 failed serialization does not exhaust auxiliary GPU permits', async () => {
+  const clients = Array.from({length:3},()=>new KernelClient({gpuContention:'fallback'}))
+  const doc = blank(), options = { pageId:doc.pages[0].id,width:20,height:20,view:{x:0,y:0,zoom:1},transparent:false,grid:false }
+  try {
+    const circular = Object.assign(blank(), {cycle: {} as unknown})
+    circular.cycle = circular
+    for (const client of clients.slice(0,2)) {
+      await expect(client.render(circular,options,false,'webgpu')).rejects.toThrow()
+    }
+    const pending=clients[2].render(doc,options,false,'webgpu')
+    expect(WorkerStub.instances).toHaveLength(3)
+    WorkerStub.instances[2].reply(0)
+    await pending
+  } finally { clients.forEach(c=>c.dispose()) }
+})
+
+test('#7755 invalid reset policy cannot bypass the worker reset circuit breaker',async()=>{
+  const client=new KernelClient({ maxConsecutiveResets:NaN, resetWindowMs:Infinity, resetBackoffBaseMs:0 })
+  try {
+    for(let i=0;i<5;i++) {
+      const pending=client.gpuMemorySnapshot()
+      WorkerStub.instances.at(-1)!.onerror?.({message:'failed'})
+      await expect(pending).rejects.toThrow()
+    }
+    expect(client.fatalError).toMatchObject({code:'KERNEL_RESET_LOOP'})
+  } finally { client.dispose() }
+})
