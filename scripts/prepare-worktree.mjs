@@ -7,7 +7,7 @@
 
 import { isMainScript } from './lib/invoked.mjs'
 import { execFileSync } from 'node:child_process'
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, symlinkSync } from 'node:fs'
+import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, symlinkSync } from 'node:fs'
 import path from 'node:path'
 import { discoverWarmTarget, seedCargoTarget } from './seed-cargo-target.mjs'
 
@@ -57,7 +57,8 @@ function defaultCloneTree(src, dst, platform = process.platform) {
       return 'copy-fallback'
     }
   }
-  execFileSync('cp', ['-R', src, dst], { stdio: 'pipe' })
+  // Windows shells do not expose PowerShell aliases to child_process.
+  cpSync(src, dst, { recursive: true, preserveTimestamps: true })
   return 'copy-fallback'
 }
 

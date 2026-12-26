@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { lstatSync, mkdtempSync, mkdirSync, readlinkSync, rmSync, writeFileSync } from 'node:fs'
+import { lstatSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
@@ -51,7 +51,7 @@ test('prepareIsolatedWorktree symlinks node_modules to main repo, hydrates WASM,
     for (const pkg of ['design-client', 'design-desktop', 'design-mcp']) {
       const link = path.join(wt, 'frontend', pkg, 'node_modules')
       assert.equal(lstatSync(link).isSymbolicLink(), true)
-      assert.equal(readlinkSync(link), path.join(mainRepo, 'frontend', pkg, 'node_modules'))
+      assert.equal(realpathSync(link), realpathSync(path.join(mainRepo, 'frontend', pkg, 'node_modules')))
     }
     assert.equal(res.hydratedWasm.length, 2)
     assert.equal(cloned.length, 2)
@@ -156,4 +156,22 @@ test('rustflags the pin cannot reproduce are reported instead of overridden', ()
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
+})
+
+test('Windows preparation copies generated bindings into independent Unicode paths without Unix cp', { skip: process.platform !== 'win32' }, () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'win-工作树 117-'))
+  try {
+    const repo = path.join(root, 'main')
+    const worktree = path.join(root, '副本 117')
+    const rel = path.join('frontend', 'design-client', 'public', 'kernel')
+    mkdirSync(path.join(repo, rel), { recursive: true })
+    mkdirSync(worktree)
+    writeFileSync(path.join(repo, rel, 'test.wasm'), 'source')
+    const result = prepareIsolatedWorktree({ worktree, repo, skipCargo: true })
+    assert.equal(result.hydratedWasm.length, 1)
+    const isolated = path.join(worktree, rel, 'test.wasm')
+    assert.equal(readFileSync(isolated, 'utf8'), 'source')
+    writeFileSync(isolated, 'modified')
+    assert.equal(readFileSync(path.join(repo, rel, 'test.wasm'), 'utf8'), 'source')
+  } finally { rmSync(root, { recursive: true, force: true }) }
 })

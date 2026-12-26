@@ -3326,3 +3326,22 @@ body > .tool-popover-content[data-ui-mode="figma"] svg {
 .editor-shell[data-ui-mode="figma"][data-left-nav-minimized="true"] .layer-row-actions {
   display: none;
 }
+
+/* The Windows Design pencil belongs in the inspector, clear of first contact. */
+.properties-workspace > .pencil-controls[data-pencil-inspector] {
+  position: static;
+  flex: none;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 28px;
+  gap: 6px;
+  max-width: none;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: 0;
+  border-bottom: 1px solid var(--workspace-border);
+  box-shadow: none;
+}
+.properties-workspace > .pencil-controls[data-pencil-inspector] .number-field {
+  width: 100%;
+  min-width: 0;
+}

@@ -1539,7 +1539,7 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
               {sketchStyles && framePresetButton}
               {(n.kind === 'frame' || (sketchStyles && (n.kind === 'text' || n.kind === 'section'))) &&
                 <button type="button" aria-label={tr('调整尺寸以适应内容')}
-                title={tr('调整尺寸以适应内容') + (sketchStyles ? ' ' + shortcutLabel('fit-frame-content', { profile: shortcutProfile, platform: shortcutPlatform(), desktop: !!desktopBridge(), uiMode, profileExplicit: shortcutProfileMode !== 'follow-layout' }) : '')}
+                title={tr('调整尺寸以适应内容') + (sketchStyles || desktopBridge()?.platform === 'win32' ? ' ' + shortcutLabel('fit-frame-content', { profile: shortcutProfile, platform: shortcutPlatform(), desktop: !!desktopBridge(), uiMode, profileExplicit: shortcutProfileMode !== 'follow-layout' }) : '')}
                 disabled={layerLocked || !canFitFrameContents(s.doc, n, sketchStyles)}
                 onClick={() => void dispatchEditorCommand(editor, 'fit-frame-content')}><Minimize2 size={16} /></button>}
               {sketchStyles && <button type="button" data-testid="sketch-size-to-fill"

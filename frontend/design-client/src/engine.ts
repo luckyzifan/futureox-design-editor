@@ -840,10 +840,10 @@ export class Editor {
       previous.color.toLowerCase() !== next.color.toLowerCase() || previous.cap !== next.cap || previous.join !== next.join
   }
   /** Untouched pencil width and color follow layout and canvas theme; hand-set or sampled appearance stays. */
-  applyPencilLayout(uiMode: 'figma' | 'sketch', dark = false) {
+  applyPencilLayout(uiMode: 'figma' | 'sketch', dark = false, figmaWidth: 2 | 3 = 3) {
     if (this.disposed || this.pencilAppearanceTuned) return
     const color = uiMode === 'sketch' ? SKETCH_PENCIL_COLOR : dark ? DARK_PENCIL_COLOR : '#000000'
-    const width = uiMode === 'sketch' ? 1 : 3
+    const width = uiMode === 'sketch' ? 1 : figmaWidth
     if (this.state.pencil.color.toLowerCase() === color.toLowerCase() && this.state.pencil.width === width) return
     this.applyingPencilLayout = true
     try { this.set({ pencil: { ...this.state.pencil, color, width } }) }
