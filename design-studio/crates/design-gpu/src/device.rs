@@ -1,5 +1,5 @@
 use futureox_design_kernel::{
-    gpu::{GpuScene, SOLID_BATCH_SHADER},
+    gpu::SOLID_BATCH_SHADER,
     math::Rect,
     memory::{GpuMemoryCategory, GpuMemoryLedger},
 };
@@ -80,7 +80,10 @@ pub struct RenderedFrame {
 }
 mod filter_programs;
 mod pso_cache;
+mod render;
 mod solid_batch;
+mod surface_tiles;
+mod texture_bands;
 mod windows_program;
 pub use pso_cache::PipelineCacheFactory;
 pub struct NativeGpu {
@@ -248,11 +251,12 @@ fn use_per_mode_compose(
 }
 
 /// Opt-in GPU timestamp diagnostics (`FUTUREOX_GPU_TIMESTAMPS`). Marks are
-/// recorded outside render passes, so the device needs the extended query
-/// feature as well; absent by default, which means no feature request, no
+/// recorded on encoders or Metal stage boundaries. Absent by default,
+/// which means no feature request, no
 /// query set and no extra submission. The resolve/readback pair is three
 /// fixed 8-byte query slots, so the diagnostics are memory-bounded.
 struct GpuTimings {
+    clock_target: Option<wgpu::TextureView>,
     query_set: wgpu::QuerySet,
     resolve: wgpu::Buffer,
     readback: wgpu::Buffer,
@@ -596,14 +600,14 @@ impl NativeGpu {
         // Timestamp diagnostics require both host opt-in and adapter query support.
         let adapter_features = adapter.features();
         let timings_requested = gpu_timestamps_from_env();
-        let timestamps = timings_requested
-            && adapter_features.contains(wgpu::Features::TIMESTAMP_QUERY)
-            && adapter_features.contains(wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS);
+        let encoder_marks = adapter_features.contains(wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS);
+        let timestamps = timings_requested && adapter_features.contains(wgpu::Features::TIMESTAMP_QUERY)
+            && (encoder_marks || cfg!(target_os = "macos"));
         if timings_requested && !timestamps {
             eprintln!("gpu_timings unavailable=adapter");
         }
         let mut required_features = if timestamps {
-            wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS
+            wgpu::Features::TIMESTAMP_QUERY | (adapter_features & wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS)
         } else {
             wgpu::Features::empty()
         };
@@ -637,6 +641,7 @@ impl NativeGpu {
         let timings = timestamps.then(|| {
             let size = u64::from(TIMESTAMP_MARKS) * u64::from(wgpu::QUERY_SIZE);
             GpuTimings {
+                clock_target: (!encoder_marks).then(|| surface_tiles::clock_target(&device)),
                 query_set: device.create_query_set(&wgpu::QuerySetDescriptor {
                     label: Some("GPU timing marks"),
                     ty: wgpu::QueryType::Timestamp,
@@ -1612,105 +1617,6 @@ impl NativeGpu {
         (entry.buffer.clone(), entry.capacity, uploaded)
     }
 
-    /// Synchronous, bounded native render. Invoke from a bounded blocking worker
-    /// in an async host; the CLI and integration tests use one worker at a time.
-    /// No CPU rasterization or silent fallback occurs in this function.
-    pub fn render(&mut self, scene: &GpuScene) -> Result<RenderedFrame, String> {
-        self.check_errors()?;
-        let started = Instant::now();
-        self.curve_upload_bytes.set(0);
-        self.uniform_upload_bytes.set(0);
-        self.instance_upload_bytes.set(0);
-        if scene.version != 7 {
-            return Err("Unsupported GPU command version".into());
-        }
-        let (frame, output, width, height) = self.compose(scene)?;
-        let passes = frame.stats().passes;
-        let encode_ms = started.elapsed().as_secs_f64() * 1000.;
-        let wait_started = Instant::now();
-        let readback = frame.readback(
-            output,
-            width,
-            height,
-            scene.presentation.as_ref().is_some_and(|preview| {
-                scene.color_management.is_none() && (scene.float_compositing || preview.scale < 1.)
-            }),
-        );
-        self.check_errors()?;
-        let mut result = readback?;
-        result.render_ms = started.elapsed().as_secs_f64() * 1000.;
-        result.encode_ms = encode_ms;
-        result.readback_ms = wait_started.elapsed().as_secs_f64() * 1000.;
-        self.last_passes.set(passes);
-        if std::env::var_os("DESIGN_GPU_UPLOAD_TRACE").is_some() {
-            eprintln!(
-                "gpu_upload curve_bytes={} uniform_bytes={} instance_bytes={} encode_ms={encode_ms:.3} readback_ms={:.3} submissions={} draws={}",
-                self.curve_upload_bytes.get(),
-                self.uniform_upload_bytes.get(),
-                self.instance_upload_bytes.get(),
-                result.readback_ms,
-                result.submissions,
-                result.draw_calls,
-            );
-        }
-        Ok(result)
-    }
-
-    /// Compose a scene into a live surface without reading it back. Used by the
-    /// tile cache, which copies sub-rects out of the composited extent before
-    /// presenting. Accepts the cropped command version 8 in addition to 7;
-    /// the uncropped public [`Self::render`] keeps rejecting version 8.
-    pub(crate) fn compose<'a>(
-        &'a mut self,
-        scene: &GpuScene,
-    ) -> Result<(Frame<'a>, Surface, u32, u32), String> {
-        self.compose_with_command_limit(
-            scene,
-            futureox_design_kernel::capacity::gpu_commands_limit(),
-        )
-    }
-
-    pub(crate) fn compose_with_command_limit<'a>(
-        &'a mut self,
-        scene: &GpuScene,
-        command_limit: usize,
-    ) -> Result<(Frame<'a>, Surface, u32, u32), String> {
-        self.check_errors()?;
-        if scene.version != 7 && scene.version != 8 {
-            return Err("Unsupported GPU command version".into());
-        }
-        if scene.nodes.len() > futureox_design_kernel::capacity::gpu_scene_nodes_limit()
-            || scene.curves.len() > MAX_SCENE_CURVE_WORDS
-        {
-            return Err(SCENE_WORK_BUDGET_ERROR.into());
-        }
-        let domain = ImageDomain {
-            color: scene.color_management,
-            floating: scene.float_compositing,
-        };
-        if self.image_domain != Some(domain) {
-            self.clear_image_cache();
-            self.image_domain = Some(domain);
-        }
-        let mips = self.image_mips;
-        let atlas = self.image_atlas;
-        let mut decoder = self.images.borrow_mut();
-        decoder.set_color_settings(scene.color_management);
-        let mut frame = Frame::new(
-            self,
-            &scene.curves,
-            scene.color_management,
-            scene.float_compositing,
-            scene.software_raster,
-        );
-        frame.command_limit =
-            command_limit.min(futureox_design_kernel::capacity::gpu_commands_limit());
-        frame.software_straight_resolved = scene.software_raster && scene.resolve.is_some() && scene.presentation.is_none();
-        let (output, width, height) =
-            crate::compositor::render(&mut frame, scene, &mut decoder, mips, atlas)?;
-        frame.flush_all_pending();
-        Ok((frame, output, width, height))
-    }
 }
 
 impl Drop for NativeGpu {
@@ -1788,6 +1694,7 @@ pub(crate) struct Frame<'a> {
     pending_planes: PendingPlaneBatch<'a>,
     commands: usize,
     command_limit: usize,
+    motion_crop: bool,
     draw_calls: usize,
     submissions: usize,
     passes: usize,
@@ -1971,7 +1878,7 @@ impl<'a> Frame<'a> {
         // this mark brackets the frame's whole encode on the GPU timeline.
         let mut first_encoder = gpu.device.create_command_encoder(&Default::default());
         if let Some(timings) = gpu.timings.as_ref() {
-            first_encoder.write_timestamp(&timings.query_set, TIMESTAMP_ENCODE_START);
+            timings.mark(&mut first_encoder, TIMESTAMP_ENCODE_START);
         }
         let mut frame = Self {
             gpu,
@@ -1995,6 +1902,7 @@ impl<'a> Frame<'a> {
             pending_planes: PendingPlaneBatch::new(gpu.commands_per_submission),
             commands: 0,
             command_limit: futureox_design_kernel::capacity::gpu_commands_limit(),
+            motion_crop: false,
             draw_calls: 0,
             submissions: 0,
             passes: 0,
@@ -3533,10 +3441,7 @@ impl<'a> Frame<'a> {
         let deadline = Instant::now() + Duration::from_secs(10);
         let readback_started = Instant::now();
         if let Some(timings) = self.gpu.timings.as_ref() {
-            self.encoder
-                .as_mut()
-                .unwrap()
-                .write_timestamp(&timings.query_set, TIMESTAMP_COPY_START);
+            timings.mark(self.encoder.as_mut().unwrap(), TIMESTAMP_COPY_START);
         }
         for row_offset in (0..height).step_by(band_rows as usize) {
             let rows = band_rows.min(height - row_offset);
@@ -3569,10 +3474,7 @@ impl<'a> Frame<'a> {
             if row_offset + rows == height
                 && let Some(timings) = self.gpu.timings.as_ref()
             {
-                self.encoder
-                    .as_mut()
-                    .unwrap()
-                    .write_timestamp(&timings.query_set, TIMESTAMP_COPY_END);
+                timings.mark(self.encoder.as_mut().unwrap(), TIMESTAMP_COPY_END);
             }
             self.submit();
             staging.mark_mapped(true);
@@ -3650,10 +3552,7 @@ impl<'a> Frame<'a> {
         ];
         let deadline = Instant::now() + Duration::from_secs(10);
         if let Some(timings) = self.gpu.timings.as_ref() {
-            self.encoder
-                .as_mut()
-                .unwrap()
-                .write_timestamp(&timings.query_set, TIMESTAMP_COPY_START);
+            timings.mark(self.encoder.as_mut().unwrap(), TIMESTAMP_COPY_START);
         }
         // (slot, submission, mapping callback, band bytes) awaiting a CPU copy.
         let mut inflight: Option<(
@@ -3695,10 +3594,7 @@ impl<'a> Frame<'a> {
             if row_offset + rows == height
                 && let Some(timings) = self.gpu.timings.as_ref()
             {
-                self.encoder
-                    .as_mut()
-                    .unwrap()
-                    .write_timestamp(&timings.query_set, TIMESTAMP_COPY_END);
+                timings.mark(self.encoder.as_mut().unwrap(), TIMESTAMP_COPY_END);
             }
             let submission = self.submit();
             buffers[slot].mark_mapped(true);

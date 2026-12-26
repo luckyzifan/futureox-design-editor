@@ -89,6 +89,7 @@ impl SharedPixelFormat {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum BlitVariant {
+    AnalyticSdr,
     Passthrough,
     Premultiply,
     Unpremultiply,
@@ -97,6 +98,7 @@ enum BlitVariant {
 impl BlitVariant {
     fn entry_point(self) -> &'static str {
         match self {
+            Self::AnalyticSdr => "fs_analytic_sdr",
             Self::Passthrough => "fs_passthrough",
             Self::Premultiply => "fs_premultiply",
             Self::Unpremultiply => "fs_unpremultiply",
@@ -104,40 +106,8 @@ impl BlitVariant {
     }
 }
 
-const PRESENT_BLIT_WGSL: &str = r#"
-@group(0) @binding(0) var src_tex: texture_2d<f32>;
-
-@vertex
-fn vs_fullscreen(@builtin(vertex_index) vid: u32) -> @builtin(position) vec4<f32> {
-    let x = f32((vid & 1u) << 2u) - 1.0;
-    let y = 1.0 - f32((vid & 2u) << 1u);
-    return vec4<f32>(x, y, 0.0, 1.0);
-}
-
-@fragment
-fn fs_passthrough(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
-    let c = textureLoad(src_tex, vec2<i32>(i32(pos.x), i32(pos.y)), 0);
-    return clamp(c, vec4<f32>(0.0), vec4<f32>(1.0));
-}
-
-@fragment
-fn fs_premultiply(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
-    let c = clamp(textureLoad(src_tex, vec2<i32>(i32(pos.x), i32(pos.y)), 0), vec4<f32>(0.0), vec4<f32>(1.0));
-    return vec4<f32>(c.rgb * c.a, c.a);
-}
-
-@fragment
-fn fs_unpremultiply(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
-    let c = clamp(textureLoad(src_tex, vec2<i32>(i32(pos.x), i32(pos.y)), 0), vec4<f32>(0.0), vec4<f32>(1.0));
-    if (c.a <= 0.0) {
-        return vec4<f32>(0.0, 0.0, 0.0, 0.0);
-    }
-    if (c.a >= 1.0) {
-        return c;
-    }
-    return vec4<f32>(clamp(c.rgb / c.a, vec3<f32>(0.0), vec3<f32>(1.0)), c.a);
-}
-"#;
+const PRESENT_BLIT_WGSL: &str =
+    include_str!("../../design-gpu-packet/shaders/native-surface-present.wgsl");
 
 unsafe extern "C" {
     fn CFRelease(cf: *mut c_void);
@@ -170,6 +140,7 @@ impl Drop for OwnedIoSurfaceRef {
 /// 3. `surface` (`OwnedIoSurfaceRef::drop`) calls `CFRelease` strictly last so
 ///    `IOSurfaceRef` always outlives the Metal texture wrapping it.
 struct OwnedIoSurfaceSlot {
+    completed_lease: u64,
     wgpu_view: wgpu::TextureView,
     wgpu_texture: wgpu::Texture,
     width: u32,
@@ -197,6 +168,10 @@ impl OwnedIoSurfaceSlot {
 #[derive(Default)]
 struct SharedSlotStore {
     next_handle_id: u64,
+    // A wide level may still be imported by Chromium when the focus
+    // allocation starts. A late release must not repopulate the idle
+    // cache with an extent that has already been evicted.
+    navigation_extent: Option<(u32, u32, SharedPixelFormat)>,
     closing: bool,
     shutdown_complete: bool,
     in_flight: HashMap<u64, OwnedIoSurfaceSlot>,
@@ -233,6 +208,9 @@ impl SharedSlotReleaser {
             };
             if let Some(slot) = store.in_flight.remove(&handle_id) {
                 if !store.closing
+                    && store
+                        .navigation_extent
+                        .is_none_or(|key| key == (slot.width, slot.height, slot.pixel_format))
                     && store.idle.len() < MAX_POOL_SLOTS
                     && store.total_bytes() + slot.bytes <= MAX_POOL_BYTES.max(slot.bytes)
                 {
@@ -474,6 +452,7 @@ impl SharedTexturePool {
         }
 
         let mut slot = self.acquire_slot(device, info.width, info.height, pixel_format)?;
+        slot.completed_lease = 0;
 
         let direct_copy_compatible = !info.floating
             && !info.software_straight_resolved
@@ -516,6 +495,8 @@ impl SharedTexturePool {
                 } else {
                     BlitVariant::Unpremultiply
                 }
+            } else if info.floating && !info.has_color_management && !info.software_raster {
+                BlitVariant::AnalyticSdr
             } else if source_is_straight {
                 BlitVariant::Premultiply
             } else {
@@ -578,38 +559,67 @@ impl SharedTexturePool {
             ));
         }
 
-        let handle_bytes = slot.io_surface_bytes();
-        let width = slot.width;
-        let height = slot.height;
-        let fmt_str = slot.pixel_format.as_str();
-        let handle_id = {
-            let mut store = self
-                .store
-                .lock()
-                .map_err(|_| ("INTERNAL_ERROR".to_owned(), "Shared slot store poisoned".to_owned()))?;
-            if store.closing {
-                drop(store);
-                drop(slot);
-                return Err((
-                    "SESSION_CLOSED".to_owned(),
-                    "Native render session closed while presenting shared texture".to_owned(),
-                ));
-            }
-            store.next_handle_id = store.next_handle_id.wrapping_add(1).max(1);
-            let id = store.next_handle_id;
-            // Ensure slot is retained in `in_flight` before returning pointer to JS.
-            slot.width = width;
-            store.in_flight.insert(id, slot);
-            id
-        };
+        let mut store = self.store.lock().map_err(|_| {
+            (
+                "INTERNAL_ERROR".to_owned(),
+                "Shared slot store poisoned".to_owned(),
+            )
+        })?;
+        Self::publish(&mut store, slot)
+    }
 
-        Ok(PresentedSharedTexture {
-            width,
-            height,
-            pixel_format: fmt_str,
-            handle_bytes,
-            handle_id,
-        })
+    fn publish(
+        store: &mut SharedSlotStore,
+        mut slot: OwnedIoSurfaceSlot,
+    ) -> Result<PresentedSharedTexture, (String, String)> {
+        // mark_closing can race either the GPU wait or a replay. No new
+        // pointer may escape once shutdown has acquired the store.
+        if store.closing {
+            return Err((
+                "SESSION_CLOSED".to_owned(),
+                "Native render session is shutting down".to_owned(),
+            ));
+        }
+        let id = store.next_handle_id.checked_add(1).ok_or_else(|| {
+            (
+                "INTERNAL_ERROR".to_owned(),
+                "Surface lease exhausted".to_owned(),
+            )
+        })?;
+        let presented = PresentedSharedTexture {
+            width: slot.width,
+            height: slot.height,
+            pixel_format: slot.pixel_format.as_str(),
+            handle_bytes: slot.io_surface_bytes(),
+            handle_id: id,
+        };
+        store.next_handle_id = id;
+        slot.completed_lease = id;
+        store.in_flight.insert(id, slot);
+        Ok(presented)
+    }
+
+    /// Only a released slot may be reissued. Matching by the previous lease
+    /// excludes a same-sized slot holding another camera or a failed write.
+    pub fn replay_released(
+        &self,
+        lease: u64,
+    ) -> Result<Option<PresentedSharedTexture>, (String, String)> {
+        let mut store = self.store.lock().map_err(|_| {
+            (
+                "INTERNAL_ERROR".to_owned(),
+                "Shared slot store poisoned".to_owned(),
+            )
+        })?;
+        let Some(index) = store
+            .idle
+            .iter()
+            .position(|s| lease != 0 && s.completed_lease == lease)
+        else {
+            return Ok(None);
+        };
+        let slot = store.idle.swap_remove(index);
+        Self::publish(&mut store, slot).map(Some)
     }
 
     fn acquire_slot(
@@ -620,9 +630,12 @@ impl SharedTexturePool {
         pixel_format: SharedPixelFormat,
     ) -> Result<OwnedIoSurfaceSlot, (String, String)> {
         let bytes_per_row = align_row_bytes(width)?;
-        let alloc_bytes = bytes_per_row
-            .checked_mul(height as usize)
-            .ok_or_else(|| ("INVALID_ARGUMENT".to_owned(), "Surface size overflow".to_owned()))?;
+        let alloc_bytes = bytes_per_row.checked_mul(height as usize).ok_or_else(|| {
+            (
+                "INVALID_ARGUMENT".to_owned(),
+                "Surface size overflow".to_owned(),
+            )
+        })?;
         if alloc_bytes > MAX_SINGLE_SURFACE_BYTES {
             return Err((
                 "SHARED_TEXTURE_TOO_LARGE".to_owned(),
@@ -633,15 +646,20 @@ impl SharedTexturePool {
         }
 
         {
-            let mut store = self
-                .store
-                .lock()
-                .map_err(|_| ("INTERNAL_ERROR".to_owned(), "Shared slot store poisoned".to_owned()))?;
+            let mut store = self.store.lock().map_err(|_| {
+                (
+                    "INTERNAL_ERROR".to_owned(),
+                    "Shared slot store poisoned".to_owned(),
+                )
+            })?;
             if store.closing {
                 return Err((
                     "SESSION_CLOSED".to_owned(),
                     "Native render session is shutting down".to_owned(),
                 ));
+            }
+            if std::env::var("CORE_NATIVE_NAVIGATION").as_deref() == Ok("1") {
+                store.navigation_extent = Some((width, height, pixel_format));
             }
             // Reuse an idle slot of exact matching dimensions and pixel format.
             if let Some(pos) = store.idle.iter().position(|s| {
@@ -670,18 +688,33 @@ impl SharedTexturePool {
             }
         }
 
-        create_iosurface_slot(device, width, height, bytes_per_row, alloc_bytes, pixel_format)
+        create_iosurface_slot(
+            device,
+            width,
+            height,
+            bytes_per_row,
+            alloc_bytes,
+            pixel_format,
+        )
     }
 }
 
 fn align_row_bytes(width: u32) -> Result<usize, (String, String)> {
-    let raw = (width as usize)
-        .checked_mul(4)
-        .ok_or_else(|| ("INVALID_ARGUMENT".to_owned(), "Row byte overflow".to_owned()))?;
+    let raw = (width as usize).checked_mul(4).ok_or_else(|| {
+        (
+            "INVALID_ARGUMENT".to_owned(),
+            "Row byte overflow".to_owned(),
+        )
+    })?;
     let aligned = raw
         .checked_add(ROW_ALIGNMENT - 1)
         .map(|v| v & !(ROW_ALIGNMENT - 1))
-        .ok_or_else(|| ("INVALID_ARGUMENT".to_owned(), "Row alignment overflow".to_owned()))?;
+        .ok_or_else(|| {
+            (
+                "INVALID_ARGUMENT".to_owned(),
+                "Row alignment overflow".to_owned(),
+            )
+        })?;
     Ok(aligned)
 }
 
@@ -693,7 +726,12 @@ fn cf_i32(value: i32) -> Result<CFRetained<CFNumber>, (String, String)> {
             (&value as *const i32).cast::<c_void>(),
         )
     }
-    .ok_or_else(|| ("IOSURFACE_CREATE_FAILED".to_owned(), "CFNumberCreate failed".to_owned()))
+    .ok_or_else(|| {
+        (
+            "IOSURFACE_CREATE_FAILED".to_owned(),
+            "CFNumberCreate failed".to_owned(),
+        )
+    })
 }
 
 fn create_iosurface_slot(
@@ -704,14 +742,30 @@ fn create_iosurface_slot(
     alloc_bytes: usize,
     pixel_format: SharedPixelFormat,
 ) -> Result<OwnedIoSurfaceSlot, (String, String)> {
-    let w_i32 = i32::try_from(width)
-        .map_err(|_| ("INVALID_ARGUMENT".to_owned(), "Width exceeds i32".to_owned()))?;
-    let h_i32 = i32::try_from(height)
-        .map_err(|_| ("INVALID_ARGUMENT".to_owned(), "Height exceeds i32".to_owned()))?;
-    let bpr_i32 = i32::try_from(bytes_per_row)
-        .map_err(|_| ("INVALID_ARGUMENT".to_owned(), "BytesPerRow exceeds i32".to_owned()))?;
-    let alloc_i32 = i32::try_from(alloc_bytes)
-        .map_err(|_| ("INVALID_ARGUMENT".to_owned(), "AllocSize exceeds i32".to_owned()))?;
+    let w_i32 = i32::try_from(width).map_err(|_| {
+        (
+            "INVALID_ARGUMENT".to_owned(),
+            "Width exceeds i32".to_owned(),
+        )
+    })?;
+    let h_i32 = i32::try_from(height).map_err(|_| {
+        (
+            "INVALID_ARGUMENT".to_owned(),
+            "Height exceeds i32".to_owned(),
+        )
+    })?;
+    let bpr_i32 = i32::try_from(bytes_per_row).map_err(|_| {
+        (
+            "INVALID_ARGUMENT".to_owned(),
+            "BytesPerRow exceeds i32".to_owned(),
+        )
+    })?;
+    let alloc_i32 = i32::try_from(alloc_bytes).map_err(|_| {
+        (
+            "INVALID_ARGUMENT".to_owned(),
+            "AllocSize exceeds i32".to_owned(),
+        )
+    })?;
 
     let v_width = cf_i32(w_i32)?;
     let v_height = cf_i32(h_i32)?;
@@ -798,15 +852,13 @@ fn create_iosurface_slot(
             plane: 0usize
         ]
     };
-    let mtl_tex: Retained<ProtocolObject<dyn MTLTexture>> = unsafe {
-        Retained::from_raw(raw_mtl_tex)
-    }
-    .ok_or_else(|| {
-        (
-            "IOSURFACE_TEXTURE_FAILED".to_owned(),
-            "MTLDevice newTextureWithDescriptor:iosurface:plane: returned nil".to_owned(),
-        )
-    })?;
+    let mtl_tex: Retained<ProtocolObject<dyn MTLTexture>> =
+        unsafe { Retained::from_raw(raw_mtl_tex) }.ok_or_else(|| {
+            (
+                "IOSURFACE_TEXTURE_FAILED".to_owned(),
+                "MTLDevice newTextureWithDescriptor:iosurface:plane: returned nil".to_owned(),
+            )
+        })?;
 
     let hal_tex = unsafe {
         wgpu::hal::metal::Device::texture_from_raw(
@@ -852,6 +904,7 @@ fn create_iosurface_slot(
     let surface = OwnedIoSurfaceRef(CFRetained::into_raw(retained_surface));
 
     Ok(OwnedIoSurfaceSlot {
+        completed_lease: 0,
         wgpu_view,
         wgpu_texture,
         width,

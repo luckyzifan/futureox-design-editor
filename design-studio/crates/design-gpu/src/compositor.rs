@@ -2630,14 +2630,13 @@ impl<'c> Compositor<'_, '_, 'c> {
             return Ok(None);
         }
         if let Some(t) = &fx.texture {
-            let values = futureox_design_kernel::material::texture_field_at(
+            return self.frame.texture_displacement(
                 n.rect,
                 fx.texture_amount(),
                 t,
                 n.matrix,
                 n.size.map(|v| v / 2.),
-            )?;
-            return self.frame.upload_parameters(n.rect, &values).map(Some);
+            ).map(Some);
         }
         if !self.scene.float_compositing {
             return Ok(None);

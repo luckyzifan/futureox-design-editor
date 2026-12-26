@@ -260,7 +260,10 @@ struct Tile {
 }
 
 fn tiles_for(width: u32, height: u32) -> Vec<Tile> {
-    let side = TILE_SIZE as u32;
+    tiles_for_side(width, height, TILE_SIZE as u32)
+}
+
+fn tiles_for_side(width: u32, height: u32, side: u32) -> Vec<Tile> {
     let mut tiles = Vec::new();
     let mut row = 0;
     let mut y = 0;
@@ -922,6 +925,10 @@ fn split_frame(
 }
 
 fn needs_partitioned_crops(scene: &GpuScene, profile: RasterProfile) -> bool {
+    scene.curves.len() > MAX_SCENE_CURVE_WORDS && partition_profile(scene, profile)
+}
+
+fn partition_profile(scene: &GpuScene, profile: RasterProfile) -> bool {
     profile == RasterProfile::Analytic
         && scene.color_management.is_none()
         && scene.float_compositing
@@ -933,7 +940,6 @@ fn needs_partitioned_crops(scene: &GpuScene, profile: RasterProfile) -> bool {
         && scene.presentation.is_none()
         && scene.resolve.is_none()
         && scene.nodes.len() <= futureox_design_kernel::capacity::gpu_scene_nodes_limit()
-        && scene.curves.len() > MAX_SCENE_CURVE_WORDS
 }
 
 #[derive(Clone, Copy)]
@@ -1066,7 +1072,98 @@ fn required_partition_crop(output: Rect, frame: Rect, reads: &[BackdropRead]) ->
     demand.intersect(frame)
 }
 
-fn compile_partition_crop(
+// The kernel expands the crop by the finite foreground read halo and
+// preserves global camera coordinates. Admit only local effects here. A
+// backdrop, replay or a different compositing domain needs its own proof.
+fn bounded_noise_surface(scene: &GpuScene) -> bool {
+    if scene.extent.pixels() < 4_194_304
+        || scene.dense_paint.is_some()
+        || ![
+            scene.extent.x,
+            scene.extent.y,
+            scene.extent.right(),
+            scene.extent.bottom(),
+        ]
+        .iter()
+        .all(|x| x.unsigned_abs() <= 1_048_576)
+    {
+        return false;
+    }
+    let mut noise = false;
+    for n in scene.nodes.values() {
+        if n.capture_replay.is_some()
+            || n.texture_replay.is_some()
+            || n.source_filter_field.is_some()
+            || n.wide_image_gaussian.is_some()
+            || n.gaussian_region.is_some()
+            || n.sketch_layer_gaussian.is_some()
+        {
+            return false;
+        }
+        for effect in n.effects.iter().filter(|e| e.visible) {
+            if !matches!(effect.kind.as_str(), "noise" | "texture" | "blur")
+                || effect.color_controls.is_some()
+                || effect.sketch_backdrop
+                || effect.gradient_blur.as_ref().is_some_and(|gradient| {
+                    // A local gradient blur uses the endpoint maximum in
+                    // effect_outset. Reject the Sketch ramp and any extent
+                    // beyond the kernel's 2048-pixel maximum read halo.
+                    effect.kind != "blur"
+                        || gradient.sketch.is_some()
+                        || !(0.0..=1024.0).contains(&(effect.blur_radius() * n.matrix.max_scale()))
+                })
+            {
+                return false;
+            }
+            noise |= effect.kind == "noise";
+        }
+    }
+    noise
+}
+
+/// Each pair is (disjoint destination core, guarded compile extent). The
+/// compiler retains one geometry preparation for the whole camera.
+pub(crate) fn surface_partitions(
+    scene: &GpuScene,
+    options: &RenderOptions,
+    surface_budget: u64,
+) -> Result<Option<Vec<(Rect, Rect)>>, String> {
+    let large = needs_partitioned_crops(scene, options.raster_profile);
+    let procedural = !large
+        && cfg!(target_os = "macos")
+        && std::env::var("CORE_NATIVE_NAVIGATION").as_deref() == Ok("1")
+        && partition_profile(scene, options.raster_profile)
+        && bounded_noise_surface(scene);
+    if !large && !procedural {
+        return Ok(None);
+    }
+    if scene.width != options.width || scene.height != options.height {
+        return Err(SCENE_WORK_BUDGET_ERROR.into());
+    }
+    let frame = Rect::new(0, 0, options.width, options.height);
+    // Group four adjacent cores where the host can afford the larger
+    // working set. The device still charges the assembly and each draw.
+    let tiles = if procedural && surface_budget >= 512 * 1024 * 1024 {
+        tiles_for_side(frame.w, frame.h, 2 * TILE_SIZE as u32)
+    } else {
+        tiles_for(frame.w, frame.h)
+    };
+    if tiles.is_empty() || tiles.len() > max_cache_tiles() {
+        return Err(SCENE_WORK_BUDGET_ERROR.into());
+    }
+    let reads = if procedural {
+        Vec::new()
+    } else {
+        partition_backdrop_reads(scene)?
+    };
+    let regions = tiles
+        .into_iter()
+        .map(|tile| (tile.rect, required_partition_crop(tile.rect, frame, &reads)))
+        .collect();
+    Ok(Some(regions))
+}
+
+pub(crate) fn compile_partition_crop(
     engine: &mut Engine,
     options: &RenderOptions,
     viewport: Rect,
@@ -2136,7 +2233,7 @@ impl TileCache {
     ) -> Result<Vec<u8>, String> {
         let render_started = Instant::now();
         let (mut frame, output, _, _) = match totals.remaining_commands {
-            Some(remaining) => gpu.compose_with_command_limit(scene, remaining)?,
+            Some(remaining) => gpu.compose_with_command_limit(scene, remaining, 0)?,
             None => gpu.compose(scene)?,
         };
         let encode_ms = render_started.elapsed().as_secs_f64() * 1000.;
@@ -2172,7 +2269,7 @@ impl TileCache {
     ) -> Result<(), String> {
         let render_started = Instant::now();
         let (mut frame, output, _, _) = match totals.remaining_commands {
-            Some(remaining) => gpu.compose_with_command_limit(scene, remaining)?,
+            Some(remaining) => gpu.compose_with_command_limit(scene, remaining, 0)?,
             None => gpu.compose(scene)?,
         };
         let copy = frame.copy_rect_to(output, region, batch, slot);

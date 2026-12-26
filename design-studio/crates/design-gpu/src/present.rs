@@ -34,10 +34,21 @@ pub struct SurfaceRenderStats {
     pub peak_texture_bytes: u64,
     pub render_ms: f64,
     pub encode_ms: f64,
+    /// Subset of encode_ms spent compiling guarded subregions.
+    pub crop_compile_ms: f64,
+    /// Optional GPU timestamp spans. Missing if any pass was unmeasured.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gpu_ms: Option<f64>,
     pub present_ms: f64,
 }
 
 impl NativeGpu {
+    /// Observe the same device error boundary as a fresh surface composition
+    /// when presenting an already completed, immutable native surface.
+    pub fn validate_surface_replay(&self) -> Result<(), String> {
+        self.check_public_errors()
+    }
+
     /// Underlying `wgpu::Device` owned by this native GPU context.
     pub fn device(&self) -> &wgpu::Device {
         &self.device
@@ -77,7 +88,7 @@ impl NativeGpu {
             return Err("Unsupported GPU command version".into());
         }
         let (mut frame, output, width, height) = self.compose(scene)?;
-        let _submission = frame.submit();
+        let gpu_ms = frame.submit_surface();
         let encode_ms = started.elapsed().as_secs_f64() * 1000.;
         let present_started = Instant::now();
         let straight_bytes = scene.presentation.as_ref().is_some_and(|preview| {
@@ -116,6 +127,8 @@ impl NativeGpu {
                 peak_texture_bytes: stats.peak_texture_bytes,
                 render_ms,
                 encode_ms,
+                crop_compile_ms: 0.,
+                gpu_ms,
                 present_ms,
             },
         ))
@@ -151,10 +164,13 @@ mod tests {
             peak_texture_bytes: 1440 * 960 * 4,
             render_ms: 1.5,
             encode_ms: 0.9,
+            crop_compile_ms: 0.,
+            gpu_ms: None,
             present_ms: 0.6,
         };
         let stats_json = serde_json::to_value(stats).unwrap();
         assert_eq!(stats_json["submissions"], 1);
         assert_eq!(stats_json["passes"], 3);
+        assert!(stats_json.get("gpu_ms").is_none());
     }
 }

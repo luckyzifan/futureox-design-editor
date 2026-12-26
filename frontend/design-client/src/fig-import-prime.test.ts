@@ -15,6 +15,7 @@ vi.mock('./kernel/module-sharing', async importOriginal => ({
 
 class Importer {
   static instances: Importer[] = []
+  onerror?: (() => void) | null
   postMessage = vi.fn()
   terminate = vi.fn()
   constructor() { Importer.instances.push(this) }
@@ -54,7 +55,7 @@ test.each(['abort','timeout','mismatch','replacement','loadFailure'])('the origi
     expect(Importer.instances.at(-1)?.terminate).not.toHaveBeenCalled()
     next?.()
   }
-  if (mode === 'loadFailure') (worker as unknown as Worker).onerror?.(new Event('error'))
+  if (mode === 'loadFailure') worker?.onerror?.()
   expect(worker?.terminate).toHaveBeenCalledTimes(1)
   expect(vi.getTimerCount()).toBe(0)
 })

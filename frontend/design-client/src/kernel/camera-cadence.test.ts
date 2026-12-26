@@ -47,3 +47,30 @@ test('GPU zoom cadence counts changing cameras, ignores ACKs and expires on owne
   expect(gate.update({},true,4,275,120)).toBe(false)
   for(const hz of [60,undefined,NaN,Infinity]) expect(gate.update(owner,true,4,283,hz)).toBe(false)
 })
+
+test.each([90,120,144])('the visible resident camera can refresh on the next %d Hz tick after handoff',hz => {
+  const gate = new CameraCadence(), owner = {}, wake = vi.fn()
+  expect(gate.defer(owner,hz,0,wake)).toBe(false)
+  gate.sent(owner,'projection',camera,0)
+  gate.accept(owner,'projection',camera,4)
+  expect(gate.defer(owner,hz,1000/hz,wake)).toBe(false)
+  gate.cancel()
+})
+
+test('a newly dispatched camera retires the superseded deferred repaint', () => {
+  vi.useFakeTimers()
+  try {
+    const cadence = new CameraCadence(), owner = {}, wake = vi.fn()
+    cadence.defer(owner,120,0,wake)
+    cadence.sent(owner,'one',camera,0)
+    cadence.accept(owner,'one',camera,5)
+    expect(cadence.defer(owner,120,6,wake)).toBe(true)
+    expect(cadence.defer(owner,120,12,wake)).toBe(false)
+    cadence.sent(owner,'two',camera,12)
+    vi.advanceTimersByTime(20)
+    expect(wake).not.toHaveBeenCalled()
+    expect(cadence.defer(owner,120,22,wake)).toBe(true)
+    vi.advanceTimersByTime(20)
+    expect(wake).toHaveBeenCalledOnce()
+  } finally { vi.useRealTimers() }
+})

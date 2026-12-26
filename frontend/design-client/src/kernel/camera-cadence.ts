@@ -29,6 +29,8 @@ export class CameraCadence {
     // Keep one camera in the worker. A lost or obsolete response must not
     // prevent a new frame forever. Only the latest props are re-evaluated.
     const timeout = Math.min(4 * step, Math.max(2 * step, this.latency * 1.5))
+    // NativeMotion already suppresses fully covered samples. On a miss,
+    // the resident compositor owns visible pixels again on the next tick.
     const wait = now - this.submitted < step * .875 ||
       (this.outstanding && now - this.outstanding.at < timeout)
     if (wait && this.raf === undefined) {
@@ -42,6 +44,10 @@ export class CameraCadence {
 
   sent(owner: object, id: string | undefined, camera: CanvasCamera, at: number) {
     if (!id || this.owner !== owner) return
+    // Input can deliver a newer frame before the queued retry runs. The
+    // retry carries no work of its own and would re-enter the same paint.
+    if (this.raf !== undefined) cancelAnimationFrame(this.raf)
+    this.raf = undefined
     this.outstanding = { id, at, camera: { ...camera } }
     this.submitted = at
   }

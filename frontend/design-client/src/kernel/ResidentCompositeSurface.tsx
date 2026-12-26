@@ -1,3 +1,5 @@
+import { canRevealAcceptedBitmap } from './native-resident-return'
+import { motionChromeSupported, nativeZoomSupplies, previewDetailCovers } from './native-motion-projection'
 import { packResidentItems } from './gpu/resident-frame-transport'
 import { residentTileChanges } from './resident-tile-ownership'
 import { useLazyRef } from '../use-lazy-ref'
@@ -93,7 +95,8 @@ export function ResidentCompositeSurface(props: {
   overviewPresentation?: RefObject<ProjectedPageOverview | undefined>
   panBacking?:PanPreviewBacking
   overlay?: SurfaceProps['overlay']
-  onPresented?: (frame: ResidentAcknowledgement, source?: PresentedFrame, device?: ViewportPreviewDevice) => void
+  onReveal?: (source: PresentedFrame) => void
+  onPresented?: (frame: ResidentAcknowledgement, source?: PresentedFrame, device?: ViewportPreviewDevice, projectedOnly?: boolean) => void
   /** Actual queued page/movement composition, retaining the source objects.
    * This is not a GPU completion or a rendered-pixel quality certificate. */
   onCompositeItems?: (items: readonly CompositeItem[]) => void
@@ -127,10 +130,11 @@ export function ResidentCompositeSurface(props: {
   const zoomCadence = useMemo(() => import.meta.env.VITE_DESIGN_GPU_ZOOM !== '0' ? new ZoomInputCadence() : undefined, [])
   const lastFrameSignature = useRef('')
   const lastSentFrame = useRef<{ frame: ResidentFrame; reuseSequence?: number } | null>(null)
+  const appliedBitmap = useRef<{ actual: ResidentAcknowledgement; sent: NonNullable<typeof lastSentFrame.current>; projected: boolean } | undefined>(undefined)
   const deferredZoomSubmission = useRef(false)
   const deferredPanBacking = useRef(false)
   const lastPublishedProjection = useRef<{ backing: ResidentAcknowledgement; x: number; y: number; zoom: number } | undefined>(undefined)
-  const panDelivery = useRef<{handle:number; client:KernelClient; frame:ResidentAcknowledgement; source?:PresentedFrame; device?:ViewportPreviewDevice}|undefined>(undefined)
+  const panDelivery = useRef<{projectedOnly:boolean; handle:number; client:KernelClient; frame:ResidentAcknowledgement; source?:PresentedFrame; device?:ViewportPreviewDevice}|undefined>(undefined)
   const presentation = useLazyRef(() => new ResidentPresentation())
   const actualPresentation=useRef<ResidentAcknowledgement|undefined>(undefined)
   const acceptedChrome=useRef<{source:PresentedFrame;actual:ResidentAcknowledgement;client:KernelClient}|undefined>(undefined)
@@ -156,14 +160,34 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
   }
   const projectLivePan=(live: CanvasCamera)=>{
     const p = latest.current, committed = p.view, backing = acceptedCamera.current, projection = cameraProjection.current
-    const sameZoom = coalescedSameZoomPan(live, committed)
+    // The declarative anchor can stay fixed while a native pan is covered.
+    // Returning to that anchor must still unproject the last moved pose.
+    const sameZoom = coalescedSameZoomPan(live, committed) ||
+      (p.panGestureActive && projection?.nativeProjected && !projection.hasNativePose(live) &&
+        live.zoom === committed.zoom && live.x === committed.x && live.y === committed.y)
     const visualAllowed = canProjectVisual(p, backing)
     if (!visualAllowed || !projection || !backing) return
     const sameDoc = backing.source.document === p.sourceDocument
+    // A wheel or pan publishes the input synchronously, then republishes it
+    // when that exact camera commits. Only skip the second camera listener.
+    // Layout and real worker receipts still revalidate the backing and SVG.
+    if (sameDoc && !p.commandCamera && !panOwner?.isCommandView?.(live) &&
+        projection.hasNativePose(live) && canvas.current?.isConnected) return
     projection.history.bind(currentHistoryScope.current)
-    if (!sameZoom && (!sameDoc || !canProjectCoalescedZoom(
+    // Project directly from a verified native crop above the resident
+    // backing's preview limit. Do not wait for a React commit on reversal.
+    const detail = !sameZoom && import.meta.env.VITE_DESIGN_SHARED_MOTION === '1' &&
+      sameDoc && !!p.zoomInputActive && !p.terminalQuality && !p.commandCamera &&
+      !panOwner?.isCommandView?.(live) && !!canvas.current?.parentElement &&
+      live.zoom > backing.actual.view.zoom && canProject(p,backing) &&
+      previewDetailCovers(canvas.current.parentElement, live, p.width, p.height, p.dpr)
+    if (!sameZoom && !detail && (!sameDoc || !canProjectCoalescedZoom(
       backing.actual, live, committed, p.width, p.height,
-      live.zoom < backing.actual.view.zoom && !!p.overview && projection.history.canProject(backing.actual, { view: live, width: p.width, height: p.height }, p.overview),
+      live.zoom < backing.actual.view.zoom && !!p.overview &&
+        ((import.meta.env.VITE_DESIGN_SHARED_MOTION === '1' && !!canvas.current?.parentElement &&
+          !p.commandCamera && !panOwner?.isCommandView?.(live) &&
+          nativeZoomSupplies(canvas.current.parentElement,live,p.width,p.height,p.dpr)) ||
+         projection.history.canProject(backing.actual, { view: live, width: p.width, height: p.height }, p.overview)),
     ))) return
     // DOM only. A GPU submit still belongs to the committed frame, so the
     // present queue is not filled with samples the browser will coalesce.
@@ -175,7 +199,7 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
     if (sameDoc && p.panGestureActive && projected.active && projected.changed && !nativePanCovers) {
       lastPublishedProjection.current = { backing: backing.actual, x: projected.view.x, y: projected.view.y, zoom: projected.view.zoom }
       const actual = { ...backing.actual, view: projected.view, width: p.width, height: p.height, dpr: p.dpr, preview: true }
-      publishCameraFrame(actual, { ...backing.source, view: projected.view, width: p.width, height: p.height, pixelRatio: p.dpr, preview: true }, backing.device)
+      publishCameraFrame(actual, { ...backing.source, view: projected.view, width: p.width, height: p.height, pixelRatio: p.dpr, preview: true }, backing.device, projection.nativeProjected)
     }
   }
   const projectLivePanRef = useRef(projectLivePan)
@@ -185,23 +209,29 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
     if(panDelivery.current)cancelAnimationFrame(panDelivery.current.handle)
     panDelivery.current=undefined
   }
-  const publishCameraFrame = (frame: ResidentAcknowledgement,source?: PresentedFrame,device?: ViewportPreviewDevice) => {
+  const publishCameraFrame = (frame: ResidentAcknowledgement,source?: PresentedFrame,device?: ViewportPreviewDevice, projectedOnly=false) => {
     const p=latest.current
     if (import.meta.env.VITE_DESIGN_PAN_COALESCE_ACK !== '0' && p.panGestureActive && !frame.interaction && source) {
       const existing=panDelivery.current
-      if(existing){Object.assign(existing,{client:p.client,frame,source,device});return}
+      if (existing) {
+        // A real worker receipt in this batch must still run the full
+        // tile/device handoff, even if a later pose supersedes its view.
+        existing.projectedOnly &&= projectedOnly
+        Object.assign(existing,{client:p.client,frame,source,device})
+        return
+      }
       const handle=requestAnimationFrame(()=>{
         const delivered=panDelivery.current,next=latest.current
         panDelivery.current=undefined
         const owner=delivered?.source
         if (delivered?.client===next.client && owner && next.panGestureActive && owner.document===next.sourceDocument &&
-            owner.pageId===next.pageId && owner.epoch===next.presentation?.epoch) next.onPresented?.(delivered.frame,owner,delivered.device)
+            owner.pageId===next.pageId && owner.epoch===next.presentation?.epoch) next.onPresented?.(delivered.frame,owner,delivered.device,delivered.projectedOnly)
       })
-      panDelivery.current={handle,client:p.client,frame,source,device}
+      panDelivery.current={handle,client:p.client,frame,source,device,projectedOnly}
       return
     }
     cancelPanDelivery()
-    p.onPresented?.(frame,source,device)
+    p.onPresented?.(frame,source,device,projectedOnly)
   }
   const sameBackingContract = (p: typeof props, backing: typeof acceptedCamera.current): boolean =>
     atomicCanvas.current && !!backing &&
@@ -250,7 +280,14 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
     }
     const commandJump = allowed && !!p.commandCamera && !p.panGestureActive
     const gapColor = pageGapColor(p)
-    const projected = projection?.update(backing?.actual,view,p.width,p.height,visualAllowed,allowed ? p.overview : undefined,false,commandJump,gapColor,p.dpr)
+    const followed = !p.livePanCamera ? panOwner?.effectiveView?.() : undefined
+    // A committed pose can trail the camera already projected by input. In
+    // that case never switch the layer back to the older pose for one task.
+    const currentPose = followed && !newBacking && allowed && projection?.nativeProjected &&
+      import.meta.env.VITE_DESIGN_SHARED_MOTION === '1' && !p.commandCamera && !p.terminalQuality &&
+      (p.panGestureActive || p.zoomInputActive) && !panOwner?.isCommandView?.(followed) &&
+      projection.hasNativePose(followed) ? followed : view
+    const projected = projection?.update(backing?.actual,currentPose,p.width,p.height,visualAllowed,allowed ? p.overview : undefined,false,commandJump,gapColor,p.dpr)
     const shown = projected?.view ?? view
     if (p.overviewPresentation && allowed && projected?.active && p.overview && allowsReducedSampling(shown.zoom) &&
         projection?.history.canProject(backing!.actual, p, p.overview)) {
@@ -259,8 +296,7 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
     }
     // A render of the committed camera must not pull the picture back over a
     // newer same-zoom sample that has not reached this snapshot yet.
-    const followed = !p.livePanCamera ? panOwner?.effectiveView?.() : undefined
-    if (followed && projection && backing && visualAllowed &&
+    if (followed && followed !== currentPose && projection && backing && visualAllowed &&
         (coalescedSameZoomPan(followed, p.view) ||
           (allowed && canProjectCoalescedZoom(backing.actual, followed, p.view, p.width, p.height,
             followed.zoom !== p.view.zoom && followed.zoom < backing.actual.view.zoom && !!p.overview &&
@@ -345,10 +381,25 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
         // This receipt describes a DOM projection of previously accepted pixels,
         // not a new worker submission. Exact readiness explicitly excludes it.
         const actual={...camera.actual,view:projected.view,width:p.width,height:p.height,dpr:p.dpr,preview:true}
-        publishCameraFrame(actual,{...camera.source,view:projected.view,width:p.width,height:p.height,pixelRatio:p.dpr,preview:true},camera.device)
+        publishCameraFrame(actual,{...camera.source,view:projected.view,width:p.width,height:p.height,pixelRatio:p.dpr,preview:true},camera.device, cameraProjection.current?.nativeProjected)
       }
     } else {
       lastPublishedProjection.current = undefined
+    }
+    // While this exact projected pose owns the visible pixels, compiling
+    // the same preview behind it would only delay the handoff. Never
+    // suppress an edit, release, changed content, or explicit reuse ACK.
+    if (!ownership && cameraProjection.current?.nativeProjected && projected?.active && projected.allowed &&
+        motionChromeSupported(p.overlay?.commands) && !p.progressiveBlurDragActive &&
+        camera && !moved && (p.panGestureActive || p.zoomInputActive && p.presentation?.preview) && !p.interaction?.active &&
+        !p.commandCamera && !p.terminalQuality && !p.presentation?.animation &&
+        camera.source.document === p.sourceDocument && p.presentation?.document === p.sourceDocument &&
+        lastSentFrame.current && lastSentFrame.current.reuseSequence === p.reuseSequence) {
+      if (appliedBitmap.current?.actual === camera.actual) appliedBitmap.current.projected = true
+      if (p.panGestureActive) deferredPanBacking.current = true
+      else deferredZoomSubmission.current = true
+      cadence?.cancel()
+      return
     }
     const items =
       moved && moving?.mode === 'live-kernel'
@@ -489,7 +540,9 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
     const onlyProjection = fullyProjected && lastSentFrame.current?.reuseSequence === p.reuseSequence && !camera?.actual.preview &&
       !camera?.actual.gpuOverlay && !overlay && camera?.source.document === p.presentation?.document &&
       p.presentation?.preview && !p.presentation.animation && !p.terminalQuality && !p.commandCamera
-    const gpuZoom = denseZoom && !onlyProjection && atomicCanvas.current &&
+    // Only suppress an otherwise deferrable camera sample. The document,
+    // editing and terminal checks below still own all required deliveries.
+    const gpuZoom = denseZoom && !onlyProjection && !cameraProjection.current?.nativeProjected && atomicCanvas.current &&
       deferZoomComposite && !deferNarrowFrame && !deferDiscardedPreviewComposite && !p.panGestureActive &&
       !p.commandCamera && !p.interaction?.active && !p.terminalQuality && p.presentation?.preview && !p.presentation.animation &&
       camera && camera.actual.dpr === p.dpr && camera.actual.view.zoom!==p.view.zoom &&
@@ -582,6 +635,21 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
       const activeSample = import.meta.env.VITE_DESIGN_GPU_ZOOM !== '0' && p.zoomInputActive &&
         p.presentation?.preview && !frame.interaction && !frame.terminalQuality && !p.panGestureActive
       const candidateFrame: ResidentFrame = activeSample && !frame.zoomSample ? { ...frame, zoomSample: true as const } : frame
+      const installed = appliedBitmap.current
+      if (installed?.projected && camera && installed.actual === camera.actual &&
+          actualPresentation.current === installed.actual && stagedSource && p.onReveal &&
+          !p.panGestureActive && !p.zoomInputActive && !p.interaction?.active && !moved &&
+          !p.progressiveBlurDragActive && !p.commandCamera && !projected?.active &&
+          !cameraProjection.current?.nativeProjected && sameBackingContract(p, camera) &&
+          p.settledDocument === p.sourceDocument && camera.source.document === p.sourceDocument &&
+          installed.sent.reuseSequence === p.reuseSequence && canvas.current?.isConnected &&
+          canvas.current.width === Math.ceil(p.width*p.dpr) && canvas.current.height === Math.ceil(p.height*p.dpr) &&
+          !canvas.current.style.transform && canRevealAcceptedBitmap(installed.actual, camera.source,
+            installed.sent.frame, candidateFrame, stagedSource)) {
+        installed.projected = false
+        cancelPanDelivery()
+        p.onReveal(camera.source)
+      }
       let duplicate = false
       if (lastSentFrame.current) {
         duplicate = lastSentFrame.current.reuseSequence === p.reuseSequence &&
@@ -596,6 +664,9 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
         lastSentFrame.current = { frame: candidateFrame, reuseSequence: p.reuseSequence }
         lastFrameSignature.current = ''
         if (paced) cadence?.sent(currentHistoryScope.current, presentationId, p.view, performance.now())
+        // The comparison key is not evidence of coverage. When a new
+        // texture or exposed edge is needed, preserve the delivery contract
+        // selected by the resident compositor even if a native basis exists.
         p.client.present(frame)
         p.onCompositeItems?.(items)
       }
@@ -813,6 +884,10 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
           // actually applied (or carried without a pending bitmap). A frame
           // rejected above leaves older history and ACK state untouched.
           if(claimed&&(!bitmap||bitmapApplied))presentation.current.commit(claimed)
+          const sent = lastSentFrame.current
+          appliedBitmap.current = import.meta.env.VITE_DESIGN_SHARED_MOTION === '1' && bitmapApplied &&
+            source && !source.preview && !actual.preview && sent && actual.presentationId &&
+            sent.frame.presentationId === actual.presentationId ? { actual, sent, projected: false } : undefined
           actualPresentation.current=actual
           acceptedChrome.current=source?.gpuOverlay&&actual.gpuOverlay?{source,actual,client:p.client}:undefined
           // Use the exact displayed input and its owner, not the latest pointer
@@ -917,6 +992,7 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
       cancelPanDelivery()
       interactionStarted.current = false
       presentation.current = new ResidentPresentation()
+      appliedBitmap.current=undefined
       actualPresentation.current=undefined
       acceptedChrome.current=undefined
       acceptedCamera.current=undefined

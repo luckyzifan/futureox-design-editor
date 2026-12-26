@@ -20,7 +20,7 @@ try {
     join(here, 'probe.m'), '-framework', 'CoreFoundation', '-framework', 'Metal',
     '-framework', 'Foundation', '-framework', 'IOSurface', '-o', join(scratch.root, 'surface.node')],
   { env, timeout: 30000, stdio: 'inherit' })
-  execFileSync(binary, [join(here, 'main.mjs'), '--user-data-dir=' + join(scratch.root, 'profile')],
+  for (const entry of ['main.mjs', 'motion.mjs']) execFileSync(binary, [join(here, entry), '--user-data-dir=' + join(scratch.root, 'profile')],
     { env, cwd: scratch.root, timeout: 25000, stdio: 'inherit' })
 } finally {
   await scratch.remove()
