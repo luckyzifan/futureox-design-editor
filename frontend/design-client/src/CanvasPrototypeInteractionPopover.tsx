@@ -30,7 +30,7 @@ import {
   type PrototypeTransitionStyle,
 } from './prototype'
 import { resolveFigOverlayPosition } from './fig-overlay-settings'
-import { isEffectivelyLocked } from './layer-lock'
+import { protectedPrototypeSource, prototypeVariableChoices } from './prototype-editing-policy'
 import { outerPrototypeFrame } from './prototype-flows'
 
 const TRIGGER_LABELS_EN: Record<Interaction['trigger'], string> = {
@@ -400,10 +400,10 @@ export function CanvasPrototypeInteractionPopover({
     ? WIRE_ACTION_OPTIONS
     : [...WIRE_ACTION_OPTIONS, actionSelectValue]
   const system = document.designSystem
-  const variables = Object.entries(system?.variables ?? {})
+  const variables = prototypeVariableChoices(system)
   const page = document.pages.find(p => p.id === editor.state.page) ?? document.pages[0]
   const parents = editor.parentMap(document)
-  const sourceLocked = isEffectivelyLocked(document, sourceId, parents)
+  const sourceLocked = editor.readOnly || protectedPrototypeSource(document, sourceId, parents)
   const findSourceVariant = (nodeId: string): { variantId: string; setId: string } | undefined => {
     let at: string | undefined = nodeId
     for (let depth = 0; depth < 128 && at; depth++) {
@@ -494,7 +494,7 @@ export function CanvasPrototypeInteractionPopover({
   }
   const updateInteraction = (label: string, fn: (ev: Interaction, act: PrototypeAction, draft: DesignDocument) => void) => {
     const result = editor.change(label, draft => {
-      if (isEffectivelyLocked(draft, sourceId)) throw new Error('图层已锁定，无法编辑原型交互')
+      if (editor.readOnly || protectedPrototypeSource(draft, sourceId)) throw new Error('图层只读或已锁定，无法编辑原型交互')
       const ev = prototypeCanvasInteractions(draft, sourceId, uiMode === 'figma')?.[eventIdx]
       const act = ev?.actions[activeIdx]
       if (!ev || !act) throw new Error('Interaction not found')
@@ -507,7 +507,7 @@ export function CanvasPrototypeInteractionPopover({
   const addAction = () => {
     if (sourceLocked) return
     const result = editor.change(en ? 'Add prototype action' : '添加原型动作', draft => {
-      if (isEffectivelyLocked(draft, sourceId)) throw new Error('图层已锁定，无法编辑原型交互')
+      if (editor.readOnly || protectedPrototypeSource(draft, sourceId)) throw new Error('图层只读或已锁定，无法编辑原型交互')
       const ev = prototypeCanvasInteractions(draft, sourceId, uiMode === 'figma')?.[eventIdx]
       if (!ev) throw new Error('Interaction not found')
       if (ev.actions.length >= 32) throw new Error('Prototype action limit reached')
@@ -521,7 +521,7 @@ export function CanvasPrototypeInteractionPopover({
   }
   const replaceActions = (actions: PrototypeAction[]) => {
     const result = editor.change(en ? 'Edit prototype logic' : '编辑原型逻辑', draft => {
-      if (isEffectivelyLocked(draft, sourceId)) throw new Error('图层已锁定，无法编辑原型交互')
+      if (editor.readOnly || protectedPrototypeSource(draft, sourceId)) throw new Error('图层只读或已锁定，无法编辑原型交互')
       const ev = prototypeCanvasInteractions(draft, sourceId, uiMode === 'figma')?.[eventIdx]
       if (!ev) throw new Error('Interaction not found')
       ev.actions = JSON.parse(JSON.stringify(actions)) as PrototypeAction[]
@@ -756,6 +756,9 @@ export function CanvasPrototypeInteractionPopover({
                 delete targetAction.target
                 delete targetAction.value
                 delete targetAction.expression
+                delete targetAction.linkParam
+                delete targetAction.targetNodeId
+                delete targetAction.elseIf
                 delete targetAction.thenActions
                 delete targetAction.elseActions
                 delete targetAction.targetVariable
@@ -1295,7 +1298,7 @@ export function CanvasPrototypeInteractionPopover({
       <button type="button" data-testid="prototype-interaction-delete" disabled={sourceLocked} onClick={() => {
         if (sourceLocked) return
         const result = editor.change(en ? 'Remove prototype link' : '删除原型连线', draft => {
-          if (isEffectivelyLocked(draft, sourceId)) throw new Error('图层已锁定，无法编辑原型交互')
+          if (editor.readOnly || protectedPrototypeSource(draft, sourceId)) throw new Error('图层只读或已锁定，无法编辑原型交互')
           removePrototypeCanvasAction(draft, sourceId, eventIdx, activeIdx, uiMode === 'figma')
         })
         if (result.status === 'committed') onClose()
