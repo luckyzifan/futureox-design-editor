@@ -160,18 +160,42 @@ function positionAttrs(node) {
 /** Lightweight Figma metadata XML. The root elements are the nodes themselves; a page is a `<canvas>`. */
 export function metadataXml(nodes) {
   const list = Array.isArray(nodes) ? nodes : []
-  const ids = new Set(list.map(node => node.id))
-  const children = new Map()
+  const invalidTree = () => Object.assign(new Error('Invalid node hierarchy in metadata'), { code: 'invalid_document_snapshot' })
+  const ids = new Set()
   for (const node of list) {
-    const parent = ids.has(node.parentId) ? node.parentId : ''
-    if (!children.has(parent)) children.set(parent, [])
-    children.get(parent).push(node)
+    if (typeof node?.id !== 'string' || !node.id || ids.has(node.id)) throw invalidTree()
+    ids.add(node.id)
   }
-  const render = node => {
+  const children = new Map()
+  const roots = []
+  for (const node of list) {
+    if (!ids.has(node.parentId)) roots.push(node)
+    else {
+      if (!children.has(node.parentId)) children.set(node.parentId, [])
+      children.get(node.parentId).push(node)
+    }
+  }
+  // Each unique node has at most one parent. Cyclic components have no root.
+  const stack = roots.reverse()
+  const parts = []
+  let rendered = 0
+  while (stack.length) {
+    const node = stack.pop()
+    if (typeof node === 'string') {
+      parts.push(node)
+      continue
+    }
+    rendered++
     const tag = tagFor(node)
-    const kids = children.get(node.id) ?? []
+    const kids = children.get(node.id)
     const open = `<${tag} id="${xmlEscape(node.id)}" name="${xmlEscape(node.name)}"${positionAttrs(node)}`
-    return kids.length ? `${open}>${kids.map(render).join('')}</${tag}>` : `${open} />`
+    if (!kids) parts.push(open + ' />')
+    else {
+      parts.push(open + '>')
+      stack.push('</' + tag + '>')
+      for (let i = kids.length - 1; i >= 0; i--) stack.push(kids[i])
+    }
   }
-  return (children.get('') ?? []).map(render).join('')
+  if (rendered !== list.length) throw invalidTree()
+  return parts.join('')
 }

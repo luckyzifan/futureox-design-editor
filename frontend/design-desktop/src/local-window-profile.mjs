@@ -165,7 +165,11 @@ export function seedLocalWindowProfile(primaryProfile, peerProfile) {
     try { entries = readdirSync(sourceDir, { withFileTypes: true }) } catch { return }
     for (const entry of entries) {
       if (entry.name === 'LOCK' || entry.name === 'LOG' || entry.name === 'LOG.old') continue
-      if (entry.isSymbolicLink()) { budget.skipped++; continue }
+      if (entry.isSymbolicLink()) {
+        budget.skipped++
+        if (/^(?:leveldb|CURRENT|IDENTITY|MANIFEST-.*|OPTIONS-.*|.*\.(?:ldb|sst|log))$/i.test(entry.name)) return false
+        continue
+      }
       const from = path.join(sourceDir, entry.name)
       const to = path.join(targetDir, entry.name)
       if (entry.isDirectory()) {
@@ -227,8 +231,8 @@ function readOwnerPid(profileDir) {
   let info
   try {
     info = lstatSync(markerPath)
-  } catch {
-    return { status: 'missing', pid: null }
+  } catch (error) {
+    return { status: error.code === 'ENOENT' ? 'missing' : 'invalid', pid: null }
   }
   if (info.isSymbolicLink() || !info.isFile() || info.size > 512) {
     return { status: 'invalid', pid: null }
@@ -289,13 +293,17 @@ export function sweepOrphanedLocalWindowProfiles(
     }
 
     const owner = readOwnerPid(candidate)
+    if (owner.status === 'invalid') {
+      kept.push(entry.name)
+      continue
+    }
     if (owner.status === 'owned') {
       if (owner.pid === selfPid || isAlive(owner.pid)) {
         kept.push(entry.name)
         continue
       }
     } else {
-      // Unmarked or unreadable legacy directory: wait past the brief startup grace
+      // Unmarked legacy directory: wait past the brief startup grace
       // window so we never race a peer between mkdtempSync and owner marker write.
       let mtimeMs = now
       try {

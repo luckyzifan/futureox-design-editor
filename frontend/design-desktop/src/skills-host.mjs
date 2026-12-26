@@ -3,12 +3,15 @@
 // Copyright (c) 2026 Cookieboty and contributors): only lightweight name +
 // description are injected upfront; full Markdown instructions are read on
 // demand when invoked via `/skill` or `design_skill_load`.
-import { lstat, mkdir, readdir, readFile, realpath, rm } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { lstat, mkdir, open, readdir, readFile, realpath, rm } from 'node:fs/promises'
 import path from 'node:path'
 import { writeFileAtomic } from './atomic-replace.mjs'
 import { createHostErrorReporter } from './host-error-log.mjs'
 import { hasHostPathOrOsError } from './security.mjs'
 
+const MAX_STATE_BYTES = 256 * 1024
+const invalidStateSize = () => Object.assign(new Error('本机技能状态文件超出大小限制，未覆盖现有配置。'), { code: 'SKILL_STATE_CORRUPT' })
 const MAX_SKILL_BYTES = 64 * 1024
 const SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/
 const STATE_FILENAME = '.skills-state.json'
@@ -237,7 +240,28 @@ export function createDesignSkillsHost({ skillsDir, locale, reportError = report
     if (meta.isSymbolicLink() || !meta.isFile()) {
       throw Object.assign(new Error('技能状态文件不是普通文件'), { code: 'SKILL_UNSAFE_PATH' })
     }
-    const raw = await readFile(file,'utf8')
+    if (meta.size > MAX_STATE_BYTES) throw invalidStateSize()
+    const root = await realpath(path.dirname(file))
+    const canonical = path.join(root, STATE_FILENAME)
+    const unsafe = () => Object.assign(new Error('技能状态文件路径无效'), { code: 'SKILL_UNSAFE_PATH' })
+    if (await realpath(file) !== canonical) throw unsafe()
+    const handle = await open(canonical, constants.O_RDONLY | (constants.O_NOFOLLOW || 0))
+    let raw
+    try {
+      const current = await handle.stat()
+      if (!current.isFile() || current.dev !== meta.dev || current.ino !== meta.ino) throw unsafe()
+      if (current.size > MAX_STATE_BYTES) throw invalidStateSize()
+      // A concurrent append cannot make this read allocate beyond the cap.
+      const data = Buffer.alloc(current.size + 1)
+      let used = 0
+      while (used < data.length) {
+        const { bytesRead } = await handle.read(data, used, data.length - used, used)
+        if (!bytesRead) break
+        used += bytesRead
+      }
+      if (used !== current.size) throw unsafe()
+      raw = data.toString('utf8', 0, used)
+    } finally { await handle.close() }
     let parsed
     try {
       parsed = JSON.parse(raw)
@@ -256,7 +280,9 @@ export function createDesignSkillsHost({ skillsDir, locale, reportError = report
   async function persistDisabledSet(nextSet) {
     const file = stateFilePath()
     if (file) {
-      await writeFileAtomic(file, JSON.stringify({ disabled: [...nextSet].sort() }, null, 2), { mode: 0o600 })
+      const raw = JSON.stringify({ disabled: [...nextSet].sort() }, null, 2)
+      if (Buffer.byteLength(raw) > MAX_STATE_BYTES) throw invalidStateSize()
+      await writeFileAtomic(file, raw, { mode: 0o600 })
     }
     disabledSet = nextSet
     disabledKey = file || ''
@@ -411,17 +437,17 @@ export function createDesignSkillsHost({ skillsDir, locale, reportError = report
           if (BUILTIN_DESIGN_SKILLS.some(s => s.name === slug)) {
             return fail(new Error('内置设计技能不可删除，可关闭启用开关'), 'SKILL_BUILTIN')
           }
-          if (dir) {
-            const child = path.join(dir,slug)
-            const entry = await lstat(child).catch(err => err?.code === 'ENOENT' ? null : Promise.reject(err))
-            if (entry && (entry.isSymbolicLink() || !entry.isDirectory()))
-              return fail(new Error('技能目录不安全，拒绝删除'), 'SKILL_UNSAFE_PATH')
-            if (entry) {
-              const file = await lstat(path.join(child,'SKILL.md')).catch(err => err?.code === 'ENOENT' ? null : Promise.reject(err))
-              if (!file || file.isSymbolicLink() || !file.isFile())
-                return fail(new Error('技能文件不安全，拒绝删除'), 'SKILL_UNSAFE_PATH')
-            }
-          }
+          if (!dir) return fail(new Error('未配置技能存储目录'), 'SKILLS_NO_DIR')
+          const child = path.join(dir, slug)
+          const entry = await lstat(child).catch(err => err?.code === 'ENOENT' ? null : Promise.reject(err))
+          if (!entry) return fail(new Error('未找到技能'), 'SKILL_NOT_FOUND')
+          const root = await realpath(dir)
+          const target = path.join(root, slug)
+          if (entry.isSymbolicLink() || !entry.isDirectory() || await realpath(child) !== target)
+            return fail(new Error('技能目录不安全，拒绝删除'), 'SKILL_UNSAFE_PATH')
+          const file = await lstat(path.join(target, 'SKILL.md')).catch(err => err?.code === 'ENOENT' ? null : Promise.reject(err))
+          if (!file || file.isSymbolicLink() || !file.isFile())
+            return fail(new Error('技能文件不安全，拒绝删除'), 'SKILL_UNSAFE_PATH')
           // Read and update disabled state BEFORE deleting the skill directory:
           // a corrupt state file must fail closed without destroying the skill,
           // and a state write failure must not leave a half-removed skill.
@@ -432,15 +458,16 @@ export function createDesignSkillsHost({ skillsDir, locale, reportError = report
             nextSet.delete(slug)
             await persistDisabledSet(nextSet)
           }
-          if (dir) {
-            try {
-              await rm(path.join(dir, slug), { recursive: true, force: true })
-            } catch (error) {
-              if (hadDisabled) {
-                try { await persistDisabledSet(disabled) } catch { reportSkillsError('skills-remove') }
-              }
-              throw error
+          try {
+            const check = await lstat(target)
+            if (!check.isDirectory() || check.dev !== entry.dev || check.ino !== entry.ino || await realpath(target) !== target)
+              throw Object.assign(new Error('技能目录已更改，拒绝删除'), { code: 'SKILL_UNSAFE_PATH' })
+            await rm(target, { recursive: true })
+          } catch (error) {
+            if (hadDisabled) {
+              try { await persistDisabledSet(disabled) } catch { reportSkillsError('skills-remove') }
             }
+            throw error
           }
           return { status: 'ok' }
         } catch (err) {

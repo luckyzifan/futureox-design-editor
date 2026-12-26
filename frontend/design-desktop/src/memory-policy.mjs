@@ -11,13 +11,16 @@ export const MAX_DESKTOP_MEMORY_BUDGET_MIB = 8192
 export const MAX_DESKTOP_MEMORY_BUDGET_ABSOLUTE_MIB = 65536
 const MAX_DOCUMENT_MEMORY_BYTES = 4 * 1024 * MIB
 export function desktopMemoryBudgetCeilingMib({ total, available, constrained } = {}) {
-  const hostTotal = Number.isSafeInteger(total) && total > 0 ? total : 0
-  const usable = Number.isSafeInteger(available) && available > 0 ? available : hostTotal
-  const derived = Math.floor(Math.min(hostTotal / 4, usable * 0.75) / MIB)
-  const host = Math.max(MAX_DESKTOP_MEMORY_BUDGET_MIB, Math.min(MAX_DESKTOP_MEMORY_BUDGET_ABSOLUTE_MIB, derived))
-  if (!Number.isSafeInteger(constrained) || constrained <= 0) return host
-  if (constrained < MIB) throw new TypeError('Invalid desktop memory constraint')
-  return Math.min(host, Math.max(1, Math.floor(constrained * 0.75 / MIB)))
+  const valid = value => Number.isSafeInteger(value) && value > 0
+  const samples = [total, available, constrained].filter(valid)
+  // With no measurements there is no evidence for an expanded allowance.
+  if (!samples.length) return 1024
+  const headroom = Math.min(...samples)
+  if (headroom < MIB) throw new TypeError('Invalid desktop memory constraint')
+  const usableMib = Math.max(1, Math.floor(headroom * 0.75 / MIB))
+  const derived = valid(total) ? Math.floor(total / (4 * MIB)) : 0
+  return Math.min(usableMib, MAX_DESKTOP_MEMORY_BUDGET_ABSOLUTE_MIB,
+    Math.max(MAX_DESKTOP_MEMORY_BUDGET_MIB, derived))
 }
 export const RENDERER_BUDGET_DOCUMENT_MULTIPLIER = 2
 export const ELEVATED_PRESSURE_RATIO = 0.8
@@ -34,8 +37,7 @@ export function selectMemoryGovernorPolicy({ documentMemoryBytes, configured, to
   const memoryCeilingMib = desktopMemoryBudgetCeilingMib({ total, available, constrained })
   const sampleHeadroom = [total, available, constrained].filter(value => Number.isSafeInteger(value) && value > 0)
   const hostShare = sampleHeadroom.length ? Math.floor(Math.min(...sampleHeadroom) * 0.25) : 0
-  const groupCeiling = Math.min(memoryCeilingMib * MIB,
-    Math.max(MIN_DESKTOP_MEMORY_BUDGET_MIB * MIB, Math.floor(Math.min(...sampleHeadroom) * 0.75)))
+  const groupCeiling = memoryCeilingMib * MIB
   const ceiling = Math.min(groupCeiling,
     Math.max(MIN_DESKTOP_MEMORY_BUDGET_MIB * MIB, documentMemoryBytes * RENDERER_BUDGET_DOCUMENT_MULTIPLIER, hostShare))
   let budgetBytes = ceiling

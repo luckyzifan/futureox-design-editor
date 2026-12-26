@@ -7,6 +7,8 @@ use std::borrow::Cow;
 
 #[cfg(windows)]
 mod byte_glass;
+#[cfg(any(windows, test))]
+mod fxc_byte;
 mod reachable;
 mod dx12_resolve;
 
@@ -159,6 +161,8 @@ pub(super) fn sources(
             fxc_samples(sources.float.to_mut())?;
             compact_rounded_vectors(sources.float.to_mut())?;
             fxc_materials(sources.float.to_mut())?;
+            #[cfg(any(windows, test))]
+            fxc_byte::prepare(sources.byte.to_mut())?;
             compact_area(&mut area)?;
         }
         compact_filter(&mut filter, fxc)?;
@@ -212,6 +216,19 @@ fn compact_area(source: &mut String) -> Result<(), &'static str> {
    sum=sum+sample;
   }
   ",
+    );
+    // The four-output entry does not use the averaged result above. If left
+    // intact, FXC inlines four full sets of interval and endpoint tests here.
+    let from = "c=sampleCoverage4WithHeader(pixel,header);";
+    let planes = source.find("fn areaPlanesFragment(").ok_or(INVALID)?;
+    let at = source[planes..].find(from).ok_or(INVALID)? + planes;
+    source.replace_range(
+        at..at + from.len(),
+        "
+   for(var plane=0u;plane<min(u32(params.values[63].z),4u);plane++){
+    let value=sampleCoverageWithHeader(pixel,plane,header);
+    c=select(c,vec4<f32>(value),vec4<bool>(plane==0u,plane==1u,plane==2u,plane==3u));
+   }",
     );
     Ok(())
 }
@@ -514,9 +531,9 @@ fn specialize(source: &str, mode: usize, slot: usize) -> Result<String, &'static
             .strip_prefix("if(softwareRasterByte()){")
             .ok_or(INVALID)?;
         let (_, device) = take_block(software)?;
-        if !device
-            .trim_start()
-            .starts_with("return figmaFourPass(figmaDevicePair(")
+        let device = device.trim_start();
+        if !device.starts_with("return figmaFourPass(figmaDevicePair(")
+            && !device.starts_with("return fxcDeviceFourPass(figmaDevicePair(")
         {
             return Err(INVALID);
         }

@@ -766,3 +766,42 @@ test('PNG codec respects typed-array ranges, consecutive IDAT and RGB transparen
   assert.throws(() => decodeRgbaPng(Buffer.concat([header, first, chunk('tEXt', Buffer.of(97, 0)), last, iend])), /IDAT/)
   assert.throws(() => decodeRgbaPng(Buffer.concat([header, chunk('tRNS', Buffer.alloc(6)), first, last, iend])), /tRNS/)
 })
+
+test('local runtime enforces storage quotas and preserves reports on invalid requests', () => {
+  for (const key of ['maxAssetBytes', 'maxSingleAssetBytes', 'maxUploadedAssets', 'maxRuns', 'maxReports', 'maxBranches', 'maxPredictions']) {
+    for (const value of [NaN, Infinity, -1, 0, 1.5]) assert.throws(() => new LocalWeaveRuntime({ [key]: value }), RangeError)
+  }
+  const runtime = new LocalWeaveRuntime({ maxReports: 1 })
+  const first = runtime.requestReport({ action: 'request', reportType: 'credit_usage' })
+  const reportId = first.result.reportId
+  for (const args of [{ reportId }, { reportType: {} }, { reportType: null }, { reportType: 'other' }]) {
+    assert.equal(runtime.requestReport(args).error?.code, 'invalid_params')
+  }
+  assert.deepEqual(runtime.requestReport({ action: 'status', reportType: 'credit_usage', reportId }).result, first.result)
+})
+
+test('local uploads reject active SVG before caching or publishing and keep passive artwork', () => {
+  const runtime = new LocalWeaveRuntime()
+  const upload = content => runtime.uploadAsset({ content }, { publishAsset: () => assert.fail('published rejected SVG') })
+  for (const svg of ['<svg onload="alert(1)"/>', '<svg><script/></svg>', '<svg><x:foreignObject/></svg>',
+    '<svg><a href="javascript:void(0)"/></svg>', '<svg><a href="jav&#x61;script:void(0)"/></svg>',
+    '<svg><animate attributeName="href" /></svg>']) {
+    assert.equal(upload(svg).error?.code, 'invalid_params')
+  }
+  assert.equal(runtime.uploadedBytes, 0)
+  assert.equal(runtime.uploadedAssets.size, 0)
+  const artwork = '<?xml version="1.0"?><!-- icon --><svg width="2" height="3"><defs><path id="p" d="M0,0"/></defs><use href="#p"/></svg>'
+  assert.equal(runtime.uploadAsset({ content: artwork }).ok, true)
+})
+
+test('PNG processors reject coercion and apply the upload budget to inline data', async () => {
+  const bytes = encodeRgbaPng(1, 1, Buffer.of(0, 1, 2, 3))
+  const dataUrl = 'data:image/png;base64,' + bytes.toString('base64')
+  for (const toolId of ['local:png-resize', 'local:png-crop']) {
+    const runtime = new LocalWeaveRuntime({ maxSingleAssetBytes: bytes.length })
+    const run = async (store, width) => (await store.runTool({ toolId, inputs: { dataUrl, width, height: 1 } })).result.runs[0]
+    for (const width of [true, '1', [1]]) assert.equal((await run(runtime, width)).status, 'failed')
+    assert.equal((await run(new LocalWeaveRuntime({ maxSingleAssetBytes: bytes.length - 1 }), 1)).status, 'failed')
+    assert.equal((await run(runtime, 1)).status, 'completed')
+  }
+})
