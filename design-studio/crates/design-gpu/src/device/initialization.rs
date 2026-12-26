@@ -56,11 +56,22 @@ impl NativeGpu {
             .then_some(super::pso_cache::Factory::Sidecar)
         });
         let create = |adapter: wgpu::Adapter| {
-            let compiler = if adapter.get_info().backend == wgpu::Backend::Dx12 {
+            let info = adapter.get_info();
+            let compiler = if info.backend == wgpu::Backend::Dx12 {
                 shader_compiler
             } else {
                 None
             };
+            #[cfg(windows)]
+            let cache_factory = cache_factory.filter(|factory| {
+                // On Iris Xe the extra Vulkan cache increased working set
+                // and process startup time. Leave external factories alone.
+                !matches!(factory, super::pso_cache::Factory::Sidecar)
+                    || info.backend != wgpu::Backend::Vulkan
+                    || info.device_type != wgpu::DeviceType::IntegratedGpu
+                    || std::env::var("FUTUREOX_VULKAN_UMA_PIPELINE_CACHE")
+                        .is_ok_and(|value| value == "1")
+            });
             Self::from_adapter(
                 adapter,
                 surface_budget_bytes,
