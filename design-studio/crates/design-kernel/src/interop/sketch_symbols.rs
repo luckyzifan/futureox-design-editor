@@ -8,6 +8,8 @@ const LAYER_LIBRARY_ID: &str = "sketchLayerFromLibraryObjectID";
 pub struct SketchImportReport {
     pub document: Document,
     pub warnings: Vec<String>,
+    #[serde(rename = "duplicateIdRepair", skip_serializing_if = "Option::is_none")]
+    pub duplicate_id_repair: Option<SketchDuplicateIdRepairSummary>,
 }
 
 pub const MAX_IMPORT_WARNINGS: usize = 32;
@@ -2884,7 +2886,11 @@ pub(super) fn finish_sketch_report(mut document: Document) -> Result<SketchImpor
     }
     document.validate().map_err(Error::InvalidDocument)?;
     let warnings = warnings.into_iter().take(MAX_IMPORT_WARNINGS).collect();
-    Ok(SketchImportReport { document, warnings })
+    Ok(SketchImportReport {
+        document,
+        warnings,
+        duplicate_id_repair: None,
+    })
 }
 
 #[cfg(test)]

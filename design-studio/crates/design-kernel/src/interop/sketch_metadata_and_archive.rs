@@ -977,13 +977,17 @@ fn describe_sketch_entry_bytes_limit(bytes: &[u8]) -> String {
     )
 }
 
-pub fn import_sketch(bytes: &[u8]) -> Result<Document> {
-    let files = crate::sketch::archive::read(bytes).map_err(|e| match e {
+pub(super) fn read_sketch_archive_files(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>> {
+    crate::sketch::archive::read(bytes).map_err(|e| match e {
         crate::sketch::Error::Limit("entry bytes") => {
             Error::Unsupported(describe_sketch_entry_bytes_limit(bytes))
         }
         other => Error::Unsupported(other.to_string()),
-    })?;
+    })
+}
+
+pub fn import_sketch(bytes: &[u8]) -> Result<Document> {
+    let files = read_sketch_archive_files(bytes)?;
     import_sketch_files(&files)
 }
 
@@ -1078,10 +1082,9 @@ pub(super) fn import_sketch_file_roles(
     )
 }
 
-fn import_sketch_file_with_role(
+pub(super) fn parse_sketch_archive_parts(
     files: &BTreeMap<String, Vec<u8>>,
-    role: SketchImportRole,
-) -> Result<Document> {
+) -> Result<(Value, Value, BTreeMap<String, Value>)> {
     let meta = if files.contains_key("meta.json") {
         json_part(files, "meta.json")?
     } else {
@@ -1099,6 +1102,14 @@ fn import_sketch_file_with_role(
             page_index.insert(page_id.into(), value);
         }
     }
+    Ok((meta, document, page_index))
+}
+
+fn import_sketch_file_with_role(
+    files: &BTreeMap<String, Vec<u8>>,
+    role: SketchImportRole,
+) -> Result<Document> {
+    let (meta, document, page_index) = parse_sketch_archive_parts(files)?;
 
     import_sketch_parts_with_role(
         files,
