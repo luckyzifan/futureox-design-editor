@@ -444,7 +444,7 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
   }
   if (missingNativeRender) {
     source = source.replace(
-      'const closeNativeRender = registerNativeRender(ipcMain, {\n  transferBudget,\n  resourcesRoot: app.isPackaged ? process.resourcesPath : assets,',
+      /const closeNativeRender = registerNativeRender\(ipcMain, \{\s*transferBudget,\s*resourcesRoot: app\.isPackaged \? process\.resourcesPath : assets,/,
       `const closeNativeRender = registerNativeRender(ipcMain, {\n  transferBudget,\n  resourcesRoot: ${JSON.stringify(path.join(root, 'empty-resources'))},`,
     )
   }
@@ -2484,11 +2484,14 @@ test('actual main binds MCP workspace callbacks to the same native root and clos
   } finally { await state.dispose() }
 })
 
-async function waitForDiagnosticFile(root) {
+async function waitForDiagnosticFile(root, predicate = () => true) {
  const file = path.join(root, 'diagnostics', 'local-errors-v1.json')
  const deadline = Date.now() + 2000
  while (Date.now() < deadline) {
-  try { return JSON.parse(await readFile(file, 'utf8')) } catch {}
+  try {
+   const parsed = JSON.parse(await readFile(file, 'utf8'))
+   if (predicate(parsed)) return parsed
+  } catch {}
   await new Promise(resolve => setTimeout(resolve, 10))
  }
  throw new Error('Diagnostics file was not created')
@@ -2561,8 +2564,7 @@ test('enabled host diagnostics map host warnings to warning, stay owner-only and
    h.sent = []
    h.window.webContents.emit('render-process-gone', {}, { reason: 'oom', exitCode: 9 })
    assert.deepEqual(h.sent.filter(([channel]) => channel === 'design-desktop:diagnostics-record'), [])
-   await new Promise(resolve => setTimeout(resolve, 50))
-   const crashed = JSON.parse(await readFile(file, 'utf8'))
+   const crashed = await waitForDiagnosticFile(h.root, data => data.records.length >= 2)
    assert.equal(crashed.records.length, 2)
    assert.equal(crashed.records[1].code, 'OUT_OF_MEMORY')
    h.electron.app.emit('child-process-gone', {}, { type: 'GPU', reason: 'crashed', exitCode: 1 })
