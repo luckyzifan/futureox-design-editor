@@ -211,6 +211,9 @@ pub(super) fn encode_canvas_checked(
         if let Some(device) = crate::fig_prototype::canvas_prototype_device(doc, page) {
             canvas.insert("prototypeDevice".into(), device);
         }
+        if let Some(bg) = crate::fig_prototype::canvas_prototype_background_color(doc, page) {
+            canvas.insert("prototypeBackgroundColor".into(), bg);
+        }
         exporter.encode_variable_modes_map(&page.variable_modes, &mut canvas);
         let page_annotations = exporter.annotations.as_deref().map_or_else(
             || encode_fig_annotations(doc, Some(&page.id), None),

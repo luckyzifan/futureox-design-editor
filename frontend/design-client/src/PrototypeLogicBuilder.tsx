@@ -9,7 +9,7 @@ import { allParents } from './geometry'
 import { variantOwner, variantMembers } from './sketch-variants'
 import { topLevelPrototypeTargets, defaultPrototypeNavigateTarget } from './prototype-flows'
 import { isPrototypeVariableModeAction, prototypeActionVariableTarget, type Interaction, type PrototypeAction } from './prototype'
-import type { Expr } from './prototype-logic'
+import { PROTOTYPE_BUILTIN_FUNCS, type BuiltinFunc, type ConditionalBranch, type Expr } from './prototype-logic'
 const literal = (): Expr => ({ kind: 'literal', value: true })
 type LogicVariable = { kind: string; name: string }
 type LogicVariables = [string, LogicVariable][]
@@ -67,6 +67,17 @@ const LOGIC_MESSAGES: Readonly<Record<InterfaceLocale, {
   absoluteTime: string
   animationClip: string
   limitsNote: string
+  funcCall: string
+  funcName: string
+  funcArg: string
+  elseIfHeading: string
+  addElseIf: string
+  removeElseIf: string
+  modeScope: string
+  modeScopeGlobal: string
+  linkSource: string
+  linkStatic: string
+  linkDynamic: string
 }>> = {
   'zh-CN': {
     boolTrue: '真',
@@ -85,6 +96,17 @@ const LOGIC_MESSAGES: Readonly<Record<InterfaceLocale, {
     absoluteTime: '绝对时间（秒）',
     animationClip: '动画片段',
     limitsNote: '按顺序执行；数字 ±10¹²、文本 4096 字节、深度 16、单事件 256 节点。',
+    funcCall: '函数',
+    funcName: '函数名',
+    funcArg: '参数',
+    elseIfHeading: '否则如果',
+    addElseIf: '添加否则如果',
+    removeElseIf: '删除否则如果',
+    modeScope: '模式作用域',
+    modeScopeGlobal: '全局',
+    linkSource: '链接来源',
+    linkStatic: '固定链接',
+    linkDynamic: '动态表达式',
   },
   en: {
     boolTrue: 'True',
@@ -103,6 +125,17 @@ const LOGIC_MESSAGES: Readonly<Record<InterfaceLocale, {
     absoluteTime: 'Absolute time (s)',
     animationClip: 'Animation clip',
     limitsNote: 'Executed in order; numbers ±10¹², strings 4096 bytes, depth 16, 256 nodes per event.',
+    funcCall: 'Function',
+    funcName: 'Function name',
+    funcArg: 'Argument',
+    elseIfHeading: 'Else if',
+    addElseIf: 'Add else if',
+    removeElseIf: 'Remove else if',
+    modeScope: 'Mode scope',
+    modeScopeGlobal: 'Global',
+    linkSource: 'Link source',
+    linkStatic: 'Static URL',
+    linkDynamic: 'Dynamic expression',
   },
 }
 
@@ -112,6 +145,12 @@ const VALIDATION_MESSAGES_ZH: Readonly<Record<string, string>> = {
   'Prototype ternary condition requires boolean': '三元运算的条件必须为布尔值',
   'Prototype if requires boolean expression and branches': '条件分支需要布尔表达式及有效的分支',
   'Prototype expression variable missing or unsupported': '表达式变量不存在或不受支持',
+  'Prototype function arity mismatch': '函数参数数量不匹配',
+  'Prototype function argument type mismatch': '函数参数类型不匹配',
+  'Unknown prototype function': '未知的函数名称',
+  'Prototype linkParam expression must return string': '动态链接表达式必须返回文本',
+  'Invalid or unsafe prototype link URL': '外部链接地址无效或协议不安全',
+  'Missing prototype target node': '作用域目标容器不存在',
   'Interaction owner missing': '交互所属图层不存在',
   'Unknown prototype variable mode': '未知的原型变量模式',
 }
@@ -131,7 +170,17 @@ const BINARY_OP_LABELS: Readonly<Record<string, readonly [zh: string, en: string
   subtract: ['减 (−)', 'Subtract (−)'],
   multiply: ['乘 (×)', 'Multiply (×)'],
   divide: ['除 (÷)', 'Divide (÷)'],
+  mod: ['取模 (%)', 'Modulo (%)'],
   concat: ['拼接文本', 'Concatenate'],
+}
+const CALL_FUNC_LABELS: Readonly<Record<BuiltinFunc, readonly [zh: string, en: string]>> = {
+  round: ['四舍五入 (round)', 'Round (round)'],
+  floor: ['向下取整 (floor)', 'Floor (floor)'],
+  ceil: ['向上取整 (ceil)', 'Ceil (ceil)'],
+  abs: ['绝对值 (abs)', 'Absolute (abs)'],
+  min: ['最小值 (min)', 'Min (min)'],
+  max: ['最大值 (max)', 'Max (max)'],
+  length: ['文本长度 (length)', 'Length (length)'],
 }
 
 function collectPageNodeIds(doc: DesignDocument, pageId: string): Set<string> {
@@ -238,6 +287,17 @@ function LiteralValue({ value, onChange }: { value: Expr & { kind: 'literal' }; 
     }}
     onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur() }} />
 }
+function defaultCallArgs(func: BuiltinFunc, existing: readonly Expr[]): Expr[] {
+  if (func === 'length') {
+    const first = existing[0]
+    return [first && !(first.kind === 'literal' && typeof first.value !== 'string') ? first : { kind: 'literal', value: '' }]
+  }
+  const numArg = (expr: Expr | undefined): Expr =>
+    expr && !(expr.kind === 'literal' && typeof expr.value !== 'number') ? expr : { kind: 'literal', value: 0 }
+  if (func === 'min' || func === 'max') return [numArg(existing[0]), numArg(existing[1])]
+  return [numArg(existing[0])]
+}
+
 function Expression({ value, onChange, variables, depth = 0 }: {
   value: Expr
   onChange: (e: Expr) => void
@@ -245,12 +305,14 @@ function Expression({ value, onChange, variables, depth = 0 }: {
   depth?: number
 }) {
   const { tr, locale } = useProfessionalDialogText()
+  const msg = LOGIC_MESSAGES[locale]
   if (depth > 16) return <span role="alert">{tr('表达式深度超过限制')}</span>
   const changeKind = (kind: string) => {
     if (kind === 'variable') { if (variables[0]) onChange({ kind: 'variable', id: variables[0][0] }) }
     else if (kind === 'unary') onChange({ kind: 'unary', op: 'not', arg: literal() })
     else if (kind === 'binary') onChange({ kind: 'binary', op: 'eq', left: literal(), right: literal() })
     else if (kind === 'ternary') onChange({ kind: 'ternary', cond: literal(), thenExpr: literal(), elseExpr: literal() })
+    else if (kind === 'call') onChange({ kind: 'call', func: 'round', args: [{ kind: 'literal', value: 0 }] })
     else onChange({ kind: 'literal', value: true })
   }
   return <fieldset><legend>{tr('表达式')}</legend><AppSelect
@@ -262,6 +324,7 @@ function Expression({ value, onChange, variables, depth = 0 }: {
       { value: 'unary', label: tr('一元运算') },
       { value: 'binary', label: tr('二元运算') },
       { value: 'ternary', label: tr('三元运算') },
+      { value: 'call', label: msg.funcCall },
     ]}
     onChange={changeKind}
   />
@@ -302,18 +365,18 @@ function Expression({ value, onChange, variables, depth = 0 }: {
       <AppSelect
         ariaLabel={tr('二元运算符')}
         value={value.op}
-        options={(['eq', 'ne', 'lt', 'lte', 'gt', 'gte', 'and', 'or', 'add', 'subtract', 'multiply', 'divide', 'concat'] as const).map(op => ({
+        options={(['eq', 'ne', 'lt', 'lte', 'gt', 'gte', 'and', 'or', 'add', 'subtract', 'multiply', 'divide', 'mod', 'concat'] as const).map(op => ({
           value: op,
           label: BINARY_OP_LABELS[op][LOCALE_INDEX[locale]],
         }))}
         onChange={nextOp => {
           const op = nextOp as typeof value.op
-          const numeric = ['lt', 'lte', 'gt', 'gte', 'add', 'subtract', 'multiply', 'divide'].includes(op)
+          const numeric = ['lt', 'lte', 'gt', 'gte', 'add', 'subtract', 'multiply', 'divide', 'mod'].includes(op)
           // Only replace incompatible boolean defaults. Authored references and
           // other expressions remain intact for explicit user editing.
           const adjust = (expr: Expr, right = false): Expr =>
             expr.kind === 'literal' && typeof expr.value === 'boolean'
-              ? numeric ? { kind: 'literal', value: op === 'divide' && right ? 1 : 0 }
+              ? numeric ? { kind: 'literal', value: (op === 'divide' || op === 'mod') && right ? 1 : 0 }
                 : op === 'concat' ? { kind: 'literal', value: '' } : expr
               : expr
           onChange({ ...value, op, left: adjust(value.left), right: adjust(value.right, true) })
@@ -326,6 +389,29 @@ function Expression({ value, onChange, variables, depth = 0 }: {
       <div role="group" aria-label={tr('条件')}><span>{tr('条件')}</span><Expression variables={variables} depth={depth + 1} value={value.cond} onChange={cond => onChange({ ...value, cond })} /></div>
       <div role="group" aria-label={tr('成立时')}><span>{tr('成立时')}</span><Expression variables={variables} depth={depth + 1} value={value.thenExpr} onChange={thenExpr => onChange({ ...value, thenExpr })} /></div>
       <div role="group" aria-label={tr('否则')}><span>{tr('否则')}</span><Expression variables={variables} depth={depth + 1} value={value.elseExpr} onChange={elseExpr => onChange({ ...value, elseExpr })} /></div>
+    </>}
+    {value.kind === 'call' && <>
+      <AppSelect
+        ariaLabel={msg.funcName}
+        value={value.func}
+        options={PROTOTYPE_BUILTIN_FUNCS.map(fn => ({
+          value: fn,
+          label: CALL_FUNC_LABELS[fn][LOCALE_INDEX[locale]],
+        }))}
+        onChange={nextFn => {
+          const func = nextFn as BuiltinFunc
+          onChange({ kind: 'call', func, args: defaultCallArgs(func, value.args) })
+        }}
+      />
+      {value.args.map((arg, idx) => (
+        <div key={idx} role="group" aria-label={`${msg.funcArg} ${idx + 1}`}>
+          <span>{msg.funcArg} {idx + 1}</span>
+          <Expression variables={variables} depth={depth + 1} value={arg} onChange={nextArg => {
+            const args = value.args.map((item, j) => (j === idx ? nextArg : item))
+            onChange({ ...value, args })
+          }} />
+        </div>
+      ))}
     </>}
   </fieldset>
 }
@@ -374,7 +460,37 @@ function Actions({ actions, onChange, doc, variables, candidateTargets, pageId, 
         if (target || nextKind === 'navigate') update(i, { kind: nextKind, ...(target ? {target} : {}), ...(nextKind === 'set-visibility' ? {value: 'toggle'} : {}) })
       }
     }}>{(['if', 'set-variable', 'set-variable-mode', 'navigate', 'swap-with', 'overlay', 'swap-overlay', 'change-to', 'open-link', 'back', 'close-overlay', 'scroll-to', 'set-visibility', 'media', 'play-animation', 'pause-animation', 'stop-animation'] as const).map(k => <option key={k} value={k} disabled={(k === 'set-variable-mode' && !Object.keys(collections).length) || (k === 'set-variable' && !variables.length) || READONLY_KINDS.includes(k) || (candidateTargets.has(k) && k !== 'navigate' && !candidateTargets.get(k)?.length)}>{LOGIC_ACTION_LABELS[k][localeIndex]}</option>)}</SketchSelect>
-    {a.kind === 'if' && <><Expression variables={variables} value={a.expression ?? literal()} onChange={expression => update(i, { ...a, expression })} /><h5>{tr('如果成立')}</h5><Actions doc={doc} variables={variables} candidateTargets={candidateTargets} pageId={pageId} ownerId={ownerId} depth={depth + 1} actions={a.thenActions || []} onChange={thenActions => update(i, { ...a, thenActions })} /><h5>{tr('否则')}</h5><Actions doc={doc} variables={variables} candidateTargets={candidateTargets} pageId={pageId} ownerId={ownerId} depth={depth + 1} actions={a.elseActions || []} onChange={elseActions => update(i, { ...a, elseActions })} /></>}
+    {a.kind === 'if' && <>
+      <Expression variables={variables} value={a.expression ?? literal()} onChange={expression => update(i, { ...a, expression })} />
+      <h5>{tr('如果成立')}</h5>
+      <Actions doc={doc} variables={variables} candidateTargets={candidateTargets} pageId={pageId} ownerId={ownerId} depth={depth + 1} actions={a.thenActions || []} onChange={thenActions => update(i, { ...a, thenActions })} />
+      {(a.elseIf || []).map((branch, branchIdx) => (
+        <div key={branchIdx} role="group" aria-label={`${msg.elseIfHeading} ${branchIdx + 1}`}>
+          <h5>{msg.elseIfHeading} {branchIdx + 1}</h5>
+          <button type="button" onClick={() => {
+            const nextElseIf = (a.elseIf || []).filter((_, j) => j !== branchIdx)
+            const nextAction: PrototypeAction = { ...a }
+            if (nextElseIf.length) nextAction.elseIf = nextElseIf
+            else delete nextAction.elseIf
+            update(i, nextAction)
+          }}>{msg.removeElseIf}</button>
+          <Expression variables={variables} depth={depth + 1} value={branch.condition} onChange={condition => {
+            const nextElseIf: ConditionalBranch[] = (a.elseIf || []).map((item, j) => (j === branchIdx ? { ...item, condition } : item))
+            update(i, { ...a, elseIf: nextElseIf })
+          }} />
+          <Actions doc={doc} variables={variables} candidateTargets={candidateTargets} pageId={pageId} ownerId={ownerId} depth={depth + 1} actions={branch.actions} onChange={branchActions => {
+            const nextElseIf: ConditionalBranch[] = (a.elseIf || []).map((item, j) => (j === branchIdx ? { ...item, actions: branchActions } : item))
+            update(i, { ...a, elseIf: nextElseIf })
+          }} />
+        </div>
+      ))}
+      <button type="button" disabled={(a.elseIf?.length ?? 0) >= 32 || depth >= 16} onClick={() => {
+        const nextElseIf: ConditionalBranch[] = [...(a.elseIf || []), { condition: literal(), actions: [] }]
+        update(i, { ...a, elseIf: nextElseIf })
+      }}>{msg.addElseIf}</button>
+      <h5>{tr('否则')}</h5>
+      <Actions doc={doc} variables={variables} candidateTargets={candidateTargets} pageId={pageId} ownerId={ownerId} depth={depth + 1} actions={a.elseActions || []} onChange={elseActions => update(i, { ...a, elseActions })} />
+    </>}
     {a.kind === 'set-variable' && !modeAction && <><SketchSelect aria-label={tr('赋值变量')} value={variableTarget} onChange={e => {
       const nextTarget = e.target.value
       const v = doc.designSystem?.variables[nextTarget]
@@ -396,8 +512,39 @@ function Actions({ actions, onChange, doc, variables, candidateTargets, pageId, 
       <SketchSelect aria-label={tr('变量模式')} value={a.targetVariableModeId || ''} onChange={e => update(i, { ...a, targetVariableModeId: e.target.value })}>
         {(collections[a.targetVariableSetId || '']?.modes || []).map(mode => <option key={mode} value={mode}>{mode}</option>)}
       </SketchSelect>
+      <SketchSelect aria-label={msg.modeScope} value={a.targetNodeId || ''} onChange={e => {
+        const next: PrototypeAction = { ...a }
+        if (e.target.value) next.targetNodeId = e.target.value
+        else delete next.targetNodeId
+        update(i, next)
+      }}>
+        <option value="">{msg.modeScopeGlobal}</option>
+        {(candidateTargets.get('scroll-to') ?? []).filter(n => n.kind === 'frame' || n.kind === 'group' || n.kind === 'section' || !!n.instance).map(n => (
+          <option key={n.id} value={n.id}>{n.name}</option>
+        ))}
+      </SketchSelect>
     </>}
-    {a.kind === 'open-link' && <input aria-label={tr('外部链接地址')} value={a.url || ''} onChange={e => update(i, { ...a, url: e.target.value })} />}
+    {a.kind === 'open-link' && <>
+      <SketchSelect aria-label={msg.linkSource} value={a.linkParam ? 'dynamic' : 'static'} onChange={e => {
+        if (e.target.value === 'dynamic') {
+          const next: PrototypeAction = { ...a, linkParam: { kind: 'literal', value: a.url || 'https://example.com' } }
+          delete next.url
+          update(i, next)
+        } else {
+          const fallback = a.linkParam?.kind === 'literal' && typeof a.linkParam.value === 'string'
+            ? a.linkParam.value : 'https://example.com'
+          const next: PrototypeAction = { ...a, url: fallback }
+          delete next.linkParam
+          update(i, next)
+        }
+      }}>
+        <option value="static">{msg.linkStatic}</option>
+        <option value="dynamic">{msg.linkDynamic}</option>
+      </SketchSelect>
+      {a.linkParam
+        ? <Expression variables={variables} depth={depth + 1} value={a.linkParam} onChange={linkParam => update(i, { ...a, url: undefined, linkParam })} />
+        : <input aria-label={tr('外部链接地址')} value={a.url || ''} onChange={e => update(i, { ...a, url: e.target.value })} />}
+    </>}
     {candidateTargets.has(a.kind) && <SketchSelect aria-label={tr('逻辑目标')} value={a.target || ''} onChange={e => update(i, { ...a, target: e.target.value || undefined })}>{!a.target && <option value="">{msg.none}</option>}{targets.map(n => <option key={n.id} value={n.id}>{n.name}</option>)}</SketchSelect>}
     {a.kind === 'set-visibility' && <SketchSelect aria-label={msg.visibilityMode} value={a.value === true || a.value === 'show' ? 'show' : a.value === false || a.value === 'hide' ? 'hide' : 'toggle'} onChange={e => update(i, { ...a, value: e.target.value })}>
       <option value="show">{msg.show}</option>

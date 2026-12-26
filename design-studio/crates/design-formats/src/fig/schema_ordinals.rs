@@ -8,6 +8,8 @@ fn all_features(spatial_3d: bool) -> ExportSchemaFeatures {
         text_direction: true,
         open_type: true,
         export_bounds: true,
+        export_options: true,
+        export_svg_simplify_stroke: true,
         internal_pages: true,
         spatial_3d,
         progressive_blur: true,
@@ -31,6 +33,8 @@ fn all_features(spatial_3d: bool) -> ExportSchemaFeatures {
         grid_track_flex: true,
         shader_code_layer: true,
         prototype_transition_vars: true,
+        prototype_background_color: true,
+        prototype_link_param: true,
     }
 }
 
@@ -142,6 +146,7 @@ fn local_variables_and_styles_use_figma_desktop_field_ids() {
     assert_eq!(ordinal("Paint", "colorVar"), 21);
     assert_eq!(ordinal("Message", "blobs"), 6);
     assert_eq!(ordinal("PrototypeAction", "targetVariable"), 19);
+    assert_eq!(ordinal("PrototypeAction", "linkParam"), 34);
     assert_eq!(ordinal("PrototypeAction", "transitionDurationVar"), 701);
     assert_eq!(ordinal("PrototypeAction", "transitionEasingVar"), 702);
     let types = build_export_schema(all_features(false));
@@ -157,7 +162,10 @@ fn local_variables_and_styles_use_figma_desktop_field_ids() {
     assert_eq!(ordinal("NodeChange", "isStrokeStyle"), 161);
     assert_eq!(ordinal("NodeChange", "inheritStrokeStyleID"), 162);
     assert_eq!(ordinal("NodeChange", "prototypeStartNodeID"), 140);
+    assert_eq!(ordinal("NodeChange", "prototypeBackgroundColor"), 141);
     assert_eq!(ordinal("NodeChange", "prototypeDevice"), 184);
+    assert_eq!(ordinal("DeviceRotation", "NONE"), 0);
+    assert_eq!(ordinal("DeviceRotation", "CCW_90"), 1);
     assert_eq!(ordinal("NodeChange", "prototypeInteractions"), 226);
     assert_eq!(ordinal("NodeChange", "prototypeStartingPoint"), 249);
     assert_eq!(ordinal("TransitionType", "MOVE_FROM_LEFT"), 11);
@@ -221,7 +229,17 @@ fn local_variables_and_styles_use_figma_desktop_field_ids() {
     assert_eq!(ordinal("ComponentPropRef", "componentPropNodeField"), 4);
     assert_eq!(ordinal("NodeChange", "isSlot"), 463);
     assert_eq!(ordinal("NodeChange", "isSlotContent"), 495);
+    assert_eq!(ordinal("ExportSettings", "svgIDMode"), 5);
+    assert_eq!(ordinal("ExportSettings", "svgOutlineText"), 6);
+    assert_eq!(ordinal("ExportSettings", "contentsOnly"), 7);
     assert_eq!(ordinal("ExportSettings", "useAbsoluteBounds"), 9);
+    assert_eq!(ordinal("ExportSettings", "colorProfile"), 10);
+    assert_eq!(ordinal("ExportSettings", "svgSimplifyStroke"), 701);
+    assert_eq!(ordinal("ExportSVGIDMode", "IF_NEEDED"), 0);
+    assert_eq!(ordinal("ExportSVGIDMode", "ALWAYS"), 1);
+    assert_eq!(ordinal("ExportColorProfile", "DOCUMENT"), 0);
+    assert_eq!(ordinal("ExportColorProfile", "SRGB"), 1);
+    assert_eq!(ordinal("ExportColorProfile", "DISPLAY_P3_V4"), 2);
     assert_eq!(ordinal("NodeChange", "leadingTrim"), 322);
     assert_eq!(ordinal("NodeChange", "hangingPunctuation"), 337);
     assert_eq!(ordinal("NodeChange", "hangingList"), 339);

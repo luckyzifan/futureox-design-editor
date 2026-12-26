@@ -100,12 +100,12 @@ const SUPPORTED_PROTOTYPE_ACTIONS = new Set([
   'play-animation','pause-animation','stop-animation','back','close-overlay','scroll-to','set-variable',
 ])
 const PROTOTYPE_ACTION_FIELDS = [
-  'url','openInNewTab','transitionStyle','springPreset','springParams','expression','thenActions','elseActions',
-  'kind','target','value','durationMs','easingCurve','overlayPosition','targetVariable','targetVariableModeId',
+  'url','linkParam','openInNewTab','transitionStyle','springPreset','springParams','expression','thenActions','elseIf','elseActions',
+  'kind','target','targetNodeId','value','durationMs','easingCurve','overlayPosition','targetVariable','targetVariableModeId',
   'targetVariableSetId','targetVariableSetKey','targetVariableData','mediaAction','mediaSkipByAmount',
   'mediaSkipToTime','transitionShouldSmartAnimate','transitionOverridesEnabled','transitionPreserveScroll',
   'transitionResetScrollPosition','transitionResetInteractiveComponents','transitionResetVideoPosition',
-  'scrollOffset','transitionDurationVar','transitionEasingVar','clipId',
+  'scrollOffset','alignX','alignY','transitionDurationVar','transitionEasingVar','clipId',
 ]
 const PROTOTYPE_INTERACTION_FIELDS = ['trigger','actions','delayMs','mediaHitTimeMs','condition','key','endActions']
 const NODE_TARGET_ACTIONS = ['navigate','swap-with','overlay','swap-overlay','change-to','scroll-to','set-visibility']
@@ -156,11 +156,24 @@ export function validatePrototype(d:DesignDocument, value:unknown): Prototype {
           if(Object.keys(offset).some(key=>key!=='x'&&key!=='y'))throw new Error('Unknown scroll offset field')
           num(offset.x,'scrollOffset.x',-1e7,1e7);num(offset.y,'scrollOffset.y',-1e7,1e7)
         }
+        if(a.alignX!==undefined||a.alignY!==undefined){
+          if(kind!=='scroll-to')throw new Error('Scroll alignment requires a scroll-to action')
+          if(a.alignX!==undefined&&!['start','center','end'].includes(String(a.alignX)))throw new Error('Invalid scroll alignment')
+          if(a.alignY!==undefined&&!['start','center','end'].includes(String(a.alignY)))throw new Error('Invalid scroll alignment')
+        }
+        if(a.springParams!==undefined){
+          const sp=obj(a.springParams)
+          if(sp.initialVelocity!==undefined)num(sp.initialVelocity,'springParams.initialVelocity',-1e6,1e6)
+        }
         if(a.transitionResetVideoPosition!==undefined&&typeof a.transitionResetVideoPosition!=='boolean')throw new Error('Invalid video reset flag')
         if(kind==='change-to'&&!d.nodes[String(a.target)]?.component)throw new Error('Prototype change-to destination must be a component')
         if(kind==='open-link'&&a.target!==undefined)throw new Error('Prototype open-link action cannot target a node')
-        if(kind==='open-link' && (!isSafePrototypeUrl(a.url) || a.openInNewTab!==undefined && typeof a.openInNewTab!=='boolean'))throw new Error('Invalid external prototype URL or target')
-        if(kind!=='open-link' && (a.url!==undefined || a.openInNewTab!==undefined))throw new Error('URL fields require an open-link action')
+        if(kind==='open-link'){
+          if(a.url===undefined&&a.linkParam===undefined)throw new Error('Invalid external prototype URL or target')
+          if(a.url!==undefined&&!isSafePrototypeUrl(a.url))throw new Error('Invalid external prototype URL or target')
+          if(a.openInNewTab!==undefined&&typeof a.openInNewTab!=='boolean')throw new Error('Invalid external prototype URL or target')
+        }
+        if(kind!=='open-link' && (a.url!==undefined || a.linkParam!==undefined || a.openInNewTab!==undefined))throw new Error('URL fields require an open-link action')
         if(kind==='media'&&a.target!==undefined&&!d.nodes[String(a.target)])throw new Error('Action target not found')
         if(ANIMATION_ACTIONS.includes(kind)){
           if(a.target!==undefined)throw new Error('Prototype animation action cannot target a node')
@@ -186,7 +199,15 @@ export function validatePrototype(d:DesignDocument, value:unknown): Prototype {
             throw new Error('Action variable not found')
           }
         }
-        if(kind==='if')pending.push(...a.thenActions as unknown[],...a.elseActions as unknown[])
+        if(kind==='if'){
+          pending.push(...a.thenActions as unknown[],...a.elseActions as unknown[])
+          if(Array.isArray(a.elseIf)){
+            for(const branch of a.elseIf){
+              const b=obj(branch)
+              if(Array.isArray(b.actions))pending.push(...b.actions)
+            }
+          }
+        }
         if(a.durationMs!==undefined)num(a.durationMs,'durationMs',0,10000)
         if(a.easingCurve!==undefined&&!isPrototypeEasing(a.easingCurve))throw new Error('Invalid prototype easing')
       }
@@ -219,7 +240,7 @@ export const interactionExtensions: AutomationExtension[] = [
     d.prototype=validatePrototype(d,next)
     const saved=events[index]
     const floor=prototypeInteractionNeedsSchema38(saved)?38:
-      (['drag','key','mouse-down','mouse-up','while-hovering','while-pressing'] as string[]).includes(saved.trigger)||saved.key||saved.endActions?PROTOTYPE_TRIGGER_SCHEMA:
+      (['drag','key','mouse-down','mouse-up','touch-down','touch-up','while-hovering','while-pressing'] as string[]).includes(saved.trigger)||saved.key||saved.endActions?PROTOTYPE_TRIGGER_SCHEMA:
       hasLogic(saved.actions)||(saved.endActions?hasLogic(saved.endActions):false)?15:12
     d.schemaVersion=Math.max(d.schemaVersion,floor) as DesignDocument['schemaVersion']
     return copy(events[index])

@@ -309,7 +309,9 @@ const verticalAlign20 = (s: any) => s?.verticalAlign !== undefined && s.vertical
 const paragraph20 = (r: any) => Array.isArray(r) && r.some(r=>r?.paragraph != null)
 /** hasSchema20Features before the nodes: prototype transitions. */
 export function schema20BeforeNodes(d: DesignDocument): boolean {
-  const action = (a: import('./prototype').PrototypeAction): boolean => a.transitionStyle !== undefined || !!a.thenActions?.some(action) || !!a.elseActions?.some(action)
+  const action = (a: import('./prototype').PrototypeAction): boolean =>
+    a.transitionStyle !== undefined || !!a.thenActions?.some(action) ||
+    !!a.elseIf?.some(b => b.actions.some(action)) || !!a.elseActions?.some(action)
   return Object.values(d.prototype?.interactions||{}).some(es=>es.some(e=>e.actions.some(action) || !!e.endActions?.some(action)))
 }
 /** The nodes of hasSchema20Features. */
@@ -1755,6 +1757,12 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
         for (const act of allActions([...event.actions, ...(event.endActions ?? [])])) {
           if (act.durationMs !== undefined && (typeof act.durationMs !== 'number' || !Number.isFinite(act.durationMs) || act.durationMs < 0 || act.durationMs > 10000))
             throw new Error('原型过渡时长不能超过 10000 毫秒')
+          if (act.springParams?.initialVelocity !== undefined && (typeof act.springParams.initialVelocity !== 'number' || !Number.isFinite(act.springParams.initialVelocity) || Math.abs(act.springParams.initialVelocity) > 1e6))
+            throw new Error('原型弹簧初始速度无效')
+          if ((act.alignX !== undefined || act.alignY !== undefined) && (act.kind !== 'scroll-to' ||
+              (act.alignX !== undefined && !['start', 'center', 'end'].includes(act.alignX)) ||
+              (act.alignY !== undefined && !['start', 'center', 'end'].includes(act.alignY))))
+            throw new Error('原型滚动对齐参数无效')
         }
       }
     }

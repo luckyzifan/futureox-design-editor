@@ -146,6 +146,11 @@ fn collect_expr_resources(expr: &crate::prototype_logic::Expr, variables: &mut B
             collect_expr_resources(then_expr, variables);
             collect_expr_resources(else_expr, variables);
         }
+        crate::prototype_logic::Expr::Call { args, .. } => {
+            for arg in args {
+                collect_expr_resources(arg, variables);
+            }
+        }
         crate::prototype_logic::Expr::Literal { .. } => {}
     }
 }
@@ -157,6 +162,9 @@ fn collect_action_resources(
 ) {
     for action in actions {
         if let Some(expr) = &action.expression {
+            collect_expr_resources(expr, variables);
+        }
+        if let Some(expr) = &action.link_param {
             collect_expr_resources(expr, variables);
         }
         if let Some(id) = action.target_variable.as_deref() {
@@ -190,6 +198,10 @@ fn collect_action_resources(
         }
         if let Some(branch) = &action.then_actions {
             collect_action_resources(branch, variables, collections);
+        }
+        for branch in &action.else_if_branches {
+            collect_expr_resources(&branch.condition, variables);
+            collect_action_resources(&branch.actions, variables, collections);
         }
         if let Some(branch) = &action.else_actions {
             collect_action_resources(branch, variables, collections);

@@ -106,7 +106,7 @@ export function figExportSettings(value: unknown, allowAbsolute = false): {
     if (item.contentsOnly === false) rowFields.contentsOnly = false
     if (item.colorProfile === 'SRGB') rowFields.colorProfile = 'SRGB'
     if (item.colorProfile === 'DISPLAY_P3' || item.colorProfile === 'DISPLAY_P3_V4') rowFields.colorProfile = 'DISPLAY_P3'
-    if (item.svgIdAttribute === true || item.svgIncludeId === true) rowFields.svgIncludeId = true
+    if (item.svgIDMode === 'ALWAYS' || item.svgIdAttribute === true || item.svgIncludeId === true) rowFields.svgIncludeId = true
     if (item.svgOutlineText === false) rowFields.svgOutlineText = false
     if (item.svgSimplifyStroke === false) rowFields.svgSimplifyStroke = false
     if (Object.keys(rowFields).length) retainedFields.push({ index: outIndex, fields: rowFields })

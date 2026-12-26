@@ -107,7 +107,9 @@ impl FigExporter<'_> {
                     }),
                 );
             }
-            if inter.trigger == "after-delay" {
+            if inter.trigger == "after-delay"
+                || (matches!(inter.trigger.as_str(), "hover" | "leave") && inter.delay_ms > 0)
+            {
                 event.insert(
                     "transitionTimeout".into(),
                     json!(inter.delay_ms as f64 / 1000.0),
@@ -160,6 +162,12 @@ impl FigExporter<'_> {
                     "condition": self.prototype_expr(expr)?,
                     "actions": self.prototype_actions(action.then_actions.as_deref().unwrap_or_default())?
                 })];
+                for branch in &action.else_if_branches {
+                    blocks.push(json!({
+                        "condition": self.prototype_expr(&branch.condition)?,
+                        "actions": self.prototype_actions(&branch.actions)?
+                    }));
+                }
                 if let Some(alternative) = action.else_actions.as_deref().filter(|a| !a.is_empty()) {
                     blocks.push(json!({ "actions": self.prototype_actions(alternative)? }));
                 }
@@ -323,6 +331,7 @@ impl FigExporter<'_> {
                     ],
                 )
             }
+            Expr::Call { .. } => return Err(invalid()),
         };
         Ok(
             json!({ "dataType": "EXPRESSION", "resolvedDataType": resolved, "value": {
@@ -391,8 +400,19 @@ impl FigExporter<'_> {
                 m.insert("connectionType".into(), json!("CLOSE"));
             }
             "open-link" => {
+                if a.url.is_none() && a.link_param.is_none() {
+                    return None;
+                }
                 m.insert("connectionType".into(), json!("URL"));
-                m.insert("connectionURL".into(), json!(a.url.as_deref()?));
+                if let Some(url) = a.url.as_deref() {
+                    m.insert("connectionURL".into(), json!(url));
+                }
+                if let Some(expr) = &a.link_param {
+                    m.insert(
+                        "linkParam".into(),
+                        self.prototype_expr_with_hint(expr, Some("string")).ok()?,
+                    );
+                }
                 if let Some(new_tab) = a.open_in_new_tab {
                     m.insert("openUrlInNewTab".into(), json!(new_tab));
                 }
@@ -441,6 +461,10 @@ impl FigExporter<'_> {
                         json!({ "guid": guid_json(cgid) }),
                     );
                     m.insert("targetVariableModeID".into(), guid_json(mgid));
+                    if let Some(node_id) = a.target_node_id.as_deref() {
+                        let tgid = *self.node_guids.get(node_id)?;
+                        m.insert("transitionNodeID".into(), guid_json(tgid));
+                    }
                 } else if let Some(vid) = var_id
                     && let Some(&vgid) = self.var_guids.get(vid)
                 {
@@ -518,10 +542,14 @@ impl FigExporter<'_> {
                 };
             if let Some(wire) = crate::fig_prototype::fig_easing_type(effective_curve, preset_hint)
             {
-                let spring_fn = a
-                    .spring_params
-                    .as_ref()
-                    .map(|sp| [sp.mass, sp.stiffness, sp.damping, 0.0]);
+                let spring_fn = a.spring_params.as_ref().map(|sp| {
+                    [
+                        sp.mass,
+                        sp.stiffness,
+                        sp.damping,
+                        sp.initial_velocity.unwrap_or(0.0),
+                    ]
+                });
                 (wire, spring_fn)
             } else if let Some(pair) = super::easing::transition_wire(Some(curve)) {
                 pair
@@ -533,10 +561,14 @@ impl FigExporter<'_> {
             let Some(wire) = crate::fig_prototype::fig_easing_type(None, preset) else {
                 return false;
             };
-            let spring_fn = a
-                .spring_params
-                .as_ref()
-                .map(|sp| [sp.mass, sp.stiffness, sp.damping, 0.0]);
+            let spring_fn = a.spring_params.as_ref().map(|sp| {
+                [
+                    sp.mass,
+                    sp.stiffness,
+                    sp.damping,
+                    sp.initial_velocity.unwrap_or(0.0),
+                ]
+            });
             (wire, spring_fn)
         } else {
             ("LINEAR", None)

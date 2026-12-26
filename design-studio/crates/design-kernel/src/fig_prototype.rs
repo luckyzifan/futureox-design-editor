@@ -68,6 +68,7 @@ pub fn install_fig_prototype(
             || record.get("prototypeStartNodeID").is_some()
             || record.get("prototypeInteractions").is_some()
             || record.get("prototypeDevice").is_some()
+            || record.get("prototypeBackgroundColor").is_some()
             || record.get("overlayPositionType").is_some()
             || record.get("overlayBackgroundInteraction").is_some()
             || record.get("overlayBackgroundAppearance").is_some()
@@ -271,10 +272,19 @@ pub fn install_fig_prototype(
             );
         }
     }
+    let display_p3 = doc
+        .color_management
+        .is_some_and(|cm| cm.document_space == crate::color::ColorSpace::DisplayP3);
     let mut stored_canvas_devices = serde_json::Map::new();
+    let mut stored_canvas_backgrounds = serde_json::Map::new();
     for (id, record) in records {
         if record.get("type").and_then(Value::as_str) != Some("CANVAS") {
             continue;
+        }
+        if let Some(raw_bg) = record.get("prototypeBackgroundColor")
+            && let Some(bg_str) = read_canvas_prototype_background_color(raw_bg, display_p3)
+        {
+            stored_canvas_backgrounds.insert(id.clone(), Value::String(bg_str));
         }
         let Some(raw_device) = record.get("prototypeDevice") else {
             continue;
@@ -283,16 +293,25 @@ pub fn install_fig_prototype(
             continue;
         };
         stored_canvas_devices.insert(id.clone(), device.clone());
-        if let Some(preset) = device_preset_from_figma(&device)
+        let preset = device_preset_from_figma(&device);
+        let is_landscape = device.get("rotation").and_then(Value::as_str) == Some("CCW_90");
+        if (preset.is_some() || is_landscape)
             && let Some(page) = doc.pages.iter().find(|page| page.id == *id)
         {
             let mut stack = page.children.clone();
             while let Some(frame_id) = stack.pop() {
                 if let Some(node) = doc.nodes.get_mut(&frame_id) {
                     if node.kind == "frame" && node.instance_origin.is_none() {
-                        node.bindings
-                            .entry("prototypeDevicePreset".into())
-                            .or_insert_with(|| preset.to_string());
+                        if let Some(preset) = preset {
+                            node.bindings
+                                .entry("prototypeDevicePreset".into())
+                                .or_insert_with(|| preset.to_string());
+                        }
+                        if is_landscape {
+                            node.bindings
+                                .entry("prototypeDeviceOrientation".into())
+                                .or_insert_with(|| "landscape".to_string());
+                        }
                     }
                     stack.extend(node.children.iter().cloned());
                 }
@@ -306,6 +325,15 @@ pub fn install_fig_prototype(
             .insert(
                 "figCanvasPrototypeDevices".into(),
                 Value::Object(stored_canvas_devices),
+            );
+    }
+    if !stored_canvas_backgrounds.is_empty() {
+        doc.design_system
+            .get_or_insert_with(Default::default)
+            .sketch_containers
+            .insert(
+                "figCanvasPrototypeBackgrounds".into(),
+                Value::Object(stored_canvas_backgrounds),
             );
     }
 
@@ -474,6 +502,9 @@ pub(crate) fn prototype_schema_floor(proto: &Prototype) -> u32 {
                 if let Some(branch) = &action.then_actions {
                     stack.extend(branch);
                 }
+                for branch in &action.else_if_branches {
+                    stack.extend(&branch.actions);
+                }
                 if let Some(branch) = &action.else_actions {
                     stack.extend(branch);
                 }
@@ -492,6 +523,8 @@ pub(crate) fn prototype_schema_floor(proto: &Prototype) -> u32 {
                     || action.expression.is_some()
                     || action.then_actions.is_some()
                     || action.else_actions.is_some()
+                    || !action.else_if_branches.is_empty()
+                    || action.link_param.is_some()
                 {
                     floor = floor.max(15);
                 }
@@ -895,7 +928,7 @@ fn playable_interaction(
     } else {
         None
     };
-    let delay_ms = if trigger == "after-delay" {
+    let delay_ms = if matches!(trigger, "after-delay" | "hover" | "leave") {
         match delay_ms(event) {
             Some(delay) => delay,
             None if event.get("transitionTimeout").is_none()
@@ -962,6 +995,8 @@ fn classify_trigger(trigger: &str, maintained: bool) -> Option<&'static str> {
         "MOUSE_DOWN" if maintained => "while-pressing",
         "MOUSE_DOWN" => "mouse-down",
         "MOUSE_UP" => "mouse-up",
+        "TOUCH_DOWN" => "touch-down",
+        "TOUCH_UP" => "touch-up",
         "DRAG" | "ON_DRAG" => "drag",
         "ON_HOVER" => "while-hovering",
         "ON_PRESS" => "while-pressing",
@@ -1022,27 +1057,49 @@ fn playable_action(
             });
         }
         "URL" | "OPEN_URL" | "OPEN_LINK" => {
-            if action.get("linkParam").is_some_and(|v| !v.is_null())
-                && action.get("connectionURL").is_none()
-                && action.get("url").is_none()
+            let link_param = if let Some(raw_param) = action
+                .get("linkParam")
+                .filter(|v| !v.is_null())
             {
-                return Err("dynamic linkParam URL is unsupported");
-            }
-            let raw_url = action
+                let (expr, expr_kind) = map_variable_expr(raw_param, ctx, 0, action_nodes)?;
+                if expr_kind != "string" {
+                    return Err("linkParam expression must evaluate to string");
+                }
+                if let crate::prototype_logic::Expr::Literal { value } = &expr
+                    && !value
+                        .as_str()
+                        .is_some_and(crate::prototype::valid_prototype_link_url)
+                {
+                    return Err("unsafe or unsupported URL scheme");
+                }
+                Some(expr)
+            } else {
+                None
+            };
+            let safe_url = match action
                 .get("connectionURL")
                 .or_else(|| action.get("url"))
                 .or_else(|| action.get("destinationUrl"))
                 .and_then(Value::as_str)
-                .ok_or("missing connectionURL")?;
-            let safe_url = crate::prototype::normalize_safe_prototype_url(raw_url)
-                .ok_or("unsafe or unsupported URL scheme")?;
+                .filter(|s| !s.is_empty())
+            {
+                Some(raw_url) => Some(
+                    crate::prototype::normalize_safe_prototype_url(raw_url)
+                        .ok_or("unsafe or unsupported URL scheme")?,
+                ),
+                None => None,
+            };
+            if safe_url.is_none() && link_param.is_none() {
+                return Err("missing connectionURL");
+            }
             let open_in_new_tab = action
                 .get("openUrlInNewTab")
                 .or_else(|| action.get("openInNewTab"))
                 .and_then(Value::as_bool);
             return Ok(Action {
                 kind: "open-link".into(),
-                url: Some(safe_url),
+                url: safe_url,
+                link_param,
                 open_in_new_tab,
                 ..Action::default()
             });
@@ -1255,10 +1312,30 @@ fn playable_set_variable_mode(
         .catalog
         .resolve_mode(&collection_id, mode_val)
         .ok_or("unresolved variable collection mode")?;
+    let target_node_id = if let Some(raw_target) = action
+        .get("transitionNodeID")
+        .or_else(|| action.get("targetNodeId"))
+        .or_else(|| action.get("targetNodeID"))
+        .filter(|v| !v.is_null())
+    {
+        let is_null_guid = raw_target
+            .get("sessionID")
+            .and_then(Value::as_u64)
+            == Some(u32::MAX as u64)
+            && raw_target.get("localID").and_then(Value::as_u64) == Some(u32::MAX as u64);
+        if is_null_guid {
+            None
+        } else {
+            Some((ctx.resolve)(raw_target).ok_or("unresolved target node")?)
+        }
+    } else {
+        None
+    };
     Ok(Action {
         kind: "set-variable".into(),
         target_variable_set_id: Some(collection_id),
         target_variable_mode_id: Some(mode_name),
+        target_node_id,
         ..Action::default()
     })
 }
@@ -1275,13 +1352,7 @@ fn playable_conditional(
         .and_then(Value::as_array)
         .filter(|b| !b.is_empty())
         .ok_or("missing conditionalActions")?;
-    // Figma's final unconditional block shares the depth of the last then
-    // branch. Only a condition introduces an if node in the native tree.
-    let has_else = blocks
-        .last()
-        .is_some_and(|b| b.get("condition").is_none_or(Value::is_null));
-    let arms = blocks.len() - usize::from(has_else);
-    if depth + arms > 16 {
+    if depth + 1 > 16 || blocks.len() > 33 {
         return Err("conditional branch depth exceeded");
     }
     let mut conditional_arms: Vec<(crate::prototype_logic::Expr, Vec<Action>)> = Vec::new();
@@ -1298,37 +1369,31 @@ fn playable_conditional(
             if expr_kind != "boolean" {
                 return Err("conditional expression must evaluate to boolean");
             }
-            let branch = playable_action_list(raw_actions, ctx, depth + 1 + idx, action_nodes)?;
+            let branch = playable_action_list(raw_actions, ctx, depth + 1, action_nodes)?;
             conditional_arms.push((expr, branch));
         } else {
             if idx + 1 != blocks.len() || conditional_arms.is_empty() {
                 return Err("invalid unconditional else placement");
             }
-            else_actions = playable_action_list(raw_actions, ctx, depth + idx, action_nodes)?;
+            else_actions = playable_action_list(raw_actions, ctx, depth + 1, action_nodes)?;
         }
     }
     if conditional_arms.is_empty() {
         return Err("conditional requires at least one condition");
     }
-    let mut current_else = else_actions;
-    while let Some((expr, then_branch)) = conditional_arms.pop() {
-        let folded = Action {
-            kind: "if".into(),
-            expression: Some(expr),
-            then_actions: Some(then_branch),
-            else_actions: Some(current_else),
-            ..Action::default()
-        };
-        if conditional_arms.is_empty() {
-            return Ok(folded);
-        }
-        *action_nodes += 1;
-        if *action_nodes > 256 {
-            return Err("action tree exceeds node budget");
-        }
-        current_else = vec![folded];
-    }
-    Err("empty conditional")
+    let mut iter = conditional_arms.into_iter();
+    let (primary_expr, primary_actions) = iter.next().ok_or("empty conditional")?;
+    let else_if_branches = iter
+        .map(|(condition, actions)| crate::prototype_logic::ConditionalBranch { condition, actions })
+        .collect();
+    Ok(Action {
+        kind: "if".into(),
+        expression: Some(primary_expr),
+        then_actions: Some(primary_actions),
+        else_if_branches,
+        else_actions: Some(else_actions),
+        ..Action::default()
+    })
 }
 
 fn is_expr_or_alias_data(data: &Value) -> bool {
@@ -1762,10 +1827,16 @@ fn spring_params_for_source(kind: &str, source: &Value) -> Option<crate::prototy
     {
         return None;
     }
+    let initial_velocity = arr
+        .get(3)
+        .and_then(Value::as_f64)
+        .map(clean)
+        .filter(|v| v.is_finite() && v.abs() <= 1e6 && *v != 0.0);
     Some(crate::prototype::SpringParams {
         mass,
         stiffness,
         damping,
+        initial_velocity,
     })
 }
 
@@ -2518,6 +2589,89 @@ fn device_from_preset_id(id: &str) -> Option<Value> {
     }))
 }
 
+pub(crate) fn read_canvas_prototype_background_color(
+    raw: &Value,
+    display_p3: bool,
+) -> Option<String> {
+    let obj = raw.as_object()?;
+    let channel = |key: &str| {
+        obj.get(key)
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite() && (0.0..=1.0).contains(v))
+    };
+    let r = channel("r")?;
+    let g = channel("g")?;
+    let b = channel("b")?;
+    let a = match obj.get("a") {
+        None => 1.0,
+        Some(v) => v
+            .as_f64()
+            .filter(|val| val.is_finite() && (0.0..=1.0).contains(val))?,
+    };
+    if !display_p3
+        && (a - 1.0).abs() < 1e-6
+        && [r, g, b]
+            .iter()
+            .all(|v| ((v * 255.0).round() / 255.0 - *v).abs() < 1e-6)
+    {
+        let [rb, gb, bb] = [r, g, b].map(|v| (v * 255.0).round() as u8);
+        Some(format!("#{rb:02x}{gb:02x}{bb:02x}"))
+    } else {
+        let space = if display_p3 { "display-p3" } else { "srgb" };
+        Some(format!("color({space} {r} {g} {b} / {a})"))
+    }
+}
+
+pub(crate) fn canvas_prototype_background_color(
+    doc: &Document,
+    page: &crate::scene::Page,
+) -> Option<Value> {
+    let mut stack = page.children.clone();
+    let mut authored_bg: Option<&str> = None;
+    while let Some(id) = stack.pop() {
+        let Some(node) = doc.nodes.get(&id) else {
+            continue;
+        };
+        if node.instance_origin.is_none()
+            && node.kind == "frame"
+            && let Some(bg) = crate::interop::sketch_binding(doc, node, "prototypeBackgroundColor")
+        {
+            authored_bg = Some(bg);
+            break;
+        }
+        stack.extend(node.children.iter().cloned());
+    }
+    let raw = authored_bg.or_else(|| {
+        doc.design_system
+            .as_ref()
+            .and_then(|system| {
+                system
+                    .sketch_containers
+                    .get("figCanvasPrototypeBackgrounds")
+            })
+            .and_then(|bgs| bgs.get(&page.id))
+            .and_then(Value::as_str)
+    })?;
+    let settings = doc.color_management.unwrap_or_default();
+    let (space, rgb, alpha) = crate::color::parse(raw, settings.document_space).ok()?;
+    let target = if settings.document_space == crate::color::ColorSpace::DisplayP3 {
+        crate::color::ColorSpace::DisplayP3
+    } else {
+        crate::color::ColorSpace::Srgb
+    };
+    let [r, g, b] = if space == target {
+        rgb
+    } else {
+        settings.from_working(settings.to_working(rgb, space), target)
+    };
+    Some(json!({
+        "r": r.clamp(0.0, 1.0),
+        "g": g.clamp(0.0, 1.0),
+        "b": b.clamp(0.0, 1.0),
+        "a": alpha.clamp(0.0, 1.0),
+    }))
+}
+
 pub(crate) fn canvas_prototype_device(doc: &Document, page: &crate::scene::Page) -> Option<Value> {
     let stored = doc
         .design_system
@@ -2526,32 +2680,63 @@ pub(crate) fn canvas_prototype_device(doc: &Document, page: &crate::scene::Page)
         .and_then(|devices| devices.get(&page.id))
         .and_then(read_canvas_prototype_device);
     let stored_preset = stored.as_ref().and_then(device_preset_from_figma);
+    let stored_rotation: Option<&'static str> = stored
+        .as_ref()
+        .and_then(|d| d.get("rotation"))
+        .and_then(Value::as_str)
+        .and_then(|r| match r {
+            "CCW_90" => Some("CCW_90"),
+            "NONE" => Some("NONE"),
+            _ => None,
+        });
     let mut presets: Vec<&str> = Vec::new();
+    let mut explicit_rotation: Option<&str> = None;
     let mut stack = page.children.clone();
     while let Some(id) = stack.pop() {
         let Some(node) = doc.nodes.get(&id) else {
             continue;
         };
-        if node.instance_origin.is_none()
-            && node.kind == "frame"
-            && let Some(preset) = crate::interop::sketch_binding(doc, node, "prototypeDevicePreset")
-        {
-            presets.push(preset);
+        if node.instance_origin.is_none() && node.kind == "frame" {
+            if let Some(preset) = crate::interop::sketch_binding(doc, node, "prototypeDevicePreset")
+            {
+                presets.push(preset);
+            }
+            if explicit_rotation.is_none()
+                && let Some(orient) =
+                    crate::interop::sketch_binding(doc, node, "prototypeDeviceOrientation")
+            {
+                explicit_rotation = match orient {
+                    "landscape" | "CCW_90" => Some("CCW_90"),
+                    "portrait" | "NONE" => Some("NONE"),
+                    _ => None,
+                };
+            }
         }
         stack.extend(node.children.iter().cloned());
     }
+    let apply_rotation = |mut device: Value| -> Value {
+        if let Some(rot) = explicit_rotation.or(stored_rotation)
+            && let Some(obj) = device.as_object_mut()
+        {
+            obj.insert("rotation".into(), Value::String(rot.to_string()));
+        }
+        device
+    };
     if let Some(&changed) = presets.iter().find(|&&p| Some(p) != stored_preset) {
         if let Some(device) = device_from_preset_id(changed) {
-            return Some(device);
+            return Some(apply_rotation(device));
         }
         if changed == "none" {
             return None;
         }
     }
     if let Some(stored) = stored {
-        return Some(stored);
+        return Some(apply_rotation(stored));
     }
-    presets.into_iter().find_map(device_from_preset_id)
+    presets
+        .into_iter()
+        .find_map(device_from_preset_id)
+        .map(apply_rotation)
 }
 
 #[cfg(test)]

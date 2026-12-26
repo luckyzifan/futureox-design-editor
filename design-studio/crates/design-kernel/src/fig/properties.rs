@@ -154,20 +154,121 @@ fn export_settings_impl(value: &Value, allow_absolute: bool) -> (Vec<ExportSetti
                 abs_entry,
             ))
         })();
-        // These fields are the executable preset. Other options that
-        // change the exported file must stay incomplete instead of looking done.
-        incomplete |= parsed.is_none() || item.get("useAbsoluteBounds").is_some_and(|value| !value.is_boolean()) || item["contentsOnly"] == false ||
-            item.get("colorProfile").is_some_and(|p| p != "DOCUMENT") ||
-            item["svgOutlineText"] == true || item["svgAnimated"] == true ||
-            item["svgForceStrokeMasks"] == true || item["svgDataName"] == true ||
-            item["useBicubicSampler"] == true;
+        let mut row_fields = Map::new();
+        let mut unsupported_option = item
+            .get("useAbsoluteBounds")
+            .is_some_and(|value| !value.is_boolean())
+            || item["svgAnimated"] == true
+            || item["svgForceStrokeMasks"] == true
+            || item["svgDataName"] == true
+            || item["useBicubicSampler"] == true;
+        if let Some(contents_only) = item.get("contentsOnly") {
+            match contents_only.as_bool() {
+                Some(false) => {
+                    if allow_absolute {
+                        row_fields.insert("contentsOnly".into(), Value::Bool(false));
+                    } else {
+                        unsupported_option = true;
+                    }
+                }
+                Some(true) => {}
+                None => unsupported_option = true,
+            }
+        }
+        if let Some(profile) = item.get("colorProfile") {
+            match profile.as_str() {
+                Some("DOCUMENT") => {}
+                Some("SRGB") => {
+                    if allow_absolute {
+                        row_fields.insert("colorProfile".into(), Value::String("SRGB".into()));
+                    } else {
+                        unsupported_option = true;
+                    }
+                }
+                Some("DISPLAY_P3" | "DISPLAY_P3_V4") => {
+                    if allow_absolute {
+                        row_fields
+                            .insert("colorProfile".into(), Value::String("DISPLAY_P3".into()));
+                    } else {
+                        unsupported_option = true;
+                    }
+                }
+                _ => unsupported_option = true,
+            }
+        }
+        if let Some(outline) = item.get("svgOutlineText") {
+            match outline.as_bool() {
+                Some(false) => {
+                    if allow_absolute {
+                        row_fields.insert("svgOutlineText".into(), Value::Bool(false));
+                    } else {
+                        unsupported_option = true;
+                    }
+                }
+                Some(true) => {
+                    if !allow_absolute {
+                        unsupported_option = true;
+                    }
+                }
+                None => unsupported_option = true,
+            }
+        }
+        if let Some(id_mode) = item.get("svgIDMode") {
+            match id_mode.as_str() {
+                Some("IF_NEEDED") => {}
+                Some("ALWAYS") => {
+                    if allow_absolute {
+                        row_fields.insert("svgIncludeId".into(), Value::Bool(true));
+                    } else {
+                        unsupported_option = true;
+                    }
+                }
+                _ => unsupported_option = true,
+            }
+        }
+        for id_key in ["svgIdAttribute", "svgIncludeId"] {
+            if let Some(flag) = item.get(id_key) {
+                match flag.as_bool() {
+                    Some(true) => {
+                        if allow_absolute {
+                            row_fields.insert("svgIncludeId".into(), Value::Bool(true));
+                        } else {
+                            unsupported_option = true;
+                        }
+                    }
+                    Some(false) => {}
+                    None => unsupported_option = true,
+                }
+            }
+        }
+        if let Some(simplify) = item.get("svgSimplifyStroke") {
+            match simplify.as_bool() {
+                Some(false) => {
+                    if allow_absolute {
+                        row_fields.insert("svgSimplifyStroke".into(), Value::Bool(false));
+                    } else {
+                        unsupported_option = true;
+                    }
+                }
+                Some(true) => {}
+                None => unsupported_option = true,
+            }
+        }
+        incomplete |= parsed.is_none() || unsupported_option;
         if let Some((setting, abs_entry)) = parsed {
             let out_index = settings.len();
-            settings.push(setting);
+            if setting.include_bounding_box == Some(true) && allow_absolute {
+                row_fields.insert("useAbsoluteBounds".into(), Value::Bool(true));
+            }
             if let Some((abs_px, scale_type)) = abs_entry {
+                row_fields.insert("absoluteSize".into(), serde_json::json!(abs_px));
+                row_fields.insert("visibleScaleType".into(), serde_json::json!(scale_type));
+            }
+            settings.push(setting);
+            if !row_fields.is_empty() {
                 retained_fields.push(serde_json::json!({
                     "index": out_index,
-                    "fields": { "absoluteSize": abs_px, "visibleScaleType": scale_type }
+                    "fields": Value::Object(row_fields)
                 }));
             }
         }

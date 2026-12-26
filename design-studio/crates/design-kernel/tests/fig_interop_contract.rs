@@ -1871,6 +1871,13 @@ fn svg_outline_text_and_bicubic_export_presets_stay_incomplete() {
     }]}));
     assert!(!untranslated(&document_png, "fig-1-3").contains("exportSettings"));
 
+    let svg_clean = import(json!({"exportSettings":[{
+        "imageType":"SVG","suffix":"","constraint":{"type":"CONTENT_SCALE","value":1},
+        "svgOutlineText":true,"svgIDMode":"ALWAYS","contentsOnly":false,
+        "useAbsoluteBounds":false,"colorProfile":"SRGB","useBicubicSampler":false
+    }]}));
+    assert!(!untranslated(&svg_clean, "fig-1-3").contains("exportSettings"));
+
     let bytes =
         include_bytes!("../../../../testing/fixtures/design/figma-materials-native-2026-10-08.fig");
     let materials = fig::import_fig_native(bytes).unwrap();
@@ -1880,9 +1887,9 @@ fn svg_outline_text_and_bicubic_export_presets_stay_incomplete() {
         .values()
         .filter(|node| untranslated(&materials, &node.id).contains("exportSettings(partial)"))
         .count();
-    // 53 sRGB PNG presets were already partial. The fixture also has one
-    // DOCUMENT PNG with bicubic sampling and one SVG preset that outlines text.
-    assert_eq!(partial, 55);
+    // 53 sRGB PNG presets and svgOutlineText are now retained cleanly; only the
+    // two presets with useBicubicSampler=true remain partial.
+    assert_eq!(partial, 2);
 }
 
 fn solid(r: f64, g: f64, b: f64) -> Value {

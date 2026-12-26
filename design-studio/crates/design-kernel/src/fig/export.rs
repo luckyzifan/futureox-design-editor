@@ -30,6 +30,7 @@ mod attribution;
 pub(crate) use attribution::{export_fig_relaxed_report_owned, export_fig_report_owned};
 mod compat;
 mod easing;
+mod export_settings;
 mod override_styles;
 mod overlay;
 mod overrides;
@@ -2912,89 +2913,7 @@ impl<'a> FigExporter<'a> {
         }
 
         // Export Settings
-        let preset_note = has_fig_node_untranslated(self.doc, n, "exportSettings")
-            || has_fig_node_untranslated(self.doc, n, "导出预设");
-        if !n.export_settings.is_empty() {
-            let format_fields: Option<Vec<Value>> =
-                crate::interop::sketch_binding(self.doc, n, "sketchExportFormatFields")
-                    .and_then(|raw| serde_json::from_str(raw).ok());
-            let mut preset_options_omitted = preset_note;
-            if let Some(list) = format_fields.as_ref() {
-                for entry in list {
-                    if let Some(fields) = entry.get("fields").and_then(Value::as_object) {
-                        if fields.keys().any(|key| {
-                            !matches!(
-                                key.as_str(),
-                                "absoluteSize" | "visibleScaleType" | "useAbsoluteBounds"
-                            )
-                        }) {
-                            preset_options_omitted = true;
-                        }
-                    }
-                }
-            }
-            let exps: Vec<Value> = n
-                .export_settings
-                .iter()
-                .enumerate()
-                .filter_map(|(index, es)| {
-                    let img_type = match es.format.to_ascii_lowercase().as_str() {
-                        "png" => "PNG",
-                        "jpg" | "jpeg" => "JPG",
-                        "svg" => "SVG",
-                        "pdf" | "pdf-vector" => "PDF",
-                        _ => {
-                            self.omitted_preset_formats
-                                .insert(es.format.to_ascii_uppercase());
-                            return None;
-                        }
-                    };
-                    let constraint = if es.scale == 0. {
-                        let fields = format_fields
-                            .as_ref()
-                            .and_then(|list| {
-                                list.iter()
-                                    .find(|entry| entry["index"].as_u64() == Some(index as u64))
-                            })
-                            .and_then(|entry| entry.get("fields"));
-                        let abs = fields
-                            .and_then(|f| f.get("absoluteSize"))
-                            .and_then(Value::as_f64);
-                        let stype = fields
-                            .and_then(|f| f.get("visibleScaleType"))
-                            .and_then(Value::as_u64);
-                        match (stype, abs) {
-                            (Some(1), Some(px)) if px > 0. => {
-                                json!({ "type": "CONTENT_WIDTH", "value": px })
-                            }
-                            (Some(2), Some(px)) if px > 0. => {
-                                json!({ "type": "CONTENT_HEIGHT", "value": px })
-                            }
-                            _ => json!({ "type": "CONTENT_SCALE", "value": es.scale }),
-                        }
-                    } else {
-                        json!({ "type": "CONTENT_SCALE", "value": es.scale })
-                    };
-                    let mut setting = json!({
-                        "suffix": es.suffix,
-                        "imageType": img_type,
-                        "constraint": constraint,
-                    });
-                    if es.include_bounding_box == Some(true) {
-                        setting["useAbsoluteBounds"] = Value::Bool(true);
-                    }
-                    Some(setting)
-                })
-                .collect();
-            if !exps.is_empty() {
-                m.insert("exportSettings".into(), Value::Array(exps));
-            }
-            if preset_options_omitted {
-                self.note_fidelity("export-preset-options-not-expressible-in-fig", "exportSettings", Some(&n.id));
-            }
-        } else if preset_note {
-            self.note_fidelity("export-preset-options-not-expressible-in-fig", "exportSettings", Some(&n.id));
-        }
+        self.encode_node_export_settings(n, &mut m);
 
         // Spatial 3D effects (scene3d / transform3d / transformOrigin)
         if let Some(sp) = &n.spatial {
