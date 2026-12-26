@@ -29,7 +29,14 @@ fn page_leaf_delete_stages_metadata_and_store_before_commit() {
     assert!(api.undo().unwrap());
     assert_eq!(api.document_json(), appended);
     assert!(!api.node_exists(handle));
+    assert!(api.derived.get().is_none());
+    let fresh = api.node_handle("remove-me");
+    let sibling = api.node_handle("f1");
+    assert!(api.node_exists(fresh));
     assert!(api.redo().unwrap());
+    assert!(!api.node_exists(fresh));
+    assert!(api.node_exists(sibling));
+    assert!(api.derived.get().is_none());
     assert_eq!(api.document_json(), original);
 }
 

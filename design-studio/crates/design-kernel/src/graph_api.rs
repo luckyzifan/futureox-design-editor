@@ -208,14 +208,26 @@ impl GraphApi {
     }
 
     fn retire_missing_handles(&mut self) {
-        // Keep existing identities, retire removed ones; never reset generations.
+        // Replaying a structural edit must not build the whole parent index
+        // just to check handles. Most editor history graphs have no handles.
+        // Resolve a page set lazily only on the first missing node.
         let stale: Vec<_> = {
-            let derived = self.derived();
+            let mut pages = None;
             self.nodes
                 .handles()
                 .filter(|h| {
                     self.nodes.get(*h).is_some_and(|id| {
-                        self.store.get(id).is_none() && !derived.page_by_id.contains_key(id)
+                        if self.store.get(id).is_some() {
+                            return false;
+                        }
+                        if let Some(index) = self.derived.get() {
+                            return !index.page_by_id.contains_key(id);
+                        }
+                        let ids = pages.get_or_insert_with(|| {
+                            self.base.pages.iter().map(|page| page.id.as_str())
+                                .collect::<std::collections::HashSet<_>>()
+                        });
+                        !ids.contains(id.as_str())
                     })
                 })
                 .collect()
