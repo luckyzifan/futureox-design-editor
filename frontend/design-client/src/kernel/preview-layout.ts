@@ -1,8 +1,27 @@
 import type { DesignDocument, DesignNode } from '../model'
 import { produceDocumentDraft, shareDocument } from '../document-patch'
 import { connectorIntoSubtree } from '../page-edit-scope'
+import { hasSketchLayoutMetadata } from '../sketch-node-bindings'
 import { kernelLayout, pickingGeometryEpoch } from './picking'
 import { produceBoundedResizeDraft } from './resize-preview-draft'
+
+const SKETCH_TEXT_LAYOUT_METADATA_KEYS = [
+  'sketchLineSpacingBehaviour',
+  'sketchSourceStyleFontDescriptor',
+  'sketchSourceFonts',
+] as const
+
+function hasSketchTextLayoutMetadata(document: DesignDocument, node: DesignNode): boolean {
+  if (node.kind !== 'text') return false
+  const containers = document.designSystem?.sketchContainers
+  if (!containers) return false
+  const textLayouts = containers.textSourceLayouts as Record<string, unknown> | undefined
+  if (textLayouts && Object.hasOwn(textLayouts, node.id)) return true
+  const metadata = containers.nodeMetadata as Record<string, { bindings?: Record<string, unknown> }> | undefined
+  const bindings = metadata?.[node.id]?.bindings
+  return !!bindings && typeof bindings === 'object' &&
+    SKETCH_TEXT_LAYOUT_METADATA_KEYS.some(key => typeof bindings[key] === 'string')
+}
 
 /** One pointer transaction owns this topology. Dimensions still pass through
  * the existing Rust layout/constraint/Boolean resolver, on complete independent
@@ -20,7 +39,8 @@ export class PreviewLayout {
       if (n.component || n.componentSet || n.instance || n.instanceOrigin || n.componentKey != null ||
           n.connector || n.textPath || n.repeat || n.board || n.booleanOperation ||
           Object.keys(n.bindings || {}).length || Object.keys(n.styleRefs || {}).length ||
-          Object.keys(n.variableModes || {}).length) bad.add(n.id)
+          Object.keys(n.variableModes || {}).length ||
+          hasSketchLayoutMetadata(base, n.id) || hasSketchTextLayoutMetadata(base, n)) bad.add(n.id)
     }
     if (!this.eligible) return
     const visit = (id: string, root: string) => {

@@ -847,3 +847,87 @@ test('get_comments filters local review threads by frameID and sectionID and rej
   assert.equal((await facade.callTool('get_comments', { unread: true })).error.code, 'unsupported_filter')
   assert.equal((await facade.callTool('get_comments', { unread: 'yes' })).error.code, 'invalid_params')
 })
+
+test('#7358 get_layer_tree_summary excludes external library, Figma internal, and Sketch auxiliary pages on both full and direct lookups', async () => {
+  const fullDoc = {
+    id: doc.id,
+    name: 'Hidden pages fixture',
+    nodeCount: 4,
+    pages: [
+      { id: 'page-1', name: 'Main Page', children: ['frame-1'] },
+      { id: 'page-lib', name: 'Library • Design Kit', children: ['lib-comp-1'] },
+      { id: 'page-internal', name: 'Internal', children: ['int-comp-1'] },
+      { id: 'page-aux', name: 'Templates Auxiliary', children: ['aux-frame-1'] },
+    ],
+    nodes: {
+      'frame-1': { id: 'frame-1', name: 'Home', kind: 'frame', transform: [1, 0, 0, 1, 0, 0], width: 375, height: 812, children: [] },
+      'lib-comp-1': { id: 'lib-comp-1', name: 'LibButton', kind: 'frame', transform: [1, 0, 0, 1, 0, 0], width: 100, height: 40, component: {}, children: [] },
+      'int-comp-1': { id: 'int-comp-1', name: 'InternalMaster', kind: 'frame', transform: [1, 0, 0, 1, 0, 0], width: 100, height: 40, component: {}, children: [] },
+      'aux-frame-1': { id: 'aux-frame-1', name: 'AuxTemplate', kind: 'frame', transform: [1, 0, 0, 1, 0, 0], width: 200, height: 200, children: [] },
+    },
+    designSystem: {
+      libraries: {
+        'lib-kit': { name: 'Design Kit', pageId: 'page-lib', componentIds: ['lib-comp-1'] },
+      },
+      sketchContainers: {
+        figDocument: { source: 'figma', internalPages: ['page-internal'] },
+        sketchAuxiliaryPages: { 'page-aux': 'Templates Auxiliary' },
+      },
+    },
+  }
+  const facade = new SketchCompatibilityBackend({ connect: async () => native({ ...success, result: fullDoc }).backend })
+
+  // Full traversal only exposes user page-1 and its nodes.
+  const all = await facade.callTool('get_layer_tree_summary', { targetDocumentID: doc.id, expectedSession: 5, expectedRevision: 9 })
+  assert.equal(all.ok, true)
+  assert.equal(all.result.visited, 1)
+  assert.match(all.result.text, /Page "Main Page" id=page-1/)
+  assert.match(all.result.text, /id=frame-1/)
+  assert.doesNotMatch(all.result.text, /page-lib|LibButton|lib-comp-1/)
+  assert.doesNotMatch(all.result.text, /page-internal|InternalMaster|int-comp-1/)
+  assert.doesNotMatch(all.result.text, /page-aux|AuxTemplate|aux-frame-1/)
+
+  // Direct user page & node lookups succeed.
+  const directUserPage = await facade.callTool('get_layer_tree_summary', { pageID: 'page-1' })
+  assert.equal(directUserPage.ok, true)
+  assert.equal(directUserPage.result.visited, 1)
+  const directUserNode = await facade.callTool('get_layer_tree_summary', { layerID: 'frame-1' })
+  assert.equal(directUserNode.ok, true)
+  assert.equal(directUserNode.result.visited, 1)
+
+  // Direct pageID lookups for hidden/read-only pages return not_found.
+  for (const pageID of ['page-lib', 'page-internal', 'page-aux']) {
+    const res = await facade.callTool('get_layer_tree_summary', { pageID })
+    assert.equal(res.ok, false)
+    assert.equal(res.error.code, 'not_found')
+  }
+
+  // Direct layerID and rootID lookups for nodes inside hidden/read-only pages return not_found.
+  for (const hiddenNodeId of ['lib-comp-1', 'int-comp-1', 'aux-frame-1']) {
+    const byLayer = await facade.callTool('get_layer_tree_summary', { layerID: hiddenNodeId })
+    assert.equal(byLayer.ok, false)
+    assert.equal(byLayer.error.code, 'not_found')
+    const byRoot = await facade.callTool('get_layer_tree_summary', { rootID: hiddenNodeId })
+    assert.equal(byRoot.ok, false)
+    assert.equal(byRoot.error.code, 'not_found')
+  }
+
+  // Full snapshot completeness check still validates hidden pages and malformed metadata fails closed.
+  const badSnapshots = [
+    { ...fullDoc, nodeCount: 1 },
+    { ...fullDoc, nodes: { ...fullDoc.nodes, 'lib-comp-1': { ...fullDoc.nodes['lib-comp-1'], id: 'wrong' } } },
+    { ...fullDoc, designSystem: [] },
+    { ...fullDoc, designSystem: { libraries: [] } },
+    { ...fullDoc, designSystem: { libraries: { bad: { name: 'Bad', pageId: '' } } } },
+    { ...fullDoc, designSystem: { sketchContainers: [] } },
+    { ...fullDoc, designSystem: { sketchContainers: { figDocument: [] } } },
+    { ...fullDoc, designSystem: { sketchContainers: { figDocument: { internalPages: [''] } } } },
+    { ...fullDoc, designSystem: { sketchContainers: { sketchAuxiliaryPages: [] } } },
+  ]
+  for (const badDoc of badSnapshots) {
+    const badFacade = new SketchCompatibilityBackend({ connect: async () => native({ ...success, result: badDoc }).backend })
+    const res = await badFacade.callTool('get_layer_tree_summary', {})
+    assert.equal(res.ok, false)
+    assert.equal(res.error.code, 'invalid_document_snapshot')
+  }
+})

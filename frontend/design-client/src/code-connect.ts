@@ -1,4 +1,5 @@
 import { desktopBridge } from './desktop'
+import { protectedPageIds } from './fig-document'
 import { allParents, type ParentMap } from './geometry'
 import type { DesignDocument, DesignNode } from './model'
 
@@ -89,11 +90,25 @@ export function requestOpenCodeConnect(options?: { nodeId?: string }) {
 }
 
 function identityFor(node: DesignNode | undefined): { componentId: string; role: CodeConnectRole } | null {
-  if (!node) return null
+  if (!node || node.instanceOrigin) return null
   if (node.instance && typeof node.instance.componentId === 'string' && node.instance.componentId) {
     return { componentId: node.instance.componentId, role: 'instance' }
   }
   if (node.component || node.componentSet === true) return { componentId: node.id, role: 'component' }
+  return null
+}
+
+function componentReferenceError(
+  document: DesignDocument,
+  identity: { componentId: string; role: CodeConnectRole },
+): 'node_missing' | 'component_mismatch' | null {
+  if (identity.role !== 'instance') return null
+  const component = document.nodes[identity.componentId]
+  if (!component) return 'node_missing'
+  const componentIdentity = identityFor(component)
+  if (!componentIdentity || componentIdentity.role !== 'component' || componentIdentity.componentId !== identity.componentId) {
+    return 'component_mismatch'
+  }
   return null
 }
 
@@ -120,7 +135,7 @@ function targetFor(
   parents: ParentMap,
   identity = identityFor(node),
 ): CodeConnectTarget | null {
-  if (!identity) return null
+  if (!identity || componentReferenceError(document, identity) !== null) return null
   const name = typeof node.name === 'string' && node.name.trim() ? node.name : node.id
   const componentSetId = owningComponentSetId(document, identity.componentId, parents)
   return {
@@ -207,7 +222,8 @@ export function codeConnectSelectionTarget(
   return null
 }
 
-/** Bounded list of the current document's components, component sets, and instances. */
+/** Bounded list of the current document's user-page components, component sets,
+ * and instances, excluding hidden/read-only pages and volatile instanceOrigin layers. */
 export function collectCodeConnectTargets(
   document: DesignDocument,
   limit: number = CODE_CONNECT_LIMITS.maxTargets,
@@ -215,16 +231,31 @@ export function collectCodeConnectTargets(
   const cap = Math.max(0, Math.min(CODE_CONNECT_LIMITS.maxTargets, Math.floor(Number.isFinite(limit) ? limit : CODE_CONNECT_LIMITS.maxTargets)))
   const targets: CodeConnectTarget[] = []
   const tree = allParents(document)
+  const hiddenPages = protectedPageIds(document)
+  const visited = new Set<string>()
   let total = 0
-  for (const id of Object.keys(document.nodes)) {
-    const node = document.nodes[id]
-    if (!node) continue
-    const identity = identityFor(node)
-    if (!identity) continue
-    total += 1
-    if (targets.length >= cap) continue
-    const target = targetFor(document, node, tree, identity)
-    if (target) targets.push(target)
+  for (const page of document.pages) {
+    if (hiddenPages.has(page.id)) continue
+    const stack: string[] = []
+    for (let index = page.children.length - 1; index >= 0; index--) {
+      stack.push(page.children[index])
+    }
+    while (stack.length) {
+      const id = stack.pop()
+      if (!id || visited.has(id)) continue
+      visited.add(id)
+      const node = document.nodes[id]
+      if (!node) continue
+      for (let index = node.children.length - 1; index >= 0; index--) {
+        stack.push(node.children[index])
+      }
+      const identity = identityFor(node)
+      if (!identity || componentReferenceError(document, identity) !== null) continue
+      total += 1
+      if (targets.length >= cap) continue
+      const target = targetFor(document, node, tree, identity)
+      if (target) targets.push(target)
+    }
   }
   return { targets, total, truncated: total > targets.length }
 }
@@ -248,14 +279,8 @@ export function codeConnectMappingReferenceStatus(document: DesignDocument, mapp
   if (!mapping.componentId || identity.componentId !== mapping.componentId) {
     return { valid: false, reason: 'component_mismatch' }
   }
-  if (identity.role === 'instance') {
-    const component = document.nodes[identity.componentId]
-    if (!component) return { valid: false, reason: 'node_missing' }
-    const componentIdentity = identityFor(component)
-    if (!componentIdentity || componentIdentity.role !== 'component' || componentIdentity.componentId !== identity.componentId) {
-      return { valid: false, reason: 'component_mismatch' }
-    }
-  }
+  const refError = componentReferenceError(document, identity)
+  if (refError) return { valid: false, reason: refError }
   return { valid: true }
 }
 
@@ -321,13 +346,16 @@ function validateCodeConnectDraft(document: DesignDocument, input: CodeConnectDr
   if (typeof nodeId !== 'string' || !nodeId.trim() || nodeId.length > CODE_CONNECT_LIMITS.maxNodeId) {
     return { ok: false, code: 'invalid_field', field: 'nodeId' }
   }
-  if (typeof label !== 'string' || !label.trim() || label.length > CODE_CONNECT_LIMITS.maxLabel) {
+  const trimmedLabel = typeof label === 'string' ? label.trim() : ''
+  if (typeof label !== 'string' || !trimmedLabel || label.length > CODE_CONNECT_LIMITS.maxLabel) {
     return { ok: false, code: 'invalid_field', field: 'label' }
   }
-  if (typeof componentName !== 'string' || !componentName.trim() || componentName.length > CODE_CONNECT_LIMITS.maxComponentName) {
+  const trimmedComponentName = typeof componentName === 'string' ? componentName.trim() : ''
+  if (typeof componentName !== 'string' || !trimmedComponentName || componentName.length > CODE_CONNECT_LIMITS.maxComponentName) {
     return { ok: false, code: 'invalid_field', field: 'componentName' }
   }
-  if (typeof source !== 'string' || !source.trim() || source.length > CODE_CONNECT_LIMITS.maxSource) {
+  const trimmedSource = typeof source === 'string' ? source.trim() : ''
+  if (typeof source !== 'string' || !trimmedSource || source.length > CODE_CONNECT_LIMITS.maxSource) {
     return { ok: false, code: 'invalid_field', field: 'source' }
   }
   let snippet = ''
@@ -342,7 +370,19 @@ function validateCodeConnectDraft(document: DesignDocument, input: CodeConnectDr
   if (!node) return { ok: false, code: 'not_found', field: 'nodeId' }
   const identity = identityFor(node)
   if (!identity) return { ok: false, code: 'not_a_component', field: 'nodeId' }
-  return { ok: true, nodeId, label, componentName, source, snippet, ...identity }
+  const refError = componentReferenceError(document, identity)
+  if (refError) {
+    return { ok: false, code: refError === 'node_missing' ? 'not_found' : 'not_a_component', field: 'nodeId' }
+  }
+  return {
+    ok: true,
+    nodeId,
+    label: trimmedLabel,
+    componentName: trimmedComponentName,
+    source: trimmedSource,
+    snippet,
+    ...identity,
+  }
 }
 
 export function saveCodeConnectMapping(

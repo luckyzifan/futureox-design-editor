@@ -24,6 +24,27 @@ export const sketchInheritedCopyBindings = [
   sketchOrdinaryGroupBinding,
 ] as const
 
+/** Sketch layout and constraint receipts that live in `nodeMetadata` and are
+ * read by Rust `layout::resolve` (see `interop::metadata::sketch_binding`). */
+export const sketchLayoutReceiptBindings = [
+  'sketchSmartLayout',
+  'sketchLegacyConstraints',
+  'sketchFixedUnpinnedAxes',
+  'sketchStack',
+  'sketchModernLayout',
+  'sketchSourceTransform',
+  'sketchInferredGroupLayout',
+  'sketchResponsiveSymbolInstance',
+] as const
+
+export function hasSketchLayoutMetadata(document: DesignDocument, nodeId: string): boolean {
+  const metadata = document.designSystem?.sketchContainers?.nodeMetadata as
+    Record<string, { bindings?: Record<string, unknown> }> | undefined
+  const bindings = metadata?.[nodeId]?.bindings
+  if (!bindings || typeof bindings !== 'object') return false
+  return sketchLayoutReceiptBindings.some(key => typeof bindings[key] === 'string')
+}
+
 export function readSketchNodeBinding(document: DesignDocument, node: DesignNode, key: string): string | undefined {
   const metadata = document.designSystem?.sketchContainers?.nodeMetadata as
     Record<string, { bindings?: Record<string, unknown> }> | undefined

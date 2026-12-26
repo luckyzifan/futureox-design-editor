@@ -163,6 +163,7 @@ export function rebaseNodeLocalGeometryAnimations(
   const syncNetwork = options.syncNetwork !== false
   let needsSchema4 = false
   let needsSchema10 = false
+  let needsSchema16 = false
 
   const rebasePoseKeyframes = (keyframes: Keyframe[] | undefined) => {
     if (!keyframes?.length) return
@@ -202,6 +203,10 @@ export function rebaseNodeLocalGeometryAnimations(
         if (kindChanged) {
           kf.value.radii = [0, 0, 0, 0]
           kf.value.smoothing = 0
+          for (const stroke of kf.value.strokes) {
+            delete stroke.sideWeights
+            delete stroke.strokeSide
+          }
         }
         delete kf.value.arc
         delete kf.value.cornerRadius
@@ -212,6 +217,7 @@ export function rebaseNodeLocalGeometryAnimations(
             delete kf.value.vectorGeometry
           } else if (next.vectorGeometry) {
             kf.value.vectorGeometry = cloneValue(next.vectorGeometry)
+            needsSchema16 = true
             delete kf.value.network
           }
         }
@@ -265,6 +271,7 @@ export function rebaseNodeLocalGeometryAnimations(
   }
   if (needsSchema4 && doc.schemaVersion < 4) doc.schemaVersion = 4
   if (needsSchema10 && doc.schemaVersion < 10) doc.schemaVersion = 10
+  if (needsSchema16 && doc.schemaVersion < 16) doc.schemaVersion = 16
 }
 
 /** Rebase animation tracks for nodes whose direct parent coordinate basis

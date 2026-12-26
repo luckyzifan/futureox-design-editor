@@ -4,10 +4,10 @@ import { isSketchHotspot } from './sketch-hotspot'
 import { profileTopology, syncProfileSeamAt } from './stroke-profile'
 import type { Editor } from './engine'
 import { interfacePreference } from './interface-preference'
-import { edgePoints, multiply, segmentDistance, strokeWalks, translate, vertexIndex } from './geometry'
+import { allParents, edgePoints, multiply, segmentDistance, strokeWalks, translate, vertexIndex } from './geometry'
 import { changeCurveModes, deleteAndHealVertex } from './pen-geometry'
 import { lockedSelectionIds } from './canvas-menu-model'
-import { bakePaintsForTarget, bakeStrokesForTarget } from './commands/paint-bake'
+import { bakePaintsForTarget, bakeStrokesForTarget, rebasePaintGeometry } from './commands/paint-bake'
 import { clearGridPlacement } from './layout-sizing'
 import { isFigmaVectorOperationNode, splitVectorPaths } from './vector-split-paths'
 import { kernelPrepareVectorOffset } from './kernel/picking'
@@ -952,17 +952,75 @@ export function previewFigmaVectorOperation(target: FigmaVectorOperationTarget, 
   next.width = bounds.width
   next.height = bounds.height
   clearReplacedVectorBindings(next, { extent: true })
-  next.transform = multiply(source.transform, translate(bounds.x, bounds.y))
+  const targetToSource = translate(bounds.x, bounds.y)
+  next.transform = multiply(source.transform, targetToSource)
+  if (
+    Math.abs(bounds.x) > 1e-9 ||
+    Math.abs(bounds.y) > 1e-9 ||
+    Math.abs(bounds.width - source.width) > 1e-9 ||
+    Math.abs(bounds.height - source.height) > 1e-9
+  ) {
+    const sourceSize = { width: source.width, height: source.height }
+    const targetSize = { width: bounds.width, height: bounds.height }
+    next.fills = next.fills.map(fill => rebasePaintGeometry(fill, sourceSize, targetSize, targetToSource))
+    next.strokes = next.strokes.map(stroke => ({
+      ...stroke,
+      paint: rebasePaintGeometry(stroke.paint, sourceSize, targetSize, targetToSource),
+    }))
+  }
+  const changedAxes: ('width' | 'height')[] = []
+  if (Math.abs(bounds.width - source.width) > 1e-6) changedAxes.push('width')
+  if (Math.abs(bounds.height - source.height) > 1e-6) changedAxes.push('height')
+  if (changedAxes.length && next.sizing && !next.sizing.absolute) {
+    const parentId = allParents(target.document).get(source.id)
+    const parentNode = parentId ? target.document.nodes[parentId] : undefined
+    const parentMode = parentNode?.layout?.mode
+    const inLayout = !!parentMode && parentMode !== 'none'
+    for (const axis of changedAxes) {
+      const mode = next.sizing[axis]
+      if ((mode === 'fill' && inLayout) || mode === 'relative') {
+        next.sizing[axis] = 'fixed'
+        if (axis === 'width') delete next.sizing.widthRatio
+        else delete next.sizing.heightRatio
+      }
+    }
+    if (
+      inLayout &&
+      next.sizing.alignSelf === 'stretch' &&
+      ((parentMode === 'horizontal' && changedAxes.includes('height')) ||
+        (parentMode === 'vertical' && changedAxes.includes('width')) ||
+        parentMode === 'grid')
+    ) {
+      next.sizing.alignSelf = null
+    }
+    if (parentMode === 'grid' && changedAxes.includes('width') && next.sizing.justifySelf === 'stretch') {
+      next.sizing.justifySelf = null
+    }
+  }
   return next
 }
 
 export function applyFigmaVectorOperation(editor: Editor, target: FigmaVectorOperationTarget, raw: number, join: FigmaOffsetJoin = 'round') {
   if (!figmaVectorOperationIsCurrent(editor, target) || !validFigmaVectorValue(target, raw) ||
       !figmaOffsetJoins.includes(join) || (join !== 'round' && !target.offsetJoins)) return
+  const source = target.document.nodes[target.id]
   const prepared = previewFigmaVectorOperation(target, raw, join)
   if (!prepared) return { status: 'unchanged' as const, revision: editor.state.version }
+  const rebasesGeometry = target.kind === 'simplify' || (raw !== 0 && target.offsetJoins)
   return editor.change(target.kind === 'simplify' ? '简化矢量' : '偏移矢量', draft => {
+    if (
+      (prepared.fills.some(fill => fill.transform != null) || prepared.strokes.some(stroke => stroke.paint.transform != null)) &&
+      draft.schemaVersion < 4
+    ) {
+      draft.schemaVersion = 4
+    }
+    if (prepared.vectorGeometry && draft.schemaVersion < 16) {
+      draft.schemaVersion = 16
+    }
     draft.nodes[target.id] = prepared
+    if (rebasesGeometry && source) {
+      rebaseNodeLocalGeometryAnimations(draft, source, prepared)
+    }
   }, [target.id])
 }
 
