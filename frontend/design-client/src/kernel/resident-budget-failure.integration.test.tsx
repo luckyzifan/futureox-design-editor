@@ -68,9 +68,9 @@ test('required-frame budget rejection reaches explicit surface failure and exist
   expect(surface).toContain("className={`kernel-status ${failure ? 'error' : ''}`}")
   const status=surface.slice(surface.indexOf("className={`kernel-status ${failure ? 'error' : ''}`}"))
   const title=status.match(/title=\{([^\n]+)\}/)![1]
-  const evaluateTitle=new Function('failure','locale','presentKernelStatus','stats',`const english = locale === 'en'; return (${title})`)
+  const evaluateTitle=new Function('failure','locale','presentKernelStatus','stats','props',`const english = locale === 'en'; return (${title})`)
   const titleFor=(failure:string|undefined,locale:string,status:typeof presentKernelStatus,adapterDescription?:string)=>
-    evaluateTitle(failure,locale,status,{adapterDescription})
+    evaluateTitle(failure,locale,status,{adapterDescription},{document:h.props.sourceDocument,pageId:h.props.pageId})
   expect(titleFor(String(error),'zh-CN',presentKernelStatus)).toBe(String(error))
   expect(titleFor('Error: working-memory allowance exceeded','zh-CN',presentKernelStatus)).toBe('内存不足，当前画面已保留')
   expect(titleFor(undefined,'zh-CN',presentKernelStatus)).toBe('画布高清显示')

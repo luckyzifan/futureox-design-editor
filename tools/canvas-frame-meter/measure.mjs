@@ -127,11 +127,21 @@ try {
     }
     assert.equal(await receive(), 'ready')
     async function capture(fn) {
+      const before = performance.now()
       meter.stdin.write('begin\n')
       assert.equal(await receive(), 'begin')
-      await fn()
+      const after = performance.now()
+      const dispatch = await fn()
       meter.stdin.write('end\n')
-      return JSON.parse(await receive())
+      const result = JSON.parse(await receive())
+      // SCStream uses the mach display timestamp relative to the meter's
+      // begin, which lies between our write and its echoed acknowledgement.
+      // Bound the first input-to-window change without assuming shared clocks.
+      const delta = result.changedMs[0]
+      if (Number.isFinite(dispatch) && Number.isFinite(delta) && delta >= dispatch - before) {
+        result.firstInputToChangeMs = [delta - (dispatch - before), delta - (dispatch - after)]
+      }
+      return result
     }
     await pause(600)
     result.idle = await capture(() => pause(700))
@@ -179,15 +189,18 @@ try {
       const run = await capture(async () => {
         const start = performance.now()
         const ops = []
+        let firstDispatch
         for (let i = 1; i <= count; ++i) {
           const delay = start + (i - 1) * 1000 / 120 - performance.now()
           if (delay > 0) await pause(delay)
           const step = (i - 1) % 240 + 1, n = Math.min(step, 240 - step)
           const params = pan ? { type: 'mouseMoved', button: 'left', buttons: 1, x: x + n, y: y + Math.round(n / 3) }
             : { type: 'mouseWheel', modifiers: 2, deltaX: 0, deltaY: step <= 120 ? -3 : 3, x, y }
+          if (i === 1) firstDispatch = performance.now()
           ops.push(cdp.send('Input.dispatchMouseEvent', params))
         }
         await Promise.all(ops)
+        return firstDispatch
       })
       const release = performance.now()
       if (pan) await page.mouse.up()

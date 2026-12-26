@@ -726,7 +726,7 @@ export class KernelClient {
     }
     this.presentationAttached = true
     this.frameSender.clear()
-    this.workerCamera = newWorkerCamera(atomic)
+    this.workerCamera = newWorkerCamera(atomic, currentTileSchedulePolicy().displayFrequencyHz)
     this.worker.postMessage({ command: 'display-attach', canvas, atomic,
       ...(this.workerCamera ? { cameraBuffer: this.workerCamera.buffer } : {}), executionPolicy: renderExecutionPolicy, ...(gpuColdStartPrograms ? { coldStartPrograms: true } : {}), ...coldStartHoldFields, documentMemoryBytes: documentCapacity().memoryBytes }, [canvas])
   }

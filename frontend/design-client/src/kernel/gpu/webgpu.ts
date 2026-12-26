@@ -758,7 +758,7 @@ private queuedNativeInteractionPresentation = false
   private solidBinPlans = new WeakMap<GpuScene, SolidBinScene | null>()
   // Only explicitly initialized planes are valid for skipping the
   // intermediate integer-centre sampling of newly painted finite pixels.
-  private solidBinBases = import.meta.env.VITE_DESIGN_SOLID_BINS === '1' || import.meta.env.VITE_DESIGN_GPU_DRIVEN_BINS !== '0'
+  private solidBinBases = import.meta.env.VITE_DESIGN_SOLID_BINS === '1' || import.meta.env.VITE_DESIGN_GPU_DRIVEN_BINS === '1'
     ? new WeakMap<Texture, boolean>() : undefined
   solidBinDispatches = 0
   solidBinNodes = 0

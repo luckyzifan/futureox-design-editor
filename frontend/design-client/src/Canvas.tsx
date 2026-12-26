@@ -136,7 +136,7 @@ import React, { lazy, memo, Suspense, useCallback, useEffect, useImperativeHandl
 import type { Editor, EditorState, Tool, View } from './engine'
 import { offerLocalPngDrop } from './plugins/local-png-drop'
 import { KernelSurface, type PresentedFrame } from './kernel/Surface'
-import { PAN_RERENDER_MARGIN_PX, PanStableFrames, cameraGroupTransform, cameraSample } from './canvas-camera-free'
+import { PAN_RERENDER_MARGIN_PX, PanStableFrames, cameraStageWriter, cameraSample } from './canvas-camera-free'
 import { isDefaultOnFlagEnabled, isOptInFlagEnabled } from './kernel/render-flag-policy'
 import { NativeSourceSurface } from './kernel/NativeSourceSurface'
 import type { GpuMoveControl, InteractionProps } from './kernel/interaction-layers'
@@ -518,12 +518,11 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const panSettlePending = useRef(false)
   const panPublications = useRef(0)
   const panSettleArmedAt = useRef(0)
+  const stageWriter = useMemo(cameraStageWriter, [])
+  useLayoutEffect(() => stageWriter.dispose, [stageWriter])
   const applyStagePan = (shown: View, dx: number, dy: number, ratio: number) => {
     appliedPan.current = { dx, dy, ratio }
-    for (const group of stage.current?.querySelectorAll<SVGGElement>('[data-canvas-camera-pan]') ?? []) {
-      const ox = Number(group.dataset.canvasPanOx || 0), oy = Number(group.dataset.canvasPanOy || 0)
-      group.setAttribute('transform', cameraGroupTransform(group.dataset.canvasCameraPan === 'screen' ? 'screen' : 'world', renderedDisplay.current, shown, ox, oy))
-    }
+    stageWriter.apply(stage.current, renderedDisplay.current, shown)
   }
   const syncCamera = () => {
     panPublications.current++

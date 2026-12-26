@@ -2481,9 +2481,9 @@ export function queryWasmViewportNodeIds(
           layoutEngine && componentBase.document === doc && typeof WasmSpatialIndex.from_engine === 'function'
         ? WasmSpatialIndex.from_engine(layoutEngine, pageId)
         : new WasmSpatialIndex(serializeDocumentJson(doc), pageId)
-      const count = index.node_count()
-      const ids = new Array<string>(count)
-      for (let i = 0; i < count; i++) ids[i] = index.node_id_at(i) ?? ''
+      // Resolve only visible slots. Eager conversion crosses the bindings
+      // once per document node even when the viewport holds one small board.
+      const ids = new Array<string>(index.node_count())
       cachedWasmSpatial = { nodes: nodesKey, pages: doc.pages, fonts: doc.fonts, pageId, geometryEpoch, index, ids }
     } catch (error) {
       void error
@@ -2497,7 +2497,13 @@ export function queryWasmViewportNodeIds(
     bounds.y + bounds.height,
   )
   const out = new Array<string>(slots.length)
-  for (let i = 0; i < slots.length; i++) out[i] = cachedWasmSpatial.ids[slots[i]] ?? ''
+  for (let i = 0; i < slots.length; i++) {
+    const slot = slots[i]
+    const id = cachedWasmSpatial.ids[slot] ?? cachedWasmSpatial.index.node_id_at(slot)
+    if (!id) return null
+    cachedWasmSpatial.ids[slot] = id
+    out[i] = id
+  }
   return out
 }
 

@@ -777,6 +777,8 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
               ((target.view.zoom < previous.view.zoom && !nav.history.canAdvance(previous,actual,target,target.overview)) ||
                 ((!!(target.commandCamera && !target.panGestureActive) || nav.holdingCommandJump) &&
                   !nav.history.coversPage(actual,target,target.overview)))) return
+          if (bitmap && projectionAllowed && source?.document === target.sourceDocument && !source?.preview)
+            nav?.settleExact(actual,target)
           if (bitmap && keepCompleteCameraBacking(previous,actual,projectionAllowed,
               nav?.zooming || target.preserveZoomBasis && target.zoomInputActive,
               target,previous ? nav?.history.reversibleBasis(previous,actual,target.overview) : nav?.history.completeFrame,

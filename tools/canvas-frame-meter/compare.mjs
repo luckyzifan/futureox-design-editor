@@ -47,14 +47,24 @@ function summarize(runs, kind) {
     over50ms: gaps.filter(t => t > 50).length, over250ms: gaps.filter(t => t > 250).length,
     settleMedianMs: percentile(trials.map(t => t.settleMs), .5),
   }
+  const bounds = trials.map(t => t.firstInputToChangeMs).filter(a =>
+    Array.isArray(a) && a.length === 2 && a.every(Number.isFinite) && a[0] >= 0 && a[0] <= a[1])
+  if (bounds.length) result.firstInputToChange = { samples: bounds.length,
+    medianBoundsMs: [0,1].map(i => percentile(bounds.map(a => a[i]), .5)) }
   if (windows.length) {
     const span = sum(windows.map(w => w.windowMs)) / 1000
     const rate = key => {
       assert.ok(windows.every(w => Number.isSafeInteger(w[key]) && w[key] >= 0), 'invalid worker counters')
       return sum(windows.map(w => w[key])) / span
     }
+    const stages = {}
+    for (const stage of ['inputToRequest','requestToSubmit','submitToQueueDone','queueDoneToCanvas','inputToCanvas']) {
+      const selected = windows.filter(w => w[stage+'Count'] > 0 && Number.isFinite(w[stage+'P95Ms']))
+      if (selected.length) stages[stage] = { samples: sum(selected.map(w => w[stage+'Count'])),
+        medianWindowP95Ms: percentile(selected.map(w => w[stage+'P95Ms']), .5) }
+    }
     const observed = windows.filter(w => w.inputToSubmitCount > 0)
-    result.worker = { seconds: span, submitsPerSecond: rate('softwareSubmits'),
+    result.worker = { ...(Object.keys(stages).length ? { stages } : {}), seconds: span, submitsPerSecond: rate('softwareSubmits'),
       sameCameraPerSecond: rate('sameCameraSubmits'), changedCameraPerSecond: rate('changedCameraSubmits'),
       stalePerSecond: rate('staleCameraSubmits'), mismatchesPerSecond: rate('transformMismatch'),
       inputSamples: sum(observed.map(w => w.inputToSubmitCount)),

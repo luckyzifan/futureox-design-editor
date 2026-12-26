@@ -12,7 +12,7 @@ import { NavigationRefinementScheduler, navigationRefinementBudgetMs } from './n
 import { navigationPreviewContinues, navigationPreviewScheduleKey } from './navigation-preview-schedule'
 import { reuseNavigationTiles } from './navigation-reuse'
 import { isOptInFlagEnabled } from './render-flag-policy'
-import { NavigationCost } from './navigation-cost'
+import { NavigationCost, ZoomDemand } from './navigation-cost'
 import { initializeKernelModule } from './module'
 import { shouldAllowTransientDeviceRecovery, shouldUseExactCpuFallback } from './cpu-fallback'
 import { renderFailureFields } from './render-failure-telemetry'
@@ -178,7 +178,7 @@ export function ProgressiveSurfaceImpl(
   const translationRequest = useRef<TranslationFill | undefined>(undefined)
   const rasterOwner = useRef<object | null>(null)
   const fillOwner = useRef<{ contract: object; key: string } | null>(null)
-  const panPredictor = useLazyRef(() => new PanVelocityPredictor())
+  const panPredictor = useLazyRef(() => new PanVelocityPredictor()), zoomDemand = useLazyRef(() => new ZoomDemand())
   const previousFillView = useRef<SurfaceProps['view'] | undefined>(undefined)
   const coverageDirection = useRef<{ contract?: object; zoomOut: boolean; panActive?: boolean; adaptivePanHeld?: boolean }>({ zoomOut: false })
   const coverageGeneration = useRef(0)
@@ -1510,6 +1510,7 @@ export function ProgressiveSurfaceImpl(
     coverageRetention.current.trim(contract.revision, displayBudget, tileRef.current)
     const previousView = previousFillView.current
     previousFillView.current = view
+    const forecast = zoomDemand.current.sample(view, currentTileSchedulePolicy().displayFrequencyHz, performance.now(), coverageDirection.current.contract !== contract)
     if (coverageDirection.current.contract !== contract) {
       panPredictor.current.reset()
       coverageDirection.current = { contract, zoomOut: false }
@@ -2606,9 +2607,7 @@ export function ProgressiveSurfaceImpl(
         ? `focal:${zoomBand}:${panCellX}:${panCellY}`
         : navigationZoom.sample.sequence
       navigationCost.reset(refinementScope)
-      // One display frame of the host-reported refresh rate (144 Hz panels no
-      // longer burst across 2-3 frames), exactly 16 ms when the host reported
-      // no frequency. Read per demand so a cross-display move re-derives it.
+      // Read per demand so a cross-display move updates the refinement window.
       navigationRefinement.update({ continuous: !coalescedInwardRefinement || zoomOutCoverage,
         budgetMs: navigationRefinementBudgetMs(currentTileSchedulePolicy().displayFrequencyHz), scope: refinementScope, sequence: refinementSequence,
         current: () => current() && latestNavigationZoom.current.active && !latestNavigationZoom.current.suspended &&
@@ -2683,7 +2682,7 @@ export function ProgressiveSurfaceImpl(
               navigationHasCoverage(resident, target, width, height)) return
           // Sample a bounded cursor-focal patch around the wheel anchor first.
           // Its keys are distinct from parent tiles so the settled plan still fills them.
-          const fallbackTile = focalPatch.length ? undefined : navigationCost.choose(ordered, priorities)
+          const fallbackTile = focalPatch.length ? undefined : navigationCost.choose(ordered, priorities, sameCamera && !zoomOutCoverage ? forecast?.(bounds) : undefined)
           const batch = focalPatch.length ? focalPatch : (fallbackTile ? [fallbackTile] : [])
           if (!batch.length) return
           for (const item of focalPatch) priorities.set(item, 0)

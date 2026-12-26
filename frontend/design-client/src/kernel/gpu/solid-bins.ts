@@ -73,12 +73,13 @@ export class SolidBinPipeline {
   private records?: GPUBuffer
   private bins?: GPUBuffer
   private uploaded?: SolidBinScene
+  private previousWords?: Uint32Array<ArrayBuffer>
   private commands?: { visible: GPUBuffer; args: GPUBuffer }
   private constructor(private readonly device: GPUDevice, private readonly bin: GPUComputePipeline,
     private readonly shade: GPURenderPipeline, private readonly indirect: boolean) {}
 
   static async create(device: GPUDevice) {
-    const indirect = import.meta.env.VITE_DESIGN_GPU_DRIVEN_BINS !== '0'
+    const indirect = import.meta.env.VITE_DESIGN_GPU_DRIVEN_BINS === '1'
     const bin = device.createShaderModule({ code: solidBinningSource(indirect), label: 'Solid-vector tile bins' })
     const shade = device.createShaderModule({ code: solidBinShadeWgsl + (indirect ? solidBinVertices : ''), label: 'Exact binned solid-vector paint' })
     const shadeLayout = device.createBindGroupLayout({ entries: [
@@ -105,7 +106,10 @@ export class SolidBinPipeline {
     if (this.uploaded === scene) return true
     const required = SOLID_BIN_STORAGE_BYTES + (this.indirect ? VISIBLE_BYTES + ARG_BYTES : 0)
     if (!this.records && (!Number.isFinite(available) || available < required)) return false
-    const records = scene.records.slice()
+    // Submitted records are immutable for the duration of one scene. Reuse
+    // the previous device upload only after comparing all remapped words.
+    // At most MAX_RECORDS * RECORD_WORDS words survive between begins.
+    const records = offsets ? scene.records.slice() : scene.records
     if (offsets) for (let i = RECORD_WORDS - 1; i < records.length; i += RECORD_WORDS) {
       const offset = offsets.get(records[i])
       if (offset === undefined) return false
@@ -132,7 +136,11 @@ export class SolidBinPipeline {
         throw error
       }
     }
-    this.device.queue.writeBuffer(this.records, 0, records)
+    const previous = this.previousWords
+    if (!previous || previous.length !== records.length || !equalBinRecords(previous, records)) {
+      this.device.queue.writeBuffer(this.records, 0, records)
+      this.previousWords = offsets ? records : records.slice()
+    }
     this.uploaded = scene
     return true
   }
@@ -172,8 +180,14 @@ export class SolidBinPipeline {
     this.commands = undefined
     this.records?.destroy()
     this.bins?.destroy()
+    this.previousWords = undefined
     this.records = undefined
     this.bins = undefined
     this.uploaded = undefined
   }
+}
+
+function equalBinRecords(a: Uint32Array, b: Uint32Array) {
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false
+  return true
 }
