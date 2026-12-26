@@ -621,7 +621,7 @@ function exactHexAlpha(text: string): number | undefined {
 /** CSS Color 4 function syntax (`rgb()`, `hsl()`, `oklch()`) in both legacy
  * comma form and modern space/slash form. Returns encoded sRGB when the value
  * is representable; `color(srgb …)` HDR values keep their authored channels. */
-function parseCssFunctionColor(text: string): PickerColor | null {
+export function parseCssFunctionColor(text: string): PickerColor | null {
   const match = /^(rgba?|hsla?|oklch|color)\(([^)]*)\)$/i.exec(text)
   if (!match) return null
   const fn = match[1].toLowerCase(), body = match[2].trim()

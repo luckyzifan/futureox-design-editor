@@ -1,5 +1,5 @@
 import { displayColorHex, validColor } from './color'
-import { convertEncoded, formatHex, parsePickerColor } from './color-field'
+import { convertEncoded, formatHex, parseCssFunctionColor, parsePickerColor } from './color-field'
 import { createSketchSwatch } from './sketch-swatch'
 import { resolveCollectionVariableValue, variableValue, type DesignSystem } from './design-system'
 import type { Editor } from './engine'
@@ -189,7 +189,19 @@ export function requestFindColor(editor:Editor) {
       !editor.interactionActive && commitPendingEdits(editor)) handlers.get(editor)?.()
 }
 
+// CSS input is normalized at the Find/Replace boundary. Keep the document
+// grammar unchanged and preserve fractional channels without hex rounding.
+function normalizedInput(color: string) {
+  if (typeof color !== 'string' || color.length > 256) return ''
+  if (!/^rgba?\(/i.test(color) && !(color.startsWith('color(') && color.includes('%'))) return color
+  const parsed = parseCssFunctionColor(color)
+  if (!parsed) return ''
+  return 'color(' + parsed.space + ' ' + parsed.rgb.join(' ') +
+    (parsed.alpha === undefined ? '' : ' / ' + parsed.alpha) + ')'
+}
+
 function rgba(color:string, documentSpace:string) {
+  color = normalizedInput(color)
   if (color.startsWith('#')) {
     const hex = color.slice(1)
     return {
@@ -252,6 +264,7 @@ function slots(n:DesignNode, visit:(path:string, slot:Slot, bindable:boolean)=>v
     if (noise?.secondaryColor) visit('effects.'+i+'.noise.secondaryColor',{
       color:noise.secondaryColor, opacity:e.opacity,
       writeColor:color=>{noise.secondaryColor=color},
+      writeOpacity:opacity=>{e.opacity=opacity},
     },false)
   })
   n.textRuns?.forEach((run,i)=>{if(run.color)visit('textRuns.'+i+'.color',run,true)})
@@ -322,7 +335,8 @@ function projectSlot(doc: DesignDocument, node: DesignNode, path: string, slot: 
     locked,
     shared,
     bindingValue: node.bindings?.[path],
-    opacityBinding: node.bindings?.[path.replace(/color$/, 'opacity')],
+    opacityBinding: node.bindings?.[path.endsWith('.noise.secondaryColor')
+      ? path.replace(/\.noise\.secondaryColor$/, '.opacity') : path.replace(/color$/, 'opacity')],
     channel,
     bindable,
   }
@@ -398,17 +412,19 @@ function buildColorPlanProjection(doc: DesignDocument, space: string): ColorPlan
 }
 
 export function colorPlan(doc:DesignDocument, options:FindColorOptions) {
-  const {find,allOpacities,preserveOpacity}=options
+  const {allOpacities,preserveOpacity}=options
+  const find={...options.find,color:normalizedInput(options.find.color)}
+  const replacement={...options.replace,color:normalizedInput(options.replace.color)}
   const space=doc.colorManagement?.documentSpace ?? 'srgb'
   const system=doc.designSystem
   const changes:Change[]=[]
   let skipped=0
-  for(const item of [find,options.replace]) {
+  for(const item of [find,replacement]) {
     if(!Number.isFinite(item.opacity) || item.opacity<0 || item.opacity>1 || !validColorChoice(item.color,!!doc.colorManagement))
       return {changes,skipped}
     if(item.variable && (!system || !variableAcceptsColor(system, item.variable, item.color))) return {changes,skipped}
   }
-  const replace={...options.replace,color:canonicalReplaceColor(options.replace.color,space)}
+  const replace={...replacement,color:canonicalReplaceColor(replacement.color,space)}
   if(options.create!==undefined && (!options.create.trim()||options.create.length>120||replace.variable)) return {changes,skipped}
   const makeBinding=!!(replace.variable||options.create)
   const src=rgba(find.color,space), dst=rgba(replace.color,space)
@@ -421,7 +437,7 @@ export function colorPlan(doc:DesignDocument, options:FindColorOptions) {
     projection = buildColorPlanProjection(doc, space)
   }
   const matchesSlot = (bindingValue: string | undefined, now: ParsedRgba, before: number) => {
-    if (bindingValue !== find.variable) return false
+    if (bindingValue !== find.variable || !Number.isFinite(before) || !now.channels.every(Number.isFinite)) return false
     if (!find.variable && (src.space !== now.space || src.channels.some((v, i) => Math.abs(v - now.channels[i]) > 1e-8))) return false
     if (!allOpacities && Math.abs(before - src.alpha * find.opacity) > 1e-8) return false
     return true
@@ -463,7 +479,7 @@ export function replaceDocumentColors(editor:Editor, snapshot:DesignDocument, op
     byLayer.set(row.id,fields)
   }
   return editor.change('查找并替换颜色',draft=>{
-    const created=options.create && createSketchSwatch(draft,options.create,canonicalReplaceColor(options.replace.color,draft.colorManagement?.documentSpace ?? 'srgb'))
+    const created=options.create && createSketchSwatch(draft,options.create,canonicalReplaceColor(normalizedInput(options.replace.color),draft.colorManagement?.documentSpace ?? 'srgb'))
     for(const [id,fields] of byLayer){
       const n=draft.nodes[id]
       if(!n) throw new Error('原始图层颜色已变化')
