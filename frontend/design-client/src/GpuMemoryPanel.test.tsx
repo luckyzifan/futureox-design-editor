@@ -5,8 +5,10 @@ import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({ snapshot: vi.fn() }))
+const display = { gpuMemorySnapshot: mocks.snapshot, displaysActiveCanvas: true }
+const background = { gpuMemorySnapshot: vi.fn(), displaysActiveCanvas: false }
 vi.mock('./kernel/client', () => ({
-  activeKernelClients: () => [{ gpuMemorySnapshot: mocks.snapshot }],
+  activeKernelClients: () => [background, display],
   latestRendererMemory: () => undefined,
   subscribeRendererMemory: () => () => {},
 }))
@@ -37,14 +39,14 @@ async function openPanel() {
   await act(async () => {
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'G', code: 'KeyG', ctrlKey: true, shiftKey: true, altKey: true, bubbles: true, cancelable: true }))
   })
-  expect(host.querySelector('.gpu-memory-panel')).not.toBeNull()
+  expect(document.body.querySelector('.gpu-memory-panel')).not.toBeNull()
 }
 
 test('renderer query failures render only bounded enum text, never raw error strings (#5984)', async () => {
   mocks.snapshot.mockRejectedValue(Object.assign(new Error('private /Users/alice/secret.fd token=abc'), { code: 'TIMEOUT' }))
   await openPanel()
   await act(async () => { await Promise.resolve(); await Promise.resolve() })
-  const text = host.textContent ?? ''
+  const text = document.querySelector('.gpu-memory-panel')?.textContent ?? ''
   expect(text).toContain('渲染线程查询失败：')
   expect(text).toContain('查询超时')
   expect(text).not.toContain('/Users')
@@ -65,4 +67,22 @@ test('one-second polling does not overlap an in-flight renderer query (#5984)', 
   await act(async () => { resolveFirst(null); await Promise.resolve(); await Promise.resolve() })
   await act(async () => { vi.advanceTimersByTime(1000) })
   expect(mocks.snapshot).toHaveBeenCalledTimes(2)
+})
+
+test('#7741 GPU debug panel follows the displayed client and drops a prior error on reopen',async()=>{
+  mocks.snapshot.mockRejectedValueOnce(Object.assign(Error(),{code:'TIMEOUT'}))
+  await openPanel()
+  expect(background.gpuMemorySnapshot).not.toHaveBeenCalled()
+  const panel=document.querySelector('.gpu-memory-panel')!
+  expect(panel.parentElement).toBe(document.body)
+  expect(panel.textContent).toContain('查询超时')
+  const ime=new KeyboardEvent('keydown',{key:'Escape',bubbles:true})
+  Object.defineProperty(ime,'keyCode',{value:229})
+  await act(async()=>{window.dispatchEvent(ime)})
+  expect(panel.isConnected).toBe(true)
+  await act(async()=>{window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))})
+  expect(panel.isConnected).toBe(false)
+  mocks.snapshot.mockImplementationOnce(()=>new Promise(()=>{}))
+  await openPanel()
+  expect(document.querySelector('.gpu-memory-panel')!.textContent).not.toContain('查询超时')
 })

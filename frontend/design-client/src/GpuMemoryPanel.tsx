@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom'
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import {
   activeKernelClients,
@@ -186,6 +187,7 @@ export function GpuMemoryPanel() {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229 || event.defaultPrevented || event.repeat) return
       if (open && event.key === 'Escape' && !event.defaultPrevented && !event.isComposing && !document.querySelector('[aria-modal="true"]')) {
         event.preventDefault()
         event.stopPropagation()
@@ -205,6 +207,7 @@ export function GpuMemoryPanel() {
 
   useLayoutEffect(() => {
     if (!open) return
+    setSnapshot(null); setSnapshotError(null); setNativeJson(null)
     openerRef.current = document.activeElement instanceof HTMLElement && document.activeElement !== document.body
       ? document.activeElement
       : null
@@ -222,24 +225,31 @@ export function GpuMemoryPanel() {
     if (!open) return
     let alive = true
     let inFlight = false
+    const displayedClient = () => activeKernelClients().find(client => client.displaysActiveCanvas)
+    let lastClient: ReturnType<typeof displayedClient>
     const poll = async () => {
       if (inFlight) return
       inFlight = true
       try {
-        const client = activeKernelClients()[0]
+        const client = displayedClient()
+        if (client !== lastClient) {
+          lastClient = client
+          setSnapshot(null); setSnapshotError(null); setNativeJson(null)
+        }
         const native = nativeRenderStats()
         const [worker, metal] = await Promise.allSettled([
           client ? client.gpuMemorySnapshot() : Promise.resolve(null),
           native ? native() : Promise.resolve(null),
         ])
-        if (!alive) return
+        if (!alive || client !== displayedClient()) return
         if (worker.status === 'fulfilled') {
           setSnapshot(worker.value)
           setSnapshotError(null)
         } else {
+          setSnapshot(null)
           setSnapshotError(classifyGpuMemoryQueryError(worker.reason))
         }
-        if (metal.status === 'fulfilled') setNativeJson(metal.value)
+        setNativeJson(metal.status === 'fulfilled' ? metal.value : null)
       } catch (error) {
         if (alive) setSnapshotError(classifyGpuMemoryQueryError(error))
       } finally {
@@ -262,7 +272,7 @@ export function GpuMemoryPanel() {
   const backend = snapshot?.backend ?? rendererSample?.backend
   const workingBudget = snapshot?.rendererPolicy?.workingBudgetBytes
 
-  return (
+  return createPortal(
     <aside
       ref={panelRef}
       className="gpu-memory-panel"
@@ -344,6 +354,6 @@ export function GpuMemoryPanel() {
           {metal ? <BreakdownTable breakdown={metal} /> : <div style={noteStyle}>{tr('原生桥尚未返回数据。')}</div>}
         </section>
       )}
-    </aside>
+    </aside>, document.body,
   )
 }
