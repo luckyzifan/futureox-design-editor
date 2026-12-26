@@ -1,5 +1,6 @@
 # 验证结论
 
+- [2026-12-27 FIG 解析、GPU 增量编译、画布局部更新和拖动预览实测](FIG_SCENE_INTERACTION_20261227.zh-CN.md)
 - [2026-12-27 大文件首屏、GPU 场景编译、画板与复杂组件编辑的 Electron 对照](COLD_OPEN_COMPONENT_EDITS_20261227.zh-CN.md)
 - [2026-12-25 Figma 布局多选矢量 1/矢量 2、添加自动布局并撤销后画布空白回归（#5988）](FIGMA_MULTISELECT_AUTOLAYOUT_UNDO_5988_20261225.zh-CN.md)（根因同 #5807 的 `revealInView` 纵向超视口重居中，当前 main 已含逐轴锚定修复；未改产品源码，新增 jsdom 回归固定 #5988 的 `Layers` 多选 → 创建自动布局（垂直画框、子层/几何）→ 撤销（子层/变换/选区恢复）链路与相机不变；旧版 `canvas-camera.ts` 上 y 偏移 5043.6 px 失败、改后定向 3 文件 35/35，契约与 ratchet 通过；未做真实 Linux CPU Electron/GPU 实窗验收）
 - [2026-12-24 Sketch 蒙版操作与框选蒙版链（#5834）](SKETCH_MASK_OPS_MARQUEE_5834_20261224.zh-CN.md)（二次 ⌃⌘M 拆解蒙版组而非升级外层蒙版、Flatten 保留自身 mask/maskType/maskChain 并提 schema 门槛、框选/套索改用与引擎点击和渲染链对齐的 `owningSiblingMask`（多蒙版/隐藏 shape 蒙版/空 alpha/页面级）；新增 5 例 jsdom 回归（main 3 失败→改后 5 通过），蒙版/框选/展平既有套件与三类 Node 契约失败集合与 main 相同，tsc/契约/ratchet 通过；未做真实 Electron 实窗与桌面 Sketch 本机对照）
