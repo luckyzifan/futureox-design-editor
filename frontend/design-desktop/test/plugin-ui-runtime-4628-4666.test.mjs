@@ -128,8 +128,12 @@ function loadPreloadInMockWindow({ readyState = 'loading', lang = 'en', onTimeou
       for (const fn of [...(documentListeners.get(type) ?? [])]) fn(event)
     },
   }
-  class MockHTMLInputElement {
+  class MockHTMLElement {
+    click() { this.clicks += 1 }
+  }
+  class MockHTMLInputElement extends MockHTMLElement {
     constructor(type = 'text') {
+      super()
       this.tagName = 'INPUT'
       this.type = type
       this.parentElement = null
@@ -179,6 +183,7 @@ function loadPreloadInMockWindow({ readyState = 'loading', lang = 'en', onTimeou
   mockWindow.top = mockWindow
   mockWindow.parent = mockWindow
   mockWindow.self = mockWindow
+  mockWindow.HTMLElement = MockHTMLElement
   mockWindow.HTMLInputElement = MockHTMLInputElement
 
   const exposed = {}
@@ -876,6 +881,10 @@ test('#5436: plugin-ui-preload intercepts window.confirm/prompt with app-owned i
     assert.equal(promptCard.getAttribute('role'), 'alertdialog')
     assert.equal(promptCard.children[0].textContent, 'Rename layer')
     assert.equal(promptCard.children[1].value, 'Home')
+    for (const options of [{ isComposing: true }, { keyCode: 229 }, { metaKey: true }, { ctrlKey: true }, { shiftKey: true }, { altKey: true }]) {
+      env.mockWindow.dispatchEvent('keydown', { key: 'Escape', preventDefault() {}, stopPropagation() {}, ...options })
+      assert.equal(env.mountedNodes.length, 1)
+    }
     env.mockWindow.dispatchEvent('keydown', { key: 'Escape', preventDefault() {}, stopPropagation() {} })
     assert.equal(env.mountedNodes.length, 0)
 
@@ -930,10 +939,12 @@ test('#5847: plugin-ui-preload blocks file/directory pickers and file input clic
 
     const fileInput = new env.MockHTMLInputElement('file')
     fileInput.click()
+    env.mockWindow.HTMLElement.prototype.click.call(fileInput)
     assert.equal(fileInput.clicks, 0, 'programmatic file input click must stay blocked')
     assert.throws(() => fileInput.showPicker(), error => error?.name === 'NotAllowedError')
     const colorInput = new env.MockHTMLInputElement('color')
     colorInput.click()
+    env.mockWindow.HTMLElement.prototype.click.call(colorInput)
     assert.equal(colorInput.clicks, 0, 'programmatic color input click must stay blocked')
     assert.throws(() => colorInput.showPicker(), error => error?.name === 'NotAllowedError')
     let colorPrevented = 0
@@ -948,6 +959,8 @@ test('#5847: plugin-ui-preload blocks file/directory pickers and file input clic
     const textInput = new env.MockHTMLInputElement('text')
     textInput.click()
     assert.equal(textInput.clicks, 1, 'non-picker input clicks must remain intact')
+    env.mockWindow.HTMLElement.prototype.click.call(textInput)
+    assert.equal(textInput.clicks, 2)
     textInput.showPicker()
     assert.equal(textInput.pickers, 1)
   } finally {

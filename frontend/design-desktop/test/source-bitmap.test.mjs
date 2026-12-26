@@ -20,7 +20,14 @@ test('native source reads are owner-scoped; sparse samples preserve original tex
   const span=new Uint8Array(await (await serveSourceBitmap(new Request(url+'?samples=1&span=1',{method:'POST',body:new Uint32Array([1,1,2,2])}),active,root)).arrayBuffer())
   assert.deepEqual([...span], [5,6,9,10].flatMap(i=>[...pixels.subarray(i*4,i*4+4)]))
   assert.equal((await serveSourceBitmap(new Request(url+'?samples=1&span=1&extra=1',{method:'POST',body:new Uint32Array([0,0,1,1])}),active,root)).status,403)
-  await assert.rejects(sample([1,1,4,0]))
+  for (const [suffix, body] of [['', [1,1,4,0]], ['&span=1', [0,0,1]], ['&span=1', [0,0,5,1]], ['&pairs=1', [0]]]) {
+    const result = await serveSourceBitmap(new Request(url+'?samples=1'+suffix, {method:'POST',body:new Uint32Array(body)}), active, root)
+    assert.equal(result.status, 400)
+    assert.equal(await result.text(), '')
+  }
+  const missing = await serveSourceBitmap(new Request(url.replace('4x3', '5x3')), active, root)
+  assert.equal(missing.status, 404)
+  assert.equal(await missing.text(), '')
  }finally{await rm(root,{recursive:true,force:true})}
 })
 

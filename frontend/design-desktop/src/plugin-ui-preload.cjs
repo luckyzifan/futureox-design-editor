@@ -248,12 +248,16 @@ if (window.top === window && (pluginUiProtocol === 'data:' || pluginUiProtocol =
         document.addEventListener('click', blockPickerInputClick, true)
       }
       const inputPrototype = selfWindow.HTMLInputElement && selfWindow.HTMLInputElement.prototype
-      const nativeInputClick = inputPrototype && inputPrototype.click
-      if (typeof nativeInputClick === 'function') {
+      const elementPrototype = selfWindow.HTMLElement && selfWindow.HTMLElement.prototype
+      // Guard the shared DOM method too. A detached input has no document
+      // capture listener, and input.click may itself be inherited.
+      for (const prototype of new Set([inputPrototype, elementPrototype])) {
+        const nativeClick = prototype && prototype.click
+        if (typeof nativeClick !== 'function') continue
         try {
-          inputPrototype.click = function () {
-            if (isPickerInput(this)) return
-            return nativeInputClick.apply(this, arguments)
+          prototype.click = function () {
+            if (isPickerInput(this) || isPickerLabel(this)) return
+            return nativeClick.apply(this, arguments)
           }
         } catch {}
       }
@@ -401,6 +405,8 @@ if (window.top === window && (pluginUiProtocol === 'data:' || pluginUiProtocol =
             showNextDialog()
           }
           const onKeyDown = event => {
+            if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.repeat ||
+                event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return
             if (event.key === 'Escape') {
               event.preventDefault()
               event.stopPropagation()
