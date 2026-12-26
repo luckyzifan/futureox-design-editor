@@ -354,20 +354,22 @@ export class WebGpuDriver implements Driver {
   waitForQueuedFrame(frame:ResidentFrame, signal?:AbortSignal) { return this.presenter?.waitForQueuedFrame(frame, signal) }
   presentFrame(frame: ResidentFrame) {
     this.presenter?.draw(frame)
-    // Start optional upgrades after a nonblank first frame.
-    if (this.displayUpgradesWanted && !this.displayUpgrades) void this.requestDisplayUpgrades().catch(() => {})
+    if (this.displayUpgradesWanted && !this.displayUpgrades) void this.requestDisplayUpgrades(true).catch(() => {})
     this.schedulePipelineWarmup()
   }
-  /** Both programs a displayed frame may run ahead of, once per device. The
-   * registry keeps a failed build, and so does the device: a frame that
-   * follows it rejects with that error instead of drawing without it. */
-  private requestDisplayUpgrades() {
+  // Serialize speculative Windows builds behind binary coverage. An exact first request still builds in parallel.
+  private requestDisplayUpgrades(background = false) {
+    const serial = background && this.compositorEntries?.splitPaint, device = this.device
     const keys = ['shadow-over', 'analytic-solid']
-    // Opaque coverage uses the binary paint program. Until it exists, the
-    // renderer falls back to the exact mask raster; ask for the single program
-    // after the first presented frame instead of competing with that frame.
-    if (this.coldStartPrograms && !this.binaryPipelines.has(12)) keys.push('binary:12')
-    return this.displayUpgrades ??= this.pipelines.prepare(keys).then(
+    const binary = this.coldStartPrograms && !this.binaryPipelines.has(12) ? ['binary:12'] : []
+    const build = async () => {
+      if (!serial) return this.pipelines.prepare([...keys, ...binary])
+      for (const key of [...binary, ...keys]) {
+        this.assertPipelinePublicationOwner(device)
+        await this.pipelines.prepare([key])
+      }
+    }
+    return this.displayUpgrades ??= build().then(
       () => {}, error => { this.displayUpgradeFailure = { error }; throw error })
   }
   releasePresented(ids: number[]) { this.presenter?.release(ids) }
@@ -1769,7 +1771,6 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     // displayed frame and waits for both programs.
     if (this.displayUpgradeFailure) throw this.displayUpgradeFailure.error
     if (!displayOnly && deferDisplayUpgrades) await this.requestDisplayUpgrades()
-    // Snapshot mode demand before the spatial blur group adds zoom-mask modes.
     this.selectBytePrograms(this.interactiveShaders.byteBoxRequested && !!scene.integratedBlur)
     const modesPrepared = early ? early.then(([result]) => {
       if (result.status === 'rejected') throw result.reason
@@ -1867,10 +1868,8 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
   }
   /** After first presentation, warm the host's fixed base modes and blur programs.
    * Windows leaves conditional modes to the first scene that requires them.
-   * The warmup set is a code constant, never inferred from document content,
-   * and every entry goes through the ordinary preparation admission (registry
-   * dedup, sticky failure, publication owner checks) with the same descriptors
-   * a first real use would build. Real frames keep absolute priority: the task
+   * This fixed set uses the same registry, descriptors, failure handling and
+   * publication checks as ordinary preparation. To prioritize frames, the task
    * defers while a frame scope is open, holds no exclusive device resource,
    * and is cancelled on loss, park and disposal. Failures only increment a
    * content-free counter. */
