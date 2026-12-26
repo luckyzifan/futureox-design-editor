@@ -21,7 +21,7 @@ import { toFigmaExportSettings } from './figma-export-settings'
 import { pluginStyleName } from './plugin-style-name'
 import { gridStyleView, legacyGridView } from './grid-style-host'
 import { figmaMaskType } from './figma-masks'
-import { attachFillBindings, fillBindingWrites, colorVariableAlphas } from './figma-variable-bind'
+import { attachFillBindings, attachStrokeBindings, fillBindingWrites, colorVariableAlphas } from './figma-variable-bind'
 import { COMPONENT_PROPERTY_BINDING_PREFIX, componentPropertyBindingVariable } from '../../component-property-variables'
 import type { Editor } from '../../engine'
 import type { PluginSessionOptions } from './session'
@@ -274,19 +274,13 @@ export function createSessionViews(context: SessionViewContext) {
       absoluteBoundingBox: absoluteBox(id, node, doc, absolute),
       visible: node.visible, locked: node.locked, opacity: node.opacity, blendMode: BLEND_TO_FIGMA[node.blend] || 'NORMAL', isMask: node.mask, maskType: figmaMaskType(node),
       fills, ...(supportsBackgrounds(type) ? { backgrounds: fills } : {}),
-      strokes: visibleStrokes.map((item, index) => {
-        const paint = toFigmaFills([boundPaintView(doc, node, item.paint, `strokes.${index}.paint`, modes)], images, imageUrls, id, figmaDocumentColorSpace(doc))[0]
-        const color = node.bindings?.[`strokes.${index}.paint.color`]
-        const opacity = node.bindings?.[`strokes.${index}.paint.opacity`]
-        return {
-          ...paint,
+      strokes: attachStrokeBindings(
+        visibleStrokes.map((item, index) => ({
+          ...toFigmaFills([boundPaintView(doc, node, item.paint, `strokes.${index}.paint`, modes)], images, imageUrls, id, figmaDocumentColorSpace(doc))[0],
           strokeWeight: item.width,
-          ...((color || opacity) ? { boundVariables: {
-            ...(color ? { color: { type: 'VARIABLE_ALIAS', id: color } } : {}),
-            ...(opacity ? { opacity: { type: 'VARIABLE_ALIAS', id: opacity } } : {}),
-          } } : {}),
-        }
-      }),
+        })),
+        node.bindings,
+      ),
       strokeWeight: firstStroke?.width ?? prefs?.weight ?? 1,
       strokeAlign: (firstStroke?.align ?? prefs?.align ?? 'center').toUpperCase(),
       strokeCap: toFigmaStrokeCap(firstStroke, prefs),
@@ -423,13 +417,9 @@ export function createSessionViews(context: SessionViewContext) {
     const paintList = style.kind !== 'paint' ? [] : projected.length
       ? projected.flatMap(paint => toFigmaFills([paint], images, imageUrls, !style.strokes?.length && isImplicitGradient(paint) ? style.id : undefined, colorSpace))
       : style.strokes?.length ? toFigmaFills(style.strokes.map(s => s.paint), images, imageUrls, undefined, colorSpace) : []
-    const hasGradientStops = style.kind === 'paint' && !style.strokes?.length
-      && palette.some(p => p && typeof p === 'object' && 'stops' in p && Array.isArray(p.stops) && ['linear', 'radial', 'angular', 'diamond'].includes(String((p as Paint).kind)))
-    const stylePaints = plain
+    const stylePaints = style.kind === 'paint' && !style.strokes?.length
       ? attachFillBindings(paintList, style.bindings)
-      : hasGradientStops
-        ? attachFillBindings(paintList, Object.fromEntries(Object.entries(style.bindings ?? {}).filter(([path]) => /^fills\.\d+\.stops\.\d+\.color$/.test(path))))
-        : paintList
+      : paintList
     const colorIds = plain ? palette.flatMap((_p, i) => {
       const id = style.bindings?.[`fills.${i}.color`]
       return id ? [{ type: 'VARIABLE_ALIAS', id }] : []
@@ -500,7 +490,10 @@ export function createSessionViews(context: SessionViewContext) {
       const plain = !existing && previous.every(p => p.kind === 'solid')
         && Object.keys(current.bindings ?? {}).every(path => /^fills\.\d+\.(?:color|opacity)$/.test(path))
         && Array.isArray(body.paints) && body.paints.every(p => p && typeof p === 'object' && (p as { type?: unknown }).type === 'SOLID')
-      const literal = mapFills(body.paints, images, colorSpace, plain ? variable => colorVariableAlphas(doc, commands, variable, undefined, colorSpace) : undefined)
+      const bindingWrites = !existing && Array.isArray(body.paints)
+        ? fillBindingWrites(body.paints as unknown[], current.bindings)
+        : []
+      const literal = mapFills(body.paints, images, colorSpace, !existing ? variable => colorVariableAlphas(doc, commands, variable, undefined, colorSpace) : undefined)
       const mapped = !plain && !existing && Array.isArray(current.value)
         ? preserveExplicitGradientNoops(
             body.paints,
@@ -511,12 +504,14 @@ export function createSessionViews(context: SessionViewContext) {
           )
         : literal
       let bindings: Record<string, string> | undefined
-      if (plain) {
+      if (!existing && (plain || bindingWrites.length > 0)) {
         bindings = { ...current.bindings }
-        for (const { path, variableId } of fillBindingWrites(body.paints as unknown[], current.bindings)) {
+        for (const { path, variableId } of bindingWrites) {
           if (variableId === null) delete bindings[path]
           else bindings[path] = variableId
         }
+      }
+      if (plain) {
         // PaintStyle getters use the default variable mode. An unchanged guest
         // view must preserve the authored fallback paint and local opacity.
         const view = styleView(id)
