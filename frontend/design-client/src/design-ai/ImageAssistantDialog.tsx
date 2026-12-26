@@ -9,7 +9,7 @@ import { ImagePlus, X } from 'lucide-react'
 import type { Editor } from '../engine'
 import type { DesktopBridge } from '../desktop'
 import type { InterfaceLocale } from '../interface-preference'
-import { modalKeyDown, useModalOwnership } from '../modal-keyboard'
+import { modalBackdropProps, modalKeyDown, useModalEscape, useModalOwnership } from '../modal-keyboard'
 import { DesignImageAssistant } from './DesignImageAssistant'
 
 const COPY: Readonly<Record<InterfaceLocale, { title: string; close: string; hint: string }>> = {
@@ -35,9 +35,10 @@ export function ImageAssistantDialog({ editor, desktop, locale, onClose }: {
   const modal = useRef<HTMLElement>(null)
   const closeButton = useRef<HTMLButtonElement>(null)
   useModalOwnership(modal, closeButton)
+  useModalEscape(true, onClose)
   return createPortal(
     <div className="image-assistant-backdrop" role="presentation"
-      onPointerDown={event => { if (event.target === event.currentTarget) onClose() }}>
+      {...modalBackdropProps(onClose)}>
       <section ref={modal} className="image-assistant-dialog" role="dialog" aria-modal="true"
         aria-label={text.title} data-testid="image-assistant-dialog" data-image-assistant="lightweight" tabIndex={-1}
         onKeyDown={event => modalKeyDown(event, onClose)}>

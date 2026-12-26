@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useInterfacePreferences } from './interface-preference'
-import { modalKeyDown, useModalOwnership } from './modal-keyboard'
+import { isCompositionKey, modalBackdropProps, modalKeyDown, useModalEscape, useModalOwnership } from './modal-keyboard'
 import { hasControlCharacters } from './shared/text'
 
 type Request = { value: string; validate?: (name: string) => string | null; resolve: (name: string | null) => void }
@@ -30,21 +30,31 @@ function PageNameDialog({ value, validate, finish }: { value: string; validate?:
   const form = useRef<HTMLFormElement>(null)
   const input = useRef<HTMLInputElement>(null)
   const [draft, setDraft] = useState(value)
-  useModalOwnership(form, input, document.querySelector<HTMLElement>('[data-testid="canvas"]'))
+  const composing = useRef(false)
+  const close = () => finish(null)
+  useModalOwnership(form, input)
+  useModalEscape(true, close)
   useLayoutEffect(() => { input.current?.select() }, [])
   const title = en ? 'Rename page' : '重命名页面'
   const trimmed = draft.trim()
   const validationError = trimmed && hasControlCharacters(trimmed)
     ? (en ? 'Page names cannot contain control characters' : '页面名称不能包含控制字符')
     : trimmed && validate ? validate(trimmed) : null
-  return createPortal(<div className="modal-backdrop" onPointerDown={event => {
-    event.stopPropagation()
-    if (event.target === event.currentTarget) finish(null)
-  }}>
+  return createPortal(<div className="modal-backdrop"
+    {...modalBackdropProps(close)}>
     <form ref={form} className="remote-modal" style={{ width: 'min(360px, 90vw)' }}
-      role="dialog" aria-modal="true" aria-label={title} onKeyDown={event => modalKeyDown(event, () => finish(null))}
+      role="dialog" aria-modal="true" aria-label={title} tabIndex={-1}
+      onKeyDown={event => {
+        if (composing.current || isCompositionKey(event.nativeEvent)) {
+          event.stopPropagation()
+          if (event.key === 'Enter') event.preventDefault()
+          return
+        }
+        modalKeyDown(event, close)
+      }}
       onSubmit={event => {
         event.preventDefault()
+        if (composing.current) return
         const name = input.current?.value.trim()
         if (!name || hasControlCharacters(name) || (validate && validate(name))) return
         finish(name)
@@ -52,6 +62,8 @@ function PageNameDialog({ value, validate, finish }: { value: string; validate?:
       <h2>{title}</h2>
       <label className="dialog-field">{en ? 'Page name' : '页面名称'}
         <input ref={input} defaultValue={value} aria-invalid={validationError ? true : undefined}
+          onCompositionStart={() => { composing.current = true }}
+          onCompositionEnd={() => { composing.current = false }}
           onInput={event => setDraft(event.currentTarget.value)} />
       </label>
       {validationError && <p role="alert" className="dialog-error">{validationError}</p>}
