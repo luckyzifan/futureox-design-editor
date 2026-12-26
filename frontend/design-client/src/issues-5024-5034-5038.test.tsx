@@ -235,6 +235,8 @@ describe('#5024 ExportPanel assets batch mode, NodeExportPanel preview/512w+512h
     expect(mount.querySelector('[data-testid="multi-corner-smoothing"]')).not.toBeNull()
     await act(async () => { indToggle!.click() })
     expect(mount.querySelector('[data-testid="multi-independent-corners"]')).not.toBeNull()
+    const cornerFields = mount.querySelectorAll('[data-testid="multi-independent-corners"] input[aria-label]')
+    expect(Array.from(cornerFields, input => input.getAttribute('aria-label'))).toEqual(['左上','右上','左下','右下'])
     expect(mount.querySelector('input[aria-label="左上"]')).not.toBeNull()
     expect(mount.querySelector('input[aria-label="右下"]')).not.toBeNull()
 
