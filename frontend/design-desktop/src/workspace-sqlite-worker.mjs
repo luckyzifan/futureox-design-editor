@@ -7,13 +7,13 @@ import { inflateSync } from 'node:zlib'
 import { DOCUMENT_BYTE_LIMIT, DOCUMENT_TRANSFER_BYTES, assertDocumentSerialization } from './document-capacity.mjs'
 import { serializeDocumentJson } from './document-compact-json.mjs'
 
-const STREAM_VALIDATE_BYTES = 32 * 1024
 const RAW_RESPONSE_BYTES = 32 * 1024
 const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 
 // Reusable container stack (1 = object, 2 = array). Message handling in this
 // worker is strictly synchronous and non-reentrant.
-const CONTAINER_STACK = new Uint8Array(2048)
+const MAX_CONTAINER_DEPTH = 2048
+const CONTAINER_STACK = new Uint8Array(MAX_CONTAINER_DEPTH)
 const HEX_TABLE = new Uint8Array(256)
 for (let b = 0x30; b <= 0x39; b++) HEX_TABLE[b] = 1
 for (let b = 0x41; b <= 0x46; b++) HEX_TABLE[b] = 1
@@ -151,14 +151,6 @@ function scanJsonNumber(buf, i, len) {
 function assertValidJsonObjectBytes(buf, limit, locateResponseDocument = false, utf8Verified = false) {
   const len = buf.length
   if (len > limit) throw Error('Document exceeds the available working-memory allowance')
-  if (!locateResponseDocument && len < STREAM_VALIDATE_BYTES) {
-    const text = UTF8_DECODER.decode(buf)
-    let parsed
-    try { parsed = JSON.parse(text) } catch { throw Error('Invalid document') }
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw Error('Invalid document')
-    assertDocumentSerialization(parsed, limit)
-    return
-  }
   if ((!utf8Verified && !isUtf8(buf)) || (len >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf))
     throw Error('Invalid document')
   const base = buf.byteOffset
@@ -255,11 +247,11 @@ function assertValidJsonObjectBytes(buf, limit, locateResponseDocument = false, 
       }
       if (c === 0x22) { i = scanJsonString(buf, i + 1, len, u32, u32Bias, u32Len); state = 5; continue }
       if (c === 0x7b) {
-        if (depth >= 2048) throw Error('Invalid document')
+        if (depth >= MAX_CONTAINER_DEPTH) throw Error('Invalid document')
         CONTAINER_STACK[depth++] = 1; i++; state = 0; continue
       }
       if (c === 0x5b) {
-        if (depth >= 2048) throw Error('Invalid document')
+        if (depth >= MAX_CONTAINER_DEPTH) throw Error('Invalid document')
         CONTAINER_STACK[depth++] = 2; i++; state = 3; continue
       }
       if (c === 0x74) {

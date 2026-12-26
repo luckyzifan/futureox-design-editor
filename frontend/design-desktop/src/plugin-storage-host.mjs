@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { writeFileAtomic } from './atomic-replace.mjs'
+import { canonicalBase64DecodedLength } from './canonical-base64.mjs'
 import { createHostErrorReporter } from './host-error-log.mjs'
 import { record } from './security.mjs'
 
@@ -19,11 +21,14 @@ export function createPluginStorageHost({
 }) {
   let active
   let registryLoad
+  let registryLoaded = false
+  let loadedTarget
   let registryWrites = Promise.resolve()
   let reconciles = Promise.resolve()
   const knownScopes = new Set()
   const declaredScopes = new Set()
   const pendingCleanups = new Map()
+  const currentRegistryPath = () => typeof registryPath === 'function' ? registryPath() : registryPath
   const reportStorageError = operation => {
     try { reportError(operation) } catch (failure) { void failure }
   }
@@ -36,6 +41,24 @@ export function createPluginStorageHost({
       if (candidate !== active?.scope && !declaredScopes.has(candidate)) return candidate
     }
     return undefined
+  }
+  const enforceScopeCeiling = () => {
+    while (knownScopes.size > maxScopes) {
+      const evicted = evictableScope()
+      if (!evicted) break
+      knownScopes.delete(evicted)
+      void scheduleScopeCleanup(evicted)
+    }
+  }
+  const ingestRegistryRaw = raw => {
+    const parsed = JSON.parse(raw)
+    if (Array.isArray(parsed?.declared)) {
+      for (const item of parsed.declared) if (typeof item === 'string' && SCOPE_RE.test(item)) declaredScopes.add(item)
+    }
+    if (Array.isArray(parsed?.known)) {
+      for (const item of parsed.known) if (typeof item === 'string' && SCOPE_RE.test(item)) knownScopes.add(item)
+    }
+    enforceScopeCeiling()
   }
   const deleteScopeKeys = async scope => {
     const assertNoop = () => {}
@@ -67,30 +90,50 @@ export function createPluginStorageHost({
     return Object.assign(new Error('Plugin storage scope limit reached'), { code: 'PLUGIN_STORAGE_LIMIT' })
   }
 
+  function loadRegistrySync() {
+    const target = currentRegistryPath()
+    if (registryLoaded && loadedTarget === target) return
+    registryLoaded = true
+    loadedTarget = target
+    registryLoad = Promise.resolve()
+    if (!target) return
+    try {
+      ingestRegistryRaw(readFileSync(target, 'utf8'))
+    } catch (error) {
+      if (error?.code !== 'ENOENT') reportStorageError('plugin-storage-registry')
+    }
+  }
+
   function ensureRegistryLoaded() {
-    if (!registryLoad) registryLoad = (async () => {
-      const target = typeof registryPath === 'function' ? registryPath() : registryPath
-      if (!target) return
-      try {
-        const raw = await readFile(target, 'utf8')
-        const parsed = JSON.parse(raw)
-        if (Array.isArray(parsed?.known)) {
-          for (const item of parsed.known) if (typeof item === 'string' && SCOPE_RE.test(item)) knownScopes.add(item)
+    const target = currentRegistryPath()
+    if (registryLoaded && loadedTarget === target) return Promise.resolve()
+    if (!registryLoad || loadedTarget !== target) {
+      const expectedTarget = target
+      loadedTarget = target
+      registryLoad = (async () => {
+        if (!expectedTarget) {
+          registryLoaded = true
+          return
         }
-        if (Array.isArray(parsed?.declared)) {
-          for (const item of parsed.declared) if (typeof item === 'string' && SCOPE_RE.test(item)) declaredScopes.add(item)
+        try {
+          const raw = await readFile(expectedTarget, 'utf8')
+          if (registryLoaded && loadedTarget === expectedTarget) return
+          ingestRegistryRaw(raw)
+        } catch (error) {
+          if (error?.code !== 'ENOENT') reportStorageError('plugin-storage-registry')
+        } finally {
+          if (loadedTarget === expectedTarget) registryLoaded = true
         }
-      } catch (error) {
-        if (error?.code !== 'ENOENT') reportStorageError('plugin-storage-registry')
-      }
-    })()
+      })()
+    }
     return registryLoad
   }
 
   async function persistRegistry() {
     const write = registryWrites.then(async () => {
       await ensureRegistryLoaded()
-      const target = typeof registryPath === 'function' ? registryPath() : registryPath
+      enforceScopeCeiling()
+      const target = currentRegistryPath()
       if (!target) return
       await writeFileAtomic(target, JSON.stringify({
         known: [...knownScopes],
@@ -149,6 +192,8 @@ export function createPluginStorageHost({
       if (Object.hasOwn(source, 'folderGrant')) scope = folderScope(source.folderGrant)
       else if (source.sample === true) scope = digest('bundled-plugin\0labeled-rectangles')
       else throw new Error('Invalid plugin storage origin')
+      if (typeof scope !== 'string' || !SCOPE_RE.test(scope)) throw new Error('Invalid plugin storage scope')
+      loadRegistrySync()
       while (!knownScopes.has(scope) && knownScopes.size >= maxScopes) {
         const evicted = evictableScope()
         if (!evicted) throw limitError()
@@ -176,10 +221,23 @@ export function createPluginStorageHost({
         } else if (value.kind === 'bytes') {
           record(value, ['kind', 'rawBytes', 'parts'])
           if (!Number.isInteger(value.rawBytes) || value.rawBytes < 0 || value.rawBytes > 5 * 1024 * 1024 ||
-              !Array.isArray(value.parts) || value.parts.length < 1 || value.parts.length > 48 ||
-              value.parts.some(part => typeof part !== 'string' || part.length > 200_000))
+              !Array.isArray(value.parts) || value.parts.length < 1 || value.parts.length > 48)
             throw new Error('Invalid plugin storage bytes')
-          bytes = value.parts.reduce((sum, part) => sum + part.length, 0)
+          let decodedTotal = 0
+          for (const part of value.parts) {
+            if (typeof part !== 'string') throw new Error('Invalid plugin storage bytes')
+            const partUtf8Bytes = Buffer.byteLength(part, 'utf8')
+            if (partUtf8Bytes > 200_000) throw new Error('Invalid plugin storage bytes')
+            if (part.length > 0) {
+              const decoded = canonicalBase64DecodedLength(part)
+              if (decoded < 0) throw new Error('Invalid plugin storage bytes')
+              decodedTotal += decoded
+            } else if (value.parts.length !== 1 || value.rawBytes !== 0) {
+              throw new Error('Invalid plugin storage bytes')
+            }
+            bytes += partUtf8Bytes
+          }
+          if (decodedTotal !== value.rawBytes) throw new Error('Invalid plugin storage bytes')
         } else if (value.kind === 'undefined') record(value, ['kind'])
         else throw new Error('Invalid plugin storage value')
       } else throw new Error('Invalid plugin storage operation')

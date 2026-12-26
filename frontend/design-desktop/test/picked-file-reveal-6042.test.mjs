@@ -54,7 +54,8 @@ test('#6042 picked files expose an opaque reveal token and reveal the host-verif
     await assert.rejects(() => handlers.get('picked-file-reveal')({ token: picked.files[0].revealToken, path: file }), /Invalid reveal token/)
     const unknown = await handlers.get('picked-file-reveal')({ token: '00000000-0000-4000-8000-000000000000' })
     assert.equal(unknown.status, 'error')
-    assert.equal(unknown.code, 'REVEAL_UNAVAILABLE')
+    assert.equal(unknown.code, 'PICKED_SOURCE_UNAVAILABLE')
+    assert.equal(unknown.message, '本地源文件已不可用')
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

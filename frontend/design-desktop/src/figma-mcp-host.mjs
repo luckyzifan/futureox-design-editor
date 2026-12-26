@@ -44,13 +44,21 @@ export function packagedElectronLaunchEnv(baseEnv = process.env, platform = proc
 export function desktopMcpClientConfig(connection, {
   resourcesPath, format, executable = process.execPath, env = process.env, platform = process.platform,
 } = {}) {
+  const token = typeof connection?.token === 'string' && connection.token.length > 0 && !/[\0\r\n]/.test(connection.token)
+    ? connection.token
+    : null
+  if (!token) return null
   if (format === 'figma-http' || format === 'sketch-http') {
     const url = format === 'figma-http' ? connection?.figmaMcp?.url : connection?.sketchMcp?.url
-    if (!url) return null
+    if (typeof url !== 'string' || !url) return null
     const serverName = format === 'figma-http' ? 'futureox_design_figma_http' : 'futureox_design_sketch_http'
     return { mcpServers: { [serverName]: {
-      type: 'http', url, headers: { Authorization: `Bearer ${connection.token}` },
+      type: 'http', url, headers: { Authorization: `Bearer ${token}` },
     } } }
+  }
+  if (typeof connection?.endpoint !== 'string' || !connection.endpoint ||
+      typeof connection?.sessionId !== 'string' || !connection.sessionId) {
+    return null
   }
   const paths = desktopMcpPaths(resourcesPath)
   const figma = format === 'figma-stdio'
@@ -68,7 +76,7 @@ export function desktopMcpClientConfig(connection, {
       ...windowsDocumentChildEnvironment({}, platform),
       FUTUREOX_DESIGN_SOCKET: connection.endpoint,
       FUTUREOX_DESIGN_SESSION: connection.sessionId,
-      FUTUREOX_DESIGN_BRIDGE_TOKEN: connection.token,
+      FUTUREOX_DESIGN_BRIDGE_TOKEN: token,
     },
     ...(format === 'kimi-cli-1' ? { keep_alive: false } : {}),
   }
@@ -88,6 +96,8 @@ export function desktopMcpClientConfig(connection, {
   return { mcpServers: { [name]: baseEntry } }
 }
 
+const FORBIDDEN_TOML_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+
 function assertCleanTomlString(label, value) {
   if (typeof value !== 'string' || value.length === 0 || /[\0\r\n]/.test(value)) {
     throw new TypeError(`Invalid Codex MCP TOML ${label}`)
@@ -100,7 +110,9 @@ export function codexMcpToml(config) {
   if (entries.length === 0) throw new TypeError('Expected at least one MCP server entry for Codex TOML')
   const blocks = []
   for (const [serverName, entry] of entries) {
-    if (!/^[A-Za-z0-9_-]+$/.test(serverName)) throw new TypeError(`Invalid Codex MCP server name: ${serverName}`)
+    if (!/^[A-Za-z0-9_-]+$/.test(serverName) || FORBIDDEN_TOML_KEYS.has(serverName)) {
+      throw new TypeError(`Invalid Codex MCP server name: ${serverName}`)
+    }
     if (!entry || typeof entry !== 'object' || !Array.isArray(entry.args)) {
       throw new TypeError(`Invalid Codex MCP entry for ${serverName}`)
     }
@@ -108,7 +120,9 @@ export function codexMcpToml(config) {
     for (const arg of entry.args) assertCleanTomlString(`${serverName}.args`, arg)
     const envEntries = Object.entries(entry.env ?? {})
     for (const [key, value] of envEntries) {
-      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) throw new TypeError(`Invalid Codex MCP env key: ${key}`)
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) || FORBIDDEN_TOML_KEYS.has(key)) {
+        throw new TypeError(`Invalid Codex MCP env key: ${key}`)
+      }
       if (typeof value !== 'string' || /[\0\r\n]/.test(value)) throw new TypeError(`Invalid Codex MCP env value for ${key}`)
     }
     blocks.push(
@@ -126,7 +140,7 @@ export function codexMcpToml(config) {
 
 export function parseCodexMcpToml(toml) {
   if (typeof toml !== 'string' || toml.trim().length === 0) throw new TypeError('Codex MCP TOML must be a non-empty string')
-  const servers = {}
+  const servers = Object.create(null)
   let section = null
   for (const rawLine of toml.split(/\r?\n/)) {
     const line = rawLine.trim()
@@ -134,7 +148,12 @@ export function parseCodexMcpToml(toml) {
     const tableMatch = /^\[mcp_servers\.([A-Za-z0-9_-]+)(?:\.(env))?\]$/.exec(line)
     if (tableMatch) {
       const [, name, sub] = tableMatch
-      servers[name] ??= { command: '', args: [], env: {} }
+      if (FORBIDDEN_TOML_KEYS.has(name)) {
+        throw new SyntaxError(`Invalid Codex MCP server name: ${name}`)
+      }
+      if (!Object.hasOwn(servers, name)) {
+        servers[name] = { command: '', args: [], env: Object.create(null) }
+      }
       section = { name, env: sub === 'env' }
       continue
     }
@@ -142,6 +161,9 @@ export function parseCodexMcpToml(toml) {
     const assignMatch = /^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+)$/.exec(line)
     if (!assignMatch) throw new SyntaxError(`Invalid TOML assignment in Codex MCP config: ${line}`)
     const [, key, rhs] = assignMatch
+    if (FORBIDDEN_TOML_KEYS.has(key)) {
+      throw new SyntaxError(`Invalid TOML key in Codex MCP config: ${key}`)
+    }
     const parsed = JSON.parse(rhs)
     const target = servers[section.name]
     if (section.env) {
@@ -159,7 +181,12 @@ export function parseCodexMcpToml(toml) {
       target[key] = parsed
     }
   }
-  if (Object.keys(servers).length === 0) throw new SyntaxError('No [mcp_servers.*] tables found in Codex MCP TOML')
+  const serverNames = Object.keys(servers)
+  if (serverNames.length === 0) throw new SyntaxError('No [mcp_servers.*] tables found in Codex MCP TOML')
+  for (const name of serverNames) {
+    if (!servers[name].command) throw new SyntaxError(`Missing command in Codex MCP config for ${name}`)
+    servers[name].env = { ...servers[name].env }
+  }
   return { mcp_servers: servers }
 }
 
@@ -286,11 +313,13 @@ export function externalMcpClientProfiles(connection, options = {}) {
 export function attachFigmaMcp(bridge, start) {
   const hosts = new Map()
   let published = null
+  let generation = 0
   let closingHosts = Promise.resolve()
   const rawClose = bridge.close.bind(bridge)
   const rawStatus = bridge.status.bind(bridge)
   const rawConnection = bridge.connection.bind(bridge)
   bridge.close = () => {
+    generation++
     const activeHosts = [...hosts.values()]
     hosts.clear()
     published = null
@@ -315,11 +344,25 @@ export function attachFigmaMcp(bridge, start) {
   const changed = () => { if (typeof bridge.onChange === 'function') bridge.onChange() }
   return {
     async afterEnable(config) {
+      const request = ++generation
+      const current = () => request === generation && bridge.active?.sessionId === config.sessionId
       let host
       try {
+        const previous = hosts.get(config.sessionId)
+        if (previous) {
+          hosts.delete(config.sessionId)
+          if (published?.sessionId === config.sessionId) published = null
+          const closing = closingHosts.then(() => previous.close?.())
+          closingHosts = closing.then(() => undefined, () => undefined)
+          await closing.catch(() => undefined)
+        } else {
+          await closingHosts
+        }
         host = await start(config)
-        if (bridge.active?.sessionId !== config.sessionId) {
-          await host?.close?.()
+        if (!current()) {
+          const discarded = host
+          host = undefined
+          await discarded?.close?.()
           const info = { available: false, reason: 'session-changed' }
           return { ...config, figmaMcp: info }
         }
@@ -329,11 +372,12 @@ export function attachFigmaMcp(bridge, start) {
         changed()
         return { ...config, figmaMcp: host?.url ? { ...info, protocol: '2025-11-25' } : info }
       } catch (error) {
-        await host?.close?.()
+        if (host && hosts.get(config.sessionId) === host) hosts.delete(config.sessionId)
+        try { await host?.close?.() } catch {}
         reportFigmaMcpHostError('figma-mcp-start')
         const reason = safeMcpFailureReason(error, config.token)
         const info = { available: false, reason }
-        if (bridge.active?.sessionId === config.sessionId) { published = { sessionId: config.sessionId, info }; changed() }
+        if (current()) { published = { sessionId: config.sessionId, info }; changed() }
         return { ...config, figmaMcp: info }
       }
     },
