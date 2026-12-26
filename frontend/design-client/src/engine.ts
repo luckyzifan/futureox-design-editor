@@ -3818,13 +3818,13 @@ export class Editor {
     return this.clipboard?.exportedSnapshot && this.clipboard.sourceSession === this.sessionEpoch &&
       this.clipboard.document.id === this.state.doc.id ? this.clipboard.exportedSnapshot : undefined
   }
-  /** True only when `packet` matches the current same-session in-memory clipboard. */
-  hasMatchingSessionClipboard(packet: string): boolean {
-    return !!this.clipboard &&
-      this.clipboard.exportedPacket === packet &&
-      this.clipboard.sourceSession === this.sessionEpoch &&
-      this.clipboard.document.id === this.state.doc.id
+  /** Never recover a session from ids in a serialized document. */
+  matchingSessionGraph(packet: string): GraphCopy | undefined {
+    const graph = this.clipboard
+    return graph?.exportedPacket === packet && graph.sourceSession === this.sessionEpoch &&
+      graph.document.id === this.state.doc.id ? graph : undefined
   }
+  hasMatchingSessionClipboard(packet: string) { return !!this.matchingSessionGraph(packet) }
   importClipboard(source: string) {
     if (utf8ByteLength(source) > resourceLimits().maxClipboardPacketBytes) throw new Error(`剪贴板超过 ${Math.round(resourceLimits().maxClipboardPacketBytes / 1024 / 1024)} MiB`)
     const value = JSON.parse(source)

@@ -167,7 +167,7 @@ import { applySelectionUnwrap, applySelectionWrap, configureSelectionWrapper, pr
 import {querySelection,type SelectionQuery} from './selection-queries'
 import { dimensionNudgeCommands, isDimensionNudgeCommand, nudgeSelectionDimensions, selectAllCanvasIds, selectAllForceCanvasIds, selectTopLevelCanvasIds, type DimensionNudgeCommand } from './canvas-workflow-shortcuts'
 import { activateDocumentFonts } from './kernel/picking'
-import { applyPasteOverPlan, planPasteOverSelection } from './paste-over-selection'
+import { applyPasteOverPlan, pasteOverMessages, planPasteOverSelection } from './paste-over-selection'
 import { getShortcutProfile } from './shortcut-preference'
 import {
   alignSelection, alignmentCommandIds, alignmentCommands, isAlignmentCommand, isSketchFrameAlignment,
@@ -1531,7 +1531,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       if (content) {
         if(content.text?.startsWith(PROPERTY_PREFIX)){
           if (command === 'paste-to-replace') throw Error('粘贴替换需要图层、图片或文字内容，不支持属性剪贴板')
-          if (command === 'paste-over-selection') throw Error('覆盖粘贴需要图层、图片或文字内容，不支持属性剪贴板')
+          if (command === 'paste-over-selection') throw Error(pasteOverMessages().properties)
           if (command === 'paste-here') throw Error('粘贴到此处需要图层、图片或文字内容')
           applyProperties(content.text);return
         }
@@ -1640,10 +1640,11 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       }
       if (command === 'paste-over-selection') {
         normalized ??= content ? undefined : copiedPackets.get(editor)
-        if (!normalized) throw Error('剪贴板中没有可覆盖粘贴的图层；请先复制内容')
-        const plan = planPasteOverSelection(before, page, editor.state.selection, normalized, options.shortcutProfile ?? getShortcutProfile())
-        if (!current()) throw Error('读取剪贴板期间设计已变化，请重新粘贴')
-        try { editor.change('覆盖粘贴', draft => applyPasteOverPlan(draft, before, plan.document), plan.selection) }
+        const messages = pasteOverMessages()
+        if (!normalized) throw Error(messages.emptyClipboard)
+        const plan = planPasteOverSelection(before, page, editor.state.selection, normalized, options.shortcutProfile ?? getShortcutProfile(), editor)
+        if (!current()) throw Error(messages.stale)
+        try { editor.change(messages.command, draft => applyPasteOverPlan(draft, before, plan.document), plan.selection) }
         finally { activateDocumentFonts(editor.state.doc) }
         if (importedWarnings?.length && editor.state.version !== versionBeforePaste) reportImportWarnings(editor, importedWarnings, importedDroppedOccurrences)
         return
