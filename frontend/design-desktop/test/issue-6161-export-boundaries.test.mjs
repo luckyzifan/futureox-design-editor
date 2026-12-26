@@ -6,6 +6,8 @@ import path from 'node:path'
 import test from 'node:test'
 import {
   commitFolderExport,
+  designCopyDefaultName,
+  validateExportContent,
   inspectFolderExportTargets,
   publishSingleExportFile,
   validateDragExportFiles,
@@ -155,5 +157,32 @@ test('#6161 print PDF rejects Windows reserved names and non-append-suffix symli
     assert.deepEqual((await readdir(root)).sort(), ['linked.pdf', 'secret.txt'])
   } finally {
     await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('direct single and folder export APIs reject empty output and relative destinations before writing', async t => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'export-guard-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const choice = { directory, basename: 'test.png', ext: 'png' }
+  await assert.rejects(publishSingleExportFile(choice, Buffer.alloc(0)), rejected('size'))
+  await assert.rejects(publishSingleExportFile({ ...choice, directory: path.relative(process.cwd(), directory) }, Buffer.of(1)), rejected('path'))
+  await assert.rejects(commitFolderExport({ directory, plan: [] }), rejected('files'))
+  assert.deepEqual(await readdir(directory), [])
+})
+
+test('copy suggestions discard directory components from either platform', () => {
+  assert.equal(designCopyDefaultName({ targetPath: 'C:\\Users\\Private\\deck.fd' }), 'deck-copy.fd')
+  assert.equal(designCopyDefaultName({ targetPath: '/private/deck.fd' }), 'deck-copy.fd')
+})
+
+test('WebM needs a nonempty bounded or streaming Segment after its EBML header', () => {
+  const header = '1a45dfa3874282847765626d'
+  const segment = '18538067'
+  for (const tail of ['', '7765626d', segment, segment + '80', segment + '83ec80', segment + 'ff']) {
+    assert.throws(() => validateExportContent('webm', Buffer.from(header + tail, 'hex')), rejected('content'))
+  }
+  for (const size of ['82', 'ff', '01ffffffffffffff']) {
+    const bytes = Buffer.from(header + segment + size + 'ec80', 'hex')
+    assert.deepEqual(validateExportContent('webm', bytes), bytes)
   }
 })
