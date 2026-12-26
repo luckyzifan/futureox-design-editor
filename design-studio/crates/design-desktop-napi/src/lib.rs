@@ -895,6 +895,40 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
+    fn metal_focus_retains_only_compatible_late_releases() {
+        let id = session::create_session(Some(r#"{"backend":"metal"}"#.into()))
+            .unwrap()
+            .session_id;
+        session::load_document(id, sample_doc(), None).unwrap();
+        let frame = |width| {
+            json!({
+                "pageId": "p", "width": width, "height": 64,
+                "view": {"x": 0, "y": 0, "zoom": 1}
+            })
+            .to_string()
+        };
+        let wide = session::render_shared_texture(id, frame(160), 0.).unwrap();
+        let focus = session::render_shared_texture(id, frame(96), 0.).unwrap();
+        assert_eq!(session::session_shared_pool_counts(id), Some((2, 0)));
+        assert!(crate::iosurface_metal::probe_cf_retain_release(
+            wide.io_surface_bytes
+        ));
+        assert!(session::release_shared_texture(id, wide.handle_id));
+        let navigation = std::env::var("CORE_NATIVE_NAVIGATION").as_deref() == Ok("1");
+        assert_eq!(
+            session::session_shared_pool_counts(id),
+            Some((1, usize::from(!navigation)))
+        );
+        assert!(session::release_shared_texture(id, focus.handle_id));
+        let again = session::render_shared_texture(id, frame(96), 0.).unwrap();
+        assert_eq!(again.stats["scene_compiles"], 0);
+        assert_eq!(again.stats["submissions"], 0);
+        assert!(session::release_shared_texture(id, again.handle_id));
+        session::destroy_session(id).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
     fn issue_7419_destroy_session_clears_idle_and_preserves_in_flight_until_released() {
         let created = session::create_session(Some(r#"{"backend":"metal"}"#.into())).unwrap();
         assert_eq!(created.backend.to_ascii_lowercase(), "metal");

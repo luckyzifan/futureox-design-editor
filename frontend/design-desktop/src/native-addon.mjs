@@ -446,6 +446,8 @@ export class NativeAddonRenderBridge {
           releaseHandle()
           throw this.stoppedError()
         }
+        const timed = this.platform === 'darwin' && process.env.CORE_RENDER_DIAGNOSTICS === 'detail'
+        const transferring = timed ? performance.now() : 0
         let imported
         try {
           if (senderFrame.detached || senderFrame.isDestroyed?.())
@@ -501,7 +503,7 @@ export class NativeAddonRenderBridge {
           frameId,
           width: rendered.width,
           height: rendered.height,
-          stats: rendered.stats || {},
+          stats: timed ? { ...rendered.stats, transfer_ms: performance.now() - transferring } : rendered.stats || {},
         }
       },
       { supersedable: intent === 'preview' },

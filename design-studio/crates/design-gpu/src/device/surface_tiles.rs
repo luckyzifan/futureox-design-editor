@@ -5,6 +5,52 @@ use crate::{SurfaceRenderInfo, SurfaceRenderStats, tile_cache};
 use futureox_design_kernel::{Engine, RenderOptions, gpu::GpuScene, math::Rect};
 use std::time::Instant;
 
+// Reuse the existing host-only timestamp slots. The first encoder already
+// records the start. Sample the tail before presenting, with no pixel readback.
+// A device without timestamps never submits or waits for instrumentation.
+impl super::Frame<'_> {
+    pub(crate) fn submit_surface(&mut self) -> Option<f64> {
+        let Some(t) = self.gpu.timings.as_ref() else {
+            self.submit();
+            return None;
+        };
+        self.flush_all_pending();
+        let size = 2 * u64::from(wgpu::QUERY_SIZE);
+        let encoder = self.encoder.as_mut().expect("live surface encoder");
+        encoder.write_timestamp(&t.query_set, super::TIMESTAMP_COPY_START);
+        encoder.resolve_query_set(&t.query_set, 0..2, &t.resolve, 0);
+        encoder.copy_buffer_to_buffer(&t.resolve, 0, &t.readback, 0, size);
+        let submission = self.submit();
+        let (send, receive) = std::sync::mpsc::sync_channel(1);
+        t.readback
+            .slice(0..size)
+            .map_async(wgpu::MapMode::Read, move |r| {
+                let _ = send.send(r);
+            });
+        let complete = self
+            .gpu
+            .device
+            .poll(wgpu::PollType::Wait {
+                submission_index: Some(submission),
+                timeout: Some(std::time::Duration::from_secs(1)),
+            })
+            .is_ok()
+            && matches!(receive.try_recv(), Ok(Ok(())));
+        let result = if complete {
+            t.readback.get_mapped_range(0..size).ok().and_then(|v| {
+                let start = u64::from_le_bytes(v[..8].try_into().ok()?);
+                let end = u64::from_le_bytes(v[8..].try_into().ok()?);
+                let span = end.checked_sub(start)? as f64 * f64::from(t.period_ns);
+                (start != 0 && span.is_finite() && span > 0.).then_some(span / 1e6)
+            })
+        } else {
+            None
+        };
+        t.readback.unmap();
+        result
+    }
+}
+
 struct Scratch(GpuMemoryLedger, u64);
 impl Drop for Scratch {
     fn drop(&mut self) {
@@ -92,10 +138,14 @@ impl NativeGpu {
             peak_texture_bytes: bytes,
             render_ms: 0.,
             encode_ms: 0.,
+            crop_compile_ms: 0.,
+            gpu_ms: Some(0.),
             present_ms: 0.,
         };
         for (core, guard) in regions {
+            let compile = Instant::now();
             let part = tile_cache::compile_partition_crop(engine, options, guard, Some(extent))?;
+            stats.crop_compile_ms += compile.elapsed().as_secs_f64() * 1000.;
             if part.version != 8
                 || !part.float_compositing
                 || part.color_management.is_some()
@@ -141,7 +191,11 @@ impl NativeGpu {
                         depth_or_array_layers: 1,
                     },
                 );
-            frame.submit();
+            let part_gpu = frame.submit_surface();
+            stats.gpu_ms = stats
+                .gpu_ms
+                .zip(part_gpu)
+                .map(|(sum, elapsed)| sum + elapsed);
             let state = frame.stats();
             remaining = remaining
                 .checked_sub(state.commands)

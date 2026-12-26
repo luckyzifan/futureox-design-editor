@@ -90,7 +90,8 @@ export class NativeMotion {
   constructor(private api: NativeRenderBridgeApi, private documentJson: () => string,
     private stage: HTMLCanvasElement, private report: (state:'invalid'|'ready'|'pending'|'cached') => void,
     private readonly tileHost?: HTMLElement,
-    private readonly detailStage?: HTMLCanvasElement) {}
+    private readonly detailStage?: HTMLCanvasElement,
+    private readonly diagnostics = false) {}
 
   // In the editor the producer runs at rest. Camera ticks only reuse a
   // certified immutable basis; they never serialize, compile or submit.
@@ -125,12 +126,15 @@ export class NativeMotion {
       b.source.view.zoom > b.request.camera.view.zoom && view.zoom*dpr <= b.source.view.zoom &&
       !!placement(b,b.request,view)
   }
+  // Once a crop loses an edge, wait for a small overlap before re-entering
+  // it. Never defer an exit: every visible pose needs full coverage.
+  private leftDetail = false
   private select(view: Camera['view']) {
     const wide = this.basis, detail = this.detail
     // A new focal point may expose an edge. Never combine partially
     // overlapping images or reveal a gap just to keep a level active.
     if (detail && wide && detail.request === wide.request && detail.request.dpr &&
-        view.zoom * detail.request.dpr >= wide.request.camera.view.zoom * 1.6 &&
+        view.zoom * detail.request.dpr >= wide.request.camera.view.zoom * (this.leftDetail ? 1.66 : 1.6) &&
         placement(detail, detail.request, view)) return detail
     return wide
   }
@@ -168,6 +172,8 @@ export class NativeMotion {
       }
     }
     if (this.displayed !== stage) {
+      if (stage === this.detailStage) this.leftDetail = false
+      else if (this.displayed && this.displayed === this.detailStage) this.leftDetail = true
       stage.hidden = false
       if (this.displayed) this.displayed.hidden = true
       this.displayed = stage
@@ -186,7 +192,14 @@ export class NativeMotion {
     if (!this.live || this.busy || this.visible || !Number.isFinite(dpr) || dpr <= 0) return
     this.idleOnly = true
     const goal = {camera,revision:this.revision,dpr,gesture:this.gesture}
-    if (this.basis && this.basis.request.camera.view.zoom === camera.view.zoom && placement(this.basis,goal)) return
+    const cached = this.basis
+    // A small wheel adjustment must not recompile two full scenes after
+    // release. Keep the original anchor (no drifting transforms) only when
+    // its source still covers the exact pose with spare sampling density.
+    if (cached && placement(cached,goal) && (cached.request.camera.view.zoom === camera.view.zoom ||
+        (this.detail && camera.view.zoom * 1.125 <= cached.source.view.zoom &&
+         camera.view.zoom >= cached.request.camera.view.zoom &&
+         camera.view.zoom <= cached.request.camera.view.zoom * 1.125))) return
     this.canvasRoot = this.stage.closest<HTMLElement>('[data-testid="canvas"]') ?? undefined
     if (!this.canvasRoot) return
     this.update(camera,dpr)
@@ -198,6 +211,7 @@ export class NativeMotion {
   private returningFrom?: number
   endProjection() {
     this.returningFrom = undefined
+    this.leftDetail = false
     this.hide()
   }
   project(view?: Camera['view'], reveal?: () => void) {
@@ -302,24 +316,42 @@ export class NativeMotion {
     const valid = () => this.live && (detail
       ? this.current === basis.request && this.basis?.request === basis.request
       : !!placement(basis,this.current))
+    const measured = this.diagnostics
+    let reason = 'transport'
+    const start = measured ? performance.now() : 0
     try {
+      if (measured) {
+        delete stage.dataset.motionFailure
+        delete stage.dataset.motionTiming
+      }
       if (detail) stage.dataset.motionState = 'pending'
       else this.report('pending')
       let drawn = 0, invalid = false, arrivedStale = false, notify: () => void = () => {}
       const arrived = new Promise<void>(resolve => { notify = resolve })
       this.cancelArrival = () => { arrivedStale = true; notify() }
+      let receipt: number | undefined, painted: number | undefined
       this.accept = frame => {
         if (!valid()) { arrivedStale = true; notify(); return }
         if (drawn || invalid || frame.width !== camera.width ||
             frame.height !== camera.height || !Number.isSafeInteger(frame.frameId) || frame.frameId <= this.last) return
         try {
+          if (measured) receipt = performance.now()
           if (frame.paintMotion?.(detail ? 'detail' : undefined) === true) drawn = frame.frameId
           else invalid = true
-        } catch { invalid = true } finally { notify() }
+        } catch { invalid = true } finally { if (measured) painted = performance.now(); notify() }
       }
       const result = await this.api.frame(camera,0,'preview','shared-texture')
       if (arrivedStale || !valid()) return false
-      if (!result.ok || result.transport !== 'shared-texture' || !Number.isSafeInteger(result.frameId) ||
+      if (!result.ok) {
+        if (result.code === 'GPU_PRESENT_FAILED') reason = 'gpu-wait'
+        else if (result.code === 'SHARED_TEXTURE_POOL_EXHAUSTED') reason = 'pool'
+        else if (result.code === 'SUPERSEDED') reason = 'superseded'
+        else reason = 'host'
+        throw new Error()
+      }
+      const reply = measured ? performance.now() : 0
+      reason = 'metadata'
+      if (result.transport !== 'shared-texture' || !Number.isSafeInteger(result.frameId) ||
           result.width !== camera.width || result.height !== camera.height) throw new Error()
       // A negative paint or a mismatched lease is final. Only allow a
       // still-outstanding transport callback to catch up with its IPC reply.
@@ -332,11 +364,24 @@ export class NativeMotion {
       }
       this.accept = undefined
       if (arrivedStale || !valid()) return false
+      if (measured) {
+        const stats = result.stats
+        stage.dataset.motionTiming = JSON.stringify({
+          compile: stats?.compile_ms, crops: stats?.crop_compile_ms, encode: stats?.encode_ms,
+          gpu: stats?.gpu_ms, present: stats?.present_ms, transfer: stats?.transfer_ms,
+          reply: reply-start, arrival: receipt === undefined ? undefined : receipt-start,
+          paint: receipt === undefined || painted === undefined ? undefined : painted-receipt,
+        })
+      }
+      reason = invalid ? 'paint' : !drawn ? 'receipt' : result.frameId !== drawn ? 'lease' : 'extent'
       if (invalid || !drawn || result.frameId !== drawn || stage.width !== camera.width ||
           stage.height !== camera.height || result.width !== camera.width || result.height !== camera.height)
         throw new Error()
       this.last = drawn
       return true
+    } catch (error) {
+      if (measured && valid()) stage.dataset.motionFailure = reason
+      throw error
     } finally { this.accept = this.cancelArrival = undefined }
   }
   dispose() {

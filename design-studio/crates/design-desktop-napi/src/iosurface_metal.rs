@@ -168,6 +168,10 @@ impl OwnedIoSurfaceSlot {
 #[derive(Default)]
 struct SharedSlotStore {
     next_handle_id: u64,
+    // A wide level may still be imported by Chromium when the focus
+    // allocation starts. A late release must not repopulate the idle
+    // cache with an extent that has already been evicted.
+    navigation_extent: Option<(u32, u32, SharedPixelFormat)>,
     closing: bool,
     shutdown_complete: bool,
     in_flight: HashMap<u64, OwnedIoSurfaceSlot>,
@@ -204,6 +208,9 @@ impl SharedSlotReleaser {
             };
             if let Some(slot) = store.in_flight.remove(&handle_id) {
                 if !store.closing
+                    && store
+                        .navigation_extent
+                        .is_none_or(|key| key == (slot.width, slot.height, slot.pixel_format))
                     && store.idle.len() < MAX_POOL_SLOTS
                     && store.total_bytes() + slot.bytes <= MAX_POOL_BYTES.max(slot.bytes)
                 {
@@ -650,6 +657,9 @@ impl SharedTexturePool {
                     "SESSION_CLOSED".to_owned(),
                     "Native render session is shutting down".to_owned(),
                 ));
+            }
+            if std::env::var("CORE_NATIVE_NAVIGATION").as_deref() == Ok("1") {
+                store.navigation_extent = Some((width, height, pixel_format));
             }
             // Reuse an idle slot of exact matching dimensions and pixel format.
             if let Some(pos) = store.idle.iter().position(|s| {

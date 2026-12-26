@@ -31,7 +31,8 @@ export function NativeMotionPreview({
     const api = desktopBridge()?.nativeRender, canvas = target.current, anchor = host.current
     if (!api?.motionAvailable || !canvas || !anchor) return
     const owner = new NativeMotion(api, () => currentPreparedDocumentJson(doc) ?? serializeDocumentJson(doc), canvas,
-      state => { canvas.dataset.motionState = state }, anchor, detail.current ?? undefined)
+      state => { canvas.dataset.motionState = state }, anchor, detail.current ?? undefined,
+      desktopBridge()?.renderDiagnosticsDetail === true)
     session.current = owner
     const release = bindNativeProjection(anchor, (pose, reveal) => {
       projected.current = pose

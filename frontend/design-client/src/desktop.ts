@@ -256,6 +256,8 @@ export type NativeRenderFrameStats = {
   frames: number; unchanged_frames: number; tiles_rasterised: number; tiles_cached: number
   full_frames: number; render_ms: number
   backend?: string; last_render_ms?: number; draw_calls?: number; submissions?: number
+  compile_ms?: number; crop_compile_ms?: number; encode_ms?: number
+  gpu_ms?: number | null; present_ms?: number; transfer_ms?: number
   peak_texture_bytes?: number; gpu_memory?: NativeGpuMemoryBreakdown
 }
 export type NativeRenderFramePayload =

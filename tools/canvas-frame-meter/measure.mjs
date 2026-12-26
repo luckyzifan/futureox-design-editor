@@ -11,6 +11,7 @@ import { isAbsolute, resolve } from 'node:path'
 import { createTestScratch, closeTestElectron } from '../../scripts/lib/test-scratch.mjs'
 import { waitForNativeZoomFrame, assertNativeZoomFrame } from '../../frontend/design-desktop/scripts/lib/high-zoom-contract.mjs'
 
+import { startPresentation } from './presentation.mjs'
 import { checkNativeSamples } from './native-samples.mjs'
 import { collectFrameWindows } from './frame-windows.mjs'
 
@@ -53,8 +54,11 @@ try {
     Object.assign(env, { CORE_NATIVE_ADDON:'1', CORE_FRAME_TRANSPORT:'shared-texture',
       CORE_NATIVE_NAVIGATION:'1', CORE_NATIVE_ADDON_PATH:nativeAddon })
   }
+  const trace = process.env.FUTUREOX_METER_PRESENTATION === '1'
+  const stages = !!nativeAddon && process.env.FUTUREOX_METER_STAGES === '1'
+  if (stages) env.FUTUREOX_GPU_TIMESTAMPS = '1'
   const diagnostics = process.env.FUTUREOX_METER_SUBMITS === '1'
-  if (diagnostics) env.CORE_RENDER_DIAGNOSTICS = 'detail'
+  if (diagnostics || stages) env.CORE_RENDER_DIAGNOSTICS = 'detail'
   app = await _electron.launch({ executablePath: resolve(binary), args: launchArgs,
     env: scratch.environment(env), chromiumSandbox: true, timeout: 45000 })
   child = app.process()
@@ -239,6 +243,7 @@ try {
         window.finishTrial = () => { stop = true; return { intervals, changes, minZoom, maxZoom, minX, maxX, minProjectedX, maxProjectedX,
           ...(motionEnabled ? {motion:{visibleSamples,detailSamples,changingSamples,titleChecks,missingTitles}} : {}) } }
       }, !!nativeAddon)
+      const finishTrace = trace ? await startPresentation(cdp) : undefined
       const begin = Date.now() - epoch
       const run = await capture(async () => {
         const start = performance.now()
@@ -256,6 +261,7 @@ try {
         await Promise.all(ops)
         return firstDispatch
       })
+      const pendingTrace = finishTrace?.()
       const release = performance.now()
       if (pan) await page.mouse.up()
       await page.keyboard.up(pan ? 'Space' : 'Control')
@@ -267,8 +273,9 @@ try {
       const trial = { kind, warmup, begin, ...run, fps: 1000 * run.changedMs.length / run.durationMs, p95Ms: percentile(intervals, .95),
         stalls: intervals.filter(t => t > 33.34).length, settleMs, camera, frame,
         finalZoom: Number(settled.cameraZoom), initialZoom: Number(first.cameraZoom) }
+      if (pendingTrace) trial.presentation = await pendingTrace
       result.trials.push(trial)
-      console.log(JSON.stringify({ ...trial, changedMs: run.changedMs.length, camera: { ...camera, intervals: camera.intervals.length } }))
+      console.log(JSON.stringify({ ...trial, presentation: undefined, capturedMs: undefined, changedMs: run.changedMs.length, camera: { ...camera, intervals: camera.intervals.length } }))
       assert.ok(run.changedMs.length > 3 && (pan ? Math.max(camera.maxX - camera.minX, camera.maxProjectedX - camera.minProjectedX) > 30 : camera.maxZoom / camera.minZoom > 1.5))
       assert.equal(pageErrors, 0)
       assert.deepEqual(frame, result.open, 'round trip changed compositor pixels')
@@ -281,6 +288,17 @@ try {
     assert.ok(result.windows.length > 0, 'missing worker submission diagnostics')
   }
   if (nativeAddon) {
+    if (stages) result.stages = await page.evaluate(() =>
+      [...document.querySelectorAll('canvas[data-native-motion-staging]')].slice(0,2).map(el => {
+        const info = JSON.parse(el.dataset.motionTiming ?? '{}')
+        const timing = {}
+        for (const key of ['compile','crops','encode','gpu','present','transfer','reply','arrival','paint']) {
+          if (Number.isFinite(info[key]) && info[key] >= 0) timing[key] = info[key]
+        }
+        const failure = el.dataset.motionFailure
+        return { timing, ...(['transport','gpu-wait','pool','host','superseded','metadata','paint','receipt','lease','extent']
+          .includes(failure) ? {failure} : {}) }
+      }))
     result.nativeMotion = await page.evaluate(() => window.finishMotionCounters())
     assert.ok(!await canvas.locator('[data-native-motion-staging]:visible').count(), 'preview remained after release')
   }

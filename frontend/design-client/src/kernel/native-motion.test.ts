@@ -360,3 +360,37 @@ test('closing during an acknowledged focus transfer retires the timer and ignore
   expect(h.detail.hidden).toBe(true)
  } finally {h.owner.dispose();vi.useRealTimers()}
 })
+
+test('an adjacent settled zoom reuses the two cameras without cumulative drift or losing coverage',async()=>{
+ const h=paired()
+ try {
+  await h.receive(0); await h.receive(1)
+  function rest(z:number) {
+   const view=centered(z)
+   h.owner.prepare({...camera,width:1598,height:1564,view:{x:view.x*2,y:view.y*2,zoom:z*2}},2)
+  }
+  for(const z of [1.04,1.09,1.12,1.02,1]) rest(z)
+  await tick()
+  expect(h.frame).toHaveBeenCalledTimes(2)
+  expect(h.owner.canSupply(centered(1.12),799,782,2)).toBe(true)
+  rest(1.14)
+  expect(h.frame).toHaveBeenCalledTimes(3)
+  expect(h.owner.prepared).toBe(false)
+ }finally{h.owner.dispose()}
+})
+
+test('reversals keep the wide level inside the overlap after a crop exit and reset at release',async()=>{
+ const h=paired()
+ try {
+  await h.receive(0); await h.receive(1)
+  for(const zoom of [1.7,1.59,1.61,1.59,1.62,1.63,1.64,1.67]){
+   expect(h.owner.project(centered(zoom))).toBe(true)
+   expect(h.detail.hidden).toBe(zoom<1.66)
+  }
+  h.owner.endProjection()
+  expect(h.owner.project(centered(1.61))).toBe(true)
+  expect(h.detail.hidden).toBe(false)
+  expect(h.frame).toHaveBeenCalledTimes(2)
+  expect(h.detail.dataset.motionTiming).toBeUndefined()
+ }finally{h.owner.dispose()}
+})

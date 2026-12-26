@@ -614,6 +614,8 @@ impl WorkerState {
                 peak_texture_bytes: 0,
                 render_ms: 0.,
                 encode_ms: 0.,
+                crop_compile_ms: 0.,
+                gpu_ms: None,
                 present_ms: 0.,
             };
             (surface, stats, 0.)
@@ -685,6 +687,8 @@ impl WorkerState {
             "scene_reuses": usize::from(reused),
             "released_scratch_bytes": released_scratch_bytes,
             "compile_ms": compile_ms,
+            "crop_compile_ms": s_stats.crop_compile_ms,
+            "gpu_ms": s_stats.gpu_ms,
             "encode_ms": s_stats.encode_ms,
             "present_ms": s_stats.present_ms,
             "readback_ms": 0.0,
