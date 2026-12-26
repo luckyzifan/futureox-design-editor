@@ -1,7 +1,7 @@
 import { omitUnchangedPreviewPages } from '../canvas-preview-document'
 import { MAX_STRETCH_HINT_UNITS } from './render-work-queue'
 import { rgba8ImageData } from './rgba8-image-data'
-import { documentCapacity } from '../document-capacity'
+import { assertDocumentJson, documentCapacity } from '../document-capacity'
 import { isKernelErrorCode, isPreviewCancelledError, KERNEL_ERROR_CODES } from './error-codes'
 import { markRenderFailure, renderFailureFields } from './render-failure-telemetry'
 import { HandledTileDeliveryError } from './tile-admission'
@@ -22,7 +22,7 @@ import { NavigationJournal, validateNavigationJournalOptions } from './navigatio
 import { recordRenderDiagnostic, renderBudgetDiagnostic, renderErrorWithBudget } from './render-diagnostics'
 import type { RasterTile } from './tile-cache'
 import type { DesignDocument } from '../model'
-import { pagedDocument, projectedIds, projectedNode } from '../immutable-document'
+import { immutableDocument, pagedDocument, projectedIds, projectedNode } from '../immutable-document'
 import { serializeDocumentJson } from '../document-compact-json'
 import type { BackendPreference } from './gpu/types'
 import type { TextureAttribution } from './gpu/resource-ledger'
@@ -628,11 +628,27 @@ function serializeDocumentForWorker(
   }
   return serializeDocumentJson(document)
 }
-function serializePatchForWorker(
+// Even a one-row removal can replace both imported metadata directories.
+// Avoid transferring their complete object graphs through the isolated bridge
+// when we already have an immutable, owned editor transition. Use the same
+// compact patch codec as the host, including explicit property resets.
+export function serializePatchForWorker(
   patch: ReturnType<typeof documentPatch>,
   serializer?: (value: unknown) => Promise<string>,
+  source?: DesignDocument, target?: DesignDocument,
 ): string | Promise<string> {
   if (serializer && hasFewerOwnKeys(patch.nodes, NATIVE_SERIALIZER_MAX_NODES)) {
+    const system = target?.designSystem
+    const records = system?.sketchContainers
+    if (source && target && records && source.id === target.id &&
+        immutableDocument(source) && immutableDocument(target) &&
+        patch.fields.designSystem === system && Object.keys(patch.fields).length === 1 &&
+        [records.nodeMetadata, records.textSourceLayouts].some(rows =>
+          rows && typeof rows === 'object' && !hasFewerOwnKeys(rows, NATIVE_SERIALIZER_MAX_NODES))) {
+      const wire = serializeDocumentJson(patch)
+      assertDocumentJson(wire)
+      return wire
+    }
     return serializer(patch)
   }
   return JSON.stringify(patch)
@@ -1600,7 +1616,9 @@ export class KernelClient {
                 ? JSON.stringify(transition.patch) : undefined
               const encodedPatch = bitmap ? JSON.stringify(bitmap)
                 : compact || (inline && boundedPatchWire(inline) ? inline
-                  : serializePatchForWorker(transition.patch, nativeSerializer))
+                  : serializePatchForWorker(transition.patch, nativeSerializer, snapshot,
+                    !interaction && !png && !readback && options.renderIntent === 'canvas' &&
+                      !options.exportFormat && !options.exportRegion && !options.pixelPreview ? document : undefined))
               patch = typeof encodedPatch === 'string' ? encodedPatch : await encodedPatch
               if (beforeReceipt && transition.canAcknowledge && boundedPatchWire(patch)) patchBaseReceipt = beforeReceipt
             }

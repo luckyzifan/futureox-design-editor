@@ -1,4 +1,4 @@
-import { hasProjectedNode, immutableDocument, projectedNode } from '../immutable-document'
+import { hasProjectedNode, immutableDocument, projectedNode, projectedNodeCount } from '../immutable-document'
 import type { CanvasCamera } from '../canvas-camera'
 import type { SurfaceProps } from './Surface'
 import type { TileResult, KernelClient } from './client'
@@ -16,7 +16,10 @@ import { committedFlatEdit } from '../component-edit-scope'
  * in this same request. Never change the sampling domain of a Sketch blur. */
 export function filteredSubtreeCut(before: SurfaceProps['document'], after: SurfaceProps['document']) {
   const cut = committedFlatEdit(after)
-  return cut?.before === before && cut.charge === 0
+  // Small cuts stay on the existing tile plan: the affected area can be
+  // much smaller than a frame, even when it is a filtered instance.
+  return cut?.before === before && cut.charge === 0 &&
+    projectedNodeCount(before) - projectedNodeCount(after) >= 512
 }
 
 /** A filtered board resize invalidates the child layout and cannot use the
