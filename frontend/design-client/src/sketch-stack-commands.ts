@@ -1,5 +1,6 @@
 import { sketchReservesSpace } from './sketch-container-sizing'
 import { displayedLayerChildren, stackOrder } from './layer-order'
+import { applyStackingOrderChange } from './sketch-stack-order'
 import { lockedSelectionIds } from './canvas-menu-model'
 import type { Editor } from './engine'
 import { safeAlignment, setAbsolutePositioning, setLayoutProperties } from './layout-properties'
@@ -159,16 +160,7 @@ export function editSketchStack(editor: Editor, command: SketchStackCommand) {
   if (command === 'sketch-stack-layering-first' || command === 'sketch-stack-layering-last') {
     const order: StackingOrder = command === 'sketch-stack-layering-first' ? 'first-on-top' : 'last-on-top'
     editor.updateProperties(ids, (target, draft) => {
-      const current = target.layout
-      if (!current || (current.mode !== 'horizontal' && current.mode !== 'vertical')) return
-      if (stackOrder(current) !== order) {
-        // Mirror every painter slot so Ignore Stack children also follow the
-        // stack's stacking order while preserving the flow's visual sequence.
-        target.children = [...target.children].reverse()
-      }
-      current.stackingOrder = order
-      delete current.reverseFlow
-      if (draft.schemaVersion < 31) draft.schemaVersion = 31
+      applyStackingOrderChange(draft, target, order)
     }, '修改叠放方式')
     return
   }

@@ -8,7 +8,7 @@ import { figmaDevMode } from './figma-dev-mode'
 import { propertyUnits } from './property-units'
 import { excludeSelectionAncestors, interactivePath, marqueeScope, structuralPath } from './selection-hierarchy'
 import { editableFrameCrop, frameCropPatches, resizeNodeDimension, selectionMetric } from './selection-properties'
-import { sketchFrameAdjustsContent } from './sketch-frame-resize'
+import { applySketchFrameContentPatches } from './sketch-frame-resize'
 import type { ShortcutContext, ShortcutPlatform, ShortcutProfile } from './shortcut-profiles'
 
 const dimensionNudges = {
@@ -44,9 +44,7 @@ export function canResizeKeepingContents(editor: Editor, command: DimensionNudge
 export function nudgeSelectionDimensions(editor: Editor, command: DimensionNudgeCommand, ownedGesture = false, preserveFrameContents = false): void {
   if (editor.readOnly || (interfacePreference.getSnapshot().uiMode === 'figma' && figmaDevMode()) || editor.state.busy || (editor.interactionActive && !(ownedGesture && keyboardNudgeActive(editor))) || !['select', 'scale'].includes(editor.state.tool)) return
   const { doc: document, page, selection } = editor.state
-  const single = selection.length === 1 ? document.nodes[selection[0]] : undefined
-  const adjustFrameKeepContents = single?.kind === 'frame' && !single.graphic && !sketchFrameAdjustsContent(document, single)
-  const crop = preserveFrameContents || editor.state.frameCrop || adjustFrameKeepContents ? editableFrameCrop(editor) : undefined
+  const crop = preserveFrameContents || editor.state.frameCrop ? editableFrameCrop(editor) : undefined
   if (preserveFrameContents && !crop && !canResizeKeepingContents(editor, command)) return
   const { axis, direction, large } = dimensionNudges[command]
   const preference = nudgePreference.getSnapshot()
@@ -78,13 +76,19 @@ export function nudgeSelectionDimensions(editor: Editor, command: DimensionNudge
     }
   } : undefined
   editor.update([...edits.keys()], (node, draft) => {
-    const { value, units } = edits.get(node.id)!
+    const edit = edits.get(node.id)
+    if (!edit) return
+    const { value, units } = edit
     const anchor = preserveFrameContents && !crop ? node.constraints ?? 0 : 0
     resizeNodeDimension(node, axis, value, document, units, anchor)
     if (node.id === crop) {
-      const { transform, width, height } = node
-      const patches = frameCropPatches(document, node.id, { transform, width, height })
-      for (const id of node.children) if (patches[id]) Object.assign(draft.nodes[id], patches[id])
+      const { transform, width, height, sizing } = node
+      const patches = frameCropPatches(document, node.id, { transform, width, height, sizing })
+      for (const [patchId, patch] of Object.entries(patches)) {
+        if (patchId !== node.id && draft.nodes[patchId]) Object.assign(draft.nodes[patchId], patch)
+      }
+    } else {
+      applySketchFrameContentPatches(document, draft, node)
     }
   }, '键盘调整图层尺寸', undefined, false, admitResolved)
 }
