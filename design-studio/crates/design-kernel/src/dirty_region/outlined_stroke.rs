@@ -1,4 +1,12 @@
-use super::{Document, Transform, union_box};
+use super::{Document, Transform, bounds_rect, union_box};
+use crate::path::Contour;
+
+pub(super) type StrokeParts = [Vec<[f64; 4]>; 2];
+
+pub(super) struct StrokeFootprint {
+    pub bounds: [[f64; 4]; 2],
+    pub parts: Option<StrokeParts>,
+}
 
 /// Compute the actual outlined ink with the same device-scale tolerance as
 /// the analytic tile compiler. The authored miter limit is only a ceiling.
@@ -8,7 +16,7 @@ pub(super) fn outlined_stroke_pose_bounds(
     id: &str,
     next: Transform,
     native_zoom: f64,
-) -> Option<[[f64; 4]; 2]> {
+) -> Option<StrokeFootprint> {
     let node = doc.nodes.get(id)?;
     let mut strokes = node
         .strokes
@@ -57,8 +65,9 @@ pub(super) fn outlined_stroke_pose_bounds(
             return None;
         }
         let tolerance = 0.125 / scale;
-        let lines = path.flatten(Transform::default(), tolerance).ok()?;
-        crate::stroke::expand(&lines, stroke, tolerance, 0.).ok()
+        // Use the renderer's endpoint tangents and joins, including its
+        // polyline fallback. Re-flattening first can tilt a curved butt cap.
+        crate::stroke::expand_path(&path, stroke, tolerance, tolerance, 0.).ok()
     };
     let scale = device.concat(node.transform).max_scale();
     let outline = outline_at(scale)?;
@@ -72,12 +81,7 @@ pub(super) fn outlined_stroke_pose_bounds(
             &changed
         };
         let m = matrix.concat(transform);
-        let mut b = [
-            f64::INFINITY,
-            f64::INFINITY,
-            f64::NEG_INFINITY,
-            f64::NEG_INFINITY,
-        ];
+        let mut b = EMPTY;
         for point in outline.iter().flat_map(|c| c.points.iter()) {
             let p = m.point(*point);
             if !p.finite() {
@@ -85,9 +89,68 @@ pub(super) fn outlined_stroke_pose_bounds(
             }
             union_box(&mut b, [p.x - 2., p.y - 2., p.x + 2., p.y + 2.]);
         }
-        b.iter()
-            .all(|v| v.is_finite() && v.abs() <= 1_000_000.)
-            .then_some(b)
+        if !b.iter().all(|v| v.is_finite() && v.abs() <= 1_000_000.) {
+            return None;
+        }
+        Some((b, stroke_parts(outline, m, b, native_zoom)))
     };
-    Some([bounds(node.transform)?, bounds(next)?])
+    let (old, from) = bounds(node.transform)?;
+    let (new, to) = bounds(next)?;
+    Some(StrokeFootprint {
+        bounds: [old, new],
+        parts: from.zip(to).map(|(a, b)| [a, b]),
+    })
+}
+
+const EMPTY: [f64; 4] = [
+    f64::INFINITY,
+    f64::INFINITY,
+    f64::NEG_INFINITY,
+    f64::NEG_INFINITY,
+];
+
+/// A contour's whole polygon lies within its vertex bounds. Group complete
+/// polygons along the longer axis, never splitting a cap, fill or miter.
+/// The maximum per pose keeps a two-pose repair within the 32-rect limit.
+fn stroke_parts(
+    outline: &[Contour],
+    matrix: Transform,
+    b: [f64; 4],
+    zoom: f64,
+) -> Option<Vec<[f64; 4]>> {
+    const BINS: usize = 16;
+    if !(32. ..=64.).contains(&zoom)
+        || !(2..=4096).contains(&outline.len())
+        || b.iter().any(|v| v.abs() * zoom > 8_000_000.)
+    {
+        return None;
+    }
+    let axis = usize::from(b[3] - b[1] > b[2] - b[0]);
+    let span = b[axis + 2] - b[axis];
+    if (span - 4.) * zoom < 512. {
+        return None;
+    }
+    // The analytic stroke program expands one device pixel. Keep four
+    // pixels for rounding, sample neighbours and the canonical tile gutter.
+    let pad = 4. / zoom;
+    let mut bins = [EMPTY; BINS];
+    for contour in outline {
+        let mut bounds = EMPTY;
+        for &point in &contour.points {
+            let p = matrix.point(point);
+            union_box(&mut bounds, [p.x - pad, p.y - pad, p.x + pad, p.y + pad]);
+        }
+        if !bounds[axis].is_finite() {
+            return None;
+        }
+        let center = (bounds[axis] + bounds[axis + 2]) * 0.5;
+        let index = ((center - b[axis]) / span * BINS as f64) as usize;
+        union_box(&mut bins[index.min(BINS - 1)], bounds);
+    }
+    Some(
+        bins.into_iter()
+            .filter(|r| r[0].is_finite())
+            .map(bounds_rect)
+            .collect(),
+    )
 }

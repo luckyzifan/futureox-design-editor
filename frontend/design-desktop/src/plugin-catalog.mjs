@@ -1067,14 +1067,14 @@ export function createPluginCatalog({
   // created before Contents/Resources preservation landed (#5344 #5345 #5346).
   // Strictly keyed by the host-owned folder hash and verified against the
   // already-installed manifest id before replacing on disk.
-  async function repairLegacySketchResources({ id, expectedManifestId } = {}) {
+  async function repairLegacySketchResources({ id, expectedManifestId } = {}, { beforeCommit } = {}) {
     if (typeof id !== 'string' || !/^sketch:[0-9a-f]{16}$/.test(id) ||
         typeof expectedManifestId !== 'string' || !expectedManifestId.trim()) {
       return { repaired: false }
     }
     const result = await installPackage(
       { source: 'sketch', id },
-      { expectedManifestId: expectedManifestId.trim(), requireSketchResources: true },
+      { expectedManifestId: expectedManifestId.trim(), requireSketchResources: true, beforeCommit },
     )
     if (!result.repaired) return { repaired: false }
     return { repaired: true, plugin: result.plugin }
@@ -1084,7 +1084,7 @@ export function createPluginCatalog({
   // installs (for example Include installed before published release asset
   // fetching landed, #5343). Keyed strictly by the host-owned folder hash and
   // verified against the installed manifest id before atomic replacement.
-  async function repairLegacyFigmaBuiltBundle({ id, expectedManifestId } = {}) {
+  async function repairLegacyFigmaBuiltBundle({ id, expectedManifestId } = {}, { beforeCommit } = {}) {
     if (typeof id !== 'string' || !/^figma:[0-9a-f]{16}$/.test(id) ||
         typeof expectedManifestId !== 'string' || !expectedManifestId.trim()) {
       return { repaired: false }
@@ -1104,7 +1104,7 @@ export function createPluginCatalog({
     }
     const hash16 = id.slice('figma:'.length)
     const folderName = `catalog-figma-${hash16}`
-    const committed = await commitPreparedPackage(folderName, release.parsed, release.files, 'figma', id)
+    const committed = await commitPreparedPackage(folderName, release.parsed, release.files, 'figma', id, false, beforeCommit)
     return { repaired: true, plugin: committed.plugin }
   }
 

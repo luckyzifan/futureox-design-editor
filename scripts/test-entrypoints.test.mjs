@@ -1,13 +1,16 @@
-import test from 'node:test'
+import test, { describe } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtemp, mkdir, readFile, writeFile, copyFile, rm, readdir, realpath } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { spawnSync } from 'node:child_process'
+import { execFile } from 'node:child_process'
 
 const repository = dirname(dirname(fileURLToPath(import.meta.url)))
 const scripts = ['test-high-zoom.sh', 'test-new-features.sh']
+// The selection is constant for each copied script. Share only the listing,
+// obtained before the first fixture installs anything, never its workspace.
+const listings = new Map()
 // Each test uses an isolated copied runner with a fake local Vitest. These test
 // the shell contract only; they do not claim to execute the selected unit suites.
 async function fixture(t, script, { ready = true, exit = 0 } = {}) {
@@ -27,7 +30,8 @@ async function fixture(t, script, { ready = true, exit = 0 } = {}) {
   const prefix = windows
     ? ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', join(root, wrapper)]
     : [join(root, script)]
-  const listed = invoke('--list')
+  if (!listings.has(script)) listings.set(script, invoke('--list'))
+  const listed = await listings.get(script)
   assert.equal(listed.status, 0, listed.stderr)
   const targets = listed.stdout.trim().split(/\r?\n/).slice(1)
   assert.ok(targets.length > 0)
@@ -43,8 +47,13 @@ async function fixture(t, script, { ready = true, exit = 0 } = {}) {
     await writeFile(runner, `import assert from 'node:assert/strict';\nassert.equal(process.cwd(), ${JSON.stringify(client)});\nassert.deepEqual(process.argv.slice(2), ${JSON.stringify(['run', ...targets])});\nconsole.log('fake runner stdout; 999 passed is not an exit status');\nconsole.error('fake runner stderr');\nprocess.exit(${exit});\n`)
   }
   function invoke(...args) {
-    return spawnSync(command, [...prefix, ...args], {
-      cwd: tmpdir(), env: { ...process.env, TMPDIR: directory }, encoding: 'utf8', timeout: 10000,
+    return new Promise((resolve, reject) => {
+      execFile(command, [...prefix, ...args], {
+        cwd: tmpdir(), env: { ...process.env, TMPDIR: directory }, encoding: 'utf8', timeout: 10000,
+      }, (error, stdout, stderr) => {
+        if (error && (error.killed || !Number.isInteger(error.code))) return reject(error)
+        resolve({ status: error?.code ?? 0, stdout, stderr })
+      })
     })
   }
   async function log() {
@@ -65,19 +74,21 @@ test('Windows PowerShell entry points forward to the shell runners and fail clos
   }
 })
 
-for (const script of scripts) {
-  test(`${script}: default runs stream the result without creating a log directory`, async t => {
+// Overlap PowerShell and Git Bash startup only across independent fixtures.
+// Keep the per-process timeout and the fast suite's shared deadline intact.
+for (const script of scripts) describe(script, { concurrency: process.platform === 'win32' ? 4 : 1 }, () => {
+  test(`default runs stream the result without creating a log directory`, async t => {
     const f = await fixture(t, script, { exit: 37 })
     const before = await readdir(f.directory)
-    const result = f.invoke()
+    const result = await f.invoke()
     assert.equal(result.status, 37, result.stdout + result.stderr)
     assert.match(result.stdout, /fake runner stdout/)
     assert.match(result.stderr, /fake runner stderr/)
     assert.deepEqual(await readdir(f.directory), before)
   })
-  test(`${script}: works from another cwd and preserves both output streams`, async t => {
+  test(`works from another cwd and preserves both output streams`, async t => {
     const f = await fixture(t, script)
-    const result = f.run()
+    const result = await f.run()
     assert.equal(result.status, 0, result.stdout + result.stderr)
     const log = await f.log()
     assert.match(log, /fake runner stdout/)
@@ -85,43 +96,43 @@ for (const script of scripts) {
     assert.match(log, /PASSED: selected .* unit suite only/)
     assert.doesNotMatch(log, /All checks passed|43个测试通过|1433 passed/)
   })
-  test(`${script}: preserves runner failure despite misleading success text`, async t => {
+  test(`preserves runner failure despite misleading success text`, async t => {
     const f = await fixture(t, script, { exit: 37 })
-    const result = f.run()
+    const result = await f.run()
     assert.equal(result.status, 37, result.stdout + result.stderr)
     const log = await f.log()
     assert.match(log, /999 passed/)
     assert.match(log, /FAILED:.*runner exit 37/)
     assert.doesNotMatch(log, /PASSED: selected/)
   })
-  test(`${script}: missing prerequisites are not a passing test run`, async t => {
+  test(`missing prerequisites are not a passing test run`, async t => {
     const f = await fixture(t, script, { ready: false })
-    const result = f.run()
+    const result = await f.run()
     assert.equal(result.status, 2)
     const log = await f.log()
     assert.match(log, /ERROR: missing prerequisite/)
     assert.match(log, /NOT RUN:/)
     assert.doesNotMatch(log, /PASSED: selected|fake runner/)
   })
-  test(`${script}: checks generated bindings even when WASM exists`, async t => {
+  test(`checks generated bindings even when WASM exists`, async t => {
     const f = await fixture(t, script)
     await rm(join(f.client, 'src/generated/design-kernel/design_kernel.js'))
-    const result = f.run()
+    const result = await f.run()
     assert.equal(result.status, 2)
     assert.match(await f.log(), /missing prerequisite: .*design_kernel\.js/)
   })
-  test(`${script}: rejects unknown options without running tests`, async t => {
+  test(`rejects unknown options without running tests`, async t => {
     const f = await fixture(t, script)
-    const result = f.run('--run-gpu')
+    const result = await f.run('--run-gpu')
     assert.equal(result.status, 2)
     assert.match(result.stderr, /unknown argument/)
     assert.doesNotMatch(result.stdout, /fake runner/)
   })
-  test(`${script}: help and list require no installed dependencies`, async t => {
+  test(`help and list require no installed dependencies`, async t => {
     const f = await fixture(t, script, { ready: false })
-    const result = f.run('--help')
+    const result = await f.run('--help')
     assert.equal(result.status, 0)
     assert.match(result.stdout, /Does not install/)
     assert.ok(f.targets.every(path => path.endsWith('.test.ts')))
   })
-}
+})

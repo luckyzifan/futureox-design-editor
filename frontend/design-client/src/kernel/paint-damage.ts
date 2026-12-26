@@ -1,9 +1,15 @@
 export type PaintRect = [number, number, number, number]
 export type PaintDamage = {
   full: boolean; translationOnly?: boolean; bounds?: PaintRect; rects?: PaintRect[]; reason?: string
-  nativeDisplay?: { x: number; y: number; zoom: number; rects: PaintRect[] }
+  nativeDisplay?: { x: number; y: number; zoom: number; rects: PaintRect[]; poseSplit?: number }
 }
 export type AnalyticBackdropRead = { bounds: PaintRect; reach: number }
+export type NativeDisplayProof = {
+  direct: PaintRect[]
+  reads: AnalyticBackdropRead[]
+  repairBlockers?: PaintRect[]
+  strokeParts?: PaintRect[][]
+}
 
 /** Propagate the native leaf's two footprints through stationary Gaussian
  * readers in painter order. The shareable world certificate remains intact.
@@ -44,6 +50,49 @@ export function disjointNativeRepair(damage: PaintDamage['nativeDisplay'], block
   const stationary: PaintDamage = { full: false, rects: blockers }
   return damage.rects.every(([x, y, w, h]) =>
     !paintDamageIntersects(stationary, [x - guard, y - guard, w + guard * 2, h + guard * 2]))
+}
+
+type NativeDamage = NonNullable<PaintDamage['nativeDisplay']>
+
+/** Only refine a pair already proven disjoint from optical readers. Keep
+ * the full pair if either expanded outline is missing or out of bounds. */
+export function strokeDisplayDamage(damage: NativeDamage, parts: PaintRect[][] | undefined): NativeDamage {
+  if (damage.rects.length !== 2 || damage.zoom < 32 || damage.zoom > 64 ||
+      !Array.isArray(parts) || parts.length !== 2) return damage
+  for (const i of [0, 1]) {
+    const [x, y, w, h] = damage.rects[i], pose = parts[i]
+    if (!Array.isArray(pose) || !pose.length || pose.length > 16) return damage
+    for (const rect of pose) {
+      if (!finitePaintRect(rect)) return damage
+      const [a, b, width, height] = rect
+      if (width <= 0 || height <= 0 || a < x || b < y || a + width > x + w || b + height > y + h) return damage
+    }
+  }
+  return { ...damage, rects: [...parts[0], ...parts[1]], poseSplit: parts[0].length }
+}
+
+/** The exact copy and compile contracts accept at most two regions. Form
+ * one union per pose from only the polygons touching this tile, including
+ * the neighbours used by viewportDamage. Never bridge two separate poses. */
+export function tileRepairRects(damage: NativeDamage, camera: { x:number; y:number; zoom:number },
+  width: number, height: number): PaintRect[] {
+  const split = damage.poseSplit
+  if (split === undefined) return damage.rects
+  const result: PaintRect[] = []
+  for (const [start, end] of [[0, split], [split, damage.rects.length]]) {
+    let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity
+    for (let i = start; i < end; i++) {
+      const [x, y, w, h] = damage.rects[i]
+      if ((x + w) * camera.zoom + camera.x < -2 || (y + h) * camera.zoom + camera.y < -2 ||
+          x * camera.zoom + camera.x > width + 2 || y * camera.zoom + camera.y > height + 2) continue
+      left = Math.min(left, x)
+      top = Math.min(top, y)
+      right = Math.max(right, x + w)
+      bottom = Math.max(bottom, y + h)
+    }
+    if (right > left && bottom > top) result.push([left, top, right - left, bottom - top])
+  }
+  return result
 }
 
 /** Rectangles are the kernel's conservative paint certificate. The legacy
