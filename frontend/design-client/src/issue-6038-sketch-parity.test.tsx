@@ -289,6 +289,22 @@ test('#6038 legacy Smart Layout dialog applies direction to the created componen
   expect(readSketchNodeBinding(editor.state.doc, source, 'sketchSmartLayout')).toBeTruthy()
 })
 
+test('#7634 Create Component lists the existing Components destination once', () => {
+  interfacePreference.set({ uiMode: 'sketch', locale: 'en' })
+  const doc = blank('Component destination')
+  const layer = node('rectangle', 0, 0, 80, 40)
+  doc.nodes[layer.id] = layer
+  doc.pages[0].children = [layer.id]
+  doc.pages.push({ ...blank().pages[0], name: 'Components' })
+  const editor = makeEditor(doc)
+  editor.select([layer.id])
+  mount(<SketchSymbolDialog editor={editor} target={{ ids: [layer.id], documentId: doc.id, page: editor.state.page, generation: editor.sessionGeneration }} onClose={() => {}} />)
+  const page = document.querySelector<HTMLButtonElement>('button[aria-label="Page"]')!
+  act(() => page.click())
+  const destinations = [...document.querySelectorAll('[role="listbox"] [role="option"]')]
+  expect(destinations.filter(option => option.textContent?.trim() === 'Components')).toHaveLength(1)
+})
+
 test('#6038 detaching a Sketch Smart Layout instance keeps the layout binding', () => {
   interfacePreference.set({ uiMode: 'sketch', locale: 'en' })
   const doc = blank('detach smart')
