@@ -35,8 +35,8 @@ async function render(target, phase, reference, cache) {
   const env = scratch.environment(nativeEnvironment(process.env))
   if (target.api !== 'cpu') env.CORE_GPU_PREFERENCE = preference
   if (target.label === 'dxc') env.FUTUREOX_DX12_COMPILER = 'dxc:' + dll
-  if (preference === 'integrated' && target.api === 'vulkan' && phase !== 'default') {
-    env.FUTUREOX_VULKAN_UMA_PIPELINE_CACHE = '1'
+  if (target.api === 'vulkan' && phase !== 'default') {
+    env.FUTUREOX_VULKAN_PIPELINE_CACHE = '1'
   }
   if (cache) env.FUTUREOX_PIPELINE_CACHE_DIR = cache
   const result = spawnSync(path.join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe'),
@@ -66,9 +66,9 @@ try {
   for (const target of backends.filter(b => ['vulkan', 'dxc', 'fxc'].includes(b.label))) {
     const dir = path.join(scratch.root, 'cache-' + target.label)
     await mkdir(dir)
-    if (preference === 'integrated' && target.api === 'vulkan') {
+    if (target.api === 'vulkan') {
       await render(target, 'default', reference, dir)
-      assert.ok(!(await readdir(dir)).some(file => file.endsWith('.pso')), 'Unexpected default UMA artifact')
+      assert.ok(!(await readdir(dir)).some(file => file.endsWith('.pso')), 'Unexpected default Vulkan artifact')
     }
     await render(target, 'cold', reference, dir)
     const files = (await readdir(dir)).filter(file => /^[a-f0-9]{64}\.pso$/.test(file))

@@ -64,13 +64,12 @@ impl NativeGpu {
             };
             #[cfg(windows)]
             let cache_factory = cache_factory.filter(|factory| {
-                // On Iris Xe the extra Vulkan cache increased working set
-                // and process startup time. Leave external factories alone.
+                // A shorter compile journal did not offset the sidecar's
+                // startup and tail costs on either Windows adapter.
                 !matches!(factory, super::pso_cache::Factory::Sidecar)
-                    || info.backend != wgpu::Backend::Vulkan
-                    || info.device_type != wgpu::DeviceType::IntegratedGpu
-                    || std::env::var("FUTUREOX_VULKAN_UMA_PIPELINE_CACHE")
-                        .is_ok_and(|value| value == "1")
+                    || sidecar_cache_enabled(info.backend, || {
+                        std::env::var("FUTUREOX_VULKAN_PIPELINE_CACHE").ok()
+                    })
             });
             Self::from_adapter(
                 adapter,
@@ -141,6 +140,15 @@ impl NativeGpu {
             .await
             .map_err(|e| format!("No native GPU adapter: {e}"))?;
         create(adapter).await
+    }
+}
+
+#[cfg(any(windows, test))]
+fn sidecar_cache_enabled(backend: wgpu::Backend, opt_in: impl FnOnce() -> Option<String>) -> bool {
+    match backend {
+        wgpu::Backend::Dx12 => true,
+        wgpu::Backend::Vulkan => opt_in().as_deref() == Some("1"),
+        _ => false,
     }
 }
 
@@ -250,6 +258,17 @@ fn matching_device(
 mod tests {
     use super::*;
     use wgpu::DeviceType;
+
+    #[test]
+    fn only_explicit_host_opt_in_persists_windows_vulkan_pipelines() {
+        use wgpu::Backend::{Dx12, Metal, Vulkan};
+        for value in [None, Some(""), Some("0"), Some("true"), Some("1 ")] {
+            assert!(!sidecar_cache_enabled(Vulkan, || value.map(String::from)));
+        }
+        assert!(sidecar_cache_enabled(Vulkan, || Some("1".into())));
+        assert!(sidecar_cache_enabled(Dx12, || unreachable!()));
+        assert!(!sidecar_cache_enabled(Metal, || Some("1".into())));
+    }
 
     fn gpu() -> Hardware {
         Hardware {
