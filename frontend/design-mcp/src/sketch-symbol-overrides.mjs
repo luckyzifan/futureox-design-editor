@@ -227,11 +227,12 @@ export async function readSymbolOverrides(operation, available, args, context, t
       }
     }
     if (hiddenRootNodeIds.has(args.instanceID)) return notFound()
+    let verifiedVisible = false
     let cur = instance.value.parentId
     const seenAncestors = new Set([args.instanceID])
     for (let steps = 0; validId(cur) && steps < maxDepth * 4; steps++) {
       if (hiddenPages.has(cur) || hiddenRootNodeIds.has(cur)) return notFound()
-      if (visiblePageIds.has(cur)) break
+      if (visiblePageIds.has(cur)) { verifiedVisible = true; break }
       if (seenAncestors.has(cur)) return invalidSnapshot()
       seenAncestors.add(cur)
       const reply = await operation.callTool('design_node_get', { params: { id: cur }, documentId, session, expectedRevision: revision }, context)
@@ -244,7 +245,8 @@ export async function readSymbolOverrides(operation, available, args, context, t
         }
         if (reply.result.pageId !== undefined) {
           if (!validId(reply.result.pageId)) return invalidSnapshot()
-          if (hiddenPages.has(reply.result.pageId)) return notFound()
+          if (hiddenPages.has(reply.result.pageId) || !visiblePageIds.has(reply.result.pageId)) return notFound()
+          verifiedVisible = true
           break
         }
         cur = reply.result.parentId
@@ -254,6 +256,7 @@ export async function readSymbolOverrides(operation, available, args, context, t
         return failure('overrides_unavailable', 'The fenced native read did not complete; refresh the overview before retrying.')
       }
     }
+    if (!verifiedVisible && !visiblePageIds.has(cur)) return notFound()
   }
 
   const root = instance.value.node

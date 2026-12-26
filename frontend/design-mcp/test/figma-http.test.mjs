@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import http from 'node:http'
-import { TemporaryAssetStore, startTemporaryAssetServer } from '../src/figma-assets.mjs'
+import { TemporaryAssetStore, startTemporaryAssetServer, curlForAsset } from '../src/figma-assets.mjs'
 import { FigmaFacade, fileKeyForDocument } from '../src/figma-facade.mjs'
 import { DEFAULT_FIGMA_MCP_PORT, loopbackAddressAllowed, loopbackHostAllowed, startLoopbackFigmaMcp } from '../src/figma-http.mjs'
 
@@ -701,4 +701,36 @@ test('loopback HTTP and asset servers reject forged Host headers to block DNS re
     headers: { authorization },
   })
   assert.equal(okAsset.status, 200)
+})
+
+test('asset policy bounds and download commands reject invalid values before use', () => {
+  for (const key of ['ttlMs', 'maxEntries', 'maxBytes']) {
+    for (const value of [NaN, Infinity, -1, 0, 1.5, '10']) assert.throws(() => new TemporaryAssetStore({ [key]: value }), TypeError)
+  }
+  for (const path of ['$(invalid)', 'invalid&arg', 'x;y']) {
+    assert.throws(() => curlForAsset('http://127.0.0.1:9090/assets/' + path), TypeError)
+  }
+})
+
+test('published assets keep an immutable byte snapshot and cannot be sniffed', async t => {
+  const store = new TemporaryAssetStore()
+  const bytes = Buffer.from('<p>original</p>')
+  const { id } = store.publish({ bytes, filename: 'asset.html', mimeType: 'text/html' })
+  bytes.fill(0)
+  const server = await startTemporaryAssetServer({ token, store })
+  t.after(() => server.close())
+  const response = await fetch(server.url + '/assets/' + id, { headers: { authorization: 'Bearer ' + token } })
+  assert.equal(response.headers.get('x-content-type-options'), 'nosniff')
+  assert.match(response.headers.get('content-disposition'), /^attachment;/)
+  assert.equal(await response.text(), '<p>original</p>')
+})
+
+test('failed publication cannot evict unrelated assets from a protected batch', () => {
+  const store = new TemporaryAssetStore({ maxEntries: 3, maxBytes: 8 })
+  const put = (n, protectedIds) => store.publish({ bytes: Buffer.alloc(n, 1), mimeType: 'image/png', filename: 'a.png', protectedIds })
+  const a = put(2), b = put(5)
+  assert.throws(() => put(4, new Set([b.id])), { code: 'artifact_unavailable' })
+  assert.equal(store.read(a.id).bytes.length, 2)
+  assert.equal(store.read(b.id).bytes.length, 5)
+  assert.equal(store.bytes, 7)
 })
