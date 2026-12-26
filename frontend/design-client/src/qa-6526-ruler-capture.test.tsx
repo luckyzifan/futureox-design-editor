@@ -108,3 +108,18 @@ test.each(['figma','sketch'] as const)('#6526 %s origin self-captures, drag comm
  await act(async()=>{for(let i=0;i<2;i++){firePointer(corner,'pointerdown',10,10);firePointer(captured??corner,'pointerup',10,10)};(captured??corner).dispatchEvent(new dom.window.MouseEvent('dblclick',{bubbles:true,cancelable:true}))})
  expect(getRulerOrigin(editor)).toEqual({x:0,y:0});await act(async()=>editor.undo());expect(editor.authoredDocument).toEqual(before)
 })
+
+test('#7760 lost child capture cancels a ruler edit but composition Escape leaves it active',async()=>{
+ const editor=makeEditor(false)
+ editor.set({rulers:true})
+ await act(async()=>root.render(<CanvasGuides editor={editor} view={view} size={size} intercept={()=>false}/>))
+ const corner=host.querySelector<HTMLElement>('[data-testid="ruler-origin"]')!
+ const before=getRulerOrigin(editor)
+ await act(async()=>{firePointer(corner,'pointerdown',10,10);firePointer(corner,'pointermove',120,80)})
+ expect(editor.interactionActive).toBe(true)
+ await act(async()=>{window.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'Escape',isComposing:true}))})
+ expect(editor.interactionActive).toBe(true)
+ await act(async()=>firePointer(corner,'lostpointercapture',120,80,{bubbles:false}))
+ expect(editor.interactionActive).toBe(false)
+ expect(getRulerOrigin(editor)).toEqual(before)
+})
