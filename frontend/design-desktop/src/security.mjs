@@ -1,4 +1,6 @@
 import path from 'node:path'
+import { isIPv4 } from 'node:net'
+import { domainToASCII } from 'node:url'
 import { DOCUMENT_BYTE_LIMIT } from './document-capacity.mjs'
 import { hostResourceLimits } from './resource-budget.mjs'
 import { realpath, stat } from 'node:fs/promises'
@@ -108,25 +110,41 @@ export function documentFromString(value) {
 }
 
 export function validHandle(value) {
-  return typeof value === 'string' && /^[0-9a-f-]{36}$/.test(value)
+  return typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value)
 }
 
 const FORBIDDEN_EXTERNAL_URL_RE = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/
 const FORBIDDEN_EXTERNAL_URL_WS_RE = /[\u0000-\u0020\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/
 const FORBIDDEN_HOST_CHAR_RE = /[!"#$%&'()*+,/:;<=>?@[\\\]^`{|}~]/
 const IPV4_LABEL_RE = /^(?:0|[1-9]\d{0,2})$/
+const MAILBOX_ATOM_RE = /^[a-z0-9!#$%&'*+/=?^_`{|}~-]+$/i
+const MAIL_DOMAIN_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i
 
-/** Match Rust's strict dotted-quad rule for numeric final host labels so
- * WHATWG URL normalization cannot admit `https://123` here. */
 function isStrictIpv4Host(host) {
   const labels = host.split('.')
   return labels.length === 4 && labels.every(label => IPV4_LABEL_RE.test(label) && Number(label) <= 255)
 }
 
+function validMailto(rest) {
+  if (!rest || rest.startsWith('//')) return false
+  try {
+    if (FORBIDDEN_EXTERNAL_URL_RE.test(decodeURIComponent(rest))) return false
+    const [recipients] = rest.split(/[?#]/, 1)
+    return recipients.split(',').every(recipient => {
+      const [local, domain, extra] = decodeURIComponent(recipient).split('@')
+      if (!local || !domain || extra !== undefined || FORBIDDEN_HOST_CHAR_RE.test(domain) ||
+          FORBIDDEN_EXTERNAL_URL_WS_RE.test(domain)) return false
+      return local.split('.').every(atom => MAILBOX_ATOM_RE.test(atom)) &&
+        domainToASCII(domain).split('.').every(label => MAIL_DOMAIN_LABEL_RE.test(label))
+    })
+  } catch {
+    return false
+  }
+}
+
 /** Fail-closed external URL validation shared by Electron main and prototype
- * window IPC handlers. Mirrors Rust `normalize_safe_prototype_url` and TS
- * `normalizeSafePrototypeUrl`: allows only `https:`, `http:`, and `mailto:`,
- * rejecting userinfo (`@`), invalid host/port, and Unicode BiDi/control chars. */
+ * window IPC handlers. Validates the authority or recipients before handing
+ * `https:`, `http:`, and `mailto:` URLs to the operating system. */
 export function normalizeSafeExternalUrl(raw) {
   if (typeof raw !== 'string') return undefined
   const trimmed = raw.trim()
@@ -143,6 +161,7 @@ export function normalizeSafeExternalUrl(raw) {
     const end = afterSlashes.search(/[/?#]/)
     const authority = end === -1 ? afterSlashes : afterSlashes.slice(0, end)
     if (!authority || authority.includes('@') || authority.includes('\\') || /^\.+$/.test(authority)) return undefined
+    let strictIpv4Host = false
     if (authority.startsWith('[')) {
       const close = authority.indexOf(']')
       if (close < 0) return undefined
@@ -158,24 +177,19 @@ export function normalizeSafeExternalUrl(raw) {
       const trimmedHost = host.endsWith('.') ? host.slice(0, -1) : host
       const labels = trimmedHost.split('.')
       if (!trimmedHost || labels.some(l => !l || l.length > 63 || l.startsWith('-') || l.endsWith('-'))) return undefined
-      if (/^\d+$/.test(labels[labels.length - 1]) && !isStrictIpv4Host(trimmedHost)) return undefined
+      strictIpv4Host = isStrictIpv4Host(trimmedHost)
     }
     const candidate = `${scheme}://${afterSlashes}`
     try {
       const parsed = new URL(candidate)
       if (parsed.protocol !== `${scheme}:` || !parsed.hostname || parsed.username || parsed.password) return undefined
+      if (parsed.port === '0' || (isIPv4(parsed.hostname) && !strictIpv4Host)) return undefined
       return candidate
     } catch {
       return undefined
     }
   }
-  if (scheme === 'mailto') {
-    if (!rest || rest.startsWith('//')) return undefined
-    const end = rest.search(/[?#]/)
-    const recipient = end === -1 ? rest : rest.slice(0, end)
-    if (!recipient) return undefined
-    return `mailto:${rest}`
-  }
+  if (scheme === 'mailto' && validMailto(rest)) return `mailto:${rest}`
   return undefined
 }
 
@@ -297,10 +311,11 @@ const englishMessages = {
   PLUGIN_NETWORK_WILDCARD_UNSUPPORTED: 'This plugin declares wildcard network access allowedDomains ["*"], which is not supported by the local host policy.',
 }
 
-const HOST_PATH_OR_OS_ERROR_RE = /(?:^|[\s"'(:=])(?:\/[^\s"'`<>|:,;)]+\/[^\s"'`<>|:,;)]*|[A-Za-z]:[\\/][^\s"'`<>|:,;)]*|\\\\[^\\\s"'`<>|]+\\[^\s"'`<>|:,;)]*|file:\/\/[^\s"'`<>|]+)|\(os error \d+\)|\b(?:ENOENT|EACCES|EPERM|EROFS|ENOSPC|EIO|EISDIR|ENOTDIR|ELOOP)\b|permission denied|no such file or directory/i
+const HOST_PATH_RE = /(?:^|[\s"'(:=\[{,<])(?:\/[^\s"'`<>|:,;)]+\/[^\s"'`<>|:,;)]*|[A-Za-z]:[\\/][^\s"'`<>|:,;)]*|\\\\[^\\\s"'`<>|]+\\[^\s"'`<>|:,;)]*|file:\/\/[^\s"'`<>|]+)/i
+const OS_ERROR_RE = /\(os error \d+\)|\b(?:ENOENT|EACCES|EPERM|EROFS|ENOSPC|EIO|EISDIR|ENOTDIR|ELOOP|EMFILE|ENFILE|EBUSY|EEXIST|EXDEV|ENAMETOOLONG|ETIMEDOUT)\b|permission denied|no such file or directory/i
 
 export function hasHostPathOrOsError(value) {
-  return typeof value === 'string' && HOST_PATH_OR_OS_ERROR_RE.test(value)
+  return typeof value === 'string' && (HOST_PATH_RE.test(value) || OS_ERROR_RE.test(value))
 }
 
 function safeLargeDocumentMessage(raw, locale) {
