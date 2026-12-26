@@ -27,6 +27,7 @@ async function findDxc() {
 async function check(scratch, dxc, name, document, width, height, seconds) {
   const options = { width, height, pageId: document.pages[0].id, rasterProfile: 'analytic',
     view: { x: 13.5, y: 12.25, zoom: 2.75 } }
+  const auto = { requireVulkan: process.env.FUTUREOX_TEST_REQUIRE_AUTO_VULKAN === '1' }
   let reference
   for (const target of backends) {
     const cwd = path.join(scratch.root, name + '-' + target.label)
@@ -40,11 +41,13 @@ async function check(scratch, dxc, name, document, width, height, seconds) {
       { cwd, env, windowsHide: true, encoding: 'utf8' })
     if (result.status !== 0) throw new Error(`${name}/${target.label} Windows process monitor failed`)
     const stats = JSON.parse(result.stdout)
-    console.log(JSON.stringify({ name, backend: target.label, ...stats }))
+    if (stats.status !== 'ok') console.log(JSON.stringify({ name, backend: target.label, ...stats }))
     verifyProcess(stats, seconds, mib)
     const report = JSON.parse(await readFile(path.join(cwd, 'report.json'), 'utf8'))
     const frame = { rgba: await readFile(path.join(cwd, 'frame.rgba')), png: await readFile(path.join(cwd, 'frame.png')) }
-    verifyFrame(target, stats, report, frame, reference, options)
+    console.log(JSON.stringify({ name, backend: target.label, selected: report.backend?.backend ?? 'cpu', ...stats }))
+    verifyFrame(target, stats, report, frame, reference, options, auto)
+    if (target.label === 'fxc') auto.deviceType = report.backend.device_type
     if (target.api === 'cpu') reference = frame
   }
 }

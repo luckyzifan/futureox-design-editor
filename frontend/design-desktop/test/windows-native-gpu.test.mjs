@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { backends, nativeEnvironment, verifyFrame, verifyProcess } from '../scripts/lib/windows-native-gpu.mjs'
 
-const [cpu, fxc, vulkan, dxc] = backends
+const [cpu, fxc, vulkan, dxc, auto] = backends
 const stats = { status: 'ok', elapsedMs: 2000, peakBytes: 268435456, dxcLoaded: true }
 const options = { width: 1, height: 1 }
 const frame = { rgba: Buffer.alloc(4), png: Buffer.from('89504e470d0a1a0a00', 'hex') }
@@ -18,6 +18,19 @@ test('Windows GPU acceptance uses fresh host defaults even with inherited compil
     FUTUREOX_NATIVE_PER_MODE_COMPOSE: '1', futureox_native_generic_compose: '1', DESIGN_GPU_PLANE_FUSION: '1',
     FUTUREOX_DX12_COMPILER: 'static', VK_DRIVER_FILES: 'test',
   }), { SystemRoot: 'Windows', Path: 'tools' })
+})
+
+test('auto keeps the hardware class, checks exact output and can require Vulkan on a matched host', () => {
+  const check = (result, requireVulkan = false, output = frame) =>
+    verifyFrame(auto, stats, result, output, frame, options, { deviceType: 'DiscreteGpu', requireVulkan })
+  const selected = { ...report, backend: { backend: 'Vulkan', device_type: 'DiscreteGpu' } }
+  check(selected, true)
+  check(report)
+  assert.throws(() => check(report, true))
+  assert.throws(() => check({ ...report, cpu: true, backend: null }))
+  assert.throws(() => check({ ...report, backend: { ...report.backend, backend: 'Gl' } }))
+  assert.throws(() => check({ ...report, backend: { ...report.backend, device_type: 'IntegratedGpu' } }))
+  assert.throws(() => check(selected, true, { ...frame, rgba: Buffer.alloc(4, 1) }))
 })
 
 test('renderer monitor rejects timeout, missing measurements and memory overruns', () => {

@@ -215,8 +215,7 @@ enum ComposePipelines {
 
 #[cfg(any(windows, test))]
 mod dx12_compiler;
-#[cfg(windows)]
-use dx12_compiler::compiler_from_env;
+mod initialization;
 
 fn switch_from_str(raw: &str) -> bool {
     matches!(
@@ -615,20 +614,6 @@ fn adapter_rank(device_type: wgpu::DeviceType) -> Option<u8> {
     adapter_rank_for(device_type, GpuPreference::Auto)
 }
 
-#[cfg(windows)]
-fn best_adapter_for(
-    adapters: Vec<wgpu::Adapter>,
-    preference: GpuPreference,
-) -> Option<wgpu::Adapter> {
-    adapters
-        .into_iter()
-        .filter_map(|adapter| {
-            adapter_rank_for(adapter.get_info().device_type, preference).map(|rank| (rank, adapter))
-        })
-        .min_by_key(|(rank, _)| *rank)
-        .map(|(_, adapter)| adapter)
-}
-
 /// Request the same adapter capabilities as the WebGPU renderer. The native
 /// surface budget is a separate admission bound.
 fn native_required_limits(adapter_limits: &wgpu::Limits) -> wgpu::Limits {
@@ -708,76 +693,13 @@ fn parse_compile_budget(raw: Option<&str>) -> Result<Option<Duration>, String> {
 }
 
 impl NativeGpu {
-    pub async fn new(backends: wgpu::Backends) -> Result<Self, String> {
-        Self::new_with_pipeline_cache(backends, None).await
-    }
-    pub async fn new_with_pipeline_cache(
-        backends: wgpu::Backends,
+    async fn from_adapter(
+        adapter: wgpu::Adapter,
+        surface_budget_bytes: u64,
+        compile_budget: Option<Duration>,
         cache_factory: Option<PipelineCacheFactory>,
+        shader_compiler: Option<&'static str>,
     ) -> Result<Self, String> {
-        let gpu_preference =
-            parse_gpu_preference(std::env::var("CORE_GPU_PREFERENCE").ok().as_deref())?;
-        let surface_budget_bytes = native_surface_budget_bytes(
-            std::env::var("CORE_GPU_WORKING_BUDGET_MIB").ok().as_deref(),
-        )?;
-        let compile_budget = parse_compile_budget(
-            std::env::var("FUTUREOX_GPU_COMPILE_BUDGET_MS")
-                .ok()
-                .as_deref(),
-        )?;
-        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
-        descriptor.backends = backends;
-        // wgpu only reads its compile-time DX12 backend options through
-        // `from_env*()`; this host-owned switch makes the compiler choice
-        // deterministic (FXC by default) instead of machine-dependent.
-        #[cfg(windows)]
-        let shader_compiler = {
-            let (compiler, label) = compiler_from_env();
-            descriptor.backend_options.dx12.shader_compiler = compiler;
-            Some(label)
-        };
-        #[cfg(not(windows))]
-        let shader_compiler: Option<&'static str> = None;
-        let instance = wgpu::Instance::new(descriptor);
-        let power_preference = power_preference_for(gpu_preference);
-        let adapter = {
-            #[cfg(windows)]
-            {
-                // Keep DX12 preferred when both APIs expose the same GPU.
-                let preferred = if backends.contains(wgpu::Backends::DX12) {
-                    best_adapter_for(
-                        instance.enumerate_adapters(wgpu::Backends::DX12).await,
-                        gpu_preference,
-                    )
-                } else {
-                    None
-                };
-                match preferred {
-                    Some(adapter) => adapter,
-                    None => instance
-                        .request_adapter(&wgpu::RequestAdapterOptions {
-                            power_preference,
-                            force_fallback_adapter: false,
-                            compatible_surface: None,
-                            ..Default::default()
-                        })
-                        .await
-                        .map_err(|e| format!("No native GPU adapter: {e}"))?,
-                }
-            }
-            #[cfg(not(windows))]
-            {
-                instance
-                    .request_adapter(&wgpu::RequestAdapterOptions {
-                        power_preference,
-                        force_fallback_adapter: false,
-                        compatible_surface: None,
-                        ..Default::default()
-                    })
-                    .await
-                    .map_err(|e| format!("No native GPU adapter: {e}"))?
-            }
-        };
         let info = adapter.get_info();
         if info.device_type == wgpu::DeviceType::Cpu {
             return Err("No native hardware GPU adapter (software adapter rejected)".into());

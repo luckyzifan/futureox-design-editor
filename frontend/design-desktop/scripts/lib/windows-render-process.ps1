@@ -2,7 +2,7 @@
 # Read peak working set from the render process, never a system-wide counter.
 param(
     [Parameter(Mandatory)][string] $Renderer,
-    [Parameter(Mandatory)][ValidateSet('cpu', 'dx12', 'vulkan')][string] $Backend,
+    [Parameter(Mandatory)][ValidateSet('cpu', 'dx12', 'vulkan', 'auto')][string] $Backend,
     [Parameter(Mandatory)][int] $LimitSeconds,
     [Parameter(Mandatory)][int] $LimitMiB
 )

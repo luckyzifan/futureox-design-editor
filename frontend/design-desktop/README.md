@@ -91,9 +91,12 @@ fixtures require materialized Git LFS files.
 `test:windows-render` refreshes the desktop build, runs the native checks below,
 checks Windows appearance, then runs both isolated Electron profiles with byte-box
 readback. To repeat just the native checks on a current build, use
-`npm run test:windows-native-gpu`. It compares CPU, DX12/FXC, Vulkan and DX12/DXC
+`npm run test:windows-native-gpu`. It compares CPU, DX12/FXC, Vulkan, DX12/DXC and auto
 PNG and RGBA bytes for a solid fill, linear gradient and glass with texture.
-It verifies physical adapters and the loaded SDK compiler. Each fresh process
+It verifies physical adapters, the automatic backend and the loaded SDK compiler.
+On a machine with a verified matching Vulkan PCI device, set
+`FUTUREOX_TEST_REQUIRE_AUTO_VULKAN=1` to catch a return to DX12 in auto mode.
+This test setting is stripped from the renderer environment. Each fresh process
 has a 1536 MiB working-set limit and a 60 s wall-clock limit (180 s for glass
 with texture). The OS graphics driver may reuse its shader cache.
 
@@ -190,8 +193,18 @@ continues.
 Two different render paths compile shaders on Windows, and they do not share a
 compiler:
 
-- The **Rust native render loop** (`design-render`, wgpu/DX12) defaults to
-  **FXC**. The host can select another compiler at launch with
+- The **Rust native render loop** (`design-render`, including `--serve`) in
+  Windows `--backend auto` mode ranks DX12 devices using the host GPU preference.
+  It tries Vulkan first when exactly one Vulkan adapter matches the selected
+  physical GPU by PCI address, vendor, device and GPU class. This avoids long FXC
+  compilation of glass and texture shaders. Ambiguous or missing matches keep
+  DX12. A Vulkan initialization error retries DX12 within the original startup
+  timeout. The timeout and automatic CPU fallback policy still apply.
+  Explicit backend choices and native library clients keep their existing paths.
+
+  DX12 defaults to **FXC**. Setting `FUTUREOX_DX12_COMPILER` keeps the DX12
+  preference in auto mode, including when explicitly set to `fxc`.
+  The host can select a compiler at launch with
   `FUTUREOX_DX12_COMPILER` (case-insensitive, outer whitespace ignored):
   `fxc` (default), `auto` (`wgpu`'s automatic choice), `dxc` (loads
   `dxcompiler.dll` beside the process), `dxc:<path>` (a named

@@ -662,7 +662,7 @@ fn acquire_gpu(backends: Backends, fallback: bool) -> Result<Option<NativeGpu>, 
     std::thread::Builder::new()
         .name("futureox-gpu-init".into())
         .spawn(move || {
-            let result = poll::block_on(NativeGpu::new(backends));
+            let result = poll::block_on(NativeGpu::new_for_render_process(backends));
             let _ = tx.send(result);
         })
         .map_err(|error| format!("Could not start GPU initialization: {error}"))?;
