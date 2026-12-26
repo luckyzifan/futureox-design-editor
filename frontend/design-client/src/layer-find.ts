@@ -97,7 +97,7 @@ export function layerFindRegexStatus(
 ): 'ok' | 'invalid' | 'unsafe' | null {
   if (!useRegex || !query || !query.trim()) return null
   if (!findPattern(query, matchCase, wholeWords, true)) return 'invalid'
-  return safeRegex(query) ? 'ok' : 'unsafe'
+  return safeRegex(query, { ignoreCase: !matchCase }) ? 'ok' : 'unsafe'
 }
 
 type PatternHit = { start: number; end: number; groups: RegExpExecArray }

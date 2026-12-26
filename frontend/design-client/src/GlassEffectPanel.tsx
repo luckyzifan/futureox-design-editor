@@ -6,6 +6,8 @@ import { NumberField } from './fields'
 import { PropertyVariableSlot } from './PropertyVariableSlot'
 import { SketchVariableColorInput } from './SketchVariableColorInput'
 import { clearNodeBindings } from './node-binding-cleanup'
+import { isEffectivelyLocked } from './layer-lock'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 import { PendingEditContext } from './pending-edit-context'
 import { splitColorAlpha } from './ColorPickerPopover'
 import { UnitNumberField } from './UnitNumberField'
@@ -59,14 +61,47 @@ function popoverOpen(panel: HTMLElement | null) {
   }
 }
 
+function findEditableGlassOwnerNodeId(editor: Editor, effectId: string): string | undefined {
+  const doc = editor.state.doc
+  if (isProtectedPage(doc, editor.state.page)) return undefined
+  const page = doc.pages.find(item => item.id === editor.state.page)
+  if (!page) return undefined
+  const parents = editor.parentMap(doc)
+  const scope = createProtectedNodeScope(doc, parents)
+  const stack = [...page.children]
+  const seen = new Set<string>()
+  while (stack.length) {
+    const id = stack.pop()
+    if (!id || seen.has(id)) continue
+    seen.add(id)
+    const node = doc.nodes[id]
+    if (!node) continue
+    if (node.effects.some(item => item.id === effectId) && protectedNodeReason(doc, id, scope) === null) {
+      return id
+    }
+    for (const childId of node.children) stack.push(childId)
+  }
+  return undefined
+}
+
 /** Both native apps place glass settings in a panel anchored to the effect. */
 export function GlassEffectPanel({ effect: fx, editor: editorProp, nodeId, effectIndex, mode, styleScale, styleDescription, documentSpace, openOnCreate, onOpened, onChange }: Props) {
   const { locale, tr } = usePropertyText()
   const contextEditor = useContext(PendingEditContext)
   const editor = editorProp ?? contextEditor
-  const ownerNodeId = nodeId ?? (editor ? Object.entries(editor.state.doc.nodes).find(([, node]) => node.effects.some(item => item.id === fx.id))?.[0] : undefined)
+  const ownerNodeId = nodeId ?? (editor ? findEditableGlassOwnerNodeId(editor, fx.id) : undefined)
   const ownerNode = ownerNodeId ? editor?.state.doc.nodes[ownerNodeId] : undefined
   const ownerEffectIndex = effectIndex ?? ownerNode?.effects.findIndex(item => item.id === fx.id) ?? -1
+  const ownerMutationBlocked = (() => {
+    if (!editor) return false
+    if (editor.readOnly) return true
+    const doc = editor.state.doc
+    if (isProtectedPage(doc, editor.state.page)) return true
+    if (!ownerNodeId) return false
+    const parents = editor.parentMap(doc)
+    if (protectedNodeReason(doc, ownerNodeId, createProtectedNodeScope(doc, parents)) !== null) return true
+    return mode === 'sketch' && isEffectivelyLocked(doc, ownerNodeId, parents)
+  })()
   const id = useId(), button = useRef<HTMLButtonElement>(null), popup = useRef<HTMLDivElement>(null)
   const [settingsRevision, setSettingsRevision] = useState(0)
   const [expanded, setExpanded] = useState(false)
@@ -169,7 +204,33 @@ export function GlassEffectPanel({ effect: fx, editor: editorProp, nodeId, effec
   useEffect(() => {
     if (openOnCreate) { setExpanded(true); onOpened() }
   }, [openOnCreate])
-  const changeGlass = (key: 'depth' | 'refraction' | 'dispersion' | 'lightAngle' | 'lightIntensity' | 'bevelSize' | 'splay', value: number) => onChange(effect => {
+  const mutateGlass = (apply: (effect: Effect) => void) => {
+    if (ownerMutationBlocked) return
+    onChange(apply)
+  }
+  const updateGlassWithTintUnbind = (historyLabel: string, apply: (effect: Effect) => void) => {
+    if (ownerMutationBlocked) return
+    const tintPath = ownerEffectIndex >= 0 ? `effects.${ownerEffectIndex}.glass.tintColor` : undefined
+    const hasTintBinding = Boolean(
+      editor && ownerNodeId && tintPath && (
+        editor.authoredDocument.nodes[ownerNodeId]?.bindings?.[tintPath]
+        ?? editor.state.doc.nodes[ownerNodeId]?.bindings?.[tintPath]
+      ),
+    )
+    if (hasTintBinding && editor && ownerNodeId) {
+      editor.updateProperties([ownerNodeId], target => {
+        const slot = target.effects.findIndex(item => item.id === fx.id)
+        const idx = slot >= 0 ? slot : ownerEffectIndex
+        const current = target.effects[idx]
+        if (!current?.glass) return
+        clearNodeBindings(target, [`effects.${idx}.glass.tintColor`])
+        apply(current)
+      }, historyLabel)
+      return
+    }
+    onChange(apply)
+  }
+  const changeGlass = (key: 'depth' | 'refraction' | 'dispersion' | 'lightAngle' | 'lightIntensity' | 'bevelSize' | 'splay', value: number) => mutateGlass(effect => {
     if (!effect.glass) return
     if (key === 'splay' && value === 0) delete effect.glass.splay
     else effect.glass[key] = value
@@ -246,11 +307,13 @@ export function GlassEffectPanel({ effect: fx, editor: editorProp, nodeId, effec
             value={depth ? glassDepthForDisplay(mode, glass.depth) : glass[key] * factor}
             min={angle ? -360 : 0}
             max={depth ? (mode === 'sketch' ? sketchDepthMax : figmaDepthMax) : angle ? 360 : 100}
+            disabled={ownerMutationBlocked}
             onChange={value => changeGlass(key, depth ? glassDepthForModel(mode, value) : value / factor)}/>)
           if (!angle) return <Fragment key={key}>{field}</Fragment>
           return <div key={key} className="angle-field-row">
             <AngleDial value={glass.lightAngle} zeroOffsetDeg={90} label={tr('光线角度旋钮')}
               editor={editor} historyLabel="光线角度"
+              onGestureStart={() => !ownerMutationBlocked}
               onChange={value => changeGlass('lightAngle', value)} />
             {field}
           </div>
@@ -261,24 +324,25 @@ export function GlassEffectPanel({ effect: fx, editor: editorProp, nodeId, effec
           sliderScale={mode === 'sketch' ? 0.1 : 1}
           sliderResetValue={mode === 'sketch' ? 0 : undefined}
           unit="length" unitDescription={styleDescription} unitScale={styleScale} value={fx.radius}
-          min={0} max={1000} onChange={value => onChange(effect => { effect.radius = value })}/>)}
+          min={0} max={1000} disabled={ownerMutationBlocked} onChange={value => mutateGlass(effect => { effect.radius = value })}/>)}
         {mode === 'figma' ? <>
           {bindable('glass.splay', <NumberField label={tr('光线扩散')} historyLabel="光线扩散" diagnosticFamily={2}
-            value={(glass.splay ?? 0) * 100} min={0} max={100} onChange={value => changeGlass('splay', value / 100)}/>)}
+            value={(glass.splay ?? 0) * 100} min={0} max={100} disabled={ownerMutationBlocked} onChange={value => changeGlass('splay', value / 100)}/>)}
           <UnitNumberField label={tr('倒角宽度')} historyLabel="倒角宽度" diagnosticFamily={2}
             unit="length" unitScale={styleScale} unitDescription={styleDescription}
-            value={glass.bevelSize ?? 1} min={0.001} max={1000} onChange={value => changeGlass('bevelSize', value)}/>
+            value={glass.bevelSize ?? 1} min={0.001} max={1000} disabled={ownerMutationBlocked} onChange={value => changeGlass('bevelSize', value)}/>
         </> : <>
           <label className="labeled-select" data-testid="sketch-glass-material">
             <span>{locale === 'en' ? 'Material' : '玻璃材质'}</span>
             <SketchSelect
               aria-label={locale === 'en' ? 'Glass material' : '玻璃材质'}
               value={glass.material ?? 'custom'}
+              disabled={ownerMutationBlocked}
               onChange={event => {
                 const material = event.currentTarget.value as 'clear' | 'tinted' | 'custom'
-                onChange(effect => {
-                  applyGlassMaterial(effect, material)
-                })
+                const applyMaterial = (effect: Effect) => { applyGlassMaterial(effect, material) }
+                if (material === 'clear') updateGlassWithTintUnbind('修改玻璃材质', applyMaterial)
+                else mutateGlass(applyMaterial)
               }}
             >
               <option value="clear">{locale === 'en' ? 'Clear' : '清透'}</option>
@@ -288,37 +352,25 @@ export function GlassEffectPanel({ effect: fx, editor: editorProp, nodeId, effec
           </label>
           {(glass.material ?? 'custom') !== 'clear' && (
             <div data-testid="sketch-glass-tint" className="sketch-glass-tint">
-              <SketchVariableColorInput
-                editor={editor}
-                nodeId={ownerNodeId}
-                variablePath={ownerNodeId && ownerEffectIndex >= 0 ? `effects.${ownerEffectIndex}.glass.tintColor` : undefined}
-                label={locale === 'en' ? 'Glass tint' : '玻璃染色'}
-                value={tintBase}
-                opacity={tintAlpha}
-                onChange={(color, nextOpacity) => {
-                  const alpha = nextOpacity !== undefined && Number.isFinite(nextOpacity) ? nextOpacity : tintAlpha
-                  const tint = glassTintColor(color, alpha)
-                  if (color !== tintBase && editor && ownerNodeId && ownerEffectIndex >= 0 &&
-                      editor.state.doc.nodes[ownerNodeId]?.bindings?.[`effects.${ownerEffectIndex}.glass.tintColor`]) {
-                    editor.change('解绑玻璃染色变量', document => {
-                      const target = document.nodes[ownerNodeId]
-                      if (!target) return
-                      clearNodeBindings(target, [`effects.${ownerEffectIndex}.glass.tintColor`])
-                      const current = target.effects[ownerEffectIndex]
-                      if (current?.glass) {
-                        current.glass.tintColor = tint
-                        current.color = tint
-                      }
+              <fieldset disabled={ownerMutationBlocked} style={{ border: 0, margin: 0, padding: 0, minWidth: 0 }}>
+                <SketchVariableColorInput
+                  editor={editor}
+                  nodeId={ownerNodeId}
+                  variablePath={ownerNodeId && ownerEffectIndex >= 0 ? `effects.${ownerEffectIndex}.glass.tintColor` : undefined}
+                  label={locale === 'en' ? 'Glass tint' : '玻璃染色'}
+                  value={tintBase}
+                  opacity={tintAlpha}
+                  onChange={(color, nextOpacity) => {
+                    const alpha = nextOpacity !== undefined && Number.isFinite(nextOpacity) ? nextOpacity : tintAlpha
+                    const tint = glassTintColor(color, alpha)
+                    updateGlassWithTintUnbind('解绑玻璃染色变量', effect => {
+                      if (!effect.glass) return
+                      effect.glass.tintColor = tint
+                      effect.color = tint
                     })
-                    return
-                  }
-                  onChange(effect => {
-                    if (!effect.glass) return
-                    effect.glass.tintColor = tint
-                    effect.color = tint
-                  })
-                }}
-              />
+                  }}
+                />
+              </fieldset>
               <NumberField
                 label={tr('染色不透明度 %')}
                 historyLabel="染色不透明度 %"
@@ -327,10 +379,11 @@ export function GlassEffectPanel({ effect: fx, editor: editorProp, nodeId, effec
                 unit="percent"
                 min={0}
                 max={100}
+                disabled={ownerMutationBlocked}
                 value={tintOpacity}
                 onChange={value => {
                   const tint = glassTintColor(tintBase, value / 100)
-                  onChange(effect => {
+                  updateGlassWithTintUnbind('染色不透明度 %', effect => {
                     if (!effect.glass) return
                     effect.glass.tintColor = tint
                     effect.color = tint
@@ -344,14 +397,15 @@ export function GlassEffectPanel({ effect: fx, editor: editorProp, nodeId, effec
             const neutral = key === 'saturation' ? 1 : 0
             return <NumberField key={key} label={tr(label)} historyLabel={label} diagnosticFamily={2}
               sliderLabel={key === 'saturation' ? '饱和度滑块' : '亮度滑块'} sliderStep="any" sliderResetValue={0}
-              unit="percent" min={-100} max={100} value={((fx.colorControls?.[key] ?? neutral) - neutral) * 100}
-              onChange={value => onChange(effect => {
+              unit="percent" min={-100} max={100} disabled={ownerMutationBlocked} value={((fx.colorControls?.[key] ?? neutral) - neutral) * 100}
+              onChange={value => mutateGlass(effect => {
                 effect.colorControls = { ...defaultColorControls(), space: documentSpace, ...effect.colorControls, [key]: value / 100 + neutral }
               })}/>
           })}
           <label className="glass-light-toggle">
-            <input type="checkbox" role="switch" className="sketch-style-check" checked={specularEnabled}
+            <input type="checkbox" role="switch" className="sketch-style-check" disabled={ownerMutationBlocked} checked={specularEnabled}
               onChange={event => {
+                if (ownerMutationBlocked) return
                 const enabled = event.currentTarget.checked
                 localZeroSpecularEdit.current = false
                 setKeepZeroSpecular(false)
@@ -360,8 +414,9 @@ export function GlassEffectPanel({ effect: fx, editor: editorProp, nodeId, effec
             {tr('镜面高光')}
           </label>
           {specularEnabled && bindable('glass.lightIntensity', <UnitNumberField label={locale === 'en' ? 'Specular %' : '高光强度 %'} historyLabel="高光强度 %" diagnosticFamily={2}
-            unit="percent" unitScale={1} value={glass.lightIntensity * 100} min={0} max={100}
+            unit="percent" unitScale={1} value={glass.lightIntensity * 100} min={0} max={100} disabled={ownerMutationBlocked}
             onChange={value => {
+              if (ownerMutationBlocked) return
               const next = value / 100
               if (next === 0) {
                 localZeroSpecularEdit.current = glass.lightIntensity !== 0

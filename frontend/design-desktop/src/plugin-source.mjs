@@ -213,51 +213,159 @@ function decodeStringLiteral(raw) {
 function scanTokens(code) {
   const tokens = []
   let index = 0
+  let line = 1
   let previous = null
   const regexPrefix = new Set(['(', '[', '{', '=', ':', ';', ',', '!', '?', '&', '|', '+', '-', '*', '%', '^', '~', '<', '>', '=>'])
   const regexWords = new Set(['return', 'case', 'throw', 'typeof', 'instanceof', 'in', 'of', 'delete', 'void', 'new', 'else', 'do', 'yield', 'await'])
-  const push = (type, value, start, end) => {
-    const token = { type, value, start, end }
+  const advanceLines = (from, to) => {
+    const limit = Math.min(to, code.length)
+    for (let i = from; i < limit; i++) {
+      const ch = code[i]
+      if (ch === '\n' || ch === '\u2028' || ch === '\u2029') line++
+      else if (ch === '\r' && code[i + 1] !== '\n') line++
+    }
+  }
+  const skipQuoted = quote => {
+    index++
+    while (index < code.length) {
+      if (code[index] === '\\') { index = Math.min(code.length, index + 2); continue }
+      if (code[index] === quote) { index++; break }
+      index++
+    }
+  }
+  const skipRegex = () => {
+    index++
+    let inClass = false
+    while (index < code.length) {
+      const current = code[index]
+      if (current === '\\') { index = Math.min(code.length, index + 2); continue }
+      if (current === '[') inClass = true
+      else if (current === ']') inClass = false
+      else if (current === '/' && !inClass) { index++; break }
+      else if (current === '\n' || current === '\r') break
+      index++
+    }
+    while (index < code.length && /[a-z]/i.test(code[index])) index++
+  }
+  const skipTemplate = () => {
+    index++
+    // Each stack entry tracks open brace depth inside the active `${...}`
+    // interpolation for that template nesting level (`0` = template text).
+    const stack = [0]
+    let regexAllowed = false
+    while (index < code.length && stack.length > 0) {
+      const top = stack[stack.length - 1]
+      const current = code[index]
+      if (top === 0) {
+        if (current === '\\') { index = Math.min(code.length, index + 2); continue }
+        if (current === '`') { stack.pop(); index++; regexAllowed = false; continue }
+        if (current === '$' && code[index + 1] === '{') {
+          stack[stack.length - 1] = 1
+          index += 2
+          regexAllowed = true
+          continue
+        }
+        index++
+        continue
+      }
+      if (/\s/.test(current)) { index++; continue }
+      if (current === '/' && code[index + 1] === '/') {
+        index += 2
+        while (index < code.length && code[index] !== '\n' && code[index] !== '\r' && code[index] !== '\u2028' && code[index] !== '\u2029') index++
+        continue
+      }
+      if (current === '/' && code[index + 1] === '*') {
+        index += 2
+        while (index < code.length && !(code[index] === '*' && code[index + 1] === '/')) index++
+        if (index < code.length) index += 2
+        continue
+      }
+      if (current === '"' || current === "'") {
+        skipQuoted(current)
+        regexAllowed = false
+        continue
+      }
+      if (current === '`') {
+        stack.push(0)
+        index++
+        continue
+      }
+      if (current === '{') {
+        stack[stack.length - 1] = top + 1
+        index++
+        regexAllowed = true
+        continue
+      }
+      if (current === '}') {
+        stack[stack.length - 1] = top - 1
+        index++
+        regexAllowed = false
+        continue
+      }
+      if (current === '/' && regexAllowed) {
+        skipRegex()
+        regexAllowed = false
+        continue
+      }
+      if (/[A-Za-z_$]/.test(current) || current.charCodeAt(0) > 127) {
+        const wordStart = index
+        index++
+        while (index < code.length && (/[A-Za-z0-9_$]/.test(code[index]) || code[index].charCodeAt(0) > 127)) index++
+        regexAllowed = regexWords.has(code.slice(wordStart, index))
+        continue
+      }
+      if (/[0-9]/.test(current)) {
+        index++
+        while (index < code.length && /[0-9A-Za-z_.]/.test(code[index])) index++
+        regexAllowed = false
+        continue
+      }
+      if (current === '=' && code[index + 1] === '>') {
+        index += 2
+        regexAllowed = true
+        continue
+      }
+      regexAllowed = regexPrefix.has(current)
+      index++
+    }
+  }
+  const push = (type, value, start, end, startLine, endLine) => {
+    const token = { type, value, start, end, line: startLine, endLine }
     tokens.push(token)
     previous = token
   }
   while (index < code.length) {
     const char = code[index]
-    if (/\s/.test(char)) { index++; continue }
+    if (/\s/.test(char)) {
+      if (char === '\n' || char === '\u2028' || char === '\u2029' || (char === '\r' && code[index + 1] !== '\n')) line++
+      index++
+      continue
+    }
     if (char === '/' && code[index + 1] === '/') {
       index += 2
-      while (index < code.length && code[index] !== '\n') index++
+      while (index < code.length && code[index] !== '\n' && code[index] !== '\r' && code[index] !== '\u2028' && code[index] !== '\u2029') index++
       continue
     }
     if (char === '/' && code[index + 1] === '*') {
+      const commentStart = index
       index += 2
       while (index < code.length && !(code[index] === '*' && code[index + 1] === '/')) index++
-      index += 2
+      if (index < code.length) index += 2
+      advanceLines(commentStart, index)
       continue
     }
     const start = index
+    const startLine = line
     if (char === '"' || char === "'") {
-      index++
-      while (index < code.length) {
-        if (code[index] === '\\') { index += 2; continue }
-        if (code[index] === char) { index++; break }
-        index++
-      }
-      push('literal', code.slice(start, index), start, index)
+      skipQuoted(char)
+      advanceLines(start, index)
+      push('literal', code.slice(start, index), start, index, startLine, line)
       continue
     }
     if (char === '`') {
-      index++
-      let depth = 0
-      while (index < code.length) {
-        const current = code[index]
-        if (current === '\\') { index += 2; continue }
-        if (depth === 0 && current === '`') { index++; break }
-        if (current === '$' && code[index + 1] === '{') { depth++; index += 2; continue }
-        if (depth > 0 && current === '}') { depth--; index++; continue }
-        index++
-      }
-      push('literal', code.slice(start, index), start, index)
+      skipTemplate()
+      advanceLines(start, index)
+      push('literal', code.slice(start, index), start, index, startLine, line)
       continue
     }
     if (char === '/') {
@@ -265,36 +373,25 @@ function scanTokens(code) {
         (previous.type === 'punct' && regexPrefix.has(previous.value)) ||
         (previous.type === 'identifier' && regexWords.has(previous.value))
       if (regex) {
-        index++
-        let inClass = false
-        while (index < code.length) {
-          const current = code[index]
-          if (current === '\\') { index += 2; continue }
-          if (current === '[') inClass = true
-          else if (current === ']') inClass = false
-          else if (current === '/' && !inClass) { index++; break }
-          else if (current === '\n') break
-          index++
-        }
-        while (index < code.length && /[a-z]/i.test(code[index])) index++
-        push('literal', code.slice(start, index), start, index)
+        skipRegex()
+        push('literal', code.slice(start, index), start, index, startLine, line)
         continue
       }
     }
     if (/[A-Za-z_$]/.test(char) || char.charCodeAt(0) > 127) {
       index++
       while (index < code.length && (/[A-Za-z0-9_$]/.test(code[index]) || code[index].charCodeAt(0) > 127)) index++
-      push('identifier', code.slice(start, index), start, index)
+      push('identifier', code.slice(start, index), start, index, startLine, line)
       continue
     }
     if (/[0-9]/.test(char)) {
       index++
       while (index < code.length && /[0-9A-Za-z_.]/.test(code[index])) index++
-      push('literal', code.slice(start, index), start, index)
+      push('literal', code.slice(start, index), start, index, startLine, line)
       continue
     }
     index++
-    push('punct', char, start, index)
+    push('punct', char, start, index, startLine, line)
   }
   return tokens
 }
@@ -337,6 +434,11 @@ exports.inspect = function(value) { try { return JSON.stringify(value); } catch 
 `,
   'culori/fn': `
 function clampByte(value) { return Math.max(0, Math.min(255, Math.round((Number.isFinite(value) ? value : 0) * 255))); }
+function linearToSrgb(value) {
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  if (value >= 1) return 1;
+  return value <= 0.0031308 ? 12.92 * value : 1.055 * Math.pow(value, 1 / 2.4) - 0.055;
+}
 function toHex(color) {
   if (!color || typeof color !== 'object') return '#000000';
   let r = color.r, g = color.g, b = color.b;
@@ -348,12 +450,13 @@ function toHex(color) {
     const m_ = l - 0.1055613458 * a - 0.0638541728 * bb;
     const s_ = l - 0.0894841775 * a - 1.291485548 * bb;
     const L = l_ * l_ * l_, M = m_ * m_ * m_, S = s_ * s_ * s_;
-    r = 4.0767416621 * L - 3.3077115913 * M + 0.2309699292 * S;
-    g = -1.2684380046 * L + 2.6097574011 * M - 0.3413193965 * S;
-    b = -0.0041960863 * L - 0.7034186147 * M + 1.707614701 * S;
+    r = linearToSrgb(4.0767416621 * L - 3.3077115913 * M + 0.2309699292 * S);
+    g = linearToSrgb(-1.2684380046 * L + 2.6097574011 * M - 0.3413193965 * S);
+    b = linearToSrgb(-0.0041960863 * L - 0.7034186147 * M + 1.707614701 * S);
   }
   const hex = [clampByte(r), clampByte(g), clampByte(b)].map(function(v) { return v.toString(16).padStart(2, '0'); }).join('');
-  const alpha = typeof color.a === 'number' && color.a < 1 ? Math.round(Math.max(0, color.a) * 255).toString(16).padStart(2, '0') : '';
+  const rawAlpha = typeof color.alpha === 'number' ? color.alpha : (typeof color.a === 'number' ? color.a : undefined);
+  const alpha = typeof rawAlpha === 'number' && Number.isFinite(rawAlpha) && rawAlpha < 1 ? clampByte(rawAlpha).toString(16).padStart(2, '0') : '';
   return '#' + hex + alpha;
 }
 exports.modeRgb = { mode: 'rgb' };
@@ -521,6 +624,8 @@ function rewriteModuleSource(moduleId, code, resolveSpecifier, dependencies) {
       continue
     }
     if (token.value !== 'export') continue
+    const previous = tokens[index - 1]
+    if (previous && previous.type === 'punct' && previous.value === '.') continue
     const next = tokens[index + 1]
     if (!next) throw bundleFailure('syntax', 'Plugin source ends with export')
     if (next.type === 'punct' && next.value === '*') {
@@ -619,17 +724,61 @@ function rewriteModuleSource(moduleId, code, resolveSpecifier, dependencies) {
       edits.push({ start: token.start, end: next.start, text: '' })
       const names = []
       const addName = name => { if (name && !names.includes(name)) names.push(name) }
-      const skipDefaultInitializer = cursor => {
+      const nonTerminatingWords = new Set(['new', 'typeof', 'void', 'delete', 'await', 'yield', 'in', 'instanceof', 'of', 'extends', 'function', 'class', 'return', 'throw', 'case', 'else', 'do'])
+      const continuationPunct = new Set(['.', '?', ':', '*', '/', '%', '&', '|', '^', '<', '>', '=', '(', '['])
+      const prevCanEndExpression = pos => {
+        const prev = tokens[pos]
+        if (!prev) return false
+        if (prev.type === 'literal') return true
+        if (prev.type === 'identifier') return !nonTerminatingWords.has(prev.value)
+        if (prev.type === 'punct') {
+          if (prev.value === ')' || prev.value === ']' || prev.value === '}') return true
+          if (prev.value === '+' || prev.value === '-') {
+            const prev2 = tokens[pos - 1]
+            return prev2?.type === 'punct' && prev2.value === prev.value && prev2.end === prev.start
+          }
+        }
+        return false
+      }
+      const nextContinuesExpression = pos => {
+        const item = tokens[pos]
+        if (!item) return false
+        if (item.type === 'identifier') return item.value === 'in' || item.value === 'instanceof'
+        if (item.type === 'literal') return item.value.startsWith('`')
+        if (item.type === 'punct') {
+          if (continuationPunct.has(item.value)) return true
+          if (item.value === '+' || item.value === '-') {
+            const after = tokens[pos + 1]
+            return !(after?.type === 'punct' && after.value === item.value && after.start === item.end)
+          }
+          if (item.value === '!') {
+            const after = tokens[pos + 1]
+            return after?.type === 'punct' && after.value === '=' && after.start === item.end
+          }
+        }
+        return false
+      }
+      const skipDefaultInitializer = (cursor, topLevel = false) => {
+        const start = cursor
         let nested = 0
         while (cursor < tokens.length) {
           const item = tokens[cursor]
+          if (topLevel && nested === 0 && cursor > start) {
+            const prev = tokens[cursor - 1]
+            if (item.line > prev.endLine && prevCanEndExpression(cursor - 1) && !nextContinuesExpression(cursor)) {
+              break
+            }
+          }
           if (item.type === 'punct') {
             if (item.value === '(' || item.value === '[' || item.value === '{') nested++
             else if (item.value === ')' || item.value === ']' || item.value === '}') {
               if (nested === 0) break
               nested--
             } else if (nested === 0 && (item.value === ',' || item.value === ';')) break
-          } else if (nested === 0 && item.type === 'identifier' && item.value === 'export') break
+          } else if (nested === 0 && item.type === 'identifier' && item.value === 'export') {
+            const prev = tokens[cursor - 1]
+            if (!(prev?.type === 'punct' && prev.value === '.')) break
+          }
           cursor++
         }
         return cursor
@@ -698,14 +847,14 @@ function rewriteModuleSource(moduleId, code, resolveSpecifier, dependencies) {
         const before = cursor
         cursor = parsePattern(cursor)
         if (cursor < tokens.length && tokens[cursor].type === 'punct' && tokens[cursor].value === '=') {
-          cursor = skipDefaultInitializer(cursor + 1)
+          cursor = skipDefaultInitializer(cursor + 1, true)
         }
         if (cursor === before) cursor++
         if (tokens[cursor]?.type === 'punct' && tokens[cursor].value === ',') {
           cursor++
           continue
         }
-        if (tokens[cursor]?.type === 'punct' && tokens[cursor].value === ';') break
+        break
       }
       for (const name of names) tail.push(`exports[${JSON.stringify(name)}] = ${name};`)
       continue

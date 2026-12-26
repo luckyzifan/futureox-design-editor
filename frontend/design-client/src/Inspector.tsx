@@ -21,7 +21,7 @@ import { isOffsetPathSupportedNode } from './offset-path-support'
 import { SketchStyleSections } from './SketchStyleSections'
 import { SketchFadeSection, canUseSketchFade, defaultSketchFade } from './SketchFadeSection'
 import { EffectsAddMenu } from './EffectsAddMenu'
-import { canAddSketchEffect, isMotionZoomBlur, isSketchProgressiveBlur, setProgressiveMode } from './blur-settings'
+import { applyBlurEffectEdit, canAddSketchEffect, isMotionZoomBlur, isSketchProgressiveBlur, setProgressiveMode } from './blur-settings'
 import { GlassEffectPanel, createGlassEffect, prepareGlassFill } from './GlassEffectPanel'
 import { SketchFrameTemplates } from './SketchTemplateBrowser'
 import { GraphicTemplatePanel } from './GraphicTemplatePanel'
@@ -2311,9 +2311,8 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
               editing={blurEffectIndex === i}
               onEdit={onEditBlur && (enable => onEditBlur(enable ? i : null))}
               onChange={(label, apply) => update((node, document) => {
-                const current = node.effects.find(effect => effect.id === fx.id)
+                const current = applyBlurEffectEdit(node, fx.id, apply)
                 if (!current) return
-                apply(current)
                 if ((current.gradientBlur || current.inactiveGradientBlur) && document.schemaVersion < 9) document.schemaVersion = 9
                 if (current.colorControls && document.schemaVersion < 17) document.schemaVersion = 17
                 if ((current.kind === 'gaussian-blur' || current.kind === 'motion-blur') && document.schemaVersion < 18) document.schemaVersion = 18
@@ -2545,7 +2544,7 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
               {fx.kind === 'motion-blur' && <NumberField label={tr('方向 °')} historyLabel="运动模糊方向" unit="angle" diagnosticFamily={2} min={-1e7} max={1e7} value={fx.motionAngle??0} onChange={v=>update(n=>{n.effects[i].motionAngle=v})}/>}
               {(fx.kind === 'blur' || fx.kind === 'background-blur') && <>
                 <label className="check-row"><input aria-label={tr("渐变模糊")} type="checkbox" checked={!!fx.gradientBlur} onChange={e=>update(n=>{
-                  setProgressiveMode(n.effects[i], e.target.checked, n.width, n.height)
+                  applyBlurEffectEdit(n, fx.id, current => setProgressiveMode(current, e.target.checked, n.width, n.height))
                 })}/>{tr("渐变模糊")}</label>
                 {fx.gradientBlur && <div className="field-grid effect-fields">
                   <LiveGradientBlurFields editor={editor} activeNodeId={activeNodeId} page={s.page} documentId={s.doc.id} effectId={fx.id}

@@ -21,10 +21,116 @@ export function loopbackHostAllowed(host) {
 }
 
 export function bearerAuthorized(header, token) {
-  if (typeof header !== 'string' || !header.startsWith('Bearer ')) return false
+  if (typeof header !== 'string' || typeof token !== 'string' || token.length === 0 || !header.startsWith('Bearer ')) {
+    return false
+  }
   const presented = Buffer.from(header.slice('Bearer '.length))
   const expected = Buffer.from(token)
   return presented.length === expected.length && timingSafeEqual(presented, expected)
+}
+
+function parseSvgLengthAttr(raw) {
+  if (raw === undefined) return { kind: 'absent' }
+  const trimmed = raw.trim()
+  if (!trimmed || trimmed.endsWith('%')) return { kind: 'absent' }
+  const match = /^([+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)(?:px)?$/i.exec(trimmed)
+  if (!match) return { kind: 'invalid' }
+  const value = Number(match[1])
+  return Number.isFinite(value) && value > 0 ? { kind: 'valid', value } : { kind: 'invalid' }
+}
+
+function parseSvgViewBox(raw) {
+  if (typeof raw !== 'string') return { width: null, height: null }
+  const parts = raw.trim().split(/[\s,]+/).filter(Boolean)
+  if (parts.length !== 4) return { width: null, height: null }
+  const nums = parts.map(Number)
+  if (!nums.every(Number.isFinite)) return { width: null, height: null }
+  const [, , width, height] = nums
+  return width > 0 && height > 0 ? { width, height } : { width: null, height: null }
+}
+
+function extractRootSvgAttributes(text) {
+  let cleaned = text.replace(/<!--[\s\S]*?-->/g, '')
+  const unclosed = cleaned.indexOf('<!--')
+  if (unclosed !== -1) cleaned = cleaned.slice(0, unclosed)
+  let i = 0
+  const len = cleaned.length
+  while (i < len) {
+    const lt = cleaned.indexOf('<', i)
+    if (lt === -1) return null
+    const between = i === 0 ? cleaned.slice(0, lt).replace(/^\uFEFF/, '') : cleaned.slice(i, lt)
+    if (between.trim().length > 0) return null
+    if (cleaned.startsWith('<?', lt)) {
+      const end = cleaned.indexOf('?>', lt + 2)
+      if (end === -1) return null
+      i = end + 2
+      continue
+    }
+    if (cleaned.startsWith('<!', lt)) {
+      let j = lt + 2
+      let quote = ''
+      let bracketDepth = 0
+      while (j < len) {
+        const ch = cleaned[j]
+        if (quote) {
+          if (ch === quote) quote = ''
+        } else if (ch === '"' || ch === "'") {
+          quote = ch
+        } else if (ch === '[') {
+          bracketDepth += 1
+        } else if (ch === ']' && bracketDepth > 0) {
+          bracketDepth -= 1
+        } else if (ch === '>' && bracketDepth === 0) {
+          break
+        }
+        j += 1
+      }
+      if (j >= len) return null
+      i = j + 1
+      continue
+    }
+    const match = /^<(?:[A-Za-z_][\w.-]*:)?svg(?=[\s/>])/i.exec(cleaned.slice(lt))
+    if (!match) return null
+    let j = lt + match[0].length
+    let quote = ''
+    while (j < len) {
+      const ch = cleaned[j]
+      if (quote) {
+        if (ch === quote) quote = ''
+      } else if (ch === '"' || ch === "'") {
+        quote = ch
+      } else if (ch === '>') {
+        return cleaned.slice(lt + match[0].length, j)
+      }
+      j += 1
+    }
+    return null
+  }
+  return null
+}
+
+function inspectSvgDimensions(bytes) {
+  const text = bytes.toString('utf8', 0, Math.min(bytes.length, 4096))
+  const attrText = extractRootSvgAttributes(text)
+  if (attrText === null) return { width: null, height: null }
+  const attrs = new Map()
+  const attrRe = /(?:^|[\s/])([A-Za-z_:][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g
+  let match
+  while ((match = attrRe.exec(attrText)) !== null) {
+    const name = match[1].toLowerCase()
+    if (!attrs.has(name)) attrs.set(name, match[2] ?? match[3] ?? '')
+  }
+  const wAttr = parseSvgLengthAttr(attrs.get('width'))
+  const hAttr = parseSvgLengthAttr(attrs.get('height'))
+  if (wAttr.kind === 'invalid' || hAttr.kind === 'invalid') {
+    return { width: null, height: null }
+  }
+  const vb = parseSvgViewBox(attrs.get('viewbox'))
+  const width = wAttr.kind === 'valid' ? wAttr.value : vb.width
+  const height = hAttr.kind === 'valid' ? hAttr.value : vb.height
+  return width !== null && width > 0 && height !== null && height > 0
+    ? { width, height }
+    : { width: null, height: null }
 }
 
 /**
@@ -104,13 +210,7 @@ export function inspectMediaDimensions(bytes, mimeType, { strictSignatures = tru
     return { width: null, height: null }
   }
   if (allowSvg && mimeType === 'image/svg+xml') {
-    const text = bytes.toString('utf8', 0, Math.min(bytes.length, 4096))
-    const widthMatch = /\bwidth=["'](\d+(?:\.\d+)?)(?:px)?["']/i.exec(text)
-    const heightMatch = /\bheight=["'](\d+(?:\.\d+)?)(?:px)?["']/i.exec(text)
-    return {
-      width: widthMatch ? Number(widthMatch[1]) : null,
-      height: heightMatch ? Number(heightMatch[1]) : null,
-    }
+    return inspectSvgDimensions(bytes)
   }
   return { width: null, height: null }
 }

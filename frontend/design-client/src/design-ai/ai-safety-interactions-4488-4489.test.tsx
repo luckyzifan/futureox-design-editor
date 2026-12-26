@@ -236,6 +236,7 @@ test('issue #4488: aborting design_image_generate cancels the host request and n
   } as unknown as DesktopBridge
   const bridge = new DesignMcpBridge(editor, desktop)
   const gate = new DesignToolGate()
+  gate.unlockGroup('image')
   const controller = new AbortController()
   const pending = bridge.executeTool('design_image_generate', { prompt: '海报' }, gate, { signal: controller.signal })
   await Promise.resolve()

@@ -330,37 +330,73 @@ function weaveGetToolInputsProblem(args) {
   return null
 }
 
+function sessionAssertionProblem(args) {
+  if (args.sessionId === undefined) return null
+  if (typeof args.sessionId !== 'string' || args.sessionId.length < 1 || args.sessionId.length > 256) {
+    return 'sessionId must be a string of 1 to 256 characters'
+  }
+  return null
+}
+
 function weaveListToolsArgumentProblem(args) {
   if (!isRecord(args)) return 'Tool arguments must be an object'
-  const extra = Object.keys(args).filter(key => key !== 'search')
+  const extra = Object.keys(args).filter(key => key !== 'search' && key !== 'sessionId')
   if (extra.length) return `Unknown arguments: ${extra.join(', ')}`
+  const sessionProblem = sessionAssertionProblem(args)
+  if (sessionProblem) return sessionProblem
   if (Object.hasOwn(args, 'search') && typeof args.search !== 'string') return 'search must be a string'
   return null
 }
 
 function reportArgumentsProblem(args) {
   if (!isRecord(args)) return 'Tool arguments must be an object'
-  const extra = Object.keys(args).filter(key => !Object.hasOwn(REPORT_PROPERTIES, key))
+  const extra = Object.keys(args).filter(key => key !== 'sessionId' && !Object.hasOwn(REPORT_PROPERTIES, key))
   if (extra.length) return `Unknown arguments: ${extra.join(', ')}`
+  const sessionProblem = sessionAssertionProblem(args)
+  if (sessionProblem) return sessionProblem
   if (args.action === undefined) return 'action is required'
   if (args.reportType === undefined) return 'reportType is required'
   if (typeof args.action !== 'string' || !REPORT_PROPERTIES.action.enum.includes(args.action)) return 'action must be one of request, status'
   if (args.reportType !== REPORT_PROPERTIES.reportType.const) return 'reportType must be credit_usage'
   if (args.startDate !== undefined && (typeof args.startDate !== 'string' || !REPORT_DATE.test(args.startDate))) return 'startDate has an invalid format'
   if (args.endDate !== undefined && (typeof args.endDate !== 'string' || !REPORT_DATE.test(args.endDate))) return 'endDate has an invalid format'
+  if (args.startDate !== undefined && args.endDate !== undefined && args.startDate > args.endDate) return 'startDate must not be after endDate'
   if (args.sendEmail !== undefined && typeof args.sendEmail !== 'boolean') return 'sendEmail must be a boolean'
   if (args.reportId !== undefined && (typeof args.reportId !== 'string' || !REPORT_ID.test(args.reportId))) return 'reportId has an invalid format'
+  if (args.action === 'status') {
+    if (args.reportId === undefined) return 'reportId is required when action is status'
+    if (args.startDate !== undefined || args.endDate !== undefined || args.sendEmail !== undefined) {
+      return 'status requests cannot include startDate, endDate, or sendEmail'
+    }
+  }
   return null
 }
 
 function findModelArgumentsProblem(args) {
   if (!isRecord(args)) return 'Tool arguments must be an object'
-  const extra = Object.keys(args).filter(key => key !== 'query')
+  const extra = Object.keys(args).filter(key => key !== 'query' && key !== 'sessionId')
   if (extra.length) return `Unknown arguments: ${extra.join(', ')}`
+  const sessionProblem = sessionAssertionProblem(args)
+  if (sessionProblem) return sessionProblem
   if (args.query === undefined) return 'query is required'
   if (typeof args.query !== 'string') return 'query must be a string'
   if (args.query.length < 3) return 'query must be a string of at least 3 characters'
   return null
+}
+
+function weaveUploadAssetProblem(args) {
+  if (!isRecord(args)) return 'Tool arguments must be an object'
+  return objectProblem(args, COMPATIBILITY.get('weave_upload_asset').inputSchema, 'arguments')
+}
+
+function weaveGetToolRunOutputProblem(args) {
+  if (!isRecord(args)) return 'Tool arguments must be an object'
+  return objectProblem(args, COMPATIBILITY.get('weave_get_tool_run_output').inputSchema, 'arguments')
+}
+
+function weaveRunModelProblem(args) {
+  if (!isRecord(args)) return 'Tool arguments must be an object'
+  return objectProblem(args, COMPATIBILITY.get('weave_run_model').inputSchema, 'arguments')
 }
 
 function valueProblem(value, schema, label) {
@@ -420,8 +456,10 @@ export function weaveRunToolArgumentsProblem(args) {
 
 function weaveCancelArgumentsProblem(args) {
   if (!isRecord(args)) return 'Tool arguments must be an object'
-  const extra = Object.keys(args).filter(key => key !== 'recipeId' && key !== 'runIds')
+  const extra = Object.keys(args).filter(key => key !== 'recipeId' && key !== 'runIds' && key !== 'sessionId')
   if (extra.length) return `Unknown arguments: ${extra.join(', ')}`
+  const sessionProblem = sessionAssertionProblem(args)
+  if (sessionProblem) return sessionProblem
   if (!Object.hasOwn(args, 'recipeId')) return 'recipeId is required'
   if (typeof args.recipeId !== 'string') return 'recipeId must be a string'
   if (args.runIds === undefined) return null
@@ -519,9 +557,9 @@ export async function callCompatibilityTool({
   }
 
   if (name === 'weave_list_tools') {
-    if (localWeaveEnabled) return weaveRuntime.listTools(args, runtimeCtx.identity)
     const problem = weaveListToolsArgumentProblem(args)
     if (problem) return failure(name, 'invalid_params', problem)
+    if (localWeaveEnabled) return weaveRuntime.listTools(args, runtimeCtx.identity)
   }
 
   if (name === 'weave_get_tool_inputs') {
@@ -541,6 +579,12 @@ export async function callCompatibilityTool({
   }
 
   if (name === 'weave_upload_asset') {
+    if (localWeaveEnabled && args.toolId !== undefined && args.recipeId === undefined) {
+      if (typeof publishAsset === 'function' && typeof facade?.ensureAssetBase === 'function') await facade.ensureAssetBase()
+      return weaveRuntime.uploadAsset(args, runtimeCtx)
+    }
+    const problem = weaveUploadAssetProblem(args)
+    if (problem) return failure(name, 'invalid_params', problem)
     if (localWeaveEnabled) {
       if (typeof publishAsset === 'function' && typeof facade?.ensureAssetBase === 'function') await facade.ensureAssetBase()
       return weaveRuntime.uploadAsset(args, runtimeCtx)
@@ -561,6 +605,11 @@ export async function callCompatibilityTool({
   }
 
   if (name === 'weave_get_tool_run_output') {
+    if (localWeaveEnabled && (args.runId !== undefined || args.toolId !== undefined) && args.recipeId === undefined) {
+      return weaveRuntime.getToolRunOutput(args, runtimeCtx.identity)
+    }
+    const problem = weaveGetToolRunOutputProblem(args)
+    if (problem) return failure(name, 'invalid_params', problem)
     if (localWeaveEnabled) {
       return weaveRuntime.getToolRunOutput(args, runtimeCtx.identity)
     }
@@ -586,6 +635,12 @@ export async function callCompatibilityTool({
   }
 
   if (name === 'weave_run_model') {
+    if (localWeaveEnabled && args.modelId !== undefined && args.id === undefined) {
+      if (typeof publishAsset === 'function' && typeof facade?.ensureAssetBase === 'function') await facade.ensureAssetBase()
+      return weaveRuntime.runModel(args, runtimeCtx)
+    }
+    const problem = weaveRunModelProblem(args)
+    if (problem) return failure(name, 'invalid_params', problem)
     if (localWeaveEnabled) {
       if (typeof publishAsset === 'function' && typeof facade?.ensureAssetBase === 'function') await facade.ensureAssetBase()
       return weaveRuntime.runModel(args, runtimeCtx)

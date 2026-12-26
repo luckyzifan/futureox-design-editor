@@ -10,6 +10,7 @@ import { defaultSizing, type Matrix, type Network, type Point, type Vertex } fro
 import { repeatAfterLocalTransform } from './repeat-transforms'
 import { interfacePreference } from './interface-preference'
 import { isEffectivelyLocked } from './layer-lock'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 import { isVectorEditableNode } from './vector-editing-depth'
 import { pointNetworkPatch } from './vector-point-corners'
 import { selectedVectorVertexEntries, vectorVertexKey, vertexIdsForNode } from './vector-vertex-key'
@@ -52,9 +53,19 @@ type VectorAnchorTarget = {
 }
 type VectorAnchorSelection = { ids: string[]; targets: VectorAnchorTarget[]; count: number }
 
+function selectionEditBlocked(editor: Editor): boolean {
+  const { doc, page, selection, busy } = editor.state
+  if (busy || editor.interactionActive || editor.readOnly) return true
+  if (isProtectedPage(doc, page)) return true
+  if (!selection.length) return false
+  const parents = editor.parentMap(doc)
+  const scope = createProtectedNodeScope(doc, parents)
+  return selection.some(id => protectedNodeReason(doc, id, scope) !== null)
+}
+
 function vectorAnchorSelection(editor: Editor): VectorAnchorSelection | undefined {
-  const { doc, selection, tool, busy, editingVertex, editingVertices } = editor.state
-  if (busy || editor.interactionActive || tool !== 'vector' || !selection.length || editor.selectionSplitsLocked()) return
+  const { doc, selection, tool, editingVertex, editingVertices } = editor.state
+  if (selectionEditBlocked(editor) || tool !== 'vector' || !selection.length || editor.selectionSplitsLocked()) return
   const requested = [...new Set(selectedVectorVertexEntries(editingVertices, editingVertex))]
   if (!requested.length) return
   const top = new Set(editor.topSelection())
@@ -152,7 +163,7 @@ function alignVectorAnchors(editor: Editor, selection: VectorAnchorSelection, ax
 }
 
 function sketchStackItem(editor: Editor) {
-  if (interfacePreference.getSnapshot().uiMode !== 'sketch' || editor.state.busy || editor.interactionActive) return
+  if (interfacePreference.getSnapshot().uiMode !== 'sketch' || selectionEditBlocked(editor)) return
   const { doc, selection } = editor.state
   if (selection.length !== 1) return
   const child = doc.nodes[selection[0]]
@@ -167,21 +178,22 @@ function sketchStackItem(editor: Editor) {
 
 /** The toolbar and Inspector expose the same existing parent/selection alignment contract. */
 export function alignmentAvailability(editor: Editor) {
-  const { doc, busy, selection } = editor.state, parents = editor.parentMap()
-  const available = !busy && !editor.interactionActive
-  const anchors = available ? vectorAnchorSelection(editor) : undefined
+  if (selectionEditBlocked(editor)) return { align: false, distribute: false }
+  const { doc, selection } = editor.state, parents = editor.parentMap()
+  const anchors = vectorAnchorSelection(editor)
   if (anchors) return {
-    align: available && anchors.count >= 2,
-    distribute: available && anchors.count >= 3,
+    align: anchors.count >= 2,
+    distribute: anchors.count >= 3,
   }
-  const stack = available ? sketchStackItem(editor) : undefined
+  const stack = sketchStackItem(editor)
   return {
-    align: available && (!!stack || selectionCommandAdmission(doc, selection, 'align', parents).ok),
-    distribute: available && selectionCommandAdmission(doc, selection, 'distribute', parents).ok,
+    align: !!stack || selectionCommandAdmission(doc, selection, 'align', parents).ok,
+    distribute: selectionCommandAdmission(doc, selection, 'distribute', parents).ok,
   }
 }
 export function alignSelection(editor: Editor, axis: 'x' | 'y', mode: 'start' | 'center' | 'end' | 'distribute', toTopLevelFrame = false) {
   editor.setLiveArrangement(null)
+  if (selectionEditBlocked(editor)) return
   if (!commitPendingEdits(editor)) return
   const anchors = vectorAnchorSelection(editor)
   if (anchors) {
@@ -205,8 +217,8 @@ export function alignSelection(editor: Editor, axis: 'x' | 'y', mode: 'start' | 
 }
 
 export function canTidySelection(editor: Editor) {
-  const { doc, page, selection, busy } = editor.state
-  if (busy || editor.interactionActive) return false
+  if (selectionEditBlocked(editor)) return false
+  const { doc, page, selection } = editor.state
   const parents = editor.parentMap(doc)
   return selectionCommandAdmission(doc, selection, 'tidy', parents).ok && selection.every(id => !doc.nodes[id]?.instanceOrigin &&
     interactivePath(doc, page, id, false, parents).length > 0)
@@ -218,6 +230,10 @@ function tidyPatches(editor: Editor) {
 }
 
 export function previewTidy(editor: Editor) {
+  if (selectionEditBlocked(editor)) {
+    editor.setLiveArrangement(null)
+    return
+  }
   showArrangementPreview(editor, tidyPatches(editor))
 }
 
@@ -229,6 +245,10 @@ function showArrangementPreview(editor: Editor, patches: NonNullable<Editor['liv
 }
 
 export function previewAlignment(editor: Editor, axis: 'x' | 'y', mode: 'start' | 'center' | 'end' | 'distribute', toTopLevelFrame = false) {
+  if (selectionEditBlocked(editor)) {
+    editor.setLiveArrangement(null)
+    return
+  }
   if (vectorAnchorSelection(editor)) {
     editor.setLiveArrangement(null)
     return
@@ -252,6 +272,7 @@ export function previewAlignment(editor: Editor, axis: 'x' | 'y', mode: 'start' 
 
 export function tidySelection(editor: Editor) {
   editor.setLiveArrangement(null)
+  if (selectionEditBlocked(editor)) return
   if (!commitPendingEdits(editor)) return
   const patches = tidyPatches(editor)
   if (patches) editor.change('整理图层', draft => {

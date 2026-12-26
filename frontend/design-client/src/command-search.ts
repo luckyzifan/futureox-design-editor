@@ -1,5 +1,6 @@
 import { canDetachSketchSymbols } from './sketch-detach'
-import { applySharedStyleInDraft, supportsLayoutGridStyle } from './shared-style-apply'
+import { applySharedStyleInDraft, detachSharedStyleFieldInDraft, supportsLayoutGridStyle } from './shared-style-apply'
+import { variableVisibleForBinding } from './variable-editing'
 import { requestFindColor } from './sketch-find-color'
 import { resourceLimits } from './resource-budget'
 import { alignSelection } from './alignment-availability'
@@ -531,6 +532,31 @@ const TEXT_COMMANDS: ReadonlySet<EditorCommand> = new Set([
 /** Layer kinds that never carry a 3D transform. Hoisted so the per-node scan in
  * `explain` does not rebuild the list for every selected layer. */
 const NON_SPATIAL_KINDS: ReadonlySet<string> = new Set(['slice', 'section'])
+const NO_SOLID_FILL_KINDS: ReadonlySet<string> = new Set(['line', 'connector', 'slice'])
+const supportsSolidFill = (node: DesignNode) => !NO_SOLID_FILL_KINDS.has(node.kind) && !node.connector
+
+function quickBindVariablePath(variable: { kind: string; scopes?: string[] }, node: DesignNode): string | undefined {
+  if (node.kind === 'slice') return undefined
+  if (variable.kind === 'color') {
+    if (node.fills[0]?.kind === 'solid' && variableVisibleForBinding(variable, 'fills.0.color', node.kind)) {
+      return 'fills.0.color'
+    }
+    if (node.strokes[0]?.paint.kind === 'solid' && variableVisibleForBinding(variable, 'strokes.0.paint.color', node.kind)) {
+      return 'strokes.0.paint.color'
+    }
+    return undefined
+  }
+  if (variable.kind === 'number') {
+    return variableVisibleForBinding(variable, 'width', node.kind) ? 'width' : undefined
+  }
+  if (variable.kind === 'string') {
+    return node.kind === 'text' && variableVisibleForBinding(variable, 'text', node.kind) ? 'text' : undefined
+  }
+  if (variable.kind === 'boolean') {
+    return variableVisibleForBinding(variable, 'visible', node.kind) ? 'visible' : undefined
+  }
+  return undefined
+}
 
 /** Tools that belong to Sketch or Figma Draw only, never Figma Design. */
 const FIGMA_DRAW_ONLY_TOOL_COMMANDS: ReadonlySet<EditorCommand> = new Set([
@@ -791,8 +817,12 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
       return hasAny ? undefined : phrase(locale, action.target === 'fill' ? '所选图层没有填充' : '所选图层没有描边', action.target === 'fill' ? 'Selected layers have no fills' : 'Selected layers have no strokes')
     }
     if (action.target === 'fill') {
+      const eligible = nodes.filter(supportsSolidFill)
+      if (!eligible.length) {
+        return phrase(locale, '所选图层不支持填充', 'Selected layers do not support fills')
+      }
       const limit = Math.min(16, resourceLimits().maxFillsPerLayer)
-      if (nodes.every(node => node.fills.length >= limit))
+      if (eligible.every(node => node.fills.length >= limit))
         return phrase(locale, `填充数量已达上限（${limit}）`, `Fill limit reached (${limit})`)
     }
     if (action.target === 'stroke') {
@@ -1210,8 +1240,6 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
     }
     return undefined
   }
-  if ((command as string) === 'toggle-outlines' && (context.uiMode ?? interfacePreference.getSnapshot().uiMode) === 'sketch')
-    return phrase(locale, 'Sketch 模式没有轮廓视图', 'Outline view is not available in Sketch mode')
   if (['toggle-rotation-origin', 'style-add-tint', 'style-add-fill', 'style-add-border', 'style-add-shadow', 'style-add-inner-shadow', 'sketch-remove-unused-styles', 'convert-groups-to-frames'].includes(command) && !nodes.length)
     return none
   if (command === 'style-add-shadow' || command === 'style-add-inner-shadow') {
@@ -1343,12 +1371,7 @@ function librarySearchRows(editor: Editor, locale: InterfaceLocale, context?: Re
   }
   for (const [id, variable] of Object.entries(doc.designSystem?.variables ?? {})) {
     if (sketchAssetDisabled(doc, 'color', id)) continue
-    const pathOf = (node: DesignNode) => variable.kind === 'color'
-      ? node.fills.length ? 'fills.0.color' : node.strokes.length ? 'strokes.0.paint.color' : undefined
-      : variable.kind === 'number' ? 'width'
-        : variable.kind === 'string' ? node.kind === 'text' ? 'text' : undefined
-          : variable.kind === 'boolean' ? 'visible' : undefined
-    const targets = nodes.filter(node => node.kind !== 'slice' && !!pathOf(node))
+    const targets = nodes.filter(node => !!quickBindVariablePath(variable, node))
     const reason = readOnly ?? (!selection.length ? phrase(locale, '没有选中图层', 'Select at least one node')
       : selectionLocked ? phrase(locale, '选区或父级已锁定', 'Selection or an affected ancestor is locked')
         : !variable.kind || (variable.kind !== 'color' && variable.kind !== 'number' && variable.kind !== 'string' && variable.kind !== 'boolean')
@@ -2221,9 +2244,14 @@ export async function runCommandSearch(editor: Editor, entry: CommandSearchEntry
     const before = editor.state.version
     if (kind === 'clear') {
       editor.update(ids, (node, draft) => {
+        detachSharedStyleFieldInDraft(node, 'effects', draft)
         node.effects = []
         delete node.sketchFade
         delete node.spatial
+        if (node.bindings) {
+          for (const key of Object.keys(node.bindings)) if (key.startsWith('effects.')) delete node.bindings[key]
+          if (!Object.keys(node.bindings).length) delete node.bindings
+        }
         if (draft.schemaVersion < 38) draft.schemaVersion = 38
       }, '清除效果')
     } else if (kind === 'pose' || kind === 'perspective') {
@@ -2294,7 +2322,14 @@ export async function runCommandSearch(editor: Editor, entry: CommandSearchEntry
     const before = editor.state.version
     if (target === 'fill') {
       const limit = Math.min(16, resourceLimits().maxFillsPerLayer)
-      editor.update(ids, node => {
+      const targetIds = op === 'add'
+        ? ids.filter(id => {
+            const node = editor.state.doc.nodes[id]
+            return !!node && supportsSolidFill(node)
+          })
+        : ids
+      if (!targetIds.length) return
+      editor.update(targetIds, node => {
         if (node.kind === 'slice') return
         if (op === 'clear') {
           node.fills = []
@@ -2306,7 +2341,7 @@ export async function runCommandSearch(editor: Editor, entry: CommandSearchEntry
             for (const key of Object.keys(node.bindings)) if (key.startsWith('fills.')) delete node.bindings[key]
             if (!Object.keys(node.bindings).length) delete node.bindings
           }
-        } else if (node.fills.length < limit) node.fills.push(paint('#d9d9d9'))
+        } else if (supportsSolidFill(node) && node.fills.length < limit) node.fills.push(paint('#d9d9d9'))
       }, op === 'clear' ? '清除填充' : '添加填充')
     } else {
       const limit = Math.min(16, resourceLimits().maxStrokesPerLayer)
@@ -2412,14 +2447,9 @@ export async function runCommandSearch(editor: Editor, entry: CommandSearchEntry
     const action = entry.action
     const variable = editor.state.doc.designSystem?.variables[action.variableId]
     if (!variable) return
-    const pathOf = (node: DesignNode) => variable.kind === 'color'
-      ? node.fills.length ? 'fills.0.color' : node.strokes.length ? 'strokes.0.paint.color' : undefined
-      : variable.kind === 'number' ? 'width'
-        : variable.kind === 'string' ? node.kind === 'text' ? 'text' : undefined
-          : variable.kind === 'boolean' ? 'visible' : undefined
     const bindings = editor.state.selection.flatMap(id => {
       const node = editor.state.doc.nodes[id]
-      const path = node && node.kind !== 'slice' ? pathOf(node) : undefined
+      const path = node ? quickBindVariablePath(variable, node) : undefined
       return path ? [{ id, path }] : []
     })
     if (!bindings.length) return

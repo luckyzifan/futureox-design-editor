@@ -37,8 +37,27 @@ const MAX_TOOL_LIST_PAGES = 32
 const MAX_EXTERNAL_TOOLS = 1024
 export const DEFAULT_MCP_PROTOCOL_VERSION = '2025-11-25'
 export const SUPPORTED_MCP_PROTOCOL_VERSIONS = Object.freeze(new Set(['2025-11-25', '2025-06-18', '2025-03-26']))
-const DANGEROUS_WORD_RE = /(?:^|[_-])(write|edit|delete|remove|drop|rm|exec|run|shell|bash|cmd|spawn|kill|send|post|put|patch|create|update|insert|modify|set|apply|install|uninstall|publish|deploy|commit|push|reset|format|truncate|upload|move|rename|chmod|chown|sudo|eval|system|grant|revoke)(?:$|[_-])/i
-const READONLY_WORD_RE = /^(get|list|read|search|find|query|inspect|describe|show|fetch|check|status|ping|whoami|count|stat|info|help|preview|view|lookup|resolve)(?:$|[_-])/i
+const DANGEROUS_WORD_RE = /(?:^|[_.\-/:])(write|edit|delete|del|remove|drop|rm|destroy|wipe|purge|overwrite|clear|erase|mutate|replace|clean|flush|prune|exec|execute|run|shell|bash|cmd|spawn|kill|terminate|stop|restart|send|post|put|patch|create|update|upsert|insert|modify|set|unset|apply|add|append|save|store|install|uninstall|publish|unpublish|deploy|undeploy|commit|push|merge|reset|revert|rollback|restore|format|truncate|upload|move|rename|unlink|mkdir|rmdir|chmod|chown|sudo|eval|system|grant|revoke|enable|disable|lock|unlock|invoke|trigger|submit|approve|reject|transfer|charge|pay)(?:$|[_.\-/:])/i
+const READONLY_WORD_RE = /^(get|list|read|search|find|query|inspect|describe|show|fetch|check|status|ping|whoami|count|stat|info|help|preview|view|lookup|resolve)(?:$|[_.\-/:])/i
+const HTTP_HEADER_NAME_RE = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/
+const FORBIDDEN_MCP_HEADERS = new Set([
+  'host',
+  'cookie',
+  'set-cookie',
+  'transfer-encoding',
+  'content-length',
+  'connection',
+  'keep-alive',
+  'upgrade',
+  'te',
+  'trailer',
+  'proxy-authorization',
+  'proxy-connection',
+  'origin',
+  'referer',
+  'mcp-session-id',
+  'mcp-protocol-version',
+])
 // Loader, runtime, and PATH/shell override keys must never be injected by external MCP configs.
 const BLOCKED_MCP_ENV_KEY_RE = /^(?:LD_.*|DYLD_.*|NODE_OPTIONS|NODE_EXTRA_CA_CERTS|NODE_REDIRECT_WARNINGS|NODE_PATH|NODE_TLS_REJECT_UNAUTHORIZED|ELECTRON_.*|PATH|PATHEXT|COMSPEC|IFS|BASH_ENV|ENV|CDPATH|GLOBIGNORE|SHELLOPTS|BASHOPTS|PS4|ZDOTDIR|PYTHON.*|RUBYOPT|RUBYLIB|PERL5OPT|PERL5LIB|JAVA_TOOL_OPTIONS|_JAVA_OPTIONS|SSLKEYLOGFILE|GCONV_PATH|HOSTALIASES|LOCALDOMAIN|RES_OPTIONS|HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|NO_PROXY|GIT_SSH_COMMAND|npm_config_.*|BASH_FUNC_.*)$/i
 // Child stdio servers inherit only the minimal OS environment, never host secrets.
@@ -47,19 +66,27 @@ const CHILD_ENV_ALLOWLIST = new Set([
   'USER', 'USERNAME', 'LOGNAME', 'SHELL', 'TMPDIR', 'TMP', 'TEMP', 'LANG', 'LC_ALL', 'LC_CTYPE', 'LANGUAGE', 'TERM', 'TZ', 'PWD',
 ])
 
-const ALWAYS_BLOCKED_IPS = new BlockList()
+// Keep IPv4 and IPv6 BlockLists separate: Node's BlockList maps IPv4 lookups
+// into ::ffff:0:0/96 when IPv6 rules live in the same list.
+const ALWAYS_BLOCKED_V4 = new BlockList()
 for (const [address, prefix] of [
   ['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['169.254.0.0', 16], ['172.16.0.0', 12],
   ['192.0.0.0', 24], ['192.0.2.0', 24], ['192.88.99.0', 24], ['192.168.0.0', 16], ['198.18.0.0', 15],
   ['198.51.100.0', 24], ['203.0.113.0', 24], ['224.0.0.0', 4], ['240.0.0.0', 4],
-]) ALWAYS_BLOCKED_IPS.addSubnet(address, prefix, 'ipv4')
-for (const [address, prefix] of [
-  ['::', 128], ['fc00::', 7], ['fe80::', 10], ['ff00::', 8],
-]) ALWAYS_BLOCKED_IPS.addSubnet(address, prefix, 'ipv6')
+]) ALWAYS_BLOCKED_V4.addSubnet(address, prefix, 'ipv4')
 
-const LOOPBACK_IPS = new BlockList()
-LOOPBACK_IPS.addSubnet('127.0.0.0', 8, 'ipv4')
-LOOPBACK_IPS.addSubnet('::1', 128, 'ipv6')
+const ALWAYS_BLOCKED_V6 = new BlockList()
+for (const [address, prefix] of [
+  ['::', 128], ['::', 96], ['::ffff:0:0', 96], ['::ffff:0:0:0', 96],
+  ['64:ff9b::', 96], ['64:ff9b:1::', 48], ['100::', 64],
+  ['2001::', 32], ['2001:db8::', 32], ['2002::', 16],
+  ['fc00::', 7], ['fe80::', 10], ['fec0::', 10], ['ff00::', 8],
+]) ALWAYS_BLOCKED_V6.addSubnet(address, prefix, 'ipv6')
+
+const LOOPBACK_V4 = new BlockList()
+LOOPBACK_V4.addSubnet('127.0.0.0', 8, 'ipv4')
+const LOOPBACK_V6 = new BlockList()
+LOOPBACK_V6.addSubnet('::1', 128, 'ipv6')
 
 function decodeIpv4MappedIpv6(ip) {
   const dotted = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i.exec(ip)
@@ -76,17 +103,18 @@ function decodeIpv4MappedIpv6(ip) {
 export function isBlockedMcpIp(rawIp, { allowLoopback = false } = {}) {
   const ip = String(rawIp || '').trim().replace(/^\[|\]$/g, '').split('%')[0]
   if (!ip) return true
-  const mapped = decodeIpv4MappedIpv6(ip)
-  if (mapped) return isBlockedMcpIp(mapped, { allowLoopback })
   const family = isIP(ip)
   if (family === 4) {
-    if (ALWAYS_BLOCKED_IPS.check(ip, 'ipv4')) return true
-    if (!allowLoopback && LOOPBACK_IPS.check(ip, 'ipv4')) return true
+    if (ALWAYS_BLOCKED_V4.check(ip, 'ipv4')) return true
+    if (LOOPBACK_V4.check(ip, 'ipv4')) return !allowLoopback
     return false
   }
   if (family === 6) {
-    if (ALWAYS_BLOCKED_IPS.check(ip, 'ipv6')) return true
-    if (!allowLoopback && LOOPBACK_IPS.check(ip, 'ipv6')) return true
+    // Explicit IPv6 loopback ::1 sits inside deprecated ::/96; check ::1 first
+    // so allowLoopback: true permits ::1 while blocking :: and ::127.0.0.1.
+    if (LOOPBACK_V6.check(ip, 'ipv6')) return !allowLoopback
+    if (ALWAYS_BLOCKED_V6.check(ip, 'ipv6')) return true
+    if (decodeIpv4MappedIpv6(ip)) return true
     return false
   }
   return true
@@ -115,11 +143,12 @@ function validateHttpMcpUrl(rawUrl, cleanName, { allowLoopback = false, allowExp
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw Object.assign(new Error(`MCP HTTP 服务器 ${cleanName} 需要合法的 http(s) URL`), { code: 'MCP_INVALID' })
   }
-  const hostname = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '')
+  const rawHostname = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '')
+  const hostname = rawHostname.replace(/\.+$/, '')
   if (!hostname) {
     throw Object.assign(new Error(`MCP HTTP 服务器 ${cleanName} 需要合法的 http(s) URL`), { code: 'MCP_INVALID' })
   }
-  const explicitLoopback = allowExplicitLoopback && isExplicitLoopbackHost(hostname)
+  const explicitLoopback = allowExplicitLoopback && isExplicitLoopbackHost(rawHostname)
   const isLoopbackName = hostname === 'localhost' || hostname.endsWith('.localhost') || hostname === 'ip6-localhost' || hostname === 'ip6-loopback'
   if (isLoopbackName) {
     if (!allowLoopback && !explicitLoopback) {
@@ -127,7 +156,7 @@ function validateHttpMcpUrl(rawUrl, cleanName, { allowLoopback = false, allowExp
     }
     return parsed
   }
-  if (hostname === 'metadata.google.internal' || hostname === 'metadata.goog' || hostname === 'instance-data' ||
+  if (hostname === 'metadata.google.internal' || hostname === 'metadata.goog' || hostname === 'metadata.internal' || hostname === 'instance-data' ||
       hostname.endsWith('.internal') || hostname.endsWith('.local')) {
     throw Object.assign(new Error(`MCP HTTP 服务器 ${cleanName} 禁止访问内网或元数据地址`), { code: 'MCP_SSRF' })
   }
@@ -229,10 +258,17 @@ export function normalizeServerEntry(name, raw, { imported = false, allowLoopbac
       let headerCount = 0
       for (const [k, v] of Object.entries(raw.headers)) {
         if (headerCount >= MAX_HEADER_ENTRIES) break
-        if (typeof k === 'string' && k.trim() && typeof v === 'string' && !/[\r\n\0]/.test(k) && !/[\r\n\0]/.test(v)) {
-          headers[k.trim()] = v
-          headerCount += 1
+        if (typeof k !== 'string' || typeof v !== 'string') continue
+        const key = k.trim()
+        if (!key) continue
+        if (!HTTP_HEADER_NAME_RE.test(key) || /[\u0000-\u001f\u007f]/.test(v)) {
+          throw Object.assign(new Error(`MCP HTTP 服务器 ${cleanName} 包含非法请求头：${key.slice(0, 64)}`), { code: 'MCP_INVALID' })
         }
+        if (FORBIDDEN_MCP_HEADERS.has(key.toLowerCase())) {
+          throw Object.assign(new Error(`MCP HTTP 服务器 ${cleanName} 禁止配置受控 HTTP 协议头：${key}`), { code: 'MCP_INVALID' })
+        }
+        headers[key] = v
+        headerCount += 1
       }
     }
     return {
@@ -250,7 +286,16 @@ export function normalizeServerEntry(name, raw, { imported = false, allowLoopbac
   if (!command || command.length > 300 || /[\r\n\0]/.test(command)) {
     throw Object.assign(new Error(`MCP stdio 服务器 ${cleanName} 缺少合法的 command`), { code: 'MCP_INVALID' })
   }
-  const args = Array.isArray(raw.args) ? raw.args.map(a => String(a)).slice(0, 64) : []
+  const args = []
+  if (Array.isArray(raw.args)) {
+    for (const rawArg of raw.args) {
+      const arg = String(rawArg)
+      if (/[\r\n\0]/.test(arg)) {
+        throw Object.assign(new Error(`MCP stdio 服务器 ${cleanName} 参数包含非法控制字符`), { code: 'MCP_INVALID' })
+      }
+      if (args.length < 64) args.push(arg)
+    }
+  }
   const env = sanitizeMcpEntryEnv(raw.env)
   return {
     name: cleanName,
@@ -685,7 +730,7 @@ function createHttpClient(entry, fetchImpl = globalThis.fetch, maxResponseBytes 
     }
     for (const [k, v] of Object.entries(entry.headers || {})) {
       const lower = k.toLowerCase()
-      if (lower === 'mcp-session-id' || lower === 'mcp-protocol-version') continue
+      if (FORBIDDEN_MCP_HEADERS.has(lower)) continue
       headers[k] = v
     }
     if (sessionId) headers['mcp-session-id'] = sessionId
@@ -695,8 +740,9 @@ function createHttpClient(entry, fetchImpl = globalThis.fetch, maxResponseBytes 
 
   async function ensureSafeTarget() {
     const parsed = validateHttpMcpUrl(entry.url, entry.name, { allowLoopback, allowExplicitLoopback })
-    const hostname = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '')
-    const allowLookupLoopback = allowLoopback || (allowExplicitLoopback && isExplicitLoopbackHost(hostname))
+    const rawHostname = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '')
+    const hostname = rawHostname.replace(/\.+$/, '')
+    const allowLookupLoopback = allowLoopback || (allowExplicitLoopback && isExplicitLoopbackHost(rawHostname))
     const shouldLookup = typeof lookupImpl === 'function' || (fetchImpl === globalThis.fetch && !isIP(hostname.split('%')[0]))
     if (shouldLookup) {
       const resolve = typeof lookupImpl === 'function' ? lookupImpl : systemLookup

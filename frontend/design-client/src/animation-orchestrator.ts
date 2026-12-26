@@ -81,7 +81,7 @@ export function resolvePlaybackTrack(
   deps: PlaybackGateDeps = {},
 ): PlaybackGateResult {
   const clip = doc.animations?.find((c) => c.id === input.clipId)
-  if (!clip || clip.pageId !== input.pageId || clip.tracks.length === 0)
+  if (!clip || clip.pageId !== input.pageId || (clip.tracks.length === 0 && !clipHasMotion(clip)))
     return { implementation: 'legacy', outcome: 'fallback', fallbackReason: 'missing_source' }
   if (input.disableJit)
     return { implementation: 'legacy', outcome: 'fallback', fallbackReason: 'jit_disabled' }
@@ -151,8 +151,9 @@ export function createClipBakeSource(isKernelReady: () => boolean): AnimationBak
     available: () => isKernelReady(),
     bake(doc, clipId, pageId) {
       const clip = doc.animations?.find((c) => c.id === clipId)
-      if (!clip || clip.pageId !== pageId || clip.tracks.length === 0) return null
+      if (!clip || clip.pageId !== pageId || (clip.tracks.length === 0 && !clipHasMotion(clip))) return null
       if (!Number.isFinite(clip.durationMs) || clip.durationMs < 0) return null
+      if (clip.delayMs !== undefined && (!Number.isFinite(clip.delayMs) || clip.delayMs < 0)) return null
       const tracks: { nodeId: string; keyframeTimesMs: number[] }[] = []
       for (const track of clip.tracks) {
         const node = doc.nodes[track.nodeId]
@@ -164,6 +165,12 @@ export function createClipBakeSource(isKernelReady: () => boolean): AnimationBak
           nodeId: track.nodeId,
           keyframeTimesMs: track.keyframes.map((k) => k.timeMs).sort((a, b) => a - b),
         })
+      }
+      for (const trim of clip.motion?.pathTrims ?? []) {
+        if (!doc.nodes[trim.nodeId]) return null
+      }
+      for (const textAnim of clip.motion?.textAnimations ?? []) {
+        if (!doc.nodes[textAnim.nodeId]) return null
       }
       return {
         timelineDefId: clip.id,
@@ -329,9 +336,12 @@ export class AnimationPlayback {
   readonly dirtyTracker = new AnimationDirtyTracker()
 
   constructor(options: AnimationPlaybackOptions) {
+    const durationMs = Number.isFinite(options.durationMs) ? Math.max(0, options.durationMs) : 0
+    const delayMs = options.delayMs !== undefined && Number.isFinite(options.delayMs) ? Math.max(0, options.delayMs) : 0
     this.options = {
       ...options,
-      delayMs: options.delayMs ?? 0,
+      durationMs,
+      delayMs,
       repeat: options.repeat ?? 'once',
       now: options.now ?? defaultNow,
     }
@@ -356,6 +366,7 @@ export class AnimationPlayback {
   /** IDLE/terminal → PLAYING; re-arms the whole lifecycle. */
   start(initialElapsedMs = 0): boolean {
     if (isActiveState(this.stateValue)) return false
+    if (!Number.isFinite(initialElapsedMs)) return false
     this.elapsedMs = Math.max(0, initialElapsedMs)
     this.lastEmittedTimeMs = null
     this.lastProgress = this.computeProgress(this.computeTimeMs())
@@ -369,6 +380,7 @@ export class AnimationPlayback {
   tick(elapsedMs: number): PlaybackTick {
     if (this.stateValue === 'SETTLING') return this.advanceSettling()
     if (this.stateValue !== 'PLAYING') return this.terminalTick()
+    if (!Number.isFinite(elapsedMs)) return this.terminalTick()
     this.externalControl = false
     this.elapsedMs = Math.max(0, elapsedMs)
     return this.frameFromElapsed()
@@ -378,8 +390,9 @@ export class AnimationPlayback {
   advance(dtSeconds: number): PlaybackTick {
     if (this.stateValue === 'SETTLING') return this.advanceSettling()
     if (this.stateValue !== 'PLAYING') return this.terminalTick()
+    if (!Number.isFinite(dtSeconds)) return this.terminalTick()
     this.externalControl = false
-    const dt = Math.min(Math.max(Number.isFinite(dtSeconds) ? dtSeconds : 0, 0), LEGACY_DT_CLAMP_SECONDS)
+    const dt = Math.min(Math.max(dtSeconds, 0), LEGACY_DT_CLAMP_SECONDS)
     this.elapsedMs += dt * 1000
     return this.frameFromElapsed()
   }
@@ -387,6 +400,7 @@ export class AnimationPlayback {
   seek(timeMs: number): PlaybackTick {
     if (this.stateValue === 'SETTLING') return this.advanceSettling()
     if (this.stateValue !== 'PLAYING') return this.terminalTick()
+    if (!Number.isFinite(timeMs)) return this.terminalTick()
     this.externalControl = true
     this.elapsedMs = Math.max(0, timeMs)
     return this.frameFromElapsed()
@@ -403,6 +417,7 @@ export class AnimationPlayback {
 
   setScrubProgress(ratio: number): PlaybackTick {
     if (this.stateValue !== 'SCRUB') return this.terminalTick()
+    if (!Number.isFinite(ratio)) return this.terminalTick()
     this.scrubProgress = clamp01(ratio)
     const timeMs = this.options.delayMs + this.scrubProgress * this.options.durationMs
     return this.emit('SCRUB', this.scrubProgress, timeMs, null)
@@ -473,13 +488,21 @@ export class AnimationPlayback {
   private computeTimeMs(): number {
     const { delayMs, durationMs, repeat } = this.options
     const total = delayMs + durationMs
-    if (repeat === 'once') return clamp(this.elapsedMs, 0, total)
-    return Math.max(0, this.elapsedMs)
+    const elapsed = Number.isFinite(this.elapsedMs) ? Math.max(0, this.elapsedMs) : 0
+    if (repeat === 'once') return clamp(elapsed, 0, total)
+    return elapsed
   }
   private computeProgress(timeMs: number): number {
-    const { delayMs, durationMs } = this.options
-    if (durationMs <= 0) return this.elapsedMs >= delayMs + durationMs ? 1 : 0
-    return clamp01((timeMs - delayMs) / durationMs)
+    if (!Number.isFinite(timeMs)) return 0
+    const { delayMs, durationMs, repeat } = this.options
+    if (durationMs <= 0) return timeMs >= delayMs ? 1 : 0
+    const active = timeMs - delayMs
+    if (active <= 0) return 0
+    if (repeat === 'once') return clamp01(active / durationMs)
+    const cycleIndex = Math.floor(active / durationMs)
+    const frac = clamp01((active - cycleIndex * durationMs) / durationMs)
+    if (repeat === 'loop') return frac
+    return cycleIndex % 2 === 1 ? clamp01(1 - frac) : frac
   }
 
   private frameFromElapsed(): PlaybackTick {
@@ -496,7 +519,9 @@ export class AnimationPlayback {
   private advanceSettling(): PlaybackTick {
     const settle = this.settle
     if (!settle) return this.terminalTick()
-    const elapsedUs = (this.options.now() - settle.startTimeMs) * 1000
+    const nowMs = this.options.now()
+    if (!Number.isFinite(nowMs)) return this.terminalTick()
+    const elapsedUs = (nowMs - settle.startTimeMs) * 1000
     const ratio = clamp01(elapsedUs / Math.max(1, settle.durationUs))
     const progress = clamp01(
       settle.startProgress + (settle.targetProgress - settle.startProgress) * ratio,
@@ -540,9 +565,12 @@ export class AnimationPlayback {
     timeMs: number,
     ended: PlaybackEndOutcome | null,
   ): PlaybackTick {
+    if (!Number.isFinite(timeMs) || !Number.isFinite(progress)) {
+      return this.terminalTick()
+    }
     const stats = this.options.stats
     this.lastProgress = progress
-    const emitted = this.lastEmittedTimeMs === null || this.lastEmittedTimeMs !== timeMs
+    const emitted = this.lastEmittedTimeMs === null || !Object.is(this.lastEmittedTimeMs, timeMs)
     if (emitted) {
       this.lastEmittedTimeMs = timeMs
       const dirty = this.options.dirtyNodeIds ?? []
@@ -663,8 +691,8 @@ export function startOrchestratedPlayback(
     const clip = doc.animations?.find((c) => c.id === input.clipId)
     return clip
       ? new AnimationPlayback({
-          durationMs: clip.durationMs,
-          delayMs: clip.delayMs,
+          durationMs: Number.isFinite(clip.durationMs) ? Math.max(0, clip.durationMs) : 0,
+          delayMs: Number.isFinite(clip.delayMs) ? Math.max(0, clip.delayMs) : 0,
           repeat: clip.repeat,
           dirtyNodeIds,
           easingGet: deps.easingGet,

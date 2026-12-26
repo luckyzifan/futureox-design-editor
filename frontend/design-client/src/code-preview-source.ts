@@ -199,14 +199,48 @@ export type ParsedHtml = {
   readonly body: HtmlElement | null
 }
 
+function decodeNumericEntity(raw: string, hex: boolean): string {
+  const code = Number.parseInt(raw, hex ? 16 : 10)
+  if (!Number.isFinite(code) || code <= 0 || code > 0x10ffff) return '\uFFFD'
+  try {
+    return String.fromCodePoint(code)
+  } catch {
+    return '\uFFFD'
+  }
+}
+
 function decodeEntities(text: string): string {
-  return text
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&apos;/g, "'")
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&amp;/g, '&')
+  return text.replace(
+    /&(?:#x([0-9a-f]+);?|#([0-9]+);?|(quot|apos|lt|gt|amp|colon|tab|newline);)/gi,
+    (match, hex: string | undefined, dec: string | undefined, named: string | undefined) => {
+      if (hex !== undefined) return decodeNumericEntity(hex, true)
+      if (dec !== undefined) return decodeNumericEntity(dec, false)
+      switch (named?.toLowerCase()) {
+        case 'quot': return '"'
+        case 'apos': return "'"
+        case 'lt': return '<'
+        case 'gt': return '>'
+        case 'amp': return '&'
+        case 'colon': return ':'
+        case 'tab': return '\t'
+        case 'newline': return '\n'
+        default: return match
+      }
+    },
+  )
+}
+
+function decodeCssEscapes(css: string): string {
+  return css
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/\\([0-9a-f]{1,6})\s?/gi, (_, hex: string) => decodeNumericEntity(hex, true))
+    .replace(/\\([^\n\r\f0-9a-f])/gi, '$1')
+}
+
+function hasUnsafeUrlScheme(raw: string): boolean {
+  const decoded = decodeEntities(raw)
+  const compact = decoded.replace(/[\u0000-\u0020\u007f]+/g, '')
+  return /(?:javascript|vbscript):/i.test(compact) || /data:text\/html/i.test(compact)
 }
 
 function encodeAttr(text: string): string {
@@ -646,8 +680,28 @@ export function validateCodePreviewSource(source: CodePreviewSource): CodePrevie
   if (parsedHtml.all.some((element) => element.attrs.some((attr) => /^on[a-z]+$/i.test(attr.name)))) {
     throw new CodePreviewError('unsafe_source', 'Inline event handlers are not allowed in the sandboxed code preview source')
   }
-  if (/javascript\s*:/i.test(source.html) || /javascript\s*:/i.test(source.css)) {
-    throw new CodePreviewError('unsafe_source', 'javascript: URLs are not allowed in the sandboxed code preview source')
+  const decodedHtml = decodeEntities(source.html)
+  if (
+    /(?:javascript|vbscript)\s*:/i.test(decodedHtml) ||
+    /data\s*:\s*text\/html/i.test(decodedHtml) ||
+    parsedHtml.all.some((element) => element.attrs.some((attr) => hasUnsafeUrlScheme(attr.value)))
+  ) {
+    throw new CodePreviewError('unsafe_source', 'Unsafe URL schemes are not allowed in the sandboxed code preview source')
+  }
+  const styleBlocks = [
+    source.css,
+    ...parsedHtml.all
+      .filter((element) => element.tag === 'style')
+      .map((element) => source.html.slice(element.contentStart, element.contentEnd)),
+  ]
+  for (const cssText of styleBlocks) {
+    const decodedCss = decodeCssEscapes(cssText)
+    if (/@import\b/i.test(decodedCss)) {
+      throw new CodePreviewError('unsafe_source', 'CSS @import rules are not allowed in the sandboxed code preview source')
+    }
+    if (/(?:javascript|vbscript)\s*:/i.test(decodedCss) || /data\s*:\s*text\/html/i.test(decodedCss)) {
+      throw new CodePreviewError('unsafe_source', 'Unsafe URL schemes are not allowed in the sandboxed code preview source')
+    }
   }
   return source
 }
@@ -1037,24 +1091,42 @@ export function sandboxedInteractivePreview(source: CodePreviewSource): { srcDoc
   const css = safeInlineAssetCss(validated).replace(/</g, '\\3c ')
   let inlinedLink = false
   let html = safeInlineAssetHtml(validated)
-    .replace(/<meta\s+http-equiv=["']Content-Security-Policy["'][^>]*>/gi, '')
-    .replace(/<link\s+rel=["']stylesheet["']\s+href=["']styles\.css["'][^>]*>/gi, () => {
-      inlinedLink = true
-      return `<style>${css}</style>`
-    })
+  const parsed = parseHtmlElements(html)
+  const edits: { start: number; end: number; text: string }[] = []
+  for (const element of parsed.all) {
+    if (element.tag === 'meta') {
+      const equiv = (htmlAttr(element, 'http-equiv') ?? '').trim().toLowerCase()
+      if (equiv === 'content-security-policy' || equiv === 'content-security-policy-report-only') {
+        edits.push({ start: element.start, end: element.end, text: '' })
+      }
+      continue
+    }
+    if (element.tag === 'link') {
+      const rel = (htmlAttr(element, 'rel') ?? '').trim().toLowerCase()
+      const href = (htmlAttr(element, 'href') ?? '').trim()
+      if (rel === 'stylesheet' && href === 'styles.css') {
+        inlinedLink = true
+        edits.push({ start: element.start, end: element.end, text: `<style>${css}</style>` })
+      }
+    }
+  }
+  if (edits.length) {
+    edits.sort((a, b) => b.start - a.start || b.end - a.end)
+    for (const edit of edits) html = replaceRange(html, edit.start, edit.end, edit.text)
+  }
   if (css && !inlinedLink) {
     const styleTag = `<style>${css}</style>`
-    if (/<\/head>/i.test(html)) html = html.replace(/<\/head>/i, () => `${styleTag}</head>`)
-    else if (/<head>/i.test(html)) html = html.replace(/<head>/i, () => `<head>${styleTag}`)
+    if (/<\/head\s*>/i.test(html)) html = html.replace(/<\/head\s*>/i, (match) => `${styleTag}${match}`)
+    else if (/<head\b[^>]*>/i.test(html)) html = html.replace(/<head\b[^>]*>/i, (match) => `${match}${styleTag}`)
     else html = `<head>${styleTag}</head>${html}`
   }
   const script = PREVIEW_BRIDGE_SCRIPT
   const integrity = previewScriptIntegrity(script)
   const policy = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; media-src data:; style-src 'unsafe-inline'; font-src data:; script-src '${integrity}'; connect-src 'none'; object-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'">`
   const scriptTag = `<script>${script}</script>`
-  if (/<head>/i.test(html)) html = html.replace(/<head>/i, () => `<head>${policy}`)
+  if (/<head\b[^>]*>/i.test(html)) html = html.replace(/<head\b[^>]*>/i, (match) => `${match}${policy}`)
   else html = `<head>${policy}</head>${html}`
-  if (/<\/body>/i.test(html)) html = html.replace(/<\/body>/i, () => `${scriptTag}</body>`)
+  if (/<\/body\s*>/i.test(html)) html = html.replace(/<\/body\s*>/i, (match) => `${scriptTag}${match}`)
   else html += scriptTag
   return { srcDoc: html, sandbox: INTERACTIVE_PREVIEW_SANDBOX }
 }
@@ -1293,21 +1365,120 @@ export function parsePreviewCssRules(css: string): ParsedCssRule[] {
   return rules
 }
 
+type SelectorStep = { readonly compound: string; readonly combinator: ' ' | '>' | '+' | '~' | null }
+
+function parseSelectorSteps(selector: string): SelectorStep[] | null {
+  const trimmed = selector.trim()
+  if (!trimmed) return null
+  const steps: SelectorStep[] = []
+  let i = 0
+  let combinator: SelectorStep['combinator'] = null
+  while (i < trimmed.length) {
+    const start = i
+    let bracketDepth = 0
+    let parenDepth = 0
+    let quote = ''
+    while (i < trimmed.length) {
+      const ch = trimmed[i]
+      if (quote) {
+        if (ch === quote) quote = ''
+        i += 1
+        continue
+      }
+      if (ch === '"' || ch === "'") quote = ch
+      else if (ch === '[') bracketDepth += 1
+      else if (ch === ']') bracketDepth = Math.max(0, bracketDepth - 1)
+      else if (ch === '(') parenDepth += 1
+      else if (ch === ')') parenDepth = Math.max(0, parenDepth - 1)
+      else if (bracketDepth === 0 && parenDepth === 0 && (/\s/.test(ch) || ch === '>' || ch === '+' || ch === '~')) {
+        break
+      }
+      i += 1
+    }
+    const compound = trimmed.slice(start, i)
+    if (!compound) return null
+    steps.push({ compound, combinator })
+    if (i >= trimmed.length) break
+    let nextComb: SelectorStep['combinator'] = null
+    while (i < trimmed.length && /\s/.test(trimmed[i])) {
+      nextComb = ' '
+      i += 1
+    }
+    if (i < trimmed.length && (trimmed[i] === '>' || trimmed[i] === '+' || trimmed[i] === '~')) {
+      nextComb = trimmed[i] as '>' | '+' | '~'
+      i += 1
+      while (i < trimmed.length && /\s/.test(trimmed[i])) i += 1
+    }
+    if (!nextComb || i >= trimmed.length) return null
+    combinator = nextComb
+  }
+  return steps.length ? steps : null
+}
+
+function simpleSelectorMatches(element: HtmlElement, token: string): boolean {
+  const withoutAttrs = token.replace(/\[([^\]]+)\]/g, '')
+  const simple = withoutAttrs.replace(/::?[a-zA-Z-]+(?:\([^)]*\))?/g, '')
+  if (simple === '*' && withoutAttrs === token) return true
+  let matchedAny = simple === '*'
+  if (simple && simple !== '*') {
+    const tagMatch = /^([a-zA-Z][\w-]*)/.exec(simple)
+    if (tagMatch) {
+      if (tagMatch[1].toLowerCase() !== element.tag) return false
+      matchedAny = true
+    }
+    for (const match of simple.matchAll(/#([A-Za-z0-9_-]+)/g)) {
+      if (htmlAttr(element, 'id') !== match[1]) return false
+      matchedAny = true
+    }
+    for (const match of simple.matchAll(/\.([A-Za-z0-9_-]+)/g)) {
+      const classes = (htmlAttr(element, 'class') ?? '').split(/\s+/)
+      if (!classes.includes(match[1])) return false
+      matchedAny = true
+    }
+  }
+  for (const match of token.matchAll(/\[\s*([A-Za-z_][\w:-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s\]]+)))?\s*\]/g)) {
+    const attrVal = htmlAttr(element, match[1])
+    if (attrVal === undefined) return false
+    const expected = match[2] ?? match[3] ?? match[4]
+    if (expected !== undefined && attrVal !== expected) return false
+    matchedAny = true
+  }
+  return matchedAny
+}
+
+function matchSelectorSteps(element: HtmlElement, steps: readonly SelectorStep[], index: number): boolean {
+  if (!simpleSelectorMatches(element, steps[index].compound)) return false
+  if (index === 0) return true
+  const combinator = steps[index].combinator
+  if (combinator === '>') {
+    return element.parent !== null && matchSelectorSteps(element.parent, steps, index - 1)
+  }
+  if (combinator === ' ') {
+    let ancestor = element.parent
+    while (ancestor) {
+      if (matchSelectorSteps(ancestor, steps, index - 1)) return true
+      ancestor = ancestor.parent
+    }
+    return false
+  }
+  if (combinator === '+' || combinator === '~') {
+    const siblings = element.parent ? element.parent.children : null
+    if (!siblings) return false
+    const pos = siblings.indexOf(element)
+    if (pos <= 0) return false
+    if (combinator === '+') return matchSelectorSteps(siblings[pos - 1], steps, index - 1)
+    for (let j = pos - 1; j >= 0; j -= 1) {
+      if (matchSelectorSteps(siblings[j], steps, index - 1)) return true
+    }
+    return false
+  }
+  return false
+}
+
 function selectorMatches(element: HtmlElement, selector: string): boolean {
-  const token = selector.trim().split(/\s+/).pop()
-  if (!token) return false
-  const simple = token.replace(/::?[a-zA-Z-]+(?:\([^)]*\))?/g, '')
-  if (!simple || simple === '*') return true
-  const tagMatch = /^([a-zA-Z][\w-]*)/.exec(simple)
-  if (tagMatch && tagMatch[1].toLowerCase() !== element.tag) return false
-  for (const match of simple.matchAll(/#([A-Za-z0-9_-]+)/g)) {
-    if (htmlAttr(element, 'id') !== match[1]) return false
-  }
-  for (const match of simple.matchAll(/\.([A-Za-z0-9_-]+)/g)) {
-    const classes = (htmlAttr(element, 'class') ?? '').split(/\s+/)
-    if (!classes.includes(match[1])) return false
-  }
-  return Boolean(tagMatch || simple.includes('#') || simple.includes('.'))
+  const steps = parseSelectorSteps(selector)
+  if (!steps) return false
+  return matchSelectorSteps(element, steps, steps.length - 1)
 }
 
 export function computedElementDeclarations(rules: readonly ParsedCssRule[], element: HtmlElement): ParsedCssDeclarations {
@@ -1336,7 +1507,7 @@ function parsePadding(value: string | undefined): [number, number, number, numbe
   const values = tokens.map((token) => parsePx(token))
   if (values.some((entry) => entry === null)) return null
   const [first, second = first, third = first, fourth = second] = values as number[]
-  return [third, second, fourth, first]
+  return [first, second, third, fourth]
 }
 
 function parseTransform(value: string | undefined): { x: number; y: number } | null {
@@ -1495,8 +1666,8 @@ export function snapshotFromPreviewSource(source: CodePreviewSource): PreviewLay
       if (childFlow) {
         const gridColumn = (indexInRow % columns) + 1
         if (style.display === 'grid') {
-          const offsetX = (gridColumn - 1) * (parsePx(childDecls.width) ?? 0 + columnGap)
-          const offsetY = Math.floor(indexInRow / columns) * (parsePx(childDecls.height) ?? 0 + rowGap)
+          const offsetX = (gridColumn - 1) * ((parsePx(childDecls.width) ?? 0) + columnGap)
+          const offsetY = Math.floor(indexInRow / columns) * ((parsePx(childDecls.height) ?? 0) + rowGap)
           flowAt = { x: cursor.x + offsetX, y: cursor.y + offsetY, columnGap, rowGap, horizontal, columns, index: indexInRow, grid: true }
         } else if (horizontal) {
           flowAt = { x: cursor.x, y: cursor.y, columnGap, rowGap, horizontal, columns, index: indexInRow, grid: false }

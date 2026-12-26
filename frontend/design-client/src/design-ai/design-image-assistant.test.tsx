@@ -351,6 +351,7 @@ test('DesignMcpBridge supports multi-image design_image_generate atomically and 
 
   const bridge = new DesignMcpBridge(editor, desktop)
   const gate = new DesignToolGate()
+  gate.unlockGroup('image')
 
   // Invalid count and bad size fail closed with zero bridge calls.
   const badCount = await bridge.executeTool('design_image_generate', { prompt: 'poster', count: 5 }, gate)

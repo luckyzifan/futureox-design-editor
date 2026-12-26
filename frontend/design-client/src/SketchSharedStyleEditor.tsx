@@ -10,7 +10,7 @@ import { SketchBorderControls, setSketchBorderWidth } from './SketchBorderContro
 import { cloneValue } from './draft'
 import { applySharedCorners, captureSharedCorners, defaultSharedCorners } from './sketch-shared-corners'
 import { defaultSketchFade, readSharedStyleFade, writeSharedStyleFade } from './sketch-shared-fade'
-import { createGlassEffect } from './GlassEffectPanel'
+import { createGlassEffect, glassDepthForDisplay, glassDepthForModel, sketchDepthMax } from './glass-effect-helpers'
 import { ColorInput } from './ColorInput'
 import { FontFaceOptions } from './FontFaceOptions'
 import { DraftInput } from './DraftInput'
@@ -112,8 +112,9 @@ export function SketchSharedStyleEditor({ doc, id, editor, en, disabled }: {
     }
     const setHeight = (px: number) => update(s => {
       const value = s.value as Typography
+      const currentSize = value.fontSize ?? 16
       value.lineHeightAuto = !px
-      value.lineHeight = px ? Math.max(.1, Math.min(10, px / size)) : 1.35
+      value.lineHeight = px ? Math.max(.1, Math.min(10, px / currentSize)) : 1.35
       if (px) value.lineHeightPixels = px
       else delete value.lineHeightPixels
     })
@@ -135,7 +136,13 @@ export function SketchSharedStyleEditor({ doc, id, editor, en, disabled }: {
         </SketchSelect>
       </label>
       <div className="asset-style-pair">
-        {field(t('字号', 'Font size'), size, 1, 4096, fontSize => patch({ fontSize }))}
+        {field(t('字号', 'Font size'), size, 1, 4096, fontSize => update(s => {
+          const value = s.value as Typography
+          value.fontSize = fontSize
+          if (!value.lineHeightAuto && typeof value.lineHeightPixels === 'number' && Number.isFinite(value.lineHeightPixels) && value.lineHeightPixels > 0) {
+            value.lineHeight = Math.max(.1, Math.min(10, value.lineHeightPixels / fontSize))
+          }
+        }))}
         {field(t('字重', 'Weight'), attr.weight ?? 400, 1, 1000, weight => patch({ weight }))}
         {field(t('字距', 'Tracking'), attr.letterSpacing ?? 0, -1000, 1000, letterSpacing => patch({ letterSpacing }))}
         <label><span>{t('行距', 'Line height')}</span>
@@ -443,8 +450,8 @@ export function SketchSharedStyleEditor({ doc, id, editor, en, disabled }: {
               {field(t('折射', 'Refraction'), (item.glass?.refraction ?? 0.5) * 100, 0, 100, v => set(e => {
                 e.glass = { ...(e.glass ?? createGlassEffect('sketch').glass!), refraction: v / 100 }
               }), true)}
-              {field(t('深度', 'Depth'), item.glass?.depth ?? 8, 0, 1000, v => set(e => {
-                e.glass = { ...(e.glass ?? createGlassEffect('sketch').glass!), depth: v }
+              {field(t('深度', 'Depth'), glassDepthForDisplay('sketch', item.glass?.depth ?? 8), 0, sketchDepthMax, v => set(e => {
+                e.glass = { ...(e.glass ?? createGlassEffect('sketch').glass!), depth: glassDepthForModel('sketch', v) }
               }))}
               {field(t('色差', 'Dispersion'), (item.glass?.dispersion ?? 0) * 100, 0, 100, v => set(e => {
                 e.glass = { ...(e.glass ?? createGlassEffect('sketch').glass!), dispersion: v / 100 }

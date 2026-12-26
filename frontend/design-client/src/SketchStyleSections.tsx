@@ -5,7 +5,7 @@ import { isEffectivelyLocked } from './layer-lock'
 import { sketchInspectorCollapseStore, useSketchInspectorCollapseMap } from './sketch-inspector-collapse'
 import { AppSelect } from './AppSelect'
 import { LiveBlurEffectPanel } from './inspector-live-controls'
-import { canAddSketchEffect, degToRad, isMotionZoomBlur, isSketchProgressiveBlur, radToDeg, switchSketchBlurKind } from './blur-settings'
+import { applyBlurEffectEdit, canAddSketchEffect, degToRad, isMotionZoomBlur, isSketchProgressiveBlur, radToDeg, switchSketchBlurKind } from './blur-settings'
 import { ColorInput } from './ColorInput'
 import { SketchVariableColorInput } from './SketchVariableColorInput'
 import type { Editor } from './engine'
@@ -749,9 +749,8 @@ export function SketchStyleSections({
                     onChange={nextKind => {
                       onEditBlur?.(null)
                       update((target, document) => {
-                        const current = target.effects.find(item => item.id === fx.id)
+                        const current = applyBlurEffectEdit(target, fx.id, item => switchSketchBlurKind(item, nextKind))
                         if (!current) return
-                        switchSketchBlurKind(current, nextKind)
                         if ((current.kind === 'gaussian-blur' || current.kind === 'motion-blur') && document.schemaVersion < 18)
                           document.schemaVersion = 18
                         if (current.kind === 'zoom-blur' && document.schemaVersion < 19)
@@ -784,10 +783,8 @@ export function SketchStyleSections({
                   editing={blurEffectIndex === index}
                   onEdit={onEditBlur && (enable => onEditBlur(enable ? index : null))}
                   onChange={(label, apply) => update((target, document) => {
-                    const current = target.effects.find(item => item.id === fx.id)
+                    const current = applyBlurEffectEdit(target, fx.id, apply, { promoteBlurToGaussian: true })
                     if (!current) return
-                    if (current.kind === 'blur') current.kind = 'gaussian-blur'
-                    apply(current)
                     if ((current.gradientBlur || current.inactiveGradientBlur) && document.schemaVersion < 9) document.schemaVersion = 9
                     if (current.colorControls && document.schemaVersion < 17) document.schemaVersion = 17
                     if ((current.kind === 'gaussian-blur' || current.kind === 'motion-blur') && document.schemaVersion < 18) document.schemaVersion = 18

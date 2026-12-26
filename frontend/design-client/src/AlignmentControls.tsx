@@ -4,8 +4,10 @@ import { AlignLeft, AlignCenterHorizontal, AlignRight, AlignStartVertical, Align
 import type { Editor } from './engine'
 import { alignmentAvailability, alignSelection, canTidySelection, previewAlignment, previewTidy, tidySelection } from './alignment-availability'
 import { useInterfacePreferences } from './interface-preference'
+import { isEffectivelyLocked } from './layer-lock'
 import { dispatchEditorCommand } from './editor-commands'
 import { isMultiFrameSelection } from './multi-edit'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 import { decomposeLayerMatrix, preferredNodeFlipAxis } from './rotation-field'
 
 export function FlipControls({ editor }: { editor: Editor }) {
@@ -28,10 +30,15 @@ export function FlipControls({ editor }: { editor: Editor }) {
       window.removeEventListener('blur', clear)
     }
   }, [uiMode])
+  const doc = editor.state.doc
+  const parents = editor.parentMap(doc)
+  const protectedScope = createProtectedNodeScope(doc, parents)
+  const editBlocked = editor.readOnly || isProtectedPage(doc, editor.state.page) ||
+    editor.state.selection.some(id => protectedNodeReason(doc, id, protectedScope) !== null)
   const ids = editor.topSelection()
-  const multiFrame = isMultiFrameSelection(editor.state.doc, editor.topSelection(true))
-  const disabled = editor.state.busy || editor.interactionActive || !ids.length || (!multiFrame && editor.selectionSplitsLocked()) ||
-    editor.state.selection.some(id => editor.state.doc.nodes[id]?.kind === 'section')
+  const multiFrame = isMultiFrameSelection(doc, editor.topSelection(true))
+  const disabled = editBlocked || editor.state.busy || editor.interactionActive || !ids.length || (!multiFrame && editor.selectionSplitsLocked()) ||
+    editor.state.selection.some(id => doc.nodes[id]?.kind === 'section')
   // The flip buttons are toggles: reflect each layer's own local mirror state
   // (not inherited parent mirrors) so children inside a flipped group stay accurate.
   const mirrors = ids.flatMap(id => {
@@ -58,7 +65,10 @@ export function FlipControls({ editor }: { editor: Editor }) {
       const label = tr(rotate ? rotateTitle : title)
       return <button type="button" key={command} title={label} aria-label={label} disabled={disabled}
         aria-pressed={rotate ? undefined : pressed[command]} data-option-command={rotate ? rotateCommand : undefined}
-        onClick={event => void dispatchEditorCommand(editor, (event.altKey || optionHeld) && uiMode === 'sketch' ? rotateCommand : command)}><Icon size={16}/>
+        onClick={event => {
+          if (disabled) return
+          void dispatchEditorCommand(editor, (event.altKey || optionHeld) && uiMode === 'sketch' ? rotateCommand : command)
+        }}><Icon size={16}/>
         {showLabels && <span className="property-control-caption" aria-hidden="true">{label}</span>}</button>
     })}
   </>
@@ -111,8 +121,15 @@ export function AlignmentControls({ editor, compact = false }: { editor: Editor;
       hovered.current = null
     }
   }, [editor, sketch])
+  const doc = editor.state.doc
+  const parents = editor.parentMap(doc)
+  const protectedScope = createProtectedNodeScope(doc, parents)
+  const editBlocked = editor.readOnly || isProtectedPage(doc, editor.state.page) ||
+    editor.state.selection.some(id => protectedNodeReason(doc, id, protectedScope) !== null)
+  const hasLockedSelection = editor.state.selection.some(id => isEffectivelyLocked(doc, id, parents))
   const canAttemptFrame = sketch && optionHeld && !!editor.state.selection.length &&
-    !editor.state.busy && !editor.interactionActive
+    !editBlocked && !hasLockedSelection && !editor.state.busy && !editor.interactionActive
+  const canTidy = canTidySelection(editor)
   const tidyLabel = locale === 'en' ? 'Tidy' : '整理'
   const positions = [
     ['x', 'start', '左对齐', AlignLeft], ['x', 'center', '水平居中', AlignCenterHorizontal], ['x', 'end', '右对齐', AlignRight],
@@ -123,6 +140,7 @@ export function AlignmentControls({ editor, compact = false }: { editor: Editor;
     type="button" key={`${axis}:${mode}`} title={tr(title)} aria-label={tr(title)}
     disabled={mode === 'distribute' ? !availability.distribute : !availability.align && !canAttemptFrame}
     onPointerEnter={sketch ? event => {
+      if (editBlocked || hasLockedSelection) return
       hovered.current = { axis, mode }
       setOptionHeld(event.altKey)
       previewAlignment(editor, axis, mode, event.altKey && mode !== 'distribute')
@@ -130,6 +148,7 @@ export function AlignmentControls({ editor, compact = false }: { editor: Editor;
     onPointerLeave={clearPreview} onBlur={clearPreview}
     onClick={event => {
       hovered.current = null
+      if (mode === 'distribute' ? !availability.distribute : !availability.align && !canAttemptFrame) return
       alignSelection(editor, axis, mode, sketch && event.altKey && mode !== 'distribute')
       event.currentTarget.closest('details')?.removeAttribute('open')
     }}><Icon size={16}/>
@@ -147,8 +166,8 @@ export function AlignmentControls({ editor, compact = false }: { editor: Editor;
     </details>}
     {!compact && <FlipControls editor={editor}/>}
     {compact && <button type="button" title={tidyLabel} aria-label={tidyLabel}
-      disabled={!canTidySelection(editor)} onPointerEnter={() => previewTidy(editor)}
+      disabled={!canTidy} onPointerEnter={() => { if (canTidy) previewTidy(editor) }}
       onPointerLeave={clearPreview} onBlur={clearPreview}
-      onClick={() => tidySelection(editor)}><Grid2X2 size={16} /></button>}
+      onClick={() => { if (canTidy) tidySelection(editor) }}><Grid2X2 size={16} /></button>}
   </div>
 }

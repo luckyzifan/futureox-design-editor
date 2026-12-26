@@ -136,19 +136,76 @@ function formatNumber(value: number): string {
 function isMatrix(value: unknown): value is number[] {
   return Array.isArray(value) && value.length === 6 && value.every(entry => typeof entry === 'number')
 }
+type TransformFlip = '无' | '水平' | '垂直'
+type DecomposedTransform = {
+  x: number
+  y: number
+  rotation: number
+  scaleX: number
+  scaleY: number
+  skew: number
+  flip: TransformFlip
+}
+const TRANSFORM_EPS = 1e-12
+function cleanZero(value: number): number {
+  return Math.abs(value) < TRANSFORM_EPS ? 0 : value
+}
+function normalizeAngle(degrees: number): number {
+  const cleaned = cleanZero(degrees)
+  if (Math.abs(cleaned + 180) < 1e-9) return 180
+  return cleaned
+}
+function decomposeTransform(matrix: number[]): DecomposedTransform | null {
+  if (!matrix.every(Number.isFinite)) return null
+  const [m0, m1, m2, m3, tx, ty] = matrix
+  const scaleX = Math.hypot(m0, m1)
+  const det = m0 * m3 - m1 * m2
+  const dot = m0 * m2 + m1 * m3
+  if (scaleX < TRANSFORM_EPS) {
+    const scaleY = Math.hypot(m2, m3)
+    const rotation = scaleY < TRANSFORM_EPS ? 0 : normalizeAngle(Math.atan2(-m2, m3) * 180 / Math.PI)
+    return { x: tx, y: ty, rotation, scaleX: 0, scaleY, skew: 0, flip: '无' }
+  }
+  const reflected = det < -TRANSFORM_EPS
+  let flip: TransformFlip = '无'
+  let rotation: number
+  if (reflected) {
+    const ax = cleanZero(m0), bx = cleanZero(m1)
+    if (ax < 0 || (ax === 0 && bx < 0)) {
+      flip = '水平'
+      rotation = normalizeAngle(Math.atan2(-m1, -m0) * 180 / Math.PI)
+    } else {
+      flip = '垂直'
+      rotation = normalizeAngle(Math.atan2(m1, m0) * 180 / Math.PI)
+    }
+  } else {
+    rotation = normalizeAngle(Math.atan2(m1, m0) * 180 / Math.PI)
+  }
+  const scaleY = Math.abs(det) / scaleX
+  const skew = Math.abs(det) > TRANSFORM_EPS
+    ? cleanZero(Math.atan2(reflected ? -dot : dot, Math.abs(det)) * 180 / Math.PI)
+    : Math.hypot(m2, m3) > TRANSFORM_EPS
+      ? (dot >= 0 ? 90 : -90)
+      : 0
+  return { x: tx, y: ty, rotation, scaleX, scaleY, skew, flip }
+}
 function transformChanges(a: number[], b: number[]) {
+  const before = decomposeTransform(a), after = decomposeTransform(b)
+  if (!before || !after) return []
   const changes: { field: string; before: string; after: string }[] = []
-  const push = (suffix: string, before: number, after: number) => {
-    const beforeText = formatNumber(before), afterText = formatNumber(after)
+  const pushNumber = (suffix: string, prev: number, next: number) => {
+    const beforeText = formatNumber(prev), afterText = formatNumber(next)
     if (beforeText !== afterText) changes.push({ field: `${labels.transform}.${suffix}`, before: beforeText, after: afterText })
   }
-  push('X', a[4], b[4])
-  push('Y', a[5], b[5])
-  const beforeRotation = Math.atan2(a[1], a[0]) * 180 / Math.PI
-  const afterRotation = Math.atan2(b[1], b[0]) * 180 / Math.PI
-  push('旋转', beforeRotation, afterRotation)
-  push('缩放.X', Math.hypot(a[0], a[1]), Math.hypot(b[0], b[1]))
-  push('缩放.Y', Math.hypot(a[2], a[3]), Math.hypot(b[2], b[3]))
+  pushNumber('X', before.x, after.x)
+  pushNumber('Y', before.y, after.y)
+  pushNumber('旋转', before.rotation, after.rotation)
+  pushNumber('缩放.X', before.scaleX, after.scaleX)
+  pushNumber('缩放.Y', before.scaleY, after.scaleY)
+  if (before.flip !== after.flip) {
+    changes.push({ field: `${labels.transform}.翻转`, before: before.flip, after: after.flip })
+  }
+  pushNumber('错切', before.skew, after.skew)
   return changes
 }
 type IdArray = { ids: string[]; byId: Map<string, Record<string, unknown>> }

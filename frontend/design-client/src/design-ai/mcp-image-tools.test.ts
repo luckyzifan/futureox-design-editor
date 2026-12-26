@@ -83,6 +83,7 @@ test('design_image_generate fills every host field, normalises defaults, and imp
   const { desktop, calls } = desktopWith(async () => seedreamResult())
   const bridge = new DesignMcpBridge(editor, desktop)
   const gate = new DesignToolGate()
+  gate.unlockGroup('image')
 
   const result = await bridge.executeTool('design_image_generate', { prompt: '秋日咖啡海报', size: '1.5K', model: 'flash' }, gate)
   expect(result.ok).toBe(true)
@@ -126,6 +127,7 @@ test('design_image_decompose requires a selected image layer and reuses the embe
   const { desktop, calls } = desktopWith(async () => seedreamResult())
   const bridge = new DesignMcpBridge(editor, desktop)
   const gate = new DesignToolGate()
+  gate.unlockGroup('image')
 
   // Fail closed with an explicit structured error before touching the host.
   const missing = await bridge.executeTool('design_image_decompose', { prompt: '' }, gate)
@@ -150,6 +152,7 @@ test('invalid size, model, or empty prompt returns a structured error before any
   const { desktop, calls } = desktopWith(async () => seedreamResult())
   const bridge = new DesignMcpBridge(editor, desktop)
   const gate = new DesignToolGate()
+  gate.unlockGroup('image')
 
   const pixelSize = await bridge.executeTool('design_image_generate', { prompt: '海报', size: '1024x1024' }, gate)
   expect(pixelSize.ok).toBe(false)
@@ -187,7 +190,9 @@ test('host failures surface explicitly and leave the canvas untouched', async ()
   }))
   const bridge = new DesignMcpBridge(editor, desktop)
   const before = Object.keys(editor.state.doc.nodes).length
-  const result = await bridge.executeTool('design_image_generate', { prompt: '海报' }, new DesignToolGate())
+  const gate = new DesignToolGate()
+  gate.unlockGroup('image')
+  const result = await bridge.executeTool('design_image_generate', { prompt: '海报' }, gate)
   expect(result.ok).toBe(false)
   expect(result.error).toBe('API Key 无效或尚未开通该模型。')
   expect(JSON.parse(result.output).code).toBe('DESIGN_AI_PROVIDER')

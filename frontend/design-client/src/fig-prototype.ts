@@ -4,6 +4,8 @@ import { emptySystem } from './design-system'
 import { readFigOverlayFields } from './fig-overlay-settings'
 import type { DesignDocument } from './model'
 import { hasSchemaExtras, isPrototypeEasing, normalizeSafePrototypeUrl, type Interaction, type PrototypeAction, type SpringPreset } from './prototype'
+import { composePrototypeKey, isKernelPrototypeKey, type PrototypeKeyModifier } from './prototype-triggers'
+import { writePrototypeInteractionKey } from './prototype-key-bindings'
 import { validFlowDescription } from './prototype-flows'
 import type { DeviceFramePresetId } from './prototype-device'
 import { readPrototypeDevicePreset, writePrototypeDeviceOrientation, writePrototypeDevicePreset } from './prototype-presentation'
@@ -28,7 +30,7 @@ class VariableCatalog {
   readonly keyToVar = new Map<string, string>()
   readonly setToCollection = new Map<string, string>()
   readonly collectionModes = new Map<string, string[]>()
-  readonly modeGuidToName = new Map<string, string>()
+  readonly modeGuidToName = new Map<string, Map<string, string>>()
 
   constructor(doc: DesignDocument, records: Map<string, unknown>, ids: Map<string, string>) {
     if (doc.designSystem) {
@@ -48,12 +50,17 @@ class VariableCatalog {
       const key = typeof record.key === 'string' && record.key ? record.key : undefined
       const collectionId = key ?? id
       const modes: string[] = []
+      let collectionModeGuids = this.modeGuidToName.get(collectionId)
+      if (!collectionModeGuids) {
+        collectionModeGuids = new Map<string, string>()
+        this.modeGuidToName.set(collectionId, collectionModeGuids)
+      }
       if (Array.isArray(record.variableSetModes)) {
         for (const modeItem of record.variableSetModes) {
           const mode = objectOf(modeItem)
           const name = typeof mode?.name === 'string' && mode.name ? mode.name : 'Mode'
           const modeGuid = mode ? sourceKey(mode.id) : ''
-          if (modeGuid) this.modeGuidToName.set(modeGuid, name)
+          if (modeGuid) collectionModeGuids.set(modeGuid, name)
           if (!modes.includes(name)) modes.push(name)
         }
       }
@@ -146,14 +153,15 @@ class VariableCatalog {
   resolveMode(collectionId: string, modeVal: unknown): string | undefined {
     const modes = this.collectionModes.get(collectionId)
     if (!modes) return undefined
+    const modeMap = this.modeGuidToName.get(collectionId)
     if (typeof modeVal === 'string' && modeVal) {
       if (modes.includes(modeVal)) return modeVal
-      const named = this.modeGuidToName.get(modeVal)
+      const named = modeMap?.get(modeVal)
       if (named && modes.includes(named)) return named
     }
     const guid = sourceKey(modeVal)
     if (!guid) return undefined
-    const named = this.modeGuidToName.get(guid)
+    const named = modeMap?.get(guid)
     return named && modes.includes(named) ? named : undefined
   }
 }
@@ -319,6 +327,13 @@ export function assembleFigPrototype(doc: DesignDocument, records: Map<string, u
       ...(startNode ? { startNode } : {}),
       interactions,
       ...(flows.length ? { flows } : {}),
+    }
+    for (const [nodeId, list] of Object.entries(interactions)) {
+      list.forEach((event, index) => {
+        if (event.trigger === 'key' && event.key && !isKernelPrototypeKey(event.key)) {
+          writePrototypeInteractionKey(doc, nodeId, index, event.key, event)
+        }
+      })
     }
   }
   let schemaFloor = 1
@@ -502,6 +517,17 @@ function applyInstancePrototypeOverrides(
       appendPrototypeReceipt(receipts, node.id, stored)
       if (converted.length > 0) {
         fields.prototypeInteractions = converted
+        const metaNodeId = path === '$root'
+          ? node.id
+          : Object.values(doc.nodes).find(
+            candidate => candidate.instanceOrigin?.owner === node.id &&
+              (candidate.instanceOrigin.key === path || candidate.instanceOrigin.source === path),
+          )?.id ?? node.id
+        converted.forEach((event, index) => {
+          if (event.trigger === 'key' && event.key && !isKernelPrototypeKey(event.key)) {
+            writePrototypeInteractionKey(doc, metaNodeId, index, event.key, event)
+          }
+        })
         interactions.push(converted)
       } else if (entryFailed === 0) {
         fields.prototypeInteractions = []
@@ -651,22 +677,26 @@ function playableInteraction(
     result.mediaHitTimeMs = hitMs ?? 0
   }
   if (trigger === 'while-hovering' || trigger === 'while-pressing') {
-    if (mapped.actions.some(action => action.kind === 'overlay')) result.endActions = [{ kind: 'close-overlay' }]
-    else if (mapped.actions.some(action => action.kind === 'navigate')) result.endActions = [{ kind: 'back' }]
-    else {
-      const change = mapped.actions.find(action => action.kind === 'change-to')
-      const originVariant = change ? owningComponentId(ctx, sourceNodeId) : undefined
-      if (change && originVariant && originVariant !== change.target) {
-        result.endActions = [{
-          kind: 'change-to',
-          target: originVariant,
-          ...(change.transitionStyle ? { transitionStyle: change.transitionStyle } : {}),
-          ...(change.durationMs !== undefined ? { durationMs: change.durationMs } : {}),
-          ...(change.easingCurve ? { easingCurve: change.easingCurve } : {}),
-          ...(change.transitionShouldSmartAnimate !== undefined ? { transitionShouldSmartAnimate: change.transitionShouldSmartAnimate } : {}),
-        }]
-      }
+    const endActions: PrototypeAction[] = []
+    if (mapped.actions.some(action => action.kind === 'overlay')) endActions.push({ kind: 'close-overlay' })
+    if (mapped.actions.some(action => action.kind === 'navigate')) endActions.push({ kind: 'back' })
+    const change = mapped.actions.find(action => action.kind === 'change-to')
+    const originVariant = change ? owningComponentId(ctx, sourceNodeId) : undefined
+    if (change && originVariant && originVariant !== change.target) {
+      endActions.push({
+        kind: 'change-to',
+        target: originVariant,
+        ...(change.transitionStyle ? { transitionStyle: change.transitionStyle } : {}),
+        ...(change.durationMs !== undefined ? { durationMs: change.durationMs } : {}),
+        ...(change.easingCurve ? { easingCurve: change.easingCurve } : {}),
+        ...(change.springPreset ? { springPreset: change.springPreset } : {}),
+        ...(change.springParams ? { springParams: { ...change.springParams } } : {}),
+        ...(change.transitionDurationVar ? { transitionDurationVar: change.transitionDurationVar } : {}),
+        ...(change.transitionEasingVar ? { transitionEasingVar: change.transitionEasingVar } : {}),
+        ...(change.transitionShouldSmartAnimate !== undefined ? { transitionShouldSmartAnimate: change.transitionShouldSmartAnimate } : {}),
+      })
     }
+    if (endActions.length) result.endActions = endActions
   }
   return { interaction: result }
 }
@@ -810,6 +840,22 @@ function playableAction(
   }
   if (kind === 'overlay' || kind === 'swap-overlay') {
     const position = objectOf(action.overlayRelativePosition)
+    const targetRec = ctx.recordsByNodeId.get(target)
+    const frameOverlay = targetRec ? readFigOverlayFields(targetRec) : undefined
+    const applyFrameOverlayBackdrop = (overlayPos: NonNullable<PrototypeAction['overlayPosition']>) => {
+      if (!frameOverlay) return
+      if (frameOverlay.overlayBackgroundAppearance?.backgroundType === 'NONE') {
+        overlayPos.background = false
+      } else if (frameOverlay.overlayBackgroundAppearance?.backgroundType === 'SOLID_COLOR') {
+        const { r, g, b, a } = frameOverlay.overlayBackgroundAppearance.backgroundColor
+        overlayPos.background = true
+        overlayPos.backgroundColor = '#' + [r, g, b].map(c => Math.round(c * 255).toString(16).padStart(2, '0')).join('')
+        overlayPos.backgroundOpacity = a
+      }
+      if (frameOverlay.overlayBackgroundInteraction !== undefined) {
+        overlayPos.closeOnOutsideClick = frameOverlay.overlayBackgroundInteraction === 'CLOSE_ON_CLICK_OUTSIDE'
+      }
+    }
     if (position) {
       const x = numberOf(position.x), y = numberOf(position.y)
       if (x === undefined || y === undefined || Math.abs(x) > 1e7 || Math.abs(y) > 1e7) {
@@ -822,21 +868,26 @@ function playableAction(
         padding: 0,
         background: true,
       }
-      if (kind === 'overlay') {
-        const targetRec = ctx.recordsByNodeId.get(target)
-        const frameOverlay = targetRec ? readFigOverlayFields(targetRec) : undefined
-        if (frameOverlay?.overlayBackgroundAppearance?.backgroundType === 'NONE') {
-          overlayPos.background = false
-        } else if (frameOverlay?.overlayBackgroundAppearance?.backgroundType === 'SOLID_COLOR') {
-          const { r, g, b, a } = frameOverlay.overlayBackgroundAppearance.backgroundColor
-          overlayPos.background = true
-          overlayPos.backgroundColor = '#' + [r, g, b].map(c => Math.round(c * 255).toString(16).padStart(2, '0')).join('')
-          overlayPos.backgroundOpacity = a
-        }
-        if (frameOverlay?.overlayBackgroundInteraction !== undefined) {
-          overlayPos.closeOnOutsideClick = frameOverlay.overlayBackgroundInteraction === 'CLOSE_ON_CLICK_OUTSIDE'
-        }
+      applyFrameOverlayBackdrop(overlayPos)
+      mapped.overlayPosition = overlayPos
+    } else if (frameOverlay) {
+      const originMap: Record<string, NonNullable<PrototypeAction['overlayPosition']>['origin']> = {
+        CENTER: 'center',
+        TOP_LEFT: 'top-left',
+        TOP_CENTER: 'top-center',
+        TOP_RIGHT: 'top-right',
+        BOTTOM_LEFT: 'bottom-left',
+        BOTTOM_CENTER: 'bottom-center',
+        BOTTOM_RIGHT: 'bottom-right',
       }
+      const rawOrigin = frameOverlay.overlayPositionType
+      const origin = rawOrigin && rawOrigin !== 'MANUAL' ? (originMap[rawOrigin] ?? 'center') : 'center'
+      const overlayPos: NonNullable<PrototypeAction['overlayPosition']> = {
+        origin,
+        padding: 0,
+        background: false,
+      }
+      applyFrameOverlayBackdrop(overlayPos)
       mapped.overlayPosition = overlayPos
     }
   }
@@ -1349,7 +1400,9 @@ function styled(action: PrototypeAction, source: Record<string, unknown>, ctx: M
     const varRef = objectOf(source.transitionEasingVar)
     const alias = varRef?.value !== undefined ? (objectOf(varRef.value)?.alias ?? varRef.value) : source.transitionEasingVar
     const resolved = ctx.catalog.resolveVariable(alias)
-    if (resolved) action.transitionEasingVar = resolved.id
+    if (resolved && (resolved.info.kind === 'easing' || resolved.info.kind === 'string')) {
+      action.transitionEasingVar = resolved.id
+    }
   }
   if (typeof source.transitionShouldSmartAnimate === 'boolean') {
     action.transitionShouldSmartAnimate = source.transitionShouldSmartAnimate
@@ -1447,6 +1500,37 @@ function delayMs(event: Record<string, unknown>): number | undefined {
   return Math.round(ms)
 }
 
+function prototypeBaseKeyFromCode(code: number): string | undefined {
+  if (code === 13) return 'Enter'
+  if (code === 8) return 'Backspace'
+  if (code === 9) return 'Tab'
+  if (code === 27) return 'Escape'
+  if (code === 32) return 'Space'
+  if (code === 33) return 'PageUp'
+  if (code === 34) return 'PageDown'
+  if (code === 35) return 'End'
+  if (code === 36) return 'Home'
+  if (code === 37) return 'ArrowLeft'
+  if (code === 38) return 'ArrowUp'
+  if (code === 39) return 'ArrowRight'
+  if (code === 40) return 'ArrowDown'
+  if (code === 46) return 'Delete'
+  if (code >= 112 && code <= 123) return `F${code - 111}`
+  if ((code >= 48 && code <= 57) || (code >= 65 && code <= 90)) return String.fromCharCode(code)
+  if (code === 189 || code === 173) return '-'
+  if (code === 187 || code === 61) return '='
+  if (code === 191) return '/'
+  return undefined
+}
+
+function prototypeModifierFromCode(code: number): PrototypeKeyModifier | undefined {
+  if (code === 16) return 'Shift'
+  if (code === 17) return 'Ctrl'
+  if (code === 18) return 'Alt'
+  if (code === 91 || code === 92 || code === 93 || code === 224) return 'Cmd'
+  return undefined
+}
+
 function prototypeKey(event: Record<string, unknown>): string | undefined {
   const trigger = objectOf(event.keyTrigger)
   if (!trigger) return
@@ -1456,17 +1540,21 @@ function prototypeKey(event: Record<string, unknown>): string | undefined {
     const button = codes[0] ?? 0
     return button >= 0 && button <= 16 ? `Gamepad:${button}` : undefined
   }
-  const code = codes[0]
-  if (code === 13) return 'Enter'
-  if (code === 8) return 'Backspace'
-  if (code === 9) return 'Tab'
-  if (code === 27) return 'Escape'
-  if (code === 32) return 'Space'
-  if (code === 37) return 'ArrowLeft'
-  if (code === 38) return 'ArrowUp'
-  if (code === 39) return 'ArrowRight'
-  if (code === 40) return 'ArrowDown'
-  if ((code >= 48 && code <= 57) || (code >= 65 && code <= 90)) return String.fromCharCode(code)
+  if (!codes.length) return undefined
+  const modifiers: PrototypeKeyModifier[] = []
+  let baseKey: string | undefined
+  for (const code of codes) {
+    const mod = prototypeModifierFromCode(code)
+    if (mod) {
+      if (!modifiers.includes(mod)) modifiers.push(mod)
+      continue
+    }
+    const key = prototypeBaseKeyFromCode(code)
+    if (!key || baseKey !== undefined) return undefined
+    baseKey = key
+  }
+  if (!baseKey) return undefined
+  return composePrototypeKey(modifiers, baseKey)
 }
 
 function receiptAction(trigger: string, raw: unknown, resolve: Resolve): Record<string, unknown> {

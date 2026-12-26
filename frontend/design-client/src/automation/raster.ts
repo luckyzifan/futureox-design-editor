@@ -3,8 +3,23 @@ import type { ExportTarget } from '../export-metadata'
 import { sliceExportTarget } from '../export-metadata'
 import { scene } from '../geometry'
 import { kernelExportLayout, ensureKernelLayoutEngine, kernelExportPlan } from '../kernel/picking'
+import { createProtectedNodeScope, protectedNodeReason, protectedPageIds } from '../protected-node'
 import { AutomationError, type AutomationMethod } from './types'
 import { resourceLimits } from '../resource-budget'
+
+function hiddenOrProtectedPageIds(document: DesignDocument): Set<string> {
+  const hidden = protectedPageIds(document)
+  const directInternal = (document as { internalPages?: unknown }).internalPages
+  if (Array.isArray(directInternal)) {
+    for (const id of directInternal) {
+      if (typeof id === 'string') hidden.add(id)
+    }
+  }
+  for (const page of document.pages) {
+    if ((page as { internalOnly?: unknown }).internalOnly === true) hidden.add(page.id)
+  }
+  return hidden
+}
 
 const rasterResourceLimits = resourceLimits()
 export const RASTER_LIMITS = Object.freeze({ pixels: rasterResourceLimits.maxExportPixels, maxSide: rasterResourceLimits.maxExportSide, scales: rasterResourceLimits.maxExportScales, nodeIds: rasterResourceLimits.maxSmartSelectionLayers, bytes: rasterResourceLimits.maxExportFileBytes, artifacts: rasterResourceLimits.maxExportPresets, chunkBytes: 64 * 1024, lifetimeMs: 5 * 60_000 })
@@ -33,10 +48,28 @@ export function rasterParams(input: Record<string, unknown>) {
 export async function captureRaster(document: DesignDocument, input: Record<string, unknown>, signal: AbortSignal) {
   const options = rasterParams(input)
   signal.throwIfAborted()
+  const requestedPageId = options.pageId ?? document.pages[0]?.id
+  if (!requestedPageId || !document.pages.some(p => p.id === requestedPageId)) {
+    throw new AutomationError('invalid_params', 'Raster page does not exist')
+  }
+  const hiddenPages = hiddenOrProtectedPageIds(document)
+  if (hiddenPages.has(requestedPageId)) {
+    throw new AutomationError('protected_page', 'Cannot export raster from a protected, internal, or read-only library page')
+  }
+  const protectedScope = { ...createProtectedNodeScope(document), protectedPages: hiddenPages }
+  if (options.sliceId && protectedNodeReason(document, options.sliceId, protectedScope) !== null) {
+    throw new AutomationError('protected_page', 'Cannot export raster from a protected, internal, or read-only library layer')
+  }
+  if (options.nodeIds?.some(id => protectedNodeReason(document, id, protectedScope) !== null)) {
+    throw new AutomationError('protected_page', 'Cannot export raster from a protected, internal, or read-only library layer')
+  }
   await ensureKernelLayoutEngine()
   signal.throwIfAborted()
   const doc = kernelExportLayout(document, options.pageId), pageId = options.pageId ?? doc.pages[0]?.id
   if (!doc.pages.some(p => p.id === pageId)) throw new AutomationError('invalid_params', 'Raster page does not exist')
+  if (hiddenOrProtectedPageIds(doc).has(pageId)) {
+    throw new AutomationError('protected_page', 'Cannot export raster from a protected, internal, or read-only library page')
+  }
   if (options.sliceId && !scene(doc, pageId).some(e => e.id === options.sliceId)) throw new AutomationError('invalid_params', 'Slice is not on the selected page')
   const target: ExportTarget = options.sliceId ? sliceExportTarget(doc, options.sliceId) : options.nodeIds ? { kind: 'selection', nodeIds: options.nodeIds } : { kind: 'page', padding: options.padding ?? 0 }
   const { rasterExportBounds, exportRasterBatch } = await import('../export')

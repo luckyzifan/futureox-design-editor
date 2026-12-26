@@ -275,17 +275,32 @@ export function collectRotationGestureObstacles(
   ) + 2
   const minX = center.x - maxCornerRadius, maxX = center.x + maxCornerRadius
   const minY = center.y - maxCornerRadius, maxY = center.y + maxCornerRadius
+  const STATIONARY_REACH = 4098
   const nearby: Bounds[] = []
   let hasCulledObstacles = false
   for (let i = 0; i < listed.length; i++) {
     const entry = listed[i]
-    if (entry.id === id || ancestorIds.has(entry.id) || entry.ancestors.some(ancestor => moving.has(ancestor))) continue
-    const b = entry.bounds
+    if (entry.id === id || moving.has(entry.id) || ancestorIds.has(entry.id) || entry.ancestors.some(ancestor => moving.has(ancestor))) continue
+    const stationary = nodes[entry.id]
+    if (stationary && !stationary.visible) continue
+    const base = entry.hitBounds ?? entry.bounds
+    if (![base.x, base.y, base.width, base.height].every(Number.isFinite) || base.width < 0 || base.height < 0) continue
+    const reach = stationary ? STATIONARY_REACH : 0
+    if (base.x + base.width + reach < minX || base.x - reach > maxX ||
+        base.y + base.height + reach < minY || base.y - reach > maxY) {
+      if (base.width > 0 && base.height > 0) hasCulledObstacles = true
+      continue
+    }
+    const extra = stationary ? rotationPaintPad(stationary, entry.matrix) : 0
+    if (!Number.isFinite(extra)) return null
+    const b = extra > 0
+      ? { x: base.x - extra, y: base.y - extra, width: base.width + extra * 2, height: base.height + extra * 2 }
+      : base
     if (b.x + b.width < minX || b.x > maxX || b.y + b.height < minY || b.y > maxY) {
       if (b.width > 0 && b.height > 0) hasCulledObstacles = true
       continue
     }
-    nearby.push(b)
+    if (b.width > 0 && b.height > 0) nearby.push(b)
   }
   return {
     ancestors,
@@ -1188,21 +1203,30 @@ function paddedCompositeBounds(entry: RotationCompositeEntry, node: DesignNode |
   return finiteCompositeBox({ x, y, width, height }) ? { x, y, width, height } : null
 }
 
-function subtreeHasBackdropEffect(document: DesignDocument, rootId: string): boolean {
+function subtreeHasBackdropOrMask(document: DesignDocument, rootId: string): boolean {
   const stack = [rootId]
   const seen = new Set<string>()
   while (stack.length) {
-    const id = stack.pop()!
-    if (seen.has(id)) continue
+    const id = stack.pop()
+    if (!id || seen.has(id)) continue
     seen.add(id)
     const item = document.nodes[id]
     if (!item || !item.visible) continue
+    if (item.mask) return true
     if (item.effects.some(effect => effect.visible && (effect.kind === 'background-blur' || effect.kind === 'glass'))) {
       return true
     }
     for (const child of item.children) stack.push(child)
   }
   return false
+}
+
+function sameAncestorChain(a: readonly RotationAncestor[], b: readonly RotationAncestor[]): boolean {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i].node.id !== b[i].node.id) return false
+  }
+  return true
 }
 
 function sameOptionalBounds(a: Bounds | undefined, b: Bounds | undefined): boolean {
@@ -1284,10 +1308,15 @@ export function rotationCompositePlan(input: {
   }
   const roots = ids.filter(id => !byId.get(id)?.ancestors.some(ancestor => selected.has(ancestor)))
   if (!roots.length) return null
+  const hasTopLevelMask = page.children.some(childId => {
+    const child = document.nodes[childId]
+    return !!child?.visible && !!child.mask
+  })
   for (const rootId of roots) {
-    if (subtreeHasBackdropEffect(document, rootId)) return null
+    if (subtreeHasBackdropOrMask(document, rootId)) return null
     const entry = byId.get(rootId)
     if (!entry) return null
+    if (!entry.ancestors.length && hasTopLevelMask) return null
     for (const ancestorId of entry.ancestors) {
       const ancestor = document.nodes[ancestorId]
       if (ancestor?.booleanOperation || (ancestor?.layout && ancestor.layout.mode !== 'none')) return null
@@ -1319,10 +1348,38 @@ export function rotationCompositePlan(input: {
     for (const ancestorId of entry.ancestors) ancestorIds.add(ancestorId)
   }
 
-  const rawSprites: RotationCompositeSprite[] = []
+  type RawCompositeSprite = {
+    sprite: RotationCompositeSprite
+    node: DesignNode
+    world: Matrix
+    parentNode: DesignNode | null
+    ancestors: readonly RotationAncestor[]
+  }
+  const documentSpace = document.colorManagement?.documentSpace ?? 'srgb'
+  const proveUniformBackdrop = (
+    sampleNode: DesignNode,
+    sampleWorld: Matrix,
+    parentNode: DesignNode | null,
+    ancestors: readonly RotationAncestor[],
+    targetBox: Bounds,
+  ) => {
+    const proven = proveRotationBackdrop({
+      node: sampleNode, world: sampleWorld, others: [],
+      center: { x: targetBox.x + targetBox.width / 2, y: targetBox.y + targetBox.height / 2 },
+      degrees: 0, pageBackground: page.background, documentSpace,
+      parent: parentNode, ancestors, nodes: document.nodes,
+      grid: false, checkerboard: false, pixelPreview: false,
+    }, targetBox, ancestors)
+    if (!proven?.holes.length) return null
+    const holeColor = proven.holes[0].color
+    if (proven.holes.some(hole => hole.color !== holeColor)) return null
+    return proven
+  }
+  const rawSprites: RawCompositeSprite[] = []
   for (const rootId of roots) {
     const node = document.nodes[rootId]
-    const entry = byId.get(rootId)!
+    const entry = byId.get(rootId)
+    if (!node || !entry) return null
     let box = subtreeBounds.get(rootId)
     if (!box || !finiteCompositeBox(box)) return null
     const ownBox = paddedCompositeBounds(entry, node)
@@ -1362,56 +1419,65 @@ export function rotationCompositePlan(input: {
     }
 
     const parentId = entry.ancestors.at(-1)
-    const parentNode = parentId ? document.nodes[parentId] : undefined
-    const proven = proveRotationBackdrop({
-      node, world: entry.matrix, others: [], center: { x: box.x + box.width / 2, y: box.y + box.height / 2 },
-      degrees: 0, pageBackground: page.background,
-      documentSpace: document.colorManagement?.documentSpace ?? 'srgb',
-      parent: parentNode ?? null, ancestors, nodes: document.nodes,
-      grid: false, checkerboard: false, pixelPreview: false,
-    }, box, ancestors)
+    const parentNode = parentId ? document.nodes[parentId] ?? null : null
     // Lifting a rectangular crop rotates every background pixel inside it.
     // Accept the capture only when the proven backdrop behind the entire
     // padded box is one opaque color; otherwise an artboard/page boundary or
     // gradient would be baked into the sprite and swept across the document.
-    if (!proven?.holes.length) return null
-    const holeColor = proven.holes[0].color
-    if (proven.holes.some(hole => hole.color !== holeColor)) return null
+    const proven = proveUniformBackdrop(node, entry.matrix, parentNode, ancestors, box)
+    if (!proven) return null
     rawSprites.push({
-      box,
-      ...(clip ? { clip } : {}),
-      holes: proven.holes,
-      fallbackHoleColor: gestureHoleColor(document, pageId, parentNode),
+      sprite: {
+        box,
+        ...(clip ? { clip } : {}),
+        holes: proven.holes,
+        fallbackHoleColor: gestureHoleColor(document, pageId, parentNode ?? undefined),
+      },
+      node,
+      world: entry.matrix,
+      parentNode,
+      ancestors,
     })
   }
 
   // Merge selected sprites whose initial boxes overlap and share the same clip
-  // so two selected overlapping siblings are captured once without erasing each other.
-  const merged: RotationCompositeSprite[] = []
+  // and ancestor chain, re-proving that the enlarged union rectangle still has
+  // one uniform opaque backdrop so stationary parent frames are never baked in.
+  const mergedRaw: RawCompositeSprite[] = []
   for (const candidate of rawSprites) {
     let current = candidate
     let didMerge = true
     while (didMerge) {
       didMerge = false
-      for (let index = merged.length - 1; index >= 0; index -= 1) {
-        const existing = merged[index]
-        if (!intersects(existing.box, current.box)) continue
-        if (!sameOptionalBounds(existing.clip, current.clip)) return null
-        const existingColor = existing.holes?.[0]?.color
-        const currentColor = current.holes?.[0]?.color
-        if (!existing.holes || !current.holes || existingColor !== currentColor) return null
+      for (let index = mergedRaw.length - 1; index >= 0; index -= 1) {
+        const existing = mergedRaw[index]
+        if (!intersects(existing.sprite.box, current.sprite.box)) continue
+        if (!sameOptionalBounds(existing.sprite.clip, current.sprite.clip)) return null
+        if (!sameAncestorChain(existing.ancestors, current.ancestors)) return null
+        const existingColor = existing.sprite.holes?.[0]?.color
+        const currentColor = current.sprite.holes?.[0]?.color
+        if (!existing.sprite.holes || !current.sprite.holes || existingColor !== currentColor) return null
+        const mergedBox = unionBounds([existing.sprite.box, current.sprite.box])
+        const reproven = proveUniformBackdrop(
+          existing.node, existing.world, existing.parentNode, existing.ancestors, mergedBox,
+        )
+        if (!reproven) return null
         current = {
-          box: unionBounds([existing.box, current.box]),
-          ...(existing.clip ? { clip: existing.clip } : {}),
-          holes: [...existing.holes, ...current.holes],
-          fallbackHoleColor: existing.fallbackHoleColor,
+          ...existing,
+          sprite: {
+            box: mergedBox,
+            ...(existing.sprite.clip ? { clip: existing.sprite.clip } : {}),
+            holes: reproven.holes,
+            fallbackHoleColor: existing.sprite.fallbackHoleColor,
+          },
         }
-        merged.splice(index, 1)
+        mergedRaw.splice(index, 1)
         didMerge = true
       }
     }
-    merged.push(current)
+    mergedRaw.push(current)
   }
+  const merged: RotationCompositeSprite[] = mergedRaw.map(item => item.sprite)
 
   const union = unionBounds(merged.map(sprite => sprite.box))
   const pivot = input.center ?? { x: union.x + union.width / 2, y: union.y + union.height / 2 }
