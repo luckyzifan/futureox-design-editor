@@ -10,7 +10,7 @@ use windows_sys::Win32::Security::Cryptography::{
 const LIMIT: usize = 8 << 20;
 
 mod dx_fragment;
-pub use dx_fragment::Dx12Fragments;
+pub use dx_fragment::{Dx12Fragments, Fragment};
 
 // Use current-user DPAPI integrity protection with a different context
 // for each cache key. Missing, stale or damaged artifacts are cold misses.

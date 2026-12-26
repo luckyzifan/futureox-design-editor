@@ -8,6 +8,8 @@
 //! [`PipelineBinaryDiskCache`].
 
 use crate::zero_copy_surface::PipelineBinaryDiskCache;
+#[cfg(windows)]
+use futureox_design_native_accel::windows_pipeline::Fragment;
 use std::path::Path;
 
 /// Host-supplied audited constructor for `wgpu::PipelineCache`.
@@ -18,6 +20,7 @@ pub type PipelineCacheFactory =
 pub(super) struct Dx12Artifacts {
     compiler: futureox_design_native_accel::windows_pipeline::Dx12Fragments,
     disk: PipelineBinaryDiskCache,
+    pub(super) area: String,
 }
 
 #[cfg(windows)]
@@ -42,6 +45,7 @@ impl Dx12Artifacts {
         Some(Self {
             compiler,
             disk: PipelineBinaryDiskCache::new(dir),
+            area: String::new(),
         })
     }
 
@@ -51,15 +55,44 @@ impl Dx12Artifacts {
         source: &str,
         mode: usize,
     ) -> Option<wgpu::ShaderModule> {
+        self.get(device, source, Fragment::Paint(mode.try_into().ok()?))
+    }
+
+    fn get(
+        &self,
+        device: &wgpu::Device,
+        source: &str,
+        stage: Fragment,
+    ) -> Option<wgpu::ShaderModule> {
         self.compiler.fragment(
             device,
             source,
-            mode.try_into().ok()?,
+            stage,
             |key| self.disk.load(key).ok().flatten(),
             |key, data| {
                 let _ = self.disk.store(key, data);
             },
         )
+    }
+}
+
+impl super::NativeGpu {
+    pub(super) fn area_fragment(&self) -> Option<wgpu::ShaderModule> {
+        #[cfg(windows)]
+        if let Some(cache) = &self.dx12_artifacts {
+            return cache.get(&self.device, &cache.area, Fragment::Area);
+        }
+        None
+    }
+
+    pub(super) fn filter_fragment(&self) -> Option<wgpu::ShaderModule> {
+        #[cfg(windows)]
+        if let (Some(cache), super::filter_programs::Filter::Source(source)) =
+            (&self.dx12_artifacts, &self.float_filter_module)
+        {
+            return cache.get(&self.device, source, Fragment::Filter);
+        }
+        None
     }
 }
 

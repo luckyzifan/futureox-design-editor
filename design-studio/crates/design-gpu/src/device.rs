@@ -611,7 +611,7 @@ impl NativeGpu {
             required_features |= wgpu::Features::PIPELINE_CACHE;
         }
         #[cfg(windows)]
-        let dx12_artifacts = pso_cache::Dx12Artifacts::open(cache_factory, &info, shader_compiler, adapter_features);
+        let mut dx12_artifacts = pso_cache::Dx12Artifacts::open(cache_factory, &info, shader_compiler, adapter_features);
         #[cfg(windows)]
         if dx12_artifacts.is_some() {
             required_features |= wgpu::Features::PASSTHROUGH_SHADERS;
@@ -727,8 +727,12 @@ impl NativeGpu {
         let float_filter_module = filter_programs::Filter::new(&device, filter_source, defer_filters);
         let area_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Analytic interval coverage"),
-            source: wgpu::ShaderSource::Wgsl(area_source.into()),
+            source: wgpu::ShaderSource::Wgsl(area_source.as_str().into()),
         });
+        #[cfg(windows)]
+        if let Some(cache) = &mut dx12_artifacts {
+            cache.area = area_source;
+        }
         let buffer_entry = |binding, ty, size, visibility| wgpu::BindGroupLayoutEntry {
             binding,
             visibility,
@@ -1116,21 +1120,6 @@ impl NativeGpu {
     fn pso_handle(&self) -> Option<&wgpu::PipelineCache> {
         self.pso_cache.as_ref().map(pso_cache::NativePipelineCache::handle)
     }
-    fn float_filter_pipeline(&self) -> Result<&wgpu::RenderPipeline, String> {
-        if let Some(pipeline) = self.float_filter.get() {
-            return Ok(pipeline);
-        }
-        let started = self.begin_lazy_compile()?;
-        let pipeline = create_vector_pipeline(
-            &self.device,
-            &self.float_filter_module.module(&self.device),
-            &self.float_filter_layout,
-            VectorPipelineOptions { cache: self.pso_handle(), ..FLOAT_PAINT_OPTIONS },
-        );
-        self.finish_lazy_compile("float_filter", started);
-        self.check_errors()?;
-        Ok(self.float_filter.get_or_init(|| pipeline))
-    }
     fn float_paint_pipeline(&self, u: &[f32; 256]) -> Result<&wgpu::RenderPipeline, String> {
         match &self.float_paint {
             FloatPaintPipelines::Generic(pipeline) => Ok(pipeline),
@@ -1244,9 +1233,9 @@ impl NativeGpu {
             .as_ref()
             .ok_or("Byte exact program is not staged for lazy compilation")?;
         let started = self.begin_lazy_compile()?;
-        let module = &self.paint_module(false, mode as usize, mode as usize)?;
-        let pipeline = create_vector_pipeline(
-            &self.device, module, layout,
+        let (module, pixel) = self.paint_stages(false, mode as usize, mode as usize)?;
+        let pipeline = vector_pipeline_stages(
+            &self.device, &module, pixel.as_ref(), layout,
             VectorPipelineOptions { solid: false, over: false, format: wgpu::TextureFormat::Rgba8Unorm, area: false, exact_mode: Some(mode as f64), cache: self.pso_handle() },
         );
         self.finish_lazy_compile(&format!("byte_exact_{mode}"), started);
@@ -1265,9 +1254,10 @@ impl NativeGpu {
         }
         let (module, layout) = &self.area_module;
         let started = self.begin_lazy_compile()?;
-        let pipeline = create_vector_pipeline(
+        let pipeline = vector_pipeline_stages(
             &self.device,
             module,
+            self.area_fragment().as_ref(),
             layout,
             VectorPipelineOptions {
                 solid: false,

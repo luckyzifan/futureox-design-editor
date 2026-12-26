@@ -19,6 +19,13 @@ pub struct Dx12Fragments {
     identity: Sha256,
 }
 
+#[derive(Clone, Copy)]
+pub enum Fragment {
+    Paint(u32),
+    Filter,
+    Area,
+}
+
 impl Dx12Fragments {
     pub fn new(info: &wgpu::AdapterInfo, compiler: Option<&str>) -> Option<Self> {
         if info.backend != wgpu::Backend::Dx12
@@ -70,27 +77,42 @@ impl Dx12Fragments {
         &self,
         device: &wgpu::Device,
         source: &str,
-        mode: u32,
+        stage: Fragment,
         load: impl FnOnce(&str) -> Option<Vec<u8>>,
         save: impl FnOnce(&str, &[u8]),
     ) -> Option<wgpu::ShaderModule> {
         if !device
             .features()
             .contains(wgpu::Features::PASSTHROUGH_SHADERS)
-            || !source.contains("const BYTE_SURFACE:bool=false;")
-            || !source.contains("override COMPOSITOR_MODE:i32=-1;")
         {
             return None;
         }
+        let (name, mode) = match stage {
+            Fragment::Paint(mode)
+                if source.contains("const BYTE_SURFACE:bool=false;")
+                    && source.contains("override COMPOSITOR_MODE:i32=-1;") =>
+            {
+                ("fragment", Some(mode))
+            }
+            Fragment::Filter if !source.contains("override ") => ("fragment", None),
+            Fragment::Area if !source.contains("override ") => ("areaFragment", None),
+            _ => return None,
+        };
         let mut hash = self.identity.clone();
-        hash.update(mode.to_le_bytes());
+        hash.update(name.as_bytes());
+        hash.update(mode.unwrap_or(u32::MAX).to_le_bytes());
         hash.update(source.as_bytes());
         let key = format!("{:x}", hash.finalize());
         let cached = load(&key).and_then(|sealed| protect(&sealed, &key, false));
         let code = if let Some(code) = cached {
             code
         } else {
-            let (hlsl, entry) = translate(source, mode, matches!(self.compiler, Compiler::Dxc(_)))?;
+            let (hlsl, entry) = translate(
+                source,
+                name,
+                mode,
+                matches!(self.compiler, Compiler::Dxc(_)),
+            )?;
             let code = match &self.compiler {
                 Compiler::Fxc => fxc(&hlsl, &entry)?,
                 Compiler::Dxc(path) => dxc(&hlsl, &entry, path)?,
@@ -108,7 +130,7 @@ impl Dx12Fragments {
         // or its authenticated same-key copy. D3D12 consumes one native
         // pixel shader per stage. Vertex input stays on the wgpu WGSL path.
         let entry = wgpu::PassthroughShaderEntryPoint {
-            name: Cow::Borrowed("fragment"),
+            name: Cow::Borrowed(name),
             workgroup_size: (0, 0, 0),
         };
         Some(unsafe {
@@ -127,7 +149,7 @@ impl Dx12Fragments {
     }
 }
 
-fn translate(source: &str, mode: u32, dxc: bool) -> Option<(String, String)> {
+fn translate(source: &str, name: &str, mode: Option<u32>, dxc: bool) -> Option<(String, String)> {
     use naga::{
         AddressSpace, ShaderStage,
         valid::{Capabilities, ValidationFlags, Validator},
@@ -136,14 +158,15 @@ fn translate(source: &str, mode: u32, dxc: bool) -> Option<(String, String)> {
     let info = Validator::new(ValidationFlags::all(), Capabilities::default())
         .validate(&module)
         .ok()?;
-    let constants = [("COMPOSITOR_MODE".to_owned(), f64::from(mode))]
+    let constants = mode
         .into_iter()
+        .map(|mode| ("COMPOSITOR_MODE".to_owned(), f64::from(mode)))
         .collect();
     let stage = ShaderStage::Fragment;
     let (module, info) = naga::back::pipeline_constants::process_overrides(
         &module,
         &info,
-        Some((stage, "fragment")),
+        Some((stage, name)),
         &constants,
     )
     .ok()?;
@@ -198,7 +221,7 @@ fn translate(source: &str, mode: u32, dxc: bool) -> Option<(String, String)> {
         );
     }
     let pipeline = hlsl::PipelineOptions {
-        entry_point: Some((stage, "fragment".into())),
+        entry_point: Some((stage, name.into())),
     };
     let mut text = String::new();
     let mut writer = hlsl::Writer::new(&mut text, &options, &pipeline);
