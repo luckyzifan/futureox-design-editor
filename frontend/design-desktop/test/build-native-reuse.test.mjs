@@ -34,7 +34,8 @@ test('only renderer sources may change, including additions and deletions', () =
 
 async function fixture(t) {
   const root = await mkdtemp(path.join(tmpdir(), 'futureox-reuse-'))
-  t.after(() => rm(root, { recursive: true, force: true }))
+  // Windows can retain the runner's working directory briefly after exit.
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
   const { desktop, output, files, manifest } = await writeDesktopFixture(root)
   const source = path.join(root, renderer)
   await writeFile(source, '1')

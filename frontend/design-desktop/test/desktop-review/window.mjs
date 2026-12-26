@@ -43,7 +43,7 @@ export async function finishReviewWindow(lifecycle, close, priorError) {
   if (lifecycle.renderer === 'CRASH_DURING_CLEANUP') throw new Error('RENDERER_CRASH_DURING_CLEANUP')
 }
 
-export async function withReviewWindow(build, { timeoutMs, budgetMiB = 1024, closeUnsavedDraft = false, offscreen = false }, run, lifecycle = {}) {
+export async function withReviewWindow(build, { timeoutMs, budgetMiB = 1024, closeUnsavedDraft = false, offscreen = false, cpuOnly = false }, run, lifecycle = {}) {
   const scratch = await createTestScratch('desktop-review-')
   const { _electron, expect } = build.playwright
   const profile = path.join(scratch.root, 'profile')
@@ -67,7 +67,7 @@ export async function withReviewWindow(build, { timeoutMs, budgetMiB = 1024, clo
     app = await _electron.launch({
       executablePath: build.electron,
       cwd: build.desktop,
-      args: [build.desktop, '--desktop-acceptance-profile=' + profile],
+      args: [build.desktop, ...(cpuOnly ? ['--core-cpu-only'] : []), '--desktop-acceptance-profile=' + profile],
       env: scratch.environment(reviewEnvironment(budgetMiB)),
       chromiumSandbox: true,
       timeout: Math.min(timeoutMs, 20_000),
@@ -135,6 +135,10 @@ export async function withReviewWindow(build, { timeoutMs, budgetMiB = 1024, clo
       const result = await run({ page, app, expect, size, window, staged, scratch })
       assert.equal(localResourceFailures.length, 0, 'LOCAL_RESOURCE_HTTP_ERROR')
       assert.equal(errors.length, 0, 'ELECTRON_PAGE_ERROR')
+      if (cpuOnly) {
+        assert.equal(await page.evaluate(() => window.coreDesktop?.renderPolicy?.cpuOnly), true, 'CPU_POLICY_REQUIRED')
+        return { ...result, host: { window: window.content, cpuOnly: true } }
+      }
       const adapter = await page.evaluate(async () => {
         const device = await navigator.gpu?.requestAdapter()
         return device && { fallback: device.info.isFallbackAdapter ?? device.isFallbackAdapter, vendor: device.info.vendor }

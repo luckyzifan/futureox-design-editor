@@ -11,6 +11,14 @@ export function isAnalyticProgramBudget(error: unknown) {
   return failure.failureCategory === 3 && failure.failureCode === 94
 }
 
+/** The four-sample compiler clips spans to the crop before encoding them.
+ * A smaller crop can shrink this buffer without changing the pixel lattice.
+ * This does not cover scanline work, flattening, or other per-path limits. */
+export function isSampleProgramBudget(error: unknown) {
+  const failure = renderFailureFields(error)
+  return failure.failureCategory === 3 && failure.failureCode === 148
+}
+
 /** Aggregate flattened-scene geometry can be prepared in smaller exact
  * spatial regions. Per-path limits and unknown failures remain terminal. */
 export function isScenePathBudget(error: unknown) {
@@ -35,7 +43,8 @@ export function isSamplingFieldBudget(error: unknown) {
 /** Pure CPU aggregate spatial admission failures that never touch the GPU
  * device and recover identically by subdividing the spatial crop. */
 export function isCompilerSpatialBudget(error: unknown) {
-  return isAnalyticProgramBudget(error) || isScenePathBudget(error) || isPreparationResponseBudget(error)
+  return isAnalyticProgramBudget(error) || isSampleProgramBudget(error) ||
+    isScenePathBudget(error) || isPreparationResponseBudget(error)
 }
 
 /** A wide prepare window is optional. Any aggregate spatial admission failure
