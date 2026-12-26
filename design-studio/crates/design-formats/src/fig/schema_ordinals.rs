@@ -6,6 +6,7 @@ fn all_features(spatial_3d: bool) -> ExportSchemaFeatures {
         extended_text: true,
         text_typography: true,
         text_direction: true,
+        text_checklist: true,
         open_type: true,
         export_bounds: true,
         export_options: true,
@@ -49,6 +50,50 @@ fn ordinal(type_name: &str, field: &str) -> u64 {
         .find(|item| item.name == field)
         .unwrap()
         .ordinal
+}
+
+#[test]
+fn checklist_line_type_is_feature_gated_at_figma_ordinal_5() {
+    let line_field = |features: ExportSchemaFeatures| {
+        build_export_schema(features)
+            .into_iter()
+            .find(|ty| ty.name == "LineType")
+            .unwrap()
+            .fields
+            .into_iter()
+            .find(|field| field.name == "CHECKLIST")
+    };
+    assert!(line_field(ExportSchemaFeatures::default()).is_none());
+    let field = line_field(ExportSchemaFeatures {
+        text_checklist: true,
+        ..ExportSchemaFeatures::default()
+    })
+    .expect("LineType::CHECKLIST enum member");
+    assert_eq!(field.ordinal, 5);
+
+    let encoded = encode_snapshot(
+        vec![serde_json::json!({
+            "name": "Checklist",
+            "textData": {
+                "characters": "Done\nTodo",
+                "lines": [
+                    {"lineType": "CHECKLIST", "indentationLevel": 0, "isFirstLineOfList": true, "listStartOffset": 0, "isLineChecked": true},
+                    {"lineType": "CHECKLIST", "indentationLevel": 1, "isFirstLineOfList": false, "listStartOffset": 0, "isLineChecked": false}
+                ]
+            }
+        })],
+        &[],
+        false,
+    )
+    .expect("snapshot with checklist lines");
+    let decoded = super::super::decode_canvas(&encoded).expect("decode checklist snapshot");
+    let lines = decoded["nodeChanges"][0]["textData"]["lines"]
+        .as_array()
+        .expect("decoded lines");
+    assert_eq!(lines[0]["lineType"], "CHECKLIST");
+    assert_eq!(lines[0]["isLineChecked"], true);
+    assert_eq!(lines[1]["lineType"], "CHECKLIST");
+    assert_eq!(lines[1]["isLineChecked"], false);
 }
 
 #[test]
@@ -255,6 +300,7 @@ fn local_variables_and_styles_use_figma_desktop_field_ids() {
     assert_eq!(ordinal("NodeChange", "textWritingMode"), 703);
     assert_eq!(ordinal("Paint", "interpolationColorSpace"), 41);
     assert_eq!(ordinal("TextLineData", "sourceDirectionality"), 9);
+    assert_eq!(ordinal("LineType", "CHECKLIST"), 5);
     assert_eq!(ordinal("Stroke", "strokeJoin"), 9);
     assert_eq!(ordinal("Stroke", "miterLimit"), 10);
     assert_eq!(ordinal("Stroke", "dashPattern"), 11);

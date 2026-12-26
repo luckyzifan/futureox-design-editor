@@ -1572,32 +1572,10 @@ pub(super) fn import_sketch_parts_with_role(
                                 None => style_lossy.push("shared-text-featureSettings-unreadable".into()),
                             }
                         }
-                        if let Some(lists) = para.get("textLists").and_then(Value::as_array)
-                            && !lists.is_empty()
-                        {
-                            let marker = lists
-                                .iter()
-                                .rev()
-                                .find_map(|entry| entry.get("markerFormat").and_then(Value::as_str))
-                                .unwrap_or("")
-                                .to_ascii_lowercase();
-                            let list = if marker.contains("decimal")
-                                || marker.contains("alpha")
-                                || marker.contains("roman")
-                                || marker.contains("cjk")
-                                || marker.contains("ideograph")
-                                || marker.contains("currency")
-                            {
-                                "ordered"
-                            } else {
-                                "bullet"
-                            };
-                            style["list"] = json!(list);
-                            let level = (lists.len().saturating_sub(1).min(4)) as u8;
-                            if level > 0 {
-                                style["listLevel"] = json!(level);
-                            }
-                        }
+                        super::sketch_text_lists::apply_native_list_to_shared_style_json(
+                            &para,
+                            &mut style,
+                        );
                         for flag in ["includeColor", "includeAlignment"] {
                             if object
                                 .get(flag)

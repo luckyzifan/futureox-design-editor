@@ -1727,7 +1727,7 @@ fn apply_text(
             .unwrap_or_default()
     };
     let before_runs = runs.clone();
-    let before_list = (style.list.clone(), style.list_level);
+    let before_list = (style.list.clone(), style.list_level, style.list_start_offset, style.checklist_checked);
     let mut list_notes = Vec::new();
     let text_data = ov.get("textData").cloned().unwrap_or(Value::Null);
     super::apply_fig_text_lists(
@@ -1746,7 +1746,7 @@ fn apply_text(
     {
         fields.insert("textRuns".into(), value);
     }
-    if style.list != before_list.0 || style.list_level != before_list.1 {
+    if (style.list.as_str(), style.list_level, style.list_start_offset, style.checklist_checked) != (before_list.0.as_str(), before_list.1, before_list.2, before_list.3) {
         changed = true;
     }
     if changed && style != initial && style.validate().is_ok() {

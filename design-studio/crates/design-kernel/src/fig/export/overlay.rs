@@ -35,6 +35,29 @@ pub(super) fn encode_layout_grids(
         .collect()
 }
 
+fn paragraph_utf16_ranges(text: &str) -> Vec<(usize, usize)> {
+    let byte_ranges = super::super::rich_text_and_grids::paragraph_byte_ranges(text);
+    if byte_ranges.is_empty() {
+        return vec![(0, text.encode_utf16().count())];
+    }
+    let mut out = Vec::with_capacity(byte_ranges.len());
+    let mut byte_cursor = 0usize;
+    let mut utf16_cursor = 0usize;
+    for r in byte_ranges {
+        if r.start > byte_cursor {
+            utf16_cursor += text[byte_cursor..r.start].encode_utf16().count();
+            byte_cursor = r.start;
+        }
+        let start = utf16_cursor;
+        if r.end > byte_cursor {
+            utf16_cursor += text[byte_cursor..r.end].encode_utf16().count();
+            byte_cursor = r.end;
+        }
+        out.push((start, utf16_cursor));
+    }
+    out
+}
+
 pub(super) fn encode_text_lines(n: &Node, style: &crate::font::TextStyle) -> Option<Vec<Value>> {
     let explicit_dir = matches!(style.direction.as_str(), "rtl" | "ltr");
     let layer_list = matches!(style.list.as_str(), "bullet" | "ordered" | "checklist");
@@ -50,12 +73,7 @@ pub(super) fn encode_text_lines(n: &Node, style: &crate::font::TextStyle) -> Opt
     if !layer_list && !has_run_list && !explicit_dir {
         return None;
     }
-    let ranges = super::super::rich_text_and_grids::paragraph_byte_ranges(&n.text);
-    let para_ranges: Vec<(usize, usize)> = if ranges.is_empty() {
-        vec![(0, n.text.len())]
-    } else {
-        ranges.into_iter().map(|r| (r.start, r.end)).collect()
-    };
+    let para_ranges = paragraph_utf16_ranges(&n.text);
     let mut lines = Vec::with_capacity(para_ranges.len());
     let mut prev_list_kind = "";
     for (pstart, pend) in para_ranges {
@@ -64,7 +82,7 @@ pub(super) fn encode_text_lines(n: &Node, style: &crate::font::TextStyle) -> Opt
             let overlaps = if pstart < pend {
                 run.start < pend && run.end > pstart
             } else {
-                run.start == pstart
+                (run.start <= pstart && run.end > pstart) || run.start == pstart
             };
             overlaps.then_some(p)
         });
@@ -99,14 +117,19 @@ pub(super) fn encode_text_lines(n: &Node, style: &crate::font::TextStyle) -> Opt
                 .unwrap_or(false);
             let first = kind_changed || explicit_first;
             line.insert("isFirstLineOfList".into(), json!(first));
-            let offset = para_override
-                .and_then(|p| p.list_start_offset)
-                .or_else(|| {
-                    (kind == "ordered" && first)
-                        .then_some(style.list_start_offset)
-                        .flatten()
-                })
-                .unwrap_or(0);
+            let offset = if kind == "ordered" {
+                para_override
+                    .and_then(|p| p.list_start_offset)
+                    .or_else(|| {
+                        first
+                            .then_some(style.list_start_offset.or(style.list_start))
+                            .flatten()
+                            .filter(|&v| v > 1)
+                    })
+                    .unwrap_or(0)
+            } else {
+                0
+            };
             line.insert("listStartOffset".into(), json!(offset));
             if kind == "checklist" {
                 let checked = para_override

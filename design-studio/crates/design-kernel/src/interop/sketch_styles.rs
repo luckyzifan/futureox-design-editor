@@ -2249,35 +2249,6 @@ mod tests {
     }
 }
 
-/// Native Sketch list markers live on paragraphStyle.textLists (outermost to
-/// innermost NSTextList dictionaries). Bullet uses the Apple disc marker and
-/// ordered lists the decimal marker at every authored indent level.
-pub(super) fn apply_native_text_lists(
-    para: &mut Map<String, Value>,
-    style_list: &str,
-    style_level: Option<u8>,
-    paragraph: Option<&crate::font::TextParagraph>,
-) {
-    let (kind, level) = match paragraph {
-        Some(p) if p.list == "none" => return,
-        Some(p) if !p.list.is_empty() => (p.list.as_str(), p.list_level.or(style_level)),
-        _ => (style_list, style_level),
-    };
-    if !matches!(kind, "bullet" | "ordered") {
-        return;
-    }
-    let marker = if kind == "ordered" {
-        "{decimal}."
-    } else {
-        "{disc}"
-    };
-    let depth = usize::from(level.unwrap_or(0).min(4)) + 1;
-    let lists: Vec<Value> = (0..depth)
-        .map(|_| json!({"_class": "textList", "markerFormat": marker, "listOptions": 0}))
-        .collect();
-    para.insert("textLists".into(), Value::Array(lists));
-}
-
 pub(super) fn native_paragraph_style(
     style: &crate::font::TextStyle,
     font_size: f64,
@@ -2303,7 +2274,7 @@ pub(super) fn native_paragraph_style(
     if style.paragraph_indent != 0. {
         para.insert("firstLineHeadIndent".into(), json!(style.paragraph_indent));
     }
-    apply_native_text_lists(&mut para, &style.list, style.list_level, None);
+    super::sketch_text_lists::apply_native_text_lists(&mut para, Some(style), None);
     para
 }
 
@@ -2351,6 +2322,7 @@ pub(super) fn export_sketch_shared_text_style(
         if let Some(settings) = super::text_features::style_settings(s, &mut style_lossy) {
             descriptor["attributes"]["featureSettings"] = settings;
         }
+        super::sketch_text_lists::note_style_list_lossy(s, &mut style_lossy);
         let embedded_static = doc.fonts.contains_key(&s.font_id)
             && !images
                 .font_weight_axes
@@ -2434,32 +2406,6 @@ pub(super) fn export_sketch_shared_text_style(
     }
     super::sketch_export_compat::attach_shared_style_lossy(&mut object, &style_lossy);
     Ok(object)
-}
-
-pub(super) fn sketch_native_text_list(paragraph: &Value) -> Option<(String, Option<u8>)> {
-    let lists = paragraph.get("textLists")?.as_array()?;
-    if lists.is_empty() {
-        return None;
-    }
-    let marker = lists
-        .iter()
-        .rev()
-        .find_map(|entry| entry.get("markerFormat").and_then(Value::as_str))
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    let kind = if marker.contains("decimal")
-        || marker.contains("alpha")
-        || marker.contains("roman")
-        || marker.contains("cjk")
-        || marker.contains("ideograph")
-        || marker.contains("currency")
-    {
-        "ordered"
-    } else {
-        "bullet"
-    };
-    let level = (lists.len().saturating_sub(1).min(4)) as u8;
-    Some((kind.into(), (level > 0).then_some(level)))
 }
 
 pub(super) fn sketch_text_attributed_override(local: &Value, shared: &Value) -> bool {
