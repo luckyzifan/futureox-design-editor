@@ -11,6 +11,7 @@ import { layoutGapMinimum } from './interface-layout'
 import { computeGridOccupancy } from './canvas-layout-handles'
 import { sketchReservesSpace, setSketchReservesSpace } from './sketch-container-sizing'
 import { stackOrder } from './layer-order'
+import { applyStackingOrderChange } from './sketch-stack-order'
 import type { UiMode } from './interface-preference'
 import { useInterfacePreferences } from './interface-preference'
 import { DraftInput } from './DraftInput'
@@ -229,15 +230,7 @@ export function LayoutPanel({
       applyNodeSizing(doc, target, { [axis]: 'relative', [ratioKey]: ratio }, { parentId: parent.id })
     }, '修改响应式尺寸')
   const updateStackOrder = (order: StackingOrder) => editor.updateProperties(ids, (target, doc) => {
-    const current = target.layout
-    if (!current || (current.mode !== 'horizontal' && current.mode !== 'vertical')) return
-    if (stackOrder(current) !== order) {
-      // Mirror every painter slot so Ignore Stack children also follow the
-      // stack's stacking order while preserving the flow's visual sequence.
-      target.children = [...target.children].reverse()
-    }
-    current.stackingOrder = order
-    delete current.reverseFlow
+    applyStackingOrderChange(doc, target, order)
   }, '修改重叠顺序')
   const updateConstraint = (patch: Partial<Constraints>) =>
     editor.updateProperties(

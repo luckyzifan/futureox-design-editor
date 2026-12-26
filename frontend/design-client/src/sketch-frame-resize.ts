@@ -71,3 +71,50 @@ export function sketchFrameContentPatches(
   }
   return patches
 }
+
+/** Apply `sketchFrameContentPatches` for one resized frame directly onto an
+ * active transaction draft (single- or multi-selection Inspector / keyboard). */
+export function applySketchFrameContentPatches(
+  source: DesignDocument,
+  draft: DesignDocument,
+  node: DesignNode,
+): void {
+  const patches = sketchFrameContentPatches(source, node.id, {
+    transform: node.transform,
+    width: node.width,
+    height: node.height,
+    sizing: node.sizing,
+  })
+  if (!patches) return
+  for (const [patchId, patch] of Object.entries(patches)) {
+    if (patchId !== node.id && draft.nodes[patchId]) Object.assign(draft.nodes[patchId], patch)
+  }
+}
+
+/** Merge `sketchFrameContentPatches` across all resized frames in a canvas
+ * single- or multi-selection resize gesture patch map. */
+export function applySketchFrameResizePatches(
+  doc: DesignDocument,
+  ids: readonly string[],
+  basePatches: Record<string, Partial<DesignNode>>,
+): Record<string, Partial<DesignNode>> {
+  let merged: Record<string, Partial<DesignNode>> | undefined
+  const multi = ids.length > 1
+  for (const id of ids) {
+    const frame = doc.nodes[id]
+    const patch = basePatches[id]
+    if (!frame || !patch) continue
+    // Multi-selection box drags both translate and resize each frame; anchor
+    // children to their frame's own origin instead of subtracting the box's
+    // repositioning shift, while still rebasing constraints and relative ratios.
+    const effectivePatch = multi ? { ...patch, transform: frame.transform } : patch
+    const extra = sketchFrameContentPatches(doc, id, effectivePatch)
+    if (!extra) continue
+    merged ??= { ...basePatches }
+    for (const [patchId, childPatch] of Object.entries(extra)) {
+      if (patchId === id && multi) continue
+      merged[patchId] = { ...merged[patchId], ...childPatch }
+    }
+  }
+  return merged ?? basePatches
+}
