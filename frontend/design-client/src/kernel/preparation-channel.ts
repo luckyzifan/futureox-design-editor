@@ -4,7 +4,7 @@ import { preparationProtocol, type PreparationMethod } from '../../../design-des
 export type { PreparationMethod }
 export type PreparationProgress = { backendCode: 1 | 2; boundaryCode: number; boundaryDurationMs?: number; bridgeBoundaryAt?: number }
 export type PreparationFontPayloadReport = { faces?: unknown; dropped?: unknown; bytes?: unknown }
-export type PreparationReply = { progress?: PreparationProgress; bridgeBoundaryAt?: number; id: number; unpackedPoseBytes?: number; packedPoseSplit?: number; value?: unknown; settings?: string; encodedSrgb?: boolean; error?: string; fatal?: string; documentFork?: boolean; compileStats?:Record<string,unknown>; fontPayload?:PreparationFontPayloadReport; stateReceipt?: PreparationStateReceiptV1 | null }
+export type PreparationReply = { cpuFrameMode?: unknown; progress?: PreparationProgress; bridgeBoundaryAt?: number; id: number; unpackedPoseBytes?: number; packedPoseSplit?: number; value?: unknown; settings?: string; encodedSrgb?: boolean; error?: string; fatal?: string; documentFork?: boolean; compileStats?:Record<string,unknown>; fontPayload?:PreparationFontPayloadReport; stateReceipt?: PreparationStateReceiptV1 | null }
 
 const METHOD_CODES = new Map<PreparationMethod, number>(
   preparationProtocol.methods.map((method, index) => [method.name, index + 1]),

@@ -4866,8 +4866,9 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                 tile.width < 1 || tile.height < 1 || tile.width > 8192 || tile.height > 8192 ||
                 !Number.isFinite(tile.zoom) || tile.zoom <= 0 || tile.zoom > MAX_CANVAS_RASTER_SCALE)
               throw new Error('Invalid tile request')
+            const quality = request.sourceSnapshot && !request.readback && !request.png && !renderOptions.exportRegion ? {} : undefined
             const {bytes,width,height,divisor,reason} = await sampleCpuTile(cpuTileFrameOptions(renderOptions,tile),
-              options=>kernel.render_cpu_frame(JSON.stringify(options), undefined, packetWait?.controller.signal),
+              options=>kernel.render_cpu_frame(JSON.stringify(options), undefined, packetWait?.controller.signal, quality),
               ()=>admitAction(liveChoice(false)) !== 'cancel',
               !!request.sourceSnapshot && renderIntent==='preview' && !exportFormat && !renderOptions.exportRegion &&
                 !renderOptions.pixelPreview && !executionPolicy.hdrCompositing)
@@ -4892,7 +4893,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                 ...tile,
                 backend: 'cpu',
                 description: divisor===1 ? 'cpu tile' : 'cpu navigation preview',
-                cpuDivisor:divisor,
+                cpuDivisor:divisor, ...quality,
                 reason,
                 cached: false,
                 milliseconds: 0,
@@ -4924,8 +4925,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
       rendererCode=1; const t = performance.now()
       await synchronizeDeferred()
       if (!request.png && !request.readback && livePreview) reportWorkProgress(1)
-      // PNG uses the standalone CPU API, including tagged 16-bit color output.
-      // Do not materialize and transfer an unused full linear framebuffer.
+      const quality = !request.png && !request.readback && !request.options.exportRegion && !exportFormat ? {} : undefined
       const linear = color && !request.png && (request.readback || executionPolicy.hdrCompositing)
         ? await kernel.render_linear(options) : undefined
       let bytes = request.png
@@ -4946,7 +4946,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
             : await kernel.render_png(options)
         : linear
           ? color_encode_rgba8(linear, settingsJson)
-          : await kernel.render_cpu_frame(options, paintDamage, packetWait?.controller.signal)
+          : await kernel.render_cpu_frame(options, paintDamage, packetWait?.controller.signal, quality)
       // Record the actual raster dimensions before any alternate encoder
       // consumes the tagged PNG. The original plan still governs admission.
       const header = request.png && request.options.exportRegion?.trimTransparentPixels
@@ -4969,7 +4969,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
       self.postMessage(
         {
           id: request.id,
-          buffer: bytes.buffer,
+          buffer: bytes.buffer, ...quality,
           exportSize,
           linearBuffer: displayLinear?.buffer,
           colorManagement: color,

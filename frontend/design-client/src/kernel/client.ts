@@ -448,6 +448,7 @@ export type KernelStats = {
   allocatedLayerPixels: number
 }
 export type KernelResult = {
+  degradedDisplay?: true
   exportSize?: { width: number; height: number }
   navigationToken?: number
   sourceHit?:import('../source-hover-detail').SourceHitReply|null
@@ -518,6 +519,7 @@ export type KernelResult = {
 export type TileResult = RasterTile & {
   variableFilterPasses?: number
   cpuDivisor?: number
+  degradedDisplay?: true
   cameraFallback?: boolean
   gpuTile?: number
   reason?: string

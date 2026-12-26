@@ -1,3 +1,4 @@
+import {completeCpuTile} from './cpu-display-quality'
 import { subscribeDesktopMemoryPressure } from './memory-pressure'
 import { SourceTileCache } from './source-tile-cache'
 import { displayTextureBudget } from './gpu/display-budget'
@@ -462,7 +463,7 @@ export function NativeSourceSurface(props:Props){
         if(keys.has(tile.key) || overview?.tiles.some(base=>base.key===tile.key) || stripOverview?.tiles.some(base=>base.key===tile.key))continue
         cache.delete(tile.key);retire(tile)
       }
-      const done=tiles.filter(tile=>cache.has(tile.key) && (cache.get(tile.key)?.cpuDivisor ?? 1)===1).length
+      const done=tiles.filter(tile=>completeCpuTile(cache.get(tile.key))).length
       const complete=exact && done===tiles.length && tiles.length>0
       const panned=!!cpuView&&cpuView.zoom===p.view.zoom&&(cpuView.x!==p.view.x||cpuView.y!==p.view.y)
       if(panned&&(drewStrip||pasteboard)){
@@ -487,7 +488,7 @@ export function NativeSourceSurface(props:Props){
         repairDemand=demandKey()
         repairTimer=setTimeout(()=>{
           if (!alive || suspended || moving || repairDemand!==demandKey()) return
-          for(const tile of tiles) if ((cache.get(tile.key)?.cpuDivisor ?? 1)!==1) cpuRepairs.add(tile.key)
+          for(const tile of tiles) if (!completeCpuTile(cache.get(tile.key))) cpuRepairs.add(tile.key)
           void run()
         },180)
       }
@@ -728,7 +729,7 @@ export function NativeSourceSurface(props:Props){
         // pixel for this batch to repair. Its old density may still be within
         // the ordinary 2x reuse window, but finishing it only delays later
         // input. Cancel preview work without retiring any accepted texture.
-        const covered=next.exact&&next.tiles.every(tile=>cache.has(tile.key) && (cache.get(tile.key)?.cpuDivisor ?? 1)===1)
+        const covered=next.exact&&next.tiles.every(tile=>completeCpuTile(cache.get(tile.key)))
         // Completed tiles no longer hold the batch's camera lease. Cancel if
         // either remaining tile would delay the current viewport with old work.
         const optional=[...workQueue.current.pending.values()].every(tile=>tile.prefetch===true)

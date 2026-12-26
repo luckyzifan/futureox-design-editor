@@ -88,11 +88,12 @@ export class NavigationRefinementScheduler {
         // mailbox. Never refine the obsolete camera which earned the turn.
         const goal = this.goal
         if (goal && owns()) {
-          // A queued turn may retarget to a newer sample. Spend that actual
-          // sample's credit as well, so it cannot earn a second identical turn.
-          this.credit = { scope: goal.scope, sequence: goal.sequence }
+          // busy excludes concurrent requests. Commit the actual sample only
+          // after work succeeds. An interrupted repair may still be needed
+          // when a gesture stops without sending another camera sequence.
           const started = performance.now()
           more = await goal.run() === true && goal.continuous === true
+          this.credit = { scope: goal.scope, sequence: goal.sequence }
           const cost = Math.max(0, performance.now() - started)
           spent += cost
           // A burst cannot interrupt a tile in progress. Only

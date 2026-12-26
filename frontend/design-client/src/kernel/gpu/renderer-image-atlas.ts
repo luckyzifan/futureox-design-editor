@@ -655,14 +655,27 @@ export function pruneAndValidateImages(this: GpuRendererHost, scene: GpuScene, n
 }
 
 export function evictStandalone(this: GpuRendererHost, required: number, forced: boolean) {
-    const pageTextures = new Set(this.atlasPages.map((p) => p.texture))
-    const candidates = [...(this.images as ResidentImages)]
-      .filter(([, surface]) => !pageTextures.has(surface.texture))
-      .filter(([, surface]) => !this.pendingImageTableSources.has(surface.texture) && !this.driver.hasActiveImageTableSource?.(surface.texture))
-      .filter(([, surface]) => !this.sequentialImagePins.has(surface.texture) && !this.admissionPins.has(surface.texture))
-      .filter(([, surface]) => !this.staticImageBlurs.pinsSource(surface.texture))
-      .filter(([, surface]) => forced || !this.used.has(surface.texture))
-      .sort((a, b) => (this.lastUsed.get(a[1].texture) || 0) - (this.lastUsed.get(b[1].texture) || 0))
+    if (required <= 0 || !this.images.size) return required
+    const pageTextures = new Set(this.atlasPages.map(p => p.texture))
+    // A new mip frequently displaces just one old texture. Track the stable
+    // minimum while collecting eligible entries. Avoid sorting if it fits.
+    const candidates: [string, Surface, number][] = []
+    let oldest: [string, Surface, number] | undefined
+    for (const [key, surface] of this.images as ResidentImages) {
+      const texture = surface.texture
+      if (pageTextures.has(texture) || this.pendingImageTableSources.has(texture) ||
+          this.driver.hasActiveImageTableSource?.(texture) || this.sequentialImagePins.has(texture) ||
+          this.admissionPins.has(texture) || this.staticImageBlurs.pinsSource(texture) ||
+          (!forced && this.used.has(texture))) continue
+      const entry: [string, Surface, number] = [key, surface, this.lastUsed.get(texture) || 0]
+      candidates.push(entry)
+      if (!oldest || entry[2] < oldest[2]) oldest = entry
+    }
+    if (!oldest) return required
+    if (oldest[1].texture.bytes >= required) {
+      candidates.length = 1
+      candidates[0] = oldest
+    } else candidates.sort((a, b) => a[2] - b[2])
     for (const [uri, surface] of candidates) {
       if (required <= 0) break
       this.images.delete(uri)

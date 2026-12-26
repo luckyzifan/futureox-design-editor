@@ -188,3 +188,16 @@ test.each([1000 / 120, 16])('only start another refinement if the observed tile 
   }
  } finally { now.mockRestore() }
 })
+
+test('an interrupted visible repair can be requested again for the same camera without a private retry', async () => {
+  const scheduler = new NavigationRefinementScheduler(new RenderMailbox())
+  const view = goal()
+  vi.mocked(view.run).mockRejectedValueOnce(new Error('PREVIEW_CANCELLED'))
+  scheduler.update(view)
+  expect(await scheduler.request()).toBe(false)
+  expect(view.failed).not.toHaveBeenCalled()
+  expect(view.run).toHaveBeenCalledOnce()
+  expect(await scheduler.request()).toBe(true)
+  expect(await scheduler.request()).toBe(false)
+  expect(view.run).toHaveBeenCalledTimes(2)
+})

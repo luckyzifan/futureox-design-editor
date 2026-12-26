@@ -118,6 +118,20 @@ function rectangularShape(node: DesignNode): boolean {
     && !node.network && !node.vectorGeometry && !node.booleanOperation && !node.arc && !node.textPath && node.pathOffset == null
 }
 
+function backdropStrokeWidth(node: DesignNode, stroke: DesignNode['strokes'][number]) {
+  // Both stroke-local and inherited per-edge weights may paint an otherwise
+  // zero-width outline. A backdrop proof must also notice in-place changes.
+  let width = stroke.width
+  if (stroke.sideWeights) width = Math.max(width, ...stroke.sideWeights)
+  if (node.strokeWeights) width = Math.max(width, ...node.strokeWeights)
+  return width
+}
+
+function validCaptureViewport(view: FollowCamera, viewport: { width: number; height: number }) {
+  return Number.isFinite(view.x) && Number.isFinite(view.y) && Number.isFinite(view.zoom) && view.zoom > 0 &&
+    Number.isFinite(viewport.width) && viewport.width > 0 && Number.isFinite(viewport.height) && viewport.height > 0
+}
+
 function ancestorAllowsBackdrop(node: DesignNode, matrix: Matrix, nodes: RotationSourceInput['nodes']): boolean {
   if (!node.visible || !(node.opacity >= 1 - 1e-9)) return false
   if (node.blend !== 'normal' && node.blend !== 'pass-through') return false
@@ -129,7 +143,7 @@ function ancestorAllowsBackdrop(node: DesignNode, matrix: Matrix, nodes: Rotatio
   if (!rectangularShape(node)) return false
   if ((node.cornerRadius ?? 0) > 1e-6 || node.radii.some(radius => radius > 1e-6) || node.smoothing > 1e-6) return false
   if (node.effects.some(effect => effect.visible)) return false
-  if (node.strokes.some(stroke => stroke.visible && stroke.width > 0)) return false
+  if (node.strokes.some(stroke => stroke.visible && backdropStrokeWidth(node, stroke) !== 0)) return false
   if (!axisAlignedBox(node, matrix)) return false
   if (node.children.some(id => !nodes?.[id])) return false
   return !node.children.some(id => {
@@ -478,7 +492,7 @@ function captureStaticNode(node: DesignNode): StaticNodeSnapshot {
     layoutReject: Boolean(node.layout && node.layout.mode !== 'none'),
     fills: node.fills.map(captureStaticFill),
     effects: node.effects.map(effect => ({ visible: Boolean(effect.visible), kind: effect.kind })),
-    strokes: node.strokes.map(stroke => ({ visible: Boolean(stroke.visible), width: stroke.width })),
+    strokes: node.strokes.map(stroke => ({ visible: Boolean(stroke.visible), width: backdropStrokeWidth(node, stroke) })),
   }
 }
 
@@ -517,7 +531,7 @@ function sameStaticNode(snapshot: StaticNodeSnapshot, node: DesignNode): boolean
   for (let index = 0; index < snapshot.strokes.length; index += 1) {
     const stroke = node.strokes[index]
     if (!stroke || Boolean(stroke.visible) !== snapshot.strokes[index].visible ||
-        !Object.is(stroke.width, snapshot.strokes[index].width)) return false
+        !Object.is(backdropStrokeWidth(node, stroke), snapshot.strokes[index].width)) return false
   }
   return true
 }
@@ -861,7 +875,7 @@ export function mountRotationSource(host: HTMLElement, options: {
   onPaintError?: () => void
 }): GestureFollowLayer | null {
   const { plan, view } = options
-  if (!(view.zoom > 0) || !(options.viewport.width > 0) || !(options.viewport.height > 0)) return null
+  if (!validCaptureViewport(view, options.viewport)) return null
   const capturedView: FollowCamera = { x: view.x, y: view.y, zoom: view.zoom }
   const warp0 = screenWarp(capturedView, [1, 0, 0, 1, 0, 0])
   if (!warp0) return null
@@ -1668,7 +1682,7 @@ export function mountRotationComposite(host: HTMLElement, options: {
   onDestroy?: () => void
 }): RotationCompositeLayer | null {
   const { plan, view } = options
-  if (!(view.zoom > 0) || !(options.viewport.width > 0) || !(options.viewport.height > 0) || !plan.sprites.length) return null
+  if (!validCaptureViewport(view, options.viewport) || !plan.sprites.length) return null
   const capturedView: FollowCamera = { x: view.x, y: view.y, zoom: view.zoom }
   const warp0 = screenWarp(capturedView, [1, 0, 0, 1, 0, 0])
   if (!warp0) return null

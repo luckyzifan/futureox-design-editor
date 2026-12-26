@@ -1610,3 +1610,32 @@ test('#7729 equivalent independent stroke widths reserve the same rotation captu
   expect(box(true)).toEqual(box(false))
   expect(box(true).width).toBeGreaterThanOrEqual(260)
 })
+
+test('ancestor side strokes invalidate a cached rotation backdrop even at zero uniform width', () => {
+  const shape = rect('#ff0000')
+  const parent = node('frame', -200, -200, 600, 600)
+  parent.fills = [paint('#ffffff')]
+  const edge = stroke('#333333', 0)
+  edge.sideWeights = [0, 0, 0, 0]
+  parent.strokes = [edge]
+  const input = { ...base, node: shape, world: shape.transform, parent, ancestors: [{ node: parent, matrix: parent.transform }] }
+  const prepared = prepareRotationSource(input)
+  expect(rotationSourcePlan(input, prepared)).not.toBeNull()
+  edge.sideWeights[2] = 8
+  expect(rotationSourcePlan(input, prepared)).toBeNull()
+  edge.sideWeights[2] = 0
+  parent.strokeWeights = [0, 4, 0, 0]
+  expect(rotationSourcePlan(input, prepared)).toBeNull()
+})
+
+test('an infinite viewport never mounts rotation chrome', () => {
+  const shape = rect('#ff0000')
+  const plan = rotationSourcePlan({ ...base, node: shape, world: shape.transform })!
+  const host = document.createElement('div')
+  const layer = mountRotationSource(host, {
+    plan, view, viewport: { width: Infinity, height: 100 },
+    corners: boxPoints(source), drawSelection: true, ids: [shape.id],
+  })
+  expect(layer).toBeNull()
+  expect(host.childNodes.length).toBe(0)
+})

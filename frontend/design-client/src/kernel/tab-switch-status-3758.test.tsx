@@ -88,7 +88,7 @@ afterEach(async () => {
   vi.restoreAllMocks()
 })
 
-test('#3758 stale document CPU/layer stats clear before the new first frame arrives', async () => {
+test.each([false, true])('#3758 clear stale tab stats and distinguish full-size pressure previews (reduced %s)', async reduced => {
   ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
   const matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} })
   Object.defineProperty(window, 'matchMedia', { configurable: true, value: matchMedia })
@@ -119,10 +119,11 @@ test('#3758 stale document CPU/layer stats clear before the new first frame arri
   const firstProps = { ...base, document: first, view: { x: 0, y: 0, zoom: 1 } }
   await act(async () => { root!.render(<ReferenceSurface {...firstProps} />); await flush() })
   expect(state.jobs).toHaveLength(1)
-  resolveJob(state.jobs[0], 361)
+  state.jobs[0].settled = true
+  state.jobs[0].resolve({ ...result(361, state.jobs[0].options), degradedDisplay: reduced })
   await act(async () => { await flush() })
-  expect(host.querySelector('.kernel-status')?.textContent).toBe('CPU · 361 ms · 2 图层')
-  expect(host.querySelector('.kernel-reference')?.getAttribute('data-detail-ready')).toBe('true')
+  expect(host.querySelector('.kernel-status')?.textContent).toBe('CPU · 361 ms · 2 图层' + (reduced ? ' · 受限预览' : ''))
+  expect(host.querySelector('.kernel-reference')?.getAttribute('data-detail-ready')).toBe(String(!reduced))
   expect(host.querySelector<HTMLCanvasElement>('canvas.kernel-surface')?.dataset.frameVisible).toBe('true')
 
   // Switch to the already-open second tab while its first frame is pending.

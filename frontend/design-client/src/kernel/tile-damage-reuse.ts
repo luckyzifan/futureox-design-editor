@@ -154,11 +154,14 @@ function effectMaterialHalo(effect: NodeEffect): number {
 }
 
 function effectLocalHalo(node: DesignNode, effect: NodeEffect): number {
-  const offset = Math.abs(effect.x || 0) + Math.abs(effect.y || 0) + Math.abs(effect.spread || 0)
+  // Invalid support cannot prove that an old tile is outside the damage.
+  if (!Number.isFinite(effect.radius ?? 0) || !Number.isFinite(effect.x ?? 0) ||
+      !Number.isFinite(effect.y ?? 0) || !Number.isFinite(effect.spread ?? 0)) return Number.NaN
+  const offset = Math.abs(effect.x ?? 0) + Math.abs(effect.y ?? 0) + Math.abs(effect.spread ?? 0)
   const material = effectMaterialHalo(effect)
   if (effect.zoomBlur) return zoomBlurLocalHalo(node, effect) + offset + material
   const blurMult = Math.max(1, effect.gradientBlur?.startCount ?? 1, effect.gradientBlur?.endCount ?? 1)
-  const radius = Math.max(0, effect.radius || 0) * blurMult
+  const radius = Math.max(0, effect.radius ?? 0) * blurMult
   return radius * 3 + offset + material
 }
 

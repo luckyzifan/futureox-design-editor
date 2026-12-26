@@ -1,3 +1,4 @@
+import { recordCpuQuality, type CpuDisplayQuality } from './cpu-display-quality'
 import { KERNEL_ERROR_CODES } from './error-codes'
 import { markRenderFailure } from './render-failure-telemetry'
 import type { PreparationStateReceiptV1 } from './preparation-state'
@@ -167,7 +168,7 @@ export class RenderKernel {
     if (this.preparation) await this.call('initialize', [mips])
     else if (font) this.assets.load_font(font)
   }
-  private async call<T>(method: Exclude<PreparationMethod, 'warm_resources' | 'reset_interaction_document'>, args: unknown[] = [], signal?: AbortSignal): Promise<T> {
+  private async call<T>(method: Exclude<PreparationMethod, 'warm_resources' | 'reset_interaction_document'>, args: unknown[] = [], signal?: AbortSignal, quality?: CpuDisplayQuality): Promise<T> {
     try {
     if (this.preparation) {
       const reply = await this.preparation.request(this.lane, method, args, signal)
@@ -192,6 +193,7 @@ export class RenderKernel {
           throw Error('Invalid packed native pose reply')
         return unpack_native_pose_packet(reply.value, size, split) as T
       }
+      if (method === 'render_cpu_frame') recordCpuQuality(quality, reply.cpuFrameMode)
       return reply.value as T
     }
     if (method === 'load_source_snapshot' || method === 'source_hit' || method === 'host_fonts_v1' ||
@@ -423,8 +425,8 @@ export class RenderKernel {
   render_png(options: string) { return this.call<Uint8Array>('render_png', [options]) }
   render_color_png(options: string, output: string) { return this.call<Uint8Array>('render_color_png', [options, output]) }
   render_region_png(options: string) { return this.call<Uint8Array>('render_region_png', [options]) }
-  render_cpu_frame(options: string, damage?: PaintDamage, signal?: AbortSignal) {
-    return this.call<Uint8Array>('render_cpu_frame', [options, damage], signal)
+  render_cpu_frame(options: string, damage?: PaintDamage, signal?: AbortSignal, quality?: CpuDisplayQuality) {
+    return this.call<Uint8Array>('render_cpu_frame', [options, damage], signal, quality)
   }
   stats() { return this.call<string>('stats') }
   gpu_memory_breakdown() { return this.call<string>('gpu_memory_breakdown') }
