@@ -66,6 +66,22 @@ export function formatVariantName(variants: Readonly<Record<string, string>>): s
   return entries.map(([axis, value]) => `${axis.trim()}=${value.trim()}`).join(', ')
 }
 
+function ownerComponentSet(
+  doc: DesignDocument,
+  nodeId: string,
+  parents: ReadonlyMap<string, string>,
+): DesignNode | undefined {
+  let current = parents.get(nodeId)
+  for (let depth = 0; current && depth < 128; depth++) {
+    const parent = doc.nodes[current]
+    if (!parent) break
+    if (parent.componentSet) return parent
+    if (parent.kind !== 'section' || parent.component || parent.instance) break
+    current = parents.get(parent.id)
+  }
+  return undefined
+}
+
 function componentSetMembers(doc: DesignDocument, set: DesignNode): DesignNode[] {
   const members: DesignNode[] = []
   const queue = [...set.children].reverse()
@@ -210,15 +226,7 @@ export function syncVariantPropertiesFromName(
 ): boolean {
   const node = doc.nodes[nodeId]
   if (!node?.component) return false
-  let ownerSet: DesignNode | undefined
-  let current = parents.get(nodeId)
-  for (let depth = 0; current && depth < 128; depth++) {
-    const parent = doc.nodes[current]
-    if (!parent) break
-    if (parent.componentSet) { ownerSet = parent; break }
-    if (parent.kind !== 'section' || parent.component || parent.instance) break
-    current = parents.get(parent.id)
-  }
+  const ownerSet = ownerComponentSet(doc, nodeId, parents)
   if (!ownerSet) return false
   const parsed = parseVariantName(node.name)
   if (!parsed || !validVariantMap(parsed)) return false
@@ -256,7 +264,7 @@ export function syncVariantNameFromProperties(
 ): boolean {
   const node = doc.nodes[nodeId]
   if (!node?.component) return false
-  if (!hasComponentSetOwner(doc, nodeId, parents)) return false
+  if (!ownerComponentSet(doc, nodeId, parents)) return false
   const formatted = formatVariantName(node.component.variants)
   if (!formatted) return false
   node.name = formatted

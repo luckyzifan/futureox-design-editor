@@ -180,7 +180,7 @@ export function FigmaMainMenuSections({
     if (MUTATE_SELECTION_COMMANDS.has(command)) {
       const item = menu.get(command as EditorCommand)
       if (item) return !!item.disabled
-      return command === 'go-to-main-component' ? nodes.length === 0 : !mutable
+      return !mutable
     }
     const item = menu.get(command as EditorCommand)
     return item ? !!item.disabled : true
