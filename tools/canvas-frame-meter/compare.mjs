@@ -1,5 +1,6 @@
 // Compare in pairs, using raw ScreenCaptureKit times. The first change
 // includes capture/control overhead. Neither metric is panel scanout.
+import { checkNativeSamples } from './native-samples.mjs'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
@@ -80,6 +81,13 @@ export function compare(pairs) {
   assert.match(reference.open.hash, /^[a-f0-9]{64}$/)
   assert.ok(positive(reference.open.width) && positive(reference.open.height) && positive(reference.open.ink) &&
     positive(reference.open.edges) && reference.gpu?.vendor && reference.screen?.webgpu === 'enabled', 'missing artwork or GPU')
+  for (const pair of pairs) {
+    for (const [side,run] of pair.entries()) {
+      assert.equal(run.quietMs ?? 0, reference.quietMs ?? 0, 'different pre-gesture quiet intervals')
+      assert.equal(!!run.nativeMotion, !!pairs[0][side].nativeMotion, 'mixed presentation paths')
+      if (run.nativeMotion) checkNativeSamples(run)
+    }
+  }
   for (const run of pairs.flat()) {
     for (const key of ['fixtureSha256', 'gpu', 'screen', 'open']) assert.deepEqual(run[key], reference[key], key + ' mismatch')
     assert.equal(Boolean(run.windows?.length), diagnostics, 'mixed diagnostics and timing')

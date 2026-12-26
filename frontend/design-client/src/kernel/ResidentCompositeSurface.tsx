@@ -489,7 +489,9 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
     const onlyProjection = fullyProjected && lastSentFrame.current?.reuseSequence === p.reuseSequence && !camera?.actual.preview &&
       !camera?.actual.gpuOverlay && !overlay && camera?.source.document === p.presentation?.document &&
       p.presentation?.preview && !p.presentation.animation && !p.terminalQuality && !p.commandCamera
-    const gpuZoom = denseZoom && !onlyProjection && atomicCanvas.current &&
+    // Only suppress an otherwise deferrable camera sample. The document,
+    // editing and terminal checks below still own all required deliveries.
+    const gpuZoom = denseZoom && !onlyProjection && !cameraProjection.current?.nativeProjected && atomicCanvas.current &&
       deferZoomComposite && !deferNarrowFrame && !deferDiscardedPreviewComposite && !p.panGestureActive &&
       !p.commandCamera && !p.interaction?.active && !p.terminalQuality && p.presentation?.preview && !p.presentation.animation &&
       camera && camera.actual.dpr === p.dpr && camera.actual.view.zoom!==p.view.zoom &&

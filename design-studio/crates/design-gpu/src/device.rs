@@ -1,5 +1,5 @@
 use futureox_design_kernel::{
-    gpu::{GpuScene, SOLID_BATCH_SHADER},
+    gpu::SOLID_BATCH_SHADER,
     math::Rect,
     memory::{GpuMemoryCategory, GpuMemoryLedger},
 };
@@ -73,6 +73,7 @@ pub struct RenderedFrame {
     pub readback_ms: f64,
 }
 mod pso_cache;
+mod render;
 mod surface_tiles;
 mod windows_program;
 pub use pso_cache::PipelineCacheFactory;
@@ -218,17 +219,31 @@ mod dx12_compiler;
 use dx12_compiler::compiler_from_env;
 
 fn switch_from_str(raw: &str) -> bool {
-    matches!(raw.trim().to_ascii_lowercase().as_str(), "1" | "true" | "on" | "yes")
+    matches!(
+        raw.trim().to_ascii_lowercase().as_str(),
+        "1" | "true" | "on" | "yes"
+    )
 }
 fn env_switch(name: &str) -> bool {
     std::env::var(name).is_ok_and(|raw| switch_from_str(&raw))
 }
 fn default_on_env_switch(name: &str) -> bool {
-    !std::env::var(name).is_ok_and(|raw| matches!(raw.trim().to_ascii_lowercase().as_str(), "0" | "false" | "off" | "no"))
+    !std::env::var(name).is_ok_and(|raw| {
+        matches!(
+            raw.trim().to_ascii_lowercase().as_str(),
+            "0" | "false" | "off" | "no"
+        )
+    })
 }
-fn gpu_timestamps_from_env() -> bool { env_switch("FUTUREOX_GPU_TIMESTAMPS") }
-fn pipelined_readback_from_env() -> bool { default_on_env_switch("FUTUREOX_PIPELINED_READBACK") }
-fn plane_fusion_from_env() -> bool { default_on_env_switch("DESIGN_GPU_PLANE_FUSION") }
+fn gpu_timestamps_from_env() -> bool {
+    env_switch("FUTUREOX_GPU_TIMESTAMPS")
+}
+fn pipelined_readback_from_env() -> bool {
+    default_on_env_switch("FUTUREOX_PIPELINED_READBACK")
+}
+fn plane_fusion_from_env() -> bool {
+    default_on_env_switch("DESIGN_GPU_PLANE_FUSION")
+}
 
 fn use_per_mode_compose(
     backend: wgpu::Backend,
@@ -455,7 +470,11 @@ fn create_planes_pipeline(
         module,
         layout,
         if batch { "solidQuad" } else { "quad" },
-        if batch { "solidPlanesFragment" } else { "fragmentPlanes" },
+        if batch {
+            "solidPlanesFragment"
+        } else {
+            "fragmentPlanes"
+        },
         batch,
         mode,
         cache,
@@ -530,11 +549,11 @@ use pool::{
     evict_resident_images,
 };
 #[cfg(test)]
-pub(crate) use readback_pool::{split_mapped_rects, unpad_readback_rows};
-pub(crate) use readback_pool::{ReadbackBatch, ReadbackMapping, readback_plan, readback_stride};
-#[cfg(test)]
 use readback_pool::unpad_readback_slot;
 use readback_pool::{PooledReadbackBuffer, ReadbackStagingPool};
+pub(crate) use readback_pool::{ReadbackBatch, ReadbackMapping, readback_plan, readback_stride};
+#[cfg(test)]
+pub(crate) use readback_pool::{split_mapped_rects, unpad_readback_rows};
 
 /// Image texels are a function of both the working color settings and the
 /// storage domain. A URI alone cannot identify those derived pixels.
@@ -858,14 +877,31 @@ impl NativeGpu {
         let cache_dir = std::env::var_os("FUTUREOX_PIPELINE_CACHE_DIR")
             .map(PathBuf::from)
             .filter(|dir| dir.is_absolute());
-        let pso_cache = cache_dir.as_deref().zip(cache_factory).and_then(|(dir, f)| {
-            pso_cache::NativePipelineCache::open(dir, &info, shader_compiler, &shader_sources, &device, f)
-        });
-        let pso_handle = pso_cache.as_ref().map(pso_cache::NativePipelineCache::handle);
+        let pso_cache = cache_dir
+            .as_deref()
+            .zip(cache_factory)
+            .and_then(|(dir, f)| {
+                pso_cache::NativePipelineCache::open(
+                    dir,
+                    &info,
+                    shader_compiler,
+                    &shader_sources,
+                    &device,
+                    f,
+                )
+            });
+        let pso_handle = pso_cache
+            .as_ref()
+            .map(pso_cache::NativePipelineCache::handle);
         let compile_journal = cache_dir.map(|dir| {
             PipelineCompileJournal::open(dir.join(pipeline_cache_filename(
-                info.vendor, info.device, info.backend, &info.driver, &info.driver_info,
-                shader_compiler, &shader_sources,
+                info.vendor,
+                info.device,
+                info.backend,
+                &info.driver,
+                &info.driver_info,
+                shader_compiler,
+                &shader_sources,
             )))
         });
         let windows_sources = cfg!(windows).then(|| programs.clone());
@@ -1022,8 +1058,14 @@ impl NativeGpu {
             bind_group_layouts: &[Some(&layout), Some(&solid_layout)],
             ..Default::default()
         });
-        let solid_planes =
-            create_planes_pipeline(&device, &solid_module, &planes_layout, true, None, pso_handle);
+        let solid_planes = create_planes_pipeline(
+            &device,
+            &solid_module,
+            &planes_layout,
+            true,
+            None,
+            pso_handle,
+        );
         let paint_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Vector sample plane seeds"),
             bind_group_layouts: &[Some(&layout)],
@@ -1053,7 +1095,14 @@ impl NativeGpu {
             ComposePipelines::Generic {
                 paint: pipeline(false, false, wgpu::TextureFormat::Rgba8Unorm, false, None),
                 over: pipeline(false, true, wgpu::TextureFormat::Rgba8Unorm, false, None),
-                planes: create_planes_pipeline(&device, &byte_module, &paint_layout, false, None, pso_handle),
+                planes: create_planes_pipeline(
+                    &device,
+                    &byte_module,
+                    &paint_layout,
+                    false,
+                    None,
+                    pso_handle,
+                ),
             }
         };
         let float_filter_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -1322,7 +1371,9 @@ impl NativeGpu {
         eprintln!("FUTUREOX_NATIVE_PROGRESS compiled");
     }
     fn pso_handle(&self) -> Option<&wgpu::PipelineCache> {
-        self.pso_cache.as_ref().map(pso_cache::NativePipelineCache::handle)
+        self.pso_cache
+            .as_ref()
+            .map(pso_cache::NativePipelineCache::handle)
     }
     fn float_filter_pipeline(&self) -> Result<&wgpu::RenderPipeline, String> {
         if let Some(pipeline) = self.float_filter.get() {
@@ -1333,7 +1384,10 @@ impl NativeGpu {
             &self.device,
             &self.float_filter_module,
             &self.float_filter_layout,
-            VectorPipelineOptions { cache: self.pso_handle(), ..FLOAT_PAINT_OPTIONS },
+            VectorPipelineOptions {
+                cache: self.pso_handle(),
+                ..FLOAT_PAINT_OPTIONS
+            },
         );
         self.finish_lazy_compile("float_filter", started);
         self.check_errors()?;
@@ -1402,8 +1456,17 @@ impl NativeGpu {
                 let started = self.begin_lazy_compile()?;
                 let module = &self.paint_module(module, true, mode, key)?;
                 let pipeline = create_vector_pipeline(
-                    &self.device, module, layout,
-                    VectorPipelineOptions { solid: false, over, format: wgpu::TextureFormat::Rgba8Unorm, area: false, exact_mode: Some(mode as f64), cache: self.pso_handle() },
+                    &self.device,
+                    module,
+                    layout,
+                    VectorPipelineOptions {
+                        solid: false,
+                        over,
+                        format: wgpu::TextureFormat::Rgba8Unorm,
+                        area: false,
+                        exact_mode: Some(mode as f64),
+                        cache: self.pso_handle(),
+                    },
                 );
                 self.finish_lazy_compile(
                     &format!("byte_{}_{mode}", if over { "over" } else { "paint" }),
@@ -1432,7 +1495,12 @@ impl NativeGpu {
                 let started = self.begin_lazy_compile()?;
                 let module = &self.paint_module(module, true, mode, key)?;
                 let pipeline = create_planes_pipeline(
-                    &self.device, module, layout, false, Some(mode as f64), self.pso_handle(),
+                    &self.device,
+                    module,
+                    layout,
+                    false,
+                    Some(mode as f64),
+                    self.pso_handle(),
                 );
                 self.finish_lazy_compile(&format!("byte_planes_{mode}"), started);
                 self.check_errors()?;
@@ -1456,8 +1524,17 @@ impl NativeGpu {
         let started = self.begin_lazy_compile()?;
         let module = &self.paint_module(module, false, mode as usize, mode as usize)?;
         let pipeline = create_vector_pipeline(
-            &self.device, module, layout,
-            VectorPipelineOptions { solid: false, over: false, format: wgpu::TextureFormat::Rgba8Unorm, area: false, exact_mode: Some(mode as f64), cache: self.pso_handle() },
+            &self.device,
+            module,
+            layout,
+            VectorPipelineOptions {
+                solid: false,
+                over: false,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                area: false,
+                exact_mode: Some(mode as f64),
+                cache: self.pso_handle(),
+            },
         );
         self.finish_lazy_compile(&format!("byte_exact_{mode}"), started);
         self.check_errors()?;
@@ -1831,105 +1908,6 @@ impl NativeGpu {
         }
         (entry.buffer.clone(), entry.capacity, uploaded)
     }
-
-    /// Synchronous, bounded native render. Invoke from a bounded blocking worker
-    /// in an async host; the CLI and integration tests use one worker at a time.
-    /// No CPU rasterization or silent fallback occurs in this function.
-    pub fn render(&mut self, scene: &GpuScene) -> Result<RenderedFrame, String> {
-        self.check_errors()?;
-        let started = Instant::now();
-        self.curve_upload_bytes.set(0);
-        self.uniform_upload_bytes.set(0);
-        self.instance_upload_bytes.set(0);
-        if scene.version != 7 {
-            return Err("Unsupported GPU command version".into());
-        }
-        let (frame, output, width, height) = self.compose(scene)?;
-        let passes = frame.stats().passes;
-        let encode_ms = started.elapsed().as_secs_f64() * 1000.;
-        let wait_started = Instant::now();
-        let readback = frame.readback(
-            output,
-            width,
-            height,
-            scene.presentation.as_ref().is_some_and(|preview| {
-                scene.color_management.is_none() && (scene.float_compositing || preview.scale < 1.)
-            }),
-        );
-        self.check_errors()?;
-        let mut result = readback?;
-        result.render_ms = started.elapsed().as_secs_f64() * 1000.;
-        result.encode_ms = encode_ms;
-        result.readback_ms = wait_started.elapsed().as_secs_f64() * 1000.;
-        self.last_passes.set(passes);
-        if std::env::var_os("DESIGN_GPU_UPLOAD_TRACE").is_some() {
-            eprintln!(
-                "gpu_upload curve_bytes={} uniform_bytes={} instance_bytes={} encode_ms={encode_ms:.3} readback_ms={:.3} submissions={} draws={}",
-                self.curve_upload_bytes.get(),
-                self.uniform_upload_bytes.get(),
-                self.instance_upload_bytes.get(),
-                result.readback_ms,
-                result.submissions,
-                result.draw_calls,
-            );
-        }
-        Ok(result)
-    }
-
-    /// Compose a scene into a live surface without reading it back. Used by the
-    /// tile cache, which copies sub-rects out of the composited extent before
-    /// presenting. Accepts the cropped command version 8 in addition to 7;
-    /// the uncropped public [`Self::render`] keeps rejecting version 8.
-    pub(crate) fn compose<'a>(
-        &'a mut self,
-        scene: &GpuScene,
-    ) -> Result<(Frame<'a>, Surface, u32, u32), String> {
-        let limit = futureox_design_kernel::capacity::gpu_commands_limit();
-        self.compose_with_command_limit(scene, limit, 0)
-    }
-
-    pub(crate) fn compose_with_command_limit<'a>(
-        &'a mut self,
-        scene: &GpuScene,
-        command_limit: usize,
-        reserved_bytes: u64,
-    ) -> Result<(Frame<'a>, Surface, u32, u32), String> {
-        self.check_errors()?;
-        if scene.version != 7 && scene.version != 8 {
-            return Err("Unsupported GPU command version".into());
-        }
-        if scene.nodes.len() > futureox_design_kernel::capacity::gpu_scene_nodes_limit()
-            || scene.curves.len() > MAX_SCENE_CURVE_WORDS
-        {
-            return Err(SCENE_WORK_BUDGET_ERROR.into());
-        }
-        let domain = ImageDomain {
-            color: scene.color_management,
-            floating: scene.float_compositing,
-        };
-        if self.image_domain != Some(domain) {
-            self.clear_image_cache();
-            self.image_domain = Some(domain);
-        }
-        let mips = self.image_mips;
-        let atlas = self.image_atlas;
-        let mut decoder = self.images.borrow_mut();
-        decoder.set_color_settings(scene.color_management);
-        let mut frame = Frame::new(
-            self,
-            &scene.curves,
-            scene.color_management,
-            scene.float_compositing,
-            scene.software_raster,
-        );
-        frame.bytes += reserved_bytes;
-        frame.command_limit = command_limit.min(futureox_design_kernel::capacity::gpu_commands_limit());
-        frame.software_straight_resolved = scene.software_raster && scene.resolve.is_some() && scene.presentation.is_none();
-        let (output, width, height) =
-            crate::compositor::render(&mut frame, scene, &mut decoder, mips, atlas)?;
-        frame.flush_all_pending();
-        Ok((frame, output, width, height))
-    }
 }
 
 impl Drop for NativeGpu {
@@ -2196,7 +2174,8 @@ impl<'a> Frame<'a> {
             gpu,
             color,
             floating,
-            software_raster: software_raster && !floating, software_straight_resolved: false,
+            software_raster: software_raster && !floating,
+            software_straight_resolved: false,
             encoder: Some(first_encoder),
             textures: Vec::new(),
             free_textures: FrameFreeList::default(),
@@ -3113,7 +3092,14 @@ impl<'a> Frame<'a> {
             return Err("Managed solid batches must use the float paint path".into());
         }
         let gpu = self.gpu;
-        self.draw_planes(targets, u, inputs, Some(instances), &gpu.solid_planes, false)
+        self.draw_planes(
+            targets,
+            u,
+            inputs,
+            Some(instances),
+            &gpu.solid_planes,
+            false,
+        )
     }
     /// Seed all four coherent sample planes with the same background content in
     /// one render pass. The four `run(12., …)` seed draws this replaces encoded
@@ -3943,12 +3929,12 @@ impl<'a> Frame<'a> {
             let submission = self.submit();
             buffers[slot].mark_mapped(true);
             let (tx, rx) = std::sync::mpsc::sync_channel(1);
-            buffers[slot]
-                .buffer()
-                .slice(0..band_bytes)
-                .map_async(wgpu::MapMode::Read, move |result| {
+            buffers[slot].buffer().slice(0..band_bytes).map_async(
+                wgpu::MapMode::Read,
+                move |result| {
                     let _ = tx.send(result);
-                });
+                },
+            );
             if let Some((prev_slot, prev_submission, prev_rx, prev_bytes)) = inflight.take() {
                 self.consume_band(
                     &buffers[prev_slot],
@@ -4173,7 +4159,13 @@ impl<'a> Frame<'a> {
         let (rgba, linear) = if self.software_straight_resolved && !self.floating {
             (rgba, None)
         } else {
-            present_bytes(rgba, self.floating, self.color, self.software_raster, straight_bytes)?
+            present_bytes(
+                rgba,
+                self.floating,
+                self.color,
+                self.software_raster,
+                straight_bytes,
+            )?
         };
         Ok(RenderedFrame {
             linear,

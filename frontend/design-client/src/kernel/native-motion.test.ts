@@ -14,14 +14,15 @@ function harness(enabled=true) {
   const api={stop,motionAvailable:async()=>enabled,load:async()=>({ok:true}),frame,
     onSharedTextureFrame(callback:typeof receive) {receive=callback;return unsubscribe}}
   const canvas={hidden:true,width:8,height:6,style:{}} as HTMLCanvasElement
-  const owner=new NativeMotion(api as unknown as NativeRenderBridgeApi,encode,canvas,report)
+  const tileHost={setAttribute:vi.fn(),removeAttribute:vi.fn()}
+  const owner=new NativeMotion(api as unknown as NativeRenderBridgeApi,encode,canvas,report,tileHost as unknown as HTMLElement)
   function deliver(frameId:number, width=8, height=6) {
     const paintMotion=vi.fn(()=>true), release=vi.fn()
     receive({...camera,width,height,frameId,paintMotion,release} as unknown as NativeSharedTextureFrame)
     expect(release).toHaveBeenCalledTimes(1)
     return paintMotion
   }
-  return {owner,canvas,deliver,frame,report,unsubscribe,encode,replies,stop}
+  return {owner,canvas,deliver,frame,report,unsubscribe,encode,replies,stop,tileHost}
 }
 test('motion remains unavailable without trusted native transport and never serializes the document',async()=>{
  const h=harness(false)
@@ -119,9 +120,11 @@ test('idle native preparation serves 120 moving cameras with one dispatch and re
  expect(h.frame).toHaveBeenCalledOnce()
  expect(h.encode).toHaveBeenCalledOnce()
  expect(root.setAttribute).toHaveBeenCalledTimes(1)
+ expect(h.tileHost.setAttribute).toHaveBeenCalledExactlyOnceWith('data-native-motion-covered','1')
  expect(h.owner.project({x:5000,y:0,zoom:.5})).toBe(false)
  expect(h.canvas.hidden).toBe(true)
  expect(root.removeAttribute).toHaveBeenCalledOnce()
+ expect(h.tileHost.removeAttribute).toHaveBeenCalledExactlyOnceWith('data-native-motion-covered')
  h.owner.prepare(app,2)
  expect(h.frame).toHaveBeenCalledOnce()
  expect(h.owner.project({x:0,y:0,zoom:.55})).toBe(true)

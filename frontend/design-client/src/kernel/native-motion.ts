@@ -18,16 +18,18 @@ function reserve(request: Goal): Camera {
     view:{...view,x:view.x+margin,y:view.y+margin}}
 }
 
-function placement({request,source}: Basis, goal: Goal | undefined) {
+function placement({request,source}: Basis, goal: Goal | undefined, live?: Camera['view']) {
   if (!goal || request.gesture !== goal.gesture || goal.dpr !== request.dpr) return
   if (!goal.dpr && request.revision !== goal.revision) return
   const t=goal.camera, prev=request.camera
   if (prev.pageId !== t.pageId || prev.width !== t.width || prev.height !== t.height ||
       prev.rasterProfile !== t.rasterProfile || prev.transparent !== t.transparent) return
-  const ratio=t.view.zoom/source.view.zoom, x=t.view.x-source.view.x*ratio, y=t.view.y-source.view.y*ratio
-  if (![ratio,x,y].every(Number.isFinite) || ratio < .875 || ratio > 1.25 || x>0 || y>0 ||
-      x+source.width*ratio<t.width || y+source.height*ratio<t.height) return
   const dpr=goal.dpr ?? 1
+  const ratio=(live ? live.zoom*dpr : t.view.zoom)/source.view.zoom
+  const x=(live ? live.x*dpr : t.view.x)-source.view.x*ratio
+  const y=(live ? live.y*dpr : t.view.y)-source.view.y*ratio
+  if (!Number.isFinite(ratio) || !Number.isFinite(x) || !Number.isFinite(y) || ratio < .875 || ratio > 1.25 || x>0 || y>0 ||
+      x+source.width*ratio<t.width || y+source.height*ratio<t.height) return
   return {x:x/dpr,y:y/dpr,ratio}
 }
 
@@ -48,7 +50,8 @@ export class NativeMotion {
   private accept?: (frame: NativeSharedTextureFrame) => void
 
   constructor(private api: NativeRenderBridgeApi, private documentJson: () => string,
-    private stage: HTMLCanvasElement, private report: (state:'invalid'|'ready'|'pending'|'cached') => void) {}
+    private stage: HTMLCanvasElement, private report: (state:'invalid'|'ready'|'pending'|'cached') => void,
+    private readonly tileHost?: HTMLElement) {}
 
   // In the editor the producer runs at rest. Camera ticks only reuse a
   // certified immutable basis; they never serialize, compile or submit.
@@ -59,12 +62,13 @@ export class NativeMotion {
   private hide() {
     if (!this.stage.hidden) this.stage.hidden = true
     if (this.visible) {
+      this.tileHost?.removeAttribute('data-native-motion-covered')
       this.canvasRoot?.removeAttribute('data-native-motion-active')
       this.visible = false
     }
   }
-  private show(basis: Basis, target = this.current) {
-    const position = placement(basis,target)
+  private show(basis: Basis, target = this.current, view?: Camera['view']) {
+    const position = placement(basis,target,view)
     if (!position || !target) return false
     const dpr = target.dpr
     if (dpr) {
@@ -82,6 +86,7 @@ export class NativeMotion {
       this.stage.hidden = false
       this.visible = true
       this.canvasRoot?.setAttribute('data-native-motion-active','1')
+      this.tileHost?.setAttribute('data-native-motion-covered','1')
       this.report('ready')
     }
     return true
@@ -101,8 +106,7 @@ export class NativeMotion {
     const basis = this.basis
     const dpr = basis?.request.dpr
     if (this.live && this.idleOnly && basis && dpr && view && !this.busy) {
-      const camera = {...basis.request.camera,view:{x:view.x*dpr,y:view.y*dpr,zoom:view.zoom*dpr}}
-      if (this.show(basis, {...basis.request,camera})) return true
+      if (this.show(basis, basis.request, view)) return true
     }
     this.hide()
     return false

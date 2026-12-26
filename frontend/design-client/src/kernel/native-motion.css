@@ -11,3 +11,12 @@
 .canvas[data-native-motion-active="1"] svg.stage [data-section-chip] {
   opacity: 1;
 }
+
+/* Only occlude the matching backing. Keep its layout and GPU ownership
+   intact so a coverage miss or release can reveal it in the same task. */
+.kernel-tiles[data-native-motion-covered="1"] {
+  opacity: 0;
+}
+.canvas[data-native-motion-active="1"] [data-native-motion-staging="1"] {
+  will-change: transform;
+}

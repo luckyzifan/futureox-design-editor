@@ -38,7 +38,7 @@ export function NativeMotionPreview({
     const api = desktopBridge()?.nativeRender, canvas = target.current, anchor = host.current
     if (!api?.motionAvailable || !canvas || !anchor) return
     const owner = new NativeMotion(api, () => currentPreparedDocumentJson(doc) ?? serializeDocumentJson(doc), canvas,
-      state => { canvas.dataset.motionState = state })
+      state => { canvas.dataset.motionState = state }, anchor)
     session.current = owner
     const release = bindNativeProjection(anchor, pose => {
       projected.current = pose
@@ -69,7 +69,7 @@ export function NativeMotionPreview({
       if (idle !== undefined) cancelIdleCallback(idle)
     }
   }, [doc,pageId,host,revision,epoch,view.x,view.y,view.zoom,width,height,dpr,permitted,moving,settled,rasterProfile])
-  return <div aria-hidden="true" style={{position:'absolute',inset:0,width,height,pointerEvents:'none',overflow:'hidden'}}>
+  return <div aria-hidden="true" style={{position:'absolute',inset:0,width,height,pointerEvents:'none',overflow:'hidden',contain:'strict'}}>
     <canvas ref={target} data-native-motion-staging="1" hidden aria-hidden="true"
       style={{position:'absolute',left:0,top:0,transformOrigin:'0 0',pointerEvents:'none'}}/>
   </div>

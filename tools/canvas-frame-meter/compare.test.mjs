@@ -69,3 +69,19 @@ test('recurrent long frames are detected even when the p95 and count of changed 
   assert.equal(comparison.zoom.candidate.trialsOver50ms, 2)
   assert.deepEqual(comparison.regressions, ['zoom stalls'])
 })
+
+test('native camera comparisons require the same warmup and visible projections with intact chrome', () => {
+  const baseline = capture(), active = capture()
+  active.nativeMotion = {requests:1,cached:1,rejected:0}
+  assert.throws(()=>compare([[baseline,active]]), /missing native movement/)
+  for (const t of active.trials) {
+    t.camera.intervals = [8,8,8,8]
+    t.camera.motion = {visibleSamples:5, changingSamples:4, missingTitles:0}
+  }
+  assert.deepEqual(compare([[baseline,active]]).regressions,[])
+  assert.throws(()=>compare([[baseline,active],[baseline,baseline]]), /mixed presentation/)
+  active.trials[0].camera.motion.missingTitles = 1
+  assert.throws(()=>compare([[baseline,active]]), /hidden title/)
+  active.quietMs = 8000
+  assert.throws(()=>compare([[baseline,active]]), /different pre-gesture/)
+})

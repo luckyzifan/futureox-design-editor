@@ -1049,7 +1049,11 @@ fn shared_surface_crops_cover_every_device_pixel_once_and_reject_wrong_geometry(
     let mut pixels = 0;
     for (index, (core, guard)) in plan.iter().enumerate() {
         assert_eq!(core.intersect(*guard), *core);
-        assert!(plan[..index].iter().all(|(other, _)| core.intersect(*other).empty()));
+        assert!(
+            plan[..index]
+                .iter()
+                .all(|(other, _)| core.intersect(*other).empty())
+        );
         pixels += core.w * core.h;
     }
     assert_eq!(pixels, scene.width * scene.height);

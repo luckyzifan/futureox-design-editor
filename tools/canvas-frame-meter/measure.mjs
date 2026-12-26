@@ -11,6 +11,7 @@ import { isAbsolute, resolve } from 'node:path'
 import { createTestScratch, closeTestElectron } from '../../scripts/lib/test-scratch.mjs'
 import { waitForNativeZoomFrame, assertNativeZoomFrame } from '../../frontend/design-desktop/scripts/lib/high-zoom-contract.mjs'
 
+import { checkNativeSamples } from './native-samples.mjs'
 import { collectFrameWindows } from './frame-windows.mjs'
 
 const require = createRequire(new URL('../../frontend/design-client/package.json', import.meta.url))
@@ -34,12 +35,14 @@ if (process.env.FUTUREOX_METER_DEV === '1') {
   await assertCurrentDesktopBuild(desktop, { expectedProfile: 'desktop-dev', expectedPlatform: 'darwin', expectedArch: process.arch })
   launchArgs.unshift(desktop)
 }
+const quietMs = Number(process.env.FUTUREOX_METER_QUIET_MS ?? 0)
+assert.ok(Number.isSafeInteger(quietMs) && quietMs >= 0 && quietMs <= 30000, 'invalid quiet interval')
 const scratch = await createTestScratch('meter-')
 const env = Object.fromEntries(Object.entries(process.env).filter(([k]) =>
   !/^(CORE_|VITE_DESIGN_|ELECTRON_RUN_AS_NODE|NODE_OPTIONS|LD_PRELOAD|DYLD_)/.test(k)))
 let app, child, meter
 const percentile = (series, p) => series.slice().sort((a, b) => a - b)[Math.ceil(series.length * p) - 1]
-const result = { fixtureSha256: sha, trials: [] }
+const result = { fixtureSha256: sha, trials: [], quietMs }
 try {
   // Development harness only. The isolated host must opt in independently
   // of both the input document and renderer code.
@@ -56,19 +59,6 @@ try {
     env: scratch.environment(env), chromiumSandbox: true, timeout: 45000 })
   child = app.process()
   const page = await app.firstWindow()
-  if (nativeAddon) await page.evaluate(() => {
-    const counts = { requests:0, cached:0, rejected:0 }
-    const observer = new MutationObserver(records => {
-      for (const {target} of records) {
-        const status = target.dataset.motionState
-        if (status === 'pending') counts.requests++
-        if (status === 'cached') counts.cached++
-        if (status === 'invalid') counts.rejected++
-      }
-    })
-    observer.observe(document, {subtree:true, attributes:true, attributeFilter:['data-motion-state']})
-    window.finishMotionCounters = () => { observer.disconnect(); return counts }
-  })
   const epoch = Date.now()
   if (diagnostics) result.windows = collectFrameWindows(page, epoch)
   let pageErrors = 0
@@ -85,6 +75,19 @@ try {
   })
   await page.locator('.app-shell[data-editor-ready="true"]').waitFor({ timeout: 45000 })
   if (panProbe) await panProbe.installPanDelay(page)
+  if (nativeAddon) await page.evaluate(() => {
+    const counts = { requests:0, cached:0, rejected:0 }
+    const observer = new MutationObserver(records => {
+      for (const {target} of records) {
+        const status = target.dataset.motionState
+        if (status === 'pending') counts.requests++
+        if (status === 'cached') counts.cached++
+        if (status === 'invalid') counts.rejected++
+      }
+    })
+    observer.observe(document, {subtree:true, attributes:true, attributeFilter:['data-motion-state']})
+    window.finishMotionCounters = () => { observer.disconnect(); return counts }
+  })
   const canvas = page.getByTestId('canvas')
   const openStart = performance.now()
   await page.locator('input[type=file][accept*=".fd"]').setInputFiles(fixture)
@@ -113,6 +116,7 @@ try {
   const close = page.getByRole('button', { name: '关闭导入提示', exact: true })
   if (await close.isVisible()) await close.click()
   await pause(450)
+  if (quietMs) await pause(quietMs)
   result.open = await pixels()
   if (expectedFrame) assert.equal(result.open.hash, expectedFrame, 'unexpected opening pixels')
   if (input && !fixture.endsWith("/117.sketch")) assert.ok(result.open.ink > 1500 && result.open.edges > 300, 'missing external artwork')
@@ -275,14 +279,7 @@ try {
   }
   assert.equal(await digest(), sha)
   await writeFile(filename, JSON.stringify(result, null, 2), { flag: 'wx' })
-  if (nativeAddon && !panProbe) {
-    assert.equal(result.nativeMotion.rejected, 0, 'native preview was rejected')
-    for (const kind of ['pan','zoom']) {
-      const samples = result.trials.filter(t => !t.warmup && t.kind === kind)
-      assert.ok(samples.length && samples.every(t => t.camera.motion.changingSamples > 3 &&
-        !t.camera.motion.missingTitles), 'missing native movement or hidden title on '+kind)
-    }
-  }
+  if (nativeAddon && !panProbe) checkNativeSamples(result)
 } finally {
   meter?.stdin.writable && meter.stdin.end('quit\n')
   await closeTestElectron(scratch, app, child)

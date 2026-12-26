@@ -87,6 +87,7 @@ export class CameraReprojection {
   private heldRequest?: CanvasCamera
   private heldOutward = false
   private heldCommandJump = false
+  nativeProjected = false
   get holdingCommandJump() { return this.heldCommandJump }
   private gaps: (HTMLDivElement | undefined)[] = []
   private gapBoxes: ([number, number, number, number] | undefined)[] = []
@@ -304,7 +305,7 @@ export class CameraReprojection {
         x: shown.x, y: shown.y, zoom: shown.zoom, hasUnderlay, scaleOk, gapColor }
     }
     this.syncStageTransform(placed ? shown : undefined)
-    if (import.meta.env?.VITE_DESIGN_SHARED_MOTION === '1')
+    this.nativeProjected = import.meta.env?.VITE_DESIGN_SHARED_MOTION === '1' &&
       followNativeProjection(this.canvas, placed && allowed ? shown : undefined)
     this.displayedView = allowed && backing ? {...view} : undefined
     // A warm tile can add coverage with the same camera and CSS placement.

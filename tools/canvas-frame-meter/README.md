@@ -110,7 +110,9 @@ gesture counts, pixel checks and comparison thresholds.
 
 The auxiliary surface becomes eligible after the exact display is ready
 and the producer has finished an idle capture. When comparing steady motion,
-use the same pre-gesture quiet interval in both builds and report it. Measure
+use the same pre-gesture quiet interval in both builds and report it.
+For example, set `FUTUREOX_METER_QUIET_MS=8000` on both sides. This
+development-only wait defaults to zero and is excluded from open time. Measure
 cold start separately. Failures to prepare a surface should remain visible
 in the report. A cached surface alone does not prove that it was displayed.
 
