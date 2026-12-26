@@ -265,7 +265,7 @@ test('design system and native sketch dialogs switch with the interface language
   expect(text()).toContain('作者.sketch')
   expect(text()).toContain('2 pages · 9 layers (including pages)')
   expect(text()).toContain('This file contains content that native read-only preview cannot draw yet.')
-  expect(text()).toContain('Unsupported native feature')
+  expect(text()).toContain('The file contains content that cannot be previewed yet.')
   expect(text()).toContain('Import a compatibility format')
   expect(text()).not.toContain('确认打开保持禁用')
   expect(text()).not.toContain('个图层')

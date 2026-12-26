@@ -1,3 +1,4 @@
+import { useEditorReadOnly } from './editor-selectors'
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import type { Editor } from './engine'
@@ -21,18 +22,21 @@ export function SketchDistributionDialog({ editor }: { editor: Editor }) {
     }
   }, [editor])
   if (!request) return null
-  const close = () => {
-    request.cancel()
-    if (active.current === request) active.current = null
+  const finish = (choice?: SketchDistributionChoice, remember = false) => {
+    if (active.current !== request) return
+    const apply = !!choice && !editor.readOnly && request.isCurrent()
+    active.current = null
     setRequest(current => current === request ? null : current)
+    if (apply && choice) request.apply(choice,remember)
+    else request.cancel()
   }
-  return <DistributionChoices editor={editor} request={request} close={close} />
+  return <DistributionChoices editor={editor} request={request} finish={finish} />
 }
 
-function DistributionChoices({ editor, request, close }: {
+function DistributionChoices({ editor, request, finish }: {
   editor: Editor
   request: SketchDistributionRequest
-  close: () => void
+  finish: (choice?: SketchDistributionChoice, remember?: boolean) => void
 }) {
   const { locale } = useInterfacePreferences()
   const label = (zh: string, en: string) => locale === 'en' ? en : zh
@@ -45,15 +49,14 @@ function DistributionChoices({ editor, request, close }: {
   // pan/zoom frames stop re-rendering this modal.
   useSyncExternalStore(editor.subscribe, editor.panelSnapshot)
   useModalOwnership(dialog, first)
-  const current = request.isCurrent()
-  const choose = (choice: SketchDistributionChoice) => {
-    if (request.isCurrent()) request.apply(choice, remember)
-    close()
-  }
+  const readOnly = useEditorReadOnly(editor)
+  const current = !readOnly && request.isCurrent()
+  const close = () => finish()
+  const choose = (choice: SketchDistributionChoice) => finish(choice, remember)
 
   return createPortal(<div className="modal-backdrop" onPointerDown={event => {
     event.stopPropagation()
-    if (event.target === event.currentTarget) close()
+    if (event.target === event.currentTarget) { event.preventDefault(); close() }
   }}>
     <section ref={dialog} tabIndex={-1} className="remote-modal dialog-compact-alert" role="dialog" aria-modal="true"
       aria-label={label('分布位置', 'Distribution placement')} aria-describedby={description}

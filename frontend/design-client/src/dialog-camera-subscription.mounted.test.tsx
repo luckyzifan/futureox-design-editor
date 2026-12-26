@@ -201,8 +201,11 @@ test('dialogs keep tracking document and selection changes while camera frames s
   expect(editor.panelSnapshot().doc).toBe(authored)
   expect(editor.state.doc).toBe(authored)
 
-  // The subscription channel itself still works after all camera frames.
+  // Toast messages are outside the narrow document subscriptions.
+  const afterCancel = assets.count
   await act(async () => { editor.notify('订阅检查') })
-  expect(assets.count).toBeGreaterThan(duringTransaction)
+  expect(assets.count).toBe(afterCancel)
+  await act(async () => { editor.change('Rename document',draft=>{draft.name='New name'}) })
+  expect(assets.count).toBeGreaterThan(afterCancel)
   expect(data.count).toBeGreaterThan(baseline.data)
 })

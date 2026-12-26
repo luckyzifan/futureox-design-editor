@@ -1,10 +1,12 @@
 import { documentDerivedNodes } from './document-derived'
 import { preferredNodeFlipAxis, rememberNodeFlipAxis, syncRememberedFlipAxes } from './rotation-field'
 import { Editor } from './engine'
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
+import * as compactCodec from '../../design-desktop/src/document-compact-json.mjs'
 import { blank, node, type DesignNode } from './model'
 import { captureImmutableTransition, freezeOwnedDocument, projectedNode, projectionShape, tableIdentity } from './immutable-document'
-import { documentPatch, produceNodeTransformsDraft } from './document-patch'
+import { documentPatch, produceNodeTransformsDraft, produceDocumentDraft, shareDocument, inspectNodeRows } from './document-patch'
+import { projectedIds, projectedNodeCount, projectedOrder, documentNodeValues, pagedDocument } from './immutable-document'
 import { producePoseDocument } from './pose-document'
 import { interactionPatchedDocument } from './kernel/interaction-document-source'
 import { compileEditOps } from './kernel/op-sync'
@@ -28,6 +30,91 @@ function scene(count = 8193) {
   freezeOwnedDocument(doc)
   return doc
 }
+
+test('a sequential scan over budget still reuses unchanged encoded pages', () => {
+  const model = node('rectangle')
+  const doc = blank()
+  for (let i = 0; i < 6144; i++) {
+    const id = 'row-' + i
+    doc.nodes[id] = { ...model, id, name: 'x'.repeat(840) }
+    doc.pages[0].children.push(id)
+  }
+  expect(freezeOwnedDocument(doc)).toBe(true)
+  const first = produceNodeTransformsDraft(doc, { 'row-0': [1,0,0,1,4,6] })
+  const second = produceNodeTransformsDraft(first, { 'row-1': [1,0,0,1,11,1] })
+  const spy = vi.spyOn(compactCodec,'serializeEditorPart')
+  try {
+    serializeDocumentJson(first)
+    spy.mockClear()
+    const wire = serializeDocumentJson(second)
+    expect(spy.mock.calls.filter(args => args[1]).length).toBeLessThan(48)
+    expect(wire).toBe(serializeEditorDocument(second))
+  } finally { spy.mockRestore() }
+})
+
+test('read-only traversal sees the current record draft including moved and edited rows', () => {
+  const initial = scene(1000)
+  const base = produceNodeTransformsDraft(initial, { 'row-0': [1,0,0,1,4,6] })
+  produceDocumentDraft(base, draft => {
+    draft.nodes['row-2'].children.push('added')
+    draft.nodes.added = { ...draft.nodes['row-1'], id: 'added' }
+    delete draft.nodes['row-1']
+    const seen: string[] = []
+    inspectNodeRows(draft, (row, id) => {
+      if (id === 'row-2') expect(row.children).toEqual(['added'])
+      if (id === 'row-3') expect(row).toBe(projectedNode(base, id))
+      seen.push(id)
+    })
+    expect(seen).toEqual(Object.keys(draft.nodes))
+  })
+  expect(projectionShape(base, base)?.materialized).toBe(false)
+})
+
+test('paged structural edits share untouched rows across a branch boundary and never serialize holes', () => {
+  const original = scene(8192)
+  const base = produceNodeTransformsDraft(original, { 'row-0': [1,0,0,1,4,6] })
+  const added = { ...projectedNode(base, 'row-0'), id: 'inserted' }
+  const next = shareDocument(base, produceDocumentDraft(base, draft => {
+    draft.nodes[added.id] = added
+    delete draft.nodes['row-1']
+    draft.pages[0].children.splice(1, 1, added.id)
+  }))
+  expect(pagedDocument(next)).toBe(true)
+  expect(projectedNodeCount(next)).toBe(8192)
+  expect(projectedNode(next, 'row-4000')).toBe(projectedNode(base, 'row-4000'))
+  expect(projectedNode(next, 'row-1')).toBeUndefined()
+  expect(projectedOrder(next, ['inserted', 'row-1', 'row-128'])).toEqual(['row-128', 'inserted'])
+  expect(projectedIds(next)).toEqual(documentNodeValues(next).map(n => n.id))
+  const restored = produceDocumentDraft(next, draft => {
+    draft.nodes['row-1'] = projectedNode(base, 'row-1')
+    delete draft.nodes.inserted
+    draft.pages[0].children.splice(1, 1, 'row-1')
+  })
+  expect(projectedIds(restored).at(-1)).toBe('row-1')
+  expect(projectionShape(base, base)?.materialized).toBe(false)
+  expect(projectionShape(next, next)?.materialized).toBe(false)
+  expect(projectionShape(restored, restored)?.materialized).toBe(false)
+  for (const doc of [next, restored]) {
+    const wire = serializeDocumentJson(doc)
+    expect(wire).toBe(serializeEditorDocument(doc))
+    expect(projectedIds(doc)).toEqual(Object.keys(doc.nodes))
+  }
+})
+
+test('deleting an entire page and compacting the roster preserve key order and exact encodings', () => {
+  const base = scene(1500)
+  const first = produceNodeTransformsDraft(base, { 'row-0': [1,0,0,1,8,4] })
+  const next = produceDocumentDraft(first, draft => {
+    for (const key of draft.pages[0].children.splice(128, 128)) delete draft.nodes[key]
+  })
+  expect(serializeDocumentJson(next)).toBe(serializeEditorDocument(next))
+  const compacted = produceDocumentDraft(next, draft => {
+    for (const key of draft.pages[0].children.splice(0, 960)) delete draft.nodes[key]
+  })
+  expect(projectedNodeCount(compacted)).toBe(412)
+  expect(projectedIds(compacted)).toEqual(compacted.pages[0].children)
+  expect(serializeDocumentJson(compacted)).toBe(serializeEditorDocument(compacted))
+})
 
 test('keyed reads, publication diffs and interaction handoffs never expand the full node table', () => {
   const doc=scene()

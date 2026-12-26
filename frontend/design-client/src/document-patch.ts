@@ -1,5 +1,5 @@
 import { movePreviewPoseLimit } from './kernel/render-flag-policy'
-import { captureImmutableTransforms, immutableDocument, projectedNode, projectedIds, hasProjectedNode, hasSharedRoster, tableIdentity, projectedChanges, publishImmutableRows, pagedDocument } from './immutable-document'
+import { captureImmutableTransforms, immutableDocument, projectedNode, projectedIds, hasProjectedNode, hasSharedRoster, tableIdentity, projectedChanges, publishImmutableRows, projectionRoot, pagedDocument } from './immutable-document'
 import { documentNodeCount, rememberDocumentNodeCount } from './document-node-count'
 import { createRecordDraft, finishRecordDraft, isRecordDraft, isRecordDraftable, produceDraftWithPatches, recordValue } from './draft'
 import { certifyLayerTransition } from './layer-row-transition'
@@ -111,6 +111,35 @@ function equalNodeValue(a: unknown, b: unknown): boolean {
 export function shareDocument(before: DesignDocument, candidate: DesignDocument): DesignDocument {
   if (before === candidate) return before
   const witnessed = witnessedIds(before, candidate)
+  // An insertion/deletion has already published its new key directory. Keep
+  // it and restore only equal rows instead of spreading both full node maps.
+  if (witnessed && pagedDocument(candidate) && immutableDocument(candidate) && immutableDocument(before) &&
+      !hasSharedRoster(before, candidate)) {
+    const restore: [string, DesignNode][] = []
+    let membershipChanged = false
+    for (const id of witnessed) {
+      const a = projectedNode(before, id), b = projectedNode(candidate, id)
+      if (!a || !b) membershipChanged ||= a !== b
+      else if (a !== b && equalNodeValue(a, b)) restore.push([id, a])
+    }
+    if (membershipChanged) {
+      const root = projectionRoot(candidate)
+      let changedRoot = false
+      for (const key of Object.keys(candidate) as (keyof DesignDocument)[]) {
+        if (key === 'nodes' || candidate[key] === before[key]) continue
+        if (equalValue(candidate[key], before[key])) {
+          Object.assign(root, { [key]: before[key] })
+          changedRoot = true
+        }
+      }
+      if (!restore.length && !changedRoot) return candidate
+      const result = publishImmutableRows(candidate, root, restore)
+      if (result) {
+        rememberTransition(before, result, [...witnessed])
+        return result
+      }
+    }
+  }
   if (witnessed && hasSharedRoster(before,candidate)) {
     let changed = false, restore = false, complete = true
     const updates: [string, DesignNode][] = []
@@ -442,11 +471,25 @@ type RecordView = { id: string; row: object; proxy: object; entry?: { view: Reco
 // A view names itself through this key, so a record handed around by the recipe is recognised without a lookup table.
 const viewKey = Symbol('record view')
 
-/** One node table, drafted record by record. Immer copies a drafted object as
- * soon as any of its children changes, so drafting the whole table made every
- * edit copy every node. This table is not draftable to Immer: reading a
- * record yields a view of that record alone, and writes to the table are only
- * recorded. A prototype of its own is what keeps Immer from wrapping it in a draft. */
+type ReadRow = (row: Readonly<DesignNode>, id: string) => void
+const draftReaders = new WeakMap<object, (visit: ReadRow) => void>()
+
+/** Inspect the actual draft, including inserted, replaced and already edited
+ * rows. Read-only scans need no Immer view for untouched immutable records.
+ * Callers must obtain the writable record through draft.nodes before editing. */
+export function inspectNodeRows(document: DesignDocument, visit: ReadRow) {
+  if (pagedDocument(document)) {
+    for (const id of projectedIds(document)) visit(projectedNode(document, id), id)
+    return
+  }
+  const nodes = document.nodes
+  const reader = draftReaders.get(nodes)
+  if (reader) return reader(visit)
+  for (const id of Object.keys(nodes)) visit(nodes[id], id)
+}
+
+/** One node table, drafted record by record. Its separate prototype keeps
+ * Immer from wrapping the table and copying every key on the first write. */
 function draftNodeTable(before: DesignDocument) {
   // The methods of a plain table, such as hasOwnProperty, still resolve.
   const prototype = Object.create(Object.prototype) as Record<string, unknown>
@@ -523,7 +566,7 @@ function draftNodeTable(before: DesignDocument) {
     if (value === held && exists(id)) return
     records.delete(id); writes.push({ remove: false, id })
     if (hasProjectedNode(before, id) && !deleted.has(id)) assigned.set(id, value)
-    else { added.delete(id); added.set(id, value) }
+    else added.set(id, value)
     order = undefined
   }
   const proxy = new Proxy({}, {
@@ -619,8 +662,15 @@ function draftNodeTable(before: DesignDocument) {
     for (const id of deleted) {
       if (!added.has(id) && projectedNode(before, id) !== undefined) changes.push({ id, node: undefined })
     }
-    return { changes, writes }
+    return { changes, writes, added, deleted }
   }
+  if (immutableDocument(before)) draftReaders.set(proxy, visit => {
+    for (const id of keys()) {
+      const row = records.get(id)
+      if (row?.entry || assigned.has(id) || added.has(id)) visit((proxy as DesignDocument['nodes'])[id], id)
+      else visit(projectedNode(before, id), id)
+    }
+  })
   return { proxy, abandon, finish }
 }
 
@@ -685,15 +735,20 @@ export function produceRecordDraft(before: DesignDocument, recipe: (draft: Desig
   if (!kept) { table.abandon(); return after }
   const outcome = table.finish()
   if (!outcome) return produceWholeDraft(before, recipe)
-  const { changes, writes } = outcome
+  const { changes, writes, added, deleted } = outcome
   // Immer refuses a recipe that returns a state in place of a draft it also
   // edited. An edit of the records is not visible to the root draft, so it is refused here.
   if (returned && (changes.length || writes.length)) return produceWholeDraft(before, recipe)
   if (after === view && !changes.length && !writes.length) return before
   let result: DesignDocument | undefined
-  // Records put back keep their key; only records that are replaced in place
-  // leave the page layout of the table untouched.
-  if (writes.every(write => !write.remove) &&
+  if (pagedDocument(before) && immutableDocument(before) && (added.size || deleted.size)) {
+    // The record producer owns the final insertion order. Reinsertions and
+    // integer keys that would reorder the map take the ordinary replay below.
+    const updates: [string, DesignNode][] = []
+    for (const { id, node } of changes) if (node !== undefined) updates.push([id, node as DesignNode])
+    if (updates.length + deleted.size === changes.length)
+      result = publishImmutableRows(before, after, updates, { removed: [...deleted], added: [...added.keys()] })
+  } else if (writes.every(write => !write.remove) &&
       changes.every(change => change.node !== undefined && projectedNode(before, change.id) !== undefined))
     result = publishImmutableRows(before, after, changes.map(change => [change.id, change.node] as [string, DesignNode]))
   if (!result) {
@@ -805,11 +860,21 @@ export function peekChangedNodes(before: DesignDocument, after: DesignDocument):
 /** Compute and certify a complete transform-only patch in a single diff.
  * A decline must not publish a partial witness before normal layout. */
 export function documentPosePatch(before: DesignDocument, after: DesignDocument): DocumentPatch | undefined {
+  return inspectPoseEdit(before, after)?.patch
+}
+
+/** Keep a failed pose check's complete identity diff local to the current
+ * synchronous layout call. Mutable previews cannot share it across calls. */
+export function inspectPoseEdit(before: DesignDocument, after: DesignDocument) {
   const fields = Object.keys(after) as (keyof DesignDocument)[]
   if (fields.length !== Object.keys(before).length || fields.some(key =>
     key !== 'nodes' && (!Object.hasOwn(before, key) || !Object.is(before[key], after[key])))) return
 
   const nodes = peekChangedNodes(before, after)
+  return { nodes, patch: certifyPose(before, after, nodes) }
+}
+
+function certifyPose(before: DesignDocument, after: DesignDocument, nodes: DocumentPatch['nodes']): DocumentPatch | undefined {
   const ids = Object.keys(nodes)
   if (!ids.length || ids.length > 256) return
   for (const id of ids) {

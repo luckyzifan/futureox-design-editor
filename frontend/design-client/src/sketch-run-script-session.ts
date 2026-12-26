@@ -1,8 +1,9 @@
+import type { Editor } from './engine'
 let open = false
 const listeners = new Set<() => void>()
 
-export function requestSketchRunScript() {
-  if (open) return
+export function requestSketchRunScript(editor?: Pick<Editor, 'readOnly'>) {
+  if (editor?.readOnly || open) return
   open = true
   listeners.forEach(listener => listener())
 }

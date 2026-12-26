@@ -110,7 +110,8 @@ test('history and prototype preview take initial focus and Escape closes them', 
   expect(history?.getAttribute('aria-modal')).toBe('true')
   expect(history?.contains(document.activeElement)).toBe(true)
   expect(background.closest('[inert]')).toBeTruthy()
-  const historyButtons = enabledButtons(history!)
+  const historyButtons = [...history!.querySelectorAll<HTMLElement>('button:not(:disabled),summary,input:not(:disabled),select:not(:disabled),a[href],[tabindex="0"]')]
+    .filter(element=>!element.closest('[hidden],[inert]') && (element.tagName==='SUMMARY' || element.tabIndex >= 0))
   historyButtons.at(-1)!.focus()
   press(historyButtons.at(-1)!, 'Tab')
   expect(document.activeElement).toBe(historyButtons[0])

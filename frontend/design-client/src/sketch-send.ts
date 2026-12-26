@@ -1,3 +1,4 @@
+import { hasControlCharacters } from './shared/text'
 import { parentRebaseMatrix, rebaseAnimationTracksForReparent, rebaseNodeLocalGeometryAnimations } from './animation-rebase'
 import { fitBounds } from './canvas-camera'
 import { selectionParentBounds } from './canvas-view'
@@ -159,7 +160,7 @@ export function sendSketchLayers(editor: Editor, request: SendSelection, destina
   let next: Page | undefined
   if (id === undefined) {
     const name = 'newPage' in destination ? destination.newPage.trim() : en ? 'Components' : '组件'
-    if (!name) return
+    if (!name || ('newPage' in destination && hasControlCharacters(destination.newPage))) return
     const sourcePage = doc.pages.find(p => p.id === page)
     if (!sourcePage) return
     next = { name, id: uid(), children: [], background: sourcePage.background }

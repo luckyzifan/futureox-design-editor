@@ -1,4 +1,6 @@
 import { serializeDocumentJson } from './document-compact-json'
+import { inspectNodeRows } from './document-patch'
+import { projectedIds, hasProjectedNode } from './immutable-document'
 import { resolveFigOverlayPosition } from './fig-overlay-settings'
 import { readSketchNodeBinding, setSketchNodeBinding, deleteSketchNodeBinding } from './sketch-node-bindings'
 import { sketchViewport } from './sketch-prototype-viewport'
@@ -384,7 +386,7 @@ function retainPrunedEvents(
 /** Remove only references invalidated by this edit; reject newly invalid input normally. */
 export function prunePrototypeReferences(before: DesignDocument, after: DesignDocument, unlink: readonly string[] = []) {
   const p = after.prototype
-  const removed = new Set(Object.keys(before.nodes).filter((id) => !after.nodes[id]))
+  const removed = new Set(projectedIds(before).filter(id => !hasProjectedNode(after, id)))
   const afterClips = new Set((after.animations ?? []).map((c) => c.id))
   const removedClips = new Set((before.animations ?? []).map((c) => c.id).filter((id) => !afterClips.has(id)))
   if (p) {
@@ -434,8 +436,10 @@ export function prunePrototypeReferences(before: DesignDocument, after: DesignDo
   }
   // Imported prototype overrides are document-owned even without a root table.
   // Retain explicit empty overrides rather than resurrecting a template reaction.
-  for (const node of Object.values(after.nodes)) {
-    if (!node.instance) continue
+  inspectNodeRows(after, (row, id) => {
+    if (!row.instance) return
+    const node = after.nodes[id]
+    if (!node.instance) return
     for (const [overrideKey, fields] of Object.entries(node.instance.overrides)) {
       const events = normalizedOverrideInteractions(fields)
       if (!events?.length) continue
@@ -445,7 +449,7 @@ export function prunePrototypeReferences(before: DesignDocument, after: DesignDo
         if (keptIndices.length !== events.length) remapInstanceOverrideExtendedKeys(after, node.id, overrideKey, keptIndices)
       }
     }
-  }
+  })
 }
 /** A demoted frame can still be a visibility/scroll target or hotspot.
  * Only actions requiring a frame destination are removed. */

@@ -1,3 +1,5 @@
+import { createPortal } from 'react-dom'
+import { useEditorReadOnly } from './editor-selectors'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { Editor } from './engine'
 import { desktopBridge } from './desktop'
@@ -74,9 +76,11 @@ function desktopSystemFonts(): PluginSystemFonts | undefined {
 export function SketchRunScriptDialog({ editor }: { editor: Editor }) {
   const open = useSyncExternalStore(subscribeSketchRunScript, sketchRunScriptOpen, () => false)
   const { uiMode } = useInterfacePreferences()
-  useEffect(() => { if (uiMode !== 'sketch' && open) closeSketchRunScript() }, [open, uiMode])
-  if (uiMode !== 'sketch' || !open) return null
-  return <RunScriptDialog editor={editor} />
+  const readOnly = useEditorReadOnly(editor)
+  const generation = useSyncExternalStore(editor.subscribe, () => editor.sessionGeneration)
+  useEffect(() => { if ((readOnly || uiMode !== 'sketch') && open) closeSketchRunScript() }, [open, uiMode, readOnly])
+  if (readOnly || uiMode !== 'sketch' || !open) return null
+  return <RunScriptDialog key={generation} editor={editor} />
 }
 
 function RunScriptDialog({ editor }: { editor: Editor }) {
@@ -101,6 +105,7 @@ function RunScriptDialog({ editor }: { editor: Editor }) {
   const escapeActionRef = useRef<() => void>(() => {})
 
   useEffect(() => {
+    disposed.current = false
     cleanupLegacySketchRunScriptStorage()
     return () => {
       disposed.current = true
@@ -167,7 +172,8 @@ function RunScriptDialog({ editor }: { editor: Editor }) {
   }
 
   async function run() {
-    if (busy) return
+    if (busy || editor.readOnly || runAbort.current) return
+    const generation = editor.sessionGeneration
     if (!source.trim()) {
       setError(text.empty)
       return
@@ -175,7 +181,7 @@ function RunScriptDialog({ editor }: { editor: Editor }) {
     const controller = new AbortController()
     runAbort.current = controller
     const token = ++runToken.current
-    const current = () => !disposed.current && token === runToken.current &&
+    const current = () => !disposed.current && !editor.readOnly && generation === editor.sessionGeneration && token === runToken.current &&
       interfacePreference.getSnapshot().uiMode === 'sketch'
     setBusy(true)
     setError('')
@@ -245,9 +251,13 @@ function RunScriptDialog({ editor }: { editor: Editor }) {
     }
   }
 
-  return <div className="modal-backdrop" data-desktop-dialog="true" onPointerDown={event => { if (event.target === event.currentTarget) close() }}>
+  return createPortal(<div className="modal-backdrop" data-desktop-dialog="true" onPointerDown={event => {
+    event.stopPropagation()
+    if (event.target === event.currentTarget) { event.preventDefault(); close() }
+  }}>
     <section ref={dialog} className="remote-modal dialog-structured" role="dialog" aria-modal="true" aria-label={text.title}
       onKeyDown={event => {
+        if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || event.defaultPrevented) return
         if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key === 'Enter' && !busy) {
           event.preventDefault()
           event.stopPropagation()
@@ -263,7 +273,7 @@ function RunScriptDialog({ editor }: { editor: Editor }) {
       <div className="dialog-card">
         <label>
           <span>{text.script}</span>
-          <textarea ref={input} data-testid="sketch-run-script-input" aria-label={text.script} rows={12}
+          <textarea disabled={busy} ref={input} data-testid="sketch-run-script-input" aria-label={text.script} rows={12}
             spellCheck={false} value={source} placeholder={text.placeholder}
             onChange={event => { const next = event.target.value; setSource(next); writeSketchRunScriptDraft(next) }}
             style={{ width: '100%', fontFamily: 'monospace' }} />
@@ -275,7 +285,7 @@ function RunScriptDialog({ editor }: { editor: Editor }) {
             <span>{text.logs}</span>
             <div style={{ display: 'flex', gap: 8 }}>
               <button type="button" data-testid="sketch-run-script-copy-logs" onClick={() => void copyLogs()}>{text.copy}</button>
-              <button type="button" data-testid="sketch-run-script-clear-logs" onClick={() => setLogs([])}>{text.clear}</button>
+              <button type="button" disabled={busy} data-testid="sketch-run-script-clear-logs" onClick={() => setLogs([])}>{text.clear}</button>
             </div>
           </div>
           <pre data-testid="sketch-run-script-logs" aria-label={text.logs}
@@ -302,5 +312,5 @@ function RunScriptDialog({ editor }: { editor: Editor }) {
         </div>
       </div>
     </section>
-  </div>
+  </div>,document.body)
 }

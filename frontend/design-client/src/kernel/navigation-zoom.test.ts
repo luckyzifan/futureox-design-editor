@@ -709,6 +709,22 @@ test('camera-dependent dense zoom settles early at low zoom without moving the p
   expect(dense.frame(312).active).toBe(false)
 })
 
+test('one dropped wheel callback does not triple the settle delay after cadence recovers', () => {
+  const run = (gaps: number[], hz?: number) => {
+    const owner = new NavigationZoom(camera(1), { adaptiveQuiet: 'filtered', includeTranslation: true })
+    let now = 0
+    owner.update(camera(1.01), now)
+    for (const gap of gaps) owner.update(camera(1.01 + (now += gap) / 1000), now)
+    owner.frame(now + 24, hz)
+    return owner.frame(now + 80, hz)
+  }
+  const recovered = [16, 16, 50, 16, 16, 16, 16, 16]
+  expect(run(recovered, 60)).toMatchObject({ active: false, view: camera(1.01 + 162 / 1000) })
+  expect(run(recovered).active).toBe(true)
+  expect(run([16,16,16,16,16,16,16,50], 120).active).toBe(true)
+  expect(run([16,16,50,16,50,16,16,16], 120).active).toBe(true)
+})
+
 test('camera-dependent high zoom keeps its original preview cadence and quiet guard', () => {
   const paced = new NavigationZoom(camera(1), { adaptiveQuiet: 'camera-dependent' })
   const control = new NavigationZoom(camera(1))

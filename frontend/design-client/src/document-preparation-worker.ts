@@ -1,4 +1,5 @@
 import { assertDocumentJson, pinDocumentCapacity } from './document-capacity'
+import { postPrepared } from './prepared-node-transfer'
 import { consumeDocumentJsonSyntaxFailure } from './document-admission'
 import { ensureKernelLayoutEngine, prepareDocumentJsonForEditing } from './kernel/picking'
 import { offerKernelModuleShare } from './kernel/module'
@@ -40,7 +41,7 @@ self.onmessage = async event => {
     let validatedJson: string | undefined
     const document = prepareDocumentJsonForEditing(request.source, json => { validatedJson = json }, attempt)
     if (validatedJson === undefined) throw new Error('文档准备缺少校验证书')
-    self.postMessage({ ...envelope, runtime, document, validatedJson } satisfies DocumentPreparationReply)
+    postPrepared({ ...envelope, runtime, document, validatedJson } satisfies DocumentPreparationReply, value => value)
   } catch (error) {
     self.postMessage({ ...envelope, runtime, error: (error instanceof Error ? error.message : String(error)).slice(0, 4096),
       errorName: error instanceof Error ? error.name : 'Error',

@@ -622,6 +622,8 @@ describe('#2762 Sketch Smart Layout & Shift+A Inferred Layout', () => {
     const maxInput = mount.querySelector<HTMLInputElement>('[data-testid="sketch-smart-layout-max-size"]')!
     expect(minInput).toBeTruthy()
     expect(maxInput).toBeTruthy()
+    expect(maxInput.type).toBe('text')
+    const {hasPendingEdits,commitPendingEdits}=await import('./pending-edits')
 
     const nativeValueSetter = Object.getOwnPropertyDescriptor(
       dom.window.HTMLInputElement.prototype,
@@ -630,7 +632,9 @@ describe('#2762 Sketch Smart Layout & Shift+A Inferred Layout', () => {
     await act(async () => {
       nativeValueSetter.call(minInput, '180')
       minInput.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
-      minInput.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+      expect(hasPendingEdits(editor)).toBe(true)
+      expect(commitPendingEdits(editor)).toBe(true)
+      expect(hasPendingEdits(editor)).toBe(false)
     })
     await act(async () => {
       nativeValueSetter.call(maxInput, '360')

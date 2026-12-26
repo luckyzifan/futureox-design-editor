@@ -24,7 +24,11 @@ export function NativeSketchDialogContent({ bridge, mode, onClose, onImportCompa
   }
   const capabilities = nativeSketchCapabilities(bridge)
   return mode === 'edit' && capabilities.edit ? <SketchEditDialog bridge={bridge.sketchSession!} onClose={onClose} /> :
-    <SketchInspectionDialog result={result} onClose={onClose} onChoose={capabilities.inspect ? () => void inspect() : undefined} pending={pending}
+    <SketchInspectionDialog owned cancelPending={() => {
+      // Invalidate the reply before dismissing. The host owns the file chooser.
+      generation.current++
+      onClose()
+    }} result={result} onClose={onClose} onChoose={capabilities.inspect ? () => void inspect() : undefined} pending={pending}
       onImportCompatibility={onImportCompatibility}
       error={capabilities.inspect ? error : '当前宿主未提供原生 Sketch 预览。请使用兼容格式导入。'} />
 }
