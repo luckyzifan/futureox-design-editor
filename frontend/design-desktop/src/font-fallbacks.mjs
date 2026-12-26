@@ -166,7 +166,7 @@ export function windowsRegistryFontDirectories({
     const fullPath = isRootedWindowsPath(expanded)
       ? expanded
       : (baseTrimmed ? `${baseTrimmed}\\${expanded.replace(/^[\\/]+/, '')}` : '')
-    if (!fullPath) continue
+    if (!fullPath || /\p{Cc}/u.test(fullPath) || fullPath.split(/[\\/]/).includes('..')) continue
     const cleaned = trimTrailingSlashes(fullPath)
     if (!FONT_EXT_RE.test(cleaned)) continue
     const sep = Math.max(cleaned.lastIndexOf('\\'), cleaned.lastIndexOf('/'))
@@ -272,13 +272,13 @@ export function platformFontFallbackSpec({
   if (platform === 'linux') {
     const dirs = ['/usr/share/fonts', '/usr/local/share/fonts']
     const home = typeof env.HOME === 'string' ? env.HOME.replace(/\/+$/, '') : ''
-    if (home.startsWith('/')) dirs.push(`${home}/.local/share/fonts`)
+    if (home.startsWith('/') && !/\p{Cc}/u.test(home)) dirs.push(`${home}/.local/share/fonts`)
     return JSON.stringify({ dirs, families: LINUX_FAMILIES })
   }
   if (platform === 'darwin') {
     const dirs = ['/System/Library/Fonts', '/System/Library/Fonts/Supplemental', '/Library/Fonts']
     const home = typeof env.HOME === 'string' ? env.HOME.replace(/\/+$/, '') : ''
-    if (home.startsWith('/')) dirs.push(`${home}/Library/Fonts`)
+    if (home.startsWith('/') && !/\p{Cc}/u.test(home)) dirs.push(`${home}/Library/Fonts`)
     return JSON.stringify({ dirs, families: MACOS_FAMILIES })
   }
   return undefined

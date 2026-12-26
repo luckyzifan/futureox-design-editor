@@ -29,6 +29,7 @@ function displayBounds(display) {
 
 /** Convert one point from a captured screen thumbnail to sRGB `#rrggbb`. */
 export function sampleCapturedColor(thumbnail, normalizedX, normalizedY) {
+  if (!Number.isFinite(normalizedX) || !Number.isFinite(normalizedY)) throw new Error('Invalid screen coordinates')
   const size = thumbnail?.getSize?.()
   if (!size || !Number.isFinite(size.width) || !Number.isFinite(size.height) || size.width <= 0 || size.height <= 0) {
     throw new Error('Screen capture is unavailable')
@@ -76,6 +77,12 @@ export function createScreenColorPicker({
         webPreferences: {
           preload: preloadPath,
           nodeIntegration: false,
+          nodeIntegrationInWorker: false,
+          nodeIntegrationInSubFrames: false,
+          webSecurity: true,
+          webviewTag: false,
+          navigateOnDragDrop: false,
+          devTools: false,
           contextIsolation: true,
           sandbox: true,
           backgroundThrottling: false,
@@ -87,6 +94,7 @@ export function createScreenColorPicker({
     }
     return new Promise(resolve => {
       let settled = false
+      let committing = false
       let timer
       const cleanup = () => {
         if (timer !== undefined) clearTimeout(timer)
@@ -103,13 +111,16 @@ export function createScreenColorPicker({
         resolve(result)
       }
       const closed = () => finish({ status: 'cancelled' })
-      const senderMatches = event => !event?.sender || event.sender === overlay?.webContents
+      const contents = overlay.webContents
+      const senderMatches = event => Boolean(event?.sender && event.sender === contents &&
+        event.senderFrame && event.senderFrame === contents.mainFrame)
       const cancel = event => {
         if (!senderMatches(event)) return
         finish({ status: 'cancelled' })
       }
       const commit = async event => {
-        if (settled || !senderMatches(event)) return
+        if (settled || committing || !senderMatches(event)) return
+        committing = true
         try {
           if (typeof desktopCapturer?.getSources !== 'function' || typeof screen?.getCursorScreenPoint !== 'function') {
             throw new Error('Screen sampling unavailable')
@@ -130,6 +141,7 @@ export function createScreenColorPicker({
             height: clamp(Math.round(area.height * scale), 1, MAX_CAPTURE_DIMENSION),
           }
           const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize, fetchWindowIcons: false })
+          if (settled) return
           if (!Array.isArray(sources) || !sources.length) throw new Error('No screen source')
           const displayIndex = all.findIndex(item => item.id === display.id)
           const source = sources.find(item => String(item.display_id) === String(display.id)) ??
@@ -156,6 +168,11 @@ export function createScreenColorPicker({
       })
       timer = setTimeout(() => finish({ status: 'cancelled' }), timeoutMs)
       try {
+        contents.setWindowOpenHandler(() => ({ action: 'deny' }))
+        contents.on('will-navigate', event => event.preventDefault())
+        contents.on('will-frame-navigate', event => event.preventDefault())
+        contents.once('render-process-gone', () =>
+          finish({ status: 'error', code: 'SCREEN_PICK_FAILED', message: 'Screen color sampling failed' }))
         const loaded = overlay.loadURL?.(`data:text/html;charset=utf-8,${encodeURIComponent(overlayHtml)}`)
         if (loaded && typeof loaded.catch === 'function') loaded.catch(() => finish({ status: 'cancelled' }))
       } catch {

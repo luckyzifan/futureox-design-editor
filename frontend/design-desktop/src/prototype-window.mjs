@@ -185,7 +185,8 @@ export function createPrototypeWindow({ session, BrowserWindow, ipcMain, shell, 
       title: input.locale === 'en' ? 'Preview' : '预览', alwaysOnTop: input.floating,
       backgroundColor: previewBackgroundColor(input.sketchAppearance, nativeTheme), webPreferences: {
         session: configureSession(), preload, sandbox: true, contextIsolation: true, webSecurity: true,
-        nodeIntegration: false, webviewTag: false, navigateOnDragDrop: false, devTools: false,
+        nodeIntegration: false, nodeIntegrationInWorker: false, nodeIntegrationInSubFrames: false,
+        webviewTag: false, navigateOnDragDrop: false, devTools: false,
         v8CacheOptions: 'bypassHeatCheck',
         ...(additionalArguments?.length ? { additionalArguments } : {}),
       },
@@ -198,7 +199,7 @@ export function createPrototypeWindow({ session, BrowserWindow, ipcMain, shell, 
     contents.setIgnoreMenuShortcuts(true)
     contents.on('before-input-event', (event, input) => {
       if (input.type === 'keyDown' && !input.isComposing && !input.alt && !input.shift &&
-          (process.platform === 'darwin' ? input.meta : input.control) && input.code === 'KeyW') {
+          (platform === 'darwin' ? input.meta : input.control) && input.code === 'KeyW') {
         event.preventDefault()
         if (active === state) close(state.owner)
       }

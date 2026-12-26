@@ -157,6 +157,7 @@ pub(super) fn sources(
         let fxc = dx12 && compiler == Some("fxc");
         if fxc {
             fxc_samples(sources.float.to_mut())?;
+            compact_rounded_vectors(sources.float.to_mut())?;
             fxc_materials(sources.float.to_mut())?;
             compact_area(&mut area)?;
         }
@@ -714,6 +715,53 @@ fn compact_backdrop(source: &mut String) -> Result<(), &'static str> {
     Ok(())
 }
 
+// FXC inlines the full integer rounding code at every call. Use the same
+// scalar helper for each component, with the host term count (9) keeping
+// the loop dynamic and a masked register write preventing forced unrolling.
+fn compact_rounded_vectors(source: &mut String) -> Result<(), &'static str> {
+    for op in ["addRN", "mulRN"] {
+        let body =
+            format!("return vec4<f32>({op}(a.x,b.x),{op}(a.y,b.y),{op}(a.z,b.z),{op}(a.w,b.w));");
+        let signature = format!("fn {op}4(a:vec4<f32>,b:vec4<f32>)->vec4<f32>{{");
+        let expected = format!("{signature}{body}}}");
+        if source.matches(&expected).count() != 1 {
+            return Err(INVALID);
+        }
+        let first = source.find(&expected).ok_or(INVALID)? + signature.len();
+        source.replace_range(
+            first..first + body.len(),
+            &format!(
+                "
+ var result=vec4<f32>(0);
+ for(var lane=0u;lane<min(u32(u(63).z),4u);lane++){{
+  let value={op}(a[lane],b[lane]);
+  result=select(result,vec4<f32>(value),vec4<bool>(lane==0u,lane==1u,lane==2u,lane==3u));
+ }}
+ return result;"
+            ),
+        );
+    }
+    Ok(())
+}
+
+// The exact three-channel, eight-tap program has a fixed spectrum. Round
+// each operation separately as in analyticGlass. The shortest round-trip
+// binary32 literals keep five software arithmetic calls out of the ray loop.
+fn glass_spectrum() -> String {
+    let mut code = String::from("var spectrum=vec4<f32>(0);switch tap {\n");
+    for tap in 0..8 {
+        let t = (tap as f32 * 0.14285715_f32) - 0.5;
+        let weight = 1. - (t * 2.).abs();
+        let phase = [0., 1., 2.].map(|channel| t + (0.5 - channel * 0.5));
+        code.push_str(&format!(
+            "case {tap}u:{{spectrum=vec4<f32>({:?},{:?},{:?},{weight:?});}}\n",
+            phase[0], phase[1], phase[2]
+        ));
+    }
+    code.push_str("default:{} }");
+    code
+}
+
 // These substitutions only apply to FXC float programs. Retain the original
 // field decoding, same-ray predicate and exact scalar arithmetic. Include
 // both replacements in the source fingerprint used for pipeline caching.
@@ -739,14 +787,23 @@ fn fxc_materials(source: &mut String) -> Result<(), &'static str> {
     let (body, _) = take_block(&source[start..])?;
     let (field, rays) = body.split_once("var sharedRay:").ok_or(INVALID)?;
     if !field.contains("let sameRay:")
-        || !rays.contains("opticalRayChannelAlpha(")
+        || !field.contains("let capturedSpectrum:bool=BYTE_SURFACE&&u(12).x>0.5;")
+        || !rays.contains("else{t=addRN(mulRN(f32(tap),0.14285715),-0.5);}")
+        || !rays.contains("let weight:f32=addRN(1.,-abs(mulRN(t,2.)));")
+        || !rays.contains("let phase:f32=addRN(t,addRN(0.5,-mulRN(f32(channel),0.5)));")
+        || !rays.contains(
+            "opticalRayChannelAlpha(p,field.xy,addRN(1.,mulRN(phase,dispersion)),channel)",
+        )
         || !rays.contains("result=applyGlassTint(result);")
     {
         return Err(INVALID);
     }
+    let (before, after) = include_str!("../dx12/fxc-glass.wgsl")
+        .split_once("// FIXED_SPECTRUM")
+        .ok_or(INVALID)?;
     let specialized = format!(
-        "fn fxcExactGlass(p:vec2<f32>)->vec4<f32>{{{field}\n{}\n}}\n",
-        include_str!("../dx12/fxc-glass.wgsl")
+        "fn fxcExactGlass(p:vec2<f32>)->vec4<f32>{{{field}\n{before}{}{after}\n}}\n",
+        glass_spectrum()
     );
     source.insert_str(glass, &specialized);
     Ok(())

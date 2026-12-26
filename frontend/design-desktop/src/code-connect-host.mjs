@@ -115,7 +115,7 @@ function parseMappingParams(params, { allowDocumentId = false } = {}) {
     if (!has(params, key)) throw invalidParams()
   }
   for (const [key, max] of [['nodeId', CODE_CONNECT_STORE_LIMITS.maxNodeId], ['label', CODE_CONNECT_STORE_LIMITS.maxLabel], ['componentId', CODE_CONNECT_STORE_LIMITS.maxNodeId], ['componentName', CODE_CONNECT_STORE_LIMITS.maxComponentName], ['source', CODE_CONNECT_STORE_LIMITS.maxSource]]) {
-    if (!validText(params[key], max, { noNull: key === 'nodeId' || key === 'label' })) throw invalidParams()
+    if (!validText(params[key], max, { noNull: key === 'nodeId' || key === 'componentId' || key === 'label' })) throw invalidParams()
   }
   if (params.snippet !== undefined && (typeof params.snippet !== 'string' || params.snippet.length > CODE_CONNECT_STORE_LIMITS.maxSnippet)) throw invalidParams()
   if (params.version !== undefined && !validText(params.version, CODE_CONNECT_STORE_LIMITS.maxVersion, { noNull: true })) throw invalidParams()
@@ -224,7 +224,13 @@ export function createCodeConnectHost({ storePath, makeId = randomUUID, limits: 
     maxVersion: CODE_CONNECT_STORE_LIMITS.maxVersion,
     maxDocumentId: CODE_CONNECT_STORE_LIMITS.maxDocumentId,
     maxFileBytes: CODE_CONNECT_STORE_LIMITS.maxFileBytes,
-    ...overrides,
+  }
+  if (!plain(overrides)) throw new TypeError('Invalid Code Connect limits')
+  for (const [key, value] of Object.entries(overrides)) {
+    if (!has(limits, key) || !safeInteger(value, 1) || value > limits[key]) {
+      throw new TypeError('Invalid Code Connect limit')
+    }
+    limits[key] = value
   }
   const filePath = () => (typeof storePath === 'function' ? storePath() : storePath)
   let cache = null, cacheKey = null, stamp = null
@@ -290,7 +296,7 @@ export function createCodeConnectHost({ storePath, makeId = randomUUID, limits: 
     for (const key of ['nodeId', 'label', 'componentId', 'componentName', 'source']) {
       const max = key === 'nodeId' || key === 'componentId' ? limits.maxNodeId
         : key === 'label' ? limits.maxLabel : key === 'componentName' ? limits.maxComponentName : limits.maxSource
-      if (!validText(input[key], max, { noNull: key === 'nodeId' || key === 'label' })) {
+      if (!validText(input[key], max, { noNull: key === 'nodeId' || key === 'componentId' || key === 'label' })) {
         return { ok: false, code: 'invalid_field', field: key === 'componentId' ? 'nodeId' : key }
       }
     }
@@ -338,7 +344,7 @@ export function createCodeConnectHost({ storePath, makeId = randomUUID, limits: 
   }
 
   async function readList(documentId) {
-    if (!validDocumentId(documentId)) return { ok: false, code: 'invalid_field', field: 'nodeId' }
+    if (!validDocumentId(documentId) || documentId.length > limits.maxDocumentId) return { ok: false, code: 'invalid_field', field: 'nodeId' }
     const state = await load()
     const doc = has(state.documents, documentId) ? state.documents[documentId] : undefined
     return {
@@ -349,7 +355,7 @@ export function createCodeConnectHost({ storePath, makeId = randomUUID, limits: 
   }
 
   async function save(documentId, rawInput) {
-    if (!validDocumentId(documentId)) return { ok: false, code: 'invalid_field', field: 'nodeId' }
+    if (!validDocumentId(documentId) || documentId.length > limits.maxDocumentId) return { ok: false, code: 'invalid_field', field: 'nodeId' }
     const normalized = normalizeSaveInput(rawInput)
     if (!normalized.ok) return normalized
     const input = normalized.input
@@ -439,7 +445,7 @@ export function createCodeConnectHost({ storePath, makeId = randomUUID, limits: 
   }
 
   async function remove(documentId, rawParams) {
-    if (!validDocumentId(documentId)) return { ok: false, code: 'invalid_field', field: 'nodeId' }
+    if (!validDocumentId(documentId) || documentId.length > limits.maxDocumentId) return { ok: false, code: 'invalid_field', field: 'nodeId' }
     const params = parseRemoveParams(rawParams)
     return enqueue(async () => {
       const state = await load()

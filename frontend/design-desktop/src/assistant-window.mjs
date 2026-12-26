@@ -167,7 +167,7 @@ function bundled(url) {
     /^\/assets\/[A-Za-z0-9_.-]+\.(js|css|wasm|woff2?|ttf|png|svg)$/.test(pathname)
 }
 
-export function createAssistantWindow({ session, BrowserWindow, ipcMain, root, preload, mime, getWindow, nativeTheme, onRendererGone }) {
+export function createAssistantWindow({ session, BrowserWindow, ipcMain, root, preload, mime, getWindow, nativeTheme, platform = process.platform, onRendererGone }) {
   let active
   let partition
   function configureSession() {
@@ -220,8 +220,8 @@ export function createAssistantWindow({ session, BrowserWindow, ipcMain, root, p
   }
   function child(event) {
     const state = active
-    if (!state || state.child.isDestroyed() || event.sender !== state.child.webContents ||
-        state.child.webContents.mainFrame.url !== assistantUrl)
+    if (!state || state.child.isDestroyed() || event?.sender !== state.child.webContents ||
+        !event.senderFrame || event.senderFrame !== state.child.webContents.mainFrame || event.senderFrame.url !== assistantUrl)
       throw new Error('Not the active assistant window')
     return state
   }
@@ -296,6 +296,8 @@ export function createAssistantWindow({ session, BrowserWindow, ipcMain, root, p
     const win = owner()
     if (!win) return { status: 'cancelled' }
     const next = snapshot(input)
+    // A pending message from the old renderer must never reach the next document.
+    if (active && active.parent !== win) close()
     if (active) {
       active.snapshot = next
       push(active)
@@ -311,7 +313,8 @@ export function createAssistantWindow({ session, BrowserWindow, ipcMain, root, p
       title: next.locale === 'en' ? 'Design assistant' : '设计助手',
       backgroundColor: dark ? '#1e1e1e' : '#f5f5f5', webPreferences: {
         session: configureSession(), preload, sandbox: true, contextIsolation: true, webSecurity: true,
-        nodeIntegration: false, webviewTag: false, navigateOnDragDrop: false, devTools: false,
+        nodeIntegration: false, nodeIntegrationInWorker: false, nodeIntegrationInSubFrames: false,
+        webviewTag: false, navigateOnDragDrop: false, devTools: false,
         v8CacheOptions: 'bypassHeatCheck',
       },
     })
@@ -323,9 +326,9 @@ export function createAssistantWindow({ session, BrowserWindow, ipcMain, root, p
     contents.setIgnoreMenuShortcuts(true)
     contents.on('before-input-event', (event, key) => {
       if (key.type === 'keyDown' && !key.isComposing && !key.alt && !key.shift &&
-          (process.platform === 'darwin' ? key.meta : key.control) && key.code === 'KeyW') {
+          (platform === 'darwin' ? key.meta : key.control) && key.code === 'KeyW') {
         event.preventDefault()
-        close()
+        if (active === state) close()
       }
     })
     for (const name of ['will-navigate', 'will-frame-navigate', 'will-redirect', 'will-attach-webview'])

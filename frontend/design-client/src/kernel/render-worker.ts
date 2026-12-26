@@ -4589,9 +4589,9 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
           // Claiming this lease must never enqueue another authored raster.
           if (interactionColdBootstrap) throw Error('LOCAL_BOOTSTRAP_UNAVAILABLE')
           if (interactionRetainedBoardStandby) throw Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
-          // Draw the consumed first move directly on the exact local lattice.
-          // The cold gesture still owes no cache fill or unchanged capture.
-          if (firstMovedCapture) scene!.skipInteractionCacheFill = true
+          // First input and Windows backdrop warmup must not block release on speculative cache fills.
+          const warmBackdrop = interactionClippedIdleCapture && !interactionClippedBoard && coldStartProgramsEnabled()
+          if (firstMovedCapture || warmBackdrop && scene?.nativeInteraction && executionPolicy.desktopDisplay) scene!.skipInteractionCacheFill = true
           await hydrateImages(scene!)
           const previewReadback = !!(request.png || request.readback || (!!color && !gpu.driver.hdr && !((retainInteraction || displayCanvas) && backend === 'webgpu')))
           // Bind the canonical source before allocating or submitting the gesture texture.

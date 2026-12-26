@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import { closeSync, constants, copyFileSync, cpSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, rmSync, statSync, unlinkSync, writeSync } from 'node:fs'
+import { closeSync, constants, copyFileSync, cpSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, rmSync, unlinkSync, writeSync } from 'node:fs'
 import path from 'node:path'
 import { renameWithRetrySync } from './atomic-replace.mjs'
 
@@ -27,14 +27,14 @@ function durableMtime(dir) {
     )
     if (stem || name === 'window-state-v1.json') {
       durable = true
-      latest = Math.max(latest, statSync(file).mtimeMs)
-    } else if (name === 'recovery-v1') {
+      latest = Math.max(latest, lstatSync(file).mtimeMs)
+    } else if (name === 'recovery-v1' && lstatSync(file).isDirectory()) {
       // The newest recovery write proxies for profile activity; an unreadable
       // recovery directory cannot disqualify the databases beside it.
       try {
         for (const child of readdirSync(file)) {
           durable = true
-          latest = Math.max(latest, statSync(path.join(file, child)).mtimeMs)
+          latest = Math.max(latest, lstatSync(path.join(file, child)).mtimeMs)
         }
       } catch {
         /* keep whatever the databases alone prove */
@@ -56,7 +56,7 @@ export function planLegacyUserDataMigration({
   if (existsSync(path.join(userData, LEGACY_MIGRATION_MARKER))) return null
   const candidates = productNames
     .map((name) => path.join(appData, name))
-    .filter((dir) => existsSync(dir))
+    .filter((dir) => lstatSync(dir, { throwIfNoEntry: false })?.isDirectory())
     .map((dir) => ({ dir, mtime: durableMtime(dir) }))
     .filter((candidate) => candidate.mtime > -Infinity)
     .sort((a, b) => b.mtime - a.mtime)
@@ -114,7 +114,7 @@ function assertLegacySource(from, kind) {
   if (stat.isSymbolicLink()) {
     throw Object.assign(new Error('Legacy migration source must not be a symbolic link'), { code: 'ELOOP' })
   }
-  if (kind === 'dir') {
+  if (kind === 'dir' || (kind === 'any' && stat.isDirectory())) {
     if (!stat.isDirectory()) throw Object.assign(new Error('Legacy migration source is not a directory'), { code: 'EINVAL' })
     for (const name of readdirSync(from)) assertLegacySource(path.join(from, name), 'any')
   } else if (kind === 'file') {
@@ -141,6 +141,7 @@ export function runLegacyUserDataMigration(plan) {
       const stagePath = path.join(stagingRoot, String(index))
       if (entry.kind === 'dir') cpSync(entry.from, stagePath, { recursive: true, force: false, errorOnExist: true })
       else copyFileSync(entry.from, stagePath, constants.COPYFILE_EXCL)
+      if (entry.kind === 'dir') assertLegacySource(stagePath, 'dir')
       staged.push({ entry, stagePath })
     }
     for (const { entry, stagePath } of staged) {

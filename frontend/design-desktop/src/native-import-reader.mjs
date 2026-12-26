@@ -6,9 +6,10 @@ import { applyWindowProgress } from './window-integration.mjs'
 export function createNativeImportReader({ app, workspaceRoots, largeDocuments, IMPORT_INPUT_MAX_BYTES, IMPORT_IMAGE_EXTENSIONS, IMPORT_DESIGN_EXTENSIONS, RASTER_IMPORT_BYTE_LIMIT, SVG_IMPORT_BYTE_LIMIT, IMPORT_FONT_EXTENSIONS, IMPORT_FONT_BYTE_LIMIT, getWindow, profileRoots }) {
   async function assertNoAncestorSymlinks(targetDir) {
     let current = path.resolve(targetDir)
-    for (let depth = 0; depth < 128; depth++) {
+    for (let depth = 0; ; depth++) {
       const parent = path.dirname(current)
-      if (parent === current) break
+      if (parent === current) return
+      if (depth >= 128) throw Object.assign(new Error('Selected path is too deep'), { code: 'INVALID_PATH' })
       const allowMacOsRootSymlink = process.platform === 'darwin' && (current === '/var' || current === '/tmp')
       if (!allowMacOsRootSymlink) {
         const info = await lstat(current)
@@ -87,6 +88,9 @@ export function createNativeImportReader({ app, workspaceRoots, largeDocuments, 
       throw Object.assign(new Error('Selected path is not a regular file'), { code: 'INVALID_PATH' })
     }
     const fileSize = Number(info.size)
+    if (!Number.isSafeInteger(fileSize) || fileSize < 0) {
+      throw Object.assign(new Error('Invalid file size'), { code: 'INVALID_PATH' })
+    }
     if (useFileBackedSource(extension, fileSize)) {
       const opened = await largeDocuments.open(undefined, verified)
       if (opened?.status === 'ok') return { status: 'ok', kind: 'large', displayName: path.basename(verified), large: opened, resolvedPath: verified }
