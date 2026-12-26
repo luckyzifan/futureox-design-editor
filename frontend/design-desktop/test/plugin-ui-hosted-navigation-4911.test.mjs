@@ -715,3 +715,32 @@ test('#6929 forceCloseWindow uses direct destroy without close() race, drains we
   assert.deepEqual(reported, ['plugin-ui-render-gone'])
   host.close()
 })
+
+test('identical plugin documents have independent lifetimes and window-scoped navigation', async t => {
+  const windows = []
+  const { session, policies } = makeSession()
+  const host = createPluginUiHost({
+    BrowserWindow: makeWindowClass({ onLoad: win => { win.webContents.id = windows.push(win) } }),
+    session, ipcMain: { on() {}, handle() {} }, preloadPath: '/plugin-ui-preload.cjs', send() {},
+  })
+  t.after(() => host.close())
+  const options = { html: '<p>shared</p>', title: 'Safe\u202egnp.exe' }
+  await host.open({ ...options, pluginKey: 'k1' })
+  await host.open({ ...options, pluginKey: 'k2' })
+  assert.equal(windows[0].url, windows[1].url)
+  host.close('k1')
+  const check = (webContentsId, url, cancel) => {
+    let decision
+    policies.request({ url, resourceType: 'mainFrame', webContentsId }, result => { decision = result })
+    assert.deepEqual(decision, { cancel })
+  }
+  check(2, windows[1].url, false)
+  check(1, windows[1].url, true)
+  assert.doesNotMatch(windows[1].options.title, /\p{Bidi_Control}/u)
+  await host.open({ html: '<p>different</p>', pluginKey: 'k3' })
+  check(3, windows[1].url, true)
+  check(3, windows[2].url, false)
+  assert.throws(() => host.open({ ...options, pluginKey: 'k3', maxUiBytes: 2, allowedDomains: ['api.example.org'] }),
+    { code: 'PLUGIN_UI_TOO_LARGE' })
+  assert.equal(windows[2].destroyed, false)
+})
