@@ -82,7 +82,7 @@ try {
     })
   }, output)
   await page.locator('.editor-header button.brand').click()
-  await page.getByRole('button', { name: '导出 Sketch（兼容格式）', exact: true }).click()
+  await page.getByRole('menuitem', { name: '导出 Sketch（兼容格式）', exact: true }).click()
   await expect.poll(async () => {
     try { return pagesOf(await readFile(output))[0].layers.some(layer => layer.name === renamed) }
     catch { return false }

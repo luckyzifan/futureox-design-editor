@@ -61,7 +61,7 @@ export function parseHex(color: string): [number, number, number] | null {
 }
 
 export function formatHex(rgb: readonly [number, number, number]): string {
-  return '#' + rgb.map(value => Math.round(Math.max(0, Math.min(255, value))).toString(16).padStart(2, '0')).join('')
+  return '#' + rgb.map(value => Math.round(Math.max(0, Math.min(255, finite(value) ? value : 0))).toString(16).padStart(2, '0')).join('')
 }
 
 function hueOf(max: number, r: number, g: number, b: number, span: number) {
@@ -204,6 +204,7 @@ export function notationChannels(hex: string, notation: ChannelNotation): [numbe
 }
 
 export function applyNotationChannel(hex: string, notation: ChannelNotation, index: number, raw: number): string {
+  if (!finite(raw) || index < 0 || index > 2) return hex
   const channels = notationChannels(hex, notation)
   // An unchanged channel must return the authored value verbatim. Round-tripping
   // through HSB/HSL/OKLCH and back can otherwise shift the last hex digit.
@@ -352,18 +353,22 @@ export function formatUnit(value: number) {
 }
 
 export function formatPickerColor(space: PickerSpace, rgb: readonly [number, number, number], depth: ChannelDepth | 'full', alpha?: number, documentSpace = 'srgb') {
-  const channels = (depth === 'full' ? rgb.map(channel => Math.min(1, Math.max(0, channel))) : rgb.map(channel => quantizeUnit(channel, depth))) as [number, number, number]
-  if (space === 'srgb' && documentSpace === 'srgb' && depth === 8 && alpha === undefined) {
+  const channels = (depth === 'full'
+    ? rgb.map(channel => finite(channel) ? Math.min(1, Math.max(0, channel)) : 0)
+    : rgb.map(channel => quantizeUnit(finite(channel) ? channel : 0, depth))) as [number, number, number]
+  const safeAlpha = alpha === undefined ? undefined : finite(alpha) ? Math.min(1, Math.max(0, alpha)) : undefined
+  if (space === 'srgb' && documentSpace === 'srgb' && depth === 8 && safeAlpha === undefined) {
     return formatHex([channels[0] * 255, channels[1] * 255, channels[2] * 255])
   }
   const text = channels.map(formatUnit).join(' ')
-  return alpha === undefined ? `color(${space} ${text})` : `color(${space} ${text} / ${formatUnit(alpha)})`
+  return safeAlpha === undefined ? `color(${space} ${text})` : `color(${space} ${text} / ${formatUnit(safeAlpha)})`
 }
 
 /** Full-precision color() formatter without clamping extended-range channels. */
 function formatExtendedPickerColor(space: PickerSpace, rgb: readonly [number, number, number], alpha?: number) {
   const text = rgb.map(formatUnit).join(' ')
-  return alpha === undefined ? `color(${space} ${text})` : `color(${space} ${text} / ${formatUnit(alpha)})`
+  const safeAlpha = alpha === undefined ? undefined : finite(alpha) ? Math.min(1, Math.max(0, alpha)) : undefined
+  return safeAlpha === undefined ? `color(${space} ${text})` : `color(${space} ${text} / ${formatUnit(safeAlpha)})`
 }
 
 export function pickerCss(parsed: PickerColor) {
@@ -391,7 +396,13 @@ export type GamutMark = { space: PickerSpace | 'hdr'; label: 'P3' | 'sRGB' | 'HD
 export function gamutMark(color: string, documentSpace?: string): GamutMark | null {
   if (documentSpace !== 'display-p3' && HEX_COLOR.test(color)) return null
   const parsed = documentPickerColor(color, documentSpace)
-  if (!parsed) return /^color\(/i.test(color.trim()) ? { space: 'hdr', label: 'HDR', out: false } : null
+  if (!parsed) {
+    const trimmed = color.trim()
+    return /^color\(/i.test(trimmed) && validColor(trimmed, true)
+      ? { space: 'hdr', label: 'HDR', out: false }
+      : null
+  }
+  if (!parsed.editable) return { space: 'hdr', label: 'HDR', out: false }
   const hexLike = parsed.space === 'srgb' && isOpaqueAlpha(parsed.alpha) && inferChannelDepth(parsed.rgb) === 8
   if (hexLike) return null
   return {
@@ -418,7 +429,7 @@ export function commitPaintReadout(text: string, previous: string, documentSpace
   const hexRgb = entry ? parseHex(entry.color) : null
   const prior = documentPickerColor(previous, documentSpace)
   if (hexRgb) {
-    if (prior && /^color\(/i.test(previous.trim()) && (prior.space === 'srgb' || prior.alpha !== undefined)) {
+    if (prior && /^color\(/i.test(previous.trim())) {
       const srgb: [number, number, number] = [hexRgb[0] / 255, hexRgb[1] / 255, hexRgb[2] / 255]
       const encoded = prior.space === 'srgb' ? srgb : convertEncoded(srgb, 'srgb', prior.space)
       const depth = prior.space === 'srgb' ? 8 : 'full'
@@ -426,7 +437,16 @@ export function commitPaintReadout(text: string, previous: string, documentSpace
     }
     return entry!.color
   }
-  if (/^color\(/i.test(trimmed)) return trimmed
+  if (/^color\(/i.test(trimmed)) {
+    if (validColor(trimmed, true)) return trimmed
+    const parsed = parseCssFunctionColor(trimmed)
+    if (parsed) {
+      return parsed.editable
+        ? formatPickerColor(parsed.space, parsed.rgb, inferChannelDepth(parsed.rgb), parsed.alpha, documentSpace)
+        : formatExtendedPickerColor(parsed.space, parsed.rgb, parsed.alpha)
+    }
+    return previous
+  }
   const parts = trimmed.split(/[\s,]+/)
   if (parts.length === 3 && parts.every(part => /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(part))) {
     const rgb = parts.map(Number) as [number, number, number]
@@ -477,16 +497,18 @@ export function notationReadout(color: string, notation: ChannelNotation, depth:
 }
 
 export function colorWithRgbChannel(color: string, index: number, raw: number, depth: ChannelDepth, documentSpace?: string) {
+  if (!finite(raw) || index < 0 || index > 2) return color
   const parsed = documentPickerColor(color, documentSpace)
-  if (!parsed?.editable || index < 0 || index > 2) return color
+  if (!parsed?.editable) return color
   const rgb = [...parsed.rgb] as [number, number, number]
   rgb[index] = depth === 8 ? Math.min(255, Math.max(0, Math.round(raw))) / 255 : Math.min(1, Math.max(0, raw))
   return formatPickerColor(parsed.space, rgb, depth, parsed.alpha, documentSpace)
 }
 
 export function colorWithNotation(color: string, notation: Exclude<ChannelNotation, 'RGB'>, index: number, raw: number, depth: ChannelDepth, documentSpace?: string, fallbackHue?: number) {
+  if (!finite(raw) || index < 0 || index > 2) return color
   const parsed = documentPickerColor(color, documentSpace)
-  if (!parsed?.editable || index < 0 || index > 2) return color
+  if (!parsed?.editable) return color
   if (notation === 'OKLCH') {
     const oklch = encodedRgbToOklch(parsed.rgb, parsed.space)
     const limits = [100, 0.4, 360] as const
@@ -604,24 +626,51 @@ function parseCssFunctionColor(text: string): PickerColor | null {
   if (!match) return null
   const fn = match[1].toLowerCase(), body = match[2].trim()
   const slash = body.indexOf('/')
+  const hasComma = body.includes(',')
+  if (slash >= 0 && hasComma) return null
   const alpha = cssAlpha(slash >= 0 ? body.slice(slash + 1) : undefined)
   if (slash >= 0 && alpha === undefined) return null
   const main = (slash >= 0 ? body.slice(0, slash) : body).trim()
-  const tokens = main.split(/[\s,]+/).filter(Boolean)
+  if (!main) return null
   if (fn === 'color') {
+    if (hasComma) return null
+    const tokens = main.split(/\s+/).filter(Boolean)
     if (tokens.length !== 4 || !['srgb', 'display-p3'].includes(tokens[0].toLowerCase())) return null
     const channels = tokens.slice(1).map(token => cssScaled(token, 0.01))
     if (channels.some(channel => channel === undefined || Math.abs(channel) > 65504)) return null
     const rgb = channels as [number, number, number]
     return { space: tokens[0].toLowerCase() as PickerSpace, rgb, alpha, editable: rgb.every(channel => channel >= 0 && channel <= 1) }
   }
+  if (fn === 'oklch') {
+    if (hasComma) return null
+    const tokens = main.split(/\s+/).filter(Boolean)
+    // oklch(L C H): L is 0..1 or a percentage, C is 0..0.4 or a percentage of
+    // that reference range (CSS Color 4: 100% chroma = 0.4), H is an angle.
+    if (tokens.length !== 3) return null
+    const lightness = cssScaled(tokens[0], 0.01)
+    const chroma = cssScaled(tokens[1], 0.4 / 100)
+    const hue = cssAngleDegrees(tokens[2])
+    if (lightness === undefined || chroma === undefined || hue === undefined || chroma < 0) return null
+    const linear = oklchToLinearSrgb(lightness, chroma, hue)
+    if (!linear.every(finite)) return null
+    const picked = oklchToPickerColor(lightness, chroma, hue)
+    if (!picked.rgb.every(channel => finite(channel) && Math.abs(channel) <= 65504)) return null
+    return { ...picked, alpha }
+  }
+  // rgb/rgba/hsl/hsla: either legacy comma-separated (3 or 4 args, no `/`)
+  // or modern space-separated (3 args, optional `/ alpha`, no `,`).
+  let tokens: string[]
+  if (hasComma) {
+    tokens = main.split(',').map(part => part.trim())
+    if ((tokens.length !== 3 && tokens.length !== 4) || tokens.some(token => !token || /\s/.test(token))) return null
+  } else {
+    tokens = main.split(/\s+/).filter(Boolean)
+    if (tokens.length !== 3) return null
+  }
+  const legacyAlpha = tokens.length === 4 ? cssAlpha(tokens[3]) : alpha
+  if (tokens.length === 4 && legacyAlpha === undefined) return null
   if (fn === 'rgb' || fn === 'rgba') {
-    const channels = tokens.slice(0, 3)
-    if (channels.length !== 3) return null
-    const legacyAlpha = tokens.length === 4 ? cssAlpha(tokens[3]) : alpha
-    if (tokens.length === 4 && legacyAlpha === undefined) return null
-    if (tokens.length > 4) return null
-    const rgb = channels.map(token => cssScaled(token, 2.55))
+    const rgb = tokens.slice(0, 3).map(token => cssScaled(token, 2.55))
     if (rgb.some(channel => channel === undefined || channel < 0 || channel > 255)) return null
     return {
       space: 'srgb',
@@ -630,29 +679,12 @@ function parseCssFunctionColor(text: string): PickerColor | null {
       editable: true,
     }
   }
-  if (fn === 'hsl' || fn === 'hsla') {
-    if (tokens.length !== 3 && tokens.length !== 4) return null
-    const legacyAlpha = tokens.length === 4 ? cssAlpha(tokens[3]) : alpha
-    if (tokens.length === 4 && legacyAlpha === undefined) return null
-    const hue = cssAngleDegrees(tokens[0])
-    const saturation = cssScaled(tokens[1], 1)
-    const lightness = cssScaled(tokens[2], 1)
-    if (hue === undefined || saturation === undefined || lightness === undefined) return null
-    const rgb = hslToRgb(hue, saturation / 100, lightness / 100).map(channel => channel / 255) as [number, number, number]
-    return { space: 'srgb', rgb, alpha: legacyAlpha, editable: true }
-  }
-  // oklch(L C H): L is 0..1 or a percentage, C is 0..0.4 or a percentage of
-  // that reference range (CSS Color 4: 100% chroma = 0.4), H is an angle.
-  if (tokens.length !== 3) return null
-  const lightness = cssScaled(tokens[0], 0.01)
-  const chroma = cssScaled(tokens[1], 0.4 / 100)
-  const hue = cssAngleDegrees(tokens[2])
-  if (lightness === undefined || chroma === undefined || hue === undefined || chroma < 0) return null
-  const linear = oklchToLinearSrgb(lightness, chroma, hue)
-  if (!linear.every(finite)) return null
-  const picked = oklchToPickerColor(lightness, chroma, hue)
-  if (!picked.rgb.every(channel => finite(channel) && Math.abs(channel) <= 65504)) return null
-  return { ...picked, alpha }
+  const hue = cssAngleDegrees(tokens[0])
+  const saturation = cssScaled(tokens[1], 1)
+  const lightness = cssScaled(tokens[2], 1)
+  if (hue === undefined || saturation === undefined || lightness === undefined) return null
+  const rgb = hslToRgb(hue, saturation / 100, lightness / 100).map(channel => channel / 255) as [number, number, number]
+  return { space: 'srgb', rgb, alpha: legacyAlpha, editable: true }
 }
 
 export function parseCssColorEntry(text: string, previous: string, depth: ChannelDepth, documentSpace?: string) {
