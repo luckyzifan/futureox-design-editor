@@ -1,3 +1,4 @@
+import { useEditorReadOnly } from './editor-selectors'
 import { useSyncExternalStore } from 'react'
 import { isProtectedPage } from './fig-document'
 import { AppSelect } from './AppSelect'
@@ -24,6 +25,7 @@ export function CanvasFreehandToolbar({
   variant?: 'overlay' | 'dock'
 }) {
   const blocked = () => editor.readOnly || isProtectedPage(editor.state.doc, editor.state.page)
+  useEditorReadOnly(editor)
   const readOnly = useSyncExternalStore(editor.subscribe, blocked)
   if (readOnly || !freehandToolIds.has(state.tool)) return null
   const activeTool = state.tool as FreehandTool

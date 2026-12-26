@@ -1,3 +1,4 @@
+import { useEditorReadOnly } from './editor-selectors'
 import { createPortal } from 'react-dom'
 import { isProtectedPage } from './fig-document'
 import { isNodeOnProtectedPage } from './protected-page-guard'
@@ -50,6 +51,7 @@ function blockedTarget(editor: Editor, nodeId: string) {
 
 export function BitmapEditOverlay(props: BitmapProps) {
   const {editor, node} = props
+  useEditorReadOnly(editor)
   const blocked = useSyncExternalStore(editor.subscribe, () => blockedTarget(editor, node.id))
   return blocked ? null : <BitmapEditor key={JSON.stringify([editor.sessionGeneration,editor.state.page,node.id,props.paintId])} {...props} />
 }

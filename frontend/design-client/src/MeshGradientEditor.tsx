@@ -1,3 +1,4 @@
+import { useEditorReadOnly } from './editor-selectors'
 import { useContext, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { ColorInput } from './ColorInput'
 import { NumberField } from './fields'
@@ -365,6 +366,7 @@ export function MeshGradientEditor({
   const activePreset = chosenPreset ?? detectPreset(displayMesh, colorSettings)
   const resolvedTargetNodeId = nodeId ?? (editor ? findMeshTarget(editor, mesh, { nodeId, channel, paintId })?.nodeId : undefined)
   const editingBlocked = () => isMeshEditingBlocked(editorRef.current, resolvedTargetNodeId)
+  useEditorReadOnly(editor)
   const blocked = useSyncExternalStore(editor?.subscribe ?? (() => () => {}), editingBlocked)
   const occupied = () => editingBlocked() || !!editorRef.current?.interactionActive || !!draggingRef.current
   // A numeric scrub already owns an editor transaction. Typed values and

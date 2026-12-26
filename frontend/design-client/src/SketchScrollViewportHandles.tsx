@@ -1,7 +1,7 @@
 import { isProtectedPage } from './fig-document'
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { worldToScreen, type CanvasCamera, type CanvasSize } from './canvas-camera'
-import { useEditorPanelSlice } from './editor-selectors'
+import { useEditorPanelSlice, useEditorReadOnly } from './editor-selectors'
 import type { Editor } from './engine'
 import { apply, inverse, worldMatrix } from './geometry'
 import type { Matrix, Point } from './model'
@@ -25,6 +25,7 @@ export function SketchScrollViewportHandles({ editor, view, size, visible, uiMod
   editor: Editor; view: CanvasCamera; size: CanvasSize; visible: boolean; uiMode?: 'figma' | 'sketch'
 }) {
   const { tr } = useProfessionalDialogText()
+  const readOnly = useEditorReadOnly(editor)
   const panel = useEditorPanelSlice(editor, state => ({
     doc: state.doc, page: state.page, selection: state.selection, tool: state.tool, readOnly:editor.readOnly,
   }))
@@ -53,13 +54,13 @@ export function SketchScrollViewportHandles({ editor, view, size, visible, uiMod
       press.current = undefined
     }
   }, [])
-  useEffect(clear, [session, visible, uiMode, panel.readOnly, panel.page, panel.doc, panel.selection, panel.tool, view.x, view.y, view.zoom])
+  useEffect(clear, [session, visible, uiMode, readOnly, panel.readOnly, panel.page, panel.doc, panel.selection, panel.tool, view.x, view.y, view.zoom])
 
   const id = panel.selection.length === 1 ? panel.selection[0] : undefined
   const frame = id ? panel.doc.nodes[id] : undefined
   const custom = frame ? sketchViewport(panel.doc, frame) : undefined
   const scrollSize = frame ? sketchScrollViewportSize(panel.doc, frame) : undefined
-  if (panel.readOnly || editor.readOnly || isProtectedPage(panel.doc,panel.page) || !visible || uiMode !== 'sketch' || panel.tool !== 'select' || !frame || frame.locked || frame.instanceOrigin || !scrollSize) return null
+  if (readOnly || panel.readOnly || editor.readOnly || isProtectedPage(panel.doc,panel.page) || !visible || uiMode !== 'sketch' || panel.tool !== 'select' || !frame || frame.locked || frame.instanceOrigin || !scrollSize) return null
   const parents = editor.parentMap(panel.doc)
   for (let parent = parents.get(frame.id); parent; parent = parents.get(parent)) {
     if (panel.doc.nodes[parent]?.locked) return null

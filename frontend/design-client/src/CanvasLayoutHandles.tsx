@@ -1,7 +1,7 @@
 import { isProtectedPage } from './fig-document'
 import { utilityAction, runUtilityAction, ActionSource, CanvasAction, ActionReason, type UtilityAction } from './canvas-utility-action'
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
-import { useEditorPanelSlice } from './editor-selectors'
+import { useEditorPanelSlice, useEditorReadOnly } from './editor-selectors'
 import type {Editor} from './engine'
 import { LAYOUT_GAP_LIMIT, defaultSizing, type AutoLayout, type Matrix, type Point, type Sizing } from './model'
 import { layoutGapMinimum } from './interface-layout'
@@ -24,6 +24,7 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
   const {tr}=useProfessionalDialogText()
   const devMode = useFigmaDevMode()
   const devInspect = uiMode === 'figma' && devMode
+  const readOnly = useEditorReadOnly(editor)
   const panel = useEditorPanelSlice(
     editor,
     state => ({
@@ -48,7 +49,7 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
   const gridParent = parentId ? panel.doc.nodes[parentId] : undefined
   const selectedGridChild = !!(id && n && !n.sizing?.absolute && gridParent?.layout?.mode === 'grid' && !gridParent.instanceOrigin && !gridParent.instance)
   const cancel=()=>{const a=active.current;const gd=activeGridDrag.current;const sd=activeGridSpanDrag.current;active.current=null;activeGridDrag.current=null;activeGridSpanDrag.current=null;setFeedback(null);setGridReadout(null);if((a&&a.session===editor.sessionGeneration&&a.page===editor.state.page)||(gd&&gd.session===editor.sessionGeneration&&gd.page===editor.state.page)||(sd&&sd.session===editor.sessionGeneration&&sd.page===editor.state.page))editor.cancel();a?.action.cancel()}
-  useEffect(()=>{cancel();setInput(null);setHoverKey(null);setHoverDividerKey(null);setHoverEmptyCell(null)},[editor.sessionGeneration,panel.page,id,panel.tool,uiMode,devInspect,panel.readOnly])
+  useEffect(()=>{cancel();setInput(null);setHoverKey(null);setHoverDividerKey(null);setHoverEmptyCell(null)},[editor.sessionGeneration,panel.page,id,panel.tool,uiMode,devInspect,readOnly,panel.readOnly])
   useEffect(()=>{const key=(e:KeyboardEvent)=>{if(!e.defaultPrevented&&!e.isComposing&&e.keyCode!==229&&e.key==='Escape'&&(active.current||activeGridDrag.current||activeGridSpanDrag.current||input)){e.preventDefault();e.stopImmediatePropagation();cancel();setInput(null)}};const blur=()=>{cancel();setHoverKey(null);setHoverDividerKey(null);setHoverEmptyCell(null)};window.addEventListener('keydown',key,true);window.addEventListener('blur',blur);return()=>{window.removeEventListener('keydown',key,true);window.removeEventListener('blur',blur)}},[editor,input])
   useEffect(()=>{
     if(!input)return
@@ -75,7 +76,7 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
   const sketchPadding = useSketchPaddingState(uiMode === 'sketch' ? editor : undefined, uiMode === 'sketch' ? id ?? undefined : undefined, n?.layout)
   const paddingMode = uiMode !== 'sketch' ? undefined : sketchPadding.link ? 'paired' : sketchPadding.individual ? 'individual' : 'unpaired'
   if (panel.tool !== 'select') return null
-  if (panel.readOnly || editor.readOnly || isProtectedPage(panel.doc,panel.page) || devInspect) return null
+  if (readOnly || panel.readOnly || editor.readOnly || isProtectedPage(panel.doc,panel.page) || devInspect) return null
   if (!id || !n) return null
   if (n.locked) return null
   if (parentMap) {

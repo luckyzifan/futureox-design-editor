@@ -1,3 +1,4 @@
+import { useEditorReadOnly } from './editor-selectors'
 import { useProfessionalDialogText } from './professional-dialog-messages'
 import { isProtectedPage } from './fig-document'
 import { NumericDraftControl } from './NumericDraftControl'
@@ -23,6 +24,7 @@ export function FramePresetPanel({editor,onClose,intent='create'}:{editor:Editor
   const [session] = useState(() => ({generation:editor.sessionGeneration,page:editor.state.page,frame:intent==='apply'?editor.state.selection[0]:undefined}))
   const dialog = useRef<HTMLElement>(null), backdrop = useRef<HTMLDivElement>(null), search = useRef<HTMLInputElement>(null)
   const blocked = () => editor.readOnly || isProtectedPage(editor.state.doc, editor.state.page)
+  useEditorReadOnly(editor)
   const readOnly = useSyncExternalStore(editor.subscribe, blocked)
   useModalOwnership(backdrop, search)
   const title = text(intent === 'apply' ? (sketch ? '选择模板' : '画框尺寸预设') : '设备与尺寸画板')
