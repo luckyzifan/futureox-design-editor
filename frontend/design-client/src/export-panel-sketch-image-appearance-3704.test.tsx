@@ -111,3 +111,29 @@ test('#3704 panel Sketch selection export offers the localized preserve-appearan
   expect(appearanceExport).not.toHaveBeenCalled()
   expect(JSON.stringify(editor!.state.doc)).toBe(before)
 })
+
+test.each(['discard', 'bake'] as const)('Sketch %s exposes the secondary refusal without leaving a retry loop', async fallback => {
+  mountEditor()
+  const id = editor!.state.selection[0]
+  const detail = fallback === 'discard' ? 'Sketch export cannot preserve the clipping component set' : 'Sketch export cannot represent scaled or sheared affine placement'
+  const failure = new Error(detail + ' on layer `' + id + '`')
+  const report = vi.spyOn(workers, 'exportSketchReportInWorker').mockRejectedValue(failure)
+  const secondary = new Error('Sketch export cannot preserve the clipping component set on layer `' + id + '`')
+  const bake = vi.spyOn(workers, 'exportSketchBakedInWorker').mockRejectedValue(secondary)
+  await act(async () => root!.render(<ExportPanel editor={editor!} onClose={vi.fn()} />))
+  await chooseSketchFormat()
+  const before = editor!.authoredDocument
+  await act(async () => { buttonByText(panel(), '导出选区为 Sketch…').click() })
+  const dialog = () => document.querySelector<HTMLElement>('[aria-label="Sketch 导出已被拒绝"]')
+  await vi.waitFor(() => expect(dialog()).toBeTruthy())
+  await act(async () => { dialog()!.querySelector<HTMLButtonElement>('button.primary')!.click() })
+  expect(report).toHaveBeenCalledTimes(fallback === 'discard' ? 2 : 1)
+  expect(bake).toHaveBeenCalledTimes(fallback === 'bake' ? 1 : 0)
+  expect(dialog()).toBeNull()
+  const message = panel().querySelector('footer [role="status"]')?.textContent
+  expect(message).toContain('兼容副本')
+  expect(message).toContain('组件集')
+  expect(message).not.toContain('缩放或斜切')
+  expect(message).not.toContain('也可以选择')
+  expect(editor!.authoredDocument).toBe(before)
+})
