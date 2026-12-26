@@ -603,3 +603,24 @@ describe('Issue #1510: Main-Canvas Shape Builder, Paint/Stroke Inputs & Cancella
     session.dispose()
   })
 })
+
+test('#7739 shape builder ignores menu Enter, composition Escape and unmounts on read-only', async () => {
+  const doc = blank('Shape builder ownership')
+  const a = node('rectangle', 0, 0, 100, 100)
+  doc.nodes[a.id] = a
+  doc.pages[0].children = [a.id]
+  const editor = makeEditor(doc)
+  editor.select([a.id])
+  editor.set({ tool: 'shape-builder' })
+  const render = () => root.render(<><button role="menu" /><ShapeBuilderCanvasOverlay editor={editor} view={editor.state.view} size={{width:800,height:600}} /></>)
+  await act(async () => render())
+  expect(document.querySelector('[data-testid="shape-builder-canvas-svg"]')).not.toBeNull()
+  await act(async () => {
+    document.querySelector('[role="menu"]')!.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key:'Enter', bubbles:true }))
+    window.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key:'Escape', isComposing:true }))
+  })
+  expect(editor.state.tool).toBe('shape-builder')
+  editor.setMutationRestriction('Viewer')
+  await act(async () => render())
+  expect(document.querySelector('[data-testid="shape-builder-canvas-svg"]')).toBeNull()
+})

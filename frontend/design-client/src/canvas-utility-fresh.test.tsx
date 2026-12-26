@@ -471,3 +471,24 @@ test('Sketch multi-gap drag updates the grabbed second gap without an index race
   })
   expect(shapes.map(shape => editor.state.doc.nodes[shape.id].transform[4])).toEqual([0, 60, 130])
 })
+
+test('#7760 child capture loss rolls back smart spacing and ignores a different pointer', async () => {
+  const {CanvasSmartSelection} = await import('./CanvasSmartSelection')
+  const nodes = [20,80,140].map(x => node('rectangle',x,20,40,40))
+  editor.change('fixture',d=>{ for (const n of nodes) { d.nodes[n.id] = n; d.pages[0].children.push(n.id) } })
+  editor.select(nodes.map(n=>n.id))
+  const before = editor.state.doc
+  await act(async()=>root.render(<CanvasSmartSelection editor={editor} view={view} size={size} visible />))
+  await hoverSmart(70,40)
+  const handle = host.querySelector('[data-testid=smart-gap-x]')!
+  const lost = (pointerId:number) => {
+    const ev = new dom.window.Event('lostpointercapture', {bubbles:false})
+    Object.defineProperty(ev,'pointerId',{value:pointerId})
+    handle.dispatchEvent(ev)
+  }
+  await act(async()=>{fire(handle,'pointerdown',70,40);fire(handle,'pointermove',90,40);lost(2)})
+  expect(editor.interactionActive).toBe(true)
+  await act(async()=>lost(1))
+  expect(editor.interactionActive).toBe(false)
+  expect(editor.state.doc).toEqual(before)
+})
