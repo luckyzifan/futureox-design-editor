@@ -242,7 +242,10 @@ function BitmapEditor({ editor, node, paintId, imageUri, initialBuffer, onClose 
     const steps = undo.current
     const limit = 32 * 1024 * 1024
     let held = steps.reduce((sum, item) => sum + item.bytes, 0)
-    while (steps.length && (steps.length >= 12 || held + bytes > limit)) held -= steps.shift()!.bytes
+    while (steps.length && (steps.length >= 12 || held + bytes > limit)) {
+      held -= steps[0].bytes
+      steps.shift()
+    }
     if (bytes <= limit) steps.push({buffer:pixels, mask, crop:cropAccum, dirty, bytes})
     setCanUndo(steps.length > 0)
     setSaveFailed(false)
