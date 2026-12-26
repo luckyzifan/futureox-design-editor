@@ -463,6 +463,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const residentWebgpuEditSync = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' &&
     renderExecutionPolicy.desktopDisplay && !renderExecutionPolicy.hdrCompositing &&
     presentationScopeMatches && presented.computeBackend === 'webgpu' && !rotationDomFallbackActive
+  const startupReference = presentationScopeMatches && !!presented.preparingGpu
+  const kernelEditSync = residentWebgpuEditSync || startupReference
   const progressiveBlurCanvas = renderExecutionPolicy.desktopDisplay && !renderExecutionPolicy.hdrCompositing &&
     presentationScopeMatches && presented.computeBackend === 'webgpu' && state.doc.rasterProfile === 'analytic' &&
     !state.doc.colorManagement && !!focusEffect?.visible && !!focusEffect.gradientBlur?.sketch && focusEffect.kind === 'background-blur'
@@ -477,10 +479,10 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const gpuPreviewAvailable = !canvasFilterEdit && !outlines && !!gpuMove.current?.covers(interactionDocument, state.selection, view)
   const exactRotation = drag.current?.kind === 'rotate' && !!drag.current.renderRotationRaster
   const vectorPreviewSupport = useMemo(() => ({ document: interactionDocument, pageId: state.page,
-    supported: !canvasFilterEdit && !residentWebgpuEditSync && !gpuPreviewAvailable && !exactRotation && !(interactionDocument.colorManagement && renderExecutionPolicy.hdrCompositing) && supportsEditPreview(interactionDocument, state.page) }),
-    [interactionDocument, state.page, residentWebgpuEditSync, gpuPreviewAvailable, canvasFilterEdit, exactRotation])
+    supported: !canvasFilterEdit && !kernelEditSync && !gpuPreviewAvailable && !exactRotation && !(interactionDocument.colorManagement && renderExecutionPolicy.hdrCompositing) && supportsEditPreview(interactionDocument, state.page) }),
+    [interactionDocument, state.page, kernelEditSync, gpuPreviewAvailable, canvasFilterEdit, exactRotation])
   const vectorPreviewSupported = vectorPreviewSupport.supported
-  const domEditPreviewSupported = !outlines && !canvasFilterEdit && !residentWebgpuEditSync && !gpuPreviewAvailable &&
+  const domEditPreviewSupported = !outlines && !canvasFilterEdit && !kernelEditSync && !gpuPreviewAvailable &&
     (vectorPreviewSupported || !screenPaper && !exactRotation && !!retainedMove.current?.covers(state.doc, state.selection, view))
   const editPreviewSupported = !canvasFilterEdit && (gpuPreviewAvailable || domEditPreviewSupported)
   const textPresentationDocument = useMemo(() => createTextPresentationDocument(state.doc, textEdit, textPreview), [state.doc, textEdit, textPreview])
@@ -1017,9 +1019,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       moveCallback.current(event)
       return
     }
-    // Show the latest pointer on the pixels already on screen before the
-    // frame callback does snapping, guides and the exact renderer. That work
-    // can miss the paint; the snapshot has to move in this event.
+    // Move the snapshot before the frame callback computes snapping and exact pixels.
     const pageRootFollow = !!active && active.followPlan !== null && active.ids.length === 1 &&
       editor.parentMap().get(active.ids[0]) === editor.state.page &&
       active.kind !== 'resize' && TRANSFORM_DRAGS.has(active.kind)
@@ -2159,7 +2159,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const liveTransformKind = ownedDrag
     ? (ownedDrag.kind === 'move' ? (ownedDrag.moved ? 'move' : undefined) : ownedDrag.kind)
     : activeTransformKind ?? undefined
-  const sketchMoveHideChrome = (uiMode === 'sketch' && liveTransformKind === 'move') || shouldHideCanvasUiDuringChanges(interfacePrefs, liveTransformKind, editor.propertyPreviewActive)
+  const sketchMoveHideChrome = (uiMode === 'sketch' && liveTransformKind === 'move' && !startupReference) || shouldHideCanvasUiDuringChanges(interfacePrefs, liveTransformKind, editor.propertyPreviewActive)
   const sketchRotateHideHandles = uiMode === 'sketch' && liveTransformKind === 'rotate'
   const quadState = useSyncExternalStore(subscribeQuadTransform, quadTransformSnapshot, quadTransformSnapshot)
   const quadTransformOpen = uiMode === 'sketch' && !!quadState && quadState.session === editor.sessionGeneration &&
@@ -2193,7 +2193,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const lineEndpointControl = !devInspect && canTransform && state.tool !== 'scale' && chromeSelected.length === 1 &&
     !!lineEndpointVertices(projectedNode(chromeDocument, chromeSelected[0].id))
   const showRotationOrigin = !quadTransformOpen && !hideSelection && !hidePanChrome && !sketchMoveHideChrome && canTransform && !editingBlur && !editingFade && !spatialPivot && !spatialOutline && !lineEndpointControl
-  const showTransformHandles = showRotationOrigin && !sketchRotateHideHandles
+  const showTransformHandles = showRotationOrigin && !sketchRotateHideHandles && !(startupReference && liveTransformKind === 'move')
   const showLineEndpoints = lineEndpointControl && showSelectionChrome && !sketchRotateHideHandles
   const showPixelGrid = !hidePanChrome && state.pixelGrid
   const titleEntries = useMemo(() => entries.filter(e => {
@@ -4489,7 +4489,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     const followHoldMs = cpuFrame ? 20_000 : 1_500
     const pureTranslation = matrix[0] === 1 && matrix[1] === 0 && matrix[2] === 0 && matrix[3] === 1 &&
       matrix.slice(0, 6).every(Number.isFinite)
-    if (!d.followPlan && d.kind === 'move' && d.ids.length === 1 && pureTranslation && d.leafFollow !== null && cpuFrame) {
+    if (!d.followPlan && d.kind === 'move' && d.ids.length === 1 && pureTranslation && d.leafFollow !== null && cpuFrame && !startupReference) {
       const source = d.sourceDocument || state.doc
       const listed = d.sourceEntries || entries
       if (d.leafFollow === undefined) {
@@ -5104,7 +5104,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         actionTrace.sample(d.actionToken, { poseFallbackReason: gpuMove.current.previewFailure() })
     }
     const retainedTransform = (retainsParents && movePreview?.patches ? movePreview.patches : patches)[d.ids[0]]?.transform
-    if (!outlines && !residentWebgpuEditSync && !d.cropFrame && !d.duplicating && !duplicateMove && d.ids.length === 1 && retainedTransform &&
+    if (!outlines && !kernelEditSync && !d.cropFrame && !d.duplicating && !duplicateMove && d.ids.length === 1 && retainedTransform &&
       (d.kind === 'move' && (retainsParents || canDeferRetainedMoveReparent(editor.state.doc, editor.state.page, d.ids[0], movePreview?.moveTarget, parents, placement?.force)) || d.kind === 'rotate' && !gestureFollow.current && !exactRotation) &&
       retainedMove.current?.apply(editor.state.doc, d.ids[0], retainedTransform, d.kind === 'rotate' ? transform : undefined)) {
       if (gestureFollow.current) { d.followPlan = null; d.leafFollow = null; dropGestureFollow() }; endGpuMove(); restoreGpuOverlays(); guidePoses.current.clear(); showMoveGuides(moveGuides)
@@ -6466,7 +6466,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       {!nativeSource&&!openingSource&&showStartup && <StartupPreview preview={startupPreview!} view={view} loading={loading} width={size.width} height={size.height}/>}
       {geometryReady && !gpuPreviewAvailable && cameraLeaf((camera, display) => <CanvasEditPreview document={editPreviewDocument} baseDocument={editPreviewBaseDocument} selection={state.selection} pageId={state.page}
         vectorSupport={vectorPreviewSupport} captureFrame={presented} epoch={editor.sessionGeneration} scene={interactionScene}
-        vectorSupported={vectorPreviewSupported} sourceHost={host} control={retainedMove} canCapture={!residentWebgpuEditSync && !sketchSquareGrid && !state.checkerboard && !!presentationScopeMatches && presented.document === state.doc && !presented.preview}
+        vectorSupported={vectorPreviewSupported} sourceHost={host} control={retainedMove} canCapture={!kernelEditSync && !sketchSquareGrid && !state.checkerboard && !!presentationScopeMatches && presented.document === state.doc && !presented.preview}
         view={display} requestedView={camera} size={size} visible={!!editPreviewVisible} inputAt={editInputAt.current}/>)}
       {domEditPreviewSupported && editPreviewVisible && <span className="canvas-edit-status" role="status">{chromeCopy.editPreviewRefining}</span>}
       {outlineScene && cameraLeaf((_, display) =>

@@ -20,6 +20,7 @@ vi.mock('./client', async (original) => {
 // Component transition boundary only. Children, workers, browser canvases and GPU
 // are not executed; the real desktop app covers what appears and when.
 function harness(component = KernelSurface) {
+  vi.stubGlobal('window', { devicePixelRatio: 2 })
   const slots: any[] = []
   let cursor = 0
   const hooks = {
@@ -51,8 +52,37 @@ function frame(props: SurfaceProps, computeBackend: 'cpu' | 'webgpu'): Presented
   return { ...props, epoch: props.presentationEpoch || 0, pixelRatio: 2, managed: false, computeBackend }
 }
 
+test('covered GPU cannot take moves from the displayed CPU reference or certify a drag sample', () => {
+  launch.reference = true
+  const render = harness(), props = canvas()
+  const interaction: NonNullable<SurfaceProps['interaction']> = {
+    document: props.document, selection: ['leaf'], epoch: 0, active: true, gestureKind: 'move',
+    control: { current: null }, onReady: vi.fn(),
+  }
+  child(render(props), ReferenceSurface).props.onPresentation(frame(props, 'cpu'))
+  const move = { ...props, document: { ...props.document }, interaction }
+  let tree = render(move)
+  expect(child(tree, ProgressiveSurface).props.interaction).toBeUndefined()
+  expect(child(tree, ProgressiveSurface).props.document).toBe(props.document)
+  const cpu = child(tree, ReferenceSurface)
+  expect(cpu.props.document).toBe(move.document)
+  expect(cpu.props.interaction).toBe(interaction)
+  cpu.props.onPresentation({ ...frame(move, 'cpu'), preview: true, referenceMovePreview: true })
+  child(tree, ProgressiveSurface).props.onPresentation(frame(props, 'webgpu'))
+  tree = render(move)
+  expect(tree.props['data-preview-active']).toBe('true')
+  expect(tree.props['data-presentation-ready']).toBe('false')
+  const released = { ...move, interaction: { ...interaction, active: false } }
+  tree = render(released)
+  expect(child(tree, ProgressiveSurface).props.document).toBe(move.document)
+  child(tree, ProgressiveSurface).props.onPresentation(frame(released, 'webgpu'))
+  tree = render(released)
+  expect(child(tree, ProgressiveSurface).props.interaction).toBe(released.interaction)
+  expect(tree.props['data-preview-active']).toBe('false')
+  expect(tree.props['data-presentation-ready']).toBe('true')
+})
+
 test('under the launch policy the exact CPU reference displays while the GPU prepares, and the GPU takes over', () => {
-  vi.stubGlobal('window', { devicePixelRatio: 2 })
   launch.reference = true
   const render = harness(), props = canvas()
   let tree = render(props)
@@ -62,6 +92,8 @@ test('under the launch policy the exact CPU reference displays while the GPU pre
   expect(first.props.paused).toBe(false)
   // It stands in for a fallback that has not happened: the same reference, the same policy.
   expect(first.props.fallbackFrom).toBe('webgpu')
+  expect(first.props.referenceFirst).toBe(true)
+  expect(child(tree, ProgressiveSurface).props.referenceFirst).toBe(true)
   // Its own failure does not fail the GPU target.
   expect(first.props.onRenderFailure).toBeUndefined()
   expect(child(tree, ProgressiveSurface).props.paused).toBe(false)
@@ -109,7 +141,6 @@ test('under the launch policy the exact CPU reference displays while the GPU pre
 })
 
 test('the launch budget ending while the reference displays commits at once and releases only the GPU surface', () => {
-  vi.stubGlobal('window', { devicePixelRatio: 2 })
   launch.reference = true
   const render = harness(), props = canvas()
   child(render(props), ReferenceSurface).props.onPresentation(frame(props, 'cpu'))
@@ -131,7 +162,6 @@ test('the launch budget ending while the reference displays commits at once and 
 })
 
 test('a GPU frame that arrives first sends the reference away, and no later CPU frame takes the display back', () => {
-  vi.stubGlobal('window', { devicePixelRatio: 2 })
   launch.reference = true
   const render = harness(), props = canvas()
   let tree = render(props)
@@ -145,7 +175,6 @@ test('a GPU frame that arrives first sends the reference away, and no later CPU 
 })
 
 test('a new page lets the reference display again until the GPU shows that page', () => {
-  vi.stubGlobal('window', { devicePixelRatio: 2 })
   launch.reference = true
   const render = harness(), props = canvas()
   child(render(props), ProgressiveSurface).props.onPresentation(frame(props, 'webgpu'))
@@ -165,7 +194,6 @@ test('a new page lets the reference display again until the GPU shows that page'
 })
 
 test('an exact pixel preview turned on while the reference displays keeps that picture until the pixel view commits', () => {
-  vi.stubGlobal('window', { devicePixelRatio: 2 })
   launch.reference = true
   const render = harness(), props = canvas()
   child(render(props), ReferenceSurface).props.onPresentation(frame(props, 'cpu'))
@@ -187,16 +215,15 @@ test('an exact pixel preview turned on while the reference displays keeps that p
 })
 
 test('without the launch policy the GPU stays the only display', () => {
-  vi.stubGlobal('window', { devicePixelRatio: 2 })
   launch.reference = false
   const render = harness(), props = canvas()
   const tree = render(props)
   expect(child(tree, ReferenceSurface)).toBeUndefined()
+  expect(child(tree, ProgressiveSurface).props.referenceFirst).toBe(false)
   expect(child(tree, ProgressiveSurface).props.statusHidden).toBe(false)
 })
 
 test('an HDR host keeps the GPU as the only display of a color-managed document', () => {
-  vi.stubGlobal('window', { devicePixelRatio: 2 })
   launch.reference = true
   const render = harness(), plain = canvas()
   const props: SurfaceProps = { ...plain, document: { ...plain.document, colorManagement: defaultColorSettings() } }

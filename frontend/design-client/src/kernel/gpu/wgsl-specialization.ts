@@ -183,13 +183,19 @@ const equality = (term: string, variable: string) => {
   return match ? Number(match[1]) : undefined
 }
 
-type Decision = { bound: Bound; readers: ReadonlySet<string> }
+type Decision = { bound: Bound | 'managed'; readers: ReadonlySet<string> }
 /** 'false' or 'true' when the pure condition is decided for the bound value.
  * A conjunction is false when it compares the variable with another value,
  * and true when every one of its terms compares it with the bound value; a
  * disjunction is false when all of its conjunctions are, and true when one is. */
 function decide(condition: string, decision: Decision): 'false' | 'true' | undefined {
   if (!pure(condition, decision.readers)) return undefined
+  if (decision.bound === 'managed') {
+    const terms = split(condition, '||').map(or => split(or, '&&').map(term => term.trim()))
+    if (terms.every(and => and.includes('u(60).x<0.5'))) return 'false'
+    if (terms.some(and => and.every(term => term === 'u(60).x>0.5'))) return 'true'
+    return undefined
+  }
   const { variable, value } = decision.bound
   const disjuncts = split(condition, '||').map(disjunct => split(disjunct, '&&').map(term => equality(term, variable)))
   if (disjuncts.every(terms => terms.some(other => other !== undefined && other !== value))) return 'false'
@@ -472,12 +478,67 @@ function managedSamplerBodies(code: string): string {
   return apply(code, edits)
 }
 
+// Reduce repeated inlining of the integer round-to-nearest routines.
+// Each lane still runs the same scalar operation. For hue, saturation,
+// color and luminosity (12..15), only luminosity uses the source luma.
+// Match the complete original cases so a change in their inputs opts out.
+function compactManagedMath(code: string): string {
+  for (const op of ['addRN', 'mulRN']) {
+    const signature = `fn ${op}4(a:vec4<f32>,b:vec4<f32>)->vec4<f32>{`
+    const lanes = ['x', 'y', 'z', 'w'].map(c => `${op}(a.${c},b.${c})`)
+    code = code.replace(
+      signature + `return vec4<f32>(${lanes.join(',')});}`,
+      signature + `var v:vec4<f32>;for(var c=0u;c<4u;c++){v[c]=${op}(a[c],b[c]);}return v;}`,
+    )
+  }
+  return code.replace(
+    'return vec3<f32>(divideRN(pixel.x,pixel.a),divideRN(pixel.y,pixel.a),divideRN(pixel.z,pixel.a));',
+    'var rgb:vec3<f32>;for(var i=0u;i<3u;i++){rgb[i]=divideRN(pixel[i],pixel.a);}return rgb;',
+  ).replace(
+    'components=vec3<f32>(channelRN(cb.x,cs.x,mode),channelRN(cb.y,cs.y,mode),channelRN(cb.z,cs.z,mode));',
+    'for(var i=0u;i<3u;i++){components[i]=channelRN(cb[i],cs[i],mode);}',
+  ).replace(
+    `if(mode==12){components=setLumRN(setSatRN(cs,satRN(cb)),lumRN(cb),minBound,maxBound);}
+ if(mode==13){components=setLumRN(setSatRN(cb,satRN(cs)),lumRN(cb),minBound,maxBound);}
+ if(mode==14){components=setLumRN(cs,lumRN(cb),minBound,maxBound);}
+ if(mode==15){components=setLumRN(cb,lumRN(cs),minBound,maxBound);}`,
+    `if(mode>=12&&mode<=15){
+  var base=select(cs,cb,mode==13||mode==15);
+  if(mode<14){base=setSatRN(base,satRN(select(cb,cs,mode==13)));}
+  components=setLumRN(base,lumRN(select(cb,cs,mode==15)),minBound,maxBound);
+ }`,
+  )
+}
+
+// PaintBindings pins u(60).x to 1 for every managed draw. Fold only
+// shade and over, before cloning modes. This lets the existing return
+// analysis stop at the exact branch instead of also inlining the byte
+// implementation of the same mode (notably backdrop replacement).
+function managedBranches(code: string): string {
+  if (code.includes('/*')) return code
+  try {
+    const clean = blank(code)
+    const edits: Edit[] = []
+    for (const signature of ['fn shade(p:vec2<f32>)->vec4<f32>{', 'fn over(b:vec4<f32>,s:vec4<f32>,mode:i32)->vec4<f32>{']) {
+      const index = clean.indexOf(signature)
+      if (index < 0) continue
+      const start = index + signature.length
+      const end = closeOf(clean, start - 1, '{', '}')
+      const text = pruneRange(clean, start, end, { bound: 'managed', readers: new Set(['u']) })
+      if (text !== null) edits.push({ start, end, text })
+    }
+    return compactManagedMath(apply(code, edits))
+  } catch {
+    return code
+  }
+}
+
 /** Folds the four straight-line channel/corner calls of `bsBilinear4` and
  * `exactShadowOver` into single-call loops for the Windows HLSL/DXC translator,
  * while keeping the shared WGSL sources unrolled on Metal/Vulkan/Web. */
 export function translatorSamplingSource(code: string, managed = false): string {
   const source = code.replaceAll('\r\n', '\n')
-  return (managed ? managedSamplerBodies(source) : source)
+  return (managed ? managedBranches(managedSamplerBodies(source)) : source)
     .replace(STRAIGHT_BS_BILINEAR4, LOOP_BS_BILINEAR4)
     .replace(STRAIGHT_SHADOW_CORNERS, LOOP_SHADOW_CORNERS)
 }

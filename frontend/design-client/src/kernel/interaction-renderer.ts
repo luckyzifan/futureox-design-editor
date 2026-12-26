@@ -1,3 +1,4 @@
+import { desktopBridge } from '../desktop'
 import { KERNEL_ERROR_CODES } from './error-codes'
 import { poseTransformMatches } from './pose-transform-match'
 import { isBitmapPoseLayer, isInnerShadowFill } from './interaction-patch-transforms'
@@ -969,7 +970,16 @@ export class InteractionRenderer {
       !resident.affine && resident.plan.ids.length === 1 && resident.shortTravelBounds?.has(resident.plan.ids[0]) &&
       selected.effects.every(effect=>!effect.visible) && !props?.navigating &&
       this.settledViewportMatches(resident.plan.document,viewport.view)
-    if ((!warmMask && !legacyWarm && !warmClipped && !warmAnalytic && !warmOverviewLeaf) || !this.sharedClient || this.backend !== 'webgpu' && this.backend !== 'auto' ||
+    // Prepare the existing exact worker capture once for a selected nested
+    // layer on Windows. The ordinary context and viewport guards below own
+    // cancellation, including a gesture that arrives before the timer.
+    const windowsSelection = this.allowIdleWarm && this.profile === 'analytic' && viewport && resident &&
+      !resident.affine && resident.plan.ids.length === 1 && !props?.navigating &&
+      selected && (selected.children.length > 0 || selected.effects.some(effect => effect.visible &&
+        (effect.kind === 'background-blur' || effect.kind === 'gaussian-blur'))) &&
+      viewport.width * viewport.height * viewport.dpr ** 2 <= 4_194_304 &&
+      desktopBridge()?.platform === 'win32' && this.settledViewportMatches(resident.plan.document, viewport.view)
+    if ((!warmMask && !legacyWarm && !warmClipped && !warmAnalytic && !warmOverviewLeaf && !windowsSelection) || !this.sharedClient || this.backend !== 'webgpu' && this.backend !== 'auto' ||
         !props || !resident?.live || !viewport || this.disposed ||
         props.active || resident.active || this.handoff || this.error || this.liveRunning || this.livePending ||
         (!warmAnalytic && this.lastSettledDocument !== props.document) || resident.plan.document !== props.document ||
@@ -1003,10 +1013,10 @@ export class InteractionRenderer {
         resident.maskWarmOnly = true
       }
       else if (!legacyWarm && !context.prepareBeforeFrame &&
-          !((warmClipped || warmAnalytic || warmOverviewLeaf) && this.settledViewportMatches(context.document, context.view))) return
+          !((warmClipped || warmAnalytic || warmOverviewLeaf || windowsSelection) && this.settledViewportMatches(context.document, context.view))) return
       this.idleWarmAttempt = context; this.idleWarmCapture = context; this.idleWarmFailed = undefined
       this.renderLive(context.document)
-    }, warmAnalytic || warmOverviewLeaf ? 0 : 150)
+    }, warmAnalytic || warmOverviewLeaf || windowsSelection ? 0 : 150)
   }
 
   acknowledgeOverview(acknowledged: NonNullable<InteractionRenderer['presentedOverview']>) {

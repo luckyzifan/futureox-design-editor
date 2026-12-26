@@ -111,8 +111,8 @@ export function ProgressiveSurfaceImpl(
     onFallback: (message: string) => void
     paused?: boolean
     visible?: boolean
-    /** Another surface displays this canvas while this one prepares: that
-     * surface's status describes what is on screen. */
+    /** Let the first visible CPU reference adopt the warmed import worker. */
+    referenceFirst?: boolean
     statusHidden?: boolean
     releaseRetainedSource?: boolean
   },
@@ -951,7 +951,7 @@ export function ProgressiveSurfaceImpl(
     }
   }).current
   useEffect(() => {
-    client.current = takeWarmImportCanvas(props.navigationInputOwner, doc.id) ??
+    client.current = (props.referenceFirst ? undefined : takeWarmImportCanvas(props.navigationInputOwner, doc.id)) ??
       new KernelClient({ gpuContention: props.gpuFallbackOnBusy ? 'fallback' : 'queue' })
     previewDevice.current = { client: client.current }
     navigationIntentOwner.reset(client.current)
@@ -4764,7 +4764,7 @@ export const ProgressiveSurface = memo(ProgressiveSurfaceImpl, (prev, next) =>
   prev.paused === next.paused &&
   prev.suppressLoadingPlaceholder === next.suppressLoadingPlaceholder &&
   prev.visible === next.visible &&
-  prev.statusHidden === next.statusHidden &&
+  prev.statusHidden === next.statusHidden && prev.referenceFirst === next.referenceFirst &&
   prev.backend === next.backend &&
   prev.maxPixelRatio === next.maxPixelRatio &&
   prev.onPresentation === next.onPresentation &&

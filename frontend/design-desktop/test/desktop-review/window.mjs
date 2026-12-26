@@ -43,7 +43,7 @@ export async function finishReviewWindow(lifecycle, close, priorError) {
   if (lifecycle.renderer === 'CRASH_DURING_CLEANUP') throw new Error('RENDERER_CRASH_DURING_CLEANUP')
 }
 
-export async function withReviewWindow(build, { timeoutMs, budgetMiB = 1024, closeUnsavedDraft = false }, run, lifecycle = {}) {
+export async function withReviewWindow(build, { timeoutMs, budgetMiB = 1024, closeUnsavedDraft = false, offscreen = false }, run, lifecycle = {}) {
   const scratch = await createTestScratch('desktop-review-')
   const { _electron, expect } = build.playwright
   const profile = path.join(scratch.root, 'profile')
@@ -107,14 +107,19 @@ export async function withReviewWindow(build, { timeoutMs, budgetMiB = 1024, clo
       const size = async (width = 1440, height = 940) => app.evaluate(({ BrowserWindow, screen }, dimensions) => {
         const window = BrowserWindow.getAllWindows()[0]
         const area = screen.getPrimaryDisplay().workArea
-        window.setBounds({ x: area.x + 12, y: area.y + 22, ...dimensions })
+        if (dimensions.offscreen) {
+          // Keep real mouse input out of the temporary Windows acceptance profile.
+          window.setIgnoreMouseEvents(true)
+          window.setPosition(Math.min(...screen.getAllDisplays().map(d => d.bounds.x)) - dimensions.width - 256, area.y)
+          window.setContentSize(dimensions.width, dimensions.height)
+        } else window.setBounds({ x: area.x + 12, y: area.y + 22, width: dimensions.width, height: dimensions.height })
         window.showInactive()
         window.webContents.setBackgroundThrottling(false)
         return { visible: window.isVisible(), content: window.getContentSize() }
-      }, { width, height })
+      }, { width, height, offscreen })
       const window = await size()
       assert.ok(window.visible, 'DESKTOP_WINDOW_NOT_VISIBLE')
-      await page.bringToFront()
+      if (!offscreen) await page.bringToFront()
       const homeAlert = page.locator('.local-home [role="alert"], .local-home-error')
       await expect.poll(async () => {
         if (await homeAlert.count() > 0) return 'HOME_STARTUP_ALERT'
