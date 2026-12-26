@@ -296,9 +296,9 @@ export function parseEditorMenuState(value, editorMenuCommands) {
   if (state.sketchCapabilities !== undefined) {
     if (state.mode !== 'sketch') throw new TypeError('Invalid editor menu state')
     const caps = record(state.sketchCapabilities, SKETCH_MENU_CAPABILITIES)
-    if (!SKETCH_MENU_CAPABILITIES.every(key => Object.hasOwn(caps, key) && typeof caps[key] === 'boolean'))
+    if (!SKETCH_MENU_CAPABILITIES.every(key => Object.hasOwn(caps, key) ? typeof caps[key] === 'boolean' : key === 'canInsert'))
       throw new TypeError('Invalid editor menu state')
-    sketchCapabilities = caps
+    sketchCapabilities = { canInsert: false, ...caps }
   }
   return { mode: state.mode, enabled, sketchPathAction, ...(sketchCapabilities ? { sketchCapabilities } : {}) }
 }
