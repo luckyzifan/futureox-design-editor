@@ -38,6 +38,7 @@ import { download } from './persistence'
 import type { Interaction, PrototypeAction, PrototypeEasing, PrototypeOverflow, PrototypeScrollBehavior, SpringPreset } from './prototype'
 import { assignPrototypeScrollBehavior, editablePrototypeWireInteractions, isPrototypeVariableModeAction, parseBezierEasing, prototypeActionVariableTarget, prototypeCanvasInteractions, prototypeNeedsSchema12, prototypeNeedsSchema39, readPrototypeScrollBehavior, SPRING_PRESETS } from './prototype'
 import { resolveFigOverlayPosition } from './fig-overlay-settings'
+import { protectedPrototypeSource, prototypeVariableChoices } from './prototype-editing-policy'
 import { isEffectivelyLocked } from './layer-lock'
 import { prototypeNeedsSchema38 } from './schema-features'
 import { PrototypeFlowsPanel } from './PrototypeFlowsPanel'
@@ -100,9 +101,8 @@ function commonPrototypeValue<T>(values: readonly T[]): T | 'mixed' {
   return values.length > 0 && values.every(value => Object.is(value, values[0])) ? values[0] : 'mixed'
 }
 
-function appendDefaultPrototypeInteraction(doc: DesignDocument, page: string, nodeId: string) {
-  const parents = allParents(doc)
-  if (isEffectivelyLocked(doc, nodeId, parents)) throw new Error('图层已锁定，无法编辑原型交互')
+function appendDefaultPrototypeInteraction(doc: DesignDocument, page: string, nodeId: string, parents = allParents(doc)) {
+  if (protectedPrototypeSource(doc, nodeId, parents)) throw new Error('图层已锁定，无法编辑原型交互')
   const start = outerPrototypeFrame(doc, nodeId, parents)
   const inComponentSet = !!start && (!!doc.nodes[start]?.componentSet || hasComponentSetAncestor(doc, start, parents))
   if (start && !isEffectivelyLocked(doc, start, parents) && !inComponentSet && prototypeFlowsOnPage(doc, page).length === 0)
@@ -281,7 +281,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
     const nodeId = n?.id
     const result = editor.change('修改交互', (d) => {
       if (!nodeId) throw new Error('Interaction not found')
-      if (isEffectivelyLocked(d, nodeId)) throw new Error('图层已锁定，无法编辑原型交互')
+      if (protectedPrototypeSource(d, nodeId)) throw new Error('图层已锁定，无法编辑原型交互')
       const list = prototypeCanvasInteractions(d, nodeId, true)
       const event = list?.[index]
       if (!list || !event) throw new Error('Interaction not found')
@@ -309,8 +309,9 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
   const selectedIds = selectedNodes.map(node => node.id)
   const allSelectedFrames = selectedNodes.length > 0 && selectedNodes.every(node => node.kind === 'frame')
   const docParents = editor.parentMap(doc)
-  const selectedHasLocked = selectedNodes.some(node => isEffectivelyLocked(doc, node.id, docParents))
-  const hasSystemVariables = Object.keys(system.variables).length > 0
+  const selectedHasLocked = editor.readOnly || selectedNodes.some(node => protectedPrototypeSource(doc, node.id, docParents))
+  const prototypeVariables = prototypeVariableChoices(system)
+  const hasSystemVariables = prototypeVariables.length > 0
   const hasSystemCollections = Object.values(system.collections).some(col => col.modes.length > 0)
   const hasAnimationClips = (doc.animations?.length ?? 0) > 0
   const scrollBehaviorNodes = selectedNodes.filter(node => {
@@ -680,8 +681,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                             const draftParents = allParents(d)
                             for (const id of selectedIds) {
                               if (d.nodes[id]) {
-                                if (isEffectivelyLocked(d, id, draftParents)) throw new Error('图层已锁定，无法编辑原型交互')
-                                appendDefaultPrototypeInteraction(d, page, id)
+                                appendDefaultPrototypeInteraction(d, page, id, draftParents)
                               }
                             }
                           })
@@ -890,7 +890,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                           value={e.condition?.variable || ''}
                           options={[
                             { value: '', label: tr('始终执行') },
-                            ...Object.entries(system.variables).map(([id, v]) => ({ value: id, label: v.name })),
+                            ...prototypeVariables.map(([id, v]) => ({ value: id, label: v.name })),
                           ]}
                           onChange={next =>
                             interaction(i, (e) => {
@@ -1069,7 +1069,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                                   return
                                 }
                                 if (selected === 'set-variable') {
-                                  const firstVarId = Object.keys(system.variables)[0]
+                                  const firstVarId = prototypeVariables[0]?.[0]
                                   if (!firstVarId) return
                                   e.actions[j] = {
                                     kind: 'set-variable',
@@ -1173,7 +1173,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                                   ? [{ value: '', label: tr('无') }]
                                   : []),
                                 ...(a.kind === 'set-variable'
-                                  ? Object.entries(system.variables).map(([id, v]) => ({ value: id, label: v.name }))
+                                  ? prototypeVariables.map(([id, v]) => ({ value: id, label: v.name }))
                                   : a.kind === 'change-to'
                                     ? includeTargetNode(doc, componentNodes, a.target).map((x) => ({ value: x.id, label: x.name }))
                                     : includeTargetNode(
@@ -1915,7 +1915,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                         onClick={() =>
                           editor.change('删除交互', (d) => {
                             if (!n) return
-                            if (isEffectivelyLocked(d, n.id)) throw new Error('图层已锁定，无法编辑原型交互')
+                            if (protectedPrototypeSource(d, n.id)) throw new Error('图层已锁定，无法编辑原型交互')
                             const list = prototypeCanvasInteractions(d, n.id, true)
                             if (!list) return
                             list.splice(i, 1)

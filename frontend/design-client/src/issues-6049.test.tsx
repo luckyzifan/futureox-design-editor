@@ -287,3 +287,51 @@ test('#6049 prototype scroll offset and reset video round-trip through .fig expo
   expect(actions[0]).toMatchObject({ kind: 'navigate', transitionResetVideoPosition: true })
   expect(actions[1]).toMatchObject({ kind: 'scroll-to', scrollOffset: { x: 12, y: -8 } })
 })
+
+function branchingPopover() {
+  const fixture = prototypeDoc()
+  const { doc, button } = fixture
+  doc.prototype!.interactions[button.id][0].actions = [{
+    kind: 'if', expression: { kind: 'literal', value: true }, thenActions: [{ kind: 'back' }],
+    elseIf: [{ condition: { kind: 'literal', value: false }, actions: [{ kind: 'back' }] }],
+    elseActions: [],
+  }]
+  return fixture
+}
+
+test('#7626 changing a conditional action discards every branch', async () => {
+  const { doc, button, b } = branchingPopover()
+  const editor = editorFor(doc)
+  await mountPopover(doc, editor, button.id, b.id).cycle()
+  await chooseAppSelect('Action', 'back')
+  expect(editor.state.doc.prototype!.interactions[button.id][0].actions).toEqual([{ kind: 'back' }])
+})
+
+test.each(['viewer', 'library'])('#7626 protects prototype controls and logic for %s', async mode => {
+  const { doc, button, b } = branchingPopover()
+  if (mode === 'library') {
+    doc.designSystem!.sketchContainers = { figDocument: { source: 'figma', internalPages: [doc.pages[0].id] } }
+    doc.pages.unshift({ ...doc.pages[0], id: 'editable', children: [] })
+  }
+  const editor = editorFor(doc)
+  if (mode === 'viewer') editor.setMutationRestriction('Viewer')
+  const { cycle, host } = mountPopover(doc, editor, button.id, b.id)
+  await cycle()
+  for (const selector of ['button[aria-label="Action"]', 'details fieldset', '[data-testid="prototype-action-add"]', '[data-testid="prototype-interaction-delete"]']) {
+    expect(host.querySelector(selector)?.matches(':disabled'), selector).toBe(true)
+  }
+})
+
+test('#7626 hidden variables cannot become automatic targets in either picker', async () => {
+  const { doc, button, b } = branchingPopover()
+  doc.designSystem!.variables.brand.scopes = []
+  const editor = editorFor(doc)
+  const { cycle, host } = mountPopover(doc, editor, button.id, b.id)
+  await cycle()
+  await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Action"]')!.click() })
+  expect(document.querySelector<HTMLButtonElement>('[role="option"][data-value="set-variable"]')?.disabled).toBe(true)
+  await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Action"]')!.click() })
+  expect(document.querySelector('[role="listbox"]')).toBeNull()
+  await act(async () => { host.querySelector<HTMLButtonElement>('details button[role="combobox"][data-value="if"]')!.click() })
+  expect(document.querySelector<HTMLButtonElement>('[role="option"][data-value="set-variable"]')?.disabled).toBe(true)
+})
