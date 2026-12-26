@@ -282,13 +282,13 @@ test('idle center detail bridges both directions without a zoom-time IPC, uncove
   const paint=await h.receive(1)
   expect(paint).toHaveBeenCalledWith('detail')
   const bytes=h.frame.mock.calls.reduce((sum,[opt])=>sum+Math.ceil(opt.width/64)*256*opt.height,0)
-  expect(bytes).toBeLessThanOrEqual(64*1024*1024)
+  expect(bytes).toBeLessThanOrEqual(56*1024*1024)
   const reveal=vi.fn()
-  for(const zoom of [1.2,1.375,1.38,1.8,2.4,2.96,2.5,1.7,1.38,1.37,1.1]) {
+  for(const zoom of [1.2,1.375,1.38,1.59,1.61,1.8,2.4,2.96,2.5,1.7,1.38,1.37,1.1]) {
    const view=centered(zoom)
    expect(h.owner.project(view,reveal)).toBe(true)
-   expect(h.owner.canSupply(view,799,782,2)).toBe(zoom<=2.4)
-   expect(h.detail.hidden).toBe(zoom<=1.375)
+   expect(h.owner.canSupply(view,799,782,2)).toBe(zoom<=1.375 || (zoom>=1.6 && zoom<=2.4))
+   expect(h.detail.hidden).toBe(zoom<1.6)
    expect(h.canvas.hidden).toBe(!h.detail.hidden)
   }
   expect(h.frame).toHaveBeenCalledTimes(2)

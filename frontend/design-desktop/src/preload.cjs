@@ -749,8 +749,13 @@ contextBridge.exposeInMainWorld(
                 if (target.height !== meta.height) target.height = meta.height
                 const context = target.getContext('2d')
                 if (!context) return false
-                context.clearRect(0, 0, meta.width, meta.height)
-                context.drawImage(video, 0, 0)
+                // A full-size replacement also copies transparent pixels.
+                // Avoid a separate clear of a multi-megapixel staging surface.
+                context.save()
+                try {
+                  context.globalCompositeOperation = 'copy'
+                  context.drawImage(video, 0, 0)
+                } finally { context.restore() }
                 return true
               } finally { video.close() }
             },

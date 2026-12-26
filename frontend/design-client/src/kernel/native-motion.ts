@@ -12,8 +12,10 @@ type Basis = { request: Goal; source: Camera }
 // camera ticks nor worker acknowledgments can request a new detail level.
 export function detailCamera(anchor: Camera, wide: Camera): Camera | undefined {
   const density = 2.4
-  const width = Math.ceil(anchor.width * 16 / 9)
-  const height = Math.ceil(anchor.height * 16 / 9)
+  // Start at 1.6x, inside the wide surface's 1.35x * 1.25 overlap.
+  // Keeping the sharper crop tight saves about 29% of its raster area.
+  const width = Math.ceil(anchor.width * 1.5)
+  const height = Math.ceil(anchor.height * 1.5)
   const bytes = (w: number, h: number) => Math.ceil(w / 64) * 256 * h
   if (width * height > 8_388_608 || bytes(width,height) + bytes(wide.width,wide.height) > 64 * 1024 * 1024 ||
       wide.view.zoom < anchor.view.zoom * 1.35) return
@@ -34,7 +36,7 @@ function reserve(request: Goal, atRest: boolean): Camera {
   let margin = Math.min(256,Math.floor(Math.min(width,height)/6))
   while (margin && (width+2*margin)*(height+2*margin)>8_388_608) margin >>>= 1
   // Spend remaining headroom on actual samples, not additional CSS
-  // magnification. Keep the entire pan reserve and one bounded texture.
+  // magnification. Keep the entire pan reserve in the wide texture.
   // Only the idle producer can pay the extra raster cost.
   const w = width + 2*margin, h = height + 2*margin
   const density = atRest
@@ -122,7 +124,7 @@ export class NativeMotion {
     // A new focal point may expose an edge. Never combine partially
     // overlapping images or reveal a gap just to keep a level active.
     if (detail && wide && detail.request === wide.request && detail.request.dpr &&
-        view.zoom * detail.request.dpr > wide.source.view.zoom &&
+        view.zoom * detail.request.dpr >= wide.request.camera.view.zoom * 1.6 &&
         placement(detail, detail.request, view)) return detail
     return wide
   }
@@ -229,7 +231,7 @@ export class NativeMotion {
     if (!this.idleOnly && this.basis && this.show(this.basis)) return
     this.basis = this.detail = undefined
     this.endProjection()
-    if (this.detailStage && !this.warmingDetail) this.detailStage.width = 0
+    if (this.detailStage) this.detailStage.width = 0
     this.next = this.current
     if (this.next && !this.busy) void this.drain()
   }
@@ -272,7 +274,10 @@ export class NativeMotion {
           }
         } catch {
           // The independently verified wide surface is still usable.
-          detail.dataset.motionState = 'invalid'
+          if (this.live && this.basis === basis) {
+            detail.width = 0
+            detail.dataset.motionState = 'invalid'
+          }
         } finally { this.warmingDetail = false }
       }
     } catch {
@@ -297,16 +302,19 @@ export class NativeMotion {
       const arrived = new Promise<void>(resolve => { notify = resolve })
       this.accept = frame => {
         if (!valid()) { arrivedStale = true; notify(); return }
-        if (drawn || frame.width !== camera.width ||
+        if (drawn || invalid || frame.width !== camera.width ||
             frame.height !== camera.height || !Number.isSafeInteger(frame.frameId) || frame.frameId <= this.last) return
         try {
           if (frame.paintMotion?.(detail ? 'detail' : undefined) === true) drawn = frame.frameId
+          else invalid = true
         } catch { invalid = true } finally { notify() }
       }
       const result = await this.api.frame(camera,0,'preview','shared-texture')
       if (arrivedStale || !valid()) return false
       if (!result.ok || result.transport !== 'shared-texture') throw new Error()
-      if (!drawn) {
+      // A negative paint or a mismatched lease is final. Only allow a
+      // still-outstanding transport callback to catch up with its IPC reply.
+      if (!drawn && !invalid) {
         let timer: ReturnType<typeof setTimeout> | undefined
         try {
           await Promise.race([arrived,new Promise<void>(resolve => { timer=setTimeout(resolve,250) })])
