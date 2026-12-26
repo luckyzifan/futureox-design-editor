@@ -1,13 +1,16 @@
 import type { AutomationExtension } from '../../automation'
-import { applySketchTextOverride, instanceDescendantSource, variantSet as combineVariantSet } from '../../components'
+import { applySketchTextOverride, effectiveComponentProperties, instanceDescendantSource, variantSet as combineVariantSet } from '../../components'
 import { duplicateGraph } from '../../duplicate-graph'
+import { protectedPageIds, userPages } from '../../fig-document'
 import { allParents } from '../../geometry'
+import { clearNonLayoutSizing } from '../../layout-sizing'
 import { node as createNode, uid, type DesignDocument, type DesignNode } from '../../model'
 import { canChangeSketchContainer } from '../../sketch-sections'
 import { readSketchNodeBinding, setSketchNodeBinding, deleteSketchNodeBinding } from '../../sketch-node-bindings'
 import { SKETCH_INACTIVE_SPECS, SKETCH_VARIANT_PROPERTIES, variantMembers, variantOwner } from '../../sketch-variants'
 import { readVariantDraft } from '../../sketch-variant-draft'
-import { listSketchInstanceOverrides } from './sketch-instance-overrides'
+import { migrateVariantAxisBindings, pruneVariantAxisBindings, type VariantAxisMigration } from '../../variant-binding-paths'
+import { clearSketchTextOverrideBindings, listSketchInstanceOverrides } from './sketch-instance-overrides'
 import { PluginApiError } from './errors'
 import { boolean, record, shortText } from './value-guards'
 
@@ -71,6 +74,17 @@ function writeProperties(document: DesignDocument, set: DesignNode, raw: unknown
       oldCatalog = []
     }
   }
+  const previousAxes: string[] = []
+  for (const item of oldCatalog) {
+    if (item && typeof item.name === 'string' && !previousAxes.includes(item.name)) {
+      previousAxes.push(item.name)
+    }
+  }
+  for (const id of members) {
+    for (const axis of Object.keys(document.nodes[id]?.component?.variants ?? {})) {
+      if (!previousAxes.includes(axis)) previousAxes.push(axis)
+    }
+  }
   const usedIds = new Set<string>()
   const nextId = (value: unknown): string => {
     let id = typeof value === 'string' && value && !usedIds.has(value) ? value : uid().toUpperCase()
@@ -105,9 +119,10 @@ function writeProperties(document: DesignDocument, set: DesignNode, raw: unknown
       let current: string | undefined = previous[prop.name]
       if (typeof current !== 'string') {
         const oldProp = oldCatalog[propertyIndex]
-        if (oldProp && typeof oldProp.name === 'string' && typeof previous[oldProp.name] === 'string') {
-          const oldValue = previous[oldProp.name]
-          const oldValues = Array.isArray(oldProp.values)
+        const oldName = oldProp && typeof oldProp.name === 'string' ? oldProp.name : previousAxes[propertyIndex]
+        if (oldName && typeof previous[oldName] === 'string') {
+          const oldValue = previous[oldName]
+          const oldValues = Array.isArray(oldProp?.values)
             ? (oldProp.values as CatalogValue[]).map(value => typeof value?.name === 'string' ? value.name : undefined)
             : []
           const oldIndex = oldValues.indexOf(oldValue)
@@ -121,6 +136,23 @@ function writeProperties(document: DesignDocument, set: DesignNode, raw: unknown
     }
     component.variants = next
     member.name = properties.map(prop => next[prop.name]).join('/')
+  }
+  if (members.length && previousAxes.length) {
+    const validAxes = new Set(properties.map(prop => prop.name))
+    const previousSet = new Set(previousAxes)
+    const renames = new Map<string, string>()
+    const removed = new Set<string>()
+    for (let i = 0; i < previousAxes.length; i++) {
+      const oldAxis = previousAxes[i]
+      if (validAxes.has(oldAxis)) continue
+      const candidate = properties[i]?.name
+      if (candidate && !previousSet.has(candidate)) renames.set(oldAxis, candidate)
+      else removed.add(oldAxis)
+    }
+    if (renames.size || removed.size) {
+      const migration: VariantAxisMigration = { renames, removed, validAxes }
+      migrateVariantAxisBindings(document, new Map(members.map(id => [id, migration])))
+    }
   }
   set.componentSet = true
   deleteSketchNodeBinding(document, set, SKETCH_INACTIVE_SPECS)
@@ -189,6 +221,67 @@ function createVariantSet(document: DesignDocument, params: Record<string, unkno
   return { id: setId }
 }
 
+function stripContainerLayoutMetadata(document: DesignDocument, node: DesignNode, target: 'group' | 'section') {
+  delete node.layout
+  if (node.sizing) {
+    const next = { ...node.sizing }
+    let changed = false
+    if (next.width === 'hug') { next.width = 'fixed'; changed = true }
+    if (next.height === 'hug') { next.height = 'fixed'; changed = true }
+    if (changed) node.sizing = next
+  }
+  delete node.codeLayer
+  delete node.devStatus
+  delete node.guides
+  delete node.strokeWeights
+  for (const s of node.strokes) {
+    delete s.sideWeights
+    delete s.strokeSide
+  }
+  delete node.layoutGrid
+  delete node.layoutGrids
+  delete node.prototypeOverflow
+  delete node.spatial
+  if (target === 'group') {
+    node.radii = [0, 0, 0, 0]
+    node.smoothing = 0
+    delete node.cornerStyle
+    delete node.cornerStyles
+    delete node.autoCorners
+  } else {
+    delete node.sketchTemplate
+  }
+  if (node.bindings) {
+    for (const key of Object.keys(node.bindings)) {
+      if (
+        key === 'layout' ||
+        key.startsWith('layout.') ||
+        key.startsWith('layoutGrids.') ||
+        key.startsWith('strokeWeights.') ||
+        (target === 'group' && (key === 'cornerRadius' || key.startsWith('radii.')))
+      ) {
+        delete node.bindings[key]
+      }
+    }
+    if (!Object.keys(node.bindings).length) delete node.bindings
+  }
+  if (node.styleRefs) {
+    delete node.styleRefs.layoutGrids
+    if (!Object.keys(node.styleRefs).length) delete node.styleRefs
+  }
+  for (const childId of node.children) {
+    const child = document.nodes[childId]
+    if (!child) continue
+    if (child.sizing) {
+      const cleaned = clearNonLayoutSizing(child.sizing)
+      if (cleaned) child.sizing = cleaned
+    }
+    if (child.constraints) {
+      child.constraints = { ...child.constraints, referenceWidth: null, referenceHeight: null }
+    }
+  }
+}
+
 function convertContainer(document: DesignDocument, params: Record<string, unknown>) {
   const node = requireNode(document, params.id)
   const target = params.target
@@ -213,10 +306,12 @@ function convertContainer(document: DesignDocument, params: Record<string, unkno
     node.kind = 'group'
     delete node.graphic
     node.clip = false
+    stripContainerLayoutMetadata(document, node, 'group')
   } else {
     node.kind = 'section'
     delete node.graphic
     node.clip = false
+    stripContainerLayoutMetadata(document, node, 'section')
   }
   return { converted: true }
 }
@@ -227,6 +322,12 @@ function resetOverride(document: DesignDocument, params: Record<string, unknown>
   if (!instanceData || instance.instanceOrigin) {
     throw new PluginApiError('invalid_kind', 'reset requires a directly attached SymbolInstance')
   }
+  const parents = allParents(document)
+  for (let cursor: string | undefined = instance.id; cursor; cursor = parents.get(cursor)) {
+    if (document.nodes[cursor]?.locked) {
+      throw new PluginApiError('locked', 'SymbolInstance or parent is locked')
+    }
+  }
   const overrideId = shortText(params.overrideId, 'overrideId', 512)
   const row = listSketchInstanceOverrides(document, instance.id).find(item => item.id === overrideId)
   if (!row) throw new PluginApiError('not_found', 'Override does not exist on this instance')
@@ -235,6 +336,7 @@ function resetOverride(document: DesignDocument, params: Record<string, unknown>
   if (row.property === 'stringValue' && child?.kind === 'text') {
     const sourceText = instanceDescendantSource(document, child.id)?.text ?? ''
     applySketchTextOverride(document, child.id, sourceText)
+    clearSketchTextOverrideBindings(document, child.id, { preserveSourceTextBinding: true })
     const current = document.nodes[child.id]
     if (current) current.text = sourceText
   } else {
@@ -242,16 +344,72 @@ function resetOverride(document: DesignDocument, params: Record<string, unknown>
     const currentInstance = instanceNode?.instance
     if (!instanceNode || !currentInstance) throw new PluginApiError('not_found', 'SymbolInstance does not exist')
     const existing = { ...(currentInstance.overrides[key] ?? {}) }
-    if (row.property === 'symbolID') delete existing.swapComponent
-    else if (row.property === 'image') {
+    const overrides = { ...currentInstance.overrides }
+    const propertyValues = { ...currentInstance.propertyValues }
+    if (row.property === 'symbolID') {
+      delete existing.swapComponent
+      delete existing.propertyValues
+      for (const overrideKey of Object.keys(overrides)) {
+        if (overrideKey.startsWith(`${key}/`)) delete overrides[overrideKey]
+      }
+      const props = effectiveComponentProperties(document, currentInstance.componentId)
+      for (const [propId, prop] of Object.entries(props)) {
+        if (prop.kind === 'instance-swap' && (prop.targetKey === key || prop.alsoTargets?.includes(key))) {
+          delete propertyValues[propId]
+        }
+      }
+      for (const [ancestorKey, fields] of Object.entries(overrides)) {
+        if (!key.startsWith(`${ancestorKey}/`)) continue
+        const nestedPropValues = fields?.propertyValues
+        if (!nestedPropValues || typeof nestedPropValues !== 'object' || Array.isArray(nestedPropValues)) continue
+        const nestedNode = Object.values(document.nodes).find(
+          cand => cand.instanceOrigin?.owner === instance.id && cand.instanceOrigin.key === ancestorKey && cand.instance,
+        )
+        const nestedCompId = typeof fields.swapComponent === 'string'
+          ? fields.swapComponent
+          : nestedNode?.instance?.componentId
+        if (!nestedCompId) continue
+        const relativeKey = key.slice(ancestorKey.length + 1)
+        const nestedProps = effectiveComponentProperties(document, nestedCompId)
+        const nextNestedValues = { ...(nestedPropValues as Record<string, unknown>) }
+        let changed = false
+        for (const [propId, prop] of Object.entries(nestedProps)) {
+          if (prop.kind === 'instance-swap' && Object.hasOwn(nextNestedValues, propId) &&
+              (prop.targetKey === relativeKey || prop.alsoTargets?.includes(relativeKey))) {
+            delete nextNestedValues[propId]
+            changed = true
+          }
+        }
+        if (changed) {
+          const nextFields = { ...fields }
+          if (Object.keys(nextNestedValues).length) nextFields.propertyValues = nextNestedValues
+          else delete nextFields.propertyValues
+          if (Object.keys(nextFields).length) overrides[ancestorKey] = nextFields
+          else delete overrides[ancestorKey]
+        }
+      }
+    } else if (row.property === 'image') {
       delete existing.fills
       const sourceChild = child ? instanceDescendantSource(document, child.id) : undefined
       if (child && sourceChild) child.fills = structuredClone(sourceChild.fills)
     } else throw new PluginApiError('unsupported_api', 'This override cannot be reset by the local host')
-    const overrides = { ...currentInstance.overrides }
     if (Object.keys(existing).length) overrides[key] = existing
     else delete overrides[key]
-    document.nodes[instance.id] = { ...instanceNode, instance: { ...currentInstance, overrides } }
+    document.nodes[instance.id] = {
+      ...instanceNode,
+      instance: { ...currentInstance, overrides, propertyValues },
+    }
+    if (row.property === 'symbolID' && child?.instance) {
+      const sourceChild = instanceDescendantSource(document, child.id)
+      const sourceSymbol = sourceChild?.instance?.componentId
+      if (sourceSymbol && document.nodes[sourceSymbol]?.component) {
+        document.nodes[child.id] = {
+          ...child,
+          instance: { ...child.instance, componentId: sourceSymbol, overrides: {}, propertyValues: {} },
+        }
+        pruneVariantAxisBindings(document, child.id, new Set(Object.keys(document.nodes[sourceSymbol].component?.variants ?? {})))
+      }
+    }
   }
   const fresh = listSketchInstanceOverrides(document, instance.id).find(item => item.id === overrideId)
   return { row: fresh ? { value: fresh.value, isDefault: fresh.isDefault, editable: fresh.editable } : null }
@@ -465,7 +623,21 @@ export function handleSketch2026HostOp(
   }
   if (action === 'variantSets') {
     const document = deps.document()
-    const ids = Object.values(document.nodes).filter(node => isVariantSet(document, node)).map(node => node.id)
+    const hidden = protectedPageIds(document)
+    const ids: string[] = []
+    const visited = new Set<string>()
+    const walk = (nodeId: string) => {
+      if (visited.has(nodeId)) return
+      visited.add(nodeId)
+      const node = document.nodes[nodeId]
+      if (!node) return
+      if (isVariantSet(document, node)) ids.push(node.id)
+      for (const childId of node.children) walk(childId)
+    }
+    for (const page of userPages(document)) {
+      if (hidden.has(page.id)) continue
+      for (const childId of page.children) walk(childId)
+    }
     return { handled: true, value: { ids } }
   }
   if (action === 'bestVariant') {

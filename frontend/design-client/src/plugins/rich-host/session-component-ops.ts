@@ -1,8 +1,68 @@
 import { effectiveVariableModesForNode, variableValue as resolveVariableValue } from '../../design-system'
-import type { DesignDocument } from '../../model'
+import { allParents, multiply, type ParentMap } from '../../geometry'
+import { identity, type DesignDocument, type DesignNode, type Matrix } from '../../model'
+import { effectiveVariantBindingMap, VARIANT_BINDING_PREFIX } from '../../variant-binding-paths'
 import { PluginApiError } from './errors'
 import { figmaType } from './node-type'
 import { boolean, record, shortText } from './value-guards'
+
+/** Resolve the owning ComponentSet for a component or variant, penetrating
+ * ordinary grouping Sections inside a ComponentSet without crossing other
+ * components or instances. */
+export function owningComponentSet(
+  doc: DesignDocument,
+  componentId: string,
+  parents: ParentMap = allParents(doc),
+): DesignNode | undefined {
+  const node = doc.nodes[componentId]
+  if (!node) return undefined
+  if (node.componentSet === true) return node
+  let at = parents.get(componentId)
+  const visited = new Set<string>()
+  while (at && !visited.has(at)) {
+    visited.add(at)
+    const parent = doc.nodes[at]
+    if (!parent) break
+    if (parent.componentSet === true) return parent
+    if (parent.kind !== 'section' || parent.component || parent.instance) break
+    at = parents.get(at)
+  }
+  return undefined
+}
+
+function componentSetVariants(
+  doc: DesignDocument,
+  set: DesignNode,
+  nodeLimit?: number,
+): Array<{ node: DesignNode; transform: Matrix }> {
+  const out: Array<{ node: DesignNode; transform: Matrix }> = []
+  const stack: Array<{ id: string; parentTransform: Matrix }> = set.children
+    .map(id => ({ id, parentTransform: identity() }))
+    .reverse()
+  const visited = new Set<string>()
+  while (stack.length) {
+    const entry = stack.pop()
+    if (!entry) continue
+    if (visited.has(entry.id)) continue
+    visited.add(entry.id)
+    if (nodeLimit !== undefined && visited.size > nodeLimit) {
+      throw new PluginApiError('plugin_limit', 'Component variant definitions exceed the plugin node limit')
+    }
+    const child = doc.nodes[entry.id]
+    if (!child) continue
+    const transform = multiply(entry.parentTransform, child.transform)
+    if (child.kind === 'section' && !child.component && !child.componentSet && !child.instance && !child.instanceOrigin) {
+      for (let i = child.children.length - 1; i >= 0; i--) {
+        stack.push({ id: child.children[i], parentTransform: transform })
+      }
+      continue
+    }
+    if (child.component && figmaType(child) === 'COMPONENT') {
+      out.push({ node: child, transform })
+    }
+  }
+  return out
+}
 
 export type ComponentAutomationOp = { method: string; params: Record<string, unknown> }
 
@@ -55,9 +115,7 @@ export function readComponentPropertiesOp(doc: DesignDocument, body: Record<stri
   if (!instance?.instance) throw new PluginApiError('invalid_kind', 'componentProperties requires an instance')
   const component = doc.nodes[instance.instance.componentId]
   if (!component?.component) return {}
-  const set = component.componentSet
-    ? component
-    : Object.values(doc.nodes).find(candidate => candidate.componentSet && candidate.children.includes(component.id))
+  const set = owningComponentSet(doc, component.id)
   const props = { ...(set?.componentSetProperties ?? {}), ...(component.component.properties ?? {}) }
   const out: Record<string, unknown> = Object.create(null)
   const rootBindings = instance.instance.overrides.$root?.bindings as Record<string, string> | undefined
@@ -75,8 +133,17 @@ export function readComponentPropertiesOp(doc: DesignDocument, body: Record<stri
       boundVariables: { value: { type: 'VARIABLE_ALIAS', id: variableId } },
     } : { type, value: literal }
   }
-  if (set) for (const [axis, value] of Object.entries(component.component.variants)) {
-    out[axis] = { type: 'VARIANT', value }
+  if (set) {
+    const variantBindings = effectiveVariantBindingMap(doc, instance)
+    for (const [axis, value] of Object.entries(component.component.variants)) {
+      const path = `${VARIANT_BINDING_PREFIX}${axis}`
+      const variableId = variantBindings[path]
+      const variable = variableId ? doc.designSystem?.variables[variableId] : undefined
+      const compatible = !!variable && (variable.kind === 'string' || variable.kind === 'boolean' || variable.kind === 'number')
+      out[axis] = compatible && variableId
+        ? { type: 'VARIANT', value, boundVariables: { value: { type: 'VARIABLE_ALIAS', id: variableId } } }
+        : { type: 'VARIANT', value }
+    }
   }
   return out
 }
@@ -91,9 +158,7 @@ export function readComponentPropertyDefinitionsOp(
   const component = doc.nodes[id]
   if (!component || (!component.component && !component.componentSet))
     throw new PluginApiError('invalid_kind', 'componentPropertyDefinitions requires a component or component set')
-  const set = component.componentSet
-    ? component
-    : Object.values(doc.nodes).find(candidate => candidate.componentSet && candidate.children.includes(component.id))
+  const set = owningComponentSet(doc, component.id)
   const props = { ...(set?.componentSetProperties ?? {}), ...(component.component?.properties ?? {}) }
   const out: Record<string, unknown> = Object.create(null)
   if (op === 'variantGroupProperties' && !component.componentSet)
@@ -105,20 +170,17 @@ export function readComponentPropertyDefinitionsOp(
     }
   }
   if (component.componentSet) {
-    if (component.children.length > findNodesLimit)
-      throw new PluginApiError('plugin_limit', 'Component variant definitions exceed the plugin node limit')
     const values = new Map<string, Set<string>>()
     let defaults: Record<string, string> = {}, top = Infinity, left = Infinity
-    for (const childId of component.children) {
-      const child = doc.nodes[childId]
-      if (!child?.component || figmaType(child) !== 'COMPONENT') continue
+    for (const { node: child, transform } of componentSetVariants(doc, component, findNodesLimit)) {
+      if (!child.component) continue
       for (const [axis, value] of Object.entries(child.component.variants)) {
         let options = values.get(axis)
         if (!options) { options = new Set(); values.set(axis, options) }
         options.add(value)
       }
       // Match the existing defaultVariant rule: top-left in set coordinates.
-      const [a, b, c, d, x, y] = child.transform
+      const [a, b, c, d, x, y] = transform
       const childLeft = x + Math.min(0, a * child.width) + Math.min(0, c * child.height)
       const childTop = y + Math.min(0, b * child.width) + Math.min(0, d * child.height)
       if (childTop < top || (childTop === top && childLeft < left)) {
@@ -142,9 +204,7 @@ export function planSetInstancePropertiesOps(doc: DesignDocument, body: Record<s
   if (!instance?.instance) throw new PluginApiError('invalid_kind', 'setProperties requires an instance')
   const component = doc.nodes[instance.instance.componentId]
   if (!component?.component) throw new PluginApiError('not_found', 'Instance component does not exist')
-  const set = component.componentSet
-    ? component
-    : Object.values(doc.nodes).find(candidate => candidate.componentSet && candidate.children.includes(component.id))
+  const set = owningComponentSet(doc, component.id)
   const entries = Object.entries(properties)
   const axes = set ? component.component.variants : {}
   // Resolve all requested variant axes together. Sequential switches can select
@@ -156,8 +216,8 @@ export function planSetInstancePropertiesOps(doc: DesignDocument, body: Record<s
     const requested = { ...axes }
     for (const [name, value] of variantEntries)
       requested[name] = shortText(value, `properties.${name}`, 128)
-    const match = set.children.map(member => doc.nodes[member]).find(member => {
-      const variants = member?.component?.variants
+    const match = componentSetVariants(doc, set).map(entry => entry.node).find(member => {
+      const variants = member.component?.variants
       return Boolean(variants) && Object.keys(requested).length === Object.keys(variants ?? {}).length &&
         Object.entries(requested).every(([axis, value]) => variants !== undefined && Object.hasOwn(variants, axis) && variants[axis] === value)
     })
@@ -170,6 +230,17 @@ export function planSetInstancePropertiesOps(doc: DesignDocument, body: Record<s
   const nextRootBindings = rootBindings ? { ...rootBindings } : null
   let rootBindingsChanged = false
   let effectiveModes: Record<string, string> | undefined
+  if (variantEntries.length) {
+    const variantBindings = effectiveVariantBindingMap(doc, instance)
+    for (const [axis] of variantEntries) {
+      const path = `${VARIANT_BINDING_PREFIX}${axis}`
+      if (!Object.hasOwn(variantBindings, path)) continue
+      if (nextRootBindings && Object.hasOwn(nextRootBindings, path)) {
+        delete nextRootBindings[path]
+      }
+      ops.push({ method: 'variable.unbind', params: { nodeId: id, path } })
+    }
+  }
   if (target.id !== component.id) ops.push({ method: 'component.swap', params: { nodeId: id, componentId: target.id } })
   for (const [rawKey, value] of entries) {
     if (Object.hasOwn(axes, rawKey)) continue
