@@ -213,16 +213,20 @@ async fn compare_material_phase(backend: wgpu::Backends) {
         "rasterProfile":"figma", "view":{"x":13.5,"y":12.25,"zoom":2.75}
     }))
     .unwrap();
-    for texture_only in [false, true] {
-        if texture_only {
-            let layer = doc["nodes"]
-                .as_object_mut()
-                .unwrap()
-                .values_mut()
-                .next()
-                .unwrap();
-            assert_eq!(layer["effects"][0]["kind"], "glass");
-            assert_eq!(layer["effects"][1]["kind"], "texture");
+    // Reuse the same device: a cached pipeline must still receive each
+    // draw's spectrum, including both sides of the single-ray threshold.
+    for dispersion in [Some(0.3), Some(0.), Some(0.001), Some(1.), None] {
+        let layer = doc["nodes"]
+            .as_object_mut()
+            .unwrap()
+            .values_mut()
+            .next()
+            .unwrap();
+        assert_eq!(layer["effects"][0]["kind"], "glass");
+        assert_eq!(layer["effects"][1]["kind"], "texture");
+        if let Some(value) = dispersion {
+            layer["effects"][0]["glass"]["dispersion"] = json!(value);
+        } else {
             layer["effects"].as_array_mut().unwrap().remove(0);
         }
         let mut engine = Engine::new();
@@ -240,7 +244,7 @@ async fn compare_material_phase(backend: wgpu::Backends) {
             .zip(actual)
             .filter(|(a, b)| a.to_bits() != b.to_bits())
             .count();
-        assert_eq!(different, 0, "texture_only={texture_only}");
+        assert_eq!(different, 0, "dispersion={dispersion:?}");
     }
 }
 
