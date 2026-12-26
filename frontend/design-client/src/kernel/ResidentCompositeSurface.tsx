@@ -354,9 +354,9 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
     // While this exact projected pose owns the visible pixels, compiling
     // the same preview behind it would only delay the handoff. Never
     // suppress an edit, release, changed content, or explicit reuse ACK.
-    if (cameraProjection.current?.nativeProjected && projected?.active && projected.allowed &&
+    if (!ownership && cameraProjection.current?.nativeProjected && projected?.active && projected.allowed &&
         motionChromeSupported(p.overlay?.commands) && !p.progressiveBlurDragActive &&
-        camera && !moved && (p.panGestureActive || p.zoomInputActive) && !p.interaction?.active &&
+        camera && !moved && (p.panGestureActive || p.zoomInputActive && p.presentation?.preview) && !p.interaction?.active &&
         !p.commandCamera && !p.terminalQuality && !p.presentation?.animation &&
         camera.source.document === p.sourceDocument && p.presentation?.document === p.sourceDocument &&
         lastSentFrame.current && lastSentFrame.current.reuseSequence === p.reuseSequence) {

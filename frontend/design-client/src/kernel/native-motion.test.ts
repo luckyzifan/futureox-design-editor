@@ -160,3 +160,30 @@ test('only the current tile owner may defer work at its actual projected camera'
  expect(nativeProjectionCovers(element,camera.view)).toBe(false)
  expect(followNativeProjection(canvas,camera.view)).toBe(false)
 })
+
+test('a returning zoom keeps resident detail through release without churning the Metal layer', async()=>{
+ const h=harness()
+ Object.assign(h.canvas,{closest:()=>({setAttribute:vi.fn(),removeAttribute:vi.fn()})})
+ h.owner.prepare({...camera,width:1200,height:720},2)
+ await tick()
+ const {width,height}=h.frame.mock.calls[0][0]
+ h.canvas.width=width;h.canvas.height=height
+ h.deliver(1,width,height);h.replies[0](1);await tick()
+ const pose=(zoom:number)=>({x:0,y:0,zoom})
+ expect(h.owner.project(pose(.625))).toBe(true)
+ expect(h.owner.project(pose(.626))).toBe(false)
+ expect(h.owner.project(pose(1.2))).toBe(false)
+ expect(h.owner.project()).toBe(false) // projection gap, gesture still held
+ for (const z of [.7,.6,.59,.59,.5]) {
+   expect(h.owner.project(pose(z))).toBe(false)
+   expect(h.owner.covers(pose(z))).toBe(false)
+ }
+ expect(h.tileHost.setAttribute).toHaveBeenCalledTimes(1)
+ expect(h.canvas.hidden).toBe(true)
+ expect(h.owner.project(pose(.51))).toBe(true) // direction changed
+ expect(h.owner.project(pose(.8))).toBe(false)
+ h.owner.endProjection()
+ expect(h.owner.project(pose(.5))).toBe(true) // new hand pan
+ expect(h.frame).toHaveBeenCalledOnce()
+ h.owner.dispose()
+})

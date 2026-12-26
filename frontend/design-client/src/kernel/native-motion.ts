@@ -1,6 +1,7 @@
 import type { NativeRenderBridgeApi, NativeRenderFrameOptions, NativeSharedTextureFrame } from '../desktop'
 
 let activeMotion: NativeMotion | undefined
+const MAX_MAGNIFICATION = 1.25
 
 type Camera = NativeRenderFrameOptions
 type Goal = { camera: Camera; revision: number; dpr?: number; gesture: number }
@@ -28,7 +29,7 @@ function placement({request,source}: Basis, goal: Goal | undefined, live?: Camer
   const ratio=(live ? live.zoom*dpr : t.view.zoom)/source.view.zoom
   const x=(live ? live.x*dpr : t.view.x)-source.view.x*ratio
   const y=(live ? live.y*dpr : t.view.y)-source.view.y*ratio
-  if (!Number.isFinite(ratio) || !Number.isFinite(x) || !Number.isFinite(y) || ratio < .875 || ratio > 1.25 || x>0 || y>0 ||
+  if (!Number.isFinite(ratio) || !Number.isFinite(x) || !Number.isFinite(y) || ratio < .875 || ratio > MAX_MAGNIFICATION || x>0 || y>0 ||
       x+source.width*ratio<t.width || y+source.height*ratio<t.height) return
   return {x:x/dpr,y:y/dpr,ratio}
 }
@@ -109,10 +110,26 @@ export class NativeMotion {
     if (!this.canvasRoot) return
     this.update(camera,dpr)
   }
+  // Once a zoom leaves the native density range the resident stack owns
+  // the sharper image. Don't promote the older image again on the way
+  // back, only to demote it at release. A reversal or a new gesture may
+  // immediately reuse the same (still valid) overscan.
+  private returningFrom?: number
+  endProjection() {
+    this.returningFrom = undefined
+    this.hide()
+  }
   project(view?: Camera['view']) {
     const basis = this.basis
     const dpr = basis?.request.dpr
     if (this.live && this.idleOnly && basis && dpr && view && !this.busy) {
+      if (view.zoom * dpr > basis.source.view.zoom * MAX_MAGNIFICATION ||
+          (this.returningFrom !== undefined && view.zoom <= this.returningFrom)) {
+        this.returningFrom = view.zoom
+        this.hide()
+        return false
+      }
+      this.returningFrom = undefined
       if (this.show(basis, basis.request, view)) {
         this.lastX = view.x
         this.lastY = view.y
@@ -129,7 +146,7 @@ export class NativeMotion {
     this.current = camera ? {camera,revision:++this.revision,dpr,gesture:this.gesture} : undefined
     if (!this.idleOnly && this.basis && this.show(this.basis)) return
     this.basis = undefined
-    this.hide()
+    this.endProjection()
     this.next = this.current
     if (this.next && !this.busy) void this.drain()
   }

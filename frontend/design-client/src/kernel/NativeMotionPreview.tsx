@@ -42,7 +42,8 @@ export function NativeMotionPreview({
     const owner = session.current
     following.current = permitted && moving
     if (!owner) return
-    owner.project(following.current ? projected.current : undefined)
+    if (following.current) owner.project(projected.current)
+    else owner.endProjection()
     if (!permitted || moving || !settled || document.hidden) return
     const w = Math.ceil(width*dpr), h = Math.ceil(height*dpr)
     if (!(w>0 && h>0 && w*h<=8_388_608)) return

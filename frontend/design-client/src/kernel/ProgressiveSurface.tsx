@@ -4703,7 +4703,7 @@ export function ProgressiveSurfaceImpl(
         <NativeMotionPreview doc={doc} pageId={pageId} view={requestedView} width={width} height={height} dpr={dpr} rasterProfile={rasterProfile}
           host={tilesHost} epoch={props.presentationEpoch} revision={contract.revision} settled={complete}
           moving={!!(props.panGestureActive || navigationGesture.active || cameraMoving || zooming) && !commandCamera}
-          permitted={!props.paused && props.visible !== false && !props.animation && motionChromeSupported(props.overlay?.commands) &&
+          permitted={!nativeReturnReady && !props.paused && props.visible !== false && !props.animation && motionChromeSupported(props.overlay?.commands) &&
             !props.transparent && !props.grid && !props.pixelPreview && !props.checkerboard && !props.interaction?.active && !props.interactionPreview} />}
       {!props.paused && !props.statusHidden && (!props.suppressLoadingPlaceholder || failure || retainedStatus) && <div
         className={`kernel-status ${failure ? 'error' : ''}`}
