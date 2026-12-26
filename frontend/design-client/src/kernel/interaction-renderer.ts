@@ -2381,7 +2381,15 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
               let fixedClippedViewport = false
               const viewport = this.viewport
               const clippedBoard = resident.clippedViewportRevision === viewportRevision && nativeDensity && !resident.affine
-              if (clippedBoard && viewport &&
+              // A magnified backdrop can reserve more than the whole window
+              // for motion. Clip only an idle capture on the canonical lattice.
+              // The compiler still sees the full source and its filter halo.
+              const clipBackdrop = viewport && nativeRegionalCapture && canonicalCapture && !resident.active &&
+                this.idleWarmCapture?.resident === resident && resident.plan.ids.length === 1 &&
+                !this.props?.retainedBoardStandby && desktopBridge()?.platform === 'win32' &&
+                width * height > Math.ceil(viewport.width * viewport.dpr) * Math.ceil(viewport.height * viewport.dpr) &&
+                projectedNode(resident.plan.document, resident.plan.ids[0])?.effects.some(effect => effect.visible && effect.kind === 'background-blur')
+              if ((clippedBoard || clipBackdrop) && viewport &&
                   !resident.containedForeground && this.profile === 'analytic') {
                 const x = captureCamera.x - viewport.view.x * viewport.dpr
                 const y = captureCamera.y - viewport.view.y * viewport.dpr
