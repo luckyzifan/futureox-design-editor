@@ -85,7 +85,7 @@ test('replays check all four words of the last curve, including subarray boundar
   expect(arena.exactPlan(view.subarray(0, 11), paths)).toBeUndefined()
 })
 
-test('exact hit inspection is read-only and preserves word-exact packed offsets',()=>
+test('exact hit inspection is read-only and preserves word-exact packed offsets',()=>{
   const arena=new ResidentPrograms(16,3), a=[0x80000000,0x7fc00001,3,4], b=[5,6,7,8]
   const source=new Uint32Array([...a,...b]), initial=arena.plan(new Float32Array(source.buffer),[area(0,1,7),area(1,1,7)])!
   const words=initial.words.slice(), buffer=initial.words.buffer, bytes=arena.bytes
