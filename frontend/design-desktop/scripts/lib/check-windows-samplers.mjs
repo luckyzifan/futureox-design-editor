@@ -76,8 +76,8 @@ export async function checkWindowsSamplers(page) {
           for (const [stage, pipeline] of pipelines.entries()) {
             const blend = stage === 3
             const cases = blend
-              ? [...Array.from({ length: 20 }, (_, mode) => [mode, .625, .75]), [0, 0, .5], [0, 1, 0]]
-              : [[0, 0], [0.25, -0.75], [-1.125, 0.5], [0.03, 1.99]]
+              ? [...Array.from({ length: 20 }, (_, mode) => [mode, .625, .75]), [0, 0, .5], [0, 1, 0], [12, .33333334, .99999994], [15, .03125, .7]]
+              : [[0, 0], [0.25, -0.75], [-1.125, 0.5], [0.03, 1.99], [2 ** -18, .99999], [-.125, 2 ** -20]]
             for (const [x, y, z = 0] of cases) {
               params.set([x, y, z], 40)
               device.queue.writeBuffer(uniform, 0, params)

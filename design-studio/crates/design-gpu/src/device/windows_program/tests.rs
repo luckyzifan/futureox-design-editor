@@ -230,6 +230,12 @@ fn only_fxc_float_materials_share_the_expensive_exact_calls() {
         |mode, slot| reachable::paint_source(&specialize(&fxc.float, mode, slot).unwrap()).unwrap();
     let glass = compact(34, EXACT_ANALYTIC_GLASS);
     assert!(glass.contains("fn fxcExactGlass("));
+    assert_eq!(glass.matches("spectrum=vec4<f32>(").count(), 9);
+    assert!(glass.contains("mulRN(spectrum[channel],dispersion)"));
+    assert!(!glass.contains("FIXED_SPECTRUM"));
+    let backdrop = compact(25, 25);
+    assert!(backdrop.contains("lane<min(u32(u(63).z),4u)"));
+    assert!(!backdrop.contains("addRN(a.x,b.x),addRN(a.y,b.y)"));
     assert!(!glass.contains("fn opticalRay("));
     assert!(glass.contains("divideRN(result[i],weights)"));
     assert!(glass.contains("fn bsBilinearWide("));
@@ -244,6 +250,36 @@ fn only_fxc_float_materials_share_the_expensive_exact_calls() {
     assert!(!filter.contains("bit:i32=i32(u(63).w)+4;"));
     let mut invalid = dxc.float.replace("var sharedRay:", "var other:");
     assert!(fxc_materials(&mut invalid).is_err());
+}
+
+#[test]
+fn fxc_spectrum_matches_separately_rounded_binary32_taps() {
+    // Pin bit patterns rather than a tolerance. Fusing tap * step - 0.5
+    // or reversing the last four taps changes the exact filter weights.
+    let rows = [
+        [0, 0xbf000000, 0xbf800000, 0],
+        [0x3e124924, 0xbeb6db6e, 0xbf5b6db7, 0x3e924924],
+        [0x3e924925, 0xbe5b6db6, 0xbf36db6e, 0x3f124925],
+        [0x3edb6db8, 0xbd924920, 0xbf124924, 0x3f5b6db8],
+        [0x3f124925, 0x3d924928, 0xbedb6db6, 0x3f5b6db6],
+        [0x3f36db6e, 0x3e5b6db8, 0xbe924924, 0x3f124924],
+        [0x3f5b6db8, 0x3eb6db70, 0xbe124920, 0x3e924920],
+        [0x3f800000, 0x3f000000, 0, 0],
+    ];
+    let code = glass_spectrum();
+    for (tap, bits) in rows.into_iter().enumerate() {
+        let [r, g, b, weight] = bits.map(f32::from_bits);
+        assert!(code.contains(&format!(
+            "case {tap}u:{{spectrum=vec4<f32>({r:?},{g:?},{b:?},{weight:?});}}"
+        )));
+    }
+    let (dxc, _, _) = sources(true, Some("dynamic-dxc"), false).unwrap();
+    for token in ["0.14285715", "mulRN(t,2.)", "mulRN(f32(channel),0.5)"] {
+        let mut drift = dxc.float.replace(token, "0.25");
+        assert!(fxc_materials(&mut drift).is_err());
+    }
+    let mut drift = dxc.float.replace("addRN(a.x,b.x)", "addRN(a.y,b.x)");
+    assert!(compact_rounded_vectors(&mut drift).is_err());
 }
 
 #[test]

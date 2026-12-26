@@ -615,6 +615,56 @@ function managedSamplerBodies(code: string): string {
   return apply(code, edits)
 }
 
+// The managed Windows path has the same 9 terms / 19 limbs as FXC.
+// Inlining both optional proofs at every texture read is expensive in
+// Dawn. Keep the corner, constant and exceptional cases, then use the
+// existing wide accumulator. Match the complete fast paths so
+// an unfamiliar generator shape keeps the original implementation.
+const WEIGHTED_SAMPLING = ` if(wordLimit==19u&&termCount==9u){
+  if(hasWeights){
+   let pos=bsPositiveWeighted(p,x,y,w0,w1,w2,w3);
+   if(pos.y==1u){return bitcast<f32>(pos.x);}
+  }
+  let win=bsWindowed(p,u,v);
+  if(win.y==1u){return bitcast<f32>(win.x);}
+ }
+ return bsBilinearWide(p,u,v,wordLimit,termCount);`
+const WIDE_PART = `for(var part=0u;part<6u;part=part+1u){
+   let half:u32=part>>1u;var index=(shift>>5u)+half;var value=product[half]<<offset;`
+
+// Retain normalization, subnormal handling and ties-to-even. Only skip the
+// optional quotient estimate when the exact integer fallback follows it.
+const QUOTIENT_ESTIMATE = ` let scaled=wideMultiply(numerator,0x800000u);
+ let proposed=clamp(f32(numerator)/f32(denominator),1.0,2.0)*8388608.0;
+ var candidate=u32(clamp(proposed,0.0,16777215.0));
+ var product=wideMultiply(denominator,candidate);
+ var quotient_remainder=vec2<u32>(0u);
+ var certified=false;
+ for(var correction=0u;correction<=8u;correction=correction+1u){
+  if(product.y>scaled.y||(product.y==scaled.y&&product.x>scaled.x)){
+   if(correction==8u||candidate==0u){break;}
+   candidate=candidate-1u;product=add64(product,negate64(vec2<u32>(denominator,0u)));
+  }else{
+   let rest=add64(scaled,negate64(product));
+   if(rest.y==0u&&rest.x<denominator){quotient_remainder=rest;certified=true;break;}
+   if(correction==8u||candidate==0xffffffu){break;}
+   candidate=candidate+1u;product=add64(product,vec2<u32>(denominator,0u));
+  }
+ }
+ var remainder:u32;var mantissa:u32;
+ if(certified){remainder=quotient_remainder.x;mantissa=candidate;}else{
+  remainder=numerator-denominator;mantissa=0x800000u;
+  for(var bit=22;bit>=0;bit=bit-1){`
+
+function compactManagedSampling(code: string): string {
+  return code
+    .replace(WEIGHTED_SAMPLING, ' return bsBilinearWide(p,u,v,wordLimit,termCount);')
+    .replace(WIDE_PART, WIDE_PART.replace('part<6u;', 'part<min(termCount,6u);'))
+    .replace(QUOTIENT_ESTIMATE, ` var remainder:u32;var mantissa:u32; {
+  remainder=numerator-denominator;mantissa=0x800000u;
+  for(var bit=i32(u(63).w)+3;bit>=0;bit=bit-1){`)
+}
+
 // Reduce repeated inlining of the integer round-to-nearest routines.
 // Each lane still runs the same scalar operation. For hue, saturation,
 // color and luminosity (12..15), only luminosity uses the source luma.
@@ -671,7 +721,7 @@ function managedBranches(code: string): string {
       const text = pruneRange(clean, start, end, { bound: 'managed', readers: new Set(['u']) })
       if (text !== null) edits.push({ start, end, text })
     }
-    return compactManagedMath(apply(code, edits))
+    return compactManagedSampling(compactManagedMath(apply(code, edits)))
   } catch {
     return code
   }
@@ -683,7 +733,7 @@ function managedBranches(code: string): string {
 export function translatorSamplingSource(code: string, managed = false): string {
   const source = code.replaceAll('\r\n', '\n')
   return (managed ? managedBranches(managedSamplerBodies(source)) : source)
-    .replace(STRAIGHT_BS_BILINEAR4, LOOP_BS_BILINEAR4)
+    .replace(STRAIGHT_BS_BILINEAR4, managed ? LOOP_BS_BILINEAR4.replace('channel<4u;', 'channel<min(termCount,4u);') : LOOP_BS_BILINEAR4)
     .replace(STRAIGHT_SHADOW_CORNERS, LOOP_SHADOW_CORNERS)
 }
 
