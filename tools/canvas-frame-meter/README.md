@@ -156,3 +156,33 @@ Record concurrent compiler and swap activity. Pair runs in opposite orders
 and keep long gestures, release probes and worker diagnostics separate.
 A busy Mac can still provide useful timing data. Report that load with
 the result and keep any repeats separate from the original samples.
+
+### macOS display feedback and Metal handoff
+
+For a paired run, set `FUTUREOX_METER_PRESENTATION=1` on **both** invocations.
+The isolated target uses a short, in-memory Chromium trace around each gesture.
+The meter retains at most 4,096 numeric samples per series. It measures display
+link ticks, Viz draw and swap, Core Animation commits, and unique Chromium
+display feedback timestamps. Multiple callbacks sharing a timestamp count once
+toward cadence. Draw duration is a CPU span. The callbacks cannot establish
+whether every scanout contained different artwork. Continue to check the
+independent window change series and final pixels. Match tracing settings
+across sides. An incomplete trace or missing feedback fails the comparison.
+Window-only measurements remain available with tracing off.
+
+The Swift meter accepts `FUTUREOX_METER_DISPLAY_CLOCK=1` to clock a single
+window from its containing display using a window inclusion filter. The test
+window must fit fully on one display. The default uses an independent window.
+Use the same stream mode on both sides and inspect the actual capture rate.
+
+In a **separate** diagnostic run with the native addon, set
+`FUTUREOX_METER_STAGES=1`. This enables host diagnostics and GPU timestamps,
+which can add synchronization. The two staging canvases report only bounded
+durations in milliseconds and fixed failure classes. Compile is the initial
+scene. Crops are part of encode. GPU spans are optional device timestamps
+through the last draw/copy of each part, summed only for a complete set.
+Present includes IOSurface preparation, blit and its completion wait.
+Transfer includes import and sending the texture. Arrival and IPC reply
+are relative to the same renderer request and can overlap. Paint is the
+renderer draw call. These fields must not be summed. Timed diagnostic runs
+are excluded from the A/B command.

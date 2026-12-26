@@ -48,6 +48,19 @@ function summarize(runs, kind) {
     over50ms: gaps.filter(t => t > 50).length, over250ms: gaps.filter(t => t > 250).length,
     settleMedianMs: percentile(trials.map(t => t.settleMs), .5),
   }
+  if (trials[0].presentation) {
+    const traces = trials.map(t => t.presentation)
+    const span = sum(traces.map(t => t.durationMs)) / 1000
+    const rate = key => sum(traces.map(t=>t[key].times.length))/span
+    const intervals = traces.flatMap(({display:{times}}) => times.slice(1).map((t,i)=>t-times[i]))
+    const draw = traces.flatMap(t => t.draw.cpuMs ?? [])
+    result.presentation = {
+      displayLinkHz:rate('link'), drawHz:rate('draw'), commitHz:rate('commit'),
+      displayedHz:rate('display'), gapP95Ms:percentile(intervals,.95),
+      drawCpuP95Ms:draw.length ? percentile(draw,.95) : null,
+      over50ms:intervals.filter(t=>t>50).length,
+    }
+  }
   const bounds = trials.map(t => t.firstInputToChangeMs).filter(a =>
     Array.isArray(a) && a.length === 2 && a.every(Number.isFinite) && a[0] >= 0 && a[0] <= a[1])
   if (bounds.length) result.firstInputToChange = { samples: bounds.length,
@@ -81,11 +94,27 @@ export function compare(pairs) {
   assert.match(reference.open.hash, /^[a-f0-9]{64}$/)
   assert.ok(positive(reference.open.width) && positive(reference.open.height) && positive(reference.open.ink) &&
     positive(reference.open.edges) && reference.gpu?.vendor && reference.screen?.webgpu === 'enabled', 'missing artwork or GPU')
+  const traced = !!reference.trials[0]?.presentation
   for (const pair of pairs) {
     for (const [side,run] of pair.entries()) {
       assert.equal(run.quietMs ?? 0, reference.quietMs ?? 0, 'different pre-gesture quiet intervals')
       assert.equal(!!run.nativeMotion, !!pairs[0][side].nativeMotion, 'mixed presentation paths')
       if (run.nativeMotion) checkNativeSamples(run)
+      assert.ok(!run.stages, 'diagnostic GPU timing waits must run separately')
+      for (const trial of run.trials) {
+        const trace = trial.presentation
+        assert.equal(!!trace,traced,'mixed Chromium presentation tracing')
+        if (!trace) continue
+        assert.ok(positive(trace.durationMs) && Math.abs(trace.durationMs-trial.durationMs) < 100,
+          'invalid Chromium time bracket')
+        for (const key of ['link','display','draw','commit']) {
+          const {times,events,cpuMs} = trace[key]
+          assert.ok(Number.isSafeInteger(events) && events >= times.length && events <= 4096 &&
+            times.length > 3 && times.every((v,i)=>Number.isFinite(v) && v>=0 &&
+            v<trace.durationMs && (!i || v>times[i-1])), 'invalid Chromium frame sequence')
+          if (cpuMs) assert.ok(cpuMs.length <= events && cpuMs.every(v=>v>=0 && Number.isFinite(v)))
+        }
+      }
     }
   }
   for (const run of pairs.flat()) {
@@ -101,6 +130,12 @@ export function compare(pairs) {
     const [base, candidate] = [0,1].map(i => summarize(pairs.map(pair => pair[i]), kind))
     if (diagnostics) assert.ok(base.worker && candidate.worker, 'no complete submission windows')
     report[kind] = { base, candidate, fpsChangePercent: (candidate.changingFps / base.changingFps - 1) * 100 }
+    if (traced) {
+      if (candidate.presentation.displayedHz < base.presentation.displayedHz * .97)
+        report.regressions.push(kind + ' Chromium display feedback')
+      if (candidate.presentation.gapP95Ms > base.presentation.gapP95Ms + 2)
+        report.regressions.push(kind + ' Chromium p95')
+    }
     if (candidate.changingFps < base.changingFps * .97) report.regressions.push(kind + ' changing FPS')
     if (candidate.gapP95Ms > base.gapP95Ms + 2) report.regressions.push(kind + ' p95')
     // Two independent gestures stalling can hide behind a stable p95. A
