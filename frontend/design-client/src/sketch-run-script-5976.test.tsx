@@ -135,6 +135,7 @@ test('Stop aborts the runtime before a delayed timer can commit (#5976)', async 
     return button
   }, { timeout: 20_000 })
   expect(stop.disabled).toBe(false)
+  expect(document.querySelector<HTMLTextAreaElement>('[data-testid=sketch-run-script-input]')?.disabled).toBe(true)
   await act(async () => { stop.click() })
   await vi.waitFor(() => expect(document.querySelector<HTMLButtonElement>('[data-testid="sketch-run-script-run"]')?.textContent).toBe('Run'), { timeout: 10_000 })
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 300)) })
@@ -242,3 +243,15 @@ test('focus stays owned during Run and Escape closes even after focus falls to B
   await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull())
   expect(sketchRunScriptOpen()).toBe(false)
 }, 30_000)
+
+test('#7694 host read-only restrictions reject both direct and menu script requests',async()=>{
+  const editor=makeEditor()
+  editor.setMutationRestriction('Viewer')
+  root=createRoot(mount!)
+  await act(async()=>{root!.render(<SketchRunScriptDialog editor={editor}/>)})
+  await act(async()=>requestSketchRunScript(editor))
+  expect(sketchRunScriptOpen()).toBe(false)
+  await act(async()=>requestSketchRunScript())
+  expect(document.querySelector('[data-testid="sketch-run-script-input"]')).toBeNull()
+  expect(sketchRunScriptOpen()).toBe(false)
+})

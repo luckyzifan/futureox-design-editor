@@ -1,3 +1,4 @@
+import { NumericDraftControl } from './NumericDraftControl'
 import { SketchSelect } from './SketchSelect'
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
@@ -62,27 +63,21 @@ function ChooseDirection({ choice, close }: { choice: SmartLayoutChoice, close()
           <>
             <div className="field-grid sketch-smart-layout-limits">
               <label><span>{en ? 'Min Size' : '最小尺寸'}</span>
-                <input
-                  type="number"
-                  min={0}
-                  step="any"
+                <NumericDraftControl min={0} max={Number.MAX_SAFE_INTEGER} step={0.01}
                   aria-invalid={validation.minInvalid || undefined}
                   data-testid="sketch-smart-layout-dialog-min-size"
                   placeholder={en ? 'Auto' : '自动'}
                   value={minSizeText}
-                  onChange={event => setMinSizeText(event.currentTarget.value)}
+                  onValue={setMinSizeText}
                 />
               </label>
               <label><span>{en ? 'Max Size' : '最大尺寸'}</span>
-                <input
-                  type="number"
-                  min={0}
-                  step="any"
+                <NumericDraftControl min={0} max={Number.MAX_SAFE_INTEGER} step={0.01}
                   aria-invalid={validation.maxInvalid || undefined}
                   data-testid="sketch-smart-layout-dialog-max-size"
                   placeholder={en ? 'Auto' : '自动'}
                   value={maxSizeText}
-                  onChange={event => setMaxSizeText(event.currentTarget.value)}
+                  onValue={setMaxSizeText}
                 />
               </label>
             </div>

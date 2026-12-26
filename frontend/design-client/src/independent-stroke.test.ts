@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import { Editor } from './engine'
-import { blank, defaultLayout, node, uid } from './model'
+import { blank, defaultLayout, node, uid, type DesignDocument } from './model'
 import { freehandNode, defaultBrush } from './freehand'
 import { independentPageRemoval, independentStrokeAppend } from './page-edit-scope'
 import { freezeOwnedDocument, indexPreparedRows } from './immutable-document'

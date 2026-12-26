@@ -57,7 +57,7 @@ test('#5840 confirming Make Grid after a canvas handle drag commits the dragged 
   interfacePreference.set({ uiMode: 'sketch' })
   const { editor, first, second } = gridFixture()
   const dialog = mountGridDialog(editor)
-  const inputs = () => [...dialog.querySelectorAll('input[type="number"]')] as HTMLInputElement[]
+  const inputs = () => [...dialog.querySelectorAll('input[role="spinbutton"]')] as HTMLInputElement[]
   // The dialog opens expanded to 2×2 and writes that initial live preview.
   expect(inputs()[0].value).toBe('2')
   expect(inputs()[1].value).toBe('2')
@@ -91,7 +91,7 @@ test('#5840 a canvas spacing drag syncs the gap fields and the committed gaps', 
   interfacePreference.set({ uiMode: 'sketch' })
   const { editor } = gridFixture()
   const dialog = mountGridDialog(editor)
-  const inputs = () => [...dialog.querySelectorAll('input[type="number"]')] as HTMLInputElement[]
+  const inputs = () => [...dialog.querySelectorAll('input[role="spinbutton"]')] as HTMLInputElement[]
 
   // Option-drag on a column handle only changes the horizontal gap.
   await act(async () => {

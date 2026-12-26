@@ -43,7 +43,7 @@ test('explicit read-only chooser does not auto-run, deduplicates clicks, rejects
   await act(async () => { button('选择 Sketch 文件…').click(); button('选择 Sketch 文件…').click() })
   expect(inspectSketch).toHaveBeenCalledOnce(); expect(button('选择 Sketch 文件…').disabled).toBe(true)
   await act(async () => { finish(inspection); await Promise.resolve() })
-  expect(document.body.textContent).toContain('本机只读预览'); expect(document.body.textContent).toContain('Unsupported native preview feature')
+  expect(document.body.textContent).toContain('本机只读预览'); expect(document.body.textContent).toContain('文件包含暂不支持的预览内容。'); expect(document.body.textContent).not.toContain('Unsupported native preview feature')
   expect(button('确认打开').disabled).toBe(true)
   for (const method of ['rename', 'saveAs', 'open'] as const) expect(session[method]).not.toHaveBeenCalled()
   const dialog = document.querySelector('[role="dialog"]')!
