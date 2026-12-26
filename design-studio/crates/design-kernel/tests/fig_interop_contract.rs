@@ -3693,3 +3693,288 @@ fn issue_7209_coexisting_branched_network_remains_editable_and_stroke_only_overr
         "stroke-only vectorGeometry override must emit explicit empty fillGeometry"
     );
 }
+
+fn render_doc_rgba(doc: &Document, width: u32, height: u32) -> Vec<u8> {
+    let mut engine = Engine::new();
+    engine
+        .load_document(&serde_json::to_string(doc).unwrap())
+        .unwrap();
+    let options: RenderOptions = serde_json::from_value(json!({
+        "pageId": doc.pages[0].id,
+        "width": width,
+        "height": height,
+        "view": { "x": 0.0, "y": 0.0, "zoom": 1.0 },
+        "transparent": false
+    }))
+    .unwrap();
+    engine.render(&options).unwrap()
+}
+
+fn rgba_at(pixels: &[u8], width: u32, x: u32, y: u32) -> [u8; 4] {
+    let idx = ((y * width + x) * 4) as usize;
+    [pixels[idx], pixels[idx + 1], pixels[idx + 2], pixels[idx + 3]]
+}
+
+fn count_diff_pixels(a: &[u8], b: &[u8]) -> usize {
+    assert_eq!(a.len(), b.len());
+    a.chunks_exact(4)
+        .zip(b.chunks_exact(4))
+        .filter(|(pa, pb)| pa != pb)
+        .count()
+}
+
+#[test]
+fn issue_7350_fig_export_preserves_subpath_union_override_with_zero_pixel_diff() {
+    let doc: Document = serde_json::from_value(json!({
+        "schemaVersion": 16,
+        "id": "issue-7350",
+        "name": "Issue 7350 Repro",
+        "pages": [{
+            "id": "page-1",
+            "name": "Page 1",
+            "background": "#faf9f3",
+            "children": ["frame"]
+        }],
+        "nodes": {
+            "frame": {
+                "id": "frame",
+                "kind": "frame",
+                "name": "Frame",
+                "width": 800.0,
+                "height": 400.0,
+                "fills": [{"id": "bg", "kind": "solid", "color": "#faf9f3"}],
+                "children": ["combined"]
+            },
+            "combined": {
+                "id": "combined",
+                "kind": "vector",
+                "name": "Combined Shape",
+                "transform": [1.0, 0.0, 0.0, 1.0, 400.0, 80.0],
+                "width": 241.0,
+                "height": 140.0,
+                "booleanOperation": "subtract",
+                "fills": [{"id": "fill", "kind": "solid", "color": "#3c6eb5"}],
+                "children": ["rect", "ellipse"]
+            },
+            "rect": {
+                "id": "rect",
+                "kind": "rectangle",
+                "name": "Rect",
+                "transform": [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+                "width": 180.0,
+                "height": 140.0,
+                "fills": [{"id": "rf", "kind": "solid", "color": "#3c6eb5"}]
+            },
+            "ellipse": {
+                "id": "ellipse",
+                "kind": "ellipse",
+                "name": "Ellipse",
+                "transform": [1.0, 0.0, 0.0, 1.0, 161.0, 48.0],
+                "width": 80.0,
+                "height": 60.0,
+                "booleanOperandOperation": "union",
+                "fills": [{"id": "ef", "kind": "solid", "color": "#3c6eb5"}]
+            }
+        }
+    }))
+    .unwrap();
+    doc.validate().unwrap();
+
+    let before = render_doc_rgba(&doc, 800, 400);
+    // Exact issue #7350 sample coordinate (600, 150) lies inside the right
+    // protruding arc of the ellipse (x in [561..641], y in [128..188]).
+    assert_eq!(
+        rgba_at(&before, 800, 600, 150),
+        [60, 110, 181, 255],
+        "before export, protruding ellipse arc must be painted blue"
+    );
+
+    let archive = fig::export_fig(&doc).expect("strict .fig export must succeed");
+    let (raw, _, _) = fig::read_fig(&archive).unwrap();
+    let combined_change = raw["nodeChanges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c.get("name").and_then(Value::as_str) == Some("Combined Shape"))
+        .expect("exported Combined Shape");
+    assert_eq!(combined_change["type"], "BOOLEAN_OPERATION");
+    assert_eq!(combined_change["booleanOperation"], "UNION");
+
+    let reopened = fig::import_fig_native(&archive).expect("re-import .fig");
+    reopened.validate().unwrap();
+    let reopened_combined = reopened
+        .nodes
+        .values()
+        .find(|n| n.name == "Combined Shape")
+        .expect("reopened Combined Shape");
+    assert_eq!(
+        reopened_combined.boolean_operation,
+        Some(futureox_design_kernel::boolean::Operation::Union)
+    );
+    let reopened_ellipse = reopened
+        .nodes
+        .values()
+        .find(|n| n.name == "Ellipse")
+        .expect("reopened Ellipse");
+    assert!((reopened_ellipse.transform.0[4] - 161.0).abs() < 1e-3);
+    assert!((reopened_ellipse.transform.0[5] - 48.0).abs() < 1e-3);
+
+    let after = render_doc_rgba(&reopened, 800, 400);
+    assert_eq!(
+        rgba_at(&after, 800, 600, 150),
+        [60, 110, 181, 255],
+        "after .fig round-trip, protruding ellipse arc must remain blue instead of becoming a cutout"
+    );
+    assert_eq!(
+        count_diff_pixels(&before, &after),
+        0,
+        "full 800x400 frame must have 0 CPU pixel diff after .fig export and re-import"
+    );
+}
+
+#[test]
+fn issue_7350_fig_export_mixed_and_none_subpath_booleans_roundtrip_with_zero_pixel_diff() {
+    let cases = [
+        (
+            "mixed-3-operand-union-then-subtract",
+            "subtract",
+            json!([
+                {"id": "c0", "kind": "rectangle", "name": "Base", "transform": [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], "width": 160.0, "height": 140.0, "fills": [{"id": "f0", "kind": "solid", "color": "#3c6eb5"}]},
+                {"id": "c1", "kind": "ellipse", "name": "Add", "transform": [1.0, 0.0, 0.0, 1.0, 120.0, 30.0], "width": 100.0, "height": 80.0, "booleanOperandOperation": "union", "fills": [{"id": "f1", "kind": "solid", "color": "#3c6eb5"}]},
+                {"id": "c2", "kind": "rectangle", "name": "Hole", "transform": [1.0, 0.0, 0.0, 1.0, 60.0, 45.0], "width": 80.0, "height": 50.0, "booleanOperandOperation": "subtract", "fills": [{"id": "f2", "kind": "solid", "color": "#3c6eb5"}]}
+            ]),
+            // Inside union protrusion (x=40+190=230, y=40+70=110) -> blue; inside hole (x=40+100=140, y=40+70=110) -> bg
+            (230u32, 110u32, [60u8, 110, 181, 255], 140u32, 110u32, [250u8, 249, 243, 255]),
+        ),
+        (
+            "mixed-4-operand-union-subtract-intersect",
+            "union",
+            json!([
+                {"id": "c0", "kind": "rectangle", "name": "Base", "transform": [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], "width": 160.0, "height": 140.0, "fills": [{"id": "f0", "kind": "solid", "color": "#3c6eb5"}]},
+                {"id": "c1", "kind": "ellipse", "name": "Add", "transform": [1.0, 0.0, 0.0, 1.0, 120.0, 30.0], "width": 100.0, "height": 80.0, "booleanOperandOperation": "union", "fills": [{"id": "f1", "kind": "solid", "color": "#3c6eb5"}]},
+                {"id": "c2", "kind": "rectangle", "name": "Hole", "transform": [1.0, 0.0, 0.0, 1.0, 60.0, 45.0], "width": 50.0, "height": 50.0, "booleanOperandOperation": "subtract", "fills": [{"id": "f2", "kind": "solid", "color": "#3c6eb5"}]},
+                {"id": "c3", "kind": "rectangle", "name": "Clip", "transform": [1.0, 0.0, 0.0, 1.0, 20.0, 20.0], "width": 190.0, "height": 100.0, "booleanOperandOperation": "intersect", "fills": [{"id": "f3", "kind": "solid", "color": "#3c6eb5"}]}
+            ]),
+            // Inside clip & union (x=40+170=210, y=40+70=110) -> blue; outside clip (x=40+10=50, y=40+10=50) -> bg
+            (210u32, 110u32, [60u8, 110, 181, 255], 50u32, 50u32, [250u8, 249, 243, 255]),
+        ),
+        (
+            "operand-none-all-compound-evenodd",
+            "subtract",
+            json!([
+                {"id": "c0", "kind": "rectangle", "name": "Base", "transform": [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], "width": 160.0, "height": 140.0, "fills": [{"id": "f0", "kind": "solid", "color": "#3c6eb5"}]},
+                {"id": "c1", "kind": "rectangle", "name": "Inner", "transform": [1.0, 0.0, 0.0, 1.0, 40.0, 40.0], "width": 80.0, "height": 60.0, "booleanOperandOperation": "none", "fills": [{"id": "f1", "kind": "solid", "color": "#3c6eb5"}]}
+            ]),
+            // Ring outside inner (x=40+20=60, y=40+20=60) -> blue; inside inner even-odd hole (x=40+80=120, y=40+70=110) -> bg
+            (60u32, 60u32, [60u8, 110, 181, 255], 120u32, 110u32, [250u8, 249, 243, 255]),
+        ),
+        (
+            "mixed-none-then-subtract",
+            "union",
+            json!([
+                {"id": "c0", "kind": "rectangle", "name": "Base", "transform": [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], "width": 180.0, "height": 140.0, "fills": [{"id": "f0", "kind": "solid", "color": "#3c6eb5"}]},
+                {"id": "c1", "kind": "rectangle", "name": "Inner", "transform": [1.0, 0.0, 0.0, 1.0, 30.0, 30.0], "width": 60.0, "height": 60.0, "booleanOperandOperation": "none", "fills": [{"id": "f1", "kind": "solid", "color": "#3c6eb5"}]},
+                {"id": "c2", "kind": "rectangle", "name": "Cut", "transform": [1.0, 0.0, 0.0, 1.0, 120.0, 20.0], "width": 50.0, "height": 100.0, "booleanOperandOperation": "subtract", "fills": [{"id": "f2", "kind": "solid", "color": "#3c6eb5"}]}
+            ]),
+            // Solid area (x=40+105=145, y=40+70=110) -> blue; subtracted cutout (x=40+145=185, y=40+70=110) -> bg
+            (145u32, 110u32, [60u8, 110, 181, 255], 185u32, 110u32, [250u8, 249, 243, 255]),
+        ),
+        (
+            "mixed-union-then-none",
+            "subtract",
+            json!([
+                {"id": "c0", "kind": "rectangle", "name": "Base", "transform": [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], "width": 160.0, "height": 140.0, "fills": [{"id": "f0", "kind": "solid", "color": "#3c6eb5"}]},
+                {"id": "c1", "kind": "ellipse", "name": "Add", "transform": [1.0, 0.0, 0.0, 1.0, 120.0, 30.0], "width": 100.0, "height": 80.0, "booleanOperandOperation": "union", "fills": [{"id": "f1", "kind": "solid", "color": "#3c6eb5"}]},
+                {"id": "c2", "kind": "rectangle", "name": "RingHole", "transform": [1.0, 0.0, 0.0, 1.0, 50.0, 40.0], "width": 60.0, "height": 60.0, "booleanOperandOperation": "none", "fills": [{"id": "f2", "kind": "solid", "color": "#3c6eb5"}]}
+            ]),
+            // Union lobe (x=40+190=230, y=40+70=110) -> blue; even-odd none hole (x=40+80=120, y=40+70=110) -> bg
+            (230u32, 110u32, [60u8, 110, 181, 255], 120u32, 110u32, [250u8, 249, 243, 255]),
+        ),
+    ];
+
+    for (label, parent_op, children_val, (bx, by, expected_blue, hx, hy, expected_bg)) in cases {
+        let children_arr = children_val.as_array().unwrap();
+        let child_ids: Vec<String> = children_arr
+            .iter()
+            .map(|c| c["id"].as_str().unwrap().to_string())
+            .collect();
+        let mut nodes_map = serde_json::Map::new();
+        nodes_map.insert(
+            "frame".into(),
+            json!({
+                "id": "frame",
+                "kind": "frame",
+                "name": "Frame",
+                "width": 320.0,
+                "height": 220.0,
+                "fills": [{"id": "bg", "kind": "solid", "color": "#faf9f3"}],
+                "children": ["combined"]
+            }),
+        );
+        nodes_map.insert(
+            "combined".into(),
+            json!({
+                "id": "combined",
+                "kind": "vector",
+                "name": "Combined Shape",
+                "transform": [1.0, 0.0, 0.0, 1.0, 40.0, 40.0],
+                "width": 220.0,
+                "height": 140.0,
+                "booleanOperation": parent_op,
+                "fills": [{"id": "fill", "kind": "solid", "color": "#3c6eb5"}],
+                "children": child_ids
+            }),
+        );
+        for child in children_arr {
+            nodes_map.insert(child["id"].as_str().unwrap().into(), child.clone());
+        }
+        let doc: Document = serde_json::from_value(json!({
+            "schemaVersion": 16,
+            "id": format!("doc-{label}"),
+            "name": label,
+            "pages": [{
+                "id": "page-1",
+                "name": "Page 1",
+                "background": "#faf9f3",
+                "children": ["frame"]
+            }],
+            "nodes": nodes_map
+        }))
+        .unwrap();
+        doc.validate().unwrap();
+
+        let before = render_doc_rgba(&doc, 320, 220);
+        assert_eq!(
+            rgba_at(&before, 320, bx, by),
+            expected_blue,
+            "{label}: expected filled pixel before export"
+        );
+        assert_eq!(
+            rgba_at(&before, 320, hx, hy),
+            expected_bg,
+            "{label}: expected background pixel before export"
+        );
+
+        let archive = fig::export_fig(&doc).unwrap_or_else(|e| panic!("{label}: export failed: {e}"));
+        let reopened =
+            fig::import_fig_native(&archive).unwrap_or_else(|e| panic!("{label}: import failed: {e}"));
+        reopened.validate().unwrap();
+
+        let after = render_doc_rgba(&reopened, 320, 220);
+        assert_eq!(
+            rgba_at(&after, 320, bx, by),
+            expected_blue,
+            "{label}: expected filled pixel after round-trip"
+        );
+        assert_eq!(
+            rgba_at(&after, 320, hx, hy),
+            expected_bg,
+            "{label}: expected background pixel after round-trip"
+        );
+        assert_eq!(
+            count_diff_pixels(&before, &after),
+            0,
+            "{label}: expected 0/70400 CPU pixel diff after .fig round-trip"
+        );
+    }
+}
