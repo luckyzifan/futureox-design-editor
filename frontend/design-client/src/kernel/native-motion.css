@@ -17,6 +17,6 @@
 .kernel-tiles[data-native-motion-covered="1"] {
   opacity: 0;
 }
-.canvas[data-native-motion-active="1"] [data-native-motion-staging="1"] {
+.canvas[data-native-motion-active="1"] [data-native-motion-staging]:not([hidden]) {
   will-change: transform;
 }

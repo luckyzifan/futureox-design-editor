@@ -7,6 +7,24 @@ type Camera = NativeRenderFrameOptions
 type Goal = { camera: Camera; revision: number; dpr?: number; gesture: number }
 type Basis = { request: Goal; source: Camera }
 
+// Two independent idle captures, each below the preview limit. Charge
+// padded RGBA rows against the existing Metal surface pool size. Neither
+// camera ticks nor worker acknowledgments can request a new detail level.
+export function detailCamera(anchor: Camera, wide: Camera): Camera | undefined {
+  const density = 2.4
+  const width = Math.ceil(anchor.width * 16 / 9)
+  const height = Math.ceil(anchor.height * 16 / 9)
+  const bytes = (w: number, h: number) => Math.ceil(w / 64) * 256 * h
+  if (width * height > 8_388_608 || bytes(width,height) + bytes(wide.width,wide.height) > 64 * 1024 * 1024 ||
+      wide.view.zoom < anchor.view.zoom * 1.35) return
+  const {view} = anchor
+  return {...anchor, width, height, view: {
+    x: (view.x - anchor.width / 2) * density + width / 2,
+    y: (view.y - anchor.height / 2) * density + height / 2,
+    zoom: view.zoom * density,
+  }}
+}
+
 // Add a bounded margin in device pixels, never at the cost of sampling
 // density. A small canvas can afford a larger relative pan reserve.
 function reserve(request: Goal, atRest: boolean): Camera {
@@ -53,6 +71,9 @@ export class NativeMotion {
   private revision = 0
   private gesture = 0
   private basis?: Basis
+  private detail?: Basis
+  private displayed?: HTMLCanvasElement
+  private warmingDetail = false
   private current?: Goal
   private last = 0
   private receiver?: () => void
@@ -60,7 +81,8 @@ export class NativeMotion {
 
   constructor(private api: NativeRenderBridgeApi, private documentJson: () => string,
     private stage: HTMLCanvasElement, private report: (state:'invalid'|'ready'|'pending'|'cached') => void,
-    private readonly tileHost?: HTMLElement) {}
+    private readonly tileHost?: HTMLElement,
+    private readonly detailStage?: HTMLCanvasElement) {}
 
   // In the editor the producer runs at rest. Camera ticks only reuse a
   // certified immutable basis; they never serialize, compile or submit.
@@ -70,7 +92,7 @@ export class NativeMotion {
   private lastY = 0
   private lastZoom = 0
   get prepared() {
-    return this.live && this.idleOnly && !this.busy && !!this.basis
+    return this.live && this.idleOnly && !!this.basis && (!this.busy || this.warmingDetail)
   }
   covers(view: Camera['view']) {
     return this.visible && this.prepared &&
@@ -89,17 +111,27 @@ export class NativeMotion {
   // only be bypassed with a fully sampled source for the entire new pose.
   // This query must not transfer ownership, advance the gesture or issue IPC.
   canSupply(view: Camera['view'], width: number, height: number, dpr: number) {
-    const b = this.basis
+    const b = this.select(view)
     return !!b && this.prepared && b.request.dpr === dpr &&
       b.request.camera.width === Math.ceil(width*dpr) && b.request.camera.height === Math.ceil(height*dpr) &&
       b.source.view.zoom > b.request.camera.view.zoom && view.zoom*dpr <= b.source.view.zoom &&
       !!placement(b,b.request,view)
   }
+  private select(view: Camera['view']) {
+    const wide = this.basis, detail = this.detail
+    // A new focal point may expose an edge. Never combine partially
+    // overlapping images or reveal a gap just to keep a level active.
+    if (detail && wide && detail.request === wide.request && detail.request.dpr &&
+        view.zoom * detail.request.dpr > wide.source.view.zoom &&
+        placement(detail, detail.request, view)) return detail
+    return wide
+  }
   private canvasRoot?: HTMLElement
   private transform?: {x:number; y:number; ratio:number}
   private reveal?: () => void
   private hide() {
-    if (!this.stage.hidden) this.stage.hidden = true
+    if (this.displayed) this.displayed.hidden = true
+    this.displayed = undefined
     if (this.visible) {
       const reveal = this.reveal
       this.reveal = undefined
@@ -113,19 +145,26 @@ export class NativeMotion {
     const position = placement(basis,target,view)
     if (!position || !target) return false
     const dpr = target.dpr
+    const stage = basis === this.detail ? this.detailStage : this.stage
+    if (!stage) return false
     if (dpr) {
-      if (!this.visible) {
-        this.stage.style.width = basis.source.width/dpr + 'px'
-        this.stage.style.height = basis.source.height/dpr + 'px'
+      if (this.displayed !== stage) {
+        this.transform = undefined
+        stage.style.width = basis.source.width/dpr + 'px'
+        stage.style.height = basis.source.height/dpr + 'px'
       }
       const last = this.transform
       if (!last || last.x !== position.x || last.y !== position.y || last.ratio !== position.ratio) {
-        this.stage.style.transform = 'translate('+position.x+'px,'+position.y+'px) scale('+position.ratio+')'
+        stage.style.transform = 'translate('+position.x+'px,'+position.y+'px) scale('+position.ratio+')'
         this.transform = position
       }
     }
+    if (this.displayed !== stage) {
+      stage.hidden = false
+      if (this.displayed) this.displayed.hidden = true
+      this.displayed = stage
+    }
     if (!this.visible) {
-      this.stage.hidden = false
       this.visible = true
       this.canvasRoot?.setAttribute('data-native-motion-active','1')
       this.tileHost?.setAttribute('data-native-motion-covered','1')
@@ -160,9 +199,9 @@ export class NativeMotion {
       if (reveal) this.reveal = reveal
       return true
     }
-    const basis = this.basis
+    const basis = view && this.select(view)
     const dpr = basis?.request.dpr
-    if (this.live && this.idleOnly && basis && dpr && view && !this.busy) {
+    if (this.prepared && basis && dpr && view) {
       const density = basis.source.view.zoom
       const nativeDetail = density > basis.request.camera.view.zoom && view.zoom*dpr <= density
       if (view.zoom*dpr > density * MAX_MAGNIFICATION ||
@@ -188,8 +227,9 @@ export class NativeMotion {
     if (!camera) this.gesture++
     this.current = camera ? {camera,revision:++this.revision,dpr,gesture:this.gesture} : undefined
     if (!this.idleOnly && this.basis && this.show(this.basis)) return
-    this.basis = undefined
+    this.basis = this.detail = undefined
     this.endProjection()
+    if (this.detailStage && !this.warmingDetail) this.detailStage.width = 0
     this.next = this.current
     if (this.next && !this.busy) void this.drain()
   }
@@ -212,38 +252,28 @@ export class NativeMotion {
       }
       while (this.live && this.next) {
         const basis = {request:this.next,source:reserve(this.next, this.idleOnly)}
-        const camera = basis.source
         this.next = undefined
-        this.report('pending')
-        let drawn = 0, invalid = false, arrivedStale = false, notify: () => void = () => {}
-        const arrived = new Promise<void>(resolve => { notify = resolve })
-        this.accept = frame => {
-          if (!this.live || !placement(basis,this.current)) { arrivedStale = true; notify(); return }
-          if (drawn || frame.width !== camera.width ||
-              frame.height !== camera.height || !Number.isSafeInteger(frame.frameId) || frame.frameId <= this.last) return
-          try {
-            if (frame.paintMotion?.() === true) drawn = frame.frameId
-          } catch { invalid = true } finally { notify() }
-        }
-        const result = await this.api.frame(camera,0,'preview','shared-texture')
-        if (!this.live || arrivedStale || !placement(basis,this.current)) continue
-        if (!result.ok || result.transport !== 'shared-texture') throw new Error()
-        if (!drawn) {
-          let timer: ReturnType<typeof setTimeout> | undefined
-          try {
-            await Promise.race([arrived,new Promise<void>(resolve => { timer=setTimeout(resolve,250) })])
-          } finally { clearTimeout(timer) }
-        }
-        this.accept = undefined
-        if (!this.live || arrivedStale || !placement(basis,this.current)) continue
-        if (invalid || !drawn || result.frameId !== drawn || this.stage.width !== camera.width ||
-            this.stage.height !== camera.height || result.width !== camera.width || result.height !== camera.height)
-          throw new Error()
-        this.last = drawn
+        if (!await this.capture(basis, this.stage) || !this.live || !placement(basis,this.current)) continue
         if (!this.idleOnly && !this.show(basis)) continue
         this.next = undefined
         this.basis = basis
-        if (this.idleOnly) this.report('cached')
+        if (!this.idleOnly) continue
+        this.report('cached')
+        const detail = this.detailStage
+        if (!detail || !basis.request.dpr || !this.live || detail.ownerDocument?.hidden) continue
+        const source = detailCamera(basis.request.camera, basis.source)
+        if (!source) continue
+        const level = {request:basis.request,source}
+        this.warmingDetail = true
+        try {
+          if (await this.capture(level,detail) && this.basis === basis && this.live) {
+            this.detail = level
+            detail.dataset.motionState = 'cached'
+          }
+        } catch {
+          // The independently verified wide surface is still usable.
+          detail.dataset.motionState = 'invalid'
+        } finally { this.warmingDetail = false }
       }
     } catch {
       if (this.live) { this.report('invalid'); this.dispose() }
@@ -252,11 +282,50 @@ export class NativeMotion {
       this.busy = false
     }
   }
+  private async capture(basis: Basis, stage: HTMLCanvasElement) {
+    const camera = basis.source
+    const detail = stage !== this.stage
+    // A detail camera is a crop. Validate its anchor ownership here and
+    // require full viewport coverage again at every actual projection.
+    const valid = () => this.live && (detail
+      ? this.current === basis.request && this.basis?.request === basis.request
+      : !!placement(basis,this.current))
+    try {
+      if (detail) stage.dataset.motionState = 'pending'
+      else this.report('pending')
+      let drawn = 0, invalid = false, arrivedStale = false, notify: () => void = () => {}
+      const arrived = new Promise<void>(resolve => { notify = resolve })
+      this.accept = frame => {
+        if (!valid()) { arrivedStale = true; notify(); return }
+        if (drawn || frame.width !== camera.width ||
+            frame.height !== camera.height || !Number.isSafeInteger(frame.frameId) || frame.frameId <= this.last) return
+        try {
+          if (frame.paintMotion?.(detail ? 'detail' : undefined) === true) drawn = frame.frameId
+        } catch { invalid = true } finally { notify() }
+      }
+      const result = await this.api.frame(camera,0,'preview','shared-texture')
+      if (arrivedStale || !valid()) return false
+      if (!result.ok || result.transport !== 'shared-texture') throw new Error()
+      if (!drawn) {
+        let timer: ReturnType<typeof setTimeout> | undefined
+        try {
+          await Promise.race([arrived,new Promise<void>(resolve => { timer=setTimeout(resolve,250) })])
+        } finally { clearTimeout(timer) }
+      }
+      this.accept = undefined
+      if (arrivedStale || !valid()) return false
+      if (invalid || !drawn || result.frameId !== drawn || stage.width !== camera.width ||
+          stage.height !== camera.height || result.width !== camera.width || result.height !== camera.height)
+        throw new Error()
+      this.last = drawn
+      return true
+    } finally { this.accept = undefined }
+  }
   dispose() {
     if (!this.live) return
     this.hide()
     this.live = false
-    this.next = this.current = this.basis = undefined
+    this.next = this.current = this.basis = this.detail = undefined
     this.accept = undefined
     if (activeMotion === this) {
       activeMotion = undefined

@@ -734,10 +734,12 @@ contextBridge.exposeInMainWorld(
             // VideoFrame and the imported surface stay in the isolated world.
             // Never expose native handles, permit arbitrary selectors or paint
             // a visible canvas before its correlated reply has arrived.
-            paintMotion: () => {
+            paintMotion: level => {
+              if (level !== undefined && level !== 'detail') return false
               if (released || !Number.isSafeInteger(meta?.width) || !Number.isSafeInteger(meta?.height) ||
                   meta.width <= 0 || meta.height <= 0 || meta.width * meta.height > 8388608) return false
-              const nodes = document.querySelectorAll('canvas[data-native-motion-staging="1"]')
+              const nodes = document.querySelectorAll(level === 'detail'
+                ? 'canvas[data-native-motion-staging="2"]' : 'canvas[data-native-motion-staging="1"]')
               if (nodes.length !== 1 || !nodes[0].hidden) return false
               const target = nodes[0]
               const video = imported.getVideoFrame()

@@ -184,14 +184,21 @@ try {
       await pause(150)
       await page.evaluate(motionEnabled => {
         const intervals = []
-        const stage = motionEnabled && document.querySelector('canvas[data-native-motion-staging="1"]')
-        const root = stage && stage.closest('[data-testid="canvas"]')
+        const wide = motionEnabled && document.querySelector('canvas[data-native-motion-staging="1"]')
+        const detail = motionEnabled && document.querySelector('canvas[data-native-motion-staging="2"]')
+        const root = wide && wide.closest('[data-testid="canvas"]')
+        let detailSamples = 0
         let visibleSamples=0, changingSamples=0, titleChecks=0, missingTitles=0, priorTransform
         let minProjectedX = Infinity, maxProjectedX = -Infinity
         let prior, stop = false, minZoom = Infinity, maxZoom = 0, minX = Infinity, maxX = -Infinity, changes = 0, last
         const sample = t => {
           if (stop) return
+          const stage = detail && !detail.hidden ? detail : wide
           if (stage && stage.isConnected && !stage.hidden && root?.dataset.nativeMotionActive === '1') {
+            if (stage === detail) {
+              if (!wide.hidden) throw new Error('overlapping native owners')
+              detailSamples++
+            }
             visibleSamples++
             const transform = stage.style.transform
             if (priorTransform && transform !== priorTransform) changingSamples++
@@ -230,7 +237,7 @@ try {
         }
         requestAnimationFrame(sample)
         window.finishTrial = () => { stop = true; return { intervals, changes, minZoom, maxZoom, minX, maxX, minProjectedX, maxProjectedX,
-          ...(motionEnabled ? {motion:{visibleSamples,changingSamples,titleChecks,missingTitles}} : {}) } }
+          ...(motionEnabled ? {motion:{visibleSamples,detailSamples,changingSamples,titleChecks,missingTitles}} : {}) } }
       }, !!nativeAddon)
       const begin = Date.now() - epoch
       const run = await capture(async () => {
@@ -275,7 +282,7 @@ try {
   }
   if (nativeAddon) {
     result.nativeMotion = await page.evaluate(() => window.finishMotionCounters())
-    assert.ok(!await canvas.locator('[data-native-motion-staging="1"]:visible').count(), 'preview remained after release')
+    assert.ok(!await canvas.locator('[data-native-motion-staging]:visible').count(), 'preview remained after release')
   }
   assert.equal(await digest(), sha)
   await writeFile(filename, JSON.stringify(result, null, 2), { flag: 'wx' })

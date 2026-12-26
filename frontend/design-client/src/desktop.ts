@@ -267,7 +267,7 @@ export type NativeSharedTextureFrame = Readonly<{
   width: number
   height: number
   stats: NativeRenderFrameStats
-  paintMotion?(): boolean
+  paintMotion?(level?: 'detail'): boolean
   getVideoFrame(): VideoFrame
   release(): void
 }>

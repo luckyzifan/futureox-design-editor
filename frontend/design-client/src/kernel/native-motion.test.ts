@@ -3,7 +3,7 @@ import { NativeMotion } from './native-motion'
 import type { NativeRenderBridgeApi, NativeSharedTextureFrame } from '../desktop'
 const camera = {width:8,height:6,pageId:'p',view:{x:0,y:0,zoom:1}}
 const tick = async () => { for(let i=0;i<12;i++) await Promise.resolve() }
-function harness(enabled=true) {
+function harness(enabled=true, detail?:HTMLCanvasElement) {
   let receive!:(frame: NativeSharedTextureFrame)=>void
   const replies: ((id:number)=>void)[]=[]
   const unsubscribe=vi.fn(), report=vi.fn(), encode=vi.fn(()=> '{}')
@@ -15,7 +15,7 @@ function harness(enabled=true) {
     onSharedTextureFrame(callback:typeof receive) {receive=callback;return unsubscribe}}
   const canvas={hidden:true,width:8,height:6,style:{}} as HTMLCanvasElement
   const tileHost={setAttribute:vi.fn(),removeAttribute:vi.fn()}
-  const owner=new NativeMotion(api as unknown as NativeRenderBridgeApi,encode,canvas,report,tileHost as unknown as HTMLElement)
+  const owner=new NativeMotion(api as unknown as NativeRenderBridgeApi,encode,canvas,report,tileHost as unknown as HTMLElement,detail)
   function deliver(frameId:number, width=8, height=6) {
     const paintMotion=vi.fn(()=>true), release=vi.fn()
     receive({...camera,width,height,frameId,paintMotion,release} as unknown as NativeSharedTextureFrame)
@@ -254,4 +254,72 @@ test('outward motion warms the resident stack near the anchor without an extra n
  h.owner.endProjection()
  expect(h.owner.canHoldTiles(near,false)).toBe(false)
  h.owner.dispose()
+})
+
+function paired() {
+ const detail={style:{},width:0,height:0,hidden:true,dataset:{}} as unknown as HTMLCanvasElement
+ const h=harness(true,detail)
+ Object.assign(h.canvas,{closest:()=>({setAttribute:vi.fn(),removeAttribute:vi.fn()})})
+ h.owner.prepare({...camera,width:1598,height:1564,view:{x:40,y:20,zoom:2}},2)
+ async function receive(index:number,replyId=index+1) {
+   await tick()
+   const {width,height}=h.frame.mock.calls[index][0]
+   const stage=index===0?h.canvas:detail
+   stage.width=width;stage.height=height
+   const paint=h.deliver(index+1,width,height)
+   h.replies[index](replyId)
+   await tick()
+   return paint
+ }
+ return {...h,detail,receive}
+}
+const centered=(zoom:number)=>({x:399.5+(20-399.5)*zoom,y:391+(10-391)*zoom,zoom})
+test('idle center detail bridges both directions without a zoom-time IPC, uncovered edge or owner gap',async()=>{
+ const h=paired()
+ try {
+  await h.receive(0)
+  expect(h.owner.project(centered(1.2))).toBe(true)
+  const paint=await h.receive(1)
+  expect(paint).toHaveBeenCalledWith('detail')
+  const bytes=h.frame.mock.calls.reduce((sum,[opt])=>sum+Math.ceil(opt.width/64)*256*opt.height,0)
+  expect(bytes).toBeLessThanOrEqual(64*1024*1024)
+  const reveal=vi.fn()
+  for(const zoom of [1.2,1.375,1.38,1.8,2.4,2.96,2.5,1.7,1.38,1.37,1.1]) {
+   const view=centered(zoom)
+   expect(h.owner.project(view,reveal)).toBe(true)
+   expect(h.owner.canSupply(view,799,782,2)).toBe(zoom<=2.4)
+   expect(h.detail.hidden).toBe(zoom<=1.375)
+   expect(h.canvas.hidden).toBe(!h.detail.hidden)
+  }
+  expect(h.frame).toHaveBeenCalledTimes(2)
+  expect(h.encode).toHaveBeenCalledOnce()
+  expect(h.tileHost.setAttribute).toHaveBeenCalledOnce()
+  expect(reveal).not.toHaveBeenCalled()
+  expect(h.owner.project({...centered(2),x:5000})).toBe(false)
+  expect(reveal).toHaveBeenCalledOnce()
+  expect(h.canvas.hidden && h.detail.hidden).toBe(true)
+  expect(h.owner.project(centered(3.01))).toBe(false)
+ }finally{h.owner.dispose()}
+})
+test('a mismatched detail lease never replaces or invalidates a verified wide image',async()=>{
+ const h=paired()
+ try {
+  await h.receive(0)
+  await h.receive(1,3)
+  expect(h.detail.dataset.motionState).toBe('invalid')
+  expect(h.owner.project(centered(1.1))).toBe(true)
+  expect(h.owner.project(centered(2))).toBe(false)
+  expect(h.detail.hidden).toBe(true)
+ }finally{h.owner.dispose()}
+})
+test('a retired projection cannot paint a late idle detail frame',async()=>{
+ const h=paired()
+ try {
+  await h.receive(0)
+  h.owner.update()
+  const paint=await h.receive(1)
+  expect(paint).not.toHaveBeenCalled()
+  expect(h.owner.project(centered(2))).toBe(false)
+  expect(h.detail.hidden).toBe(true)
+ }finally{h.owner.dispose()}
 })
