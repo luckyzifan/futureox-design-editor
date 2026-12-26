@@ -158,9 +158,10 @@ export class DesktopSession {
   }
   releaseWorkspaceMerge() { if (!this.workspaceMergeHold) return; this.workspaceMergeHold = undefined; this.editor.setMutationRestriction?.(undefined, 'workspace-merge'); this.publish() }
   finalizeWorkspaceMerge() { if (!this.workspaceMergeHold) return false; const held = this.workspaceMergeHold.documents, ok = !this.disposed && this.closeSnapshot === undefined && !this.editor.interactionActive && !this.editor.state.busy && !hasPendingEdits(this.editor) && !this.dirty && held.every(doc => { const tab = this.tabsValue.find(item => item.id === doc.id); return !!tab && tab.name === doc.name && tab.persisted }); if (!ok) this.releaseWorkspaceMerge(); return ok }
-  // A tab that leaves the workspace reopens at the default fit unless the user
-  // asked to remember each document's view. Switching between open tabs is unaffected.
-  private forgetTabView(id: string) { if (!interfacePreference.getSnapshot().rememberViewport) this.editor.forgetWorkspaceTabView?.(id) }
+  // A tab that leaves the workspace is no longer an open tab; its reopened
+  // view comes from persisted cameraState only when rememberViewport is on.
+  // Switching between open tabs is unaffected.
+  private forgetTabView(id: string) { this.editor.forgetWorkspaceTabView?.(id) }
   async closeWorkspaceTab(id: string, options?: { transferred?: boolean }) {
     if (this.workspaceMergeHold) return false
     let discardDraft = false
