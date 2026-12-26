@@ -248,9 +248,58 @@ export function applyRuntimeVariantVariableBindings(
   return out
 }
 
+function collectionAncestorsSafe(system: DesignSystem, collectionId: string): Set<string> {
+  const ancestors = new Set<string>()
+  let current: string | undefined = collectionId
+  let depth = 0
+  while (current && depth <= 16 && !ancestors.has(current)) {
+    ancestors.add(current)
+    const col: DesignSystem['collections'][string] | undefined = system.collections[current]
+    current = col?.extendsCollectionId
+    depth += 1
+  }
+  return ancestors
+}
+
+function variableDependsOnChange(
+  system: DesignSystem,
+  varId: string,
+  changedVariableId: string | undefined,
+  changedCollections: ReadonlySet<string>,
+): boolean {
+  const visited = new Set<string>()
+  const stack: string[] = [varId]
+  while (stack.length && visited.size < 128) {
+    const currentId = stack.pop()
+    if (!currentId || visited.has(currentId)) continue
+    visited.add(currentId)
+    if (changedVariableId && currentId === changedVariableId) return true
+    const variable = system.variables[currentId]
+    if (!variable) continue
+    if (changedCollections.has(variable.collection)) return true
+    for (const val of Object.values(variable.values)) {
+      if (val && typeof val === 'object' && typeof val.alias === 'string' && !visited.has(val.alias)) {
+        stack.push(val.alias)
+      }
+    }
+    for (const [colId, col] of Object.entries(system.collections)) {
+      const overrides = col.overrides?.[currentId]
+      if (!overrides) continue
+      if (!collectionAncestorsSafe(system, colId).has(variable.collection)) continue
+      for (const val of Object.values(overrides)) {
+        if (val && typeof val === 'object' && typeof val.alias === 'string' && !visited.has(val.alias)) {
+          stack.push(val.alias)
+        }
+      }
+    }
+  }
+  return false
+}
+
 /** Clear cached `instanceStates` entries on instances bound to a variable (or
- * collection) that was just updated by `set-variable` / `set-variable-mode`,
- * so the newly written variable value immediately drives the rendered variant. */
+ * collection, including alias chains and extended collections) that was just
+ * updated by `set-variable` / `set-variable-mode`, so the newly written
+ * variable value immediately drives the rendered variant. */
 export function clearVariantBoundInstanceStates(
   doc: DesignDocument,
   state: PrototypeState,
@@ -258,6 +307,10 @@ export function clearVariantBoundInstanceStates(
   changedCollectionId?: string,
 ): void {
   if (!state.instanceStates || !doc.designSystem) return
+  const system = doc.designSystem
+  const changedCollections = changedCollectionId
+    ? collectionAncestorsSafe(system, changedCollectionId)
+    : new Set<string>()
   for (const node of Object.values(doc.nodes)) {
     if (!node.instance) continue
     const stateKey = node.instanceOrigin
@@ -267,11 +320,7 @@ export function clearVariantBoundInstanceStates(
     const bindings = effectiveVariantBindingMap(doc, node)
     for (const [path, varId] of Object.entries(bindings)) {
       if (!variantBindingAxis(path)) continue
-      const variable = doc.designSystem.variables[varId]
-      if (
-        (changedVariableId && varId === changedVariableId) ||
-        (changedCollectionId && variable?.collection === changedCollectionId)
-      ) {
+      if (variableDependsOnChange(system, varId, changedVariableId, changedCollections)) {
         delete state.instanceStates[stateKey]
         break
       }

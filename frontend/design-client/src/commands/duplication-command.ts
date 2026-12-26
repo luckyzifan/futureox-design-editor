@@ -4,6 +4,7 @@ import { cloneValue } from '../draft'
 import { equalValue } from '../document-patch'
 import { allParents, worldMatrix, type ParentMap } from '../geometry'
 import { duplicateGraph, type Duplication, type GraphCopy } from '../duplicate-graph'
+import { remapDuplicatedSliceIncludedLayerIds } from '../slice-export-layers'
 import { kernelLayoutReady, kernelScaleGeometry } from '../kernel/picking'
 import { unbindNodeProperties } from '../node-bindings'
 import { apply, bounds, boxPoints, inverse, multiply, translate, unionBounds } from './affine'
@@ -422,6 +423,7 @@ export function applyDuplication(doc: DesignDocument, plan: DuplicationPlan, beh
     return [id, { width: node.width, height: node.height }] as const
   }))
   const created = duplicateGraph(doc, plan.content, { transforms: plan.transforms, behindSource, numberFigmaCopies: plan.figmaDefault && plan.renameCopies, omitInteractions, ownedNodes: true })
+  remapDuplicatedSliceIncludedLayerIds(doc, created.ids)
   created.referenceSizes = new Map(created.roots.flatMap((id, index) => {
     const size = sourceSizes.get(created.sourceRoots[index])
     return size ? [[id, size] as const] : []

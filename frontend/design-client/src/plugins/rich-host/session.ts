@@ -63,7 +63,7 @@ import { figmaType, supportsBackgrounds } from './node-type'
 import { PLUGIN_LIMITS, resolvePluginHostLimits, type PluginHostLimitOverrides } from './limits'
 import { pluginEditorType, type PluginLaunchMode } from './manifest'
 import { mixedTextProperties, type TextSegmentHelpers } from './text-segments'
-import { readNavigationReactions, writeNavigationReactions } from './prototype-reactions'
+import { applyNodeNavigationReactions, readNodeNavigationReactions, writeNavigationReactions } from './prototype-reactions'
 import { fitVectorNetwork, readVectorNetwork } from './vector-network'
 import { fitVectorPaths, readVectorPaths } from './vector-paths'
 import type { PluginEditorEvent } from './ui-document'
@@ -1368,14 +1368,10 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         flushQueued()
         const doc = stagedView(false).document
         if (!doc.nodes[id]) throw new PluginApiError('not_found', 'Node does not exist')
-        for (const event of events) for (const action of event.actions)
+        for (const event of events) for (const action of [...event.actions, ...(event.endActions ?? [])])
           if (action.kind === 'navigate' && action.target && !doc.nodes[action.target])
             throw new PluginApiError('not_found', 'Reaction destination node does not exist')
-        const result = changeDocument('插件设置交互', draft => {
-          draft.prototype ??= { interactions: {} }
-          if (events.length) draft.prototype.interactions[id] = events
-          else delete draft.prototype.interactions[id]
-        })
+        const result = changeDocument('插件设置交互', draft => applyNodeNavigationReactions(draft, id, events))
         if (result.status === 'rejected') throw new PluginApiError('invalid_value', 'Failed to update reactions')
         return null
       }
@@ -1489,7 +1485,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         if (!doc.nodes[id]) throw new PluginApiError('not_found', 'Node does not exist')
         // Figma exposes reactions on every scene node; a node without authored
         // interactions has an empty list, not a missing property.
-        return readNavigationReactions(doc.prototype?.interactions[id] ?? [])
+        return readNodeNavigationReactions(doc, id)
       }
       const textHost = handleFigmaTextHostOp(op, body, {
         stagedDocument: () => stagedView().document,

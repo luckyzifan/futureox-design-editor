@@ -1,7 +1,13 @@
 import { emptySystem } from './design-system'
 import type { DesignDocument, DesignNode } from './model'
 
-export const sketchExportPresetBindings = ['sketchExportFormatFields', 'sketchTrimTransparentPixels'] as const
+export const sketchExportPresetBindings = [
+  'sketchExportFormatFields',
+  'sketchTrimTransparentPixels',
+  'sketchExportLayerOptions',
+  'sketchExportIncludedLayerIds',
+  'exportGroupContentsOnly',
+] as const
 export const sketchOrdinaryGroupBinding = 'sketchPluginOrdinaryGroup'
 export const sketchInheritedCopyBindings = [
   ...sketchExportPresetBindings,
@@ -14,6 +20,7 @@ export const sketchInheritedCopyBindings = [
   'sketchPrototypeViewport',
   'prototypeDevicePreset',
   'sketchFlowOverlay',
+  'prototypeExtendedKeys',
   sketchOrdinaryGroupBinding,
 ] as const
 

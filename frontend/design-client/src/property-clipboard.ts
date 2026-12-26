@@ -33,7 +33,9 @@ import { tryInverse } from './commands/affine'
 import { transformRepeatPivot, translateRepeatPivot } from './repeat-transforms'
 import { isEmbeddedRasterUri } from './embedded-raster'
 import { isRasterReference } from './raster-assets'
-import { hasExtendedPrototypeTriggers, isPrototypeTrigger, normalizePrototypeKey, PROTOTYPE_TRIGGER_SCHEMA } from './prototype-triggers'
+import { hasExtendedPrototypeTriggers, isKernelPrototypeKey, isPrototypeTrigger, normalizePrototypeKey, PROTOTYPE_TRIGGER_SCHEMA, splitPrototypeKey } from './prototype-triggers'
+import { clearAllPrototypeExtendedKeys, hydratePrototypeExtendedKeys, writePrototypeInteractionKey } from './prototype-key-bindings'
+import { rebaseNodeAnimations } from './animation-rebase'
 import { profileTopology, syncProfileSeamAt } from './stroke-profile'
 import {
   hasSchema43Features,
@@ -165,7 +167,7 @@ function captureSelectiveMeta(source: DesignDocument, original: DesignNode): Sel
     }
   }
   const events = source.prototype?.interactions?.[original.id]
-  if (events?.length) meta.interactions = cloneValue(events)
+  if (events?.length) meta.interactions = cloneValue(hydratePrototypeExtendedKeys(source, original.id, events))
   if (sourceStyleIncludesCorners(source, original)) meta.styleIncludesCorners = true
   return meta
 }
@@ -950,6 +952,55 @@ function scaleVectorGeometry(geometry: VectorGeometry, sx: number, sy: number): 
   }
 }
 
+function scaleNodeAnimationKeyframes(
+  doc: DesignDocument,
+  nodeId: string,
+  prevWidth: number,
+  prevHeight: number,
+  nextWidth: number,
+  nextHeight: number,
+) {
+  if (!doc.animations?.length) return
+  if (Math.abs(nextWidth - prevWidth) <= 1e-9 && Math.abs(nextHeight - prevHeight) <= 1e-9) return
+  const sx = prevWidth > 1e-6 ? nextWidth / prevWidth : 1
+  const sy = prevHeight > 1e-6 ? nextHeight / prevHeight : 1
+  const clampSize = (v: number) => Math.max(0.01, Math.min(COORDINATE_LIMIT, v))
+  const scaleFrames = (frames: NonNullable<DesignDocument['animations']>[number]['tracks'][number]['keyframes'] | undefined) => {
+    if (!frames?.length) return
+    for (const kf of frames) {
+      const oldW = kf.value.width
+      const oldH = kf.value.height
+      const targetW = Math.abs(oldW - prevWidth) <= 1e-6 ? nextWidth : clampSize(oldW * sx)
+      const targetH = Math.abs(oldH - prevHeight) <= 1e-6 ? nextHeight : clampSize(oldH * sy)
+      const kx = oldW > 1e-6 ? targetW / oldW : 1
+      const ky = oldH > 1e-6 ? targetH / oldH : 1
+      if (kf.value.network && (kx !== 1 || ky !== 1)) {
+        kf.value.network = scaleNetworkGeometry(kf.value.network, kx, ky)
+      }
+      if (kf.value.vectorGeometry && (kx !== 1 || ky !== 1)) {
+        kf.value.vectorGeometry = scaleVectorGeometry(kf.value.vectorGeometry, kx, ky)
+      }
+      kf.value.width = targetW
+      kf.value.height = targetH
+    }
+  }
+  for (const clip of doc.animations) {
+    for (const track of clip.tracks) {
+      if (track.nodeId !== nodeId) continue
+      scaleFrames(track.keyframes)
+      scaleFrames(track.authoredKeyframes)
+      if (track.properties?.size?.length) {
+        for (const skf of track.properties.size) {
+          skf.value = {
+            width: Math.abs(skf.value.width - prevWidth) <= 1e-6 ? nextWidth : clampSize(skf.value.width * sx),
+            height: Math.abs(skf.value.height - prevHeight) <= 1e-6 ? nextHeight : clampSize(skf.value.height * sy),
+          }
+        }
+      }
+    }
+  }
+}
+
 function validAgainstDestination(doc: DesignDocument, action: PrototypeAction): boolean {
   try {
     validateLogicActions(doc, [action])
@@ -1268,6 +1319,9 @@ export function pasteSelectiveProperties(
       const dy = pos.y - n.transform[5]
       n.transform = [n.transform[0], n.transform[1], n.transform[2], n.transform[3], pos.x, pos.y]
       if (n.repeat) n.repeat = translateRepeatPivot(n.repeat, dx, dy)
+      if ((dx !== 0 || dy !== 0) && target.animations?.length) {
+        rebaseNodeAnimations(target, [id], [1, 0, 0, 1, dx, dy])
+      }
     }
     return
   }
@@ -1279,9 +1333,17 @@ export function pasteSelectiveProperties(
     for (const id of ids) {
       const n = target.nodes[id]
       if (!n) throw Error('粘贴目标已移除')
-      const sx = n.width > 0 && Number.isFinite(n.width) ? size.width / n.width : 1
-      const sy = n.height > 0 && Number.isFinite(n.height) ? size.height / n.height : 1
+      const prevWidth = n.width
+      const prevHeight = n.height
+      const sx = prevWidth > 0 && Number.isFinite(prevWidth) ? size.width / prevWidth : 1
+      const sy = prevHeight > 0 && Number.isFinite(prevHeight) ? size.height / prevHeight : 1
       if (n.network) n.network = scaleNetworkGeometry(n.network, sx, sy)
+      if (n.textPath) {
+        n.textPath = {
+          ...n.textPath,
+          network: scaleNetworkGeometry(n.textPath.network, sx, sy),
+        }
+      }
       if (n.vectorGeometry) n.vectorGeometry = scaleVectorGeometry(n.vectorGeometry, sx, sy)
       if (n.repeat && (sx !== 1 || sy !== 1)) {
         const inv = tryInverse(n.transform)
@@ -1290,8 +1352,20 @@ export function pasteSelectiveProperties(
           n.repeat = transformRepeatPivot(n.repeat, scaleInParent)
         }
       }
+      if ((sx !== 1 || sy !== 1) && target.reviews?.length) {
+        for (const review of target.reviews) {
+          if (review.nodeId !== id) continue
+          const nextX = review.position.x * sx
+          const nextY = review.position.y * sy
+          if (Number.isFinite(nextX) && Number.isFinite(nextY) &&
+              Math.abs(nextX) <= COORDINATE_LIMIT && Math.abs(nextY) <= COORDINATE_LIMIT) {
+            review.position = { x: nextX, y: nextY }
+          }
+        }
+      }
       n.width = size.width
       n.height = size.height
+      scaleNodeAnimationKeyframes(target, id, prevWidth, prevHeight, n.width, n.height)
       const wasHugTextWidth = n.kind === 'text' && n.sizing?.width === 'hug'
       if (n.sizing && (n.sizing.width !== 'fixed' || n.sizing.height !== 'fixed' ||
           n.sizing.widthRatio !== undefined || n.sizing.heightRatio !== undefined)) {
@@ -1339,6 +1413,21 @@ export function pasteSelectiveProperties(
             ...n.sizing,
             ...(n.sizing.width === 'hug' ? { width: 'fixed' } : {}),
             ...(n.sizing.height === 'hug' ? { height: 'fixed' } : {}),
+          }
+        }
+        if (n.layout.mode === 'none') {
+          for (const childId of n.children) {
+            const child = target.nodes[childId]
+            if (!child?.sizing) continue
+            const cleaned = clearNonLayoutSizing(child.sizing)
+            if (cleaned) child.sizing = cleaned
+          }
+        } else if (n.layout.mode !== 'grid') {
+          for (const childId of n.children) {
+            const child = target.nodes[childId]
+            if (!child?.sizing) continue
+            const nextChildSizing: Sizing = { ...child.sizing }
+            if (clearGridPlacement(nextChildSizing)) child.sizing = nextChildSizing
           }
         }
         if (n.bindings) {
@@ -1429,6 +1518,13 @@ export function pasteSelectiveProperties(
       if (n.instanceOrigin) {
         const owner = target.nodes[n.instanceOrigin.owner]
         if (!owner?.instance) throw Error('组件实例上下文无效，无法粘贴原型交互')
+        clearAllPrototypeExtendedKeys(target, id)
+        for (const event of copied) {
+          if (event.trigger === 'key' && event.key && !isKernelPrototypeKey(event.key)) {
+            const split = splitPrototypeKey(event.key)
+            event.key = split && isKernelPrototypeKey(split.baseKey) ? split.baseKey : 'Enter'
+          }
+        }
         const overrides = { ...owner.instance.overrides }
         const key = n.instanceOrigin.key
         const nextFields = overrides[key] ? { ...overrides[key] } : {}
@@ -1437,7 +1533,13 @@ export function pasteSelectiveProperties(
         owner.instance = { ...owner.instance, overrides }
       } else {
         target.prototype ??= { interactions: {} }
+        clearAllPrototypeExtendedKeys(target, id)
         target.prototype.interactions[id] = copied
+        copied.forEach((event, index) => {
+          if (event.trigger === 'key' && event.key) {
+            writePrototypeInteractionKey(target, id, index, event.key, event)
+          }
+        })
       }
     }
     const probeDoc = { ...target, prototype: { ...target.prototype, interactions: { __pasted: appliedEvents } } }

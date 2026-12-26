@@ -129,6 +129,30 @@ export function clearPrototypeExtendedKeyAt(doc: DesignDocument, nodeId: string,
   writeExtendedKeyMap(doc, nodeId, map)
 }
 
+export function clearAllPrototypeExtendedKeys(doc: DesignDocument, nodeId: string) {
+  const node = doc.nodes[nodeId]
+  if (!node) return
+  deleteSketchNodeBinding(doc, node, PROTOTYPE_EXTENDED_KEYS_BINDING)
+}
+
+export function remapPrototypeExtendedKeys(
+  doc: DesignDocument,
+  nodeId: string,
+  keptOriginalIndices: readonly number[],
+) {
+  const node = doc.nodes[nodeId]
+  if (!node) return
+  const raw = readSketchNodeBinding(doc, node, PROTOTYPE_EXTENDED_KEYS_BINDING)
+  if (!raw) return
+  const map = parseExtendedKeyMap(raw)
+  const next: Record<string, string> = {}
+  keptOriginalIndices.forEach((oldIndex, newIndex) => {
+    const value = map[String(oldIndex)]
+    if (value !== undefined) next[String(newIndex)] = value
+  })
+  writeExtendedKeyMap(doc, nodeId, next)
+}
+
 export function shiftPrototypeExtendedKeysAfterRemove(doc: DesignDocument, nodeId: string, removedIndex: number) {
   const node = doc.nodes[nodeId]
   if (!node || removedIndex < 0) return
