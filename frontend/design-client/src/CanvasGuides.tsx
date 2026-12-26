@@ -1,6 +1,7 @@
 import { utilityAction, runUtilityAction, ActionSource, CanvasAction, ActionReason, type UtilityAction } from './canvas-utility-action'
 import { dragThresholdPassed } from './canvas-pointer-intent'
 import { sketchRulerInsetPx } from './sketch-layout-metrics'
+import { editableOwnsKeyboard, modalOwnsKeyboard } from './modal-keyboard'
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useEditorPanelSlice } from './editor-selectors'
 import {allParents,apply,inverse,segmentDistance,worldMatrix,type SceneEntry} from './geometry'
@@ -122,6 +123,7 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
   useEffect(()=>{
     const down=(e:PointerEvent)=>{if(!host.current?.contains(e.target as Node))setSelected(null)}
     const key=(e:KeyboardEvent)=>{
+      if(e.defaultPrevented||e.isComposing||e.keyCode===229||editableOwnsKeyboard(e.target)||modalOwnsKeyboard(e.target))return
       if(e.key==='Escape'&&originDrag.current){e.preventDefault();e.stopImmediatePropagation();cancel();return}
       if(!selected||!shown||guidesHidden||editingBlocked||(e.target instanceof Element&&e.target.closest('input,textarea,[contenteditable],[role="menu"]')))return
       if(e.key==='Escape'){e.preventDefault();e.stopImmediatePropagation();cancel();setSelected(null)}
@@ -454,7 +456,7 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
     ['frame','section'].includes(selectedFrame.kind) && !selectedFrame.instance && !selectedFrame.instanceOrigin &&
     !selectedFrame.locked && protectedNodeReason(doc, selectedFrame.id, createProtectedNodeScope(doc, editor.parentMap(doc))) === null
   const owner=selectedFrameEditable?selectedFrame.id:page
-  return <div ref={host} tabIndex={-1} className="canvas-guide-layer" onPointerMove={move} onPointerUp={end} onPointerCancel={cancel} onLostPointerCapture={()=>{if(originDrag.current||active.current)cancel()}}>
+  return <div ref={host} tabIndex={-1} className="canvas-guide-layer" onPointerMove={move} onPointerUp={end} onPointerCancel={cancel} onLostPointerCaptureCapture={e=>{if(originDrag.current?.pointer===e.pointerId||active.current?.pointer===e.pointerId)cancel()}}>
     <svg className="ruler-guide-lines" width={size.width} height={size.height}>
       {guides.map(g=>{const a=g.page?(g.guide.axis==='x'?{x:g.from.x,y:-view.y/view.zoom}:{x:-view.x/view.zoom,y:g.from.y}):g.from,b=g.page?(g.guide.axis==='x'?{x:g.to.x,y:(size.height-view.y)/view.zoom}:{x:(size.width-view.x)/view.zoom,y:g.to.y}):g.to
         const key=g.owner+'/'+g.guide.id,isSelected=selected?.owner===g.owner&&selected.id===g.guide.id
