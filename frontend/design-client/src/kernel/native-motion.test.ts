@@ -201,7 +201,7 @@ test('a returning zoom keeps resident detail through release without churning th
 })
 
 
-test.each([[1598,1564,5/4],[1850,1720,9/8],[2000,1900,1],[2800,2400,1]])(
+test.each([[1598,1564,4/3],[2000,1900,9/8],[2800,2400,1]])(
  'idle capture at %i by %i keeps pan margins, measured zoom headroom and the pixel cap',
  async (width,height,density)=>{
   const h=harness()

@@ -2,9 +2,6 @@ import type { NativeRenderBridgeApi, NativeRenderFrameOptions, NativeSharedTextu
 
 let activeMotion: NativeMotion | undefined
 const MAX_MAGNIFICATION = 1.25
-// Limit extra sampling to ~26.5 MiB of RGBA pixels. Never trim required
-// pan coverage to make supersampling fit.
-const IDLE_DETAIL_PIXELS = 6_900_000
 
 type Camera = NativeRenderFrameOptions
 type Goal = { camera: Camera; revision: number; dpr?: number; gesture: number }
@@ -23,7 +20,7 @@ function reserve(request: Goal, atRest: boolean): Camera {
   // Only the idle producer can pay the extra raster cost.
   const w = width + 2*margin, h = height + 2*margin
   const density = atRest
-    ? [4/3, 5/4, 9/8].find(scale => Math.ceil(w*scale)*Math.ceil(h*scale) <= IDLE_DETAIL_PIXELS) ?? 1
+    ? [4/3, 5/4, 9/8].find(scale => Math.ceil(w*scale)*Math.ceil(h*scale) <= 8_388_608) ?? 1
     : 1
   return {...camera,width:Math.ceil(w*density),height:Math.ceil(h*density),
     view:{x:(view.x+margin)*density,y:(view.y+margin)*density,zoom:view.zoom*density}}
