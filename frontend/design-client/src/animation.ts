@@ -2081,6 +2081,7 @@ export function duplicateKeyframeAt(
   durationMs: number,
   channel?: AnimationPropertyChannel,
   doc?: DesignDocument,
+  requestedTime?: number,
 ): number | null {
   assertTrackUnlocked(doc, track.nodeId)
   const propertiesActive = !channel && hasActivePropertyChannels(track)
@@ -2095,7 +2096,8 @@ export function duplicateKeyframeAt(
   const free = (t: number) =>
     Number.isFinite(t) && t >= 0 && t <= durationMs && !occupied.has(t) ? t : undefined
   const step = Math.min(100, Math.max(TIMELINE_SNAP_MS, Math.round(durationMs * 0.1 / TIMELINE_SNAP_MS) * TIMELINE_SNAP_MS))
-  let targetTime = free(source.timeMs + step) ?? free(source.timeMs - step)
+  if (requestedTime !== undefined && free(requestedTime) === undefined) return null
+  let targetTime = requestedTime ?? free(source.timeMs + step) ?? free(source.timeMs - step)
   const next = list[index + 1]
   if (targetTime === undefined && next && next.timeMs - source.timeMs >= 2) {
     targetTime = free(Math.round((source.timeMs + next.timeMs) / 2))
