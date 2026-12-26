@@ -1308,10 +1308,30 @@ mod r5_marker_tests {
             Marker::OpenSquare,
         ] {
             let cs = stroked_line(120., 10., Marker::None, marker);
-            // Sample every 1 px from x=10 to x=119 along the centerline y=0: zero air gap!
-            for x in 10..=119 {
+            // A 10px stroke has an open marker of radius 15 and wall
+            // thickness 7.5, centered on the endpoint at x=120. The shaft
+            // must meet the back wall without filling the opening.
+            let hollow = matches!(marker, Marker::OpenCircle | Marker::OpenSquare);
+            let last = if hollow { 112 } else { 119 };
+            for x in 10..=last {
                 let hit = winding(Point::new(x as f64, 0.), &cs);
                 assert_ne!(hit, 0, "marker {marker:?} has air gap at x={x}");
+            }
+            if hollow {
+                for x in 113..=127 {
+                    assert_eq!(
+                        winding(Point::new(x as f64, 0.), &cs),
+                        0,
+                        "{marker:?} filled at {x}"
+                    );
+                }
+                for x in 128..=134 {
+                    assert_ne!(
+                        winding(Point::new(x as f64, 0.), &cs),
+                        0,
+                        "{marker:?} missing wall at {x}"
+                    );
+                }
             }
         }
     }
