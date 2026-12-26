@@ -140,7 +140,7 @@ export function readEditableSvgText(el: Element, target: DesignNode, fonts: Desi
   if (raw.length > 1024 * 1024) throw new Error('Editable SVG text metadata exceeds budget')
   const value = JSON.parse(raw)
   const allowed = ['text','fontSize','textStyle','textRuns','width','height']
-  if (!value || typeof value !== 'object' || Object.keys(value).some(k => !allowed.includes(k) && k !== 'fontFamilies')) throw new Error('Invalid editable SVG text metadata')
+  if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(k => !allowed.includes(k) && k !== 'fontFamilies')) throw new Error('Invalid editable SVG text metadata')
   if (value.textRuns !== undefined && (!Array.isArray(value.textRuns) ||
       value.textRuns.some((run: unknown) => !run || typeof run !== 'object' || Array.isArray(run) ||
         ('color' in run && typeof run.color !== 'string')))) {
