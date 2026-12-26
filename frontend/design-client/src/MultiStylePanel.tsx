@@ -18,6 +18,7 @@ import { createGlassEffect, prepareGlassFill } from './GlassEffectPanel'
 import { setGradientAngle } from './canvas-material-handles'
 import { propertyExpression, type NumericUnit } from './numeric-expression'
 import { validColor } from './color'
+import { isEffectivelyLocked } from './layer-lock'
 import { commitPendingEdits } from './pending-edits'
 import { clearWholeTextRunColor } from './text'
 import { moveEffectRow, movePaintRow, prependEffectRow, pruneInvalidIndexedBindings, removeEffectRow, removePaintRow } from './paint-row-clipboard'
@@ -620,30 +621,46 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
       ['rotateZ', '3D 旋转 Z °', -36000, 36000],
       ['depth', '3D 深度 Z', -1e6, 1e6],
     ] as const
+    const updatePoseField = (
+      label: string,
+      applyPose: (pose: NonNullable<NonNullable<DesignNode['spatial']>['pose']>) => void,
+    ) => {
+      const currentDoc = editor.state.doc
+      const parents = editor.parentMap(currentDoc)
+      const allPoseIds = withPose.map(target => target.id)
+      const unlockedPoseIds = allPoseIds.filter(id => !isEffectivelyLocked(currentDoc, id, parents))
+      if (sketch && unlockedPoseIds.length < allPoseIds.length) {
+        editor.updateProperties(allPoseIds, () => {}, `批量修改 ${label}`)
+        return
+      }
+      if (!unlockedPoseIds.length) {
+        editor.notify('请先解锁选中的图层及其父级', { key: 'lockedLayerEditBlocked' })
+        return
+      }
+      editor.updateProperties(unlockedPoseIds, (target, draft) => {
+        if (isEffectivelyLocked(draft, target.id)) return
+        const pose = target.spatial?.pose
+        if (pose) applyPose(pose)
+      }, `批量修改 ${label}`)
+    }
     return <div className="style-row multi-style-slot">
       <span className="style-name">{tr('3D 变换')}</span>
       {keys.map(([k, label, min, max]) => {
-        const vals = withPose.map(n => n.spatial!.pose![k])
+        const vals = withPose.map(n => n.spatial?.pose?.[k] ?? 0)
         const same = vals.every(v => Math.abs(v - vals[0]) < 1e-6)
         const fieldUnit: NumericUnit = k === 'depth' ? 'number' : 'angle'
         return <MixedNumberField key={k} historyLabel={label} diagnosticFamily={2}
           unit={fieldUnit} label={tr(label)} value={same ? vals[0] : undefined}
           bases={vals} min={min} max={max}
           onExpression={expr => {
-            editor.change(`批量修改 ${label}`, d => {
-              for (const target of withPose) {
-                const pose = d.nodes[target.id]?.spatial?.pose
-                if (pose) pose[k] = Math.max(min, Math.min(max, propertyExpression(expr, pose[k], fieldUnit)))
-              }
+            updatePoseField(label, pose => {
+              pose[k] = Math.max(min, Math.min(max, propertyExpression(expr, pose[k], fieldUnit)))
             })
           }}
           onChange={value => {
             const clamped = Math.max(min, Math.min(max, value))
-            editor.change(`批量修改 ${label}`, d => {
-              for (const target of withPose) {
-                const pose = d.nodes[target.id]?.spatial?.pose
-                if (pose) pose[k] = clamped
-              }
+            updatePoseField(label, pose => {
+              pose[k] = clamped
             })
           }} />
       })}

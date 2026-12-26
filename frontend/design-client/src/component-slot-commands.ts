@@ -1,22 +1,28 @@
 /** Pure Component Slots workflow commands (`Convert to Slot`, `Convert to Frame`,
  * `Wrap in New Slot`, `Reset Slot`) built strictly on top of `component-slots.ts`
  * and `selection-command.ts` primitives. */
+import { rebaseNodeAnimations } from './animation-rebase'
 import { assignSlot, declareSlot, isSlotHost, removeSlot } from './component-slots'
 import { definitionOwner, templateMap } from './components'
+import { migrateContainerAnimationTrack, type ContainerAnimationMigration } from './container-animation-migrate'
 import {
   applySelectionWrap,
   configureSelectionWrapper,
+  containerContentBounds,
   prepareSelectionWrap,
   selectionCommandAdmission,
 } from './commands/selection-command'
 import type { Editor } from './engine'
-import { allParents, type ParentMap } from './geometry'
+import { allParents, multiply, translate, type ParentMap } from './geometry'
 import { interfacePreference, type InterfaceLocale } from './interface-preference'
 import { isEffectivelyLocked } from './layer-lock'
 import { hasSketchGroupTint } from './layout-guard-helpers'
 import { clearNonLayoutSizing } from './layout-sizing'
-import { container, node, type DesignDocument } from './model'
+import { container, node, type DesignDocument, type DesignNode } from './model'
+import { unbindNodeBindings } from './node-binding-unbind'
 import { commitPendingEdits } from './pending-edits'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
+import { frameCropPatches } from './selection-properties'
 
 export type SlotCommandId =
   | 'convert-to-slot'
@@ -161,9 +167,17 @@ export function canConvertToSlot(
   if (!target || !container(target) || target.kind === 'section' || target.instance || target.instanceOrigin || target.component || target.componentSet) {
     return { ok: false, reason: 'not-container-in-component' }
   }
+  if (target.mask) {
+    return { ok: false, reason: 'mask' }
+  }
   const componentId = definitionOwner(doc, targetId, parents)
   if (!componentId || componentId === targetId) {
     return { ok: false, reason: 'not-in-component' }
+  }
+  const protectedScope = createProtectedNodeScope(doc, parents)
+  if (protectedNodeReason(doc, targetId, protectedScope) !== null ||
+      protectedNodeReason(doc, componentId, protectedScope) !== null) {
+    return { ok: false, reason: 'protected-page' }
   }
   if (isEffectivelyLocked(doc, targetId, parents) || isEffectivelyLocked(doc, componentId, parents)) {
     return { ok: false, reason: 'locked' }
@@ -185,15 +199,15 @@ export function canConvertToSlot(
 }
 
 export function canConvertSelectionToSlot(editor: Editor): boolean {
-  if (isReadOnlyEditor(editor)) return false
-  return canConvertToSlot(editor.state.doc, editor.topSelection(), editor.parentMap()).ok
+  if (isReadOnlyEditor(editor) || isProtectedPage(editor.state.doc, editor.state.page)) return false
+  return canConvertToSlot(editor.state.doc, editor.topSelection(true), editor.parentMap()).ok
 }
 
 export function convertSelectionToSlot(editor: Editor): boolean {
-  if (isReadOnlyEditor(editor) || !commitPendingEdits(editor)) return false
+  if (isReadOnlyEditor(editor) || isProtectedPage(editor.state.doc, editor.state.page) || !commitPendingEdits(editor)) return false
   const doc = editor.state.doc
   const parents = editor.parentMap(doc)
-  const check = canConvertToSlot(doc, editor.topSelection(), parents)
+  const check = canConvertToSlot(doc, editor.topSelection(true), parents)
   if (!check.ok) {
     if (check.reason === 'locked') {
       editor.notify('请先解锁选中的图层及其父级', { key: 'lockedLayerEditBlocked' })
@@ -222,6 +236,11 @@ export function canConvertSlotToFrame(
   if (selection.length !== 1) return { ok: false, reason: 'select-one-slot' }
   const declared = findDeclaredSlot(doc, selection[0], parents)
   if (!declared) return { ok: false, reason: 'not-a-slot' }
+  const protectedScope = createProtectedNodeScope(doc, parents)
+  if (protectedNodeReason(doc, declared.targetId, protectedScope) !== null ||
+      protectedNodeReason(doc, declared.componentId, protectedScope) !== null) {
+    return { ok: false, reason: 'protected-page' }
+  }
   if (isEffectivelyLocked(doc, declared.targetId, parents) || isEffectivelyLocked(doc, declared.componentId, parents)) {
     return { ok: false, reason: 'locked' }
   }
@@ -236,10 +255,10 @@ export function canConvertSlotToFrame(
 }
 
 export function convertSlotToFrame(editor: Editor): boolean {
-  if (isReadOnlyEditor(editor) || !commitPendingEdits(editor)) return false
+  if (isReadOnlyEditor(editor) || isProtectedPage(editor.state.doc, editor.state.page) || !commitPendingEdits(editor)) return false
   const doc = editor.state.doc
   const parents = editor.parentMap(doc)
-  const check = canConvertSlotToFrame(doc, editor.topSelection(), parents)
+  const check = canConvertSlotToFrame(doc, editor.topSelection(true), parents)
   if (!check.ok) {
     if (check.reason === 'locked') {
       editor.notify('请先解锁选中的图层及其父级', { key: 'lockedLayerEditBlocked' })
@@ -248,14 +267,49 @@ export function convertSlotToFrame(editor: Editor): boolean {
     }
     return false
   }
+  const beforeTarget = doc.nodes[check.targetId]
+  let cropPatches: Record<string, Partial<DesignNode>> | undefined
+  const unboundSizeAxes: ('width' | 'height')[] = []
+  let childAnimRebase: [number, number] | undefined
+  let groupAnimRebase: ContainerAnimationMigration | undefined
+  if (beforeTarget?.kind === 'group' && beforeTarget.children.length) {
+    const box = containerContentBounds(doc, check.targetId, parents)
+    const nextWidth = Math.max(0.01, box.width)
+    const nextHeight = Math.max(0.01, box.height)
+    if (nextWidth !== beforeTarget.width) unboundSizeAxes.push('width')
+    if (nextHeight !== beforeTarget.height) unboundSizeAxes.push('height')
+    if (box.x !== 0 || box.y !== 0) childAnimRebase = [-box.x, -box.y]
+    groupAnimRebase = {
+      boxShift: { x: box.x, y: box.y },
+      beforeTransform: [...beforeTarget.transform],
+      nextWidth,
+      nextHeight,
+    }
+    cropPatches = frameCropPatches(doc, check.targetId, {
+      transform: multiply(beforeTarget.transform, translate(box.x, box.y)),
+      width: nextWidth,
+      height: nextHeight,
+    })
+  }
   const result = editor.change('将插槽转换为画框', draft => {
     removeSlot(draft, check.componentId, check.slotId)
     const comp = draft.nodes[check.componentId]?.component
     if (comp?.slots && !Object.keys(comp.slots).length) delete comp.slots
     const target = draft.nodes[check.targetId]
     if (target && target.kind === 'group') {
+      if (cropPatches) {
+        for (const [nodeId, patch] of Object.entries(cropPatches)) {
+          const item = draft.nodes[nodeId]
+          if (item) Object.assign(item, patch)
+        }
+      }
+      if (unboundSizeAxes.length) unbindNodeBindings(target, unboundSizeAxes)
+      if (childAnimRebase) {
+        rebaseNodeAnimations(draft, target.children, translate(childAnimRebase[0], childAnimRebase[1]))
+      }
       target.kind = 'frame'
       delete target.graphic
+      migrateContainerAnimationTrack(draft, check.targetId, target, groupAnimRebase)
     }
   }, [check.targetId])
   return result.status === 'committed'
@@ -283,6 +337,11 @@ export function canWrapInNewSlot(
     if (isEffectivelyLocked(doc, id, parents)) return { ok: false, reason: 'locked' }
   }
   if (!componentId) return { ok: false, reason: 'not-in-component' }
+  const protectedScope = createProtectedNodeScope(doc, parents)
+  if (protectedNodeReason(doc, componentId, protectedScope) !== null ||
+      roots.some(id => protectedNodeReason(doc, id, protectedScope) !== null)) {
+    return { ok: false, reason: 'protected-page' }
+  }
   if (isEffectivelyLocked(doc, componentId, parents)) return { ok: false, reason: 'locked' }
   const comp = doc.nodes[componentId]?.component
   if (!comp) return { ok: false, reason: 'not-in-component' }
@@ -302,10 +361,10 @@ export function canWrapInNewSlot(
 }
 
 export function wrapSelectionInNewSlot(editor: Editor): boolean {
-  if (isReadOnlyEditor(editor) || !commitPendingEdits(editor)) return false
+  if (isReadOnlyEditor(editor) || isProtectedPage(editor.state.doc, editor.state.page) || !commitPendingEdits(editor)) return false
   const before = editor.state.doc
   const parents = editor.parentMap(before)
-  const roots = editor.topSelection()
+  const roots = editor.topSelection(true)
   const check = canWrapInNewSlot(before, roots, parents)
   if (!check.ok) {
     if (check.reason === 'locked') {
@@ -347,6 +406,8 @@ function resolveSingleSlotEntry(
   const selected = doc.nodes[selectedId]
   if (!selected) return []
   // Case 1: Selected node is an outer component instance with assigned slot entries.
+  // If this instance has no assigned slots of its own, continue checking Case 3
+  // because it may itself be user-authored slot content inside an outer slot.
   if (selected.instance && !selected.instanceOrigin) {
     const compSlots = doc.nodes[selected.instance.componentId]?.component?.slots ?? {}
     const entries: ResetSlotTarget[] = []
@@ -359,20 +420,20 @@ function resolveSingleSlotEntry(
         hostId: findSlotHostId(doc, selected.id, decl.targetKey),
       })
     }
-    return entries
+    if (entries.length) return entries
   }
   // Case 2: Selected node is a slot host inside an instance.
   if (isSlotHost(doc, selectedId) && selected.instanceOrigin) {
     const instanceId = selected.instanceOrigin.owner
     const inst = doc.nodes[instanceId]?.instance
     const compSlots = inst ? doc.nodes[inst.componentId]?.component?.slots : undefined
-    if (!inst || !compSlots) return []
-    for (const [slotId, decl] of Object.entries(compSlots)) {
-      if (decl.targetKey === selected.instanceOrigin.key && Object.hasOwn(inst.slotContents ?? {}, slotId)) {
-        return [{ instanceId, slotId, hostId: selectedId }]
+    if (inst && compSlots) {
+      for (const [slotId, decl] of Object.entries(compSlots)) {
+        if (decl.targetKey === selected.instanceOrigin.key && Object.hasOwn(inst.slotContents ?? {}, slotId)) {
+          return [{ instanceId, slotId, hostId: selectedId }]
+        }
       }
     }
-    return []
   }
   // Case 3: Selected node is authored slot content (or descendant of slot content) inside a slot host.
   const seen = new Set<string>()
@@ -405,6 +466,10 @@ export function canResetSlot(
   parents: ParentMap = allParents(doc),
 ): SlotCommandCheck<{ targets: ResetSlotTarget[] }> {
   if (!selection.length) return { ok: false, reason: 'no-selection' }
+  const protectedScope = createProtectedNodeScope(doc, parents)
+  if (selection.some(id => doc.nodes[id] && protectedNodeReason(doc, id, protectedScope) !== null)) {
+    return { ok: false, reason: 'protected-page' }
+  }
   const deduped = new Map<string, ResetSlotTarget>()
   for (const id of selection) {
     for (const target of resolveSingleSlotEntry(doc, id, parents)) {
@@ -414,6 +479,10 @@ export function canResetSlot(
   const targets = [...deduped.values()]
   if (!targets.length) return { ok: false, reason: 'no-populated-slot' }
   for (const target of targets) {
+    if (protectedNodeReason(doc, target.instanceId, protectedScope) !== null ||
+        (target.hostId && protectedNodeReason(doc, target.hostId, protectedScope) !== null)) {
+      return { ok: false, reason: 'protected-page' }
+    }
     if (isEffectivelyLocked(doc, target.instanceId, parents)) return { ok: false, reason: 'locked' }
     if (target.hostId && isEffectivelyLocked(doc, target.hostId, parents)) return { ok: false, reason: 'locked' }
     const roots = doc.nodes[target.instanceId]?.instance?.slotContents?.[target.slotId] ?? []
@@ -446,7 +515,7 @@ function nodeSubtreeIds(doc: DesignDocument, rootId: string): Set<string> {
 }
 
 export function resetSelectionSlot(editor: Editor): boolean {
-  if (isReadOnlyEditor(editor) || !commitPendingEdits(editor)) return false
+  if (isReadOnlyEditor(editor) || isProtectedPage(editor.state.doc, editor.state.page) || !commitPendingEdits(editor)) return false
   const before = editor.state.doc
   const parents = editor.parentMap(before)
   const selection = editor.state.selection
@@ -504,12 +573,22 @@ export function slotCommandReason(
   editor: Editor,
   locale: InterfaceLocale,
 ): string | undefined {
+  if (isReadOnlyEditor(editor)) {
+    return editor.readOnly
+      ? localeText(locale, '当前文档处于只读模式，无法修改插槽', 'Document is read-only; slots cannot be edited')
+      : localeText(locale, '当前正在执行其他操作，请稍后再试', 'Another operation is in progress')
+  }
   const doc = editor.state.doc
+  if (isProtectedPage(doc, editor.state.page)) {
+    return localeText(locale, '受保护页面或外部只读组件库不可修改', 'Protected pages and external read-only libraries cannot be modified')
+  }
   const parents = editor.parentMap(doc)
-  const top = editor.topSelection()
+  const top = editor.topSelection(true)
   if (command === 'convert-to-slot') {
     const check = canConvertToSlot(doc, top, parents)
     if (check.ok) return undefined
+    if (check.reason === 'protected-page') return localeText(locale, '受保护页面或外部只读组件库不可修改', 'Protected pages and external read-only libraries cannot be modified')
+    if (check.reason === 'mask') return localeText(locale, '蒙版容器不能转换为插槽', 'Mask containers cannot be converted to slots')
     if (check.reason === 'locked') return localeText(locale, '所选图层或主组件已锁定', 'The selection or main component is locked')
     if (check.reason === 'already-slot') return localeText(locale, '所选容器已经是插槽', 'The selected container is already a slot')
     if (check.reason === 'nested-slot') return localeText(locale, '不支持嵌套插槽', 'Slots cannot be nested')
@@ -518,6 +597,7 @@ export function slotCommandReason(
   if (command === 'convert-slot-to-frame') {
     const check = canConvertSlotToFrame(doc, top, parents)
     if (check.ok) return undefined
+    if (check.reason === 'protected-page') return localeText(locale, '受保护页面或外部只读组件库不可修改', 'Protected pages and external read-only libraries cannot be modified')
     if (check.reason === 'locked') return localeText(locale, '所选插槽或主组件已锁定', 'The slot or main component is locked')
     if (check.reason === 'assigned-instances') return localeText(locale, '请先重置或分离已填充此插槽的实例', 'Reset or detach instances using this slot first')
     if (check.reason === 'group-tint') return localeText(locale, '请先移除编组色调，再转换为画框', 'Remove group tints before converting to a frame')
@@ -526,12 +606,14 @@ export function slotCommandReason(
   if (command === 'wrap-in-new-slot') {
     const check = canWrapInNewSlot(doc, top, parents)
     if (check.ok) return undefined
+    if (check.reason === 'protected-page') return localeText(locale, '受保护页面或外部只读组件库不可修改', 'Protected pages and external read-only libraries cannot be modified')
     if (check.reason === 'locked') return localeText(locale, '所选图层或主组件已锁定', 'The selection or main component is locked')
     if (check.reason === 'nested-slot') return localeText(locale, '不支持嵌套插槽', 'Slots cannot be nested')
     return localeText(locale, '请选择主组件内的一个或多个子图层', 'Select one or more child layers inside a main component')
   }
   const check = canResetSlot(doc, editor.state.selection, parents)
   if (check.ok) return undefined
+  if (check.reason === 'protected-page') return localeText(locale, '受保护页面或外部只读组件库不可修改', 'Protected pages and external read-only libraries cannot be modified')
   if (check.reason === 'locked') return localeText(locale, '所选实例或插槽内容已锁定', 'The selected instance or slot content is locked')
   return localeText(locale, '请选择包含已填充插槽的组件实例、插槽宿主或插槽内容', 'Select an instance, slot host, or slot content with assigned slot contents')
 }

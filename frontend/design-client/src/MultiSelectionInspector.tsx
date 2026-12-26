@@ -59,6 +59,7 @@ import { disabledOverrideFields } from './disabled-override-fields'
 import { definitionOwner, family, instanceHasChanges, resetInstance, switchVariant as switchComponentVariant } from './components'
 import { sketchComponentAction, sketchComponentActionLabel } from './sketch-variants'
 import { dispatchEditorCommand } from './editor-commands'
+import { internalPageIds } from './fig-document'
 import { sketchSelectionCommands } from './canvas-menu-model'
 import { MultiSelectionCornerControls, MultiSelectionPrimitiveFields } from './MultiSelectionShapeControls'
 import { ChevronDown, Component as ComponentGlyph, Contrast, Crosshair, Eye, EyeOff, LayoutTemplate, Link2, LockKeyhole, RotateCcw, RotateCw, SquaresUnite, Unlink2, UnlockKeyhole } from 'lucide-react'
@@ -469,11 +470,67 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
   const multiInstanceHasOverrides = multiInstances && nodes.some(node => instanceHasChanges(baseDoc, node.id))
   const multiInstanceSwapOptions = useMemo(() => {
     if (!multiInstances) return []
-    return Object.values(baseDoc.nodes).filter(node => !!node.component).map(component => {
-      const ownerSet = family(baseDoc, component.id, parents)
-      return { value: component.id, label: ownerSet ? `${ownerSet.name} / ${component.name}` : component.name }
-    })
-  }, [baseDoc, multiInstances, parents])
+    const hiddenSwapPages = new Set(internalPageIds(baseDoc))
+    const auxiliary = baseDoc.designSystem?.sketchContainers?.sketchAuxiliaryPages
+    if (auxiliary && typeof auxiliary === 'object' && !Array.isArray(auxiliary)) {
+      for (const pageId of Object.keys(auxiliary)) hiddenSwapPages.add(pageId)
+    }
+    const forbiddenAncestors = new Set<string>()
+    for (const selectedNode of nodes) {
+      let at = parents.get(selectedNode.id)
+      const seen = new Set<string>()
+      while (at && baseDoc.nodes[at] && !seen.has(at)) {
+        seen.add(at)
+        if (baseDoc.nodes[at].component) forbiddenAncestors.add(at)
+        at = parents.get(at)
+      }
+    }
+    const reachesForbidden = (componentId: string): boolean => {
+      if (forbiddenAncestors.size === 0) return false
+      if (forbiddenAncestors.has(componentId)) return true
+      const visitedComponents = new Set<string>([componentId])
+      const queue = [componentId]
+      while (queue.length) {
+        const compId = queue.pop()
+        if (!compId) continue
+        const walk = [compId]
+        const seenNodes = new Set<string>()
+        while (walk.length) {
+          const nid = walk.pop()
+          if (!nid || seenNodes.has(nid)) continue
+          seenNodes.add(nid)
+          const item = baseDoc.nodes[nid]
+          if (!item) continue
+          if (nid !== compId && item.instance?.componentId) {
+            const dep = item.instance.componentId
+            if (forbiddenAncestors.has(dep)) return true
+            if (!visitedComponents.has(dep) && baseDoc.nodes[dep]?.component) {
+              visitedComponents.add(dep)
+              queue.push(dep)
+            }
+          }
+          for (const childId of item.children) walk.push(childId)
+        }
+      }
+      return false
+    }
+    const onHiddenSwapPage = (nodeId: string): boolean => {
+      if (hiddenSwapPages.size === 0) return false
+      let at: string | undefined = nodeId
+      const seen = new Set<string>()
+      while (at && baseDoc.nodes[at] && !seen.has(at)) {
+        seen.add(at)
+        at = parents.get(at)
+      }
+      return !!at && hiddenSwapPages.has(at)
+    }
+    return Object.values(baseDoc.nodes)
+      .filter(node => !!node.component && !onHiddenSwapPage(node.id) && !reachesForbidden(node.id))
+      .map(component => {
+        const ownerSet = family(baseDoc, component.id, parents)
+        return { value: component.id, label: ownerSet ? `${ownerSet.name} / ${component.name}` : component.name }
+      })
+  }, [baseDoc, multiInstances, nodes, parents])
   useEffect(() => { multiEditReceiptRef.current = null }, [textIds.join(','), editor])
   const instanceVariants = useMemo(() => {
     if (!nodes.length || !nodes.every(node => node.instance && !node.instanceOrigin)) return null
@@ -929,27 +986,140 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
             {(() => {
               const lineHeights = textNodes.map(n => n.textStyle?.lineHeight ?? 1.35)
               const letterSpacings = textNodes.map(n => n.textStyle?.letterSpacing ?? 0)
+              const modes = textNodes.map(n => n.textStyle?.lineHeightAuto ? 'auto' : n.textStyle?.lineHeightPixels !== undefined ? 'pixels' : 'percent')
+              const mode = commonValue(modes)
+              const pixels = textNodes.map(n => n.textStyle?.lineHeightPixels ?? Math.round(((n.textStyle?.lineHeight ?? 1.35) * n.fontSize) * 100) / 100)
               if (!sketch) {
-                // Auto, percent and pixel line heights are distinct states even
-                // when their stored fallback ratio matches another layer (#6228).
-                const signatures = textNodes.map(n => {
-                  const style = n.textStyle
-                  if (style?.lineHeightAuto) return 'auto'
-                  if (style?.lineHeightPixels !== undefined) return `pixels:${style.lineHeightPixels}:${style.lineHeight ?? 1.35}`
-                  return `percent:${style?.lineHeight ?? 1.35}`
-                })
-                const shared = commonValue(signatures)
-                const auto = shared === 'auto'
-                const value = shared === undefined ? undefined
-                  : auto ? textNodes[0].textStyle?.lineHeight ?? 1.35
-                  : Number(shared.split(':').at(-1))
-                return <div className="field-grid">
-                  <MixedNumberField historyLabel="行高" diagnosticFamily={2} unit="number" label={tr('行高')} min={0.5} max={10} step={0.05}
-                    value={value} bases={lineHeights} displayText={auto ? tr('自动') : undefined}
-                    onChange={lineHeight => update('批量修改行高', n => {
-                      clearNodeBindings(n, ['textStyle.lineHeight'])
-                      applyWholeTextStyle(n, { lineHeight, lineHeightAuto: false })
-                    }, textIds)} />
+                const percentValues = textNodes.map(n => Math.round(((n.textStyle?.lineHeight ?? 1.35) * 100) * 100) / 100)
+                const isPercent = mode === 'percent'
+                const fieldMin = isPercent ? 10 : 0.1
+                const fieldMax = isPercent ? 1000 : 40960
+                const fieldUnit = isPercent ? 'percent' : 'length'
+                const fieldBases = isPercent ? percentValues : pixels
+                const fieldValue = mode === 'auto'
+                  ? pixels[0]
+                  : mode === 'pixels'
+                    ? commonValue(textNodes.map(n => n.textStyle?.lineHeightPixels))
+                    : mode === 'percent'
+                      ? commonValue(percentValues)
+                      : undefined
+                const applyFigmaLineHeight = (targetMode: 'auto' | 'percent' | 'pixels', nextValue?: number) => {
+                  update('批量修改行高', n => {
+                    clearNodeBindings(n, ['textStyle.lineHeight'])
+                    if (targetMode === 'auto') {
+                      applyWholeTextStyle(n, { lineHeightAuto: true, lineBoxBaseline: 'figma-font-metrics' })
+                      return
+                    }
+                    if (targetMode === 'pixels') {
+                      const px = nextValue ?? n.textStyle?.lineHeightPixels ?? Math.round(((n.textStyle?.lineHeight ?? 1.35) * n.fontSize) * 100) / 100
+                      applyWholeTextStyle(n, {
+                        lineHeightPixels: px,
+                        lineHeight: Math.max(0.1, Math.min(10, px / Math.max(1, n.fontSize))),
+                        lineHeightAuto: false,
+                        lineBoxBaseline: 'figma-pixel-leading',
+                      })
+                      return
+                    }
+                    const ratio = nextValue !== undefined
+                      ? nextValue / 100
+                      : n.textStyle?.lineHeightPixels !== undefined
+                        ? n.textStyle.lineHeightPixels / Math.max(1, n.fontSize)
+                        : n.textStyle?.lineHeight ?? 1.35
+                    applyWholeTextStyle(n, {
+                      lineHeight: Math.max(0.1, Math.min(10, ratio)),
+                      lineHeightPixels: undefined,
+                      lineHeightAuto: false,
+                      lineBoxBaseline: 'figma-pixel-leading',
+                    })
+                  }, textIds)
+                }
+                const resolveFigmaLineHeight = (raw: string, base: number): number | undefined => {
+                  const trimmed = raw.trim()
+                  if (/^(?:auto|自动)$/i.test(trimmed)) return base
+                  const pxMatch = /^([0-9]*\.?[0-9]+)\s*px$/i.exec(trimmed)
+                  if (pxMatch) {
+                    const px = Number(pxMatch[1])
+                    return Number.isFinite(px) && px >= 0.1 && px <= 40960 ? base : Number.NaN
+                  }
+                  const pctMatch = /^([0-9]*\.?[0-9]+)\s*%$/.exec(trimmed)
+                  if (pctMatch) {
+                    const pct = Number(pctMatch[1])
+                    return Number.isFinite(pct) && pct >= 10 && pct <= 1000 ? base : Number.NaN
+                  }
+                  if (mode === 'auto') {
+                    return propertyExpression(trimmed, base, 'length')
+                  }
+                  return undefined
+                }
+                const commitFigmaLineHeightExpression = (raw: string) => {
+                  const trimmed = raw.trim()
+                  if (/^(?:auto|自动)$/i.test(trimmed)) {
+                    applyFigmaLineHeight('auto')
+                    return
+                  }
+                  const pxMatch = /^([0-9]*\.?[0-9]+)\s*px$/i.exec(trimmed)
+                  if (pxMatch) {
+                    applyFigmaLineHeight('pixels', Number(pxMatch[1]))
+                    return
+                  }
+                  const pctMatch = /^([0-9]*\.?[0-9]+)\s*%$/.exec(trimmed)
+                  if (pctMatch) {
+                    applyFigmaLineHeight('percent', Number(pctMatch[1]))
+                    return
+                  }
+                  update('批量修改行高', n => {
+                    clearNodeBindings(n, ['textStyle.lineHeight'])
+                    if (isPercent) {
+                      const pct = Math.max(10, Math.min(1000, propertyExpression(trimmed, (n.textStyle?.lineHeight ?? 1.35) * 100, 'percent')))
+                      applyWholeTextStyle(n, {
+                        lineHeight: Math.max(0.1, Math.min(10, pct / 100)),
+                        lineHeightPixels: undefined,
+                        lineHeightAuto: false,
+                        lineBoxBaseline: 'figma-pixel-leading',
+                      })
+                    } else {
+                      const currentPx = n.textStyle?.lineHeightPixels ?? (n.textStyle?.lineHeight ?? 1.35) * n.fontSize
+                      const px = Math.max(0.1, Math.min(40960, propertyExpression(trimmed, currentPx, 'length')))
+                      applyWholeTextStyle(n, {
+                        lineHeightPixels: px,
+                        lineHeight: Math.max(0.1, Math.min(10, px / Math.max(1, n.fontSize))),
+                        lineHeightAuto: false,
+                        lineBoxBaseline: 'figma-pixel-leading',
+                      })
+                    }
+                  }, textIds)
+                }
+                return <div className="field-grid" data-testid="multi-line-height">
+                  <label className="labeled-select">{tr('行高模式')}<AppSelect
+                    ariaLabel={tr('行高模式')}
+                    triggerTestId="multi-line-height-mode"
+                    value={mode ?? 'mixed'}
+                    options={[
+                      ...(mode === undefined ? [{ value: 'mixed', label: tr('混合'), disabled: true }] : []),
+                      { value: 'auto', label: tr('自动') },
+                      { value: 'percent', label: '%' },
+                      { value: 'pixels', label: 'px' },
+                    ]}
+                    onChange={next => {
+                      if (next === 'auto' || next === 'percent' || next === 'pixels') applyFigmaLineHeight(next)
+                    }} />
+                  </label>
+                  <MixedNumberField
+                    key={mode ?? 'mixed'}
+                    historyLabel="行高"
+                    diagnosticFamily={2}
+                    unit={fieldUnit}
+                    label={tr('行高')}
+                    min={fieldMin}
+                    max={fieldMax}
+                    step={isPercent ? 5 : 1}
+                    value={fieldValue}
+                    bases={fieldBases}
+                    displayText={mode === 'auto' ? tr('自动') : undefined}
+                    resolveExpression={resolveFigmaLineHeight}
+                    onExpression={commitFigmaLineHeightExpression}
+                    onChange={value => applyFigmaLineHeight(isPercent ? 'percent' : 'pixels', value)}
+                  />
                   <MixedNumberField historyLabel="字距" diagnosticFamily={2} unit="length" label={tr('字距')} min={-200} max={200} step={0.1}
                     value={commonValue(letterSpacings)} bases={letterSpacings}
                     onChange={letterSpacing => update('批量修改字距', n => {
@@ -958,9 +1128,6 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
                     }, textIds)} />
                 </div>
               }
-              const modes = textNodes.map(n => n.textStyle?.lineHeightAuto ? 'auto' : n.textStyle?.lineHeightPixels !== undefined ? 'pixels' : 'percent')
-              const mode = commonValue(modes)
-              const pixels = textNodes.map(n => n.textStyle?.lineHeightPixels ?? (n.textStyle?.lineHeight ?? 1.35) * n.fontSize)
               return <div className="field-grid" data-testid="multi-line-height">
                 <label className="labeled-select">{tr('行高模式')}<AppSelect
                   ariaLabel={tr('行高模式')}

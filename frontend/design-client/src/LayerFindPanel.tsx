@@ -18,6 +18,12 @@ const typeTextKey = {
   instance: 'findTypeInstance', shape: 'findTypeShape', image: 'findTypeImage', video: 'findTypeVideo', section: 'findTypeSection', other: 'findTypeOther',
 } as const
 
+function clearNonTextFindTypes(current: ReadonlySet<LayerFindType>): ReadonlySet<LayerFindType> {
+  if (!current.size) return current
+  if (current.size === 1 && current.has('text')) return current
+  return current.has('text') ? new Set<LayerFindType>(['text']) : new Set<LayerFindType>()
+}
+
 type FindRow = { kind: 'heading'; key: string; label: string } | { kind: 'hit'; key: string; resultIndex: number }
 
 /** Figma-layout Find. Replaces the layer tree while open; it does not edit the document. */
@@ -87,6 +93,10 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
   useLayoutEffect(() => {
     const requested = readOnly ? 'find' : layerFindMode()
     setMode(requested)
+    if (requested === 'replace') {
+      setFilterOpen(false)
+      setTypes(clearNonTextFindTypes)
+    }
     if (requested === 'replace' && input.current?.value) {
       pendingReplaceFocus.current = true
       replaceInput.current?.focus()
@@ -162,7 +172,12 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
     setReplaceCursorOffset(cursor?.offset ?? null)
   }
   useEffect(() => { setReplaceNotice('') }, [query, replacement, activeMode, selectedIndex, s.doc, readOnly])
-  useEffect(() => { setReplaceCursor(null) }, [query, replacement, matchCase, wholeWords, useRegex, activeMode, selectedResult?.id])
+  useEffect(() => { setReplaceCursor(null) }, [query, matchCase, wholeWords, useRegex, activeMode])
+  useEffect(() => {
+    if (replaceCursorRef.current && replaceCursorRef.current.nodeId !== selectedResult?.id) {
+      setReplaceCursor(null)
+    }
+  }, [selectedResult?.id])
   useEffect(() => {
     if (!deferredQuery || !results.length) {
       clearLayerFindHighlight(editor)
@@ -181,9 +196,30 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
   }, [editor, deferredQuery, results, s.page, matchCase, wholeWords, useRegex, selectedResult?.id, selectedResult?.pageId, currentSpan?.[0], currentSpan?.[1]])
   useEffect(() => () => { clearLayerFindHighlight(editor) }, [editor])
   function move(direction: 1 | -1) {
-    setReplaceCursor(null)
-    const result = adjacentLayerFindResult(results, selectedIndex >= 0 ? results[selectedIndex] : null, direction)
-    if (result) locateLayerFindResult(editor, result)
+    if (!results.length) return
+    if (selectedResult && selectedTextSpans.length > 1 && occurrenceIndex >= 0) {
+      const nextOccurrence = occurrenceIndex + direction
+      if (nextOccurrence >= 0 && nextOccurrence < selectedTextSpans.length) {
+        setReplaceCursor({ nodeId: selectedResult.id, offset: selectedTextSpans[nextOccurrence][0] })
+        return
+      }
+    }
+    const result = adjacentLayerFindResult(results, selectedResult, direction)
+    if (!result) return
+    if (direction < 0 && result.type === 'text') {
+      const targetNode = s.doc.nodes[result.id]
+      const targetSpans = targetNode?.kind === 'text'
+        ? layerFindTextSpans(targetNode.text, deferredQuery, matchCase, wholeWords, useRegex)
+        : []
+      if (targetSpans.length > 1) {
+        setReplaceCursor({ nodeId: result.id, offset: targetSpans[targetSpans.length - 1][0] })
+      } else {
+        setReplaceCursor(null)
+      }
+    } else {
+      setReplaceCursor(null)
+    }
+    locateLayerFindResult(editor, result)
   }
   const moveRef = useRef(move)
   moveRef.current = move
@@ -301,6 +337,7 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
       }
       pendingReplaceFocus.current = true
       setFilterOpen(false)
+      setTypes(clearNonTextFindTypes)
       if (activeMode === 'replace') {
         replaceInput.current?.focus()
         replaceInput.current?.select()
@@ -327,7 +364,7 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
     <div className="layer-find-toolbar">
       <div role="group" aria-label={text.findModeGroup} className="layer-find-group layer-find-mode-group">
         <button type="button" data-find-mode="find" aria-pressed={activeMode === 'find'} onClick={() => setMode('find')}>{text.findMode}</button>
-        <button type="button" data-find-mode="replace" disabled={readOnly} aria-pressed={activeMode === 'replace'} onClick={() => { if (readOnly) return; pendingReplaceFocus.current = true; setMode('replace'); setFilterOpen(false); if (activeMode === 'replace') replaceInput.current?.focus() }}>{text.findReplace}</button>
+        <button type="button" data-find-mode="replace" disabled={readOnly} aria-pressed={activeMode === 'replace'} onClick={() => { if (readOnly) return; pendingReplaceFocus.current = true; setMode('replace'); setFilterOpen(false); setTypes(clearNonTextFindTypes); if (activeMode === 'replace') replaceInput.current?.focus() }}>{text.findReplace}</button>
       </div>
       <div role="group" aria-label={text.findScopeGroup} className="layer-find-group layer-find-scope-group">
         <button type="button" aria-pressed={scope === 'page'} onClick={() => setScope('page')}>{text.findThisPage}</button>

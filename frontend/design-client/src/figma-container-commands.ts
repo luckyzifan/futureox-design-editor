@@ -1,4 +1,5 @@
 import { rebaseNodeAnimations } from './animation-rebase'
+import { findDeclaredSlot } from './component-slot-commands'
 import { migrateContainerAnimationTrack, type ContainerAnimationMigration } from './container-animation-migrate'
 import { containerContentBounds } from './commands/selection-command'
 import type { Editor } from './engine'
@@ -9,6 +10,7 @@ import { clearNonLayoutSizing } from './layout-sizing'
 import { localizedGeneratedName, type DesignNode } from './model'
 import { unbindNodeBindings } from './node-binding-unbind'
 import { commitPendingEdits } from './pending-edits'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 import { pruneDemotedFrameTargets, prunePrototypeReferences } from './prototype'
 import { frameCropPatches } from './selection-properties'
 import { deleteSketchNodeBinding } from './sketch-node-bindings'
@@ -31,11 +33,25 @@ function localizedDefaultContainerName(targetKind: 'frame' | 'group' | 'section'
  * pivots, stripping non-layout child sizing, and pruning demoted frame
  * prototype targets (#6999). */
 export function convertFigmaContainerType(editor: Editor, targetKind: 'frame' | 'group' | 'section') {
-  if (editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return
+  if (editor.readOnly || editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return
   const before = editor.state.doc
+  if (isProtectedPage(before, editor.state.page)) return
   const containerParents = editor.parentMap(before)
   const locale = interfacePreference.getSnapshot().locale
-  const selected = editor.topSelection()
+  const selected = editor.topSelection(true)
+  if (!selected.length) return
+  const protectedScope = createProtectedNodeScope(before, containerParents)
+  if (selected.some(id => protectedNodeReason(before, id, protectedScope) !== null)) return
+  if (selected.some(id => isEffectivelyLocked(before, id, containerParents))) {
+    editor.notify('请先解锁选中的图层及其父级', { key: 'lockedLayerEditBlocked' })
+    return
+  }
+  if (selected.some(id => {
+    const n = before.nodes[id]
+    return !!n && n.kind !== targetKind && !!findDeclaredSlot(before, id, containerParents)
+  })) {
+    return
+  }
   const ids = selected.filter(id => {
     const n = before.nodes[id]
     if (!n || n.kind === targetKind) return false
@@ -44,10 +60,6 @@ export function convertFigmaContainerType(editor: Editor, targetKind: 'frame' | 
     return canChangeSketchContainer(before, n, parentNode, targetKind)
   })
   if (!ids.length) return
-  if (ids.some(id => isEffectivelyLocked(before, id, containerParents))) {
-    editor.notify('请先解锁选中的图层及其父级', { key: 'lockedLayerEditBlocked' })
-    return
-  }
   // A plain group's visible fills are a Sketch Group Tint stack; converting it
   // directly into a frame or section would turn the tint into an opaque
   // background rectangle and corrupt the composited artwork.
@@ -143,6 +155,8 @@ export function convertFigmaContainerType(editor: Editor, targetKind: 'frame' | 
         delete n.prototypeOverflow
         delete n.sketchTemplate
         delete n.spatial
+        for (const key of ['sketchOverlay', 'sketchPrototypeViewport', 'figOverlayFrameSettings', 'prototypeDevicePreset', 'prototypeOverlayBackdrop'])
+          deleteSketchNodeBinding(draft, n, key)
         if (n.bindings) {
           for (const key of Object.keys(n.bindings)) {
             if (
@@ -163,8 +177,6 @@ export function convertFigmaContainerType(editor: Editor, targetKind: 'frame' | 
       }
       if (targetKind === 'group') {
         n.clip = false
-        for (const key of ['sketchOverlay', 'sketchPrototypeViewport', 'figOverlayFrameSettings', 'prototypeDevicePreset', 'prototypeOverlayBackdrop'])
-          deleteSketchNodeBinding(draft, n, key)
         n.radii = [0, 0, 0, 0]
         n.smoothing = 0
         delete n.cornerStyle
