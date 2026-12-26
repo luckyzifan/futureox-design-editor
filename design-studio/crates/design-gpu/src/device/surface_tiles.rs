@@ -13,6 +13,23 @@ impl Drop for Scratch {
 }
 
 impl NativeGpu {
+    /// The native motion producer has finished handing off its immutable
+    /// image. Keep scene and image caches, but forget transient pass targets
+    /// and uniform buffers until the next idle capture. This method can only
+    /// run after all frames have dropped their borrows of the device.
+    /// Counts allocation sizes, not OS residency or driver reclamation.
+    pub fn release_idle_surface_scratch(&mut self) -> u64 {
+        let textures = self.texture_pool.get_mut().release_idle_bytes();
+        let buffers = self
+            .pooled_frame_buffers
+            .get_mut()
+            .take()
+            .map_or(0, |(uniform, instances, _)| {
+                uniform.size() + instances.size()
+            });
+        textures.saturating_add(buffers)
+    }
+
     /// All crops keep the global pixel phase. They share a command allowance
     /// and the full canvas allocation is charged against every crop's budget.
     pub fn present_desktop_scene<T>(

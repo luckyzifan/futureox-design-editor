@@ -821,6 +821,13 @@ mod tests {
         // Second render at identical dimensions reuses the exact idle slot!
         let second = session::render_shared_texture(created.session_id, opts.clone(), 0.0).unwrap();
         assert_eq!(first.stats["scene_compiles"], 1);
+        let released = first.stats["released_scratch_bytes"].as_u64().unwrap();
+        if std::env::var("CORE_NATIVE_NAVIGATION").as_deref() == Ok("1") {
+            assert!(released > 0);
+        } else {
+            assert_eq!(released, 0);
+        }
+        assert_eq!(second.stats["released_scratch_bytes"], 0);
         assert_eq!(second.stats["scene_reuses"], 1);
         assert_eq!(second.stats["scene_compiles"], 0);
         assert_eq!(second.stats["submissions"], 0);
@@ -876,7 +883,10 @@ mod tests {
             resized.handle_id
         ));
         session::destroy_session(created.session_id).unwrap();
-        assert_eq!(session::retired_shared_pool_counts(created.session_id), None);
+        assert_eq!(
+            session::retired_shared_pool_counts(created.session_id),
+            None
+        );
     }
 
     #[cfg(target_os = "macos")]
@@ -915,7 +925,10 @@ mod tests {
         // preserving the unreleased `in_flight` IOSurfaceRef in the decoupled
         // retired store so any late CFRetain/importSharedTexture never UAFs.
         session::destroy_session(created.session_id).unwrap();
-        assert_eq!(session::session_shared_pool_counts(created.session_id), None);
+        assert_eq!(
+            session::session_shared_pool_counts(created.session_id),
+            None
+        );
         assert_eq!(
             session::retired_shared_pool_counts(created.session_id),
             Some((1, 0))
@@ -935,7 +948,10 @@ mod tests {
             created.session_id,
             second.handle_id
         ));
-        assert_eq!(session::retired_shared_pool_counts(created.session_id), None);
+        assert_eq!(
+            session::retired_shared_pool_counts(created.session_id),
+            None
+        );
     }
 
     #[cfg(target_os = "macos")]
@@ -980,17 +996,29 @@ mod tests {
             ));
         }
 
-        assert!(session::release_shared_texture(created.session_id, h2.handle_id));
+        assert!(session::release_shared_texture(
+            created.session_id,
+            h2.handle_id
+        ));
         assert_eq!(
             session::retired_shared_pool_counts(created.session_id),
             Some((2, 0))
         );
-        assert!(session::release_shared_texture(created.session_id, h1.handle_id));
+        assert!(session::release_shared_texture(
+            created.session_id,
+            h1.handle_id
+        ));
         assert_eq!(
             session::retired_shared_pool_counts(created.session_id),
             Some((1, 0))
         );
-        assert!(session::release_shared_texture(created.session_id, h3.handle_id));
-        assert_eq!(session::retired_shared_pool_counts(created.session_id), None);
+        assert!(session::release_shared_texture(
+            created.session_id,
+            h3.handle_id
+        ));
+        assert_eq!(
+            session::retired_shared_pool_counts(created.session_id),
+            None
+        );
     }
 }

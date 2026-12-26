@@ -89,6 +89,12 @@ impl TexturePool {
         }
     }
 
+    pub(super) fn release_idle_bytes(&mut self) -> u64 {
+        let bytes = self.bytes;
+        self.clear();
+        bytes
+    }
+
     pub(super) fn clear(&mut self) {
         self.by_spec.clear();
         self.count = 0;

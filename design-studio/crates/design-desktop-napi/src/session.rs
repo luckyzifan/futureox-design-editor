@@ -656,6 +656,14 @@ impl WorkerState {
         // Compiling a newly loaded engine resolves dirty layout. Only the
         // resulting static lineage can certify the completed surface.
         self.last_surface = frame_key(engine).map(|k| (k, presented.handle_id));
+        // Only the host's idle Metal navigation producer opts in. The pool
+        // has finished the copy and wait. The IOSurface lease is independent.
+        let released_scratch_bytes =
+            if !reused && std::env::var("CORE_NATIVE_NAVIGATION").as_deref() == Ok("1") {
+                gpu.release_idle_surface_scratch()
+            } else {
+                0
+            };
         self.frames += 1;
         self.full_frames += usize::from(!reused);
         self.unchanged_frames += usize::from(reused);
@@ -675,6 +683,7 @@ impl WorkerState {
             "last_render_ms": s_stats.render_ms,
             "scene_compiles": usize::from(!reused),
             "scene_reuses": usize::from(reused),
+            "released_scratch_bytes": released_scratch_bytes,
             "compile_ms": compile_ms,
             "encode_ms": s_stats.encode_ms,
             "present_ms": s_stats.present_ms,
