@@ -1,3 +1,4 @@
+import { cloneValue } from './draft'
 import { emptySystem } from './design-system'
 import type { DesignDocument, DesignNode } from './model'
 
@@ -84,6 +85,16 @@ export function deleteSketchNodeBinding(document: DesignDocument, node: DesignNo
 export function copySketchOrdinaryGroupBinding(source: DesignDocument, original: DesignNode, target: DesignDocument, copy: DesignNode) {
   if (original.kind === 'frame' && copy.kind === 'frame' && readSketchNodeBinding(source, original, sketchOrdinaryGroupBinding) === 'true')
     setSketchNodeBinding(target, copy, sketchOrdinaryGroupBinding, 'true')
+}
+
+/** Duplicate only measured text layout, not foreign node identity or plugin state.
+ * The layout engine revalidates the source signature after text/style edits. */
+export function copySourceTextLayout(source: DesignDocument, id: string, target: DesignDocument, copyId: string) {
+  const layouts = source.designSystem?.sketchContainers?.textSourceLayouts as Record<string, unknown> | undefined
+  if (!layouts || !Object.hasOwn(layouts, id)) return
+  const containers = (target.designSystem ??= emptySystem()).sketchContainers ??= {}
+  const copies = (containers.textSourceLayouts ??= {}) as Record<string, unknown>
+  copies[copyId] = cloneValue(layouts[id])
 }
 
 /** Preserve the complete per-node Sketch metadata receipt (foreign library

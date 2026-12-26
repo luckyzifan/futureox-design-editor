@@ -1,11 +1,12 @@
 import type { Editor } from './engine'
 import { internalPageIds, isProtectedPage } from './fig-document'
 import { interfacePreference } from './interface-preference'
-import { isEffectivelyLocked } from './layer-lock'
+import { isEffectivelyHidden, isEffectivelyLocked } from './layer-lock'
+import { commitPendingEdits } from './pending-edits'
 import { createProtectedNodeScope, protectedNodeReason } from './protected-node'
 import { interactivePath } from './selection-hierarchy'
 import { allParents, type ParentMap } from './geometry'
-import type { DesignDocument, DesignNode } from './model'
+import { uid, type DesignDocument, type DesignNode } from './model'
 import { isSketchHotspot } from './sketch-hotspot'
 import { readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
 import { renameVariantAxisBindingPaths } from './variant-binding-paths'
@@ -100,15 +101,28 @@ function pageOfNode(doc: DesignDocument, id: string, parents: ParentMap): string
   return doc.pages.find(page => page.children.includes(current))?.id
 }
 
+function canBecomeComponent(doc: DesignDocument, root: string) {
+  const stack = [root], visited = new Set<string>()
+  while (stack.length) {
+    const id = stack.pop()
+    if (!id || visited.has(id)) return false
+    visited.add(id)
+    const layer = doc.nodes[id]
+    if (!layer || layer.component || layer.componentSet || layer.kind === 'section') return false
+    if (!layer.instance) for (const child of layer.children) stack.push(child)
+  }
+  return true
+}
+
 /** The toolbar, command bar, and ⌘Y use the same context-sensitive action. */
 export function sketchComponentAction(doc: DesignDocument, ids: readonly string[], parents: ParentMap) {
   const protectedScope = createProtectedNodeScope(doc, parents)
   const blocked = (id: string) =>
-    isEffectivelyLocked(doc, id, parents) || protectedNodeReason(doc, id, protectedScope) !== null
+    isEffectivelyLocked(doc, id, parents) || isEffectivelyHidden(doc, id, parents) || protectedNodeReason(doc, id, protectedScope) !== null
   const [first] = ids
   const set = doc.nodes[first]
   if (ids.length === 1 && set?.componentSet) {
-    const source = variantMembers(doc, set)[0]
+    const source = variantMembers(doc, set).find(id => doc.nodes[id]?.component && !blocked(id))
     return { kind: 'add', source, enabled: !!source && !blocked(set.id) && !blocked(source) } as const
   }
   if (!ids.length || !ids.every(id => doc.nodes[id]?.component))
@@ -117,7 +131,7 @@ export function sketchComponentAction(doc: DesignDocument, ids: readonly string[
       enabled: ids.length > 0 && !ids.some(id => {
         const n = doc.nodes[id]
         return !n || blocked(id) || n.kind === 'section' || n.kind === 'slice' || isSketchHotspot(doc, n) ||
-          !!n.instanceOrigin || insideComponentDefinition(doc, id, parents)
+          !!n.instanceOrigin || insideComponentDefinition(doc, id, parents) || !canBecomeComponent(doc, id)
       }),
     } as const
   const parent = parents.get(first), owner = doc.nodes[parent!]
@@ -142,6 +156,7 @@ export function sketchComponentActionLabel(action: ReturnType<typeof sketchCompo
 /** Use a shared slash prefix for the component and its remaining path parts
  * for property values. Ambiguous or repeated names get unique placeholders. */
 export function sketchVariantNames(names: string[], english: boolean) {
+  if (!names.length) return { name: english ? 'Component' : '组件', properties: [] }
   const paths = names.map(name => name.split('/').map(piece => piece.trim()))
   let shared = 0
   while (paths[0][shared] && paths.every(path => path[shared] === paths[0][shared])) shared++
@@ -164,8 +179,9 @@ export function nextSketchVariantValue(value: string, taken: Set<string>) {
     while (taken.has(`${placeholder[1]} ${index}`)) index++
     return `${placeholder[1]} ${index}`
   }
-  let next = `${value} Copy`, index = 2
-  while (taken.has(next)) next = `${value} Copy ${index++}`
+  const base = `${value} ${variantLabels[interfacePreference.getSnapshot().locale].copy}`
+  let next = base, index = 2
+  while (taken.has(next)) next = `${base} ${index++}`
   return next
 }
 
@@ -246,7 +262,41 @@ export function sketchSymbolItems(doc: DesignDocument, parents: ParentMap = allP
 /** Rename one variant value across the whole set (canvas pills and menus).
  * Catalog choices keep their native UUIDs while every member using the old
  * value changes atomically in one history entry. */
+const variantLabels = {
+  en: { copy: 'Copy', rename: 'Rename Variant Value', change: 'Change Variant Value', axis: 'Rename Variant Property' },
+  'zh-CN': { copy: '副本', rename: '重命名变体值', change: '修改变体值', axis: '重命名变体属性' },
+}
+
+export const newSketchVariantValue = (name: string) => ({
+  _class: 'variantPropertyValue', do_objectID: uid().toUpperCase(), name,
+})
+
+// Preserve native IDs and additional imported fields. Missing metadata is
+// optional, but damaged metadata must never be replaced with a new catalog.
+function editableCatalog(doc: DesignDocument, set: DesignNode): Axis[] | null | undefined {
+  const raw = readSketchNodeBinding(doc, set, SKETCH_VARIANT_PROPERTIES)
+  if (raw === undefined) return undefined
+  try {
+    const rows: unknown = JSON.parse(raw)
+    if (!Array.isArray(rows)) return null
+    const names = new Set<string>()
+    for (const entry of rows) {
+      if (!validVariantAxisName(entry?.name) || names.has(entry.name)) return null
+      names.add(entry.name)
+      if (entry.values === undefined) continue
+      if (!Array.isArray(entry.values)) return null
+      const values = new Set<string>()
+      for (const value of entry.values) {
+        if (!validVariantValue(value?.name) || values.has(value.name)) return null
+        values.add(value.name)
+      }
+    }
+    return rows
+  } catch { return null }
+}
+
 export function renameSketchVariantValue(editor: Editor, setId: string, axis: string, from: string, to: string) {
+  if (editor.readOnly || !commitPendingEdits(editor)) return false
   const { doc, page } = editor.state, parents = editor.parentMap(), set = doc.nodes[setId]
   const protectedScope = createProtectedNodeScope(doc, parents)
   if (editor.readOnly || isProtectedPage(doc, page) || !set?.componentSet ||
@@ -266,20 +316,13 @@ export function renameSketchVariantValue(editor: Editor, setId: string, axis: st
         const value = component?.variants[axis]
         return value !== from && value === to
       })) return false
-  const raw = readSketchNodeBinding(doc, set, SKETCH_VARIANT_PROPERTIES)
-  let catalog: { name: string; values?: { name: string }[] }[] | undefined
-  if (raw !== undefined) {
-    try {
-      const parsed: unknown = JSON.parse(raw)
-      if (!Array.isArray(parsed)) return false
-      catalog = parsed as { name: string; values?: { name: string }[] }[]
-      const property = catalog.find(entry => entry?.name === axis)
-      const values = property?.values
-      if (!property || !Array.isArray(values) || !values.some(value => value?.name === from)) return false
-      if (values.some(value => value?.name === to)) return false
-    } catch { return false }
+  const catalog = editableCatalog(doc, set)
+  if (catalog === null) return false
+  if (catalog) {
+    const values = catalog.find(entry => entry.name === axis)?.values
+    if (!values?.some(value => value.name === from) || values.some(value => value.name === to)) return false
   }
-  const result = editor.change('重命名变体值', draft => {
+  const result = editor.change(variantLabels[interfacePreference.getSnapshot().locale].rename, draft => {
     const owner = draft.nodes[setId]
     const nextCatalog = catalog?.map(property => {
       const propertyValues = property.values
@@ -300,6 +343,7 @@ export function renameSketchVariantValue(editor: Editor, setId: string, axis: st
 }
 
 export function setSketchVariantValue(editor: Editor, id: string, axis: string, value: string) {
+  if (editor.readOnly || !commitPendingEdits(editor)) return false
   const { doc, page } = editor.state, parents = editor.parentMap()
   const protectedScope = createProtectedNodeScope(doc, parents)
   if (editor.readOnly || isProtectedPage(doc, page) ||
@@ -307,7 +351,26 @@ export function setSketchVariantValue(editor: Editor, id: string, axis: string, 
       protectedNodeReason(doc, id, protectedScope) !== null ||
       isEffectivelyLocked(doc, id, parents) ||
       !interactivePath(doc, page, id, false, parents).length) return false
-  const result = editor.change('修改变体值', draft => {
+  const owner = variantOwner(doc, id, parents)
+  const catalog = owner ? editableCatalog(doc, owner) : undefined
+  if (catalog === null) return false
+  if (owner) {
+    const variants = { ...doc.nodes[id].component?.variants, [axis]: value }
+    if (variantMembers(doc, owner).some(other => {
+      if (other === id) return false
+      const tuple = doc.nodes[other]?.component?.variants
+      return tuple && Object.keys(tuple).length === Object.keys(variants).length &&
+        Object.entries(variants).every(([key, item]) => tuple[key] === item)
+    })) return false
+    if (catalog) {
+      const entry = catalog.find(property => property.name === axis)
+      if (!entry) return false
+      const values = entry.values ??= []
+      if (!values.some(item => item.name === value)) values.push(newSketchVariantValue(value))
+    }
+  }
+  const result = editor.change(variantLabels[interfacePreference.getSnapshot().locale].change, draft => {
+    if (owner && catalog) setSketchNodeBinding(draft, draft.nodes[owner.id], SKETCH_VARIANT_PROPERTIES, JSON.stringify(catalog))
     const node = draft.nodes[id]
     node.component!.variants[axis] = value
     const set = variantOwner(draft,id,parents)
@@ -320,6 +383,7 @@ export function setSketchVariantValue(editor: Editor, id: string, axis: string, 
 
 /** Rename one axis across all members, keeping order, values and instance IDs. */
 export function renameSketchVariantAxis(editor: Editor, setId: string, axis: string, next: string) {
+  if (editor.readOnly || !commitPendingEdits(editor)) return false
   const { doc, page } = editor.state, parents = editor.parentMap(), owner = doc.nodes[setId]
   const protectedScope = createProtectedNodeScope(doc, parents)
   const members = owner?.componentSet ? variantMembers(doc, owner) : []
@@ -332,17 +396,18 @@ export function renameSketchVariantAxis(editor: Editor, setId: string, axis: str
         isEffectivelyLocked(doc, id, parents) ||
         !interactivePath(doc, page, id, false, parents).length ||
         !doc.nodes[id]?.component ||
-        Object.hasOwn(doc.nodes[id].component!.variants, next))) return
-  editor.change('重命名变体属性', draft => {
-    const raw = readSketchNodeBinding(draft, draft.nodes[setId], SKETCH_VARIANT_PROPERTIES)
-    if (raw) {
-      const catalog = JSON.parse(raw) as {name:string}[]
-      const previous = catalog.find(p => p.name === axis)
-      if (previous) {
-        previous.name = next
-        setSketchNodeBinding(draft, draft.nodes[setId], SKETCH_VARIANT_PROPERTIES, JSON.stringify(catalog))
-      }
-    }
+        !Object.hasOwn(doc.nodes[id].component?.variants ?? {}, axis) ||
+        Object.hasOwn(doc.nodes[id].component?.variants ?? {}, next))) return false
+  if (!members.length) return false
+  const catalog = editableCatalog(doc, owner)
+  if (catalog === null) return false
+  if (catalog) {
+    const previous = catalog.find(entry => entry.name === axis)
+    if (!previous || catalog.some(entry => entry.name === next)) return false
+    previous.name = next
+  }
+  const result = editor.change(variantLabels[interfacePreference.getSnapshot().locale].axis, draft => {
+    if (catalog) setSketchNodeBinding(draft, draft.nodes[setId], SKETCH_VARIANT_PROPERTIES, JSON.stringify(catalog))
     const figmaOrder = figmaAxisOrder(draft, draft.nodes[setId])
     if (figmaOrder.includes(axis)) {
       setVariantAxisOrder(draft, draft.nodes[setId], figmaOrder.map(name => (name === axis ? next : name)))
@@ -354,6 +419,7 @@ export function renameSketchVariantAxis(editor: Editor, setId: string, axis: str
     }
     renameVariantAxisBindingPaths(draft, setId, axis, next)
   })
+  return result?.status === 'committed' || result?.status === 'unchanged'
 }
 
 /** A variant's display name describes its property values. Its set still

@@ -20,6 +20,7 @@ vi.mock('./geometry', async importOriginal => {
   return {
     ...mod,
     worldMatrix: (...args: Parameters<typeof mod.worldMatrix>) => { counters.worldMatrix++; return mod.worldMatrix(...args) },
+    tryInverse: (...args: Parameters<typeof mod.tryInverse>) => { counters.inverse++; return mod.tryInverse(...args) },
     inverse: (...args: Parameters<typeof mod.inverse>) => { counters.inverse++; return mod.inverse(...args) },
   }
 })
@@ -389,7 +390,7 @@ test('an index over a mutable frame observes width changes on the same object', 
   expect(canvasDropFrame(doc, page.id, [], point, false, index)).toBe(frame.id)
 })
 
-test('outside points still surface a non-invertible nested transform', () => {
+test('outside points skip a non-invertible nested transform with and without clip pruning', () => {
   const draft = blank('small scales'), parent = node('frame', 0, 0), child = node('frame', 0, 0)
   parent.children = [child.id]
   parent.transform = child.transform = [0.0001, 0, 0, 0.0001, 0, 0]
@@ -399,7 +400,7 @@ test('outside points still surface a non-invertible nested transform', () => {
   const index = createCanvasDropIndex(doc, page)
   const far = { x: 300, y: 300 }
   expect(() => canvasDropFrameLegacy(doc, page, [], far)).toThrow('不可逆变换')
-  expect(() => canvasDropFrame(doc, page, [], far, false, index)).toThrow('不可逆变换')
+  expect(canvasDropFrame(doc, page, [], far, false, index)).toBeUndefined()
   expect(canvasDropFrame(doc, page, [], far, false, index, { pruneClippedRoots: true })).toBeUndefined()
 })
 

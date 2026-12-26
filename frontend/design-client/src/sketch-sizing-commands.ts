@@ -12,6 +12,9 @@ import { resizedNode } from './selection-properties'
 import { variantOwner } from './sketch-variants'
 import { unbindNodeBindings } from './node-binding-unbind'
 import { applyWholeTextStyle } from './text'
+import { isEffectivelyHidden } from './layer-lock'
+import { commitPendingEdits } from './pending-edits'
+import { interfacePreference } from './interface-preference'
 
 export const sketchSizingCommandIds = [
   'size-to-fill',
@@ -291,7 +294,7 @@ function canSizeNodeToFill(
   protectedScope: ProtectedNodeScope,
 ): boolean {
   const node = doc.nodes[id]
-  if (!node || node.instanceOrigin || node.kind === 'slice') return false
+  if (!node || node.instanceOrigin || node.kind === 'slice' || node.connector || isEffectivelyHidden(doc, id, parents)) return false
   if (protectedNodeReason(doc, id, protectedScope) !== null) return false
   if (hasBlockedSizingAncestry(doc, id, parents)) return false
   if (hasLockedDescendant(doc, id)) return false
@@ -316,18 +319,50 @@ export function canSizeToFill(
   return ids.every(id => canSizeNodeToFill(doc, id, parents, protectedScope))
 }
 
+// A rotated box's parent extents are linear in its two local side lengths.
+// Prefer leaving the other side alone for a one-axis edit. At 45 degrees
+// the equations can be dependent, so keep the aspect ratio and fit inside.
+function rotatedFillScales(n: DesignNode, width: number, height: number, fillWidth: boolean, fillHeight: boolean) {
+  const [a, b, c, d] = n.transform.map(Math.abs)
+  const x = a * n.width, y = c * n.height, u = b * n.width, v = d * n.height
+  const valid = (sx: number, sy: number) => Number.isFinite(sx) && Number.isFinite(sy) &&
+    sx * n.width >= 0.01 && sy * n.height >= 0.01 &&
+    x * sx + y * sy <= width + 1e-8 && u * sx + v * sy <= height + 1e-8
+  if (fillWidth !== fillHeight) {
+    const [p, q, extent] = fillWidth ? [x, y, width] : [u, v, height]
+    const sx = (extent - q) / p, sy = (extent - p) / q
+    if (p >= q && valid(sx, 1)) return [sx, 1]
+    if (valid(1, sy)) return [1, sy]
+    if (valid(sx, 1)) return [sx, 1]
+  }
+  const determinant = x * v - y * u
+  if (Math.abs(determinant) > 1e-10 * Math.max(x * v, y * u)) {
+    const sx = (width * v - height * y) / determinant
+    const sy = (height * x - width * u) / determinant
+    if (valid(sx, sy)) return [sx, sy]
+  }
+  const fit = Math.min(width / (x + y), height / (u + v))
+  return [fit, fit]
+}
+
+const fillLabels = {
+  en: { both: 'Size to Fill', width: 'Size Width to Fill', height: 'Size Height to Fill' },
+  'zh-CN': { both: '调整为填充', width: '宽度调整为填充', height: '高度调整为填充' },
+}
+
 export function sizeSelectionToFill(
   editor: Editor,
   axes: readonly ('width' | 'height')[] = ['width', 'height'],
 ): boolean {
-  if (editor.readOnly || editor.state.busy || editor.interactionActive) return false
+  if (!axes.length || editor.readOnly || editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return false
   const doc = editor.state.doc
   const ids = editor.topSelection()
   const parents = editor.parentMap(doc)
   if (!canSizeToFill(doc, ids, parents, editor.readOnly)) return false
   const fillWidth = axes.includes('width')
   const fillHeight = axes.includes('height')
-  const label = fillWidth && fillHeight ? '调整为填充' : fillWidth ? '宽度调整为填充' : '高度调整为填充'
+  const labels = fillLabels[interfacePreference.getSnapshot().locale]
+  const label = fillWidth && fillHeight ? labels.both : fillWidth ? labels.width : labels.height
 
   const res = editor.change(label, draft => {
     const currentParents = allParents(draft)
@@ -388,7 +423,22 @@ export function sizeSelectionToFill(
         const beforeTransform: Matrix = [...target.transform]
         const beforeWidth = target.width
         const beforeHeight = target.height
-        Object.assign(target, resizedNode(target, nextTransform, axes))
+        const rotated = (Math.abs(beforeTransform[1]) > 1e-9 || Math.abs(beforeTransform[2]) > 1e-9) &&
+          beforeWidth > 0 && beforeHeight > 0
+        if (rotated) {
+          const [scaleX, scaleY] = rotatedFillScales(target, targetW, targetH, fillWidth, fillHeight)
+          const changed = [...axes]
+          if (!fillWidth && Math.abs(scaleX - 1) > 1e-9) changed.push('width')
+          if (!fillHeight && Math.abs(scaleY - 1) > 1e-9) changed.push('height')
+          Object.assign(target, resizedNode(target, multiply(beforeTransform, [scaleX, 0, 0, scaleY, 0, 0]), changed))
+          const fitted = selectionParentBounds(draft, target.id)
+          const left = fillWidth ? targetX + (targetW - fitted.width) / 2
+            : Math.max(targetX, Math.min(targetX + targetW - fitted.width, box.x + (box.width - fitted.width) / 2))
+          const top = fillHeight ? targetY + (targetH - fitted.height) / 2
+            : Math.max(targetY, Math.min(targetY + targetH - fitted.height, box.y + (box.height - fitted.height) / 2))
+          target.transform[4] += left - fitted.x
+          target.transform[5] += top - fitted.y
+        } else Object.assign(target, resizedNode(target, nextTransform, axes))
         if (Object.hasOwn(target, 'bindings') && target.bindings === undefined) delete target.bindings
         rebaseMovedNode(draft, target, beforeTransform, beforeWidth, beforeHeight)
       }

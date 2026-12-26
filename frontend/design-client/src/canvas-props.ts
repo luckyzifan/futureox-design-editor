@@ -14,7 +14,7 @@ export type CanvasProps = {
   releaseRetainedSource?: boolean
   animation?: AnimationSample
   checkVisual?: DesignCheckVisual
-  editor: Editor; vectorToolbarDocked?: boolean; zoomControlsTarget?: HTMLElement | null; compactChrome?: boolean
+  editor: Editor; pencilDocked?: boolean; vectorToolbarDocked?: boolean; zoomControlsTarget?: HTMLElement | null; compactChrome?: boolean
   fitInitialSession?: number
   blurEffectIndex?: number; blurStopIndex?: number; onSelectBlurStop?: (index: number) => void; onExitBlurEdit?: () => void
   editTextRef?: Ref<(id: string) => void>

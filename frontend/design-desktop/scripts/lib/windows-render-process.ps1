@@ -4,12 +4,14 @@ param(
     [Parameter(Mandatory)][string] $Renderer,
     [Parameter(Mandatory)][ValidateSet('cpu', 'dx12', 'vulkan', 'auto')][string] $Backend,
     [Parameter(Mandatory)][int] $LimitSeconds,
-    [Parameter(Mandatory)][int] $LimitMiB
+    [Parameter(Mandatory)][int] $LimitMiB,
+    [switch] $Linear
 )
 $ErrorActionPreference = 'Stop'
 $start = [System.Diagnostics.ProcessStartInfo]::new()
 $start.FileName = $Renderer
 $start.Arguments = "--backend $Backend --no-tile-cache --input request.json --output frame.png --rgba frame.rgba"
+if ($Linear) { $start.Arguments += " --linear frame.f32" }
 $start.UseShellExecute = $false
 $start.CreateNoWindow = $true
 $start.RedirectStandardOutput = $true

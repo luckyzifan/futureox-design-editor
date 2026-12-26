@@ -7,7 +7,8 @@ import type { Editor } from './engine'
 import { multiply, translate } from './geometry'
 import { interfacePreference } from './interface-preference'
 import { pageMoveRoots } from './layer-drop'
-import { isEffectivelyLocked } from './layer-lock'
+import { commitPendingEdits } from './pending-edits'
+import { isEffectivelyHidden, isEffectivelyLocked } from './layer-lock'
 import { unbindNodeBindings } from './node-binding-unbind'
 import { hasSketchSmartLayout } from './page-edit-scope'
 import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
@@ -22,6 +23,7 @@ import type { DesignDocument, DesignNode } from './model'
 type ContainerType = 'frame' | 'graphic' | 'group' | 'section'
 const FRAME_OVERLAY_BINDING_KEYS = [
   'sketchOverlay',
+  'sketchFlowOverlay',
   'sketchPrototypeViewport',
   'figOverlayFrameSettings',
   'prototypeDevicePreset',
@@ -78,13 +80,14 @@ function captureStackPadding(source: DesignNode, flags: Record<string, unknown>)
 }
 
 export function changeSketchContainerType(editor: Editor, target: ContainerType) {
+  if (editor.readOnly || interfacePreference.getSnapshot().uiMode !== 'sketch' || !commitPendingEdits(editor)) return
   const { doc, page, selection } = editor.state, parents = editor.parentMap()
   const { uiMode, locale } = interfacePreference.getSnapshot()
   if (editor.readOnly || uiMode !== 'sketch' || isProtectedPage(doc, page)) return
   const roots = pageMoveRoots(doc, page, selection, parents, true)
   if (!roots?.length) return
   const protectedScope = createProtectedNodeScope(doc, parents)
-  if (roots.some(id => protectedNodeReason(doc, id, protectedScope) !== null)) return
+  if (roots.some(id => isEffectivelyHidden(doc, id, parents) || protectedNodeReason(doc, id, protectedScope) !== null)) return
   if (roots.some(id => !canChangeSketchContainer(doc, doc.nodes[id], doc.nodes[parents.get(id) ?? ''], target))) return
   const ids = roots.filter(id => typeOf(doc.nodes[id]) !== target)
   if (!ids.length) return
@@ -126,7 +129,7 @@ export function changeSketchContainerType(editor: Editor, target: ContainerType)
     if (stacks.length) remove = prepareLayoutRemove(doc, stacks, { fresh: true }, true)
   } catch (error) {
     if (!(error instanceof SelectionCommandError)) throw error
-    editor.notify(error.message)
+    editor.notify(error.message, { key: 'operationFailedCanvasRetained', error: error.message })
     return
   }
   const removedStacks = new Set(remove?.changedIds ?? [])
@@ -154,12 +157,14 @@ export function changeSketchContainerType(editor: Editor, target: ContainerType)
       nextWidth,
       nextHeight,
     })
+    // Cropping changes the local origin, not the parent-space repeat pivot.
     const rebased = frameCropPatches(doc, id, {
+      ...(n.repeat ? { repeat: n.repeat } : {}),
       transform: multiply(n.transform, translate(box.x, box.y)), width: nextWidth, height: nextHeight,
     })
     for (const [child, patch] of Object.entries(rebased)) patches.set(child, patch)
   }
-  const result = editor.change('转换容器类型', draft => {
+  const result = editor.change(en ? 'Convert Container Type' : '转换容器类型', draft => {
     if (remove) {
       applyLayoutRemove(draft, remove)
       // Sketch bakes the arranged rectangle but keeps each child's declared
@@ -320,6 +325,7 @@ export function changeSketchContainerType(editor: Editor, target: ContainerType)
  * undoable step. Locked groups are skipped without blocking unlocked ones or
  * hijacking the selection. */
 export function convertPageGroupsToFrames(editor: Editor): boolean {
+  if (editor.readOnly || interfacePreference.getSnapshot().uiMode !== 'sketch' || !commitPendingEdits(editor)) return false
   const { doc, page } = editor.state
   const { uiMode, locale } = interfacePreference.getSnapshot()
   if (editor.readOnly || uiMode !== 'sketch' || isProtectedPage(doc, page)) return false
@@ -327,20 +333,20 @@ export function convertPageGroupsToFrames(editor: Editor): boolean {
   const parents = editor.parentMap(doc)
   const protectedScope = createProtectedNodeScope(doc, parents)
   const pageRoots = doc.pages.find(entry => entry.id === page)?.children ?? []
-  const convertible: string[] = []
+  let convertible: string[] = []
   const flagsById = new Map<string, Record<string, unknown>>()
   const visited = new Set<string>()
   const visit = (id: string) => {
     if (visited.has(id)) return
     visited.add(id)
     const n = doc.nodes[id]
-    if (!n || n.locked || protectedNodeReason(doc, id, protectedScope) !== null) return
+    if (!n || !n.visible || n.locked || protectedNodeReason(doc, id, protectedScope) !== null) return
     if (n.instance) {
       const slotContents = n.instance.slotContents
       if (slotContents) {
         for (const roots of Object.values(slotContents)) {
           for (const rootId of roots) {
-            if (!isEffectivelyLocked(doc, rootId, parents)) visit(rootId)
+            if (!isEffectivelyHidden(doc, rootId, parents) && !isEffectivelyLocked(doc, rootId, parents)) visit(rootId)
           }
         }
       }
@@ -371,16 +377,37 @@ export function convertPageGroupsToFrames(editor: Editor): boolean {
   })
   let remove: ReturnType<typeof prepareLayoutRemove> | undefined
   try {
-    if (stacks.length) remove = prepareLayoutRemove(doc, stacks, { fresh: true }, true)
+    if (stacks.length) {
+      try {
+        remove = prepareLayoutRemove(doc, stacks, { fresh: true }, true)
+      } catch (error) {
+        // Only the page-wide command discovers targets automatically. Keep
+        // aggregate limits and revalidate the entire surviving batch.
+        if (!(error instanceof SelectionCommandError) || error.code === 'request_budget' || error.code === 'invalid_params') throw error
+        const skipped = new Set<string>()
+        for (const id of stacks) {
+          try { prepareLayoutRemove(doc, [id], { fresh: true }, true) }
+          catch (reason) {
+            if (!(reason instanceof SelectionCommandError) || reason.code === 'request_budget') throw reason
+            skipped.add(id)
+          }
+        }
+        convertible = convertible.filter(id => !skipped.has(id))
+        if (!convertible.length) throw error
+        const valid = stacks.filter(id => !skipped.has(id))
+        if (valid.length) remove = prepareLayoutRemove(doc, valid, { fresh: true }, true)
+        editor.notify(en ? 'Skipped groups whose layout could not be removed.' : '已跳过无法移除布局的编组。')
+      }
+    }
   } catch (error) {
     if (!(error instanceof SelectionCommandError)) throw error
-    editor.notify(error.message)
+    editor.notify(error.message, { key: 'operationFailedCanvasRetained', error: error.message })
     return false
   }
   // `convertible` is collected in post-order (innermost groups first) so
   // rebasing each group's bounds onto the live draft composes cleanly even
   // when a group is nested inside another group.
-  const result = editor.change('将编组转换为画框', draft => {
+  const result = editor.change(en ? 'Convert Groups to Frames' : '将编组转换为画框', draft => {
     if (remove) {
       applyLayoutRemove(draft, remove)
       for (const id of remove.changedIds) {
@@ -407,6 +434,7 @@ export function convertPageGroupsToFrames(editor: Editor): boolean {
           nextHeight,
         }
         const rebased = frameCropPatches(draft, id, {
+          ...(n.repeat ? { repeat: n.repeat } : {}),
           transform: multiply(n.transform, translate(box.x, box.y)),
           width: nextWidth,
           height: nextHeight,

@@ -3,7 +3,9 @@ import { createPortal } from 'react-dom'
 import type { Editor } from '../engine'
 import { useFigmaDevMode } from '../figma-dev-mode'
 import { useInterfacePreferences, type InterfaceLocale } from '../interface-preference'
-import { modalKeyDown, useModalOwnership } from '../modal-keyboard'
+import { aiWriteBlocked } from './write-access'
+import { useEditorReadOnly } from '../editor-selectors'
+import { modalBackdropProps, modalKeyDown, useModalEscape, useModalOwnership } from '../modal-keyboard'
 import { commitPendingEdits } from '../pending-edits'
 import { searchLocalComponents, type LocalComponentMatch } from './local-visual-search'
 import {
@@ -65,13 +67,15 @@ export function LocalComponentSearchDialog({ editor, onClose }: { editor: Editor
   const input = useRef<HTMLInputElement>(null)
   const [query, setQuery] = useState('')
   const [status, setStatus] = useState('')
+  useModalEscape(true, onClose)
+  useEditorReadOnly(editor)
   useModalOwnership(modal, input)
   const revision = useSyncExternalStore(editor.subscribe, () => [
-    editor.sessionGeneration, editor.state.version, editor.state.page, editor.readOnly ? 1 : 0,
+    editor.sessionGeneration, editor.state.version, editor.state.page, editor.state.busy, editor.interactionActive,
   ].join('|'), () => '')
   const readOnlyReason = uiMode === 'figma' && figmaDev
     ? text.devModeReadOnly
-    : editor.readOnly
+    : aiWriteBlocked(editor)
       ? text.readOnly
       : ''
   const results = useMemo(
@@ -88,13 +92,14 @@ export function LocalComponentSearchDialog({ editor, onClose }: { editor: Editor
       setStatus(text.insert)
       return
     }
+    if (aiWriteBlocked(editor) || !editor.state.doc.nodes[match.id]?.component || editor.state.busy || editor.interactionActive) return
     const before = editor.state.version
     editor.insertComponent(match.id)
     if (editor.state.version !== before) onClose()
   }
   return createPortal(
     <div className="local-component-search-backdrop" role="presentation"
-      onPointerDown={event => { if (event.target === event.currentTarget) onClose() }}>
+      {...modalBackdropProps(onClose)}>
       <section ref={modal} className="local-component-search-dialog" role="dialog" aria-modal="true"
         aria-label={text.title} data-testid="local-component-search" tabIndex={-1}
         onKeyDown={event => modalKeyDown(event, onClose)}>
@@ -113,7 +118,7 @@ export function LocalComponentSearchDialog({ editor, onClose }: { editor: Editor
           <div className="local-component-search-results" role="listbox" aria-label={text.title}>
             {results.map(match => (
               <button key={match.id} type="button" role="option" data-local-component={match.id}
-                aria-selected="false" onClick={() => insert(match)}>
+                aria-selected="false" disabled={!!readOnlyReason || editor.state.busy || editor.interactionActive} onClick={() => insert(match)}>
                 <span className="local-component-search-thumb" aria-hidden="true">
                   {match.colors.slice(0, 3).map(color => (
                     <i key={color} style={{ background: color }} />
@@ -129,7 +134,7 @@ export function LocalComponentSearchDialog({ editor, onClose }: { editor: Editor
             ))}
           </div>
         ) : <p role="status" className="local-component-search-empty">{text.empty}</p>}
-        {status && <p role="alert">{status}</p>}
+        {(readOnlyReason || status) && <p role="alert">{readOnlyReason || status}</p>}
       </section>
     </div>,
     document.body,

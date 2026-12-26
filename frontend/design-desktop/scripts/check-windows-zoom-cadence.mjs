@@ -1,0 +1,143 @@
+// Opt-in Windows hardware test. Trace only the isolated app during 24
+// independent wheels. The Viz feedback clock is distinct from frame readiness.
+import assert from 'node:assert/strict'
+import { createRequire } from 'node:module'
+import { readFile, stat } from 'node:fs/promises'
+import path from 'node:path'
+import { closeTestElectron, createTestScratch } from '../../../scripts/lib/test-scratch.mjs'
+import { assertCurrentDesktopBuild } from './build-inputs.mjs'
+import { electronAppDirectory, electronLaunchArgs } from './lib/electron-app-path.mjs'
+import { assertNativeZoomFrame, describeAcceptedZoomFrame, waitForNativeZoomFrame } from './lib/high-zoom-contract.mjs'
+import { nativeEnvironment } from './lib/windows-native-gpu.mjs'
+
+const desktop = electronAppDirectory(import.meta.url)
+const electron = createRequire(path.join(desktop, 'package.json'))('electron')
+const { _electron } = createRequire(path.resolve(desktop, '../design-client/package.json'))('@playwright/test')
+const preference = process.env.FUTUREOX_TEST_GPU_PREFERENCE
+const keepModifier = process.env.FUTUREOX_TEST_HOLD_CTRL === '1'
+assert.equal(process.platform, 'win32')
+assert.ok(['discrete', 'integrated'].includes(preference))
+await assertCurrentDesktopBuild(desktop)
+
+function timings(values) {
+  assert.ok(values.length > 1)
+  const ordered = [...values].sort((a, b) => a - b)
+  const n = ordered.length
+  return { count: n, medianMs: (ordered[(n - 1) >> 1] + ordered[n >> 1]) / 2,
+    p95Ms: ordered[Math.ceil(n * 0.95) - 1], maxMs: ordered[n - 1] }
+}
+
+async function measurePresentation(app, root) {
+  const file = path.join(root, 'presentation.json')
+  await app.evaluate(({ contentTracing }, dest) => contentTracing.stopRecording(dest), file)
+  assert.ok((await stat(file)).size <= 64 * 1024 ** 2, 'Unexpected trace size')
+  const events = JSON.parse(await readFile(file, 'utf8')).traceEvents
+  const frames = events.filter(e => e.name === 'Display::FrameDisplayed' && Number.isFinite(e.ts))
+  assert.ok(frames.length > 24 && new Set(frames.map(e => e.pid)).size === 1)
+  const times = [...new Set(frames.map(e => e.ts))].sort((a, b) => a - b)
+  const gaps = times.slice(1).map((ts, i) => (ts - times[i]) / 1000)
+  // Retain idle gaps between ticks. Do not report this as continuous FPS.
+  return timings(gaps)
+}
+
+const scratch = await createTestScratch('win-refresh-')
+let app, child, priorError
+try {
+  const env = scratch.environment({ ...nativeEnvironment(process.env),
+    CORE_RENDER_DIAGNOSTICS: '1', CORE_GPU_PREFERENCE: preference })
+  for (const key of Object.keys(env)) {
+    if (/^(VITE_DESIGN_|ELECTRON_RUN_AS_NODE$|NODE_OPTIONS$)/i.test(key)) delete env[key]
+  }
+  app = await _electron.launch({ executablePath: electron,
+    args: electronLaunchArgs(desktop, ['--desktop-isolated-profile']),
+    cwd: desktop, env, chromiumSandbox: true, timeout: 45000 })
+  child = app.process()
+  const page = await app.firstWindow({ timeout: 45000 })
+  let errors = 0
+  page.on('pageerror', () => errors++)
+  const display = await app.evaluate(({ BrowserWindow, screen, powerMonitor }) => {
+    const win = BrowserWindow.getAllWindows().find(w => w.webContents.getURL().startsWith('design-app:'))
+    if (win.isMaximized()) win.unmaximize()
+    win.setContentSize(1280, 820)
+    win.webContents.setBackgroundThrottling(false)
+    const d = screen.getDisplayMatching(win.getBounds())
+    return { hz: d.displayFrequency, dpr: d.scaleFactor, battery: powerMonitor.isOnBatteryPower() }
+  })
+  await page.locator('.app-shell[data-editor-ready="true"]').waitFor({ timeout: 45000 })
+  const host = await page.evaluate(async () => {
+    const bridge = window.coreDesktop
+    return { platform: bridge.platform, preference: bridge.renderPolicy.gpuAdapterPreference,
+      hz: bridge.displayFrequencyHz, power: (await bridge.powerState()).state }
+  })
+  assert.equal(host.preference, preference)
+  await page.bringToFront()
+  await page.getByRole('button', { name: /^(新建设计|New design)$/i }).first().click({ timeout: 60000 })
+  const canvas = page.getByTestId('canvas').first()
+  await canvas.locator('.kernel-presentation[data-presentation-ready="true"]').first().waitFor({ state: 'attached', timeout: 60000 })
+  const box = await canvas.boundingBox()
+  const x = box.x + box.width / 2, y = box.y + box.height / 2
+  await canvas.focus()
+  await page.keyboard.press('r')
+  await page.mouse.move(x - 100, y - 50)
+  await page.mouse.down()
+  await page.mouse.move(x + 100, y + 50, { steps: 6 })
+  await page.mouse.up()
+  await page.waitForFunction(() => Number(document.querySelector('[data-testid="canvas"]')?.dataset.documentNodes) > 0)
+  await page.keyboard.press('v')
+  await page.mouse.click(x - 130, y)
+  const initial = await waitForNativeZoomFrame(page, { timeoutMs: 180000 })
+  assertNativeZoomFrame(initial.current)
+  let previous = Number(initial.current.presentation.find(f => f.presentationReady === 'true').cameraZoom)
+  await page.mouse.move(x, y)
+  async function wheel(delta, hold = keepModifier) {
+    const start = performance.now()
+    if (!hold) await page.keyboard.down('Control')
+    try { await page.mouse.wheel(0, delta) } finally {
+      if (!hold) await page.keyboard.up('Control')
+    }
+    const changed = await page.waitForFunction(pr => Array.from(document.querySelectorAll('.kernel-presentation'))
+      .map(el => Number(el.dataset.requestedCameraZoom))
+      .find(z => z > 0 && Math.abs(z - pr) > 1e-7), previous, { timeout: 8000 })
+    previous = await changed.jsonValue()
+    await changed.dispose()
+    const check = { zoom: previous, zoomTolerance: 1e-6, timeoutMs: 45000 }
+    const { current } = await waitForNativeZoomFrame(page, check)
+    assertNativeZoomFrame(current, check)
+    const detail = describeAcceptedZoomFrame(current)
+    assert.ok(detail.presentationBackend === 'gpu' && detail.fallbackPhase === 'none' && !detail.fallbackReason)
+    return Math.round(performance.now() - start)
+  }
+  // The release fast path may remove the tile diagnostics immediately.
+  // Use the same held warm-up for both trials and verify its adapter
+  // before releasing Control or starting the measurement.
+  await page.keyboard.down('Control')
+  await wheel(-65, true)
+  const adapters = await page.evaluate(() => [...new Set([...document.querySelectorAll('[data-gpu-adapter]')]
+    .map(el => el.dataset.gpuAdapter).filter(Boolean))])
+  assert.ok(adapters.length && adapters.every(a => !/software|swiftshader|warp/i.test(a)))
+  if (!keepModifier) await page.keyboard.up('Control')
+  await app.evaluate(({ contentTracing }) => contentTracing.startRecording({
+    included_categories: ['viz', 'benchmark'], record_mode: 'record-continuously', trace_buffer_size_in_kb: 12288,
+  }))
+  const elapsed = []
+  for (let i = 0; i < 24; i++) elapsed.push(await wheel(Math.floor(i / 4) % 2 ? 34 : -34))
+  const presented = await measurePresentation(app, scratch.root)
+  if (keepModifier) await page.keyboard.up('Control')
+  assert.equal(errors, 0)
+  console.log(JSON.stringify({ preference, keepModifier, adapters, display, host, exact: timings(elapsed), presented }))
+} catch (error) {
+  priorError = error
+  throw error
+} finally {
+  // Only dismiss the unsaved rectangle in the isolated test window.
+  const page = app?.windows()[0]
+  const discard = page?.locator('[data-desktop-dialog] [aria-labelledby="desktop-unsaved-title"]')
+    .getByRole('button', { name: /^(不保存|Don[’']t save)$/i })
+  const closing = closeTestElectron(scratch, app, child, { priorError })
+  const answer = discard?.click({ timeout: 15000 }).catch(error => {
+    if (!page.isClosed() && !priorError) throw error
+  })
+  const [closed, answered] = await Promise.allSettled([closing, answer])
+  if (closed.status === 'rejected') throw closed.reason
+  if (answered.status === 'rejected') throw answered.reason
+}

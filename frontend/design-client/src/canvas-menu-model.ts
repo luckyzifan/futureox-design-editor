@@ -91,6 +91,9 @@ function menuSelection(editor: Editor) {
   const mutable = !!roots.length && !locks.length && selectionWritable
   return { doc, selection, busy, nodes, roots, parents, locks, pageProtected, selectionProtected, pageWritable, selectionWritable, mutable }
 }
+export function canEditMenuSelection(editor: Editor) {
+  return menuSelection(editor).mutable
+}
 function canUngroupMenuNodes(doc: DesignDocument, nodes: readonly DesignNode[]) {
   return nodes.length > 0 && nodes.every(n => (['group', 'frame', 'section'].includes(n.kind) || n.booleanOperation) &&
     !n.component && !n.instance && !n.componentSet && !n.instanceOrigin && !isSketchHotspot(doc, n))
@@ -383,7 +386,7 @@ export function sketchSelectionCommands(editor: Editor) {
 }
 
 /** Figma UI3 object menu, top to bottom. Cloud-only rows (Figma Make, Find
- * similar, Add motion, Widgets) are omitted. Select layer, Move to page, and
+ * similar, Widgets) are omitted. Select layer, Move to page, and
  * Plugins are appended after this list. */
 const contextOrder: EditorCommand[] = [
   'copy', 'paste', 'paste-here', 'paste-to-replace', 'paste-over-selection',

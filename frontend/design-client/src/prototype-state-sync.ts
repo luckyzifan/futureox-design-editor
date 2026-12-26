@@ -129,17 +129,31 @@ export function propagateCrossFrameInstanceStates(
     else byName.set(nameKey, [item])
   }
 
-  const nameCursor = new Map<string, number>()
+  // Pair by sibling ordinal first (#7344). A shorter destination may not
+  // have that slot, so use spare targets for changed sources beyond its end.
+  const destinations = new Map<string, InstanceEntry[]>()
   for (const target of unmatchedTargets) {
     if (!target.layerName) continue
-    const nameKey = `${target.componentSetId}\0${target.layerName}`
-    const nameMatches = byName.get(nameKey)
-    if (!nameMatches?.length) continue
-    const idx = nameCursor.get(nameKey) ?? 0
-    nameCursor.set(nameKey, idx + 1)
-    const matched = nameMatches[idx]
-    if (!matched || !Object.hasOwn(instanceStates, matched.stateKey)) continue
-    instanceStates[target.stateKey] = matched.variantId
+    const key = `${target.componentSetId}\0${target.layerName}`
+    if (!byName.has(key)) continue
+    const slots = destinations.get(key)
+    if (slots) slots.push(target)
+    else destinations.set(key, [target])
+  }
+  for (const [key, sources] of byName) {
+    const targets = destinations.get(key)
+    if (!targets) continue
+    const spare: InstanceEntry[] = []
+    for (const [index, target] of targets.entries()) {
+      const source = sources[index]
+      if (source && Object.hasOwn(instanceStates, source.stateKey)) instanceStates[target.stateKey] = source.variantId
+      else spare.push(target)
+    }
+    let at = 0
+    for (let i = targets.length; i < sources.length && at < spare.length; i++) {
+      const source = sources[i]
+      if (Object.hasOwn(instanceStates, source.stateKey)) instanceStates[spare[at++].stateKey] = source.variantId
+    }
   }
 }
 
@@ -222,7 +236,13 @@ export function applyRuntimeVariantVariableBindings(
   if (!designSystem) return nodes
   let out = nodes
   const working = () => ({ ...doc, designSystem, nodes: out })
-  for (const node of Object.values(out)) {
+  // Apply outer swaps before nested overrides regardless of record order.
+  const owners: string[] = [], nested: string[] = []
+  for (const node of Object.values(nodes)) {
+    if (node.instance) (node.instanceOrigin ? nested : owners).push(node.id)
+  }
+  for (const id of [...owners, ...nested]) {
+    const node = out[id]
     if (!node.instance) continue
     if (!node.instanceOrigin) {
       if (explicitInstanceStates && Object.hasOwn(explicitInstanceStates, node.id)) continue
@@ -252,10 +272,11 @@ export function applyRuntimeVariantVariableBindings(
     const ownerOverrides = structuredClone(owner.instance.overrides)
     ownerOverrides[originKey] = { ...(ownerOverrides[originKey] ?? {}), swapComponent: targetVariantId }
     out[owner.id] = { ...owner, instance: { ...owner.instance, overrides: ownerOverrides } }
+    const size = ownerOverrides[originKey]
     out[node.id] = {
       ...node,
-      width: targetComp.width,
-      height: targetComp.height,
+      width: typeof size.width === 'number' ? size.width : targetComp.width,
+      height: typeof size.height === 'number' ? size.height : targetComp.height,
       instance: { ...node.instance, componentId: targetVariantId },
     }
   }
@@ -314,6 +335,50 @@ function variableDependsOnChange(
  * collection, including alias chains and extended collections) that was just
  * updated by `set-variable` / `set-variable-mode`, so the newly written
  * variable value immediately drives the rendered variant. */
+export function templateSubtreeNode(
+  doc: DesignDocument,
+  componentId: string,
+  keyPath: string,
+  overrides?: Record<string, Record<string, unknown>>,
+  runtime?: { owner: string; states: Readonly<Record<string, string>> },
+): DesignNode | undefined {
+  let currentComponent = componentId
+  const segments = keyPath.split('/')
+  let found: DesignNode | undefined
+  let prefix = ''
+  for (let idx = 0; idx < segments.length; idx++) {
+    const segment = segments[idx]
+    prefix = idx === 0 ? segment : `${prefix}/${segment}`
+    const root = doc.nodes[currentComponent]
+    if (!root) return undefined
+    let matched: DesignNode | undefined
+    const search = (nodeId: string) => {
+      for (const childId of doc.nodes[nodeId]?.children || []) {
+        const child = doc.nodes[childId]
+        if (!child) continue
+        if ((child.componentKey || child.id) === segment) {
+          matched = child
+          return
+        }
+        if (!child.instance) search(childId)
+        if (matched) return
+      }
+    }
+    search(currentComponent)
+    if (!matched) return undefined
+    found = matched
+    if (idx + 1 < segments.length) {
+      if (!matched.instance) return undefined
+      const explicit = runtime?.states[`${runtime.owner}::${prefix}`]
+      const swapped = explicit ?? overrides?.[prefix]?.swapComponent
+      currentComponent = typeof swapped === 'string' && doc.nodes[swapped]?.component
+        ? swapped
+        : matched.instance.componentId
+    }
+  }
+  return found
+}
+
 export function clearVariantBoundInstanceStates(
   doc: DesignDocument,
   state: PrototypeState,
@@ -325,21 +390,38 @@ export function clearVariantBoundInstanceStates(
   const changedCollections = changedCollectionId
     ? collectionAncestorsSafe(system, changedCollectionId)
     : new Set<string>()
+  const states = state.instanceStates
+  const rendered = new Map<string, DesignNode>()
   for (const node of Object.values(doc.nodes)) {
-    if (!node.instance) continue
-    const stateKey = node.instanceOrigin
-      ? `${node.instanceOrigin.owner}::${node.instanceOrigin.key}`
-      : node.id
-    if (!Object.hasOwn(state.instanceStates, stateKey)) continue
-    const bindings = effectiveVariantBindingMap(doc, node)
-    for (const [path, varId] of Object.entries(bindings)) {
-      if (!variantBindingAxis(path)) continue
-      if (variableDependsOnChange(system, varId, changedVariableId, changedCollections)) {
-        delete state.instanceStates[stateKey]
+    const origin = node.instanceOrigin
+    if (origin && node.instance) rendered.set(`${origin.owner}::${origin.key}`, node)
+  }
+  // Resolve all paths against one snapshot before invalidating any owner.
+  const clear: string[] = []
+  for (const key of Object.keys(states)) {
+    const separator = key.indexOf('::')
+    let node = doc.nodes[key]
+    if (separator >= 0) {
+      const owner = key.slice(0, separator), path = key.slice(separator + 2)
+      const spec = doc.nodes[owner]?.instance
+      if (!spec) continue
+      const active = states[owner] ?? spec.componentId
+      const template = templateSubtreeNode(doc, active, path, spec.overrides, { owner, states })
+      const live = rendered.get(key)
+      if (template?.instance && template.id !== live?.instanceOrigin?.source) {
+        node = { ...template, instanceOrigin: { owner, key: path, source: template.id } }
+      } else if (live) node = live
+      else continue
+    }
+    if (!node?.instance) continue
+    for (const [path, varId] of Object.entries(effectiveVariantBindingMap(doc, node))) {
+      if (variantBindingAxis(path) && variableDependsOnChange(system, varId, changedVariableId, changedCollections)) {
+        clear.push(key)
         break
       }
     }
   }
+  for (const key of clear) delete states[key]
   if (!Object.keys(state.instanceStates).length) delete state.instanceStates
 }
 
@@ -385,7 +467,7 @@ export function consumePrototypeModeHandoff(
     return null
   }
   if (current.docId !== docId) return null
-  if (pageId && current.pageId && current.pageId !== pageId) return null
+  if ((current.pageId ?? '') !== (pageId ?? '')) return null
   pendingHandoff = null
   return current
 }

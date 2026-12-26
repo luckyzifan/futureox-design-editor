@@ -221,7 +221,9 @@ export function prepareLayoutRemove(doc: DesignDocument, ids: readonly string[],
   // Explicit overlapping selections must all be processed, not just roots.
   for (const id of ids) {
     const n = doc.nodes[id]
-    if (n.kind !== 'frame' && !(sketch && n.kind === 'section')) reject('invalid_kind', 'layout.remove requires ordinary frames')
+    const groupStack = sketch && n.kind === 'group' && !n.mask && !n.booleanOperation &&
+      (n.layout?.mode === 'horizontal' || n.layout?.mode === 'vertical')
+    if (n.kind !== 'frame' && !(sketch && n.kind === 'section') && !groupStack) reject('invalid_kind', 'layout.remove requires ordinary frames')
     if (!active(n)) continue
     for (const target of [n, ...n.children.map(child => doc.nodes[child])]) {
       const s = target.sizing

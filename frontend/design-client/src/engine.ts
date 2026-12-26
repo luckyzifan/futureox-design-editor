@@ -840,10 +840,10 @@ export class Editor {
       previous.color.toLowerCase() !== next.color.toLowerCase() || previous.cap !== next.cap || previous.join !== next.join
   }
   /** Untouched pencil width and color follow layout and canvas theme; hand-set or sampled appearance stays. */
-  applyPencilLayout(uiMode: 'figma' | 'sketch', dark = false) {
+  applyPencilLayout(uiMode: 'figma' | 'sketch', dark = false, figmaWidth: 2 | 3 = 3) {
     if (this.disposed || this.pencilAppearanceTuned) return
     const color = uiMode === 'sketch' ? SKETCH_PENCIL_COLOR : dark ? DARK_PENCIL_COLOR : '#000000'
-    const width = uiMode === 'sketch' ? 1 : 3
+    const width = uiMode === 'sketch' ? 1 : figmaWidth
     if (this.state.pencil.color.toLowerCase() === color.toLowerCase() && this.state.pencil.width === width) return
     this.applyingPencilLayout = true
     try { this.set({ pencil: { ...this.state.pencil, color, width } }) }
@@ -3818,13 +3818,13 @@ export class Editor {
     return this.clipboard?.exportedSnapshot && this.clipboard.sourceSession === this.sessionEpoch &&
       this.clipboard.document.id === this.state.doc.id ? this.clipboard.exportedSnapshot : undefined
   }
-  /** True only when `packet` matches the current same-session in-memory clipboard. */
-  hasMatchingSessionClipboard(packet: string): boolean {
-    return !!this.clipboard &&
-      this.clipboard.exportedPacket === packet &&
-      this.clipboard.sourceSession === this.sessionEpoch &&
-      this.clipboard.document.id === this.state.doc.id
+  /** Never recover a session from ids in a serialized document. */
+  matchingSessionGraph(packet: string): GraphCopy | undefined {
+    const graph = this.clipboard
+    return graph?.exportedPacket === packet && graph.sourceSession === this.sessionEpoch &&
+      graph.document.id === this.state.doc.id ? graph : undefined
   }
+  hasMatchingSessionClipboard(packet: string) { return !!this.matchingSessionGraph(packet) }
   importClipboard(source: string) {
     if (utf8ByteLength(source) > resourceLimits().maxClipboardPacketBytes) throw new Error(`剪贴板超过 ${Math.round(resourceLimits().maxClipboardPacketBytes / 1024 / 1024)} MiB`)
     const value = JSON.parse(source)

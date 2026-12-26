@@ -770,6 +770,7 @@ export function shortcutBindings(context: ShortcutContext, overridesOverride?: S
       )
     }
     if (windowsFigma) bindings.push(
+      { command: 'fit-frame-content', combo: 'Mod+Alt+Shift+R', physicalCode: 'KeyR' },
       { command: 'distribute-horizontal', combo: 'Alt+Shift+H', physicalCode: 'KeyH' },
       { command: 'distribute-vertical', combo: 'Alt+Shift+V', physicalCode: 'KeyV' },
       { command: 'flatten', combo: 'Alt+Shift+F', physicalCode: 'KeyF' },

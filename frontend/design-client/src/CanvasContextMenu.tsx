@@ -1,6 +1,9 @@
 import { useInterfacePreferences } from './interface-preference'
 import { canvasText } from './canvas-interface-messages'
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type RefObject } from 'react'
+import { OpenSelectionMotion } from './motion-menu'
+import { figmaObjectCommandReason } from './figma-object-commands'
+import { canFitFrameContents } from './selection-properties'
+import { useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { Check, ChevronRight, Lock } from 'lucide-react'
 import type { Editor } from './engine'
@@ -13,7 +16,7 @@ import { splitEdge } from './vector'
 import { pointNetworkPatch } from './vector-point-corners'
 import { sendSelection, sendTargets } from './sketch-send'
 import { componentsPage } from './sketch-symbol'
-import { canvasContextItems, clampContextMenu, lockedSelectionIds, moveToPageIndex, pluginsMenuIndex, wholeRowsHeight, type ContextMenuOrigin } from './canvas-menu-model'
+import { canEditMenuSelection, canvasContextItems, clampContextMenu, lockedSelectionIds, moveToPageIndex, pluginsMenuIndex, wholeRowsHeight, type ContextMenuOrigin } from './canvas-menu-model'
 import { useShortcutProfile, useShortcutProfileMode } from './shortcut-preference'
 import { figmaDevMode } from './figma-dev-mode'
 import { formatShortcutCombo, shortcutLabel, shortcutPlatform } from './shortcut-profiles'
@@ -116,15 +119,16 @@ const sketchBranches = {
 type SketchBranch = keyof typeof sketchBranches
 const windowsClipboard: EditorCommand[] = ['copy', 'paste-here', 'paste-to-replace']
 const windowsStack: EditorCommand[] = ['bring-to-front', 'send-to-back']
-const windowsStructure: EditorCommand[] = ['convert-section', 'section-selection', 'group', 'frame-selection', 'ungroup', 'flatten', 'outline-stroke', 'mask-selection']
-const windowsLayout: EditorCommand[] = ['auto-layout', 'remove-auto-layout', 'suggest-auto-layout', 'create-component', 'detach-instance', 'go-to-main-component', 'reset-instance']
+const windowsStructure: EditorCommand[] = ['convert-section', 'section-selection', 'group', 'frame-selection', 'ungroup', 'rename', 'flatten', 'outline-stroke', 'mask-selection']
+const windowsLayout: EditorCommand[] = ['auto-layout', 'remove-auto-layout']
+const windowsComponents: EditorCommand[] = ['create-component', 'detach-instance', 'go-to-main-component', 'reset-instance']
 const windowsVisibility: EditorCommand[] = ['show-selection', 'hide-selection', 'lock-selection', 'unlock-selection']
 const windowsFlip: EditorCommand[] = ['flip-horizontal', 'flip-vertical']
-const windowsPrimary = new Set<EditorCommand>([...windowsClipboard, ...windowsStack, ...windowsStructure, ...windowsLayout,
+const windowsPrimary = new Set<EditorCommand>([...windowsClipboard, ...windowsStack, ...windowsStructure, ...windowsLayout, ...windowsComponents, 'suggest-auto-layout',
   ...windowsVisibility, ...windowsFlip, 'figma-show-comments'])
 const propertyKeys = new Set<EditorCommand>(['copy-properties', 'paste-properties', 'copy-fills', 'copy-strokes', 'copy-effects'])
 
-type MenuBranch = SketchBranch | 'more' | 'pages' | 'plugins' | 'widgets' | 'copy-as' | 'selection' | 'order' | 'transform' | 'geometry' | 'view'
+type MenuBranch = SketchBranch | 'layout-options' | 'more' | 'pages' | 'plugins' | 'widgets' | 'copy-as' | 'selection' | 'order' | 'transform' | 'geometry' | 'view'
 const sketchDirect: EditorCommand[] = [
   'cut', 'copy', 'paste', 'duplicate', 'delete',
   'auto-layout', 'remove-auto-layout',
@@ -229,8 +233,11 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
   const figma = uiMode === 'figma', empty = origin === 'empty-canvas', figmaDevReadOnly = figma && figmaDevMode()
   const enLocale = locale === 'en'
   const busyOrActive = state.busy || editor.interactionActive
-  const winCanvas = figma && profile === 'figma-like' && desktopBridge()?.platform === 'win32' &&
-    (empty || origin === 'canvas') && !layerPickerOnly && !vectorTarget && !figmaDevReadOnly
+  const openMotion = useContext(OpenSelectionMotion)
+  const windowsDesign = figma && profile === 'figma-like' && desktopBridge()?.platform === 'win32' &&
+    !layerPickerOnly && !vectorTarget && !figmaDevReadOnly
+  const winCanvas = windowsDesign && (empty || origin === 'canvas')
+  const winLayers = windowsDesign && origin === 'layers'
   const shortcutContext = { profile, platform: shortcutPlatform(), desktop: !!desktopBridge(), uiMode,
     profileExplicit: profileMode !== 'follow-layout', ...(winCanvas ? { keyboardLayout: figmaKeyboardLayout } : {}) }
   const toggleUiShortcut = shortcutLabel('toggle-ui', shortcutContext) ?? formatShortcutCombo(figma ? 'Mod+\\' : 'Mod+.', shortcutPlatform())
@@ -239,6 +246,7 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
   const plugins = branch?.name === 'plugins'
   const send = !figma && !empty && !layerPickerOnly ? sendSelection(editor) : undefined
   const labels: Record<MenuBranch, string> = {
+    'layout-options': enLocale ? 'More layout options' : '更多布局选项',
     copy: locale === 'en' ? 'Copy as' : '拷贝为', paste: locale === 'en' ? 'Paste special' : '粘贴选项',
     group: locale === 'en' ? 'Group' : '编组',
     boolean: figma ? (locale === 'en' ? 'Boolean groups' : '布尔运算') : (locale === 'en' ? 'Combine' : '布尔运算'),
@@ -347,12 +355,13 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
     const accepted = pluginLaunchGrant(grant)
     queueMicrotask(() => requestOpenPlugins(accepted))
   }
-  function action(command: EditorCommand, pageId?: string) {
+  function action(command: EditorCommand | 'add-motion', pageId?: string) {
     const token = { session: editor.sessionGeneration, version: editor.state.version, page: editor.state.page, selection: editor.state.selection.join('\n') }
     close.current()
     queueMicrotask(() => {
       if (token.session !== editor.sessionGeneration || token.version !== editor.state.version || token.page !== editor.state.page || token.selection !== editor.state.selection.join('\n')) return
       document.querySelector<HTMLElement>('[data-testid="canvas"]')?.focus({ preventScroll: true })
+      if (command === 'add-motion') return openMotion?.(locale)
       void dispatchEditorCommand(editor, command, { worldPoint: { ...worldPoint }, pageId })
     })
   }
@@ -475,6 +484,22 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
     return item ? [menuCommand(item)] : []
   })
   function renderBranch(name: MenuBranch) {
+    if ((winCanvas || winLayers) && name === 'layout-options') {
+      const disabled = !canEditMenuSelection(editor)
+      return <>
+        {menuCommand({ command: 'suggest-auto-layout', group: 'layout',
+          label: enLocale ? 'Suggest auto layout' : '建议自动布局',
+          shortcut: shortcutLabel('suggest-auto-layout', shortcutContext),
+          disabled: disabled || !!figmaObjectCommandReason('suggest-auto-layout', editor, locale) })}
+        {menuCommand({ command: 'remove-all-auto-layout', group: 'layout',
+          label: enLocale ? 'Remove all auto layout' : '移除全部自动布局',
+          disabled: disabled || !!figmaObjectCommandReason('remove-all-auto-layout', editor, locale) })}
+        <div role="separator" />
+        {menuCommand({ command: 'fit-frame-content', group: 'layout', label: enLocale ? 'Resize to fit' : '调整尺寸以适应内容',
+          shortcut: shortcutLabel('fit-frame-content', shortcutContext),
+          disabled: disabled || !selected || !canFitFrameContents(state.doc, selected, false) })}
+      </>
+    }
     if (winCanvas && name === 'more') return <>
       {winExtras.map(menuCommand)}
       {winExtras.length > 0 && aiSection && <div role="separator" />}
@@ -656,6 +681,9 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
   // under More. Use the model's rows for disabled states and custom bindings.
   const winExtras = winCanvas ? items.filter(item =>
     item.command !== 'move-to-page' && item.group !== 'copy-as' && (item.group !== 'boolean' || !byCommand.has('boolean-union')) && !windowsPrimary.has(item.command)) : []
+  const addMotion = (winLayers || (winCanvas && !empty)) && openMotion && <button type="button" role="menuitem" data-menu-command="add-motion"
+    disabled={!canEditMenuSelection(editor)}
+    onClick={() => action('add-motion')}><span className="context-label">{enLocale ? 'Add motion' : '添加动效'}</span></button>
   const winMenu = () => <>
     {empty ? <>
       {commandRows(['paste-here'])}
@@ -675,7 +703,10 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
       {commandRows(windowsClipboard)}
       {items.some(item => item.group === 'copy-as') && branchButton('copy-as', busyOrActive)}
       <div role="separator" />
-      {visible.length > 0 && branchButton('layers', busyOrActive)}
+      {addMotion}
+      {origin === 'canvas' && visible.length > 0 && branchButton('layers', busyOrActive)}
+      {pagePicker(busyOrActive || locked || realPages(state.doc).length < 2)}
+      <div role="separator" />
       {commandRows(windowsStack)}
       <div role="separator" />
       {onEditText && selected?.kind === 'text' && !locked && <button type="button" role="menuitem"
@@ -684,10 +715,12 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
       {byCommand.has('boolean-union') && branchButton('boolean', busyOrActive)}
       <div role="separator" />
       {commandRows(windowsLayout)}
+      {branchButton('layout-options', busyOrActive)}
+      <div role="separator" />
+      {commandRows(windowsComponents)}
     </>}
     {pluginPicker}
     {branchButton('widgets', !desktopBridge()?.plugins?.list || busyOrActive)}
-    {!empty && pagePicker(busyOrActive || locked || realPages(state.doc).length < 2)}
     {(winExtras.length > 0 || aiSection) && branchButton('more', busyOrActive)}
     {!empty && <>
       <div role="separator" />
@@ -853,6 +886,7 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
           {commandRows(['export-selected'])}
         </> : <>{!figma && empty && <>{branchButton('data', busyOrActive)}<div role="separator" /></>}{aiMenu}{visibleItems.map((item, index) => {
           if (empty && !figma && (item.command === 'toggle-grid' || item.command === 'toggle-layout-grids')) return null
+          if (winLayers && item.command === 'suggest-auto-layout') return null
           const separator = previousGroup && previousGroup !== item.group
           previousGroup = item.group
           if (empty && !figma && item.command === 'toggle-rulers') return <div key={item.command} role="none">
@@ -865,6 +899,7 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
               {separator && <div role="separator" />}
               {origin === 'layers' && item.group === 'transform' && layerTreeButtons}
               {branchButton(name, busyOrActive)}
+              {winLayers && item.group === 'copy-as' && addMotion}
             </div>
           }
           const pageSlot = figma && !empty && index === moveToPageIndex(commands)
@@ -874,6 +909,8 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
             {pluginSlot && <><div role="separator" />{pluginPicker}</>}
             {separator && <div role="separator" />}
             {item.command === 'move-to-page' ? pagePicker(!!item.disabled) : menuCommand(item)}
+            {winLayers && item.group === 'layout' && !visibleItems.slice(index + 1).some(row =>
+              row.group === 'layout' && row.command !== 'suggest-auto-layout') && branchButton('layout-options', busyOrActive)}
           </div>
         })}{figma && origin === 'layers' && !hasTransformGroup && layerTreeButtons && <><div role="separator" />{layerTreeButtons}</>}</>}
         {figma && !empty && moveToPageIndex(commands) >= commands.length && pluginsMenuIndex(commands) >= commands.length && <>

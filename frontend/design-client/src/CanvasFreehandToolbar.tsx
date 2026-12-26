@@ -22,7 +22,7 @@ export function CanvasFreehandToolbar({
   uiMode: 'figma' | 'sketch'
   chromeCopy: (typeof canvasText)[keyof typeof canvasText]
   /** `dock` keeps the same panel above the Figma Draw bottom toolbelt. */
-  variant?: 'overlay' | 'dock'
+  variant?: 'overlay' | 'dock' | 'inspector'
 }) {
   const blocked = () => editor.readOnly || isProtectedPage(editor.state.doc, editor.state.page)
   useEditorReadOnly(editor)
@@ -32,6 +32,7 @@ export function CanvasFreehandToolbar({
   return (
     <div
       className={variant === 'dock' ? 'pencil-controls draw-freehand-tools' : 'pencil-controls'}
+      data-pencil-inspector={variant === 'inspector' || undefined}
       onPointerDown={(e) => e.stopPropagation()}
       onDoubleClick={(e) => e.stopPropagation()}
     >
@@ -110,7 +111,7 @@ export function CanvasFreehandToolbar({
           !blocked() && editor.set({ [activeTool]: { ...state[activeTool], color } })
         }}
       />
-      <label className="brush-pressure-label">
+      {variant !== 'inspector' && <label className="brush-pressure-label">
         <input
           type="checkbox"
           aria-label={chromeCopy.brushPressure}
@@ -119,7 +120,7 @@ export function CanvasFreehandToolbar({
           onChange={(e) => !blocked() && editor.set({ brush: { ...state.brush, pressure: e.target.checked } })}
         />
         {chromeCopy.brushPressure}
-      </label>
+      </label>}
       {variant === 'overlay' && <small>{chromeCopy.brushHelp}</small>}
     </div>
   )
