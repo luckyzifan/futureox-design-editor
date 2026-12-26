@@ -1546,7 +1546,7 @@ export function PrototypePlayer({
   }), [current, animatedRenderedDoc, page.id, contentRenderWidth, contentRenderHeight, frame.x, frame.y, zoom,
     scrollPosition.left, scrollPosition.top, primaryAnimationSample, deviceFrameCrop, deviceFrameLeft, deviceFrameTop,
     slideOffset, contentWidth, contentHeight, screenTransitionOpacity, frameRadiiCss])
-  const { retainedVisualLayer, onActiveLayerPresented } = usePrototypeFrameLayers(activeVisualLayer)
+  const { activeSurfaceId, retainedSurfaceId, retainedVisualLayer, onActiveLayerPresented } = usePrototypeFrameLayers(activeVisualLayer)
   useEffect(() => () => {
     if (videoAsset) URL.revokeObjectURL(videoAsset.url)
   }, [videoAsset])
@@ -2289,13 +2289,13 @@ export function PrototypePlayer({
             <StillFrame document={previous.document} pageId={previous.pageId} width={previousFrameWidth} height={previousFrameHeight} x={-previous.entry.bounds.x * zoom - previousScrollRef.current.left} y={-previous.entry.bounds.y * zoom - previousScrollRef.current.top} zoom={zoom} />
           </div>}
           {retainedVisualLayer && <PrototypeFrameLayer
-            key={`visual:${retainedVisualLayer.key}`}
+            key={`visual:${retainedSurfaceId}`}
             layer={retainedVisualLayer}
             retained
             hidden={transitionLayerVisible}
           />}
           <PrototypeFrameLayer
-            key={`visual:${activeVisualLayer.key}`}
+            key={`visual:${activeSurfaceId}`}
             layer={activeVisualLayer}
             hidden={!!retainedVisualLayer && !transitionLayerVisible}
             onPresentation={onActiveLayerPresented}

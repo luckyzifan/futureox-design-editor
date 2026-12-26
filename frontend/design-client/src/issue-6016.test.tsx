@@ -50,6 +50,9 @@ describe('#6016 RenderProfilePanel', () => {
     })
     expect(document.body.querySelector('.render-profile-panel')).toBeNull()
     await act(async () => { expect(keydown(profile)).toBe(false) })
+    for (const modifier of ['metaKey', 'ctrlKey', 'altKey', 'shiftKey']) {
+      await act(async () => { expect(keydown({ key: 'Escape', [modifier]: true })).toBe(true) })
+    }
     expect(document.body.querySelector('.render-profile-panel')?.textContent).toContain('Ctrl+Alt+Shift+B')
   })
 
