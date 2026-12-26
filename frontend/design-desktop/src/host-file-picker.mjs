@@ -29,7 +29,7 @@ export function pickedSourcePath(token) {
 
 export function pickedSourceExists(token) {
   const target = pickedSourcePath(token)
-  if (!target) return true
+  if (!target) return false
   try { return existsSync(target) } catch { return false }
 }
 function normalizePickFilters(value, text) {
@@ -107,7 +107,7 @@ async function readPickedDirectoryFiles(admitPickedFilePath, selected, filters) 
   if (rootInfo.isSymbolicLink() || !rootInfo.isDirectory()) {
     throw Object.assign(new Error('Selected path is not a folder'), { code: 'INVALID_PATH' })
   }
-  const allowed = filters.length ? new Set(filters.flatMap(filter => filter.extensions)) : null
+  const allowed = filters.length ? new Set(filters.flatMap(filter => filter.extensions.map(ext => ext.toLowerCase()))) : null
   const files = []
   let remaining = PICK_FILES_MAX_TOTAL_BYTES
   async function walk(directory, prefix, depth) {
@@ -146,17 +146,17 @@ export function registerHostFilePicker({
     const token = rememberPickedSourcePath(sourcePath)
     return { ...rest, sourceToken: token, revealToken: token }
   }
-  register('reveal-picked-file', async (value) => {
-    const { token } = record(value, ['token'])
+  const reveal = async token => {
     const target = pickedSourcePath(token)
     const text = getText(getLocale())
     if (!target || typeof shell?.showItemInFolder !== 'function') {
       return { status: 'error', code: 'PICKED_SOURCE_UNAVAILABLE', message: text.pickSourceUnavailable }
     }
-    try { shell.showItemInFolder(target) }
+    try { await shell.showItemInFolder(target) }
     catch { return { status: 'error', code: 'PICKED_SOURCE_REVEAL_FAILED', message: text.pickSourceUnavailable } }
     return { status: 'ok' }
-  }, false)
+  }
+  register('reveal-picked-file', value => reveal(record(value, ['token']).token), false)
   register('picked-file-exists', async (value) => {
     const { token } = record(value, ['token'])
     return { status: 'ok', exists: pickedSourceExists(token) }
@@ -166,9 +166,7 @@ export function registerHostFilePicker({
         typeof value.token !== 'string' || !/^[0-9a-f-]{36}$/i.test(value.token)) throw new Error('Invalid reveal token')
     const target = pickedSourcePath(value.token)
     if (!target) return { status: 'error', code: 'REVEAL_UNAVAILABLE', message: 'The picked file is no longer available to reveal.' }
-    if (typeof shell?.showItemInFolder !== 'function') throw new Error('Revealing a picked file is unavailable')
-    shell.showItemInFolder(target)
-    return { status: 'ok' }
+    return reveal(value.token)
   })
   register('pick-files', async (value) => {
     const params = value === undefined ? {} : record(value, ['filters', 'multiple', 'directory'])

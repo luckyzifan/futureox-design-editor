@@ -21,8 +21,8 @@ export function selectGpuPreference(value) {
 }
 
 export function gpuPreferenceSwitches(preference) {
-  if (preference === undefined || preference === 'auto') return []
-  return [SWITCHES[preference]]
+  const selected = parseGpuPreference(preference)
+  return selected === undefined ? [] : [SWITCHES[selected]]
 }
 
 export function parseLinuxGpuPrecheck(value) {
