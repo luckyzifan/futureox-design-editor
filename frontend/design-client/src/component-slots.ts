@@ -34,8 +34,11 @@ export function declareSlot(d: DesignDocument, targetId: string, name: string, s
   const owner = definitionOwner(d, targetId), target = d.nodes[targetId]
   if (!owner || owner === targetId || !container(target) || target.instance || target.instanceOrigin) throw new Error('Choose a container inside a main component')
   unlocked(d, targetId)
-  const c = d.nodes[owner].component!, slots = c.slots ||= {}
-  if (Object.keys(slots).length >= 128 && !slots[slotId]) throw new Error('Slot budget exceeded')
+  const c = d.nodes[owner].component!, slots = c.slots ?? {}
+  if (Object.hasOwn(slots, slotId) && slots[slotId].targetKey !== (target.componentKey || targetId) &&
+      Object.values(d.nodes).some(n => n.instance?.componentId === owner && n.instance.slotContents?.[slotId]?.length))
+    throw new Error('Reset or detach assigned instances before moving this slot')
+  if (Object.keys(slots).length >= 128 && !Object.hasOwn(slots, slotId)) throw new Error('Slot budget exceeded')
   const targetKey = target.componentKey || targetId
   for (const [id, slot] of Object.entries(slots)) if (id !== slotId && (slot.name === name || slot.targetKey === targetKey)) throw new Error('Duplicate slot name or target')
   // Nested declarations would hide each other's assignments.
@@ -48,6 +51,7 @@ export function declareSlot(d: DesignDocument, targetId: string, name: string, s
     }
   }
   slots[slotId] = { name, targetKey }
+  c.slots = slots
   return slotId
 }
 function owningPageId(d: DesignDocument, id: string, parents: Map<string, string>): string | undefined {
@@ -71,6 +75,10 @@ function cleanReleasedSlotNode(node: DesignNode) {
   if (node.sizing) {
     const cleaned = clearNonLayoutSizing(node.sizing)
     if (cleaned) node.sizing = cleaned
+    // A released page root has no container alignment. Preserve omission
+    // across reset, replacement and instance detachment.
+    const sizing: Partial<typeof node.sizing> = node.sizing
+    delete sizing.alignSelf
   }
   if (node.constraints) {
     node.constraints = { ...node.constraints, referenceWidth: null, referenceHeight: null }
@@ -80,10 +88,13 @@ function cleanReleasedSlotNode(node: DesignNode) {
 export function assignSlot(d: DesignDocument, instanceId: string, slotId: string, roots: string[] | null) {
   const owner = d.nodes[instanceId], spec = owner?.instance
   if (!spec || owner.instanceOrigin || definitionOwner(d, instanceId)) throw new Error('Choose an outer instance outside a main component')
-  const declaration = d.nodes[spec.componentId]?.component?.slots?.[slotId]
+  const slots = d.nodes[spec.componentId]?.component?.slots
+  const declaration = slots && Object.hasOwn(slots,slotId) ? slots[slotId] : undefined
   if (!declaration) throw new Error('Unknown component slot')
   unlocked(d, instanceId)
-  const parents = allParents(d), previous = spec.slotContents?.[slotId] || []
+  if (roots?.length === 0) roots = null
+  const parents = allParents(d)
+  const previous = spec.slotContents && Object.hasOwn(spec.slotContents,slotId) ? spec.slotContents[slotId] : []
   const instancePageId = owningPageId(d, instanceId, parents)
   const page = instancePageId ? d.pages.find(p => p.id === instancePageId) : undefined
   if (!page || !instancePageId) throw new Error('Instance has no page')
@@ -110,7 +121,7 @@ export function assignSlot(d: DesignDocument, instanceId: string, slotId: string
       visited.add(child)
       const node = d.nodes[child]
       if (!node || node.locked || node.component || node.componentSet) throw localizedRuntimeError('插槽内容缺失、已锁定或包含主组件定义')
-      if (node.kind === 'section') throw new SelectionCommandError('invalid_parent', 'Sections cannot be assigned to component slots')
+      if (node.kind === 'section' || node.kind === 'slice') throw new SelectionCommandError('invalid_parent', 'Sections and slices cannot be assigned to component slots')
       node.children.forEach(c => inspect(c, depth + 1))
     }
     inspect(id, 0)
@@ -239,9 +250,11 @@ export function isSlotHost(d: DesignDocument, id: string): boolean {
 
 export function removeSlot(d: DesignDocument, componentId: string, slotId: string) {
   const c = d.nodes[componentId]?.component
-  if (!c?.slots?.[slotId]) throw new Error('Unknown component slot')
+  if (!c?.slots || !Object.hasOwn(c.slots,slotId)) throw new Error('Unknown component slot')
   unlocked(d, componentId)
-  if (Object.values(d.nodes).some(n => n.instance?.componentId === componentId && Object.hasOwn(n.instance.slotContents || {}, slotId))) throw new Error('Reset or detach assigned instances before removing this slot')
+  const assigned = Object.values(d.nodes).filter(n => n.instance?.componentId === componentId && Object.hasOwn(n.instance.slotContents ?? {},slotId))
+  if (assigned.some(n => n.instance?.slotContents?.[slotId]?.length)) throw new Error('Reset or detach assigned instances before removing this slot')
+  for (const n of assigned) delete n.instance?.slotContents?.[slotId]
   delete c.slots[slotId]
 }
 /** Release only a declared, actually owned root for normal delete/reparent operations. */
