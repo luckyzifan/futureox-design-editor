@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto'
 import assert from 'node:assert/strict'
 import { setTimeout as pause } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
-import { resolve } from 'node:path'
+import { isAbsolute, resolve } from 'node:path'
 import { createTestScratch, closeTestElectron } from '../../scripts/lib/test-scratch.mjs'
 import { waitForNativeZoomFrame, assertNativeZoomFrame } from '../../frontend/design-desktop/scripts/lib/high-zoom-contract.mjs'
 
@@ -41,12 +41,34 @@ let app, child, meter
 const percentile = (series, p) => series.slice().sort((a, b) => a - b)[Math.ceil(series.length * p) - 1]
 const result = { fixtureSha256: sha, trials: [] }
 try {
+  // Development harness only. The isolated host must opt in independently
+  // of both the input document and renderer code.
+  const nativeAddon = process.env.FUTUREOX_METER_NATIVE_ADDON
+  if (nativeAddon) {
+    assert.ok(process.env.FUTUREOX_METER_DEV === '1' && process.platform === 'darwin' &&
+      isAbsolute(nativeAddon) && nativeAddon.endsWith('.node'), 'expected a local macOS development addon')
+    Object.assign(env, { CORE_NATIVE_ADDON:'1', CORE_FRAME_TRANSPORT:'shared-texture',
+      CORE_NATIVE_NAVIGATION:'1', CORE_NATIVE_ADDON_PATH:nativeAddon })
+  }
   const diagnostics = process.env.FUTUREOX_METER_SUBMITS === '1'
   if (diagnostics) env.CORE_RENDER_DIAGNOSTICS = 'detail'
   app = await _electron.launch({ executablePath: resolve(binary), args: launchArgs,
     env: scratch.environment(env), chromiumSandbox: true, timeout: 45000 })
   child = app.process()
   const page = await app.firstWindow()
+  if (nativeAddon) await page.evaluate(() => {
+    const counts = { requests:0, cached:0, rejected:0 }
+    const observer = new MutationObserver(records => {
+      for (const {target} of records) {
+        const status = target.dataset.motionState
+        if (status === 'pending') counts.requests++
+        if (status === 'cached') counts.cached++
+        if (status === 'invalid') counts.rejected++
+      }
+    })
+    observer.observe(document, {subtree:true, attributes:true, attributeFilter:['data-motion-state']})
+    window.finishMotionCounters = () => { observer.disconnect(); return counts }
+  })
   const epoch = Date.now()
   if (diagnostics) result.windows = collectFrameWindows(page, epoch)
   let pageErrors = 0
@@ -156,12 +178,32 @@ try {
       await page.keyboard.down(pan ? 'Space' : 'Control')
       if (pan) await page.mouse.down()
       await pause(150)
-      await page.evaluate(() => {
+      await page.evaluate(motionEnabled => {
         const intervals = []
+        const stage = motionEnabled && document.querySelector('canvas[data-native-motion-staging="1"]')
+        const root = stage && stage.closest('[data-testid="canvas"]')
+        let visibleSamples=0, changingSamples=0, titleChecks=0, missingTitles=0, priorTransform
         let minProjectedX = Infinity, maxProjectedX = -Infinity
         let prior, stop = false, minZoom = Infinity, maxZoom = 0, minX = Infinity, maxX = -Infinity, changes = 0, last
         const sample = t => {
           if (stop) return
+          if (stage && stage.isConnected && !stage.hidden && root?.dataset.nativeMotionActive === '1') {
+            visibleSamples++
+            const transform = stage.style.transform
+            if (priorTransform && transform !== priorTransform) changingSamples++
+            priorTransform = transform
+            // Read layout only once per trial; the remaining observations are
+            // DOM counters, not extra GPU submissions or screenshot readbacks.
+            if (visibleSamples === 1) {
+              const rect = stage.getBoundingClientRect()
+              if (!rect.width || !rect.height || getComputedStyle(stage).visibility !== 'visible')
+                throw new Error('motion layer is not visible')
+              for (const title of root.querySelectorAll('svg.stage [data-frame-title]')) {
+                titleChecks++
+                if (Number(getComputedStyle(title).opacity) === 0) missingTitles++
+              }
+            }
+          } else priorTransform = undefined
           if (prior) intervals.push(t - prior)
           prior = t
           const p = document.querySelector('.kernel-presentation')?.dataset
@@ -183,8 +225,9 @@ try {
           requestAnimationFrame(sample)
         }
         requestAnimationFrame(sample)
-        window.finishTrial = () => { stop = true; return { intervals, changes, minZoom, maxZoom, minX, maxX, minProjectedX, maxProjectedX } }
-      })
+        window.finishTrial = () => { stop = true; return { intervals, changes, minZoom, maxZoom, minX, maxX, minProjectedX, maxProjectedX,
+          ...(motionEnabled ? {motion:{visibleSamples,changingSamples,titleChecks,missingTitles}} : {}) } }
+      }, !!nativeAddon)
       const begin = Date.now() - epoch
       const run = await capture(async () => {
         const start = performance.now()
@@ -226,8 +269,20 @@ try {
     await pause(900)
     assert.ok(result.windows.length > 0, 'missing worker submission diagnostics')
   }
+  if (nativeAddon) {
+    result.nativeMotion = await page.evaluate(() => window.finishMotionCounters())
+    assert.ok(!await canvas.locator('[data-native-motion-staging="1"]:visible').count(), 'preview remained after release')
+  }
   assert.equal(await digest(), sha)
   await writeFile(filename, JSON.stringify(result, null, 2), { flag: 'wx' })
+  if (nativeAddon && !panProbe) {
+    assert.equal(result.nativeMotion.rejected, 0, 'native preview was rejected')
+    for (const kind of ['pan','zoom']) {
+      const samples = result.trials.filter(t => !t.warmup && t.kind === kind)
+      assert.ok(samples.length && samples.every(t => t.camera.motion.changingSamples > 3 &&
+        !t.camera.motion.missingTitles), 'missing native movement or hidden title on '+kind)
+    }
+  }
 } finally {
   meter?.stdin.writable && meter.stdin.end('quit\n')
   await closeTestElectron(scratch, app, child)

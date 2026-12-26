@@ -568,17 +568,19 @@ impl WorkerState {
 
         let pool = &mut self.shared_pool;
         let previous = self.last_surface.take();
-        let key = engine
-            .gpu_scene_lineage()
-            .filter(|_| damage.is_none() && options_json.len() <= 4096)
-            .map(|lineage| SharedFrameKey {
-                lineage,
-                request: options_json.to_owned(),
-                pan: pan.to_bits(),
-                format: pixel_format,
-                unpremultiply,
-            });
-        let replay = match (key.as_ref(), previous) {
+        let frame_key = |engine: &Engine| {
+            engine
+                .gpu_scene_lineage()
+                .filter(|_| damage.is_none() && options_json.len() <= 4096)
+                .map(|lineage| SharedFrameKey {
+                    lineage,
+                    request: options_json.to_owned(),
+                    pan: pan.to_bits(),
+                    format: pixel_format,
+                    unpremultiply,
+                })
+        };
+        let replay = match (frame_key(engine).as_ref(), previous) {
             (Some(current), Some((old, lease))) if *current == old => {
                 gpu.validate_surface_replay().map_err(NapiError::new)?;
                 pool.replay_released(lease)
@@ -626,7 +628,9 @@ impl WorkerState {
 
             (rendered.0, rendered.1, compile_ms)
         };
-        self.last_surface = key.map(|k| (k, presented.handle_id));
+        // Compiling a newly loaded engine resolves dirty layout. Only the
+        // resulting static lineage can certify the completed surface.
+        self.last_surface = frame_key(engine).map(|k| (k, presented.handle_id));
         self.frames += 1;
         self.full_frames += usize::from(!reused);
         self.unchanged_frames += usize::from(reused);
@@ -826,7 +830,10 @@ pub fn create_session(options_json: Option<String>) -> Result<CreatedSessionInfo
                 // A new engine may reuse the same internal revision counter.
                 // Never replay across loads, edits, poses or other draw lanes.
                 #[cfg(target_os = "macos")]
-                if !matches!(&cmd, Command::RenderSharedTexture { .. }) {
+                if !matches!(
+                    &cmd,
+                    Command::RenderSharedTexture { .. } | Command::Stats { .. }
+                ) {
                     state.last_surface = None;
                 }
                 match cmd {

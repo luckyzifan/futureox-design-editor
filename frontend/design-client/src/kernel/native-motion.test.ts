@@ -100,3 +100,40 @@ test('a native overscan reply follows the newest covered pan without publishing 
  expect(h.canvas.hidden).toBe(true)
  h.owner.dispose()
 })
+
+test('idle native preparation serves 120 moving cameras with one dispatch and restores the exact owner', async()=>{
+ const h=harness()
+ const root={setAttribute:vi.fn(),removeAttribute:vi.fn()}
+ Object.assign(h.canvas,{closest:()=>root})
+ const app={...camera,width:1200,height:720}
+ h.owner.prepare(app,2)
+ await tick()
+ expect(h.frame).toHaveBeenCalledOnce()
+ const source=h.frame.mock.calls[0][0]
+ h.canvas.width=source.width;h.canvas.height=source.height
+ h.deliver(1,source.width,source.height)
+ h.replies[0](1);await tick()
+ expect(h.canvas.hidden).toBe(true)
+ expect(h.report).toHaveBeenLastCalledWith('cached')
+ for(let i=0;i<120;i++) expect(h.owner.project({x:i/4,y:0,zoom:.5})).toBe(true)
+ expect(h.frame).toHaveBeenCalledOnce()
+ expect(h.encode).toHaveBeenCalledOnce()
+ expect(root.setAttribute).toHaveBeenCalledTimes(1)
+ expect(h.owner.project({x:5000,y:0,zoom:.5})).toBe(false)
+ expect(h.canvas.hidden).toBe(true)
+ expect(root.removeAttribute).toHaveBeenCalledOnce()
+ h.owner.prepare(app,2)
+ expect(h.frame).toHaveBeenCalledOnce()
+ expect(h.owner.project({x:0,y:0,zoom:.55})).toBe(true)
+ expect(h.owner.project()).toBe(false)
+ h.owner.dispose()
+ expect(h.owner.project({x:0,y:0,zoom:.5})).toBe(false)
+})
+
+test('frame and section titles have live SVG owners, other labels remain exclusive to the compositor',async()=>{
+ const {motionChromeSupported}=await import('./NativeMotionPreview')
+ const label={text:'Frame',size:12,color:'#778899',anchor:{x:0,y:0},offset:{x:0,y:-12}}
+ expect(motionChromeSupported({pixelGrid:true,labels:[{...label,kind:'frame-title'},{...label,kind:'section-title'}]})).toBe(true)
+ expect(motionChromeSupported({pixelGrid:false,labels:[label]})).toBe(false)
+ expect(motionChromeSupported({pixelGrid:false,labels:[{...label,kind:'selection-name'}]})).toBe(false)
+})
