@@ -34,6 +34,30 @@ pub(super) struct Sources {
     pub byte: Cow<'static, str>,
 }
 
+#[cfg(windows)]
+impl Sources {
+    pub(super) fn for_adapter(mut self, info: &wgpu::AdapterInfo) -> Result<Self, &'static str> {
+        if info.backend == wgpu::Backend::Vulkan
+            && info.vendor == 0x8086
+            && info.device_type == wgpu::DeviceType::IntegratedGpu
+        {
+            // On Iris Xe, delta - floor(delta) can differ from the CPU by
+            // a float step at a displaced texel boundary. Force one RN
+            // subtraction per axis before computing bilinear weights.
+            // Do this before cache keying, only for the float material pass.
+            let phase = "let k:vec2<f32>=delta-floor(delta);";
+            let start = self.float.find("fn materialSample(").ok_or(INVALID)?;
+            let block = self.float[start..].split_once('}').ok_or(INVALID)?.0;
+            let at = start + block.find(phase).ok_or(INVALID)?;
+            self.float.to_mut().replace_range(
+                at..at + phase.len(),
+                "let k:vec2<f32>=vec2<f32>(addRN(delta.x,-floor(delta.x)),addRN(delta.y,-floor(delta.y)));",
+            );
+        }
+        Ok(self)
+    }
+}
+
 // Windows specializes float and byte passes directly from the source.
 // Parse a full module only for generic composition or a fused plane entry.
 pub(super) struct Programs {

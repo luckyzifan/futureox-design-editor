@@ -763,6 +763,8 @@ impl NativeGpu {
             shader_compiler,
             std::env::var("FUTUREOX_GPU_ZERO_PHASE_SAMPLING").is_ok_and(|v| v == "1"),
         )?;
+        #[cfg(windows)]
+        let programs = programs.for_adapter(&info)?;
         let shader_sources = [
             programs.float.as_ref(),
             programs.byte.as_ref(),

@@ -177,3 +177,58 @@ async fn exact_fxc_binary32_on_hardware() {
     }
     println!("{preference} FXC pairs={}", cases.len());
 }
+
+#[tokio::test]
+#[ignore = "requires a physical Windows Vulkan adapter"]
+async fn managed_texture_phase_matches_cpu_before_presentation() {
+    use crate::NativeGpu;
+    use futureox_design_kernel::{Engine, RenderOptions};
+    use serde_json::json;
+    let preference = std::env::var("CORE_GPU_PREFERENCE").unwrap();
+    let mut gpu = NativeGpu::new(wgpu::Backends::VULKAN).await.unwrap();
+    assert_eq!(
+        gpu.description.device_type.to_lowercase(),
+        format!("{preference}gpu")
+    );
+    let mut doc: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../../testing/fixtures/design/material-api-document.json"
+    ))
+    .unwrap();
+    doc["rasterProfile"] = json!("figma");
+    doc["colorManagement"] =
+        json!({"documentSpace":"srgb","referenceWhiteNits":203,"peakLuminanceNits":1000});
+    let options: RenderOptions = serde_json::from_value(json!({
+        "pageId": doc["pages"][0]["id"], "width":263, "height":129,
+        "rasterProfile":"figma", "view":{"x":13.5,"y":12.25,"zoom":2.75}
+    }))
+    .unwrap();
+    for texture_only in [false, true] {
+        if texture_only {
+            let layer = doc["nodes"]
+                .as_object_mut()
+                .unwrap()
+                .values_mut()
+                .next()
+                .unwrap();
+            assert_eq!(layer["effects"][0]["kind"], "glass");
+            assert_eq!(layer["effects"][1]["kind"], "texture");
+            layer["effects"].as_array_mut().unwrap().remove(0);
+        }
+        let mut engine = Engine::new();
+        engine.load_document(&doc.to_string()).unwrap();
+        let cpu = engine.render_linear(&options).unwrap();
+        let actual = gpu
+            .render(&engine.compile_gpu(&options).unwrap())
+            .unwrap()
+            .linear
+            .unwrap();
+        assert_eq!(actual.len(), cpu.len() * 4);
+        let different = cpu
+            .iter()
+            .flat_map(|p| p.0)
+            .zip(actual)
+            .filter(|(a, b)| a.to_bits() != b.to_bits())
+            .count();
+        assert_eq!(different, 0, "texture_only={texture_only}");
+    }
+}
