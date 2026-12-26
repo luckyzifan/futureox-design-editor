@@ -9,7 +9,7 @@ import { MOTION_TRACKS_SCHEMA } from './motion-tracks'
 import { allActions } from './prototype-logic'
 import { prototypeFlowsOnPage } from './prototype-flows'
 import type { Interaction } from './prototype'
-import { readSketchNodeBinding, setSketchNodeBinding, sketchInheritedCopyBindings } from './sketch-node-bindings'
+import { copySourceTextLayout, readSketchNodeBinding, setSketchNodeBinding, sketchInheritedCopyBindings } from './sketch-node-bindings'
 import { remapDuplicatedSliceIncludedLayerIds } from './slice-export-layers'
 import { remapPrototypeClipIds } from './prototype-clip-remap'
 import { clearNonLayoutSizing } from './layout-sizing'
@@ -279,6 +279,7 @@ export function duplicateGraph(target: DesignDocument, content: GraphCopy,
         : readSketchNodeBinding(source, value, sketchInheritedCopyBindings[index])
       if (binding !== undefined) setSketchNodeBinding(target, copy, sketchInheritedCopyBindings[index], binding)
     }
+    if (copy.kind === 'text') copySourceTextLayout(source, id, target, copy.id)
     target.nodes[copy.id] = copy
   }
   remapDuplicatedSliceIncludedLayerIds(target, ids, source)

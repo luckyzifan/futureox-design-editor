@@ -10,6 +10,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import CanvasContextMenu from './CanvasContextMenu'
+import { multiply } from './geometry'
 import { Editor } from './engine'
 import { installTestGlobals } from './test-dom'
 import { blank, node } from './model'
@@ -131,9 +132,39 @@ test('Windows canvas keeps the layer list menu separate and moves secondary comm
   expect(copy.firstElementChild?.getAttribute('data-menu-command')).toBe('copy-link')
   expect(copy.querySelector('kbd')?.textContent).toBe('Ctrl+L')
   expect(copy.querySelector('[data-menu-command="paste-properties"]')).not.toBeNull()
+  const layout = await open('layout-options')
+  expect(rowElements(layout).flatMap(row => row.dataset.menuCommand ?? [])).toEqual([
+    'suggest-auto-layout', 'remove-all-auto-layout', 'fit-frame-content',
+  ])
+  expect(layout.querySelector<HTMLButtonElement>('[data-menu-command="fit-frame-content"]')?.disabled).toBe(true)
   const more = await open('more')
   expect(more.querySelector('[data-menu-command="cut"]')).not.toBeNull()
   expect(aiIndex(rowElements(more))).toBeGreaterThan(0)
+})
+
+test('Windows Resize to fit keeps children in place in a rotated free frame and undoes in one step', async () => {
+  const e = windowsDesktop()
+  const id = e.state.doc.pages[0].children[0]
+  const child = e.state.doc.nodes[id].children[0]
+  e.change('rotate frame', d => { d.nodes[id].transform = [0, 1, -1, 0, 260, 80] })
+  e.select([id])
+  const world = () => multiply(e.state.doc.nodes[id].transform, e.state.doc.nodes[child].transform)
+  const initial = world()
+  // The real editor restores canvas focus before dispatching from a menu.
+  const canvas = document.createElement('div')
+  canvas.dataset.testid = 'canvas'
+  canvas.tabIndex = 0
+  document.body.append(canvas)
+  const menu = await openMenu({ origin: 'canvas' })
+  await act(async () => menu.querySelector<HTMLButtonElement>('[data-menu-group="layout-options"]')!.click())
+  const fit = document.querySelector<HTMLButtonElement>('.canvas-context-submenu [data-menu-command="fit-frame-content"]')!
+  expect(fit.disabled).toBe(false)
+  try { await act(async () => fit.click()) } finally { canvas.remove() }
+  expect(e.state.doc.nodes[id]).toMatchObject({ width: 160, height: 120 })
+  expect(world()).toEqual(initial)
+  await act(async () => { e.undo() })
+  expect(e.state.doc.nodes[id]).toMatchObject({ width: 320, height: 200, transform: [0, 1, -1, 0, 260, 80] })
+  expect(world()).toEqual(initial)
 })
 
 test('Windows empty canvas puts view actions first and keeps secondary view commands accessible', async () => {

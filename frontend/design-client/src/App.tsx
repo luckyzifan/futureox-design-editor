@@ -141,6 +141,7 @@ import type { MultiPageTiffImportRequest } from './TiffPagePickerDialog'
 import { requestLayerFind } from './layer-find-session'
 import { armSketchShapeTool, dispatchEditorCommand, resolveDesktopEditorCommand, type EditorCommand } from './editor-commands'
 import { localizedToolLabel } from './tool-registry'
+import { CanvasFreehandToolbar } from './CanvasFreehandToolbar'
 import { canvasText } from './canvas-interface-messages'
 import { useFigExportReview } from './FigExportReview'
 import { fileMenuText } from './file-menu-messages'
@@ -225,6 +226,7 @@ import {
 import type { LayerDisclosures } from './Layers'
 const AnimationPanel = lazy(() => import('./AnimationPanel').then(m => ({ default: m.AnimationPanel })))
 import type { AnimationSample } from './animation'
+import { OpenSelectionMotion, useMotionMenu } from './motion-menu'
 import { publishLiveAnimationSample } from './live-animation-preview'
 import { matchesAllAssetsShortcut } from './all-assets-shortcut'
 const ExportFramesPdfDialog = lazy(() => import('./ExportFramesPdfDialog').then(m => ({ default: m.ExportFramesPdfDialog })))
@@ -451,13 +453,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     setSketchInsertion(null); setShowSketchData(false); resetHomeCanvasSessions(editor)
     setShowHistory(false); setHistoryCreateMilestone(false); setHistoryInitialCompare(false); setShowExport(false); setExportEntry('merged'); setShowFramesPdf(false); setPrintDialogMode(null); setShowTools(false); setShowMemoryUsage(false); setShowFramePresets(null); setShowShapeBuilder(false); setShowColor(false)
   }, [editor, showHome])
-  useLayoutEffect(() => {
-    if (!showAnimation) return
-    if (showHome || sketchComponentsVisible || sourceBrowsing || figmaDev) {
-      publishLiveAnimationSample(editor, null)
-      setShowAnimation(false)
-    }
-  }, [editor, showAnimation, showHome, sketchComponentsVisible, sourceBrowsing, figmaDev])
+  const motionMenu = useMotionMenu(editor, !showHome && !sketchComponentsVisible && !sourceBrowsing && !figmaDev, showAnimation, setShowAnimation)
   const requestSketchPreview = useCallback((from?: string) => {
     if (editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return
     if (!sketchPreviewStart(editor.state.doc, editor.state.page, from ?? editor.state.selection[0])) {
@@ -1001,7 +997,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       a.doc === b.doc &&
       a.page === b.page &&
       a.selection === b.selection &&
-      a.tool === b.tool &&
+      a.tool === b.tool && a.pencil === b.pencil &&
       a.busy === b.busy &&
       a.renamingLayer === b.renamingLayer &&
       a.sketchWire === b.sketchWire &&
@@ -1021,7 +1017,6 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         a.pixelPreview === b.pixelPreview
       )) &&
       (!(figmaDraw && !figmaDev) || (
-        a.pencil === b.pencil &&
         a.brush === b.brush &&
         a.marker === b.marker &&
         a['washi-tape'] === b['washi-tape']
@@ -3319,6 +3314,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       action={action}
     />
   )
+  const pencilDocked = desktop?.platform === 'win32' && figmaDesignTools && figmaInspectorDocked &&
+    !figmaDev && activeProperties === 'design' && s.tool === 'pencil'
   const hideLeftChrome = figmaChromeHidden || !showLayers || uiMinimized
   const hideRightChrome = figmaChromeHidden || (!agentDockDocked && !selectionShowsInspector)
   const workspaceStatus = <>
@@ -3367,6 +3364,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       onFiles={chosen => {
         if (chosen.length) void placeVideoFiles(chosen)
       }} />
+    <OpenSelectionMotion.Provider value={motionMenu.open}>
     <div
       ref={panelHost}
       onFocusCapture={event => {
@@ -4001,7 +3999,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           </div>}
           {source&&<Suspense fallback={null}><SourceDocumentStatus source={source}/></Suspense>}
           {importReport?.documentId === s.doc.id && <Suspense fallback={null}><ImportNotice warnings={importReport.warnings} droppedOccurrences={importReport.droppedOccurrences} onClose={() => setImportReport(null)} /></Suspense>}
-          <HomeCanvasGate home={showHome}><Suspense fallback={null}><MemoizedCanvas vectorToolbarDocked={!!dockedVector} sketchPrototype={uiMode === 'sketch' && (activeProperties === 'prototype' || sketchPrototyping)} renderPaused={homeRenderIdle || sketchComponentsVisible} releaseRetainedSource={homeRenderIdle} editor={editor} compactChrome loading={!ready||!!source&&!source.ready}
+          <HomeCanvasGate home={showHome}><Suspense fallback={null}><MemoizedCanvas pencilDocked={pencilDocked} vectorToolbarDocked={!!dockedVector} sketchPrototype={uiMode === 'sketch' && (activeProperties === 'prototype' || sketchPrototyping)} renderPaused={homeRenderIdle || sketchComponentsVisible} releaseRetainedSource={homeRenderIdle} editor={editor} compactChrome loading={!ready||!!source&&!source.ready}
             fitInitialSession={homeOpenedSession}
             suppressLoadingPlaceholder={openingOverlayActive}
             onOpeningStatus={source?.onOpeningStatus ?? (activeCanvasOpening !== undefined || workspaceFramePending ? onOpeningStatus : undefined)}
@@ -4046,6 +4044,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           )}
         </div>
         <PropertiesWorkspace {...propertyHost} inactive={variablesExpanded}
+          pencil={pencilDocked && <CanvasFreehandToolbar editor={editor} state={s} uiMode="figma" variant="inspector" chromeCopy={toolbarText} />}
           tab={uiMode === 'figma' ? propertiesTab : sketchPropertiesTab}
           onTab={uiMode === 'figma' ? setPropertiesTab : sourceBrowsing ? undefined : switchSketchProperties}
           titles={panelText} inspect={figmaDev ? (locale === 'en' ? 'Inspect' : '检查') : undefined}
@@ -4102,7 +4101,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         setSketchMode(null)
         window.setTimeout(() => { void triggerImportFile('open') }, 0)
       }} /></Suspense>}
-      {showAnimation && !showHome && !sketchComponentsVisible && !sourceBrowsing && !figmaDev && <ErrorBoundary key={`animation:${editor.sessionGeneration}`} variant="panel" label="动画面板" onClose={() => { publishLiveAnimationSample(editor, null); setShowAnimation(false) }}><Suspense fallback={null}><AnimationPanel editor={editor} onPreviewSample={handleLiveAnimationSample} onClose={() => { publishLiveAnimationSample(editor, null); setShowAnimation(false) }} /></Suspense></ErrorBoundary>}
+      {showAnimation && !showHome && !sketchComponentsVisible && !sourceBrowsing && !figmaDev && <ErrorBoundary key={`animation:${editor.sessionGeneration}`} variant="panel" label="动画面板" onClose={() => { publishLiveAnimationSample(editor, null); setShowAnimation(false) }}><Suspense fallback={null}><AnimationPanel editor={editor} request={motionMenu.request} onPreviewSample={handleLiveAnimationSample} onClose={() => { publishLiveAnimationSample(editor, null); setShowAnimation(false) }} /></Suspense></ErrorBoundary>}
       {uiMode === 'figma' && pluginPanelView === 'widgets' && <ErrorBoundary variant="panel" label="组件目录" onClose={() => setPluginPanelView(null)}>
         <Suspense fallback={null}>
           <WidgetCatalog desktop={desktop} onOpenPlugins={() => setPluginPanelView('plugins')} onRunWidget={grant => { setPluginLaunch(prev => ({ grant, token: (prev?.token ?? 0) + 1 })); setPluginPanelView('plugins') }} onClose={() => setPluginPanelView(null)} />
@@ -4201,6 +4200,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         <ExportAssetPreviewModal asset={exportAsset} locale={locale} onClose={() => exports.close()} />
       )}
     </div>
+    </OpenSelectionMotion.Provider>
     {hostFileDialogBackdrop}
     {openingOverlay}
   </>)

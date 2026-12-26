@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from 'vitest'
+import { emptySystem } from './design-system'
 import { Editor } from './engine'
 import { blank, defaultLayout, defaultSizing, node, uid } from './model'
 import { allParents, multiply, translate, worldMatrix } from './geometry'
@@ -17,6 +18,34 @@ function fixture() {
   doc.nodes = Object.fromEntries([frame, a, b].map(n => [n.id, n])); frame.children = [a.id, b.id]; doc.pages[0].children = [frame.id]
   const editor = new Editor(doc); editors.push(editor); return { doc: editor.state.doc, editor, frame, a, b }
 }
+test('duplicate assigns nested imported text metrics to independent copy IDs across undo and redo', () => {
+  const doc = blank(), frame = node('frame', 0, 0, 200, 100), label = node('text', 10, 20, 99, 33)
+  doc.schemaVersion = 38
+  label.text = 'Label'
+  doc.nodes = { [frame.id]: frame, [label.id]: label }
+  frame.children = [label.id]
+  doc.pages[0].children = [frame.id]
+  doc.designSystem = emptySystem()
+  const measurement = { width: 99, height: 33, lines: [{ width: 99 }] }
+  doc.designSystem.sketchContainers = { textSourceLayouts: { [label.id]: measurement } }
+  const editor = new Editor(doc)
+  editors.push(editor)
+  const layouts = () => editor.state.doc.designSystem!.sketchContainers!.textSourceLayouts as Record<string, typeof measurement>
+  editor.select([frame.id])
+  editor.duplicate()
+  const copy = editor.state.doc.nodes[editor.state.selection[0]].children[0]
+  expect(copy).not.toBe(label.id)
+  expect(layouts()[copy]).toEqual(measurement)
+  expect(layouts()[copy].lines).not.toBe(layouts()[label.id].lines)
+  editor.undo()
+  expect(layouts()).not.toHaveProperty(copy)
+  editor.redo()
+  expect(layouts()[copy]).toEqual(measurement)
+  editor.change('edit copy', d => { d.nodes[copy].text = 'Edited' })
+  expect(editor.state.doc.nodes[label.id].text).toBe('Label')
+  expect(layouts()[label.id]).toEqual(measurement)
+})
+
 test('Mac Figma paste steps inspector X/Y by 10, including a selected frame and a repeat', () => {
   const doc = blank(), source = node('frame', 0, 0, 200, 160), target = node('frame', 400, 50, 200, 160), child = node('rectangle', 20, 30, 40, 40)
   source.children = [child.id]

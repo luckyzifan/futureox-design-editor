@@ -59,6 +59,7 @@ const shortcuts: Record<string, ShortcutAction> = {
   'Alt+H': 'align-horizontal-center', 'Alt+V': 'align-vertical-center',
   'Alt+Shift+H': 'distribute-horizontal', 'Alt+Shift+V': 'distribute-vertical', 'Ctrl+Alt+Shift+T': 'tidy-selection',
   'Shift+A': 'auto-layout', 'Alt+Shift+A': 'remove-auto-layout', 'Ctrl+Alt+Shift+A': 'suggest-auto-layout',
+  'Ctrl+Alt+Shift+R': 'fit-frame-content',
   'Ctrl+Alt+K': 'create-component', 'Ctrl+Alt+B': 'detach-instance', 'Ctrl+Shift+S': 'convert-to-slot',
   'Ctrl+Z': 'undo', 'Ctrl+Shift+Z': 'redo', Delete: 'delete',
 }

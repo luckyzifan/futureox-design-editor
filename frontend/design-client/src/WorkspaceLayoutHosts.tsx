@@ -69,11 +69,12 @@ export function SketchPropertiesWorkspace({ panelRef, label, resize, children, a
 /** Unified inspector host. The Figma/Sketch headers differ, but the content
  * and agent slots keep the same element position so a live layout switch does
  * not unmount DesignAgentDock, the assistant draft or popover state. */
-export function PropertiesWorkspace({ panelRef, label, resize, children, agent, tab = 'design', onTab, titles, zoom, actions, inactive, inspect, documentView, prototype }: RightPanel & Partial<InspectorTabs> & {
+export function PropertiesWorkspace({ panelRef, label, resize, children, agent, tab = 'design', onTab, titles, zoom, actions, inactive, inspect, documentView, prototype, pencil }: RightPanel & Partial<InspectorTabs> & {
   zoom?: ReactNode
   actions?: ReactNode
   inactive?: boolean
   inspect?: string
+  pencil?: ReactNode
   documentView?: boolean
   prototype?: ReactNode
 }) {
@@ -90,6 +91,7 @@ export function PropertiesWorkspace({ panelRef, label, resize, children, agent, 
         : (!sketch || layered) && titles && onTab && <PropertyTabs label={label} tab={tab} onTab={onTab} titles={titles} />}
       {!sketch && zoom}
     </div>}
+    {pencil}
     {sketch && layered && tab === 'prototype' ? <>
       <PropertyTabContent tab="prototype">{prototype}</PropertyTabContent>
       <div className="sketch-floating-design-inspector" data-testid="sketch-floating-design-inspector">
