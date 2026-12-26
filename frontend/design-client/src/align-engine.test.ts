@@ -339,7 +339,8 @@ test('tidyOffsets keeps 0px hairlines out of rows they only touch and groups equ
   const touch = [rect(0, 0, 100, 100), rect(0, 100, 100, 0)]
   expect(tidyOffsets(touch)).toEqual([{ x: 0, y: 0 }, { x: 0, y: 0 }])
   const inside = [rect(0, 0, 100, 100), rect(20, 50, 80, 0)]
-  expect(tidyOffsets(inside)).toEqual([{ x: 0, y: 0 }, { x: 0, y: 0 }])
+  // Kept in the same row (delta.y === 0 at y=50) and unpacked horizontally to non-negative gap 0 (#7480).
+  expect(tidyOffsets(inside)).toEqual([{ x: 0, y: 0 }, { x: 80, y: 0 }])
   const hairlines = [rect(0, 0, 100, 0), rect(200, 0, 100, 0)]
   expect(tidyOffsets(hairlines)).toEqual([{ x: 0, y: 0 }, { x: 0, y: 0 }])
 })

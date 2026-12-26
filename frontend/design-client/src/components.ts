@@ -23,6 +23,7 @@ import { remapUnifiedComponentPropertyReferences } from './component-property-va
 import { localizedRuntimeError } from './runtime-error-i18n'
 import { SKIPPED_ROOT_PUSH_FIELDS, isExternalLibraryComponent, promotePushedPropertyDefault, remapDetachedSubtreeReferences, splitPushableRootBindings } from './component-push-detach'
 import { assertPushSourceUnlocked, assertPushTargetsUnlocked, retainDetachedNodeBindings } from './component-detach-push-guards'
+import { findExistingImportedMaster, recordImportedComponentOrigin } from './component-import-dedup'
 import { VARIANT_BINDING_PREFIX, eraseVariantAxisBinding, pruneVariantAxisBindings } from './variant-binding-paths'
 import {
   pruneDisappearedComponentProperties,
@@ -2817,14 +2818,16 @@ export function instanceReferences(doc: DesignDocument, n: DesignNode, parents?:
   return [...refs]
 }
 /** Import the complete authored component closure once per paste, sharing one
- * resource map with the selected layers. Existing cross-document IDs never
- * establish component identity, even when their visible fields happen to match. */
+ * resource map with the selected layers. Cross-document imports reuse an
+ * already-imported local master only when recorded provenance matches the same
+ * source document and component; unrelated ID/name collisions stay isolated. */
 function importDependencies(
   d: DesignDocument,
   source: DesignDocument,
   nodes: DesignNode[],
   copiedIds: Map<string, string>,
   componentIds: string[],
+  options?: { recordImportedOrigin?: boolean },
 ) {
   const needed = new Set<string>(),
     parents = allParents(source),
@@ -2879,7 +2882,10 @@ function importDependencies(
     if (copiedIds.has(id) && copiedComponents.has(id)) return
     if (sameDocument && d.nodes[id]?.component) return
     if (!source.nodes[id]?.component) throw new Error('剪贴板缺少组件定义')
-    const existing = existingMatches.get(id) ?? findExistingLibraryMaster(id)
+    const existing =
+      existingMatches.get(id) ??
+      findExistingLibraryMaster(id) ??
+      findExistingImportedMaster(d, source, id)
     if (existing) {
       existingMatches.set(id, existing)
       return
@@ -2949,6 +2955,9 @@ function importDependencies(
     n.componentKey ??= id
     d.nodes[n.id] = n
     copySketchNodeMetadata(source, source.nodes[id], d, n)
+    if (!sameDocument && options?.recordImportedOrigin !== false && n.component) {
+      recordImportedComponentOrigin(d, n, source.id, id)
+    }
     const parent = parents.get(id)
     if (!parent || !needed.has(parent)) page.children.push(n.id)
   }
@@ -2959,8 +2968,9 @@ export function importClipboardDependencies(
   source: DesignDocument,
   nodes: DesignNode[],
   copiedIds: Map<string, string>,
+  options?: { recordImportedOrigin?: boolean },
 ) {
-  return importDependencies(d, source, nodes, copiedIds, [])
+  return importDependencies(d, source, nodes, copiedIds, [], options)
 }
 export function importDefinitions(d: DesignDocument, source: DesignDocument, componentId: string) {
   const { nodeIds } = importDependencies(d, source, [], new Map(), [componentId])

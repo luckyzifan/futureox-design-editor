@@ -86,36 +86,39 @@ export function tidyOffsets(rects: Bounds[]): Point[] | null {
   const bounds = unionBounds(rects)
   const deltas: Point[] = rects.map(() => ({ x: 0, y: 0 }))
   if (rows.every((row) => row.items.length === 1)) {
-    const gapY = (bounds.height - rects.reduce((sum, r) => sum + r.height, 0)) / (rects.length - 1)
+    const rawGapY = (bounds.height - rects.reduce((sum, r) => sum + r.height, 0)) / (rects.length - 1)
+    const gapY = Math.max(0, rawGapY)
     let cursor = bounds.y
     rows.forEach((row, at) => {
       const { r, index } = row.items[0]
-      const top = at === 0 ? bounds.y : at === rows.length - 1 ? bounds.y + bounds.height - r.height : cursor
+      const top = at === 0 ? bounds.y : (at === rows.length - 1 && rawGapY >= 0) ? bounds.y + bounds.height - r.height : cursor
       deltas[index] = { x: bounds.x + (bounds.width - r.width) / 2 - r.x, y: top - r.y }
       cursor += r.height + gapY
     })
     return deltas
   }
   const rowHeights = rows.map((row) => Math.max(...row.items.map(({ r }) => r.height)))
-  const gapY = rows.length > 1
+  const rawGapY = rows.length > 1
     ? (bounds.height - rowHeights.reduce((a, b) => a + b, 0)) / (rows.length - 1)
     : 0
+  const gapY = Math.max(0, rawGapY)
   // Columns share one width and one gap across every row. Per-row gaps made
   // asymmetrical grids impossible to turn back into a Smart Selection.
   const columnCount = Math.max(...rows.map(row => row.items.length))
   const columnWidths = Array.from({ length: columnCount }, (_, column) =>
     Math.max(0, ...rows.map(row => row.items[column]?.r.width ?? 0)))
-  const gapX = columnCount > 1
+  const rawGapX = columnCount > 1
     ? (bounds.width - columnWidths.reduce((sum, width) => sum + width, 0)) / (columnCount - 1)
     : 0
   // When staggered rows put wide items in different columns, shared column
   // widths exceed bounds.width and make gapX deeply negative (crushing rows
   // into each other, #4947). Preserve non-overlapping per-row distribution then.
-  const staggeredPerRow = gapX < 0 && rows.every(row =>
+  const staggeredPerRow = rawGapX < 0 && rows.length > 1 && rows.every(row =>
     row.items.reduce((sum, { r }) => sum + r.width, 0) <= bounds.width + EPS)
+  const gapX = Math.max(0, rawGapX)
   let rowTop = bounds.y
   rows.forEach((row, rowIndex) => {
-    const bandTop = rowIndex === 0 ? bounds.y : rowIndex === rows.length - 1
+    const bandTop = rowIndex === 0 ? bounds.y : (rowIndex === rows.length - 1 && rawGapY >= 0)
       ? bounds.y + bounds.height - rowHeights[rowIndex]
       : rowTop
     let left = bounds.x
