@@ -15,6 +15,7 @@ use futureox_design_formats::fig::encode_snapshot;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 mod bindings;
+mod boolean_operands;
 mod gradients;
 mod grid;
 mod retention;
@@ -2674,29 +2675,11 @@ impl<'a> FigExporter<'a> {
                 m.insert("starInnerScale".into(), json!(n.inner_radius));
             }
         }
-        if fig_type == "BOOLEAN_OPERATION" {
-            let op = match n.boolean_operation.unwrap_or(BooleanOp::Union) {
-                BooleanOp::Union => "UNION",
-                BooleanOp::CompoundNonzero => {
-                    // FIG retains the operands but cannot carry nonzero
-                    // compound winding as an editable Boolean operation.
-                    m.insert("futureoxCompoundNonzero".into(), json!(true));
-                    self.note_fidelity("compound-nonzero-exported-as-union-in-fig", if n.network.is_some() { "network.fillRule" } else { "booleanOperation" }, Some(&n.id));
-                    "UNION"
-                }
-                BooleanOp::Subtract => "SUBTRACT",
-                BooleanOp::Intersect => "INTERSECT",
-                BooleanOp::Exclude => "XOR",
-                BooleanOp::CompoundEvenodd => {
-                    // The native XOR fallback cannot represent contour parity
-                    // within one operand. Preserve the local operation separately.
-                    m.insert("futureoxCompoundEvenodd".into(), json!(true));
-                    self.note_fidelity("compound-evenodd-exported-as-xor-in-fig", if n.network.is_some() { "network.fillRule" } else { "booleanOperation" }, Some(&n.id));
-                    "XOR"
-                }
-            };
-            m.insert("booleanOperation".into(), json!(op));
-        }
+        let boolean_plan = if fig_type == "BOOLEAN_OPERATION" {
+            Some(boolean_operands::encode_boolean_header(self, n, &mut m)?)
+        } else {
+            None
+        };
 
         // Vector geometry / network blobs
         let mut endpoint_styles: Option<(Vec<u32>, Vec<Value>)> = None;
@@ -3484,7 +3467,10 @@ impl<'a> FigExporter<'a> {
         }
         out.push(Value::Object(m));
         // Emit authored children (skipping materialized instance_origin children on INSTANCE nodes).
-        if n.instance.is_some() { slots::encode_instance_slot_children(self, gid, n, out)?; } else {
+        if n.instance.is_some() { slots::encode_instance_slot_children(self, gid, n, out)?; }
+        else if let Some(plan) = boolean_plan.filter(|p| !p.nested_runs.is_empty()) {
+            boolean_operands::encode_nested_boolean_children(self, gid, n, plan, active_comp, out)?;
+        } else {
             // Walk the authored child ids in place; a reversed flow only changes
             // the emission order, not the child index the encoder receives.
             let reversed = n
