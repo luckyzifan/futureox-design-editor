@@ -11,6 +11,7 @@ import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
 import { parseDocumentJson } from './document-compact-json'
 import { Editor } from './engine'
 import { blank, node, paint, type DesignDocument } from './model'
+import { emptySystem } from './design-system'
 import { interfacePreference } from './interface-preference'
 import { PendingEditContext } from './pending-edit-context'
 import { installTestGlobals } from './test-dom'
@@ -368,6 +369,29 @@ function variantSetDoc() {
 function catalog(doc: DesignDocument, setId: string) {
   return JSON.parse(readSketchNodeBinding(doc, doc.nodes[setId], 'sketchVariantProperties')!)
 }
+
+test.each(['read-only', 'locked parent', 'protected page'] as const)('#7668 disables variant property editing on a %s target', async restriction => {
+  const { doc, set } = variantSetDoc()
+  if (restriction === 'locked parent') {
+    const parent = node('section', 0, 0, 600, 700)
+    parent.locked = true
+    parent.children = [set.id]
+    doc.nodes[parent.id] = parent
+    doc.pages[0].children = [parent.id]
+  }
+  if (restriction === 'protected page') {
+    const system = doc.designSystem ??= emptySystem()
+    system.sketchContainers = { ...system.sketchContainers, figDocument: { source: 'figma', internalPages: [doc.pages[0].id] } }
+  }
+  const editor = new Editor(doc)
+  editors.push(editor)
+  if (restriction === 'read-only') editor.setMutationRestriction('Read only')
+  const { host } = mount(<VariantPropertyButton editor={editor} owner={editor.authoredDocument.nodes[set.id]} />)
+  const open = host.querySelector<HTMLButtonElement>('.sketch-property-button')!
+  expect(open.disabled).toBe(true)
+  await click(open)
+  expect(document.querySelector('.sketch-property-dialog')).toBeNull()
+})
 
 test('#6039 Sketch variant properties and values reorder/delete through history and the property dialog', async () => {
   interfacePreference.set({ uiMode: 'sketch', locale: 'en' })
