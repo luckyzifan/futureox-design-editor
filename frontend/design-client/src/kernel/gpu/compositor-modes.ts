@@ -7,7 +7,8 @@ export const baseCompositorModes=[1,2,12,15,19,21,23,24,25,26,27,28,29,30]
 // These five programs have explicit gates at every renderer call site. Avoid
 // expanding the dynamic backdrop blend tree in DXC for plain Windows frames.
 // Source and idle warmup use the same subset until a scene actually needs them.
-export const windowsWarmModes = baseCompositorModes.filter(mode => ![25, 26, 27, 28, 30].includes(mode))
+export const windowsConditionalModes = [25, 26, 27, 28, 30]
+export const windowsWarmModes = baseCompositorModes.filter(mode => !windowsConditionalModes.includes(mode))
 export const SOLID_BIN_DRAW_MODE = 79
 export const SKETCH_LAYER_GAUSSIAN_MODE = 98
 /** Every mode a pipeline binds to the compositor `fragment` entry through a

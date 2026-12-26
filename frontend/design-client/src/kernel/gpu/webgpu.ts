@@ -44,7 +44,7 @@ import { managedBackgroundEntryPoint, managedBackgroundWgsl } from './managed-ba
 import { translatorSamplingSource, type WgslStageEntry } from './wgsl-specialization'
 import { checkedShader, windowsCompositor } from './windows-shader-cache'
 import { RenderBundleCache, decodeFloat16ToFloat32, formatBytesPerPixel, type ManagedLayerFormat, selectManagedLayerFormat } from './render-bundle-cache'
-import { baseCompositorModes, compositorModes, constantCompositorModes, SOLID_BIN_DRAW_MODE, windowsWarmModes } from './compositor-modes'
+import { baseCompositorModes, compositorModes, constantCompositorModes, SOLID_BIN_DRAW_MODE, windowsConditionalModes, windowsWarmModes } from './compositor-modes'
 import { coldStartProgramsEnabled, trackProgramBuilds } from './program-builds'
 import { gaussianReductionWgsl } from './gaussian-reduction'
 import type { ImageAdjust } from '../../model'
@@ -1715,9 +1715,8 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     if (!this.managed) for (const path of paths)
       if (path.count && !path.area && !path.analytic) required.add(`mask:${path.rule}`)
     if (displayOnly && deferDisplayUpgrades && scene.roots?.length) this.displayUpgradesWanted = true
-    // Every remaining demand input is a pure synchronous scene/flag read, so
-    // the compositor mode set is finalized before any compilation starts.
-    const modes = this.managed ? compositorModes(scene, this.coldStartPrograms && displayOnly && !this.hdr)
+    const windowsDisplay = deferDisplayUpgrades && displayOnly && !this.hdr
+    const modes = this.managed ? compositorModes(scene, windowsDisplay)
       : new Set([...compositorModes(scene)].filter(mode => mode === 61 || mode === 62))
     // Filter preparation runs concurrently. Its prefix may become ready only
     // after this method finishes, so pipeline demand must use requested policy
@@ -1740,16 +1739,12 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     if(this.exactGradientPaintOver&&(gradientFusion??gradientFusionWorthwhile(scene)))modes.add(GRADIENT_PAINT_OVER_MODE)
     this.zoomFocusMaskRequested = !!scene.zoomFocusNode && this.canvasBlurRequested && modes.has(62)
     this.focusCaptureRequested = !!(scene.zoomFocusNode || scene.progressiveBlurRepair) && displayOnly && !this.presentationDevice
-    // Mutually read/write-independent compilation groups run concurrently
-    // through the same device-owned registry, which dedups repeated and
-    // in-flight keys. Every optional group publishes atomically or records
-    // its own sticky failure, so the published-or-failed end state matches
-    // the sequential order; only the scene demand can reject in this wave,
-    // so rejection identity is unchanged. Validation scopes are pushed and
-    // popped synchronously inside each optional candidate, so concurrent
-    // groups cannot interleave device error scopes.
+    // Submit needed modes omitted from Windows warmup alongside coverage.
+    // One registry batch drains both, with scene errors taking precedence.
+    // Optional groups own their sticky failures and synchronous error scopes.
+    const early = windowsDisplay && windowsConditionalModes.filter(m => modes.has(m) && !this.modePipelines.has(m))
     await Promise.all([
-      this.pipelines.prepare(required),
+      early && early.length ? this.prepareModes(early, required) : this.pipelines.prepare(required),
       this.interactiveShaders.needsByteBoxPrepare() ? this.interactiveShaders.prepareByteBoxScan(this.device, (d) => this.assertPipelinePublicationOwner(d), () => !this.lost && !this.disposed) : undefined,
       this.interactiveShaders.needsImageAdjustPrepare() ? this.interactiveShaders.prepareImageAdjust(this.device, this.managed, (d) => this.assertPipelinePublicationOwner(d), () => !this.lost && !this.disposed) : undefined,
       this.sampleOnlyRequested && required.has('area')
@@ -1949,8 +1944,8 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     return this.byteProgramsForFrame && WebGpuDriver.byteDisplayModes.has(mode)
       ? this.modePipelines.get(mode) ?? this.paintPipeline : this.paintPipeline
   }
-  private async prepareModes(modes:Set<number>){
-    const pending: string[] = []
+  private async prepareModes(modes: Iterable<number>, required?: Set<string>){
+    const pending: string[] = required ? [...required] : []
     for (const mode of modes) {
       if (this.modePipelines.has(mode)) continue
       const key = `mode:${mode}`; pending.push(key)

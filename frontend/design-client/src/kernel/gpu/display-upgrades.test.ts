@@ -253,6 +253,23 @@ describe('Windows cold-start coverage program demand', () => {
     expect(conditionalStarts(starts)).toEqual(conditional)
   })
 
+  test('Windows starts demanded backdrop programs alongside coverage and waits for both', async () => {
+    const coverage = deferred(), backdrop = deferred()
+    const { driver, starts } = await startDriver(d =>
+      entryOf(d) === 'solidFragment' ? coverage.promise : modeOf(d) === 25 ? backdrop.promise : undefined)
+    const lens = nonemptyScene([{ kind: 'background-blur', visible: true, radius: 2 }])
+    const pending = observe(driver.prepareScene(lens, true))
+    await nextTurn()
+    expect(starts.map(entryOf)).toContain('solidFragment')
+    expect(conditionalStarts(starts)).toEqual([25, 26, 27])
+    coverage.resolve()
+    await nextTurn()
+    expect(pending.done()).toBe(false)
+    backdrop.resolve()
+    expect(await pending.result).toEqual({ ok: true, value: undefined })
+    expect(conditionalStarts(starts)).toEqual([25, 26, 27])
+  })
+
   test('Windows display admits rotated backdrops, glass, passthrough and luminance independently', () => {
     const plain = nonemptyScene()
     const selected = (s: GpuScene) => conditional.filter(mode => compositorModes(s, true).has(mode))
