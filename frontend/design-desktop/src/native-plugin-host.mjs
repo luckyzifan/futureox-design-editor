@@ -6,7 +6,7 @@ import path from 'node:path'
 import { createHash, createPublicKey, randomUUID, timingSafeEqual, verify } from 'node:crypto'
 import { renameWithRetrySync } from './atomic-replace.mjs'
 import { nativeChildSpawnOptions, terminateNativeProcessTree } from './native-plugin-process.mjs'
-import { validateNativePluginPolicy } from './native-plugin-policy.mjs'
+import { validateNativePluginPolicy, validNativeDomains } from './native-plugin-policy.mjs'
 
 export const NATIVE_PLUGIN_SCHEMA = 'futureox.native-plugin@1'
 export const NATIVE_PLUGIN_PROTOCOL = 1
@@ -94,8 +94,7 @@ export function parseNativePluginManifestValue(value) {
   const protocol = value.protocol === undefined ? NATIVE_PLUGIN_PROTOCOL : value.protocol
   if (protocol !== NATIVE_PLUGIN_PROTOCOL && protocol !== NATIVE_PLUGIN_PROTOCOL_V2) throw new Error('Invalid native plugin protocol')
   const rawNetworkDomains = value.networkDomains === undefined ? [] : value.networkDomains
-  if (!Array.isArray(rawNetworkDomains) || rawNetworkDomains.length > 40 ||
-      rawNetworkDomains.some(item => typeof item !== 'string' || !item.trim() || item.length > 200 || /[\u0000-\u001f\u007f]/.test(item))) {
+  if (!validNativeDomains(rawNetworkDomains)) {
     throw new Error('Invalid native plugin network domains')
   }
   const networkDomains = [...new Set(rawNetworkDomains.map(item => item.trim()))]
@@ -283,8 +282,7 @@ function resolvePolicyGrant(policy, manifest, platformKey, bytes) {
     if (manifest.permissions.includes(permission)) permissions.add(permission)
   }
   const rawDomains = entry.networkDomains === undefined ? [] : entry.networkDomains
-  if (!Array.isArray(rawDomains) || rawDomains.length > 40 ||
-      rawDomains.some(item => typeof item !== 'string' || !item.trim() || item.length > 200 || /[\u0000-\u001f\u007f]/.test(item))) {
+  if (!validNativeDomains(rawDomains)) {
     throw nativePluginError('NATIVE_POLICY_DENIED', 'Native plugin host policy is invalid')
   }
   const declaredDomains = new Set(manifest.networkDomains ?? [])
@@ -539,7 +537,7 @@ function validateResponse(response, protocol, grant) {
   for (const item of rawMessages) {
     if (!item || typeof item !== 'object' || Array.isArray(item) || item.type !== 'notify' ||
         typeof item.text !== 'string' || !item.text || item.text.length > 500 ||
-        /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(item.text)) {
+        /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\p{Bidi_Control}]/u.test(item.text)) {
       throw nativePluginError('NATIVE_PROTOCOL_ERROR', 'Native plugin response has invalid messages')
     }
     messages.push({ type: 'notify', text: item.text })
@@ -810,6 +808,11 @@ export async function runNativePlugin({
   }
   if (process.platform === 'win32' && path.extname(executableName).toLowerCase() !== '.exe') {
     throw nativePluginError('NATIVE_EXECUTABLE_DENIED', 'Windows native plugins must provide an .exe executable')
+  }
+  if (!Array.isArray(manifest?.permissions) || manifest.permissions.length > 16 ||
+      manifest.permissions.some(permission => !NATIVE_PLUGIN_PERMISSIONS.includes(permission)) ||
+      (manifest.networkDomains !== undefined && !validNativeDomains(manifest.networkDomains))) {
+    throw nativePluginError('NATIVE_PERMISSION_DENIED', 'Invalid native plugin permissions')
   }
   const policy = readHostPolicy(policyPath)
   const grant = resolvePolicyGrant(policy, manifest, platformKey, bytes)

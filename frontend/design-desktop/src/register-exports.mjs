@@ -10,6 +10,10 @@ import { createHostMessageBox } from './dialog-box.mjs'
 
 export function registerExports({ register, fileDialog, cancelled, app, dialog, messageBox, nativeImage, shell, currentWindow, currentLocale }) {
   const showMessage = typeof messageBox === 'function' ? messageBox : createHostMessageBox({ dialog })
+  const exportText = () => {
+    const locale = currentLocale()
+    return Object.hasOwn(desktopText, locale) ? desktopText[locale] : desktopText.en
+  }
   const exportRevealTargets = new Map()
   function rememberExportReveal(targetPath) {
     const token = randomUUID()
@@ -36,7 +40,7 @@ export function registerExports({ register, fileDialog, cancelled, app, dialog, 
   }
   function registerProductExport(name, action) {
     register(name, async value => {
-      const text = desktopText[currentLocale()]
+      const text = exportText()
       if (productExportActive) return { status: 'error', code: 'BUSY', message: text.productExportBusy }
       productExportActive = true
       try { return await action(value, text) }
@@ -159,7 +163,7 @@ export function registerExports({ register, fileDialog, cancelled, app, dialog, 
   // Validates filename, extension allowlist, size bounds, and writes atomically.
   register('save-export-file', async value => {
     const params = record(value, ['defaultName', 'bytes', 'filters'])
-    const text = desktopText[currentLocale()]
+    const text = exportText()
     let safeName
     let safeBytes
     let safeFilters
@@ -226,7 +230,7 @@ export function registerExports({ register, fileDialog, cancelled, app, dialog, 
   // directory and never reveals native filesystem paths back to the renderer.
   register('export-drag-start', async value => {
     const params = record(value, ['files', 'iconPng'])
-    const text = desktopText[currentLocale()]
+    const text = exportText()
     let staged
     let icon
     try {
@@ -245,7 +249,7 @@ export function registerExports({ register, fileDialog, cancelled, app, dialog, 
   // file count/total bytes, symlink refusal, overwrite confirmation, atomic writes.
   register('save-export-folder', async value => {
     const params = record(value, ['files', 'title'])
-    const text = desktopText[currentLocale()]
+    const text = exportText()
     let validated
     try {
       validated = validateFolderExportFiles(params.files)
@@ -309,7 +313,7 @@ export function registerExports({ register, fileDialog, cancelled, app, dialog, 
   })
   register('reveal-export', value => {
     const params = record(value, ['token'])
-    const text = desktopText[currentLocale()]
+    const text = exportText()
     if (!validHandle(params.token) || !exportRevealTargets.has(params.token)) {
       return { status: 'error', code: 'UNKNOWN_EXPORT_TOKEN', message: text.unknownExportToken }
     }
