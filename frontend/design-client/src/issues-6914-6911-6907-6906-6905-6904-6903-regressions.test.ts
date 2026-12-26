@@ -629,7 +629,7 @@ describe('#6905 CSS @keyframes and SVG SMIL wide-gamut opacity, text-shadow, and
 
     const css = exportAnimationCss(doc, clip)
     expect(css.css).toContain('color: color(display-p3 1 0 0 / 0.25);')
-    expect(css.css).toContain('border: 2px solid color(display-p3 0 1 0 / 0.4);')
+    expect(css.css).toContain('-webkit-text-stroke: 2px color(display-p3 0 1 0 / 0.4);')
     expect(css.css).toContain('text-shadow: 0px 4px 8px color(display-p3 0 0 1 / 0.3);')
     expect(css.css).toContain('background-color: color(srgb 0.2 0.4 0.6 / 0.25);')
     expect(css.css).toContain('box-shadow: 0px 4px 8px 2px color(display-p3 0 0 1 / 0.3);')

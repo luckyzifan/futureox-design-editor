@@ -6,6 +6,8 @@ import {assertClipboardSize} from './clipboard-adapter'
 import { desktopBridge } from './desktop'
 import { commitExportEdits, ExportOwner } from './export-ownership'
 import { sketchCssAttributes } from './automation/export'
+import { applyAncestorScaleForDevCss } from './dev-handoff'
+import { allParents } from './geometry'
 import { bytesToDataUrl, readBlobBytes } from './shared/encoding'
 const active = new WeakMap<Editor, ExportOwner>()
 function allowsSdrClipboard(doc: DesignDocument, pageId: string, selected: readonly string[]) {
@@ -82,7 +84,8 @@ export async function copySelectionAsset(editor: Editor, format: 'png'|'svg'|'cs
       ])
       const en = interfacePreference.getSnapshot().locale === 'en'
       if (!request.isCurrent()) return
-      const result = exportDesignCode(request.document, { pageId: request.page, nodeIds: [...request.selection], maxNodes: 500 })
+      const scaledDoc = applyAncestorScaleForDevCss(request.document, request.selection, allParents(request.document))
+      const result = exportDesignCode(scaledDoc, { pageId: request.page, nodeIds: [...request.selection], maxNodes: 500 })
       const text = formatHtmlCssSnippet(result)
       assertClipboardSize(text)
       if (!request.isCurrent()) return
@@ -109,17 +112,21 @@ export async function copySelectionAsset(editor: Editor, format: 'png'|'svg'|'cs
       let warnings: readonly { code: string }[] = []
       if (format === 'css-all') {
         const ids = targetIds.length ? targetIds : [...request.selection]
+        const parents = allParents(request.document)
         const parts: string[] = []
         for (const id of ids) {
-          const single = sketchCssAttributes(request.document, request.page, [id], { includeLayoutDimensions: true })
+          const scaledDoc = applyAncestorScaleForDevCss(request.document, [id], parents)
+          const single = sketchCssAttributes(scaledDoc, request.page, [id], { includeLayoutDimensions: true })
           if (single.text.trim()) parts.push(single.text.trim())
         }
         text = parts.join('\n\n')
       } else {
+        const ids = targetIds.length ? targetIds : [...request.selection]
+        const scaledDoc = applyAncestorScaleForDevCss(request.document, ids, allParents(request.document))
         const single = sketchCssAttributes(
-          request.document,
+          scaledDoc,
           request.page,
-          targetIds.length ? targetIds : [...request.selection],
+          ids,
           { includeLayoutDimensions: uiMode === 'figma' },
         )
         text = single.text

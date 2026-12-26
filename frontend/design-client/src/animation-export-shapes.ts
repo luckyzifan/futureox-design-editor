@@ -1,4 +1,14 @@
-import type { CurveCommand, EllipseArc, Point } from './model'
+import {
+  decomposeTransform2d,
+  sampleEasing,
+  semanticTrackKeyframes,
+  type AnimationClip,
+  type AnimationTrack,
+  type Easing,
+  type Pose,
+} from './animation'
+import { resolveDocumentFontFamily } from './font-family-resolution'
+import type { CurveCommand, DesignDocument, DesignNode, EllipseArc, Point } from './model'
 
 const QUARTER_CIRCLE_KAPPA = (4 / 3) * Math.tan(Math.PI / 8)
 
@@ -287,4 +297,168 @@ export function collectSmilPaintWarnings(
       warnings.add(`Non-solid stroke (${item.paint.kind}) on "${name}" is omitted from SVG SMIL export.`)
     }
   }
+}
+
+function canonicalRotationDeg(transform: Pose['transform']): number {
+  const d = decomposeTransform2d(transform)
+  return d.sy < 0 ? d.rotationDeg + 180 : d.rotationDeg
+}
+
+/** Sample continuous unwrapped rotation degrees for a track at `timeMs`,
+ * preserving both `track.properties.rotation` values beyond ±180° and
+ * multi-turn `track.rotationTurns` without matrix wraparound reversals. */
+export function unwrappedTrackRotationAt(track: AnimationTrack, timeMs: number): number {
+  const rotProps = track.properties?.rotation
+  if (rotProps && rotProps.length > 0) {
+    const first = rotProps[0]
+    const last = rotProps[rotProps.length - 1]
+    const totalSpan = last.timeMs - first.timeMs
+    const turnOffset = (tMs: number) => {
+      if (!track.rotationTurns) return 0
+      const progress = totalSpan > 0 ? Math.min(1, Math.max(0, (tMs - first.timeMs) / totalSpan)) : 0
+      return progress * track.rotationTurns * 360
+    }
+    if (rotProps.length === 1 || timeMs <= first.timeMs) return first.value
+    if (timeMs >= last.timeMs) return last.value + turnOffset(last.timeMs)
+    for (let i = 0; i < rotProps.length - 1; i++) {
+      const a = rotProps[i]
+      const b = rotProps[i + 1]
+      if (timeMs <= b.timeMs) {
+        const span = b.timeMs - a.timeMs
+        if (span <= 0) return a.value + turnOffset(a.timeMs)
+        const eased = sampleEasing(a.easing, (timeMs - a.timeMs) / span, span)
+        return a.value + (b.value - a.value) * eased + turnOffset(timeMs)
+      }
+    }
+    return last.value + turnOffset(last.timeMs)
+  }
+  const baseKeys = semanticTrackKeyframes(track)
+  if (!baseKeys.length) return 0
+  const angles: number[] = [canonicalRotationDeg(baseKeys[0].value.transform)]
+  for (let i = 0; i < baseKeys.length - 1; i++) {
+    const pa = canonicalRotationDeg(baseKeys[i].value.transform)
+    const pb = canonicalRotationDeg(baseKeys[i + 1].value.transform)
+    let delta = pb - pa
+    while (delta > 180) delta -= 360
+    while (delta < -180) delta += 360
+    delta += (track.rotationTurns || 0) * 360
+    angles.push(angles[i] + delta)
+  }
+  if (baseKeys.length === 1 || timeMs <= baseKeys[0].timeMs) return angles[0]
+  if (timeMs >= baseKeys[baseKeys.length - 1].timeMs) return angles[angles.length - 1]
+  for (let i = 0; i < baseKeys.length - 1; i++) {
+    const a = baseKeys[i]
+    const b = baseKeys[i + 1]
+    if (timeMs <= b.timeMs) {
+      const span = b.timeMs - a.timeMs
+      if (span <= 0) return angles[i]
+      const eased = sampleEasing(a.easing, (timeMs - a.timeMs) / span, span)
+      return angles[i] + (angles[i + 1] - angles[i]) * eased
+    }
+  }
+  return angles[angles.length - 1]
+}
+
+export function renderSmilTextElement(
+  node: DesignNode | undefined,
+  initial: { width: number; height: number },
+  doc: DesignDocument,
+  fmt: (n: number, digits?: number) => string,
+  xmlEscape: (text: string) => string,
+): string {
+  const fontSize = node?.fontSize ?? 16
+  const style = node?.textStyle
+  const family =
+    (style?.fontId && doc.fonts?.[style.fontId]?.family) ||
+    (style?.fontId && style.fontId !== 'default' ? style.fontId : resolveDocumentFontFamily(doc, style?.fontId))
+  const weight = style?.weight ?? 400
+  const align = style?.align
+  const textAnchor = align === 'center' ? 'middle' : align === 'end' ? 'end' : 'start'
+  const anchorX = align === 'center' ? initial.width * 0.5 : align === 'end' ? initial.width : 0
+  const lineHeight = style?.lineHeightPixels
+    ?? fontSize * (style?.lineHeight && Number.isFinite(style.lineHeight) && style.lineHeight > 0 ? style.lineHeight : 1.2)
+  const attrs: string[] = [
+    `x="${fmt(anchorX)}"`,
+    `y="${fmt(fontSize)}"`,
+    `font-family="${xmlEscape(family)}"`,
+    `font-size="${fmt(fontSize)}"`,
+    `font-weight="${Math.round(weight)}"`,
+    ...(style?.italic ? ['font-style="italic"'] : []),
+    `text-anchor="${textAnchor}"`,
+    ...(style?.letterSpacing && Math.abs(style.letterSpacing) > 1e-4 ? [`letter-spacing="${fmt(style.letterSpacing)}"`] : []),
+  ]
+  const rawText = node?.text ?? ''
+  const lines = rawText.split(/\r?\n/)
+  const content = lines.length > 1
+    ? lines
+        .map((line, idx) => `<tspan x="${fmt(anchorX)}" y="${fmt(fontSize + idx * lineHeight)}">${xmlEscape(line)}</tspan>`)
+        .join('')
+    : xmlEscape(lines[0] ?? '')
+  return `<text ${attrs.join(' ')}>${content}</text>`
+}
+
+export function collectMotionTrackWarnings(
+  clip: AnimationClip,
+  target: 'css' | 'smil' | 'lottie',
+  warnings: Set<string>,
+  exportedLottieTrimNodeIds?: ReadonlySet<string>,
+): void {
+  const trims = clip.motion?.pathTrims ?? []
+  const textAnims = clip.motion?.textAnimations ?? []
+  if (target === 'css') {
+    if (trims.length > 0) {
+      warnings.add('Path trim tracks (pathTrims) are omitted from CSS @keyframes; use Lottie JSON or video export.')
+    }
+    if (textAnims.length > 0) {
+      warnings.add('Text range animations (textAnimations) are omitted from CSS @keyframes; use native playback or video export.')
+    }
+    return
+  }
+  if (target === 'smil') {
+    if (trims.length > 0) {
+      warnings.add('Path trim tracks (pathTrims) are omitted from SVG SMIL export; use Lottie JSON or video export.')
+    }
+    if (textAnims.length > 0) {
+      warnings.add('Text range animations (textAnimations) are omitted from SVG SMIL export; use native playback or video export.')
+    }
+    return
+  }
+  if (textAnims.length > 0) {
+    warnings.add('Text range animations (textAnimations) are omitted from Lottie JSON export; use native playback or video export.')
+  }
+  if (trims.some((pt) => !exportedLottieTrimNodeIds?.has(pt.nodeId))) {
+    warnings.add('Path trim tracks (pathTrims) without a matching shape layer track are omitted from Lottie JSON export.')
+  }
+}
+
+export function buildLottieTextOpacityStops(
+  track: AnimationTrack,
+  opacityStops: ReadonlyArray<{ timeMs: number; value: number[]; easing: Easing }>,
+  clampTime: (timeMs: number) => number,
+  sampleLayerOpacity: (timeMs: number) => number,
+  sampleFillAlpha: (timeMs: number) => number,
+): Array<{ timeMs: number; value: number[]; easing: Easing }> {
+  const fillKeys = track.properties?.fills ?? []
+  const timeSet = new Set<number>()
+  for (const stop of opacityStops) timeSet.add(clampTime(stop.timeMs))
+  for (const key of fillKeys) timeSet.add(clampTime(key.timeMs))
+  for (const key of semanticTrackKeyframes(track)) timeSet.add(clampTime(key.timeMs))
+  const sortedTimes = [...timeSet].sort((a, b) => a - b)
+  const easingAt = (stops: ReadonlyArray<{ timeMs: number; easing: Easing }>, tMs: number): Easing => {
+    let active: Easing = { kind: 'linear' }
+    for (const stop of stops) {
+      if (stop.timeMs <= tMs + 1e-6) active = stop.easing
+      else break
+    }
+    return active
+  }
+  const opacityConstant = opacityStops.length <= 1 ||
+    opacityStops.every((stop) => Math.abs(stop.value[0] - opacityStops[0].value[0]) < 1e-4)
+  return sortedTimes.map((timeMs) => {
+    const easing = opacityConstant && fillKeys.length > 0
+      ? easingAt(fillKeys, timeMs)
+      : easingAt(opacityStops, timeMs)
+    const opacityPct = Math.round(sampleLayerOpacity(timeMs) * sampleFillAlpha(timeMs) * 10000) / 10000
+    return { timeMs, value: [opacityPct], easing }
+  })
 }

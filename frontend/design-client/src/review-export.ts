@@ -41,11 +41,23 @@ const REVIEW_TIMESTAMP_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({
 })
 export function formatReviewTimestamp(ms: number, locale: 'zh-CN' | 'en' = 'zh-CN'): string {
   if (!Number.isFinite(ms) || ms <= 0) return ''
+  const date = new Date(ms)
+  if (!Number.isFinite(date.getTime())) return ''
   try {
-    return getDateTimeFormat(locale === 'en' ? 'en-US' : 'zh-CN', REVIEW_TIMESTAMP_OPTIONS).format(new Date(ms))
+    return getDateTimeFormat(locale === 'en' ? 'en-US' : 'zh-CN', REVIEW_TIMESTAMP_OPTIONS).format(date)
   } catch {
-    return new Date(ms).toISOString()
+    return date.toISOString()
   }
+}
+
+function formatReviewIsoTimestamp(ms: number | undefined): string {
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0) return ''
+  const date = new Date(ms)
+  return Number.isFinite(date.getTime()) ? date.toISOString() : ''
+}
+
+function sanitizeMarkdownInline(raw: string): string {
+  return String(raw ?? '').replace(/(?:\r\n|[\r\n\u2028\u2029])+/g, ' ').trim()
 }
 
 export function reviewEditKey(documentId: string, reviewId: string, messageId: string): string {
@@ -216,8 +228,8 @@ export function exportReviewsToCsv(
         csvNumericCell(y),
         csvNumericCell(index + 1),
         csvEscapeCell(m.author),
-        csvEscapeCell(new Date(m.createdAt).toISOString()),
-        csvEscapeCell(editedAt ? new Date(editedAt).toISOString() : ''),
+        csvEscapeCell(formatReviewIsoTimestamp(m.createdAt)),
+        csvEscapeCell(formatReviewIsoTimestamp(editedAt)),
         csvEscapeCell(m.text),
         csvEscapeCell(layer),
         csvEscapeCell(category),
@@ -242,7 +254,7 @@ export function exportReviewsToMarkdown(
   const pageNames = new Map(doc.pages.map(p => [p.id, p.name]))
   const parents = allParents(doc)
   const lines: string[] = [
-    `# ${doc.name} — ${en ? 'Comments & Annotations' : '评论与标注'}`,
+    `# ${sanitizeMarkdownInline(doc.name)} — ${en ? 'Comments & Annotations' : '评论与标注'}`,
     '',
     en
       ? `Exported ${reviews.length} thread(s).`
@@ -250,9 +262,11 @@ export function exportReviewsToMarkdown(
     '',
   ]
   for (const [idx, review] of reviews.entries()) {
-    const pageName = pageNames.get(review.pageId) || review.pageId
+    const pageName = sanitizeMarkdownInline(pageNames.get(review.pageId) || review.pageId)
     const { section, frame, layer } = reviewLocation(doc, review, parents)
-    const breadcrumbParts = [section, frame, layer].filter((part, i, arr) => part && part !== arr[i - 1])
+    const breadcrumbParts = [section, frame, layer]
+      .map(sanitizeMarkdownInline)
+      .filter((part, i, arr) => part && part !== arr[i - 1])
     const breadcrumb = breadcrumbParts.length ? ` · ${breadcrumbParts.join(' / ')}` : ''
     const kind = review.kind === 'annotation' ? (en ? 'Annotation' : '标注') : (en ? 'Comment' : '评论')
     const status = review.resolved ? (en ? 'Resolved' : '已解决') : (en ? 'Open' : '未解决')
@@ -264,9 +278,9 @@ export function exportReviewsToMarkdown(
       `## [${check}] #${idx + 1} · ${kind} (${status}) — ${pageName}${breadcrumb} (${rx}, ${ry})`,
     )
     const categoryLabel = review.category
-      ? formatReviewCategoryLabel(review.category, en, doc.designSystem?.annotationCategories)
+      ? sanitizeMarkdownInline(formatReviewCategoryLabel(review.category, en, doc.designSystem?.annotationCategories))
       : ''
-    const pinnedProps = reviewPinnedProperties(review)
+    const pinnedProps = reviewPinnedProperties(review).map(sanitizeMarkdownInline).filter(Boolean)
     if (categoryLabel || pinnedProps.length) {
       lines.push('')
       if (categoryLabel) lines.push(`- **${en ? 'Category' : '分类'}**: ${categoryLabel}`)
@@ -276,11 +290,12 @@ export function exportReviewsToMarkdown(
     for (const m of review.messages) {
       const created = formatReviewTimestamp(m.createdAt, locale)
       const editedAt = editedMap[reviewEditKey(doc.id, review.id, m.id)]
-      const editedSuffix = editedAt
-        ? (en ? ` (edited ${formatReviewTimestamp(editedAt, locale)})` : `（已编辑 ${formatReviewTimestamp(editedAt, locale)}）`)
+      const formattedEdited = editedAt !== undefined ? formatReviewTimestamp(editedAt, locale) : ''
+      const editedSuffix = formattedEdited
+        ? (en ? ` (edited ${formattedEdited})` : `（已编辑 ${formattedEdited}）`)
         : ''
-      lines.push(`- **${m.author}** · ${created}${editedSuffix}`)
-      lines.push(`  ${m.text.replace(/\r?\n/g, '\n  ')}`)
+      lines.push(`- **${sanitizeMarkdownInline(m.author)}** · ${created}${editedSuffix}`)
+      lines.push(`  ${String(m.text ?? '').replace(/\r\n|[\r\n\u2028\u2029]/g, '\n  ')}`)
     }
     lines.push('')
   }

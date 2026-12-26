@@ -6,12 +6,13 @@ import { writeClipboardPlainText } from './clipboard-plain-text'
 import { resolveCodeExportRegionScope, type CodeExportRegion } from './automation/export'
 import { escapeHtml } from './shared/format-helpers'
 import { cssLinearGradient, cssRadialGradient } from './automation/css-gradient'
-import { variableValue } from './design-system'
-import { shapeD } from './geometry'
+import { ancestorScaleFactorsForNode, applyAncestorScaleForDevCss } from './dev-handoff'
+import { allParents, shapeD } from './geometry'
 import { stackOrder } from './layer-order'
 import type { AutoLayout, DesignDocument, DesignNode, Effect, Paint, TextRun } from './model'
 import {
   TAILWIND_BLEND_MODES,
+  twBoundDarkDimension,
   twBoundVariable,
   twColorUtility,
   twCornerClass,
@@ -328,7 +329,7 @@ function tokenSolidCssColor(syntax: string, opacity: number): string {
   return `color-mix(in_${mixSpace},${cleaned}_${round(alpha * 100)}%,transparent)`
 }
 
-function tailwindFillClasses(node: DesignNode, document?: DesignDocument): string[] {
+function tailwindFillClasses(node: DesignNode, document?: DesignDocument, parents?: ReadonlyMap<string, string>): string[] {
   const classes: string[] = []
   const indexedFills = (node.fills ?? [])
     .map((paint, index) => ({ paint, index }))
@@ -338,7 +339,7 @@ function tailwindFillClasses(node: DesignNode, document?: DesignDocument): strin
 
   if (node.kind === 'text') {
     const topEntry = indexedFills[indexedFills.length - 1]
-    const bound = twBoundVariable(document, node, `fills.${topEntry.index}.color`)
+    const bound = twBoundVariable(document, node, `fills.${topEntry.index}.color`, parents)
     if (bound.syntax) {
       classes.push(twColorUtility('text', bound.syntax, topEntry.paint.opacity))
       if (bound.dark) classes.push(`dark:${twColorUtility('text', bound.dark, topEntry.paint.opacity)}`)
@@ -357,7 +358,7 @@ function tailwindFillClasses(node: DesignNode, document?: DesignDocument): strin
 
   if (indexedFills.length === 1) {
     const only = indexedFills[0]
-    const bound = twBoundVariable(document, node, `fills.${only.index}.color`)
+    const bound = twBoundVariable(document, node, `fills.${only.index}.color`, parents)
     if (bound.syntax && only.paint.kind === 'solid') {
       classes.push(twColorUtility(prefix, bound.syntax, only.paint.opacity))
       if (bound.dark) classes.push(`dark:${twColorUtility(prefix, bound.dark, only.paint.opacity)}`)
@@ -372,7 +373,7 @@ function tailwindFillClasses(node: DesignNode, document?: DesignDocument): strin
   // `dark:*`) so CSS background-color renders underneath the stacked overlay
   // `bg-[image:...]` layers without dropping upper fills or dark mode overrides.
   const bottom = indexedFills[0]
-  const bottomBound = bottom.paint.kind === 'solid' ? twBoundVariable(document, node, `fills.${bottom.index}.color`) : {}
+  const bottomBound = bottom.paint.kind === 'solid' ? twBoundVariable(document, node, `fills.${bottom.index}.color`, parents) : {}
   const useBaseBackgroundColor = bottom.paint.kind === 'solid' && Boolean(bottomBound.syntax || bottomBound.dark)
   if (useBaseBackgroundColor) {
     if (bottomBound.syntax) classes.push(twColorUtility(prefix, bottomBound.syntax, bottom.paint.opacity))
@@ -382,7 +383,7 @@ function tailwindFillClasses(node: DesignNode, document?: DesignDocument): strin
   const imageEntries = useBaseBackgroundColor ? indexedFills.slice(1) : indexedFills
   const layers = [...imageEntries].reverse().flatMap(({ paint, index }) => {
     if (paint.kind === 'solid' && paint.color) {
-      const layerBound = twBoundVariable(document, node, `fills.${index}.color`)
+      const layerBound = twBoundVariable(document, node, `fills.${index}.color`, parents)
       const color = layerBound.syntax
         ? tokenSolidCssColor(layerBound.syntax, paint.opacity)
         : twFormatCssColor(paint.color, paint.opacity)
@@ -643,47 +644,18 @@ function twTextListItemsHtml(node: DesignNode, document?: DesignDocument, remBas
   return items.join('')
 }
 
-function twBoundDarkDimension(
-  document: DesignDocument | undefined,
-  node: DesignNode,
-  path: 'width' | 'height',
-  currentPx: number,
-): number | undefined {
-  const varId = node.bindings?.[path]
-  if (!varId) return undefined
-  const system = document?.designSystem
-  const variable = system?.variables[varId]
-  if (!variable || variable.kind !== 'number') return undefined
-  const collection = system.collections[variable.collection]
-  const darkMode = collection?.modes.find(mode => /^dark$/i.test(mode))
-  if (!darkMode) return undefined
-  try {
-    const resolved = variableValue(
-      system,
-      varId,
-      { ...system.activeModes, [variable.collection]: darkMode },
-      new Set(),
-      variable.collection,
-    )
-    if (typeof resolved === 'number' && Number.isFinite(resolved) && resolved > 0 && Math.abs(resolved - currentPx) > 1e-6) {
-      return resolved
-    }
-  } catch {
-    return undefined
-  }
-  return undefined
-}
-
 export function tailwindClassesForNode(
   node: DesignNode,
   positioned: boolean,
   parentMode: TailwindParentMode = null,
   document?: DesignDocument,
-  options?: { renderedAsVector?: boolean; remBase?: number },
+  options?: { renderedAsVector?: boolean; remBase?: number; parents?: ReadonlyMap<string, string> },
 ): string {
   const classes: string[] = []
   const layout = node.layout
   const remBase = normalizeRemBase(options?.remBase)
+  const parents = options?.parents
+  const ancestorScale = ancestorScaleFactorsForNode(node)
   const renderedAsVector = options?.renderedAsVector
     ?? (isVectorLikeNode(node) && (Boolean(node.booleanOperation) || node.children.length === 0))
   const viewport = renderedAsVector ? vectorViewport(node) : undefined
@@ -707,12 +679,12 @@ export function tailwindClassesForNode(
   // Sizing: flex-1 follows the parent's main axis only, so a width Fill child
   // in a vertical flex-col stays w-full instead of fighting height layout.
   const sizing = node.sizing
-  const widthToken = twBoundVariable(document, node, 'width')
-  const heightToken = twBoundVariable(document, node, 'height')
+  const widthToken = twBoundVariable(document, node, 'width', parents)
+  const heightToken = twBoundVariable(document, node, 'height', parents)
   const nodeWidth = viewport ? viewport.viewW : node.width
   const nodeHeight = viewport ? viewport.viewH : node.height
-  const darkWidth = twBoundDarkDimension(document, node, 'width', nodeWidth)
-  const darkHeight = twBoundDarkDimension(document, node, 'height', nodeHeight)
+  const darkWidth = twBoundDarkDimension(document, node, 'width', nodeWidth, parents, ancestorScale.sx)
+  const darkHeight = twBoundDarkDimension(document, node, 'height', nodeHeight, parents, ancestorScale.sy)
   if (sizing?.width === 'fill') {
     classes.push('w-full')
     if (!positioned && parentMode === 'horizontal') classes.push('flex-1')
@@ -798,14 +770,14 @@ export function tailwindClassesForNode(
   // behind the vector shape.
   if (!renderedAsVector) {
     if (node.kind === 'text') {
-      classes.push(...tailwindFillClasses(node, document))
+      classes.push(...tailwindFillClasses(node, document, parents))
       classes.push(...tailwindTextClasses(node, document, remBase))
     } else {
-      classes.push(...tailwindFillClasses(node, document))
+      classes.push(...tailwindFillClasses(node, document, parents))
     }
   }
 
-  // Borders / Strokes
+  // Borders / Strokes (topmost visible stroke matches canvas paint order)
   if (!renderedAsVector) {
     const strokeWidth = (stroke: DesignNode['strokes'][number]) => {
       const weights = node.strokeWeights ?? stroke.sideWeights
@@ -814,15 +786,20 @@ export function tailwindClassesForNode(
     }
     const visibleStrokes = node.strokes.filter(stroke =>
       stroke.visible && stroke.paint.visible && stroke.paint.opacity > 0 && strokeWidth(stroke) > 0)
-    const visibleStroke = visibleStrokes[0]
+    const visibleStroke = visibleStrokes[visibleStrokes.length - 1]
     if (visibleStroke) {
       const weights = node.strokeWeights ?? visibleStroke.sideWeights
       const sideWeights = weights && weights.some(value => value > 0) ? weights : undefined
       const strokeIndex = node.strokes.indexOf(visibleStroke)
-      const strokeToken = strokeIndex >= 0
-        ? twBoundVariable(document, node, `strokes.${strokeIndex}.paint.color`)
+      const isSolidStroke = visibleStroke.paint.kind === 'solid'
+      const strokeToken = isSolidStroke && strokeIndex >= 0
+        ? twBoundVariable(document, node, `strokes.${strokeIndex}.paint.color`, parents)
         : {}
+      const strokeGradient = !isSolidStroke ? gradientCss(visibleStroke.paint, node) : undefined
       const strokeColorClass = () => {
+        if (!isSolidStroke) {
+          return strokeGradient ? [`[border-image:${strokeGradient.replace(/\s+/g, '_')}_1]`] : []
+        }
         const base = strokeToken.syntax
           ? twColorUtility('border', strokeToken.syntax, visibleStroke.paint.opacity)
           : twColorUtility('border', visibleStroke.paint.color, visibleStroke.paint.opacity)
@@ -831,25 +808,27 @@ export function tailwindClassesForNode(
           : [base]
       }
       if (node.kind === 'text') {
-        const width = sideWeights ? Math.max(...sideWeights) : visibleStroke.width
-        const strokeAlpha = Math.max(0, Math.min(1, visibleStroke.paint.opacity))
-        const tokenColor = (token: string) => {
-          const cleaned = token.replace(/\s+/g, '_')
-          if (strokeAlpha >= 0.999) return cleaned
-          const mixSpace = /color\(\s*display-p3\b/i.test(token) ? 'display-p3' : 'srgb'
-          return `color-mix(in_${mixSpace},${cleaned}_${round(strokeAlpha * 100)}%,transparent)`
+        if (isSolidStroke) {
+          const width = sideWeights ? Math.max(...sideWeights) : visibleStroke.width
+          const strokeAlpha = Math.max(0, Math.min(1, visibleStroke.paint.opacity))
+          const tokenColor = (token: string) => {
+            const cleaned = token.replace(/\s+/g, '_')
+            if (strokeAlpha >= 0.999) return cleaned
+            const mixSpace = /color\(\s*display-p3\b/i.test(token) ? 'display-p3' : 'srgb'
+            return `color-mix(in_${mixSpace},${cleaned}_${round(strokeAlpha * 100)}%,transparent)`
+          }
+          const colorCss = strokeToken.syntax
+            ? tokenColor(strokeToken.syntax)
+            : twFormatCssColor(visibleStroke.paint.color, visibleStroke.paint.opacity).replace(/\s+/g, '_')
+          classes.push(`[-webkit-text-stroke:${formatLength(width, remBase)}_${colorCss}]`)
+          if (strokeToken.dark) {
+            const darkCss = /^var\(/i.test(strokeToken.dark.trim())
+              ? tokenColor(strokeToken.dark)
+              : twFormatCssColor(strokeToken.dark, visibleStroke.paint.opacity).replace(/\s+/g, '_')
+            classes.push(`dark:[-webkit-text-stroke:${formatLength(width, remBase)}_${darkCss}]`)
+          }
         }
-        const colorCss = strokeToken.syntax
-          ? tokenColor(strokeToken.syntax)
-          : twFormatCssColor(visibleStroke.paint.color, visibleStroke.paint.opacity).replace(/\s+/g, '_')
-        classes.push(`[-webkit-text-stroke:${formatLength(width, remBase)}_${colorCss}]`)
-        if (strokeToken.dark) {
-          const darkCss = /^var\(/i.test(strokeToken.dark.trim())
-            ? tokenColor(strokeToken.dark)
-            : twFormatCssColor(strokeToken.dark, visibleStroke.paint.opacity).replace(/\s+/g, '_')
-          classes.push(`dark:[-webkit-text-stroke:${formatLength(width, remBase)}_${darkCss}]`)
-        }
-      } else {
+      } else if (isSolidStroke || strokeGradient) {
         if (sideWeights) {
           const sides = ['t', 'r', 'b', 'l'] as const
           sideWeights.forEach((width, index) => {
@@ -1017,7 +996,7 @@ function vectorSvgHtml(node: DesignNode, _document?: DesignDocument, svgIndex = 
   const defs: string[] = []
   const gradPrefix = `twg-${svgIndex}`
   const fills = visibleFills(node)
-  const strokePaint = node.strokes.find(stroke => stroke.visible && stroke.paint.visible && stroke.paint.opacity > 0 && stroke.width > 0)
+  const strokePaint = [...node.strokes].reverse().find(stroke => stroke.visible && stroke.paint.visible && stroke.paint.opacity > 0 && stroke.width > 0)
   const stroke = strokePaint ? svgPaintRef(strokePaint.paint, `${gradPrefix}-stroke`, defs) : 'none'
   const strokeWidth = strokePaint ? round(strokePaint.width) : undefined
   const d = safePathD(node, false) ?? safePathD(node, true)
@@ -1077,12 +1056,16 @@ export function exportDesignTailwindHtml(
       : (page?.children ?? [])
   const included = regionScope?.includedIds
 
+  const parents = allParents(doc)
+  const renderDoc = !regionScope && options.nodeIds?.length
+    ? applyAncestorScaleForDevCss(doc, roots, parents)
+    : doc
   const classesByNode: Record<string, string> = {}
   let count = 0
   let truncated = false
 
   const renderNode = (id: string, depth: number, parentHasFlow: boolean, isRoot: boolean, parentMode: TailwindParentMode): string => {
-    const node = doc.nodes[id]
+    const node = renderDoc.nodes[id]
     if (!node || !node.visible || node.mask || node.kind === 'slice' || (included && !included.has(id))) return ''
     if (count >= maxNodes) {
       truncated = true
@@ -1094,11 +1077,11 @@ export function exportDesignTailwindHtml(
     const rootPositioned = isRoot && (Boolean(regionScope) || roots.length > 1 || rootTranslated || zeroExtentVector)
     const positioned = rootPositioned || (!isRoot && (!parentHasFlow || Boolean(node.sizing?.absolute)))
     const renderableChildIds = node.booleanOperation ? [] : node.children.filter(childId => {
-      const child = doc.nodes[childId]
+      const child = renderDoc.nodes[childId]
       return Boolean(child && child.visible && !child.mask && child.kind !== 'slice' && (!included || included.has(childId)))
     })
     const renderedAsVector = isVectorLikeNode(node) && renderableChildIds.length === 0
-    const cls = tailwindClassesForNode(node, positioned, positioned ? null : parentMode, doc, { renderedAsVector, remBase })
+    const cls = tailwindClassesForNode(node, positioned, positioned ? null : parentMode, renderDoc, { renderedAsVector, remBase, parents })
     classesByNode[node.id] = cls
     const tag = semanticTag(node, isRoot)
     const indent = '  '.repeat(depth)
@@ -1111,10 +1094,10 @@ export function exportDesignTailwindHtml(
         const listTag = listKind === 'ordered' ? 'ol' : 'ul'
         const listCls = [cls, listKind === 'ordered' ? 'list-decimal' : 'list-disc', 'list-inside'].filter(Boolean).join(' ')
         classesByNode[node.id] = listCls
-        const items = twTextListItemsHtml(node, doc, remBase)
+        const items = twTextListItemsHtml(node, renderDoc, remBase)
         return `${indent}<${listTag}${labelAttr} class="${escapeHtml(listCls)}">${items}</${listTag}>`
       }
-      const content = twTextRunHtml(node, doc, remBase)
+      const content = twTextRunHtml(node, renderDoc, remBase)
       return `${indent}<${tag}${labelAttr}${classAttr}>${content}</${tag}>`
     }
 
@@ -1127,7 +1110,7 @@ export function exportDesignTailwindHtml(
       .map(childId => renderNode(childId, depth + 1, hasFlow, false, layoutMode))
       .filter(Boolean)
 
-    const vectorHtml = renderedAsVector ? vectorSvgHtml(node, doc, count) : undefined
+    const vectorHtml = renderedAsVector ? vectorSvgHtml(node, renderDoc, count) : undefined
     if (vectorHtml) return `${indent}<${tag}${labelAttr}${classAttr}>${vectorHtml}</${tag}>`
     if (renderedChildren.length === 0) {
       return `${indent}<${tag}${labelAttr}${classAttr}></${tag}>`
