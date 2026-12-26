@@ -6,6 +6,7 @@ import { displayedLayerChildren, stackOrder } from './layer-order'
 import { wrappedInsertion } from './layout-order'
 import { sketchReservesSpace } from './sketch-container-sizing'
 import { defaultSizing, type DesignDocument, type DesignNode, type Point } from './model'
+import { retainedFigmaAutoLayoutTrack } from './canvas-drop'
 
 // A gap more negative than the item width reverses the progression of
 // centers. Keep the insertion indicator and both live reorder paths in sync.
@@ -67,7 +68,8 @@ export function stackDropPreview(editor: Editor, ids: readonly string[], point: 
   let parent: DesignNode | undefined
   const currentParent = doc.nodes[parents.get(movingId) ?? '']
   if (currentParent && (currentParent.layout?.mode === 'horizontal' || currentParent.layout?.mode === 'vertical') &&
-      !moving.has(currentParent.id) && contains(currentParent, point)) parent = currentParent
+      !moving.has(currentParent.id) && (contains(currentParent, point) ||
+      retainedFigmaAutoLayoutTrack(doc, editor.state.page, ids, point, parents) === currentParent.id)) parent = currentParent
   if (!parent) {
     let depth = -1
     for (const entry of editor.entries()) {
