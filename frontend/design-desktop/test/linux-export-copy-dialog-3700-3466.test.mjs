@@ -272,11 +272,11 @@ async function verifyEmbeddedSave({ layout, defaultFilename, confirmName }) {
   }
 }
 
-test('#3700 Figma Ctrl+Shift+S export design copy uses the embedded app-owned Linux save dialog', async () => {
+test('#3700/#7377 Figma export design copy uses the embedded app-owned Linux save dialog without colliding with Convert to Slot Ctrl+Shift+S', async () => {
   let sent
   const file = menuTemplate('figma', command => { sent = command }).find(item => item.label === '文件').submenu
   const exportCopy = file.find(item => item.label === '导出设计副本 (.fd)…')
-  assert.equal(exportCopy.accelerator, 'CmdOrCtrl+Shift+S')
+  assert.equal(exportCopy.accelerator, undefined)
   exportCopy.click()
   assert.equal(sent, 'saveAs')
   const rows = linuxCommandMenu(menuInput('figma'))[0]
@@ -284,7 +284,7 @@ test('#3700 Figma Ctrl+Shift+S export design copy uses the embedded app-owned Li
     rows.filter(row => row.command === 'saveAs').map(row => ({
       command: row.command, label: row.label, shortcut: row.shortcut, disabled: row.disabled,
     })),
-    [{ command: 'saveAs', label: '导出设计副本 (.fd)…', shortcut: 'Ctrl+Shift+S', disabled: false }],
+    [{ command: 'saveAs', label: '导出设计副本 (.fd)…', shortcut: '', disabled: false }],
   )
 
   const preload = await loadPreload()

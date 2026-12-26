@@ -147,7 +147,7 @@ export function buildApplicationMenuTemplate({
         { label: autoSave ? 'Duplicate document' : 'Save As…', accelerator: interfaceMode === 'sketch' ? 'CmdOrCtrl+Shift+S' : undefined,
           click: () => sendCommand(autoSave ? 'duplicate-document' : 'saveAs') },
         { label: 'Revert to Saved', click: () => sendCommand('revert') },
-        { label: 'Export design copy (.fd)…', ...(interfaceMode === 'sketch' ? { accelerator: 'Alt+Shift+CmdOrCtrl+S', registerAccelerator: false } : { accelerator: 'CmdOrCtrl+Shift+S', registerAccelerator: false }), click: () => sendCommand('saveAs') },
+        { label: 'Export design copy (.fd)…', ...(interfaceMode === 'sketch' ? { accelerator: 'Alt+Shift+CmdOrCtrl+S', registerAccelerator: false } : figmaMenu ? {} : { accelerator: 'CmdOrCtrl+Shift+S', registerAccelerator: false }), click: () => sendCommand('saveAs') },
         { label: 'Export…', accelerator: 'CmdOrCtrl+Shift+E', registerAccelerator: false, click: () => sendCommand('export-all-assets') },
         { label: 'Export Frames to PDF…', click: () => sendCommand('export-frames-pdf') },
         { label: 'Export PNG @2x', click: () => sendCommand('export-png') },

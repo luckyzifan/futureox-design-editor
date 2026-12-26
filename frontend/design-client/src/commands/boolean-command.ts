@@ -9,6 +9,7 @@ import { indexSelection, assertUnlocked, assertStructuralParent, lowestCommonPar
   applySelectionWrap, SelectionCommandError, type SelectionGeometryState, type SelectionWrap } from './selection-command'
 import { bakePaintsForTarget, bakeStrokesForTarget } from './paint-bake'
 import { isCompatibleVectorBinding } from './flatten-command'
+import { clearBooleanOperandOperation } from '../boolean-subpath-ops'
 import { readSketchNodeBinding } from '../sketch-node-bindings'
 import { isSketchHotspot } from '../sketch-hotspot'
 
@@ -244,7 +245,9 @@ export function applyBooleanCreate(doc: DesignDocument, plan: BooleanCreatePlan)
   // operands so their sizes stay the ones measured at the merge.
   for (const id of plan.wrap.ids) {
     const child = doc.nodes[id]
+    if (!child) continue
     if (child.sizing && (child.sizing.width !== 'fixed' || child.sizing.height !== 'fixed'))
       child.sizing = { ...child.sizing, width: 'fixed', height: 'fixed' }
+    clearBooleanOperandOperation(child)
   }
 }

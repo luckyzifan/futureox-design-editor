@@ -113,10 +113,19 @@ test('#5819: macOS & Win/Linux Figma native Object menu exposes Slots, Main Comp
       assert.ok(preloadSource.includes(`'${expectedCommand}'`), `preload.cjs must allowlist '${expectedCommand}'`)
     }
 
-    // Export design copy (.fd)… keeps its accelerator display while letting renderer resolve ⇧⌘S contextually.
+    // #7377: Export design copy (.fd)… omits CmdOrCtrl+Shift+S in Figma mode
+    // (matching official Figma Desktop Save local copy…) so CmdOrCtrl+Shift+S
+    // maps 1:1 uniquely to Object > Slots > Convert to Slot with zero duplicates.
     const exportCopy = byPath.get('File > Export design copy (.fd)…')
-    assert.equal(exportCopy?.item.accelerator, 'CmdOrCtrl+Shift+S')
-    assert.equal(exportCopy?.item.registerAccelerator, false)
+    assert.ok(exportCopy, `${platform}: missing File > Export design copy (.fd)…`)
+    assert.equal(exportCopy.cmd, 'saveAs')
+    assert.equal(exportCopy.item.accelerator, undefined)
+    const modShiftSItems = leaves.filter(({ item }) => item.accelerator === 'CmdOrCtrl+Shift+S')
+    assert.deepEqual(
+      modShiftSItems.map(({ trail }) => trail.join(' > ')),
+      ['Object > Slots > Convert to Slot'],
+      `${platform}: CmdOrCtrl+Shift+S must belong uniquely to Object > Slots > Convert to Slot in Figma mode`,
+    )
   }
 })
 
@@ -166,6 +175,13 @@ test('#5819: zh-CN Figma native menus localize every Slots / Main Component / La
   ]) {
     assert.ok(!labels.includes(leakedEn), `Unexpected English leak in zh-CN Object menu: "${leakedEn}"`)
   }
+
+  // #7377: zh-CN Figma native menu also has zero CmdOrCtrl+Shift+S duplicates.
+  const zhModShiftS = flattenMenu(zh).filter(({ item }) => item.accelerator === 'CmdOrCtrl+Shift+S')
+  assert.deepEqual(
+    zhModShiftS.map(({ trail }) => trail.join(' > ')),
+    ['对象 > 插槽 > 转换为插槽'],
+  )
 })
 
 test('#5819: decoupled Sketch shortcut profile clears Figma-only accelerators and Sketch menus stay completely isolated', () => {
