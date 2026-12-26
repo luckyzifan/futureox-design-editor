@@ -20,6 +20,8 @@ export type PrototypeScrollBehavior = 'scroll' | 'fixed' | 'sticky'
 export const PROTOTYPE_SCROLL_BEHAVIOR_KEY = 'prototypeScrollBehavior'
 export const PROTOTYPE_OVERLAY_BACKDROP_KEY = 'prototypeOverlayBackdrop'
 export const PROTOTYPE_DEVICE_PRESET_KEY = 'prototypeDevicePreset'
+export const PROTOTYPE_DEVICE_ORIENTATION_KEY = 'prototypeDeviceOrientation'
+export const PROTOTYPE_BACKGROUND_COLOR_KEY = 'prototypeBackgroundColor'
 
 const HEX_COLOR = /^#[0-9a-f]{6}$/i
 
@@ -364,6 +366,22 @@ export function writePrototypeDevicePreset(
   preset: DeviceFramePresetId,
 ) {
   setNodeBinding(doc, node, PROTOTYPE_DEVICE_PRESET_KEY, preset === 'none' ? undefined : preset)
+}
+
+export function readPrototypeDeviceOrientation(
+  doc: DesignDocument,
+  node: DesignNode | undefined,
+): DeviceOrientation {
+  const raw = node ? readSketchNodeBinding(doc, node, PROTOTYPE_DEVICE_ORIENTATION_KEY) : undefined
+  return raw === 'landscape' || raw === 'CCW_90' ? 'landscape' : 'portrait'
+}
+
+export function writePrototypeDeviceOrientation(
+  doc: DesignDocument,
+  node: DesignNode,
+  orientation: DeviceOrientation,
+) {
+  setNodeBinding(doc, node, PROTOTYPE_DEVICE_ORIENTATION_KEY, orientation === 'landscape' ? 'landscape' : undefined)
 }
 
 export type PresentationBackdropId = 'dark' | 'slate' | 'light' | 'white'

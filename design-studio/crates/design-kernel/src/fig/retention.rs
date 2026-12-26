@@ -777,6 +777,11 @@ fn remap_expr_variables(
             remap_expr_variables(then_expr, variables);
             remap_expr_variables(else_expr, variables);
         }
+        Expr::Call { args, .. } => {
+            for arg in args {
+                remap_expr_variables(arg, variables);
+            }
+        }
     }
 }
 
@@ -817,8 +822,17 @@ fn remap_prototype_action(
     if let Some(expr) = action.expression.as_mut() {
         remap_expr_variables(expr, variables);
     }
+    if let Some(expr) = action.link_param.as_mut() {
+        remap_expr_variables(expr, variables);
+    }
     if let Some(actions) = action.then_actions.as_mut() {
         for action in actions {
+            remap_prototype_action(action, collections, variables);
+        }
+    }
+    for branch in &mut action.else_if_branches {
+        remap_expr_variables(&mut branch.condition, variables);
+        for action in &mut branch.actions {
             remap_prototype_action(action, collections, variables);
         }
     }

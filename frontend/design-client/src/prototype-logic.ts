@@ -2,18 +2,25 @@
 import type { DesignDocument } from './model'
 import type { PrototypeAction } from './prototype'
 import { validColor } from './color'
+import { normalizeSafePrototypeUrl } from './safe-url'
 import { utf8ByteLength } from './shared/encoding'
 export type Scalar = string | number | boolean
+export type BuiltinFunc = 'round' | 'floor' | 'ceil' | 'abs' | 'min' | 'max' | 'length'
+export const PROTOTYPE_BUILTIN_FUNCS: readonly BuiltinFunc[] = [
+  'round', 'floor', 'ceil', 'abs', 'min', 'max', 'length',
+] as const
+export type ConditionalBranch = { condition: Expr; actions: PrototypeAction[] }
 export type Expr =
   | { kind: 'literal'; value: Scalar }
   | { kind: 'variable'; id: string }
   | { kind: 'unary'; op: 'not' | 'negate' | 'stringify'; arg: Expr }
-  | { kind: 'binary'; op: 'eq' | 'ne' | 'lt' | 'lte' | 'gt' | 'gte' | 'and' | 'or' | 'add' | 'subtract' | 'multiply' | 'divide' | 'concat'; left: Expr; right: Expr }
+  | { kind: 'binary'; op: 'eq' | 'ne' | 'lt' | 'lte' | 'gt' | 'gte' | 'and' | 'or' | 'add' | 'subtract' | 'multiply' | 'divide' | 'mod' | 'concat'; left: Expr; right: Expr }
   | { kind: 'ternary'; cond: Expr; thenExpr: Expr; elseExpr: Expr }
+  | { kind: 'call'; func: BuiltinFunc; args: Expr[] }
 export const LOGIC_LIMITS = {depth:16,nodes:256,steps:512,number:1e12,stringBytes:4096} as const
 export function scalar(value:unknown):Scalar {
   if(typeof value==='boolean')return value
-  if(typeof value==='number'&&Number.isFinite(value)&&Math.abs(value)<=LOGIC_LIMITS.number)return value
+  if(typeof value==='number'&&Number.isFinite(value)&&Math.abs(value)<=LOGIC_LIMITS.number)return Object.is(value,-0)?0:value
   if(typeof value==='string'&&utf8ByteLength(value)<=LOGIC_LIMITS.stringBytes)return value
   throw new Error('Prototype scalar exceeds finite number/string limits')
 }
@@ -28,6 +35,7 @@ export function expressionType(expr:Expr,doc:DesignDocument,budget={nodes:0},dep
     unary:['kind','op','arg'],
     binary:['kind','op','left','right'],
     ternary:['kind','cond','thenExpr','elseExpr'],
+    call:['kind','func','args'],
   }
   if(!fields[expr.kind]||Object.keys(expr).some(k=>!fields[expr.kind].includes(k)))throw new Error('Unknown prototype expression field')
   const child=(e:Expr)=>expressionType(e,doc,budget,depth+1,seen)
@@ -53,9 +61,26 @@ export function expressionType(expr:Expr,doc:DesignDocument,budget={nodes:0},dep
     if(t1===t2)result=t1
     else if((t1==='color'&&t2==='string')||(t1==='string'&&t2==='color'))result='color'
     else throw new Error('Prototype ternary branch type mismatch')
+  }else if(expr.kind==='call'){
+    if(!Array.isArray(expr.args))throw new Error('Prototype function arity mismatch')
+    if(['round','floor','ceil','abs'].includes(expr.func)){
+      if(expr.args.length!==1)throw new Error('Prototype function arity mismatch')
+      if(child(expr.args[0])!=='number')throw new Error('Prototype function argument type mismatch')
+      result='number'
+    }else if(expr.func==='min'||expr.func==='max'){
+      if(expr.args.length!==2)throw new Error('Prototype function arity mismatch')
+      if(child(expr.args[0])!=='number'||child(expr.args[1])!=='number')throw new Error('Prototype function argument type mismatch')
+      result='number'
+    }else if(expr.func==='length'){
+      if(expr.args.length!==1)throw new Error('Prototype function arity mismatch')
+      if(child(expr.args[0])!=='string')throw new Error('Prototype function argument type mismatch')
+      result='number'
+    }else{
+      throw new Error('Unknown prototype function')
+    }
   }else{
     const left=child(expr.left),right=child(expr.right)
-    const wanted=['and','or'].includes(expr.op)?'boolean':expr.op==='concat'?'string':['add','subtract','multiply','divide','lt','lte','gt','gte'].includes(expr.op)?'number':undefined
+    const wanted=['and','or'].includes(expr.op)?'boolean':expr.op==='concat'?'string':['add','subtract','multiply','divide','mod','lt','lte','gt','gte'].includes(expr.op)?'number':undefined
     const colorStringEq=(expr.op==='eq'||expr.op==='ne')&&((left==='color'&&right==='string')||(left==='string'&&right==='color'))
     if((left!==right&&!colorStringEq)||(wanted&&left!==wanted)||(!wanted&&!['eq','ne'].includes(expr.op)))throw new Error('Prototype binary type mismatch')
     result=['eq','ne','lt','lte','gt','gte','and','or'].includes(expr.op)?'boolean':left
@@ -159,6 +184,31 @@ export function evaluate(expr:Expr,read:(id:string)=>Scalar,budget:LogicBudget):
     if(typeof cond!=='boolean')throw new Error('Prototype ternary runtime condition mismatch')
     return evaluate(cond?expr.thenExpr:expr.elseExpr,read,budget)
   }
+  if(expr.kind==='call'){
+    if(!Array.isArray(expr.args))throw new Error('Prototype function arity mismatch')
+    if(['round','floor','ceil','abs'].includes(expr.func)){
+      if(expr.args.length!==1)throw new Error('Prototype function arity mismatch')
+      const arg=evaluate(expr.args[0],read,budget)
+      if(typeof arg!=='number')throw new Error('Prototype function argument type mismatch')
+      if(expr.func==='round')return scalar(Math.sign(arg)*Math.floor(Math.abs(arg)+0.5))
+      if(expr.func==='floor')return scalar(Math.floor(arg))
+      if(expr.func==='ceil')return scalar(Math.ceil(arg))
+      return scalar(Math.abs(arg))
+    }
+    if(expr.func==='min'||expr.func==='max'){
+      if(expr.args.length!==2)throw new Error('Prototype function arity mismatch')
+      const a=evaluate(expr.args[0],read,budget),b=evaluate(expr.args[1],read,budget)
+      if(typeof a!=='number'||typeof b!=='number')throw new Error('Prototype function argument type mismatch')
+      return scalar(expr.func==='min'?Math.min(a,b):Math.max(a,b))
+    }
+    if(expr.func==='length'){
+      if(expr.args.length!==1)throw new Error('Prototype function arity mismatch')
+      const arg=evaluate(expr.args[0],read,budget)
+      if(typeof arg!=='string')throw new Error('Prototype function argument type mismatch')
+      return scalar(Array.from(arg).length)
+    }
+    throw new Error('Unknown prototype function')
+  }
   const left=evaluate(expr.left,read,budget)
   const expected=['and','or'].includes(expr.op)?'boolean':expr.op==='concat'?'string':['eq','ne'].includes(expr.op)?typeof left:'number'
   if(typeof left!==expected)throw new Error('Prototype binary runtime type mismatch')
@@ -172,8 +222,283 @@ export function evaluate(expr:Expr,read:(id:string)=>Scalar,budget:LogicBudget):
     case 'and':return left===true&&right===true;case 'or':return left===true||right===true
     case 'concat':return scalar((left as string)+(right as string))
     case 'add':return scalar((left as number)+(right as number));case 'subtract':return scalar((left as number)-(right as number));case 'multiply':return scalar((left as number)*(right as number))
-    case 'divide':if(right===0)throw new Error('Prototype division by zero');return scalar((left as number)/(right as number))
+    case 'divide':if(right===0||!Number.isFinite(right as number))throw new Error('Prototype division by zero');return scalar((left as number)/(right as number))
+    case 'mod':if(right===0||!Number.isFinite(right as number))throw new Error('Prototype modulo by zero');return scalar((left as number)%(right as number))
   }
+}
+
+/** Select the first matching action list for an `if` / `elseIf` / `else` chain. */
+export function selectConditionalBranch(
+  action: PrototypeAction,
+  read: (id: string) => Scalar,
+  budget: LogicBudget,
+): PrototypeAction[] {
+  if (!action.expression) throw new Error('Prototype if requires boolean expression and branches')
+  if (evaluate(action.expression, read, budget) === true) return action.thenActions ?? []
+  for (const branch of action.elseIf ?? []) {
+    tick(budget)
+    if (evaluate(branch.condition, read, budget) === true) return branch.actions
+  }
+  return action.elseActions ?? []
+}
+
+/** Evaluate an `open-link` action's URL (dynamic `linkParam` expression or static `url`),
+ * failing closed on unsafe schemes (`javascript:`, `data:`, `file:`, `vbscript:`, etc.). */
+export function resolveOpenLinkUrl(
+  action: PrototypeAction,
+  read: (id: string) => Scalar,
+  budget: LogicBudget,
+): string {
+  let raw: string | undefined
+  if (action.linkParam !== undefined) {
+    const evaluated = evaluate(action.linkParam, read, budget)
+    if (typeof evaluated !== 'string') throw new Error('Prototype linkParam expression must return string')
+    raw = evaluated
+  } else {
+    raw = action.url
+  }
+  const safeUrl = normalizeSafePrototypeUrl(raw)
+  if (!safeUrl) throw new Error('外部链接仅支持 http、https 或 mailto 协议')
+  return safeUrl
+}
+
+/** Apply a `SetVariableMode` switch either globally or scoped to a container/frame/instance node. */
+export function applyScopedVariableMode(
+  state: { activeModes?: Record<string, string>; nodeVariableModes?: Record<string, Record<string, string>> },
+  collectionId: string,
+  modeId: string,
+  targetNodeId?: string,
+): void {
+  if (targetNodeId) {
+    const byNode = (state.nodeVariableModes ??= {})
+    byNode[targetNodeId] = { ...(byNode[targetNodeId] ?? {}), [collectionId]: modeId }
+  } else {
+    ;(state.activeModes ??= {})[collectionId] = modeId
+  }
+}
+
+/** Resolve effective variable modes for `nodeId`, layering runtime global modes,
+ * authored page/node modes, and runtime container-scoped `nodeVariableModes`. */
+export function resolveNodeScopedModes(
+  doc: DesignDocument,
+  nodeId: string,
+  state: { activeModes?: Record<string, string>; nodeVariableModes?: Record<string, Record<string, string>> },
+): Record<string, string> {
+  const parents = new Map<string, string>()
+  const nodePage = new Map<string, string>()
+  for (const page of doc.pages) {
+    const stack = [...page.children]
+    const seen = new Set<string>()
+    while (stack.length) {
+      const cur = stack.pop()
+      if (!cur || seen.has(cur)) continue
+      seen.add(cur)
+      nodePage.set(cur, page.id)
+      const n = doc.nodes[cur]
+      if (!n) continue
+      for (const child of n.children) {
+        parents.set(child, cur)
+        stack.push(child)
+      }
+    }
+  }
+  const chain: string[] = []
+  let at: string | undefined = nodeId
+  const guard = new Set<string>()
+  while (at && !guard.has(at) && doc.nodes[at]) {
+    guard.add(at)
+    chain.push(at)
+    at = parents.get(at)
+  }
+  chain.reverse()
+  const out: Record<string, string> = { ...(doc.designSystem?.activeModes ?? {}), ...(state.activeModes ?? {}) }
+  const pid = nodePage.get(nodeId)
+  const page = pid ? doc.pages.find(p => p.id === pid) : undefined
+  if (page?.variableModes) Object.assign(out, page.variableModes)
+  for (const id of chain) {
+    const authored = doc.nodes[id]?.variableModes
+    if (authored) Object.assign(out, authored)
+    const runtime = state.nodeVariableModes?.[id]
+    if (runtime) Object.assign(out, runtime)
+  }
+  return out
+}
+
+type ExprTok =
+  | { k: 'num'; v: number }
+  | { k: 'str'; v: string }
+  | { k: 'bool'; v: boolean }
+  | { k: 'id'; v: string }
+  | { k: 'op'; v: string }
+
+function tokenizePrototypeExpr(input: string): ExprTok[] {
+  if (utf8ByteLength(input) > LOGIC_LIMITS.stringBytes) throw new Error('Prototype expression exceeds length limit')
+  const out: ExprTok[] = []
+  let i = 0
+  while (i < input.length) {
+    const ch = input[i]
+    if (/\s/.test(ch)) { i += 1; continue }
+    if (out.length >= LOGIC_LIMITS.nodes * 2) throw new Error('Prototype expression cycle/depth/node budget')
+    const two = input.slice(i, i + 2)
+    if (two === '==' || two === '!=' || two === '<=' || two === '>=' || two === '&&' || two === '||') {
+      out.push({ k: 'op', v: two }); i += 2; continue
+    }
+    if ('(),?:+-*/%!<>'.includes(ch)) { out.push({ k: 'op', v: ch }); i += 1; continue }
+    if (ch === '"' || ch === "'") {
+      const quote = ch; i += 1
+      let s = '', closed = false
+      while (i < input.length) {
+        const c = input[i]; i += 1
+        if (c === quote) { closed = true; break }
+        if (c === '\\') {
+          if (i >= input.length) throw new Error('Unterminated string escape')
+          const esc = input[i]; i += 1
+          s += esc === 'n' ? '\n' : esc === 'r' ? '\r' : esc === 't' ? '\t' : esc
+        } else s += c
+      }
+      if (!closed) throw new Error('Unterminated string literal')
+      out.push({ k: 'str', v: s }); continue
+    }
+    if (/[0-9]/.test(ch)) {
+      const start = i
+      while (i < input.length && /[0-9]/.test(input[i])) i += 1
+      if (input[i] === '.') { i += 1; while (i < input.length && /[0-9]/.test(input[i])) i += 1 }
+      const n = Number(input.slice(start, i))
+      if (!Number.isFinite(n) || Math.abs(n) > LOGIC_LIMITS.number) throw new Error('Prototype scalar exceeds finite number/string limits')
+      out.push({ k: 'num', v: n }); continue
+    }
+    if (/[A-Za-z_]/.test(ch)) {
+      const start = i
+      while (i < input.length && /[A-Za-z0-9_:-]/.test(input[i])) i += 1
+      const id = input.slice(start, i)
+      if (id === 'true' || id === 'false') out.push({ k: 'bool', v: id === 'true' })
+      else out.push({ k: 'id', v: id })
+      continue
+    }
+    throw new Error('Unexpected character in prototype expression')
+  }
+  return out
+}
+
+/** Parse a bounded prototype expression string (supporting `%`, `round`/`floor`/
+ * `ceil`/`abs`/`min`/`max`/`length`, ternary, arithmetic, comparisons, and boolean logic). */
+export function parsePrototypeExpr(input: string): Expr {
+  const tokens = tokenizePrototypeExpr(input)
+  if (!tokens.length) throw new Error('Empty prototype expression')
+  let pos = 0, nodes = 0
+  const count = (depth: number) => {
+    if (depth > LOGIC_LIMITS.depth || ++nodes > LOGIC_LIMITS.nodes) throw new Error('Prototype expression cycle/depth/node budget')
+  }
+  const peekOp = (v: string) => tokens[pos]?.k === 'op' && tokens[pos].v === v
+  const parseTernary = (d: number): Expr => {
+    count(d)
+    const cond = parseOr(d + 1)
+    if (!peekOp('?')) return cond
+    pos += 1
+    const thenExpr = parseTernary(d + 1)
+    if (!peekOp(':')) throw new Error("Expected ':' in ternary expression")
+    pos += 1
+    const elseExpr = parseTernary(d + 1)
+    return { kind: 'ternary', cond, thenExpr, elseExpr }
+  }
+  const parseOr = (d: number): Expr => {
+    let left = parseAnd(d)
+    while (peekOp('||')) { pos += 1; count(d); left = { kind: 'binary', op: 'or', left, right: parseAnd(d) } }
+    return left
+  }
+  const parseAnd = (d: number): Expr => {
+    let left = parseEq(d)
+    while (peekOp('&&')) { pos += 1; count(d); left = { kind: 'binary', op: 'and', left, right: parseEq(d) } }
+    return left
+  }
+  const parseEq = (d: number): Expr => {
+    let left = parseCmp(d)
+    while (peekOp('==') || peekOp('!=')) {
+      const op = tokens[pos].v === '==' ? 'eq' : 'ne'; pos += 1; count(d)
+      left = { kind: 'binary', op, left, right: parseCmp(d) }
+    }
+    return left
+  }
+  const parseCmp = (d: number): Expr => {
+    let left = parseAdd(d)
+    while (peekOp('<') || peekOp('<=') || peekOp('>') || peekOp('>=')) {
+      const v = tokens[pos].v; pos += 1; count(d)
+      const op = v === '<' ? 'lt' : v === '<=' ? 'lte' : v === '>' ? 'gt' : 'gte'
+      left = { kind: 'binary', op, left, right: parseAdd(d) }
+    }
+    return left
+  }
+  const parseAdd = (d: number): Expr => {
+    let left = parseMul(d)
+    while (peekOp('+') || peekOp('-')) {
+      const isPlus = tokens[pos].v === '+'; pos += 1; count(d)
+      const right = parseMul(d)
+      const isStr = isPlus && (
+        (left.kind === 'literal' && typeof left.value === 'string') ||
+        (right.kind === 'literal' && typeof right.value === 'string') ||
+        (left.kind === 'unary' && left.op === 'stringify') ||
+        (right.kind === 'unary' && right.op === 'stringify') ||
+        (left.kind === 'binary' && left.op === 'concat')
+      )
+      left = { kind: 'binary', op: isPlus ? (isStr ? 'concat' : 'add') : 'subtract', left, right }
+    }
+    return left
+  }
+  const parseMul = (d: number): Expr => {
+    let left = parseUnary(d)
+    while (peekOp('*') || peekOp('/') || peekOp('%')) {
+      const v = tokens[pos].v; pos += 1; count(d)
+      const op = v === '*' ? 'multiply' : v === '/' ? 'divide' : 'mod'
+      left = { kind: 'binary', op, left, right: parseUnary(d) }
+    }
+    return left
+  }
+  const parseUnary = (d: number): Expr => {
+    if (peekOp('!')) { pos += 1; count(d); return { kind: 'unary', op: 'not', arg: parseUnary(d + 1) } }
+    if (peekOp('-')) { pos += 1; count(d); return { kind: 'unary', op: 'negate', arg: parseUnary(d + 1) } }
+    return parsePrimary(d)
+  }
+  const parsePrimary = (d: number): Expr => {
+    count(d)
+    const tok = tokens[pos]
+    if (!tok) throw new Error('Unexpected end of prototype expression')
+    pos += 1
+    if (tok.k === 'num') return { kind: 'literal', value: tok.v }
+    if (tok.k === 'str') return { kind: 'literal', value: tok.v }
+    if (tok.k === 'bool') return { kind: 'literal', value: tok.v }
+    if (tok.k === 'id') {
+      if (peekOp('(')) {
+        pos += 1
+        const args: Expr[] = []
+        if (!peekOp(')')) {
+          for (;;) {
+            args.push(parseTernary(d + 1))
+            if (peekOp(',')) pos += 1
+            else break
+          }
+        }
+        if (!peekOp(')')) throw new Error("Expected ')' after function arguments")
+        pos += 1
+        if (tok.v === 'stringify') {
+          if (args.length !== 1) throw new Error('Prototype function arity mismatch')
+          return { kind: 'unary', op: 'stringify', arg: args[0] }
+        }
+        if (!(PROTOTYPE_BUILTIN_FUNCS as readonly string[]).includes(tok.v)) throw new Error('Unknown prototype function')
+        return { kind: 'call', func: tok.v as BuiltinFunc, args }
+      }
+      return { kind: 'variable', id: tok.v }
+    }
+    if (tok.k === 'op' && tok.v === '(') {
+      const inner = parseTernary(d + 1)
+      if (!peekOp(')')) throw new Error("Expected ')'")
+      pos += 1
+      return inner
+    }
+    throw new Error('Unexpected token in prototype expression')
+  }
+  const parsed = parseTernary(0)
+  if (pos !== tokens.length) throw new Error('Trailing tokens in prototype expression')
+  return parsed
 }
 const VARIABLE_EASING_NAMES = new Set([
   'linear','ease-in','ease-out','ease-in-out','spring','gentle-spring','quick-spring','bouncy-spring','slow-spring','custom-spring',
@@ -226,6 +551,23 @@ export function resolvesVariableCollection(
   return matched
 }
 
+function nodeOnAnyPage(doc: DesignDocument, nodeId: string): boolean {
+  if (!nodeId || !doc.nodes[nodeId]) return false
+  const visited = new Set<string>()
+  const stack: string[] = []
+  for (const page of doc.pages) stack.push(...page.children)
+  while (stack.length) {
+    const id = stack.pop()
+    if (!id) continue
+    if (id === nodeId) return true
+    if (visited.has(id)) continue
+    visited.add(id)
+    const node = doc.nodes[id]
+    if (node) stack.push(...node.children)
+  }
+  return false
+}
+
 function validateSetVariableAction(doc:DesignDocument,a:PrototypeAction,budget:{nodes:number}) {
   for(const field of ['targetVariable','targetVariableModeId','targetVariableSetId','targetVariableSetKey'] as const){
     const ref=a[field]
@@ -251,10 +593,14 @@ function validateSetVariableAction(doc:DesignDocument,a:PrototypeAction,budget:{
       const collection=doc.designSystem?.collections[collectionId]
       if(!collection)throw new Error('Missing prototype variable collection')
       if(!collection.modes.includes(modeId))throw new Error('Unknown prototype variable mode')
+      if(a.targetNodeId!==undefined){
+        if(typeof a.targetNodeId!=='string'||!nodeOnAnyPage(doc,a.targetNodeId))throw new Error('Missing prototype target node')
+      }
       return
     }
     throw new Error('Missing prototype variable')
   }
+  if(a.targetNodeId!==undefined)throw new Error('Prototype targetNodeId requires a set-variable mode action')
   const variable=doc.designSystem?.variables[varId]
   if(!variable)throw new Error('Missing prototype variable')
   if(modeId!==undefined){
@@ -283,13 +629,28 @@ export function validateLogicActions(doc:DesignDocument,actions:PrototypeAction[
     for(const time of [a.mediaSkipByAmount,a.mediaSkipToTime]){
       if(time!==undefined&&(typeof time!=='number'||!Number.isFinite(time)||time<0||time>MEDIA_TIME_MAX))throw new Error('Invalid prototype media time')
     }
+    if(a.targetNodeId!==undefined&&a.kind!=='set-variable')throw new Error('Prototype targetNodeId requires a set-variable mode action')
+    if(a.linkParam!==undefined&&a.kind!=='open-link')throw new Error('Prototype linkParam requires open-link action')
     if(a.kind==='if'){
       if(!a.expression||expressionType(a.expression,doc,budget)!=='boolean'||!Array.isArray(a.thenActions)||!Array.isArray(a.elseActions))throw new Error('Prototype if requires boolean expression and branches')
-      validateLogicActions(doc,a.thenActions,budget,depth+1,seen);validateLogicActions(doc,a.elseActions,budget,depth+1,seen)
+      validateLogicActions(doc,a.thenActions,budget,depth+1,seen)
+      if(a.elseIf!==undefined){
+        if(!Array.isArray(a.elseIf)||a.elseIf.length>32)throw new Error('Prototype action depth/cycle/list budget')
+        for(const branch of a.elseIf){
+          if(!branch||typeof branch!=='object'||++budget.nodes>LOGIC_LIMITS.nodes)throw new Error('Prototype action node budget')
+          if(Object.keys(branch).some(k=>k!=='condition'&&k!=='actions'))throw new Error('Unknown prototype branch field')
+          if(!branch.condition||expressionType(branch.condition,doc,budget)!=='boolean'||!Array.isArray(branch.actions))throw new Error('Prototype if requires boolean expression and branches')
+          validateLogicActions(doc,branch.actions,budget,depth+1,seen)
+        }
+      }
+      validateLogicActions(doc,a.elseActions,budget,depth+1,seen)
     }else{
-      if(a.thenActions!==undefined||a.elseActions!==undefined)throw new Error('Branches require if action')
+      if(a.thenActions!==undefined||a.elseActions!==undefined||(a.elseIf!==undefined&&a.elseIf.length>0))throw new Error('Branches require if action')
       if(a.kind==='set-variable'){
         validateSetVariableAction(doc,a,budget)
+      }else if(a.kind==='open-link'&&a.linkParam!==undefined){
+        if(expressionType(a.linkParam,doc,budget)!=='string')throw new Error('Prototype linkParam expression must return string')
+        if(a.linkParam.kind==='literal'&&!normalizeSafePrototypeUrl(String(a.linkParam.value)))throw new Error('Invalid or unsafe prototype link URL')
       }else if(a.expression!==undefined){
         throw new Error('Expression requires assignment without literal value')
       }
@@ -297,15 +658,16 @@ export function validateLogicActions(doc:DesignDocument,actions:PrototypeAction[
   }
   seen.delete(actions)
 }
-export const hasLogic = (actions:PrototypeAction[]):boolean => actions.some(a=>a.kind==='if'||a.expression!==undefined)
+export const hasLogic = (actions:PrototypeAction[]):boolean => actions.some(a=>a.kind==='if'||a.expression!==undefined||a.linkParam!==undefined||(a.elseIf?.length??0)>0)
 /** Visitors also keep clipboard, variable deletion and graph edits lossless. */
-export function allActions(actions:PrototypeAction[]):PrototypeAction[]{return actions.flatMap(a=>[a,...allActions(a.thenActions||[]),...allActions(a.elseActions||[])])}
+export function allActions(actions:PrototypeAction[]):PrototypeAction[]{return actions.flatMap(a=>[a,...allActions(a.thenActions||[]),...(a.elseIf||[]).flatMap(b=>allActions(b.actions||[])),...allActions(a.elseActions||[])])}
 export function expressionVariables(expr?:Expr):Extract<Expr,{kind:'variable'}>[]{
   if(!expr)return []
   if(expr.kind==='variable')return [expr]
   if(expr.kind==='unary')return expressionVariables(expr.arg)
   if(expr.kind==='binary')return [...expressionVariables(expr.left),...expressionVariables(expr.right)]
   if(expr.kind==='ternary')return [...expressionVariables(expr.cond),...expressionVariables(expr.thenExpr),...expressionVariables(expr.elseExpr)]
+  if(expr.kind==='call')return expr.args.flatMap(expressionVariables)
   return []
 }
 
@@ -323,6 +685,10 @@ function actionVariableFields(action: PrototypeAction): string[] {
   if (typeof action.transitionDurationVar === 'string') refs.push(action.transitionDurationVar)
   if (typeof action.transitionEasingVar === 'string') refs.push(action.transitionEasingVar)
   refs.push(...expressionVariables(action.expression).map(variable => variable.id))
+  refs.push(...expressionVariables(action.linkParam).map(variable => variable.id))
+  for (const branch of action.elseIf ?? []) {
+    refs.push(...expressionVariables(branch.condition).map(variable => variable.id))
+  }
   return refs
 }
 
@@ -409,6 +775,14 @@ export function remapPrototypeInteractionListReferences(
       for (const ref of expressionVariables(action.expression)) {
         ref.id = ids.variables.get(ref.id) ?? ref.id
       }
+      for (const ref of expressionVariables(action.linkParam)) {
+        ref.id = ids.variables.get(ref.id) ?? ref.id
+      }
+      for (const branch of action.elseIf ?? []) {
+        for (const ref of expressionVariables(branch.condition)) {
+          ref.id = ids.variables.get(ref.id) ?? ref.id
+        }
+      }
     }
   }
 }
@@ -434,13 +808,31 @@ export function stripPrototypeInteractionListVariableReferences(
         }
         const thenResult = Array.isArray(action.thenActions) ? cleanActions(action.thenActions) : undefined
         const elseResult = Array.isArray(action.elseActions) ? cleanActions(action.elseActions) : undefined
-        if (thenResult?.changed || elseResult?.changed) {
+        let elseIfChanged = false
+        const nextElseIf = Array.isArray(action.elseIf)
+          ? action.elseIf.flatMap(branch => {
+            if (expressionVariables(branch.condition).some(variable => foreign(variable.id))) {
+              elseIfChanged = true
+              return []
+            }
+            const cleaned = cleanActions(branch.actions ?? [])
+            if (cleaned.changed) {
+              elseIfChanged = true
+              return [{ ...branch, actions: cleaned.actions }]
+            }
+            return [branch]
+          })
+          : undefined
+        if (thenResult?.changed || elseResult?.changed || elseIfChanged) {
           mutated = true
-          next.push({
+          const updated: PrototypeAction = {
             ...action,
             ...(thenResult ? { thenActions: thenResult.actions } : {}),
             ...(elseResult ? { elseActions: elseResult.actions } : {}),
-          })
+          }
+          if (nextElseIf && nextElseIf.length) updated.elseIf = nextElseIf
+          else delete updated.elseIf
+          next.push(updated)
         } else next.push(action)
         continue
       }
@@ -450,7 +842,8 @@ export function stripPrototypeInteractionListVariableReferences(
         mutated = true
         continue
       }
-      if (expressionVariables(action.expression).some(variable => foreign(variable.id))) {
+      if (expressionVariables(action.expression).some(variable => foreign(variable.id)) ||
+          expressionVariables(action.linkParam).some(variable => foreign(variable.id))) {
         mutated = true
         continue
       }

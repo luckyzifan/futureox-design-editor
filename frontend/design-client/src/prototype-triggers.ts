@@ -3,10 +3,10 @@
  * and while-pressing, including the action that runs when the hold ends. */
 export const PROTOTYPE_TRIGGER_SCHEMA = 37
 export const PROTOTYPE_TRIGGERS = [
-  'click', 'hover', 'leave', 'after-delay', 'drag', 'key', 'mouse-down', 'mouse-up', 'while-hovering', 'while-pressing', 'on-media-hit', 'on-media-end',
+  'click', 'hover', 'leave', 'after-delay', 'drag', 'key', 'mouse-down', 'mouse-up', 'touch-down', 'touch-up', 'while-hovering', 'while-pressing', 'on-media-hit', 'on-media-end',
 ] as const
 export type PrototypeTrigger = (typeof PROTOTYPE_TRIGGERS)[number]
-const EXTENDED = new Set<string>(['drag', 'key', 'mouse-down', 'mouse-up', 'while-hovering', 'while-pressing', 'on-media-hit', 'on-media-end'])
+const EXTENDED = new Set<string>(['drag', 'key', 'mouse-down', 'mouse-up', 'touch-down', 'touch-up', 'while-hovering', 'while-pressing', 'on-media-hit', 'on-media-end'])
 const KERNEL_NAMED_KEYS = new Set(['Enter', 'Space', 'Escape', 'Tab', 'Backspace', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'])
 const EXTENDED_NAMED_KEYS = new Set([
   'Delete', 'Home', 'End', 'PageUp', 'PageDown',

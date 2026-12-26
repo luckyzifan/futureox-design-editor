@@ -24,6 +24,11 @@ fn collect_prototype_expr(e: &crate::prototype_logic::Expr, out: &mut BTreeSet<S
             collect_prototype_expr(then_expr, out);
             collect_prototype_expr(else_expr, out);
         }
+        Expr::Call { args, .. } => {
+            for arg in args {
+                collect_prototype_expr(arg, out);
+            }
+        }
     }
 }
 
@@ -34,6 +39,9 @@ fn collect_prototype_action(
 ) {
     if let Some(expression) = &a.expression {
         collect_prototype_expr(expression, variables);
+    }
+    if let Some(link_expr) = &a.link_param {
+        collect_prototype_expr(link_expr, variables);
     }
     for id in [
         a.target_variable.as_deref(),
@@ -83,6 +91,12 @@ fn collect_prototype_action(
         .flatten()
         {
             collections.insert(id.to_string());
+        }
+    }
+    for branch in &a.else_if_branches {
+        collect_prototype_expr(&branch.condition, variables);
+        for item in &branch.actions {
+            collect_prototype_action(item, variables, collections);
         }
     }
     for list in [a.then_actions.as_ref(), a.else_actions.as_ref()] {

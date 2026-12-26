@@ -28,7 +28,8 @@ export function schema15Node(n: DesignNode): boolean {
 /** hasSchema15Features once no node carries it: prototype logic. */
 export const schema15AfterNodes = (d: DesignDocument): boolean =>
   Object.values(d.prototype?.interactions || {}).some(events =>
-    events.some(event => event.actions.some(a => a.kind === 'if' || a.expression !== undefined)))
+    events.some(event => event.actions.some(a =>
+      a.kind === 'if' || a.expression !== undefined || a.linkParam !== undefined || (a.elseIf?.length ?? 0) > 0)))
 
 /** Authored schema admission shared by edits and previews; not a renderer downgrade. */
 export function hasSchema15Features(d: DesignDocument, nodes = documentNodeValues(d)): boolean {
@@ -171,7 +172,7 @@ export function hasSchema41Features(d: DesignDocument, nodes = documentNodeValue
   return false
 }
 
-type PrototypeActionLike = { kind?: unknown; thenActions?: unknown; elseActions?: unknown }
+type PrototypeActionLike = { kind?: unknown; thenActions?: unknown; elseIf?: unknown; elseActions?: unknown }
 function hasSchema38PrototypeAction(value: unknown): boolean {
   if (!Array.isArray(value)) return false
   return value.some(action => {
@@ -179,7 +180,9 @@ function hasSchema38PrototypeAction(value: unknown): boolean {
     const a = action as PrototypeActionLike
     if (a.kind === 'media' || a.kind === 'set-visibility' || a.kind === 'swap-with' ||
         a.kind === 'play-animation' || a.kind === 'pause-animation' || a.kind === 'stop-animation') return true
-    return hasSchema38PrototypeAction(a.thenActions) || hasSchema38PrototypeAction(a.elseActions)
+    const elseIfMatch = Array.isArray(a.elseIf) && a.elseIf.some(branch =>
+      !!branch && typeof branch === 'object' && hasSchema38PrototypeAction((branch as { actions?: unknown }).actions))
+    return hasSchema38PrototypeAction(a.thenActions) || elseIfMatch || hasSchema38PrototypeAction(a.elseActions)
   })
 }
 

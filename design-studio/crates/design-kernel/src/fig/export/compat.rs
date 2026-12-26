@@ -107,6 +107,9 @@ fn sanitize_action(
     if let Some(then) = action.then_actions.as_mut() {
         discard_actions(doc, then, discarded, property);
     }
+    for branch in &mut action.else_if_branches {
+        discard_actions(doc, &mut branch.actions, discarded, property);
+    }
     if let Some(alternative) = action.else_actions.as_mut() {
         discard_actions(doc, alternative, discarded, property);
     }
