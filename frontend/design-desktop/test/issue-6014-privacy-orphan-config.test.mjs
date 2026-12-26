@@ -213,11 +213,18 @@ test('issue #6014: design-agent-host fails closed with a backup alert on startup
   const corrupt = '{"privacy": {"customSecrets": ["SECRET-KEEP"]'
   await writeFile(configPath, corrupt, 'utf8')
   const bin = await agentScript(dir, 'agent.mjs', AUTH_STUB_BODY)
-  const host = createDesignAgentHost({ spawnProcess: spawnScript, bin, port: await freePort(), storePath, configPath, pollMs: 20 })
+  let exits = 0
+  const spawnProcess = (...args) => {
+    const child = spawnScript(...args)
+    child.once('exit', () => { exits++ })
+    return child
+  }
+  const host = createDesignAgentHost({ spawnProcess, bin, port: await freePort(), storePath, configPath, pollMs: 20 })
   try {
     const result = await host.status()
     assert.equal(result.status, 'error')
     assert.equal(result.code, 'AGENT_CONFIG_CORRUPT')
+    if (process.platform === 'win32') assert.equal(exits, 1, 'retry must not race a failed Windows launch')
     assert.equal(await readFile(configPath, 'utf8'), corrupt)
     const backups = (await readdir(dir)).filter(name => name.startsWith('design-agent-config.json.corrupt-') && name.endsWith('.bak'))
     assert.equal(backups.length, 1)
@@ -225,6 +232,7 @@ test('issue #6014: design-agent-host fails closed with a backup alert on startup
     await assert.rejects(stat(path.join(dir, 'design-agent-pid.json')))
     const again = await host.status()
     assert.equal(again.code, 'AGENT_CONFIG_CORRUPT')
+    if (process.platform === 'win32') assert.equal(exits, 2)
     const backupsAgain = (await readdir(dir)).filter(name => name.startsWith('design-agent-config.json.corrupt-') && name.endsWith('.bak'))
     assert.equal(backupsAgain.length, 1, 'repeated startup failures must not duplicate quarantine backups')
   } finally {
