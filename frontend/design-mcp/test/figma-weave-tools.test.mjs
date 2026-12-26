@@ -578,8 +578,8 @@ test('weave_request_report validates the connected credit_usage schema and creat
   const requestWithId = await api.callTool('weave_request_report', {
     action: 'request', reportType: 'credit_usage', reportId: '11111111-1111-4111-8111-111111111111',
   })
-  assert.equal(requestWithId.error.code, UNSUPPORTED_REMOTE_CAPABILITY)
-  assert.equal(requestWithId.error.details.reportCreated, false)
+  assert.equal(requestWithId.error.code, 'invalid_params')
+  assert.match(requestWithId.error.message, /reportId/)
   const maxId = await api.callTool('weave_request_report', {
     action: 'status', reportType: 'credit_usage', reportId: 'ffffffff-ffff-ffff-ffff-ffffffffffff',
   })

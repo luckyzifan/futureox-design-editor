@@ -291,6 +291,9 @@ async function createSession(args, sessionId, call, facade, localWeave) {
   const read = await call('document.get', {})
   if (!isRecord(read) || typeof read.ok !== 'boolean') return failure('create_session', 'invalid_backend', 'Design API returned an invalid response')
   if (!read.ok) return { ...read, method: 'create_session' }
+  if (typeof read.documentId !== 'string' || !read.documentId.trim()) {
+    return failure('create_session', 'invalid_backend', 'Design API returned an invalid document identifier')
+  }
   const fileKey = fileKeyForDocument(read.documentId)
   if (args.fileKey !== fileKey) {
     return {
@@ -356,7 +359,7 @@ function weaveListToolsArgumentProblem(args) {
   return null
 }
 
-function reportArgumentsProblem(args) {
+function reportArgumentsProblem(args, local = false) {
   if (!isRecord(args)) return 'Tool arguments must be an object'
   const extra = Object.keys(args).filter(key => key !== 'sessionId' && !Object.hasOwn(REPORT_PROPERTIES, key))
   if (extra.length) return `Unknown arguments: ${extra.join(', ')}`
@@ -365,7 +368,10 @@ function reportArgumentsProblem(args) {
   if (args.action === undefined) return 'action is required'
   if (args.reportType === undefined) return 'reportType is required'
   if (typeof args.action !== 'string' || !REPORT_PROPERTIES.action.enum.includes(args.action)) return 'action must be one of request, status'
-  if (args.reportType !== REPORT_PROPERTIES.reportType.const) return 'reportType must be credit_usage'
+  if (args.reportType !== REPORT_PROPERTIES.reportType.const && !(local && args.reportType === 'local_diagnostics')) {
+    return local ? 'reportType must be credit_usage or local_diagnostics' : 'reportType must be credit_usage'
+  }
+  if (args.action === 'request' && Object.hasOwn(args, 'reportId')) return 'reportId is not allowed when action is request'
   if (args.startDate !== undefined && (typeof args.startDate !== 'string' || !REPORT_DATE.test(args.startDate))) return 'startDate has an invalid format'
   if (args.endDate !== undefined && (typeof args.endDate !== 'string' || !REPORT_DATE.test(args.endDate))) return 'endDate has an invalid format'
   if (args.startDate !== undefined && args.endDate !== undefined && args.startDate > args.endDate) return 'startDate must not be after endDate'
@@ -539,7 +545,7 @@ const localFields = new Map([
   ['weave_cancel_tool_run', ['toolId','recipeId','runId','runIds']],
   ['weave_run_model', ['modelId','input','acknowledgedCost','parameters']],
   ['weave_get_model_run_output', ['runId']],
-  ['weave_request_report', ['action','reportType','startDate','endDate','reportId','reason','message']],
+  ['weave_request_report', [...Object.keys(REPORT_PROPERTIES), 'reason', 'message']],
 ])
 
 function localAliasProblem(name,args) {
@@ -547,7 +553,12 @@ function localAliasProblem(name,args) {
   if (!allowed) return null
   const alias = ['toolId','modelId','runId','async','deferMs'].some(key=>Object.hasOwn(args,key)) ||
     (name === 'weave_run_tool' && isRecord(args.inputs)) ||
-    name === 'weave_request_report' || name === 'weave_upload_asset'
+    name === 'weave_request_report' || name === 'weave_upload_asset' || name === 'weave_cancel_tool_run'
+  if (name === 'weave_run_model') {
+    if (!isRecord(args.input)) return 'Model input must be an object'
+    if (args.parameters !== undefined && !isRecord(args.parameters)) return 'Model parameters must be an object'
+    if (args.acknowledgedCost !== undefined && !Number.isFinite(args.acknowledgedCost)) return 'Expected a finite cost'
+  }
   if (!alias) return null
   if (Object.keys(args).some(key=>key !== 'sessionId' && !allowed.includes(key))) return 'Unknown local tool argument'
   const id = value => typeof value === 'string' && value.trim().length > 0 && value.length <= 256
@@ -561,15 +572,16 @@ function localAliasProblem(name,args) {
   if (args.async !== undefined && typeof args.async !== 'boolean') return 'Expected a boolean async flag'
   if (args.deferMs !== undefined && (!Number.isSafeInteger(args.deferMs) || args.deferMs < 0 || args.deferMs > 5000)) return 'Invalid local delay'
   if (args.numberOfRuns !== undefined && (!Number.isSafeInteger(args.numberOfRuns) || args.numberOfRuns < 1 || args.numberOfRuns > 10)) return 'Invalid run count'
+  if ((name === 'weave_run_tool' || name === 'weave_cancel_tool_run') && !id(args.toolId ?? args.recipeId)) {
+    return 'A local tool identifier is required'
+  }
   if (name === 'weave_run_tool') {
-    if (!id(args.toolId ?? args.recipeId)) return 'A local tool identifier is required'
     if (args.inputs !== undefined && !isRecord(args.inputs)) {
       const schema = COMPATIBILITY.get(name).inputSchema.properties.inputs
       const problem = valueProblem(args.inputs,schema,'inputs')
       if (problem) return problem
     }
   }
-  if (name === 'weave_run_model' && !isRecord(args.input)) return 'Model input must be an object'
   if (args.assetData !== undefined && args.dataUrl !== undefined) return 'Conflicting asset sources'
   for (const key of ['fileName','mimeType','assetData','dataUrl','reason','message','action','reportType','startDate','endDate']) {
     if (args[key] !== undefined && typeof args[key] !== 'string') return key + ' must be a string'
@@ -722,18 +734,14 @@ export async function callCompatibilityTool({
   }
 
   if (name === 'weave_request_report') {
+    const fields = { ...args }
     if (localWeaveEnabled) {
-      if (args.reportType === 'credit_usage') {
-        const subset = { ...args }
-        delete subset.reason
-        delete subset.message
-        const problem = reportArgumentsProblem(subset)
-        if (problem) return failure(name, 'invalid_params', problem)
-      }
-      return weaveRuntime.requestReport(args, runtimeCtx.identity)
+      delete fields.reason
+      delete fields.message
     }
-    const problem = reportArgumentsProblem(args)
+    const problem = reportArgumentsProblem(fields, localWeaveEnabled)
     if (problem) return failure(name, 'invalid_params', problem)
+    if (localWeaveEnabled) return weaveRuntime.requestReport(args, runtimeCtx.identity)
   }
 
   const boundary = UNSUPPORTED[name]
