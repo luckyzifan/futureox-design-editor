@@ -22,6 +22,12 @@ export function backingCoversSettledSource(backing:ResidentAcknowledgement|undef
   target:{view:CanvasCamera;width:number;height:number},dpr:number){
   if(!backing || backing.preview || backing.previewGaps?.length || backing.dpr!==dpr ||
       backing.width!==target.width || backing.height!==target.height)return false
+  if(!Number.isFinite(dpr) || !(dpr>0) || !Number.isFinite(target.width) || !Number.isFinite(target.height) ||
+      !(target.width>0) || !(target.height>0) ||
+      !Number.isFinite(backing.view.zoom) || !Number.isFinite(target.view.zoom) ||
+      !(backing.view.zoom>0) || !(target.view.zoom>0) ||
+      !Number.isFinite(backing.view.x) || !Number.isFinite(backing.view.y) ||
+      !Number.isFinite(target.view.x) || !Number.isFinite(target.view.y))return false
   const ratio=backing.view.zoom/target.view.zoom
   const left=backing.view.x-target.view.x*ratio,top=backing.view.y-target.view.y*ratio
   return ratio>0 && ratio<=1 && left>=-1e-6 && top>=-1e-6 &&
@@ -37,6 +43,7 @@ export function improvesSourceZoom(previous:ResidentAcknowledgement|undefined, n
   pictureDensity?:number){
   if(!previous||(next.preview && !next.zoomUnderlay)||next.dpr!==previous.dpr||previous.width!==target.width||previous.height!==target.height||
       next.width!==target.width||next.height!==target.height||
+      !(previous.view.zoom>0)||!(next.view.zoom>0)||!(target.view.zoom>0)||
       next.view.zoom<previous.view.zoom||next.view.zoom>target.view.zoom||
       (next.view.zoom===previous.view.zoom && (next.view.x!==previous.view.x||next.view.y!==previous.view.y)))return false
   // A newer wheel event may already have arrived. An immutable frame can
@@ -273,7 +280,7 @@ export class SourceViewportPlanner {
     if(retry&&(retry.view.x!==view.x||retry.view.y!==view.y||retry.view.zoom!==view.zoom||retry.ratio!==dpr||retry.width!==width||retry.height!==height))this.coverageRetry=undefined
     if(this.previous && (this.previous.x!==view.x || this.previous.y!==view.y || this.previous.zoom!==view.zoom)) {
       this.zoomingOut=view.zoom<this.previous.zoom
-      if(this.zoomingOut)this.inwardRung=0
+      if(this.zoomingOut && this.inwardRung!==0){this.inwardRung=0;this.demands[1]=undefined}
       this.zoomingIn=view.zoom>this.previous.zoom
       if(this.zoomingIn){
         const delta=view.zoom-this.previous.zoom
@@ -286,15 +293,27 @@ export class SourceViewportPlanner {
     }
     this.previous={...view}
     const slot=moving?1:0,previous=this.demands[slot]
+    const dir=this.direction,focus=this.zoomFocus,mom=this.momentum
     const k0=view.x,k1=view.y,k2=view.zoom,k3=dpr,k4=width,k5=height,k6=Number(moving),k7=Number(this.zoomingOut),
-      k8=ceiling??0,k9=Number(continuousZoom),k10=window?.x??0,k11=window?.y??0,k12=window?.width??width,k13=window?.height??height
+      k8=ceiling??Number.NaN,k9=Number(continuousZoom),k10=window?1:0,k11=window?.x??0,k12=window?.y??0,
+      k13=window?.width??width,k14=window?.height??height,k15=Number(this.zoomingIn),
+      k16=dir?1:0,k17=dir?.previous.x??0,k18=dir?.previous.y??0,k19=dir?.previous.zoom??0,
+      k20=dir?.view.x??0,k21=dir?.view.y??0,k22=dir?.view.zoom??0,
+      k23=focus?1:0,k24=focus?.x??0,k25=focus?.y??0,
+      k26=mom?1:0,k27=mom?.vx??0,k28=mom?.vy??0,k29=mom?.lookaheadScale??0,
+      k30=Number(!!this.coverageRetry)
     if(previous){
       const pk=previous.key
       if(Object.is(pk[0],k0)&&Object.is(pk[1],k1)&&Object.is(pk[2],k2)&&Object.is(pk[3],k3)&&Object.is(pk[4],k4)&&
          Object.is(pk[5],k5)&&Object.is(pk[6],k6)&&Object.is(pk[7],k7)&&Object.is(pk[8],k8)&&Object.is(pk[9],k9)&&
-         Object.is(pk[10],k10)&&Object.is(pk[11],k11)&&Object.is(pk[12],k12)&&Object.is(pk[13],k13))return previous.value
+         Object.is(pk[10],k10)&&Object.is(pk[11],k11)&&Object.is(pk[12],k12)&&Object.is(pk[13],k13)&&
+         Object.is(pk[14],k14)&&Object.is(pk[15],k15)&&Object.is(pk[16],k16)&&Object.is(pk[17],k17)&&
+         Object.is(pk[18],k18)&&Object.is(pk[19],k19)&&Object.is(pk[20],k20)&&Object.is(pk[21],k21)&&
+         Object.is(pk[22],k22)&&Object.is(pk[23],k23)&&Object.is(pk[24],k24)&&Object.is(pk[25],k25)&&
+         Object.is(pk[26],k26)&&Object.is(pk[27],k27)&&Object.is(pk[28],k28)&&Object.is(pk[29],k29)&&
+         Object.is(pk[30],k30))return previous.value
     }
-    const key=[k0,k1,k2,k3,k4,k5,k6,k7,k8,k9,k10,k11,k12,k13]
+    const key=[k0,k1,k2,k3,k4,k5,k6,k7,k8,k9,k10,k11,k12,k13,k14,k15,k16,k17,k18,k19,k20,k21,k22,k23,k24,k25,k26,k27,k28,k29,k30]
     const value=this.compute(view,dpr,width,height,moving,ceiling,continuousZoom,window)
     this.demands[slot]={key,value};return value
   }

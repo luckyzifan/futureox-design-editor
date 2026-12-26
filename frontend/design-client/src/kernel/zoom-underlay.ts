@@ -112,11 +112,16 @@ export function focusTilesDuringZoom(
   const screenY = point.y >= 0 && point.y < size.height ? point.y : size.height / 2
   const worldX = (screenX - view.x) / view.zoom
   const worldY = (screenY - view.y) / view.zoom
-  const maxTiles = Math.max(1, Math.min(4, options?.maxTiles ?? 4))
-  const side = Math.max(64, options?.side ?? 256)
+  if (!Number.isFinite(worldX) || !Number.isFinite(worldY)) return []
+  const rawMaxTiles = options?.maxTiles
+  const maxTiles = Math.max(1, Math.min(4,
+    typeof rawMaxTiles === 'number' && Number.isFinite(rawMaxTiles) ? Math.floor(rawMaxTiles) : 4))
+  const rawSide = options?.side
+  const side = Math.max(64,
+    typeof rawSide === 'number' && Number.isFinite(rawSide) ? rawSide : 256)
   // Radius of the 2×2 focal window in world units (~half of 2 * side device px).
   const firstZoom = tiles[0]?.zoom ?? 0
-  if (!(firstZoom > 0)) return []
+  if (!(firstZoom > 0) || !Number.isFinite(firstZoom)) return []
   const halfPatchWorld = side / firstZoom
   const patchLeft = worldX - halfPatchWorld
   const patchTop = worldY - halfPatchWorld

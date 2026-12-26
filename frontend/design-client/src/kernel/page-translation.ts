@@ -1,5 +1,5 @@
 import type { CanvasCamera } from '../canvas-camera'
-import type { Bounds, DesignDocument, Matrix } from '../model'
+import type { Bounds, DesignDocument, DesignNode, Matrix } from '../model'
 import { projectedIds, projectedNode, projectionRoot } from '../immutable-document'
 import { validColor } from '../color'
 import { boardViewportBounds, clippedBoardSource, containsBoardSource, sameBoardViewport, visibleBoardSource, type BoardViewport } from './clipped-board-drag'
@@ -33,9 +33,12 @@ function transformPatchOnly(patch: object | undefined) {
   return true
 }
 function validTranslationTransform(after: readonly number[], before: readonly number[]) {
-  if (after.length !== 6) return false
-  for (let i = 0; i < 6; i++) if (i in after && !Number.isFinite(after[i])) return false
-  for (let i = 0; i < 4; i++) if (i in after && after[i] !== before[i]) return false
+  if (!after || after.length !== 6 || !before || before.length !== 6) return false
+  for (let i = 0; i < 6; i++) {
+    if (!Object.hasOwn(after, i) || typeof after[i] !== 'number' || !Number.isFinite(after[i])) return false
+    if (!Object.hasOwn(before, i) || typeof before[i] !== 'number' || !Number.isFinite(before[i])) return false
+  }
+  for (let i = 0; i < 4; i++) if (after[i] !== before[i]) return false
   return true
 }
 
@@ -705,7 +708,7 @@ const coveredBoard = !!board && (this.active && !!this.board || boardTilesCover(
     const id = this.plan?.ids[0]
     const before = id && this.plan ? projectedNode(this.plan.document, id)?.transform : undefined
     const after = id ? projectedNode(document, id)?.transform : undefined
-    if (!before || !after || after.length !== 6 || before.slice(0, 4).some((value, index) => value !== after[index])) return
+    if (!before || !after || !validTranslationTransform(after, before)) return
     return { x: after[4] - before[4], y: after[5] - before[5] }
   }
   /** Nearest whole device pixel of a covered clipped pose. The committed
@@ -736,18 +739,31 @@ export function isolatedSrgbBoard(document: DesignDocument, pageId: string, id: 
   return proof?.srgb ? proof.box : undefined
 }
 
+function hasVisibleBoardStroke(n: DesignNode): boolean {
+  if (n.strokeWeights?.some(w => !(w <= 0))) return true
+  return n.strokes.some(s =>
+    s.visible && (
+      !(s.width <= 0) ||
+      (s.sideWeights?.some(w => !(w <= 0)) ?? false)
+    ),
+  )
+}
+
 function opaqueBoardProof(document: DesignDocument, roots: string[], id: string, allowSrgb: boolean) {
   if (!roots.includes(id)) return
   const boxes = roots.map(key => {
     const n = projectedNode(document, key), m = n.transform
-    if (n.kind !== 'frame' || !n.clip || n.blend !== 'normal' || n.mask || (allowSrgb && n.spatial) ||
+    if (n.kind !== 'frame' || !n.clip || n.blend !== 'normal' || n.mask || n.spatial ||
       m[0] !== 1 || m[1] !== 0 || m[2] !== 0 || m[3] !== 1 ||
-      n.effects.some(e => e.visible) || n.strokes.some(s => s.visible && s.width > 0)) return undefined
+      !Number.isFinite(m[4]) || !Number.isFinite(m[5]) || !Number.isFinite(n.width) || !Number.isFinite(n.height) ||
+      n.effects.some(e => e.visible) || hasVisibleBoardStroke(n)) return undefined
     return { x: m[4], y: m[5], width: n.width, height: n.height }
   })
   if (boxes.some(box => !box)) return
-  const n = projectedNode(document, id), box = boxes[roots.indexOf(id)]!
-  if (n.opacity !== 1 || n.radii.some(r => r !== 0)) return
+  const n = projectedNode(document, id), box = boxes[roots.indexOf(id)]
+  if (!box || n.opacity !== 1 || n.radii.some(r => r !== 0) ||
+    (n.cornerRadius !== undefined && n.cornerRadius !== 0) ||
+    (n.smoothing !== undefined && n.smoothing !== 0)) return
   const solids = n.fills.filter(p => p.kind === 'solid').filter(p => p.visible && p.opacity === 1 && p.blend === 'normal')
   const hex = solids.some(p => /^#[\da-f]{6}$/i.test(p.color))
   const srgb = !hex && allowSrgb && solids.some(p => {
