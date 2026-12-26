@@ -20,3 +20,9 @@
 .canvas[data-native-motion-active="1"] [data-native-motion-staging]:not([hidden]) {
   will-change: transform;
 }
+
+/* Keep the title/grid SVG on its own compositor layer for the gesture.
+   Its descendants stay in the geometry of the last React render. */
+.canvas[data-native-motion-active="1"] svg.stage {
+  will-change: transform;
+}

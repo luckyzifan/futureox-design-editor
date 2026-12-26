@@ -94,7 +94,7 @@ export function ResidentCompositeSurface(props: {
   overviewPresentation?: RefObject<ProjectedPageOverview | undefined>
   panBacking?:PanPreviewBacking
   overlay?: SurfaceProps['overlay']
-  onPresented?: (frame: ResidentAcknowledgement, source?: PresentedFrame, device?: ViewportPreviewDevice) => void
+  onPresented?: (frame: ResidentAcknowledgement, source?: PresentedFrame, device?: ViewportPreviewDevice, projectedOnly?: boolean) => void
   /** Actual queued page/movement composition, retaining the source objects.
    * This is not a GPU completion or a rendered-pixel quality certificate. */
   onCompositeItems?: (items: readonly CompositeItem[]) => void
@@ -131,7 +131,7 @@ export function ResidentCompositeSurface(props: {
   const deferredZoomSubmission = useRef(false)
   const deferredPanBacking = useRef(false)
   const lastPublishedProjection = useRef<{ backing: ResidentAcknowledgement; x: number; y: number; zoom: number } | undefined>(undefined)
-  const panDelivery = useRef<{handle:number; client:KernelClient; frame:ResidentAcknowledgement; source?:PresentedFrame; device?:ViewportPreviewDevice}|undefined>(undefined)
+  const panDelivery = useRef<{projectedOnly:boolean; handle:number; client:KernelClient; frame:ResidentAcknowledgement; source?:PresentedFrame; device?:ViewportPreviewDevice}|undefined>(undefined)
   const presentation = useLazyRef(() => new ResidentPresentation())
   const actualPresentation=useRef<ResidentAcknowledgement|undefined>(undefined)
   const acceptedChrome=useRef<{source:PresentedFrame;actual:ResidentAcknowledgement;client:KernelClient}|undefined>(undefined)
@@ -187,7 +187,7 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
     if (sameDoc && p.panGestureActive && projected.active && projected.changed && !nativePanCovers) {
       lastPublishedProjection.current = { backing: backing.actual, x: projected.view.x, y: projected.view.y, zoom: projected.view.zoom }
       const actual = { ...backing.actual, view: projected.view, width: p.width, height: p.height, dpr: p.dpr, preview: true }
-      publishCameraFrame(actual, { ...backing.source, view: projected.view, width: p.width, height: p.height, pixelRatio: p.dpr, preview: true }, backing.device)
+      publishCameraFrame(actual, { ...backing.source, view: projected.view, width: p.width, height: p.height, pixelRatio: p.dpr, preview: true }, backing.device, projection.nativeProjected)
     }
   }
   const projectLivePanRef = useRef(projectLivePan)
@@ -197,23 +197,29 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
     if(panDelivery.current)cancelAnimationFrame(panDelivery.current.handle)
     panDelivery.current=undefined
   }
-  const publishCameraFrame = (frame: ResidentAcknowledgement,source?: PresentedFrame,device?: ViewportPreviewDevice) => {
+  const publishCameraFrame = (frame: ResidentAcknowledgement,source?: PresentedFrame,device?: ViewportPreviewDevice, projectedOnly=false) => {
     const p=latest.current
     if (import.meta.env.VITE_DESIGN_PAN_COALESCE_ACK !== '0' && p.panGestureActive && !frame.interaction && source) {
       const existing=panDelivery.current
-      if(existing){Object.assign(existing,{client:p.client,frame,source,device});return}
+      if (existing) {
+        // A real worker receipt in this batch must still run the full
+        // tile/device handoff, even if a later pose supersedes its view.
+        existing.projectedOnly &&= projectedOnly
+        Object.assign(existing,{client:p.client,frame,source,device})
+        return
+      }
       const handle=requestAnimationFrame(()=>{
         const delivered=panDelivery.current,next=latest.current
         panDelivery.current=undefined
         const owner=delivered?.source
         if (delivered?.client===next.client && owner && next.panGestureActive && owner.document===next.sourceDocument &&
-            owner.pageId===next.pageId && owner.epoch===next.presentation?.epoch) next.onPresented?.(delivered.frame,owner,delivered.device)
+            owner.pageId===next.pageId && owner.epoch===next.presentation?.epoch) next.onPresented?.(delivered.frame,owner,delivered.device,delivered.projectedOnly)
       })
-      panDelivery.current={handle,client:p.client,frame,source,device}
+      panDelivery.current={handle,client:p.client,frame,source,device,projectedOnly}
       return
     }
     cancelPanDelivery()
-    p.onPresented?.(frame,source,device)
+    p.onPresented?.(frame,source,device,projectedOnly)
   }
   const sameBackingContract = (p: typeof props, backing: typeof acceptedCamera.current): boolean =>
     atomicCanvas.current && !!backing &&
@@ -363,7 +369,7 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
         // This receipt describes a DOM projection of previously accepted pixels,
         // not a new worker submission. Exact readiness explicitly excludes it.
         const actual={...camera.actual,view:projected.view,width:p.width,height:p.height,dpr:p.dpr,preview:true}
-        publishCameraFrame(actual,{...camera.source,view:projected.view,width:p.width,height:p.height,pixelRatio:p.dpr,preview:true},camera.device)
+        publishCameraFrame(actual,{...camera.source,view:projected.view,width:p.width,height:p.height,pixelRatio:p.dpr,preview:true},camera.device, cameraProjection.current?.nativeProjected)
       }
     } else {
       lastPublishedProjection.current = undefined

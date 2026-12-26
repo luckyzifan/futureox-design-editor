@@ -374,10 +374,8 @@ export function ProgressiveSurfaceImpl(
   /** Active viewport-distance/frame-budget fill scheduler (tile-scheduler).
    * Replaced per render request; cancelled when the plan is superseded. */
   const activeFill = useRef<TileFillScheduler | null>(null)
-  /** Last scheduler counter snapshot for the telemetry data attributes. */
   const scheduleCounters = useRef<TileFillCounters | null>(null)
-  /** Failed payloads remain incomplete. Keep the previous complete frame until
-   * a retry or another backend supplies every requested tile. */
+  // Retain the last complete frame across failed payloads.
   const failedTiles = useRef(new Set<string>())
   const commitReady = () => {
     const plan = activePlan.current
@@ -397,9 +395,7 @@ export function ProgressiveSurfaceImpl(
       setDisplayed(previous => previous?.key === plan.key && previous.document === doc &&
         [...residents].every(([key, value]) => previous.residents.get(key) === value)
         ? previous : { ...plan, residents, settleMilliseconds })
-      // After an atomic resize/DPR swap the old full frame no longer needs
-      // protection. Retire history now, rather than retaining a large-monitor
-      // allocation above the new viewport's allowance until another delivery.
+      // Retire the old backing after an atomic resize or DPR swap.
       const budget = displayTileBudget(plan.width, plan.height, plan.samplingDensity, plan.managed)
       const previousBacking = nativePageBacking.current
       if (previousBacking && (previousBacking.contract !== contract ||
@@ -1461,8 +1457,6 @@ export function ProgressiveSurfaceImpl(
       return () => { releaseSchedule() }
     }
     const scheduleKey = navigationSchedulePending.current
-    // Hold only a covered, in-motion preview. Changes in pose, content,
-    // visibility or gesture ownership enter the normal scheduling path.
     const covered = import.meta.env.VITE_DESIGN_SHARED_MOTION === '1' && !scheduleKey &&
       (props.panGestureActive || navigationZoom.active) && !preflightSync.current && syncedDoc.current === doc &&
       displayed?.document === doc && displayed.revision === contract.revision && nativeProjectionCovers(tilesHost.current, requestedView, !props.panGestureActive && navigationZoom.zoomingOut === true)
@@ -4549,7 +4543,16 @@ export function ProgressiveSurfaceImpl(
           allowPageTranslation={!props.grid&&!props.checkerboard&&!props.pixelPreview}
           interaction={navigationZoom.active ? undefined : props.interaction?{...props.interaction,navigating:cameraMoving}:undefined} pageId={pageId} rasterProfile={rasterProfile} backend={backend}
           settledDocument={fullPlanReady ? doc : undefined}
-          onPresented={(frame,source,device?: ViewportPreviewDevice)=>{
+          onPresented={(frame,source,device?: ViewportPreviewDevice,projectedOnly)=>{
+            if (projectedOnly && source?.preview && frame.preview && !frame.interaction && source.document === doc &&
+                source.pageId === pageId && source.epoch === (props.presentationEpoch ?? 0) && !props.commandCamera &&
+                !renderDiagnostics.recording && !presentationWaiters.current.length && !nativeNavigationHandoff.current &&
+                nativeProjectionCovers(tilesHost.current,frame.view)) {
+              // Immutable camera samples cannot install tiles or retire a device.
+              acknowledged.current = {...frame, ids:new Set(frame.ids)}
+              props.onPresentation?.(source)
+              return
+            }
             observeBacking(source)
             const deviceKey = viewportPreviewDeviceKey(device), c = client.current, ids = new Set(frame.ids)
             if (deviceKey && device?.client === c) {
@@ -4579,7 +4582,6 @@ export function ProgressiveSurfaceImpl(
                 }
               }
               previewDevice.current = { client: c, key: deviceKey }
-              // Retire stale owners only. Unacknowledged incoming tiles have no device yet.
               if (stale) dropTiles((_key, tile) => tile.residentDevice?.client === c && tile.residentDevice.key !== deviceKey)
               if (changed) setTiles(new Map(tileRef.current))
               const capture = nativeNavigationHandoff.current
@@ -4591,7 +4593,6 @@ export function ProgressiveSurfaceImpl(
               }
             }
             if (renderDiagnostics.recording) {
-              // Acknowledged texture density alone does not certify output quality.
               const densities = [...tileRef.current.values()]
                 .filter(tile => tile.gpuTile !== undefined && ids.has(tile.gpuTile))
                 .map(tile => tile.zoom)
@@ -4617,8 +4618,7 @@ export function ProgressiveSurfaceImpl(
                 previewReplacement.previewSource.precision === previewPrecision && previewReplacement.previewSource.profile === rasterProfile &&
                 previewReplacement.previewSource.generation === coverageGeneration.current &&
                 tileRef.current.get(previewReplacement.key) === previewReplacement && ready.current.has(previewReplacement.key)) {
-              // ACK owns the publication and retirement boundary. A raced
-              // exact completion is never downgraded back to a preview.
+              // Never downgrade an exact completion on a late preview ACK.
               setDisplayed(previous => previous?.document === doc && previous.revision === contract.revision &&
                 !previous.preview ? previous : replacementFrame)
             }

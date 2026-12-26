@@ -177,6 +177,26 @@ export function cameraSample(
   return { kind: 'apply', dx, dy, ratio }
 }
 
+// During native projection the SVG root already carries the delta from
+// React's camera. Applying it to each world and screen group as well moves
+// titles twice and invalidates their paint on every input.
+const projections = new WeakMap<SVGSVGElement, object>()
+const stageWriters = new WeakMap<SVGSVGElement, (active: boolean) => void>()
+
+export function setStageProjection(stage: SVGSVGElement, owner: object, active: boolean) {
+  const previous = projections.get(stage)
+  if (active) {
+    if (previous === owner) return true
+    projections.set(stage,owner)
+    if (!previous) stageWriters.get(stage)?.(true)
+  } else if (previous) {
+    if (previous !== owner) return false
+    projections.delete(stage)
+    stageWriters.get(stage)?.(false)
+  }
+  return true
+}
+
 /** One group lookup per mounted stage generation, even for a 120 Hz input
  * burst. The observer ignores our own transform writes. Drain queued records
  * as well as callback invalidations before using a group's cached origin. */
@@ -184,10 +204,24 @@ export function cameraStageWriter() {
   let owner: SVGSVGElement | null = null
   let observer: MutationObserver | undefined
   let groups: { el: SVGGElement; space: 'screen' | 'world'; x: number; y: number }[] | undefined
+  let latest: {rendered: Parameters<typeof cameraGroupTransform>[1]; shown: Parameters<typeof cameraGroupTransform>[2]} | undefined
   const invalidate = () => { groups = undefined }
+  function handoff(active: boolean) {
+    if (!owner || !latest) return
+    const {rendered,shown} = latest
+    // A simultaneous React render can already have replaced the camera.
+    // A detached writer may never overwrite that new geometry.
+    const style = owner.style
+    if (parseFloat(style.getPropertyValue('--canvas-chrome-x')) !== rendered.x ||
+        parseFloat(style.getPropertyValue('--canvas-chrome-y')) !== rendered.y ||
+        Number(style.getPropertyValue('--canvas-chrome-zoom')) !== rendered.zoom) return
+    write(owner,rendered,active ? rendered : shown)
+  }
   function dispose() {
     observer?.disconnect()
     observer = undefined
+    if (owner && stageWriters.get(owner) === handoff) stageWriters.delete(owner)
+    latest = undefined
     owner = null
     invalidate()
   }
@@ -196,6 +230,7 @@ export function cameraStageWriter() {
     if (stage !== owner) {
       dispose()
       owner = stage
+      if (stage && import.meta.env?.VITE_DESIGN_SHARED_MOTION === '1') stageWriters.set(stage,handoff)
       const Observer = stage?.ownerDocument.defaultView?.MutationObserver
       if (stage && Observer) {
         observer = new Observer(invalidate)
@@ -204,6 +239,14 @@ export function cameraStageWriter() {
       }
     }
     if (!stage) return
+    if (import.meta.env?.VITE_DESIGN_SHARED_MOTION === '1') {
+      latest = { rendered, shown }
+      if (projections.has(stage)) return
+    }
+    write(stage,rendered,shown)
+  }
+  function write(stage: SVGSVGElement, rendered: Parameters<typeof cameraGroupTransform>[1],
+    shown: Parameters<typeof cameraGroupTransform>[2]) {
     if (!observer || observer.takeRecords().length) invalidate()
     groups ??= Array.from(stage.querySelectorAll<SVGGElement>('[data-canvas-camera-pan]'), el => ({
       el, space: el.dataset.canvasCameraPan === 'screen' ? 'screen' as const : 'world' as const,

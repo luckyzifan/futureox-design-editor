@@ -1,3 +1,4 @@
+import { setStageProjection } from '../canvas-camera-free'
 import { followNativeProjection, nativeZoomSupplies } from './native-motion-projection'
 import { validColor } from '../color'
 import type { CanvasCamera } from '../canvas-camera'
@@ -362,6 +363,7 @@ export class CameraReprojection {
     if (!stage || !stage.isConnected) {
       const found = this.canvas.closest('[data-testid="canvas"]')?.querySelector('svg.stage')
       stage = found && 'style' in found ? (found as SVGSVGElement) : null
+      if (this.cachedStage && this.cachedStage !== stage) setStageProjection(this.cachedStage, this, false)
       this.cachedStage = stage
       this.stagePose = undefined
     }
@@ -370,6 +372,11 @@ export class CameraReprojection {
     if (style.transformOrigin !== '0px 0px') style.transformOrigin = '0px 0px'
     const chromeZoom = Number(style.getPropertyValue('--canvas-chrome-zoom'))
     const scale = shown && chromeZoom > 0 ? shown.zoom / chromeZoom : 0
+    if (import.meta.env?.VITE_DESIGN_SHARED_MOTION === '1') {
+      if (!shown || !(scale > 0 && scale <= 16)) {
+        if (!setStageProjection(stage,this,false)) return
+      } else if (this.nativeProjected) setStageProjection(stage,this,true)
+    }
     const previous = this.stagePose
     // Input, React and worker acknowledgements can all visit the same pose.
     // CSSOM serializes calc() expressions. Compare the browser's own value,
@@ -393,8 +400,10 @@ export class CameraReprojection {
     if (!stage || !stage.isConnected) {
       const found = this.canvas.closest('[data-testid="canvas"]')?.querySelector('svg.stage')
       stage = found && 'style' in found ? (found as SVGSVGElement) : null
+      if (this.cachedStage && this.cachedStage !== stage) setStageProjection(this.cachedStage,this,false)
       this.cachedStage = stage
     }
+    if (stage && !setStageProjection(stage,this,false)) return
     if (stage && stage.style.transform !== '') stage.style.transform = ''
     this.stagePose = undefined
   }
@@ -402,5 +411,5 @@ export class CameraReprojection {
     this.occluded = undefined
     this.nativeProjected = false
     if (import.meta.env?.VITE_DESIGN_SHARED_MOTION === '1') followNativeProjection(this.canvas)
-    this.pose = undefined; this.width = undefined; this.height = undefined; this.cachedStage = null; this.history.dispose(); this.cancelZoomJumpTask?.(); this.cancelZoomJumpTask = undefined; clearTimeout(this.zoomTimer);clearTimeout(this.zoomHold);this.zoomTimer=this.zoomHold=undefined;this.zooming=false;this.displayedView=undefined;this.heldRequest=undefined;this.heldOutward=false;this.heldCommandJump=false;this.displayedBacking=undefined;this.lastRawGapBackground=undefined;this.lastValidGapColor='#f5f5f5';this.gaps.forEach(gap => gap?.remove()); this.gaps = []; this.gapBoxes = []; this.gapColors = []; this.canvas.style.transform = ''; this.canvas.style.visibility = ''; this.canvas.style.imageRendering = ''; this.syncStageTransform() }
+    this.pose = undefined; this.width = undefined; this.height = undefined; this.history.dispose(); this.cancelZoomJumpTask?.(); this.cancelZoomJumpTask = undefined; clearTimeout(this.zoomTimer);clearTimeout(this.zoomHold);this.zoomTimer=this.zoomHold=undefined;this.zooming=false;this.displayedView=undefined;this.heldRequest=undefined;this.heldOutward=false;this.heldCommandJump=false;this.displayedBacking=undefined;this.lastRawGapBackground=undefined;this.lastValidGapColor='#f5f5f5';this.gaps.forEach(gap => gap?.remove()); this.gaps = []; this.gapBoxes = []; this.gapColors = []; this.canvas.style.transform = ''; this.canvas.style.visibility = ''; this.canvas.style.imageRendering = ''; this.syncStageTransform(); this.cachedStage = null }
 }
