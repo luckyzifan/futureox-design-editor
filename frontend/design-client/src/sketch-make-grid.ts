@@ -94,9 +94,10 @@ export function makeGridTargetIsCurrent(editor: Editor, target: MakeGridTarget) 
 }
 
 export function validMakeGridOptions(target: MakeGridTarget, options: MakeGridOptions) {
-  const { rows, columns, gapX, gapY } = options, { existing } = target.source
+  const { rows, columns, gapX, gapY } = options, { existing, cellWidth, cellHeight, originX, originY } = target.source
   return Number.isInteger(rows) && Number.isInteger(columns) && rows >= existing.rows && columns >= existing.columns &&
-    rows * columns <= MAX_GRID_CELLS && Number.isFinite(gapX) && Number.isFinite(gapY)
+    rows * columns <= MAX_GRID_CELLS && [gapX, gapY, originX + (columns - 1) * (cellWidth + gapX),
+      originY + (rows - 1) * (cellHeight + gapY)].every(value => Number.isFinite(value) && Math.abs(value) <= 1e7)
 }
 
 /** Canvas handles adjust the live preview only; the document is untouched
@@ -136,6 +137,9 @@ function expandGridSections(draft: DesignDocument, before: DesignDocument, paren
     const width = Math.max(outer.width + expandLeft, content.x + expandLeft + content.width + trailingX)
     const height = Math.max(outer.height + expandTop, content.y + expandTop + content.height + trailingY)
     if (expandLeft > 1e-6 || expandTop > 1e-6) {
+      // Left/top growth rebases every direct child. Abort the transaction
+      // before moving a locked sibling, including in an enclosing section.
+      if (oldChildren?.some(child => child.locked)) throw new Error('Cannot shift locked layers to expand a section')
       const nextTransform = multiply(outer.transform, translate(-expandLeft, -expandTop))
       if (outer.bindings) {
         const next = { ...outer.bindings }

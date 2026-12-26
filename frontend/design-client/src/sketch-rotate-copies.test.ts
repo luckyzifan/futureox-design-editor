@@ -132,3 +132,26 @@ test('an absolutely positioned child inside a stack can rotate copies', () => {
   expect(applySketchRotateCopies(editor, target!, 2)?.status).toBe('committed')
   expect(editor.state.selection).toHaveLength(3)
 })
+
+test('#7673 out-of-range pivot does not create a rotation transaction',()=>{
+  const {editor,nodes}=editorWith()
+  editor.select([nodes[0].id])
+  const target=rotateCopiesTarget(editor)!, before=editor.authoredDocument
+  expect(applySketchRotateCopies(editor,target,2,{x:1e10,y:1})).toBeUndefined()
+  expect(editor.authoredDocument).toBe(before)
+})
+
+test('#7673 a failed mask combination restores visibility of every hidden copy', async()=>{
+  const {combineMaskCopies}=await import('./sketch-rotate-copies')
+  const doc=blank('Locked mask parent'), parent=node('frame'), source=node('rectangle'), copy=node('rectangle')
+  parent.locked=true
+  source.mask=true
+  source.maskType='shape'
+  source.visible=copy.visible=false
+  parent.children=[source.id,copy.id]
+  doc.nodes={[parent.id]:parent,[source.id]:source,[copy.id]:copy}
+  doc.pages[0].children=[parent.id]
+  expect(combineMaskCopies(doc,structuredClone(doc),source.id,[copy.id],[copy.id])).toEqual([source.id,copy.id])
+  expect(source.mask).toBe(true)
+  expect([source.visible,copy.visible]).toEqual([false,false])
+})

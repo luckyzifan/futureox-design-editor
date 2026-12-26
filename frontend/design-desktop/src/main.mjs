@@ -8,7 +8,7 @@ import { desktopText, detectSystemLocale, readInterfaceLocale, writeInterfaceLoc
 import { readInterfaceAppearance, writeInterfaceAppearance } from './appearance-preference.mjs'
 import { RecentDocumentsStore, recentMenuItemLabel } from './recent-documents.mjs'
 import { applyEditHistoryMenuLabels, applyFigmaMenuState, applySketchMenuState, buildViewMenu, editorMenuCommands, indexEditorMenuItems } from './application-menu.mjs'
-import { parseEditHistory, parseEditorMenuState, parseFigmaReviewVisibility, parseFigmaViewOptions, parseInterfaceModeUpdate, parseShortcutProfile, parseSketchViewOptions, parseSmartLayoutPause, sameEditHistory } from './interface-menu-state.mjs'
+import { parseEditHistory, parseEditorMenuState, parseFigmaReviewVisibility, parseFigmaViewOptions, parseInterfaceModeUpdate, parseShortcutOverrides, parseShortcutProfile, parseSketchViewOptions, parseSmartLayoutPause, sameEditHistory } from './interface-menu-state.mjs'
 import { applySketchMenuCapabilities } from './sketch-menu-gating.mjs'
 import { buildApplicationMenuTemplate, linuxCommandMenu } from './app-menu-template.mjs'
 import { createDesktopPluginHost } from './ipc-plugin-handlers.mjs'; import { safeModeRequested } from './safe-mode.mjs'
@@ -34,7 +34,7 @@ import { HOST_ERROR_LOG_DIRECTORY, configureHostErrorLog, hostErrorLogEnabled, r
 import { CLOSE_SAVE_TIMEOUT_MS, armForceExitWatchdog, attachPeerParentDisconnectGuard, attachWindowLifecycleWatchdog, classifyHostErrorCode, configureLocalCrashReporter, createChildProcessGoneHandler, createHostSubprocessDiagnostics, createLifecycleLogger, createSecondaryRendererGoneReporter, installSignalTerminationHandler, runShutdownStages } from './lifecycle-watchdog.mjs'
 import { normalizeDiagnosticSeverity } from './diagnostic-store.mjs'
 import { createHostDiagnosticLog } from './host-diagnostic-log.mjs'
-import { forwardNativeEditorShortcut, isMappedFigmaKeyboardLayout, isNativeShortcutCombo } from './keyboard-shortcuts.mjs'
+import { forwardNativeEditorShortcut, isMappedFigmaKeyboardLayout } from './keyboard-shortcuts.mjs'
 import { registerAutomationBridge } from './automation-bridge.mjs'
 import { desktopMcpClientConfig, startDesktopFigmaMcp } from './figma-mcp-host.mjs'; import { startDesktopSketchMcp } from './sketch-mcp-host.mjs'
 import { writeFileAtomic } from './atomic-replace.mjs'
@@ -545,7 +545,7 @@ async function createSessionBackend(config) {
   }
 }
 const workspaceRoots = new WorkspaceRoots({
-  profileRoot: app.getPath('userData'), dialog: fileDialog, messageBox: hostMessageBox, getWindow: () => window,
+  profileRoot: app.getPath('userData'), primaryProfileRoot: primaryUserData, dialog: fileDialog, messageBox: hostMessageBox, getWindow: () => window,
   getLocale: () => interfaceLocale,
   canSwitch: () => peerWindowId === undefined && localChildren.size === 0 && pendingPeerLaunches === 0,
   // A workspace switch probes the candidate while the current session stays open.
@@ -1277,16 +1277,7 @@ register('set-shortcut-recording', value => {
   return { status: 'ok' }
 }, false)
 register('set-shortcut-overrides', value => {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new TypeError('Unsupported shortcut overrides')
-  const entries = Object.entries(value)
-  if (entries.length > 128) throw new RangeError('Too many shortcut overrides')
-  const next = {}
-  for (const [command, combo] of entries) {
-    if (!/^[a-z][a-z0-9-]{1,64}$/.test(command) || typeof combo !== 'string' || !isNativeShortcutCombo(combo)) {
-      throw new TypeError('Invalid shortcut override entry')
-    }
-    next[command] = combo
-  }
+  const next = parseShortcutOverrides(value)
   const changed = Object.keys(next).length !== Object.keys(shortcutOverrides).length ||
     Object.entries(next).some(([command, combo]) => shortcutOverrides[command] !== combo)
   shortcutOverrides = next

@@ -155,6 +155,7 @@ export function combineMaskCopies(
   const maskChain = source.maskChain
   const sketchFade = source.sketchFade !== undefined ? cloneValue(source.sketchFade) : undefined
   const wasVisible = source.visible
+  const revealed: string[] = []
   const originalName = source.name
   const originalFills = cloneValue(source.fills)
   const originalStrokes = cloneValue(source.strokes)
@@ -177,7 +178,7 @@ export function combineMaskCopies(
     delete item.maskType
     delete item.maskChain
     delete item.sketchFade
-    if (!wasVisible) item.visible = true
+    if (!wasVisible && !item.visible) { revealed.push(id); item.visible = true }
   }
 
   try {
@@ -284,7 +285,7 @@ export function combineMaskCopies(
     if (maskType !== undefined) source.maskType = maskType
     if (maskChain !== undefined) source.maskChain = maskChain
     if (sketchFade !== undefined) source.sketchFade = sketchFade
-    source.visible = wasVisible
+    for (const id of revealed) if (draft.nodes[id]) draft.nodes[id].visible = false
     return memberIds
   }
 }
@@ -297,7 +298,7 @@ export function applySketchRotateCopies(editor: Editor, target: SketchRotateCopi
   const protectedScope = createProtectedNodeScope(target.document)
   if (isProtectedPage(target.document, target.page) ||
       target.roots.some(id => protectedNodeReason(target.document, id, protectedScope) !== null)) return
-  if (!Number.isFinite(center.x) || !Number.isFinite(center.y)) return
+  if (![center.x,center.y].every(value => Number.isFinite(value) && Math.abs(value) <= 1e7)) return
   const step = 360 / (copies + 1)
   const hasMaskRoot = target.roots.some(id => !!target.document.nodes[id]?.mask)
   // Sketch keeps the original in the resulting selection with its copies.
