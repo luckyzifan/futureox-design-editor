@@ -35,7 +35,7 @@ pub(super) struct Sources {
 #[cfg(windows)]
 impl Sources {
     pub(super) fn for_adapter(mut self, info: &wgpu::AdapterInfo) -> Result<Self, &'static str> {
-        if info.backend == wgpu::Backend::Vulkan
+        if matches!(info.backend, wgpu::Backend::Vulkan | wgpu::Backend::Dx12)
             && info.vendor == 0x8086
             && info.device_type == wgpu::DeviceType::IntegratedGpu
         {
@@ -611,6 +611,28 @@ fn fxc_samples(source: &mut String) -> Result<(), &'static str> {
     source.replace_range(begin..end, "{");
     let at = begin + source[begin..].find("i<31u;").ok_or(INVALID)?;
     source.replace_range(at..at + "i<31u;".len(), "i<u32(u(63).w)+12u;");
+    compact_backdrop(source)
+}
+
+// The first mode-26 branch is inside the exact float dispatch. The byte
+// and legacy branches retain their own sampling and rounding contracts.
+fn compact_backdrop(source: &mut String) -> Result<(), &'static str> {
+    let shade = source.find("fn shade(").ok_or(INVALID)?;
+    let exact = shade + source[shade..].find("if(u(60).x>0.5){").ok_or(INVALID)?
+        + "if(u(60).x>0.5){".len();
+    let (cases, _) = take_block(&source[exact..])?;
+    let mode = "if(mode==26){";
+    let start = exact + cases.find(mode).ok_or(INVALID)? + mode.len();
+    let (body, _) = take_block(&source[start..])?;
+    if !source.contains("const SMP_POINT_INSTRUMENT:i32=0;")
+        || !body.starts_with("let q=rotatedBackdropPoint(p);if(u(13).y>0.5){let s=smp(sourceA,q,u(1));")
+        || !body.contains("if(u(13).w>0.5){let c=at(sourceB,p,u(2)).a;return mulRN4(s,vec4<f32>(mulRN(c,c)));}")
+        || !body.ends_with("return meanFourRN(smp(sourceA,q,u(1)),smp(sourceB,q,u(2)),smp(sourceC,q,u(3)),smp(sourceD,q,u(1)));")
+    {
+        return Err(INVALID);
+    }
+    source.replace_range(start..start + body.len(), "return fxcBackdrop(p);");
+    source.insert_str(shade, include_str!("../dx12/fxc-backdrop.wgsl"));
     Ok(())
 }
 

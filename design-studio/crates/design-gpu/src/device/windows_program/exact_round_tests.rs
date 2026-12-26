@@ -32,6 +32,11 @@ fn rounding_is_scoped_to_fxc_float() {
     let (fxc, _, _) = sources(true, Some("fxc"), false).unwrap();
     assert!(fxc.float.contains("fn fxcPack("));
     assert!(!fxc.byte.contains("fn fxcPack("));
+    let pass = super::specialize(&fxc.float, 26, 26).unwrap();
+    let shader = super::reachable::paint_source(&pass).unwrap();
+    assert!(shader.contains("fn fxcBackdrop("));
+    assert!(!fxc.byte.contains("fn fxcBackdrop("));
+    super::tests::validate(&shader);
     for (dx12, compiler) in [(true, Some("dynamic-dxc")), (false, None)] {
         assert!(
             !sources(dx12, compiler, false)
@@ -179,13 +184,19 @@ async fn exact_fxc_binary32_on_hardware() {
 }
 
 #[tokio::test]
-#[ignore = "requires a physical Windows Vulkan adapter"]
+#[ignore = "requires a physical Windows adapter with Vulkan and DX12"]
 async fn managed_texture_phase_matches_cpu_before_presentation() {
+    for backend in [wgpu::Backends::VULKAN, wgpu::Backends::DX12] {
+        compare_material_phase(backend).await;
+    }
+}
+
+async fn compare_material_phase(backend: wgpu::Backends) {
     use crate::NativeGpu;
     use futureox_design_kernel::{Engine, RenderOptions};
     use serde_json::json;
     let preference = std::env::var("CORE_GPU_PREFERENCE").unwrap();
-    let mut gpu = NativeGpu::new(wgpu::Backends::VULKAN).await.unwrap();
+    let mut gpu = NativeGpu::new(backend).await.unwrap();
     assert_eq!(
         gpu.description.device_type.to_lowercase(),
         format!("{preference}gpu")
@@ -230,5 +241,49 @@ async fn managed_texture_phase_matches_cpu_before_presentation() {
             .filter(|(a, b)| a.to_bits() != b.to_bits())
             .count();
         assert_eq!(different, 0, "texture_only={texture_only}");
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires a physical Windows DX12 adapter and FXC"]
+async fn backdrop_keeps_mask_and_plane_order() {
+    use crate::{NativeGpu, device::Frame};
+    use futureox_design_kernel::math::Rect;
+    let gpu = NativeGpu::new(wgpu::Backends::DX12).await.unwrap();
+    let preference = std::env::var("CORE_GPU_PREFERENCE").unwrap();
+    assert_eq!(
+        gpu.description.device_type.to_lowercase(),
+        format!("{preference}gpu")
+    );
+    assert_eq!(gpu.description.shader_compiler.as_deref(), Some("fxc"));
+    let mut frame = Frame::new(&gpu, &[], None, true, false);
+    let rect = Rect::new(0, 0, 1, 1);
+    let values = [
+        [0.7_f32, -2., 32768., 1.],
+        [0.3, 3., 0.001, 0.375],
+        [-0.1, 1.25, -32768., 0.6],
+        [0.9, -1.125, 0.001, 0.3],
+    ];
+    let inputs = values.map(|pixel| frame.upload_parameters(rect, &pixel).unwrap());
+    for (single, mask) in [(true, false), (true, true), (false, false)] {
+        let out = frame
+            .run(26., rect, &inputs, |u| {
+                u[53] = f32::from(single);
+                u[55] = f32::from(mask);
+            })
+            .unwrap();
+        let bytes = frame.read_surface_rect(out, rect).unwrap();
+        assert_eq!(bytes.len(), 16);
+        for (i, word) in bytes.chunks_exact(4).enumerate() {
+            let expected = if mask {
+                values[0][i] * (values[1][3] * values[1][3])
+            } else if single {
+                values[0][i]
+            } else {
+                let [a, b, c, d] = values.map(|v| v[i] * 0.25);
+                ((a + b) + c) + d
+            };
+            assert_eq!(word, expected.to_le_bytes());
+        }
     }
 }
