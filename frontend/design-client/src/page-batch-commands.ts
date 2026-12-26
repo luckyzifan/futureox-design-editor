@@ -3,7 +3,7 @@ import { duplicateGraph } from './duplicate-graph'
 import type { Editor } from './engine'
 import { interfacePreference, type UiMode } from './interface-preference'
 import { copyName, duplicateName, uid, type DesignDocument, type DesignNode } from './model'
-import { canDeletePage, firstRealPageId, pageDivider, userPages } from './fig-document'
+import { canDeletePage, firstRealPageId, isProtectedPage, pageDivider, userPages } from './fig-document'
 
 function copyPageSubgraph(doc: DesignDocument, roots: readonly string[]) {
   const nodes: Record<string, DesignNode> = {}
@@ -70,16 +70,16 @@ export function duplicatePagesAtomic(editor: Editor, ids: readonly string[], lay
 export function removePagesAtomic(editor: Editor, ids: readonly string[]): boolean {
   const unique = [...new Set(ids)]
   if (unique.length <= 1) return unique.length === 1 ? editor.removePage(unique[0]) : false
-  if (editor.state.busy || editor.interactionActive) return false
+  if (editor.readOnly || editor.state.busy || editor.interactionActive) return false
   const doc = editor.state.doc
-  const realRemaining = userPages(doc).filter(p => !pageDivider(p) && !unique.includes(p.id))
-  const toDelete = unique.filter(id => {
-    const p = doc.pages.find(page => page.id === id)
-    return !!p && (pageDivider(p) || realRemaining.length > 0)
-  })
-  if (!toDelete.length) return false
-  const deletingActive = toDelete.includes(editor.state.page)
-  const deleteSet = new Set(toDelete)
+  // Reject the whole batch atomically if any target is missing, protected, or undeletable (#7296).
+  if (unique.some(id => !doc.pages.some(page => page.id === id) || isProtectedPage(doc, id) || !canDeletePage(doc, id))) {
+    return false
+  }
+  const deleteSet = new Set(unique)
+  const realRemaining = userPages(doc).filter(p => !pageDivider(p) && !deleteSet.has(p.id))
+  if (!realRemaining.length) return false
+  const deletingActive = deleteSet.has(editor.state.page)
   const result = editor.change('删除页面', d => {
     const del = (id: string) => { d.nodes[id]?.children.forEach(del); delete d.nodes[id] }
     for (const p of d.pages) if (deleteSet.has(p.id)) p.children.forEach(del)

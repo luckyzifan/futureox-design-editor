@@ -5,6 +5,7 @@ import { displayedLayerChildren, layerFlowOrder, usesFigmaLayerFlow } from './la
 import { container, type DesignDocument, type DesignNode } from './model'
 import { assertStructuralParent, indexSelection, SelectionCommandError } from './commands/selection-command'
 import { prepareBooleanCreate } from './commands/boolean-command'
+import { isSketchHotspot } from './sketch-hotspot'
 
 export type LayerDropPosition = 'above' | 'inside' | 'first-child' | 'below'
 
@@ -210,13 +211,13 @@ export function sketchUnionDropOperands(
 ): string[] | undefined {
   if (!target || !dragged.length) return undefined
   const targetNode = projectedNode(doc, target)
-  if (!targetNode || targetNode.kind === 'section' || targetNode.kind === 'slice' || targetNode.component || targetNode.componentSet) return undefined
+  if (!targetNode || targetNode.kind === 'section' || targetNode.kind === 'slice' || isSketchHotspot(doc, targetNode) || targetNode.component || targetNode.componentSet) return undefined
   const roots = [...new Set([...dragged, target])]
   if (roots.length < 2 || roots.length > 64) return undefined
   for (const id of roots) {
     const node = projectedNode(doc, id)
     if (!node || node.locked || node.mask || node.visible === false || isEffectivelyLocked(doc, id, parents)) return undefined
-    if (node.kind === 'section' || node.kind === 'slice' || node.component || node.componentSet) return undefined
+    if (node.kind === 'section' || node.kind === 'slice' || isSketchHotspot(doc, node) || node.component || node.componentSet) return undefined
     if (node.kind === 'group' && !node.booleanOperation) return undefined
   }
   try {

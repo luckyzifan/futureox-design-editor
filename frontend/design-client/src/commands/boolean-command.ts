@@ -10,6 +10,7 @@ import { indexSelection, assertUnlocked, assertStructuralParent, lowestCommonPar
 import { bakePaintsForTarget, bakeStrokesForTarget } from './paint-bake'
 import { isCompatibleVectorBinding } from './flatten-command'
 import { readSketchNodeBinding } from '../sketch-node-bindings'
+import { isSketchHotspot } from '../sketch-hotspot'
 
 export type LiveBooleanOperation = 'union' | 'subtract' | 'intersect' | 'exclude'
 /** Internal admission policy, never an editor preference or authority grant.
@@ -43,6 +44,7 @@ function commonAdmission(doc: DesignDocument, ids: readonly string[]) {
     const n = doc.nodes[id]
     assertUnlocked(doc, id, index.parents); assertStructuralParent(doc, id, index.parents)
     if (n.component || n.componentSet) reject('instance_structure', 'Component operands require a dedicated boolean command')
+    if (isSketchHotspot(doc, n)) reject('unsupported_boolean_operand', 'Hotspot layers cannot be combined with boolean operations')
     if (!['rectangle', 'ellipse', 'polygon', 'star', 'vector'].includes(n.kind) || (n.children.length && !n.booleanOperation))
       reject('unsupported_boolean_operand', 'verified-fill supports closed shapes, vectors and nested live booleans; text, frames and Symbols are not yet supported')
     if (n.mask || n.maskType || n.repeat || n.vectorBrush || n.pathOffset || n.textPath || n.connector || n.board || n.bindings || n.styleRefs || n.variableModes || n.layout || n.constraints || (n.sizing && (n.sizing.width !== 'fixed' || n.sizing.height !== 'fixed')))
@@ -98,10 +100,11 @@ function existingFillAdmission(doc: DesignDocument, ids: readonly string[]) {
     if (
       n.kind === 'section' ||
       n.kind === 'slice' ||
+      isSketchHotspot(doc, n) ||
       (n.kind === 'group' && !n.booleanOperation) ||
       (n.children.length > 0 && !n.booleanOperation && !frameOrInstance && n.kind !== 'text')
     ) {
-      reject('unsupported_boolean_operand', 'Boolean operations support shapes, vectors, text, frames, component instances, and nested live booleans; sections, groups, and slices cannot be combined')
+      reject('unsupported_boolean_operand', 'Boolean operations support shapes, vectors, text, frames, component instances, and nested live booleans; sections, groups, slices, and hotspots cannot be combined')
     }
     if (n.repeat)
       reject('unsupported_boolean_operand', 'Boolean operations cannot include repeated layers before baking')

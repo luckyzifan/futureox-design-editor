@@ -1,6 +1,6 @@
-import type { Bounds, DesignDocument, DesignNode, Matrix } from './model'
+import { identity, type Bounds, type DesignDocument, type DesignNode, type Matrix } from './model'
 import type { CommittedEditReceipt, Editor } from './engine'
-import { allParents, apply, around, bounds, boxPoints, inverse, multiply, scene, subtreeWorldBox, translate, worldMatrix } from './geometry'
+import { allParents, apply, around, bounds, boxPoints, inverse, multiply, scene, subtreeWorldBox, translate, tryInverse, unionBounds, worldMatrix } from './geometry'
 import { repeatAfterLocalTransform } from './repeat-transforms'
 import { hasFlippedFrameChanges, mirrorFlippedFrameNode } from './figma-flip'
 import type { AlignCommand } from './align-engine'
@@ -8,6 +8,8 @@ import { uprightTransformPatches, type WorldTransformTarget } from './text-trans
 import { isEffectivelyLocked } from './layer-lock'
 import { disabledOverrideFields } from './disabled-override-fields'
 import { clearBindingOverride } from './components'
+import { componentPropertyBindingPath, componentPropertyBindingVariable, removeComponentPropertyBinding } from './component-property-variables'
+import { kernelBounds } from './kernel/picking'
 import { remapTextRunBindings, updateTextLayerTitle } from './text'
 import { variantOwner } from './sketch-variants'
 
@@ -49,11 +51,16 @@ export function isMultiFrameSelection(
       p = parents.get(p)
     }
     if (ancestorSelected) continue
-    // Variants inside a Component Set act as distinct peer frames during
-    // Figma Multi-edit variants (`Q`) even though they share one set container.
-    if (node.kind === 'frame' && node.component && !node.instanceOrigin && variantOwner(doc, id, parents)?.componentSet) {
-      frames.add(id)
-      continue
+    // Variants inside the same Component Set are peer siblings in that set
+    // container, not children of distinct parent frames (#7295). Aligning
+    // multiple variants must align them to each other's union bounds rather
+    // than snapping every variant onto the Component Set border.
+    if (node.kind === 'frame' && node.component && !node.instanceOrigin) {
+      const ownerSet = variantOwner(doc, id, parents)
+      if (ownerSet?.componentSet) {
+        frames.add(ownerSet.id)
+        continue
+      }
     }
     const frameId = enclosingFrameId(doc, id, parents)
     if (!frameId) return false
@@ -87,6 +94,39 @@ export function multiFramePasteTargets(
   return targets.length >= 2 ? targets : []
 }
 
+function measureNodeInBasis(
+  doc: DesignDocument,
+  id: string,
+  basis: Matrix,
+  parents: ReadonlyMap<string, string>,
+  cache: Map<string, Bounds>,
+): Bounds | null {
+  const existing = cache.get(id)
+  if (existing) return existing
+  const node = doc.nodes[id]
+  if (!node) return null
+  const inBasis = multiply(basis, worldMatrix(doc, id, parents))
+  let rect: Bounds | null
+  if (node.kind === 'group' && node.children.length) {
+    const childBounds: Bounds[] = []
+    for (const childId of node.children) {
+      const childRect = measureNodeInBasis(doc, childId, basis, parents, cache)
+      if (childRect) childBounds.push(childRect)
+    }
+    rect = childBounds.length
+      ? unionBounds(childBounds)
+      : bounds(boxPoints({ x: 0, y: 0, width: node.width, height: node.height }).map((p) => apply(inBasis, p)))
+  } else if (node.network || node.vectorGeometry || node.textPath || node.pathOffset || node.vectorBrush || node.booleanOperation) {
+    rect = kernelBounds({ ...node }, inBasis) ??
+      bounds(boxPoints({ x: 0, y: 0, width: node.width, height: node.height }).map((p) => apply(inBasis, p)))
+  } else {
+    rect = bounds(boxPoints({ x: 0, y: 0, width: node.width, height: node.height }).map((p) => apply(inBasis, p)))
+  }
+  if (![rect.x, rect.y, rect.width, rect.height].every(Number.isFinite)) return null
+  cache.set(id, rect)
+  return rect
+}
+
 /** Per-frame local alignment patches: aligns each selected node against its own parent frame bounds. */
 export function multiFrameAlignPatches(
   doc: DesignDocument,
@@ -98,6 +138,11 @@ export function multiFrameAlignPatches(
   if (!isMultiFrameSelection(doc, ids, parents)) return null
   const entries = scene(doc, page)
   const byId = new Map(entries.map((entry) => [entry.id, entry]))
+  // Fail closed atomically when any selected target (or its ancestor) is locked (#4944/#7295).
+  for (const id of ids) {
+    const node = doc.nodes[id]
+    if (!node || isEffectivelyLocked(doc, id, parents) || byId.get(id)?.locked) return null
+  }
   const selected = new Set(ids)
   const patches: Record<string, { transform: Matrix }> = {}
   let changed = false
@@ -105,17 +150,23 @@ export function multiFrameAlignPatches(
   for (const id of ids) {
     const entry = byId.get(id)
     const node = doc.nodes[id]
-    if (!entry || !node || entry.locked || node.instanceOrigin) continue
+    if (!entry || !node || node.instanceOrigin) continue
     if (entry.ancestors.some((ancestor) => selected.has(ancestor))) continue
     const parentId = parents.get(id)
     const parent = parentId ? doc.nodes[parentId] : undefined
     if (parent?.layout && parent.layout.mode !== 'none' && !node.sizing?.absolute) continue
     const frameId = enclosingFrameId(doc, id, parents)
-    const frameEntry = frameId ? byId.get(frameId) : undefined
-    if (!frameEntry) continue
+    const frameNode = frameId ? doc.nodes[frameId] : undefined
+    if (!frameId || !frameNode || !byId.has(frameId)) continue
 
-    const rect: Bounds = entry.bounds
-    const container: Bounds = frameEntry.bounds
+    // Align inside the enclosing frame's local coordinate space so rotated parent
+    // frames align children against [0, width] x [0, height] instead of world AABB (#7295).
+    const frameWorld = worldMatrix(doc, frameId, parents)
+    const toFrame = tryInverse(frameWorld)
+    if (!toFrame) continue
+    const rect = measureNodeInBasis(doc, id, toFrame, parents, new Map())
+    if (!rect) continue
+    const container: Bounds = { x: 0, y: 0, width: frameNode.width, height: frameNode.height }
     let dx = 0
     let dy = 0
     switch (command) {
@@ -127,9 +178,17 @@ export function multiFrameAlignPatches(
       case 'align-bottom': dy = container.y + container.height - (rect.y + rect.height); break
     }
     if (Math.abs(dx) < 1e-9 && Math.abs(dy) < 1e-9) continue
-    const parentWorld = parentId && doc.nodes[parentId] ? worldMatrix(doc, parentId, parents) : ([1, 0, 0, 1, 0, 0] as Matrix)
-    const nextWorld = multiply(translate(dx, dy), worldMatrix(doc, id, parents))
-    patches[id] = { transform: multiply(inverse(parentWorld), nextWorld) }
+    if (parentId === frameId) {
+      patches[id] = { transform: multiply(translate(dx, dy), node.transform) }
+    } else {
+      const worldDx = frameWorld[0] * dx + frameWorld[2] * dy
+      const worldDy = frameWorld[1] * dx + frameWorld[3] * dy
+      const parentWorld = parentId && doc.nodes[parentId] ? worldMatrix(doc, parentId, parents) : identity()
+      const parentInv = tryInverse(parentWorld)
+      if (!parentInv) continue
+      const nextWorld = multiply(translate(worldDx, worldDy), worldMatrix(doc, id, parents))
+      patches[id] = { transform: multiply(parentInv, nextWorld) }
+    }
     changed = true
   }
 
@@ -234,6 +293,62 @@ export type MultiEditTextOutcome = {
   receipt?: CommittedEditReceipt
 }
 
+function ownerTextPropertyId(
+  doc: DesignDocument,
+  owner: DesignNode,
+  key: string,
+  parents: ReadonlyMap<string, string>,
+): string | undefined {
+  if (!owner.instance) return undefined
+  const compId = owner.instance.componentId
+  const ownerProps = doc.nodes[compId]?.component?.properties || {}
+  for (const [propId, prop] of Object.entries(ownerProps)) {
+    if (prop.kind === 'text' && (prop.targetKey === key || prop.alsoTargets?.includes(key))) return propId
+  }
+  const ownerSet = variantOwner(doc, compId, parents)
+  const setNode = ownerSet?.componentSet ? ownerSet : Object.values(doc.nodes).find(n => n.componentSet && n.children.includes(compId))
+  for (const [propId, prop] of Object.entries(setNode?.componentSetProperties || {})) {
+    if (prop.kind !== 'text') continue
+    const targets = prop.variantTargets?.[compId] ?? []
+    if (targets.includes(key) || prop.targetKey === key || prop.alsoTargets?.includes(key)) return propId
+  }
+  return undefined
+}
+
+function detachInstanceTextPropertyBinding(
+  draft: DesignDocument,
+  owner: DesignNode,
+  key: string,
+  nextText: string,
+  parents: ReadonlyMap<string, string>,
+): void {
+  if (!owner.instance) return
+  const propId = ownerTextPropertyId(draft, owner, key, parents)
+  if (!propId) return
+  const bindingPath = componentPropertyBindingPath(propId)
+  const hasBinding = !!componentPropertyBindingVariable(draft, owner.id, propId)
+  if (hasBinding) {
+    removeComponentPropertyBinding(owner, propId)
+    let cursor: DesignNode | undefined = owner
+    for (let depth = 0; cursor?.instanceOrigin && depth < 32; depth++) {
+      const outerNode: DesignNode | undefined = draft.nodes[cursor.instanceOrigin.owner]
+      const nestedFields = outerNode?.instance?.overrides?.[cursor.instanceOrigin.key] as Record<string, unknown> | undefined
+      const nestedBindings = nestedFields?.bindings && typeof nestedFields.bindings === 'object' && !Array.isArray(nestedFields.bindings)
+        ? { ...(nestedFields.bindings as Record<string, string>) }
+        : undefined
+      if (nestedFields && nestedBindings && Object.hasOwn(nestedBindings, bindingPath)) {
+        delete nestedBindings[bindingPath]
+        if (Object.keys(nestedBindings).length) nestedFields.bindings = nestedBindings
+        else delete nestedFields.bindings
+      }
+      cursor = outerNode
+    }
+  }
+  if (hasBinding || Object.hasOwn(owner.instance.propertyValues, propId)) {
+    owner.instance.propertyValues = { ...owner.instance.propertyValues, [propId]: nextText }
+  }
+}
+
 /**
  * Edit text content of all selected text nodes simultaneously in one atomic
  * undo step. Passing the previous call's receipt as `amendLast` merges
@@ -257,6 +372,7 @@ export function editMultiEditText(
   })
   if (!targets.length) return { applied: false }
   const result = editor.change('批量编辑文字', (draft) => {
+    const draftParents = allParents(draft)
     for (const id of targets) {
       const node: DesignNode | undefined = draft.nodes[id]
       if (!node || node.kind !== 'text') continue
@@ -281,6 +397,24 @@ export function editMultiEditText(
       remapTextRunBindings(node, [])
       for (const key of runBindingKeys) clearBindingOverride(draft, id, key)
       updateTextLayerTitle(node, node.text, previousText)
+      // Also detach host component-property variable bindings (`componentOverrides.<propId>`)
+      // on direct or nested enclosing instances so instance resolution does not
+      // immediately overwrite the edited copy with the bound variable (#7299).
+      if (node.instanceOrigin) {
+        const owner = draft.nodes[node.instanceOrigin.owner]
+        if (owner?.instance) {
+          detachInstanceTextPropertyBinding(draft, owner, node.instanceOrigin.key, node.text, draftParents)
+        }
+        const originOwnerId = node.instanceOrigin.owner
+        const originKey = node.instanceOrigin.key
+        for (let at = draftParents.get(id); at && at !== originOwnerId && draft.nodes[at]; at = draftParents.get(at)) {
+          const anc = draft.nodes[at]
+          if (!anc?.instance || !anc.instanceOrigin || anc.instanceOrigin.owner !== originOwnerId) continue
+          const prefix = `${anc.instanceOrigin.key}/`
+          if (!originKey.startsWith(prefix)) continue
+          detachInstanceTextPropertyBinding(draft, anc, originKey.slice(prefix.length), node.text, draftParents)
+        }
+      }
     }
   }, undefined, undefined, 'user', 'other', undefined, amendLast)
   if (result?.status === 'rejected') return { applied: false }

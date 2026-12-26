@@ -75,28 +75,86 @@ export function setSketchOverlay(doc: DesignDocument, id: string, interaction?: 
     deleteSketchNodeBinding(doc, node, key)
     // Keep incoming links, converting only those that previously opened
     // this frame as an overlay. A source may also open a different overlay.
+    const touched = new Map<string, { changed: boolean; otherOverlay: boolean }>()
+    const stateFor = (nodeId: string) => {
+      let entry = touched.get(nodeId)
+      if (!entry) {
+        entry = { changed: false, otherOverlay: false }
+        touched.set(nodeId, entry)
+      }
+      return entry
+    }
+    const visitActions = (actions: PrototypeAction[], state: { changed: boolean; otherOverlay: boolean }) => {
+      for (const action of actions) {
+        if (!action || typeof action !== 'object') continue
+        if (action.kind === 'overlay' || action.kind === 'swap-overlay') {
+          if (action.target === id) {
+            action.kind = 'navigate'
+            delete action.overlayPosition
+            state.changed = true
+          } else state.otherOverlay = true
+        }
+        if (Array.isArray(action.thenActions)) visitActions(action.thenActions, state)
+        if (Array.isArray(action.elseActions)) visitActions(action.elseActions, state)
+      }
+    }
+    const visitEvents = (events: unknown, state: { changed: boolean; otherOverlay: boolean }) => {
+      if (!Array.isArray(events)) return
+      for (const event of events) {
+        if (!isRecord(event)) continue
+        if (Array.isArray(event.actions)) visitActions(event.actions as PrototypeAction[], state)
+        if (Array.isArray(event.endActions)) visitActions(event.endActions as PrototypeAction[], state)
+      }
+    }
     for (const [source, events] of Object.entries(doc.prototype?.interactions ?? {})) {
-      let changed = false, otherOverlay = false
-      const visit = (actions: PrototypeAction[]) => {
-        for (const action of actions) {
-          if (action.kind === 'overlay' || action.kind === 'swap-overlay') {
-            if (action.target === id) {
-              action.kind = 'navigate'
-              delete action.overlayPosition
-              changed = true
-            } else otherOverlay = true
+      visitEvents(events, stateFor(source))
+    }
+    // Also convert overlay/swap-overlay actions stored inside component
+    // instance overrides so disabling an overlay leaves no dangling links (#7302).
+    const materializedByOwnerKey = new Map<string, string[]>()
+    for (const candidate of Object.values(doc.nodes)) {
+      const origin = candidate.instanceOrigin
+      if (!origin) continue
+      for (const lookupKey of [origin.key, origin.source]) {
+        if (!lookupKey) continue
+        const mapKey = `${origin.owner}\0${lookupKey}`
+        let list = materializedByOwnerKey.get(mapKey)
+        if (!list) {
+          list = []
+          materializedByOwnerKey.set(mapKey, list)
+        }
+        if (!list.includes(candidate.id)) list.push(candidate.id)
+      }
+    }
+    for (const inst of Object.values(doc.nodes)) {
+      const overrides = inst.instance?.overrides
+      if (!overrides) continue
+      for (const [overrideKey, fields] of Object.entries(overrides)) {
+        if (!isRecord(fields) || !Array.isArray(fields.prototypeInteractions)) continue
+        const localState = { changed: false, otherOverlay: false }
+        visitEvents(fields.prototypeInteractions, localState)
+        if (localState.changed || localState.otherOverlay) {
+          const targets = overrideKey === '$root'
+            ? [inst.id]
+            : (materializedByOwnerKey.get(`${inst.id}\0${overrideKey}`) ?? [])
+          for (const targetId of targets) {
+            const entry = stateFor(targetId)
+            entry.changed ||= localState.changed
+            entry.otherOverlay ||= localState.otherOverlay
           }
-          if (action.thenActions) visit(action.thenActions)
-          if (action.elseActions) visit(action.elseActions)
+          if (localState.changed && !localState.otherOverlay && isRecord(fields.bindings) && Object.hasOwn(fields.bindings, flowKey)) {
+            delete fields.bindings[flowKey]
+            if (!Object.keys(fields.bindings).length) delete fields.bindings
+          }
         }
       }
-      for (const event of events) {
-        visit(event.actions)
-        if (event.endActions) visit(event.endActions)
-      }
+    }
+    for (const [source, state] of touched) {
+      if (!state.changed || state.otherOverlay) continue
       const link = doc.nodes[source]
-      if (changed && !otherOverlay && link && sketchFlowOverlay(doc, link))
-        setSketchFlowOverlay(doc, link, undefined)
+      if (link && sketchFlowOverlay(doc, link)) {
+        setSketchFlowOverlay(doc, link, {})
+      }
     }
   } else setSketchNodeBinding(doc, node, key, JSON.stringify({ ...sketchOverlay(doc, node), interaction }))
 }

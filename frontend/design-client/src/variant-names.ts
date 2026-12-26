@@ -2,8 +2,13 @@
  * variant-binding paths. `.fig` serializes variants as `Key=Value` joined by
  * `, `, so names that cannot be represented without ambiguity fail closed. */
 import { allParents } from './geometry'
-import type { DesignDocument } from './model'
+import type { DesignDocument, DesignNode } from './model'
 import { utf8ByteLength } from './shared/encoding'
+import { readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
+import { migrateVariantAxisBindings } from './variant-binding-paths'
+
+const VARIANT_AXIS_ORDER_KEY = 'figmaVariantAxisOrder'
+const SKETCH_VARIANT_CATALOG_KEY = 'sketchVariantProperties'
 
 export const FORBIDDEN_VARIANT_AXES = new Set(['__proto__', 'constructor', 'prototype'])
 const CONTROL = /[\u0000-\u001f\u007f-\u009f]/
@@ -61,24 +66,143 @@ export function formatVariantName(variants: Readonly<Record<string, string>>): s
   return entries.map(([axis, value]) => `${axis.trim()}=${value.trim()}`).join(', ')
 }
 
-function hasComponentSetOwner(
-  doc: DesignDocument,
-  nodeId: string,
-  parents: ReadonlyMap<string, string>,
-): boolean {
-  let current = parents.get(nodeId)
-  for (let depth = 0; current && depth < 128; depth++) {
-    const parent = doc.nodes[current]
-    if (!parent) break
-    if (parent.componentSet) return true
-    if (parent.kind !== 'section' || parent.component || parent.instance) break
-    current = parents.get(parent.id)
+function componentSetMembers(doc: DesignDocument, set: DesignNode): DesignNode[] {
+  const members: DesignNode[] = []
+  const queue = [...set.children].reverse()
+  const visited = new Set<string>()
+  while (queue.length) {
+    const id = queue.pop()
+    if (!id || visited.has(id)) continue
+    visited.add(id)
+    const child = doc.nodes[id]
+    if (!child) continue
+    if (child.component) {
+      members.push(child)
+    } else if (child.kind === 'section' && !child.componentSet && !child.instance && !child.instanceOrigin) {
+      for (let i = child.children.length - 1; i >= 0; i--) queue.push(child.children[i])
+    }
   }
-  return false
+  return members
 }
 
-/** Keep a Figma variant member's `component.variants` map synchronized when its
- * layer name is edited into `Axis=Value, ...` syntax. */
+function diffVariantAxes(
+  previous: Readonly<Record<string, string>>,
+  next: Readonly<Record<string, string>>,
+): { renames: Map<string, string>; removed: Set<string> } {
+  const removedKeys = Object.keys(previous).filter(axis => !Object.hasOwn(next, axis))
+  const addedKeys = Object.keys(next).filter(axis => !Object.hasOwn(previous, axis))
+  const renames = new Map<string, string>()
+  const usedAdded = new Set<string>()
+
+  for (const oldAxis of removedKeys) {
+    const value = previous[oldAxis]
+    const matchingRemoved = removedKeys.filter(key => previous[key] === value)
+    if (matchingRemoved.length !== 1) continue
+    const matchingAdded = addedKeys.filter(key => !usedAdded.has(key) && next[key] === value)
+    if (matchingAdded.length === 1) {
+      renames.set(oldAxis, matchingAdded[0])
+      usedAdded.add(matchingAdded[0])
+    }
+  }
+
+  const remainingRemoved = removedKeys.filter(axis => !renames.has(axis))
+  const remainingAdded = addedKeys.filter(axis => !usedAdded.has(axis))
+  if (remainingRemoved.length > 0 && remainingRemoved.length === remainingAdded.length) {
+    for (let i = 0; i < remainingRemoved.length; i++) {
+      renames.set(remainingRemoved[i], remainingAdded[i])
+    }
+  }
+
+  const removed = new Set(removedKeys.filter(axis => !renames.has(axis)))
+  return { renames, removed }
+}
+
+function syncComponentSetAxisMetadata(
+  doc: DesignDocument,
+  setNode: DesignNode,
+  retiredRenames: ReadonlyMap<string, string>,
+  retiredRemoved: ReadonlySet<string>,
+): void {
+  if (!retiredRenames.size && !retiredRemoved.size) return
+  const rawOrder = readSketchNodeBinding(doc, setNode, VARIANT_AXIS_ORDER_KEY)
+  if (rawOrder) {
+    try {
+      const parsed: unknown = JSON.parse(rawOrder)
+      if (Array.isArray(parsed)) {
+        let changed = false
+        const mapped: string[] = []
+        const seen = new Set<string>()
+        for (const item of parsed) {
+          if (typeof item !== 'string') continue
+          if (retiredRemoved.has(item)) {
+            changed = true
+            continue
+          }
+          const renamed = retiredRenames.get(item)
+          const target = renamed ?? item
+          if (renamed !== undefined && renamed !== item) changed = true
+          if (!seen.has(target)) {
+            seen.add(target)
+            mapped.push(target)
+          } else {
+            changed = true
+          }
+        }
+        if (changed) setSketchNodeBinding(doc, setNode, VARIANT_AXIS_ORDER_KEY, JSON.stringify(mapped))
+      }
+    } catch (error) {
+      void error
+    }
+  }
+  const rawCatalog = readSketchNodeBinding(doc, setNode, SKETCH_VARIANT_CATALOG_KEY)
+  if (rawCatalog) {
+    try {
+      const parsed: unknown = JSON.parse(rawCatalog)
+      if (Array.isArray(parsed)) {
+        const existingNames = new Set(
+          parsed
+            .map(entry => (entry && typeof entry === 'object' ? (entry as { name?: unknown }).name : undefined))
+            .filter((name): name is string => typeof name === 'string'),
+        )
+        let changed = false
+        const nextCatalog: unknown[] = []
+        const emittedNames = new Set<string>()
+        for (const entry of parsed) {
+          if (!entry || typeof entry !== 'object' || typeof (entry as { name?: unknown }).name !== 'string') {
+            nextCatalog.push(entry)
+            continue
+          }
+          const record = entry as Record<string, unknown> & { name: string }
+          if (retiredRemoved.has(record.name)) {
+            changed = true
+            continue
+          }
+          const renamed = retiredRenames.get(record.name)
+          if (renamed !== undefined && renamed !== record.name) {
+            changed = true
+            if (existingNames.has(renamed) || emittedNames.has(renamed)) continue
+            emittedNames.add(renamed)
+            nextCatalog.push({ ...record, name: renamed })
+            continue
+          }
+          if (emittedNames.has(record.name)) {
+            changed = true
+            continue
+          }
+          emittedNames.add(record.name)
+          nextCatalog.push(record)
+        }
+        if (changed) setSketchNodeBinding(doc, setNode, SKETCH_VARIANT_CATALOG_KEY, JSON.stringify(nextCatalog))
+      }
+    } catch (error) {
+      void error
+    }
+  }
+}
+
+/** Keep a Figma variant member's `component.variants` map, instance
+ * `componentVariants.*` bindings, and owning component-set axis metadata
+ * synchronized when its layer name is edited into `Axis=Value, ...` syntax (#7301). */
 export function syncVariantPropertiesFromName(
   doc: DesignDocument,
   nodeId: string,
@@ -86,10 +210,40 @@ export function syncVariantPropertiesFromName(
 ): boolean {
   const node = doc.nodes[nodeId]
   if (!node?.component) return false
-  if (!hasComponentSetOwner(doc, nodeId, parents)) return false
+  let ownerSet: DesignNode | undefined
+  let current = parents.get(nodeId)
+  for (let depth = 0; current && depth < 128; depth++) {
+    const parent = doc.nodes[current]
+    if (!parent) break
+    if (parent.componentSet) { ownerSet = parent; break }
+    if (parent.kind !== 'section' || parent.component || parent.instance) break
+    current = parents.get(parent.id)
+  }
+  if (!ownerSet) return false
   const parsed = parseVariantName(node.name)
   if (!parsed || !validVariantMap(parsed)) return false
+  const previousVariants = node.component.variants || {}
+  const { renames, removed } = diffVariantAxes(previousVariants, parsed)
   node.component.variants = parsed
+  if (renames.size || removed.size) {
+    migrateVariantAxisBindings(
+      doc,
+      new Map([[nodeId, { renames, removed, validAxes: new Set(Object.keys(parsed)) }]]),
+    )
+    const remainingAxes = new Set<string>()
+    for (const member of componentSetMembers(doc, ownerSet)) {
+      for (const axis of Object.keys(member.component?.variants || {})) remainingAxes.add(axis)
+    }
+    const retiredRenames = new Map<string, string>()
+    for (const [oldAxis, newAxis] of renames) {
+      if (!remainingAxes.has(oldAxis)) retiredRenames.set(oldAxis, newAxis)
+    }
+    const retiredRemoved = new Set<string>()
+    for (const oldAxis of removed) {
+      if (!remainingAxes.has(oldAxis)) retiredRemoved.add(oldAxis)
+    }
+    syncComponentSetAxisMetadata(doc, ownerSet, retiredRenames, retiredRemoved)
+  }
   return true
 }
 

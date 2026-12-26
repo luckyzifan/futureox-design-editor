@@ -23,16 +23,27 @@ export function internalPageIds(doc: DesignDocument): string[] {
   return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string' && doc.pages.some(page => page.id === id)) : []
 }
 
-/** Pages a person can switch to. Hidden Figma canvases and installed-library
- * master pages stay in the file so components remain reachable, but they do
- * not clutter the page list (#2623). */
-export function userPages(doc: DesignDocument): Page[] {
+/** Hidden/system-owned pages backing installed external component libraries,
+ * Figma internal-only canvases, or Sketch auxiliary containers (#7296). */
+export function protectedPageIds(doc: DesignDocument): Set<string> {
   const hidden = new Set(internalPageIds(doc))
   for (const library of Object.values(doc.designSystem?.libraries || {}))
     if (library.pageId) hidden.add(library.pageId)
   const auxiliary = doc.designSystem?.sketchContainers?.sketchAuxiliaryPages
   if (auxiliary && typeof auxiliary === 'object' && !Array.isArray(auxiliary))
     for (const id of Object.keys(auxiliary)) hidden.add(id)
+  return hidden
+}
+
+export function isProtectedPage(doc: DesignDocument, pageId: string): boolean {
+  return protectedPageIds(doc).has(pageId)
+}
+
+/** Pages a person can switch to. Hidden Figma canvases and installed-library
+ * master pages stay in the file so components remain reachable, but they do
+ * not clutter the page list (#2623). */
+export function userPages(doc: DesignDocument): Page[] {
+  const hidden = protectedPageIds(doc)
   const visible = doc.pages.filter(page => !hidden.has(page.id))
   return visible.length ? visible : doc.pages
 }
@@ -75,17 +86,15 @@ export function pageCountWithoutDividers(doc: DesignDocument): number {
   return doc.pages.reduce((count, page) => count + (pageDivider(page) ? 0 : 1), 0)
 }
 
-/** Figma keeps at least one real page. Hidden canvases and divider rules do
- * not count as that page; a divider itself stays removable while a real page
- * remains. */
+/** Figma keeps at least one real page. Hidden/protected canvases (external
+ * component libraries, Figma internal pages, Sketch auxiliary pages) cannot be
+ * deleted via page commands; divider rules remain removable while a real user
+ * page stays (#7296). */
 export function canDeletePage(doc: DesignDocument, pageId: string): boolean {
   const target = doc.pages.find(page => page.id === pageId)
-  if (!target || doc.pages.length <= 1) return false
-  if (pageDivider(target)) return doc.pages.some(page => page.id !== pageId && !pageDivider(page))
+  if (!target || doc.pages.length <= 1 || isProtectedPage(doc, pageId)) return false
   const visible = userPages(doc)
-  if (visible.some(page => page.id === pageId))
-    return visible.some(page => page.id !== pageId && !pageDivider(page))
-  return doc.pages.some(page => page.id !== pageId && !pageDivider(page))
+  return visible.some(page => page.id !== pageId && !pageDivider(page))
 }
 
 /** Renaming an empty page to a divider name (`---`) is only valid when at least
