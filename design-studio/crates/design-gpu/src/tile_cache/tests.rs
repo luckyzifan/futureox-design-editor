@@ -1030,3 +1030,30 @@ fn fingerprint_charge_rejects_a_witness_past_the_byte_budget() {
     assert!(!charge_fits(32, 0, 8, 32));
     assert!(fingerprint_charge(usize::MAX, 1).is_none());
 }
+
+#[test]
+fn shared_surface_crops_cover_every_device_pixel_once_and_reject_wrong_geometry() {
+    let side = TILE_SIZE as u32;
+    let mut scene = scene();
+    scene.float_compositing = true;
+    scene.integrated_blur = false;
+    scene.coherent_samples = false;
+    scene.backdrop_samples = false;
+    scene.width = side + 13;
+    scene.height = side + 7;
+    let options = desktop_options(scene.width, scene.height);
+    assert!(surface_partitions(&scene, &options).unwrap().is_none());
+    scene.curves.resize(MAX_SCENE_CURVE_WORDS + 4, 0.);
+    let plan = surface_partitions(&scene, &options).unwrap().unwrap();
+    assert_eq!(plan.len(), 4);
+    let mut pixels = 0;
+    for (index, (core, guard)) in plan.iter().enumerate() {
+        assert_eq!(core.intersect(*guard), *core);
+        assert!(plan[..index].iter().all(|(other, _)| core.intersect(*other).empty()));
+        pixels += core.w * core.h;
+    }
+    assert_eq!(pixels, scene.width * scene.height);
+    assert!(surface_partitions(&scene, &desktop_options(1, 1)).is_err());
+    scene.color_management = Some(Default::default());
+    assert!(surface_partitions(&scene, &options).unwrap().is_none());
+}

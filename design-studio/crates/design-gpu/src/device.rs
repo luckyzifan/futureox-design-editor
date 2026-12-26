@@ -73,6 +73,7 @@ pub struct RenderedFrame {
     pub readback_ms: f64,
 }
 mod pso_cache;
+mod surface_tiles;
 mod windows_program;
 pub use pso_cache::PipelineCacheFactory;
 pub struct NativeGpu {
@@ -1883,16 +1884,15 @@ impl NativeGpu {
         &'a mut self,
         scene: &GpuScene,
     ) -> Result<(Frame<'a>, Surface, u32, u32), String> {
-        self.compose_with_command_limit(
-            scene,
-            futureox_design_kernel::capacity::gpu_commands_limit(),
-        )
+        let limit = futureox_design_kernel::capacity::gpu_commands_limit();
+        self.compose_with_command_limit(scene, limit, 0)
     }
 
     pub(crate) fn compose_with_command_limit<'a>(
         &'a mut self,
         scene: &GpuScene,
         command_limit: usize,
+        reserved_bytes: u64,
     ) -> Result<(Frame<'a>, Surface, u32, u32), String> {
         self.check_errors()?;
         if scene.version != 7 && scene.version != 8 {
@@ -1922,8 +1922,8 @@ impl NativeGpu {
             scene.float_compositing,
             scene.software_raster,
         );
-        frame.command_limit =
-            command_limit.min(futureox_design_kernel::capacity::gpu_commands_limit());
+        frame.bytes += reserved_bytes;
+        frame.command_limit = command_limit.min(futureox_design_kernel::capacity::gpu_commands_limit());
         frame.software_straight_resolved = scene.software_raster && scene.resolve.is_some() && scene.presentation.is_none();
         let (output, width, height) =
             crate::compositor::render(&mut frame, scene, &mut decoder, mips, atlas)?;

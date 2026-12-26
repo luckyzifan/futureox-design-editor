@@ -84,6 +84,7 @@ impl SharedPixelFormat {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum BlitVariant {
+    AnalyticSdr,
     Passthrough,
     Premultiply,
     Unpremultiply,
@@ -92,6 +93,7 @@ enum BlitVariant {
 impl BlitVariant {
     fn entry_point(self) -> &'static str {
         match self {
+            Self::AnalyticSdr => "fs_analytic_sdr",
             Self::Passthrough => "fs_passthrough",
             Self::Premultiply => "fs_premultiply",
             Self::Unpremultiply => "fs_unpremultiply",
@@ -99,40 +101,8 @@ impl BlitVariant {
     }
 }
 
-const PRESENT_BLIT_WGSL: &str = r#"
-@group(0) @binding(0) var src_tex: texture_2d<f32>;
-
-@vertex
-fn vs_fullscreen(@builtin(vertex_index) vid: u32) -> @builtin(position) vec4<f32> {
-    let x = f32((vid & 1u) << 2u) - 1.0;
-    let y = 1.0 - f32((vid & 2u) << 1u);
-    return vec4<f32>(x, y, 0.0, 1.0);
-}
-
-@fragment
-fn fs_passthrough(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
-    let c = textureLoad(src_tex, vec2<i32>(i32(pos.x), i32(pos.y)), 0);
-    return clamp(c, vec4<f32>(0.0), vec4<f32>(1.0));
-}
-
-@fragment
-fn fs_premultiply(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
-    let c = clamp(textureLoad(src_tex, vec2<i32>(i32(pos.x), i32(pos.y)), 0), vec4<f32>(0.0), vec4<f32>(1.0));
-    return vec4<f32>(c.rgb * c.a, c.a);
-}
-
-@fragment
-fn fs_unpremultiply(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
-    let c = clamp(textureLoad(src_tex, vec2<i32>(i32(pos.x), i32(pos.y)), 0), vec4<f32>(0.0), vec4<f32>(1.0));
-    if (c.a <= 0.0) {
-        return vec4<f32>(0.0, 0.0, 0.0, 0.0);
-    }
-    if (c.a >= 1.0) {
-        return c;
-    }
-    return vec4<f32>(clamp(c.rgb / c.a, vec3<f32>(0.0), vec3<f32>(1.0)), c.a);
-}
-"#;
+const PRESENT_BLIT_WGSL: &str =
+    include_str!("../../design-gpu-packet/shaders/native-surface-present.wgsl");
 
 unsafe extern "C" {
     fn CFRelease(cf: *mut c_void);
@@ -412,6 +382,8 @@ impl SharedTexturePool {
                 } else {
                     BlitVariant::Unpremultiply
                 }
+            } else if info.floating && !info.has_color_management && !info.software_raster {
+                BlitVariant::AnalyticSdr
             } else if source_is_straight {
                 BlitVariant::Premultiply
             } else {

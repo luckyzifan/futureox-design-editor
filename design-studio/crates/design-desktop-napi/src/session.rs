@@ -607,15 +607,25 @@ impl WorkerState {
             let scene = engine.compile_gpu(&options).map_err(NapiError::new)?;
             let compile_ms = compile_started.elapsed().as_secs_f64() * 1000.;
             let mut present_error: Option<(String, String)> = None;
-            let render_result = gpu.render_to_surface(&scene, |device, queue, texture, info| {
-                match pool.present(device, queue, texture, info, pixel_format, unpremultiply) {
+            let render_result = gpu.present_desktop_scene(
+                engine,
+                &options,
+                &scene,
+                |device, queue, texture, info| match pool.present(
+                    device,
+                    queue,
+                    texture,
+                    info,
+                    pixel_format,
+                    unpremultiply,
+                ) {
                     Ok(presented) => Ok(presented),
                     Err((code, msg)) => {
                         present_error = Some((code, msg.clone()));
                         Err(msg)
                     }
-                }
-            });
+                },
+            );
             let rendered = match render_result {
                 Ok(pair) => pair,
                 Err(err) => {

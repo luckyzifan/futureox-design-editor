@@ -1066,7 +1066,33 @@ fn required_partition_crop(output: Rect, frame: Rect, reads: &[BackdropRead]) ->
     demand.intersect(frame)
 }
 
-fn compile_partition_crop(
+/// Reuse the exact readback lane's support proof for native SDR presentation.
+/// Each pair is (disjoint destination core, guarded compile extent). The
+/// compiler retains one geometry preparation for the whole camera.
+pub(crate) fn surface_partitions(
+    scene: &GpuScene,
+    options: &RenderOptions,
+) -> Result<Option<Vec<(Rect, Rect)>>, String> {
+    if !needs_partitioned_crops(scene, options.raster_profile) {
+        return Ok(None);
+    }
+    if scene.width != options.width || scene.height != options.height {
+        return Err(SCENE_WORK_BUDGET_ERROR.into());
+    }
+    let frame = Rect::new(0, 0, options.width, options.height);
+    let tiles = tiles_for(frame.w, frame.h);
+    if tiles.is_empty() || tiles.len() > max_cache_tiles() {
+        return Err(SCENE_WORK_BUDGET_ERROR.into());
+    }
+    let reads = partition_backdrop_reads(scene)?;
+    let regions = tiles
+        .into_iter()
+        .map(|tile| (tile.rect, required_partition_crop(tile.rect, frame, &reads)))
+        .collect();
+    Ok(Some(regions))
+}
+
+pub(crate) fn compile_partition_crop(
     engine: &mut Engine,
     options: &RenderOptions,
     viewport: Rect,
@@ -2136,7 +2162,7 @@ impl TileCache {
     ) -> Result<Vec<u8>, String> {
         let render_started = Instant::now();
         let (mut frame, output, _, _) = match totals.remaining_commands {
-            Some(remaining) => gpu.compose_with_command_limit(scene, remaining)?,
+            Some(remaining) => gpu.compose_with_command_limit(scene, remaining, 0)?,
             None => gpu.compose(scene)?,
         };
         let encode_ms = render_started.elapsed().as_secs_f64() * 1000.;
@@ -2172,7 +2198,7 @@ impl TileCache {
     ) -> Result<(), String> {
         let render_started = Instant::now();
         let (mut frame, output, _, _) = match totals.remaining_commands {
-            Some(remaining) => gpu.compose_with_command_limit(scene, remaining)?,
+            Some(remaining) => gpu.compose_with_command_limit(scene, remaining, 0)?,
             None => gpu.compose(scene)?,
         };
         let copy = frame.copy_rect_to(output, region, batch, slot);
