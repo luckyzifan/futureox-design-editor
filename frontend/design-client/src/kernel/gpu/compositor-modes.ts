@@ -5,11 +5,20 @@ import { WINDOWS_NORMAL_BACKDROP } from './windows-normal-backdrop'
 
 /** Shader specialization removes unreachable dispatch branches; it never changes the numeric program. */
 export const baseCompositorModes=[1,2,12,15,19,21,23,24,25,26,27,28,29,30]
-// These five programs have explicit gates at every renderer call site. Avoid
+// These programs have explicit gates at every renderer call site. Avoid
 // expanding the dynamic backdrop blend tree in DXC for plain Windows frames.
 // Source and idle warmup use the same subset until a scene actually needs them.
 export const windowsConditionalModes = [25, 26, 27, 28, 30, WINDOWS_NORMAL_BACKDROP]
 export const windowsWarmModes = baseCompositorModes.filter(mode => !windowsConditionalModes.includes(mode))
+
+/** Only a prepared Windows display variant can replace normal backdrop draws.
+ * A different blend must still require the original mode, even on a stale plan. */
+export function compositorPipelineMode(u: Float32Array, ready: ReadonlyMap<number, unknown>) {
+  const mode = u[16]
+  return mode === 25 && u[17] === 0 && !ready.has(25) && ready.has(WINDOWS_NORMAL_BACKDROP)
+    ? WINDOWS_NORMAL_BACKDROP : mode
+}
+
 export const SOLID_BIN_DRAW_MODE = 79
 export const SKETCH_LAYER_GAUSSIAN_MODE = 98
 /** Every mode a pipeline binds to the compositor `fragment` entry through a
@@ -21,6 +30,7 @@ export const constantCompositorModes = [...new Set([
 ])].sort((a, b) => a - b)
 const immutableModeCache = new WeakMap<GpuScene['nodes'], Map<string, Set<number>>>()
 export function compositorModes(scene: GpuScene, windowsDisplay = false, normalBackdrop = false) {
+  normalBackdrop = normalBackdrop && windowsDisplay && !scene.softwareRaster
   if (!isImmutablePacketNodeTable(scene.nodes)) return modesForNodes(scene, Object.values(scene.nodes), false, windowsDisplay, normalBackdrop)
   const key = [
     windowsDisplay ? normalBackdrop ? 2 : 1 : 0,

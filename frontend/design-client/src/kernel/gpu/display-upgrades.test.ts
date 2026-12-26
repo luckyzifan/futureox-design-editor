@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { PipelineRegistry } from './pipeline-registry'
 import { WebGpuDriver } from './webgpu'
-import { baseCompositorModes, compositorModes } from './compositor-modes'
+import { baseCompositorModes, compositorModes, compositorPipelineMode } from './compositor-modes'
 import type { GpuScene } from './types'
 
 // CPU-only admission and command contracts for the two programs a displayed
@@ -239,6 +239,26 @@ describe('Windows cold-start coverage program demand', () => {
   const conditional = [25, 26, 27, 28, 30]
   const conditionalStarts = (starts: Descriptor[]) => starts.map(modeOf)
     .filter(mode => conditional.includes(mode)).sort((a, b) => a - b)
+
+  test('only a prepared normal backdrop can service a normal draw', () => {
+    const u = new Float32Array(256)
+    const ready = new Map<number, boolean>()
+    u[16] = 25
+    expect(compositorPipelineMode(u, ready)).toBe(25)
+    ready.set(99, true)
+    expect(compositorPipelineMode(u, ready)).toBe(99)
+    for (const blend of [1, 12, 18, 19, NaN]) {
+      u[17] = blend
+      expect(compositorPipelineMode(u, ready)).toBe(25)
+    }
+    u[17] = 0
+    ready.set(25, true)
+    expect(compositorPipelineMode(u, ready)).toBe(25)
+    const scene = nonemptyScene([{ kind: 'background-blur', visible: true, radius: 3 }])
+    const reference = compositorModes({ ...scene, softwareRaster: true }, true, true)
+    expect(reference.has(25)).toBe(true)
+    expect(reference.has(99)).toBe(false)
+  })
 
   test('normal-only Windows replacement is isolated from dynamic blends, exact output and the disabled host', async () => {
     const lens = nonemptyScene([{ kind: 'background-blur', visible: true, radius: 3 }])
