@@ -52,6 +52,13 @@ pub(super) struct TexturePool {
 }
 
 impl TexturePool {
+    #[cfg(windows)]
+    pub(super) fn trim(&mut self, bytes: u64) {
+        if self.bytes > bytes {
+            self.clear();
+        }
+    }
+
     #[inline]
     pub(super) fn acquire(
         &mut self,
