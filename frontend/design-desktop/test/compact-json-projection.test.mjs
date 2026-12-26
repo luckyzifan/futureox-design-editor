@@ -136,3 +136,34 @@ test('cleared grid justifySelf is omitted only in actual sizing, explicit values
     }
   }
 })
+
+test('#7662 resets in patches and shared instance overrides are authored values', () => {
+  const fields = {
+    textStyle: { weight: 400, align: 'start', lineHeight: 1.35, letterSpacing: 0, wrap: false },
+    constraints: { horizontal: 'start', vertical: 'start' },
+    layout: { mode: 'horizontal', padding: [16,16,16,16], wrap: false, columns: 3, align: 'start' },
+  }
+  const n = { id: 'n', name: 'Box', kind: 'rectangle', width: 4, height: 4, text: '', visible: true,
+    locked: false, opacity: 1, fills: [], strokes: [], effects: [], children: [], transform: [1,0,0,1,0,0],
+    instance: { componentId: 'master', overrides: { child: fields } } }
+  const patch = { fields: {}, nodes: { n, removed: null } }
+  const full = { schemaVersion: 42, nodes: { n }, pages: [] }
+  for (const write of [serializeDocumentJson, serializeEditorDocument]) {
+    assert.deepEqual(JSON.parse(write(patch)), patch)
+    const saved = JSON.parse(write(full)).nodes.n
+    assert.deepEqual(saved.instance.overrides.child, fields)
+    assert.equal(Object.hasOwn(saved, 'visible'), false)
+  }
+})
+
+test('#7662 reject cycles before size accounting, allow shared leaves and compact shader paints', () => {
+  const raw = {}
+  raw.self = raw
+  let visited = false
+  assert.throws(() => serializeDocumentJson({ raw }, () => { visited = true }), /circular/)
+  assert.equal(visited, false)
+  const shader = { kind: 'shader', color: '#000000', visible: true, opacity: 1, shader: { name: 'ink' } }
+  const n = { id: 'n', kind: 'rectangle', width: 4, height: 4, fills: [shader, shader] }
+  const encoded = JSON.parse(serializeDocumentJson(n))
+  assert.deepEqual(encoded.fills, [0,1].map(() => ({ kind: 'shader', color: '#000000', shader: { name: 'ink' } })))
+})

@@ -2,7 +2,7 @@
 // Only typed fields omit defaults. Unknown extension containers stay opaque.
 const GRADIENT_KINDS = new Set(['linear', 'radial', 'angular', 'diamond', 'mesh'])
 export const isGradientKind = kind => GRADIENT_KINDS.has(kind)
-const PAINT_KINDS = new Set(['solid', 'linear', 'radial', 'image', 'angular', 'diamond', 'mesh', 'pattern'])
+const PAINT_KINDS = new Set(['solid', 'linear', 'radial', 'image', 'angular', 'diamond', 'mesh', 'pattern', 'shader'])
 const IDENTITY = [1, 0, 0, 1, 0, 0]
 export const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const isObjectValue = value => value !== null && typeof value === 'object'
@@ -54,7 +54,8 @@ function compactChildMode(mode, key, value, holder) {
     case 'patch':
       return key === 'nodes' && isRecord(value) ? 'patchNodes' : 'raw'
     case 'patchNodes':
-      return isNodeLike(value) ? 'node' : 'raw'
+      return isNodeLike(value) ? 'patchNode' : 'raw'
+    case 'patchNode':
     case 'node':
       if (key === 'fills' || key === 'strokes') {
         if (!Array.isArray(value)) return 'raw'
@@ -62,6 +63,9 @@ function compactChildMode(mode, key, value, holder) {
         // the source paint's editable stops, even while the paint is solid.
         return holder?.booleanOperation ? key === 'fills' ? 'booleanFills' : 'booleanStrokes' : key
       }
+      // The node fields in a patch reset old values. Complete paints in
+      // replacement arrays can still use the ordinary wire representation.
+      if (mode === 'patchNode') return 'raw'
       if (key === 'textStyle') return isRecord(value) ? 'textStyle' : 'raw'
       if (key === 'layout') return isRecord(value) ? 'layout' : 'raw'
       if (key === 'sizing') return isRecord(value) ? 'sizing' : 'raw'
@@ -75,9 +79,8 @@ function compactChildMode(mode, key, value, holder) {
       return isRecord(value) ? 'overrideFields' : 'raw'
     case 'overrideFields':
       if (key === 'fills' || key === 'strokes') return Array.isArray(value) ? key : 'raw'
-      if (key === 'layout') return isRecord(value) ? 'layout' : 'raw'
-      if (key === 'textStyle') return isRecord(value) ? 'textStyle' : 'raw'
-      if (key === 'constraints') return isRecord(value) ? 'constraints' : 'raw'
+      // Preserve explicit default text, layout and constraint overrides.
+      // The master may differ and native consumers read these fields directly.
       return 'raw'
     case 'fills':
     case 'booleanFills':
@@ -272,7 +275,7 @@ function toJsonValue(value, key) {
 
 function validateRawSubtree(value, validate, ancestors) {
   if (!validate || value === null || typeof value !== 'object') return
-  if (ancestors.has(value)) return
+  if (ancestors.has(value)) throw new TypeError('Converting circular structure to JSON')
   ancestors.add(value)
   try {
     if (Array.isArray(value)) {

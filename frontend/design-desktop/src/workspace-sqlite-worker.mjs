@@ -322,7 +322,12 @@ function postOwnedFrame(id, wireBytes, frame) {
 parentPort.on('message', (message) => {
   try {
     if (message.op === 'encode-request') {
-      const params = { ...message.params }
+      const input = message.params
+      if (!input || typeof input !== 'object' || Array.isArray(input) ||
+          Object.getPrototypeOf(input) !== Object.prototype || Object.hasOwn(input, '__proto__')) {
+        throw Error('Invalid request parameters')
+      }
+      const params = { ...input }
       let documentBytes = null
       let documentText = null
       let documentLength = 0
@@ -416,7 +421,9 @@ parentPort.on('message', (message) => {
         parentPort.postMessage({ id: message.id, response })
         return
       }
-      const response = JSON.parse(bytes.toString('utf8'))
+      // The large-frame scanner already validates UTF-8. Match its strict
+      // behavior for small frames without forcing all responses through it.
+      const response = JSON.parse(bytes.length < RAW_RESPONSE_BYTES ? UTF8_DECODER.decode(bytes) : bytes.toString('utf8'))
       const document = response?.result?.document
       if (document && typeof document === 'object' && !Array.isArray(document)) {
         response.result.documentJson = serializeDocumentJson(document)
