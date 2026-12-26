@@ -80,6 +80,7 @@ fn same_non_paint_fields(old: &Node, next: &Node, check_paint_fields: bool) -> b
         motion_sample,
         derived_text_paint,
         boolean_operation,
+        boolean_operand_operation,
         bindings,
         variable_modes,
         style_refs,
@@ -161,6 +162,7 @@ fn same_non_paint_fields(old: &Node, next: &Node, check_paint_fields: bool) -> b
         && *motion_sample == next.motion_sample
         && *derived_text_paint == next.derived_text_paint
         && *boolean_operation == next.boolean_operation
+        && *boolean_operand_operation == next.boolean_operand_operation
         && *bindings == next.bindings
         && *variable_modes == next.variable_modes
         && *style_refs == next.style_refs

@@ -28,6 +28,37 @@ use std::collections::{BTreeSet, HashSet};
 /// Depth 0 is a page-root layer; depth `> MAX_SKETCH_EXPORT_DEPTH` fails closed.
 pub(super) const MAX_SKETCH_EXPORT_DEPTH: usize = 64;
 
+pub(super) fn exported_node_boolean_code(n: &Node) -> Option<i64> {
+    if let Some(op) = n.boolean_operation {
+        return Some(boolean_code(op));
+    }
+    if let Some(op) = n.boolean_operand_operation {
+        return Some(op.sketch_code());
+    }
+    n.bindings
+        .get("sketchOperandBooleanOperation")
+        .and_then(|raw| serde_json::from_str::<crate::boolean::Operation>(raw).ok())
+        .map(boolean_code)
+}
+
+fn shape_group_children_match_source(doc: &Document, n: &Node, source: &Value) -> bool {
+    let native_codes = source["nativeBooleanCodes"].as_bool() == Some(true);
+    n.children.iter().enumerate().skip(1).all(|(index, child_id)| {
+        let Some(child) = doc.nodes.get(child_id) else {
+            return false;
+        };
+        let Some(child_op) = child.boolean_operand_operation else {
+            return true;
+        };
+        let expected = match (native_codes, source["operations"][index].as_i64()) {
+            (false, Some(2)) => Some(3),
+            (false, Some(3)) => Some(2),
+            (_, code) => code,
+        };
+        expected == Some(child_op.sketch_code())
+    })
+}
+
 pub(super) struct PendingLayer {
     pub id: String,
     pub node: Option<Box<Node>>,
@@ -214,6 +245,7 @@ pub(super) fn finalize_layer_tail(
                         .get("sketchShapeGroupMappedOperation")
                         .and_then(|raw| serde_json::from_str::<crate::boolean::Operation>(raw).ok())
                         == Some(operation)
+                    && shape_group_children_match_source(doc, n, source)
             });
             if unchanged {
                 let source = source.as_ref().unwrap();
@@ -235,8 +267,18 @@ pub(super) fn finalize_layer_tail(
                     child["booleanOperation"] = encode(&source["operations"][index]);
                 }
             } else {
-                for child in children.iter_mut().skip(1) {
-                    child["booleanOperation"] = json!(boolean_code(operation));
+                if let Some(first) = children.first_mut() {
+                    first["booleanOperation"] = json!(-1);
+                }
+                for (index, child) in children.iter_mut().enumerate().skip(1) {
+                    let code = n
+                        .children
+                        .get(index)
+                        .and_then(|child_id| doc.nodes.get(child_id))
+                        .and_then(|child_node| child_node.boolean_operand_operation)
+                        .map(crate::boolean::OperandOperation::sketch_code)
+                        .unwrap_or_else(|| boolean_code(operation));
+                    child["booleanOperation"] = json!(code);
                 }
             }
         }

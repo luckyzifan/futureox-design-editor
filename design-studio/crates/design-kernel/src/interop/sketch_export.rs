@@ -2786,15 +2786,9 @@ fn prepare_prepared_layer_head(
                 layer.remove("verticalSizing");
             }
         }
-        // P1-9: boolean groups carry their operation on shapeGroup.
-        if let Some(op) = &n.boolean_operation {
-            layer.insert("booleanOperation".into(), json!(boolean_code(*op)));
-        } else if let Some(op) = n
-            .bindings
-            .get("sketchOperandBooleanOperation")
-            .and_then(|raw| serde_json::from_str::<crate::boolean::Operation>(raw).ok())
-        {
-            layer.insert("booleanOperation".into(), json!(boolean_code(op)));
+        // P1-9: boolean groups carry their operation on shapeGroup; operands carry per-subpath codes.
+        if let Some(code) = layer_tree::exported_node_boolean_code(n) {
+            layer.insert("booleanOperation".into(), json!(code));
         }
         let source_gradients = n
             .bindings

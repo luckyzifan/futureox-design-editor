@@ -517,7 +517,7 @@ pub const FIELDS: &[&str] = &[
     "styleRefs",
     SKETCH_LAYER_STYLE_OVERRIDDEN_OVERRIDE_KEY,
     "prototypeInteractions",
-    "booleanOperation",
+    "booleanOperation", "booleanOperandOperation",
     "maskType",
     "name",
     "text",
@@ -1355,10 +1355,8 @@ fn apply_fields(n: &mut Node, fields: Option<&BTreeMap<String, Value>>) -> Resul
             SKETCH_LAYER_STYLE_OVERRIDDEN_OVERRIDE_KEY => {
                 n.sketch_layer_style_overridden = bool::deserialize(v).map_err(err)?;
             }
-            "booleanOperation" => {
-                n.boolean_operation =
-                    Option::<crate::boolean::Operation>::deserialize(v).map_err(err)?;
-            }
+            "booleanOperation" => { n.boolean_operation = Option::<crate::boolean::Operation>::deserialize(v).map_err(err)?; }
+            "booleanOperandOperation" => { n.boolean_operand_operation = Option::<crate::boolean::OperandOperation>::deserialize(v).map_err(err)?; }
             "maskType" => {
                 n.mask_type = Option::<String>::deserialize(v).map_err(err)?;
             }

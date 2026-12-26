@@ -2,7 +2,7 @@
 //! Uses flo_curves' Bézier clipping/intersection graph; signed winding is selected
 //! per operand, including self intersections and coincident contours.
 use crate::{
-    boolean::Operation,
+    boolean::{OperandOperation, Operation},
     font::Fonts,
     math::{Point, Transform},
     path::{Command, LocalPaths, Path},
@@ -10,6 +10,9 @@ use crate::{
 };
 use flo_curves::{Coord2, bezier::path::*};
 use std::sync::Arc;
+
+#[path = "curve_boolean_operands.rs"]
+mod operands;
 
 pub fn curves(path: &Path, m: Transform) -> Result<Vec<SimpleBezierPath>, String> {
     curves_with_open(path, m, None)
@@ -111,12 +114,16 @@ fn curves_with_open(
     Ok(closed)
 }
 pub fn network(paths: Vec<SimpleBezierPath>) -> Network {
+    network_with_rule(paths, "evenodd")
+}
+
+pub(crate) fn network_with_rule(paths: Vec<SimpleBezierPath>, fill_rule: &str) -> Network {
     let mut g = Network {
         vertices: vec![],
         edges: vec![],
         filled_faces: None,
         curve_modes: None,
-        fill_rule: "evenodd".into(),
+        fill_rule: fill_rule.into(),
     };
     append_contours(&mut g, paths, true);
     g
@@ -247,7 +254,7 @@ pub fn combine(inputs: &[(Path, Transform, bool)], op: Operation) -> Result<Netw
 
 // Curve control hulls conservatively bound every intersection. Limit the
 // sweep work as well as segment storage before admitting a dense render path.
-fn admit_dense_paths(paths: &[Vec<SimpleBezierPath>]) -> Result<(), String> {
+pub(crate) fn admit_dense_paths(paths: &[Vec<SimpleBezierPath>]) -> Result<(), String> {
     let mut hulls = Vec::new();
     for path in paths.iter().flatten() {
         let mut from = path.0;
@@ -312,16 +319,26 @@ fn clip_paths(
     op: Operation,
     output_limit: usize,
 ) -> Result<Vec<SimpleBezierPath>, String> {
+    let even_odds: Vec<bool> = inputs.iter().map(|(_, _, evenodd)| *evenodd).collect();
+    clip_bezier_paths(paths, &even_odds, op, output_limit)
+}
+
+pub(crate) fn clip_bezier_paths(
+    paths: &[Vec<SimpleBezierPath>],
+    even_odds: &[bool],
+    op: Operation,
+    output_limit: usize,
+) -> Result<Vec<SimpleBezierPath>, String> {
     let accuracy = 0.001;
     let mut graph = GraphPath::new();
     for (i, p) in paths.iter().enumerate() {
         // flo_curves makes every input contour clockwise. A nonzero operand
         // with several contours needs the original sign when crossings cancel.
-        let signed = op == Operation::CompoundNonzero || (!inputs[i].2 && p.len() > 1);
+        let signed = op == Operation::CompoundNonzero || (!even_odds[i] && p.len() > 1);
         let mut operand = GraphPath::from_merged_paths(p.iter().map(|path| {
             let label =
                 if signed && matches!(PathDirection::from(path), PathDirection::Anticlockwise) {
-                    i + inputs.len()
+                    i + paths.len()
                 } else {
                     i
                 };
@@ -345,12 +362,12 @@ fn clip_paths(
     graph.set_edge_kinds_by_ray_casting(|counts| {
         let winding = |i: usize| {
             i64::from(counts.get(i).copied().unwrap_or(0))
-                - i64::from(counts.get(i + inputs.len()).copied().unwrap_or(0))
+                - i64::from(counts.get(i + paths.len()).copied().unwrap_or(0))
         };
-        let filled: Vec<_> = inputs
+        let filled: Vec<_> = even_odds
             .iter()
             .enumerate()
-            .map(|(i, (_, _, evenodd))| {
+            .map(|(i, evenodd)| {
                 let w = winding(i);
                 if *evenodd { w.abs() % 2 != 0 } else { w != 0 }
             })
@@ -360,7 +377,7 @@ fn clip_paths(
             Operation::Subtract => filled[0] && !filled[1..].iter().any(|v| *v),
             Operation::Intersect => filled.iter().all(|v| *v),
             Operation::Exclude => filled.iter().filter(|v| **v).count() % 2 != 0,
-            Operation::CompoundNonzero => (0..inputs.len()).map(winding).sum::<i64>() != 0,
+            Operation::CompoundNonzero => (0..paths.len()).map(winding).sum::<i64>() != 0,
             Operation::CompoundEvenodd => {
                 counts.iter().map(|v| i64::from(*v)).sum::<i64>().abs() % 2 != 0
             }
@@ -562,7 +579,7 @@ pub(crate) fn fig_outline_key(
                 child.inner_radius,
                 &child.network,
                 &child.vector_geometry,
-                child.path_offset,
+                (child.path_offset, child.boolean_operand_operation),
                 fills,
                 strokes,
             ))
@@ -1051,13 +1068,39 @@ fn resolve_with_cache(
             {
                 return Ok(());
             }
+            let visible_nodes: Vec<&Node> = children
+                .iter()
+                .map(|c| &doc.nodes[c])
+                .filter(|n| n.visible)
+                .collect();
+            let raw_operand_ops = operands::effective_operand_ops(op, &visible_nodes);
+            let uniform_override_op = raw_operand_ops
+                .as_deref()
+                .and_then(operands::uniform_clipping_operation);
+            let effective_op = uniform_override_op.unwrap_or(op);
+            let sequential_ops = if uniform_override_op.is_some() {
+                None
+            } else {
+                raw_operand_ops
+            };
             let stroke_operands = fig_stroke_operands(doc, node);
             // A stroked vector union paints its closed result and the open
             // centerlines of its operands with the parent's stroke. Open
             // centerlines stay separate unless Sketch explicitly assigns their
             // implicit closure to the fill.
-            let disjoint_exclude = op == Operation::Exclude && disjoint_sketch_open_strokes(doc, fonts, node, &children);
-            let keep_open_strokes = (op == Operation::Union || disjoint_exclude || op.compound_rule().is_some())
+            let disjoint_exclude = sequential_ops.is_none()
+                && effective_op == Operation::Exclude
+                && disjoint_sketch_open_strokes(doc, fonts, node, &children);
+            let open_stroke_ops = sequential_ops.as_ref().map_or(
+                effective_op == Operation::Union
+                    || disjoint_exclude
+                    || effective_op.compound_rule().is_some(),
+                |ops| {
+                    ops.iter()
+                        .all(|item| matches!(item, OperandOperation::Union | OperandOperation::None))
+                },
+            );
+            let keep_open_strokes = open_stroke_ops
                 && node.kind == "vector"
                 && !node.strokes.is_empty()
                 && !stroke_operands;
@@ -1070,8 +1113,7 @@ fn resolve_with_cache(
             let track_zero_seams = !stroke_operands && node.strokes.iter().any(stroke_paints_area);
             let mut zero_seams = Vec::new();
             if track_zero_seams {
-                for c in children.iter().filter(|c| doc.nodes[*c].visible) {
-                    let child = &doc.nodes[c];
+                for child in &visible_nodes {
                     if let Some(net) = &child.network {
                         zero_seams.extend(operand_zero_seams(net, child.transform));
                     }
@@ -1079,11 +1121,10 @@ fn resolve_with_cache(
             }
             let mut open_strokes = Vec::new();
             let mut open_edges = 0usize;
-            let mut inputs = children
+            let mut inputs = visible_nodes
                 .iter()
-                .filter(|c| doc.nodes[*c].visible)
-                .map(|c| {
-                    let n = &doc.nodes[c];
+                .enumerate()
+                .map(|(visible_idx, &n)| {
                     if n.boolean_operation.is_none() && !n.children.is_empty() {
                         return container_operand(doc, fonts, n, 0);
                     }
@@ -1095,8 +1136,18 @@ fn resolve_with_cache(
                     let local_paths = || {
                         operand_local_paths(n, fonts).map(LocalPaths::into_pair)
                     };
+                    let preserve_compound_winding = sequential_ops.as_ref().map_or(
+                        effective_op.compound_rule().is_some(),
+                        |ops| {
+                            if visible_idx == 0 {
+                                ops.first() == Some(&OperandOperation::None)
+                            } else {
+                                ops.get(visible_idx - 1) == Some(&OperandOperation::None)
+                            }
+                        },
+                    );
                     Ok((
-                        if op.compound_rule().is_some() && n.boolean_operation.is_none() {
+                        if preserve_compound_winding && n.boolean_operation.is_none() {
                             let mut closed_from_repeated = false;
                             let mut fill = if let Some(network)=&n.network {
                                 // Native contour traversal carries winding direction.
@@ -1141,7 +1192,7 @@ fn resolve_with_cache(
                             fill
                         } else {
                             let (mut fill, stroke) = local_paths()?;
-                            let sketch_open = (op == Operation::Union || disjoint_exclude) && n.kind != "line"
+                            let sketch_open = (effective_op == Operation::Union || disjoint_exclude) && n.kind != "line"
                                 && crate::interop::sketch_binding(doc, n, crate::interop::SKETCH_OPEN_PATH_KEY) == Some("true");
                             // Network::paths already closes a chain whose last authored
                             // anchor equals its first. Re-appending that same chain to
@@ -1184,8 +1235,12 @@ fn resolve_with_cache(
                 .collect::<Result<Vec<_>, String>>()?;
             // Identical copies are the operand, or nothing. The clipper otherwise
             // leaves a fringe where coincident smooth-corner controls cancel.
-            if open_strokes.is_empty() && inputs.len() > 1 && identical_operands(&inputs) {
-                match op {
+            if sequential_ops.is_none()
+                && open_strokes.is_empty()
+                && inputs.len() > 1
+                && identical_operands(&inputs)
+            {
+                match effective_op {
                     Operation::Union | Operation::Intersect => inputs.truncate(1),
                     Operation::Subtract => inputs.clear(),
                     Operation::Exclude => {
@@ -1198,11 +1253,13 @@ fn resolve_with_cache(
                     Operation::CompoundNonzero | Operation::CompoundEvenodd => {}
                 }
             }
-            if let Some(rule) = op.compound_rule() {
+            if sequential_ops.is_none()
+                && let Some(rule) = effective_op.compound_rule()
+            {
                 if doc.schema_version < 16 {
                     return Err("Compound paths require schema 16".into());
                 }
-                let key = memoize.then(|| crate::curve_boolean_cache::Cache::key(&inputs, op));
+                let key = memoize.then(|| crate::curve_boolean_cache::Cache::key(&inputs, effective_op));
                 let geometry =
                     if let Some(value) = key.as_ref().and_then(|key| cache.get_geometry(key)) {
                         value
@@ -1305,16 +1362,25 @@ fn resolve_with_cache(
                 if doc.schema_version < 16 {
                     return Err("Dense Boolean render geometry requires schema 16".into());
                 }
-                let key = memoize.then(|| crate::curve_boolean_cache::Cache::key(&inputs, op));
+                let key = memoize.then(|| {
+                    crate::curve_boolean_cache::Cache::key_with_operands(
+                        &inputs,
+                        effective_op,
+                        sequential_ops.as_deref(),
+                    )
+                });
                 let geometry =
                     if let Some(value) = key.as_ref().and_then(|key| cache.get_geometry(key)) {
                         value
                     } else {
                         let _span = crate::drag_profile::Span::boolean_solve();
-                        let value = Arc::new(
-                            combine_dense(&inputs, op)
-                                .map_err(|e| format!("Boolean node {id}: {e}"))?,
-                        );
+                        let value = Arc::new(if let Some(ops) = sequential_ops.as_deref() {
+                            operands::combine_dense_sequential(&inputs, ops, op)
+                                .map_err(|e| format!("Boolean node {id}: {e}"))?
+                        } else {
+                            combine_dense(&inputs, effective_op)
+                                .map_err(|e| format!("Boolean node {id}: {e}"))?
+                        });
                         if let Some(key) = key {
                             cache.insert_geometry(key, Arc::clone(&value));
                         }
@@ -1369,14 +1435,24 @@ fn resolve_with_cache(
             let mut g = if inputs.is_empty() {
                 Arc::new(network(vec![]))
             } else {
-                let key = memoize.then(|| crate::curve_boolean_cache::Cache::key(&inputs, op));
+                let key = memoize.then(|| {
+                    crate::curve_boolean_cache::Cache::key_with_operands(
+                        &inputs,
+                        effective_op,
+                        sequential_ops.as_deref(),
+                    )
+                });
                 if let Some(cached) = key.as_ref().and_then(|key| cache.get(key)) {
                     cached
                 } else {
                     let _span = crate::drag_profile::Span::boolean_solve();
-                    let result = Arc::new(
-                        combine(&inputs, op).map_err(|e| format!("Boolean node {id}: {e}"))?,
-                    );
+                    let result = Arc::new(if let Some(ops) = sequential_ops.as_deref() {
+                        operands::combine_sequential(&inputs, ops, op)
+                            .map_err(|e| format!("Boolean node {id}: {e}"))?
+                    } else {
+                        combine(&inputs, effective_op)
+                            .map_err(|e| format!("Boolean node {id}: {e}"))?
+                    });
                     if let Some(key) = key {
                         cache.insert(key, Arc::clone(&result));
                     }

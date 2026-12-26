@@ -385,6 +385,8 @@ pub struct Node {
     pub(crate) derived_text_paint: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub boolean_operation: Option<crate::boolean::Operation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boolean_operand_operation: Option<crate::boolean::OperandOperation>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub bindings: BTreeMap<String, String>,
     /// Authored collection selections; absent collections inherit their nearest ancestor.
@@ -1618,22 +1620,14 @@ impl Node {
     }
     pub fn requires_schema4(&self) -> bool {
         self.boolean_operation.is_some()
+            || self.boolean_operand_operation.is_some()
             || self.mask_type.is_some()
             || self.mask_chain.is_some()
             || !self.bindings.is_empty()
             || !self.style_refs.is_empty()
-            || self
-                .text_runs
-                .iter()
-                .any(|r| r.color.is_some() || r.link.is_some() || r.underline || r.strikethrough)
-            || self.text_style.as_ref().is_some_and(|s| {
-                s.paragraph_spacing != 0. || s.paragraph_indent != 0. || s.align == "justify"
-            })
-            || self
-                .fills
-                .iter()
-                .chain(self.strokes.iter().map(|s| &s.paint))
-                .any(|p| p.transform.is_some() || matches!(p.kind.as_str(), "angular" | "diamond"))
+            || self.text_runs.iter().any(|r| r.color.is_some() || r.link.is_some() || r.underline || r.strikethrough)
+            || self.text_style.as_ref().is_some_and(|s| s.paragraph_spacing != 0. || s.paragraph_indent != 0. || s.align == "justify")
+            || self.fills.iter().chain(self.strokes.iter().map(|s| &s.paint)).any(|p| p.transform.is_some() || matches!(p.kind.as_str(), "angular" | "diamond"))
     }
     pub fn render_children(&self) -> &[String] {
         if self.boolean_operation.is_some() {

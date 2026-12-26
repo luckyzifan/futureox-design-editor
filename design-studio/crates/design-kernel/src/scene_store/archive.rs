@@ -466,6 +466,7 @@ fn independent(n: &Node) -> bool {
         && n.text_path.is_none()
         && n.vector_brush.is_none()
         && n.boolean_operation.is_none()
+        && n.boolean_operand_operation.is_none()
         && n.board.is_none()
         && n.spatial.is_none()
 }

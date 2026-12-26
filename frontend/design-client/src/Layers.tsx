@@ -126,6 +126,7 @@ import { closeLayerFind, layerFindRefocus, layerFindReturnTarget, layerFindSnaps
 import { rememberDocumentEditor } from './sketch-document-editor'
 import { usePanelSnapshotSlice } from './deferred-panel-release'
 import { isSketchStartFrame } from './sketch-prototype-actions'
+import { LayerBooleanOperandBadge } from './BooleanOperandControls'
 
 export type LayerDisclosures = {
   session: number
@@ -2195,6 +2196,15 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                       <path d="M8 2v8M5 5l3-3 3 3M3 11v2.5h10V11" />
                     </svg>
                   </span>
+                )}
+                {!devMode && renaming !== id && (
+                  <LayerBooleanOperandBadge
+                    editor={editor}
+                    doc={s.doc}
+                    nodeId={id}
+                    parents={layerParents}
+                    disabled={s.busy || editor.interactionActive || shownLocked}
+                  />
                 )}
                 <span className="layer-actions">
                   <button
