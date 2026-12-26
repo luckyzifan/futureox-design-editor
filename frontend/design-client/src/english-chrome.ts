@@ -773,6 +773,7 @@ const phrases: Record<string, string> = {
   "Uniform 缓冲": "Uniform buffer",
   "GPU 设备已丢失": "The GPU device was lost",
 
+  "未能保存性能记录。": "Could not save the performance trace.",
   "渲染性能火焰图": "Render performance flame chart",
   "渲染性能 · 阶段火焰图": "Render performance · stage flame chart",
   "重新录制": "Record again",

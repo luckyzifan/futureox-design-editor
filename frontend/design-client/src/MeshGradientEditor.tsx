@@ -146,7 +146,7 @@ function applyMeshPreview(draft: DesignDocument, target: MeshPaintTarget, next: 
 
 function isMeshEditingBlocked(currentEditor: Editor | null, targetNodeId?: string): boolean {
   if (!currentEditor) return false
-  if (currentEditor.readOnly) return true
+  if (currentEditor.readOnly || currentEditor.state.busy) return true
   const doc = currentEditor.state.doc
   if (isProtectedPage(doc, currentEditor.state.page)) return true
   const ids = targetNodeId ? [targetNodeId] : currentEditor.state.selection
@@ -365,6 +365,15 @@ export function MeshGradientEditor({
   const activePreset = chosenPreset ?? detectPreset(displayMesh, colorSettings)
   const resolvedTargetNodeId = nodeId ?? (editor ? findMeshTarget(editor, mesh, { nodeId, channel, paintId })?.nodeId : undefined)
   const editingBlocked = () => isMeshEditingBlocked(editorRef.current, resolvedTargetNodeId)
+  const blocked = useSyncExternalStore(editor?.subscribe ?? (() => () => {}), editingBlocked)
+  const occupied = () => editingBlocked() || !!editorRef.current?.interactionActive || !!draggingRef.current
+  // A numeric scrub already owns an editor transaction. Typed values and
+  // button commands must never join a different tool's transaction.
+  const numberEdit = (apply: (value: number) => void) => ({
+    disabled: blocked,
+    onChange: (value: number) => { if (!occupied()) apply(value) },
+    onScrubChange: (value: number) => { if (!editingBlocked() && !draggingRef.current) apply(value) },
+  })
 
   const patchPoint = (source: MeshGradient, index: number, patch: Partial<MeshGradient['points'][number]>): MeshGradient => ({
     ...source,
@@ -398,7 +407,7 @@ export function MeshGradientEditor({
     const finalDraft = !blocked && commit && active.moved ? draftRef.current : null
     draftRef.current = null
     setDraftMesh(null)
-    if (!finalDraft) return
+    if (!finalDraft || currentEditor?.interactionActive || currentEditor?.state.busy) return
     if (currentEditor && !currentEditor.interactionActive && !currentEditor.state.busy) {
       currentEditor.begin('调整网格渐变')
       if (currentEditor.interactionActive) {
@@ -420,7 +429,7 @@ export function MeshGradientEditor({
   const moveVertexFromPointer = (index: number, clientX: number, clientY: number) => {
     const target = draggingRef.current?.target
     const currentEditor = editorRef.current
-    if (isMeshEditingBlocked(currentEditor, target?.nodeId ?? resolvedTargetNodeId)) return
+    if (currentEditor?.interactionActive || isMeshEditingBlocked(currentEditor, target?.nodeId ?? resolvedTargetNodeId)) return
     const rect = padRef.current?.getBoundingClientRect()
     if (!rect || rect.width <= 0 || rect.height <= 0) return
     const x = clampMeshCoordinate((clientX - rect.left) / rect.width)
@@ -463,12 +472,12 @@ export function MeshGradientEditor({
           min={2}
           max={MAX_MESH_AXIS}
           step={1}
-          onChange={rows => {
+          {...numberEdit(rows => {
             if (editingBlocked()) return
             selectMeshIndex(0)
             setChosenPreset(null)
             onChange(resizeMeshGradient(mesh, rows, mesh.columns, colorSettings))
-          }}
+          })}
         />
         <NumberField
           label={tr('网格列数')}
@@ -476,12 +485,12 @@ export function MeshGradientEditor({
           min={2}
           max={MAX_MESH_AXIS}
           step={1}
-          onChange={columns => {
+          {...numberEdit(columns => {
             if (editingBlocked()) return
             selectMeshIndex(0)
             setChosenPreset(null)
             onChange(resizeMeshGradient(mesh, mesh.rows, columns, colorSettings))
-          }}
+          })}
         />
       </div>
 
@@ -499,10 +508,11 @@ export function MeshGradientEditor({
               key={id}
               type="button"
               className="mesh-preset-button"
+              disabled={blocked}
               data-mesh-preset={id}
               aria-pressed={pressed}
               onClick={() => {
-                if (editingBlocked()) return
+                if (occupied()) return
                 const next = resizeMeshGradient(createMeshPreset(id), mesh.rows, mesh.columns, colorSettings)
                 selectMeshIndex(0)
                 setChosenPreset(id)
@@ -523,7 +533,7 @@ export function MeshGradientEditor({
                 whiteSpace: 'nowrap',
                 overflow: 'hidden',
                 textOverflow: 'ellipsis',
-                cursor: 'pointer',
+                cursor: blocked ? 'not-allowed' : 'pointer',
               }}
             >
               {tr(label)}
@@ -612,12 +622,26 @@ export function MeshGradientEditor({
               <button
                 key={index}
                 type="button"
+                disabled={blocked}
                 data-mesh-point={index}
                 aria-pressed={selected}
                 aria-label={`${tr('网格顶点')} ${r},${c}`}
-                onClick={() => selectMeshIndex(index)}
+                onClick={() => { if (!occupied()) selectMeshIndex(index) }}
+                onKeyDown={event => {
+                  if (occupied() || event.defaultPrevented || event.nativeEvent.isComposing ||
+                      event.nativeEvent.keyCode === 229 || event.altKey || event.metaKey || event.ctrlKey) return
+                  const dx = Number(event.key === 'ArrowRight') - Number(event.key === 'ArrowLeft')
+                  const dy = Number(event.key === 'ArrowDown') - Number(event.key === 'ArrowUp')
+                  if (!dx && !dy) return
+                  event.preventDefault()
+                  event.stopPropagation()
+                  const step = event.shiftKey ? .1 : .01
+                  const point = mesh.points[index]
+                  selectMeshIndex(index)
+                  updatePoint(index, dx ? {x:clampMeshCoordinate(point.x + dx*step)} : {y:clampMeshCoordinate(point.y + dy*step)})
+                }}
                 onPointerDown={event => {
-                  if (event.button !== 0 || event.isPrimary === false) return
+                  if (occupied() || event.button !== 0 || event.isPrimary === false) return
                   event.stopPropagation()
                   draggingRef.current?.cleanup()
                   clearTransientPreview()
@@ -665,7 +689,7 @@ export function MeshGradientEditor({
                   background: pt.color,
                   border: selected ? '2px solid #ffffff' : '1.5px solid rgba(255,255,255,0.85)',
                   boxShadow: selected ? '0 0 0 2px #2563eb' : '0 1px 3px rgba(0,0,0,0.45)',
-                  cursor: 'grab',
+                  cursor: blocked ? 'not-allowed' : 'grab',
                 }}
               />
             )
@@ -674,7 +698,7 @@ export function MeshGradientEditor({
       </div>
 
       <div className="stop-row" data-testid="mesh-active-vertex">
-        <ColorInput
+        <ColorInput disabled={blocked}
           label={`${tr('网格顶点颜色')} ${Math.floor(activeIdx / mesh.columns) + 1},${(activeIdx % mesh.columns) + 1}`}
           value={activePoint.color}
           onChange={color => updatePoint(activeIdx, { color })}
@@ -684,21 +708,21 @@ export function MeshGradientEditor({
           value={Math.round(activePoint.x * 1000) / 10}
           min={MESH_COORDINATE_MIN * 100}
           max={MESH_COORDINATE_MAX * 100}
-          onChange={v => updatePoint(activeIdx, { x: Math.round(v * 10) / 1000 })}
+          {...numberEdit(v => updatePoint(activeIdx, { x: Math.round(v * 10) / 1000 }))}
         />
         <NumberField
           label={tr('顶点 Y %')}
           value={Math.round(activePoint.y * 1000) / 10}
           min={MESH_COORDINATE_MIN * 100}
           max={MESH_COORDINATE_MAX * 100}
-          onChange={v => updatePoint(activeIdx, { y: Math.round(v * 10) / 1000 })}
+          {...numberEdit(v => updatePoint(activeIdx, { y: Math.round(v * 10) / 1000 }))}
         />
         <NumberField
           label={tr('顶点不透明度 %')}
           value={Math.round((activePoint.opacity ?? 1) * 100)}
           min={0}
           max={100}
-          onChange={v => updatePoint(activeIdx, { opacity: Math.max(0, Math.min(1, v / 100)) })}
+          {...numberEdit(v => updatePoint(activeIdx, { opacity: Math.max(0, Math.min(1, v / 100)) }))}
         />
       </div>
     </div>

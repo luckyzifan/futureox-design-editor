@@ -69,3 +69,21 @@ test('inspector toggles corner centering and undo keeps dash, cap and join', asy
   expect(mount.querySelector('input[aria-label="Center on corners"]')).not.toBeNull()
   expect(mount.textContent).toContain('Center on corners')
 })
+
+test('#7693 solid strokes stay clean and an external pattern resets equal-gap editing state', async () => {
+  const { SketchDashGapControls } = await import('./SketchDashGapControls')
+  const change = vi.fn()
+  const render = (dash:string, disabled=false) => act(async () => {
+    root.render(<SketchDashGapControls dash={dash} onChange={change} unitScale={1} disabled={disabled} />)
+  })
+  const equal=()=>mount.querySelector<HTMLInputElement>('input[type=checkbox]')!
+  await render('')
+  await act(async()=>equal().click())
+  expect(equal().checked).toBe(false)
+  expect(change).not.toHaveBeenCalled()
+  await render('6 3')
+  await render('')
+  expect(equal().checked).toBe(true)
+  await render('8 8',true)
+  expect([...mount.querySelectorAll('input')].every(control=>control.disabled)).toBe(true)
+})

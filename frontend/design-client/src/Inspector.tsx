@@ -224,7 +224,7 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
   const s = useEditorPanelSlice(editor, panel => ({
     doc: panel.doc,
     selection: panel.selection,
-    page: panel.page,
+    page: panel.page, readOnly: editor.readOnly,
     tool: panel.tool,
     busy: panel.busy,
     grid: panel.grid,
@@ -2156,8 +2156,8 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
                   }, '交换起点终点箭头')}>⇄</button>
               </div>}
               {styleDescription && <small title={tr(styleDescription)}>{tr('虚线：最大缩放系数换算')}</small>}
-              <SketchDashGapControls dash={st.dash} unitScale={units.style} description={styleDescription}
-                onChange={value => update(n => { if (n.strokes[i]) n.strokes[i].dash = value }, '修改虚线')} />
+              <SketchDashGapControls disabled={s.readOnly || layerLocked} dash={st.dash} unitScale={units.style} description={styleDescription}
+                onChange={value => { if (!editor.readOnly && !layerLocked) update(n => { if (n.strokes[i]) n.strokes[i].dash = value }, '修改虚线') }} />
               <label className="check-row">
                 <input type="checkbox" aria-label={tr("在拐角居中")} checked={!!st.centerDashes}
                   onChange={event => update(n => { if (n.strokes[i]) n.strokes[i].centerDashes = event.target.checked }, '在拐角居中')} />

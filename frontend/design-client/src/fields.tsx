@@ -93,10 +93,12 @@ function fieldTarget(editor: { state: { doc: { id: string }; page: string; selec
   return target
 }
 
-export function NumberField({ label, value, onChange, resolveInput, variables, liveDimensionSteps = false, disabled = false, autoFocus = false, commitEqualValue = false, min = -1e6, max = 1e6, clampMinimum = false, clampMaximum = false, clampRelative = false, rejectInvalidOnSubmit = false, step = 1, unit = propertyUnit(label), unitSuffix, hideUnitSuffix = false, unitDescription, diagnosticFamily, historyLabel = label, formatValue, caption, sliderLabel, sliderStep = step, sliderScale = 1, sliderResetValue, sliderMarks, placeholder, displayText, testId, onSubmit, onCancel }: {
+export function NumberField({ label, value, onChange, onScrubChange = onChange, resolveInput, variables, liveDimensionSteps = false, disabled = false, autoFocus = false, commitEqualValue = false, min = -1e6, max = 1e6, clampMinimum = false, clampMaximum = false, clampRelative = false, rejectInvalidOnSubmit = false, step = 1, unit = propertyUnit(label), unitSuffix, hideUnitSuffix = false, unitDescription, diagnosticFamily, historyLabel = label, formatValue, caption, sliderLabel, sliderStep = step, sliderScale = 1, sliderResetValue, sliderMarks, placeholder, displayText, testId, onSubmit, onCancel }: {
   label: string
   value: number
   onChange: (v: number) => void
+  /** Only a scrub that has already acquired its editor transaction uses this callback. */
+  onScrubChange?: (v: number) => void
   liveDimensionSteps?: boolean
   disabled?: boolean
   autoFocus?: boolean
@@ -306,7 +308,8 @@ export function NumberField({ label, value, onChange, resolveInput, variables, l
     if (!owner.moved || (editor && editor.sessionGeneration !== owner.session)) return
     const next = Math.min(max, Math.max(min, owner.base + owner.accumulated))
     owner.last = next
-    onChange(next)
+    if (editor) onScrubChange(next)
+    else onChange(next)
     if (input.current) input.current.value = shown(next)
   }
   const flushScrubRef = useRef(flushScrub)
