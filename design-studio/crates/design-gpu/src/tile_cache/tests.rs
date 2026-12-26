@@ -1042,9 +1042,15 @@ fn shared_surface_crops_cover_every_device_pixel_once_and_reject_wrong_geometry(
     scene.width = side + 13;
     scene.height = side + 7;
     let options = desktop_options(scene.width, scene.height);
-    assert!(surface_partitions(&scene, &options).unwrap().is_none());
+    assert!(
+        surface_partitions(&scene, &options, 512 << 20)
+            .unwrap()
+            .is_none()
+    );
     scene.curves.resize(MAX_SCENE_CURVE_WORDS + 4, 0.);
-    let plan = surface_partitions(&scene, &options).unwrap().unwrap();
+    let plan = surface_partitions(&scene, &options, 512 << 20)
+        .unwrap()
+        .unwrap();
     assert_eq!(plan.len(), 4);
     let mut pixels = 0;
     for (index, (core, guard)) in plan.iter().enumerate() {
@@ -1057,7 +1063,37 @@ fn shared_surface_crops_cover_every_device_pixel_once_and_reject_wrong_geometry(
         pixels += core.w * core.h;
     }
     assert_eq!(pixels, scene.width * scene.height);
-    assert!(surface_partitions(&scene, &desktop_options(1, 1)).is_err());
+    assert!(surface_partitions(&scene, &desktop_options(1, 1), 512 << 20).is_err());
     scene.color_management = Some(Default::default());
-    assert!(surface_partitions(&scene, &options).unwrap().is_none());
+    assert!(
+        surface_partitions(&scene, &options, 512 << 20)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn noise_surface_requires_local_effects_and_bounded_global_phase() {
+    let mut s = scene();
+    s.extent = Rect::new(0, 0, 2300, 2200);
+    let noise =
+        serde_json::from_value(json!({"kind":"noise","visible":true,"color":"#000000"})).unwrap();
+    assert!(!bounded_noise_surface(&s));
+    s.nodes.get_mut("a").unwrap().effects.push(noise);
+    assert!(bounded_noise_surface(&s));
+    s.extent.x = 1_048_576;
+    assert!(!bounded_noise_surface(&s));
+    s.extent.x = 0;
+    let blur = serde_json::from_value(
+        json!({"kind":"background-blur","visible":true,"radius":6,"color":"#000000"}),
+    )
+    .unwrap();
+    s.nodes.get_mut("a").unwrap().effects.push(blur);
+    assert!(!bounded_noise_surface(&s));
+    let groups = tiles_for_side(2300, 2200, 2 * TILE_SIZE as u32);
+    assert_eq!(groups.len(), 9);
+    assert_eq!(
+        groups.iter().map(|t| t.rect.pixels()).sum::<usize>(),
+        2300 * 2200
+    );
 }

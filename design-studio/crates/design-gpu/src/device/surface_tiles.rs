@@ -5,6 +5,54 @@ use crate::{SurfaceRenderInfo, SurfaceRenderStats, tile_cache};
 use futureox_design_kernel::{Engine, RenderOptions, gpu::GpuScene, math::Rect};
 use std::time::Instant;
 
+// On Apple GPUs timestamp sampling may be available only at stage
+// boundaries. Use an actual one-pixel clear: an empty pass can be elided.
+pub(super) fn clock_target(device: &wgpu::Device) -> wgpu::TextureView {
+    device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: Some("Metal timing target"),
+            size: wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        })
+        .create_view(&Default::default())
+}
+
+impl super::GpuTimings {
+    pub(super) fn mark(&self, encoder: &mut wgpu::CommandEncoder, index: u32) {
+        if let Some(view) = self.clock_target.as_ref() {
+            let _marker = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Metal timing boundary"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                timestamp_writes: Some(wgpu::RenderPassTimestampWrites {
+                    query_set: &self.query_set,
+                    beginning_of_pass_write_index: None,
+                    end_of_pass_write_index: Some(index),
+                }),
+                ..Default::default()
+            });
+        } else {
+            encoder.write_timestamp(&self.query_set, index);
+        }
+    }
+}
+
 // Reuse the existing host-only timestamp slots. The first encoder already
 // records the start. Sample the tail before presenting, with no pixel readback.
 // A device without timestamps never submits or waits for instrumentation.
@@ -17,7 +65,7 @@ impl super::Frame<'_> {
         self.flush_all_pending();
         let size = 2 * u64::from(wgpu::QUERY_SIZE);
         let encoder = self.encoder.as_mut().expect("live surface encoder");
-        encoder.write_timestamp(&t.query_set, super::TIMESTAMP_COPY_START);
+        t.mark(encoder, super::TIMESTAMP_COPY_START);
         encoder.resolve_query_set(&t.query_set, 0..2, &t.resolve, 0);
         encoder.copy_buffer_to_buffer(&t.resolve, 0, &t.readback, 0, size);
         let submission = self.submit();
@@ -95,7 +143,9 @@ impl NativeGpu {
             SurfaceRenderInfo,
         ) -> Result<T, String>,
     ) -> Result<(T, SurfaceRenderStats), String> {
-        let Some(regions) = tile_cache::surface_partitions(scene, options)? else {
+        let Some(regions) =
+            tile_cache::surface_partitions(scene, options, self.surface_budget_bytes)?
+        else {
             return self.render_to_surface(scene, present);
         };
         self.check_public_errors()?;

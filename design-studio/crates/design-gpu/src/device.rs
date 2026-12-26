@@ -248,11 +248,12 @@ fn use_per_mode_compose(
 }
 
 /// Opt-in GPU timestamp diagnostics (`FUTUREOX_GPU_TIMESTAMPS`). Marks are
-/// recorded outside render passes, so the device needs the extended query
-/// feature as well; absent by default, which means no feature request, no
+/// recorded on encoders or Metal stage boundaries. Absent by default,
+/// which means no feature request, no
 /// query set and no extra submission. The resolve/readback pair is three
 /// fixed 8-byte query slots, so the diagnostics are memory-bounded.
 struct GpuTimings {
+    clock_target: Option<wgpu::TextureView>,
     query_set: wgpu::QuerySet,
     resolve: wgpu::Buffer,
     readback: wgpu::Buffer,
@@ -677,14 +678,14 @@ impl NativeGpu {
         // Timestamp diagnostics require both host opt-in and adapter query support.
         let adapter_features = adapter.features();
         let timings_requested = gpu_timestamps_from_env();
-        let timestamps = timings_requested
-            && adapter_features.contains(wgpu::Features::TIMESTAMP_QUERY)
-            && adapter_features.contains(wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS);
+        let encoder_marks = adapter_features.contains(wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS);
+        let timestamps = timings_requested && adapter_features.contains(wgpu::Features::TIMESTAMP_QUERY)
+            && (encoder_marks || cfg!(target_os = "macos"));
         if timings_requested && !timestamps {
             eprintln!("gpu_timings unavailable=adapter");
         }
         let mut required_features = if timestamps {
-            wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS
+            wgpu::Features::TIMESTAMP_QUERY | (adapter_features & wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS)
         } else {
             wgpu::Features::empty()
         };
@@ -712,6 +713,7 @@ impl NativeGpu {
         let timings = timestamps.then(|| {
             let size = u64::from(TIMESTAMP_MARKS) * u64::from(wgpu::QUERY_SIZE);
             GpuTimings {
+                clock_target: (!encoder_marks).then(|| surface_tiles::clock_target(&device)),
                 query_set: device.create_query_set(&wgpu::QuerySetDescriptor {
                     label: Some("GPU timing marks"),
                     ty: wgpu::QueryType::Timestamp,
@@ -1954,7 +1956,7 @@ impl<'a> Frame<'a> {
         // this mark brackets the frame's whole encode on the GPU timeline.
         let mut first_encoder = gpu.device.create_command_encoder(&Default::default());
         if let Some(timings) = gpu.timings.as_ref() {
-            first_encoder.write_timestamp(&timings.query_set, TIMESTAMP_ENCODE_START);
+            timings.mark(&mut first_encoder, TIMESTAMP_ENCODE_START);
         }
         let mut frame = Self {
             gpu,
@@ -3517,10 +3519,7 @@ impl<'a> Frame<'a> {
         let deadline = Instant::now() + Duration::from_secs(10);
         let readback_started = Instant::now();
         if let Some(timings) = self.gpu.timings.as_ref() {
-            self.encoder
-                .as_mut()
-                .unwrap()
-                .write_timestamp(&timings.query_set, TIMESTAMP_COPY_START);
+            timings.mark(self.encoder.as_mut().unwrap(), TIMESTAMP_COPY_START);
         }
         for row_offset in (0..height).step_by(band_rows as usize) {
             let rows = band_rows.min(height - row_offset);
@@ -3553,10 +3552,7 @@ impl<'a> Frame<'a> {
             if row_offset + rows == height
                 && let Some(timings) = self.gpu.timings.as_ref()
             {
-                self.encoder
-                    .as_mut()
-                    .unwrap()
-                    .write_timestamp(&timings.query_set, TIMESTAMP_COPY_END);
+                timings.mark(self.encoder.as_mut().unwrap(), TIMESTAMP_COPY_END);
             }
             self.submit();
             staging.mark_mapped(true);
@@ -3634,10 +3630,7 @@ impl<'a> Frame<'a> {
         ];
         let deadline = Instant::now() + Duration::from_secs(10);
         if let Some(timings) = self.gpu.timings.as_ref() {
-            self.encoder
-                .as_mut()
-                .unwrap()
-                .write_timestamp(&timings.query_set, TIMESTAMP_COPY_START);
+            timings.mark(self.encoder.as_mut().unwrap(), TIMESTAMP_COPY_START);
         }
         // (slot, submission, mapping callback, band bytes) awaiting a CPU copy.
         let mut inflight: Option<(
@@ -3679,10 +3672,7 @@ impl<'a> Frame<'a> {
             if row_offset + rows == height
                 && let Some(timings) = self.gpu.timings.as_ref()
             {
-                self.encoder
-                    .as_mut()
-                    .unwrap()
-                    .write_timestamp(&timings.query_set, TIMESTAMP_COPY_END);
+                timings.mark(self.encoder.as_mut().unwrap(), TIMESTAMP_COPY_END);
             }
             let submission = self.submit();
             buffers[slot].mark_mapped(true);
