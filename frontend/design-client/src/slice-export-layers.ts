@@ -181,6 +181,31 @@ export function setSliceLayerMode(
   }
 }
 
+/** Remap `sketchExportIncludedLayerIds` on duplicated slices when their
+ * referenced layers were duplicated in the same group or multi-selection. */
+export function remapDuplicatedSliceIncludedLayerIds(
+  doc: DesignDocument,
+  idMap: ReadonlyMap<string, string>,
+): void {
+  if (!idMap.size) return
+  for (const copiedId of idMap.values()) {
+    const node = doc.nodes[copiedId]
+    if (!node || node.kind !== 'slice') continue
+    const included = readSliceIncludedLayerIds(doc, node)
+    if (!included.length) continue
+    let changed = false
+    const remapped = included.map(layerId => {
+      const next = idMap.get(layerId)
+      if (next && next !== layerId) {
+        changed = true
+        return next
+      }
+      return layerId
+    })
+    if (changed) setSliceIncludedLayerIds(doc, node, remapped)
+  }
+}
+
 /** Enumerate selectable non-slice layers on `pageId` in tree display order for
  * Sketch Slice `layerOptions: 2` (`includedLayerIds`) configuration UI. */
 export function pageCandidateSliceLayers(
@@ -196,7 +221,7 @@ export function pageCandidateSliceLayers(
     if (visited.has(id)) return
     visited.add(id)
     const node = doc.nodes[id]
-    if (!node) return
+    if (!node || node.instanceOrigin) return
     if (id !== sliceId && node.kind !== 'slice') {
       out.push({
         id: node.id,

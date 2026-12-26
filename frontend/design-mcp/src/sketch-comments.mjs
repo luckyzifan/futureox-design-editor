@@ -209,6 +209,9 @@ export async function callSketchCommentTool(name, operation, args, context, term
     if (args.pageID !== undefined && !validId(args.pageID)) return failure(name, 'invalid_params', 'pageID must be a bounded identifier.')
     if (args.frameID !== undefined && !validId(args.frameID)) return failure(name, 'invalid_params', 'frameID must be a bounded identifier.')
     if (args.sectionID !== undefined && !validId(args.sectionID)) return failure(name, 'invalid_params', 'sectionID must be a bounded identifier.')
+    if ((args.frameID !== undefined || args.sectionID !== undefined) && !names.has('design_document_get')) {
+      return failure(name, 'unsupported_filter', 'Filtering local reviews by frameID or sectionID requires the design_document_get grant.')
+    }
     if (args.resolved !== undefined && typeof args.resolved !== 'boolean') return failure(name, 'invalid_params', 'resolved must be a boolean.')
     if (args.unread !== undefined) {
       if (typeof args.unread !== 'boolean') return failure(name, 'invalid_params', 'unread must be a boolean.')
@@ -256,48 +259,72 @@ export async function callSketchCommentTool(name, operation, args, context, term
       let hierarchy
       if (args.frameID !== undefined || args.sectionID !== undefined) {
         const loadDocument = async () => {
-          if (!names.has('design_document_get')) return {}
+          if (!names.has('design_document_get')) {
+            return { error: failure(name, 'unsupported_filter', 'Filtering local reviews by frameID or sectionID requires the design_document_get grant.') }
+          }
           const reply = await operation.callTool('design_document_get', { params: { includeNodes: true },
             documentId: operation.target.documentId, session: operation.target.session, expectedRevision: revision }, context)
           context?.signal?.throwIfAborted()
           terminalSignal?.throwIfAborted()
-          if (reply?.ok !== true) {
-            const code = typeof reply?.error?.code === 'string' ? reply.error.code : ''
-            if (['stale_revision', 'revision_conflict', 'stale_notification_revision'].includes(code)) {
-              return { error: failure(name, 'revision_mismatch', 'The document changed; read the current overview before retrying.') }
-            }
-            if (['session_mismatch', 'stale_session', 'session_closed'].includes(code)) {
-              return { error: failure(name, 'session_mismatch', 'The authorized editor session changed.') }
-            }
-            return {}
+          if (reply?.ok !== true) return { error: nativeFailure(name, reply) }
+          if (reply.documentId !== operation.target.documentId || reply.session !== operation.target.session || !counter(reply.revision)) {
+            return { error: failure(name, 'invalid_comments_snapshot', 'The local document snapshot receipt did not match the granted document and session.') }
           }
-          if (reply.documentId !== operation.target.documentId || reply.session !== operation.target.session || reply.revision !== revision) return {}
+          if (reply.revision !== revision) {
+            return { error: failure(name, 'revision_mismatch', 'The document changed during the local review scan; retry from a fresh overview.') }
+          }
           const doc = reply.result
           if (!isRecord(doc) || doc.id !== operation.target.documentId || !Array.isArray(doc.pages) ||
-              !isRecord(doc.nodes) || !counter(doc.nodeCount)) return {}
+              !isRecord(doc.nodes) || !counter(doc.nodeCount)) {
+            return { error: failure(name, 'invalid_comments_snapshot', 'The local document snapshot for comment filtering is incomplete or malformed.') }
+          }
           const parent = new Map(), seen = new Set(), pending = []
           for (const page of doc.pages) {
-            if (!isRecord(page) || !validId(page.id) || !Array.isArray(page.children) || !page.children.every(validId)) return {}
+            if (!isRecord(page) || !validId(page.id) || !Array.isArray(page.children) || !page.children.every(validId)) {
+              return { error: failure(name, 'invalid_comments_snapshot', 'The local document snapshot contains an invalid page record.') }
+            }
             for (let i = page.children.length - 1; i >= 0; i--) pending.push([page.children[i], page.id])
           }
           while (pending.length) {
             const [childId, parentId] = pending.pop()
-            if (seen.has(childId) || !Object.hasOwn(doc.nodes, childId)) return {}
+            if (seen.has(childId) || !Object.hasOwn(doc.nodes, childId)) {
+              return { error: failure(name, 'invalid_comments_snapshot', 'The local document snapshot hierarchy is inconsistent.') }
+            }
             const child = doc.nodes[childId]
-            if (!isRecord(child) || child.id !== childId || !Array.isArray(child.children) || !child.children.every(validId)) return {}
+            if (!isRecord(child) || child.id !== childId || typeof child.kind !== 'string' ||
+                !Array.isArray(child.children) || !child.children.every(validId)) {
+              return { error: failure(name, 'invalid_comments_snapshot', 'The local document snapshot contains an invalid node record.') }
+            }
             seen.add(childId)
             parent.set(childId, parentId)
             for (let i = child.children.length - 1; i >= 0; i--) pending.push([child.children[i], childId])
           }
-          if (seen.size !== doc.nodeCount || Object.keys(doc.nodes).length !== doc.nodeCount) return {}
+          if (seen.size !== doc.nodeCount || Object.keys(doc.nodes).length !== doc.nodeCount) {
+            return { error: failure(name, 'invalid_comments_snapshot', 'The local document snapshot node count did not match its hierarchy.') }
+          }
           return { document: { parent, nodes: doc.nodes } }
         }
         const loaded = await loadDocument()
         if (loaded.error) return loaded.error
         hierarchy = loaded.document
-        for (const filter of [args.frameID, args.sectionID]) {
-          if (filter !== undefined && hierarchy && !Object.hasOwn(hierarchy.nodes, filter)) {
-            return failure(name, 'not_found', 'The requested local frame or section is not present in the granted document.')
+        if (args.frameID !== undefined) {
+          if (!Object.hasOwn(hierarchy.nodes, args.frameID)) {
+            return failure(name, 'not_found', 'The requested local frame is not present in the granted document.')
+          }
+          const targetNode = hierarchy.nodes[args.frameID]
+          if (targetNode.kind !== 'frame' || targetNode.componentSet === true) {
+            return failure(name, 'invalid_params', 'frameID must reference a local frame node.')
+          }
+        }
+        if (args.sectionID !== undefined) {
+          if (!Object.hasOwn(hierarchy.nodes, args.sectionID)) {
+            return failure(name, 'not_found', 'The requested local section is not present in the granted document.')
+          }
+          const targetNode = hierarchy.nodes[args.sectionID]
+          const isSectionOrVariantSet =
+            targetNode.kind === 'section' || targetNode.kind === 'componentSet' || targetNode.componentSet === true
+          if (!isSectionOrVariantSet) {
+            return failure(name, 'invalid_params', 'sectionID must reference a local section or Variant Set node.')
           }
         }
       }

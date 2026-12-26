@@ -15,7 +15,7 @@ import { evaluate, prototypeScalarsEqual, resolvesVariableCollection, tick, vali
 import { isEffectivelyLocked } from './layer-lock'
 import { defaultPrototypeStart, invalidatedFlowStarts, type PrototypeFlow } from './prototype-flows'
 import { interactionMatches, normalizePrototypeKey, type PrototypeTrigger } from './prototype-triggers'
-import { hydratePrototypeExtendedKeys } from './prototype-key-bindings'
+import { clearAllPrototypeExtendedKeys, hydratePrototypeExtendedKeys, remapPrototypeExtendedKeys } from './prototype-key-bindings'
 import {
   applyRuntimeVariantVariableBindings,
   clearVariantBoundInstanceStates,
@@ -338,6 +338,30 @@ export type Interaction = {
 }
 export type PrototypeOverflow = 'none' | 'horizontal' | 'vertical' | 'both'
 export type Prototype = { startNode?: string; interactions: Record<string, Interaction[]>; flows?: PrototypeFlow[] }
+function retainPrunedEvents(
+  events: Interaction[],
+  prune: (items: PrototypeAction[]) => PrototypeAction[],
+  dropOnlyWhenPruned = false,
+): { kept: Interaction[]; keptIndices: number[] } {
+  const kept: Interaction[] = []
+  const keptIndices: number[] = []
+  let changed = false
+  events.forEach((event, index) => {
+    const actions = prune(event.actions)
+    const endActions = event.endActions ? prune(event.endActions) : undefined
+    const prunedAny = actions !== event.actions || endActions !== event.endActions
+    if (!actions.length && !endActions?.length && (!dropOnlyWhenPruned || prunedAny)) { changed = true; return }
+    keptIndices.push(index)
+    if (!prunedAny) { kept.push(event); return }
+    changed = true
+    const next = { ...event, actions }
+    if (endActions?.length) next.endActions = endActions
+    else delete next.endActions
+    kept.push(next)
+  })
+  return { kept: changed ? kept : events, keptIndices }
+}
+
 /** Remove only references invalidated by this edit; reject newly invalid input normally. */
 export function prunePrototypeReferences(before: DesignDocument, after: DesignDocument, unlink: readonly string[] = []) {
   const p = after.prototype
@@ -372,29 +396,18 @@ export function prunePrototypeReferences(before: DesignDocument, after: DesignDo
     })
     return kept.length === items.length && kept.every((action, i) => action === items[i]) ? items : kept
   }
-  const retain = (events: Interaction[]): Interaction[] => {
-    const kept = events.flatMap(event => {
-      const actions = prune(event.actions)
-      const endActions = event.endActions ? prune(event.endActions) : undefined
-      if (!actions.length && !endActions?.length) return []
-      if (actions === event.actions && endActions === event.endActions) return [event]
-      const next = { ...event, actions }
-      if (endActions?.length) next.endActions = endActions
-      else delete next.endActions
-      return [next]
-    })
-    return kept.length === events.length && kept.every((event, i) => event === events[i]) ? events : kept
-  }
   if (p) {
     if (p.startNode && removed.has(p.startNode)) delete p.startNode
     for (const [id, events] of Object.entries(p.interactions)) {
       if (removed.has(id)) {
         delete p.interactions[id]
+        clearAllPrototypeExtendedKeys(after, id)
         continue
       }
-      const retained = retain(events)
-      if (retained.length) p.interactions[id] = retained
+      const { kept, keptIndices } = retainPrunedEvents(events, prune)
+      if (kept.length) p.interactions[id] = kept
       else delete p.interactions[id]
+      if (keptIndices.length !== events.length) remapPrototypeExtendedKeys(after, id, keptIndices)
     }
   }
   // Imported prototype overrides are document-owned even without a root table.
@@ -404,8 +417,8 @@ export function prunePrototypeReferences(before: DesignDocument, after: DesignDo
     for (const fields of Object.values(node.instance.overrides)) {
       const events = normalizedOverrideInteractions(fields)
       if (!events?.length) continue
-      const retained = retain(events)
-      if (retained !== events) fields.prototypeInteractions = retained
+      const { kept } = retainPrunedEvents(events, prune)
+      if (kept !== events) fields.prototypeInteractions = kept
     }
   }
 }
@@ -429,30 +442,18 @@ export function pruneDemotedFrameTargets(
     })
     return kept.length === items.length && kept.every((action, i) => action === items[i]) ? items : kept
   }
-  const retain = (events: Interaction[]): Interaction[] => {
-    const kept = events.flatMap(event => {
-      const actions = prune(event.actions)
-      const endActions = event.endActions ? prune(event.endActions) : undefined
-      if (!actions.length && !endActions?.length && (actions !== event.actions || endActions !== event.endActions)) return []
-      if (actions === event.actions && endActions === event.endActions) return [event]
-      const next = { ...event, actions }
-      if (endActions?.length) next.endActions = endActions
-      else delete next.endActions
-      return [next]
-    })
-    return kept.length === events.length && kept.every((event, i) => event === events[i]) ? events : kept
-  }
   if (doc.prototype) for (const [id, events] of Object.entries(doc.prototype.interactions)) {
-    const kept = retain(events)
+    const { kept, keptIndices } = retainPrunedEvents(events, prune, true)
     if (kept === events) continue
     if (kept.length) doc.prototype.interactions[id] = kept
     else delete doc.prototype.interactions[id]
+    if (keptIndices.length !== events.length) remapPrototypeExtendedKeys(doc, id, keptIndices)
   }
   for (const node of Object.values(doc.nodes)) if (node.instance) {
     for (const fields of Object.values(node.instance.overrides)) {
       const events = normalizedOverrideInteractions(fields)
       if (!events?.length) continue
-      const kept = retain(events)
+      const { kept } = retainPrunedEvents(events, prune, true)
       if (kept !== events) fields.prototypeInteractions = kept
     }
   }

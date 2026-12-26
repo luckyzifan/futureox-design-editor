@@ -279,16 +279,27 @@ function reviewNodes(doc: DesignDocument, { pageId, nodeIds }: DesignCheckOption
 
 type NodeContext = { modes: Record<string, string>; visible: boolean; editable: boolean }
 function contextForNodes(doc: DesignDocument, parents: ReturnType<typeof allParents>) {
-  const base: NodeContext = { modes: doc.designSystem?.activeModes ?? {}, visible: true, editable: true }
+  const activeModes = doc.designSystem?.activeModes ?? {}
+  const base: NodeContext = { modes: activeModes, visible: true, editable: true }
+  const pageBases = new Map<string, NodeContext>()
+  for (const page of doc.pages) {
+    if (page.variableModes && Object.keys(page.variableModes).length) {
+      pageBases.set(page.id, { modes: { ...activeModes, ...page.variableModes }, visible: true, editable: true })
+    }
+  }
   const contexts = new Map<string, NodeContext>()
   return (node: DesignNode): NodeContext => {
     const chain: DesignNode[] = []
     let at: DesignNode | undefined = node
+    let parentId: string | undefined
     while (at && !contexts.has(at.id)) {
       chain.push(at)
-      at = doc.nodes[parents.get(at.id)!]
+      parentId = parents.get(at.id)
+      at = parentId ? doc.nodes[parentId] : undefined
     }
-    let context = at ? contexts.get(at.id)! : base
+    const cachedContext = at ? contexts.get(at.id) : undefined
+    const pageBase = parentId ? pageBases.get(parentId) : undefined
+    let context = cachedContext ?? pageBase ?? base
     for (let i = chain.length - 1; i >= 0; i--) {
       const item = chain[i]
       const replacesModes = item.instance && !item.instanceOrigin &&
