@@ -30,8 +30,8 @@ const SKETCH_SHORTCUT_KEYS = new Map([
   ['return', 'Enter'], ['enter', 'Enter'], ['space', 'Space'], ['spacebar', 'Space'],
   ['tab', 'Tab'], ['backspace', 'Backspace'], ['delete', 'Delete'], ['del', 'Delete'],
   ['esc', 'Escape'], ['escape', 'Escape'],
-  ['up', 'ArrowUp'], ['down', 'ArrowDown'], ['left', 'ArrowLeft'], ['right', 'ArrowRight'],
-  ['arrowup', 'ArrowUp'], ['arrowdown', 'ArrowDown'], ['arrowleft', 'ArrowLeft'], ['arrowright', 'ArrowRight'],
+  ['up', 'Up'], ['down', 'Down'], ['left', 'Left'], ['right', 'Right'],
+  ['arrowup', 'Up'], ['arrowdown', 'Down'], ['arrowleft', 'Left'], ['arrowright', 'Right'],
   ['comma', ','], ['period', '.'], ['slash', '/'], ['backslash', '\\'],
   ['minus', '-'], ['equal', '='], ['plus', '='],
   ['leftbracket', '['], ['rightbracket', ']'], ['semicolon', ';'], ['quote', "'"],
@@ -56,6 +56,7 @@ export function sketchManifestAccelerator(platform, shortcut) {
     else return undefined
   }
   if (!key || !modifiers.size) return undefined
+  if (platform !== 'darwin' && platform !== 'mac' && modifiers.has('Mod') && modifiers.has('Ctrl')) return undefined
   const ordered = []
   if (modifiers.has('Mod')) ordered.push('CmdOrCtrl')
   if (modifiers.has('Ctrl')) ordered.push('Control')

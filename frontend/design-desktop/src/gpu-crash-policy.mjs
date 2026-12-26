@@ -27,26 +27,26 @@ export function gpuExitReasonCode(reason) {
 }
 
 export function createGpuCrashTracker(options = {}) {
-  const windowMs = Number.isFinite(options.windowMs) && options.windowMs > 0
-    ? options.windowMs
-    : DEFAULT_GPU_CRASH_WINDOW_MS
-  const threshold = Number.isSafeInteger(options.threshold) && options.threshold > 0
-    ? options.threshold
-    : DEFAULT_GPU_CRASH_THRESHOLD
+  const { windowMs = DEFAULT_GPU_CRASH_WINDOW_MS, threshold = DEFAULT_GPU_CRASH_THRESHOLD } = options
+  if (!Number.isSafeInteger(windowMs) || windowMs <= 0 || !Number.isSafeInteger(threshold) || threshold <= 0)
+    throw new TypeError('Invalid GPU crash policy')
   const now = typeof options.now === 'function' ? options.now : () => Date.now()
 
   const timestamps = []
   let gpuDisabled = false
 
+  function expire() {
+    const ts = now()
+    while (timestamps.length && ts - timestamps[0] > windowMs) timestamps.shift()
+    return ts
+  }
+
   return {
     record(reason, shuttingDown = false) {
+      const ts = expire()
       const reasonCode = gpuExitReasonCode(reason)
       if (shuttingDown || reason === 'clean-exit') {
         return { reasonCode, crashCount: timestamps.length, gpuDisabled }
-      }
-      const ts = now()
-      while (timestamps.length > 0 && ts - timestamps[0] > windowMs) {
-        timestamps.shift()
       }
       timestamps.push(ts)
       // Bound array growth even if threshold is large or events arrive in bursts.
@@ -62,6 +62,7 @@ export function createGpuCrashTracker(options = {}) {
       return gpuDisabled
     },
     snapshot() {
+      expire()
       return { crashCount: timestamps.length, gpuDisabled }
     },
   }

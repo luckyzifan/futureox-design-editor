@@ -9,7 +9,7 @@ function load() {
   const calls = []
   let api
   const ipcRenderer = {
-    invoke: async (...args) => { calls.push(args); return { status: 'ok' } },
+    invoke: async (...args) => { calls.push(structuredClone(args)); return { status: 'ok' } },
     on() {},
     removeListener() {},
   }
@@ -75,4 +75,19 @@ test('#6010 assistant preload validates stop, permission and write decision even
   assert.throws(() => api.event({ kind: 'prompt', text: 'x'.repeat(20_001) }), /Invalid assistant window event/)
   assert.throws(() => api.event({ kind: 'draft', text: 'x', extra: true }), /Invalid assistant window event/)
   assert.throws(() => api.event({ kind: 'unknown' }), /Invalid assistant window event/)
+})
+
+test('assistant sends an independent validated snapshot and rejects accessor events', async () => {
+  const { api, calls } = load()
+  let reads = 0
+  assert.throws(() => api.event({
+    kind: 'prompt',
+    get text() { return ++reads < 3 ? 'ok' : 'A'.repeat(20001) },
+  }), /Invalid assistant window event/)
+  assert.equal(reads, 0)
+  assert.equal(calls.length, 0)
+  const event = { kind: 'draft', text: 'ok' }
+  await api.event(event)
+  event.text = 'changed'
+  assert.equal(calls[0][1].text, 'ok')
 })
