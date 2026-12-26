@@ -5,6 +5,8 @@
 use super::{MAX_FLOAT_PAINT_MODE, NativeGpu};
 use std::borrow::Cow;
 
+#[cfg(all(windows, test))]
+mod exact_round_tests;
 mod reachable;
 
 const FIRST_EXTRA: usize = MAX_FLOAT_PAINT_MODE + 1;
@@ -518,6 +520,18 @@ fn compact_ray_pair(source: &mut String) -> Result<(), &'static str> {
 
 fn fxc_samples(source: &mut String) -> Result<(), &'static str> {
     compact_ray_pair(source)?;
+    // Keep this substitution in the FXC float source fingerprint. Other
+    // callers of packRN (including FMA) retain the shared implementation.
+    let begin = source.find("fn addRN(a:f32,b:f32)->f32{").ok_or(INVALID)?;
+    let end = source.find("fn addRN4(").ok_or(INVALID)?;
+    let helpers = source.get(begin..end).ok_or(INVALID)?;
+    if helpers.matches("fn ").count() != 2
+        || !helpers.contains("fn mulRN(a:f32,b:f32)->f32{")
+        || helpers.matches("return packRN(").count() != 2
+    {
+        return Err(INVALID);
+    }
+    source.replace_range(begin..end, include_str!("../dx12/fxc-round.wgsl"));
     // A dynamic vector store inside a second sampling loop forces FXC to
     // unroll the entire outer loop (X3511). Keep it a masked register write.
     let start = source

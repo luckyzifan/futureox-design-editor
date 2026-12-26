@@ -94,7 +94,7 @@ async fn ledger_counts_frame_lifecycle_and_returns_to_baseline() {
     assert!(usage.peak_texture_bytes > 0);
     assert_eq!(
         usage.peak_buffer_bytes,
-        4 * 1024 * 1024,
+        if cfg!(windows) { 128 * 1024 } else { 4 * 1024 * 1024 },
         "uniform arena peak is its full allocation"
     );
     assert!(usage.peak_fixed_array_bytes > 0);

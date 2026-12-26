@@ -18,7 +18,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-const UNIFORM_BYTES: u64 = 4 * 1024 * 1024;
+// Each draw appends exactly 1024 bytes. Windows submits after at most
+// COMMANDS_PER_SUBMISSION draws. The compute path also checks this bound.
+const UNIFORM_BYTES: u64 = if cfg!(windows) {
+    COMMANDS_PER_SUBMISSION as u64 * 1024
+} else {
+    4 * 1024 * 1024
+};
 const MAX_READBACK_STAGING_BYTES: u64 = 32 * 1024 * 1024;
 pub(crate) const MAX_SCENE_CURVE_WORDS: usize = 2_000_000;
 pub(crate) const SCENE_WORK_BUDGET_ERROR: &str = "GPU scene work budget exceeded";
@@ -72,6 +78,7 @@ pub struct RenderedFrame {
     pub encode_ms: f64,
     pub readback_ms: f64,
 }
+mod filter_programs;
 mod pso_cache;
 mod solid_batch;
 mod windows_program;
@@ -83,7 +90,7 @@ pub struct NativeGpu {
     layout: wgpu::BindGroupLayout,
     solid_layout: wgpu::BindGroupLayout,
     float_paint: FloatPaintPipelines,
-    float_filter_module: wgpu::ShaderModule,
+    float_filter_module: filter_programs::Filter,
     float_filter_layout: wgpu::PipelineLayout,
     float_filter: OnceCell<wgpu::RenderPipeline>,
     byte_motion: OnceCell<wgpu::RenderPipeline>,
@@ -109,8 +116,7 @@ pub struct NativeGpu {
     /// gates can render the same scene both ways.
     plane_fusion: std::cell::Cell<bool>,
     slide_layout: wgpu::BindGroupLayout,
-    slide_box: wgpu::ComputePipeline,
-    slide_box_tiled: Option<[wgpu::ComputePipeline; 2]>,
+    slides: OnceCell<filter_programs::Slides>,
     compile_journal: Option<PipelineCompileJournal>,
     pso_cache: Option<pso_cache::NativePipelineCache>,
     errors: Arc<Mutex<Vec<String>>>,
@@ -689,6 +695,14 @@ impl NativeGpu {
                 label: Some("Core self-developed vector engine"),
                 required_features,
                 required_limits,
+                #[cfg(windows)]
+                memory_hints: if info.backend == wgpu::Backend::Vulkan
+                    && info.device_type == wgpu::DeviceType::IntegratedGpu
+                {
+                    wgpu::MemoryHints::MemoryUsage
+                } else {
+                    wgpu::MemoryHints::default()
+                },
                 ..Default::default()
             })
             .await
@@ -744,7 +758,6 @@ impl NativeGpu {
         } else {
             COMMANDS_PER_SUBMISSION
         };
-        let slide_source = include_str!("../../design-gpu-packet/shaders/slide-blur.wgsl");
         let (programs, area_source, filter_source) = windows_program::sources(
             lazy_dx12,
             shader_compiler,
@@ -756,7 +769,7 @@ impl NativeGpu {
             area_source.as_ref(),
             filter_source.as_str(),
             SOLID_BATCH_SHADER,
-            slide_source,
+            filter_programs::SLIDE_SOURCE,
         ];
         let cache_dir = std::env::var_os("FUTUREOX_PIPELINE_CACHE_DIR")
             .map(PathBuf::from)
@@ -777,10 +790,7 @@ impl NativeGpu {
             label: Some("Instanced solid-batch vector program"),
             source: wgpu::ShaderSource::Wgsl(SOLID_BATCH_SHADER.into()),
         });
-        let float_filter_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Exact rational filter program"),
-            source: wgpu::ShaderSource::Wgsl(filter_source.into()),
-        });
+        let float_filter_module = filter_programs::Filter::new(&device, filter_source);
         let area_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Analytic interval coverage"),
             source: wgpu::ShaderSource::Wgsl(area_source.into()),
@@ -1014,10 +1024,6 @@ impl NativeGpu {
             ));
             None
         };
-        let slide_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Integer sliding box blur"),
-            source: wgpu::ShaderSource::Wgsl(slide_source.into()),
-        });
         let slide_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Sliding box"),
             entries: &[
@@ -1049,32 +1055,7 @@ impl NativeGpu {
                 },
             ],
         });
-        let slide_pipeline_layout =
-            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("Sliding box"),
-                bind_group_layouts: &[Some(&slide_layout)],
-                immediate_size: 0,
-            });
-        let slide_pipeline = |label, entry_point| {
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some(label),
-                layout: Some(&slide_pipeline_layout),
-                module: &slide_module,
-                entry_point: Some(entry_point),
-                compilation_options: Default::default(),
-                cache: pso_handle,
-            })
-        };
-        let slide_box = slide_pipeline("Sliding box", "slideBox");
-        // On Windows FXC can spend the entire device startup deadline on
-        // one shared-memory variant. The scanline kernel supports every
-        // radius with the same integer taps, edge policy and exact mean.
-        let slide_box_tiled = (!cfg!(windows)).then(|| {
-            [
-                slide_pipeline("Sliding box 16x16 shared", "slideBoxTiled"),
-                slide_pipeline("Sliding box 16x16 prefix", "slideBoxTiledPrefix"),
-            ]
-        });
+        let slides = filter_programs::Slides::new(&device, &slide_layout, pso_handle);
         let make_blank = |floating: bool| {
             let texture = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("Blank sentinel"),
@@ -1134,8 +1115,7 @@ impl NativeGpu {
             plane_programs: PlanePrograms::new(),
             plane_fusion: std::cell::Cell::new(plane_fusion_from_env()),
             slide_layout,
-            slide_box,
-            slide_box_tiled,
+            slides,
             compile_journal,
             pso_cache,
             errors,
@@ -1207,7 +1187,7 @@ impl NativeGpu {
         let started = self.begin_lazy_compile()?;
         let pipeline = create_vector_pipeline(
             &self.device,
-            &self.float_filter_module,
+            &self.float_filter_module.module(&self.device),
             &self.float_filter_layout,
             VectorPipelineOptions { cache: self.pso_handle(), ..FLOAT_PAINT_OPTIONS },
         );
@@ -3471,6 +3451,7 @@ impl<'a> Frame<'a> {
         if self.floating || self.textures[input.id].floating || radius < 1. {
             return Err("Sliding box is the byte uniform path".into());
         }
+        let slides = self.gpu.slide_pipelines()?;
         let out = self.acquire(output_rect)?;
         self.commands += 1;
         if self.commands > self.command_limit {
@@ -3524,7 +3505,7 @@ impl<'a> Frame<'a> {
                     timestamp_writes: None,
                 });
         pass.set_bind_group(0, &bind, &[]);
-        if let Some(tiled) = &self.gpu.slide_box_tiled
+        if let Some(tiled) = &slides.tiled
             && (1..=56).contains(&(radius as i32))
             && w > 0
             && h > 0
@@ -3533,7 +3514,7 @@ impl<'a> Frame<'a> {
             pass.dispatch_workgroups(w.div_ceil(16), h.div_ceil(16), 1);
         } else {
             let lines = if axis < 0.5 { h } else { w };
-            pass.set_pipeline(&self.gpu.slide_box);
+            pass.set_pipeline(&slides.scanline);
             pass.dispatch_workgroups(lines.div_ceil(64), 1, 1);
         }
         drop(pass);
