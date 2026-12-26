@@ -231,3 +231,25 @@ test.each([[1598,1564,11/8],[2000,1900,9/8],[2800,2400,1]])(
   expect(h.frame).toHaveBeenCalledOnce()
   h.owner.dispose()
  })
+
+test('outward motion warms the resident stack near the anchor without an extra native request', async () => {
+ const h = harness()
+ Object.assign(h.canvas,{closest:()=>({setAttribute:vi.fn(),removeAttribute:vi.fn()})})
+ h.owner.prepare({...camera,width:1200,height:720},2)
+ await tick()
+ const {width,height} = h.frame.mock.calls[0][0]
+ h.canvas.width=width; h.canvas.height=height
+ h.deliver(1,width,height); h.replies[0](1); await tick()
+ const wide = {x:0,y:0,zoom:.6}, near = {x:0,y:0,zoom:.55}
+ expect(h.owner.project(wide)).toBe(true)
+ expect(h.owner.canHoldTiles(wide,true)).toBe(true)
+ expect(h.owner.canHoldTiles(near,false)).toBe(false)
+ expect(h.owner.project(near)).toBe(true)
+ expect(h.owner.canHoldTiles(near,true)).toBe(false)
+ expect(h.owner.canHoldTiles(near,false)).toBe(true)
+ expect(h.owner.covers(near)).toBe(true)
+ expect(h.frame).toHaveBeenCalledOnce()
+ h.owner.endProjection()
+ expect(h.owner.canHoldTiles(near,false)).toBe(false)
+ h.owner.dispose()
+})

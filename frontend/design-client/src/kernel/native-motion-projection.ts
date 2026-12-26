@@ -5,12 +5,12 @@ import type { CanvasCamera } from '../canvas-camera'
 // layer. The native producer must never invent a second animation clock.
 type Sink = (camera: CanvasCamera | undefined, reveal?: () => void) => boolean
 type Supply = (view: CanvasCamera, width: number, height: number, dpr: number) => boolean
-type Owner = { sink: Sink; supply?: Supply; ready?: () => boolean; covers: (view: CanvasCamera) => boolean }
+type Owner = { sink: Sink; supply?: Supply; ready?: () => boolean; covers: (view: CanvasCamera, zoomingOut: boolean) => boolean }
 const owners = new WeakMap<HTMLElement, Owner>()
 
 /** A compositor hint only. Never read DOM attributes as a coverage proof. */
-export function nativeProjectionCovers(host: HTMLElement | null, view: CanvasCamera) {
-  return !!host && owners.get(host)?.covers(view) === true
+export function nativeProjectionCovers(host: HTMLElement | null, view: CanvasCamera, zoomingOut = false) {
+  return !!host && owners.get(host)?.covers(view, zoomingOut) === true
 }
 
 // A live owner may pace *redundant* previews even beyond the overscan.

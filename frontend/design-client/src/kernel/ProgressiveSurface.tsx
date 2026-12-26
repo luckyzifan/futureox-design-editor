@@ -1465,7 +1465,7 @@ export function ProgressiveSurfaceImpl(
     // visibility or gesture ownership enter the normal scheduling path.
     const covered = import.meta.env.VITE_DESIGN_SHARED_MOTION === '1' && !scheduleKey &&
       (props.panGestureActive || navigationZoom.active) && !preflightSync.current && syncedDoc.current === doc &&
-      displayed?.document === doc && displayed.revision === contract.revision && nativeProjectionCovers(tilesHost.current,requestedView)
+      displayed?.document === doc && displayed.revision === contract.revision && nativeProjectionCovers(tilesHost.current, requestedView, !props.panGestureActive && navigationZoom.zoomingOut === true)
     if (covered || navigationPreviewContinues(navigationScheduleOwned.current, scheduleKey)) {
       const pendingPreflight = preflightSync.current
       if (pendingPreflight && !pendingPreflight.disposed) {

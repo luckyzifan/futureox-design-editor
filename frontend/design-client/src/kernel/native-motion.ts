@@ -76,6 +76,15 @@ export class NativeMotion {
     return this.visible && this.prepared &&
       this.lastX === view.x && this.lastY === view.y && this.lastZoom === view.zoom
   }
+  // A shrinking viewport near its anchor may need a wider resident
+  // cohort at release. Let normal tile scheduling prepare it behind the
+  // immutable image. This never promotes a preview to exact readiness.
+  canHoldTiles(view: Camera['view'], zoomingOut: boolean) {
+    if (!this.covers(view)) return false
+    const anchor = this.basis?.request
+    if (!anchor?.dpr) return false
+    return !zoomingOut || view.zoom * anchor.dpr > anchor.camera.view.zoom * 1.125
+  }
   // The resident atlas can be cold during a reversal. Its geometry may
   // only be bypassed with a fully sampled source for the entire new pose.
   // This query must not transfer ownership, advance the gesture or issue IPC.
