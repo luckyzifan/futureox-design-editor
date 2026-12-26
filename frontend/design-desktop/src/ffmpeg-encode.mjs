@@ -34,6 +34,7 @@ const TRUSTED_STANDARD_FFMPEG_PATHS = {
 }
 
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+const PNG_IHDR_SIZE = 33
 const run = promisify(execFile)
 const audioDemuxers = new Map([['aac', 'aac'], ['mpa', 'mp3'], ['mp3', 'mp3'], ['wav', 'wav']])
 const maxAudioSourceBytes = hostLimits.maxMotionAudioBytes
@@ -81,14 +82,27 @@ function isMpegAudioWithOptionalId3(bytes) {
   return isMpegAudioFrame(bytes, offset)
 }
 
+function isRiffWave(bytes) {
+  if (bytes.byteLength < 12) return false
+  const head = Buffer.from(bytes.buffer, bytes.byteOffset, 12)
+  return head.toString('latin1', 0, 4) === 'RIFF' && head.toString('latin1', 8, 12) === 'WAVE'
+}
+
+function assertMixedAudio(audio) {
+  if (audio === undefined) return
+  if (!(audio instanceof Uint8Array) || audio.byteLength <= 44 ||
+      audio.byteLength > VIDEO_LIMITS.maxAudioBytes || !isRiffWave(audio)) {
+    throw fail('INVALID_REQUEST', 'Mixed audio must be bounded PCM wave bytes')
+  }
+}
+
 function motionAudioSource(value) {
   if (!value || typeof value !== 'object' || Object.keys(value).some(key => !['format', 'bytes'].includes(key)) ||
       !audioDemuxers.has(value.format) || !(value.bytes instanceof Uint8Array) ||
       value.bytes.byteLength < 12 || value.bytes.byteLength > maxAudioSourceBytes)
     throw fail('INVALID_REQUEST', 'Unsupported motion audio input')
   const bytes = Buffer.from(value.bytes)
-  const head = bytes.subarray(0, 12)
-  const matches = value.format === 'wav' ? head.toString('ascii', 0, 4) === 'RIFF' && head.toString('ascii', 8, 12) === 'WAVE'
+  const matches = value.format === 'wav' ? isRiffWave(bytes)
     : value.format === 'aac' ? isAacWithOptionalId3(bytes)
     : isMpegAudioWithOptionalId3(bytes)
   if (!matches) throw fail('INVALID_REQUEST', 'Motion audio format does not match its header')
@@ -97,7 +111,7 @@ function motionAudioSource(value) {
 
 async function decodeMotionAudio(ffmpegPath, request) {
   const bytes = motionAudioSource(request)
-  if (!ffmpegPath || !path.isAbsolute(ffmpegPath)) throw fail('FFMPEG_UNAVAILABLE', 'Audio decoder is unavailable')
+  if (!isAbsolutePlatformPath(ffmpegPath, process.platform)) throw fail('FFMPEG_UNAVAILABLE', 'Audio decoder is unavailable')
   const root = await mkdtemp(path.join(tmpdir(), 'futureox-audio-'))
   try {
     const source = path.join(root, 'source.audio')
@@ -127,7 +141,7 @@ export function ffmpegExecutableName(platform = process.platform) {
 
 function isAbsolutePlatformPath(candidate, platform) {
   if (typeof candidate !== 'string' || !candidate || /[\u0000-\u001f]/.test(candidate)) return false
-  return platform === 'win32' ? path.win32.isAbsolute(candidate) : path.posix.isAbsolute(candidate)
+  return platform === 'win32' ? /^[A-Za-z]:[\\/]/.test(candidate) : path.posix.isAbsolute(candidate)
 }
 
 const ffmpegProbeCache = new Map()
@@ -215,7 +229,7 @@ export function resolveBundledFfmpegPath({
   const root = packaged ? resourcesPath : resourcesRoot
   if (typeof root === 'string' && root) {
     const bundled = paths.join(root, 'bin', name)
-    if (check(bundled)) return { path: bundled, source: 'bundled' }
+    if (isAbsolutePlatformPath(bundled, platform) && check(bundled)) return { path: bundled, source: 'bundled' }
   }
   const hostOverride = typeof env?.FUTUREOX_FFMPEG_PATH === 'string' ? env.FUTUREOX_FFMPEG_PATH.trim() : ''
   if (hostOverride) {
@@ -230,7 +244,7 @@ export function resolveBundledFfmpegPath({
   }
   if (!packaged) {
     for (const candidate of ffmpegPathCandidates(name, env, paths)) {
-      if (check(candidate)) return { path: candidate, source: 'path' }
+      if (isAbsolutePlatformPath(candidate, platform) && check(candidate)) return { path: candidate, source: 'path' }
     }
   }
   return { path: null, source: 'missing' }
@@ -255,7 +269,7 @@ export async function resolveBundledFfmpegPathAsync({
   const root = packaged ? resourcesPath : resourcesRoot
   if (typeof root === 'string' && root) {
     const bundled = paths.join(root, 'bin', name)
-    if (await check(bundled)) return { path: bundled, source: 'bundled' }
+    if (isAbsolutePlatformPath(bundled, platform) && await check(bundled)) return { path: bundled, source: 'bundled' }
   }
   const hostOverride = typeof env?.FUTUREOX_FFMPEG_PATH === 'string' ? env.FUTUREOX_FFMPEG_PATH.trim() : ''
   if (hostOverride) {
@@ -269,7 +283,7 @@ export async function resolveBundledFfmpegPathAsync({
   }
   if (!packaged) {
     for (const candidate of ffmpegPathCandidates(name, env, paths)) {
-      if (await check(candidate)) return { path: candidate, source: 'path' }
+      if (isAbsolutePlatformPath(candidate, platform) && await check(candidate)) return { path: candidate, source: 'path' }
     }
   }
   return { path: null, source: 'missing' }
@@ -284,27 +298,21 @@ export function pngFrameBuffers(frames) {
     throw fail('INVALID_REQUEST', `Frame count must be from 1 to ${VIDEO_LIMITS.maxFrames}`)
   }
   let total = 0
-  return frames.map((frame, index) => {
-    let buffer
-    if (Buffer.isBuffer(frame)) {
-      if (frame.length < 8 || frame.length > VIDEO_LIMITS.maxFrameBytes) {
-        throw fail('INVALID_REQUEST', `Frame ${index + 1} is not a bounded PNG`)
-      }
-      buffer = frame
-    } else if (ArrayBuffer.isView(frame)) {
-      if (frame.byteLength < 8 || frame.byteLength > VIDEO_LIMITS.maxFrameBytes) {
-        throw fail('INVALID_REQUEST', `Frame ${index + 1} is not a bounded PNG`)
-      }
-      buffer = Buffer.from(frame.buffer, frame.byteOffset, frame.byteLength)
-    } else if (frame instanceof ArrayBuffer) {
-      if (frame.byteLength < 8 || frame.byteLength > VIDEO_LIMITS.maxFrameBytes) {
-        throw fail('INVALID_REQUEST', `Frame ${index + 1} is not a bounded PNG`)
-      }
-      buffer = Buffer.from(frame)
-    } else {
+  return Array.from(frames, (frame, index) => {
+    if (!(ArrayBuffer.isView(frame) || frame instanceof ArrayBuffer) ||
+        frame.byteLength < PNG_IHDR_SIZE || frame.byteLength > VIDEO_LIMITS.maxFrameBytes) {
       throw fail('INVALID_REQUEST', `Frame ${index + 1} is not a bounded PNG`)
     }
-    if (!buffer.subarray(0, 8).equals(PNG_MAGIC)) {
+    let buffer
+    if (Buffer.isBuffer(frame)) {
+      buffer = frame
+    } else if (ArrayBuffer.isView(frame)) {
+      buffer = Buffer.from(frame.buffer, frame.byteOffset, frame.byteLength)
+    } else {
+      buffer = Buffer.from(frame)
+    }
+    if (!buffer.subarray(0, 8).equals(PNG_MAGIC) || buffer.readUInt32BE(8) !== 13 ||
+        buffer.toString('latin1', 12, 16) !== 'IHDR' || buffer.readInt32BE(16) <= 0 || buffer.readInt32BE(20) <= 0) {
       throw fail('INVALID_REQUEST', `Frame ${index + 1} is not a bounded PNG`)
     }
     total += buffer.length
@@ -317,8 +325,9 @@ function outputMagicOk(container, bytes) {
   if (container === 'webm') {
     return bytes.length >= 4 && bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3
   }
-  const head = bytes.subarray(0, 64)
-  return head.includes(Buffer.from('ftyp'))
+  if (bytes.length < 16 || bytes.toString('latin1', 4, 8) !== 'ftyp') return false
+  const boxSize = bytes.readUInt32BE(0)
+  return boxSize >= 16 && boxSize <= bytes.length && boxSize % 4 === 0
 }
 
 async function readBoundedVideoOutput(outputPath, format) {
@@ -357,13 +366,14 @@ export async function encodeVideoStreaming({
   if (!Number.isInteger(fps) || fps < VIDEO_LIMITS.minFps || fps > VIDEO_LIMITS.maxFps) {
     throw fail('INVALID_REQUEST', 'Frame rate must be an integer from 1 to 60')
   }
-  if (typeof ffmpegPath !== 'string' || !path.isAbsolute(ffmpegPath)) {
+  if (!isAbsolutePlatformPath(ffmpegPath, process.platform)) {
     throw fail('FFMPEG_UNAVAILABLE', 'FFmpeg executable is unavailable')
   }
-  const buffers = pngFrameBuffers(frames)
-  if (audio !== undefined && (!(audio instanceof Uint8Array) || audio.byteLength <= 44 || audio.byteLength > VIDEO_LIMITS.maxAudioBytes)) {
-    throw fail('INVALID_REQUEST', 'Mixed audio must be bounded PCM wave bytes')
+  if (!Number.isInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2_147_483_647) {
+    throw fail('INVALID_REQUEST', 'Video encode timeout must be a supported positive duration')
   }
+  const buffers = pngFrameBuffers(frames)
+  assertMixedAudio(audio)
   const root = await mkdtemp(path.join(tmpdir(), `futureox-ffmpeg-stream-${randomUUID()}-`))
   try {
     const outputPath = path.join(root, `motion.${format}`)
@@ -371,8 +381,8 @@ export async function encodeVideoStreaming({
     if (audioPath) await writeFile(audioPath, audio, { mode: 0o600 })
     const args = [
       '-y', '-hide_banner', '-loglevel', 'error',
-      '-f', 'image2pipe', '-vcodec', 'png', '-framerate', String(fps), '-i', 'pipe:0',
-      ...(audioPath ? ['-f', 'wav', '-i', audioPath, '-map', '0:v:0', '-map', '1:a:0'] : []),
+      '-protocol_whitelist', 'pipe', '-f', 'image2pipe', '-vcodec', 'png', '-framerate', String(fps), '-i', 'pipe:0',
+      ...(audioPath ? ['-protocol_whitelist', 'file', '-f', 'wav', '-i', audioPath, '-map', '0:v:0', '-map', '1:a:0'] : []),
       '-frames:v', String(buffers.length),
       '-vf', 'scale=ceil(iw/2)*2:ceil(ih/2)*2',
       ...(format === 'mp4'
@@ -381,7 +391,7 @@ export async function encodeVideoStreaming({
       ...(audioPath
         ? ['-c:a', format === 'mp4' ? 'aac' : 'libopus', '-b:a', '128k', '-shortest']
         : ['-an']),
-      outputPath,
+      '-fs', String(VIDEO_LIMITS.maxOutputBytes), outputPath,
     ]
     await new Promise((resolve, reject) => {
       const child = spawnProcess(ffmpegPath, args, {
@@ -389,8 +399,10 @@ export async function encodeVideoStreaming({
         windowsHide: true,
       })
       let settled = false
+      let failure = null
+      let fedAllFrames = false
       let wakeDrain = null
-      const finish = (err) => {
+      const finish = err => {
         if (settled) return
         settled = true
         clearTimeout(timer)
@@ -399,51 +411,50 @@ export async function encodeVideoStreaming({
         if (err) reject(err)
         else resolve()
       }
-      const timer = setTimeout(() => {
+      const stop = error => {
+        if (settled || failure) return
+        failure = error
+        wakeDrain?.()
         try { child.kill('SIGKILL') } catch {}
-        finish(fail('BACKEND_TIMEOUT', 'Video encoding timed out'))
-      }, timeoutMs)
+      }
+      const timer = setTimeout(() => stop(fail('BACKEND_TIMEOUT', 'Video encoding timed out')), timeoutMs)
+      const onPipeError = () => stop(fail('VIDEO_ENCODE_FAILED', 'FFmpeg closed the frame input early'))
+      child.stdin.on('error', onPipeError)
       child.stderr?.on('data', () => { /* drain bounded stderr without leaking details */ })
-      child.once('error', () => finish(fail('FFMPEG_UNAVAILABLE', 'FFmpeg process failed to start')))
+      child.once('error', () => finish(failure ?? fail('FFMPEG_UNAVAILABLE', 'FFmpeg process failed to start')))
       child.once('close', (code) => {
-        if (code === 0) finish(null)
-        else finish(fail('VIDEO_ENCODE_FAILED', 'FFmpeg streaming encode failed'))
+        finish(failure ?? (code === 0 && fedAllFrames ? null : fail('VIDEO_ENCODE_FAILED', 'FFmpeg streaming encode failed')))
       })
       const waitForDrain = () => new Promise((resolveDrain) => {
         const stdin = child.stdin
-        if (settled || !stdin || stdin.destroyed || stdin.writableEnded) {
+        if (settled || failure || stdin.destroyed || stdin.writableEnded) {
           resolveDrain(false)
           return
         }
         const cleanup = (ok) => {
-          stdin.off?.('drain', onDrain)
-          stdin.off?.('error', onError)
-          stdin.off?.('close', onClose)
-          child.off?.('close', onClose)
-          child.off?.('error', onError)
+          stdin.off('drain', onDrain)
+          stdin.off('close', wake)
           if (wakeDrain === wake) wakeDrain = null
           resolveDrain(ok)
         }
         const onDrain = () => cleanup(true)
-        const onError = () => cleanup(false)
-        const onClose = () => cleanup(false)
         const wake = () => cleanup(false)
         wakeDrain = wake
         stdin.once('drain', onDrain)
-        stdin.once('error', onError)
-        stdin.once('close', onClose)
-        child.once('close', onClose)
-        child.once('error', onError)
+        stdin.once('close', wake)
       })
       void (async () => {
         try {
           for (const buf of buffers) {
-            if (settled) return
+            if (settled || failure) return
             if (!child.stdin.write(buf) && !(await waitForDrain())) return
           }
-          if (!settled && !child.stdin.writableEnded) child.stdin.end()
+          if (!settled && !failure && !child.stdin.writableEnded) {
+            child.stdin.end()
+            fedAllFrames = true
+          }
         } catch {
-          // Pipe closure will surface via child close/error.
+          onPipeError()
         }
       })()
     })
@@ -465,15 +476,13 @@ export async function encodeVideoWithSidecar({ sidecar, ffmpegPath, format, fps,
   if (!Number.isInteger(fps) || fps < VIDEO_LIMITS.minFps || fps > VIDEO_LIMITS.maxFps) {
     throw fail('INVALID_REQUEST', 'Frame rate must be an integer from 1 to 60')
   }
-  if (typeof ffmpegPath !== 'string' || !path.isAbsolute(ffmpegPath)) throw fail('FFMPEG_UNAVAILABLE', 'Bundled FFmpeg is not installed')
+  if (!isAbsolutePlatformPath(ffmpegPath, process.platform)) throw fail('FFMPEG_UNAVAILABLE', 'Bundled FFmpeg is not installed')
   const buffers = pngFrameBuffers(frames)
+  assertMixedAudio(audio)
   if (buffers.length > VIDEO_LIMITS.sidecarMaxFrames) {
     return encodeVideoStreaming({ ffmpegPath, format, fps, frames: buffers, audio, ...(spawnProcess ? { spawnProcess } : {}) })
   }
   if (!sidecar || typeof sidecar.request !== 'function') throw fail('BACKEND_UNAVAILABLE', 'Desktop backend is not running')
-  if (audio !== undefined && (!(audio instanceof Uint8Array) || audio.byteLength <= 44 || audio.byteLength > VIDEO_LIMITS.maxAudioBytes)) {
-    throw fail('INVALID_REQUEST', 'Mixed audio must be bounded PCM wave bytes')
-  }
   const root = await mkdtemp(path.join(tmpdir(), `futureox-ffmpeg-${randomUUID()}-`))
   try {
     const framesDir = path.join(root, 'frames')
