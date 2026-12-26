@@ -8,15 +8,14 @@ var result = vec4<f32>(0);
 var weights = 0.;
 var value = vec4<f32>(0);
 for(var tap=0u;tap<select(u32(u(11).w),1u,single);tap++){
- let t=addRN(mulRN(f32(tap),0.14285715),-0.5);
- let weight=addRN(1.,-abs(mulRN(t,2.)));
+ // FIXED_SPECTRUM
+ let weight=spectrum.w;
  if(!oneRay||tap==0u){
   value=vec4<f32>(0);
   for(var channel=0u;channel<u32(u(11).z);channel++){
    var factor=1.;
    if(!oneRay){
-    let phase=addRN(t,addRN(0.5,-mulRN(f32(channel),0.5)));
-    factor=addRN(1.,mulRN(phase,dispersion));
+    factor=addRN(1.,mulRN(spectrum[channel],dispersion));
    }
    let ray=opticalRayChannelAlpha(p,field.xy,factor,channel);
    value=select(value,vec4<f32>(ray.x),vec4<bool>(channel==0u,channel==1u,channel==2u,false));

@@ -341,6 +341,24 @@ test('managed Windows samplers retain every exact tap and the byte programs keep
   assert.equal(body(translatorSamplingSource(drift, true), 'materialSample'), body(drift, 'materialSample'))
 })
 
+test('Windows managed sampling keeps common weighted taps and exact wide arithmetic', () => {
+  const source = read('sampling.wgsl').replaceAll('\r\n', '\n')
+  const control = translatorSamplingSource(source)
+  const fast = translatorSamplingSource(source, true)
+  const weighted = (code) => body(code, 'bsBilinearWithWeights')
+  assert.equal(weighted(control), weighted(source))
+  assert.match(weighted(fast), /bsPositiveWeighted\(p,x,y,w0,w1,w2,w3\)/)
+  assert.doesNotMatch(weighted(fast), /bsWindowed/)
+  assert.equal(weighted(fast), weighted(source).replace(
+    '  let win=bsWindowed(p,u,v);\n  if(win.y==1u){return bitcast<f32>(win.x);}\n', ''))
+  for (const name of ['bsBilinearWide', 'bsPositiveWeighted', 'bsBounded', 'bsBilinear'])
+    assert.equal(body(fast, name), body(source, name))
+  const drift = source.replace('bsWindowed(p,u,v);\n  if(win.', 'bsWindowed(p,v,u);\n  if(win.')
+  assert.notEqual(weighted(drift), weighted(source))
+  assert.equal(weighted(translatorSamplingSource(drift, true)), weighted(drift))
+  assert.equal(translatorSamplingSource(source.replaceAll('\n', '\r\n'), true), fast)
+})
+
 test('Windows managed paint keeps exact arithmetic and drops unreachable byte implementations', () => {
   const source = scalarCoverageSource(read('vector.wgsl').replaceAll('\r\n', '\n'))
   const managed = translatorSamplingSource(source, true)

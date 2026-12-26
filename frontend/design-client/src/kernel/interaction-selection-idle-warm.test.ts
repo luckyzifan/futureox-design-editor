@@ -168,10 +168,14 @@ test.each(['text', 'vector'] as const)('%s selection warm has an exact "0" kill 
   }
 })
 
+function installDesktopBridge(platform: string) {
+  vi.stubGlobal('window', { coreDesktop: { version: 1, platform } })
+}
+
 test.each([
   ['win32', 2, true, 1], ['win32', 2, false, 0], ['darwin', 2, true, 0], ['win32', 7, true, 0],
 ] as const)('Windows blur capture respects host, density and idle ownership (%s, %i, %s)', async (platform, dpr, idle, count) => {
-  vi.stubGlobal('window', { coreDesktop: { version: 1, platform } })
+  installDesktopBridge(platform)
   try {
     const f = fixture('vector', { dpr, allowIdleWarm: idle })
     f.leaf.effects = [effect('background-blur')]
@@ -181,6 +185,32 @@ test.each([
     await vi.advanceTimersByTimeAsync(1)
     expect(transport.jobs).toHaveLength(count)
     expect(f.owner.control.isActive()).toBe(false)
+  } finally { vi.unstubAllGlobals() }
+})
+
+test.each([
+  ['win32', 'background-blur', true], ['win32', 'gaussian-blur', false],
+] as const)('magnified %s %s limits only backdrop warmup to the exact viewport', async (platform, kind, clipped) => {
+  installDesktopBridge(platform)
+  try {
+    const f = fixture('vector', { zoom: 6, dpr: 1.5 })
+    f.leaf.effects = [effect(kind)]
+    const camera = { x: -640.25, y: -600.5, zoom: 6 }
+    f.prepare(f.document, f.props, camera)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(transport.jobs).toHaveLength(1)
+    const { options } = transport.jobs[0]
+    expect(options.view.zoom).toBe(camera.zoom * f.dpr)
+    expect(options.interactionClippedBoard).toBeUndefined()
+    expect(!!options.interactionClippedIdleCapture).toBe(clipped)
+    if (clipped) {
+      const output = { x: options.view.x - camera.x * f.dpr, y: options.view.y - camera.y * f.dpr,
+        w: f.size.width * f.dpr, h: f.size.height * f.dpr }
+      expect(options.captureViewport).toEqual(output)
+      expect(options.interactionWindow).toEqual(output)
+      expect(options.interactionWindowFixed).toBe(true)
+      expect([options.width, options.height]).toEqual([output.w, output.h])
+    }
   } finally { vi.unstubAllGlobals() }
 })
 
