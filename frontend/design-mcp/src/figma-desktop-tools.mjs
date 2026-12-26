@@ -1124,10 +1124,26 @@ function cssDeclarationForProperty(propName, value) {
     return [`width: ${fmtCssNumber(value.width)}px`, `height: ${fmtCssNumber(value.height)}px`]
   }
   if (propName === 'position' && isRecord(value) && Number.isFinite(value.x) && Number.isFinite(value.y)) {
-    return [`transform: translate(${fmtCssNumber(value.x)}px, ${fmtCssNumber(value.y)}px)`]
+    return [`translate: ${fmtCssNumber(value.x)}px ${fmtCssNumber(value.y)}px`]
   }
   if (propName === 'rotation' && Number.isFinite(value)) {
-    return [`transform: rotate(${fmtCssNumber(value)}deg)`]
+    return [`rotate: ${fmtCssNumber(value)}deg`]
+  }
+  if (propName === 'scale') {
+    if (Number.isFinite(value)) {
+      return [`scale: ${fmtCssNumber(value, 4)}`]
+    }
+    if (isRecord(value) && Number.isFinite(value.x) && Number.isFinite(value.y)) {
+      const sx = fmtCssNumber(value.x, 4)
+      const sy = fmtCssNumber(value.y, 4)
+      return [`scale: ${sx === sy ? sx : `${sx} ${sy}`}`]
+    }
+    if (Array.isArray(value) && value.length === 2 && value.every(Number.isFinite)) {
+      const sx = fmtCssNumber(value[0], 4)
+      const sy = fmtCssNumber(value[1], 4)
+      return [`scale: ${sx === sy ? sx : `${sx} ${sy}`}`]
+    }
+    return null
   }
   if (propName === 'fills' && Array.isArray(value)) {
     const visible = value.filter(paint => isRecord(paint) && paint.visible !== false)
@@ -1140,38 +1156,37 @@ function cssDeclarationForProperty(propName, value) {
   return null
 }
 
+function decomposeOrthogonalTransform2d(transform) {
+  const m = Array.isArray(transform) && transform.length === 6 ? transform : [1, 0, 0, 1, 0, 0]
+  if (!m.every(Number.isFinite)) return null
+  const [a, b, c, d, tx, ty] = m
+  const sx = Math.hypot(a, b)
+  const sy = Math.hypot(c, d)
+  const det = a * d - b * c
+  if (sx <= 1e-6 || sy <= 1e-6 || det <= 0) return null
+  if (Math.abs(a * c + b * d) > 1e-4 * sx * sy) return null
+  const deg = Math.atan2(b, a) * (180 / Math.PI)
+  return { tx, ty, deg, sx, sy }
+}
+
+function cssPropertyName(declaration) {
+  const colon = declaration.indexOf(':')
+  return colon > 0 ? declaration.slice(0, colon).trim() : declaration.trim()
+}
+
 function cssForTrack(clip, track, diagnostics) {
   const stem = `futureox-${String(clip.id ?? 'clip').replace(/[^A-Za-z0-9_-]/g, '-')}-${String(track.nodeId).replace(/[^A-Za-z0-9_-]/g, '-')}`
   const repeat = clip.repeat === 'loop' ? 'infinite' : clip.repeat === 'alternate' ? 'infinite alternate' : '1'
   const blocks = []
   const animationSpecs = []
+  const claimedCssProperties = new Set()
 
-  if (Array.isArray(track.keyframes) && track.keyframes.length > 0) {
-    const values = track.keyframes.map(keyframe => keyframe.value ?? keyframe)
-    const distinctCount = list => new Set(list.filter(Number.isFinite).map(v => fmtCssNumber(v, 4))).size
-    const includeWidth = distinctCount(values.map(v => v?.width)) > 1
-    const includeHeight = distinctCount(values.map(v => v?.height)) > 1
-    const frames = track.keyframes.map(keyframe => {
-      const percent = clip.durationMs > 0 ? Math.min(100, Math.max(0, keyframe.timeMs / clip.durationMs * 100)) : 0
-      const value = keyframe.value ?? keyframe
-      const transform = Array.isArray(value?.transform) && value.transform.length === 6 ? value.transform : [1, 0, 0, 1, 0, 0]
-      const matrix = transform.map(number => Number.isFinite(number) ? Number(number.toFixed(6)) : 0).join(', ')
-      const declarations = [`transform: matrix(${matrix})`]
-      if (Number.isFinite(value?.opacity)) declarations.push(`opacity: ${Number(value.opacity.toFixed(4))}`)
-      if (includeWidth && Number.isFinite(value?.width)) declarations.push(`width: ${fmtCssNumber(value.width)}px`)
-      if (includeHeight && Number.isFinite(value?.height)) declarations.push(`height: ${fmtCssNumber(value.height)}px`)
-      const timing = cssTimingFunction(keyframe.easing, diagnostics, clip.id, track.nodeId)
-      const easing = timing ? `animation-timing-function: ${timing}; ` : ''
-      return `  ${Number(percent.toFixed(4))}% { ${easing}${declarations.join('; ')}; }`
-    })
-    blocks.push(`@keyframes ${stem} {\n${frames.join('\n')}\n}`)
-    animationSpecs.push(`${stem} ${clip.durationMs}ms ${clip.delayMs}ms ${repeat} both`)
-  }
-
+  const propertyEntries = []
+  const mappablePropNames = new Set()
   if (isRecord(track.properties)) {
     for (const [propName, propFrames] of Object.entries(track.properties)) {
       if (!Array.isArray(propFrames) || !propFrames.length) continue
-      const mappedFrames = []
+      const frameDeclarations = []
       let supported = true
       for (const kf of propFrames) {
         const declarations = cssDeclarationForProperty(propName, kf.value)
@@ -1179,26 +1194,187 @@ function cssForTrack(clip, track, diagnostics) {
           supported = false
           break
         }
-        const percent = clip.durationMs > 0 ? Math.min(100, Math.max(0, kf.timeMs / clip.durationMs * 100)) : 0
-        const timing = cssTimingFunction(kf.easing, diagnostics, clip.id, track.nodeId, propName)
-        const easing = timing ? `animation-timing-function: ${timing}; ` : ''
-        mappedFrames.push(`  ${Number(percent.toFixed(4))}% { ${easing}${declarations.join('; ')}; }`)
+        frameDeclarations.push({ kf, declarations })
       }
-      if (supported && mappedFrames.length) {
-        const propStem = `${stem}-${propName.replace(/[^A-Za-z0-9_-]/g, '-')}`
-        blocks.push(`@keyframes ${propStem} {\n${mappedFrames.join('\n')}\n}`)
-        animationSpecs.push(`${propStem} ${clip.durationMs}ms ${clip.delayMs}ms ${repeat} both`)
+      if (supported && frameDeclarations.length) mappablePropNames.add(propName)
+      propertyEntries.push({ propName, supported: supported && frameDeclarations.length > 0, frameDeclarations })
+    }
+  }
+
+  const hasPropPosition = mappablePropNames.has('position')
+  const hasPropRotation = mappablePropNames.has('rotation')
+  const hasPropScale = mappablePropNames.has('scale')
+  const hasPropTransformChannel = hasPropPosition || hasPropRotation || hasPropScale
+  const hasPropOpacity = mappablePropNames.has('opacity')
+  const hasPropWidth = mappablePropNames.has('width') || mappablePropNames.has('size')
+  const hasPropHeight = mappablePropNames.has('height') || mappablePropNames.has('size')
+
+  let transformMatrixLocked = false
+  if (Array.isArray(track.keyframes) && track.keyframes.length > 0) {
+    const values = track.keyframes.map(keyframe => keyframe.value ?? keyframe)
+    const distinctCount = list => new Set(list.filter(Number.isFinite).map(v => fmtCssNumber(v, 4))).size
+    const includeWidth = distinctCount(values.map(v => v?.width)) > 1
+    const includeHeight = distinctCount(values.map(v => v?.height)) > 1
+    const baseHasOpacity = values.some(v => Number.isFinite(v?.opacity))
+
+    const emitOpacityInBase = baseHasOpacity && !hasPropOpacity
+    if (baseHasOpacity && hasPropOpacity) {
+      diagnostics.push({
+        clipId: clip.id,
+        nodeId: track.nodeId,
+        property: 'opacity',
+        kind: 'css_property_conflict',
+        message: `Property track "opacity" on node "${track.nodeId}" supersedes base track.keyframes opacity; omitted opacity from base @keyframes to avoid CSS cascade overwrite.`,
+      })
+    }
+    const emitWidthInBase = includeWidth && !hasPropWidth
+    if (includeWidth && hasPropWidth) {
+      diagnostics.push({
+        clipId: clip.id,
+        nodeId: track.nodeId,
+        property: 'width',
+        kind: 'css_property_conflict',
+        message: `Property track overriding "width" on node "${track.nodeId}" supersedes base track.keyframes width; omitted width from base @keyframes to avoid CSS cascade overwrite.`,
+      })
+    }
+    const emitHeightInBase = includeHeight && !hasPropHeight
+    if (includeHeight && hasPropHeight) {
+      diagnostics.push({
+        clipId: clip.id,
+        nodeId: track.nodeId,
+        property: 'height',
+        kind: 'css_property_conflict',
+        message: `Property track overriding "height" on node "${track.nodeId}" supersedes base track.keyframes height; omitted height from base @keyframes to avoid CSS cascade overwrite.`,
+      })
+    }
+
+    let decomposedFrames = null
+    let emitBaseTranslate = false
+    let emitBaseRotate = false
+    let emitBaseScale = false
+    let emitBaseMatrix = !hasPropTransformChannel
+    if (hasPropTransformChannel) {
+      const parsed = values.map(v => decomposeOrthogonalTransform2d(v?.transform))
+      if (parsed.every(Boolean)) {
+        decomposedFrames = parsed
+        const hasBaseTranslation = parsed.some(t => Math.abs(t.tx) > 1e-4 || Math.abs(t.ty) > 1e-4)
+        const hasBaseRotation = parsed.some(t => Math.abs(t.deg) > 1e-4)
+        const hasBaseScale = parsed.some(t => Math.abs(t.sx - 1) > 1e-4 || Math.abs(t.sy - 1) > 1e-4)
+        if (hasPropPosition && hasBaseTranslation) {
+          diagnostics.push({
+            clipId: clip.id,
+            nodeId: track.nodeId,
+            property: 'position',
+            kind: 'css_property_conflict',
+            message: `Property track "position" on node "${track.nodeId}" supersedes base track.keyframes translation; omitted base translation from @keyframes to avoid double-transform/overwrite.`,
+          })
+        }
+        if (hasPropRotation && hasBaseRotation) {
+          diagnostics.push({
+            clipId: clip.id,
+            nodeId: track.nodeId,
+            property: 'rotation',
+            kind: 'css_property_conflict',
+            message: `Property track "rotation" on node "${track.nodeId}" supersedes base track.keyframes rotation; omitted base rotation from @keyframes to avoid double-transform/overwrite.`,
+          })
+        }
+        if (hasPropScale && hasBaseScale) {
+          diagnostics.push({
+            clipId: clip.id,
+            nodeId: track.nodeId,
+            property: 'scale',
+            kind: 'css_property_conflict',
+            message: `Property track "scale" on node "${track.nodeId}" supersedes base track.keyframes scale; omitted base scale from @keyframes to avoid double-transform/overwrite.`,
+          })
+        }
+        emitBaseTranslate = !hasPropPosition && hasBaseTranslation
+        emitBaseRotate = !hasPropRotation && hasBaseRotation
+        emitBaseScale = !hasPropScale && hasBaseScale
       } else {
-        diagnostics.push({
-          clipId: clip.id,
-          nodeId: track.nodeId,
-          property: propName,
-          kind: 'unmappable_property',
-          message: `Property track "${propName}" on node "${track.nodeId}" has no faithful CSS @keyframes mapping and is preserved in structured JSON.`,
-        })
-        blocks.push(`/* Property track "${propName}" on ${track.nodeId} omitted from CSS; see structured track.properties and diagnostics. */`)
+        emitBaseMatrix = true
+        transformMatrixLocked = true
       }
     }
+
+    const frames = []
+    const baseClaimed = new Set()
+    for (let i = 0; i < track.keyframes.length; i++) {
+      const keyframe = track.keyframes[i]
+      const percent = clip.durationMs > 0 ? Math.min(100, Math.max(0, keyframe.timeMs / clip.durationMs * 100)) : 0
+      const value = keyframe.value ?? keyframe
+      const declarations = []
+      if (emitBaseMatrix) {
+        const transform = Array.isArray(value?.transform) && value.transform.length === 6 ? value.transform : [1, 0, 0, 1, 0, 0]
+        const matrix = transform.map(number => Number.isFinite(number) ? Number(number.toFixed(6)) : 0).join(', ')
+        declarations.push(`transform: matrix(${matrix})`)
+      } else if (decomposedFrames) {
+        const parts = decomposedFrames[i]
+        if (emitBaseTranslate) declarations.push(`translate: ${fmtCssNumber(parts.tx)}px ${fmtCssNumber(parts.ty)}px`)
+        if (emitBaseRotate) declarations.push(`rotate: ${fmtCssNumber(parts.deg)}deg`)
+        if (emitBaseScale) {
+          const sx = fmtCssNumber(parts.sx, 4)
+          const sy = fmtCssNumber(parts.sy, 4)
+          declarations.push(`scale: ${sx === sy ? sx : `${sx} ${sy}`}`)
+        }
+      }
+      if (emitOpacityInBase && Number.isFinite(value?.opacity)) declarations.push(`opacity: ${Number(value.opacity.toFixed(4))}`)
+      if (emitWidthInBase && Number.isFinite(value?.width)) declarations.push(`width: ${fmtCssNumber(value.width)}px`)
+      if (emitHeightInBase && Number.isFinite(value?.height)) declarations.push(`height: ${fmtCssNumber(value.height)}px`)
+      if (!declarations.length) continue
+      for (const decl of declarations) baseClaimed.add(cssPropertyName(decl))
+      const timing = cssTimingFunction(keyframe.easing, diagnostics, clip.id, track.nodeId)
+      const easing = timing ? `animation-timing-function: ${timing}; ` : ''
+      frames.push(`  ${Number(percent.toFixed(4))}% { ${easing}${declarations.join('; ')}; }`)
+    }
+    if (frames.length > 0) {
+      for (const prop of baseClaimed) claimedCssProperties.add(prop)
+      blocks.push(`@keyframes ${stem} {\n${frames.join('\n')}\n}`)
+      animationSpecs.push(`${stem} ${clip.durationMs}ms ${clip.delayMs}ms ${repeat} both`)
+    }
+  }
+
+  for (const { propName, supported, frameDeclarations } of propertyEntries) {
+    if (!supported) {
+      diagnostics.push({
+        clipId: clip.id,
+        nodeId: track.nodeId,
+        property: propName,
+        kind: 'unmappable_property',
+        message: `Property track "${propName}" on node "${track.nodeId}" has no faithful CSS @keyframes mapping and is preserved in structured JSON.`,
+      })
+      blocks.push(`/* Property track "${propName}" on ${track.nodeId} omitted from CSS; see structured track.properties and diagnostics. */`)
+      continue
+    }
+    const propCssNames = new Set()
+    for (const { declarations } of frameDeclarations) {
+      for (const decl of declarations) propCssNames.add(cssPropertyName(decl))
+    }
+    const blockedBySkewedMatrix = transformMatrixLocked && (propName === 'position' || propName === 'rotation' || propName === 'scale')
+    const conflictingCssProps = [...propCssNames].filter(name => claimedCssProperties.has(name))
+    if (blockedBySkewedMatrix || conflictingCssProps.length > 0) {
+      const reason = blockedBySkewedMatrix
+        ? `base track.keyframes uses a non-orthogonal transform matrix that cannot be losslessly combined with "${propName}"`
+        : `CSS property ${conflictingCssProps.join(', ')} is already animated by another @keyframes track on node "${track.nodeId}"`
+      diagnostics.push({
+        clipId: clip.id,
+        nodeId: track.nodeId,
+        property: propName,
+        kind: 'css_property_conflict',
+        message: `Property track "${propName}" on node "${track.nodeId}" omitted from CSS because ${reason}; preserved in structured JSON.`,
+      })
+      blocks.push(`/* Property track "${propName}" on ${track.nodeId} omitted from CSS due to property conflict; see structured track.properties and diagnostics. */`)
+      continue
+    }
+    const mappedFrames = frameDeclarations.map(({ kf, declarations }) => {
+      const percent = clip.durationMs > 0 ? Math.min(100, Math.max(0, kf.timeMs / clip.durationMs * 100)) : 0
+      const timing = cssTimingFunction(kf.easing, diagnostics, clip.id, track.nodeId, propName)
+      const easing = timing ? `animation-timing-function: ${timing}; ` : ''
+      return `  ${Number(percent.toFixed(4))}% { ${easing}${declarations.join('; ')}; }`
+    })
+    for (const cssProp of propCssNames) claimedCssProperties.add(cssProp)
+    const propStem = `${stem}-${propName.replace(/[^A-Za-z0-9_-]/g, '-')}`
+    blocks.push(`@keyframes ${propStem} {\n${mappedFrames.join('\n')}\n}`)
+    animationSpecs.push(`${propStem} ${clip.durationMs}ms ${clip.delayMs}ms ${repeat} both`)
   }
 
   if (animationSpecs.length > 0) {

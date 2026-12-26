@@ -1,10 +1,11 @@
 /** Authored interaction data only. Uses the editor's atomic commit/validation boundary. */
 import { current, isDraft, type Draft } from 'immer'
 import { createClip, promoteLayoutSpacingSchema, recordKeyframe, type AnimationClip, type Easing } from '../animation'
+import { isProtectedPage, pageDivider } from '../fig-document'
 import { isEffectivelyLocked } from '../layer-lock'
 import { hasExtendedPrototypeTriggers, PROTOTYPE_FLOW_SCHEMA, PROTOTYPE_TRIGGER_SCHEMA, uid, validatePrototypeFlows, type DesignDocument, type LocalReview } from '../model'
 import { isPrototypeTrigger, normalizePrototypeKey } from '../prototype-triggers'
-import { type Prototype, isPrototypeEasing, isSafePrototypeUrl, hasSchemaExtras, PROTOTYPE_TRANSITION_STYLES } from '../prototype'
+import { type Interaction, type Prototype, isPrototypeEasing, isSafePrototypeUrl, hasSchemaExtras, PROTOTYPE_TRANSITION_STYLES } from '../prototype'
 import { hasLogic, validateLogicActions } from '../prototype-logic'
 import { prototypeInteractionNeedsSchema38, prototypeNeedsSchema38 } from '../schema-features'
 import type { AutomationExtension } from './types'
@@ -28,6 +29,63 @@ const page = (d: DesignDocument, id: unknown) => {
   const p = d.pages.find(p => p.id === id)
   if (!p) throw new Error('Page not found')
   return p
+}
+const editablePage = (d: DesignDocument, id: unknown) => {
+  const p = page(d, id)
+  if (isProtectedPage(d, p.id) || pageDivider(p)) throw new Error('Cannot modify protected or read-only page')
+  return p
+}
+function nodePageMap(d: DesignDocument): Map<string, string> {
+  const map = new Map<string, string>()
+  for (const p of d.pages) {
+    const pending = [...p.children]
+    while (pending.length) {
+      const id = pending.pop()
+      if (!id || map.has(id)) continue
+      map.set(id, p.id)
+      const children = d.nodes[id]?.children
+      if (children?.length) pending.push(...children)
+    }
+  }
+  return map
+}
+function assertNonVolatileNode(d: DesignDocument, nodeId: string, context: string) {
+  if (d.nodes[nodeId]?.instanceOrigin) {
+    throw new Error(`Cannot attach ${context} to generated instance internals`)
+  }
+}
+function assertEditablePrototypeHost(d: DesignDocument, nodeId: string, nodePages: Map<string, string>) {
+  const target = d.nodes[nodeId]
+  if (!target) throw new Error('Invalid interaction owner')
+  if (isEffectivelyLocked(d, nodeId)) throw new Error('Cannot modify prototype interactions on a locked layer')
+  if (target.instanceOrigin) throw new Error('Cannot attach prototype interactions to generated instance internals')
+  const ownerPageId = nodePages.get(nodeId)
+  if (!ownerPageId || isProtectedPage(d, ownerPageId)) {
+    throw new Error('Cannot modify prototype interactions on a protected or read-only page')
+  }
+}
+function assertEditablePrototypeTargets(d: DesignDocument, events: readonly Interaction[], nodePages: Map<string, string>) {
+  for (const event of events) {
+    const pending = [...event.actions, ...(Array.isArray(event.endActions) ? event.endActions : [])]
+    while (pending.length) {
+      const action = pending.pop()
+      if (!action) continue
+      if (action.kind === 'if') {
+        if (Array.isArray(action.thenActions)) pending.push(...action.thenActions)
+        if (Array.isArray(action.elseActions)) pending.push(...action.elseActions)
+        continue
+      }
+      if ((NODE_TARGET_ACTIONS.includes(action.kind) || action.kind === 'media') && action.target !== undefined) {
+        const targetPageId = nodePages.get(String(action.target))
+        if (!targetPageId || isProtectedPage(d, targetPageId)) {
+          throw new Error('Prototype action target cannot reside on a protected or read-only page')
+        }
+      }
+    }
+  }
+}
+function assertEditablePageId(d: DesignDocument, pageId: string, context: string) {
+  if (isProtectedPage(d, pageId)) throw new Error(`Cannot modify ${context} on a protected or read-only page`)
 }
 function members(d: DesignDocument, pageId: string) {
   const seen = new Set<string>(), pending = [...page(d, pageId).children]
@@ -64,6 +122,7 @@ function reviews(d:DesignDocument,id:unknown) {
 }
 function editReview(d:DesignDocument,p:Record<string,unknown>) {
   const r=reviews(d,p.id)
+  assertEditablePageId(d,r.pageId,'reviews')
   if(p.messageId!==undefined){
     for(const key of ['kind','nodeId','category','properties','pinnedProperties']) if(p[key]!==undefined)throw new Error('Message edits only accept text')
     if(p.text===undefined)throw new Error('Message text required')
@@ -74,7 +133,7 @@ function editReview(d:DesignDocument,p:Record<string,unknown>) {
   if(p.kind!==undefined){if(p.kind!=='comment'&&p.kind!=='annotation')throw new Error('Invalid review kind');r.kind=p.kind;changed=true}
   if(p.nodeId!==undefined){
     if(p.nodeId===null)delete r.nodeId
-    else {const nodeId=str(p.nodeId,'node ID',128);if(!d.nodes[nodeId]||!members(d,r.pageId).has(nodeId))throw new Error('Node outside page');r.nodeId=nodeId}
+    else {const nodeId=str(p.nodeId,'node ID',128);if(!d.nodes[nodeId]||!members(d,r.pageId).has(nodeId))throw new Error('Node outside page');assertNonVolatileNode(d,nodeId,'review');r.nodeId=nodeId}
     changed=true
   }
   if(p.category!==undefined){
@@ -197,7 +256,31 @@ export function validatePrototype(d:DesignDocument, value:unknown): Prototype {
 export const interactionExtensions: AutomationExtension[] = [
   tool('prototype.get','Read authored prototype actions; does not execute navigation.',false,{},[],d=>copy(d.prototype??{interactions:{}})),
   tool('prototype.set','Replace authored prototype graph atomically; validates targets. Does not launch URLs or execute actions.',true,{prototype:{type:'object'}},['prototype'],(d,p)=>{
-    d.prototype=validatePrototype(d,p.prototype)
+    const next=validatePrototype(d,p.prototype)
+    const nodePages=nodePageMap(d)
+    if(next.startNode!==undefined){
+      const startPageId=nodePages.get(next.startNode)
+      if(!startPageId||isProtectedPage(d,startPageId))throw new Error('Prototype startNode cannot reside on a protected or read-only page')
+      assertNonVolatileNode(d,next.startNode,'prototype startNode')
+    }
+    if(next.flows){
+      for(const flow of next.flows){
+        const flowPageId=nodePages.get(flow.startNode)
+        if(!flowPageId||isProtectedPage(d,flowPageId))throw new Error('Prototype flow startNode cannot reside on a protected or read-only page')
+        assertNonVolatileNode(d,flow.startNode,'prototype flow startNode')
+      }
+    }
+    const prevInteractions=d.prototype?.interactions??{}
+    const allOwners=new Set([...Object.keys(prevInteractions),...Object.keys(next.interactions)])
+    for(const ownerId of allOwners){
+      const prevList=prevInteractions[ownerId]
+      const nextList=next.interactions[ownerId]
+      if(!prevList||!nextList||JSON.stringify(prevList)!==JSON.stringify(nextList)){
+        assertEditablePrototypeHost(d,ownerId,nodePages)
+      }
+      if(nextList)assertEditablePrototypeTargets(d,nextList,nodePages)
+    }
+    d.prototype=next
     const events=Object.values(d.prototype.interactions)
     const extended=events.some(events=>events.some(e=>e.actions.some(a=>a.easingCurve!==undefined||a.overlayPosition!==undefined||hasSchemaExtras(a))))
     const logic=events.some(list=>list.some(e=>hasLogic(e.actions)||(e.endActions?hasLogic(e.endActions):false)))
@@ -213,48 +296,59 @@ export const interactionExtensions: AutomationExtension[] = [
   tool('prototype.interaction.set','Add or replace one interaction using the shared prototype validator. Undoable and batch-compatible.',true,{nodeId:S,index:{type:'integer',minimum:0,maximum:31},interaction:{type:'object'}},['nodeId','index','interaction'],(d,p)=>{
     const nodeId=str(p.nodeId,'node ID',128),index=num(p.index,'index',0,31)
     if(!Number.isInteger(index)||!d.nodes[nodeId])throw new Error('Invalid interaction index/owner')
+    const nodePages=nodePageMap(d)
+    assertEditablePrototypeHost(d,nodeId,nodePages)
     const next=copy(d.prototype??{interactions:{}}),events=next.interactions[nodeId]??=[]
     if(index>events.length)throw new Error('Interaction index must replace or append')
-    events[index]=copy(p.interaction as import('../prototype').Interaction)
-    d.prototype=validatePrototype(d,next)
-    const saved=events[index]
+    events[index]=copy(p.interaction as Interaction)
+    const validated=validatePrototype(d,next)
+    const saved=validated.interactions[nodeId]?.[index]
+    if(!saved)throw new Error('Invalid interaction')
+    assertEditablePrototypeTargets(d,[saved],nodePages)
+    d.prototype=validated
     const floor=prototypeInteractionNeedsSchema38(saved)?38:
       (['drag','key','mouse-down','mouse-up','while-hovering','while-pressing'] as string[]).includes(saved.trigger)||saved.key||saved.endActions?PROTOTYPE_TRIGGER_SCHEMA:
       hasLogic(saved.actions)||(saved.endActions?hasLogic(saved.endActions):false)?15:12
     d.schemaVersion=Math.max(d.schemaVersion,floor) as DesignDocument['schemaVersion']
-    return copy(events[index])
+    return copy(saved)
   }),
   tool('prototype.interaction.remove','Remove one interaction atomically; undoable and batch-compatible.',true,{nodeId:S,index:{type:'integer',minimum:0,maximum:31}},['nodeId','index'],(d,p)=>{
-    const next=copy(d.prototype??{interactions:{}}),events=next.interactions[str(p.nodeId,'node ID',128)],index=num(p.index,'index',0,31)
+    const nodeId=str(p.nodeId,'node ID',128),next=copy(d.prototype??{interactions:{}}),events=next.interactions[nodeId],index=num(p.index,'index',0,31)
     if(!Number.isInteger(index)||!events?.[index])throw new Error('Interaction not found')
-    events.splice(index,1);if(!events.length)delete next.interactions[String(p.nodeId)]
+    assertEditablePrototypeHost(d,nodeId,nodePageMap(d))
+    events.splice(index,1);if(!events.length)delete next.interactions[nodeId]
     d.prototype=validatePrototype(d,next);return {removed:true}
   }),
   tool('animation.list','List authored animation clips and track counts.',false,{pageId:S},[],(d,p)=>({clips:(d.animations??[]).filter(c=>p.pageId===undefined||c.pageId===p.pageId).map(({tracks,...c})=>({...c,trackCount:tracks.length}))})),
   tool('animation.get','Read one authored animation clip.',false,{id:S},['id'],(d,p)=>copy(clip(d,p.id))),
   tool('animation.create','Create a clip from current authored node poses; no rendering or playback.',true,{pageId:S,nodeIds:nodes,descendants:{type:'boolean'},name:{type:'string',minLength:1,maxLength:200}},['pageId','nodeIds'],(d,p)=>{
-    const pageId=page(d,p.pageId).id
+    const pageId=editablePage(d,p.pageId).id
     if(p.descendants!==undefined&&typeof p.descendants!=='boolean')throw new Error('Invalid descendants')
     if((d.animations?.length??0)>=256)throw new Error('Animation limit reached')
-    const c=createClip(d,pageId,ids(d,p.nodeIds,pageId),p.descendants!==false)
+    const targetIds=ids(d,p.nodeIds,pageId)
+    for(const targetId of targetIds)assertNonVolatileNode(d,targetId,'animation track')
+    const c=createClip(d,pageId,targetIds,p.descendants!==false)
     if(p.name!==undefined)c.name=str(p.name,'name')
     ;(d.animations??=[]).push(c);d.schemaVersion=Math.max(d.schemaVersion,5) as DesignDocument['schemaVersion'];promoteLayoutSpacingSchema(d);return copy(c)
   }),
   tool('animation.update','Update clip timing/name without silently dropping keyframes.',true,{id:S,name:{type:'string',minLength:1,maxLength:200},durationMs:{type:'number',minimum:1,maximum:1e6},delayMs:{type:'number',minimum:0,maximum:1e6},repeat:{enum:['once','loop','alternate']}},['id'],(d,p)=>{
     const c=clip(d,p.id)
+    assertEditablePageId(d,c.pageId,'animations')
     if(p.name!==undefined)c.name=str(p.name,'name')
     if(p.durationMs!==undefined){const n=num(p.durationMs,'durationMs',1,1e6);if(c.tracks.some(t=>t.keyframes.some(k=>k.timeMs>n)))throw new Error('Duration would discard keyframes');c.durationMs=n}
     if(p.delayMs!==undefined)c.delayMs=num(p.delayMs,'delayMs',0,1e6)
     if(p.repeat!==undefined){if(!['once','loop','alternate'].includes(String(p.repeat)))throw new Error('Invalid repeat');c.repeat=p.repeat as AnimationClip['repeat']}
     return copy(c)
   }),
-  tool('animation.delete','Delete one authored animation clip.',true,{id:S},['id'],(d,p)=>{const c=clip(d,p.id);d.animations=d.animations!.filter(x=>x.id!==c.id);return {id:c.id}}),
+  tool('animation.delete','Delete one authored animation clip.',true,{id:S},['id'],(d,p)=>{const c=clip(d,p.id);assertEditablePageId(d,c.pageId,'animations');d.animations=(d.animations??[]).filter(x=>x.id!==c.id);return {id:c.id}}),
   tool('animation.keyframe.record','Record current authored node poses into a clip at a time; replaces same-time keys.',true,{id:S,nodeIds:nodes,timeMs:{type:'number',minimum:0,maximum:1e6},easing:{type:'object'},descendants:{type:'boolean'}},['id','nodeIds','timeMs'],(d,p)=>{
-    const c=clip(d,p.id);if(p.descendants!==undefined&&typeof p.descendants!=='boolean')throw new Error('Invalid descendants')
-    recordKeyframe(d,c,ids(d,p.nodeIds,c.pageId),num(p.timeMs,'timeMs',0,c.durationMs),easing(p.easing),p.descendants!==false);return copy(c)
+    const c=clip(d,p.id);assertEditablePageId(d,c.pageId,'animations');if(p.descendants!==undefined&&typeof p.descendants!=='boolean')throw new Error('Invalid descendants')
+    const targetIds=ids(d,p.nodeIds,c.pageId)
+    for(const targetId of targetIds)assertNonVolatileNode(d,targetId,'animation track')
+    recordKeyframe(d,c,targetIds,num(p.timeMs,'timeMs',0,c.durationMs),easing(p.easing),p.descendants!==false);return copy(c)
   }),
   tool('animation.keyframe.remove','Remove an exact-time keyframe; refuses to leave a track empty.',true,{id:S,nodeId:S,timeMs:{type:'number',minimum:0,maximum:1e6}},['id','nodeId','timeMs'],(d,p)=>{
-    const c=clip(d,p.id),t=c.tracks.find(t=>t.nodeId===p.nodeId);if(!t)throw new Error('Track not found')
+    const c=clip(d,p.id);assertEditablePageId(d,c.pageId,'animations');const t=c.tracks.find(t=>t.nodeId===p.nodeId);if(!t)throw new Error('Track not found')
     if(isEffectivelyLocked(d,t.nodeId))throw new Error('动画图层已锁定，请先解锁')
     const at=t.keyframes.findIndex(k=>k.timeMs===num(p.timeMs,'timeMs',0,c.durationMs));if(at<0)throw new Error('Keyframe not found');if(t.keyframes.length===1)throw new Error('Cannot empty a track');t.keyframes.splice(at,1);return copy(c)
   }),
@@ -263,21 +357,25 @@ export const interactionExtensions: AutomationExtension[] = [
     const rows=(d.reviews??[]).filter(r=>p.pageId===undefined||r.pageId===p.pageId);return{items:copy(rows.slice(offset,offset+limit)),total:rows.length,nextOffset:offset+limit<rows.length?offset+limit:null}
   }),
   tool('review.create','Create a local automation-authored comment or annotation. Never impersonates a human author.',true,{pageId:S,nodeId:S,x:{type:'number'},y:{type:'number'},text,kind:{enum:['comment','annotation']}},['pageId','x','y','text'],(d,p)=>{
-    const pageId=page(d,p.pageId).id;if(p.nodeId!==undefined)ids(d,[p.nodeId],pageId)
+    const pageId=editablePage(d,p.pageId).id
+    if(p.nodeId!==undefined){
+      const [targetId]=ids(d,[p.nodeId],pageId)
+      assertNonVolatileNode(d,targetId,'review')
+    }
     const kind=p.kind??'comment';if(kind!=='comment'&&kind!=='annotation')throw new Error('Invalid review kind')
     if((d.reviews?.length??0)>=2000)throw new Error('Review limit reached')
     const r:LocalReview={id:uid(),pageId,...(p.nodeId?{nodeId:String(p.nodeId)}:{}),position:{x:num(p.x,'x',-1e7,1e7),y:num(p.y,'y',-1e7,1e7)},kind,resolved:false,messages:[{id:uid(),author:'Automation',text:str(p.text,'text',10000),createdAt:Date.now()}]}
     ;(d.reviews??=[]).push(r);d.schemaVersion=Math.max(d.schemaVersion,10) as DesignDocument['schemaVersion'];return copy(r)
   }),
-  tool('review.reply','Append an automation-authored message to a local review.',true,{id:S,text},['id','text'],(d,p)=>{const r=reviews(d,p.id);if(r.messages.length>=1000)throw new Error('Message limit reached');const m={id:uid(),author:'Automation',text:str(p.text,'text',10000),createdAt:Date.now()};r.messages.push(m);return copy(m)}),
+  tool('review.reply','Append an automation-authored message to a local review.',true,{id:S,text},['id','text'],(d,p)=>{const r=reviews(d,p.id);assertEditablePageId(d,r.pageId,'reviews');if(r.messages.length>=1000)throw new Error('Message limit reached');const m={id:uid(),author:'Automation',text:str(p.text,'text',10000),createdAt:Date.now()};r.messages.push(m);return copy(m)}),
   tool('review.edit','Edit one existing local review message or annotation metadata; author and timestamps are immutable.',true,{id:S,messageId:S,text,kind:{enum:['comment','annotation']},nodeId:{type:['string','null']},category:{type:['object','string','null']},properties:{type:['array','null'],maxItems:128},pinnedProperties:{type:['array','null'],maxItems:128}},['id'],editReview),
   tool('review.update','Alias of review.edit for updating local review content or annotation metadata.',true,{id:S,messageId:S,text,kind:{enum:['comment','annotation']},nodeId:{type:['string','null']},category:{type:['object','string','null']},properties:{type:['array','null'],maxItems:128},pinnedProperties:{type:['array','null'],maxItems:128}},['id'],editReview),
   tool('review.deleteMessage','Delete one message from a local review while keeping at least one message.',true,{id:S,messageId:S},['id','messageId'],(d,p)=>{
-    const r=reviews(d,p.id), messageId=str(p.messageId,'message ID',128), at=r.messages.findIndex(m=>m.id===messageId)
+    const r=reviews(d,p.id);assertEditablePageId(d,r.pageId,'reviews');const messageId=str(p.messageId,'message ID',128), at=r.messages.findIndex(m=>m.id===messageId)
     if(at<0)throw new Error('Message not found')
     if(r.messages.length<=1)throw new Error('Cannot delete the only message')
     const [removed]=r.messages.splice(at,1);return {id:r.id,messageId:removed.id}
   }),
-  tool('review.resolve','Set the resolved state of a local review.',true,{id:S,resolved:{type:'boolean'}},['id','resolved'],(d,p)=>{const r=reviews(d,p.id);if(typeof p.resolved!=='boolean')throw new Error('Invalid resolved');r.resolved=p.resolved;return copy(r)}),
-  tool('review.delete','Delete a local review through undoable document transaction.',true,{id:S},['id'],(d,p)=>{const r=reviews(d,p.id);d.reviews=d.reviews!.filter(x=>x.id!==r.id);return{id:r.id}}),
+  tool('review.resolve','Set the resolved state of a local review.',true,{id:S,resolved:{type:'boolean'}},['id','resolved'],(d,p)=>{const r=reviews(d,p.id);assertEditablePageId(d,r.pageId,'reviews');if(typeof p.resolved!=='boolean')throw new Error('Invalid resolved');r.resolved=p.resolved;return copy(r)}),
+  tool('review.delete','Delete a local review through undoable document transaction.',true,{id:S},['id'],(d,p)=>{const r=reviews(d,p.id);assertEditablePageId(d,r.pageId,'reviews');d.reviews=(d.reviews??[]).filter(x=>x.id!==r.id);return{id:r.id}}),
 ]

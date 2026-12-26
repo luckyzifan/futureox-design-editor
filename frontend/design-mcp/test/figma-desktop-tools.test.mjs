@@ -733,3 +733,178 @@ test('#7291 get_motion_context maps named Penner easings, hold steps, width/heig
   assert.equal(recursive.clips[0].motion.pathTrims.length, 1)
   assert.equal(recursive.clips[0].motion.textAnimations.length, 1)
 })
+
+function extractKeyframePropertiesByBlock(css) {
+  const blocks = []
+  const blockRe = /@keyframes\s+([A-Za-z0-9_-]+)\s*\{([\s\S]*?)\n\}/g
+  for (const match of css.matchAll(blockRe)) {
+    const props = new Set()
+    const declRe = /([a-z-]+)\s*:/g
+    for (const d of match[2].matchAll(declRe)) {
+      if (d[1] !== 'animation-timing-function') props.add(d[1])
+    }
+    blocks.push({ name: match[1], props })
+  }
+  return blocks
+}
+
+test('#7376 get_motion_context avoids CSS @keyframes property cascade collisions and emits conflict diagnostics', async () => {
+  // 1. Exact #7376 repro: base keyframes (x: 0->200, opacity: 0.2->1) + properties (position, rotation, opacity)
+  const collidingClip = {
+    id: 'clip-1',
+    name: 'Collide',
+    pageId: 'page-1',
+    durationMs: 1000,
+    delayMs: 0,
+    repeat: 'once',
+    tracks: [
+      {
+        nodeId: 'n1',
+        keyframes: [
+          { timeMs: 0, easing: { kind: 'linear' }, value: { transform: [1, 0, 0, 1, 0, 0], opacity: 0.2 } },
+          { timeMs: 1000, easing: { kind: 'linear' }, value: { transform: [1, 0, 0, 1, 200, 0], opacity: 1 } },
+        ],
+        properties: {
+          position: [
+            { timeMs: 0, easing: { kind: 'linear' }, value: { x: 0, y: 0 } },
+            { timeMs: 1000, easing: { kind: 'linear' }, value: { x: 80, y: 40 } },
+          ],
+          rotation: [
+            { timeMs: 0, easing: { kind: 'linear' }, value: 0 },
+            { timeMs: 1000, easing: { kind: 'linear' }, value: 180 },
+          ],
+          opacity: [
+            { timeMs: 0, easing: { kind: 'linear' }, value: 1 },
+            { timeMs: 1000, easing: { kind: 'linear' }, value: 0.5 },
+          ],
+        },
+      },
+      // 2. Lossless decomposition: base translation + opacity compose cleanly with independent rotation track
+      {
+        nodeId: 'n2',
+        keyframes: [
+          { timeMs: 0, easing: { kind: 'linear' }, value: { transform: [1, 0, 0, 1, 0, 0], opacity: 0.2 } },
+          { timeMs: 1000, easing: { kind: 'linear' }, value: { transform: [1, 0, 0, 1, 200, 0], opacity: 1 } },
+        ],
+        properties: {
+          rotation: [
+            { timeMs: 0, easing: { kind: 'linear' }, value: 0 },
+            { timeMs: 1000, easing: { kind: 'linear' }, value: 90 },
+          ],
+        },
+      },
+      // 3. Skewed (non-orthogonal) base matrix cannot compose losslessly with position/rotation property tracks
+      {
+        nodeId: 'n3',
+        keyframes: [
+          { timeMs: 0, easing: { kind: 'linear' }, value: { transform: [1, 0.5, 0.2, 1, 0, 0], opacity: 1 } },
+          { timeMs: 1000, easing: { kind: 'linear' }, value: { transform: [1, 0.5, 0.2, 1, 100, 0], opacity: 1 } },
+        ],
+        properties: {
+          position: [
+            { timeMs: 0, easing: { kind: 'linear' }, value: { x: 0, y: 0 } },
+            { timeMs: 1000, easing: { kind: 'linear' }, value: { x: 40, y: 20 } },
+          ],
+          rotation: [
+            { timeMs: 0, easing: { kind: 'linear' }, value: 0 },
+            { timeMs: 1000, easing: { kind: 'linear' }, value: 45 },
+          ],
+        },
+      },
+      // 4. Duplicate CSS property channels inside track.properties (size + width, cornerRadius + radii) & base width/height conflict
+      {
+        nodeId: 'n4',
+        keyframes: [
+          { timeMs: 0, easing: { kind: 'linear' }, value: { transform: [1, 0, 0, 1, 0, 0], width: 100, height: 50 } },
+          { timeMs: 1000, easing: { kind: 'linear' }, value: { transform: [1, 0, 0, 1, 0, 0], width: 200, height: 90 } },
+        ],
+        properties: {
+          size: [
+            { timeMs: 0, easing: { kind: 'linear' }, value: { width: 120, height: 60 } },
+            { timeMs: 1000, easing: { kind: 'linear' }, value: { width: 240, height: 120 } },
+          ],
+          width: [
+            { timeMs: 0, easing: { kind: 'linear' }, value: 80 },
+            { timeMs: 1000, easing: { kind: 'linear' }, value: 160 },
+          ],
+          cornerRadius: [
+            { timeMs: 0, easing: { kind: 'linear' }, value: 4 },
+            { timeMs: 1000, easing: { kind: 'linear' }, value: 16 },
+          ],
+          radii: [
+            { timeMs: 0, easing: { kind: 'linear' }, value: [2, 2, 2, 2] },
+            { timeMs: 1000, easing: { kind: 'linear' }, value: [8, 8, 8, 8] },
+          ],
+        },
+      },
+    ],
+  }
+  const nodes = {
+    n1: { id: 'n1', pageId: 'page-1' },
+    n2: { id: 'n2', pageId: 'page-1' },
+    n3: { id: 'n3', pageId: 'page-1' },
+    n4: { id: 'n4', pageId: 'page-1' },
+  }
+  const { api } = facade({
+    'node.get': req => ({ node: nodes[req.params.id] }),
+    'animation.list': () => ({ clips: [{ id: 'clip-1', name: 'Collide', pageId: 'page-1', durationMs: 1000, delayMs: 0, repeat: 'once' }] }),
+    'animation.get': () => collidingClip,
+    'prototype.get': () => ({ interactions: {} }),
+  })
+
+  // Assert no CSS property is animated by more than one @keyframes block on n1
+  const r1 = ok(await api.callTool('get_motion_context', { nodeId: 'n1', fileKey: 'k' }, {})).result
+  assert.match(r1.css, /translate: 80px 40px/)
+  assert.match(r1.css, /rotate: 180deg/)
+  assert.match(r1.css, /opacity: 0\.5/)
+  assert.doesNotMatch(r1.css, /transform:\s*(translate|rotate|matrix)/)
+  const blocks1 = extractKeyframePropertiesByBlock(r1.css)
+  const seen1 = new Set()
+  for (const block of blocks1) {
+    for (const prop of block.props) {
+      assert.equal(seen1.has(prop), false, `duplicate CSS property "${prop}" across @keyframes in n1`)
+      seen1.add(prop)
+    }
+  }
+  assert.deepEqual([...seen1].sort(), ['opacity', 'rotate', 'translate'])
+  assert.ok(r1.diagnostics?.some(d => d.kind === 'css_property_conflict' && d.property === 'position' && d.nodeId === 'n1'))
+  assert.ok(r1.diagnostics?.some(d => d.kind === 'css_property_conflict' && d.property === 'opacity' && d.nodeId === 'n1'))
+
+  // Assert n2 decomposes cleanly without false conflict diagnostics
+  const r2 = ok(await api.callTool('get_motion_context', { nodeId: 'n2', fileKey: 'k' }, {})).result
+  assert.match(r2.css, /translate: 200px 0px/)
+  assert.match(r2.css, /opacity: 0\.2/)
+  assert.match(r2.css, /rotate: 90deg/)
+  assert.equal(r2.diagnostics, undefined)
+  const blocks2 = extractKeyframePropertiesByBlock(r2.css)
+  const seen2 = new Set()
+  for (const block of blocks2) {
+    for (const prop of block.props) {
+      assert.equal(seen2.has(prop), false, `duplicate CSS property "${prop}" across @keyframes in n2`)
+      seen2.add(prop)
+    }
+  }
+  assert.deepEqual([...seen2].sort(), ['opacity', 'rotate', 'translate'])
+
+  // Assert n3 preserves skewed matrix(...) and omits conflicting position/rotation with explicit diagnostics
+  const r3 = ok(await api.callTool('get_motion_context', { nodeId: 'n3', fileKey: 'k' }, {})).result
+  assert.match(r3.css, /transform: matrix\(1, 0\.5, 0\.2, 1, 100, 0\)/)
+  assert.doesNotMatch(r3.css, /@keyframes futureox-clip-1-n3-position/)
+  assert.doesNotMatch(r3.css, /@keyframes futureox-clip-1-n3-rotation/)
+  assert.ok(r3.diagnostics?.some(d => d.kind === 'css_property_conflict' && d.property === 'position' && d.nodeId === 'n3'))
+  assert.ok(r3.diagnostics?.some(d => d.kind === 'css_property_conflict' && d.property === 'rotation' && d.nodeId === 'n3'))
+
+  // Assert n4 prevents duplicate width/height and duplicate border-radius tracks with explicit diagnostics
+  const r4 = ok(await api.callTool('get_motion_context', { nodeId: 'n4', fileKey: 'k' }, {})).result
+  const blocks4 = extractKeyframePropertiesByBlock(r4.css)
+  const seen4 = new Set()
+  for (const block of blocks4) {
+    for (const prop of block.props) {
+      assert.equal(seen4.has(prop), false, `duplicate CSS property "${prop}" across @keyframes in n4`)
+      seen4.add(prop)
+    }
+  }
+  assert.ok(r4.diagnostics?.some(d => d.kind === 'css_property_conflict' && d.property === 'width' && d.nodeId === 'n4'))
+  assert.ok(r4.diagnostics?.some(d => d.kind === 'css_property_conflict' && d.property === 'height' && d.nodeId === 'n4'))
+  assert.ok(r4.diagnostics?.some(d => d.kind === 'css_property_conflict' && d.property === 'radii' && d.nodeId === 'n4'))
+})

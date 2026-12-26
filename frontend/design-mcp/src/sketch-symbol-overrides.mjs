@@ -37,10 +37,75 @@ function boundedImageValue(value) {
   return value.length <= 512 ? value : null
 }
 
+const VALID_STYLE_FIELDS = new Set(['fills', 'strokes', 'effects', 'textStyle', 'text'])
+
 function findImageFill(fills) {
   if (!Array.isArray(fills)) return undefined
-  return fills.find(fill => isRecord(fill) && fill.kind === 'image' && fill.visible !== false)
-    ?? fills.find(fill => isRecord(fill) && fill.kind === 'image')
+  for (let i = fills.length - 1; i >= 0; i--) {
+    const fill = fills[i]
+    if (isRecord(fill) && fill.kind === 'image' && fill.visible !== false) return fill
+  }
+  for (let i = fills.length - 1; i >= 0; i--) {
+    const fill = fills[i]
+    if (isRecord(fill) && fill.kind === 'image') return fill
+  }
+  return undefined
+}
+
+function readSketchBinding(source, nodeMetadata, componentId, key) {
+  if (isRecord(source?.bindings) && typeof source.bindings[key] === 'string') return source.bindings[key]
+  const metaEntry = nodeMetadata && Object.hasOwn(nodeMetadata, componentId) ? nodeMetadata[componentId] : undefined
+  if (isRecord(metaEntry?.bindings) && typeof metaEntry.bindings[key] === 'string') return metaEntry.bindings[key]
+  return undefined
+}
+
+function parseSketchAllowsOverrides(source, nodeMetadata, componentId) {
+  const raw = readSketchBinding(source, nodeMetadata, componentId, 'sketchLayerFlags')
+  if (raw === undefined) return true
+  try {
+    const parsed = JSON.parse(raw)
+    if (isRecord(parsed) && parsed.allowsOverrides === false) return false
+  } catch { /* ignore malformed metadata, matching sketch-source-overrides.ts */ }
+  return true
+}
+
+function parseSketchDisabledOverrideNames(source, nodeMetadata, componentId) {
+  const raw = readSketchBinding(source, nodeMetadata, componentId, 'sketchOverrideProperties')
+  if (raw === undefined) return []
+  try {
+    const parsed = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return []
+    const disabled = []
+    for (const item of parsed) {
+      if (isRecord(item) && typeof item.overrideName === 'string' && item.canOverride === false) {
+        disabled.push(item.overrideName)
+      }
+    }
+    return disabled
+  } catch { /* ignore malformed metadata */ }
+  return []
+}
+
+function resolvePropertyOverride(propScopes, kind, pathKey, sourceKey, layerId) {
+  for (let i = propScopes.length - 1; i >= 0; i--) {
+    const { properties, values, prefix } = propScopes[i]
+    if (!isRecord(properties) || !isRecord(values)) continue
+    for (const [propId, prop] of Object.entries(properties)) {
+      if (!isRecord(prop) || prop.kind !== kind || prop.unbound === true) continue
+      if (!Object.hasOwn(values, propId)) continue
+      const targets = [prop.targetKey, ...(Array.isArray(prop.alsoTargets) ? prop.alsoTargets : [])]
+      const matches = targets.some(target => {
+        if (typeof target !== 'string' || !target) return false
+        if (target === pathKey) return true
+        const qualified = prefix ? `${prefix}/${target}` : target
+        if (qualified === pathKey) return true
+        return prefix === (pathKey.includes('/') ? pathKey.slice(0, pathKey.lastIndexOf('/')) : '') &&
+          (target === sourceKey || target === layerId)
+      })
+      if (matches) return { found: true, value: values[propId] }
+    }
+  }
+  return { found: false, value: undefined }
 }
 
 export async function readSymbolOverrides(operation, available, args, context, terminalSignal) {
@@ -84,8 +149,17 @@ export async function readSymbolOverrides(operation, available, args, context, t
   if (!isRecord(root.instance) || root.instanceOrigin != null) {
     return failure('not_supported_instance', 'Choose a directly attached component instance, not a source, ordinary layer or inherited nested instance.')
   }
-  const { componentId, overrides } = root.instance
+  const { componentId, overrides, propertyValues } = root.instance
   if (!validId(componentId) || !isRecord(overrides)) return invalidSnapshot()
+  if (propertyValues !== undefined && !isRecord(propertyValues)) return invalidSnapshot()
+  const rootPropertyValues = isRecord(propertyValues) ? propertyValues : {}
+
+  const docSnapshot = await read('design_document_get', {})
+  if (docSnapshot.error) return docSnapshot.error
+  if (docSnapshot.value.id !== undefined && docSnapshot.value.id !== documentId) return invalidSnapshot()
+  const rawNodeMetadata = docSnapshot.value.designSystem?.sketchContainers?.nodeMetadata
+  if (rawNodeMetadata !== undefined && rawNodeMetadata !== null && !isRecord(rawNodeMetadata)) return invalidSnapshot()
+  const nodeMetadata = isRecord(rawNodeMetadata) ? rawNodeMetadata : null
 
   const rows = []
   const componentCache = new Map()
@@ -99,20 +173,32 @@ export async function readSymbolOverrides(operation, available, args, context, t
     }
     const blocked = source.component.disabledOverrides ?? []
     if (!Array.isArray(blocked) || !blocked.every(validId)) return { error: invalidSnapshot() }
+    if (source.component.properties !== undefined && !isRecord(source.component.properties)) {
+      return { error: invalidSnapshot() }
+    }
     if (source.children.length > maxNodes) return { error: overLimit() }
-    const value = { source, blocked: new Set(blocked) }
+    const allowsOverrides = parseSketchAllowsOverrides(source, nodeMetadata, id)
+    const disabledSet = new Set([
+      ...blocked,
+      ...parseSketchDisabledOverrideNames(source, nodeMetadata, id),
+    ])
+    const value = { source, blocked: disabledSet, allowsOverrides }
     componentCache.set(id, value)
     return { value }
   }
 
-  const visitComponent = async (id, prefix, depth, active) => {
+  const visitComponent = async (id, prefix, depth, active, parentAllowsOverrides, parentPropScopes, instancePropValues) => {
     if (depth > maxDepth) return { error: overLimit() }
     if (active.has(id)) return { value: null }
     const component = await readComponent(id)
     if (component.error) return component
-    const { source, blocked } = component.value
+    const { source, blocked, allowsOverrides } = component.value
+    const effectiveAllows = parentAllowsOverrides && allowsOverrides
     const nextActive = new Set(active)
     nextActive.add(id)
+    const propScopes = isRecord(source.component.properties)
+      ? [...parentPropScopes, { properties: source.component.properties, values: instancePropValues, prefix }]
+      : parentPropScopes
     const visitLayer = async (layerId, parentId, pathPrefix, componentTemplate, depthNow, activeSet) => {
       if (depthNow > maxDepth) return { error: overLimit() }
       if (!validId(layerId)) return { error: invalidSnapshot() }
@@ -130,8 +216,8 @@ export async function readSymbolOverrides(operation, available, args, context, t
       const saved = Object.hasOwn(overrides, pathKey) ? overrides[pathKey]
         : (pathPrefix === '' && Object.hasOwn(overrides, sourceKey) ? overrides[sourceKey] : {})
       if (!isRecord(saved)) return { error: invalidSnapshot() }
-      const disabled = key => blocked.has(pathKey) || blocked.has(sourceKey) || blocked.has(`${pathKey}_${key}`) ||
-        blocked.has(`${sourceKey}_${key}`) || blocked.has(key)
+      const disabled = key => !effectiveAllows || blocked.has(pathKey) || blocked.has(sourceKey) || blocked.has(layerId) ||
+        blocked.has(`${pathKey}_${key}`) || blocked.has(`${sourceKey}_${key}`) || blocked.has(`${layerId}_${key}`) || blocked.has(key)
       const push = row => {
         if (rows.length >= maxRows) return overLimit()
         rows.push(row)
@@ -140,57 +226,113 @@ export async function readSymbolOverrides(operation, available, args, context, t
       }
       if (field.kind === 'text') {
         if (typeof field.text !== 'string') return { error: invalidSnapshot() }
-        const hasStored = Object.hasOwn(saved, 'text')
-        if (hasStored && typeof saved.text !== 'string') return { error: invalidSnapshot() }
+        const hasExplicitText = Object.hasOwn(saved, 'text')
+        if (hasExplicitText && typeof saved.text !== 'string') return { error: invalidSnapshot() }
+        let storedText = null
+        if (hasExplicitText) {
+          storedText = saved.text
+        } else {
+          const propText = resolvePropertyOverride(propScopes, 'text', pathKey, sourceKey, layerId)
+          if (propText.found) {
+            if (typeof propText.value !== 'string') return { error: invalidSnapshot() }
+            storedText = propText.value
+          }
+        }
         const limit = push({ sourceLayerID: layerId, templateKey: pathKey, name: field.name, property: 'stringValue',
           sourceText: field.text, sourceValue: field.text,
           editableInSource: !disabled('stringValue'),
-          storedText: hasStored ? saved.text : null, storedValue: hasStored ? saved.text : null })
+          storedText, storedValue: storedText })
         if (limit) return { error: limit }
       }
       const imageFill = findImageFill(field.fills)
-      if (imageFill) {
-        const sourceImage = boundedImageValue(imageFill.image)
-        const storedFills = Object.hasOwn(saved, 'fills') && Array.isArray(saved.fills) ? saved.fills : undefined
-        const storedFill = findImageFill(storedFills)
+      const storedFills = Object.hasOwn(saved, 'fills') && Array.isArray(saved.fills) ? saved.fills : undefined
+      const storedFill = findImageFill(storedFills)
+      if (imageFill || storedFill) {
+        const sourceImage = imageFill ? boundedImageValue(imageFill.image) : null
         const storedImage = storedFill ? boundedImageValue(storedFill.image) : null
         const limit = push({ sourceLayerID: layerId, templateKey: pathKey, name: field.name, property: 'image',
           sourceValue: sourceImage, storedValue: storedImage, editableInSource: !disabled('image') })
         if (limit) return { error: limit }
       }
+      const styleFields = new Set()
       if (isRecord(field.styleRefs)) {
-        for (const [styleField, styleId] of Object.entries(field.styleRefs)) {
-          if (!validId(styleId) || (styleField !== 'fills' && styleField !== 'strokes' && styleField !== 'effects' &&
-              styleField !== 'textStyle' && styleField !== 'text')) continue
-          const property = styleField === 'textStyle' || styleField === 'text' ? 'textStyle' : 'layerStyle'
-          const storedStyle = isRecord(saved.styleRefs) && Object.hasOwn(saved.styleRefs, styleField)
-            ? saved.styleRefs[styleField]
-            : (Object.hasOwn(saved, styleField) && typeof saved[styleField] === 'string' ? saved[styleField] : null)
-          const limit = push({ sourceLayerID: layerId, templateKey: pathKey, name: field.name, property,
-            styleField, sourceValue: styleId, storedValue: typeof storedStyle === 'string' ? storedStyle : null,
-            editableInSource: !disabled(property) })
-          if (limit) return { error: limit }
+        for (const styleField of Object.keys(field.styleRefs)) {
+          if (VALID_STYLE_FIELDS.has(styleField)) styleFields.add(styleField)
         }
       }
-      if (isRecord(field.bindings)) {
-        for (const [path, variableId] of Object.entries(field.bindings)) {
-          if (!validId(variableId) || !/color|fill|stroke/i.test(path)) continue
-          const storedBinding = isRecord(saved.bindings) && Object.hasOwn(saved.bindings, path) ? saved.bindings[path] : null
-          const limit = push({ sourceLayerID: layerId, templateKey: pathKey, name: field.name, property: 'colorVariable',
-            bindingPath: path, sourceValue: variableId, storedValue: typeof storedBinding === 'string' ? storedBinding : null,
-            editableInSource: !disabled('colorVariable') })
-          if (limit) return { error: limit }
+      if (isRecord(saved.styleRefs)) {
+        for (const styleField of Object.keys(saved.styleRefs)) {
+          if (VALID_STYLE_FIELDS.has(styleField)) styleFields.add(styleField)
         }
+      }
+      for (const styleField of VALID_STYLE_FIELDS) {
+        if (Object.hasOwn(saved, styleField) && typeof saved[styleField] === 'string' && validId(saved[styleField])) {
+          styleFields.add(styleField)
+        }
+      }
+      for (const styleField of styleFields) {
+        const rawSourceStyle = isRecord(field.styleRefs) && Object.hasOwn(field.styleRefs, styleField)
+          ? field.styleRefs[styleField] : null
+        const sourceStyle = typeof rawSourceStyle === 'string' && validId(rawSourceStyle) ? rawSourceStyle : null
+        const rawStoredStyle = isRecord(saved.styleRefs) && Object.hasOwn(saved.styleRefs, styleField)
+          ? saved.styleRefs[styleField]
+          : (Object.hasOwn(saved, styleField) && typeof saved[styleField] === 'string' ? saved[styleField] : null)
+        const storedStyle = typeof rawStoredStyle === 'string' && validId(rawStoredStyle) ? rawStoredStyle : null
+        if (sourceStyle === null && storedStyle === null) continue
+        const property = styleField === 'textStyle' || styleField === 'text' ? 'textStyle' : 'layerStyle'
+        const limit = push({ sourceLayerID: layerId, templateKey: pathKey, name: field.name, property,
+          styleField, sourceValue: sourceStyle, storedValue: storedStyle,
+          editableInSource: !disabled(property) })
+        if (limit) return { error: limit }
+      }
+      const bindingPaths = new Set()
+      if (isRecord(field.bindings)) {
+        for (const path of Object.keys(field.bindings)) {
+          if (/color|fill|stroke/i.test(path)) bindingPaths.add(path)
+        }
+      }
+      if (isRecord(saved.bindings)) {
+        for (const path of Object.keys(saved.bindings)) {
+          if (/color|fill|stroke/i.test(path)) bindingPaths.add(path)
+        }
+      }
+      for (const path of bindingPaths) {
+        const rawSourceVar = isRecord(field.bindings) && Object.hasOwn(field.bindings, path) ? field.bindings[path] : null
+        const sourceVar = typeof rawSourceVar === 'string' && validId(rawSourceVar) ? rawSourceVar : null
+        const rawStoredVar = isRecord(saved.bindings) && Object.hasOwn(saved.bindings, path) ? saved.bindings[path] : null
+        const storedVar = typeof rawStoredVar === 'string' && validId(rawStoredVar) ? rawStoredVar : null
+        if (sourceVar === null && storedVar === null) continue
+        const limit = push({ sourceLayerID: layerId, templateKey: pathKey, name: field.name, property: 'colorVariable',
+          bindingPath: path, sourceValue: sourceVar, storedValue: storedVar,
+          editableInSource: !disabled('colorVariable') })
+        if (limit) return { error: limit }
       }
       if (isRecord(field.instance) && validId(field.instance.componentId)) {
-        const hasSwap = Object.hasOwn(saved, 'swapComponent') && saved.swapComponent !== undefined && saved.swapComponent !== null
-        if (hasSwap && !validId(saved.swapComponent)) return { error: invalidSnapshot() }
-        const targetComponentId = hasSwap ? saved.swapComponent : field.instance.componentId
+        const hasExplicitSwap = Object.hasOwn(saved, 'swapComponent') && saved.swapComponent !== undefined && saved.swapComponent !== null
+        if (hasExplicitSwap && !validId(saved.swapComponent)) return { error: invalidSnapshot() }
+        let storedSwap = null
+        if (hasExplicitSwap) {
+          storedSwap = saved.swapComponent
+        } else {
+          const propSwap = resolvePropertyOverride(propScopes, 'instance-swap', pathKey, sourceKey, layerId)
+          if (propSwap.found && propSwap.value !== undefined && propSwap.value !== null) {
+            if (!validId(propSwap.value)) return { error: invalidSnapshot() }
+            storedSwap = propSwap.value
+          }
+        }
+        const targetComponentId = storedSwap ?? field.instance.componentId
+        if (Object.hasOwn(saved, 'propertyValues') && saved.propertyValues !== undefined && !isRecord(saved.propertyValues)) {
+          return { error: invalidSnapshot() }
+        }
+        const nestedPropValues = {
+          ...(isRecord(field.instance.propertyValues) ? field.instance.propertyValues : {}),
+          ...(isRecord(saved.propertyValues) ? saved.propertyValues : {}),
+        }
         const limit = push({ sourceLayerID: layerId, templateKey: pathKey, name: field.name, property: 'symbolID',
-          sourceValue: field.instance.componentId, storedValue: hasSwap ? saved.swapComponent : null,
+          sourceValue: field.instance.componentId, storedValue: storedSwap,
           editableInSource: !disabled('symbolID') })
         if (limit) return { error: limit }
-        const nested = await visitComponent(targetComponentId, pathKey, depth + 1, activeSet)
+        const nested = await visitComponent(targetComponentId, pathKey, depth + 1, activeSet, effectiveAllows, propScopes, nestedPropValues)
         if (nested.error) return nested
       } else if (Array.isArray(field.children) && field.children.length) {
         for (const nestedId of field.children) {
@@ -207,7 +349,7 @@ export async function readSymbolOverrides(operation, available, args, context, t
     return { value: null }
   }
 
-  const result = await visitComponent(componentId, '', 0, new Set())
+  const result = await visitComponent(componentId, '', 0, new Set(), true, [], rootPropertyValues)
   if (result.error) return result.error
   const output = { format: 'futureox.sketch-local.symbol-overrides.v1', compatibility: 'partial-local', scope,
     instanceID: args.instanceID, sourceComponentID: componentId, rows }
