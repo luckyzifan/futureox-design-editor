@@ -1,4 +1,5 @@
-import { variableValue } from './design-system'
+import { collectionInheritanceChain, effectiveVariableModesForNode, variableValue, type DesignSystem } from './design-system'
+import { allParents } from './geometry'
 import { embeddedRasterUri } from './raster-assets'
 import type { DesignDocument, DesignNode, Paint } from './model'
 
@@ -298,7 +299,144 @@ export function sanitizeWebCodeSyntax(value: string | undefined): string | undef
   return trimmed.replace(/\s+/g, ' ')
 }
 
-export function twBoundVariable(document: DesignDocument | undefined, node: DesignNode, path: string): {
+function uniqueExtendingInSelections(
+  system: DesignSystem,
+  baseCollectionId: string,
+  selections: Record<string, string>,
+): string | undefined {
+  const baseSelected = Object.hasOwn(selections, baseCollectionId)
+  const candidates: Array<{ id: string; chain: string[] }> = []
+  for (const cid of Object.keys(selections)) {
+    if (cid === baseCollectionId || !Object.hasOwn(system.collections, cid)) continue
+    const collection = system.collections[cid]
+    if (!collection.extendsCollectionId) continue
+    if (baseSelected && selections[cid] === collection.defaultMode) continue
+    try {
+      const chain = collectionInheritanceChain(system, cid)
+      if (chain.includes(baseCollectionId)) candidates.push({ id: cid, chain })
+    } catch {
+      return undefined
+    }
+  }
+  if (candidates.length === 0) return undefined
+  if (candidates.length === 1) return candidates[0].id
+  candidates.sort((a, b) => b.chain.length - a.chain.length)
+  const deepest = candidates[0]
+  const deepestSet = new Set(deepest.chain)
+  return candidates.slice(1).every(other => deepestSet.has(other.id)) ? deepest.id : undefined
+}
+
+function componentSetModesForTemplate(
+  document: DesignDocument,
+  templateId: string,
+  parents: ReadonlyMap<string, string>,
+): Record<string, string> | undefined {
+  let current = parents.get(templateId)
+  const seen = new Set<string>([templateId])
+  while (current && !seen.has(current)) {
+    seen.add(current)
+    const parent = document.nodes[current]
+    if (!parent) break
+    if (parent.componentSet) return parent.variableModes
+    if (parent.kind !== 'section' || parent.component || parent.instance) return undefined
+    current = parents.get(parent.id)
+  }
+  return undefined
+}
+
+/** Mirror the kernel's layered `Modes::extending_collection_for` scope walk
+ * from innermost layer outward through ancestors, component templates/sets,
+ * page overrides, and document `activeModes`. */
+function resolveActiveCollectionForNode(
+  document: DesignDocument,
+  node: DesignNode,
+  baseCollectionId: string,
+  parents?: ReadonlyMap<string, string>,
+): string {
+  const system = document.designSystem
+  if (!system) return baseCollectionId
+  const scopes: Record<string, string>[] = []
+  const pushScope = (map: Record<string, string> | undefined) => {
+    if (map && Object.keys(map).length > 0) scopes.push(map)
+  }
+  if (document.nodes[node.id]) {
+    const parentMap = parents ?? allParents(document)
+    const seen = new Set<string>()
+    let currentId: string | undefined = node.id
+    let rootId = node.id
+    while (currentId && !seen.has(currentId)) {
+      seen.add(currentId)
+      const current = document.nodes[currentId]
+      if (!current) break
+      rootId = current.id
+      const replaces = Boolean(
+        current.instance && !current.instanceOrigin &&
+        Object.hasOwn(current.instance.overrides.$root || {}, 'variableModes'),
+      )
+      if (replaces && current.instance) {
+        pushScope(current.instance.overrides.$root.variableModes as Record<string, string> | undefined)
+      } else {
+        pushScope(current.variableModes)
+        if (current.instance && !current.instanceOrigin) {
+          const template = document.nodes[current.instance.componentId]
+          pushScope(template?.variableModes)
+          if (template) pushScope(componentSetModesForTemplate(document, template.id, parentMap))
+        }
+      }
+      currentId = parentMap.get(currentId)
+    }
+    const page = document.pages.find(candidate => candidate.id === rootId || candidate.children.includes(rootId))
+    pushScope(page?.variableModes)
+  } else {
+    pushScope(node.variableModes)
+  }
+  pushScope(system.activeModes)
+  for (const scope of scopes) {
+    const extended = uniqueExtendingInSelections(system, baseCollectionId, scope)
+    if (extended) return extended
+    if (Object.hasOwn(scope, baseCollectionId)) return baseCollectionId
+  }
+  return baseCollectionId
+}
+
+function resolveBoundDarkValue(
+  document: DesignDocument | undefined,
+  node: DesignNode,
+  varId: string,
+  expectedKind: 'color' | 'number',
+  parents?: ReadonlyMap<string, string>,
+): string | number | undefined {
+  const system = document?.designSystem
+  const variable = system?.variables[varId]
+  if (!document || !system || !variable || variable.kind !== expectedKind) return undefined
+  const effectiveCollectionId = resolveActiveCollectionForNode(document, node, variable.collection, parents)
+  const effectiveCollection = system.collections[effectiveCollectionId]
+  const baseCollection = system.collections[variable.collection]
+  const darkMode = effectiveCollection?.modes.find(mode => /^dark$/i.test(mode))
+    ?? baseCollection?.modes.find(mode => /^dark$/i.test(mode))
+  if (!darkMode) return undefined
+  const baseModes = document.nodes[node.id]
+    ? effectiveVariableModesForNode(document, node.id, parents)
+    : { ...(system.activeModes || {}), ...(node.variableModes || {}) }
+  const darkModes: Record<string, string> = { ...baseModes }
+  if (effectiveCollection?.modes.includes(darkMode)) darkModes[effectiveCollectionId] = darkMode
+  const baseDarkMode = baseCollection?.modes.find(mode => /^dark$/i.test(mode))
+  if (baseDarkMode) darkModes[variable.collection] = baseDarkMode
+  try {
+    const resolved = variableValue(system, varId, darkModes, new Set(), effectiveCollectionId)
+    if (expectedKind === 'color') return typeof resolved === 'string' ? resolved : undefined
+    return typeof resolved === 'number' && Number.isFinite(resolved) ? resolved : undefined
+  } catch {
+    return undefined
+  }
+}
+
+export function twBoundVariable(
+  document: DesignDocument | undefined,
+  node: DesignNode,
+  path: string,
+  parents?: ReadonlyMap<string, string>,
+): {
   syntax?: string
   dark?: string
 } {
@@ -308,24 +446,27 @@ export function twBoundVariable(document: DesignDocument | undefined, node: Desi
   const variable = system?.variables[varId]
   if (!variable) return {}
   const syntax = sanitizeWebCodeSyntax(variable.codeSyntax?.WEB)
-  let dark: string | undefined
-  const collection = system.collections[variable.collection]
-  const darkMode = collection?.modes.find(mode => /^dark$/i.test(mode))
-  if (darkMode && variable.kind === 'color') {
-    const raw = variable.values[darkMode]
-    if (typeof raw === 'string') {
-      dark = raw
-    } else if (raw && typeof raw === 'object' && 'alias' in raw) {
-      try {
-        const modes = { ...system.activeModes, [variable.collection]: darkMode }
-        const resolved = variableValue(system, varId, modes, new Set(), variable.collection)
-        if (typeof resolved === 'string') dark = resolved
-      } catch {
-        dark = undefined
-      }
-    }
-  }
-  return { syntax, dark }
+  const darkValue = variable.kind === 'color'
+    ? resolveBoundDarkValue(document, node, varId, 'color', parents)
+    : undefined
+  return { syntax, dark: typeof darkValue === 'string' ? darkValue : undefined }
+}
+
+export function twBoundDarkDimension(
+  document: DesignDocument | undefined,
+  node: DesignNode,
+  path: 'width' | 'height',
+  currentPx: number,
+  parents?: ReadonlyMap<string, string>,
+  scale = 1,
+): number | undefined {
+  const varId = node.bindings?.[path]
+  if (!varId) return undefined
+  const resolved = resolveBoundDarkValue(document, node, varId, 'number', parents)
+  if (typeof resolved !== 'number' || !Number.isFinite(resolved) || resolved <= 0) return undefined
+  const scaled = resolved * scale
+  if (!Number.isFinite(scaled) || scaled <= 0 || Math.abs(scaled - currentPx) <= 1e-6) return undefined
+  return scaled
 }
 
 /** Compute the union coverage of decorated text runs. A run decoration only

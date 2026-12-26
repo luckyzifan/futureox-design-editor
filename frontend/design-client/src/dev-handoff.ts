@@ -768,6 +768,12 @@ function composeSnippet(document: DesignDocument, node: DesignNode, unit: DevUni
     : `// ${layerName(node.name)}${note}\nBox(\n    ${modifier}\n) {\n}`
 }
 
+const SCALED_DEV_NODE_FACTORS = new WeakMap<DesignNode, { sx: number; sy: number; ss: number }>()
+
+export function ancestorScaleFactorsForNode(node: DesignNode): { sx: number; sy: number; ss: number } {
+  return SCALED_DEV_NODE_FACTORS.get(node) ?? { sx: 1, sy: 1, ss: 1 }
+}
+
 function scaleNodeForStandaloneCss(node: DesignNode, scaleX: number, scaleY: number, scaleStyle: number): DesignNode {
   if (Math.abs(scaleX - 1) <= 1e-9 && Math.abs(scaleY - 1) <= 1e-9 && Math.abs(scaleStyle - 1) <= 1e-9) return node
   const next: DesignNode = {
@@ -776,6 +782,7 @@ function scaleNodeForStandaloneCss(node: DesignNode, scaleX: number, scaleY: num
     height: node.height * scaleY,
     fontSize: node.fontSize * scaleStyle,
     radii: node.radii.map(r => r * scaleStyle) as DesignNode['radii'],
+    ...(node.cornerRadius !== undefined ? { cornerRadius: node.cornerRadius * scaleStyle } : {}),
     strokes: node.strokes.map(s => ({
       ...s,
       width: s.width * scaleStyle,
@@ -793,6 +800,30 @@ function scaleNodeForStandaloneCss(node: DesignNode, scaleX: number, scaleY: num
           })),
         }
       : {}),
+  }
+  if (node.sizing) {
+    next.sizing = {
+      ...node.sizing,
+      minWidth: node.sizing.minWidth * scaleX,
+      maxWidth: node.sizing.maxWidth > 0 && node.sizing.maxWidth < 1e6 ? node.sizing.maxWidth * scaleX : node.sizing.maxWidth,
+      minHeight: node.sizing.minHeight * scaleY,
+      maxHeight: node.sizing.maxHeight > 0 && node.sizing.maxHeight < 1e6 ? node.sizing.maxHeight * scaleY : node.sizing.maxHeight,
+    }
+  }
+  if (node.spatial) {
+    next.spatial = {
+      ...node.spatial,
+      ...(node.spatial.perspective ? { perspective: { ...node.spatial.perspective, distance: node.spatial.perspective.distance * scaleStyle } } : {}),
+      ...(node.spatial.pose
+        ? {
+            pose: {
+              ...node.spatial.pose,
+              depth: node.spatial.pose.depth * scaleStyle,
+              ...(node.spatial.pose.extrusion ? { extrusion: { ...node.spatial.pose.extrusion, depth: node.spatial.pose.extrusion.depth * scaleStyle } } : {}),
+            },
+          }
+        : {}),
+    }
   }
   if (node.strokeWeights) {
     next.strokeWeights = node.strokeWeights.map(w => w * scaleStyle) as DesignNode['strokeWeights']
@@ -836,6 +867,7 @@ function scaleNodeForStandaloneCss(node: DesignNode, scaleX: number, scaleY: num
       ...(run.baselineOffset !== undefined ? { baselineOffset: run.baselineOffset * scaleStyle } : {}),
     }))
   }
+  SCALED_DEV_NODE_FACTORS.set(next, { sx: scaleX, sy: scaleY, ss: scaleStyle })
   return next
 }
 
@@ -867,7 +899,7 @@ function scaleSubtreeForStandaloneCss(
   }
 }
 
-function applyAncestorScaleForDevCss(document: DesignDocument, nodeIds: readonly string[], parents: ParentMap): DesignDocument {
+export function applyAncestorScaleForDevCss(document: DesignDocument, nodeIds: readonly string[], parents: ParentMap): DesignDocument {
   const selected = new Set(nodeIds)
   let scaledNodes: Record<string, DesignNode> | undefined
   for (const id of nodeIds) {

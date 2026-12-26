@@ -1,14 +1,15 @@
 import { cssLinearGradient, cssRadialGradient } from './automation/css-gradient'
 import { exportDevCssCode as exportDesignCode } from './automation/export'
 import { resolveDocumentFontFamily } from './font-family-resolution'
-import { focusDevCss } from './dev-handoff'
-import { variableValue } from './design-system'
+import { ancestorScaleFactorsForNode, applyAncestorScaleForDevCss, focusDevCss } from './dev-handoff'
+import { allParents } from './geometry'
 import { stackOrder } from './layer-order'
 import type { AutoLayout, DesignDocument, DesignNode, Effect, GridTrack, Paint, SpatialPerspective, SpatialPose, Stroke, TextCase, TextRun } from './model'
 import { convertCssLength } from './ruler-units'
 import { decomposeLayerMatrix } from './rotation-field'
 import {
   TAILWIND_BLEND_MODES,
+  twBoundDarkDimension,
   twBoundVariable,
   twColorUtility,
   twCornerClass,
@@ -50,8 +51,33 @@ export type DevCodeOptions = {
   maxNodes?: number
 }
 
+export type DevCodeCompatibilityWarning = {
+  id: string
+  minVersion: string
+  api: string
+}
+
+/** Detect target runtime/framework API requirements in generated Dev Mode code
+ * so developers can verify project compatibility before copying snippets. */
+export function devCodeCompatibilityWarnings(
+  platform: DevCodePlatform | 'html',
+  code: string,
+): DevCodeCompatibilityWarning[] {
+  if (platform !== 'compose' || !code) return []
+  const warnings: DevCodeCompatibilityWarning[] = []
+  if (/\.graphicsLayer\(\s*blendMode\s*=\s*BlendMode\./.test(code)) {
+    warnings.push({
+      id: 'compose-ui-1.9-blend-mode',
+      minVersion: 'Compose UI 1.9+',
+      api: 'graphicsLayer(blendMode = BlendMode.*)',
+    })
+  }
+  return warnings
+}
+
 type TraversalContext = {
   document: DesignDocument
+  parents: ReadonlyMap<string, string>
   unit: DevCodeUnit
   scale: number
   remBase: number
@@ -453,37 +479,6 @@ function reversesLayoutFlow(layout: AutoLayout | undefined | null): boolean {
   return Boolean(layout && layout.mode !== 'none' && stackOrder(layout) === 'first-on-top')
 }
 
-function devBoundDarkDimension(
-  document: DesignDocument,
-  node: DesignNode,
-  path: 'width' | 'height',
-  currentPx: number,
-): number | undefined {
-  const varId = node.bindings?.[path]
-  if (!varId) return undefined
-  const system = document.designSystem
-  const variable = system?.variables[varId]
-  if (!variable || variable.kind !== 'number') return undefined
-  const collection = system.collections[variable.collection]
-  const darkMode = collection?.modes.find(mode => /^dark$/i.test(mode))
-  if (!darkMode) return undefined
-  try {
-    const resolved = variableValue(
-      system,
-      varId,
-      { ...system.activeModes, [variable.collection]: darkMode },
-      new Set(),
-      variable.collection,
-    )
-    if (typeof resolved === 'number' && Number.isFinite(resolved) && resolved > 0 && Math.abs(resolved - currentPx) > 1e-6) {
-      return resolved
-    }
-  } catch {
-    return undefined
-  }
-  return undefined
-}
-
 function sliceCodegenTextSegments(
   segments: readonly CodegenTextSegment[],
   sliceStart: number,
@@ -704,7 +699,7 @@ function tailwindAlignContent(layout: AutoLayout): string | undefined {
   }
 }
 
-function tailwindTextFillClasses(node: DesignNode, document: DesignDocument): string[] {
+function tailwindTextFillClasses(node: DesignNode, document: DesignDocument, parents?: ReadonlyMap<string, string>): string[] {
   const classes: string[] = []
   const indexedFills = (node.fills ?? [])
     .map((paint, index) => ({ paint, index }))
@@ -712,7 +707,7 @@ function tailwindTextFillClasses(node: DesignNode, document: DesignDocument): st
   if (!indexedFills.length) return classes
   if (node.kind === 'text') {
     const topEntry = indexedFills[indexedFills.length - 1]
-    const bound = twBoundVariable(document, node, `fills.${topEntry.index}.color`)
+    const bound = twBoundVariable(document, node, `fills.${topEntry.index}.color`, parents)
     const fillToken = resolveTokenCodeSyntax(document, node, `fills.${topEntry.index}.color`, 'tailwind') ?? bound.syntax
     if (fillToken) {
       classes.push(tailwindColorTokenClass('text', fillToken, topEntry.paint.opacity))
@@ -731,7 +726,7 @@ function tailwindTextFillClasses(node: DesignNode, document: DesignDocument): st
   }
   if (indexedFills.length === 1) {
     const only = indexedFills[0]
-    const bound = twBoundVariable(document, node, `fills.${only.index}.color`)
+    const bound = twBoundVariable(document, node, `fills.${only.index}.color`, parents)
     const fillToken = resolveTokenCodeSyntax(document, node, `fills.${only.index}.color`, 'tailwind') ?? bound.syntax
     if (fillToken && only.paint.kind === 'solid') {
       classes.push(tailwindColorTokenClass('bg', fillToken, only.paint.opacity))
@@ -750,7 +745,7 @@ function tailwindTextFillClasses(node: DesignNode, document: DesignDocument): st
     return classes
   }
   const bottom = indexedFills[0]
-  const bottomBound = bottom.paint.kind === 'solid' ? twBoundVariable(document, node, `fills.${bottom.index}.color`) : {}
+  const bottomBound = bottom.paint.kind === 'solid' ? twBoundVariable(document, node, `fills.${bottom.index}.color`, parents) : {}
   const bottomToken = bottom.paint.kind === 'solid'
     ? (resolveTokenCodeSyntax(document, node, `fills.${bottom.index}.color`, 'tailwind') ?? bottomBound.syntax)
     : undefined
@@ -963,10 +958,11 @@ function renderTailwindNode(
   }
 
   // Sizing (width, height, min/max, alignSelf, grid spans)
+  const ancestorScale = ancestorScaleFactorsForNode(node)
   const wToken = resolveTokenCodeSyntax(document, node, 'width', 'tailwind')
   const hToken = resolveTokenCodeSyntax(document, node, 'height', 'tailwind')
-  const darkWidth = devBoundDarkDimension(document, node, 'width', node.width)
-  const darkHeight = devBoundDarkDimension(document, node, 'height', node.height)
+  const darkWidth = twBoundDarkDimension(document, node, 'width', node.width, ctx.parents, ancestorScale.sx)
+  const darkHeight = twBoundDarkDimension(document, node, 'height', node.height, ctx.parents, ancestorScale.sy)
   if (node.sizing?.width === 'fill') {
     classes.push('w-full')
     if (parent?.layout?.mode === 'horizontal') classes.push('flex-1')
@@ -1063,19 +1059,23 @@ function renderTailwindNode(
   if (node.clip && children.length > 0) classes.push('overflow-hidden')
 
   // Fills (solid, layered fills, gradients/image paints, text gradient clip and variables)
-  classes.push(...tailwindTextFillClasses(node, document))
+  classes.push(...tailwindTextFillClasses(node, document, ctx.parents))
 
-  // Borders / Strokes (uniform, individual side weights, alignment and variables)
+  // Borders / Strokes (topmost visible stroke matches canvas stacking order)
   const strokes = visibleStrokes(node)
   if (strokes.length > 0) {
-    const border = strokes[0]
+    const border = strokes[strokes.length - 1]
+    const remainingStrokes = strokes.slice(0, -1).reverse()
     const strokeIndex = node.strokes?.indexOf(border) ?? -1
-    const strokePath = strokeIndex >= 0 ? `strokes.${strokeIndex}.paint.color` : undefined
-    const strokeBound = strokePath ? twBoundVariable(document, node, strokePath) : {}
+    const isSolidStroke = border.paint.kind === 'solid'
+    const strokePath = isSolidStroke && strokeIndex >= 0 ? `strokes.${strokeIndex}.paint.color` : undefined
+    const strokeBound = strokePath ? twBoundVariable(document, node, strokePath, ctx.parents) : {}
     const strokeToken = strokePath
       ? (resolveTokenCodeSyntax(document, node, strokePath, 'tailwind') ?? strokeBound.syntax)
       : undefined
-    const strokeColor = formatCssColor(border.paint.color, border.paint.opacity)
+    const strokeGradClass = !isSolidStroke ? tailwindGradientClass(border.paint, node.width, node.height) : undefined
+    const strokeGradExpr = strokeGradClass ? strokeGradClass.slice('bg-['.length, -1) : undefined
+    const strokeColor = isSolidStroke ? formatCssColor(border.paint.color, border.paint.opacity) : undefined
     const strokeClasses = (prefix: 'border' | 'outline') => [
       strokeToken ? tailwindColorTokenClass(prefix, strokeToken, border.paint.opacity) : `${prefix}-[${strokeColor}]`,
       ...(strokeBound.dark ? [`dark:${twColorUtility(prefix, strokeBound.dark, border.paint.opacity)}`] : []),
@@ -1083,22 +1083,42 @@ function renderTailwindNode(
     const weights = node.strokeWeights ?? border.sideWeights
     const sideWeights = weights && weights.some(w => w > 0) ? weights : undefined
     if (node.kind === 'text') {
-      const width = sideWeights ? Math.max(...sideWeights) : border.width
-      const alpha = Math.max(0, Math.min(1, border.paint.opacity))
-      const tokenColor = (token: string) => {
-        const cleaned = token.replace(/\s+/g, '_')
-        if (alpha >= 0.999) return cleaned
-        return `color-mix(in_srgb,${cleaned}_${round(alpha * 100)}%,transparent)`
+      if (isSolidStroke) {
+        const width = sideWeights ? Math.max(...sideWeights) : border.width
+        const alpha = Math.max(0, Math.min(1, border.paint.opacity))
+        const tokenColor = (token: string) => {
+          const cleaned = token.replace(/\s+/g, '_')
+          if (alpha >= 0.999) return cleaned
+          return `color-mix(in_srgb,${cleaned}_${round(alpha * 100)}%,transparent)`
+        }
+        const colorCss = strokeToken
+          ? tokenColor(strokeToken)
+          : formatCssColor(border.paint.color, border.paint.opacity)
+        classes.push(`[-webkit-text-stroke:${fmt(width)}_${colorCss}]`)
+        if (strokeBound.dark) {
+          const darkCss = /^var\(/i.test(strokeBound.dark.trim())
+            ? tokenColor(strokeBound.dark)
+            : formatCssColor(strokeBound.dark, border.paint.opacity)
+          classes.push(`dark:[-webkit-text-stroke:${fmt(width)}_${darkCss}]`)
+        }
+      } else {
+        comments.push(`{/* Gradient text stroke (${safeComment(border.paint.kind)}) is not supported by CSS -webkit-text-stroke */}`)
       }
-      const colorCss = strokeToken
-        ? tokenColor(strokeToken)
-        : formatCssColor(border.paint.color, border.paint.opacity)
-      classes.push(`[-webkit-text-stroke:${fmt(width)}_${colorCss}]`)
-      if (strokeBound.dark) {
-        const darkCss = /^var\(/i.test(strokeBound.dark.trim())
-          ? tokenColor(strokeBound.dark)
-          : formatCssColor(strokeBound.dark, border.paint.opacity)
-        classes.push(`dark:[-webkit-text-stroke:${fmt(width)}_${darkCss}]`)
+    } else if (!isSolidStroke) {
+      if (strokeGradExpr) {
+        if (sideWeights) {
+          const [bt, br, bb, bl] = sideWeights
+          if (bt > 0) classes.push(`border-t-[${fmt(bt)}]`)
+          if (br > 0) classes.push(`border-r-[${fmt(br)}]`)
+          if (bb > 0) classes.push(`border-b-[${fmt(bb)}]`)
+          if (bl > 0) classes.push(`border-l-[${fmt(bl)}]`)
+        } else {
+          classes.push(`border-[${fmt(border.width)}]`)
+        }
+        classes.push(`[border-image:${strokeGradExpr}_1]`)
+        comments.push(`{/* Gradient stroke (${safeComment(border.paint.kind)}): approximated via CSS border-image (does not follow border-radius) */}`)
+      } else {
+        comments.push(`{/* ${safeComment(border.paint.kind)} stroke omitted (no solid CSS border fallback) */}`)
       }
     } else if (border.align === 'outside' && !sideWeights) {
       classes.push(border.dash?.trim() ? 'outline-dashed' : 'outline', `outline-[${fmt(border.width)}]`, ...strokeClasses('outline'), 'outline-offset-0')
@@ -1116,8 +1136,11 @@ function renderTailwindNode(
       if (border.align === 'center') comments.push('{/* Stroke align: center (CSS border is inside-aligned) */}')
       if (border.dash?.trim()) classes.push('border-dashed')
     }
-    if (strokes.length > 1) {
-      comments.push(`{/* Additional strokes: ${strokes.slice(1).map(s => `${fmt(s.width)} ${formatCssColor(s.paint.color, s.paint.opacity)}`).join('; ')} */}`)
+    if (remainingStrokes.length > 0) {
+      const describeStroke = (s: Stroke) => s.paint.kind === 'solid'
+        ? `${fmt(s.width)} ${formatCssColor(s.paint.color, s.paint.opacity)}`
+        : `${fmt(s.width)} ${safeComment(s.paint.kind)} gradient`
+      comments.push(`{/* Additional strokes: ${remainingStrokes.map(describeStroke).join('; ')} */}`)
     }
   }
 
@@ -1488,7 +1511,43 @@ function swiftSpatialModifiers(node: DesignNode, scale: number): string[] {
   return lines
 }
 
-function swiftFrameModifier(node: DesignNode, scale: number): string | undefined {
+function swiftContainerFrameAlignment(
+  node: DesignNode,
+  hasAutoLayout: boolean,
+  hasChildren: boolean,
+): string | undefined {
+  if (hasAutoLayout && node.layout) {
+    const layout = node.layout
+    const hAxis = (value: string | undefined): 'leading' | 'center' | 'trailing' => {
+      if (value === 'center' || value === 'unsafe-center' || value === 'space-around' || value === 'space-evenly') return 'center'
+      if (value === 'end' || value === 'unsafe-end') return 'trailing'
+      return 'leading'
+    }
+    const vAxis = (value: string | undefined): 'top' | 'center' | 'bottom' => {
+      if (value === 'center' || value === 'unsafe-center' || value === 'space-around' || value === 'space-evenly') return 'center'
+      if (value === 'end' || value === 'unsafe-end') return 'bottom'
+      return 'top'
+    }
+    let h: 'leading' | 'center' | 'trailing'
+    let v: 'top' | 'center' | 'bottom'
+    if (layout.mode === 'vertical') {
+      h = hAxis(layout.wrap ? (layout.alignContent ?? layout.sketchWrapAlignment ?? 'start') : layout.align)
+      v = vAxis(layout.justify)
+    } else if (layout.mode === 'horizontal') {
+      h = hAxis(layout.justify)
+      v = vAxis(layout.wrap ? (layout.alignContent ?? layout.sketchWrapAlignment ?? layout.align) : layout.align)
+    } else {
+      h = hAxis(layout.justify)
+      v = vAxis(layout.align)
+    }
+    if (v === 'top') return h === 'leading' ? '.topLeading' : h === 'trailing' ? '.topTrailing' : '.top'
+    if (v === 'bottom') return h === 'leading' ? '.bottomLeading' : h === 'trailing' ? '.bottomTrailing' : '.bottom'
+    return h === 'leading' ? '.leading' : h === 'trailing' ? '.trailing' : '.center'
+  }
+  return hasChildren ? '.topLeading' : undefined
+}
+
+function swiftFrameModifier(node: DesignNode, scale: number, alignment?: string): string | undefined {
   const w = round(node.width * scale, 2)
   const h = round(node.height * scale, 2)
   const sizing = node.sizing
@@ -1500,11 +1559,14 @@ function swiftFrameModifier(node: DesignNode, scale: number): string | undefined
   const maxH = sizing && sizing.maxHeight > 0 && sizing.maxHeight < 1e6 ? round(sizing.maxHeight * scale, 2) : undefined
   const flexible = widthMode === 'fill' || heightMode === 'fill'
     || minW !== undefined || maxW !== undefined || minH !== undefined || maxH !== undefined
+  const alignArg = alignment && alignment !== '.center' ? `alignment: ${alignment}` : undefined
   if (!flexible) {
     const fixed: string[] = []
     if (widthMode !== 'hug') fixed.push(`width: ${w}`)
     if (heightMode !== 'hug') fixed.push(`height: ${h}`)
-    return fixed.length ? `.frame(${fixed.join(', ')})` : undefined
+    if (!fixed.length) return undefined
+    if (alignArg) fixed.push(alignArg)
+    return `.frame(${fixed.join(', ')})`
   }
   const args: string[] = []
   if (widthMode === 'fill') {
@@ -1533,7 +1595,9 @@ function swiftFrameModifier(node: DesignNode, scale: number): string | undefined
   } else {
     args.push(`minHeight: ${h}`, `maxHeight: ${h}`)
   }
-  return args.length ? `.frame(${args.join(', ')})` : undefined
+  if (!args.length) return undefined
+  if (alignArg) args.push(alignArg)
+  return `.frame(${args.join(', ')})`
 }
 
 function swiftTextRunLines(
@@ -1652,7 +1716,7 @@ function renderSwiftUINode(
     const hasSpans = orderedChildren.some(c => (c.sizing?.columnSpan ?? 1) > 1 || (c.sizing?.rowSpan ?? 1) > 1)
     const spacing = round((layout.gap ?? 0) * scale, 2)
     if (hasSpans) {
-      lines.push(`Grid(horizontalSpacing: ${spacing}, verticalSpacing: ${round((layout.lineGap || layout.gap || 0) * scale, 2)}) {`)
+      lines.push(`Grid(horizontalSpacing: ${spacing}, verticalSpacing: ${round((layout.lineGap ?? layout.gap ?? 0) * scale, 2)}) {`)
       const cols = Math.max(1, layout.gridColumns?.length || layout.columns || 1)
       let rowBuf: DesignNode[] = []
       let colAcc = 0
@@ -1687,7 +1751,7 @@ function renderSwiftUINode(
             ? `GridItem(.fixed(${round(t.value * scale, 2)}), spacing: ${spacing})`
             : `GridItem(.flexible(), spacing: ${spacing})`)
         : Array.from({ length: Math.max(1, layout.columns || 1) }, () => `GridItem(.flexible(), spacing: ${spacing})`)
-      lines.push(`LazyVGrid(columns: [${colSpecs.join(', ')}], spacing: ${round((layout.lineGap || layout.gap || 0) * scale, 2)}) {`)
+      lines.push(`LazyVGrid(columns: [${colSpecs.join(', ')}], spacing: ${round((layout.lineGap ?? layout.gap ?? 0) * scale, 2)}) {`)
       for (const child of orderedChildren) {
         lines.push(...indentLines(renderSwiftUINode(ctx, child, depth + 1, node), 1))
       }
@@ -1744,24 +1808,32 @@ function renderSwiftUINode(
     }
   }
 
-  // Frame sizing (swiftui overloads cannot mix fixed width/height with min/max/fill)
-  const frameModifier = swiftFrameModifier(node, scale)
+  // Frame sizing (preserve container main/cross alignment instead of SwiftUI's
+  // default .center frame alignment so fixed auto-layout frames keep flow origin)
+  const frameAlignment = node.kind === 'text'
+    ? undefined
+    : swiftContainerFrameAlignment(node, hasAutoLayout, children.length > 0)
+  const frameModifier = swiftFrameModifier(node, scale, frameAlignment)
   if (frameModifier) lines.push(`  ${frameModifier}`)
 
-  // Container background & materials
+  // Container background & materials (apply corner shape directly to background
+  // when clip is false so rounded unclipped containers do not crop overflow)
   const effects = visibleEffects(node)
   const hasBackdropMaterial = effects.some(fx => fx.kind === 'background-blur' || fx.kind === 'glass')
+  const hasShapeCorner = node.kind === 'ellipse' || radii.some(r => r > 0)
   if (node.kind !== 'text' && (children.length > 0 || hasAutoLayout)) {
-    if (hasBackdropMaterial) lines.push('  .background(.ultraThinMaterial)')
+    if (hasBackdropMaterial) {
+      lines.push(!node.clip && hasShapeCorner ? `  .background(.ultraThinMaterial, in: ${shape})` : '  .background(.ultraThinMaterial)')
+    }
     if (fillLayers.length > 1) {
       lines.push('  .background {', '    ZStack {')
       for (const layer of fillLayers) lines.push(`      ${shape}.fill(${layer})`)
       lines.push('    }', '  }')
     } else if (fill) {
-      lines.push(`  .background(${fill})`)
+      lines.push(!node.clip && hasShapeCorner ? `  .background(${shape}.fill(${fill}))` : `  .background(${fill})`)
     }
   } else if (node.kind !== 'text' && hasBackdropMaterial) {
-    lines.push('  .background(.ultraThinMaterial)')
+    lines.push(!node.clip && hasShapeCorner ? `  .background(.ultraThinMaterial, in: ${shape})` : '  .background(.ultraThinMaterial)')
   }
 
   // Absolute-positioned children ("Ignore Auto Layout") float in the container's
@@ -1782,24 +1854,30 @@ function renderSwiftUINode(
     lines.push('  }')
   }
 
-  // Clip shape / corner radius
-  if (node.kind === 'ellipse' || radii.some(r => r > 0)) {
-    lines.push(`  .clipShape(${shape})`)
+  // Clipping is governed by node.clip independently of corner radius.
+  if (node.clip) {
+    lines.push(hasShapeCorner ? `  .clipShape(${shape})` : '  .clipped()')
   }
 
-  // Border / stroke
+  // Border / stroke (topmost visible stroke matches canvas paint order)
   const strokes = visibleStrokes(node)
   if (strokes.length > 0) {
-    const border = strokes[0]
+    const border = strokes[strokes.length - 1]
+    const remainingStrokes = strokes.slice(0, -1).reverse()
     const strokeIndex = node.strokes?.indexOf(border) ?? -1
-    const strokeToken = strokeIndex >= 0
+    const strokeToken = border.paint.kind === 'solid' && strokeIndex >= 0
       ? resolveTokenCodeSyntax(document, node, `strokes.${strokeIndex}.paint.color`, 'swiftui')
       : undefined
-    const strokeColor = strokeToken ?? hexToSwiftColor(border.paint.color, border.paint.opacity)
+    const strokePaint = border.paint.kind === 'solid'
+      ? { expr: strokeToken ?? hexToSwiftColor(border.paint.color, border.paint.opacity) }
+      : swiftPaintExpr(border.paint, node, scale)
+    if (strokePaint?.note) lines.push(`  // ${strokePaint.note}`)
     const dash = strokeDashValues(border.dash, scale)
     const weights = node.strokeWeights ?? border.sideWeights
     const uniformWeights = !!weights && weights.some(w => w > 0) && weights.every(w => Math.abs(w - weights[0]) <= 1e-6)
-    if (weights && weights.some(w => w > 0) && !uniformWeights && !weights.every(w => w === 0)) {
+    if (!strokePaint) {
+      lines.push(`  // ${safeComment(border.paint.kind)} stroke omitted`)
+    } else if (weights && weights.some(w => w > 0) && !uniformWeights && !weights.every(w => w === 0)) {
       const sideWidths = weights.map(w => round(Math.max(0, w) * scale, 2)) as [number, number, number, number]
       lines.push(`  // Side-specific stroke (top, right, bottom, left): ${sideWidths.join(', ')}`)
       const w = round(node.width * scale, 2)
@@ -1819,7 +1897,7 @@ function renderSwiftUINode(
           `      path.move(to: CGPoint(x: ${start[0]}, y: ${start[1]}))`,
           `      path.addLine(to: CGPoint(x: ${end[0]}, y: ${end[1]}))`,
           '    }',
-          `    .stroke(${strokeColor}, style: ${style})`,
+          `    .stroke(${strokePaint.expr}, style: ${style})`,
           '  }',
         )
       }
@@ -1827,14 +1905,20 @@ function renderSwiftUINode(
       const width = uniformWeights && weights ? weights[0] : border.width
       const lineWidth = round(width * scale, 2)
       if (dash.values.length) {
-        lines.push(`  .overlay(${shape}.stroke(${strokeColor}, style: StrokeStyle(lineWidth: ${lineWidth}, dash: [${dash.values.join(', ')}])))`)
+        lines.push(`  .overlay(${shape}.stroke(${strokePaint.expr}, style: StrokeStyle(lineWidth: ${lineWidth}, dash: [${dash.values.join(', ')}])))`)
       } else {
-        lines.push(`  .overlay(${shape}.stroke(${strokeColor}, lineWidth: ${lineWidth}))`)
+        lines.push(`  .overlay(${shape}.stroke(${strokePaint.expr}, lineWidth: ${lineWidth}))`)
       }
     }
     if (dash.invalid) lines.push(`  // Dashed stroke pattern could not be parsed: ${safeComment(border.dash)}`)
-    if (strokes.length > 1) {
-      lines.push(`  // Additional strokes omitted: ${strokes.slice(1).map(s => `${round(s.width * scale, 2)} ${hexToSwiftColor(s.paint.color, s.paint.opacity)}`).join('; ')}`)
+    if (remainingStrokes.length > 0) {
+      const describeStroke = (s: Stroke) => {
+        const expr = s.paint.kind === 'solid'
+          ? hexToSwiftColor(s.paint.color, s.paint.opacity)
+          : (swiftPaintExpr(s.paint, node, scale)?.expr ?? `${safeComment(s.paint.kind)} gradient`)
+        return `${round(s.width * scale, 2)} ${expr}`
+      }
+      lines.push(`  // Additional strokes omitted: ${remainingStrokes.map(describeStroke).join('; ')}`)
     }
   }
 
@@ -2033,6 +2117,55 @@ function composeVerticalArrangement(layout: AutoLayout, scale: number): string {
   }
 }
 
+function composeCrossAxisArrangement(layout: AutoLayout, horizontal: boolean, scale: number): string {
+  const crossAlign: string | undefined = layout.alignContent ?? layout.sketchWrapAlignment
+  const crossGap = round((layout.lineGap ?? layout.gap ?? 0) * scale, 2)
+  switch (crossAlign) {
+    case 'space-between': return 'Arrangement.SpaceBetween'
+    case 'space-around': return 'Arrangement.SpaceAround'
+    case 'space-evenly': return 'Arrangement.SpaceEvenly'
+    case 'center':
+    case 'unsafe-center':
+      return crossGap !== 0
+        ? `Arrangement.spacedBy(${crossGap}.dp, ${horizontal ? 'Alignment.CenterVertically' : 'Alignment.CenterHorizontally'})`
+        : 'Arrangement.Center'
+    case 'end':
+    case 'unsafe-end':
+      return crossGap !== 0
+        ? `Arrangement.spacedBy(${crossGap}.dp, ${horizontal ? 'Alignment.Bottom' : 'Alignment.End'})`
+        : (horizontal ? 'Arrangement.Bottom' : 'Arrangement.End')
+    default:
+      return `Arrangement.spacedBy(${crossGap}.dp)`
+  }
+}
+
+function composeFontFamilyInfo(
+  document: DesignDocument,
+  fontId: string | undefined,
+): { expr: string; comment?: string } | undefined {
+  if (!fontId) return undefined
+  const family = document.fonts?.[fontId]?.family ?? (fontId !== 'default' ? fontId : undefined)
+  if (!family || !family.trim()) return undefined
+  const cleaned = safeComment(family)
+  if (!cleaned) return undefined
+  const lower = cleaned.toLowerCase()
+  const generic = /mono|code|courier|consolas|menlo|fira code|jetbrains/i.test(lower)
+    ? 'FontFamily.Monospace'
+    : (/serif|georgia|times|garamond|playfair|merriweather/i.test(lower) && !/sans/i.test(lower))
+      ? 'FontFamily.Serif'
+      : /cursive|script|hand|brush/i.test(lower)
+        ? 'FontFamily.Cursive'
+        : 'FontFamily.SansSerif'
+  if (lower === 'monospace' || lower === 'serif' || lower === 'sans-serif' || lower === 'cursive' || lower === 'system-ui') {
+    return { expr: generic }
+  }
+  const resName = lower.replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '') || 'custom_font'
+  return {
+    expr: `${generic} /* ${cleaned} */`,
+    comment: `// Font family: ${cleaned} (load bundled font via FontFamily(Font(R.font.${resName})))`,
+  }
+}
+
 function composeTextLiteral(text: string, textCase: TextCase | undefined, comments: string[]): string {
   const literal = escapeStringLiteral(text, true)
   const addComment = (note: string) => {
@@ -2077,6 +2210,13 @@ function composeAnnotatedTextExpr(
         : decorations.length === 1 ? decorations[0] : `TextDecoration.combine(listOf(${decorations.join(', ')}))`}`)
     }
     if (run.fontSize !== undefined) style.push(`fontSize = ${round(run.fontSize * scale, 2)}.sp`)
+    if (run.fontId) {
+      const runFont = composeFontFamilyInfo(document, run.fontId)
+      if (runFont) {
+        style.push(`fontFamily = ${runFont.expr}`)
+        if (runFont.comment && !comments.includes(runFont.comment)) comments.push(runFont.comment)
+      }
+    }
     if (run.letterSpacing !== undefined && run.letterSpacing !== 0) {
       style.push(`letterSpacing = ${round(run.letterSpacing * scale, 2)}.sp`)
     }
@@ -2179,24 +2319,33 @@ function renderComposeNode(
     if (ox !== 0 || oy !== 0) mods.push(`.offset(x = ${ox}.dp, y = ${oy}.dp)`)
   }
 
-  // Sizing modifiers
+  // Sizing modifiers (supports fixed, fill, hug, and relative fractions)
   const w = round(node.width * scale, 2)
   const h = round(node.height * scale, 2)
   if (node.sizing?.width === 'fill' && node.sizing?.height === 'fill') {
     mods.push('.fillMaxSize()')
   } else {
-    if (node.sizing?.width === 'fill') mods.push('.fillMaxWidth()')
-    else if (node.sizing?.width === 'hug') mods.push('.wrapContentWidth()')
-    if (node.sizing?.height === 'fill') mods.push('.fillMaxHeight()')
-    else if (node.sizing?.height === 'hug') mods.push('.wrapContentHeight()')
-    if (
-      (!node.sizing || node.sizing.width === 'fixed') &&
-      (!node.sizing || node.sizing.height === 'fixed')
-    ) {
+    const wMode = node.sizing?.width ?? 'fixed'
+    const hMode = node.sizing?.height ?? 'fixed'
+    const wRel = wMode === 'relative' && node.sizing?.widthRatio !== undefined && Number.isFinite(node.sizing.widthRatio) && node.sizing.widthRatio > 0
+      ? round(Math.max(0, Math.min(1, node.sizing.widthRatio)), 4)
+      : undefined
+    const hRel = hMode === 'relative' && node.sizing?.heightRatio !== undefined && Number.isFinite(node.sizing.heightRatio) && node.sizing.heightRatio > 0
+      ? round(Math.max(0, Math.min(1, node.sizing.heightRatio)), 4)
+      : undefined
+    if (wMode === 'fill') mods.push('.fillMaxWidth()')
+    else if (wMode === 'hug') mods.push('.wrapContentWidth()')
+    else if (wRel !== undefined) mods.push(`.fillMaxWidth(${wRel}f)`)
+    if (hMode === 'fill') mods.push('.fillMaxHeight()')
+    else if (hMode === 'hug') mods.push('.wrapContentHeight()')
+    else if (hRel !== undefined) mods.push(`.fillMaxHeight(${hRel}f)`)
+    const wFixed = wMode === 'fixed' || (wMode === 'relative' && wRel === undefined)
+    const hFixed = hMode === 'fixed' || (hMode === 'relative' && hRel === undefined)
+    if (wFixed && hFixed) {
       mods.push(`.size(width = ${w}.dp, height = ${h}.dp)`)
     } else {
-      if (!node.sizing || node.sizing.width === 'fixed') mods.push(`.width(${w}.dp)`)
-      if (!node.sizing || node.sizing.height === 'fixed') mods.push(`.height(${h}.dp)`)
+      if (wFixed) mods.push(`.width(${w}.dp)`)
+      if (hFixed) mods.push(`.height(${h}.dp)`)
     }
   }
   if (node.sizing) {
@@ -2221,7 +2370,10 @@ function renderComposeNode(
   }
   if (node.opacity < 1) mods.push(`.alpha(${round(node.opacity, 3)}f)`)
   const blend = composeBlendMode(node.blend)
-  if (blend) mods.push(`.graphicsLayer(blendMode = BlendMode.${blend})`)
+  if (blend) {
+    out.push(`// Requires Compose UI 1.9+ (androidx.compose.ui:ui:1.9.0+) for graphicsLayer(blendMode = BlendMode.${blend}); Compose UI 1.7/1.8 projects must upgrade or draw via drawWithContent/Canvas`)
+    mods.push(`.graphicsLayer(blendMode = BlendMode.${blend})`)
+  }
   for (const fx of effects) {
     if (fx.kind === 'blur' || fx.kind === 'gaussian-blur') {
       mods.push(`.blur(${round(fx.radius * scale, 2)}.dp)`)
@@ -2241,8 +2393,8 @@ function renderComposeNode(
     }
   }
 
-  if (shape !== 'RectangleShape') {
-    mods.push(`.clip(${shape})`)
+  if (node.clip) {
+    mods.push(shape !== 'RectangleShape' ? `.clip(${shape})` : '.clipToBounds()')
   }
 
   if (node.kind !== 'text' && fillLayers.length > 0) {
@@ -2258,12 +2410,16 @@ function renderComposeNode(
 
   const strokes = visibleStrokes(node)
   if (strokes.length > 0) {
-    const border = strokes[0]
+    const border = strokes[strokes.length - 1]
+    const remainingStrokes = strokes.slice(0, -1).reverse()
     const strokeIndex = node.strokes?.indexOf(border) ?? -1
-    const strokeToken = strokeIndex >= 0
+    const strokeToken = border.paint.kind === 'solid' && strokeIndex >= 0
       ? resolveTokenCodeSyntax(document, node, `strokes.${strokeIndex}.paint.color`, 'compose')
       : undefined
-    const strokeExpr = strokeToken ?? hexToComposeColor(border.paint.color, border.paint.opacity)
+    const strokePaint = border.paint.kind === 'solid'
+      ? { expr: strokeToken ?? hexToComposeColor(border.paint.color, border.paint.opacity), isBrush: false }
+      : composePaintExpr(border.paint, node, scale)
+    if (strokePaint?.note) out.push(`// ${strokePaint.note}`)
     const dash = strokeDashValues(border.dash, scale)
     const weights = node.strokeWeights ?? border.sideWeights
     const uniformWeights = !!weights && weights.some(w => w > 0) && weights.every(w => Math.abs(w - weights[0]) <= 1e-6)
@@ -2271,31 +2427,43 @@ function renderComposeNode(
       ? `PathEffect.dashPathEffect(floatArrayOf(${dash.values.map(value => `${value}.dp.toPx()`).join(', ')}))`
       : undefined
     const cap = border.cap === 'round' ? 'StrokeCap.Round' : border.cap === 'square' ? 'StrokeCap.Square' : 'StrokeCap.Butt'
-    if (weights && weights.some(w => w > 0) && !uniformWeights && !weights.every(w => w === 0)) {
+    if (!strokePaint) {
+      out.push(`// ${safeComment(border.paint.kind)} border omitted`)
+    } else if (weights && weights.some(w => w > 0) && !uniformWeights && !weights.every(w => w === 0)) {
       const sideWidths = weights.map(w => round(Math.max(0, w) * scale, 2)) as [number, number, number, number]
       out.push(`// Side-specific border (top, right, bottom, left): ${sideWidths.map(value => `${value}.dp`).join(', ')}`)
-      const w = round(node.width * scale, 2)
-      const h = round(node.height * scale, 2)
+      const paintArg = strokePaint.isBrush ? `brush = ${strokePaint.expr}` : `color = ${strokePaint.expr}`
       const edges: [number, string, string][] = [
-        [sideWidths[0], 'Offset(0f, 0f)', `Offset(${w}.dp.toPx(), 0f)`],
-        [sideWidths[1], `Offset(${w}.dp.toPx(), 0f)`, `Offset(${w}.dp.toPx(), ${h}.dp.toPx())`],
-        [sideWidths[2], `Offset(0f, ${h}.dp.toPx())`, `Offset(${w}.dp.toPx(), ${h}.dp.toPx())`],
-        [sideWidths[3], 'Offset(0f, 0f)', `Offset(0f, ${h}.dp.toPx())`],
+        [sideWidths[0], 'Offset(0f, 0f)', 'Offset(size.width, 0f)'],
+        [sideWidths[1], 'Offset(size.width, 0f)', 'Offset(size.width, size.height)'],
+        [sideWidths[2], 'Offset(0f, size.height)', 'Offset(size.width, size.height)'],
+        [sideWidths[3], 'Offset(0f, 0f)', 'Offset(0f, size.height)'],
       ]
       const drawLines = edges
         .filter(([width]) => width > 0)
-        .map(([width, start, end]) => `      drawLine(color = ${strokeExpr}, start = ${start}, end = ${end}, strokeWidth = ${width}.dp.toPx(), cap = ${cap}${pathEffect ? `, pathEffect = ${pathEffect}` : ''})`)
+        .map(([width, start, end]) => `      drawLine(${paintArg}, start = ${start}, end = ${end}, strokeWidth = ${width}.dp.toPx(), cap = ${cap}${pathEffect ? `, pathEffect = ${pathEffect}` : ''})`)
       if (drawLines.length) mods.push(`.drawBehind {\n${drawLines.join('\n')}\n    }`)
     } else if (pathEffect) {
       const width = uniformWeights && weights ? weights[0] : border.width
-      mods.push(`.drawBehind {\n      drawOutline(outline = ${shape}.createOutline(size, layoutDirection, this), color = ${strokeExpr}, style = Stroke(width = ${round(width * scale, 2)}.dp.toPx(), pathEffect = ${pathEffect}))\n    }`)
+      const paintArg = strokePaint.isBrush ? `brush = ${strokePaint.expr}` : `color = ${strokePaint.expr}`
+      mods.push(`.drawBehind {\n      drawOutline(outline = ${shape}.createOutline(size, layoutDirection, this), ${paintArg}, style = Stroke(width = ${round(width * scale, 2)}.dp.toPx(), pathEffect = ${pathEffect}))\n    }`)
     } else {
       const width = uniformWeights && weights ? weights[0] : border.width
-      mods.push(`.border(${round(width * scale, 2)}.dp, ${strokeExpr}, ${shape})`)
+      mods.push(
+        strokePaint.isBrush
+          ? `.border(width = ${round(width * scale, 2)}.dp, brush = ${strokePaint.expr}, shape = ${shape})`
+          : `.border(${round(width * scale, 2)}.dp, ${strokePaint.expr}, ${shape})`,
+      )
     }
     if (dash.invalid) out.push(`// Dashed stroke pattern could not be parsed: ${safeComment(border.dash)}`)
-    if (strokes.length > 1) {
-      out.push(`// Additional borders omitted: ${strokes.slice(1).map(s => `${round(s.width * scale, 2)}.dp ${hexToComposeColor(s.paint.color, s.paint.opacity)}`).join('; ')}`)
+    if (remainingStrokes.length > 0) {
+      const describeBorder = (s: Stroke) => {
+        const expr = s.paint.kind === 'solid'
+          ? hexToComposeColor(s.paint.color, s.paint.opacity)
+          : (composePaintExpr(s.paint, node, scale)?.expr ?? `${safeComment(s.paint.kind)} gradient`)
+        return `${round(s.width * scale, 2)}.dp ${expr}`
+      }
+      out.push(`// Additional borders omitted: ${remainingStrokes.map(describeBorder).join('; ')}`)
     }
   }
 
@@ -2310,7 +2478,7 @@ function renderComposeNode(
     }
   }
 
-  const modChain = `Modifier\n    ${mods.join('\n    ')}`
+  const modChain = mods.length > 0 ? `Modifier\n    ${mods.join('\n    ')}` : 'Modifier'
   const hasAbsoluteOverlay = hasAutoLayout && absoluteChildren.length > 0
   const flowModChain = hasAbsoluteOverlay
     ? `Modifier\n    .fillMaxSize()${paddingMod ? `\n    ${paddingMod}` : ''}`
@@ -2341,6 +2509,13 @@ function renderComposeNode(
       `text = ${textExpr}`,
       `fontSize = ${round(node.fontSize * scale, 2)}.sp`,
     ]
+    const fontFamilyInfo = composeFontFamilyInfo(document, ts?.fontId)
+    if (fontFamilyInfo) {
+      args.push(`fontFamily = ${fontFamilyInfo.expr}`)
+      if (fontFamilyInfo.comment && !textComments.includes(fontFamilyInfo.comment)) {
+        textComments.push(fontFamilyInfo.comment)
+      }
+    }
     if (fill) {
       if (fill.isBrush) args.push(`style = TextStyle(brush = ${fill.expr})`)
       else args.push(`color = ${fill.expr}`)
@@ -2370,7 +2545,7 @@ function renderComposeNode(
     const orderedChildren = reversesLayoutFlow(layout) ? [...flowChildren].reverse() : flowChildren
     const cols = Math.max(1, layout.gridColumns?.length || layout.columns || 1)
     const hGap = round((layout.gap ?? 0) * scale, 2)
-    const vGap = round((layout.lineGap || layout.gap || 0) * scale, 2)
+    const vGap = round((layout.lineGap ?? layout.gap ?? 0) * scale, 2)
     const flowLines: string[] = [
       `// Grid layout (${cols} columns)`,
       'LazyVerticalGrid(',
@@ -2394,13 +2569,16 @@ function renderComposeNode(
     const layout = node.layout
     const orderedChildren = reversesLayoutFlow(layout) ? [...flowChildren].reverse() : flowChildren
     const comp = layout.wrap ? 'FlowRow' : 'Row'
-    const vAlign = layout.align === 'center' ? 'Alignment.CenterVertically'
-      : layout.align === 'end' ? 'Alignment.Bottom' : 'Alignment.Top'
+    const vAlign = layout.align === 'center' || layout.align === 'unsafe-center' ? 'Alignment.CenterVertically'
+      : layout.align === 'end' || layout.align === 'unsafe-end' ? 'Alignment.Bottom' : 'Alignment.Top'
     const headerArgs = [
       `horizontalArrangement = ${composeHorizontalArrangement(layout, scale)}`,
-      layout.wrap
-        ? `verticalArrangement = Arrangement.spacedBy(${round((layout.lineGap || layout.gap) * scale, 2)}.dp)`
-        : `verticalAlignment = ${vAlign}`,
+      ...(layout.wrap
+        ? [
+            `verticalArrangement = ${composeCrossAxisArrangement(layout, true, scale)}`,
+            `itemVerticalAlignment = ${vAlign}`,
+          ]
+        : [`verticalAlignment = ${vAlign}`]),
       `modifier = ${flowModChain}`,
     ]
     const flowLines: string[] = [`${comp}(\n  ${headerArgs.join(',\n  ')}\n) {`]
@@ -2418,7 +2596,7 @@ function renderComposeNode(
     const orderedChildren = reversesLayoutFlow(layout) ? [...flowChildren].reverse() : flowChildren
     const hAlign = layout.align === 'center' || layout.align === 'unsafe-center' ? 'Alignment.CenterHorizontally'
       : layout.align === 'end' || layout.align === 'unsafe-end' ? 'Alignment.End' : 'Alignment.Start'
-    const cross = layout.alignContent === 'space-between' ? 'Arrangement.SpaceBetween' : `Arrangement.spacedBy(${round((layout.lineGap ?? layout.gap) * scale, 2)}.dp)`
+    const cross = composeCrossAxisArrangement(layout, false, scale)
     const headerArgs = [
       `verticalArrangement = ${composeVerticalArrangement(layout, scale)}`,
       ...(layout.wrap ? [`horizontalArrangement = ${cross}`, `itemHorizontalAlignment = ${hAlign}`] : [`horizontalAlignment = ${hAlign}`]),
@@ -2487,8 +2665,10 @@ export function convertCssUnits(css: string, unit: DevCodeUnit, scale: number, r
 export function generateDevCode(document: DesignDocument, options: DevCodeOptions): string {
   const scale = options.unitScale && Number.isFinite(options.unitScale) && options.unitScale > 0 ? options.unitScale : 1
   const remBase = options.remBase && Number.isFinite(options.remBase) && options.remBase > 0 ? options.remBase : 16
+  const parents = allParents(document)
+  const scaledDocument = applyAncestorScaleForDevCss(document, options.nodeIds, parents)
   if (options.platform === 'css' || options.platform === 'scss') {
-    const exported = exportDesignCode(document, {
+    const exported = exportDesignCode(scaledDocument, {
       pageId: options.pageId,
       nodeIds: options.nodeIds,
       syntax: options.platform,
@@ -2499,13 +2679,14 @@ export function generateDevCode(document: DesignDocument, options: DevCodeOption
     return convertCssUnits(focusDevCss(raw), webUnit(options.unit), scale, remBase)
   }
   const nodes = options.nodeIds
-    .map(id => document.nodes[id])
+    .map(id => scaledDocument.nodes[id])
     .filter((node): node is DesignNode => Boolean(node) && node.kind !== 'slice')
   if (!nodes.length) return ''
   const maxDepth = Math.max(1, Math.min(resourceLimits().maxCodegenDepth, Math.floor(options.maxDepth ?? DEV_CODEGEN_LIMITS.maxDepth)))
   const maxNodes = Math.max(1, Math.min(resourceLimits().maxCodegenNodes * 4, Math.floor(options.maxNodes ?? DEV_CODEGEN_LIMITS.maxNodes)))
   const ctx: TraversalContext = {
-    document,
+    document: scaledDocument,
+    parents,
     unit: webUnit(options.unit),
     scale,
     remBase,

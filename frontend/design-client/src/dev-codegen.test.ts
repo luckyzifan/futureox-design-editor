@@ -403,7 +403,7 @@ describe('deep multi-platform recursive Dev Mode codegen', () => {
     expect(scssRem).toContain('6.25rem')
     expect(scssRem).not.toContain('100px')
     const swiftPt = generateDevCode(doc, { pageId, nodeIds: [frame.id], platform: 'swiftui', unit: 'pt', unitScale: 1 })
-    expect(swiftPt).toContain('.frame(width: 100, height: 40)')
+    expect(swiftPt).toContain('.frame(width: 100, height: 40, alignment: .topLeading)')
     expect(swiftPt).not.toContain('width: 75')
   })
 
@@ -429,7 +429,7 @@ describe('deep multi-platform recursive Dev Mode codegen', () => {
       const flexible = /\b(minWidth|idealWidth|maxWidth|minHeight|idealHeight|maxHeight):/.test(args)
       expect(fixed && flexible, match[0]).toBe(false)
     }
-    expect(swift).toContain('.frame(minWidth: 280, idealWidth: 360, maxWidth: 480, minHeight: 280, maxHeight: 280)')
+    expect(swift).toContain('.frame(minWidth: 280, idealWidth: 360, maxWidth: 480, minHeight: 280, maxHeight: 280, alignment: .topLeading)')
     expect(swift).toContain('.frame(maxWidth: .infinity, minHeight: 40, maxHeight: 40)')
     expect(swift).not.toContain('.frame(maxWidth: .infinity, height: 40)')
     expect(swift).toContain('LinearGradient(stops:')

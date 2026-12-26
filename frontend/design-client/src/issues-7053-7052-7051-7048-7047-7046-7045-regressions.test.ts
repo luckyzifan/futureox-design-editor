@@ -742,7 +742,7 @@ describe('#7047 animation-export.ts CSS / Lottie / SVG SMIL parity', () => {
     const css = exportAnimationCss(doc, clip).css
     expect(css).toContain('background-color: rgb(0, 0, 255)')
     expect(css).not.toContain('background-color: rgb(255, 0, 0)')
-    expect(css).toContain('border: 6px solid rgb(255, 255, 0)')
+    expect(css).toContain('border: 6px dashed rgb(255, 255, 0)')
     expect(css).not.toContain('border: 2px solid rgb(0, 255, 0)')
 
     // Lottie
