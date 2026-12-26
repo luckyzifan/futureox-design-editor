@@ -79,6 +79,8 @@ test('payload contracts reject arbitrary paths and bound UTF-8 document size', (
   )
   assert.deepEqual(documentFromString('{"schema":6}'), { schema: 6 })
   assert.equal(validHandle('/etc/passwd'), false)
+  assert.equal(validHandle('-'.repeat(36)), false)
+  assert.equal(validHandle('a'.repeat(36)), false)
   assert.equal(validHandle('ba2640cb-5b49-45e5-a957-77327f7e1e46'), true)
 })
 test('CSP denies remote code, frames, objects, forms and only permits WASM compile', () => {
@@ -144,4 +146,37 @@ test('normalizeSafeExternalUrl enforces allowlist and rejects malformed hosts, o
   ]) {
     assert.equal(normalizeSafeExternalUrl(unsafe), undefined, unsafe)
   }
+})
+
+test('external URL admission requires canonical IPv4, a usable port, and valid mail recipients', () => {
+  for (const url of [
+    'http://192.0.2.42:65535/', 'http://[2001:db8::1]:1/',
+    'mailto:design+review@example.com,team@example.org?subject=Review%20requested',
+    'mailto:design%40example.com?subject=Reviewed',
+  ]) {
+    assert.equal(normalizeSafeExternalUrl(url), url)
+  }
+  for (const url of [
+    'http://0xc000022a/', 'http://192.0.2.0x2a/', 'http://192.0.002.42/', 'http://１９２.０.２.４２/',
+    'https://example.com:0/', 'http://[2001:db8::1]:00000/',
+    'mailto:recipient', 'mailto:design@example..com', 'mailto:design@example.com,',
+    'mailto:design@example.com?subject=two%0Alines', 'mailto:design@example.com?subject=bad%FFencoding',
+  ]) {
+    assert.equal(normalizeSafeExternalUrl(url), undefined)
+  }
+})
+
+test('large-document errors redact bracketed host paths and filesystem errors', () => {
+  const fallback = 'Large document operation failed. The original file was not changed.'
+  for (const message of [
+    'Open failed [C:\\Private\\file.fd]',
+    'Read failed {/private/fixtures/file.fd}',
+    'Open failed at <\\\\fileshare\\fixtures\\file.fd>',
+    'Read failed,EMFILE', 'Close failed (EBUSY)', 'Write failed (ENFILE)',
+    'Rename failed (EXDEV)', 'Open failed (ENAMETOOLONG)', 'Read failed (ETIMEDOUT)',
+  ]) {
+    assert.equal(resultError({ code: 'LARGE_DOCUMENT_ERROR', message }, 'en').message, fallback)
+  }
+  assert.equal(resultError({ code: 'LARGE_DOCUMENT_ERROR', message: 'The input exceeds the size limit' }, 'en').message,
+    'Large document: The input exceeds the size limit')
 })

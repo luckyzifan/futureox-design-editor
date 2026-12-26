@@ -59,3 +59,56 @@ test('#5363 relative positions use the requested edge while absolute percentages
   expect(sketchAnchorSize('50%', 100, 400)).toBe(200)
   expect(sketchAnchorSize('50%', 100, undefined)).toBe(50)
 })
+
+test('#7657 failed deletion preserves both dataset owners and explicit keys cannot escape the selected slot', async () => {
+  const { registerSketchDataset, removeSketchDataset, sketchDataRegistrySnapshot, insertSketchData } = await import('./sketch-data')
+  const doc = blank()
+  const card = node('frame',0,0,200,100), name = node('text',0,0,100,40), role = node('text',0,45,100,40)
+  name.name = 'Name'; name.text = 'Keep'
+  role.name = 'Role'; role.text = 'Before'
+  card.children = [name.id,role.id]
+  doc.nodes = { [card.id]:card,[name.id]:name,[role.id]:role }
+  doc.pages[0].children = [card.id]
+  const editor = new Editor(doc)
+  const data = {id:'record-7657',name:'People',kind:'json' as const,items:['Ada'],fields:['name','role'],records:[{name:'Ada',role:'Designer'}]}
+  try {
+    registerGlobalSketchDataset(data)
+    registerSketchDataset(editor,data)
+    const options = {datasetId:data.id,targetIds:[card.id]}
+    const before = editor.authoredDocument
+    for (const field of ['constructor','__proto__']) {
+      expect(() => populateSketchData(editor,{...options,field})).toThrow()
+      expect(() => insertSketchData(editor,{...options,field})).toThrow()
+    }
+    expect(editor.authoredDocument).toBe(before)
+    populateSketchData(editor,{...options,field:'role'})
+    expect(editor.authoredDocument.nodes[name.id].text).toBe('Keep')
+    expect(editor.authoredDocument.nodes[role.id].text).toBe('Designer')
+    editor.setMutationRestriction('Read only')
+    expect(() => removeSketchDataset(editor,data.id)).toThrow()
+    editor.setMutationRestriction()
+    editor.change('Lock', draft => { draft.nodes[card.id].locked = true })
+    expect(() => removeSketchDataset(editor,data.id)).toThrow()
+    expect(editor.authoredDocument.nodes[card.id].sketchData?.datasetId).toBe(data.id)
+    expect(sketchDataRegistrySnapshot().datasets.some(item => item.id === data.id)).toBe(true)
+  } finally {
+    editor.dispose()
+    removeGlobalSketchDataset(data.id)
+  }
+})
+
+test('#7657 supplier result must be an image before any document mutation', async () => {
+  const { prepareSketchDataSupplier } = await import('./sketch-data')
+  const doc = blank(), rect = node('rectangle',0,0,50,50)
+  doc.pages[0].children.push(rect.id)
+  doc.nodes[rect.id] = rect
+  const editor = new Editor(doc)
+  try {
+    editor.select([rect.id])
+    const before = editor.authoredDocument
+    const request = prepareSketchDataSupplier(editor,'image', () => 'missing data')
+    expect(() => request.apply(['resource'])).toThrow(/图像|image/i)
+    expect(editor.authoredDocument).toBe(before)
+    expect(editor.canUndo).toBe(false)
+  } finally { editor.dispose() }
+})

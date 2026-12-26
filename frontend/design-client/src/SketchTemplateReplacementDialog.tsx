@@ -4,7 +4,8 @@ import type { Editor } from './engine'
 import { applyFrameSizePreset, filterFramePresets } from './frame-presets'
 import { useInterfacePreferences } from './interface-preference'
 import { modalKeyDown } from './modal-keyboard'
-import { sketchLibraryDisabled } from './sketch-library-external'
+import { sketchLibraryDisabledForDocument } from './sketch-library-external'
+import { sketchLibraryRegistryRevision, subscribeSketchLibraryRegistry } from './sketch-library-registry'
 import { replaceSketchTemplateWith, sketchTemplates, sketchTemplateTargetGate } from './sketch-templates'
 import './frame-presets.css'
 import './sketch-variants.css'
@@ -21,6 +22,8 @@ export function SketchTemplateReplacementDialog({
   const { locale, uiMode } = useInterfacePreferences()
   const en = locale === 'en'
   const doc = useSyncExternalStore(editor.subscribe, () => editor.authoredDocument)
+  const readOnly = useSyncExternalStore(editor.subscribe, () => editor.readOnlyMessage)
+  const libraryRevision = useSyncExternalStore(subscribeSketchLibraryRegistry, sketchLibraryRegistryRevision, () => 0)
   const [query, setQuery] = useState('')
   const [error, setError] = useState('')
   const dialog = useRef<HTMLElement>(null)
@@ -31,9 +34,9 @@ export function SketchTemplateReplacementDialog({
   const mounted = useRef({ page: editor.state.page, selection: editor.state.selection[0], generation: editor.sessionGeneration })
   const needle = query.trim().toLocaleLowerCase()
   const templates = useMemo(() => sketchTemplates(doc, graphic)
-    .filter(item => !item.library || !sketchLibraryDisabled(item.library))
+    .filter(item => !item.library || !sketchLibraryDisabledForDocument(doc, item.library))
     .filter(item => !needle || `${item.node.name} ${item.node.width} ${item.node.height}`.toLocaleLowerCase().includes(needle)),
-  [doc, graphic, needle])
+  [doc, graphic, needle, libraryRevision])
   const presets = useMemo(() => graphic
     ? []
     : filterFramePresets(query, 'all', uiMode === 'sketch' ? 'sketch' : 'figma'),
@@ -62,7 +65,8 @@ export function SketchTemplateReplacementDialog({
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
   }, [onClose])
-  const chooseTemplate = (templateId: string) => {
+  const chooseTemplate = (templateId: string, library?: string) => {
+    if (editor.readOnly || (library && sketchLibraryDisabledForDocument(editor.authoredDocument, library))) return
     if (editor.sessionGeneration !== mounted.current.generation || editor.state.page !== mounted.current.page ||
         editor.state.selection[0] !== mounted.current.selection) {
       setError(en ? 'The selection changed. Reopen the template picker.' : '所选图层已变化，请关闭后重新打开')
@@ -73,7 +77,7 @@ export function SketchTemplateReplacementDialog({
     else setError(en ? 'Choose a matching template for the selected layer.' : '请为所选图层选择匹配的模板')
   }
   const choosePreset = (preset: { name: string; width: number; height: number }) => {
-    if (graphic) return
+    if (graphic || editor.readOnly) return
     if (editor.sessionGeneration !== mounted.current.generation || editor.state.page !== mounted.current.page ||
         editor.state.selection[0] !== mounted.current.selection) {
       setError(en ? 'The selection changed. Reopen the template picker.' : '所选图层已变化，请关闭后重新打开')
@@ -102,12 +106,13 @@ export function SketchTemplateReplacementDialog({
               value={query} onChange={event => setQuery(event.target.value)} />
           </div>
           {invalid && <p role="alert">{en ? 'Select a Frame or Graphic container to replace.' : '请先选择一个画框或图形容器。'}</p>}
+          {readOnly && <p role="status">{readOnly}</p>}
           {error && <p role="alert">{error}</p>}
           <section className="sketch-frame-template-list" data-replace-template-list={graphic ? 'graphics' : 'frames'}>
             <h3>{graphic ? (en ? 'Graphic templates' : '图形模板') : (en ? 'Frame templates' : '画框模板')}</h3>
-            {templates.map(({ node }) => (
-              <button key={node.id} type="button" data-template-source={node.id} disabled={invalid}
-                onClick={() => chooseTemplate(node.id)}>
+            {templates.map(({ node, library }) => (
+              <button key={node.id} type="button" data-template-source={node.id} disabled={invalid || !!readOnly}
+                onClick={() => chooseTemplate(node.id, library)}>
                 <span>{node.name}</span><small>{node.width} × {node.height}</small>
               </button>
             ))}
@@ -116,7 +121,7 @@ export function SketchTemplateReplacementDialog({
           {!graphic && presets.length > 0 && <section className="sketch-frame-template-list" data-replace-preset-list="true">
             <h3>{en ? 'Device sizes' : '设备尺寸'}</h3>
             {presets.map(preset => (
-              <button key={preset.id} type="button" disabled={invalid} onClick={() => choosePreset(preset)}>
+              <button key={preset.id} type="button" disabled={invalid || !!readOnly} onClick={() => choosePreset(preset)}>
                 <span>{preset.name}</span><small>{preset.width} × {preset.height}</small>
               </button>
             ))}

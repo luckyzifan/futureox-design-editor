@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { formatShortcutCombo, shortcutPlatform } from './shortcut-profiles'
 import type { Editor } from './engine'
@@ -8,7 +8,7 @@ import { modalKeyDown, useModalOwnership } from './modal-keyboard'
 import { commitPendingEdits } from './pending-edits'
 import { interactivePath } from './selection-hierarchy'
 import {
-  commitVariantDraft, editVariantProperty, newProperty, newValue, readVariantDraft,
+  canEditVariantSet, commitVariantDraft, editVariantProperty, newProperty, newValue, readVariantDraft,
   removeVariantProperty, type VariantDraft,
 } from './sketch-variant-draft'
 
@@ -26,16 +26,20 @@ export function VariantPropertyButton({editor,owner,axis,value}:{
   editor:Editor; owner:DesignNode; axis?:string; value?:string
 }) {
   const [opened,setOpened] = useState<Session>()
+  const editable = useSyncExternalStore(editor.subscribe, () => canEditVariantSet(editor, owner.id))
+  useEffect(() => {
+    if (!editable) setOpened(undefined)
+  }, [editable])
   const en = useInterfacePreferences().locale === 'en'
   const title = axis ? (en ? 'Edit variant property ' : '编辑变体属性 ')+axis
     : en ? 'Add Variant Property' : '添加变体属性'
   return <>
     <button type="button" className="sketch-property-button" aria-haspopup="dialog"
-      aria-label={title} title={title} disabled={owner.locked}
+      aria-label={title} title={title} disabled={!editable}
       onPointerDown={event=>event.stopPropagation()} onDoubleClick={event=>event.stopPropagation()}
       onClick={event=>{
         event.stopPropagation()
-        if (!commitPendingEdits(editor)) return
+        if (!canEditVariantSet(editor, owner.id) || !commitPendingEdits(editor) || !canEditVariantSet(editor, owner.id)) return
         const base = editor.authoredDocument
         const draft = base.nodes[owner.id]?.componentSet && readVariantDraft(base,base.nodes[owner.id])
         if (!draft) return
@@ -47,7 +51,7 @@ export function VariantPropertyButton({editor,owner,axis,value}:{
         }
         setOpened({base,draft,index})
       }}>{axis ? '…' : '⊕ '+title}</button>
-    {opened && <PropertyDialog {...opened} setId={owner.id} editor={editor}
+    {editable && opened && <PropertyDialog {...opened} setId={owner.id} editor={editor}
       value={value} close={()=>setOpened(undefined)}/>}
   </>
 }

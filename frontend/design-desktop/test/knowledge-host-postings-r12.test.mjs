@@ -12,11 +12,10 @@ const termsOf = text => tokenizeTextTerms(text, { includeCjkUnigrams: true })
 // substring bonus and stable score sort).
 function referenceSearch(docs, query, limit) {
   const clean = String(query || '').trim()
-  const boundedLimit = Math.min(12, Math.max(1, Number(limit) || 5))
+  const boundedLimit = Math.min(12, limit)
   const enabled = docs.filter(d => d.enabled !== false)
-  if (!clean || !enabled.length) return []
+  if (!clean || limit <= 0 || !enabled.length) return []
   const qTerms = [...new Set(termsOf(clean))]
-  if (!qTerms.length) return []
   const all = []
   for (const doc of enabled) {
     const prefix = `${doc.title} ${(doc.tags || []).join(' ')} `

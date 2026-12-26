@@ -1,6 +1,7 @@
 import type { Editor } from './engine'
 import type { DesignNode } from './model'
 import { interfacePreference } from './interface-preference'
+import { isNodeOnProtectedPage } from './protected-page-guard'
 import { isEffectivelyLocked } from './layer-lock'
 import { commitPendingEdits } from './pending-edits'
 import { usePropertyText } from './property-interface-messages'
@@ -33,11 +34,11 @@ export function SketchSourceOverrideSettings({ editor, sources }: { editor: Edit
   })
   if (!common.length) return null
   const parents = editor.parentMap(document)
-  const disabled = editor.state.busy || editor.interactionActive ||
-    sources.some(source => isEffectivelyLocked(document, source.id, parents))
+  const disabled = editor.readOnly || editor.state.busy || editor.interactionActive ||
+    sources.some(source => isEffectivelyLocked(document, source.id, parents) || isNodeOnProtectedPage(document, source.id, parents))
   const cells = common.flatMap(entry => entry.cells)
   const apply = (enabled: boolean, chosen = common) => {
-    if (disabled || !commitPendingEdits(editor) || editor.state.doc !== document ||
+    if (disabled || editor.readOnly || !commitPendingEdits(editor) || editor.readOnly || editor.state.doc !== document ||
         interfacePreference.getSnapshot().uiMode !== 'sketch' ||
         sources.length !== editor.state.selection.length ||
         sources.some(source => !editor.state.selection.includes(source.id))) return

@@ -18,6 +18,7 @@ import { assetLink } from './sketch-library-links'
 import { allSketchLibraries, sketchAssetOwner, sketchLibraryDisabledForDocument } from './sketch-library-external'
 import { sketchLibraryRegistryRevision, subscribeSketchLibraryRegistry } from './sketch-library-registry'
 import { requestSettingsSection } from './settings-section'
+import { isProtectedPage } from './fig-document'
 
 export type SketchInsertionAnchor = {
   documentId: string
@@ -44,6 +45,8 @@ export function SketchInsertionDialog({ editor, anchor, onClose }: {
   const [allowDisabled, setAllowDisabled] = useState(false)
   const insertCount = useRef(0)
   const doc = editor.authoredDocument
+  const insertionBlocked = () => editor.readOnly || isProtectedPage(editor.authoredDocument, anchor.page)
+  const disableConfirm = useSyncExternalStore(editor.subscribe, insertionBlocked)
   const libraries = useMemo(() => allSketchLibraries(doc)
     .filter(lib => !sketchLibraryDisabledForDocument(doc, lib.id)), [doc, libraryRevision])
   const entries = symbol
@@ -90,8 +93,10 @@ export function SketchInsertionDialog({ editor, anchor, onClose }: {
     editor.state.doc.id === anchor.documentId && editor.state.page === anchor.page &&
     !editor.state.busy && !editor.interactionActive
   const insert = (id: string) => {
+    if (insertionBlocked()) return en ? 'This page is read-only.' : '此页面为只读。'
     if (!ownsAnchor() || !commitPendingEdits(editor) || !ownsAnchor())
       return en ? 'The document changed. Reopen the picker.' : '文档已变化，请重新打开选择器。'
+    if (insertionBlocked()) return en ? 'This page is read-only.' : '此页面为只读。'
     if (template) {
       const placed = placeSketchTemplate(editor, id)
       if (placed) {
@@ -135,8 +140,11 @@ export function SketchInsertionDialog({ editor, anchor, onClose }: {
       if (style?.kind !== 'text') throw new Error(en ? 'The text style is unavailable.' : '此文字样式已不可用。')
       insertKeyboardPlacedNode(draft, anchor.page, layer)
       const placed = draft.nodes[layer.id]
+      placed.name = style.name
+      placed.text = style.name
       applyAssetTextStyle(draft, placed, id, style.value as Typography)
       placed.styleRefs = { ...placed.styleRefs, textStyle: id }
+      if (draft.schemaVersion < 4) draft.schemaVersion = 4
     }, [layer.id])
     if (result.status === 'committed') {
       insertCount.current += 1
@@ -176,6 +184,7 @@ export function SketchInsertionDialog({ editor, anchor, onClose }: {
   const pickerProps = {
     floating: true,
     closeOnChoose: sketchHideInsertWindow,
+    disableConfirm,
     doc,
     category,
     headerControls: sourceControl,

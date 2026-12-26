@@ -1,4 +1,5 @@
 import { useState, useSyncExternalStore } from 'react'
+import { sketchLibraryDisabledForDocument } from './sketch-library-external'
 import type { Editor } from './engine'
 import { useInterfacePreferences } from './interface-preference'
 import { applySketchLibraryUpdatePackage, availableSketchLibraryUpdates } from './sketch-library-updates'
@@ -8,12 +9,13 @@ import { useSketchLibraryPreferences } from './sketch-library-preferences'
 
 export function SketchLibraryUpdateNotice({ editor, enabled }: { editor: Editor; enabled: boolean }) {
   const { locale } = useInterfacePreferences()
+  const readOnly = useSyncExternalStore(editor.subscribe, () => editor.readOnly, () => editor.readOnly)
   const en = locale === 'en'
   const doc = useSyncExternalStore(editor.subscribe, () => editor.authoredDocument, () => editor.authoredDocument)
   useSyncExternalStore(subscribeSketchLibraryRegistry, sketchLibraryRegistryRevision, () => 0)
   const [open, setOpen] = useState(false)
   const { autoUpdate } = useSketchLibraryPreferences()
-  if (!enabled || !autoUpdate) return null
+  if (!enabled || !autoUpdate || readOnly) return null
   const updates = availableSketchLibraryUpdates(doc)
   const update = updates[0]
   if (!update) return null
@@ -39,6 +41,7 @@ export function SketchLibraryUpdateNotice({ editor, enabled }: { editor: Editor;
           locale={locale}
           onCancel={() => setOpen(false)}
           onApply={pkg => {
+            if (editor.readOnly || sketchLibraryDisabledForDocument(doc, pkg.id)) return
             const applied = applySketchLibraryUpdatePackage(editor, doc, pkg, { locale })
             if (applied) {
               clearSketchLibraryWorkingId(update.id, update.installedDigest)

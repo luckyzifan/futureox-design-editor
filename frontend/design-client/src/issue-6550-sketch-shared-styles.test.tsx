@@ -261,6 +261,15 @@ describe('#6550 Sketch shared style lock, modal ownership, and Escape hierarchy'
     expect(bg.hasAttribute('inert')).toBe(false)
     expect(document.body.style.overflow).toBe('')
     expect(document.activeElement).toBe(opener)
+    await act(async () => { requestSketchStyleRename('layer', 'card', 'Card') })
+    const other = structuredClone(doc)
+    other.designSystem!.styles.card.name = 'New session'
+    await act(async () => { editor.load(other, true) })
+    await act(async () => {
+      document.querySelector('#sketch-style-rename-input')?.closest('form')?.dispatchEvent(new Event('submit', { bubbles:true, cancelable:true }))
+    })
+    expect(editor.authoredDocument.designSystem?.styles.card.name).toBe('New session')
+    expect(document.querySelector('[data-testid="sketch-style-rename-dialog"]')).toBeNull()
   })
 
   test('SketchLayerStyle Esc closes open update listbox before update bar and excludes readonly library styles', async () => {

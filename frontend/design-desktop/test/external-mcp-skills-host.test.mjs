@@ -426,18 +426,18 @@ test('knowledge-host caches repeated searches and invalidates on title/content/e
   }
 })
 
-test('knowledge-host searches an oversized document transiently without caching it', async () => {
+test('knowledge-host searches a document that exceeds the analysis cache budget', async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'design-kb-huge-'))
   const file = path.join(dir, 'design-knowledge.json')
   try {
-    const content = 'x'.repeat(2_000_001)
+    const content = `oversized-token ${'x'.repeat(199_000)}`
     await writeFile(file, JSON.stringify({
       docs: [{
         id: 'huge-doc',
         title: 'HugeTitle 规范',
-        tags: ['huge-tag'],
+        // Repeated in the index for every chunk, this exceeds the analysis cache budget.
+        tags: ['x'.repeat(6_000)],
         content,
-        chunks: [{ heading: '大文档', text: 'needle 超大文档内容 oversized-token' }],
         charCount: content.length,
         enabled: true,
         createdAt: 1,

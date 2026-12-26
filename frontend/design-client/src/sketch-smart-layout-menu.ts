@@ -1,3 +1,5 @@
+import { isProtectedPage } from './fig-document'
+import { isNodeOnProtectedPage } from './protected-page-guard'
 import type { Editor } from './engine'
 import { interfacePreference } from './interface-preference'
 import { lockedSelectionIds } from './canvas-menu-model'
@@ -14,11 +16,12 @@ export function isSmartLayoutCommand(command: string): command is SmartLayoutCom
 }
 
 function smartLayoutLayers(editor: Editor) {
+  if (editor.readOnly || editor.state.busy || editor.interactionActive || isProtectedPage(editor.state.doc, editor.state.page)) return
   if (interfacePreference.getSnapshot().uiMode !== 'sketch' || lockedSelectionIds(editor).length) return
   const ids = editor.topSelection()
   if (ids.length && ids.every(id => {
     const layer = editor.state.doc.nodes[id]
-    return supportsSketchSmartLayout(layer) && !layer.instanceOrigin && (!layer.layout || layer.layout.mode === 'none')
+    return !isNodeOnProtectedPage(editor.state.doc, id, editor.parentMap(editor.state.doc)) && supportsSketchSmartLayout(layer) && !layer.instanceOrigin && (!layer.layout || layer.layout.mode === 'none')
   })) return ids
 }
 
@@ -64,7 +67,7 @@ export function chooseSmartLayout(editor: Editor) {
   if (!ids || !open) return
   const { doc, page, version, selection } = editor.state
   const session = editor.sessionGeneration
-  const isCurrent = () => editor.state.doc === doc && editor.state.version === version && editor.state.page === page &&
+  const isCurrent = () => !editor.readOnly && editor.state.doc === doc && editor.state.version === version && editor.state.page === page &&
     editor.sessionGeneration === session && editor.state.selection.length === selection.length &&
     editor.state.selection.every((id, index) => id === selection[index]) && !editor.state.busy && !editor.interactionActive &&
     interfacePreference.getSnapshot().uiMode === 'sketch'
