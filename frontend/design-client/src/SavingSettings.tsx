@@ -1,4 +1,5 @@
-import { useEffect, useId, useRef, useState, type ChangeEvent, type FormEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { NumericDraftControl } from './NumericDraftControl'
+import { useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { useInterfaceText } from './interface-preference'
 import {
   AUTOSAVE_INTERVAL_MAX_MS,
@@ -15,7 +16,7 @@ function parseSavingValue(raw: string, min: number, max: number): number | null 
   const trimmed = raw.trim()
   if (!trimmed) return null
   const value = Number(trimmed)
-  return Number.isFinite(value) && value >= min && value <= max ? value : null
+  return Number.isSafeInteger(value) && value >= min && value <= max ? value : null
 }
 
 export function SavingPreferencesSettings({ onRegisterGuard, onEdit }: { onRegisterGuard?: (guard: (() => boolean) | null) => void; onEdit?: () => void } = {}) {
@@ -109,8 +110,7 @@ export function SavingPreferencesSettings({ onRegisterGuard, onEdit }: { onRegis
   }
 
   const inputHandlers = (key: keyof SavingDraft) => ({
-    onChange: (event: ChangeEvent<HTMLInputElement>) => updateDraft(key, event.currentTarget.value),
-    onInput: (event: FormEvent<HTMLInputElement>) => updateDraft(key, event.currentTarget.value),
+    onValue: (value: string) => updateDraft(key, value),
     onCompositionStart: () => { composing.current = true },
     onCompositionEnd: () => { composing.current = false },
     onBlur: () => { commit(false) },
@@ -121,11 +121,10 @@ export function SavingPreferencesSettings({ onRegisterGuard, onEdit }: { onRegis
     <h3>{text.savingCardTitle}</h3>
     <div className="settings-select-row">
       <label htmlFor={`${id}-autosave-interval`}>{text.savingIntervalLabel}</label>
-      <input
+      <NumericDraftControl
         ref={node => { inputs.current.interval = node }}
         id={`${id}-autosave-interval`}
         data-testid="autosave-interval-seconds"
-        type="number"
         min={AUTOSAVE_INTERVAL_MIN_MS / 1000}
         max={AUTOSAVE_INTERVAL_MAX_MS / 1000}
         step={1}
@@ -139,11 +138,10 @@ export function SavingPreferencesSettings({ onRegisterGuard, onEdit }: { onRegis
     {errorFields.interval && <p id={`${id}-autosave-error`} role="alert" className="settings-help">{text.savingIntervalError}</p>}
     <div className="settings-select-row">
       <label htmlFor={`${id}-recovery-retention`}>{text.savingRetentionLabel}</label>
-      <input
+      <NumericDraftControl
         ref={node => { inputs.current.retention = node }}
         id={`${id}-recovery-retention`}
         data-testid="recovery-retention-limit"
-        type="number"
         min={RECOVERY_LIMIT_MIN}
         max={RECOVERY_LIMIT_MAX}
         step={1}

@@ -16,16 +16,28 @@ import type { DesignDocument, DesignNode, Paint } from './model'
 
 type RecordValue = Record<string, any>
 
-// Keep page strings weakly associated with their exact immutable owner.
-// Account conservatively as UTF-16 and drop the generation at the cap.
+// A full scan of a large document must not evict the next pages it will read.
+// Evict in access order, but limit turnover per scan. The eviction list owns
+// neither the page nor its text, so closed documents remain collectible.
 const pageBudget = 8 * 1024 * 1024
+const scanTurnover = pageBudget / 16
+type Slot = { owner: WeakRef<object>; charge: number }
+const recency = new Set<Slot>()
+const encodedPages = new WeakMap<object, { fig: boolean; text: string; slot: Slot }>()
 let pageBytes = 0
-let encodedPages = new WeakMap<object,{fig:boolean; text:string}>()
+
+function evict(slot: Slot) {
+  recency.delete(slot)
+  pageBytes -= slot.charge
+  const owner = slot.owner.deref()
+  if (owner) encodedPages.delete(owner)
+}
 
 export function serializeDocumentJson(value: unknown): string {
   const projection = projectionPages(value)
   if (!projection) return serializeEditorDocument(value)
   const { doc } = projection
+  let turnover = scanTurnover
   const source = doc.designSystem?.sketchContainers?.figDocument
   const fig = !!source && typeof source==='object' && 'source' in source && source.source==='figma'
   const parts: string[] = []
@@ -43,13 +55,27 @@ export function serializeDocumentJson(value: unknown): string {
     for (const page of projection.pages()) {
       const prior = encodedPages.get(page.token)
       let text: string
-      if (prior && prior.fig === fig) text = prior.text
+      if (prior && prior.fig === fig) {
+        text = prior.text
+        recency.delete(prior.slot)
+        recency.add(prior.slot)
+      }
       else {
         text = serializeEditorPart(page.rows(),true,fig).slice(1,-1)
-        const charge = 2*text.length + 128
-        if (charge <= pageBudget) {
-          if (pageBytes + charge > pageBudget) { encodedPages = new WeakMap(); pageBytes=0 }
-          encodedPages.set(page.token,{fig,text})
+        if (prior) evict(prior.slot)
+        const charge = 2 * text.length + 256
+        if (pageBytes + charge > pageBudget && charge <= turnover) {
+          for (const slot of recency) {
+            if (slot.charge > turnover) break
+            turnover -= slot.charge
+            evict(slot)
+            if (pageBytes + charge <= pageBudget) break
+          }
+        }
+        if (pageBytes + charge <= pageBudget && charge <= scanTurnover) {
+          const slot = { owner: new WeakRef(page.token), charge }
+          recency.add(slot)
+          encodedPages.set(page.token, { fig, text, slot })
           pageBytes += charge
         }
       }

@@ -122,6 +122,10 @@ type TokenValues = {
   numbering?: BatchRenameOptions['numbering']
   alphabeticalDirection?: 'asc' | 'desc'
 }
+export function renameUsesNumbers(syntax: BatchRenameSyntax, templates: readonly string[], replacement: string, regex: boolean) {
+  return scanTemplateSequenceTokens(templates, renameTokenBySyntax[syntax], replacement,
+    regex ? regexReplaceTokenBySyntax[syntax] : renameTokenBySyntax[syntax]).hasNumber
+}
 function scanTemplateSequenceTokens(
   templates: readonly string[],
   tokenRegex: RegExp,

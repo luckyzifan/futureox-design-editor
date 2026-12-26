@@ -1,5 +1,5 @@
 import { documentTransitionNodeIds } from './document-patch'
-import { immutableDocument, projectedIds, projectedNode, tableIdentity } from './immutable-document'
+import { immutableDocument, projectedIds, projectedNode, projectedNodeCount, tableIdentity } from './immutable-document'
 import { layerFlowOrder, usesFigmaLayerFlow } from './layer-order'
 import type { DesignDocument, DesignNode } from './model'
 import { layerTransition, sameLayerChildren } from './layer-row-transition'
@@ -200,22 +200,40 @@ export function createLayerTreeSearchIndex(
   pageId: string,
   figmaFlow = usesFigmaLayerFlow(doc),
 ): LayerTreeSearchIndex {
+  return finishSearchIndex(buildSearchIndex(doc, pageId, figmaFlow))
+}
+
+// Iterate one row at a time. Even a single very wide frame can yield without
+// first pushing every sibling, and a foreground search can finish this pass.
+function* buildSearchIndex(doc: DesignDocument, page: string, figmaFlow: boolean) {
   const entries: LayerTreeFlatEntry[] = []
-  const visit = (id: string, depth: number, parent: number) => {
-    const node = projectedNode(doc, id)
-    if (!node) return
-    const at = entries.length
-    entries.push({ id, depth, parent, lower: loweredLayerName(node), mask: layerFilterMask(doc, node) })
-    const children = node.children
-    if (layerFlowOrder(node, figmaFlow)) {
-      for (let i = 0; i < children.length; i++) visit(children[i], depth + 1, at)
-    } else {
-      for (let i = children.length - 1; i >= 0; i--) visit(children[i], depth + 1, at)
+  const roots = doc.pages.find(p => p.id === page)?.children || []
+  const stack = [{ ids: roots, next: roots.length - 1, step: -1, parent: -1 }]
+  while (stack.length) {
+    const branch = stack[stack.length - 1]
+    if (branch.next < 0 || branch.next >= branch.ids.length) {
+      stack.pop()
+      continue
     }
+    const id = branch.ids[branch.next]
+    branch.next += branch.step
+    const node = projectedNode(doc, id)
+    if (!node) continue
+    const at = entries.length
+    entries.push({ id, depth: stack.length - 1, parent: branch.parent, lower: loweredLayerName(node), mask: layerFilterMask(doc, node) })
+    if (node.children.length) {
+      const forward = layerFlowOrder(node, figmaFlow)
+      stack.push({ ids: node.children, next: forward ? 0 : node.children.length - 1, step: forward ? 1 : -1, parent: at })
+    }
+    if ((entries.length & 127) === 0) yield
   }
-  const roots = doc.pages.find(page => page.id === pageId)?.children || []
-  for (let i = roots.length - 1; i >= 0; i--) visit(roots[i], 0, -1)
-  return { doc, page: pageId, figmaFlow, entries }
+  return { doc, page, figmaFlow, entries }
+}
+
+function finishSearchIndex(scan: ReturnType<typeof buildSearchIndex>): LayerTreeSearchIndex {
+  let step = scan.next()
+  while (!step.done) step = scan.next()
+  return step.value
 }
 
 /** Filter a prebuilt flat index with the exact inclusion semantics of
@@ -317,23 +335,49 @@ export class LayerRowsCache {
   private previousFiltered?: FilteredLayerRowsEntry
   private recentFiltered: FilteredLayerRowsEntry[] = []
   private searchIndex?: LayerTreeSearchIndex
+  private warming?: { doc: DesignDocument; page: string; figmaFlow: boolean; scan: ReturnType<typeof buildSearchIndex> }
   readonly stats = { builds: 0, nodeChecks: 0, certificateHits: 0, rowAllocations: 0 }
   clear() {
     this.previous = undefined; this.recent = []
     this.previousFiltered = undefined; this.recentFiltered = []
     this.searchIndex = undefined
+    this.warming = undefined
   }
   private indexFor(doc: DesignDocument, page: string, figmaFlow: boolean) {
     const current = this.searchIndex
     if (current && current.doc === doc && current.page === page && current.figmaFlow === figmaFlow) return current
+    const pending = this.warming
+    this.warming = undefined
+    if (pending && pending.doc === doc && pending.page === page && pending.figmaFlow === figmaFlow)
+      return finishSearchIndex(pending.scan)
     return createLayerTreeSearchIndex(doc, page, figmaFlow)
   }
-  /** Warm the lowercase index while the unfiltered tree renders, so the first
-   * search keystroke never pays the cold traversal/locale-lowering cost. */
-  private prewarmIndex(doc: DesignDocument, page: string, figmaFlow: boolean) {
+  /** Only mounted panels schedule speculative work. Cleanup cancels both the
+   * idle callback and its private partial index on a document switch. */
+  warmSearch(doc: DesignDocument, page: string, figmaFlow: boolean) {
     if (this.searchIndex && this.searchIndex.doc === doc &&
       this.searchIndex.page === page && this.searchIndex.figmaFlow === figmaFlow) return
-    this.searchIndex = createLayerTreeSearchIndex(doc, page, figmaFlow)
+    this.searchIndex = undefined
+    if (typeof requestIdleCallback !== 'function') return
+    const pending = this.warming = { doc, page, figmaFlow, scan: buildSearchIndex(doc, page, figmaFlow) }
+    const work = (deadline: IdleDeadline) => {
+      if (this.warming !== pending) return
+      const end = performance.now() + 3
+      do {
+        const step = pending.scan.next()
+        if (step.done) {
+          this.searchIndex = step.value
+          this.warming = undefined
+          return
+        }
+      } while (deadline.timeRemaining() > 1 && performance.now() < end)
+      handle = requestIdleCallback(work)
+    }
+    let handle = requestIdleCallback(work)
+    return () => {
+      cancelIdleCallback(handle)
+      if (this.warming === pending) this.warming = undefined
+    }
   }
   read(doc: DesignDocument, page: string, expansion: LayerExpansion, search: string, figmaFlow = usesFigmaLayerFlow(doc)) {
     const query = search.trim().toLocaleLowerCase(), old = this.previous
@@ -397,7 +441,7 @@ export class LayerRowsCache {
       rows = searchLayerTreeIndex(this.searchIndex, query)
     } else {
       rows = layerTreeRows(doc, page, expansion, query, figmaFlow)
-      this.prewarmIndex(doc, page, figmaFlow)
+      if (projectedNodeCount(doc) < 512) this.searchIndex = this.indexFor(doc, page, figmaFlow)
     }
     if (!reusable) { this.stats.builds++; this.stats.rowAllocations += rows.length }
     const entry: LayerRowsEntry = { doc, page, expansion, query, figmaFlow, rows }

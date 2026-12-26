@@ -6,6 +6,8 @@ import { useInterfacePreferences, type InterfaceLocale } from './interface-prefe
 import { useRenderMemoryTier } from './page-memory-preference'
 import { requestSettingsSection } from './settings-section'
 import { desktopBridge } from './desktop'
+import { modalKeyDown, useModalOwnership } from './modal-keyboard'
+import { RASTER_REF } from './raster-assets'
 import { notifyMemoryReclaim } from './kernel/memory-reclaim-bus'
 import type { DesignDocument } from './model'
 import type { RenderMemoryTier } from './kernel/page-memory-policy'
@@ -115,22 +117,33 @@ export function computeDocumentMemorySummary(doc: DesignDocument, tier: RenderMe
   let totalTextChars = 0
   const uniqueImages = new Set<string>()
   let estimatedImageBytes = 0
+  // Count the encoded payload once, regardless of the number or kind
+  // of paint references. Never decode, fetch, or duplicate a large URL.
+  const countImage = (image: unknown) => {
+    if (typeof image !== 'string' || !image || image.startsWith(RASTER_REF) || uniqueImages.has(image)) return
+    uniqueImages.add(image)
+    const comma = image.startsWith('data:') ? image.indexOf(',') : -1
+    if (comma >= 7 && image.startsWith(';base64', comma - 7)) {
+      const pad = image.endsWith('==') ? 2 : image.endsWith('=') ? 1 : 0
+      estimatedImageBytes += Math.max(0, Math.floor((image.length - comma - 1) * 3 / 4) - pad)
+    } else estimatedImageBytes += image.length * 2
+  }
+  const scanPaints = (fills: unknown, strokes: unknown) => {
+    if (Array.isArray(fills)) for (const fill of fills) countImage(fill?.image)
+    if (Array.isArray(strokes)) for (const stroke of strokes) countImage(stroke?.paint?.image)
+  }
+  for (const data of Object.values(doc.designSystem?.rasterAssets ?? {})) countImage(data)
+  for (const style of Object.values(doc.designSystem?.styles ?? {})) {
+    if (style.kind === 'paint') scanPaints(style.value, style.strokes)
+  }
   for (const item of nodes) {
     if (item.component || item.componentSet) componentCount++
     if (item.network) totalPoints += item.network.vertices.length + item.network.edges.length
     totalFills += (item.fills?.length ?? 0) + (item.strokes?.length ?? 0) + (item.effects?.length ?? 0)
     if (item.text) totalTextChars += item.text.length
-    for (const fill of item.fills ?? []) {
-      if (fill.kind === 'image' && typeof fill.image === 'string' && !uniqueImages.has(fill.image)) {
-        uniqueImages.add(fill.image)
-        if (fill.image.startsWith('data:')) {
-          const comma = fill.image.indexOf(',')
-          const payloadLen = comma >= 0 ? fill.image.length - comma - 1 : fill.image.length
-          estimatedImageBytes += Math.floor((payloadLen * 3) / 4)
-        } else {
-          estimatedImageBytes += fill.image.length * 2
-        }
-      }
+    scanPaints(item.fills, item.strokes)
+    if (item.instance) for (const patch of Object.values(item.instance.overrides)) {
+      scanPaints(patch.fills, patch.strokes)
     }
   }
   const imageAssetCount = uniqueImages.size
@@ -181,30 +194,38 @@ export function MemoryUsageDialog({
   const closeRef = useRef<HTMLButtonElement>(null)
   const titleId = useId()
 
-  useEffect(() => {
-    closeRef.current?.focus({ preventScroll: true })
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return
-      event.preventDefault()
-      event.stopPropagation()
-      onClose()
+  const backdrop = useRef<HTMLDivElement>(null)
+  const [reclaiming, setReclaiming] = useState(false)
+  const inFlight = useRef<symbol | null>(null)
+  useModalOwnership(backdrop, closeRef)
+  useEffect(() => () => { inFlight.current = null }, [])
+  const handleReclaim = async () => {
+    if (inFlight.current) return
+    const request = Symbol()
+    inFlight.current = request
+    setReclaiming(true)
+    setStatus('')
+    try {
+      notifyMemoryReclaim()
+      const result = await desktopBridge()?.reclaimMemory?.()
+      if (inFlight.current === request) setStatus(result?.status === 'skipped' ? copy.reclaimFailed : copy.reclaimed)
+    } catch {
+      if (inFlight.current === request) setStatus(copy.reclaimFailed)
+    } finally {
+      if (inFlight.current === request) {
+        inFlight.current = null
+        setReclaiming(false)
+      }
     }
-    window.addEventListener('keydown', onKey, true)
-    return () => window.removeEventListener('keydown', onKey, true)
-  }, [onClose])
-
-  const handleReclaim = () => {
-    notifyMemoryReclaim()
-    const bridge = desktopBridge()
-    if (bridge?.reclaimMemory) {
-      void bridge.reclaimMemory().then(() => setStatus(copy.reclaimed)).catch(() => setStatus(copy.reclaimFailed))
-      return
-    }
-    setStatus(copy.reclaimed)
   }
 
   return createPortal(
     <div
+      ref={backdrop}
+      onKeyDown={event => {
+        if (!event.defaultPrevented && !event.currentTarget.closest('[inert]') &&
+            event.currentTarget.contains(event.target as Node)) modalKeyDown(event, onClose)
+      }}
       className="settings-backdrop"
       data-testid="memory-usage-backdrop"
       onPointerDown={event => {
@@ -263,7 +284,7 @@ export function MemoryUsageDialog({
         </div>
         <footer className="settings-footer">
           <div className="settings-actions">
-            <button type="button" className="secondary" data-testid="memory-usage-reclaim" onClick={handleReclaim}>
+            <button type="button" className="secondary" data-testid="memory-usage-reclaim" disabled={reclaiming} onClick={handleReclaim}>
               {copy.reclaim}
             </button>
             <button

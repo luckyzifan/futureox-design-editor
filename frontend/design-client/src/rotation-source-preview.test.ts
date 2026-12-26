@@ -1,7 +1,7 @@
 /** @vitest-environment jsdom */
 import { expect, test, vi } from 'vitest'
 import { around, inverse, apply, boxPoints, intersects, rotate, scene, unionBounds, type SceneEntry } from './geometry'
-import { blank, effect, node, paint, type Bounds, type DesignNode, type Matrix } from './model'
+import { blank, effect, node, paint, stroke, type Bounds, type DesignNode, type Matrix } from './model'
 import { color_fully_opaque, rotation_screenshot_admitted } from './generated/design-kernel/design_kernel'
 import { gestureHoleColor } from './gesture-follow'
 import {
@@ -1594,4 +1594,19 @@ test('mountRotationComposite supports custom capturePresentation snapshots witho
     vi.restoreAllMocks()
     host.remove()
   }
+})
+
+test('#7729 equivalent independent stroke widths reserve the same rotation capture box',()=>{
+  function box(useLayer:boolean) {
+    const layer=node('rectangle',500,0,100,100)
+    const border=stroke('#000000',1)
+    if (useLayer) layer.strokeWeights=[40,0,0,0]
+    else border.sideWeights=[40,0,0,0]
+    layer.strokes=[border]
+    const doc=docWith([layer])
+    const pageId=doc.pages[0].id
+    return rotationCompositePlan({document:doc,pageId,ids:[layer.id],entries:scene(doc,pageId)})!.sprites[0].box
+  }
+  expect(box(true)).toEqual(box(false))
+  expect(box(true).width).toBeGreaterThanOrEqual(260)
 })

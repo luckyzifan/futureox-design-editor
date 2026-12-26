@@ -1,7 +1,7 @@
 import { editIndex, hasSketchSmartLayout } from './scene-dependencies'
 export { sceneDependencies, hasSketchSmartLayout } from './scene-dependencies'
 import { peekChangedNodes } from './document-patch'
-import { hasProjectedNode, projectedNode, projectedIds, projectionRoot } from './immutable-document'
+import { hasProjectedNode, immutableDocument, projectedNode, projectedIds, projectedNodeCount, projectionRoot } from './immutable-document'
 import type { ParentMap } from './geometry'
 import type { PoseTopology } from './kernel/translation-preview'
 import { hasInertSettledReferences } from './local-edit-proof'
@@ -304,6 +304,16 @@ export function pageEditScope(before: DesignDocument, after: DesignDocument): Pa
   // Read-only. documentPatch would record a witness before later normalization
   // and hide those nodes from the component resolver.
   if (rootFieldsChanged(before, after)) return
+  // Moving or resizing a frame with cross-node dependencies always fails
+  // the geometry island check below. Detect that before constructing an
+  // entire parent/reference index for a transient (unpublished) drag.
+  if (before.pages === after.pages && !immutableDocument(before)) {
+    for (const page of before.pages) for (const id of page.children) {
+      const old = projectedNode(before, id), next = projectedNode(after, id)
+      if (old !== next && old?.kind === 'frame' && next?.kind === 'frame' &&
+          old.children === next.children && geometryChange(old, next) && subtree(after, id, crossNode)) return
+    }
+  }
   const changed = peekChangedNodes(before, after)
   const ids = Object.keys(changed)
   for (const id of ids) if (!changed[id]) return
@@ -312,7 +322,7 @@ export function pageEditScope(before: DesignDocument, after: DesignDocument): Pa
   if (added.size) {
     // Keep the established full-document path for small edits; only large
     // documents benefit enough to justify extending island layout to creates.
-    if (projectedIds(after).length < 512) return
+    if (projectedNodeCount(after) < 512) return
     createdParents = new Map()
     const containers = ids.filter(id => projectedNode(before, id) && projectedNode(after, id))
     for (const id of added) {
@@ -342,6 +352,50 @@ export function pageEditScope(before: DesignDocument, after: DesignDocument): Pa
  * undo and render damage still see the complete structural edit. */
 export function independentStrokeAppend(before: DesignDocument, after: DesignDocument, id: string): boolean {
   return !!strokeAppendOwner(before, after, id)
+}
+
+/** Prove a pure page-root deletion after reference cleanup. Page roots have
+ * no layout parent. Any additional authored change or dependency takes the
+ * full solver path. This proof never substitutes for publication admission. */
+export function independentPageRemoval(before: DesignDocument, after: DesignDocument): boolean {
+  if (before.pages === after.pages || !immutableDocument(before) || !immutableDocument(after) ||
+      before.pages.length !== after.pages.length || before.animations?.length ||
+      projectedNodeCount(before) < 512 || projectedNodeCount(before) !== projectedNodeCount(after) + 1)
+    return false
+  const sameExcept = (a: object, b: object, skip: string, other?: string) => {
+    const keys = Object.keys(a)
+    return keys.length === Object.keys(b).length && keys.every(key =>
+      Object.hasOwn(b, key) && (key === skip || key === other || Object.is(Reflect.get(a, key), Reflect.get(b, key))))
+  }
+  if (!sameExcept(before, after, 'nodes', 'pages')) return false
+  const changed = peekChangedNodes(before, after)
+  const ids = Object.keys(changed)
+  if (ids.length !== 1 || changed[ids[0]] !== null) return false
+  const id = ids[0], leaf = projectedNode(before, id)
+  // Check the surviving identities and their order too. A missing or stale
+  // producer witness must not justify reuse of a flat projection.
+  let rank = 0
+  const survivors = projectedIds(after)
+  for (const key of projectedIds(before)) {
+    if (key === id) continue
+    if (survivors[rank++] !== key || projectedNode(before, key) !== projectedNode(after, key)) return false
+  }
+  if (!leaf || leaf.id !== id || leaf.children.length || !['rectangle','ellipse','line','star','polygon'].includes(leaf.kind) ||
+      crossNode(leaf) || needsLayout(before, leaf) || leaf.spatial || leaf.mask || leaf.board || leaf.bindings ||
+      leaf.variableModes || leaf.styleRefs || leaf.componentKey || leaf.pathOffset) return false
+  const index = editIndex(before)
+  if (index.hasPoseDisqualifiers || index.externalRefs.has(id)) return false
+  let removed = false
+  for (let i = 0; i < before.pages.length; i++) {
+    const a = before.pages[i], b = after.pages[i]
+    if (a === b) continue
+    if (removed || !sameExcept(a, b, 'children') || index.parents.get(id) !== a.id ||
+        a.children.length !== b.children.length + 1) return false
+    const at = a.children.indexOf(id)
+    if (at < 0 || !b.children.every((key, j) => a.children[j < at ? j : j + 1] === key)) return false
+    removed = true
+  }
+  return removed
 }
 
 function strokeAppendOwner(before: DesignDocument, after: DesignDocument, id: string): false | { frame?: string } {

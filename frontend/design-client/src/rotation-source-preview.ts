@@ -1171,7 +1171,8 @@ function rotationPaintPad(node: DesignNode, matrix: Matrix): number {
   let pad = 0
   for (const stroke of node.strokes) {
     if (!stroke.visible) continue
-    const width = stroke.sideWeights ? Math.max(...stroke.sideWeights) : stroke.width
+    const local = stroke.sideWeights ? Math.max(...stroke.sideWeights) : stroke.width
+    const width = node.strokeWeights ? Math.max(local, ...node.strokeWeights) : local
     const extra = width * 2
     if (extra > pad) pad = extra
   }

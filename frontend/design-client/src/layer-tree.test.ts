@@ -1,4 +1,5 @@
 import { expect, test, vi } from 'vitest'
+import { installTestGlobals } from './test-dom'
 import { blank, defaultLayout, node, type DesignDocument } from './model'
 import { documentPatch } from './document-patch'
 import { allParents } from './geometry'
@@ -140,6 +141,33 @@ test('prebuilt search index matches the recursive oracle including context sibli
     { id: 'sibling', depth: 2, context: true },
     { id: 'leaf', depth: 2, context: false },
   ])
+})
+
+test('large collapsed trees warm in cancellable slices and search can finish a partial index', () => {
+  const doc = fixture(1600), page = doc.pages[0].id, cache = new LayerRowsCache()
+  const collapsed = new Set(['frame'])
+  const pending: IdleRequestCallback[] = []
+  installTestGlobals({
+    requestIdleCallback: (callback: IdleRequestCallback) => pending.push(callback),
+    cancelIdleCallback: vi.fn(),
+  })
+  const run = () => pending.shift()?.({ didTimeout: false, timeRemaining: () => 0 })
+  try {
+    expect(cache.read(doc, page, collapsed, '')).toHaveLength(1)
+    const cancel = cache.warmSearch(doc, page, false)
+    run()
+    expect(pending).toHaveLength(1)
+    const query = 'Layer 1599'
+    expect(cache.read(doc, page, collapsed, query, false)).toEqual(layerTreeRows(doc, page, collapsed, query, false))
+    cancel?.()
+    run()
+    expect(pending).toHaveLength(0)
+    cache.clear()
+    const stop = cache.warmSearch(doc, page, false)
+    stop?.()
+    run()
+    expect(pending).toHaveLength(0)
+  } finally { vi.unstubAllGlobals() }
 })
 
 test('auto layout lists children in flow order and a mode change rebuilds the rows', () => {

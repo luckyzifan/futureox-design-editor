@@ -1,3 +1,4 @@
+import { NumericDraftControl, DraftSlider } from './NumericDraftControl'
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { AppSelect } from './AppSelect'
 import type { CanvasCamera } from './canvas-camera'
@@ -96,6 +97,7 @@ function Operation({ editor, target, view, locale, onClose }: {
       onWheel={event => event.stopPropagation()}
       onKeyDown={event => {
         event.stopPropagation()
+        if (event.defaultPrevented || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
         if (event.key === 'Escape') { event.preventDefault(); onClose() }
       }}
       onSubmit={event => {
@@ -110,12 +112,12 @@ function Operation({ editor, target, view, locale, onClose }: {
       noValidate>
       <div className="figma-vector-operation-fields">
         <label htmlFor={valueId}>{field}</label>
-        <input ref={first} id={valueId} type="number" value={raw}
+        <NumericDraftControl ref={first} id={valueId} value={raw}
           min={simplify ? 0 : -10000} max={simplify ? 100 : 10000} step={simplify ? 1 : 0.5}
-          onChange={event => adjust(event.currentTarget.value)} />
-        <input type="range" aria-label={simplify ? label('简化阈值', 'Simplification threshold') : label('偏移距离', 'Offset distance')}
+          onValue={adjust} />
+        <DraftSlider label={simplify ? label('简化阈值', 'Simplification threshold') : label('偏移距离', 'Offset distance')}
           min={simplify ? 0 : -extent} max={extent} step={simplify ? 1 : 0.5}
-          value={valid ? amount : target.defaultValue} onChange={event => adjust(event.currentTarget.value)} />
+          value={valid ? amount : target.defaultValue} onValue={adjust} />
         {!simplify && <AppSelect<FigmaOffsetJoin>
           ariaLabel={label('连接方式', 'Join')}
           triggerTestId="figma-vector-operation-join"

@@ -1,10 +1,13 @@
+import { useEditorReadOnly } from './editor-selectors'
 import { useProfessionalDialogText } from './professional-dialog-messages'
-import { useLayoutEffect, useRef, useState } from 'react'
+import { isProtectedPage } from './fig-document'
+import { NumericDraftControl } from './NumericDraftControl'
+import { useSyncExternalStore, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { Editor } from './engine'
 import { useInterfacePreferences } from './interface-preference'
 import { applyFrameSizePreset, createPresetFrame, filterFramePresets, frameCategories, sketchFrameCategories, useCustomFramePresets, validFrameSize, type FrameCategory } from './frame-presets'
-import { modalKeyDown } from './modal-keyboard'
+import { modalKeyDown, useModalOwnership } from './modal-keyboard'
 import { AppSelect } from './AppSelect'
 import './frame-presets.css'
 
@@ -20,19 +23,13 @@ export function FramePresetPanel({editor,onClose,intent='create'}:{editor:Editor
   const [swap,setSwap] = useState(false), [error,setError] = useState('')
   const [session] = useState(() => ({generation:editor.sessionGeneration,page:editor.state.page,frame:intent==='apply'?editor.state.selection[0]:undefined}))
   const dialog = useRef<HTMLElement>(null), backdrop = useRef<HTMLDivElement>(null), search = useRef<HTMLInputElement>(null)
-  useLayoutEffect(() => {
-    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null
-    const background = [...document.body.children].filter(e => e !== backdrop.current).map(element => ({element,inert:element.getAttribute('inert')}))
-    background.forEach(({element}) => element.setAttribute('inert',''))
-    search.current?.focus()
-    return () => {
-      background.forEach(({element,inert}) => inert === null ? element.removeAttribute('inert') : element.setAttribute('inert',inert))
-      if (previous?.isConnected && !previous.closest('[role="menu"]')) previous.focus()
-      else document.querySelector<HTMLElement>('[data-testid="canvas"]')?.focus()
-    }
-  },[])
+  const blocked = () => editor.readOnly || isProtectedPage(editor.state.doc, editor.state.page)
+  useEditorReadOnly(editor)
+  const readOnly = useSyncExternalStore(editor.subscribe, blocked)
+  useModalOwnership(backdrop, search)
   const title = text(intent === 'apply' ? (sketch ? '选择模板' : '画框尺寸预设') : '设备与尺寸画板')
   function commit(value:{name:string;width:number;height:number}, allowSwap = true) {
+    if (blocked()) return
     if (session.generation !== editor.sessionGeneration || session.page !== editor.state.page || (intent === 'apply' && (session.frame !== editor.state.selection[0] || !session.frame))) {
       setError(intent === 'apply' ? '所选画板已变化，请关闭后重新打开' : '页面已变化，请关闭后重新打开'); return
     }
@@ -76,7 +73,7 @@ export function FramePresetPanel({editor,onClose,intent='create'}:{editor:Editor
           <label><input type="checkbox" checked={swap} onChange={e=>setSwap(e.target.checked)}/>{text('交换宽高（横竖方向）')}</label>
           <span className="dialog-badge">{presets.length}</span>
         </div>
-        <div className="frame-preset-list" aria-label={text('画板尺寸预设')}>{presets.map(p=><button type="button" key={p.id} onClick={()=>commit(p)}><span>{p.name}</span><span>{swap?p.height:p.width} × {swap?p.width:p.height}</span></button>)}{!presets.length&&<p style={{ padding: 12, textAlign: 'center' }}>{text('没有匹配的预设')}</p>}</div>
+        <div className="frame-preset-list" aria-label={text('画板尺寸预设')}>{presets.map(p=><button type="button" key={p.id} disabled={readOnly} onClick={()=>commit(p)}><span>{p.name}</span><span>{swap?p.height:p.width} × {swap?p.width:p.height}</span></button>)}{!presets.length&&<p style={{ padding: 12, textAlign: 'center' }}>{text('没有匹配的预设')}</p>}</div>
         {error&&<p role="alert">{text(error)}</p>}
         <details className="dialog-details">
           <summary>{text('预设尺寸说明')}</summary>
@@ -87,10 +84,10 @@ export function FramePresetPanel({editor,onClose,intent='create'}:{editor:Editor
           </div>
         </details>
         {intent === 'create' && <form className="frame-preset-custom" onSubmit={e=>{e.preventDefault();commit({name,width:Number(width),height:Number(height)}, false)}}>
-          <label>{text('名称')}<input aria-label={text('自定义画板名称')} maxLength={200} value={name} onChange={e=>setCustomName(e.target.value)}/></label>
-          <label>{text('宽')}<input aria-label={text('自定义画板宽')} type="number" min="1" max="100000" step="1" value={width} onChange={e=>setWidth(e.target.value)}/></label>
-          <label>{text('高')}<input aria-label={text('自定义画板高')} type="number" min="1" max="100000" step="1" value={height} onChange={e=>setHeight(e.target.value)}/></label>
-          <button type="submit" className="dialog-btn primary" disabled={!validFrameSize(Number(width),Number(height))}>{text('创建自定义画板')}</button>
+          <label>{text('名称')}<input aria-label={text('自定义画板名称')} disabled={readOnly} maxLength={200} value={name} onChange={e=>setCustomName(e.target.value)}/></label>
+          <label>{text('宽')}<NumericDraftControl aria-label={text('自定义画板宽')} disabled={readOnly} min={1} max={100000} value={width} onValue={setWidth}/></label>
+          <label>{text('高')}<NumericDraftControl aria-label={text('自定义画板高')} disabled={readOnly} min={1} max={100000} value={height} onValue={setHeight}/></label>
+          <button type="submit" className="dialog-btn primary" disabled={readOnly || !validFrameSize(Number(width),Number(height))}>{text('创建自定义画板')}</button>
         </form>}
       </div>
     </section>

@@ -1,7 +1,7 @@
 /// <reference types="node" />
 import { beforeAll, test, expect } from 'vitest'
 import { readFile } from 'node:fs/promises'
-import { initializePicking, kernelBounds } from './kernel/picking'
+import { initializePicking, kernelBounds, kernelTranscodeExportPngFull, kernelTranscodeExportPngWithOptions } from './kernel/picking'
 import {
   createBox,
   pixelSnapStep,
@@ -404,4 +404,23 @@ test('extreme-zoom snapMove and resizeInBasis eliminate the CSS deadzone while k
   const microBox = { x: 0, y: 0, width: 0.25, height: 0.25 }
   const tiny = resizeInBasis(basis, microBox, { x: 0.25, y: 0.125 }, { x: 0.0001, y: 0.125 }, 5, false, false, true, undefined, 256)
   expect(apply(tiny, { x: 0.25, y: 0.125 }).x).toBeCloseTo(1 / 256, 10)
+})
+
+test('#7729 mutable nodes never reuse stale geometry bytes or cached bounds', () => {
+  const rect = node('rectangle', 0, 0, 50, 50)
+  expect(kernelBounds(rect)).toMatchObject({width:50,height:50})
+  rect.width = 200
+  rect.height = 120
+  expect(kernelBounds(rect)).toMatchObject({width:200,height:120})
+  rect.width = 80
+  expect(kernelBounds(rect,[1,0,0,1,20,30])).toMatchObject({x:20,y:30,width:80,height:120})
+})
+
+test.each([NaN,Infinity,-Infinity])('#7729 both export paths reject non-finite matte %s before encoding', value => {
+  const matte = [value,255,255] as const
+  const png = new Uint8Array()
+  for(const encode of [
+    () => kernelTranscodeExportPngWithOptions(png,'jpeg',1,90,matte),
+    () => kernelTranscodeExportPngFull(png,'jpeg',1,{quality:90,matte}),
+  ]) expect(encode).toThrow(expect.objectContaining({code:'INVALID_EXPORT_MATTE'}))
 })

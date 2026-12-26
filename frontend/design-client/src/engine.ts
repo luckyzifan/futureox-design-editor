@@ -1,3 +1,4 @@
+import { publishReadOnly, restrictionMessage } from './read-only-observers'
 import { GeometryCancelled, applyGeometry, flattenSelection } from './editor-geometry-actions'
 import { materializeGroupContent, applyInferredFrame, applyInferredHierarchyToFrame, autoLayoutWrapperName, type InferredHierarchyNode } from './inferred-frame-layout'
 import { utf8ByteLength } from './shared/encoding'; import { hasControlCharacters } from './shared/text'
@@ -144,7 +145,7 @@ import {
 import { proveLocalEdit } from './local-edit-proof'
 import { stackOrder } from './layer-order'
 import { sketchStackHistoryLabel } from './sketch-compat-messages'
-import { appendedStrokeScope, documentForSchema, hasAutoCorners, independentStrokeAppend, pageEditScope, singlePageScope } from './page-edit-scope'
+import { appendedStrokeScope, documentForSchema, hasAutoCorners, independentPageRemoval, independentStrokeAppend, pageEditScope, singlePageScope } from './page-edit-scope'
 import { equalValue, shareDocument, documentPatch, documentTransitionNodeIds, inheritDocumentTransition, peekChangedNodes, produceDocumentDraft, produceNodeTransformsDraft, producePoseDocument as produceBoundedPose, type EditResult } from './document-patch'
 import { documentCodeBlockIds, documentFreeConnectorIds, documentHasSpatial } from './document-derived'
 import { createEditingHistory, redoHistoryDocument, undoHistoryDocument } from './kernel/graph-history'
@@ -172,14 +173,11 @@ export class Editor {
    * its small UI document owns every cold source node. Reasons stack: a
    * file lock is not cleared by leaving Dev Mode. */
   setMutationRestriction(message?:string,reason='session'){
-    if(message)this.mutationReasons.set(reason,message)
+    const wasReadOnly = this.readOnly
+    if (message) this.mutationReasons.set(reason,message)
     else this.mutationReasons.delete(reason)
-    this.mutationRestriction=undefined
-    for(const key of ['file-readonly','workspace-observer','session','large-document','figma-dev']){
-      const value=this.mutationReasons.get(key)
-      if(value){this.mutationRestriction=value;return}
-    }
-    this.mutationRestriction=this.mutationReasons.values().next().value
+    this.mutationRestriction = restrictionMessage(this.mutationReasons)
+    if (wasReadOnly !== this.readOnly) publishReadOnly(this)
   }
   /** Single-object source editing keeps page-root paste inside the edited container. */
   setPasteRootContainer(id?:string){this.pasteRootContainer=id}
@@ -1516,9 +1514,9 @@ export class Editor {
         if (!skipDeletedScan) prunePrototypeReferences(before.doc, draft as DesignDocument)
       }))
       const paused = this.pausesSmartLayout
-      const strokeAppend = !paused && !local && !scope && !certifiedPose && selection?.length === 1 &&
-        this.publicationValid(before.doc) && independentStrokeAppend(before.doc, d, selection[0])
-      const resolvedLayout = local || certifiedPose || strokeAppend || (scope && !scope.layout)
+      const independent = !paused && !local && !scope && !certifiedPose && this.publicationValid(before.doc) &&
+        (independentPageRemoval(before.doc, d) || selection?.length === 1 && independentStrokeAppend(before.doc, d, selection[0]))
+      const resolvedLayout = local || certifiedPose || independent || (scope && !scope.layout)
         ? d : kernelLayout(d, before.doc, false, paused, this.state.page)
       const laid = reconcilePostLayoutTextPaths(d, paused ? rebasePausedSmartLayouts(before.doc, resolvedLayout) : resolvedLayout, next => kernelLayout(next, before.doc, false, paused, this.state.page), paused ? next => rebasePausedSmartLayouts(before.doc, next) : undefined)
       const hinted = pageLimitedEditIds(laid)
@@ -1531,7 +1529,7 @@ export class Editor {
       for (const n of inspect)
         if (n !== projectedNode(before.doc, n.id)) invalidateGeometry(n)
       // Layout-independent edits still restore the correct native font owner.
-      if (local || certifiedPose || strokeAppend || (scope && !scope.layout)) activateDocumentFonts(laid)
+      if (local || certifiedPose || independent || (scope && !scope.layout)) activateDocumentFonts(laid)
       let resolved = certifiedPose ?? shareDocument(before.doc, laid)
       for (const n of inspect)
         if ((n.pathOffset || n.vectorBrush) && n !== projectedNode(before.doc, n.id)) kernelBounds(n)

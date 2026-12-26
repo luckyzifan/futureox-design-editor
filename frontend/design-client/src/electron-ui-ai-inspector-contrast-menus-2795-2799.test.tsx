@@ -435,7 +435,7 @@ describe('#2797 Modal & Inspector contrast blindness, Escape/focus traps & theme
     act(() => {
       window.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'P', metaKey: true, shiftKey: true, bubbles: true, cancelable: true }))
     })
-    const panel = mount.querySelector<HTMLElement>('.render-profile-panel')
+    const panel = document.body.querySelector<HTMLElement>('.render-profile-panel')
     expect(panel).not.toBeNull()
     expect(panel!.getAttribute('role')).toBe('dialog')
     expect(panel!.contains(document.activeElement)).toBe(true)
@@ -450,7 +450,7 @@ describe('#2797 Modal & Inspector contrast blindness, Escape/focus traps & theme
     act(() => {
       panel!.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
     })
-    expect(mount.querySelector('.render-profile-panel')).toBeNull()
+    expect(document.body.querySelector('.render-profile-panel')).toBeNull()
     expect(document.activeElement).toBe(opener)
     opener.remove()
   })
@@ -464,7 +464,7 @@ describe('#2797 Modal & Inspector contrast blindness, Escape/focus traps & theme
     act(() => {
       window.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'G', code: 'KeyG', metaKey: true, shiftKey: true, altKey: true, bubbles: true, cancelable: true }))
     })
-    const panel = mount.querySelector<HTMLElement>('.gpu-memory-panel')
+    const panel = document.body.querySelector<HTMLElement>('.gpu-memory-panel')
     expect(panel).not.toBeNull()
     expect(panel!.getAttribute('role')).toBe('dialog')
     expect(panel!.contains(document.activeElement)).toBe(true)
@@ -474,7 +474,7 @@ describe('#2797 Modal & Inspector contrast blindness, Escape/focus traps & theme
     act(() => {
       panel!.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
     })
-    expect(mount.querySelector('.gpu-memory-panel')).toBeNull()
+    expect(document.body.querySelector('.gpu-memory-panel')).toBeNull()
     expect(document.activeElement).toBe(opener)
     opener.remove()
   })

@@ -1352,7 +1352,7 @@ export function NativeSourceSurface(props:Props){
         await client.renderSource(source,{pageId:source.pageId,width:Math.ceil(p.width*density.current),height:Math.ceil(p.height*density.current),
           view:{x:0,y:0,zoom:p.view.zoom*density.current},transparent:false,grid:false,rasterProfile:profile,tileViewport:[],renderIntent:'canvas'},undefined,undefined,useCpu?'cpu':undefined)
         if(!alive)return
-        if(!useCpu)client.attachPresentation(bitmapContext?new OffscreenCanvas(1,1):element.transferControlToOffscreen(),!!bitmapContext)
+        if(!useCpu)client.attachPresentation(bitmapContext?new OffscreenCanvas(1,1):element.transferControlToOffscreen(),!!bitmapContext,element)
         initialized=true;void run()
       }catch(error){if(alive)fail(error)}
     })()

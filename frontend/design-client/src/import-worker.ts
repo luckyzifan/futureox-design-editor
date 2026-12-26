@@ -1,4 +1,5 @@
 import { assertImportInputBytes } from './import-input-policy'
+import { postPrepared } from './prepared-node-transfer'
 import { injectFigDevMeasures } from './fig-dev-measures'
 import { assertDocumentBytes, pinDocumentCapacity } from './document-capacity'
 import { applyBundledFigFonts, matchBundledImportFonts } from './bundled-import-fonts'
@@ -276,7 +277,7 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number; co
         try {
           result = { document: parseDocumentJson(cached.json), warnings: cached.warnings, droppedOccurrences: cached.droppedOccurrences }
           const prepared = await prepareResult(result, prepareRuntime!, true)
-          self.postMessage({ prepared: { ...prepared, figCacheHit: true } satisfies PreparedImportResult })
+          postPrepared({ ...prepared, figCacheHit: true } satisfies PreparedImportResult, value => ({ prepared: value }))
           return
         } catch { /* A stale or damaged cache falls through to the source. */ }
       }
@@ -291,7 +292,7 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number; co
     } else throw new Error('不支持的导入格式')
     if (prepareRuntime) {
       const prepared = await prepareResult(result, prepareRuntime)
-      self.postMessage({ prepared: { ...prepared, ...(cacheKey ? { figCacheKey: cacheKey, figCacheHit: false } : {}) } satisfies PreparedImportResult })
+      postPrepared({ ...prepared, ...(cacheKey ? { figCacheKey: cacheKey, figCacheHit: false } : {}) } satisfies PreparedImportResult, value => ({ prepared: value }))
     } else self.postMessage({ result })
   } catch (error) {
     self.postMessage({ importStage, error: error instanceof Error ? error.message : String(error) })

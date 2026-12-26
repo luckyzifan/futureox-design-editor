@@ -3,7 +3,7 @@ import type { DesignDocument } from './model'
 import { paperPageProjection, projectPreparedPageBackgrounds } from './paper-page-projection'
 import { requestDocumentPreparation, type DocumentPreparationIdentity } from './document-preparation-worker-client'
 import { documentPreparationRuntime, sameDocumentPreparationRuntime, type DocumentPreparationRuntime } from './document-preparation-identity'
-import {freezeOwnedDocument,freezeTrustedJsonDocumentInTasks,immutableDocument} from './immutable-document'
+import {freezeOwnedDocument,freezeTrustedJsonDocumentInTasks,immutableDocument,indexPreparedRows} from './immutable-document'
 import { importPreparedDesignInWorker, type PreparedImportFormat } from './import-file-worker'
 import { ImportStage, type ImportDiagnostic } from './import-diagnostics'
 import { writeFigConversion } from './fig-conversion-cache'
@@ -125,7 +125,10 @@ export function retainImmutableDocument(document: DesignDocument, validatedJson?
 }
 
 function ownDocument(document: DesignDocument, validatedJson?: string): PreparedDocument {
-  if(freezeOwnedDocument(document))validPublications.add(document)
+  if (freezeOwnedDocument(document)) {
+    validPublications.add(document)
+    indexPreparedRows(document)
+  }
   const record = { document: document as DesignDocument | undefined, validatedJson }
   const token = Object.freeze({ id: document.id, snapshot() {
     if (!record.document) throw Error('已准备的文档已被接收')

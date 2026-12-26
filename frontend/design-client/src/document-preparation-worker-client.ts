@@ -1,4 +1,5 @@
 import { documentCapacity } from './document-capacity'
+import { receivePrepared } from './prepared-node-transfer'
 import type { DesignDocument } from './model'
 import { documentPreparationRuntime, sameDocumentPreparationRuntime, type DocumentPreparationRuntime } from './document-preparation-identity'
 import { kernelModuleShareDescriptor } from './kernel/module'
@@ -36,6 +37,7 @@ class DocumentPreparationQueue {
   private queued: Job[] = []
   private active?: Job
   private worker?: Worker
+  private stopRows?: () => void
   private timer?: ReturnType<typeof setTimeout>
   prepare(source: string, identity: DocumentPreparationIdentity, signal: AbortSignal) {
     if (signal.aborted) return Promise.reject(cancelled())
@@ -84,7 +86,8 @@ class DocumentPreparationQueue {
       const worker = this.worker = new Worker(new URL('./document-preparation-worker.ts', import.meta.url), { type: 'module' })
       worker.onmessage = event => {
         if (this.active !== job || this.worker !== worker) return
-        const reply = event.data as DocumentPreparationReply
+        const split = event.data?.kind === 'prepared-rows'
+        const reply = (split ? event.data.header : event.data) as DocumentPreparationReply
         if (!reply || reply.protocol !== 1 || reply.id !== job.request.id ||
             !identityMatches(reply.identity, job.request.identity)) {
           this.finish(job, new Error('文档准备响应身份无效')); return
@@ -103,7 +106,15 @@ class DocumentPreparationQueue {
         if (!reply.document || typeof reply.document.id !== 'string' || typeof reply.validatedJson !== 'string') {
           this.finish(job, new Error('文档准备响应无效')); return
         }
-        this.finish(job, undefined, reply)
+        if (!split) { this.finish(job, undefined, reply); return }
+        worker.onmessage = null
+        try {
+          this.stopRows = receivePrepared(event.data.stream, reply.document, () => {
+            if (!sameDocumentPreparationRuntime(documentPreparationRuntime(), job.request.runtime))
+              this.finish(job, new Error('文档准备内核资源身份不匹配'))
+            else this.finish(job, undefined, reply)
+          }, error => this.finish(job, error))
+        } catch (error) { this.finish(job, error instanceof Error ? error : new Error('文档准备响应无效')) }
       }
       worker.onerror = event => {
         event.preventDefault()
@@ -128,6 +139,7 @@ class DocumentPreparationQueue {
   private finish(job: Job, error?: Error, value?: { document: DesignDocument; validatedJson: string }) {
     if (this.active !== job) return
     clearTimeout(this.timer); this.timer = undefined
+    this.stopRows?.(); this.stopRows = undefined
     const worker = this.worker; this.worker = undefined; this.active = undefined
     if (worker) { worker.onmessage = null; worker.onerror = null; worker.onmessageerror = null; worker.terminate() }
     job.cleanup()
