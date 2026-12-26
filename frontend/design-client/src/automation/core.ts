@@ -36,6 +36,15 @@ import type { Bounds } from '../model'
 import { duplicateGraph, type GraphCopy } from '../duplicate-graph'
 import { pruneDevMeasures } from '../dev-measures'
 import { canDeletePage, firstRealPageId, pageCountWithoutDividers } from '../fig-document'
+import { createProtectedNodeScope } from '../protected-node'
+import {
+  assertEditableNode,
+  assertEditablePage,
+  assertUnbound,
+  isOwnedSlotRoot,
+  syncAndValidateVariantRename,
+  textRunStylePaths,
+} from './edit-guards'
 import { equalValue, produceDocumentDraft } from '../document-patch'
 import { immutableDocument } from '../immutable-document'
 import { AutomationError, type AutomationCapabilities, type AutomationContext, type AutomationExtension,
@@ -247,11 +256,16 @@ function childList(
   allowLockedIds?: ReadonlySet<string>,
 ): string[] {
   const page = doc.pages.find(p => p.id === parent)
-  if (page) return page.children
+  if (page) {
+    if (write) assertEditablePage(doc, page.id)
+    return page.children
+  }
   const n = getNode(doc, parent)
   if (!container(n)) fail('invalid_parent', `Node ${parent} cannot contain children`)
   if (write) {
-    assertUnlocked(doc, parent, false, parents ?? allParents(doc), allowLockedIds)
+    const tree = parents ?? allParents(doc)
+    assertEditableNode(doc, parent, createProtectedNodeScope(doc, tree))
+    assertUnlocked(doc, parent, false, tree, allowLockedIds)
     if (n.instance || n.instanceOrigin) fail('instance_structure', 'Detach the instance before editing its child structure')
   }
   return n.children
@@ -286,27 +300,40 @@ function patchNode(
   allowLockedIds?: ReadonlySet<string>,
 ): void {
   const patch = record(value, 'patch')
+  const existing = Object.hasOwn(doc.nodes, n.id)
+  if (existing) assertEditableNode(doc, n.id, createProtectedNodeScope(doc, parents))
   assertUnlocked(doc, n.id, Object.keys(patch).length === 1 && patch.locked === false, parents, allowLockedIds)
   for (const key of Object.keys(patch)) if (!NODE_FIELDS.has(key)) fail('invalid_params', `Node property ${key} cannot be updated; use a structural or design-system operation`)
-  if (Object.hasOwn(patch, 'name') && (typeof patch.name !== 'string' || hasControlCharacters(patch.name)))
-    fail('invalid_params', 'Layer names must not contain control characters')
+  if (Object.hasOwn(patch, 'name') && (typeof patch.name !== 'string' || !patch.name.trim() || hasControlCharacters(patch.name)))
+    fail('invalid_params', 'Layer names must be nonempty and must not contain control characters')
   for (const [key, value] of Object.entries(patch)) {
     if (value === null && OPTIONAL_NODE_FIELDS.has(key)) delete (n as unknown as Record<string, unknown>)[key]
     else (n as unknown as Record<string, unknown>)[key] = structuredClone(value)
   }
+  if (existing && Object.hasOwn(patch, 'name')) {
+    syncAndValidateVariantRename(doc, n, parents)
+  }
 }
 function removeNodes(doc: DesignDocument, selected: string[], allowLockedIds?: ReadonlySet<string>): string[] {
-  const parents = allParents(doc), top = roots(doc, selected, parents), removed = subtree(doc, top, parents)
-  removed.forEach(id => assertUnlocked(doc, id, false, parents, allowLockedIds))
+  const parents = allParents(doc), scope = createProtectedNodeScope(doc, parents)
+  const top = roots(doc, selected, parents), removed = subtree(doc, top, parents)
+  removed.forEach(id => {
+    assertEditableNode(doc, id, scope)
+    assertUnlocked(doc, id, false, parents, allowLockedIds)
+  })
   const byParent = new Map<string, { list: string[]; ids: Set<string> }>()
+  const releasedSlotIds: string[] = []
   for (const id of top) {
     const parent = parents.get(id)
     if (!parent) fail('invalid_structure', `Node ${id} has no parent`)
-    const list = childList(doc, parent, !releaseSlotRoot(doc, id), parents, allowLockedIds)
+    const ownedSlot = isOwnedSlotRoot(doc, id, parents)
+    const list = childList(doc, parent, !ownedSlot, parents, allowLockedIds)
+    if (ownedSlot) releasedSlotIds.push(id)
     const entry = byParent.get(parent)
     if (entry) entry.ids.add(id)
     else byParent.set(parent, { list, ids: new Set([id]) })
   }
+  for (const id of releasedSlotIds) releaseSlotRoot(doc, id)
   for (const { list, ids: drop } of byParent.values()) {
     const kept = list.filter(id => !drop.has(id))
     list.splice(0, list.length, ...kept)
@@ -322,22 +349,40 @@ function moveNodes(
   preserveWorld = true,
   allowLockedIds?: ReadonlySet<string>,
 ): string[] {
-  const parents = allParents(doc), top = roots(doc, selected, parents), moving = new Set(subtree(doc, top, parents))
+  const parents = allParents(doc), scope = createProtectedNodeScope(doc, parents)
+  const top = roots(doc, selected, parents), moving = new Set(subtree(doc, top, parents))
   if (moving.has(parent)) fail('cyclic_parent', 'A node cannot be moved into its own subtree')
   childList(doc, parent, true, parents, allowLockedIds)
   const parentWorld = preserveWorld ? worldMatrix(doc, parent, parents) : undefined
   const transforms = new Map<string, Matrix>()
+  const releasedSlotIds: string[] = []
+  const slotReleasedParents = new Set<string>()
   for (const id of top) {
+    assertEditableNode(doc, id, scope)
     assertUnlocked(doc, id, false, parents, allowLockedIds)
     const previous = parents.get(id)
     if (!previous) fail('invalid_structure', `Node ${id} has no parent`)
-    childList(doc, previous, true, parents, allowLockedIds)
-    if (preserveWorld) transforms.set(id, reparentedTransform(parentWorld!, worldMatrix(doc, id, parents)))
+    const ownedSlot = previous !== parent && isOwnedSlotRoot(doc, id, parents)
+    childList(doc, previous, !ownedSlot, parents, allowLockedIds)
+    if (ownedSlot) {
+      releasedSlotIds.push(id)
+      slotReleasedParents.add(previous)
+    }
+    if (parentWorld) transforms.set(id, reparentedTransform(parentWorld, worldMatrix(doc, id, parents)))
   }
-  const lists = [...new Set([...top.map(id => parents.get(id)!), parent])].map(owner => ({ parent: owner, children: childList(doc, owner, true, parents, allowLockedIds) }))
+  const ownerIds = new Set<string>([parent])
+  for (const id of top) {
+    const prev = parents.get(id)
+    if (prev) ownerIds.add(prev)
+  }
+  const lists = [...ownerIds].map(owner => ({
+    parent: owner,
+    children: childList(doc, owner, owner === parent || !slotReleasedParents.has(owner), parents, allowLockedIds),
+  }))
   const remaining = childList(doc, parent, true, parents, allowLockedIds).length - top.filter(id => parents.get(id) === parent).length
   const at = insertionIndex(index, remaining)
-  applyChildListPlan(doc, planChildReparent(CORE_SELECTION_PROFILE, top.map(id => ({ id, parent: parents.get(id)! })), lists, parent, at))
+  for (const id of releasedSlotIds) releaseSlotRoot(doc, id)
+  applyChildListPlan(doc, planChildReparent(CORE_SELECTION_PROFILE, top.map(id => ({ id, parent: parents.get(id) ?? parent })), lists, parent, at))
   applyTransformPlan(doc, [...transforms].map(([id, transform]) => ({ id, transform })))
   return top
 }
@@ -437,6 +482,7 @@ const coreExtensions: AutomationExtension[] = [
     patch: schema({ name: { type: 'string', minLength: 1, maxLength: 200 }, background: { type: 'string' }, guides: { type: 'array', maxItems: 1000 } }) }, ['id', 'patch']), true,
     (doc, p) => {
       const page = getPage(doc, p.id), patch = record(p.patch, 'patch'), next: Record<string, unknown> = {}
+      assertEditablePage(doc, page.id)
       if (Object.hasOwn(patch, 'name')) next.name = text(patch.name, 'name', 200)
       if (Object.hasOwn(patch, 'background')) next.background = text(patch.background, 'background', 200)
       if (Object.hasOwn(patch, 'guides')) next.guides = structuredClone(patch.guides)
@@ -445,6 +491,7 @@ const coreExtensions: AutomationExtension[] = [
     }),
   operation('page.delete', 'Delete a page and its descendants. At least one page must remain.', schema({ id: stringSchema }, ['id']), true, (doc, p, ctx) => {
     const page = getPage(doc, p.id)
+    assertEditablePage(doc, page.id)
     if (!canDeletePage(doc, page.id)) fail('last_page', 'At least one page must remain')
     const removedIds = page.children.length ? removeNodes(doc, [...page.children]) : []
     doc.pages.splice(doc.pages.indexOf(page), 1)
@@ -453,11 +500,15 @@ const coreExtensions: AutomationExtension[] = [
     return { id: page.id, removedIds }
   }),
   operation('page.reorder', 'Move a page to its final zero-based index.', schema({ id: stringSchema, index: indexSchema }, ['id', 'index']), true, (doc, p) => {
-    const page = getPage(doc, p.id); doc.pages.splice(doc.pages.indexOf(page), 1)
+    const page = getPage(doc, p.id)
+    assertEditablePage(doc, page.id)
+    doc.pages.splice(doc.pages.indexOf(page), 1)
     doc.pages.splice(insertionIndex(p.index, doc.pages.length), 0, page); return { id: page.id, index: p.index }
   }),
   operation('page.duplicate', 'Duplicate a page with remapped native component, interaction and animation references.', schema({ id: stringSchema, name: { type: 'string', minLength: 1, maxLength: 200 } }, ['id']), true, (doc, p, ctx) => {
-    const page = getPage(doc, p.id), content = copyGraph(doc, page.children), copy = { ...structuredClone(page), id: uniqueId(doc),
+    const page = getPage(doc, p.id)
+    assertEditablePage(doc, page.id)
+    const content = copyGraph(doc, page.children), copy = { ...structuredClone(page), id: uniqueId(doc),
       name: p.name === undefined ? `${page.name} copy`.slice(0, 200) : text(p.name, 'name', 200), children: [] as string[] }
     doc.pages.splice(doc.pages.indexOf(page) + 1, 0, copy)
     const result = duplicateGraph(doc, content, { page: copy.id, sourcePageId: page.id })
@@ -484,8 +535,11 @@ const coreExtensions: AutomationExtension[] = [
   operation('node.duplicate', 'Duplicate with the active layout default. Figma places a page-level or free-section frame or section to the right by the selection world-bounds width plus 40, and leaves other selections in place above the source. Sketch keeps a nested ordinary layer in place with its backup suffix; other Sketch selections step +10,+10. Trusted single-step translation or rotation repeats that placement. Explicit offsetX or offsetY selects world-offset placement; an omitted other axis remains 24. Selects the new roots unless selectCopies is false. Main components retain native linked-instance behavior.', schema({ ids: idsSchema, parentId: stringSchema, index: indexSchema, offsetX: numberSchema, offsetY: numberSchema, selectCopies: { type: 'boolean' } }, ['ids']), true, (doc, p, ctx) => {
     if (p.index !== undefined && p.parentId === undefined) fail('invalid_params', 'index requires parentId')
     if (p.parentId !== undefined) childList(doc, text(p.parentId, 'parentId'))
+    const selectedIds = ids(p.ids)
+    const scope = createProtectedNodeScope(doc)
+    for (const id of selectedIds) assertEditableNode(doc, id, scope)
     const intent = duplicationIntent(p.offsetX as number | undefined, p.offsetY as number | undefined)
-    const plan = prepareDuplication(doc, ids(p.ids), intent, { fresh: ctx.selectionGeometryFresh === true,
+    const plan = prepareDuplication(doc, selectedIds, intent, { fresh: ctx.selectionGeometryFresh === true,
       singleStep: ctx.duplicationSingleStep === true, mutable: true, repeat: ctx.duplicationRepeat, destination: p.parentId as string | undefined,
       canvas: duplicationCanvas(interfacePreference.getSnapshot().uiMode),
       copySuffix: interfacePreference.getSnapshot().locale === 'en' ? ' Copy' : '备份' })
@@ -527,8 +581,10 @@ const coreExtensions: AutomationExtension[] = [
     for (const key of ['layout', 'sizing', 'constraints', 'layoutGrid']) if (Object.hasOwn(p, key)) patch[key] = p[key]
     if (!Object.keys(patch).length) fail('invalid_params', 'Supply at least one layout property')
     const parents = allParents(doc)
+    const paths = Object.keys(patch).flatMap(k => k === 'layoutGrid' ? ['layoutGrid', 'layoutGrids'] : [k])
     for (const id of selected) {
       const n = getNode(doc, id), merged = { ...patch }
+      assertUnbound(doc, n, paths)
       if (patch.layout != null) merged.layout = { ...defaultLayout(), ...n.layout, ...record(patch.layout, 'layout') }
       if (patch.sizing != null) merged.sizing = { ...defaultSizing(), ...n.sizing, ...record(patch.sizing, 'sizing') }
       patchNode(doc, n, merged, parents)
@@ -540,9 +596,23 @@ const coreExtensions: AutomationExtension[] = [
     const selected = ids(p.ids)
     if (!['text', 'fontSize', 'textStyle', 'textRuns'].some(key => Object.hasOwn(p, key))) fail('invalid_params', 'Supply at least one text property')
     const parents = allParents(doc)
+    const textPaths: string[] = []
+    if (Object.hasOwn(p, 'text')) textPaths.push('text')
+    if (Object.hasOwn(p, 'fontSize')) textPaths.push('fontSize', 'textStyle.fontSize')
+    if (p.textStyle !== undefined) {
+      textPaths.push('textStyle', ...Object.keys(record(p.textStyle, 'textStyle')).map(k => `textStyle.${k}`))
+    }
+    if (Array.isArray(p.textRuns)) {
+      for (const run of p.textRuns) {
+        if (run && typeof run === 'object' && !Array.isArray(run)) {
+          textPaths.push(...textRunStylePaths(run as Record<string, unknown>))
+        }
+      }
+    }
     for (const id of selected) {
       const n = getNode(doc, id)
       if (n.kind !== 'text') fail('invalid_kind', `Node ${id} is not text`)
+      assertUnbound(doc, n, textPaths)
       const patch: Record<string, unknown> = {}
       for (const key of ['text', 'fontSize', 'textRuns']) if (Object.hasOwn(p, key)) patch[key] = p[key]
       // Changing characters invalidates old run ranges unless new runs are supplied.
@@ -554,9 +624,27 @@ const coreExtensions: AutomationExtension[] = [
   }),
   operation('style.set', 'Set node paint, stroke, effect, opacity, blend and corner properties. This is authored style data, not shared-style publication.', schema({ ids: idsSchema,
     fills: { type: 'array', maxItems: 16 }, strokes: { type: 'array', maxItems: 16 }, effects: { type: 'array', maxItems: 16 }, opacity: { type: 'number', minimum: 0, maximum: 1 }, blend: { type: 'string' }, radii: { type: 'array', minItems: 4, maxItems: 4, items: numberSchema }, smoothing: { type: 'number', minimum: 0, maximum: 1 } }, ['ids']), true,
-    (doc, p) => { const selected = ids(p.ids), { ids: _ids, ...patch } = p; if (!Object.keys(patch).length) fail('invalid_params', 'Supply a style property'); const parents = allParents(doc); selected.forEach(id => patchNode(doc, getNode(doc, id), patch, parents)); return { ids: selected } }),
+    (doc, p) => {
+      const selected = ids(p.ids), { ids: _ids, ...patch } = p
+      if (!Object.keys(patch).length) fail('invalid_params', 'Supply a style property')
+      const parents = allParents(doc), paths = Object.keys(patch)
+      for (const id of selected) {
+        const n = getNode(doc, id)
+        assertUnbound(doc, n, paths)
+        patchNode(doc, n, patch, parents)
+      }
+      return { ids: selected }
+    }),
   operation('effects.set', 'Replace authored effect stacks on explicit nodes.', schema({ ids: idsSchema, effects: { type: 'array', maxItems: 16 } }, ['ids', 'effects']), true,
-    (doc, p) => { const selected = ids(p.ids), parents = allParents(doc); selected.forEach(id => patchNode(doc, getNode(doc, id), { effects: p.effects }, parents)); return { ids: selected } }),
+    (doc, p) => {
+      const selected = ids(p.ids), parents = allParents(doc)
+      for (const id of selected) {
+        const n = getNode(doc, id)
+        assertUnbound(doc, n, ['effects'])
+        patchNode(doc, n, { effects: p.effects }, parents)
+      }
+      return { ids: selected }
+    }),
 ]
 coreExtensions.push(
   operation('selection.scale', 'Proportionally scale explicit active-page roots using the UI baked scale command, not resize. Bakes dimensions, text, strokes, effects and layout metrics while keeping rigid transforms for Sketch export. Factor 0.01–10000; anchor 0–8 is row-major, default center (4).', schema({ ids: idsSchema, factor: { type: 'number', minimum: .01, maximum: 1e4 }, anchor: { type: 'integer', minimum: 0, maximum: 8 } }, ['ids', 'factor']), true, (doc, p, ctx) => {
@@ -565,14 +653,18 @@ coreExtensions.push(
     return { ids: plan.ids }
   }),
   operation('selection.set', 'Select explicit nodes on one page. An empty array clears selection.', schema({ ids: { type: 'array', items: stringSchema, maxItems: MAX_RESULTS, uniqueItems: true }, pageId: stringSchema }, ['ids']), true, (doc, p, ctx) => {
-    const page = getPage(doc, p.pageId ?? ctx.pageId), allowed = new Set(subtree(doc, page.children))
+    const page = getPage(doc, p.pageId ?? ctx.pageId)
+    if (p.pageId !== undefined || (p.ids as unknown[]).length > 0) assertEditablePage(doc, page.id)
+    const allowed = new Set(subtree(doc, page.children))
     const selected = (p.ids as unknown[]).map(id => text(id, 'id'))
     for (const id of selected) if (!allowed.has(id)) fail('invalid_selection', `Node ${id} is not on page ${page.id}`)
     ctx.pageId = page.id; ctx.selection = selected
     return { pageId: page.id, ids: selected }
   }),
   operation('page.setCurrent', 'Navigate to a page and clear selection without editing document history.', schema({ id: stringSchema }, ['id']), true, (doc, p, ctx) => {
-    ctx.pageId = getPage(doc, p.id).id; ctx.selection = []; return { id: ctx.pageId }
+    const page = getPage(doc, p.id)
+    assertEditablePage(doc, page.id)
+    ctx.pageId = page.id; ctx.selection = []; return { id: ctx.pageId }
   }),
 )
 
@@ -1058,7 +1150,11 @@ export class DesignAutomationApi {
         for (const id of moved) {
           cloneNodeRecord(id)
           const oldParent = parents?.get(id)
-          if (oldParent) cloneContainerChildren(oldParent)
+          if (oldParent) {
+            cloneContainerChildren(oldParent)
+            const slotOwner = candidate.nodes[oldParent]?.instanceOrigin?.owner
+            if (slotOwner) cloneNodeRecord(slotOwner)
+          }
         }
         return
       }
@@ -1069,9 +1165,14 @@ export class DesignAutomationApi {
       activeMethod = item.method
       const params = item.params || {}
       const hot = DRAFT_MUTABLE_METHODS.has(item.method)
+      const renamesComponent = item.method === 'node.update' &&
+        !!params.patch && typeof params.patch === 'object' && !Array.isArray(params.patch) &&
+        Object.hasOwn(params.patch, 'name') &&
+        Array.isArray(params.ids) &&
+        params.ids.some(raw => typeof raw === 'string' && !!candidate.nodes[raw]?.component)
       let target = candidate
       let clonedForOperation = false
-      if (!hot) {
+      if (!hot || renamesComponent) {
         candidate = structuredClone(candidate)
         resetDraftOwnership(true)
         target = candidate

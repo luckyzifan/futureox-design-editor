@@ -6,8 +6,16 @@ import { gridLayoutInputs, gridSizingInputs } from './node-input-descriptors'
 import { equalValue } from '../document-patch'
 import { replaceTextRange, styleTextRange } from '../text'
 import { sourceFonts, storeRemappedSourceFonts } from '../font-matching'
+import { createProtectedNodeScope } from '../protected-node'
 import { AutomationError, type AutomationExtension } from './types'
 import { hasControlCharacters } from '../shared/text'
+import {
+  assertEditableNode,
+  assertInstanceOriginEditable,
+  assertUnbound,
+  syncAndValidateVariantRename,
+  textRunStylePaths,
+} from './edit-guards'
 
 type Obj = Record<string, unknown>
 const number = (minimum = -1e7, maximum = 1e7) => ({ type: 'number', minimum, maximum })
@@ -97,23 +105,15 @@ function mergeLeaves(target: Obj, patch: Obj, prefix = '') {
     } else target[key] = value
   }
 }
-function unbound(doc: DesignDocument, n: DesignNode, paths: string[]) {
-  const fillStyle = n.styleRefs?.fills ? doc.designSystem?.styles[n.styleRefs.fills] : undefined
-  for (const path of paths) {
-    if (Object.keys(n.bindings || {}).some(binding => binding === path || binding.startsWith(`${path}.`) || path.startsWith(`${binding}.`)))
-      err('bound_property', `${path} is variable-bound; unbind it explicitly before editing its authored value`)
-    if (Object.keys(n.styleRefs || {}).some(field => field === path || path.startsWith(`${field}.`)) ||
-      fillStyle?.kind === 'paint' && !!fillStyle.strokes?.length && path.startsWith('strokes.'))
-      err('shared_style_property', `${path} is controlled by a shared style; unapply that style explicitly first`)
-  }
-}
 /** Caller schemas are checked by the shared registry before this trusted helper. */
 function patchNode(doc: DesignDocument, n: DesignNode, patch: Obj, expected?: Obj, parents = allParents(doc)) {
+  assertEditableNode(doc, n.id, createProtectedNodeScope(doc, parents))
   unlocked(doc, n, Object.keys(patch).length === 1 && patch.locked === false, parents)
-  if (Object.hasOwn(patch, 'name') && (typeof patch.name !== 'string' || hasControlCharacters(patch.name)))
-    err('invalid_params', 'Layer names must not contain control characters')
+  assertInstanceOriginEditable(doc, n, parents, { kind: 'node', patch })
+  if (Object.hasOwn(patch, 'name') && (typeof patch.name !== 'string' || !patch.name.trim() || hasControlCharacters(patch.name)))
+    err('invalid_params', 'Layer names must be nonempty and must not contain control characters')
   expectLeaves(n as unknown as Obj, expected)
-  unbound(doc, n, leafEntries(patch).map(([path]) => path))
+  assertUnbound(doc, n, leafEntries(patch).map(([path]) => path))
   if ('points' in patch && !['polygon', 'star'].includes(n.kind)) err('invalid_kind', 'points requires a polygon or star')
   if ('innerRadius' in patch && n.kind !== 'star') err('invalid_kind', 'innerRadius requires a star; ellipse arcs use their dedicated model')
   if ('cornerRadius' in patch && (!['polygon', 'star'].includes(n.kind) || n.network)) err('invalid_kind', 'cornerRadius requires a polygon or star without an authored network')
@@ -123,6 +123,9 @@ function patchNode(doc: DesignDocument, n: DesignNode, patch: Obj, expected?: Ob
     if (parent?.layout && parent.layout.mode !== 'none' && !n.sizing?.absolute) err('auto_layout_position', 'Change flow spacing or child sizing instead of a layout-controlled position')
   }
   mergeLeaves(n as unknown as Obj, patch)
+  if (Object.hasOwn(patch, 'name')) {
+    syncAndValidateVariantRename(doc, n, parents)
+  }
 }
 function op(name: string, description: string, properties: Obj, required: string[], execute: AutomationExtension['execute']): AutomationExtension {
   return { name, description, inputSchema: object(properties, required), mutates: true, execute }
@@ -139,18 +142,21 @@ export const granularExtensions: AutomationExtension[] = [
     { ids, patch: layoutPatch, expected: layoutPatch }, ['ids', 'patch'], editNodes),
   op('paint.patch', 'Patch one existing fill or stroke paint by stable paint ID. Leaves every other paint, gradient stop, image byte and stroke setting unchanged. Does not change paint kind or ID. fit requires image; angle requires gradient; transform requires non-solid. Color is authored data and may not affect pixels for every paint kind. An existing transform is required to patch its coordinates.',
     { ids, target: enumeration('fill', 'stroke'), paintId: id, patch: paintPatch, expected: paintPatch }, ['ids', 'target', 'paintId', 'patch'], (doc, p) => {
-      const parents = allParents(doc)
+      const parents = allParents(doc), scope = createProtectedNodeScope(doc, parents)
       for (const id of p.ids as string[]) {
-        const n = requiredNode(doc, id); unlocked(doc, n, false, parents)
+        const n = requiredNode(doc, id)
+        assertEditableNode(doc, n.id, scope)
+        unlocked(doc, n, false, parents)
         const stack = p.target === 'fill' ? n.fills : n.strokes.map(stroke => stroke.paint)
         const matches = stack.filter(paint => paint.id === p.paintId)
         if (matches.length !== 1) err('not_found', 'paintId must identify exactly one paint on each target node')
         const paint = matches[0], patch = p.patch as Obj
+        assertInstanceOriginEditable(doc, n, parents, { kind: 'paint', target: p.target as 'fill' | 'stroke', paintKind: paint.kind })
         if ('fit' in patch && paint.kind !== 'image') err('invalid_kind', 'fit requires an image paint')
         if ('transform' in patch && paint.kind === 'solid') err('invalid_kind', 'Paint transforms require an image or gradient paint')
         if ('angle' in patch && !['linear', 'radial', 'angular', 'diamond'].includes(paint.kind)) err('invalid_kind', 'angle requires a gradient paint')
         const index = stack.indexOf(paint), prefix = p.target === 'fill' ? `fills.${index}` : `strokes.${index}.paint`
-        unbound(doc, n, leafEntries(p.patch as Obj).map(([path]) => `${prefix}.${path}`))
+        assertUnbound(doc, n, leafEntries(p.patch as Obj).map(([path]) => `${prefix}.${path}`))
         expectLeaves(paint as unknown as Obj, p.expected as Obj | undefined)
         mergeLeaves(paint as unknown as Obj, p.patch as Obj)
       }
@@ -159,12 +165,17 @@ export const granularExtensions: AutomationExtension[] = [
   op('text.styleRange', 'Style a half-open UTF-16 range [start,end) using the editor rich-text helper. Both offsets must be complete grapheme boundaries. Preserves characters and styles outside the range. expectedText, when provided, must match exactly the selected substring. Supported run attributes only; no paragraph formatting.',
     { nodeId: id, start: { type: 'integer', minimum: 0, maximum: MAX_TEXT_CODE_UNITS }, end: { type: 'integer', minimum: 1, maximum: MAX_TEXT_CODE_UNITS }, patch: rangePatch,
       expectedText: { type: 'string', maxLength: 100000 } }, ['nodeId', 'start', 'end', 'patch'], (doc, p) => {
-      const n = requiredNode(doc, p.nodeId); unlocked(doc, n)
+      const parents = allParents(doc), n = requiredNode(doc, p.nodeId)
+      assertEditableNode(doc, n.id, createProtectedNodeScope(doc, parents))
+      unlocked(doc, n, false, parents)
       if (n.kind !== 'text') err('invalid_kind', 'Range styling requires a text node')
+      const patch = p.patch as Obj
+      assertInstanceOriginEditable(doc, n, parents, { kind: 'text-style', patch })
+      assertUnbound(doc, n, textRunStylePaths(patch))
       const start = p.start as number, end = p.end as number
       if (p.expectedText !== undefined && n.text.slice(start, end) !== p.expectedText) err('value_conflict', 'Expected range text no longer matches')
       try {
-        const fonts = styleTextRange(n, start, end, p.patch as Partial<Omit<TextRun, 'start' | 'end'>>, sourceFonts(doc, n))
+        const fonts = styleTextRange(n, start, end, patch as Partial<Omit<TextRun, 'start' | 'end'>>, sourceFonts(doc, n))
         storeRemappedSourceFonts(doc, n.id, fonts)
       }
       catch (error) { err('invalid_text_range', error instanceof Error ? error.message : String(error)) }
@@ -173,9 +184,12 @@ export const granularExtensions: AutomationExtension[] = [
   op('text.replaceRange', 'Replace the exact half-open UTF-16 range [start,end), including empty-range insertion or empty-text deletion. expectedText is required and must match the selected substring. Both old endpoints and new edit edges must be complete grapheme boundaries; cross-edge grapheme joins are rejected. Inserted text inherits the run at start (right-biased at a boundary), or the immediately preceding run only at end-of-text; gaps inherit layer defaults. Preserves outside characters and rich styles. Identical replacement is a no-op. Resulting text length is subject to the current document text budget; each input string is limited to 100000 UTF-16 units.',
     { nodeId: id, start: { type: 'integer', minimum: 0, maximum: MAX_TEXT_CODE_UNITS }, end: { type: 'integer', minimum: 0, maximum: MAX_TEXT_CODE_UNITS },
       text: { type: 'string', maxLength: 100000 }, expectedText: { type: 'string', maxLength: 100000 } }, ['nodeId', 'start', 'end', 'text', 'expectedText'], (doc, p) => {
-      const n = requiredNode(doc, p.nodeId); unlocked(doc, n)
+      const parents = allParents(doc), n = requiredNode(doc, p.nodeId)
+      assertEditableNode(doc, n.id, createProtectedNodeScope(doc, parents))
+      unlocked(doc, n, false, parents)
       if (n.kind !== 'text') err('invalid_kind', 'Range replacement requires a text node')
-      unbound(doc, n, ['text'])
+      assertInstanceOriginEditable(doc, n, parents, { kind: 'text-replace' })
+      assertUnbound(doc, n, ['text'])
       const start = p.start as number, end = p.end as number, text = p.text as string
       if (n.text.slice(start, end) !== p.expectedText) err('value_conflict', 'Expected selected substring no longer matches')
       try { storeRemappedSourceFonts(doc, n.id, replaceTextRange(n, start, end, text, sourceFonts(doc, n))) }

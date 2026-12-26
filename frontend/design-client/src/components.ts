@@ -22,6 +22,7 @@ import { isEffectivelyLocked } from './layer-lock'
 import { remapUnifiedComponentPropertyReferences } from './component-property-variables'
 import { localizedRuntimeError } from './runtime-error-i18n'
 import { SKIPPED_ROOT_PUSH_FIELDS, isExternalLibraryComponent, promotePushedPropertyDefault, remapDetachedSubtreeReferences, splitPushableRootBindings } from './component-push-detach'
+import { assertPushSourceUnlocked, assertPushTargetsUnlocked, retainDetachedNodeBindings } from './component-detach-push-guards'
 import { VARIANT_BINDING_PREFIX, eraseVariantAxisBinding, pruneVariantAxisBindings } from './variant-binding-paths'
 import {
   pruneDisappearedComponentProperties,
@@ -977,14 +978,7 @@ export function detach(d: DesignDocument, id: string, previous = d) {
   if (!root?.instance) return
   if (root.instanceOrigin) throw new Error('请先分离最外层实例')
   const component = d.nodes[root.instance.componentId] || previous.nodes[root.instance.componentId]
-  const detachedBindingKeys = ['sketchInferredGroupLayout', 'sketchSmartLayout', 'sketchSourceHotspot', 'sketchFlowOverlay'] as const
-  const retainBindings = (node: DesignNode, template: DesignNode | undefined) => {
-    if (!template) return
-    for (const key of detachedBindingKeys) {
-      const value = readSketchNodeBinding(previous, node, key) ?? readSketchNodeBinding(previous, template, key)
-      if (value !== undefined) setSketchNodeBinding(d, node, key, value)
-    }
-  }
+  const retainBindings = (node: DesignNode, template: DesignNode | undefined) => retainDetachedNodeBindings(d, previous, node, template)
   retainBindings(root, component)
   const modes = cloneValue(
     root.instance.overrides.$root?.variableModes ?? {
@@ -1736,6 +1730,7 @@ function pushNestedInstanceChanges(d: DesignDocument, selected: DesignNode): boo
   const outerInstance = outerNode?.instance
   const main = d.nodes[nested.componentId]
   if (!outerInstance || !main?.component) return false
+  assertPushSourceUnlocked(d, [selected.id, origin.owner])
   if (isEffectivelyLocked(d, main.id)) throw localizedRuntimeError('主组件已锁定，无法推送更改')
   if (isExternalLibraryComponent(d, main.id)) throw localizedRuntimeError('外部组件库的主组件为只读，无法推送更改')
   const prefix = origin.key
@@ -1833,6 +1828,7 @@ function pushNestedInstanceChanges(d: DesignDocument, selected: DesignNode): boo
     }
   }
   if (!patches.size && !swaps.size) return false
+  assertPushTargetsUnlocked(d, new Set([...patches.keys(), ...swaps.keys()]))
   for (const [targetId, patch] of patches) {
     reconcilePushedTextPatch(d.nodes[targetId], patch)
     applyNodePatch(d, targetId, patch)
@@ -1857,6 +1853,7 @@ export function pushInstanceChanges(d: DesignDocument, id: string): boolean {
   if (!ownerId || !instance) return false
   const main = d.nodes[instance.componentId]
   if (!main?.component) return false
+  assertPushSourceUnlocked(d, [ownerId, id])
   if (isEffectivelyLocked(d, main.id)) throw localizedRuntimeError('主组件已锁定，无法推送更改')
   if (isExternalLibraryComponent(d, main.id)) throw localizedRuntimeError('外部组件库的主组件为只读，无法推送更改')
   const targets = templateMap(d, main.id)
@@ -1942,6 +1939,7 @@ export function pushInstanceChanges(d: DesignDocument, id: string): boolean {
     if (!Object.keys(remaining.overrides[key]).length) delete remaining.overrides[key]
   }
   if (!patches.size && !swaps.size) return false
+  assertPushTargetsUnlocked(d, new Set([...patches.keys(), ...swaps.keys()]))
   for (const [targetId, patch] of patches) {
     reconcilePushedTextPatch(d.nodes[targetId], patch)
     applyNodePatch(d, targetId, patch)

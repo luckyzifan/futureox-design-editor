@@ -2,6 +2,7 @@ import type {Bounds,DesignDocument,Matrix,Point} from './model'
 import { repeatAfterLocalTransform, type RepeatTransform } from './repeat-transforms'
 import { resourceLimits } from './resource-budget'
 import {allParents,scene,unionBounds,multiply,inverse,worldMatrix,translate,type SceneEntry} from './geometry'
+import {createProtectedNodeScope,isProtectedPage,protectedNodeReason} from './protected-node'
 export type SmartTrack={ids:string[];bounds:Bounds}
 export type SmartSelection={ids:string[];boxes:Record<string,Bounds>;x:SmartTrack[];y:SmartTrack[];gapX:number;gapY:number;unevenAxis?:'x'|'y';gapsX?:number[];gapsY?:number[];allowUnevenLine?:boolean}
 function tracks(ids:string[],boxes:Record<string,Bounds>,axis:'x'|'y'):SmartTrack[]{
@@ -87,12 +88,15 @@ function sketchLineSelection(ids: string[], boxes: Record<string, Bounds>): Smar
  * children as freely positioned objects. No retained inference in the file. */
 export function smartSelection(doc:DesignDocument,page:string,ids:string[],publishedEntries?:readonly SceneEntry[],
   allowUnevenLine = false):SmartSelection|null{
+  if(isProtectedPage(doc,page))return null
   if(ids.length<2||ids.length>resourceLimits().maxSmartSelectionLayers)return null
   const selected = new Set(ids)
   const entries = (publishedEntries ?? scene(doc,page)).filter(entry => selected.has(entry.id))
+  const protectedScope = createProtectedNodeScope(doc)
   if (entries.length !== ids.length || entries.some(entry => {
     const node = doc.nodes[entry.id], parent = doc.nodes[entry.parent]
     return entry.locked || entry.ancestors.some(id => selected.has(id)) || node.instanceOrigin ||
+      protectedNodeReason(doc, entry.id, protectedScope) !== null ||
       (parent?.layout && parent.layout.mode !== 'none' && !node.sizing?.absolute)
   })) return null
   const boxes=Object.fromEntries(entries.map(e=>[e.id,e.bounds]))
@@ -121,12 +125,18 @@ export function smartSelection(doc:DesignDocument,page:string,ids:string[],publi
  */
 export function smartSelectionForLayer(doc: DesignDocument, page: string, id: string,
   publishedEntries?: readonly SceneEntry[]): SmartSelection | null {
+  if (isProtectedPage(doc, page)) return null
   const entries = publishedEntries ?? scene(doc, page)
   const current = entries.find(entry => entry.id === id)
   if (!current || current.locked || doc.nodes[id]?.instanceOrigin) return null
+  if (protectedNodeReason(doc, id, createProtectedNodeScope(doc)) !== null) return null
   const layout = doc.nodes[current.parent]?.layout
-  if (layout && layout.mode !== 'none') return null
-  const siblings = entries.filter(entry => entry.parent === current.parent)
+  const autoLayoutParent = !!layout && layout.mode !== 'none'
+  if (autoLayoutParent && !doc.nodes[id]?.sizing?.absolute) return null
+  const siblings = entries.filter(entry =>
+    entry.parent === current.parent &&
+    (!autoLayoutParent || !!doc.nodes[entry.id]?.sizing?.absolute),
+  )
   if (siblings.length < 3 || siblings.length > resourceLimits().maxSmartSelectionLayers) return null
 
   const axisModels: Record<'x' | 'y', Map<string, SmartSelection>> = { x: new Map(), y: new Map() }

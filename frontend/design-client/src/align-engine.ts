@@ -7,6 +7,7 @@ import { allParents, inverse, multiply, scene, translate, unionBounds, worldMatr
 import { smartGuidesSnapWorld, type SmartGuideSegment, type SmartSnapResult } from './canvas-smart-guides'
 import { isMultiFrameSelection, multiFrameAlignPatches } from './multi-edit'
 import { expandRepeats, hasRepeats, repeatSourceId } from './repeat-transforms'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from './protected-node'
 
 export type AlignCommand =
   | 'align-left'
@@ -415,6 +416,9 @@ export function arrangePatches(
   ids: string[],
   command: ArrangeCommand,
 ): Record<string, { transform: Matrix }> | null {
+  if (isProtectedPage(doc, page)) return null
+  const protectedScope = createProtectedNodeScope(doc)
+  if (ids.some(id => Object.hasOwn(doc.nodes, id) && protectedNodeReason(doc, id, protectedScope) !== null)) return null
   const coreManaged = command === 'align-left' || command === 'align-hcenter' || command === 'align-right' ||
     command === 'align-top' || command === 'align-vcenter' || command === 'align-bottom' ||
     command === 'distribute-horizontal' || command === 'distribute-vertical'
