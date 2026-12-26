@@ -313,7 +313,7 @@ export function GlassEffectPanel({ effect: fx, editor: editorProp, nodeId, effec
           return <div key={key} className="angle-field-row">
             <AngleDial value={glass.lightAngle} zeroOffsetDeg={90} label={tr('光线角度旋钮')}
               editor={editor} historyLabel="光线角度"
-              onGestureStart={() => !ownerMutationBlocked}
+              onGestureStart={ownerMutationBlocked ? () => false : undefined}
               onChange={value => changeGlass('lightAngle', value)} />
             {field}
           </div>
