@@ -360,7 +360,7 @@ export class Editor {
   /** Render a live non-destructive canvas preview (e.g. while hovering inspector
    * dropdowns/swatches) without pushing undo history or dirtying save state. */
   setTransientPreview(patcher: (draft: DesignDocument) => void): boolean {
-    if (this.disposed || this.state.busy) return false
+    if (this.disposed || this.state.busy || this.readOnly) return false
     if (this.transaction && !this.propertyPreview) return false
     const current = this.transientPreview
     const base = current && current.session === this.sessionGeneration &&
