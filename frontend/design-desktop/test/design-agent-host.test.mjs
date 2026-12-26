@@ -542,3 +542,31 @@ test('real Rust agent clears provider secrets immediately in the live process an
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test('throwing SSE consumers cancel and release the active reader exactly once', { timeout: 15000 }, async () => {
+  let cancelled = 0
+  const source = new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode('data: invalid\n\ndata: {"type":"delta","text":"first"}\n\n'))
+    },
+    cancel() { cancelled++ },
+  })
+  const host = createDesignAgentHost({
+    bin, port: nextPort(), env: agentEnv(),
+    fetchImpl: (url, options) => new URL(url).pathname === '/v1/chat/stream'
+      ? new Response(source) : fetch(url, options),
+  })
+  const received = []
+  try {
+    const result = await host.stream({ streamId: 'callback' }, event => {
+      received.push(event.text)
+      throw new Error('listener unavailable')
+    })
+    assert.deepEqual(received, ['first'])
+    assert.equal(result.status, 'error')
+    assert.equal(cancelled, 1)
+    assert.equal(source.locked, false)
+  } finally {
+    host.dispose()
+  }
+})

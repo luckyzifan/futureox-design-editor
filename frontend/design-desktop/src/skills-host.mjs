@@ -16,7 +16,7 @@ const reportDefaultSkillsError = createHostErrorReporter()
 
 function sanitizeFrontmatterValue(raw, maxLen) {
   return String(raw ?? '')
-    .replace(/[\r\n\u0000-\u001f\u007f]+/g, ' ')
+    .replace(/[\p{Cc}\p{Bidi_Control}\u2028\u2029]+/gu, ' ')
     .trim()
     .slice(0, maxLen)
 }
@@ -177,7 +177,11 @@ export function parseSkillMarkdown(raw, fallbackName = '') {
     const firstLine = body.split(/\r?\n/).find(l => l.trim() && !l.trim().startsWith('#')) || ''
     description = firstLine.trim().slice(0, 160)
   }
-  return { name: name || fallbackName, title: title || name || fallbackName, description, body }
+  name = sanitizeFrontmatterValue(name, 48) || sanitizeFrontmatterValue(fallbackName, 48)
+  return {
+    name, title: sanitizeFrontmatterValue(title, 80) || name,
+    description: sanitizeFrontmatterValue(description, 240), body,
+  }
 }
 
 function resolveSkillsLocale(configured, requested) {
@@ -329,9 +333,9 @@ export function createDesignSkillsHost({ skillsDir, locale, reportError = report
 
     async load(value) {
       try {
-        const disabled = await loadDisabledSet()
         const name = String(value?.name || '').trim().toLowerCase()
         const list = await allSkills()
+        const disabled = await loadDisabledSet()
         const found = list.find(s => s.name === name)
         if (!found) return fail(new Error(`未找到技能：${name}`), 'SKILL_NOT_FOUND')
         const shown = presentBuiltinSkill(found, currentLocale(value?.locale))
@@ -343,7 +347,7 @@ export function createDesignSkillsHost({ skillsDir, locale, reportError = report
             description: shown.description,
             builtin: shown.builtin,
             enabled: !disabled.has(shown.name),
-            body: shown.body,
+            body: disabled.has(shown.name) ? '' : shown.body,
           },
         }
       } catch (err) {
@@ -452,7 +456,8 @@ export function createDesignSkillsHost({ skillsDir, locale, reportError = report
           if (!SLUG_RE.test(name)) return fail(new Error('技能名称不合法'), 'SKILL_INVALID')
           if (!(await allSkills()).some(skill => skill.name === name))
             return fail(new Error('未找到技能'), 'SKILL_NOT_FOUND')
-          const enabled = value?.enabled !== false
+          const enabled = value?.enabled
+          if (typeof enabled !== 'boolean') return fail(new Error('技能启用状态不合法'), 'SKILL_INVALID')
           const disabled = await loadDisabledSet()
           const nextSet = new Set(disabled)
           if (enabled) nextSet.delete(name)

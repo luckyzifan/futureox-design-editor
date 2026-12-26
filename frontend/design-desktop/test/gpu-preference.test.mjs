@@ -287,3 +287,7 @@ test('the host selects the cold-start build hold before readiness and forwards i
   // a budget never forwards it.
   assert.match(main, /\.\.\.\(gpuColdStartHoldMs === undefined \|\| gpuColdStartFallbackMs === undefined \|\| cpuOnly \? \[\] : \[`--core-gpu-cold-start-hold-ms=\$\{gpuColdStartHoldMs\}`\]\),/)
 })
+
+test('invalid preferences cannot be converted into Chromium switches', () => {
+  for (const value of ['toString', 'bogus', null]) assert.throws(() => gpuPreferenceSwitches(value), TypeError)
+})
