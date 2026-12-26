@@ -166,11 +166,10 @@ test('direct single and folder export APIs reject empty output and relative dest
   const base = process.platform === 'win32' && path.isAbsolute(path.relative(process.cwd(), temp)) ? process.cwd() : temp
   const directory = await mkdtemp(path.join(base, 'export-guard-'))
   t.after(() => rm(directory, { recursive: true, force: true }))
+  assert.equal(path.isAbsolute(path.relative(process.cwd(), directory)), false)
   const choice = { directory, basename: 'test.png', ext: 'png' }
   await assert.rejects(publishSingleExportFile(choice, Buffer.alloc(0)), rejected('size'))
-  const relative = path.relative(process.cwd(), directory)
-  assert.equal(path.isAbsolute(relative), false)
-  await assert.rejects(publishSingleExportFile({ ...choice, directory: relative }, Buffer.of(1)), rejected('path'))
+  await assert.rejects(publishSingleExportFile({ ...choice, directory: path.relative(process.cwd(), directory) }, Buffer.of(1)), rejected('path'))
   await assert.rejects(commitFolderExport({ directory, plan: [] }), rejected('files'))
   assert.deepEqual(await readdir(directory), [])
 })
