@@ -97,6 +97,7 @@ export function compare(pairs) {
   const traced = !!reference.trials[0]?.presentation
   for (const pair of pairs) {
     for (const [side,run] of pair.entries()) {
+      assert.equal(!!run.displayClock, !!reference.displayClock, 'mixed window capture clocks')
       assert.equal(run.quietMs ?? 0, reference.quietMs ?? 0, 'different pre-gesture quiet intervals')
       assert.equal(!!run.nativeMotion, !!pairs[0][side].nativeMotion, 'mixed presentation paths')
       if (run.nativeMotion) checkNativeSamples(run)

@@ -98,6 +98,13 @@ these observations with normal timing pairs.
 
 ## Metal motion verification on macOS
 
+The following native checks require a development build implementing the
+experimental shared-motion staging canvases and the native host contract
+under review in [#7380](https://github.com/luckyzifan/futureox-design-editor/pull/7380).
+A normal checkout can use the independent window meter and Chromium display
+feedback without an addon. The instrumentation does not enable any shipping
+render flags.
+
 Keep experimental presentation off for a control build. For an opt-in
 desktop-dev build set `VITE_DESIGN_SHARED_MOTION=1` in the trusted build
 environment. Build the macOS addon from the very same source tree with
@@ -137,7 +144,7 @@ The idle producer reserves a wide image with a pan margin. It may sample
 up to 11/8 of the anchor density on each axis. If there is sufficient
 headroom, a second centered crop supplies higher zooms. Its dimensions
 are 1.5 times the device viewport and its density is 2.4 times the
-anchor. The crop first becomes eligible at 1.6 times the anchor zoom.
+anchor. The crop first becomes eligible at 1.6 times the anchor zoom. After a crop loses coverage, the producer can wait for additional overlap before re-entering it.
 The magnification limit for either image is 1.25 times the source density.
 An off-center gesture must still fit entirely inside the chosen image.
 Both surfaces stay within 8,388,608 pixels each and their total RGBA

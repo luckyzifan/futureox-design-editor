@@ -101,6 +101,7 @@ test('independent Chromium regression gate detects gaps hidden by a slower captu
   assert.ok(r.regressions.includes('zoom Chromium p95'))
   assert.ok(r.regressions.includes('pan Chromium display feedback'))
   assert.throws(()=>compare([[traced(),capture()]]), /mixed Chromium/)
+  assert.throws(()=>compare([[capture(),{...capture(),displayClock:true}]]),/mixed window capture clocks/)
   assert.throws(()=>compare([[capture(),{...capture(),stages:[]}]]),/separately/)
   const stale=traced()
   stale.trials[1].presentation.display.times[1]=0

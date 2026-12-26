@@ -29,3 +29,29 @@ test('missing or excessive feedback cannot pass a presentation run',()=>{
   c.receive({value:Array(4097).fill(stream()[0])})
   assert.throws(()=>c.finish(1000,5000),/invalid presentation/)
 })
+
+test('tracing stops on a lossy run and releases its listener before a second window',async()=>{
+  const {startPresentation} = await import('./presentation.mjs')
+  const {EventEmitter} = await import('node:events')
+  const client = new EventEmitter()
+  let loss=true, first=true
+  const commands=[]
+  client.send=async method=>{
+    commands.push(method)
+    if (method === 'Performance.getMetrics') {
+      first = !first
+      return {metrics:[{name:'Timestamp',value:first ? .005 : .001}]}
+    }
+    if (method === 'Tracing.end') {
+      client.emit('Tracing.dataCollected',{value:stream()})
+      client.emit('Tracing.tracingComplete',{dataLossOccurred:loss})
+    }
+  }
+  await assert.rejects((await startPresentation(client))(),/incomplete Chromium/)
+  assert.equal(client.listenerCount('Tracing.dataCollected'),0)
+  assert.equal(commands.at(-1),'Performance.disable')
+  loss=false
+  assert.equal((await (await startPresentation(client))()).display.times.length,4)
+  assert.equal(client.listenerCount('Tracing.dataCollected'),0)
+  assert.equal(client.listenerCount('Tracing.tracingComplete'),0)
+})

@@ -55,7 +55,9 @@ try {
       CORE_NATIVE_NAVIGATION:'1', CORE_NATIVE_ADDON_PATH:nativeAddon })
   }
   const trace = process.env.FUTUREOX_METER_PRESENTATION === '1'
-  const stages = !!nativeAddon && process.env.FUTUREOX_METER_STAGES === '1'
+  const stages = process.env.FUTUREOX_METER_STAGES === '1'
+  assert.ok(!stages || nativeAddon, 'stage timing requires the experimental native provider')
+  if (process.env.FUTUREOX_METER_DISPLAY_CLOCK === '1') result.displayClock = true
   if (stages) env.FUTUREOX_GPU_TIMESTAMPS = '1'
   const diagnostics = process.env.FUTUREOX_METER_SUBMITS === '1'
   if (diagnostics || stages) env.CORE_RENDER_DIAGNOSTICS = 'detail'
@@ -261,7 +263,9 @@ try {
         await Promise.all(ops)
         return firstDispatch
       })
-      const pendingTrace = finishTrace?.()
+      // End tracing at input release. Attach a rejection handler immediately
+      // so a missing marker cannot interrupt mouse-up or exact restoration.
+      const pendingTrace = finishTrace?.().then(value => ({value}), error => ({error}))
       const release = performance.now()
       if (pan) await page.mouse.up()
       await page.keyboard.up(pan ? 'Space' : 'Control')
@@ -273,7 +277,11 @@ try {
       const trial = { kind, warmup, begin, ...run, fps: 1000 * run.changedMs.length / run.durationMs, p95Ms: percentile(intervals, .95),
         stalls: intervals.filter(t => t > 33.34).length, settleMs, camera, frame,
         finalZoom: Number(settled.cameraZoom), initialZoom: Number(first.cameraZoom) }
-      if (pendingTrace) trial.presentation = await pendingTrace
+      if (pendingTrace) {
+        const traceResult = await pendingTrace
+        if ('error' in traceResult) throw traceResult.error
+        trial.presentation = traceResult.value
+      }
       result.trials.push(trial)
       console.log(JSON.stringify({ ...trial, presentation: undefined, capturedMs: undefined, changedMs: run.changedMs.length, camera: { ...camera, intervals: camera.intervals.length } }))
       assert.ok(run.changedMs.length > 3 && (pan ? Math.max(camera.maxX - camera.minX, camera.maxProjectedX - camera.minProjectedX) > 30 : camera.maxZoom / camera.minZoom > 1.5))
