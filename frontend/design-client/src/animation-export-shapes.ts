@@ -309,46 +309,34 @@ function canonicalRotationDeg(transform: Pose['transform']): number {
  * multi-turn `track.rotationTurns` without matrix wraparound reversals. */
 export function unwrappedTrackRotationAt(track: AnimationTrack, timeMs: number): number {
   const rotProps = track.properties?.rotation
-  if (rotProps && rotProps.length > 0) {
-    const first = rotProps[0]
-    const last = rotProps[rotProps.length - 1]
-    const totalSpan = last.timeMs - first.timeMs
-    const turnOffset = (tMs: number) => {
-      if (!track.rotationTurns) return 0
-      const progress = totalSpan > 0 ? Math.min(1, Math.max(0, (tMs - first.timeMs) / totalSpan)) : 0
-      return progress * track.rotationTurns * 360
-    }
-    if (rotProps.length === 1 || timeMs <= first.timeMs) return first.value
-    if (timeMs >= last.timeMs) return last.value + turnOffset(last.timeMs)
-    for (let i = 0; i < rotProps.length - 1; i++) {
-      const a = rotProps[i]
-      const b = rotProps[i + 1]
-      if (timeMs <= b.timeMs) {
-        const span = b.timeMs - a.timeMs
-        if (span <= 0) return a.value + turnOffset(a.timeMs)
-        const eased = sampleEasing(a.easing, (timeMs - a.timeMs) / span, span)
-        return a.value + (b.value - a.value) * eased + turnOffset(timeMs)
-      }
-    }
-    return last.value + turnOffset(last.timeMs)
-  }
-  const baseKeys = semanticTrackKeyframes(track)
-  if (!baseKeys.length) return 0
-  const angles: number[] = [canonicalRotationDeg(baseKeys[0].value.transform)]
+  const baseKeys = rotProps?.length ? [] : semanticTrackKeyframes(track)
+  const keys = rotProps?.length ? rotProps : baseKeys
+  if (!keys.length) return 0
+  const angles = rotProps?.length
+    ? rotProps.map(key => key.value)
+    : [canonicalRotationDeg(baseKeys[0].value.transform)]
   for (let i = 0; i < baseKeys.length - 1; i++) {
     const pa = canonicalRotationDeg(baseKeys[i].value.transform)
     const pb = canonicalRotationDeg(baseKeys[i + 1].value.transform)
     let delta = pb - pa
     while (delta > 180) delta -= 360
     while (delta < -180) delta += 360
-    delta += (track.rotationTurns || 0) * 360
     angles.push(angles[i] + delta)
   }
-  if (baseKeys.length === 1 || timeMs <= baseKeys[0].timeMs) return angles[0]
-  if (timeMs >= baseKeys[baseKeys.length - 1].timeMs) return angles[angles.length - 1]
-  for (let i = 0; i < baseKeys.length - 1; i++) {
-    const a = baseKeys[i]
-    const b = baseKeys[i + 1]
+  // rotationTurns belongs to the whole track. Distribute it at key times
+  // before easing each segment, matching the Lottie keyframe values.
+  const first = keys[0].timeMs
+  const last = keys[keys.length - 1].timeMs
+  if (last > first && track.rotationTurns) {
+    for (let i = 1; i < keys.length; i++) {
+      angles[i] += 360 * track.rotationTurns * ((keys[i].timeMs - first) / (last - first))
+    }
+  }
+  if (keys.length === 1 || timeMs <= first) return angles[0]
+  if (timeMs >= last) return angles[angles.length - 1]
+  for (let i = 0; i < keys.length - 1; i++) {
+    const a = keys[i]
+    const b = keys[i + 1]
     if (timeMs <= b.timeMs) {
       const span = b.timeMs - a.timeMs
       if (span <= 0) return angles[i]

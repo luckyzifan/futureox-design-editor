@@ -57,3 +57,11 @@ test('#7881 CRLF metadata retains original run offsets while tspans omit line br
     expect(() => readEditableSvgText(el, target, {}, () => {})).toThrow('does not match')
   } finally { dom.window.close() }
 })
+
+test('empty arrays are not editable text models', () => {
+  const { el, dom } = editableText({}, '')
+  el.setAttribute('data-text-model', '[]')
+  try {
+    expect(() => readEditableSvgText(el, node('text'), {}, () => {})).toThrow('Invalid editable SVG text metadata')
+  } finally { dom.window.close() }
+})

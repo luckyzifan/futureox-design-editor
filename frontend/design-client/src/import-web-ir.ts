@@ -18,6 +18,7 @@
 
 import { isEmbeddedRasterUri } from './embedded-raster'
 import { resourceLimits } from './resource-budget'
+import { defaultColorSettings, validColor } from './color'
 import { parseCssColorEntry } from './color-field'
 import { base64ToBytes, truncateCodePoints } from './shared/encoding'
 import type { ImportedDesign } from './import-svg'
@@ -212,6 +213,9 @@ function convertFill(raw: unknown): Paint {
   }
 
   if (raw.type === 'IMAGE') {
+    if (raw.scaleMode !== undefined && raw.scaleMode !== 'FILL' && raw.scaleMode !== 'FIT' && raw.scaleMode !== 'STRETCH') {
+      throw new Error('Invalid Web IR image scaleMode')
+    }
     if (typeof raw.dataUri !== 'string' || !isEmbeddedRasterUri(raw.dataUri)) {
       throw new Error('Web IR IMAGE fill requires a validated embedded raster data URI (png/jpeg/webp/gif/tiff)')
     }
@@ -314,6 +318,7 @@ function convertLineHeight(raw: WebIrTextStyle['lineHeight'], fontSize: number):
   }
   if (isPlainObject(raw)) {
     if (raw.unit === 'AUTO') return 1.35
+    if (raw.unit !== 'PIXELS' && raw.unit !== 'PERCENT' && raw.unit !== 'EM') throw new Error('Invalid Web IR lineHeight unit')
     if (!finiteIn(raw.value, 0.1, 40960)) throw new Error('Invalid Web IR text lineHeight object')
     const mult = raw.unit === 'PERCENT' ? raw.value / 100
       : raw.unit === 'EM' ? raw.value
@@ -412,7 +417,7 @@ export function importWebClipperIr(ir: unknown, fallbackName = '网页采集导�
     n.visible = booleanOrUndefined(raw.visible, 'node.visible')
     n.opacity = opacity
     n.radii = convertRadii(raw)
-    n.clip = raw.type === 'FRAME' ? (raw.clipsContent ?? true) : false
+    n.clip = booleanOrUndefined(raw.clipsContent, 'node.clipsContent') && raw.type === 'FRAME'
 
     if (raw.fills !== undefined) {
       if (!Array.isArray(raw.fills) || raw.fills.length > 16) {
@@ -468,6 +473,13 @@ export function importWebClipperIr(ir: unknown, fallbackName = '网页采集导�
       }
     }
 
+    // Web hex values are sRGB. Keep that default while admitting explicitly
+    // tagged wide-gamut fills, strokes, shadows and text without clipping.
+    if (!doc.colorManagement && (n.fills.some(p => !validColor(p.color)) ||
+        n.strokes.some(s => !validColor(s.paint.color)) || n.effects.some(e => !validColor(e.color)))) {
+      doc.colorManagement = defaultColorSettings()
+      delete doc.rasterProfile
+    }
     doc.nodes[n.id] = n
 
     if (raw.children !== undefined) {

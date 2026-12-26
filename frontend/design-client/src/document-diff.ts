@@ -13,7 +13,7 @@ const labels: Record<string, string> = {
   styleRefs: '样式引用', overrides: '覆盖', extendsCollectionId: '继承集合', nodeMap: '图层映射', componentIds: '组件',
   codeSyntax: '代码语法', scopes: '作用域', libraries: '组件库', order: '顺序',
 }
-const RESOURCE_PATH = /(^|\.)(image|data|bytes|fonts)(\.|$)/i
+const RESOURCE_FIELD = /^(image|data|bytes|fonts)$/i
 const INTERNAL_KEYS = new Set(['id'])
 const MAX_DEPTH = 10
 const MAX_PLAIN_KEYS = 100
@@ -113,9 +113,9 @@ export const equal = (a: unknown, b: unknown): boolean => {
   }
   return true
 }
-function summary(value: unknown, field: string, context: NameContext): string {
+function summary(value: unknown, context: NameContext, resource = false): string {
   if (value === undefined) return '未设置'
-  if (RESOURCE_PATH.test(field)) return '[资源内容已省略]'
+  if (resource) return '[资源内容已省略]'
   if (typeof value === 'string') {
     if (/^data:|^[A-Za-z0-9+/]{128}/.test(value)) return '[资源内容]'
     const resolved = resolveReference(value, context)
@@ -247,17 +247,18 @@ function changedFields(
   depth: number,
   context: NameContext,
   semantic: SemanticMap = undefined,
+  resource = false,
 ): { path: string; before: string; after: string }[] {
   if (equal(a, b)) return []
   const path = segments.join('.')
-  if (depth >= MAX_DEPTH || RESOURCE_PATH.test(path))
-    return [{ path, before: summary(a, path, context), after: summary(b, path, context) }]
+  if (depth >= MAX_DEPTH || resource)
+    return [{ path, before: summary(a, context, resource), after: summary(b, context, resource) }]
   if (Array.isArray(a) || Array.isArray(b)) {
     if (!Array.isArray(a) || !Array.isArray(b))
-      return [{ path, before: summary(a, path, context), after: summary(b, path, context) }]
+      return [{ path, before: summary(a, context), after: summary(b, context) }]
     const last = segments[segments.length - 1]
     if (last === labels.children)
-      return [{ path, before: summary(a, path, context), after: summary(b, path, context) }]
+      return [{ path, before: summary(a, context), after: summary(b, context) }]
     const left = identifyArray(a), right = identifyArray(b)
     if (left && right && left.ids.length === right.ids.length && left.ids.every(id => right.byId.has(id))) {
       const changes: { path: string; before: string; after: string }[] = []
@@ -282,7 +283,7 @@ function changedFields(
     const keys = [...new Set([...Object.keys(aa), ...Object.keys(bb)])].filter(key =>
       !INTERNAL_KEYS.has(key) && !(bothSolid && key === 'stops'))
     if (keys.length > MAX_PLAIN_KEYS && semantic === undefined && !segments.includes(labels.designSystem))
-      return [{ path, before: summary(a, path, context), after: summary(b, path, context) }]
+      return [{ path, before: summary(a, context), after: summary(b, context) }]
     const entries = keys
       .map(key => ({
         key,
@@ -297,10 +298,12 @@ function changedFields(
       [...segments, entry.label],
       depth + 1,
       context,
-      childSemantic(entry.key),
+      semantic ? undefined : childSemantic(entry.key),
+      // User-facing names and catalog IDs are not document resource fields.
+      !semantic && RESOURCE_FIELD.test(entry.key),
     ))
   }
-  return [{ path, before: summary(a, path, context), after: summary(b, path, context) }]
+  return [{ path, before: summary(a, context), after: summary(b, context) }]
 }
 
 // Keep parent links as id/index pairs so an unchanged node comparison never
@@ -455,7 +458,7 @@ function compare(
       }
     }
     const segments = [labels[field] ?? field]
-    for (const change of changedFields(before, after, segments, 0, context)) {
+    for (const change of changedFields(before, after, segments, 0, context, childSemantic(field), RESOURCE_FIELD.test(field))) {
       changes.push({ id, name, kind, field: change.path, before: change.before, after: change.after })
     }
   }

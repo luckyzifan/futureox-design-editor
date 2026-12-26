@@ -182,3 +182,24 @@ describe('importWebClipperIr (Web Clipper IR -> native DesignDocument)', () => {
     expect(() => importWebClipperIr({ version: 1, root: nodeTree })).toThrow(/depth exceeds limit/)
   })
 })
+
+it('rejects malformed clip, image scale and line height settings before emitting a document', () => {
+  const ir = sampleWebIr()
+  const withRoot = (patch: object) => importWebClipperIr({ ...ir, root: { ...ir.root, ...patch } })
+  expect(() => withRoot({ clipsContent:'false' })).toThrow(/clipsContent/)
+  expect(() => withRoot({ fills:[{type:'IMAGE', dataUri:TINY_PNG_DATA_URI, scaleMode:'unknown'}] })).toThrow(/scaleMode/)
+  expect(() => withRoot({children:[{type:'TEXT',name:'Label',x:0,y:0,width:120,height:24,characters:'Hello',
+    style:{fontSize:16,lineHeight:{value:32,unit:'UNKNOWN'}}}]})).toThrow(/lineHeight/)
+})
+
+it('retains explicit P3 colors while keeping ordinary hex colors in sRGB', () => {
+  const ir = sampleWebIr()
+  const { document } = importWebClipperIr({ ...ir, root:{...ir.root, fills:[
+    {type:'SOLID',color:'color(display-p3 1 0 0)'},{type:'SOLID',color:'#123456'},
+  ]} })
+  const root = document.nodes[document.pages[0].children[0]]
+  expect(document.colorManagement?.documentSpace).toBe('srgb')
+  expect(root.fills[0].color).toContain('display-p3')
+  expect(root.fills[1].color).toBe('#123456')
+  expect(importWebClipperIr(ir).document.colorManagement).toBeUndefined()
+})
