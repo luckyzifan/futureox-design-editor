@@ -12,7 +12,7 @@ import { NavigationRefinementScheduler, navigationRefinementBudgetMs } from './n
 import { navigationPreviewContinues, navigationPreviewScheduleKey } from './navigation-preview-schedule'
 import { reuseNavigationTiles } from './navigation-reuse'
 import { isOptInFlagEnabled } from './render-flag-policy'
-import { NativeMotionPreview, motionOverlayEmpty } from './NativeMotionPreview'
+import { NativeMotionPreview, motionChromeSupported } from './NativeMotionPreview'
 import { NavigationCost, ZoomDemand } from './navigation-cost'
 import { initializeKernelModule } from './module'
 import { shouldAllowTransientDeviceRecovery, shouldUseExactCpuFallback } from './cpu-fallback'
@@ -2308,9 +2308,7 @@ export function ProgressiveSurfaceImpl(
           }))
         }
       }
-      // When the visible view is already ready, finish its bounded leading
-      // edge in one interruptible worker batch. Submitting only one offscreen
-      // tile per superseded camera plan can starve the other edge rows.
+      // Deliver the bounded leading edge together to avoid starving edge rows.
       if (prefetch.protect && !missing.length) {
         if (rimMissing.length) await submitChunk(rimMissing)
         return
@@ -2326,8 +2324,6 @@ export function ProgressiveSurfaceImpl(
         // Keep the preparation worker available for the pointer-up outline.
         suppressPrefetch: props.hasLiveStroke,
         submit: async tiles => {
-          // Batch protocol/serialization overhead. The worker yields at every
-          // completed tile for latest poses and cancellation of stale cameras.
           const batch = import.meta.env.VITE_DESIGN_TILE_BATCH === '1' || nativeVisibleTiles && (cameraMoving || zooming) ? 1 : cameraMoving && !zooming ? 4 : 32
           // Rank globally before slicing, recheck residency in the mailbox.
           const ordered = paced || tiles.length <= batch ? tiles : orderVisibleWork(tiles)
@@ -4706,8 +4702,10 @@ export function ProgressiveSurfaceImpl(
       </div>
       {import.meta.env.VITE_DESIGN_SHARED_MOTION === '1' && residentDisplay && !hdrCompositing && !doc.colorManagement &&
         <NativeMotionPreview doc={doc} pageId={pageId} view={requestedView} width={width} height={height} dpr={dpr} rasterProfile={rasterProfile}
-          active={!!((cameraMoving || zooming) && !complete && !props.paused && props.visible !== false && !props.animation &&
-            motionOverlayEmpty(props.overlay?.commands) && !props.transparent && !props.grid && !props.pixelPreview && !props.checkerboard && !props.interaction?.active && !commandCamera)} />}
+          host={tilesHost} epoch={props.presentationEpoch} revision={contract.revision} settled={complete}
+          moving={!!(props.panGestureActive || navigationGesture.active || cameraMoving || zooming) && !commandCamera}
+          permitted={!props.paused && props.visible !== false && !props.animation && motionChromeSupported(props.overlay?.commands) &&
+            !props.transparent && !props.grid && !props.pixelPreview && !props.checkerboard && !props.interaction?.active && !props.interactionPreview} />}
       {!props.paused && !props.statusHidden && (!props.suppressLoadingPlaceholder || failure || retainedStatus) && <div
         className={`kernel-status ${failure ? 'error' : ''}`}
         role="status"

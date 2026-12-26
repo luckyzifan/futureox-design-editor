@@ -38,6 +38,12 @@ pub struct SurfaceRenderStats {
 }
 
 impl NativeGpu {
+    /// Observe the same device error boundary as a fresh surface composition
+    /// when presenting an already completed, immutable native surface.
+    pub fn validate_surface_replay(&self) -> Result<(), String> {
+        self.check_public_errors()
+    }
+
     /// Underlying `wgpu::Device` owned by this native GPU context.
     pub fn device(&self) -> &wgpu::Device {
         &self.device

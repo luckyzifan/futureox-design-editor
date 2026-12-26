@@ -1,3 +1,4 @@
+import { followNativeProjection } from './native-motion-projection'
 import { validColor } from '../color'
 import type { CanvasCamera } from '../canvas-camera'
 import { frameTransform, rasterCanvasCssSize } from './presentation'
@@ -303,6 +304,8 @@ export class CameraReprojection {
         x: shown.x, y: shown.y, zoom: shown.zoom, hasUnderlay, scaleOk, gapColor }
     }
     this.syncStageTransform(placed ? shown : undefined)
+    if (import.meta.env?.VITE_DESIGN_SHARED_MOTION === '1')
+      followNativeProjection(this.canvas, placed && allowed ? shown : undefined)
     this.displayedView = allowed && backing ? {...view} : undefined
     // A warm tile can add coverage with the same camera and CSS placement.
     if (placed && backing) this.history.show(backing, {view, width, height})
@@ -354,5 +357,7 @@ export class CameraReprojection {
     if (stage && stage.style.transform !== '') stage.style.transform = ''
     this.stagePose = undefined
   }
-  dispose() { this.pose = undefined; this.width = undefined; this.height = undefined; this.cachedStage = null; this.history.dispose(); this.cancelZoomJumpTask?.(); this.cancelZoomJumpTask = undefined; clearTimeout(this.zoomTimer);clearTimeout(this.zoomHold);this.zoomTimer=this.zoomHold=undefined;this.zooming=false;this.displayedView=undefined;this.heldRequest=undefined;this.heldOutward=false;this.heldCommandJump=false;this.displayedBacking=undefined;this.lastRawGapBackground=undefined;this.lastValidGapColor='#f5f5f5';this.gaps.forEach(gap => gap?.remove()); this.gaps = []; this.gapBoxes = []; this.gapColors = []; this.canvas.style.transform = ''; this.canvas.style.visibility = ''; this.canvas.style.imageRendering = ''; this.syncStageTransform() }
+  dispose() {
+    if (import.meta.env?.VITE_DESIGN_SHARED_MOTION === '1') followNativeProjection(this.canvas)
+    this.pose = undefined; this.width = undefined; this.height = undefined; this.cachedStage = null; this.history.dispose(); this.cancelZoomJumpTask?.(); this.cancelZoomJumpTask = undefined; clearTimeout(this.zoomTimer);clearTimeout(this.zoomHold);this.zoomTimer=this.zoomHold=undefined;this.zooming=false;this.displayedView=undefined;this.heldRequest=undefined;this.heldOutward=false;this.heldCommandJump=false;this.displayedBacking=undefined;this.lastRawGapBackground=undefined;this.lastValidGapColor='#f5f5f5';this.gaps.forEach(gap => gap?.remove()); this.gaps = []; this.gapBoxes = []; this.gapColors = []; this.canvas.style.transform = ''; this.canvas.style.visibility = ''; this.canvas.style.imageRendering = ''; this.syncStageTransform() }
 }

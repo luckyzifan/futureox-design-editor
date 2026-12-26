@@ -28,8 +28,18 @@ unsafe extern "C" fn js_addon_info(env: napi_env, _info: napi_callback_info) -> 
         let (handle_kind, probe_ready) = crate::dxgi_stub::platform_shared_surface_probe();
         unsafe {
             set_named_property(env, obj, "abi", create_string(env, "napi-v8")?)?;
-            set_named_property(env, obj, "platform", create_string(env, std::env::consts::OS)?)?;
-            set_named_property(env, obj, "arch", create_string(env, std::env::consts::ARCH)?)?;
+            set_named_property(
+                env,
+                obj,
+                "platform",
+                create_string(env, std::env::consts::OS)?,
+            )?;
+            set_named_property(
+                env,
+                obj,
+                "arch",
+                create_string(env, std::env::consts::ARCH)?,
+            )?;
             set_named_property(
                 env,
                 obj,
@@ -80,7 +90,12 @@ unsafe extern "C" fn js_create_session(env: napi_env, info: napi_callback_info) 
                 move || session::create_session(options_json),
                 |env, created| {
                     let obj = create_object(env)?;
-                    set_named_property(env, obj, "sessionId", create_f64(env, created.session_id as f64)?)?;
+                    set_named_property(
+                        env,
+                        obj,
+                        "sessionId",
+                        create_f64(env, created.session_id as f64)?,
+                    )?;
                     set_named_property(env, obj, "backend", create_string(env, &created.backend)?)?;
                     let adapter_val = match created.adapter {
                         Some(adapter) => {
@@ -299,10 +314,7 @@ unsafe extern "C" fn js_destroy_session(env: napi_env, info: napi_callback_info)
     }
 }
 
-unsafe extern "C" fn js_decode_forma_binary(
-    env: napi_env,
-    info: napi_callback_info,
-) -> napi_value {
+unsafe extern "C" fn js_decode_forma_binary(env: napi_env, info: napi_callback_info) -> napi_value {
     let res = (|| -> Result<napi_value, NapiError> {
         let (argc, argv) = unsafe { get_cb_args::<1>(env, info) }?;
         if argc < 1 {
@@ -330,10 +342,7 @@ unsafe extern "C" fn js_decode_forma_binary(
     }
 }
 
-unsafe extern "C" fn js_encode_forma_binary(
-    env: napi_env,
-    info: napi_callback_info,
-) -> napi_value {
+unsafe extern "C" fn js_encode_forma_binary(env: napi_env, info: napi_callback_info) -> napi_value {
     let res = (|| -> Result<napi_value, NapiError> {
         let (argc, argv) = unsafe { get_cb_args::<1>(env, info) }?;
         if argc < 1 {
@@ -524,10 +533,7 @@ unsafe extern "C" fn js_apply_interaction_transforms_binary(
     }
 }
 
-unsafe extern "C" fn js_compile_gpu_packet(
-    env: napi_env,
-    info: napi_callback_info,
-) -> napi_value {
+unsafe extern "C" fn js_compile_gpu_packet(env: napi_env, info: napi_callback_info) -> napi_value {
     let res = (|| -> Result<napi_value, NapiError> {
         let (argc, argv) = unsafe { get_cb_args::<2>(env, info) }?;
         if argc < 2 {
@@ -555,10 +561,7 @@ unsafe extern "C" fn js_compile_gpu_packet(
 
 /// Standard Node-API v8 module initializer resolved by Node 24 and Electron 44.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn napi_register_module_v1(
-    env: napi_env,
-    exports: napi_value,
-) -> napi_value {
+pub unsafe extern "C" fn napi_register_module_v1(env: napi_env, exports: napi_value) -> napi_value {
     let init = (|| -> Result<napi_value, NapiError> {
         unsafe {
             napi_add_env_cleanup_hook(env, Some(env_cleanup), ptr::null_mut());
@@ -580,7 +583,12 @@ pub unsafe extern "C" fn napi_register_module_v1(
             )?;
             export_function(env, exports, "compileGpuPacket", js_compile_gpu_packet)?;
             export_function(env, exports, "renderFrame", js_render_frame)?;
-            export_function(env, exports, "renderSharedTexture", js_render_shared_texture)?;
+            export_function(
+                env,
+                exports,
+                "renderSharedTexture",
+                js_render_shared_texture,
+            )?;
             export_function(
                 env,
                 exports,
@@ -729,7 +737,10 @@ mod tests {
 
         let full_frame = session::render_frame(full_sess.session_id, opts.clone(), 0.0).unwrap();
         let inc_frame = session::render_frame(inc_sess.session_id, opts.clone(), 0.0).unwrap();
-        assert_eq!(full_frame.rgba, inc_frame.rgba, "binary interaction transforms must match full reload pixel-for-pixel");
+        assert_eq!(
+            full_frame.rgba, inc_frame.rgba,
+            "binary interaction transforms must match full reload pixel-for-pixel"
+        );
 
         // Also verify JSON document patch updates fill color pixel-identically!
         let mut patched_node = doc_val["nodes"]["n0"].clone();
@@ -744,7 +755,10 @@ mod tests {
         session::load_document(full_sess.session_id, doc_val.to_string(), None).unwrap();
         let full_after = session::render_frame(full_sess.session_id, opts.clone(), 0.0).unwrap();
         let inc_after = session::render_frame(inc_sess.session_id, opts, 0.0).unwrap();
-        assert_eq!(full_after.rgba, inc_after.rgba, "incremental patch must match full reload pixel-for-pixel");
+        assert_eq!(
+            full_after.rgba, inc_after.rgba,
+            "incremental patch must match full reload pixel-for-pixel"
+        );
 
         // Verify JSON interaction transforms helper works too.
         assert!(
@@ -805,11 +819,41 @@ mod tests {
             Some((0, 1))
         );
         // Second render at identical dimensions reuses the exact idle slot!
-        let second = session::render_shared_texture(created.session_id, opts, 0.0).unwrap();
+        let second = session::render_shared_texture(created.session_id, opts.clone(), 0.0).unwrap();
+        assert_eq!(first.stats["scene_compiles"], 1);
+        assert_eq!(second.stats["scene_reuses"], 1);
+        assert_eq!(second.stats["scene_compiles"], 0);
+        assert_eq!(second.stats["submissions"], 0);
+        assert_ne!(first.handle_id, second.handle_id);
+        assert!(!session::release_shared_texture(
+            created.session_id,
+            first.handle_id
+        ));
         assert_eq!(second.io_surface_bytes, first.io_surface_bytes);
         assert!(session::release_shared_texture(
             created.session_id,
             second.handle_id
+        ));
+        let moved = session::render_shared_texture(created.session_id, opts.clone(), 3.0).unwrap();
+        assert_eq!(moved.stats["scene_compiles"], 1);
+        let pending =
+            session::render_shared_texture(created.session_id, opts.clone(), 3.0).unwrap();
+        assert_ne!(pending.io_surface_bytes, moved.io_surface_bytes);
+        assert_eq!(pending.stats["scene_compiles"], 1);
+        assert!(session::release_shared_texture(
+            created.session_id,
+            moved.handle_id
+        ));
+        assert!(session::release_shared_texture(
+            created.session_id,
+            pending.handle_id
+        ));
+        session::load_document(created.session_id, sample_doc(), None).unwrap();
+        let new_owner = session::render_shared_texture(created.session_id, opts, 3.0).unwrap();
+        assert_eq!(new_owner.stats["scene_compiles"], 1);
+        assert!(session::release_shared_texture(
+            created.session_id,
+            new_owner.handle_id
         ));
         // Resize evicts old idle slot and allocates new dimensions cleanly.
         let resized_opts = json!({
@@ -819,7 +863,8 @@ mod tests {
             "view": {"x": 0, "y": 0, "zoom": 1}
         })
         .to_string();
-        let resized = session::render_shared_texture(created.session_id, resized_opts, 0.0).unwrap();
+        let resized =
+            session::render_shared_texture(created.session_id, resized_opts, 0.0).unwrap();
         assert_eq!(resized.width, 128);
         assert_eq!(resized.height, 96);
         assert_eq!(

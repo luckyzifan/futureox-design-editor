@@ -1,0 +1,13 @@
+/* The immutable motion surface contains only artwork. Reuse the editor's
+   existing title hit targets, typography, section chips and grid geometry.
+   GPU-owned chrome resumes synchronously when the motion layer hides. */
+.canvas [data-native-motion-grid="1"] {
+  display: none;
+}
+.canvas[data-native-motion-active="1"] svg.stage [data-native-motion-grid="1"] {
+  display: inline;
+}
+.canvas[data-native-motion-active="1"] svg.stage [data-frame-title],
+.canvas[data-native-motion-active="1"] svg.stage [data-section-chip] {
+  opacity: 1;
+}

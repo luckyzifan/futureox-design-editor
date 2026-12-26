@@ -155,8 +155,8 @@ fn read_bounded_font(path: &str) -> Result<Vec<u8>, NapiError> {
             "Font exceeds 32 MiB budget",
         ));
     }
-    let bytes = std::fs::read(&pb)
-        .map_err(|e| NapiError::new(format!("Could not read font file: {e}")))?;
+    let bytes =
+        std::fs::read(&pb).map_err(|e| NapiError::new(format!("Could not read font file: {e}")))?;
     if bytes.len() as u64 > MAX_FONT_BYTES {
         return Err(NapiError::with_code(
             "INVALID_ARGUMENT",
@@ -213,7 +213,19 @@ fn acquire_gpu(backends: Backends, fallback: bool) -> Result<Option<NativeGpu>, 
     }
 }
 
+#[cfg(target_os = "macos")]
+#[derive(PartialEq)]
+struct SharedFrameKey {
+    lineage: (u64, bool, bool),
+    request: String,
+    pan: u64,
+    format: SharedPixelFormat,
+    unpremultiply: bool,
+}
+
 struct WorkerState {
+    #[cfg(target_os = "macos")]
+    last_surface: Option<(SharedFrameKey, u64)>,
     gpu: Option<NativeGpu>,
     backend_name: String,
     cpu_tiled: bool,
@@ -233,7 +245,11 @@ struct WorkerState {
 }
 
 impl WorkerState {
-    fn handle_load(&mut self, document_json: &str, extra_font: Option<&[u8]>) -> Result<(), NapiError> {
+    fn handle_load(
+        &mut self,
+        document_json: &str,
+        extra_font: Option<&[u8]>,
+    ) -> Result<(), NapiError> {
         let mut engine = Engine::new();
         engine.fonts.enable_local_sketch_ui();
         engine.fonts.enable_local_source_fonts();
@@ -277,11 +293,17 @@ impl WorkerState {
 
     fn handle_apply_document_patch(&mut self, patch_json: &str) -> Result<PatchOutput, NapiError> {
         let engine = self.engine.as_mut().ok_or_else(|| {
-            NapiError::with_code("NO_DOCUMENT", "Patch requested before a document was loaded")
+            NapiError::with_code(
+                "NO_DOCUMENT",
+                "Patch requested before a document was loaded",
+            )
         })?;
         let patch: futureox_design_kernel::editing::DocumentPatch =
             futureox_design_kernel::scene_store::parse_json_str(patch_json).map_err(|e| {
-                NapiError::with_code("INVALID_ARGUMENT", format!("Invalid document patch JSON: {e}"))
+                NapiError::with_code(
+                    "INVALID_ARGUMENT",
+                    format!("Invalid document patch JSON: {e}"),
+                )
             })?;
         let damage = engine
             .apply_document_patch_with_damage(&patch)
@@ -384,10 +406,17 @@ impl WorkerState {
         engine: &Engine,
         options_json: &str,
         pan: f64,
-    ) -> Result<(futureox_design_kernel::RenderOptions, Option<Vec<[f64; 4]>>, serde_json::Value), NapiError>
-    {
-        let raw_val: serde_json::Value = serde_json::from_str(options_json)
-            .map_err(|e| NapiError::with_code("INVALID_ARGUMENT", format!("Invalid options JSON: {e}")))?;
+    ) -> Result<
+        (
+            futureox_design_kernel::RenderOptions,
+            Option<Vec<[f64; 4]>>,
+            serde_json::Value,
+        ),
+        NapiError,
+    > {
+        let raw_val: serde_json::Value = serde_json::from_str(options_json).map_err(|e| {
+            NapiError::with_code("INVALID_ARGUMENT", format!("Invalid options JSON: {e}"))
+        })?;
         let damage: Option<Vec<[f64; 4]>> = match raw_val.get("damage") {
             Some(v) if !v.is_null() => Some(
                 serde_json::from_value(v.clone())
@@ -395,7 +424,9 @@ impl WorkerState {
             ),
             _ => None,
         };
-        let mut options = engine.parse_options(raw_val.clone()).map_err(NapiError::new)?;
+        let mut options = engine
+            .parse_options(raw_val.clone())
+            .map_err(NapiError::new)?;
         serve_protocol::rgba_bytes(options.width.into(), options.height.into())
             .map_err(NapiError::new)?;
         if pan != 0.0 {
@@ -410,7 +441,10 @@ impl WorkerState {
         pan: f64,
     ) -> Result<FrameOutput, NapiError> {
         let engine = self.engine.as_mut().ok_or_else(|| {
-            NapiError::with_code("NO_DOCUMENT", "Frame requested before a document was loaded")
+            NapiError::with_code(
+                "NO_DOCUMENT",
+                "Frame requested before a document was loaded",
+            )
         })?;
         let (options, damage, _raw) = Self::parse_frame_request(engine, options_json, pan)?;
         let mut scene_compiles = None;
@@ -474,7 +508,8 @@ impl WorkerState {
             stats["tiles_cached"] = json!(tiled.tiles_cached);
             stats["full_frames"] = json!(tiled.full_frames);
             stats["exact_viewport_reused_frames"] = json!(tiled.exact_viewport_reused_frames);
-            stats["exact_viewport_rasterised_frames"] = json!(tiled.exact_viewport_rasterised_frames);
+            stats["exact_viewport_rasterised_frames"] =
+                json!(tiled.exact_viewport_rasterised_frames);
         } else {
             stats["frames"] = json!(self.frames);
             stats["unchanged_frames"] = json!(self.unchanged_frames);
@@ -511,47 +546,90 @@ impl WorkerState {
             )
         })?;
         let engine = self.engine.as_mut().ok_or_else(|| {
-            NapiError::with_code("NO_DOCUMENT", "Frame requested before a document was loaded")
+            NapiError::with_code(
+                "NO_DOCUMENT",
+                "Frame requested before a document was loaded",
+            )
         })?;
-        let (options, _damage, _raw) = Self::parse_frame_request(engine, options_json, pan)?;
-        let compile_started = Instant::now();
-        let scene = engine.compile_gpu(&options).map_err(NapiError::new)?;
-        let compile_ms = compile_started.elapsed().as_secs_f64() * 1000.0;
-
+        let (options, damage, _raw) = Self::parse_frame_request(engine, options_json, pan)?;
         // Verified against Electron 44.7.0 macOS Metal sharedTexture import:
         // RGBA8Unorm IOSurface (`'RGBA'`, premultiplied) matches `design-gpu`'s
         // native `Rgba8Unorm` output directly, hitting zero-shader
         // `copy_texture_to_texture` DMA blit on SDR frames with 0-diff pixel
         // parity and faster cold start than BGRA swizzle blits.
-        let pixel_format = match std::env::var("FUTUREOX_SHARED_TEXTURE_FORMAT").ok().as_deref() {
+        let pixel_format = match std::env::var("FUTUREOX_SHARED_TEXTURE_FORMAT")
+            .ok()
+            .as_deref()
+        {
             Some("bgra") => SharedPixelFormat::Bgra,
             _ => SharedPixelFormat::Rgba,
         };
         let unpremultiply = env_truthy("FUTUREOX_SHARED_TEXTURE_UNPREMUL");
 
         let pool = &mut self.shared_pool;
-        let mut present_error: Option<(String, String)> = None;
-        let render_result = gpu.render_to_surface(&scene, |device, queue, texture, info| {
-            match pool.present(device, queue, texture, info, pixel_format, unpremultiply) {
-                Ok(presented) => Ok(presented),
-                Err((code, msg)) => {
-                    present_error = Some((code, msg.clone()));
-                    Err(msg)
-                }
+        let previous = self.last_surface.take();
+        let key = engine
+            .gpu_scene_lineage()
+            .filter(|_| damage.is_none() && options_json.len() <= 4096)
+            .map(|lineage| SharedFrameKey {
+                lineage,
+                request: options_json.to_owned(),
+                pan: pan.to_bits(),
+                format: pixel_format,
+                unpremultiply,
+            });
+        let replay = match (key.as_ref(), previous) {
+            (Some(current), Some((old, lease))) if *current == old => {
+                gpu.validate_surface_replay().map_err(NapiError::new)?;
+                pool.replay_released(lease)
+                    .map_err(|(code, msg)| NapiError::with_code(code, msg))?
             }
-        });
-        let (presented, s_stats) = match render_result {
-            Ok(pair) => pair,
-            Err(err) => {
-                if let Some((code, msg)) = present_error {
-                    return Err(NapiError::with_code(code, msg));
-                }
-                return Err(NapiError::new(err));
-            }
+            _ => None,
         };
+        let reused = replay.is_some();
+        let (presented, s_stats, compile_ms) = if let Some(surface) = replay {
+            let stats = futureox_design_gpu::SurfaceRenderStats {
+                width: surface.width,
+                height: surface.height,
+                draw_calls: 0,
+                submissions: 0,
+                passes: 0,
+                peak_texture_bytes: 0,
+                render_ms: 0.,
+                encode_ms: 0.,
+                present_ms: 0.,
+            };
+            (surface, stats, 0.)
+        } else {
+            let compile_started = Instant::now();
+            let scene = engine.compile_gpu(&options).map_err(NapiError::new)?;
+            let compile_ms = compile_started.elapsed().as_secs_f64() * 1000.;
+            let mut present_error: Option<(String, String)> = None;
+            let render_result = gpu.render_to_surface(&scene, |device, queue, texture, info| {
+                match pool.present(device, queue, texture, info, pixel_format, unpremultiply) {
+                    Ok(presented) => Ok(presented),
+                    Err((code, msg)) => {
+                        present_error = Some((code, msg.clone()));
+                        Err(msg)
+                    }
+                }
+            });
+            let rendered = match render_result {
+                Ok(pair) => pair,
+                Err(err) => {
+                    if let Some((code, msg)) = present_error {
+                        return Err(NapiError::with_code(code, msg));
+                    }
+                    return Err(NapiError::new(err));
+                }
+            };
 
+            (rendered.0, rendered.1, compile_ms)
+        };
+        self.last_surface = key.map(|k| (k, presented.handle_id));
         self.frames += 1;
-        self.full_frames += 1;
+        self.full_frames += usize::from(!reused);
+        self.unchanged_frames += usize::from(reused);
         self.total_render_ms += s_stats.render_ms;
         let gpu_memory = serde_json::to_value(engine.gpu_memory_breakdown())
             .map_err(|e| NapiError::new(e.to_string()))?;
@@ -566,6 +644,8 @@ impl WorkerState {
             "tiles_cached": self.tiles_cached,
             "render_ms": self.total_render_ms,
             "last_render_ms": s_stats.render_ms,
+            "scene_compiles": usize::from(!reused),
+            "scene_reuses": usize::from(reused),
             "compile_ms": compile_ms,
             "encode_ms": s_stats.encode_ms,
             "present_ms": s_stats.present_ms,
@@ -601,7 +681,10 @@ impl WorkerState {
 
     fn handle_stats(&self) -> Result<serde_json::Value, NapiError> {
         let engine = self.engine.as_ref().ok_or_else(|| {
-            NapiError::with_code("NO_DOCUMENT", "Stats requested before a document was loaded")
+            NapiError::with_code(
+                "NO_DOCUMENT",
+                "Stats requested before a document was loaded",
+            )
         })?;
         let gpu_memory = serde_json::to_value(engine.gpu_memory_breakdown())
             .map_err(|e| NapiError::new(e.to_string()))?;
@@ -628,8 +711,9 @@ impl WorkerState {
 
 pub fn create_session(options_json: Option<String>) -> Result<CreatedSessionInfo, NapiError> {
     let opts: CreateSessionOptions = match options_json.as_deref() {
-        Some(raw) if !raw.trim().is_empty() => serde_json::from_str(raw)
-            .map_err(|e| NapiError::with_code("INVALID_ARGUMENT", format!("Invalid session options: {e}")))?,
+        Some(raw) if !raw.trim().is_empty() => serde_json::from_str(raw).map_err(|e| {
+            NapiError::with_code("INVALID_ARGUMENT", format!("Invalid session options: {e}"))
+        })?,
         _ => CreateSessionOptions::default(),
     };
     {
@@ -651,11 +735,13 @@ pub fn create_session(options_json: Option<String>) -> Result<CreatedSessionInfo
     let backend_str = if opts.cpu_only {
         "cpu"
     } else {
-        opts.backend.as_deref().unwrap_or(if cfg!(target_os = "macos") {
-            "metal"
-        } else {
-            "auto"
-        })
+        opts.backend
+            .as_deref()
+            .unwrap_or(if cfg!(target_os = "macos") {
+                "metal"
+            } else {
+                "auto"
+            })
     };
     let backends = match backend_str {
         "auto" => Backends::PRIMARY,
@@ -733,8 +819,16 @@ pub fn create_session(options_json: Option<String>) -> Result<CreatedSessionInfo
                 unchanged_frames: 0,
                 full_frames: 0,
                 shared_pool,
+                #[cfg(target_os = "macos")]
+                last_surface: None,
             };
             while let Ok(cmd) = cmd_rx.recv() {
+                // A new engine may reuse the same internal revision counter.
+                // Never replay across loads, edits, poses or other draw lanes.
+                #[cfg(target_os = "macos")]
+                if !matches!(&cmd, Command::RenderSharedTexture { .. }) {
+                    state.last_surface = None;
+                }
                 match cmd {
                     Command::Load {
                         document_json,
@@ -862,10 +956,7 @@ pub fn load_document(
         .map_err(|_| NapiError::with_code("SESSION_CLOSED", "Native render session closed"))?
 }
 
-pub fn apply_document_patch(
-    session_id: u64,
-    patch_json: String,
-) -> Result<PatchOutput, NapiError> {
+pub fn apply_document_patch(session_id: u64, patch_json: String) -> Result<PatchOutput, NapiError> {
     let tx = sender_for(session_id)?;
     let (reply_tx, reply_rx) = mpsc::sync_channel(1);
     tx.send(Command::ApplyDocumentPatch {
@@ -912,10 +1003,7 @@ pub fn apply_interaction_transforms_binary(
         .map_err(|_| NapiError::with_code("SESSION_CLOSED", "Native render session closed"))?
 }
 
-pub fn compile_gpu_packet(
-    session_id: u64,
-    options_json: String,
-) -> Result<Vec<u8>, NapiError> {
+pub fn compile_gpu_packet(session_id: u64, options_json: String) -> Result<Vec<u8>, NapiError> {
     let tx = sender_for(session_id)?;
     let (reply_tx, reply_rx) = mpsc::sync_channel(1);
     tx.send(Command::CompileGpuPacket {
@@ -1004,7 +1092,11 @@ pub fn destroy_session(session_id: u64) -> Result<(), NapiError> {
     #[cfg(target_os = "macos")]
     handle.releaser.clear_all();
     let (reply_tx, reply_rx) = mpsc::sync_channel(1);
-    if handle.tx.send(Command::Shutdown { reply: reply_tx }).is_ok() {
+    if handle
+        .tx
+        .send(Command::Shutdown { reply: reply_tx })
+        .is_ok()
+    {
         let _ = reply_rx.recv_timeout(Duration::from_secs(5));
     }
     if let Some(thread) = handle.thread.take() {
@@ -1035,8 +1127,9 @@ pub fn render_cpu_rgba(
         engine.fonts.install_platform_fallbacks_json(&spec);
     }
     engine.load_document(&doc_json).map_err(NapiError::new)?;
-    let raw_opts: serde_json::Value = serde_json::from_str(&options_json)
-        .map_err(|e| NapiError::with_code("INVALID_ARGUMENT", format!("Invalid options JSON: {e}")))?;
+    let raw_opts: serde_json::Value = serde_json::from_str(&options_json).map_err(|e| {
+        NapiError::with_code("INVALID_ARGUMENT", format!("Invalid options JSON: {e}"))
+    })?;
     let options = engine.parse_options(raw_opts).map_err(NapiError::new)?;
     serve_protocol::rgba_bytes(options.width.into(), options.height.into())
         .map_err(NapiError::new)?;

@@ -70,13 +70,13 @@ test('another preview cannot replace the current surface or shut down its sessio
  expect(a.canvas.hidden).toBe(true)
 })
 
-test('an empty owner map has no chrome, but real overlays must never be covered by a native preview', async()=>{
- const {motionOverlayEmpty}=await import('./NativeMotionPreview')
- expect(motionOverlayEmpty({pixelGrid:false,labels:[],transforms:{}})).toBe(true)
- expect(motionOverlayEmpty({pixelGrid:false,transforms:{a:[1,0,0,1,0,0]}})).toBe(false)
- expect(motionOverlayEmpty({pixelGrid:true})).toBe(false)
- expect(motionOverlayEmpty({pixelGrid:false,measurements:[{from:{x:0,y:0},to:{x:1,y:1}}]})).toBe(false)
- expect(motionOverlayEmpty({pixelGrid:false,selection:{corners:[],handles:false}})).toBe(false)
+test('only chrome with a synchronized SVG owner may be projected', async()=>{
+ const {motionChromeSupported}=await import('./NativeMotionPreview')
+ expect(motionChromeSupported({pixelGrid:false,labels:[],transforms:{}})).toBe(true)
+ expect(motionChromeSupported({pixelGrid:false,transforms:{a:[1,0,0,1,0,0]}})).toBe(false)
+ expect(motionChromeSupported({pixelGrid:true})).toBe(true)
+ expect(motionChromeSupported({pixelGrid:false,measurements:[{from:{x:0,y:0},to:{x:1,y:1}}]})).toBe(false)
+ expect(motionChromeSupported({pixelGrid:false,selection:{corners:[],handles:false}})).toBe(false)
 })
 
 test('a native overscan reply follows the newest covered pan without publishing an obsolete camera',async()=>{
