@@ -27,10 +27,48 @@ const EXACT_TEXTURE: usize = EXACT_TEXTURE_NORMAL + 1;
 const EXACT_ANALYTIC_GLASS: usize = EXACT_TEXTURE + 1;
 const DEVICE_RESOLVE: usize = EXACT_ANALYTIC_GLASS + 1;
 pub(super) const SLOTS: usize = DEVICE_RESOLVE + 1;
-#[derive(Clone)]
 pub(super) struct Sources {
     pub float: Cow<'static, str>,
     pub byte: Cow<'static, str>,
+}
+
+// Windows specializes float and byte passes directly from the source.
+// Parse a full module only for generic composition or a fused plane entry.
+pub(super) struct Programs {
+    sources: Sources,
+    full: [std::cell::OnceCell<wgpu::ShaderModule>; 2],
+}
+
+impl Programs {
+    pub(super) fn new(device: &wgpu::Device, sources: Sources) -> Self {
+        let programs = Self {
+            sources,
+            full: Default::default(),
+        };
+        if !cfg!(windows) {
+            programs.full(device, false);
+            programs.full(device, true);
+        }
+        programs
+    }
+
+    pub(super) fn full(&self, device: &wgpu::Device, byte: bool) -> &wgpu::ShaderModule {
+        self.full[usize::from(byte)].get_or_init(|| {
+            let source = if byte {
+                &self.sources.byte
+            } else {
+                &self.sources.float
+            };
+            device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(if byte {
+                    "Byte-surface vector program"
+                } else {
+                    "Shared self-developed vector WGSL"
+                }),
+                source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(source)),
+            })
+        })
+    }
 }
 
 pub(super) fn sources(
@@ -79,6 +117,7 @@ pub(super) fn sources(
         let fxc = dx12 && compiler == Some("fxc");
         if fxc {
             fxc_samples(sources.float.to_mut())?;
+            fxc_materials(sources.float.to_mut())?;
             compact_area(&mut area)?;
         }
         compact_filter(&mut filter, fxc)?;
@@ -153,7 +192,7 @@ fn slot(mode: usize, u: &[f32; 256]) -> usize {
         16 if gradient => GRADIENT_MASKED,
         2 if u[28] == 0. => SOLID,
         16 if u[28] == 0. => SOLID_MASKED,
-        34 if u[240] == 1. => EXACT_ANALYTIC_GLASS,
+        34 if u[240] == 1. && u[46] == 3. && u[47] == 8. => EXACT_ANALYTIC_GLASS,
         8 if u[240] == 1. && u[42] > 0.5 && u[46] == 0. => EXACT_TEXTURE_NORMAL,
         8 if u[240] == 1. && u[42] > 0.5 => EXACT_TEXTURE,
         8 if u[42] > 0.5 && u[46] == 0. => TEXTURE_NORMAL,
@@ -309,6 +348,12 @@ fn specialize(source: &str, mode: usize, slot: usize) -> Result<String, &'static
     let (body, after) = take_block(&source[first..])?;
     let mut out = String::from(&source[..first]);
     match slot {
+        EXACT_ANALYTIC_GLASS if source.contains("fn fxcExactGlass(") => {
+            if mode != 34 || !body.contains("if(mode==34){return analyticGlass(p);}") {
+                return Err(INVALID);
+            }
+            out.push_str("return fxcExactGlass(p);");
+        }
         TEXTURE_NORMAL | TEXTURE | EXACT_TEXTURE_NORMAL | EXACT_TEXTURE
             if body.contains("if(mode==8&&u(10).z>0.5){return materialTexture(p);}") =>
         {
@@ -473,6 +518,17 @@ fn compact_ray_pair(source: &mut String) -> Result<(), &'static str> {
 
 fn fxc_samples(source: &mut String) -> Result<(), &'static str> {
     compact_ray_pair(source)?;
+    // A dynamic vector store inside a second sampling loop forces FXC to
+    // unroll the entire outer loop (X3511). Keep it a masked register write.
+    let start = source
+        .find("rgba[i]=bsBilinearWithWeights(")
+        .ok_or(INVALID)?;
+    let end = start + source[start..].find(';').ok_or(INVALID)?;
+    let sample = &source[start + "rgba[i]=".len()..end];
+    source.replace_range(
+        start..end,
+        &format!("rgba=select(rgba,vec4<f32>({sample}),vec4<bool>(i==0u,i==1u,i==2u,i==3u))"),
+    );
     // The optional short accumulators are only fast paths. FXC expands
     // their complete arithmetic at every call site, even on untaken paths.
     let first = source.find("fn bsBilinearWithWeights(").ok_or(INVALID)?;
@@ -520,24 +576,75 @@ fn fxc_samples(source: &mut String) -> Result<(), &'static str> {
     Ok(())
 }
 
+// These substitutions only apply to FXC float programs. Retain the original
+// field decoding, same-ray predicate and exact scalar arithmetic. Include
+// both replacements in the source fingerprint used for pipeline caching.
+fn fxc_materials(source: &mut String) -> Result<(), &'static str> {
+    if !source.contains("const BYTE_SURFACE:bool=false;") {
+        return Err(INVALID);
+    }
+    let texture = source.find("fn materialTexture(").ok_or(INVALID)?;
+    let start = texture + source[texture..].find('{').ok_or(INVALID)? + 1;
+    let (body, _) = take_block(&source[start..])?;
+    if body.matches("materialSample(").count() != 2
+        || !body.contains("mulRN(materialRoot5(original.a),materialRoot5(first.a))")
+        || !body.contains("return textureBlendPixel(original,original);")
+    {
+        return Err(INVALID);
+    }
+    source.replace_range(
+        start..start + body.len(),
+        include_str!("../dx12/fxc-texture.wgsl"),
+    );
+    let glass = source.find("fn analyticGlass(").ok_or(INVALID)?;
+    let start = glass + source[glass..].find('{').ok_or(INVALID)? + 1;
+    let (body, _) = take_block(&source[start..])?;
+    let (field, rays) = body.split_once("var sharedRay:").ok_or(INVALID)?;
+    if !field.contains("let sameRay:")
+        || !rays.contains("opticalRayChannelAlpha(")
+        || !rays.contains("result=applyGlassTint(result);")
+    {
+        return Err(INVALID);
+    }
+    let specialized = format!(
+        "fn fxcExactGlass(p:vec2<f32>)->vec4<f32>{{{field}\n{}\n}}\n",
+        include_str!("../dx12/fxc-glass.wgsl")
+    );
+    source.insert_str(glass, &specialized);
+    Ok(())
+}
+
 fn compact_filter(source: &mut String, fxc: bool) -> Result<(), &'static str> {
+    if fxc {
+        // No constant unrolling of wide integer multiplication and 24-bit
+        // long division. The same host supplies 9 terms and 19 limbs here.
+        let rf = source.find("fn rfChannel(").ok_or(INVALID)?;
+        for (fixed, dynamic) in [
+            ("part<4u;", "part<min(u32(u(63).z),4u);"),
+            ("stage<2u;", "stage<min(u32(u(63).z),2u);"),
+            ("bit:i32=23;", "bit:i32=i32(u(63).w)+4;"),
+        ] {
+            let at = rf + source[rf..].find(fixed).ok_or(INVALID)?;
+            source.replace_range(at..at + fixed.len(), dynamic);
+        }
+    }
     let first = source
         .find("return vec4<f32>(exactFilterChannel(")
         .ok_or(INVALID)?;
     let end = first + source[first..].find(';').ok_or(INVALID)? + 1;
     // FXC inlines the complete certificate and its exact fallback into a
     // single enormous program. Directly use the same exact reduction there.
-    let channel = if fxc {
-        "rfChannel"
+    let store = if fxc {
+        "rgba=select(rgba,vec4<f32>(rfChannel(point,axis,i)),vec4<bool>(i==0u,i==1u,i==2u,i==3u));"
     } else {
-        "exactFilterChannel"
+        "rgba[i]=exactFilterChannel(point,axis,i);"
     };
     source.replace_range(
         first..end,
         &format!(
             "var rgba=vec4<f32>(0);
  for(var i=0u;i<min(u32(u(63).z),4u);i++){{
-  rgba[i]={channel}(point,axis,i);
+  {store}
  }}
  return rgba;"
         ),
@@ -547,23 +654,19 @@ fn compact_filter(source: &mut String, fxc: bool) -> Result<(), &'static str> {
 
 impl NativeGpu {
     pub(super) fn paint_slot(&self, mode: usize, u: &[f32; 256]) -> usize {
-        if self.windows_sources.is_some() {
-            slot(mode, u)
-        } else {
-            mode
-        }
+        if cfg!(windows) { slot(mode, u) } else { mode }
     }
 
     pub(super) fn paint_module(
         &self,
-        fallback: &wgpu::ShaderModule,
         byte: bool,
         mode: usize,
         slot: usize,
     ) -> Result<wgpu::ShaderModule, String> {
-        let Some(sources) = &self.windows_sources else {
-            return Ok(fallback.clone());
-        };
+        if !cfg!(windows) {
+            return Ok(self.programs.full(&self.device, byte).clone());
+        }
+        let sources = &self.programs.sources;
         let source = if byte { &sources.byte } else { &sources.float };
         let shader = specialize(source, mode, slot)?;
         let shader = reachable::paint_source(&shader).unwrap_or(shader);

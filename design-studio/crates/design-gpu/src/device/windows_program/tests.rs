@@ -60,6 +60,9 @@ fn cache_separates_command_variants_and_rejects_unsafe_point_sampling() {
     assert_eq!(slot(8, &u), 8);
     u[42] = 1.;
     assert_eq!(slot(8, &u), EXACT_TEXTURE_NORMAL);
+    assert_eq!(slot(34, &u), 34);
+    u[46] = 3.;
+    u[47] = 8.;
     assert_eq!(slot(34, &u), EXACT_ANALYTIC_GLASS);
     u[46] = 1.;
     assert_eq!(slot(8, &u), EXACT_TEXTURE);
@@ -215,6 +218,32 @@ fn ray_pair_requires_both_original_exact_calls() {
     validate(&source);
     let mut drift = original.replace("vec4<f32>(a.w,b.w,c.w,d.w)", "vec4<f32>(a.x,b.w,c.w,d.w)");
     assert!(compact_ray_pair(&mut drift).is_err());
+}
+
+#[test]
+fn only_fxc_float_materials_share_the_expensive_exact_calls() {
+    let (fxc, _, filter) = sources(true, Some("fxc"), false).unwrap();
+    assert!(filter.contains("bit:i32=i32(u(63).w)+4;"));
+    assert!(!filter.contains("rgba[i]=rfChannel("));
+    assert!(!fxc.float.contains("rgba[i]=bsBilinearWithWeights("));
+    let compact =
+        |mode, slot| reachable::paint_source(&specialize(&fxc.float, mode, slot).unwrap()).unwrap();
+    let glass = compact(34, EXACT_ANALYTIC_GLASS);
+    assert!(glass.contains("fn fxcExactGlass("));
+    assert!(!glass.contains("fn opticalRay("));
+    assert!(glass.contains("divideRN(result[i],weights)"));
+    assert!(glass.contains("fn bsBilinearWide("));
+    assert!(!compact(34, 34).contains("fn fxcExactGlass("));
+    let texture = compact(8, EXACT_TEXTURE_NORMAL);
+    assert_eq!(texture.matches("materialSample(").count(), 2);
+    assert_eq!(texture.matches("materialRoot5(").count(), 2);
+    assert!(texture.contains("fn bsBilinearWide("));
+    assert!(!fxc.byte.contains("fn fxcExactGlass("));
+    let (dxc, _, filter) = sources(true, Some("dynamic-dxc"), false).unwrap();
+    assert!(!dxc.float.contains("fn fxcExactGlass("));
+    assert!(!filter.contains("bit:i32=i32(u(63).w)+4;"));
+    let mut invalid = dxc.float.replace("var sharedRay:", "var other:");
+    assert!(fxc_materials(&mut invalid).is_err());
 }
 
 #[test]
