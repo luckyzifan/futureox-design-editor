@@ -1,4 +1,5 @@
 import type { Editor } from './engine'
+import { isProtectedPage } from './fig-document'
 import { allParents, scene } from './geometry'
 import { interactivePath } from './selection-hierarchy'
 import { emptySystem } from './design-system'
@@ -13,6 +14,7 @@ import { bytesToBase64, utf8ByteLength } from './shared/encoding'
 import { adler32, crc32 } from './shared/checksums'
 import { disabledOverrideFields } from './disabled-override-fields'
 import { isEffectivelyLocked } from './layer-lock'
+import { isNodeOnProtectedPage } from './protected-page-guard'
 import { sketchSourceDisabledFields } from './sketch-source-overrides'
 import { unbindNodeProperties } from './node-bindings'
 import { remapTextRunBindings } from './text'
@@ -1027,7 +1029,50 @@ function removeOverrideBinding(fields: Record<string, unknown> | undefined, bind
   else delete fields.bindings
 }
 
+function reconcileOverrideTextRuns(
+  nextOverride: Record<string, unknown>,
+  value: string,
+  sourceNode: DesignNode,
+): void {
+  const hasOverrideRuns = Object.hasOwn(nextOverride, 'textRuns')
+  const rawRuns = hasOverrideRuns ? nextOverride.textRuns : sourceNode.textRuns
+  const runs = Array.isArray(rawRuns) ? (rawRuns as NonNullable<DesignNode['textRuns']>) : undefined
+  const snapDown = graphemeBoundarySnapDown(value)
+  const kept: NonNullable<DesignNode['textRuns']> = []
+  const origins: number[] = []
+  if (runs?.length) {
+    for (let i = 0; i < runs.length; i++) {
+      const r = runs[i]
+      if (!r || typeof r !== 'object') continue
+      const start = snapDown(r.start)
+      const end = snapDown(r.end)
+      if (start < end) {
+        kept.push({ ...r, start, end })
+        origins.push(i)
+      }
+    }
+  }
+  if (hasOverrideRuns) {
+    if (kept.length) nextOverride.textRuns = kept
+    else if (sourceNode.textRuns?.length) nextOverride.textRuns = []
+    else delete nextOverride.textRuns
+  } else if (sourceNode.textRuns?.length) {
+    const unchanged = kept.length === sourceNode.textRuns.length &&
+      kept.every((r, i) => r.start === sourceNode.textRuns?.[i]?.start && r.end === sourceNode.textRuns?.[i]?.end)
+    if (!unchanged) nextOverride.textRuns = kept
+  }
+  const rawBindings = asPlainRecord(nextOverride.bindings)
+  if (rawBindings) {
+    const scratch = { bindings: { ...(rawBindings as Record<string, string>) } } as DesignNode
+    remapTextRunBindings(scratch, origins)
+    if (scratch.bindings && Object.keys(scratch.bindings).length) nextOverride.bindings = scratch.bindings
+    else delete nextOverride.bindings
+  }
+}
+
 function applyImageFillToNode(doc: DesignDocument, node: DesignNode, dataUrl: string) {
+  const uiMode = interfacePreference.getSnapshot().uiMode
+  const detachFigmaFillStyle = uiMode === 'figma' && !!node.styleRefs?.fills
   const existingIdx = findTopmostImageFillIndex(node.fills)
   if (existingIdx >= 0) {
     // A dataset image must not keep a previous video fill or the old image
@@ -1038,11 +1083,27 @@ function applyImageFillToNode(doc: DesignDocument, node: DesignNode, dataUrl: st
     const imgPaint = paint('#ffffff', 'image')
     imgPaint.image = dataUrl
     imgPaint.fit = 'cover'
-    node.fills = [...node.fills, imgPaint]
+    if (detachFigmaFillStyle) {
+      node.fills = [imgPaint]
+      if (node.bindings) {
+        for (const key of Object.keys(node.bindings)) {
+          if (key.startsWith('fills.')) delete node.bindings[key]
+        }
+        if (!Object.keys(node.bindings).length) delete node.bindings
+      }
+    } else {
+      node.fills = [...node.fills, imgPaint]
+    }
   }
   if (node.styleRefs?.fills) {
-    node.sketchLayerStyleOverridden = true
-    if (doc.schemaVersion < 26) doc.schemaVersion = 26 as typeof doc.schemaVersion
+    if (uiMode === 'figma') {
+      delete node.styleRefs.fills
+      if (!Object.keys(node.styleRefs).length) delete node.styleRefs
+      delete node.sketchLayerStyleOverridden
+    } else {
+      node.sketchLayerStyleOverridden = true
+      if (doc.schemaVersion < 26) doc.schemaVersion = 26 as typeof doc.schemaVersion
+    }
   }
 }
 
@@ -1141,7 +1202,7 @@ function collectTemplateTargets(
             ...(prefix ? { propOwnerKey: prefix } : {}),
             sourceRoots: roots, sourceNode: child,
           })
-        } else if (['rectangle', 'ellipse', 'polygon', 'star', 'frame', 'group', 'vector'].includes(child.kind)) {
+        } else if (!child.instance && ['rectangle', 'ellipse', 'polygon', 'star', 'frame', 'group', 'vector'].includes(child.kind)) {
           if (child.fills.some(fill => fill.kind === 'image') || /avatar|photo|image|cover|thumb|头像|封面|图/i.test(child.name)) {
             imageLayers.push({ key, name: child.name, sourceRoots: roots, sourceNode: child })
           }
@@ -1202,18 +1263,23 @@ function collectTemplateTargets(
   return { textLayers, imageLayers }
 }
 
-function matchRecordFieldForLayer(record: Record<string, string>, layerName: string, excludeField?: string): string | undefined {
+function matchRecordFieldKeyForLayer(record: Record<string, string>, layerName: string, excludeField?: string): string | undefined {
   const lower = layerName.trim().toLowerCase()
   if (!lower) return undefined
-  for (const [k, v] of Object.entries(record)) {
+  for (const k of Object.keys(record)) {
     if (fieldExcludedBy(k, excludeField)) continue
-    if (fieldMatchesLayer(k, lower)) return v
+    if (fieldMatchesLayer(k, lower)) return k
   }
-  for (const [k, v] of Object.entries(record)) {
+  for (const k of Object.keys(record)) {
     if (fieldExcludedBy(k, excludeField)) continue
-    if (fieldContainsLayer(k, lower)) return v
+    if (fieldContainsLayer(k, lower)) return k
   }
   return undefined
+}
+
+function matchRecordFieldForLayer(record: Record<string, string>, layerName: string, excludeField?: string): string | undefined {
+  const key = matchRecordFieldKeyForLayer(record, layerName, excludeField)
+  return key !== undefined ? record[key] : undefined
 }
 
 function imageFillStack(base: readonly Paint[] | undefined, dataUrl: string): Paint[] {
@@ -1255,6 +1321,7 @@ function applyDatasetItemToNode(
       if (value === undefined || isImageDataUri(value) || targetFieldDisabled(doc, layer, 'stringValue')) return false
       const nextOverride: Record<string, unknown> = { ...overrides[layer.key], text: value }
       removeOverrideBinding(nextOverride, 'text')
+      reconcileOverrideTextRuns(nextOverride, value, layer.sourceNode)
       overrides[layer.key] = nextOverride
       if (layer.propId) {
         const propBindingPath = componentPropertyBindingPath(layer.propId)
@@ -1369,32 +1436,47 @@ function applyDatasetItemToNode(
     // image onto the frame itself made every child fill dead code.
     if (!record && isImageDataUri(rawItem) && target.children.length) {
       const slots: DesignNode[] = []
+      const instances: DesignNode[] = []
       const collect = (id: string) => {
         const child = doc.nodes[id]
-        if (!child || child.locked || child.instanceOrigin || child.instance) return
+        if (!child || child.locked || child.instanceOrigin) return
+        if (child.instance) {
+          instances.push(child)
+          return
+        }
         if (['rectangle', 'ellipse', 'polygon', 'star', 'vector'].includes(child.kind)) slots.push(child)
         child.children.forEach(collect)
       }
       target.children.forEach(collect)
       const slot = slots.find(layer => layer.fills.some(fill => fill.kind === 'image'))
         ?? slots.find(layer => /avatar|photo|image|cover|thumb|头像|封面|图片/i.test(layer.name))
-        ?? (slots.length === 1 ? slots[0] : undefined)
-      if (!slot) return false
-      applyImageFillToNode(doc, slot, rawItem)
-      return true
+        ?? (slots.length === 1 && !instances.length ? slots[0] : undefined)
+      if (slot) {
+        applyImageFillToNode(doc, slot, rawItem)
+        return true
+      }
+      for (const inst of instances) {
+        if (applyDatasetItemToNode(doc, inst, dataset, pickIndex, explicitField)) return true
+      }
+      return false
     }
     if (record && target.children.length > 0) {
       let childChanged = false
       const textChildren: DesignNode[] = []
       const imageChildren: DesignNode[] = []
+      const instanceChildren: DesignNode[] = []
       const collect = (id: string) => {
         const ch = doc.nodes[id]
         if (!ch || ch.instanceOrigin || ch.locked) return
+        if (ch.instance) {
+          instanceChildren.push(ch)
+          return
+        }
         if (ch.kind === 'text') textChildren.push(ch)
         else if (['rectangle', 'ellipse', 'polygon', 'star', 'frame', 'group', 'vector'].includes(ch.kind)) {
           if (ch.fills.some(fill => fill.kind === 'image') || /avatar|photo|image|cover|thumb|头像|封面|图/i.test(ch.name)) imageChildren.push(ch)
         }
-        if (!ch.instance) ch.children.forEach(collect)
+        ch.children.forEach(collect)
       }
       target.children.forEach(collect)
       const explicitValue = explicitField ? record[explicitField] : undefined
@@ -1426,6 +1508,16 @@ function applyDatasetItemToNode(
           childChanged = true
         }
       }
+      for (const inst of instanceChildren) {
+        if (applyDatasetItemToNode(doc, inst, dataset, pickIndex, explicitField)) {
+          childChanged = true
+        } else if (!explicitField) {
+          const instField = matchRecordFieldKeyForLayer(record, inst.name)
+          if (instField && applyDatasetItemToNode(doc, inst, dataset, pickIndex, instField)) {
+            childChanged = true
+          }
+        }
+      }
       if (childChanged) return true
     }
     // A container that matched none of its children must fail rather than
@@ -1444,11 +1536,26 @@ function applyDatasetItemToNode(
   return false
 }
 
+function selectionHasLockedTarget(doc: DesignDocument, rawIds: readonly string[], parents: ReadonlyMap<string, string>): boolean {
+  return rawIds.some(id => !!doc.nodes[id] && isEffectivelyLocked(doc, id, parents))
+}
+
+function selectionHasProtectedTarget(doc: DesignDocument, pageId: string, rawIds: readonly string[], parents: ReadonlyMap<string, string>): boolean {
+  if (isProtectedPage(doc, pageId)) return true
+  return rawIds.some(id => !!doc.nodes[id] && isNodeOnProtectedPage(doc, id, parents))
+}
+
 function orderedTargetIds(doc: DesignDocument, pageId: string, rawIds: string[]): string[] {
+  if (isProtectedPage(doc, pageId)) return []
   const parents = allParents(doc)
   const entries = new Map(scene(doc, pageId).map(e => [e.id, e.bounds]))
   return [...new Set(rawIds)]
-    .filter(id => entries.has(id) && !doc.nodes[id].instanceOrigin && interactivePath(doc, pageId, id, false, parents).length > 0)
+    .filter(id =>
+      entries.has(id) &&
+      !doc.nodes[id].instanceOrigin &&
+      !isNodeOnProtectedPage(doc, id, parents) &&
+      interactivePath(doc, pageId, id, false, parents).length > 0,
+    )
     .sort((a, b) => {
       const ba = entries.get(a)
       const bb = entries.get(b)
@@ -1459,6 +1566,9 @@ function orderedTargetIds(doc: DesignDocument, pageId: string, rawIds: string[])
 }
 
 const SKETCH_DATA_MESSAGES = Object.freeze({
+  readOnlyDocument: { 'zh-CN': '只读文档无法修改 Sketch Data', en: 'Cannot modify Sketch Data in a read-only document' },
+  protectedPage: { 'zh-CN': '受保护页面或外部组件库页面不允许修改 Sketch Data', en: 'Cannot modify Sketch Data on a protected or external library page' },
+  lockedSelection: { 'zh-CN': '所选图层包含已锁定图层，无法填充或修改数据', en: 'Selection contains a locked layer and cannot be updated with data' },
   datasetNotFound: { 'zh-CN': '未找到指定的本地数据集', en: 'The specified local dataset was not found' },
   selectEditableTargets: { 'zh-CN': '请先选择需要填充的文本、形状或组件实例图层', en: 'Select an editable text, shape, or component instance layer first' },
   incompatibleSelection: {
@@ -1485,7 +1595,11 @@ function sketchDataMessage(key: keyof typeof SKETCH_DATA_MESSAGES, locale?: 'zh-
 }
 
 export function canPopulateSketchDataSelection(editor: Editor): boolean {
+  if (editor.readOnly || editor.state.busy || editor.interactionActive) return false
   const { doc, page, selection } = editor.state
+  if (!selection.length || isProtectedPage(doc, page)) return false
+  const parents = editor.parentMap(doc)
+  if (selectionHasLockedTarget(doc, selection, parents) || selectionHasProtectedTarget(doc, page, selection, parents)) return false
   return orderedTargetIds(doc, page, selection).length > 0
 }
 
@@ -1500,10 +1614,18 @@ export function populateSketchData(
     locale?: 'zh-CN' | 'en'
   },
 ): { populated: number; dataset: SketchDataset } {
-  const dataset = getSketchDataset(editor.state.doc, options.datasetId, options.locale)
-  if (!dataset) throw new Error(sketchDataMessage('datasetNotFound', options.locale))
+  if (editor.readOnly) throw new Error(sketchDataMessage('readOnlyDocument', options.locale))
   const pageId = editor.state.page
   const requestedIds = options.targetIds !== undefined ? options.targetIds : editor.state.selection
+  const parents = editor.parentMap(editor.state.doc)
+  if (selectionHasProtectedTarget(editor.state.doc, pageId, requestedIds, parents)) {
+    throw new Error(sketchDataMessage('protectedPage', options.locale))
+  }
+  if (selectionHasLockedTarget(editor.state.doc, requestedIds, parents)) {
+    throw new Error(sketchDataMessage('lockedSelection', options.locale))
+  }
+  const dataset = getSketchDataset(editor.state.doc, options.datasetId, options.locale)
+  if (!dataset) throw new Error(sketchDataMessage('datasetNotFound', options.locale))
   const targets = orderedTargetIds(editor.state.doc, pageId, requestedIds)
   if (!targets.length) throw new Error(sketchDataMessage('selectEditableTargets', options.locale))
 
@@ -1570,6 +1692,10 @@ export function insertSketchData(
     locale?: 'zh-CN' | 'en'
   },
 ): { inserted: number; ids: string[]; dataset: SketchDataset } {
+  if (editor.readOnly) throw new Error(sketchDataMessage('readOnlyDocument', options.locale))
+  if (isProtectedPage(editor.state.doc, editor.state.page)) {
+    throw new Error(sketchDataMessage('protectedPage', options.locale))
+  }
   const dataset = getSketchDataset(editor.state.doc, options.datasetId, options.locale)
   if (!dataset) throw new Error(sketchDataMessage('datasetNotFound', options.locale))
   const poolSize = dataset.records?.length || dataset.items.length
@@ -1579,15 +1705,36 @@ export function insertSketchData(
   const record = dataset.records?.[pick % (dataset.records.length || 1)]
   const rawItem = dataset.items[pick % dataset.items.length] ?? ''
   const center = options.point ?? sketchDataInsertionCenter(editor)
+  const selectedField = options.field?.trim() || undefined
   const binding: SketchNodeDataBinding = {
     datasetId: dataset.id,
     order,
-    ...(options.field ? { field: options.field } : {}),
+    ...(selectedField ? { field: selectedField } : {}),
     cursor: order === 'sequential' ? 1 % poolSize : pick + 1,
   }
   const nodesToInsert: DesignNode[] = []
   let root: DesignNode
-  if (record) {
+  if (record && selectedField) {
+    const value = record[selectedField]
+    if (value === undefined) throw new Error(sketchDataMessage('noJsonFields', options.locale))
+    if (isImageDataUri(value)) {
+      const size = 160
+      const image = node('rectangle', center.x - size / 2, center.y - size / 2, size, size)
+      image.name = selectedField
+      image.fills = [{ ...paint('#ffffff', 'image'), image: value, fit: 'cover', visible: true }]
+      image.sketchData = binding
+      root = image
+      nodesToInsert.push(image)
+    } else {
+      const text = node('text', center.x - 120, center.y - 18, 240, 36)
+      text.name = selectedField
+      text.text = value
+      text.fontSize = 16
+      text.sketchData = binding
+      root = text
+      nodesToInsert.push(text)
+    }
+  } else if (record) {
     const fields = (dataset.fields?.length ? dataset.fields : Object.keys(record))
     const padding = 16, gap = 8, maxWidth = 240
     const children: DesignNode[] = []
@@ -1679,12 +1826,16 @@ export function populateSketchDataOverride(
   childId: string,
   options: { datasetId: string; order?: SketchDataOrder; field?: string; locale?: 'zh-CN' | 'en' },
 ): { populated: number; dataset: SketchDataset } {
-  const dataset = getSketchDataset(editor.state.doc, options.datasetId, options.locale)
-  if (!dataset) throw new Error(sketchDataMessage('datasetNotFound', options.locale))
+  if (editor.readOnly) throw new Error(sketchDataMessage('readOnlyDocument', options.locale))
   const doc = editor.state.doc
+  const parents = allParents(doc)
+  if (isProtectedPage(doc, editor.state.page) || isNodeOnProtectedPage(doc, childId, parents)) {
+    throw new Error(sketchDataMessage('protectedPage', options.locale))
+  }
+  const dataset = getSketchDataset(doc, options.datasetId, options.locale)
+  if (!dataset) throw new Error(sketchDataMessage('datasetNotFound', options.locale))
   const child = doc.nodes[childId]
   if (!child || !child.instanceOrigin) throw new Error(sketchDataMessage('invalidOverrideTarget', options.locale))
-  const parents = allParents(doc)
   if (isEffectivelyLocked(doc, childId, parents)) {
     throw new Error(sketchDataMessage('lockedOverrideTarget', options.locale))
   }
@@ -1739,21 +1890,43 @@ export function populateSketchDataOverride(
 }
 
 export function countBoundSketchDataNodes(doc: DesignDocument, ids?: string[]): number {
-  if (ids) return ids.filter(id => !!doc.nodes[id]?.sketchData).length
-  return Object.values(doc.nodes).filter(n => n.sketchData).length
+  const parents = allParents(doc)
+  if (ids) {
+    return ids.filter(id => !!doc.nodes[id]?.sketchData && !isNodeOnProtectedPage(doc, id, parents)).length
+  }
+  return Object.values(doc.nodes).filter(n => !!n.sketchData && !isNodeOnProtectedPage(doc, n.id, parents)).length
 }
 
 /** An explicit target list (including []) always wins. Only an empty
  * editor selection with no explicit list requests the entire current page. */
 export function sketchDataTargets(editor: Editor, targetIds?: string[]): string[] {
+  if (editor.readOnly) return []
   const { doc, page, selection } = editor.state
-  const ids = targetIds ?? (selection.length ? selection : Object.keys(doc.nodes))
-  const bound = ids.filter(id => doc.nodes[id]?.sketchData)
+  if (isProtectedPage(doc, page)) return []
+  const parents = editor.parentMap(doc)
+  const explicit = targetIds ?? (selection.length ? selection : undefined)
+  if (explicit) {
+    if (selectionHasProtectedTarget(doc, page, explicit, parents) || selectionHasLockedTarget(doc, explicit, parents)) {
+      return []
+    }
+    const bound = explicit.filter(id => doc.nodes[id]?.sketchData)
+    return bound.length ? orderedTargetIds(doc, page, bound) : []
+  }
+  const bound = Object.keys(doc.nodes).filter(id => !!doc.nodes[id]?.sketchData && !isNodeOnProtectedPage(doc, id, parents))
   return bound.length ? orderedTargetIds(doc, page, bound) : []
 }
 
 export function detachSketchData(editor: Editor, locale?: 'zh-CN' | 'en'): number {
-  const targets = sketchDataTargets(editor, editor.state.selection)
+  if (editor.readOnly) throw new Error(sketchDataMessage('readOnlyDocument', locale))
+  const { doc, page, selection } = editor.state
+  const parents = editor.parentMap(doc)
+  if (selectionHasProtectedTarget(doc, page, selection, parents)) {
+    throw new Error(sketchDataMessage('protectedPage', locale))
+  }
+  if (selectionHasLockedTarget(doc, selection, parents)) {
+    throw new Error(sketchDataMessage('lockedSelection', locale))
+  }
+  const targets = sketchDataTargets(editor, selection)
   if (!targets.length) throw new Error(sketchDataMessage('selectBoundTargets', locale))
   changeDataset(editor, '断开 Sketch Data 绑定', draft => {
     for (const id of targets) delete draft.nodes[id].sketchData
@@ -1767,6 +1940,16 @@ export function refreshSketchData(
   seed = Date.now(),
   locale?: 'zh-CN' | 'en',
 ): { refreshed: number } {
+  if (editor.readOnly) throw new Error(sketchDataMessage('readOnlyDocument', locale))
+  const { doc, page, selection } = editor.state
+  const parents = editor.parentMap(doc)
+  const explicit = targetIds ?? (selection.length ? selection : undefined)
+  if (isProtectedPage(doc, page) || (explicit && selectionHasProtectedTarget(doc, page, explicit, parents))) {
+    throw new Error(sketchDataMessage('protectedPage', locale))
+  }
+  if (explicit && selectionHasLockedTarget(doc, explicit, parents)) {
+    throw new Error(sketchDataMessage('lockedSelection', locale))
+  }
   const ordered = sketchDataTargets(editor, targetIds)
   if (!ordered.length) throw new Error(sketchDataMessage('noBoundTargets', locale))
 
@@ -1824,7 +2007,11 @@ type SketchSupplierKind = 'text' | 'image'
 
 /** A one-shot local supplier request owned by the current editor turn. */
 export function prepareSketchDataSupplier(editor: Editor, kind: SketchSupplierKind, resolveImage?: (resource: string) => string) {
+  if (editor.readOnly) throw new Error(sketchDataMessage('readOnlyDocument'))
   const { doc, page, selection, version } = editor.state
+  const parents = editor.parentMap(doc)
+  if (selectionHasProtectedTarget(doc, page, selection, parents)) throw new Error(sketchDataMessage('protectedPage'))
+  if (selectionHasLockedTarget(doc, selection, parents)) throw new Error(sketchDataMessage('lockedSelection'))
   const generation = editor.sessionGeneration
   const supported = (node: DesignNode) => kind === 'text' ? node.kind === 'text'
     : ['rectangle', 'ellipse', 'polygon', 'star', 'vector'].includes(node.kind)

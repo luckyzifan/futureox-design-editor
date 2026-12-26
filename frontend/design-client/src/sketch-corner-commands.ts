@@ -2,8 +2,11 @@
 import { MAX_SKETCH_RADIUS, rectangleCornerTarget } from './canvas-material-handles'
 import { lockedSelectionIds } from './canvas-menu-model'
 import type { Editor } from './engine'
+import { isProtectedPage } from './fig-document'
+import { isEffectivelyLocked } from './layer-lock'
 import type { DesignNode } from './model'
 import { clearNodeBindings } from './node-binding-cleanup'
+import { isNodeOnProtectedPage } from './protected-page-guard'
 
 const CORNER_BINDING_PATHS = ['cornerRadius', 'radii.0', 'radii.1', 'radii.2', 'radii.3'] as const
 
@@ -28,11 +31,15 @@ export function isSketchCornerCommand(command: string): command is SketchCornerC
 
 export function canEditSketchCorners(editor: Editor): boolean {
   if (editor.readOnly || editor.state.busy || editor.interactionActive || lockedSelectionIds(editor).length) return false
+  const { doc, page } = editor.state
+  if (isProtectedPage(doc, page)) return false
   const ids = editor.topSelection()
   if (!ids.length) return false
+  const parents = editor.parentMap(doc)
   return ids.every(id => {
-    const n = editor.state.doc.nodes[id]
-    return !!n && !n.instanceOrigin && rectangleCornerTarget(n)
+    const n = doc.nodes[id]
+    return !!n && !n.instanceOrigin && !isEffectivelyLocked(doc, id, parents) &&
+      !isNodeOnProtectedPage(doc, id, parents) && rectangleCornerTarget(n)
   })
 }
 
@@ -50,26 +57,31 @@ export function applySketchCornerCommand(node: DesignNode, command: SketchCorner
       node.radii = [MAX_SKETCH_RADIUS, MAX_SKETCH_RADIUS, MAX_SKETCH_RADIUS, MAX_SKETCH_RADIUS]
       return true
     case 'sketch-corners-rounded':
+      delete node.autoCorners
       delete node.cornerStyle
       delete node.cornerStyles
       node.smoothing = 0
       return true
     case 'sketch-corners-smooth':
+      delete node.autoCorners
       delete node.cornerStyle
       delete node.cornerStyles
       node.smoothing = node.smoothing > 0 ? node.smoothing : 0.6
       return true
     case 'sketch-corners-angled':
+      delete node.autoCorners
       delete node.cornerStyles
       node.cornerStyle = 'angled'
       node.smoothing = 0
       return true
     case 'sketch-corners-inside-square':
+      delete node.autoCorners
       delete node.cornerStyles
       node.cornerStyle = 'inside-square'
       node.smoothing = 0
       return true
     case 'sketch-corners-inside-arc':
+      delete node.autoCorners
       delete node.cornerStyles
       node.cornerStyle = 'inside-arc'
       node.smoothing = 0

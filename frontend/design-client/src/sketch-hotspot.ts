@@ -1,8 +1,11 @@
 import { pruneAnimations } from './animation'
+import { tryInverse } from './commands/affine'
 import { presentChrome } from './english-chrome'
+import { apply, worldMatrix } from './geometry'
 import { interfacePreference } from './interface-preference'
 import { defaultSizing, type DesignDocument, type DesignNode } from './model'
 import { cleanupDeletedNodeMetadata, cleanupDeletedPatternSources } from './pattern-source-cleanup'
+import { pruneSliceIncludedLayerIds } from './protected-page-guard'
 import { prunePrototypeReferences } from './prototype'
 import { deleteSketchNodeBinding, readSketchNodeBinding, setSketchNodeBinding, sketchOrdinaryGroupBinding } from './sketch-node-bindings'
 import { TEXT_PATH_SOURCE_BINDING } from './text-path-link'
@@ -86,15 +89,32 @@ export function authorSketchHotspot(doc: DesignDocument, node: DesignNode) {
   }
   const removed = new Set<string>()
   if (node.children.length) {
-    const removeQueue = [...node.children]
-    while (removeQueue.length) {
-      const childId = removeQueue.pop()
+    const collectQueue = [...node.children]
+    while (collectQueue.length) {
+      const childId = collectQueue.pop()
       if (!childId || removed.has(childId)) continue
       removed.add(childId)
       const child = doc.nodes[childId]
-      if (child?.children.length) removeQueue.push(...child.children)
-      delete doc.nodes[childId]
-      if (doc.prototype?.interactions) delete doc.prototype.interactions[childId]
+      if (child?.children.length) collectQueue.push(...child.children)
+    }
+    if (removed.size) {
+      if (doc.reviews?.length) {
+        const invNodeWorld = tryInverse(worldMatrix(doc, node.id))
+        for (const review of doc.reviews) {
+          if (!review.nodeId || !removed.has(review.nodeId)) continue
+          if (invNodeWorld && doc.nodes[review.nodeId]) {
+            const worldPos = apply(worldMatrix(doc, review.nodeId), review.position)
+            const localPos = apply(invNodeWorld, worldPos)
+            if (Number.isFinite(localPos.x) && Number.isFinite(localPos.y)) review.position = localPos
+          }
+          review.nodeId = node.id
+        }
+      }
+      pruneSliceIncludedLayerIds(doc, removed)
+      for (const childId of removed) {
+        delete doc.nodes[childId]
+        if (doc.prototype?.interactions) delete doc.prototype.interactions[childId]
+      }
     }
     node.children = []
   }

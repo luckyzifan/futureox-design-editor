@@ -1,6 +1,9 @@
+import { rebaseNodeAnimations, rebaseNodeLocalGeometryAnimations } from './animation-rebase'
 import { base64ToBytes, bytesToDataUrl } from './shared/encoding'
 import type { Editor } from './engine'
+import { cloneValue } from './draft'
 import { equalValue } from './document-patch'
+import { isProtectedPage } from './fig-document'
 import { multiply, translate } from './geometry'
 import { imageNaturalSize, imagePixelMatrix, imageUvTransform } from './image-crop'
 import { kernelScaleGeometry } from './kernel/picking'
@@ -9,6 +12,8 @@ import { isEffectivelyLocked } from './layer-lock'
 import { interfacePreference } from './interface-preference'
 import { container, defaultSizing, type DesignDocument, type DesignNode, type Matrix, type Paint } from './model'
 import { commitPendingEdits } from './pending-edits'
+import { isNodeOnProtectedPage } from './protected-page-guard'
+import { setNodeTransformWithRepeat } from './repeat-transforms'
 import { adler32, crc32 } from './shared/checksums'
 import { convertEncoded, parseCssColorEntry, parsePickerColor } from './color-field'
 import { keepSketchLayerStyleEdit } from './sketch-layer-style'
@@ -100,15 +105,41 @@ function layoutlessInstanceOriginalSize(doc: DesignDocument, layer: DesignNode |
   return { width: source.width, height: source.height }
 }
 
+function syncAnimatedImagePaint(doc: DesignDocument, nodeId: string, paintId: string, committed: Paint) {
+  if (!doc.animations?.length) return
+  const applyToFills = (fills: Paint[] | undefined) => {
+    if (!fills?.length) return
+    for (let i = 0; i < fills.length; i++) {
+      if (fills[i].id !== paintId || fills[i].kind !== 'image' || fills[i].video) continue
+      const next: Paint = { ...fills[i], image: committed.image, fit: committed.fit }
+      if (committed.transform) next.transform = cloneValue(committed.transform)
+      else delete next.transform
+      if (committed.tile) next.tile = cloneValue(committed.tile)
+      else delete next.tile
+      fills[i] = next
+    }
+  }
+  for (const clip of doc.animations) {
+    for (const track of clip.tracks) {
+      if (track.nodeId !== nodeId) continue
+      for (const kf of track.keyframes) applyToFills(kf.value.fills)
+      if (track.authoredKeyframes) for (const kf of track.authoredKeyframes) applyToFills(kf.value.fills)
+      if (track.properties?.fills) for (const kf of track.properties.fills) applyToFills(kf.value)
+    }
+  }
+}
+
 export function canResizeBitmapToOriginalSize(editor: Editor): boolean {
   if (editor.state.busy || editor.interactionActive || editor.readOnly) return false
   const ids = editor.topSelection()
   if (!ids.length) return false
-  const { doc } = editor.state
+  const { doc, page, selection } = editor.state
+  if (isProtectedPage(doc, page)) return false
   const parents = editor.parentMap(doc)
+  if (selection.some(id => isEffectivelyLocked(doc, id, parents) || isNodeOnProtectedPage(doc, id, parents))) return false
   return ids.some(id => {
     const layer = doc.nodes[id]
-    return !!layer && !isEffectivelyLocked(doc, id, parents) && !layer.instanceOrigin &&
+    return !!layer && !isEffectivelyLocked(doc, id, parents) && !isNodeOnProtectedPage(doc, id, parents) && !layer.instanceOrigin &&
       (!!primaryImageFill(layer) || !!layoutlessInstanceOriginalSize(doc, layer))
   })
 }
@@ -117,10 +148,11 @@ export function canEditBitmapSelection(editor: Editor): boolean {
   if (editor.state.busy || editor.interactionActive || editor.readOnly) return false
   const ids = editor.topSelection()
   if (ids.length !== 1) return false
-  const { doc } = editor.state
+  const { doc, page } = editor.state
+  if (isProtectedPage(doc, page)) return false
   const parents = editor.parentMap(doc)
   const layer = doc.nodes[ids[0]]
-  return !!layer && !isEffectivelyLocked(doc, layer.id, parents) && isBitmapLayer(layer)
+  return !!layer && !isEffectivelyLocked(doc, layer.id, parents) && !isNodeOnProtectedPage(doc, layer.id, parents) && isBitmapLayer(layer)
 }
 
 function decodeBase64Bytes(dataUri: string): Uint8Array | null {
@@ -230,12 +262,21 @@ export async function resizeSelectionToOriginalSize(
 ): Promise<boolean> {
   if (editor.state.busy || editor.interactionActive || editor.readOnly || !commitPendingEdits(editor)) return false
   const before = editor.state.doc
+  if (isProtectedPage(before, editor.state.page)) return false
   const epoch = editor.sessionGeneration
   const version = editor.state.version
   const parents = editor.parentMap(before)
-  const targetIds = (options.ids ?? editor.topSelection()).filter(id => {
+  const rawIds = options.ids ?? editor.topSelection()
+  if (!rawIds.length) return false
+  if (
+    rawIds.some(id => isEffectivelyLocked(before, id, parents) || isNodeOnProtectedPage(before, id, parents)) ||
+    (options.ids === undefined && editor.state.selection.some(id => isEffectivelyLocked(before, id, parents) || isNodeOnProtectedPage(before, id, parents)))
+  ) {
+    return false
+  }
+  const targetIds = rawIds.filter(id => {
     const layer = before.nodes[id]
-    return !!layer && !isEffectivelyLocked(before, id, parents) && !layer.instanceOrigin &&
+    return !!layer && !layer.instanceOrigin &&
       (!!primaryImageFill(layer) || !!layoutlessInstanceOriginalSize(before, layer))
   })
   if (!targetIds.length) return false
@@ -274,6 +315,7 @@ export async function resizeSelectionToOriginalSize(
     editor.state.busy ||
     editor.interactionActive ||
     editor.readOnly ||
+    isProtectedPage(editor.state.doc, editor.state.page) ||
     !resolved.size
   ) {
     return false
@@ -286,28 +328,49 @@ export async function resizeSelectionToOriginalSize(
       for (const [id, spec] of resolved) {
         const layer = draft.nodes[id]
         if (!layer) continue
+        const previousLayer = cloneValue(layer)
         const oldWidth = layer.width
         const oldHeight = layer.height
-        if (anchor === 'center') {
-          const dx = (oldWidth - spec.width) / 2
-          const dy = (oldHeight - spec.height) / 2
+        const dx = anchor === 'center' ? (oldWidth - spec.width) / 2 : 0
+        const dy = anchor === 'center' ? (oldHeight - spec.height) / 2 : 0
+        if (dx !== 0 || dy !== 0) {
           layer.transform = multiply(layer.transform, translate(dx, dy))
         }
         layer.width = spec.width
         layer.height = spec.height
         scaleLayerVectorGeometry(layer, oldWidth, oldHeight, spec.width, spec.height)
         pinResizableAxesToFixed(layer)
+        if ((dx !== 0 || dy !== 0) && !layer.instance && layer.children.length > 0) {
+          const childShift: Matrix = translate(-dx, -dy)
+          for (const childId of layer.children) {
+            const child = draft.nodes[childId]
+            if (!child) continue
+            setNodeTransformWithRepeat(child, multiply(childShift, child.transform))
+            if (child.constraints) {
+              child.constraints = { ...child.constraints, referenceWidth: layer.width, referenceHeight: layer.height }
+            }
+          }
+          rebaseNodeAnimations(draft, layer.children, childShift)
+          if (layer.guides) {
+            layer.guides = layer.guides.map(guide => ({
+              ...guide,
+              position: guide.position - (guide.axis === 'x' ? dx : dy),
+            }))
+          }
+        }
         if (layer.bindings) {
           delete layer.bindings.width
           delete layer.bindings.height
           if (!Object.keys(layer.bindings).length) delete layer.bindings
         }
+        let committedFill: Paint | undefined
         if (spec.paintId) {
           const fill = layer.fills.find(item => item.id === spec.paintId && item.kind === 'image' && !item.video)
           if (fill) {
             delete fill.transform
             delete fill.tile
             fill.fit = 'cover'
+            committedFill = fill
           }
           preserveBitmapFillStyleOverride(draft, layer, before.nodes[id])
         } else if (layer.instance?.overrides?.$root) {
@@ -321,6 +384,10 @@ export async function resizeSelectionToOriginalSize(
             if (!Object.keys(rootBindings).length) delete root.bindings
           }
           if (!Object.keys(root).length) delete layer.instance.overrides.$root
+        }
+        rebaseNodeLocalGeometryAnimations(draft, previousLayer, layer, { syncNetwork: false })
+        if (spec.paintId && committedFill) {
+          syncAnimatedImagePaint(draft, layer.id, spec.paintId, committedFill)
         }
       }
     },
@@ -784,12 +851,13 @@ export function bitmapEditSnapshot(): BitmapEditTarget | null {
 
 export function requestBitmapEdit(editor: Editor, nodeId?: string, paintId?: string): boolean {
   if (editor.state.busy || editor.interactionActive || editor.readOnly) return false
+  if (isProtectedPage(editor.state.doc, editor.state.page)) return false
   const id = nodeId ?? (editor.topSelection().length === 1 ? editor.topSelection()[0] : undefined)
   if (!id) return false
   const layer = editor.state.doc.nodes[id]
   if (!isBitmapLayer(layer)) return false
   const parents = editor.parentMap(editor.state.doc)
-  if (isEffectivelyLocked(editor.state.doc, id, parents)) return false
+  if (isEffectivelyLocked(editor.state.doc, id, parents) || isNodeOnProtectedPage(editor.state.doc, id, parents)) return false
   const fill = primaryImageFill(layer, paintId)
   if (!fill?.image) return false
   activeBitmapEditTarget = {
@@ -821,9 +889,11 @@ export function commitEditedBitmapToLayer(
   if (!nextDataUrl.startsWith('data:image/png;base64,')) return false
   if (editor.state.busy || editor.interactionActive || editor.readOnly || !commitPendingEdits(editor)) return false
   const doc = editor.state.doc
+  if (isProtectedPage(doc, editor.state.page)) return false
   const existing = doc.nodes[target.nodeId]
   if (!isBitmapLayer(existing) || !primaryImageFill(existing, target.paintId)) return false
-  if (isEffectivelyLocked(doc, target.nodeId, editor.parentMap(doc))) return false
+  const parents = editor.parentMap(doc)
+  if (isEffectivelyLocked(doc, target.nodeId, parents) || isNodeOnProtectedPage(doc, target.nodeId, parents)) return false
 
   const result = editor.change(
     crop ? '裁剪位图选区' : '编辑位图像素',
@@ -832,6 +902,7 @@ export function commitEditedBitmapToLayer(
       if (!layer) return
       const fill = layer.fills.find(item => item.id === target.paintId && item.kind === 'image' && !item.video)
       if (!fill) return
+      const previousLayer = cloneValue(layer)
       const oldWidth = layer.width
       const oldHeight = layer.height
       fill.image = nextDataUrl
@@ -932,8 +1003,10 @@ export function commitEditedBitmapToLayer(
         unbindNodeBindings(layer, ['width', 'height'])
         scaleLayerVectorGeometry(layer, oldWidth, oldHeight, layer.width, layer.height)
         pinResizableAxesToFixed(layer)
+        rebaseNodeLocalGeometryAnimations(draft, previousLayer, layer, { syncNetwork: false })
       }
       preserveBitmapFillStyleOverride(draft, layer, existing)
+      syncAnimatedImagePaint(draft, layer.id, target.paintId, fill)
     },
     undefined,
     [target.nodeId],
