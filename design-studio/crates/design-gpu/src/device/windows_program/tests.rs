@@ -1,6 +1,6 @@
 use super::*;
 
-fn validate(shader: &str) {
+pub(super) fn validate(shader: &str) {
     let parsed = naga::front::wgsl::parse_str(shader).unwrap();
     naga::valid::Validator::new(
         naga::valid::ValidationFlags::all(),

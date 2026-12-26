@@ -44,6 +44,30 @@ pub(super) struct Sources {
     pub byte: Cow<'static, str>,
 }
 
+#[cfg(windows)]
+impl Sources {
+    pub(super) fn for_adapter(mut self, info: &wgpu::AdapterInfo) -> Result<Self, &'static str> {
+        if matches!(info.backend, wgpu::Backend::Vulkan | wgpu::Backend::Dx12)
+            && info.vendor == 0x8086
+            && info.device_type == wgpu::DeviceType::IntegratedGpu
+        {
+            // On Iris Xe, delta - floor(delta) can differ from the CPU by
+            // a float step at a displaced texel boundary. Force one RN
+            // subtraction per axis before computing bilinear weights.
+            // Do this before cache keying, only for the float material pass.
+            let phase = "let k:vec2<f32>=delta-floor(delta);";
+            let start = self.float.find("fn materialSample(").ok_or(INVALID)?;
+            let block = self.float[start..].split_once('}').ok_or(INVALID)?.0;
+            let at = start + block.find(phase).ok_or(INVALID)?;
+            self.float.to_mut().replace_range(
+                at..at + phase.len(),
+                "let k:vec2<f32>=vec2<f32>(addRN(delta.x,-floor(delta.x)),addRN(delta.y,-floor(delta.y)));",
+            );
+        }
+        Ok(self)
+    }
+}
+
 // Windows specializes float and byte passes directly from the source.
 // Parse a full module only for generic composition or a fused plane entry.
 pub(super) struct Programs {
@@ -537,6 +561,8 @@ fn specialize(source: &str, mode: usize, slot: usize) -> Result<String, &'static
 
 #[cfg(test)]
 mod tests;
+#[cfg(all(windows, test))]
+mod exact_round_tests;
 
 // The host always uploads termCount=9 (u(63).z). Keep the channel bound
 // dynamic to prevent compilers from cloning the exact scalar accumulators
@@ -592,6 +618,18 @@ fn compact_ray_pair(source: &mut String) -> Result<(), &'static str> {
 
 fn fxc_samples(source: &mut String) -> Result<(), &'static str> {
     compact_ray_pair(source)?;
+    // Keep this substitution in the FXC float source fingerprint. Other
+    // callers of packRN (including FMA) retain the shared implementation.
+    let begin = source.find("fn addRN(a:f32,b:f32)->f32{").ok_or(INVALID)?;
+    let end = source.find("fn addRN4(").ok_or(INVALID)?;
+    let helpers = source.get(begin..end).ok_or(INVALID)?;
+    if helpers.matches("fn ").count() != 2
+        || !helpers.contains("fn mulRN(a:f32,b:f32)->f32{")
+        || helpers.matches("return packRN(").count() != 2
+    {
+        return Err(INVALID);
+    }
+    source.replace_range(begin..end, include_str!("../dx12/fxc-round.wgsl"));
     // A dynamic vector store inside a second sampling loop forces FXC to
     // unroll the entire outer loop (X3511). Keep it a masked register write.
     let start = source
@@ -647,6 +685,28 @@ fn fxc_samples(source: &mut String) -> Result<(), &'static str> {
     source.replace_range(begin..end, "{");
     let at = begin + source[begin..].find("i<31u;").ok_or(INVALID)?;
     source.replace_range(at..at + "i<31u;".len(), "i<u32(u(63).w)+12u;");
+    compact_backdrop(source)
+}
+
+// The first mode-26 branch is inside the exact float dispatch. The byte
+// and legacy branches retain their own sampling and rounding contracts.
+fn compact_backdrop(source: &mut String) -> Result<(), &'static str> {
+    let shade = source.find("fn shade(").ok_or(INVALID)?;
+    let exact = shade + source[shade..].find("if(u(60).x>0.5){").ok_or(INVALID)?
+        + "if(u(60).x>0.5){".len();
+    let (cases, _) = take_block(&source[exact..])?;
+    let mode = "if(mode==26){";
+    let start = exact + cases.find(mode).ok_or(INVALID)? + mode.len();
+    let (body, _) = take_block(&source[start..])?;
+    if !source.contains("const SMP_POINT_INSTRUMENT:i32=0;")
+        || !body.starts_with("let q=rotatedBackdropPoint(p);if(u(13).y>0.5){let s=smp(sourceA,q,u(1));")
+        || !body.contains("if(u(13).w>0.5){let c=at(sourceB,p,u(2)).a;return mulRN4(s,vec4<f32>(mulRN(c,c)));}")
+        || !body.ends_with("return meanFourRN(smp(sourceA,q,u(1)),smp(sourceB,q,u(2)),smp(sourceC,q,u(3)),smp(sourceD,q,u(1)));")
+    {
+        return Err(INVALID);
+    }
+    source.replace_range(start..start + body.len(), "return fxcBackdrop(p);");
+    source.insert_str(shade, include_str!("../dx12/fxc-backdrop.wgsl"));
     Ok(())
 }
 
