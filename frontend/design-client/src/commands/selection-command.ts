@@ -13,6 +13,7 @@ import { parentRebaseMatrix, rebaseAnimationTracksForReparent, rebaseNodeAnimati
 import { absoluteSizing, clearGridPlacement, clearNonLayoutSizing, reconcileWrappedSizing } from '../layout-sizing'
 import { clearBooleanOperandOperation, reconcileBooleanContainerOperands } from '../boolean-subpath-ops'
 import { isSketchHotspot } from '../sketch-hotspot'
+import { createProtectedNodeScope, isProtectedPage, protectedNodeReason } from '../protected-node'
 
 /** Internal command facts, not caller-supplied authority or an API version.
  * A mutable batch draft is fresh only before its first operation. A later
@@ -36,11 +37,44 @@ export function assertUnlocked(doc: DesignDocument, id: string, parents: ParentM
   for (let at: string | undefined = id; at && doc.nodes[at]; at = parents.get(at))
     if (doc.nodes[at].locked) reject('locked_node', 'Selection or an affected ancestor/child is locked')
 }
+type SlotHostOwnership = { ownerId: string; slotId: string; roots: string[] }
+function slotHostOwnership(doc: DesignDocument, hostId: string): SlotHostOwnership | null {
+  const origin = doc.nodes[hostId]?.instanceOrigin
+  if (!origin) return null
+  const spec = doc.nodes[origin.owner]?.instance
+  if (!spec?.slotContents) return null
+  const slots = doc.nodes[spec.componentId]?.component?.slots
+  for (const [slotId, roots] of Object.entries(spec.slotContents)) {
+    if (slots?.[slotId]?.targetKey === origin.key) return { ownerId: origin.owner, slotId, roots }
+  }
+  return null
+}
+function isOwnedSlotRootInHost(doc: DesignDocument, childId: string, hostId: string): SlotHostOwnership | null {
+  if (doc.nodes[childId]?.instanceOrigin) return null
+  const info = slotHostOwnership(doc, hostId)
+  return info && info.roots.includes(childId) ? info : null
+}
 export function assertStructuralParent(doc: DesignDocument, id: string, parents: ParentMap, allowInstanceRoot = false) {
-  for (let at: string | undefined = id; at && doc.nodes[at]; at = parents.get(at)) {
+  let prev: string | undefined
+  const seen = new Set<string>()
+  for (let at: string | undefined = id; at && doc.nodes[at]; ) {
+    if (seen.has(at)) reject('invalid_structure', 'Cyclic layer ancestry')
+    seen.add(at)
     const n = doc.nodes[at]
-    if (n.instanceOrigin || (n.instance && !(allowInstanceRoot && at === id)))
+    if (n.instanceOrigin) {
+      const slot = prev ? isOwnedSlotRootInHost(doc, prev, at) : null
+      if (!slot || doc.nodes[slot.ownerId]?.instanceOrigin) {
+        return reject('instance_structure', 'Detach the instance before changing its internal structure')
+      }
+      prev = slot.ownerId
+      at = parents.get(slot.ownerId)
+      continue
+    }
+    if (n.instance && !(allowInstanceRoot && at === id)) {
       reject('instance_structure', 'Detach the instance before changing its internal structure')
+    }
+    prev = at
+    at = parents.get(at)
   }
 }
 /** Complete validation precedes any plan application; UI never silently filters
@@ -48,19 +82,26 @@ export function assertStructuralParent(doc: DesignDocument, id: string, parents:
 export function indexSelection(doc: DesignDocument, selected: readonly string[], ordered = true, knownParents?: ParentMap, lockIntent: 'structural' | 'property' = 'structural'): SelectionIndex {
   if (!selected.length) reject('invalid_params', 'Select at least one node')
   const ids = [...new Set(selected)], parents = knownParents ?? allParents(doc), chosen = new Set(ids)
+  const protectedScope = createProtectedNodeScope(doc, parents)
   const pageIds = new Set<string>(), top: string[] = []
   for (const id of ids) {
     if (!Object.hasOwn(doc.nodes, id)) reject('not_found', 'A selected node no longer exists')
+    const protectedReason = protectedNodeReason(doc, id, protectedScope)
+    if (protectedReason === 'library' || protectedReason === 'page') {
+      reject('protected_page', 'Cannot modify layers on a protected or read-only page')
+    }
+    if (protectedReason === 'cycle') reject('invalid_structure', 'Cyclic layer ancestry')
     // Authored lock is not authorization. Only known in-place property intents
     // opt out; every existing structural caller keeps the default guard.
     if (lockIntent === 'structural') assertUnlocked(doc, id, parents)
     let covered = false, at = parents.get(id)
     while (at && doc.nodes[at]) { if (chosen.has(at)) covered = true; at = parents.get(at) }
-    if (!at || !doc.pages.some(page => page.id === at)) reject('invalid_structure', 'Selection has no page owner')
-    pageIds.add(at!); if (!covered) top.push(id)
+    if (!at || !doc.pages.some(page => page.id === at)) return reject('invalid_structure', 'Selection has no page owner')
+    pageIds.add(at); if (!covered) top.push(id)
   }
   if (pageIds.size !== 1) reject('different_pages', 'Selection commands require one page')
   const pageId = [...pageIds][0], order = new Map<string, number>()
+  if (isProtectedPage(doc, pageId)) reject('protected_page', 'Cannot modify layers on a protected or read-only page')
   if (ordered && top.length > 1) {
     // Common case (grouping sibling layers): every selected root shares one
     // parent, so sibling order already equals document pre-order. Skip walking
@@ -117,7 +158,21 @@ export function directChildInParent(id: string, targetParent: string, parents: P
 }
 function assertWrap(doc: DesignDocument, index: SelectionIndex, allowLayoutParent = false, section = false): string {
   const targetParent = lowestCommonParent(doc, index.ids, index.parents, index.pageId)
-  assertStructuralParent(doc, targetParent, index.parents)
+  const targetSlot = slotHostOwnership(doc, targetParent)
+  if (targetSlot) {
+    if (doc.nodes[targetSlot.ownerId]?.instanceOrigin) {
+      reject('instance_structure', 'Detach the instance before changing its internal structure')
+    }
+    assertStructuralParent(doc, targetSlot.ownerId, index.parents, true)
+    for (const id of index.ids) {
+      const direct = directChildInParent(id, targetParent, index.parents)
+      if (!isOwnedSlotRootInHost(doc, direct, targetParent)) {
+        reject('instance_structure', 'Detach the instance before changing its internal structure')
+      }
+    }
+  } else {
+    assertStructuralParent(doc, targetParent, index.parents)
+  }
   if (section && doc.nodes[targetParent] && (doc.nodes[targetParent].kind !== 'section' || doc.nodes[targetParent].componentSet))
     reject('invalid_parent', 'Sections must be on a page or inside another section')
   if (!section) {
@@ -137,7 +192,9 @@ function assertWrap(doc: DesignDocument, index: SelectionIndex, allowLayoutParen
     reject('unsupported_layout_topology', 'Boolean containers require their dedicated structural operations')
   const sourceParents = new Set(index.ids.map(id => index.parents.get(id)!))
   for (const sourceParent of sourceParents) {
-    assertStructuralParent(doc, sourceParent, index.parents)
+    if (!targetSlot || sourceParent !== targetParent) {
+      assertStructuralParent(doc, sourceParent, index.parents)
+    }
     // Figma/Sketch wrap flow siblings inside one auto-layout parent as a single
     // flow item; moving a layer out of an auto-layout parent across containers
     // still changes its flow ownership and stays rejected.
@@ -162,17 +219,29 @@ function assertWrap(doc: DesignDocument, index: SelectionIndex, allowLayoutParen
 }
 function assertUnwrap(doc: DesignDocument, index: SelectionIndex) {
   for (const id of index.ids) {
-    const n = doc.nodes[id], parent = index.parents.get(id)!
+    const n = doc.nodes[id], parent = index.parents.get(id)
+    if (!parent) return reject('invalid_structure', 'Selection has no valid parent')
     if (!['group', 'frame', 'section'].includes(n.kind) && !n.booleanOperation)
       reject('invalid_kind', 'Only groups, frames, sections and boolean containers can be ungrouped')
     if (isSketchHotspot(doc, n))
       reject('invalid_kind', 'Hotspot layers cannot be ungrouped')
     if (n.component || n.componentSet || n.instance || n.instanceOrigin)
       reject('instance_structure', 'Components and instances cannot be ungrouped')
-    assertStructuralParent(doc, parent, index.parents)
+    const slot = isOwnedSlotRootInHost(doc, id, parent)
+    if (slot) {
+      if (doc.nodes[slot.ownerId]?.instanceOrigin) {
+        reject('instance_structure', 'Detach the instance before changing its internal structure')
+      }
+      assertStructuralParent(doc, slot.ownerId, index.parents, true)
+    } else {
+      assertStructuralParent(doc, parent, index.parents)
+    }
     for (const child of n.children) {
       assertUnlocked(doc, child, index.parents)
       if (doc.nodes[child].instanceOrigin) reject('instance_structure', 'Instance-internal children cannot be reparented')
+      if (slot && (doc.nodes[child].kind === 'section' || doc.nodes[child].kind === 'slice')) {
+        reject('invalid_parent', 'Sections and slices cannot be assigned to component slots')
+      }
     }
   }
 }
@@ -356,6 +425,16 @@ export function applySelectionWrap(doc: DesignDocument, plan: SelectionWrap, wra
   }))
   lists.push({ parent: wrapper.id, children: [] })
   applyChildListPlan(doc, planChildReparent(CORE_SELECTION_PROFILE, moving, lists, wrapper.id))
+  const targetSlot = slotHostOwnership(doc, plan.parent)
+  if (targetSlot) {
+    const owner = doc.nodes[targetSlot.ownerId]
+    const slotContents = owner?.instance?.slotContents
+    if (slotContents && Object.hasOwn(slotContents, targetSlot.slotId)) {
+      const previousRoots = new Set(targetSlot.roots)
+      const hostChildren = doc.nodes[plan.parent]?.children ?? []
+      slotContents[targetSlot.slotId] = hostChildren.filter(cid => cid === wrapper.id || previousRoots.has(cid))
+    }
+  }
   applyTransformPlan(doc, plan.transforms)
   if (animationRebase?.size) rebaseAnimationTracksForReparent(doc, animationRebase)
   reconcileWrappedSizing(doc, plan.parent, wrapper, plan.ids, directParents)
@@ -456,6 +535,21 @@ export function applySelectionUnwrap(doc: DesignDocument, plan: SelectionUnwrap)
       revealed.push(id)
     }
     if (parentNode?.booleanOperation) reconcileBooleanContainerOperands(doc, entry.parent)
+    const slot = slotHostOwnership(doc, entry.parent)
+    if (slot && slot.roots.includes(entry.id)) {
+      const owner = doc.nodes[slot.ownerId]
+      const slotContents = owner?.instance?.slotContents
+      if (slotContents && Object.hasOwn(slotContents, slot.slotId)) {
+        const allowed = new Set([...slotContents[slot.slotId].filter(cid => cid !== entry.id), ...entry.children])
+        const hostChildren = doc.nodes[entry.parent]?.children ?? []
+        const nextRoots = hostChildren.filter(cid => allowed.has(cid))
+        if (nextRoots.length) slotContents[slot.slotId] = nextRoots
+        else {
+          delete slotContents[slot.slotId]
+          if (!Object.keys(slotContents).length && owner.instance) delete owner.instance.slotContents
+        }
+      }
+    }
     delete doc.nodes[entry.id]
   }
   return revealed

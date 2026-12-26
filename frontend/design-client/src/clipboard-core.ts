@@ -174,7 +174,7 @@ export function selectedDocument(
   document.colorManagement=cloneValue(source.colorManagement);document.rasterProfile=source.rasterProfile
   const includedIds=new Set(Object.keys(content.nodes))
   const mapping=new Map(Object.keys(content.nodes).map(id=>[id,id]))
-  const dependencies=Components.importClipboardDependencies(document,content.document,clipboardDependencyNodes(Object.values(content.nodes),semantics),mapping)
+  const dependencies=Components.importClipboardDependencies(document,content.document,clipboardDependencyNodes(Object.values(content.nodes),semantics),mapping,{recordImportedOrigin:false})
   copyReferencedRasterAssets(document,content.document,[...Object.values(content.nodes),...Object.values(document.nodes)],[],semantics.animations)
   if (remappedSources) {
     for (const [sourceId, exportedId] of dependencies.nodeIds) {

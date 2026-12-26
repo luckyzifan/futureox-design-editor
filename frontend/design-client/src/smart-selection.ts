@@ -2,6 +2,7 @@ import type {Bounds,DesignDocument,Matrix,Point} from './model'
 import { repeatAfterLocalTransform, type RepeatTransform } from './repeat-transforms'
 import { resourceLimits } from './resource-budget'
 import {allParents,scene,unionBounds,multiply,inverse,worldMatrix,translate,type SceneEntry} from './geometry'
+import {createProtectedNodeScope,isProtectedPage,protectedNodeReason} from './protected-node'
 export type SmartTrack={ids:string[];bounds:Bounds}
 export type SmartSelection={ids:string[];boxes:Record<string,Bounds>;x:SmartTrack[];y:SmartTrack[];gapX:number;gapY:number;unevenAxis?:'x'|'y';gapsX?:number[];gapsY?:number[];allowUnevenLine?:boolean}
 function tracks(ids:string[],boxes:Record<string,Bounds>,axis:'x'|'y'):SmartTrack[]{
@@ -21,6 +22,36 @@ function trackGaps(tracks: SmartTrack[], axis: 'x' | 'y'): number[] {
 function gap(values: readonly number[]): number | null {
   if (!values.length) return 0
   return values.every(value => value >= -0.01 && Math.abs(value - values[0]) <= 0.02) ? values[0] : null
+}
+/** Validate full rectangular grids and partial last-row grids (e.g. 3+2, 4+3,
+ * 2+1) where every non-final row populates all columns and the final row fills
+ * a non-empty contiguous prefix starting at column 0, with at most 1 item per cell. */
+function isValidGridTracks(x: readonly SmartTrack[], y: readonly SmartTrack[]): boolean {
+  if (!x.length || !y.length) return false
+  const colOf = new Map<string, number>()
+  for (let c = 0; c < x.length; c++) {
+    for (const id of x[c].ids) colOf.set(id, c)
+  }
+  for (let r = 0; r < y.length; r++) {
+    const row = y[r]
+    const seen = new Set<number>()
+    for (const id of row.ids) {
+      const c = colOf.get(id)
+      if (c === undefined || seen.has(c)) return false
+      seen.add(c)
+    }
+    const expectedCols = r < y.length - 1 ? x.length : row.ids.length
+    if (expectedCols < 1 || row.ids.length !== expectedCols) return false
+    for (let c = 0; c < expectedCols; c++) {
+      if (!seen.has(c)) return false
+    }
+  }
+  return true
+}
+function alignFraction(start: number, size: number, trackStart: number, trackSize: number, fallback: number): number {
+  const slack = trackSize - size
+  if (slack <= 0.01) return fallback
+  return Math.max(0, Math.min(1, (start - trackStart) / slack))
 }
 const clusterSlack = 0.01
 const spacingSlack = 0.02
@@ -87,12 +118,15 @@ function sketchLineSelection(ids: string[], boxes: Record<string, Bounds>): Smar
  * children as freely positioned objects. No retained inference in the file. */
 export function smartSelection(doc:DesignDocument,page:string,ids:string[],publishedEntries?:readonly SceneEntry[],
   allowUnevenLine = false):SmartSelection|null{
+  if(isProtectedPage(doc,page))return null
   if(ids.length<2||ids.length>resourceLimits().maxSmartSelectionLayers)return null
   const selected = new Set(ids)
   const entries = (publishedEntries ?? scene(doc,page)).filter(entry => selected.has(entry.id))
+  const protectedScope = createProtectedNodeScope(doc)
   if (entries.length !== ids.length || entries.some(entry => {
     const node = doc.nodes[entry.id], parent = doc.nodes[entry.parent]
     return entry.locked || entry.ancestors.some(id => selected.has(id)) || node.instanceOrigin ||
+      protectedNodeReason(doc, entry.id, protectedScope) !== null ||
       (parent?.layout && parent.layout.mode !== 'none' && !node.sizing?.absolute)
   })) return null
   const boxes=Object.fromEntries(entries.map(e=>[e.id,e.bounds]))
@@ -103,7 +137,7 @@ export function smartSelection(doc:DesignDocument,page:string,ids:string[],publi
     if (line) return line
   }
   const x=tracks(ids,boxes,'x'),y=tracks(ids,boxes,'y')
-  if(x.length*y.length!==ids.length||x.some(c=>y.some(r=>c.ids.filter(id=>r.ids.includes(id)).length!==1)))return null
+  if(!isValidGridTracks(x,y))return null
   const gapsX = trackGaps(x, 'x'), gapsY = trackGaps(y, 'y')
   const gapX = gap(gapsX), gapY = gap(gapsY)
   if (gapX !== null && gapY !== null) return { ids: [...ids], boxes, x, y, gapX, gapY, gapsX, gapsY,
@@ -121,12 +155,18 @@ export function smartSelection(doc:DesignDocument,page:string,ids:string[],publi
  */
 export function smartSelectionForLayer(doc: DesignDocument, page: string, id: string,
   publishedEntries?: readonly SceneEntry[]): SmartSelection | null {
+  if (isProtectedPage(doc, page)) return null
   const entries = publishedEntries ?? scene(doc, page)
   const current = entries.find(entry => entry.id === id)
   if (!current || current.locked || doc.nodes[id]?.instanceOrigin) return null
+  if (protectedNodeReason(doc, id, createProtectedNodeScope(doc)) !== null) return null
   const layout = doc.nodes[current.parent]?.layout
-  if (layout && layout.mode !== 'none') return null
-  const siblings = entries.filter(entry => entry.parent === current.parent)
+  const autoLayoutParent = !!layout && layout.mode !== 'none'
+  if (autoLayoutParent && !doc.nodes[id]?.sizing?.absolute) return null
+  const siblings = entries.filter(entry =>
+    entry.parent === current.parent &&
+    (!autoLayoutParent || !!doc.nodes[entry.id]?.sizing?.absolute),
+  )
   if (siblings.length < 3 || siblings.length > resourceLimits().maxSmartSelectionLayers) return null
 
   const axisModels: Record<'x' | 'y', Map<string, SmartSelection>> = { x: new Map(), y: new Map() }
@@ -239,8 +279,8 @@ export function smartReorder(doc:DesignDocument,model:SmartSelection,marked:stri
     if(at<0)return {}
     if(swap&&moving.length===1){const i=order.indexOf(moving[0]),j=order.indexOf(target);[order[i],order[j]]=[order[j],order[i]]}
     else {const after=order.indexOf(moving[0])<order.indexOf(target);rest.splice(at+(after?1:0),0,...moving);order.splice(0,order.length,...rest)}
-    let cursor=model[axis][0].bounds[axis];const length=axis==='x'?'width':'height',gap=axis==='x'?model.gapX:model.gapY
-    for(const id of order){positions[id]=axis==='x'?{x:cursor-model.boxes[id].x,y:0}:{x:0,y:cursor-model.boxes[id].y};cursor+=model.boxes[id][length]+gap}
+    let cursor=model[axis][0].bounds[axis];const length=axis==='x'?'width':'height',defaultGap=axis==='x'?model.gapX:model.gapY,gaps=axis==='x'?model.gapsX:model.gapsY
+    order.forEach((id,slot)=>{positions[id]=axis==='x'?{x:cursor-model.boxes[id].x,y:0}:{x:0,y:cursor-model.boxes[id].y};cursor+=model.boxes[id][length]+(gaps?.[slot]??defaultGap)})
   }else{
     // The grid reflows as row-major slots. Command drag swaps exactly two slots.
     const rows=model.y.map(row=>[...row.ids].sort((a,b)=>model.boxes[a].x-model.boxes[b].x))
@@ -257,21 +297,32 @@ export function smartReorder(doc:DesignDocument,model:SmartSelection,marked:stri
     const gap=model.gapX,rowGap=model.gapY
     const left=model.x[0]?.bounds.x??0
     const top=model.y[0]?.bounds.y??Math.min(...model.ids.map(cell=>model.boxes[cell].y))
+    const colBoundsById=new Map<string,Bounds>()
+    for(const track of model.x)for(const id of track.ids)colBoundsById.set(id,track.bounds)
+    const rowBoundsById=new Map<string,Bounds>()
+    for(const track of model.y)for(const id of track.ids)rowBoundsById.set(id,track.bounds)
     let offset=0
     const chunks=rows.map(row=>{const chunk=order.slice(offset,offset+row.length);offset+=row.length;return chunk})
     // Widths follow the reordered cells, so a wide layer moved into a narrow
     // column gets a column wide enough to contain it.
     const widths=Array.from({length:count},(_,column)=>Math.max(0,...chunks.map(row=>row[column]?model.boxes[row[column]].width:0)))
     let rowTop=top
-    chunks.forEach((row)=>{
+    chunks.forEach((row,rowIndex)=>{
       const rowHeight=row.length?Math.max(0,...row.map(cell=>model.boxes[cell].height)):0
       let cursor=left
       row.forEach((cell,column)=>{
         const box=model.boxes[cell]
-        positions[cell]={x:cursor-box.x,y:rowTop+(rowHeight-box.height)/2-box.y}
-        cursor+=widths[column]+gap
+        const origCol=colBoundsById.get(cell)
+        const origRow=rowBoundsById.get(cell)
+        const alignX=origCol?alignFraction(box.x,box.width,origCol.x,origCol.width,0):0
+        const alignY=origRow?alignFraction(box.y,box.height,origRow.y,origRow.height,0.5):0.5
+        positions[cell]={
+          x:cursor+(widths[column]-box.width)*alignX-box.x,
+          y:rowTop+(rowHeight-box.height)*alignY-box.y,
+        }
+        cursor+=widths[column]+(model.gapsX?.[column]??gap)
       })
-      rowTop+=rowHeight+rowGap
+      rowTop+=rowHeight+(model.gapsY?.[rowIndex]??rowGap)
     })
   }
   return patchesFor(doc,positions)
