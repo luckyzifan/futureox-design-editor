@@ -2,6 +2,8 @@
  * subject, screen type, visual theme and (optionally) a palette from a local
  * component library already present in the document. No model/network call is
  * made and the result commits through one undoable editor transaction. */
+import { aiWriteBlocked } from './write-access'
+import { commitPendingEdits } from '../pending-edits'
 import type { Editor } from '../engine'
 import { node, paint, stroke, type DesignDocument, type DesignNode } from '../model'
 import type { InterfaceLocale } from '../interface-preference'
@@ -198,7 +200,7 @@ function resolveLibrary(editor: Editor, libraryId: string, locale: InterfaceLoca
     const id = libraryId.slice('library:'.length)
     const library = doc.designSystem?.libraries?.[id]
     if (library) {
-      const ids = [...library.componentIds, ...Object.values(library.nodeMap)]
+      const ids = [...library.componentIds, ...Object.values(library.nodeMap ?? {})]
       let accent: string | null = null
       const componentNames: string[] = []
       for (const componentId of ids) {
@@ -208,10 +210,10 @@ function resolveLibrary(editor: Editor, libraryId: string, locale: InterfaceLoca
         if (componentNames.length < 3 && component.name) componentNames.push(component.name)
       }
       if (!componentNames.length) {
-        for (const entry of Object.keys(library.nodeMap).slice(0, 3)) componentNames.push(entry)
+        for (const entry of Object.keys(library.nodeMap ?? {}).slice(0, 3)) componentNames.push(entry)
       }
       return {
-        option: { id: libraryId, name: library.name, detail: text.libraryDetail(Math.max(library.componentIds.length, Object.keys(library.nodeMap).length)), componentCount: Math.max(library.componentIds.length, Object.keys(library.nodeMap).length) },
+        option: { id: libraryId, name: library.name, detail: text.libraryDetail(Math.max(library.componentIds.length, Object.keys(library.nodeMap ?? {}).length)), componentCount: Math.max(library.componentIds.length, Object.keys(library.nodeMap ?? {}).length) },
         accent,
         componentNames,
       }
@@ -230,7 +232,7 @@ export function firstDraftLibraries(editor: Editor, locale: InterfaceLocale): Fi
     { id: 'local-basic', name: text.builtinLibrary, detail: text.builtinDetail, componentCount: 0 },
   ]
   for (const [id, library] of Object.entries(editor.state.doc.designSystem?.libraries ?? {})) {
-    const count = Math.max(library.componentIds.length, Object.keys(library.nodeMap).length)
+    const count = Math.max(library.componentIds.length, Object.keys(library.nodeMap ?? {}).length)
     if (count <= 0) continue
     options.push({ id: `library:${id}`, name: library.name, detail: text.libraryDetail(count), componentCount: count })
   }
@@ -272,7 +274,8 @@ export function firstDraftCopy(locale: InterfaceLocale) {
  * undefined when the editor is busy or the input is invalid. */
 export function createFirstDraft(editor: Editor, input: FirstDraftInput, locale: InterfaceLocale): string | undefined {
   const subject = input.subject.trim().slice(0, 120)
-  if (!subject || editor.readOnly || editor.state.busy || editor.interactionActive) return undefined
+  if (!subject || aiWriteBlocked(editor) || editor.state.busy || editor.interactionActive) return undefined
+  if (!commitPendingEdits(editor) || aiWriteBlocked(editor) || editor.state.busy || editor.interactionActive) return undefined
   const text = copyFor(locale)
   const resolved = resolveLibrary(editor, input.libraryId, locale)
   const palette = { ...THEMES[input.theme], ...(resolved.accent ? { accent: resolved.accent } : {}) }
@@ -280,7 +283,7 @@ export function createFirstDraft(editor: Editor, input: FirstDraftInput, locale:
   const pageId = editor.state.page
   let frameId = ''
   const result = editor.change(text.changeLabel, draft => {
-    const page = draft.pages.find(item => item.id === pageId) ?? draft.pages[0]
+    const page = draft.pages.find(item => item.id === pageId)
     if (!page) throw new Error('Draft page is unavailable')
     let maxRight = 0
     let found = false

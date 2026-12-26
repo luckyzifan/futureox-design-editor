@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent, MouseEvent, PointerEvent } from 'react'
 import type { Editor } from './engine'
 import { clampKeyframeTime, type AnimationClip } from './animation'
+import { isPlainKey } from './modal-keyboard'
 import { useTimelinePan } from './use-timeline-pan'
 import { trackKeys, editTimelineKeys, keyframeDragLimits, keyId, type SelectedKeyframe } from './timeline-keys'
 
@@ -82,6 +83,7 @@ export function useTimelineKeys({ editor, clip, design, selected, onSelect, onTi
     if (editTimelineKeys(editor, clip, groupFor(key), 'delete')) select([])
   }
   function keyDown(event: KeyboardEvent, key: Key) {
+    if (!isPlainKey(event)) return
     if (event.key !== 'Delete' && event.key !== 'Backspace') return
     event.preventDefault()
     event.stopPropagation?.()
@@ -204,7 +206,7 @@ export function useTimelineKeys({ editor, clip, design, selected, onSelect, onTi
       if (event.button || !event.isPrimary || !target.closest('.animation-track-lane') ||
           target.closest('button,.animation-ruler')) return
       marquee.current = { target: event.currentTarget, pointerId: event.pointerId, moved: false,
-        x: event.clientX, y: event.clientY, previous: selection, additive: event.shiftKey || event.ctrlKey }
+        x: event.clientX, y: event.clientY, previous: selection, additive: event.shiftKey || event.ctrlKey || event.metaKey }
     },
     onPointerMove(event: PointerEvent<HTMLDivElement>) {
       const current = marquee.current
@@ -222,6 +224,7 @@ export function useTimelineKeys({ editor, clip, design, selected, onSelect, onTi
       const current = marquee.current
       if (!current || current.pointerId !== event.pointerId) return
       marquee.current = null
+      if (current.target.hasPointerCapture?.(current.pointerId)) current.target.releasePointerCapture(current.pointerId)
       if (current.moved) {
         select(marqueeKeys(dragBox(event, current), current))
         current.target.focus({ preventScroll: true })
@@ -231,16 +234,17 @@ export function useTimelineKeys({ editor, clip, design, selected, onSelect, onTi
     onPointerCancel() { if (marquee.current) cancel() },
     onLostPointerCapture() { if (marquee.current) cancel() },
     onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
-      if (event.defaultPrevented) return
+      if (!isPlainKey(event)) return
       if (event.key === 'Escape' && selection.length) {
         event.preventDefault()
         event.stopPropagation()
         select([])
       } else if (event.key === 'Delete' || event.key === 'Backspace') {
-        event.preventDefault()
-        event.stopPropagation()
         if (selected && (event.target === event.currentTarget || (event.target as Element).closest('.animation-track-name'))) {
           keyDown(event, selected)
+        } else {
+          event.preventDefault()
+          event.stopPropagation()
         }
       }
     },

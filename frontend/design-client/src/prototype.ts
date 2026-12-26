@@ -32,6 +32,7 @@ import {
   clearVariantBoundInstanceStates,
   hasAnyVariantAxisBinding,
   propagateCrossFrameInstanceStates,
+  templateSubtreeNode,
 } from './prototype-state-sync'
 import { validColor } from './color'
 import { normalizeSafePrototypeUrl } from './safe-url'
@@ -1137,48 +1138,6 @@ function remapVariantInstance(doc: DesignDocument, spec: ComponentInstance, targ
     for (const m of propMoves) next.propertyValues[m.to] = m.value
   }
   return next
-}
-
-function templateSubtreeNode(
-  doc: DesignDocument,
-  componentId: string,
-  keyPath: string,
-  overrides?: Record<string, Record<string, unknown>>,
-): DesignNode | undefined {
-  let currentComponent = componentId
-  const segments = keyPath.split('/')
-  let found: DesignNode | undefined
-  let prefix = ''
-  for (let idx = 0; idx < segments.length; idx++) {
-    const segment = segments[idx]
-    prefix = idx === 0 ? segment : `${prefix}/${segment}`
-    const root = doc.nodes[currentComponent]
-    if (!root) return undefined
-    let matched: DesignNode | undefined
-    const search = (nodeId: string) => {
-      for (const childId of doc.nodes[nodeId]?.children || []) {
-        const child = doc.nodes[childId]
-        if (!child) continue
-        if ((child.componentKey || child.id) === segment) {
-          matched = child
-          return
-        }
-        if (!child.instance) search(childId)
-        if (matched) return
-      }
-    }
-    search(currentComponent)
-    if (!matched) return undefined
-    found = matched
-    if (idx + 1 < segments.length) {
-      if (!matched.instance) return undefined
-      const swapped = overrides?.[prefix]?.swapComponent
-      currentComponent = typeof swapped === 'string' && doc.nodes[swapped]?.component
-        ? swapped
-        : matched.instance.componentId
-    }
-  }
-  return found
 }
 
 const MEDIA_MAX_TIME_SECONDS = 1e6
