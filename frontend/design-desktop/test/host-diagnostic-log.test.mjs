@@ -85,3 +85,16 @@ test('explicit clear empty snapshot resets the persisted log; disabled hosts cre
   assert.equal(off.recordFatalSync({ component: 'runtime', code: 'UNCAUGHT_ERROR' }), false)
   await assert.rejects(stat(offDir), { code: 'ENOENT' })
 })
+
+test('invalid directories stay inactive and sustained failures are sampled at fixed intervals', async t => {
+  const { directory } = await fixture(t)
+  assert.equal(createHostDiagnosticLog({ directory: directory + '\0bad', enabled: true }).active, false)
+  let time = 1000
+  const seen = []
+  const log = createHostDiagnosticLog({ enabled: true, directory, now: () => time,
+    dedupeWindowMs: 1000, canPush: () => true, push: row => seen.push(row.time) })
+  for (let i = 0; i <= 10; i++, time += 600) {
+    log.record({ component: 'runtime', code: 'UNCAUGHT_ERROR', severity: 'error' })
+  }
+  assert.deepEqual(seen, [1000, 2200, 3400, 4600, 5800, 7000])
+})

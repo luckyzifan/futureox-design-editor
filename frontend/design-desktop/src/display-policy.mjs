@@ -12,7 +12,8 @@ export function parseHdrDisplay(value) {
   throw new TypeError(`${HDR_DISPLAY_ENV} must be 0, 1, auto or unset`)
 }
 
-/** The explicit launch switch wins over the environment. */
+// The switch overrides valid settings including 0. Malformed host settings
+// still fail closed before HDR output can be enabled.
 export function selectHdrDisplay({ flag = false, env } = {}) {
   const enabled = parseHdrDisplay(env)
   return flag === true || enabled
@@ -114,6 +115,8 @@ export function watchWindowDisplayFrequency(window, screen, powerMonitor, launch
         bounds.width === lastBounds.width && bounds.height === lastBounds.height) return
     const hz = selectDisplayFrequencyHz(selectWindowDisplay(screen, bounds))
     lastBounds = hz === undefined ? undefined : { ...bounds }
+    // No notification is needed for an unknown initial probe. An existing
+    // match must still be cleared once if its display becomes unavailable.
     if (hz === last) return
     last = hz
     contents.send('design-desktop:display-frequency', hz)
@@ -121,7 +124,7 @@ export function watchWindowDisplayFrequency(window, screen, powerMonitor, launch
   const publish = () => update(false)
   const onBounds = () => update(true)
   const reload = () => {
-    last = null
+    last = selectDisplayFrequencyHz(launchDisplay) === undefined ? undefined : null
     publish()
   }
   window.on('move', onBounds)
@@ -131,6 +134,7 @@ export function watchWindowDisplayFrequency(window, screen, powerMonitor, launch
   powerMonitor.on('resume', publish)
   contents.on('did-finish-load', reload)
   const detach = () => {
+    window.removeListener('closed', detach)
     window.removeListener('move', onBounds)
     window.removeListener('resize', onBounds)
     for (const event of layout) window.removeListener(event, publish)
@@ -138,6 +142,7 @@ export function watchWindowDisplayFrequency(window, screen, powerMonitor, launch
     powerMonitor.removeListener('resume', publish)
     contents.removeListener('did-finish-load', reload)
   }
+  window.once('closed', detach)
   return { publish, detach }
 }
 

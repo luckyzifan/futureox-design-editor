@@ -48,7 +48,7 @@ test('#5436 app message dialogs are self-drawn sandboxed BrowserWindows and vali
   const parent = { isDestroyed: () => false, on() {}, removeListener() {} }
   const pending = f.dialog.ask(parent, {
     type: 'warning', title: 'Replace file?', message: 'Existing target', detail: 'Path detail',
-    buttons: ['Cancel', 'Replace'], defaultId: 1, cancelId: 0,
+    buttons: [' Cancel ', 'Replace', '   '], defaultId: 1, cancelId: 0,
   })
   await tick()
   assert.equal(f.windows.length, 1)
@@ -70,7 +70,7 @@ test('#5436 app message dialogs are self-drawn sandboxed BrowserWindows and vali
   assert.equal(payload.title, 'Replace file?')
   assert.equal(payload.message, 'Existing target')
   assert.equal(payload.detail, 'Path detail')
-  assert.deepEqual(payload.buttons, ['Cancel', 'Replace'])
+  assert.deepEqual(payload.buttons, ['Cancel', 'Replace', 'OK'])
   assert.equal(payload.defaultId, 1)
   assert.equal(payload.cancelId, 0)
   assert.equal(payload.locale, 'en')

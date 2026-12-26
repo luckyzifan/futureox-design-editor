@@ -1,5 +1,5 @@
-import { closeSync, fsyncSync, openSync, unlinkSync, writeFileSync } from 'node:fs'
-import { open, unlink } from 'node:fs/promises'
+import { constants, closeSync, fsyncSync, openSync, unlinkSync, writeFileSync } from 'node:fs'
+import { lstat, open, unlink } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { renameWithRetry, renameWithRetrySync } from './atomic-replace.mjs'
 
@@ -26,14 +26,14 @@ export function fitWindowState(saved, displays, primary, { layout, preferredWidt
   const wanted = valid ? saved.bounds : { x: fallback.x, y: fallback.y, width: 1440, height: 940 }
   const match = areas.reduce((best, area) => overlap(wanted, area) > overlap(wanted, best) ? area : best, fallback)
   const area = overlap(wanted, match) > 0 ? match : fallback
-  const minWidth = Math.min(layout === 'sketch' ? 800 : layout === 'figma' ? 860 : 1000, Math.floor(area.width))
-  const minHeight = Math.min(640, Math.floor(area.height))
+  const minWidth = Math.max(1, Math.min(layout === 'sketch' ? 800 : layout === 'figma' ? 860 : 1000, Math.floor(area.width)))
+  const minHeight = Math.max(1, Math.min(640, Math.floor(area.height)))
   const wantedWidth = finite(preferredWidth) && preferredWidth > 0 ? preferredWidth : wanted.width
   const width = Math.max(minWidth, Math.min(Math.round(wantedWidth), Math.floor(area.width)))
   const height = Math.max(minHeight, Math.min(Math.round(wanted.height), Math.floor(area.height)))
   const x = valid ? Math.round(Math.min(Math.max(wanted.x, area.x), area.x + area.width - width)) : Math.round(area.x + (area.width - width) / 2)
   const y = valid ? Math.round(Math.min(Math.max(wanted.y, area.y), area.y + area.height - height)) : Math.round(area.y + (area.height - height) / 2)
-  return { version: 1, bounds: { x, y, width, height }, minWidth, minHeight,
+  return { version: 1, bounds: { x: x || 0, y: y || 0, width, height }, minWidth, minHeight,
     maximized: valid && saved.maximized === true, fullscreen: valid && saved.fullscreen === true }
 }
 
@@ -54,16 +54,21 @@ export function constrainWindowToDisplays(window, displays, primary, { fitBounds
 export async function readWindowState(filename) {
   let file
   try {
-    file = await open(filename, 'r')
-    const stat = await file.stat()
+    const before = await lstat(filename, { bigint: true })
+    if (!before.isFile()) throw new Error('Window preferences are not a regular file')
+    file = await open(filename, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
+    const stat = await file.stat({ bigint: true })
+    if (stat.dev !== before.dev || stat.ino !== before.ino) throw new Error('Window preferences changed')
     if (!stat.isFile() || stat.size > 4096) throw new Error('Window preferences exceed their supported size')
     const buffer = Buffer.alloc(4097)
     const { bytesRead } = await file.read(buffer, 0, buffer.length, 0)
     if (bytesRead > 4096) throw new Error('Window preferences grew beyond their supported size')
     const value = JSON.parse(buffer.subarray(0, bytesRead).toString('utf8'))
     if (value?.version !== 1 || !rect(value.bounds)) throw new Error('Window preferences are invalid')
-    const { layout, layoutWidths, ...state } = value
-    return { ...state, ...layoutPreferences({ layout, layoutWidths }) }
+    const { x, y, width, height } = value.bounds
+    const { maximized = false, fullscreen = false } = value
+    if (typeof maximized !== 'boolean' || typeof fullscreen !== 'boolean') throw new Error('Window preferences are invalid')
+    return { version: 1, bounds: { x, y, width, height }, maximized, fullscreen, ...layoutPreferences(value) }
   } catch (error) {
     if (error.code === 'ENOENT') return null
     throw error
