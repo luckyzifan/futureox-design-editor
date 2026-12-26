@@ -3,8 +3,8 @@
 // trusted host environment/bundle paths only. Stays fail-closed when absent;
 // temp audio/transcript files are private (0700/0600), bounded, and removed.
 import { spawn } from 'node:child_process'
-import { existsSync } from 'node:fs'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { constants as fsConstants, statSync } from 'node:fs'
+import { lstat, mkdtemp, open, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { createHostErrorFormatter } from './atomic-json-store.mjs'
@@ -18,11 +18,19 @@ const MIME_ALLOWED = /^(?:audio\/(?:mpeg|mp3|wav|x-wav|wave|mp4|x-m4a|m4a|ogg|og
 const fail = createHostErrorFormatter('TRANSCRIBE', '音频转写失败')
 const plain = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 
+function isRegularFileSync(candidate) {
+  try {
+    return typeof candidate === 'string' && !candidate.includes('\0') && statSync(candidate).isFile()
+  } catch {
+    return false
+  }
+}
+
 export function resolveLocalWhisperConfig({
   env = process.env,
   resourcesRoot,
   platform = process.platform,
-  exists = existsSync,
+  exists = isRegularFileSync,
 } = {}) {
   const exe = platform === 'win32' ? 'whisper-cli.exe' : 'whisper-cli'
   const candidates = []
@@ -31,12 +39,12 @@ export function resolveLocalWhisperConfig({
     candidates.push(path.join(resourcesRoot, 'bin', exe))
     candidates.push(path.join(resourcesRoot, 'bin', platform === 'win32' ? 'whisper.exe' : 'whisper'))
   }
-  const binary = candidates.find(candidate => typeof candidate === 'string' && path.isAbsolute(candidate) && exists(candidate))
+  const binary = candidates.find(candidate => typeof candidate === 'string' && !candidate.includes('\0') && path.isAbsolute(candidate) && exists(candidate))
   if (!binary) return null
   const modelCandidates = []
   if (typeof env.FUTUREOX_WHISPER_MODEL === 'string' && env.FUTUREOX_WHISPER_MODEL) modelCandidates.push(env.FUTUREOX_WHISPER_MODEL)
   if (resourcesRoot) modelCandidates.push(path.join(resourcesRoot, 'models', 'ggml-base.bin'))
-  const model = modelCandidates.find(candidate => typeof candidate === 'string' && path.isAbsolute(candidate) && exists(candidate))
+  const model = modelCandidates.find(candidate => typeof candidate === 'string' && !candidate.includes('\0') && path.isAbsolute(candidate) && exists(candidate))
   if (!model) return null
   return { binary, model, engine: 'whisper-cpp' }
 }
@@ -90,7 +98,7 @@ function cleanTranscript(text) {
 export function createAttachmentMediaHost({
   resolveConfig = () => resolveLocalWhisperConfig({ resourcesRoot: undefined }),
   runCommand = runProcess,
-}) {
+} = {}) {
   return {
     status() {
       const config = resolveConfig()
@@ -135,12 +143,44 @@ export function createAttachmentMediaHost({
         if (!result || result.ok !== true) {
           return fail(Object.assign(new Error('本机离线转写失败。'), { code: 'TRANSCRIBE_FAILED' }))
         }
-        let raw
-        try { raw = await readFile(`${outputPrefix}.txt`, 'utf8') } catch {
+        const outputPath = `${outputPrefix}.txt`
+        let outputInfo
+        try { outputInfo = await lstat(outputPath) } catch {
           return fail(Object.assign(new Error('本机离线转写未生成文本。'), { code: 'TRANSCRIBE_FAILED' }))
         }
-        if (Buffer.byteLength(raw, 'utf8') > MAX_TRANSCRIPT_FILE_BYTES) {
+        if (outputInfo.isSymbolicLink() || !outputInfo.isFile()) {
+          return fail(Object.assign(new Error('本机离线转写输出路径无效。'), { code: 'TRANSCRIBE_FAILED' }))
+        }
+        if (outputInfo.size > MAX_TRANSCRIPT_FILE_BYTES) {
           return fail(Object.assign(new Error('转写结果超过大小上限。'), { code: 'TRANSCRIBE_LIMIT' }))
+        }
+        const openFlags = fsConstants.O_RDONLY | (process.platform === 'win32' ? 0 : (fsConstants.O_NOFOLLOW || 0))
+        let handle
+        try { handle = await open(outputPath, openFlags) } catch {
+          return fail(Object.assign(new Error('本机离线转写未生成文本。'), { code: 'TRANSCRIBE_FAILED' }))
+        }
+        let raw
+        try {
+          const statInfo = await handle.stat()
+          if (!statInfo.isFile()) {
+            return fail(Object.assign(new Error('本机离线转写输出路径无效。'), { code: 'TRANSCRIBE_FAILED' }))
+          }
+          if (statInfo.size > MAX_TRANSCRIPT_FILE_BYTES) {
+            return fail(Object.assign(new Error('转写结果超过大小上限。'), { code: 'TRANSCRIBE_LIMIT' }))
+          }
+          const buffer = Buffer.allocUnsafe(Math.min(statInfo.size, MAX_TRANSCRIPT_FILE_BYTES) + 1)
+          let used = 0
+          while (used < buffer.length) {
+            const { bytesRead } = await handle.read(buffer, used, buffer.length - used, used)
+            if (!bytesRead) break
+            used += bytesRead
+          }
+          if (used > MAX_TRANSCRIPT_FILE_BYTES) {
+            return fail(Object.assign(new Error('转写结果超过大小上限。'), { code: 'TRANSCRIBE_LIMIT' }))
+          }
+          raw = buffer.toString('utf8', 0, used)
+        } finally {
+          await handle.close()
         }
         const transcript = cleanTranscript(raw)
         return { status: 'ok', text: transcript.text, ...(transcript.truncated ? { truncated: true } : {}) }

@@ -39,9 +39,25 @@ function parseFrontmatterScalar(raw) {
   return trimmed
 }
 
-const fail = (error, code = error?.code || 'SKILLS') => {
+const SKILL_MESSAGES = Object.freeze({
+  en: Object.freeze({
+    operationFailed: 'Skill operation failed',
+    invalidName: 'Invalid skill name',
+    notFound: 'Skill not found',
+  }),
+  'zh-CN': Object.freeze({
+    operationFailed: '技能操作失败',
+    invalidName: '技能名称不合法',
+    notFound: '未找到技能',
+  }),
+})
+
+const skillMessages = locale => SKILL_MESSAGES[locale] ?? SKILL_MESSAGES['zh-CN']
+
+const fail = (error, code = error?.code || 'SKILLS', locale = 'zh-CN') => {
   const raw = typeof error?.message === 'string' ? error.message : ''
-  const message = !raw || hasHostPathOrOsError(raw) ? '技能操作失败' : raw.slice(0, 500)
+  const fallback = skillMessages(locale).operationFailed
+  const message = !raw || hasHostPathOrOsError(raw) ? fallback : raw.slice(0, 500)
   return {
     status: 'error',
     code: typeof code === 'string' && code ? code : 'SKILLS',
@@ -358,13 +374,20 @@ export function createDesignSkillsHost({ skillsDir, locale, reportError = report
     },
 
     async load(value) {
+      const shownLocale = currentLocale(value?.locale)
+      const messages = skillMessages(shownLocale)
       try {
         const name = String(value?.name || '').trim().toLowerCase()
+        if (!SLUG_RE.test(name)) {
+          return fail(new Error(messages.invalidName), 'INVALID_SKILL_NAME', shownLocale)
+        }
         const list = await allSkills()
         const disabled = await loadDisabledSet()
         const found = list.find(s => s.name === name)
-        if (!found) return fail(new Error(`未找到技能：${name}`), 'SKILL_NOT_FOUND')
-        const shown = presentBuiltinSkill(found, currentLocale(value?.locale))
+        if (!found) {
+          return fail(new Error(messages.notFound), 'SKILL_NOT_FOUND', shownLocale)
+        }
+        const shown = presentBuiltinSkill(found, shownLocale)
         return {
           status: 'ok',
           skill: {
@@ -377,7 +400,7 @@ export function createDesignSkillsHost({ skillsDir, locale, reportError = report
           },
         }
       } catch (err) {
-        return fail(err)
+        return fail(err, undefined, shownLocale)
       }
     },
 

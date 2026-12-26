@@ -10,6 +10,10 @@ const PICK_FILES_MAX_TOTAL_BYTES = 128 * 1024 * 1024
 const PICK_DIRECTORY_MAX_FILES = 128
 const PICK_DIRECTORY_MAX_DEPTH = 4
 const PICK_SOURCE_TOKEN_LIMIT = 256
+const PICK_SOURCE_UNAVAILABLE_FALLBACK = Object.freeze({
+  en: 'The local source file is no longer available.',
+  'zh-CN': '本地源文件已不可用',
+})
 const pickedSourcePaths = new Map()
 
 function rememberPickedSourcePath(filePath) {
@@ -62,13 +66,23 @@ function normalizePickFilters(value, text) {
   }
   return filters
 }
-async function readPickedGenericFile(admitPickedFilePath, rawPath, remainingBytes) {
+async function readPickedGenericFile(admitPickedFilePath, rawPath, remainingBytes, allowedExtensions = null) {
   if (remainingBytes <= 0) throw Object.assign(new Error('Selected files exceed the import limit'), { code: 'IMPORT_INPUT_LIMIT' })
   if (typeof rawPath !== 'string' || !rawPath || rawPath.length > 32768 || rawPath.includes('\0') || !path.isAbsolute(rawPath)) {
     throw Object.assign(new Error('Invalid selected file'), { code: 'INVALID_PATH' })
   }
   const extension = path.extname(rawPath).toLowerCase()
-  const verified = await admitPickedFilePath(rawPath, new Set([extension]), { allowAncestorSymlinks: true })
+  const restricted = allowedExtensions && !allowedExtensions.has('*')
+  if (restricted) {
+    const bareExtension = extension.slice(1)
+    if (!bareExtension || !allowedExtensions.has(bareExtension)) {
+      throw Object.assign(new Error('Selected file extension is not allowed'), { code: 'INVALID_FILE_TYPE' })
+    }
+  }
+  const admittedExtensions = restricted
+    ? new Set([...allowedExtensions].map(ext => `.${ext}`))
+    : new Set([extension])
+  const verified = await admitPickedFilePath(rawPath, admittedExtensions, { allowAncestorSymlinks: true })
   const info = await lstat(verified, { bigint: true })
   if (info.isSymbolicLink() || !info.isFile()) {
     throw Object.assign(new Error('Selected path is not a regular file'), { code: 'INVALID_PATH' })
@@ -128,7 +142,7 @@ async function readPickedDirectoryFiles(admitPickedFilePath, selected, filters) 
       if (!info.isFile()) continue
       const extension = path.extname(entry.name).toLowerCase().slice(1)
       if (allowed && !allowed.has('*') && !allowed.has(extension)) continue
-      const read = await readPickedGenericFile(admitPickedFilePath, full, remaining)
+      const read = await readPickedGenericFile(admitPickedFilePath, full, remaining, allowed)
       remaining -= read.bytes.byteLength
       const { sourcePath: _sourcePath, ...portableRead } = read
       files.push({ ...portableRead, relativePath: relative, sourcePath: full })
@@ -148,12 +162,17 @@ export function registerHostFilePicker({
   }
   const reveal = async token => {
     const target = pickedSourcePath(token)
-    const text = getText(getLocale())
+    const locale = getLocale()
+    const text = getText(locale)
+    const fallbackMessage = PICK_SOURCE_UNAVAILABLE_FALLBACK[locale] ?? PICK_SOURCE_UNAVAILABLE_FALLBACK['zh-CN']
+    const message = typeof text?.pickSourceUnavailable === 'string' && text.pickSourceUnavailable
+      ? text.pickSourceUnavailable
+      : fallbackMessage
     if (!target || typeof shell?.showItemInFolder !== 'function') {
-      return { status: 'error', code: 'PICKED_SOURCE_UNAVAILABLE', message: text.pickSourceUnavailable }
+      return { status: 'error', code: 'PICKED_SOURCE_UNAVAILABLE', message }
     }
     try { await shell.showItemInFolder(target) }
-    catch { return { status: 'error', code: 'PICKED_SOURCE_REVEAL_FAILED', message: text.pickSourceUnavailable } }
+    catch { return { status: 'error', code: 'PICKED_SOURCE_REVEAL_FAILED', message } }
     return { status: 'ok' }
   }
   register('reveal-picked-file', value => reveal(record(value, ['token']).token), false)
@@ -164,8 +183,6 @@ export function registerHostFilePicker({
   register('picked-file-reveal', async value => {
     if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(k => k !== 'token') ||
         typeof value.token !== 'string' || !/^[0-9a-f-]{36}$/i.test(value.token)) throw new Error('Invalid reveal token')
-    const target = pickedSourcePath(value.token)
-    if (!target) return { status: 'error', code: 'REVEAL_UNAVAILABLE', message: 'The picked file is no longer available to reveal.' }
     return reveal(value.token)
   })
   register('pick-files', async (value) => {
@@ -191,10 +208,11 @@ export function registerHostFilePicker({
     if (selection.filePaths.length > PICK_FILES_MAX_COUNT) {
       throw Object.assign(new Error('Too many files selected'), { code: 'IMPORT_COUNT_LIMIT' })
     }
+    const allowed = filters.length ? new Set(filters.flatMap(filter => filter.extensions.map(ext => ext.toLowerCase()))) : null
     const files = []
     let remaining = PICK_FILES_MAX_TOTAL_BYTES
     for (const selected of selection.filePaths) {
-      const read = await readPickedGenericFile(admitPickedFilePath, selected, remaining)
+      const read = await readPickedGenericFile(admitPickedFilePath, selected, remaining, allowed)
       remaining -= read.bytes.byteLength
       files.push(portable(read))
     }

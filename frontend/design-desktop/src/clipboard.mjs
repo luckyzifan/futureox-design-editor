@@ -6,28 +6,41 @@ const FORMA = 'web application/x-forma-nodes-v1'
 // The editor's Copy as PNG command writes this representation at 2×.
 const PNG = 'web application/x-forma-png-v1'
 const fail = () => Object.assign(new Error('Clipboard content exceeds limit'), {code:'CLIPBOARD_TOO_LARGE'})
-function pngBytes(value, nativeImage) {
-  if(!/^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/.test(value))throw new Error('Invalid clipboard PNG')
-  const bytes=Buffer.from(value.slice('data:image/png;base64,'.length),'base64')
-  if(bytes.length<33 || !bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])) || bytes.readUInt32BE(8)!==13 || bytes.subarray(12,16).toString('ascii')!=='IHDR')throw new Error('Invalid clipboard PNG header')
-  const width=bytes.readUInt32BE(16),height=bytes.readUInt32BE(20)
-  if(!width||!height||width>16384||height>16384||width*height>64_000_000)throw new Error('Clipboard image dimensions exceed limit')
-  if(bytes[24]!==8)throw new Error('Clipboard PNG must retain 8-bit SDR samples')
-  const image=nativeImage.createFromBuffer(bytes)
-  if(image.isEmpty()||image.getSize().width!==width||image.getSize().height!==height)throw new Error('Invalid clipboard PNG pixels')
+function validatePngBuffer(bytes, nativeImage, { requireNativeImage = false } = {}) {
+  if (bytes.length < 33 || !bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])) ||
+      bytes.readUInt32BE(8) !== 13 || bytes.subarray(12, 16).toString('ascii') !== 'IHDR') {
+    throw new Error('Invalid clipboard PNG header')
+  }
+  const width = bytes.readUInt32BE(16), height = bytes.readUInt32BE(20)
+  if (!width || !height || width > 16384 || height > 16384 || width * height > 64_000_000) {
+    throw new Error('Clipboard image dimensions exceed limit')
+  }
+  if (bytes[24] !== 8) throw new Error('Clipboard PNG must retain 8-bit SDR samples')
+  if (nativeImage || requireNativeImage) {
+    const image = nativeImage.createFromBuffer(bytes)
+    if (image.isEmpty() || image.getSize().width !== width || image.getSize().height !== height) {
+      throw new Error('Invalid clipboard PNG pixels')
+    }
+  }
   return bytes
+}
+function pngBytes(value, nativeImage) {
+  if (!/^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/.test(value)) throw new Error('Invalid clipboard PNG')
+  const encoded = value.slice('data:image/png;base64,'.length)
+  if (canonicalBase64DecodedLength(encoded) <= 0) throw new Error('Invalid clipboard PNG')
+  const bytes = Buffer.from(encoded, 'base64')
+  return validatePngBuffer(bytes, nativeImage, { requireNativeImage: true })
 }
 const FIGMA_BUFFER_RE = /(?:<!--|&lt;!--)\(figma\)([A-Za-z0-9+/=\s]+?)(?:\(\/figma\))?(?:-->|--&gt;)/
 const FIGMA_META_RE = /(?:<!--|&lt;!--)\(figmeta\)([A-Za-z0-9+/=\s]+?)(?:\(\/figmeta\))?(?:-->|--&gt;)/
-const BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/
 const RASTER_MIMES = ['image/png', 'image/jpeg', 'image/webp']
 
 function extractFigmaClipboard({ bufferMatch, metaMatch }) {
   if (!bufferMatch) return null
   const figma = bufferMatch[1].replace(/\s+/g, '')
-  if (!figma || figma.length % 4 === 1 || !BASE64_RE.test(figma)) return null
+  if (canonicalBase64DecodedLength(figma) <= 0) return null
   const figmaMeta = metaMatch?.[1].replace(/\s+/g, '')
-  return figmaMeta && figmaMeta.length % 4 !== 1 && BASE64_RE.test(figmaMeta)
+  return figmaMeta && canonicalBase64DecodedLength(figmaMeta) > 0
     ? { figma, figmaMeta }
     : { figma }
 }
@@ -176,7 +189,10 @@ export async function readDesignClipboard(clipboard,maxBytes,nativeImage) {
     if(item.types.includes(PNG)){
       const bytes=await read(PNG, true)
       if(bytes.length>24*1024*1024)throw fail()
-      return {image:'data:image/png;base64,'+bytes.toString('base64'),pngScale:2}
+      try {
+        validatePngBuffer(bytes, nativeImage)
+        return {image:'data:image/png;base64,'+bytes.toString('base64'),pngScale:2}
+      } catch { /* Refuse invalid PNG payloads and fall through cleanly. */ }
     }
     // Check structured design payloads in text/html (Forma nodes, official Figma
     // clipboard) BEFORE image/svg+xml so fallback SVG alongside Figma HTML never
@@ -203,6 +219,9 @@ export async function readDesignClipboard(clipboard,maxBytes,nativeImage) {
       if(item.types.includes(mime)){
         const bytes=await read(mime, true)
         if(bytes.length>24*1024*1024)throw fail()
+        if (mime === 'image/png') {
+          try { validatePngBuffer(bytes, nativeImage) } catch { continue }
+        }
         return {image:`data:${mime};base64,`+bytes.toString('base64')}
       }
     }
