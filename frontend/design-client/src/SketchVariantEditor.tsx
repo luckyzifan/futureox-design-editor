@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { AppSuggestionInput } from './AppSuggestionInput'
 import type { Editor } from './engine'
@@ -6,12 +6,13 @@ import type { DesignNode, DesignDocument } from './model'
 import { useInterfacePreferences } from './interface-preference'
 import { commitPendingEdits } from './pending-edits'
 import { modalKeyDown, useModalOwnership } from './modal-keyboard'
-import { readVariantDraft, variantIssues, commitVariantDraft, unusedVariantEntries, newProperty, newValue, editVariantProperty, type VariantDraft } from './sketch-variant-draft'
+import { canEditVariantSet, readVariantDraft, variantIssues, commitVariantDraft, unusedVariantEntries, newProperty, newValue, editVariantProperty, type VariantDraft } from './sketch-variant-draft'
 import './sketch-variants.css'
 
 export function SketchVariantEditor({editor,owner}:{editor:Editor;owner:DesignNode}) {
   const en = useInterfacePreferences().locale === 'en'
   const [opened,setOpened] = useState<{draft:VariantDraft; base:DesignDocument}|null>(null)
+  const editable = useSyncExternalStore(editor.subscribe, () => canEditVariantSet(editor, owner.id))
   const current = owner.children.length ? readVariantDraft(editor.authoredDocument, owner) : undefined
   if (owner.children.length && !current) return <p className="muted" role="note">
     {en ? 'This set has unsupported members or property references. Sketch files keep the original configurations.'
@@ -22,9 +23,9 @@ export function SketchVariantEditor({editor,owner}:{editor:Editor;owner:DesignNo
   const unusedCount = current ? unused.unusedProperties.length + new Set(unused.unusedValues).size : 0
   return <>
     <button type="button" data-sketch-edit-variants={owner.id}
-      disabled={owner.locked || !owner.children.length}
+      disabled={!editable || !owner.children.length}
       onClick={() => {
-        if (!commitPendingEdits(editor)) return
+        if (!canEditVariantSet(editor, owner.id) || !commitPendingEdits(editor) || !canEditVariantSet(editor, owner.id)) return
         const base = editor.authoredDocument
         const draft = base.nodes[owner.id] && readVariantDraft(base,base.nodes[owner.id])
         if (draft) setOpened({base,draft})
@@ -126,7 +127,7 @@ export function EditVariants({editor,base,setId,draft,close,focusCell}:{
       {error && <p role="alert">{error}</p>}
       <div className="remote-actions">
         <button type="button" onClick={close}>{label('取消','Cancel')}</button>
-        <button type="button" className="primary" disabled={needsProperty || issues.some(Boolean)} onClick={() => {
+        <button type="button" className="primary" disabled={!canEditVariantSet(editor, setId) || needsProperty || issues.some(Boolean)} onClick={() => {
           if (commitVariantDraft(editor,setId,base,{properties,rows})) close()
           else setError(label('图层已锁定或文档已经更改，请检查后重试。','A layer is locked or the document changed. Check the set and try again.'))
         }}>{label('应用','Apply')}</button>

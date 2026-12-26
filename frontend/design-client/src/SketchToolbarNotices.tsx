@@ -1,5 +1,6 @@
 import { useMemo, useState, useSyncExternalStore } from 'react'
 import { unmatchedEditableSourceFontUsage } from './font-management'
+import { sketchLibraryDisabledForDocument } from './sketch-library-external'
 import type { Editor } from './engine'
 import { useEditorPanelSlice } from './editor-selectors'
 import { clearSketchLibraryWorkingId, sketchLibraryRecords, sketchLibraryUpdates, subscribeSketchLibraryRegistry } from './sketch-library-registry'
@@ -15,13 +16,16 @@ export function SketchToolbarNotices({ editor, locale, onOpenFonts, onOpenLibrar
   onOpenComments?: () => void
   hidden?: boolean
 }) {
+  const readOnly = useSyncExternalStore(editor.subscribe, () => editor.readOnly, () => editor.readOnly)
   const en = locale === 'en'
   const doc = useEditorPanelSlice(editor, panel => panel.doc)
   const records = useSyncExternalStore(subscribeSketchLibraryRegistry, sketchLibraryRecords, () => [])
   const missingFontCount = useMemo(() => unmatchedEditableSourceFontUsage(doc).length, [doc])
   const { autoUpdate } = useSketchLibraryPreferences()
-  const libraryUpdates = useMemo(() => autoUpdate ? sketchLibraryUpdates(doc.designSystem?.libraries) : [], [doc, records, autoUpdate])
-  const availableUpdate = useMemo(() => availableSketchLibraryUpdates(doc)[0], [doc, records])
+  const libraryUpdates = useMemo(() => autoUpdate && !readOnly
+    ? sketchLibraryUpdates(doc.designSystem?.libraries).filter(item => !sketchLibraryDisabledForDocument(doc, item.id))
+    : [], [doc, records, autoUpdate, readOnly])
+  const availableUpdate = useMemo(() => libraryUpdates.length ? availableSketchLibraryUpdates(doc)[0] : undefined, [doc, libraryUpdates])
   const [updateOpen, setUpdateOpen] = useState(false)
   const commentCount = useMemo(() => (doc.reviews ?? []).filter(review => review.kind === 'comment' && !review.resolved).length, [doc])
   if (hidden || (!missingFontCount && !libraryUpdates.length && !(commentCount && onOpenComments))) return null
@@ -59,6 +63,7 @@ export function SketchToolbarNotices({ editor, locale, onOpenFonts, onOpenLibrar
           locale={locale}
           onCancel={() => setUpdateOpen(false)}
           onApply={pkg => {
+            if (editor.readOnly || sketchLibraryDisabledForDocument(doc, pkg.id)) return
             const applied = applySketchLibraryUpdatePackage(editor, doc, pkg, { locale })
             if (applied) {
               clearSketchLibraryWorkingId(availableUpdate.id, availableUpdate.installedDigest)

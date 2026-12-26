@@ -303,9 +303,16 @@ export function SketchDataDialog({
               <button
                 type="button"
                 className="dialog-btn"
+                disabled={editor.readOnly || s.busy || editor.interactionActive}
                 onClick={() => {
-                  removeSketchDataset(editor, activeDataset.id)
-                  setStatus(tx('已移除挂载数据集', 'Removed dataset'))
+                  if (editor.readOnly || editor.state.busy || editor.interactionActive) return
+                  try {
+                    removeSketchDataset(editor, activeDataset.id)
+                    setError('')
+                    setStatus(tx('已移除挂载数据集', 'Removed dataset'))
+                  } catch (cause) {
+                    setError(cause instanceof Error ? cause.message : String(cause))
+                  }
                 }}
               >
                 {tx('移除当前挂载数据集', 'Remove Mounted Dataset')}

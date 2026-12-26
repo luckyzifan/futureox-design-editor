@@ -26,6 +26,7 @@ import { containingSymbolId, parentComponentId } from './component-navigation'
 import { effectivePrototypeInteractions } from './prototype'
 import { CanvasSelectionFloatingActions } from './CanvasSelectionFloatingActions'
 import { MultiSelectionInspector } from './MultiSelectionInspector'
+import { SketchVariantEditor } from './SketchVariantEditor'
 import { VariantPropertyButton } from './SketchVariantProperty'
 import { export_sketch_json, import_sketch_json } from './generated/design-kernel/design_kernel'
 
@@ -386,7 +387,9 @@ test.each(['read-only', 'locked parent', 'protected page'] as const)('#7668 disa
   const editor = new Editor(doc)
   editors.push(editor)
   if (restriction === 'read-only') editor.setMutationRestriction('Read only')
-  const { host } = mount(<VariantPropertyButton editor={editor} owner={editor.authoredDocument.nodes[set.id]} />)
+  const owner = editor.authoredDocument.nodes[set.id]
+  const { host } = mount(<><VariantPropertyButton editor={editor} owner={owner} /><SketchVariantEditor editor={editor} owner={owner} /></>)
+  expect(host.querySelector<HTMLButtonElement>('[data-sketch-edit-variants]')?.disabled).toBe(true)
   const open = host.querySelector<HTMLButtonElement>('.sketch-property-button')!
   expect(open.disabled).toBe(true)
   await click(open)

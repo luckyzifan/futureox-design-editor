@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { DesignDocument } from './model'
 import { modalKeyDown, useModalOwnership } from './modal-keyboard'
@@ -72,6 +72,16 @@ export function SketchLibraryUpdateDialog({
   const [activeKey, setActiveKey] = useState<string | undefined>(() => changes[0]?.key)
   const [working, setWorking] = useState(false)
   const [localError, setLocalError] = useState('')
+  // Changing the package must invalidate both the checked keys and the
+  // pending build. A newer dialog cannot apply an older selection.
+  const generation = useRef(0)
+  useLayoutEffect(() => {
+    setSelected(new Set(changes.map(change => change.key)))
+    setActiveKey(changes[0]?.key)
+    setWorking(false)
+    setLocalError('')
+    return () => { generation.current++ }
+  }, [changes, next.id, next.digest])
   const dialog = useRef<HTMLElement>(null)
   const firstInput = useRef<HTMLInputElement>(null)
   useModalOwnership(dialog, firstInput)
@@ -85,16 +95,17 @@ export function SketchLibraryUpdateDialog({
     })
   }
   const apply = async () => {
-    if (working || busy) return
+    if (working || busy || (changes.length && !selected.size)) return
+    const token = generation.current
     setWorking(true)
     setLocalError('')
     try {
       const pkg = await buildSketchLibraryUpdatePackage(previous, next, selected)
-      await onApply(pkg, selected)
+      if (token === generation.current) await onApply(pkg, selected)
     } catch (reason) {
-      setLocalError(reason instanceof Error ? reason.message : String(reason))
+      if (token === generation.current) setLocalError(reason instanceof Error ? reason.message : String(reason))
     } finally {
-      setWorking(false)
+      if (token === generation.current) setWorking(false)
     }
   }
   const statusLabel = (status: SketchLibraryChange['status']) =>
@@ -120,7 +131,7 @@ export function SketchLibraryUpdateDialog({
         tabIndex={-1}
         className="remote-modal sketch-library-update-dialog"
         data-testid="sketch-library-update-dialog"
-        onKeyDown={event => modalKeyDown(event, onCancel)}
+        onKeyDown={event => modalKeyDown(event, () => { if (!working && !busy) onCancel() })}
       >
         <h2>{en ? 'Component Updates Available' : '组件更新可用'}</h2>
         <p>
@@ -147,6 +158,7 @@ export function SketchLibraryUpdateDialog({
                   <input
                     ref={change.key === changes[0]?.key ? firstInput : undefined}
                     type="checkbox"
+                    disabled={working || busy}
                     checked={selected.has(change.key)}
                     onChange={event => toggle(change.key, event.currentTarget.checked)}
                     aria-label={`${en ? 'Update' : '更新'} ${change.name}`}
