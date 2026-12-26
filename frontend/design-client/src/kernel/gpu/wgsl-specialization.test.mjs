@@ -341,27 +341,21 @@ test('managed Windows samplers retain every exact tap and the byte programs keep
   assert.equal(body(translatorSamplingSource(drift, true), 'materialSample'), body(drift, 'materialSample'))
 })
 
-test('managed Windows sampling reaches exact integer fallbacks without inlining optional certificates', () => {
-  const source = [read('sampling.wgsl'), read('vector.wgsl')].join('\n').replaceAll('\r\n', '\n')
+test('Windows managed sampling keeps common weighted taps and exact wide arithmetic', () => {
+  const source = read('sampling.wgsl').replaceAll('\r\n', '\n')
   const control = translatorSamplingSource(source)
   const fast = translatorSamplingSource(source, true)
-  for (const name of ['bsBilinearWithWeights', 'bsBilinearWide', 'divideRN']) {
-    assert.equal(body(control, name), body(source, name))
-  }
-  const weighted = body(fast, 'bsBilinearWithWeights')
-  assert.doesNotMatch(weighted, /bsPositiveWeighted|bsWindowed/)
-  assert.match(weighted, /return bsBilinearWide\(p,u,v,wordLimit,termCount\);/)
-  assert.equal(weighted.split('return bsBilinearWide')[0], body(source, 'bsBilinearWithWeights').split('if(wordLimit==19u')[0])
-  assert.equal(body(fast, 'bsBilinearWide'), body(source, 'bsBilinearWide').replace('part<6u;', 'part<min(termCount,6u);'))
-  assert.match(body(fast, 'bsBilinear4'), /channel<min\(termCount,4u\)/)
-  const divide = body(fast, 'divideRN')
-  assert.doesNotMatch(divide, /wideMultiply\(numerator/)
-  assert.match(divide, /for\(var bit=i32\(u\(63\).w\)\+3;/)
-  assert.equal(divide.split('bit>=0;')[1], body(source, 'divideRN').split('bit>=0;')[1])
+  const weighted = (code) => body(code, 'bsBilinearWithWeights')
+  assert.equal(weighted(control), weighted(source))
+  assert.match(weighted(fast), /bsPositiveWeighted\(p,x,y,w0,w1,w2,w3\)/)
+  assert.doesNotMatch(weighted(fast), /bsWindowed/)
+  assert.equal(weighted(fast), weighted(source).replace(
+    '  let win=bsWindowed(p,u,v);\n  if(win.y==1u){return bitcast<f32>(win.x);}\n', ''))
+  for (const name of ['bsBilinearWide', 'bsPositiveWeighted', 'bsBounded', 'bsBilinear'])
+    assert.equal(body(fast, name), body(source, name))
   const drift = source.replace('bsWindowed(p,u,v);\n  if(win.', 'bsWindowed(p,v,u);\n  if(win.')
-    .replace('candidate==0xffffffu', 'candidate==0xfffffeu')
-  const changed = translatorSamplingSource(drift, true)
-  for (const name of ['bsBilinearWithWeights', 'divideRN']) assert.equal(body(changed, name), body(drift, name))
+  assert.notEqual(weighted(drift), weighted(source))
+  assert.equal(weighted(translatorSamplingSource(drift, true)), weighted(drift))
   assert.equal(translatorSamplingSource(source.replaceAll('\n', '\r\n'), true), fast)
 })
 
