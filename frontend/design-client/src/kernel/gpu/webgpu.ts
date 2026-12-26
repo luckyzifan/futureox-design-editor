@@ -1739,12 +1739,13 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     if(this.exactGradientPaintOver&&(gradientFusion??gradientFusionWorthwhile(scene)))modes.add(GRADIENT_PAINT_OVER_MODE)
     this.zoomFocusMaskRequested = !!scene.zoomFocusNode && this.canvasBlurRequested && modes.has(62)
     this.focusCaptureRequested = !!(scene.zoomFocusNode || scene.progressiveBlurRepair) && displayOnly && !this.presentationDevice
-    // Submit needed modes omitted from Windows warmup alongside coverage.
-    // One registry batch drains both, with scene errors taking precedence.
-    // Optional groups own their sticky failures and synchronous error scopes.
-    const early = windowsDisplay && windowsConditionalModes.filter(m => modes.has(m) && !this.modePipelines.has(m))
+    // A cold backdrop must not block coverage or the scene's other modes.
+    // Observe rejection immediately but report it at the ordinary mode barrier
+    // so scene and display-upgrade failures keep their original priority.
+    const early = windowsDisplay && windowsConditionalModes.some(m => modes.has(m) && !this.modePipelines.has(m))
+      ? Promise.allSettled([this.prepareModes(modes)]) : undefined
     await Promise.all([
-      early && early.length ? this.prepareModes(early, required) : this.pipelines.prepare(required),
+      this.pipelines.prepare(required),
       this.interactiveShaders.needsByteBoxPrepare() ? this.interactiveShaders.prepareByteBoxScan(this.device, (d) => this.assertPipelinePublicationOwner(d), () => !this.lost && !this.disposed) : undefined,
       this.interactiveShaders.needsImageAdjustPrepare() ? this.interactiveShaders.prepareImageAdjust(this.device, this.managed, (d) => this.assertPipelinePublicationOwner(d), () => !this.lost && !this.disposed) : undefined,
       this.sampleOnlyRequested && required.has('area')
@@ -1771,7 +1772,9 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     // set synchronously, exactly as the previous sequential order did). The
     // mode demand is the only rejection source in this wave.
     this.selectBytePrograms(this.interactiveShaders.byteBoxRequested && !!scene.integratedBlur)
-    const modesPrepared = this.prepareModes(modes)
+    const modesPrepared = early ? early.then(([result]) => {
+      if (result.status === 'rejected') throw result.reason
+    }) : this.prepareModes(modes)
     const blurTail = this.canvasBlurRequested ? (async () => {
       if (this.zoomFocusMaskRequested) {
         modes.add(ZOOM_MASK_SUMMARY_MODE)
@@ -1944,8 +1947,8 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     return this.byteProgramsForFrame && WebGpuDriver.byteDisplayModes.has(mode)
       ? this.modePipelines.get(mode) ?? this.paintPipeline : this.paintPipeline
   }
-  private async prepareModes(modes: Iterable<number>, required?: Set<string>){
-    const pending: string[] = required ? [...required] : []
+  private async prepareModes(modes:Set<number>){
+    const pending: string[] = []
     for (const mode of modes) {
       if (this.modePipelines.has(mode)) continue
       const key = `mode:${mode}`; pending.push(key)

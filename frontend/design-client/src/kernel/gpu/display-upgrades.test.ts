@@ -257,17 +257,36 @@ describe('Windows cold-start coverage program demand', () => {
     const coverage = deferred(), backdrop = deferred()
     const { driver, starts } = await startDriver(d =>
       entryOf(d) === 'solidFragment' ? coverage.promise : modeOf(d) === 25 ? backdrop.promise : undefined)
-    const lens = nonemptyScene([{ kind: 'background-blur', visible: true, radius: 2 }])
+    const lens = nonemptyScene([
+      { kind: 'background-blur', visible: true, radius: 2 },
+      { kind: 'shadow', visible: true, radius: 3 },
+    ])
     const pending = observe(driver.prepareScene(lens, true))
     await nextTurn()
     expect(starts.map(entryOf)).toContain('solidFragment')
     expect(conditionalStarts(starts)).toEqual([25, 26, 27])
     coverage.resolve()
     await nextTurn()
+    // The long-running backdrop must never serialize the shadow program.
+    expect(starts.map(modeOf)).toContain(6)
     expect(pending.done()).toBe(false)
     backdrop.resolve()
     expect(await pending.result).toEqual({ ok: true, value: undefined })
     expect(conditionalStarts(starts)).toEqual([25, 26, 27])
+  })
+
+  test('an early Windows mode failure cannot mask the primary coverage failure', async () => {
+    const coverage = deferred()
+    const { driver } = await startDriver(d => {
+      if (entryOf(d) === 'solidFragment') return coverage.promise
+      if (modeOf(d) === 25) throw Error('backdrop failed first')
+    })
+    const pending = observe(driver.prepareScene(nonemptyScene([{ kind: 'background-blur', visible: true }]), true))
+    await nextTurn()
+    expect(pending.done()).toBe(false)
+    const error = Error('coverage failed')
+    coverage.reject(error)
+    expect(await pending.result).toEqual({ ok: false, error })
   })
 
   test('Windows display admits rotated backdrops, glass, passthrough and luminance independently', () => {
