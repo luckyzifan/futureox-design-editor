@@ -100,10 +100,18 @@ test('timeouts abort work and expose uncertain mutation outcome', async t => {
   assert.equal(signal.aborted, true)
 })
 test('session and concurrency limits prevent unbounded requests', async t => {
-  const f = fixture(t, { callTool: () => new Promise(() => {}) }, { concurrentRequests: 1, sessionRequests: 3 })
-  await f.ready(); f.send(request(2, 'tools/call', { name: descriptor.name })); await delay(5)
-  f.send(request(3, 'tools/list')); assert.match((await f.wait(2)).error.message, /concurrent/)
-  f.send(request(4, 'tools/list')); assert.match((await f.wait(3)).error.message, /Session request limit/)
+  const pending = Promise.withResolvers()
+  const f = fixture(t, { callTool: () => pending.promise }, { concurrentRequests: 1, sessionRequests: 3 })
+  await f.ready()
+  f.send(request(2, 'tools/call', { name: descriptor.name }))
+  f.send(request(3, 'tools/list'))
+  assert.match((await f.wait(2)).error.message, /concurrent/)
+  pending.resolve({ ok: true, result: {} })
+  await f.wait(3)
+  f.send(request(3, 'tools/list'))
+  assert.equal((await f.wait(4)).result?.tools[0].name, descriptor.name)
+  f.send(request(4, 'tools/list'))
+  assert.match((await f.wait(5)).error.message, /Session request limit/)
 })
 test('resources expose actual backend tool schemas without filesystem access', async t => {
   const f = fixture(t); await f.ready()
@@ -440,4 +448,22 @@ test('tool responses serialize the payload exactly once with byte-identical outp
     else assert.equal(maskArtifactIds(JSON.stringify(result)), maskArtifactIds(JSON.stringify(reference.response)), `sweep throw k=${k}`)
     assert.equal((direct.get(result.structuredContent) ?? 0) + (direct.get(result) ?? 0), 1, `sweep throw k=${k}`)
   }
+})
+
+test('a rejected tool response cannot evict the previous export or publish an orphan', async t => {
+  const f = fixture(t, { callTool: async (_, { size }) => ({ ok: true, method: 'document.export', result: {
+    format: 'futureox.design-document.v1', mimeType: 'application/json', content: 'saved', name: 'x'.repeat(size),
+  } }) }, { maxArtifacts: 1, toolResponseBytes: 8192 })
+  await f.ready()
+  const run = (id, size) => f.send(request(id, 'tools/call', { name: descriptor.name, arguments: { size } }))
+  run(2, 1)
+  const first = (await f.wait(2)).result.structuredContent.result.resources[0].uri
+  run(3, 6000)
+  assert.equal((await f.wait(3)).result.structuredContent.error.code, 'result_too_large')
+  assert.deepEqual(f.server.artifacts.list().map(r => r.uri), [first])
+  assert.equal(f.server.artifacts.read(first).contents[0].text, 'saved')
+  run(4, 1)
+  const second = (await f.wait(4)).result.structuredContent.result.resources[0].uri
+  assert.deepEqual(f.server.artifacts.list().map(r => r.uri), [second])
+  assert.equal(f.server.artifacts.bytes, 5)
 })

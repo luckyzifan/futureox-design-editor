@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { isRecord } from './framing.mjs'
-const validBase64 = value => typeof value === 'string' && value.length % 4 === 0 && /^[A-Za-z0-9+/]*={0,2}$/.test(value)
+import { base64ByteLength } from './base64.mjs'
+const validBase64 = value => base64ByteLength(value) > 0
 const unavailable = message => Object.assign(new Error(`${message}; narrow or split the export and retry. No export bytes were returned inline.`), { code: 'artifact_unavailable' })
 const jsonBytes = value => Buffer.byteLength(JSON.stringify(value))
 const previewMedia = { 'image/png': 'png', 'image/jpeg': 'jpeg', 'image/webp': 'webp', 'application/pdf': 'pdf' }
@@ -32,8 +33,8 @@ function collectDesignFiles(response, candidates) {
         !Array.isArray(file.warnings) || !file.warnings.every(item => isRecord(item) &&
           Object.keys(item).every(key => key === 'code' || key === 'message') &&
           typeof item.code === 'string' && typeof item.message === 'string') ||
-        file.encoding !== 'base64' || !file.base64 || !validBase64(file.base64) ||
-        file.bytes !== file.base64.length / 4 * 3 - (file.base64.endsWith('==') ? 2 : file.base64.endsWith('=') ? 1 : 0))
+        file.encoding !== 'base64' || !Number.isSafeInteger(file.bytes) || file.bytes <= 0 ||
+        file.bytes !== base64ByteLength(file.base64))
       throw unavailable('The backend returned an invalid design file')
     seen.add(file.format)
     const { base64, ...metadata } = file
@@ -68,12 +69,24 @@ export function previewImage(response, maxBytes = 256 * 1024) {
  */
 export class ArtifactResources {
   constructor({ maxArtifacts = 20, maxBytes = 32 * 1024 * 1024, maxArtifactBytes = 32 * 1024 * 1024, maxResponseBytes = 32 * 1024 * 1024 } = {}) {
-    Object.assign(this, { maxArtifacts, maxBytes, maxArtifactBytes, maxResponseBytes })
+    const limits = { maxArtifacts, maxBytes, maxArtifactBytes, maxResponseBytes }
+    for (const [key, value] of Object.entries(limits)) {
+      if (!Number.isSafeInteger(value) || value < 1) throw new RangeError('Invalid artifact limit: ' + key)
+    }
+    Object.assign(this, limits)
     this.records = new Map()
     this.bytes = 0
   }
 
-  project(response, { metadataBytes = 128 * 1024 } = {}) {
+  project(response, options) {
+    const { value, links, commit } = this.prepare(response, options)
+    commit?.()
+    return { value, links }
+  }
+
+  // The server must check the final tool response budget before evicting
+  // anything. Preparing links alone leaves the shared resource cache untouched.
+  prepare(response, { metadataBytes = 128 * 1024 } = {}) {
     if (response?.ok === true && response.method === 'document.exportFiles' && !isRecord(response.result)) throw unavailable('The design exporter returned invalid data')
     if (response?.ok === true && response.method === 'clipboard.export' && !isRecord(response.result)) throw unavailable('The clipboard exporter returned invalid result data')
     if (response.ok !== true || !isRecord(response.result)) return { value: response, links: [] }
@@ -210,14 +223,21 @@ export class ArtifactResources {
     })
     const bytes = prepared.reduce((sum, item) => sum + item.storageBytes, 0)
     if (prepared.length > this.maxArtifacts || bytes > this.maxBytes) throw unavailable('The complete export cannot fit the bounded resource cache')
-    while (this.records.size + prepared.length > this.maxArtifacts || this.bytes + bytes > this.maxBytes) {
-      const [key, oldest] = this.records.entries().next().value
-      this.records.delete(key); this.bytes -= oldest.storageBytes
+    let committed = false
+    const commit = () => {
+      if (committed) return
+      while (this.records.size + prepared.length > this.maxArtifacts || this.bytes + bytes > this.maxBytes) {
+        const [key, oldest] = this.records.entries().next().value
+        this.records.delete(key)
+        this.bytes -= oldest.storageBytes
+      }
+      for (const entry of prepared) this.records.set(entry.resource.uri, entry)
+      this.bytes += bytes
+      committed = true
     }
-    for (const entry of prepared) { this.records.set(entry.resource.uri, entry); this.bytes += entry.storageBytes }
     metadata.resourceOnly = true
     metadata.resources = prepared.map(({ resource, field, encoding }) => ({ field, encoding, uri: resource.uri, mimeType: resource.mimeType, bytes: resource.size }))
-    return { value: { ...response, result: metadata }, links: prepared.map(({ resource }) => ({ type: 'resource_link', ...resource })) }
+    return { commit, value: { ...response, result: metadata }, links: prepared.map(({ resource }) => ({ type: 'resource_link', ...resource })) }
   }
 
   capture(response) { return this.project(response).links }

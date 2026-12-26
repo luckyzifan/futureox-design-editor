@@ -1967,3 +1967,15 @@ test('get_design_context filters non-variable metadata bindings, avoids text box
   assert.ok(result.unmapped.some(u => u.nodeId === 'grid_bad' && u.field === 'layout.gridColumns'))
   assert.ok(result.unmapped.some(u => u.nodeId === 'grid_bad' && u.field === 'layout.gridRows'))
 })
+
+test('metadata XML rejects duplicate and cyclic ids and serializes deep trees without recursion', () => {
+  for (const nodes of [
+    [{ id: 'a' }, { id: 'a', parentId: 'a' }],
+    [{ id: 'a', parentId: 'b' }, { id: 'b', parentId: 'a' }],
+    [{ id: 'root' }, { id: 'a', parentId: 'a' }],
+  ]) assert.throws(() => metadataXml(nodes), { code: 'invalid_document_snapshot' })
+  const chain = Array.from({ length: 6000 }, (_, i) => ({ id: String(i), parentId: String(i - 1), kind: 'frame' }))
+  const xml = metadataXml(chain)
+  assert.equal(xml.match(/<frame /g).length, chain.length)
+  assert.equal(xml.match(/<\/frame>/g).length, chain.length - 1)
+})

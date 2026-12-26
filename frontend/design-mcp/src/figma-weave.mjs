@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { isRecord } from './framing.mjs'
+import { base64ByteLength } from './base64.mjs'
 import { FILE_KEY_PATTERN, fileKeyForDocument } from './figma-ids.mjs'
 import { inspectMediaDimensions } from './figma-shared.mjs'
 import { MAX_DIMENSION, cropRgba, decodeRgbaPng, encodeRgbaPng, resizeRgba } from './figma-png-codec.mjs'
@@ -29,34 +30,20 @@ function sanitizeAssetFileName(raw) {
 
 function isValidSvgBytes(bytes) {
   if (!Buffer.isBuffer(bytes) || !bytes.length || bytes.includes(0)) return false
-  const text = bytes.toString('utf8')
-  let cursor = text.replace(/^\ufeff/, '').trimStart()
-  let guard = 0
-  while (guard++ < 32) {
-    if (cursor.startsWith('<?')) {
-      const end = cursor.indexOf('?>')
-      if (end < 0) return false
-      cursor = cursor.slice(end + 2).trimStart()
-      continue
-    }
-    if (cursor.startsWith('<!--')) {
-      const end = cursor.indexOf('-->')
-      if (end < 0) return false
-      cursor = cursor.slice(end + 3).trimStart()
-      continue
-    }
-    if (/^<!doctype\s/i.test(cursor)) {
-      const end = cursor.indexOf('>')
-      if (end < 0) return false
-      cursor = cursor.slice(end + 1).trimStart()
-      continue
-    }
-    break
+  let text
+  try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes) } catch { return false }
+  // Local assets are static artwork. Keep fragment references for gradients,
+  // masks and symbols, but reject executable markup and external resources.
+  let svg = text.trim().replace(/^<\?xml\s+[^?]*\?>\s*/i, '')
+  while (svg.startsWith('<!--')) {
+    const end = svg.indexOf('-->', 4)
+    if (end < 0) return false
+    svg = svg.slice(end + 3).trimStart()
   }
-  if (!/^<svg(?:\s|>|\/)/i.test(cursor)) return false
-  const openEnd = cursor.indexOf('>')
-  if (openEnd < 0) return false
-  return cursor[openEnd - 1] === '/' || /<\/svg\s*>/i.test(cursor)
+  if (!/^<svg(?=[\s/>])/i.test(svg) || !/(?:<\/svg\s*>|\/>)$/i.test(svg)) return false
+  if (/<\?|<!(?:DOCTYPE|ENTITY)|<(?:[\w.-]+:)?(?:script|foreignObject|iframe|object|embed|set|animate\w*)\b|\bon[a-z]+\s*=|javascript\s*:/i.test(svg)) return false
+  if (/\b(?:href|src)\s*=(?!\s*["']#)|@import|url\s*\((?!\s*["']?#)/i.test(svg)) return false
+  return true
 }
 
 function awaitWithAbort(promise, signal) {
@@ -207,6 +194,10 @@ export class LocalWeaveRuntime {
     maxReports = 16,
     maxBranches = 8,
   } = {}) {
+    const limits = { maxUploadedAssets, maxAssetBytes, maxSingleAssetBytes, maxRuns, maxPredictions, maxReports, maxBranches }
+    for (const [key, value] of Object.entries(limits)) {
+      if (!Number.isSafeInteger(value) || value < 1) throw new RangeError('Invalid local runtime limit: ' + key)
+    }
     this.maxUploadedAssets = maxUploadedAssets
     this.maxAssetBytes = maxAssetBytes
     this.maxSingleAssetBytes = Math.min(maxSingleAssetBytes, maxAssetBytes)
@@ -328,22 +319,17 @@ export class LocalWeaveRuntime {
     const recipeId = typeof args.recipeId === 'string' ? args.recipeId : typeof args.toolId === 'string' ? args.toolId : 'local:asset-inspect'
     const fileName = sanitizeAssetFileName(args.fileName)
     let mimeType = typeof args.mimeType === 'string' ? args.mimeType.trim().toLowerCase() : undefined
-    let bytes = null
+    let encoded
     if (typeof args.dataUrl === 'string' || (typeof args.assetData === 'string' && args.assetData.startsWith('data:'))) {
       const source = typeof args.dataUrl === 'string' ? args.dataUrl : args.assetData
       const match = DATA_URL_RE.exec(source)
       if (!match) return failEnvelope('weave_upload_asset', 'invalid_params', 'Invalid dataUrl payload', identity)
       mimeType = match[1].toLowerCase()
-      bytes = Buffer.from(match[2], 'base64')
+      encoded = match[2]
     } else if (typeof args.assetData === 'string') {
-      const cleaned = args.assetData.trim()
-      if (!cleaned || cleaned.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(cleaned)) {
-        return failEnvelope('weave_upload_asset', 'invalid_params', 'assetData must be valid base64 or a data: URL', identity)
-      }
-      bytes = Buffer.from(cleaned, 'base64')
+      encoded = args.assetData.trim()
       mimeType = mimeType ?? 'image/png'
     } else if (typeof args.content === 'string') {
-      bytes = Buffer.from(args.content, 'utf8')
       mimeType = mimeType ?? 'image/svg+xml'
     } else {
       return failEnvelope('weave_upload_asset', 'invalid_params',
@@ -353,9 +339,12 @@ export class LocalWeaveRuntime {
     if (!ALLOWED_MIMES.has(mimeType)) {
       return failEnvelope('weave_upload_asset', 'invalid_params', `mimeType must be one of ${[...ALLOWED_MIMES].join(', ')}`, identity)
     }
-    if (!bytes.length || bytes.length > this.maxSingleAssetBytes) {
+    const byteLength = encoded === undefined ? Buffer.byteLength(args.content) : base64ByteLength(encoded)
+    if (byteLength < 0) return failEnvelope('weave_upload_asset', 'invalid_params', 'Asset must use canonical base64', identity)
+    if (!byteLength || byteLength > this.maxSingleAssetBytes) {
       return failEnvelope('weave_upload_asset', 'invalid_params', `Asset byte size must be between 1 and ${this.maxSingleAssetBytes} bytes (within the 1 MiB HTTP request body limit)`, identity)
     }
+    const bytes = encoded === undefined ? Buffer.from(args.content, 'utf8') : Buffer.from(encoded, 'base64')
     const dims = inspectMediaBytes(bytes, mimeType)
     if (mimeType === 'image/svg+xml') {
       if (!isValidSvgBytes(bytes)) {
@@ -417,6 +406,8 @@ export class LocalWeaveRuntime {
     if (typeof params.dataUrl === 'string') {
       const match = DATA_URL_RE.exec(params.dataUrl)
       if (!match || match[1].toLowerCase() !== 'image/png') return { error: 'dataUrl must be data:image/png;base64,...' }
+      const byteLength = base64ByteLength(match[2])
+      if (byteLength < 1 || byteLength > this.maxSingleAssetBytes) return { error: 'Invalid or oversized PNG dataUrl' }
       return { bytes: Buffer.from(match[2], 'base64') }
     }
     return { error: 'Pass assetId from weave_upload_asset or a PNG dataUrl' }
@@ -433,8 +424,7 @@ export class LocalWeaveRuntime {
         }
       : undefined
     if (spec.id === 'local:png-resize') {
-      const width = Number(params.width)
-      const height = Number(params.height)
+      const { width, height } = params
       if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 1 || height < 1 || width > MAX_DIMENSION || height > MAX_DIMENSION) {
         return { error: `width and height must be integers from 1 to ${MAX_DIMENSION}` }
       }
@@ -458,10 +448,7 @@ export class LocalWeaveRuntime {
       }
     }
     if (spec.id === 'local:png-crop') {
-      const x = params.x === undefined ? 0 : Number(params.x)
-      const y = params.y === undefined ? 0 : Number(params.y)
-      const width = Number(params.width)
-      const height = Number(params.height)
+      const { x = 0, y = 0, width, height } = params
       if (![x, y, width, height].every(Number.isSafeInteger) || x < 0 || y < 0 || width < 1 || height < 1) {
         return { error: 'Crop x, y, width, height must be valid non-negative integers' }
       }
@@ -858,13 +845,16 @@ export class LocalWeaveRuntime {
   }
 
   requestReport(args = {}, identity = {}) {
-    const action = args.action ?? 'request'
+    if (!isRecord(args)) return failEnvelope('weave_request_report', 'invalid_params', 'Expected report arguments', identity)
+    const { action = 'request', reportType = 'local_diagnostics' } = args
     if (action !== 'request' && action !== 'status') {
       return failEnvelope('weave_request_report', 'invalid_params', 'action must be one of request, status', identity)
     }
-    const reportType = args.reportType ?? 'local_diagnostics'
+    if (!['credit_usage', 'local_diagnostics'].includes(reportType) || (action === 'request' && Object.hasOwn(args, 'reportId'))) {
+      return failEnvelope('weave_request_report', 'invalid_params', 'Invalid report type or caller-supplied report identifier', identity)
+    }
     if (action === 'status') {
-      if (typeof args.reportId !== 'string' || !args.reportId) {
+      if (typeof args.reportId !== 'string' || !args.reportId.trim() || args.reportId.length > 256) {
         return failEnvelope('weave_request_report', 'invalid_params', 'reportId is required when action is status', identity)
       }
       const existing = this.reports.get(args.reportId)
@@ -886,7 +876,7 @@ export class LocalWeaveRuntime {
       this.reports.delete(oldest)
     }
     const allRuns = [...this.runs.values()]
-    const reportId = typeof args.reportId === 'string' && args.reportId ? args.reportId : randomUUID()
+    const reportId = randomUUID()
     const report = {
       reportId,
       reportType,

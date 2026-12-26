@@ -44,6 +44,7 @@ export class OperationBackend {
     if (!isRecord(capabilities) || capabilities.version !== 1 || !Array.isArray(capabilities.methods) || capabilities.methods.length > OPERATION_BACKEND_LIMITS.maxMethods || typeof execute !== 'function') {
       throw new TypeError('Invalid shared design operation backend')
     }
+    if (scope !== 'write' && scope !== 'read') throw new TypeError('Invalid operation scope')
     if (!isRecord(grants) || Object.keys(grants).some(key => !['workspace', 'settings'].includes(key)) || Object.values(grants).some(value => !['read', 'write'].includes(value))) throw new TypeError('Invalid operation grants')
     this.execute = execute
     this.closeBackend = close
@@ -114,6 +115,7 @@ export class OperationBackend {
       throw Object.assign(new Error('Unknown design tool'), { code: 'unsupported_method' })
     }
     const invalid = message => ({ ok: false, method: method.name, error: { code: 'invalid_params', message } })
+    if (!isRecord(context)) return invalid('Operation context must be an object')
     if (!isRecord(args) || Object.keys(args).some(key => !['params', 'documentId', 'session', 'expectedRevision'].includes(key))) return invalid('Use params and optional documentId/session/expectedRevision guards only')
     if (args.params === undefined && !this.acceptsEmpty.has(name)) return invalid('This tool requires params')
     if (args.params !== undefined && !isRecord(args.params)) return invalid('params must be an object')
