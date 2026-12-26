@@ -340,6 +340,54 @@ test('managed Windows samplers retain every exact tap and the byte programs keep
   assert.equal(body(translatorSamplingSource(drift, true), 'materialSample'), body(drift, 'materialSample'))
 })
 
+test('Windows managed paint keeps exact arithmetic and drops unreachable byte implementations', () => {
+  const source = scalarCoverageSource(read('vector.wgsl').replaceAll('\r\n', '\n'))
+  const managed = translatorSamplingSource(source, true)
+  const control = translatorSamplingSource(source)
+  assert.equal(body(control, 'shade'), body(source, 'shade'))
+  assert.equal(body(control, 'over'), body(source, 'over'))
+  assert.equal(body(control, 'blendRN'), body(source, 'blendRN'))
+  assert.match(body(managed, 'over'), /return blendRN\(b,s,mode\)/)
+  assert.doesNotMatch(body(managed, 'over'), /let cb=b.rgb/)
+  assert.match(body(managed, 'blendRN'), /for\(var i=0u;i<3u;i\+\+\)\{components\[i\]=channelRN\(cb\[i\],cs\[i\],mode\);\}/)
+  for (const fn of ['addRN4', 'mulRN4', 'straightRN']) {
+    assert.equal(body(control, fn), body(source, fn))
+    assert.match(body(managed, fn), /for\(var /)
+  }
+  const blend = body(managed, 'blendRN')
+  assert.equal(blend.match(/setLumRN\(/g)?.length, 1)
+  assert.match(blend, /satRN\(select\(cb,cs,mode==13\)\)/)
+  assert.match(blend, /lumRN\(select\(cb,cs,mode==15\)\)/)
+  const changed = source.replace('setLumRN(cs,lumRN(cb)', 'setLumRN(cs,lumRN(cs)')
+  assert.equal(body(translatorSamplingSource(changed, true), 'blendRN').match(/setLumRN\(/g)?.length, 4)
+  const modes = [2, 25, 26]
+  const { code } = compositorSpecialization(managed, modes.map(value =>
+    ({ entryPoint: 'fragment', constants: { COMPOSITOR_MODE: value } })))
+  const shade = mode => body(code, 'shade_COMPOSITOR_MODE' + mode + '_mode0')
+  assert.match(shade(2), /linearGradient\(p\)/)
+  assert.doesNotMatch(shade(2), /let t=gradientT\(/)
+  assert.match(shade(25), /mulRN\(cov,opacity\)/)
+  assert.equal(shade(25).match(/over\(dst,src,/g)?.length, 1)
+  assert.doesNotMatch(shade(25), /round\(clamp\(over/)
+  assert.doesNotMatch(shade(26), /smpBytes\(/)
+})
+
+test('managed branch folding does not discard effects, compound alternatives or unfamiliar selectors', () => {
+  const code = `fn shade(p:vec2<f32>)->vec4<f32>{
+ if(effect()&&u(60).x<0.5){return first();}
+ if(u(60).x<0.5||u(5).z>1.){return second();}
+ if(u(60).x>0.5&&u(6).z>1.){return third();}
+ if(u(60).y<0.5){return fourth();}
+ if(u(60).x<0.5){return unused();}
+ if(u(60).x>0.5){return exact();}
+ return unreachableByte();
+}`
+  const optimized = translatorSamplingSource(code, true)
+  for (const marker of ['effect()', 'first()', 'second()', 'third()', 'fourth()', 'exact()']) assert.ok(optimized.includes(marker))
+  assert.doesNotMatch(optimized, /unused|unreachableByte/)
+  assert.equal(translatorSamplingSource('/* unknown */' + code, true), '/* unknown */' + code)
+})
+
 test('shared sampling.wgsl stays unrolled for Metal/Vulkan while translatorSamplingSource compacts loops for Windows DXC', () => {
   const sampling = read('sampling.wgsl')
   assert.match(body(sampling, 'bsBilinear4'), /bsBilinearWithWeights\(vec4<f32>\(a\.x,b\.x,c\.x,d\.x\)/)
