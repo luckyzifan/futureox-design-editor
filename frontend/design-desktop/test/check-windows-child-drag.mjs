@@ -15,6 +15,8 @@ const mode = process.argv.includes('--figma') ? 'Figma' : 'Sketch'
 const cpuOnly = process.argv.includes('--cpu-only')
 const backdrop = process.argv.includes('--backdrop')
 const full = process.argv.includes('--full')
+const resume = process.argv.includes('--resume')
+assert.ok(!resume || (!full && !cpuOnly), '--resume requires the hardware held-drag check')
 assert.ok(!backdrop || (!cpuOnly && !full && mode === 'Figma'), '--backdrop requires --figma and hardware WebGPU')
 assert.ok(!full || !cpuOnly, '--full requires hardware WebGPU')
 const result = await withReviewWindow(await openBuild(root), {
@@ -114,8 +116,21 @@ const result = await withReviewWindow(await openBuild(root), {
   }
   await exactFrame(page, { timeoutMs: 120_000 })
   const before = await certifiedPixels(canvas, page)
+  if (resume) {
+    // Exercise the isolated Electron window and the application's resume
+    // listener. This never suspends Windows or resets a graphics driver.
+    await window.app.evaluate(({ BrowserWindow, powerMonitor }) => {
+      const owned = BrowserWindow.getAllWindows().find(w => w.webContents.getURL().startsWith('design-app:'))
+      if (!owned || !powerMonitor.listenerCount('resume')) throw Error('Missing review window or resume listener')
+      owned.hide()
+      owned.showInactive()
+      powerMonitor.emit('resume')
+    })
+    await exactFrame(page, { timeoutMs: 60_000 })
+    assert.deepEqual(await certifiedPixels(canvas, page), before, 'Restored pixels differ')
+  }
   const gpuMs = await drag(false)
   assert.deepEqual(await certifiedPixels(canvas, page), before, 'Undo pixels differ')
-  return { mode, first, cpuMs, gpuMs, backdrop }
+  return { mode, first, cpuMs, gpuMs, backdrop, ...(resume && { resume: true }) }
 })
 console.log(full ? 'Windows child zoom, move, rotate and undo' : 'Windows nested drag, held sampling and undo', JSON.stringify(result))
