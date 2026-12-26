@@ -1,0 +1,85 @@
+import { useEffect, useRef } from 'react'
+import type { FocusEvent, KeyboardEvent, PointerEvent } from 'react'
+
+// Delay playback until release so holding Space can pan without playing a frame.
+export function useTimelinePan() {
+  const held = useRef<HTMLDivElement | null>(null)
+  const pan = useRef<{ id: number; x: number; y: number; left: number; top: number } | null>(null)
+  const dragged = useRef(false)
+  function reset() {
+    const el = held.current
+    const start = pan.current
+    held.current = pan.current = null
+    if (!el) return
+    delete el.dataset.panning
+    if (start && el.hasPointerCapture(start.id)) el.releasePointerCapture(start.id)
+  }
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    window.addEventListener('blur', reset)
+    return () => {
+      window.removeEventListener('blur', reset)
+      reset()
+    }
+  }, [])
+
+  return {
+    onKeyDownCapture(event: KeyboardEvent<HTMLDivElement>) {
+      if (event.nativeEvent.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
+          (event.target as Element).closest('input,select,textarea,[contenteditable=true],.animation-track-expand,.animation-subtrack-add')) return
+      const el = event.currentTarget
+      if (event.key === 'Escape' && held.current) {
+        reset()
+      } else if (event.code === 'Space') {
+        if (!event.repeat) {
+          held.current = el
+          dragged.current = false
+          el.dataset.panning = 'ready'
+        }
+      } else if (event.key.startsWith('Arrow') && !(event.target as Element).closest('[role=slider]')) {
+        if (event.key === 'ArrowLeft') el.scrollLeft -= 40
+        if (event.key === 'ArrowRight') el.scrollLeft += 40
+        if (event.key === 'ArrowUp') el.scrollTop -= 40
+        if (event.key === 'ArrowDown') el.scrollTop += 40
+      } else return
+      event.preventDefault()
+      event.stopPropagation()
+    },
+    onKeyUpCapture(event: KeyboardEvent<HTMLDivElement>) {
+      if (!held.current || event.code !== 'Space') return
+      event.preventDefault()
+      event.stopPropagation()
+      reset()
+      if (!dragged.current) {
+        event.currentTarget.closest('.animation-panel')?.querySelector<HTMLButtonElement>('[data-testid=timeline-inline-play]')?.click()
+      }
+    },
+    onBlur(event: FocusEvent<HTMLDivElement>) {
+      if (!event.currentTarget.contains(event.relatedTarget)) reset()
+    },
+    onPointerDownCapture(event: PointerEvent<HTMLDivElement>) {
+      const el = held.current
+      if (!el || !event.isPrimary || event.button !== 0) return
+      event.preventDefault()
+      event.stopPropagation()
+      el.setPointerCapture(event.pointerId)
+      el.dataset.panning = 'drag'
+      dragged.current = true
+      pan.current = { id: event.pointerId, x: event.clientX, y: event.clientY, left: el.scrollLeft, top: el.scrollTop }
+    },
+    onPointerMoveCapture(event: PointerEvent<HTMLDivElement>) {
+      const start = pan.current
+      if (!start || start.id !== event.pointerId) return
+      event.stopPropagation()
+      event.currentTarget.scrollLeft = start.left + start.x - event.clientX
+      event.currentTarget.scrollTop = start.top + start.y - event.clientY
+    },
+    onPointerUpCapture(event: PointerEvent<HTMLDivElement>) {
+      if (pan.current?.id !== event.pointerId) return
+      event.stopPropagation()
+      pan.current = null
+      event.currentTarget.dataset.panning = 'ready'
+    },
+    onPointerCancelCapture() { if (pan.current) reset() },
+  }
+}
