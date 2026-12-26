@@ -318,6 +318,21 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, configPath,
       authToken = ''
       await clearRecordedPid(proc.pid)
       stop(proc)
+      // On Windows kill() can return while the failed launch still owns
+      // its listener. Keep concurrent retries on the same startup promise
+      // until this child exits, without waiting on inherited stdio handles.
+      if (platform === 'win32' && Number.isInteger(proc.pid) && !closed &&
+          proc.exitCode == null && proc.signalCode == null) {
+        await new Promise(resolve => {
+          const timer = setTimeout(done, 2000)
+          function done() {
+            clearTimeout(timer)
+            proc.off('exit', done)
+            resolve()
+          }
+          proc.once('exit', done)
+        })
+      }
       throw error
     }
   }
