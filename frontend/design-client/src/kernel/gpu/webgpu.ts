@@ -42,6 +42,7 @@ import { ZOOM_MASK_SUMMARY_MODE, ZOOM_MASK_COMPOSITE_MODE, zoomFocusMaskWgsl } f
 import { exactFilterPacketLayout, exactFilterPacketTexels } from './exact-filter-packet-layout'
 import { managedBackgroundEntryPoint, managedBackgroundWgsl } from './managed-background'
 import { translatorSamplingSource, type WgslStageEntry } from './wgsl-specialization'
+import { WINDOWS_IMAGE, windowsPaintModes } from './windows-paint'
 import { checkedShader, windowsCompositor } from './windows-shader-cache'
 import { RenderBundleCache, decodeFloat16ToFloat32, formatBytesPerPixel, type ManagedLayerFormat, selectManagedLayerFormat } from './render-bundle-cache'
 import { baseCompositorModes, compositorModes, compositorPipelineMode, constantCompositorModes, SOLID_BIN_DRAW_MODE, windowsConditionalModes, windowsWarmModes } from './compositor-modes'
@@ -1742,7 +1743,8 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     // A cold backdrop must not block coverage or the scene's other modes.
     // Observe rejection immediately but report it at the ordinary mode barrier
     // so scene and display-upgrade failures keep their original priority.
-    const early = windowsDisplay && windowsConditionalModes.some(m => modes.has(m) && !this.modePipelines.has(m))
+    const early = windowsDisplay && (this.compositorEntries?.splitPaint && modes.has(2) && !this.modePipelines.has(WINDOWS_IMAGE) ||
+      windowsConditionalModes.some(m => modes.has(m) && !this.modePipelines.has(m)))
       ? Promise.allSettled([this.prepareModes(modes)]) : undefined
     await Promise.all([
       this.pipelines.prepare(required),
@@ -1767,10 +1769,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     // displayed frame and waits for both programs.
     if (this.displayUpgradeFailure) throw this.displayUpgradeFailure.error
     if (!displayOnly && deferDisplayUpgrades) await this.requestDisplayUpgrades()
-    // Mode demand consumes the set before the zoom-mask modes join it; the
-    // spatial blur group reads the completed set (prepareModes snapshots the
-    // set synchronously, exactly as the previous sequential order did). The
-    // mode demand is the only rejection source in this wave.
+    // Snapshot mode demand before the spatial blur group adds zoom-mask modes.
     this.selectBytePrograms(this.interactiveShaders.byteBoxRequested && !!scene.integratedBlur)
     const modesPrepared = early ? early.then(([result]) => {
       if (result.status === 'rejected') throw result.reason
@@ -1917,6 +1916,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     const start = performance.now()
     try {
       await this.prepareModes(new Set(this.coldStartPrograms && this.managed && !this.hdr ? windowsWarmModes : baseCompositorModes))
+      if (this.compositorEntries?.splitPaint && this.displayUpgrades) await this.displayUpgrades
       if (performance.now() - start >= WebGpuDriver.warmupTimeBudgetMs) return
       if (this.disposed || this.lost || this.parkedForReuse || this.frameScopeOpen || this.activeOver) return
       if (this.displayImageBaseSource) await this.prepareCanvasSpatialBlur(new Set(WebGpuDriver.warmupBlurModes))
@@ -1949,7 +1949,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
   }
   private async prepareModes(modes:Set<number>){
     const pending: string[] = []
-    for (const mode of modes) {
+    for (const mode of windowsPaintModes(modes, this.compositorEntries?.splitPaint)) {
       if (this.modePipelines.has(mode)) continue
       const key = `mode:${mode}`; pending.push(key)
       this.pipelines.register(key, async () => {

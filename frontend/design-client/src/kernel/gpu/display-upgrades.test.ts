@@ -282,6 +282,20 @@ describe('Windows cold-start coverage program demand', () => {
     expect(off.starts.map(modeOf).filter(m => m === 25 || m === 99)).toEqual([25])
   })
 
+  test('a managed Windows first display starts both paint variants before coverage settles and reuses them', async () => {
+    const coverage = deferred()
+    const { driver, starts } = await startDriver(d =>
+      entryOf(d) === 'solidFragment' ? coverage.promise : undefined)
+    const painting = () => starts.map(modeOf).filter(mode => [2, 100, 101].includes(mode))
+    const first = driver.prepareScene(nonemptyScene(), true)
+    try {
+      await vi.waitFor(() => expect(painting()).toEqual([100, 101]))
+    } finally { coverage.resolve() }
+    await first
+    await driver.prepareScene(nonemptyScene(), true)
+    expect(painting()).toEqual([100, 101])
+  })
+
   test('Windows first display waits only for used programs and later exact work fills the same registry', async () => {
     const { driver, starts } = await startDriver()
     await driver.prepareSourceDisplay()
