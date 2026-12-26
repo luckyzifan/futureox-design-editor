@@ -54,6 +54,14 @@ impl ReadbackStagingPool {
         }
     }
 
+    #[cfg(windows)]
+    pub(super) fn set_limit(&mut self, bytes: u64) {
+        self.max_bytes = bytes;
+        if self.total_bytes > bytes {
+            self.clear();
+        }
+    }
+
     pub(super) fn acquire(&mut self, needed: u64) -> Option<(u64, wgpu::Buffer)> {
         let sizes: Vec<u64> = self.buffers.iter().map(|(size, _)| *size).collect();
         let index = select_pooled_slot(&sizes, needed)?;

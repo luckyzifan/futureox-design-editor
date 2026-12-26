@@ -1,3 +1,4 @@
+import { changeMotion, motionReadOnly } from './motion-editing'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { HostFileInput } from './HostFileInput'
 import { createPortal } from 'react-dom'
@@ -21,16 +22,17 @@ export function MotionAudioControls({ editor, clip, time }: { editor: Editor; cl
   const volumeScrub = useRef<{ pointerId: number; session: number; editor: Editor; base: number } | null>(null)
   const volumeInput = useRef<HTMLInputElement>(null)
   const lastVolumeCommit = useRef<{ trackId: string; revision: number } | null>(null)
+  const locked = motionReadOnly(editor, clip.pageId)
   const tracks = clip.motion?.audio ?? []
   const active = tracks.find(track => track.id === selected)
   const canSplit = (track: MotionAudioTrack) => time >= track.startMs + 1 && time <= track.startMs + track.durationMs - 1
   const edit = (label: string, change: (target: AnimationClip) => void, amendLast = false) => {
-    const result = editor.change(label, draft => {
+    const result = changeMotion(editor, clip.pageId, label, draft => {
       const target = draft.animations?.find(item => item.id === clip.id)
       if (!target || target.pageId !== editor.state.page) throw Error('Motion clip changed')
       change(target)
       if (draft.schemaVersion < MOTION_TRACKS_SCHEMA) draft.schemaVersion = MOTION_TRACKS_SCHEMA
-    }, undefined, undefined, 'user', 'other', undefined, amendLast)
+    }, amendLast)
     if (result.status === 'rejected') setError(en ? 'Audio edit could not be saved.' : '音频编辑无法保存。')
     else setError('')
     return result
@@ -49,7 +51,7 @@ export function MotionAudioControls({ editor, clip, time }: { editor: Editor; cl
       if (cancel && volumeInput.current) volumeInput.current.value = String(active.base)
       return
     }
-    if (cancel) {
+    if (cancel || motionReadOnly(active.editor, clip.pageId)) {
       active.editor.cancel()
       if (volumeInput.current) volumeInput.current.value = String(active.base)
     } else active.editor.commit()
@@ -98,6 +100,7 @@ export function MotionAudioControls({ editor, clip, time }: { editor: Editor; cl
     setMenu(undefined)
   }
   const add = async (files: File[], position: number) => {
+    if (motionReadOnly(editor, clip.pageId)) return
     if (!files.length || activeImport.current) return
     if (files.length + tracks.length > 32) { setError(en ? 'Choose no more than 32 audio tracks.' : '最多可添加 32 条音频轨道。'); return }
     const stored = (target: AnimationClip) => Object.values(target.motion?.audioAssets ?? {})
@@ -137,12 +140,12 @@ export function MotionAudioControls({ editor, clip, time }: { editor: Editor; cl
       setError(en ? `Audio could not be opened: ${detail}` : `无法打开音频：${detail}`)
     } finally { activeImport.current = false; setPending(false) }
   }
-  return <fieldset className="motion-extension motion-audio" data-testid="motion-audio" onKeyDown={event => {
-    if (!event.altKey || event.metaKey || event.ctrlKey || event.shiftKey || event.code !== 'KeyK' || !active || !canSplit(active)) return
+  return <fieldset disabled={locked} className="motion-extension motion-audio" data-testid="motion-audio" onKeyDown={event => {
+    if (locked || !event.altKey || event.metaKey || event.ctrlKey || event.shiftKey || event.code !== 'KeyK' || !active || !canSplit(active)) return
     event.preventDefault(); event.stopPropagation(); split(active)
   }}>
     <legend>{en ? 'Audio' : '音频'}</legend>
-    <button type="button" disabled={pending} data-testid="motion-audio-add" onClick={() => fileInput.current?.click()}>
+    <button type="button" disabled={locked || pending} data-testid="motion-audio-add" onClick={() => fileInput.current?.click()}>
       {pending ? (en ? 'Opening audio…' : '正在打开音频…') : (en ? 'Add audio' : '添加音频')}
     </button>
     <HostFileInput ref={fileInput} hidden multiple accept={motionAudioFormats.map(format => '.' + format).join(',')}
@@ -161,12 +164,13 @@ export function MotionAudioControls({ editor, clip, time }: { editor: Editor; cl
         const box = event.currentTarget.getBoundingClientRect()
         const position = Math.round(clip.durationMs * Math.max(0, Math.min(1, (event.clientX - box.left) / Math.max(1, box.width))))
         dragging.current = undefined
+        if (locked) return
         if (track) update(track, { startMs: Math.min(clip.durationMs - track.durationMs, position) }, en ? 'Move audio' : '移动音频')
         else void add(files, position)
       }}>
       {!tracks.length && <span>{en ? 'Drop an audio file here' : '将音频文件拖到这里'}</span>}
       {tracks.map(track => <div key={track.id} className="motion-audio-lane">
-        <button type="button" draggable data-motion-audio-track={track.id} aria-pressed={selected === track.id}
+        <button type="button" draggable={!locked} data-motion-audio-track={track.id} aria-pressed={selected === track.id}
           onClick={() => { setSelected(track.id); setMenu(undefined) }}
           onContextMenu={event => {
             event.preventDefault()
@@ -190,7 +194,7 @@ export function MotionAudioControls({ editor, clip, time }: { editor: Editor; cl
       <label>{en ? 'Volume' : '音量'} <input ref={volumeInput} type="range" name="motion-audio-volume" min={0} max={100}
         value={Math.round(active.volume * 100)}
         onPointerDown={event => {
-          if (event.button !== 0 || !event.isPrimary || editor.interactionActive || editor.state.busy) return
+          if (motionReadOnly(editor, clip.pageId) || event.button !== 0 || !event.isPrimary || editor.interactionActive || editor.state.busy) return
           lastVolumeCommit.current = null
           editor.begin(en ? 'Change audio volume' : '修改音量')
           if (!editor.interactionActive) return
@@ -213,10 +217,10 @@ export function MotionAudioControls({ editor, clip, time }: { editor: Editor; cl
             lastVolumeCommit.current = null
           }
         }} /></label>
-      <button type="button" aria-pressed={active.muted} data-testid="motion-audio-mute" onClick={() => mute(active)}>
+      <button type="button" disabled={locked} aria-pressed={active.muted} data-testid="motion-audio-mute" onClick={() => mute(active)}>
         {active.muted ? (en ? 'Unmute audio' : '取消静音') : (en ? 'Mute audio' : '静音')}
       </button>
-      <button type="button" disabled={!canSplit(active)} data-testid="motion-audio-split" onClick={() => split(active)}>
+      <button type="button" disabled={locked || !canSplit(active)} data-testid="motion-audio-split" onClick={() => split(active)}>
         {en ? 'Split at playhead' : '在播放头切分'}
       </button>
       <button type="button" onClick={() => {
@@ -227,7 +231,7 @@ export function MotionAudioControls({ editor, clip, time }: { editor: Editor; cl
         })
         setSelected(undefined); setMenu(undefined)
       }}>{en ? 'Remove audio' : '移除音频'}</button>
-      {menu?.trackId === active.id && <MotionAudioMenu active={active} anchor={{ x: menu.x, y: menu.y }} en={en} canSplit={canSplit(active)}
+      {!locked && menu?.trackId === active.id && <MotionAudioMenu active={active} anchor={{ x: menu.x, y: menu.y }} en={en} canSplit={canSplit(active)}
         onMute={() => { mute(active); setMenu(undefined) }}
         onSplit={() => { split(active); setMenu(undefined) }}
         onClose={() => setMenu(undefined)} />}
